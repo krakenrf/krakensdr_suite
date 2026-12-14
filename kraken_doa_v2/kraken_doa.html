@@ -1516,6 +1516,18 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-df-sfn canvas {display:block;width:100%;height:84px;cursor:pointer;background:var(--s2);border:1px solid var(--l2);border-radius:3px;margin-top:3px;touch-action:none}
 .map-status {position:absolute;left:6px;bottom:6px;max-width:70%;background:rgba(31,37,45,.85);color:var(--t1);font-size:11px;padding:3px 7px;border-radius:3px;z-index:2;pointer-events:none}
 .map-status:empty {display:none}
+/* the map's PAST badge (bhMapBadge): the Bearings window's clock in the past (or a file, a range's heat map) - what
+   the map shows that is not live, its words, and LIVE / Remove; amber like the rail's PAST mark */
+.map-past {position:absolute;left:50%;top:6px;transform:translateX(-50%);max-width:calc(100% - 150px);z-index:3;display:flex;flex-direction:column;gap:3px;align-items:stretch}
+.map-past[hidden] {display:none}
+.map-past .mp-r {display:flex;align-items:center;gap:6px;min-width:0;background:var(--warn-d);border:1px solid var(--warn-m);color:var(--warn-t2);border-radius:4px;padding:2px 3px 2px 7px;font-size:12px;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+.map-past .mp-r.hm {background:var(--s3);border-color:var(--l4);color:var(--t1)}
+.map-past .mp-t {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.map-past .mp-t b {font-variant-numeric:tabular-nums;color:var(--t0)}
+.map-past .mp-w {color:var(--t2)}
+.map-past .mp-r.hm .mp-w {color:var(--t3)}
+.map-past button {flex:none;height:22px;font-size:11px;padding:0 7px;border-radius:3px;cursor:pointer;background:var(--ac);border:1px solid var(--ac-h);color:#fff;font-weight:bold}
+.map-past button.x {background:var(--s4);border-color:var(--l4);color:var(--t1);font-weight:normal}
 .map-offline {position:absolute;left:50%;top:40px;transform:translateX(-50%);max-width:85%;background:rgba(115,73,0,.9);color:var(--warn-t2);font-size:12px;padding:5px 10px;border-radius:4px;z-index:2;pointer-events:none;text-align:center}
 .map-attr {position:absolute;right:0;bottom:0;background:rgba(255,255,255,.7);color:var(--l1);font-size:10px;padding:1px 5px;z-index:2}
 .map-attr a {color:#0059a0;text-decoration:underline}
@@ -5039,6 +5051,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <button type="button" class="map-btn" id="map-tx-btn" onclick="mapGoTx()" title="The estimated transmitter: where the DF heat map (bearings collected while driving) or a replayed drive puts it, with its 95 % region in view. Several estimates shown: press again for the next"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg></button>
             <button type="button" class="map-btn" onclick="mapFitAll()" title="Show every marker"><svg class="ic" aria-hidden="true"><use href="#i-fit"/></svg></button>
           </div>
+          <!-- the Bearings window's clock in the past, or a file, or a range's heat map drawn on this map (bhMapBadge;
+               bearing-history.md "The map, ranges, files (stage 4)"): what the map shows that is not live, and the way back -->
+          <div class="map-past" id="map-past" role="status" hidden></div>
           <!-- mobile DF (coherent mode): DoA lobes + transmitter heat map (rdf_mapper.cpp) -->
           <div class="map-df coh-only" id="map-df" style="display:none">
             <div class="map-df-h">
@@ -6044,6 +6059,10 @@ let bhLn = {ans: null, list: [], sig: '', req: 0, fly: null, again: false, t: nu
 // the Export dialog prefilled by a lane's menu ({val: 'L<vfo>' | a track, label, fresh}: bhLnExport, drRender)
 let bhXPre = null;
 let bhClkW = null;   // (the question the playhead's moment waits for {key, q, at, n}: the lobe plot says "waiting" after 300 ms - bhClkWait)
+// The map at the playhead (bearing-history.md "The map, ranges, files (stage 4)"; bhMapPast draws, bhMapBadge words it):
+// what was drawn last (drawn: {st, key, lat, lon, now: the position is the station's now, brg} - tests), the state's key
+// last seen by the map's check (k), the badge's last html (html)
+let bhMapSt = {k: '', drawn: null, html: '', asks: 0};
 // every popover's popDismiss (BEARING HISTORY: Esc is Bearings' only when none is open)
 const popDismissAll = [];
 // Esc for Bearings (bhEscKey): the page's first keydown listener - added here, while the script
@@ -25060,6 +25079,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     rdfDraw(c);
     v2tLobeDraw(c);
     lrDraw(c);
+    if (typeof bhMapPast === 'function') bhMapPast(c);   // (the Bearings window's clock in the past: its moment, from where the station was then)
     mastDraw(c);
     mapRings(c);
     plDraw(c);
@@ -25446,6 +25466,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function rdfDraw(c) {
     if (opMode !== 'coherent' || !rdfStatus) return;
+    // (the Bearings window's clock in the past - or a file in it: the live DoA is not drawn; LIVE draws it at once again -
+    // bhMapPastOn, bearing-history.md "The map, ranges, files (stage 4)")
+    if (typeof bhMapPastOn === 'function' && bhMapPastOn()) return;
     const maps = rdfShownMaps();
     // heat map (coarse, then the fine grid around the estimate)
     const hk = rdfHeatKey();
@@ -44268,6 +44291,7 @@ function bhClockSet(o) {
   if (typeof railSync === 'function') railSync();
   if (typeof bhClockMoment === 'function') bhClockMoment(was);
   if (typeof bhClockAudio === 'function') bhClockAudio(was);
+  if (typeof bhClockMap === 'function') bhClockMap(was);
   bhDrawSoon();
 }
 let bhClkChanges = 0;   // (tests)
@@ -46830,6 +46854,9 @@ function bhAtParse(q, m) {
   o.key = q.key;
   o.track = q.track;
   o.gs = q.gs;
+  // (where the station was then: the moment's pos - TL_WIRE point 7, the same values as lat / lon, null when not known;
+  // an older receiver: lat / lon as before - the map at the playhead, bhMapPast)
+  if (m.found && m.pos !== undefined) { const P = m.pos && Number.isFinite(+m.pos.lat) && Number.isFinite(+m.pos.lon) ? m.pos : null; o.lat = P ? +P.lat : null; o.lon = P ? +P.lon : null; }
   // (the moment's IDs: an older receiver answers ..:1 without them - none then)
   if (q.ids && Array.isArray(m.ids)) {
     o.ids = m.ids.filter(e => e && typeof e.h === 'string' && typeof e.id === 'string'); o.idsTotal = +m.ids_total || o.ids.length;
@@ -46926,6 +46953,9 @@ function bhClockMoment(was) {
 // the playhead's second asked (force: again, though asked)
 function bhClkAsk(force) {
   if (bhClk.live || bhRpView() || !bhReady) return;
+  // (nobody sees a moment - the window hidden or closed, the map not shown: nothing asked, the old one let go; the window
+  // or the map shown again asks the playhead's second - bhReconcile, bhMapPast)
+  if (!bhClkSeen()) { bhClkSec = null; bhPinKey = null; bhAtPinQ = null; if (bhPin) { bhPin = null; bhApplyView(); } return; }
   const s = Math.floor(bhClk.t);
   if (!force && s === bhClkSec && bhPinKey) return;
   const q = bhAtOf({zone: 'act', t: bhClk.t, s0: s, s1: s});
@@ -46985,7 +47015,7 @@ function bhClkRefused(f, err) {
 // Playing with brg_hist.play: the window ahead of the playhead - [s, s + 120) (the receiver's most), the next one asked
 // when the playhead is within 10 s x the speed of the window's end. One out at a time; lost after BH_ATS_LOST.
 function bhAtsPump() {
-  if (!bhClk.play || bhClk.live || !bhPlayCap() || bhRpView()) return;
+  if (!bhClk.play || bhClk.live || !bhPlayCap() || bhRpView() || !bhClkSeen()) return;
   const s = Math.floor(bhClk.t), now = Math.floor(bhNow()), gs = bhGSubj(), fr = bhLiveFrame();
   if (gs === null || gs === undefined) return;
   if (bhAts.fly) { if (performance.now() - bhAts.fly.at < BH_ATS_LOST) return; bhAts.fly = null; }
@@ -47126,6 +47156,130 @@ function bhEscKey(e) {
   if (!bhCloseHas() && bhMaxWas && bhMaxFocusIn()) { bhMaxSet(false); return; }
   bhCloseMoment();
 }
+
+// --- the map at the playhead (TL_SPEC 5.1, 1.3, 1.5; bearing-history.md "The map, ranges, files (stage 4)") ----------
+// In PAST the map draws the playhead's moment of the window's subject - the picked ID's when one is picked (bhPickSubj),
+// else the selected lane's - from where the station was then (the moment's pos; without one from where it is now, and
+// the badge says "position: now"); the live DoA (rdfDraw) is not drawn. The moment is the clock's own (bhPin, asked by
+// bhClkAsk / bhAtsPump): no question of its own. A moment waited for over 300 ms, refused, not known or without a
+// bearing from north draws no bearing - the badge (#map-past, bhMapBadge) says why in words. No trail of earlier moments
+// (the decision: every bearing on the map in PAST is the playhead's one - the bearings of a stretch are a range's "Heat
+// map on the map", drawn with the station's track and the estimate; a trail made of whatever the clock happened to ask
+// would look different scrubbing and playing). Nothing is asked for a moment nobody sees (bhClkSeen: the window shown or
+// the map shown); the map shown again asks the playhead's second (bhMapPast).
+// the pick's subject (its handle) or null - the ONE place the map asks for the pick (the IDs' code answers it)
+function bhPickSubj() {
+  if (!bhIdPickOn() || bhIdOver()) return null;
+  return bhXOn() ? bhXHandle() : bhIdHandle(bhIdSubj().track, bhUi.id.tid);
+}
+// the map's subject: the pick's, else the graph's (the selected lane, an earlier frequency, the filter's)
+function bhMapSubj() { const p = bhPickSubj(); return p !== null ? p : bhGSubj(); }
+function bhMapSeen() { return !!mapCv && document.body.classList.contains('rp-map'); }
+function bhClkSeen() { return bhShown() || bhMapSeen(); }
+// the map shows the past: the clock in PAST (a moment of the recording, or a file's playhead) - the live DoA not drawn
+function bhMapPastOn() { return bhReady && !bhClk.live && opMode === 'coherent'; }
+// The moment the map draws and its state: {st, o, lat, lon, now}. st: 'ok' (drawn), 'wait' (asked, over 300 ms), 'lost'
+// (asked again after no answer), 'refused', 'none' (no bearing recorded then), 'nok' (not read), 'cut' (beyond the
+// receiver's read limit), 'nobrg' (no bearing from north then: relative only, or a flat lobe), 'nopos' (no position then
+// nor now), 'file' (a file's playhead - its own drawings), 'nosubj'
+function bhMapMoment() {
+  if (bhRpView()) return {st: 'file'};
+  const S = bhMapSubj();
+  if (S === null || S === undefined) return {st: 'nosubj'};
+  const W = bhClkW && bhPinKey === bhClkW.key ? bhClkW : null;
+  if (W && W.refused) return {st: 'refused'};
+  let o = bhPin && bhPin.src === 'hist' && bhPin.gs === S && bhMomentAlive(bhPin) ? bhPin : null;
+  if (bhPinKey) {   // (the playhead's second asked: the one before stays 300 ms, as in the window)
+    if (W && W.n > 0) return {st: 'lost'};
+    if (!o || !W || performance.now() - W.at >= 300) return {st: 'wait'};
+  }
+  if (!o) return {st: bhClkSeen() ? 'wait' : 'none'};
+  if (o.gap) return {st: o.nok ? 'nok' : o.cut ? 'cut' : 'none', o};
+  if (!o.north || !Number.isFinite(o.peak)) return {st: 'nobrg', o};
+  if (Number.isFinite(o.lat) && Number.isFinite(o.lon) && o.lat !== null && o.lon !== null) return {st: 'ok', o, lat: o.lat, lon: o.lon, now: false};
+  const st = typeof rdfStatus !== 'undefined' && rdfStatus ? rdfStatus.station : null;
+  if (st && Number.isFinite(st.lat) && Number.isFinite(st.lon)) return {st: 'ok', o, lat: st.lat, lon: st.lon, now: true};
+  return {st: 'nopos', o};
+}
+// the moment's subject in a few words for the map's label: a lane's "D0 462.5000", an earlier frequency's MHz, an ID's name
+function bhMapName(o) {
+  if (o.idh) return rdfShortName(bhIdTk(bhIdOfMoment(o)));
+  if (bhIsLn(o.gs)) return o.gs.replace(/^L/, 'D') + (Number.isFinite(+o.mhz) && +o.mhz > 0 ? ' ' + (+o.mhz).toFixed(4) : '');
+  return bhSubjName(o.gs !== undefined ? o.gs : o.vfo, o.mhz);
+}
+const BH_MAP_WORDS = {wait: 'waiting for the receiver…', lost: 'the receiver did not answer - trying again', refused: 'the receiver could not give this moment - trying again',
+                      none: 'no bearing recorded then', nok: 'this part of the recording could not be read', cut: 'beyond what the receiver read - zoom in',
+                      nobrg: 'no bearing from north then (no heading): not on the map', nopos: 'no position known: not on the map', nosubj: ''};
+function bhMapPast(c) {
+  bhMapSt.drawn = null;
+  bhMapBadge();
+  if (!bhMapPastOn()) return;
+  const M = bhMapMoment();
+  bhMapSt.k = bhMapKey(M);
+  // (the map shown again, the window closed: its moment was let go while nobody saw it - asked now, once a frame at most)
+  if (M.st === 'wait' && !bhPinKey && !bhRpView()) { bhMapSt.asks++; setTimeout(() => { if (!bhClk.live && !bhPinKey) bhClkAsk(); }, 0); }
+  if (M.st !== 'ok') { bhMapSt.drawn = {st: M.st}; return; }
+  const o = M.o, [sx, sy] = mapLatLonToScreen(M.lat, M.lon), R = 0.3 * Math.min(mapW, mapH), a = o.peak * Math.PI / 180, L = 2 * Math.max(mapW, mapH);
+  c.save();
+  // the lobe (an ID's moment has none: its bearing line alone)
+  if (!o.idh && o.lobe) {
+    if (!o.b64) { let s = ''; for (let i = 0; i < o.lobe.length; i++) s += String.fromCharCode(o.lobe[i]); o.b64 = btoa(s); }
+    rdfLobePath(c, o.b64, sx, sy, R);
+    c.globalAlpha = 0.16; c.fillStyle = BH_MOMENT_COL; c.fill();
+    c.globalAlpha = 1; c.strokeStyle = 'rgba(0,0,0,0.75)'; c.lineWidth = 4; c.stroke();
+    c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 2; c.setLineDash([7, 4]); c.stroke();
+    c.setLineDash([]);
+  }
+  // the bearing: one line to the edge of the map, a dark edge under it (a range's heat map draws thin lines and a track
+  // in another look - bearing-history.md: how the two are told apart)
+  c.lineCap = 'round';
+  c.beginPath(); c.moveTo(sx, sy); c.lineTo(sx + L * Math.sin(a), sy - L * Math.cos(a));
+  c.strokeStyle = 'rgba(0,0,0,0.7)'; c.lineWidth = 5; c.stroke();
+  c.strokeStyle = BH_MOMENT_COL; c.lineWidth = 2.5; c.setLineDash([10, 5]); c.stroke();
+  c.setLineDash([]);
+  // where the station was then (a filled dot) - or now (a ring: the recording has no position for that second)
+  c.beginPath(); c.arc(sx, sy, 6, 0, 2 * Math.PI);
+  c.fillStyle = M.now ? 'rgba(0,0,0,0.55)' : BH_MOMENT_COL; c.fill();
+  c.strokeStyle = M.now ? BH_MOMENT_COL : '#000'; c.lineWidth = M.now ? 2.5 : 1.5; c.stroke();
+  rdfMapLabel(c, `Past ${bhTime(o.t_ms / 1000, true)} · ${bhMapName(o)} ${o.peak.toFixed(1)}°`, sx + 1.08 * R * Math.sin(a) + 4, sy - 1.08 * R * Math.cos(a));
+  c.restore();
+  bhMapSt.drawn = {st: 'ok', key: o.key, lat: M.lat, lon: M.lon, now: !!M.now, brg: o.peak, t: o.t_ms / 1000};
+}
+function bhMapKey(M) { return M.st + '|' + (M.o ? M.o.key : '') + '|' + (M.now ? 1 : 0); }
+// The badge on the map: "Past · 17:42:11 · LIVE" while the clock is in the past (its words under the time: the moment's
+// state, "position: now"); a file's "File · <time> · Back to live"; nothing in LIVE. Built only when its text changes
+function bhMapBadge() {
+  const el = $id('map-past');
+  if (!el) return;
+  let h = '';
+  if (bhReady && !bhClk.live && opMode === 'coherent') {
+    const file = bhRpView(), t = bhClk.t, now = bhNow();
+    const M = file ? null : bhMapMoment(), w = M ? (M.st === 'ok' ? (M.now ? 'position: now (none recorded then)' : '') : BH_MAP_WORDS[M.st] || '') : '';
+    const tm = file ? bhLocT(lrClk(lr.t), true, false) : bhTime(t, true, !bhSameDay(t, now));
+    const tip = file ? 'The map shows the file opened in the Bearings window, at its playhead - not live'
+                     : 'The map shows the Bearings window\'s moment in the past (PAST), from where the station was then - not live';
+    h = `<div class="mp-r" title="${tip}">${icon(file ? 'replay' : 'clock')}<span class="mp-t">${file ? 'File' : 'Past'} · <b>${escapeHtml(tm)}</b>${w ? ` · <span class="mp-w">${escapeHtml(w)}</span>` : ''}</span>` +
+        `<button type="button" onclick="bhGoLive()" title="${file ? 'Back to live: close the file - the window and the map show the present again' : 'LIVE: the Bearings window\'s clock back to the present - the map draws the live DoA again'}">${file ? 'Back to live' : 'LIVE'}</button></div>`;
+  }
+  if (bhMapSt.html !== h) {
+    bhMapSt.html = h;
+    el.innerHTML = h;
+    el.hidden = !h;
+  }
+}
+// bhClockSet's hook: the map follows the clock - LIVE <-> PAST redraws it at once (the live DoA back / gone), the badge's
+// time follows; the "waiting" words 300 ms after a new second was asked
+let bhMapWaitT = null;
+function bhClockMap(was) {
+  if (typeof mapDraw !== 'function') return;
+  if (was.live !== bhClk.live) { mapDraw(); bhMapBadge(); return; }
+  if (bhClk.live) return;
+  if (Math.floor(was.t) !== Math.floor(bhClk.t)) bhMapBadge();
+  clearTimeout(bhMapWaitT);
+  bhMapWaitT = setTimeout(() => { if (!bhClk.live && bhMapSeen() && bhMapKey(bhMapMoment()) !== bhMapSt.k) mapDraw(); }, 320);
+}
+// (a moment's state can change with no new moment - lost, refused: looked at twice a second while the map shows the past)
+setInterval(() => { if (bhReady && !bhClk.live && bhMapSeen() && bhMapKey(bhMapMoment()) !== bhMapSt.k) mapDraw(); }, 500);
 
 // --- the replay of the span shown (⏯ LOG REPLAY's second source) -----------------
 // Replay fetches the span the graph shows, of the panel's VFO's frequency (its
