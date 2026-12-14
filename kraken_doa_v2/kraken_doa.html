@@ -835,6 +835,20 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-gopop {width:auto;max-width:320px}
 .bh-gopop input[type="date"], .bh-gopop input[type="time"] {background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;height:26px;padding:2px 6px;font-size:12px;color-scheme:dark;min-width:0}
 .bh-gopop input:focus {border-color:var(--ac-l);outline:none}
+/* the clock's transport (bhTrRender): under the plots, across the window */
+.bh-tr {display:flex;align-items:center;gap:5px;flex:none;min-width:0;font-size:12px;color:var(--t3)}
+.bh-tr[hidden] {display:none}
+.bh-tr .btn {height:24px;display:inline-flex;align-items:center;gap:4px;padding:0 7px;flex:none}
+.bh-tr .btn[hidden] {display:none}
+.bh-tr select {height:24px;flex:none;background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;font-size:12px;padding:0 3px}
+.bh-tr .bh-clk {font-variant-numeric:tabular-nums;min-width:0;overflow:hidden;white-space:nowrap}
+.bh-tr .bh-clk .u {color:var(--t4);margin-left:4px}
+.bh-tr.past .bh-clk {color:var(--warn-t2);border-color:var(--warn-m)}
+.bh-tr .bh-navmsg {flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bh-tr .bh-livebtn {margin-left:auto;font-weight:600;letter-spacing:.5px}
+.bh-tr .bh-livebtn.on {background:var(--bad);border-color:var(--bad);color:#fff}
+.rail-btn .n.lr-n.past {background:var(--warn-d);border-color:var(--warn-m);color:var(--warn-t2)}
+@media (max-width:768px) { .bh-tr {flex-wrap:wrap;row-gap:4px} .bh-tr .bh-navmsg {flex:1 1 100%;order:9;white-space:normal} }
 .bh-navmsg {font-size:11px;color:var(--warn-t2);line-height:1.3}
 .bh-navmsg:empty {display:none}
 .bh-row .btn[hidden] {display:none}
@@ -4864,18 +4878,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div class="bh-row">
                 <!-- the time the graph shows: presets (bhSetSpan); the wheel over the graph zooms, the ruler's drag pans -->
                 <button class="btn sm bh-zoomb" type="button" id="bh-zoombtn" onclick="bhPopToggle('zoom')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-zoompop" aria-label="Time shown" title="The time the graph shows: presets. Over the graph the wheel zooms around the pointer; a drag on the time ruler, Shift + wheel or a sideways wheel moves it; touch: pinch, two fingers"><svg class="ic" aria-hidden="true"><use href="#i-span"/></svg><span id="bh-zoom-t">1 h</span><svg class="ic" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
-                <!-- go to a date and time (bhGoDo): the recording's graph only, not a replay -->
-                <button class="btn sm" type="button" id="bh-gobtn" onclick="bhPopToggle('go')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-gopop" aria-label="Go to a date and time" title="Go to a date and time: the graph centred on it (local time, as the graph shows times)" hidden><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg></button>
               </div>
-              <!-- earlier / later, and (the receiver's brg_hist.nav) the previous / next stretch heard: bhNavGo -->
-              <div class="bh-row bh-navrow">
-                <button class="btn sm" type="button" id="bh-prevh" onclick="bhNavGo(-1)" aria-label="Previous heard" title="Previous heard: the nearest stretch before the view in which the graph's signal was heard - in view, the span kept (again: the one before it)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-l"/></svg></button>
-                <button class="btn sm" type="button" onclick="bhPan(-1)" aria-label="Earlier" title="Earlier (half the span)"><svg class="ic" aria-hidden="true"><use href="#i-chev-l"/></svg></button>
-                <button class="btn sm" type="button" onclick="bhPan(1)" aria-label="Later" title="Later (half the span)"><svg class="ic" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
-                <button class="btn sm" type="button" id="bh-nexth" onclick="bhNavGo(1)" aria-label="Next heard" title="Next heard: the nearest stretch after the view in which the graph's signal was heard - in view, the span kept (again: the one after it; after the newest: Now)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-r"/></svg></button>
-                <button class="btn sm" type="button" id="bh-now" onclick="bhGoLive()" title="Follow the present (the histogram is asked again every 5 s)">Now</button>
-              </div>
-              <div class="bh-navmsg" id="bh-navmsg" role="status" aria-live="polite"></div>
               <div class="bh-row">
                 <label title="Colour scale of the histogram: the whole span (when the signal was there) or each row on its own (the bearing of weak moments too)">Scale <select id="bh-norm" onchange="bhUi.norm = this.value; bhSave(); bhDraw()"><option value="span">Span</option><option value="row">Per row</option></select></label>
               </div>
@@ -4921,6 +4924,17 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <canvas id="bh-ov" class="bh-ov" tabindex="0" role="slider" aria-label="The whole recording: where the view is" title="The whole recording of what the graph shows, oldest at the left: green where it was heard (brighter: more of the time), hatched where the receiver's answer does not reach (not known); the bracket is the graph's view. Click: the view there; drag the bracket: move it; keys: Left / Right, Home / End" hidden onpointerdown="bhOvDown(event)" onpointermove="bhOvMove(event)" onpointerup="bhOvUp()" onpointercancel="bhOvUp()" onkeydown="bhOvKey(event)"></canvas>
               <canvas id="bh-hist" tabindex="-1" aria-label="Bearing history graph"></canvas>
             </div>
+            </div>
+            <!-- the clock's transport (bhTrRender; bearing-history.md "The window as a timeline"): previous heard, play /
+                 pause, next heard, the speed, the playhead's time (a press: go to a date and time), LIVE at the right end -->
+            <div class="bh-tr" id="bh-tr" role="toolbar" aria-label="Clock">
+              <button class="btn sm" type="button" id="bh-prevh" onclick="bhNavGo(-1)" aria-label="Previous heard" title="Previous heard: the nearest stretch before the view in which the graph's signal was heard - in view, the span kept (again: the one before it)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-l"/></svg></button>
+              <button class="btn sm" type="button" id="bh-play" onclick="bhPlayToggle()" aria-label="Play" title="Play from the playhead (Space)"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg></button>
+              <button class="btn sm" type="button" id="bh-nexth" onclick="bhNavGo(1)" aria-label="Next heard" title="Next heard: the nearest stretch after the view in which the graph's signal was heard - in view, the span kept (again: the one after it; after the newest: Now)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-r"/></svg></button>
+              <select id="bh-speed" onchange="bhClockSet({speed: +this.value})" aria-label="Speed" title="How fast playing goes: 1x real time (the recorded audio is heard at 1x only)"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option></select>
+              <button class="btn sm bh-clk" type="button" id="bh-clk" onclick="bhPopToggle('go')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-gopop" title="The playhead's time - press to type a date and time to go to (local time, as the graph shows times)"><span id="bh-clk-t">--:--:--</span><span class="u" id="bh-clk-ago"></span></button>
+              <div class="bh-navmsg" id="bh-navmsg" role="status" aria-live="polite"></div>
+              <button class="btn sm bh-livebtn" type="button" id="bh-live" onclick="bhGoLive()" aria-pressed="true" title="LIVE: the present - the view follows it, the lobe plot shows the newest frame (End or L)">LIVE</button>
             </div>
             <!-- ⏯ a DoA log or a span of the recording played back (⏯ LOG REPLAY): what is loaded, the
                  signal, transport, the map's layers, the timeline, the moment's row + heat map -->
@@ -20625,9 +20639,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       }
       const err = lrReady && !!(lrLoadMsg && lrLoadMsg.err && !lrLoadMsg.seen) && !(open && infoTab === 'brg');
       const rp = err || (lrReady && (lr || (lrLoadMsg && lrLoadMsg.busy)) && !(open && infoTab === 'brg'));
-      const h = err ? icon('warn') : rp ? icon('replay') : '';
+      // (the Bearings window's clock in the past - PAST, its window open or not: its mark, a press leads back - TL_SPEC 1.5)
+      const past = !err && !rp && typeof bhClk !== 'undefined' && !bhClk.live;
+      const h = err ? icon('warn') : rp ? icon('replay') : past ? icon('clock') : '';
       if (bn.dataset.html !== h) { bn.dataset.html = h; bn.innerHTML = h; }
       bn.classList.toggle('err', err);
+      bn.classList.toggle('past', past);
+      const bt = past ? 'Bearings: PAST - the window\'s clock is at ' + bhTime(bhClk.t, true, true) + ' (its LIVE returns to the present)' : '';
+      if (bn.title !== bt) bn.title = bt;
     }
   }
 
@@ -42761,7 +42780,7 @@ try { new ResizeObserver(() => bhHeadFit()).observe($id('bh-head')); } catch (e)
 // the top line's popovers: Recording (the recording's settings) and Export
 let bhPopOn = '';
 // (each popover: its element and its button)
-const BH_POPS = {rec: ['bh-recpop', 'bh-recbtn'], x: ['bh-xpop', 'bh-xbtn'], go: ['bh-gopop', 'bh-gobtn'], zoom: ['bh-zoompop', 'bh-zoombtn']};
+const BH_POPS = {rec: ['bh-recpop', 'bh-recbtn'], x: ['bh-xpop', 'bh-xbtn'], go: ['bh-gopop', 'bh-clk'], zoom: ['bh-zoompop', 'bh-zoombtn']};
 function bhPopToggle(k) {
   if (bhPopOn === k) { bhPopClose(false); return; }
   bhPopClose(false);
@@ -42805,7 +42824,7 @@ function bhPopPlace() {
 const bhRecDismiss = popDismiss({pop: () => $id('bh-recpop'), btn: () => bhPopOn === 'rec' ? $id('bh-recbtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhXDismiss = popDismiss({pop: () => $id('bh-xpop'), btn: () => bhPopOn === 'x' ? $id('bh-xbtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhZoomDismiss = popDismiss({pop: () => $id('bh-zoompop'), btn: () => bhPopOn === 'zoom' ? $id('bh-zoombtn') : null, close: bhPopClose, place: bhPopPlace});
-const bhGoDismiss = popDismiss({pop: () => $id('bh-gopop'), btn: () => bhPopOn === 'go' ? $id('bh-gobtn') : null, close: bhPopClose, place: bhPopPlace});
+const bhGoDismiss = popDismiss({pop: () => $id('bh-gopop'), btn: () => bhPopOn === 'go' ? $id('bh-clk') : null, close: bhPopClose, place: bhPopPlace});
 // --- the window maximised (bearing-history.md, "Bigger graph, jumping to activity, an ID on every frequency") ---------
 // bhUi.max (remembered with the window's state): the Bearings window over the whole spectrum + waterfall pane - in
 // force while the panel shows the Bearings (the panel's other features keep their height; the Bearings come back
@@ -43491,6 +43510,7 @@ function bhSync() {
   }
 }
 function bhSetVfo(v) {
+  let tkLast = null;
   if (/^T\d+$/.test(v)) {
     // an earlier frequency: its history at once, the view (the one view: bhViewSet) to its last recorded second (the
     // span kept)
@@ -43498,6 +43518,7 @@ function bhSetVfo(v) {
     if (!e) { bhRenderSide(); return; }
     bhUi.tk = {id: e.track, mhz: e.mhz, t1: e.last + 1, last: e.last};
     bhViewSet(e.last + 1);
+    tkLast = e.last;
   } else {
     bhUi.tk = null;
     bhUi.vfo = v === '' ? null : +v;
@@ -43505,6 +43526,8 @@ function bhSetVfo(v) {
   bhUi.id = null; bhUi.idm = ''; bhUi.idmMhz = 0;   // (another frequency: its whole signal)
   bhSave();
   bhReconcile();
+  // (an earlier frequency: the playhead at its last recorded second - its lobe shown, nothing live to show)
+  if (tkLast !== null) bhClockSet({t: tkLast, play: false});
 }
 // a preset of the time shown (the Time shown menu): the view keeps its end (following the present: still); All - the
 // graph's subject's whole recording (bhNavBounds). A replay shown: the span of its timeline, around its playhead
@@ -43528,20 +43551,146 @@ function bhSetSpan(s) {
   bhQuery(0);
   bhDraw();
 }
-function bhPan(dir) {
-  if (bhRpView()) { const v = bhRvGet(); bhRvSet(v.a1 + dir * v.span / 2, v.span); return; }
-  const [, t1, span] = bhRange();
-  bhViewSet(Math.round(t1 + dir * span / 2));
-  bhSave();
-  bhRenderSide();
-  bhQuery(0);
-  bhDraw();
-}
-// Now (the recording: follow the present); with a replay shown the same button is All (all of the replay)
+// LIVE (the transport's right end; End or L): the clock to the present and the view following it, the zoom kept
 function bhGoLive() {
   if (bhRpView()) { bhRvSet(null); return; }
+  bhClockSet({live: true});
   bhViewSet('live');
   bhSave(); bhRenderSide(); bhQuery(0); bhDraw();
+}
+// --- the clock: LIVE / PAST - ONE owner, bhClockSet (bearing-history.md "The window as a timeline") -----------------
+// bhClk (globals block): live; t - the playhead (PAST; the receiver's clock, s); play; speed. Every change of LIVE /
+// PAST, the playhead, playing and the speed goes through bhClockSet, and it alone: renders the transport and the
+// rail's mark, starts / stops the play tick, keeps the playhead in view while playing, asks the moment at the playhead
+// (bhClockMoment) and drives the audio (bhClockAudio). Entering or leaving PAST changes nothing else - the recording,
+// the VFO's live audio, the DoA display, the map, the spectrum (R-live). The view (bhViewSet) is not the clock: a
+// pan or a zoom never moves the playhead.
+// Where playing ends: the present for a subject recorded now (playing into it becomes LIVE); the newest recorded
+// second of an earlier frequency or of an ID not heard now (bhClkEnd: paused there, "End of this recording").
+const BH_PLAY_MS = 100;   // the play tick
+let bhPlayT = null, bhPlayAt = 0, bhClkMsg = '';
+function bhClkEnd() { const B = bhNavBounds(); return B && !B.now ? B.last + 1 : null; }
+function bhClockSet(o) {
+  const was = {live: bhClk.live, t: bhClk.t, play: bhClk.play, speed: bhClk.speed};
+  let msg = null;
+  if (o.live) { bhClk.live = true; bhClk.play = false; bhClk.t = 0; msg = ''; }
+  else if (typeof o.t === 'number' && Number.isFinite(o.t)) {
+    const now = bhNow(), E = bhClkEnd();
+    let t = o.t;
+    if (E !== null && t >= E) { t = E - 1; if (o.play !== false && (o.play || bhClk.play)) msg = 'End of this recording'; o = Object.assign({}, o, {play: false}); }
+    if (E === null && t >= now - 0.5) {   // (the present: LIVE)
+      bhClk.live = true; bhClk.play = false; bhClk.t = 0; msg = '';
+    } else { bhClk.live = false; bhClk.t = t; if (msg === null) msg = ''; }
+  }
+  if (o.speed !== undefined && BH_SPEEDS.includes(+o.speed)) bhClk.speed = +o.speed;
+  if (o.play !== undefined) bhClk.play = !!o.play && !bhClk.live;
+  if (bhClk.live) bhClk.play = false;
+  if (msg !== null && msg !== bhClkMsg) { bhClkMsg = msg; if (msg) bhNavSay(msg); else if ($id('bh-navmsg') && $id('bh-navmsg').textContent === 'End of this recording') bhNavSay(''); }
+  // the play tick: only while playing
+  if (bhClk.play && !bhPlayT) { bhPlayAt = performance.now(); bhPlayT = setInterval(bhPlayTick, BH_PLAY_MS); }
+  if (!bhClk.play && bhPlayT) { clearInterval(bhPlayT); bhPlayT = null; }
+  const ch = was.live !== bhClk.live || was.t !== bhClk.t || was.play !== bhClk.play || was.speed !== bhClk.speed;
+  if (!ch) { bhTrRender(); return; }
+  bhClkChanges++;
+  if (!bhClk.live) bhPlayKeep();
+  bhTrRender();
+  if (typeof railSync === 'function') railSync();
+  if (typeof bhClockMoment === 'function') bhClockMoment(was);
+  if (typeof bhClockAudio === 'function') bhClockAudio(was);
+  bhDrawSoon();
+}
+let bhClkChanges = 0;   // (tests)
+const BH_SPEEDS = [1, 2, 4, 8];
+// the play tick: the playhead on by the real time passed x the speed (a tick late - a busy page - catches up, at most
+// a second of it)
+function bhPlayTick() {
+  const now = performance.now(), dt = Math.min(1000, now - bhPlayAt);
+  bhPlayAt = now;
+  if (!bhClk.play || bhClk.live) return;
+  bhClockSet({t: bhClk.t + dt / 1000 * bhClk.speed});
+}
+// the playhead kept in view (PAST): playing - when it leaves the view's right edge the next stretch (the playhead near
+// the left); a jump elsewhere - centred
+function bhPlayKeep() {
+  if (bhRpView() || bhGrab || bhPinch) return;
+  const [t0, t1, span] = bhRange(), t = bhClk.t, tol = span / 200;   // (tol: the view following the present moves on meanwhile)
+  if (t >= t0 - tol && t <= t1 + tol) return;
+  const to = bhClk.play && t > t1 && t - t1 < span ? t + 0.9 * span : t + span / 2;
+  bhViewSet(Math.min(to, bhNow()));
+  bhSave();
+  bhQuery(0);
+}
+function bhPlayToggle() {
+  if (bhRpView()) return;
+  if (bhClk.play) { bhClockSet({play: false}); return; }
+  // (from LIVE: playing starts at the view's start - what the graph shows, from its left edge; at the end of a
+  // recording: from the view's start too)
+  const E = bhClkEnd();
+  if (bhClk.live || (E !== null && bhClk.t >= E - 1.5)) bhClockSet({t: Math.ceil(bhRange()[0]), play: true});
+  else bhClockSet({play: true});
+}
+// the transport: what the clock is (the buttons' states, the time, LIVE lit); shown under the plots while the window
+// shows the recording (a replay has its own transport, the strip's)
+function bhTrRender() {
+  const tr = $id('bh-tr');
+  if (!tr) return;
+  const show = bhMode === 'live' && !bhRpView();
+  if (tr.hidden !== !show) { tr.hidden = !show; bhSizeDirty(); }
+  if (!show) return;
+  const pl = $id('bh-play'), sp = $id('bh-speed'), lv = $id('bh-live'), ct = $id('bh-clk-t'), ca = $id('bh-clk-ago');
+  const can = bhNavCan() && bhVfo() !== null;
+  const ph = bhClk.play ? '<svg class="ic" aria-hidden="true"><use href="#i-pause"/></svg>' : '<svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>';
+  if (pl.dataset.html !== ph) { pl.dataset.html = ph; pl.innerHTML = ph; }
+  const pt = bhClk.play ? 'Pause (Space)' : bhClk.live ? 'Play from the start of the view (Space)' : 'Play from the playhead (Space)';
+  if (tipText(pl) !== pt) { pl.title = pt; pl.setAttribute('aria-label', bhClk.play ? 'Pause' : 'Play'); }
+  if (pl.disabled !== !can) pl.disabled = !can;
+  if (sp.value !== String(bhClk.speed)) sp.value = String(bhClk.speed);
+  const live = bhClk.live;
+  if (lv.getAttribute('aria-pressed') !== String(live)) lv.setAttribute('aria-pressed', String(live));
+  lv.classList.toggle('on', live);
+  const lt = live ? (bhLive() ? 'LIVE: the present - the view follows it (End or L)' : 'LIVE: the view back to the present, following it (End or L)')
+                  : 'Back to LIVE: the present, the view following it - the zoom kept (End or L)';
+  if (tipText(lv) !== lt) lv.title = lt;
+  const now = bhNow(), t = live ? now : bhClk.t;
+  const tx = (live ? 'Live · ' : '') + bhTime(t, true, !bhSameDay(t, now));
+  if (ct.textContent !== tx) ct.textContent = tx;
+  const ago = live ? '' : ' (' + bhAgoTxt(now - t) + ')';
+  if (ca.textContent !== ago) ca.textContent = ago;
+  tr.classList.toggle('past', !live);
+}
+// how long ago, in a person's words: "12 min ago", "3 h 5 min ago", "2 days ago"
+function bhAgoTxt(s) {
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return s + ' s ago';
+  if (s < 3600) return Math.round(s / 60) + ' min ago';
+  if (s < 86400) { const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return h + ' h' + (m ? ' ' + m + ' min' : '') + ' ago'; }
+  const d = Math.round(s / 86400);
+  return d + (d === 1 ? ' day' : ' days') + ' ago';
+}
+setInterval(() => { if (bhReady && bhShown() && bhClk.live) bhTrRender(); }, 1000);   // (LIVE: the time shown is the present's)
+// The keyboard, the focus in the window (TL_SPEC 1.6; not in a field, not Space on a button): Space play / pause,
+// Left / Right one graph column (Shift: previous / next heard), Home the view's start, End or L LIVE
+function bhClockKey(e) {
+  if (bhMode !== 'live' || bhRpView() || e.ctrlKey || e.metaKey || e.altKey) return;
+  const tg = e.target, tag = tg && tg.tagName;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (tg && tg.isContentEditable)) return;
+  if (tg && tg.closest && tg.closest('.bh-idl, .bh-idf, .bh-xl, #bh-ov, .view-pop, .lr-strip')) return;   // (lists and the strip: their own keys)
+  const k = e.key;
+  if (k === ' ' || k === 'Spacebar') {
+    if (tag === 'BUTTON') return;
+    e.preventDefault(); bhPlayToggle(); return;
+  }
+  if (k === 'ArrowLeft' || k === 'ArrowRight') {
+    const dir = k === 'ArrowLeft' ? -1 : 1;
+    e.preventDefault();
+    if (e.shiftKey) { bhNavGo(dir); return; }
+    if (bhClk.live && dir > 0) return;
+    const col = Math.max(1, bhGrid().bin), t = bhClk.live ? bhNow() : bhClk.t;
+    bhClockSet({t: t + dir * col, play: false});
+    return;
+  }
+  if (k === 'Home') { e.preventDefault(); bhClockSet({t: bhRange()[0], play: false}); return; }
+  if (k === 'End' || k === 'l' || k === 'L') { e.preventDefault(); bhGoLive(); }
 }
 // --- go to a date and time; the previous / next heard (bearing-history.md, "Bigger graph, jumping to activity ...") ---
 // the recording's graph of a subject (Live, coherent mode, not a replay): where these controls act
@@ -43603,21 +43752,23 @@ function bhGoTime() {
   // whole seconds, so the offset has a fraction - the second typed is the one whose display it is, not a second early)
   return Number.isFinite(x.getTime()) ? Math.ceil(x.getTime() / 1000 + bhClockOff - 1e-6) : NaN;
 }
-// Go: the view centred on the moment (the span kept), for whatever the graph's subject is. Before the subject's
-// recording: its first second at the view's bottom, said; after its end (an earlier frequency, an ID not heard now):
-// its end, said; in the future: Now (a subject recorded now) / its end
+// Go (the time readout's popover): the playhead to the moment (PAST, playing on if it played) and the view centred on
+// it (the span kept), for whatever the graph's subject is. Before the subject's recording: its first second (at the
+// view's start), said; after its end (an earlier frequency, an ID not heard now): its last second, said; in the
+// future: LIVE (a subject recorded now) / its last second
 function bhGoDo() {
   const t = bhGoTime();
   if (!Number.isFinite(t)) { bhNavSay('Not a date and time'); return; }
   if (!bhNavCan()) return;
   bhPopClose(true);
   const B = bhNavBounds(), span = bhRange()[2], now = bhNow();
-  let end = t + span / 2, say = '';
-  if (B && t < B.first) { end = B.first + span; say = (B.id ? `${B.name}: first heard ` : 'The recording starts ') + bhTime(B.first, false, true); }
-  else if (B && !B.now && t > B.last + 1) { end = B.last + 1; say = (B.id ? `${B.name}: last heard ` : 'The recording ends ') + bhTime(B.last, false, true); }
-  else if (t >= now) { end = now; say = t > now + 1 ? 'That is in the future: now' : ''; }
+  let end = t + span / 2, say = '', to = t;
+  if (B && t < B.first) { end = B.first + span; to = B.first; say = (B.id ? `${B.name}: first heard ` : 'The recording starts ') + bhTime(B.first, false, true); }
+  else if (B && !B.now && t > B.last + 1) { end = B.last + 1; to = B.last; say = (B.id ? `${B.name}: last heard ` : 'The recording ends ') + bhTime(B.last, false, true); }
+  else if (t >= now) { bhGoLive(); bhNavSay(t > now + 1 ? 'That is in the future: LIVE' : ''); return; }
   bhNavSay(say);
   bhNavEnd(Math.min(end, now));
+  bhClockSet({t: to});
   if (t >= (B ? B.first : -Infinity) && t <= Math.min(now, B && !B.now ? B.last + 1 : now)) bhNavMarkSet(t, t);
 }
 
@@ -43719,7 +43870,7 @@ function bhNavGo(dir) {
     bhNavResumeSet(f, f.t);
   }
   if (bhNav.fly && performance.now() - bhNav.fly.at < BH_Q_LOST) return;
-  if (dir > 0 && bhLive()) { bhNav.resume = null; bhNavSay('Nothing later: the view is at now'); return; }
+  if (dir > 0 && bhLive()) { bhNav.resume = null; bhNavSay(bhClk.live ? 'Nothing later: LIVE is now' : 'Nothing later: the view is at now'); return; }
   if (key === null) return;
   const [t0, t1, span] = bhRange(), gap = Math.max(10, Math.round(bhGrid().bin)), L = bhNav.last, Q = bhNav.resume;
   bhNav.resume = null;
@@ -43781,7 +43932,7 @@ function bhNavOnNext(m) {
       bhNavSay('Nothing ' + bhNavFar(f, to) + cap + ' - press again to search further');
       return;
     }
-    if (f.dir > 0 && !m.cut && bhNavRecNow()) { bhNavSay(''); bhGoLive(); return; }   // (past the newest: Now)
+    if (f.dir > 0 && !m.cut && bhNavRecNow()) { bhNavSay(''); bhGoLive(); return; }   // (past the newest: LIVE)
     bhNavSay((m.cut ? 'None within the part searched (the receiver\'s read limit)' : f.dir < 0 ? 'Nothing earlier' : 'Nothing later') + cap);
     return;
   }
@@ -43790,6 +43941,8 @@ function bhNavOnNext(m) {
   // (in view with the span kept: centred; a stretch longer than the view - its end nearest where the press came from)
   const end = b - a <= span * 0.9 ? (a + b) / 2 + span / 2 : f.dir < 0 ? b + span * 0.05 : a + span * 0.95;
   bhNavEnd(Math.min(end, bhNow()));
+  // (the playhead to the run's start - PAST, playing on if it played: the transport's previous / next heard)
+  bhClockSet({t: a});
   // (the next press in the same direction goes on from the run's far end - "to" when the receiver says it)
   const far = onTo ? to : f.dir < 0 ? +m.t0 : +m.t1;
   bhNav.last = {key: f.key, dir: f.dir, t0: +m.t0, t1: +m.t1, from: far, end: bhRange()[1]};
@@ -45022,8 +45175,9 @@ function bhDrawHist() {
   c.clearRect(0, 0, g.w, g.h);
   const vfo = bhVfo(), V = bhGV(), t0 = V.t0, t1 = V.t1, span = V.span, mh = g.y1 - g.y0, mw = g.x1 - g.x0, rp = V.rp;
   // (a Tab stop only while it has keys to offer - a replay shown -, its label what it shows: the second review's 7)
-  const al = rp ? `Replay graph: ${lr.name}, bearings over time (Space plays, arrows step, Home / End)` : 'Bearing history graph';
-  if (g.cv.getAttribute('aria-label') !== al) { g.cv.setAttribute('aria-label', al); g.cv.tabIndex = rp ? 0 : -1; }
+  // (a Tab stop: its keys - a replay's (lrKey), else the clock's (bhClockKey))
+  const al = rp ? `Replay graph: ${lr.name}, bearings over time (Space plays, arrows step, Home / End)` : 'Bearing history graph (Space plays, Left / Right one column, Shift + Left / Right previous / next heard, Home the view\'s start, End or L: LIVE)';
+  if (g.cv.getAttribute('aria-label') !== al) { g.cv.setAttribute('aria-label', al); g.cv.tabIndex = 0; }
   if (!rp && (opMode !== 'coherent' || vfo === null || !bhStatus)) {
     const why = opMode !== 'coherent' ? (genericRtl ? 'No bearing history: generic RTL-SDRs have no coherent mode' : 'Bearing history needs the coherent mode')
               : !bhStatus ? 'No bearing history (older kraken_doa?)' : 'No VFO';
@@ -45777,10 +45931,9 @@ function bhRenderSide() {
     if (bhIsTk(v)) { if (vsel.style.width !== sw) vsel.style.width = sw; } else if (vsel.style.width) vsel.style.width = '';
     bhHeadFit();
   }
-  const now = $id('bh-now'), zt = $id('bh-zoom-t');
+  const zt = $id('bh-zoom-t');
   const RV = bhRvGet();
-  const gb = $id('bh-gobtn'), gh = !bhNavCan();
-  if (gb && gb.hidden !== gh) { gb.hidden = gh; if (gh && bhPopOn === 'go') bhPopClose(false); }
+  if (bhPopOn === 'go' && !bhNavCan()) bhPopClose(false);
   if (typeof bhNavRender === 'function') bhNavRender();
   // the Time shown button: the span shown (a replay's: of its timeline, All = all of it); the preset shown lit
   const zs = RV ? RV.span / 1000 : bhRange()[2], zall = !!(RV && RV.all), ztx = zall ? 'All' : bhSpanName(Math.round(zs));
@@ -45789,19 +45942,7 @@ function bhRenderSide() {
     const on = String(b.dataset.s === 'all' ? zall : !zall && Math.abs(+b.dataset.s - zs) < 1);
     if (b.getAttribute('aria-pressed') !== on) b.setAttribute('aria-pressed', on);
   }
-  if (RV) {
-    // a replay shown: Now is All (all of the replay)
-    const all = RV.all, nc = lr.gcuts.length, real = bhDurName(lr.gspan);
-    if (now.textContent !== 'All') now.textContent = 'All';
-    now.classList.toggle('on', all);
-    const t = (lr.gspan > 0 ? `All of the replay: ${real} of real time, first row to last` : 'All of the replay: its rows are all of one moment') + (nc ? ` (${nc === 1 ? 'one long pause' : nc + ' long pauses'} cut short, marked on the graph)` : '');
-    if (tipText(now) !== t) now.title = t;
-  } else {
-    if (now.textContent !== 'Now') now.textContent = 'Now';
-    now.classList.toggle('on', bhLive());
-    const t = 'Follow the present (the histogram is asked again every 5 s)';
-    if (tipText(now) !== t) now.title = t;
-  }
+  bhTrRender();
   // (the VFO: the live plot's - and the graph's while it shows the recording, not a replay)
   const vt = RV ? 'Whose live bearings (the live plot). The graph shows the replay - its signal is picked under the graph'
                 : 'Whose bearings: a VFO with DoA (the history of its frequency)' + (bhTkCap() ? ', or an earlier frequency - one no VFO is on now (its history only)' : '');
@@ -47723,7 +47864,9 @@ function bhIdDrawTraces(c, g, t1, span) {
     cv.addEventListener('mousedown', e => { if (e.button === 1 || e.button === 2) e.preventDefault(); });
     cv.addEventListener('auxclick', e => e.preventDefault());
   }
-  // (Esc: bhEscKey, added in the globals block)
+  // (Esc: bhEscKey, added in the globals block; the clock's keys anywhere in the window - bhClockKey)
+  $id('info-body-brg').addEventListener('keydown', bhClockKey);
+  h.addEventListener('pointerdown', () => { if (!bhRpView() && document.activeElement !== h) h.focus({preventScroll: true}); });
   if (typeof ResizeObserver === 'function') {
     let rows = 0;
     new ResizeObserver(() => {
