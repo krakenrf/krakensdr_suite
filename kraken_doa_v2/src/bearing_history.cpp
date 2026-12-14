@@ -946,6 +946,7 @@ using SK = std::pair<int64_t, int64_t>;   // (track, epoch s / minute start s)
 
 // ---- the archives as the readers see them --------------------------------------
 constexpr uint32_t TRAILER_MAGIC = 0x33544852;   // the protocol-3 trailer of a histogram ("RHT3")
+constexpr uint32_t LANE_FROM_MAGIC = 0x31464c52;  // after it, a lane's BRG_HIST_Q: where reading stopped ("RLF1" + double)
 
 bool day_files_now(const std::string& day, const std::string& store, std::vector<arch::FileInfo>* out, int* code, std::string* err,
                    std::vector<std::string>* missing = nullptr);
@@ -3020,7 +3021,7 @@ struct Worker {
     std::string hist_msg(uint32_t req, int vfo, int64_t tr, int64_t t0, int64_t t1, int rows, int frame, bool from_secs, double bin, int north, int arr,
                          uint32_t hflags, std::vector<float>& cell, std::vector<float>& marg, const std::vector<double>& mon, const std::vector<double>& onn,
                          const std::vector<int>& snr, const std::vector<double>& covn, const std::vector<double>& covd,
-                         const std::vector<uint8_t>* keep = nullptr) {
+                         const std::vector<uint8_t>* keep = nullptr, const int64_t* lane_from = nullptr) {
         float vmax = 0;
         for (int r = 0; r < rows; r++)
             for (int k = 0; k < BINS; k++) {
@@ -3073,6 +3074,12 @@ struct Worker {
         put<double>(m, static_cast<double>(at1));
         put<double>(m, static_cast<double>(trimmed));
         for (int r = 0; r < rows; r++) m += static_cast<char>(covd[r] > 0 ? std::lround(255.0 * std::clamp(covn[r] / covd[r], 0.0, 1.0)) : 0);
+        // (a lane's: where reading stopped - fix round 2, C3; after the trailer, which a page reads from the start
+        // and checks with >=: an older page never sees it)
+        if (lane_from) {
+            put<uint32_t>(m, LANE_FROM_MAGIC);
+            put<double>(m, static_cast<double>(*lane_from));
+        }
         return m;
     }
 
@@ -3222,8 +3229,10 @@ struct Worker {
     int64_t lane_rows_mins(const TrackIvs& bt, int64_t t0, int64_t t1, unsigned frames, int64_t slab, FR f, FC commit, bool* bad) {
         bool first = true;
         const int64_t m0 = t0 - 59;
-        for (int64_t hi = t1; hi > m0; hi -= slab) {
-            const int64_t lo = std::max(m0, hi - slab);
+        // (fix round 2, C2: the first slab - read whatever it costs - at most a day; the others slab long)
+        for (int64_t hi = t1, lo = 0; hi > m0; hi = lo) {
+            lo = std::max(m0, hi - (first ? std::min<int64_t>(slab, 86400) : slab));
+            if (lo - m0 < 60) lo = m0;   // (the minutes started before t0 with the slab before them: the oldest row whole)
             bool lim = false;
             for (const auto& [tr, iv] : bt) {
                 if (!meets_ivs(iv, lo, hi + 60)) continue;
@@ -3357,7 +3366,7 @@ struct Worker {
             // (rows older than `from` empty: what a cut slab left is not used - the commit never ran for it)
         }
         if (bad || lane_unknown(t0, t1)) hflags |= 2;
-        return hist_msg(req, -1, 0, t0, t1, rows, frame, from_secs, bin, north, arr, hflags, cell, marg, mon, onn, snr, covn, covd);
+        return hist_msg(req, -1, 0, t0, t1, rows, frame, from_secs, bin, north, arr, hflags, cell, marg, mon, onn, snr, covn, covd, nullptr, &from);
     }
     // BRG_HIST_AT of a lane: the second whose lobe is strongest at b (b < 0: the one nearest the middle) among the lane's
     // seconds in [t0, t1], read newest slab first within LANE_READ_MAX (and 50,000 seconds looked at): "cut" true =
@@ -6103,8 +6112,12 @@ struct Worker {
         const bool cut = lim || rd_end();
         if (bad) ok = false;
         if (r.started && !r.done) r.finish();
-        // (fix round 1, A3: the part searched meets a span whose lanes are not known)
-        if (lane_unknown(asc ? t + 1 : std::min(reached, edge), asc ? std::max(reached, edge) + 1 : t)) ok = false;
+        // (fix round 1, A3: the part searched meets a span whose lanes are not known - round 2, C1: only the part
+        // searched, up to the run found; nothing found: to where the search stopped, or the lane's far end)
+        {
+            const int64_t far = r.started ? (asc ? r.t1 : r.t0) : cut ? reached : edge;
+            if (asc ? lane_unknown(t + 1, std::max(t + 1, far) + 1) : lane_unknown(std::min(far, t), t)) ok = false;
+        }
         int64_t to;
         if (r.started) to = asc ? r.t1 : r.t0;
         else if (cut) to = reached != t ? reached : (asc ? t + 1 : t - 1);
