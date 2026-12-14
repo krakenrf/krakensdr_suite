@@ -249,8 +249,17 @@ browser dialogs, shared state only from the receiver's broadcasts).
 - **Audio lane**: in the Bearings graph (the recording's graph and a
   replay's graph) a narrow lane on the time axis shows when audio exists for
   the VFO shown (`BRG_AUD_Q` for the visible range; asked again when the view
-  changes, and while following the present).
-- **Listening**: the replay's controls get an Audio toggle (remembered per
+  changes - debounced, the newest view wins - and while following the
+  present; what is not known yet is hatched).
+- **Listening with the window's clock** (since 2026-12-15; section 8, *The
+  window's clock as the driver*): playing the Bearings window's playhead in
+  the past at 1x plays the recorded audio of the subject's track at the
+  playhead, in step, with the same rules as a replay with Audio on below
+  (the live audio silent in this browser meanwhile, Skip silence, the
+  faults on the control). Its controls sit in the window's transport,
+  beside the speed. A loaded replay keeps its own listening while the
+  window shows it - never both at once.
+- **Listening in a loaded replay**: the replay's controls get an Audio toggle (remembered per
   browser). It is offered when the replay shows this receiver's own
   recording (a span of the recording; `src.kind === 'hist'`) and the status
   has `audio`. While it is on:
@@ -299,7 +308,10 @@ browser dialogs, shared state only from the receiver's broadcasts).
 - **Download** (the Export popover): the audio of the graph's span as a file
   (`fmt=ogg`).
 
-Sync invariants (the page's part of "the audio lines up"):
+Sync invariants (the page's part of "the audio lines up"; written for a
+replay - with the window's clock as the driver they hold with `bhClk.t` for
+`lr.t`, the transport for the replay's controls and the states of section 8,
+*The window's clock as the driver*):
 
 - P1: while a replay plays with Audio on, the sample leaving the speakers
   was recorded at receiver time `lr.t` +- 150 ms. A larger error is corrected
@@ -1050,12 +1062,31 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
    starts 1.3 s behind the playhead (the pre-roll's reach, principle 5).
    A play or a seek retries a failed fetch at once (not after its back-off)
    and drops a fetch still out for another stretch.
-4. **The lane** (`baLaneDraw`) asks `BRG_AUD_Q` for the view and a quarter
-   more on each side; again when the view leaves that, when the view is
-   much narrower than what was asked, and past its final (principle 6).
-   All questions go through one queue (`baQPump`): one out at a time, one
-   every 250 ms at most, kinds by priority (Mark's own > the replay's runs
-   > the lane), a newer question of a kind replaces an unsent one.
+4. **The lane** (`baLaneDraw`, its data from ONE function, `baLineOf`).
+   A lane the graph's subject (`L<vfo>`, the lanes' wire): the lanes'
+   answer's `aud` columns (`bhLaneAud`: per column the share of seconds
+   with stored audio, -1 not known - every frequency the lane recorded,
+   across retunes), nothing asked by the line itself; `--` (-1) is drawn
+   unknown (hatched), never as no audio - a lane's activity not known, a
+   run whose chunks the store could not read, and ALL of them when the
+   receiver records audio but could not open its store (wire point 26):
+   then the transport's line says "The recorded audio cannot be read now:
+   the receiver could not open its audio store" when it begins (taken back
+   when an answer can read it again; `baLaneUnread`: aud all `--` while the
+   lane's activity is known somewhere in the view) and the speaker keeps
+   the warning. `aud` absent: no audio store, no line. Otherwise (a
+   frequency - the filter, an Earlier block -, an ID, a replay, a receiver
+   without the columns) it asks `BRG_AUD_Q` for the view and a quarter more on each side; again
+   when the view leaves that, when the view is much narrower than what was
+   asked, and past its final (principle 6). Debounced (`baLaneFeed`, since
+   2026-12-15): asked once the view stood still 300 ms, at the latest 1 s
+   after it began to move - nothing per wheel or drag step, the newest view
+   wins; the part of the view no answer covers yet is hatched. The lane's
+   track: a replay's own, else the subject's at the playhead (or the
+   present) - `bhAudTrackAt`. All questions go through one queue
+   (`baQPump`): one out at a time, one every 250 ms at most, kinds by
+   priority (Mark's own > the clock's runs > the replay's runs > the lane),
+   a newer question of a kind replaces an unsent one.
 5. **Audio only where the replay has rows** (round 2, the review's class
    1). A *stretch* of a replay is a run of its rows no farther apart than
    its pause threshold (`lr.gap`: 60 s, or 2.5 x the median spacing of a
@@ -1255,6 +1286,158 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
   Bearings window's help explains it (a canvas has no tip of its own).
 - A receiver without `audio` in its status: none of it - no control, no
   `BRG_AUD_Q`, no fetch; the replay is as before.
+
+### The window's clock as the driver (2026-12-15)
+
+The Bearings window became a timeline (*bearing-history*, "The window as a
+timeline"): one clock, `bhClk` (LIVE / PAST, the playhead `t` in the
+receiver's seconds, playing, the speed), written by `bhClockSet` alone. The
+recorded audio now follows that clock; a loaded replay (the heat map of the
+view, a file) keeps its own listening while the window shows it, until
+stage 4 removes the playing of a replay.
+
+**What changed in the section.** It has two *drivers*: the clock (`BA_CK`)
+and a loaded replay (`lr`). The session (`baS.id`) and the fetched audio
+(`baSt.id`) belong to one driver; `baDvId()` says which one drives now - the
+clock first, so there is one sound at a time. What used to be the replay's
+asks the driver: its axis (`baTOf` / `baAOf`: the clock's axis IS its time -
+no shortened pauses, no stretches), its playhead (`baHeadOf`), whether its
+fetched audio may be kept (`baKeep`) and decoded (`baDecOk`). The hooks
+into the window (outside the section, one line each): `bhClockSet` calls
+`bhClockAudio(was)` after every change of the clock - a press on Play wakes
+the page's audio there (the browser's gesture) and `baSync` follows;
+`bhReconcile` calls `baSync` (another subject, the window closed);
+`bhPlayTick` asks `baClkT()` for the playhead while a session of the clock
+exists.
+
+**The clock's session** (`baClkOn` / `baClkWant`): PAST, playing at 1x, the
+recorded audio switched on (the transport's speaker, `#bh-aud-on`,
+remembered as `kraken_ba.clk`), the window showing the recording's timeline
+(not a replay, not drive mode) in coherent mode, the socket open, the
+receiver keeping audio around the playhead (`oldest` - 5 s ... `newest` +
+5 s - a page that never recorded audio keeps its live audio while playing),
+a track at the playhead, the pointer not holding the playhead (a scrub), the
+page's audio running and its clock moving. While it runs the play tick takes
+the playhead from the speaker clock (`baClkT`: `baPos` of principle 1 at the
+speaker time; held at the session's start until the audio under it is known,
+1.5 s at most) and writes it through `bhClockSet` - so the clock keeps one
+writer and the lobe asked at the playhead and the sound are two readings of
+one clock. Where nothing was recorded `baPos` runs 1:1 on, silent, and a
+stored run that comes is scheduled at the speaker time the playhead reaches
+it: the audio joins without a jump. Anything else that moves the playhead (a
+click, a scrub, a key, previous / next heard, Go) leaves `bhClk.t` where the
+session did not put it (`!== baS.lastT`): `baSync` ends the session and
+starts one there (P2 by construction, as principle 2). The track:
+`bhAudTrackAt(t)` - a lane (`L<vfo>`): the track of the lane's block at t
+(`bhLaneTrackAt`: before a retune the earlier frequency's; none in a merged
+or not known stretch or between blocks). The lanes' answer covers the view:
+past the lane's last block, or outside the answer (the playhead moved out
+of the view, the answer for the new view not here yet), the track the VFO
+records now, from that track's first second on - a stand-in only: a VFO
+back on a frequency it had before gets that frequency's old track again,
+whose `first` is the old one (so the status' `first` cannot tell where the
+lane's current block begins); the frequency filter or an Earlier block
+(`T<track>`): that track; a picked ID: its frequency's; an ID on every
+frequency: the track it was heard on at t (where two hold t, the one the
+moment shown names, else the newest); a receiver without the lanes' wire:
+the VFO's frequency. A track change under the playhead (a retune's block
+boundary) ends the session and starts one on the new track.
+
+**Fetching for the clock**: as principle 3, from the playhead; while paused
+only once the playhead stood still 400 ms (`BA_STILL`) - one fetch ahead,
+nothing decoded; nothing at 2x - 8x, in LIVE, with the window closed or the
+recorded audio off (what was fetched is kept while PAST in the window - a
+pause, a scrub, 2x - and dropped otherwise). A fetch that fails is said in
+the transport's line and on the speaker in a person's words - "the receiver
+did not answer" (the network), "the receiver did not send the audio in
+time" (the 6 s timeout), the receiver's status otherwise - "- trying again",
+and asked again (principle 7's back-off; a play or a jump at once).
+
+**Skip silence** (`#bh-skip`, shared with the replay's): the clock's runs
+(`baCr`: `BRG_AUD_Q` kind `ck` from 2 s behind the playhead to an hour ahead,
+asked like the replay's - P6) and the fetched chunks; every stored chunk is
+heard (the clock's timeline is real time - principle 5's stretches do not
+apply). The jump is a write of `bhClockSet` (a new session there). Where
+nothing is heard from the playhead up to the receiver's final and that
+final is the present (a subject recorded now - `baClkToNow`) the jump goes
+to the present: LIVE - at 1x the playhead would trail the present by the
+silence for ever. "The present" is measured when the runs arrived: the
+final within 4 s of the page's present at that moment (`BA_FIN_NOW`; the
+receiver's final trails its present by its 2 s hold and 1 s commit), the
+answer at most 3 s old (`BA_FIN_AGE`; the runs are asked again about every
+2 s). The first rule (within 3 s of the page's present now) was seldom
+true with that lag: playing from 45 s back the playhead waited ~5 s behind
+the present in a silence until a lucky tick (the test's 120 s ran out in 2
+of 4 runs; a trace: the final 3.5 - 5 s behind the page's present at most
+ticks).
+
+**What the user hears** (the rule of a replay with Audio on, section 5 -
+one voice at a time, the one the window shows):
+
+| The window's clock | Heard in this browser |
+|---|---|
+| LIVE | the live audio, as always |
+| PAST, paused | the live audio (one fetch ahead of the playhead, nothing decoded) |
+| PAST, playing 1x, the recorded audio on, audio kept at the playhead | the recorded audio of the subject's track at the playhead; the live audio silent (nothing sent to the receiver: what it records and other browsers hear is unchanged) |
+| ... where nothing was recorded (a gap, a squelch closed) | silence - the session goes on; Skip silence jumps it |
+| PAST, playing 2x - 8x | the live audio (the recorded audio is heard at 1x only; nothing fetched) |
+| PAST, playing, the recorded audio off, or no audio kept around the playhead | the live audio |
+| a scrub held, the window closed (the clock plays on), drive mode, the socket closed (the clock pauses) | the live audio; the recorded audio from the playhead again when it ends |
+| a loaded replay is the graph | the replay's own Audio (its strip), as before; the clock's transport is hidden |
+
+Why the live audio is silent while the past is heard: two voices at once
+cannot be told apart, and the window shows the past one's bearing; the
+muting is local to the page, so R-live (entering PAST changes nothing
+outside the window: the recording, the VFO's live audio on the receiver,
+the DoA display, the map) holds - entering PAST paused, or at 2x, changes
+nothing at all. Within a session the live audio stays silent across a gap
+of the recording: switching to the present between two past calls would
+mix the present into what is listened to.
+
+**The invariants with the clock** (P1 - P7 of section 5, principles 1 - 13):
+P1 the playhead the tick writes is the speaker clock's (measured below); as
+drawn it is at most one tick (100 ms, `BH_PLAY_MS`) and a frame behind the
+sound. P2 pause, a jump, a scrub, another speed, LIVE, another subject, the
+window closed, the socket closed, the speaker off: the session ends in the
+same call (silent within the 2 ms fade) and the next starts from the
+playhead. P3 nothing where no audio is stored, nothing paused. P4 the
+watchdogs as before; no session means the tick moves the playhead (the
+clock never waits longer than the 1.5 s hold); the autoplay rule: Play is
+the gesture - if the browser still holds the page's audio the transport's
+line says "The browser holds the page's audio: press the speaker beside
+the speed ...", and a press on the speaker (a gesture) starts it. P5, P6
+unchanged (the clock's store and runs have the same horizons). P7: the two
+buttons sit beside the speed and give way first: while the transport line
+has no room for them Skip silence is not shown, then neither (their states
+kept). Measured, not by width breakpoints (`baFit`: a ResizeObserver on the
+line and its items, the classes set in the next frame - the line's items
+vary since the lanes: the lane, zoom and frequency buttons, the filter
+chip, PAST's long clock text); the first version's container query (440 /
+400 px of transport) went with the lanes' merge. They add nothing to a
+line that spills without them (1280 x 720 and 1024 x 700 with the lanes'
+buttons: the lanes' to fit, not the audio's); on a phone the line wraps by
+design (`.bh-tr` wraps under 768 px) and shows both.
+Principle 10: pointing at the graph never moves the clock's playhead (only
+a press does), so hover needs no rule. Principle 11: the moment shown at the
+playhead is that second's own (`BRG_HIST_AT` / `_ATS` - nothing held for
+30 s as a replay does), so a call's first half second shows "nothing heard
+then", not the previous call's row - by construction, not measured. Mark
+(principle 8) stays with a loaded replay.
+
+**Decoding in slices** (since the lanes' merge): `baPump` decodes at most
+`BA_DEC_SLICE` (1 ms) in one task, then yields (`setTimeout` 0) - between
+chunks and between a chunk's frames; a store or chunk gone meanwhile resets
+the decoder at the next chunk (its state is half way). Before, a fetch's
+burst was decoded in one task: 2.5 - 4 ms, and at 2560 x 1440 ratio 1 the
+wheel step whose interval it fell in went over 5 ms (5.2 - 5.8; without the
+recorded audio 3.0). The first sound after a seek is the first chunk's
+decode, as before.
+
+**Measured** (2026-12-15, the test receiver of `tl-rx` with the fake
+heimdall's time-coded tone, headless Chromium with a fake audio device; the
+measure of the audio job: the playhead when a tone change leaves the
+speakers less the change's recorded time): see the test history below,
+*The clock as the driver*.
 
 ### How it was tested (2026-12-04)
 
@@ -1554,3 +1737,107 @@ to activity, the maximised window) and the decoder secrets (`decoder-secrets.md`
   sessions unchanged (38 / 38, 21 / 21, 53 / 53, 13 / 13, 40 / 40, live P25 25 / 25 + 12 / 12, two frequencies
   24 / 24 + 18 / 18). NOT run again here: this feature's own suites of sections 7 and 8 (the timing, pairing,
   loss, sandbox and page-property tests) - their harness lives in the audio job's scratch.
+
+### The clock as the driver: how it was tested (2026-12-15)
+
+A clean build of `tl-rx`'s receiver (no C++ change in this piece) with the fake heimdall of the audio job (the
+time-coded tone: 500 + 50 x (s mod 20) Hz in second s; D1 always keyed, D0 and D2 keyed in random calls - gaps),
+`BRG_AUD:1`; the page in headless Chromium, muted, with a fake audio device (`--disable-audio-output`: a moving
+context clock; with `--mute-audio` alone the context's time stands still - the stall watchdog then ended the
+session and said so, as it should). The measure of the audio job (section 8, *How it was tested*): an
+AudioWorklet tap on the recorded audio's output (Goertzel over 40 ms every 10 ms) and a per-frame log of `bhClk.t`
+with the speaker time; for every tone change heard, the playhead at the speaker time it left less the change's
+recorded time (the stored chunks decoded by the test, `kba.py`). The scripts are not in the repository.
+
+- In step: D1 for 90 s at 1x - 83 tone changes, median 5.3 ms, p95 5.4 ms, max 5.4 ms (an earlier run: 80, median
+  1.3, max 8.7 - the error is a constant per session, a few ms), no drift (0.000 ms per s over 89 s), the
+  playhead 90.2 s in 90.5 s; the session heard and the live audio muted at every look; no jump. As drawn (the
+  playhead at each animation frame against the sound leaving then) it trails by the play tick's age: median 41 ms,
+  p95 90 ms, max 93 ms - P1's 150 ms holds.
+- Across gaps (D2, 40 s): every tone change within 10 ms on both sides of each gap; no sounding 10 ms window
+  outside the stored audio (of 1285 and 3378); Skip off: no jump; Skip on: 8 jumps, forward only (3.6 - 19.5 s),
+  101 s of the recording played in 40 s; playing into the present with Skip on: LIVE, the recorded audio
+  stops, the live audio back.
+- Pause (a real click on Play), a jump, a real scrub, another subject, 2x, the window closed, the socket closed:
+  0 s of sound after the action; a new session in step after a jump (first sound 0.01 - 0.1 s after it), after
+  the scrub's release, the window opened again, a press on Play after the reconnect (PAST kept, paused); 2x and the
+  closed window fetch nothing; paused, five moves of the playhead 200 ms apart cause one fetch.
+- An earlier frequency (VFO 0 retuned away): its own track heard in step (46 changes, max 6 ms), its end paused
+  with "End of this recording". An every-frequency subject (stood in: `bhXOn` / `bhXW` - the IDs' own code then
+  logs errors for a view it has no data for; they are the stand-in's): `bhAudTrackAt` gives the track the time
+  lies on, the session went D1 -> D2 at the boundary, in step on both.
+- A4: the heat map loaded while the clock's audio played - the clock's session ended, the replay's own Audio
+  played alone, closing it brought the clock's back; never two sessions.
+- Faults: a fetch the network refused - "The recorded audio could not be fetched: the receiver did not answer -
+  trying again" (the speaker's warn icon, its title "press to try again"), asked again; a fetch that hangs - "...
+  did not send the audio in time ..." after 6 s; the network back - heard, the fault gone.
+- A deletion (`BRG_AUD_DELETE` from another client) while listening: seen 0.9 s after it was sent (the next
+  status), silent from then, the clock playing on.
+- The autoplay rule (one run WITHOUT `--autoplay-policy=no-user-gesture-required`): a real click on Play starts the
+  page's audio and the recorded audio; playing started without a gesture says "The browser holds the page's
+  audio: press the speaker beside the speed ..." and a click on the speaker starts it.
+- The audio line (A3): 30 Shift + wheel steps over 2.5 s asked 2 questions (at most one per second while the
+  view moves), then one for the view where it stopped (the view and a quarter more each side).
+- Budgets with the recorded audio playing (TL_SPEC 6; maximised; the page's work per event incl. the draws and
+  the audio's timer work in its interval), median / p95 ms: 1600 x 1000 ratio 1 a wheel step 2.0 / 4.5, a ruler
+  drag step 1.1 / 3.9 (max 5.5); ratio 2 1.9 / 2.3, 1.5 / 2.4; 2560 x 1440 ratio 1 2.4 / 3.5, 1.2 / 4.3; ratio 2
+  2.2 / 2.6, 1.2 / 2.4. An event in whose interval an answer arrived carries that answer's work (p95 up to 27 ms
+  at 2560 x 1440, the graph's image built anew - as stage 1 measured). The audio's own work per timer call:
+  median 0.1 - 0.2 ms, p95 0.5 - 2.5, max 3.6.
+- The transport with the two buttons: one line, nothing spilling, its height unchanged at 1280 and 1366 px; at
+  1024 px in PAST (the long clock) the buttons gave way; on a phone (390 px) it wraps (by design).
+- Mutants, one per rule, each run against the test that guards it: 12 of 13 killed - the session not ended when
+  not wanted (pause), 2x heard, the window closed still heard, a jump not ending the session, another subject
+  keeping its track, the play tick alone moving the playhead, the live audio not muted, the clock's audio while a
+  replay is the graph (A4; a first version of this mutant was equivalent - `bhNavCan` already excludes a
+  replay), the browser's words for a failed fetch, a fetch at every paused move, the audio line undebounced,
+  Skip silence never reaching the present. Alive: Play not waking the page's audio itself - equivalent while
+  the live audio flows (its packets resume the context once the page has had a press); it matters only with the
+  top bar's audio off, where the recorded audio is muted too.
+
+Not tested: a Pi; the receiver of 804a3c4a (R-old) with this page's audio; real hardware audio; the hidden browser
+tab (its timers; by code: the play tick and the 100 ms timer go on); the principle-11 claim (by construction).
+
+### The clock with the lanes: merged and tested again (2026-12-15)
+
+`tl-lanes-s2` and `tl-rx` (to 953947c3) merged into the audio's branch; the TEST receiver built from the merged
+tree, a fresh store each time it was rebuilt. What changed for the audio: the track heard (`bhAudTrackAt`) and the
+audio line (`baLineOf`) come from the lanes (above, principle 4 and the clock's session); the transport's buttons
+give way by measure (`baFit`); Skip silence into the present measured when the runs arrived (`BA_FIN_NOW` 4 s,
+`BA_FIN_AGE` 3 s); decoding in 1 ms slices; the unreadable store said (point 26). The tests that drove the VFO
+select now use the lane or the frequency filter.
+- `c1` 45 of 45 (`fin10_c1`): in step at 1x on D1 (75 tone changes, every one within 5.7 ms; drift -0.016 ms/s),
+  gaps (0 sounding windows outside stored audio), Skip silence (9 jumps), pause, jump, scrub, subject, 2x, the
+  window closed, into the present, reconnect.
+- `c2` (`fin8_c2` 37 of 37; `fin10_c2` 35 of 37 - a budget's sample of 9 events, under the 10 asked for, and the
+  fault's "asked again" in a 4 s window the back-off's 1 / 2 / 4 s can fall between: the window is 6 s now - `fin11_fault` 6 of 6): an
+  earlier frequency through the filter, the IDs, a replay (A4), faults, the audio line's questions with the filter as
+  subject, the fit, the budgets; `lanert` - D2 retuned live: its lane two blocks (track 2, then 5), `bhAudTrackAt`
+  [2, 5] either side, the session followed them [2, 5], in step on both sides (12 tone changes, max 7.9 ms), the line
+  from the lanes' columns with no `BRG_AUD_Q` of its own.
+- Skip silence into the present: the first rule (the final within 3 s of the page's present) failed the test's 120 s
+  in 2 of 4 runs; the new one reached LIVE in 4 of 4 runs (~30 s each; a trace: LIVE after 14 s). The mutant that
+  puts the first rule back survived its one run (it fails only part of the time); "never into the present" killed.
+- The fit (`fin4_c2`): with the audio buttons the line spills no more than without them at 1280 x 720, 1366 x 768,
+  1024 x 700, 1600 x 1000 (at 1366 Skip silence gives way, at 1280 / 1024 both - the lanes' buttons alone spill
+  there: 553 px in 518 / 382); a phone wraps. Mutant (no giving way) killed.
+- Budgets with the recorded audio playing, maximised, median / p95 ms (`fin10`): 1600 x 1000 ratio 1 wheel 1.7 / 2.4,
+  drag 1.5 / 2.4; ratio 2 1.9 / 2.2, 0.9 / 1.9; 2560 x 1440 ratio 1 2.6 / 4.0, 1.6 / 2.8; ratio 2 2.4 / 2.7, 1.6 /
+  2.3. Before the decoding slices 2560 ratio 1's wheel had p95 5.2 - 5.8 (without the recorded audio 3.0).
+- The unreadable store (`probe_unread`, `bhLaneAud` stood in with every column -1): said in the transport's line,
+  the speaker warns; taken back when the real answer is back; nothing said with the real answer.
+- Mutants (`fin3_mut`, `fin4_mut`, `fin9_mut`): another subject keeping its track, a jump not ending the session,
+  the live audio not muted, the clock's audio with a replay, a lane's blocks not used for the track, the line not
+  fed from the lanes' columns, the buttons not giving way, Skip silence never into the present - all killed.
+- The lanes' fake-receiver suites on this page: `t_p1` 14, `t_p2` 19, `t_p3` 31 every run; `t_ln` 33 in some runs,
+  in others one of two checks fails - "the filter: blocks lit / dim" and "closed D2: its moment's frequency" (the
+  moment answer without `mhz`) - the same on the page before this round's changes (`page_head`): the fake's timing,
+  not the audio.
+- Found on the way, the receiver's (fixed in `tl-rx` a97ff952): a live retune merged the lane's blocks into one
+  (`k` 2-3) over the whole view - `bhLaneTrackAt` 0, nothing heard.
+
+- On the receiver tip ee1da109 (merged; rebuilt, a fresh store - `fin12`): in step, gaps, pause, into the present
+  23 of 23; the lane across a retune and the faults 10 of 10; the unreadable store's words 3 of 3.
+
+Not tested here: a real store that cannot be opened (the page's side of point 26 by a stand-in only); points 21 -
+25, 27, 28 beyond the runs above (the lanes' and the receiver's).

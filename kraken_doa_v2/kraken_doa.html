@@ -884,6 +884,16 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-tr.f5 .bh-clk .u {display:none}
 .bh-tr.f6 {flex-wrap:wrap;row-gap:4px}
 @media (max-width:768px) { .bh-tr {flex-wrap:wrap;row-gap:4px} .bh-tr .bh-navmsg {flex:1 1 100%;order:9;white-space:normal} }
+/* the recorded audio with the clock (🔊 BEARING AUDIO): Audio, Skip silence */
+.bh-tr .bh-aud {display:inline-flex;gap:2px;flex:none}
+.bh-tr .bh-aud[hidden] {display:none}
+.bh-tr .bh-aud .btn {padding:0 5px}
+.bh-tr .bh-aud .btn.w {color:var(--warn-t2);border-color:var(--warn-m)}
+.bh-tr .bh-aud .btn[aria-disabled="true"] {opacity:.55}
+/* (they give way first - P7: a transport line with no room for them - the window at 1024 px, PAST's longer clock, the
+   lanes' buttons - drops Skip silence, then both (baFit, measured); their states stay as they were. Under 768 px the
+   transport wraps: both shown) */
+.bh-tr .bh-aud.n1 #bh-skip, .bh-tr .bh-aud.n2 {display:none}
 .bh-navmsg {font-size:11px;color:var(--warn-t2);line-height:1.3}
 .bh-navmsg:empty {display:none}
 .bh-row .btn[hidden] {display:none}
@@ -4982,6 +4992,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <button class="btn sm" type="button" id="bh-play" onclick="bhPlayToggle()" aria-label="Play" title="Play from the playhead (Space)"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg></button>
               <button class="btn sm" type="button" id="bh-nexth" onclick="bhNavGo(1)" aria-label="Next heard" title="Next heard: the nearest stretch after the view in which the graph's signal was heard - in view, the span kept (again: the one after it; after the newest: Now)" hidden><svg class="ic" aria-hidden="true"><use href="#i-heard-r"/></svg></button>
               <select id="bh-speed" onchange="bhSpeedSet(this.value)" aria-label="Speed" title="How fast playing goes: 1x real time (the recorded audio is heard at 1x only)"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option></select>
+              <!-- the recorded audio with the clock (a receiver with brg_hist.audio - 🔊 BEARING AUDIO, baClkRender): Audio, Skip silence -->
+              <span class="bh-aud" id="bh-aud" hidden><button class="btn sm" type="button" id="bh-aud-on" onclick="baClkToggle()" aria-label="Recorded audio" aria-pressed="true" title="Recorded audio: heard while playing at 1x"><svg class="ic" aria-hidden="true"><use href="#i-speaker"/></svg></button><button class="btn sm" type="button" id="bh-skip" onclick="baClkSkip()" aria-label="Skip silence" aria-pressed="true" title="Skip silence"><svg class="ic" aria-hidden="true"><use href="#i-skipsil"/></svg></button></span>
               <button class="btn sm bh-clk" type="button" id="bh-clk" onclick="bhPopToggle('go')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-gopop" title="The playhead's time - press to type a date and time to go to (local time, as the graph shows times)"><span id="bh-clk-t">--:--:--</span><span class="u" id="bh-clk-ago"></span></button>
               <button class="btn sm bh-zoomb" type="button" id="bh-zoombtn" onclick="bhPopToggle('zoom')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-zoompop" aria-label="Time shown" title="The time the graph shows: presets. Over the graph the wheel zooms around the pointer; a drag on the time ruler, Shift + wheel or a sideways wheel moves it; touch: pinch, two fingers"><svg class="ic" aria-hidden="true"><use href="#i-span"/></svg><span id="bh-zoom-t">1 h</span><svg class="ic" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
               <!-- select a range (bhSelModeSet; bearing-history.md "The map, ranges, files (stage 4)"): on, a drag on the graph or a
@@ -6373,12 +6385,14 @@ let lr = null, lrOpen = false, lrReady = false;
 // 🔊 the bearing audio (see 🔊 BEARING AUDIO): per browser the replay's Audio toggle and Skip silence
 // (localStorage kraken_ba); baLane: the newest answer for the Bearings graph's audio lane {track, t0, t1,
 // res, runs} (bhDrawHist draws it)
+// (clk: the recorded audio follows the window's clock - heard while playing in PAST at 1x; on by default)
 const baUi = (() => {
-  const d = {on: false, skip: true};
+  const d = {on: false, skip: true, clk: true};
   try {
     const s = JSON.parse(localStorage.getItem('kraken_ba') || '{}') || {};
     if (typeof s.on === 'boolean') d.on = s.on;
     if (typeof s.skip === 'boolean') d.skip = s.skip;
+    if (typeof s.clk === 'boolean') d.clk = s.clk;
   } catch (e) {}
   return d;
 })();
@@ -6393,7 +6407,13 @@ let baReq = 0, baQFly = null, baQLast = 0, baQT = 0, baQSent = 0, baLaneAsked = 
 // seen by `oldest` / `bytes`); baCk: a speaker clock that stood still (P4); baMk: Mark's state (its runs, the run
 // heard last, the timeframes it made)
 let baFin = -Infinity, baAudPrev = null, baCk = null, baMk = null, baQLostT = 0;
-const baQWant = {mk: null, rp: null, lane: null};
+const baQWant = {mk: null, ck: null, rp: null, lane: null};
+// The audio's driver (🔊 BEARING AUDIO, "The window's clock as the driver"): the window's clock (BA_CK) or a loaded
+// replay (its lr object) - a session (baS.id) and the fetched audio (baSt.id) belong to one. baCr: the clock's runs
+// around the playhead (BRG_AUD_Q - Skip silence); baLaneW: the audio line's wanted question (debounced); baLoaded:
+// the section is evaluated (hooks called from earlier code wait for it)
+const BA_CK = {k: 'clk'};
+let baCr = null, baLaneW = null, baLaneWT = 0, baLoaded = false;
 // the tip of a row shown as an earlier one (a voice is never shown with another transmission's bearing: baRowOld)
 const BA_OLD_TIP = 'A row from before the transmission heard now: its first row comes a moment after its audio starts (about half a second) - until then this bearing is not this voice\'s';
 // What the Bearings window shows (stage 4 - the Live | File switch and its remembered kraken_bh_mode are gone): 'file'
@@ -43880,7 +43900,8 @@ function bhHelp() {
     '<b>Lanes</b> under the graph: one per decimator (D0, D1, …), a block per frequency - press a lane to select it, a block\'s frequency to show that frequency on every lane (its chip in the transport removes it). ' +
     '<b>IDs</b>: the thin rows under the selected lane, one per ID heard on it (the IDs button: all of them, searchable). Press a row, a chip beside the lobe or an entry of the list to <b>pick</b> the ID: ' +
     'the graph, the lobe, the map and previous / next heard then follow it on every frequency; the x of its chip in the transport lets go.<br>' +
-    'The violet line under the row (when the receiver records audio with the bearings): when the VFO\'s audio was recorded. ' +
+    'The violet line under the row (when the receiver records audio with the bearings): when the VFO\'s audio was recorded (hatched: not known yet). ' +
+    '<b>Playing</b> at 1x plays it in step with the playhead - the live audio is silent meanwhile (the speaker beside the speed: the recorded audio on / off; the next button: Skip silence). ' +
     'A replay with <b>Audio</b> on plays it in step; <b>Mark</b> (M) puts the transmission heard last into the selected timeframes - the lane lights it in amber.<br>' +
     '<b>A recording file</b> (the ... menu: Open a recording file…; or a log dropped here or on the map): the timeline shows ' +
     'the file - its signal, on its own timeline (long pauses shortened, marked with their length), "File: name" over it; the transport plays it, point or click to go there. ' +
@@ -43998,6 +44019,7 @@ function bhReconcile() {
   bhApplyView();
   bhRenderSide();
   bhDraw();
+  if (baLoaded) baSync();   // (the recorded audio follows the subject and the window at once - 🔊 BEARING AUDIO)
 }
 // a moment is alive while its VFO exists and watches the same track as when the
 // moment was taken (not after a retune / removal). A VFO the status does not list
@@ -44365,7 +44387,11 @@ function bhPlayTick() {
   const now = performance.now(), dt = Math.min(1000, now - bhPlayAt);
   bhPlayAt = now;
   if (!bhClk.play || bhClk.live || bhScrub) return;   // (the pointer holds the playhead: bhScrubTo)
-  bhClockSet({t: bhClk.t + dt / 1000 * bhClk.speed});
+  // (a file - or its lists - in the window: the recording's clock is left where it was, playing or not, and goes on
+  // when the file closes; neither the tick nor the recorded audio moves it meanwhile - the transport is the file's)
+  if (bhModeNow() !== 'live') return;
+  const ta = typeof baClkT === 'function' ? baClkT() : null;   // (the recorded audio heard: its speaker clock moves the playhead - 🔊 BEARING AUDIO)
+  bhClockSet({t: ta !== null ? ta : bhClk.t + dt / 1000 * bhClk.speed});
 }
 // the playhead kept in view (PAST): playing - when it leaves the view's right edge the next stretch (the playhead near
 // the left); a jump elsewhere - centred
@@ -48814,10 +48840,13 @@ function bhIdSubDraw(c, g, t1, span) {
 // 🔊 BEARING AUDIO (bearing_audio.cpp; docs/dev/bearing-audio.md - its sections 5 and 8)
 // ================================================================
 // The audio recorded with the bearing history: the recording controls (brg_hist.audio: BRG_AUD,
-// BRG_AUD_MB, BRG_AUD_DELETE), the audio lane in the Bearings graph (BRG_AUD_Q), listening to a
-// replay of the recording in step with its playhead (GET bearing_audio, KBA1), Skip silence, Select
-// by ear and the Download (fmt=ogg). A receiver without `audio` in its status: none of it - no
-// control, no question, no fetch. The state is in the globals block (baUi, baLane, baS, baSt ...).
+// BRG_AUD_MB, BRG_AUD_DELETE), the audio line in the Bearings graph (BRG_AUD_Q), listening in step
+// with the window's clock (PAST, playing at 1x - "The window's clock as the driver") or with a loaded
+// replay's playhead (GET bearing_audio, KBA1), Skip silence, Select by ear (a replay) and the Download
+// (fmt=ogg). A receiver without `audio` in its status: none of it - no control, no question, no fetch.
+// The state is in the globals block (baUi, baLane, baS, baSt, baCr ...). One driver at a time (baDvId):
+// the clock's when its audio is in force, else a replay's with its Audio on - a session (baS.id) and the
+// fetched audio (baSt.id) belong to one driver.
 const BA_HOLD = 1500;        // after a start / seek while playing: the playhead waits this long at most for the audio under it
 const BA_LEAD = 0.06;        // s: a session's clock starts this far ahead of the context's time (the first source can start there)
 const BA_MARGIN = 0.025;     // s: a source is never started closer to the context's time than this
@@ -48848,9 +48877,119 @@ function baCtxOk() { const c = baCtx(); return !!(c && c.state === 'running'); }
 function baCtlShown() { return !driveOn && bhReady && bhShown() && !!lr && lrModeOf(lr) === bhModeNow(); }
 // the replay is to be heard now (not while the speaker clock stands still - baCk, P4)
 function baWant() { return baOn() && !!lr.playing && lrSeen() && baCtlShown() && baCtxOk() && !baCk; }
-// sound of the replay is being heard (a session exists): no hover scrub over the graph (bhHistScrub)
-function baHeard() { return !!baS; }
-function baSave() { try { localStorage.setItem('kraken_ba', JSON.stringify({on: baUi.on, skip: baUi.skip})); } catch (e) {} }
+// sound of the replay is being heard (a session of the replay exists): no hover scrub over the graph (bhHistScrub)
+function baHeard() { return !!baS && baS.id === lr; }
+function baSave() { try { localStorage.setItem('kraken_ba', JSON.stringify({on: baUi.on, skip: baUi.skip, clk: baUi.clk})); } catch (e) {} }
+
+// --- the window's clock as the driver (bearing-audio.md, "The window's clock as the driver") -----------------------
+// While the window's clock is PAST and playing at 1x, the recorded audio of the subject's track at the playhead
+// (bhAudTrackAt) is heard in step with it: the session's speaker clock moves the playhead (baClkT, asked by the play
+// tick bhPlayTick - written through bhClockSet, the clock's one writer), through silence too, so the sound and the
+// playhead are two readings of one clock; where no session can be (no track then, no audio kept then, the page's
+// audio held by the browser, the output stalled) the play tick moves it on its own. bhClockSet's hook bhClockAudio
+// and bhReconcile (the subject, the window) call baSync: a session stops at once on a pause, a seek (any write of
+// the playhead but the session's own), a speed other than 1x, LIVE, another subject or track, the window hidden or
+// showing a replay, the socket closed. Paused in PAST at 1x one fetch ahead of the playhead is made once it stood
+// still BA_STILL (Play then starts at once); nothing is fetched or decoded in LIVE or for a window nobody sees.
+const BA_STILL = 400;       // ms: the playhead standing still this long while paused - the fetch ahead of it is made
+const BA_CR_W = 3600000;    // ms: the clock's runs (Skip silence) asked this far ahead of the playhead
+let baStill = {t: NaN, at: 0}, baClkRendered = '', baClkSaid = '';
+// the subject's track at time t (s) - the audio the clock plays there; null: none. A lane (L<vfo>): its block's at t
+// (bhLaneTrackAt - before a retune the earlier frequency's); the frequency filter / an Earlier block: its track; a
+// picked ID: its frequency's; an ID on every frequency: the one it was heard on at t
+function bhAudTrackAt(t) {
+  const v = bhVfo();
+  if (v === null) return null;
+  if (bhXOn()) {   // (an ID on every frequency: the frequency it was heard on then - two at once: the one the moment shown names)
+    const W = bhXW();
+    if (!W) return null;
+    const on = W.tracks.filter(e => +e.first - 1 <= t && t < +e.last + 2);
+    if (!on.length) return null;
+    const m = bhPin && Number.isFinite(bhPin.xmhz) ? on.find(e => bhIdSameMhz(+e.mhz, bhPin.xmhz)) : null;
+    const e = m || on.reduce((a, b) => +b.first > +a.first ? b : a);
+    return +e.track > 0 ? +e.track : null;
+  }
+  const ok = tr => Number.isSafeInteger(+tr) && +tr > 0 ? +tr : null;
+  if (bhIsTk(v)) return ok(bhTkId(v));   // (the frequency filter, an Earlier block: its track)
+  if (bhIdPickOn() && !bhIdOver()) { const S = bhIdSubj(); return S ? ok(S.track) : null; }   // (a picked ID: its frequency's)
+  const s = bhVfoStatus(v), now = s ? ok(s.track) : null;   // (a receiver without the lanes' wire: the VFO's frequency)
+  if (!bhLnOn()) return now;
+  // a lane: its block at t - the frequency it recorded then (merged / not known / between blocks: none). The lanes'
+  // answer covers the view: past its last block, or outside the answer (the playhead moved out of the view, the
+  // answer for the new view not here yet), the frequency the VFO records now from its track's first second on (a
+  // stand-in: a track is reused when a VFO comes back to a frequency, its first is the older one)
+  const tr = ok(bhLaneTrackAt(t));
+  if (tr) return tr;
+  const A = bhLn.ans, L = bhLnSel();
+  let end = -Infinity;
+  if (L) for (const b of L.blocks) end = Math.max(end, b.t1);
+  if (A && t >= A.t0 && t < A.t1 && t < end) return null;
+  return now !== null && t >= +s.first - 1 ? now : null;
+}
+function baClkTrack() { return bhAudTrackAt(bhClk.t); }
+// the clock's audio is in force: PAST at 1x (playing; paused - the fetch ahead), Audio on, the window showing the
+// recording's timeline in coherent mode, this socket open, a receiver that records audio with audio kept around the
+// playhead (a page that never recorded audio keeps its live audio while playing), a track there
+function baClkOn() {
+  if (!baUi.clk || !baHas() || !bhReady || bhClk.live || bhClk.speed !== 1 || driveOn || !bhShown() || bhModeNow() !== 'live' || bhRpView() || !bhNavCan()) return false;
+  if (!ws || ws.readyState !== 1) return false;
+  const A = bhStatus.audio, t = bhClk.t;
+  if (!(+A.oldest > 0) || t < +A.oldest - 5 || (+A.newest > 0 && t > +A.newest + 5)) return false;
+  return baClkTrack() !== null;
+}
+// ... and is to be heard now: playing, the pointer not holding the playhead, the page's audio running, the output not stalled
+function baClkWant() { return baClkOn() && bhClk.play && !bhScrub && baCtxOk() && !baCk; }
+// what is fetched for the clock may be kept: PAST, the window showing the recording's timeline (a pause, 2x, a scrub keep it)
+function baClkKeep() { return baHas() && bhReady && !bhClk.live && bhShown() && bhModeNow() === 'live' && !bhRpView(); }
+// the driver now: the clock's, else a replay's with its Audio on (one sound at a time - the clock's first)
+function baDvId() { return baClkOn() ? BA_CK : baOn() ? lr : null; }
+// a driver's time from its axis and back (the clock: one and the same - no shortened pauses)
+function baTOf(id, a) { return id === BA_CK ? a : lrTimeOf(a); }
+function baAOf(id, t) { return id === BA_CK ? t : lrAxisOf(t); }
+// a driver's playhead (ms, the recording's clock)
+function baHeadOf(id) { return id === BA_CK ? bhClk.t * 1000 : lr.t; }
+// what is fetched may stay: the clock's while baClkKeep, a replay's while it is offered and the clock not in force
+function baKeep(St) { return St.id === BA_CK ? baClkKeep() : baOffered() && St.id === lr && !baClkOn(); }
+// fetching for the clock: playing, or paused with the playhead still for BA_STILL (one fetch ahead of it)
+function baClkFetchOk() {
+  if (!baClkOn()) return false;
+  if (bhClk.play) return true;
+  if (baStill.t !== bhClk.t) { baStill = {t: bhClk.t, at: performance.now()}; return false; }
+  return performance.now() - baStill.at >= BA_STILL;
+}
+// decoding: the clock's only while it plays; a replay's while it is the replay loaded
+function baDecOk(St) { return St.id === BA_CK ? bhClk.play && baClkOn() : !!lr && St.id === lr; }
+// bhClockSet's hook (every change of the clock): a press on Play is the user's gesture - the browser lets the page's
+// audio start (the AudioContext made / resumed in it); then the session follows the clock (baSync)
+function bhClockAudio(was) {
+  if (!baLoaded) return;
+  if (bhClk.play && !was.play && baUi.clk && baHas()) baWake().then(() => { try { baSync(); } catch (e) {} });
+  baSync();
+}
+async function baWake() {
+  try {
+    if (!audioEngine.init) await audioEngine.initialize();
+    if (audioEngine.ctx && audioEngine.ctx.state !== 'running') await audioEngine.ctx.resume();
+  } catch (e) {}
+}
+// asked by the play tick while playing: the playhead (s) by the session's speaker clock - held at the session's start
+// until the audio under it is known (BA_HOLD at most), Skip silence's jump (a seek: the session ends, a new one starts
+// there); null: no session of the clock - the tick moves the playhead on its own
+function baClkT() {
+  if (!baLoaded) return null;
+  baSync();
+  const S = baS;
+  if (!S || S.id !== BA_CK) return null;
+  if (S.E0 === null) {
+    if (performance.now() < S.hold && !baReadyAt(S.t0)) { baPump(); return S.lastT; }
+    S.E0 = baCtx().currentTime + BA_LEAD;
+  }
+  baSched();
+  const p = baPos(S, baE()), sk = bhClk.play ? baSkipTo(S, p.t) : null;
+  if (sk !== null) { baSkips++; return sk / 1000; }
+  S.lastT = p.t / 1000;
+  return S.lastT;
+}
 
 // --- the speakers' clock -------------------------------------------------------
 // the context time of the sample leaving the speakers now (monotonic within a session)
@@ -48870,34 +49009,39 @@ function baE() {
 // scheduled) the recording's time 1:1 from the segment's start; elsewhere the playback axis 1:1 from
 // the end of the last segment (or the anchor)
 function baPos(S, E) {
-  const G = S.ts;
+  const G = S.ts, id = S.id;
   let k = G.length - 1;
   while (k >= 0 && G[k].Es > E) k--;
   if (k < 0) {
     if (S.E0 === null || E <= S.E0) return {a: S.a0, t: S.t0};
     const a = S.a0 + (E - S.E0) * 1000;
-    return {a, t: lrTimeOf(a)};
+    return {a, t: baTOf(id, a)};
   }
   const g = G[k];
-  if (E < g.Ee) { const t = g.t0 + (E - g.Es) * 1000; return {a: lrAxisOf(t), t}; }
-  const a = lrAxisOf(g.t0 + (g.Ee - g.Es) * 1000) + (E - g.Ee) * 1000;
-  return {a, t: lrTimeOf(a)};
+  if (E < g.Ee) { const t = g.t0 + (E - g.Es) * 1000; return {a: baAOf(id, t), t}; }
+  const a = baAOf(id, g.t0 + (g.Ee - g.Es) * 1000) + (E - g.Ee) * 1000;
+  return {a, t: baTOf(id, a)};
 }
 
-// --- the session: one generation of the replay's sound --------------------------
-// (P2: baSync ends it whenever the replay is not to be heard or anything but the session moved the playhead)
+// --- the session: one generation of the driver's sound ---------------------------
+// (P2: baSync ends it whenever its driver is not to be heard or anything but the session moved the playhead - the
+// clock's: bhClk.t not where the session put it last; a replay's: lr.a)
 function baSync() {
   baCkCheck();
-  const want = baWant();
-  if (baS && (!want || baS.lr !== lr || baS.segs !== lr.segs || baS.track !== +lr.src.track || lr.a !== baS.lastA)) baStop();
-  if (!baS && want) baStart();
+  const id = baDvId(), clk = id === BA_CK, want = clk ? baClkWant() : !!id && baWant();
+  const S = baS;
+  if (S && (!want || S.id !== id || (clk ? S.track !== baClkTrack() || bhClk.t !== S.lastT
+                                         : S.segs !== lr.segs || S.track !== +lr.src.track || lr.a !== S.lastA))) baStop();
+  if (!baS && want) baStart(id);
   baLiveMute(!!baS);
   baRpMute();
   baTimerSet();
-  if (baOn()) { baStore(); baFetchPump(); }
-  else if (baSt && !(baOffered() && baSt.lr === lr)) { if (baSt.fly) { try { baSt.fly.ctl.abort(); } catch (e) {} } baSt = null; }
+  if (id) { baStore(); baFetchPump(); }
+  if (baSt && !baKeep(baSt)) { if (baSt.fly) { try { baSt.fly.ctl.abort(); } catch (e) {} } baSt = null; }
   if (baOffered()) { baRpAsk(); baMkTrack(); }
+  if (baS && baS.id === BA_CK) baCrAsk();
   baRender();
+  baClkRender();
 }
 // the page's audio switch (the top bar's, fmEnabled) applies to the replay's audio too (the volume does: one gain)
 let baRpMuted = false;
@@ -48926,18 +49070,26 @@ function baCkCheck() {
   if (S.ckT === undefined || ct > S.ckT) { S.ckT = ct; S.ckAt = now; return; }
   if (now - S.ckAt > BA_CK_STALL) { baCk = {ct, ctx, at: now}; baStop(); }
 }
-function baStart() {
+function baStart(id) {
   const ctx = baCtx();
   const out = ctx.createGain();
   out.connect(audioEngine.rp);
-  baS = {gen: ++baGen, lr, segs: lr.segs, track: +lr.src.track, a0: lr.a, t0: lr.t, lastA: lr.a, E0: null,
-         hold: performance.now() + BA_HOLD, out, src: [], ts: [], schedT: lr.t, lastE: undefined, at: performance.now()};
+  const now = performance.now();
+  if (id === BA_CK) {
+    // (the clock: its axis is its time; lastT - the playhead the session put last, in the clock's own seconds)
+    const t = bhClk.t * 1000;
+    baS = {gen: ++baGen, id, segs: null, track: baClkTrack(), a0: t, t0: t, lastA: t, lastT: bhClk.t, E0: null,
+           hold: now + BA_HOLD, out, src: [], ts: [], schedT: t, lastE: undefined, at: now};
+  } else {
+    baS = {gen: ++baGen, id: lr, segs: lr.segs, track: +lr.src.track, a0: lr.a, t0: lr.t, lastA: lr.a, E0: null,
+           hold: now + BA_HOLD, out, src: [], ts: [], schedT: lr.t, lastE: undefined, at: now};
+  }
   // (a play or a seek is the user asking for the audio now: a fetch that failed before is tried again at once,
   // not after its back-off - a failure again backs off from where it was)
   // A fetch still out for another stretch is dropped (not counted as a failure): it would hold this one up
-  const St = baStore();
+  const St = baStore(), t = baS.t0;
   if (!St) return;
-  if (St.fly && !(St.fly.t0 <= lr.t + 300 && lr.t < St.fly.t1)) { St.fly.dropped = true; try { St.fly.ctl.abort(); } catch (e) {} }
+  if (St.fly && !(St.fly.t0 <= t + 300 && t < St.fly.t1)) { St.fly.dropped = true; try { St.fly.ctl.abort(); } catch (e) {} }
   if (St.fails) St.retryAt = 0;
 }
 function baStop() {
@@ -48969,7 +49121,7 @@ function baLiveMute(m) {
 function baTick() {
   baSync();
   const S = baS;
-  if (!S) return false;
+  if (!S || S.id !== lr) return false;   // (the clock's session: not the replay's - it plays on its own, silent)
   const ctx = baCtx();
   if (S.E0 === null) {
     // (the audio under the playhead first; meanwhile the playhead stands where the session starts - lrPlay at
@@ -48985,31 +49137,34 @@ function baTick() {
   baSkip();
   return true;
 }
-// a 100 ms timer while the toggle is on: the checks of baSync between frames, the fetches and the
-// decoding; a hidden tab (no animation frames) is ticked from here
+// a 100 ms timer while a replay's toggle is on or the clock's audio is in force: the checks of baSync between
+// frames (and the play tick's), the fetches and the decoding; a replay in a hidden tab (no animation frames) is ticked
+// from here (the clock's play tick is a timer of its own)
 function baTimerSet() {
-  const want = baOn() || !!baS;
+  const want = baOn() || baClkOn() || !!baS;
   if (want && !baTimer) baTimer = setInterval(baOnTimer, 100);
   else if (!want && baTimer) { clearInterval(baTimer); baTimer = 0; }
 }
 function baOnTimer() {
   try {
-    if (baS && lr && lr.playing && document.hidden) { cancelAnimationFrame(lrRaf); lrRaf = 0; lrTick(performance.now()); }
+    if (baS && baS.id === lr && lr && lr.playing && document.hidden) { cancelAnimationFrame(lrRaf); lrRaf = 0; lrTick(performance.now()); }
     else baSync();
     baEvict();
     baPump();
   } catch (e) { console.error('bearing audio:', e); }
 }
 
-// --- the fetched audio (per replay and track) ---------------------------------
-// baSt: {lr, track, ch: chunks in time order {t, flags, pk: [Uint8Array], dur, rs, pcm}, cov: known
-// intervals [[a, b)], fly, contNext, fails, retryAt, err}
+// --- the fetched audio (per driver and track) ---------------------------------
+// baSt: {id (BA_CK or a replay's lr), track, ch: chunks in time order {t, flags, pk: [Uint8Array], dur, rs, pcm},
+// cov: known intervals [[a, b)], fly, contNext, fails, retryAt, err}
 function baStore() {
-  if (!baOffered()) return null;
-  const tr = +lr.src.track;
-  if (baSt && baSt.lr === lr && baSt.track === tr) return baSt;
+  const id = baDvId();
+  if (!id) return null;
+  const tr = id === BA_CK ? baClkTrack() : +lr.src.track;
+  if (tr === null || !Number.isFinite(tr)) return null;
+  if (baSt && baSt.id === id && baSt.track === tr) return baSt;
   if (baSt && baSt.fly) { try { baSt.fly.ctl.abort(); } catch (e) {} }
-  baSt = {lr, track: tr, ch: [], cov: [], fly: null, contNext: null, fails: 0, retryAt: 0, edgeAt: 0, err: '', decAt: null};
+  baSt = {id, track: tr, ch: [], cov: [], fly: null, contNext: null, fails: 0, retryAt: 0, edgeAt: 0, err: '', decAt: null};
   return baSt;
 }
 // the first time at or after t that is not known (the coverage)
@@ -49077,7 +49232,7 @@ function baOnStatus(m) {
 }
 function baGone() {
   baGones++;
-  baRp = null;
+  baRp = null; baCr = null;
   if (baMk) baMk.R = null;
   if (baLane) baLane.stale = true;
   const St = baSt;
@@ -49092,9 +49247,12 @@ function baGone() {
 let baGones = 0, baFetches = 0, baResets = [];   // (counters for the tests: deletions seen, fetches, decoder resets at)
 function baFetchPump() {
   const St = baStore();
-  if (!St || St.fly || performance.now() < St.retryAt || !baOn()) return;
-  const [s0, s1] = baSpan(), t = Math.max(s0, lr.t);
-  const ahead = d => Math.max(t + d, lrTimeOf(Math.min(lr.A1, lr.a + d)));
+  if (!St || St.fly || performance.now() < St.retryAt) return;
+  const clk = St.id === BA_CK;
+  if (clk ? !baClkFetchOk() : !baOn()) return;
+  // (the clock: real time - no span of its own, final ends what is fetched; a replay: its span, ahead on its axis)
+  const [s0, s1] = clk ? [-Infinity, Infinity] : baSpan(), t = Math.max(s0, baHeadOf(St.id));
+  const ahead = d => clk ? t + d : Math.max(t + d, lrTimeOf(Math.min(lr.A1, lr.a + d)));
   // (from a pre-roll's reach behind the playhead: whether a run at a stretch's start is heard whole - baAudOf)
   const u = baKnownTo(St, Math.max(s0, t - BA_PAD0 - 300));
   if (u >= Math.min(ahead(BA_REFILL), s1)) return;
@@ -49131,7 +49289,10 @@ async function baFetch(St, t0, t1, cont) {
   } catch (e) {
     if (mine() && !me.dropped) {
       St.fails++;
-      St.err = me.timedOut ? 'the receiver did not send the audio in time' : (e && e.message) || String(e);
+      // (in a person's words: a request that never got an answer - the browser's own "Failed to fetch" - is the
+      // receiver not answering)
+      St.err = me.timedOut ? 'the receiver did not send the audio in time'
+             : e && e.name === 'TypeError' ? 'the receiver did not answer' : (e && e.message) || String(e);
       St.retryAt = performance.now() + (me.busy ? BA_BUSY : Math.min(8000, 500 * Math.pow(2, St.fails)));
     }
   } finally {
@@ -49195,8 +49356,8 @@ function baAdd(St, A, asked, F) {
 function baEvict() {
   const St = baSt;
   if (!St) return;
-  if (St.lr !== lr) { if (St.fly) { try { St.fly.ctl.abort(); } catch (e) {} } baSt = null; return; }
-  const t = lr.t, C = St.ch;
+  if (St.id !== BA_CK && St.id !== lr) { if (St.fly) { try { St.fly.ctl.abort(); } catch (e) {} } baSt = null; return; }
+  const t = baHeadOf(St.id), C = St.ch;
   let k = 0;
   while (k < C.length && C[k].t + C[k].dur < t - BA_BEHIND) k++;
   if (k) { C.splice(0, k); baCovCut(St, -Infinity, t - BA_BEHIND); }
@@ -49212,15 +49373,20 @@ function baEvict() {
 }
 // decoding: in time order from the playhead, BA_DEC ahead; the decoder reset at a run start, at the
 // first chunk of an answer that was not a continuation, wherever decoding does not continue the chunk
-// before (another store, a seek)
+// before (another store, a seek). In slices (BA_DEC_SLICE): a burst of chunks - a fetch's answer, a seek - is
+// decoded in tasks of its own, an input event between them (TL_SPEC 6: a wheel step's interval at 2560 x 1440
+// carried a whole burst, 3-4 ms)
+const BA_DEC_SLICE = 1;   // ms of decoding, then the task yields (between frames)
 async function baPump() {
   if (baDecBusy) return;
   baDecBusy = true;
   try {
+    let sl = performance.now();
     for (let n = 0; n < 600; n++) {
+      if (performance.now() - sl > BA_DEC_SLICE) { await new Promise(r => setTimeout(r, 0)); sl = performance.now(); }
       const St = baSt;
-      if (!St || St.lr !== lr || !lr) break;
-      const ah = document.hidden ? BA_DEC_HID : BA_DEC, t0 = lr.t - 300, t1 = lr.t + ah;
+      if (!St || !baDecOk(St)) break;   // (the clock's: only while it plays - nothing decoded paused, in LIVE, unseen)
+      const h = baHeadOf(St.id), ah = document.hidden ? BA_DEC_HID : BA_DEC, t0 = h - 300, t1 = h + ah;
       let c = null;
       for (let k = baChAt(St, t0); k < St.ch.length && St.ch[k].t < t1; k++) if (!St.ch[k].pcm) { c = St.ch[k]; break; }
       if (!c) break;
@@ -49241,12 +49407,19 @@ async function baPump() {
       }
       if (baSt !== St || St.ch.indexOf(c) < 0) continue;   // (the store changed meanwhile: decAt is null - the next chunk resets again)
       const pcm = new Float32Array(c.pk.length * 960);
+      let gone = false;
       for (let j = 0; j < c.pk.length; j++) {
+        if (j && performance.now() - sl > BA_DEC_SLICE) {   // (a chunk's frames in slices too: ~2.5 ms for a long chunk)
+          await new Promise(r => setTimeout(r, 0));
+          sl = performance.now();
+          if (baSt !== St || St.ch.indexOf(c) < 0) { St.decAt = null; gone = true; break; }   // (the decoder half way: reset next)
+        }
         try {
           const r = baDec.decodeFrame(c.pk[j]), d = r && r.channelData && r.channelData[0];
           if (d) pcm.set(d.length > 960 ? d.subarray(0, 960) : d, j * 960);   // (20 ms each, whatever came: the time stays exact)
         } catch (e) {}
       }
+      if (gone) continue;
       c.pcm = pcm;
       baFault = '';   // (a decoder fault ends with the next chunk decoded)
       St.decAt = {dec: baDec, t: c.t + c.dur};
@@ -49260,7 +49433,8 @@ async function baPump() {
 // --- scheduling: the decoded chunks onto the session's clock ---------------------
 function baSched() {
   const S = baS, St = baSt, ctx = baCtx();
-  if (!S || S.E0 === null || !St || St.lr !== S.lr || St.track !== S.track || !ctx) return;
+  if (!S || S.E0 === null || !St || St.id !== S.id || St.track !== S.track || !ctx) return;
+  const id = S.id;
   const horizon = ctx.currentTime + (document.hidden ? BA_SCHED_HID : BA_SCHED), minE = ctx.currentTime + BA_MARGIN;
   // (audio that came too late for its moment: what the clock has passed by the first moment a source can
   // start is passed - not decoded, not waited for)
@@ -49282,11 +49456,11 @@ function baSched() {
       if (g && Math.abs(c.t + off - te) < 2 && g.Ee >= minE) { Es = g.Ee; ext = true; }   // contiguous: on the same segment
       else {
         // in silence the playhead follows the axis from the base: the piece starts where the axis reaches it
-        const bE = g ? g.Ee : S.E0, bA = g ? lrAxisOf(te) : S.a0;
-        Es = bE + (lrAxisOf(c.t + off) - bA) / 1000;
+        const bE = g ? g.Ee : S.E0, bA = g ? baAOf(id, te) : S.a0;
+        Es = bE + (baAOf(id, c.t + off) - bA) / 1000;
         if (Es < Math.max(bE, minE)) {                     // late (or the piece holds the anchor): joined where the clock is
           Es = Math.max(bE, minE);
-          const tj = lrTimeOf(bA + (Es - bE) * 1000);
+          const tj = baTOf(id, bA + (Es - bE) * 1000);
           if (tj >= p1) { S.schedT = p1; continue; }
           off = Math.max(off, tj - c.t);
         }
@@ -49366,8 +49540,10 @@ function baZTo(St, z) {
   }
   return e;
 }
-// the parts of chunk c that are heard [[p0, p1) ...] in time order; undefined while not known
+// the parts of chunk c that are heard [[p0, p1) ...] in time order; undefined while not known. The clock's: all of it
+// (its timeline is real time - no shortened pauses, nothing left out: every stored second sounds at its moment)
 function baAudOf(St, c) {
+  if (St.id === BA_CK) return [[c.t, c.t + c.dur]];
   const Z = baZones(), c0 = c.t, c1 = c.t + c.dur, out = [];
   for (let k = Math.max(0, baZAt(Z, c0) - 1); k < Z.length && Z[k].t0 - BA_PAD0 < c1; k++) {
     const z = Z[k];
@@ -49383,13 +49559,13 @@ function baAudOf(St, c) {
 }
 
 // --- Skip silence -------------------------------------------------------------
-// the next audio at or after t (ms) as known: the fetched chunks where fetched, else the replay's runs
-// (BRG_AUD_Q); null: none known / not known
-// - only audio that is heard (baAudOf; the runs: cut to the stretches the same way, baRunAud)
+// the next audio at or after t (ms) as known for the session's driver: the fetched chunks where fetched, else its runs
+// (BRG_AUD_Q: the replay's over its span, the clock's around the playhead - baCr); null: none known / not known
+// - only audio that is heard (baAudOf; the replay's runs: cut to the stretches the same way, baRunAud)
 function baNextAudio(t) {
-  const St = baSt;
+  const St = baSt, id = baS ? baS.id : null, clk = id === BA_CK;
   let u = t;
-  if (St && St.lr === lr) {
+  if (St && id && St.id === id) {
     u = baKnownTo(St, t);
     for (let k = baChAt(St, t); k < St.ch.length && St.ch[k].t < u; k++) {
       const P = baAudOf(St, St.ch[k]);
@@ -49397,11 +49573,11 @@ function baNextAudio(t) {
       for (const p of P) if (p[1] > t) return Math.max(t, p[0]);
     }
   }
-  const R = baRpGet();
+  const R = clk ? baCrGet() : baRpGet();
   if (!R || u < R.t0 || u >= Math.min(R.t1, R.fin)) return u > t ? null : undefined;   // (nothing known past u - P6: the runs up to their final)
   for (const r of R.runs) {
     if (r[1] <= u) continue;
-    const h = baRunAud(r, u);
+    const h = clk ? Math.max(u, r[0]) : baRunAud(r, u);
     if (h !== null) return h < R.fin ? h : undefined;
   }
   return null;
@@ -49425,7 +49601,7 @@ function baRunAud(r, u) {
 // null: no run sounds (no session, before its first sound, between two pieces of sound, another replay)
 function baRunNow() {
   const S = baS, St = baSt;
-  if (!S || S.lr !== lr || S.E0 === null || S.lastE === undefined || !St || St.lr !== lr || St.track !== S.track) return null;
+  if (!S || S.id !== lr || S.E0 === null || S.lastE === undefined || !St || St.id !== lr || St.track !== S.track) return null;
   const G = S.ts, E = S.lastE;
   let k = G.length - 1;
   while (k >= 0 && G[k].Es > E) k--;
@@ -49454,15 +49630,41 @@ function baRowOld(ri) {
 function baAgeTxt(ms) { const s = ms / 1000; return s < 10 ? s.toFixed(1) + ' s' : s < 120 ? Math.round(s) + ' s' : Math.round(s / 60) + ' min'; }
 // the replay's runs (BRG_AUD_Q over its span) when they are this replay's
 function baRpGet() { return baRp && baRp.lr === lr && baRp.track === +lr.src.track ? baRp : null; }
+// Skip silence: where session S stands at t (ms) - nothing sounding, the next 2 s without heard audio - the time to
+// jump to (0.5 s before the next audio); null: no jump (not known, none ahead, audio within 2 s, the toggle off)
+function baSkipTo(S, t) {
+  if (!baUi.skip || !S || S.E0 === null) return null;
+  const g = S.ts[S.ts.length - 1];
+  if (g && baE() < g.Ee + 0.05) return null;               // (sound playing or just ended)
+  const nx = baNextAudio(t);
+  if ((nx === undefined || nx === null) && S.id === BA_CK && baClkToNow(t)) return bhNow() * 1000;   // (bhClockSet: LIVE)
+  if (nx === undefined || nx === null || nx < t + BA_SKIP_LOOK) return null;
+  const tg = nx - BA_SKIP_PRE;
+  return tg > t ? tg : null;
+}
+// the clock's Skip silence into the present: a subject recorded now, nothing heard from t (ms) up to the receiver's
+// final (its runs and the fetched audio), the final at the present - the playhead goes there (LIVE: the live audio
+// says what comes next); playing at 1x would stay behind the present by the silence for ever. "At the present" is
+// measured when the runs arrived: the receiver's final trails its present by its hold and commit (2 s + 1 s), and the
+// runs are asked again every 2 s or so - against the page's present the final was seldom within 3 s (Skip silence
+// then waited for a lucky moment, or for ever)
+const BA_FIN_NOW = 4000;   // ms: a final this close to the present when its answer arrived is "now"
+const BA_FIN_AGE = 3000;   // ms: ... an answer at most this old
+function baClkToNow(t) {
+  const R = baCrGet(), St = baSt, now = bhNow() * 1000;
+  if (!R) return false;
+  const age = performance.now() - R.at;
+  if (bhClkEnd() !== null || t < R.t0 || R.fin > R.t1 || !(age <= BA_FIN_AGE) || R.fin < now - age - BA_FIN_NOW ||
+      now - t < 500) return false;
+  if (R.runs.some(r => r[1] > t)) return false;
+  return !(St && St.id === BA_CK && St.ch.some(c => c.t + c.dur > t));
+}
+// (a replay's: a seek on its axis - the clock's jump is baClkT's, written by the play tick through bhClockSet)
 function baSkip() {
   const S = baS;
-  if (!baUi.skip || !S || S.E0 === null || !lr.playing) return;
-  const g = S.ts[S.ts.length - 1];
-  if (g && baE() < g.Ee + 0.05) return;                    // (sound playing or just ended)
-  const t = lr.t, nx = baNextAudio(t);
-  if (nx === undefined || nx === null || nx < t + BA_SKIP_LOOK) return;   // (not known, none ahead, or audio within 2 s: no jump)
-  const tg = nx - BA_SKIP_PRE, end = lrTimeOf(lr.A1);
-  if (!(tg > t) || tg > end) return;
+  if (!S || S.id !== lr || !lr.playing) return;
+  const tg = baSkipTo(S, lr.t), end = lrTimeOf(lr.A1);
+  if (tg === null || tg > end) return;
   baSkips++;
   lrSeekAxis(lrAxisOf(tg), false, true);   // (baSync: a new session from there)
 }
@@ -49480,7 +49682,7 @@ function baQPump() {
   const now = performance.now();
   if (baQFly && now - baQFly.at < BA_Q_LOST) return;
   if (baQFly) baQLost(baQFly);
-  const k = baQWant.mk ? 'mk' : baQWant.rp ? 'rp' : baQWant.lane ? 'lane' : null;
+  const k = baQWant.mk ? 'mk' : baQWant.ck ? 'ck' : baQWant.rp ? 'rp' : baQWant.lane ? 'lane' : null;
   if (!k) return;
   if (now - baQLast < BA_Q_GAP) { if (!baQT) baQT = setTimeout(() => { baQT = 0; baQPump(); }, BA_Q_GAP - (now - baQLast) + 1); return; }
   const q = baQWant[k];
@@ -49519,7 +49721,20 @@ function baOnAnswer(m) {
   if (q.kind === 'lane') { A.gap = baReGap(baLane && baLane.track === A.track ? baLane : null, A); A.key = q.key; baLane = A; bhDrawSoon(); }
   else if (q.kind === 'rp') { if (q.lr === lr) { A.gap = baReGap(baRpGet(), A); baRp = Object.assign(A, {lr: q.lr}); baRender(); } }
   else if (q.kind === 'mk') baMkAnswer(q, A);
+  else if (q.kind === 'ck') { A.gap = baReGap(baCr && baCr.track === A.track ? baCr : null, A); baCr = A; }
   baQPump();
+}
+// the clock's runs (Skip silence) for the session's track: [playhead - 2 s, + BA_CR_W), asked when the session starts,
+// when the playhead leaves them or nears their end, and while what Skip looks at reaches past their final (P6: after
+// 2 s at the least, slower while final stands still)
+function baCrGet() { const S = baS; return baCr && S && S.id === BA_CK && baCr.track === S.track ? baCr : null; }
+function baCrAsk() {
+  const S = baS;
+  if (!baUi.skip || !S || S.id !== BA_CK || (baQWant.ck && baQWant.ck.track === S.track) || (baQFly && baQFly.kind === 'ck' && baQFly.track === S.track)) return;
+  const t = bhClk.t * 1000, R = baCrGet();
+  if (R && t >= R.t0 && t < R.t1 - BA_CR_W / 6 &&
+      !(R.fin < R.t1 && t + BA_SKIP_LOOK + 5000 > R.fin && performance.now() - R.at >= Math.max(2 * BA_RE_GAP, R.gap))) return;
+  baAsk('ck', S.track, t - 2000, t + BA_CR_W);
 }
 // the replay's runs (Skip silence; Mark when they are at res 1000): asked once per replay, and again while its span
 // reaches past their final (P6: at most once a second, slower while final stands still)
@@ -49531,43 +49746,111 @@ function baRpAsk() {
 }
 
 // --- the audio line (bhDrawHist) -----------------------------------------------
-// the lane row's thin audio line under it (the graph turned; drawn in the turned frame): where the subject has audio (--spec), on the graph's
-// axis (a replay's: its cut gaps too); asked for the view and a quarter more on each side, again when
-// the view leaves that, when it is much narrower than what was asked, and every 2 s at the present (BA_LANE_LIVE)
+// The lane row's thin audio line under it (the graph turned; drawn in the turned frame): where the subject's track has
+// audio (--spec), on the graph's axis (a replay's: its cut gaps too); what is not known (no answer yet, outside what
+// was answered, past its final, audio that went away - baGone) hatched as the lane row's "not recorded" and the
+// overview's "not known". Its data comes through ONE function, baLineOf: a lane the graph's subject (L<vfo>) - the
+// lanes' answer's aud columns (bhLaneAud: every frequency of the lane, across retunes; asked by the lanes, nothing
+// asked here); otherwise - a frequency (the filter, an earlier frequency's block), an ID, a replay, a receiver
+// without the lanes' aud - BRG_AUD_Q for the track, its questions following the view (baLaneFeed).
+const BA_LANE_DEB = 300, BA_LANE_MAXW = 1000;   // ms: the line's question once the view stood still this long - at the latest this long after it began to move
+let baHatch = null;
+// what is known of where the audio is in [ta, tb) (ms, the recording's clock): {runs: [[a, b], ...] in time order,
+// known: [[a, b], ...] the parts they are known for - the rest is not known}; null: nothing known. lane: the
+// selected lane's aud columns (bhLaneAud) when there are; else `track`'s BRG_AUD_Q answer
+function baLineOf(track, ta, tb, live, lane) {
+  const A = lane ? bhLaneAud() : null;
+  if (A && A.cols > 0 && A.t1 > A.t0) {
+    const w = (A.t1 - A.t0) * 1000 / A.cols, runs = [], known = [];
+    const add = (o, a, b) => { const l = o[o.length - 1]; if (l && l[1] === a) l[1] = b; else o.push([a, b]); };
+    for (let i = 0; i < A.cols; i++) {
+      const v = A.val[i], a = A.t0 * 1000 + i * w, b = a + w;
+      if (b < ta || a > tb || !(v >= 0)) continue;
+      add(known, a, b);
+      if (v > 0) add(runs, a, b);
+    }
+    return {runs, known};
+  }
+  if (track === null || !Number.isFinite(track)) return null;
+  baLaneFeed(track, ta, tb, live);
+  const L = baLane && baLane.track === track && !baLane.stale ? baLane : null;
+  return L ? {runs: L.runs, known: [[Math.max(ta, L.t0), Math.min(tb, L.t1, L.fin)]]} : null;
+}
+// The line's question (BRG_AUD_Q) follows the view - asked for the view and a quarter more on each side; again when
+// the view leaves that, when it is much narrower than what was asked, and past the answer's final every BA_LANE_LIVE
+// (slower while final stands still: L.gap; following the present the question reaches 10 s into the future so that
+// only this rule asks again). Debounced: nothing per pointer move, wheel step or drag step - asked once the view stood
+// still BA_LANE_DEB (at the latest BA_LANE_MAXW after it began to move), the newest view wins (and the queue's newest)
+function baLaneFeed(track, ta, tb, live) {
+  const L = baLane && baLane.track === track ? baLane : null, w = tb - ta;
+  if (!(w > 0)) return;
+  const want = !L || L.stale || ta < L.t0 || tb > L.t1 || (L.t1 - L.t0 > 4 * 1.5 * w && L.res > 1000) ||
+               (tb > L.fin && performance.now() - L.at >= Math.max(BA_LANE_LIVE, L.gap || 0));
+  if (!want) return;
+  const key = track + ':' + Math.round(ta / 1000) + ':' + Math.round(tb / 1000), W = baLaneW;
+  // (asked already: waiting for the view to stand still, queued, or out - following the present, any of the line's
+  // questions out: its answer moves the final first)
+  if ((W && !W.done && W.key === key) || (baQWant.lane && baQWant.lane.key === key) ||
+      (baQFly && baQFly.kind === 'lane' && (baQFly.key === key || live))) return;
+  const now = performance.now(), since = W && !W.done ? W.since : now;
+  baLaneW = {track, t0: ta - w / 4, t1: tb + (live ? 5 * BA_LANE_LIVE : w / 4), key, since, done: false};
+  clearTimeout(baLaneWT);
+  baLaneWT = setTimeout(baLaneAsk, Math.max(0, Math.min(BA_LANE_DEB, since + BA_LANE_MAXW - now)));
+}
+function baLaneAsk() {
+  baLaneWT = 0;
+  const W = baLaneW;
+  if (!W || W.done) return;
+  W.done = true;
+  baAsk('lane', W.track, W.t0, W.t1, {key: W.key});
+}
 function baLaneDraw(c, g, rp, t0, t1, span) {
   if (!baHas()) return;
+  // (a lanes' answer that cannot read the audio store, or one that can again: said now - the audio's timer may be
+  // still in LIVE; the line is drawn with every lanes answer)
+  const un = baLaneUnread();
+  if (un !== baUnread) { baUnread = un; baClkRendered = ''; baClkRender(); }
   let track = null;
   if (rp) { if (lr.src && lr.src.kind === 'hist') track = +lr.src.track; }
-  // (an earlier frequency - no VFO on it now: its own track's audio, as its replay plays it)
-  else { const v = bhVfo(); if (bhIsTk(v)) track = bhTkId(v); else { const vs = bhVfoStatus(v); if (vs) track = +vs.track; } }
+  // (the subject's track - an earlier frequency's own; an ID on every frequency: the one at the playhead / the present;
+  // a lane: its own columns, every frequency it recorded)
+  else track = bhAudTrackAt(bhClk.live ? t1 : bhClk.t);
+  const lane = !rp && bhIsLn(bhGSubj()) && !!bhLaneAud();
   const x = g.ax0, mh = g.y1 - g.y0;   // (the turned frame: the audio line under the lane row - bhGeom)
   if (!baCol) {
     const cs = getComputedStyle(document.documentElement);
     baCol = {well: cs.getPropertyValue('--s0').trim() || '#05080c', run: cs.getPropertyValue('--spec').trim() || '#9a76d4',
-             tg: cs.getPropertyValue('--warn-t').trim() || '#f4c170'};   // (Mark's target: amber on the violet runs - unmistakable)
+             tg: cs.getPropertyValue('--warn-t').trim() || '#f4c170',   // (Mark's target: amber on the violet runs - unmistakable)
+             h0: cs.getPropertyValue('--s2').trim() || '#11151b', h1: cs.getPropertyValue('--s4').trim() || '#1f252d'};
   }
   c.fillStyle = baCol.well;
   c.fillRect(x, g.y0, BA_LANE, mh);
-  if (track === null || !Number.isFinite(track) || !(span > 0)) return;
+  if ((!lane && (track === null || !Number.isFinite(track))) || !(span > 0)) return;
   // the view on the recording's clock (ms)
   const ta = rp ? lrTOfG(Math.max(0, t0 * 1000)) : t0 * 1000, tb = rp ? lrTOfG(Math.min(lr.G1, t1 * 1000)) : t1 * 1000;
-  const L = baLane && baLane.track === track ? baLane : null, w = tb - ta, live = !rp && bhUi.live;
-  // (P6: the answer is the store's up to its final - a view reaching past it is asked again every BA_LANE_LIVE,
-  // slower while final stands still (L.gap); following the present the question reaches 10 s into the future so
-  // that only this rule asks again, not every frame; L.stale: audio went away - baGone)
-  const want = !L || L.stale || ta < L.t0 || tb > L.t1 || (L.t1 - L.t0 > 4 * 1.5 * w && L.res > 1000) ||
-               (tb > L.fin && performance.now() - L.at >= Math.max(BA_LANE_LIVE, L.gap || 0));
-  if (want && w > 0) {
-    const key = track + ':' + Math.round(ta / 1000) + ':' + Math.round(tb / 1000);
-    const W = baQWant.lane;
-    if (!(W && W.key === key) && !(baQFly && baQFly.kind === 'lane' && baQFly.key === key && !live))
-      baAsk('lane', track, ta - w / 4, tb + (live ? 5 * BA_LANE_LIVE : w / 4), {key});
-  }
+  const D = baLineOf(track, ta, tb, !rp && bhLive(), lane);
   const yOf = ms => g.y0 + (t1 - (rp ? lrGOf(ms) / 1000 : ms / 1000)) / span * mh;
   c.save();
   c.beginPath(); c.rect(x - 1, g.y0, BA_LANE + 2, mh); c.clip();
+  // not known: hatched across time (stripes of 3 px, the lane row's two tones); the known part a plain well
+  if (!baHatch || baHatch.col !== baCol) {
+    const p = document.createElement('canvas');
+    p.width = 1; p.height = 6;
+    const pc = p.getContext('2d');
+    pc.fillStyle = baCol.h0; pc.fillRect(0, 0, 1, 3);
+    pc.fillStyle = baCol.h1; pc.fillRect(0, 3, 1, 3);
+    baHatch = {col: baCol, p: c.createPattern(p, 'repeat')};
+  }
+  c.fillStyle = baHatch.p || baCol.h1;
+  c.fillRect(x, g.y0, BA_LANE, mh);
+  c.fillStyle = baCol.well;
+  if (D) for (const k of D.known) {
+    if (!(k[1] > k[0]) || k[1] < ta || k[0] > tb) continue;
+    const ya = yOf(k[1]), yb = yOf(k[0]);
+    c.fillRect(x, ya, BA_LANE, yb - ya);
+  }
   c.fillStyle = baCol.run;
-  if (L) for (const r of L.runs) {
+  if (D) for (const r of D.runs) {
     if (r[1] < ta || r[0] > tb) continue;
     const ya = yOf(r[1]), yb = yOf(r[0]);
     c.fillRect(x, ya, BA_LANE, Math.max(1, yb - ya));
@@ -49604,7 +49887,7 @@ function baFaultText() {
   if (!ctx) return 'The page\'s audio is not started yet - press to start it';
   if (ctx.state !== 'running') return 'The browser holds the page\'s audio - press to let it play';
   if (baCk) return 'The audio output stands still (the output device stalled): the replay goes on silently - press to try again';
-  if (baSt && baSt.err) return 'The audio could not be fetched: ' + baSt.err + ' - trying again; press to try now';
+  if (baSt && baSt.id === lr && baSt.err) return 'The audio could not be fetched: ' + baSt.err + ' - trying again; press to try now';
   if (baFault) return 'The audio could not be decoded: ' + baFault + ' - press to try again';
   return '';
 }
@@ -49695,6 +49978,108 @@ function baSetSkip() {
   if (!baOn()) return;
   baUi.skip = !baUi.skip;
   baSave();
+  baRender();
+}
+
+// --- the clock's controls in the transport (#bh-aud: Audio, Skip silence) ---------------------------------------
+// why the clock's audio cannot sound while it should (PAST, playing at 1x, Audio on, audio kept there): '' = it can
+// (or is not wanted). The autoplay rule: sound needs a press - Play is one (bhClockAudio wakes the page's audio in
+// it); when the browser still holds it, the words say what to press
+// the receiver records audio but could not open its audio store (LANES aud all -- while the lane's activity is known
+// somewhere in the view - wire point 26): the audio line is unknown throughout; said in words
+let baUnread = false;
+function baLaneUnread() {
+  if (!baHas() || bhRpView() || bhModeNow() !== 'live' || !bhIsLn(bhGSubj())) return false;
+  const A = bhLaneAud(), L = bhLnSel();
+  if (!A || !(A.cols > 0) || !L || !L.act) return false;
+  for (let i = 0; i < A.cols; i++) if (A.val[i] >= 0) return false;
+  for (let i = 0; i < L.act.length; i++) if (L.act[i] >= 0) return true;
+  return false;
+}
+function baClkFault() {
+  if (baLaneUnread()) return 'The recorded audio cannot be read now: the receiver could not open its audio store';
+  if (!baClkOn() || !bhClk.play || bhScrub) return '';
+  const ctx = baCtx();
+  if (!ctx) return 'The page\'s audio is not started yet: press the speaker beside the speed to hear the recorded audio';
+  if (ctx.state !== 'running') return 'The browser holds the page\'s audio: press the speaker beside the speed to hear the recorded audio';
+  if (baCk) return 'The audio output stands still (the output device stalled): playing goes on silently - press the speaker to try again';
+  const St = baSt;
+  if (St && St.id === BA_CK && St.err) return 'The recorded audio could not be fetched: ' + St.err + ' - trying again';
+  if (baFault) return 'The recorded audio could not be decoded: ' + baFault + ' - trying again';
+  return '';
+}
+// the controls drawn from the state (only on a change); a fault is said once in the transport's line when it begins
+// (and taken back when it ends, if still shown)
+// P7: the transport stays on one line - the audio buttons give way first: Skip silence, then both, while the line has
+// no room for them (whatever else is in it). Measured in the frame after anything in the line changed size (a
+// ResizeObserver on the line and its items; changing the classes in the observer's own callback would loop)
+let baFitRO = null, baFitQ = 0;
+function baFit() {
+  baFitQ = 0;
+  const tr = $id('bh-tr'), b = $id('bh-aud');
+  if (!tr || !b || b.hidden) return;
+  const over = () => tr.scrollWidth > tr.clientWidth + 1;
+  b.classList.remove('n1', 'n2');
+  if (!over()) return;
+  b.classList.add('n1');
+  if (over()) { b.classList.remove('n1'); b.classList.add('n2'); }
+}
+function baFitWatch() {
+  const tr = $id('bh-tr');
+  if (baFitRO || !tr || typeof ResizeObserver !== 'function') return;
+  baFitRO = new ResizeObserver(() => { if (!baFitQ) baFitQ = requestAnimationFrame(baFit); });
+  baFitRO.observe(tr);
+  for (const e of tr.children) baFitRO.observe(e);
+}
+function baClkRender() {
+  const box = $id('bh-aud');
+  if (!box) return;
+  baFitWatch();
+  const has = baHas(), fault = has && baUi.clk ? baClkFault() : '', heard = !!(baS && baS.id === BA_CK);
+  if (fault !== baClkSaid) {
+    const el = $id('bh-navmsg');
+    if (fault) bhNavSay(fault);
+    else if (el && baClkSaid && el.textContent === baClkSaid) bhNavSay('');
+    baClkSaid = fault;
+  }
+  const k = [has, baUi.clk, baUi.skip, fault, heard].join('|');
+  if (k === baClkRendered) return;
+  baClkRendered = k;
+  if (box.hidden !== !has) { box.hidden = !has; if (typeof bhSizeDirty === 'function') bhSizeDirty(); }
+  if (!has) return;
+  const a = $id('bh-aud-on'), s = $id('bh-skip');
+  a.classList.toggle('on', baUi.clk && !fault);
+  a.classList.toggle('w', !!fault);
+  a.setAttribute('aria-pressed', baUi.clk ? 'true' : 'false');
+  const ih = icon(fault ? 'warn' : baUi.clk ? 'speaker' : 'mute');
+  if (a.dataset.html !== ih) { a.dataset.html = ih; a.innerHTML = ih; }
+  baTip(a, fault ? fault + ' - press to try again'
+        : baUi.clk ? 'Recorded audio on: heard while playing at 1x, in step with the playhead (the live audio is silent meanwhile) - press to turn it off'
+                   : 'Recorded audio off: playing is silent and the live audio stays on - press to hear the recorded audio while playing at 1x');
+  s.classList.toggle('on', baUi.clk && baUi.skip);
+  s.setAttribute('aria-pressed', baUi.skip ? 'true' : 'false');
+  s.setAttribute('aria-disabled', baUi.clk ? 'false' : 'true');
+  baTip(s, baUi.clk ? 'Skip silence: while the recorded audio plays, where the next 2 s have no audio the playhead jumps to just before the next audio'
+                    : 'Skip silence (with the recorded audio on)');
+}
+// Audio (the transport's speaker): on / off, remembered; in a fault a press tries again (resumes the page's audio -
+// the press is the gesture -, the fetch at once, a new session) and does not switch it off
+async function baClkToggle() {
+  if (!baHas()) return;
+  const retry = baUi.clk && !!baClkFault();
+  if (!retry) { baUi.clk = !baUi.clk; baSave(); }
+  baFault = '';
+  baCk = null;
+  if (baSt && baSt.id === BA_CK) { baSt.retryAt = 0; if (retry) baSt.err = ''; }
+  if (baUi.clk) await baWake();
+  if (retry) baStop();
+  baSync();
+}
+function baClkSkip() {
+  if (!baHas() || !baUi.clk) return;
+  baUi.skip = !baUi.skip;
+  baSave();
+  baSync();
   baRender();
 }
 
@@ -49924,6 +50309,8 @@ async function baDownload() {
 }
 // (a tab hidden / shown: the timer takes over the ticks / gives them back)
 document.addEventListener('visibilitychange', () => { try { baSync(); } catch (e) {} });
+baLoaded = true;   // (the hooks called from earlier code - bhClockAudio, bhPlayTick's baClkT, bhReconcile's baSync - act from now on)
+setTimeout(() => { try { baSync(); } catch (e) {} }, 0);   // (a clock already PAST before this: its controls)
 
 // ================================================================
 // 📼 RECORDER (recorder.cpp, recorder_audio.cpp; recordings played by playback.cpp)
