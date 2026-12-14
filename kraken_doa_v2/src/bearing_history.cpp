@@ -5253,8 +5253,11 @@ struct Worker {
     // decimators counts for both. Read the newest first in slabs (every lane's part of a slab before the next older
     // one) within the read limit begun (rd_begin): returns the second from which the counts are complete (t0: all - the
     // slab being read when the limit was reached is not). *flags |= 1 something archived, 2 something not readable
+    // (unread: the parts not readable - an archive of the track that failed: the lane's runs on it in the slab; a heard
+    // minute whose seconds were not found: its part - to unread(lane, a, b) when given)
     template <typename FS, typename FM>
-    int64_t lane_heard(const std::vector<const TrackIvs*>& lanes, int64_t t0, int64_t t1, bool fine, FS sec, FM min, uint32_t* flags) {
+    int64_t lane_heard(const std::vector<const TrackIvs*>& lanes, int64_t t0, int64_t t1, bool fine, FS sec, FM min, uint32_t* flags,
+                       const std::function<void(size_t, int64_t, int64_t)>& unread = nullptr) {
         const int64_t slab = fine ? 3 * 3600 : std::max<int64_t>(86400, (t1 - t0 + 7) / 8);
         std::map<int64_t, SecMasks> sms;   // (per track: its seconds' reading)
         bool first = true;
@@ -5280,11 +5283,16 @@ struct Worker {
                         if (!(non == 60 && iv_cover(iv, sa, sb))) {
                             const bool frc = first;
                             first = false;
-                            if (!sec_mask(tr, m, false, sms[tr], &x, &bad, frc)) {
+                            bool mbad = false;
+                            if (!sec_mask(tr, m, false, sms[tr], &x, &mbad, frc)) {
                                 lim = true;
                                 return false;
                             }
-                            if (x == 0) bad = true;
+                            if (x == 0) mbad = true;
+                            if (mbad) {
+                                bad = true;
+                                if (unread) unread(li, sa, sb);
+                            }
                         }
                         for (int i = 0; i < 60; i++) {
                             const int64_t t = m + i;
@@ -5294,6 +5302,9 @@ struct Worker {
                         return true;
                     }, &from, true);
                     if (!ok || bad) *flags |= 2;
+                    if (!ok && unread)
+                        for (const auto& [a, b] : iv)
+                            if (b > lo && a < hi) unread(li, std::max(a, lo), std::min(b, hi));
                     if (ar) *flags |= 1;
                     if (lim || rd_cut_) return hi;
                 }
@@ -5418,6 +5429,13 @@ struct Worker {
         const int64_t span2 = 2 * (t1 - t0);
         auto col_sec = [&](int64_t s) { return floor_div((2 * (s - t0) + 1) * cols, span2); };
         auto col_min = [&](int64_t m) { return floor_div((2 * (m - t0) + 60) * cols, span2); };
+        // (columns meeting a part that could not be read: "--" as those before `from` - never drawn as silence; the runs
+        // themselves not read: every column)
+        std::vector<std::vector<uint8_t>> unr(order.size(), std::vector<uint8_t>(static_cast<size_t>(cols), ok ? 0 : 1));
+        auto unread = [&](size_t li, int64_t a, int64_t b) {
+            const int64_t c0 = std::max<int64_t>(0, floor_div((a - t0) * cols, t1 - t0)), c1 = std::min<int64_t>(cols - 1, floor_div((b - 1 - t0) * cols, t1 - t0));
+            for (int64_t c = c0; c <= c1; c++) unr[li][static_cast<size_t>(c)] = 1;
+        };
         rd_begin(ACT_READ_MAX);
         const int64_t afrom = from < t1 ? lane_heard(ptrs, from, t1, fine, [&](size_t li, int64_t s) {
             const int64_t c = col_sec(s);
@@ -5425,16 +5443,16 @@ struct Worker {
         }, [&](size_t li, int64_t m, int non) {
             const int64_t c = col_min(m);
             if (c >= 0 && c < cols) cnt[li][static_cast<size_t>(c)] += non;
-        }, &fl) : from;
+        }, &fl, unread) : from;
         if (rd_end() || afrom > from) cut = true;
         from = std::max(from, afrom);
         if (fl & 2) ok = false;
         static const char* HX = "0123456789abcdef";
-        auto hex = [&](const std::vector<double>& c) {
+        auto hex = [&](const std::vector<double>& c, const std::vector<uint8_t>& un) {
             std::string h;
             h.reserve(static_cast<size_t>(cols) * 2);
             for (int i = 0; i < cols; i++) {
-                if (t0 + i * w < static_cast<double>(from)) {
+                if (t0 + i * w < static_cast<double>(from) || un[static_cast<size_t>(i)]) {
                     h += "--";
                     continue;
                 }
@@ -5467,7 +5485,7 @@ struct Worker {
                 fb = false;
                 nb++;
             }
-            o << "],\"act\":\"" << hex(cnt[i]) << "\"";
+            o << "],\"act\":\"" << hex(cnt[i], unr[i]) << "\"";
             parts.push_back(o.str());
         }
         // the audio's columns (the reader of the audio store), then the answer
@@ -6093,8 +6111,6 @@ bool export_touches(const arch::FileInfo& f, const Span& sp) { return !(f.t1 * 1
 struct Job {
     uint64_t id = 0;
     Span sp;
-    bool lane_loaded = false;                                           // (sp.lane: its runs read)
-    std::map<int64_t, std::vector<std::pair<int64_t, int64_t>>> lane_iv;   // track -> the lane's runs [a, b) s
     bool stream = false;
     std::string name, path, tmp;    // file: doa_recordings/<name>, written as <name>.tmp and renamed at the end
     StreamDoneNote done;
@@ -6676,7 +6692,7 @@ bool job_step() {
                 }
                 for (const auto& b : bl) {
                     if (!seen.ok(files[i], b)) continue;   // (the store still holds them)
-                    if (tbl == arch::T_RECS && inside(sv, lo, hi, b.t0, b.t1)) {
+                    if (tbl == arch::T_RECS && inside(sv, lo, hi, b.t0, b.t1) && j->sp.lane < 0) {
                         c += b.n;
                         continue;
                     }
@@ -6693,7 +6709,7 @@ bool job_step() {
                             read_fail_block(files[i].name, b.id);   // (D1: counted - the count leaves it out, as the export will)
                             continue;
                         }
-                        for (const auto& r : v) c += r.t >= lo && r.t < hi && in_sp(sv, r.t);
+                        for (const auto& r : v) c += r.t >= lo && r.t < hi && in_sp(sv, r.t) && (j->sp.lane < 0 || r.vfo == j->sp.lane);
                     } else {
                         std::vector<arch::SecRow> v;
                         if (!arch::decode_secs(d.data(), d.size(), b.track, &v)) {
@@ -6709,15 +6725,19 @@ bool job_step() {
         // the seconds of a history from before the DoA rows existed (format 1): rebuilt,
         // ONLY these - before recs_since, rows from before format 3 (legacy) or of its
         // first chunk (rebuild_k), with no DoA row in their second
+        // (a lane's export - L<vfo>: only the legacy rows, which name their decimator; the rows rebuilt from seconds
+        // name none - the seconds of a time before the DoA rows were kept, before any lane - and are not counted or read)
         const int64_t s_hi2 = std::min(s_hi, seen.recs_since);
-        if (s_hi2 > s_lo) {
+        if (s_hi2 > s_lo && j->sp.lane < 0) {
             const int64_t a = live_count("SELECT COUNT(*) FROM secs WHERE t >= ?1 AND t < ?2 AND nf > 0 AND (?3 < 0 OR track = ?3) AND (k IS NULL OR k <= ?4)"
                                          " AND NOT EXISTS (SELECT 1 FROM recs r WHERE r.t >= secs.t * 1000 AND r.t < secs.t * 1000 + 1000 AND r.track = secs.track)",
                                          s_lo, s_hi2, j->spans_s);
             if (a < 0) return done(500, store_read_fail());
             n0 = a + arch_count(arch::T_SECS, s_lo, s_hi2, j->spans_s);
         }
-        n = live_count("SELECT COUNT(*) FROM recs WHERE t >= ?1 AND t < ?2 AND (?3 < 0 OR track = ?3) AND ?4 = ?4", j->sp.t0_ms, j->sp.t1_ms, j->spans_ms);
+        const std::string lane_sql = "SELECT COUNT(*) FROM recs WHERE t >= ?1 AND t < ?2 AND ?3 = ?3 AND ?4 = ?4 AND vfo = " + std::to_string(j->sp.lane);
+        n = live_count(j->sp.lane >= 0 ? lane_sql.c_str() : "SELECT COUNT(*) FROM recs WHERE t >= ?1 AND t < ?2 AND (?3 < 0 OR track = ?3) AND ?4 = ?4", j->sp.t0_ms,
+                       j->sp.t1_ms, j->spans_ms);
         if (n < 0) return done(500, store_read_fail());
         n += arch_count(arch::T_RECS, j->sp.t0_ms, j->sp.t1_ms, j->spans_ms);
         if (rerr) return done(500, "read error: " + rwhy);
@@ -6926,38 +6946,16 @@ bool job_step() {
         }
         return g_rd.freq(track);
     };
-    // (lanes by decimator, L<vfo>: the legacy rows of that decimator; the rows rebuilt from seconds - none was kept
-    // then - those inside its runs. A step reads at most LANE_READ x a chunk: the others' rows are passed over)
+    // (lanes by decimator, L<vfo>: the legacy rows of that decimator - counted so (the total true); a step reads at
+    // most LANE_READ x a chunk: the others' rows are passed over)
     const bool lane = j->sp.lane >= 0;
     const int LANE_READ = 8;
-    if (lane && !j->lane_loaded) {
-        j->lane_loaded = true;
-        sqlite3_stmt* q = nullptr;
-        if (g_rd.db && sqlite3_prepare_v2(g_rd.db, "SELECT track, t0, t1 FROM lanes WHERE vfo=? AND t1>? AND t0<?", -1, &q, nullptr) == SQLITE_OK) {
-            sqlite3_bind_int(q, 1, j->sp.lane);
-            sqlite3_bind_int64(q, 2, floor_div(j->sp.t0_ms, 1000));
-            sqlite3_bind_int64(q, 3, floor_div(j->sp.t1_ms, 1000) + 1);
-            while (sqlite3_step(q) == SQLITE_ROW) j->lane_iv[sqlite3_column_int64(q, 0)].push_back({sqlite3_column_int64(q, 1), sqlite3_column_int64(q, 2)});
-        }
-        if (q) sqlite3_finalize(q);
-        for (auto& [tr, iv] : j->lane_iv) std::sort(iv.begin(), iv.end());
-    }
-    auto in_lane = [&](int64_t tr, int64_t t) {
-        auto it = j->lane_iv.find(tr);
-        if (it == j->lane_iv.end()) return false;
-        for (const auto& [a, b] : it->second)
-            if (t >= a && t < b) return true;
-        return false;
-    };
+    if (lane && j->phase == 0) j->phase = 1;   // (no rows rebuilt from seconds: they name no decimator - counted none)
     if (j->phase == 0) {
         arch::SecRow x;
         bool more = true;
         int got = 0;
         while (static_cast<int>(rows.size()) < EXPORT_CHUNK && got < LANE_READ * EXPORT_CHUNK && (more = j->ms->next(&x))) {
-            if (lane) {
-                got++;
-                if (!in_lane(x.track, x.t)) continue;
-            }
             rows.emplace_back();
             g_rd.sec_record(x, freq_of(x.src, x.track), j->ant, j->sid, &rows.back());
         }
