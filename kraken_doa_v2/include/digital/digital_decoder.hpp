@@ -84,6 +84,11 @@ void set_voice_tap_handler(VoiceTapHandler h);
 // an audio recording). Decoder worker thread; unset = not tapped
 using RecordVoiceHandler = std::function<void(DigitalDecoder* dec, const float* x8k, size_t n)>;
 void set_record_voice_handler(RecordVoiceHandler h);
+// Bearing audio (bearing_audio.cpp): the same decoded voice (8 kHz) of decoders
+// whose bearing-audio tap is on (DigitalDecoder::set_brg_tap - a VFO whose
+// audio is recorded with the bearing history). Decoder worker thread; unset =
+// not tapped
+void set_brg_voice_handler(RecordVoiceHandler h);
 
 // Who transmits, as a plugin reports it (kp::Host::talker): the samples
 // [start, end) of the VFO's decimated stream (DigitalDecoder::push pos - the
@@ -340,6 +345,9 @@ public:
     // 📼 an audio recording of this VFO takes the voice too (the vocoder runs)
     void set_record_tap(bool on) { record_tap_.store(on, std::memory_order_relaxed); }
     bool record_tap() const { return record_tap_.load(std::memory_order_relaxed); }
+    // the bearing audio takes the voice too (the vocoder runs)
+    void set_brg_tap(bool on) { brg_tap_.store(on, std::memory_order_relaxed); }
+    bool brg_tap() const { return brg_tap_.load(std::memory_order_relaxed); }
 
 private:
     std::atomic<int> vfo_id_{-1};
@@ -368,6 +376,7 @@ private:
     std::atomic<int64_t> voice_wanted_until_{0};
     std::atomic<bool> voice_tap_{false};
     std::atomic<bool> record_tap_{false};
+    std::atomic<bool> brg_tap_{false};
 
     std::mutex talker_mu_;
     TalkerHandler talker_handler_;

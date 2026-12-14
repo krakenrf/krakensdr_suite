@@ -272,6 +272,11 @@ constexpr int AUDIO_TRIM_ABOVE = INITIAL_FILL_TARGET * 2;       // 0.2 s
 constexpr int AUDIO_TRIM_WINDOW_READS = 50;                     // x 40 ms
 constexpr int AUDIO_FADE_SAMPLES = AUDIO_SAMPLE_RATE / 200;     // 5 ms
 
+// Bearing audio (bearing_audio.hpp): the Opus bitrate of the audio recorded
+// with the bearing history - voice settings, ~7 MB per hour of open squelch
+// per VFO (docs/dev/bearing-audio.md)
+constexpr int BRG_AUD_KBPS = 16;
+
 // File Configuration
 constexpr const char* HTML_FILE = "kraken_doa.html";
 constexpr const char* SSL_CERT_FILE = "server.crt";

@@ -42,7 +42,7 @@ make -C plugins PLUGIN=<id>    # one plugin (a failing plugin only warns in the 
   `scanner_manager`, `recorder*` / `sigmf` / `playback`, `voice2text`,
   `decoder_log`, `incidents` / `geo_*`, `rdf_engine` / `rdf_mapper`,
   `talker_doa`, `vfo_level`, `array_cal`, `station_info` (also station
-  identity), `ai_*`, `bearing_history`, `submit` + `https_client`, `sweep`,
+  identity), `ai_*`, `bearing_history`, `bearing_audio`, `submit` + `https_client`, `sweep`,
   `updater`, `sigclass_service` (core in `src/sigclass/`).
 - `plugins/<id>/`, `plugins/lib/` (libkrakendig), `plugins/sdk/`
   (`kraken_plugin.hpp`, `plugin_host.cpp`); guide: `plugins/SDK.md`.
@@ -136,7 +136,8 @@ Sandboxes and secrets
 - During a debug playback or recording playback (`playback::active()`,
   `include/playback.hpp`) nothing reaches heimdall, the settings store is a
   sandbox, and the web mapper, decoder log, Voice to Text, incidents and
-  DoA recording pause. New features that send out or persist must respect
+  DoA recording (with its audio: the audio store is not written until the
+  user's settings are back) pause. New features that send out or persist must respect
   it.
 - The web-mapper key is persisted but never echoed or replayed. New routes
   stay behind the Host / Origin checks; `/recordings` and voice clips need
@@ -204,6 +205,7 @@ No automated suite in the repo; write tests in the job's scratch directory
 | OSM masts; viewshed; path loss | `osm-masts.md`, `viewshed.md`, `path-loss.md` |
 | Incident map; mobile DF; log replay; drive mode | `incident-map.md`, `mobile-df.md`, `log-replay.md`, `drive-mode.md` |
 | Bearing history = DoA recording (bearing waterfall, histogram timeline, `LOG_*`, archives, bearing frames; the Bearings window as every replay's home; a VFO's earlier frequencies; per-ID bearings `BRG_HIST_ID*`, an ID on every frequency `BRG_HIST_IDW` / the `X` handle; jumping to activity `BRG_HIST_NEXT` / `BRG_HIST_ACT`) | `bearing-history.md` |
+| Bearing audio = the audio recorded with the bearing history (off by default, `BRG_AUD*`; per VFO, paired with its bearing rows, heard in a replay) | `bearing-audio.md` |
 | Range from signal strength; a VFO's level on mouseover | `range.md` |
 | Array calibration from ADS-B (experimental) | `array-calibration.md` |
 | Debug playback; recorder, SigMF, recorded antennas | `debug-playback.md`, `recorder.md` |

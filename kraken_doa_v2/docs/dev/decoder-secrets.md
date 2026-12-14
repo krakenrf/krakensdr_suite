@@ -167,7 +167,9 @@ Where it is decided: the engine's `may_leave(r)` (= not `hide(r)`), passed
 to every `deliver_*` that hands something on beyond the page's live view -
 `deliver_record` (the decoder log), `deliver_message` (incidents),
 `deliver_voice_tap` (Voice to Text), `deliver_record_voice` (the
-recorder's voice track) - which drop the item when it may not leave;
+recorder's voice track), `deliver_brg_voice` (the bearing audio, written
+to its store; `bearing-audio.md`) - which drop the item when it may not
+leave;
 trunk reports in such a scope are not followed. The consumers know nothing
 of the rule. Talker spans carry `label_private` for the DF consumers.
 
@@ -181,7 +183,7 @@ Hidden (shown live on the page, nothing else):
 | raw frame | - | decoder log (Log All) |
 | text message | - | incidents and the decoder log message record |
 | talker label | yes (DF panel, rdf status) | the assistant's `get_bearings` (`rdfmap::status_message(.., true)`); Voice to Text's transcript label (the talker's ID only) |
-| audio sent in the scope | played live | Voice to Text, the recorder's voice track |
+| audio sent in the scope | played live | Voice to Text, the recorder's voice track, the bearing audio (no audio stored for that transmission; by the same gate as the recorder's, not tested end to end) |
 | trunk report | - | the trunk follower (not followed) |
 | talker / packet position | - | array calibration samples (cleared at the source; `array_cal.cpp` untouched) |
 

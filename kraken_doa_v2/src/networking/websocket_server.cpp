@@ -16,6 +16,7 @@
 #include "wb_board.hpp"
 #include "rdf_mapper.hpp"
 #include "bearing_history.hpp"
+#include "bearing_audio.hpp"
 #include "array_cal.hpp"
 #include "voice2text.hpp"
 #include "scanner_manager.hpp"
@@ -224,6 +225,22 @@ void bh_page_command(ClientWS* ws, string_view message) {
             auto it = g_bh_pages.find(ws);
             if (it == g_bh_pages.end() || it->second.serial != serial) return;   // gone meanwhile
             ws->send(msg, binary ? uWS::BINARY : uWS::TEXT, binary);
+        });
+    }, serial);
+}
+
+// Bearing audio (bearing_audio.hpp): BRG_AUD_Q, answered to the asking page
+// only (one question per page queued - a newer one replaces a waiting one)
+void bh_audio_question(ClientWS* ws, string_view message) {
+    BhPage& p = g_bh_pages.try_emplace(ws).first->second;
+    if (!p.serial) p.serial = ++g_bh_serial;
+    const uint64_t serial = p.serial;
+    baud::query(string(message), [ws, serial](string msg) {
+        if (!loop) return;
+        loop->defer([ws, serial, msg = std::move(msg)]() {
+            auto it = g_bh_pages.find(ws);
+            if (it == g_bh_pages.end() || it->second.serial != serial) return;   // gone meanwhile
+            ws->send(msg, uWS::TEXT);
         });
     }, serial);
 }
@@ -893,6 +910,77 @@ void stream_parts(uWS::HttpResponse<SSL>* res, std::shared_ptr<rec::Download> d)
     (*pump)(0);
 }
 
+// /bearing_audio's answers other than 200
+template<bool SSL>
+void baud_error(uWS::HttpResponse<SSL>* res, int code, const std::string& body) {
+    const char* st = code == 404 ? "404 Not Found" : code == 413 ? "413 Payload Too Large" : code == 503 ? "503 Service Unavailable" : "500 Internal Server Error";
+    res->writeStatus(st)->writeHeader("Content-Type", "text/plain; charset=utf-8")->end(body);
+}
+
+// /bearing_audio?fmt=ogg (bearing_audio.hpp): its exact length is known from
+// the plan; each piece is built on the bearing audio's reader thread when the
+// socket has taken the one before (one piece held, ~256 KB). A piece that
+// cannot be built as planned (the store changed): the connection closes - the
+// client sees an error, never a file other than the length said
+template<bool SSL>
+void stream_ogg(uWS::HttpResponse<SSL>* res, std::shared_ptr<bool> aborted, std::shared_ptr<baud::OggStream> s, const std::string& filename,
+                uint64_t total) {
+    res->writeHeader("Content-Type", "audio/ogg");
+    res->writeHeader("Content-Disposition", "attachment; filename=\"" + filename + "\"");
+    res->writeHeader("Cache-Control", "no-store");
+    struct St {
+        std::string piece;
+        uint64_t off = 0;        // the body offset of piece[0]
+        bool waiting = false;    // the next piece is being built
+    };
+    auto st = std::make_shared<St>();
+    auto pump = std::make_shared<std::function<bool(uintmax_t)>>();
+    std::weak_ptr<std::function<bool(uintmax_t)>> wp = pump;
+    *pump = [res, aborted, s, st, total, wp](uintmax_t offset) -> bool {
+        if (*aborted) return true;
+        for (;;) {
+            if (offset < st->off) {   // (never: a piece is let go only when it is sent)
+                *aborted = true;
+                res->close();
+                return true;
+            }
+            if (offset >= st->off + st->piece.size()) {
+                if (offset >= total || st->waiting) return true;
+                st->waiting = true;
+                auto again = wp.lock();
+                const bool queued = baud::ogg_next(s, [res, aborted, st, again](std::string p, bool ok) {
+                    if (!loop) return;
+                    loop->defer([res, aborted, st, again, p = std::move(p), ok]() mutable {
+                        st->waiting = false;
+                        if (*aborted) return;
+                        if (!ok || p.empty()) {
+                            *aborted = true;
+                            res->close();
+                            return;
+                        }
+                        st->off += st->piece.size();
+                        st->piece = std::move(p);
+                        (*again)(res->getWriteOffset());
+                    });
+                });
+                if (!queued) {
+                    *aborted = true;
+                    res->close();
+                }
+                return true;
+            }
+            const size_t in = static_cast<size_t>(offset - st->off);
+            const size_t n = std::min<size_t>(st->piece.size() - in, 256 * 1024);
+            auto [ok, done] = res->tryEnd(std::string_view(st->piece.data() + in, n), total);
+            if (done) return true;
+            if (!ok) return false;   // backpressure: resume on onWritable
+            offset += n;
+        }
+    };
+    res->onWritable([pump](uintmax_t offset) -> bool { return (*pump)(offset); });
+    (*pump)(0);
+}
+
 // GET /krakensdr-ca.crt (and PR #5's /krakensdr.crt): the receiver's CA
 // certificate - what a device installs once to trust every certificate it
 // signs (docs/dev/https-certificate.md). Public by nature (every handshake
@@ -1255,6 +1343,70 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             }), &err, aborted);
             if (!ok) res->writeStatus("503 Service Unavailable")->end(err);
         })
+        .get("/bearing_audio", [](auto* res, auto* req) {
+            if (!request_allowed(req)) { refuse_request(res, req); return; }
+            // The audio recorded with the bearing history (bearing_audio.hpp):
+            // ?track=<id>&t0=<epoch ms>&t1=<epoch ms> -> the KBA1 chunks (at most
+            // 60 s; X: next_ms), &fmt=ogg -> one Ogg Opus file (<= 6 h). The
+            // export route's protections: the token, the X-Kraken-Export header
+            if (auth_required() && !token_matches(req->getHeader("x-kraken-token"))) {
+                res->writeStatus("401 Unauthorized")->end("Access token required");
+                return;
+            }
+            if (req->getHeader("x-kraken-export") != "1") {
+                res->writeStatus("403 Forbidden")->end("X-Kraken-Export: 1 required");
+                return;
+            }
+            baud::Fetch f;
+            std::string err;
+            if (!baud::parse_fetch(std::string(req->getQuery("track")), std::string(req->getQuery("t0")), std::string(req->getQuery("t1")),
+                                   std::string(req->getQuery("fmt")), &f, &err)) {
+                res->writeStatus("400 Bad Request")->end(err);
+                return;
+            }
+            auto aborted = std::make_shared<bool>(false);
+            if (!f.ogg) {
+                res->onAborted([aborted]() { *aborted = true; });
+                const bool ok = baud::fetch(f, [res, aborted](int code, std::string body, std::string) {
+                    if (!loop) return;
+                    loop->defer([res, aborted, code, body = std::move(body)]() mutable {
+                        if (*aborted) return;
+                        if (code != 200) {
+                            baud_error(res, code, body);
+                            return;
+                        }
+                        res->writeHeader("Content-Type", "application/octet-stream");
+                        res->writeHeader("Cache-Control", "no-store");
+                        res->end(body);
+                    });
+                });
+                if (!ok) res->writeStatus("503 Service Unavailable")->end("busy: too many audio requests waiting");
+                return;
+            }
+            // fmt=ogg: planned on the reader thread, then sent a piece at a time
+            auto stream = std::make_shared<std::shared_ptr<baud::OggStream>>();
+            res->onAborted([aborted, stream]() {
+                *aborted = true;
+                baud::ogg_cancel(*stream);
+            });
+            const bool ok = baud::ogg_open(f, [res, aborted, stream](int code, std::string msg, std::string filename, uint64_t total,
+                                                                      std::shared_ptr<baud::OggStream> s) {
+                if (!loop) return;
+                loop->defer([res, aborted, stream, code, msg = std::move(msg), filename = std::move(filename), total, s]() mutable {
+                    if (*aborted) {
+                        baud::ogg_cancel(s);
+                        return;
+                    }
+                    if (code != 200) {
+                        baud_error(res, code, msg);
+                        return;
+                    }
+                    *stream = s;
+                    stream_ogg(res, aborted, s, filename, total);
+                });
+            });
+            if (!ok) res->writeStatus("503 Service Unavailable")->end("busy: too many audio requests waiting");
+        })
         .get("/bearing_archive/*", [](auto* res, auto* req) {
             if (!request_allowed(req)) { refuse_request(res, req); return; }
             // An archive of the DoA recording (bearing_archive/<name>.bha: the store's
@@ -1491,6 +1643,11 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 message.starts_with("BRG_HIST_IDW:") || message.starts_with("BRG_HIST_NEXT:") ||
                 message.starts_with("BRG_HIST_ACT:")) {
                 bh_page_command(ws, message);
+                return;
+            }
+            // ... and where its audio is (BRG_AUD_Q:<req>:<track>:<t0 ms>:<t1 ms>)
+            if (message.starts_with("BRG_AUD_Q:")) {
+                bh_audio_question(ws, message);
                 return;
             }
 

@@ -26,6 +26,7 @@
 #include "decimator_manager.hpp"
 #include "doa_logger.hpp"
 #include "bearing_history.hpp"
+#include "bearing_audio.hpp"
 #include "voice2text.hpp"
 #include "networking/tcp_client.hpp"
 #include "utils/system_stats.hpp"
@@ -47,6 +48,7 @@
 #include <array>
 #include <future>
 #include <cerrno>
+#include <map>
 
 using namespace std;
 using namespace chrono;
@@ -467,8 +469,10 @@ void DataReceiver::data_receiver_thread() {
                     break;
                 }
                 
-                // every whole packet is numbered (a jump after the decimation = lost packets)
+                // every whole packet is numbered (a jump after the decimation = lost packets;
+                // bytes lost before it - a resync, a reconnect - leave a number out too)
                 static uint64_t packet_seq = 0;
+                if (stream_gap) packet_seq++;
                 packet_seq++;
                 RawDataPacket raw_packet;
                 raw_packet.seq = packet_seq;
@@ -1441,6 +1445,44 @@ void DataReceiver::decimation_processor_thread() {
                                     inst->demod_mode.load(std::memory_order_relaxed),
                                     inst->squelch_enabled.load(std::memory_order_relaxed),
                                     inst->squelch_open.load(std::memory_order_relaxed), dd && dd->takes_voice());
+                }
+            }
+
+            // Bearing audio (bearing_audio.hpp): each VFO the bearing history
+            // records, the same stream as the Recorder's, at its position on the
+            // stream clock (every packet teaches it) less the decimator's delay
+            {
+                const baud::Stamp pkt = baud::stream_stamp(raw_packet.seq, raw_packet.samples_per_channel, raw_packet.timestamp,
+                                                         doa_is_calibrating());
+                for (auto& result : results) {
+                    const auto& inst = result.instance;
+                    if (!inst || inst->being_deleted.load(std::memory_order_relaxed)) continue;
+                    if (!baud::wants(inst->id, inst->music_processor && inst->music_processor->isEnabled())) continue;
+                    if (result.decimated_data.channels.empty()) continue;
+                    const vector<complex<float>>* src = nullptr;
+                    if (result.beamformer_ran) {
+                        if (result.have_beamformed) src = &result.beamformed_samples;
+                    } else {
+                        int idx = (wideband_enabled || fm_only) ? 0 : current_active;
+                        if (idx < static_cast<int>(result.decimated_data.channels.size()))
+                            src = &result.decimated_data.channels[idx].samples;
+                    }
+                    // (the decimator's group delay per bandwidth: planStages is not free - this thread's cache)
+                    static std::map<int, int64_t> delay_ms;
+                    const int bw = result.decimated_data.bandwidth_hz;
+                    auto d = delay_ms.find(bw);
+                    if (d == delay_ms.end()) {
+                        if (delay_ms.size() > 64) delay_ms.clear();
+                        d = delay_ms.emplace(bw, std::llround(SharedDecimator::groupDelaySeconds(bw) * 1000.0)).first;
+                    }
+                    const double rf = static_cast<double>(coherent_tuner_hz()) + result.decimated_data.freq_offset_hz;
+                    const auto dd = inst->digital_mode.load(std::memory_order_relaxed) != 0 ? inst->getDigital() : nullptr;
+                    const DemodulatorMode dm = inst->demod_mode.load(std::memory_order_relaxed);
+                    baud::feed_iq(inst->id, src ? src->data() : nullptr, src ? src->size() : 0, result.decimated_data.output_rate_hz, rf,
+                                  dm, inst->squelch_enabled.load(std::memory_order_relaxed),
+                                  inst->squelch_open.load(std::memory_order_relaxed),
+                                  dm == DemodulatorMode::DIGITAL && dd && dd->takes_voice(), raw_packet.seq, pkt.epoch,
+                                  pkt.pos, static_cast<double>(d->second));
                 }
             }
 

@@ -15,7 +15,8 @@
 #   /data/kraken_doa  doa_settings.json, api_token, secrets/decoder_secrets.json (0700 / 0600), the HTTPS certificate
 #                     (krakensdr-ca.crt/.key, server.crt/.key, cert_options),
 #                     fft_wisdom.dat, doa_recordings/, bearing_history.sqlite +
-#                     bearing_archive/ (the DoA recording), saved_frequencies.json,
+#                     bearing_archive/ (the DoA recording), bearing_audio.sqlite
+#                     (its audio), saved_frequencies.json,
 #                     trunk_systems.json, trunk_control_channels.json (trunk following), ...
 #
 # Environment:

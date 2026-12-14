@@ -1,0 +1,1556 @@
+# Bearing audio: the received audio recorded with the bearing history
+
+The bearing history (*bearing-history*) records where every signal came from.
+With **Audio** switched on (off by default) the receiver also records what was
+heard on each of those VFOs, stamped with the same clock, so that a replay in
+the Bearings window plays the voice that belongs to the bearings shown - and
+the user can pick out one speaker by ear and select just those stretches (the
+selected timeframes of *bearing-history*: heat map, bearings).
+
+This file starts as the CONTRACT between the receiver and the page (sections
+1 - 6, fixed before the code was written; change it only through the
+orchestrating session). The implementers add their own sections after it
+(design, measurements, test history).
+
+## 1. What is recorded
+
+- Per VFO, never the mix: the demodulated audio of every VFO the bearing
+  history is recording at that moment (same gates: `BRG_HIST` on, coherent
+  mode, DoA on, the VFO's MUSIC on, not calibrating, the settings replay
+  done, no `playback::active()`), while the VFO's squelch is open - with the
+  squelch switched off that is all the time. The squelch is the one that
+  gates the live audio and the Recorder (`squelch_open`): the recording
+  holds what a listener heard. A second with a bearing row has audio. Audio
+  without a bearing row exists in the pre-roll and hang below, before a
+  transmission's first row (about half a second, seconds on a weak signal)
+  and where a level right at the threshold opened the squelch for a moment
+  without a bearing (runs of under a second plus pre-roll and hang;
+  measured on real signals: 56 of 224 runs with the threshold 1 dB over a
+  neighbour channel's leakage) - the page shows no bearing as theirs.
+- The same demodulators as the live audio (FM / AM / USB / LSB / CW ... and
+  the decoded voice of a digital-voice plugin on a DIGITAL VFO). A VFO whose
+  mode produces no audio records none.
+- Independent of everything else that uses audio: nobody needs to listen
+  (`AUDIO_VFO` off, no page open), the Recorder (`RECORDER_*`) and Voice to
+  Text run at the same time unchanged, and the live audio is not altered.
+- Pre-roll 300 ms before the squelch opened, hang 500 ms after it closed
+  (constants; the squelch decision lags the signal).
+- Opus, mono, 20 ms frames (960 samples at the 48 kHz decode rate, whatever
+  the encoder's input rate), about 16 kbit/s voice settings (a constant in
+  `config.hpp`; ~7 MB per hour of open squelch per VFO).
+- Nothing is recorded, and nothing already recorded changes, during a
+  playback (the sandbox rule of `kraken_doa_v2/CLAUDE.md`).
+
+## 2. Time
+
+- Every stored chunk carries `t_ms`: the receiver's wall clock (epoch ms,
+  `system_clock`, the clock of the bearing rows) of its FIRST sample - the
+  time the sample's IQ arrived at the receiver, not the time it was encoded
+  or written.
+- T1 (runs): audio is stored in runs. Inside a run the chunks are contiguous
+  to the sample: `next.t_ms == t_ms + 20 * n_packets`. A run starts with the
+  flag bit 0 set (the decoder must be reset there).
+- T2 (order): the chunks of one track never overlap in time and are returned
+  in increasing `t_ms`. A wall clock that steps (NTP, the user) starts a new
+  run; where old and new audio would overlap, the newer recording wins.
+- T3 (accuracy): the stamps follow the IQ stream's sample count, anchored
+  to the wall clock by the packets' arrival times. A packet can arrive late
+  (a stalled link, a loaded machine) but never early, so the anchor is taken
+  from the EARLIEST arrivals: a stretch that arrives late and is caught up
+  again neither shifts the stamps nor ends a run nor loses audio, and a run
+  that starts during such a stretch is stamped as if the stream were on
+  time. On an unloaded machine `t_ms` is within 100 ms of the arrival of
+  that sample's IQ packet. A run ends early only when samples are lost (the
+  packet sequence jumps, a reconnect), the wall clock steps, or the anchor
+  itself has moved more than 20 ms for good (the sample clock's drift, a
+  correction by T3b) - and then a new run starts with the next sample:
+  nothing of an open squelch is dropped at a restart - except what a FAST
+  sample clock has put ahead of the wall clock by then (the overlap, at most
+  the correction: time cannot hold more audio than it has; at a crystal's
+  few ppm that is hours apart). A stream without faults does not restart
+  runs: on a loaded machine an always-open squelch is one run from one of
+  heimdall's calibration checks to the next (by default every 5 minutes:
+  the noise source replaces the antennas for about a second, the "not
+  calibrating" gate of section 1 closes and about 1.3 s are not recorded -
+  measured on a KrakenSDR: a restart at every check and nowhere else; with
+  the checks off, one run for at least ten minutes). On a machine loaded
+  beyond its cores a run can still be cut for one packet (measured: 2 cuts
+  of 18 and 19 ms in 600 s at a load of 15 - 42 on 16 cores, the sender on
+  time; none on the KrakenSDR at a load of 13).
+- T3b (no offset lasts): an arrival EARLIER than the anchor predicts is
+  proof that the anchor was late, whatever was judged before (a start-up
+  that was caught up slowly, a lateness taken for a loss that then drained
+  after all). Once the stream has arrived on time for 5 s, audio stored from
+  then on is stamped within 30 ms of on-time - also in a run that began
+  late, which is corrected by a restart (costing at most the correction in
+  audio, once). A catch-up, however slow, is not a series of small losses:
+  it makes at most 3 run starts, and one in the usual case.
+- T3a (samples lost at the sender): heimdall drops whole packets for a
+  client that is behind and its header has no counter, so such a loss
+  arrives as lateness that is NOT caught up (a stall's backlog comes faster
+  than real time; after a loss the stream goes on at its rate, late for
+  good - buffers between sender and receiver cannot hold a lasting lateness).
+  It is recognised before the audio of that moment is stored (inside the
+  hold-back), not after a minute: the run ends where the loss was, the next
+  one is stamped by the new anchor. Bounds: after any stall, loss or mix of
+  both, every stored sample is stamped within 100 ms of the time it was
+  sent, except samples within 1 s after a loss, which are within 500 ms; the
+  gap in the store is as long as the loss within 50 ms; losses do not add
+  up (ten losses of 30 ms leave the stamps as right as none).
+- Limits of T3a / T3b, accepted (rare, bounded, measured in section 7; the
+  root cure is a sample counter in heimdall's header): (1) when a
+  connection's very first burst already overflowed the sender's buffer, the
+  audio that arrived before that loss - at most the buffered span - can be
+  stamped late by the loss; (2) a backlog that stands still at the nominal
+  rate is taken for a loss until it drains, and the audio stored meanwhile
+  is late by that backlog (never early); a backlog that builds up over
+  seconds looks like a throttled sender's drops, so its start can make
+  several run starts (4 - 6 a stretch were measured, against T3b's 3).
+- A run of 200 ms or less (10 packets) is not stored (only stream faults make such
+  islands - the shortest transmission is longer with its pre-roll and hang)
+  and is counted in `dropped`. One exception, because what is below `final`
+  never changes (section 4) and that rule wins: when a restart cuts an
+  older run whose start was already final, the short head stays (seen once:
+  140 ms, in three 600 s sessions with sender stalls).
+- T4 (bearings): the audio of a transmission and its bearing rows describe
+  the same moments within 0.5 s (the `secs` rows are keyed at the MUSIC
+  stamp minus 300 ms, the replay's rows at about the publish time; both are
+  the receiver's wall clock).
+- Digital voice arrives later than its RF by the decoder's and vocoder's
+  delay. Where that delay is known per plugin it is subtracted; otherwise the
+  arrival time of the voice block stands (documented per plugin in the
+  receiver's section).
+
+## 3. The store
+
+- One file, `bearing_audio.sqlite`, in the working directory (cwd-relative,
+  beside `bearing_history.sqlite`; gitignored). It belongs to ONE bearing
+  store: its meta holds that store's id. Audio is keyed by the bearing
+  store's track id, so "the audio of a track" is exact: a chunk is stored
+  under the track that the bearing rows of the same VFO and moment are
+  stored under.
+- If the bearing store beside it has another id (a store was replaced or
+  copied in), the audio file is not used and not deleted: it is renamed to
+  `bearing_audio.<its store id>.sqlite` and a new one starts. Only
+  `bearing_audio.sqlite` counts toward the limit and only it is ever trimmed.
+- `BRG_AUD_MB` limits its size (used bytes): past the limit the oldest audio
+  (smallest `t_ms`, any track) is deleted until it is under 95 %. The newest
+  60 s are never deleted by the limit. No archives.
+- Disk reserve 100 MiB free (looked at every 5 s, so up to 5 s of audio
+  more): below it nothing is written and the status'
+  `audio.err` says so; recording resumes by itself.
+- `BRG_HIST_DELETE:<vfo|-1>` also deletes the audio of the tracks it deletes.
+- A crash or power cut loses at most the last ~10 s; the file opens again.
+  Writes are batched like the bearing store's (no fsync every few seconds:
+  the usual drive is an SD card).
+- Audio is dropped only for a moment the bearing store has no row for. A
+  chunk is paired by its VFO and its moment alone; whatever is dropped for
+  any other reason (a queue full, an overloaded audio thread, a moment the
+  pairing could not resolve) is counted in the status' `dropped`.
+- A deletion (`BRG_AUD_DELETE`, `BRG_HIST_DELETE`) removes everything
+  recorded before the command, also what was still on its way to the store.
+- The writer never blocks the decimation thread or the uWS loop (a bounded
+  queue; what does not fit is dropped and counted in the status).
+
+## 4. Commands and status
+
+Control commands (uWS loop, `ControlHandler`):
+
+| Command | Meaning |
+|---|---|
+| `BRG_AUD:<0\|1>` | Record audio with the bearing history. Default 0. Persisted as `brg_aud_enabled`. Echoed (`sync_cmd`). |
+| `BRG_AUD_MB:<MB>` | Size limit, 20 - 100000, default 500. Persisted as `brg_aud_mb`. Values outside are clamped (`set_applied`). |
+| `BRG_AUD_DELETE` | Delete all recorded audio. Not persisted. Refused during a playback. |
+
+Both settings must be known before the first chunk could be written (the
+bearing history pre-reads its own the same way), and the commands follow the
+rules for `BRG_HIST` (who may send them, the assistant's read-only mode).
+
+The `brg_hist` status gains one member; its presence tells a page that the
+receiver has this feature (a page hides every audio control without it):
+
+```
+"audio": { "on": true|false, "mb": 500, "bytes": <used bytes>,
+           "oldest": <epoch s of the oldest audio, 0 = none>,
+           "newest": <epoch s of the newest audio, 0 = none>,
+           "rec": [<vfo ids being recorded right now>],
+           "dropped": <chunks dropped since start>, "err": "",
+           "final": <epoch ms> }
+```
+
+`final`: the store is complete up to this moment - audio stamped before it
+is never added later (audio is held back until its stamp is final: about
+3 s normally, longer while a late stretch of the stream is being judged). It
+never goes backwards except with the wall clock. A page treats "no audio"
+in an answer as true only before `final`; after it, it asks again.
+
+Per page (transport level, answered to that socket only, like `BRG_HIST_Q`):
+
+`BRG_AUD_Q:<req>:<track>:<t0_ms>:<t1_ms>` ->
+
+```
+{"brg_aud":{"req":<req>,"track":<track>,"t0":<t0_ms>,"t1":<t1_ms>,
+            "res":<ms>,"final":<ms>,"runs":[[a_ms,b_ms],...]}}
+```
+
+- `final`: as in the status, at the moment the answer was made.
+
+- `runs`: where audio of that track exists in `[t0, t1)`, increasing, not
+  overlapping, clipped to the range, at most 2000. `res` is the merge gap:
+  stored stretches closer than `res` ms are one entry (`res` is 1000 unless
+  that gives more than 2000 entries; then it doubles until they fit).
+- Q1: every stored chunk in the range lies inside an entry. Q2: no entry
+  holds a stretch without audio longer than `res`. Q3: a malformed question
+  gets no answer and does no harm; one question per page is queued (a newer
+  one replaces a waiting older one).
+- Times are epoch ms on the receiver's clock (the page converts with its
+  `bhClockOff`).
+
+HTTP (same protections as `/bearing_history/export`: Host / Origin check,
+the API token when one is set, and the `X-Kraken-Export: 1` request header):
+
+`GET /bearing_audio?track=<id>&t0=<ms>&t1=<ms>` -> `application/octet-stream`,
+`Cache-Control: no-store`, little-endian:
+
+```
+header : "KBA1"  u32 version = 1  u32 track  u32 n_chunks
+         i64 t0_ms  i64 t1_ms          (the range asked)
+         i64 next_ms                    (0 = the range is complete; else ask
+                                         again from here)
+chunk  : i64 t_ms   u16 flags (bit 0: first chunk of a run)   u16 n_packets
+         n_packets x { u16 len, len bytes: one Opus packet of 20 ms }
+```
+
+- Every chunk that overlaps `[t0, t1)` is returned whole, in increasing
+  `t_ms`. A chunk holds at most 50 packets (1 s). One response holds at most
+  60 s of audio (then `next_ms` is the `t_ms` of the first chunk not sent).
+- The first chunk returned is flagged as a run start when it is not
+  contiguous with a chunk before it in the store (the page resets its decoder
+  at every flagged chunk and at the first chunk of every response it did not
+  ask for as a continuation).
+- 400 malformed, 401 / 403 as the export route, 404 unknown track with no
+  audio is NOT an error: an empty answer (`n_chunks` 0).
+- `&fmt=ogg`: the same audio as one Ogg Opus file (`audio/ogg`, attachment
+  `bearing_audio_<MHz>_<UTC start>.opus`), pauses dropped, at most 6 h of
+  audio (413 beyond); tags give the frequency and the UTC time of the first
+  sample. For keeping a stretch as a file. No audio in the range (an unknown
+  track too): 404, never a file with headers only.
+
+## 5. The page
+
+Everything follows the page rules of `kraken_doa_v2/CLAUDE.md` (no text on
+controls beyond short labels, help tips, the icon set, palette tokens, no
+browser dialogs, shared state only from the receiver's broadcasts).
+
+- **Recording controls** (where the bearing history's own switch is): an
+  Audio switch (`BRG_AUD`), the limit (`BRG_AUD_MB`), used size, Delete audio
+  (`uiConfirm`, `BRG_AUD_DELETE`). Drawn from the status, hidden without
+  `audio` in it.
+- **Audio lane**: in the Bearings graph (the recording's graph and a
+  replay's graph) a narrow lane on the time axis shows when audio exists for
+  the VFO shown (`BRG_AUD_Q` for the visible range; asked again when the view
+  changes, and while following the present).
+- **Listening**: the replay's controls get an Audio toggle (remembered per
+  browser). It is offered when the replay shows this receiver's own
+  recording (a span of the recording; `src.kind === 'hist'`) and the status
+  has `audio`. While it is on:
+  - the replay runs at 1x (the speed control shows 1x and is disabled; the
+    chosen speed returns when the toggle goes off);
+  - the audio of the replay's track is heard in step with the playhead -
+    only where the replay has rows: in a pause the replay's timeline
+    shortens (a pause over 60 s takes 4 s; the stretches between selected
+    timeframes) nothing sounds and the replay's own clock runs, so what was
+    left out of a replay is never heard in it;
+  - a voice is never shown with another transmission's bearing: while a run
+    sounds, a bearing row from before that run's start (the replay holds
+    the last row for up to 30 s) is shown as an earlier one - dimmed, with
+    its age - in the replay's readout and at the playhead's bearing mark,
+    until the run's own first row (measured on real calls: the first row
+    comes half a second after the audio starts, median; the previous
+    call's row would otherwise stand as this voice's bearing);
+  - **Skip silence** (a second toggle, on by default): when the playhead
+    has no audio for the next 2 s it jumps to 0.5 s before the next audio in
+    the replay (no jump when there is none);
+  - the page's live audio is silent in this browser (nothing is sent to the
+    receiver) and returns when the replay pauses, ends, closes or the toggle
+    goes off - and whenever no control of the replay is on screen (drive
+    mode, the window closed): then the listening ends too;
+  - the page's volume control and its audio switch apply;
+  - moving the pointer over the graph does not scrub while the audio is
+    heard (a click or a drag still seeks).
+- **Select by ear**: a Mark button (and a key) next to the Audio toggle -
+  not a second "Select": the window's Select is the drag mode - adds the
+  transmission heard to the selected timeframes, through the existing
+  selection functions, so everything a selection already drives follows.
+  - The transmission is a run of audio as `BRG_AUD_Q` reports it at `res`
+    1000 (the stretch between two pauses).
+  - Which one: a listener knows who spoke only once they have spoken. The
+    run under the playhead - but in a pause, during the first 1.5 s of the
+    next run, and until the run heard last ended 3 s of listening ago
+    (playback time while playing; Skip silence shortens a pause to half a
+    second), still the run heard last. The control shows which run a press
+    would take.
+  - A run without a bearing row of its own cannot be marked (a timeframe
+    with nothing in it); the control shows that.
+  - Pressed on a run it marked before, it removes that mark. A run inside a
+    larger timeframe made by hand is already selected: the press changes
+    nothing (it never removes or cuts a hand-made timeframe).
+  - It works whenever the replay's runs are known (Audio on or off).
+- **Download** (the Export popover): the audio of the graph's span as a file
+  (`fmt=ogg`).
+
+Sync invariants (the page's part of "the audio lines up"):
+
+- P1: while a replay plays with Audio on, the sample leaving the speakers
+  was recorded at receiver time `lr.t` +- 150 ms. A larger error is corrected
+  within 1 s (re-sync), never by playing at another pitch.
+- P2: pause, seek, step, close, VFO change, a pointer scrubbing the graph,
+  the toggle going off: sound from the old position stops within 100 ms and
+  never resumes from a stale position.
+- P3: nothing is heard for a time with no stored audio, and nothing while
+  the replay is paused.
+- P4: a hidden tab, a suspended AudioContext, a speaker clock that stands
+  still (a stalled output device), a failed or slow fetch, a lost answer, a
+  receiver without the feature or an older receiver never stall the replay's
+  clock for more than the fetch timeout and never throw; the replay goes on
+  silently and the toggle shows the fault. In a fault state a press on the
+  toggle tries again; it does not switch Audio off.
+- P5: memory stays bounded (decoded audio kept for at most 10 minutes of
+  replay; fetches at most 60 s each, a few seconds ahead of the playhead).
+- P6: everything the page keeps from the receiver (runs, "no audio here",
+  fetched chunks) is used only up to the `final` it came with and asked
+  again beyond it; it is asked again when the status shows that audio went
+  away (`oldest` moved, `bytes` fell). The decoder is reset where the STORE
+  is not contiguous (`prev.t_ms + duration != t_ms`, or a flag), not where
+  an answer happens to begin. A `next_ms` that does not advance is a fault
+  with back-off, never a loop.
+- P7: the replay's controls keep the fit rules of *bearing-history* (the
+  compact form is one line with nothing cut off or spilling at 1366 x 768
+  and 1280 x 720; each form has its fixed height): the audio controls have
+  their place in the order in which controls give way.
+
+## 6. Compatibility
+
+- An older page with this receiver: nothing changes for it (the new status
+  member is ignored, the commands are never sent).
+- This page with an older receiver: no `audio` in the status - no audio
+  control, no `BRG_AUD_Q`, no fetch.
+- No binary WebSocket message type is added.
+
+## 7. The receiver
+
+Code: `src/bearing_audio.cpp` / `include/bearing_audio.hpp` (the clock, the
+runs, the store, the reader), the tap in `src/networking/data_receiver.cpp`
+(after the Recorder's), the decoded-voice tap in `src/digital/`, the pairing
+in `src/bearing_history.cpp` (`note_row`, `audio_track`), the route in
+`src/networking/websocket_server.cpp`. Threads: the decimation thread only
+copies each recorded VFO's IQ block into a bounded queue (3 s per VFO, 16 MB
+in all) and tags it with its stream position; a dsp thread (woken every
+20 ms, not per packet) demodulates, encodes and holds chunks until their time
+is final; a writer thread pairs them with tracks and owns the SQLite file; a
+reader thread answers `BRG_AUD_Q` and the route.
+
+### Time: positions first, wall time when final
+
+- **Positions.** `stream_stamp()` gives every IQ packet (`raw_packet.seq`,
+  the receiver's own parse counter) a position: an epoch and the ms of
+  stream before it (the sample count / 2.4 MHz). Everything up to the
+  chunks works on positions; a position gets its wall time only when it is
+  FINAL, 2 s of stream after it arrived (`HOLD_MS`), longer while a late
+  stretch is still being judged or the stream catches up (below, at most
+  120 s), and nothing of an epoch before its stream has run 6 s.
+- **The anchor.** Each packet's lateness is `arrival - position - its
+  length` against the earliest such value so far (the lower envelope; a
+  later packet moves it forward by 200 ppm of the elapsed time at most, the
+  crystal's drift). A packet's FINAL anchor is the least lateness over the
+  hold window after it, so a stretch that arrives late and is caught up
+  takes the anchor of the on-time packets around it: no stamp moves, no run
+  ends, nothing is lost.
+- **No offset lasts (T3b).** An arrival earlier than the anchor predicts
+  proves the anchor late. The stream is CATCHING UP while the least
+  lateness of the last 1 s is more than 4 ms (`CATCH_MS`) under that of the
+  1 s before; meanwhile nothing is final, so the whole catch-up - at any
+  rate, 1.02x is 20 ms a window - takes the anchor it ends on, in one piece.
+  An epoch's first 6 s (`EPOCH_HOLD_MS`) are never final either: a stream
+  that starts late for up to 5 s and then catches up is stamped as if it
+  had been on time, one run. The hold is capped at 120 s (`HOLD_MAX_MS`: a
+  2 s lateness caught up at 1.02x takes 100 s). A running run cannot be
+  re-stamped (T1), so where the final anchor moves more than 20 ms
+  (`ANCHOR_TOL_MS`) from its piece's - a late start that was final before
+  its catch-up, a standing backlog that drained, the sample clock's drift -
+  a new piece starts: one restart, costing at most the correction in audio.
+- **The limits of T3a / T3b (contract section 2), measured on the net rig**
+  (`rx/t3b_an_*.txt`; the sender's packets late by a schedule, a real
+  socket and proxy, 50 - 90 ms of socket buffer). (1) A connection whose
+  first burst already overflowed the sender's buffer: the packets before
+  that loss arrived as late as the sender's backlog was when the epoch
+  began, and after the loss nothing earlier arrives to prove the anchor
+  late, so they keep the loss's anchor. The error is that starting backlog
+  less about 100 ms (the part caught up before the overflow): 1209 ms for a
+  start 1309 ms late caught up at 2.6x, 826 ms for 924 ms at 48x, 519 ms
+  for 620 ms; never more than what was buffered when the epoch's first
+  burst began, since no packet can arrive later than the sender held it.
+  Everything after the loss is right (the T3a bounds). (2) A backlog that
+  stands still at the nominal rate is a loss by every test the receiver
+  can make until it drains: the audio stored meanwhile is late by the
+  backlog itself - up to 342 ms on the rig for backlogs of 50 - 400 ms
+  lasting 2 - 30 s - and the drain starts one new run (2 run starts in
+  all). On the rig the backlog sits before the socket (the sender's own
+  schedule), so the socket's span does not bound it; with heimdall it is
+  bounded by heimdall's queue for the client plus the socket buffers.
+  The dsp harness's `slow` scene (seed 7: four stretches of 7.5 - 31.8 s,
+  0.3 - 0.9 s late, eased in and out over 2 s, nothing lost) makes 4 - 6
+  run starts per stretch, not 3. The per-packet stamps (`recv.tsv`) show
+  why: (a) the 2 s ease-in raises the lateness by about 350 ms a second -
+  exactly what a throttled sender dropping packets looks like - so the
+  sender model spreads the "loss" over the ramp and the marks group it into
+  pieces of at most 300 ms (`MARK_MAX_MS`): 3 restarts at the step in
+  (220 + 294 + 89 ms in the 16.6 s stretch, 228 / 290 / 200 ms in the
+  first), each a placed loss of 100 ms or more with its unsure packets (82
+  ms of audio each); (b) a few seconds later the flat lateness settles
+  10 - 15 ms above the whole packets judged (the first judgement came while
+  the window minimum still crept within `FLAT_TOL_MS`) and that is judged
+  once more as a loss of 2 packets (+7 / +14 / +15 ms: one restart); (c)
+  the disproof is one restart, the overlap it deletes is the backlog (729,
+  623, 429 ms). No packet is stamped early (none by more than 3 ms in the
+  whole run); the early tone edges a decoder reports there (-235 ms at
+  195 s, -115 ms at 30 s) are its +-250 ms search window meeting stamps
+  that are +431 / +716 ms LATE (the limit). Meeting 3 starts would need the
+  ease-in told from a throttle - which T3a's 100 ms bound for throttles
+  rules out with the mark groups as they are - or a lower bound on a second
+  loss after the first, which a real second drop of 2 packets would break;
+  neither is done (a rule for this scene only).
+- **Measured (net rig, `rx/test_net.py` + `t3b_an.py` / `long_an.py` /
+  `final_an.py`; x86, machine load 20 - 40).** No faults, 3 VFOs, squelch
+  off, 30 min: one run per VFO for the whole 1800 s and the stamps 0.3 ms
+  off throughout (min = max: the anchor did not move), both at the
+  machine's load and with the receiver on 2 cores beside a CPU hog (there
+  the hogged sender itself dropped 3 packets at 675 s: one restart, at that
+  loss). `final` there: about 3.1 s behind now (median; p95 3.7 s). T3b
+  envelope (late starts 0 - 2 s caught up at 1.02 - 50x, stalls with slow
+  recoveries, standing backlogs, with the squelch off and keyed; 22 lanes):
+  no sample more than 30 ms off once the stream was on time for 5 s; every
+  catch-up without loss inside the envelope one run except a late start
+  whose catch-up ran into a sender stall (2 runs: the first 8.9 s stamped
+  123 ms late, then one restart). Catch-ups slower than 1.004x (under
+  `CATCH_MS` a window) look like a standing backlog: a restart per 20 ms of
+  correction (6 for a 143 ms stall caught up at 1.0038x). T3a's faults
+  only (stops, throttles; 4 x 300 s): HARM 0 (no stamp > 100 ms off, none
+  > 500 ms after a loss, gaps within 50 ms of the loss). Keyed bursts of
+  0.3 s and longer with no loss or backlog near them: stored whole (26 of
+  26, 6 of them under 1 s). No stored run under 200 ms on any lane. `final`
+  (polled at 4 Hz, route and `BRG_AUD_Q`, 10 lanes): no audio ever added
+  below it, never back. Open: in a stall that lost 2.4 s around an island
+  of 5 packets, the model put the large loss before the island, which then
+  got the anchor after it; its packets outside the unsure ranges (1 packet,
+  7 ms of audio) are stored 2.37 s late at the start of the next run (1
+  packet in 160 000) - accepted. Mutants killed: no correction of a
+  running run (anchor tolerance 250 ms: 8699 packets > 30 ms off after slow
+  catch-ups), an early arrival ignored after the first 10 s (a catch-up
+  with > 3 run starts), the flat test without its slope allowance (only by
+  catch-ups at 1.004 - 1.015x, below the contract's 1.02x: 9 of 25 one run
+  against 23 of 25), short runs stored (64 runs under 200 ms), `final`
+  taking a held chunk by its start only (8 polls with audio added below
+  it), and no
+  sender model (the loss placed where the flat lateness began: 501 packets
+  > 100 ms off, up to 4.4 s; 28545 > 500 ms after a loss - the model
+  stays).
+- **Loss at the sender (T3a).** heimdall drops whole packets for a client
+  that is behind (`tcp_data_server.cpp`: a pending tail is finished first,
+  every new packet meanwhile is dropped; the header has no counter). Such a
+  loss arrives as lateness that stays. Lateness over 10 ms opens an
+  episode; it closes as "no loss" once the least lateness over the last 1 s
+  is back within 10 ms, or as "loss" once two consecutive 1 s windows, each
+  with packets at 90 % of the nominal rate at least, have least lateness
+  within 10 ms of each other - and not falling by more than 4 ms: a slow
+  catch-up is not flat -: the loss is that lateness, rounded to whole
+  packets. While an episode is open nothing after its start is final (the
+  hold grows, up to 120 s). The packets lost are then placed where the
+  sender dropped them, by a model of the sender: a FIFO of Q packets that
+  drops whole packets when full, fed at the nominal rate and drained at the
+  observed arrivals; Q is chosen (binary search) so that the model drops
+  exactly the packets lost, and each received packet gets the drops the
+  model put before it. A throttled link drops a packet every few; the drops
+  are grouped (1 s of stream and 300 ms of loss at most per group, placed
+  at the group's middle) so the audio restarts once per group, not every
+  few packets. Where two drop places are close the model can be a packet
+  or two off, and the arrivals cannot settle it (the first fresh packet
+  arrives in the tail of the backlog's burst); a packet on the wrong side
+  would be off by the whole loss, so around a placed loss of 100 ms or
+  more the 3 packets on each side are not stored (about 41 ms of audio; a
+  new run after).
+- **Pieces.** The final anchors are cut into pieces: a new piece where the
+  anchor jumps by more than 5 ms (a placed loss), where it is 20 ms from
+  the piece's start (`ANCHOR_TOL_MS`: a correction, the sample clock against
+  the wall clock), and where the wall clock steps by more than 50 ms. Inside a
+  piece the wall time is the piece's start plus the position's distance.
+- **Epochs.** A new epoch (positions restart, the anchor is taken afresh)
+  when heimdall calibrates (it flushes its buffers), on a reconnect, and on
+  a jump of the parse counter whose arrival is more than 1 s off its count.
+  Packets lost after the parse (a full queue, a stale packet dropped by the
+  decimation thread) keep the epoch: the count goes on by them.
+- **Runs (T1).** A run's samples are counted from its first position; its
+  chunks are held until their last input position is final and then mapped
+  to wall time. Where a chunk's packets fall in two pieces it is split at
+  the piece change: the part after it starts a new run (flag bit 0), so the
+  store holds `next.t_ms == t_ms + 20 * n_packets` exactly inside each run.
+  A run itself ends when its VFO's packets jump (lost, or the VFO was not
+  recorded meanwhile), on a new epoch, a change of demodulation mode or
+  rate, the hang (500 ms after the squelch closed) and when its VFO enters
+  or leaves Digital. A retune does NOT end it: the pairing follows the
+  bearing rows per moment. Nothing of an open squelch is dropped at a
+  restart: the next run starts with the next block.
+- **Short runs.** A run as stored of 200 ms or less (`MIN_RUN_PK`, 10
+  packets or fewer) is not stored, and what is left out is counted in `dropped`. At
+  release (after the piece splits and the packets left out near a loss) an
+  out-run's chunks wait in its map entry until it has 11 packets (one more:
+  the writer may leave a run start's first packet out) and go if it ends
+  first (`drop_short`; `final` stays before the waiting chunks). In the
+  store, where newer audio cuts an older run (T2), the older run's part
+  before the cut is complete; shorter than 10 packets in all, it goes too
+  (`drop_short_head`). This is the one rule for short runs - zero-length
+  ones included. Only stream faults make them (islands of a few packets
+  between losses, piece changes close together): the shortest transmission
+  is 300 ms + the 300 ms pre-roll + the 500 ms hang. Each place is held by
+  a test (net rig, 4 squelch-off + 2 keyed lanes, each place removed
+  alone): without the wait at release 5 + 2 stored runs are under 200 ms;
+  without the cut-head rule 1 is. A third place (an island between two
+  large losses joining their unsure ranges) was removed: no test noticed
+  its absence. Such an island can get the anchor after the second loss and
+  then be stored as the start of the run after it, off by that loss - the
+  accepted 1 packet in 160 000 above.
+- **A fast sample clock.** When the sample clock runs fast against the wall
+  clock the stream holds more audio than its wall time; at each 20 ms drift
+  piece the older audio overlapping the newer piece is dropped (T2, newer
+  wins): about 20 ms of audio per restart - every 33 s at 600 ppm, every
+  half hour at 10 ppm. A slow clock leaves a gap of the same size. With exact stamps
+  and contiguous runs (T1) the excess cannot be stored any other way.
+- **Held chunks** are written when the run ends however it ends (shutdown,
+  `BRG_AUD:0`, the VFO removed - the writer opens the store for them even
+  with recording off); at a shutdown or when heimdall goes away the clock
+  finalizes what it has (an open episode is closed as it stands).
+- **T2.** A wall-clock step starts a new piece, so no run spans it. The
+  writer inserts newer over older at packet granularity: the overlapped
+  packets of the older chunks are removed (their prefix kept, their suffix
+  kept as its own chunk flagged as a run start) and a chunk contiguous with
+  a neighbour of another run drops its first packet, so `t_ms` order and
+  contiguity are all the reader needs for the flags.
+- **T3.** `t_ms` is the wall time of the run's first sample minus the
+  demodulator's group delay (per bandwidth) and minus the Opus encoder's
+  lookahead (6.5 ms).
+- **Runs of VFOs that get no blocks** (their gates closed, removed, the
+  voice stopped) end by the STREAM's position: every packet sends a tick to
+  the dsp thread, and a run ends once the stream is 400 ms past its hang. A
+  stalled link therefore ends nothing; only no packet at all for 3 s
+  (`STALL_IDLE_MS`: heimdall gone, recording off) ends every run.
+
+### `final`
+
+The status' `audio.final` and `BRG_AUD_Q`'s `final` is a floor passed down
+the pipeline (a watermark). Invariant: after an answer with `final` = F, no
+packet stamped before F is added to the store (so no chunk ending at or
+before F appears either); F does not go back unless the wall clock does.
+- The dsp thread, after each pass (20 ms), takes the earliest wall time
+  that anything it has not released can still get: its held chunks - by
+  their start, and by their end less their length, for a correction inside
+  one gives the packets after it the newer, earlier anchor - (and a
+  short run's released chunks waiting for its 10th packet), each
+  run's chunk being filled, the pre-roll rings, held voice blocks, what
+  waits in its input queue, and what is still to come (the clock's newest
+  position less one packet and the largest decimator delay seen). A position
+  that is not final yet is taken at the anchor it would get now (the newest
+  piece's, with the newest wall offset where that is lower) less what a
+  catch-up can still take back (T3b: 500 ms, `EARLY_MS` - a standing backlog
+  is at most the buffers' span -, 2.5 s while an epoch starts: its first 6 s
+  and the catch-up they run into, `EARLY_START_MS`; a catch-up after a stall
+  runs above the reference the on-time packets set and moves no projection
+  back); a loss only moves it later. Before the first packet: the wall clock
+  less 100 ms, the largest decimator delay and 2.5 s (a late first burst is
+  stamped back to its true time). Less 50 ms (`FINAL_MARGIN_MS`: a packet arriving earlier
+  than every one before it moves the anchor back by its jitter).
+- Voice: a decoder's block is never placed more than 2 s
+  (`VOICE_BACK_MS`) before it came (a decoder that stalled longer puts its
+  backlog later than it was), so while a voice tap is on (and 10 s after)
+  the floor is 2 s before the stream's newest position.
+- The floor goes to the writer under the queue's lock with the chunks
+  released before it: every chunk released later starts at or after it.
+  The writer's `final` is the least of that floor and the chunks waiting for
+  their track or the next commit; it is published after the commit, and the
+  reader loads it BEFORE it reads, so every chunk below it is in what the
+  reader sees. A correction (T3b) moves the projections of what is not
+  final back by up to the margin the floor kept in hand, so the floor itself
+  can fall then: `final` keeps its last value instead (nothing lands below
+  it) and goes back only when the wall clock steps back by more than 50 ms.
+- While no packet arrives (a stalled link, heimdall gone) `final` stops:
+  the stalled stretch's backlog can still come and is stamped at its true
+  time. Otherwise it is about 3 s behind (a chunk fills 1 s, then the
+  2 s hold, then the next commit - every 1 s, `COMMIT_MS`, so `final`
+  follows closely) plus the bearing store's pairing wait in the receiver;
+  longer while a late stretch is judged.
+  On the real KrakenSDR (hw, x86, 713b9eea, 25 min): median 3.7 s behind;
+  heimdall's calibration check every 5 min closes the "not calibrating"
+  gate - the always-open VFO's run ends there (gaps of 1.26 - 1.32 s, the
+  only restarts) and `final` climbs to 8.7 s behind for ~4 s after each.
+  The tap's squelch is `squelch_open` (as the Recorder's): at a marginal
+  level it opens for a tick that neither `decimator_squelch.open` nor a
+  bearing row of an open squelch reports: hw counted runs of ~0.8 s with no such row (56 of 224
+  runs at 1 dB over adjacent-channel leakage) - accepted: the recording
+  holds what a listener heard (section 1).
+- Rows below `final` do not change either: no row ending at or before a
+  published F is committed after it, and the audio stamped before F stays
+  as it was (only the user's deletions and the limit take it). The insert
+  is where that could break: the newer audio wins where it overlaps older
+  audio of the track, by whole packets, so the older packet that straddles
+  the new chunk's start goes and its row is written again (a new id) without
+  it. A run's tail and the next run's pre-roll on the same VFO overlap like
+  that whenever the squelch reopens within the 300 ms pre-roll after the
+  hang (the tail carries the encoder's lookahead and the zero padding of its
+  last frame; the new run starts the lookahead before its first input) - so
+  the writer counts a waiting chunk one packet early (`STRADDLE_MS`, 20 ms;
+  the dsp floor's 50 ms margin covers what is not released yet), and the
+  older run's head is not dropped as a short run (`drop_short_head`) where it
+  reaches below the published `final` (a stored run of 160 - 200 ms can stay
+  then). Without the margin, `final` could stand at the new run's start and
+  the old tail's row come back 0.5 s later with a new id (seen once in 600 s
+  on 713b9eea).
+- Every path a chunk takes to the store, and where it is counted while it
+  waits:
+  - *Release at 50 packets*: the full chunk goes into the hold (counted by
+    its start and its end) until its last input position is final, then to
+    the writer's queue (taken with the floor under one lock), then waits for
+    its track (`pending`), its stretch's 11th packet (`segs`, below) and the next commit (`batch`) - all counted by
+    their start less 20 ms - and is committed.
+  - *A run's end* (the hang over after the squelch closed, a lost packet, a
+    new epoch, a mode or rate change, Digital): the last, partial chunk with
+    the padding goes into the hold, the run's other held chunks get its end
+    as their cap; then as above.
+  - *The short-run rule*: released packets of a run with 10 or fewer wait in
+    the run map (counted by their start) until the 11th packet (then to the
+    writer) or the run's end (dropped, counted in `dropped`).
+  - *A cut head* (packets near a large loss left out, or a piece change: the
+    rest is a new run at release): the new run as the short-run rule.
+  - *A VFO removed, its gates closed, `BRG_AUD:0`, DoA off*: no more blocks;
+    the run (its chunk being filled is counted) ends once the stream has
+    gone 400 ms past its hang, or after 3 s without any packet; then as a
+    run's end.
+  - *Digital voice*: held voice blocks are counted 2 s before they came,
+    then as a run.
+  - *Shutdown*: the dsp thread releases everything, then marks itself done;
+    the writer's last pass takes the queue and the floor together and
+    publishes its last `final` with what waits for a track counted; the
+    chunks committed after it (the 3 s wait for the last bearing rows) were
+    counted in it.
+  - *The insert*: the straddling packet, above.
+- No stored run of 200 ms or less: a stretch of one run stored under one track,
+  contiguous, has more than 10 packets (`MIN_RUN_PK`; the insert may still
+  leave a run start's first packet out: 200 ms at least). Every way a
+  stored stretch can END, and where the decision is taken:
+  - *The run ends in the dsp thread* (hang over, a lost packet, a new
+    epoch, a mode or rate change, Digital, the VFO's blocks stop - removed,
+    gates closed, `BRG_AUD:0`, DoA off, a calibration check -, no packet
+    for 3 s, shutdown): at release, a run's packets wait in the run map
+    until its 11th; ending with fewer, they are dropped (`drop_short`,
+    counted in `dropped`).
+  - *A piece change or packets near a large loss* (release): the rest is a
+    new run, under the same rule; the part before it is complete and was
+    either released (11 or more) or dropped.
+  - *The track* (the writer): each packet goes under the track of its
+    moment's bearing row; a track change inside a run, or moments without a
+    row (a VFO whose rows begin or end inside the run - the first seconds
+    after a start or `add_vfo`, DoA switched, a squelch level that opens
+    for a tick with no row), cut a run into stretches. Per VFO the stretch
+    being made waits in the writer (`segs`, counted in `final`) until it has
+    more than 10 packets; one that ends with fewer - its run ended (the
+    release marks the run's last stored packets), another run or track
+    follows, a packet of it is not kept, or nothing came for 150 s (a
+    backstop: longer than the longest hold) - is dropped (counted). Without
+    this rule a stretch of 120 ms was stored on the real KrakenSDR (713b9eea,
+    8 s after start while VFOs and squelch levels were set); the rig's
+    `rowgaps` scene (bearing rows with gaps and track changes) makes such
+    stretches.
+  - *The deletions' cuts* (the writer, `is_cut`): a cut packet ends the
+    stretch as a packet without a row does.
+  - *The insert* (newer audio cutting an older run): the older run's head
+    before it is complete; under 10 packets it goes (`drop_short_head`,
+    counted) - unless it reaches below the published `final`, which never
+    changes: then it stays, short - the contract's exception (section 2):
+    "nothing below `final` changes" wins over the short-run rule. The path,
+    by code (not reproduced; no dedicated scene was built): a restart that
+    corrects the anchor back (T3b's disproof after a backlog taken for a
+    loss) starts a run that overlaps the older one; the insert cuts the
+    older run where the newer begins, by whole packets (a gap under 20 ms
+    before the newer run), and the head left can be under 10 packets with
+    its start already below `final` - the cut itself is at or above
+    `final` (audio below it never changes), so `final` stood inside the
+    head, a window of the head's length at the one commit that inserts the
+    newer chunk. Seen once (2d8c56da, the acceptance worker's 600 s
+    session): a run of 140 ms on an always-open VFO inside a 0.31 s sender
+    stall, between restarts with gaps of 48 ms and 10 ms. Why `final` wins:
+    deleting the head would change audio a client was told is complete;
+    avoiding the cut would change the overlap rule (newer audio wins), and
+    holding `final` back over every young stretch would change `final`'s
+    bookkeeping - for 140 ms of real audio kept. The harness lanes with
+    stalls and corrections (`run_fin7.sh`, `run_b2b.sh`) store no run of
+    200 ms or less (section *How it was tested*). The part
+    of the older run after the newer chunk (stored as a run start) is not
+    checked: a VFO's chunks never start before its previous chunk's end by
+    more than the straddle (< one chunk), so it arises only where two VFOs'
+    audio goes under one track - verified by code only.
+
+### T4 in a stall
+
+The bearing rows are stamped when MUSIC publishes them (the `secs` rows at
+the MUSIC stamp minus 300 ms), the audio by the stream clock. On time both
+describe the same moment. During a stall of s seconds MUSIC computes the
+backlog when it arrives, so the rows of those seconds are LATE by up to s
+(and a backlog's rows crowd into fewer wall seconds) while the audio is
+stamped right: a transmission's audio then starts up to s before its first
+row, and audio of seconds with no row of its VFO is not stored. A replay
+shows the voice at the true time and the bearings up to the stall's length
+after it.
+
+### Track pairing
+
+Audio pairs with a track by VFO and moment only. The bearing history's
+worker notes, for every row it writes, which track that VFO's row went to
+and when (`note_row`: per VFO per second, the track and its first and last
+row ms; kept 10 minutes). The writer asks `bhist::audio_track(vfo, t)` for
+each packet of a chunk (a chunk whose packets go to different tracks is
+split there): a row of the same second wins (the nearest), else a row of a
+neighbouring second within 500 ms. A moment the worker has not passed yet
+(its progress below the end of that second plus a margin) waits; chunks
+wait at most 60 s and 64 per VFO, then are decided as they stand. A moment
+with no row of that VFO is not stored - section 1's "a second with no
+bearing row has none". The frequency is not compared: a VFO dragged along a
+transmission stays one track, as its rows do.
+
+### Deletions
+
+Cuts are by wall time and run in the writer, so held, pending and queued
+chunks are cut the same as stored ones. `BRG_AUD_DELETE` cuts every chunk
+before the command's time (the store keeps the packets at or after it: a
+chunk across the cut is trimmed and flagged as a run start). A
+`BRG_HIST_DELETE` forgets the deleted tracks' row notes first, then cuts
+that VFO's audio paired with the deleted tracks up to the command's time;
+since track ids can be reused after a delete, a chunk paired after the
+deletion ran is kept unless its track is still among the deleted.
+The delete of one earlier frequency (`BRG_HIST_DELETE:T<track>`,
+`bearing-history.md`; since the merge with the earlier frequencies,
+2026-12-14) takes that track's audio the same way: it comes as VFO -1
+with every other track kept, so of the audio still on its way only what
+is not on a track that stays goes (`delete_audio_part`).
+
+### The playback sandbox
+
+Principle: the sandbox is a stretch of time, not a flag. It begins when a
+debug playback is first seen and ends only when the user's settings are back
+- `playback::stop()` clears the playback flag BEFORE its settings replay,
+so in between the sandbox's `BRG_AUD` / `BRG_AUD_MB` are still in force
+(the window). `sandboxed()`: a playback seen at restore generation g holds
+the sandbox until a settings replay outside a playback
+(`settings_restored()`) has counted past g. Whoever looks first raises the
+mark - the tap's gate (`gates_global`, every block), the writer (every
+pass), `BRG_AUD` / `BRG_AUD_MB` / `BRG_AUD_DELETE` - and a look that races
+the replay can only see the sandbox one call late, never end it early.
+Invariants, while sandboxed:
+- nothing is recorded (the gate), and a chunk stamped after the writer saw
+  the sandbox is never kept;
+- the store is not created and not set aside (`ensure_open`), not written
+  (`commit`: the chunks recorded before the playback wait in the batch and
+  are written when it ends), not trimmed (`bound`: a limit set in the
+  sandbox is never applied - after the replay the limit is the user's
+  again) and not deleted from: `BRG_AUD_DELETE` is refused (also in the
+  window); a deletion that reaches the writer inside the sandbox (sent, or
+  run by the bearing store, just before the playback) has its cut in force
+  at once - nothing it covers is placed - and its file part waits for the
+  sandbox's end (`file_job`; a deletion is never lost);
+- at shutdown inside a sandbox the user's pending audio and deletions are
+  written (they are the user's, not the playback's).
+Test hook: `KRAKEN_BAUD_TEST_WINDOW=1` - `settings_replay_begins()`, at the
+start of every settings replay, forces one whole writer pass with a trim
+pass and waits for it: after a playback that pass falls inside the window.
+Tested (2026-12-04): the harness (`sandbox` mode) - 200 cycles with no file
+and the user's audio off (the sandbox switches it on: never created), 1000
+playback ends against a 60 MB store with sandbox limits of 20 - 59 MB and
+the writer's pass forced into every window (main + wal bytes the same
+before, in the window, after), every 10th cycle with chunks recorded before
+the playback still on their way and a track deletion queued (the file the
+same inside the sandbox; afterwards the chunks all there, the deleted
+track's audio gone); the last cycle a `BRG_AUD_DELETE` queued (all gone
+afterwards). Mutants killed: the writer looking at the playback flag only,
+the trim in the sandbox, a commit in the sandbox, the store opened in it, a
+deletion acting on the file in it, a deletion dropped in it (the code
+before), the replay not ending it. End to end on the test receiver: real
+debug playbacks (a Recorder IQ recording) sending `BRG_AUD_MB:20-59`,
+`BRG_AUD:0|1`, `BRG_AUD_DELETE`, `BRG_HIST_DELETE:-1` at random against a
+60 MB store, the window pass forced: the file's bytes unchanged.
+
+### The route: the Ogg file in pieces, 503
+
+`fmt=ogg` is built and sent in pieces, never whole in memory (a 6 h file is
+~56 MB). The reader thread plans first, in steps of 2000 chunks (~33 min of
+audio each): it counts the chunks and their packets and computes the Ogg
+pages' exact total, so the answer has a Content-Length; between steps it
+answers the KBA fetches and `BRG_AUD_Q` questions waiting (the bulk queue is
+taken only when the others are empty). Then each piece of ~256 KB of pages is
+built by one more reader step when the connection has sent the one before
+(uWS `tryEnd` with the total, `onWritable` for the next), checked against
+the plan (each chunk's time, packets and length) - a store changed meanwhile
+(the limit, a deletion) ends the connection, never a wrong file; an aborted
+download cancels its steps. The pages: BOS on the head, the tags page, then
+the audio; granule = 960 x the packets completed; EOS on the last page;
+pre-skip 0 (the stamps are the decoded audio's). Measured (`test_ogg.py`,
+x86, 5.95 h of audio from 42332 chunks, 5 % of packets of 255+ bytes): the
+KBA fetch's and `BRG_AUD_Q`'s extra delay during a download at full speed
+and at 3 MB/s at most 7.9 ms (limit 200 ms); the receiver's RSS +5 - 7 MB;
+RFC 7845 checks clean, ffmpeg decodes it, duration = the stored audio.
+
+The route answers 503 when 8 route requests already wait for the reader
+("busy: too many audio requests waiting"; a page tries again after ~1 s),
+while the receiver shuts down ("shutting down": again after it is back) -
+the same for `fmt=ogg`, whose planning takes a place in that queue. 404 /
+413 / 500 are not retried.
+
+### The limit
+
+The writer measures the used bytes (pages minus the free list) after its
+commits; past `BRG_AUD_MB` it deletes whole chunks in `t_ms` order, any
+track, 400 per transaction and at most 25 transactions per pass (the writer
+goes on between passes), until 95 % of the limit, never a chunk ending within
+60 s of the newest audio. Freed pages go back to the file system by
+incremental vacuum.
+
+The store is WAL with `synchronous=NORMAL` (the bearing store's settings) and
+commits every 1 s or 200 chunks (`COMMIT_MS` stays 1 s: `final` waits for
+the next commit). NORMAL means no fsync per commit, only when the WAL is
+checkpointed into the file: a crash of the process (kill -9) loses nothing
+committed, only what was still held back (`final`'s lag, ~3 s, plus the
+hang); a power cut can also lose the last commits not yet synced - at worst
+those since the last checkpoint (every 1000 pages, ~4 MB of WAL: about 4 min
+of one VFO's writes), in practice the last ~30 s (the OS writes dirty pages
+back within that) - but the file stays consistent and opens again (SQLite's
+WAL guarantee: a commit is lost whole or kept whole). Measured on the harness
+(`wal_cmp1.txt`, 3 VFOs, 300 s): FULL wrote 65 MB/h per VFO, NORMAL 61 MB/h,
+the WAL at most 4.2 MB, `final`'s lag the same (2.76 / 2.74 s median).
+Killed with SIGKILL 50 times while recording (`rx/test_kill.py`, one
+always-open and one keyed VFO, 12 - 40 s a run, the same file throughout):
+it opened with `integrity_check` ok every time and grew every time; the
+always-open VFO's newest stored end was 3.7 s before the kill (median; max
+4.8 s); over the whole file (2370 chunks) no T1 / T2 fault and every tone
+second right on the always-open VFO (7 of 752 wrong on the keyed one, each
+a key off inside that second).
+
+### When the store cannot be used
+
+The status' `err` names the cause while it lasts: the file cannot be opened
+or created (a read-only directory, a file that is not a database, one of a
+newer format, one of another bearing store that cannot be set aside), a
+write failed (SQLite's message), or the disk is below its reserve. The log
+gets one line per cause (stderr) when it begins and one line (stdout) when
+the store is usable again - not one per retry: the open is retried every
+10 s, a write at every commit, the reserve looked at every 5 s while the
+store is open (every 1 s while below it, and at once when a write fails, so
+a full disk is one cause, not a failed write and then the reserve). What is
+recorded meanwhile is dropped and counted in `dropped`. Recording resumes
+by itself when the cause goes: within 10 s for an open, at the next look
+for the reserve, at the next commit for a write. Tested on the test
+receiver (`rx/test_err.py`, one always-open VFO, 45 s of each fault): a
+file that is not a database, a read-only directory (audio switched on
+after it was made read-only), a full disk (the cwd a 130 MiB tmpfs of its
+own, filled): one log line each, `err` naming it at every poll, the audio
+in the meantime counted in `dropped`, `err` empty again 1 - 16 s after the
+cause went and chunks stored again.
+
+### CPU
+
+While a VFO's squelch is closed the decimation thread copies its IQ block
+(about 2 kB per packet at a 25 kHz VFO) into a queue and the dsp thread keeps
+the last 300 ms in a ring - no demodulation, no encoding. While it is open,
+the dsp thread runs a second instance of the live demodulator, resamples to
+48 kHz and encodes Opus (VOIP, 16 kbit/s, complexity 3); the writer does one
+SQLite transaction every 1 s.
+
+Measured (`rx/test_cpu2.py`, x86 i7-11800H, the machine's load 31 - 43 from
+other jobs, 3 VFOs of a kind, 60 s, per-thread user + system time; perf is
+not allowed on this machine), per VFO, % of one core:
+
+| VFO | baud-dsp | baud-store |
+|---|---|---|
+| NBFM 12 kHz, squelch open (off) | 1.66 | 0.02 |
+| AM 10 kHz, open | 1.67 | 0.02 |
+| WBFM 200 kHz, open | 4.94 | 0.02 |
+| NBFM 12 kHz, closed (pre-roll only) | 0.05 | 0.01 |
+| WBFM 200 kHz, closed | 0.04 | 0.01 |
+
+With the feature off the dsp thread costs 0.1 % (its 20 ms wake). The
+receiver's own total moved by about the same as baud-dsp (noisy at that
+load). The real KrakenSDR run (x86) measured baud-dsp at 3.9 - 4.8 % for
+one 200 kHz WBFM VFO: the same. Estimate, not measured: a Pi 4 core is
+~4 - 6x slower than this one for this float DSP (as estimated for deflate
+in *bearing-history*), a Pi 5 core ~2 - 3x - so per open VFO ~7 - 10 %
+(Pi 4) / 3.5 - 5 % (Pi 5) of a core for NBFM / AM and ~20 - 30 % / 10 -
+15 % for WBFM; the dsp thread is one thread, so one Pi 4 core holds about
+4 open WBFM VFOs or 10 - 14 narrow ones before it overloads (below). A Pi
+run should check: baud-dsp's share per VFO kind (`top -H`), `dropped`
+staying put and `err` empty with the VFOs a user really records, and how
+many open WBFM VFOs it takes to reach the overload.
+
+WBFM: the live demodulator's resampler passes the 19 kHz stereo pilot to
+48 kHz (-46 dBFS, 24 dB under the audio, on a synthetic multiplex; nothing
+else above 15.5 kHz over -74 dB), and Opus at 16 kbit/s codes fullband. A
+WBFM run's encoder is capped at superwideband (`OPUS_SET_MAX_BANDWIDTH`,
+12 kHz): at this rate Opus keeps nothing above ~12 kHz anyway (tones at
+12.5 / 14.5 kHz decoded 31 dB down uncapped), the decoded pilot goes from
+-80 to -142 dB, below 12 kHz nothing changes, 3 % fewer bytes
+(`rx/item4c_wbfm.txt`). Other modes are not capped: their packets are
+byte-identical with and without this (harness, 30001 NBFM packets). Opus
+codes them fullband too, spending bits above 8 kHz on a voice channel's
+noise - left as it is (the contract's voice settings).
+
+### Overload
+
+When the dsp thread cannot keep up, its input queue (3 s per VFO, 16 MB in
+all - about 1.25 s of eight 200 kHz VFOs) fills and the decimation thread's
+newest blocks are dropped whole: the run ends at the jump, a new one starts
+with the next block taken (stamped by its position, as after any gap).
+What bounds memory and lag, however long the overload lasts (constants in
+`bearing_audio.cpp`):
+- memory: the input queue `QUEUE_BYTES` (16 MB) plus the one batch the dsp
+  thread works on (taken whole from the queue: 16 MB at most); the chunks
+  held until final (`HOLD_MAX_MS`, 120 s of Opus per VFO: ~0.3 MB), the
+  writer's queue (`STORE_Q_MAX`, 1500 chunks, ~3 MB; beyond it dropped and
+  counted), the pairing's wait (`PENDING_MAX`, 64 chunks per VFO). The
+  feature's own buffers stay under ~40 MB for eight VFOs.
+- lag (now - `final`): the input waits at most the queue (`QUEUE_S`, 3 s
+  per VFO) plus the batch; a position is final `HOLD_MS` (2 s) later, at
+  most `HOLD_MAX_MS` (120 s) while a late episode is open; a chunk waits
+  for its bearing rows at most `PEND_MAX_MS` (60 s); a stretch for its 11th
+  packet at most `SEG_IDLE_MS` (150 s, a backstop: another run or track
+  ends it at once); then the commit (1 s). Worst case about 150 s +
+  the queue; in practice the pairing's wait for the bearing store, which
+  falls behind on a machine that loaded, is the larger part.
+
+Measured (`rx/test_over.py`, 8 WBFM VFOs open on noise, the dsp thread
+pinned to one CPU beside 3 CPU hogs - it got 7 - 10 % of a core against
+the ~30 - 40 % it needs; machine load 35 - 50), 90 s and 900 s of
+overload:
+- memory: the receiver's RSS 102 - 228 MB in the 90 s run (from 102 MB
+  before the overload: the queue and batch filled, and the allocator keeps
+  what was freed), 185 - 231 MB through the 900 s run - flat, no growth;
+- lag: `final` up to 37 s behind in the 90 s run, up to 54 s in the 900 s
+  run (42 s at its end, 44 s 30 s after the hogs stopped) - not growing;
+- what is lost is counted in `dropped` (the queue's drops in ms, counted as
+  chunks of 1 s; 840 in the 90 s run, 26 500 in the 900 s);
+- `err` says so: "the audio thread cannot keep up: audio is dropped (D<n>
+  and others)" from the first drop until 10 s after the last, and one log
+  line per such episode;
+- the decimation thread does not wait for the dsp thread's work, only for
+  its locks, which the dsp thread holds briefly (the queue's swap; the
+  floor and the release under the stream clock's lock). In the 90 s run
+  (~200 000 blocks) the wait for `in_mu` was at most 0.7 ms and for
+  `ck_mu` at most 2 ms; in the 900 s run (1.1 million blocks) 99.98 %
+  under 1 ms, but 6 waits of 65 - 105 ms (`in_mu`) and 45 ms (`ck_mu`):
+  the dsp thread, starved by the hogs on its CPU, was preempted while it
+  held the lock. A limit of a starved machine, accepted: the lock is held
+  for a swap or the closed clock bookkeeping, nothing that could be moved
+  out without a change there.
+- Even unpinned, at that machine load, eight open WBFM VFOs overflowed the
+  16 MB now and then (a few hundred chunks in 25 s, with the dsp thread at
+  ~40 % of a core): its passes are not evenly spread. Not tuned: the queue
+  is a memory bound; overload is reported, not prevented. Narrow VFOs
+  beside wide ones are not served first (no priorities): every VFO's blocks
+  go through the one queue in order (a narrow VFO's small blocks fit a
+  little more often when it is full).
+
+### Digital voice
+
+Voice in a private scope that is not kept (`decoder-secrets.md`: played
+live only) is not handed to the bearing audio - `deliver_brg_voice` takes
+the engine's `may_leave(r)` like the Recorder's voice track, so nothing of
+it is stored (since the merge with the decoder secrets, 2026-12-14; by the
+same gate as the Recorder's, not tested end to end here).
+
+The decoded voice (8 kHz, the same tap as the Recorder and Voice to Text)
+comes in blocks whose arrival is late by the plugin's decoding and vocoder
+delay and its pipe. Its blocks are held 1 s: each block's start is the
+least, over it and the blocks after it, of (arrival end - its length - the
+voice between), so a block that came late behind its successors takes their
+time. A gap between blocks is silence only when over 40 ms and confirmed by
+the blocks after it; a gap longer than the hang, or voice ahead of the
+count by more than 250 ms, starts a new run. No per-plugin correction is
+applied (contract section 2: none is known well enough to subtract), so
+the stamps are late by the plugin's own delay - decoding, the vocoder's
+frames, the pipe. Measured for P25 (the plugin on the test receiver, 30
+synthetic calls): the voice's onset 110 ms after the call's RF start
+(median; p95 154 ms, 96 - 180 ms), its end 5 ms before the RF end
+(median); the other voice plugins are not measured. One case the arrivals cannot
+settle: blocks a decoder stall held back, right before a real gap, fit
+before the gap or after it; they are placed after it (late by up to the
+gap) and the silence before them. On the harness (`voice` mode, 6 x 300 s,
+decoder delays 62 - 111 ms with jitter and stalls) 1 real gap of 266 came
+back 67 ms late (limit 40 ms) without the test classing it as that case;
+not investigated further - most likely the same limit with the stall's
+blocks outside the test's 300 ms window, unproven.
+
+## 8. The page
+
+The page's side (`kraken_doa.html`, the section "🔊 BEARING AUDIO" after
+the bearing history; its state `baUi` / `baLane` in the globals block).
+
+### Design principles
+
+1. **One clock while listening: the AudioContext's.** While a replay plays
+   with Audio on, the playhead is not moved by the animation frames' time
+   but by the time of the sample leaving the speakers (`baE`:
+   `getOutputTimestamp`, else `currentTime` less the output latency). The
+   session's clock (`baS.clk`) has two modes: where sound is scheduled the
+   playhead moves 1:1 in the recording's time from the sound's anchor
+   (`lr.t = v0 + (E - E0)`, the playback axis follows with `lrAxisOf`);
+   in silence it moves 1:1 on the playback axis (`lr.a = v0 + (E - E0)`,
+   `lrTimeOf` gives the time). The switch points are fixed in advance:
+   a run's first chunk is scheduled at the context time at which the
+   playhead's axis motion reaches its first sample, and the sound's end is
+   where the playhead leaves it. Because the sound and the playhead are
+   two readings of one clock, P1 does not depend on the frame rate: a
+   shortened pause (time runs faster than the axis there) is crossed on the
+   axis and the next run starts where the axis reaches it; a thinned
+   replay's holds only change which row is shown, not the clock; a hidden
+   tab keeps the clock (a 250 ms timer ticks while hidden and sound is
+   scheduled 5 s ahead then), and after a frozen page the position is read
+   from the clock again. A chunk that could not be started on time (late
+   decode or fetch) is started at the offset the clock says - joined late,
+   never shifted. A suspended or missing AudioContext: no session - the
+   replay plays at 1x on the animation-frame clock, silent, the toggle says
+   why.
+2. **P2 by construction: one writer of the playhead while sound plays.**
+   Sound comes only from the session (`baS`, one generation of source nodes
+   behind one GainNode). `baSync()` - called by `bhOnReplay` (every seek,
+   step, pause, close, signal change and every tick), by the tick and by a
+   100 ms timer - ends the generation when the replay should not be heard
+   (paused, closed, the toggle off, not shown, another replay or track) or
+   when the playhead is not where the session's clock last put it
+   (`lr.a !== baS.lastA`): any other writer of the playhead is a seek. A new
+   generation starts from the playhead as it is, with a new GainNode; the
+   old one is faded (2 ms) and disconnected. No caller has to remember to
+   stop the sound.
+3. **Fetching.** The audio is fetched by time from the playhead: whatever
+   is not yet known from the playhead (less 0.3 s) to 12 s of playback
+   ahead (on the playback axis - a shortened pause is minutes of time),
+   when less than 7 s ahead is known; one fetch at a time, 6 s timeout,
+   aborted when the replay or track changes (an answer for another store is
+   dropped). A `next_ms` is asked again from there as a continuation. The
+   raw chunks are kept from 20 s behind the playhead (at most 10 minutes of
+   audio in all); they are decoded (the page's own Opus decoder instance)
+   at most 4 s ahead (8 s in a hidden tab) and the decoded samples are
+   dropped 3 s behind. After a start or a seek while playing the playhead
+   waits for the audio under it to be known, at most 1.5 s; a late fetch is
+   silence while the playhead goes on, and the sound joins at the right
+   offset when it comes. Skip silence reads the fetched chunks where they
+   are known and otherwise the `BRG_AUD_Q` runs of the replay. The fetch
+   starts 1.3 s behind the playhead (the pre-roll's reach, principle 5).
+   A play or a seek retries a failed fetch at once (not after its back-off)
+   and drops a fetch still out for another stretch.
+4. **The lane** (`baLaneDraw`) asks `BRG_AUD_Q` for the view and a quarter
+   more on each side; again when the view leaves that, when the view is
+   much narrower than what was asked, and past its final (principle 6).
+   All questions go through one queue (`baQPump`): one out at a time, one
+   every 250 ms at most, kinds by priority (Mark's own > the replay's runs
+   > the lane), a newer question of a kind replaces an unsent one.
+5. **Audio only where the replay has rows** (round 2, the review's class
+   1). A *stretch* of a replay is a run of its rows no farther apart than
+   its pause threshold (`lr.gap`: 60 s, or 2.5 x the median spacing of a
+   thinned replay - so a thinned replay's holds lie inside a stretch: "has
+   rows" there means "inside the stretch its kept rows span") and, in a
+   replay of selected timeframes (`src.spans`), inside one timeframe
+   (`baZones`, cached per replay). Between stretches nothing sounds: the
+   timeline is shortened there (a pause over the threshold takes 4 s) or
+   the rows were left out (the stretches between selected timeframes, in
+   real time when under 60 s). The rule is applied where sound is made, to
+   every decoded chunk (`baAudOf` -> `baSched` schedules only its heard
+   parts); the playhead then runs on its own clock through the rest
+   (principle 1's silence mode). The edges: a run that STARTS within 1 s
+   before a stretch's first row (`BA_PAD0`: the 300 ms pre-roll plus T4's
+   0.5 s) is heard from its start, one that ENDS within 1.5 s after the last
+   row (`BA_PAD1`: the 500 ms hang plus T4 and a row's spacing) to its end;
+   a run that goes on past either reach (a squelch left open) is cut at the
+   row - so always-on audio crosses a shortened pause in exactly `LR_GAPC`,
+   silent. Where the store around an edge is not fetched yet the decision
+   waits (nothing is scheduled past it). Skip silence looks for the next
+   HEARD audio (the chunks through `baAudOf`, the runs through `baRunAud`,
+   cut the same way), so it never lands in a left-out stretch.
+6. **Everything kept from the receiver has a horizon: `final`** (P6, the
+   review's class 2). `baFin` is the newest `final` seen (status, every
+   `BRG_AUD_Q` answer; it goes back only by more than a minute - the
+   receiver's clock stepped); a receiver without it: now less 6 s
+   (`BA_EDGE`). A fetch carries the final known BEFORE it was sent (the
+   route has no final of its own; final never goes back, so that one is a
+   floor at the moment of reading): its answer is known only up to it,
+   chunks starting at or after it are not kept, chunks it overlaps are
+   replaced and chunks it no longer holds are dropped (deleted meanwhile).
+   No fetch starts at or past final: while final stands still nothing is
+   fetched, and the replay's runs are asked again (`baRpAsk`) after 1 s,
+   doubling to 8 s while their final does not move (`baReGap`) - only
+   while the replay's span reaches past their final; the lane the same with
+   2 s as its shortest gap; Mark's own window the same. The decoder is reset
+   at a run start's flag and wherever decoding does not continue the chunk
+   it decoded last (a seek, another store) - never where an answer happens
+   to begin (`baResets` logs each for the tests). A `next_ms` that does not
+   move past the asked start is a fetch fault (back-off 1 - 8 s, shown on
+   the toggle), thrown before anything is stored. A status whose `oldest`
+   moved or whose `bytes` fell (a deletion, the limit) drops everything kept
+   (`baGone`): the runs, the lane, the fetched audio; a session sounding
+   stops and starts again from the audio as it is now.
+7. **Faults never stall and never mislead** (P4, class 3). One watchdog on
+   the speaker clock (`baCkCheck`, every tick and every 100 ms): a session
+   whose context time has not moved for 1.5 s of performance time
+   (`BA_CK_STALL`; a context that says 'running' with a stalled device)
+   ends with a fault on the toggle, and the replay's own clock takes over
+   at 1x; the fault ends by itself when the context time moves again, or a
+   press on the toggle tries again. The question queue owns its give-up
+   timer (4 s after a question: the queue pumps, the lost question is put
+   back unless a newer one of its kind waits - `baQLost`) and pumps again
+   on a socket opened again (`baReconnect`, from `bhReconnect`). In a fault
+   state (`baFaultText`: the page's audio not started, held by the browser,
+   the output stalled, a fetch fault, a decoder fault) the toggle's press
+   tries again (resume the context, retry the fetch at once, a new
+   session) and does not switch Audio off. A decoder fault ends with the
+   next chunk decoded. The race the review suspected in `baPump` (the
+   store changed during `await baDec.reset()`, then `continue`) is
+   harmless: `decAt` is cleared before the await, so the next chunk resets
+   again - at worst one reset too many, never a chunk decoded on a stale
+   state.
+8. **Mark** (the contract's Select by ear, class 4). `baMkTrack` (from
+   `baSync`: every tick, seek and status) follows the playhead through the
+   runs at res 1000 (the replay's, or Mark's own window of +-10 min around
+   the playhead when the replay's are coarser - `baMkAsk`): the run it is
+   in (`in`: where it came in, the furthest point heard) and the run heard
+   last (`last`: left after it had sounded 1.5 s, or wholly from its
+   start), and the listening time (`play`: performance time while playing)
+   at which that one ended. The target (`baMkTarget`): the run under the
+   playhead once it has sounded 1.5 s AND the one before ended over 3 s of
+   listening ago; until then, and in a pause, the run heard last
+   (`BA_MK_HEARD`, `BA_MK_AFTER`, the contract's text). So a transmission
+   that starts within 3 s of listening after the previous one ended is
+   taken by a press only from 3 s after that end - a press before then
+   takes the previous one (the lane shows it); a transmission shorter than
+   that window and followed by a pause is taken in the pause after it (it
+   is then the run heard last). The target is drawn in the audio lane
+   (amber, `--warn-t`, a pixel wider on each side) at every frame, from the same
+   function a press uses, so what is shown is what a press takes.
+   A press (`baMark`, the button or M): the run as `lrSelAdd` would add it
+   (cut to the rows; a run that holds none: nothing - principle 12); a
+   stored timeframe that holds it - one Mark made: out again; one made by
+   hand: nothing. Otherwise added through `lrSelAdd` / `bhSelPut`; the new
+   timeframe is remembered as Mark's (`baMk.marks`, per track) only when
+   everything it swallowed was Mark's - so a mark merged with a hand-made
+   timeframe counts as hand-made, and a press never removes or cuts a
+   hand-made timeframe. The reviewer's suspicion (a mark widened into its
+   neighbour turns the neighbour's press into a removal) cannot happen: a
+   press removes only when a mark HOLDS the run, else it adds (and the
+   merged mark then holds both). The button is enabled exactly when
+   `baMkAction` says a press would change something.
+9. **The fit** (P7, class 5). The audio controls give way first, before
+   anything the strip had: `baFit` (run by `lrPanelFit` before it measures
+   the forms, and when the controls appear) picks for each form the most of
+   them that leaves the form exactly as without them - its height, the
+   name's width, nothing spilling past the strip: full form 3 (Audio, Skip,
+   Mark with labels) / 2 (icons) / 1 (the Audio toggle alone) / 0; compact
+   2 / 1 / 0 (`data-audf`, `data-audc`, CSS); a phone (under 480 px, where
+   the lines wrap by design) icons. More always opens the full form, which
+   holds the rest where it fits. The top line's audio switch (`#dr-aud-l`)
+   is shown only where it fits whole in `.bh-rec` (measured at each status
+   and resize); the Recording popover always has it.
+10. **Listening and the rest of the window** (class 6). The listening needs
+    the replay's controls on screen (`baCtlShown`: the Bearings window shows
+    the replay, not drive mode); the replay may go on playing on the map
+    alone, silent, with the live audio back. No hover scrub while the sound
+    is heard (`baHeard`): `bhHistScrub` / `bhWfScrub` ignore a pointer that
+    is not pressed and forget the hover's anchor (leaving does not seek
+    back); a press (a click) and a drag of the timeline still seek. With
+    Audio off, or paused, the hover rule is untouched. The top bar's audio
+    switch (`fmEnabled`) mutes the replay's path too (`baRpMute`, its own
+    gain node); the volume is the engine's one gain, after both paths. A
+    hidden tab's ticks (the 250 ms timer) move the clock and draw nothing
+    until the replay stops.
+11. **A voice is never shown with another transmission's bearing** (round
+    3, the contract's Listening; measured on the hardware: a call's first
+    row comes a median 564 ms after its audio starts, worst 4.5 s, and the
+    replay holds the previous call's row for up to 30 s). *Invariant*: while
+    a run of the replay's audio sounds, a row whose time is before that
+    run's start is never drawn as the current one; with no run sounding the
+    drawings are exactly as without the feature. *Sounding* is the
+    session's own clock (`baRunNow`): the speaker time `baS.lastE` lies
+    inside a piece of sound it scheduled - not a level, not a guess. *The
+    run's start* is the store's: from the chunk sounding back through the
+    chunks contiguous with it (T1) to a run-start flag, or to a gap the
+    page has fetched and knows to be empty. Where the walk reaches the
+    start of what was fetched (a seek into a long run; 20 s kept behind)
+    the start is not known: the replay's runs at res 1000 (`baMkRuns`, the
+    transmission as Mark takes it) decide when they hold both the row and
+    the playhead, else the row counts as earlier - the safe side. A row
+    that counts as earlier (`baRowOld`: its age) is drawn as an earlier one
+    everywhere a user reads "the bearing now": the replay's line ("3.1 s
+    earlier:" then the row dimmed, its tip says why), the playhead's ring
+    in the graph (dashed, dimmed, "-3.1 s" beside it), the map's lobe and
+    bearing line (dimmed; the age is in the line), and the DoA display's
+    moment (the Bearings window's moment line and the tag on the MUSIC
+    pane: "3.1 s earlier"; the polar plot keeps its shape - it shows the
+    row's own time already). Left as they are: drive mode (the listening
+    ends there - principle 10 - so no run sounds), the live DoA (not the
+    replay), the heat map and its estimate (a sum over rows, not "the
+    bearing now"). The readout's 150 ms refresh limit does not hold back a
+    row turning earlier or current (`lrInfoOld`: redrawn at once).
+12. **A run without a bearing row of its own cannot be marked** (round 3,
+    Select by ear; section 1: a squelch opened for a moment at its
+    threshold - 56 of 224 runs on the hardware). *Invariant (HARM)*: a press
+    on Mark never selects a row outside the run it takes. The run's rows
+    are the replay's rows of its signal inside it (`baMkHasRow`); without
+    one `baMkAction` gives nothing - before, `lrSelAdd` widened such a run
+    to the nearest row, another transmission's. The control shows it: Mark
+    disabled, its tip "has no bearing row of its own ... it cannot be
+    marked", and the target lit dimly (40 %) in the audio lane. Such a run
+    is still heard like any audio in the replay's span (principle 5) and,
+    as it has no row, the row shown meanwhile is an earlier one
+    (principle 11). Nothing else changes for it: it is still the run heard
+    last once heard, so a press after a real transmission that a
+    row-less run followed takes the row-less one - and does nothing.
+13. **A 503 from the audio route** (the receiver's reader busy, or shutting
+    down): the fetch is asked again after 1 s (`BA_BUSY`), never backed
+    off further; the toggle says why meanwhile (P4).
+
+### The controls
+
+- **Recording** (the Recording popover, `baRecRender`): the Audio switch
+  (`BRG_AUD:<0|1>`; it shows the receiver's state, never ahead of it), the
+  space used, of the limit (`BRG_AUD_MB`; the input shows the receiver's
+  clamped value once its status echoes it) and Delete (`BRG_AUD_DELETE`,
+  after a `uiConfirm`); the oldest / newest kept, chunks dropped and a
+  fault (`err`, escaped) as notes. The switch is also in the popover's
+  top line, beside the recording's own, where it fits whole (principle 9;
+  never on a narrow screen, where the Audio row holds it).
+- **The replay's strip** (`baStripHtml`, beside the replay's speed): Audio
+  (speaker / mute; the `warn` icon and a tip saying why while it cannot
+  sound, and that a press tries again - principle 7), Skip silence (its own
+  pictogram `skipsil`) and Mark (`mark`, a flag; principle 8). With Audio on
+  the speed is 1x and its control disabled, its tip saying why. Audio and
+  Skip are remembered per browser (localStorage `kraken_ba`). The live
+  audio is silent while a session sounds. How many of the three each form
+  shows: principle 9.
+- **Skip silence** (`baSkip`): when nothing is sounding and the next 2 s of
+  the playhead hold no heard audio (principle 5), jump to 0.5 s before the
+  next - a seek, so a new session.
+- **Mark** (M, `baMark`; principles 8, 12). Its tip says what a press would do
+  (mark, take out, nothing: inside a hand-made timeframe, or a run without a
+  bearing row of its own).
+- **An earlier row** (principle 11): while a run sounds, a row from before
+  it is drawn dimmed with its age - the replay's line, the playhead's ring,
+  the map, the DoA display's moment.
+- **Download** (the Export popover, `baDownload`): the graph's span (a
+  replay: the part the graph shows) of the chosen VFO as one Ogg Opus file
+  (`fmt=ogg`); 404 says no audio, 413 more than 6 hours (zoom in).
+- **The lane**: a 4 px band left of the plot, right of the activity strip
+  (the plot starts 5 px further right), the runs in the palette's `--spec`
+  on a `--s0` well; a run cut by a gap of the graph is drawn on both sides
+  of the cut; in a replay the run Mark would take lit in amber (`--warn-t`). The
+  Bearings window's help explains it (a canvas has no tip of its own).
+- A receiver without `audio` in its status: none of it - no control, no
+  `BRG_AUD_Q`, no fetch; the replay is as before.
+
+### How it was tested (2026-12-04)
+
+A fake heimdall sending a time-coded tone (the second number as one of 20
+tones), keyed in scenes (always on; keyed 0.3 - 60 s on / up to 600 s off;
+short calls), into a test receiver at 49ae13c2; headless Chromium (muted)
+with a tap on `audioEngine.rp` (an AudioWorklet: the tone heard every
+10 ms over 40 ms) and a log of every frame's `lr.t`, `lr.a` and session.
+The tone heard is compared with the stored audio's tone at `lr.t`. The
+scripts are not in the repository.
+
+- **P1** (every 250 ms of 10 min, the tone changes heard against `lr.t`;
+  |error| median / p95 / max in ms; the machine shared, load 7 - 55):
+  plain 1.7 / 8.3 / 8.3, shortened pauses 4.4 / 8.6 / 33, thinned
+  2.3 / 7.7 / 7.7, after 20 seeks 3.3 / 6.0 / 26, after 30 s hidden
+  2.0 / 2.0 / 2.0, fetches delayed 0.5 - 4 s 5.3 / 5.3 / 5.8; Chromium on
+  two cores (`taskset -c 0,1`): 1.0 / 1.0 / 9.0, 6.6 / 9.0 / 9.4,
+  4.0 / 4.0 / 6.0, 3.0 / 5.1 / 5.9, 5.0 / 6.3 / 6.4, 4.3 / 4.4 / 7.6.
+  No sound for a time without stored audio in any case; silence where
+  audio is stored only in the hold after a seek and while a delayed fetch
+  is out.
+- **End to end** (short calls, Skip silence on, 105 call starts):
+  `lr.t` against the second the tone says, at the first sound of a call:
+  median -6 ms, extremes -18 / +10; at its end -16, extremes -24 / +24.
+  The first sound comes 322 ms before the key-up (the pre-roll). The
+  replay's row shown at a call's start is the previous call's last (a
+  squelched VFO has rows only with a bearing).
+- **P2 / P3**: thousands of random mouse and key actions (play, pause,
+  the timeline, the graph, steps, keys, the speed, Audio, Skip, Select,
+  reopen) on D0 / D1 / thinned replays; after each, within 100 ms the tap
+  is silent or carries the tone of the new `lr.t`; never sound while
+  paused or for a time without stored audio. Six planted faults were
+  caught (not stopping on a seek or a pause, a store of another replay, a
+  decoder not reset at a run start, scheduling one chunk late, a run
+  placed by time instead of on the axis - the last by P1's pauses case).
+- **P4 / P5**: every fetch fault (errors, timeouts, a hanging receiver,
+  wrong answers, late or lost `BRG_AUD_Q`): the playhead never stalled
+  longer than the hold (1.5 s), no exception, the fault on the toggle, the
+  sound back after it. 30 min at 1x: the page's heap 29 - 38 MB, at most
+  33 chunks and 1.5 MB of decoded audio.
+- The lane: pixel for pixel against `BRG_AUD_Q` across a cut gap; 4
+  questions in a 5 s drag; following the present, one question every 2 s
+  and its newest audio at most ~7 s old (round 1; since round 2 it asks
+  past its final instead, principle 6).
+
+### Round 2 (2026-12-04): the review's classes, as properties
+
+The same rig (the test receiver at 2c37a3ea and this page), the machine
+shared with other jobs (load 10 - 20). Each class: an invariant (the
+principle above), a randomized run over real input (the stored tones,
+real clicks and pointer moves), and planted faults (mutants) the run must
+catch. The scripts are not in the repository.
+
+- **Class 1, rows** (principle 5): random replays of 1 - 8 selected
+  timeframes (D1 always on, D2 short calls; seeds 2 - 12, pauses of
+  8 - 358 s, real time and shortened). Every piece of sound scheduled lies
+  inside a stretch's heard reach, computed by the test from the store's
+  runs (193 / 201 / 117 pieces, none outside); every loud 40 ms window of
+  the tap has `lr.t` inside one (+-60 ms; 18 475 windows in one run, none
+  outside); a shortened pause is crossed in 3.96 - 4.08 s of playback, a
+  real-time one in its length -0.07 s, silent. Mutant (each chunk heard
+  whole): caught (3 - 187 pieces outside). The first test version flagged
+  sound past the rows that the rule allows (a run ending within 1.5 s) and
+  windows straddling a pause (20 ms of playback are seconds there); both
+  were the test's.
+- **Class 2, final** (principle 6): the mock holds the receiver's final
+  back to 3 s behind - 15 s ahead of the playhead (random), freezes it for
+  40 s, releases it; D1 and D2. Nothing stored is missing from the runs
+  and the lane up to their final (Q1 / Q2 0); no window silent where audio
+  is stored once final had passed it 2 s before with the playhead moving;
+  no fetch starting at or past a frozen final; 12 - 15 questions in the
+  40 s stand-still (the re-ask gaps 1, 2, 4, 8 s); a `next_ms` that does
+  not move: one fetch in 3 s and the fault shown, one press recovers; a
+  deletion (`oldest` moved): runs, lane and audio asked again. Every
+  answer cut after 2 - 4 chunks (the receiver's size cap: answers begin at
+  chunk boundaries inside runs): 32 split answers, no reset where decoding
+  went on. Mutants caught: final ignored (7 fetches past the frozen final,
+  13 silent windows), a reset at every answer's first chunk (21 resets
+  where decoding went on), `next_ms` unchecked (670 - 790 fetches in 3 s).
+- **Class 3, faults** (principle 7): 34 faults at random moments of
+  playing sessions (the speaker clock frozen with the context 'running',
+  the context suspended, `BRG_AUD_Q` answers lost, the socket closed, a
+  fetch hanging / 500 / 401). The playhead never stood still over 1.5 s;
+  each fault the toggle can know was shown (a hanging fetch at its 6 s
+  timeout), the others healed by themselves; after the cause, at most one
+  press and the sound was back; no sound while paused or without stored
+  audio. A lost answer while paused with no status coming: answered again
+  after 4.0 s (the queue's timer). Mutants caught: no clock watchdog (the
+  playhead stood 8 - 11 s), the press switching Audio off in a fault, the
+  queue without its own timer (never asked again). The real case from the
+  hardware run (a context 'running' whose time never moves from the
+  start, Audio on, play): the fault on the toggle after 1.6 s, the
+  playhead at 1.02x from then on; without the watchdog (mutant) exactly
+  that run's symptom - the playhead still, no fault.
+- **Class 5, fit** (principle 9): 1600x1000, 1366x768, 1280x720,
+  1024x768, 900x700, 768x900, 390x844, 360x740, both forms, Audio on and
+  off: each form's height and the name's width as without the audio
+  controls, nothing spilling that did not before (at 1024x768 Close and
+  More spill from the compact form with or without them - not this
+  feature's), the top line's switch whole or not shown. Levels seen: full
+  3 at 1600 and 768, 2 at 1366 - 1024 and on phones; compact 2 at 1600 /
+  900 / 768, 1 on phones, 0 at 1366 - 1024 (More opens the full form).
+  Mutant (no `baFit`): caught (heights +16 / +25 px, the name 61 / 30 px
+  instead of 130 / 103). The reviewer's "not clickable: #bh-replay" at
+  900x700 was the test's: under 1000 px the rail is not on screen (the
+  page opens the window from the menu).
+- **Class 6** (principle 10): six rounds per seed, each at a random place
+  of a D1 replay heard: drive mode ended the session at once with the live
+  audio back, and it was heard again on leaving; eight pointer moves over
+  the graph kept the session and moved the playhead 1:1 (630 - 660 ms in
+  700 - 730 ms), leaving kept it too; a click still seeked; the top bar's
+  switch off: the replay's path silent (peak 0.0000), on: 0.17; 2.5 s
+  hidden: no draw, the playhead on. Paused (Audio on) and Audio off while
+  playing, a hover moved the playhead 5 of 5 times. Mutants caught: drive
+  mode not ending it, the hover scrub while heard, the switch not muting,
+  drawing while hidden.
+- **Class 4, Mark** (principle 8): D2 (short calls) and D0 (long) replays
+  at 1x, Skip silence on and off, a fifth of the runs with a hand-made
+  timeframe around, over half or beside them; real clicks on Mark at
+  moments drawn from the envelope: 0.2 - 3 s of listening after a
+  transmission ends ("after"), or from 0.5 s after it starts to its end
+  ("during"); each run pressed once. Final runs (seeds 8 - 10, 40 presses
+  each): HARM 0 (no run marked before it had sounded 1.5 s or wholly, no
+  hand-made timeframe removed or cut); SHOWN 0 (the run the lane drew at
+  the last frame before a press is the one the press took, and the lane
+  always drew the target function's value); YIELD after 20 / 20, 23 / 23
+  and 23 / 23, during 5 / 5, 12 / 12 and 6 / 6. Counted apart, as the contract asks:
+  "after" presses where a later run had been heard since (it is then the
+  run heard last: the rule takes it) - 0 - 1; "during" presses on a
+  transmission that started within 3 s of listening after the previous one
+  ended - 9 and 5 with Skip silence on, 0 with it off (Skip lands 0.5 s before
+  the next audio) - each took the previous one, as defined; presses under
+  1.5 s heard - the rest; presses on a run whose rows a hand-made
+  timeframe holds (nothing, by design) - 2 - 5. Mutants caught: a run
+  qualifying at once (HARM 4), the 3 s after the previous one ignored
+  (with Skip on: 2 YIELD misses, 3 rule breaks), a press removing a
+  hand-made timeframe (HARM 28), the lane drawing the run under the
+  playhead instead of the target (SHOWN 22 of 25). The first test version
+  read the press's record 150 ms late (a live object) and counted the
+  rule's own cases as misses; both were the test's.
+
+By code only (read, not run): the race in `baPump` (principle 7); a
+receiver without `final` (the page takes now less 6 s - its round 1 tests
+ran so); the clock's step back of more than a minute (`baFinSeen`); the
+socket opened again pumping the queue (`baReconnect`; the socket test
+healed through the status too). Not tested: a real phone (the 390 / 360
+sizes are Chromium's mobile emulation), Safari / Firefox, a real
+output-device stall (the frozen clock is a patched `currentTime`), the
+resize listener of the top line's switch apart from the sizes above.
+
+### Round 3 (2026-12-04): rules 11 - 13, the leftovers, acceptance again
+
+The same rig: a test receiver from the integration branch (2d8c56da for
+the rules, bc251130 for the end-to-end run), the fake heimdall, this page.
+The machine was shared and overloaded (load 30 - 60 on 16 cores); the
+fake heimdall ran up to 33 s behind its own clock for half an hour
+(its log of late packets), so no timing result below is judged without
+the load beside it, and live-edge timings in that window are not judged.
+
+- **Rule 11 (an earlier row)**: every drawing of "the row now" logged as
+  drawn (the graph's ring, the replay's line, the DoA display's moment),
+  with the speaker time; the truth is the test's own - the tap's sound and
+  the store's runs read from the route (run starts by flag). *Sounding*:
+  loud in every tap window over the last 60 ms and the playhead inside a
+  stored run; *quiet*: no sound within 60 ms either side; the 60 ms around
+  a sound's start or end (the tap's 40 ms window and a frame) are not
+  judged. D2 (short calls, Skip silence on, 300 s of random seeks and
+  play): 16 556 drawings while a run sounded, 2 431 of them an earlier row
+  (63 runs, 10 of them runs without a row of their own); none current
+  with a row from before the run (RULE 0) and none dimmed while quiet or
+  with the run's own row (OVER 0). D0 (long, Skip silence off): RULE 0 /
+  OVER 0, 412 earlier in 15 runs. With the map pane open: 0 / 0 (830
+  earlier). Mutants caught: the rule off (RULE 879), the run's start taken
+  from the chunk sounding without the walk back (OVER 531: the run's own
+  rows dimmed), "sounding" taken as the run scheduled last (OVER 1 404 with
+  Skip silence off; with it on the silence after a run is skipped, so that
+  run caught nothing - the reason for the second run).
+- **Rule 12 (no row, no Mark)**: the fake's transmissions all have rows,
+  so 78 row-less runs (the time-coded tone, 1.1 - 1.9 s, at least 2.5 s
+  from any row) were written into the test store with the receiver
+  stopped. Class 4 with them (D2, Skip on and off, 40 presses each): 5 and
+  8 presses took a row-less run, each did nothing with Mark disabled and
+  its reason in the tip; HARM 0 (no press selected a row outside the run
+  it took). Mutant (today's widening to the nearest row): HARM 6. Class 1
+  (timeframes around row-less runs): one inside a stretch's heard reach,
+  heard whole like any audio; the others lie farther than the reach from
+  any row and are not heard (principle 5). Rule 11 dimmed the row shown
+  all through the row-less runs heard (10 in the D2 run above). The two
+  YIELD misses of those runs were the test's: a press on a row-less run
+  inside a pause over a minute, which the replay shortens and never plays.
+- **Rule 13 (a 503)**: 4 - 6 rounds of the busy and the shutting-down
+  answers: re-asked every 1003 - 1051 ms, the fault shown, the sound back
+  after; mutant (the usual back-off): gaps of 2 s caught.
+- **The receiver's `err`** (the overload text "the audio thread cannot
+  keep up: audio is dropped (D2 and others)" and a 300-character one with
+  unbroken words, through the real status path): shown in the Recording
+  popover's note as sent, inside the popover and the window, no sideways
+  scroll, at 1600, 1366, 1024 and 390 px; gone when the status has none.
+- **Round 1's leftovers** (60 - 110 ms of sound after "reopen" and a
+  click): the page's own stop moments logged (`baStop`, on the render
+  clock the tap uses). Re-run focused on reopen / clicks / play-pause with
+  Chromium on one core at load 33 - 50: sound went on 101 - 661 ms after
+  the test sent an action at 7 actions, and stopped each time within one
+  render quantum of the page's stop, which came in the same frame that
+  first showed the action handled (the frames ran at 8 fps then). That is
+  the main thread handling the input late, not a late stop: the P2 check
+  now measures from the page's handling (a sound after the first frame
+  showing the action handled is still a violation). Round 1's mutants
+  again: no stop on pause, no decoder reset, a chunk off by one caught;
+  no stop on a seek is not reachable by B's actions any more (a press on
+  the timeline or the graph pauses first, so the session ends through
+  `baWant`) - the Skip check catches it (2 637 skips, the playhead back
+  15 times); a stale store is not reachable either (closing the replay
+  drops the store, and B reopens through Close).
+  At load 10, 300 actions (43 reopens): nothing. The silences after a
+  click / play (110 / 70 ms past the 0.3 s allowance) did not occur in 600
+  focused actions. Round 1's harness edge in Select (a press 6 ms before
+  a run's end) belonged to the old rule; Mark's suite reads the run each
+  press took from the press itself, so it cannot occur there.
+- **Acceptance A - G again** (the page of 019813e5, the receiver of
+  2d8c56da). A, P1 measured: tone changes heard within 9.3 ms of the
+  playhead at worst, unpinned and on two cores, no mismatch, no sound
+  without stored audio; 6 - 8 silent windows only in the seeks and the
+  late-fetch cases (the fetch after a seek; round 1 had 5 - 7). B: 600
+  random actions (seed 15) and 300 focused on reopen / clicks on one core:
+  nothing at load 8 - 12; at load 28 - 33 one 1.1 s silence after a play
+  on recent D1 audio that a run of the same seed at load 12 did not show
+  (not explained; the fake was up to 11 s late then). C, Skip silence: 30
+  and 23 jumps, all to the next HEARD audio, 0.5 s before it (the first
+  run's two "not the next audio" were the test, which still counted audio
+  outside the rows' reach - principle 5). D, the controls: 30 checks ok.
+  E, the lane: ok; its live case (the newest audio pixel 4 - 7 s old,
+  failing) passed at load 11 (3.6 - 5.2 s). The live edge: ok. F: the
+  faults ok; memory over 30 min of play: heap 31 - 39 MB, +2.2 MB from the
+  first half to the second, at most 51 chunks. G: page checks and
+  screenshots ok. H, main's receiver (no audio) on a copy of the
+  history: no audio control, question or fetch, the same replay, axis
+  and 60-action session as main's page. Classes 1 - 6 (one seed each):
+  ok; class 2's split answers had one tone mismatch at load 47, none
+  again at load 8.
+- **The reviewer's checks** (its scripts, moved to these ports): the
+  clock (the playhead stood still) now moves 10.0 s in 10 s; the queue (a
+  lost answer never asked again) has the runs and the lane back after 5 s;
+  the live edge (the replay's runs ending 2 s before the fetched audio, a
+  reset inside a run) now ends where the audio ends, no reset; Skip as
+  before (16 jumps, none off); the spans (Audio on stuck inside a
+  shortened pause) now past it after 3 s; the layout's eight differences
+  now two (1024 x 768 with the map pane: four lines counted where three
+  were, the height unchanged; 900 x 700: the test's - no rail there); the
+  look (a hover moved the heard playhead; drive mode kept the session) and
+  the top line's switch (cut at 1366 / 1280) as principles 9 - 10 say; the
+  exits as before (three cases keep playing: Replay off on the map, the
+  graph's VFO, the replay refreshed - the replay's controls stay on screen,
+  principle 10). The late-press check calls the old Select and does not
+  run against Mark (class 4 replaces it).
+- **End to end on the final receiver** (bc251130, its own 20 min
+  recording, the mock off, load 11, the fake on time but for 1.1 s once):
+  a D2 replay of 1 140 s played whole at 1x with Skip silence (825 s),
+  123 transmissions heard, the second each one says (its time-coded tone)
+  against the row the graph's ring draws as current. At the sound's
+  start (the first drawing 60 ms after the tap's first loud window) the
+  previous call's row is shown as an earlier one in 105 of 106; this
+  call's first row becomes current a median 489 ms later (p95 508, max
+  1.08 s), its time 460 ms after the heard start (the stored pre-roll:
+  the heard start is 320 ms before the transmitter's key-up); no row from
+  before the heard start drawn as current (rule 11 end to end: 0 of 106).
+  The playhead's time against the time heard: 66 ms ahead (p95 79) at a
+  start (the drawing judged is 60 ms in), 37 ms behind at an end. At the sound's end the row shown is the call's
+  last, 613 ms (p5 - p95 534 - 670) before the end - the squelch's hang.
+  On the same recording rule 11's suite (D2, 240 s): RULE 0 / OVER 0
+  (1 274 earlier rows dimmed in 49 runs); class 4: HARM 0, YIELD 26 / 26
+  and 5 / 5; B, 240 random actions (seed 43): no violation (its first
+  run counted a timeline click after which Skip silence jumped on as
+  not honoured - the test's). The first try replayed a stretch where the fake heimdall's
+  key schedule had run out (D2 keyed for good): not judged.
+
+### Merged with the earlier frequencies, the IDs and the decoder secrets (2026-12-14)
+
+Where this feature met the bearing history's later work (`bearing-history.md`: earlier frequencies, IDs, jumping
+to activity, the maximised window) and the decoder secrets (`decoder-secrets.md`):
+
+- Decoded voice in a private scope that is not kept is not handed to the audio (`deliver_brg_voice` takes
+  `may_leave(r)`, as the Recorder's voice track does). By the same gate; not tested end to end.
+- A delete runs through the history's `delete_store_part` (by VFO, by track, everything; the IDs' rows too), then
+  `delete_audio_part`: the deleted tracks' row notes forgotten, their audio cut. `BRG_HIST_DELETE:T<track>` (one
+  earlier frequency) comes as VFO -1 with every other track kept.
+- The page: the audio lane of an earlier frequency asks for that frequency's own track (before: no lane without a
+  VFO on it); the graph's geometry is the measured size (the maximised window too) plus the lane; a replay
+  moment's "N s earlier" sits in the history's moment text (earlier frequencies, IDs) and its key carries the
+  bearing frame and the age.
+- Tested on the merged build (a real receiver + fake heimdall, headless Chromium; the scripts are not in the
+  repository): audio recorded and asked per track, the route as KBA1 and as Ogg; after a retune the earlier
+  frequency keeps its audio and the page's lane asks for its track; `BRG_HIST_DELETE:T<track>` takes that track's
+  audio only (the route's Ogg: 404), the VFO's own stays and goes on; `BRG_HIST_DELETE:0` takes the audio up to
+  the command, recording goes on - 19 of 19. The top line with an ID picked and the audio's switch: nothing
+  clipped or overlapping at 1600 / 1366 / 1280 px (three rows at 1366 and 1280). The bearing history's own
+  sessions unchanged (38 / 38, 21 / 21, 53 / 53, 13 / 13, 40 / 40, live P25 25 / 25 + 12 / 12, two frequencies
+  24 / 24 + 18 / 18). NOT run again here: this feature's own suites of sections 7 and 8 (the timing, pairing,
+  loss, sandbox and page-property tests) - their harness lives in the audio job's scratch.

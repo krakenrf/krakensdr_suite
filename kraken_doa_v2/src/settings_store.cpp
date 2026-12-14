@@ -169,6 +169,9 @@ bool write_file_atomic(const char* path, const std::string& data) {
         // its archives (bearing_archive/): their size limit (MB, 0 = off) and age limit (days recorded, 0 = none)
         {"brg_arch_mb",              "BRG_ARCH_MB:",              VType::NUMBER, "1000"},
         {"brg_arch_days",            "BRG_ARCH_DAYS:",            VType::NUMBER, "0"},
+        // its audio (bearing_audio.sqlite): recording on (off by default), its size limit (MB)
+        {"brg_aud_enabled",          "BRG_AUD:",                  VType::BOOL,   "0"},
+        {"brg_aud_mb",               "BRG_AUD_MB:",               VType::NUMBER, "500"},
         // 📻 Saved-frequency scan (sf_scanner.hpp): squelch (dB over the
         // noise floor), dwell per band, delay after a transmission, longest
         // stay on one frequency (0 = no limit) - ms. What it scans is kept

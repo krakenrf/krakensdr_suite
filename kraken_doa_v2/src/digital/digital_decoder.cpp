@@ -82,7 +82,7 @@ std::atomic<bool> log_allowed_{false};
 std::atomic<bool> video_wanted{false};   // a browser is subscribed to decoder video
 // Everything decoded that leaves the engine for somewhere other than the
 // page's live view - decoder log records, messages (incidents), Voice to
-// Text, the recorder's voice track, trunk reports - goes through one of the
+// Text, the recorder's voice track, the bearing audio, trunk reports - goes through one of the
 // deliver_* below with `out`: Engine::may_leave(r), the one place the private
 // scope rule is decided (wire PRIVATE, docs/dev/decoder-secrets.md). false =
 // the item is in a private scope that is not kept: shown live only, so
@@ -118,6 +118,18 @@ void deliver_record_voice(DigitalDecoder* d, bool out, const float* x, size_t n)
     {
         std::lock_guard<std::mutex> lk(record_voice_mu);
         h = record_voice_handler;
+    }
+    if (h) h(d, x, n);
+}
+
+std::mutex brg_voice_mu;
+RecordVoiceHandler brg_voice_handler;
+void deliver_brg_voice(DigitalDecoder* d, bool out, const float* x, size_t n) {
+    if (!out) return;
+    RecordVoiceHandler h;
+    {
+        std::lock_guard<std::mutex> lk(brg_voice_mu);
+        h = brg_voice_handler;
     }
     if (h) h(d, x, n);
 }
@@ -194,6 +206,11 @@ void set_voice_tap_handler(VoiceTapHandler h) {
 void set_record_voice_handler(RecordVoiceHandler h) {
     std::lock_guard<std::mutex> lk(record_voice_mu);
     record_voice_handler = std::move(h);
+}
+
+void set_brg_voice_handler(RecordVoiceHandler h) {
+    std::lock_guard<std::mutex> lk(brg_voice_mu);
+    brg_voice_handler = std::move(h);
 }
 
 void set_message_handler(MessageHandler h) {
@@ -1095,7 +1112,7 @@ private:
             }
         }
         // only the decoder whose voice is played (transcribed, recorded) runs its vocoder
-        const int voice = (is_lead(r) && (owner_->voice_wanted() || owner_->voice_tap() || owner_->record_tap())) ? 1 : 0;
+        const int voice = (is_lead(r) && (owner_->voice_wanted() || owner_->voice_tap() || owner_->record_tap() || owner_->brg_tap())) ? 1 : 0;
         if (voice != r.voice_sent) {
             uint8_t b = static_cast<uint8_t>(voice);
             r.proc->send(W_VOICE_WANTED, &b, 1, 0);
@@ -1277,7 +1294,7 @@ private:
                 if (len > 0) on_valid_span(r, p, len);
                 break;
             case W_AUDIO:
-                if (is_lead(r) && (owner_->voice_wanted() || owner_->voice_tap() || owner_->record_tap()) && len >= 4) {
+                if (is_lead(r) && (owner_->voice_wanted() || owner_->voice_tap() || owner_->record_tap() || owner_->brg_tap()) && len >= 4) {
                     std::vector<float> a(len / 4);
                     memcpy(a.data(), p, a.size() * 4);
                     for (float& v : a)
@@ -1303,6 +1320,7 @@ private:
                     }
                     // audio in a private scope not kept: played live only (push_voice)
                     if (owner_->record_tap()) deliver_record_voice(owner_, may_leave(r), a.data(), a.size());
+                    if (owner_->brg_tap()) deliver_brg_voice(owner_, may_leave(r), a.data(), a.size());
                 }
                 break;
             case W_AUDIO_CHANNEL:

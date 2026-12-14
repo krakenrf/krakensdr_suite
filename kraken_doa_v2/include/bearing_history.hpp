@@ -280,4 +280,14 @@ bool name_busy(const std::string& name);
 // the store can't write ("" = fine): the database can't be opened / the last write failed
 std::string store_error();
 
+// --- the bearing audio's pairing (bearing_audio.hpp) ----------------------------
+// this store's id ("" until the store is open)
+std::string store_id();
+// the track the bearing rows of VFO vfo at wall time t_ms (epoch ms) were
+// stored under - by the VFO and the moment alone: > 0 that track; 0 none (no
+// row of that VFO then - nothing of that moment is kept); -1 not known yet (the
+// worker has not closed that moment's seconds - ask again; wait = false: the
+// rows made so far decide, -1 only if there is none and the moment is open)
+int64_t audio_track(int vfo, int64_t t_ms, bool wait);
+
 }  // namespace bhist
