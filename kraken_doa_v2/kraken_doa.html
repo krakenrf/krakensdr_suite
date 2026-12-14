@@ -43147,7 +43147,8 @@ function bhHelp() {
     'Keys: Space play / pause, Left / Right one column (Shift: previous / next heard), Home the start of the view, End or L: LIVE.<br>' +
     '<b>Wheel</b>: zoom around the pointer; <b>Shift + wheel</b>, a sideways wheel or a drag on the time ruler: earlier / later; touch: pinch, two-finger drag. The time button: 10 min ... All. ' +
     '<b>Select</b> on, or <b>Ctrl + drag</b> (Cmd on a Mac): select timeframes for the heat map.<br>' +
-    'The violet line under the row (when the receiver records audio with the bearings): when the VFO\'s audio was recorded. ' +
+    'The violet line under the row (when the receiver records audio with the bearings): when the VFO\'s audio was recorded (hatched: not known yet). ' +
+    '<b>Playing</b> at 1x plays it in step with the playhead - the live audio is silent meanwhile (the speaker beside the speed: the recorded audio on / off; the next button: Skip silence). ' +
     'A replay with <b>Audio</b> on plays it in step; <b>Mark</b> (M) puts the transmission heard last into the selected timeframes - the lane lights it in amber.<br>' +
     '<b>A replay</b> (the ... menu: Heat map of the view on the map; Open, or a log dropped here or on the map): the graph shows ' +
     'the replay\'s bearings instead - its signal, on its own timeline (long pauses shortened, marked with their length) - and is its timeline: ' +
@@ -48776,9 +48777,20 @@ function baSkipTo(S, t) {
   const g = S.ts[S.ts.length - 1];
   if (g && baE() < g.Ee + 0.05) return null;               // (sound playing or just ended)
   const nx = baNextAudio(t);
+  if ((nx === undefined || nx === null) && S.id === BA_CK && baClkToNow(t)) return bhNow() * 1000;   // (bhClockSet: LIVE)
   if (nx === undefined || nx === null || nx < t + BA_SKIP_LOOK) return null;
   const tg = nx - BA_SKIP_PRE;
   return tg > t ? tg : null;
+}
+// the clock's Skip silence into the present: a subject recorded now, nothing heard from t (ms) up to the receiver's
+// final (its runs and the fetched audio), the final at the present - the playhead goes there (LIVE: the live audio
+// says what comes next); playing at 1x would stay behind the present by the silence for ever
+const BA_FIN_NOW = 3000;   // ms: a final this close to the present is "now"
+function baClkToNow(t) {
+  const R = baCrGet(), St = baSt, now = bhNow() * 1000;
+  if (!R || bhClkEnd() !== null || t < R.t0 || R.fin > R.t1 || R.fin < now - BA_FIN_NOW || now - t < 500) return false;
+  if (R.runs.some(r => r[1] > t)) return false;
+  return !(St && St.id === BA_CK && St.ch.some(c => c.t + c.dur > t));
 }
 // (a replay's: a seek on its axis - the clock's jump is baClkT's, written by the play tick through bhClockSet)
 function baSkip() {
@@ -48919,7 +48931,8 @@ function baLaneDraw(c, g, rp, t0, t1, span) {
   if (!baCol) {
     const cs = getComputedStyle(document.documentElement);
     baCol = {well: cs.getPropertyValue('--s0').trim() || '#05080c', run: cs.getPropertyValue('--spec').trim() || '#9a76d4',
-             tg: cs.getPropertyValue('--warn-t').trim() || '#f4c170'};   // (Mark's target: amber on the violet runs - unmistakable)
+             tg: cs.getPropertyValue('--warn-t').trim() || '#f4c170',   // (Mark's target: amber on the violet runs - unmistakable)
+             h0: cs.getPropertyValue('--s2').trim() || '#11151b', h1: cs.getPropertyValue('--s4').trim() || '#1f252d'};
   }
   c.fillStyle = baCol.well;
   c.fillRect(x, g.y0, BA_LANE, mh);
@@ -48931,15 +48944,15 @@ function baLaneDraw(c, g, rp, t0, t1, span) {
   c.save();
   c.beginPath(); c.rect(x - 1, g.y0, BA_LANE + 2, mh); c.clip();
   // not known: hatched across time (stripes of 3 px, the lane row's two tones); the known part a plain well
-  if (!baHatch) {
+  if (!baHatch || baHatch.col !== baCol) {
     const p = document.createElement('canvas');
     p.width = 1; p.height = 6;
     const pc = p.getContext('2d');
-    pc.fillStyle = '#11151b'; pc.fillRect(0, 0, 1, 3);
-    pc.fillStyle = '#1f252d'; pc.fillRect(0, 3, 1, 3);
-    baHatch = c.createPattern(p, 'repeat');
+    pc.fillStyle = baCol.h0; pc.fillRect(0, 0, 1, 3);
+    pc.fillStyle = baCol.h1; pc.fillRect(0, 3, 1, 3);
+    baHatch = {col: baCol, p: c.createPattern(p, 'repeat')};
   }
-  c.fillStyle = baHatch || '#1f252d';
+  c.fillStyle = baHatch.p || baCol.h1;
   c.fillRect(x, g.y0, BA_LANE, mh);
   if (D && D.k1 > D.k0) {
     const ya = yOf(D.k1), yb = yOf(D.k0);
