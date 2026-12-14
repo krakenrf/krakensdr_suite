@@ -8566,7 +8566,7 @@ fakes: status `lanes`, `BRG_HIST_LANES` - columns, blocks clipped, neighbours na
 `--` columns and `ok` false, a cut `from`, the Earlier lane, answers held and released in reverse - and the `L<vfo>`
 forms of Q / AT / ATS / NEXT / ACT / IDQ; malformed questions recorded, none sent), then the real TEST receiver
 (CLEAN build of the merged tree, ports 295xx, the fake heimdall live, a store recorded there with live retunes).
-- `t_ln` (34 checks; the world: D0 retuned three times, D1 steady, D2 closed an hour ago, D3 a trunk follower hopping
+- `t_ln` (33 checks; the world: D0 retuned three times, D1 steady, D2 closed an hour ago, D3 a trunk follower hopping
   every 3-6 s, an Earlier lane): the lanes and their order; the subject L0 and its histogram; pointer moves ask no
   lanes; a view change asks once after the calm; a lost question's late answer does not replace the newer one;
   `--` columns transparent over the hatch (never dark); a cut said; not read yet (the Earlier lane without blocks)
@@ -8577,8 +8577,9 @@ forms of Q / AT / ATS / NEXT / ACT / IDQ; malformed questions recorded, none sen
   Delete), Export prefilled `L0` and `BRG_HIST_EXPORT:...:L0:...`; a reconnect keeps a closed lane selected and asks
   again; fallback without the lanes' wire (lanes from the VFOs and the earlier frequencies, subject `<vfo>`, nothing of
   the lanes asked; `lanes: 1` seen later: asked, L0); the phone: one lane row, its menu picks another.
-- Mutants (`mut_ln`, each killed by `t_ln`): an answer of another question kept (R-shown), `--` as silence, the
-  selected lane lost on a reconnect, a lanes question per pointer move.
+- Mutants (`mut_ln`, each killed by `t_ln`): an answer of another question kept (R-shown - killed by the filter's
+  check that follows: the kept-answer check alone did not see it, the 5-s re-ask mends the view's answer), `--` as
+  silence, the selected lane lost on a reconnect (the test stops with an error), a lanes question per pointer move.
 - `t_ln_rx` on the real receiver (9 checks): `lanes 1`; D0's lane three blocks across the live retunes (+100 kHz,
   +300, back to +100 - the first frequency's track again) and D1 closed; the subject L0 (Q `L0`); PAST in the +300
   stretch: the moment's frequency and `bhLaneTrackAt` that block's track; D1 closed selected (histogram `L1`); the
