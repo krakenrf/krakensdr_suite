@@ -5563,9 +5563,9 @@ playhead's moment (`bhClockMoment`) and draws. Where playing ends: a subject rec
 becomes LIVE; an earlier frequency or an ID not heard now ends at its newest second (`bhClkEnd` from `bhNavBounds`),
 paused, "End of this recording" in `#bh-navmsg`. Play in LIVE starts at the view's start. Entering or leaving PAST
 changes nothing outside the window (R-live): the recording, the VFO's live audio, the MUSIC DoA display and the map
-stay live - a moment of the recording is drawn in the window only (`bhApplyPolar` / `bhHolds` act for a file
-replay's playhead only; the map's moment lobe `bhMapDraw` is gone until stage 4 draws the playhead there with its
-badge). Closing or hiding the window does not change the clock; the rail's Bearings entry shows a clock mark while
+stay live - a moment of the recording is drawn in the window only (`bhApplyPolar` / `bhHolds` acted for a file
+replay's playhead only - removed at the merge of round 2, a file being the window's own timeline since stage 4; the
+map draws the playhead's moment in PAST with its badge since stage 4). Closing or hiding the window does not change the clock; the rail's Bearings entry shows a clock mark while
 PAST (`rail-brg-n.past`, its title the playhead's time). A socket that closes pauses playing (PAST stays at its
 moment); a reconnect keeps the subject, the view, the clock and the kept moment (`bhReconnect` re-asks a question
 that was out once).

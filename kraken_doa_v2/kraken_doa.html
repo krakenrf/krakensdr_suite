@@ -44751,6 +44751,9 @@ function bhNavOnNext(m) {
       bhNavSay('Nothing ' + bhNavFar(f, to) + cap + ' - press again to search further');
       return;
     }
+    // (ok false - TL_WIRE 29: what lies beyond t in that direction is not known (a lane's stretches the receiver has not
+    // read or is still rebuilding): never "nothing", never LIVE)
+    if (m.ok === false) { bhNavSay(`Not known ${f.dir < 0 ? 'earlier' : 'later'}: the receiver cannot read that part of the recording now` + cap); return; }
     if (f.dir > 0 && !m.cut && bhNavRecNow()) { bhNavSay(''); bhGoLive(); return; }   // (past the newest: LIVE)
     bhNavSay((m.cut ? 'None within the part searched (the receiver\'s read limit)' : f.dir < 0 ? 'Nothing earlier' : 'Nothing later') + cap);
     return;
@@ -44768,7 +44771,8 @@ function bhNavOnNext(m) {
   bhNav.last = {key: f.key, dir: f.dir, t0: +m.t0, t1: +m.t1, from: far, end: bhRange()[1]};
   bhNavMarkSet(+m.t0, +m.t1);
   // (cut with a run: the run as far as the receiver read - a long stretch; the next press goes on from its far end)
-  bhNavSay([m.cut ? 'A long stretch: searched as far as ' + bhTime(far, false, true) + ' (the receiver\'s read limit)' : '', m.cut_cap === true ? 'Searched on the 64 frequencies heard most recently' : ''].filter(Boolean).join('; '));
+  bhNavSay([m.cut ? 'A long stretch: searched as far as ' + bhTime(far, false, true) + ' (the receiver\'s read limit)' : '', m.cut_cap === true ? 'Searched on the 64 frequencies heard most recently' : '',
+    m.ok === false ? 'Next to it the recording is not known: it may have been heard there too' : ''].filter(Boolean).join('; '));
 }
 // the overview's question: when the graph's subject or its track changes (at once), then at most once a
 // BH_ACT_EVERY for it whatever the answer was; the rest is drawn from the answer kept
