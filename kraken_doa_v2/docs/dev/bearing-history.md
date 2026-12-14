@@ -5612,9 +5612,19 @@ receiver's most - the next one when the playhead is within 10 s x the speed of t
 lost after 4 s), each second cached as the `BRG_HIST_AT` answer of it (`bhOnAts` -> `bhAtParse`; a second without an
 entry is "nothing heard then"; the newest 6 s are asked one by one - still being written); without it one
 `BRG_HIST_AT` per second shown. An `_ATS` refusal turns windows off for the connection (one moment a second). The
-moment questions share one pump (`bhAtPump`, `BH_AT_GAP` 100 ms: at most ~10 a second, one out at a time, the newest
-waiting wins); an answer is shown only for the key asked last (subject, seconds, bearing, frame - R-shown), a late
-one is only cached. R-wait: the question the playhead waits for (`bhClkW`, globals) marks the lobe plot "waiting…"
+moment questions share one gap (`BH_AT_GAP` 100 ms, `bhAtLast`: `BRG_HIST_AT` and `BRG_HIST_ATS` TOGETHER at most
+~10 a second in any state - `bhMq` counts them, every test session checks its `max`; `bhAtPump` one out at a time,
+the newest waiting wins); an answer is shown only for the key asked last (subject, seconds, bearing, frame - R-shown), a late
+one is only cached. **Not known** (the fix round after the reviews, F1): an answer with `ok: false` (a lane the
+receiver has not read yet - a rebuild, a gap retry, a damaged archive -, an ID's points it could not read) caches its
+seconds without an entry as NOT KNOWN with an expiry (`exp`; `bhNokExp`: 5 s, then 7.5, then 10 s while the subject's
+answers stay `ok: false`, `bhNokOk` resets; `bhAtCache.get` drops an expired one), and the ATS window counts as had:
+the pump moves on, playing goes on through the span, the readout says "Not known: the receiver has not read this
+part yet - asking again", the map's badge "not known: the receiver could not read this part (yet) - asking again";
+an expired second is asked again (playing: its window from there; paused: `bhPinNokT` at the expiry). Before, a
+lane's `ok: false` cached nothing and the same window was asked again at once - 55 - 66 questions a second for as
+long as the playhead was near or in the span, "waiting" for good. A window answered `cut` with nothing in it holds
+the windows for 10 s (`bhAtsHeld`: the seconds asked one by one). R-wait: the question the playhead waits for (`bhClkW`, globals) marks the lobe plot "waiting…"
 after 300 ms; unanswered after `BH_AT_LOST` (1.5 s) the window says "The receiver did not answer - trying again" and
 asks again (then 3 s, 4.5 s, at most every 5 s); a refusal says "The receiver could not give this moment (<its
 words>) - trying again" and asks again after 5 s; the words stay up at least 2 s and go when the moment comes. Esc
@@ -5931,8 +5941,8 @@ The IDs as sub-lanes (`tl-ids-s3`) and the map, ranges, files (`tl-map-s4`) were
 the I handle of the selected lane's frequency, or null (nothing picked, the pick not checked on this connection yet,
 the view over `span_max`). `bhGSubj()` takes the pick from it, so the graph, the map's moment (`bhMapSubj()`) and a
 range's heat map (`bhRangeSubj`) all name the same subject. A moment's `nok` has one meaning in both parts: the
-answer's `ok` false - the lobe pane says "not known", the map draws no bearing ("could not be read"), the ATS cache
-keeps the seconds as not known. `bhDown`: a Shift (Ctrl / Cmd, or the range toggle) press on the plot or a lane -
+answer's `ok` false - the lobe pane says "not known", the map draws no bearing ("not known"), the ATS cache
+keeps the seconds as not known (until their expiry - "Not known" in "The window as a timeline", since the fix round). `bhDown`: a Shift (Ctrl / Cmd, or the range toggle) press on the plot or a lane -
 sub-lanes included - starts a range first; a plain press on a sub-lane's name picks, on its ticks scrubs and picks
 at the release under 3 px (`bhUp`). `bhLnLay` / `bhGeom` are the IDs author's (rows and sub-lanes), with stage 4's
 `bhModeNow()` for the old `bhMode`.

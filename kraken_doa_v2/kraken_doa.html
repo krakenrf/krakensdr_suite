@@ -42988,10 +42988,35 @@ let bhPinch = null;
 // (bhAtFly) and at most one every BH_AT_GAP ms; while one is out only the
 // newest wanted one waits (bhAtWant) - nothing queues up. An answer that is
 // not the one out (lost: no answer in BH_AT_LOST ms) is dropped; answers are
-// kept (bhAtCache) unless they are of the last seconds, still being written.
+// kept (bhAtCache) unless they are of the last seconds, still being written. BH_AT_GAP holds for BRG_HIST_AT and
+// BRG_HIST_ATS together (bhAtLast): never more than ~10 moment questions a second, in any state. A moment the
+// receiver could not answer for (ok false: a lane not read yet, an ID's points unreadable) is kept as NOT KNOWN
+// until its exp (bhNokExp: 5 s, then 7.5, then 10 - asked again then), never for good.
 const BH_AT_GAP = 100, BH_AT_LOST = 1500, BH_AT_KEEP = 400;   // (GAP: at most ~10 moment questions a second - TL_SPEC 6)
 let bhAtFly = null, bhAtWant = null, bhAtPinQ = null, bhAtLast = 0, bhAtT = null, bhAtSent = 0;
 const bhAtCache = new Map();
+bhAtCache.get = function (k) {   // (an expired "not known" is not there: asked again)
+  const o = Map.prototype.get.call(this, k);
+  if (o && o.exp && performance.now() >= o.exp) { this.delete(k); return undefined; }
+  return o;
+};
+// the moment questions sent in the last second (Date.now ms; max: the most in any second - the tests read it)
+const bhMq = {ts: [], max: 0, n: 0};
+function bhMqNote() {
+  const t = Date.now();
+  bhMq.n++; bhMq.ts.push(t);
+  while (bhMq.ts.length && t - bhMq.ts[0] >= 1000) bhMq.ts.shift();
+  if (bhMq.ts.length > bhMq.max) bhMq.max = bhMq.ts.length;
+}
+// "not known" answers of a subject in a row: the next ask waits longer (reset by an answer that could be read)
+const bhNok = {gs: null, n: 0};
+function bhNokExp(gs) {
+  if (bhNok.gs !== gs) { bhNok.gs = gs; bhNok.n = 0; }
+  const ms = Math.min(10000, 5000 + 2500 * bhNok.n);
+  bhNok.n++;
+  return performance.now() + ms;
+}
+function bhNokOk(gs) { if (bhNok.gs === gs) bhNok.n = 0; }
 
 function bhNow() { return Date.now() / 1000 + bhClockOff; }
 function bhShown() { return infoOpen('brg'); }
@@ -46584,7 +46609,7 @@ function bhRenderSide() {
     const o = bhView, pin = o === bhPin;
     const lead = `<b title="${pin && !bhClk.live ? 'The moment at the playhead (PAST): the lobe plot shows it' : 'The moment pointed at'}">${bhTime(o.t_ms / 1000, true, true)}</b>`;
     h = `<div class="bh-reg">${lead}</div>` +
-        (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${o.idh ? (o.nok ? 'Not known: the receiver could not read the ID\'s points there' : o.cut ? 'Not heard in what was read (the receiver\'s read limit)' : o.part ? bhIdPartGap(o) : 'Not heard there') : o.cut ? 'Not heard in what was read (the receiver\'s read limit) - zoom in' : o.nok ? 'Not known: the receiver has not read this part yet' : 'Nothing heard then'}</span>` :
+        (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${o.idh ? (o.nok ? 'Not known: the receiver could not read the ID\'s points there' : o.cut ? 'Not heard in what was read (the receiver\'s read limit)' : o.part ? bhIdPartGap(o) : 'Not heard there') : o.cut ? 'Not heard in what was read (the receiver\'s read limit) - zoom in' : o.nok ? 'Not known: the receiver has not read this part yet - asking again' : 'Nothing heard then'}</span>` :
         // (a picked ID's moment: its name, its bearing and confidence - its own)
         // (an ID on every frequency: its name, then the frequency of the point - "1203 · 460.1250 MHz · 140.0°")
         (o.idh && o.idh[0] === 'X' ? `<i class="bh-idc" style="background:${rdfTidColor(bhIdOfMoment(o).id)}"></i> ${digEsc(bhIdName(bhIdOfMoment(o)))} · ` +
@@ -46757,6 +46782,7 @@ function bhAtPump() {
   bhAtFly = Object.assign({req: ++bhAtReq, at: now}, q);
   bhAtLast = now;
   bhAtSent++;
+  bhMqNote();
   const fc = BH_FRAME_CODE[q.frame || 'rec'];
   // (the subject: the frequency, or a picked ID's handle; the moment's IDs: ..:<frame>:1)
   send(`BRG_HIST_AT:${bhAtFly.req}:${q.gs !== undefined ? q.gs : q.vfo}:${q.t0}:${q.t1}:${q.b}` + (fc || q.ids ? ':' + (fc || 0) : '') + (q.ids ? ':1' : ''));
@@ -46834,6 +46860,8 @@ function bhOnAt(m) {
     return;
   }
   const o = bhAtParse(q, m);
+  // (not known - ok false: kept until its exp, then asked again; an answer that could be read ends the back-off)
+  if (o.nok) o.exp = bhNokExp(q.gs); else bhNokOk(q.gs);
   if (q.t1 < bhNow() - 5 && (!q.key.endsWith(':i') || Array.isArray(m.ids))) {   // (the last seconds may still be written; an answer without the IDs is not one with them)
     bhAtCache.set(q.key, o);
     if (bhAtCache.size > BH_AT_KEEP) bhAtCache.delete(bhAtCache.keys().next().value);
@@ -46884,8 +46912,8 @@ function bhHistPin(p) {
 // bhClkW (globals): the question the playhead waits for - after 300 ms the lobe plot says "waiting"; unanswered after
 // BH_AT_LOST it is said ("The receiver did not answer - trying again") and asked again (R-wait), more slowly each time
 // (at most every 5 s); a refusal is said and asked again after 5 s.
-let bhClkByPtr = false, bhClkWT = null, bhClkSec = null, bhClkSaid = false, bhScrub = null;
-const bhAts = {fly: null, have: null, req: 0, off: false, sent: 0};
+let bhClkByPtr = false, bhClkWT = null, bhClkSec = null, bhClkSaid = false, bhScrub = null, bhPinNokT = null;
+const bhAts = {fly: null, have: null, req: 0, off: false, sent: 0, t: null, hold: null};
 const BH_ATS_WIN = 120, BH_ATS_LOST = 4000;
 function bhPlayCap() { return bhIdCapKnown() && +bhStatus.play >= 1 && !bhAts.off; }
 // bhClockSet's hook: the moment to the clock
@@ -46923,10 +46951,13 @@ function bhClkAsk(force) {
   { const H = bhAts.have; if (H && s >= H.t0 && s < H.t1) bhAts.have = null; }
   // (playing: from the window ahead - its answer pins this second; the newest seconds, still being written, are not
   // in a window: asked one by one)
-  if (bhClk.play && bhPlayCap() && s < bhNow() - 6) { bhAtPinQ = null; bhAtsPump(); return; }
+  if (bhClk.play && bhPlayCap() && s < bhNow() - 6 && !bhAtsHeld(q.gs)) { bhAtPinQ = null; bhAtsPump(); return; }
   bhAtPinQ = q;
   bhAtPump();
 }
+// a window the receiver answered cut with nothing in it (its read limit): for a while the playhead's seconds are asked
+// one by one instead (else the same window was asked again at once, for ever)
+function bhAtsHeld(gs) { const h = bhAts.hold; return !!h && h.gs === gs && h.fr === bhLiveFrame() && performance.now() < h.until; }
 function bhClkWait(q) {
   const n = bhClkW && bhClkW.key === q.key ? bhClkW.n : 0;
   bhClkW = {key: q.key, q, at: performance.now(), n};
@@ -46946,7 +46977,7 @@ function bhClkWaitTick() {
   else bhNavSay('The receiver did not answer - trying again');
   if (bhAtFly && bhAtFly.key === W.key) bhAtFly = null;
   if (bhAts.fly && performance.now() - bhAts.fly.at > BH_ATS_LOST) bhAts.fly = null;
-  if (bhClk.play && bhPlayCap() && Math.floor(bhClk.t) < bhNow() - 6) bhAtsPump();
+  if (bhClk.play && bhPlayCap() && Math.floor(bhClk.t) < bhNow() - 6 && !bhAtsHeld(W.q.gs)) bhAtsPump();
   else { bhAtPinQ = Object.assign({}, W.q); bhAtPump(); }
   bhClkWT = setTimeout(bhClkWaitTick, Math.min(5000, BH_AT_LOST * (W.n + 1)) + 5);
 }
@@ -46972,7 +47003,7 @@ function bhClkRefused(f, err) {
 function bhAtsPump() {
   if (!bhClk.play || bhClk.live || !bhPlayCap() || bhRpView() || !bhClkSeen()) return;
   const s = Math.floor(bhClk.t), now = Math.floor(bhNow()), gs = bhGSubj(), fr = bhLiveFrame();
-  if (gs === null || gs === undefined) return;
+  if (gs === null || gs === undefined || bhAtsHeld(gs)) return;
   if (bhAts.fly) { if (performance.now() - bhAts.fly.at < BH_ATS_LOST) return; bhAts.fly = null; }
   const H = bhAts.have && bhAts.have.gs === gs && bhAts.have.fr === fr ? bhAts.have : null;
   const lead = 10 * bhClk.speed;
@@ -46981,6 +47012,12 @@ function bhAtsPump() {
   else t0 = s;
   const t1 = Math.min(t0 + BH_ATS_WIN, now - 5);
   if (t1 <= t0) return;
+  // (the moment questions' one gap, shared with BRG_HIST_AT: at most ~10 a second together)
+  clearTimeout(bhAts.t); bhAts.t = null;
+  const wait = bhAtLast + BH_AT_GAP - Date.now();
+  if (wait > 0) { bhAts.t = setTimeout(bhAtsPump, wait); return; }
+  bhAtLast = Date.now();
+  bhMqNote();
   const fc = BH_FRAME_CODE[fr || 'rec'];
   bhAts.fly = {req: ++bhAtReq, gs, fr, t0, t1, at: performance.now(), vfo: bhVfo(), track: bhIdIsH(gs) && gs[0] === 'X' ? null : bhTrack, idh: bhIdIsH(gs) ? gs : null};
   bhAts.sent++;
@@ -46991,12 +47028,18 @@ function bhOnAts(m) {
   if (!f || !m || m.req !== f.req) return;   // (a lost one's, another connection's)
   bhAts.fly = null;
   if (String(m.h) !== String(f.gs) || f.gs !== bhGSubj() || f.fr !== bhLiveFrame()) { bhAtsPump(); return; }   // (asked for what is no longer shown)
-  const at = Array.isArray(m.at) ? m.at : [];
+  const at = Array.isArray(m.at) ? m.at.filter(e => e && Number.isFinite(+e.t)) : [];
   let end = f.t1;
-  // (an ID's points' archive unreadable - ok false of an I / X handle: its seconds without a point are NOT KNOWN, said
-  // so - not asked again and again; a lane's ok false: not read yet - asked again)
-  const nok = m.ok === false && !!f.idh;
-  if (m.cut || (m.ok === false && !nok)) end = at.length ? Math.min(f.t1, Math.floor(+at[at.length - 1].t) + 1) : f.t0;
+  // (ok false - a lane the receiver has not read yet (a rebuild, a gap retry, a damaged archive), an ID's points'
+  // archive unreadable: the window's seconds without an entry are NOT KNOWN - kept so until their exp (bhNokExp, 5 - 10
+  // s, backing off), said so ("Not known"), and the window counts as had: playing goes on through it and the pump moves
+  // on. Before, a lane's ok false kept nothing and the same window was asked again at once, 55 - 66 times a second.)
+  const nok = m.ok === false;
+  const exp = nok ? bhNokExp(f.gs) : 0;
+  if (!nok) bhNokOk(f.gs);
+  if (m.cut && !nok) end = at.length ? Math.min(f.t1, Math.floor(+at[at.length - 1].t) + 1) : f.t0;
+  // (cut with nothing in it: the seconds are asked one by one for a while - bhAtsHeld)
+  if (end <= f.t0) bhAts.hold = {gs: f.gs, fr: f.fr, until: performance.now() + 10000};
   const got = new Set(), keyOf = sec => `${f.gs}:${sec}:${sec}:-1:${f.fr}`;
   for (const e of at) {
     const sec = Math.floor(+e.t);
@@ -47007,7 +47050,7 @@ function bhOnAts(m) {
     got.add(sec);
   }
   // (the seconds of the window with nothing stored: nothing recorded then)
-  for (let sec = f.t0; sec < end; sec++) if (!got.has(sec)) bhAtCache.set(keyOf(sec), {vfo: f.vfo, idh: f.idh, t_ms: (sec + 0.5) * 1000, src: 'hist', gap: true, key: keyOf(sec), track: f.track, gs: f.gs, nok});
+  for (let sec = f.t0; sec < end; sec++) if (!got.has(sec)) bhAtCache.set(keyOf(sec), Object.assign({vfo: f.vfo, idh: f.idh, t_ms: (sec + 0.5) * 1000, src: 'hist', gap: true, key: keyOf(sec), track: f.track, gs: f.gs, nok}, nok ? {exp} : null));
   while (bhAtCache.size > Math.max(BH_AT_KEEP, 2 * BH_ATS_WIN + 50)) bhAtCache.delete(bhAtCache.keys().next().value);
   if (end > f.t0) {
     const H = bhAts.have && bhAts.have.gs === f.gs && bhAts.have.fr === f.fr && bhAts.have.t1 === f.t0 ? bhAts.have : null;
@@ -47044,6 +47087,9 @@ function bhPinTo(o, q) {
   if (bhClk.live) return;   // (LIVE meanwhile: no moment kept)
   if (!bhMomentAlive(o) || (o.gs !== undefined && o.gs !== bhGSubj())) return;   // (its VFO retuned / gone, another subject meanwhile)
   bhPin = o;
+  // (a "not known" moment at a paused playhead: asked again when it expires - playing asks the seconds anyway)
+  clearTimeout(bhPinNokT);
+  if (o.exp) bhPinNokT = setTimeout(() => { if (bhPin === o && !bhClk.live && !bhClk.play) bhClkAsk(true); }, Math.max(50, o.exp - performance.now() + 20));
   bhApplyView(true);   // (the tag: the pin)
   if (o.xtrack > 0) bhLnFollowTrack(o.xtrack, o.t_ms / 1000);   // (a picked ID's moment: the lane it is on selected - TL_SPEC 4.3)
   if (q && q.idsAfter && !o.idh && Number.isFinite(o.t_ms)) { bhAtPinQ = bhAtIdsOf(o, q); bhAtPump(); }
@@ -47168,7 +47214,7 @@ function bhMapName(o) {
   return bhSubjName(o.gs !== undefined ? o.gs : o.vfo, o.mhz);
 }
 const BH_MAP_WORDS = {wait: 'waiting for the receiver…', lost: 'the receiver did not answer - trying again', refused: 'the receiver could not give this moment - trying again',
-                      none: 'no bearing recorded then', nok: 'this part of the recording could not be read', cut: 'beyond what the receiver read - zoom in',
+                      none: 'no bearing recorded then', nok: 'not known: the receiver could not read this part (yet) - asking again', cut: 'beyond what the receiver read - zoom in',
                       nobrg: 'no bearing from north then (no heading): not on the map', nopos: 'no position known: not on the map', nosubj: ''};
 function bhMapPast(c) {
   bhMapSt.drawn = null;
