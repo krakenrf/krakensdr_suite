@@ -1836,5 +1836,8 @@ select now use the lane or the frequency filter.
 - Found on the way, the receiver's (fixed in `tl-rx` a97ff952): a live retune merged the lane's blocks into one
   (`k` 2-3) over the whole view - `bhLaneTrackAt` 0, nothing heard.
 
-Not tested here: the receiver tip ee1da109 (points 21 - 28; the page's side of point 26 by a stand-in); a real
-store that cannot be opened.
+- On the receiver tip ee1da109 (merged; rebuilt, a fresh store - `fin12`): in step, gaps, pause, into the present
+  23 of 23; the lane across a retune and the faults 10 of 10; the unreadable store's words 3 of 3.
+
+Not tested here: a real store that cannot be opened (the page's side of point 26 by a stand-in only); points 21 -
+25, 27, 28 beyond the runs above (the lanes' and the receiver's).
