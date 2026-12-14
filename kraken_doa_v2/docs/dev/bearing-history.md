@@ -5579,6 +5579,93 @@ state on the title's line (`bhHeadFit` fits it again there).
 Owners: the lanes `bhLn` (`bhOnLanes` writes the answer, `bhLnBuild` the list); the selection `bhUi.vfo` / `bhUi.tk`
 / `bhUi.flt` (`bhLnSelect`, `bhLnFilter`, `bhLnFilterOff`); the view and the clock as before.
 
+#### The map, ranges, files (stage 4)
+
+Stage 4 (TL_SPEC 5.1-5.3, TL_PAGE5 M1-M4): the map follows the playhead, a selected range has its actions, and a
+recording file opens in the same timeline (the Live | File switch is gone).
+
+**The map at the playhead (M1).** In PAST (`bhMapPastOn()`: the window ready, the clock not live, coherent mode) the
+map draws the playhead's moment and NOT the live DoA (`rdfDraw` returns at its top: heat maps, lines, estimates, lobes
+of the live DF - the "go to the transmitter" button still knows the live estimates). `bhMapPast(c)`, called by
+`mapDrawNow` after the replay's drawings, draws the moment of the map's subject `bhMapSubj()` = the pick's
+(`bhPickSubj()`: the ONE place the map asks for the pick - the pick's handle or null; the IDs' code answers it) else the
+graph's (`bhGSubj()`: the selected lane, the filter's frequency, an earlier frequency): its lobe (not for an ID's
+moment: it has none), its bearing to the map's edge (amber `BH_MOMENT_COL`, dashed, a dark edge under it), the station
+as a filled dot, a label "Past 17:42:11 · D0 446.0000 84.0°". The station is where it was THEN: the moment answer's
+`pos` (TL_WIRE point 7; `bhAtParse` puts it into `o.lat` / `o.lon`, null when the answer says null); without one the
+station's position now (`rdfStatus.station`) as a hollow ring, and the badge says "position: now (none recorded then)".
+The moment is the clock's own (`bhPin`, asked by `bhClkAsk` / `bhAtsPump`): the map asks nothing of its own. Its states
+(`bhMapMoment()`): ok; wait (a second asked over 300 ms ago - the moment before stays for 300 ms, as in the window);
+lost (no answer, asked again); refused; none (nothing recorded then); nok (not read); cut (beyond the receiver's read
+limit); nobrg (no bearing from north: relative only); nopos (no position then nor now). Every state but ok draws no
+bearing; the badge says it in words (`BH_MAP_WORDS`).
+
+**The badge** `#map-past` (top centre of the map, `bhMapBadge`, amber like the rail's PAST mark): "Past · 17:42:11 ·
+LIVE" - the time follows the clock (`bhClockMap(was)`, a hook in `bhClockSet`, renders it per second and redraws the
+map at a LIVE <-> PAST change; a 500 ms check redraws when the moment's state changed without a new moment: lost,
+refused); its LIVE is a button (`bhGoLive`): the clock live, the badge gone, the live DoA drawn at once (the LIVE
+change redraws the map: no past line left). A file at its playhead: "File · <time> · Back to live" (M3). The rail's
+Bearings shows PAST (the clock icon, amber; its tip the time) and opens the window (stage 1's mark).
+
+**Following with the window closed; nothing for nobody.** The map follows the clock while the window is hidden or
+closed (TL_SPEC 1.5). `bhClkSeen()` = the window shown or the map shown (`bhMapSeen()`: the map canvas and `rp-map`):
+when neither, `bhClkAsk` asks nothing and lets the old moment go, `bhAtsPump` fetches no window; the map shown again
+draws "waiting" and asks the playhead's second (`bhMapPast`, once).
+
+**No trail (decision).** A short fading trail of the last moments was tried on paper and left out: every bearing on
+the map in PAST is the playhead's one, so it reads as "this moment from there"; the bearings of a stretch are a
+range's heat map (below), drawn with the station's track and the estimate; and a trail made of whatever the clock
+happened to ask would look different scrubbing (a few seconds asked) and playing (every second) - two pictures of the
+same moment. Screenshot: `rx_m1_past_open.png` (stage 4's test history).
+
+**A range and its actions (M2).** A range is selected by Shift + drag on the plot or a lane (Ctrl / Cmd + drag as
+before), a plain drag with the transport's range toggle on (`#bh-selbtn`, the `selr` icon; touch), or the keys `[`
+(start at the playhead) and `]` (end at the playhead; `bhRangeKey`, said in the transport's message line). Further
+ranges add; a right click on one (a tap with the toggle on) removes it. Each is drawn across the plot AND the lanes
+(`bhSelDraw` to `g.lz`, the lanes' foot). Selecting moves neither the playhead nor the clock (`bhSelAddMs` only stores
+`bhSelLive`; the earlier automatic fetch of the view plus the ranges is gone). The bar `#bh-rbar` (`bhSelRender`: over
+the graph's top right - the caption's and the overview strip's room - never over the transport; icons only below 760
+px of graph but the heat map's name): the readout ("2 ranges · 36 min"), **Heat map on the map** (`bhRangeHeat`),
+**Export...** (`bhRangeExport`: the Export dialog with its span "Selected 2 ranges 17:40 - 18:16" - `dr-x-span`
+value `sel`, the outer ends: the export takes one span - and the subject, `bhXPre`), **Zoom to it** (`bhRangeZoom`:
+the view = the ranges, 5 % either side), **Clear**. The "..." menu's Select, Clear and the readout are gone; its "Heat
+map of the view" stays while nothing is selected (`bhRangeHeat(true)`). A file's ranges keep their own heat map (the
+file's, as before): the bar shows only the readout, Zoom to it and Clear there.
+
+**What a heat map is of** (`bhRangeSubj`): the selected lane (`track=L<v>`: every frequency it recorded), the filter's
+frequency or an earlier frequency (its track), the pick: the pick's frequency - the export route keeps no single ID,
+so the heat map holds every ID on it, and its line says so (an open question for a later round: an ID filter on the
+route).
+
+**The heat map on the map** is the replay engine's load of the recording (`bhReplay(false, {t0, t1, spans, subj, sel,
+label})`, `GET bearing_history/export ... &spans=`) with `src.sel` = the ranges it was made of (`lrSelStored` returns
+them: Clear or a new range does not change a heat map already on the map). It never takes the graph: `bhRpView()` is a
+FILE only (M3), `bhRpOpen()` is false for it - the window's graph, clock, moment and DoA display stay the recording's.
+It is loaded at its end (`lrLoaded`: the heat map, the track, the bearings of all of it) and drawn in the range's look
+(`lrRng()` in `lrDraw` / `lrDrawTop`): the track, the bearing lines and the estimate in the range's blue
+(`BH_SEL_COL`, the colour of its band on the timeline), the estimate labelled "Range TX", no lobe, bearing or vehicle
+at a playhead of its own. **Told apart from the playhead's bearing:** the playhead's is amber (the timeline's playhead
+colour), one thick dashed line with a dark edge from a filled dot, with a lobe and a "Past <time>" label; the range's
+is blue (its band's colour), thin solid lines from the track, the heat colours and "Range TX". The map's line
+(`#map-past`, a second row with a blue edge, LIVE or PAST): "Heat map · D0 · 17:40 - 18:16 · 2 ranges" and Remove
+(`lrClose`; the ranges stay). In the window the replay strip shrinks to that line (`.lr-strip.rng`: name, signal,
+fit, Remove, More with the layers; no transport, no timeline, no "to the end").
+
+**Where Replay of a span went** (each thing it did, and where it is now):
+
+| Replay of a span did | now |
+|---|---|
+| "Heat map of the view on the map" (the "..." menu) | "Heat map of the view" (the same menu, nothing selected), or the range bar's "Heat map on the map" |
+| selected timeframes fetched at once (`bhSelAddMs`) | selecting fetches nothing; the bar's "Heat map on the map" fetches the ranges (`spans=`) |
+| the replay's transport, speed, its playhead as THE moment (the DoA display, the lobe plot) | the window's ONE clock: PAST, play, speed; the map draws its moment (M1) |
+| the replay's lobe and bearing at its playhead, the vehicle | the map's amber bearing at the playhead from where the station was then (M1) |
+| the station's track, bearing lines, heat map, estimate, power dots, Follow, ±range | the heat map on the map (its line's More: Track, Lines, Heat, ±range, Power, Follow as before) |
+| the graph as the replay's timeline (`bhRv`) | the recording's graph stays; Zoom to it shows the range |
+| "Load the rows recorded since" (`#lr-newer`) | gone (a heat map is of the ranges selected; select again) |
+| Export of the span the replay showed (`drExport` with `bhRpOpen`) | the bar's Export... (the ranges) or the graph's span |
+| the replay's audio at its playhead (bearing-audio.md) | the window's clock (PAST, play) - the audio author's `bhClockAudio` |
+| Close (the strip's x) | the map line's Remove, or the strip's Remove |
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite

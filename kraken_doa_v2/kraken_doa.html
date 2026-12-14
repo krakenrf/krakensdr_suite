@@ -754,7 +754,18 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-fnote {color:var(--t4)}
 .bh-pane {flex:1 1 0;min-width:120px;display:flex;flex-direction:column;min-height:0}
 /* (the graph turned - time across: it takes the width; the lobe plot beside it a square's room, the IDs list a list's) */
-.bh-pane-h {flex:1 1 0;min-width:200px}
+.bh-pane-h {flex:1 1 0;min-width:200px;position:relative}
+/* the range bar (bhSelRender): over the graph's top right, never over the transport; wraps on a narrow window */
+.bh-rbar {position:absolute;right:4px;top:0;z-index:3;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px;max-width:calc(100% - 8px);
+          background:rgba(22,27,34,.94);border:1px solid var(--l3);border-left:3px solid #7ab8f7;border-radius:4px;padding:3px 4px;box-shadow:0 1px 6px rgba(0,0,0,.45)}
+.bh-rbar[hidden] {display:none}
+/* a range's heat map (lrRng): its line - what it is of, Remove, its layers - no transport or timeline of its own */
+.lr-strip.rng .lr-tp, .lr-strip.rng .lr-tl, .lr-strip.rng .lr-end {display:none}
+.bh-rbar .btn {height:24px;display:inline-flex;align-items:center;gap:4px;padding:0 7px;flex:none;white-space:nowrap}
+.bh-rbar .bh-sel-t {margin:0 4px;color:var(--t1);white-space:nowrap}
+.bh-rbar.nar .rb-l {display:none}   /* (a narrow graph: the icons alone - their names in the tips - one line) */
+.bh-rbar.nar #bh-rheat .rb-l {display:inline}
+.bh-tr #bh-selbtn.on {border-color:#7ab8f7;color:#fff;background:rgba(122,184,247,.25)}
 /* (TL_SPEC 2.1: the timeline the window's whole width beside a narrow lobe pane - the lobe, the moment text) */
 .bh-pane-w {flex:0 0 170px;min-width:0;overflow:hidden}   /* (what does not fit scrolls in its own box - never under the transport) */
 /* the small layout this low (bhLowFit): the lobe stays, the moment text two lines under it, the IDs list a popover over
@@ -1521,7 +1532,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-past {position:absolute;left:50%;top:6px;transform:translateX(-50%);max-width:calc(100% - 150px);z-index:3;display:flex;flex-direction:column;gap:3px;align-items:stretch}
 .map-past[hidden] {display:none}
 .map-past .mp-r {display:flex;align-items:center;gap:6px;min-width:0;background:var(--warn-d);border:1px solid var(--warn-m);color:var(--warn-t2);border-radius:4px;padding:2px 3px 2px 7px;font-size:12px;box-shadow:0 1px 4px rgba(0,0,0,.4)}
-.map-past .mp-r.hm {background:var(--s3);border-color:var(--l4);color:var(--t1)}
+.map-past .mp-r.hm {background:var(--s3);border-color:var(--l4);border-left:3px solid #7ab8f7;color:var(--t1)}
 .map-past .mp-t {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .map-past .mp-t b {font-variant-numeric:tabular-nums;color:var(--t0)}
 .map-past .mp-w {color:var(--t2)}
@@ -3418,6 +3429,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 <symbol id="i-layers" viewBox="0 0 16 16"><path d="M8 1.9l6.3 3.4L8 8.7 1.7 5.3z"/><path d="M1.7 8.2L8 11.6l6.3-3.4M1.7 11.1L8 14.5l6.3-3.4"/></symbol>
 <symbol id="i-replay" viewBox="0 0 16 16"><path d="M13.45 9.98A5.8 5.8 0 0 0 2.55 6.02M4.67 4.89L2.55 6.02L1.65 3.79"/><path d="M6.6 5.6l3.6 2.4-3.6 2.4z" fill="currentColor"/></symbol>
 <symbol id="i-signal" viewBox="0 0 16 16"><path d="M2.6 13.6v-2.2M6.2 13.6V9M9.8 13.6V6.2M13.4 13.6V2.6" stroke-width="2.1"/></symbol>
+<symbol id="i-selr" viewBox="0 0 16 16"><path d="M2.5 2.5v11M13.5 2.5v11M2.5 8h11"/><path d="M5 5.5L2.5 8 5 10.5M11 5.5L13.5 8 11 10.5"/></symbol>
 <symbol id="i-range" viewBox="0 0 16 16"><rect x="1.4" y="5" width="13.2" height="6" rx="0.9"/><path d="M4.2 5v2.4M6.8 5v1.5M9.4 5v2.4M12 5v1.5"/></symbol>
 <symbol id="i-array" viewBox="0 0 16 16"><circle cx="8" cy="8.4" r="5.2" stroke-width="1" stroke-dasharray="1.2 2"/><circle cx="8" cy="3.2" r="1.35" fill="currentColor"/><circle cx="12.95" cy="6.79" r="1.35" fill="currentColor"/><circle cx="11.06" cy="12.61" r="1.35" fill="currentColor"/><circle cx="4.94" cy="12.61" r="1.35" fill="currentColor"/><circle cx="3.05" cy="6.79" r="1.35" fill="currentColor"/></symbol>
 <symbol id="i-bhist" viewBox="0 0 16 16"><rect x="1.8" y="1.8" width="12.4" height="12.4" rx="1.6"/><path d="M6.6 4.4l2.6 2.1-2 2.6 2.4 2.5"/></symbol>
@@ -4814,13 +4826,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                timeframes selected for it (Select: until stage 4's range selection) -->
           <div class="view-pop bh-pop" id="bh-morepop" role="dialog" aria-label="More" hidden>
             <div class="bh-zooms">
-              <button class="btn sm" type="button" id="bh-heat" onclick="bhPopClose(false); bhReplay()" title="The view on the map, from the DoA recording (this frequency's): the station's track, the bearings, the lobes, the heat map - the graph is then that replay's timeline (its strip under the graph closes it)"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Heat map of the view on the map</span></button>
+              <button class="btn sm" type="button" id="bh-heat" onclick="bhPopClose(false); bhRangeHeat(true)" title="The view on the map, from the DoA recording (the selected lane's, the filter's frequency's or the pick's): the station's track, the bearings and the heat map - the window's clock and graph stay as they are; the line over the map's heat map removes it. With a range selected, the range's bar does this for the range"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg><span>Heat map of the view</span></button>
             </div>
-              <div class="bh-row bh-selrow bh-msel">
-                <button type="button" class="btn sm" id="bh-selbtn" aria-pressed="false" onclick="bhSelModeSet(!bhSelMode)" title="Select timeframes for the heat map: with this on, a drag on the graph or on the replay's timeline selects one, a tap on one removes it. Without it a drag moves the graph in time, Ctrl + drag (Cmd on a Mac) selects, a right click on one removes it. Several can be selected; with any selected only their rows feed the heat map. A stop's bearing comes from the rows around the stop (the last metres of braking and the first of pulling away can count in it): select the standing stretch itself for the cleanest result"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>Select</span></button>
-                <button type="button" class="btn sm" id="bh-selclr" onclick="bhSelClear()" title="Clear the selection: every row feeds the heat map again" hidden>Clear</button>
-              </div>
-              <div class="bh-sel-t" id="bh-sel-t"></div>
           </div>
           <!-- the time the graph shows: presets (bhSetSpan) -->
           <div class="view-pop bh-pop bh-zoompop" id="bh-zoompop" role="dialog" aria-label="Time shown" hidden>
@@ -4971,6 +4978,15 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <!-- the whole recording of the graph's subject (brg_hist.nav; bhOvDraw): heard as density, the view a bracket -->
               <canvas id="bh-ov" class="bh-ov" tabindex="0" role="slider" aria-label="The whole recording: where the view is" title="The whole recording of what the graph shows, oldest at the left: green where it was heard (brighter: more of the time), hatched where the receiver's answer does not reach (not known); the bracket is the graph's view. Click: the view there; drag the bracket: move it; keys: Left / Right, Home / End" hidden onpointerdown="bhOvDown(event)" onpointermove="bhOvMove(event)" onpointerup="bhOvUp()" onpointercancel="bhOvUp()" onkeydown="bhOvKey(event)"></canvas>
               <canvas id="bh-hist" tabindex="-1" aria-label="Bearing history graph"></canvas>
+              <!-- the selected range(s) and what can be done with them (bhSelRender; bearing-history.md "The map, ranges, files
+                   (stage 4)"): over the graph's top edge, never over the transport -->
+              <div class="bh-rbar" id="bh-rbar" role="toolbar" aria-label="Selected range" hidden>
+                <span class="bh-sel-t" id="bh-sel-t"></span>
+                <button type="button" class="btn sm" id="bh-rheat" aria-label="Heat map on the map" onclick="bhRangeHeat(false)" title="Heat map on the map: the station's track, the bearings and the heat map of the selected range(s), from the DoA recording of the selected lane (or the filter's frequency, or the pick's) - the window's clock stays where it is"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg><span class="rb-l">Heat map on the map</span></button>
+                <button type="button" class="btn sm" id="bh-rexp" aria-label="Export" onclick="bhRangeExport()" title="Export the selected range(s) of this subject: the Export dialog, the range and the subject filled in"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="rb-l">Export…</span></button>
+                <button type="button" class="btn sm" id="bh-rzoom" aria-label="Zoom to it" onclick="bhRangeZoom()" title="Zoom to it: the graph shows the selected range(s), a little either side"><svg class="ic" aria-hidden="true"><use href="#i-fit"/></svg><span class="rb-l">Zoom to it</span></button>
+                <button type="button" class="btn sm" id="bh-selclr" aria-label="Clear" onclick="bhSelClear()" title="Clear: no range selected (a heat map on the map stays - the line over it removes it)"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg><span class="rb-l">Clear</span></button>
+              </div>
             </div>
             </div>
             <!-- the clock's transport (bhTrRender; bearing-history.md "The window as a timeline"): previous heard, play /
@@ -4982,6 +4998,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <select id="bh-speed" onchange="bhClockSet({speed: +this.value})" aria-label="Speed" title="How fast playing goes: 1x real time (the recorded audio is heard at 1x only)"><option value="1">1x</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option></select>
               <button class="btn sm bh-clk" type="button" id="bh-clk" onclick="bhPopToggle('go')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-gopop" title="The playhead's time - press to type a date and time to go to (local time, as the graph shows times)"><span id="bh-clk-t">--:--:--</span><span class="u" id="bh-clk-ago"></span></button>
               <button class="btn sm bh-zoomb" type="button" id="bh-zoombtn" onclick="bhPopToggle('zoom')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-zoompop" aria-label="Time shown" title="The time the graph shows: presets. Over the graph the wheel zooms around the pointer; a drag on the time ruler, Shift + wheel or a sideways wheel moves it; touch: pinch, two fingers"><svg class="ic" aria-hidden="true"><use href="#i-span"/></svg><span id="bh-zoom-t">1 h</span><svg class="ic" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
+              <!-- select a range (bhSelModeSet; bearing-history.md "The map, ranges, files (stage 4)"): on, a drag on the graph or a
+                   lane selects a range (touch); without it Shift + drag; keys [ and ] mark its start and end at the playhead -->
+              <button class="btn sm" type="button" id="bh-selbtn" aria-pressed="false" onclick="bhSelModeSet(!bhSelMode)" aria-label="Select a range" title="Select a range: while this is on, a drag on the graph or a lane selects one (a tap on one removes it). Without it: Shift + drag (or Ctrl / Cmd + drag); the keys [ and ] mark a range's start and end at the playhead. More ranges add; selecting does not move the playhead. The bar over the graph then offers the heat map on the map, Export, Zoom to it, Clear"><svg class="ic" aria-hidden="true"><use href="#i-selr"/></svg></button>
               <!-- the lanes (bhLnRender; bearing-history.md "The window as a timeline", "Lanes"): the selected lane and its
                    menu (another lane, export, delete), the frequencies of the view (the filter), the filter's chip -->
               <button class="btn sm bh-laneb" type="button" id="bh-lanebtn" onclick="bhPopToggle('lane')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-lanepop" title="The selected lane - whose bearings the graph, the lobe and the playing show. Its menu: another lane, export, delete (keys in the graph: Up / Down another lane)"><svg class="ic" aria-hidden="true"><use href="#i-vfo"/></svg><span id="bh-lane-t">D0</span><svg class="ic" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
@@ -23434,6 +23453,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         uiAlert({title: 'Export', icon: 'download', text: 'The Bearings graph shows a DoA log file, not the recording: choose another span, or close the replay (Close, under the graph) to export the span the graph shows.'});
         return;
       }
+    } else if (sp === 'sel') {   // (the selected ranges' outer ends - bhRangeSpanOpt)
+      const E = bhRangeEnds();
+      if (!E) { uiAlert({title: 'Export', icon: 'download', text: 'No range is selected any more: choose another span.'}); return; }
+      [t0, t1] = E;
     } else { t1 = bhNow(); t0 = t1 - +sp; }
     const el = $id('dr-x-name');
     let name = el.value.trim();
@@ -38417,7 +38440,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (keep) { lrSeekAxis(keep.f * lr.A1, true); return; }
     // the history's newer rows loaded: the playhead where it was (playing on)
     if (L.src && Number.isFinite(L.src.keepT)) { lrSeekAxis(lrAxisOf(L.src.keepT), true); if (L.src.play) lrPlay(true); return; }
-    lrSeekAxis(0, true);
+    // (a range's heat map: at its end - the heat map, the track and the bearings of all of it; no playhead of its own)
+    lrSeekAxis(lrRng() ? lr.A1 : 0, true);
     lrFit();
   }
   // a log whose timestamps a spreadsheet rounded (info.retimed): its times
@@ -38847,6 +38871,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function lrDraw(c) {
     if (!lrReady || !lr || !lrOpen) return;
     const o = lr.o, t = lr.t, idx = lr.idx;
+    // (a range's heat map - stage 4: the range's colour, the blue of its band on the timeline, where a replay has its
+    // amber - the playhead's colour; no lobe / bearing / vehicle at a playhead of its own: the window's playhead is the
+    // map's amber bearing - bhMapPast)
+    const rng = lrRng(), COL = rng ? BH_SEL_COL : LR_COL;
     // the heat map as known then (coarse, then the fine grid around the estimate)
     if (lrUi.heat && lr.heat) {
       const si = lrSnapAt(t);
@@ -38877,13 +38905,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (kNow < P.length - 1) {
         path(Math.max(0, kNow), P.length - 1);
         c.strokeStyle = 'rgba(0,0,0,0.3)'; c.lineWidth = 3.5; c.stroke();
-        c.setLineDash([5, 5]); c.strokeStyle = 'rgba(253,216,158,0.9)'; c.lineWidth = 1.5; c.stroke();
+        c.setLineDash([5, 5]); c.strokeStyle = rng ? COL : 'rgba(253,216,158,0.9)'; c.lineWidth = 1.5; c.stroke();
         c.setLineDash([]);
       }
       if (kNow > 0) {
         path(0, kNow);
         c.strokeStyle = 'rgba(0,0,0,0.6)'; c.lineWidth = 4.5; c.stroke();
-        c.strokeStyle = LR_COL; c.lineWidth = 2.2; c.stroke();
+        c.strokeStyle = COL; c.lineWidth = 2.2; c.stroke();
       }
       c.restore();
     }
@@ -38915,7 +38943,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       while (k0 > 0 && o.t[idx[k0 - 1]] > t0) k0--;
       const step = Math.max(1, Math.floor((kSig - k0 + 1) / 600));
       c.save();
-      c.strokeStyle = LR_COL; c.lineWidth = 1.2;
+      c.strokeStyle = COL; c.lineWidth = 1.2;
       for (let k = k0; k <= kSig; k += step) {
         const i = idx[k];
         if (!Number.isFinite(o.lat[i]) || !Number.isFinite(o.brg[i])) continue;
@@ -38966,7 +38994,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       c.save();
       c.strokeStyle = '#000'; c.lineWidth = 4;
       c.beginPath(); c.ellipse(x, y, Math.max(2, 2.45 * e.a / mpp), Math.max(2, 2.45 * e.b / mpp), (e.ang - 90) * Math.PI / 180, 0, 2 * Math.PI); c.stroke();
-      c.strokeStyle = LR_COL; c.lineWidth = 2;
+      c.strokeStyle = COL; c.lineWidth = 2;
       if (e.edge) c.setLineDash([5, 4]);
       c.stroke();
       c.setLineDash([]);
@@ -38974,12 +39002,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         c.strokeStyle = s; c.lineWidth = w;
         c.beginPath(); c.moveTo(x - 8, y - 8); c.lineTo(x + 8, y + 8); c.moveTo(x + 8, y - 8); c.lineTo(x - 8, y + 8); c.stroke();
       }
-      rdfMapLabel(c, `Replay TX ±${rdfDist(e.r95)}${e.edge ? ' (edge!)' : ''}`, x + 11, y - 9);
+      rdfMapLabel(c, `${rng ? 'Range TX' : 'Replay TX'} ±${rdfDist(e.r95)}${e.edge ? ' (edge!)' : ''}`, x + 11, y - 9);
       c.restore();
     }
     // the lobe of the row shown now, around the vehicle + its bearing to the edge of the map
     // (a row from before the transmission heard now - 🔊 BEARING AUDIO: an earlier one, dimmed; its age is in the
     // replay's line)
+    if (rng) { lr.mapOld = null; return; }
     const ri = lrRowAt(t), p = lrPosAt(t), old = ri < 0 ? 0 : baRowOld(ri);
     lr.mapOld = ri >= 0 && p && !p.before ? {ri, old} : null;   // (what the map shows: the tests)
     if (ri >= 0 && p && !p.before) {
@@ -39008,7 +39037,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // the vehicle (over the markers)
   function lrDrawTop(c) {
-    if (!lrReady || !lr || !lrOpen) return;
+    if (!lrReady || !lr || !lrOpen || lrRng()) return;   // (a range's heat map: no vehicle - no playhead of its own)
     const p = lrPosAt(lr.t);
     if (!p) return;
     const [x, y] = mapToScreen(p.nx, p.ny);
@@ -39135,9 +39164,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (e.button === 2) { e.preventDefault(); bhSelR = {src: 'tl', id: e.pointerId, x: e.clientX, y: e.clientY}; try { tl.setPointerCapture(e.pointerId); } catch (err) {} return; }
         if (e.button !== 0) return;
         tl.setPointerCapture(e.pointerId);
-        if (e.ctrlKey || e.metaKey || bhSelMode) {
+        if (e.shiftKey || e.ctrlKey || e.metaKey || bhSelMode) {
           const t = tlT(e);
-          bhSelDrag = {src: 'tl', id: e.pointerId, a: t, b: t, x: e.clientX, moved: false, tap: bhSelMode && !(e.ctrlKey || e.metaKey)};
+          bhSelDrag = {src: 'tl', id: e.pointerId, a: t, b: t, x: e.clientX, moved: false, tap: bhSelMode && !(e.shiftKey || e.ctrlKey || e.metaKey)};
           return;
         }
         lrScrub = {was: lr.playing};
@@ -39204,6 +39233,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       }
     }
     el.classList.toggle('loaded', !!lr);
+    // (a range's heat map - stage 4: its line says what it is of and removes it; no transport or timeline of its own -
+    // the window's clock is the one clock; its layers, fit, signal and More stay)
+    const rng = lrRng() || !!(lrLoadMsg && lrLoadMsg.mode === 'live');
+    el.classList.toggle('rng', rng);
+    { const lt = $id('lr-t'), w = rng ? 'Heat map on the map' : 'Replay', cb = $id('lr-close');
+      if (lt && lt.lastChild && lt.lastChild.textContent !== w) lt.lastChild.textContent = w;
+      if (cb) { const cw = rng ? 'Remove' : 'Close', ct = rng ? 'Remove the heat map from the map (the selected ranges stay)' : 'Close the replay: off the map, and the Bearings graph shows the DoA recording again';
+                if (cb.lastChild.textContent !== cw) cb.lastChild.textContent = cw; if (tipText(cb) !== ct) cb.title = ct; } }
     // The message line (the review's findings 3): at most ONE line in either form - the first of:
     // reading / fetching, an error, the times rebuilt, the offer to open a log - its text shortened to
     // the width, the whole in its tip. In the compact form it is behind a button in the line (lr-mb:
@@ -44030,7 +44067,7 @@ function lrSelRows() {
 }
 // the stored selection of what the window works on, and what feeds the heat map / is drawn (the
 // stored one against the loaded log's rows of the signal shown)
-function lrSelStored() { return lr && lrModeOf(lr) === 'file' ? (lr.selT || []) : bhSelLive; }
+function lrSelStored() { return lr && lrModeOf(lr) === 'file' ? (lr.selT || []) : lr && lr.src && lr.src.sel ? lr.src.sel : bhSelLive; }
 // (the stored timeframes as they are: what the user selected, where it is - the widening of s3 belongs to the
 // gesture that added it; another signal or another fetch may hold no row of it: then no row is used, s9)
 function lrSelEff() {
@@ -44039,34 +44076,28 @@ function lrSelEff() {
 }
 // what the graph / the timeline draw: the replay's effective selection, or Live's stored one on the
 // recording's graph (no rows yet)
-function bhSelShown() { return bhRpView() ? lrSelEff() : bhMode === 'live' && !(lr && lrModeOf(lr) === 'live') ? bhSelLive : []; }
+function bhSelShown() { return bhRpView() ? lrSelEff() : bhMode === 'live' ? bhSelLive : []; }
 // a selection can be made on the graph: a replay shown, or Live's recording graph of a VFO
 function bhSelCan() {
   return bhRpView() || (bhMode === 'live' && opMode === 'coherent' && bhVfo() !== null && !!bhStatus && bhStatus.interval_ms !== undefined);
 }
 function bhSelPut(S) {
-  if (lr && lrModeOf(lr) === 'file') lr.selT = S; else bhSelLive = S;
-  if (lr && lr.idx && (lrModeOf(lr) === 'file' || lrModeOf(lr) === 'live')) lrHeatStart();
+  if (bhRpView()) lr.selT = S; else bhSelLive = S;
+  if (bhRpView()) lrHeatStart();   // (a file's heat map follows its ranges; a range's heat map on the map keeps its own)
   if (lr) { lr.tlKey = ''; lrRenderDyn(true); }
   bhSelRender();
   bhDrawSoon();
   mapDraw();
 }
-// add a timeframe (the log's ms). Live with no replay of the recording loaded: the replay of the
-// span the graph shows and every timeframe selected is fetched - the heat map is made from it
+// add a range (the log's ms): a file's (its heat map follows), else the recording's - only selected: nothing is fetched,
+// the playhead and the clock stay (stage 4: the range bar's "Heat map on the map" fetches - bhRangeHeat)
 function bhSelAddMs(a, b) {
-  if (lr && lr.idx && (bhRpView() || lrModeOf(lr) === bhMode)) { bhSelPut(lrSelAdd(lrSelStored(), a, b, lrSelRows(), lr.idx.length)); return; }
+  if (bhRpView()) { bhSelPut(lrSelAdd(lrSelStored(), a, b, lrSelRows(), lr.idx.length)); return; }
   if (bhMode !== 'live') return;
   if (Math.abs(b - a) < 1000) { const m = (a + b) / 2; a = m - 500; b = m + 500; }   // (a press: the second around it - the store's row)
   bhSelLive = lrSelAdd(bhSelLive, a, b, null, 0);
   bhSelRender();
   bhDrawSoon();
-  const [t0, t1] = bhRange();
-  let x0 = t0, x1 = Math.min(t1, bhNow());
-  for (const q of bhSelLive) { x0 = Math.min(x0, q.t0 / 1000); x1 = Math.max(x1, q.t1 / 1000); }
-  // (protocol 3: only the view's rows and the timeframes' - spans=, one request; b31c652: the span covering them)
-  const sp = [[Math.max(t0, x0), Math.min(t1, bhNow())], ...bhSelLive.map(q => [q.t0 / 1000, q.t1 / 1000])];
-  bhReplay(false, {t0: x0, t1: x1, spans: bhP3() && sp.length <= 64 ? sp : null});
 }
 // remove the timeframe(s) behind a drawn one (the drawn one may be several stored ones widened together)
 function bhSelDropBand(band) {
@@ -44086,9 +44117,17 @@ function bhSelCursor() {
 }
 // the side column's readout: how many timeframes, how long, how many of the signal's rows
 function bhSelRender() {
-  const t = $id('bh-sel-t'), clr = $id('bh-selclr'), b = $id('bh-selbtn');
+  const t = $id('bh-sel-t'), clr = $id('bh-selclr'), b = $id('bh-selbtn'), bar = $id('bh-rbar');
   if (!t) return;
-  const S = lr && lr.idx && (bhRpView() || lrModeOf(lr) === bhMode) ? lrSelEff() : bhMode === 'live' ? bhSelLive : [];
+  const S = bhSelShown();
+  // (the bar: shown with a range; a file's has no heat map / export / zoom of the recording - its own heat map follows)
+  const on = !!S.length && bhSelCan(), file = bhRpView();
+  if (bar && bar.hidden !== !on) bar.hidden = !on;
+  if (bar && on) { const w = bar.parentElement ? bar.parentElement.clientWidth : 999; bar.classList.toggle('nar', w < 760); }
+  for (const [id, h] of [['bh-rheat', file], ['bh-rexp', file], ['bh-rzoom', false]]) { const x = $id(id); if (x && x.hidden !== h) x.hidden = h; }
+  const vh = $id('bh-heat');
+  if (vh) { const h = !!S.length || file; if (vh.hidden !== h) vh.hidden = h; }
+  bhRangeSpanOpt();
   let h, tip;
   if (!S.length) {
     h = '<span class="lr-dim">All rows</span>';
@@ -44096,13 +44135,13 @@ function bhSelRender() {
   } else {
     let ms = 0, rows = 0;
     for (const q of S) ms += q.t1 - q.t0;
-    const loaded = !!(lr && lr.idx && (bhRpView() || lrModeOf(lr) === bhMode));
+    const loaded = bhRpView();
     if (loaded) { const T = lrSelRows(), R = lrSelRowsIn(S, T, T.length); rows = R ? R.length : 0; }
-    h = `${S.length === 1 ? '1 timeframe' : S.length + ' timeframes'} · ${bhDurShort(ms)}` + (loaded ? ` · ${rows.toLocaleString()} rows` : '');
+    h = `${S.length === 1 ? '1 range' : S.length + ' ranges'} · ${bhDurShort(ms)}` + (loaded ? ` · ${rows.toLocaleString()} rows` : '');
     if (loaded && !rows) h += ` · <span class="w">${lrModeOf(lr) === 'live' ? 'none of what was fetched' : 'none of this signal'}</span>`;
-    tip = `Selected: ${S.length === 1 ? 'one timeframe' : S.length + ' timeframes'}, ${bhDurName(ms)} in all` + (loaded ? `, ${rows.toLocaleString()} rows of the signal shown` : '') +
-          (loaded && !rows ? ` - the selected timeframes hold no rows ${lrModeOf(lr) === 'live' ? 'of what was fetched' : 'of this signal'}: the heat map uses none` : '') +
-          ' - only these rows feed the heat map. A right click on one (or, with Select on, a tap) removes it; Clear removes all';
+    tip = `Selected: ${S.length === 1 ? 'one range' : S.length + ' ranges'}, ${bhDurName(ms)} in all` + (loaded ? `, ${rows.toLocaleString()} rows of the signal shown` : '') +
+          (loaded && !rows ? ' - the selected ranges hold no rows of this signal: the heat map uses none' : '') +
+          (loaded ? ' - only these rows feed the heat map' : ' - "Heat map on the map" makes the heat map of these') + '. A right click on one (or, with the range toggle on, a tap) removes it; Clear removes all';
   }
   if (t.dataset.html !== h) { t.dataset.html = h; t.innerHTML = h; }
   if (tipText(t) !== tip) t.title = tip;
@@ -44114,7 +44153,7 @@ function bhSelRender() {
 // edge (a timeframe thinner than 2 px is drawn 2 px); the one being dragged dashed
 const BH_SEL_COL = '#7ab8f7';
 function bhSelDraw(c, g, yOf) {
-  const S = bhSelShown(), mw = g.x1 - g.x0;
+  const S = bhSelShown(), xe = Math.max(g.x1, g.lz || g.x1), mw = xe - g.x0;   // (across the plot and the lanes: to their foot)
   const band = (a, b, drag) => {
     let ya = Math.min(yOf(a), yOf(b)), yb = Math.max(yOf(a), yOf(b));
     if (yb < g.y0 || ya > g.y1) return;
@@ -44126,8 +44165,8 @@ function bhSelDraw(c, g, yOf) {
     c.fillRect(g.x0, ya, 3, yb - ya);
     c.strokeStyle = BH_SEL_COL; c.lineWidth = 1;
     if (drag) c.setLineDash([4, 3]);
-    c.beginPath(); c.moveTo(g.x0, Math.round(ya) + 0.5); c.lineTo(g.x1, Math.round(ya) + 0.5);
-    c.moveTo(g.x0, Math.round(yb) - 0.5); c.lineTo(g.x1, Math.round(yb) - 0.5); c.stroke();
+    c.beginPath(); c.moveTo(g.x0, Math.round(ya) + 0.5); c.lineTo(xe, Math.round(ya) + 0.5);
+    c.moveTo(g.x0, Math.round(yb) - 0.5); c.lineTo(xe, Math.round(yb) - 0.5); c.stroke();
     c.setLineDash([]);
   };
   c.save();
@@ -44150,8 +44189,8 @@ function bhSelPickG(y) {
   return k >= 0;
 }
 // Ctrl / Cmd held: the "add" cursor over the graph and the timeline
-window.addEventListener('keydown', e => { if ((e.key === 'Control' || e.key === 'Meta') && !bhSelKey) { bhSelKey = true; bhSelCursor(); } });
-window.addEventListener('keyup', e => { if ((e.key === 'Control' || e.key === 'Meta') && bhSelKey) { bhSelKey = false; bhSelCursor(); } });
+window.addEventListener('keydown', e => { if ((e.key === 'Control' || e.key === 'Meta' || e.key === 'Shift') && !bhSelKey) { bhSelKey = true; bhSelCursor(); } });
+window.addEventListener('keyup', e => { if ((e.key === 'Control' || e.key === 'Meta' || e.key === 'Shift') && bhSelKey) { bhSelKey = false; bhSelCursor(); } });
 window.addEventListener('blur', () => { if (bhSelKey) { bhSelKey = false; bhSelCursor(); } });
 function bhRpHeld() {
   return bhRpOpen() && bhRpHold && bhMomentAlive({vfo: lr.src.vfo, track: lr.src.track});
@@ -44386,6 +44425,7 @@ function bhClockKey(e) {
     return;
   }
   if (k === 'Home') { e.preventDefault(); bhClockSet({t: bhRange()[0], play: false}); return; }
+  if (k === '[' || k === ']') { e.preventDefault(); bhRangeKey(k === '['); return; }   // (a range's start / end at the playhead)
   if (k === 'End' || k === 'l' || k === 'L') { e.preventDefault(); bhGoLive(); }
 }
 // --- go to a date and time; the previous / next heard (bearing-history.md, "Bigger graph, jumping to activity ...") ---
@@ -45227,7 +45267,9 @@ function bhXRender(P, pname) {
 // skips pauses); its band shows the part the graph shows. The view (bhRv, globals block: {a1,
 // span} in the graph axis' ms; null = all of it) is the replay's own; the recording's view
 // (bhUi) is left as it was and comes back when the replay closes.
-function bhRpView() { return !!(lrReady && lr && lr.idx && lrModeOf(lr) === bhMode); }
+// (stage 4: only a FILE takes the graph - a range's heat map of the recording (src.kind hist) is on the map only, the
+// window's graph and clock stay the recording's - bearing-history.md "The map, ranges, files (stage 4)")
+function bhRpView() { return !!(lrReady && lr && lr.idx && lrModeOf(lr) === 'file' && bhMode === 'file'); }
 function bhRvMin() { return Math.min(Math.max(10000, 4 * ((lr.gx && lr.gx.step) || 1000)), Math.max(1, lr.G1)); }
 // the view, kept inside the replay (a replay shorter than the shortest span: all of it)
 function bhRvGet() {
@@ -46823,8 +46865,9 @@ function bhAtParse(q, m) {
     o = m.found ? {vfo: q.vfo, idh: q.idh, tid: typeof m.tid === 'string' ? m.tid : '', t_ms: (+m.t + 0.5) * 1000, src: 'hist',
                    peak: num(m.brg) !== null ? ((m.brg % 360) + 360) % 360 : NaN, conf: num(m.conf) !== null ? m.conf : NaN, north: !!m.north,
                    hdg: m.hdg, lat: num(m.lat), lon: num(m.lon), arch: !!m.arch, cut: !!m.cut,
-                   xmhz: q.idh[0] === 'X' && num(m.mhz) !== null && m.mhz > 0 ? m.mhz : null, xcap: q.idh[0] === 'X' && m.cut_cap === true}
-                : {vfo: q.vfo, idh: q.idh, t_ms: 500 * (q.t0 + q.t1 + 1), src: 'hist', gap: true, cut: !!m.cut, part: q.part ? [q.t0, q.t1, q.row] : null};
+                   xmhz: q.idh[0] === 'X' && num(m.mhz) !== null && m.mhz > 0 ? m.mhz : null, xcap: q.idh[0] === 'X' && m.cut_cap === true, nok: m.ok === false}
+                : {vfo: q.vfo, idh: q.idh, t_ms: 500 * (q.t0 + q.t1 + 1), src: 'hist', gap: true, cut: !!m.cut, part: q.part ? [q.t0, q.t1, q.row] : null, nok: m.ok === false};
+    // (nok: TL_WIRE point 15 - an I / X moment whose points' archive could not be read: no bearing on the map, "not known")
     if (o.lat === null || o.lon === null) { o.lat = null; o.lon = null; }
     // (its frame's north and heading - the frame's own, as a lobe would be turned: bhTurnLobe - for the polar plot)
     if (m.found && q.frame && q.frame !== 'rec') {
@@ -47195,6 +47238,7 @@ function bhMapMoment() {
   }
   if (!o) return {st: bhClkSeen() ? 'wait' : 'none'};
   if (o.gap) return {st: o.nok ? 'nok' : o.cut ? 'cut' : 'none', o};
+  if (o.nok) return {st: 'nok', o};   // (found but not all read - an I / X answer's ok:false: never a stale or partial bearing)
   if (!o.north || !Number.isFinite(o.peak)) return {st: 'nobrg', o};
   if (Number.isFinite(o.lat) && Number.isFinite(o.lon) && o.lat !== null && o.lon !== null) return {st: 'ok', o, lat: o.lat, lon: o.lon, now: false};
   const st = typeof rdfStatus !== 'undefined' && rdfStatus ? rdfStatus.station : null;
@@ -47261,6 +47305,13 @@ function bhMapBadge() {
     h = `<div class="mp-r" title="${tip}">${icon(file ? 'replay' : 'clock')}<span class="mp-t">${file ? 'File' : 'Past'} · <b>${escapeHtml(tm)}</b>${w ? ` · <span class="mp-w">${escapeHtml(w)}</span>` : ''}</span>` +
         `<button type="button" onclick="bhGoLive()" title="${file ? 'Back to live: close the file - the window and the map show the present again' : 'LIVE: the Bearings window\'s clock back to the present - the map draws the live DoA again'}">${file ? 'Back to live' : 'LIVE'}</button></div>`;
   }
+  // (a range's heat map on the map - in LIVE or PAST: what it is of, Remove; blue like its band on the timeline - the
+  // playhead's bearing is amber)
+  if (lrReady && lrOpen && lrRng()) {
+    h += `<div class="mp-r hm" title="A heat map of the recording on the map - the station's track, the bearings and the heat map of what it names, in blue (the range's colour). The playhead's bearing is the amber dashed line">` +
+         `${icon('map')}<span class="mp-t">${escapeHtml(lr.src.label ? 'Heat map · ' + lr.src.label : lr.name)}</span>` +
+         `<button type="button" class="x" onclick="lrClose()" title="Remove the heat map from the map (the selected ranges stay)">Remove</button></div>`;
+  }
   if (bhMapSt.html !== h) {
     bhMapSt.html = h;
     el.innerHTML = h;
@@ -47280,6 +47331,88 @@ function bhClockMap(was) {
 }
 // (a moment's state can change with no new moment - lost, refused: looked at twice a second while the map shows the past)
 setInterval(() => { if (bhReady && !bhClk.live && bhMapSeen() && bhMapKey(bhMapMoment()) !== bhMapSt.k) mapDraw(); }, 500);
+
+// --- a range and its actions (TL_SPEC 5.2, 2.3; bearing-history.md "The map, ranges, files (stage 4)") ---------------
+// Ranges are selected by Shift (or Ctrl / Cmd) + drag on the graph or a lane, a drag with the transport's range toggle on
+// (touch), or the keys [ and ] (the start, then the end, at the playhead). Selecting moves neither the playhead nor the
+// clock. The bar over the graph (#bh-rbar, bhSelRender): Heat map on the map, Export..., Zoom to it, Clear.
+let bhRgMark = null;   // the [ key's start (s), waiting for ]
+function bhRangeKey(start) {
+  if (!bhSelCan()) return;
+  const t = bhClk.live ? bhNow() : bhClk.t;
+  if (start || bhRgMark === null) { bhRgMark = t; bhNavSay(`Range from ${bhTime(t, true)} - move the playhead, then ] to end it`); return; }
+  const a = Math.min(bhRgMark, t), b = Math.max(bhRgMark, t);
+  bhRgMark = null;
+  bhSelAddMs(a * 1000, b * 1000);
+  bhNavSay(`Range ${bhTime(a, true)} – ${bhTime(b, true)} selected`);
+}
+// the ranges' outer ends (s) or null
+function bhRangeEnds() {
+  const S = bhSelShown();
+  if (!S.length || bhRpView()) return null;
+  return [Math.min(...S.map(q => q.t0)) / 1000, Math.max(...S.map(q => q.t1)) / 1000];
+}
+// what a heat map / an export of a range is of: the selected lane's (every frequency it recorded - export track=L<v>),
+// the filter's frequency (its track), an earlier frequency, the pick's frequency (the export keeps no single ID: every ID
+// on it - said)
+function bhRangeSubj() {
+  const v = bhVfo(), g = bhGSubj();
+  if (v === null || v === undefined) return null;
+  const vs = bhSubjStatus(v);
+  if (bhIsLn(g)) { const L = bhLnSel(); return {vfo: v, track: g, mhz: vs ? +vs.mhz : NaN, label: (L ? L.name.split(' ')[0] : 'D' + v) + ' (its lane: every frequency)', short: L ? L.name.split(' ')[0] : 'D' + v}; }
+  if (typeof g === 'string' && (g[0] === 'I' || g[0] === 'X')) {
+    const S = bhIdSubj(), nm = bhIdName({id: bhUi.id.tid, label: bhUi.id.label, plugin: bhUi.id.pl, packet: bhUi.id.pk});
+    return S ? {vfo: v, track: +S.track, mhz: +S.mhz, label: `${(+S.mhz).toFixed(4)} MHz - every ID on it (the pick ${nm}: a heat map keeps no single ID)`, short: (+S.mhz).toFixed(4) + ' MHz'} : null;
+  }
+  if (!vs) return null;
+  return {vfo: v, track: +vs.track, mhz: +vs.mhz, label: bhSubjName(v, vs.mhz), short: bhSubjName(v, vs.mhz)};
+}
+// Heat map on the map: the selected ranges' (view: the view's - the "..." menu's "Heat map of the view") station track,
+// bearings and heat map, fetched from the recording (bhReplay) - the window's clock and graph stay
+function bhRangeHeat(view) {
+  const subj = bhRangeSubj();
+  if (!subj || !bhStatus || bhStatus.interval_ms === undefined) { bhReplay(); return; }   // (it says why there is nothing)
+  const E = view ? null : bhRangeEnds();
+  if (!view && !E) return;
+  const [t0, t1] = view ? [bhRange()[0], Math.min(bhRange()[1], bhNow())] : E;
+  const S = view ? [] : bhSelShown().map(q => ({t0: q.t0, t1: q.t1}));
+  const sp = S.map(q => [q.t0 / 1000, q.t1 / 1000]);
+  const what = view ? 'the view' : S.length === 1 ? 'a range' : S.length + ' ranges';
+  bhReplay(false, {t0, t1, spans: !view && bhP3() && sp.length <= 64 ? sp : null, subj, sel: S,
+                   label: `${subj.short} · ${bhTime(t0, true, true)} – ${bhTime(t1, true)}${view ? '' : ' · ' + what}`, what});
+}
+// Export...: the dialog with the ranges' outer span and the subject filled in
+function bhRangeExport() {
+  const E = bhRangeEnds(), subj = bhRangeSubj();
+  if (!E || !subj) return;
+  bhXPre = {val: String(subj.track), label: subj.label, fresh: true, t0: E[0], t1: E[1]};
+  bhPopClose(false);
+  if (typeof drRender === 'function') drRender();
+  const sp = $id('dr-x-span');
+  if (sp) { bhRangeSpanOpt(); sp.value = 'sel'; }
+  bhPopToggle('x');
+}
+// the Export dialog's span "Selected range": there while a range is selected (its outer ends)
+function bhRangeSpanOpt() {
+  const sp = $id('dr-x-span');
+  if (!sp) return;
+  const E = bhRangeEnds();
+  let o = sp.querySelector('option[value="sel"]');
+  if (!E) { if (o) { if (sp.value === 'sel') sp.value = 'graph'; o.remove(); } return; }
+  if (!o) { o = document.createElement('option'); o.value = 'sel'; sp.insertBefore(o, sp.firstChild); }
+  const n = bhSelShown().length, txt = `Selected ${n === 1 ? 'range' : n + ' ranges'} ${bhTime(E[0], true, true)} – ${bhTime(E[1], true)}`;
+  if (o.textContent !== txt) o.textContent = txt;
+  o.title = n > 1 ? 'From the first range\'s start to the last one\'s end (the time between them too)' : 'The selected range';
+}
+// Zoom to it: the graph shows the ranges, 5 % either side
+function bhRangeZoom() {
+  const E = bhRangeEnds();
+  if (!E) return;
+  const pad = Math.max(5, (E[1] - E[0]) * 0.05), span = Math.max(60, E[1] - E[0] + 2 * pad);
+  bhViewSet(Math.min(bhNow(), E[1] + pad + Math.max(0, span - (E[1] - E[0] + 2 * pad)) / 2), span);
+}
+// a range's heat map on the map (the replay of the recording, drawn with the range's colour - lrDraw)
+function lrRng() { return !!(lr && lr.src && lr.src.kind === 'hist'); }
 
 // --- the replay of the span shown (⏯ LOG REPLAY's second source) -----------------
 // Replay fetches the span the graph shows, of the panel's VFO's frequency (its
@@ -47321,9 +47454,11 @@ let bhRpAnchor = null;   // the playhead before the pointer took it ({a, playing
 let bhRpBusy = false;
 // a replay of the recording is loaded (its drawings on the map or not: since 2026-11-24 the map's
 // Layers -> Replay only takes the drawings off the map - the replay stays the graph's and holds)
-function bhRpOpen() { return !!(lrReady && lr && lr.idx && lr.src && lr.src.kind === 'hist' && bhMode === 'live'); }
+// (stage 4: never - a history replay is a range's heat map on the map, not the graph's nor the moment's; M4 takes out
+// what only served it)
+function bhRpOpen() { return !!(bhRpView() && lr.src && lr.src.kind === 'hist'); }
 async function bhReplay(refresh, rng) {
-  let v = bhVfo(), vs = bhSubjStatus(v);
+  let v = rng && rng.subj ? rng.subj.vfo : bhVfo(), vs = rng && rng.subj ? {track: rng.subj.track, mhz: rng.subj.mhz} : bhSubjStatus(v);
   const sub = !refresh && !rng && bhRpOpen();   // (the part of a history replay the graph shows: that replay's track)
   if ((refresh || sub) && bhRpOpen()) { v = lr.src.vfo; vs = {track: lr.src.track, mhz: lr.src.mhz}; }
   if (v === null || !vs || !bhStatus || bhStatus.interval_ms === undefined) {
@@ -47339,10 +47474,11 @@ async function bhReplay(refresh, rng) {
     t1 = lrTOfG(Math.min(lr.G1, R.a1)) / 1000;
   }
   const src = {kind: 'hist', vfo: v, track: vs.track, mhz: +vs.mhz};
+  if (rng && rng.subj) { src.sel = rng.sel || []; src.label = rng.label; src.what = rng.what; src.subj = rng.subj; }   // (a range's heat map: its ranges, its words)
   if (refresh && bhRpOpen()) { t0 = lr.src.t0; t1 = bhNow(); src.keepT = lr.t; src.play = lr.playing; }
   t0 = Math.floor(t0); t1 = Math.max(t0 + 1, Math.ceil(t1));
   src.t0 = t0; src.t1 = t1; src.now = t1 >= bhNow() - 5;
-  const name = bhIsTk(v) ? `History ${src.mhz.toFixed(4)} MHz` : `History D${v} ${src.mhz.toFixed(4)} MHz`;
+  const name = src.label ? 'Heat map · ' + src.label : bhIsTk(v) ? `History ${src.mhz.toFixed(4)} MHz` : `History D${v} ${src.mhz.toFixed(4)} MHz`;
   // one fetch at a time: a newer Replay, another log opened, the strip closed
   // (lrLoadSeq moves on, bhRpCancel aborts it - and the receiver's export with it)
   bhRpCancel();
@@ -47609,15 +47745,16 @@ function bhDown(e) {
       return;
     }
   }
-  // R4: Ctrl (Cmd) + a left drag, or any drag with Select on, selects a timeframe
-  if (e.button === 0 && !bhGrab && (e.ctrlKey || e.metaKey || bhSelMode) && bhSelCan()) {
+  // R4 / stage 4: Shift (or Ctrl / Cmd) + a left drag, or any drag with the range toggle on, selects a range - on the
+  // plot or a lane; the playhead and the clock stay
+  if (e.button === 0 && !bhGrab && (e.shiftKey || e.ctrlKey || e.metaKey || bhSelMode) && bhSelCan()) {
     const p = bhPos(e);
     if (p.zone === 'm' || p.zone === 'act') {
       e.preventDefault();
       bhPress = null;
       bhHoverEnd();
       const t = bhSelMsOf(p);
-      bhSelDrag = {src: 'g', id: e.pointerId, a: t, b: t, x: e.clientX, moved: false, tap: bhSelMode && !(e.ctrlKey || e.metaKey)};
+      bhSelDrag = {src: 'g', id: e.pointerId, a: t, b: t, x: e.clientX, moved: false, tap: bhSelMode && !(e.shiftKey || e.ctrlKey || e.metaKey)};
       try { cv.setPointerCapture(e.pointerId); } catch (err) {}
       return;
     }
@@ -47678,7 +47815,7 @@ function bhMove(e) {
   }
   if (bhScrub) { if (e.pointerId === bhScrub.id) { if (bhScrub.gen !== bhSizeGen) { bhScrub.r = null; bhScrub.gen = bhSizeGen; } const p = bhPos(e, bhScrub.r || undefined); bhScrub.r = p.r; bhScrubTo(p); } return; }
   if (bhSelR && bhSelR.src === 'g' && e.pointerId === bhSelR.id && (Math.abs(e.clientX - bhSelR.x) >= 3 || Math.abs(e.clientY - bhSelR.y) >= 3)) bhSelR.moved = true;
-  if (e.pointerType === 'mouse' && !e.buttons && (e.ctrlKey || e.metaKey) !== bhSelKey) { bhSelKey = e.ctrlKey || e.metaKey; bhSelCursor(); }
+  if (e.pointerType === 'mouse' && !e.buttons && (e.shiftKey || e.ctrlKey || e.metaKey) !== bhSelKey) { bhSelKey = e.shiftKey || e.ctrlKey || e.metaKey; bhSelCursor(); }
   // a left press (one finger) that moves 3 px is a drag: the graph in time, as the right button's (the gesture stays
   // what it became - Ctrl pressed meanwhile changes nothing); one that does not stays a click (bhUp pins)
   if (bhPress && e.pointerId === bhPress.id && !bhGrab && (Math.abs(e.clientX - bhPress.x) >= 3 || Math.abs(e.clientY - bhPress.y) >= 3)) {

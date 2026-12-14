@@ -136,6 +136,7 @@ the pane tab and the "Pick on map" button is the same symbol).
 | `replay` | the DoA log replay |
 | `signal` | path loss / signal mode, TX antennas, links, paths |
 | `range` | range from signal strength |
+| `selr` | select a range of time (two bars, the span between them with its ends: the Bearings transport's range toggle; 2026-12-15, *bearing-history.md* "The map, ranges, files") |
 | `array` | the Array Calculator; the top bar's operating Mode (how the array's tuners are used) |
 | `chart` | telemetry history |
 | `bhist` | the bearing history (the rail's Bearings, the panel's title: a framed plot with a wandering line - a bearing over time; 2026-11-22, *bearing-history.md*) |
