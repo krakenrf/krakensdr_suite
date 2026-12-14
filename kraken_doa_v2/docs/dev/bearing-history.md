@@ -8803,3 +8803,51 @@ commit on line 1.
   answered by both, 1,109 byte-identical once the I AT's added `"ok":true` is left out (checked true), the
   other `BRG_HIST_TRACKS`' random `ver`; then `lanes` on the old store and LANES over 30 days in 2 ms. The live
   end to end (`t_live`, 40 s stages, with the B5 checks): 21 / 21 on the final build.
+
+### The window as a timeline, round 2: IDs as sub-lanes - the page (2026-12-15)
+
+Built on `tl-lanes-s2` (L5 of the work order), with the receiver's `tl-rx` merged in twice: at d9ae4a36 and at its final tip 953947c3. Tests in headless Chromium with real mouse, key and touch input. Outputs are in the job's `te/`.
+
+| Suite | Where it ran | Result |
+|---|---|---|
+| `t_ids.py` (new) | strict fake of the lanes' IDs (`fake_lnid.js` on the lanes' fakes) | 34 / 34 |
+| `t_ln` | fake | 33 / 33 on the last page |
+| `t_p1` / `t_p2` / `t_p3` | fake | 14 / 14, 19 / 19, 31 / 31 (page of 3af8990c) |
+| `t_ids_rx.py` (new; real TEST receiver) | receiver built from d9ae4a36 | 12 / 14; one more run on the 953947c3 build |
+
+What `t_ids.py` covers:
+- the L subject's span forms (no 0:0 probe, nothing over `span_max`);
+- the busiest first;
+- R-shown across lanes;
+- no ID question per pointer move;
+- "N more" and the list (search, rows, keyboard focus);
+- the pick by its X handle: window-wide, IDW, "Heard on", the follow on next heard, the chip's x;
+- a pick restored from `kraken_bh`, and one let go when IDW says it is gone;
+- AT / ATS `ok:false` said as not known;
+- the fallback without the lanes' wire (I handle).
+
+How `t_ids_rx.py` runs: the fake heimdall plays the two-channel P25 nav scene with the real p25 plugin (1201 / 1202 on 460.075 = D0 and 460.125 = D1) for 110 s. The store is then seeded with `seed_ids.py` (trunk on 461.0125 MHz, adsb, ism, sparse, p25 on 100.3) and the receiver is restarted.
+
+On the d9ae4a36 build these passed:
+- the sub-lanes and chips in LIVE;
+- the pick by a real press;
+- IDW on 2 live and 6 trunk channels;
+- "Heard on";
+- its bearing within 4 deg of the truth at each found moment and while playing;
+- previous heard into a seeded frequency (the Earlier lane);
+- the restore after a reload;
+- the x;
+- sparse, 2 days back.
+
+The two failures:
+- **The lane follow.** That build's LANES merged a whole run into one track-0 block after a sub-second retune at its start: D0 (-5, 112) track 0, k 2. The receiver's a97ff952 changed this. On 953947c3 the same scenario answers, over T0-10..T0+100: D0 [(-8,-5) 100 MHz, (-5,-3) 459.8, (-3,100) track 3 460.075]; D1 [(-3,-1) 459.8, (-1,100) track 4 460.125]. Where no block names a picked ID's track, the page says so and selects no lane (no lane is guessed).
+- **The adsb check.** It was the test's own bug; the page said "300 of 463 listed".
+
+Screenshots were looked at for:
+- the sub-lanes, chips, a pick (PAST), "N more" and the fallback;
+- at 1366 x 768, 1600 x 1000 and 2560 x 1440, small and maximised, and on the phone (390 x 844);
+- on the real receiver.
+
+They showed one fault, now fixed: after a press or a tap, the focused row's tooltip covered the list's head and search. The list now focuses a row only when opened from the keyboard.
+
+Not run here (left to the merge of the page branches): the budgets with 4 lanes and 6 sub-lanes (`t_budget_ids.py`), the IDs' mutants (`mut_ids.py`, 10), the final one-at-a-time runs, and ports of the old `idb/` suites. The old e2e suites `t_ids_session` / `t_live_page` / `t_live_x` were written for the select, tab and every-frequency view that are gone; their subjects are in `t_ids_rx.py`. Also not tested: a real receiver without the lanes' wire (fake only).
