@@ -541,7 +541,9 @@ void sampler() {
                             bhist::Frame bf;
                             hist_frame(id, freq, f.spec, f.res, f.conf,
                                        f.kind == tdoa::TF_PACKET ? f.stamp_ms : f.stamp_ms - static_cast<int64_t>(FRAME_LAG_S * 1000), &bf);
-                            bhist::id_frame(bf, f.id, f.label, f.plugin, f.kind == tdoa::TF_PACKET, f.n);
+                            // (a label from a private scope not kept: never stored - the ID is, with no label; the
+                            // directory keeps a label learned in the clear: an empty one changes nothing)
+                            bhist::id_frame(bf, f.id, tdoa::history_label(f), f.plugin, f.kind == tdoa::TF_PACKET, f.n);
                         }
                         if (f.kind == tdoa::TF_PACKET) continue;   // (its packets' own lobe is the DF panel's - below)
                         const Key tk{id, f.id};
