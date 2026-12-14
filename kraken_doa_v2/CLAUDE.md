@@ -206,7 +206,7 @@ No automated suite in the repo; write tests in the job's scratch directory
 | Bearing history = DoA recording (bearing waterfall, histogram timeline, `LOG_*`, archives, bearing frames; the Bearings window as every replay's home) | `bearing-history.md` |
 | Range from signal strength; a VFO's level on mouseover | `range.md` |
 | Array calibration from ADS-B (experimental) | `array-calibration.md` |
-| Debug playback; recorder, SigMF, recorded antennas | `debug-playback.md`, `recorder.md` |
+| Debug playback; recorder, SigMF, recorded antennas, the VFO band scale (`krakensdr:vfo_gain`) | `debug-playback.md`, `recorder.md` |
 | Send IQ to KrakenRF (`SUBMIT_*`) | `send-iq.md` |
 | Decoder data log; Voice to Text | `decoder-log.md`, `voice-to-text.md` |
 | AI assistant; web mapper | `ai-assistant.md`, `web-mapper.md` |

@@ -54,7 +54,7 @@ constexpr uint32_t W_SAMPLES = 1, W_OPTION = 2, W_RESET = 3, W_VOICE_WANTED = 4,
                    W_SAMPLES_ARRAY = 9, W_CAL = 11, W_SPATIAL = 35, W_PLOT = 36, W_TUNE = 37, W_TABLE_DETAIL = 38,
                    W_SPATIAL_REMOVE = 39, W_VIDEO = 40, W_PLOT_EX = 41, W_OPTION_CHOICES = 42, W_TRUNK_SYSTEM = 43,
                    W_TRUNK_CHANNEL = 44, W_CONTROL_CHANNEL = 45, W_GRANT = 46, W_GRANT_END = 47, W_CALL = 48,
-                   W_SECRETS = 10, W_PRIVATE = 49;
+                   W_SECRETS = 10, W_PRIVATE = 49, W_STREAM_KEEP = 50;
 // kp::wire::TRUNK_* limits (trunked systems; a plugin is untrusted input:
 // everything is checked again here)
 constexpr size_t TRUNK_KEY_MAX = 48, TRUNK_TEXT_MAX = 64, TRUNK_NAME_MAX = 32, TRUNK_ID_MAX = 32, TRUNK_DEMOD_MAX = 16,
@@ -260,6 +260,9 @@ struct Runner {
     // the rate this process gets its samples at
     double prate() const { return info.sample_rate > 0 ? info.sample_rate : vfo_rate; }
     int64_t last_tune_ms = -1000000;   // kp::Host::tune rate limit
+    // kp::Host::keep_stream: the seconds this process asked for (0 = none) and
+    // the stream_kept answer it was sent last (-1 = nothing yet)
+    double keep_want = 0, kept_sent = -1;
     // secret options (kp::Option::secret, dig_secrets.hpp): the store
     // generation last sent (0 = none yet); boxed = the process runs sandboxed
     // (a plugin the AI assistant changed, not trusted): it gets empty lists
@@ -398,6 +401,7 @@ public:
                     r->proc->stop();
                     r->proc.reset();
                     close_talker(*r);
+                    withdraw_keep(*r);
                     trunk_reset_if(*r);
                     r->retry_ms = 0;
                     r->note = "new VFO rate";
@@ -490,6 +494,14 @@ public:
         for (const auto& r : runners_)
             if (r->info.multichannel && r->stream_w == 0) return true;
         return false;
+    }
+
+    // a plugin process ended (stopped, crashed, restarted at a new rate, rebuilt):
+    // its request for a longer packet stream ends with it (a new process asks again)
+    void withdraw_keep(Runner& r) {
+        if (r.keep_want > 0) owner_->deliver_keep(r.id, 0);
+        r.keep_want = 0;
+        r.kept_sent = -1;
     }
 
     // Everything back to a cold start (VFO retune, decoder switched off and
@@ -656,6 +668,7 @@ private:
         for (auto& r : runners_) {
             if (r->proc) r->proc->request_stop();
             close_talker(*r);
+            withdraw_keep(*r);
         }
         trunk_reset();
         for (auto& r : runners_)
@@ -784,6 +797,7 @@ private:
                 r.proc->stop();
                 r.proc.reset();
                 close_talker(r);
+                withdraw_keep(r);
                 r.retry_ms = 0;
                 r.note = "new VFO rate";
             }
@@ -929,6 +943,7 @@ private:
                 r->proc->stop();
                 r->proc.reset();
                 close_talker(*r);
+                withdraw_keep(*r);
                 trunk_reset_if(*r);
                 r->retry_ms = 0;
                 r->note = "rebuilt";
@@ -1023,6 +1038,7 @@ private:
         }
         r.started_ms = t;
         close_talker(r);
+        withdraw_keep(r);   // (a leftover of an earlier process; this one asks itself)
         report_.choices_clear(r.id);   // a new process: what the old one listed is gone
         r.audio_channel = -1;
         r.written = 0;
@@ -1101,6 +1117,18 @@ private:
                 std::string kv = std::string("video_wanted=") + (vid ? "1" : "0");
                 r.proc->send(W_OPTION, kv.data(), kv.size(), 0);
                 r.video_sent = vid;
+            }
+        }
+        // a plugin that asked for a longer packet stream: what the VFO keeps
+        // (kp::Host::stream_reach_s follows it; resent whenever it changes - a
+        // new VFO rate or antenna count reallocates the stream)
+        if (r.keep_want > 0) {
+            const double kept = owner_->deliver_keep(r.id, -1);
+            if (std::fabs(kept - r.kept_sent) > 1e-6) {
+                char b[48];
+                snprintf(b, sizeof b, "stream_kept=%.3f", kept);
+                r.proc->send(W_OPTION, b, strlen(b), 0);
+                r.kept_sent = kept;
             }
         }
         // only the decoder whose voice is played (transcribed, recorded) runs its vocoder
@@ -1221,6 +1249,7 @@ private:
             r.proc->stop();
             r.proc.reset();
             close_talker(r);
+            withdraw_keep(r);
             trunk_reset_if(r);
             report_.choices_clear(r.id);   // (the restarted process sends its own)
             r.crashes++;
@@ -1390,6 +1419,15 @@ private:
             case W_TALKER:
                 on_talker(r, p, len);
                 break;
+            case W_STREAM_KEEP: {
+                // kp::Host::keep_stream: seconds wanted; answered in send_settings
+                // (OPTION stream_kept) once the VFO's TalkerDoa has decided
+                const double w = strtod(std::string(p, std::min<size_t>(len, 32)).c_str(), nullptr);
+                r.keep_want = is_finite_value(w) ? std::clamp(w, 0.0, 3600.0) : 0.0;
+                owner_->deliver_keep(r.id, r.keep_want);
+                r.kept_sent = -1;
+                break;
+            }
             case W_TALKER_FORGET: {
                 if (len == 0) break;
                 TalkerSpan s;
@@ -2413,6 +2451,20 @@ std::string DigitalDecoder::deliver_tune(double rf_hz) {
         h = tune_handler_;
     }
     return h ? h(rf_hz) : std::string("this receiver can't retune for plugins");
+}
+
+void DigitalDecoder::set_keep_handler(KeepHandler h) {
+    std::lock_guard<std::mutex> lk(talker_mu_);
+    keep_handler_ = std::move(h);
+}
+
+double DigitalDecoder::deliver_keep(const std::string& plugin, double want_s) {
+    KeepHandler h;
+    {
+        std::lock_guard<std::mutex> lk(talker_mu_);
+        h = keep_handler_;
+    }
+    return h ? h(plugin, want_s) : 0.0;
 }
 
 void DigitalDecoder::set_trunk_handler(TrunkHandler h) {

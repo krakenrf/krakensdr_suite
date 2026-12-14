@@ -330,7 +330,8 @@ bool prepare(const std::string& name, const std::vector<int>& want, Prepared* p,
         c << "],\"krakensdr:antennas\":[" << int_list(p->ants, ",") << "]";
         if (!r.format.empty()) c << ",\"krakensdr:format\":\"" << json_escape(r.format) << "\"";
         if (r.format == "band" && r.tuner_hz > 0)
-            c << ",\"krakensdr:band\":{\"offset_hz\":" << fmt(r.band_offset_hz, 1) << ",\"tuner_hz\":" << fmt(r.tuner_hz, 0) << "}";
+            c << ",\"krakensdr:band\":{\"offset_hz\":" << fmt(r.band_offset_hz, 1) << ",\"tuner_hz\":" << fmt(r.tuner_hz, 0)
+              << (r.band_bw_hz > 0 ? ",\"bandwidth_hz\":" + fmt(r.band_bw_hz, 0) : std::string()) << "}";
         c << ",\"krakensdr:channels\":" << items.size() << "}}";
         const std::string coll = c.str();
         mem(sigmf::tar_file_header(dir + p->base + ".sigmf-collection", coll.size(), mtime));

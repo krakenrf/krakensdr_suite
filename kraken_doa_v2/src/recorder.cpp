@@ -73,7 +73,22 @@ constexpr double FS = 2.4e6;
 constexpr uint64_t FAT_MAX = 0xFFFFFFFFull - (1 << 20);   // a FAT32 file stays below 4 GiB
 constexpr uint64_t SYNC_STEP = 8u << 20;                   // writeback per file every 8 MB
 constexpr int64_t NO_DATA_MS = 5000;
-constexpr double BAND_SCALE = 16384.0;                     // ci16 counts per receiver full scale
+// A VFO band (ci16): BAND_SCALE counts = the tuner's full scale (an 8-bit
+// sample of +-127.5) at every width - the VFO's samples are divided by its
+// decimator's passband gain (2.4 MHz / bandwidth: x100 at 24 kHz) first. The
+// headroom: no 8-bit input can drive the decimator past 2.52 x full scale in
+// I or Q (sqrt 2 x the L1 norm of every plan's whole cascade over its gain,
+// 1 kHz - 1.5 MHz), 20.6k counts; the worst one built (every sample a corner
+// of the 8 bits, in phase with the cascade) reaches 2.30, a saturated tone
+// 1.27 - 1.84 - at 16384 the first would clip (12288 too: 2.50 x 12288 =
+// 30.7k counts leaves no margin). The cost, the 16 bits' rounding next to
+// the tuner's own noise in a narrow band: +0.57 dB of noise at 1 kHz over
+// an RTL-SDR's quietest floor (~0.5 LSB), +0.3 dB at 2 kHz, <= 0.17 dB from
+// 5 kHz, <= 0.05 dB over 2 LSB (docs/dev/recorder.md, "Band scale").
+// Until 2026-12 the samples were written unnormalised at 16384 (a 24 kHz
+// band clipped from -34 dBFS); those files carry no krakensdr:vfo_gain
+// (SIGMF.md, "VFO band levels").
+constexpr double BAND_SCALE = 8192.0;
 constexpr int SPEEDTEST_MB = 128;
 const int DURATIONS[] = {10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 21600, 43200, 86400};
 
@@ -250,6 +265,8 @@ struct IqSession {
     double rate = FS;
     int vfo = -1, decim = 1;
     double band_offset_hz = 0, band_bw_hz = 0, tuner_hz0 = 0;
+    double vfo_gain = 1;              // the band VFO's passband gain (its decimator's plan), divided out
+    float band_mul = 0;               // BAND_SCALE / vfo_gain: a VFO sample -> ci16 counts
     std::string name, folder;
     uint64_t limit = 0;               // samples, 0 = none
     uint64_t reserve = 0, budget = 0;
@@ -461,7 +478,11 @@ std::string meta_json(const IqSession& s, int k, const std::string& sha) {
         o << ",\"core:geolocation\":{\"type\":\"Point\",\"coordinates\":[" << fmt(s.st_lon, 7) << "," << fmt(s.st_lat, 7) << "]}";
     o << ",\"spatial:num_elements\":" << s.M_array << ",\"spatial:channel_index\":" << s.ants[static_cast<size_t>(k)] << ",\"krakensdr:format\":\""
       << (s.band ? "band" : "full") << "\"";
-    if (s.band) o << ",\"krakensdr:iq_scale\":" << fmt(BAND_SCALE, 0);
+    // vfo_gain marks the samples as normalised: iq_scale counts = the tuner's
+    // full scale (a file without it: x16384 of the VFO's own level, SIGMF.md)
+    if (s.band)
+        o << ",\"krakensdr:iq_scale\":" << fmt(BAND_SCALE, 0) << ",\"krakensdr:vfo_gain\":" << fmt(s.vfo_gain, 4)
+          << ",\"krakensdr:bandwidth_hz\":" << fmt(s.band_bw_hz, 0);
     o << "},\"captures\":[";
     for (size_t i = 0; i < s.segs.size(); i++) o << (i ? "," : "") << seg_json(s, s.segs[i], k);
     o << "],\"annotations\":[]}";
@@ -738,6 +759,7 @@ void writer_main(std::shared_ptr<IqSession> sp) {
 }
 
 // --- start -------------------------------------------------------------------------
+
 // the array's settings as commands (playback puts them back), WIDEBAND as the
 // UCA of its ring
 std::vector<std::string> array_commands(std::shared_ptr<DecimatorManager::DecimatorInstance> any) {
@@ -952,7 +974,10 @@ std::string start_iq_locked(const Settings& set, const std::vector<int>* only) {
     if (s->band) {
         auto inst = decimator_manager.getDecimator(n.vfo);
         s->band_offset_hz = inst->frequency_offset_hz.load();
-        s->band_bw_hz = inst->bandwidth_hz.load();
+        // the width the decimator runs (what on_band_block compares)
+        s->band_bw_hz = inst->decimator->getBandwidthHz();
+        s->vfo_gain = vfo_gain_for(static_cast<int>(s->band_bw_hz));
+        s->band_mul = static_cast<float>(BAND_SCALE / s->vfo_gain);
         s->tuner_hz0 = static_cast<double>(tuner);
     }
     std::string base = clean_name(set.name);
@@ -1305,6 +1330,21 @@ std::string settings_json_locked() {
 }
 
 }  // namespace
+
+// The passband gain of a VFO of that width: the product of its decimator's
+// stage gains, each the sum of its taps (SharedDecimator::planStages - the
+// plan the VFO runs; measured through the decimator: within 0.08 %, and 2.4
+// MHz / width within 0.3 %). The recorder divides it out; the playback
+// divides it out of an older band recording (recorder.hpp)
+double vfo_gain_for(int bandwidth_hz) {
+    double g = 1;
+    for (const auto& st : SharedDecimator::planStages(bandwidth_hz).stages) {
+        double sum = 0;
+        for (float t : st.taps) sum += t;
+        g *= sum;
+    }
+    return g > 0 && is_finite_value(g) ? g : 1.0;
+}
 
 // --- detail (shared with recorder_audio.cpp) ----------------------------------------
 namespace detail {
@@ -1816,14 +1856,23 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
     if (s.limit && s.taken >= s.limit) producer_stop(s, "time limit");
 }
 
-void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, int m, size_t n, float rate_hz, double rf_hz,
-                   float offset_hz, bool noise, uint32_t phase_state) {
+void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, int m, size_t n, float rate_hz, int bw_hz,
+                   double rf_hz, float offset_hz, bool noise, uint32_t phase_state) {
     if (band_vfo() != vfo || n == 0) return;
     auto sp = session();
     if (!sp || !sp->band || sp->vfo != vfo) return;
     IqSession& s = *sp;
     if (m != s.M_array) return producer_stop(s, "the number of antennas changed");
-    if (std::fabs(rate_hz - s.rate) > 0.5) return producer_stop(s, "the VFO's bandwidth changed");
+    // the session's width, rate and gain are the decimator's at the start;
+    // every block written must have been filtered to that width (bw_hz, the
+    // decimator's own record of the block): another width at the same rate
+    // (a custom width) has another gain, and a recording keeps the one in
+    // its metadata - a block of another width or rate stops it, the first
+    // one too (a change right after the start). A block decimated before the
+    // start never gets here: the data thread reads band_vfo() (-1 until the
+    // session is published) before it reads the VFO's width
+    if (std::fabs(rate_hz - s.rate) > 0.5 || bw_hz != static_cast<int>(s.band_bw_hz))
+        return producer_stop(s, "the VFO's bandwidth changed");
     if (s.have_seq && seq != s.last_seq + 1 && seq > s.last_seq)
         s.gap_pending += static_cast<uint64_t>(std::llround((seq - s.last_seq - 1) * 16384.0 * rate_hz / FS));
     s.last_seq = seq;
@@ -1856,12 +1905,13 @@ void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, 
     Chunk c;
     const uint64_t per = static_cast<uint64_t>(take) * 4;
     c.buf.reset(new uint8_t[per * static_cast<uint64_t>(s.M)]);
+    const float mul = s.band_mul;   // the VFO's gain divided out: BAND_SCALE counts = the tuner's full scale
     for (int k = 0; k < s.M; k++) {
         auto* o = reinterpret_cast<int16_t*>(c.buf.get() + per * static_cast<uint64_t>(k));
         const std::complex<float>* x = ch[s.ants[static_cast<size_t>(k)]];
         for (size_t i = 0; i < take; i++) {
-            const float re = std::clamp(x[i].real() * static_cast<float>(BAND_SCALE), -32767.0f, 32767.0f);
-            const float im = std::clamp(x[i].imag() * static_cast<float>(BAND_SCALE), -32767.0f, 32767.0f);
+            const float re = std::clamp(x[i].real() * mul, -32767.0f, 32767.0f);
+            const float im = std::clamp(x[i].imag() * mul, -32767.0f, 32767.0f);
             o[2 * i] = static_cast<int16_t>(std::lrint(re));        // little-endian hosts (aarch64 / x86)
             o[2 * i + 1] = static_cast<int16_t>(std::lrint(im));
         }

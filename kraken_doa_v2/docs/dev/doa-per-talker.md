@@ -269,7 +269,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   check on a synthetic feed: start within 0.5 sample of the truth, sd
   0.16). Engine: packet -> one closed TalkerSpan {packet} (vfo_pos rounds;
   <= 50 ms). TalkerDoa: while packets come (`want_blocks_`, off after
-  PACKET_IDLE_MS 30 s without, ring freed) the pipeline calls
+  PACKET_IDLE_MS 5 min without, ring freed - not while a plugin's longer
+  stream stands, below) the pipeline calls
   `add_block()` for every block except while heimdall calibrates / the
   retune hold runs (a gap: packets across it are dropped) - NOT gated by the
   FFT squelch (the decoder confirms each packet itself; until 2026-10-13 it
@@ -304,6 +305,161 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (`rdfPkLine`, the drops in its tooltip). Added 2026-10-13: ISM devices
   decoded at once that never reached the DF list could not be told apart
   (every drop was silent).
+- **Late packets: a plugin's longer stream** (`kp::Host::keep_stream`,
+  2026-12; the morse plugin's FM foxes - a 15 s tune, the callsign at the
+  end: before it only the last 1.25 s of each burst got a bearing).
+  - *Contract*: wire STREAM_KEEP 50 (seconds as text, 0 = withdrawn) ->
+    `DigitalDecoder::deliver_keep` -> `TalkerDoa::keep_stream(plugin, s)`
+    (the VFO's plugin's request counts; Auto detect: the longest). The
+    engine answers OPTION `stream_kept=S` (`send_settings`, every block,
+    resent when it changes) -> `Host::stream_reach_s()` =
+    `kp::stream_reach(S)` = S - 2 s (STREAM_MARGIN_S: the host's queue
+    QUEUE_MAX_SECONDS 1 s + the pipe backlog ~1 s, by which the plugin's
+    `host.time()` trails the newest sample kept), at least 1.25. A process
+    end (stop, crash, rebuilt, new rate: `withdraw_keep` at every site)
+    withdraws it; a new process asks again. Old host + new plugin: no
+    answer, reach stays 1.25 (the plugin works as before). New host + old
+    plugin: never asks, nothing changes.
+  - *Grant* (`kp::stream_grant`, shared with the offline host): 0 unless
+    asked > 1.5 s and the VFO rate <= STREAM_KEEP_MAX_RATE 500 kHz; else
+    min(asked, 30 s, STREAM_KEEP_BYTES 24 MiB / (4 B x rate x antennas)) in
+    0.1 s steps - and, in kraken_doa, what is left of KEEP_TOTAL_BYTES 96
+    MiB for all VFOs (`keep_total`, reserved at allocation, returned at
+    release and by a deleted VFO's destructor): 24 kHz x 5 -> 30 s, 14.4
+    MB; 48 kHz -> 26.2 s; 100 kHz -> 12.5 s; 300 kHz -> 4.1 s. Below 1.5 s
+    left: no grant, the float ring. A VFO granted less than its own cap
+    retries only when another VFO's bytes came back (`keep_gen`, bumped only
+    when a ring shrinks or goes - its own re-grant is no change), works the
+    new grant out first (`grant_now`: what is free + its own bytes) and
+    remakes only for KEEP_GROW_MIN_S 2 s more, keeping the samples held (same
+    rate and antennas). Round 1 released first and re-granted: two VFOs
+    short of their cap wiped each other's rings at every block (2026-12-06
+    review: 400 wipes in 400 blocks; now 0, and an hour of random churn
+    `t_churn` with every growth >= 2 s, the budget exact).
+  - *Ring*: raw mode with the samples as 16-bit (`wide_raw_`, `raw16_`, x
+    KEEP_SCALE 8192 / the decimator's gain - SAMPLE_RATE_HZ / min(bw, rate) -
+    so the tuner's full scale is 8192 counts at every width, headroom 4x over
+    the decimator's ~2.5x band-edge overshoot bound; rounded, `s16`) - half
+    the float ring's bytes. Up to KEEP_FLOAT_MAX_RATE 12.5 kHz the grant is
+    kept as float (`raw_buf_`): a narrow VFO's noise is about one count
+    there, and truncated 16 bits lost weak signals (a 200 Hz channel at -6
+    dB: 3.4 x the bearing error; rounded 8 %); 30 s x 8 antennas x 8 B x
+    12.5 kHz = 24 MB, the SDK's grant unchanged. Rounded 16-bit against
+    float on the review's q16 scenes: rms within 1-5 % in every row whose
+    error is not one outlier. Made at the first block after the request
+    (`want_blocks_` set by the request itself: the first burst is kept
+    before any packet), remade empty on a change of the rate or antenna
+    count (packets over the old one: 'gap'); a changed request remakes it
+    at most every KEEP_CHANGE_MIN_MS 5 s (a plugin flipping between two
+    lengths), a withdrawal at once.
+    A remake that keeps the samples held (a grow; the default float ring
+    becoming a grant at the same rate) copies them in at most three pieces
+    contiguous in both rings: the same storage as block copies, float <->
+    16-bit at one rate converted (at most the default ring's 1.5 s). The
+    review's 21.2 s x 5 antennas x 48 kHz grow: the pipeline thread's
+    add_block 58 -> 14 ms on the dev machine (round 2 converted every sample
+    with a modulo). Old and new ring exist together while it copies, so
+    one VFO at a time does it (`carry_busy_`; another waits for a later
+    block: its grow is retried, its request applied then): the transient
+    beyond KEEP_TOTAL_BYTES is one VFO's old ring, at most STREAM_KEEP_BYTES
+    24 MiB. A remake that keeps nothing frees the old ring first.
+    Released with the decoder (`reset`) or when the request goes; no
+    PACKET_IDLE_MS release while it stands (a fox silent for minutes).
+  - *CPU / locks*: `packet_cov` runs on the decoder's worker (deliver_talker
+    -> add_span) under `ring_mu_`, which the pipeline's `add_block` also
+    takes. With a channel the packet's samples (+ the filter's margins) are
+    copied out and the lock released before the filter (`packet_cov_raw`).
+    A granted packet's channel filter is the Hamming sinc shifted to the
+    channel (complex taps h[t] e^-jwt: no mix pass) and evaluated every
+    rate / bw samples (the filtered signal is bw wide: the covariance from
+    every step-th output is the same estimate); its upper triangle summed
+    in one pass. A full burst's worth of packets on the worker (the
+    review's `t_cpu`, 5 antennas, 12 kHz channel, -O2): 24 kHz 56 ms, 48
+    kHz 87, 100 kHz 70, 300 kHz 70 (was 176 / 268 / 394 / 825 ms - the
+    worker's 1 s queue overflowed); bearings as from every sample (rms
+    within 1.7 %, medians equal; `t_stride`); rate / (2 bw) cost 1.9-4.3 x
+    for no measurable gain. Packets of a non-granted stream keep the old
+    mix + full filter. narrow_cov (channels <= 10 kHz: the morse plugin's
+    A1A marks) stays under the lock (~16 x fewer points).
+  - *Only a granted stream's packets* (`Packet::granted`: cut from a
+    granted ring, not coded) follow the rules below. Every other packet -
+    every plugin that never asked - is handled exactly as before the
+    longer stream: the 64-packet look-back for overlaps, nothing kept once
+    committed (no `done_`, no withdrawal), weight by p.a / p.rate, its
+    times the report's, hist rows at the computation's time (adsb / ais /
+    ism through the test receiver: the same talkers, ok / overlap, CPU).
+  - *Stream time*: a granted packet's ts (`CutInfo`) is seconds on a clock
+    that goes on over rate changes, gaps and positions jumping (a loop
+    wrap): each such event starts a new `epoch_` at the head's time
+    (`new_epoch(pos, head_sec())`), so a talker's clock never runs
+    backwards and positions are compared only within one epoch (`done_`
+    entries of another epoch never match; pruned with it). Round 1 used
+    a / rate: after 24 -> 48 kHz every packet talker froze on its old
+    bearing (new packets weighed e^-120). The clock follows wall time where
+    no blocks came: a ring freed (the decoder idle) and made again, or
+    positions going back, starts its epoch at the head's time plus the
+    wall time since the last block (`resume_sec`; never less than the
+    head + the positions' gap) - a talker granted before an idle spell is
+    decayed by the spell, not continued at full weight.
+  - *A talker moving between streams* (a grant arrives or is withdrawn:
+    its packets go from the default clock, position / rate, to the granted
+    one or back; `Talker::clk`): a discontinuity - the old sum decays by
+    the wall time between its newest samples (`wall_ms`: t1 of a granted
+    packet, the report time of a default one) and this packet's, and the
+    talker's clock restarts at this packet with weight 1. Round 2 kept the
+    old sum at full weight at a grant (the stream clock behind position /
+    rate) and wiped it at a withdrawal (position / rate far ahead).
+  - *Time semantics*: a packet's samples' wall-clock times are t1 = its
+    report (stamp) less the lag (how far the stream was past its end), t0 =
+    t1 less its length. Committed (after PACKET_HOLD_MS) into its talker's
+    sum by stream time ts: newer than the talker's newest -> the sum decays
+    exp(-dt / avg_s) as before; older (reported late) -> added with weight
+    exp(-(newest - ts) / avg_s), as if it had come in order; older by more
+    than the stream kept + STREAM_MARGIN_S (no packet can be that late) -> a
+    discontinuity: weight 1, the old sum decayed by the wall time between
+    (as above), and the talker's clock restarts there.
+    TalkerInfo `tx_start_ms` = the earliest t0, `tx_end_ms` / `last_ms` =
+    the latest t1, `first_ms` = min(commit, t0), `active` = latest t1 within
+    ACTIVE_MS 3 s (so a burst reported 20 s late is not shown on the air
+    now; its last packets, ~1-2 s old, are for a second or two). `hist` rows
+    (every PACKET_HIST_MS 10 s) carry the time of the newest samples behind
+    that bearing (`spec_t_ms` / `hist_t_ms`), not the computation's; the
+    row clock starts at the talker's first bearing (a whole burst reported
+    at once gets its row there, not 10 s later); the
+    page's ages follow. `spec_ms` stays the computation time (the lobe is
+    redrawn on it); `spec_t_ms` (late talkers only) is the newest samples'
+    time behind it, and rdf_mapper turns the packet talker's lobe with the
+    heading at spec_t_ms (it keeps 60 s of fixes; the hist rows use the
+    heading at their own time). Both are the samples' times already: no
+    FRAME_LAG_S (a MUSIC frame's lag behind its stamp) is taken off them;
+    round 2 took it off, 0.3 s early. A turn DURING a burst is not undone: MUSIC
+    on the summed covariance locks onto the heading that held most of the
+    burst (bimodal, not a smeared mean) - a 90 deg turn inside a 20 s burst
+    gave errors up to the turn angle with any single heading (the review's
+    `t_turn`); mobile DF would need per-piece records or a heading-spread
+    gate over [burst start, end] (not built). Talker bearings are not in
+    the DoA recording (bearing history) - only VFO frames are.
+  - *Late-overlap rule* (PACKET_HOLD_MS 200 ms was the only overlap
+    window: two packets of different talkers on one channel are dropped
+    only if they arrive within 200 ms - with a late packet they don't):
+    every committed packet stays in `done_` (its R, ts, coded) while the
+    stream still holds its samples (`ring_low`, KEPT_PACKETS 4000 at most).
+    A packet arriving later that overlaps a committed packet of another
+    talker on the same channel is dropped (overlap) AND the committed one is
+    withdrawn from its talker's sum (R -= w R_p, w = its weight now, ok-1,
+    overlap+1, its bearing recomputed; a talker with nothing left loses its
+    row) - unless that one is `coded` (it
+    holds its own transmitter; the new one is still dropped). Dropped and
+    withdrawn packets stay in `done_` too (`gone`): a third packet over
+    them is still dropped. Invariant: no
+    talker's sum holds a packet that overlaps another talker's packet on its
+    channel among the packets reported while both were in the stream. Same
+    talker overlapping itself is not checked: the plugin reports each sample
+    once (morse: a sent list per transmitter, `Transmitter::sent`).
+  - *Retune*: the plugin gets RESET (Engine::check_rf) and reports nothing
+    from before it; the ring still holds the old frequency's samples until
+    overwritten - a plugin must not report packets from before its RESET
+    (the SDK's RESET = start over).
 - Channel filtering (AIS): `kp::Talker::freq_hz` / `bw_hz` (packet's
   centre in the plugin's band - the engine maps it to the VFO's: + afc_hz_),
   `avg_s` (averaging; also TTL = max(2 min, 30

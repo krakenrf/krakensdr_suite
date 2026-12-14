@@ -384,6 +384,11 @@ void DecimatorManager::ensureDigital(DecimatorInstance& inst) {
     inst.digital->set_talker_handler([td](const dig::TalkerSpan& s) { td->add_span(s); });
     // array plugins: transmitters' covariances -> spatial talkers
     inst.digital->set_spatial_handler([td](const dig::SpatialReport& s) { td->add_spatial(s); });
+    // a plugin's request for a longer packet stream (kp::Host::keep_stream) and what is kept
+    inst.digital->set_keep_handler([td](const std::string& p, double want_s) {
+        if (want_s >= 0) td->keep_stream(p, want_s);
+        return td->stream_kept_s();
+    });
     // a plugin's retune request (kp::Host::tune): checked here, carried out
     // on the uWS loop like a browser's command (only the VFO's id is held)
     const int id = inst.id;

@@ -52,6 +52,7 @@
 // the calls with voice VFOs of their own (see TrunkChannel below).
 // See plugins/SDK.md for the full guide and kraken_dsp.hpp for DSP helpers.
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -64,6 +65,38 @@
 namespace kp {
 
 using cf = std::complex<float>;
+
+// How long kraken_doa keeps a VFO's stream (every antenna's samples) for the
+// PACKETS its decoder reports (Talker::packet): STREAM_DEFAULT_S, unless the
+// plugin asked for more (Host::keep_stream) and the host granted it. A packet
+// is cut from that stream when its report arrives, so its start must still be
+// in it then. The plugin's Host::time() trails the host's newest sample by the
+// samples queued for it - up to ~1 s in the host's queue plus ~1 s in the
+// pipe - so a packet may start at most stream_reach() before Host::time():
+// STREAM_DEFAULT_REACH_S of the default stream (1.25 s: what plugins have
+// always used), a grant less STREAM_MARGIN_S.
+constexpr double STREAM_DEFAULT_S = 1.5;
+constexpr double STREAM_DEFAULT_REACH_S = 1.25;
+constexpr double STREAM_MARGIN_S = 2.0;   // (the receiver's lead: its queue for the plugin, the pipe, the channel filter)
+// What the host grants (both kraken_doa and the offline host use this rule):
+// at most STREAM_KEEP_MAX_S, within STREAM_KEEP_BYTES per VFO - the stream is
+// kept as 16-bit I/Q, 4 bytes per sample and antenna: 30 s at 24 kHz with 5
+// antennas is 14.4 MB -, nothing above STREAM_KEEP_MAX_RATE (a wider VFO keeps
+// its default stream). 0 = no grant: the default stream.
+constexpr double STREAM_KEEP_MAX_S = 30;
+constexpr double STREAM_KEEP_BYTES = 24.0 * 1048576;
+constexpr double STREAM_KEEP_MAX_RATE = 500e3;
+inline double stream_grant(double want_s, double rate_hz, int antennas, double bytes = STREAM_KEEP_BYTES) {
+    if (!(want_s > STREAM_DEFAULT_S) || !(rate_hz > 0) || rate_hz > STREAM_KEEP_MAX_RATE || antennas < 1) return 0;
+    const double fit = bytes / (4.0 * rate_hz * antennas);
+    const double g = std::min(std::min(want_s, STREAM_KEEP_MAX_S), std::floor(fit * 10) / 10);   // 0.1 s steps
+    return g > STREAM_DEFAULT_S ? g : 0;
+}
+// How far back from Host::time() a packet may start, the stream kept being
+// kept_s (0 / <= STREAM_DEFAULT_S = the default stream)
+inline double stream_reach(double kept_s) {
+    return kept_s > STREAM_DEFAULT_S ? std::max(STREAM_DEFAULT_REACH_S, kept_s - STREAM_MARGIN_S) : STREAM_DEFAULT_REACH_S;
+}
 
 // A setting the panel shows for this decoder (sent with Decoder::option()).
 // choices "" = free text, else "value=Label|value=Label|..." (a list).
@@ -567,6 +600,24 @@ public:
     // Forget a talker now (its bearing, history and row in the 📡 DF list) -
     // e.g. ism drops its unknown devices when the user turns them off
     virtual void talker_forget(const std::string& id) { (void)id; }
+    // Ask the host to keep the VFO's stream about `seconds` long for your
+    // packets (Talker::packet) instead of STREAM_DEFAULT_S: for a decoder that
+    // learns WHO sent a long signal only at its end (an FM fox's callsign after
+    // a 15 s tune) and then reports packets for all of it. Once is enough (the
+    // constructor is fine); it stands until the process ends; <= 1.5 withdraws
+    // it. The host grants what stream_grant() allows for the VFO's rate and
+    // antennas (and its memory) and tells the plugin: stream_reach_s() follows
+    // the grant. Costs memory (14.4 MB for 30 s at 24 kHz, 5 antennas) and is
+    // kept for as long as the request stands - ask only if you use it. An older
+    // host ignores the request: stream_reach_s() stays at the default.
+    virtual void keep_stream(double seconds) { (void)seconds; }
+    // How far before Host::time() a packet you report now may start (seconds):
+    // STREAM_DEFAULT_REACH_S (1.25) until the host granted a longer stream,
+    // then stream_reach(grant) - the grant less the samples queued for you.
+    // A packet starting further back is dropped by the host (too late, its
+    // samples gone). It can change at any time (a new VFO rate or antenna
+    // count, a restart): read it when you send, don't cache it.
+    virtual double stream_reach_s() const { return STREAM_DEFAULT_REACH_S; }
     // The receiver's location (sidebar → Station Information), if it has one:
     // a reference for local position decoding, distances, range checks
     virtual bool station(double* lat, double* lon) const { (void)lat; (void)lon; return false; }
@@ -863,6 +914,12 @@ constexpr uint32_t PRIVATE = 49;
 constexpr size_t SECRET_LABEL_MAX = 64;     // bytes, valid UTF-8 without control characters (clean_text)
 constexpr size_t SECRET_VALUE_MAX = 1024;   // bytes, printable ASCII (0x20..0x7E)
 constexpr size_t SECRETS_MAX = 16;          // entries per secret option
+// seconds wanted (decimal text, "0" = withdrawn): Host::keep_stream. kraken_doa
+// answers with the OPTION "stream_kept=S" (seconds of stream it keeps for the
+// VFO's packets now, 0 = none yet / the default) - again whenever it changes.
+// Hosts before it ignore the type and answer nothing: the plugin keeps the
+// default reach
+constexpr uint32_t STREAM_KEEP = 50;
 // limits (both ends enforce them: the plugin side cuts / drops, kraken_doa
 // checks everything again): bytes, cut at a character boundary
 constexpr size_t TRUNK_KEY_MAX = 48;       // TrunkSystem::key ([A-Za-z0-9._-], others -> '_')
@@ -875,12 +932,13 @@ constexpr size_t TRUNK_OPTION_VALUE_MAX = 100;   // no control characters
 constexpr int TRUNK_SLOT_MAX = 15;         // slot -1..15
 constexpr double TRUNK_FREQ_MAX_HZ = 6e9;  // freq_hz / uplink_hz in (0, 6 GHz] as sent ("%.1f"), else NAN
 // (raw_wanted() is the OPTION "log_raw=0|1" kraken_doa sends; video_wanted()
-// the OPTION "video_wanted=0|1" it sends to Info::video plugins - 1 until then)
+// the OPTION "video_wanted=0|1" it sends to Info::video plugins - 1 until then;
+// stream_reach_s() follows the OPTION "stream_kept=S", the answer to STREAM_KEEP)
 
 // The OPTION keys the host sends itself (Host::verbose, raw_wanted,
-// video_wanted): never a plugin's own option - a Grant's options drop them
-// (both ends)
-inline constexpr const char* HOST_OPTIONS[] = {"verbose", "log_raw", "video_wanted"};
+// video_wanted, stream_reach_s): never a plugin's own option - a Grant's
+// options drop them (both ends)
+inline constexpr const char* HOST_OPTIONS[] = {"verbose", "log_raw", "video_wanted", "stream_kept"};
 inline bool host_option(const std::string& key) {
     for (const char* k : HOST_OPTIONS)
         if (key == k) return true;
