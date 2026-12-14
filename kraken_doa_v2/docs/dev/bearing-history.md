@@ -1976,6 +1976,14 @@ A frequency's history stays in the store (and its archives) after every VFO
 has left it. The Bearings window (Live, coherent mode) lets the user pick
 such an "earlier frequency" and use it like a VFO's history.
 
+(2026-12-15, timeline round 2: the VFO select and its "Earlier frequencies"
+group are GONE. An earlier frequency is now a block of a lane - the
+"Earlier" lane, or a decimator's lane with the receiver's lanes - chosen by
+a press on it, or the frequency filter; see "Lanes (round 2, L2-L4)" under
+"The window as a timeline". The pick `bhUi.tk`, its view, its End, its
+moment, Export and Delete below are unchanged; what this paragraph says of
+the select is history.)
+
 **Behaviour.** The VFO select keeps its VFO entries first, as before; then an
 `<optgroup label="Earlier frequencies">` lists every listed track with no
 VFO on it, by frequency, labelled `433.0500 MHz · 14:02` (when it was last
@@ -5492,6 +5500,84 @@ LIVE audio is today's.
 
 **Budgets** (TL_SPEC 6; measured on the dev machine, headless Chromium, the strict fake receiver): see the test
 history, "The window as a timeline".
+
+#### Lanes (round 2, L2-L4)
+
+Under the plot ONE lane per decimator (TL_SPEC 3), on the graph's time axis (one playhead line across the plot and
+every lane), then the time ruler. The section "the lanes" of the BEARING HISTORY script; state in `bhLn` (globals
+block).
+
+**What a lane shows.** A decimator ("D0", "D1", ...; one closed: "D2 closed", dimmer) as blocks: one per stretch on
+one frequency, tinted by the frequency (`bhLnTint`: a fixed data palette `BH_LN_TINTS`, given out in the order the
+frequencies are met, the same frequency the same tint while the page is open), its heard share as brightness
+(dim: recorded, nothing heard), a stretch narrower than a column (the receiver's merged `k` block - a trunk
+follower) grey. Not known is HATCHED, never dark: a `--` column, a column before `from` (a cut), anything outside the
+answer's own span. The frequency is written on each block wide enough (at least the label + 8 px). The selected
+lane is outlined and has the audio line under it (BA_LANE, the bearing audio's own drawing). The selected lane's
+retunes: a thin line across the plot at each change of frequency with the new frequency at its top (labels never
+overlap; `k` merged: "N freq."). Built once per answer and filter as a 1-pixel-wide image per lane (`bhLnImg`), drawn
+placed by the answer's own times; the newest stretch of a lane recording now is drawn on to the present; the
+selected lane's brightness comes from the graph's own rows where the lanes' answer does not reach (one image per
+histogram, `bhLnRowsImg`). Geometry: `bhLnLay` (from `bhGeom`; `g.L` the rows, `g.lz` the lanes' foot) - as many
+lanes as leave the plot 56 px and take at most 40 % of the canvas, at most 8; more scroll (the wheel over the names,
+Up / Down on the graph select the lane above / below; a mark where lanes are out of sight), the selected one is kept
+in sight. The phone (max-width 768 px) shows the selected lane only; its button picks another.
+
+**The subject model.** Exactly one lane is selected (`bhLnSelKey`: `v<vfo>` or `E`).
+- With the receiver's lanes (`brg_hist.lanes` 1 in a status on this connection - `bhLnCapKnown`; `bhLnOn` from the
+  last status): a decimator's lane is the graph's subject `L<vfo>` (`bhGSubj`): the histogram, the lobe at the
+  playhead, the moment (`BRG_HIST_AT` gives the found second's `track` / `mhz`: "D0 462.5000 MHz"), previous / next
+  heard, the overview (`L<v>@0`), playing (`BRG_HIST_ATS`). A plain VFO number is no longer the graph's subject while
+  lanes are on. `bhTrack` is null for an L subject (its answers come with track 0). A closed decimator stays
+  selectable (`bhLn.seen`: lanes the answers named while the page is open). The IDs control and list keep asking the
+  VFO's current track (stage 3 turns them into sub-lanes).
+- The "Earlier" lane (the answer's `earlier`: runs whose decimator is not known): its blocks are tracks; selecting it
+  takes the block at the playhead (the nearest) - the subject `T<track>`, `bhUi.tk` with `flt` false.
+- The frequency filter (L3): a press on a block's frequency, a row of "Frequencies" (`#bh-frqbtn` / `#bh-frqpop`,
+  the view's frequencies from the lanes' blocks, searchable, the merged stretches counted "N short stretches of M
+  frequencies - zoom in") or the lane's menu: `bhUi.tk` with `bhUi.flt` true - the subject `T<track>` (the old
+  earlier-frequency subject), that frequency's blocks lit on every lane, the rest dim, the chip `#bh-fchip`
+  ("462.5000 MHz x", a press removes it; pressing the same frequency again too). The lane selection stays under the
+  filter; previous / next heard select the lane the run found is on (`bhLnFollowRun`; asked again with the lanes of
+  the new view when the run is not in the lanes yet). "Not recorded now" is said only when no VFO records it.
+- Without the receiver's lanes (804a3c4a, or until `lanes: 1` is seen): lanes from the status' VFOs (the subject
+  `<vfo>`; one block: the current frequency's recording, first .. now) plus the "Earlier" lane from
+  `BRG_HIST_TRACKS` (tracks no VFO is on); every stage-1 behaviour as before.
+
+**What is asked when** (`bhLnWant` / `bhLnAsk`): `BRG_HIST_LANES:<req>:<t0>:<t1>:<cols>` with cols = the plot's
+width (16-2000), only while the window is shown, Live, coherent, no replay, `lanes` known on this connection and the
+socket open: after 350 ms of calm when the view changed (`bhViewSet`), when this connection's status first says
+`lanes`, when shown again; while the view follows the present at most once a minute (`BH_LN_EVERY`, a 5-s check).
+One out at a time (the newest view after it); lost after `BH_Q_LOST`. Only the newest question's answer is kept
+(R-shown); a refusal (`brg_hist_ids_err` q `BRG_HIST_LANES`) and a lost answer are said over the lanes, a cut
+("Lanes: only since ...") and `ok` false ("some of the recording could not be read (hatched)") too. Pointer moves
+ask nothing.
+
+**Cut answers of a lane** (the receiver's read limit for `L<vfo>` Q / AT): a histogram with trailer flag 16 - the
+part older than the oldest row read (`H.cutT`) hatched with a dashed edge and "not read (the receiver's read limit) -
+zoom in" (zooming in asks again); the caption says "a part"; a moment `cut`: "Not heard in what was read (the
+receiver's read limit) - zoom in", a found one "A part: the receiver's read limit".
+
+**The lane's menu** (L4; `#bh-lanebtn` in the transport, "D0" with a chevron, `#bh-lanepop`): every lane (a press
+selects it), then for the selected lane: "Export D0's history..." (the Export dialog prefilled: `#dr-x-vfo` = `L0`,
+span = the graph's; `drExport` sends `BRG_HIST_EXPORT:<t0>:<t1>:L<v>:<fmt>:<name>`, the file named `..._D0`; an empty
+lane: the receiver's "no DoA rows in this span" in the dialog's state line), and for its frequency at the playhead
+(in LIVE: its newest in the view): export of that frequency (its track - every decimator's rows), the filter, and
+"Delete <MHz>'s history..." (`BRG_HIST_DELETE:T<track>` after the page's confirmation, as before).
+
+**For the audio** (bearing-audio.md): `bhLaneTrackAt(t)` - the track of the selected lane's block at t (0: none, a
+merged stretch, not known); `bhLaneAud(key)` - the lanes' `aud` columns of a lane (default the selected): `{t0, t1,
+cols, val: Int16Array}` (per column 0-255, -1 not known) or null (no answer, no audio store).
+
+**The small layout when low** (under 250 px of plots - 1366 x 768 gives ~175; `bhLowFit`, `.bh-low`): the lobe stays
+beside the timeline, the moment text is two lines under it (scrolls in its box), the IDs list is a popover over the
+graph's left opened and closed by its tab (an x in it; closed when the window becomes this low). `.bh-pane-w` clips:
+nothing runs under the transport in any size. The head with the VFO select gone: one line at 1600 x 1000 and at 1366
+x 768 without the IDs control; two at 1366 with it (the IDs control on its own line) - the recording switch and its
+state on the title's line (`bhHeadFit` fits it again there).
+
+Owners: the lanes `bhLn` (`bhOnLanes` writes the answer, `bhLnBuild` the list); the selection `bhUi.vfo` / `bhUi.tk`
+/ `bhUi.flt` (`bhLnSelect`, `bhLnFilter`, `bhLnFilterOff`); the view and the clock as before.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 

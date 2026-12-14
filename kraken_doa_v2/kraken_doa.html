@@ -43213,7 +43213,8 @@ function bhLnBuild() {
                 track: live && l ? l.track : 0, mhz: live && l ? l.mhz : null, known: !!l});
     }
     const E = A && A.earlier;
-    if ((E && E.blocks.length) || sel === 'E')
+    // (present when the answer has it - with no blocks too: a span whose lanes are not known yet, its columns '--')
+    if (E || sel === 'E')
       out.push({key: 'E', vfo: null, earlier: true, now: false, name: 'Earlier', blocks: E ? E.blocks : [], act: E ? E.act : null, aud: E ? E.aud : null, track: 0, mhz: null, known: !!E});
   } else {
     // (a receiver without the lanes' wire: a VFO's lane is its current frequency's recording, one block)
@@ -43351,6 +43352,23 @@ function bhLnHatch(c) {
   }
   return bhLnHatchP;
 }
+// the graph's rows as the selected lane's brightness (bhLnDraw): a pixel a row, the newest at the top - a heard share
+// darkened from the lane's tint; a row not watched transparent (dark where no lanes' answer is under it: dark)
+function bhLnRowsImg(H, dark) {
+  const k = dark ? 'd' : 'l';
+  if (H.lnImg && H.lnImg.k === k) return H.lnImg.cv;
+  const cv = document.createElement('canvas'), n = H.rows;
+  cv.width = 1; cv.height = n;
+  const x = cv.getContext('2d'), im = x.createImageData(1, n), d = im.data;
+  for (let r = 0; r < n; r++) {
+    const o = 4 * r;
+    if (!H.mon[r]) { if (dark) { d[o] = 11; d[o + 1] = 15; d[o + 2] = 20; d[o + 3] = 255; } continue; }
+    d[o + 3] = Math.round(255 * 0.6 * (1 - H.on[r] / 255));
+  }
+  x.putImageData(im, 0, 0);
+  H.lnImg = {k, cv};
+  return cv;
+}
 function bhLnRgb(hex) { const n = parseInt(hex.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
 // A lane of the answer as an image in the turned frame (1 px wide, a pixel per column, the newest at the top), made
 // once per answer and filter: a block's tint, its column's heard share as brightness (dim: recorded, nothing heard);
@@ -43428,16 +43446,16 @@ function bhLnDraw(c, g, H, t1, span) {
       ta = -Infinity;
     }
     // the selected lane (not under the filter: the graph's rows are its lane's): heard as brightness from the graph
+    // (an image of the rows, made once per histogram: a row a pixel - a draw a frame, not a rectangle a row: 2.6-4.4 ms
+    // with a month's rows at 1600 x 1000; t_budget_tl2.py)
     if (L.key === sk && !flt && H && H.rows > 0) {
-      const bin = (H.t1 - H.t0) / H.rows;
-      for (let k = 0; k < H.rows; k++) {
-        const tb = H.t1 - k * bin;
-        if (tb <= ta || (H.cutT !== null && tb <= H.cutT)) break;   // (past a cut: not known - the hatch)
-        const y = yOf(tb), y2 = yOf(Math.max(tb - bin, ta));
-        if (y2 < g.y0 || y > g.y1) continue;
-        if (!H.mon[k]) { if (!I) { c.fillStyle = '#0b0f14'; c.fillRect(x0, y, BH_ACT, Math.max(1, y2 - y) + 0.5); } continue; }
-        c.fillStyle = `rgba(0,0,0,${(0.6 * (1 - H.on[k] / 255)).toFixed(3)})`;
-        c.fillRect(x0, y, BH_ACT, Math.max(1, y2 - y) + 0.5);
+      const O = bhLnRowsImg(H, !I), lo = Math.max(ta, H.cutT !== null ? H.cutT : -Infinity);   // (past a cut: not known - the hatch)
+      if (lo < H.t1) {
+        c.save();
+        c.beginPath(); c.rect(x0, g.y0, BH_ACT, Math.min(g.y1, yOf(lo)) - g.y0); c.clip();
+        c.imageSmoothingEnabled = false;
+        c.drawImage(O, x0, yOf(H.t1), BH_ACT, yOf(H.t0) - yOf(H.t1));
+        c.restore();
       }
     }
     c.restore();
@@ -43500,7 +43518,7 @@ function bhLnDraw(c, g, H, t1, span) {
     c.restore();
   }
   // what is not known, said once over the lanes (the receiver's limit, a part not readable, a refusal / no answer)
-  const note = bhLn.err || (A && A.cut ? 'Lanes: only since ' + bhTime(A.from, false, true) + ' (the receiver\'s limit)' : A && !A.ok ? 'Lanes: some of the recording could not be read (hatched)' : '');
+  const note = bhLn.err || (A && A.cut ? 'Lanes: only since ' + bhTime(A.from, false, true) + ' (the receiver\'s limit)' : A && !A.ok ? 'Lanes: some of the recording is not read yet (hatched)' : '');
   if (note && g.L.rows.length) {
     c.font = '9px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
     const tw = c.measureText(note).width, y = g.L.rows[0].y0 + BH_ACT / 2;
@@ -46083,7 +46101,8 @@ function bhHistWords(H) {
   else if (H.miss) w += ` · ${H.miss === H.missAll ? '' : 'partly '}${H.miss.toLocaleString()} rows without ${hw}`;
   if (H.aflags & 16) w += ' · a part: the receiver\'s read limit was reached - the rest of the span is not in it';
   if ((H.aflags & 64) && typeof H.vfo === 'string' && H.vfo[0] === 'X') w += ' · heard on more than 64 frequencies in the span: the 64 heard most recently counted';
-  if (H.aflags & 2) w += ' · some of it could not be read (an archive, or the store\'s state): its rows are missing';
+  if ((H.aflags & 2) && bhIsLn(H.vfo)) w += ' · some of it is not read yet (the receiver does not know the lanes there): its rows are missing';
+  else if (H.aflags & 2) w += ' · some of it could not be read (an archive, or the store\'s state): its rows are missing';
   else if (H.aflags & 1) w += ' · partly from archives';
   return w;
 }
@@ -46585,7 +46604,7 @@ function bhRenderSide() {
                     : `<b title="${pin && !bhClk.live ? 'The moment at the playhead (PAST): the lobe plot shows it' : 'The moment pointed at'}">${bhTime(o.t_ms / 1000, true, true)}</b>`;
     h = `<div class="bh-reg">${lead}` +
         (rp ? `<button type="button" class="bh-x" onclick="bhCloseMoment()" title="${rp ? 'The live DoA again (Esc) - the replay stays loaded: Play or pointing at the graph shows it here again; its Close under the graph closes it' : 'Back to the live DoA (Esc)'}">${icon('close')}<span>Live</span></button></div>` : '</div>') +
-        (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${rp ? 'No row of the replay here' : o.idh ? (o.cut ? 'Not heard in what was read (the receiver\'s read limit)' : o.part ? bhIdPartGap(o) : 'Not heard there') : o.cut ? 'Not heard in what was read (the receiver\'s read limit) - zoom in' : 'Nothing heard then'}</span>` :
+        (o.gap ? `${escapeHtml(bhSubjName(o.vfo, o.mhz))} · <span class="w">${rp ? 'No row of the replay here' : o.idh ? (o.cut ? 'Not heard in what was read (the receiver\'s read limit)' : o.part ? bhIdPartGap(o) : 'Not heard there') : o.cut ? 'Not heard in what was read (the receiver\'s read limit) - zoom in' : o.nok ? 'Not known: the receiver has not read this part yet' : 'Nothing heard then'}</span>` :
         (o.old ? `<span class="lr-dim" title="${BA_OLD_TIP}">${baAgeTxt(o.old)} earlier:</span> <span class="lr-old">` : '') +
         // (a picked ID's moment: its name, its bearing and confidence - its own)
         // (an ID on every frequency: its name, then the frequency of the point - "1203 · 460.1250 MHz · 140.0°")
@@ -46595,6 +46614,7 @@ function bhRenderSide() {
         (o.idh ? ` · <i class="bh-idc" style="background:${rdfTidColor(bhIdOfMoment(o).id)}"></i> ${digEsc(bhIdName(bhIdOfMoment(o)))}` : '')) +
         ` · ${!Number.isFinite(o.peak) ? 'no bearing' : o.north ? bhDeg(o.peak) : bhDeg(o.peak) + ' (relative)'}` +
         (Number.isFinite(+o.conf) ? ` · conf ${(+o.conf).toFixed(2)}` : '') + (o.snr !== null && o.snr !== undefined ? ` · ${o.snr} dB` : '') + (o.old ? '</span>' : '') +
+        (o.nok && !o.gap ? '<br><span class="w" title="The receiver does not know the lanes of part of this yet (an older recording being read): the moment is of what it read">Partly not read yet</span>' : '') +
         (o.cut ? '<br><span class="w" title="The receiver reads at most so much a question: its answer is of what it read">A part: the receiver\'s read limit</span>' : '') +
         (o.xcap ? '<br><span class="w" title="The receiver reads at most 64 of an ID\'s frequencies a question: the 64 heard most recently">Of the 64 frequencies heard most recently</span>' : '') +
         // (the chosen frame's heading missing at that second: shown as recorded - a BRG_HIST_AT moment's and a live row's alike)
@@ -46790,7 +46810,7 @@ function bhAtParse(q, m) {
     for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
     // times are the receiver's clock (epoch ms; bhClockOff turns the page's into it)
     o = {vfo: q.vfo, t_ms: (m.t + 0.5) * 1000, src: 'hist', lobe: u, peak: m.peak, conf: m.conf, north: m.north,
-         hdg: m.hdg, lat: m.lat, lon: m.lon, mhz: m.mhz, snr: m.snr, arch: !!m.arch, cut: !!m.cut};   // (cut: a lane's read limit)
+         hdg: m.hdg, lat: m.lat, lon: m.lon, mhz: m.mhz, snr: m.snr, arch: !!m.arch, cut: !!m.cut, nok: m.ok === false};   // (cut: a lane's read limit; nok: not read yet)
     // the frame (protocol 3): the lobe and peak come as recorded - turned here by the second's headings
     const f = q.frame || 'rec';
     if (f !== 'rec') {
@@ -46801,7 +46821,7 @@ function bhAtParse(q, m) {
     }
     if (bhArgmax(o.lobe) < 0) o.peak = NaN;   // (a flat lobe points nowhere: "no bearing", FINDINGS6 2)
   } else {
-    o = {vfo: q.vfo, t_ms: 500 * (q.t0 + q.t1 + 1), src: 'hist', gap: true, cut: !!m.cut};   // (a lane's: maybe beyond what was read)
+    o = {vfo: q.vfo, t_ms: 500 * (q.t0 + q.t1 + 1), src: 'hist', gap: true, cut: !!m.cut, nok: m.ok === false};   // (a lane's: maybe beyond what was read)
   }
   o.key = q.key;
   o.track = q.track;
@@ -47470,7 +47490,10 @@ function bhDown(e) {
     bhHoverEnd();
     // (a press on another lane: that lane selected, then the playhead there - its moment of the new subject)
     if (p.zone === 'act' && p.lane !== null && bhLn.list[p.lane] && bhLn.list[p.lane].key !== bhLnSelKey()) bhLnSelect(bhLn.list[p.lane], p.t);
-    bhScrub = {id: e.pointerId};
+    // (the canvas' place read at the press and kept while scrubbing - read again only when the layout changed
+    // (bhSizeGen): a moment's answer re-renders the text beside it, and reading the place after that forced a layout of
+    // 2.4-4.3 ms in the next move - stage 1's scrub moves over 5 ms; t_budget_tl2.py)
+    bhScrub = {id: e.pointerId, r: p.r, gen: bhSizeGen};
     try { cv.setPointerCapture(e.pointerId); } catch (err) {}
     bhScrubTo(p);
     return;
@@ -47495,7 +47518,7 @@ function bhMove(e) {
     bhDrawSoon();
     return;
   }
-  if (bhScrub) { if (e.pointerId === bhScrub.id) bhScrubTo(bhPos(e)); return; }
+  if (bhScrub) { if (e.pointerId === bhScrub.id) { if (bhScrub.gen !== bhSizeGen) { bhScrub.r = null; bhScrub.gen = bhSizeGen; } const p = bhPos(e, bhScrub.r || undefined); bhScrub.r = p.r; bhScrubTo(p); } return; }
   if (bhSelR && bhSelR.src === 'g' && e.pointerId === bhSelR.id && (Math.abs(e.clientX - bhSelR.x) >= 3 || Math.abs(e.clientY - bhSelR.y) >= 3)) bhSelR.moved = true;
   if (e.pointerType === 'mouse' && !e.buttons && (e.ctrlKey || e.metaKey) !== bhSelKey) { bhSelKey = e.ctrlKey || e.metaKey; bhSelCursor(); }
   // a left press (one finger) that moves 3 px is a drag: the graph in time, as the right button's (the gesture stays
