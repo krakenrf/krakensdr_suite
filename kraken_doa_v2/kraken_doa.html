@@ -48775,9 +48775,12 @@ function bhAudTrackAt(t) {
   const ok = tr => Number.isSafeInteger(+tr) && +tr > 0 ? +tr : null;
   if (bhIsTk(v)) return ok(bhTkId(v));   // (the frequency filter, an Earlier block: its track)
   if (bhIdPickOn() && !bhIdOver()) { const S = bhIdSubj(); return S ? ok(S.track) : null; }   // (a picked ID: its frequency's)
-  if (bhLnOn()) return ok(bhLaneTrackAt(t));   // (a lane: its block at t - the frequency it recorded then; none / merged / not known: null)
-  const s = bhVfoStatus(v);   // (a receiver without the lanes' wire: the VFO's frequency)
-  return s ? ok(s.track) : null;
+  // (since the VFO's current frequency began - the status' first -: its track, whatever the lanes' answer reaches - it
+  // may end before the present or the playhead; a receiver without the lanes' wire: always this)
+  const s = bhVfoStatus(v);
+  if (s && ok(s.track) && (!bhLnOn() || t >= +s.first - 1)) return ok(s.track);
+  if (bhLnOn()) return ok(bhLaneTrackAt(t));   // (a lane before that: its block at t - the frequency it recorded then; none / merged / not known: null)
+  return null;
 }
 function baClkTrack() { return bhAudTrackAt(bhClk.t); }
 // the clock's audio is in force: PAST at 1x (playing; paused - the fetch ahead), Audio on, the window showing the

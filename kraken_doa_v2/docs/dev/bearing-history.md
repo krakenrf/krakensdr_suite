@@ -5496,8 +5496,10 @@ graph is then that replay's timeline, the strip under it closes it).
 
 #### The audio with the clock (P4, 2026-12-15)
 
-Playing PAST at 1x plays the recorded audio of the subject's track at the playhead (`bhAudTrackAt(t)`: the VFO's,
-an earlier frequency's own, an ID on every frequency: the track it was heard on at t), in step with the playhead: while
+Playing PAST at 1x plays the recorded audio of the subject's track at the playhead (`bhAudTrackAt(t)`: a lane's block at
+t - `bhLaneTrackAt`, the earlier frequency's before a retune -, the filter's frequency, an ID's frequency, an ID on
+every frequency: the track it was heard on at t; the audio line under a lane draws the lanes' `aud` columns,
+`bhLaneAud`), in step with the playhead: while
 it is heard the play tick takes the playhead from the speaker clock (`baClkT`, written through `bhClockSet` - the
 clock keeps one writer), where nothing was recorded the tick moves it on its own and the audio joins at the next
 stored run without a jump. The live audio is silent in this browser meanwhile (the rule of a replay with Audio on);

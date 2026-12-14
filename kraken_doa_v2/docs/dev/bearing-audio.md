@@ -1062,8 +1062,13 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
    starts 1.3 s behind the playhead (the pre-roll's reach, principle 5).
    A play or a seek retries a failed fetch at once (not after its back-off)
    and drops a fetch still out for another stretch.
-4. **The lane** (`baLaneDraw`, its data from ONE function, `baLineOf`)
-   asks `BRG_AUD_Q` for the view and a quarter more on each side; again
+4. **The lane** (`baLaneDraw`, its data from ONE function, `baLineOf`).
+   A lane the graph's subject (`L<vfo>`, the lanes' wire): the lanes'
+   answer's `aud` columns (`bhLaneAud`: per column the share of seconds
+   with stored audio, -1 not known - every frequency the lane recorded,
+   across retunes), nothing asked by the line itself. Otherwise (a
+   frequency - the filter, an Earlier block -, an ID, a replay, a receiver
+   without the columns) it asks `BRG_AUD_Q` for the view and a quarter more on each side; again
    when the view leaves that, when the view is much narrower than what was
    asked, and past its final (principle 6). Debounced (`baLaneFeed`, since
    2026-12-15): asked once the view stood still 300 ms, at the latest 1 s
@@ -1315,11 +1320,17 @@ it: the audio joins without a jump. Anything else that moves the playhead (a
 click, a scrub, a key, previous / next heard, Go) leaves `bhClk.t` where the
 session did not put it (`!== baS.lastT`): `baSync` ends the session and
 starts one there (P2 by construction, as principle 2). The track:
-`bhAudTrackAt(t)` - the VFO's track, an earlier frequency's own, a picked
-ID's frequency's; an ID on every frequency: the track it was heard on at t
-(where two hold t, the one the moment shown names, else the newest). It is
-the one function the stage-2 lanes answer from their blocks; a track change
-under the playhead ends the session and starts one on the new track.
+`bhAudTrackAt(t)` - a lane (`L<vfo>`): from the VFO's current frequency's
+first second on (the status' `first`) that frequency's track, before it the
+track of the lane's block at t (`bhLaneTrackAt`: before a retune the
+earlier frequency's; none in a merged or unknown stretch - the lanes'
+answer covers the view and may end before the present, so the present's
+track comes from the status); the frequency filter or an Earlier block
+(`T<track>`): that track; a picked ID: its frequency's; an ID on every
+frequency: the track it was heard on at t (where two hold t, the one the
+moment shown names, else the newest); a receiver without the lanes' wire:
+the VFO's frequency. A track change under the playhead (a retune's block
+boundary) ends the session and starts one on the new track.
 
 **Fetching for the clock**: as principle 3, from the playhead; while paused
 only once the playhead stood still 400 ms (`BA_STILL`) - one fetch ahead,
