@@ -3130,13 +3130,24 @@ rebuilt; `vfo` -1 means the decimator is not known (rebuilt only).
   - **A part it could not read** (an archive not readable then, a record incomplete; fix round 1, A3): the
     hour's stretches are closed, and the hour is kept in meta `lanes_gap` ("lo hi;lo hi", merged). The rebuild
     then finishes and `lanes: 1` appears, but the gap's lanes are **not known**. They are rebuilt (`rb_plan_gaps`:
-    the gap's `src 1` runs deleted, rebuilt as above) at the next start, and every `RB_RETRY_MS` (10 min)
-    while running once every file of this store reads again. Pruning drops the gap's part below the recording.
+    the gap's `src 1` runs deleted, rebuilt as above) at the next start, and while running once every file of
+    this store reads again: **one gap at a time**, oldest first (fix round 3, C4: before, the hull of all gaps
+    was rebuilt, which marked the live hours between them unknown and wrote rebuilt runs over their live
+    runs). A gap ends at its first live (`src 0`) run, and is dropped when nothing is left before it: where the
+    live writer recorded runs the lanes are known, never rebuilt or answered unknown. A retry that fails again
+    waits twice as long as the one before, from `RB_RETRY_MS` (10 min) up to a day, and back to 10 min when
+    the store's archive files change (names, readable / missing, sizes); a span that never reads stays **not
+    known** for good. One stdout line per change of state (the first failure says so; the following failed
+    retries are silent; a success says it again) - fix round 3, C5: before, every 10 min for ever with 2
+    lines each. A gap that succeeds lets the next one start at the next turn of the run loop. Pruning drops
+    the gap's part below the recording.
   - **Lanes not known** (`lane_unknown`): a gap, and while a rebuild or retry runs, the part not written yet:
     from the first minute of the oldest stretch it still holds open (`rb_unknown_lo`; a decimator recording
     without a break keeps its stretch open from the start of the span - fix round 2, B1), or an hour before
-    its position if that is older, to its end. Every lane answer marks such a span (below); none draws it as
-    silence.
+    its position if that is older, to its end - **until its last stretch is closed**: after the step that read
+    the last hour the stretches still open are written only by the closing step, so the span stays unknown
+    until then (fix round 3, B2: before, it was answered known and silent between those two steps). Every
+    lane answer marks such a span (below); none draws it as silence.
   - A retry cut short by a stop is resumed at the next start as a retry (meta `lanes_rb` ends in " g"):
     `lanes: 1` stays, the part not done is unknown (fix round 2, C6; before, `lanes` was absent until it ended).
   - Measured: 99.2 % of the watched seconds were attributed, 0.8 % were "earlier", 0 to a wrong decimator.
@@ -3205,9 +3216,10 @@ reader (`baud::lane_audio`).
     a page that keeps fetches queued delays LANES by at most 4 of them; a lane's read is an index scan of a
     few tracks, so every answer stays complete (no answer with `aud` unknown after a timeout).
   - A run's chunks that the audio store could not read (a damaged file, an I/O error, the store locked past
-    the reader's 2 s) make that run's columns `--` (C9). The audio recording on and its store not opened (the
-    writer's fault in the status' `audio.err`, or the reader's own open failing): every column `--` (fix
-    round 2, C4). `aud` is absent only when there is no audio store (recording never switched on).
+    the reader's 2 s) make that run's columns `--` (C9). An audio store that could not be opened (the writer's
+    fault in the status' `audio.err`, or the reader's own open failing), with the recording on **or off**:
+    every column `--` (fix round 2, C4; fix round 3, C7: before, absent with the recording off). `aud` is
+    absent only when there is no audio store (recording never switched on).
 
 **`L<vfo>`, a lane as a subject** (`vfo` 0-15; 16+ is refused as an unknown VFO where the form refuses, else
 malformed). It means the union over the decimator's runs of (that run's track, that run's time). Plain
@@ -3228,7 +3240,9 @@ with the other.
     them. A slab not read whole is not used: trailer flag **16** (cut).
   - **`from`** (fix round 2, C3): after the protocol-3 trailer (after its per-row cov bytes) a lane's Q
     carries `uint32 0x31464C52` ("RLF1") and `float64 from`, epoch s: reading stopped at `from` (t0 when not
-    cut). Rows wholly newer than `from` are whole; the row holding `from` is partial; older rows are empty.
+    cut). Minute rows take a minute by its middle, so a cut minute-row answer's `from` is its last slab's start
+    + 30 s, at most t1 (fix round 3, C3: before, the slab's start, and the row holding a minute begun in the
+    30 s before it was counted whole while it lacked that minute - row 399 of 500 had 190 against 255). Rows wholly newer than `from` are whole; the row holding `from` is partial; older rows are empty.
     **A page draws the rows from the one holding `from` on as unknown**, never as silence. Older pages read
     the answer from the start and test the trailer with `byteLength >= o + 28 + rows`: the 12 bytes after it
     are never read (the old-form regression is byte-identical; only `L<v>` answers carry them).
@@ -3247,9 +3261,12 @@ with the other.
   by the `lanes` index). A break between runs is a break of heard seconds. It reads within `NAV_READ_MAX`,
   the first slab whole; a slab not read whole is not used. `to` / `cut` mean what they mean for a track. When
   nothing is found and nothing is cut, `to` is the lane's last (forwards) or first (backwards) second. `ok`
-  false: an archive not readable, or the part searched - from `t` to the far end of the run found, else to
-  where the search stopped or the lane's end - meets lanes not known (fix round 2, C1: before, any unknown
-  part between `t` and the lane's end, so a gap that never closes made every NEXT past it `ok` false). Before, each run was read
+  false: an archive not readable, or the part searched meets lanes not known: from `t` to `gap` + 1 s beyond
+  the far end of the run found (where the lanes beyond are not known the run may go on there); nothing found:
+  to where the search stopped when cut, else everything beyond `t` in the direction asked (fix round 3, B1:
+  before, up to the run's far end or the lane's edge, so a run that met a gap, or a search that ended at the
+  lane's edge next to one, said `ok` true; fix round 2, C1: before that, any unknown part between `t` and the
+  lane's end, so a gap that never closes made every NEXT past it `ok` false). Before, each run was read
   on its own (`each_heard_min` once per run: 1.06 s, 6.3 MB on the reviewer's hop store).
 - **`BRG_HIST_ACT`**: binary type 12 sub 4 with `vfo` -1 and `track` 0, with the heard counts as LANES `act`
   on the ACT grid (rows newest first). `0:0` means the lane's runs' whole span, in whole minutes.
@@ -3356,8 +3373,9 @@ one second (one reading of the window instead of 120).
   one per page.
 - A lane's BRG_HIST_Q / AT over a long span of a hopping decimator is cut (flag 16 + `from` / `cut`): the page
   draws the rest unknown and asks a shorter span.
-- The gap retry runs at every start and while running every 10 min once every file reads (both tested, fix
-  round 2).
+- The gap retry runs at every start and while running once every file reads, one gap at a time, backing off
+  from 10 min to a day while it fails (tested, fix rounds 2 and 3). A span whose archive never reads again
+  stays not known: `--` in LANES, flag 2 / `ok` false in the `L` forms.
 - A lane's IDs are read from points, never from heads, so they cost more than a track's.
 - I handles in a lane's IDT handle list are ignored.
 
@@ -8517,3 +8535,51 @@ of 200, NEXT 60 of 60). It found eight more; outputs in `ta/out_fix2_*.txt`, the
   B2 live case); the old forms (`run_rg.sh`, base 804a3c4a against the tip): 1,110 of 1,110 answered, 1,109
   byte-identical with I-AT's `"ok":true` left out, the other `BRG_HIST_TRACKS`' random `ver`.
 
+
+### Lanes by decimator, a moments window: the receiver's fix round 3 (2026-12-15)
+
+A third review (`tx/t_x_add.cpp`, kept in the job's `ta/t/` as a regression) found round 2's merge exact. It
+found seven edge points. Outputs are in `ta/out_fix3_*.txt`, with the commit on line 1.
+- **B1, NEXT `ok` true for a run reaching a span whose lanes are not known** (`lane_next`). `t_x nextedge`
+  is a 4 h store with gap [T0-17, T0+7183) and VFO 1 recording throughout. NEXT L1 backwards from T0+7213,
+  from T0+7188 and from T0+7183, and forwards from T0+10770 and from T0+10799 with lanes unknown from
+  T0+3 h, all now say `ok` false. Before, the first four said `ok` true: the run found starts at T0+7178,
+  inside the gap, not at T0+7184.
+- **B2, known and silent right after a rebuild's last data step** (`lane_unknown*`). `RETRY_STEPS=1 t_x
+  nextedge` is the reviewer's b1last, asked after every step of the retry:
+  - step 1: unknown;
+  - step 2 (rb_at = rb_hi, 9 stretches still open): unknown, LANES `ok` false, Q L1 flag 2, AT L1 `ok`
+    false. Before: `ok` true, lane 1 absent, flags 0;
+  - step 3 (closed): the lanes, Q flags 1, 120 rows.
+- **C3, a cut minute-row Q's `from` half a minute early** (`lane_rows_mins`). `t_x from` covers 27 cases:
+  second and minute rows, at seconds 0 / 13 / 29 / 41 of a minute, with 7 to 1999 rows. In every case the
+  rows wholly newer than `from` equal the uncut answer's. Before, row 399 of 500 had 190 against 255, and
+  row 799 of 1000 had 120 against 255. Uncut answers and the second rows are unchanged.
+- **C4, a retry's hull over live hours** (`rb_gaps_load`, `rb_plan_gaps`). `t_x hull` has 6 h live, with
+  gaps [T0, T0+30 min) and [T0+5 h, T0+5.5 h) lying over live runs:
+  - no retry is planned (both gaps end at their first live run, so nothing is left of them);
+  - LANES over a live half hour: `ok` true, lane 0 at 15 blocks (8 of them track 0) before and after;
+  - 0 src-1 runs, 0 overlapping.
+  Before: 180 of 180 `--` during the retry, then 515 src-1 runs over the src-0 runs, and lane 0 at 12
+  blocks, all track 0.
+- **C5, a retry that never succeeds** (`rb_retry_tick`). `t_x never` shows 2 h running: 3 retries (at 10,
+  30 and 70 min), 9 steps, and 2 stdout lines (the first failure). Before: 12 retries and 24 lines.
+- **C6**: `NATIVE_APP_API.md` 5.5 documents the RLF1 + `from` bytes and trailer flag 16.
+- **C7, `aud` with the recording off and a store that could not be opened**. `t_laud` now gives all `--`
+  (before: absent). With the recording on it was already `--`; with no audio store at all, `aud` stays
+  absent.
+- **Regressions at b31b10e8**:
+  - `t_lanes model 2 4`: 35 / 35;
+  - `t_rev` rbcollide: 283 rebuilt runs, 0 seconds in no run, 0 overlapping blocks;
+  - `t_rev` rbdamage and damage: as round 2;
+  - `t_rev` hop 24: Q 230 ms, AT 205-210 ms, NEXT 132 ms;
+  - `t_w`: rbopen (steps 1-6 unknown in the rebuild and in the retry), c6chain (5 blocks), nextok
+    (`ok` true), rbinter (0 misplaced), attruth (200 of 200), gapgone, retryrun, qcut 24;
+  - `t_laud`: C8, C9, C5, C4;
+  - `t_live`: the same 21 checks pass as in round 2;
+  - the old forms (`run_rg.sh`, base 804a3c4a against the tip): 1,110 of 1,110 answered, and 1,109
+    byte-identical with I-AT's `"ok":true` left out; the other is `BRG_HIST_TRACKS`' random `ver`.
+- By code only:
+  - the back-off's reset when the archive files change (names, readable / missing, sizes);
+  - a gap only partly over live runs, which keeps its part before the first live run;
+  - the next gap starting at the next turn after one succeeds.
