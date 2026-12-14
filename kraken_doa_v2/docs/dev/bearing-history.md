@@ -5769,7 +5769,11 @@ follower) grey. Not known is HATCHED, never dark: a `--` column, a column before
 answer's own span. The frequency is written on each block wide enough (at least the label + 8 px). The selected
 lane is outlined and has the audio line under it (BA_LANE, the bearing audio's own drawing). The selected lane's
 retunes: a thin line across the plot at each change of frequency with the new frequency at its top (labels never
-overlap; `k` merged: "N freq."). Built once per answer and filter as a 1-pixel-wide image per lane (`bhLnImg`), drawn
+overlap; `k` merged: "N freq."). A label stands only where its frequency holds for the label's width - never across a
+later retune's line, drawn or not (a line within 6 px of the last one is left out) - so in a close group the LAST
+retune's label is the one that may show: what holds from there on (`bhLn.retLab` lists the labels drawn). Until the
+last round the first retune of a close group kept its label: 459.8 held for 1 s named the next 100 s of 460.1, and
+460.1 coming back after 25 s of 459.3 got no label (the orchestrator's acceptance on live P25). Built once per answer and filter as a 1-pixel-wide image per lane (`bhLnImg`), drawn
 placed by the answer's own times; the newest stretch of a lane recording now is drawn on to the present; the
 selected lane's brightness comes from the graph's own rows where the lanes' answer does not reach (one image per
 histogram, `bhLnRowsImg`). Geometry: `bhLnLay` (from `bhGeom`; `g.L` the rows, `g.lz` the lanes' foot) - as many
@@ -6047,7 +6051,8 @@ range's heat map (`bhRangeSubj`) all name the same subject. A moment's `nok` has
 answer's `ok` false - the lobe pane says "not known", the map draws no bearing ("not known"), the ATS cache
 keeps the seconds as not known (until their expiry - "Not known" in "The window as a timeline", since the fix round). `bhDown`: a Shift (Ctrl / Cmd, or the range toggle) press on the plot or a lane -
 sub-lanes included - starts a range first; a plain press on a sub-lane's name picks, on its ticks scrubs and picks
-at the release under 3 px (`bhUp`). `bhLnLay` / `bhGeom` are the IDs author's (rows and sub-lanes), with stage 4's
+at the release under 3 px (`bhUp`). On the PICKED ID's own sub-lane a press (name or ticks) keeps the pick (the ticks
+scrub to that moment): letting it go is the chip's x and the IDs list's row ("press again to let it go"). `bhLnLay` / `bhGeom` are the IDs author's (rows and sub-lanes), with stage 4's
 `bhModeNow()` for the old `bhMode`.
 
 **Resolved by hand** (the two conflicts git saw): `bhAtParse`'s I / X branch - the IDs author's `xtrack` and the one

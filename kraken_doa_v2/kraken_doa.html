@@ -43630,27 +43630,35 @@ function bhLnDraw(c, g, H, t1, span) {
   // a forest of lines would hide the graph)
   const S = list.find(l => l.key === sk);
   let nRet = 0;
+  bhLn.retLab = [];
   if (S && !S.earlier && !flt) for (let k = 1; k < S.blocks.length && nRet <= 60; k++) { const b = S.blocks[k], p = S.blocks[k - 1]; if (!(b.track === p.track && b.track > 0 && b.t0 - p.t1 < 31) && b.t0 > t1 - span && b.t0 < t1) nRet++; }
   if (S && !S.earlier && !flt && S.blocks.length > 1 && nRet <= 60) {
     c.save();
     c.beginPath(); c.rect(R.x0, R.y0, R.x1 - R.x0, R.y1 - R.y0); c.clip();
     c.strokeStyle = 'rgba(163,207,253,0.45)'; c.lineWidth = 1; c.textAlign = 'left'; c.textBaseline = 'top';
-    let lastX = -Infinity, n = 0;
-    for (let k = 1; k < S.blocks.length && n < 400; k++) {
+    // (the retunes in the view, oldest first; a line within 6 px of the last one drawn is left out. A label names the
+    // frequency from its line on: it stands only where that frequency holds for the label's width - never across a
+    // later retune's line (drawn or not) -, so in a close group the LAST retune's label is the one that may show: the
+    // frequency that holds from there on. bhLn.retLab: the labels drawn (tests))
+    const P = [];
+    for (let k = 1; k < S.blocks.length && P.length < 400; k++) {
       const b = S.blocks[k], p = S.blocks[k - 1];
       if (b.track === p.track && b.track > 0 && b.t0 - p.t1 < 31) continue;
       const X = bhXOfT(g, b.t0, t1, span);
       if (X < R.x0 || X > R.x1) continue;
-      n++;
-      if (X - lastX < 6) continue;
-      c.beginPath(); c.moveTo(Math.round(X) + 0.5, R.y0); c.lineTo(Math.round(X) + 0.5, R.y1); c.stroke();
-      const tx = b.k ? b.k + ' freq.' : b.mhz !== null ? bhLnMhzTxt(b.mhz) : '';
+      P.push({X, tx: b.k ? b.k + ' freq.' : b.mhz !== null ? bhLnMhzTxt(b.mhz) : ''});
+    }
+    let lastL = -Infinity, lastT = -Infinity;
+    for (let i = 0; i < P.length; i++) {
+      const X = P[i].X, tx = P[i].tx, nx = i + 1 < P.length ? P[i + 1].X : R.x1;
+      if (X - lastL >= 6) { c.beginPath(); c.moveTo(Math.round(X) + 0.5, R.y0); c.lineTo(Math.round(X) + 0.5, R.y1); c.stroke(); lastL = X; }
       const tw = tx ? c.measureText(tx).width : 0;
-      if (tx && X - lastX >= tw + 8 && X + tw + 4 <= R.x1) {
+      if (tx && X >= lastT && nx - X >= tw + 8 && X + tw + 4 <= R.x1) {
         c.fillStyle = 'rgba(11,15,20,0.7)'; c.fillRect(X + 1, R.y0 + 1, tw + 4, 11);
         c.fillStyle = '#a3cffd'; c.fillText(tx, X + 3, R.y0 + 2);
-        lastX = X + tw + 4;
-      } else lastX = Math.max(lastX, X);
+        bhLn.retLab.push({X, tx});
+        lastT = X + tw + 4;
+      }
     }
     c.restore();
   }
@@ -48603,12 +48611,17 @@ function bhIdOfH(h) {
   const i = typeof h === 'string' ? h.indexOf('.') : -1;
   return i > 0 ? {h, id: bhIdTidOf(h), plugin: h[0] === 'X' ? h.slice(1, i) : '', inView: true} : null;
 }
-// a sub-lane pressed (bhDown / bhUp): its ID picked; "N more": the IDs list
+// a sub-lane pressed (bhDown / bhUp): its ID picked; "N more": the IDs list. The PICKED ID's own sub-lane (its name or
+// its ticks: a scrub to a moment of it) keeps the pick - bhIdPick's "pressed again: let go" is the chip's x and the
+// list's row only (a press on the ticks scrubbed AND let the pick go: the orchestrator's acceptance of 61cf6a89)
 function bhIdSubPress(k) {
   const SI = bhGeom().L.SI;
   if (k < 0 || !SI) { bhPopToggle('ids'); return; }
   const e = SI.ids[k];
-  if (e) bhIdPick(e);
+  if (!e) return;
+  const P = bhUi.id, pl = typeof e.plugin === 'string' ? e.plugin : typeof e.pl === 'string' ? e.pl : '';
+  if (P && P.tid === e.id && P.pl === pl && bhIdPickHere()) return;
+  bhIdPick(e);
 }
 // a pick becoming the graph's subject (checked after a load, a reconnect): following the present only when the
 // receiver's answer says it was heard within BH_ID_HEARD (an X pick: anywhere - bhXEnd); else ending at its last heard
