@@ -2546,6 +2546,13 @@ struct Worker {
             else o.push_back(x);
         rb_gaps_.swap(o);
     }
+    // the gaps tried again while running: at most every RB_RETRY_MS, once every file of this store reads (the run loop)
+    void rb_retry_tick() {
+        if (!rb_on_ && !rb_gaps_.empty() && db.db && steady_ms() - rb_try_ms_ >= RB_RETRY_MS) {
+            rb_try_ms_ = steady_ms();
+            rb_plan_gaps(true);
+        }
+    }
     // where the rebuild's part not done yet starts: an hour before its position, or the oldest stretch still open (fix
     // round 2, B1: a decimator recording without a break keeps its stretch open - no run written for it yet - from
     // the stretch's first minute on)
@@ -2590,7 +2597,8 @@ struct Worker {
         snprintf(sql_, sizeof sql_, "DELETE FROM lanes WHERE src=1 AND t0>=%lld AND t0<%lld", static_cast<long long>(rb_lo_), static_cast<long long>(rb_hi_));
         db.exec("BEGIN");
         db.exec(sql_);
-        snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('lanes_rb', '%lld %lld %lld')", static_cast<long long>(rb_lo_),
+        // (" g": a gaps' retry - one cut short by a stop is resumed with the status' lanes kept: fix round 2, C6)
+        snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('lanes_rb', '%lld %lld %lld g')", static_cast<long long>(rb_lo_),
                  static_cast<long long>(rb_hi_), static_cast<long long>(rb_k_));
         db.exec(sql_);
         db.exec("COMMIT");
@@ -2615,8 +2623,11 @@ struct Worker {
         for (const auto& [seq, f] : rec.files)
             for (const auto& sg : f.segs) maxk = std::max(maxk, sg.k1);
         long long lo = 0, hi = 0, k = 0;
+        bool retry = false;
         if (!rb.empty() && std::sscanf(rb.c_str(), "%lld %lld %lld", &lo, &hi, &k) == 3) {
-            // (a rebuild cut short by a stop: done again)
+            // (a rebuild cut short by a stop: done again - a gaps' retry as a retry: the lanes stay shown, the part
+            // not done yet unknown in the answers)
+            retry = rb.back() == 'g';
         } else if (lk.empty()) {
             lo = 0;
             hi = now_ms() / 1000;
@@ -2668,12 +2679,16 @@ struct Worker {
         snprintf(sql_, sizeof sql_, "DELETE FROM lanes WHERE src=1 AND t0>=%lld AND t0<%lld", lo, hi);
         db.exec("BEGIN");
         db.exec(sql_);
-        snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('lanes_rb', '%lld %lld %lld')", lo, hi, k);
+        snprintf(sql_, sizeof sql_, "INSERT OR REPLACE INTO meta(key, value) VALUES('lanes_rb', '%lld %lld %lld%s')", lo, hi, k, retry ? " g" : "");
         db.exec(sql_);
         db.exec("COMMIT");
         rb_open_.clear();
         rb_n_ = 0;
         rb_on_ = true;
+        if (retry) {
+            rb_retry_ = true;
+            g_lanes_ready = true;
+        }
         if (oldest != INT64_MAX && rb_at_ < rb_hi_) std::cout << "Bearing history: rebuilding which decimator recorded what (lanes) from the stored rows" << std::endl;
     }
     // a stretch's runs (attr filled) into out
@@ -2995,10 +3010,7 @@ struct Worker {
                 bounded_ms = ts;
             }
             // (lanes by decimator: the rebuild - steps of an hour of the span, ~100 ms of them a turn; not in a playback)
-            if (!rb_on_ && !rb_gaps_.empty() && !sandbox && db.db && steady_ms() - rb_try_ms_ >= RB_RETRY_MS) {
-                rb_try_ms_ = steady_ms();
-                rb_plan_gaps(true);
-            }
+            if (!sandbox) rb_retry_tick();
             if (rb_on_ && !sandbox && db.db) {
                 const int64_t s0 = steady_ms();
                 while (rb_on_ && steady_ms() - s0 < 100) rb_step();
