@@ -2138,16 +2138,24 @@ struct Reader {
 void read_main() {
     name_thread("baud-read");
     Reader r;
+    constexpr int LANE_TURN = 4;
+    int lane_wait = 0;   // (fetches / BRG_AUD_Q answers taken while a lane waited)
     for (;;) {
         std::function<void(sqlite3*)> f;
         {
             std::unique_lock<std::mutex> lk(rd_mu);
             rd_cv.wait(lk, [] { return !rd_order.empty() || !rd_fetches.empty() || !rd_lane_order.empty() || !rd_bulk.empty() || g_stop.load(); });
             if (g_stop.load() && !g_running.load()) break;
-            if (!rd_fetches.empty()) {
+            // (fix round 2, C5: a waiting lane gets a turn after LANE_TURN fetches / BRG_AUD_Q answers - a page that
+            // keeps fetches queued never starves LANES; one lane read is an index scan of a few tracks)
+            const bool lane_turn = !rd_lane_order.empty() && (lane_wait >= LANE_TURN || (rd_fetches.empty() && rd_order.empty()));
+            if (rd_lane_order.empty()) lane_wait = 0;
+            if (!lane_turn && !rd_fetches.empty()) {
                 f = std::move(rd_fetches.front());
                 rd_fetches.pop_front();
-            } else if (rd_order.empty() && !rd_lane_order.empty()) {
+                if (!rd_lane_order.empty()) lane_wait++;
+            } else if (lane_turn) {
+                lane_wait = 0;
                 const uint64_t page = rd_lane_order.front();
                 rd_lane_order.pop_front();
                 auto it = rd_lanes.find(page);
@@ -2164,6 +2172,7 @@ void read_main() {
                 if (it == rd_questions.end()) continue;
                 f = std::move(it->second);
                 rd_questions.erase(it);
+                if (!rd_lane_order.empty()) lane_wait++;
             }
         }
         f(r.get());
@@ -2905,7 +2914,17 @@ bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std:
         if (!g_running.load()) return false;
         if (!rd_lanes.count(page)) rd_lane_order.push_back(page);
         rd_lanes[page] = [t0, t1, cols, from, groups = std::move(groups), done = std::move(done)](sqlite3* db) {
-            if (!db) return done(false, {});
+            if (!db) {
+                // (fix round 2, C4) no store to read: the audio recording on and its store not opened (the writer's
+                // fault, or the reader's own open) - every column "--"; no audio store at all - no "aud"
+                bool unk = g_on.load() && g_running.load() && g_store_gen.load() != 0;
+                if (!unk && g_on.load() && g_running.load()) {
+                    std::lock_guard<std::mutex> lk(s_mu);
+                    unk = !g_st.err.empty();
+                }
+                if (!unk) return done(false, {});
+                return done(true, std::vector<std::string>(groups.size(), std::string(static_cast<size_t>(cols) * 2, '-')));
+            }
             // (column i: [t0 + i w, t0 + (i + 1) w) s; a chunk's ms clipped to its piece, spread over the columns it meets)
             const double W = 1000.0 * static_cast<double>(t1 - t0) / cols, T0 = 1000.0 * static_cast<double>(t0);
             std::vector<std::string> out;
