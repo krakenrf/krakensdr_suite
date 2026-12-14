@@ -6127,7 +6127,10 @@ struct Worker {
         // (fix round 1, A3: the part searched meets a span whose lanes are not known - round 2, C1: only the part
         // searched, up to the run found; nothing found: to where the search stopped, or the lane's far end)
         {
-            const int64_t far = r.started ? (asc ? r.t1 : r.t0) : cut ? reached : edge;
+            // (fix round 3, B1: a run's far end is known only with gap + 1 seconds beyond it read - where the lanes
+            // beyond are not known the lane's edge is not its end; nothing found and nothing cut: everything beyond t)
+            constexpr int64_t BEYOND_S = int64_t{1} << 50;
+            const int64_t far = r.started ? (asc ? r.t1 + gap + 1 : r.t0 - gap - 1) : cut ? reached : (asc ? BEYOND_S : -BEYOND_S);
             if (asc ? lane_unknown(t + 1, std::max(t + 1, far) + 1) : lane_unknown(std::min(far, t), t)) ok = false;
         }
         int64_t to;
