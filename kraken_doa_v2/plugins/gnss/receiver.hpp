@@ -65,8 +65,8 @@
 namespace gnss {
 
 constexpr int MAX_ANT = 8;
-// SBAS GEOs tracked beside the max_ch others: they don't range, cost little (a 1 ms code)
-// - at 12 a GPS sky took every slot, found GEOs never got one
+// SBAS GEOs tracked beside the max_ch others, at most this many (never in one of the others): they
+// don't range, cost little (a 1 ms code) - at 12 a GPS sky took every slot, found GEOs never got one
 constexpr int GEO_SLOTS = 3;
 // a satellite's second signal (L1C beside its C/A, QZSS L1S) beside them too, the satellites
 // taking turns (SEC_ROTATE_MS each): with every slot ranging - any rich L1 sky - none was ever
@@ -232,6 +232,22 @@ public:
     void reset();
     // every antenna's block (m >= 1); cal = calibration noise (not the antennas)
     void push(const cf* const* x, int m, size_t n, bool cal);
+    // A gap in the input: n samples the host dropped before the next push (kp::Decoder::gap). The
+    // receiver's clock runs on over them - a stretch without data that the channels coast through
+    // (code, carrier and symbol clock carried at their rates, as through calibration noise) and
+    // the next acquisition block doesn't span; time_of() keeps Host::time() (which doesn't count
+    // them) for the samples after it
+    void gap(uint64_t n);
+    // The input's gaps, told (gap()) or inferred (three or more satellites lost within one loss
+    // window - a gap upstream of the host, or a host that doesn't tell): the one place the
+    // decoder / monitor asks "was there a gap lately". at = the receiver's sample (end()) where
+    // the data resumed; n = the samples missing (0: inferred, not known)
+    struct InputGap {
+        uint64_t at = 0, n = 0;
+        bool told = false;
+    };
+    // the latest gap whose end lies within the last `seconds` of input (end()); false = none
+    bool gap_within(double seconds, InputGap* g = nullptr) const;
     // narrowband interference (Hz at baseband): notched out of every antenna
     // alike, before anything else (at most 4)
     void set_notches(const std::vector<double>& f);
@@ -260,6 +276,10 @@ public:
     double clock_hz = NAN;         // the receiver oscillator's offset at L1 from the fix (NAN = unknown)
     double acq_budget = 1500;      // FFTs per second of input (x6 while fewer than 4 satellites are tracked)
     int max_ch = 12;               // channels (+ up to GEO_SLOTS SBAS GEOs beside them)
+    // the CPU governor's (decoder.cpp): no audit searches / no second signals - neither the
+    // L1C / L1S slot nor the second-signal checks - while the decoder can't keep up
+    bool shed_audit = false, shed_second = false;
+    int sec_slots() const { return shed_second ? 0 : SEC_SLOTS; }
     // where and when the receiver is, for the aided searches (the decoder sets it
     // once a second): the position (the fix's, else the station's) and GPS time
     // (s of week) at absolute sample n (the fix's, else a tracked satellite's
@@ -306,6 +326,8 @@ public:
     // satellites a decoder re-keyed (GLONASS: Rk+n -> its slot): (old key, new key),
     // appended; the decoder moves its table row / talker / spoofing entry over
     std::vector<std::pair<int, int>> rekeys;
+    // the slot rules' randomized self-test (GNSS_SELFTEST, receiver.cpp)
+    static bool slots_selftest(std::string* why);
     // per-antenna raw covariance of the latest block (for the noise correction of the captures)
     void request_capture(Channel& c, int epochs);
 
@@ -334,6 +356,7 @@ private:
     std::vector<float> blr_[7];     // band-limited: per sample, the replicas P, E, L, N, D, VE, VL
     std::vector<float> blri_[6];    // ... a complex replica's imaginary parts: P, E, L, D, VE, VL
     std::deque<std::pair<uint64_t, uint64_t>> bad_;   // calibration / gaps
+    std::deque<InputGap> gaps_;     // gap(): the last minute's (gap_within)
     // what is searched (set_band)
     double rf_ = NAN, rf_set_ = NAN;
     std::array<bool, NUM_SYS> sys_on_{};
@@ -494,12 +517,14 @@ private:
     // shorter than 20 ms (SBAS, GLONASS, B1I, L1S): its search's 500 Hz bins against
     // the FLL's +-250 Hz
     double refine_freq(const Channel& c) const;
-    // all slots used: a channel the new satellite (found at cn0 dB-Hz) may replace (nullptr: none);
-    // keep_geo: not a GEO in its own GEO_SLOTS (a free slot is there - the others' count is
-    // full -, or no more GEOs than those slots)
-    Channel* make_room(const Target& t, double cn0, bool keep_geo);
+    // all slots used: a channel the new satellite (found at cn0 dB-Hz) may replace (nullptr: none;
+    // never an SBAS GEO - those have their own GEO_SLOTS)
+    Channel* make_room(const Target& t, double cn0);
     // ... its index (-1: none), nothing dropped; ahead: asked before the search (room_for)
-    int victim_of(const Target& t, double cn0, bool keep_geo, bool ahead = false) const;
+    int victim_of(const Target& t, double cn0, bool ahead = false) const;
+    int corr_geo() const;
+    bool unhealthy(int key) const;            // its ephemeris (decoded lately) says unhealthy
+    bool useless(const Channel& c) const;     // a ranging channel that gives the fix nothing and won't (victim_of)   // the SBAS GEO whose corrections the fix uses (sbas_corr; 0: none)
     bool room_for(const Target& t) const;   // a slot free, or one make_room would give it (else not searched)
     void trim();   // max_ch lowered (the cpu option): the least valuable channels over it released
     // a free slot isn't t's: its system has fewer than 2 satellites (tracked + being searched again)
