@@ -518,8 +518,13 @@ int64_t up_pending() {
     std::lock_guard<std::mutex> lk(g_up_mu);
     return g_up_pending;
 }
-// what a stored tile may take on the drive: the WAL copy + the page in the file
-inline int64_t post_cost(size_t body) { return 2 * (static_cast<int64_t>(body) + 512); }
+// what a stored tile may take on the drive: the WAL copy + the pages in the file,
+// each with the pages' own overhead (an overflow page holds 4092 bytes of a 4096
+// page, a WAL frame adds 24 bytes: < 1/64) and a partly filled last page
+inline int64_t post_cost(size_t body) {
+    const int64_t b = static_cast<int64_t>(body);
+    return 2 * (b + b / 64 + 4096);
+}
 bool g_stop = false;
 std::thread g_writer;
 
@@ -599,6 +604,20 @@ int64_t file_size(const std::string& p) {
     std::error_code ec;
     const auto n = fs::file_size(p, ec);
     return ec ? 0 : static_cast<int64_t>(n);
+}
+// The WAL backlog (rule 12): pages committed to a managed file's -wal are copied
+// into the file by a checkpoint later, needing their space a second time. An
+// upper bound from the -wal files' sizes (no SQLite: any thread) ...
+int64_t wal_files_bytes() {
+    std::vector<std::string> paths;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (auto& s : g_sets)
+            if (s->managed) paths.push_back(s->path + "-wal");
+    }
+    int64_t n = 0;
+    for (auto& p : paths) n += file_size(p);
+    return n;
 }
 void remove_file_set(const std::string& path) {
     for (const char* suf : {"", "-wal", "-shm", "-journal"}) {
@@ -1356,13 +1375,42 @@ bool scan_folder() {
 }
 
 // --- tile posts (writer) ----------------------------------------------------------------
+// ... and the exact one (writer only): a passive checkpoint of every write
+// connection, then the frames it could not copy yet (a reader holds them).
+int64_t wal_backlog() {
+    int64_t n = 0;
+    for (auto& [id, d] : g_wdb) {
+        if (!d || !d->db) continue;
+        int nlog = 0, nckpt = 0;
+        d->limit(WRITE_LIMIT_MS);
+        const int rc = sqlite3_wal_checkpoint_v2(d->db, nullptr, SQLITE_CHECKPOINT_PASSIVE, &nlog, &nckpt);
+        int64_t page = 4096;
+        if (Q q(d->prep("PRAGMA page_size")); q && sqlite3_step(q.s) == SQLITE_ROW) page = sqlite3_column_int64(q.s, 0);
+        d->limit(0);
+        if (rc != SQLITE_OK) {   // (unknown: all of it)
+            if (const char* f = sqlite3_db_filename(d->db, "main"); f && *f) n += file_size(std::string(f) + "-wal");
+        } else if (nlog > nckpt) n += static_cast<int64_t>(nlog - nckpt) * page;
+    }
+    return n;
+}
+
 void process_posts(std::vector<Job>& batch) {
     struct Item { PostReq* p; int code = 0; std::string err; };
     std::vector<Item> items;
     for (auto& j : batch) items.push_back({&j.p});
     // the reserve against what is announced (rule 12): a fresh sample, less what
-    // uploads in flight have yet to write, less this batch's running sum
-    const int64_t fr = free_bytes(true) - up_pending();
+    // uploads in flight have yet to write, less the WAL backlog (the -wal files'
+    // sizes; near the reserve the exact backlog after a checkpoint, the free
+    // space sampled again), less this batch's running sum
+    int64_t all = 0;
+    for (auto& it : items) all += post_cost(it.p->body.size());
+    int64_t fr = free_bytes(true) - up_pending();
+    int64_t debt = wal_files_bytes();
+    if (fr - debt - all < OFFMAP_FREE_RESERVE) {
+        debt = wal_backlog();
+        fr = free_bytes(true) - up_pending();
+    }
+    fr -= debt;
     int64_t sum = 0;
     std::map<std::string, std::vector<Item*>> by_set;
     {
@@ -2469,13 +2517,15 @@ Upload* upload_begin(std::string_view name, bool has_length, uint64_t length, Re
             return refuse(409, "the receiver holds " + std::to_string(OFFMAP_MAX_SETS) + " maps, the most it keeps: delete one first");
     }
     // the reserve against what is announced (rule 12): this length + what the
-    // uploads in flight have yet to write; at most MAX_UPLOADS at a time
+    // uploads in flight have yet to write + the WAL backlog (its upper bound: the
+    // -wal files' sizes); at most MAX_UPLOADS at a time
     {
         uint64_t fr = 0, tot = 0;
         diskutil::disk_space(dir_path(), &fr, &tot);
+        const int64_t debt = wal_files_bytes();
         std::lock_guard<std::mutex> lk(g_up_mu);
         if (g_up_count >= MAX_UPLOADS) return refuse(503, "two files are being received: try again in a moment");
-        const int64_t avail = static_cast<int64_t>(std::min<uint64_t>(fr, INT64_MAX)) - g_up_pending;
+        const int64_t avail = static_cast<int64_t>(std::min<uint64_t>(fr, INT64_MAX)) - g_up_pending - debt;
         if (length > static_cast<uint64_t>(INT64_MAX / 2) || avail - static_cast<int64_t>(length) < OFFMAP_FREE_RESERVE)
             return refuse(507, "not enough free space (" + fmt_mb(std::max<int64_t>(avail, 0)) + " free, keeping " +
                                    fmt_mb(OFFMAP_FREE_RESERVE) + ")");

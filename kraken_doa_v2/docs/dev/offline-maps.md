@@ -522,11 +522,18 @@ at start.
 
 **The reserve (Fine rule 12)** holds against what is announced: an upload
 is accepted only if free space, less what the uploads in flight have yet
-to write, less its `Content-Length`, stays above `OFFMAP_FREE_RESERVE`
-(else 507 before the body); a batch of posts is checked against a fresh
-sample less those uploads, with a running sum, each tile counted twice its
-size + 512 bytes (its WAL copy and its page in the file); an `OFFMAP_ADD`
-needs the reserve free.
+to write, less the WAL backlog, less its `Content-Length`, stays above
+`OFFMAP_FREE_RESERVE` (else 507 before the body); a batch of posts is
+checked against a fresh sample less those uploads and the WAL backlog,
+with a running sum, each tile counted twice (its WAL copy and its pages in
+the file) its size + 1/64 + 4 KiB (the pages' own overhead and a partly
+filled last page); an `OFFMAP_ADD` needs the reserve free. The WAL backlog
+is what a checkpoint will still copy into the file - that space is needed
+a second time, and a reader holding an old snapshot can keep the whole WAL
+uncopied. Its upper bound is the `-wal` files' sizes (a file-system look,
+any thread); when a batch would not fit with that bound, the writer runs a
+passive checkpoint of every write connection, samples the free space again
+and counts the frames still uncopied (exact).
 
 **Measured** (x86 dev machine shared with other builds, load average
 ~55; a Pi is slower - the numbers compare, they promise nothing):
@@ -549,14 +556,15 @@ assistant refused), the loop-thread cadence, scale, the fix round's rules
 (randomized save / kill / stop / remove-by-hand / delete / upload
 sequences for rule 8; several deletions + a stop at a random moment for
 rule 11; every order of five folder operations for rule 9; files from
-elsewhere byte-identical after a look; the reserve on a tmpfs; the `who`
-window per set), and an
-ASan + UBSan build through the suites. Mutant builds (coverage `>=`, a
-shifted level, no wrap, deleting all / no keys, a wrong `done`, no
-throttle, no `who` check, the old per-area `who` check, no sniffing, the store on the loop thread, no
-journal removal, the old one-deletion flag, no header check, uploads in
-flight not counted, no running sum, no vacuum bound, a read-write first
-look) each make their suite fail (the test record says which did).
+elsewhere byte-identical after a look; the reserve on a tmpfs, a reader
+pinning the WAL; the `who` window per set), and an ASan + UBSan build
+through the suites. Mutant builds (coverage `>=`, a shifted level, no
+wrap, deleting all / no keys, a wrong `done`, no throttle, no `who` check,
+the old per-area `who` check, no sniffing, the store on the loop thread,
+no journal removal, the old one-deletion flag, no header check, uploads in
+flight not counted, no running sum, the WAL backlog not counted, no vacuum
+bound, a read-write first look) each make their suite fail (the test
+record says which did).
 
 ## 8. Page: design notes and tests
 
