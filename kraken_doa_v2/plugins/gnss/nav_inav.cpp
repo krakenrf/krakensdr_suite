@@ -1334,8 +1334,14 @@ void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, st
             if (nb && have >= nb) return fmtv("%s complete", what);
             return nb ? fmtv("%s %d of %d blocks", what, have, nb) : fmtv("%s %d block(s)", what, have);
         };
-        const std::string senders = s.sv_osnma_10min ? fmtv("%d satellite(s) sending OSNMA", s.sv_osnma_10min)
-                                                     : std::string("no satellite sending OSNMA in 10 min");
+        // which satellites send it, named while the list is short (the page and the log said only how many)
+        std::string senders = s.sv_osnma_10min ? fmtv("%d satellite(s) sending OSNMA", s.sv_osnma_10min)
+                                               : std::string("no satellite sending OSNMA in 10 min");
+        if (s.sv_osnma_10min > 0 && s.sv_osnma_10min <= 8) {
+            senders += ":";
+            for (int sv = 1; sv < 64; sv++)
+                if ((s.sv_osnma_10min_mask >> sv) & 1u) senders += fmtv(" E%02d", sv);
+        }
         std::string st;
         if (s.alert) st = "⚠ Alert Message - OSNMA stopped";
         else if (s.dont_use) st = "Don't use (authentication unavailable)";

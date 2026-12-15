@@ -1002,7 +1002,8 @@ the I/NAV decoder, `osnma.cpp` / `crypto.cpp` the authentication.
     waits up to 5.5 h before anything can be authenticated. The fact says
     what it has and what it waits for: "waiting for the public key - the
     public key is broadcast 30 min every 6 h: next at 18:00 GST, in 4 h 38
-    min · DSM-KROOT complete, needs PKID 2 · 2 satellite(s) sending OSNMA"
+    min · DSM-KROOT complete, needs PKID 2 · 2 satellite(s) sending OSNMA: E02
+    E14" (the senders named while 8 or fewer)
     (in the window: "being broadcast now (until 12:30 GST): DSM-PKR 5 of 13
     blocks"); "public key held, waiting for the key chain: DSM-KROOT 5 of 8
     blocks · ..."; "suspended: the key chain's status not re-checked for N min
