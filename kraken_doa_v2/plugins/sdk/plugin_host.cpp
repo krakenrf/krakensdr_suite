@@ -46,6 +46,9 @@
 //                    T1, PER_S a second on average, each L0..L1 s long; seed:N picks the draw).
 //                    Info::gaps plugins get Decoder::gap(n) before the next block; the
 //                    summary prints every cut. Not for array plugins (their bursts flag gaps)
+//   --cal SPEC       flag spans of the input as calibration noise (Host::calibrating(), wire
+//                    CAL), as heimdall's noise-source bursts are flagged live: comma-separated
+//                    T0:T1 (seconds of the input); a tap capture's bursts are unflagged
 //   --realtime X     feed the input X times as fast as real time (1 = live pace) through a pipe
 //                    of 1 s, as kraken_doa does: a plugin slower than that loses what doesn't
 //                    fit (counted as gaps - Decoder::gap for Info::gaps plugins - and printed as
@@ -1299,6 +1302,8 @@ public:
     bool voice_wanted() const override { return want_audio_; }
     double time() const override { return array_t_ >= 0 ? array_t_ : samples_ / rate_; }
     double sample_rate() const override { return rate_; }
+    bool calibrating() const override { return cal_; }
+    bool cal_ = false;   // --cal: the block is calibration noise
     double array_t_ = -1;
     void log(const std::string& t) override {
         if (!quiet_) fprintf(stderr, "[%9.3f s] log: %s\n", time(), t.c_str());
@@ -2613,6 +2618,7 @@ int test_file(int argc, char** argv) {
     bool quiet = false, verbose = false, have_station = false, raw = false;
     double st_lat = 0, st_lon = 0;
     std::string gaps_spec;   // --gaps
+    std::string cal_spec;    // --cal
     double realtime = 0;     // --realtime / --cpu-pace
     bool cpu_pace = false;
     std::vector<std::pair<std::string, std::string>> opts;
@@ -2640,6 +2646,7 @@ int test_file(int argc, char** argv) {
         else if (a == "--all") all = true;
         else if (a == "--uca") uca_r = atof(next().c_str());
         else if (a == "--gaps") gaps_spec = next();
+        else if (a == "--cal") cal_spec = next();
         else if (a == "--realtime") realtime = atof(next().c_str());
         else if (a == "--cpu-pace") {
             realtime = atof(next().c_str());
@@ -2873,8 +2880,23 @@ int test_file(int argc, char** argv) {
         fprintf(stderr, "error: --gaps %s: g:T:LEN, b:T0:T1:PER_S:L0:L1, seed:N (comma-separated)\n", gaps_spec.c_str());
         return 2;
     }
-    size_t cut_i = 0;
-    uint64_t stream_pos = 0, cut_pending = 0, cut_told = 0, cut_total = 0;
+    // --cal: spans of the input (positions of the uncut stream) flagged as calibration noise
+    std::vector<std::pair<uint64_t, uint64_t>> cals;   // (start, end) in samples, in order
+    {
+        std::stringstream ss(cal_spec);
+        std::string it;
+        while (std::getline(ss, it, ',')) {
+            double a0, a1;
+            if (sscanf(it.c_str(), "%lf:%lf", &a0, &a1) != 2 || a0 < 0 || a1 <= a0) {
+                fprintf(stderr, "error: --cal %s: T0:T1 (seconds, comma-separated)\n", cal_spec.c_str());
+                return 2;
+            }
+            cals.push_back({static_cast<uint64_t>(std::llround(a0 * prate)), static_cast<uint64_t>(std::llround(a1 * prate))});
+        }
+        std::sort(cals.begin(), cals.end());
+    }
+    size_t cut_i = 0, cal_i = 0;
+    uint64_t stream_pos = 0, cut_pending = 0, cut_told = 0, cut_total = 0, cal_total = 0;
     // --realtime: the input arrives at realtime x the plugin's rate from the first block on; the
     // pipe holds 1 s - what arrives while it is full is dropped (a cut appended here), as
     // kraken_doa's Engine drops a chunk the pipe refuses
@@ -2953,6 +2975,16 @@ int test_file(int argc, char** argv) {
             if (cut_i < cuts.size() && stream_pos >= cuts[cut_i].first) continue;   // (a cut pace() just made)
             size_t k = n - i;
             if (cut_i < cuts.size()) k = static_cast<size_t>(std::min<uint64_t>(k, cuts[cut_i].first - stream_pos));
+            // (a block ends at a --cal span's edge: the flag holds for the whole block, as live)
+            while (cal_i < cals.size() && cals[cal_i].second <= stream_pos) cal_i++;
+            if (cal_i < cals.size()) {
+                const bool in = stream_pos >= cals[cal_i].first;
+                k = static_cast<size_t>(std::min<uint64_t>(k, (in ? cals[cal_i].second : cals[cal_i].first) - stream_pos));
+                host.cal_ = in;
+                if (in) cal_total += k;
+            } else {
+                host.cal_ = false;
+            }
             wait_for(stream_pos + k);
             if (cut_pending) {
                 if (info.gaps) {
@@ -2978,7 +3010,7 @@ int test_file(int argc, char** argv) {
         size_t done = 0;
         for (size_t got; done < want && (got = mcr.read(std::min(blk, want - done), b)) > 0; done += got) {
             for (int k = 0; k < channels; k++) ptrs[static_cast<size_t>(k)] = b[static_cast<size_t>(k)].data();
-            if (cuts.empty() && realtime <= 0) {   // (as it always was)
+            if (cuts.empty() && cals.empty() && realtime <= 0) {   // (as it always was)
                 host.block_end_s_ = (host.samples_ + static_cast<double>(got)) / prate;
                 dec->process_multi(ptrs.data(), channels, got);
                 host.samples_ += got;
@@ -3000,7 +3032,7 @@ int test_file(int argc, char** argv) {
         } else {
             msresamp_crcf_execute(rs, in.data(), static_cast<unsigned int>(n), outb.data(), &ny);
         }
-        if (ny && cuts.empty() && realtime <= 0) {   // (as it always was)
+        if (ny && cuts.empty() && cals.empty() && realtime <= 0) {   // (as it always was)
             host.block_end_s_ = (host.samples_ + ny) / prate;
             dec->process(outb.data(), ny);
             host.samples_ += ny;
@@ -3017,6 +3049,7 @@ int test_file(int argc, char** argv) {
     if (realtime > 0)
         printf(cpu_pace ? "cpu-pace x%.2f: %.3f s of input dropped" : "realtime x%.2f: %.3f s of input dropped (the plugin behind more than the pipe's 1 s), the plugin's lag at most %.2f s\n",
                realtime, static_cast<double>(rt_dropped) / prate, rt_max_lag);
+    if (!cals.empty()) printf("cal: %zu spans flagged as calibration noise, %.3f s\n", cals.size(), static_cast<double>(cal_total) / prate);
     if (!cuts.empty())
         printf("gaps: %zu cuts, %.3f s of input cut; told the plugin (Info::gaps): %.3f s\n", cut_i, static_cast<double>(cut_total) / prate,
                static_cast<double>(cut_told) / prate);
@@ -3128,7 +3161,7 @@ int main(int argc, char** argv) {
             "usage: %s --info | --serve | --file REC [--rate HZ] [--format cf32|cu8|cs16|wav]\n"
             "          [--offset HZ] [--start S] [--seconds S] [--verbose]\n"
             "          [--opt key=value] [--secret key:label=value] [--audio out.wav] [--plots out.jsonl] [--station LAT,LON]\n"
-            "          [--rf HZ] [--raw] [--quiet] [--gaps g:T:LEN,b:T0:T1:PER_S:L0:L1,seed:N] [--realtime X | --cpu-pace X]\n"
+            "          [--rf HZ] [--raw] [--quiet] [--gaps g:T:LEN,b:T0:T1:PER_S:L0:L1,seed:N] [--cal T0:T1,...] [--realtime X | --cpu-pace X]\n"
             "          [--channels M (every antenna, interleaved) [--channel K (only that one)] [--uca RADIUS_M]]\n"
             "          array plugins: [--channels M] [--all] [--uca RADIUS_M]\n",
             info.name, info.description, argv[0]);
