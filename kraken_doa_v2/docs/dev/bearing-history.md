@@ -6250,6 +6250,60 @@ VFOs (`bhLnVfoSig`) asks the lanes again, debounced (`bhLnOnStatus`).
 **F7.** `bhRpDrawHead` still named the removed earlier row's `old`: every draw of an open file threw (found by
 t_file's no-page-error checks on the tip; the cleanup's smoke test had opened no file).
 
+#### Bearing colours (2026-12-15, work order TL_COLOR)
+
+The user: "add some coloring into the timeline like we have with 'bearing colors' ... identify from the spectrum
+immediately any transmissions that stand out". A switch **Bearing colours** in the window's View menu (`#bh-bc`,
+remembered in `kraken_bh` as `bc`, ON by default; a record without it is on). It is the page's own: it sends nothing
+to the receiver and never touches the spectrum's `BIN_DOA` switch. Its legend is the spectrum's ring (`binDoaRing`)
+with the frame's words (N E S W from north, F R B L relative) and a line saying which frame
+(`#bh-bc-frame`).
+
+**One mapping, the spectrum's.** `bhBrgRgb(b, s)` -> `[r, g, b]` is THE colour function: `b` a bearing in degrees as
+the timeline shows it (0..359, the frame of the graph), `s` a strength 0..1 (a column's heard share, a row's level).
+Its hue is `bhBrgHue(b) = binDoaHue(360 - b)` - the spectrum colours the MUSIC angle (anticlockwise), the timeline a
+clockwise bearing (`bearing_history.cpp frame()`: relative k = 360 - DoA), so a transmitter has the SAME colour in the
+spectrum and on the timeline whenever the timeline shows the frame the spectrum colours by (relative; from north on a
+station with no heading - measured on a real build: below). In another frame (from north with a heading) the hue is
+the bearing as the timeline shows it, and the legend says "Colours from north (frame) - the spectrum colours relative
+bearings". Every coloured part calls it (the lanes, the selected lane's rows and live tail, the waveform strip through
+`bhBrgCss`, the graph through the table `bhBcLut` built from `bhBcRgb()`); the lobe, the peak line, the map's
+playhead, the ID sub-lanes and the overview keep their colours.
+
+**Readability.** The full-strength colour is `binDoaLut` (HSL l 0.55) except hues 230-262 (blue: down to 2.41:1 on
+the lanes' `#0b0f14`), lifted toward white in 1 % steps just to 3:1 - same hue, lighter; 327 of 360 hues are exactly
+the spectrum's (largest channel change 34). This is where "one mapping" and "3:1" meet: the timeline's blues are a
+little lighter than the spectrum's. Strength scales the colour by `0.4 + 0.6 s` (full at s = 1): the faintest column
+(a second heard) still has HSL saturation >= 0.62, never grey. Colour-blind users lose nothing: the bearing is still
+shown by position (the graph) and in the tips; the colours only add.
+
+**What is coloured, with the switch on.**
+- Every lane's row: a column with a block, heard (`act` > 0) and a known bearing (`pk`, the lanes' answer) is
+  `bhBrgRgb(pk, act / 255)`, opaque; a column recorded but not heard stays as before (plain), not known stays hatched,
+  a block dimmed by the filter stays dimmed (`bhLnImg`, its key `:c`). The bearings are asked WITH the lanes'
+  question (`BRG_HIST_LANES:...:P<frame>` with the graph's frame, `bhLnAsk`) - never a question of their own; an
+  answer whose `pkf` is not the frame asked, or not the frame shown, is not drawn (`bhLnPkOk`) and the lanes are asked
+  again when the frame changes (`bhSetFrame`, `bhLnStale`'s `pkq`). Over 2 h the question asks at most 1000 columns
+  (`bhLnColsOf`).
+- The selected lane past the lanes' answer (and over an answer without bearings): its heard rows from the graph's own
+  peaks (`bhLnRowsImg(H, dark, 'c' | 'o')`: `bhBrgRgb(pk * 360 / cols, on / 255)`); the LIVE tail (`bhLt`, the newest
+  rows from the live frames) the same way from the tail's own peak and heard share.
+- The waveform strip (`baWaveDraw`): each envelope column in the colour of the selected lane's bearing at its time
+  (`bhBcSelAt()`: the lanes' `pk`, else the graph's rows, else the live tail's), one path a colour; where no bearing is
+  known the strip's own colour.
+- The graph (`bhImage(..., hk)`): hue from the bin's bearing, brightness from the count - one hue x level table
+  (`bhBcLut`, 360 x 256 words: level 0 the old palette's floor, then floor + (full - floor) x (0.15 + 0.85 (q/255)^0.7));
+  several bins in a pixel take the strongest bin's colour. The live tail's image (`bhLtImg`) the same. The bearing
+  strip beside the graph: its bars in the bins' colours (`bhBcPattern`).
+
+**Off**: every pixel as before - the same questions (no `P`), the same images (t_off: the graph, the waterfall and the
+overview identical pixel for pixel with the base page, at 1600 x 1000 and 2560 x 1440 dpr 2).
+
+**A receiver without `"axis"`** (804a3c4a; the receiver before the lanes' bearings): no `P` question reaches it
+(`bhBcAsk()` = on and `bhStatus.axis >= 1`); the selected lane, the strip and the graph are coloured from the graph's
+own peaks, the other lanes stay plain; the switch's title says the other decimators' colours come with the receiver
+update.
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite
