@@ -87,6 +87,7 @@ constexpr double LOST_GUARD_MS = 20000;
 // a ranging channel whose decoder found no time (frame sync) in this long gives its slot to a
 // ranging newcomer first (victim_of; useless) ...
 constexpr uint64_t DEAD_MS = 60000;
+constexpr double OSNMA_UNKNOWN_MS = 30000;   // (an OSNMA sender not known yet: kept this long - data_keep)
 // ... as one whose ephemeris says unhealthy (decoded within this long; such a satellite takes
 // only a free slot)
 constexpr double UNHEALTHY_KEEP_S = 4 * 3600.0;
@@ -866,7 +867,9 @@ std::string Receiver::worth_note(const Channel& c) const {
 
 double Receiver::shed_rank(const Channel& c) const {
     auto it = fix_worth.find(c.key);
-    return it == fix_worth.end() ? -1000 + c.cn0 : it->second / std::max(1e-4, cost_of(c));
+    // (not in the fix: shed first, weakest first - one whose data is wanted, an OSNMA sender, last of them)
+    if (it == fix_worth.end()) return (data_keep(c.key, c.cn0, c.ms()) ? -500 : -1000) + c.cn0;
+    return it->second / std::max(1e-4, cost_of(c));
 }
 
 std::vector<int> Receiver::shed_order() const {
@@ -885,7 +888,7 @@ std::vector<int> Receiver::shed_order() const {
 int Receiver::slots_used(int* not_in_fix) const {
     int used = 0, nf = 0;
     for (const auto& c : ch) {
-        if (c.st == ChState::IDLE || (c.def->sys == Sys::SBAS && !c.def->in_pvt) || second_sig(*c.def)) continue;   // (trim's count)
+        if (c.st == ChState::IDLE || (c.def->sys == Sys::SBAS && !c.def->in_pvt) || second_sig(*c.def) || data_ch(c)) continue;   // (trim's count)
         used++;
         if (!fix_worth.count(c.key)) nf++;
     }
@@ -1681,15 +1684,22 @@ Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
     // (L1C, L1S) beside them, SEC_SLOTS - past those it counts as the others (and gives way)
     auto geo = [](const SigDef& d) { return d.sys == Sys::SBAS && !d.in_pvt; };
     Channel* slotp = nullptr;
-    int used = 0, geos = 0, secs = 0;
+    int used = 0, geos = 0, secs = 0, datas = 0;
     for (auto& c : ch) {
-        if (c.st != ChState::IDLE) (geo(*c.def) ? geos : second_sig(*c.def) ? secs : used)++;
+        if (c.st != ChState::IDLE) (geo(*c.def) ? geos : second_sig(*c.def) ? secs : data_ch(c) ? datas : used)++;
         else if (!slotp) slotp = &c;
     }
-    used += std::max(0, geos - GEO_SLOTS) + std::max(0, secs - sec_slots());
+    used += std::max(0, geos - GEO_SLOTS) + std::max(0, secs - sec_slots()) + std::max(0, datas - data_slots());
     const bool is_geo = geo(sig_def(t.sig)), is_sec = second_sig(sig_def(t.sig));
+    // (a data slot: an unhealthy OSNMA sender's first; a healthy one's while every sender helps and
+    // no regular slot is free - the share rule left the roof's E27 unsearched, and the KROOT waited)
+    const bool unh = unhealthy(t.key);
+    const bool is_data = sig_def(t.sig).in_pvt && (unh || osnma_need >= 2) && data_keep(t.key, r.cn0);
+    slot_data_ = false;
+    if (slotp && unh && is_data && datas < data_slots()) return slot_data_ = true, slotp;
     if (slotp && ((!is_geo && used < max_ch) || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < sec_slots())))
         return !is_geo && !is_sec && newcomer_waits(t) ? nullptr : slotp;
+    if (slotp && is_data && datas < data_slots()) return slot_data_ = true, slotp;
     // a second signal with no room: the satellites take turns - the one tracked SEC_ROTATE_MS
     // gives way, and waits SEC_AGAIN_MS
     if (is_sec) {
@@ -1726,6 +1736,7 @@ bool Receiver::start_channel(const AcqResult& r, const Target& t) {
     if (!slotp) return false;
     Channel& c = *slotp;
     c = Channel{};
+    c.data_slot = slot_data_;
     const SigDef& d = sig_def(t.sig);
     // FDMA: a channel k a decoder named lately starts with that satellite's
     // key (and its kept ephemeris) - unless its orbit has it below the horizon
@@ -2200,16 +2211,30 @@ bool Receiver::unhealthy(int key) const {
     return it != ctx.eph.end() && it->second.health != 0 && it->second.t_complete >= 0 && ctx.host_t - it->second.t_complete < UNHEALTHY_KEEP_S;
 }
 
+bool Receiver::data_keep(int key, double cn0, double tracked_ms) const {
+    if (osnma_need <= 0 || sat_sys(key) != Sys::GAL) return false;
+    const int s = osnma_sender ? osnma_sender(key) : 1;
+    if (s < 0) return tracked_ms < OSNMA_UNKNOWN_MS;   // (not known yet: its first pages decide)
+    (void)cn0;   // (which ones: the data slots, the strongest - trim drops the weakest past them)
+    return s > 0;
+}
+
 bool Receiver::useless(const Channel& c) const {
     if (c.st != ChState::TRACK || !c.def->in_pvt) return false;
+    // (one kept for its data - data_ch - never: a sender known decodes pages, so it isn't a false
+    // lock, and one not known yet is kept OSNMA_UNKNOWN_MS only)
+    if (data_ch(c)) return false;
     const Eph* e = eph_of(c);
-    if (e) return unhealthy(c.key);
+    if (e) return unhealthy(c.key);   // (unhealthy: no fix part)
     return c.nav && navdec_available(c.sig) && !c.nav->time_known() && c.ms() >= DEAD_MS;
 }
 
 int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
-    // (a satellite whose ephemeris says it is unhealthy: a free slot only - it doesn't go into the fix)
-    if (!sig_def(t.sig).in_pvt || unhealthy(t.key)) return -1;
+    // (a satellite whose ephemeris says it is unhealthy: a free slot only - it doesn't go into the fix -
+    // unless its data is wanted (data_keep: an OSNMA sender): then a slot that gives the fix nothing)
+    if (!sig_def(t.sig).in_pvt) return -1;
+    const bool data_only = unhealthy(t.key);
+    if (data_only && !data_keep(t.key, cn0)) return -1;
     // a satellite that isn't ranging (L1C, L1S) gives way to one that is: the weakest (not a
     // second signal in its own SEC_SLOTS, nor an SBAS GEO - in its own GEO_SLOTS, never past them)
     int v = -1, secs = 0;
@@ -2224,7 +2249,8 @@ int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
     // no time in DEAD_MS of tracking (no frame sync: a false lock) - the weakest
     if (v < 0)
         for (size_t i = 0; i < ch.size(); i++)
-            if (useless(ch[i]) && weaker(i)) v = static_cast<int>(i);
+            if (useless(ch[i]) && !data_ch(ch[i]) && weaker(i)) v = static_cast<int>(i);
+    if (data_only) return v;   // (never a satellite the fix has or will have)
     // else, with several systems, a system short of its share of the slots
     // takes one from a system over its share: its weakest satellite without
     // an ephemeris (it gives the fix nothing yet). The systems sharing them: those with a
@@ -2240,12 +2266,12 @@ int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
             systems++;
         };
         for (const auto& c : ch)
-            if (c.st != ChState::IDLE && c.def->in_pvt) count(c.sys());
+            if (c.st != ChState::IDLE && c.def->in_pvt && !data_ch(c)) count(c.sys());
         count(sig_def(t.sig).sys);
         if (systems > 1) {
-            std::array<int, NUM_SYS> n{};
+            std::array<int, NUM_SYS> n{};   // (a data slot's beside the shares)
             for (const auto& c : ch)
-                if (c.st != ChState::IDLE && c.def->in_pvt) n[static_cast<size_t>(c.sys())]++;
+                if (c.st != ChState::IDLE && c.def->in_pvt && !data_ch(c)) n[static_cast<size_t>(c.sys())]++;
             const int share = max_ch / systems;
             // a satellite without an ephemeris on its way to one (bit / frame sync, tracked under
             // ON_WAY_MS) isn't taken: the every-system sky's first Galileo satellites took four GPS
@@ -2259,12 +2285,15 @@ int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
             // 49 dB-Hz in its pull-in - not "on its way" yet -, went to a cross-correlation; ahead:
             // its C/N0 not known before the search - make_room decides with it)
             auto strong = [&](const Channel& c) { return !ahead && c.cn0 > cn0 + STRONG_DB; };
+            // (nor one kept for its data - an OSNMA sender in a data slot: the share rule's lowest
+            // elevation took the roof's E14 for G04 at 82 s)
+            auto data = [&](const Channel& c) { return data_ch(c); };
             if (n[static_cast<size_t>(sig_def(t.sig).sys)] < share) {
                 // (nor below KEEP_MIN of a system: under four it adds its clock and little else)
                 for (size_t i = 0; i < ch.size(); i++) {
                     const Channel& c = ch[i];
                     if (c.st != ChState::IDLE && c.def->in_pvt && n[static_cast<size_t>(c.sys())] > std::max(share, KEEP_MIN) && !eph_of(c) &&
-                        !on_way(c) && !strong(c) && weaker(i))
+                        !on_way(c) && !strong(c) && !data(c) && weaker(i))
                         v = static_cast<int>(i);
                 }
                 // ... else from a system over its share AND over KEEP_SYS satellites: one without an
@@ -2276,7 +2305,7 @@ int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
                 for (size_t i = 0; v < 0 && i < ch.size(); i++) {
                     const Channel& c = ch[i];
                     if (c.st == ChState::IDLE || !c.def->in_pvt || n[static_cast<size_t>(c.sys())] <= std::max(share, KEEP_SYS) || on_way(c) ||
-                        strong(c))
+                        strong(c) || data(c))
                         continue;
                     double el = 90, dop = 0;
                     const Eph* e = eph_of(c);
@@ -2290,7 +2319,9 @@ int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
                         lv = static_cast<int>(i);
                     }
                 }
-                if (v < 0) v = nv >= 0 ? nv : lv;
+                // (not while the CPU is tight: High's G08, in the fix, gave its slot to C23 and the
+                // governor released C23 0.1 s later - its 36 ms per s the dearest not in the fix)
+                if (v < 0) v = nv >= 0 ? nv : cpu_tight ? -1 : lv;
             }
         }
     }
@@ -2307,7 +2338,7 @@ int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
         for (size_t i = 0; i < ch.size(); i++) {
             const Channel& c = ch[i];
             if (c.st == ChState::TRACK && c.def->in_pvt && c.sys() == sy && (ahead || c.ms() >= REPLACE_MIN_MS) && !eph_of(c) &&
-                c.cn0 + REPLACE_DB <= cn0 && weaker(i))
+                c.cn0 + REPLACE_DB <= cn0 && !data_ch(c) && weaker(i))
                 v = static_cast<int>(i);
         }
     }
@@ -2321,15 +2352,15 @@ void Receiver::trim() {
     // (max_ch / systems, victim_of's) its weakest without an ephemeris, else its lowest
     auto geo = [](const SigDef& d) { return d.sys == Sys::SBAS && !d.in_pvt; };
     for (;;) {
-        int used = 0, geos = 0, secs = 0;
+        int used = 0, geos = 0, secs = 0, datas = 0;
         std::array<int, NUM_SYS> n{};
         int systems = 0;
         for (const auto& c : ch) {
             if (c.st == ChState::IDLE) continue;
-            (geo(*c.def) ? geos : second_sig(*c.def) ? secs : used)++;
-            if (c.def->in_pvt && !n[static_cast<size_t>(c.sys())]++) systems++;
+            (geo(*c.def) ? geos : second_sig(*c.def) ? secs : data_ch(c) ? datas : used)++;
+            if (c.def->in_pvt && !data_ch(c) && !n[static_cast<size_t>(c.sys())]++) systems++;
         }
-        if (used + std::max(0, geos - GEO_SLOTS) + std::max(0, secs - sec_slots()) <= max_ch) return;
+        if (used + std::max(0, geos - GEO_SLOTS) + std::max(0, secs - sec_slots()) + std::max(0, datas - data_slots()) <= max_ch) return;
         const int share = max_ch / std::max(1, systems);
         int v = -1, over = 0;
         double low = 91;
@@ -2341,16 +2372,16 @@ void Receiver::trim() {
         if (gov_trim)
             for (size_t i = 0; i < ch.size(); i++) {
                 const Channel& c = ch[i];
-                if (c.st == ChState::IDLE || !c.def->in_pvt || geo(*c.def) || second_sig(*c.def)) continue;
+                if (c.st == ChState::IDLE || !c.def->in_pvt || geo(*c.def) || second_sig(*c.def) || data_ch(c)) continue;
                 const double k = shed_rank(c);
                 if (k < gk) gk = k, gv = static_cast<int>(i);
             }
         for (size_t i = 0; i < ch.size(); i++) {
             const Channel& c = ch[i];
             if (c.st == ChState::IDLE) continue;
-            const bool g = geo(*c.def), s = !g && second_sig(*c.def);
-            if (g || s) {
-                if (!((g && geos > GEO_SLOTS) || (s && secs > sec_slots()))) continue;
+            const bool g = geo(*c.def), s = !g && second_sig(*c.def), dc = !g && !s && data_ch(c);
+            if (g || s || dc) {
+                if (!((g && geos > GEO_SLOTS) || (s && secs > sec_slots()) || (dc && datas > data_slots()))) continue;
                 if (v < 0 || over < 1000 || c.cn0 < ch[static_cast<size_t>(v)].cn0) v = static_cast<int>(i), over = 1000;
                 continue;
             }
@@ -2388,14 +2419,16 @@ bool Receiver::room_for(const Target& t) const {
     // could replace (one without a message, or 6 dB weaker)
     // (a second signal: its SEC_SLOTS, or the turn of the one tracked longest)
     auto geo = [](const SigDef& d) { return d.sys == Sys::SBAS && !d.in_pvt; };
-    int used = 0, geos = 0, secs = 0;
+    int used = 0, geos = 0, secs = 0, datas = 0;
     bool idle = false;
     for (const auto& c : ch) {
-        if (c.st != ChState::IDLE) (geo(*c.def) ? geos : second_sig(*c.def) ? secs : used)++;
+        if (c.st != ChState::IDLE) (geo(*c.def) ? geos : second_sig(*c.def) ? secs : data_ch(c) ? datas : used)++;
         else idle = true;
     }
-    used += std::max(0, geos - GEO_SLOTS) + std::max(0, secs - sec_slots());
+    used += std::max(0, geos - GEO_SLOTS) + std::max(0, secs - sec_slots()) + std::max(0, datas - data_slots());
     const bool is_geo = geo(sig_def(t.sig)), is_sec = second_sig(sig_def(t.sig));
+    // (an unhealthy satellite whose data is wanted: a data slot - its C/N0 unknown before the search)
+    if (idle && sig_def(t.sig).in_pvt && (unhealthy(t.key) || osnma_need >= 2) && data_keep(t.key, 99) && datas < data_slots()) return true;
     if (idle && ((!is_geo && used < max_ch) || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < sec_slots())))
         return is_geo || is_sec || !newcomer_waits(t);
     if (is_sec) return sec_turn(ch) >= 0;
@@ -2674,7 +2707,7 @@ void Receiver::acquisition() {
         acq_want_ = 0;
         return;
     }
-    // the CPU budget, in FFTs per second of input: 6x for a list's first two
+    // the CPU budget, in FFTs per second of input: 6x (cold_x) for a list's first two
     // passes and while fewer than 4 satellites are tracked (a cold start: the
     // sooner a satellite is tracked, the sooner its subframe 1 comes). Several
     // lists share it by their acq_share, each saving up its own credit - the
@@ -2724,7 +2757,7 @@ void Receiver::acquisition() {
         if (!wants[j] || (!solo && !(shares > 0))) continue;
         // (a list whose passes are the audit's - no slot for its satellites -: the cold start's 6x for
         // its first such pass only; every quick sweep at 6x would hold the budget 6x for good)
-        double budget = (ntrk < 4 || (L.pass < 2 && L.audit_passes == 0)) ? 6 * acq_budget : acq_budget;
+        double budget = (ntrk < 4 || (L.pass < 2 && L.audit_passes == 0)) ? cold_x * acq_budget : acq_budget;
         if (!solo && L.lead != Sig::GPS_CA) budget *= share_of(L) / shares;
         L.credit += dt * budget;
         L.credit = std::min(L.credit, std::max(2 * budget, std::max(12000.0, 1.1 * L.max_cost)));   // (its largest search fits)
@@ -2800,6 +2833,7 @@ void Receiver::acquisition() {
         const double cost = Acquirer::cost(KR, 1000, 1, ns, Acquirer::components(r.t.sig));
         if (LR->credit < cost) return;
         LR->credit -= cost;
+        acq_units += cost;
         reacq_.erase(reacq_.begin());
         AcqResult a;
         acq_.search(r.t.sig, r.t.prn, acq_buf_.data(), KR, r.fc, 1000, &a);
@@ -2890,6 +2924,7 @@ void Receiver::acquisition() {
         if (L->credit < cost) return;
         L->i++;
         L->credit -= cost;
+        acq_units += cost;
         turn_ = (Lj + 1) % lists_.size();
         AcqResult r;
         acq_.search(tg.sig, tg.prn, acq_buf_.data(), Kp, centre_of(tg), span, &r, -1, 3.5, Kcp);
@@ -2915,6 +2950,7 @@ void Receiver::acquisition() {
     const double cost = Acquirer::cost(Kw, span2, 1, ns, comps);
     if (L2->credit < cost) return;
     L2->credit -= cost;
+    acq_units += cost;
     const double Ls = c->chips / c->code_rate * FS;
     const double x = c->t_epoch - static_cast<double>(acq_t0_);
     const double code0 = x - std::floor(x / Ls) * Ls;
@@ -3017,6 +3053,7 @@ void Receiver::acquisition_multi(double now) {
     auto take = [&](AcqList& L, double cost) {
         if (L.credit < cost) return false;
         L.credit -= cost;
+        acq_units += cost;
         return true;
     };
     // 1. a satellite lost a moment ago: 10 ms, +-1 kHz around its Doppler (its list's credit) -
@@ -3047,7 +3084,10 @@ void Receiver::acquisition_multi(double now) {
     // 2. a second-signal search of a tracked ranging satellite (spoofing check), every
     // 2.5 s - one short of its list's credit waits for it (the list counts as wanting
     // the budget meanwhile: acquisition())
-    if (now >= second_next_ms_) {
+    // (a cold start - no fix yet -: the passes before the second signals and the audit; they come
+    // back with the first fix)
+    const bool cold = fix_worth.empty();
+    if (now >= second_next_ms_ && !cold) {
         const Channel* c = second_pick(now);
         AcqList* L2 = c ? list_of(c->sig) : nullptr;
         if (!c || !L2) {
@@ -3085,7 +3125,7 @@ void Receiver::acquisition_multi(double now) {
     }
     // 2b. the audit's satellites (audit_mem_): each found again every AUDIT_EVERY_MS around its
     // last carrier - its signature kept fresh (its list's credit); one with a slot by then is tracked
-    {
+    if (!cold) {
         AuditMem* due = nullptr;
         for (auto it = audit_mem_.begin(); it != audit_mem_.end();) {
             AuditMem& e = it->second;
@@ -3415,7 +3455,11 @@ void Receiver::run_job() {
 //  S2 a ranging satellite found while a slot is held by a ranging one that gives the fix nothing
 //     (unhealthy, or no data's time in DEAD_MS) or a second signal past its slots gets a slot - and
 //     never by dropping a healthy satellite with an ephemeris then
-//  S3 a satellite whose ephemeris says unhealthy takes no one's slot
+//  S3 a satellite whose ephemeris says unhealthy takes no one's slot - unless its data is wanted
+//     (data_keep: an OSNMA sender), and then only one that gives the fix nothing
+//  S6 a satellite whose data is wanted (unhealthy, among the osnma_want strongest Galileo E1 ones -
+//     the roof's E14 / E18 pair) never gives its slot to a newcomer; one found gets a slot while
+//     one gives the fix nothing
 //  S4 a GEO never takes a ranging satellite's slot, nor the one whose corrections the fix uses
 //  S5 a satellite slot_for gives a slot was searched: room_for said so before
 bool Receiver::slots_selftest(std::string* why) {
@@ -3433,6 +3477,7 @@ bool Receiver::slots_selftest(std::string* why) {
     for (int trial = 0; trial < 1200; trial++, trials++) {
         const int kind = trial % 5;   // 0 roof, 1 poor, 2 GPS + SBAS alone, 3 outage, 4 jammer
         Receiver rx;
+        rx.osnma_need = (trial / 15) % 3;   // (0 osnma off, 1 the chain in force, 2 every sender helps)
         rx.max_ch = kind == 1 ? 8 : (trial / 5) % 3 == 0 ? 8 : (trial / 5) % 3 == 1 ? 12 : 16;
         std::array<bool, NUM_SYS> on{};
         on.fill(kind != 2);
@@ -3463,6 +3508,12 @@ bool Receiver::slots_selftest(std::string* why) {
             Sat& u = sky[static_cast<size_t>(I(0, static_cast<int>(sky.size()) - 1))];
             u.unhealthy = sig_def(u.sig).in_pvt;
         }
+        if (rx.osnma_need > 0 && I(0, 1) == 0)   // (the roof's unhealthy Galileo pair, strong ones)
+            for (Sat& x : sky)
+                if (x.sig == Sig::GAL_E1 && I(0, 2) == 0) {
+                    x.unhealthy = true;
+                    x.cn0 = U(40, 52);
+                }
         // the GEO whose corrections the fix uses (one of the sky's, or none)
         int corr = 0;
         for (const Sat& x : sky)
@@ -3504,11 +3555,14 @@ bool Receiver::slots_selftest(std::string* why) {
                     int key;
                     const SigDef* def;
                     bool healthy_eph, spare;   // (spare: gives the fix nothing - useless, or not ranging)
+                    bool data;                 // its data wanted (data_keep), unhealthy
                 };
                 std::vector<Snap> before;
                 for (const auto& q : rx.ch)
                     before.push_back({q.st, q.key, q.def, q.st != ChState::IDLE && rx.eph_of(q) && !rx.unhealthy(q.key),
-                                      q.st != ChState::IDLE && (rx.useless(q) || !q.def->in_pvt)});
+                                      q.st != ChState::IDLE && (rx.useless(q) || !q.def->in_pvt),
+                                      rx.data_ch(q)});
+                const bool keep_new = x.unhealthy && rx.data_keep(t.key, cn0);
                 const bool ahead = rx.room_for(t);
                 AcqResult r;
                 r.sig = x.sig;
@@ -3539,8 +3593,15 @@ bool Receiver::slots_selftest(std::string* why) {
                             *why = b;
                             return false;
                         }
+                        // S6
+                        if (v.data) {
+                            snprintf(b, sizeof b, "trial %d: %s took the slot of %s, whose data is wanted (OSNMA)", trial, sig_name(t.key, d).c_str(),
+                                     sig_name(v.key, *v.def).c_str());
+                            *why = b;
+                            return false;
+                        }
                         // S3
-                        if (x.unhealthy) {
+                        if (x.unhealthy && (!keep_new || !v.spare)) {
                             snprintf(b, sizeof b, "trial %d: unhealthy %s took %s's slot", trial, sig_name(t.key, d).c_str(), sig_name(v.key, *v.def).c_str());
                             *why = b;
                             return false;
@@ -3562,6 +3623,7 @@ bool Receiver::slots_selftest(std::string* why) {
                     c->pms = d.period_ms;
                     c->carrier_hz = t.carrier_hz;
                     c->st = ChState::TRACK;
+                    c->data_slot = rx.slot_data_;
                     c->cn0 = cn0;
                     c->ep = static_cast<uint64_t>(U(0, 150000)) / static_cast<uint64_t>(d.period_ms);
                     c->nav = make_navdec(t.sig, t.key, t.prn, &rx.ctx);
@@ -3570,6 +3632,11 @@ bool Receiver::slots_selftest(std::string* why) {
                         e.t_complete = rx.ctx.host_t;
                         rx.ctx.eph[t.key] = e;
                     }
+                } else if (d.in_pvt && keep_new && spare && !rx.newcomer_waits(t)) {
+                    // S6: an OSNMA sender whose data is wanted refused while a slot gives the fix nothing
+                    snprintf(b, sizeof b, "trial %d: %s (unhealthy, OSNMA wanted) got no slot while one gives the fix nothing", trial, sig_name(t.key, d).c_str());
+                    *why = b;
+                    return false;
                 } else if (d.in_pvt && !x.unhealthy && spare && !rx.newcomer_waits(t)) {
                     // S2: a ranging newcomer refused while a useless channel / a spare second signal held a slot
                     snprintf(b, sizeof b, "trial %d: %s (%.0f dB-Hz) got no slot while one gives the fix nothing", trial, sig_name(t.key, d).c_str(), cn0);
@@ -3577,15 +3644,16 @@ bool Receiver::slots_selftest(std::string* why) {
                     return false;
                 }
                 // S1
-                int g = 0, u = 0, sc = 0;
+                int g = 0, u = 0, sc = 0, dt = 0;
                 for (const auto& q : rx.ch) {
                     if (q.st == ChState::IDLE) continue;
                     if (geo(q)) g++;
                     else if (!q.def->in_pvt) sc++;
+                    else if (rx.data_ch(q)) dt++;
                     else u++;
                 }
-                if (g > GEO_SLOTS || u + std::max(0, sc - SEC_SLOTS) > rx.max_ch) {
-                    snprintf(b, sizeof b, "trial %d: %d GEOs, %d others (max_ch %d)", trial, g, u + std::max(0, sc - SEC_SLOTS), rx.max_ch);
+                if (g > GEO_SLOTS || u + std::max(0, sc - SEC_SLOTS) + std::max(0, dt - rx.data_slots()) > rx.max_ch) {
+                    snprintf(b, sizeof b, "trial %d: %d GEOs, %d others, %d data (max_ch %d, data slots %d)", trial, g, u + std::max(0, sc - SEC_SLOTS), dt, rx.max_ch, rx.data_slots());
                     *why = b;
                     return false;
                 }
@@ -3600,7 +3668,7 @@ bool Receiver::slots_selftest(std::string* why) {
 }
 
 namespace {
-const SelftestReg slots_test("receiver: slot rules (randomized skies, S1-S5)", &Receiver::slots_selftest);
+const SelftestReg slots_test("receiver: slot rules (randomized skies, S1-S6)", &Receiver::slots_selftest);
 const SelftestReg doppler_test("receiver: Doppler bound (randomized skies and oscillators)", &Receiver::doppler_selftest);
 }
 

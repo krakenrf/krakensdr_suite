@@ -285,7 +285,17 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   s (their subframes found again). Cut
   5-50 ms at 5 a second for 30 s: the fix in 21 of 26 s, 5.0 satellites (10 of
   26, 2.3 before); at 20 a second for 60 s (21 s of 60 cut): 17 of 38 s (0
-  before). A gap upstream of the host (heimdall's) isn't told: three or more
+  before). Calibration bursts (heimdall's noise source, ~1.05 s every 301 s
+  in coherent mode): a span the host flags (`Host::calibrating()`, wire CAL)
+  is coasted exactly as a told gap - loops frozen, NCOs running, no lock or
+  C/N0 verdict, the navigation decoders told of erasures (`bad_`, epoch()).
+  The key-window tap capture (bursts at 162.4 / 463.5 s found by their power
+  step; the offline host's `--cal 162.40:163.50,463.45:464.55`): flagged, E21
+  (35-38 dB-Hz) keeps its lock through both - one half-cycle slip after the
+  first -, no row lost, the fix 13 throughout; unflagged (as on a tap
+  capture), E21 / E26 / E27 / E15 lose their secondary code at each burst,
+  E21 is reacquired at 164 s, E15's row goes lost, the fix 13 -> 11. A gap
+  upstream of the host (heimdall's) isn't told: three or more
   satellites lost within one loss window count as one (`gap_within`, the
   monitor's and the spoofing checks' question "was there a gap lately").
 - **Doppler bound**: once a fix knows the oscillator's offset, a find whose
@@ -303,7 +313,13 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   row's last values for up to 10 minutes. A row now says "lost" and goes 30
   s after its channel ends; a channel that tracks but gives the fix nothing
   for 60 s (no data time: the longest time to data measured was 46 s) gives
-  its slot to a satellite found.
+  its slot to a satellite found. An unhealthy satellite still worth its
+  DATA is not one of them: a Galileo satellite sending OSNMA (the DSM-KROOT
+  / PKR blocks and TESLA keys are the same on every sender, an unhealthy
+  one's too) keeps a data slot beside the `cpu` level's slots - one, two
+  while every sender helps (no key / chain yet) - out of no fix satellite's
+  slot (the roof's E14, the strongest sender, was dropped 0.23 s after its
+  ephemeris said unhealthy, and the KROOT never completed).
 - **CPU governor**: the decoder keeps up with real time on the machine it
   runs on. Its load is the wall time it takes per second of input (0.5 s
   windows, smoothed): its own CPU time while it has the core, more when other
@@ -330,6 +346,28 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   the decoder needs 92 % of real time - it sheds work to keep up"), the debug
   log each change of more than the searches' share (that moves ~10 times a
   minute at a Pi's pace: at most every 30 s), `GNSS_TRACE` the load.
+  A spike is not a starvation: a page client connecting preempts the
+  decoder for a second or two, which the pipe's 1 s absorbs - over real time
+  for less than 3 s (6 windows) with at most one gap the host told of, it
+  sheds only what costs no fix (searches, second signals, audit) and gives
+  them back when the load is gone; slots go only when it stays behind (6
+  windows, or a second told gap within 4 s), each cut sized by the smoothed
+  overload, every 2 s while it lasts. Under 35 % (a machine plainly free
+  again) it gives back 3 s after the last gap, not 10, with the searches at
+  once at Normal's whole budget. It learns what the machine carries: a slot
+  shed within 4 minutes of a give-back (and of the shed before), on its own
+  CPU and not a neighbour's, stops later give-backs of what that give-back
+  gave - slots at the level that last held a minute, the searches' share,
+  the audit or the second signals - retried one step every 10 minutes, all
+  at once when each signal's measured cost falls to 70 % of what it was.
+  High sheds its searches only down to Normal's budget, then the second
+  signals and the audit, then the searches on (its 10 % floor is Normal's
+  work, not 10 % of its 5000 FFT/s); while anything is shed no satellite in
+  the fix gives its slot to a newcomer (G08 went for C23 and the governor
+  released C23 0.1 s later). After a band / window change or a reset the
+  searches' cold-start 6x is only what the machine is known to carry: the
+  tracking's load and the searches' measured CPU per FFT leave room for (a
+  new process starts at 6x: nothing is known yet).
   Input that comes faster than the wall clock (an offline test fed as fast
   as the decoder takes it; its ~30 s average over 1.05x real time - live
   input comes at 1.00x, 1.03x while a stalled pipe drains) isn't governed -
@@ -975,6 +1013,72 @@ the I/NAV decoder, `osnma.cpp` / `crypto.cpp` the authentication.
   - **State**: the engine (keys, chain, PKID floors, what is authenticated)
     lives in `NavCtx::kept_state` - a decoder reset (a retune, RESET) doesn't
     lose it; `osnma` off only stops feeding it
+  - **Chain expiry** ([SIS] 5.5.3): a TESLA chain is dropped once the NMA
+    header has carried ANOTHER CID for 15 min - minutes with no OSNMA
+    received at all (the one satellite sending it set or lost) don't count;
+    and a DSM-KROOT repeat whose chain is gone (dropped meanwhile) brings it
+    back. Until 2026-12-16 15 min without any OSNMA sub-frame dropped the
+    chain in force and the repeats only re-checked the status: a 34 h live run
+    on the roof read "stale (no recent KROOT) · PKID 2, chain -1" beside 3334
+    tags verified (about an hour's worth at 3-4 senders: most likely the hour
+    after one DSM-PKR window, then nothing - not proven on that run's data).
+    Test: `tools/osnma_replay.cpp` feeds the engine a decoder's page log
+    (`GNSS_OSNMA_PAGES=<file>`) again, with OSNMA zeroed on every page for a
+    stretch: a generated 5-satellite sky (1500 s, the test chain) zeroed from
+    250 to 1200 s - before, chain -1 from the 15th minute on and no tag after
+    OSNMA came back (135 tags at the end); now the chain is kept and the tags
+    resume (290 at the end, 0 failed); each half of the fix alone recovers it
+    (the repeat alone at the next DSM-KROOT, +130 s). Unchanged without the
+    gap (1275 tags, both builds)
+  - **Status ("OSNMA" fact) and the public key's 6-hour wait**: OSNMA comes
+    from a subset of the Galileo satellites ([SIS] 1: on the roof 1-3 of the
+    3-5 tracked; E07 / E08 send none). A receiver needs the public key first,
+    and the key is broadcast only in the DSM-PKR: for 30 min every 6 h,
+    starting 00:00, 06:00, 12:00 and 18:00 GST (GPS time, UTC + 18 s; [SIS]
+    5.4). The rest of the time the satellites send the DSM-KROOT, which can't
+    be checked without the key. So a receiver started just after a window
+    waits up to 5.5 h before anything can be authenticated. The fact says
+    what it has and what it waits for: "waiting for the public key - the
+    public key is broadcast 30 min every 6 h: next at 18:00 GST, in 4 h 38
+    min · DSM-KROOT complete, needs PKID 2 · 2 satellite(s) sending OSNMA: E02
+    E14" (the senders named while 8 or fewer)
+    (in the window: "being broadcast now (until 12:30 GST): DSM-PKR 5 of 13
+    blocks"); "public key held, waiting for the key chain: DSM-KROOT 5 of 8
+    blocks · ..."; "suspended: the key chain's status not re-checked for N min
+    (a DSM-KROOT is needed hourly) - ..." (was "stale (no recent KROOT)").
+    One block per satellite per 30 s sub-frame: a DSM-KROOT of 8 blocks takes
+    4 min from one sender with no lost sub-frame (the roof capture, 2026-12-16:
+    E02 at 31 dB-Hz alone, blocks 2 and 3 short of a byte after 20 min; with
+    E14 and E27 as well, complete at 245 s). " · PKID p, chain c" only with a
+    chain; "PKID p" alone otherwise (was "chain -1")
+  - **What OSNMA needs on a real sky** (the roof, one L-band patch on CH0,
+    two tap captures of 2026-12-15, decoded offline at 35fbdf1e):
+    - The public key comes only in the 30-minute windows from 00:00, 06:00,
+      12:00 and 18:00 GST (GPS time, about UTC + 18 s). Within a window the
+      satellites alternate the DSM-PKR (13 blocks, about 5 min per pass)
+      with the DSM-KROOT (8 blocks, about 4 min). Each satellite sends one
+      block per 30 s, and satellites in step with each other send the same
+      block.
+    - A receiver that is running when a window opens needs one clean 5-min
+      DSM-PKR pass for the key. Started inside one, as in the capture (12
+      min into the 18:00 window, 4 satellites sending OSNMA: E13, E21, E26,
+      E27): key verified after 11 min (652 s), key chain 30 s later, all 4
+      satellites authenticated at 683 s, 281 tags by 21 min, none failed.
+      The first pass missed 2 of the 13 blocks, the second pass completed
+      them.
+    - The key chain's root (DSM-KROOT) takes about 4 min from one sender
+      that loses no page. In the 13:15 UTC capture (outside any window) one
+      weak sender (E02, 31 dB-Hz) did not complete it in 20 min: 2 bytes
+      were missing. With three senders (E02, E14, E27) it was complete after
+      245 s. Without a key from the window, nothing authenticates either way.
+    - Coherent mode's calibration noise bursts (every ~301 s) cost every
+      satellite one page of the 30 s sub-frame they fall in. In the window
+      capture that cost the first pass its 2 blocks (one 2 bytes short, one
+      lost when E21 lost lock), which delayed the key by about 5 min.
+    - With ONE antenna, coherent mode gains nothing. Independent mode has no
+      calibration bursts: the field measured it on this roof with no
+      dropped input and 10 satellites in the fix (the orchestrator's field
+      run, 2026-12-15).
   - **Time source** (`osnma_cold_start`): OSNMA needs a coarse receiver time
     within 15 s to stop replay. Live, that is the PC clock (NTP; `pc_clock`).
     Playing a recording, the wall clock is not the scene time - set
@@ -2546,11 +2650,44 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
 
   The governor at X = 2.5, five antennas: 4 slots shed and 5 given back in
   600 s, none from the fix. With `cpu` 2 (16 slots) at X = 2 it never
-  settles: 44 slots shed (22 from the fix), 23 given back in 600 s - a Pi 5
-  with five antennas runs `cpu` Normal. The Pi itself (3eb6f51f, 20 minutes
-  from a cold start, five tuners): 0.36 M samples dropped in the first 200 s
-  and none after (146.5 M before), first fix 33 s (218 s), 11-12 satellites
-  from 2 minutes on (8), HDOP 1.1-1.2 (1.4-1.9).
+  settled at first: 44 slots shed (22 from the fix), 23 given back in 600 s,
+  a worse fix than Normal's. With the learnt ceilings, High's searches shed
+  only to Normal's budget before its second signals, and no fix satellite
+  swapped while the CPU is tight (follow-up, same run, both levels at the
+  same time on the busy desktop): from 2 minutes on High 13.8 satellites in
+  the fix, HDOP median 1.20, 0 shed from the fix; Normal 11.0, 1.38, 0. The
+  Pi itself (3eb6f51f, 20 minutes from a cold start, five tuners): 0.36 M
+  samples dropped in the first 200 s and none after (146.5 M before), first
+  fix 33 s (218 s), 11-12 satellites from 2 minutes on (8), HDOP 1.1-1.2
+  (1.4-1.9). `cpu` 2 on the Pi 5 with one receiving antenna (58dee9e4): 20
+  tracked, 15-16 in the fix (6 GPS, 3-4 Galileo, 3 B1C, 3 QZSS), HDOP 1.1,
+  1.76 Gcyc/s against ~1.15 at Normal.
+- **Spikes and starvation** (`--realtime 1`, the decoder pinned to one core
+  with four busy loops on it): a 1.5 s burst every 60 s (a page client
+  connecting) - before, 5 bursts cost the fix -1 to -8 satellites, 7-11
+  shed from the fix, 0.35-1.75 s of input cut; now 0 shed, -1 at 4 of 5
+  bursts (back in 2 s), no input cut. 180 s starved: back to the fix's size
+  18 s after the end (30 s with e701805e, 47 s with 58dee9e4 - the summary
+  first read the trace's input time as plugin time: "54 s" / "95 s" were
+  24 / 48 s of cut input too many); the split: 10 s waiting for 10 s
+  without a gap, ~8 s of searches ramping from 40 %, ~10 s from a
+  satellite's reacquisition to its next subframe's TOW (its ephemeris is
+  kept) - the first two are cut (3 s, searches at once at Normal's full),
+  the third bounds it: a satellite rejoins at its next time of week.
+- **B1I on the Pi** (58dee9e4, the field's run): first fix 34 s, 10-11
+  BeiDou in the fix with the D2 GEOs C01 / C03 / C04 and IGSO C08, HDOP
+  0.9-1.0, no "no slot" lines, scatter 4.2 m median - the slot rules hold
+  on that band. **G1**: 33-52 dB-Hz, ephemerides in 24 s, 1-3 satellites in
+  a window - never a fix; the Fix row says so now (too few satellites, the
+  window's 4 frequency channels) instead of "waiting for ephemerides".
+- **E30 at High** on the 200 s capture (74 % of the time in the fix before,
+  then never found): not the Doppler bound (its two searches passed it),
+  not the budget - two pass-0 searches at 12 s / 44 s missed it at ~34
+  dB-Hz, and from 40 s on Galileo held its share (4 of 16 over 4 systems)
+  while GPS had 7: no slot it could get, so not searched. Before, a GEO gave
+  it its slot (GEOs now hold their own). First come first served beyond the
+  shares is the rule; at Normal the same rule gave G02's slot (GPS 7 -> 6)
+  to a third BeiDou (2 -> 3: one equation more), HDOP 1.41 -> 1.16.
 - **Gaps** and the **CPU governor**: *Weak signals* above.
 
 ## Limits
@@ -2825,6 +2962,18 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   time comes from the signal itself, so OSNMA can't catch a replay at all
 - The debug playback loops: OSNMA authenticates in the first pass only (after
   the seam the signal's time is 200 s back)
+- A public key verified once is lost when the plugin process restarts (the
+  engine lives in `kept_state`, which survives a reset or retune but not a
+  restart). The receiver then waits for the next DSM-PKR window again, up to
+  5.5 h. The SDK has no place for a plugin to keep state. A possible host
+  feature, not built: the plugin stores the verified DSM-PKR's content (NPKT,
+  NPKID, the key, MID, the 4 Merkle nodes) and each root's PKID floor through
+  an SDK call pair (e.g. `host.state_put(name, bytes)` / `state_get`, kraken_doa
+  writing a small cwd-relative file per plugin). At start the plugin feeds it
+  to `Engine::add_public_key()`, which checks the Merkle proof against the
+  compiled-in root again and refuses a PKID below the floor ([RG] 3.2 allows
+  "a previously stored Public Key"; [RG] 4.2.2). A changed file then can't
+  add a key, so the trust model stays the same
 - Blind Galileo searches beside every other system share the search budget:
   in a cold start with every system on, satellites under ~36 dB-Hz wait for
   the deep pass - turn off the systems not in view

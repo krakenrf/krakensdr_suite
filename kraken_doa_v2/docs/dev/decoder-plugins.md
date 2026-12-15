@@ -41,7 +41,14 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   it refused (`Runner::gap_pending`, the same count as `dropped`) and, for such a plugin
   only, the blocks `DigitalDecoder::enqueue` dropped (a jump of the VFO stream position,
   `Runner::pos_next`, added to `dropped` too); cleared by RESET and a new process; the
-  offline host's `--gaps` cuts its input the same way; heimdall's 8091 drops aren't seen) / trunked systems, for trunk following
+  offline host's `--gaps` cuts its input the same way; kraken_doa's own raw-packet drops -
+  `RawDataBuffer` full / stale, the decimation thread's > 1500 ms stale - count their
+  samples per channel (`take_samples_dropped`) and every active VFO's `stream_pos` advances
+  over what they would have given (`DecimatorInstance::advance_over_lost`, the remainder kept
+  per VFO), so they arrive as the same jump - a B1I run's 262 "Dropped (full)" packets reached
+  no plugin before; positions then are the input's, and talker DoA / MUSIC frame positions /
+  pos_map start over at the jump as at a queue drop; retune skips aren't drops; heimdall's
+  8091 drops aren't seen) / trunked systems, for trunk following
   (2026-11-20; `Info::trunking`, `--info` "trunking", `list_json`
   "trunking"): trunk_system (`kp::TrunkSystem` key / name / site / control,
   wire TRUNK_SYSTEM 43), trunk_channel / control_channel / grant_end

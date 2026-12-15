@@ -737,6 +737,15 @@ private:
         std::memcpy(of, odd + 18, 40);
         bits_pack(of, 40, p.osnma.data());
         p.rx_gst = rx_gst_now(*ctx);
+        // GNSS_OSNMA_PAGES=<file>: every page given to the engine, for tools/osnma_replay.cpp (offline)
+        static FILE* const page_log = getenv("GNSS_OSNMA_PAGES") ? fopen(getenv("GNSS_OSNMA_PAGES"), "w") : nullptr;
+        if (page_log) {
+            fprintf(page_log, "P %d %lld %.3f %.3f ", p.svid, static_cast<long long>(p.gst), p.rx_gst, ctx->host_t);
+            for (uint8_t v : p.word) fprintf(page_log, "%02X", v);
+            fputc(' ', page_log);
+            for (uint8_t v : p.osnma) fprintf(page_log, "%02X", v);
+            fputc('\n', page_log);
+        }
         os.eng->add_page(p);
     }
 
@@ -1004,6 +1013,15 @@ bool osnma_off(const NavCtx& ctx) {
     auto it = ctx.opt.find("osnma");
     return it != ctx.opt.end() && it->second == "0";
 }
+int sends_osnma(const NavCtx& ctx, int prn) {
+    const OsnmaState* os = find_osnma(ctx);
+    return os && os->eng ? os->eng->sends_osnma(prn) : -1;
+}
+int osnma_needs_data(const NavCtx& ctx) {
+    if (osnma_off(ctx)) return 0;
+    const OsnmaState* os = find_osnma(ctx);
+    return os && os->eng ? os->eng->needs_data() : 2;
+}
 void osnma_root_changed(NavCtx& ctx) {
     OsnmaState& os = osnma_state(ctx);
     auto it = ctx.opt.find("osnma_root");
@@ -1115,6 +1133,13 @@ constexpr double KEY_GAP_S = 120;      // TESLA keys verified with no longer gap
 // satellites taking up OSNMA, page 1 - otherwise ~0.5 %, spread over the pages
 constexpr int WITHHELD_SFS = 10, WITHHELD_MIN = 6;
 constexpr double WITHHELD_FRAC = 0.5;
+
+// printf into a std::string (the status line's parts)
+template <class... A> std::string fmtv(const char* f, A... a) {
+    char b[320];
+    snprintf(b, sizeof b, f, a...);
+    return b;
+}
 
 void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, std::string>>* facts) {
     using namespace osnma;
@@ -1306,19 +1331,56 @@ void osnma_tick(NavCtx& ctx, bool galileo, std::vector<std::pair<std::string, st
         }
     }
     if (facts) {
+        // what is being collected, what it waits for, and from how many satellites (OSNMA comes
+        // from a subset of the Galileo satellites, [SIS] 1: on the roof's sky 1-3 of the 3-5 tracked)
+        auto blocks = [](const char* what, int have, int nb) {
+            if (nb && have >= nb) return fmtv("%s complete", what);
+            return nb ? fmtv("%s %d of %d blocks", what, have, nb) : fmtv("%s %d block(s)", what, have);
+        };
+        // which satellites send it, named while the list is short (the page and the log said only how many)
+        std::string senders = s.sv_osnma_10min ? fmtv("%d satellite(s) sending OSNMA", s.sv_osnma_10min)
+                                               : std::string("no satellite sending OSNMA in 10 min");
+        if (s.sv_osnma_10min > 0 && s.sv_osnma_10min <= 8) {
+            senders += ":";
+            for (int sv = 1; sv < 64; sv++)
+                if ((s.sv_osnma_10min_mask >> sv) & 1u) senders += fmtv(" E%02d", sv);
+        }
         std::string st;
         if (s.alert) st = "⚠ Alert Message - OSNMA stopped";
         else if (s.dont_use) st = "Don't use (authentication unavailable)";
-        else if (s.nma_stale) st = "stale (no recent KROOT)";
+        else if (s.nma_stale)
+            st = fmtv("suspended: the key chain's status not re-checked for %.0f min (a DSM-KROOT is needed hourly) - ",
+                      s.kroot_gst >= 0 ? static_cast<double>(s.last_sf - s.kroot_gst) / 60 : 0.0) +
+                 blocks("DSM-KROOT", s.kroot_blocks, s.kroot_nb) + " · " + senders;
         else if (n_auth > 0) st = std::to_string(n_auth) + " satellite(s) authenticated";
         else if (s.time_level == 0 && s.sv_osnma > 0) st = "no receiver time: nothing can be authenticated (pc_clock off - osnma_cold_start for a recording)";
         else if (s.chain) st = "key in force, waiting for tags";
-        else if (s.pks > 0) st = "public key held, waiting for the key chain";
+        else if (s.pks > 0) st = "public key held, waiting for the key chain: " + blocks("DSM-KROOT", s.kroot_blocks, s.kroot_nb) + " · " + senders;
         else if (os.pkr_unknown) st = "the DSM-PKR is of a Merkle tree not in osnma_root (renewed?): nothing can be authenticated";
-        else st = "waiting for the signal (key window up to 6 h)";
+        else if (s.last_sf < 0) st = "waiting for Galileo navigation pages";
+        else if (s.osnma_sf < 0) st = "no satellite sending OSNMA received yet (only some Galileo satellites send it)";
+        else {
+            // no public key: it is broadcast only in the DSM-PKR, 30 min every 6 h from 00:00 GST
+            // ([SIS] 5.4) - a receiver started outside that window waits for the next one (GST =
+            // GPS time, UTC + 18 s)
+            const int64_t tod = s.last_sf % 86400, in6 = tod % 21600;
+            std::string win;
+            if (in6 < 1800) {
+                win = fmtv("the public key is being broadcast now (until %02d:30 GST)", static_cast<int>(tod / 3600));
+                if (s.pkr_blocks || s.pkr_nb) win += ": " + blocks("DSM-PKR", s.pkr_blocks, s.pkr_nb);
+            } else {
+                const int64_t left = 21600 - in6;
+                win = fmtv("the public key is broadcast 30 min every 6 h: next at %02d:00 GST, in %d h %02d min",
+                           static_cast<int>(((tod + left) % 86400) / 3600), static_cast<int>(left / 3600), static_cast<int>(left % 3600 / 60));
+            }
+            st = "waiting for the public key - " + win + " · " +
+                 (s.kroot_wait_pkid >= 0 ? fmtv("DSM-KROOT complete, needs PKID %d", s.kroot_wait_pkid) : blocks("DSM-KROOT", s.kroot_blocks, s.kroot_nb)) +
+                 " · " + senders;
+        }
         if (s.pkid >= 0) {
             char b[64];
-            snprintf(b, sizeof b, " · PKID %d, chain %d", s.pkid, s.chain_cid);
+            if (s.chain_cid >= 0) snprintf(b, sizeof b, " · PKID %d, chain %d", s.pkid, s.chain_cid);
+            else snprintf(b, sizeof b, " · PKID %d", s.pkid);
             st += b;
         }
         if (os.roots_hex.size() > 1) st += " · " + std::to_string(os.roots_hex.size() - 1) + " extra root(s)";
