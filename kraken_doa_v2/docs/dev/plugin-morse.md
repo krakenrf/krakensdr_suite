@@ -770,5 +770,12 @@ words, the first burst:**
   B4LMN). (2) A smoothing variant chosen with the unit of tune notes
   read as Morse ("O", "T" at 26 WPM before a 13 WPM ID): its span is too
   long for the ID's dots - "OTP" for S1TP. Main's prior (the last ID's
-  speed) kept that variant out. Fresh IDs with a weak sub-tone stay at
+  speed) kept that variant out. (3) A fresh ID after its tune, read
+  whole and right, not named: the replay now reaches the tune (main's
+  started after it and never saw one), so the 2026-12-06 rule - a word
+  near a tune is cut unless its pitch is known - cuts it (a 20 WPM
+  V6HN: "EDGE word V6HN 4.48..6.95 tune 3.10..4.05 pitch 0"; main: no
+  EDGE line, named). A replay that starts past the tune's last note
+  (keying_start's floor) knows where the ID begins; letting such a word
+  through is the proposal, not tried. Fresh IDs with a weak sub-tone stay at
   33 - 50 % at 3 - 6 WPM (the sub-tone's products: the sub-tone work's).
