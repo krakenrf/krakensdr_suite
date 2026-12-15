@@ -54,7 +54,7 @@ constexpr uint32_t W_SAMPLES = 1, W_OPTION = 2, W_RESET = 3, W_VOICE_WANTED = 4,
                    W_SAMPLES_ARRAY = 9, W_CAL = 11, W_SPATIAL = 35, W_PLOT = 36, W_TUNE = 37, W_TABLE_DETAIL = 38,
                    W_SPATIAL_REMOVE = 39, W_VIDEO = 40, W_PLOT_EX = 41, W_OPTION_CHOICES = 42, W_TRUNK_SYSTEM = 43,
                    W_TRUNK_CHANNEL = 44, W_CONTROL_CHANNEL = 45, W_GRANT = 46, W_GRANT_END = 47, W_CALL = 48,
-                   W_SECRETS = 10, W_PRIVATE = 49, W_STREAM_KEEP = 50;
+                   W_SECRETS = 10, W_PRIVATE = 49, W_STREAM_KEEP = 50, W_GAP = 12;
 // kp::wire::TRUNK_* limits (trunked systems; a plugin is untrusted input:
 // everything is checked again here)
 constexpr size_t TRUNK_KEY_MAX = 48, TRUNK_TEXT_MAX = 64, TRUNK_NAME_MAX = 32, TRUNK_ID_MAX = 32, TRUNK_DEMOD_MAX = 16,
@@ -238,6 +238,13 @@ struct Runner {
     std::string state = "starting", error;
     std::vector<std::string> tail;
     uint64_t dropped = 0;
+    // samples dropped (refused by the pipe) since the last block sent: a W_GAP with the count goes
+    // before the next block that is sent - to a plugin that asked for it (kp::Info::gaps) only
+    uint64_t gap_pending = 0;
+    // (a kp::Info::gaps plugin) the VFO stream position its next sample should have: a block the
+    // queue dropped (DigitalDecoder::enqueue, a decoder that fell behind) shows as a jump - counted
+    // in dropped and told as a gap too. -1 = none yet (a start, a RESET)
+    double pos_next = -1;
     // plugin input sample p0 + i = VFO stream position v0 + i * step (talker
     // spans arrive in the plugin's Host::time(), counted from its start)
     struct PosSeg { uint64_t p0, n; double v0, step; };
@@ -510,6 +517,8 @@ public:
         for (auto& r : runners_) {
             if (r->proc && r->proc->running()) {
                 r->proc->send(W_RESET, nullptr, 0, 0);
+                r->gap_pending = 0;   // (a cold start: what was cut before it is no gap after it)
+                r->pos_next = -1;
                 // what it reports about a trunked system before it has seen
                 // the RESET is stale: dropped until it answers this SYNC
                 r->trunk_fence = ++r->sync_sent;
@@ -1024,6 +1033,8 @@ private:
         const double srate = stream_rate(r.stream_w);
         r.vfo_rate = native ? srate : 0;
         r.proc = std::make_unique<PluginProcess>();
+        r.gap_pending = 0;
+        r.pos_next = -1;
         std::string err;
         std::vector<std::string> args{pi.exe, "--serve"};
         if (native) {
@@ -1181,6 +1192,21 @@ private:
         }
     }
 
+    // the samples dropped since the last block sent, before the next one: W_GAP (uint64 count, per
+    // antenna, at the plugin's input rate) - only to a plugin that declared kp::Info::gaps (no
+    // other plugin, and no binary older than the message, ever sees it). false = the pipe refused
+    // it too (the block after it is dropped as well; the count grows)
+    bool send_gap(Runner& r, size_t backlog) {
+        if (!r.gap_pending || !r.info.gaps) {
+            r.gap_pending = 0;
+            return true;
+        }
+        const uint64_t n = r.gap_pending;
+        if (!r.proc->send(W_GAP, &n, 8, backlog)) return false;
+        r.gap_pending = 0;
+        return true;
+    }
+
     // y = this block resampled to the plugin's rate; its sample j is VFO
     // stream position pos + j * step (an internal stream's: a fractional pos,
     // step = the VFO's rate / the plugin's)
@@ -1198,6 +1224,16 @@ private:
             if (!rb || rb->out.data() != y) ny = 0;
         }
         send_settings(r);
+        // blocks the queue dropped before this one (only for a plugin told of gaps: a jump of the
+        // stream position; backwards = the stream started over, no gap)
+        if (r.info.gaps && ny) {
+            if (r.pos_next >= 0 && step > 0 && pos > r.pos_next + 0.5 * step) {
+                const uint64_t k = static_cast<uint64_t>(std::llround((pos - r.pos_next) / step));
+                r.dropped += k;
+                r.gap_pending += k;
+            }
+            r.pos_next = pos + static_cast<double>(ny) * step;
+        }
         if (mc && ny) {
             // every antenna: SAMPLES_MC = uint32 m + n x m complex int16 (the
             // stream's rate: step 1 on the VFO's own)
@@ -1212,8 +1248,9 @@ private:
                 const std::complex<int16_t>* q = mc + p * static_cast<size_t>(mc_m);
                 const size_t cnt = k * static_cast<size_t>(mc_m);
                 std::copy(q, q + cnt, d);
-                if (!r.proc->send(W_SAMPLES_MC, mc_buf_.data(), mc_buf_.size(), backlog)) {
+                if (!send_gap(r, backlog) || !r.proc->send(W_SAMPLES_MC, mc_buf_.data(), mc_buf_.size(), backlog)) {
                     r.dropped += k;
+                    r.gap_pending += k;
                     continue;
                 }
                 r.pos_map.push_back({r.written, k, pos + static_cast<double>(p) * step, step});
@@ -1224,8 +1261,9 @@ private:
         const size_t backlog = sync_io_ ? SIZE_MAX : static_cast<size_t>(r.prate()) * 8;   // 1 s
         for (size_t p = 0; p < ny; p += PLUGIN_CHUNK) {
             size_t k = std::min<size_t>(PLUGIN_CHUNK, ny - p);
-            if (!r.proc->send(W_SAMPLES, y + p, k * sizeof(std::complex<float>), backlog)) {
-                r.dropped += k;   // never reaches the plugin: its clock doesn't advance
+            if (!send_gap(r, backlog) || !r.proc->send(W_SAMPLES, y + p, k * sizeof(std::complex<float>), backlog)) {
+                r.dropped += k;   // never reaches the plugin: its clock doesn't advance (a W_GAP says so)
+                r.gap_pending += k;
                 continue;
             }
             r.pos_map.push_back({r.written, k, pos + static_cast<double>(p) * step, step});

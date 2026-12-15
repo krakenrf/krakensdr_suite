@@ -64,6 +64,7 @@ struct PluginInfo {
     bool tunes = false;           // kp::Info::tunes: may ask for retunes (kp::Host::tune)
     double squelch_hold_s = 0;    // kp::Info::squelch_hold_s: the Digital squelch's hold (0 = the host's)
     bool trunking = false;        // kp::Info::trunking: reports a trunked system (grants / calls); older plugins: false
+    bool gaps = false;            // kp::Info::gaps: told of the samples the pipe dropped (W_GAP); older plugins: false
     std::vector<PluginOption> options;
     bool built = false;           // exe exists and answered --info
     bool stale = false;           // a source file is newer than exe

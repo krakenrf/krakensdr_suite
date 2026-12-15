@@ -34,7 +34,14 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   withdrawn when the process ends; the grant rule `kp::stream_grant` is
   shared with the offline host, which also drops packets older than its
   stream less the receiver's lead (1.75 s) and the channel filter's run-in;
-  a plugin that never asks keeps exactly its old behaviour; doa-per-talker.md *Late packets*) / trunked systems, for trunk following
+  a plugin that never asks keeps exactly its old behaviour; doa-per-talker.md *Late packets*) / gaps
+  (2026-12-16; `Info::gaps`, `--info` `"gaps":true` only when set, `PluginInfo::gaps`;
+  `Decoder::gap(n)`: wire GAP 12, uint64 samples per antenna at the plugin's rate, sent by
+  `Engine::send_gap` before the next SAMPLES / SAMPLES_MC chunk the pipe takes - the chunks
+  it refused (`Runner::gap_pending`, the same count as `dropped`) and, for such a plugin
+  only, the blocks `DigitalDecoder::enqueue` dropped (a jump of the VFO stream position,
+  `Runner::pos_next`, added to `dropped` too); cleared by RESET and a new process; the
+  offline host's `--gaps` cuts its input the same way; heimdall's 8091 drops aren't seen) / trunked systems, for trunk following
   (2026-11-20; `Info::trunking`, `--info` "trunking", `list_json`
   "trunking"): trunk_system (`kp::TrunkSystem` key / name / site / control,
   wire TRUNK_SYSTEM 43), trunk_channel / control_channel / grant_end

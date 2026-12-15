@@ -398,6 +398,10 @@ struct Info {
     // decoder on each granted channel for the length of the call. Shown in
     // the plugin list; set it when the plugin sends grants or calls
     bool trunking = false;
+    // true: Decoder::gap() tells the plugin of the samples the host dropped before a block (its
+    // pipe was full: the plugin fell behind). A host from before it never calls gap(); so does a
+    // host for a plugin that leaves this false (it never sees the message)
+    bool gaps = false;
 };
 
 // --- Trunked systems ------------------------------------------------------
@@ -746,6 +750,13 @@ public:
     virtual void process_array(const ArrayBlock& b) { (void)b; }
     // Drop all state (VFO retuned / decoder restarted)
     virtual void reset() {}
+    // Info::gaps plugins: n samples (per antenna, at Info::sample_rate) were dropped between the
+    // last block and the next one - the host's pipe to the plugin was full. Called before the
+    // first block after the cut; several cuts in a row may come as one count, or as calls one
+    // after another with no block between them (add them up). host.time() doesn't count them
+    // (it is the input processed). Not covered: samples lost before the host had them (8091
+    // packets heimdall dropped for a slow client carry no sequence number)
+    virtual void gap(uint64_t n) { (void)n; }
     // An option: "verbose" = "0"|"1", or one of Info::options ("" = default)
     virtual void option(const std::string& key, const std::string& value) { (void)key; (void)value; }
     // The entries of one of Info::options with secret = true: all of them,
@@ -816,6 +827,12 @@ constexpr uint32_t SECRETS = 10;
 // sent when it changes. Plugins of an older SDK ignore it. (10 on the gnss
 // branch until main took 10 for SECRETS, 2026-12-14)
 constexpr uint32_t CAL = 11;
+// uint64 n: the samples (per antenna, at the plugin's input rate) the host dropped before the
+// next SAMPLES / SAMPLES_MC block (Decoder::gap). Sent only to a plugin whose --info says
+// "gaps":true; SAMPLES_ARRAY keeps its own gap flag. Taken host -> plugin numbers: 1-12
+// (SAMPLES 1 .. RF 7, SAMPLES_MC 8, SAMPLES_ARRAY 9, SECRETS 10, CAL 11, GAP 12); 13-15 free;
+// plugin -> host from 16
+constexpr uint32_t GAP = 12;
 // plugin -> kraken_doa
 constexpr uint32_t FACT = 16;          // key '\0' value ("" value = remove)
 constexpr uint32_t EVENT = 17;         // float32 dedup_s, text

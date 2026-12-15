@@ -123,6 +123,7 @@ public:
     void reset() override {
         for (const auto& [k, r] : rows_) {
             host.table_remove(k);
+            trace_remove(k);
             if (r.on_map) host.map_remove(k);
         }
         rows_.clear();
@@ -501,6 +502,7 @@ private:
     void rekey(int old_key, int new_key) {
         const std::string a = gnss::sat_name(old_key);
         host.table_remove(a);
+        trace_remove(a);
         host.talker_forget(a);
         auto it = rows_.find(a);
         if (it != rows_.end()) {
@@ -1236,6 +1238,7 @@ private:
             const bool sb = c.sys() == gnss::Sys::SBAS;
             host.table_row(id, {id + (sb ? " (SBAS)" : ""), state, fmt("%.1f", c.cn0), fmt("%+.0f", c.doppler()), az, el, data,
                                 q && q->used ? fmt("%+.1f", q->resid) : "", checks});
+            trace_row(id, state, c.cn0, data);
             std::vector<std::pair<std::string, std::string>> det;
             if (c.sys() == gnss::Sys::GPS && c.sig == gnss::Sig::GPS_CA) det.push_back({"PRN", std::to_string(c.prn) + " (GPS)"});
             else if (sb) det.push_back({"PRN", std::to_string(c.prn) + " (SBAS geostationary)"});
@@ -1309,7 +1312,10 @@ private:
                 if (it->second.on_map) host.map_remove(it->first);
                 // (its table row ages out - but a second signal's row renamed, its satellite's ranging
                 // signal lost / back: J02-L1S <-> J02, goes now)
-                if (live.count(it->second.sat)) host.table_remove(it->first);
+                if (live.count(it->second.sat)) {
+                    host.table_remove(it->first);
+                    trace_remove(it->first);
+                }
                 it = rows_.erase(it);
             } else {
                 ++it;
@@ -1478,6 +1484,48 @@ private:
             host.talker(t);
         }
         if (mon_.plot_due()) host.plot(mon_.plot());
+        if (trace_) trace_line(st);
+    }
+
+    // GNSS_TRACE=1 (offline tests): a line a second on stderr - the fix (satellites per system,
+    // HDOP, distance from the station), every table row as the page holds it (rows sent and not
+    // removed, their age as the page's "Seen": a row not updated is the page's stale row) and the
+    // channels' count - what the scheduler's tests count per minute. No coordinates
+    const bool trace_ = getenv("GNSS_TRACE") != nullptr;
+    std::map<std::string, std::pair<double, std::string>> trace_rows_;   // row -> (last sent, "state|C/N0|data")
+    void trace_line(const double* st) {
+        std::string s = fmt("trace %.1f", now() - rx_.t0_host);
+        if (have_fix_) {
+            s += fmt(" fix %.0f", fix_.used);
+            for (int k = 0; k < gnss::NUM_SYS; k++)
+                if (fix_.used_sys[static_cast<size_t>(k)])
+                    s += " " + std::string(1, "GSECJRI"[k]) + fmt("%.0f", fix_.used_sys[static_cast<size_t>(k)]);
+            s += fmt(" hdop %.2f", fix_.hdop);
+            if (st) s += fmt(" dist %.0f", gnss::ground_dist_m(st[0], st[1], fix_.lat, fix_.lon));
+        } else {
+            s += " fix 0";
+        }
+        int used = 0;
+        for (const auto& c : rx_.ch) used += c.st != gnss::ChState::IDLE;
+        s += fmt(" ch %.0f |", used);
+        for (auto it = trace_rows_.begin(); it != trace_rows_.end();) {
+            if (now() - it->second.first > 600) {   // (the page's table_keep)
+                it = trace_rows_.erase(it);
+                continue;
+            }
+            s += " " + it->first + fmt(":%.0f:", now() - it->second.first) + it->second.second;
+            ++it;
+        }
+        fprintf(stderr, "%s\n", s.c_str());
+    }
+    void trace_row(const std::string& id, const std::string& state, double cn0, const std::string& data) {
+        if (!trace_) return;
+        std::string s = state;
+        std::replace(s.begin(), s.end(), ' ', '_');
+        trace_rows_[id] = {now(), s + "|" + fmt("%.1f", cn0) + "|" + (data.empty() ? "-" : "data")};
+    }
+    void trace_remove(const std::string& id) {
+        if (trace_) trace_rows_.erase(id);
     }
 };
 
