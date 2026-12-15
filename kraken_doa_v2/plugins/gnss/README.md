@@ -2376,6 +2376,25 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   "data"), 200 s capture at cpu 0 / 1 / 2: GPS median 8-22 s, max 46 s (35-40
   dB-Hz); Galileo 9-10 s, max 13 s; B1C 20-35 s; QZSS 10-11 s - DEAD_MS (60 s
   without the time = gives the fix nothing) is above every one of them.
+- **A Pi's pace** (the roof's 20-minute tap capture through the offline host
+  at `--cpu-pace X` = a machine X times slower than this desktop; X = 2 is
+  about a Pi 5, which averaged 75 % of a core on unchanged code with five
+  tuners and dropped 8 % of its input): before (6dedf041) / after (58dee9e4).
+
+  | X | antennas | input dropped | mass losses | fix (mean) | HDOP (median) | rows without data > 60 s |
+  |---|---|---|---|---|---|---|
+  | 2 | 1 | 3.0 s / 0 | 0 / 0 | 10.0 / 11.1 | 1.57 / 1.50 | 9 / 0 |
+  | 2 | 5 | 56.2 s / 0 (600 s) | 1 / 0 | 6.0 / 10.6 | 3.49 / 1.53 | 42 / 0 |
+  | 2.5 | 1 | 91.0 s / 0.6 s | 7 / 0 | 5.0 / 10.8 | 3.56 / 1.45 | 40 / 0 |
+  | 2.5 | 5 | 115.9 of 600 s / 0 | 5 / 0 | 1.3 / 9.6 | 2.01 / 1.61 | 46 / 0 |
+
+  The governor at X = 2.5, five antennas: 4 slots shed and 5 given back in
+  600 s, none from the fix. With `cpu` 2 (16 slots) at X = 2 it never
+  settles: 44 slots shed (22 from the fix), 23 given back in 600 s - a Pi 5
+  with five antennas runs `cpu` Normal. The Pi itself (3eb6f51f, 20 minutes
+  from a cold start, five tuners): 0.36 M samples dropped in the first 200 s
+  and none after (146.5 M before), first fix 33 s (218 s), 11-12 satellites
+  from 2 minutes on (8), HDOP 1.1-1.2 (1.4-1.9).
 - **Gaps** and the **CPU governor**: *Weak signals* above.
 
 ## Limits
