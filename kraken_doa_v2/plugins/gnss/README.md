@@ -1213,8 +1213,19 @@ C/N0 down only 0.3 dB (median of 16 signals; interference that strong
 would cost them 15.7): the receiver's gain changed - its noise floor
 learned anew". A loss that fits, or satellites lost, shows it at once.
 While neither is clear it is held for at most 2 s. A step that costs 3 dB
-or less (J/N <= 0 dB) is shown as before: it can't be told from a gain
-change. On the clean 20-minute capture the median C/N0 change over 1-3 s
+or less (J/N <= 0 dB) can't be told from a gain change that fast: it is
+decided by the C/N0 loss averaged over 20 s instead (each signal's mean
+over the 10 s before against its mean since, the median over 6 or more
+signals). Less than half of what that much interference would cost means
+the gain: the floor is learned anew with no event. Otherwise the kind is
+shown, and at once when the latest loss already reads 1.5 dB or more.
+Nothing is shown while it is undecided. On the clean 20-minute capture
+that 10-60 s median change stayed within -0.8..+0.7 dB (16 signals; B1I
+-0.4..+0.5 dB). With GLONASS's 3 satellites it swung -2.9..+2.8 dB, so
+there is no decision with fewer than 6 signals. On the 200 s tap capture
+the field's +1.6 dB step and +1 dB are learned (silently at 120 s, or at
+103 s by the fast check), and noise raising the power +1.5 / +2 / +3 dB is
+reported at 103 s as before. On the clean 20-minute capture the median C/N0 change over 1-3 s
 stayed within -1.5..+2.6 dB (outside the calibration bursts). On the 200 s
 tap capture, its second half scaled +3 / +6 / +10 / +15 dB (dithered,
 re-quantized to 8 bits): every step was learned as a gain change, where
