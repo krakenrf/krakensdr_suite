@@ -43672,7 +43672,7 @@ function bhLnStale() {
   // (the tail - bhLnTailAsk - follows the present instead: the view not asked again each minute; its end the tail's)
   if (bhLive()) {
     const T = bhLn.tail, age = performance.now() - (T ? T.got : A.got), e = T ? T.q1 : A.q1 !== undefined ? A.q1 : A.t1;
-    return (!T && age >= BH_LN_EVERY) || Math.abs(e - Math.ceil(t1)) > age / 1000 + 2 + (T ? T.w + BH_LN_TAIL / 1000 : 0);
+    return (!T && age >= Math.max(BH_LN_EVERY, bhLnTailEvery())) || Math.abs(e - Math.ceil(t1)) > age / 1000 + 2 + (T ? T.w + bhLnTailEvery() / 1000 : 0);
   }
   return Math.abs(A.t1 - Math.ceil(t1)) > 1;
 }
@@ -43697,7 +43697,7 @@ function bhLnAsk() {
     // (Bearing colours: the lanes' bearings on the segment list too - P<frame>, the segments' columns as act's)
     const pkQ = bhLnPkQ(sq.segs[sq.segs.length - 1].b - sq.segs[0].a), pkf = pkQ ? BH_FRAME_CODE[bhLiveFrame()] : -1;
     bhLn.fly = {req: ++bhLn.req, at: now, t0: sq.segs[0].a, t1: sq.segs[sq.segs.length - 1].b, cols: sq.n, sg: sq, pkf, pkQ, askR: bhNow()};
-    bhLn.at = now;
+    bhLn.at = now; bhLn.tat = now;   // (the tail's clock from the view's question: none within bhLnTailEvery of it)
     bhLn.sent++;
     send(`BRG_HIST_LANES:${bhLn.req}:${sq.s}:S:${sq.n}` + (pkQ ? ':' + pkQ : ''));
     return;
@@ -43707,7 +43707,7 @@ function bhLnAsk() {
   // (Bearing colours: every lane's bearings with the lanes - P<frame>, the graph's frame; never a question of its own)
   const pkQ = bhLnPkQ(b - a), pkf = pkQ ? BH_FRAME_CODE[bhLiveFrame()] : -1;
   bhLn.fly = {req: ++bhLn.req, at: now, t0: a, t1: b, cols, pkf, pkQ, askR: bhNow()};
-  bhLn.at = now;
+  bhLn.at = now; bhLn.tat = now;   // (the tail's clock from the view's question: none within bhLnTailEvery of it)
   bhLn.sent++;
   send(`BRG_HIST_LANES:${bhLn.req}:${a}:${b}:${cols}` + (pkQ ? ':' + pkQ : ''));
 }
@@ -43772,11 +43772,18 @@ function bhLnPcOf(L, A, w) {
   }
   return out;
 }
+// the tail's cadence: BH_LN_TAIL, or one column of the lanes' answer when that is wider (a 24 h view: ~200 s - the
+// newest column is all a tail could add)
+function bhLnTailEvery() {
+  const A = bhLn.ans;
+  if (!A || !(A.cols > 0)) return BH_LN_TAIL;
+  return Math.max(BH_LN_TAIL, 1000 * (A.sg ? A.sg.segs[A.sg.segs.length - 1].w : (A.t1 - A.t0) / A.cols));
+}
 function bhLnTailOn() { return bhLive() && !!bhLn.ans && !document.hidden; }
 function bhLnTailAsk() {
   const A = bhLn.ans, now = performance.now();
   if (!bhReady || !A || !bhShown() || !bhLive() || document.hidden || bhModeNow() !== 'live' || bhRpView() || opMode !== 'coherent' || !bhLnCapKnown() || !(ws && ws.readyState === 1)) return;
-  if (bhLn.fly || bhLn.t || (bhLn.tfly && now - bhLn.tfly.at < BH_Q_LOST) || now - bhLn.tat < BH_LN_TAIL - 50 || bhLnStale()) return;
+  if (bhLn.fly || bhLn.t || (bhLn.tfly && now - bhLn.tfly.at < BH_Q_LOST) || now - bhLn.tat < bhLnTailEvery() || bhLnStale()) return;
   const T = bhLn.tail, aw = A.sg ? A.sg.segs[A.sg.segs.length - 1].w : (A.t1 - A.t0) / A.cols;
   // (the store's rows while the answer's columns are at most 3 s: the present to the second; coarser - whole seconds of
   // about the answer's column)
@@ -43793,7 +43800,7 @@ function bhLnTailAsk() {
   bhLn.tfly = {req: ++bhLn.req, at: now, t0: a, t1: b, cols: n, w, pkf, askR: bhNow()};
   bhLn.tat = now;
   bhLn.tsent++;
-  clearTimeout(bhLn.tt); bhLn.tt = setTimeout(bhLnTailAsk, BH_LN_TAIL - 40);   // (the next one on time - not on the tick)
+  clearTimeout(bhLn.tt); bhLn.tt = setTimeout(bhLnTailAsk, bhLnTailEvery() + 5);   // (the next one on time - not on the tick)
   send(`BRG_HIST_LANES:${bhLn.tfly.req}:` + (seg ? `S${a}_${b}_${n}:S:${n}` : `${a}:${b}:${n}`) + (pkf >= 0 ? ':P' + pkf : ''));
 }
 setInterval(bhLnTailAsk, 250);
