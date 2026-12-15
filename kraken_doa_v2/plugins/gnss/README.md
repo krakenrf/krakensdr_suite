@@ -1200,7 +1200,11 @@ signal"). On the roof Pi's 8091 capture (45 s, CH0 alone and the 5 tuners)
 and its 200 s tap capture no event is left but the tap's calibration burst
 (no CAL flag in a file). "Jamming"
 combines it with the satellites: ⚠ JAMMED at J/N >= +10 dB, or C/N0 down >= 6
-dB on every satellite when the interference explains that drop. A CW /
+dB on every satellite when the interference explains that drop. "Every
+satellite" means 4 or more tracked (the median drop of a clean GLONASS sky's
+3 satellites reached 6.7 dB for 2 s on the roof Pi; of 4 or more it stayed
+<= 5.0 dB on L1, 3.2 on B1I), and with no interference in the band the
+"no; C/N0 down ..." remark waits until the drop has held 4 s. A CW /
 narrowband line always explains it. Without a line, a J/N of x takes 10
 log10(1 + 10^(x/10)) dB off every C/N0, and the drop may exceed that by at
 most 6 dB. On the generator's jammer scenes the drop exceeded it by up to

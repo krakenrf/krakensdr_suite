@@ -202,6 +202,7 @@ private:
     std::string auth_;                      // the authentication fact ("" until a decoder authenticates)
     double pos_bad_s_ = 0, dist_m_ = -1;
     double clk_jump_ = 0, clk_jump_t_ = -1, drift_jump_ = 0, drift_jump_t_ = -1;
+    double coll_t_ = -1;                    // C/N0 down >= 6 dB on every satellite since (COLL_HOLD_S)
     double in_gap_t_ = -1;                  // input_gap: the latest (-1: none)
     std::deque<double> in_gaps_t_;          // ... the last 3 minutes
     int in_gaps_ = 0, in_gaps_told_ = 0;    // ... how many (the Spoofing facts)

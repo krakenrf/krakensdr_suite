@@ -28,6 +28,12 @@ constexpr double DROP_MARGIN = 6;
 // on the 20-minute clean tap capture BeiDou B1C's 2 satellites' median drop reached 5.5 dB (one low
 // satellite fading) and would have been named 7 s; with 3+ (Galileo, GPS, SBAS) it stayed <= 4.0 dB
 constexpr int SYS_MIN_N = 3;
+// "C/N0 down on every satellite" needs this many tracked: the median drop of 3 reached 6.7 dB on a
+// clean GLONASS G1 sky (3 satellites at 33-52 dB-Hz, >= 6 dB for 2.0 s; >= 4 dB for 12.8 s) and
+// 5.4 dB on L1 (3 of 16, 20 minutes); of 4 or more it stayed <= 5.0 dB (L1), 3.2 (B1I) ...
+constexpr int COLL_MIN_N = 4;
+// ... and, with no interference to explain it, held this long (twice the G1 fade's 2 s)
+constexpr double COLL_HOLD_S = 4;
 // ... and makes "⚠ JAMMED" only with an interference the monitor measures at J/N >= this (or a
 // line): the clean captures' windows read J/N <= +2.9 dB, but none for the START_N evaluations an
 // interference without a line needs (monitor.cpp)
@@ -145,6 +151,7 @@ void Spoof::reset() {
     pos_bad_s_ = 0;
     dist_m_ = -1;
     clk_jump_t_ = drift_jump_t_ = -1;
+    coll_t_ = -1;
     in_gap_t_ = -1;
     in_gaps_t_.clear();
     in_gaps_ = in_gaps_told_ = 0;
@@ -1254,7 +1261,10 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         std::vector<double> drops;
         for (const auto& [p, v] : sats_)
             if (live.count(p) && live[p]->st == ChState::TRACK && !v.cn0.empty()) drops.push_back(v.best - v.cn0.back().second);
-        const double drop = drops.size() >= 3 ? median(drops) : 0;
+        const double drop = static_cast<int>(drops.size()) >= COLL_MIN_N ? median(drops) : 0;
+        if (drop < 6) coll_t_ = -1;
+        else if (coll_t_ < 0) coll_t_ = t;
+        const bool coll_held = coll_t_ >= 0 && t - coll_t_ >= COLL_HOLD_S;
         // per system (several in the band): a jammer can sit on one system's spectrum - a
         // narrowband one on the B1C pilot's BOC lobe, on one GLONASS channel - and leave the
         // others: which systems lost C/N0 (their median drop from the best of the last minutes)
@@ -1331,7 +1341,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
             if (live.empty() && in.jn_db >= 10) j += " - no satellite received";
         } else if (drop >= 6 && gap_recent()) {
             j = fmt("no; C/N0 down %.1f dB on every satellite after samples were lost (the computer falling behind)", drop);
-        } else if (drop >= 6) {
+        } else if (drop >= 6 && coll_held) {
             j = fmt("no; C/N0 down %.1f dB on every satellite with no interference in the band (the antenna or its cable, or samples "
                     "lost: the computer falling behind)",
                     drop);

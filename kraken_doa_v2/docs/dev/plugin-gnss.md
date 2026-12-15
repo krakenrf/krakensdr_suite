@@ -295,7 +295,13 @@ to the other files in this folder (index: `README.md` here, or the table in
   interference within 2 s, and the floor creeps up only 0.5 dB/min. A gain
   change while an interference is already shown isn't checked
 - The C/N0-collapse verdict (spoof.cpp jam_, 2026-12-16; README *Jamming
-  detection*). "C/N0 down >= 6 dB on every satellite" makes ⚠ JAMMED only
+  detection*). The median drop needs COLL_MIN_N 4 tracked signals, and the
+  remark without interference COLL_HOLD_S 4 s (the roof Pi's G1 run, 3
+  satellites at 33-52 dB-Hz: "C/N0 down 6.1-6.9 dB on every satellite" for
+  2-4 s at 130 / 525 s; the 150 s G1 tap capture reads 6.7 dB, >= 6 dB for
+  2.0 s, >= 4 dB for 12.8 s; random sets of 4+ of the 20-minute L1
+  capture's 16 signals <= 5.0 dB, of B1I's 9 <= 3.2 - `w_alarm/tools/
+  collapse.py` on GNSS_MON_TRACE "SKY" lines). "C/N0 down >= 6 dB on every satellite" makes ⚠ JAMMED only
   if the interference explains it (`drop_jam`): a line kind always does;
   otherwise drop <= 10 log10(1 + 10^(J/N/10)) + DROP_MARGIN 6 dB is
   required. The worst excess on the generator's jammer sweep was +3.4 dB
