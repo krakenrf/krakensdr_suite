@@ -47097,8 +47097,18 @@ function bhOnBinary(v, buf) {
     bhRows.push(r);
     if (bhRows.length > BH_WF_MAX) bhRows.splice(0, bhRows.length - BH_WF_MAX);
     bhWfDirty = true;
-    bhTick.dirty = true;   // (the graph's live tail: drawn at LIVE's next step - bhLiveTick)
+    if (bhLtCan()) bhTick.dirty = true;   // (the graph's live tail: drawn at LIVE's next step - bhLiveTick)
   }
+}
+// a live frame can change a pixel - LIVE's next step draws (bhTick.dirty): the graph's live tail is built from the frames
+// (bhLtGet: the subject's VFO, rows of seconds, the recording on - the peak line and the selected lane's brightness with
+// it) or Hide silence's live runs grow with them (bhSilLiveRuns); else (a 30-day view's minute rows, an ID, another
+// subject) nothing drawn from the frames shows: the timeline waits for the present's pixel step (the waterfall has its own)
+function bhLtCan() {
+  if (!bhLive()) return false;
+  if (bhSilOn() && bhSilAns()) return true;
+  const H = bhHist;
+  return !!(H && bhLtGet(H.sg ? (Array.isArray(H.segs) ? H.segs[0] : null) : H));
 }
 let bhWfDirty = false;
 setInterval(() => { if (bhWfDirty && bhReady && bhShown()) { bhWfDirty = false; bhDrawWf(); } }, 100);
