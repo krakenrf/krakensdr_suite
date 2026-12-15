@@ -643,3 +643,132 @@ words, the first burst:**
   tone tracker sit when the last note ends). The same join gives e7_085's
   EK1ABC. Not chased.
 
+
+**Speed 3 - 50 WPM and a speed change between transmissions (2026-12-16):**
+
+- Reported: a PicCon fox controller sending 3 - 31 WPM by the book (no
+  Farnsworth) - "lower limit seems to be 10 WPM", "intermittent after", the
+  foxes list not updated. Two faults, each found with `MORSE_FDEBUG` lines
+  (`RUN` per run under `MORSE_RDEBUG`, `WORD`, `keyed` / `quiet` / `runs`
+  per tone candidate).
+- *The last transmission's speed decided the next one's* (`prior_`, the
+  speed of the last clean word). 20 -> 6 WPM: `long_note` took every 6 WPM
+  dash for a steady note (6.5 x the prior dot = 96 ticks = the dash) and
+  ended the transmission at each - "SU" for A2BU. A slow prior made the
+  debounce 10 ticks (a fifth of its dot), longer than a 31 WPM dot (9.7
+  ticks): 4 / 5 / 6 -> 31 WPM read 67 / 33 / 33 %. `SHORT_END_S` (1 s with a
+  prior) and `12 x prior` / `3.5 x prior letter` in `ongoing_gap` ended a
+  transmission of a few marks in a 3 WPM letter gap (1.2 s). `estimate()`
+  broke a dot / dash tie with the prior. The rule now (P1): a transmission's
+  speed comes from its own marks only. `prior_` is shown (`ChanInfo` wpm,
+  `shown_unit_ticks`) and nothing else; `prior_wcut_` (the last word cut)
+  stays as a tie-break for a Farnsworth sender's word gap. The table row
+  kept the old speed when a slow ID's word came out after carrier-down:
+  `confirmed()` cleared `c.id` and the speed went to `txs_[""]`
+  (`named_word` now takes the name).
+- *The slow end*: `UMAX` 75 ticks (4 WPM) - a 3 WPM dot (100 ticks) had
+  no estimate; now 130 (2.3 WPM, headroom under 3). `LONG_S` 1.2 -> 1.8 s
+  (a dash at UMAX +5 % with the detector's lengthening is 1.6 s). The tone
+  was never taken at 3 WPM: the candidate window (3 s) held one or two
+  marks; a mark was at most 0.9 s, a gap in it 0.45 s. Now a mark up to
+  `LONG_S`, a gap up to 0.6 s, and a candidate counts a failed check only
+  once 8 s of it are kept (`CAND_LONG_S`; the spectrum frames are kept 8 s
+  too, the background `frame_bg` still from the last 3.2 s). A call of
+  dash-heavy letters at 3 WPM ("M1D..." - a dash 1.2 s, the gap in a
+  letter 0.4 s) holds 3 marks at most in any 3 s: "keyed 1442 ... ok 1 d'
+  19.7 marks 3", never taken. When the 3 s window holds valid levels with
+  fewer than `CAND_MARKS` marks and the pitch's line came and went that
+  often in the spectrum frames (`frame_runs`), the last 8 s are judged
+  (four dashes at 2.5 WPM: 7.2 s). Not while the tone in use keys: a
+  sub-tone product 200 Hz up passed in 8 s and took a 5 WPM ID over
+  halfway ("?UN" for CQ8UN). Only valid levels' marks count for the gate:
+  the first version counted noise's (41 "marks" at d' 2.3), the long
+  window never ran, and its mutant (removing it) changed nothing. Fresh
+  "id" seeds 1 - 6: 3 WPM named 6 of 6 (5 without; M1DMV never read),
+  2.5 WPM read 6, named 5 (3 / 3 without).
+- *Replays that reach the start*: observables kept 10 s (`WIN_TICKS`),
+  samples 9 s (`HIST_TICKS`); the levels window stays 6 s (`STAT_TICKS`).
+  A variant switch at 4 WPM replayed only 6 s and read "E5WHV" for S5WHV.
+  A replay when an observable turns valid goes back to `END_S` before where
+  its keying began (`keying_start`, not into a tune) - not further: 3.6 s
+  before, a 15 s tune's notes at the ID's pitch were read into the ID. A
+  switch inside a transmission only when the replay reaches its start (or
+  the observable in use saw no further back). A tone change looks for the
+  tune over all kept frames (`find_tunes`, 8 s; 3 s missed it before a slow
+  ID: "SV6HN" read with the tune's notes). The observable in use stays
+  valid with one mark fewer (a Z's two dashes alone in the 6 s window cut
+  the second: "MI2VLA"). The margin `END_S` before the keying start is
+  not pinned by a test (7 x `UMAX` changed none). No replay starts before
+  the end of a tune, nor before the end of a mark that began within a
+  spectrum frame of it (P2: a note right after the tune's others, at the
+  ID's pitch, is the tune's last note); what came before that start is
+  known. The longer replay had read that note into the ID in a falling
+  31..3 sequence - "TS1TP" at 9 WPM, "ES1TP" at 5 - where the P1-only build
+  read S1TP; without "known" a 4 WPM sequence (V9NCQ) named 0 of 6, every
+  first word cut as unseen.
+- *What a replay cannot reach is cut*: the transmission's first word is cut
+  when the observable saw less than min(6 dots, `END_S`) before it, judged
+  when the word ends (at its own speed - when the replay began it had
+  none). "K4DQ" (KK4DQ's
+  first K lost behind the kept samples after a tone flip to a sub-tone
+  product) was named before. A replay gives no word of a transmission that
+  ended before (`given_until_`: "LUN", "DUN" after CQ8UN).
+- *A short ID at 31 WPM on a fresh decoder* (carrier up 2.5 - 4 s, one
+  word; named 1 of 6 before, while the same samples after an earlier
+  transmission were named 15 of 22): the candidate check (`quiet_gaps`)
+  wants `QUIET_FRAMES` spectrum frames (80 ms) wholly inside the gaps - a
+  31 WPM letter gap (116 ms) holds one at most, a gap in a letter none:
+  "quiet 1149: marks 7 gaps 1: too few frames", and the tone was never
+  taken before carrier-down. After a transmission the tone is locked and
+  no candidate check is needed - hence the difference. Now too few whole
+  frames are topped up with frames that are mostly one gap in one piece
+  between two marks, judged with the whole ones (the discriminator's view;
+  the channel's spectrum over whole gaps only). The kit's 16 fresh 31 WPM
+  id scenes (dev seeds): named 15, read 16 (before 4 / 4; without the
+  partial frames 4 / 4; judging the partial frames on their own 14 / 15).
+- *Each rule against a test* (a build with the rule moved back or removed,
+  run on the scenes that showed it; deterministic, so any change counts).
+  Caught: `UMAX` 75, `LONG_S` 1.2, the prior back in `long_note`, the
+  debounce, the end of a transmission and the unit (extra stray words in
+  5 / 3 WPM sequences), a failed check counted after 3 s (4 WPM fresh
+  read 83 -> 67 %), `CAND_MARK_S` 0.9, `CAND_GAP_S` 0.45 (2.5 WPM: one ID
+  lost), no partial frames, partial frames of any shape, a 6 s ring,
+  switches that cannot reach the start, no keying start, the replay
+  through a tune, no mute of given words, no hysteresis on the levels,
+  no first-word cut and a 6-dot one without the `END_S` cap, the tune
+  search over 3 s, the old row fields, the long window removed or gated
+  on all marks (2.5 / 3 WPM: 4 IDs lost), allowed while the tone keys
+  (CQ8UN pairs: 3 lost, "RQ8UN" published), without its frame gate (the
+  long window evaluated 42 and 15 times in the kit's timing files, 0
+  with it), the replay floor and its "known" start (above). Removed, as
+  no test changed without them: the tune search again when the levels
+  turn valid, ending the old tone's transmission at a tone change with
+  levels not valid yet, the in-progress mark at the stream's start as
+  "unseen", judging partial frames apart from whole ones. Not pinned:
+  the `END_S` margin before the keying start; `prior_wcut_`'s tie-break
+  (main's rule, kept).
+- *Measured* (the common kit, 4,210 runs, development and held-out seeds;
+  numbers in the README's results). Better than main: fresh IDs at every
+  speed (3 WPM 0 -> 66 %, 31 WPM 34 -> 94 %), a transmission lost after
+  another one 24 -> 8 %, the table's speed at <= 8 WPM 81 -> 98 %, more
+  transmissions named in every group, CPU time as before.
+- *Not met*: the harm bounds. Every group loses 4 - 8 % of what main
+  named (gains outnumber the losses in each), and the sequences, the
+  sub-tone cells, the envelope and the recordings publish more wrong IDs
+  (7 / 10 / 6 / 2 against 5 / 2 / 4 / 0). The losses are mostly at the
+  tune / ID boundary: (1) the tune's last note at the ID's own pitch,
+  with the controller's pause after it, read into the ID - "TWW9PBI" for
+  WW9PBI at 10 WPM, "H1TP" for S1TP at 4 WPM. Main ended a transmission 1
+  s after its last mark when a speed was known from an earlier one (P1
+  removes that) and so lost the note on its own; by P2 as written ("a
+  note is followed at once by another pitch, a mark by a gap quiet on
+  every pitch") the tune's LAST note is a mark - what tells it is that
+  it follows another pitch at once. Ending a transmission at a mark
+  that begins within a frame of a tune's end would do it where no
+  replay is involved (only replays do it now); a 2026-12-06 attempt with
+  a margin on the tune's span cut a real first letter (KB4LMN read
+  B4LMN). (2) A smoothing variant chosen with the unit of tune notes
+  read as Morse ("O", "T" at 26 WPM before a 13 WPM ID): its span is too
+  long for the ID's dots - "OTP" for S1TP. Main's prior (the last ID's
+  speed) kept that variant out. Fresh IDs with a weak sub-tone stay at
+  33 - 50 % at 3 - 6 WPM (the sub-tone's products: the sub-tone work's).
