@@ -336,9 +336,14 @@ to the other files in this folder (index: `README.md` here, or the table in
   down >= 6 dB (the "⚠ JAMMING" event once per interference, when its J/N
   first reaches +10 dB: a jammer switched on inside a window is first seen
   weak - the playback's GLONASS CW entry had none in 1 run of 2); the verdict names the band's systems ("GPS / Galileo / BeiDou
-  B1C / QZSS / SBAS band", "GLONASS window k -2..+1"), the fact "C/N0 per
-  system", a system with 2+ satellites down >= 3 dB more than the least hit
-  named - one with a lone satellite only when a monitor line lies in its
+  B1C / QZSS / SBAS band", "GLONASS window k -2..+1" - every window 1-4,
+  self-test `monitor_band`; `band()` took only a band within 1.2 MHz of its
+  centre, and windows 1, 3, 4 read "1598.906 MHz band" until 2026-12-16), the fact "C/N0 per
+  system", a system with 3+ satellites tracked (SYS_MIN_N; B1C's 2 reached a
+  5.5 dB median on the clean 20-minute capture, 3+ stayed <= 4.0), 2+ of
+  them down, >= 3 dB more than the least hit named - "⚠ JAMMED" only beside
+  a line or a J/N >= SYS_JAM_JN 0 dB, and no "(a jammer on that system's
+  spectrum?)" hint without an interference any more - one with a lone satellite only when a monitor line lies in its
   signal's main lobe (`psd_rel`: a CW 1 MHz off L1 names B1C beside Galileo,
   not GPS C/A) - never under wideband noise. Anti-jam: lines (J/N > -8 dB, < 30 kHz)
   notched alike on every antenna (complex single pole, r 0.98; the covariance
@@ -361,24 +366,24 @@ to the other files in this folder (index: `README.md` here, or the table in
   The real kurtosis rises were 8091 +0.12..+0.41, tap p5 +0.07, generated
   noise -0.006..+0.005. Periodic pulses also count from a rise >
   KURT_PULSE 0.15 over `kurt_floor_` (EMA 30 s while |power| < 0.4 dB).
-  One antenna: wideband noise / in-band under +10 dB start after START_N 3
-  evaluations in a row. The evidence:
+  One antenna: wideband noise / in-band under +10 dB start after START_N 10
+  evaluations in a row (was 3: the held-out 20-minute tap capture read
+  "in-band signal" / "wideband noise" eight times with it - runs of up to
+  6 evaluations over -6 dB, 169 of 4719 windows; so START_N comes from all
+  three captures now, none is held out). The evidence:
   `GNSS_MON_TRACE=1` prints every evaluation's readings on stderr.
   The thresholds' test is `plugins/gnss/tools/monitor_test.cpp` (its header
   has the build line and the envelope): random one-antenna inputs whose
   quiet windows' median power over the floor spans the captures' (harness
-  p99 2.2 / max 3.6 dB; tap 1.31 / 2.42, 8091 CH0 0.61 / 1.73). None may
-  give an event. Jammers (noise, chirp, pulsed, J/N -4..+3 dB) must give
-  one within 2 s. 24 cases pass; the unchanged monitor fails 17 of 24, its
-  "swept (chirp), J/N -99.0" among them. Mutants caught (failures of 24):
-  the old env_ratio test 20, ENV_LINE 15 8, the mean in place of the median
-  5, START_N 1 14, START_N 2 1, START_N 12 4. Not caught: ENV_LINE 400 (a
-  chirp of J/N >= -4 dB is then reported as "in-band signal", only its name
-  changes) and JN_KIND_MIN off (the median rules alone keep quiet windows
-  under it). Real margins (the largest window's median power over the
+  p90 2.1 / p99 4.2 / max 4.5 dB with the 20-minute capture's swells of
+  0.25-1.5 s at +1..+4.5 dB; tap p99 1.31 / max 2.42, 8091 CH0 0.61 / 1.73,
+  20-minute tap max 4.54). None may give an event. Jammers (noise, pulsed
+  J/N -4..+3 dB, chirps -5.5..+3) must give one within 3 s, named for their
+  kind; weak chirps / pulses at J/N -14..-10 dB none (the old "J/N -99").
+  72 cases pass. Mutants caught (failures of 72): the old env_ratio test 61, ENV_LINE 15 37, the mean in place of the median 3, START_N 3 22, START_N 6 2, START_N 14 8 (a noise jammer too late), ENV_LINE 400 2 (a chirp at J/N -5.5 named wideband noise), JN_KIND_MIN off 1 (a weak pulse at -12.6 dB reported). Real margins (the largest window's median power over the
   floor, calibration burst left out): 8091 CH0 +1.73 dB, its 5 tuners +1.91,
-  tap +2.42 (J/N -1.3, over the -6 dB of "in-band signal" in single
-  evaluations only: START_N 3 holds those). START_N applies to one antenna
+  tap +2.42, the 20-minute tap capture +4.54 (runs of at most 6 evaluations
+  over -6 dB: START_N 10 holds those). START_N applies to one antenna
   only: on the generator's Galileo spoofer the array's coherent J/N sat at
   -5.7..-6.2 dB, and START_N delayed its "weak signal from one direction"
   finding, and the SPOOFING LIKELY verdict with it, from 20 to 24 s. The
@@ -386,8 +391,43 @@ to the other files in this folder (index: `README.md` here, or the table in
   third independent real capture was kept out: the stand-in (tap CH0 + 4
   open tuners, mkarr) comes from the tap capture, so it is no independent
   check
+- The gain change (monitor.cpp GAIN_*, 2026-12-16; README *Jamming
+  detection*). The decoder hands the monitor the tracked signals' C/N0
+  every 0.25 s (`Monitor::sky`, id = key * 64 + Sig, tracked > 2 s). When
+  one antenna's kind without a line is about to be shown (since_ < 0),
+  the reference is each signal's mean over GAIN_REF_S 3 s before the run
+  (`run_t0_`, 2+ samples, GAIN_MIN_N 3 signals, else no check). Per signal,
+  d = ref - latest and e = min(L, ref - GAIN_CN0_LOW 25), where L = 10
+  log10(1 + 10^(J/N/10)). median(d) >= max(median(e) - 3, GAIN_CONFIRM_DB 2),
+  or fewer than 3 signals left: shown at once. Once the samples are at
+  least GAIN_SETTLE_S 1 s after the run began (a loss confirms from the
+  first sample on), median(e - d) >
+  GAIN_REFUTE_DB 3 means the gain changed: `floor_` = the run's median
+  `Pm`, `kurt_floor_` relearned, an event, no kind. Otherwise the kind is
+  held for at most GAIN_HOLD_S 2 s; with L <= 3 it is not held at all.
+  Evidence: the field run's per-gain C/N0 table (median 43.3 / 44.4 / 44.4
+  / 43.9 / 42.2 dB-Hz at 38.6 / 44.5 / 49.6 / AGC / 38.6 dB). On the clean
+  20-minute capture, median d over 1-3 s ran -1.46..+2.59 dB outside the
+  calibration bursts (`w_alarm/tools/skyd.py`, GNSS_MON_TRACE "SKY" lines).
+  So a real jammer loses at most ~1.5 dB of its loss to the sky's
+  wander: half the margin. `w_alarm/tools/steps.sh` (stepcap.py on the
+  200 s tap capture): gain +3 / +6 / +10 / +15 dB at 100 s are relearned at
+  102-103 s with no interference event; before, they read "wideband noise"
+  or "JAMMING +17.4". Noise +3 / +6 / +10 dB and the ramp are reported at
+  103 / 103 / 101 / 113 s, as before (a loss confirms from the first sample
+  after the run began; only the gain waits for GAIN_SETTLE_S). Not done: a step
+  under 3 dB of cost, e.g. the field's 44.5 -> 49.6 dB step (+1.6 dB, "in-band
+  signal -3.5 dB" for 94 s), is still shown; it can't be told from weak
+  interference within 2 s, and the floor creeps up only 0.5 dB/min. A gain
+  change while an interference is already shown isn't checked
 - The C/N0-collapse verdict (spoof.cpp jam_, 2026-12-16; README *Jamming
-  detection*). "C/N0 down >= 6 dB on every satellite" makes ⚠ JAMMED only
+  detection*). The median drop needs COLL_MIN_N 4 tracked signals, and the
+  remark without interference COLL_HOLD_S 4 s (the roof Pi's G1 run, 3
+  satellites at 33-52 dB-Hz: "C/N0 down 6.1-6.9 dB on every satellite" for
+  2-4 s at 130 / 525 s; the 150 s G1 tap capture reads 6.7 dB, >= 6 dB for
+  2.0 s, >= 4 dB for 12.8 s; random sets of 4+ of the 20-minute L1
+  capture's 16 signals <= 5.0 dB, of B1I's 9 <= 3.2 - `w_alarm/tools/
+  collapse.py` on GNSS_MON_TRACE "SKY" lines). "C/N0 down >= 6 dB on every satellite" makes ⚠ JAMMED only
   if the interference explains it (`drop_jam`): a line kind always does;
   otherwise drop <= 10 log10(1 + 10^(J/N/10)) + DROP_MARGIN 6 dB is
   required. The worst excess on the generator's jammer sweep was +3.4 dB
@@ -398,6 +438,101 @@ to the other files in this folder (index: `README.md` here, or the table in
   "wideband noise +1.7 dB" kind of the open tuners plus that collapse read
   "⚠ JAMMED: ... C/N0 down 15-40 dB on every satellite" at every mass loss
   (D2)
+- Gaps and the spoofing / jamming checks (2026-12-16; README *Gaps in the
+  input*). The decoder hands every gap `rx_.gap_within(60, &g)` reports
+  (once per gap) to `Spoof::input_gap(t, told, coasting keys)` and
+  `XCheck::input_gap(t, told, coasting groups)`; coasting = tracked since
+  3 s before it. The rule is `spoof_impl::straddles` / `reanchor_ok`
+  (gap_class: 1 = a fix's evidence - drift, systime, raim, resid, doppler,
+  position, second, geodop, pcclock behind, every "m|x" xsys hint but
+  xkp_back; 2 = a bit stream's over its span - sbas_crc 22 s, sbas_cycle 62
+  (the module repeats it for 60 s), glo_ham 42, irn_sf_order 50,
+  cnav2_lnav 20, osnma_absent / auth 62, together 42; 0 = live). Told:
+  class 1 void for TOLD_FIX_S 2 s after the gap, class 2 if the gap lies in
+  its span. Inferred: class 1 void from INF_PRE_S 3 s before until every
+  coasting channel re-anchored (its transmit-time jump seen, its time
+  decoded again - `NavDec::time_seen_t()` after the gap: any good frame, I/NAV's words
+  0 / 5 / 6 only (its pages between kept the predicted time: Galileo read 0.807 s off
+  GPS 21 s after a 0.8 s cut) - or lost; INF_FIX_S 32 s at
+  most; `Spoof::coasting` keeps it out of the fix meanwhile), class 2 as told with 3 s of slack. Time steps:
+  only the first forward step in an inferred gap's window, and later ones
+  within 2 ms + 2 % of it (`InGap::anchor`; per-satellite jumps re-anchor
+  `tj_base_`, the receiver clock's jump between fixes, xsys's time at the
+  station once). xsys drops group-offset samples in a straddle window
+  (per group: GPS 8, GLONASS 4, BeiDou 20, NavIC 14, Galileo 32 s, only
+  for groups that coasted) and keeps its history, so a step across the
+  gap is still found. nav_sbas: no GPS time from before a told gap
+  (`gap_t_`). GNSS_PC_T0 (offline tests): a PC clock that runs with the
+  samples. Runs (`w_alarm/tools/`, the final build):
+  - `h5.sh` (told / untold cuts on the L1 tap, the 5-tuner capture, the
+    20-minute tap): no spoofing / jamming verdict, no event. One row
+    remains: z_untold (2211 cuts) read "wideband noise J/N -5.9 dB" for 1 s
+    at 841 s, with no event (the monitor sees the cuts' splatter; not
+    fixed).
+  - `takeover.sh` (governor off): equal to 87ee43f9 to the second on all
+    28 scenes; with pc on, 4-14 s.
+  - `lost.sh`: clean. Under machine load 26 with too few satellites for
+    the common-step test, l1_blk read "GPS time jumped +6828.83 us" once;
+    it is clean when re-run.
+  - `pcpace.sh`: behind 2.5 s kept and the catch-up stalls stay quiet;
+    ahead 3 s and a replay 3 s late are flagged at 25 s. One open case:
+    one run under machine load 26 read "-13.5 s" at 156 s on the stalls
+    scene. That was a fix whose time had stood still since the capture's
+    burst 13 s before. The takeover scenes' +4 s with the PC clock rest on
+    the same thing (the fix's time stands still after the takeover, -1 s a
+    second against the PC). A rule that wanted two agreeing fixes removed
+    both, so the takeovers went back to their 10-16 s.
+  - `replay.sh`: unchanged.
+- Lost samples, the PC clock's lateness, a doubtful time (2026-12-16, after the
+  roof Pi's starvation run on de93a865: "GPS time differs from this computer's
+  clock by -2.0 / -2.4 s", "Galileo / GPS time jumped +6827.63 us between
+  seconds" = one 16384-sample block, "C/N0 down most on GPS 35.0 dB (the
+  others' up to 30.4 dB)"). `Spoof::first_sign` (run by the decoder before a
+  fix's measurements are chosen, and by evaluate): 2+ channels' times jumped
+  ahead by one step in the same pass, none otherwise -> `lost_samples(t, step,
+  coasting keys)`: an inferred gap with `anchor` = the step and `pre`
+  LOST_PRE_S 10 s (its cut was up to a frame earlier), counted for the
+  "Input" fact (the last hour). The same from xsys's timing solution (each
+  satellite's step within 2x its limit of the median, 3+; `take_lost`) and
+  from the fix's clock with residuals within 3x the last fix's or 50 m
+  (`Spoof::take_lost`); LOST_MAX_S 1 s. `tx_jump`: SBAS's "message timing"
+  and (nav_glo) the time mark's move are steps of the messages on the
+  receiver's clock - the other sign. `Spoof::coasting(key)`: a channel that
+  coasted through an inferred gap / lost step and hasn't re-anchored stays
+  out of the fix (decoder.cpp pvt). xsys keeps the latest anchor 45 s
+  (`ANCHOR_S`: GLONASS re-times by string 1 every 30 s after its time mark
+  is back). nav_bcnav1 / nav_d1d2: a frame / subframe off the running time
+  without a clean SOH / header no longer leaves the running (predicted) time
+  in the fix - `doubt_`: time_known false until a decoded frame fits it again
+  or the next one says the same step (then it is the signal's jump); B1C also
+  doubts when its secondary code is found again at another phase than the
+  time's frame start. nav_glo: a string's Hamming result counts only once a
+  time mark confirmed its alignment (a 20 ms cut failed 6 of 20 strings
+  before the mark came back 8 s later). The other decoders take the decoded
+  time at once (nav_lnav, nav_inav - sub-0.5 s steps silently - nav_irn,
+  nav_irn_l1, nav_cnav2) or drop it (nav_sbas's message timing, nav_glo's
+  time mark). decoder.cpp `note_lateness()` (before and after each block):
+  the wall clock minus rx_.end() / FS, its least over the last hour in 10 s
+  bins, reset by reset() (a retune); `Spoof::pc_clock(diff, t, late)` judges
+  GPS behind by diff + late, ahead by diff. GNSS_PC_WALL=1 (with
+  GNSS_PC_T0): a PC clock that runs with the wall from the first input -
+  `w_alarm/tools/pacer.py` feeds a file at the wall's pace with stalls.
+  Per-system naming: SYS_OTHER_MAX_DB 6 - only while another system's median
+  drop stays under it. Tests: `w_alarm/tools/lost.sh` (untold 20 / 40 ms cuts
+  - whole code periods: no satellite lost - and 16384-sample blocks on the
+  real L1 / B1I / G1 tap captures), `pcpace.sh`. `Spoof::reanchor_ch`: SBAS's
+  message timing says a step only modulo 1 s (a 0.8 s cut reads -0.2 s, a 2.5 s
+  one +0.5 s - `< 1` s, not `< 0.5`: S139's +0.500 set the anchor and G08's
+  +2.5 s re-anchor 28 s later read "GPS time jumped +2.5 s"): it
+  never sets an anchor, fits one modulo 1 s, and establishes a lost step only
+  when <= 0.1 s; across a TOLD gap a jump of at most TOLD_SLIP_S 10.5 ms
+  (whole code periods: the coast's slip) decoded within its system's frame
+  period + 2 s is the gap's. xsys's "no L1C" check rests while the CPU
+  governor sheds second signals (`rx.shed_second`). A time jump (tjump, replay,
+  clock, the sbas_cycle hint) counts - score, event, facts - only once
+  JUMP_YOUNG_S 2 s old (`Check::counted`): an untold 0.8 s cut's SBAS jumps were
+  decoded 0.4 s before the receiver lost its third satellite and inferred the
+  gap 1.3 s later (the governor shedding): "SPOOFING LIKELY" for one second
 - Spoofing (`spoof.cpp`, `xsys.cpp`, the modules' hints; weights -> "no signs"
   0, "suspicious" 1-2, "⚠ SPOOFING LIKELY" 3+, held 15 s): one direction
   (|u_i^H u_j|^2 >= 0.9 for 3 satellites the ephemeris puts >= 25 deg apart -

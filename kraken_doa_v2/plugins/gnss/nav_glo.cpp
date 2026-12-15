@@ -567,6 +567,7 @@ private:
     int64_t alm1_k_ = -1;
     int n_ok_ = 0, n_corr_ = 0;
     std::deque<uint8_t> ham_;             // the last 20 strings: 1 = failed
+    int ham_pend_ = -1;                // ham_note: the latest string, until its time mark confirms it (-1 none)
 
     // one epoch of the prompts (a gap: good false, p 0)
     void tick(int64_t k, cf p, bool ok, int64_t locked_ms) {
@@ -713,7 +714,10 @@ private:
             // the strings moved against the time kept: the signal jumped (not by whole strings)
             int64_t d = ((ks - k_str_) % 2000 + 2000) % 2000;
             if (d > 1000) d -= 2000;
-            jump(static_cast<double>(d) * 1e-3, "the time mark moved");
+            // (the mark came d ms early on the receiver's clock: the signal's time at an epoch is d ms
+            // LATER than kept - a jump of the transmit time by -d, the sign every other jump has;
+            // samples lost read +)
+            jump(static_cast<double>(-d) * 1e-3, "the time mark moved");
             have_time_ = false;
         }
         k_str_ = ks;
@@ -721,7 +725,10 @@ private:
         tm_miss_ = 0;
         clear_string();
         ctx->log.push_back(sat_name(key) + ": time mark found (string sync)");
-        if (decoded) string_done(str, h, tk0 - 1700);
+        if (decoded) {
+            string_done(str, h, tk0 - 1700);
+            ham_commit();   // (aligned by the mark that found it)
+        }
     }
 
     void clear_string() {
@@ -775,6 +782,8 @@ private:
                     seen++;
                     agree += (tmc_[i] < 0) == (s < 0);
                 }
+            if (seen >= 20 && agree < seen - 4) ham_pend_ = -1;   // (the string before it wasn't aligned)
+            else ham_commit();
             if (seen >= 20 && agree < seen - 4 && locked_ms > 500) {
                 if (++tm_miss_ >= 3) lose_sync();
             } else if (seen >= 20) {
@@ -801,7 +810,15 @@ private:
         return glo_day_gps_s(day, tr.leap) + t;
     }
 
-    void ham_note(bool failed) {
+    // a string's Hamming result counts once its alignment is confirmed - by the time mark after it
+    // (o == 1999: agreeing) or the one that found it (time_mark). Strings cut out of a moved
+    // stream (samples lost: a 20 ms cut of the real G1 capture failed 6 of 20 strings before the
+    // time mark came back 8 s later, moved) fail without any fault of their coding
+    void ham_note(bool failed) { ham_pend_ = failed ? 1 : 0; }
+    void ham_commit() {
+        if (ham_pend_ < 0) return;
+        const bool failed = ham_pend_ == 1;
+        ham_pend_ = -1;
         ham_.push_back(failed ? 1 : 0);
         while (ham_.size() > 20) ham_.pop_front();
         int bad = 0;

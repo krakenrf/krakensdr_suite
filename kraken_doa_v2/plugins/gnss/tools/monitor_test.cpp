@@ -8,14 +8,24 @@
 //  quiet:  receiver noise, ADC 0.6..20 LSB rms (8-bit quantized), plus the real skies' power
 //          disturbances: bursts of 0.1..10 ms at +3..+12 dB (Poisson, 0..30 / s), long ones of
 //          50..200 ms at +1..+4 dB (0..1 / s: the 8091 capture's one at 14.25 s moved the median
-//          power +1.7 dB in a single evaluation) and a slow wander of 0..1 dB (0.5..20 Hz). Its
-//          windows' median power over the floor: p50 0.0 dB, p90 0.26, p99 2.2, max 3.6 - the roof
-//          Pi's captures': tap 0.22 / 0.59 / 1.31 / 2.42, 8091 CH0 0.13 / 0.28 / 0.61 / 1.73.
+//          power +1.7 dB in a single evaluation), swells of 0.25..1.5 s at +1..+4.5 dB (0..0.25 / s, 1 s
+//          apart at least: the 20-minute tap capture's ran up to 1.5 s, up to +4.5 dB) and a slow
+//          wander of 0..1 dB (0.5..20 Hz). Its
+//          windows' median power over the floor: p90 2.1 dB, p99 4.2, max 4.5 - the roof Pi's
+//          captures' p90 / p99 / max: tap 0.59 / 1.31 / 2.42, 8091 CH0 0.28 / 0.61 / 1.73, the
+//          20-minute tap capture max 4.54.
 //          Must give NO interference event.
 //  jammer: the same quiet input + from 2 s a noise / chirp (the generator's: a 4..20 MHz sweep in
 //          5..30 us through the band's window) / pulsed (50 kHz carrier, 10..30 % duty at 5..40 kHz)
-//          jammer at J/N -4..+3 dB. Must give an event within 2 s of its start (the before code
-//          reported every kind from -4 dB on the generator's scenes; H2: no later than before + 2 s).
+//          jammer at J/N -4..+3 dB (a chirp -5.5..+3: at its low end ENV_LINE 400 names it noise).
+//          Must give an event within 3 s of its start (the before code
+//          reported every kind from -4 dB, 1 s after its start, on the generator's scenes; H2: no
+//          later than before + 2 s), named for its kind (a chirp "swept (chirp)", pulses "pulsed"
+//          or a sweep, noise "wideband noise" / "in-band signal"). 8 s a case.
+//  weak:   the same quiet input + from 2 s a chirp / pulsed jammer at J/N -14..-10 dB: NO event
+//          (its envelope line is there, but nothing over the floor gives a J/N to report: the
+//          old code's "swept (chirp), J/N -99.0 dB"; the before code reported these kinds from
+//          -4 dB).
 // output: one line per failure, then "PASS n" / "FAIL k of n"
 #include "monitor.hpp"
 
@@ -37,12 +47,14 @@ int main(int argc, char** argv) {
     const double FS = 2.4e6;
     int fails = 0;
     for (int c = 0; c < cases; c++) {
-        const bool jam = c % 2 == 1;
-        const int kind = (c / 2) % 3;   // noise, chirp, pulse
+        // case c % 3: 0 quiet, 1 a jammer (noise / chirp / pulsed in turn), 2 a WEAK chirp / pulsed one
+        const bool weak = c % 3 == 2, jam = c % 3 != 0;
+        const int kind = weak ? 1 + (c / 3) % 2 : (c / 3) % 3;   // noise, chirp, pulse
         const double lsb = std::exp(U(std::log(0.6), std::log(20.0)));   // noise rms per component, LSB
         const double brate = U(0, 30), bdb_lo = 3, bdb_hi = 12, wander_db = U(0, 1), wander_hz = U(0.5, 20);
         const double lrate = U(0, 1);
-        const double jn = U(-4, 3);
+        const double srate = U(0, 0.25);   // swells (the 20-minute capture's)
+        const double jn = weak ? U(-14, -10) : kind == 1 ? U(-5.5, 3) : U(-4, 3);
         const double sweep_us = U(5, 30), sweep_w = U(4e6, 20e6), prf = U(5e3, 40e3), duty = U(0.1, 0.3);
         auto chirp_w = [](double f) {
             const double af = std::fabs(f);
@@ -54,10 +66,10 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 1000; i++) chirp_ms += std::pow(chirp_w(-sweep_w / 2 + sweep_w * (i + 0.5) / 1000), 2) / 1000;
         gnss::Monitor mon;
         mon.set_rf(1575.42e6);
-        const double secs = 6;
+        const double secs = 8;
         const size_t blk = 24000;
         std::vector<cf> x(blk);
-        double burst_left = 0, burst_g = 1, ph = 0, long_left = 0, long_g = 1;
+        double burst_left = 0, burst_g = 1, ph = 0, long_left = 0, long_g = 1, swell_left = 0, swell_g = 1, swell_rest = 0;
         double t = 0;
         uint64_t abs = 0;
         std::string first;
@@ -78,6 +90,16 @@ int main(int argc, char** argv) {
                 if (long_left > 0) {
                     g = long_g;
                     long_left--;
+                }
+                if (swell_left <= 0 && swell_rest <= 0 && U(0, 1) < srate / FS) {
+                    swell_left = U(0.25, 1.5) * FS;
+                    swell_g = std::pow(10, U(1, 4.5) / 20);
+                    swell_rest = swell_left + FS;   // (1 s before the next)
+                }
+                if (swell_rest > 0) swell_rest--;
+                if (swell_left > 0) {
+                    g *= swell_g;
+                    swell_left--;
                 }
                 if (burst_left > 0) {
                     g *= burst_g;
@@ -121,10 +143,17 @@ int main(int argc, char** argv) {
             abs += blk;
         }
         const char* kn[] = {"noise", "chirp", "pulse"};
-        if (!jam && !first.empty()) {
+        // (the kind the event names: a chirp is a sweep, pulses pulses or a sweep, noise noise / in-band)
+        const bool named = kind == 0 ? first.find("wideband noise") != std::string::npos || first.find("in-band") != std::string::npos
+                         : kind == 1 ? first.find("swept") != std::string::npos
+                                     : first.find("pulsed") != std::string::npos || first.find("swept") != std::string::npos;
+        if (weak && !first.empty()) {
+            printf("case %d weak %s J/N %+.1f (lsb %.1f): event at %.2f s: %s\n", c, kind == 1 ? "chirp" : "pulse", jn, lsb, first_t, first.c_str());
+            fails++;
+        } else if (!jam && !first.empty()) {
             printf("case %d quiet (lsb %.1f, bursts %.0f/s, wander %.1f dB): event at %.2f s: %s\n", c, lsb, brate, wander_db, first_t, first.c_str());
             fails++;
-        } else if (jam && (first.empty() || first_t > 4.0 || first_t < 1.9)) {
+        } else if (jam && !weak && (first.empty() || first_t > 5.0 || first_t < 1.9 || !named)) {
             printf("case %d %s J/N %+.1f (lsb %.1f, bursts %.0f/s): %s at %.2f s\n", c, kn[kind], jn, lsb, brate, first.empty() ? "no event" : first.c_str(), first_t);
             fails++;
         }

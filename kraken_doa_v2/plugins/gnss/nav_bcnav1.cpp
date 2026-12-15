@@ -122,20 +122,28 @@ public:
     void gap(int64_t k) override { push(k, 0.0f); }
 
     bool time_at(int64_t k, double* t) const override {
-        if (!have_time_) return false;
+        if (!have_time_ || doubt_) return false;
         *t = t_ref_ + static_cast<double>(k - k_ref_) * SYM_S;
         return true;
     }
-    bool time_known() const override { return have_time_; }
+    bool time_known() const override { return have_time_ && !doubt_; }
     int64_t ref_epoch() const override { return have_time_ ? k_ref_ : -1; }
     void drop_time() override {
         have_time_ = false;
+        doubt_ = false;
         fsync_ = false;
         cand_.clear();
         last_pol_ = 0;
     }
     void secondary_sync(int64_t k0, int period) override {
         sec_k0_ = k0 >= 0 && period > 0 ? k0 % period : -1;
+        // the secondary code found again at another phase than the time's frame start (the frame
+        // starts on its epoch): the signal moved against the time kept - samples lost while it
+        // coasted. That time is no longer lent to the fix until a frame confirms it (advance)
+        if (have_time_ && sec_k0_ >= 0 && ((k_ref_ - sec_k0_) % FRAME + FRAME) % FRAME != 0 && !doubt_) {
+            doubt_ = true;
+            doubt_dt_ = NAN;
+        }
         // the pilot's polarity becomes known (or unknown again): the data prompts from
         // the next epoch on may have the other sign
         seg_++;
@@ -194,6 +202,11 @@ private:
     int64_t k_ref_ = -1;
     double t_ref_ = 0;
     int wn_ = -1;
+    // a frame's time off the running one without a clear SOH / HOW (advance): the running time is
+    // no longer trusted - out of the fix (time_known false) until a decoded SOH fits it again or
+    // the next frame says the same step (then the step is the signal's)
+    bool doubt_ = false;
+    double doubt_dt_ = 0;
     // what the table shows
     int soh_ = -1, sat_type_ = 0, hs_ = -1, iode_ = -1, iodc_ = -1, last_it_ = -1, pol_post_ = 0;
     int dif_ = 0, sif_ = 0, aif_ = 0;  // subframe 3's integrity flags (Table 7-23), the latest page
@@ -405,13 +418,22 @@ private:
             const double dt = wrap_week(t - pred);
             // a jump only from a clear subframe 1 with a good subframe 2 (its CRC doesn't
             // cover the SOH: a weak SOH word that decoded wrong must not read as a jump)
-            if (std::fabs(dt) > 0.0005 && !(soh_corr >= 0.6f && how_ok)) t = pred;
-            else if (std::fabs(dt) > 0.0005) {
+            const bool twice = doubt_ && std::fabs(dt - doubt_dt_) <= 0.0005;
+            if (std::fabs(dt) > 0.0005 && !(soh_corr >= 0.6f && how_ok) && !twice) {
+                // (doubtful: a weak SOH word that decoded wrong, or samples lost - kept as the
+                // reference to compare the next frame with, not lent to the fix)
+                doubt_ = true;
+                doubt_dt_ = dt;
+                t = pred;
+            } else if (std::fabs(dt) > 0.0005) {
+                doubt_ = false;
                 time_jumps++;
                 last_jump_s = dt;
                 char b[160];
                 snprintf(b, sizeof b, "%s: transmit time jumped %+.3f s (B-CNAV1 frame says BDT %.0f s of week)", sat_name(key).c_str(), dt, t);
                 ctx->notes.push_back(b);
+            } else if (soh >= 0) {
+                doubt_ = false;   // (a decoded SOH that fits)
             }
         }
         if (how_ok) wn_ = f2->wn;

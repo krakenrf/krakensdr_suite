@@ -114,7 +114,33 @@ void fit_group(const std::vector<double>& r, const std::vector<double>& se, cons
 }  // namespace xsys_impl
 }  // namespace
 
+void XCheck::input_gap(double t, bool told, unsigned coast_groups) {
+    gaps_.push_back({t, told, coast_groups});
+    while (!gaps_.empty() && t - gaps_.front().t > 180) gaps_.pop_front();
+    if (!told) reanchored_ = false;
+    // (what was measured since that straddles it: out)
+    for (int g = 0; g < NUM_CLK; g++) {
+        GroupTime& G = gt_[static_cast<size_t>(g)];
+        while (!G.hist.empty() && straddle(g, G.hist.back().first)) G.hist.pop_back();
+        if (straddle(g, G.step_t)) G.step_txt.clear();
+    }
+}
+
+bool XCheck::straddle(int g, double t) const {
+    static const double settle[NUM_CLK] = {8, 32, 20, 4, 14};
+    for (const XGap& x : gaps_) {
+        const double s = g < 0 ? 32 : settle[static_cast<size_t>(g)];
+        const bool coast = g < 0 ? x.groups != 0 : ((x.groups >> g) & 1u) != 0;
+        if (x.told ? (t >= x.t && t <= x.t + 2) : (t >= x.t - 3 && t <= x.t + (coast ? s : 0))) return true;
+    }
+    return false;
+}
+
 void XCheck::reset() {
+    gaps_.clear();
+    reanchored_ = false;
+    anchor_ = NAN;
+    anchor_t_ = -1e9;
     sf_ = {};
     out_.fill(false);
     tried_.fill(false);
@@ -376,6 +402,7 @@ void XCheck::offset(int g, int ref, double off, double t, std::vector<SpoofHint>
         G.bad_n = 0;
     }
     G.last = off;
+    if (straddle(g, t)) return;   // (measured while a gap's times settle)
     G.hist.push_back({t, off});
     while (G.hist.size() > 60 || (!G.hist.empty() && t - G.hist.front().first > 120)) G.hist.pop_front();
     const double bg = bcast[static_cast<size_t>(g)], br = ref == 0 ? 0.0 : bcast[static_cast<size_t>(ref)];
@@ -733,21 +760,46 @@ void XCheck::timing(std::vector<Meas>& meas, const IonoUtc& iu, const double* st
             if (std::fabs(jump) > lim) {
                 pend_jump_ = jump;
                 pend_t_ = t;
+                pend_common_ = jumps.size() >= 3;
+                for (size_t i = 0; i < jumps.size(); i++) pend_common_ = pend_common_ && std::fabs(jumps[i] - jump) <= 2 * lims[i];
             } else if (t - pend_t_ < 3) {
-                // (the step held: the next second follows from the new time)
-                jump_ = pend_jump_;
-                jump_t_ = t;
+                // (the step held: the next second follows from the new time; the first one ahead
+                // in an inferred gap's window: its re-anchor - a told gap's count is in the clock)
+                bool gaps = false;
+                for (const XGap& x : gaps_) gaps = gaps || (!x.told && t >= x.t - 3 && t <= x.t + 32);
+                // (a step equal to the latest gap's anchor - a channel that re-timed late: GLONASS's
+                // string 1 comes every 30 s, after its time mark is found again)
+                const bool same = std::isfinite(anchor_) && t - anchor_t_ <= ANCHOR_S && pend_jump_ > 0 &&
+                                  std::fabs(pend_jump_ - anchor_) <= 2e-3 + 0.02 * anchor_;
+                if (pend_jump_ > 0 && gaps && !reanchored_) {
+                    reanchored_ = true;
+                    anchor_ = pend_jump_;
+                    anchor_t_ = t;
+                } else if (same) {
+                } else if (pend_jump_ > 0 && pend_jump_ < 1 && pend_common_) {
+                    // (ahead alike on every satellite: samples lost upstream - Spoof::lost_samples)
+                    lost_t_ = t;
+                    lost_s_ = pend_jump_;
+                    anchor_ = pend_jump_;
+                    anchor_t_ = t;
+                } else {
+                    jump_ = pend_jump_;
+                    jump_t_ = t;
+                }
                 pend_t_ = -1e9;
             }
         }
     }
     if (t - jump_t_ < STEP_HOLD_S) {
         const std::string who = clock_group_name(ref);
+        // (back in time: "xkp_back" - no gap in the input makes that, the spoofing checks keep it
+        // near one; ahead: what samples lost make - Spoof::input_gap)
+        const char* id = jump_ < 0 ? "xkp_back" : "xkp_jump";
         if (std::fabs(jump_) >= 1)
-            out->push_back({"xkp_jump", 0, 2, who + " time jumped " + fmt("%+.1f s", jump_) +
+            out->push_back({id, 0, 2, who + " time jumped " + fmt("%+.1f s", jump_) +
                                                   " (at the station's location, no fix) - the signal starts over in time: replayed (meaconing), or a recording looping"});
         else
-            out->push_back({"xkp_jump", 0, 2, who + " time jumped " + dt_txt(jump_) +
+            out->push_back({id, 0, 2, who + " time jumped " + dt_txt(jump_) +
                                                   " between seconds (at the station's location, no fix) - its signals' time changed (faked?)"});
     }
 }
@@ -841,7 +893,9 @@ void XCheck::signals(const Receiver& rx, const Spoof& sp, double t, std::vector<
         const auto& sl = rx.signals();
         const bool on = !rx.sig_off[static_cast<size_t>(sig_index(l1c))] && std::find(sl.begin(), sl.end(), l1c) != sl.end();
         const bool sends = s == Sys::QZSS || l1c_seen_.count(key);
-        if (!on || !sends || !l1c_now || has_l1c.count(key) || A->cn0 < 40 || tracked >= rx.max_ch) {
+        // (nor while the CPU governor sheds second signals: it dropped the L1C - decoder.cpp; the
+        // 20-minute capture on a loaded machine read "J02: no L1C though its C/A is at 42 dB-Hz")
+        if (!on || !sends || !l1c_now || has_l1c.count(key) || A->cn0 < 40 || tracked >= rx.max_ch || rx.shed_second) {
             l1c_miss_.erase(key);
             continue;
         }

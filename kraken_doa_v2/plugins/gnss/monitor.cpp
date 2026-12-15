@@ -46,9 +46,32 @@ constexpr double JN_KIND_MIN = -6;
 constexpr size_t BLK = 240;
 constexpr double KURT_PULSE = 0.15;
 // an interference known only by the band's excess (wideband noise, an in-band signal; under the
-// JAMMING level) on one antenna starts after START_N evaluations in a row (0.75 s): the real skies' excesses came
-// in single evaluations (8091 capture: 9 runs, the longest 2)
-constexpr int START_N = 3;
+// JAMMING level) on one antenna starts after START_N evaluations in a row (2.5 s): a real sky's
+// excesses over -6 dB came in runs of at most 6 evaluations (the 20-minute tap capture: 1.5 s at
+// +1.4 dB; the 8091 and 200 s tap captures: 1-2). A jammer is reported 2.5-3 s after it starts
+// (before: 1 s; H2 allows 3)
+constexpr int START_N = 10;
+// One antenna, a power step: an interference of J/N x costs every satellite L(x) = 10 log10(1 +
+// 10^(x/10)) of its C/N0; a gain change costs none (the sky and the noise are amplified alike: a
+// real installation's switch from 38.6 dB to the tuner AGC raised the band power +15 dB - 0.74 to
+// 4.31 LSB rms - and moved the median C/N0 43.9 -> 42.2 dB-Hz). When a kind is about to be shown
+// its C/N0 loss is measured: per signal, d = its mean over GAIN_REF_S before the run began minus
+// its latest value since (at least GAIN_SETTLE_S after to call it the gain: the estimate's time
+// constant is 0.28 s), against
+// the loss it can show, e = min(L, its mean - GAIN_CN0_LOW: a channel is lost under 25 dB-Hz);
+// medians over at least GAIN_MIN_N signals. e - d > GAIN_REFUTE_DB: the gain changed - the floor
+// is the run's median power from then on, nothing shown; d >= max(e - GAIN_REFUTE_DB,
+// GAIN_CONFIRM_DB), or fewer than GAIN_MIN_N of the signals left: interference, shown at once;
+// neither within GAIN_HOLD_S: shown as before (a jammer is reported at most GAIN_HOLD_S later than
+// without the check). A step that can't be refuted (L <= GAIN_REFUTE_DB) is shown at once. Lines
+// (CW, narrowband) and DME aren't checked: a gain change makes none
+constexpr double GAIN_REF_S = 3;
+constexpr double GAIN_SETTLE_S = 1;
+constexpr int GAIN_MIN_N = 3;
+constexpr double GAIN_REFUTE_DB = 3;
+constexpr double GAIN_CONFIRM_DB = 2;
+constexpr double GAIN_HOLD_S = 2;
+constexpr double GAIN_CN0_LOW = 25;
 
 }  // namespace monitor_impl
 }  // namespace
@@ -87,6 +110,13 @@ void Monitor::reset() {
     jam_told_ = false;
     kurt_floor_ = -1;
     start_n_ = kind_n_ = 0;
+    sky_.clear();
+    run_t0_ = -1;
+    run_pm_.clear();
+    step_st_ = 0;
+    step_t_ = -1;
+    step_ref_.clear();
+    relearns_ = 0;
     line_bins_.clear();
     line_R_.clear();
     pending_.clear();
@@ -331,6 +361,17 @@ void Monitor::frame(int m) {
             }
     }
     frames_++;
+}
+
+void Monitor::sky(double t, const std::vector<std::pair<int, double>>& cn0) {
+    sky_.push_back({t, cn0});
+    static const bool tr = getenv("GNSS_MON_TRACE") != nullptr;
+    if (tr) {
+        fprintf(stderr, "SKY t %.2f", t);
+        for (const auto& [id, c] : cn0) fprintf(stderr, " %d:%.2f", id, c);
+        fprintf(stderr, "\n");
+    }
+    while (!sky_.empty() && t - sky_.front().first > 8) sky_.pop_front();
 }
 
 void Monitor::evaluate() {
@@ -617,7 +658,86 @@ void Monitor::evaluate() {
     // one antenna: an interference of the band's excess alone starts after START_N evaluations (an
     // array's coherent J/N is no power excess: bursts and a wandering floor don't move it)
     start_n_ = s.kind.empty() ? 0 : start_n_ + 1;
+    if (start_n_ == 1) {
+        run_t0_ = t_now_ - EVAL_S;
+        run_pm_.clear();
+    }
+    if (start_n_ > 0) run_pm_.push_back(Pm);
     if (slow && m < 2 && excess_rob < 10 && since_ < 0 && start_n_ < START_N) s.kind.clear();
+    // one antenna: a power step with no C/N0 loss is the receiver's gain (GAIN_*)
+    if (start_n_ == 0 && since_ < 0) step_st_ = 0;
+    if (m < 2 && since_ < 0 && !s.kind.empty() && s.kind != "CW" && s.kind != "narrowband" && !dme && step_st_ < 2) {
+        if (step_st_ == 0) {
+            // the reference: each signal's mean over GAIN_REF_S before the run
+            std::vector<std::pair<int, double>> acc;   // id, sum (count in the id's twin below)
+            std::vector<int> cnt;
+            for (const auto& [ts, v] : sky_) {
+                if (ts < run_t0_ - GAIN_REF_S || ts > run_t0_) continue;
+                for (const auto& [id, c] : v) {
+                    size_t i = 0;
+                    while (i < acc.size() && acc[i].first != id) i++;
+                    if (i == acc.size()) {
+                        acc.push_back({id, 0.0});
+                        cnt.push_back(0);
+                    }
+                    acc[i].second += c;
+                    cnt[i]++;
+                }
+            }
+            step_ref_.clear();
+            for (size_t i = 0; i < acc.size(); i++)
+                if (cnt[i] >= 2) step_ref_.push_back({acc[i].first, acc[i].second / cnt[i]});
+            step_st_ = static_cast<int>(step_ref_.size()) >= GAIN_MIN_N ? 1 : 2;
+            step_t_ = t_now_;
+        }
+        if (step_st_ == 1) {
+            // (the latest sample since the run began: a loss confirms at once, the gain needs the
+            // estimates settled)
+            const auto* now = !sky_.empty() && sky_.back().first > run_t0_ ? &sky_.back().second : nullptr;
+            const bool settled = now && sky_.back().first >= run_t0_ + GAIN_SETTLE_S;
+            int decided = 0;   // 1 interference, -1 the gain
+            double D = 0, E = 0;
+            const double L = 10 * std::log10(1 + std::pow(10.0, (slow ? excess_rob : excess_db) / 10));
+            if (L <= GAIN_REFUTE_DB) {
+                decided = 1;
+            } else if (now) {
+                std::vector<double> d, e, ed;
+                for (const auto& [id, r] : step_ref_)
+                    for (const auto& [id2, c] : *now)
+                        if (id2 == id) {
+                            d.push_back(r - c);
+                            e.push_back(std::min(L, std::max(0.0, r - GAIN_CN0_LOW)));
+                            ed.push_back(e.back() - d.back());
+                        }
+                if (static_cast<int>(d.size()) < GAIN_MIN_N) {
+                    decided = 1;
+                } else {
+                    D = median(d);
+                    E = median(e);
+                    decided = D >= std::max(E - GAIN_REFUTE_DB, GAIN_CONFIRM_DB) ? 1 : settled && median(ed) > GAIN_REFUTE_DB ? -1 : 0;
+                }
+                static const bool tr = getenv("GNSS_MON_TRACE") != nullptr;
+                if (tr) fprintf(stderr, "STEP t %.2f run %.2f n %zu of %zu jn %+.1f L %.1f E %.1f D %+.2f -> %d\n", t_now_, run_t0_, d.size(), step_ref_.size(), slow ? excess_rob : excess_db, L, E, D, decided);
+            }
+            if (decided == -1) {
+                floor_ = median(std::vector<double>(run_pm_));
+                kurt_floor_ = -1;
+                relearns_++;
+                char b[260];
+                snprintf(b, sizeof b, "Band power up %.1f dB, but C/N0 down only %.1f dB (median of %zu signals; interference that strong would "
+                                      "cost them %.1f): the receiver's gain changed - its noise floor learned anew",
+                         L, D, step_ref_.size(), E);
+                events.push_back(b);
+                s.kind.clear();
+                start_n_ = 0;
+                step_st_ = 0;
+            } else if (decided == 1 || t_now_ - step_t_ >= GAIN_HOLD_S) {
+                step_st_ = 2;
+            } else {
+                s.kind.clear();
+            }
+        }
+    }
     s.jn_db = std::max(slow ? excess_rob : excess_db, line_jn);
     if (s.kind.empty()) s.jn_db = std::max(excess_db, -99.0);
     // (GNSS_MON_TRACE=1: every evaluation's readings on stderr - the thresholds' evidence)
@@ -839,6 +959,11 @@ const Band* Monitor::band() const {
     const Band* best = nullptr;
     for (const Band& b : bands())
         if (std::fabs(rf_ - b.centre_hz) < FS / 2 && (!best || std::fabs(rf_ - b.centre_hz) < std::fabs(rf_ - best->centre_hz))) best = &b;
+    // (a GLONASS window off the G1 band's centre - windows 1, 3, 4 sit 1.7-3.4 MHz from it: G1
+    // when an FDMA carrier k -7..+7 lies within 0.9 MHz)
+    if (!best)
+        for (int k = -7; k <= 7 && !best; k++)
+            if (std::fabs(1602e6 + 562.5e3 * k - rf_) <= 0.9e6) best = band_by_key("G1");
     return best;
 }
 
@@ -891,5 +1016,34 @@ kp::Plot Monitor::plot() const {
     }
     return p;
 }
+
+// every GLONASS window (decoder.cpp glo_band: 1-4) and auto named by its channels, the other
+// bands by name
+namespace {
+bool band_selftest(std::string* why) {
+    struct C {
+        double rf;
+        const char* want;
+    };
+    const C cs[] = {{1598.90625e6, "GLONASS window k -7..-4"}, {1601.15625e6, "GLONASS window k -3..+0"},
+                    {1603.40625e6, "GLONASS window k +1..+4"}, {1605.09375e6, "GLONASS window k +4..+7"},
+                    {1601.71875e6, "GLONASS window k -2..+1"}, {1561.098e6, "BeiDou B1I band"},
+                    {1176.45e6, "NavIC L5 band"},          {1575.42e6, "GPS band"}};
+    int bad = 0;
+    std::string w;
+    for (const C& c : cs) {
+        Monitor m;
+        m.set_rf(c.rf);
+        const std::string n = m.band_name();
+        if (n != c.want) {
+            bad++;
+            w += fmt(" %.3f MHz: ", c.rf / 1e6) + n;
+        }
+    }
+    *why = "band names (4 GLONASS windows, auto, B1I, L5, L1): " + std::to_string(bad) + " wrong" + w;
+    return bad == 0;
+}
+const SelftestReg st_monitor_band("monitor_band", band_selftest);
+}  // namespace
 
 }  // namespace gnss

@@ -29,6 +29,7 @@
 #include "kraken_plugin.hpp"
 
 #include <complex>
+#include <deque>
 #include <string>
 #include <utility>
 #include <vector>
@@ -117,6 +118,10 @@ public:
     // the time (Host time) the interference began, -1 = none
     double since() const { return since_; }
     bool jammed() const { return !st_.kind.empty() && st_.jn_db >= 10; }
+    // the tracked signals' C/N0 now (an id per signal, dB-Hz; Host time t): one antenna's power
+    // step is interference only with the C/N0 loss its J/N implies - without it the receiver's
+    // gain changed (the plugin isn't told), and the floor is learned anew (GAIN_* in monitor.cpp)
+    void sky(double t, const std::vector<std::pair<int, double>>& cn0);
 
 private:
     static constexpr int NF = 1024;          // spectrum FFT
@@ -180,6 +185,16 @@ private:
     int kind_n_ = 0;
     double kurt_floor_ = -1;   // the quiet band's kurtosis (learned; < 0 = not yet)
     int start_n_ = 0;          // evaluations in a row with a kind (START_N)
+    // the power step check (sky()): the C/N0 samples of the last seconds; the kind's run - its
+    // first evaluation, its windows' power; the check's state: 0 none, 1 hidden while it is
+    // decided, 2 decided (shown as before); its reference (per signal, before the run)
+    std::deque<std::pair<double, std::vector<std::pair<int, double>>>> sky_;
+    double run_t0_ = -1;
+    std::vector<double> run_pm_;
+    int step_st_ = 0;
+    double step_t_ = -1;
+    std::vector<std::pair<int, double>> step_ref_;
+    int relearns_ = 0;
     bool jam_told_ = false;   // this interference's "⚠ JAMMING" event was sent
     double t_now_ = 0;
     double last_plot_ = -1e9;

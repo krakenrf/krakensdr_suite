@@ -65,6 +65,27 @@ public:
                 std::vector<SpoofHint>* out);
     // no fix and no timing this second (its fact cleared)
     void no_timing() { tm_.ok = false; }
+    // a gap in the input at t (Spoof::input_gap; told or inferred): a system's offset measured
+    // while its channels' times settle after it is that gap's (straddles) and left out - the
+    // offsets themselves can't move with a gap, so a step across it stays a finding; the time at
+    // the station stepping AHEAD within an inferred gap's window is its re-anchor, once
+    void input_gap(double t, bool told, unsigned coast_groups);
+    // the station's time stepped AHEAD alike on every satellite (each one's step within twice its
+    // limit of the median, 3+): samples lost upstream - Spoof::lost_samples; taken once
+    bool take_lost(double* t, double* step_s) {
+        if (lost_t_ < 0) return false;
+        *t = lost_t_;
+        *step_s = lost_s_;
+        lost_t_ = -1;
+        return true;
+    }
+    // ... one the fix's clock showed (Spoof::take_lost): an inferred gap whose re-anchor it is
+    void lost_step(double t, unsigned coast_groups, double step_s) {
+        input_gap(t, false, coast_groups);
+        reanchored_ = true;
+        anchor_ = step_s;
+        anchor_t_ = t;
+    }
     // cross-SIGNAL, from the receiver's channels and the satellites' signatures
     void signals(const Receiver& rx, const Spoof& sp, double t, std::vector<SpoofHint>* out);
     std::vector<std::pair<std::string, std::string>> facts() const;
@@ -128,6 +149,22 @@ private:
     std::map<int, int> kp_bad_;                  // -1 - clock group -> evaluations in a row its ranges disagreed
     double pend_jump_ = 0, pend_t_ = -1e9;       // a time step seen once, confirmed by the next solution
     double jump_ = 0, jump_t_ = -1e9;
+    bool pend_common_ = false;                   // the pending step alike on every satellite
+    // the latest gap's / lost step's re-anchor: a later step equal to it within ANCHOR_S is it too
+    static constexpr double ANCHOR_S = 45;
+    double anchor_ = NAN, anchor_t_ = -1e9;
+    double lost_t_ = -1, lost_s_ = 0;            // take_lost
+    struct XGap {
+        double t;
+        bool told;
+        unsigned groups;   // the clock groups with channels that coasted through it
+    };
+    std::deque<XGap> gaps_;                      // input_gap, the last 3 minutes
+    bool reanchored_ = false;                    // the station's time stepped ahead once in the latest inferred gap's window
+    // group g's offset measured at t straddles a gap: told TOLD_FIX_S after it; inferred from 3 s
+    // before it until the group's channels decoded their time again (GPS 6 s, GLONASS 2 s,
+    // BeiDou 18 s, NavIC 12 s, Galileo 30 s; + 2 s) - g < 0: every group (the station's time)
+    bool straddle(int g, double t) const;
     // SIGNALS: per satellite and check, evaluations in a row it failed
     struct Pair {
         int code_n = 0, dop_n = 0, dir_n = 0;
