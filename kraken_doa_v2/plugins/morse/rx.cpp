@@ -120,6 +120,7 @@ constexpr int COMB_MISS = 3;             // a comb's chain goes on over this man
 constexpr double COMB_SPAN_HZ = 3000;    // ... this far from its first line (800 Hz on 67 Hz: +-13 lines, +-0.9 kHz)
 constexpr size_t NOISE_STEADY_N = 16;   // the finder's noise over this many spectra (1 s) ...
 constexpr double NOISE_STEADY_DB = 1;   // ... within this: steady
+constexpr double FM_SIDE_HZ = 10000;     // an FM fox's sidebands reach this far: a tune's 3.1 kHz note's 3rd (9.3 kHz) at <= 5 kHz deviation
 constexpr double OCC_DB = 6;             // a carrier this far over the noise (its segment's level) occupies the finder's blocks of its width
 constexpr double COMB_MEMORY_S = 6;      // a comb's lines remembered this long (their fading average after carrier-down)
 constexpr double SUBTONE_CENTRE_HZ = 40;   // a carrier with a sub-tone measured this close to its channel: centred on it
@@ -3086,13 +3087,14 @@ void Receiver::finder() {
         // as strong as it (within 4x, its +-2 bins): its sideband - FM's are
         // symmetric in power, whatever the tones. The occupied width (99 % of
         // the segment's power) left out a tune note's 3rd sidebands (1873 Hz
-        // at 3.5 kHz deviation: 5.6 kHz out, a channel on them)
+        // at 3.5 kHz deviation: 5.6 kHz out, a channel on them; 2.6 kHz at
+        // 4.5 kHz: 7.8 and 8.0 kHz out, past the first limit of 7 kHz)
         for (const auto& c : chans_) {
             if (side) break;
             const double sc = c->subtone_carrier();
             if (!std::isfinite(sc) || li == lines.size()) continue;
             const double d = std::fabs(l.f - sc);
-            if (d < MIN_SEP_HZ || d > 2 * CARRIER_CUT_HZ) continue;
+            if (d < MIN_SEP_HZ || d > FM_SIDE_HZ) continue;
             const float m = power_at(2 * sc - l.f);
             if (m >= 0.25f * l.p && m <= 4 * l.p) side = true;
         }

@@ -1447,8 +1447,8 @@ KRAKEN_PLUGIN(MorseDecoder, {.id = "morse",
                                             "are named by their IARU codes - MOE, MOI, MOS, MOH, MO5 (foxes 1 - 5), MO (finish "
                                             "beacon), S (spectator) - with their on-air times, cycle (classic 5 x 60 s, "
                                             "sprint 5 x 12 s) and when each is due next; other transmitters by the callsign "
-                                            "they send. A DoA per transmitter from its own marks, an FM transmitter's from its "
-                                            "whole carrier",
+                                            "they send. A DoA per transmitter from its own marks, an FM transmitter's (one "
+                                            "carrier, also under a strong CTCSS sub-tone) from its whole carrier",
                              .version = "1.0",
                              .sample_rate = FS,
                              .min_vfo_rate = 1000,

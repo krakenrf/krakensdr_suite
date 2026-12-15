@@ -287,9 +287,27 @@ carrier has been up 1 s (its sub-tone measured), and a line inside a held
 FM carrier's occupied width is that carrier's sideband, not another
 transmitter - while that carrier's own line is there (a channel off the
 air, held up by the next fox's carrier next to it, hid two sprint foxes
-otherwise). The noise the carrier
-detectors work against is a low quantile of the finder's blocks inside the
-passband (a strong FM signal fills the blocks around it).
+otherwise). An FM carrier under a strong sub-tone is one carrier: its
+spectrum is a comb of lines a sub-tone apart (at 624 Hz deviation on 94.85
+Hz the carrier's own line is weak and the 5th pair the strongest), so the
+finder follows each comb out over gaps of up to 3 missing lines (Bessel
+zeros) and puts the channel at the comb's mirror centre; once the carrier's
+sub-tone is measured its occupied width (99 % of its power) is its own, a
+line whose mirror around it is as strong is its sideband, and its comb is
+remembered for 6 s (the lines fade for seconds after carrier-down and a
+squelch tail adds a pair). On such a carrier the tone is the
+discriminator's line - the AM search over the channel's spectrum is off
+there (the comb's pairs, and the tone's products with the sub-tone, key
+along with the ID) - and a tone that keys the discriminator is this
+carrier's when its sidebands rise with it or its carrier line drops with
+it (FM scales every line by J0). The noise the carrier detectors work
+against is a low quantile of the finder's blocks inside the passband that
+no channel's strong carrier occupies (its segment's width, and for 6 s
+after it ends); a channel learns its own noise ratio only on live samples
+while that noise is steady (not over the backlog read at its start, nor in
+a noise-source burst) - a strong FM fox's blocks counted as noise once, and
+the tracker then sat 1.8 dB under the real noise and went up in the pause
+after it.
 
 CPU (offline `decoder --file`, user + sys time, a desktop x86 core; not
 measured on a Pi): 0.4 - 0.7 % of real time with one keyed carrier, 2.2 %
