@@ -2023,6 +2023,7 @@ struct Writer {
     // recorded, then a store from before, back in time), at most ENV_PASS_MS of work and ENV_PASS_MAX minutes a pass,
     // in a transaction of their own (the recording's commit never waits for it beyond one pass)
     int64_t env_left = -1;       // dirty minutes after the last pass (-1: not counted yet)
+    int64_t env_from = 0, env_most = 0;   // (a backlog: when it began, its most dirty minutes - the log line)
     void env_pass() {
         if (!st.db || sb || disk_low || !st.env_q) return;
         const int64_t t0 = steady_ms();
@@ -2034,6 +2035,10 @@ struct Writer {
         if (dm.empty()) {
             env_left = 0;
             return;
+        }
+        if (env_left <= 0) {
+            env_from = t0;
+            env_most = 0;
         }
         if (!st.exec("BEGIN IMMEDIATE")) return;
         bool ok = true;
@@ -2063,7 +2068,10 @@ struct Writer {
         if (!ok) st.exec("ROLLBACK");
         // (an older store's index: said when it is complete)
         const int64_t left = Store::scalar(st.db, "SELECT COUNT(*) FROM env_dirty");
-        if (env_left > 1000 && left == 0) std::cout << "Bearing audio: the envelope of the audio recorded before it is indexed" << std::endl;
+        env_most = std::max(env_most, env_left);
+        if (env_most > 1000 && left == 0)
+            std::cout << "Bearing audio: the envelope of the audio recorded before it is indexed (" << env_most << " minutes in "
+                      << (steady_ms() - env_from) / 1000 << " s)" << std::endl;
         env_left = left;
     }
 
@@ -2082,16 +2090,18 @@ struct Writer {
         int64_t deleted = 0;
         for (int pass = 0; pass < TRIM_BATCHES && used > target; pass++) {
             // (an estimate of what a batch frees; the used bytes are measured after it)
-            std::vector<int64_t> ids;
+            std::vector<int64_t> ids, trs;
             int64_t est = 0;
             {
                 sqlite3_stmt* q = nullptr;
-                if (sqlite3_prepare_v2(st.db, "SELECT id, t_end, length(data) FROM chunks ORDER BY t LIMIT ?", -1, &q, nullptr) == SQLITE_OK) {
+                if (sqlite3_prepare_v2(st.db, "SELECT id, t_end, length(data), track FROM chunks ORDER BY t LIMIT ?", -1, &q, nullptr) == SQLITE_OK) {
                     sqlite3_bind_int64(q, 1, TRIM_BATCH);
                     while (sqlite3_step(q) == SQLITE_ROW && used - est > target) {
                         if (sqlite3_column_int64(q, 1) > keep_from) break;   // the protected newest audio (and all after it)
                         ids.push_back(sqlite3_column_int64(q, 0));
                         est += sqlite3_column_int64(q, 2) + 64;
+                        const int64_t tr = sqlite3_column_int64(q, 3);
+                        if (std::find(trs.begin(), trs.end(), tr) == trs.end()) trs.push_back(tr);
                     }
                 }
                 if (q) sqlite3_finalize(q);
@@ -2103,6 +2113,15 @@ struct Writer {
                 sqlite3_reset(st.del_id);
                 sqlite3_bind_int64(st.del_id, 1, id);
                 ok = sqlite3_step(st.del_id) == SQLITE_DONE;
+            }
+            // (the envelope's minutes before the oldest chunk left - of any track - go in the same transaction: the size
+            // measured next counts no envelope of audio already gone, so the limit trims no more audio than it must)
+            if (ok && st.env_q) {
+                const int64_t m0 = env_fdiv(Store::scalar(st.db, "SELECT MIN(t) FROM chunks"), 60000);
+                for (int64_t tr : trs) {
+                    const std::string w = " WHERE track=" + std::to_string(tr) + " AND m<" + std::to_string(m0);
+                    ok = ok && st.exec(("DELETE FROM env_min" + w).c_str()) && st.exec(("DELETE FROM env_dirty" + w).c_str());
+                }
             }
             if (ok) ok = st.exec("COMMIT");
             if (!ok) {
