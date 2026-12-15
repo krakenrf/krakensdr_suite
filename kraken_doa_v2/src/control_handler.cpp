@@ -346,7 +346,7 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("BRG_HIST_SEL:") || msg.starts_with("BRG_HIST_DELETE:") ||
            msg.starts_with("BRG_HIST_EXPORT") ||
            // bearing audio: the deletion answers with the status (not persisted, not echoed)
-           msg == "BRG_AUD_DELETE" || msg.starts_with("BRG_AUD_Q:") ||
+           msg == "BRG_AUD_DELETE" || msg.starts_with("BRG_AUD_Q:") || msg.starts_with("BRG_AUD_ENV:") ||
            // the archives' list / deletion / export: {"brg_arch":..} and the status' arch.last
            msg == "BRG_ARCH_LIST" || msg.starts_with("BRG_ARCH_DELETE:") || msg.starts_with("BRG_ARCH_EXPORT:") ||
            msg.starts_with("SF_") ||           // 📻 saved frequencies + map markers: {"savedfreq":...} broadcasts
@@ -2633,7 +2633,7 @@ void ControlHandler::handle_message_impl(string_view message) {
     else if (message == "BRG_AUD_DELETE") {
         if (!baud::delete_all()) throw CommandRejected("not while a playback runs");
     }
-    else if (message.starts_with("BRG_AUD_Q:")) {
+    else if (message.starts_with("BRG_AUD_Q:") || message.starts_with("BRG_AUD_ENV:")) {
         // (a page's own question, answered on its socket - websocket_server.cpp; from elsewhere: nothing)
     }
     else if (message == "GET_DECODER_LOG") {

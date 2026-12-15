@@ -5546,10 +5546,11 @@ the playhead and range actions stage 4.
 **The graph turned.** Time runs left to right, the present at the right; the bearing axis is vertical (N E S W or
 front / right / back / left at the left, `bhAxisBV`); the bearing histogram of the view is a strip at the graph's
 left; under the plot ONE lane row for the subject (heard / not heard / not recorded, as the old act strip) with the
-audio line under it, then the time ruler. The drawing code keeps its own frame: `bhGeom()` returns the TURNED frame
+audio line under it, then the time ruler (2026-12-15: the audio line became the waveform strip ABOVE the selected lane's
+row - the Lanes' layout below). The drawing code keeps its own frame: `bhGeom()` returns the TURNED frame
 (x = bearing, y = time back from the view's end, as before the turn) plus the real rectangles in `g.R`; `bhPlotT`
 sets the canvas transform (a clockwise quarter turn), `bhRealT` restores it; text is always drawn in the real frame
-(`bhRealOf`). `bhPos` gives both frames and the zone ('m' the plot, 'act' the lane row and audio line, 'ruler',
+(`bhRealOf`). `bhPos` gives both frames and the zone ('m' the plot, 'act' the lanes and the waveform strip, 'ruler',
 'marg'). The live bearing waterfall (every MUSIC frame of the VFO, scrolling in the left pane) is gone - decided,
 not to be rebuilt: the LOBE AT THE PLAYHEAD replaced it (in LIVE the newest frame, the history graph beside it holds
 the time): `#bh-wf` is the lobe plot (`bhDrawWf`) - in LIVE the VFO's newest MUSIC frame in
@@ -5727,8 +5728,8 @@ graph is then that replay's timeline, the strip under it closes it).
 
 Playing PAST at 1x plays the recorded audio of the subject's track at the playhead (`bhAudTrackAt(t)`: a lane's block at
 t - `bhLaneTrackAt`, the earlier frequency's before a retune -, the filter's frequency, an ID's frequency, an ID on
-every frequency: the track it was heard on at t; the audio line under a lane draws the lanes' `aud` columns,
-`bhLaneAud`), in step with the playhead: while
+every frequency: the track it was heard on at t; the waveform strip above a lane draws that lane's envelope,
+`BRG_AUD_ENV` with `L<vfo>` - an older receiver's the lanes' `aud` columns, `bhLaneAud`), in step with the playhead: while
 it is heard the play tick takes the playhead from the speaker clock (`baClkT`, written through `bhClockSet` - the
 clock keeps one writer), where nothing was recorded the tick moves it on its own and the audio joins at the next
 stored run without a jump. The live audio is silent in this browser meanwhile (the rule of a replay with Audio on);
@@ -5772,7 +5773,21 @@ frequencies are met, the same frequency the same tint while the page is open), i
 (dim: recorded, nothing heard), a stretch narrower than a column (the receiver's merged `k` block - a trunk
 follower) grey. Not known is HATCHED, never dark: a `--` column, a column before `from` (a cut), anything outside the
 answer's own span. The frequency is written on each block wide enough (at least the label + 8 px). The selected
-lane is outlined and has the audio line under it (BA_LANE, the bearing audio's own drawing). The selected lane's
+lane is outlined and has the waveform strip right ABOVE it (2026-12-15; the 4 px audio line under it before - the
+bearing audio's own drawing, bearing-audio.md section 8 *The waveform strip*). The layout (`bhLnLay`): from the lanes'
+top down the rows in order, the strip (`baWaveH`: 22 px small, 36 maximised, 16 on the phone and in a low window)
+placed in front of the selected row (`wy`, `wh`), then that row, its sub-lanes and their "N more" row, then the other
+rows, then the ruler; the plot gives up the strip's height (`free` counts it), `bhGeom` returns it as `R.ay` / `R.aw`
+(turned: `ax0`, `aw`), `bhLnRowAt` takes the strip as the selected row's (press, drag, hover, Shift + drag the same as
+on the row). Measured with sub-lanes, a range and a pick, nothing overlapping: 1366 x 768 and 1600 x 1000 small (plot
+0-50, strip 52-74, D0 75-87, a sub-lane, D1, ruler 114), 1600 x 1000 maximised (plot 0-464, strip 466-502, D0 503-523,
+nine sub-lanes, D1, D2, ruler 701), 2560 x 1440 small as 1600, the phone (strip 78-94, D0 95-115, nine sub-lanes). A
+replay or a file keeps the 4 px well under its row (`R.au` 1), a receiver without audio has neither (`R.au` 0). The
+plot keeps its floor (`BH_LN_PLOT`; under ~50 px its five bearing letters would touch): where it is already at the floor
+- the small layout's 161 px canvas - the strip's height comes out of the lanes' share, one sub-lane fewer (1600 x 1000
+small: two sub-lane rows and "N more" instead of three; the IDs' suite `t_ids` expects three there and fails that one
+check with a strip, 34 of 34 without); maximised the plot gives it up. The
+selected lane's
 retunes: a thin line across the plot at each change of frequency with the new frequency at its top (labels never
 overlap; `k` merged: "N freq."). A label stands only where its frequency holds for the label's width - never across a
 later retune's line, drawn or not (a line within 6 px of the last one is left out) - so in a close group the LAST
@@ -6126,8 +6141,9 @@ for the older page). The `bhMode` reads git merged silently into the audio code 
 
 **What plays with the pick** (`bhAudTrackAt(t)`): a picked ID's X handle - the track of its moment at the playhead
 (`bhPin.xtrack`, within 1.5 s), else the frequency where it was heard then (`bhXW()`, the moment's MHz first); an I
-handle - its track; no pick - a lane's block at t (`bhLaneTrackAt`), else the VFO's track. The audio line under the
-selected lane reads `bhLaneAud()` (TL_WIRE points 26, 33).
+handle - its track; no pick - a lane's block at t (`bhLaneTrackAt`), else the VFO's track. The waveform strip above the
+selected lane shows that track's envelope for a pick, the lane's (`L<vfo>`) without one; an older receiver's strip
+reads `bhLaneAud()` (TL_WIRE points 26, 33).
 
 **The transport's fit** (`bhTrFit`, one order in one place - replaces the two fits, the timeline's and the audio's
 `baFit`, which hid Skip silence and then both audio buttons out of reach). What a user needs last goes first: f1 the

@@ -245,6 +245,31 @@ void bh_audio_question(ClientWS* ws, string_view message) {
     }, serial);
 }
 
+// (the envelope, 2026-12-15) BRG_AUD_ENV:<req>:<track | L<vfo>>:<t0 ms>:<t1 ms>:<cols> - the peak of a subject's stored
+// audio per column, answered to the asking page only (one question per page waits - a newer one replaces it); a lane's
+// pieces come from the bearing history's worker first. A malformed question gets no answer
+void bh_audio_env(ClientWS* ws, string_view message) {
+    baud::EnvAsk a;
+    if (!baud::parse_env(string(message), &a)) return;
+    BhPage& p = g_bh_pages.try_emplace(ws).first->second;
+    if (!p.serial) p.serial = ++g_bh_serial;
+    const uint64_t serial = p.serial;
+    auto reply = [ws, serial](string msg) {
+        if (!loop) return;
+        loop->defer([ws, serial, msg = std::move(msg)]() {
+            auto it = g_bh_pages.find(ws);
+            if (it == g_bh_pages.end() || it->second.serial != serial) return;   // gone meanwhile
+            ws->send(msg, uWS::TEXT);
+        });
+    };
+    if (a.vfo >= 0) {
+        if (!bhist::lane_env(a, reply, serial)) reply(baud::env_refused(a, "the bearing history is not running"));
+        return;
+    }
+    const int64_t lo = a.t0 >= 0 ? a.t0 / 1000 : 0, hi = (a.t1 - 1) / 1000 + 1;
+    if (!baud::envelope(a, {baud::LanePiece{a.track, lo, hi}}, {}, true, reply, serial)) reply(baud::env_refused(a, "the receiver keeps no audio"));
+}
+
 int64_t steady_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1649,6 +1674,11 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             // ... and where its audio is (BRG_AUD_Q:<req>:<track>:<t0 ms>:<t1 ms>)
             if (message.starts_with("BRG_AUD_Q:")) {
                 bh_audio_question(ws, message);
+                return;
+            }
+            // ... and how loud it was (BRG_AUD_ENV:<req>:<track | L<vfo>>:<t0 ms>:<t1 ms>:<cols>)
+            if (message.starts_with("BRG_AUD_ENV:")) {
+                bh_audio_env(ws, message);
                 return;
             }
 

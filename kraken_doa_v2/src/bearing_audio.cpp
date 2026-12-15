@@ -92,6 +92,9 @@ constexpr int64_t SHUTDOWN_WAIT_MS = 3000;   // the last chunks wait for the bea
 constexpr int64_t SEG_IDLE_MS = 150000;      // a run's stretch waiting for its 11th packet with nothing new this long: ended (a backstop: > HOLD_MAX_MS)
 constexpr int64_t READ_Q_MAX = 8;            // route requests waiting for the reader
 constexpr int OPUS_COMPLEXITY = 3;           // (section 7: CPU) voice at 16 kbit/s
+constexpr int64_t ENV_PASS_MS = 15;          // (the envelope) the writer's work on the dirty minutes a pass at most ...
+constexpr int64_t ENV_PASS_MAX = 400;        // ... and minutes
+constexpr int64_t ENV_LIVE_MAX = 240;        // a reader makes at most this many dirty minutes itself an answer (the rest "--")
 
 #ifdef BAUD_TEST
 int64_t wall_ms() { return test::now ? test::now() : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
@@ -578,6 +581,7 @@ struct Chunk {
     uint64_t run = 0;
     int n = 0;                   // packets
     std::string data;            // n x {u16 len, bytes}
+    std::string env;             // (the envelope, 2026-12-15) n level codes, one a packet (env_code); "" = not kept
     // until release (the dsp thread's)
     uint64_t epoch = 0;
     double pos = 0;              // position of its first decoded sample
@@ -603,6 +607,26 @@ void put64(std::string& s, uint64_t v) {
     for (int i = 0; i < 8; i++) s.push_back(static_cast<char>(v >> (8 * i)));
 }
 uint16_t get16(const unsigned char* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
+
+// ---- the envelope (2026-12-15; docs "The envelope"): one byte a packet (20 ms), the peak of the PCM that went into
+// the encoder for it, as a level code: 2 + 253 x (dBFS + 60) / 60, rounded - 2 = -60 dBFS or quieter (digital silence
+// too), 255 = 0 dBFS or over. 0 and 1 are the answers' "no audio" and "recorded, level not kept" (never a packet's)
+constexpr int ENV_FLOOR_DB = -60;
+constexpr int64_t ENV_MIN_MS = 60000;     // the coarse level's row: a minute of one track, a code a second
+constexpr int ENV_SECS = 60;
+int64_t env_fdiv(int64_t a, int64_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+uint8_t env_code(float peak) {
+    if (!(peak > 0.001f)) return 2;   // (NaN too)
+    if (peak >= 1.0f) return 255;
+    const double db = 20.0 * std::log10(static_cast<double>(peak));
+    return static_cast<uint8_t>(std::clamp<long>(std::lround(2.0 + 253.0 * (db - ENV_FLOOR_DB) / -ENV_FLOOR_DB), 2, 255));
+}
+// a chunk's envelope cut as its packets are: [from, to) of n packets ("" when it was not kept, or not n long - a store
+// an older program changed: its data cut, the envelope left as it was)
+std::string env_slice(const std::string& env, int n, int from, int to) {
+    if (env.size() != static_cast<size_t>(n) || from < 0 || to > n || to <= from) return std::string();
+    return env.substr(static_cast<size_t>(from), static_cast<size_t>(to - from));
+}
 // the byte offsets of a chunk's packets (n + 1 entries: the last is the end)
 std::vector<size_t> packet_offsets(const std::string& data, int n) {
     std::vector<size_t> at;
@@ -701,6 +725,7 @@ void release(bool all) {
                 o.t = it->second.t0 + (c.pk + from - it->second.pk0) * FRAME_MS;
                 o.n = to - from;
                 o.data = c.data.substr(at[static_cast<size_t>(from)], at[static_cast<size_t>(to)] - at[static_cast<size_t>(from)]);
+                o.env = env_slice(c.env, n, from, to);
                 RunMap& rm = it->second;
                 rm.n += o.n;
                 rm.wait.push_back(std::move(o));
@@ -733,6 +758,8 @@ struct Run {
     int rate = 48000;            // the encoder's input rate
     int frame = 960;             // samples of 20 ms at it
     int64_t la_ms = 0;
+    int la_n = 0;                // the lookahead in samples at `rate`
+    float env_tail = 0;          // (the envelope) the peak of the last frame's last la_n samples
     uint64_t id = 0;
     int64_t packets = 0;         // encoded so far
     uint64_t epoch = 0;
@@ -771,6 +798,8 @@ bool run_begin(Run& r, int rate, uint64_t epoch, double p_first, double lk, doub
     r.rate = rate;
     r.frame = rate / 50;
     r.la_ms = std::llround(la * 1000.0 / rate);
+    r.la_n = static_cast<int>(la);
+    r.env_tail = 0;
     // (the decoder's output lags the input by the lookahead: the stamps are the
     // decoded audio's, so sample k of a decoded run is at p0 + k / 48 ms)
     r.epoch = epoch;
@@ -800,6 +829,17 @@ void run_frame(Run& r, const float* f) {
     }
     put16(r.cur.data, static_cast<uint16_t>(len));
     r.cur.data.append(reinterpret_cast<const char*>(out), static_cast<size_t>(len));
+    // (the envelope: the peak of what this packet decodes to - the decoder's output lags the input by the lookahead, so
+    // packet i holds the last `la` samples of input frame i - 1 and the first frame - la of frame i; kept only while
+    // every packet of the chunk has its code)
+    {
+        const int la = std::clamp(r.la_n, 0, r.frame);
+        float head = 0, tail = 0;
+        for (int i = 0; i < r.frame - la; i++) head = std::max(head, std::fabs(f[i]));
+        for (int i = r.frame - la; i < r.frame; i++) tail = std::max(tail, std::fabs(f[i]));
+        if (r.cur.env.size() == static_cast<size_t>(r.cur.n)) r.cur.env.push_back(static_cast<char>(env_code(std::max(r.env_tail, head))));
+        r.env_tail = tail;
+    }
     r.cur.n++;
     r.packets++;
     if (r.cur.n >= CHUNK_PACKETS) {
@@ -1233,6 +1273,35 @@ void dsp_main() {
 // ============================================================================
 // the store
 // ============================================================================
+// (the envelope) a minute m of a track from its chunks: out[s] = the largest code of the packets starting in its second
+// s (0 none; 1 a chunk without its envelope). q: "SELECT t, n, env FROM chunks WHERE track=? AND t>? AND t<?". false: not
+// read (a read error)
+constexpr const char* ENV_MINUTE_SQL = "SELECT t, n, env FROM chunks WHERE track=? AND t>? AND t<?";
+bool env_minute(sqlite3_stmt* q, int64_t track, int64_t m, uint8_t* out) {
+    std::memset(out, 0, ENV_SECS);
+    const int64_t m0 = m * ENV_MIN_MS;
+    sqlite3_reset(q);
+    sqlite3_bind_int64(q, 1, track);
+    sqlite3_bind_int64(q, 2, m0 - FRAME_MS * CHUNK_PACKETS);
+    sqlite3_bind_int64(q, 3, m0 + ENV_MIN_MS);
+    int rc;
+    while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
+        const int64_t t = sqlite3_column_int64(q, 0);
+        const int n = sqlite3_column_int(q, 1);
+        const void* e = sqlite3_column_blob(q, 2);
+        const bool kept = e && sqlite3_column_bytes(q, 2) == n;
+        const auto* ev = static_cast<const uint8_t*>(e);
+        for (int i = 0; i < n && i < CHUNK_PACKETS; i++) {
+            const int64_t p = t + static_cast<int64_t>(i) * FRAME_MS - m0;
+            if (p < 0 || p >= ENV_MIN_MS) continue;
+            uint8_t& o = out[p / 1000];
+            o = std::max<uint8_t>(o, kept ? std::max<uint8_t>(2, ev[i]) : 1);
+        }
+    }
+    sqlite3_reset(q);
+    return rc == SQLITE_DONE;
+}
+
 bool valid_store_id(const std::string& s) {
     return s.size() >= 8 && s.size() <= 64 && s.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos;
 }
@@ -1247,6 +1316,8 @@ struct Stmt {
 struct Store {
     sqlite3* db = nullptr;
     sqlite3_stmt *ins = nullptr, *overlap = nullptr, *del_id = nullptr, *pred = nullptr, *succ = nullptr, *upd = nullptr, *seg_prev = nullptr;
+    // (the envelope: the dirty minutes, a minute's chunks, its row written / removed, the minute done)
+    sqlite3_stmt *env_q = nullptr, *env_ch = nullptr, *env_put = nullptr, *env_rm = nullptr, *env_done = nullptr;
     std::string why;
 
     static int64_t scalar(sqlite3* d, const char* sql) {
@@ -1267,6 +1338,15 @@ struct Store {
         return v;
     }
     bool exec(const char* sql) { return db && sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK; }
+    static std::string col_blob(sqlite3_stmt* s, int i) {
+        const void* d = sqlite3_column_blob(s, i);
+        const int n = sqlite3_column_bytes(s, i);
+        return d && n > 0 ? std::string(static_cast<const char*>(d), static_cast<size_t>(n)) : std::string();
+    }
+    static void bind_env(sqlite3_stmt* s, int i, const std::string& e) {
+        if (e.empty()) sqlite3_bind_null(s, i);
+        else sqlite3_bind_blob(s, i, e.data(), static_cast<int>(e.size()), SQLITE_TRANSIENT);
+    }
 
     // another bearing store's audio file: set aside (never deleted, never trimmed)
     static bool set_aside(const std::string& other) {
@@ -1286,6 +1366,52 @@ struct Store {
             if (std::filesystem::exists(std::string(DB_FILE) + sfx, e2)) std::filesystem::rename(std::string(DB_FILE) + sfx, to + sfx, e2);
         }
         std::cout << "Bearing audio: " << DB_FILE << " belongs to bearing store " << other << " - kept as " << to << ", a new one starts" << std::endl;
+        return true;
+    }
+
+    // (the envelope, 2026-12-15) the chunks' `env` column, the coarse level env_min (a row a minute of a track: a code a
+    // second - 0 none, 1 recorded with no level, 2..255 the peak) and env_dirty (the minutes whose env_min row may not be
+    // what their chunks say). The triggers mark a minute dirty at EVERY change of chunks - this program's, and an older
+    // one's that knows nothing of the envelope (its chunks have no `env`: "level not kept") - so env_min is a cache that
+    // can never be trusted wrongly; the writer works the dirty minutes off (env_pass), a reader computes the few left
+    // from the chunks themselves. A store from before: every minute of its chunks marked dirty once (in the open's
+    // transaction). The format stays 1: an older program reads and writes this file as before
+    bool env_schema() {
+        bool has_env = false;
+        {
+            sqlite3_stmt* st = nullptr;
+            if (sqlite3_prepare_v2(db, "PRAGMA table_info(chunks)", -1, &st, nullptr) != SQLITE_OK) return false;
+            while (sqlite3_step(st) == SQLITE_ROW) {
+                const unsigned char* c = sqlite3_column_text(st, 1);
+                if (c && std::strcmp(reinterpret_cast<const char*>(c), "env") == 0) has_env = true;
+            }
+            sqlite3_finalize(st);
+        }
+        if (has_env && text(db, "SELECT value FROM meta WHERE key='env'") == "1") return true;
+        const char* trig =
+            "CREATE TABLE IF NOT EXISTS env_min(track INTEGER NOT NULL, m INTEGER NOT NULL, lv BLOB NOT NULL, PRIMARY KEY(track, m)) WITHOUT ROWID;"
+            "CREATE TABLE IF NOT EXISTS env_dirty(track INTEGER NOT NULL, m INTEGER NOT NULL, PRIMARY KEY(track, m)) WITHOUT ROWID;"
+            "CREATE TRIGGER IF NOT EXISTS env_ins AFTER INSERT ON chunks BEGIN"
+            " INSERT OR IGNORE INTO env_dirty(track, m) VALUES(NEW.track, NEW.t / 60000), (NEW.track, (NEW.t_end - 1) / 60000); END;"
+            "CREATE TRIGGER IF NOT EXISTS env_del AFTER DELETE ON chunks BEGIN"
+            " INSERT OR IGNORE INTO env_dirty(track, m) VALUES(OLD.track, OLD.t / 60000), (OLD.track, (OLD.t_end - 1) / 60000); END;"
+            "CREATE TRIGGER IF NOT EXISTS env_upd AFTER UPDATE ON chunks BEGIN"
+            " INSERT OR IGNORE INTO env_dirty(track, m) VALUES(OLD.track, OLD.t / 60000), (OLD.track, (OLD.t_end - 1) / 60000),"
+            " (NEW.track, NEW.t / 60000), (NEW.track, (NEW.t_end - 1) / 60000); END;"
+            "INSERT OR IGNORE INTO env_dirty(track, m) SELECT track, t / 60000 FROM chunks;"
+            "INSERT OR IGNORE INTO env_dirty(track, m) SELECT track, (t_end - 1) / 60000 FROM chunks;"
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('env', '1');";
+        if (!exec("BEGIN IMMEDIATE")) return false;
+        const int64_t t0 = steady_ms();
+        bool ok = has_env || exec("ALTER TABLE chunks ADD COLUMN env BLOB");
+        ok = ok && exec(trig) && exec("COMMIT");
+        if (!ok) {
+            exec("ROLLBACK");
+            return false;
+        }
+        const int64_t n = scalar(db, "SELECT COUNT(*) FROM env_dirty");
+        std::cout << "Bearing audio: the envelope's tables made (" << n << " minutes of audio recorded before it to index, "
+                  << steady_ms() - t0 << " ms)" << std::endl;
         return true;
     }
 
@@ -1353,13 +1479,23 @@ struct Store {
                 return false;
             }
         }
-        const bool p = sqlite3_prepare_v2(db, "INSERT INTO chunks(track, t, t_end, run, flags, n, hz, data) VALUES(?,?,?,?,?,?,?,?)", -1, &ins, nullptr) == SQLITE_OK &&
-                       sqlite3_prepare_v2(db, "SELECT id, t, run, flags, n, data, hz FROM chunks WHERE track=? AND t>? AND t<? AND t_end>?", -1, &overlap, nullptr) == SQLITE_OK &&
+        if (!env_schema()) {
+            why = std::string("cannot open ") + DB_FILE + " (its envelope): " + sqlite3_errmsg(db);
+            close();
+            return false;
+        }
+        const bool p = sqlite3_prepare_v2(db, "INSERT INTO chunks(track, t, t_end, run, flags, n, hz, data, env) VALUES(?,?,?,?,?,?,?,?,?)", -1, &ins, nullptr) == SQLITE_OK &&
+                       sqlite3_prepare_v2(db, "SELECT id, t, run, flags, n, data, hz, env FROM chunks WHERE track=? AND t>? AND t<? AND t_end>?", -1, &overlap, nullptr) == SQLITE_OK &&
                        sqlite3_prepare_v2(db, "DELETE FROM chunks WHERE id=?", -1, &del_id, nullptr) == SQLITE_OK &&
                        sqlite3_prepare_v2(db, "SELECT t_end, run FROM chunks WHERE track=? AND t<? ORDER BY t DESC LIMIT 1", -1, &pred, nullptr) == SQLITE_OK &&
-                       sqlite3_prepare_v2(db, "SELECT id, t, run, flags, n, data FROM chunks WHERE track=? AND t>=? ORDER BY t LIMIT 1", -1, &succ, nullptr) == SQLITE_OK &&
-                       sqlite3_prepare_v2(db, "UPDATE chunks SET t=?, flags=?, n=?, data=? WHERE id=?", -1, &upd, nullptr) == SQLITE_OK &&
-                       sqlite3_prepare_v2(db, "SELECT id, t, flags, n FROM chunks WHERE track=? AND t_end=? AND run=? LIMIT 1", -1, &seg_prev, nullptr) == SQLITE_OK;
+                       sqlite3_prepare_v2(db, "SELECT id, t, run, flags, n, data, env FROM chunks WHERE track=? AND t>=? ORDER BY t LIMIT 1", -1, &succ, nullptr) == SQLITE_OK &&
+                       sqlite3_prepare_v2(db, "UPDATE chunks SET t=?, flags=?, n=?, data=?, env=? WHERE id=?", -1, &upd, nullptr) == SQLITE_OK &&
+                       sqlite3_prepare_v2(db, "SELECT id, t, flags, n FROM chunks WHERE track=? AND t_end=? AND run=? LIMIT 1", -1, &seg_prev, nullptr) == SQLITE_OK &&
+                       sqlite3_prepare_v2(db, "SELECT track, m FROM env_dirty ORDER BY m DESC LIMIT ?", -1, &env_q, nullptr) == SQLITE_OK &&
+                       sqlite3_prepare_v2(db, ENV_MINUTE_SQL, -1, &env_ch, nullptr) == SQLITE_OK &&
+                       sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO env_min(track, m, lv) VALUES(?,?,?)", -1, &env_put, nullptr) == SQLITE_OK &&
+                       sqlite3_prepare_v2(db, "DELETE FROM env_min WHERE track=? AND m=?", -1, &env_rm, nullptr) == SQLITE_OK &&
+                       sqlite3_prepare_v2(db, "DELETE FROM env_dirty WHERE track=? AND m=?", -1, &env_done, nullptr) == SQLITE_OK;
         if (!p) {
             why = std::string("cannot prepare ") + DB_FILE + ": " + sqlite3_errmsg(db);
             close();
@@ -1368,7 +1504,7 @@ struct Store {
         return true;
     }
     void close() {
-        for (auto** s : {&ins, &overlap, &del_id, &pred, &succ, &upd, &seg_prev})
+        for (auto** s : {&ins, &overlap, &del_id, &pred, &succ, &upd, &seg_prev, &env_q, &env_ch, &env_put, &env_rm, &env_done})
             if (*s) {
                 sqlite3_finalize(*s);
                 *s = nullptr;
@@ -1384,11 +1520,13 @@ struct Store {
         return std::max<int64_t>(0, (pc - fl) * ps);
     }
 
-    static bool drop_first_packet(int64_t* t, int* n, std::string* data) {
+    // (env: the chunk's envelope - its first code goes with the packet; one of another length is not kept)
+    static bool drop_first_packet(int64_t* t, int* n, std::string* data, std::string* env) {
         if (*n <= 1 || data->size() < 2) return false;
         const size_t len = get16(reinterpret_cast<const unsigned char*>(data->data()));
         if (2 + len > data->size()) return false;
         data->erase(0, 2 + len);
+        *env = env_slice(*env, *n, 1, *n);
         *t += FRAME_MS;
         (*n)--;
         return true;
@@ -1446,7 +1584,7 @@ struct Store {
         struct Old {
             int64_t id, t, run, hz;
             int flags, n;
-            std::string data;
+            std::string data, env;
         };
         std::vector<Old> olds;
         int rc;
@@ -1460,6 +1598,7 @@ struct Store {
             const void* d = sqlite3_column_blob(overlap, 5);
             o.data.assign(static_cast<const char*>(d), static_cast<size_t>(sqlite3_column_bytes(overlap, 5)));
             o.hz = sqlite3_column_int64(overlap, 6);
+            o.env = col_blob(overlap, 7);
             olds.push_back(std::move(o));
         }
         sqlite3_reset(overlap);
@@ -1491,6 +1630,7 @@ struct Store {
                 sqlite3_bind_int64(ins, 6, to - from);
                 sqlite3_bind_int64(ins, 7, o.hz);
                 sqlite3_bind_blob(ins, 8, part.data(), static_cast<int>(part.size()), SQLITE_TRANSIENT);
+                bind_env(ins, 9, env_slice(o.env, o.n, from, to));
                 return sqlite3_step(ins) == SQLITE_DONE;
             };
             if (!put(0, keep_head, o.flags)) return false;
@@ -1518,7 +1658,7 @@ struct Store {
             c.flags &= static_cast<uint16_t>(~FLAG_RUN_START);
         } else {
             c.flags |= FLAG_RUN_START;
-            if (have_pred && p_end == a && !drop_first_packet(&c.t, &c.n, &c.data)) return true;   // (one packet: left out)
+            if (have_pred && p_end == a && !drop_first_packet(&c.t, &c.n, &c.data, &c.env)) return true;   // (one packet: left out)
         }
         a = c.t;
         b = c.end();
@@ -1531,6 +1671,7 @@ struct Store {
         sqlite3_bind_int64(ins, 6, c.n);
         sqlite3_bind_int64(ins, 7, std::llround(c.rf));
         sqlite3_bind_blob(ins, 8, c.data.data(), static_cast<int>(c.data.size()), SQLITE_STATIC);
+        bind_env(ins, 9, env_slice(c.env, c.n, 0, c.n));
         if (sqlite3_step(ins) != SQLITE_DONE) return false;
         // the chunk after it (its audio before it may be gone, or this one is new before it)
         sqlite3_reset(succ);
@@ -1545,10 +1686,11 @@ struct Store {
             int sn = sqlite3_column_int(succ, 4);
             const void* d = sqlite3_column_blob(succ, 5);
             std::string sdata(static_cast<const char*>(d), static_cast<size_t>(sqlite3_column_bytes(succ, 5)));
+            std::string senv = col_blob(succ, 6);
             sqlite3_reset(succ);
             if (srun != c.run && (!(sflags & FLAG_RUN_START) || st == b)) {
                 sflags |= FLAG_RUN_START;
-                if (st == b && !drop_first_packet(&st, &sn, &sdata)) {
+                if (st == b && !drop_first_packet(&st, &sn, &sdata, &senv)) {
                     sqlite3_reset(del_id);
                     sqlite3_bind_int64(del_id, 1, id);
                     return sqlite3_step(del_id) == SQLITE_DONE;
@@ -1558,7 +1700,8 @@ struct Store {
                 sqlite3_bind_int64(upd, 2, sflags);
                 sqlite3_bind_int64(upd, 3, sn);
                 sqlite3_bind_blob(upd, 4, sdata.data(), static_cast<int>(sdata.size()), SQLITE_TRANSIENT);
-                sqlite3_bind_int64(upd, 5, id);
+                bind_env(upd, 5, env_slice(senv, sn, 0, sn));
+                sqlite3_bind_int64(upd, 6, id);
                 if (sqlite3_step(upd) != SQLITE_DONE) return false;
             }
         }
@@ -1790,6 +1933,7 @@ struct Writer {
                     p.t = ti;
                     p.n = j - i;
                     p.data = c.data.substr(at[static_cast<size_t>(i)], at[static_cast<size_t>(j)] - at[static_cast<size_t>(i)]);
+                    p.env = env_slice(c.env, n, i, j);
                     p.last = c.last && j == n;
                     seg_put(c.vfo, k, std::move(p));
                 }
@@ -1875,6 +2019,62 @@ struct Writer {
         return ok;
     }
 
+    // (the envelope) the dirty minutes' env_min rows made again from their chunks - the newest first (what is being
+    // recorded, then a store from before, back in time), at most ENV_PASS_MS of work and ENV_PASS_MAX minutes a pass,
+    // in a transaction of their own (the recording's commit never waits for it beyond one pass)
+    int64_t env_left = -1;       // dirty minutes after the last pass (-1: not counted yet)
+    int64_t env_from = 0, env_most = 0;   // (a backlog: when it began, its most dirty minutes - the log line)
+    void env_pass() {
+        if (!st.db || sb || disk_low || !st.env_q) return;
+        const int64_t t0 = steady_ms();
+        std::vector<std::pair<int64_t, int64_t>> dm;
+        sqlite3_reset(st.env_q);
+        sqlite3_bind_int64(st.env_q, 1, ENV_PASS_MAX);
+        while (sqlite3_step(st.env_q) == SQLITE_ROW) dm.push_back({sqlite3_column_int64(st.env_q, 0), sqlite3_column_int64(st.env_q, 1)});
+        sqlite3_reset(st.env_q);
+        if (dm.empty()) {
+            env_left = 0;
+            return;
+        }
+        if (env_left <= 0) {
+            env_from = t0;
+            env_most = 0;
+        }
+        if (!st.exec("BEGIN IMMEDIATE")) return;
+        bool ok = true;
+        uint8_t lv[ENV_SECS];
+        for (const auto& [tr, m] : dm) {
+            if (!env_minute(st.env_ch, tr, m, lv)) {
+                ok = false;
+                break;
+            }
+            bool any = false;
+            for (int i = 0; i < ENV_SECS; i++) any = any || lv[i];
+            sqlite3_stmt* w = any ? st.env_put : st.env_rm;
+            sqlite3_reset(w);
+            sqlite3_bind_int64(w, 1, tr);
+            sqlite3_bind_int64(w, 2, m);
+            if (any) sqlite3_bind_blob(w, 3, lv, ENV_SECS, SQLITE_STATIC);
+            ok = sqlite3_step(w) == SQLITE_DONE;
+            sqlite3_reset(w);
+            sqlite3_reset(st.env_done);
+            sqlite3_bind_int64(st.env_done, 1, tr);
+            sqlite3_bind_int64(st.env_done, 2, m);
+            ok = ok && sqlite3_step(st.env_done) == SQLITE_DONE;
+            sqlite3_reset(st.env_done);
+            if (!ok || steady_ms() - t0 >= ENV_PASS_MS) break;
+        }
+        if (ok) ok = st.exec("COMMIT");
+        if (!ok) st.exec("ROLLBACK");
+        // (an older store's index: said when it is complete)
+        const int64_t left = Store::scalar(st.db, "SELECT COUNT(*) FROM env_dirty");
+        env_most = std::max(env_most, env_left);
+        if (env_most > 1000 && left == 0)
+            std::cout << "Bearing audio: the envelope of the audio recorded before it is indexed (" << env_most << " minutes in "
+                      << (steady_ms() - env_from) / 1000 << " s)" << std::endl;
+        env_left = left;
+    }
+
     // the size limit: the oldest chunks (any track) until the used bytes are
     // under TRIM_TO of it; never the newest PROTECT_MS; at most TRIM_BATCHES
     // transactions a pass (the next pass goes on)
@@ -1890,16 +2090,18 @@ struct Writer {
         int64_t deleted = 0;
         for (int pass = 0; pass < TRIM_BATCHES && used > target; pass++) {
             // (an estimate of what a batch frees; the used bytes are measured after it)
-            std::vector<int64_t> ids;
+            std::vector<int64_t> ids, trs;
             int64_t est = 0;
             {
                 sqlite3_stmt* q = nullptr;
-                if (sqlite3_prepare_v2(st.db, "SELECT id, t_end, length(data) FROM chunks ORDER BY t LIMIT ?", -1, &q, nullptr) == SQLITE_OK) {
+                if (sqlite3_prepare_v2(st.db, "SELECT id, t_end, length(data), track FROM chunks ORDER BY t LIMIT ?", -1, &q, nullptr) == SQLITE_OK) {
                     sqlite3_bind_int64(q, 1, TRIM_BATCH);
                     while (sqlite3_step(q) == SQLITE_ROW && used - est > target) {
                         if (sqlite3_column_int64(q, 1) > keep_from) break;   // the protected newest audio (and all after it)
                         ids.push_back(sqlite3_column_int64(q, 0));
                         est += sqlite3_column_int64(q, 2) + 64;
+                        const int64_t tr = sqlite3_column_int64(q, 3);
+                        if (std::find(trs.begin(), trs.end(), tr) == trs.end()) trs.push_back(tr);
                     }
                 }
                 if (q) sqlite3_finalize(q);
@@ -1911,6 +2113,15 @@ struct Writer {
                 sqlite3_reset(st.del_id);
                 sqlite3_bind_int64(st.del_id, 1, id);
                 ok = sqlite3_step(st.del_id) == SQLITE_DONE;
+            }
+            // (the envelope's minutes before the oldest chunk left - of any track - go in the same transaction: the size
+            // measured next counts no envelope of audio already gone, so the limit trims no more audio than it must)
+            if (ok && st.env_q) {
+                const int64_t m0 = env_fdiv(Store::scalar(st.db, "SELECT MIN(t) FROM chunks"), 60000);
+                for (int64_t tr : trs) {
+                    const std::string w = " WHERE track=" + std::to_string(tr) + " AND m<" + std::to_string(m0);
+                    ok = ok && st.exec(("DELETE FROM env_min" + w).c_str()) && st.exec(("DELETE FROM env_dirty" + w).c_str());
+                }
             }
             if (ok) ok = st.exec("COMMIT");
             if (!ok) {
@@ -1940,15 +2151,21 @@ struct Writer {
         if (!st.db) return;
         commit();
         bool ok = st.exec("BEGIN IMMEDIATE") && st.exec(("DELETE FROM chunks WHERE t_end <= " + std::to_string(cut) + and_where).c_str());
+        // (the envelope: the minutes wholly before the cut's have no chunk of those tracks left - their rows go now, not
+        // one by one through env_dirty; the cut's own minutes stay dirty and are made again)
+        if (ok) {
+            const std::string m = std::to_string(std::max<int64_t>(0, (cut - FRAME_MS * CHUNK_PACKETS) / ENV_MIN_MS));
+            ok = st.exec(("DELETE FROM env_min WHERE m < " + m + and_where).c_str()) && st.exec(("DELETE FROM env_dirty WHERE m < " + m + and_where).c_str());
+        }
         if (ok) {
             sqlite3_stmt* q = nullptr;
             struct Across {
                 int64_t id, t;
                 int n, flags;
-                std::string data;
+                std::string data, env;
             };
             std::vector<Across> ac;
-            const std::string sql = "SELECT id, t, n, flags, data FROM chunks WHERE t < " + std::to_string(cut) + " AND t_end > " + std::to_string(cut) + and_where;
+            const std::string sql = "SELECT id, t, n, flags, data, env FROM chunks WHERE t < " + std::to_string(cut) + " AND t_end > " + std::to_string(cut) + and_where;
             if (sqlite3_prepare_v2(st.db, sql.c_str(), -1, &q, nullptr) == SQLITE_OK) {
                 while (sqlite3_step(q) == SQLITE_ROW) {
                     Across a;
@@ -1958,6 +2175,7 @@ struct Writer {
                     a.flags = sqlite3_column_int(q, 3);
                     const void* d = sqlite3_column_blob(q, 4);
                     a.data.assign(static_cast<const char*>(d), static_cast<size_t>(sqlite3_column_bytes(q, 4)));
+                    a.env = Store::col_blob(q, 5);
                     ac.push_back(std::move(a));
                 }
             } else {
@@ -1974,7 +2192,8 @@ struct Writer {
                 sqlite3_bind_int64(st.upd, 2, a.flags | FLAG_RUN_START);
                 sqlite3_bind_int64(st.upd, 3, n - k);
                 sqlite3_bind_blob(st.upd, 4, rest.data(), static_cast<int>(rest.size()), SQLITE_TRANSIENT);
-                sqlite3_bind_int64(st.upd, 5, a.id);
+                Store::bind_env(st.upd, 5, env_slice(a.env, a.n, k, n));
+                sqlite3_bind_int64(st.upd, 6, a.id);
                 ok = ok && sqlite3_step(st.upd) == SQLITE_DONE;
             }
         }
@@ -2064,6 +2283,7 @@ struct Writer {
                 last_commit = ts;
             }
             for (auto& j : jobs) j(st);
+            env_pass();
             bound();
             stats(false);
             segs_idle(false);
@@ -2111,6 +2331,10 @@ std::deque<std::function<void(sqlite3*)>> rd_fetches;
 // been replaced at the history's queue too) - taken only when no fetch and no BRG_AUD_Q waits
 std::map<uint64_t, std::function<void(sqlite3*)>> rd_lanes;
 std::deque<uint64_t> rd_lane_order;
+// (the envelope, 2026-12-15) BRG_AUD_ENV: one a page - a newer replaces the one waiting (that one gets no answer); taken
+// after the BRG_AUD_Q questions, before a download's steps
+std::map<uint64_t, std::function<void(sqlite3*)>> rd_envs;
+std::deque<uint64_t> rd_env_order;
 // a download's steps (fmt=ogg: planned and built in pieces, section 7) - taken only
 // when no question and no fetch waits, so a download never holds them up
 std::deque<std::function<void(sqlite3*)>> rd_bulk;
@@ -2144,11 +2368,11 @@ void read_main() {
         std::function<void(sqlite3*)> f;
         {
             std::unique_lock<std::mutex> lk(rd_mu);
-            rd_cv.wait(lk, [] { return !rd_order.empty() || !rd_fetches.empty() || !rd_lane_order.empty() || !rd_bulk.empty() || g_stop.load(); });
+            rd_cv.wait(lk, [] { return !rd_order.empty() || !rd_fetches.empty() || !rd_lane_order.empty() || !rd_env_order.empty() || !rd_bulk.empty() || g_stop.load(); });
             if (g_stop.load() && !g_running.load()) break;
             // (fix round 2, C5: a waiting lane gets a turn after LANE_TURN fetches / BRG_AUD_Q answers - a page that
             // keeps fetches queued never starves LANES; one lane read is an index scan of a few tracks)
-            const bool lane_turn = !rd_lane_order.empty() && (lane_wait >= LANE_TURN || (rd_fetches.empty() && rd_order.empty()));
+            const bool lane_turn = !rd_lane_order.empty() && (lane_wait >= LANE_TURN || (rd_fetches.empty() && rd_order.empty() && rd_env_order.empty()));
             if (rd_lane_order.empty()) lane_wait = 0;
             if (!lane_turn && !rd_fetches.empty()) {
                 f = std::move(rd_fetches.front());
@@ -2162,6 +2386,14 @@ void read_main() {
                 if (it == rd_lanes.end()) continue;
                 f = std::move(it->second);
                 rd_lanes.erase(it);
+            } else if (rd_order.empty() && !rd_env_order.empty()) {
+                const uint64_t page = rd_env_order.front();
+                rd_env_order.pop_front();
+                auto it = rd_envs.find(page);
+                if (it == rd_envs.end()) continue;
+                f = std::move(it->second);
+                rd_envs.erase(it);
+                if (!rd_lane_order.empty()) lane_wait++;
             } else if (rd_order.empty()) {
                 f = std::move(rd_bulk.front());
                 rd_bulk.pop_front();
@@ -2187,6 +2419,8 @@ void read_main() {
     for (auto& [pg, f] : rd_lanes) f(nullptr);
     rd_lanes.clear();
     rd_lane_order.clear();
+    rd_envs.clear();
+    rd_env_order.clear();
     rd_questions.clear();
     rd_order.clear();
 }
@@ -2779,7 +3013,8 @@ std::string status_json() {
         o << (first ? "" : ",") << v;
         first = false;
     }
-    o << "],\"dropped\":" << dropped << ",\"err\":\"" << json_escape(err) << "\",\"final\":" << g_final.load() << "}";
+    // (the envelope, 2026-12-15: BRG_AUD_ENV - its presence tells a page; the members before it are as they were)
+    o << "],\"dropped\":" << dropped << ",\"err\":\"" << json_escape(err) << "\",\"final\":" << g_final.load() << ",\"env\":1}";
     return o.str();
 }
 
@@ -2973,6 +3208,242 @@ bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std:
             }
             if (q) sqlite3_finalize(q);
             done(true, std::move(out));
+        };
+    }
+    rd_cv.notify_one();
+    return true;
+}
+
+// ---- the envelope's answer (BRG_AUD_ENV, 2026-12-15; docs "The envelope") -------------------------------------
+bool parse_env(const std::string& cmd, EnvAsk* a) {
+    // BRG_AUD_ENV:<req>:<track | L<vfo>>:<t0_ms>:<t1_ms>:<cols>
+    if (cmd.rfind("BRG_AUD_ENV:", 0) != 0) return false;
+    std::vector<std::string> f;
+    size_t p = 12;
+    for (int i = 0; i < 5; i++) {
+        const size_t e = i < 4 ? cmd.find(':', p) : cmd.size();
+        if (e == std::string::npos) return false;
+        f.push_back(cmd.substr(p, e - p));
+        p = e + 1;
+    }
+    auto num = [](const std::string& s, int64_t lo, int64_t hi, int64_t* out) {
+        return s.find_first_not_of("0123456789") == std::string::npos && parse_count(s, lo, hi, out);
+    };
+    int64_t req = 0, t0 = 0, t1 = 0, cols = 0, subj = 0;
+    if (!num(f[0], 0, 0xFFFFFFFFLL, &req) || !num(f[2], 0, INT64_MAX, &t0) || !num(f[3], 0, INT64_MAX, &t1) || !num(f[4], 1, 2000, &cols)) return false;
+    if (t1 <= t0 || t1 - t0 > 400LL * 86400 * 1000 || t1 > (int64_t{1} << 53)) return false;
+    a->vfo = -1;
+    a->track = 0;
+    if (!f[1].empty() && f[1][0] == 'L') {
+        if (f[1].size() < 2 || f[1].size() > 4 || !num(f[1].substr(1), 0, 999, &subj)) return false;
+        a->vfo = static_cast<int>(subj);
+    } else {
+        if (!num(f[1], 1, 0xFFFFFFFFLL, &subj)) return false;
+        a->track = subj;
+    }
+    a->req = static_cast<uint32_t>(req);
+    a->h = f[1];
+    a->t0 = t0;
+    a->t1 = t1;
+    a->cols = static_cast<int>(cols);
+    return true;
+}
+
+std::string env_head(const EnvAsk& a) {
+    std::ostringstream o;
+    o << "{\"brg_aud_env\":{\"req\":" << a.req << ",\"h\":\"" << json_escape(a.h) << "\",\"t0\":" << a.t0 << ",\"t1\":" << a.t1 << ",\"cols\":" << a.cols;
+    return o.str();
+}
+std::string env_refused(const EnvAsk& a, const std::string& why) { return env_head(a) + ",\"err\":\"" + json_escape(why) + "\"}}"; }
+
+// the columns of [t0, t1) (ms) at a column width w: the first and the last a stretch [x, y) meets (x < y)
+struct EnvCols {
+    int64_t t0;
+    double w;
+    int n;
+    bool range(double x, double y, int* i0, int* i1) const {
+        if (!(y > x)) return false;
+        *i0 = std::max(0, static_cast<int>(std::floor((x - static_cast<double>(t0)) / w)));
+        *i1 = std::min(n - 1, static_cast<int>(std::ceil((y - static_cast<double>(t0)) / w)) - 1);
+        return *i1 >= *i0;
+    }
+};
+bool in_secs(const std::vector<std::pair<int64_t, int64_t>>& iv, int64_t s) {
+    auto it = std::upper_bound(iv.begin(), iv.end(), std::make_pair(s, INT64_MAX));
+    return it != iv.begin() && s < std::prev(it)->second;
+}
+
+// per column the largest code of the subject's audio in it. Two levels: a column under a second wide - every packet
+// of the chunks in the view (its own code; a span <= 2000 s at 2000 columns); wider - the minutes' rows (a code a
+// second: at most 60 x the minutes of the view read, whatever the span), the dirty ones made from their chunks here
+// (at most ENV_LIVE_MAX an answer: the rest "--", ok false - the writer is still indexing them)
+std::string env_answer(sqlite3* db, const EnvAsk& a, const std::vector<LanePiece>& pieces, const std::vector<std::pair<int64_t, int64_t>>& unknown_s, bool ok,
+                       bool unreadable, int64_t fin) {
+    const int64_t st0 = steady_ms();
+    const EnvCols C{a.t0, static_cast<double>(a.t1 - a.t0) / a.cols, a.cols};
+    std::vector<uint8_t> val(static_cast<size_t>(a.cols), 0), unk(static_cast<size_t>(a.cols), 0);
+    auto mark_unk = [&](double x, double y) {
+        int i0, i1;
+        if (C.range(std::max(x, static_cast<double>(a.t0)), std::min(y, static_cast<double>(a.t1)), &i0, &i1))
+            for (int i = i0; i <= i1; i++) unk[static_cast<size_t>(i)] = 1;
+    };
+    auto put = [&](double x, double y, uint8_t v) {
+        int i0, i1;
+        if (C.range(std::max(x, static_cast<double>(a.t0)), std::min(y, static_cast<double>(a.t1)), &i0, &i1))
+            for (int i = i0; i <= i1; i++) val[static_cast<size_t>(i)] = std::max(val[static_cast<size_t>(i)], v);
+    };
+    for (const auto& [x, y] : unknown_s) mark_unk(1000.0 * static_cast<double>(x), 1000.0 * static_cast<double>(y));
+    // the pieces per track: seconds, disjoint, ascending
+    std::map<int64_t, std::vector<std::pair<int64_t, int64_t>>> by;
+    for (const auto& pc : pieces)
+        if (pc[2] > pc[1] && pc[0] > 0) by[pc[0]].push_back({pc[1], pc[2]});
+    for (auto& [tr, iv] : by) {
+        std::sort(iv.begin(), iv.end());
+        std::vector<std::pair<int64_t, int64_t>> o;
+        for (const auto& x : iv)
+            if (!o.empty() && x.first <= o.back().second) o.back().second = std::max(o.back().second, x.second);
+            else o.push_back(x);
+        iv.swap(o);
+    }
+    const bool fine = C.w < 1000.0;
+    if (!db) {
+        // (no store to read: one that could not be opened - not known; none at all - nothing was recorded)
+        if (unreadable) {
+            ok = false;
+            for (const auto& [tr, iv] : by)
+                for (const auto& [x, y] : iv) mark_unk(1000.0 * static_cast<double>(x), 1000.0 * static_cast<double>(y));
+        }
+    } else if (fine) {
+        sqlite3_stmt* q = nullptr;
+        const bool pr = sqlite3_prepare_v2(db, "SELECT t, n, env FROM chunks WHERE track=? AND t>? AND t<? ORDER BY t", -1, &q, nullptr) == SQLITE_OK;
+        for (const auto& [tr, iv] : by) {
+            const int64_t lo = std::max(a.t0, iv.front().first * 1000), hi = std::min(a.t1, iv.back().second * 1000);
+            int rc = SQLITE_ERROR;
+            if (pr && hi > lo) {
+                sqlite3_reset(q);
+                sqlite3_bind_int64(q, 1, tr);
+                sqlite3_bind_int64(q, 2, lo - FRAME_MS * CHUNK_PACKETS);
+                sqlite3_bind_int64(q, 3, hi);
+                while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
+                    const int64_t t = sqlite3_column_int64(q, 0);
+                    const int n = sqlite3_column_int(q, 1);
+                    const void* e = sqlite3_column_blob(q, 2);
+                    const bool kept = e && sqlite3_column_bytes(q, 2) == n;
+                    const auto* ev = static_cast<const uint8_t*>(e);
+                    for (int i = 0; i < n && i < CHUNK_PACKETS; i++) {
+                        const int64_t pt = t + static_cast<int64_t>(i) * FRAME_MS;
+                        if (pt + FRAME_MS <= lo || pt >= hi || !in_secs(iv, env_fdiv(pt, 1000))) continue;
+                        put(static_cast<double>(pt), static_cast<double>(pt + FRAME_MS), kept ? std::max<uint8_t>(2, ev[i]) : 1);
+                    }
+                }
+            } else if (hi <= lo) {
+                rc = SQLITE_DONE;
+            }
+            if (rc != SQLITE_DONE) {
+                ok = false;
+                for (const auto& [x, y] : iv) mark_unk(1000.0 * static_cast<double>(x), 1000.0 * static_cast<double>(y));
+            }
+        }
+        if (q) sqlite3_finalize(q);
+    } else {
+        sqlite3_stmt *qm = nullptr, *qd = nullptr, *qc = nullptr;
+        const bool pr = sqlite3_prepare_v2(db, "SELECT m, lv FROM env_min WHERE track=? AND m>=? AND m<=?", -1, &qm, nullptr) == SQLITE_OK &&
+                        sqlite3_prepare_v2(db, "SELECT m FROM env_dirty WHERE track=? AND m>=? AND m<=?", -1, &qd, nullptr) == SQLITE_OK &&
+                        sqlite3_prepare_v2(db, ENV_MINUTE_SQL, -1, &qc, nullptr) == SQLITE_OK;
+        int64_t live = 0;   // dirty minutes made here
+        // a minute's codes into the columns (the seconds of the subject's pieces only)
+        auto minute = [&](const std::vector<std::pair<int64_t, int64_t>>& iv, int64_t m, const uint8_t* lv, int nlv, bool unknown) {
+            for (int s = 0; s < ENV_SECS; s++) {
+                const int64_t sec = m * ENV_SECS + s;
+                if (!unknown && (s >= nlv || !lv[s])) continue;
+                if (!in_secs(iv, sec)) continue;
+                if (unknown) mark_unk(1000.0 * static_cast<double>(sec), 1000.0 * static_cast<double>(sec + 1));
+                else put(1000.0 * static_cast<double>(sec), 1000.0 * static_cast<double>(sec + 1), lv[s]);
+            }
+        };
+        for (const auto& [tr, iv] : by) {
+            const int64_t lo = std::max(a.t0, iv.front().first * 1000), hi = std::min(a.t1, iv.back().second * 1000);
+            if (hi <= lo) continue;
+            const int64_t mlo = env_fdiv(lo, ENV_MIN_MS), mhi = env_fdiv(hi - 1, ENV_MIN_MS);
+            bool rd = pr;
+            std::set<int64_t> dirty;
+            if (rd) {
+                sqlite3_reset(qd);
+                sqlite3_bind_int64(qd, 1, tr);
+                sqlite3_bind_int64(qd, 2, mlo);
+                sqlite3_bind_int64(qd, 3, mhi);
+                int rc;
+                while ((rc = sqlite3_step(qd)) == SQLITE_ROW) dirty.insert(sqlite3_column_int64(qd, 0));
+                rd = rc == SQLITE_DONE;
+            }
+            if (rd) {
+                sqlite3_reset(qm);
+                sqlite3_bind_int64(qm, 1, tr);
+                sqlite3_bind_int64(qm, 2, mlo);
+                sqlite3_bind_int64(qm, 3, mhi);
+                int rc;
+                while ((rc = sqlite3_step(qm)) == SQLITE_ROW) {
+                    const int64_t m = sqlite3_column_int64(qm, 0);
+                    if (dirty.count(m)) continue;
+                    minute(iv, m, static_cast<const uint8_t*>(sqlite3_column_blob(qm, 1)), sqlite3_column_bytes(qm, 1), false);
+                }
+                rd = rc == SQLITE_DONE;
+            }
+            if (!rd) {
+                ok = false;
+                for (const auto& [x, y] : iv) mark_unk(1000.0 * static_cast<double>(x), 1000.0 * static_cast<double>(y));
+                continue;
+            }
+            uint8_t lv[ENV_SECS];
+            for (const int64_t m : dirty) {
+                if (live < ENV_LIVE_MAX && env_minute(qc, tr, m, lv)) {
+                    live++;
+                    minute(iv, m, lv, ENV_SECS, false);
+                } else {
+                    ok = false;
+                    minute(iv, m, nullptr, 0, true);
+                }
+            }
+        }
+        for (auto* x : {qm, qd, qc})
+            if (x) sqlite3_finalize(x);
+    }
+    static const char* X = "0123456789abcdef";
+    std::string h;
+    h.reserve(static_cast<size_t>(a.cols) * 2);
+    for (int i = 0; i < a.cols; i++) {
+        if (unk[static_cast<size_t>(i)]) {
+            h += "--";
+            continue;
+        }
+        const uint8_t v = val[static_cast<size_t>(i)];
+        h += X[v >> 4];
+        h += X[v & 15];
+    }
+    std::ostringstream o;
+    o << env_head(a) << ",\"res\":" << (fine ? FRAME_MS : 1000) << ",\"final\":" << fin << ",\"lvl\":\"" << h << "\",\"ok\":" << (ok ? "true" : "false")
+      << ",\"ms\":" << steady_ms() - st0 << "}}";
+    return o.str();
+}
+
+bool envelope(const EnvAsk& a, std::vector<LanePiece> pieces, std::vector<std::pair<int64_t, int64_t>> unknown_s, bool ok,
+              std::function<void(std::string)> reply, uint64_t page) {
+    {
+        std::lock_guard<std::mutex> lk(rd_mu);
+        if (!g_running.load()) return false;
+        if (!rd_envs.count(page)) rd_env_order.push_back(page);
+        rd_envs[page] = [a, pieces = std::move(pieces), unknown_s = std::move(unknown_s), ok, reply = std::move(reply)](sqlite3* db) {
+            const int64_t fin = g_final.load();   // (before the read: every chunk below it is committed)
+            bool unreadable = false;
+            if (!db) {
+                // (as lane_audio: a store that should be there and could not be opened - not known; none - no audio)
+                unreadable = g_running.load() && g_store_gen.load() != 0;
+                if (!unreadable && g_running.load()) {
+                    std::lock_guard<std::mutex> lk2(s_mu);
+                    unreadable = !g_st.err.empty();
+                }
+            }
+            reply(env_answer(db, a, pieces, unknown_s, ok, unreadable, fin));
         };
     }
     rd_cv.notify_one();

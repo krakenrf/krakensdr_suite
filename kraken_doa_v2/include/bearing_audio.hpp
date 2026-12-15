@@ -34,6 +34,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace baud {
@@ -120,6 +121,28 @@ bool query(const std::string& cmd, std::function<void(std::string)> reply, uint6
 using LanePiece = std::array<int64_t, 3>;
 using LaneAudioDone = std::function<void(bool have, std::vector<std::string> hex)>;
 bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std::vector<LanePiece>> groups, LaneAudioDone done, uint64_t page = 0);
+
+// (the envelope, 2026-12-15) BRG_AUD_ENV:<req>:<track | L<vfo>>:<t0_ms>:<t1_ms>:<cols 1..2000> - the peak of the stored
+// audio per column of [t0, t1): {"brg_aud_env":{...,"lvl":"<2 hex digits a column>"}} - 00 no audio, 01 audio recorded
+// with no level kept, 02..ff the peak (-60 .. 0 dBFS), -- not known (docs/dev/bearing-audio.md, "The envelope").
+// parse_env: false = malformed (no answer); a lane (vfo >= 0) is turned into its pieces by the bearing history
+// (bhist::lane_env), a track is one piece
+struct EnvAsk {
+    uint32_t req = 0;
+    std::string h;               // the subject as asked ("123", "L0")
+    int64_t track = 0;           // a track's question
+    int vfo = -1;                // a lane's (L<vfo>: 0..999 - the bearing history refuses those it has no slot for)
+    int64_t t0 = 0, t1 = 0;      // ms
+    int cols = 0;
+};
+bool parse_env(const std::string& cmd, EnvAsk* a);
+// the answer built on the reader thread (one question a page waits: a newer replaces it - that one gets no answer):
+// pieces = (track, a s, b s) - where the subject's audio is that track's; unknown_s: spans (s) whose pieces are not known
+// ("--"); ok false: the pieces were not all read. false: no audio store thread (reply not called)
+bool envelope(const EnvAsk& a, std::vector<LanePiece> pieces, std::vector<std::pair<int64_t, int64_t>> unknown_s, bool ok,
+              std::function<void(std::string)> reply, uint64_t page);
+// the answer that says the question was refused (a lane without a question slot; a receiver whose audio store is not running)
+std::string env_refused(const EnvAsk& a, const std::string& why);
 
 // GET /bearing_audio: parse the query parameters (false: 400 + *err)
 struct Fetch {
