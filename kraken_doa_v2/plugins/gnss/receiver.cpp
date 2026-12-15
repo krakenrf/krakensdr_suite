@@ -576,6 +576,7 @@ void Receiver::push(const cf* const* x, int m, size_t n, bool cal) {
         weights_.clear();
         racc_.clear();
         rcov_.clear();
+        trk_ant_ = 0;
         rcnt_ = 0;
         excess_ = 0;
         coh_jn_db_ = -99;
@@ -636,7 +637,7 @@ void Receiver::push(const cf* const* x, int m, size_t n, bool cal) {
             y = 0;
             for (int k = 0; k < m_; k++) y += cmul(w[k], xs[k][i]);
         } else {
-            y = xs[0][i];
+            y = xs[trk_ant_][i];
         }
         trk_.b[p] = y;
     }
@@ -674,7 +675,13 @@ void Receiver::cov_update() {
         }
     std::fill(racc_.begin(), racc_.end(), cd(0));
     rcnt_ = 0;
-    if (rcov_.size() != R.size()) rcov_ = R;
+    if (rcov_.size() != R.size()) {
+        rcov_ = R;
+        // the tracking stream: CH0 unless another tuner is 3 dB stronger (an active antenna's
+        // amplifier shows 8-9 dB of noise over an open tuner: a dead CH0 tracked nothing at all)
+        const int b = trk_order().front();
+        if (R[static_cast<size_t>(b * m + b)].real() > 2 * R[0].real()) trk_move(b, false);
+    }
     else
         for (size_t i = 0; i < R.size(); i++) rcov_[i] = 0.5 * rcov_[i] + 0.5 * R[i];
     // the array's antennas (set_array): a tuner that receives no sky carries only its own noise -
@@ -687,8 +694,9 @@ void Receiver::cov_update() {
         for (int a : arr_)
             if (a >= 0 && a < m) ix.push_back(a);
     const int q = static_cast<int>(ix.size());
-    if (q < 2 || ix[0] != 0) {   // no array (or not antenna 0's, which the tracking stream is): no nulling
-        noise_ = std::max(rcov_[0].real(), 1e-30);
+    const int k0 = static_cast<int>(std::find(ix.begin(), ix.end(), trk_ant_) - ix.begin());   // (the tracking stream's)
+    if (q < 2 || k0 == q) {   // no array (or not the tracking stream's antenna in it): no nulling
+        noise_ = std::max(rcov_[static_cast<size_t>(trk_ant_ * m + trk_ant_)].real(), 1e-30);
         excess_ = 0;
         coh_jn_db_ = -99;
         pi_on_ = 0;
@@ -744,20 +752,20 @@ void Receiver::cov_update() {
         std::vector<cd> Rl = S;
         for (int i = 0; i < q; i++) Rl[static_cast<size_t>(i * q + i)] += 0.1 * noise_;
         std::vector<cd> e0(static_cast<size_t>(q), 0.0), wq, w(static_cast<size_t>(m), 0.0);
-        e0[0] = 1;
+        e0[static_cast<size_t>(k0)] = 1;
         const bool ok = herm_solve(Rl, q, e0, &wq);
         if (ok)
             for (int a = 0; a < q; a++) w[static_cast<size_t>(ix[static_cast<size_t>(a)])] = wq[static_cast<size_t>(a)];
-        if (ok && std::abs(w[0]) > 0) {
+        if (ok && std::abs(w[static_cast<size_t>(trk_ant_)]) > 0) {
             if (weights_.empty()) {
                 char b[128];
                 snprintf(b, sizeof b, "Anti-jam on: the array nulls the interference (J/N %+.1f dB)", coh_jn_db_);
                 ctx.notes.push_back(b);
             }
-            const cd s0 = w[0];
+            const cd s0 = w[static_cast<size_t>(trk_ant_)];
             weights_.resize(static_cast<size_t>(m));
             for (int i = 0; i < m; i++) {
-                const cd v = w[static_cast<size_t>(i)] / s0;   // antenna 0's gain and phase kept
+                const cd v = w[static_cast<size_t>(i)] / s0;   // the tracking antenna's gain and phase kept
                 weights_[static_cast<size_t>(i)] = cf(static_cast<float>(v.real()), static_cast<float>(v.imag()));
             }
         }
@@ -770,6 +778,14 @@ void Receiver::cov_update() {
 void Receiver::set_array(const std::vector<int>& a) {
     if (a == arr_) return;
     arr_ = a;
+    // (the array judged: the tracking tuner stays while it receives; off one that doesn't, to the
+    // strongest that does - its satellites re-acquired)
+    if (!a.empty() && std::find(a.begin(), a.end(), trk_ant_) == a.end())
+        for (int b : trk_order())
+            if (std::find(a.begin(), a.end(), b) != a.end()) {
+                trk_move(b, true);
+                break;
+            }
     // the covariance's eigenvalues of the old set are another array's: the nulling decided anew
     pi_on_ = 0;
 }
@@ -2682,8 +2698,44 @@ void Receiver::housekeeping() {
     }
 }
 
+// the tuners by their noise power, strongest first (CH0 alone until the covariance is known)
+std::vector<int> Receiver::trk_order() const {
+    std::vector<int> o;
+    const int m = rcov_.size() == static_cast<size_t>(m_ * m_) ? m_ : 1;
+    for (int a = 0; a < m; a++) o.push_back(a);
+    std::stable_sort(o.begin(), o.end(), [&](int x, int y) {
+        return rcov_[static_cast<size_t>(x * m + x)].real() > rcov_[static_cast<size_t>(y * m + y)].real();
+    });
+    return o;
+}
+
+void Receiver::trk_move(int a, bool say) {
+    if (a == trk_ant_) return;
+    if (say)
+        ctx.notes.push_back("Tracking moves from CH" + std::to_string(trk_ant_) + " to CH" + std::to_string(a) + " (CH" + std::to_string(trk_ant_) +
+                            " doesn't receive the satellites): they are acquired again");
+    trk_ant_ = a;
+    trk_pass0_ = acq_stats.passes;
+    acq_buf_.clear();
+}
+
 void Receiver::acquisition() {
     const double now = now_ms();
+    // nothing found on the tracking tuner in a whole search pass of every list (and no array
+    // judged): the next tuner by power, round robin - at the passes' own pace, said once
+    if (m_ >= 2 && arr_.empty() && acq_stats.passes - trk_pass0_ >= static_cast<int>(lists_.size())) {
+        bool any = false;
+        for (const auto& c : ch) any = any || c.st != ChState::IDLE;
+        if (any) {
+            trk_pass0_ = acq_stats.passes;
+        } else {
+            const std::vector<int> o = trk_order();
+            const size_t i = static_cast<size_t>(std::find(o.begin(), o.end(), trk_ant_) - o.begin());
+            if (!trk_said_) ctx.notes.push_back("No satellite found on CH" + std::to_string(trk_ant_) + ": tracking tries the other tuners in turn");
+            trk_said_ = true;
+            trk_move(o[(i + 1) % o.size()], false);
+        }
+    }
     // the AcqAid::FIX lists come and go with the receiver's own fix and their orbits
     if (!gated_.empty() && now >= gate_check_ms_) {
         gate_check_ms_ = now + 1000;

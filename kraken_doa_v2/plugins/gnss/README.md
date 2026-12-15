@@ -1218,6 +1218,26 @@ antennas: one-antenna checks only; the satellites on CH1 -32 dB, CH2 -35 dB,
 CH3 none, CH4 -43 dB under the best antenna's", or "5 antennas, every tuner
 receives the satellites".
 
+**The tuner that tracks.** Searches and tracking run on one tuner's
+samples (with anti-jam on: the array's weighted sum, kept at that tuner's
+gain and phase). That tuner is CH0, unless another one is 3 dB stronger
+in noise power: an active antenna's amplifier shows 8-9 dB over an open
+tuner. A dead CH0 used to leave the receiver with nothing tracked at all,
+and so with no array judged. If a whole search pass finds no satellite on
+that tuner and the array isn't judged yet, it moves on to the next tuner
+by power, round robin, at the searches' own pace. This is said once: "No
+satellite found on CH0: tracking tries the other tuners in turn". Once the
+array is judged, the tracking tuner stays as long as it receives. If the
+array leaves it out, it moves to the strongest tuner that receives
+("Tracking moves from CH0 to CH2 ... they are acquired again"). Measured:
+- a 5-tuner spoofer scene with CH0 and CH4 replaced by their own noise
+  -8.5 dB: before, nothing was tracked; now "from ONE direction" at 10 s on
+  the 3 antennas left (CH0 alone dead: at 7 s);
+- the roof's 5-tuner capture with the antenna moved to CH2: before, nothing
+  was tracked; now 18 satellites, a fix, "1 of 5 tuners receive (CH2)";
+- with the antenna on CH0, the output is identical to before;
+- all five tuners open: one line, and no more decode time than before.
+
 What follows from it:
 
 - **Fewer than two receiving tuners = no array.** No one-direction or

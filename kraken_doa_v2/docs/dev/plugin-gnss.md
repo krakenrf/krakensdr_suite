@@ -300,6 +300,19 @@ to the other files in this folder (index: `README.md` here, or the table in
   table row `J02`, also on its second signal alone; a second signal's own
   row `G05-L1C` / `J02-L1S` exists only beside its ranging one and has no
   point) + the fix
+- The tracking tuner (receiver.cpp `trk_ant_`, `trk_order`, `trk_move`;
+  2026-12-16): `push()` tracks `xs[trk_ant_]` (was `xs[0]`). The nulling
+  needs that tuner in the array (`k0`), takes `e0` there and keeps its
+  gain and phase. At the first covariance (`cov_update`) it is CH0 unless
+  the strongest diagonal is > 2x CH0's. In `acquisition()`, with no array
+  set and no channel out of IDLE after `acq_stats.passes` grew by
+  `lists_.size()` since the last move, it moves to the next by power,
+  round robin; the first such move is a note (`trk_said_`). `set_array`
+  moves it off a tuner the array leaves out, to the strongest receiving
+  one (a note), and clears `acq_buf_`. The gate's dead-antenna variant
+  (L1-spoof-all, CH0 + CH4 replaced by noise -8.5 dB) tracked nothing
+  before. The roof capture with CH0 and CH2 swapped tracked nothing before.
+  With CH0 alive the output is identical (decode time aside).
 - The array = the tuners that receive the satellites (`array.cpp`, 2026-12-16;
   README *Which tuners receive*). The roof Pi had one L-band patch on CH0 of
   a 5-tuner KrakenSDR in coherent mode, and that gave SPOOFING LIKELY

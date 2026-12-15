@@ -394,6 +394,11 @@ private:
     std::vector<NotchSt> notch_;
     std::vector<cf> nb_[MAX_ANT];
     std::vector<std::complex<double>> racc_, rcov_;
+    // the tracking stream's tuner (cov_update, set_array, acquisition: trk_order / trk_move)
+    int trk_ant_ = 0, trk_pass0_ = 0;
+    bool trk_said_ = false;
+    std::vector<int> trk_order() const;
+    void trk_move(int a, bool say);
     double rcnt_ = 0, noise_ = 0, excess_ = 0, coh_jn_db_ = -99, pi_on_ = 0, pi_off_ = 0;
     std::vector<int> arr_;          // set_array's (empty: every antenna)
     void cov_update();
