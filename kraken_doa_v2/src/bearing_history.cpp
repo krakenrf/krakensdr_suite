@@ -131,6 +131,11 @@ constexpr size_t LANE_BLOCKS_MAX = 4000;   // BRG_HIST_LANES: blocks in one answ
 // (fix round 1, A2) a lane's BRG_HIST_Q / _AT: the bytes of rows read (a second's row: its lobe + 48, a minute's: its
 // histograms + 48 - counted as read, every row of the tracks' hulls, the other decimators' too)
 BH_TESTABLE int64_t LANE_READ_MAX = int64_t{12} << 20;   // (~240 ms here at load 5: as an X handle's step)
+// BRG_HIST_LANES' bearings (P<frame>): ONE bound for the question's lanes together - a lane's own Q's (review fix 4);
+// each lane-segment also counts PK_CALL_COST against it - its fixed cost (~0.2 ms here, what ~12 KB of reading costs):
+// 16 lanes x 256 segments were 4096 histograms, 0.9 s here, whatever they read
+BH_TESTABLE int64_t PK_READ_MAX = int64_t{12} << 20;
+BH_TESTABLE int64_t PK_CALL_COST = int64_t{16} << 10;
 constexpr int64_t ATS_MAX_S = 120;         // BRG_HIST_ATS: seconds a question
 // a segmented time axis, heard runs, the lanes' bearings (2026-12-15): BRG_HIST_RUNS reads the subject's heard minutes
 // within RUNS_MIN_MAX and then the seconds of those not heard throughout within RUNS_SEC_MAX (NEXT's charges) - beyond
@@ -6269,22 +6274,33 @@ struct Worker {
                 }
             } reset{this};
             // (lane by lane, each lane's segments newest first: a lane's archive blocks decoded once - the memo's)
-            std::vector<int64_t> spent(NL, 0);
+            // (review fix: ONE bound for the question's bearings, PK_READ_MAX = a lane's own Q's, shared by its lanes -
+            // before, each lane had its own LANE_READ_MAX: 16 decimators and `earlier` were 17 bounds in one question.
+            // Each lane in order (`earlier` last) gets an equal share of what is left - what one does not spend goes to
+            // the next; a lane's first slab is read whatever it costs, as its own Q's, so the question reads at most
+            // the bound and one slab more - a lane that finds nothing left gets "---" and the answer cut. A segment's
+            // histogram counts PK_CALL_COST besides its reading: many segments are bounded in time too)
+            int64_t spent = 0;
+            size_t left = 0;
+            for (size_t li = 0; li < NL; li++) left += pkl < 0 || order[li] == pkl;
             for (size_t li = 0; li < NL; li++) {
                 if (pkl >= 0 && order[li] != pkl) continue;   // (one lane's asked: the others carry no "pk")
+                const int64_t share = std::max<int64_t>(0, PK_READ_MAX - spent) / static_cast<int64_t>(std::max<size_t>(1, left));
+                left--;
+                int64_t lspent = 0;
                 for (size_t k = NS; k-- > 0;) {
                     const int64_t a = segs[k].a, b = segs[k].b;
                     const int n = cn(k);
                     const double w = static_cast<double>(b - a) / n;
                     std::string& h = pks[k][li];
                     CapQ cq;
-                    if (done[k] && spent[li] < LANE_READ_MAX) {
-                        rd_cap_ = LANE_READ_MAX - spent[li];
+                    if (done[k] && lspent < share) {
+                        rd_cap_ = share - lspent;
                         const int64_t r0 = rd_total_;
                         capq_ = &cq;
                         lane_histogram(req, order[li], a, b, n, pkf);
                         capq_ = nullptr;
-                        spent[li] += rd_total_ - r0;
+                        lspent += rd_total_ - r0 + PK_CALL_COST;
                     }
                     if (!cq.got || (cq.flags & 16)) cut = true;
                     h.reserve(static_cast<size_t>(n) * 3);
@@ -6306,6 +6322,7 @@ struct Worker {
                         h += HX[best & 15];
                     }
                 }
+                spent += lspent;
             }
         }
         // (a segment computed a column a second: its columns repeated to n)
