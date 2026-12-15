@@ -541,9 +541,10 @@ private:
                 c.suspended = false;
             }
             if (c.id != w.text) return;  // another channel has it
+            const std::string id = c.id;
             confirmed(c, ta, te, n >= 2);
             c.pos = 0;                   // the next mark starts the code again
-            txs_[c.id].wpm = wpm;
+            named_word(c, id, wpm);
             return;
         }
         // a callsign (also "DE <call>" - the word itself)
@@ -581,12 +582,34 @@ private:
         // misreading that recurs every cycle - EK1ABC: the tune's last note
         // joined to the ID - is sighted as often as the right one)
         confirmed(c, ta, te, (n >= 2 || before || name != w.text) && !rival(c, name));
-        txs_[c.id].wpm = wpm;
+        named_word(c, name, wpm);
         if (name == w.text) {
-            txs_[c.id].word_a = ta;
-            txs_[c.id].word_e = te;
+            txs_[name].word_a = ta;
+            txs_[name].word_e = te;
         }
         c.suspended = false;
+    }
+
+    // a transmitter's word read on channel c: its speed (this word's - a fox
+    // heard again at another speed shows the new one) and the channel's
+    // emission. By name, not c.id: confirmed() takes a transmitter off the
+    // air (c.id cleared) when its ID came out after carrier-down - a slow
+    // ID's last word always does (the word ends a word gap after its last
+    // mark), and its row kept no Mode and no WPM (the speed went to a
+    // transmitter with no name)
+    void named_word(const ChanState& c, const std::string& id, double wpm) {
+        auto it = txs_.find(id);
+        if (it == txs_.end()) return;
+        Transmitter& x = it->second;
+        if (wpm > 0) x.wpm = wpm;
+        for (const auto& ci : rx_.channels())
+            if (ci.chan == c.chan) {
+                const std::string m = mode_of(ci);
+                if (!m.empty()) x.mode = m;
+                if (ci.tone_hz > 0) x.tone = ci.tone_hz;
+                if (ci.src >= 0 && ci.lv[ci.src].ok) x.snr = ci.lv[ci.src].contrast;
+            }
+        x.table_t = -1e9;
     }
 
     // the carrier's sub-tone now (Hz, 0 = none, -1 = not measured)

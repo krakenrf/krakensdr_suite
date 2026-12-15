@@ -61,7 +61,10 @@ double parabolic(double a, double b, double c) {
 double db(double p) { return 10.0 * std::log10(p + 1e-30); }
 
 constexpr double UMIN = 6;           // ticks: 24 ms (50 WPM)
-constexpr double UMAX = 75;          // 300 ms (4 WPM)
+// 520 ms (2.3 WPM): a PicCon fox sends down to 3 WPM by the book (dot 400
+// ms, dash 1.2 s); the range was 4 WPM (75 ticks) and its own 3 WPM ID
+// never got a speed. Headroom for a slow sender's timing (+-5 % and 2.5 WPM)
+constexpr double UMAX = 130;
 constexpr double FIND_DB = 10;       // a carrier over the finder's noise (7.8 Hz bins)
 constexpr double NARROW_DB = 8;      // ... and over its neighbourhood 60 - 125 Hz away
 constexpr double MIN_CONTRAST_DB = 4;
@@ -73,12 +76,18 @@ constexpr double CHAN_IDLE_S = 30 * 60;
 constexpr double REPLACE_IDLE_S = 30;
 constexpr int64_t REPLAY_TICKS = 750;  // 3 s
 constexpr int64_t MUTE_SLACK = 10;     // 40 ms; words are >= 5 units (>= 120 ms at 50 WPM) apart
-// a mark this many dots long (or this long with no speed known) is a steady
-// note - a tune's, 0.5 s - not keying: it ends the transmission
-// - and never under LONG_MIN_S (a speed learnt from a tune's junk, 46 WPM,
-// made every dash of the next ID a "steady note")
+// a mark this many dots long at the transmission's OWN speed (or this long
+// at any speed: over a dash at UMAX) is a steady note - not keying: it ends
+// the transmission - and never under LONG_MIN_S (a speed learnt from a
+// tune's junk, 46 WPM, made every dash of the next ID a "steady note").
+// Invariant: no Morse mark of the range (a dash at UMAX, +5 %, lengthened by
+// the detector) is a steady note before its transmission has a speed. The
+// last transmission's speed is not used (2026-12-15: after an ID at 20 WPM,
+// 6.5 of its dots = 0.39 s, and every dash of the next one at 6 WPM ended
+// its transmission: "lower limit seems to be 10 WPM"); LONG_S was 1.2 s, a
+// 3 WPM dash
 constexpr double LONG_UNITS = 6.5;
-constexpr double LONG_S = 1.2;
+constexpr double LONG_S = 1.8;
 constexpr double LONG_MIN_S = 0.3;
 // tones: a candidate pitch keys when, in its observables rebuilt over the
 // last CAND_WINDOW_S of kept samples, its levels are keyed (Levels.ok) with
@@ -149,7 +158,7 @@ constexpr int QUIET_FRAMES = 3;
 constexpr double CHANGE_SIGMAS = 4;     // a segment change: also this many times the measure's own spread
 constexpr double SIGMA_RATE = 0.01;     // ... learnt over ~100 ticks
 constexpr double LOCK_S = 30;           // a tone that read a clear word stays (no carrier tracked: this long)
-constexpr double SHORT_END_S = 1.0;     // a transmission of a few marks (no speed of its own) is over after this pause, with a known speed
+constexpr double END_S = 2.0;           // a transmission is over after this pause at least (over a letter gap at UMAX)
 // the tone's lock carried to the carrier's next burst: frequency and
 // sub-tone this close; a new pitch then needs marks of two lengths, the
 // longer DASH_MIN .. DASH_MAX x the shorter
@@ -253,12 +262,13 @@ void MorseStream::push(bool key, int64_t t, MorseEvents& ev) {
 }
 
 bool MorseStream::long_note(int len) const {
-    const double u = unit_ > 0 ? unit_ : prior_;
     return len * TICK_S > LONG_S ||
-           (u > 0 && len > LONG_UNITS * u + std::max(0.0, bias_) && len * TICK_S > LONG_MIN_S);
+           (unit_ > 0 && len > LONG_UNITS * unit_ + std::max(0.0, bias_) && len * TICK_S > LONG_MIN_S);
 }
 
 void MorseStream::add_run(const Run& r, MorseEvents& ev) {
+    if (fdebug() && std::getenv("MORSE_RDEBUG"))
+        std::fprintf(stderr, "RUN %c %.3f len %d unit %.1f prior %.1f\n", r.on ? '+' : '_', r.a * TICK_S, r.len, unit_, prior_);
     if (r.on) {
         // a steady note (a tune's): far longer than a dash at the known speed,
         // or than any Morse mark - no keying. It ends the transmission (the
@@ -353,13 +363,9 @@ bool MorseStream::estimate() {
                 if (x <= 1.6 * p20) c.push_back(x);
             gi = median_of(c);
         }
-        bool dashes;
-        if (gi > 0)
-            dashes = mm >= 2.45 * gi;
-        else if (prior_ > 0)
-            dashes = mm >= 2 * prior_;
-        else
-            dashes = mm * TICK_S >= 0.2;
+        // (no gap at all: a lone mark - the last transmission's dot length
+        // decided it; it is the transmission's own marks only now)
+        const bool dashes = gi > 0 ? mm >= 2.45 * gi : mm * TICK_S >= 0.2;
         if (gi > 0) {
             if (dashes) {
                 u = (mm + gi) / 4;
@@ -461,15 +467,18 @@ void MorseStream::decode_run(const Run& r, MorseEvents& ev) {
 
 void MorseStream::ongoing_gap(MorseEvents& ev) {
     // over: no mark for 2 s, 12 dots, 1.6 word cuts or 3.5 letter gaps (a
-    // Farnsworth sender's 3.7 s word gap at 20/5 WPM is not the end)
-    const double end_ticks = std::max({2.0 / TICK_S, 12 * (unit_ > 0 ? unit_ : prior_), 1.6 * wcut_ * unit_,
-                                       3.5 * (char_ticks_ > 0 ? char_ticks_ : prior_char_)});
+    // Farnsworth sender's 3.7 s word gap at 20/5 WPM is not the end) - all
+    // at this transmission's own speed. Invariant: a letter gap of the range
+    // (3 dots at UMAX: 1.56 s) never ends a transmission, with or without a
+    // speed of its own
+    const double end_ticks = std::max({END_S / TICK_S, 12 * unit_, 1.6 * wcut_ * unit_, 3.5 * char_ticks_});
     if (unit_ <= 0) {
-        // a short transmission: decode what there is once it is over (a few
-        // marks of a tune, then an ID after a pause: the ID starts afresh - at
-        // a speed known from Morse read before, a pause of 1 s will do)
-        const double floor_s = prior_ > 0 ? SHORT_END_S : 2.0;
-        if (curlen_ >= std::max({floor_s / TICK_S, 12 * prior_, 3.5 * prior_char_})) {
+        // a short transmission: decode what there is once it is over. (A
+        // pause of SHORT_END_S 1 s ended one of a few marks when the last
+        // transmission had a speed - a tune's junk marks then started no
+        // ID - but a letter gap at 3 WPM is 1.2 s: after a fast ID, a slow
+        // one lost every letter but its last. The tune's spans end it now)
+        if (curlen_ >= END_S / TICK_S) {
             int marks = 0;
             for (const auto& x : runs_) marks += x.on;
             if (marks >= 2 && estimate())
@@ -517,6 +526,9 @@ void MorseStream::flush_word(MorseEvents& ev) {
     w.word_u = t_word_;
     w.cut = word_cut_;
     word_cut_ = false;
+    if (fdebug())
+        std::fprintf(stderr, "WORD %s [%s] %.2f..%.2f unit %.1f bias %.1f q %.2f cut %d%s\n", w.text.c_str(), w.code.c_str(), w.a * TICK_S,
+                     w.e * TICK_S, unit_, bias_, w.quality, w.cut, w.e > mute_e_ ? "" : " (muted)");
     // a clean word gives the next transmission its speed - one with dots and
     // dashes (a word of one mark kind, "IEE" from a tune, has no dot length of its own)
     if (w.unknown == 0 && w.quality >= 0.85 && w.text.size() >= 3 && !w.cut && w.code.find('.') != std::string::npos &&
@@ -543,11 +555,15 @@ void MorseStream::end_tx(MorseEvents& ev) {
     started_ = false;
     in_tx_ = false;
     cut_next_ = false;
-    // the speed carried to the next transmission only from Morse that read
-    // (a tune's notes or noise set it wrong: the next ID then decoded at it)
+    // the last speed is kept only from Morse that read (a tune's notes or
+    // noise set it wrong) - shown in the facts; the next transmission is read
+    // at its own speed (P1: what an earlier transmission taught never drops a
+    // mark, ends a transmission or classes an element). Only the Farnsworth
+    // word cut breaks a tie (estimate(): a transmission whose gaps are all
+    // one cluster over 5.5 dots - letter gaps of a slow-spaced sender or
+    // word gaps?)
     if (clean_tx_ > 0) {
         if (unit_ > 0) prior_ = unit_;
-        if (char_ticks_ > 0) prior_char_ = char_ticks_;
         if (wcut_ > 5) prior_wcut_ = wcut_;
     }
     char_ticks_ = 0;
@@ -892,7 +908,14 @@ public:
     int smoothing_ticks() const { return var_ >= 0 ? VC[var_] + VS[var_] - 1 : 0; }
     // the best variant's levels of an observable
     const Levels& levels(int s) const { return lv_[s][best_var_[s]]; }
-    double unit_ticks() const { return ms_.unit_ticks() > 0 ? ms_.unit_ticks() : ms_.prior_unit_ticks(); }
+    // the dot length of the transmission being read (0 = not known yet):
+    // every speed-dependent choice (smoothing, debounce, the cut near a
+    // visibility start) uses its own transmission's. The last one's speed
+    // chose them between transmissions: after a 3 WPM ID the debounce was
+    // 10 ticks (40 ms) and the next one's 31 WPM dots (39 ms) were lost
+    double unit_ticks() const { return ms_.unit_ticks(); }
+    // ... or the last one's (the facts' speed)
+    double shown_unit_ticks() const { return ms_.unit_ticks() > 0 ? ms_.unit_ticks() : ms_.prior_unit_ticks(); }
     bool carrier_up() const { return state_ == UP; }
     const std::vector<Segment>& segments() const { return segs_; }
     // the carrier's last burst before the open one lasted HELD_S or more (or none was seen)
@@ -1181,6 +1204,9 @@ private:
                 if (!fits(v, 0)) continue;
                 const auto& x = a[i][v];
                 const Levels L2 = levels_of(x.data(), static_cast<int>(x.size()), MIN_DPRIME, gate_db_);
+                if (fdebug() && std::getenv("MORSE_RDEBUG"))
+                    std::fprintf(stderr, "  keyed %.0f src %d var %d ok %d d' %.1f marks %d keying %d\n", f, SR[i], v, L2.ok, L2.dprime, L2.marks,
+                                 morse_keying(x.data(), static_cast<int>(x.size()), L2));
                 if (L2.dprime <= K.d || !morse_keying(x.data(), static_cast<int>(x.size()), L2)) continue;
                 if (!quiet_gaps(x, h0 + WARM, L2, f, VC[v] + VS[v] - 1)) continue;
                 K.d = L2.dprime;
@@ -1240,7 +1266,10 @@ private:
             if (off && a - prev_on[static_cast<size_t>(a)] <= span_t && next_on[static_cast<size_t>(e - 1)] - (e - 1) <= span_t)
                 gf.push_back(&fr);
         }
-        if (mf.empty() || static_cast<int>(gf.size()) < QUIET_FRAMES || kf + 2 >= NDB) return false;
+        if (mf.empty() || static_cast<int>(gf.size()) < QUIET_FRAMES || kf + 2 >= NDB) {
+            if (fdebug()) std::fprintf(stderr, "  quiet %.0f: marks %zu gaps %zu: too few frames\n", f, mf.size(), gf.size());
+            return false;
+        }
         int busy_d = 0, busy_r = 0;
         std::string dl;
         for (int view = 0; view < 2; view++) {
@@ -1929,10 +1958,11 @@ private:
             deb_n_ = 0;
         }
         if (!ms_.in_tx()) {
-            const double u = unit_ticks();
-            // a blip shorter than a fifth of a dot or half the smoothing is noise
+            // a blip shorter than half the smoothing is noise. (It was a fifth
+            // of the last transmission's dot too - up to 10 ticks, a 31 WPM
+            // dot after a slow ID: the next transmission's speed is unknown here)
             const int span = var_ >= 0 ? VC[var_] + VS[var_] - 1 : 2;
-            G_ = std::clamp(static_cast<int>(std::lround(std::max(u / 5, span / 2.0))), 2, 10);
+            G_ = std::clamp(static_cast<int>(std::lround(span / 2.0)), 2, 10);
         }
     }
     void stats() {
@@ -2488,7 +2518,7 @@ std::vector<ChanInfo> Receiver::channels() const {
         i.src = c->src();
         for (int s = 0; s < NSRC; s++) i.lv[s] = c->levels(s);
         i.smooth_ticks = c->smoothing_ticks();
-        const double u = c->unit_ticks();
+        const double u = c->shown_unit_ticks();
         i.wpm = u > 0 ? 1.2 / (u * TICK_S) : 0;
         i.keying = c->in_tx();
         i.last_key_abs = c->last_key_abs;
