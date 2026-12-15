@@ -76,6 +76,7 @@ constexpr int SEC_SLOTS = 1;
 // channel slots: the cpu option's 16 at most + the GEO and second-signal slots (16 alone left a
 // GEO none once several systems filled the 16 at cpu = 2: an L1 sky with GPS, BeiDou, QZSS, NavIC)
 constexpr int MAX_CH = 16 + GEO_SLOTS + SEC_SLOTS;
+constexpr int64_t COAST_GRACE_MS = 3000;   // after a coast (a gap / calibration): no loss / false-lock / cross-correlation verdict
 
 // a sample ring of the tracking stream or one antenna
 struct Ring {
@@ -189,6 +190,9 @@ struct Channel {
     double low_ms = 0;             // ms with C/N0 under the lock limit
     int64_t locked_ms = 0;         // consecutive ms in phase lock (a geostationary satellite: for weeks)
     int64_t since_coast_ms = 1LL << 40;   // ms tracked since an epoch coasted (a gap / calibration)
+    // the loops re-converging after a coast: no loss / false-lock / cross-correlation verdict on it
+    // (the range itself is right from the first epoch: coast_aided), RAIM's judgement may skip it
+    bool reconverging() const { return since_coast_ms < COAST_GRACE_MS; }
     uint64_t xc_ep0 = 0;           // a cross-correlation suspicion began (epoch), 0 = none
     // ms of signal its cross-correlation window (3 s: a false lock happens at the acquisition)
     // starts from - the start, and every move of its carrier by the false-lock watchdog (a move
@@ -428,6 +432,7 @@ private:
     std::vector<float> blri_[6];    // ... a complex replica's imaginary parts: P, E, L, D, VE, VL
     std::deque<std::pair<uint64_t, uint64_t>> bad_;   // calibration / gaps
     double audit_gate_ms_ = 0;                         // prot_slow: the next audit search not before
+    double cold_t0_ = -1;                              // a cold start's first acquisition_multi (ms; COLD_PROT_DELAY_MS)
     std::deque<InputGap> gaps_;     // gap(): the last minute's (gap_within)
     // what is searched (set_band)
     double rf_ = NAN, rf_set_ = NAN;

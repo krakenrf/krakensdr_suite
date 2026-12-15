@@ -73,9 +73,9 @@ constexpr double NOPAGE_HZ = 150;      // ... and a search finding the PRN withi
 // (its first AUDIT_FAST finds: the one-direction test wants 3 signatures), then every AUDIT_SLOW_MS ...
 constexpr double AUDIT_EVERY_MS = 2000;
 constexpr double AUDIT_GAP_MS = 1000;   // prot_slow: x (prot_slow - 1) between two audit searches
+constexpr double COLD_PROT_DELAY_MS = 8000;   // acquisition_multi: a cold start's first passes before the second signals / audit
 constexpr double COLD_PROT_SLOW = 2;   // acquisition_multi: the second signals / audit before the first fix, the searches cut
 constexpr int FIX_MIN_KEEP = 5;   // shed_rank: the fix's own, shed last
-constexpr int64_t COAST_GRACE_MS = 3000;   // after a coast (a gap / calibration): no loss / false-lock / cross-correlation verdict
 constexpr int PROT_PER_SYS = 4;   // shed_rank: protection - of a system with none in the fix, its strongest
 // a second signal (L1C, L1S) past its SEC_SLOTS borrows a free ranging slot only while SEC_BORROW_FREE
 // more stay free - trim releases it when the ranging satellites need the slot: borrowing the last
@@ -205,6 +205,7 @@ void Receiver::reset() {
     acq_want_ = 0;
     acq_buf_.clear();
     for (auto& L : lists_) L.restart();
+    cold_t0_ = -1;
     turn_ = 0;
     loss_ms_.clear();
     acq_credit_end_ = end_;
@@ -3202,7 +3203,14 @@ void Receiver::acquisition_multi(double now) {
     // put the QZSS spoofer's second J03 from 18 s to 45 s with no governor at all, and a spoofed
     // receiver may never get a true first fix; never off)
     const double cold_slow = fix_worth.empty() && acq_fair ? COLD_PROT_SLOW : 1.0;
-    if (now >= second_next_ms_) {
+    // (not in a cold start's first COLD_PROT_DELAY_MS: the first passes find the strong
+    // satellites first - their cross-correlations then refused - as before; second searches among
+    // them put the roof's 45 s capture's passes off: G01 / G05 / G06 "acquired" at G14's Doppler,
+    // S133 / S135 / S137 at S139's, the fix 8 / HDOP 1.6 instead of 10 / 1.1. Waiting for a first
+    // fix instead put the QZSS spoofer's second J03 from 18 s to 45 s)
+    if (cold_t0_ < 0) cold_t0_ = now;
+    const bool first_pass = fix_worth.empty() && now - cold_t0_ < COLD_PROT_DELAY_MS;
+    if (now >= second_next_ms_ && !first_pass) {
         const Channel* c = second_pick(now);
         AcqList* L2 = c ? list_of(c->sig) : nullptr;
         if (!c || !L2) {
@@ -3240,7 +3248,7 @@ void Receiver::acquisition_multi(double now) {
     }
     // 2b. the audit's satellites (audit_mem_): each found again every AUDIT_EVERY_MS around its
     // last carrier - its signature kept fresh (its list's credit); one with a slot by then is tracked
-    {
+    if (!first_pass) {
         AuditMem* due = nullptr;
         for (auto it = audit_mem_.begin(); it != audit_mem_.end();) {
             AuditMem& e = it->second;
