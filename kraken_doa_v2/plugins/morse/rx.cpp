@@ -118,6 +118,9 @@ constexpr double COMB_MIN_HZ = 60;       // a sub-tone comb's spacing (CTCSS 67 
 constexpr double COMB_MAX_HZ = 260;
 constexpr int COMB_MISS = 3;             // a comb's chain goes on over this many empty positions in a row (Bessel zeros)
 constexpr double COMB_SPAN_HZ = 3000;    // ... this far from its first line (800 Hz on 67 Hz: +-13 lines, +-0.9 kHz)
+constexpr size_t NOISE_STEADY_N = 16;   // the finder's noise over this many spectra (1 s) ...
+constexpr double NOISE_STEADY_DB = 1;   // ... within this: steady
+constexpr double OCC_DB = 6;             // a carrier this far over the noise (its segment's level) occupies the finder's blocks of its width
 constexpr double COMB_MEMORY_S = 6;      // a comb's lines remembered this long (their fading average after carrier-down)
 constexpr double SUBTONE_CENTRE_HZ = 40;   // a carrier with a sub-tone measured this close to its channel: centred on it
 constexpr int SUBTONE_PRODUCTS = 16;      // an FM tone's RF sidebands carry the sub-tone's comb this many lines out (800 Hz on 67 Hz: 13)
@@ -871,7 +874,10 @@ public:
         fixed_tone_ = tone;
     }
     // the noise per input sample (the finder's)
-    void set_noise(double sigma2_in) { noise_in_ = sigma2_in; }
+    void set_noise(double sigma2_in, bool steady = false) {
+        noise_in_ = sigma2_in;
+        noise_steady_ = steady;
+    }
     void seed_tones(double am, double fm) {
         const double t = fm > 0 ? fm : am;
         if (t > 0) set_tone_now(t);
@@ -891,6 +897,7 @@ public:
     int away = 0;                    // finder spectra without its carrier where another one is near
     int side = 0;                    // finder spectra with its line a sideband of another carrier
     bool shadow = false;             // ... for long: its key stays up
+    bool live = true;                // false while its backlog is read at its start (its noise ratio is not learnt then)
     int pick = PICK_AUTO;
     MorseEvents ev;
 
@@ -1094,7 +1101,15 @@ private:
     int64_t last_up_ = -1;           // the last tick decided up           // the last tick whose carrier state is decided
     int state_ = UNKNOWN, want_n_ = 0;
     double noise_in_ = 0;            // the finder's noise per input sample
-    double nratio_ = 1;              // the measured noise over the finder's
+    bool noise_steady_ = false;      // ... steady over the last second (the noise ratio is learnt against it only then)
+    // the measured noise over the finder's (its model follows a broadband
+    // rise - a noise-source burst, a gain change - the channel's floor with
+    // it). Learnt only live: a channel's 1 s backlog at its start was measured
+    // against a model the new carrier itself had raised 8 - 9 dB (0.66 - 0.71;
+    // the finder's blocks it occupies are left out only once it is measured),
+    // and after carrier-down the floor sat 1.8 dB under the noise: the
+    // tracker went UP in it between transmissions
+    double nratio_ = 1;
     double vnoise_ = 0;              // the noise's slow envelope variance (normalised)
     std::vector<Segment> segs_;
     int64_t seg_next_ = 1, burst_next_ = 1;
@@ -2091,6 +2106,9 @@ private:
             }
         }
         if (st != state_) {
+            if (fdebug())
+                std::fprintf(stderr, "CSTATE ch%d %d->%d t %.2f p5/fl %.2f dB noise_in %.3g nratio %.2f\n", serial_, state_, st, t_ * TICK_S,
+                             db(p5 / fl), noise_in_, nratio_);
             const int old = state_;
             state_ = st;
             for (int64_t i = std::max(from, decided_ + 1 - 8); i <= j; i++) set_state(i, st);
@@ -2103,7 +2121,7 @@ private:
         if (state_ == DOWN && pw_[static_cast<size_t>(j % WIN_TICKS)] > 0) {
             // the noise as this channel measures it (the finder's is a model of it)
             const double r = pw_[static_cast<size_t>(j % WIN_TICKS)] / std::max(1e-30, noise_in_ * glp_ * gc_);
-            nratio_ = std::clamp(nratio_ + 0.002 * (r - nratio_), 0.3, 3.0);
+            if (live && noise_steady_) nratio_ = std::clamp(nratio_ + 0.002 * (r - nratio_), 0.3, 3.0);
             vnoise_ += 0.01 * (env_var(j, 1) - vnoise_);
         }
         if (state_ == UP) seg_tick(j);
@@ -2518,6 +2536,7 @@ void Receiver::reset() {
     cands_.clear();
     quiet_.clear();
     comb_mem_.clear();
+    noise_hist_.clear();
     n_in_ = 0;
     passband_hz_ = 0;
     pavg_.assign(NF, 0.0f);
@@ -2640,10 +2659,46 @@ void Receiver::finder() {
         // (the blocks' low quantile: a strong FM signal on the centre fills
         // its blocks' medians, and the noise 10 dB under it ended the passband)
         const int c0 = nb / 2 - 1, c1 = nb / 2;
-        const float ref = std::min(blow[c0], blow[c1]) * 0.1f;
+        // the blocks a channel's strong carrier occupies - or did within
+        // COMB_MEMORY_S (the average lags it by seconds): the signal, not the
+        // noise. A strong FM fox (ID tone and sub-tone: +-3 kHz) filled the
+        // centre blocks, the passband shrank to it (1.5 kHz) and the noise
+        // read 8 - 9 dB high; the channels learnt their floor against that
+        // (nratio 0.66) and after carrier-down their trackers went UP in the
+        // noise between transmissions (an FM "mark" there read K1ABC as Q1ABC)
+        std::vector<char> occ(static_cast<size_t>(nb), 0);
+        const double now_o = static_cast<double>(n_in_);
+        for (const auto& c : chans_) {
+            for (const Segment& g : c->segments()) {
+                if (!g.settled || g.level_db < OCC_DB || g.bw_hz <= 0 || (!g.open && now_o - g.e_abs > COMB_MEMORY_S * FS)) continue;
+                const double h = g.bw_hz / 2 + 2 * BIN_HZ;
+                for (int b = 0; b < nb; b++) {
+                    const double fa = (-KS + b * BLK) * BIN_HZ, fe = fa + BLK * BIN_HZ;
+                    if (fe > g.freq_hz - h && fa < g.freq_hz + h) occ[static_cast<size_t>(b)] = 1;
+                }
+            }
+        }
+        // the walk's reference: the noise - the low quantile of the blocks
+        // inside the last passband no carrier occupies; the centre's blocks
+        // only at the start. It was the centre's: a strong FM fox (its ID
+        // tone and sub-tone, +-3 kHz) filled them, the walk ended at its
+        // edge (1.5 kHz), the noise read 8 - 9 dB high and the channels
+        // learnt their floor against that (nratio 0.66): after carrier-down
+        // their trackers went UP in the noise between transmissions (an FM
+        // "mark" there read K1ABC as Q1ABC)
+        float ref = std::min(blow[c0], blow[c1]);
+        {
+            std::vector<float> q;
+            for (int b = 0; b < nb; b++) {
+                const double fm = (-KS + b * BLK + BLK / 2) * BIN_HZ;
+                if (!occ[static_cast<size_t>(b)] && std::fabs(fm) <= passband_hz_) q.push_back(blow[static_cast<size_t>(b)]);
+            }
+            if (q.size() >= 4) ref = quantile_f(q, NOISE_BLOCK_Q);
+        }
+        ref *= 0.1f;
         int lo = c0, hi = c1;
-        while (lo > 0 && blow[lo - 1] >= ref) lo--;
-        while (hi < nb - 1 && blow[hi + 1] >= ref) hi++;
+        while (lo > 0 && (occ[static_cast<size_t>(lo - 1)] || blow[lo - 1] >= ref)) lo--;
+        while (hi < nb - 1 && (occ[static_cast<size_t>(hi + 1)] || blow[hi + 1] >= ref)) hi++;
         double pb = std::min((c0 - lo + 1), (hi - c1 + 1)) * BLK * BIN_HZ;
         // no noise to measure (a noise-free test file): the whole input
         float top_b = 0;
@@ -2654,9 +2709,16 @@ void Receiver::finder() {
         // (those a strong signal fills are above it; a Hann window's power
         // gain 0.375 per point) - the channels' carrier detectors' floor
         std::vector<float> in(bmed.begin() + lo, bmed.begin() + hi + 1);
-        const double nbin = quantile_f(in, NOISE_BLOCK_Q);
-        noise_in_ = nbin / (0.375 * NF);
-        for (auto& c : chans_) c->set_noise(noise_in_);
+        noise_in_ = quantile_f(in, NOISE_BLOCK_Q) / (0.375 * NF);
+        // steady: within NOISE_STEADY_DB over the last second (the channels
+        // learn their own noise against it only then - it lags their live
+        // measure by the average's seconds: a noise-source burst taught one
+        // 0.74, and it went UP in the noise after it)
+        noise_hist_.push_back(noise_in_);
+        while (noise_hist_.size() > NOISE_STEADY_N) noise_hist_.pop_front();
+        const auto [nmin, nmax] = std::minmax_element(noise_hist_.begin(), noise_hist_.end());
+        const bool steady = noise_hist_.size() == NOISE_STEADY_N && db(*nmax) - db(*nmin) <= NOISE_STEADY_DB;
+        for (auto& c : chans_) c->set_noise(noise_in_, steady);
     }
     struct Line { double f; float p; };
     std::vector<Line> lines;
@@ -2857,7 +2919,7 @@ void Receiver::finder() {
             for (auto& h : held) combs.push_back(std::move(h));
         }
         if (fdebug()) {
-            std::fprintf(stderr, "F %.2f:", static_cast<double>(n_in_) / FS);
+            std::fprintf(stderr, "F %.2f: [n %.3g pb %.0f]", static_cast<double>(n_in_) / FS, noise_in_, passband_hz_);
             for (const auto& l : lines) std::fprintf(stderr, " %.0f/%.0f", l.f, db(l.p));
             for (const auto& c : combs) std::fprintf(stderr, " C%.0f/%.0f", c.c, c.sp);
             std::fprintf(stderr, "\n");
@@ -3011,6 +3073,20 @@ void Receiver::finder() {
             const double d = std::fabs(l.f - c->freq());
             for (int k = 1; k <= 3; k++)
                 if (std::fabs(d - k * t) <= 25) side = true;
+        }
+        // the mirror of a line around an FM carrier with a sub-tone (up now)
+        // as strong as it (within 4x, its +-2 bins): its sideband - FM's are
+        // symmetric in power, whatever the tones. The occupied width (99 % of
+        // the segment's power) left out a tune note's 3rd sidebands (1873 Hz
+        // at 3.5 kHz deviation: 5.6 kHz out, a channel on them)
+        for (const auto& c : chans_) {
+            if (side) break;
+            const double sc = c->subtone_carrier();
+            if (!std::isfinite(sc) || li == lines.size()) continue;
+            const double d = std::fabs(l.f - sc);
+            if (d < MIN_SEP_HZ || d > 2 * CARRIER_CUT_HZ) continue;
+            const float m = power_at(2 * sc - l.f);
+            if (m >= 0.25f * l.p && m <= 4 * l.p) side = true;
         }
         // inside a held FM carrier's occupied width: its sidebands and their
         // products (tone +- sub-tone, the tune's notes), not a transmitter
@@ -3188,7 +3264,9 @@ std::unique_ptr<Channel> Receiver::make_channel(double f, double am_tone, double
     const size_t L = backlog_.size();
     std::vector<kp::cf> tmp(nb);
     for (size_t k = 0; k < nb; k++) tmp[k] = backlog_[(backlog_pos_ + L - nb + k) % L];
+    c->live = false;
     c->process(tmp.data(), nb);
+    c->live = true;
     return c;
 }
 

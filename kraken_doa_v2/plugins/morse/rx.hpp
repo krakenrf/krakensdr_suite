@@ -350,6 +350,7 @@ private:
     size_t backlog_pos_ = 0;
     double noise_db_ = 0;
     double noise_in_ = 0;            // the input's noise per sample (the passband's)
+    std::deque<double> noise_hist_;  // ... over the last spectra
     struct CombLine { double f; float p; double c, sp; int64_t t; };
     std::vector<CombLine> comb_mem_;  // the sub-tone combs' last lines: where, how strong, whose
     std::vector<std::pair<double, int64_t>> quiet_;   // replaced channels' frequencies (a spur doesn't come back at once)
