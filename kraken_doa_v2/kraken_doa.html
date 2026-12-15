@@ -43736,7 +43736,7 @@ function bhLnPkQ(span) {
 function bhLnPcWant() {
   const A = bhLn.ans;
   if (!A || !bhBcAsk() || !(A.t1 - A.t0 > BH_LN_PK_ALL) || bhRpView() || bhModeNow() !== 'live' || opMode !== 'coherent') return null;
-  const a = Math.floor(A.t0), b = Math.ceil(bhLive() ? Math.max(A.t1, bhNow()) : A.t1);
+  const b = Math.ceil(bhLive() ? Math.max(A.t1, bhNow()) : A.t1), a = Math.max(Math.floor(A.t0), b - BH_MAX_SPAN);   // (the receiver's 400-day hull: following the present the end moves on)
   return {a, b, cols: Math.max(16, Math.min(1000, Math.floor((b - a) / 60))), pkf: BH_FRAME_CODE[bhLiveFrame()]};
 }
 function bhLnPcAsk() {
