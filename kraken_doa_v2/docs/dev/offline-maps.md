@@ -1,0 +1,291 @@
+# Offline maps (saved map areas, MBTiles files)
+
+Parts of the map kept in the receiver, so the map works in the field without
+internet. Started 2026-12-16. Sections 1 - 6 are the contract between the
+receiver (`src/offline_maps.cpp`) and the page (`kraken_doa.html`,
+"OFFLINE MAPS" section); change them only together with both sides. Sections
+7 and 8 are each side's design notes and test history.
+
+## 1. What it is, and what it may not do
+
+- A **set** is one raster map layer kept in the receiver: one MBTiles 1.3
+  file `offline_maps/<set id>.mbtiles` (cwd-relative, like every runtime
+  file). There are two kinds:
+  - **managed**: made by the receiver from tiles the page saved. It has
+    **areas**: rectangles of tiles down to a chosen zoom.
+  - **file**: an MBTiles file the user made elsewhere (QGIS "Generate XYZ
+    tiles (MBTiles)", `gdal_translate -of MBTILES`, tileserver-gl, ...) and
+    put into `offline_maps/` (copied there, or uploaded from the page). Read
+    only; raster formats only (png / jpg / webp); a vector file (`pbf`) is
+    listed as not usable.
+- **The browser fetches, the receiver only stores.** kraken_doa never asks a
+  map source for a tile and never sees a provider's key: the page fetches each
+  tile from the source (CORS `fetch`) and posts the bytes to the receiver.
+  The rule in `kraken_doa_v2/CLAUDE.md` ("tiles are fetched by the browser,
+  never by kraken_doa") stays true.
+- **Only sources whose terms allow it** (researched 2026-12-16 from the
+  providers' own pages; quotes in section 6). Saving a view is offered for:
+  a Custom source (the user's own tile server, or one whose terms the user
+  has checked), USGS The National Map, Sentinel-2 cloudless 2016 (EOX), LINZ
+  Basemaps. It is **not offered** for OpenStreetMap's tile server, Esri,
+  Mapbox, Google, Azure, MapTiler, Thunderforest, Stadia and HERE: their
+  terms forbid bulk download, storing on a server, or even the button
+  (OpenStreetMap: "Offline use is not permitted on tile.openstreetmap.org
+  ... Any 'download for offline' button ... prohibited"). The page says so
+  and names what works instead. Never add a download path for those
+  sources, and no "keep what I looked at" store for them either, without a
+  new look at their terms.
+- A saved set is shown to every browser that opens this receiver, whatever
+  map provider that browser has set up: its own layers plus the saved sets.
+- Playback (`playback::active()`) does not touch this feature: map tiles are
+  not signal data, nothing here is sent out, and the store is not the
+  settings store.
+- Not in this version: terrain tiles for the viewshed offline, vector tiles,
+  refreshing a saved area (delete it and save it again), an assistant tool.
+
+## 2. Tiles, sets, areas
+
+- Tiles are addressed as the page addresses them: XYZ `z/x/y`, Web Mercator,
+  `0 <= z <= 22`, `0 <= x, y < 2^z`. The MBTiles file stores
+  `tile_row = 2^z - 1 - y` (the spec's TMS flip); nothing outside
+  `offline_maps.cpp` sees a flipped row.
+- **Set id**: `[a-z0-9][a-z0-9._-]{0,47}`. A managed set's id is given by the
+  page: `<provider id>.<layer key>` for a built-in source (`usgs.topo`), and
+  `custom.<8 lower-case hex digits>` for a Custom source (the first 8 hex
+  digits of SHA-256 of the URL template as typed, trimmed). A file set's id
+  is its file stem, lower-cased, every character outside `[a-z0-9._-]`
+  replaced by `-`, cut to 48; a file whose id collides with another set's is
+  listed as not usable ("same name as another file").
+- **Area** (managed sets): an integer tile rectangle at its deepest zoom plus
+  every level above it down to `zmin`:
+  `{z, zmin, x0, y0, x1, y1}` with `0 <= zmin <= z <= 22`, `y0 <= y1`,
+  all inclusive, at zoom `z`. `x0 > x1` means the area crosses the
+  antimeridian (columns `x0 .. 2^z-1` and `0 .. x1`); such an area must be at
+  most half the world wide (`2^z - x0 + x1 + 1 <= 2^z / 2`), a wider one is
+  sent as `x0 = 0, x1 = 2^z - 1`.
+- **Coverage** (the one rule both sides use; integers only, so they cannot
+  disagree): with `k = z - L` for a level `zmin <= L <= z`,
+  `X0 = x0 >> k, X1 = x1 >> k, Y0 = y0 >> k, Y1 = y1 >> k`; tile `(L, x, y)`
+  is in the area iff `Y0 <= y <= Y1` and (`X0 <= X1` ? `X0 <= x <= X1`
+  : `x >= X0 || x <= X1`). The area's tile count is the sum over the levels.
+  A tile deeper than `z` is *under* the area iff its ancestor at `z` is in
+  it (shift its x and y right by `L - z`).
+- A file set has no stored areas; the receiver reports one synthetic area
+  (id 0) from the file's `bounds` / `minzoom` / `maxzoom` metadata (from the
+  `tiles` table where the metadata is missing), so the page has one coverage
+  rule.
+- Limits (constants in `include/config.hpp`, sent to the page in the state):
+  `OFFMAP_MAX_AREA_TILES` 100000 per area, `OFFMAP_MAX_TILE_BYTES` 2 MiB,
+  `OFFMAP_FREE_RESERVE` 512 MiB kept free on the drive, `OFFMAP_MAX_SETS` 64,
+  `OFFMAP_MAX_AREAS` 200 per set.
+- A tile is stored once per set; areas of one set share it. Deleting an area
+  deletes the tiles no other area of the set covers; deleting the last area
+  deletes the file.
+- "The source has no tile here" (HTTP 404 / 204 / 410 at the source) is
+  stored as a mark, not as a tile: it counts as done, the receiver answers
+  404 for it, and it is kept in a table of its own
+  (`kraken_none(zoom_level, tile_column, tile_row)`) so the `tiles` table
+  stays what other MBTiles readers expect.
+- A managed file is an ordinary MBTiles file (QGIS opens it): tables
+  `metadata` and `tiles` (+ the unique index) as in the spec, metadata
+  `name`, `format` (the first stored tile's; `png` until then), `minzoom`,
+  `maxzoom`, `bounds`, `attribution`, `type` = `baselayer`, plus our own
+  keys `kraken_offmap` = `1` (what makes a set managed), `kraken_light`,
+  `kraken_bg`, and our own tables `kraken_areas`, `kraken_none`.
+  A file set may carry `kraken_light` (`0` / `1`) and `kraken_bg` too.
+
+## 3. State broadcast
+
+`{"offline_maps":{...}}` on the control topic: in the connect sync, after
+every change, at most once a second while tiles arrive, and in answer to
+`GET_OFFMAP` (which also looks at the folder again).
+
+```json
+{"offline_maps":{
+  "seq": 12,
+  "sets": [
+    {"id": "usgs.topo", "name": "USGS The National Map · Topo",
+     "attr": "USGS The National Map", "file": "usgs.topo.mbtiles",
+     "managed": true, "usable": true, "why": "",
+     "fmt": "png", "min": 2, "max": 15, "light": true, "bg": "",
+     "tiles": 5321, "bytes": 81234567,
+     "areas": [
+       {"id": 3, "name": "Boulder", "z": 15, "zmin": 2,
+        "x0": 6815, "y0": 12420, "x1": 6850, "y1": 12447,
+        "total": 1389, "done": 1389, "active": false,
+        "created_ms": 1797400000000}
+     ]}
+  ],
+  "free_bytes": 20123456789,
+  "max_area_tiles": 100000, "max_tile_bytes": 2097152,
+  "ack": {"req": "k3j9x", "ok": true, "set": "usgs.topo", "area": 3, "error": ""}
+}}
+```
+
+- `sets` sorted by `name`; `areas` by `created_ms`. `bytes` = the file's
+  size. `min` / `max` = the zooms the set holds. `light` = a light map (the
+  page draws rings dark), `bg` = `#rrggbb` under the tiles or `""`.
+- `usable: false` + `why` (a sentence for the user) for a file that cannot
+  be shown: not an MBTiles file, vector tiles, a colliding name. Such a set
+  has no areas.
+- `total` / `done`: the area's tile count and how many of them the set
+  holds (tiles + no-tile marks). `done == total` = complete.
+- `active`: a page is saving this area right now (a `missing` request or a
+  stored tile for it in the last 15 s).
+- `ack` is present only in the broadcast that answers a command (section 4);
+  `req` is the command's own. Every page receives it; a page acts only on
+  its own `req`.
+- All names and `attr` / `why` are plain text: the page escapes them. Text
+  from a file set's metadata is third-party text (cut to 200 characters,
+  control characters removed by the receiver).
+- Older pages ignore the key; a newer page on an older receiver never
+  receives it and shows no Offline maps tool (the page offers the tool only
+  after the first `offline_maps` message).
+
+## 4. Commands
+
+Text commands `PREFIX:<json>`. `OFFMAP_ADD` / `_DEL` / `_RENAME` are
+**page-only** (taken through `ControlHandler::handle_page_message` only:
+not from the settings replay, the assistant, scanners or test
+transmissions), never persisted, never replayed, and allowed during a
+playback. Each is answered by a state broadcast with `ack` (a refusal:
+`ok: false` and `error` = a sentence for the user; nothing changed).
+
+- `OFFMAP_ADD:{"req":"<1-32 of [A-Za-z0-9]>","set":{"id":"..","name":"..","attr":"..","max":15,"light":true,"bg":""},"area":{"name":"..","z":15,"zmin":2,"x0":..,"y0":..,"x1":..,"y1":..}}`
+  makes the set's file if there is none (metadata from `set`; an existing
+  managed set keeps its metadata, only `maxzoom` / `minzoom` / `bounds`
+  follow its areas) and adds the area; `ack.area` = its id. Refused: a bad
+  id / rectangle / name, a file set (read only), more than the limits,
+  less free space than the reserve, an identical area (same six numbers)
+  in the set.
+- `OFFMAP_DEL:{"req":"..","set":"..","area":3}` deletes the area and the
+  tiles only it covers. Without `area`: deletes the whole set, managed or
+  file (the page asks first, naming the file).
+- `OFFMAP_RENAME:{"req":"..","set":"..","area":3,"name":".."}`.
+- `GET_OFFMAP` (a query command, from anyone): look at the folder again,
+  broadcast the state.
+- Names: trimmed, control characters removed, 1 - 60 characters.
+
+## 5. HTTP
+
+Every route is behind `request_allowed()` (Host allow-list, Origin = Host)
+and needs the `X-Kraken-Token` header when an API token is set (so the page
+loads saved tiles with `fetch`, not with `<img>`). Every answer carries
+`X-Content-Type-Options: nosniff`. No store work on the uWS loop thread.
+
+- `GET /maptiles/<set>/<z>/<x>/<y>` -> 200, `Content-Type` from the stored
+  bytes' own signature (`image/png`, `image/jpeg`, `image/webp` - never
+  anything else, whatever was stored), `Cache-Control: private, max-age=300`.
+  404: no such set, tile or a no-tile mark. 400: a malformed path.
+- `POST /maptiles/<set>/<z>/<x>/<y>?area=<id>` with the tile's bytes as the
+  body (`Content-Length` required) -> 204 once it is stored (committed).
+  `&none=1` with an empty body stores the no-tile mark. Storing a tile that
+  is already there replaces it. Refused: 400 malformed, 403 the set is a
+  file set, 404 no such set / area, 409 the tile is not in that area, 411
+  no length, 413 larger than `max_tile_bytes`, 415 not a PNG / JPEG / WebP
+  by its signature, 507 less free space than the reserve, 503 busy (try
+  again).
+- `GET /maptiles_missing/<set>?area=<id>&max=<1..2000>&who=<1-32 of [A-Za-z0-9]>`
+  -> `{"total":T,"done":D,"missing":[[z,x,y],...]}`: the area's tiles the
+  set does not hold yet, lowest zoom first (then y, then x), at most `max`.
+  `who` names the page that is saving; while another `who` was active on
+  the area in the last 15 s: 409 (one page saves an area at a time).
+- `POST /maptiles_upload/<name>.mbtiles` (the raw file as the body, a
+  length required): stored under a temporary name in `offline_maps/`,
+  checked (an SQLite file with `metadata` and `tiles`, a raster `format`),
+  then moved into place. 200 with the set's id as text. Refused: 400 a bad
+  name, 409 a file of that name exists, 411, 415 not an MBTiles raster
+  file (the reason as text), 507 not enough free space (the file's length
+  plus the reserve).
+
+A file set is somebody else's SQLite file: opened read-only, with
+`trusted_schema` off and SQLite's defensive mode on, a limit on the time a
+query may take and on a blob's length, and only the two spec tables read
+(`tiles` may be a view - common in MBTiles files - which is why the limits
+matter).
+
+## 6. The page
+
+**Where**: Layers -> Tools -> **Offline maps** opens a panel in the map's
+top-left column (the Viewshed panel's pattern: fold, close cross). It holds:
+
+1. **Save this view** - for the base map shown, if its source allows it:
+   a name, the detail (the deepest zoom to save: from the view's own zoom to
+   the layer's deepest; each choice shows its tile count and an estimated
+   size), Save. Every level above the view's zoom down to zoom 2 is saved
+   with it (few tiles; the map then works zoomed out). The rectangle is the
+   view. More than the limit: Save is off and the count says why.
+   If the source does not allow it: one sentence saying so, and in its `?`
+   tip why and what works instead (the sources that allow it, an MBTiles
+   file).
+2. **Progress** of the area this page is saving: "1,234 of 5,000 tiles",
+   Pause / Resume, Cancel (stops; the area stays as it is and can be resumed
+   or deleted). The page must stay open: say so where it is seen. The
+   saving goes on while the panel is closed, in drive mode and with the map
+   hidden.
+3. **Saved** - the sets and their areas: name, zooms, tiles, size, date;
+   an incomplete area shows "n of m" and Resume (on a page whose shown
+   layer is that set's source; elsewhere it says which source to switch
+   to); Show (fits the view to it), Rename, Delete (`uiConfirm`). A file
+   set: name, zooms, size, Delete. A file that is not usable: its `why`.
+   While the panel is open the areas' outlines are drawn on the map with
+   their names.
+4. Used / free space, and **Add file** (an MBTiles upload with progress;
+   the tip says what an MBTiles file is and names QGIS and GDAL).
+
+**Saving** (the page's engine): ask `maptiles_missing` for a batch, fetch
+each tile from the source (`fetch`, CORS mode, no credentials), post it to
+the receiver, ask again until nothing is missing. At most 2 requests to the
+source at a time and never faster than the source's pace (below). A tile's
+answer: 200 with an image -> stored; 404 / 204 / 410 -> the no-tile mark;
+401 / 403 -> stop ("the source refuses the key"); 429 / 5xx / a network
+error -> wait (the `Retry-After` header, else 2 s doubling to 60 s) and try
+again, and after 5 failures in a row pause with the reason; a CORS failure
+on the first tiles -> stop ("this tile server does not let a page read its
+tiles (CORS)"). From the receiver: 507 -> stop (no space), 401 -> the token
+prompt, 503 -> wait and retry, 409 on `missing` -> "another page is saving
+this area".
+
+**Which sources** (`offline` on a provider in `MAP_PROVIDERS`; absent = not
+allowed, with the provider's reason):
+
+| Source | Allowed | Pace | Area limit | Basis |
+|---|---|---|---|---|
+| `custom` | yes - the tip says: your own tile server, or a source whose terms allow saving its tiles | 2 at a time | the receiver's | the user's own |
+| `usgs` (new: Topo, Imagery; USA) | yes | 2 at a time | the receiver's | "Map services and data downloaded from The National Map are free and in the public domain. There are no restrictions" (usgs.gov FAQ) |
+| `eox` (new: Sentinel-2 cloudless 2016; world, ~10 m) | yes | 2 at a time, 100 ms between starts | 20000 | CC BY 4.0, "Accept that a Fair Use Policy applies ... spread out your requests rather than sending large batches all at once" (cloudless.eox.at FAQ). Only the 2016 layer: later years are non-commercial |
+| `linz` (new: Aerial, Topographic; New Zealand; key) | yes | 2 at a time, 200 ms between starts (their limit: 1,000 tiles / minute) | 50000 (their limit: 1,000,000 tiles / month) | CC BY 4.0; "Standard Access allows limited use of Basemaps APIs without registration. Current limits are 1,000 tiles / minute and 1,000,000 tiles / month." (LINZ Basemaps terms of use) |
+| `osm` | no | | | "Offline use is not permitted on tile.openstreetmap.org." (OSMF tile usage policy); Esri: "YOU MAY NOT systematically harvest basemap tiles" |
+| `mapbox`, `google`, `azure`, `maptiler`, `here` | no | | | their terms forbid bulk download / storing tiles on a server |
+| `thunderforest`, `stadia` | no | | | allowed only on paid plans with conditions a receiver does not clearly meet |
+
+**Showing saved tiles**:
+- The base map shown has a saved set (same set id): a tile in or under one
+  of its areas is asked from the receiver first; if the receiver has none
+  (404) the source is asked as before.
+- A wanted tile that is not there (not saved at this zoom, the source not
+  answering or still loading): the nearest ancestor that a saved area
+  covers is asked from the receiver and drawn scaled - today's lower-zoom
+  fallback, which only used tiles already loaded, now also asks for saved
+  ones. So offline, zoomed in past the saved detail, the saved map shows
+  enlarged instead of the grid.
+- Saved sets that are not one of this browser's provider's layers (another
+  provider's, a Custom source set up in another browser, a file set) are
+  extra rows of Layers -> Base map, after the provider's own, marked as
+  saved; picking one shows only what the receiver holds (and the grid
+  elsewhere). The choice is stored like any layer (`mapState.layer` =
+  `saved:<set id>`) and survives the set list arriving late; a set that is
+  gone falls back to the provider's first layer.
+- Attribution: a set whose id is a built-in layer shows that layer's own
+  attribution; any other the set's `attr` text, escaped.
+- The offline notice: when the source's tiles fail and the layer shown has
+  saved tiles, it says that the saved areas are shown (not "a plain grid").
+- Saved tiles are loaded with `fetch` + `X-Kraken-Token`, never `<img>`.
+
+## 7. Receiver: design notes and tests
+
+(written by the receiver's author)
+
+## 8. Page: design notes and tests
+
+(written by the page's author)
