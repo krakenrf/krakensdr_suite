@@ -485,14 +485,15 @@ public:
         have_prev_ = false;
     }
     bool time_at(int64_t k, double* t) const override {
-        if (!have_time_) return false;
+        if (!have_time_ || doubt_) return false;
         *t = tow_ref_ + static_cast<double>(k - k_ref_) / 1000.0;
         return true;
     }
-    bool time_known() const override { return have_time_; }
+    bool time_known() const override { return have_time_ && !doubt_; }
     int64_t ref_epoch() const override { return have_time_ ? k_ref_ : -1; }
     void drop_time() override {
         have_time_ = false;
+        doubt_ = false;
         cand_ok_ = false;
         for (Stream& s : st_) s.sync = false;
     }
@@ -574,6 +575,11 @@ private:
     int64_t k_ref_ = 0;
     double tow_ref_ = 0;
     bool cand_ok_ = false;             // a first time not yet confirmed (its header blocks were corrected)
+    // a subframe off the running time with a corrected header (timing): the running time is no
+    // longer trusted - out of the fix until a subframe fits it again or the next one says the same
+    // step (then the step is the signal's)
+    bool doubt_ = false;
+    double doubt_dt_ = 0;
     int64_t cand_k_ = 0;
     double cand_t_ = 0;
     int week_ = -1;                    // BDT week of tow_ref_
@@ -770,14 +776,20 @@ private:
         const double run = tow_ref_ + static_cast<double>(k_sf - k_ref_) / 1000.0;
         const double dt = wrap_week(ts - wrap_pos(run, WEEK_S));
         if (std::fabs(dt) > 0.0005) {
-            if (!hdr_clean) return false;
+            if (!hdr_clean && !(doubt_ && std::fabs(dt - doubt_dt_) < 0.0005)) {
+                doubt_ = true;
+                doubt_dt_ = dt;
+                return false;
+            }
+            doubt_ = false;
             time_jumps++;
             last_jump_s = dt;
             char b[160];
             snprintf(b, sizeof b, "%s: transmit time jumped %+.3f s (subframe says SOW %.1f s)", sat_name(key).c_str(), dt, ts);
             ctx->notes.push_back(b);
-        } else if (week_ >= 0 && run >= WEEK_S) {
-            week_ += static_cast<int>(run / WEEK_S);   // the week turned since the last subframe (SOW 0)
+        } else {
+            doubt_ = false;   // (a subframe that fits)
+            if (week_ >= 0 && run >= WEEK_S) week_ += static_cast<int>(run / WEEK_S);   // the week turned since the last subframe (SOW 0)
         }
         set_time(ts, k_sf);
         return true;

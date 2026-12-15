@@ -1270,7 +1270,10 @@ alone keep the GPS receiver's texts):
   the last minutes: BeiDou B1C 16.9 dB (1), GPS 8.7 dB (5), Galileo 11.8 dB
   (4)" (satellites in brackets), and a system with 3 or more satellites
   tracked, 2 or more of them down >= 3 dB, its median >= 3 dB more than the
-  least-hit system's (of those with 3+), is named in the verdict - a jammer on one system's spectrum
+  least-hit system's (of those with 3+) while that one stays under 6 dB
+  (`SYS_OTHER_MAX_DB`: a collapse on every system names none - the roof Pi
+  starved read "C/N0 down most on GPS 35.0 dB (the others' up to 30.4 dB)"),
+  is named in the verdict - a jammer on one system's spectrum
   (a narrowband one on the BOC(1,1) lobes of Galileo E1 / BeiDou B1C at +-1
   MHz, where GPS C/A has its first null; one on a GLONASS channel). A system
   with ONE satellite there is named only on spectral evidence: a monitor line
@@ -1328,7 +1331,7 @@ satellite); the modules add their own findings (`NavCtx::hints`).
 | Doppler | 1-2 | Doppler residuals > 25 Hz after the velocity + clock-drift fit |
 | RAIM / residuals | 1-2 | a satellite left out by RAIM; pseudorange residuals > 60 m rms |
 | transmit time / clock jumps | 2 | a tracked satellite's time of week not where its own clock says; GPS time between fixes not advancing with the sample clock (> 50 us); the oscillator drift jumping > 0.05 ppm/s. Jumps of whole seconds are one finding ("replay": a replayed / meaconing signal, or a recording looping). Only across a satellite tracked all the while. A satellite's jump (LNAV: GPS, QZSS) counts once the next subframe follows the new time, and only from a time two subframes had agreed on; a frame sync needs the HOW's subframe ID to follow from its TOW and both t-bit pairs 00 (a data word starting with the preamble, 7 words before QZSS J04's real TLM, gave "transmit time jumped -259444 s" - a replay finding on a genuine satellite). (Satellites whose transmit times are > 0.1 s from the others' - they kept a time from before such a jump - are left out of the fix until their next subframe; the group confirmed by a subframe most recently stays) |
-| PC clock | 2 | GPS time vs this computer's clock > 2 s (option `pc_clock`; off for recordings) |
+| PC clock | 2 | GPS time vs this computer's clock > 2 s (option `pc_clock`; off for recordings). GPS AHEAD of the PC always counts; GPS BEHIND it only beyond the decoder's own lateness - the wall clock minus its input's position, over the least of the last hour (the input waits in the pipe and kraken_doa's queues while the machine is busy; the row then says "this decoder 2.5 s behind its input"). The lateness starts anew with a retune. |
 | C/N0 | 1 | 3+ satellites above 53 dB-Hz; 6+ satellites within 0.8 dB of each other |
 | levels together | 1 | the satellites' C/N0 rising and falling together (r > 0.7 over 40 s, detrended, clipped to +-3 dB), only over the seconds every one of them was tracked steadily - 5 s after its acquisition, not the last 6 s before a loss - and not within -4..+8 s of a second where most satellites were lost or 3 dB down at once (a gap of the whole signal - a looping recording, a blockage - drops every level together: the C/N0-drop check reports that; it made the clean looped open sky of the debug playback "SPOOFING LIKELY"), nor of a second the monitor saw interference (a jammer's noise moves every level together too: it fired after every jamming scene, and on real B1I after an 8 s in-band signal, r 0.75) |
 | ephemeris | 2 | an ephemeris changed without a new issue of data (like with like: *One satellite, two messages*) |
@@ -1445,40 +1448,61 @@ Satellites at high elevation have little azimuth on a horizontal array (their
 phases across it shrink with cos el): their bearings mean little; the
 signature test leaves pairs close in the sky out by their ephemeris.
 
-**Gaps in the input** never make a verdict. When samples are lost - told by
-the host, or inferred (three or more satellites lost within one loss window)
-- every check that compares across time, or whose evidence a frame
-straddling the cut can make, is void from 10 s before the gap to 45 s after
-it (the first decoded time of week after it: GPS / BeiDou every 6 s, Galileo
-/ GLONASS within 30 s, plus the reacquisition): the receiver clock's drift
-and its jump ahead, one system's time, GPS time against this PC, an
-ephemeris changed without a new issue, RAIM / residuals / Doppler / the
-position, levels rising together, two signals of one PRN, authentication, a
-GEO's Doppler run, a satellite's transmit-time jump (either way: a message
-count need not run on over the gap) and every module's hint - CRC / Hamming
-rates, SBAS preamble cycles, frame orders, the systems' time offsets and
-their steps, the time at the station jumping ahead. Kept: what is measured
-at one instant - one direction, the GEOs' and the audit's directions, below
-the horizon, the FDMA channel, strong / uniform levels - and every jump of
-the time BACK (the receiver clock between fixes, the time at the station):
-lost samples only make the signals' time run ahead of the sample count, a
-replay or a takeover steps it back. A C/N0 collapse after a gap is no
-jamming ("no; C/N0 down X dB on every satellite after samples were lost (the
-computer falling behind)", 15 s). The Spoofing row says so meanwhile: "no
-signs of spoofing - time checks paused: samples lost 3 s ago (2 gaps, 1
-told by the host)". Before, cuts of 5-50 ms at 10 a second and three long
-cuts (0.8 / 2.5 / 4 s) on the roof Pi's real captures read "⚠ SPOOFING
-LIKELY" (SBAS CRC failures, a preamble cycle, RAIM, "transmit time jumped
-+0.200 s", the fix 1 km off), "suspicious" (a GEO's CRC rate), and "C/N0
-down most on GPS ... (a jammer?)". Now the 8 runs - the 200 s tap capture,
-the 45 s 8091 capture and the 20-minute tap capture, told and untold, 5-50 ms
-cuts at 10-20 a second for 30-180 s (up to 1483 cuts, 40 s of 200 lost) and
-cuts of 0.8-4 s - give no spoofing / suspicious / jamming / interference
-verdict or event (`h5.sh`). The generator's replay / takeover scenes read
-the same as before (a GPS takeover is taken for a gap there: its time
-checks pause for 45 s; the one-direction and level checks still see it).
-Self-test `spoof_gaps`: random gaps, findings and jumps against the rule,
-and every check's class.
+**Gaps in the input** explain only what they can. Samples lost and TOLD by
+the host are counted by the receiver's clock, so nothing compared across
+time needs a pause: void is only evidence that straddles the cut - a fix in
+the 2 s after it (the coasting loops settle), and a bit-stream statistic
+whose span holds it (an SBAS CRC rate over its last 20 messages, a preamble
+cycle, GLONASS Hamming rates, NavIC subframe order, OSNMA pages, levels
+together). An SBAS satellite's time is no longer compared with a GPS time
+taken before a told gap (Host time doesn't count the lost samples: it read
+"its time jumped -3 s against GPS time"). A gap the receiver INFERS (three
+or more satellites lost at once, the count unknown) can only make the
+sample clock lag the signals: their time may then step AHEAD by one amount
+common to every satellite and system, once, as each channel decodes its
+time again (GPS 6 s, GLONASS 2 s, BeiDou 18 s, Galileo 30 s). That step is
+allowed, and a fix's evidence is void while a channel that coasted through
+the gap hasn't re-anchored - its time jumped, or it decoded its time again -
+(32 s at most; the systems' offsets per system); such a channel is out of
+the fix meanwhile.
+A takeover that loses every satellite leaves no channel to settle, so its
+fixes count at once. Always findings: any step of the time BACK, forward
+steps that differ, the systems' offsets moving, GPS time ahead of this PC,
+and what is measured at one instant (one direction, below the horizon,
+levels, the GEOs' and the audit's directions). A C/N0 collapse after a gap
+is no jamming ("no; C/N0 down X dB on every satellite after samples were
+lost", 15 s). While a gap's straddle window is open the Spoofing row says
+"checks across the cut paused: samples lost 3 s ago (2 gaps, 1 told by the
+host)". Samples lost with no word and no satellite lost (a block lost before the
+plugin - USB, the CPU) read as a forward step of every signal's time alike:
+the first channels whose time jumps ahead by one step - SBAS within a
+second, GPS within 6 s - make it such a gap of its own, anchored on that
+step; the receiver clock's step between fixes and the time at the station
+confirm it. It carries no weight; the "Input" row counts it: "3 steps of
+lost samples upstream in the last hour (80.00 ms in all; the last +20.00 ms
+= 48000 samples, 47 s ago)". A channel that coasted through a gap or such a
+step is out of the fix until it decodes its time again, and a BeiDou B1C /
+B1I channel whose frame doesn't fit its running time without a clean SOH /
+header no longer keeps that (predicted) time in the fix: it is out until a
+frame fits again or the next says the same step. GLONASS strings count in
+the Hamming statistic only once a time mark confirmed their alignment. A
+time jump counts only once it is 2 s old: the jumps decoded right after a
+cut can come before the receiver has lost enough satellites to infer the
+gap.
+Measured on the real tap captures with untold cuts of 20 / 40 ms (L1, B1I,
+G1): before, L1 read "⚠ SPOOFING LIKELY" ("Galileo - GPS +20 ms", time
+jumps), B1I "transmit time jumped C01 / C03 / C04 +0.020 s" and G1 "SPOOFING
+LIKELY" (GLONASS -0.020 s, Hamming); now none of them flags anything, and
+the Input row counts 3 / 2 / 2 lost steps. Told and untold cuts of 5 ms to
+4 s (single ones and 10-20 a second for a minute, on the 200 s and
+20-minute L1 taps and the 5-tuner capture) raise no verdict and no event.
+A spoofer that takes over after an outage of 0, 1 or 3 s, with its time
+stepped -2 s .. +2 s (24 generated one-antenna scenes), is still flagged
+SPOOFING LIKELY in the same second as before: 10-16 s after the takeover,
+or 4-14 s with the PC clock. One system spoofed after a 3 s jammer is
+flagged at 14 s, or 9 s with the PC clock.
+Self-test `spoof_gaps`: random gaps, findings and time steps against the
+rule.
 
 ### Every check, every system
 
@@ -2619,6 +2643,20 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   own UTC page at once, another system's (Galileo word 6 only from a healthy
   satellite, BeiDou, QZSS, NavIC, SBAS MT12) once a second satellite sends the
   same; until then the UTC time says "leap seconds assumed" (18)
+- Samples lost without a word and without a satellite lost read as a forward
+  step of every signal's time alike; so does a spoofer stepping every signal
+  ahead at once by less than 1 s. Without a trusted clock the two can't be
+  told apart: such a step counts as lost samples (the "Input" row) and the
+  fixes wait for the channels to decode their time again. With `pc_clock` on,
+  GPS time ahead of this PC by more than 2 s is flagged - the bound on walking
+  the time ahead that way; with it off there is none. The same holds for a
+  takeover that comes with an outage (the receiver infers a gap) and steps the
+  time ahead once, alike on every satellite. Steps back, steps that differ
+  between satellites or systems and the systems' offsets moving stay findings
+- A replay delayed by less than the decoder's own lateness is not seen by the
+  PC clock check while the machine is starved (the lateness counts as the
+  pipeline's); a replay's delay stays when the machine keeps up again, and the
+  check sees it then
 - GPS almanac pages are not read (GPS searches stay blind; the other systems'
   searches use an almanac once a decoder provides one); not yet tried on the
   live array (it needs GNSS antennas) - expect the R820T's noise figure at

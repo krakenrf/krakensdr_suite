@@ -20,6 +20,12 @@ constexpr double SIG_TAU_S = 30;       // a signature's memory
 constexpr double ALIKE_RHO = 0.9;      // |u_i^H u_j|^2 at least this = the same direction
 constexpr double SEP_DEG = 25;         // ... while their predicted directions are this far apart
 constexpr double CHECK_HOLD_S = 15;    // a finding stays this long after it was last seen
+// a time jump counts (the score, an event, the facts) once this old: the jumps decoded right after an
+// untold cut come before the gap is inferred (three satellites lost - LOSS_MS after the cut):
+// SBAS's message timing re-synced 0.4 s after a 0.8 s cut and the third loss came 1.3 s later
+// (the governor shedding, the L1 tap capture) - the finding counted for a second
+constexpr double JUMP_YOUNG_S = 2;
+bool jump_key(const std::string& k) { return k == "tjump" || k == "replay" || k == "clock" || k.rfind("m|sbas_cycle|", 0) == 0; }
 constexpr double SECOND_HOLD_S = 90;
 // the C/N0 drop on every satellite an interference without a line explains, plus this (dB): more
 // is something else - lost samples, the antenna (the Jamming verdict)
@@ -38,46 +44,85 @@ constexpr double COLL_HOLD_S = 4;
 // line): the clean captures' windows read J/N <= +2.9 dB, but none for the START_N evaluations an
 // interference without a line needs (monitor.cpp)
 constexpr double SYS_JAM_JN = 0;
-// a gap in the input (input_gap): no C/N0-collapse verdict for GAP_HOLD_S after it; no finding of a
-// check that compares across time from GAP_PRE_S before it to GAP_TIME_S after it (the first
-// decoded time of week after it: GPS / BeiDou every 6 s, Galileo / GLONASS within 30 s, plus the
-// reacquisition; an SBAS CRC window of 20 messages)
+// ... and only while another system's median drop stays under this (the system least down: a
+// collapse on every system - the roof Pi starved, "C/N0 down most on GPS 35.0 dB (the others' up
+// to 30.4 dB)" - names none; clean skies' medians of 3+ signals stay <= 5.4 dB)
+constexpr double SYS_OTHER_MAX_DB = 6;
+// a forward step of the fix's clock between fixes whose residuals stayed (rms within 3x the last
+// one's, or this) is common to every satellite: samples lost upstream (lost_samples)
+constexpr double LOST_RMS_M = 50;
+// ... up to this (a common step of a second or more with every satellite still tracked is no
+// block of samples lost: a gap told or seen explains it, or it stays a finding)
+constexpr double LOST_MAX_S = 1;
+// a gap in the input (input_gap): no C/N0-collapse verdict for GAP_HOLD_S after it
 constexpr double GAP_HOLD_S = 15;
-constexpr double GAP_PRE_S = 10;
-constexpr double GAP_TIME_S = 45;
+// What a gap can explain, and nothing more (Spoof::input_gap). TOLD (the samples missing are
+// known): the receiver's sample clock counts them (Receiver::gap), so no comparison across time
+// needs a pause; void is only evidence that STRADDLES the cut - a fix within TOLD_FIX_S after it
+// (the coasting loops settle), and a module's bit-stream statistic whose span holds the cut
+// (stream_span: CRC / Hamming rates over the last 20 messages, preamble cycles, frame orders, the
+// OSNMA pages). INFERRED (three or more satellites lost at once; n unknown, >= 0): missing samples
+// only make the sample clock LAG the signals, so their time may step AHEAD against it - by one
+// amount common to every satellite and system, as each channel decodes its time again (GPS / QZSS
+// 6 s, GLONASS 2 s, BeiDou B1C 18 s, Galileo 30 s): allowed is that one common forward step
+// (reanchor_ok, REANCHOR_TOL), and a fix's evidence is void from INF_PRE_S before the gap (the
+// loss is seen up to that late) while a channel that coasted through it hasn't re-anchored (its
+// time jumped, or it was lost; INF_FIX_S at most; the inter-system offsets per system -
+// xsys.cpp). A takeover that loses every satellite leaves no channel to settle: its fixes count
+// at once. A forward step common to every satellite and system with no gap told or seen
+// (one 16384-sample block lost upstream: +6827.6 us) is itself such a gap, anchored on that step
+// (lost_samples). Never the gap's: any step BACK, a forward step that differs
+// between satellites, the systems' offsets moving, GPS time AHEAD of this PC, and what is measured
+// at one instant (one direction, below the horizon, levels, the GEOs' and the audit's directions)
+constexpr double TOLD_FIX_S = 2;
+constexpr double INF_PRE_S = 3;
+// a lost step seen first in the channels' own times (lost_samples): its cut was up to a frame
+// before (GPS 6 s; GLONASS's string sync took 8.4 s to come back after a 20 ms cut of the G1 tap
+// capture)
+constexpr double LOST_PRE_S = 10;
+constexpr double INF_FIX_S = 32;
+constexpr double REANCHOR_TOL_S = 2e-3;
 
-// The checks that compare across time, or whose evidence a frame straddling a cut can make: a
-// gap moves what they compare. Discarded near a gap (Spoof::input_gap): the receiver clock's
-// drift jump, one system's time (systime), GPS time against this PC, ephemeris changed without
-// an issue of data, RAIM / residuals / Doppler of the fix and the position (the channels' times
-// re-anchor after the gap), levels rising together, two signals of one PRN (the reacquired copy
-// beside the coasting channel), authentication, a GEO's Doppler run, and every module's hint
-// ("m|": CRC / Hamming rates over the last 20 messages, SBAS preamble cycles, frame orders, the
-// inter-system time offsets and steps, the time at the station) - with check 6's per-satellite
-// transmit-time jumps (inline, either way: a message count may not run on over a gap) and the
-// receiver clock's jump between fixes (inline: AHEAD only - lost samples make the satellites'
-// time run ahead of the sample count, never back). Kept: the instantaneous / spatial ones - one
-// direction, the GEOs' / audit's directions, below the horizon, FDMA channel, the weak coherent
-// signal, strong / uniform levels - and the time at the station stepping BACK (xsys.cpp's
-// "xkp_back": the median over the satellites' own receive-time estimates; a takeover's step)
-bool temporal_check(const std::string& key) {
-    static const char* const keys[] = {"drift", "systime", "pcclock", "ephemeris", "raim", "resid", "doppler",
-                                       "position", "together", "second", "auth", "geodop", "m"};
-    if (key.rfind("m|xkp_back|", 0) == 0) return false;   // (the time back: no gap's - xsys.cpp)
-    for (const char* k : keys)
-        if (key == k || key.rfind(std::string(k) + "|", 0) == 0) return true;
+// the class of a finding's key: 0 live, 1 a fix's (straddled while the loops / times settle),
+// 2 a bit stream's statistic over *span seconds
+int gap_class(const std::string& key, double* span) {
+    struct S { const char* k; double span; };
+    static const S stream[] = {{"m|sbas_crc|", 22}, {"m|sbas_cycle|", 62}, {"m|glo_ham|", 42}, {"m|irn_sf_order|", 50},
+                               {"m|cnav2_lnav|", 20}, {"m|osnma_absent|", 62}, {"auth", 62}, {"together", 42}};
+    static const char* const fix[] = {"drift", "systime", "raim", "resid", "doppler", "position", "second", "geodop", "pcclock", "m|x"};
+    *span = 0;
+    if (key.rfind("m|xkp_back|", 0) == 0) return 0;   // (time back: no gap's)
+    for (const S& s : stream)
+        if (key.rfind(s.k, 0) == 0) {
+            *span = s.span;
+            return 2;
+        }
+    for (const char* k : fix) {
+        const std::string ks(k);
+        if (key == ks || key.rfind(ks + (ks.back() == 'x' ? "" : "|"), 0) == 0) return 1;
+    }
+    return 0;
+}
+// evidence of `key` found at t, against a gap at g (told or inferred; coasting: a channel that
+// coasted through an inferred one still to re-anchor)
+bool straddles(const std::string& key, double t, double g, bool told, bool coasting, double pre = INF_PRE_S) {
+    double span = 0;
+    const int c = gap_class(key, &span);
+    if (c == 1)
+        return told ? t >= g && t <= g + TOLD_FIX_S : t >= g - pre && t <= g + INF_FIX_S && (t <= g || coasting);
+    if (c == 2) return told ? g >= t - span - 1 && g <= t : g >= t - span - INF_PRE_S && g <= t + pre;
     return false;
 }
-// t in the window of a gap at gap_t (< 0: none)
-bool in_gap_window(double t, double gap_t) { return gap_t >= 0 && t >= gap_t - GAP_PRE_S && t <= gap_t + GAP_TIME_S; }
-// ... of any of the gaps
-bool near_any_gap(const std::deque<double>& gaps, double t) {
-    for (double g : gaps)
-        if (in_gap_window(t, g)) return true;
-    return false;
+// a time step of jump_s at t: the inferred gap at g's common forward re-anchor (*anchor: its step,
+// NaN until the first)?
+bool reanchor_ok(double t, double jump_s, double g, bool told, double* anchor, double pre = INF_PRE_S) {
+    if (told || jump_s <= 0 || t < g - pre || t > g + INF_FIX_S) return false;
+    if (!std::isfinite(*anchor)) {
+        *anchor = jump_s;
+        return true;
+    }
+    return std::fabs(jump_s - *anchor) <= REANCHOR_TOL_S + 0.02 * *anchor;
 }
-// the receiver clock's jump of jump_s found near a gap (or not) is the gap's: one AHEAD only
-bool gap_explains_jump(bool near, double jump_s) { return near && jump_s > 0; }
 // the audit's satellites (found, no slot): a signature this fresh counts (each is found again every
 // ~2 s - the passes' other searches come first) ...
 constexpr double ACQ_FRESH_S = 20;
@@ -172,7 +217,7 @@ void Spoof::reset() {
 
 void Spoof::flag(const std::string& key, int weight, const std::string& text) {
     using namespace spoof_impl;
-    if (temporal_check(key) && gap_near(t_)) return;
+    if (key.rfind("m|", 0) != 0 && straddled(key, t_)) return;
     Check& c = checks_[key];
     if (c.since < 0) c.since = t_;
     c.key = key;
@@ -304,6 +349,11 @@ void Spoof::fix(const Fix& f, double t_s, const Fix* prev, double prev_t_s) {
     if (std::fabs(jump) > 50e-6 + 20e-6 * ds) {
         clk_jump_ = jump;
         clk_jump_t_ = t_;
+        // (ahead, and every range still agrees: the step is common - samples lost upstream)
+        if (jump > 0 && jump < spoof_impl::LOST_MAX_S && f.rms <= std::max(3 * prev->rms, spoof_impl::LOST_RMS_M)) {
+            lost_pend_ = jump;
+            lost_pend_t_ = t_;
+        }
     }
     // and the oscillator drifts slowly (a TCXO: ~0.01 ppm / s)
     if (f.have_vel && prev->have_vel) {
@@ -315,49 +365,172 @@ void Spoof::fix(const Fix& f, double t_s, const Fix* prev, double prev_t_s) {
     }
 }
 
-void Spoof::input_gap(double t, bool told) {
-    using namespace spoof_impl;
+void Spoof::input_gap(double t, bool told, const std::vector<int>& coast_keys, double pre) {
     in_gap_t_ = t;
-    in_gaps_t_.push_back(t);
-    while (!in_gaps_t_.empty() && t - in_gaps_t_.front() > 180) in_gaps_t_.pop_front();
+    const std::set<int> coast(coast_keys.begin(), coast_keys.end());
+    in_gaps_t_.push_back({t, told, NAN, told ? std::set<int>{} : coast, pre});
+    while (!in_gaps_t_.empty() && t - in_gaps_t_.front().t > 180) in_gaps_t_.pop_front();
     in_gaps_++;
     if (told) in_gaps_told_++;
     gap_t_.push_back(t);   // (the levels-together test's whole-signal gaps)
-    // what was found since GAP_PRE_S before it is the gap's
-    // (check 6's: found again at the next evaluation if no gap explains them)
+    // what was found since that straddles it (a time jump: judged again at the next evaluation)
     for (auto it = checks_.begin(); it != checks_.end();)
-        if ((temporal_check(it->first) || it->first == "clock" || it->first == "replay" || it->first == "tjump") &&
-            it->second.last >= t - GAP_PRE_S)
+        if (spoof_impl::straddles(it->first, it->second.last, t, told, !coast.empty(), pre) ||
+            ((it->first == "clock" || it->first == "replay" || it->first == "tjump") && it->second.last >= t - pre))
             it = checks_.erase(it);
         else ++it;
     for (auto it = hints_.begin(); it != hints_.end();)
-        if (it->second.t >= t - GAP_PRE_S && it->second.h.check != "xkp_back") it = hints_.erase(it);
+        if (spoof_impl::straddles("m|" + it->first, it->second.t, t, told, !coast.empty(), pre)) it = hints_.erase(it);
         else ++it;
-    if (systime_t_ >= t - GAP_PRE_S) systime_t_ = -1;
-    if (pc_t_ >= t - GAP_PRE_S) pc_t_ = -1;
+    if (systime_t_ >= 0 && spoof_impl::straddles("systime", systime_t_, t, told, !coast.empty(), pre)) systime_t_ = -1;
+    if (pc_t_ >= 0 && pc_diff_ < 0 && spoof_impl::straddles("pcclock", pc_t_, t, told, !coast.empty(), pre)) pc_t_ = -1;
 }
 
 bool Spoof::gap_recent() const { return in_gap_t_ >= 0 && t_ - in_gap_t_ < spoof_impl::GAP_HOLD_S; }
 
-bool Spoof::gap_near(double t) const {
-    return spoof_impl::near_any_gap(in_gaps_t_, t);
+bool Spoof::straddled(const std::string& key, double t) const {
+    for (const InGap& g : in_gaps_t_)
+        if (spoof_impl::straddles(key, t, g.t, g.told, !g.coast.empty(), g.pre)) return true;
+    return false;
 }
 
-void Spoof::pc_clock(double diff_s, double t) {
+bool Spoof::reanchor(double t, double jump_s) {
+    for (InGap& g : in_gaps_t_)
+        if (spoof_impl::reanchor_ok(t, jump_s, g.t, g.told, &g.anchor, g.pre)) return true;
+    return false;
+}
+
+bool Spoof::settling() const {
+    for (const InGap& g : in_gaps_t_)
+        if (t_ >= g.t && t_ <= g.t + (g.told ? spoof_impl::TOLD_FIX_S : spoof_impl::INF_FIX_S) && (g.told || !g.coast.empty())) return true;
+    return false;
+}
+
+void Spoof::pc_clock(double diff_s, double t, double late_s) {
     pc_diff_ = diff_s;
     pc_t_ = t;
+    pc_late_ = std::max(0.0, late_s);
+}
+
+bool Spoof::lost_samples(double t, double step_s, const std::vector<int>& coast_keys) {
+    if (!(step_s > 0) || step_s >= spoof_impl::LOST_MAX_S || reanchor(t, step_s)) return false;   // (a gap's re-anchor: that gap's)
+    input_gap(t, false, coast_keys, spoof_impl::LOST_PRE_S);
+    in_gaps_t_.back().anchor = step_s;
+    lost_reg_t_ = t;
+    lost_.push_back({t, step_s});
+    while (!lost_.empty() && t - lost_.front().first > 3600) lost_.pop_front();
+    return true;
+}
+
+bool Spoof::take_registered(double* t, double* step_s) {
+    if (lost_reg_t_ < 0 || lost_.empty()) return false;
+    *t = lost_reg_t_;
+    *step_s = lost_.back().second;
+    lost_reg_t_ = -1;
+    return true;
+}
+
+// a channel's latest time jump as a step of its transmit time (SBAS's "message timing" is the
+// messages' place on the receiver's clock: the other sign)
+static double tx_jump(const Channel* c) {
+    const double j = c->nav ? c->nav->last_jump_s : 0;
+    return c->sys() == Sys::SBAS && std::fabs(j) < 1 ? -j : j;
+}
+// ... which tells the step only modulo 1 s (messages every second: a 0.8 s cut reads -0.2 s, a
+// 2.5 s one +-0.5 s; its time against GPS time jumps by whole seconds)
+static bool tx_jump_mod1(const Channel* c) { return c->sys() == Sys::SBAS && c->nav && std::fabs(c->nav->last_jump_s) < 1; }
+// the coast through a TOLD gap may slip a channel by whole code periods (its symbol clock runs on
+// by epochs): a jump of at most this, decoded within its frame's period after the gap, is that
+constexpr double TOLD_SLIP_S = 0.0105;
+static double frame_period_s(Sys s) {
+    switch (s) {
+        case Sys::SBAS: return 1;
+        case Sys::GLO: return 2;
+        case Sys::BDS: return 18;
+        case Sys::IRN: return 12;
+        case Sys::GAL: return 30;
+        default: return 6;
+    }
+}
+
+bool Spoof::reanchor_ch(const Channel* c) {
+    const double j = tx_jump(c);
+    if (tx_jump_mod1(c)) {
+        // (ambiguous by whole seconds: never an anchor; it fits one modulo 1 s, or any gap's window
+        // before an anchor is known)
+        for (const InGap& g : in_gaps_t_) {
+            if (t_ < g.t - g.pre || t_ > g.t + spoof_impl::INF_FIX_S) continue;
+            if (g.told) {
+                if (std::fabs(j) <= TOLD_SLIP_S && t_ - g.t <= frame_period_s(c->sys()) + 2) return true;
+                continue;
+            }
+            if (!std::isfinite(g.anchor)) return true;
+            const double r = j - g.anchor - std::round(j - g.anchor);
+            if (std::fabs(r) <= spoof_impl::REANCHOR_TOL_S) return true;
+        }
+        return false;
+    }
+    for (const InGap& g : in_gaps_t_)
+        if (g.told && std::fabs(j) <= TOLD_SLIP_S && t_ >= g.t && t_ - g.t <= frame_period_s(c->sys()) + 2) return true;
+    return reanchor(t_, j);
+}
+
+void Spoof::first_sign(const Receiver& rx, double t) {
+    // the first sign of samples lost upstream with no satellite lost: 2+ channels' time jumped
+    // ahead now, all by one step (SBAS's message timing within ~1 s, GPS's subframes within 6 s)
+    // and none otherwise - lost_samples; the later ones must match it (reanchor)
+    std::map<int, const Channel*> live;
+    for (const auto& c : rx.ch)
+        if (c.st != ChState::IDLE) {
+            auto it = live.find(c.key);
+            if (it == live.end() || (!it->second->def->in_pvt && c.def->in_pvt)) live[c.key] = &c;
+        }
+    std::vector<double> js;
+    std::set<int> jumped;
+    for (const auto& [p, ch] : live) {
+        const auto it = tj_base_.find(p);
+        if (ch->nav && it != tj_base_.end() && ch->nav->time_jumps > it->second) {
+            // (SBAS's says the step modulo 1 s: only a small one can be taken as it)
+            if (tx_jump_mod1(ch) && std::fabs(tx_jump(ch)) > 0.1) return;
+            js.push_back(tx_jump(ch));
+            jumped.insert(p);
+        }
+    }
+    if (js.size() < 2) return;
+    const double j0 = median(js);
+    bool same = j0 > 0;
+    for (double j : js) same = same && std::fabs(j - j0) <= spoof_impl::REANCHOR_TOL_S + 0.02 * j0;
+    if (!same) return;
+    std::vector<int> coast;
+    for (const auto& [p, ch] : live)
+        if (ch->st == ChState::TRACK && !jumped.count(p)) coast.push_back(p);
+    lost_samples(t, j0, coast);
+}
+
+bool Spoof::coasting(int key) const {
+    for (const InGap& g : in_gaps_t_)
+        if (!g.told && g.coast.count(key) && t_ - g.t <= spoof_impl::INF_FIX_S) return true;
+    return false;
+}
+
+bool Spoof::take_lost(double* t, double* step_s) {
+    if (lost_pend_t_ < 0) return false;
+    *t = lost_pend_t_;
+    *step_s = lost_pend_;
+    lost_pend_t_ = -1;
+    return true;
 }
 
 void Spoof::system_time(const std::string& what, double t) {
-    if (gap_near(t)) return;
+    if (straddled("systime", t)) return;
     systime_ = what;
     systime_t_ = t;
 }
 
 void Spoof::hint(const SpoofHint& h, double t) {
     if (h.check.empty() || h.weight <= 0) return;
-    // (a module's finding is a comparison across time, or a frame's - but the time back: no gap's)
-    if (gap_near(t) && h.check != "xkp_back") return;
+    // (a module's finding over a bit stream that a cut straddles, or a fix's while the times settle)
+    if (straddled("m|" + h.check + "|" + std::to_string(h.key), t)) return;
     Hint& e = hints_[h.check + "|" + std::to_string(h.key)];
     e.h = h;
     e.h.weight = std::min(h.weight, 3);
@@ -771,18 +944,24 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         const Interference& in = mon.state();
         jam_now_ = in.valid && !in.kind.empty() && in.kind != DME_KIND && in.jn_db >= JAM_ACQ_JN_DB;
     }
+    // (a channel that coasted through a gap and is lost now has nothing to settle)
+    for (InGap& g : in_gaps_t_)
+        for (auto it = g.coast.begin(); it != g.coast.end();) it = live.count(*it) ? std::next(it) : g.coast.erase(it);
+    first_sign(rx, t);
     // per satellite: its predicted direction and sub-satellite point, C/N0 history
     for (auto& [p, ch] : live) {
         SatInfo& v = sats_[p];
         v.key = p;
         v.below = v.dop_bad = v.raim = false;
         {
-            // (the jumps counted near a gap are the gap's, either way: the channel's time re-anchored
-            // at its next time of week, or a message count that didn't run on over the gap - SBAS
-            // "its time jumped -3 s against GPS time" after a told 3 s gap, -6 s inside a starvation)
+            // (a jump that an inferred gap explains - the common forward re-anchor - is the
+            // gap's: the count starts there)
             const int tj = ch->nav ? ch->nav->time_jumps : 0;
             int& b = tj_base_[p];
-            if (tj < b || (ch->nav && gap_near(t_))) b = tj;
+            // (it re-anchored: its time jumped, or it decoded its time again since - no step)
+            for (InGap& g : in_gaps_t_)
+                if (tj > b || (ch->nav && ch->nav->time_seen_t() > g.t)) g.coast.erase(p);
+            if (tj < b || (tj > b && reanchor_ch(ch))) b = tj;
             v.time_jumps = tj - b;
         }
         v.carrier_hz = ch->carrier_hz;
@@ -1059,7 +1238,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
                 names += (names.empty() ? "" : ", ") + sat_name(p) + fmt(" (%+.3f s)", c->nav->last_jump_s);
                 n++;
             }
-        const bool clk = clk_jump_t_ >= 0 && t - clk_jump_t_ < 30 && !gap_explains_jump(gap_near(clk_jump_t_), clk_jump_);
+        const bool clk = clk_jump_t_ >= 0 && t - clk_jump_t_ < 30 && !reanchor(clk_jump_t_, clk_jump_);
         if (clk && std::fabs(clk_jump_) >= 1) {
             big = fmt("%+.1f s", clk_jump_);
             scale = "GPS";   // (the fix's time)
@@ -1070,7 +1249,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         if (n) flag("tjump", 2, "transmit time jumped while tracked: " + names);
         if (clk && std::fabs(clk_jump_) < 1)
             flag("clock", 2, fmt("the receiver's GPS time jumped %+.1f us between fixes", clk_jump_ * 1e6));
-        if (drift_jump_t_ >= 0 && t - drift_jump_t_ < 30 && !gap_near(drift_jump_t_))
+        if (drift_jump_t_ >= 0 && t - drift_jump_t_ < 30 && !straddled("drift", drift_jump_t_))
             flag("drift", 1, fmt("the receiver clock's drift jumped %+.3f ppm", drift_jump_));
     }
     // 6b. one system's time against the others' (the inter-system biases are ns .. us)
@@ -1107,7 +1286,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     }
     // 6e. the modules' own findings, while they keep coming
     for (auto it = hints_.begin(); it != hints_.end();) {
-        if (t - it->second.t > CHECK_HOLD_S || (gap_near(it->second.t) && it->second.h.check != "xkp_back")) {
+        if (t - it->second.t > CHECK_HOLD_S || straddled("m|" + it->first, it->second.t)) {
             it = hints_.erase(it);
             continue;
         }
@@ -1115,7 +1294,11 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         ++it;
     }
     // 7. GPS time against this PC's clock
-    if (pc_t_ >= 0 && t - pc_t_ < 5 && std::fabs(pc_diff_) > 2) {
+    // (behind this PC while a gap's times settle: the gap's; behind by up to the decoder's own
+    // lateness - its input waits in the pipe and kraken_doa's queues while the machine is busy -
+    // that lateness: decoder.cpp's. Ahead never is)
+    const double pc_judged = pc_diff_ < 0 ? std::min(0.0, pc_diff_ + pc_late_) : pc_diff_;
+    if (pc_t_ >= 0 && t - pc_t_ < 5 && std::fabs(pc_judged) > 2 && !(pc_diff_ < 0 && straddled("pcclock", pc_t_))) {
         const double a = std::fabs(pc_diff_);
         flag("pcclock", 2, "GPS time differs from this computer's clock by " +
                                (a >= 86400 ? fmt("%.1f days", a / 86400) : a >= 3600 ? fmt("%.1f h", a / 3600) : fmt("%.1f s", pc_diff_)) +
@@ -1231,17 +1414,21 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     // expire, score, verdict
     score_ = 0;
     for (auto it = checks_.begin(); it != checks_.end();) {
-        if (t - it->second.last > CHECK_HOLD_S) it = checks_.erase(it);
-        else {
-            score_ += it->second.weight;
-            ++it;
+        Check& c = it->second;
+        if (t - c.last > CHECK_HOLD_S) {
+            it = checks_.erase(it);
+            continue;
         }
+        if (!c.counted && !(jump_key(c.key) && t - c.since < JUMP_YOUNG_S - 1e-6)) {
+            c.counted = true;
+            if (t - c.told > 300) {
+                events.push_back(std::string(c.weight >= 3 ? "⚠ SPOOFING SIGN: " : "Spoofing check: ") + c.text);
+                c.told = t;
+            }
+        }
+        if (c.counted) score_ += c.weight;
+        ++it;
     }
-    for (auto& [k, c] : checks_)
-        if (c.since == t && t - c.told > 300) {
-            events.push_back(std::string(c.weight >= 3 ? "⚠ SPOOFING SIGN: " : "Spoofing check: ") + c.text);
-            c.told = t;
-        }
     if (live.empty()) verdict_ = "no satellites";
     else if (score_ >= 3) verdict_ = "⚠ SPOOFING LIKELY";
     else if (score_ >= 1) verdict_ = "suspicious";
@@ -1309,7 +1496,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
                 // (a lone satellite: with the jammer's line in its lobe, beside a system of 2+ to compare)
                 if (!wide && !gap_recent() &&
                     ((named >= 2 && d.size() >= SYS_MIN_N && down >= 2) || (d.size() == 1 && lobe.count(nm) && named >= 1 && down == 1)) &&
-                    md >= lo + 3) {
+                    md >= lo + 3 && lo < SYS_OTHER_MAX_DB) {
                     only += (only.empty() ? "" : ", ") + nm + fmt(" %.1f dB", md);
                     only_db = std::max(only_db, md);
                 } else if (d.size() >= SYS_MIN_N) {
@@ -1395,14 +1582,32 @@ std::vector<std::pair<std::string, std::string>> Spoof::facts() const {
     std::vector<std::pair<std::string, std::string>> f;
     std::string s = verdict_;
     std::vector<const Check*> v;
-    for (const auto& [k, c] : checks_) v.push_back(&c);
+    for (const auto& [k, c] : checks_)
+        if (c.counted) v.push_back(&c);
     std::sort(v.begin(), v.end(), [](const Check* a, const Check* b) { return a->weight > b->weight; });
     for (size_t i = 0; i < v.size() && i < 3; i++) s += (i ? "; " : ": ") + v[i]->text;
-    // (the time checks leave the input's gaps out: said while they do)
-    if (gap_near(t_))
-        s += (v.empty() ? " - " : "; ") + std::string("time checks paused: samples lost ") + fmt("%.0f s ago", t_ - in_gap_t_) +
+    // (the checks leave what a gap straddles out: said while they do)
+    if (settling())
+        s += (v.empty() ? " - " : "; ") + std::string("checks across the cut paused: samples lost ") + fmt("%.0f s ago", t_ - in_gap_t_) +
              (in_gaps_told_ ? fmt(" (%.0f gaps", in_gaps_) + fmt(", %.0f told by the host)", in_gaps_told_) : fmt(" (%.0f gaps)", in_gaps_));
     f.push_back({"Spoofing check", s});
+    {
+        // (common forward steps of every signal's time: samples lost before the plugin - USB, the
+        // CPU - worth knowing)
+        int n = 0;
+        double sum = 0, last = 0, last_t = 0;
+        for (const auto& [lt, st] : lost_)
+            if (t_ - lt <= 3600) {
+                n++;
+                sum += st;
+                last = st;
+                last_t = lt;
+            }
+        if (n)
+            f.push_back({"Input", fmt("%.0f step", n) + (n > 1 ? "s" : "") + " of lost samples upstream in the last hour" +
+                                      fmt(" (%.2f ms in all", sum * 1e3) + fmt("; the last %+.2f ms", last * 1e3) +
+                                      fmt(" = %.0f samples", last * FS) + fmt(", %.0f s ago)", t_ - last_t)});
+    }
     f.push_back({"Jamming", jam_});
     if (multi) f.push_back({"C/N0 per system", drops_});
     f.push_back({"Signal levels", levels_});
@@ -1501,9 +1706,7 @@ bool psd_selftest(std::string* why) {
 }
 const SelftestReg st_spoof_psd("spoof_psd", psd_selftest);
 
-// the gap rule (Spoof::input_gap): random gaps and findings against the rule as stated - a check
-// that compares across time is void from 10 s before a gap to 45 s after it, a time jump there
-// only when AHEAD; every flag key of this file classed as the list says
+// the gap rule (Spoof::input_gap) against the rule as stated: random gaps, findings and time steps
 bool gaps_selftest(std::string* why) {
     uint64_t z = 0x9E3779B97F4A7C15ull;
     auto rnd = [&z](double a, double b) {
@@ -1512,24 +1715,35 @@ bool gaps_selftest(std::string* why) {
         z ^= z << 17;
         return a + (b - a) * static_cast<double>(z >> 11) / 9007199254740992.0;
     };
-    int bad = 0;
+    int bad = 0, n = 0;
+    const char* fixk[] = {"drift", "systime", "raim", "resid", "doppler", "position|GPS", "second|12", "geodop|131", "pcclock", "m|xtime|0", "m|xkp_jump|0", "m|xstep|0"};
+    const char* streamk[] = {"m|sbas_crc|130", "m|glo_ham|70", "m|irn_sf_order|200", "auth", "together"};
+    const char* live[] = {"spatial", "geodir", "acqdir", "horizon", "fdma|3", "inband", "strong", "uniform", "replay", "tjump",
+                          "clock", "ephemeris", "m|xkp_back|0", "m|b1c_quad|40", "m|glo_tb|70"};
     for (int i = 0; i < 20000; i++) {
-        std::deque<double> gs;
-        const int ng = static_cast<int>(rnd(0, 4));
-        for (int k = 0; k < ng; k++) gs.push_back(rnd(0, 300));
-        const double t = rnd(-100, 400);
-        const double j = (rnd(0, 1) < 0.5 ? -1 : 1) * std::pow(10, rnd(-7, 2));
-        bool win = false;
-        for (double g : gs) win = win || (t - g >= -10 && t - g <= 45);
-        bad += near_any_gap(gs, t) != win;
-        bad += gap_explains_jump(near_any_gap(gs, t), j) != (win && j > 0);
+        const double g = rnd(0, 300), t = g + rnd(-80, 80);
+        const bool told = rnd(0, 1) < 0.5, coast = rnd(0, 1) < 0.5;
+        // a fix: straddled only right after a told cut, or around an inferred one while a
+        // channel that coasted through it hasn't re-anchored (its loss window always)
+        const bool fw = told ? (t >= g && t <= g + 2) : (t >= g - 3 && t <= g + 32 && (t <= g || coast));
+        bad += straddles(fixk[i % 12], t, g, told, coast) != fw;
+        // a stream statistic over its span: straddled when the cut lies in it
+        double span = 0;
+        gap_class(streamk[i % 5], &span);
+        const bool sw = span > 0 && (told ? (g >= t - span - 1 && g <= t) : (g >= t - span - 3 && g <= t + 3));
+        bad += straddles(streamk[i % 5], t, g, told, coast) != sw;
+        bad += straddles(live[i % 15], t, g, told, coast);
+        // time steps: one common step AHEAD after an inferred gap, nothing else
+        double anchor = NAN;
+        const double a = std::pow(10, rnd(-5, 1)), j1 = (rnd(0, 1) < 0.2 ? -1 : 1) * a;
+        const bool w = !told && t >= g - 3 && t <= g + 32;
+        bad += reanchor_ok(t, j1, g, told, &anchor) != (w && j1 > 0);
+        const double j2 = rnd(0, 1) < 0.5 ? j1 * (1 + rnd(-0.005, 0.005)) : j1 + (rnd(0, 1) < 0.5 ? -1 : 1) * rnd(0.003 + 0.03 * a, 2);
+        const bool same = std::fabs(j2 - j1) <= 2e-3 + 0.02 * j1;
+        bad += reanchor_ok(t, j2, g, told, &anchor) != (w && j2 > 0 && (j1 > 0 ? same : true));
+        n += 5;
     }
-    const char* temporal[] = {"drift", "systime", "pcclock", "ephemeris", "raim", "resid", "doppler", "position", "together",
-                              "second", "auth", "geodop|131", "m|sbas_crc|130", "m|xkp_jump|0", "m|xtime|Galileo|0"};
-    const char* kept[] = {"spatial", "geodir", "acqdir", "horizon", "fdma|3", "inband", "strong", "uniform", "replay", "tjump", "clock", "m|xkp_back|0"};
-    for (const char* k : temporal) bad += !temporal_check(k);
-    for (const char* k : kept) bad += temporal_check(k);
-    *why = "gap windows / jumps / check classes: " + std::to_string(bad) + " wrong of 40027 (random gaps, findings, jumps)";
+    *why = "gap rule (straddled fixes / streams, live checks, the one forward re-anchor): " + std::to_string(bad) + " wrong of " + std::to_string(n);
     return bad == 0;
 }
 const SelftestReg st_spoof_gaps("spoof_gaps", gaps_selftest);

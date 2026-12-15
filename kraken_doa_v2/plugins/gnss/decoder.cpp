@@ -138,6 +138,10 @@ public:
         fix_on_map_ = false;
         rx_.reset();
         mon_.reset();
+        // (the input position starts again: so does the lateness's baseline)
+        late_bins_.clear();
+        late_s_ = 0;
+        late_wall0_ = -1;
         sky_t_ = -1e9;
         spoof_.reset();
         arr_.reset();
@@ -387,9 +391,52 @@ private:
     void run(const kp::cf* const* x0, int m, size_t n) {
         const double g0 = thread_cpu_s();
         const auto w0 = std::chrono::steady_clock::now();
+        note_lateness();   // (before: a stall upstream is late from the first block after it)
         run_block(x0, m, n);
+        note_lateness();
         govern(thread_cpu_s() - g0, std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count(),
                static_cast<double>(n) / gnss::FS);
+    }
+
+    // how late the decoder runs behind its input (the PC clock check: GPS time behind this PC by
+    // up to that is the pipeline's): the wall clock minus the input's position (told gaps
+    // counted), over its least in the last hour (10 s bins). An offline file runs ahead: 0
+    std::deque<std::pair<double, double>> late_bins_;
+    double late_s_ = 0, late_wall0_ = -1;
+    static double wall_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+    void note_lateness() {
+        const double wall = wall_s();
+        if (late_wall0_ < 0) late_wall0_ = wall - static_cast<double>(rx_.end()) / gnss::FS;
+        const double w = wall - static_cast<double>(rx_.end()) / gnss::FS;
+        if (late_bins_.empty() || wall - late_bins_.back().first >= 10) late_bins_.push_back({wall, w});
+        else late_bins_.back().second = std::min(late_bins_.back().second, w);
+        while (wall - late_bins_.front().first > 3600) late_bins_.pop_front();
+        double lo = w;
+        for (const auto& b : late_bins_) lo = std::min(lo, b.second);
+        late_s_ = w - lo;
+    }
+    // a common forward step of every signal's time (Spoof::lost_samples): its own inferred gap
+    void lost_step(double t, double step_s) {
+        std::vector<int> coast;
+        unsigned groups = 0;
+        for (const auto& c : rx_.ch)
+            if (c.st == gnss::ChState::TRACK && static_cast<double>(c.ms()) > (now() - t + 3) * 1000) {
+                coast.push_back(c.key);
+                groups |= 1u << gnss::clock_group(c.sys());
+            }
+        if (spoof_.lost_samples(t, step_s, coast) && fact_trace_)
+            fprintf(stderr, "LOST %.1f step %+.3f ms = %.0f samples\n", now(), step_s * 1e3, step_s * gnss::FS);
+        lost_registered();
+    }
+    // ... registered (here or by Spoof's own first sign): the station time's re-anchor (xsys.cpp)
+    void lost_registered() {
+        double t = 0, step_s = 0;
+        if (!spoof_.take_registered(&t, &step_s)) return;
+        unsigned groups = 0;
+        for (const auto& c : rx_.ch)
+            if (c.st == gnss::ChState::TRACK && static_cast<double>(c.ms()) > (now() - t + 3) * 1000) groups |= 1u << gnss::clock_group(c.sys());
+        xc_.lost_step(t, groups, step_s);
+        if (fact_trace_) fprintf(stderr, "LOSTREG %.1f at %.1f\n", now(), t);
     }
 
     // ---- the CPU governor ----
@@ -694,8 +741,16 @@ private:
                     gap_seen_at_ = g.at;
                     gap_seen_told_ = g.told;
                     const double gt = now() - static_cast<double>(rx_.end() - std::min(g.at, rx_.end())) / gnss::FS;
-                    spoof_.input_gap(gt, g.told);
-                    xc_.input_gap(gt);
+                    // (the channels that coasted through it: tracked since before it)
+                    std::vector<int> coast;
+                    unsigned groups = 0;
+                    for (const auto& c : rx_.ch)
+                        if (c.st == gnss::ChState::TRACK && static_cast<double>(c.ms()) > (now() - gt + 3) * 1000) {
+                            coast.push_back(c.key);
+                            groups |= 1u << gnss::clock_group(c.sys());
+                        }
+                    spoof_.input_gap(gt, g.told, coast);
+                    xc_.input_gap(gt, g.told, groups);
                     if (fact_trace_) fprintf(stderr, "GAP %.1f at %.2f told %d n %.0f\n", now(), gt, g.told ? 1 : 0, static_cast<double>(g.n));
                 }
             }
@@ -710,6 +765,7 @@ private:
             if (arr_.update(m, now())) spoof_.array_changed();
             spoof_.array_on = arr_.array();
             spoof_.evaluate(rx_, have_fix_ ? &fix_ : nullptr, have_fix_ ? &meas_ : nullptr, station(), mon_, now(), arr_m(m));
+            lost_registered();
             for (const auto& e : spoof_.events) host.event(e, 0.0);
             spoof_.events.clear();
             for (const auto& e : mon_.events) host.event(e, 0.0);
@@ -1271,6 +1327,10 @@ private:
     }
 
     void pvt() {
+        // (samples lost upstream, seen first as channels' times jumping alike: before the fix
+        // takes their ranges - Spoof::first_sign / coasting)
+        spoof_.first_sign(rx_, now());
+        lost_registered();
         update_full_week();
         update_aid();
         // a common receive instant: the earliest epoch still to come
@@ -1288,6 +1348,7 @@ private:
             for (auto& c : rx_.ch) {
                 if (c.st != gnss::ChState::TRACK || !c.def->in_pvt || !c.nav || !c.nav->time_known() || c.locked_ms < 500 || c.cn0 < 28)
                     continue;
+                if (spoof_.coasting(c.key)) continue;   // (its time from before samples were lost: Spoof::coasting)
                 const gnss::Eph* eph = rx_.eph_of(c);
                 if (!eph || eph->health != 0) continue;
                 double t;
@@ -1388,6 +1449,8 @@ private:
                 set_bcast(meas_[0].t_gps());
                 xh_.clear();
                 xc_.timing(meas_, rx_.ctx.iu, st, nr, now(), need, &xh_);
+                double lt = 0, ls = 0;
+                if (xc_.take_lost(&lt, &ls)) lost_step(lt, ls);
                 for (const auto& h : xh_) spoof_.hint(h, now());
             } else {
                 xc_.no_timing();
@@ -1412,6 +1475,10 @@ private:
             for (const auto& c : rx_.ch)
                 if (c.st == gnss::ChState::TRACK && rx_.time_of(c.t_epoch) - c.ms() * 1e-3 < rx_.time_of(fix_n_)) cont = true;
         spoof_.fix(f, nr / gnss::FS, cont ? &fix_ : nullptr, cont ? fix_n_ / gnss::FS : 0);
+        {
+            double lt = 0, ls = 0;
+            if (spoof_.take_lost(&lt, &ls)) lost_step(lt, ls);
+        }
         fix_ = f;
         fix_n_ = nr;
         if (!have_fix_) {
@@ -1698,9 +1765,18 @@ private:
                                           (lk ? "" : " - leap seconds assumed"));
                 if (pc_clock_) {
                     const double unix_gps = 315964800.0 + wk * gnss::WEEK_S + f.t_rx - leap;
-                    const double pc = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-                    spoof_.pc_clock(unix_gps - pc, now());
-                    fact("PC clock", fmt("GPS - this computer: %+.1f s", unix_gps - pc));
+                    // (offline tests: GNSS_PC_T0 = the scene's Unix time at Host time 0 - a PC clock that
+                    // runs with the samples, not the wall; with GNSS_PC_WALL=1 it runs with the wall
+                    // from the first input on: a paced feed's lateness counts as a live one's)
+                    static const char* pc_t0 = getenv("GNSS_PC_T0");
+                    static const bool pc_wall = pc_t0 && getenv("GNSS_PC_WALL") && atoi(getenv("GNSS_PC_WALL")) == 1;
+                    const bool sample_clk = pc_t0 && !pc_wall;
+                    const double pc = pc_wall  ? atof(pc_t0) + (wall_s() - late_wall0_)
+                                      : pc_t0 ? atof(pc_t0) + now()
+                                              : std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+                    spoof_.pc_clock(unix_gps - pc, now(), sample_clk ? 0.0 : late_s_);
+                    fact("PC clock", fmt("GPS - this computer: %+.1f s", unix_gps - pc) +
+                                         (!sample_clk && late_s_ >= 0.5 ? fmt(" (this decoder %.1f s behind its input)", late_s_) : std::string()));
                 } else {
                     fact("PC clock", "");
                 }

@@ -477,6 +477,7 @@ public:
     void secondary_sync(int64_t, int) override {}   // the CS25 sign is handled by the receiver
 
     int gps_week() const override { return have_time_ && wn_ >= 0 ? wn_ + GAL_GPS_WEEK_OFF : -1; }
+    double time_seen_t() const override { return time_seen_t_; }
     const char* state() const override {
         if (ctx->eph.count(key)) return "ephemeris";
         if (have_time_) return "frame sync";
@@ -512,6 +513,7 @@ private:
     std::map<int, std::array<uint8_t, 128>> words_;   // word type -> the newest 128-bit word
     std::map<int, int64_t> word_k_;                   // ... the even-part epoch it came in
     bool have_time_ = false;
+    double time_seen_t_ = -1;   // (time_seen_t: set_time)
     int64_t k_ref_ = -1;
     double t_ref_ = 0;
     int wn_ = -1;
@@ -706,6 +708,7 @@ private:
         }
         if (wn >= 0) wn_ = wn;
         have_time_ = true;
+        time_seen_t_ = ctx->host_t;
         k_ref_ = evk;
         t_ref_ = t;
     }
