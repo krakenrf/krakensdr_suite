@@ -1212,8 +1212,13 @@ words, the first burst:**
 - *After the final run*: its orchestrator scene ct67_800 showed 3
   carriers where round 1 showed 1. The held sub-tone centre, deleted above,
   was the cause (restored: 1 carrier); with it back the quick set is
-  unchanged run for run (527f5e10; its held-out half of the kit:
-  `wI/final_527f5e10/`). The two-fox randomized test (`twofoxtest.py`,
+  unchanged run for run (527f5e10). Its held-out half of the kit against
+  8c09bf52: 6 runs changed, all CTCSS cells - 2 transmissions fewer named
+  (317 -> 315; 31 WPM cells lose a third transmission), one wrong ID more
+  (S3ECY, 254.1 Hz at 800 Hz deviation, 3 WPM), 15 packets more outside
+  their span, 9 -> 0 packets off the carrier. A trade between two held-out
+  costs and a scene's extra carriers, left for the next round to settle
+  (cause not looked into: held-out seeds). The two-fox randomized test (`twofoxtest.py`,
   the second fox -700 .. +700 Hz away): development draws 1 - 10 round 1 8,
   this 10; held-out draws 1001 - 1010 main 9, round 1 6, this 7 (lost at
   +580, +500, -400 Hz; not looked into - held-out draws). Rule A's
