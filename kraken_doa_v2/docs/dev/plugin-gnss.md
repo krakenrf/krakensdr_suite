@@ -487,13 +487,18 @@ to the other files in this folder (index: `README.md` here, or the table in
     the common-step test, l1_blk read "GPS time jumped +6828.83 us" once;
     it is clean when re-run.
   - `pcpace.sh`: behind 2.5 s kept and the catch-up stalls stay quiet;
-    ahead 3 s and a replay 3 s late are flagged at 25 s. One open case:
-    one run under machine load 26 read "-13.5 s" at 156 s on the stalls
-    scene. That was a fix whose time had stood still since the capture's
-    burst 13 s before. The takeover scenes' +4 s with the PC clock rest on
-    the same thing (the fix's time stands still after the takeover, -1 s a
-    second against the PC). A rule that wanted two agreeing fixes removed
-    both, so the takeovers went back to their 10-16 s.
+    ahead 3 s and a replay 3 s late are flagged at 25 s. One run under
+    machine load 26 read "-13.5 s" at 156 s on the stalls scene: a fix whose
+    time had stood still since the capture's burst 13 s before. The
+    takeover scenes' "+4 s" with the PC clock was the same thing (the fix's
+    time stood still after the takeover, -1 s a second against the PC).
+    Fixed after the merge: decoder.cpp hands `Spoof::pc_clock` only a fix
+    whose GPS time advanced with `now()` since the last one, within 0.5 s
+    over at most 2.5 s (`pc_prev_t_` / `pc_prev_gps_`, reset by reset()).
+    After the fix, `take3.sh` (spoofer time +-3 / +-5 s, over the limit):
+    pc on = pc off, LIKELY at +11..+15 s, the PC finding 2 s later. The
+    28-scene matrix with pc on equals pc off. pcpace: flagged at 26 s
+    (one fix later), the stalls quiet.
   - `replay.sh`: unchanged.
 - Lost samples, the PC clock's lateness, a doubtful time (2026-12-16, after the
   roof Pi's starvation run on de93a865: "GPS time differs from this computer's

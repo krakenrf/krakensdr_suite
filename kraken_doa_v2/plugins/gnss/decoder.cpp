@@ -143,6 +143,7 @@ public:
         late_bins_.clear();
         late_s_ = 0;
         late_wall0_ = -1;
+        pc_prev_t_ = -1;
         sky_t_ = -1e9;
         spoof_.reset();
         arr_.reset();
@@ -404,6 +405,7 @@ private:
     // counted), over its least in the last hour (10 s bins). An offline file runs ahead: 0
     std::deque<std::pair<double, double>> late_bins_;
     double late_s_ = 0, late_wall0_ = -1;
+    double pc_prev_t_ = -1, pc_prev_gps_ = 0;   // the PC clock check's last fix (its time must advance)
     static double wall_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
     void note_lateness() {
         const double wall = wall_s();
@@ -2019,7 +2021,15 @@ private:
                     const double pc = pc_wall  ? atof(pc_t0) + (wall_s() - late_wall0_)
                                       : pc_t0 ? atof(pc_t0) + now()
                                               : std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-                    spoof_.pc_clock(unix_gps - pc, now(), sample_clk ? 0.0 : late_s_);
+                    // (a fix whose time ADVANCES with the samples since the last one: a fix that
+                    // stands still - held, or coasted through an outage - says nothing about GPS
+                    // time; it read -1 s a second after a takeover and -13.5 s after a burst
+                    // under load)
+                    const bool fresh = pc_prev_t_ >= 0 && now() - pc_prev_t_ <= 2.5 &&
+                                       std::fabs((unix_gps - pc_prev_gps_) - (now() - pc_prev_t_)) <= 0.5;
+                    pc_prev_t_ = now();
+                    pc_prev_gps_ = unix_gps;
+                    if (fresh) spoof_.pc_clock(unix_gps - pc, now(), sample_clk ? 0.0 : late_s_);
                     fact("PC clock", fmt("GPS - this computer: %+.1f s", unix_gps - pc) +
                                          (!sample_clk && late_s_ >= 0.5 ? fmt(" (this decoder %.1f s behind its input)", late_s_) : std::string()));
                 } else {
