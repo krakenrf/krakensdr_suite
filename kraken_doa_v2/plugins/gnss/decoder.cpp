@@ -1661,9 +1661,13 @@ private:
             else {
                 if (rx_.nulling()) aj = "ON: the array nulls the interference" + fmt(" (J/N %+.1f dB)", rx_.coh_jn_db());
                 if (rx_.notches()) aj += std::string(aj.empty() ? "" : "; ") + fmt("%.0f narrowband line(s) notched", rx_.notches());
+                // (before any satellite is tracked the tuners that receive aren't known: arr_m counts
+                // every one then - L5 with nothing received read "standby (5 antennas)")
                 if (aj.empty())
-                    aj = q >= 2 ? "standby (" + std::to_string(q) + " antennas)"
-                                : m >= 2 ? "standby (notches only: one antenna receives)" : "standby (notches only: one antenna)";
+                    aj = m >= 2 && !arr_.known() ? "standby (which tuners receive is not known yet)"
+                         : q >= 2                ? "standby (" + std::to_string(q) + " antennas)"
+                         : m >= 2                ? "standby (notches only: one antenna receives)"
+                                                 : "standby (notches only: one antenna)";
             }
             fact("Anti-jam", aj);
         }
