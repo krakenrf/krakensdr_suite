@@ -116,6 +116,12 @@ constexpr double HELD_S = 2.0;           // a carrier burst this long is held th
 constexpr double CARRIER_CUT_HZ = 3500;  // the carrier filter: an FM fox's ID and tune; a neighbour 5 kHz away out
 constexpr double COMB_MIN_HZ = 60;       // a sub-tone comb's spacing (CTCSS 67 - 254 Hz)
 constexpr double COMB_MAX_HZ = 260;
+constexpr int COMB_MISS = 3;             // a comb's chain goes on over this many empty positions in a row (Bessel zeros)
+constexpr double COMB_SPAN_HZ = 3000;    // ... this far from its first line (800 Hz on 67 Hz: +-13 lines, +-0.9 kHz)
+constexpr double COMB_MEMORY_S = 6;      // a comb's lines remembered this long (their fading average after carrier-down)
+constexpr double SUBTONE_CENTRE_HZ = 40;   // a carrier with a sub-tone measured this close to its channel: centred on it
+constexpr int SUBTONE_PRODUCTS = 16;      // an FM tone's RF sidebands carry the sub-tone's comb this many lines out (800 Hz on 67 Hz: 13)
+constexpr double SUBTONE_PRODUCT_TOL = 12;  // ... a pitch this close to a whole multiple of the sub-tone from another
 constexpr double BLOCK_LOW_Q = 0.1;      // a finder block's level for its passband: its 10 % quantile (noise between lines)
 constexpr double NOISE_BLOCK_Q = 0.25;   // the noise: the passband's blocks' 25 % quantile (a signal fills fewer than 3 in 4)
 constexpr double TUNE_HI_HZ = 3500;      // a tune's notes are looked for up to here (a PicCon tune: 680 - 3080 Hz)
@@ -879,6 +885,7 @@ public:
         if (std::fabs(f - fc_) > 2) set_freq(fc_ + 0.5 * (f - fc_));
     }
     double last_seen_abs = 0;        // the finder saw its carrier
+    double sub_f = std::nan(""), sub_abs = -1e18;   // its sub-tone carrier, last measured (finder: where and when)
     double last_key_abs = -1;        // a keyed observable
     double created_abs = 0;
     int away = 0;                    // finder spectra without its carrier where another one is near
@@ -916,9 +923,34 @@ public:
     // a held FM carrier (up HELD_S, FM by its keying or its sub-tone): half its occupied width, else 0
     double fm_half_width() const {
         if (state_ != UP || decided_ < 0 || segs_.empty() || !segs_.back().open || segs_.back().bw_hz <= 0) return 0;
+        if (std::isfinite(subtone_carrier())) return segs_.back().bw_hz / 2;
         if (uprun_[static_cast<size_t>(decided_ % WIN_TICKS)] < static_cast<int>(HELD_S / TICK_S)) return 0;
         if (!(fm_seen() || ctcss() > 0 || src_ == SRC_FM)) return 0;
         return segs_.back().bw_hz / 2;
+    }
+    // the carrier it tracks, up now with a sub-tone: an FM transmitter (a
+    // keyed A1A / A2A carrier has no sub-tone), so at once, not after HELD_S -
+    // a PicCon fox's tune starts 0.07 s after carrier-up, and at 624 Hz on
+    // 94.85 Hz each of its notes' sidebands carries a comb of its own: 17
+    // channels on those lines before the 2 s were up. Where: the segment's
+    // measured mean frequency (FM's mean is its carrier, however its lines
+    // lie), when within MIN_SEP_HZ of the channel (the carriers it shares;
+    // further out the tracker measures a neighbour). NaN = none
+    double subtone_carrier() const {
+        if (state_ != UP || segs_.empty() || !segs_.back().open || !segs_.back().settled) return std::nan("");
+        const Segment& g = segs_.back();
+        if (g.ctcss_hz <= 0 || std::fabs(g.freq_hz - fc_) >= MIN_SEP_HZ) return std::nan("");
+        return g.freq_hz;
+    }
+    // ... centred on the channel (SUBTONE_CENTRE_HZ)
+    bool subtone_centred() const {
+        const double f = subtone_carrier();
+        return std::isfinite(f) && std::fabs(f - fc_) <= SUBTONE_CENTRE_HZ;
+    }
+    // where its FM carrier is: the sub-tone carrier measured, else its frequency
+    double fm_centre() const {
+        const double f = subtone_carrier();
+        return std::isfinite(f) ? f : fc_;
     }
     double ctcss() const {
         for (auto it = segs_.rbegin(); it != segs_.rend(); ++it)
@@ -1585,7 +1617,20 @@ private:
         return ratio.size() < 2 || median_f(ratio) < SIDE_ASYM;
     }
     // two pitches a sub-tone's products apart (or neighbouring notes)
-    static bool subtone_apart(double f1, double f2) { return std::fabs(f1 - f2) <= COMB_MAX_HZ + 10; }
+    // - and on a carrier with a measured sub-tone any whole multiple of it:
+    // at index 6.6 (624 Hz on 94.85 Hz) an FM tone's RF sidebands carry the
+    // sub-tone's comb out to +-7 of its lines, and the pair at 788 + 5 x 94.85
+    // = 1262 Hz keyed the ID (SB) - it took the tone from 788 Hz and kept it
+    bool subtone_apart(double f1, double f2) const {
+        const double d = std::fabs(f1 - f2);
+        if (d <= COMB_MAX_HZ + 10) return true;
+        const double ct = ctcss();
+        if (ct <= 0) return false;
+        const double k = std::round(d / ct);
+        return k <= SUBTONE_PRODUCTS && std::fabs(d - k * ct) <= SUBTONE_PRODUCT_TOL;
+    }
+    // an FM carrier: the discriminator reads the keying, or a sub-tone is up on it
+    bool fm_carrier() const { return fm_read() || subtone_centred(); }
     // the discriminator reads the keying: an FM tone (its line is the tone's
     // own; an AM tone's discriminator is noise)
     bool fm_read() const { return lv_[SRC_FM][best_var_[SRC_FM]].ok; }
@@ -1626,7 +1671,7 @@ private:
         double bf = 0;
         for (auto& c : cands_) {
             if (checks >= CAND_CHECKS) break;
-            if (lk && !(fm_read() ? std::fabs(c.f - tone_) >= 30 : subtone_apart(c.f, tone_))) continue;
+            if (lk && !(fm_carrier() ? std::fabs(c.f - tone_) >= 30 : subtone_apart(c.f, tone_))) continue;
             const int64_t wait = static_cast<int64_t>(CAND_RECHECK_S / TICK_S) * (c.fails >= 3 ? 6 : 1);
             if (t_ - c.checked < wait) continue;
             c.checked = t_;
@@ -1678,7 +1723,7 @@ private:
             const Keyed cur = keyed_at(tone_);
             const bool same = cur.d > 0 && agreement(cur, best) >= SAME_KEYING;
             if (dbg) std::fprintf(stderr, "  vs tone %.0f d' %.1f same %d\n", tone_, cur.d, same);
-            if (same && fm_read() && std::fabs(tone_ - bf) >= 30) {
+            if (same && fm_carrier() && std::fabs(tone_ - bf) >= 30) {
                 // the same Morse at another pitch of an FM carrier (a sub-tone's
                 // product, a tune's note keyed with it): the stronger discriminator line
                 if (fline(bf, cur) < PRODUCT_RATIO * fline(tone_, cur)) return;
@@ -2380,8 +2425,14 @@ private:
         }
         const int k0 = static_cast<int>(std::ceil(TONE_LO_HZ / SBIN_HZ));
         const int k1 = static_cast<int>(tone_max_ / SBIN_HZ);
-        // AM tone candidates: sideband pairs of the same height
-        {
+        // AM tone candidates: sideband pairs of the same height - not on an FM
+        // carrier with a sub-tone: there every pair is the sub-tone's comb or
+        // its products with the tone (624 Hz on 94.85 Hz: the comb's 5th pair
+        // at 474 Hz dips while the ID's tone is on and took the tone from the
+        // ID's 788 Hz; the pair at 788 + 5 x 94.85 Hz keyed the ID too); its
+        // tone is the discriminator's line (P3: keyed on the discriminator's
+        // tone, never on one RF line's level)
+        if (!subtone_centred()) {
             auto side = [&](int k) { return std::max({P(k - 1), P(k), P(k + 1)}); };
             int bk = 0;
             float bv = 0;
@@ -2466,6 +2517,7 @@ void Receiver::reset() {
     chans_.clear();
     cands_.clear();
     quiet_.clear();
+    comb_mem_.clear();
     n_in_ = 0;
     passband_hz_ = 0;
     pavg_.assign(NF, 0.0f);
@@ -2648,30 +2700,93 @@ void Receiver::finder() {
     {
         std::vector<char> used(lines.size(), 0);
         const double tol = 1.6 * BIN_HZ;
+        // the chain of lines at f_i + k sp, walked out from line i on both
+        // sides while no more than COMB_MISS positions in a row are empty
+        // (Bessel zeros: at index 6.6 J1 and J3 are near zero), the spacing
+        // refitted as it grows (15 lines out a 0.5 Hz error is a bin). It was
+        // the lines within 8 spacings of the STRONGEST line: at index 6.6 (624
+        // Hz on 94.85 Hz, a PicCon fox's radio) the strongest lines are the
+        // 5th pair, so the chain held one side and its "centre" was a line 3
+        // spacings off - a channel on it, then on every other piece
+        // the lines by frequency (a chain's next position looked up, not searched)
+        std::vector<size_t> byf(lines.size());
+        for (size_t m = 0; m < lines.size(); m++) byf[m] = m;
+        std::sort(byf.begin(), byf.end(), [&](size_t x, size_t y) { return lines[x].f < lines[y].f; });
+        std::vector<double> fsort(lines.size());
+        for (size_t m = 0; m < lines.size(); m++) fsort[m] = lines[byf[m]].f;
+        auto nearest = [&](double want) {
+            size_t hit = lines.size();
+            for (size_t q = static_cast<size_t>(std::lower_bound(fsort.begin(), fsort.end(), want - tol) - fsort.begin());
+                 q < fsort.size() && fsort[q] <= want + tol; q++)
+                if (!used[byf[q]] && (hit == lines.size() || std::fabs(fsort[q] - want) < std::fabs(lines[hit].f - want))) hit = byf[q];
+            return hit;
+        };
+        auto chain = [&](size_t i, double sp0, std::vector<size_t>& mem, std::vector<long>& ks) {
+            mem.assign(1, i);
+            ks.assign(1, 0);
+            double a = lines[i].f, sp = sp0;
+            double sk = 0, sf = lines[i].f, skk = 0, skf = 0;
+            for (int dir : {1, -1}) {
+                int miss = 0;
+                for (long k = dir; miss <= COMB_MISS && std::fabs(static_cast<double>(k) * sp) <= COMB_SPAN_HZ; k += dir) {
+                    const size_t hit = nearest(a + static_cast<double>(k) * sp);
+                    if (hit == lines.size()) {
+                        miss++;
+                        continue;
+                    }
+                    miss = 0;
+                    mem.push_back(hit);
+                    ks.push_back(k);
+                    // least squares f = a + k sp over the members
+                    const double kx = static_cast<double>(k), fx = lines[hit].f, n = static_cast<double>(mem.size());
+                    sk += kx, sf += fx, skk += kx * kx, skf += kx * fx;
+                    const double den = n * skk - sk * sk;
+                    if (den > 0) {
+                        sp = (n * skf - sk * sf) / den;
+                        a = (sf - sp * sk) / n;
+                    }
+                }
+            }
+            return std::make_pair(a, sp);
+        };
         for (size_t i = 0; i < lines.size(); i++) {
             if (used[i]) continue;
             std::vector<size_t> best;
             double best_s = 0, best_c = 0;
             for (size_t j = 0; j < lines.size(); j++) {
                 if (j == i || used[j]) continue;
-                const double sp = std::fabs(lines[j].f - lines[i].f);
-                if (sp < COMB_MIN_HZ || sp > COMB_MAX_HZ) continue;
-                // the chain at f_i + k sp
+                const double sp0 = std::fabs(lines[j].f - lines[i].f);
+                if (sp0 < COMB_MIN_HZ || sp0 > COMB_MAX_HZ) continue;
                 std::vector<size_t> mem;
                 std::vector<long> ks;
-                for (size_t m = 0; m < lines.size(); m++) {
-                    if (used[m]) continue;
-                    const long kr = std::lround((lines[m].f - lines[i].f) / sp);
-                    if (std::labs(kr) <= 8 && std::fabs(lines[m].f - (lines[i].f + kr * sp)) <= tol) {
-                        mem.push_back(m);
-                        ks.push_back(kr);
+                const auto [a0, sp] = chain(i, sp0, mem, ks);
+                if (mem.size() < 3 || mem.size() <= best.size()) continue;
+                // its centre: on the chain, where its two sides mirror each
+                // other best (the sum of the smaller power of each mirrored
+                // pair; a tie to the power-weighted mean) - an FM comb's lines
+                // are J_k^2 = J_-k^2 around the carrier, whose own line may be
+                // missing (J0 ~ 0)
+                long kmin = 0, kmax = 0;
+                double sw = 0, swk = 0;
+                for (size_t x = 0; x < mem.size(); x++) {
+                    kmin = std::min(kmin, ks[x]);
+                    kmax = std::max(kmax, ks[x]);
+                    sw += lines[mem[x]].p, swk += lines[mem[x]].p * static_cast<double>(ks[x]);
+                }
+                std::vector<float> pk(static_cast<size_t>(kmax - kmin + 1), 0.0f);
+                for (size_t x = 0; x < mem.size(); x++) pk[static_cast<size_t>(ks[x] - kmin)] = lines[mem[x]].p;
+                const double kw = swk / sw;
+                long kc = std::lround(kw);
+                double best_m = -1;
+                for (long c2 = kmin; c2 <= kmax; c2++) {
+                    double m = 0;
+                    for (long d = 1; c2 - d >= kmin && c2 + d <= kmax; d++)
+                        m += std::min(pk[static_cast<size_t>(c2 - d - kmin)], pk[static_cast<size_t>(c2 + d - kmin)]);
+                    if (m > best_m * 1.0001 || (m >= best_m * 0.9999 && std::fabs(c2 - kw) < std::fabs(kc - kw))) {
+                        best_m = m;
+                        kc = c2;
                     }
                 }
-                if (mem.size() < 3 || mem.size() <= best.size()) continue;
-                // its centre: the power-weighted mean, on the chain
-                double sw = 0, sf = 0;
-                for (size_t m : mem) sw += lines[m].p, sf += lines[m].p * lines[m].f;
-                const long kc = std::lround((sf / sw - lines[i].f) / sp);
                 // symmetric: a pair around the centre of about equal power, the two sides' powers alike
                 double lo = 0, hi = 0;
                 bool pair = false;
@@ -2687,7 +2802,7 @@ void Receiver::finder() {
                 if (!pair || lo > 2.5 * hi || hi > 2.5 * lo) continue;
                 best = mem;
                 best_s = sp;
-                best_c = lines[i].f + kc * sp;
+                best_c = a0 + kc * sp;
             }
             if (best.empty()) continue;
             Comb cb{best_c, best_s, 0, {}};
@@ -2697,6 +2812,49 @@ void Receiver::finder() {
                 used[m] = 1;
             }
             combs.push_back(cb);
+        }
+        // a comb's lines fading after carrier-down (the average falls ~11 dB
+        // a second: a strong comb's last lines outlive the rest by seconds):
+        // a line where a comb's line was, no stronger (2x: the average jitters), is still that comb's -
+        // alone it made a channel on a sideband 4 s after carrier-down
+        {
+            const int64_t now_i = n_in_;
+            const int64_t keep = static_cast<int64_t>(COMB_MEMORY_S * FS);
+            comb_mem_.erase(std::remove_if(comb_mem_.begin(), comb_mem_.end(), [&](const CombLine& m) { return now_i - m.t > keep; }),
+                            comb_mem_.end());
+            std::vector<Comb> held;
+            for (size_t i = 0; i < lines.size(); i++) {
+                if (used[i]) continue;
+                for (const CombLine& m : comb_mem_) {
+                    if (std::fabs(lines[i].f - m.f) > tol || lines[i].p > 2 * m.p) continue;
+                    Comb* h = nullptr;
+                    for (auto& x : held)
+                        if (std::fabs(x.c - m.c) < 1) h = &x;
+                    if (!h) {
+                        held.push_back({m.c, m.sp, 0, {}});
+                        h = &held.back();
+                    }
+                    h->p += lines[i].p;
+                    h->mem.push_back(lines[i].f);
+                    used[i] = 1;
+                    break;
+                }
+            }
+            for (const Comb& cb : combs)
+                for (double f : cb.mem) {
+                    float p = 0;
+                    for (const Line& l : lines)
+                        if (l.f == f) p = l.p;
+                    bool found = false;
+                    for (CombLine& m : comb_mem_)
+                        if (std::fabs(m.f - f) <= tol) {
+                            m = {f, p, cb.c, cb.sp, now_i};
+                            found = true;
+                            break;
+                        }
+                    if (!found) comb_mem_.push_back({f, p, cb.c, cb.sp, now_i});
+                }
+            for (auto& h : held) combs.push_back(std::move(h));
         }
         if (fdebug()) {
             std::fprintf(stderr, "F %.2f:", static_cast<double>(n_in_) / FS);
@@ -2724,8 +2882,19 @@ void Receiver::finder() {
     // foxes cross-fading in the average pair up at random distances), is a
     // CENTRE; a line that is one of a pair around a centre at least as voted
     // as itself is a sideband
-    struct Centre { double f; float p; int votes; bool line; std::vector<double> d; float lp = 0; };
+    struct Centre { double f; float p; int votes; bool line; std::vector<double> d; float lp = 0; bool held = false; };
     std::vector<Centre> cen;
+    // a sub-tone's carrier a channel tracked within COMB_MEMORY_S: a centre
+    // with one pair around it, line or not. Its carrier gone, the lines its
+    // tail left in the average stay seconds (the recording's radio sends a 56
+    // Hz squelch-tail tone at carrier-down: pairs at +-550 and +-494 Hz, no
+    // comb this finder knows, made two channels 4 s after)
+    for (const auto& c : chans_)
+        if (std::isfinite(c->sub_f) && static_cast<double>(n_in_) - c->sub_abs <= COMB_MEMORY_S * FS) {
+            Centre h{c->sub_f, 0, 0, false, {}};
+            h.held = true;
+            cen.push_back(h);
+        }
     auto matched = [](float a, float b) { return a >= 0.5f * b && a <= 2 * b; };
     for (size_t i = 0; i < lines.size(); i++)
         for (size_t j = i + 1; j < lines.size(); j++) {
@@ -2763,6 +2932,7 @@ void Receiver::finder() {
     // the pair (an AM carrier is; two foxes' carriers 2 kHz apart made a "pair"
     // around the first one's lower sideband, which then muted both)
     auto is_centre = [&](const Centre& c) {
+        if (c.held) return c.votes >= 1;
         if (c.line) return c.votes >= 2 || (c.votes == 1 && c.lp >= 0.7f * c.p);
         return c.votes >= 3 && comb(c);
     };
@@ -2809,6 +2979,9 @@ void Receiver::finder() {
             if (std::fabs(l.f - c.freq()) <= 40) return hw;
         for (const Comb& cb : combs)
             if (std::fabs(cb.c - c.freq()) <= 40) return hw;
+        // (a sub-tone's carrier often has no line of its own, and during a
+        // tune its m = 0 comb is under the threshold: its tracker says where it is)
+        if (std::isfinite(c.subtone_carrier())) return hw;
         return 0.0;
     };
     for (const Line& l : cand_lines) {
@@ -2843,8 +3016,8 @@ void Receiver::finder() {
         // products (tone +- sub-tone, the tune's notes), not a transmitter
         for (const auto& c : chans_) {
             if (side) break;
-            const double hw = held_fm_hw(*c);
-            if (hw > 0 && std::fabs(lc.f - c->freq()) >= MIN_SEP_HZ && std::fabs(lc.f - c->freq()) < hw) side = true;
+            const double hw = held_fm_hw(*c), d = std::fabs(lc.f - c->fm_centre());
+            if (hw > 0 && d >= MIN_SEP_HZ && d < hw) side = true;
         }
         if (!side) carriers.push_back(lc);
     }
@@ -2872,9 +3045,19 @@ void Receiver::finder() {
             // guard of its own, 0.5 s, changed nothing in any test and went)
             if (d < MIN_SEP_HZ && !near && up && !comb_line) near = &l;
         }
+        if (const double sc = c->subtone_carrier(); std::isfinite(sc)) {
+            c->sub_f = sc;
+            c->sub_abs = now;
+        }
         if (mine) {
             c->set_comb(true);
             c->steer(mine->c);
+        } else if (const double sc = c->subtone_carrier(); std::isfinite(sc) && !c->subtone_centred()) {
+            // its tracker measures a sub-tone's carrier off its centre (the
+            // finder saw no whole comb: a strong one's lines come and go
+            // under its threshold): steered there, the line AFC off
+            c->set_comb(true);
+            c->steer(sc);
         }
         // a channel inside an older held FM carrier's occupied width (made
         // before that carrier was held): its sideband, not a transmitter -
@@ -2882,7 +3065,7 @@ void Receiver::finder() {
         bool inside = false;
         for (const auto& o : chans_) {
             if (o.get() == c.get() || o->serial() > c->serial()) continue;
-            const double hw = held_fm_hw(*o), d = std::fabs(o->freq() - c->freq());
+            const double hw = held_fm_hw(*o), d = std::fabs(o->fm_centre() - c->freq());
             if (hw > 0 && d >= MIN_SEP_HZ && d < hw) inside = true;
         }
         if (inside) {
@@ -2902,7 +3085,9 @@ void Receiver::finder() {
         }
         c->side = 0;
         c->shadow = false;
-        if (own || mine) {
+        // (an FM carrier with a sub-tone up on it: its own lines are around
+        // it, the line at its centre may be gone - not "another carrier near")
+        if (own || mine || c->subtone_centred()) {
             c->last_seen_abs = now;
             c->away = 0;
         } else if (near) {

@@ -377,6 +377,9 @@ private:
     static bool fm_signal(const ChanInfo& c) {
         if (c.fm_tone_hz <= 0) return false;
         if (c.src == SRC_FM) return true;
+        // a sub-tone on its carrier: FM, whichever observable keys it (below
+        // FM's threshold the sidebands' level, SB)
+        if (c.src != SRC_CARRIER && !c.segs.empty() && c.segs.back().ctcss_hz > 0) return true;
         if (c.tone_hz <= 0) return c.src != SRC_CARRIER;
         const double k = c.tone_hz / c.fm_tone_hz;
         return std::fabs(k - std::round(k)) < 0.05 && c.lv[SRC_FM].ok;
@@ -1070,6 +1073,13 @@ private:
         Transmitter& x = txs_[id];
         x.id = id;
         x.freq = c.freq;
+        // its emission as the channel keys it now (the table's facts come once
+        // a second: an ID read 0.4 s before carrier-down left the row empty)
+        for (const auto& ci : rx_.channels())
+            if (ci.chan == c.chan) {
+                if (const std::string m = mode_of(ci); !m.empty()) x.mode = m;
+                if (ci.src >= 0 && ci.lv[ci.src].ok) x.snr = ci.lv[ci.src].contrast;
+            }
         if (const ArdfCode* a = ardf ? ardf_code(id) : nullptr) {
             x.fox = a->fox;
             x.label = a->label;
@@ -1319,8 +1329,11 @@ private:
                 keep.push_back(km);
             }
             for (auto& [id, x] : txs_)
-                if (id == c.id) {
-                    x.mode = m;
+                // (while it keys: after its carrier-down the channel's
+                // observables follow the noise - the recording's 1 s
+                // calibration burst left the row with no emission and no S/N)
+                if (id == c.id && (ci.keying || x.mode.empty())) {
+                    if (!m.empty()) x.mode = m;
                     x.tone = ci.tone_hz;
                     x.freq = ci.freq_hz;
                     if (ci.src >= 0 && ci.lv[ci.src].ok) x.snr = ci.lv[ci.src].contrast;
