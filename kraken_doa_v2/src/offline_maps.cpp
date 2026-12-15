@@ -68,6 +68,10 @@ constexpr int64_t ACTIVE_MS = 15000;          // `active`: a page asked / stored
 constexpr int64_t BCAST_MIN_MS = 1000;        // state broadcasts without an ack: at most 1 / s
 constexpr int OFFMAP_READERS = 2;             // reader threads
 constexpr size_t MAX_POSTS_QUEUED = 512;      // writer queue past this: 503
+constexpr uint64_t MAX_POST_BYTES_QUEUED = 64u << 20;   // ... or past this many tile bytes
+constexpr size_t MAX_JOBS_QUEUED = 256;       // other writer jobs (commands): past this refused
+constexpr int MAX_UPLOADS = 2;                // uploads at a time (a third: 503)
+constexpr int64_t CLASSIFY_MS = 5000;         // one file's first look, all its queries together
 constexpr size_t MAX_READS_QUEUED = 1024;     // reader queue past this: 503
 constexpr size_t POST_BATCH = 256;            // posts in one transaction at most
 constexpr size_t GC_CHUNK = 2000;             // keys deleted per transaction
@@ -278,6 +282,7 @@ std::string thousands(int64_t v) {
 struct Db {
     sqlite3* db = nullptr;
     int64_t deadline = 0;   // steady ms; 0 = none (the progress handler interrupts past it)
+    int64_t cap = 0;        // steady ms: no deadline past this (a total budget), 0 = none
     std::vector<std::pair<const char*, sqlite3_stmt*>> st;
     ~Db() { close(); }
     void close() {
@@ -296,7 +301,10 @@ struct Db {
         return s;
     }
     bool exec(const char* sql) { return sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK; }
-    void limit(int64_t ms) { deadline = ms > 0 ? steady_ms() + ms : 0; }
+    void limit(int64_t ms) {
+        deadline = ms > 0 ? steady_ms() + ms : 0;
+        if (cap && (!deadline || deadline > cap)) deadline = cap;
+    }
     std::string err() const { return db ? sqlite3_errmsg(db) : "cannot open"; }
 };
 // resets a cached statement at the end of its use (a statement left stepping
@@ -348,6 +356,7 @@ std::unique_ptr<Db> open_db(const std::string& path, Mode m, std::string* err) {
     sqlite3_busy_timeout(db, m == Mode::Read ? 2000 : 5000);
     d->exec("PRAGMA mmap_size=0");
     if (m == Mode::Read) {
+        sqlite3_db_config(db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, &r);   // a reader never writes the file
         d->exec("PRAGMA query_only=1");
         d->exec("PRAGMA cache_size=-2048");
         d->exec("PRAGMA cell_size_check=1");
@@ -358,15 +367,20 @@ std::unique_ptr<Db> open_db(const std::string& path, Mode m, std::string* err) {
     return d;
 }
 
+// name is a real table (type "table": not a view, not a virtual table) or, with
+// type nullptr, a real table or a view
 bool table_is(Db& d, const char* name, const char* type) {
     d.limit(READ_LIMIT_MS);
-    Q q(d.prep("SELECT type FROM sqlite_master WHERE name=?1"));
+    Q q(d.prep("SELECT type, upper(substr(ltrim(sql), 1, 14)) FROM sqlite_master WHERE name=?1 LIMIT 1"));
     if (!q) return false;
     sqlite3_bind_text(q.s, 1, name, -1, SQLITE_STATIC);
     if (sqlite3_step(q.s) != SQLITE_ROW) return false;
     const unsigned char* t = sqlite3_column_text(q.s, 0);
-    return t && (type == nullptr ? (!std::strcmp((const char*)t, "table") || !std::strcmp((const char*)t, "view"))
-                                 : !std::strcmp((const char*)t, type));
+    const unsigned char* sql = sqlite3_column_text(q.s, 1);
+    if (!t) return false;
+    const bool table = !std::strcmp((const char*)t, "table") && !(sql && !std::strncmp((const char*)sql, "CREATE VIRTUAL", 14));
+    const bool view = !std::strcmp((const char*)t, "view");
+    return type == nullptr ? (table || view) : (!std::strcmp(type, "table") ? table : view);
 }
 
 // --- the model -----------------------------------------------------------------------
@@ -391,6 +405,9 @@ struct Set {
     int64_t tiles = 0, bytes = 0;
     std::vector<Area> areas;
     int64_t fsize = -1, fmtime = 0;   // file sets: the scan's cache key
+    bool cls_managed = false;         // the first look: a valid managed file
+    bool cls_usable = false;          // ... usable (file sets; a managed file once opened)
+    std::string cls_why;
     uint64_t gen = 0;                 // a new one when the file is opened / replaced
     int64_t last_write_ms = 0;
     bool ckpt_due = false;
@@ -490,6 +507,24 @@ std::mutex g_qmu;
 std::condition_variable g_qcv;
 std::deque<Job> g_q;
 size_t g_posts_queued = 0;
+uint64_t g_post_bytes_queued = 0;
+size_t g_jobs_queued = 0;          // writer jobs that are not posts
+std::atomic<bool> g_get_queued{false};
+// uploads in flight (rule 12): how many, and the bytes they announced and have not written yet
+std::mutex g_up_mu;
+int g_up_count = 0;
+int64_t g_up_pending = 0;
+int64_t up_pending() {
+    std::lock_guard<std::mutex> lk(g_up_mu);
+    return g_up_pending;
+}
+// what a stored tile may take on the drive: the WAL copy + the pages in the file,
+// each with the pages' own overhead (an overflow page holds 4092 bytes of a 4096
+// page, a WAL frame adds 24 bytes: < 1/64) and a partly filled last page
+inline int64_t post_cost(size_t body) {
+    const int64_t b = static_cast<int64_t>(body);
+    return 2 * (b + b / 64 + 4096);
+}
 bool g_stop = false;
 std::thread g_writer;
 
@@ -501,9 +536,10 @@ std::vector<std::thread> g_readers;
 
 bool writer_post(std::function<void()> fn) {
     std::lock_guard<std::mutex> lk(g_qmu);
-    if (g_stop || !g_started.load()) return false;
+    if (g_stop || !g_started.load() || g_jobs_queued >= MAX_JOBS_QUEUED) return false;
     Job j;
     j.fn = std::move(fn);
+    g_jobs_queued++;
     g_q.push_back(std::move(j));
     g_qcv.notify_all();
     return true;
@@ -538,7 +574,14 @@ Reply text(int code, std::string body) {
 
 // ======================= writer-thread state (only the writer touches it) =================
 std::map<std::string, std::unique_ptr<Db>> g_wdb;   // set id -> write connection
-struct Gc { std::string id; uint64_t gen; std::vector<uint64_t> keys; size_t pos = 0; bool vacuum = false; };
+struct Gc {
+    std::string id;
+    uint64_t gen;
+    std::vector<uint64_t> keys;
+    size_t pos = 0;
+    bool vacuum = false;
+    int64_t last_free = -1;   // the free-list size after the last vacuum step (no progress: done)
+};
 std::deque<Gc> g_gc;
 std::vector<std::string> g_pending_remove;          // files that could not be removed yet (Windows: still open)
 int64_t g_free = 0, g_free_ms = -100000;
@@ -562,11 +605,25 @@ int64_t file_size(const std::string& p) {
     const auto n = fs::file_size(p, ec);
     return ec ? 0 : static_cast<int64_t>(n);
 }
+// The WAL backlog (rule 12): pages committed to a managed file's -wal are copied
+// into the file by a checkpoint later, needing their space a second time. An
+// upper bound from the -wal files' sizes (no SQLite: any thread) ...
+int64_t wal_files_bytes() {
+    std::vector<std::string> paths;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (auto& s : g_sets)
+            if (s->managed) paths.push_back(s->path + "-wal");
+    }
+    int64_t n = 0;
+    for (auto& p : paths) n += file_size(p);
+    return n;
+}
 void remove_file_set(const std::string& path) {
     for (const char* suf : {"", "-wal", "-shm", "-journal"}) {
         const std::string p = path + suf;
         std::error_code ec;
-        if (!fs::exists(p, ec)) continue;
+        if (!fs::exists(fs::symlink_status(p, ec))) continue;   // (a link: the link itself)
         fs::remove(p, ec);
         if (ec) g_pending_remove.push_back(p);
     }
@@ -784,16 +841,70 @@ bool parse_zoom(const std::string& s, int* z) {
     return true;
 }
 
-// open a managed file for writing and load it into a Set (false: not ours / damaged)
-bool load_managed(const std::string& path, Set* s, std::unique_ptr<Db>* out, bool* gc, std::string* err) {
+// a managed file's area list, checked as the contract checks an OFFMAP_ADD
+// (why = "": every row valid, at most OFFMAP_MAX_AREAS)
+std::string read_areas(Db& d, const std::string& path, std::vector<Area>* out) {
+    out->clear();
+    sqlite3_stmt* q = nullptr;
+    const std::string sql = "SELECT id, name, z, zmin, x0, y0, x1, y1, created_ms FROM kraken_areas LIMIT " +
+                            std::to_string(OFFMAP_MAX_AREAS + 1);
+    if (sqlite3_prepare_v2(d.db, sql.c_str(), -1, &q, nullptr) != SQLITE_OK) return "its areas can't be read: " + clean_text(d.err(), 120);
+    std::string why;
+    int rc = SQLITE_DONE;
+    while (why.empty() && (rc = sqlite3_step(q)) == SQLITE_ROW) {
+        if (out->size() >= static_cast<size_t>(OFFMAP_MAX_AREAS)) { why = "it holds more than " + std::to_string(OFFMAP_MAX_AREAS) + " areas"; break; }
+        Area a;
+        a.id = sqlite3_column_int64(q, 0);
+        const unsigned char* nm = sqlite3_column_text(q, 1);
+        a.name = clean_text(nm ? std::string_view((const char*)nm, static_cast<size_t>(sqlite3_column_bytes(q, 1))) : "", 1000);
+        int64_t v[6];
+        bool ints = true;
+        for (int k = 0; k < 6; k++) {
+            ints = ints && sqlite3_column_type(q, 2 + k) == SQLITE_INTEGER;
+            v[k] = sqlite3_column_int64(q, 2 + k);
+        }
+        a.created_ms = sqlite3_column_int64(q, 8);
+        bool ok = ints && a.id > 0 && !a.name.empty() && utf8_chars(a.name) <= 60 && v[0] >= 0 && v[0] <= MAXZ && v[1] >= 0 &&
+                  v[1] <= v[0];
+        for (int k = 2; ok && k < 6; k++) ok = v[k] >= 0 && v[k] < (int64_t(1) << v[0]);
+        if (ok) {
+            a.r = Rect{int(v[0]), int(v[1]), uint32_t(v[2]), uint32_t(v[3]), uint32_t(v[4]), uint32_t(v[5])};
+            ok = rect_valid(a.r);
+        }
+        if (ok) a.total = total_of(a.r);
+        if (!ok) why = "area " + std::to_string(a.id) + " is not a valid tile rectangle";
+        else if (a.total > OFFMAP_MAX_AREA_TILES) why = "area " + std::to_string(a.id) + " has more tiles than the limit";
+        else out->push_back(std::move(a));
+    }
+    if (why.empty() && rc != SQLITE_DONE) why = "its areas can't be read: " + clean_text(d.err(), 120);
+    sqlite3_finalize(q);
+    if (!why.empty()) {
+        out->clear();
+        warn_throttled(path + ": " + why);
+        return "its list of saved areas is damaged (" + why + ")";
+    }
+    return "";
+}
+
+// the four tables of a managed file, real tables (no views, no virtual tables)
+bool managed_tables(Db& d) {
+    return table_is(d, "tiles", "table") && table_is(d, "metadata", "table") && table_is(d, "kraken_areas", "table") &&
+           table_is(d, "kraken_none", "table");
+}
+
+// open a managed file for writing (only after classify() found it managed) and
+// load it into a Set (false: err says why)
+bool open_managed(const std::string& path, Set* s, std::unique_ptr<Db>* out, bool* gc, std::string* err) {
     auto d = open_db(path, Mode::Write, err);
     if (!d) return false;
     d->limit(WRITE_LIMIT_MS);
-    if (!table_is(*d, "tiles", "table") || !table_is(*d, "metadata", "table") || !table_is(*d, "kraken_areas", "table") ||
-        !table_is(*d, "kraken_none", "table")) { *err = "not a saved-areas file"; return false; }
+    if (!managed_tables(*d)) { *err = "not a saved-areas file"; return false; }
     std::map<std::string, std::string> m;
     if (std::string e = meta_get_all(*d, &m); !e.empty()) { *err = e; return false; }
     if (m["kraken_offmap"] != "1") { *err = "not a saved-areas file"; return false; }
+    std::vector<Area> areas;
+    d->limit(WRITE_LIMIT_MS);
+    if (std::string e = read_areas(*d, path, &areas); !e.empty()) { *err = e; return false; }
     d->limit(WRITE_LIMIT_MS);
     sqlite3_stmt* jm = nullptr;
     if (sqlite3_prepare_v2(d->db, "PRAGMA journal_mode=WAL", -1, &jm, nullptr) != SQLITE_OK) { *err = d->err(); return false; }
@@ -811,29 +922,7 @@ bool load_managed(const std::string& path, Set* s, std::unique_ptr<Db>* out, boo
     s->light = m["kraken_light"] == "1";
     s->bg = valid_bg(m["kraken_bg"]) ? m["kraken_bg"] : "";
     *gc = m["kraken_gc"] == "1";
-    s->areas.clear();
-    {
-        sqlite3_stmt* q = nullptr;
-        if (sqlite3_prepare_v2(d->db, "SELECT id, name, z, zmin, x0, y0, x1, y1, created_ms FROM kraken_areas LIMIT 1000",
-                               -1, &q, nullptr) != SQLITE_OK) { *err = d->err(); return false; }
-        while (sqlite3_step(q) == SQLITE_ROW) {
-            Area a;
-            a.id = sqlite3_column_int64(q, 0);
-            const unsigned char* nm = sqlite3_column_text(q, 1);
-            a.name = clean_text(nm ? (const char*)nm : "", 60);
-            const int64_t z = sqlite3_column_int64(q, 2), zmin = sqlite3_column_int64(q, 3);
-            const int64_t x0 = sqlite3_column_int64(q, 4), y0 = sqlite3_column_int64(q, 5), x1 = sqlite3_column_int64(q, 6),
-                          y1 = sqlite3_column_int64(q, 7);
-            a.created_ms = sqlite3_column_int64(q, 8);
-            if (z < 0 || z > MAXZ || zmin < 0 || x0 < 0 || y0 < 0 || x1 < 0 || y1 < 0 || x0 > 0xFFFFFFF || x1 > 0xFFFFFFF ||
-                y0 > 0xFFFFFFF || y1 > 0xFFFFFFF || a.id <= 0) continue;
-            a.r = Rect{int(z), int(zmin), uint32_t(x0), uint32_t(y0), uint32_t(x1), uint32_t(y1)};
-            if (!rect_valid(a.r) || a.name.empty()) { warn_throttled("an area of " + path + " is not valid - ignored"); continue; }
-            a.total = total_of(a.r);
-            if (s->areas.size() < static_cast<size_t>(OFFMAP_MAX_AREAS)) s->areas.push_back(std::move(a));
-        }
-        sqlite3_finalize(q);
-    }
+    s->areas = std::move(areas);
     for (auto& a : s->areas) {
         const int64_t n = count_done(*d, a.r);
         if (n < 0) { *err = d->err(); return false; }
@@ -851,14 +940,18 @@ bool load_managed(const std::string& path, Set* s, std::unique_ptr<Db>* out, boo
 
 // --- file sets: the hardened read ----------------------------------------------------------
 // classify a file (path) as somebody else's MBTiles file: what the state shows
-void read_file_set(const std::string& path, Set* s) {
+// (cap: the steady-ms end of the whole look; stem: the name shown when the file
+// has none of its own)
+void read_file_set(const std::string& path, Set* s, int64_t cap, const std::string& stem) {
     s->managed = false;
     s->usable = false;
     s->areas.clear();
+    s->name = clean_text(stem, 200);
     std::string err;
     auto d = open_db(path, Mode::Read, &err);
-    auto bad = [&](const std::string& why) { s->usable = false; s->why = why; s->fmt = ""; };
+    auto bad = [&](const std::string& why) { s->usable = false; s->why = why; s->fmt = ""; s->areas.clear(); };
     if (!d) return bad("can't open it: " + clean_text(err, 120));
+    d->cap = cap;
     if (!table_is(*d, "metadata", nullptr) || !table_is(*d, "tiles", nullptr)) {
         // (a non-SQLite file fails on its first query: "file is not a database")
         const int rc = sqlite3_errcode(d->db);
@@ -867,8 +960,7 @@ void read_file_set(const std::string& path, Set* s) {
     }
     std::map<std::string, std::string> m;
     if (std::string e = meta_get_all(*d, &m); !e.empty()) return bad("its metadata can't be read: " + clean_text(e, 120));
-    s->name = clean_text(m["name"], 200);
-    if (s->name.empty()) s->name = clean_text(fs::path(path).stem().string(), 200);
+    if (std::string nm = clean_text(m["name"], 200); !nm.empty()) s->name = nm;
     s->attr = clean_text(m["attribution"], 200);
     s->light = m["kraken_light"] == "1";
     s->bg = valid_bg(m["kraken_bg"]) ? m["kraken_bg"] : "";
@@ -967,156 +1059,359 @@ void read_file_set(const std::string& path, Set* s) {
     s->why = "";
 }
 
+// The first look at a file: read only, hardened, one time budget for all its
+// queries. Managed (cls_managed) only with the marker, the four tables as real
+// tables and a valid area list; the marker with a damaged list: not usable;
+// anything else: a file set. Nothing is written to the file here.
+void classify(const std::string& path, Set* s, const std::string& stem) {
+    const int64_t cap = steady_ms() + CLASSIFY_MS;
+    s->cls_managed = false;
+    {
+        std::string err;
+        auto d = open_db(path, Mode::Read, &err);
+        if (d) {
+            d->cap = cap;
+            if (managed_tables(*d)) {
+                std::map<std::string, std::string> m;
+                if (meta_get_all(*d, &m).empty() && m["kraken_offmap"] == "1") {
+                    std::vector<Area> areas;
+                    d->limit(SCAN_LIMIT_MS);
+                    const std::string why = read_areas(*d, path, &areas);
+                    s->name = clean_text(m["name"], 200);
+                    if (s->name.empty()) s->name = clean_text(stem, 200);
+                    s->attr = clean_text(m["attribution"], 200);
+                    s->managed = false;
+                    s->areas.clear();
+                    if (!why.empty()) {
+                        s->usable = false;
+                        s->why = why;
+                        s->fmt = "";
+                    } else {
+                        s->cls_managed = true;
+                        s->usable = true;
+                        s->why = "";
+                    }
+                    s->cls_usable = s->usable;
+                    s->cls_why = s->why;
+                    return;
+                }
+            }
+        }
+    }
+    read_file_set(path, s, cap, stem);
+    s->cls_usable = s->usable;
+    s->cls_why = s->why;
+}
+
 // --- the folder scan (writer) -----------------------------------------------------------
-int g_alias = 0;
+// A set is its .mbtiles file and nothing else: a journal (-wal / -shm / -journal)
+// whose main file is not in the folder is removed - at every look and before a
+// new file of that name is put in place (SQLite would replay a stale journal
+// into the new file).
+const char* const JOURNALS[3] = {"-wal", "-shm", "-journal"};
+// the main file's name of a journal's name ("" = not a journal of a map file)
+std::string journal_base(const std::string& nm) {
+    for (const char* suf : JOURNALS) {
+        const size_t n = std::strlen(suf);
+        if (nm.size() > n && nm.compare(nm.size() - n, n, suf) == 0) {
+            const std::string base = nm.substr(0, nm.size() - n);
+            return ends_with_ci(base, ".mbtiles") ? base : std::string();
+        }
+    }
+    return "";
+}
+// remove path's journals (false: one is still there)
+bool remove_journals(const std::string& path) {
+    bool ok = true;
+    for (const char* suf : JOURNALS) {
+        std::error_code ec;
+        const std::string j = path + suf;
+        if (!fs::exists(fs::symlink_status(j, ec))) continue;
+        fs::remove(j, ec);
+        if (ec) ok = false;
+        else std::cout << "Offline maps: removed " << L(fs::path(j).filename().string()) << " (a journal without its map file)" << std::endl;
+    }
+    return ok;
+}
+bool removal_pending(const std::string& path) {
+    return std::find(g_pending_remove.begin(), g_pending_remove.end(), path) != g_pending_remove.end();
+}
+// a set taken out of the list: its connections closed, its queued deletions dropped
+void drop_set(const SetP& s) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        g_sets.erase(std::remove(g_sets.begin(), g_sets.end(), s), g_sets.end());
+    }
+    pool_purge(s->id);
+    auto it = g_wdb.find(s->id);
+    if (it != g_wdb.end() && s->managed) g_wdb.erase(it);
+    g_gc.erase(std::remove_if(g_gc.begin(), g_gc.end(), [&](const Gc& g) { return g.id == s->id && g.gen == s->gen; }), g_gc.end());
+}
+
+std::map<std::string, std::pair<int64_t, int64_t>> g_over;   // files past the set limit: (size, mtime) when last seen
+std::map<std::string, SetP> g_preclass;                      // an upload's first look, used once by the scan
+
+// The ids are worked out afresh from the whole folder at every look: managed
+// files first, then the others, each in byte order of the file name; the first
+// one takes the id of its stem, a later one with the same id is listed as
+// "<id>~<n>" (n from 2), never usable. A file is looked at again only when it is
+// new or its size / time changed (a managed file in use: never).
 bool scan_folder() {
     std::error_code ec;
     struct F { std::string name; int64_t size, mtime; };
     std::vector<F> files;
+    std::vector<std::string> journals;
+    std::unordered_set<std::string> names;
+    static bool name_warned = false;
     for (fs::directory_iterator it(dir_path(), ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string nm = it->path().filename().string();
-        if (nm.empty() || nm[0] == '.' || !ends_with_ci(nm, ".mbtiles")) continue;
+        std::string nm;
+        try {
+            nm = it->path().filename().string();
+        } catch (...) {   // (Windows: a name that has no form in the local code page)
+            if (!name_warned) std::cerr << "Offline maps: a file in " << dir_path() << " has a name that can't be read - skipped" << std::endl;
+            name_warned = true;
+            continue;
+        }
+        names.insert(nm);
+        if (nm.empty() || nm[0] == '.') continue;
+        if (!journal_base(nm).empty()) { journals.push_back(nm); continue; }
+        if (!ends_with_ci(nm, ".mbtiles")) continue;
         std::error_code e2;
-        if (!it->is_regular_file(e2)) continue;
+        if (!it->is_regular_file(e2)) continue;   // (a symbolic link to a regular file counts: rule 13)
         const std::string p = in_dir(nm);
+        if (removal_pending(p)) continue;         // being deleted: not listed again
         files.push_back({nm, file_size(p), fs_mtime_ms(p)});
     }
     std::sort(files.begin(), files.end(), [](const F& a, const F& b) { return a.name < b.name; });
     bool changed = false;
-    // gone: dropped (a managed file removed by hand: its connection closed)
+    // 1. sets whose file is gone
     std::vector<SetP> cur;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         cur = g_sets;
     }
+    std::unordered_set<std::string> present;
+    for (const F& f : files) present.insert(f.name);
     for (auto& s : cur) {
-        const bool there = std::any_of(files.begin(), files.end(), [&](const F& f) { return f.name == s->file; });
-        if (there) continue;
+        if (present.count(s->file)) continue;
         std::cout << "Offline maps: " << L(s->file) << " is gone from the folder" << std::endl;
-        g_wdb.erase(s->id);
-        g_gc.erase(std::remove_if(g_gc.begin(), g_gc.end(), [&](const Gc& g) { return g.id == s->id; }), g_gc.end());
-        {
-            std::lock_guard<std::mutex> lk(g_mu);
-            g_sets.erase(std::remove(g_sets.begin(), g_sets.end(), s), g_sets.end());
-        }
-        pool_purge(s->id);
+        drop_set(s);
         changed = true;
     }
-    // new or changed files
-    std::vector<SetP> fresh;
-    for (const F& f : files) {
-        SetP known;
-        {
-            std::lock_guard<std::mutex> lk(g_mu);
-            for (auto& s : g_sets) if (s->file == f.name) known = s;
+    for (auto it = g_over.begin(); it != g_over.end();) it = present.count(it->first) ? std::next(it) : g_over.erase(it);
+    // 2. journals without their main file (after the connections above are closed)
+    for (const std::string& j : journals)
+        if (!names.count(journal_base(j))) {
+            std::error_code e2;
+            fs::remove(in_dir(j), e2);
+            std::cout << "Offline maps: removed " << L(j) << " (a journal without its map file)" << std::endl;
         }
-        if (known && (known->managed || (known->fsize == f.size && known->fmtime == f.mtime))) continue;
+    // 3. what each file is: known ones keep their look; new / changed ones are looked at
+    std::map<std::string, SetP> byfile;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (auto& s : g_sets) byfile[s->file] = s;
+    }
+    std::vector<SetP> look;   // in the list, in the order of the limit: known first
+    std::vector<SetP> fresh_objs;
+    size_t n = 0;
+    for (const F& f : files) {
+        auto it = byfile.find(f.name);
+        if (it == byfile.end()) continue;
+        SetP k = it->second;
+        const bool in_use = k->managed && g_wdb.count(k->id);
+        if (in_use || (k->fsize == f.size && k->fmtime == f.mtime)) { look.push_back(k); n++; continue; }
         auto s = std::make_shared<Set>();
         s->file = f.name;
         s->path = in_dir(f.name);
         s->fsize = f.size;
         s->fmtime = f.mtime;
-        s->gen = g_gen.fetch_add(1);
-        std::unique_ptr<Db> w;
-        bool gc = false;
-        std::string err;
-        if (load_managed(s->path, s.get(), &w, &gc, &err)) {
-            if (s->name.empty()) s->name = clean_text(fs::path(f.name).stem().string(), 200);
-            s->managed = true;
-            s->usable = true;
-        } else {
-            read_file_set(s->path, s.get());
-        }
-        if (known) {
-            // replaced while running: the old one's connections go, its id stays
-            s->id = known->id;
-            std::cout << "Offline maps: " << L(f.name) << " changed - read again" << std::endl;
-            {
-                std::lock_guard<std::mutex> lk(g_mu);
-                for (auto& x : g_sets) if (x == known) x = s;
-            }
-            pool_purge(known->id);
-            if (s->managed) g_wdb[s->id] = std::move(w);
-            changed = true;
+        classify(s->path, s.get(), fs::path(f.name).stem().string());
+        std::cout << "Offline maps: " << L(f.name) << " changed - read again" << std::endl;
+        look.push_back(s);
+        fresh_objs.push_back(s);
+        n++;
+    }
+    for (const F& f : files) {
+        if (byfile.count(f.name)) continue;
+        auto ov = g_over.find(f.name);
+        if (n >= static_cast<size_t>(OFFMAP_MAX_SETS)) {
+            // past the limit: remembered, not looked at (warned when new or changed)
+            if (ov == g_over.end() || ov->second != std::make_pair(f.size, f.mtime))
+                std::cerr << "Offline maps: more than " << OFFMAP_MAX_SETS << " map files in " << dir_path() << ": "
+                          << L(f.name) << " is not listed" << std::endl;
+            g_over[f.name] = {f.size, f.mtime};
             continue;
         }
-        if (s->managed) {
-            // (the id is decided below; the connection is kept with it)
-            s->ckpt_due = gc;   // borrowed flag: "resume a deletion" (cleared below)
-            fresh.push_back(s);
-            g_wdb["\x01" + f.name] = std::move(w);
+        if (ov != g_over.end()) g_over.erase(ov);
+        SetP s;
+        auto pc = g_preclass.find(f.name);
+        if (pc != g_preclass.end() && pc->second->fsize == f.size && pc->second->fmtime == f.mtime) s = pc->second;
+        if (pc != g_preclass.end()) g_preclass.erase(pc);
+        if (!s) {
+            s = std::make_shared<Set>();
+            s->file = f.name;
+            s->path = in_dir(f.name);
+            s->fsize = f.size;
+            s->fmtime = f.mtime;
+            classify(s->path, s.get(), fs::path(f.name).stem().string());
+        }
+        look.push_back(s);
+        fresh_objs.push_back(s);
+        n++;
+    }
+    // 4. the ids: managed first, then byte order of the file name
+    std::vector<SetP> order = look;
+    std::stable_sort(order.begin(), order.end(), [](const SetP& a, const SetP& b) {
+        return a->cls_managed != b->cls_managed ? a->cls_managed : a->file < b->file;
+    });
+    std::unordered_set<std::string> claimed;
+    std::map<std::string, int> alias_n;
+    struct Want { SetP s; std::string id; bool alias; std::string base; };
+    std::vector<Want> want;
+    for (auto& s : order) {
+        const std::string base = id_from_stem(fs::path(s->file).stem().string());
+        if (base.empty() || claimed.count(base)) {
+            const int k = ++alias_n[base] + 1;
+            want.push_back({s, base + "~" + std::to_string(k), true, base});
         } else {
-            fresh.push_back(s);
+            claimed.insert(base);
+            want.push_back({s, base, false, base});
         }
     }
-    // ids: the sets already known keep theirs; then managed files; then by file name
-    std::stable_sort(fresh.begin(), fresh.end(), [](const SetP& a, const SetP& b) { return a->managed > b->managed; });
-    for (auto& s : fresh) {
-        const std::string base = id_from_stem(fs::path(s->file).stem().string());
-        std::unique_ptr<Db> w;
-        if (s->managed) {
-            auto it = g_wdb.find("\x01" + s->file);
-            w = std::move(it->second);
-            g_wdb.erase(it);
+    // 5. the list: an entry whose id / role changed is a new object (its old one's connections close first)
+    std::vector<SetP> keep_old;
+    for (auto& w : want) {
+        const bool is_new = std::find(fresh_objs.begin(), fresh_objs.end(), w.s) != fresh_objs.end();
+        const bool was_alias = w.s->id.find('~') != std::string::npos;
+        if (!is_new && w.s->id == w.id && was_alias == w.alias) continue;   // unchanged
+        auto it = byfile.find(w.s->file);
+        if (it != byfile.end() && !is_new) {
+            // the same file under another id: a fresh copy of its look
+            auto c = std::make_shared<Set>();
+            c->file = w.s->file;
+            c->path = w.s->path;
+            c->fsize = w.s->fsize;
+            c->fmtime = w.s->fmtime;
+            if (w.s->managed || w.s->cls_managed) classify(c->path, c.get(), fs::path(c->file).stem().string());
+            else {
+                c->name = w.s->name; c->attr = w.s->attr; c->fmt = w.s->fmt; c->light = w.s->light; c->bg = w.s->bg;
+                c->minz = w.s->minz; c->maxz = w.s->maxz; c->tiles = w.s->tiles; c->areas = w.s->areas;
+                c->cls_managed = w.s->cls_managed; c->cls_usable = w.s->cls_usable; c->cls_why = w.s->cls_why;
+            }
+            keep_old.push_back(w.s);
+            w.s = c;
+        } else if (it != byfile.end()) {
+            keep_old.push_back(it->second);   // reclassified (changed file): the old object goes
         }
-        bool taken = base.empty();
-        size_t count = 0;
-        {
+        changed = true;
+    }
+    for (auto& o : keep_old) {
+        drop_set(o);
+    }
+    std::vector<SetP> next;
+    for (auto& w : want) {
+        SetP s = w.s;
+        const bool listed_before = [&] {
             std::lock_guard<std::mutex> lk(g_mu);
-            count = g_sets.size();
-            if (!taken) taken = find_locked(base) != nullptr;
-        }
-        if (count >= static_cast<size_t>(OFFMAP_MAX_SETS)) {
-            warn_throttled("more than " + std::to_string(OFFMAP_MAX_SETS) + " map files in " + dir_path() + ": " + s->file + " is not listed");
-            continue;
-        }
-        const bool resume_gc = s->managed && s->ckpt_due;
-        s->ckpt_due = false;
-        if (taken) {
-            s->id = base + "~" + std::to_string(++g_alias + 1);
+            return std::find(g_sets.begin(), g_sets.end(), s) != g_sets.end();
+        }();
+        if (listed_before) { next.push_back(s); continue; }
+        s->id = w.id;
+        s->gen = g_gen.fetch_add(1);
+        s->managed = false;
+        s->usable = s->cls_usable;
+        s->why = s->cls_why;
+        if (w.alias) {
             s->usable = false;
-            s->managed = false;
             s->areas.clear();
-            s->why = base.empty() ? "the file name must start with a letter or a digit" : "same name as another file";
-            w.reset();
-        } else {
-            s->id = base;
-        }
-        if (s->managed) {
-            g_wdb[s->id] = std::move(w);
-            if (resume_gc) {
-                // a deletion that did not finish: the keys no area covers go
-                std::vector<uint64_t> keys;
-                Db& d = *g_wdb[s->id];
-                d.limit(WRITE_LIMIT_MS);
-                if (all_keys(d, &keys)) {
-                    std::vector<uint64_t> drop;
-                    for (uint64_t k : keys) {
-                        bool cov = false;
-                        for (auto& a : s->areas) if (contains(a.r, key_z(k), key_x(k), key_y(k))) { cov = true; break; }
-                        if (!cov) drop.push_back(k);
-                    }
+            s->fmt = "";
+            s->why = w.base.empty() ? "the file name must start with a letter or a digit" : "same name as another file";
+        } else if (s->cls_managed) {
+            std::unique_ptr<Db> wconn;
+            bool gc = false;
+            std::string err;
+            Set loaded;
+            if (open_managed(s->path, &loaded, &wconn, &gc, &err)) {
+                s->managed = true;
+                s->usable = true;
+                s->why = "";
+                s->name = loaded.name.empty() ? clean_text(fs::path(s->file).stem().string(), 200) : loaded.name;
+                s->attr = loaded.attr; s->fmt = loaded.fmt; s->light = loaded.light; s->bg = loaded.bg;
+                s->areas = std::move(loaded.areas); s->tiles = loaded.tiles; s->minz = loaded.minz; s->maxz = loaded.maxz;
+                g_wdb[s->id] = std::move(wconn);
+                if (gc) {
+                    // a deletion that did not finish (rule 11): every key no area covers goes
+                    std::vector<uint64_t> keys, drop;
+                    Db& d = *g_wdb[s->id];
+                    d.limit(WRITE_LIMIT_MS);
+                    if (all_keys(d, &keys))
+                        for (uint64_t k : keys) {
+                            bool cov = false;
+                            for (auto& a : s->areas) if (contains(a.r, key_z(k), key_x(k), key_y(k))) { cov = true; break; }
+                            if (!cov) drop.push_back(k);
+                        }
+                    d.limit(0);
                     g_gc.push_back({s->id, s->gen, std::move(drop), 0, false});
                 }
-                d.limit(0);
+            } else {
+                s->usable = false;
+                s->areas.clear();
+                s->fmt = "";
+                s->why = "can't open it for writing: " + clean_text(err, 160);
             }
         }
-        std::cout << "Offline maps: " << L(s->file) << (s->managed ? " (saved areas, " : " (file, ")
+        std::cout << "Offline maps: " << L(s->file) << " as " << L(s->id) << (s->managed ? " (saved areas, " : " (file, ")
                   << (s->usable ? std::to_string(s->tiles) + " tiles)" : "not usable: " + s->why + ")") << std::endl;
+        next.push_back(s);
+    }
+    {
         std::lock_guard<std::mutex> lk(g_mu);
-        g_sets.push_back(s);
-        changed = true;
+        if (next != g_sets) changed = true;
+        g_sets = next;
     }
     g_last_scan = steady_ms();
     return changed;
 }
 
 // --- tile posts (writer) ----------------------------------------------------------------
+// ... and the exact one (writer only): a passive checkpoint of every write
+// connection, then the frames it could not copy yet (a reader holds them).
+int64_t wal_backlog() {
+    int64_t n = 0;
+    for (auto& [id, d] : g_wdb) {
+        if (!d || !d->db) continue;
+        int nlog = 0, nckpt = 0;
+        d->limit(WRITE_LIMIT_MS);
+        const int rc = sqlite3_wal_checkpoint_v2(d->db, nullptr, SQLITE_CHECKPOINT_PASSIVE, &nlog, &nckpt);
+        int64_t page = 4096;
+        if (Q q(d->prep("PRAGMA page_size")); q && sqlite3_step(q.s) == SQLITE_ROW) page = sqlite3_column_int64(q.s, 0);
+        d->limit(0);
+        if (rc != SQLITE_OK) {   // (unknown: all of it)
+            if (const char* f = sqlite3_db_filename(d->db, "main"); f && *f) n += file_size(std::string(f) + "-wal");
+        } else if (nlog > nckpt) n += static_cast<int64_t>(nlog - nckpt) * page;
+    }
+    return n;
+}
+
 void process_posts(std::vector<Job>& batch) {
     struct Item { PostReq* p; int code = 0; std::string err; };
     std::vector<Item> items;
     for (auto& j : batch) items.push_back({&j.p});
-    const int64_t fr = free_bytes();
+    // the reserve against what is announced (rule 12): a fresh sample, less what
+    // uploads in flight have yet to write, less the WAL backlog (the -wal files'
+    // sizes; near the reserve the exact backlog after a checkpoint, the free
+    // space sampled again), less this batch's running sum
+    int64_t all = 0;
+    for (auto& it : items) all += post_cost(it.p->body.size());
+    int64_t fr = free_bytes(true) - up_pending();
+    int64_t debt = wal_files_bytes();
+    if (fr - debt - all < OFFMAP_FREE_RESERVE) {
+        debt = wal_backlog();
+        fr = free_bytes(true) - up_pending();
+    }
+    fr -= debt;
+    int64_t sum = 0;
     std::map<std::string, std::vector<Item*>> by_set;
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -1128,11 +1423,12 @@ void process_posts(std::vector<Job>& batch) {
             Area* a = area_locked(*s, p.area);
             if (!a) { it.code = 404; it.err = "no such area"; continue; }
             if (!contains(a->r, p.z, p.x, p.y)) { it.code = 409; it.err = "the tile is not in that area"; continue; }
-            if (fr < OFFMAP_FREE_RESERVE + static_cast<int64_t>(p.body.size())) {
+            if (fr - sum - post_cost(p.body.size()) < OFFMAP_FREE_RESERVE) {
                 it.code = 507;
-                it.err = "not enough free space (" + fmt_mb(fr) + " free, keeping " + fmt_mb(OFFMAP_FREE_RESERVE) + ")";
+                it.err = "not enough free space (" + fmt_mb(std::max<int64_t>(fr - sum, 0)) + " free, keeping " + fmt_mb(OFFMAP_FREE_RESERVE) + ")";
                 continue;
             }
+            sum += post_cost(p.body.size());
             by_set[p.set].push_back(&it);
         }
     }
@@ -1253,7 +1549,8 @@ void gc_step() {
     Db& d = *wit->second;
     d.limit(WRITE_LIMIT_MS);
     if (g.vacuum) {
-        // the freed pages back to the drive, a few thousand at a time
+        // the freed pages back to the drive, a few thousand at a time; ends when
+        // nothing is left or a step freed nothing (a file without auto_vacuum)
         d.exec("PRAGMA incremental_vacuum(2000)");
         int64_t fl = 0;
         {
@@ -1261,8 +1558,10 @@ void gc_step() {
             if (q && sqlite3_step(q.s) == SQLITE_ROW) fl = sqlite3_column_int64(q.s, 0);
         }
         d.limit(0);
-        if (fl == 0) g_gc.pop_front();
-        g_dirty.store(true);
+        const bool progress = g.last_free < 0 || fl < g.last_free;
+        g.last_free = fl;
+        if (fl == 0 || !progress) g_gc.pop_front();
+        else g_dirty.store(true);
         return;
     }
     const size_t end = std::min(g.keys.size(), g.pos + GC_CHUNK);
@@ -1285,7 +1584,13 @@ void gc_step() {
         }
     }
     const bool last = end == g.keys.size();
-    if (ok && last) ok = meta_del(d, "kraken_gc");
+    // kraken_gc ("may hold tiles no area covers") is set in the transaction that
+    // removes an area row and cleared only with the last chunk of the last
+    // deletion queued for this file (rule 11: several deletions, one flag)
+    bool others = false;
+    for (const Gc& o : g_gc)
+        if (&o != &g && o.id == g.id && !o.vacuum && o.pos < o.keys.size()) others = true;
+    if (ok && last && !others) ok = meta_del(d, "kraken_gc");
     if (ok) ok = d.exec("COMMIT");
     if (!ok) {
         warn_throttled("deleting tiles of " + g.id + " failed: " + d.err() + " - tried again");
@@ -1347,6 +1652,13 @@ std::string create_file(const AddCmd& c, std::string* final_path) {
             return "can't create the file: " + err;
         }
     }
+    // no journal of an earlier file of this name may meet the new one (rule 8):
+    // removed (and the removal made durable) before the new file is in place
+    if (!remove_journals(path)) {
+        fs::remove(tmp, ec);
+        return "can't create the file: an old journal of " + file + " can't be removed";
+    }
+    fs_fsync_dir(dir_path());
     if (fs_replace(tmp, path) != 0) {
         fs::remove(tmp, ec);
         return "can't create the file: " + std::string(std::strerror(errno));
@@ -1377,7 +1689,7 @@ void cmd_add(AddCmd c) {
         }
     }
     if (!why.empty()) return answer(ack, why);
-    const int64_t fr = free_bytes(true);
+    const int64_t fr = free_bytes(true) - up_pending();
     if (fr < OFFMAP_FREE_RESERVE)
         return answer(ack, "not enough free space on the receiver's drive (" + fmt_mb(fr) + " free, " +
                                fmt_mb(OFFMAP_FREE_RESERVE) + " are kept free)");
@@ -1388,14 +1700,17 @@ void cmd_add(AddCmd c) {
         std::unique_ptr<Db> w;
         bool gc = false;
         std::string err;
-        if (!load_managed(path, ns.get(), &w, &gc, &err)) {
+        classify(path, ns.get(), c.id);   // (the same first look as any file)
+        if (!ns->cls_managed || !open_managed(path, ns.get(), &w, &gc, &err)) {
             std::error_code ec;
             fs::remove(path, ec);
-            return answer(ack, "can't open the new file: " + err);
+            return answer(ack, "can't open the new file: " + (err.empty() ? ns->cls_why : err));
         }
         ns->id = c.id;
         ns->file = c.id + ".mbtiles";
         ns->path = path;
+        ns->fsize = file_size(path);
+        ns->fmtime = fs_mtime_ms(path);
         ns->gen = g_gen.fetch_add(1);
         ns->usable = true;
         g_wdb[c.id] = std::move(w);
@@ -1453,14 +1768,8 @@ void cmd_add(AddCmd c) {
 }
 
 void delete_set(const SetP& s) {
-    g_wdb.erase(s->id);   // (closing the write connection checkpoints and drops the -wal)
-    g_gc.erase(std::remove_if(g_gc.begin(), g_gc.end(), [&](const Gc& g) { return g.id == s->id; }), g_gc.end());
-    {
-        std::lock_guard<std::mutex> lk(g_mu);
-        g_sets.erase(std::remove(g_sets.begin(), g_sets.end(), s), g_sets.end());
-    }
-    pool_purge(s->id);
-    remove_file_set(s->path);
+    drop_set(s);   // (closing the write connection checkpoints and drops the -wal)
+    remove_file_set(s->path);   // the main file first, then its journals (a file that stays: retried, not listed)
     fs_fsync_dir(dir_path());
     std::cout << "Offline maps: deleted " << L(s->file) << std::endl;
 }
@@ -1613,6 +1922,7 @@ void writer_main() {
             if (!g_q.empty()) {
                 if (g_q.front().post) {
                     while (!g_q.empty() && g_q.front().post && batch.size() < POST_BATCH) {
+                        g_post_bytes_queued -= std::min<uint64_t>(g_post_bytes_queued, g_q.front().p.body.size());
                         batch.push_back(std::move(g_q.front()));
                         g_q.pop_front();
                         g_posts_queued--;
@@ -1620,16 +1930,24 @@ void writer_main() {
                 } else {
                     batch.push_back(std::move(g_q.front()));
                     g_q.pop_front();
+                    g_jobs_queued--;
                 }
             }
         }
-        if (!batch.empty()) {
-            if (batch[0].post) process_posts(batch);
-            else batch[0].fn();
+        // nothing may leave the writer thread (a file name, an allocation): logged, the loop goes on
+        try {
+            if (!batch.empty()) {
+                if (batch[0].post) process_posts(batch);
+                else batch[0].fn();
+            }
+            gc_step();
+            const int64_t now = steady_ms();
+            if (now - last_hk >= 100) { housekeeping(); last_hk = now; }
+        } catch (const std::exception& e) {
+            warn_throttled(std::string("the store's thread: ") + e.what());
+        } catch (...) {
+            warn_throttled("the store's thread: an unknown error");
         }
-        gc_step();
-        const int64_t now = steady_ms();
-        if (now - last_hk >= 100) { housekeeping(); last_hk = now; }
     }
     if (g_dirty.load()) publish(nullptr);
     // a clean stop: every file back to journal_mode=DELETE (no -wal / -shm needed by a copy)
@@ -1651,27 +1969,38 @@ void do_missing(const std::string& set, int64_t area_id, int max, const std::str
     int64_t total = 0, held = 0;
     int cur_l = -1;
     uint32_t cur_y = 0;
+    Reply refusal;   // (answered outside g_mu; code 0 = none)
+    refusal.code = 0;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         SetP s = find_locked(set);
-        if (!s || !s->usable) return done(text(404, "no such map set"));
-        if (!s->managed) return done(text(404, "this map set is a file: nothing to save"));
-        Area* a = area_locked(*s, area_id);
-        if (!a) return done(text(404, "no such area"));
+        Area* a = s && s->usable && s->managed ? area_locked(*s, area_id) : nullptr;
         const int64_t now = steady_ms();
-        if (now - a->act_ms < ACTIVE_MS && !a->who.empty() && a->who != who)
-            return done(text(409, "another page is saving this area"));
-        if (!(now - a->act_ms < ACTIVE_MS)) g_dirty.store(true);
-        a->who = who;
-        a->act_ms = now;
-        r = a->r;
-        total = a->total;
-        held = a->done;
-        cur_l = a->cur_l < 0 ? a->r.zmin : a->cur_l;
-        cur_y = a->cur_l < 0 ? level(a->r, a->r.zmin).Y0 : a->cur_y;
-        path = s->path;
-        gen = s->gen;
+        // one page saves from a set (a source) at a time: another `who` active on ANY of its areas
+        // in the last ACTIVE_MS (a missing request or a stored tile) -> 409
+        auto other_saving = [&] {
+            for (const auto& b : s->areas)
+                if (now - b.act_ms < ACTIVE_MS && !b.who.empty() && b.who != who) return true;
+            return false;
+        };
+        if (!s || !s->usable) refusal = text(404, "no such map set");
+        else if (!s->managed) refusal = text(404, "this map set is a file: nothing to save");
+        else if (!a) refusal = text(404, "no such area");
+        else if (other_saving()) refusal = text(409, "another page is saving from this map set");
+        else {
+            if (!(now - a->act_ms < ACTIVE_MS)) g_dirty.store(true);
+            a->who = who;
+            a->act_ms = now;
+            r = a->r;
+            total = a->total;
+            held = a->done;
+            cur_l = a->cur_l < 0 ? a->r.zmin : a->cur_l;
+            cur_y = a->cur_l < 0 ? level(a->r, a->r.zmin).Y0 : a->cur_y;
+            path = s->path;
+            gen = s->gen;
+        }
     }
+    if (refusal.code) return done(std::move(refusal));
     std::string out = "{\"total\":" + std::to_string(total) + ",\"done\":" + std::to_string(held) + ",\"missing\":[";
     if (held >= total) return done(Reply{200, out + "]}", "application/json", false});
     std::string err;
@@ -1729,13 +2058,13 @@ void do_missing(const std::string& set, int64_t area_id, int max, const std::str
 void do_get(const std::string& set, int z, uint32_t x, uint32_t y, const Done& done) {
     std::string path;
     uint64_t gen = 0;
+    bool found = false;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         SetP s = find_locked(set);
-        if (!s || !s->usable) return done(text(404, "no such map set"));
-        path = s->path;
-        gen = s->gen;
+        if (s && s->usable) { found = true; path = s->path; gen = s->gen; }
     }
+    if (!found) return done(text(404, "no such map set"));   // (answered outside g_mu)
     std::string err;
     auto d = pool_get(set, gen, path, &err);
     if (!d) return done(text(404, "the map file can't be read"));
@@ -1771,11 +2100,11 @@ bool json_int(const Json& j, const char* k, int64_t lo, int64_t hi, int64_t* out
     *out = static_cast<int64_t>(v->n);
     return true;
 }
+// a name: control characters out, trimmed FIRST, then 1 - 60 characters
 std::string parse_name(const Json* v, std::string* out) {
     if (!v || v->type != Json::STR) return "a name is needed";
-    bool cut = false;
-    *out = clean_text(v->s, 60, &cut);
-    if (out->empty() || cut) return "a name needs 1 to 60 characters";
+    *out = clean_text(v->s, 100000);
+    if (out->empty() || utf8_chars(*out) > 60) return "a name needs 1 to 60 characters";
     return "";
 }
 
@@ -1900,7 +2229,9 @@ bool is_command(std::string_view m) {
 
 std::string handle_command(std::string_view m, bool from_page) {
     if (m == "GET_OFFMAP") {
-        writer_post([] { scan_folder(); publish(nullptr); });
+        // one queued at a time: a flood of them is one look and one broadcast
+        if (!g_get_queued.exchange(true) && !writer_post([] { g_get_queued.store(false); scan_folder(); publish(nullptr); }))
+            g_get_queued.store(false);
         return "";
     }
     const size_t colon = m.find(':');
@@ -1927,6 +2258,7 @@ std::string handle_command(std::string_view m, bool from_page) {
         c.ack = ack;
         c.id = js->str("id");
         if (!valid_set_id(c.id)) return refuse("the map's id is not valid");
+        if (!fs_portable_name(c.id + ".mbtiles")) return refuse("the map's id can't be a file name on every system (" + c.id + ")");
         c.ack.set = c.id;
         ack.set = c.id;
         if (std::string e = parse_name(js->get("name"), &c.name); !e.empty()) return refuse("the map: " + e);
@@ -1952,24 +2284,26 @@ std::string handle_command(std::string_view m, bool from_page) {
         if (c.area.total > OFFMAP_MAX_AREA_TILES)
             return refuse("the area has " + thousands(c.area.total) + " tiles; the limit is " + thousands(OFFMAP_MAX_AREA_TILES) +
                           " - choose less detail or a smaller view");
-        if (!writer_post([c = std::move(c)]() mutable { cmd_add(std::move(c)); })) return "offline maps are not running";
+        if (!writer_post([c = std::move(c)]() mutable { cmd_add(std::move(c)); })) return refuse("the receiver is busy: try again");
         return "";
     }
     if (verb == "OFFMAP_DEL" || verb == "OFFMAP_RENAME") {
-        ack.set = j.str("set");
-        const bool alias = valid_alias_id(ack.set);
+        const std::string sid = j.str("set");
+        const bool alias = valid_alias_id(sid);
+        // (a refusal echoes the id only when it is one: cut and cleaned otherwise)
+        ack.set = valid_set_id(sid) || alias ? sid : clean_text(sid, 48);
         if (!valid_set_id(ack.set) && !(alias && verb == "OFFMAP_DEL")) return refuse("no such map");
         const bool has_area = j.get("area") != nullptr;
         if (has_area && !json_int(j, "area", 1, INT64_C(1) << 53, &ack.area)) return refuse("bad area id");
         if (verb == "OFFMAP_DEL") {
             if (alias && has_area) return refuse("bad area id");
-            if (!writer_post([ack, has_area] { cmd_del(ack, !has_area); })) return "offline maps are not running";
+            if (!writer_post([ack, has_area] { cmd_del(ack, !has_area); })) return refuse("the receiver is busy: try again");
             return "";
         }
         if (!has_area) return refuse("which area?");
         std::string name;
         if (std::string e = parse_name(j.get("name"), &name); !e.empty()) return refuse(e);
-        if (!writer_post([ack, name] { cmd_rename(ack, name); })) return "offline maps are not running";
+        if (!writer_post([ack, name] { cmd_rename(ack, name); })) return refuse("the receiver is busy: try again");
         return "";
     }
     return refuse("unknown command");
@@ -2000,8 +2334,10 @@ void post_tile(const std::string& set, int z, uint32_t x, uint32_t y, int64_t ar
     j.p.done = std::move(done);
     {
         std::lock_guard<std::mutex> lk(g_qmu);
-        if (!g_stop && g_started.load() && g_posts_queued < MAX_POSTS_QUEUED) {
+        if (!g_stop && g_started.load() && g_posts_queued < MAX_POSTS_QUEUED &&
+            g_post_bytes_queued + j.p.body.size() <= MAX_POST_BYTES_QUEUED) {
             g_posts_queued++;
+            g_post_bytes_queued += j.p.body.size();
             g_q.push_back(std::move(j));
             g_qcv.notify_all();
             return;
@@ -2034,36 +2370,60 @@ namespace {
 std::atomic<int> g_up_serial{0};
 
 // the writer: check the finished file, move it into place
+void upload_release_bytes(int64_t n) {
+    std::lock_guard<std::mutex> lk(g_up_mu);
+    g_up_pending = std::max<int64_t>(0, g_up_pending - n);
+}
+// the end of an upload in flight (its reserved bytes and its slot)
+void upload_release(int64_t unwritten) {
+    std::lock_guard<std::mutex> lk(g_up_mu);
+    g_up_pending = std::max<int64_t>(0, g_up_pending - unwritten);
+    g_up_count = std::max(0, g_up_count - 1);
+}
+
 void upload_place(const std::string& part, const std::string& final_path, const std::string& id, const std::string& name,
                   const Done& done) {
     std::error_code ec;
-    Set probe;
-    read_file_set(part, &probe);
-    if (!probe.usable) {
-        fs::remove(part, ec);
-        std::cout << "Offline maps: upload " << L(name) << " refused - " << L(probe.why) << std::endl;
-        return done(text(415, probe.why));
-    }
-    bool taken = false;
+    auto refuse = [&](int code, const std::string& why) {
+        for (const char* suf : {"", "-wal", "-shm", "-journal"}) fs::remove(part + suf, ec);
+        upload_release(0);
+        std::cout << "Offline maps: upload " << L(name) << " refused - " << L(why) << std::endl;
+        done(text(code, why));
+    };
+    // the limit and the names before the file is looked at
+    bool taken = false, full = false;
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        taken = find_locked(id) != nullptr || g_sets.size() >= static_cast<size_t>(OFFMAP_MAX_SETS);
+        taken = find_locked(id) != nullptr;
+        full = g_sets.size() >= static_cast<size_t>(OFFMAP_MAX_SETS);
     }
-    if (taken || fs::exists(final_path, ec)) {
-        fs::remove(part, ec);
-        return done(text(409, taken ? "a map with this name exists (or the receiver holds the most maps it keeps)"
-                                    : "a file of that name exists"));
-    }
-    if (fs_replace(part, final_path) != 0) {
-        const std::string e = std::strerror(errno);
-        fs::remove(part, ec);
-        return done(text(500, "can't move the file into place: " + e));
-    }
+    if (full) return refuse(409, "the receiver holds " + std::to_string(OFFMAP_MAX_SETS) + " maps, the most it keeps: delete one first");
+    if (taken || fs::exists(final_path, ec)) return refuse(409, taken ? "a map with this name exists" : "a file of that name exists");
+    // its one first look (the scan uses it, does not look again)
+    const std::string file = fs::path(final_path).filename().string();
+    auto probe = std::make_shared<Set>();
+    classify(part, probe.get(), fs::path(file).stem().string());
+    for (const char* suf : {"-wal", "-shm", "-journal"}) fs::remove(part + suf, ec);   // (a WAL-mode file's reader made them)
+    if (!probe->cls_usable) return refuse(415, probe->cls_why);
+    if (!remove_journals(final_path)) return refuse(409, "an old journal of a file of that name can't be removed");
     fs_fsync_dir(dir_path());
+    if (fs_replace(part, final_path) != 0) return refuse(500, std::string("can't move the file into place: ") + std::strerror(errno));
+    fs_fsync_dir(dir_path());
+    upload_release(0);
+    probe->file = file;
+    probe->path = final_path;
+    probe->fsize = file_size(final_path);
+    probe->fmtime = fs_mtime_ms(final_path);
+    g_preclass[file] = probe;
     scan_folder();
     publish(nullptr);
     std::cout << "Offline maps: uploaded " << L(name) << std::endl;
-    done(text(200, id));
+    std::string got;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (auto& s : g_sets) if (s->file == file) got = s->id;
+    }
+    done(text(200, got.empty() ? id : got));
 }
 
 void upload_main(Upload* u) {
@@ -2083,6 +2443,7 @@ void upload_main(Upload* u) {
         if (!chunk.empty()) {
             if (!u->failed && std::fwrite(chunk.data(), 1, chunk.size(), u->f) != chunk.size()) u->failed = true;
             written += chunk.size();
+            upload_release_bytes(static_cast<int64_t>(chunk.size()));   // (now on the drive: the free space shows them)
             std::lock_guard<std::mutex> lk(u->mu);
             u->queued -= std::min<uint64_t>(u->queued, chunk.size());
             if (u->on_drain && u->queued < UP_LOW) { drain = std::move(u->on_drain); u->on_drain = nullptr; }
@@ -2104,6 +2465,7 @@ void upload_main(Upload* u) {
     if (!aborted && u->failed) fail = "writing the file failed";
     if (!aborted && fail.empty() && written != u->length)
         fail = "the upload ended after " + std::to_string(written) + " of " + std::to_string(u->length) + " bytes";
+    const int64_t unwritten = static_cast<int64_t>(u->length > written ? u->length - written : 0);
     Done done = std::move(u->done);
     const std::string part = u->part, final_path = u->final_path, id = u->id, name = u->name;
     std::thread self = std::move(u->th);
@@ -2112,14 +2474,17 @@ void upload_main(Upload* u) {
     std::error_code ec;
     if (aborted || !fail.empty()) {
         fs::remove(part, ec);
+        upload_release(unwritten);
         if (aborted) std::cout << "Offline maps: upload " << L(name) << " aborted" << std::endl;
         if (!aborted && done) done(text(400, fail));
         return;
     }
+    upload_release_bytes(unwritten);
     auto dp = std::make_shared<Done>(std::move(done));
     if (!writer_post([part, final_path, id, name, dp] { upload_place(part, final_path, id, name, *dp); })) {
         fs::remove(part, ec);
-        if (*dp) (*dp)(text(503, "offline maps are not running"));
+        upload_release(0);
+        if (*dp) (*dp)(text(503, "busy: try again"));
     }
 }
 }  // namespace
@@ -2146,11 +2511,27 @@ Upload* upload_begin(std::string_view name, bool has_length, uint64_t length, Re
     }
     std::error_code ec;
     if (fs::exists(final_path, ec)) return refuse(409, "a file of that name exists");
-    uint64_t fr = 0, tot = 0;
-    diskutil::disk_space(dir_path(), &fr, &tot);
-    if (length + static_cast<uint64_t>(OFFMAP_FREE_RESERVE) > fr)
-        return refuse(507, "not enough free space (" + fmt_mb(static_cast<int64_t>(fr)) + " free, keeping " +
-                               fmt_mb(OFFMAP_FREE_RESERVE) + ")");
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_sets.size() >= static_cast<size_t>(OFFMAP_MAX_SETS))
+            return refuse(409, "the receiver holds " + std::to_string(OFFMAP_MAX_SETS) + " maps, the most it keeps: delete one first");
+    }
+    // the reserve against what is announced (rule 12): this length + what the
+    // uploads in flight have yet to write + the WAL backlog (its upper bound: the
+    // -wal files' sizes); at most MAX_UPLOADS at a time
+    {
+        uint64_t fr = 0, tot = 0;
+        diskutil::disk_space(dir_path(), &fr, &tot);
+        const int64_t debt = wal_files_bytes();
+        std::lock_guard<std::mutex> lk(g_up_mu);
+        if (g_up_count >= MAX_UPLOADS) return refuse(503, "two files are being received: try again in a moment");
+        const int64_t avail = static_cast<int64_t>(std::min<uint64_t>(fr, INT64_MAX)) - g_up_pending - debt;
+        if (length > static_cast<uint64_t>(INT64_MAX / 2) || avail - static_cast<int64_t>(length) < OFFMAP_FREE_RESERVE)
+            return refuse(507, "not enough free space (" + fmt_mb(std::max<int64_t>(avail, 0)) + " free, keeping " +
+                                   fmt_mb(OFFMAP_FREE_RESERVE) + ")");
+        g_up_count++;
+        g_up_pending += static_cast<int64_t>(length);
+    }
     auto* u = new Upload;
     u->name = std::string(name);
     u->id = id;
@@ -2161,6 +2542,7 @@ Upload* upload_begin(std::string_view name, bool has_length, uint64_t length, Re
     if (!u->f) {
         const std::string e = std::strerror(errno);
         delete u;
+        upload_release(static_cast<int64_t>(length));
         return refuse(500, "can't create the file: " + e);
     }
     u->th = std::thread(upload_main, u);

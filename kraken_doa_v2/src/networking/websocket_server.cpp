@@ -936,15 +936,24 @@ void om_send(Res* res, const offmap::Reply& r) {
     res->writeStatus(offmap::status_line(r.code));
     res->writeHeader("X-Content-Type-Options", "nosniff");
     res->writeHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    res->writeHeader("Cross-Origin-Resource-Policy", "same-origin");
     res->writeHeader("Content-Type", r.content_type.empty() ? std::string_view("text/plain; charset=utf-8")
                                                             : std::string_view(r.content_type));
     res->writeHeader("Cache-Control", r.code == 200 && r.cacheable ? "private, max-age=300" : "no-store");
     if (r.code == 503) res->writeHeader("Retry-After", "1");
     res->end(r.body);
 }
-// the Host / Origin check and the token; false = answered
+// the Host / Origin check, the X-Kraken-Offmap header and the token; false =
+// answered. Before anything that could change state or depend on the store: a
+// cross-site page (an <img>, a no-cors fetch: no Origin) can send no custom
+// header, so without the token set it can still not learn which tiles are
+// saved (where the station is) nor take an area's `who` window.
 template <typename Res>
 bool om_allowed(Res* res, uWS::HttpRequest* req) {
+    if (req->getHeader("x-kraken-offmap") != "1") {
+        om_send(res, offmap::Reply{403, "X-Kraken-Offmap: 1 required", "", false});
+        return false;
+    }
     if (!request_allowed(req)) {
         std::cerr << "[WS] Refused cross-origin / unknown-host request (Host: " << req->getHeader("host")
                   << ", Origin: " << req->getHeader("origin") << ") - set KRAKEN_ALLOWED_HOSTS to allow a name" << std::endl;
