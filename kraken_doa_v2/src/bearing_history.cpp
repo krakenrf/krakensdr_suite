@@ -1132,13 +1132,60 @@ Seen seen_of(sqlite3* db) {
 // data: past it the oldest are let go - the segments go newest first, a block is wanted by its neighbours only), and
 // let go with the question. Every other reading as before: a file opened for the call only
 constexpr size_t ARCH_MEMO_MAX = size_t{48} << 20;
+// (review fix: ONE set of a question's open archive files - its NavFiles' readers and the memo's reading share it, each
+// file opened once whatever its readers - and at most QFILES_MAX of them held open by the set: past it the one used
+// longest ago is let go (a reader still in it keeps its own reference until it is done with that file). Before, the
+// memo opened a second handle beside NavFiles', and a question held every file it reached: 400 daily archives = 400
+// handles (macOS' soft limit is 256; a failed open was "not readable")
+constexpr size_t QFILES_MAX = 24;
+struct QFiles {
+    std::map<std::string, std::shared_ptr<arch::File>> m;
+    std::deque<std::string> lru;   // (front: used longest ago)
+    std::set<std::string> bad;     // (not readable: said once a question)
+    // fi opened (its skip set) - nullptr: not readable (said once)
+    std::shared_ptr<arch::File> get(const arch::FileInfo& fi) {
+        if (bad.count(fi.name)) return nullptr;
+        if (auto it = m.find(fi.name); it != m.end()) {
+            lru.erase(std::find(lru.begin(), lru.end(), fi.name));
+            lru.push_back(fi.name);
+            return it->second;
+        }
+        auto f = std::make_shared<arch::File>();
+        std::string oe;
+        if (!f->open(arch::dir_path() + "/" + fi.name, true, &oe)) {
+            read_fail(fi.name, f->last_rc(), oe);
+            bad.insert(fi.name);
+            return nullptr;
+        }
+        f->set_skip(fi.skip);
+        m[fi.name] = f;
+        lru.push_back(fi.name);
+        while (m.size() > QFILES_MAX) {
+            m.erase(lru.front());
+            lru.pop_front();
+        }
+        return f;
+    }
+};
+thread_local QFiles* t_qf = nullptr;
+// the question's set: the first of NavFiles / ArchMemoOn to begin makes it, the others use it
+struct QFilesOn {
+    QFiles own;
+    bool mine;
+    QFilesOn() : mine(t_qf == nullptr) {
+        if (mine) t_qf = &own;
+    }
+    ~QFilesOn() {
+        if (mine) t_qf = nullptr;
+    }
+    QFilesOn(const QFilesOn&) = delete;
+    QFilesOn& operator=(const QFilesOn&) = delete;
+};
 struct ArchMemo {
     bool listed = false;
     std::string store;
     std::vector<arch::FileInfo> files, miss;
     bool complete = true;
-    std::map<std::string, std::unique_ptr<arch::File>> open;
-    std::set<std::string> bad;
     std::map<std::pair<std::string, int64_t>, std::string> data;   // (file, block id) -> its bytes
     std::deque<std::pair<std::string, int64_t>> order;
     size_t bytes = 0;
@@ -1150,6 +1197,7 @@ struct ArchMemo {
 constexpr size_t ARCH_MEMO_ROWS = 8;
 thread_local ArchMemo* t_memo = nullptr;
 struct ArchMemoOn {
+    QFilesOn qf;   // (the question's open files: shared with its NavFiles)
     ArchMemo m;
     ArchMemo* prev;
     ArchMemoOn() : prev(t_memo) { t_memo = &m; }
@@ -1199,27 +1247,23 @@ bool arch_each(int tbl, int64_t track, int64_t lo, int64_t hi, Dec dec, F f, con
         if (!(fi.t1 * k + (k - 1) < lo || (fi.t0 - 60) * k > hi)) {
             arch::File own;
             arch::File* af = nullptr;
-            if (mm) {
-                if (mm->bad.count(fi.name)) {   // (said once a question)
+            std::shared_ptr<arch::File> held;   // (the question's set: held while this file is read)
+            if (t_qf) {
+                held = t_qf->get(fi);   // (not readable: said once a question)
+                if (!held) {
                     ok = false;
                     continue;
                 }
-                auto it = mm->open.find(fi.name);
-                if (it != mm->open.end()) af = it->second.get();
-            }
-            if (!af) {
-                std::unique_ptr<arch::File> up;
-                arch::File* nf = mm ? (up = std::make_unique<arch::File>()).get() : &own;
+                af = held.get();
+            } else {
                 std::string oe;
-                if (!nf->open(dir + "/" + fi.name, true, &oe)) {
-                    read_fail(fi.name, nf->last_rc(), oe);
-                    if (mm) mm->bad.insert(fi.name);
+                if (!own.open(dir + "/" + fi.name, true, &oe)) {
+                    read_fail(fi.name, own.last_rc(), oe);
                     ok = false;
                     continue;
                 }
-                nf->set_skip(fi.skip);   // (round 8, K4: a segment is read once)
-                if (mm) mm->open[fi.name] = std::move(up);
-                af = nf;
+                own.set_skip(fi.skip);   // (round 8, K4: a segment is read once)
+                af = &own;
             }
             std::vector<arch::File::Block> bl;
             if (!af->blocks(tbl, track, lo, hi, &bl)) {
@@ -3777,33 +3821,24 @@ struct Worker {
     }
     // (fix round 1, F1) a question's archive files: each opened once whatever its readers (each_heard_min, sec_mask,
     // each_piece_x) while a NavFiles of the question lives; without one each reader opens its own
+    // (review fix: the files themselves in the question's QFiles - shared with the memo's reading, at most QFILES_MAX
+    // held open; a reader keeps its reference to a file while it reads it)
     struct NavFiles {
-        Worker* w;
-        std::map<std::string, std::unique_ptr<arch::File>> m;
-        std::set<std::string> bad;
-        explicit NavFiles(Worker* w_) : w(w_) { w->nf_ = this; }
-        ~NavFiles() { w->nf_ = nullptr; }
+        QFilesOn qf;
+        explicit NavFiles(Worker*) {}
     };
-    NavFiles* nf_ = nullptr;
-    // fi's file opened (with its skip set): the question's copy, or a new one kept in *own. nullptr: not readable -
-    // said here (once a question)
-    arch::File* qfile(const arch::FileInfo& fi, std::unique_ptr<arch::File>* own) {
-        if (nf_) {
-            if (auto it = nf_->m.find(fi.name); it != nf_->m.end()) return it->second.get();
-            if (nf_->bad.count(fi.name)) return nullptr;
-        }
-        auto af = std::make_unique<arch::File>();
+    // fi's file opened (with its skip set): from the question's set, or a new one. nullptr: not readable - said here
+    // (once a question)
+    std::shared_ptr<arch::File> qfile(const arch::FileInfo& fi) {
+        if (t_qf) return t_qf->get(fi);
+        auto af = std::make_shared<arch::File>();
         std::string oe;
         if (!af->open(arch::dir_path() + "/" + fi.name, true, &oe)) {
             read_fail(fi.name, af->last_rc(), oe);
-            if (nf_) nf_->bad.insert(fi.name);
             return nullptr;
         }
         af->set_skip(fi.skip);
-        arch::File* p = af.get();
-        if (nf_) nf_->m[fi.name] = std::move(af);
-        else *own = std::move(af);
-        return p;
+        return af;
     }
     bool rd_end() {
         rd_left_ = INT64_MAX;
@@ -3993,7 +4028,8 @@ struct Worker {
         // (F8: what the answer needed)
         std::vector<arch::FileInfo> files, miss;
         std::vector<arch::File*> open;
-        std::vector<std::unique_ptr<arch::File>> own;
+        std::vector<std::shared_ptr<arch::File>> own;   // (a file let go once its last block is read - review fix)
+        std::vector<int> pend;
         struct FB {
             size_t fi;
             arch::File::Block b;
@@ -4016,6 +4052,7 @@ struct Worker {
             }
             open.resize(files.size(), nullptr);
             own.resize(files.size());
+            pend.assign(files.size(), 0);
             for (size_t i = 0; i < files.size(); i++) {
                 const auto& fi = files[i];
                 if (fi.idblks > 0 && fi.id_t0 <= hi && fi.id_t1 >= lo) fq.push_back({asc ? std::max(fi.id_t0, lo) : std::min(fi.id_t1, hi), i, false});
@@ -4041,7 +4078,8 @@ struct Worker {
                 return;
             }
             const auto& fi = files[q.i];
-            arch::File* af = qfile(fi, &own[q.i]);
+            own[q.i] = qfile(fi);
+            arch::File* af = own[q.i].get();
             if (!af) {
                 ok = false;
                 return;
@@ -4055,9 +4093,13 @@ struct Worker {
             for (const auto& b : bl)
                 if (trset.count(b.track) && seen.ok(fi, b)) {   // (else the store still holds these pieces)
                     todo.push_back({q.i, b});
+                    pend[q.i]++;
                     any = true;
                 }
-            if (!any) return;
+            if (!any) {
+                own[q.i].reset();
+                return;
+            }
             open[q.i] = af;
             std::sort(todo.begin() + static_cast<std::ptrdiff_t>(bi), todo.end(), border);
             tkeys.clear();
@@ -4191,7 +4233,12 @@ struct Worker {
                 const FB& x = todo[bi++];
                 tnext[x.b.track]++;
                 const auto& fi = files[x.fi];
+                const std::shared_ptr<arch::File> cur = own[x.fi];   // (its last block: the file let go after it)
                 arch::File* af = open[x.fi];
+                if (--pend[x.fi] == 0) {
+                    open[x.fi] = nullptr;
+                    own[x.fi].reset();
+                }
                 if (!af) continue;
                 if (!rd_take(x.b.bytes, frc)) {
                     stop = true;
@@ -5106,7 +5153,8 @@ struct Worker {
         // when the reading reaches it)
         std::vector<arch::FileInfo> files, miss;
         std::vector<arch::File*> open;
-        std::vector<std::unique_ptr<arch::File>> own;
+        std::vector<std::shared_ptr<arch::File>> own;   // (a file let go once its last block is read - review fix)
+        std::vector<int> pend;
         struct FB {
             size_t fi;
             arch::File::Block b;
@@ -5132,6 +5180,7 @@ struct Worker {
                 if (!(miss[i].t1 < lo || miss[i].t0 - 60 > hi)) fq.push_back({key(miss[i]), i, true});
             open.resize(files.size(), nullptr);
             own.resize(files.size());
+            pend.assign(files.size(), 0);
             for (size_t i = 0; i < files.size(); i++) {
                 const auto& fi = files[i];
                 if (fi.t1 < lo || fi.t0 - 60 > hi) continue;
@@ -5156,7 +5205,8 @@ struct Worker {
             }
             const size_t i = q.i;
             const auto& fi = files[i];
-            arch::File* af = qfile(fi, &own[i]);
+            own[i] = qfile(fi);
+            arch::File* af = own[i].get();
             if (!af) {
                 ok = false;
                 return;
@@ -5170,8 +5220,10 @@ struct Worker {
             for (const auto& b : bl)
                 if (seen.ok(fi, b)) {
                     todo.push_back({i, b});
+                    pend[i]++;
                     any = true;
                 }
+            if (!any) own[i].reset();
             if (any) {
                 open[i] = af;
                 std::sort(todo.begin() + static_cast<std::ptrdiff_t>(bpos), todo.end(), border);
@@ -5235,7 +5287,12 @@ struct Worker {
             } else {
                 const FB& x = todo[bpos++];
                 const auto& fi = files[x.fi];
+                const std::shared_ptr<arch::File> cur = own[x.fi];   // (its last block: the file let go after it)
                 arch::File* af = open[x.fi];
+                if (--pend[x.fi] == 0) {
+                    open[x.fi] = nullptr;
+                    own[x.fi].reset();
+                }
                 if (!af) continue;
                 rowsv.clear();
                 bool good;
@@ -5287,7 +5344,7 @@ struct Worker {
         std::vector<arch::FileInfo> files, miss;
         std::map<size_t, std::vector<arch::File::Block>> fblocks;   // file -> its blocks of seconds of the track
         std::set<std::pair<size_t, int64_t>> blocks_done;
-        std::map<size_t, std::unique_ptr<arch::File>> own;          // (without the question's NavFiles)
+        std::map<size_t, std::shared_ptr<arch::File>> own;          // (without the question's NavFiles)
     };
     bool sec_mask(int64_t tr, int64_t m, bool asc, SecMasks& c, uint64_t* out, bool* bad, bool force = false) {
         if (!c.st_done.count(m)) {
@@ -5331,8 +5388,17 @@ struct Worker {
             for (const auto& t : fi.tracks) has = has || (t.id == tr && t.secs > 0);
             if (!has) continue;
             arch::File* af = nullptr;
+            std::shared_ptr<arch::File> held;   // (the question's set: held for this minute only - review fix)
             auto open = [&] {
-                if (!af) af = c.own[i] ? c.own[i].get() : qfile(fi, &c.own[i]);
+                if (!af) {
+                    if (c.own[i]) {
+                        af = c.own[i].get();
+                    } else {
+                        held = qfile(fi);
+                        if (!t_qf) c.own[i] = held;
+                        af = held.get();
+                    }
+                }
                 return af != nullptr;
             };
             auto fb = c.fblocks.find(i);
@@ -6608,9 +6674,9 @@ struct Worker {
             if (b > a) out->push_back({a, b});
         };
         for (const auto& f : miss) add(f);
-        if (nf_)
+        if (t_qf)
             for (const auto& f : files)
-                if (nf_->bad.count(f.name)) add(f);
+                if (t_qf->bad.count(f.name)) add(f);
     }
     // BRG_HIST_RUNS: the stretches of [t0, t1) in which the subject was heard - BRG_HIST_NEXT's "heard" and its joining
     // rule (two neighbouring heard seconds at most gap apart are one run) - oldest first, [a, b) with n heard seconds.
