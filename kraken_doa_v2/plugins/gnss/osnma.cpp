@@ -1834,7 +1834,10 @@ struct Engine::Impl {
         for (const Pk& p : pks) have_key = have_key || p.pkid == nokey_pkid;
         s.kroot_wait_pkid = have_key ? -1 : nokey_pkid;
         for (int sv = 1; sv <= MAX_SVID; sv++)
-            if (osn_last[static_cast<size_t>(sv)] != INT64_MIN && last_sf - osn_last[static_cast<size_t>(sv)] <= 600) s.sv_osnma_10min++;
+            if (osn_last[static_cast<size_t>(sv)] != INT64_MIN && last_sf - osn_last[static_cast<size_t>(sv)] <= 600) {
+                s.sv_osnma_10min++;
+                s.sv_osnma_10min_mask |= uint64_t{1} << sv;
+            }
         s.osnma_sf = hdr_last_T == INT64_MIN ? -1 : hdr_last_T;
         return s;
     }

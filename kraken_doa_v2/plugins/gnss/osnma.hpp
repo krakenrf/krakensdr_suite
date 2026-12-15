@@ -179,6 +179,7 @@ struct Summary {
     // that sent OSNMA in the last 10 min and the newest sub-frame with OSNMA on any satellite
     int kroot_blocks = 0, kroot_nb = 0, kroot_wait_pkid = -1, pkr_blocks = 0, pkr_nb = 0;
     int sv_osnma_10min = 0;
+    uint64_t sv_osnma_10min_mask = 0;            // ... which (bit SVID)
     int64_t osnma_sf = -1;
 };
 
