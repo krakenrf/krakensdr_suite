@@ -6654,8 +6654,11 @@ struct Worker {
             const TrackIvs bt = lane_by_track(lane_runs(s.vfo, t0, t1), t0, t1);
             rd_begin(RUNS_MIN_MAX);
             constexpr int64_t SL = 86400;
-            for (int64_t hi = t1; hi > t0 && !cut; hi -= SL) {
-                const int64_t lo = std::max(t0, hi - SL);
+            // (review fix: the slab edges below t1 on whole minutes - a minute lies whole in one slab. An edge inside a
+            // minute left the minute to the older slab, which reads only the tracks whose runs meet IT: a track whose
+            // first run starts between the edge and the minute's end was never read - its seconds lost, ok true)
+            for (int64_t hi = t1, lo = 0; hi > t0 && !cut; hi = lo) {
+                lo = std::max(t0, floor_div(hi - SL, 60) * 60);
                 const size_t n0 = hm.size();
                 for (const auto& [ltr, iv] : bt) {
                     if (!meets_ivs(iv, lo, hi)) continue;
@@ -6664,8 +6667,8 @@ struct Worker {
                     int64_t from = 0;
                     if (!each_heard_min(ltr, floor_div(a, 60) * 60, floor_div(b - 1, 60) * 60, false, [&, trk = ltr, ivp = &iv](int64_t m, int non, bool ar) {
                             arch_ = arch_ || ar;
-                            // (each minute once: in the slab holding its start - the one holding the oldest slab's start
-                            // there too)
+                            // (each minute once: in the slab holding its start - every slab edge but t0 is a minute's
+                            // start; the minute holding t0 in the oldest slab)
                             if (m < lo && lo > t0) return true;
                             uint64_t keep = 0;
                             for (int k = 0; k < 60; k++)
