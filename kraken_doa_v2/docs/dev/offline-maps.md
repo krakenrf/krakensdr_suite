@@ -604,45 +604,107 @@ MAPS", right after `mapRenderStatus`; the providers in `MAP_PROVIDERS`).
 - `mapRings` counts a saved tile as a loaded one (light map -> dark rings);
   the attribution of a `saved:` layer is its own (`mapAttrDyn` skips the
   provider's dynamic credit).
-- The gate: `offAllowed(pid, lk)` - the provider has `offline`, is not in
-  `OFF_NO` (frozen; keyed by owner: osm, esri for OpenStreetMap's satellite
-  layer, mapbox, google, azure, maptiler, thunderforest, stadia, here, and
-  carto / wikimedia / opentopomap for Custom URLs), and a Custom URL is not
-  on one of their hosts (`offHostNo`: the host after any userinfo, case
-  folded, a trailing dot dropped, the domain or a subdomain of it). Every
-  source request of the engine goes through `offSrcUrl`, which runs the
-  gate again and requires that the source shown is still the run's
-  (provider, layer, the Custom template via its hash); URLs are never passed
-  around or stored.
+- The gate (fix round 1: it works on the address the browser will ask,
+  not on the template's text): `offGateUrl(u)` - `new URL(u)` (a URL the
+  parser refuses is not requested), http(s) only, `hostname` lower case
+  with trailing dots dropped, refused when it is one of `OFF_NO_HOSTS`'
+  registrable domains or a subdomain of one (frozen; [owner key, domain]:
+  OpenStreetMap, Esri / ArcGIS, Mapbox, Google, Microsoft / Azure / Bing,
+  MapTiler, Thunderforest, Stadia, HERE, and Carto / Wikimedia /
+  OpenTopoMap for Custom URLs). `offAllowed(pid, lk)`: the provider has
+  `offline`, is not in `OFF_NO`, and the layer's expanded URLs (zoom 2,
+  x 0 - 2: every `{s}` subdomain, the key filled in) all pass the gate and
+  the mixed-content check - at Save offered, at area creation, at Start /
+  Resume, and before EVERY source request (`offSrcUrl`, which also requires
+  the source the run started from - provider, layer, the Custom
+  template's hash). A source request uses `redirect: 'manual'`: a redirect
+  is never followed (an `opaqueredirect` / 3xx stops the run, "sends the
+  requests on to another address"). The contract named `redirect:
+  'error'`; `manual` was taken because an `error` redirect is a
+  `TypeError` like a network failure - the page could not say why it
+  stopped. URLs are never passed around or stored.
 - Engine: `offStart` / `offGo` / `offPump` / `offMissing` / `offTile` /
   `offPost` / `offFail` / `offEnd`; clock `offT` ({now, wait}: the tests
   replace it). `offSlot` reserves a start at `max(notBefore, nextStart)`
   and sets `nextStart = now + pace`; after the slot a start is re-checked
-  against `notBefore` (a failure that arrived meanwhile). A failure puts the
-  tile back at the front of the queue; Retry-After (seconds or a date,
-  capped at 10 min) when the server exposes it (`Access-Control-Expose-
-  Headers`), else 2 s doubling to 60 s; 5 in a row pause. A source error
-  never makes a no-tile mark. The CORS check: a `TypeError` before any tile
-  succeeded -> the same tile with `mode: 'no-cors'` (one request, paced; not
-  once a run; that first failure is counted, and its back-off set, before
-  the check, which waits for it like any start); it arrives -> stop
-  "CORS", it fails too -> nothing more (the failure is already counted). Posts are retried on 503 / network 4 times (1, 2, 3, 4 s). The
+  against `notBefore` (a failure that arrived meanwhile).
+  Failures (fix round 1, `offFail`): two kinds. A failure of the SOURCE
+  (429, 503, no connection, no answer in 30 s) holds every start: the tile
+  goes back to the front, Retry-After (seconds or a date, capped at 10 min)
+  when the server exposes it (`Access-Control-Expose-Headers`), else 2 s
+  doubling to 60 s by failures in a row. A failure of one TILE (other 5xx,
+  408, a body that is not an image, empty, too large, cut short) waits on
+  its own (`later`: 2 s doubling by its strikes) while the others go on.
+  A tile's 3rd strike sets it aside; a code that is not retryable (any
+  other 4xx, e.g. 400) sets it aside at once. 5 in a row pause, where "in
+  a row" counts every source failure and each tile's FIRST failure - a
+  tile's own retries are its strikes, not counted again (so a few bad
+  tiles at the end of a list don't pause the run). A run whose missing
+  tiles are all set aside ends paused: "n tiles the source would not give
+  (HTTP 400) - Resume tries them again"; Resume clears the strikes. A tile
+  set aside never gets a no-tile mark (a source error never makes one).
+  The bound tested: done within baseline + k x 3 x (pace + step) + 6 s for
+  k bad tiles, each asked at most 3 times. The 30 s limit
+  (`OFF_TIMEOUT`) aborts the request and counts as a source failure.
+  The CORS check (no request of its own: a `no-cors` request cannot
+  refuse a redirect): a `TypeError` before any tile of the run succeeded,
+  once a run, is counted as a source failure; then, if the map shown is
+  the run's source (not a `saved:` layer) and drew a tile of it in the
+  last 60 s, the server answers but a page may not read it - stop "CORS,
+  or a redirect". Posts are retried on 503 / network 4 times (1, 2, 3, 4 s). The
   next `missing` batch is asked only when nothing is out (so the receiver
   never lists a tile still in flight); a receiver that lists the same first
   tile 3 times after storing pauses the run (no endless loop).
-  `who`: sessionStorage `kraken_offmap_who` (per tab, survives a reload);
-  the run: sessionStorage `kraken_offmap_run` - after a reload the same tab
+  `who`: sessionStorage `kraken_offmap_who` (per tab, survives a reload),
+  held by a Web Lock `kraken_offmap_who_<who>` (`offWhoInit`). A browser's
+  Duplicate tab copies sessionStorage: the copy finds the lock held (2.5 s
+  wait), takes a new `who` and forgets the copied run - it never resumes by
+  itself; a reload gets the lock back (the old document released it). No
+  Web Lock API: fails closed (a new `who`, no resume). Every `maptiles*`
+  request carries `X-Kraken-Offmap: 1` (`offHdr`: fetch, POST, the upload
+  XHR); a 403 shows the receiver's own text. The receiver's `who` window
+  is per set: a 409 pauses "Another page is saving from this source right
+  now".
+  The run: sessionStorage `kraken_offmap_run` - after a reload the same tab
   goes on by itself once the first state arrives (a paused one stays
-  paused).
+  paused). The run belongs to its source: a `saved:` layer shown does not
+  pause it (only another source shown, by `offSrcUrl`). The area limit is
+  checked at Start, at Resume and after a token (`offOverLimit`); a row
+  over its source's limit says "too large for this source".
 - Commands: `offCmd(prefix, obj, cb)` with a random 12-character `req`;
   waits for its ack (15 s, then "the receiver did not answer"); while a
   remote sync is applied (`send()` drops) it goes a moment later. Nothing
   changes in the page before the receiver's broadcast.
 - Panel: `offPanelBuild` once, then `offRender` (from `mapUpdateControls`,
   and `offRenderSoon` - 150 ms - from `mapDrawNow` so the counts follow the
-  view; no DOM work in the draw path), each block replaced only when its
-  HTML changed; one delegated click listener (`data-act`, `data-set`,
-  `data-area`). Every third-party text (set / area / file names, attr, why,
+  view; no DOM work in the draw path); a block whose HTML changed is
+  morphed in place (`offMorph`: rows keyed by `data-k`, the same element
+  kept for the same control, so a press across an update acts and the
+  focus stays; focus restored by its `data-act` / `data-area` key). Fold
+  and close are buttons (Tab, Enter / Space); after a dialog the focus
+  goes back to the control that opened it. One delegated click listener
+  (`data-act`, `data-set`, `data-area`). Save is disabled until its ack (a
+  double click makes one area). Save not offered: a "Map source…" button
+  opens Setup Settings on the Map tab. An upload has a Cancel. The free
+  space shown is the receiver's `free_bytes` less its 512 MiB reserve.
+- Every number of the state goes through `offI` / `offN` / `offB` (finite,
+  rounded; else 0) and every text through the one escape helper; a crafted
+  state with HTML in every field draws nothing of it. Only a MANAGED set
+  merges with the built-in layer of the same id (a file named
+  `usgs.topo.mbtiles` is a `saved:` row with its own credit).
+- Drawing per frame allocates nothing (`offDraw`: inline screen math, the
+  dash arrays and label widths cached). Area names go inside the visible
+  outline, clear of the top-left column (`offColR`, measured by a
+  ResizeObserver - not in the draw path), else not drawn. ImageBitmaps are
+  closed on eviction (unused for 1 s) and on purge.
+- A receiver 404 for a tile of an area being saved is asked again only
+  after that area's `done` grew (`t.gate`), through a token bucket of 10 a
+  second (no bursts while viewing a save).
+- The offline notice: with any panel of the top-left column open it moves
+  into that column (`offNoticePlace`, above the panels; not in drive mode,
+  whose `--dv-*` placement stays), so it is never under a panel; with
+  saved sets and none for the layer shown it ends "a saved map is under
+  Layers → Base map". Every third-party text (set / area / file names, attr, why,
   the receiver's refusal text) is escaped or set as text, and loses the
   bidi controls (U+200E/F, U+202A-202E, U+2066-2069: an RTL override made a
   name read as another); names the page sends lose them too.
@@ -689,7 +751,8 @@ MAPS", right after `mapRenderStatus`; the providers in `MAP_PROVIDERS`).
   requests, 20,000 tiles an area, and one clause in its tip ("for this
   receiver's map - not to pass on as a dataset"). Credit from the WMTS
   capabilities: "EOxCloudless https://cloudless.eox.at by EOX IT Services
-  GmbH (Contains modified Copernicus Sentinel data 2016)".
+  GmbH (Contains modified Copernicus Sentinel data 2016 & 2017)" (the
+  2016 layer's own credit; the page shows it so).
 - **LINZ Basemaps** (`linz`: Aerial, Topographic; New Zealand; key
   required). CC BY 4.0; LINZ's attribution page: "Your product must always
   visibly show attribution and link to the LINZ copyright statement and the
@@ -761,6 +824,7 @@ real map source). Scripts in the job's scratch folder (not committed):
 - Suite 7: main's page on the new receiver (no errors), and this page on
   the receiver built from main (suite 0: no Offline maps tool, no errors).
 
-Seen in the screenshots, not changed: the offline notice sits top centre
-and the panel column top left - with the panel open in a narrow pane the
-notice's left part is under the panel (as with Viewshed's panel).
+Fixed in round 1 (seen in the review's screenshots): the offline notice
+sat top centre and, with the panel open in a narrow pane, partly under the
+panel; it now moves into the top-left column whenever a panel is open
+there.

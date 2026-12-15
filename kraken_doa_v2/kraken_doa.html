@@ -27112,7 +27112,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
                           {method: 'POST', cache: 'no-store', headers: offHdr({'Content-Type': blob ? blob.type || 'application/octet-stream' : 'application/octet-stream'}), body: blob || ''});
       } catch (e) { res = null; }
       if (res && res.ok) {
-        r.fails = 0; r.okN++; r.done = Math.min(r.total || Infinity, r.done + 1); r.why = '';
+        // (stored; a post that lands after the run ended or paused leaves its reason alone)
+        r.done = Math.min(r.total || Infinity, r.done + 1);
+        if (offLive(r, g)) { r.fails = 0; r.okN++; r.why = ''; }
         return;
       }
       if (!offLive(r, g)) return;
