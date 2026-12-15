@@ -1928,10 +1928,17 @@ void do_missing(const std::string& set, int64_t area_id, int max, const std::str
         SetP s = find_locked(set);
         Area* a = s && s->usable && s->managed ? area_locked(*s, area_id) : nullptr;
         const int64_t now = steady_ms();
+        // one page saves from a set (a source) at a time: another `who` active on ANY of its areas
+        // in the last ACTIVE_MS (a missing request or a stored tile) -> 409
+        auto other_saving = [&] {
+            for (const auto& b : s->areas)
+                if (now - b.act_ms < ACTIVE_MS && !b.who.empty() && b.who != who) return true;
+            return false;
+        };
         if (!s || !s->usable) refusal = text(404, "no such map set");
         else if (!s->managed) refusal = text(404, "this map set is a file: nothing to save");
         else if (!a) refusal = text(404, "no such area");
-        else if (now - a->act_ms < ACTIVE_MS && !a->who.empty() && a->who != who) refusal = text(409, "another page is saving this area");
+        else if (other_saving()) refusal = text(409, "another page is saving from this map set");
         else {
             if (!(now - a->act_ms < ACTIVE_MS)) g_dirty.store(true);
             a->who = who;

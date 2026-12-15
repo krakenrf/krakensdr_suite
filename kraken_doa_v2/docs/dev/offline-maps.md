@@ -507,9 +507,11 @@ stored only from a `POST ...?none=1`, the page posts it only for a tile
 that the missing list named (one the set did not hold) and that the
 source answered 404 / 204 for, and a post is never retried by the
 receiver. Two posts for one key are applied in arrival order (the last
-wins); only one `who` saves an area at a time (409), so a mark can replace
-a stored tile only if two areas of one set overlap and two pages save them
-at once, each having been told the key was missing.
+wins); only one `who` saves from a set at a time (409 while another `who`
+was active on any of its areas in the last 15 s: a `missing` request or a
+stored tile keeps the window alive), so a mark can replace a stored tile
+only if one page's missing lists for two overlapping areas of the set both
+named the key and the source answered the two requests differently.
 
 **Uploads** go to `offline_maps/.upload-<ms>-<n>.part` (created
 exclusively), are `fdatasync`ed, then looked at once by the writer (415 +
@@ -547,10 +549,11 @@ assistant refused), the loop-thread cadence, scale, the fix round's rules
 (randomized save / kill / stop / remove-by-hand / delete / upload
 sequences for rule 8; several deletions + a stop at a random moment for
 rule 11; every order of five folder operations for rule 9; files from
-elsewhere byte-identical after a look; the reserve on a tmpfs), and an
+elsewhere byte-identical after a look; the reserve on a tmpfs; the `who`
+window per set), and an
 ASan + UBSan build through the suites. Mutant builds (coverage `>=`, a
 shifted level, no wrap, deleting all / no keys, a wrong `done`, no
-throttle, no `who` check, no sniffing, the store on the loop thread, no
+throttle, no `who` check, the old per-area `who` check, no sniffing, the store on the loop thread, no
 journal removal, the old one-deletion flag, no header check, uploads in
 flight not counted, no running sum, no vacuum bound, a read-write first
 look) each make their suite fail (the test record says which did).
