@@ -653,8 +653,10 @@ map - and the tools: Viewshed and Range (a panel of their own) and Replay
   so keep the page open until it is done. It is offered only where the map
   source allows it: USGS, Sentinel-2 cloudless 2016, LINZ, and a custom tile
   URL (your own tile server, or one whose terms allow saving). OpenStreetMap's
-  tile server, Esri, Mapbox, Google, Azure, MapTiler, Thunderforest, Stadia
-  and HERE don't allow it. Or **Add file**: an MBTiles file of raster tiles
+  tile server, Esri, Mapbox, Google, Azure and HERE don't allow it; MapTiler,
+  Thunderforest and Stadia Maps allow it only on paid plans or contracts,
+  with conditions a receiver that shows the maps to other browsers doesn't
+  clearly meet - so it isn't offered for them either. Or **Add file**: an MBTiles file of raster tiles
   you made yourself (QGIS, GDAL), also by copying it into the receiver's
   `offline_maps` folder. Saved maps show up in Layers → Base map.
 
