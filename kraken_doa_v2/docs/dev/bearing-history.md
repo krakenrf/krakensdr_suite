@@ -6351,6 +6351,28 @@ silence)", whatever the audio's Skip silence says.
 **Zoom and pan.** The wheel zooms real time around the pointer's time; ruler drag, right-drag and Shift+wheel pan by the
 s/px of the stretch the pointer is in; pinch as the wheel.
 
+#### The lanes' tail in LIVE; no slot behind the live tail (2026-12-15, the acceptance's F-A / F-B)
+
+Found on a real TEST build: in LIVE an unselected lane's row lagged up to a minute behind the present (the lanes were
+asked once a minute) - live updates came in bursts; and the selected lane had a standing slot of about 2 s between
+the lanes' answer and the graph's live tail, its strip plain there.
+
+- **F-B.** An answer's last seconds were not in the store yet when it was asked. The answer keeps `fin` (the time asked
+  less `BH_LT_LAG`, 3 s). The selected lane's row and the strip's colour (`bhBcSelAt`) take the graph's rows and the live
+  tail from `fin` on, not from the answer's end.
+- **F-A.** `bhLnTailAsk` (a 250 ms tick) asks only the TAIL in LIVE: from the first column the page does not have final
+  (the answer's or the tail's `fin`) to the present. It asks at most every `BH_LN_TAIL` (5 s), on a fixed grid of whole
+  seconds: the store's row while the answer's columns are at most 3 s, else about the answer's column.
+  - Form: a receiver with the axis gets one segment `S<a>_<b>_<n>:S:<n>`; an older one gets the uniform form, at least
+    16 columns (begun earlier to have them).
+  - `bhLnOnTail` merges the answer into `bhLn.tail`: the columns from its start replaced, the tail cut to the view.
+  - Every lane row and the Earlier lane draw the tail over the answer (`bhLnTailImg`, on the axis with Hide silence).
+  - The view is no longer asked again each minute while a tail follows the present. It is asked again when the view
+    changes, when a segment list changes shape, or when the tail would pass `BH_LN_TAILMAX` columns (a tab hidden a
+    long while).
+  - Nothing is asked while the tab is hidden, the window is not shown, or in PAST.
+- 804a3c4a has no lanes at all (no `BRG_HIST_LANES` in that binary), so there is nothing to follow there.
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite
