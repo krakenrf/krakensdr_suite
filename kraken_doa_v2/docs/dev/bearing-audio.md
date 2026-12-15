@@ -1500,15 +1500,27 @@ audio line under the selected lane (one place for the audio on the timeline).
   stations the user hears when playing.
 - **The question** (`baWaveFeed` / `baWaveAsk` / `baWaveOnAnswer`): the view and
   a quarter more each side, about a column a device pixel (at most 2000: at
-  2560 ratio 2 a column is ~2 device pixels); asked again when the view leaves
-  that, when its columns are much coarser than a question now would give,
-  past the answer's `final` every 2 s while following the present
-  (`BA_LANE_LIVE`; slower while final stands still), and with a back-off (1 s
-  doubling to 8 s) while the answer is not all known. Debounced as the line
-  was (`BA_LANE_DEB` 300 ms, at most `BA_LANE_MAXW` 1 s after the view began
-  to move); one out at a time (lost after 5 s), the newest view waits. The
-  strip has NO timer of its own: the timeline's draw (its LIVE cadence) calls
-  it, it draws the cached answer for the view given, and asks when needed.
+  2560 ratio 2 a column is ~2 device pixels; a whole number of ms a column, the
+  columns on its multiples from the epoch); asked again when the view leaves
+  that, when its columns are much coarser than a question now would give, and
+  with a back-off (1 s doubling to 8 s) while the answer is not all known.
+  Debounced as the line was (`BA_LANE_DEB` 300 ms, at most `BA_LANE_MAXW` 1 s
+  after the view began to move); one out at a time (lost after 5 s), the
+  newest view waits.
+- **LIVE** (merged with the timeline's one cadence, bearing-history.md "LIVE:
+  one cadence"): the strip has NO timer of its own - `bhLiveTick`'s `bhDraw`
+  draws it with the graph's own view end, from the cached answer. Its pixels
+  are on a grid fixed in time (multiples of a device pixel's ms), each
+  column's edge on the device pixel where the graph shows the same time (the
+  graph's image is placed exactly, without smoothing - the same rounding): the
+  strip moves with the graph, its content does not shimmer. Past the answer's
+  `final` only the TAIL is asked - from the answer's last column before its
+  final on, on the same columns - every `BA_LANE_LIVE` (1 s; doubling while
+  final stands still), and put into the answer: nothing the page has is asked
+  again. A pixel wholly past the store's final is "not known" (hatched): no
+  audio is drawn that the store has not confirmed. A PAST view whose end is
+  past the final asks every 5 s (`BA_WAVE_PAST`). The known end therefore moves
+  in the store's commit steps (HOLD 2 s, COMMIT 1 s): measured below.
 - **An older receiver** (no `audio.env`, e.g. 804a3c4a): the strip is there,
   in the same place, the blocks of the line's source (`baLineOf`: the lanes'
   `aud` columns, else `BRG_AUD_Q` for the track) drawn as "level not kept";

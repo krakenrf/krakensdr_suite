@@ -5641,6 +5641,9 @@ and a second early every ~11 s. What moves when in LIVE now:
   against the receiver's own rows.
 - The sub-lanes' newest ticks (`bhLtIdSample`): the map's talkers (2 Hz, age <= 1 s) for the live VFO, as seconds
   after the traces answer's time (`BH_LT_ID_LAG` 10 s back), until the next traces answer holds them.
+- (Merged with tl-wave: the audio line is the waveform strip above the lane - bearing-audio.md "The waveform strip",
+  LIVE. A receiver with the envelope: the strip's own `BRG_AUD_ENV` tail past its final every 1 s, drawn by this
+  cadence's `bhDraw`; an older receiver: the line's source below, unchanged.)
 - The audio line past the lanes' columns: its own `BRG_AUD_Q` from the columns' known end, asked every 1 s in LIVE
   (`BA_LANE_LIVE`, was 2 s; through `baQPump`, one at a time). Its known end moves in the receiver's commit steps
   (~1-2 s, up to 4 s).
