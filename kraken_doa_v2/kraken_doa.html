@@ -51860,6 +51860,7 @@ function baWaveAsk() {
   if (baWaveFly && now - baWaveFly.at < BA_WAVE_LOST) return;   // (asked when its answer comes)
   if (!ws || ws.readyState !== 1) return;   // (asked again by the next draw after the reconnect: baReconnect)
   W.done = true;
+  baWaveSF = null;   // (the receiver keeps one envelope question a page: the segmented one out is replaced - no answer)
   baWaveFly = {req: ++baWaveReq, h: W.h, t0: W.t0, t1: W.t1, cols: W.cols, key: W.key, tail: W.tail, at: now};
   baWaveSent++;
   ws.send(`BRG_AUD_ENV:${baWaveFly.req}:${W.h}:${W.t0}:${W.t1}:${W.cols}`);   // (transport level, as BRG_AUD_Q)
@@ -52079,6 +52080,7 @@ function baWaveAskS() {
   // the draw asks again on the subject's own layout, or on the uniform one)
   if (bhSil.ans && (bhSil.ans.gs !== bhSilSubj() || bhSil.ans.conn !== bhSil.conn)) { baWaveSW = null; return; }
   baWaveSW = null;
+  baWaveFly = null;   // (the receiver keeps one envelope question a page: the uniform one out is replaced - no answer)
   baWaveSF = {req: ++baWaveReq, h: W.h, sq: W.sq, key: W.key, at: now};
   baWaveSent++;
   ws.send(`BRG_AUD_ENV:${baWaveSF.req}:${W.h}:${W.sq.s}:S:${W.sq.n}`);
