@@ -46113,8 +46113,20 @@ function bhSilCapShown() { return !!bhStatus && +bhStatus.axis >= 1; }
 // Hide silence in force: switched on, the receiver can, the recording's timeline shown (a file keeps its own axis)
 function bhSilOn() { return !!bhUi.sil && bhSilCapShown() && !bhRpView() && bhModeNow() === 'live' && opMode === 'coherent'; }
 // the axis of the view (t1, span) on g's plot, or null (the uniform one: the callers' own formula)
+// the runs kept, if they are the graph subject's on this connection - else null, except while the runs of the subject
+// are on their way (asked, or about to be: the old layout stays drawn, no flash) or, after a reconnect, the new status
+// has not come yet (nothing can be asked before it); a refusal or a lost question (bhSil.err, until runs come): the
+// uniform axis
+function bhSilAns() {
+  const A = bhSil.ans;
+  if (!A || (A.gs === bhSilSubj() && A.conn === bhSil.conn)) return A;
+  const f = bhSil.fly;
+  if (bhSil.err) return null;
+  if (bhSil.t || (f && f.conn === bhSil.conn && performance.now() - f.at < BH_SIL_LOST)) return A;
+  return A.conn !== bhSil.conn && A.gs === bhSilSubj() && !bhIdCapKnown() ? A : null;
+}
 function bhAxOf(g, t1, span) {
-  if (!bhUi.sil || !bhSil.ans || !bhSilOn()) { bhSil.empty = false; return null; }
+  if (!bhUi.sil || !bhSilAns() || !bhSilOn()) { bhSil.empty = false; return null; }
   const mh = g.y1 - g.y0, C = bhSil.axC, lv = bhSilLiveSig();
   if (C && C.t1 === t1 && C.span === span && C.mh === mh && C.y0 === g.y0 && C.v === bhSil.ver && C.lv === lv && C.j === bhUi.silg) return C.ax;
   const T0 = performance.now(), lay = bhSilLay(t1 - span, t1, mh);
@@ -46510,7 +46522,7 @@ function bhSilRender() {
     t = (on ? 'Hide silence is ON (H): only' : 'Hide silence (H): show only') + ' the stretches in which the graph\'s subject (the selected lane, the filter\'s frequency or the picked ID) was heard, one after the other at one scale; ' +
         'a squiggle marks each hidden stretch (point at it: how long; press it: the playhead to the next heard). Bursts closer than ' + g + ' are kept together (View: Join bursts closer than). ' +
         'The other lanes show what falls in these stretches - their activity in a hidden stretch is hidden with it. While it is on, playing skips the hidden stretches (whatever Skip silence says); the view, the zoom and LIVE keep their meaning';
-    const A = bhSil.ans, L = bhSil.lay;
+    const A = bhSilAns(), L = A ? bhSil.lay : null;
     if (on && A && A.gapU > A.gap) t += `. The receiver joined bursts up to ${bhSilDur(A.gapU)} apart (too many in this view)`;
     if (on && L && L.joined > 0) t += `. Silences up to ${bhSilDur(L.joined)} are shown to fit the width`;
     if (on && A && A.res > 1) t += '. The heard parts are whole minutes here (a long view): zoom in for the seconds';
@@ -46618,7 +46630,7 @@ function bhSilSkipTick(now) {
     // (the next heard: the stretch after the break, else - a break to the view's end - the next run the receiver gave)
     let b = null;
     for (let j = i + 1; j < A.n; j++) if (A.P[j].k === 'h' || A.P[j].k === 'u') { b = A.P[j].a; break; }
-    if (b === null && bhSil.ans) for (const r of bhSil.ans.runs) if (r[0] >= p.a) { b = r[0]; break; }
+    if (b === null && bhSilAns()) for (const r of bhSil.ans.runs) if (r[0] >= p.a) { b = r[0]; break; }
     if (b === null) b = p.b;
     const a = Math.max(t, p.a);
     if (!(b > a)) return false;
@@ -52011,6 +52023,9 @@ function baWaveAskS() {
   if (baWaveSF && now - baWaveSF.at < BA_WAVE_LOST) return;   // (asked when its answer comes)
   if (!ws || ws.readyState !== 1) return;
   if (bhSilPend()) { baWaveST = setTimeout(baWaveAskS, 100); return; }   // (after the view's runs)
+  // (a layout of another subject's or connection's runs, kept while the subject's are on their way: never asked on it -
+  // the draw asks again on the subject's own layout, or on the uniform one)
+  if (bhSil.ans && (bhSil.ans.gs !== bhSilSubj() || bhSil.ans.conn !== bhSil.conn)) { baWaveSW = null; return; }
   baWaveSW = null;
   baWaveSF = {req: ++baWaveReq, h: W.h, sq: W.sq, key: W.key, at: now};
   baWaveSent++;
