@@ -285,7 +285,17 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   s (their subframes found again). Cut
   5-50 ms at 5 a second for 30 s: the fix in 21 of 26 s, 5.0 satellites (10 of
   26, 2.3 before); at 20 a second for 60 s (21 s of 60 cut): 17 of 38 s (0
-  before). A gap upstream of the host (heimdall's) isn't told: three or more
+  before). Calibration bursts (heimdall's noise source, ~1.05 s every 301 s
+  in coherent mode): a span the host flags (`Host::calibrating()`, wire CAL)
+  is coasted exactly as a told gap - loops frozen, NCOs running, no lock or
+  C/N0 verdict, the navigation decoders told of erasures (`bad_`, epoch()).
+  The key-window tap capture (bursts at 162.4 / 463.5 s found by their power
+  step; the offline host's `--cal 162.40:163.50,463.45:464.55`): flagged, E21
+  (35-38 dB-Hz) keeps its lock through both - one half-cycle slip after the
+  first -, no row lost, the fix 13 throughout; unflagged (as on a tap
+  capture), E21 / E26 / E27 / E15 lose their secondary code at each burst,
+  E21 is reacquired at 164 s, E15's row goes lost, the fix 13 -> 11. A gap
+  upstream of the host (heimdall's) isn't told: three or more
   satellites lost within one loss window count as one (`gap_within`, the
   monitor's and the spoofing checks' question "was there a gap lately").
 - **Doppler bound**: once a fix knows the oscillator's offset, a find whose

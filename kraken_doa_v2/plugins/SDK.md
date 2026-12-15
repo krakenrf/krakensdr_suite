@@ -366,6 +366,9 @@ time through a 1 s pipe and drops what doesn't fit, as kraken_doa does (X = 2:
 the plugin has half the CPU); `--cpu-pace X` does the same on a clock of the
 process's own CPU time (a machine X times slower than this one, repeatable on a
 busy host) - the summary prints the input dropped and the largest lag.
+`--cal T0:T1,...` flags those spans of the input (seconds) as calibration
+noise - `Host::calibrating()` true, as live for heimdall's noise-source bursts
+(wire CAL); a tap capture's own bursts are otherwise unflagged.
 
 **Retuning.** A decoder that searches for its signal beyond the VFO (the
 cells plugin looks for an LTE / NR carrier up to 20 MHz away) sets `.tunes =
