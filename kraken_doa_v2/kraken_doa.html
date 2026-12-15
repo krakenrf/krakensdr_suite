@@ -43606,10 +43606,12 @@ function bhLnSubAt(g, Y) {
 // (the plot's width; with the lanes' bearings asked over more than 2 h at most 1000 columns - the receiver reads the lanes'
 // histograms per minute there: TL_AXIS_WIRE 2e)
 // (never finer than the store's rows - bhRowS: a column narrower than a row holds a value only where a row's time falls,
-// every lane a comb of 1 px stripes; a column of whole rows is drawn across all its pixels)
+// every lane a comb of 1 px stripes; a column of whole rows is drawn across all its pixels) - but never under 16: the
+// receiver's uniform form takes 16..2000 (cols < 16 gets no answer, on every receiver); a column narrower than a row is
+// then drawn from the row's time (bhLnImg: a heard row across all its pixels)
 function bhLnColsOf() {
   const g = bhGeom(), rows = Math.max(1, Math.floor(Math.ceil(bhRange()[2]) / bhRowS()));
-  return Math.max(Math.min(16, rows), Math.min(bhBcAsk() && bhRange()[2] > 7200 ? 1000 : 2000, Math.round(g.R.x1 - g.R.x0), rows));
+  return Math.max(16, Math.min(bhBcAsk() && bhRange()[2] > 7200 ? 1000 : 2000, Math.round(g.R.x1 - g.R.x0), rows));
 }
 // Hide silence: the segment list the lanes are asked with (the axis' shown stretches, a column a CSS pixel, at most 2000 -
 // 1000 with the lanes' bearings over a real span over 2 h, as bhLnColsOf);
@@ -43816,14 +43818,25 @@ function bhLnImg(L, flt) {
   const n = A.cols, w = (A.t1 - A.t0) / n, cv = document.createElement('canvas');
   cv.width = 1; cv.height = n;
   const x = cv.getContext('2d'), im = x.createImageData(1, n), d = im.data, bg = bhLnRgb('#0b0f14'), B = L.blocks;
+  // (the uniform form's columns narrower than a row - its 16 columns' minimum: a heard row drawn across all its pixels -
+  // a column with no row's time in it takes the heard column it follows within a row; never over a column not known)
+  const rs = bhRowS();
+  let act = L.act, pk = P;
+  if (!A.sg && w < rs) {
+    act = L.act.slice(); pk = P ? P.slice() : null;
+    for (let i = 0, h = -1; i < n; i++) {
+      if (L.act[i] > 0) { h = i; continue; }
+      if (h >= 0 && L.act[i] === 0 && (i - h) * w < rs) { act[i] = L.act[h]; if (pk) pk[i] = P[h]; }
+    }
+  }
   let j = 0;
   for (let i = 0; i < n; i++) {
     const tc = A.sg ? bhLnColMid(A, i) : A.t0 + (i + 0.5) * w;
     while (j < B.length && B[j].t1 <= tc) j++;
-    const b = j < B.length && B[j].t0 <= tc ? B[j] : null, a = L.act[i], o = 4 * (n - 1 - i);
+    const b = j < B.length && B[j].t0 <= tc ? B[j] : null, a = act[i], o = 4 * (n - 1 - i);
     let r = 0, g = 0, bl = 0, al = 0;
-    if (b && P && P[i] >= 0 && a > 0 && !(flt && b.track !== flt)) {
-      [r, g, bl] = bhBrgRgb(P[i], a / 255);
+    if (b && pk && pk[i] >= 0 && a > 0 && !(flt && b.track !== flt)) {
+      [r, g, bl] = bhBrgRgb(pk[i], a / 255);
       al = 255;
     } else if (b) {
       const c = bhLnRgb(b.k ? BH_LN_MERGED : b.mhz !== null ? bhLnTint(b.mhz) : BH_LN_MERGED);
