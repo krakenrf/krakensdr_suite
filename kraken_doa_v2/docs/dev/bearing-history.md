@@ -6283,10 +6283,20 @@ shown by position (the graph) and in the tips; the colours only add.
 - Every lane's row: a column with a block, heard (`act` > 0) and a known bearing (`pk`, the lanes' answer) is
   `bhBrgRgb(pk, act / 255)`, opaque; a column recorded but not heard stays as before (plain), not known stays hatched,
   a block dimmed by the filter stays dimmed (`bhLnImg`, its key `:c`). The bearings are asked WITH the lanes'
-  question (`BRG_HIST_LANES:...:P<frame>` with the graph's frame, `bhLnAsk`) - never a question of their own; an
+  question (`BRG_HIST_LANES:...:P<frame>` with the graph's frame, `bhLnAsk`) - up to 2 h never a question of their own; an
   answer whose `pkf` is not the frame asked, or not the frame shown, is not drawn (`bhLnPkOk`) and the lanes are asked
-  again when the frame changes (`bhSetFrame`, `bhLnStale`'s `pkq`). Over 2 h the question asks at most 1000 columns
-  (`bhLnColsOf`).
+  again when the frame changes (`bhSetFrame`, `bhLnStale`'s `pkQ`). The receiver's lanes share ONE read bound for
+  their bearings (TL_AXIS_WIRE 2e), so the cost rule (`bhLnPkQ`, `BH_LN_PK_ALL` = 2 h of the time asked): up to 2 h
+  every lane's with the lanes (`P<f>`); over 2 h the lanes' question carries only the selected lane's (`P<f>.<vfo>`,
+  the whole bound to itself, at the lanes' full columns - none when no VFO lane is selected; another selection asks the
+  lanes again), and every lane's come in a coarse question of their own (`bhLnPcAsk` / `bhLnOnPc`, `bhLn.pc`): uniform
+  over the lanes' answer's hull, `cols <= min(1000, span / 60)` (the receiver's minute level), one out at a time,
+  again when the answer, the frame or - following the present - `BH_LN_EVERY` moves it on. A coarse column colours the
+  heard columns of the lanes' answer it holds (`bhLnPcOf`): the heard seconds of that minute only. `---` (nothing heard
+  or the bound spent - `cut:true`) inside a heard column leaves it in the lane's plain heard colour, never as not
+  heard; a cut of the bearings alone says nothing over the lanes (the "only since" note is the blocks' cut: `from` >
+  `t0`). The LIVE tail (`bhLnTailAsk`) asks every lane's `P<f>` (seconds of span: no cost). `bhLnColsOf` asks the full
+  columns (up to 2000) whatever the bearings.
 - The selected lane past the lanes' answer (and over an answer without bearings): its heard rows from the graph's own
   peaks (`bhLnRowsImg(H, dark, 'c' | 'o')`: `bhBrgRgb(pk * 360 / cols, on / 255)`); the LIVE tail (`bhLt`, the newest
   rows from the live frames) the same way from the tail's own peak and heard share.

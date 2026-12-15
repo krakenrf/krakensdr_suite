@@ -6086,7 +6086,7 @@ let bhSil = {ans: null, fly: null, t: null, again: false, hold: {}, ver: 0, axC:
 // last (lab: a press on one filters), each frequency's tint (tint: the same frequency the same tint while the page is
 // open), the lanes' images (img), the closed decimators seen (seen)
 let bhLn = {ans: null, list: [], sig: '', req: 0, fly: null, again: false, t: null, at: -1e9, sent: 0, err: '', off: 0, lab: [], tint: new Map(),
-            img: new Map(), seen: new Set(), builds: 0, shown: [], tail: null, tfly: null, tat: -1e9, tsent: 0, timg: new Map()};
+            img: new Map(), seen: new Set(), builds: 0, shown: [], tail: null, tfly: null, tat: -1e9, tsent: 0, timg: new Map(), pc: null, pfly: null, psent: 0};
 // the Export dialog prefilled by a lane's menu ({val: 'L<vfo>' | a track, label, fresh}: bhLnExport, drRender)
 let bhXPre = null;
 let bhClkW = null;   // (the question the playhead's moment waits for {key, q, at, n}: the lobe plot says "waiting" after 300 ms - bhClkWait)
@@ -43619,7 +43619,7 @@ function bhLnSubAt(g, Y) {
 // then drawn from the row's time (bhLnImg: a heard row across all its pixels)
 function bhLnColsOf() {
   const g = bhGeom(), rows = Math.max(1, Math.floor(Math.ceil(bhRange()[2]) / bhRowS()));
-  return Math.max(16, Math.min(bhBcAsk() && bhRange()[2] > 7200 ? 1000 : 2000, Math.round(g.R.x1 - g.R.x0), rows));   // (16: the receiver's least)
+  return Math.max(16, Math.min(2000, Math.round(g.R.x1 - g.R.x0), rows));   // (16: the receiver's least)
 }
 // Hide silence: the segment list the lanes are asked with (the axis' shown stretches, a column a CSS pixel, at most 2000 -
 // 1000 with the lanes' bearings over a real span over 2 h, as bhLnColsOf);
@@ -43627,7 +43627,7 @@ function bhLnColsOf() {
 function bhLnSegWant() {
   if (!bhSilOn() || bhSilPend()) return bhLn.ans && bhLn.ans.sg && bhSilPend() ? bhLn.ans.sg : null;
   const [, t1, span] = bhRange(), A = bhAxOf(bhGeom(), t1, span);
-  return A ? bhSilSegs(A, bhBcAsk() && span > 7200 ? 1000 : 2000, 1, 1, bhRowS()) : null;
+  return A ? bhSilSegs(A, 2000, 1, 1, bhRowS()) : null;
 }
 function bhLnShape(sq) { const S = sq.segs; return S.map((x, i) => (i ? x.a : '') + '_' + (i < S.length - 1 ? x.b : '')).join(','); }
 function bhLnColSeg(A, i) {
@@ -43660,12 +43660,12 @@ function bhLnStale() {
   const sq = bhLnSegWant();
   if (sq || A.sg) {
     if (!sq || !A.sg) return true;
-    if (bhBcAsk() && A.pkq !== BH_FRAME_CODE[bhLiveFrame()]) return true;   // (Bearing colours: as the uniform one's)
+    if (bhBcAsk() && A.pkQ !== bhLnPkQ(sq.segs[sq.segs.length - 1].b - sq.segs[0].a)) return true;   // (Bearing colours: as the uniform one's)
     if (bhLive()) return (performance.now() - A.got >= BH_LN_EVERY && !bhLn.tail) || bhLnShape(A.sg) !== bhLnShape(sq);
     return A.sg.s !== sq.s;
   }
   if (Math.abs((A.t1 - A.t0) - Math.ceil(span)) > 2 || A.cols !== bhLnColsOf()) return true;
-  if (bhBcAsk() && A.pkq !== BH_FRAME_CODE[bhLiveFrame()]) return true;   // (Bearing colours: the lanes' bearings not asked, or in another frame)
+  if (bhBcAsk() && A.pkQ !== bhLnPkQ(Math.ceil(t1) - Math.floor(bhRange()[0]))) return true;   // (Bearing colours: the lanes' bearings not asked, in another frame or of another lane - bhLnPkQ)
   // (following the present: asked again each BH_LN_EVERY - and at once when its end is not where the present has
   // moved it since (the end asked - the receiver may round the answer's to a column): a view brought to now from the past, same span - next heard reaching now - kept the past's lanes
   // up to a minute, a lane follow waiting on them)
@@ -43695,27 +43695,83 @@ function bhLnAsk() {
   const sq = bhLnSegWant();
   if (sq) {
     // (Bearing colours: the lanes' bearings on the segment list too - P<frame>, the segments' columns as act's)
-    const pkf = bhBcAsk() ? BH_FRAME_CODE[bhLiveFrame()] : -1;
-    bhLn.fly = {req: ++bhLn.req, at: now, t0: sq.segs[0].a, t1: sq.segs[sq.segs.length - 1].b, cols: sq.n, sg: sq, pkf, askR: bhNow()};
+    const pkQ = bhLnPkQ(sq.segs[sq.segs.length - 1].b - sq.segs[0].a), pkf = pkQ ? BH_FRAME_CODE[bhLiveFrame()] : -1;
+    bhLn.fly = {req: ++bhLn.req, at: now, t0: sq.segs[0].a, t1: sq.segs[sq.segs.length - 1].b, cols: sq.n, sg: sq, pkf, pkQ, askR: bhNow()};
     bhLn.at = now;
     bhLn.sent++;
-    send(`BRG_HIST_LANES:${bhLn.req}:${sq.s}:S:${sq.n}` + (pkf >= 0 ? ':P' + pkf : ''));
+    send(`BRG_HIST_LANES:${bhLn.req}:${sq.s}:S:${sq.n}` + (pkQ ? ':' + pkQ : ''));
     return;
   }
   const [t0, t1] = bhRange(), cols = bhLnColsOf(), a = Math.floor(t0), b = Math.ceil(t1);
   if (!(b > a)) return;
   // (Bearing colours: every lane's bearings with the lanes - P<frame>, the graph's frame; never a question of its own)
-  const pkf = bhBcAsk() ? BH_FRAME_CODE[bhLiveFrame()] : -1;
-  bhLn.fly = {req: ++bhLn.req, at: now, t0: a, t1: b, cols, pkf, askR: bhNow()};
+  const pkQ = bhLnPkQ(b - a), pkf = pkQ ? BH_FRAME_CODE[bhLiveFrame()] : -1;
+  bhLn.fly = {req: ++bhLn.req, at: now, t0: a, t1: b, cols, pkf, pkQ, askR: bhNow()};
   bhLn.at = now;
   bhLn.sent++;
-  send(`BRG_HIST_LANES:${bhLn.req}:${a}:${b}:${cols}` + (pkf >= 0 ? ':P' + pkf : ''));
+  send(`BRG_HIST_LANES:${bhLn.req}:${a}:${b}:${cols}` + (pkQ ? ':' + pkQ : ''));
 }
 // LIVE: the lanes' TAIL - every BH_LN_TAIL, from the first column the page does not have final (the answer's or the
 // tail's: BH_LT_LAG before it was asked) to the present, on a fixed grid of whole seconds (w: the answer's column, at
 // least the store's row - bhRowS); merged into bhLn.tail (bhOnLanes). Every lane row and the Earlier lane known to
 // within BH_LN_TAIL + BH_LT_LAG of the present, never by asking the whole view again. Nothing while the window is not
 // shown, the tab hidden, PAST, a question of the lanes out.
+// Bearing colours, the cost rule (TL_AXIS_WIRE 2e; the receiver's lanes share ONE read bound for their bearings): up to
+// 2 h every lane's bearings with the lanes, at their columns ('P<f>'); over 2 h the lanes' question carries only the
+// selected lane's ('P<f>.<vfo>': the whole bound to itself - full resolution, none without a VFO lane selected) and
+// every lane's come in a coarse question of their own (bhLnPcAsk). span: the time asked (a segment list's hull)
+const BH_LN_PK_ALL = 7200;
+function bhLnPkQ(span) {
+  if (!bhBcAsk()) return '';
+  const f = BH_FRAME_CODE[bhLiveFrame()];
+  if (!(span > BH_LN_PK_ALL)) return 'P' + f;
+  const L = bhUi.flt ? null : bhLnSel();
+  return L && !L.earlier && Number.isInteger(L.vfo) && L.vfo >= 0 && L.vfo <= 15 ? 'P' + f + '.' + L.vfo : '';
+}
+// ... the coarse question: every lane's bearings over the lanes' answer's hull (uniform), columns at least 60 s wide
+// (cols <= min(1000, span / 60): the receiver reads the lanes' histograms per minute), one out at a time, asked after the
+// lanes' answer and again when that answer, the frame or (following the present) BH_LN_EVERY moves it on. A column of
+// its pk colours the heard columns of the lanes' answer it holds (bhLnPcOf) - a lane's heard seconds only; '---' (not
+// known: the shared bound spent - cut) leaves them in the lane's plain heard colour
+function bhLnPcWant() {
+  const A = bhLn.ans;
+  if (!A || !bhBcAsk() || !(A.t1 - A.t0 > BH_LN_PK_ALL) || bhRpView() || bhModeNow() !== 'live' || opMode !== 'coherent') return null;
+  const a = Math.floor(A.t0), b = Math.ceil(bhLive() ? Math.max(A.t1, bhNow()) : A.t1);
+  return {a, b, cols: Math.max(16, Math.min(1000, Math.floor((b - a) / 60))), pkf: BH_FRAME_CODE[bhLiveFrame()]};
+}
+function bhLnPcAsk() {
+  const W = bhLnPcWant(), P = bhLn.pc, now = performance.now();
+  if (!W || !bhShown() || !bhLnCapKnown() || !(ws && ws.readyState === 1) || (bhLn.pfly && now - bhLn.pfly.at < BH_Q_LOST)) return;
+  const cw = (W.b - W.a) / W.cols;
+  if (P && P.pkf === W.pkf && Math.abs(P.t0 - W.a) <= cw && (bhLive() ? now - P.got < BH_LN_EVERY && W.b - P.t1 <= BH_LN_EVERY / 1000 + cw : Math.abs(P.t1 - W.b) <= cw)) return;
+  bhLn.pfly = Object.assign({req: ++bhLn.req, at: now}, W);
+  bhLn.psent++;
+  send(`BRG_HIST_LANES:${bhLn.pfly.req}:${W.a}:${W.b}:${W.cols}:P${W.pkf}`);
+}
+function bhLnOnPc(m) {
+  const f = bhLn.pfly;
+  bhLn.pfly = null;
+  if (+m.cols !== f.cols || +m.pkf !== f.pkf) return;
+  const lanes = new Map();
+  for (const l of (Array.isArray(m.lanes) ? m.lanes.slice(0, 64) : [])) if (l && Number.isInteger(l.vfo) && l.vfo >= 0 && l.vfo < 64) { const p = bhLnPk(l.pk, f.cols); if (p) lanes.set(l.vfo, p); }
+  const t0 = Number.isFinite(+m.t0) ? +m.t0 : f.a, t1 = Number.isFinite(+m.t1) && +m.t1 > t0 ? +m.t1 : f.b;
+  bhLn.pc = {t0, t1, cols: f.cols, pkf: f.pkf, lanes, earlier: m.earlier && typeof m.earlier === 'object' ? bhLnPk(m.earlier.pk, f.cols) : null, cut: !!m.cut, got: performance.now()};
+  bhLn.img.clear();
+  bhDrawSoon();
+}
+// a lane's bearings from the coarse answer at the lanes' answer's columns (null: none - over 2 h only, in the frame shown)
+function bhLnPcOf(L, A, w) {
+  const C = bhLn.pc;
+  if (!C || C.pkf !== BH_FRAME_CODE[bhLiveFrame()] || !(A.t1 - A.t0 > BH_LN_PK_ALL)) return null;
+  const p = L.earlier ? (L.key === 'E' ? C.earlier : null) : C.lanes.get(L.vfo);
+  if (!p) return null;
+  const out = new Int16Array(A.cols).fill(-1), cw = (C.t1 - C.t0) / C.cols;
+  for (let i = 0; i < A.cols; i++) {
+    const k = Math.floor(((A.sg ? bhLnColMid(A, i) : A.t0 + (i + 0.5) * w) - C.t0) / cw);
+    if (k >= 0 && k < C.cols) out[i] = p[k];
+  }
+  return out;
+}
 function bhLnTailOn() { return bhLive() && !!bhLn.ans && !document.hidden; }
 function bhLnTailAsk() {
   const A = bhLn.ans, now = performance.now();
@@ -43746,6 +43802,8 @@ setInterval(() => {
   if (bhLn.tfly && performance.now() - bhLn.tfly.at >= BH_Q_LOST) bhLn.tfly = null;
   if (bhLn.fly && performance.now() - bhLn.fly.at >= BH_Q_LOST) { bhLn.fly = null; bhLn.err = 'The receiver did not answer for the lanes - asked again'; bhDrawSoon(); }
   if (bhShown() && !document.hidden && bhLnCapKnown() && !bhLn.fly && !bhLn.t && bhLnStale()) bhLnAsk();
+  if (bhLn.pfly && performance.now() - bhLn.pfly.at >= BH_Q_LOST) bhLn.pfly = null;
+  if (bhShown() && !document.hidden) bhLnPcAsk();
 }, 5000);
 // this connection's status: the lanes asked once it says the receiver has them (and dropped when it says it has not)
 function bhLnOnStatus() {
@@ -43764,6 +43822,7 @@ function bhLnVfoSig() { return (bhStatus && bhStatus.vfos || []).map(x => x.vfo 
 // its own times, so a view moved meanwhile shows it where it belongs, the rest not known until the next answer
 function bhOnLanes(m) {
   if (m && bhLn.tfly && m.req === bhLn.tfly.req) { bhLnOnTail(m); return; }
+  if (m && bhLn.pfly && m.req === bhLn.pfly.req) { bhLnOnPc(m); return; }
   const f = bhLn.fly;
   if (!f || !m || m.req !== f.req) return;
   bhLn.fly = null;
@@ -43790,7 +43849,7 @@ function bhOnLanes(m) {
   const E = m.earlier && typeof m.earlier === 'object' ? {blocks: bhLnBlocks(m.earlier.blocks), act: bhLnCols(m.earlier.act, cols), aud: typeof m.earlier.aud === 'string' ? bhLnCols(m.earlier.aud, cols) : null, pk: pkOf(m.earlier)} : null;
   // (fin: up to where its columns are final - what the store held when asked; the tail, and for the selected lane the
   // graph's rows, from there on - BH_LT_LAG)
-  bhLn.ans = {req: m.req, t0, t1, q1: f.t1, cols, from: Number.isFinite(+m.from) ? +m.from : t0, cut: !!m.cut, ok: m.ok !== false, lanes, earlier: E, got: performance.now(), now: bhNow(), sg, pkf, pkq: f.pkf,
+  bhLn.ans = {req: m.req, t0, t1, q1: f.t1, cols, from: Number.isFinite(+m.from) ? +m.from : t0, cut: !!m.cut, ok: m.ok !== false, lanes, earlier: E, got: performance.now(), now: bhNow(), sg, pkf, pkq: f.pkf, pkQ: f.pkQ,
               fin: Math.min(t1, Number.isFinite(f.askR) ? Math.floor(f.askR - BH_LT_LAG) : t1)};
   bhLn.tail = null; bhLn.timg.clear(); bhLn.tfly = null;
   for (const l of lanes) if (!l.now) bhLn.seen.add(l.vfo);
@@ -43798,6 +43857,7 @@ function bhOnLanes(m) {
   bhLn.img.clear();
   bhLn.sig = '';
   if (bhLn.again) bhLnWant(0, true);
+  bhLnPcAsk();   // (over 2 h: every lane's bearings, coarse)
   // (a follow waiting for the lanes: tried with the first answer whose span holds its time - an answer asked before the
   // view moved to it does not, and would give it up)
   if (bhLn.follow) { const F = bhLn.follow, ft = F.tr ? F.t : F.a; if (ft >= t0 - 1 && ft <= t1 + 1) { bhLn.follow = null; if (F.tr) bhLnFollowTrack(F.tr, F.t, true); else bhLnFollowRun(F.a, F.b); } }
@@ -43836,6 +43896,7 @@ function bhLnOnTail(m) {
 // a refusal (over 400 days, a malformed form): said on the lanes; asked again with the next view or minute
 function bhLnRefused(m) {
   if (bhLn.tfly && m && m.req === bhLn.tfly.req) { bhLn.tfly = null; return; }
+  if (bhLn.pfly && m && m.req === bhLn.pfly.req) { bhLn.pfly = null; return; }
   if (!bhLn.fly || m.req !== bhLn.fly.req) return;
   bhLn.fly = null;
   bhLn.err = 'The receiver could not give the lanes' + (typeof m.err === 'string' && m.err ? ' (' + m.err + ')' : '');
@@ -43890,11 +43951,11 @@ function bhLnRgb(hex) { const n = parseInt(hex.slice(1), 16); return [n >> 16 & 
 function bhLnImg(L, flt) {
   const A = bhLn.ans;
   if (!A || !L.act) return null;
-  const P = bhBcOn() && L.pk && bhLnPkOk() ? L.pk : null;
+  const w = (A.t1 - A.t0) / A.cols;
+  const P = !bhBcOn() ? null : L.pk && bhLnPkOk() ? L.pk : bhLnPcOf(L, A, w);   // (over 2 h the others' coarse - bhLnPcAsk)
   const key = L.key + ':' + flt + (P ? ':c' : '');
   let I = bhLn.img.get(key);
   if (I) return I;
-  const w = (A.t1 - A.t0) / A.cols;
   // (the uniform form's columns narrower than a row - its 16 columns' minimum: a heard row drawn across all its pixels -
   // a column with no row's time in it takes the heard column it follows within a row; never over a column not known)
   const rs = bhRowS();
@@ -44125,7 +44186,7 @@ function bhLnDraw(c, g, H, t1, span) {
     c.restore();
   }
   // what is not known, said once over the lanes (the receiver's limit, a part not readable, a refusal / no answer)
-  const note = bhLn.err || (A && A.cut ? 'Lanes: only since ' + bhTime(A.from, false, true) + ' (the receiver\'s limit)' : A && !A.ok ? 'Lanes: some of the recording is not read yet (hatched)' : '');
+  const note = bhLn.err || (A && A.cut && A.from > A.t0 ? 'Lanes: only since ' + bhTime(A.from, false, true) + ' (the receiver\'s limit)' : A && !A.ok ? 'Lanes: some of the recording is not read yet (hatched)' : '');
   if (note && g.L.rows.length) {
     c.font = '10px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle';
     const tw = c.measureText(note).width, y = g.L.rows[0].y0 + g.L.rh / 2;
