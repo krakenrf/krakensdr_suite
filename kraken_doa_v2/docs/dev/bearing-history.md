@@ -6250,6 +6250,60 @@ VFOs (`bhLnVfoSig`) asks the lanes again, debounced (`bhLnOnStatus`).
 **F7.** `bhRpDrawHead` still named the removed earlier row's `old`: every draw of an open file threw (found by
 t_file's no-page-error checks on the tip; the cleanup's smoke test had opened no file).
 
+#### Bearing colours (2026-12-15, work order TL_COLOR)
+
+The user: "add some coloring into the timeline like we have with 'bearing colors' ... identify from the spectrum
+immediately any transmissions that stand out". A switch **Bearing colours** in the window's View menu (`#bh-bc`,
+remembered in `kraken_bh` as `bc`, ON by default; a record without it is on). It is the page's own: it sends nothing
+to the receiver and never touches the spectrum's `BIN_DOA` switch. Its legend is the spectrum's ring (`binDoaRing`)
+with the frame's words (N E S W from north, F R B L relative) and a line saying which frame
+(`#bh-bc-frame`).
+
+**One mapping, the spectrum's.** `bhBrgRgb(b, s)` -> `[r, g, b]` is THE colour function: `b` a bearing in degrees as
+the timeline shows it (0..359, the frame of the graph), `s` a strength 0..1 (a column's heard share, a row's level).
+Its hue is `bhBrgHue(b) = binDoaHue(360 - b)` - the spectrum colours the MUSIC angle (anticlockwise), the timeline a
+clockwise bearing (`bearing_history.cpp frame()`: relative k = 360 - DoA), so a transmitter has the SAME colour in the
+spectrum and on the timeline whenever the timeline shows the frame the spectrum colours by (relative; from north on a
+station with no heading - measured on a real build: below). In another frame (from north with a heading) the hue is
+the bearing as the timeline shows it, and the legend says "Colours from north (frame) - the spectrum colours relative
+bearings". Every coloured part calls it (the lanes, the selected lane's rows and live tail, the waveform strip through
+`bhBrgCss`, the graph through the table `bhBcLut` built from `bhBcRgb()`); the lobe, the peak line, the map's
+playhead, the ID sub-lanes and the overview keep their colours.
+
+**Readability.** The full-strength colour is `binDoaLut` (HSL l 0.55) except hues 230-262 (blue: down to 2.41:1 on
+the lanes' `#0b0f14`), lifted toward white in 1 % steps just to 3:1 - same hue, lighter; 327 of 360 hues are exactly
+the spectrum's (largest channel change 34). This is where "one mapping" and "3:1" meet: the timeline's blues are a
+little lighter than the spectrum's. Strength scales the colour by `0.4 + 0.6 s` (full at s = 1): the faintest column
+(a second heard) still has HSL saturation >= 0.62, never grey. Colour-blind users lose nothing: the bearing is still
+shown by position (the graph) and in the tips; the colours only add.
+
+**What is coloured, with the switch on.**
+- Every lane's row: a column with a block, heard (`act` > 0) and a known bearing (`pk`, the lanes' answer) is
+  `bhBrgRgb(pk, act / 255)`, opaque; a column recorded but not heard stays as before (plain), not known stays hatched,
+  a block dimmed by the filter stays dimmed (`bhLnImg`, its key `:c`). The bearings are asked WITH the lanes'
+  question (`BRG_HIST_LANES:...:P<frame>` with the graph's frame, `bhLnAsk`) - never a question of their own; an
+  answer whose `pkf` is not the frame asked, or not the frame shown, is not drawn (`bhLnPkOk`) and the lanes are asked
+  again when the frame changes (`bhSetFrame`, `bhLnStale`'s `pkq`). Over 2 h the question asks at most 1000 columns
+  (`bhLnColsOf`).
+- The selected lane past the lanes' answer (and over an answer without bearings): its heard rows from the graph's own
+  peaks (`bhLnRowsImg(H, dark, 'c' | 'o')`: `bhBrgRgb(pk * 360 / cols, on / 255)`); the LIVE tail (`bhLt`, the newest
+  rows from the live frames) the same way from the tail's own peak and heard share.
+- The waveform strip (`baWaveDraw`): each envelope column in the colour of the selected lane's bearing at its time
+  (`bhBcSelAt()`: the lanes' `pk`, else the graph's rows, else the live tail's), one path a colour; where no bearing is
+  known the strip's own colour.
+- The graph (`bhImage(..., hk)`): hue from the bin's bearing, brightness from the count - one hue x level table
+  (`bhBcLut`, 360 x 256 words: level 0 the old palette's floor, then floor + (full - floor) x (0.15 + 0.85 (q/255)^0.7));
+  several bins in a pixel take the strongest bin's colour. The live tail's image (`bhLtImg`) the same. The bearing
+  strip beside the graph: its bars in the bins' colours (`bhBcPattern`).
+
+**Off**: every pixel as before - the same questions (no `P`), the same images (t_off: the graph, the waterfall and the
+overview identical pixel for pixel with the base page, at 1600 x 1000 and 2560 x 1440 dpr 2).
+
+**A receiver without `"axis"`** (804a3c4a; the receiver before the lanes' bearings): no `P` question reaches it
+(`bhBcAsk()` = on and `bhStatus.axis >= 1`); the selected lane, the strip and the graph are coloured from the graph's
+own peaks, the other lanes stay plain; the switch's title says the other decimators' colours come with the receiver
+update.
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite
@@ -9948,3 +10002,44 @@ L3 (nothing else broke):
 Ports of checks: none needed - the histogram's 5 s refresh, the lanes' minute and every question kind are
 unchanged; the checks that assumed the 5 s refresh (t2_rc's "twice", the budgets' question counts) still hold. The
 copied suites' Chromium / receiver ports outside 29500-29549 were moved into it (sequential runs only).
+
+### The window as a timeline: Bearing colours (2026-12-15; work order TL_COLOR, from 904fb038, merged tl-base3-s1)
+
+The user: colour the timeline "like we have with 'bearing colors'" to spot transmissions that stand out. The page only
+(the receiver's `"axis"` / `:P<frame>` / `"pk"` wire was already in 904fb038). Design: "Bearing colours" in the
+timeline section above. Tests (scratch `ud/`, ports 29700-29749; outputs carry the commit on line 1):
+
+| test | receiver | page | result | path (ud/) |
+|---|---|---|---|---|
+| t_bc (new): lanes at 1366 / 1600 / 2560 dpr 2 max in LIVE and PAST and under the filter, the strip, the graph (table, `bhImage`, canvas, the bearing strip), a frame change (P1, an answer in a stale frame not drawn), an answer in the wrong frame, no `"axis"` (no P; the selected lane and the strip from the graph's peaks, the other lanes' pixels unchanged by the switch), 804a3c4a's wire (no lanes), the switch (real press, Space, remembered, old / damaged records, the base page reading ours), questions per view change on = off, the live tail (the lanes' answer 5 min short), contrast, the legend | fake (`fake_bc.js`: `axis`, `pk` from the tracks) | 8fcc6eec | 90/90 - every coloured pixel read from the canvas against a truth written from the contract (`__bcTruth`) | fk/t_bc.py, out/t_bc.txt |
+| t_off (new): colours off = the base, pixel for pixel (`#bh-hist`, `#bh-wf`, `#bh-ov`), the same questions; on differs and asks P0; off again identical | fake, frozen clock | 8fcc6eec vs 904fb038; 3afa01c4 vs 69cdb5bb | 16/16, 16/16 | fk/t_off.py, out/t_off.txt, out/t_off_m.txt |
+| t_real (new): two FM transmitters (fb.py keyed scene, az 60 at +50 kHz on D0, az 210 at -250 kHz on D1): the spectrum's MUSIC az (BIN_DOA on, median of 90-108 keyed frames) and the trace's pixel; the page's lanes question asked again on a second socket = the truth string, every lane column's pixel against it; one transmitter one colour; the graph's lit pixels | 904fb038's C++ (`kdtl_c`) | 8fcc6eec | 1600 x 1000 and 2560 x 1440 dpr 2: all passed. D0: spectrum 60.0 deg -> hue 300, timeline 300 deg -> hue 300, pixels' hues 300.0 / 300.0; D1: 210.0 -> 150, 150 -> 150, pixels 149.9 / 149.5 | e2e/t_real.py, out/t_real_new.txt |
+| t_real old | 804a3c4a (`kdtl_c804`) | 8fcc6eec | no `"axis"`, no P question, the selected lane = the graph's peaks (19/19, 98/98 rows), the title's sentence | out/t_real_old.txt |
+| budgets (reviewer B's rb_budget + `bhLnDraw` / `bhImage` / `baWaveDraw` timed alone), 5 layouts up to 2560 x 1440 dpr 2 max | fake | 8fcc6eec on vs 904fb038 | no step over 5 ms (scrub max 4.2 / 4.2 ms, drag max 2.3 / 3.0); `bhLnDraw` max 0.6 / 0.7 ms; `bhImage` at 2560 dpr 2 median 1.8 / 1.6 ms (x20, max 2.2 / 1.8) | fk/bc_budget.py, out/budget_mine.txt, out/budget_base.txt |
+| TRUE (the live worker's t_lt_true, + the colours: the tail image's pixel at each row's peak = the answer image's for the row) | 904fb038's C++ | 3afa01c4 | colours on 27/27 rows, off 34/34: cells identical, pixels identical (max channel diff 0); on: 0 of 27 in the old palette, off: 34 of 34 | L/t_lt_true.py, L/out/tt_m_fm_d1_bc*.txt |
+| L/t_live (the live worker's contract, 90 s runs: small / max / phone, D1 keyed, 804a3c4a small) | 904fb038's C++, 804a3c4a | 3afa01c4 | 68 of 74; the 6 failures are C3 "audio_known", see below | L/out/t_live_m.txt |
+| t_live_fb (ua's, copied) | fake | 3afa01c4 | 18/18 | out/t_live_fb.txt |
+| t_wave (ub's, copied; colours on and BCOFF=1) | fake | 3afa01c4 | 89/90 on, 89/90 off | out/t_wave.txt |
+| t_wave_rx (ub's, copied; the strip against the receiver's own BRG_AUD_ENV, colours on) | 904fb038's C++ / 804a3c4a | 3afa01c4 | 1600 and 2560 max PASS / PASS | out/t_wave_rx*.txt |
+| t_bc and t_real again on the merge (two checks ported: the strip's pixel X on the merged base's fixed time grid, `baWaveG.fr`; the switch's "nothing sent" allows LIVE's own 1-s `BRG_AUD_ENV` tail; t_real's graph check skips the amber marks) | fake / 904fb038's C++ | 3afa01c4 | t_bc 90/90; t_real 1600, 2560 max, 1366: all passed, one colour per transmitter (hues 300 / 150 both sides, pixels within 0.6 deg) | out/t_bc_m.txt, out/t_real_new_m.txt |
+| tk's fake suites (copied): t_p1 14, t_p2 19, t_p3 31, t_ln 33, t_map 23, t_rng 23, t_ids 34, t_flt_ids 3, t_retune_fb 6, t_from 8, t_nok 9, t_ids_s3 6, t_play_pick 5, t_follow_fb 9, t_pinch_fb 6, t_file 19 | fake | 3afa01c4 | all passed, no port needed | tk/out/g*_summary.txt |
+| budgets again on the merge | fake | 3afa01c4 on vs 69cdb5bb | no step over 5 ms (scrub max 4.3 / 4.2 ms at 2560 dpr 2, drag max 3.0 / 2.5); `bhLnDraw` max 0.6 / 0.5 ms; `bhImage` x20 at 2560 dpr 2 median 1.6 / 1.4 ms | out/budget_m_*.txt |
+
+Ports of checks: t_wave's "the DRAWN strip agrees with its columns" counted the strip's `--spec` purple; with the
+colours on a column with a bearing is that bearing's colour - it now counts the colour of `baWaveG.hu` (within 10 deg
+of hue under a range's light tint), the rest unchanged; the off run is the original check and passes. Not mine:
+t_wave's "a view standing still in PAST: no question in 3 s" fails on the merged base's own page too (69cdb5bb: 1
+of 3 runs passed, BA_WAVE_PAST asks the strip's tail every 5 s when the view's end is past the final). L/t_live's C3
+"audio_known" measures the old audio line (`baLaneDraw`'s lanes' `aud` columns / `baLane`), which a receiver with the
+envelope no longer draws (the waveform strip replaces it - `baLaneDraw` returns into `baWaveDraw`): its known end
+moves once a minute on the merged base's page too (L/out/t_live_b3.txt).
+
+Pictures looked at (ud/fk/shots): lanes_1366x768 (D0 red / yellow / green by the three tracks' bearings, D1 green,
+the strip above D0 coloured the same); viewpop_1600x1000 and legend_view (the switch, its ? tip, the ring N up E
+right, "Colours from north - the spectrum colours relative bearings"); strip_* (the envelope coloured by D0's
+bearing, D1's strip one colour); graph_2560x1440_max (the cells in the bearing's colour, the strip beside the graph
+in the bins' colours); old_axisless_* (only the selected lane coloured, D1 plain); phone_live / phone_past (D0 red
+then yellow-green, the strip the same, sub-lanes keep their own colours); real_c_spectrum_on (the spectrum's trace
+and waterfall magenta at 446.05 and green at 445.75, D0's lane magenta, D1's green - the same colours);
+real_c_past / real_c_d1 (PAST, D1 selected: its strip green); real_o_old (804a3c4a: D0 magenta from the graph, D1
+plain).
