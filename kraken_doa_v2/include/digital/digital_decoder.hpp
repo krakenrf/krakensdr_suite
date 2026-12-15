@@ -162,6 +162,13 @@ using VideoHandler = std::function<void(const VideoFrameReport&)>;
 // the decoder's worker thread.
 using TuneHandler = std::function<std::string(double rf_hz)>;
 
+// A plugin's request for a longer stream for its packets (kp::Host::
+// keep_stream: seconds; 0 = withdrawn - also when its process ends), and the
+// question what the VFO keeps now (want_s < 0). Returns the seconds of stream
+// kept for the VFO's packets (0 = none yet) - the answer the plugin gets
+// (OPTION stream_kept). Called on the decoder's worker thread.
+using KeepHandler = std::function<double(const std::string& plugin, double want_s)>;
+
 // What a plugin reports about a trunked system (kp::Host::trunk_system ...
 // call, checked against the kp::wire::TRUNK_* limits), and the engine's own
 // RESET when that state goes stale - trunk_event.hpp. plugin = the plugin
@@ -259,10 +266,12 @@ public:
     // internal streams of this block (Auto detect, wanted_streams()), copied
     // with it - one queue entry, so the 1 s cap bounds them too. n = 0 with
     // aux: the VFO has no samples this block (the beamformer held them back),
-    // its internal streams still go - they must stay continuous
+    // its internal streams still go - they must stay continuous.
+    // cal: the block is heimdall's noise-source calibration (or the retune
+    // hold), not the antennas - the plugins learn it as kp::Host::calibrating()
     void push(const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, uint64_t pos = NO_POS,
               const std::complex<int16_t>* mc = nullptr, int mc_m = 0, int bw_hz = 0, const AuxStream* aux = nullptr,
-              size_t naux = 0);
+              size_t naux = 0, bool cal = false);
     static constexpr float MC_SCALE = 8192.0f;   // = kp::wire::MC_SCALE
     // a multichannel plugin runs on the VFO's own stream (the pipeline then
     // hands every antenna over; one on an internal stream: StreamWant::mc)
@@ -270,7 +279,7 @@ public:
     // Synchronous processing (offline tests; threaded = false)
     void process(const std::complex<float>* x, size_t n, float rate_hz, double rf_hz, uint64_t pos = NO_POS,
                  const std::complex<int16_t>* mc = nullptr, int mc_m = 0, int bw_hz = 0,
-                 const AuxStream* aux = nullptr, size_t naux = 0);
+                 const AuxStream* aux = nullptr, size_t naux = 0, bool cal = false);
 
     // --- Auto detect's internal streams (StreamWant) ---
     // at most this many widths at once (a VFO in Auto detect)
@@ -308,6 +317,9 @@ public:
     // Retune requests of plugins that declare kp::Info::tunes (DecimatorManager)
     void set_tune_handler(TuneHandler h);
     std::string deliver_tune(double rf_hz);
+    // A plugin's request for a longer packet stream (KeepHandler: the VFO's TalkerDoa)
+    void set_keep_handler(KeepHandler h);
+    double deliver_keep(const std::string& plugin, double want_s);
     // Trunked-system reports (TrunkHandler)
     void set_trunk_handler(TrunkHandler h);
     void deliver_trunk(const std::string& plugin, trunk::PluginEvent&& ev);
@@ -374,6 +386,7 @@ private:
     SpatialHandler spatial_handler_;
     VideoHandler video_handler_;
     TuneHandler tune_handler_;
+    KeepHandler keep_handler_;
     TrunkHandler trunk_handler_;
     std::atomic<bool> want_array_{false};
     std::atomic<bool> array_only_{false};   // nothing but array plugins: push() only ticks
@@ -409,6 +422,7 @@ private:
         int bw = 0;                              // the VFO's bandwidth (push's bw_hz)
         std::vector<AuxBlock> aux;               // internal streams (push's aux)
         double dur = 0;                          // seconds of signal (the queue's cap)
+        bool cal = false;   // heimdall's calibration noise (kp::Host::calibrating)
     };
     std::atomic<bool> want_mc_{false};
     std::mutex q_mu_;

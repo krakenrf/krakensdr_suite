@@ -8,15 +8,18 @@ apps the way `run.sh` does on Linux.
 
 ## Quick start
 
-1. **USB driver (once per dongle).** Windows needs the WinUSB driver for the
+1. **USB driver (once).** Windows needs the WinUSB driver for the
    KrakenSDR's five RTL2832U tuners. Download [Zadig](https://zadig.akeo.ie),
    plug in the KrakenSDR, then in Zadig: *Options > List All Devices*, pick
    **Bulk-In, Interface (Interface 0)** (USB ID `0BDA 2838`), driver **WinUSB**,
-   *Replace Driver* (or *Install Driver*). Repeat for each of the five entries
-   (the list shows one per tuner). Do NOT replace the driver of interface 1, and
-   on the KrakenSDR Wideband variant leave the moRFeus LO (`10C4 EAC9`) on
-   Windows' own HID driver. Ordinary RTL-SDR dongles (no KrakenSDR, see
-   *Ordinary RTL-SDR dongles* in README.md) need the same driver, once each.
+   *Replace Driver* (or *Install Driver*). Doing this for one tuner is enough:
+   the list shows one entry per tuner, but Windows installs the driver for the
+   USB ID, so the other tuners (and dongles plugged in later with the same ID)
+   get it too. Do NOT replace the driver of interface 1, and on the KrakenSDR
+   Wideband variant leave the moRFeus LO (`10C4 EAC9`) on Windows' own HID
+   driver. Ordinary RTL-SDR dongles (no KrakenSDR, see *Ordinary RTL-SDR
+   dongles* in README.md) need the same driver; most have the same USB ID and
+   are covered already, one with another ID needs its own Zadig run.
 2. **Build.** Double-click `build_windows.bat` (or run it in a terminal). The
    first run installs [MSYS2](https://www.msys2.org) into `C:\msys64` if it is
    not there (no administrator rights needed; ~1 GB with the compilers), then
@@ -259,6 +262,14 @@ librtlsdr fork and its tools, libusb). Pass the folder on with the package
 
 ## Troubleshooting
 
+- **"Build FAILED"**: the build runs one job per CPU thread, and a failing
+  job's error can scroll up above the jobs still running (the decoder
+  plugins). `build_windows.bat` then builds the failed part again one job at
+  a time, so its error is the last thing above "ABORTED". If the error says
+  out of memory, or the build succeeds only one job at a time, use fewer
+  jobs: `set JOBS=2` before `build_windows.bat`. An MSYS2 installed some time
+  ago keeps its old compiler; update it in the "MSYS2 UCRT64" shell with
+  `pacman -Syu` (twice, if it closes the first time), then build again.
 - **"No RTL-SDR devices found" / "no WinUSB driver"**: install WinUSB with Zadig
   (step 1). A dongle opened by another program (SDR#, a second heimdall) is busy:
   WinUSB lets only one program open a device.

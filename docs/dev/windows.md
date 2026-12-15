@@ -23,7 +23,8 @@ launcher `krakensdr.exe` (repo root, from `windows/krakensdr.cpp`).
   launcher, a TLS cert, the git guards); `run.bat` = `krakensdr.exe` (run.sh's
   job); `windows/package.sh` -> `dist/KrakenSDR-windows/` + .zip (portable,
   runs without MSYS2). Dongles need the WinUSB driver (Zadig, interface 0 of
-  each RTL2832U `0BDA:2838`)
+  an RTL2832U `0BDA:2838`; one Zadig run covers every tuner with that USB ID,
+  as Windows binds the driver by hardware ID)
 - `krakensdr.exe`: Windows Terminal split (`wt -w krakensdr new-tab ... ;
   split-pane -H ...`, the tmux layout) or two console windows; supervisors
   (`__supervise`, crash -> restart after RESTART_DELAY; no restart loop on

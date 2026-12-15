@@ -12,8 +12,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   8091 packets - spectrum, waterfall, VFO, decoder, DoA, the 📡 DF panel.
   Catalogue IN THE PLUGINS: `plugins/<id>/tools/testsignals.json` (a list;
   format + how to add one: plugins/SDK.md *Test transmissions for the debug
-  playback*). 56 entries in 33 catalogues (2026-11-21, `make_testsignal.py
-  --check --plugins plugins`; the five trunk scenes - p25, dmr, nxdn, tetra,
+  playback*). 91 entries in 38 catalogues (2026-12-14, `make_testsignal.py
+  --check --plugins plugins`; gnss 22 of them, inmarsat_aero 5,
+  inmarsat_c 2; the five trunk scenes - p25, dmr, nxdn, tetra,
   mpt1327 `*-trunk-*` - since 2026-11-20) - EVERY decoder:
   acars, vdl2, ais, aprs, dstar, nxdn, ysf, tetra, mpt1327, ils (VOR), analog_id (two: the
   CTCSS tones + `analog-ids-six`, radio IDs), radar,
@@ -28,7 +29,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   tempest (four), beacon121 (two, 2026-11-21), morse (two, 2026-11-27:
   `morse-ardf-sprint`, `morse-mixed-emissions`), m17 (three, 2026-12-04:
   `m17-three-stations`, `m17-late-encrypted-packet`, `m17-takeover`; 68
-  entries in 37 catalogues that day)
+  entries in 37 catalogues that day), gnss (22: an open sky and a spoofer
+  per system, CW / chirp jammers, the OSNMA forgery - *GNSS*)
 - The entry's commands (its `vfo.opts` as `DIGITAL_OPT:0:<decoder>.<key>:<value>`,
   then `commands`) are taken from the CATALOGUE as it is when the playback
   starts (`catalogue_commands` in playback.cpp), the cache sidecar's copy
@@ -82,7 +84,12 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   connection loop - active: data_client disconnected, `playback::read()`
   instead of `receive_data` into the same parser (so every header path is
   the real one); a switch either way breaks out and clears the raw buffer.
-  Not connected to heimdall at startup = playback still works. A playback
+  Not connected to heimdall at startup = playback still works - but the
+  saved settings (the station's static location among them) are replayed
+  only on the first heimdall connection (`apply_persisted_settings`) or
+  when a playback stops: until then the station is unknown and
+  PLAYBACK_GEN places a scene at 0, 0 (a test kraken_doa without heimdall:
+  play + stop any entry once first - the gnss e2e, 2026-10-23). A playback
   never outruns the pipeline: before each packet the thread waits while
   the raw buffer holds >= `PLAYBACK_MAX_QUEUED` 16 packets (a file has no
   deadline) - a machine too busy for 2.4 MHz x 5 antennas in real time

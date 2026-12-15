@@ -15,7 +15,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   gets the VFO's complex baseband at `sample_rate`; `kp::Host`: fact / event /
   valid / audio (8 kHz) + audio_channel (whose talker channel - Voice to
   Text) / voice_state / freq_error / verbose / voice_wanted /
-  time / log, map_point / table_* / message / raw (data log) / talker +
+  time / log, calibrating (heimdall's noise-source bursts / the retune
+  hold: wire CAL 11, see *GNSS*), map_point / table_* / message / raw (data log) / talker +
   talker_end (DoA per radio, see *DoA per talker*) / station / tune
   (retune request, `Info::tunes` plugins only - see *LTE / 5G NR Cell
   Decoder*) / table_detail (a table row's label / value lines) / rf_hz +
@@ -26,7 +27,14 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   `--rf HZ` or the sidecar's `rf_hz`) / option_choices (an option's list
   known only at run time - dab's programmes - as value / label pairs, wire
   OPTION_CHOICES 42; *Digital decoders* has the host side; the offline test
-  prints the final lists) / trunked systems, for trunk following
+  prints the final lists) / keep_stream + stream_reach_s (a longer stream
+  for the plugin's packets, up to 30 s: wire STREAM_KEEP 50 ->
+  `DigitalDecoder::deliver_keep` -> `TalkerDoa::keep_stream`, answered by the
+  OPTION `stream_kept=S` - a host-only key in `kp::wire::HOST_OPTIONS`;
+  withdrawn when the process ends; the grant rule `kp::stream_grant` is
+  shared with the offline host, which also drops packets older than its
+  stream less the receiver's lead (1.75 s) and the channel filter's run-in;
+  a plugin that never asks keeps exactly its old behaviour; doa-per-talker.md *Late packets*) / trunked systems, for trunk following
   (2026-11-20; `Info::trunking`, `--info` "trunking", `list_json`
   "trunking"): trunk_system (`kp::TrunkSystem` key / name / site / control,
   wire TRUNK_SYSTEM 43), trunk_channel / control_channel / grant_end

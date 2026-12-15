@@ -143,6 +143,7 @@ the pane tab and the "Pick on map" button is the same symbol).
 | `pager` `phone` | a device / pager, a cell |
 | `sos` `paw` `mic` | a SAR beacon, a wildlife collar, a broadcast; `mic` also a transmission still on the air in the Transcription panel (Live text, 2026-11-20; `hourglass` once it ended, its final coming) |
 | `car` `person` | a vehicle, a person (map search) |
+| `satellite` | a GNSS satellite (the gnss plugin's talkers: a body, two solar panels, a dish; 2026-12-03). The gnss plugin's jammers, CW lines, in-band signals and spoofer are `warn` |
 
 The kinds in the last rows are what the DF panel's talker list and the map
 search show for each kind of transmitter (`rdfIcon`, `SRCH_KIND_IC`).

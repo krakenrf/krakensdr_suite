@@ -80,7 +80,16 @@ build_app() {
         warn "CLEAN=1 - running 'make clean' first"
         make clean >/dev/null 2>&1 || true
     fi
-    make -j"$JOBS"
+    # A failed parallel build prints the error somewhere above the output of
+    # the jobs still running (kraken_doa: the decoder plugins, minutes of
+    # it), so it scrolls out of sight. Built again one job at a time, only
+    # what failed is redone and its error is the last thing printed.
+    if ! make -j"$JOBS"; then
+        [[ "$JOBS" != "1" ]] || die "${name} build failed - the error is above"
+        warn "${name}: the build failed - building again one job at a time, so the error is shown last"
+        make -j1
+        warn "${name}: built one job at a time - the parallel build failed (out of memory? set JOBS=2)"
+    fi
     popd >/dev/null
     [[ -f "$dir/$binary" ]] || die "${name} build finished but '$binary' is missing"
     ok "${name} built -> ${dir#$ROOT/}/$binary"
@@ -153,7 +162,7 @@ echo
 say "${GRN}Build complete.${RST}"
 echo "   Start everything with:  ${BOLD}run.bat${RST}  (or krakensdr.exe; krakensdr.exe stop stops it)"
 echo
-warn "Each KrakenSDR tuner needs the WinUSB driver once (Zadig, https://zadig.akeo.ie):"
-echo "     Options > List All Devices, pick each 'Bulk-In, Interface (Interface 0)' with USB ID"
-echo "     0BDA 2838, driver WinUSB, Replace Driver (5 times for a KrakenSDR). See WINDOWS.md."
+warn "The KrakenSDR tuners need the WinUSB driver once (Zadig, https://zadig.akeo.ie):"
+echo "     Options > List All Devices, pick one 'Bulk-In, Interface (Interface 0)' with USB ID"
+echo "     0BDA 2838, driver WinUSB, Replace Driver - once covers all tuners. See WINDOWS.md."
 echo "     Check with: librtlsdr\\build\\src\\rtl_test.exe -t"

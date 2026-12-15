@@ -48,9 +48,11 @@ plugins/
 ├── ism/                  ISM band devices (433 MHz etc.) in the whole 2.4 MHz: a burst detector,
 │                         each burst decimated to 240 kHz, OOK / FSK demodulator, slicers and 69
 │                         small protocol decoders; a talker packet per device; .lock_vfo
-├── radar/                pulse radars in the whole 2.4 MHz: a cheap pulse detector, PRI / scan
+├── radar/                pulse radars in the whole 2.4 MHz (spectrum management / interference
+│                         hunting): a cheap pulse detector, PRI / scan
 │                         analysis, ID separation by signature (main-beam pulses as packets)
-├── ssr1030/              1030 MHz interrogations (SSR / Mode S / TCAS): Mode S DPSK at 0.6
+├── ssr1030/              1030 MHz interrogations (SSR / Mode S / TCAS; spectrum management /
+│                         interference hunting): Mode S DPSK at 0.6
 │                         samples per chip by a sequence estimator against the receiver's
 │                         measured response; interrogators told apart by train / level / code
 ├── acars/                VHF ACARS (ARINC 618): 2400 bit/s MSK on AM, NRZI detected coherently against a
@@ -102,6 +104,16 @@ plugins/
 │                         the raw samples, pulse trains (period, modes from the collar's own rate),
 │                         region / vendor profiles (profiles.hpp), coded (Lotek / Motus-style) tags;
 │                         a packet talker per collar on its 1 kHz channel
+├── gnss/                 GNSS receiver (was gps; 2.4 MHz, one band per tuning - L1 / B1I / G1 / L5,
+│                         `fixed_freq_hz` L1 + the `band` option's Host::tune; multichannel): GPS L1
+│                         C/A + L1C, Galileo E1 (I/NAV + OSNMA), BeiDou B1I / B1C, GLONASS L1OF,
+│                         QZSS, SBAS, NavIC L5 / L1 - FFT acquisition, PLL / DLL tracking, each
+│                         system's message, a least-squares fix with a clock per system; a jamming
+│                         monitor (antenna coherence, lines, sweeps, DME; notches + power
+│                         inversion) and spoofing checks (one direction, second signals, across
+│                         systems ...); a talker per satellite by code (its de-spread covariance),
+│                         per jammer / DME station, the spoofer; a module per system (registries
+│                         in signals.hpp / navdec.hpp); Host::calibrating() for heimdall's noise bursts
 ├── rds/                  FM broadcast at the VFO's own rate: every antenna combined before the FM
 │                         discriminator (multichannel), RDS / RBDS (biphase BPSK, block sync + soft
 │                         correction, every group type), RDS2 streams, the MPX's subcarriers classified
@@ -116,7 +128,8 @@ plugins/
 │                         envelope, broadcast H/V sync recovery, interlaced raster -> a grayscale luma
 │                         PICTURE on the decoder tab's video canvas (host.video_frame; lock_vfo, the
 │                         2.4 MHz slice gives a soft ~150 px/line image). Shares plugins/lib/video_raster
-├── tempest/              screen-leakage (TEMPEST / Van Eck) reconstruction: full-band AM-magnitude,
+├── tempest/              screen-leakage (TEMPEST / Van Eck) reconstruction for EMSEC testing: full-band
+│                         AM-magnitude,
 │                         autocorrelation auto-detection of frame rate + line count snapped to VESA/CVT
 │                         modes (pixel_clock = htotal x vtotal x fps), manual overrides, heavy frame
 │                         averaging -> a PICTURE (host.video_frame); multichannel -> the source's bearing
@@ -378,6 +391,7 @@ Older hosts refuse such a plugin ("bad sample_rate").
 | `host.freq_error(hz)` | measured carrier offset (+ = above the VFO centre): the host slowly re-centres the input. Optional |
 | `host.verbose()` | also report the messages a control channel repeats constantly: the decoder tab's "Show all messages" tick, or its Logging at "Log All" (while logging to disk is allowed) |
 | `host.time()` | seconds of input processed so far (sample clock) - use it for timeouts, not the wall clock |
+| `host.calibrating()` | true while the samples are heimdall's noise source (a calibration burst: the antennas are switched off) or the moments after a retune - broadband noise, no signal. A decoder that measures the band itself (the gnss plugin's jamming monitor) ignores them, a tracking loop coasts. Wire CAL (11, one byte, sent when it changes, before the samples); always false offline and in an older host |
 | `host.sample_rate()` | the rate `process()` gets (Hz): `Info::sample_rate`, or the VFO's for a plugin that declares 0 |
 | `host.log(text)` | debug output (stderr) |
 | `host.map_point(p)` | a position on the web UI's 🗺 Map (`kp::MapPoint`, below) |
@@ -392,6 +406,7 @@ Older hosts refuse such a plugin ("bad sample_rate").
 | `host.message(from, text)` | a free-text message the decoder received (a pager text): kraken_doa looks for a street address in it and shows it as an incident (set `.messages = true`) |
 | `host.raw_wanted()` / `host.raw(text)` | one raw frame as text for the decoder data log (only while `raw_wanted()` - the VFO's Logging is "Log All"; written to `decoder_logs/<plugin id>/<plugin id>-YYYY-MM-DD.jsonl`) |
 | `host.talker(t)` / `host.talker_end(at_s, channel)` | who is transmitting (`kp::Talker`: radio ID, label, start / confirmed end in `host.time()`, channel, packet): the DoA is split per radio / aircraft (set `.talkers = true`, below) |
+| `host.keep_stream(seconds)` / `host.stream_reach_s()` | a longer stream for your packets (up to 30 s - a long signal named at its end) / how far before `host.time()` a packet may start now (1.25 s until a grant; see *A longer stream for late packets* below; wire STREAM_KEEP 50 + OPTION `stream_kept`, ignored by older hosts) |
 | `host.talker_forget(id)` | drops a talker now - its bearing, history and row in the 📡 DF list (wire TALKER_FORGET 33; ism: its unknown devices when "Unknown signals" is set to Ignore) |
 | `host.option_choices(key, choices)` | the choices of one of your options known only at run time (`{{value, label}, ...}`; dab: the ensemble's programmes): the panel shows the option as that list; `{}` = none (see Options above; wire OPTION_CHOICES 42, ignored by older hosts) |
 | `host.video_frame(f)` | a reconstructed picture (`kp::VideoFrame`: width, height, format, pixels, label) drawn on a canvas in the decoder's tab - analog TV, screen-leakage (TEMPEST); set `.video = true` (see below) |
@@ -515,8 +530,10 @@ arrives is not used. A decoder that knows a frame is good only later (a
 long interleaver, a late Viterbi decision, a burst checked at its end)
 takes its packets and spans from the last ~1.2 s before it reports
 (inmarsat_c: the last second of its 8.64 s frame; inmarsat_aero: the end
-of a burst). The offline `--uca` test does not show this - it has every
-sample. The adsb plugin is the reference (`talker_packet`); its
+of a burst): `host.stream_reach_s()` says how far back from `host.time()`
+a packet may start (1.25 s of the default stream). The offline host drops a
+packet older than its stream as kraken_doa does ("N packets older than the
+ring"; each one with `--verbose`). The adsb plugin is the reference (`talker_packet`); its
 start times are within half a sample of the true ones. Which talker to
 report and how to test it: *ID separation* below. Two optional packet
 fields: `t.freq_hz` / `t.bw_hz` = the packet's channel inside your band
@@ -540,6 +557,40 @@ uses such packets as transmitters at known directions (the adsb plugin
 moves the last position on with the velocity: `packet_position`). Only
 give one that is good to some tens of metres. The offline test counts
 them ("talker packets:", "N with position"; each one with `--verbose`).
+
+**A longer stream for late packets (`host.keep_stream`).** A decoder that
+learns WHO sent a long signal only at its end - the morse plugin's FM foxes:
+a 15 s tune, then the callsign - asks for more: `host.keep_stream(30)` once
+(the constructor is fine). kraken_doa then keeps the VFO's stream that long
+for its packets and answers with what it granted; `host.stream_reach_s()`
+follows it (the grant less 2 s for the samples queued for the plugin: 28 s
+of a 30 s grant) - read it when you send, it can change (a new VFO rate or
+antenna count). The rule (`kp::stream_grant`, the same in the offline host):
+at most `STREAM_KEEP_MAX_S` (30 s), within `STREAM_KEEP_BYTES` (24 MiB) per
+VFO as 16-bit I/Q of every antenna - 30 s at 24 kHz with 5 antennas = 14.4 MB,
+12.5 s at 100 kHz, 4.1 s at 300 kHz -, nothing on a VFO above 500 kHz (it
+keeps its default stream), and all VFOs together within 96 MiB (a fifth VFO
+asking for its full budget gets less, or nothing; it grows when another VFO
+gives bytes back, by 2 s or more, keeping what it holds). The stream is kept from the
+request until the process ends or the decoder goes off - also through minutes
+without packets. Ask once: a changed request takes effect at most every 5 s
+(a withdrawal, keep_stream(0), at once). Ask only if you report that far back: it costs the memory
+for as long as the decoder runs. A plugin that never asks gets exactly the
+behaviour it had before the longer stream existed. Packets reported late are averaged by their
+own stream time (as if they had come in order) and shown with their samples'
+times (doa-per-talker.md *Late packets*); report each sample of a talker once
+- never the same samples twice. Reporting packets of one talker over another
+talker's committed samples on the same channel withdraws both (the
+late-overlap rule): name a transmitter only where you are sure it is the one
+keying. An older kraken_doa ignores the request
+(wire `STREAM_KEEP` 50) and never answers: `stream_reach_s()` stays 1.25 s, so
+the same code gives the last 1.25 s there. The offline test: "(stream) 30.0
+s asked, 30.0 s kept (24000 Hz, 5 antennas)" and "stream kept: 30.0 s
+(granted)" in the summary (antennas: `--channels`, else 5). Like kraken_doa,
+the offline host drops a packet whose samples (and the channel filter's run-in
+before them) are older than the grant less the receiver's lead (1.75 s: its
+queue for the plugin and the pipe): a packet within `stream_reach_s()` passes
+in both.
 
 **A packet's own covariance (separation by code).** A `multichannel`
 plugin (every antenna, below) that can isolate ONE transmitter's signal in
@@ -1014,7 +1065,9 @@ mixed from all of them. Every new decoder of such a signal does this.
   index / rate; correct for your filters' delays). kraken_doa takes packets
   up to 0.25 s: report <= 0.24 s of a longer frame - the part that is surely
   the transmitter's (from the sync on: radiosonde; back from the decoded end:
-  APRS). Lib plugins (`plugins/lib`): `RxContext::packet` with receiver
+  APRS). A long transmission named only at its end: `host.keep_stream`
+  (above), then packets back to back over the part that is surely its
+  sender's (morse: the carrier segment its ID was read in). Lib plugins (`plugins/lib`): `RxContext::packet` with receiver
   sample indexes (`dig::Bridge::clock(rate)` maps them; tetra, mpt1327).
 - **Transmissions** (`host.talker` / `talker_end`) for voice calls: the
   frame boundaries of the call, a new id ending the previous one. Also for

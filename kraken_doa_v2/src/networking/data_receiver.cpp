@@ -1346,8 +1346,12 @@ void DataReceiver::decimation_processor_thread() {
                         }
                     }
                     if (n == 0 && naux == 0) continue;
+                    // calibration noise / the retune hold: the plugins learn it
+                    // (kp::Host::calibrating - the gnss plugin's jamming monitor)
+                    const bool dcal = doa_is_calibrating() || doa_retune_hold_active();
                     dd->push(src ? src->data() : nullptr, n, result.decimated_data.output_rate_hz, rf,
-                             result.decimated_data.stream_pos, mc, mc_m, result.decimated_data.bandwidth_hz, aux, naux);
+                             result.decimated_data.stream_pos, mc, mc_m, result.decimated_data.bandwidth_hz, aux, naux,
+                             dcal);
                 }
             }
 
@@ -1413,7 +1417,7 @@ void DataReceiver::decimation_processor_thread() {
                     }
                     if (m > 0 && ns > 0)
                         rec::on_band_block(inst->id, raw_packet.seq, ptr, m, ns, result.decimated_data.output_rate_hz,
-                                           static_cast<double>(coherent_tuner_hz()) + result.decimated_data.freq_offset_hz,
+                                           result.decimated_data.bandwidth_hz, static_cast<double>(coherent_tuner_hz()) + result.decimated_data.freq_offset_hz,
                                            result.decimated_data.freq_offset_hz, raw_packet.noise_source_active != 0,
                                            raw_packet.phase_compensation_state);
                 }

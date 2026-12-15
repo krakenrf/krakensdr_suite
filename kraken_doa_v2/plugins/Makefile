@@ -277,7 +277,9 @@ licence_check = $(if $(call own_licence,$(1)),@bad=$$($(CXX) $(call plugin_cxxfl
 # Debug Playback steps of sdk/tools/make_testsignal.py) prebuilt with the
 # plugins' flags into <id>/tools/build/<name>.exe, which make_testsignal.py
 # runs - a PC running kraken_doa usually has no compiler. (Linux: the script
-# compiles them itself when first needed.)
+# compiles them itself when first needed.) They depend on the plugin's
+# sources too: a generator may #include its .cpp files (gnss/tools/gnss_gen.cpp
+# does, + its tools/gen_<sys>.hpp modules - */*.hpp)
 GEN_BUILD_DIRS :=
 ifeq ($(WINDOWS),1)
 GEN_SRCS := $(foreach p,$(PLUGINS),$(wildcard $(p)/tools/*.cpp))
@@ -285,7 +287,7 @@ GEN_TARGETS := $(foreach s,$(GEN_SRCS),$(dir $(s))build/$(basename $(notdir $(s)
 GEN_BUILD_DIRS := */tools/build
 gen_plugin = $(firstword $(subst /, ,$(1)))
 all: $(GEN_TARGETS)
-$(GEN_TARGETS): %$(EXE): $$(subst /build/,/,$$*).cpp $$(wildcard $$(call gen_plugin,$$*)/*.hpp $$(call gen_plugin,$$*)/*/*.hpp) $$(wildcard $$(call gen_plugin,$$*)/LICENSE) $(SDK_HDRS) $(LIB_A) $(LIB_HDRS) $(LIQUID_H) $(LIQUID_A) $(WIN_OBJS) $(FLAGS_STAMP)
+$(GEN_TARGETS): %$(EXE): $$(subst /build/,/,$$*).cpp $$(wildcard $$(call gen_plugin,$$*)/*.cpp $$(call gen_plugin,$$*)/*.hpp $$(call gen_plugin,$$*)/*/*.hpp) $$(wildcard $$(call gen_plugin,$$*)/LICENSE) $(SDK_HDRS) $(LIB_A) $(LIB_HDRS) $(LIQUID_H) $(LIQUID_A) $(WIN_OBJS) $(FLAGS_STAMP)
 	@mkdir -p $(dir $@)
 	$(call licence_check,$(call gen_plugin,$*),$<)
 	$(CXX) $(call plugin_cxxflags,$(call gen_plugin,$*)) -I$(call gen_plugin,$*) -o $@.tmp $< $(WIN_OBJS) $(call plugin_lib,$(call gen_plugin,$*)) $(LIQUID_A) $(LIBS)

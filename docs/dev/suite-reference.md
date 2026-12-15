@@ -447,10 +447,12 @@ decoders `kraken_doa_v2/plugins/`
   antenna - `process_multi`, wire SAMPLES_MC - and combines each burst from
   all of them with its own covariance's main eigenvector: >= 6 dB more
   sensitive with 5 antennas; one channel as before in independent mode),
-  radar (pulsed radars in the 2.4 MHz - L-band ATC / en-route surveillance
-  1215-1400 MHz, wind profilers: pulses, chirp, PRI pattern, scan, beam
+  radar (spectrum management / interference hunting for pulsed radars in
+  the 2.4 MHz - L-band ATC / en-route surveillance 1215-1400 MHz, wind
+  profilers: pulses, chirp, PRI pattern, scan, beam
   width; a DoA per radar from its main beam; manual only, `lock_vfo`),
-  ssr1030 (the 1030 MHz uplink: SSR / Mode S / TCAS interrogations, Mode S
+  ssr1030 (spectrum management / interference hunting on the 1030 MHz
+  uplink: SSR / Mode S / TCAS interrogations, Mode S
   bits read at 2.4 MHz, a DoA per interrogator; manual only, fixed 1030 MHz),
   uat (the US 978 MHz ADS-B link: aircraft, TIS-B / ADS-R traffic, ground
   station uplinks with their FIS-B products / DLAC text; RS GF(256); a DoA
@@ -555,7 +557,12 @@ decoders `kraken_doa_v2/plugins/`
   RDS2 streams, the pilot and every SCA subcarrier - FM audio, FSK data,
   DARC; Listen plays an SCA or the main programme; every antenna combined
   before the FM discriminator; a DoA per station by its PI - see *📻 RDS /
-  RBDS + SCA plugin* below).
+  RBDS + SCA plugin* below) and gnss (was gps: GPS, Galileo, BeiDou, GLONASS,
+  QZSS, SBAS, NavIC - one band per tuning at 2.4 MHz, L1 1575.42 MHz by
+  default, B1I / G1 / L5 by its `band` option; manual only, multichannel:
+  a software receiver with a position / time fix, a DoA per satellite by
+  code, a jamming monitor with anti-jam and spoofing checks - see *🛰 GNSS*
+  below).
   Plugins learn the VFO's RF from `kp::Host::rf_hz()` (wire RF, 7). Each decimator (VFO) runs one
   plugin, or AUTO (every plugin the user left ticked for "Auto detect" in the
   sidebar's plugin list - all by default, `PLUGIN_AUTO:id:0|1`, persisted as
@@ -704,7 +711,7 @@ stalls), crossfaded; details `kraken_doa_v2/CLAUDE.md` *VFO audio*
   crash is reported and restarted with a back-off; a
   rebuild (atomic rename) restarts running decoders. Shipped: p25, dmr,
   tetra, dstar, nxdn, ysf, mpt1327, pagers (POCSAG + FLEX), aprs (written by the AI
-  Signal Lab, the assistant's predecessor), adsb, ais, radiosonde, dme, ils, ism, radar, ssr1030, uat, flarm, analog_id, beacon406, beacon121 (121.5 / 243 MHz swept-tone beacons), morse (Morse code / ARDF foxes), inmarsat_c (Inmarsat-C TDM / EGC), inmarsat_aero (Inmarsat Classic Aero), lora, wildlife, rds, acars, vdl2, dab, dtv and cells (ARRAY
+  Signal Lab, the assistant's predecessor), adsb, ais, radiosonde, dme, ils, ism, radar, ssr1030, uat, flarm, analog_id, beacon406, beacon121 (121.5 / 243 MHz swept-tone beacons), morse (Morse code / ARDF foxes), inmarsat_c (Inmarsat-C TDM / EGC), inmarsat_aero (Inmarsat Classic Aero), lora, wildlife, rds, acars, vdl2, dab, gnss, dtv and cells (ARRAY
   plugins: every antenna's samples, see *Digital TV* / *LTE / 5G NR Cell
   Decoder* below; both read the signals' own broadcast information). A
   plugin folder may also hold `CXXFLAGS` (extra compiler flags - only
@@ -1049,7 +1056,7 @@ spreadsheet re-saved (timestamps as 1.68843E+12 = rounded to 2.8 h, padded
 rows, ';' + decimal commas, UTF-16) is read too: times rebuilt from the
 track (`lrRetime`), "The drive took N min" corrects the pace
 
-**📡 DoA per talker (P25 / DMR / NXDN unit IDs, D-STAR / Yaesu Fusion callsigns, ADS-B aircraft, AIS ships, DME beacons, ISM devices, APRS stations, radiosondes, TETRA cells, MPT1327 sites, VOR / ILS idents, pulse radars, 1030 MHz interrogators, UAT aircraft / ground stations, FLARM / OGN aircraft, analog FM radios - MDC1200 / FleetSync IDs, 5-tone selcall / DTMF, CTCSS tones / DCS codes, 406 MHz distress beacons, LoRa / Meshtastic nodes / LoRaWAN DevAddrs / gateways / off-plan LoRa transmitters, wildlife collars / tags, FM broadcast stations by their RDS PI, ACARS and VDL Mode 2 aircraft / ground stations, DAB transmitters by their TII code)** (details:
+**📡 DoA per talker (P25 / DMR / NXDN unit IDs, D-STAR / Yaesu Fusion callsigns, ADS-B aircraft, AIS ships, DME beacons, ISM devices, APRS stations, radiosondes, TETRA cells, MPT1327 sites, VOR / ILS idents, pulse radars, 1030 MHz interrogators, UAT aircraft / ground stations, FLARM / OGN aircraft, analog FM radios - MDC1200 / FleetSync IDs, 5-tone selcall / DTMF, CTCSS tones / DCS codes, 406 MHz distress beacons, LoRa / Meshtastic nodes / LoRaWAN DevAddrs / gateways / off-plan LoRa transmitters, wildlife collars / tags, FM broadcast stations by their RDS PI, ACARS and VDL Mode 2 aircraft / ground stations, DAB transmitters by their TII code, GNSS satellites of every system (by code) / jammers / spoofers / DME stations)** (details:
 `kraken_doa_v2/CLAUDE.md` *DoA per talker*). **ID separation is a core part
 of every decoder** (the user's rule, 2026-10-15): if the signal carries a
 coded ID per transmitter, the plugin reports it as a talker and is tested
@@ -1244,7 +1251,8 @@ directly). Live: band-8 cells on 954.8 MHz (10 MHz carrier) - MIB, SIB1
 **📡 Pulse radar plugin** (details: `kraken_doa_v2/plugins/radar/README.md`,
 `kraken_doa_v2/CLAUDE.md` *Pulse radar*): the plugin `radar` ("Pulse radar
 (L-band ATC / surveillance)", 2.4 MHz, `lock_vfo`, manual only) measures
-every pulsed radar in the band like an ELINT receiver: pulses (width,
+every pulsed radar in the band for spectrum management and interference
+hunting: pulses (width,
 frequency, linear FM chirp, level, ADC clipping; a radar's pulse group -
 frequency diversity, fill pulse + chirp - linked by its fixed delay), PRF
 and PRI pattern (constant / stagger / blocks / jitter, the PRI sets it
@@ -1288,6 +1296,68 @@ aircraft by their broadcasts; plugin ~4 % of a core. Mode S bits need a
 response close to the KrakenSDR's (a different synthetic receiver: none
 decoded); coexists with dme (6X interrogations on 1030 MHz)
 
+**🛰 GNSS receiver + jamming / spoofing monitor** (details:
+`kraken_doa_v2/plugins/gnss/README.md`, `kraken_doa_v2/docs/dev/plugin-gnss.md`):
+the plugin `gnss` (was `gps` - saved `PLUGIN:gps` VFOs load as gnss; v2.0,
+`fixed_freq_hz` 1575.42 MHz, 2.4 MHz, manual only, talkers, map,
+multichannel, `tunes`; needs active GNSS antennas on the bias tees) is a
+software receiver for every system the 2.4 MHz can hold, ONE band per
+tuning (option `band`, auto = the band the VFO is on): L1 - GPS L1 C/A +
+L1C (CNAV-2), Galileo E1 (I/NAV + OSNMA), BeiDou B1C (B-CNAV1), QZSS L1C/A /
+L1C/B / L1S / L1C, SBAS messages (corrections in the fix with `sbas_corr`),
+NavIC L1 (NVS-01, searched after a fix); B1I 1561.098 MHz (BeiDou D1 / D2);
+G1 (GLONASS L1OF, 4 FDMA channels per `glo_window`); L5 1176.45 MHz (NavIC
+L5 SPS, DME / TACAN replies told apart). FFT acquisition (passes of 8 x 1, 8
+x 4, 8 x 10 ms coherent; GPS keeps its whole search budget, the other
+systems' lists share theirs on top; regional orbits - QZSS, BeiDou GEOs,
+NavIC - not searched where they never rise), slots per `cpu` 8 / 12 / 16 +
+3 SBAS + one second-signal slot shared over the systems in view,
+FLL-assisted Costas PLL + carrier-aided DLL (band-limited BOC / BPSK(2)
+replicas, secondary codes synced and wiped, one false-lock watchdog), each
+system's message, a least-squares fix with a receiver clock per system, DOP,
+RAIM - down to ~29 dB-Hz. A module per system (new files only: the
+registries of `signals.hpp` / `navdec.hpp`). Satellites are ~20 dB under the
+noise: each one's prompt on every antenna, whitened by the antennas' noise +
+jammer covariance, gives its steering vector - a talker per satellite BY
+CODE (`G05`, `E11`, `C19`, `R09` / `Rk-2`, `J02`, `I10`, `S122`;
+`kp::Talker::cov`; none where the array's azimuth-only bearing of a satellite
+near the zenith would be wrong - option `zenith`), and its sub-satellite point
+on the map makes the 📡 DF panel's Δ pos the DF error against the sky.
+Jamming (`monitor.cpp`): power
+vs the learned floor, the antennas' coherence (J/N without a floor), lines,
+the envelope's periodicity, kurtosis -> CW / narrowband / swept / pulsed /
+DME / wideband noise / in-band signal, the band's systems named and the most
+hit one ("C/N0 down most on Galileo"), a talker per jammer / DME station;
+anti-jam = the same notch on every antenna per line + power inversion above
++3 dB J/N. Spoofing (`spoof.cpp` + `xsys.cpp`, a score): every PRN from ONE
+spatial signature (geometry- and calibration-free; a satellite with no slot
+- B1C beside a rich L1 sky - by its acquisition's signature: the audit; a satellite acquired under
+a jammer counts once its data decodes), a second signal of one
+PRN, the fix vs the station's location, below the horizon, residuals,
+time / clock jumps (whole seconds = "replay"), the PC clock, C/N0 strong /
+uniform / together, ephemeris without a new issue, each system's own checks
+(GLONASS almanac / tb, L1C vs LNAV, SBAS GEO direction / Doppler / CRCs,
+B1C data sign, NavIC subframes, OSNMA failures / absence / withheld fields), and across
+systems: each system's time vs its broadcast offset (GGTO, BGTO, NavIC) and
+its steps, each system's own position, ranges / time at the station without
+a fix, one satellite's two signals - a system found faked leaves the fix
+while the others still give one. OSNMA trusts only the compiled-in
+operational Merkle root + `osnma_root` (a public key through its Merkle
+proof, the DSM-KROOT by that key, tags through the KROOT), its coarse time
+from the PC clock or an authenticated fix (`osnma_cold_start`: its own GNSS
+time - recordings). NEW host API: `kp::Host::calibrating()` (wire CAL 11:
+heimdall's noise-source bursts / the retune hold - the data receiver passes
+`doa_is_calibrating() || doa_retune_hold_active()` with each block); the
+monitor skips them, the loops coast. UI kinds `gnss` (icon `satellite`; sorted by system,
+then PRN; the system letter in its colour; a satellite glyph on the map),
+`jammer` (icon `warn`, the spoofer too), `beacon` (DME, icon `antenna`). Tested: self-tests, gps-sdr-sim fix 1.5
+m, the GSC OSNMA test vectors (0 failures), real recordings of every system
+(ephemerides = the broadcast RINEX, fixes 2.4-5.3 m, no false finding), a
+detection matrix of every system's spoofers / jammers, the GPS regression
+with the other systems off unchanged but for satellites above the zenith limit
+no longer given a (wrong) bearing; end to end through a test kraken_doa's debug playback all 22 entries, 125 / 125 expect rows (2026-10-24, after the zenith rule: the QZSS spoofer's J02 moved below the rule's 70° default, the OSNMA forgery entry 260 s long), the settings byte-identical after every Stop, and the page's GNSS UI checked in a headless Chrome; ~11 % of a
+desktop core for 5 antennas with every system on (GPS alone 7.5 %)
+
 **🧪 Debug playback (sidebar "🧪 Debug Playback")** (details:
 `kraken_doa_v2/CLAUDE.md` *Debug playback*): a decoder's synthetic
 multi-antenna test transmission (known IDs + bearings) played through the
@@ -1306,8 +1376,8 @@ user's settings back; doa_settings.json / heimdall_settings.conf
 untouched), web mapper / decoder log / Voice to Text / incidents / DoA
 recording paused, a red "DEBUG PLAYBACK - not live" banner + spectrum
 overlay. A playback never outruns the pipeline (a busy machine plays it
-slower than real time instead of dropping packets). 49 entries in 32
-catalogues (2026-11-19) - every decoder has its own (p25, dmr, radiosonde,
+slower than real time instead of dropping packets). 91 entries in 38
+catalogues (2026-12-14, gnss's 22 among them) - every decoder has its own (p25, dmr, radiosonde,
 then rds, then analog_id's `analog-ids-six`, then pagers'
 `flex-four-speeds`; dab's two, ysf, analogtv and tempest's four since
 2026-11-16; p25's two Phase 2 entries 2026-11-18)

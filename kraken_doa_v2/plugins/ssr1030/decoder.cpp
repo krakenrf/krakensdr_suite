@@ -1,7 +1,8 @@
 // SSR / Mode S / ACAS interrogations on 1030 MHz: the UPLINK that the 1090
 // MHz replies (the adsb plugin) answer. Ground radars (SSR, Mode S), fixed
 // interrogators (multilateration / WAM) and aircraft TCAS / ACAS interrogate
-// here.
+// here. For spectrum management and interference hunting: who interrogates,
+// how often and from where.
 //
 //   front.cpp    pulses at 2.4 MHz (raw power: 0.8 us pulses 2 us apart) and
 //                the long Mode S P6
@@ -512,7 +513,8 @@ KRAKEN_PLUGIN(SsrDecoder,
               {.id = "ssr1030",
                .name = "SSR / Mode S / TCAS interrogations (1030 MHz)",
                .category = "Aviation",
-               .description = "The 1030 MHz uplink: interrogations of secondary radars (SSR, Mode S), fixed "
+               .description = "Spectrum management and interference hunting on the 1030 MHz uplink: interrogations of "
+                              "secondary radars (SSR, Mode S), fixed "
                               "multilateration interrogators and aircraft TCAS / ACAS - Mode A / C with SLS and "
                               "all-call P4, whisper-shout, Mode S UF formats read from the DPSK (target addresses, "
                               "interrogator codes II / SI, ACAS addresses). Per interrogator: PRF / PRI, interlace, "
