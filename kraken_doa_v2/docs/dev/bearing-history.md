@@ -10002,3 +10002,42 @@ L3 (nothing else broke):
 Ports of checks: none needed - the histogram's 5 s refresh, the lanes' minute and every question kind are
 unchanged; the checks that assumed the 5 s refresh (t2_rc's "twice", the budgets' question counts) still hold. The
 copied suites' Chromium / receiver ports outside 29500-29549 were moved into it (sequential runs only).
+
+### The window as a timeline: Bearing colours (2026-12-15; work order TL_COLOR, from 904fb038, merged tl-base3-s1)
+
+The user: colour the timeline "like we have with 'bearing colors'" to spot transmissions that stand out. The page only
+(the receiver's `"axis"` / `:P<frame>` / `"pk"` wire was already in 904fb038). Design: "Bearing colours" in the
+timeline section above. Tests (scratch `ud/`, ports 29700-29749; outputs carry the commit on line 1):
+
+| test | receiver | page | result | path (ud/) |
+|---|---|---|---|---|
+| t_bc (new): lanes at 1366 / 1600 / 2560 dpr 2 max in LIVE and PAST and under the filter, the strip, the graph (table, `bhImage`, canvas, the bearing strip), a frame change (P1, an answer in a stale frame not drawn), an answer in the wrong frame, no `"axis"` (no P; the selected lane and the strip from the graph's peaks, the other lanes' pixels unchanged by the switch), 804a3c4a's wire (no lanes), the switch (real press, Space, remembered, old / damaged records, the base page reading ours), questions per view change on = off, the live tail (the lanes' answer 5 min short), contrast, the legend | fake (`fake_bc.js`: `axis`, `pk` from the tracks) | 8fcc6eec | 90/90 - every coloured pixel read from the canvas against a truth written from the contract (`__bcTruth`) | fk/t_bc.py, out/t_bc.txt |
+| t_off (new): colours off = the base, pixel for pixel (`#bh-hist`, `#bh-wf`, `#bh-ov`), the same questions; on differs and asks P0; off again identical | fake, frozen clock | 8fcc6eec vs 904fb038; 3afa01c4 vs 69cdb5bb | 16/16, 16/16 | fk/t_off.py, out/t_off.txt, out/t_off_m.txt |
+| t_real (new): two FM transmitters (fb.py keyed scene, az 60 at +50 kHz on D0, az 210 at -250 kHz on D1): the spectrum's MUSIC az (BIN_DOA on, median of 90-108 keyed frames) and the trace's pixel; the page's lanes question asked again on a second socket = the truth string, every lane column's pixel against it; one transmitter one colour; the graph's lit pixels | 904fb038's C++ (`kdtl_c`) | 8fcc6eec | 1600 x 1000 and 2560 x 1440 dpr 2: all passed. D0: spectrum 60.0 deg -> hue 300, timeline 300 deg -> hue 300, pixels' hues 300.0 / 300.0; D1: 210.0 -> 150, 150 -> 150, pixels 149.9 / 149.5 | e2e/t_real.py, out/t_real_new.txt |
+| t_real old | 804a3c4a (`kdtl_c804`) | 8fcc6eec | no `"axis"`, no P question, the selected lane = the graph's peaks (19/19, 98/98 rows), the title's sentence | out/t_real_old.txt |
+| budgets (reviewer B's rb_budget + `bhLnDraw` / `bhImage` / `baWaveDraw` timed alone), 5 layouts up to 2560 x 1440 dpr 2 max | fake | 8fcc6eec on vs 904fb038 | no step over 5 ms (scrub max 4.2 / 4.2 ms, drag max 2.3 / 3.0); `bhLnDraw` max 0.6 / 0.7 ms; `bhImage` at 2560 dpr 2 median 1.8 / 1.6 ms (x20, max 2.2 / 1.8) | fk/bc_budget.py, out/budget_mine.txt, out/budget_base.txt |
+| TRUE (the live worker's t_lt_true, + the colours: the tail image's pixel at each row's peak = the answer image's for the row) | 904fb038's C++ | 3afa01c4 | colours on 27/27 rows, off 34/34: cells identical, pixels identical (max channel diff 0); on: 0 of 27 in the old palette, off: 34 of 34 | L/t_lt_true.py, L/out/tt_m_fm_d1_bc*.txt |
+| L/t_live (the live worker's contract, 90 s runs: small / max / phone, D1 keyed, 804a3c4a small) | 904fb038's C++, 804a3c4a | 3afa01c4 | 68 of 74; the 6 failures are C3 "audio_known", see below | L/out/t_live_m.txt |
+| t_live_fb (ua's, copied) | fake | 3afa01c4 | 18/18 | out/t_live_fb.txt |
+| t_wave (ub's, copied; colours on and BCOFF=1) | fake | 3afa01c4 | 89/90 on, 89/90 off | out/t_wave.txt |
+| t_wave_rx (ub's, copied; the strip against the receiver's own BRG_AUD_ENV, colours on) | 904fb038's C++ / 804a3c4a | 3afa01c4 | 1600 and 2560 max PASS / PASS | out/t_wave_rx*.txt |
+| budgets again on the merge | fake | 3afa01c4 on vs 69cdb5bb | no step over 5 ms (scrub max 4.3 / 4.2 ms at 2560 dpr 2, drag max 3.0 / 2.5); `bhLnDraw` max 0.6 / 0.5 ms; `bhImage` x20 at 2560 dpr 2 median 1.6 / 1.4 ms | out/budget_m_*.txt |
+
+Ports of checks: t_wave's "the DRAWN strip agrees with its columns" counted the strip's `--spec` purple; with the
+colours on a column with a bearing is that bearing's colour - it now counts the colour of `baWaveG.hu` (within 10 deg
+of hue under a range's light tint), the rest unchanged; the off run is the original check and passes. Not mine:
+t_wave's "a view standing still in PAST: no question in 3 s" fails on the merged base's own page too (69cdb5bb: 1
+of 3 runs passed, BA_WAVE_PAST asks the strip's tail every 5 s when the view's end is past the final). L/t_live's C3
+"audio_known" measures the old audio line (`baLaneDraw`'s lanes' `aud` columns / `baLane`), which a receiver with the
+envelope no longer draws (the waveform strip replaces it - `baLaneDraw` returns into `baWaveDraw`): its known end
+moves once a minute on the merged base's page too (L/out/t_live_b3.txt).
+
+Pictures looked at (ud/fk/shots): lanes_1366x768 (D0 red / yellow / green by the three tracks' bearings, D1 green,
+the strip above D0 coloured the same); viewpop_1600x1000 and legend_view (the switch, its ? tip, the ring N up E
+right, "Colours from north - the spectrum colours relative bearings"); strip_* (the envelope coloured by D0's
+bearing, D1's strip one colour); graph_2560x1440_max (the cells in the bearing's colour, the strip beside the graph
+in the bins' colours); old_axisless_* (only the selected lane coloured, D1 plain); phone_live / phone_past (D0 red
+then yellow-green, the strip the same, sub-lanes keep their own colours); real_c_spectrum_on (the spectrum's trace
+and waterfall magenta at 446.05 and green at 445.75, D0's lane magenta, D1's green - the same colours);
+real_c_past / real_c_d1 (PAST, D1 selected: its strip green); real_o_old (804a3c4a: D0 magenta from the graph, D1
+plain).
