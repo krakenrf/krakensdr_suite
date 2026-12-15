@@ -246,11 +246,12 @@ receiver has this feature (a page hides every audio control without it):
            "newest": <epoch s of the newest audio, 0 = none>,
            "rec": [<vfo ids being recorded right now>],
            "dropped": <chunks dropped since start>, "err": "",
-           "final": <epoch ms>, "env": 1 }
+           "final": <epoch ms>, "env": 2 }
 ```
 
 `env` (2026-12-15): the receiver keeps the envelope and answers
-`BRG_AUD_ENV` (below). Absent: an older receiver - a page draws only where
+`BRG_AUD_ENV` (below); `2` (the segmented time axis): it also takes the
+segment list. Absent: an older receiver - a page draws only where
 audio was recorded (from `BRG_AUD_Q`). The members before it are unchanged,
 byte for byte (shown in section 8, *The waveform: how it was tested*).
 
@@ -317,6 +318,22 @@ Per page (transport level, answered to that socket only, like `BRG_HIST_Q`):
   malformed question gets no answer (as `BRG_AUD_Q`); a receiver without the
   history running or without an audio store: `{"brg_aud_env":{... "err":"<why>"}}`.
 - Supersedes nothing: `BRG_AUD_Q`, the status and the route are unchanged.
+
+`BRG_AUD_ENV:<req>:<subject>:S<a_ms>_<b_ms>_<n>,...:S:<cols>` (2026-12-15,
+the timeline's segmented time axis - `bearing-history.md`, *A segmented time
+axis*; status `audio.env` 2) -> each segment `[a, b)` ms with `n` columns
+answered as the uniform question of it, in one answer:
+`{"brg_aud_env":{req, h, "seg":[[a, b, n]..], cols, "res":[<per segment>],
+final, lvl (the segments' columns joined, oldest first), "sok":[<per
+segment: its ok>], ok (all), ms}}`. The times stay MILLISECONDS (as the
+uniform form; the history's segment lists are seconds). 1 - 256 segments in
+order, not overlapping (touching allowed), `a` / `b` 1 - 16 digits (`b` <=
+2^53), each at most 400 days, `n` 1 - 2000, `cols` = the sum of `n`; anything
+else gets no answer. One exception to "as the uniform question": the 240
+dirty minutes a question may make are counted over the whole question, the
+newest segment first (an older segment may show `--`, `sok` false, while the
+minutes are still being indexed). Same queue as the uniform form (one a page).
+A refusal has the segmented head (`seg`, no `t0` / `t1`) and `err`.
 
 HTTP (same protections as `/bearing_history/export`: Host / Origin check,
 the API token when one is set, and the `X-Kraken-Export: 1` request header):

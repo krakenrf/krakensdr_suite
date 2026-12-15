@@ -9760,3 +9760,61 @@ test build's objects; outputs in `/home/carl/.claude/jobs/c76725df/tmp/uc/`, eac
   (2) `t_dump` - the base's and the head's bearing_history.cpp on copies of the 30-day store archived daily (the
   archives' paths: the north vote, `sec_mask`, the memo-less readings), 1,398 questions (Q, ACT, IDT, NEXT, AT, ATS,
   IDQ, LANES; IDT's ms zeroed, JSON's ms removed): the two outputs identical, 113 MB each (`uc/out_dump.txt`).
+
+#### The envelope joined, its segmented form, clang 14 (2026-12-15, R4)
+
+- **The merge** of `tl-wave-s1` (257062c0: the bearing audio's envelope, `BRG_AUD_ENV`, `lane_env`) into `tl-axis`:
+  the question kinds are 0 Q, 1 AT, 2 IDQ, 3 IDT, 4 IDW, 5 NEXT, 6 ACT, 7 LANES, 8 ATS, 9 BRG_AUD_ENV of a lane,
+  10 RUNS (`Q_KINDS` 11); the page file is tl-wave's, unchanged.
+- **`BRG_AUD_ENV` segmented**: `BRG_AUD_ENV:<req>:<track | L<vfo>>:S<a_ms>_<b_ms>_<n>,...:S:<cols>` - the segment
+  list in the envelope's own unit, MILLISECONDS (1 - 16 digits, `b` <= 2^53, each segment at most 400 days, `n`
+  1 - 2000, at most 256, `cols` the sum; `parse_env`). Each segment is the uniform question of it: a lane's pieces per
+  segment (`lane_env_q`'s `part`, the same code as the uniform question's), a track's one piece per segment, then one
+  reader job (`envelope_seg` -> `env_answer_seg`: `env_cols` - the uniform answer's column code, split out - per
+  segment, the newest first, the segments' columns joined). The 240 dirty minutes a reader may make itself
+  (`ENV_LIVE_MAX`) are counted over the whole question - the one place a segment can differ from its uniform question
+  (an older one `--`, `sok` false, while a store is still being indexed). Answer: the uniform answer's head with
+  `"seg":[[a, b, n]..]` in place of `t0` / `t1`, `res` and `sok` per segment, `ok` all of them. Same queue as the
+  uniform form (one waiting a page; for a lane kind 9, slot `Q_LANE`). Status `brg_hist.audio.env` 2 (`1` before: the
+  page tests `>= 1`, so it keeps working).
+- **Apple clang 14**: `lane_heard`'s lambda captured the structured bindings `[tr, iv]` of its loop (C++20 allows it;
+  clang before 16 refuses it - 18 errors, present since 29a372d0); they are plain named variables now.
+  `clang++` 14.0.0 (Ubuntu) `-std=c++20 -fsyntax-only` with the Makefile's include paths over every
+  `kraken_doa_v2/src` / `include` file changed since 804a3c4a (bearing_archive, bearing_audio, bearing_history,
+  control_handler, websocket_server, rdf_mapper, talker_doa and their headers): no error in any of them except one in
+  control_handler.cpp that is not this branch's: `geo::Json` (geo_address.hpp, unchanged since it was written) holds a
+  `std::vector<std::pair<std::string, Json>>` of itself, which clang 14 with libstdc++ 12 refuses (`std::pair` of an
+  incomplete type, at `AI_ASK`'s `geo::Json j;` from 2026-10-18) - libstdc++'s check, not the language's; Apple's libc++
+  is not this libstdc++ (not checked here: no macOS SDK). No header was missing. One warning: config.hpp:143 (an
+  integer constant to float).
+
+Tests (outputs in `uc/`, the TEST builds kdtl_x = fbde530a, kdtl_x804 = 257062c0; the keyed FM scene of the waveform
+worker - ub/w's fake heimdall `fb.py`, two transmitters keyed with three known deviations - on the receiver's test
+ports; 6 minutes recorded on 2 VFOs, then 20 days of audio without levels (one chunk a minute, `env` NULL: an older
+store's format, 28,800 dirty minutes) put into the stopped receiver's store with its lane runs, `uc/e2e/inj.py`):
+
+- Right after the restart, while those minutes were indexed (`out_r4_dash.txt`): the uniform question of the oldest
+  day (600 columns) had 99 `01` (the 240 minutes made on the spot) and 501 `--`, `ok` false; the one-segment question
+  equal to it (lvl, res, ok); with a 6 h segment after it, the newer segment equal to its own uniform question and the
+  older all `--` (the bound went to the newer) - for the track and for `L0`; 21 checks, 0 failed.
+- Once indexed (12 s), 100 random segmented questions (track 1, track 2, `L0`, `L1`: fine segments under a second a
+  column, coarse touching ones, across the old block and the recording, 256 segments) - 5,707 segments, each one's
+  `lvl` slice, `res` and `sok` equal to its uniform question; the columns compared held 61,209 `00`, 25,868 `01` and
+  7,700 levels; 256-segment answers in 4 - 10 ms on the receiver (`out_r4_env.txt`, `out_r4_env2.txt`).
+- The segmented `BRG_HIST_LANES`' audio columns with recorded audio (the R2 test had none): 126 lane-segments, `act`,
+  `pk` and `aud` each equal to the segment's uniform question; `aud` 2,751 columns with audio, 9,777 `00`.
+- The parse (`out_r4_parse.txt`, 30 cases): 256 segments answered, 257 not; touching yes, overlapping / out of order /
+  a trailing comma / the sum not `cols` / `n` 0, 2001 or 5 digits / 400 days + 1 ms / `b` 2^53 + 1 / 17 digits / a
+  sign / a fraction / `t1` not `S` / garbage of 70 kB: no answer; `L16`: refused with the segmented head.
+- The old forms, byte for byte, on the merged tip: (1) `uc/rg/run_rg.sh` with the base a build of 257062c0: 1,326
+  answers the same, 3 unanswered by both, the status keys gain only `axis`; newforms 1,232 checks, 0 failed
+  (`out_rg_r4.txt`). (2) The audio's old forms (`uc/e2e/aud_rg.py`: uniform `BRG_AUD_ENV` for tracks 1 - 3 and lanes
+  0, 1, 5 at 8 zooms, `BRG_AUD_Q`, uniform `BRG_HIST_LANES` with `aud`, two refusals, 10 malformed) on static copies of
+  the e2e store, 257062c0 against fbde530a: 72 answers the same (`final`, the receiver's clock, and `ms` taken out), the
+  10 malformed unanswered by both (`out_r4_audrg.txt`). The status' `audio.env` is 2 (was 1).
+
+The lanes' bearings at 1000 columns (task R4.3; the probe at -O2 on a fresh 30-day store of 4 decimators archived
+daily, best of 3, load ~6, `out_r4_cost.txt`): 24 h - no pk 3.2 ms, every lane's pk 17.4 ms, one lane's 6.0 ms; 30 days
+- 45 ms, 271 ms, 98 ms. At 30 days the lane's own `BRG_HIST_Q` is cut by `LANE_READ_MAX` on this store (its trailer
+flag 16, its `from` ~20.5 days back, at 1000 and at 2000 rows alike - the uniform form, unchanged), so the pk of the
+oldest third is `---` and the answer says `cut:true`.
