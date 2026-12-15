@@ -46328,11 +46328,6 @@ function bhSilLiveRuns() {
   bhSil.lr = {sg, gs, r, j: bhUi.silg};
   return r;
 }
-// the turned y of a time: a closure for the view (t1, span) - the callers' own formula without the axis
-function bhYOfF(g, t1, span) {
-  const A = bhAxOf(g, t1, span), mh = g.y1 - g.y0;
-  return A ? A.y : t => g.y0 + (t1 - t) / span * mh;
-}
 // a time on the graph: its real x (the view [t1 - span, t1] over the plot's width; Hide silence: the axis)
 function bhXOfT(g, t, t1, span) {
   const A = bhAxOf(g, t1, span);
