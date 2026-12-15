@@ -850,10 +850,14 @@ void XCheck::signals(const Receiver& rx, const Spoof& sp, double t, std::vector<
                 wcode = std::max(wcode, std::fabs(f));
                 if (p.code_n >= SIG_RUN) why += (why.empty() ? "" : ", ") + std::string("code ") + dt_txt(f) + " apart";
             }
-            // Doppler (one carrier: both read the same within a Hz)
+            // Doppler (one carrier: both read the same within a Hz) - once the second signal's
+            // carrier is proven: its secondary code found (an L1C pilot false-locked 50 Hz off
+            // fits no secondary code; on the Pi it read "-50 Hz apart" for 5 s until the receiver
+            // moved it). Settled, the roof tap's 931 C/A-L1C pairs stayed within 0.13 Hz.
             p.dop_hz = A.doppler_avg() - B->doppler_avg();
-            p.dop_n = std::fabs(p.dop_hz) > DOP_TOL_HZ ? p.dop_n + 1 : 0;
-            wdop = std::max(wdop, std::fabs(p.dop_hz));
+            const bool proven = B->sec.code.empty() || B->sec.synced;
+            p.dop_n = !proven ? 0 : std::fabs(p.dop_hz) > DOP_TOL_HZ ? p.dop_n + 1 : 0;
+            if (proven) wdop = std::max(wdop, std::fabs(p.dop_hz));
             if (p.dop_n >= SIG_RUN) why += (why.empty() ? "" : ", ") + fmt("Doppler %+.0f Hz apart", p.dop_hz);
             // the spatial signatures (the array): one antenna sends both
             p.rho = -1;
