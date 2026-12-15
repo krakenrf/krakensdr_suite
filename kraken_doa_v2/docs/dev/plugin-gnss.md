@@ -78,7 +78,7 @@ to the other files in this folder (index: `README.md` here, or the table in
   GNSS_CPU_SCALE; over GOV_HIGH 0.8 or a told gap within 2 s: acq_budget x0.6
   down to 10 %, then `shed_second` (sec_slots() 0, no second_pick), then
   `shed_audit` (audit_ok false), then over GOV_TOP 0.9 max_ch - 1 per 2 s down
-  to 6 (trim releases); under GOV_LOW 0.55 for 2 s with no gap in 10 s, back
+  to 6 (trim releases); under GOV_LOW 0.65 for 2 s with no gap in 10 s, back
   in reverse.
   The AUDIT (an array, a list with < 4 tracked): a satellite with no slot is
   searched anyway (half pass 0's blocks), found -> its per-antenna

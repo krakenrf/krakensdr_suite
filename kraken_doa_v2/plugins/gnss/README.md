@@ -293,7 +293,7 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   searches' budget first (x0.6, down to 10 %), then the second signals (the
   L1C / L1S slot, the second-signal checks), then the audit searches, then
   over 90 % one tracking slot every 2 s (down to 6; the least valuable goes).
-  Under 55 % for 2 s it gives them back in the opposite order. The event log
+  Under 65 % for 2 s it gives them back in the opposite order. The event log
   says when it starts and ends ("CPU: the decoder needs 92 % of real time - it
   sheds work to keep up"), the debug log each step, `GNSS_TRACE` the load.
   `GNSS_GOVERNOR=0` turns it off (offline comparisons); `GNSS_CPU_SCALE=X`
@@ -2246,6 +2246,35 @@ points (G05-L1C, J02-L1S ...) hidden beside their satellites; Δ pos (DF
 bearing - the bearing to the sub-satellite point) within 0.6° on every
 system's clean scene below 65° elevation (2.3° on the 3-antenna Galileo
 scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
+
+### Slots, rows, gaps, CPU (2026-12-16, the roof's real sky)
+
+- **Self-test "slot rules"** (`GNSS_SELFTEST=1`): 1200 skies drawn from the
+  envelopes of real ones - the roof (GPS 8-10 at 33-48 dB-Hz, Galileo 6-8 at
+  33-52, B1C 6-7 at 33-40, QZSS 2-4, SBAS 3-7 GEOs, now and then an unhealthy
+  satellite), a poor sky (5 satellites, 28-40), GPS + SBAS alone, an outage
+  (every channel lost, the sky found again), a jammer (half the sky 10 dB down)
+  - at 8 / 12 / 16 slots; every satellite found goes through room_for and
+  slot_for. Invariants: S1 GEOs never past GEO_SLOTS, the others never past
+  max_ch; S2 a ranging satellite found while a slot gives the fix nothing
+  (unhealthy, no data time in 60 s, a second signal past its slots) gets one,
+  never by dropping a healthy satellite with an ephemeris; S3 an unhealthy one
+  takes no one's slot; S4 a GEO never takes a ranging satellite's slot nor the
+  correcting GEO's; S5 a satellite given a slot was searched. Mutants it
+  catches (each one rule broken): a GEO in a regular slot (S1), an unhealthy
+  newcomer taking slots (S3), useless channels kept (S2), the correcting GEO
+  replaced (S4), room_for refusing a free GEO / second-signal slot (S5), a GEO
+  as a ranging newcomer's victim (S1).
+- **200 s roof capture** (one antenna, cpu Normal, GNSS_GOVERNOR=0): fix 6.7 ->
+  9.1 satellites on average (11.6-11.9 from 120 s on; B1C 2.6-3.0 and
+  Galileo 2.0 in it, before none / 1.0), HDOP median 1.41 -> 1.16, SBAS rows 7
+  -> 3, first fix 24 s both, the fix's distance from the station median 131 ->
+  134 m; no satellite of the old fix missing.
+- **Time to data** (frame sync to the satellite's time, the rows' first
+  "data"), 200 s capture at cpu 0 / 1 / 2: GPS median 8-22 s, max 46 s (35-40
+  dB-Hz); Galileo 9-10 s, max 13 s; B1C 20-35 s; QZSS 10-11 s - DEAD_MS (60 s
+  without the time = gives the fix nothing) is above every one of them.
+- **Gaps** and the **CPU governor**: *Weak signals* above.
 
 ## Limits
 

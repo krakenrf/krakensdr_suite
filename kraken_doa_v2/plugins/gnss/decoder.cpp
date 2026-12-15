@@ -378,7 +378,7 @@ private:
     // over GOV_TOP - one tracking slot every 2 s (down to GOV_MIN_CH; the least valuable goes:
     // trim()); under GOV_LOW it gives them back in the opposite order, a step every 2 s.
     // GNSS_CPU_SCALE=X multiplies the measured load (a test of a slower machine on a fast one)
-    static constexpr double GOV_WIN_S = 0.5, GOV_HIGH = 0.80, GOV_TOP = 0.90, GOV_LOW = 0.55, GOV_MIN_SCALE = 0.1;
+    static constexpr double GOV_WIN_S = 0.5, GOV_HIGH = 0.80, GOV_TOP = 0.90, GOV_LOW = 0.65, GOV_MIN_SCALE = 0.1;
     static constexpr int GOV_MIN_CH = 6;
     double gov_budget_ = 1500, gov_scale_ = 1, gov_cpu_ = 0, gov_in_ = 0, gov_load_ = -1, gov_up_t_ = -1e9, gov_cut_t_ = -1e9;
     int gov_ch_ = 12, gov_ch_now_ = 0;   // the option's slots; the governor's (0 = the option's)
