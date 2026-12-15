@@ -205,7 +205,8 @@ KRAKEN_PLUGIN(MyDecoder, {.id = "mydec",
                           .multichannel = false,          // true: takes every antenna (process_multi, below)
                           .video = false,                 // true: rebuilds a picture (host.video_frame, below)
                           .squelch_hold_s = 0,            // > 0: the Digital squelch's hold (below)
-                          .trunking = false})             // true: reports a trunked system (host.grant, below)
+                          .trunking = false,              // true: reports a trunked system (host.grant, below)
+                          .gaps = false})                 // true: told of samples the host dropped (gap(), below)
 ```
 
 The fields of `kp::Info` must be given **in this order** (C++20 designated
@@ -341,6 +342,26 @@ Offline: `decoder --file REC --channels M` (an interleaved recording of
 every antenna; `--channel K`: only antenna K through `process()`). (Array
 plugins, below, get every antenna in bursts instead - for measurements per
 antenna, not decoding.)
+
+**Gaps in the stream.** When a plugin reads slower than its samples come (a
+starved CPU), kraken_doa drops what the pipe refuses, and blocks its own queue
+couldn't keep: those samples never reach the plugin, and `host.time()` doesn't
+count them - the next block follows the last one as if nothing were missing. A
+decoder that keeps phase or time across blocks (a GNSS code / carrier loop, a
+frame timer) can ask to be told: set `.gaps = true` and override
+`void gap(uint64_t n)`. `n` = the samples cut, per antenna, at the plugin's
+input rate (`sample_rate`, or the VFO's); it comes before the first block
+after the cut. Several cuts with no block between them may come as one count
+or as calls one after another - add them up. Not covered: samples lost before
+kraken_doa had them (8091 packets heimdall dropped for a slow client carry no
+sequence number) - a plugin that must survive those too still needs its own
+check (the gnss plugin: every channel losing lock in the same epoch). Only a
+plugin whose `--info` says `"gaps":true` gets the message; a host from before
+it never calls `gap()`. Array plugins keep `ArrayBlock::gap`. Wire: `GAP` 12
+(uint64 n). Offline: `--gaps g:T:LEN,b:T0:T1:PER_S:L0:L1,seed:N` cuts the
+input as live (a cut LEN s long at input second T; cuts at random times
+between T0 and T1, PER_S a second, each L0..L1 s long) and prints every cut
+and the total told.
 
 **Retuning.** A decoder that searches for its signal beyond the VFO (the
 cells plugin looks for an LTE / NR carrier up to 20 MHz away) sets `.tunes =
