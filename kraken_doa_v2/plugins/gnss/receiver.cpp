@@ -57,6 +57,17 @@ constexpr uint64_t FALSE_LOCK_AGAIN_MS = 2000;   // ... and again every this lon
 constexpr uint64_t NOPAGE_MS = 30000;  // Galileo E1 without an orbit of its satellite: no I/NAV page this long = no satellite ...
 constexpr double NOPAGE_CN0 = 36;      // ... under this C/N0 (dB-Hz) ...
 constexpr double NOPAGE_KEEP_MS = 600000;   // ... its carrier remembered this long ...
+// A find's Doppler with the oscillator's offset taken out (once a fix knows it) beyond what a
+// satellite can show is a false one (the roof: G10 at -10060 Hz, S140 at -5047 Hz - the search
+// range's edge, a GEO 4 kHz from every real one). A static receiver sees a MEO / IGSO satellite's
+// range rate up to ~930 m/s = 4.9 kHz at L1 (GLONASS 5.0 kHz at 1602 MHz), a GEO's (SBAS: an
+// inclination of a few degrees) under ~30 m/s = 150 Hz; + a vehicle's 30 m/s (160 Hz), the fix's
+// oscillator estimate (~50 Hz) and the search's frequency step (<= 300 Hz). Measured on the roof's
+// 200 s and 20-minute captures (1481 finds; the oscillator +1150 Hz, where the GEOs sat): every
+// find that decoded within 515 Hz (168 GEO finds) / 4.68 kHz (892 others) of it; the 33 beyond
+// the bound never decoded (GPS -8.3 ... +11.2 kHz, QZSS +7.0 kHz, GEOs 1.3-11 kHz off).
+// Self-test "Doppler bound".
+constexpr double DOP_MEO_HZ = 5500, DOP_GEO_HZ = 600;   // at L1 (scaled by the carrier)
 constexpr double NOPAGE_HZ = 150;      // ... and a search finding the PRN within this of it again refused
 // the audit (receiver.hpp AuditMem): a satellite found with no slot is found again this often
 // (its first AUDIT_FAST finds: the one-direction test wants 3 signatures), then every AUDIT_SLOW_MS ...
@@ -2378,7 +2389,48 @@ bool Receiver::room_for(const Target& t) const {
     return false;
 }
 
+bool Receiver::doppler_plausible(double found_hz, double clock_hz, double carrier_hz, Sys sys) {
+    if (!std::isfinite(clock_hz)) return true;
+    const double k = carrier_hz / L1_HZ;
+    return std::fabs(found_hz + clock_hz * k) <= (sys == Sys::SBAS ? DOP_GEO_HZ : DOP_MEO_HZ) * k;
+}
+
+bool Receiver::doppler_selftest(std::string* why) {
+    // the envelope: a static / slow receiver, oscillators up to +-3 ppm, the fix's estimate of it
+    // +-50 Hz off, the search's frequency +-300 Hz off; true satellites: MEO / IGSO up to the
+    // physical 4.95 kHz, GEOs 150 Hz; false finds anywhere in the +-10 kHz search
+    std::mt19937 g(20261216);
+    std::uniform_real_distribution<double> u(-1, 1);
+    int refused_false = 0, falses = 0;
+    char b[160];
+    for (int i = 0; i < 200000; i++) {
+        const bool geo = i % 4 == 0;
+        const double carrier = i % 3 == 0 ? 1602e6 : i % 3 == 1 ? 1561.098e6 : L1_HZ;
+        const double k = carrier / L1_HZ;
+        const double clk = 3e-6 * L1_HZ * u(g);
+        const double sat = (geo ? 150 : 4950) * k * u(g);
+        const double found = sat - clk * k + 300 * u(g);
+        const double est = clk + 50 * u(g);
+        const Sys sys = geo ? Sys::SBAS : Sys::GPS;
+        if (!doppler_plausible(found, est, carrier, sys)) {
+            snprintf(b, sizeof b, "a true %s at %+.0f Hz (oscillator %+.0f Hz, found %+.0f) refused", geo ? "GEO" : "MEO", sat, clk, found);
+            *why = b;
+            return false;
+        }
+        const double fake = 10000 * u(g);   // (around the nominal carrier, as the blind searches)
+        falses++;
+        if (!doppler_plausible(fake, est, carrier, sys)) refused_false++;
+    }
+    // (MEO: ~45 % of a +-10 kHz range lies outside +-5.5 kHz around the oscillator, GEO ~94 %)
+    const double frac = static_cast<double>(refused_false) / falses;
+    snprintf(b, sizeof b, "no true satellite refused, %.0f %% of the false finds", 100 * frac);
+    *why = b;
+    return frac > 0.4 && doppler_plausible(1e5, NAN, L1_HZ, Sys::GPS);
+}
+
 bool Receiver::xcorr_suspect(const AcqResult& r, const Target& t) const {
+    // (first: a Doppler no satellite has - not a cross-correlation, a false find all the same)
+    if (!doppler_plausible(r.freq - (t.carrier_hz - rf_), clock_hz, t.carrier_hz, sig_def(t.sig).sys)) return true;
     // a strong signal's code correlates with another code of its family at
     // -21..-24 dB on lines a whole code-rate apart (1 kHz for 1 ms): a deep
     // search finds them (under ~30 dB-Hz); other codes: their predicted
@@ -3526,6 +3578,7 @@ bool Receiver::slots_selftest(std::string* why) {
 
 namespace {
 const SelftestReg slots_test("receiver: slot rules (randomized skies, S1-S5)", &Receiver::slots_selftest);
+const SelftestReg doppler_test("receiver: Doppler bound (randomized skies and oscillators)", &Receiver::doppler_selftest);
 }
 
 }  // namespace gnss

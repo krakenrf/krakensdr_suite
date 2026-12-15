@@ -89,7 +89,13 @@ to the other files in this folder (index: `README.md` here, or the table in
   prints each signal's cost and the governor's counts. BOC side-peak
   correlators (VE / VL) run every SIDE_EVERY_MS 20 ms of signal, every epoch
   while side_n != 0 (E1 31.5 -> 25.0, B1C 39 -> 34 ms per s; the 200 s
-  capture's trace and log unchanged).
+  capture's trace and log unchanged). Doppler bound: xcorr_suspect() first
+  asks doppler_plausible(found - f_off, clock_hz, carrier, sys) - |found +
+  clock_hz x carrier / L1| <= DOP_MEO_HZ 5500 / DOP_GEO_HZ 600 (SBAS) x
+  carrier / L1, anything while clock_hz is NAN; self-test "Doppler bound"
+  (200000 draws: oscillator +-3 ppm, its estimate +-50 Hz, the search +-300
+  Hz; MEO up to 4.95 kHz, GEO 150 Hz; mutants: 4.5 kHz, 300 Hz, the clock's
+  sign, no bound - all caught).
   The AUDIT (an array, a list with < 4 tracked): a satellite with no slot is
   searched anyway (half pass 0's blocks), found -> its per-antenna
   correlations over the rings (`acq_capture`, `AcqSig`) = its spatial

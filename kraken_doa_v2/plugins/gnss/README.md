@@ -288,6 +288,22 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   before). A gap upstream of the host (heimdall's) isn't told: three or more
   satellites lost within one loss window count as one (`gap_within`, the
   monitor's and the spoofing checks' question "was there a gap lately").
+- **Doppler bound**: once a fix knows the oscillator's offset, a find whose
+  Doppler without it is more than a satellite can show - 5.5 kHz (MEO /
+  IGSO: 930 m/s = 4.9 kHz + a vehicle, the estimate, the search's step), 600
+  Hz for an SBAS GEO (150 Hz + the same) - is a false one and isn't tracked.
+  The roof's G10 at -10060 Hz and S140 at -5047 Hz (4 kHz from every real GEO)
+  were such. On the real captures (1481 finds) every find that decoded lay
+  within 515 Hz (GEOs) / 4.68 kHz of the oscillator; the 33 beyond the bound
+  never decoded.
+- **The roof's dead rows** (2026-12-15: G06 "tracking" at 0.1 dB-Hz, G04
+  "tracking" at 48.5 dB-Hz with no data, G02 at 6.1, G10 / S140 "pull-in")
+  were rows 342-358 s old: their channels had ended (the host dropped 278 M
+  samples - every drop cost every channel its lock) and the table kept each
+  row's last values for up to 10 minutes. A row now says "lost" and goes 30
+  s after its channel ends; a channel that tracks but gives the fix nothing
+  for 60 s (no data time: the longest time to data measured was 46 s) gives
+  its slot to a satellite found.
 - **CPU governor**: the decoder keeps up with real time on the machine it
   runs on. Its own CPU time per second of input (0.5 s windows, smoothed) over
   80 % - or a gap the host told of - sheds work one step per window: the

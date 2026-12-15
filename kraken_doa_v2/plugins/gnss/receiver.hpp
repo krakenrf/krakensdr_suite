@@ -346,6 +346,10 @@ public:
     std::vector<std::pair<int, int>> rekeys;
     // the slot rules' randomized self-test (GNSS_SELFTEST, receiver.cpp)
     static bool slots_selftest(std::string* why);
+    // a find's Doppler (Hz, as found: the oscillator's offset in it) one a satellite of system sys
+    // can have, the oscillator's offset at L1 being clock_hz (NAN: unknown - anything goes)
+    static bool doppler_plausible(double found_hz, double clock_hz, double carrier_hz, Sys sys);
+    static bool doppler_selftest(std::string* why);
     // per-antenna raw covariance of the latest block (for the noise correction of the captures)
     void request_capture(Channel& c, int epochs);
 
