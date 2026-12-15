@@ -23519,6 +23519,24 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
                     attr: 'EOxCloudless ' + mapA('https://cloudless.eox.at', 'https://cloudless.eox.at') + ' by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016)',
                     url: (z, x, y) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/${z}/${y}/${x}.jpg`},
       }},
+    // LINZ Basemaps (2026-12-16, 🗺 OFFLINE MAPS): New Zealand, CC BY 4.0 - attribution "visibly" with
+    // a link to the LINZ copyright statement. Its key: "Standard access ... do not require registration.
+    // A dynamic API key is allocated to you" (from basemaps.linz.govt.nz, renewed after 90 days) - so
+    // a key, not key-less use. Its limit: 1,000 tile requests a minute (429 above it): 200 ms between
+    // tile requests, 50,000 tiles an area. Aerial to zoom 22 (the technical docs: "Web Mercator 0 -
+    // 22"); Topographic = the topo-raster tile set (NZ Topo250 to zoom 12, Topo50 from 13), deepest 16
+    // (1:50,000 maps; an estimate)
+    linz: {name: 'LINZ Basemaps (New Zealand)', key: {label: 'API key', get: 'https://basemaps.linz.govt.nz/',
+             help: 'Open basemaps.linz.govt.nz: it allocates a key without registration. Those keys expire after 90 days - take a new one there then.'},
+      offline: {pace: 200, max: 50000, kb: 30, why: 'CC BY 4.0'},
+      layers: {
+        satellite: {name: 'Aerial', max: 22, bg: '#171c23',
+                    attr: mapA('https://www.linz.govt.nz/copyright', 'LINZ CC BY 4.0') + ' © Imagery Basemap contributors',
+                    url: (z, x, y, c) => `https://basemaps.linz.govt.nz/v1/tiles/aerial/WebMercatorQuad/${z}/${x}/${y}.webp?api=${c.k}`},
+        topo: {name: 'Topographic', max: 16, light: true,
+               attr: mapA('https://www.linz.govt.nz/copyright', 'LINZ CC BY 4.0') + ' · NZ Topo50 / Topo250',
+               url: (z, x, y, c) => `https://basemaps.linz.govt.nz/v1/tiles/topo-raster/WebMercatorQuad/${z}/${x}/${y}.webp?api=${c.k}`},
+      }},
     // offline (🗺 OFFLINE MAPS): saving a view is offered - its terms allow it (docs/dev/offline-maps.md
     // section 6): pace = ms between the starts of two tile requests (at most 2 at a time anyway),
     // max = an area's tile limit of its own (0: the receiver's), kb = the estimated KB per tile until
