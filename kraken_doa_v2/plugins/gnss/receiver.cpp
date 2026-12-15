@@ -970,7 +970,7 @@ void Receiver::track(Channel& c) {
 }
 
 bool Receiver::epoch(Channel& c) {
-    const double Ls = c.chips / c.code_rate * FS;
+    double Ls = c.chips / c.code_rate * FS;
     const double ce = std::ceil(c.t_epoch);
     if (ce < 0) {   // (never: a channel starts inside the ring)
         c.st = ChState::IDLE;
@@ -981,6 +981,10 @@ bool Receiver::epoch(Channel& c) {
     // epochs is 5000; one by one they took 25 steps, and the channel fell out of the ring)
     for (const InputGap& g : gaps_) {
         if (!g.told || c.t_epoch + Ls <= static_cast<double>(g.at - g.n) || c.t_epoch >= static_cast<double>(g.at)) continue;
+        // (the code by the carrier alone: the DLL's last correction - its noise, or the burst's
+        // edge - carried over the gap is a range error until it pulls back in: coast_aided)
+        coast_aided(c);
+        Ls = c.chips / c.code_rate * FS;
         const double whole = std::floor((static_cast<double>(g.at) - c.t_epoch) / Ls) - 1;
         if (whole < 1) break;
         const uint64_t k = static_cast<uint64_t>(whole);
@@ -1027,6 +1031,7 @@ bool Receiver::epoch(Channel& c) {
         if (c.cyc_hist.size() > 11) c.cyc_hist.pop_front();
     }
     if (coast) {
+        coast_aided(c);
         c.fl_have = false;
         c.fl_n = 0;
         c.fl_sum = 0;
@@ -1682,6 +1687,7 @@ void Receiver::loops(Channel& c, double T) {
     const double bd = c.st == ChState::PULL_IN ? 3.0 : (ms_track < 3000 ? 1.0 : 0.5);
     c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz) - 4 * bd * err;
     // phase lock (for the symbols)
+    c.since_coast_ms += c.pms;
     if (c.st == ChState::TRACK && c.pli > c.pli_lock && c.cn0 >= CN0_LOCK + 2) c.locked_ms += c.pms;
     else c.locked_ms = 0;
     // the navigation decoder: the data component's prompt of every phase-tracked epoch

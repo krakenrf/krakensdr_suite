@@ -188,6 +188,7 @@ struct Channel {
     double pli_lock = 0.6;
     double low_ms = 0;             // ms with C/N0 under the lock limit
     int64_t locked_ms = 0;         // consecutive ms in phase lock (a geostationary satellite: for weeks)
+    int64_t since_coast_ms = 1LL << 40;   // ms tracked since an epoch coasted (a gap / calibration)
     uint64_t xc_ep0 = 0;           // a cross-correlation suspicion began (epoch), 0 = none
     // ms of signal its cross-correlation window (3 s: a false lock happens at the acquisition)
     // starts from - the start, and every move of its carrier by the false-lock watchdog (a move
@@ -571,6 +572,12 @@ private:
     void correlate_bl(Channel& c, uint64_t n0, size_t len, bool want_ant);
     void capture_add(Channel& c, const std::complex<double>* pa, uint64_t n0, uint64_t n1, size_t len);
     void loops(Channel& c, double T);
+    // a coasted epoch: the code rate the carrier gives (no DLL correction carried), the clock since
+    // the coast restarted
+    static void coast_aided(Channel& c) {
+        c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz);
+        c.since_coast_ms = 0;
+    }
     void wipe(Channel& c, int64_t k);     // the secondary code / the decoder's known signs off epoch k's prompts
     void sec_test(Channel& c);            // the secondary code's synchronisation / its check
     bool start_channel(const AcqResult& r, const Target& t);   // false: no slot for it
