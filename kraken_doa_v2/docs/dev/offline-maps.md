@@ -80,8 +80,9 @@ receiver (`src/offline_maps.cpp`) and the page (`kraken_doa.html`,
   rule.
 - Limits (constants in `include/config.hpp`, sent to the page in the state):
   `OFFMAP_MAX_AREA_TILES` 100000 per area, `OFFMAP_MAX_TILE_BYTES` 2 MiB,
-  `OFFMAP_FREE_RESERVE` 512 MiB kept free on the drive, `OFFMAP_MAX_SETS` 64,
-  `OFFMAP_MAX_AREAS` 200 per set.
+  `OFFMAP_FREE_RESERVE` 512 MiB kept free on the drive, `OFFMAP_MAX_SETS` 32,
+  `OFFMAP_MAX_AREAS` 64 per set (64 x 200 made a state message of 2.15 MB,
+  past the socket's 2 MiB send limit; 32 x 64 stays under 400 kB).
 - A tile is stored once per set; areas of one set share it. Deleting an area
   deletes the tiles no other area of the set covers; deleting the last area
   deletes the file.
@@ -180,6 +181,14 @@ and needs the `X-Kraken-Token` header when an API token is set (so the page
 loads saved tiles with `fetch`, not with `<img>`). Every answer carries
 `X-Content-Type-Options: nosniff`. No store work on the uWS loop thread.
 
+Every request to these routes must carry the header `X-Kraken-Offmap: 1`
+(403 without; the pattern of `X-Kraken-Export`): a browser lets another
+site's page send neither this header nor read the answer, so with no API
+token set such a page can still not find out which tiles are saved (which
+would give the station's whereabouts away) nor disturb a save through
+`maptiles_missing`. Every answer also carries
+`Cross-Origin-Resource-Policy: same-origin`.
+
 - `GET /maptiles/<set>/<z>/<x>/<y>` -> 200, `Content-Type` from the stored
   bytes' own signature (`image/png`, `image/jpeg`, `image/webp` - never
   anything else, whatever was stored), `Cache-Control: private, max-age=300`.
@@ -225,6 +234,28 @@ Fine rules (as built; the page relies on them):
    that is not usable has `fmt` `""` and no areas.
 7. A no-tile mark stored where a tile is replaces it, and the other way
    round; `done` counts a tile once.
+8. A set is its `.mbtiles` file and nothing else: journal files
+   (`-wal`, `-shm`, `-journal`) without their main file are removed, at
+   every look at the folder and before a new file of that name is put in
+   place (a stale journal would otherwise be replayed into the new file).
+9. Ids of file sets are worked out afresh from the whole folder at every
+   look (managed files first, then file names in byte order): a collision
+   that has ended frees the id. A `~n` set is never usable.
+10. The receiver writes only to files that pass as managed on a read-only,
+   hardened first look (the marker, the four tables as real tables, every
+   area row within the limits); anything else - a file from elsewhere, a
+   managed file with a damaged area list ("not usable", with the reason) -
+   is never opened for writing. A managed file copied from another
+   receiver is a managed set here too.
+11. After any stop (clean, killed, power cut) and restart, a managed file
+   holds exactly the stored tiles its areas cover - also when several
+   deletions were queued.
+12. The free-space reserve holds against what is announced, not only
+   what is written: uploads in flight count with their whole length, a
+   batch of posts with its sum. At most 2 uploads at a time (503 for a
+   third).
+13. A symbolic link named `x.mbtiles` to a regular file is followed on
+   purpose (a large file kept on another drive); Delete removes the link.
 
 A file set is somebody else's SQLite file: opened read-only, with
 `trusted_schema` off and SQLite's defensive mode on, a limit on the time a
