@@ -45987,12 +45987,14 @@ const BH_TICK_DATA = 0.25;
 function bhLiveKick() {
   if (bhTick.t || !bhTickOn()) return;
   const st = Math.min(bhTickStep(), BH_TICK_DATA), now = bhNow(), next = (Math.floor(now / st + 1e-6) + 1) * st;
-  bhTick.t = setTimeout(bhLiveTick, Math.max(0, (next - now) * 1000) + 2);
+  // (and the clock text's own second: bhTime shows this computer's clock - its seconds are not the receiver's)
+  const nextW = Math.floor(Date.now() / 1000 + 1e-6) + 1 + bhClockOff;
+  bhTick.t = setTimeout(bhLiveTick, Math.max(0, (Math.min(next, nextW) - now) * 1000) + 2);
 }
 function bhLiveTick() {
   bhTick.t = 0;
   if (!bhTickOn()) return;
-  const now = bhNow(), sec = Math.floor(now), p = bhPxSec(), px = p >= 1 ? Math.floor(now / p) : Math.floor(now / bhTickStep() + 1e-6);
+  const now = bhNow(), sec = Math.floor(Date.now() / 1000), p = bhPxSec(), px = p >= 1 ? Math.floor(now / p) : Math.floor(now / bhTickStep() + 1e-6);
   if (bhClk.live && sec !== bhTick.sec) { bhTick.sec = sec; bhTrRender(); }   // (the clock's text: on the second)
   bhLtIdSample();   // (the sub-lanes' live ticks)
   if (bhLive() && (px !== bhTick.px || bhTick.dirty)) { bhTick.px = px; bhTick.dirty = false; bhTick.n++; bhDrawSoon(); }
