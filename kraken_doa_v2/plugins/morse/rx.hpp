@@ -253,7 +253,6 @@ private:
     size_t next_ = 0;                // first run not decoded yet (until the unit is known)
     double unit_ = 0, bias_ = 0, prior_ = 0;
     double wcut_ = 5;                // letter / word gap cut, units
-    double prior_wcut_ = 0;          // ... of the last transmission (Farnsworth: breaks a tie only, see estimate())
     double char_ticks_ = 0;          // the letter gap (ticks)
     double t_dash_ = 0, t_intra_ = 0, t_char_ = 0, t_word_ = 0;   // timing means, units
     static void mean_in(double& m, double v) { m = m > 0 ? 0.8 * m + 0.2 * v : v; }

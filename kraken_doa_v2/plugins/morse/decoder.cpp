@@ -65,15 +65,6 @@ namespace {
 
 using namespace morse;
 
-// MORSE_X=a,b: experiment switches, each a rule taken out (work in progress; removed before the round's last commit)
-bool mx(const char* n) {
-    static const std::string s = [] {
-        const char* e = std::getenv("MORSE_X");
-        return e ? "," + std::string(e) + "," : std::string();
-    }();
-    return !s.empty() && s.find("," + std::string(n) + ",") != std::string::npos;
-}
-
 constexpr double CALL_MEMORY_S = 1800;     // a callsign heard again within this long is confirmed
 constexpr double FACTS_EVERY_S = 1.0;
 constexpr double LEVEL_JUMP_DB = 8;        // a mark this far from the transmitter's level is someone else's
@@ -486,7 +477,7 @@ private:
         // named). Its sightings count while it is a piece; once they outnumber
         // the name's (twice at least), it is read as a callsign, and the name
         // one letter away is forgotten (reconcile: the one sighted more often)
-        if (cut && !w.cut && !whole_of.empty() && clean && is_callsign(w.text) && !mx("piece")) {
+        if (cut && !w.cut && !whole_of.empty() && clean && is_callsign(w.text)) {
             Sighting& sg = heard_[w.text];
             const bool before = sg.n > 0 && sg.e < ta && ta - sg.e <= CALL_MEMORY_S;
             const int n_would = sg.e < ta ? (before ? sg.n + 1 : 1) : sg.n;
@@ -1127,13 +1118,11 @@ private:
         Transmitter& x = txs_[id];
         x.id = id;
         x.freq = c.freq;
-        // its emission as the channel keys it now (the table's facts come once
-        // a second: an ID read 0.4 s before carrier-down left the row empty)
+        // its level as the channel keys it now (its emission was taken here
+        // too: that mutant, removing it, changed no run of the kit's quick set
+        // and no scene - deleted; the once-a-second facts give it)
         for (const auto& ci : rx_.channels())
-            if (ci.chan == c.chan) {
-                if (const std::string m = mode_of(ci); !m.empty()) x.mode = m;
-                if (ci.src >= 0 && ci.lv[ci.src].ok) x.snr = ci.lv[ci.src].contrast;
-            }
+            if (ci.chan == c.chan && ci.src >= 0 && ci.lv[ci.src].ok) x.snr = ci.lv[ci.src].contrast;
         if (const ArdfCode* a = ardf ? ardf_code(id) : nullptr) {
             x.fox = a->fox;
             x.label = a->label;
