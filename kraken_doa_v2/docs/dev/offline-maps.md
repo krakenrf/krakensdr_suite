@@ -824,6 +824,59 @@ real map source). Scripts in the job's scratch folder (not committed):
 - Suite 7: main's page on the new receiver (no errors), and this page on
   the receiver built from main (suite 0: no Offline maps tool, no errors).
 
+**Tests of fix round 1** (2026-12-16; the review's own scripts were run on
+the page before the round - each showed its defect - and on this one):
+- The gate (`g_gate`): a seeded generator of spellings of the forbidden
+  hosts and of allowed ones (backslashes, `%2E`, `%6f`, U+3002, fullwidth
+  letters, a tab, userinfo, a trailing dot, case, `{s}` / `{key}`
+  completing a host) plus the review's 14 cases; over the request log of
+  every case: no Fetch / XHR to a forbidden host, and Save offered exactly
+  when the host the browser's own `<img>` went to is allowed (38 refused,
+  18 offered, 10 with tiles stored); a 302 to OpenStreetMap (with and
+  without CORS headers) is not followed and stops the run; a key that
+  completes a forbidden host mid-run stops it. Mutants caught: the old
+  regex gate, the gate only at Save, no `redirect: 'manual'`.
+- Suite 2 (engine) gained the per-tile rules: 400 / 500 / 408 bad tiles
+  (1 and 3 of them) - asked once (400) or 3 times, set aside, never a
+  no-tile mark, the run done within the stated bound, Resume asks them
+  once more; 503 x4 sets one tile aside; a stalled source: "did not
+  answer within 30 s" at 30,000 ms virtual, then paused after 5; a CORS
+  failure stops without any `no-cors` request. 18 mutants caught (among
+  them strikes 99 / 4, 400 retried, a tile's wait holding every start, a
+  tile's retries counted in a row, an aside tile marked no-tile, no 30 s
+  limit, a 60 s one).
+- Suite 8 (`s8_fix1`, the panel against the model): 20 presses of 150 ms
+  on Pause / Resume all act, the same element throughout; focus stays on
+  Pause and on a row's Rename for 10 / 6 s of progress; Tab order during a
+  run; fold / close by Enter and Space; focus back on Rename after the
+  dialog (Enter and Esc); the offline notice fully readable with the panel
+  open at 1700, a 525 and a 260 px pane, a phone and drive mode, and its
+  "saved map is under Layers → Base map"; HTML in every field of a crafted
+  state; the limit at Resume and LINZ's limits in its tip; Custom names
+  (userinfo, port, `{key}` or the key in the host); a `saved:` layer
+  shown leaves the run going; Resume at once after one's own Cancel; a
+  double click on Save makes one area; the "saved" tag beside a truncated
+  name; the token entered resumes; receiver tile requests while a save is
+  viewed (at most 8 a second; none while paused with every back-off
+  expired; the bucket mutant caught - the done gate's mutant is not
+  distinguishable there: the back-offs already hold the few 404 tiles of
+  a view); every maptiles request with the header; free space less the
+  reserve; an upload's Cancel; purged ImageBitmaps closed; a file set
+  named like a built-in layer kept apart; the "Map source…" button; area
+  labels clear of the column.
+- Suite 9 (`s9_twins`, real receiver, a copy of the page with Custom's pace
+  at 100 ms): a `window.open` copy of a saving tab takes a new `who`, does
+  not resume, its list says "being saved"; started anyway it gets the
+  receiver's 409 sentence; over the tile server's own log of both tabs at
+  most 2 requests in flight and no two starts closer than the pace; a
+  reload keeps each tab's `who`; a second tab saving another area of the
+  source is paused by the 409 and saves once the first has cancelled.
+- Suites 5 and 6 run on the receiver of the fix round (the header's 403,
+  one `who` per set), plain and with a token.
+- The test browsers run with Chromium's private / local network access
+  checks off: a mutant page is answered through DevTools and has no
+  address space, so those checks refused its loopback requests.
+
 Fixed in round 1 (seen in the review's screenshots): the offline notice
 sat top centre and, with the panel open in a narrow pane, partly under the
 panel; it now moves into the top-left column whenever a panel is open
