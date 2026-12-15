@@ -749,6 +749,9 @@ void DataReceiver::decimation_processor_thread() {
     // only); vfo_auto = each VFO's set in the block being processed
     vector<AutoStreamSet> auto_sets;
     vector<AutoStreamSet*> vfo_auto;
+    // samples per channel of the packets dropped since the last one processed (stale here, full /
+    // stale in raw_data_buffer): every VFO's stream position advances over them
+    uint64_t lost_raw = 0;
 
     while (running) {
         RawDataPacket raw_packet;
@@ -762,8 +765,10 @@ void DataReceiver::decimation_processor_thread() {
 
         if (raw_packet.is_stale(milliseconds(1500))) {
             global_stats.increment_errors(thread_idx);
+            lost_raw += raw_packet.samples_per_channel;
             continue;
         }
+        lost_raw += raw_data_buffer.take_samples_dropped();
 
         // Update scanner with phase calibration status from server
         // This allows scanner to avoid checking for signal loss during calibration.
@@ -878,6 +883,11 @@ void DataReceiver::decimation_processor_thread() {
             // thread may move the VFO meanwhile), so every channel mixes and
             // filters - and is labelled - with the same ones.
             const size_t num_vfos = active_decimators.size();
+            // (the packets lost before this one: positions as the input's - DigitalDecoder sees the
+            // jump and tells a kp::Info::gaps plugin; talker DoA, MUSIC's frame positions and the
+            // recorder's pos-based checks start over at a jump as at any other)
+            for (const auto& inst : active_decimators) inst->advance_over_lost(lost_raw, inst->decimator->getDecimationFactor());
+            lost_raw = 0;
             vector<SharedDecimator::VfoBlock> vfo_blocks(num_vfos);
             vector<DecimatorManager::ProcessResult> results(num_vfos);
             for (size_t v = 0; v < num_vfos; v++) {

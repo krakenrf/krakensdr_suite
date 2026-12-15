@@ -303,7 +303,13 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   row's last values for up to 10 minutes. A row now says "lost" and goes 30
   s after its channel ends; a channel that tracks but gives the fix nothing
   for 60 s (no data time: the longest time to data measured was 46 s) gives
-  its slot to a satellite found.
+  its slot to a satellite found. An unhealthy satellite still worth its
+  DATA is not one of them: a Galileo satellite sending OSNMA (the DSM-KROOT
+  / PKR blocks and TESLA keys are the same on every sender, an unhealthy
+  one's too) keeps a data slot beside the `cpu` level's slots - one, two
+  while every sender helps (no key / chain yet) - out of no fix satellite's
+  slot (the roof's E14, the strongest sender, was dropped 0.23 s after its
+  ephemeris said unhealthy, and the KROOT never completed).
 - **CPU governor**: the decoder keeps up with real time on the machine it
   runs on. Its load is the wall time it takes per second of input (0.5 s
   windows, smoothed): its own CPU time while it has the core, more when other
@@ -330,6 +336,28 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   the decoder needs 92 % of real time - it sheds work to keep up"), the debug
   log each change of more than the searches' share (that moves ~10 times a
   minute at a Pi's pace: at most every 30 s), `GNSS_TRACE` the load.
+  A spike is not a starvation: a page client connecting preempts the
+  decoder for a second or two, which the pipe's 1 s absorbs - over real time
+  for less than 3 s (6 windows) with at most one gap the host told of, it
+  sheds only what costs no fix (searches, second signals, audit) and gives
+  them back when the load is gone; slots go only when it stays behind (6
+  windows, or a second told gap within 4 s), each cut sized by the smoothed
+  overload, every 2 s while it lasts. Under 35 % (a machine plainly free
+  again) it gives back 3 s after the last gap, not 10, with the searches at
+  once at Normal's whole budget. It learns what the machine carries: a slot
+  shed within 4 minutes of a give-back (and of the shed before), on its own
+  CPU and not a neighbour's, stops later give-backs of what that give-back
+  gave - slots at the level that last held a minute, the searches' share,
+  the audit or the second signals - retried one step every 10 minutes, all
+  at once when each signal's measured cost falls to 70 % of what it was.
+  High sheds its searches only down to Normal's budget, then the second
+  signals and the audit, then the searches on (its 10 % floor is Normal's
+  work, not 10 % of its 5000 FFT/s); while anything is shed no satellite in
+  the fix gives its slot to a newcomer (G08 went for C23 and the governor
+  released C23 0.1 s later). After a band / window change or a reset the
+  searches' cold-start 6x is only what the machine is known to carry: the
+  tracking's load and the searches' measured CPU per FFT leave room for (a
+  new process starts at 6x: nothing is known yet).
   Input that comes faster than the wall clock (an offline test fed as fast
   as the decoder takes it; its ~30 s average over 1.05x real time - live
   input comes at 1.00x, 1.03x while a stalled pipe drains) isn't governed -
@@ -2472,11 +2500,44 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
 
   The governor at X = 2.5, five antennas: 4 slots shed and 5 given back in
   600 s, none from the fix. With `cpu` 2 (16 slots) at X = 2 it never
-  settles: 44 slots shed (22 from the fix), 23 given back in 600 s - a Pi 5
-  with five antennas runs `cpu` Normal. The Pi itself (3eb6f51f, 20 minutes
-  from a cold start, five tuners): 0.36 M samples dropped in the first 200 s
-  and none after (146.5 M before), first fix 33 s (218 s), 11-12 satellites
-  from 2 minutes on (8), HDOP 1.1-1.2 (1.4-1.9).
+  settled at first: 44 slots shed (22 from the fix), 23 given back in 600 s,
+  a worse fix than Normal's. With the learnt ceilings, High's searches shed
+  only to Normal's budget before its second signals, and no fix satellite
+  swapped while the CPU is tight (follow-up, same run, both levels at the
+  same time on the busy desktop): from 2 minutes on High 13.8 satellites in
+  the fix, HDOP median 1.20, 0 shed from the fix; Normal 11.0, 1.38, 0. The
+  Pi itself (3eb6f51f, 20 minutes from a cold start, five tuners): 0.36 M
+  samples dropped in the first 200 s and none after (146.5 M before), first
+  fix 33 s (218 s), 11-12 satellites from 2 minutes on (8), HDOP 1.1-1.2
+  (1.4-1.9). `cpu` 2 on the Pi 5 with one receiving antenna (58dee9e4): 20
+  tracked, 15-16 in the fix (6 GPS, 3-4 Galileo, 3 B1C, 3 QZSS), HDOP 1.1,
+  1.76 Gcyc/s against ~1.15 at Normal.
+- **Spikes and starvation** (`--realtime 1`, the decoder pinned to one core
+  with four busy loops on it): a 1.5 s burst every 60 s (a page client
+  connecting) - before, 5 bursts cost the fix -1 to -8 satellites, 7-11
+  shed from the fix, 0.35-1.75 s of input cut; now 0 shed, -1 at 4 of 5
+  bursts (back in 2 s), no input cut. 180 s starved: back to the fix's size
+  18 s after the end (30 s with e701805e, 47 s with 58dee9e4 - the summary
+  first read the trace's input time as plugin time: "54 s" / "95 s" were
+  24 / 48 s of cut input too many); the split: 10 s waiting for 10 s
+  without a gap, ~8 s of searches ramping from 40 %, ~10 s from a
+  satellite's reacquisition to its next subframe's TOW (its ephemeris is
+  kept) - the first two are cut (3 s, searches at once at Normal's full),
+  the third bounds it: a satellite rejoins at its next time of week.
+- **B1I on the Pi** (58dee9e4, the field's run): first fix 34 s, 10-11
+  BeiDou in the fix with the D2 GEOs C01 / C03 / C04 and IGSO C08, HDOP
+  0.9-1.0, no "no slot" lines, scatter 4.2 m median - the slot rules hold
+  on that band. **G1**: 33-52 dB-Hz, ephemerides in 24 s, 1-3 satellites in
+  a window - never a fix; the Fix row says so now (too few satellites, the
+  window's 4 frequency channels) instead of "waiting for ephemerides".
+- **E30 at High** on the 200 s capture (74 % of the time in the fix before,
+  then never found): not the Doppler bound (its two searches passed it),
+  not the budget - two pass-0 searches at 12 s / 44 s missed it at ~34
+  dB-Hz, and from 40 s on Galileo held its share (4 of 16 over 4 systems)
+  while GPS had 7: no slot it could get, so not searched. Before, a GEO gave
+  it its slot (GEOs now hold their own). First come first served beyond the
+  shares is the rule; at Normal the same rule gave G02's slot (GPS 7 -> 6)
+  to a third BeiDou (2 -> 3: one equation more), HDOP 1.41 -> 1.16.
 - **Gaps** and the **CPU governor**: *Weak signals* above.
 
 ## Limits

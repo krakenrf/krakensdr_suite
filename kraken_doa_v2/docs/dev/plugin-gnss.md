@@ -63,7 +63,61 @@ to the other files in this folder (index: `README.md` here, or the table in
   A ranging satellite that gives the fix nothing (`useless()`: its ephemeris
   says unhealthy - E14 at 52 dB-Hz -, or no data time after `DEAD_MS` 60 s
   tracked) gives way first to a ranging newcomer; an unhealthy newcomer takes
-  only a free slot. Proof: the self-test "slot rules" (1200 randomized skies
+  only a free slot. A satellite's worth is its ranging worth plus its DATA
+  worth (2026-12-16, the gate's regression: the roof's E14 - unhealthy, the
+  eccentric pair with E18, 45 dB-Hz, the sky's strongest OSNMA sender - was
+  dropped as useless 0.23 s after its ephemeris, and the DSM-KROOT never
+  completed in 1230 s): `data_keep()` - `osnma_need` (nav_inav's
+  `osnma_needs_data`: 0 off, 1 chain in force, 2 every sender helps) and
+  `osnma_sender` (`sends_osnma`: 1 / 0 / -1, unknown kept while tracked <
+  OSNMA_UNKNOWN_MS 30 s) - makes an unhealthy Galileo sender no longer
+  `useless()`, never a share-rule victim, and a `data_ch()`: it holds one
+  of `data_slots()` (1 / 2) beside max_ch, not a fix satellite's slot (kept
+  in a regular one it cost the 400 s scene's fix a satellite: 11.4 -> 10.4);
+  past them trim drops the weakest; an unhealthy sender found takes a data
+  slot, else only one that gives the fix nothing; a healthy sender takes a
+  free data slot when no regular one is free while every sender helps (the
+  share rule had left E27 unsearched); a data channel (`Channel::data_slot`
+  or unhealthy) is never `useless()` nor anyone's victim; the governor ranks
+  one after every other not-in-fix channel and doesn't count it in its
+  slots. The 400 s scene (the 20-minute capture's first 400 s, one channel,
+  pc_clock=0 osnma_cold_start=1 sbas_corr=1, governor off, with the gate's
+  OSNMA trace): E14 tracked from 21 s to the end (75c0c63f: dropped at 82 s
+  for G04), E27 found at 87 s (never), 3 senders, the DSM-KROOT complete at
+  174 s (never in 400 s; bf819041 ~245 s), fix 100-400 s 12.4 satellites,
+  HDOP median 1.06 (11.3, 1.11). Self-test invariant S6 (a sky with unhealthy
+  strong Galileo senders at osnma_need 0 / 1 / 2): such a satellite never
+  gives its slot to a newcomer, and one found gets a slot while one gives
+  the fix nothing; the old useless() fails it (trial 18: J01 took E01's).
+  What else "useless" throws away, judged: an SBAS GEO with corrections in
+  use is never one (GEO_SLOTS, `corr_geo` kept), a QZSS L1S is a second
+  signal in its own slot; an unhealthy GPS / BeiDou satellite's almanac /
+  UTC / ionosphere pages are sent by every healthy one too - dropped. What
+  the share rule guarantees a system (`victim_of`): it
+  takes a satellite without an ephemeris only from a system tracking more
+  than max(share, KEEP_MIN 4), and one with an ephemeris (its lowest, maybe
+  in the fix) only from a system tracking more than max(share, KEEP_SYS 6),
+  and only when no system over its share has one without an ephemeris to
+  give - so the system that gives keeps >= 4 (>= 6 when the fix loses one),
+  never the 1 that adds nothing or the 2 that add one equation. The other
+  ways out are not counted against a system: second signals, `useless()`
+  ones (no fix part), its own weaker one without an ephemeris (REPLACE_DB),
+  and the governor - which sheds by HDOP worth per CPU second, so a system's
+  lone satellite (worth ~0: it pays only its own clock) goes first, by
+  design. The roof's 200 s capture (2026-12-16) shows it working at `cpu` 1:
+  G02 (in the fix, GPS 7 -> 6) gave way to a third BeiDou (its 2 -> 3: 1 -> 2
+  equations), mean HDOP 1.41 -> 1.16, fix 6.7 -> 9.1. And at `cpu` 2 its
+  cost: E30 (74 % of the time in the fix before) is no longer found - not
+  the Doppler bound (its two searches passed it: 12 s, clock unknown, and
+  44 s), not the budget: both were pass-0 integrations that missed it at
+  ~34 dB-Hz, and from 40 s on Galileo held its share (4 of 16 over 4
+  systems: E07 / E08 / E32 + E14's row, then E27 in E14's place - E14
+  unhealthy) with GPS at 7, so E30 had no slot it could get and was not
+  searched (`room_for`; 152 of its 154 turns). Before, a GEO (S122) gave it
+  its slot - a rule taken out (GEOs hold their own GEO_SLOTS). First come
+  first served beyond the shares is the rule; a worth-ranked victim (a 7th
+  GPS for E30) was tried (e5896378's draft) and churned: G09 dropped and
+  took G27's slot 30 ms later. Proof: the self-test "slot rules" (1200 randomized skies
   from the roof / poor / GPS-only / outage / jammer envelopes, invariants
   S1-S5; the mutants it catches are listed in the README's *Tests*).
   Gaps (2026-12-16): `Decoder::gap(n)` -> `Receiver::gap`: `bad_` gets the
@@ -95,7 +149,64 @@ to the other files in this folder (index: `README.md` here, or the table in
   around each track() in step(), EWMA over 2 s of a signal). Under GOV_LOW
   0.65 for 2 s with no gap in 10 s, back in reverse - a slot only if load +
   the dearest tracked signal's cost < GOV_HIGH - GOV_ROOM 0.05. GPS_PROFILE
-  prints each signal's cost and the governor's counts. BOC side-peak
+  prints each signal's cost and the governor's counts. Learnt ceilings
+  (2026-12-16, follow-up): `gov_shed_at()` on every slot shed - a shed
+  within GOV_RELAPSE_S 240 s of a give-back AND of the shed before is a
+  relapse: what that give-back gave (`gov_gave`: GIVE_SLOTS / AUDIT / SECOND
+  / SCALE) gets a ceiling - slots: min(from - 1, `gov_held_`, the slots in
+  use when a level last stood GOV_HOLD_S 60 s with no shed / give-back; the
+  give-back right after a cut starts from what the cut left, and that put
+  High's ceiling at 6), the searches' scale: where that step started, the
+  audit / second signals: kept off. Retried one step per GOV_RETRY_S 600 s
+  (second, audit, scale x1.25, a slot), all lifted when `gov_cost_ratio()`
+  < GOV_CHEAPER 0.7: each tracked signal's `sig_cost` over its own when the
+  ceiling was set (not the mix: shedding the dear ones isn't a cheaper
+  machine - a first version over the defaults lifted on that), x wall / CPU
+  now over then (the starving neighbour gone). The searches' floor and
+  refill are Normal's work at every level (`gov_min_scale()` = 0.1 x
+  min(1, 1500 / budget)): High's 10 % of 5000 FFT/s was a third of Normal's
+  whole budget. A load-driven cut (no told gap) goes to GOV_HIGH - GOV_ROOM,
+  a told gap's to GOV_FIT (a new dear signal took High from 78 to 109 % and
+  the cut to GOV_FIT released 11 of 17 channels, 5 in the fix). Spikes
+  (item 7 of the follow-up): `gov_lag_` (the input waiting: + (l - 1) x
+  each window's input, >= 0), `gov_over_n_` (windows in a row with l > 1),
+  `gov_gap_ts_` (told gaps of the last GOV_GAPS_S 4 s, each InputGap::at
+  once); persist = over_n >= GOV_PERSIST_N 6 or a new told gap with 2 in
+  4 s - only then the slot cut (sized by min(l, the EWMA)); behind but not
+  persistent (a told gap, EWMA and window > 1, or lag > GOV_LAG_S 0.25):
+  shed_second, shed_audit, and the searches x (GOV_HIGH - GOV_ROOM) / load -
+  in proportion, not to the floor (the gate's QZSS sky, governed on a loaded
+  desktop: de93a865 cut to 0 % / 40 % at 2 s and found J04 - L1C/B, narrow
+  once J02's almanac gives its Doppler - at 107 s or never, 331-386
+  searches instead of 556; now at 31-37 s as ungoverned) - nothing else;
+  a cold start (no fix: `fix_worth` empty) runs the passes before the second
+  signals and the audit (acquisition_multi skips both until the first fix)
+  and High's step-down sheds those two before the searches; the
+  step-down's slot trim also needs this window over GOV_TOP (not a spike's
+  decaying EWMA); a relapse is learnt only with wall / CPU < 1.5. High
+  (gov_free_scale() < 1): step-down scale to Normal's budget, then second,
+  audit, then scale to the floor; give-back mirrors it. `Receiver::cpu_tight`
+  (governor: scale < 1, slots capped, second or audit shed) makes
+  victim_of's in-fix lowest-elevation path return none. Under
+  GOV_FREE 0.35 the give-back waits 3 s after a gap (not 10) and the
+  searches jump to Normal's full (`gov_free_scale()`). Cold start: the
+  receiver's 6x (`cold_x`, ntrk < 4 or a list's first passes) is set by the
+  governor once it has measured the searches' CPU per cost unit (`gov_unit_`
+  from `acq_units`, charged at the four credit sites): (GOV_HIGH - the
+  tracking's load) / the load of 1x, clamped 1-6 - a band / window change or
+  a reset in the same process starts at what the machine carries (a warm
+  switch back to L1 at 6x cost the Pi 3.9 M samples, "needs 103-108 %");
+  a new process knows nothing and starts at 6x (its first cut comes 2 s
+  in). Ungoverned (offline, `GNSS_GOVERNOR=0`) it stays 6. Facts without
+  a fix (`no_fix_why()`): healthy ranging satellites with an ephemeris
+  against 3 + one clock per clock group - "waiting for ephemerides (N of M
+  ...)" only while a tracked one has none; all have one: "too few
+  satellites", on G1 with the window's 4 frequency channels named (the Pi's
+  G1: R05 / R13 / R15, every ephemeris in 24 s, "waiting for ephemerides"
+  for good); nothing tracked: L1's antenna hint, else the band's signals
+  (NavIC L5: "NavIC is a regional system"). "Satellites" names the band's
+  searched systems (`rx_.signals()`) and any other tracked - L5 said "0 GPS,
+  0 SBAS". BOC side-peak
   correlators (VE / VL) run every SIDE_EVERY_MS 20 ms of signal, every epoch
   while side_n != 0 (E1 31.5 -> 25.0, B1C 39 -> 34 ms per s; the 200 s
   capture's trace and log unchanged). Doppler bound: xcorr_suspect() first
