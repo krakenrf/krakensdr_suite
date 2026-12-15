@@ -270,9 +270,11 @@ allowed, with the provider's reason):
 | `thunderforest`, `stadia` | no | | | allowed only on paid plans with conditions a receiver does not clearly meet |
 
 **Showing saved tiles**:
-- The base map shown has a saved set (same set id): a tile in or under one
-  of its areas is asked from the receiver first; if the receiver has none
-  (404) the source is asked as before.
+- The base map shown has a saved set (same set id): a tile in one of its
+  areas is asked from the receiver first; if the receiver has none (404)
+  the source is asked as before. A tile under an area (deeper than its z:
+  the set cannot hold it) is asked from the source, and while it is
+  missing the area's tile is drawn enlarged (next point).
 - A wanted tile that is not there (not saved at this zoom, the source not
   answering or still loading): the nearest ancestor that a saved area
   covers is asked from the receiver and drawn scaled - today's lower-zoom
