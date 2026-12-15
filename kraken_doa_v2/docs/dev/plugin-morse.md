@@ -3,7 +3,8 @@
 Not loaded automatically. *Italic* topic names refer to the other files in
 this folder (index: `README.md` here, or the table in
 `kraken_doa_v2/CLAUDE.md`). User-facing description, the ARDF rules it
-follows, every test number and the sources: `plugins/morse/README.md`.
+follows, the current test numbers and the sources: `plugins/morse/README.md`;
+the earlier rounds' numbers are at the end of this file.
 
 **Morse code / ARDF foxes (`plugins/morse/`, 2026-11-27):**
 - Asked for as "a Morse decoder we can use for ARDF". Facts from the IARU
@@ -893,3 +894,469 @@ words, the first burst:**
   (keying_start's floor) knows where the ID begins; letting such a word
   through is the proposal, not tried. Fresh IDs with a weak sub-tone stay at
   33 - 50 % at 3 - 6 WPM (the sub-tone's products: the sub-tone work's).
+
+
+**The strong sub-tone and the slow speeds together; an independent review (2026-12-16):**
+
+- The two pieces of work above, merged, then finished against the harm
+  bounds and a reviewer's findings. Every cause below was found with
+  `MORSE_FDEBUG` lines (`MORSE_TDEBUG` adds the tune check's frames:
+  `tunefr`, `bg gaps`, `rise`); every rule has a mutant run on the
+  scenes that showed it (the list at the end).
+- *A tune inside every slow ID under a strong sub-tone* (the reviewer's
+  A1; the real recording's 94.85 Hz at 624 Hz). The tune check's channel
+  view (view 1: pairs of the channel's RF lines) judged a frame in a gap
+  of the ID's tone against the median of the last 3.2 s of frames. At 3 -
+  9 WPM most of those frames are marks, and in a mark the tone's FM takes
+  the sub-tone's comb down by J0 of the tone's index (788 Hz at 1.4 kHz:
+  -9.6 dB); in a gap the comb is back whole, so its 5th pair (474 Hz, past
+  the 260 Hz the check leaves out) stood 9.1 dB over the median - "tunefr
+  ch1 8.70 view 1 off 1 k 30 (469 Hz) x 39.1 dB bg 30.0 dB mark 30.8 dB",
+  "TUNE ch1 from 8.71 (view 1)" - and K1ABC at 9 WPM was read K1 + BC
+  (fresh IDs at 3 - 8 WPM: 0 of 15 named, base and the merge). Rule: on a
+  carrier with a sub-tone, a frame in a whole gap is judged against the
+  other whole-gap frames only (`frame_gap`, `frame_bg(..., gaps)`); a
+  tune's notes change every half second, so each bin holds one in few gap
+  frames, under their median. The randomized test (`tunetest.py`: E with
+  a sub-tone always, 3 - 31 WPM, tune,id and id,tune,id) counts tune spans
+  found at the ID's tone that start inside the ID: development seeds 1 - 60: 1 run with such a span (s=37, a 18.7 WPM
+  id,tune,id, a span at 11.53 s in view 1; named all the same), 52 of 60
+  named, no wrong ID; held-out seeds 1001 - 1030: 3 runs with a span, 25
+  of 30 named, no wrong ID (before the rule: 2 of 20 runs had one, seeds
+  1 - 20).
+- *A fresh ID after its tune cut by the edge rule* (the merge's class 1:
+  a 20 WPM V6HN, "EDGE word V6HN 4.48..6.95 tune 3.10..4.05 pitch 0"). The
+  replay now reaches the tune, and its floor (`keying_start`) already
+  starts it after the tune's last note and after a mark touching it: a
+  word a word gap from a tune but not touching it has no uncertain edge
+  any more. Rule (P2): a word is cut for a tune only when the tune touches
+  it (within one spectrum frame); a word with the tune's notes inside it
+  is cut as before.
+- *The tune's last note joined in front of the ID* (class 2: "TWW9PBI"
+  for WW9PBI at 10 WPM, "H1TP" for S1TP at 4 WPM) and *a unit taken from
+  tune notes* (class 3: "OTP" for S1TP at 13 WPM). Only replays left that
+  note out; live, it was read into the ID after the controller's pause,
+  and its 0.5 s length made the unit a slow sender's, whose long smoothing
+  smeared the ID's dots. Rule (P2, live too): a mark that begins within a
+  spectrum frame of a tune's end (a tune found at this tone) is the tune's
+  last note - no keying until the key has stayed off two spectrum frames
+  (128 ms). One frame let a note at the edge of the tone's filter through
+  ("ES1TP" at 6 WPM: an 884 Hz note 232 Hz under a 1116 Hz tone rose
+  three times in 100 ms; at 5 WPM an 88 ms gap).
+- *A slow ID's tone lost to a weak candidate* (4 WPM: "vs tone 788 d'
+  0.0 same 0", a 1873 Hz candidate at d' 5.0 took the tone mid-ID, A1ABC
+  read for K1ABC). The tone in use was judged over the 3 s window only,
+  which at 4 WPM holds one or two marks; candidates already used the 8 s
+  window. Now the tone in use is judged over the 8 s window too.
+- *67 Hz at 800 Hz deviation* (index 11.9; the reviewer's B2): the FM
+  veto (`corr fm/sb < 0.2 && corr fm/c > -0.2`: the discriminator's levels
+  are not this carrier's) fired - "corr fm/sb -0.79 fm/c 0.48". At this
+  index J0 is about 0, the lower sideband's comb lines at 51 and -16 Hz
+  fall in the carrier window and the carrier's 12th comb line in the
+  sideband window: both correlations are the comb's. On a carrier with a
+  sub-tone centred on its channel the veto is off (its discriminator is
+  this carrier's by the sub-tone's measurement).
+- *heimdall's calibration burst inside a transmission* (the reviewer's
+  B3: 1 s of noise 15.4 dB up, the carrier off, in the middle of an ID).
+  `subtone_carrier()` is NaN while the carrier is down, so the AM tone
+  search came back on, took the comb's products ("TONE ch1 788 -> 474",
+  "474 -> 1262", "1262 -> 788") and each `acquire` replayed 9 s with no
+  mute: "K1" given 4 times. Now a carrier keeps its sub-tone status over a
+  gap of up to `SUBTONE_HOLD_S` 2.5 s (the last segment's, closed and
+  settled, centred, with a sub-tone; `subtone_held`), and an `acquire`
+  replay mutes every word given before (`given_word_e_`). The scene: 2
+  tone changes (5 before), "K1" once.
+- *The comb chain's refit unbounded* (the reviewer's C1, by reading: the
+  spacing refit had no clamp, no step cap, and a line could be taken
+  twice). Now each side walks at most `COMB_SPAN_HZ / COMB_MIN_HZ + 1`
+  positions, the refit is kept only within COMB_MIN_HZ - COMB_MAX_HZ, and
+  a line is taken once per chain. The adversarial test (`advfinder.py`:
+  40 - 120 random lines, clusters 2 - 12 Hz apart, combs 15 - 59 Hz apart,
+  a comb whose spacing sweeps 60 - 260 Hz, combs of every spacing on top of
+  each other; 20 s each, a 60 s limit) ran in at most 2.3 s, with and
+  without the bounds: by code only - no scene found made the old chain
+  loop.
+- *A cut word that names* (the reviewer's B4): `confirmed()` without
+  `named_word`, so the row kept the last clean word's speed and Mode. Now
+  both.
+- *Two FM foxes without sub-tones taking turns at different pitches* (the
+  reviewer's B1: 1000 / 600 Hz): the candidate at the new pitch read the
+  same Morse, but neither `fm_carrier()` nor `harmonic_of` held, so the old
+  1000 Hz tone kept reading the second fox through its RF sidebands - its
+  row "A2A 1000 Hz". The same Morse at another pitch whose discriminator
+  line is PRODUCT_RATIO stronger now takes the tone on any carrier: "FM
+  600 Hz".
+- Counters: `curlen_` and `uprun_` saturate (the reviewer's C3: an int
+  overflowed after 99 days of a constant spur).
+- Tried and not kept: only the discriminator on a carrier with a
+  centred sub-tone (no sideband-pair or AM-tone keying there, P3 read
+  strictly): a stray "X" and "KE" gone from the mixed sequence, but one
+  67 Hz / 800 Hz ID lost ("1ABC") and the playback entry's 3 WPM ID read
+  "V7QRS"; the lock check by `fm_read()` instead of `fm_carrier()` (the
+  sub-tone worker's suspect for the wrong IDs): no change on any targeted
+  scene - `fm_carrier()` kept, now with the held sub-tone.
+- Mutants (each rule removed or its value moved, on the targeted scenes:
+  the falling / rising / mixed / slow 3 - 4 WPM sequences of the real
+  recording's model, with no, the recording's and a 250 Hz-deviation
+  sub-tone, 67 Hz and 254.1 Hz at 800 Hz, the reviewer's calibration /
+  two-fox / pitch-change scenes, the new playback entry at two noise seeds;
+  `tunetest.py` seeds 1 - 20; the kit's falling sequence). Caught: the gap
+  background (6 of 8 IDs lost in the falling sequences, 6 in the rising,
+  all 3 at 3 WPM; tunetest: tunes inside 2 IDs), `BG_GAP_FRAMES` 1 (a stray
+  "U" in the mixed sequence) and 12 (as without it), the old edge rule
+  (the first ID lost at 3 and 4 WPM, rising sequence and slow scenes), the
+  tail rule (stray "T", "T K" in the mixed sequence and the playback
+  entry, one ID fewer), its hold at one frame ("ES1TP" at 5 WPM), the tone
+  in use on 3 s only ("A1ABC" at 4 WPM in three sequences, "1ABC" at 5),
+  the FM veto on sub-tone carriers (67 Hz / 800 Hz: junk "TINEEENTVIE",
+  nothing named; one 254.1 Hz ID lost), B1 (the second fox's row "A2A
+  1000 Hz"). Only together: the sub-tone hold and the replay mute (each
+  alone leaves the calibration scene's text as it is - the hold keeps the
+  tone, 2 changes instead of 5; the mute keeps the replays quiet; both
+  removed: "K1" given 4 times and a stray "T"). By code only: B4 (no scene names through
+  a cut word any more - the edge rule cuts few) and the comb chain's
+  bounds (C1, above).
+- Measured (the common kit, base = main 2ff11dea): 4,210 runs, both seed sets
+  (`$J/wI/final_6a3bd470/cmp_*.txt` in the job). Transmissions named,
+  held-out seeds, base -> merge (f00a865d) -> this: pairs 53.5 -> 67.0 ->
+  89.3 %, sequences 51.9 -> 59.9 -> 85.4 %, CTCSS cells 34.6 -> 49.0 ->
+  76.3 %, random scenes 53.8 -> 73.6 -> 87.8 %, regression set 82.8 ->
+  86.0 -> 94.1 %, real recordings 5 -> 6 -> 8 of 8, false alarms 0.
+  Development seeds: pairs 51.5 -> 79.2 -> 92.6 %, sequences 52.0 ->
+  65.5 -> 83.4 %, CTCSS 32.3 -> 49.2 -> 75.3 %. Bounds against base:
+  H3 met (CPU 0.40 - 0.67 on the timing files, median run 0.90); H1, H2
+  and H4 not (below). Y5 (16 real-recording paths right) and Y6 (the
+  row's speed: <= 8 WPM 80.9 -> 99.7 %) met; Y1 - Y4 improved but under
+  their 95 / 90 % targets. Packets more than 30 Hz off the carrier: 3,522
+  -> 103 (P3 wants 0).
+- Not met: 
+  - H1 (no group more wrong IDs than base): held-out pairs 21 -> 44 runs,
+    sequences 0 -> 3, CTCSS 1 -> 7, random 1 -> 2; development pairs 8 ->
+    23, CTCSS 1 -> 4. Against the merge the CTCSS cells hold (7 -> 7) and
+    the pairs grow (24 -> 44) with 567 more transmissions named. Kinds
+    (both seed sets, new only): a letter added after a slow ID (25), one
+    in front (25), the first letter changed (23), other (11). Three causes
+    seen on development keys: (a) an "E" read where the carrier drops
+    after a 3 - 5 WPM ID - the word ends 50 ms before the carrier detector
+    sees the drop, the discriminator the source (`dev|seq|kind=rise|...|s=1`:
+    "WORD H9DPZE 5.02..31.60", "CSTATE 2->1 t 31.65"); `piece_of` then
+    keeps the four right readings after it from naming. (b) A tune note in
+    front of a 4 WPM ID after a short pause, with no tune found at the ID's
+    pitch in that transmission (`dev|seq|kind=const|sub=real|wpm=4|s=1`:
+    "EI0HLW", no TUNE line between carrier up and the word). (c) A span at
+    twice the CTCSS (406 Hz, 206.5 Hz CTCSS, view 1, 4.04 - 4.48 s)
+    taken for a tune touching a 5 WPM ID's first letter: the tail rule
+    drops the dots after it ("I4HAJ" for H4HAJ,
+    `dev|pairs|...|sub=weak|prev=5|next=8|s=2`). Not fixed: each needs a
+    rule of its own and a kit rerun past this round's time.
+  - H2 (each group loses <= 1 %, fewer than it gains): lost / gained,
+    both seed sets: pairs 63 / 2,024 (1.2 %), sequences 57 / 431 (4.9 %),
+    CTCSS 23 / 348 (3.0 %), random 11 / 232 (1.9 %), regression 18 / 128
+    (1.9 %). In the regression set: the second of two foxes 300 Hz apart
+    taking turns (W2XYZ) read in pieces and never named at all 4 seeds,
+    and single 21 - 25 WPM PicCon cells.
+  - H4 (no burst with fewer packets than base): 415 named bursts with fewer
+    packets; packets outside
+    their carrier span or to another ID 867 -> 1,165.
+  - Y1 (fresh ID >= 95 %): 75 - 94 % held-out; Y3 / Y4 the same picture
+    (tables in the README).
+  - By code only: C1's bounds (an adversarial finder test passes before
+    and after), B4. Not changed, noted: C2 (centres held 6 s: one matched pair
+    about a remembered centre is enough, so two other foxes placed
+    symmetrically about it can pass as its sidebands - by reading; three FM
+    foxes 5 kHz apart give the outer two no channel, base and new alike),
+    C5 (`keyed_at`, `frame_runs` and the finder chain allocate per call;
+    CPU is within H3).
+
+
+**The plugin README's results, round by round (moved here 2026-12-16; the README
+keeps the current numbers only):**
+
+#### Results: a strong sub-tone (2026-12-15)
+
+The job's regression kit (4,210 runs per decoder: held-out seeds, the
+baseline beside this version; transmissions named):
+
+| Group (held-out seeds) | before | now |
+|---|---|---|
+| FM foxes, CTCSS 67 - 254.1 Hz at 300 - 800 Hz deviation, 3 - 31 WPM (384) | 133 (34.6 %) | 167 (43.5 %) |
+| random scenes over all of it, VFO 12 - 48 kHz (288) | 155 (53.8 %) | 185 (64.2 %) |
+| speed pairs, no / weak sub-tone (2,552) | 1,366 (53.5 %) | 1,387 (54.3 %) |
+| the README's claims (472) | 391 (82.8 %) | 415 (87.9 %) |
+| talker packets more than 30 Hz off the true carrier | 1,736 | 106 |
+
+Named FM rows that show "FM <tone> Hz": before 390 of 1,960 in the pairs
+(1,292 empty), now 1,911 of 2,125. The real recording of a fox with a 94.85
+Hz sub-tone at 624 Hz deviation: one channel at its carrier, named as FM
+788 Hz at 9 WPM by file (2.4 MS/s and 48 kHz) and at a 24 / 48 kHz VFO, with
+no text from its comb lines (before: 25 channels, junk text, not named at
+48 kHz). Not met: a 12 kHz VFO reads its callsign as two words (a tune seen
+inside the ID); runs naming a wrong ID rose in the pairs with a weak
+sub-tone and a tune (21 -> 34, mostly a first letter added or changed at
+the tune / ID boundary).
+
+#### Results: speed 3 - 31 WPM and a speed change (2026-12-16)
+
+The common test kit: 4,210 runs - pairs of transmissions at 3 - 31 WPM
+(fresh and after another speed), sequences of 6 - 10 transmissions,
+sub-tones, a 50 - 70 dBHz envelope, two real recordings (16 paths),
+the 2026-12-06 PicCon matrix as a regression set, false alarms; every
+scene on development seeds and on held-out seeds that no rule was tuned
+on. Before = main (2ff11dea), after = this version (3f328b40):
+
+| | Before | After |
+|---|---|---|
+| a fresh single ID named, 3 / 4 / 5 / 6 / 8 WPM | 0 / 22 / 62 / 62 / 81 % | 66 / 62 / 72 / 69 / 84 % |
+| ... 10 / 13 / 16 / 20 / 25 / 31 WPM | 81 / 84 / 84 / 81 / 88 / 34 % | 84 / 88 / 91 / 84 / 91 / 94 % |
+| of the second transmissions a fresh decoder names, lost after another one (dev / held-out) | 24.7 / 23.4 % | 9.5 / 7.5 % |
+| the table's WPM is the speed just read, <= 8 / > 8 WPM | 80.9 / 99.4 % | 97.5 / 99.0 % |
+| transmissions named: pairs / sequences / sub-tones / envelope / recordings | 52.5 / 52.0 / 33.5 / 52.6 / 62.5 % | 66.2 / 57.1 / 37.2 / 63.7 / 75.0 % |
+| the PicCon regression set: named | 83.4 % | 83.7 % (43 transmissions lost, 46 gained) |
+| runs publishing an ID not sent: pairs / sequences / sub-tones / envelope / recordings / PicCon set | 29 / 5 / 2 / 4 / 0 / 9 | 20 / 7 / 10 / 6 / 2 / 7 |
+| CPU time of the kit's timing files (least of 3 runs) | 1 | 0.86 - 1.10 |
+
+Held-out alone: fresh IDs 3 - 31 WPM 62 / 56 / 62 / 56 / 75 / 81 / 88 / 88
+/ 81 / 94 / 94 % (before 0 / 25 / 50 / 56 / 75 / 81 / 81 / 81 / 81 / 88 / 44 %),
+lost after another transmission 7.5 % (23.4 %), the PicCon set 81.8 %
+(82.8 %).
+
+Not reached. A fresh ID is named 95 % of the time at no speed (the misses
+at 3 - 8 WPM are mostly with a weak sub-tone; with none, 75 - 100 % by
+generator). An ID after its tune is named from the second burst on in
+20 - 80 % (3 - 31 WPM), not 90 %. Each group loses some transmissions it
+named before - 4 - 8 % of them (the recordings 2 of 16), gains
+outnumbering them in every group: mostly an ID right after its tune with
+a letter in front or its first letter changed - the tune's last note, at
+the ID's own pitch, read into the ID ("TWW9PBI" for WW9PBI at 10 WPM) -,
+and a variant chosen with a speed taken from tune notes that smears a 13
+WPM ID's dots ("OTP"). Some were named wrong: the new wrong IDs are one
+letter off, most often in front. The CTCSS cases (a sub-tone's product
+taken as the tone, the table's Mode) are a separate change's.
+
+#### Results: the tune / ID boundary (2026-12-06, round 3)
+
+The reduced PicCon matrix: orders tune,id and id,tune,id x CTCSS 0 / 100 /
+162.2 Hz x tones 500 / 800 / 1000 / 1500 Hz x 10 / 15 / 21 / 25 WPM x
+deviation 0.5 / 0.85 / 3 kHz x 70 / 55 / 50 dBHz, 10 seeds, 3 cycles each
+(8,640 runs; a 0.45 s pause between the tune and the ID). Before = round
+2, after = now:
+
+| | Before | After |
+|---|---|---|
+| runs that published an ID not sent / still list it at the end | 195 (2.26 %) / 166 (1.92 %) | 87 (1.01 %) / 66 (0.76 %) |
+| ... ID after the tune (tune,id) | 143 / 120 | 55 / 40 |
+| ... 10 / 15 / 21 / 25 WPM (published) | 92 / 61 / 19 / 23 | 31 / 31 / 5 / 20 |
+| a letter in front (T, E) / first letter lost / first changed | 68 / 47 / 29 | 7 / 24 / 19 |
+| IDs read / runs that named the ID | 75.4 % / 84.8 % | 76.5 % / 83.8 % |
+| tune,id at 10 WPM: named in cycle 1 / by cycle 2 / at all | 50.1 / 62.8 / 69.7 % | 26.3 / 51.9 / 64.5 % |
+| tune,id at 15 WPM: named in cycle 1 / at all | 55.1 / 79.2 % | 39.5 / 78.5 % |
+
+21 and 25 WPM and id,tune,id name as before (+-1 %). The pause after the
+tune at 0.2 / 0.45 / 0.85 / 1.5 s (a 10 % sample, 3,434 runs): wrong IDs
+still listed at the end 21 / 15 / 11 / 11 before, 11 / 8 / 4 / 9 now;
+runs named 85.5 / 83.4 / 87.7 / 88.3 % before, 81.1 / 83.2 / 87.2 / 88.2 %
+now (at 0.2 s the rule holds the most IDs back: tune,id 76.7 -> 67.7 %).
+The reviewer's sets: e1 48/48 bursts (44 before), no wrong packet; e3
+349/378, no wrong packet or name; e7 wrong names in 6 / 4 scenes of 160
+(ever / at the end; 9 / 7 before), 238 bursts named (241). The real
+recording and its rebuilds, the two- and three-fox scenes, the false
+alarms and the playback entries: as before or better (every fox in the
+turn-taking scenes named, none of the 4 packets that came while no fox was
+on, the morse-piccon entry through the decoder engine 6 of 6 seeds).
+
+Not reached: no wrong ID at the end and <= 0.2 % published. Of the 66
+runs still listing one, 51 listed one before too (49 the same reading):
+a tune note close to the ID's pitch (inside the key observable's +-125
+Hz) right before an ID whose pitch is already locked - a T or E in front,
+the first letter changed -, and misreadings at 50 - 55 dBHz with no right
+reading one letter away to set them right (44 of the 51 at 50 / 55 dBHz).
+15 are new (12 tune,id; 4 at 25 WPM losing a last letter). e7's are
+tunes at the ID's own pitch more than a word gap before it and single
+garbled readings (SL1XX, S4ZZZ, EK1ABC).
+
+Two foxes keying at once, 40 Hz apart, the second 6 dB under the first
+(h2's over_d40_g-6): the first is named, its bearing 2.3 deg off, 6 of its
+25 packets come while the other is on - one carrier to the tracker, with
+no step to split it. Not handled.
+
+#### Results: after an independent review (2026-12-06)
+
+A reviewer's scenes, each packet sorted against the generator's truth
+(ok / wrong transmitter / mixed / nobody on the air / older than the host
+keeps / longer than allowed): bursts named, wrong + mixed packets, scenes
+with a wrong name ever published / still listed at the end. Before = the
+plugin before the PicCon work, then the first PicCon version, now:
+
+| Set (scenes) | Before | First PicCon version | Now |
+|---|---|---|---|
+| e1 ID at the end, carrier tail 0 - 1.5 s (12) | 0/48 named | 42/48, on the air through the gap with tails <= 0.5 s | 44/48, 0 wrong; the transmitter is never left on the air past its burst (before: 30 - 42 s with tails <= 0.5 s) |
+| e2 two foxes taking turns, offsets, gaps, sub-tones (100) | 0/400, 22 wrong, 6 wrong names | 234/400, 2013 wrong + 28 mixed, 8 wrong names | 253/400, 345 wrong + 11 mixed (of 15,063), no wrong name |
+| e3 one fox, CTCSS x C/N0 (126) | 99/378, 167 wrong, 28 wrong names | 298/378, 137 wrong, 4 wrong names | 349/378, 0 wrong, no wrong name |
+| e4 doubling, a voice on top (57) | 2/189, 54 wrong, 18 wrong names | 58/189, 188 wrong + 39 mixed, 2 wrong names | 112/189, 0 wrong + 157 mixed, no wrong name |
+| e5 presumption cases (54) | 0/270, 54 wrong, 18 wrong names | 179/270, 0 wrong | 197/270, 0 wrong (with presumption: 523 wrong - the alike-fox hole above) |
+| e6 handover to a fox 10 dB weaker (48) | 0/96 | 8/96, 579 wrong, 25 wrong names | 71/96, 0 wrong + 2 mixed, no wrong name |
+| e7 random single foxes (160) | 110/480, 222 wrong, 32 wrong names | 234/480, 104 wrong, 7 wrong names, 11 packets older than the host keeps | 241/480, 124 wrong, wrong names 9 ever / 7 at the end, none older than the host keeps |
+
+What is left, explained: of e2's 356 wrong + mixed packets 342 are in 2
+scenes - a gap-0 handover between two foxes with the same sub-tone and
+level, 0 / 20 Hz apart (within the tracker's ~30 Hz: nothing in the
+signal changes) -, 5 at the same handover 40 Hz apart and 9 (2 - 4 a
+scene) around the split of the three gap-0 handovers to another sub-tone.
+e4's mixed: 142 of 157 are a second transmitter keying up 10 dB under the
+fox on its sub-tone, 0 or 300 Hz away (+0.4 dB of level, no step); the
+other 15 (5 a scene, 40 / 100 / 2000 Hz away) come before the mix step
+is seen. e6's 2 are at a 0.2 s overlap. e7's wrong names are single
+garbled readings with no right one on the carrier to set them right
+(SL1XX for DL1XX, EK1ABC, S1CD, ...): naming only after two sightings
+would remove most (3 of 160 left, measured on an earlier build) but name
+180 instead of 232 bursts of 480 and never a repeater that IDs once - not
+built. e1's 4 misses are the second burst of each 162.2 Hz scene: the
+ID's K right after the tune is lost ("1ABC", a cut word, names nothing).
+
+Also measured: the real recording and its rebuilds at 60 / 50 dBHz - its
+callsign, 87 / 88 packets, no other name; carrier and sub-tone tracking at
+80 / 70 / 55 dBHz with a 32 / 12.5 / 2 kHz VFO, CTCSS 0 / 100 Hz: the
+ID named in 3 of 3 runs in all 18 cells, no wrong name (the first PicCon
+version: 1 of 3 with CTCSS in a 2 kHz VFO at 80 / 70 dBHz, two wrong
+names);
+an hour of a two-fox CTCSS file (36 repeats of 99 s): 1.00 channel in
+every 100 s window after the first, 2.7 % CPU over the hour (the first
+PicCon version: 2.5 channels in the first 300 s, 8 - the maximum - from
+1500 s on, 28 % CPU); one CTCSS fox (101 s): 2.2 % (first version 2.1 %,
+before 0.5 %);
+the playback entries: every fox at its bearing (within 0.2 deg). In
+morse-ardf-sprint MOH and MO5 get 2 / 10 packets (16 / 25 before): MOH's
+first word starts at its carrier-up and is cut, MO5's channel is made 1.5
+s into its slot, so each is read clean once in its 12 s and named on its
+second ID.
+
+The PicCon matrix again (57,600 runs: ID order x CTCSS 0 / 100 / 162.2 Hz
+x tones 500 - 1500 Hz x 10 - 25 WPM x deviation 0.5 / 0.85 / 3 kHz x C/N0,
+20 seeds; 3 cycles each), IDs read at 70 / 55 / 50 / 45 / 40 dBHz:
+
+| | 70 | 55 | 50 | 45 | 40 |
+|---|---|---|---|---|---|
+| all | 76.8 % | 82.0 % | 82.8 % | 66.6 % | 50.9 % |
+| the first PicCon version | 67 % | 74 % | 75 % | 50 % | 44 % |
+| no CTCSS | 84.3 % | 89.2 % | 95.5 % | 84.8 % | 84.3 % |
+| CTCSS 100 / 162.2 Hz | 75.7 / 70.4 % | 80.5 / 76.2 % | 78.3 / 74.5 % | 58.2 / 56.9 % | 30.4 / 38.1 % |
+| deviation 3 kHz | 60.8 % | 62.5 % | 60.2 % | 64.3 % | 57.6 % |
+| ID after the tune (tune,id) | 56.1 % | 70.4 % | 73.9 % | 55.2 % | 51.2 % |
+
+Not solved: 751 runs (1.3 %; the first version 718) published an ID that
+was not sent, 620 still list it at the end - 403 of them with the ID
+right after the tune: the tune's last note at the ID's pitch joined to
+its first letter (a T in front, 135), the first letter lost (188) or
+changed (130). Such a reading comes back the same in every cycle, so it
+is sighted as often as the right one or more, and one transmitter per
+carrier keeps the wrong one. 70 dBHz still reads less than 55 in most
+rows (without CTCSS 84 against 89 %); a 3 kHz deviation with CTCSS is the
+weakest case (37 - 58 %).
+
+#### Results: PicCon-style FM foxes (2026-12-05)
+
+Generated foxes (`tools/morse_gen.py --piccon`: an ID once around a tune, FM
+MCW, with and without CTCSS), and a real recording of one such fox (not in
+the repo). Before = the plugin before this work, after = now:
+
+| Test | Before | After |
+|---|---|---|
+| ID orders id / id,tune / id,tune,id / tune,id, CTCSS 0 / 100 / 162.2 Hz, tones 500 - 1500 Hz, 40 - 70 dBHz (57,600 runs) | IDs read 44 / 39 / 33 / 24 / 11 % at 70 / 55 / 50 / 45 / 40 dBHz; 7,677 runs named an ID that was not sent | IDs read 67 / 74 / 75 / 50 / 44 % (without CTCSS 84 / 91 / 95 / 80 / 79 %, with a 100 Hz sub-tone 51 / 56 / 57 / 28 / 12 %); 718 runs named an ID that was not sent (a letter added, lost or wrong at an end: TK1ABC, E1ABC, K1ABK) - not solved |
+| the real recording | a wrong ID named, 9 packets | its callsign named, 87 packets from 0.73 s before the first ID's end to carrier-down |
+| reconstructions of it at 60 / 50 dBHz (3 seeds each) | nothing named | named, 88 packets, no other event |
+| the same at 45 / 40 dBHz | nothing named | named in 1 and 2 of 3 runs (a few packets), never a wrong ID |
+| one fox, 30 s bursts (15 s tune, then the ID), 60 / 50 dBHz | nothing named | named in the first cycle (11 of 12 runs; the 12th in cycle 3) |
+| the same at 45 dBHz | nothing named | without CTCSS named (cycle 1 - 2); with CTCSS 162.2 Hz not named (letters lost) |
+| 2 - 3 foxes taking turns on one frequency (0 / 40 / 300 Hz apart, same or different CTCSS), and overlapping | over-scenes pulled to 26.8 deg off, packets while the other fox was on | every bearing within 0.3 deg, no packet while another fox's carrier is on |
+| false alarms: noise, carriers, AM tone, ELT, swept beacon, FM with CTCSS only, FM tune only, AM / NFM voice | 0 | 0 events, 0 packets |
+| the `morse-piccon` playback entry offline / through the decoder engine (6 noise seeds) | nothing named | both named at 59.9 / 200.0 deg, both named in 6 of 6 |
+
+With "Whole carrier" a fox gets its bearing from the burst its ID is in,
+from carrier-up to carrier-down (up to ~28 s back from the ID, what the
+receiver keeps for the plugin): 99.9 % of a 20 s burst with the ID at the
+end and of W2XYZ's burst with the ID at the start (the `morse-piccon`
+entry through a test kraken_doa; before the longer stream 7 % and 85 %).
+The bearing then appears when the ID is read (~20 s after the burst began
+for an ID at the end), its DF list times are the samples' own. "Whole carrier + next
+bursts" carries the fox into its next bursts (99.9 % of 9 of
+10 bursts from the third cycle in those tests) only when its CTCSS is measured: two foxes alike in frequency,
+level and CTCSS are indistinguishable, and the presumption then gives the
+second fox's tune the first one's bearing.
+
+#### Results (2026-11-27)
+
+Decode matrix, 24 s files at 45 dBHz unless noted - the right fox named
+every time:
+
+| Signal | Words right | Notes |
+|---|---|---|
+| A1A 12 / 25 / 40 WPM | 6/6, 11/12, 22/22 | the miss is the last word, cut by the file end |
+| A1A 5 WPM | 2/3 | |
+| A2A MOE 10 WPM, MO 8 WPM, MO5 15 WPM | 5/6, 5/5, 6/7 | |
+| A2A keyed carrier MOI 12 WPM | 6/7 | |
+| FM 3 kHz dev, FM 5 kHz dev (800 Hz tone), FM keyed carrier | 5/5, 7/7, 4/5 | |
+| hand keying +-12 % (A1A, A2A) | 7/7, 4/5 | |
+| drift 10 Hz/s; 8 kHz off the VFO centre | 5/6, 5/5 | |
+| Farnsworth 18/10 WPM | after the first word | the gaps are learned from the first few |
+| A1A 30 dBHz | 4/6 | ID confirmed |
+| A1A 27 dBHz | 2/5 | ID confirmed, some letters wrong |
+| A2A 33 dBHz / 30 dBHz | 2/4 / none | |
+| narrow FM 33 dBHz | 4/6 | |
+
+Repeater IDs and PicCon-style controllers (FM MCW at 42 - 45 dBHz):
+
+| Signal | Result |
+|---|---|
+| repeater ID once, carrier up around it: W1XYZ/R 20 WPM, DE K2ABC/R 15 WPM, VE3XYZ 10 WPM | each decoded at 100 % fit, a talker with a bearing from its last letters |
+| "DE K1ABC FOX" FM, 1 kHz-class tone: 5 / 13 / 20 WPM | read right, K1ABC a talker |
+| the same, 800 Hz tone at 3 kHz deviation (its first sidebands nearly vanish), 8 WPM | the speed right, 2 letters wrong in 40 s (fit 95 %) |
+| Farnsworth 18/8, 15/10 | right from the second letter |
+| Farnsworth 13/5, 20/5, MOE 15/5 (A2A) | the first word or two in single letters, then right |
+
+Narrow VFOs through the real decoder engine (`digi_test --vfo-rate`), a fox
+on the VFO centre with CW beacons 1.2 and 2 kHz away: A1A named at 1, 2, 3, 6
+and 12 kHz (the neighbours from the width that holds them); A2A with a 1 kHz
+tone from 3 kHz, nothing at 1 - 2 kHz (with the `VFO` hint). The same test
+found two foxes muting each other: a carrier exactly two tones below an A2A
+fox and that fox's carrier made an equal-power "pair" around its lower
+sideband - fixed (a centre with one pair must be about as strong as the pair).
+
+Options: Passband +-1 kHz keeps one of two transmitters 2.4 kHz apart; Signal
+gate 12 dB removes all text from AM voice and still decodes a 30 dBHz fox (20
+dB gates it off); Tone 1500 on a 1500 Hz A2A fox gives 3 dB more S/N than
+Auto, a wrong tone decodes nothing.
+
+False alarms, 120 s each: noise, AM voice, a bare carrier, a steady AM tone,
+a swept-tone ELT, a keyed swept-tone beacon (periodic pulses) - 0 events, 0
+valid frames, 0 talker packets.
+
+Bearings (`uca_scene.py`, 5-element UCA r = 0.12 m, scene SNR 8 dB):
+
+| Scene | Truth | Decoded |
+|---|---|---|
+| sprint: MOE, MOI, MOS, MOH (-6 dB), MO5 + CW beacon | 30, 100, 170, 240, 310, 200 | 29.9, 100.0, 169.8, 240.3, 309.9, 200.1 |
+| mixed: A1A beacon, FM fox, A2A keyed-carrier finish beacon (-4 dB) | 60, 150, 290 | 59.9, 149.9, 289.8 |
+
+The `morse-ardf-sprint` playback entry as `make_testsignal.py` builds it,
+with the noise the playback adds (its `noise_rms`): 29.9, 100.0, 170.1,
+239.8, 310.0, 199.9; without noise 30.0, 100.0, 170.0, 240.0, 310.0, 200.0.
+
+The sprint scene through kraken_doa's real decoder engine (`tools/digi_test`,
+a 48 kHz VFO resampled to the plugin's 32 kHz over the plugin pipe): the
+same six transmitters, the same table and `sprint, 12 s per fox, cycle
+1:00`. Classic timing, A1A at 36 dBHz with hand keying, 330 s: each fox on
+for 58 - 60 s, `classic, 60 s per fox, cycle 5:00`, every next slot
+predicted to the second.
+
+Real recordings: an SDRplay demo of the 40 m CW band (125 kS/s) - readable
+QSO text from several stations at 13 - 26 WPM, each on its own carrier; a
+KiwiSDR recording (12 kS/s, receiver AGC) and a PI4 beacon (4-tone FSK) -
+garbled text, no events or talkers.
+
+Not done: a Pi CPU measurement, a live debug playback in the browser (the
+`morse-piccon` entry was played through a TEST kraken_doa and read over its
+API: both foxes at their bearings in 3 runs of 3 minutes after the last
+fixes, one fox missed in a run before them), the
+Windows (MinGW) and glibc (zig) syntax checks (neither compiler on the
+development machine), a real ARDF fox recording (none at hand - one would
+be the next test).
