@@ -50259,7 +50259,7 @@ function baColsGet() {
 // columns or BRG_AUD_Q), drawn as "level not kept"; its title says the waveform comes with an updated receiver.
 // One function draws it for the view given from the cached answer (the timeline's draw - its LIVE cadence - moves it);
 // the only timer is the question's (baWaveFeed's debounce)
-const BA_WAVE_LOST = 5000, BA_WAVE_RE = 1000, BA_WAVE_RE_MAX = 8000;   // ms: an answer lost; an answer not all known asked again (doubling)
+const BA_WAVE_LOST = 5000, BA_WAVE_RE = 1000, BA_WAVE_RE_MAX = 8000, BA_WAVE_PAST = 5000;   // ms: an answer lost; an answer not all known asked again (doubling)
 function baEnvCap() { return baHas() && +bhStatus.audio.env >= 1; }
 // the strip's subject: {h: the wire's subject ('L<vfo>' or the track), track (the old receiver's line), lane} or null
 function baWaveSubj(t1) {
@@ -50274,7 +50274,7 @@ function baWaveDraw(c, g, t0, t1, span) {
   if (!(aw > 0) || !(mh > 0) || !(span > 0)) return;
   c.fillStyle = baCol.well;
   c.fillRect(x, g.y0, aw, mh);
-  const S = baWaveSubj(t1), env = baEnvCap(), ta = t0 * 1000, tb = t1 * 1000, n = Math.max(1, Math.round(mh * d));
+  const S = baWaveSubj(t1), env = baEnvCap(), ta0 = t0 * 1000, tv = t1 * 1000, m = Math.max(1, Math.round(mh * d));
   baWaveG = {ay: g.R.ay, aw, x0: g.R.x0, x1: g.R.x1, t1, span, S, env};
   // the label at its left, in the gutter
   bhRealT(c);
@@ -50282,29 +50282,32 @@ function baWaveDraw(c, g, t0, t1, span) {
   c.fillText('Audio', g.R.x0 - 4, g.R.ay + aw / 2 + 0.5, g.R.x0 - 6);
   bhPlotT(c, g);
   if (!S) { baWaveMs = performance.now() - T0; return; }
-  // per device pixel along time (k = 0 the newest): -1 not known, 0 none, 1 level not kept, 2..255 the peak's code
+  // per device pixel along time (k = 0 the newest): -1 not known, 0 none, 1 level not kept, 2..255 the peak's code.
+  // The pixels' grid is fixed in time (multiples of msPx from the epoch), drawn where the graph puts its times: the
+  // strip moves with the graph's present by fractions of a pixel (LIVE: bhLiveTick), its columns' content stays
+  // put. tb: the newest grid line at or past the view's end (fr: how far past it, in pixels); n + 1 columns cover it
+  const msPx = (tv - ta0) / m, jHi = Math.floor(tv / msPx), tb = (jHi + 1) * msPx, n = m + 1, ta = tb - n * msPx;
   const col = new Int16Array(n);
-  const msPx = (tb - ta) / n;
   let A = null;
   if (env) {
-    baWaveFeed(S.h, ta, tb, bhLive(), n);
+    baWaveFeed(S.h, ta0, tv, bhLive(), m);
     A = baWave && baWave.h === S.h && !baWave.stale ? baWave : null;
     if (A && A.err) A = null;
     for (let k = 0; k < n; k++) {
       const hi = tb - k * msPx, lo = hi - msPx;
-      if (!A || lo < A.t0 || hi > A.t1 + 0.5 * A.w) { col[k] = -1; continue; }
+      // (not known: outside the answer, or wholly past the store's final - an answer's column reaching past the final
+      // holds the level of its part before it only: never drawn where the store has not confirmed it)
+      if (!A || lo < A.t0 || hi > A.t1 + 0.5 * A.w || lo >= A.fin) { col[k] = -1; continue; }
       let i0 = Math.floor((lo - A.t0) / A.w), i1 = Math.ceil((hi - A.t0) / A.w) - 1;
       if (i1 < i0) i1 = i0;
       i0 = Math.max(0, i0); i1 = Math.min(A.cols - 1, i1);
       let v = -2, unk = false;
       for (let i = i0; i <= i1; i++) { const u = A.v[i]; if (u < 0) unk = true; else if (u > v) v = u; }
-      // (past the answer's final: what is not recorded there yet is not known)
-      if (v <= 0 && lo >= A.fin) unk = true;
       col[k] = v >= 1 ? v : unk || v < 0 ? -1 : 0;
     }
   } else {
     // (an older receiver: where audio was recorded, from the line's source - "level not kept")
-    const D = baLineOf(S.track, ta, tb, bhLive(), S.lane);
+    const D = baLineOf(S.track, ta0, tv, bhLive(), S.lane);
     col.fill(-1);
     if (D) {
       const put = (r, val) => {
@@ -50315,9 +50318,11 @@ function baWaveDraw(c, g, t0, t1, span) {
       for (const r of D.runs) if (r[1] >= r[0] && r[1] >= ta && r[0] <= tb) put([r[0], Math.max(r[1], r[0] + msPx)], 1);
     }
   }
-  baWaveG.col = col; baWaveG.msPx = msPx; baWaveG.tb = tb;
-  // the drawing: runs of equal kinds as one rectangle each, one fill a kind
-  const py = k => g.y0 + k / d, hh = aw / 2 - 0.5, nkh = Math.max(1, Math.round(aw / 4));
+  baWaveG.col = col; baWaveG.msPx = msPx; baWaveG.tb = tb; baWaveG.fr = (tb - tv) / msPx;
+  // the drawing: runs of equal kinds as one rectangle each, one fill a kind; column k's newer edge at the graph's y of
+  // its time (the turned frame: y = g.y0 at the view's end), on the nearest device pixel - as the graph's image is
+  // placed (exact, no smoothing): no blur, and each column's edge where the graph shows the same time
+  const py = k => Math.round((g.y0 + (tv - (tb - k * msPx)) / (tv - ta0) * mh) * d) / d, hh = aw / 2 - 0.5, nkh = Math.max(1, Math.round(aw / 4));
   c.save();
   c.beginPath(); c.rect(x, g.y0, aw, mh); c.clip();
   if (!baHatch || baHatch.col !== baCol) {
@@ -50372,27 +50377,44 @@ function baWaveDraw(c, g, t0, t1, span) {
   baWaveMs = performance.now() - T0;
 }
 // The strip's question (BRG_AUD_ENV) follows the view: asked for the view and a quarter more on each side, about a
-// column a device pixel (<= 2000 - the receiver's cap); again when the view leaves that, when its columns are much
-// coarser than the view's pixels, past the answer's final every BA_LANE_LIVE (slower while final stands still), and
+// column a device pixel (<= 2000 - the receiver's cap; a whole number of ms a column, the columns on multiples of it
+// from the epoch); again when the view leaves that, when its columns are much coarser than the view's pixels, and
 // while the answer has parts not known yet (minutes the receiver is still indexing: after 1 s, doubling to 8 s).
-// Debounced as the audio line's: nothing per pointer move, wheel step or drag step - asked once the view stood still
-// BA_LANE_DEB (at the latest BA_LANE_MAXW after it began to move); one out at a time, the newest view waits
+// LIVE (bearing-history.md "LIVE: one cadence"): past the answer's final every BA_LANE_LIVE (slower while final stands
+// still: A.gap) only the TAIL is asked - from the answer's last column before its final on, on the same columns - and
+// put in the answer (baWaveOnAnswer): nothing the page has is asked again, and nothing past the store's final is
+// drawn (the receiver answers it "--"). Debounced as the audio line's: nothing per pointer move, wheel step or drag
+// step - asked once the view stood still BA_LANE_DEB (at the latest BA_LANE_MAXW after it began to move); one out at
+// a time, the newest view waits
 function baWaveFeed(h, ta, tb, live, px) {
   const A = baWave && baWave.h === h ? baWave : null, w = tb - ta, now = performance.now();
   if (!(w > 0)) return;
   const need = Math.max(20, w / Math.max(1, px));   // ms a device pixel (the store's slot at the finest)
-  const q0 = Math.floor(ta - w / 4), q1 = Math.ceil(tb + (live ? 5 * BA_LANE_LIVE : w / 4));
-  const cols = Math.max(1, Math.min(2000, Math.round((q1 - q0) / need)));
+  const r0 = ta - w / 4, r1 = tb + (live ? 5 * BA_LANE_LIVE : w / 4);
+  const cw = Math.max(Math.ceil(need), Math.ceil((r1 - r0) / 2000)), q0 = Math.floor(r0 / cw) * cw;
+  const cols = Math.max(1, Math.ceil((r1 - q0) / cw)), q1 = q0 + cols * cw;
   // (coarser than a question now would give - zoomed in: asked again; the 2000 columns' cap is no reason)
-  const want = !A || A.stale || ta < A.t0 || tb > A.t1 || A.w > 1.6 * (q1 - q0) / cols ||
-               (tb > A.fin && now - A.at >= Math.max(BA_LANE_LIVE, A.gap || 0)) || ((A.err || !A.ok) && now - A.at >= (A.gap || BA_WAVE_RE));
-  if (!want) return;
-  const key = `${h}:${Math.round(ta / 1000)}:${Math.round(tb / 1000)}:${Math.round(need)}`, W = baWaveW;
+  const full = !A || A.stale || ta < A.t0 || A.w > 1.6 * cw || ((A.err || !A.ok) && now - A.at >= (A.gap || BA_WAVE_RE));
+  // (past the final: LIVE every BA_LANE_LIVE; a view standing still in PAST with its end past the final - the present
+  // in it - every BA_WAVE_PAST, as the history's own refresh)
+  const past = !full && tb > A.fin && now - A.at >= Math.max(live ? BA_LANE_LIVE : BA_WAVE_PAST, A.gap || 0);
+  const out = !full && tb > A.t1;
+  if (!full && !past && !out) return;
+  let q;
+  if (full) q = {t0: q0, t1: q1, cols, tail: false};
+  else {
+    // the tail: A's columns from the last one that ends at or before its final (or before the view's end) on
+    const i = Math.max(0, Math.min(A.cols, Math.floor((Math.min(A.fin, tb) - A.t0) / A.w)));
+    const t0 = A.t0 + i * A.w, c = Math.ceil((r1 - t0) / A.w);
+    q = c >= 1 && c <= 2000 ? {t0, t1: t0 + c * A.w, cols: c, tail: true} : {t0: q0, t1: q1, cols, tail: false};
+  }
+  const key = `${h}:${q.tail ? 'T' + q.t0 : Math.round(ta / 1000) + ':' + Math.round(tb / 1000)}:${cw}`, W = baWaveW;
   if ((W && !W.done && W.key === key) || (baWaveFly && now - baWaveFly.at < BA_WAVE_LOST && (baWaveFly.key === key || (live && baWaveFly.h === h)))) return;
   const since = W && !W.done ? W.since : now;
-  baWaveW = {h, t0: q0, t1: q1, cols, key, since, done: false};
+  baWaveW = {h, t0: q.t0, t1: q.t1, cols: q.cols, tail: q.tail, key, since, done: false};
   clearTimeout(baWaveWT);
-  baWaveWT = setTimeout(baWaveAsk, Math.max(0, Math.min(BA_LANE_DEB, since + BA_LANE_MAXW - now)));
+  // (a LIVE tail: asked at once - the view moves on its own, it never stands still)
+  baWaveWT = setTimeout(baWaveAsk, q.tail ? 0 : Math.max(0, Math.min(BA_LANE_DEB, since + BA_LANE_MAXW - now)));
 }
 function baWaveAsk() {
   baWaveWT = 0;
@@ -50401,7 +50423,7 @@ function baWaveAsk() {
   if (baWaveFly && now - baWaveFly.at < BA_WAVE_LOST) return;   // (asked when its answer comes)
   if (!ws || ws.readyState !== 1) return;   // (asked again by the next draw after the reconnect: baReconnect)
   W.done = true;
-  baWaveFly = {req: ++baWaveReq, h: W.h, t0: W.t0, t1: W.t1, cols: W.cols, key: W.key, at: now};
+  baWaveFly = {req: ++baWaveReq, h: W.h, t0: W.t0, t1: W.t1, cols: W.cols, key: W.key, tail: W.tail, at: now};
   baWaveSent++;
   ws.send(`BRG_AUD_ENV:${baWaveFly.req}:${W.h}:${W.t0}:${W.t1}:${W.cols}`);   // (transport level, as BRG_AUD_Q)
 }
@@ -50423,7 +50445,19 @@ function baWaveOnAnswer(m) {
   } else if (!A.err) A.err = 'malformed';
   // (asked again after 1 s while final stands still / the answer is not all known: doubling to 8 s)
   A.gap = P && !(A.fin > P.fin) || !A.ok || A.err ? Math.min(BA_WAVE_RE_MAX, Math.max(BA_WAVE_RE, 2 * ((P && P.gap) || BA_WAVE_RE / 2))) : BA_WAVE_RE;
-  baWave = A;
+  // a LIVE tail: into the answer it continues (the same columns), its oldest columns before the view's quarter dropped
+  if (q.tail && P && !P.stale && !A.err && Math.abs(P.w - A.w) < 1e-9 && A.t0 >= P.t0 && A.t0 <= P.t1) {
+    const i0 = Math.round((A.t0 - P.t0) / P.w), keep = Math.max(0, Math.min(i0, Math.floor(((bhLive() ? bhNow() * 1000 - 1.25 * bhGV().span * 1000 : P.t0) - P.t0) / P.w)));
+    const n = i0 - keep + A.cols, v = new Int16Array(n);
+    v.set(P.v.subarray(keep, i0), 0);
+    v.set(A.v, i0 - keep);
+    const M = {h: P.h, t0: P.t0 + keep * P.w, cols: n, w: P.w, at: now, key: P.key, res: A.res, ok: P.ok && A.ok, err: '', fin: A.fin, gap: A.gap, v};
+    M.t1 = M.t0 + n * M.w;
+    baWave = M;
+  } else if (q.tail && P && !P.stale) {
+    // (a tail that does not fit the answer, or refused: dropped - the whole view asked again by the next draw)
+    P.stale = true;
+  } else baWave = A;
   bhDrawSoon();
   if (baWaveW && !baWaveW.done && !baWaveWT) baWaveAsk();
 }
@@ -50435,7 +50469,7 @@ function baWaveTip(X, Y) {
   const old = G.env ? '' : '\nThe waveform shows once the receiver is updated (this one keeps no audio level): the bands are where audio was recorded';
   const t = G.t1 - (G.x1 - X) / (G.x1 - G.x0) * G.span, ts = bhTime(t, true, G.span >= 86400);
   if (!G.S || !G.col) return `Audio · ${ts} · no audio for this subject here` + old;
-  const n = G.col.length, k = Math.max(0, Math.min(n - 1, Math.floor((G.tb - t * 1000) / G.msPx))), v = G.col[k];
+  const n = G.col.length, k = Math.max(0, Math.min(n - 1, Math.floor((G.tb - t * 1000) / G.msPx))), v = G.col[k];   // (G.tb: the grid's newest line)
   if (v < 0) return `Audio · ${ts} · not known yet` + old;
   if (v === 0) return `Audio · ${ts} · no audio recorded` + old;
   let a = k, b = k;
