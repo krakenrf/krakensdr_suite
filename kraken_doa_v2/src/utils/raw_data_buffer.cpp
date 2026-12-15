@@ -23,6 +23,7 @@ RawDataBuffer::~RawDataBuffer() {
 void RawDataBuffer::drop_front(atomic<size_t>& drop_counter) {
     // Discard the oldest packet (caller must hold lock)
     total_memory_bytes.fetch_sub(packet_queue.front().memory_usage());
+    samples_dropped.fetch_add(packet_queue.front().samples_per_channel);
     packet_queue.pop_front();
     drop_counter.fetch_add(1);
 }

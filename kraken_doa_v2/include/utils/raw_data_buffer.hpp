@@ -66,6 +66,9 @@ private:
     std::atomic<size_t> packets_dropped_full{0};
     std::atomic<size_t> packets_dropped_stale{0};
     std::atomic<size_t> total_memory_bytes{0};
+    // samples per channel in the packets dropped (stale / full) since the decimation thread last
+    // took them: the VFO stream positions advance over them (take_samples_dropped)
+    std::atomic<uint64_t> samples_dropped{0};
     
     // Private methods
     void cleanup_stale_packets();
@@ -84,6 +87,10 @@ public:
     // Consumer interface - waits up to timeout for a packet
     bool try_pop_packet(RawDataPacket& packet, std::chrono::milliseconds timeout = std::chrono::milliseconds(100));
     
+    // the samples per channel the dropped packets held since the last call (the decimation
+    // thread: VFO stream positions advance over them - a plugin told of gaps sees the jump)
+    uint64_t take_samples_dropped() { return samples_dropped.exchange(0); }
+
     // Queue management
     void clear();
     void shutdown();
