@@ -917,6 +917,7 @@ public:
         if (std::fabs(f - fc_) > 2) set_freq(fc_ + 0.5 * (f - fc_));
     }
     double last_seen_abs = 0;        // the finder saw its carrier
+    double sub_f = std::nan(""), sub_abs = -1e18;   // its sub-tone carrier, last measured (finder: where and when)
     double last_key_abs = -1;        // a keyed observable
     double created_abs = 0;
     int away = 0;                    // finder spectra without its carrier where another one is near
@@ -3294,13 +3295,22 @@ void Receiver::finder() {
     // foxes cross-fading in the average pair up at random distances), is a
     // CENTRE; a line that is one of a pair around a centre at least as voted
     // as itself is a sideband
-    struct Centre { double f; float p; int votes; bool line; std::vector<double> d; float lp = 0; };
+    struct Centre { double f; float p; int votes; bool line; std::vector<double> d; float lp = 0; bool held = false; };
     std::vector<Centre> cen;
-    // (A sub-tone carrier's centre was held COMB_MEMORY_S after it went,
-    // one pair around it enough - review C2: two other foxes placed
-    // symmetrically about it became its sidebands. Its mutant, removing it,
-    // changed no run of the kit's quick set and no scene, the real
-    // recordings' squelch tail included - deleted)
+    // a sub-tone's carrier a channel tracked within COMB_MEMORY_S: a centre
+    // with one pair around it, line or not. Its carrier gone, the lines its
+    // tail left in the average stay seconds (the recording's radio sends a 56
+    // Hz squelch-tail tone at carrier-down: pairs at +-550 and +-494 Hz, no
+    // comb this finder knows, made two channels 4 s after; a 67 Hz sub-tone
+    // at 800 Hz deviation, 13 / 13 / 20 / 9 WPM: 3 carriers without it, 1
+    // with - the kit's quick set and the targeted scenes did not catch its
+    // mutant, this scene did)
+    for (const auto& c : chans_)
+        if (std::isfinite(c->sub_f) && static_cast<double>(n_in_) - c->sub_abs <= COMB_MEMORY_S * FS) {
+            Centre h{c->sub_f, 0, 0, false, {}};
+            h.held = true;
+            cen.push_back(h);
+        }
     auto matched = [](float a, float b) { return a >= 0.5f * b && a <= 2 * b; };
     for (size_t i = 0; i < lines.size(); i++)
         for (size_t j = i + 1; j < lines.size(); j++) {
@@ -3338,6 +3348,7 @@ void Receiver::finder() {
     // the pair (an AM carrier is; two foxes' carriers 2 kHz apart made a "pair"
     // around the first one's lower sideband, which then muted both)
     auto is_centre = [&](const Centre& c) {
+        if (c.held) return c.votes >= 1;
         if (c.line) return c.votes >= 2 || (c.votes == 1 && c.lp >= 0.7f * c.p);
         return c.votes >= 3 && comb(c);
     };
@@ -3464,6 +3475,10 @@ void Receiver::finder() {
             // (`up` = 1 s of carrier: its sub-tone is measured by then - a sub-tone
             // guard of its own, 0.5 s, changed nothing in any test and went)
             if (d < MIN_SEP_HZ && !near && up && !comb_line) near = &l;
+        }
+        if (const double sc = c->subtone_carrier(); std::isfinite(sc)) {
+            c->sub_f = sc;
+            c->sub_abs = now;
         }
         if (mine) {
             c->set_comb(true);
