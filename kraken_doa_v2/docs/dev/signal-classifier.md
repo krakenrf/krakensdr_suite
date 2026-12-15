@@ -4957,3 +4957,12 @@ grid (R10 "whatever the grid") came from the first of these runs.
   look to look - the classifier core on an overdriven band, hidden by the
   50 % limit where the confidence is low; not compared with independent
   mode on the same band.
+- Again before the merge into main (2026-12-15; main had moved 215
+  commits - the gnss plugin, `kp::Host::calibrating`, page changes
+  elsewhere - and merged without a conflict; the tree 484d8cc0, clean
+  rebuilds, the rig): the rules test 125 PASS; the first-user session
+  (the OFDM one "LTE" 0.81 - 0.82 over 454.203 - 461.82); `t_sweep`
+  58 / 58 and 52 / 52 (phone), `t_box` 55 / 55, `t_coh` 6 / 6, `t_real`
+  78 / 78, `t_session` 13 / 13; a 6 min soak (held 12.08 %, the thread
+  2.35 %, never parked) and a minute in each other mode. No hardware: the
+  KrakenSDR was in use.
