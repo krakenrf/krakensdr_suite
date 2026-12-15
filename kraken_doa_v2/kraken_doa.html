@@ -42659,7 +42659,9 @@ function pbTick() { if (pbState && pbState.active) pbRender(); }
 // Page -> receiver: BRG_HIST:0|1, BRG_HIST_MB:<MB>, BRG_HIST_DELETE:<vfo|T<track>>,
 // GET_BRG_HIST; per page BRG_HIST_Q, BRG_HIST_AT (<vfo> or T<track>: an earlier
 // frequency), BRG_HIST_LIVE, BRG_HIST_TRACKS (bearing-history.md, "Earlier frequencies")
-const BH_MIN_SPAN = 120, BH_MAX_SPAN = 400 * 86400;
+// (the receiver's hull is 400 days: the view 2 s less, so a question's whole seconds around a view that ends on a
+// fraction - floor(t0), ceil(t1) - stay within it)
+const BH_MIN_SPAN = 120, BH_MAX_SPAN = 400 * 86400 - 2;
 const BH_WF_MAX = 1200;     // frames the waterfall keeps (the receiver's ring)
 // the graph (turned, bhGeom): bearing labels BH_BL | the view's bearing histogram BH_MARG | the plot; under the plot the
 // lane row BH_ACT, the waveform strip above the selected one (baWaveH), the time ruler BH_AX
@@ -51544,7 +51546,19 @@ function baColsGet() {
 // columns or BRG_AUD_Q), drawn as "level not kept"; its title says the waveform comes with an updated receiver.
 // One function draws it for the view given from the cached answer (the timeline's draw - its LIVE cadence - moves it);
 // the only timer is the question's (baWaveFeed's debounce)
-const BA_WAVE_LOST = 5000, BA_WAVE_RE = 1000, BA_WAVE_RE_MAX = 8000, BA_WAVE_PAST = 5000, BA_WAVE_TAIL = 12000;
+const BA_WAVE_LOST = 5000, BA_WAVE_RE = 1000, BA_WAVE_RE_MAX = 8000, BA_WAVE_PAST = 5000, BA_WAVE_TAIL = 12000, BA_ENV_HULL = 400 * 864e5;
+// a question that got no answer (lost, or one the receiver could not take): the strip asks again by itself once it is
+// lost - one question per BA_WAVE_LOST at most, not left "not known" until the next draw (a question waiting behind the
+// lost one - asked "when its answer comes" - is asked now: else it waited for ever, its key blocking the draw's)
+function baWaveLostT(req, seg) {
+  setTimeout(() => {
+    const f = seg ? baWaveSF : baWaveFly;
+    if (!f || f.req !== req) return;
+    if (seg) { if (baWaveSW && !baWaveST) baWaveAskS(); }
+    else if (baWaveW && !baWaveW.done && !baWaveWT) baWaveAsk();
+    bhDrawSoon();
+  }, BA_WAVE_LOST + 20);
+}
 // Audio can be arriving for a subject (its tail worth asking: baWaveFeed, baLaneFeed) only while the receiver records
 // (status audio.on, or within BA_WAVE_TAIL after it went off) and a VFO of the subject - the lane's, or one on the
 // subject's track - is being recorded (the status' rec: a run open) or was within BA_WAVE_TAIL (its last packets
@@ -51737,12 +51751,23 @@ function baWaveDraw(c, g, t0, t1, span) {
 function baWaveFeed(h, ta, tb, live, px, arr = true) {
   const A = baWave && baWave.h === h ? baWave : null, w = tb - ta, now = performance.now();
   if (!(w > 0)) return;
-  const need = Math.max(20, w / Math.max(1, px));   // ms a device pixel (the store's slot at the finest)
-  const r0 = ta - w / 4, r1 = tb + (live ? 5 * BA_LANE_LIVE : w / 4);
-  const cw = Math.max(Math.ceil(need), Math.ceil((r1 - r0) / 2000)), q0 = Math.floor(r0 / cw) * cw;
-  const cols = Math.max(1, Math.ceil((r1 - q0) / cw)), q1 = q0 + cols * cw;
+  const need = Math.max(20, w / Math.max(4, px));   // ms a device pixel (the store's slot at the finest)
+  let r0 = ta - w / 4, r1 = tb + (live ? 5 * BA_LANE_LIVE : w / 4);
+  // (the receiver answers at most 2000 columns over at most 400 days - parse_env; anything else gets NO answer: the
+  // margins shrink to fit the hull less two columns of aligning - the older first -, a view longer than that its newest
+  // part; the columns widen when aligning made one more than 2000)
+  const HQ = BA_ENV_HULL - 2 * Math.max(Math.ceil(need), Math.ceil(BA_ENV_HULL / 1999));
+  if (r1 - r0 > HQ) {
+    r0 = Math.max(r0, Math.min(ta, r1 - HQ));
+    if (r1 - r0 > HQ) r1 = Math.max(tb, r0 + HQ);
+    if (r1 - r0 > HQ) r0 = r1 - HQ;
+  }
+  let cw = Math.max(Math.ceil(need), Math.ceil((r1 - r0) / 2000)), q0 = Math.floor(r0 / cw) * cw;
+  let cols = Math.max(1, Math.ceil((r1 - q0) / cw));
+  if (cols > 2000) { cw = Math.ceil((r1 - r0) / 1999); q0 = Math.floor(r0 / cw) * cw; cols = Math.max(1, Math.ceil((r1 - q0) / cw)); }
+  const q1 = q0 + cols * cw;
   // (coarser than a question now would give - zoomed in: asked again; the 2000 columns' cap is no reason)
-  const full = !A || A.stale || ta < A.t0 || A.w > 1.6 * cw || ((A.err || !A.ok) && now - A.at >= (A.gap || BA_WAVE_RE));
+  const full = !A || A.stale || Math.max(ta, r0) < A.t0 || A.w > 1.6 * cw || ((A.err || !A.ok) && now - A.at >= (A.gap || BA_WAVE_RE));
   // (past the final: LIVE every BA_LANE_LIVE; a view standing still in PAST with its end past the final - the present
   // in it - every BA_WAVE_PAST, as the history's own refresh)
   // (only while audio can be arriving for the subject - baAudArrives; else nothing is coming: not asked again)
@@ -51755,7 +51780,7 @@ function baWaveFeed(h, ta, tb, live, px, arr = true) {
     // the tail: A's columns from the last one that ends at or before its final (or before the view's end) on
     const i = Math.max(0, Math.min(A.cols, Math.floor((Math.min(A.fin, tb) - A.t0) / A.w)));
     const t0 = A.t0 + i * A.w, c = Math.ceil((r1 - t0) / A.w);
-    q = c >= 1 && c <= 2000 ? {t0, t1: t0 + c * A.w, cols: c, tail: true} : {t0: q0, t1: q1, cols, tail: false};
+    q = c >= 1 && c <= 2000 && c * A.w <= BA_ENV_HULL ? {t0, t1: t0 + c * A.w, cols: c, tail: true} : {t0: q0, t1: q1, cols, tail: false};
   }
   const key = `${h}:${q.tail ? 'T' + q.t0 : Math.round(ta / 1000) + ':' + Math.round(tb / 1000)}:${cw}`, W = baWaveW;
   if ((W && !W.done && W.key === key) || (baWaveFly && now - baWaveFly.at < BA_WAVE_LOST && (baWaveFly.key === key || (live && baWaveFly.h === h)))) return;
@@ -51775,6 +51800,7 @@ function baWaveAsk() {
   baWaveFly = {req: ++baWaveReq, h: W.h, t0: W.t0, t1: W.t1, cols: W.cols, key: W.key, tail: W.tail, at: now};
   baWaveSent++;
   ws.send(`BRG_AUD_ENV:${baWaveFly.req}:${W.h}:${W.t0}:${W.t1}:${W.cols}`);   // (transport level, as BRG_AUD_Q)
+  baWaveLostT(baWaveFly.req, false);
 }
 function baWaveOnAnswer(m) {
   if (baWaveSF && m && m.req === baWaveSF.req) { baWaveOnSeg(m); return; }   // (Hide silence: the segmented question's)
@@ -51989,6 +52015,7 @@ function baWaveAskS() {
   baWaveSF = {req: ++baWaveReq, h: W.h, sq: W.sq, key: W.key, at: now};
   baWaveSent++;
   ws.send(`BRG_AUD_ENV:${baWaveSF.req}:${W.h}:${W.sq.s}:S:${W.sq.n}`);
+  baWaveLostT(baWaveSF.req, true);
 }
 function baWaveOnSeg(m) {
   const q = baWaveSF;
