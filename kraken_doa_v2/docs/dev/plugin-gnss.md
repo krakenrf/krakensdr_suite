@@ -240,24 +240,24 @@ to the other files in this folder (index: `README.md` here, or the table in
   The real kurtosis rises were 8091 +0.12..+0.41, tap p5 +0.07, generated
   noise -0.006..+0.005. Periodic pulses also count from a rise >
   KURT_PULSE 0.15 over `kurt_floor_` (EMA 30 s while |power| < 0.4 dB).
-  One antenna: wideband noise / in-band under +10 dB start after START_N 3
-  evaluations in a row. The evidence:
+  One antenna: wideband noise / in-band under +10 dB start after START_N 10
+  evaluations in a row (was 3: the held-out 20-minute tap capture read
+  "in-band signal" / "wideband noise" eight times with it - runs of up to
+  6 evaluations over -6 dB, 169 of 4719 windows; so START_N comes from all
+  three captures now, none is held out). The evidence:
   `GNSS_MON_TRACE=1` prints every evaluation's readings on stderr.
   The thresholds' test is `plugins/gnss/tools/monitor_test.cpp` (its header
   has the build line and the envelope): random one-antenna inputs whose
   quiet windows' median power over the floor spans the captures' (harness
-  p99 2.2 / max 3.6 dB; tap 1.31 / 2.42, 8091 CH0 0.61 / 1.73). None may
-  give an event. Jammers (noise, chirp, pulsed, J/N -4..+3 dB) must give
-  one within 2 s. 24 cases pass; the unchanged monitor fails 17 of 24, its
-  "swept (chirp), J/N -99.0" among them. Mutants caught (failures of 24):
-  the old env_ratio test 20, ENV_LINE 15 8, the mean in place of the median
-  5, START_N 1 14, START_N 2 1, START_N 12 4. Not caught: ENV_LINE 400 (a
-  chirp of J/N >= -4 dB is then reported as "in-band signal", only its name
-  changes) and JN_KIND_MIN off (the median rules alone keep quiet windows
-  under it). Real margins (the largest window's median power over the
+  p90 2.1 / p99 4.2 / max 4.5 dB with the 20-minute capture's swells of
+  0.25-1.5 s at +1..+4.5 dB; tap p99 1.31 / max 2.42, 8091 CH0 0.61 / 1.73,
+  20-minute tap max 4.54). None may give an event. Jammers (noise, pulsed
+  J/N -4..+3 dB, chirps -5.5..+3) must give one within 3 s, named for their
+  kind; weak chirps / pulses at J/N -14..-10 dB none (the old "J/N -99").
+  72 cases pass. Mutants caught (failures of 72): the old env_ratio test 61, ENV_LINE 15 37, the mean in place of the median 3, START_N 3 22, START_N 6 2, START_N 14 8 (a noise jammer too late), ENV_LINE 400 2 (a chirp at J/N -5.5 named wideband noise), JN_KIND_MIN off 1 (a weak pulse at -12.6 dB reported). Real margins (the largest window's median power over the
   floor, calibration burst left out): 8091 CH0 +1.73 dB, its 5 tuners +1.91,
-  tap +2.42 (J/N -1.3, over the -6 dB of "in-band signal" in single
-  evaluations only: START_N 3 holds those). START_N applies to one antenna
+  tap +2.42, the 20-minute tap capture +4.54 (runs of at most 6 evaluations
+  over -6 dB: START_N 10 holds those). START_N applies to one antenna
   only: on the generator's Galileo spoofer the array's coherent J/N sat at
   -5.7..-6.2 dB, and START_N delayed its "weak signal from one direction"
   finding, and the SPOOFING LIKELY verdict with it, from 20 to 24 s. The

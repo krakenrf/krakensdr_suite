@@ -1159,9 +1159,13 @@ searched, 1758 Hz = 568.9 us). Now:
   capture (tap capture: median +0.31). A noise jammer's rise is
   -0.006..+0.005. Periodic pulses count from a kurtosis rise of 0.15 over
   the quiet floor's (or the old absolute 2.4)
-- wideband noise / an in-band signal under +10 dB starts after 3
-  evaluations in a row (0.75 s). The real skies' excesses came in single
-  evaluations (8091 capture: 9 runs, the longest 2)
+- wideband noise / an in-band signal under +10 dB starts after 10
+  evaluations in a row (2.5 s; a jammer is reported 2.5-3 s after it
+  starts, 1 s before). The 20-minute tap capture's sky swelled over the
+  -6 dB of "in-band signal" in runs of up to 6 evaluations (1.5 s, +1.4 dB),
+  up to +4.5 dB for 2 (J/N +2.9 dB). With 3 evaluations it read "in-band
+  signal, J/N -3.8..-5.3 dB" / "wideband noise, J/N -1.1 dB" eight times.
+  The 8091 and 200 s tap captures ran 1-2 evaluations
 
 The first J/N each jammer kind is reported at is unchanged on the
 generator's scenes: noise / chirp / pulsed -4 dB, CW -12 dB, on one antenna

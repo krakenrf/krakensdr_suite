@@ -46,9 +46,11 @@ constexpr double JN_KIND_MIN = -6;
 constexpr size_t BLK = 240;
 constexpr double KURT_PULSE = 0.15;
 // an interference known only by the band's excess (wideband noise, an in-band signal; under the
-// JAMMING level) on one antenna starts after START_N evaluations in a row (0.75 s): the real skies' excesses came
-// in single evaluations (8091 capture: 9 runs, the longest 2)
-constexpr int START_N = 3;
+// JAMMING level) on one antenna starts after START_N evaluations in a row (2.5 s): a real sky's
+// excesses over -6 dB came in runs of at most 6 evaluations (the 20-minute tap capture: 1.5 s at
+// +1.4 dB; the 8091 and 200 s tap captures: 1-2). A jammer is reported 2.5-3 s after it starts
+// (before: 1 s; H2 allows 3)
+constexpr int START_N = 10;
 
 }  // namespace monitor_impl
 }  // namespace
