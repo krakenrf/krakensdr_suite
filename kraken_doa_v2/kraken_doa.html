@@ -23507,6 +23507,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         satellite: {name: 'Imagery', max: 16, bg: '#171c23', attr: 'USDA, ' + mapA('https://www.usgs.gov/programs/national-geospatial-program/national-map', 'USGS The National Map') + ': Orthoimagery',
                     url: (z, x, y) => `https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/${z}/${y}/${x}`},
       }},
+    // Sentinel-2 cloudless 2016 by EOX (2026-12-16, 🗺 OFFLINE MAPS): the 2016 layer only - CC BY 4.0;
+    // the later years are non-commercial (cloudless.eox.at FAQ). Fair use: "spread out your requests
+    // rather than sending large batches all at once" - 100 ms between tile requests, 20,000 tiles an
+    // area. Detail to zoom 14 (the FAQ: "EPSG:3857 (Web Mercator): zoom levels 0-14"); the credit is
+    // the layer's own in the WMTS capabilities
+    eox: {name: 'Sentinel-2 cloudless 2016 (EOX)',
+      offline: {pace: 100, max: 20000, kb: 25, why: 'CC BY 4.0, with a fair use policy; for this receiver\'s map - not to pass on as a dataset'},
+      layers: {
+        satellite: {name: 'Satellite', max: 14, bg: '#171c23',
+                    attr: 'EOxCloudless ' + mapA('https://cloudless.eox.at', 'https://cloudless.eox.at') + ' by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016)',
+                    url: (z, x, y) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/${z}/${y}/${x}.jpg`},
+      }},
     // offline (🗺 OFFLINE MAPS): saving a view is offered - its terms allow it (docs/dev/offline-maps.md
     // section 6): pace = ms between the starts of two tile requests (at most 2 at a time anyway),
     // max = an area's tile limit of its own (0: the receiver's), kb = the estimated KB per tile until
