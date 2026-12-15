@@ -182,6 +182,48 @@ to the other files in this folder (index: `README.md` here, or the table in
   notched alike on every antenna (complex single pole, r 0.98; the covariance
   restarts with the notches), then power inversion (> +3 dB coherent J/N for
   1 s, off under -3 dB for 2 s, w = (R + 0.1 sigma^2 I)^-1 e0)
+- One antenna's monitor (2026-12-16; README *Jamming detection*, "One
+  antenna"). A real sky's power wander and bursts gave "in-band signal" and
+  "swept (chirp), J/N -99.0 dB, every 568.9 us" events. The tests are now:
+  the envelope LINE (`env_line`: Hann, peak over the median of its own +-40
+  bins, ENV_LINE 60; real <= 25, the generated chirp / pulse 170-450 at J/N
+  -6..-4; the old `env_ratio` > 5 stays for the DME test only); no kind
+  without a line under JN_KIND_MIN -6 dB; with one antenna the excess of
+  wideband noise / an in-band signal is the median of the window's 100 us
+  block powers over the floor (`bpow_`, BLK 240), and the floor follows that
+  median (`Pm`), not the mean: with the mean, a bursty sky's floor sat
+  above its median and a -2 dB noise jammer under 25 bursts / s went
+  unreported (the harness's one failure). An earlier try, "no kind
+  when the kurtosis rose > 0.05 over the learned quiet floor's", lost a
+  noise jammer of -3 dB on a bursty background in the harness (3 s late).
+  The real kurtosis rises were 8091 +0.12..+0.41, tap p5 +0.07, generated
+  noise -0.006..+0.005. Periodic pulses also count from a rise >
+  KURT_PULSE 0.15 over `kurt_floor_` (EMA 30 s while |power| < 0.4 dB).
+  One antenna: wideband noise / in-band under +10 dB start after START_N 3
+  evaluations in a row. The evidence:
+  `GNSS_MON_TRACE=1` prints every evaluation's readings on stderr.
+  The thresholds' test is `plugins/gnss/tools/monitor_test.cpp` (its header
+  has the build line and the envelope): random one-antenna inputs whose
+  quiet windows' median power over the floor spans the captures' (harness
+  p99 2.2 / max 3.6 dB; tap 1.31 / 2.42, 8091 CH0 0.61 / 1.73). None may
+  give an event. Jammers (noise, chirp, pulsed, J/N -4..+3 dB) must give
+  one within 2 s. 24 cases pass; the unchanged monitor fails 17 of 24, its
+  "swept (chirp), J/N -99.0" among them. Mutants caught (failures of 24):
+  the old env_ratio test 20, ENV_LINE 15 8, the mean in place of the median
+  5, START_N 1 14, START_N 2 1, START_N 12 4. Not caught: ENV_LINE 400 (a
+  chirp of J/N >= -4 dB is then reported as "in-band signal", only its name
+  changes) and JN_KIND_MIN off (the median rules alone keep quiet windows
+  under it). Real margins (the largest window's median power over the
+  floor, calibration burst left out): 8091 CH0 +1.73 dB, its 5 tuners +1.91,
+  tap +2.42 (J/N -1.3, over the -6 dB of "in-band signal" in single
+  evaluations only: START_N 3 holds those). START_N applies to one antenna
+  only: on the generator's Galileo spoofer the array's coherent J/N sat at
+  -5.7..-6.2 dB, and START_N delayed its "weak signal from one direction"
+  finding, and the SPOOFING LIKELY verdict with it, from 20 to 24 s. The
+  thresholds were set on the 8091 capture (D1) and the tap capture. No
+  third independent real capture was kept out: the stand-in (tap CH0 + 4
+  open tuners, mkarr) comes from the tap capture, so it is no independent
+  check
 - Spoofing (`spoof.cpp`, `xsys.cpp`, the modules' hints; weights -> "no signs"
   0, "suspicious" 1-2, "⚠ SPOOFING LIKELY" 3+, held 15 s): one direction
   (|u_i^H u_j|^2 >= 0.9 for 3 satellites the ephemeris puts >= 25 deg apart -

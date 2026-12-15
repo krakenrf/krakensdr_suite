@@ -1079,18 +1079,50 @@ Every 0.25 s of input (`monitor.cpp`), on the raw antennas:
 | measure | what it tells |
 |---|---|
 | band power over the learned floor | any rise (the floor follows a lower level at once, a higher one only while the antennas see noise) |
-| antennas' covariance: eigenvalues | receiver noise is independent per antenna, a transmitter isn't: λ1 against the noise eigenvalues = the J/N of the strongest source **without any learned floor**, the number of sources |
+| antennas' covariance: eigenvalues | receiver noise is independent per antenna, a transmitter isn't: λ1 against the noise eigenvalues = the J/N of the strongest source **without any learned floor**, the number of sources (the receiving antennas only, each scaled to its own power - *Which tuners receive*) |
 | spectrum, 1024 bins (2.3 kHz) | narrowband lines: frequency (to ~0.1 bin), width (within 25 dB of its peak), J/N each |
-| envelope spectrum (8 x 8192 samples) | periodic pulses: a sweep through the band (PPD / "car jammer") or pulses, and their rate |
+| envelope spectrum (8 x 8192 samples) | periodic pulses: a sweep through the band (PPD / "car jammer") or pulses, and their rate - a LINE: its strongest bin (Hann segments) over the median of its own +-40 bins, >= 60 |
 | inside the pulses | the instantaneous frequency's slope (a slow sweep's rate) |
-| kurtosis E\|x\|⁴/(E\|x\|²)², clipping | noise 2, CW ~1, pulses more; ADC overload ("the receiver is SATURATED") |
+| kurtosis E\|x\|⁴/(E\|x\|²)², clipping | noise 2, CW ~1, pulses more; against the quiet band's own (learned while the power is within 0.4 dB of the floor); ADC overload ("the receiver is SATURATED") |
+| 100 us blocks' power (antenna 0) | their median over the floor: one antenna's excess that bursts don't move |
 
 Classified as **CW / narrowband** (lines), **swept (chirp)** (periodic
 pulses whose spectrum - a comb at the sweep rate - spans the band, or a
 slope), **pulsed** (periodic pulses bunched around a carrier), **pulsed
 (DME/TACAN)** (L5 only: aeronautical replies - *NavIC*), **wideband noise**
 (excess power, flat), **in-band signal** (a coherent source -6..0 dB under
-the noise). A kind changes only after 3 evaluations in a row. "Jamming"
+the noise). A kind changes only after 3 evaluations in a row. A kind without
+a line needs an excess of at least -6 dB (no "J/N -99.0 dB" any more).
+
+**One antenna** (or one receiving tuner): the excess is the band's power over
+the learned floor, and a real sky moves it. On the roof Pi's captures there
+were short bursts and a slow power wander of +0.4..+3 dB, J/N -6..-1 dB.
+Before, that gave "in-band signal" / "swept (chirp), every 568.9 us"
+events every few seconds (the old envelope test - peak over the median of
+2-400 kHz - read 9-56 there: the wander's 1/f slope ends in the lowest bin
+searched, 1758 Hz = 568.9 us). Now:
+
+- a periodic envelope is a line against its own neighbourhood (>= 60): the
+  real skies read <= 25, the generator's chirp / pulsed jammers 170-450 at
+  J/N -6..-4 dB
+- the excess that names wideband noise or an in-band signal is the MEDIAN
+  power of the window's 100 us blocks over the floor, not the mean; the floor
+  is learned from that median too. Bursts
+  don't move it; noise added to noise does. The real excesses were bursts:
+  their kurtosis rose +0.12..+0.41 over the quiet floor's on the 8091
+  capture (tap capture: median +0.31). A noise jammer's rise is
+  -0.006..+0.005. Periodic pulses count from a kurtosis rise of 0.15 over
+  the quiet floor's (or the old absolute 2.4)
+- wideband noise / an in-band signal under +10 dB starts after 3
+  evaluations in a row (0.75 s). The real skies' excesses came in single
+  evaluations (8091 capture: 9 runs, the longest 2)
+
+The first J/N each jammer kind is reported at is unchanged on the
+generator's scenes: noise / chirp / pulsed -4 dB, CW -12 dB, on one antenna
+and on five. The pulsed jammer at -4 dB is now named "pulsed" (it was "in-band
+signal"). On the roof Pi's 8091 capture (45 s, CH0 alone and the 5 tuners)
+and its 200 s tap capture no event is left but the tap's calibration burst
+(no CAL flag in a file). "Jamming"
 combines it with the satellites: ⚠ JAMMED at J/N >= +10 dB or C/N0 down >= 6
 dB on every satellite. Events: "⚠ JAMMING in the GPS band: ..." (once per
 interference, when its J/N first reaches +10 dB - a jammer switched on inside

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 namespace gnss {
 
@@ -25,7 +26,29 @@ std::string dme_carriers(const Interference& s) {
 }
 constexpr double CLIP = 0.98;          // |I| or |Q| of a clipped 8-bit sample (the input's +-1 scale)
 constexpr double LINE_DB = 12;         // a spectrum bin this far over the floor = a line
-constexpr double ENV_RATIO = 5;        // envelope spectrum peak / median = periodic pulses
+constexpr double ENV_RATIO = 5;        // envelope spectrum peak / median = pulses (the DME test's: their pairs aren't periodic)
+// a periodic LINE in the envelope's spectrum (Hann segments: its strongest bin over the median of
+// its own +-40 bins, its +-3 left out) = a sweep through the band or pulses at a rate. The ratio
+// above read 9-56 on real skies without a jammer (a slow power wander of the input - the roof Pi's
+// tap and 8091 captures: its 1/f slope from the lowest bins, "swept (chirp) every 568.9 us" = the
+// lowest bin searched, 4096 / 3 samples); this one reads <= 25 there and 170-450 for the
+// generator's chirp / pulsed jammers at J/N -6..-4 dB (one antenna) - ENV_LINE between
+constexpr double ENV_LINE = 60;
+// the least excess (J/N, dB) a kind without a line is reported at
+constexpr double JN_KIND_MIN = -6;
+// One antenna: the excess of an interference without a line (wideband noise, an in-band signal)
+// is the MEDIAN power of the window's 100 us blocks over the floor (BLK samples), not the mean -
+// bursts don't move it, noise added to noise does. The real skies' power excesses were bursts:
+// the roof Pi's 8091 capture's raised the kurtosis +0.12..+0.41 over the quiet floor's, the tap
+// capture's median +0.31 (the generator's noise jammer: -0.006..+0.005). KURT_PULSE: periodic
+// pulses' kurtosis rise over the quiet floor's (a real tap capture's floor sat at 2.6-2.7, over
+// the old absolute 2.4)
+constexpr size_t BLK = 240;
+constexpr double KURT_PULSE = 0.15;
+// an interference known only by the band's excess (wideband noise, an in-band signal; under the
+// JAMMING level) on one antenna starts after START_N evaluations in a row (0.75 s): the real skies' excesses came
+// in single evaluations (8091 capture: 9 runs, the longest 2)
+constexpr int START_N = 3;
 
 }  // namespace monitor_impl
 }  // namespace
@@ -39,6 +62,8 @@ Monitor::Monitor() {
     efft_ = kfft_plan_dft_r2c_1d(NE, ein_, eout_);
     win_.resize(NF);
     for (int i = 0; i < NF; i++) win_[static_cast<size_t>(i)] = static_cast<float>(0.5 - 0.5 * std::cos(2 * M_PI * (i + 0.5) / NF));
+    ewin_.resize(NE);
+    for (int i = 0; i < NE; i++) ewin_[static_cast<size_t>(i)] = static_cast<float>(0.5 - 0.5 * std::cos(2 * M_PI * (i + 0.5) / NE));
     reset();
 }
 
@@ -60,6 +85,8 @@ void Monitor::reset() {
     since_ = last_seen_ = -1;
     last_kind_.clear();
     jam_told_ = false;
+    kurt_floor_ = -1;
+    start_n_ = kind_n_ = 0;
     line_bins_.clear();
     line_R_.clear();
     pending_.clear();
@@ -76,7 +103,9 @@ void Monitor::reset_window() {
     R_.assign(static_cast<size_t>(std::max(1, m_) * std::max(1, m_)), 0.0);
     rn_ = 0;
     p2_ = p4_ = np_ = clipn_ = 0;
+    bpow_.clear();
     envs_.assign(NE / 2 + 1, 0.0);
+    envh_.assign(NE / 2 + 1, 0.0);
     env_n_ = 0;
     ebuf_.clear();
     sweep_acc_ = sweep_w_ = 0;
@@ -140,6 +169,15 @@ void Monitor::feed(const cf* const* x, int m, size_t n, bool cal, double t, uint
         }
     }
     np_ += static_cast<double>(n);
+    // 100 us blocks' power (antenna 0): their median, the excess bursts don't move
+    for (size_t i = 0; i < n; i++) {
+        bacc_ += std::norm(x0[i]);
+        if (++bcnt_ == BLK) {
+            bpow_.push_back(bacc_ / BLK);
+            bacc_ = 0;
+            bcnt_ = 0;
+        }
+    }
     for (size_t i = (8 - (abs & 7)) & 7; i < n; i += 8) {
         for (int a = 0; a < m_; a++) {
             const cf va = x[a][i];
@@ -161,13 +199,16 @@ void Monitor::feed(const cf* const* x, int m, size_t n, bool cal, double t, uint
             for (int k = 0; k < NE; k++) ein_[k] = static_cast<float>(ebuf_[static_cast<size_t>(k)] - mean);
             kfft_execute(efft_);
             for (int k = 0; k <= NE / 2; k++) envs_[static_cast<size_t>(k)] += eout_[k][0] * eout_[k][0] + eout_[k][1] * eout_[k][1];
+            for (int k = 0; k < NE; k++) ein_[k] = static_cast<float>(ebuf_[static_cast<size_t>(k)] - mean) * ewin_[static_cast<size_t>(k)];
+            kfft_execute(efft_);
+            for (int k = 0; k <= NE / 2; k++) envh_[static_cast<size_t>(k)] += eout_[k][0] * eout_[k][0] + eout_[k][1] * eout_[k][1];
             env_n_++;
             ebuf_.clear();
         }
     }
     // the chirp rate: runs of strong samples in this block, phase steps fitted
     // against time (only once the envelope showed pulses)
-    if (st_.env_ratio > ENV_RATIO) {
+    if (dme_band() ? st_.env_ratio > ENV_RATIO : st_.env_line > ENV_LINE) {
         const double mean = np_ > 0 ? p2_ / np_ : 0;
         size_t i = 1;
         while (i < n) {
@@ -345,10 +386,13 @@ void Monitor::evaluate() {
             if (lam[static_cast<size_t>(i)] > 1.25 * sig2) src++;
         s.sources = src;
     }
+    // one antenna: the 100 us blocks' median power (BLK) - the floor and the excess of noise
+    // without a line come from it, bursts move neither
+    const double Pm = m < 2 && !bpow_.empty() ? median(std::vector<double>(bpow_.begin(), bpow_.end())) : P;
     // the receiver's own floor: follows a lower power at once; a higher one
     // only while the antennas see no coherent source (or slowly with one antenna)
-    if (!have_floor_ || P < floor_) {
-        floor_ = have_floor_ ? 0.5 * floor_ + 0.5 * P : P;
+    if (!have_floor_ || Pm < floor_) {
+        floor_ = have_floor_ ? 0.5 * floor_ + 0.5 * Pm : Pm;
         have_floor_ = true;
     } else if (m >= 2 && s.coh_jn_db < -12) {
         floor_ *= std::pow(10.0, 0.05 / 10);   // 0.2 dB / s while it is noise
@@ -449,11 +493,28 @@ void Monitor::evaluate() {
                 break;
             }
         s.env_f_hz = (static_cast<double>(fi) + k0) * FS / NE;
+        // a periodic line (ENV_LINE): against its own neighbourhood, not the whole range
+        std::vector<double> h(envh_.begin() + k0, envh_.begin() + k1);
+        size_t hi = 0;
+        for (size_t i = 1; i < h.size(); i++)
+            if (h[i] > h[hi]) hi = i;
+        std::vector<double> nb;
+        for (size_t i = hi >= 40 ? hi - 40 : 0; i < std::min(h.size(), hi + 41); i++)
+            if (i + 3 < hi || i > hi + 3) nb.push_back(h[i]);
+        s.env_line = nb.empty() ? 0 : h[hi] / std::max(median(std::move(nb)), 1e-30);
     }
     if (sweep_w_ > 0) s.sweep_mhz_us = sweep_acc_ / sweep_w_ / 1e12;
     // classification
     const double excess_db = m >= 2 ? s.coh_jn_db : db(std::pow(10.0, s.power_db / 10) - 1);
-    const bool pulses = s.env_ratio > ENV_RATIO && (s.kurt > 2.4 || excess_db > -3);
+    // (one antenna: the blocks' median over the floor - BLK)
+    const double rob_db = db(Pm / std::max(floor_, 1e-30));
+    const double excess_rob = m >= 2 ? excess_db : db(std::pow(10.0, rob_db / 10) - 1);
+    // (DME's pulse pairs come at random: their envelope has no line - the old test there)
+    const bool periodic = dme_band() ? s.env_ratio > ENV_RATIO : s.env_line > ENV_LINE;
+    // (the quiet floor's kurtosis: learned while the band holds no excess)
+    if (s.power_db < 0.4 && s.power_db > -0.4) kurt_floor_ = kurt_floor_ < 0 ? s.kurt : kurt_floor_ + (s.kurt - kurt_floor_) * 0.25 / 30;
+    const double kurt_rise = kurt_floor_ > 0 ? s.kurt - kurt_floor_ : 0.0;
+    const bool pulses = periodic && (s.kurt > 2.4 || kurt_rise > KURT_PULSE || excess_db > -3);
     // a periodic pulse train's spectrum is a comb at the pulse rate: lines
     // weaker than the whole interference are its own, not CW jammers. Spread
     // over the band (a sweep through it) = swept; bunched around one carrier
@@ -547,10 +608,26 @@ void Monitor::evaluate() {
     // a line is what saturates it: a clipped CW read as an "in-band signal")
     else if (!s.lines.empty() && ((line_jn > excess_db - 3 && line_jn > -15) || s.saturated))
         s.kind = s.lines[0].bw_hz <= 5 * FS / NF ? "CW" : "narrowband";
-    else if (excess_db > 0 && s.flatness > 0.5) s.kind = "wideband noise";
-    else if (excess_db > -6) s.kind = "in-band signal";
-    s.jn_db = std::max(excess_db, line_jn);
+    else if (excess_rob > 0 && s.flatness > 0.5) s.kind = "wideband noise";
+    else if (excess_rob > -6) s.kind = "in-band signal";
+    // a kind without a line is the band's excess: none under JN_KIND_MIN (kurtosis and the envelope
+    // alone named "swept (chirp), J/N -99.0 dB" - nothing over the floor at all - on a real sky)
+    const bool slow = s.kind == "wideband noise" || s.kind == "in-band signal";
+    if (!s.kind.empty() && s.kind != "CW" && s.kind != "narrowband" && !dme && (slow ? excess_rob : excess_db) < JN_KIND_MIN) s.kind.clear();
+    // one antenna: an interference of the band's excess alone starts after START_N evaluations (an
+    // array's coherent J/N is no power excess: bursts and a wandering floor don't move it)
+    start_n_ = s.kind.empty() ? 0 : start_n_ + 1;
+    if (slow && m < 2 && excess_rob < 10 && since_ < 0 && start_n_ < START_N) s.kind.clear();
+    s.jn_db = std::max(slow ? excess_rob : excess_db, line_jn);
     if (s.kind.empty()) s.jn_db = std::max(excess_db, -99.0);
+    // (GNSS_MON_TRACE=1: every evaluation's readings on stderr - the thresholds' evidence)
+    static const bool trace = getenv("GNSS_MON_TRACE") != nullptr;
+    if (trace)
+        fprintf(stderr,
+                "MON t %.2f m %d pow %+.2f rob %+.2f excess %+.1f coh %+.1f kurt %.3f env %.2f line %.1f envf %.0f sweep %.3f comb %.0f flat %.3f lines %zu "
+                "linejn %+.1f kind '%s' jn %+.1f\n",
+                t_now_, m, s.power_db, rob_db, excess_db, s.coh_jn_db, s.kurt, s.env_ratio, s.env_line, s.env_f_hz, s.sweep_mhz_us, comb_span, s.flatness,
+                s.lines.size(), line_jn, s.kind.c_str(), s.jn_db);
     // a change of kind (not to / from none) only after 3 evaluations in a row
     if (!s.kind.empty() && !last_kind_.empty() && s.kind != last_kind_) {
         if (s.kind == kind_cand_) kind_n_++;

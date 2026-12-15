@@ -58,6 +58,7 @@ struct Interference {
     double clip = 0;           // fraction of clipped samples
     double env_ratio = 0;      // envelope spectrum peak / median
     double env_f_hz = 0;       // its frequency (sweep / pulse rate)
+    double env_line = 0;       // its strongest line over its own neighbourhood (Hann; periodic pulses: ENV_LINE)
     double sweep_mhz_us = 0;   // chirp rate inside the pulses (MHz / us), 0 = none seen
     double flatness = 1;       // spectral flatness (1 = white)
     std::vector<Line> lines;
@@ -133,6 +134,11 @@ private:
     double rn_ = 0;
     double p2_ = 0, p4_ = 0, np_ = 0, clipn_ = 0;
     std::vector<double> envs_;              // envelope power spectra, summed
+    std::vector<double> envh_;              // ... of Hann-windowed segments
+    std::vector<double> bpow_;              // the window's 100 us blocks' power (BLK)
+    double bacc_ = 0;
+    size_t bcnt_ = 0;
+    std::vector<float> ewin_;
     int env_n_ = 0;
     std::vector<float> ebuf_;               // envelope samples being collected
     std::vector<cf> xbuf_[8];               // the last NF samples of each antenna (spectrum frames)
@@ -172,6 +178,8 @@ private:
     std::vector<Held> held_;   // lines kept notched for a while after they were last seen
     std::string last_kind_, kind_cand_;
     int kind_n_ = 0;
+    double kurt_floor_ = -1;   // the quiet band's kurtosis (learned; < 0 = not yet)
+    int start_n_ = 0;          // evaluations in a row with a kind (START_N)
     bool jam_told_ = false;   // this interference's "⚠ JAMMING" event was sent
     double t_now_ = 0;
     double last_plot_ = -1e9;
