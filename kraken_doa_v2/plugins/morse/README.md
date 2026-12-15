@@ -18,7 +18,7 @@ to the fox frequency; every carrier within +-12 kHz of the VFO centre (or the
 |---|---|
 | 1 - 2 kHz | one keyed carrier (A1A) on its own - neighbours 1 kHz away stay out of the VFO's audio, squelch and DoA plot. An MCW tone's sidebands (A2A, FM) are outside it: nothing decodes (the `VFO` fact says so) |
 | 2.5 - 3 kHz | also A2A with a 1 kHz tone (2 x the tone + 0.5 kHz) |
-| 6 - 12 kHz | FM MCW at a small deviation (its sidebands reach +-2 - 4 kHz); several foxes a few hundred Hz apart. Not a PicCon-style fox's handheld radio: at 12 kHz neither real recording of one is named (results below) |
+| 6 - 12 kHz | FM MCW at a small deviation (its sidebands reach +-2 - 4 kHz); several foxes a few hundred Hz apart. Both real recordings of a PicCon-style fox are named at 12 kHz too, but its tune notes reach past +-6 kHz: 24 kHz is the width for one |
 | 24 - 32 kHz | a PicCon-style FM fox (an ID tone at ~1.4 kHz deviation, a strong sub-tone, tune notes up to 4.5 kHz deviation); every fox of a set even when their crystals are a few kHz apart |
 
 To listen, set the VFO's Demod to **CW** (A1A: the carrier heard as a tone
@@ -387,8 +387,9 @@ wrong). Every CTCSS cell names more fresh IDs (now 4 - 6 of 6 per cell,
 before 0 - 4) and shows "FM <tone>" on its row in 162 of 165 named rows (before 26 of 79).
 The real recordings (a fox with a 94.85 Hz sub-tone at 624 Hz deviation, 9
 and 20 WPM): named, one channel on the carrier, no text from comb lines,
-at 2.4 MS/s, 48 / 24 kHz by file and at a 24 / 48 kHz VFO; at a 12 kHz VFO
-neither is named (the ID's sidebands and the tune reach past +-6 kHz).
+at 2.4 MS/s, 48 / 24 kHz by file and at a 12 / 24 / 48 kHz VFO, each row
+"FM <tone>" and the speed read (before: 5 of these 8 paths named, none at
+12 kHz, the 9 WPM one shown as "A1A" or with no mode and with side text).
 
 The `morse-piccon-slow-subtone` playback entry offline (its scene at six
 noise seeds, 5 antennas): the bearing 130.0 deg every time; all three IDs
