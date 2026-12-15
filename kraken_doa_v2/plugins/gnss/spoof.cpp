@@ -183,6 +183,37 @@ void Spoof::add_signature_acq(int key, const std::vector<cd>& R, int m, double c
     v.ranging = true;
 }
 
+void Spoof::array_changed() {
+    for (auto& [k, v] : sats_) {
+        v.S.clear();
+        v.u.clear();
+        v.sig_m = 0;
+        v.sig_n = v.sig_q = 0;
+        v.sig_t = -1;
+        v.last_ok = false;
+        v.S2.clear();
+        v.u2.clear();
+        v.sig2_m = 0;
+        v.sig2_n = v.sig2_q = 0;
+        v.sig2_t = -1;
+        v.alike = false;
+        v.alike_with.clear();
+        v.dir_ok = false;
+        v.dir_n = 0;
+    }
+    group_.clear();
+    group_cov_.clear();
+    group_m_ = 0;
+    arr_n_ = arr_m_ = 0;
+    arr_t_ = -1e9;
+    arr_zen_ = -1;
+    zen_hmax_ = 1;
+    zen_t_ = -1e9;
+    zen_n_ = 0;
+    zen_x_.clear();
+    zen_a_.clear();
+}
+
 bool Spoof::signature_ok(int key) const {
     auto it = sats_.find(key);
     return it != sats_.end() && it->second.last_ok;
@@ -255,7 +286,11 @@ void Spoof::spatial(int m) {
     using namespace spoof_impl;
     group_.clear();
     group_cov_.clear();
-    if (m < 2) return;
+    for (auto& [p, v] : sats_) {
+        v.alike = false;
+        v.alike_with.clear();
+    }
+    if (m < 2 || !array_on) return;
     std::vector<SatInfo*> c;
     for (auto& [p, v] : sats_) {
         v.alike = false;
@@ -458,7 +493,10 @@ double Spoof::horizon_fit(int key) const {
 void Spoof::direction(int m) {
     using namespace spoof_impl;
     for (auto& [p, v] : sats_) v.dir_ok = false;
-    if (m < 2) return;
+    if (m < 2 || !array_on) {
+        for (auto& [p, v] : sats_) v.dir_n = 0;
+        return;
+    }
     const size_t M = static_cast<size_t>(m);
     auto good = [&](const SatInfo& v) {
         return v.sig_m == m && v.u.size() == M && v.sig_n >= 5 && v.sig_q >= 0.8 && t_ - v.sig_t < 10 && v.have_dir && v.carrier_hz > 0;
@@ -1085,7 +1123,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     // (weak: a strong jammer is "in-band signal" too for the evaluations
     // before its kind is settled - a +20 dB chirp was called a spoofer's PRNs)
     const Interference& in = mon.state();
-    if (m >= 2 && in.valid && in.kind == "in-band signal" && in.coh_jn_db <= 3 && cn.size() >= 4)
+    if (m >= 2 && array_on && in.valid && in.kind == "in-band signal" && in.coh_jn_db <= 3 && cn.size() >= 4)
         flag("inband", 1, fmt("a weak signal from one direction in the band (J/N %+.1f dB) - a spoofer's sum of PRNs looks so", in.coh_jn_db));
     // expire, score, verdict
     score_ = 0;
@@ -1246,7 +1284,7 @@ std::vector<std::pair<std::string, std::string>> Spoof::facts() const {
 
 std::vector<kp::Talker> Spoof::talkers() {
     std::vector<kp::Talker> out;
-    if (group_.empty() || group_m_ < 2) return out;
+    if (group_.empty() || group_m_ < 2 || !array_on) return out;
     kp::Talker t;
     t.id = "Spoofer";
     t.label = std::to_string(group_.size()) + " PRNs from one direction";

@@ -164,6 +164,34 @@ to the other files in this folder (index: `README.md` here, or the table in
   table row `J02`, also on its second signal alone; a second signal's own
   row `G05-L1C` / `J02-L1S` exists only beside its ranging one and has no
   point) + the fix
+- The array = the tuners that receive the satellites (`array.cpp`, 2026-12-16;
+  README *Which tuners receive*). The roof Pi had one L-band patch on CH0 of
+  a 5-tuner KrakenSDR in coherent mode, and that gave SPOOFING LIKELY
+  ("17 PRNs from ONE direction, 1.00 alike": every whitened signature was
+  e0), satellite bearings, "wideband noise / swept (chirp), coherent +1.7
+  dB" (the open tuners' noise is 8-9 dB lower and the raw eigenvalues read
+  it as a source) and anti-jam on. Each capture gives every tuner's own SNR
+  of the satellite ((R_kk/epochs - Rin_kk x samples/epochs) / that), summed
+  over satellites >= 33 dB-Hz, 60 s memory, against the best tuner. A
+  tuner receives within -12 dB (out under -15; first decision after 4
+  captures at -13.5). Until then every tuner counts and `spoof_.array_on`
+  stays false. < 2 receiving = no array: `Spoof::array_on` false (spatial,
+  direction, the in-band finding, talkers, xsys's two-signal signature),
+  `Receiver::audit_array` false (no audit acquisitions), `set_array({})`
+  (no power inversion, coherent J/N -99), the monitor fed antenna 0 alone,
+  no satellite talker, captures every 10 s. >= 2: the monitor, the receiver's
+  covariance / power inversion (q x q, the weights scattered back), the
+  steering vectors and the signatures run on the subset. Talkers are
+  padded back to m x m (`pad_talker`: zero cross terms, 0.01 x the mean
+  diagonal). `Spoof::array_changed()` forgets every signature when the set
+  changes. The coherent J/N (monitor, receiver) comes from the
+  diagonal-normalised covariance: unequal floors read +1.4..+5 dB raw
+  (cohsim), while normalised it is only the common part (a -40 dB leak reads
+  -23 dB). The self-test `array_rx` draws 120 installations from the input
+  envelope and must find exactly the antennas after 2 s and keep them 30 s.
+  Its mutants are in README. On D1 (the roof Pi's 45 s 5-tuner 8091
+  capture, open tuners -8.2..-9.2 dB, leak <= -56 dB) the open tuners read
+  -32 / -35 / none / -43 dB
 - Jamming (`monitor.cpp`, every 0.25 s, raw antennas): power over the learned
   floor, the antennas' eigenvalues (J/N without a floor), 1024-bin lines, the
   envelope's periodicity, kurtosis, clipping -> CW / narrowband / swept /

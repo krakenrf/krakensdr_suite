@@ -68,7 +68,8 @@ signal tracked alone reports under the satellite's id).
   Galileo's beside the broadcast GGTO, BeiDou's / NavIC's beside theirs), Distance from station, GPS time (UTC, week, TOW; the leap
   seconds from GPS page 18, else another system's UTC message), PC clock (GPS
   minus this computer), Satellites (tracked per system, with an ephemeris),
-  Signals, Interference, Noise floor, Anti-jam, Jamming, Spoofing check,
+  Signals, Array (which tuners receive the satellites - *Which tuners
+  receive*), Interference, Noise floor, Anti-jam, Jamming, Spoofing check,
   Signal levels (a fact that drops out - OSNMA's when its condition ends or
   `osnma` goes off, a lost fix's, the zenith one with one antenna - is
   cleared). Beside other systems (*Every check, every system*): C/N0
@@ -1049,6 +1050,66 @@ build it verified):
   from them (expected) - the longer ones below do. gps-sdr-sim L1 scenes give
   the GPS fix as before.
 
+## Which tuners receive (the array)
+
+In coherent mode kraken_doa gives the plugin every tuner of the VFO, but the
+**array is the set of tuners that receive the satellites** (`array.cpp`). A
+KrakenSDR with ONE GNSS antenna on CH0 hands over five tuners, four of them
+open. Before this check the open tuners made every satellite's signature
+antenna 0's alone, so 17 PRNs read "from ONE direction (1.00 alike)" and the
+verdict was SPOOFING LIKELY. Their noise, 8-9 dB under the amplified
+antenna's, also read as a coherent source ("+1.7 dB J/N"), which gave
+"wideband noise" / "swept (chirp)" interference and anti-jam on. All of this
+came from the roof Pi's 5-tuner capture: one L-band patch on CH0.
+
+How it is judged: from what the plugin already measures. Each tracked
+satellite's capture (its prompts on every tuner, 50 ms a second) gives every
+tuner's own SNR of that satellite against that tuner's noise. These are
+summed over the captures of satellites at >= 33 dB-Hz, with a 60 s memory.
+A tuner within -12 dB of the best one receives; it drops out under -15 dB.
+The first decision comes after 4 captures (about the first second of
+tracking) at -13.5 dB. Until then every tuner counts and the checks that
+need an array wait. The fact **Array** says what was found: "1 of 5 tuners
+receive the satellites (CH0) - the direction checks and bearings need 2+
+antennas: one-antenna checks only; the satellites on CH1 -32 dB, CH2 -35 dB,
+CH3 none, CH4 -43 dB under the best antenna's", or "5 antennas, every tuner
+receives the satellites".
+
+What follows from it:
+
+- **Fewer than two receiving tuners = no array.** No one-direction or
+  direction check, no signature comparison of two signals, no in-band
+  signal finding, no satellite bearings (talkers), no audit acquisitions
+  (they exist for the one-direction check), no power inversion
+  ("Anti-jam: standby (notches only: one antenna receives)"), no "DoA near
+  the zenith". The monitor and the receiver treat the receiving tuner as a
+  one-antenna installation. Captures continue only every 10 s per
+  satellite, so an antenna plugged in later is noticed.
+- **Two or more receiving tuners**: those are the array. The monitor's
+  covariance, the coherent J/N, power inversion (w = R⁻¹e₀ over them; 0 on
+  the others), the signatures and the bearings all use them. Talkers
+  still carry every tuner's covariance (kraken_doa's MUSIC takes the
+  VFO's tuners): the open ones get zero cross terms and a small noise.
+- The coherent J/N (monitor and receiver) is taken from the
+  **diagonal-normalised** covariance (each antenna's noise scaled to 1).
+  With unequal noise floors (an open tuner 9-12 dB under an amplified
+  antenna) the raw eigenvalues read a coherent source of +1.4..+5 dB that
+  isn't there. The normalised one reads only what is common to the
+  antennas: a leak of -40 dB reads -23 dB.
+
+Measured: the open tuners read -32..-43 dB under CH0 on the roof Pi's
+capture (estimator noise; the leak there is <= -56 dB). The self-test
+`array_rx` draws 120 installations from the envelope of real input: 2-8
+tuners, 1-4 of them antennas (any tuner; besides the best each 0-10 dB
+weaker), open tuners 0-12 dB quieter fed a leak of -70..-40 dB, 8 satellites
+at 30-52 dB-Hz. After 2 s it must find exactly the antennas, and nothing may
+change for the next 30 s. The open tuners read -29..-36 dB there. The test
+catches these mutants: limits -27 / -30 dB (it admits open tuners), limits
+-6 / -9 dB (it drops a 10 dB weaker antenna), no noise subtraction,
+antenna 0's noise for every tuner, a hysteresis that keeps an antenna only
+above -3 dB. It does not catch an immediate first decision (harmless: a
+second's 8 captures come before the first decision anyway).
+
 ## Jamming detection
 
 Every 0.25 s of input (`monitor.cpp`), on the raw antennas:
@@ -1115,7 +1176,9 @@ satellites' phases across the array stay as they were, and it works with one
 antenna too; interference above the noise after that (J/N > +3 dB for 1 s)
 turns on **power inversion** for the tracking stream (the array's nulls on
 it: w = R⁻¹e₀, antenna 0's gain kept; off again under -3 dB for 2 s). On the
-test scenes every satellite stayed tracked under a +20-25 dB jammer.
+test scenes every satellite stayed tracked under a +20-25 dB jammer. Power
+inversion needs two receiving tuners, CH0 among them (*Which tuners
+receive*): with one antenna and open tuners it stays off.
 
 The noise source: heimdall's calibration bursts (and the moments after a
 retune) are broadband noise, not the antennas - kraken_doa tells the plugins

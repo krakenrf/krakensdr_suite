@@ -317,9 +317,18 @@ void Monitor::evaluate() {
     // coherence: eigenvalues of R normalised by the antennas' noise
     double sig2 = P;
     if (m >= 2) {
+        // normalised by each antenna's own power: antennas whose floors differ are no coherent
+        // source (an open tuner's floor 8-9 dB under an amplified antenna's read +1.7 dB J/N);
+        // for equal floors the J/N is the raw covariance's
+        std::vector<cd> Cn(R.size());
+        for (int a = 0; a < m; a++)
+            for (int b = 0; b < m; b++)
+                Cn[static_cast<size_t>(a * m + b)] =
+                    R[static_cast<size_t>(a * m + b)] / std::sqrt(std::max(R[static_cast<size_t>(a * m + a)].real(), 1e-30) *
+                                                                  std::max(R[static_cast<size_t>(b * m + b)].real(), 1e-30));
         std::vector<double> lam;
         std::vector<cd> V;
-        herm_eig(R, m, &lam, &V);   // ascending
+        herm_eig(Cn, m, &lam, &V);   // ascending
         double noise = 0;
         const int nn = m >= 3 ? m - 1 : 1;
         for (int i = 0; i < nn; i++) noise += lam[static_cast<size_t>(i)];
