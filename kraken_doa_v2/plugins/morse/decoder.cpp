@@ -1329,11 +1329,8 @@ private:
                 keep.push_back(km);
             }
             for (auto& [id, x] : txs_)
-                // (while it keys: after its carrier-down the channel's
-                // observables follow the noise - the recording's 1 s
-                // calibration burst left the row with no emission and no S/N)
-                if (id == c.id && (ci.keying || x.mode.empty())) {
-                    if (!m.empty()) x.mode = m;
+                if (id == c.id) {
+                    x.mode = m;
                     x.tone = ci.tone_hz;
                     x.freq = ci.freq_hz;
                     if (ci.src >= 0 && ci.lv[ci.src].ok) x.snr = ci.lv[ci.src].contrast;

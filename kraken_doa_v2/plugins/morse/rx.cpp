@@ -123,8 +123,6 @@ constexpr double NOISE_STEADY_DB = 1;   // ... within this: steady
 constexpr double FM_SIDE_HZ = 10000;     // an FM fox's sidebands reach this far: a tune's 3.1 kHz note's 3rd (9.3 kHz) at <= 5 kHz deviation
 constexpr double COMB_MEMORY_S = 6;      // a comb's lines remembered this long (their fading average after carrier-down)
 constexpr double SUBTONE_CENTRE_HZ = 40;   // a carrier with a sub-tone measured this close to its channel: centred on it
-constexpr int SUBTONE_PRODUCTS = 16;      // an FM tone's RF sidebands carry the sub-tone's comb this many lines out (800 Hz on 67 Hz: 13)
-constexpr double SUBTONE_PRODUCT_TOL = 12;  // ... a pitch this close to a whole multiple of the sub-tone from another
 constexpr double BLOCK_LOW_Q = 0.1;      // a finder block's level for its passband: its 10 % quantile (noise between lines)
 constexpr double NOISE_BLOCK_Q = 0.25;   // the noise: the passband's blocks' 25 % quantile (a signal fills fewer than 3 in 4)
 constexpr double TUNE_HI_HZ = 3500;      // a tune's notes are looked for up to here (a PicCon tune: 680 - 3080 Hz)
@@ -1631,18 +1629,7 @@ private:
         return ratio.size() < 2 || median_f(ratio) < SIDE_ASYM;
     }
     // two pitches a sub-tone's products apart (or neighbouring notes)
-    // - and on a carrier with a measured sub-tone any whole multiple of it:
-    // at index 6.6 (624 Hz on 94.85 Hz) an FM tone's RF sidebands carry the
-    // sub-tone's comb out to +-7 of its lines, and the pair at 788 + 5 x 94.85
-    // = 1262 Hz keyed the ID (SB) - it took the tone from 788 Hz and kept it
-    bool subtone_apart(double f1, double f2) const {
-        const double d = std::fabs(f1 - f2);
-        if (d <= COMB_MAX_HZ + 10) return true;
-        const double ct = ctcss();
-        if (ct <= 0) return false;
-        const double k = std::round(d / ct);
-        return k <= SUBTONE_PRODUCTS && std::fabs(d - k * ct) <= SUBTONE_PRODUCT_TOL;
-    }
+    static bool subtone_apart(double f1, double f2) { return std::fabs(f1 - f2) <= COMB_MAX_HZ + 10; }
     // an FM carrier: the discriminator reads the keying, or a sub-tone is up on it
     bool fm_carrier() const { return fm_read() || subtone_centred(); }
     // the discriminator reads the keying: an FM tone (its line is the tone's

@@ -643,3 +643,68 @@ words, the first burst:**
   tone tracker sit when the last note ends). The same join gives e7_085's
   EK1ABC. Not chased.
 
+**A strong sub-tone: one FM carrier (2026-12-15):**
+- Asked for: a PicCon-style FM fox with a strong CTCSS sub-tone (a real
+  recording: 94.85 Hz at 624 Hz deviation, index 6.6; ID tone 788 Hz) was
+  not seen as one carrier. The finder started channels on comb and sideband
+  lines (25 channels on the 48 kHz copy, 17 - 22 on its rebuilds), read their
+  levels as A1A / A2A keying and printed junk text from them; the fox was not
+  named, or named with no Mode. Rule (P3): an FM transmitter is ONE carrier -
+  one channel at the comb's centre, keyed on the discriminator's tone, one
+  table row, one talker, within +-30 Hz of the true carrier.
+- Causes (MORSE_FDEBUG lines on the rebuilds and the recording):
+  - the comb chain (`Receiver::finder`) went at most 8 lines out from the
+    strongest line; at index 6.6 that is the 5th pair (474 Hz out), the chain
+    held one side and the centre came out 3 lines off ("C-359" for a carrier
+    at -71 Hz, the first channel at -358 Hz). Now the chain walks both ways
+    over up to COMB_MISS 3 empty positions (Bessel zeros: J1 and J3 are ~0 at
+    6.6; 2 split the real comb at 7.04 s) within COMB_SPAN_HZ 3 kHz, refits
+    a + k sp as it goes, and the centre is the grid position with the best
+    mirror score (sum of min(p[c-d], p[c+d])) - FM is power-symmetric about
+    its carrier whatever the tones;
+  - a sideband or tune line became a carrier in the carrier's first 2 s
+    (`fm_half_width` waited HELD_S; the carrier's own line is absent while a
+    note sounds). Now a carrier whose sub-tone is measured and whose mean
+    frequency is its channel's (`subtone_carrier`, `subtone_centred`
+    SUBTONE_CENTRE_HZ 40) gives its occupied width at once, a line whose
+    mirror around it is as strong (within 4x) is its sideband out to
+    FM_SIDE_HZ 10 kHz (a 2.6 kHz tune note at 4.5 kHz deviation: lines 7.8
+    and 8.0 kHz out read junk with the first limit of 7 kHz), and the comb's
+    lines are remembered COMB_MEMORY_S 6 s (they fade for seconds after
+    carrier-down; a 56 Hz squelch tail added pairs 56 Hz apart, under
+    COMB_MIN_HZ) - a remembered comb's centre needs one vote;
+  - the AM-pair tone search over the channel's spectrum took RF comb
+    products: "TONE ch1 788 -> 474" (the comb's 5th pair, which dips with
+    the ID tone) and "474 -> 1262" (788 + 5 x 94.85). On a sub-tone-centred
+    carrier the AM search is off; the products rule (`subtone_apart`) also
+    takes any multiple of the measured sub-tone up to SUBTONE_PRODUCTS 16
+    (+-SUBTONE_PRODUCT_TOL 12 Hz);
+  - the check that the discriminator's tone is this carrier's wanted its RF
+    sidebands at +-tone to rise with it. At index ~4 (J1 ~ 0) those bins
+    hold a sub-tone line near tone / k (546 Hz on 131.8 Hz: 4 x 131.8 = 527),
+    which DROPS with the tone (J0): corr -0.73, the FM view (d' 17) was
+    refused and an RF product read wrong letters ("I6TSTUEE"). Now a tone
+    is the carrier's also when the carrier line drops with it (corr < -0.2);
+  - the table's Mode was empty when the ID was read less than a second
+    before carrier-down (facts every second); `set_id` now fills Mode and
+    S/N from the channel at naming, and a channel that is not keying no
+    longer overwrites a row's Mode.
+- The noise (worker T's report, reproduced on a 20 / 13 WPM rebuild without
+  a sub-tone at 80 dBHz: carrier UP at 10.92 s after carrier-down at 10.30,
+  K1ABC read Q1ABC): the finder's noise is a low quantile of its 500 Hz
+  blocks inside the passband; a strong FM carrier coming up fills them and
+  raises it 8 - 9 dB (noise_in 7.3e-4 against ~9.3e-5). A channel learns
+  its own noise ratio against that model while its carrier is down - also
+  over the 1 s backlog read at its creation, just as the carrier comes up -
+  and learnt 0.66 - 0.71; once the carrier was gone its floor sat ~1.8 dB
+  under the real noise and the tracker went up in the pause. Now the ratio
+  is learnt only while the finder's noise has stayed within NOISE_STEADY_DB
+  1 dB over NOISE_STEADY_N 16 spectra (1 s) (the backlog is read with the
+  steady flag off). Tried and removed: an occupancy mask (blocks a strong
+  carrier's segment covers left out of the noise and the passband walk)
+  and a walk reference from unoccupied blocks - on the pause check below
+  the mask put 9 carrier segments into pauses at 80 dBHz / 12 kHz and
+  missed 4 IDs, and the new reference added side text on the recording; an
+  absolute floor instead of a ratio held the tracker up through heimdall's
+  noise-source burst; a flag keeping the backlog out of the learning
+  changed no test once the steady gate was in (deleted).
