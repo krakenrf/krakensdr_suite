@@ -149,3 +149,48 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   33.33 Hz multiples read as 199.5 - the deviation limit and the periodic-
   family rule)
 
+- **Digital preambles are not tone bursts** (2026-12-16, job a777883c; the
+  user: Auto detect showed one handheld's M17 and D-STAR as "Analog FM IDs",
+  no audio, while the fixed M17 / D-STAR decoders played them - a user's
+  DM32 (Lyra firmware) recordings, 2026-12-07: m17_3c69, m17_ca69,
+  dstar_30ca, dstar_710e; dstar_7305 = an Icom ID-5100, fine). Cause: the
+  preamble (alternating symbols, 4800/s) is a steady 2400 Hz tone, the DM32
+  sends it 0.33 s (M17) / 0.26 s (D-STAR) - over the 0.25 s burst minimum ->
+  `Burst 2400`, a transmission to carrier off, valid() every ~10 ms (~100/s:
+  m17 ~25/s, dstar ~2.5/s), so the host's count kept analog_id the lead for
+  the whole carrier (proof: the old code with the burst minimum 0.35 s
+  instead of 0.25 s - mutant - locks M17 / D-STAR with voice on all four;
+  r1235 / 66ea018 has the same analog_id, m17, dstar and arbitration code).
+  Fix in `sig.cpp` (`pend_`, `pend_eval`, `preamble_follows`; README
+  *Digital preambles*): a steady tone's event waits for the 0.33 s after it;
+  symbols on the tone's clock there (eight 40 ms windows: mean q >= 0.06,
+  power std / mean <= 0.35, level >= 0.3, no tone) drop it. Tried first and
+  dropped: q per window over 3 windows (min q >= 0.03) - 1-1.5 % of real
+  bursts followed by voice dropped (the null below), and no tone test - a
+  burst whose tone runs on under the voice (1.0 s burst, voice 0.3-0.5 s
+  before its end) was dropped; a tone test without waiting for the tone's
+  end - a weak preamble splits into two segments (CNR 6) and the first was
+  kept (mutant m4: 3 of 24 weak preambles claimed). Phase from 90 ms of the
+  tone drifted over the 0.33 s at CNR 6 (q 0.10-0.15 -> 0.15-0.20 from 200
+  ms). A 5-30 ms carrier dropout right after the preamble (FM clicks in one
+  or two windows) broke the spread gate and kept the claim for the whole
+  carrier (9e941c38: D-STAR 42 of 48 cases); e1420a35 leaves out windows
+  over 2x the median power (at most two): 0 of 144 dropouts of 5-30 ms,
+  the null's dropped analog bursts 0.016-0.034 % -> 0.017-0.044 %. Longer
+  dropouts end the transmission at the carrier watch: 1 valid frame, no
+  Auto detect effect. Test scenes at the recording's exact centre lost
+  their silent carrier in kraken_doa (DC removal: "carrier off" 0.8 s into
+  it, old and new) - the end-to-end scenes sit 150 kHz off centre. Known
+  limits (not changed - the coordinator's call: no rx.cpp CTCSS
+  change in this job): analog_id's CTCSS path claims a few data signals
+  whose line falls on a tone - debug playback `tetra-two-cells` "CTCSS
+  70.6" (TETRA's slot rate; 94 valid frames vs tetra's 839, tetra stays
+  the lead; the library's real TETRA recordings 0), library POCSAG 512
+  bit/s at x0.7 deviation (the 256 Hz preamble as a non-standard CTCSS
+  254.1, 54 vs pagers' 1; at x1.0 / x1.3 deviation none - over the CTCSS
+  deviation limit), DSDcc's YSF sample (CTCSS 74.4 for 5.5 s before YSF's
+  first frame at 6.9 s), an iMet radiosonde (241.8 at 97 Hz deviation; the
+  radiosonde decoder reads none of it). A 4FSK radio with alpha 0.2 shaping
+  (P25 / DMR / YSF style) and a >= 0.25 s alternating preamble would mostly
+  stay a burst (q 0.02-0.07; no such radio known - those modes start with
+  their frame sync)
