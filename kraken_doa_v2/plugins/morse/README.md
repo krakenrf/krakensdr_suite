@@ -301,13 +301,12 @@ there (the comb's pairs, and the tone's products with the sub-tone, key
 along with the ID) - and a tone that keys the discriminator is this
 carrier's when its sidebands rise with it or its carrier line drops with
 it (FM scales every line by J0). The noise the carrier detectors work
-against is a low quantile of the finder's blocks inside the passband that
-no channel's strong carrier occupies (its segment's width, and for 6 s
-after it ends); a channel learns its own noise ratio only on live samples
-while that noise is steady (not over the backlog read at its start, nor in
-a noise-source burst) - a strong FM fox's blocks counted as noise once, and
-the tracker then sat 1.8 dB under the real noise and went up in the pause
-after it.
+against is a low quantile of the finder's blocks inside the passband (a
+strong FM signal fills the blocks around it); a channel learns its own
+ratio to it only while that noise has been steady for a second (within 1
+dB) - a strong FM fox coming up raises it 8 - 9 dB at 80 dBHz, a channel
+that learnt its ratio then sat ~1.8 dB under the real noise and its
+tracker went up in the pause after the fox.
 
 CPU (offline `decoder --file`, user + sys time, a desktop x86 core; not
 measured on a Pi): 0.4 - 0.7 % of real time with one keyed carrier, 2.2 %
