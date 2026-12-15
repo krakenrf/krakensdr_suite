@@ -265,6 +265,35 @@ to the other files in this folder (index: `README.md` here, or the table in
   third independent real capture was kept out: the stand-in (tap CH0 + 4
   open tuners, mkarr) comes from the tap capture, so it is no independent
   check
+- The gain change (monitor.cpp GAIN_*, 2026-12-16; README *Jamming
+  detection*). The decoder hands the monitor the tracked signals' C/N0
+  every 0.25 s (`Monitor::sky`, id = key * 64 + Sig, tracked > 2 s). When
+  one antenna's kind without a line is about to be shown (since_ < 0),
+  the reference is each signal's mean over GAIN_REF_S 3 s before the run
+  (`run_t0_`, 2+ samples, GAIN_MIN_N 3 signals, else no check). Per signal,
+  d = ref - latest and e = min(L, ref - GAIN_CN0_LOW 25), where L = 10
+  log10(1 + 10^(J/N/10)). median(d) >= max(median(e) - 3, GAIN_CONFIRM_DB 2),
+  or fewer than 3 signals left: shown at once. Once the samples are at
+  least GAIN_SETTLE_S 1 s after the run began (a loss confirms from the
+  first sample on), median(e - d) >
+  GAIN_REFUTE_DB 3 means the gain changed: `floor_` = the run's median
+  `Pm`, `kurt_floor_` relearned, an event, no kind. Otherwise the kind is
+  held for at most GAIN_HOLD_S 2 s; with L <= 3 it is not held at all.
+  Evidence: the field run's per-gain C/N0 table (median 43.3 / 44.4 / 44.4
+  / 43.9 / 42.2 dB-Hz at 38.6 / 44.5 / 49.6 / AGC / 38.6 dB). On the clean
+  20-minute capture, median d over 1-3 s ran -1.46..+2.59 dB outside the
+  calibration bursts (`w_alarm/tools/skyd.py`, GNSS_MON_TRACE "SKY" lines).
+  So a real jammer loses at most ~1.5 dB of its loss to the sky's
+  wander: half the margin. `w_alarm/tools/steps.sh` (stepcap.py on the
+  200 s tap capture): gain +3 / +6 / +10 / +15 dB at 100 s are relearned at
+  102-103 s with no interference event; before, they read "wideband noise"
+  or "JAMMING +17.4". Noise +3 / +6 / +10 dB and the ramp are reported at
+  103 / 103 / 101 / 113 s, as before (a loss confirms from the first sample
+  after the run began; only the gain waits for GAIN_SETTLE_S). Not done: a step
+  under 3 dB of cost, e.g. the field's 44.5 -> 49.6 dB step (+1.6 dB, "in-band
+  signal -3.5 dB" for 94 s), is still shown; it can't be told from weak
+  interference within 2 s, and the floor creeps up only 0.5 dB/min. A gain
+  change while an interference is already shown isn't checked
 - The C/N0-collapse verdict (spoof.cpp jam_, 2026-12-16; README *Jamming
   detection*). "C/N0 down >= 6 dB on every satellite" makes ⚠ JAMMED only
   if the interference explains it (`drop_jam`): a line kind always does;

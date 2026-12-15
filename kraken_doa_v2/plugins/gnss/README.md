@@ -1167,6 +1167,32 @@ searched, 1758 Hz = 568.9 us). Now:
   signal, J/N -3.8..-5.3 dB" / "wideband noise, J/N -1.1 dB" eight times.
   The 8091 and 200 s tap captures ran 1-2 evaluations
 
+**A gain change is no interference.** The plugin isn't told the tuner's
+gain. A real installation switched from 38.6 dB to the tuner AGC (0.74 to
+4.31 LSB rms, +15 dB band power) and read "wideband noise J/N +9.8 dB" for
+330 s while the satellites' C/N0 stayed the same. Interference of J/N x
+costs every satellite 10 log10(1 + 10^(x/10)) dB of C/N0; a gain change
+costs none, because the sky and the noise are amplified alike. So when one
+antenna's power step is about to be shown, the monitor compares the
+tracked signals' C/N0 (3 or more) before the step with the C/N0 at least
+1 s after it. If the loss falls more than 3 dB short of what that
+interference would cost (capped at C/N0 - 25 dB-Hz, the lock limit), the
+floor is learned anew and nothing is shown: "Band power up 15.7 dB, but
+C/N0 down only 0.3 dB (median of 16 signals; interference that strong
+would cost them 15.7): the receiver's gain changed - its noise floor
+learned anew". A loss that fits, or satellites lost, shows it at once.
+While neither is clear it is held for at most 2 s. A step that costs 3 dB
+or less (J/N <= 0 dB) is shown as before: it can't be told from a gain
+change. On the clean 20-minute capture the median C/N0 change over 1-3 s
+stayed within -1.5..+2.6 dB (outside the calibration bursts). On the 200 s
+tap capture, its second half scaled +3 / +6 / +10 / +15 dB (dithered,
+re-quantized to 8 bits): every step was learned as a gain change, where
+the build before read wideband noise / JAMMING for the rest of the run. A
+noise jammer added there instead (+3 / +6 / +10 dB, a 1 dB/s ramp from -20
+dB) was reported at 103 / 103 / 101 / 113 s, as before, and the capture's
+calibration burst (+27..+31 dB, every satellite lost) after each gain step
+still read JAMMING at once.
+
 The first J/N each jammer kind is reported at is unchanged on the
 generator's scenes: noise / chirp / pulsed -4 dB, CW -12 dB, on one antenna
 and on five. The pulsed jammer at -4 dB is now named "pulsed" (it was "in-band

@@ -138,6 +138,7 @@ public:
         fix_on_map_ = false;
         rx_.reset();
         mon_.reset();
+        sky_t_ = -1e9;
         spoof_.reset();
         arr_.reset();
         xc_.reset();
@@ -292,6 +293,7 @@ private:
     const bool fact_trace_ = getenv("GNSS_FACT_TRACE") != nullptr;
     uint64_t gap_seen_at_ = 0;   // the latest input gap handed to spoof_ (its receiver sample)
     bool gap_seen_told_ = false;
+    double sky_t_ = -1e9;               // the monitor's last sky() (C/N0 for its power step check)
     std::map<std::string, std::string> fact_last_;
     void fact(const std::string& k, const std::string& v) {
         if (fact_trace_ && (k == "Jamming" || k == "Spoofing check" || k == "Interference" || k == "Anti-jam")) {
@@ -568,6 +570,14 @@ private:
             if (a < m) xa.push_back(x[a]);
         if (xa.empty())
             for (int a = 0; a < m; a++) xa.push_back(x[a]);
+        if (host.time() - sky_t_ >= 0.25) {
+            // (the tracked signals' C/N0: the monitor's power step check - a gain change or interference)
+            sky_t_ = host.time();
+            std::vector<std::pair<int, double>> sk;
+            for (const auto& c : rx_.ch)
+                if (c.st == gnss::ChState::TRACK && c.cn0 > 0 && c.ms() > 2000) sk.push_back({c.key * 64 + static_cast<int>(c.sig), c.cn0});
+            mon_.sky(sky_t_, sk);
+        }
         mon_.feed(xa.data(), static_cast<int>(xa.size()), n, cal, host.time(), rx_.end());
         rx_.set_array(arr_.known() ? ants : std::vector<int>{});
         rx_.audit_array = !arr_.known() || arr_.array();
