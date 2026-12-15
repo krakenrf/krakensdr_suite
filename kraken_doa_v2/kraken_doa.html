@@ -50617,7 +50617,12 @@ function bhLtIdSample() {
     let a = bhLtId.ticks.get(k);
     if (!a) { a = []; bhLtId.ticks.set(k, a); }
     if (!a.includes(sec)) { a.push(sec); a.sort((x, y) => x - y); bhTick.dirty = true; }
+  }
+  // (bounded: every entry's seconds older than the tail's reach dropped, an empty entry deleted - not only the IDs
+  // heard now: a busy channel's IDs come and go)
+  for (const [k, a] of bhLtId.ticks) {
     while (a.length && a[0] < at - 120) a.shift();
+    if (!a.length) bhLtId.ticks.delete(k);
   }
 }
 // the seconds of e's live ticks to draw: the selected lane's VFO's, newer than the traces T may hold
