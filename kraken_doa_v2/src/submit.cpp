@@ -213,12 +213,14 @@ void strip_metadata(Json* meta) {
 // The archive says by itself what the signal is (the service keeps the form
 // in a file of its own next to the archive, and the two get separated):
 // - krakensdr:submission = the purpose, the whole description, the tags, the
-//   terms and this receiver's version;
+//   contact address (when one was given), the terms and this receiver's
+//   version;
 // - core:description ends in " - For KrakenRF: <the description, one line,
 //   300 characters>", for readers that know the core keys only. A recording
 //   made by Record and upload has that note already (the recorder's notes);
 //   it is replaced, so a recording sent again says what the form said last.
-// The contact address is not written: it stays with the service.
+// Only what is sent gets these: the recording on the disk stays as it is (no
+// address in the user's own files).
 const char* const NOTE_MARK = "For KrakenRF: ";
 
 std::string form_note(const Form& f) {
@@ -251,6 +253,7 @@ Json submission_json(const Form& f) {
     j.o.push_back({"purpose", jstr(f.purpose)});
     j.o.push_back({"description", jstr(f.description)});
     j.o.push_back({"tags", tags});
+    if (!f.contact.empty()) j.o.push_back({"contact", jstr(f.contact)});
     j.o.push_back({"terms", jstr(f.terms)});
     j.o.push_back({"app_version", jstr(clean_text(appver::get().text, 64, false))});
     return j;

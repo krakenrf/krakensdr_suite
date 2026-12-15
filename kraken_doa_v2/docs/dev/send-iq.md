@@ -116,9 +116,10 @@ was the recording's own:
 **Now** `prepare()` gets the form (`add_submission`, `submission_json`,
 `with_note`), for both paths:
 - `krakensdr:submission` in each metadata file's `global` and in the
-  collection: `{"purpose", "description", "tags", "terms", "app_version"}`.
-  The description is the whole text (up to 4000 characters, newlines kept),
-  exactly what the form carries.
+  collection: `{"purpose", "description", "tags", "contact", "terms",
+  "app_version"}`. The description is the whole text (up to 4000 characters,
+  newlines kept), exactly what the form carries. `contact` is the email
+  address, there only when the user gave one.
 - `core:description` ends in " - For KrakenRF: <the description on one line,
   300 bytes at most>", for readers that know the core keys only.
   - A note that is there already (Record and upload; a recording sent
@@ -130,10 +131,13 @@ was the recording's own:
 - A metadata file that does not name the `krakensdr` extension (a recording
   made elsewhere) gets it in `core:extensions`, optional. A version named
   there already is left alone.
-- **Not written: the contact address.** It stays in the form, with the
-  service. An archive is handed on (a test signal, a decoder's author); an
-  email address in it would travel along.
-- The recording on the receiver's disk is not changed.
+- **The contact address is in the archive** (the user, 2026-12-15: "Put the
+  email into the archive too"; the first version left it with the service).
+  So a submission's archive holds a person's email address: take
+  `krakensdr:submission.contact` out before an archive is handed on (a test
+  signal, a decoder's author) or goes into a repo.
+- The recording on the receiver's disk is not changed: the user's own files
+  get neither the form nor the address.
 - A new line in the description is a space in the note (it was dropped:
   "first line" + "second" gave "first linesecond").
 
@@ -293,20 +297,21 @@ header's **Upload** already means "upload a .sigmf from this computer".
 
 ## Tests (job scratch, not in the repo)
 
-**The form in the metadata (2026-12-15, 56 checks).** A TEST build (ports
+**The form in the metadata (2026-12-15, 59 checks).** A TEST build (ports
 3848x / 3849x), a fake service over HTTPS with its own CA, commands over a
 page socket; each archive that arrived was read back.
 - **Send, a real one-antenna submission** (the M17 one of 2026-12-07, 82 MB,
   no note in it):
   - `krakensdr:submission` holds the whole description (two lines, quotes, a
-    backslash, UTF-8), the purpose, tags, terms and version - those five
-    keys, no contact; the address is nowhere in the metadata;
+    backslash, UTF-8), the purpose, tags, contact, terms and version - those
+    six keys; the address is nowhere else in the metadata;
   - `core:description` = the recording's + the note;
   - every other key, the captures and the samples are unchanged;
     `core:sha512` still matches; the archive has the declared size; the
     form is as before.
 - **Send, antennas 0 + 4 of a folder recording** with an older note and a
-  station: the collection and both metadata files carry the new form, the
+  station, no email given: the collection and both metadata files carry the
+  new form without a `contact` key, the
   older note is gone, the collection's hashes are the sent metadata's, no
   station / position / heading anywhere, the extensions list is not doubled.
 - **Antenna 4 alone**, a 3,900-character description: whole in
@@ -317,8 +322,9 @@ page socket; each archive that arrived was read back.
 - **The archive that arrived** is listed by the receiver as an IQ recording,
   its description with the note.
 - **Record and upload** (a fake heimdall, antenna 2, 30 s): the note once,
-  the two lines joined by a space; `krakensdr:submission` complete; the
-  recording on the disk as the recorder wrote it. Sent again from the list
+  the two lines joined by a space; `krakensdr:submission` complete, with the
+  contact; the recording on the disk as the recorder wrote it (no form, no
+  address). Sent again from the list
   with another description: the note replaced.
 - A 2-character description is refused as before.
 

@@ -242,14 +242,16 @@ and in the collection (several antennas):
 "krakensdr:submission": {"purpose": "sigid",            "decoder" (a decoder request) | "sigid" (Signal ID training)
                          "description": "<the whole description, up to 4000 characters, with its line breaks>",
                          "tags": ["m17", "dm32"],
+                         "contact": "<email address>", only when the user gave one
                          "terms": "2026-12-01",        the terms the user accepted
                          "app_version": "r1235 · 66ea018"}
 ```
 
-The contact address is not in the archive. A recording sent by a receiver
-older than 2026-12-15 has no `krakensdr:submission`, and the note in
-`core:description` only when it was recorded by the dialog itself. The
-recording on the receiver keeps its own metadata.
+A recording sent by a receiver older than 2026-12-15 has no
+`krakensdr:submission`, and the note in `core:description` only when it was
+recorded by the dialog itself. The recording on the receiver keeps its own
+metadata: the form and the contact address are written into what is sent,
+never into the user's files.
 
 ## Reading a recording elsewhere
 
