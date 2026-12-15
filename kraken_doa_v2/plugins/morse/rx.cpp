@@ -1567,10 +1567,14 @@ private:
             set_tone_now(0.8 * tone_ + 0.2 * f);
             return;
         }
-        // a harmonic of a tone that keys: its own sidebands (FM's 2nd pair), not another pitch
+        // a harmonic of a tone that keys: its own sidebands (FM's 2nd pair),
+        // not another pitch. (Not the other way: the tone may BE such a pair -
+        // at index ~2.8 FM's 2nd pair is its strongest, the AM search took
+        // 2130 Hz for a 1065 Hz FM tone and the row said "A2A"; the
+        // fundamental stays a candidate, check_cands decides)
         if (tone_ > 0 && src_ >= SRC_TONE && var_ >= 0 && lv_[src_][var_].ok) {
             for (int k = 2; k <= 4; k++)
-                if (std::fabs(f - k * tone_) < 0.04 * f || std::fabs(tone_ - k * f) < 0.04 * tone_) return;
+                if (std::fabs(f - k * tone_) < 0.04 * f) return;
         }
         for (auto& c : cands_)
             if (std::fabs(c.f - f) < 30) {
@@ -1630,6 +1634,12 @@ private:
     }
     // two pitches a sub-tone's products apart (or neighbouring notes)
     static bool subtone_apart(double f1, double f2) { return std::fabs(f1 - f2) <= COMB_MAX_HZ + 10; }
+    // h a whole multiple (2 - 4) of f: an FM tone's sideband pair at h
+    static bool harmonic_of(double h, double f) {
+        for (int k = 2; k <= 4; k++)
+            if (std::fabs(h - k * f) < 0.04 * h) return true;
+        return false;
+    }
     // an FM carrier: the discriminator reads the keying, or a sub-tone is up on it
     bool fm_carrier() const { return fm_read() || subtone_centred(); }
     // the discriminator reads the keying: an FM tone (its line is the tone's
@@ -1672,7 +1682,7 @@ private:
         double bf = 0;
         for (auto& c : cands_) {
             if (checks >= CAND_CHECKS) break;
-            if (lk && !(fm_carrier() ? std::fabs(c.f - tone_) >= 30 : subtone_apart(c.f, tone_))) continue;
+            if (lk && !(fm_carrier() ? std::fabs(c.f - tone_) >= 30 : subtone_apart(c.f, tone_) || harmonic_of(tone_, c.f))) continue;
             const int64_t wait = static_cast<int64_t>(CAND_RECHECK_S / TICK_S) * (c.fails >= 3 ? 6 : 1);
             if (t_ - c.checked < wait) continue;
             c.checked = t_;
@@ -1724,7 +1734,7 @@ private:
             const Keyed cur = keyed_at(tone_);
             const bool same = cur.d > 0 && agreement(cur, best) >= SAME_KEYING;
             if (dbg) std::fprintf(stderr, "  vs tone %.0f d' %.1f same %d\n", tone_, cur.d, same);
-            if (same && fm_carrier() && std::fabs(tone_ - bf) >= 30) {
+            if (same && (fm_carrier() || harmonic_of(tone_, bf)) && std::fabs(tone_ - bf) >= 30) {
                 // the same Morse at another pitch of an FM carrier (a sub-tone's
                 // product, a tune's note keyed with it): the stronger discriminator line
                 if (fline(bf, cur) < PRODUCT_RATIO * fline(tone_, cur)) return;

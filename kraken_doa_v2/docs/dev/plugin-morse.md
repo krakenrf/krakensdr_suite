@@ -708,3 +708,30 @@ words, the first burst:**
   absolute floor instead of a ratio held the tracker up through heimdall's
   noise-source burst; a flag keeping the backlog out of the learning
   changed no test once the steady gate was in (deleted).
+- The pause check (worker scratch `scr/pause.py`: K1ABC at 20, 13, 16 WPM
+  with ~8 s pauses, C/N0 50 / 60 / 70 / 80 dBHz, no sub-tone or 94.85 Hz at
+  624 Hz, VFO 48 kHz and decimated to 24 / 12 kHz, 2 seeds: 48 runs, 144
+  transmissions): carrier segments opened in the pauses (2.5 s after
+  carrier-down to 0.3 s before the next carrier-up) base 180, now 0; IDs
+  named 121 -> 144; runs naming an ID not sent 3 -> 0; one-letter raw words
+  in pause windows 3 -> 3 (50 - 60 dBHz with the sub-tone, no carrier
+  segment under them). Without the steady gate: 32 segments in the pauses
+  (80 dBHz with the sub-tone); without the gate and with the old reference
+  (the code before): 200.
+- Mutants (each rule off or its value moved; the scenes: 7 rebuilds of
+  the fox at 13 - 31 WPM over the four sub-tones at 300 - 800 Hz, the two
+  real recordings, the kit's `subtone` group (192 runs), the pause check):
+  the chain's COMB_MISS 0 (45 channels on a 67 Hz / 800 Hz fox), COMB_SPAN
+  700 Hz (the 48 kHz recording not named, 47 channels), the mirror centre
+  (2 fewer named, 1 wrong ID in `subtone`), the sub-tone carrier's width
+  (14 channels, an ID lost), the AM search on such a carrier (an ID lost),
+  the comb memory (8 channels), the remembered centre (17 channels on the
+  recording), the mirror sideband rule (21 tracker ups on one fox),
+  FM_SIDE_HZ 7 kHz (channels 7.8 / 8.0 kHz out read junk), the J0 clause
+  (a 546 Hz tone read I6TSTUEE for WQ4XDO), the steady gate (above; the
+  recording's carrier split, 0:10 on air for 0:13), the FM Mode on a
+  sub-tone carrier keyed by SB ("A2A" for "FM" in `subtone`), the Mode at
+  naming (an empty Mode). Deleted, no test caught them: the occupancy mask
+  and the walk's new reference (worse, above), the backlog flag, the
+  sub-tone multiples in the products rule, the row's Mode kept while not
+  keying.
