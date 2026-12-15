@@ -480,9 +480,9 @@ MAPS", right after `mapRenderStatus`; the providers in `MAP_PROVIDERS`).
   Headers`), else 2 s doubling to 60 s; 5 in a row pause. A source error
   never makes a no-tile mark. The CORS check: a `TypeError` before any tile
   succeeded -> the same tile with `mode: 'no-cors'` (one request, paced; not
-  a back-off case; once a run, and nothing else starts before the back-off
-  that first failure gets); it arrives -> stop "CORS", it fails too -> a
-  network failure. Posts are retried on 503 / network 4 times (1, 2, 3, 4 s). The
+  once a run; that first failure is counted, and its back-off set, before
+  the check, which waits for it like any start); it arrives -> stop
+  "CORS", it fails too -> nothing more (the failure is already counted). Posts are retried on 503 / network 4 times (1, 2, 3, 4 s). The
   next `missing` batch is asked only when nothing is out (so the receiver
   never lists a tile still in flight); a receiver that lists the same first
   tile 3 times after storing pauses the run (no endless loop).
@@ -612,7 +612,8 @@ real map source). Scripts in the job's scratch folder (not committed):
   one (its why); rename; delete (the files go).
 - Suite 6, the receiver's routes and commands against sections 3 - 5 and
   the fine rules (41 checks with a token). One difference found and
-  reported: a file set's `bytes` is 0.
+  reported: a file set's `bytes` was 0 (fixed by the receiver's author;
+  suite 5 checks it).
 - Suite 7: main's page on the new receiver (no errors), and this page on
   the receiver built from main (suite 0: no Offline maps tool, no errors).
 
