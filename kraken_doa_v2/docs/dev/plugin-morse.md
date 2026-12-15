@@ -735,3 +735,24 @@ words, the first burst:**
   and the walk's new reference (worse, above), the backlog flag, the
   sub-tone multiples in the products rule, the row's Mode kept while not
   keying.
+- The table's Mode on FM rows (the kit's baseline: 164 of 964 named
+  `pairs` rows "FM <tone>", most empty): the row took the channel's mode
+  only from the once-a-second facts, and after carrier-down that is empty;
+  `set_id` now fills it at naming. The rest said "A2A <2 x tone>": at
+  index ~2.8 FM's 2nd sideband pair is its strongest, the AM search took it
+  as the tone and dropped the fundamental as "its own sideband"; now the
+  fundamental replaces it when it keys the same Morse with a discriminator
+  line PRODUCT_RATIO stronger.
+- A 12 kHz VFO (the 12-14 recording, its 48 kHz copy decimated to 12 kHz,
+  `--file --rate 12000`): +-6 kHz holds the ID (788 Hz at ~1.4 kHz
+  deviation with the 624 Hz sub-tone: Carson ~5.6 kHz each side; only the
+  tune's 4.5 kHz notes are cut) and every letter is read, but as two words
+  (the callsign's first two letters, then the rest) - a tune seen in the
+  sideband-pair view (view 1) at 17.92 s in the middle of the ID cut it; at
+  48 kHz no tune is seen there. Not fixed. The finder's noise model under
+  the fox is wrong at every VFO: the passband walk starts from the centre
+  blocks, which the fox fills, stops at its edge (2 kHz) and the noise
+  reads ~35 dB high (0.8 against 2.8e-4) for the whole transmission. The
+  steady gate keeps the channels' ratio from learning it and the carrier
+  tracker holds through it, so it did no harm measured here; not fixed (an
+  occupancy mask was tried, above).
