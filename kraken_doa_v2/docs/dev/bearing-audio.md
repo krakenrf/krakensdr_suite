@@ -187,8 +187,16 @@ waveform (section 8, *The waveform strip*) without fetching or decoding audio.
   file (an older kraken_doa writing into it too: its chunks, without an
   envelope, show as "level not kept" once indexed). The store's writer
   (`baud-store`) makes dirty minutes again after its other work every pass
-  (every 200 ms at most): newest first, at most 400 minutes or 15 ms a pass,
-  in a transaction of its own. A deletion drops the `env_min` / `env_dirty`
+  (every 200 ms at most) - only minutes that have ENDED, once `final` (or
+  the wall clock less 2 min, `ENV_RIPE_MS`) is past their end: newest first,
+  at most 400 minutes or 15 ms a pass, in a transaction of its own. The
+  minute being recorded stays dirty until then, so its row is written once,
+  not after every commit (the trigger's `INSERT OR IGNORE` of a minute
+  already dirty writes nothing); a reader makes such minutes from their
+  chunks (a minute or two a track). The pass takes them through
+  `env_dirty_m` (an index on `m`, `WHERE m < ? ORDER BY m DESC LIMIT 400`)
+  and never counts the backlog, so its cost does not grow with it. A
+  deletion drops the `env_min` / `env_dirty`
   rows before its cut in the same transaction; the limit drops those before
   the oldest chunk left, also in its transaction (its next size measurement
   counts no envelope of audio already gone - without that it trimmed ~10 %
@@ -200,7 +208,12 @@ waveform (section 8, *The waveform strip*) without fetching or decoding audio.
   30 days of audio (43 200 minutes, 86 400 chunks) took 47 - 84 ms to mark;
   the writer then indexed them in the background in 28 s on the x86 dev
   machine (the log says when and how long). Meanwhile a long view's answer has those minutes as
-  "not known" (`ok` false), a short one reads the chunks directly.
+  "not known" (`ok` false), a short one reads the chunks directly. A store
+  whose envelope tables an earlier build made (cbf2ff49 and before, without
+  `env_dirty_m`) gets the index at its first open by this build (one sort of
+  its backlog, logged); a build without it, or without the envelope at all
+  (804a3c4a, 29a372d0), keeps the index up like any other - `meta env` stays
+  `1`.
 - **Audio recorded before this change** keeps "level not kept" (`01`): its
   level is not backfilled. What it would take: the writer decoding stored
   Opus (a decoder per chunk; 3000 packets, a minute of audio, decode in
@@ -222,6 +235,29 @@ waveform (section 8, *The waveform strip*) without fetching or decoding audio.
   7.5 MB/h) plus about 4 kB per hour and track for `env_min` (a 60-byte row
   a minute). The 30-day store: 29.4 MB without, 33.7 MB with the envelope and
   its minutes.
+- **Bytes written** (2026-12-15, a review found it): the writes are what
+  wear an SD card, and the first build of the envelope (cbf2ff49) wrote its
+  index once a second - the commit dirtied the minute being recorded, the
+  next pass rewrote its `env_min` row and removed it from `env_dirty` in a
+  transaction of its own. Measured on TEST builds (the fake heimdall, VFOs
+  keyed all the time, 600 s after a 40 s warm-up, every `pwrite` to
+  `bearing_audio.sqlite` / `-wal` counted with `strace`):
+
+  | VFOs | 804a3c4a (no envelope) | cbf2ff49 | ended minutes only |
+  |---|---|---|---|
+  | 1 | 28.1 kB/s | 41.0 kB/s (+46 %) | 28.5 kB/s (+1.6 %) |
+  | 2 | 37.8 / 41.8 kB/s (two runs) | 49.2 kB/s (+18 - 30 %) | 42.4 / 43.6 kB/s |
+
+  The totals move ~10 % from run to run (when the WAL is checkpointed into
+  the file, how the chunks split under load), so the 2-VFO pair was run
+  again with each WAL frame's page put to its b-tree (`dbstat`): 804a3c4a
+  4993 frames, this build 5123 (+2.6 %) - `env_dirty`, its index and
+  `env_min` 50 frames in 600 s (a row a minute and track: 1.0 %), the
+  chunks' own table 75 more (the `env` column's 50 bytes a second make the
+  rows longer: 1.5 %); the commits 609 against 599 (a pass's transaction a
+  minute). cbf2ff49 on the same count: 6861 frames (+37 %) in 1196
+  commits - `env_dirty` 1196 frames (one in each transaction), `env_min` 598
+  (one a pass).
 
 ## 4. Commands and status
 
@@ -297,21 +333,40 @@ Per page (transport level, answered to that socket only, like `BRG_HIST_Q`):
   know are "not known"). `cols` 1 - 2000; `t1 > t0`, a span of 400 days at
   most. `req` 0 - 4294967295.
 - `lvl`: per column two characters - `--` not known (no answer for it yet:
-  minutes not indexed yet, the lane not known there, past `final`, the store
-  unreadable); `00` no audio recorded there; `01` audio recorded, its level
-  not kept (recorded before this change or by an older program); `02` - `ff`
-  the column's peak (the scale above: -60 .. 0 dBFS). A column takes the
-  highest of what it covers (a level over 01 over 00; `--` only where nothing
-  in it is known).
+  minutes not indexed yet, the lane not known there, the store unreadable);
+  `00` no audio stored there; `01` audio recorded, its level not kept
+  (recorded before this change or by an older program); `02` - `ff` the
+  column's peak (the scale above: -60 .. 0 dBFS). A column takes the highest
+  of what it covers (a level over 01 over 00; `--` only where nothing in it is
+  known).
+- **`final`** is not applied to `lvl`: a column after `final` is what the
+  store holds at that moment - `00` where nothing is stored yet, a level that
+  may still rise - and not `--` for being after it (a lane's seconds the
+  history does not know yet are `--` there as anywhere). A client takes a
+  column as settled only where it lies wholly before the answer's `final` and
+  asks again for the rest (as for `BRG_AUD_Q`, above). The page draws nothing
+  past `final` (section 8, *The waveform strip*).
 - `res`: what a column was made from - `20` (columns under a second wide: the
   packets' own codes, read from the chunks) or `1000` (wider: the seconds of
   `env_min`, a dirty minute made on the spot, up to 240 a question; the rest
   `--` with `ok` false - asked again later). `ok` false: some of it was not
   read (not indexed yet); `ms`: the receiver's time for it.
-- An answer reads at most 2000 x 60 bytes of `env_min` - a 30 day view at
-  2000 columns answered in 11 ms (25 - 44 ms while the minutes were still
-  being indexed), 7 days in 3 ms, a day and less under 1 ms (x86 dev machine;
-  section 8).
+- **What an answer reads**: a fine one (`res` 20) the chunks of the view;
+  a wide one EVERY `env_min` row of the view for each track of the subject -
+  60 bytes per minute with audio, whatever `cols` is (it is not bounded by
+  the columns). A track: at most the view's minutes (30 days: 43 200 rows,
+  2.6 MB). A lane: each track it was on, over the whole stretch from that
+  track's first to its last second in the view (the rows outside its pieces
+  are read and skipped) - up to (tracks of the lane) x (the view's
+  minutes). Measured worst case (2026-12-15, x86 dev machine at load 30 -
+  45 from other jobs): an 8-track store with audio on every track in every
+  minute of 30 days (345 600 rows; more minutes with audio than a 500 MB
+  store of real audio can hold - one second of Opus a minute is ~2 kB), a
+  track over 30 days at 2000 columns 21 - 25 ms (max 50), 7 days 4 - 7 ms, a
+  day 1 ms; a lane over all 8 tracks reads 8 x that, ~0.2 s (estimated from
+  the track's time - the lane itself was not measured). On a Pi 4 about 4 -
+  5 x. The reader thread (`baud-read`), never the uWS loop; one question per
+  page waits.
 - Answered to the asking socket only, built on the store's reader thread
   (`baud-read`; a lane's pieces first on the bearing history's worker), never
   on the uWS loop; one question per page waits - a newer one replaces it. A
@@ -2219,3 +2274,57 @@ real 804a3c4a above). Also found and fixed: a lane at the present past its block
 strip asked `BRG_AUD_Q` for nothing new - `baWaveSubj` takes the lane VFO's track from the status. After it:
 `t_wave` 90 / 90 (its PAST standing-still check allows the one 5 s re-ask of a view whose end is past the final while
 audio arrives), `t_live_fb` 18 / 18.
+
+### The envelope's writes, its backlog and the document: a review (2026-12-15)
+
+A review of the receiver's envelope (W1) found three points; each fixed and measured on TEST builds of the
+fix, of cbf2ff49 (the envelope before it) and of 804a3c4a (the writer before the envelope: 29a372d0's writer
+is the same), x86 dev machine, the fake heimdall, no hardware. Scripts and outputs in the job's scratch
+(`ub/rx`, `ub/w/e2e`, `ub/w/out/rx*`), not committed. The machine ran at load 30 - 47 from other jobs for
+most of it: CPU and time figures are high-side.
+
+1. **Bytes written** (section 3, *Bytes written*): the writer made the minute being recorded once a second.
+   Now only ended minutes: 1 VFO 28.5 kB/s against 28.1 before the envelope (+1.6 %; cbf2ff49 41.0, +46 %);
+   2 VFOs by WAL frames +2.6 % (cbf2ff49 +37 %). The reviewer's simulation with the fix's pattern
+   (`walsim2.py`, 1800 s): +1.4 % (1 track), +1.0 % (2).
+2. **A backlog** (an older store opened, every minute dirty): each pass sorted the whole of `env_dirty`
+   (`ORDER BY m DESC` on the key `(track, m)`) and counted it - and as its 15 ms began before that query,
+   a pass over a large backlog made ONE minute. The pass's own queries (`dirtysim2.py`): 1 000 / 100 000 /
+   800 000 dirty rows 0.34 / 7.3 / 55.9 ms a pass before, 0.11 / 0.10 / 0.10 ms with `env_dirty_m` (made
+   in 6 / 26 / 199 ms once). On the real builds (an old-format store of 8 tracks, `backlog.sh`, the writer's
+   CPU over 30 s):
+
+   | dirty minutes | cbf2ff49: `baud-store`, minutes made in 36 s | the fix |
+   |---|---|---|
+   | 1 000 | 0.7 ms/s, all | 0.3 ms/s, all |
+   | 100 000 | 73 ms/s, 577 | 20 ms/s, 78 000 |
+   | 800 000 | 343 ms/s, 104 | 20 ms/s, 72 000 |
+
+   The 30-day store of 8 tracks (345 600 dirty minutes): the fix indexed it in 179 s; cbf2ff49 had made
+   2 454 minutes after 600 s (a day's work). Across builds (`compat`, a store cbf2ff49 recorded): the fix
+   added `env_dirty_m` at its open (logged) and recorded; then 804a3c4a recorded into it (118 chunks
+   without an envelope, the triggers and the index kept up, `integrity_check` ok); then cbf2ff49 (its pass
+   query now uses the index: `SCAN env_dirty USING COVERING INDEX env_dirty_m`); then the fix again - 804's
+   minutes answered `01`, `integrity_check` ok after every step.
+3. **The document**: `lvl` past `final` is `00`, not `--` (section 4, unchanged bytes); the wide path's real
+   read cost and its measured worst case (section 4).
+
+**The wire** (`t_envident.py`: every track and lanes L0 / L1 / L7, uniform questions from 30 days to 10 s at
+2000 - 1 columns, odd offsets, the oldest edge, segmented questions; the answers as sent, `ms` and `final`
+masked): stores at rest byte-identical between cbf2ff49 and the fix - the 2-VFO store each build indexed
+itself (330 answers; the two `env_min` tables identical, SHA-1), and the 30-day 8-track store (737
+answers; its 345 600 `env_min` rows: 3000 sampled against the chunks, 0 wrong, no minute with audio
+without a row). A store being written: the minute being recorded now comes from its chunks on every
+wide answer (before: from its `env_min` row between passes) - the same codes, so the same bytes; what can
+differ is only under a backlog of more than 240 dirty minutes in the view: a reader makes the newest
+first now (before: the oldest), so the `--` columns of an answer with `ok` false are its oldest, not its
+newest.
+
+**The earlier suites** on the fix: the limit (`t_cap`) 5 / 5; 30 days indexed in 22 s, answers worst 36 ms
+(the indexing phase 82 ms worst at load 32 - 44 ms in W1's quiet run); `BRG_AUD_Q` against 804a3c4a
+byte-identical (`t_ident`); restart (`t_life`) 16 / 16; `t_env` against the decoded audio 1916 of 2000
+columns within 1 dB (max 0.95 dB). Not settled: `t_env`'s check against the scene's key times, and the
+retune / track delete checks - at load 30 - 47 the Python fake heimdall falls behind real time (keys
+land late, or nothing is stored for minutes), and cbf2ff49 on the same machine failed the same checks
+(retune / deltrack identically; restart 8 of 16). To run again on a quiet machine. `t_env`'s status check
+was ported (`audio.env` is 2 since the segmented axis).

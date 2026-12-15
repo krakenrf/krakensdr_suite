@@ -95,6 +95,7 @@ constexpr int OPUS_COMPLEXITY = 3;           // (section 7: CPU) voice at 16 kbi
 constexpr int64_t ENV_PASS_MS = 15;          // (the envelope) the writer's work on the dirty minutes a pass at most ...
 constexpr int64_t ENV_PASS_MAX = 400;        // ... and minutes
 constexpr int64_t ENV_LIVE_MAX = 240;        // a reader makes at most this many dirty minutes itself an answer (the rest "--")
+constexpr int64_t ENV_RIPE_MS = 120000;      // the writer makes a dirty minute once `final` is past its end - or the wall clock this much
 constexpr int64_t ENV_SEG_MAX = 256;         // (a segmented time axis) segments a BRG_AUD_ENV question may have
 
 #ifdef BAUD_TEST
@@ -1377,6 +1378,16 @@ struct Store {
     // can never be trusted wrongly; the writer works the dirty minutes off (env_pass), a reader computes the few left
     // from the chunks themselves. A store from before: every minute of its chunks marked dirty once (in the open's
     // transaction). The format stays 1: an older program reads and writes this file as before
+    // (2026-12-15, the review) env_dirty_m: the writer's pass takes the newest ended minutes through it - without it
+    // every pass scanned and sorted the whole backlog. A store whose tables an earlier build of the envelope made gets
+    // it here (one sort of its backlog, once); a program that knows nothing of it keeps it up like any index
+    bool env_index() {
+        if (scalar(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='env_dirty_m'") > 0) return true;
+        const int64_t t0 = steady_ms();
+        if (!exec("CREATE INDEX IF NOT EXISTS env_dirty_m ON env_dirty(m)")) return false;
+        std::cout << "Bearing audio: the envelope's dirty minutes indexed by time (" << steady_ms() - t0 << " ms)" << std::endl;
+        return true;
+    }
     bool env_schema() {
         bool has_env = false;
         {
@@ -1388,10 +1399,11 @@ struct Store {
             }
             sqlite3_finalize(st);
         }
-        if (has_env && text(db, "SELECT value FROM meta WHERE key='env'") == "1") return true;
+        if (has_env && text(db, "SELECT value FROM meta WHERE key='env'") == "1") return env_index();
         const char* trig =
             "CREATE TABLE IF NOT EXISTS env_min(track INTEGER NOT NULL, m INTEGER NOT NULL, lv BLOB NOT NULL, PRIMARY KEY(track, m)) WITHOUT ROWID;"
             "CREATE TABLE IF NOT EXISTS env_dirty(track INTEGER NOT NULL, m INTEGER NOT NULL, PRIMARY KEY(track, m)) WITHOUT ROWID;"
+            "CREATE INDEX IF NOT EXISTS env_dirty_m ON env_dirty(m);"
             "CREATE TRIGGER IF NOT EXISTS env_ins AFTER INSERT ON chunks BEGIN"
             " INSERT OR IGNORE INTO env_dirty(track, m) VALUES(NEW.track, NEW.t / 60000), (NEW.track, (NEW.t_end - 1) / 60000); END;"
             "CREATE TRIGGER IF NOT EXISTS env_del AFTER DELETE ON chunks BEGIN"
@@ -1492,7 +1504,7 @@ struct Store {
                        sqlite3_prepare_v2(db, "SELECT id, t, run, flags, n, data, env FROM chunks WHERE track=? AND t>=? ORDER BY t LIMIT 1", -1, &succ, nullptr) == SQLITE_OK &&
                        sqlite3_prepare_v2(db, "UPDATE chunks SET t=?, flags=?, n=?, data=?, env=? WHERE id=?", -1, &upd, nullptr) == SQLITE_OK &&
                        sqlite3_prepare_v2(db, "SELECT id, t, flags, n FROM chunks WHERE track=? AND t_end=? AND run=? LIMIT 1", -1, &seg_prev, nullptr) == SQLITE_OK &&
-                       sqlite3_prepare_v2(db, "SELECT track, m FROM env_dirty ORDER BY m DESC LIMIT ?", -1, &env_q, nullptr) == SQLITE_OK &&
+                       sqlite3_prepare_v2(db, "SELECT track, m FROM env_dirty WHERE m < ? ORDER BY m DESC LIMIT ?", -1, &env_q, nullptr) == SQLITE_OK &&
                        sqlite3_prepare_v2(db, ENV_MINUTE_SQL, -1, &env_ch, nullptr) == SQLITE_OK &&
                        sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO env_min(track, m, lv) VALUES(?,?,?)", -1, &env_put, nullptr) == SQLITE_OK &&
                        sqlite3_prepare_v2(db, "DELETE FROM env_min WHERE track=? AND m=?", -1, &env_rm, nullptr) == SQLITE_OK &&
@@ -2020,29 +2032,39 @@ struct Writer {
         return ok;
     }
 
-    // (the envelope) the dirty minutes' env_min rows made again from their chunks - the newest first (what is being
-    // recorded, then a store from before, back in time), at most ENV_PASS_MS of work and ENV_PASS_MAX minutes a pass,
-    // in a transaction of their own (the recording's commit never waits for it beyond one pass)
-    int64_t env_left = -1;       // dirty minutes after the last pass (-1: not counted yet)
-    int64_t env_from = 0, env_most = 0;   // (a backlog: when it began, its most dirty minutes - the log line)
+    // (the envelope) the dirty minutes' env_min rows made again from their chunks - the newest ENDED minutes first (what
+    // was just recorded, then a store from before, back in time), at most ENV_PASS_MS of work and ENV_PASS_MAX minutes
+    // a pass, in a transaction of their own (the recording's commit never waits for it beyond one pass).
+    // (2026-12-15, the review) Only minutes that have ended: the minute being recorded stays dirty until `final` (or the
+    // wall clock less ENV_RIPE_MS) is past its end, so its row is written once, not at every commit - the trigger's
+    // INSERT OR IGNORE of a minute already dirty writes nothing. Before, each second's commit dirtied the minute and the
+    // pass wrote its row and removed it from env_dirty again: +36 - 48 % on the store's WAL bytes (SD-card writes). A
+    // reader makes the minutes not ended yet from their chunks (at most a minute or two a track). A pass's cost does
+    // not grow with the backlog: the dirty minutes are taken through env_dirty_m, and the backlog is never counted
+    int64_t env_from = 0, env_done = 0;   // (a backlog being indexed: when it began, the minutes made - the log line)
+    bool env_more = false;                // (the last pass left ended dirty minutes)
     void env_pass() {
         if (!st.db || sb || disk_low || !st.env_q) return;
         const int64_t t0 = steady_ms();
+        // (the minutes before this one have ended: no chunk below `final` is still to come)
+        const int64_t ripe = env_fdiv(std::max(g_final.load(), wall_ms() - ENV_RIPE_MS), ENV_MIN_MS);
         std::vector<std::pair<int64_t, int64_t>> dm;
         sqlite3_reset(st.env_q);
-        sqlite3_bind_int64(st.env_q, 1, ENV_PASS_MAX);
+        sqlite3_bind_int64(st.env_q, 1, ripe);
+        sqlite3_bind_int64(st.env_q, 2, ENV_PASS_MAX);
         while (sqlite3_step(st.env_q) == SQLITE_ROW) dm.push_back({sqlite3_column_int64(st.env_q, 0), sqlite3_column_int64(st.env_q, 1)});
         sqlite3_reset(st.env_q);
         if (dm.empty()) {
-            env_left = 0;
+            env_indexed();
             return;
         }
-        if (env_left <= 0) {
+        if (!env_more) {
             env_from = t0;
-            env_most = 0;
+            env_done = 0;
         }
         if (!st.exec("BEGIN IMMEDIATE")) return;
         bool ok = true;
+        size_t done = 0;
         uint8_t lv[ENV_SECS];
         for (const auto& [tr, m] : dm) {
             if (!env_minute(st.env_ch, tr, m, lv)) {
@@ -2063,17 +2085,25 @@ struct Writer {
             sqlite3_bind_int64(st.env_done, 2, m);
             ok = ok && sqlite3_step(st.env_done) == SQLITE_DONE;
             sqlite3_reset(st.env_done);
+            if (ok) done++;
             if (!ok || steady_ms() - t0 >= ENV_PASS_MS) break;
         }
         if (ok) ok = st.exec("COMMIT");
-        if (!ok) st.exec("ROLLBACK");
-        // (an older store's index: said when it is complete)
-        const int64_t left = Store::scalar(st.db, "SELECT COUNT(*) FROM env_dirty");
-        env_most = std::max(env_most, env_left);
-        if (env_most > 1000 && left == 0)
-            std::cout << "Bearing audio: the envelope of the audio recorded before it is indexed (" << env_most << " minutes in "
+        if (!ok) {
+            st.exec("ROLLBACK");
+            done = 0;
+        }
+        env_done += static_cast<int64_t>(done);
+        env_more = true;
+        // (all the ended dirty minutes taken and made: the backlog is done)
+        if (ok && done == dm.size() && static_cast<int64_t>(dm.size()) < ENV_PASS_MAX) env_indexed();
+    }
+    // (an older store's index: said when it is complete)
+    void env_indexed() {
+        if (env_more && env_done > 1000)
+            std::cout << "Bearing audio: the envelope of the audio recorded before it is indexed (" << env_done << " minutes in "
                       << (steady_ms() - env_from) / 1000 << " s)" << std::endl;
-        env_left = left;
+        env_more = false;
     }
 
     // the size limit: the oldest chunks (any track) until the used bytes are
@@ -3440,7 +3470,10 @@ std::string env_cols(sqlite3* db, const EnvAsk& a, const std::vector<LanePiece>&
                 continue;
             }
             uint8_t lv[ENV_SECS];
-            for (const int64_t m : dirty) {
+            // (the newest first, as the writer works: the minutes still being recorded are always dirty - 2026-12-15 -
+            // and come before a backlog's older ones)
+            for (auto it = dirty.rbegin(); it != dirty.rend(); ++it) {
+                const int64_t m = *it;
                 if (live < ENV_LIVE_MAX && env_minute(qc, tr, m, lv)) {
                     live++;
                     minute(iv, m, lv, ENV_SECS, false);
