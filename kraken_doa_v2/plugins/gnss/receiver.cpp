@@ -855,12 +855,31 @@ double Receiver::cost_of(const Channel& c) const {
     return k > 0 ? k : c.hard ? 0.010 : 0.040;
 }
 
-std::string Receiver::worth_note(int key) const {
-    auto it = fix_worth.find(key);
-    if (it == fix_worth.end()) return "";
+std::string Receiver::worth_note(const Channel& c) const {
+    // (a second signal - L1C / L1S beside the C/A - shares the satellite's key: not the one in the fix)
+    auto it = fix_worth.find(c.key);
+    if (it == fix_worth.end() || !c.def->in_pvt || second_sig(*c.def)) return "";
     char b[64];
     snprintf(b, sizeof b, " (in the fix: HDOP +%.2f without it)", it->second);
     return b;
+}
+
+double Receiver::shed_rank(const Channel& c) const {
+    auto it = fix_worth.find(c.key);
+    return it == fix_worth.end() ? -1000 + c.cn0 : it->second / std::max(1e-4, cost_of(c));
+}
+
+std::vector<int> Receiver::shed_order() const {
+    std::vector<std::pair<double, int>> v;
+    for (size_t i = 0; i < ch.size(); i++) {
+        const Channel& c = ch[i];
+        if (c.st == ChState::IDLE || !c.def->in_pvt || second_sig(*c.def) || (c.def->sys == Sys::SBAS && !c.def->in_pvt)) continue;
+        v.push_back({shed_rank(c), static_cast<int>(i)});
+    }
+    std::stable_sort(v.begin(), v.end());
+    std::vector<int> r;
+    for (const auto& p : v) r.push_back(p.second);
+    return r;
 }
 
 int Receiver::slots_used(int* not_in_fix) const {
@@ -1696,7 +1715,7 @@ Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
             (!v || c.cn0 < v->cn0))
             v = &c;
     if (v) {
-        ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)) + worth_note(v->key));
+        ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)) + worth_note(*v));
         v->st = ChState::IDLE;
     }
     return v;
@@ -2163,7 +2182,7 @@ Channel* Receiver::make_room(const Target& t, double cn0) {
     const int i = victim_of(t, cn0);
     if (i < 0) return nullptr;
     Channel* v = &ch[static_cast<size_t>(i)];
-    ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)) + worth_note(v->key));
+    ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)) + worth_note(*v));
     // a signal that doesn't range gave its slot to one found a moment ago, which may be a false
     // alarm (G02 at 26 dB-Hz, lost 0.5 s later, took J02's L1S for good): it is searched again
     // first, as a lost one is, while a slot is there for it (acquisition_multi; the GPS
@@ -2323,8 +2342,7 @@ void Receiver::trim() {
             for (size_t i = 0; i < ch.size(); i++) {
                 const Channel& c = ch[i];
                 if (c.st == ChState::IDLE || !c.def->in_pvt || geo(*c.def) || second_sig(*c.def)) continue;
-                auto it = fix_worth.find(c.key);
-                const double k = it == fix_worth.end() ? -1000 + c.cn0 : it->second / std::max(1e-4, cost_of(c));
+                const double k = shed_rank(c);
                 if (k < gk) gk = k, gv = static_cast<int>(i);
             }
         for (size_t i = 0; i < ch.size(); i++) {
@@ -2350,13 +2368,10 @@ void Receiver::trim() {
         if (v < 0) return;
         Channel& c = ch[static_cast<size_t>(v)];
         if (gov_trim) {
-            char b[160];
-            auto it = fix_worth.find(c.key);
-            if (it != fix_worth.end())
-                snprintf(b, sizeof b, " released: the CPU can't keep up (%.0f ms per s, in the fix: HDOP +%.2f without it)", 1000 * cost_of(c), it->second);
-            else
-                snprintf(b, sizeof b, " released: the CPU can't keep up (%.0f ms per s, not in the fix)", 1000 * cost_of(c));
-            ctx.log.push_back(sig_name(c.key, *c.def) + b);
+            char b[96];
+            snprintf(b, sizeof b, " released: the CPU can't keep up (%.0f ms per s", 1000 * cost_of(c));
+            const std::string w = worth_note(c);
+            ctx.log.push_back(sig_name(c.key, *c.def) + b + (w.empty() ? std::string(", not in the fix)") : ", " + w.substr(2)));
         } else {
             ctx.log.push_back(sig_name(c.key, *c.def) + " released: fewer channels (cpu option)");
         }

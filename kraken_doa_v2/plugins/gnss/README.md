@@ -305,25 +305,40 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   for 60 s (no data time: the longest time to data measured was 46 s) gives
   its slot to a satellite found.
 - **CPU governor**: the decoder keeps up with real time on the machine it
-  runs on. Its own CPU time per second of input (0.5 s windows, smoothed) over
-  80 % - or a gap the host told of - sheds work one step per window: the
-  searches' budget first (x0.6, down to 10 %), then the second signals (the
-  L1C / L1S slot, the second-signal checks), then the audit searches. Over
-  90 % (or behind) then one step every 2 s: a channel not in the fix (the
-  weakest), then the searches altogether, then a satellite in the fix - the
-  one worth least to the fix per CPU second: what each signal's tracking
+  runs on. Its load is the wall time it takes per second of input (0.5 s
+  windows, smoothed): its own CPU time while it has the core, more when other
+  programs take it (its CPU time alone fell when the Pi was starved - four
+  busy loops on its four cores - and saw 56 %). Over 80 % it sheds work one
+  step per window: the searches' budget first (x0.6, down to 10 %), then the
+  second signals (the L1C / L1S slot, the second-signal checks), then the
+  audit searches; over 90 % then one step every 2 s: a channel not in the fix
+  (the weakest), then the searches altogether, then a satellite in the fix -
+  the one worth least to the fix per CPU second: what each signal's tracking
   costs is measured as it runs (C/A ~10 ms per second of signal on this
   desktop, Galileo E1 ~25, B1C / L1C ~34), what each satellite is worth is
-  the HDOP without it minus the HDOP - so a C/A satellite stays before a B1C
-  one unless the B1C one holds the geometry up (down to 6 slots). Under 65 %
-  for 2 s it gives them back in the opposite order - a slot only while the
-  load with the dearest signal's channel added stays 5 % under the 80 % (no
-  slot filled only to be shed again). The event log
-  says when it starts and ends ("CPU: the decoder needs 92 % of real time - it
-  sheds work to keep up"), the debug log each step, `GNSS_TRACE` the load.
-  `GNSS_GOVERNOR=0` turns it off (offline comparisons); `GNSS_CPU_SCALE=X`
-  multiplies the measured load (a slower machine on a fast one - with the
-  offline host's `--cpu-pace X`).
+  the HDOP without it minus the HDOP - a C/A satellite stays before a B1C one
+  unless the B1C one holds the geometry up, a system's lone satellite (its
+  own clock, nothing else) goes early. Behind real time (the load over 100 %
+  or a gap the host told of) it cuts at once, every 2 s, to what the machine
+  gave: searches to 10 %, no second signals, no audit, and channels in that
+  order until their measured costs bring the load to 70 % (down to 5) - a
+  starved receiver keeps the cheapest satellites that hold the fix. Under 65
+  % with no gap for 10 s it gives back in the opposite order every 2 s - as
+  many slots as fit, each with the dearest signal's cost, 5 % under the 80 %
+  (no slot filled only to be shed again), the searches at 40 % at least
+  meanwhile to fill them. The event log says when it starts and ends ("CPU:
+  the decoder needs 92 % of real time - it sheds work to keep up"), the debug
+  log each change of more than the searches' share (that moves ~10 times a
+  minute at a Pi's pace: at most every 30 s), `GNSS_TRACE` the load.
+  Input that comes faster than the wall clock (an offline test fed as fast
+  as the decoder takes it; its ~30 s average over 1.05x real time - live
+  input comes at 1.00x, 1.03x while a stalled pipe drains) isn't governed -
+  the catalogue and regression runs stay deterministic unless the machine is
+  so busy that they run at about real time (then `GNSS_GOVERNOR=0`).
+  `GNSS_GOVERNOR=0` turns it off; `GNSS_CPU_SCALE=X`
+  multiplies the load (a slower machine on a fast one - with the offline
+  host's `--cpu-pace X` and `GNSS_GOV_CLOCK=cpu`: the thread's CPU time, not
+  the wall, on a busy host).
 
 ### False locks (one watchdog for every signal)
 
