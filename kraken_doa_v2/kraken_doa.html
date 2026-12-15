@@ -1458,6 +1458,39 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-rg .rg-cfg {border-top:1px solid var(--l4);margin-top:4px}
 .map-rg .map-btn {height:20px;padding:0 5px;font-size:11px}
 .map-rg .map-btn:disabled {opacity:.5}
+/* 🗺 Offline maps (OFFLINE MAPS): the .map-vs panel look + these */
+.map-off {flex:0 1 auto;min-width:min(250px,100%)}
+.map-off .off-sec {margin-top:5px;border-top:1px solid var(--l4);padding-top:4px}
+.map-off .off-sec:empty {display:none}
+.map-off .off-sh {display:flex;align-items:center;gap:5px;color:var(--t3);font-weight:bold}
+.map-off .off-sh .ic {font-size:13px}
+.map-off input[type="text"] {flex:1 1 90px;min-width:60px;width:90px;background:var(--s3);border:1px solid var(--l4);color:var(--t0);border-radius:3px;font-size:11px;padding:1px 4px;height:22px;box-sizing:border-box}
+.map-off select {max-width:100%;min-width:0}
+.map-off .map-btn {height:22px;padding:0 6px;font-size:11px;display:inline-flex;align-items:center;white-space:nowrap}
+.map-off .map-btn.i {padding:0 4px;min-width:22px;justify-content:center}
+.map-off .map-btn:disabled {opacity:.5;cursor:default}
+.map-off .map-btn .ic {font-size:12px}
+.map-off .off-note {color:var(--t4);margin-top:3px;line-height:1.4}
+.map-off .off-note:empty {display:none}
+.map-off .off-note.w, .map-off .why {color:var(--warn-t)}
+.map-off .off-note.e {color:var(--bad-t)}
+.map-off .off-no {display:flex;gap:4px;align-items:flex-start;color:var(--t2);line-height:1.4;margin-top:2px}
+.map-off .off-bar {height:5px;background:var(--s1);border-radius:3px;overflow:hidden;margin:4px 0 3px}
+.map-off .off-bar i {display:block;height:100%;background:var(--ac)}
+.map-off .off-bar.p i {background:var(--warn-m)}
+.map-off .off-set {padding:3px 0;border-top:1px solid var(--l1)}
+.map-off .off-set:first-child {border-top:0}
+.map-off .l1 {display:flex;align-items:center;gap:4px;min-height:22px}
+.map-off .l1 .nm {flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:bold;unicode-bidi:plaintext}
+.map-off .off-ar {margin-left:10px}
+.map-off .off-ar .l1 .nm {font-weight:normal}
+.map-off .l2 {color:var(--t4);display:flex;gap:4px;align-items:center;flex-wrap:wrap;line-height:1.4}
+.map-off .l2 .w {color:var(--warn-t)}
+.map-off .off-tag {font-size:9px;line-height:12px;padding:0 3px;border:1px solid var(--l4);border-radius:3px;color:var(--t3);font-weight:normal}
+.map-off .off-foot {display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.map-off .off-foot .u {flex:1 1 auto;color:var(--t4)}
+.map-off .off-list {max-height:none}
+.ml-sv {margin-left:5px;font-size:9px;line-height:12px;padding:0 3px;border:1px solid var(--l4);border-radius:3px;color:var(--t3);vertical-align:1px}
 /* the link at the bottom of the map: numbers left, profile right */
 .map-plk {position:absolute;left:6px;right:6px;bottom:20px;height:232px;z-index:4;display:flex;gap:8px;background:rgba(17,21,27,.95);border:1px solid var(--l4);border-radius:4px;padding:5px 7px;font-size:11px;color:var(--t0);box-sizing:border-box}
 .plk-t {flex:0 1 410px;min-width:220px;overflow-y:auto}
@@ -4748,6 +4781,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <div class="map-vs" id="map-vs" style="display:none"></div>
             <div class="map-vs map-ai" id="map-ai" style="display:none"></div>
             <div class="map-vs map-pl map-rg coh-only" id="map-rg" style="display:none"></div>
+            <!-- 🗺 Offline maps (OFFLINE MAPS): save the view, the saved list, Add file -->
+            <div class="map-vs map-off" id="map-off" style="display:none"></div>
           </div>
           <div class="map-ctl map-ctl-tr">
             <button type="button" class="map-btn" id="map-srch-btn" onclick="srchToggle()" title="Search: an address, a city or place (OpenStreetMap, online), coordinates in any usual form, UTM / MGRS, a grid locator, a map link - or your own markers and the decoders' positions"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg></button>
@@ -5825,7 +5860,7 @@ const MAP_TRAIL_BALLOON_MAX = 4000, MAP_TRAIL_BALLOON_S = 4 * 3600;
 const mapState = (() => {
   const d = {on: false, pane: true, tab: 'doa', w: 0, layer: 'street', z: 0, mx: 0.5, my: 0.5, trails: true, masts: false,
              rdfVfo: 'all', rdfTid: '', rdfLobe: true, rdfLines: true, rdfHeat: true, rdfOpen: true,
-             vs: false, vsOpen: true, srch: false};
+             vs: false, vsOpen: true, srch: false, off: false, offOpen: true};
   try {
     const st = JSON.parse(localStorage.getItem('kraken_map') || '{}');
     // stored before the pane could be hidden: MUSIC DoA always showed in
@@ -5878,6 +5913,15 @@ let mapDynN = 0;               // bumped when the provider changes: an older rep
 let mapDynFails = 0, mapDynRetry = 0, mapDynRetryMs = 15000;   // failed attribution fetches back off from mapDynRetryMs
 // Google's session tokens per map type (gmSession; localStorage kraken_map_gs)
 const gmSess = (() => { try { return JSON.parse(localStorage.getItem('kraken_map_gs') || '{}'); } catch (e) { return {}; } })();
+// 🗺 offline maps (see 🗺 OFFLINE MAPS, docs/dev/offline-maps.md): the receiver's last
+// {"offline_maps"} state (null: none yet - an older receiver never sends one, and then the page
+// offers no tool); offSets: set id -> {s: the set, a: Int32Array of its areas' six numbers
+// (z, zmin, x0, y0, x1, y1 a piece), n: their count, L: the layer object of its saved: row};
+// offCid: the Custom source's set id for the template it was worked out from; offRun: the area
+// this page is saving (the engine) or null; offTileOkAt: a saved tile drawn (the rings' colour).
+// Up here: mapDrawNow / mapLayer / mapLayHtml read them before the section is evaluated
+let offState = null, offRun = null, offTileOkAt = 0, offReady = false;   // offReady: set at the end of the section
+const offSets = new Map(), offCid = {t: null, id: ''};
 // 🔍 the map search (see 🔍 MAP SEARCH): the text searched, the rows listed
 // (+ the highlighted one, the list shown), OpenStreetMap's rows for srchOnlQ,
 // the status line, the online request running (for which text), the answers
@@ -13331,6 +13375,8 @@ function connect() {
     setTimeout(() => send('GET_SFSCAN'), 885);
     // 📡 trunk following's status (then pushed on changes; an older receiver doesn't answer: the box stays hidden)
     setTimeout(() => { tkListsAsked.clear(); send('GET_TRUNK'); }, 887);
+    // 🗺 offline maps: the state (it also comes with the connect sync; an older receiver answers nothing)
+    setTimeout(() => send('GET_OFFMAP'), 892);
 
     // Request FFT settings on connection
     setTimeout(() => requestFFTSettings(), 600);
@@ -13399,6 +13445,7 @@ function connect() {
             if (dg.length || !Array.isArray(dg)) digOnMessage(dg);
           }
           else if(msg.map) { mapOnMessage(msg.map); }
+          else if(msg.offline_maps) { offOnState(msg.offline_maps); }   // 🗺 the receiver's offline maps (OFFLINE MAPS)
           else if(msg.savedfreq) { sfOnMessage(msg.savedfreq); }
           else if(msg.sfscan) { sfsOnMessage(msg.sfscan); }
           else if(msg.trunk) { tkOnStatus(msg.trunk); }
@@ -23448,7 +23495,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         satellite: here('explore.satellite.day', 'jpeg', {name: 'Satellite', bg: '#171c23'}),
         dark: here('explore.night', 'png8', {name: 'Night'}),
       }},
+    // offline (🗺 OFFLINE MAPS): saving a view is offered - its terms allow it (docs/dev/offline-maps.md
+    // section 6): pace = ms between the starts of two tile requests (at most 2 at a time anyway),
+    // max = an area's tile limit of its own (0: the receiver's), kb = the estimated KB per tile until
+    // the saved set has its own average. Absent: not offered (OFF_NO says why)
     custom: {name: 'Custom tile URL', key: {label: 'API key (fills {key} in the URL)', optional: true}, custom: true,
+      offline: {pace: 0, max: 0, kb: 20},
       layers: {custom: {name: 'Custom', max: 19, url: (z, x, y, c) => mapMixedBlocked(c.cu.url) ? null : mapCustomUrl(c.cu.url, z, x, y, c.k)}}},
   };
   const mapHas = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -23479,13 +23531,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function mapProvCtx(id = mapProvId(), cfg = mapProvCfg) {
     return {k: encodeURIComponent((cfg.keys[id] || '').trim()), cu: cfg.cu};
   }
-  // the layer shown: the one picked if this provider has it, else its first
+  // the layer shown: the one picked if this provider has it, else its first. 🗺 A saved set picked
+  // in Layers (saved:<set id>, OFFLINE MAPS) while the receiver lists it as usable; until its list
+  // arrives (and once the set is gone) the provider's first layer - mapState.layer is kept
   function mapLayerKey() {
-    const ls = mapProv().layers;
-    return mapHas(ls, mapState.layer) ? mapState.layer : Object.keys(ls)[0];
+    const ls = mapProv().layers, k = mapState.layer;
+    if (typeof k === 'string' && k.startsWith('saved:')) {
+      const S = offSets.get(k.slice(6));
+      return S && S.L ? k : Object.keys(ls)[0];
+    }
+    return mapHas(ls, k) ? k : Object.keys(ls)[0];
   }
   function mapLayer() {
-    const P = mapProv(), L = P.layers[mapLayerKey()];
+    const lk = mapLayerKey();
+    if (lk.startsWith('saved:')) return offSets.get(lk.slice(6)).L;   // (🗺 a saved set: only the receiver's tiles)
+    const P = mapProv(), L = P.layers[lk];
     if (!P.custom) return L;
     const cu = mapProvCfg.cu;   // the custom layer takes its settings
     return Object.assign({}, L, {max: Math.max(1, Math.min(22, Math.round(+cu.max) || 19)), light: !cu.dark,
@@ -23586,7 +23646,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function mapAttrDyn() {
     const id = mapProvId(), P = MAP_PROVIDERS[id];
-    if (!P.attrq || !mapW) return '';
+    if (!P.attrq || !mapW || mapLayer().saved) return '';   // (🗺 a saved set: its own credit)
     const lk = mapLayerKey(), L = P.layers[lk], at = id + '|' + lk;
     if (mapDynZ.k !== at) mapDynZ = {k: at, z: 0};   // another provider / layer: its own limit
     // keyed on the view's own zoom, not the limited one: a limit that
@@ -24034,6 +24094,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     mapAttrUpdate();
     if (typeof rdfRenderPanel === 'function') rdfRenderPanel();
     rgRender();
+    offRender();   // 🗺 the Offline maps panel
   }
 
   // --- Layers (2026-11-18, the user asked: the base map's segment, Trails, Masts, Viewshed and
@@ -24069,10 +24130,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         const P = mapProv(), tip = escapeHtml(P.name) + ' - change the map provider in Setup Settings (top right)';
         out.push(grp('base', 'Base map', Object.entries(P.layers).map(([k, l]) =>
           `<label class="ml-row" title="${tip}"><span class="ml-n">${escapeHtml(l.name)}</span><span class="ml-c">` +
-          `<input type="radio" name="ml-base-${scope}" data-ml-layer="${escapeHtml(k)}" onchange="mapLaySet(this)"></span></label>`).join(''), '', 'radiogroup'));
+          `<input type="radio" name="ml-base-${scope}" data-ml-layer="${escapeHtml(k)}" onchange="mapLaySet(this)"></span></label>`).join('') +
+          // 🗺 the receiver's saved sets that are not one of this provider's layers (OFFLINE MAPS)
+          offSavedRows().map(S => `<label class="ml-row" title="Saved in the receiver (Offline maps): only its saved areas are shown, elsewhere a plain grid">` +
+            `<span class="ml-n">${escapeHtml(S.s.name)}<span class="ml-sv">saved</span></span><span class="ml-c">` +
+            `<input type="radio" name="ml-base-${scope}" data-ml-layer="saved:${escapeHtml(S.s.id)}" onchange="mapLaySet(this)"></span></label>`).join(''), '', 'radiogroup'));
       } else if (g === 'show') out.push(grp('show', 'Show', ML_ROWS.show.map(sw).join('')));
       else if (g === 'df') out.push(grp('df', 'Direction finding', ML_ROWS.df.map(sw).join(''), 'coh-only'));
-      else if (g === 'tools') out.push(grp('tools', 'Tools', ML_ROWS.tools.map(sw).join('')));
+      else if (g === 'tools') out.push(grp('tools', 'Tools', ML_ROWS.tools.map(sw).join('') +
+        // 🗺 only once the receiver has said it keeps offline maps (an older one never does)
+        (offState ? sw(['off', 'Offline maps', 'Offline maps: keep parts of the map in this receiver, so the map works without internet - save the view shown (where its source allows it) or add an MBTiles file']) : '')));
     }
     return out.join('');
   }
@@ -24083,13 +24150,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     else if (k === 'vs') { if (!!mapState.vs !== el.checked) vsToggle(); }
     else if (k === 'lr') { if (lrOpen !== el.checked) lrToggle(el.checked); }
     else if (k === 'rg') { if (!!rgState.on !== el.checked) rgToggle(); }
+    else if (k === 'off') { if (!!mapState.off !== el.checked) offToggle(); }
     else if (k) mapSet(k, el.checked);
     mapLaySync();
   }
   // every copy of the rows shows the states (also when they were changed elsewhere)
   function mapLaySync() {
     const st = {trails: mapState.trails, masts: mapState.masts, rdfLobe: mapState.rdfLobe, rdfLines: mapState.rdfLines, rdfHeat: mapState.rdfHeat,
-                vs: mapState.vs, lr: lrOpen, rg: rgState.on};
+                vs: mapState.vs, lr: lrOpen, rg: rgState.on, off: mapState.off};
     for (const e of document.querySelectorAll('input[data-ml]')) { const v = !!st[e.dataset.ml]; if (e.checked !== v) e.checked = v; }
     const lk = mapLayerKey();
     for (const e of document.querySelectorAll('input[data-ml-layer]')) { const v = e.dataset.mlLayer === lk; if (e.checked !== v) e.checked = v; }
@@ -24203,6 +24271,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function mapTileLoad(t, url) {
     t.st = 'loading';
+    if (url.startsWith('maptiles/')) { offTileLoad(t, url); return; }   // 🗺 a saved tile from the receiver
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => { t.st = 'ok'; t.img = img; t.fails = 0; mapTileOk = Date.now(); mapDraw(); };
@@ -24216,22 +24285,45 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     img.src = url;
   }
   // draws tile (tz, x, y) of a layer into the screen rect, or the matching
-  // part of an already loaded lower-zoom tile while it loads / can't load
-  function mapDrawTile(urlf, tz, x, y, sx, sy, size, fallback) {
+  // part of an already loaded lower-zoom tile while it loads / can't load.
+  // 🗺 S (OFFLINE MAPS): the receiver's saved set of the layer shown, or null. A tile IN one of its
+  // areas is asked from the receiver first (the source only once the receiver has none: 404 / an
+  // error); while a tile is missing, the nearest ancestor a saved area covers is asked from the
+  // receiver and drawn enlarged - further-up ones only if already loaded, or past a missing one.
+  // urlf null: a saved set alone (Layers' saved: rows) - the receiver's tiles only
+  function mapDrawTile(urlf, tz, x, y, sx, sy, size, fallback, S) {
     const n = 1 << tz;
     const xx = ((x % n) + n) % n;
-    const url = urlf(tz, xx, y);
-    if (!url) return;   // not ready (Google's session): drawn once it is
-    const t = mapTile(url);
     const c = mapCtx;
-    if (t.st === 'ok') { c.drawImage(t.img, sx, sy, size + 0.5, size + 0.5); return; }
+    let wait = false;
+    if (S && offHas(S, tz, xx, y)) {
+      const rt = mapTile(offTileUrl(S.s.id, tz, xx, y));
+      if (rt.st === 'ok') { c.drawImage(rt.img, sx, sy, size + 0.5, size + 0.5); offTileOkAt = Date.now(); return; }
+      wait = rt.st === 'loading' && !rt.fails;   // its first answer is still to come: the source waits for it
+    }
+    if (urlf && !wait) {
+      const url = urlf(tz, xx, y);
+      if (!url) { if (!S) return; }   // not ready (Google's session): drawn once it is
+      else {
+        const t = mapTile(url);
+        if (t.st === 'ok') { c.drawImage(t.img, sx, sy, size + 0.5, size + 0.5); return; }
+      }
+    }
     if (!fallback) return;
-    for (let up = 1; up <= 6 && tz - up >= 0; up++) {
+    let asked = false;
+    for (let up = 1; tz - up >= 0 && (up <= 6 || S); up++) {
       const pz = tz - up, f = 1 << up;
       const px = Math.floor(xx / f), py = Math.floor(y / f);
-      const pt = mapTiles.get(urlf(pz, px, py));
+      let pt = urlf && up <= 6 ? mapTiles.get(urlf(pz, px, py)) : null;
+      if (!(pt && pt.st === 'ok') && S && offHas(S, pz, px, py)) {
+        const ru = offTileUrl(S.s.id, pz, px, py);
+        pt = asked ? mapTiles.get(ru) : mapTile(ru);
+        // the nearest saved ancestor is asked for; past one the receiver has none of (a no-tile
+        // mark, 404), the next one up
+        if (!(pt && pt.st === 'err' && pt.nf)) asked = true;
+      }
       if (pt && pt.st === 'ok') {
-        const sub = (pt.img.naturalWidth || 256) / f;
+        const sub = (pt.img.naturalWidth || pt.img.width || 256) / f;   // (an ImageBitmap has width)
         c.drawImage(pt.img, (xx % f) * sub, (y % f) * sub, sub, sub, sx, sy, size + 0.5, size + 0.5);
         pt.used = Date.now();
         return;
@@ -24282,7 +24374,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     let st = steps[steps.length - 1];
     for (const s of steps) if (s / kmPerPx >= 70) { st = s; break; }
     // darker on the light street map, light on the satellite / plain grid
-    const light = mapLayer().light && Date.now() - mapTileOk < 120000;
+    const light = mapLayer().light && Date.now() - Math.max(mapTileOk, offTileOkAt) < 120000;   // (🗺 or saved tiles drawn)
     c.strokeStyle = light ? 'rgba(0,79,139,0.45)' : 'rgba(122,184,247,0.4)';
     c.fillStyle = light ? 'rgba(0,79,139,0.85)' : 'rgba(163,207,253,0.8)';
     c.lineWidth = 1;
@@ -24822,13 +24914,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const left = mapState.mx * n - mapW / 2 / size, top = mapState.my * n - mapH / 2 / size;
     const x0 = Math.floor(left), y0 = Math.max(0, Math.floor(top));
     const x1 = Math.floor(left + mapW / size), y1 = Math.min(n - 1, Math.floor(top + mapH / size));
+    const S = offSetShown(L);   // 🗺 the receiver's saved set of this layer (OFFLINE MAPS), or null
     for (const [uf, fb] of [[L.url, true], [L.labels, false]]) {
-      if (!uf) continue;
-      const urlf = (z, x, y) => uf(z, x, y, ctx);
+      if (!uf && !(fb && S)) continue;
+      const urlf = uf ? (z, x, y) => uf(z, x, y, ctx) : null;
       for (let y = y0; y <= y1; y++)
         for (let x = x0; x <= x1; x++)
-          mapDrawTile(urlf, tz, x, y, (x - left) * size, (y - top) * size, size, fb);
+          mapDrawTile(urlf, tz, x, y, (x - left) * size, (y - top) * size, size, fb, fb ? S : null);
     }
+    offDraw(c);   // 🗺 the saved areas' outlines while the Offline maps panel is open
     vsDraw(c);
     rgDraw(c);   // (📏 the range estimate: under the DF lobes)
     rdfDraw(c);
@@ -24907,6 +25001,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     rgRender();
     mapRenderStatus();
     srchTxBtn();
+    offRenderSoon();   // 🗺 the panel's view-dependent counts (on a timer: no DOM here)
     if (mapState.masts) mastSchedule();
     else mastViewKey = '';   // switched on again: load whatever is missing
   }
@@ -26275,14 +26370,911 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const ob = $id('map-offline');
     if (ob.style.display !== (off ? 'block' : 'none')) ob.style.display = off ? 'block' : 'none';
     if (off) {
-      const P = mapProv();
+      const P = mapProv(), sv = !!offSetShown(mapLayer());   // 🗺 the layer shown has saved areas (OFFLINE MAPS)
       const t = (blk ? "Map tiles can't be loaded: the custom tile URL is http://, which this https page may not load (mixed content) - serve the tiles over https, or from this machine (Setup Settings) - " :
                  mapProvErr && P === MAP_PROVIDERS.google ? mapProvErr + ' - ' :
                  P.key ? "Map tiles can't be loaded (no internet connection, or the " + P.name + ' key is wrong or not allowed for this page? See Setup Settings) - ' :
-                 "Map tiles can't be loaded (no internet connection?) - ") + 'positions are still shown on a plain grid.';
+                 "Map tiles can't be loaded (no internet connection?) - ") +
+                (sv ? 'the saved areas are shown (from the receiver), elsewhere a plain grid with the positions.' : 'positions are still shown on a plain grid.');
       if (ob.textContent !== t) ob.textContent = t;
+      const tt = sv ? 'The map source does not answer: what this receiver keeps of this map (Offline maps) is shown, enlarged where you zoom in past its detail'
+                    : 'The map tiles can\'t be loaded (no internet connection?) - positions are still shown, on a plain grid';
+      if (tipText(ob) !== tt) ob.title = tt;
     }
   }
+
+  // ============================================================================
+  // 🗺 OFFLINE MAPS (docs/dev/offline-maps.md; the receiver: src/offline_maps.cpp) - parts of the map
+  // kept in the receiver, so the map works without internet, for every browser that opens it:
+  // areas saved from a source whose terms allow it (this page fetches each tile from the source
+  // and posts the bytes; the receiver only stores - it never asks a source and never sees a key)
+  // and MBTiles files put into its offline_maps folder. A set = one layer (one file), managed
+  // (areas) or a file (one area from its metadata). State in the globals block (offState, offSets,
+  // offRun, offCid, offTileOkAt); drawing in mapDrawTile / mapDrawNow (saved-first for a tile IN an
+  // area of the layer shown, the nearest saved ancestor while one is missing), saved:<id> rows in
+  // Layers -> Base map. The panel: Layers -> Tools -> Offline maps (the Viewshed panel's pattern).
+  // Every command waits for the receiver's broadcast (no optimistic update); a page acts only on
+  // the ack of its own req.
+  // ============================================================================
+
+  // --- ids and coverage (function declarations: the map can be drawn before this section runs) ---
+  // SHA-256 (FIPS 180-4) of a string's UTF-8 bytes, hex - the Custom source's set id
+  // (custom.<first 8 hex digits> of its URL template); synchronous, so the draw path can use it
+  function offSha256(str) {
+    let K = offSha256.K, H0 = offSha256.H;
+    if (!K) {
+      const pr = [];
+      for (let v = 2; pr.length < 64; v++) if (pr.every(p => v % p)) pr.push(v);
+      const fr = v => Math.floor((v - Math.floor(v)) * 4294967296) >>> 0;
+      K = offSha256.K = pr.map(p => fr(Math.cbrt(p)));
+      H0 = offSha256.H = pr.slice(0, 8).map(p => fr(Math.sqrt(p)));
+    }
+    const m = new TextEncoder().encode(str), l = m.length, n = (((l + 8) >> 6) + 1) << 6;
+    const d = new Uint8Array(n), dv = new DataView(d.buffer);
+    d.set(m);
+    d[l] = 0x80;
+    dv.setUint32(n - 8, Math.floor(l / 536870912));   // the length in bits, 64-bit big-endian
+    dv.setUint32(n - 4, (l * 8) >>> 0);
+    const h = H0.slice(), w = new Uint32Array(64);
+    const ror = (v, s) => (v >>> s) | (v << (32 - s));
+    for (let o = 0; o < n; o += 64) {
+      for (let i = 0; i < 16; i++) w[i] = dv.getUint32(o + i * 4);
+      for (let i = 16; i < 64; i++) {
+        const a = w[i - 15], b = w[i - 2];
+        w[i] = (w[i - 16] + (ror(a, 7) ^ ror(a, 18) ^ (a >>> 3)) + w[i - 7] + (ror(b, 17) ^ ror(b, 19) ^ (b >>> 10))) >>> 0;
+      }
+      let [A, B, C, D, E, F, G, H] = h;
+      for (let i = 0; i < 64; i++) {
+        const t1 = (H + (ror(E, 6) ^ ror(E, 11) ^ ror(E, 25)) + ((E & F) ^ (~E & G)) + K[i] + w[i]) >>> 0;
+        const t2 = ((ror(A, 2) ^ ror(A, 13) ^ ror(A, 22)) + ((A & B) ^ (A & C) ^ (B & C))) >>> 0;
+        H = G; G = F; F = E; E = (D + t1) >>> 0; D = C; C = B; B = A; A = (t1 + t2) >>> 0;
+      }
+      h[0] = (h[0] + A) >>> 0; h[1] = (h[1] + B) >>> 0; h[2] = (h[2] + C) >>> 0; h[3] = (h[3] + D) >>> 0;
+      h[4] = (h[4] + E) >>> 0; h[5] = (h[5] + F) >>> 0; h[6] = (h[6] + G) >>> 0; h[7] = (h[7] + H) >>> 0;
+    }
+    return h.map(v => v.toString(16).padStart(8, '0')).join('');
+  }
+  // the Custom source's set id (for the template as stored: it is trimmed when saved)
+  function offCustomSetId(cfg = mapProvCfg) {
+    const t = String(cfg.cu.url || '').trim();
+    if (offCid.t !== t) { offCid.t = t; offCid.id = 'custom.' + offSha256(t).slice(0, 8); }
+    return offCid.id;
+  }
+  // the set id of a provider's layer: <provider>.<layer key>; the Custom source's: its hash
+  function offSetIdFor(pid, lk) { return MAP_PROVIDERS[pid] && MAP_PROVIDERS[pid].custom ? offCustomSetId() : pid + '.' + lk; }
+  // the contract's coverage rule (section 2; integers only, so the receiver and the page agree):
+  // tile (L, x, y) is IN area i of a (six numbers z, zmin, x0, y0, x1, y1 a piece)
+  function offIn(a, i, L, x, y) {
+    const z = a[i];
+    if (L > z || L < a[i + 1]) return false;
+    const k = z - L, Y0 = a[i + 3] >> k, Y1 = a[i + 5] >> k;
+    if (y < Y0 || y > Y1) return false;
+    const X0 = a[i + 2] >> k, X1 = a[i + 4] >> k;
+    return X0 <= X1 ? x >= X0 && x <= X1 : x >= X0 || x <= X1;
+  }
+  // ... UNDER it: deeper than its z, and its ancestor at z in it
+  function offUnder(a, i, L, x, y) { const z = a[i]; return L > z && offIn(a, i, z, x >> (L - z), y >> (L - z)); }
+  // in one of a set's areas (S: an offSets entry) - a few integer operations an area, no allocation
+  function offHas(S, L, x, y) {
+    const a = S.a;
+    for (let i = 0; i < a.length; i += 6) if (offIn(a, i, L, x, y)) return true;
+    return false;
+  }
+  // a tile of a saved set on the receiver (the cache key too: never a source's URL)
+  function offTileUrl(id, z, x, y) { return 'maptiles/' + encodeURIComponent(id) + '/' + z + '/' + x + '/' + y; }
+  // the saved set that goes with the layer shown (a saved: row's, or the provider layer's own), or null
+  function offSetShown(L) {
+    if (!offSets.size) return null;
+    const S = offSets.get(L.saved || offSetIdFor(mapProvId(), mapLayerKey()));
+    return S && S.L ? S : null;
+  }
+  // Layers -> Base map's extra rows: the usable sets that are not this provider's own layers
+  function offSavedRows() {
+    if (!offSets.size) return [];
+    const pid = mapProvId(), P = MAP_PROVIDERS[pid], own = new Set(Object.keys(P.layers).map(k => offSetIdFor(pid, k)));
+    return [...offSets.values()].filter(S => S.L && !own.has(S.s.id));
+  }
+  // a saved tile from the receiver: fetch (with the access token - an <img> can't send it) ->
+  // ImageBitmap. A 404 (not saved, a no-tile mark) is an error with nf: the source is asked; like
+  // every tile it is asked again only after the back-off (15 s doubling to 5 min). Neither counts
+  // for the offline notice (mapTileOk / mapTileErrAt are the source's)
+  function offTileLoad(t, url) {
+    const tok = storedToken();
+    fetch(url, {headers: tok ? {'X-Kraken-Token': tok} : {}}).then(r => {
+      if (!r.ok) { const e = new Error('HTTP ' + r.status); e.nf = r.status === 404; throw e; }
+      return r.blob();
+    }).then(b => createImageBitmap(b)).then(bmp => {
+      t.st = 'ok'; t.img = bmp; t.fails = 0; t.nf = false;
+      mapDraw();
+    }).catch(e => {
+      t.st = 'err';
+      t.nf = !!(e && e.nf);
+      t.fails++;
+      t.retry = Date.now() + Math.min(300000, 15000 * Math.pow(2, t.fails - 1));
+      mapDraw();
+    });
+  }
+
+  // --- which sources allow saving (contract section 6; POLICY: docs/dev/offline-maps.md section 8) ---
+  // The sources whose terms forbid it - never offered, by any path: the gate (offAllowed) refuses
+  // a provider listed here whatever its descriptor says, and a Custom URL on one of their hosts.
+  // [the sentence shown, the tip: why, quoted from their terms]. Frozen: not changeable at run time
+  const OFF_NO = Object.freeze({
+    osm: Object.freeze(["OpenStreetMap's tile server does not allow saving its maps.",
+      'Its tile usage policy: "Offline use is not permitted on tile.openstreetmap.org. Features such as “Download city/country for offline use” or “Save area for later” ... are therefore prohibited."']),
+    esri: Object.freeze(["Esri's terms do not allow saving its imagery.",
+      'Esri\'s terms of use: "YOU MAY NOT Systematically harvest basemap tiles through any method other than using Esri Content Packages" - offline only in Esri\'s own software.']),
+    mapbox: Object.freeze(["Mapbox's terms do not allow saving its maps.",
+      'Mapbox\'s product terms: "not scrape or systematically download Licensed Map Content" and "not export, download, cache or store" it - caching only on the device that asked, for up to 30 days.']),
+    google: Object.freeze(["Google's terms do not allow saving its maps.",
+      'The Map Tiles API policies: "you must not pre-fetch, index, store, or cache any Content" and no "Offline uses".']),
+    azure: Object.freeze(["Azure Maps' terms do not allow saving its maps.",
+      'Microsoft\'s terms allow caching only to reduce latency, not "for the purpose of scaling such Results to serve multiple users".']),
+    maptiler: Object.freeze(["MapTiler's terms do not allow saving its maps without a Custom plan.",
+      'MapTiler Cloud terms: bulk download and server-side caching are prohibited "unless otherwise agreed in writing with MapTiler".']),
+    thunderforest: Object.freeze(["Thunderforest's terms do not allow saving its maps here.",
+      'Thunderforest\'s terms: "Absolutely no bulk-downloading ... pre-downloading, pre-caching or anything similar without an appropriate plan" (a paid plan), and "Caching proxies or other redistribution methods are not permitted" - a receiver showing them to other browsers is not clearly allowed.']),
+    stadia: Object.freeze(["Stadia Maps' terms do not allow saving its maps here.",
+      'Stadia Maps\' terms allow bulk download only "for offline use in a mobile application, not to exceed 100MB" per device, with a subscription; "server-side caching is prohibited".']),
+    here: Object.freeze(["HERE's terms do not allow saving its maps.",
+      'HERE\'s terms: caching only as the HTTP headers allow, and not "for the purpose of building a repository of location assets or scaling one request to serve multiple end users".']),
+    carto: Object.freeze(["CARTO's terms do not allow saving its maps.",
+      'CARTO\'s basemap terms prohibit "downloading or extracting map content in bulk" and "proxying or caching the content on the server side".']),
+    wikimedia: Object.freeze(["Wikimedia's terms do not allow saving its maps.",
+      'Wikimedia Maps\' terms prohibit "Excessive downloading (such as downloading significant areas of tiles for later offline usage)".']),
+    opentopomap: Object.freeze(["OpenTopoMap does not allow saving its maps in bulk.",
+      'OpenTopoMap runs on a small server; it may be used as long as it is not overloaded "z.B. durch Massendownloads" (e.g. by mass downloads).']),
+  });
+  // the owner of a provider's layer in OFF_NO (OpenStreetMap's satellite layer is Esri's)
+  function offNoKey(pid, lk) { return pid === 'osm' && lk === 'satellite' ? 'esri' : mapHas(OFF_NO, pid) ? pid : ''; }
+  // a URL on a host of a source in OFF_NO (a Custom template pointing at one): its key, else ''
+  function offHostNo(url) {
+    const m = /^https?:\/\/(?:[^\/@?#]*@)?(\[[^\]]*\]|[^\/:?#]*)/i.exec(url || '');
+    if (!m) return '';
+    const h = m[1].toLowerCase().replace(/\.$/, ''), on = d => h === d || h.endsWith('.' + d);
+    for (const [k, ds] of [['osm', ['openstreetmap.org']], ['esri', ['arcgisonline.com', 'arcgis.com']], ['mapbox', ['mapbox.com']],
+                           ['google', ['googleapis.com', 'google.com', 'gstatic.com']], ['azure', ['microsoft.com']], ['maptiler', ['maptiler.com']],
+                           ['thunderforest', ['thunderforest.com']], ['stadia', ['stadiamaps.com']], ['here', ['hereapi.com', 'here.com']],
+                           ['carto', ['cartocdn.com', 'carto.com']], ['wikimedia', ['wikimedia.org']], ['opentopomap', ['opentopomap.org']]])
+      if (ds.some(on)) return k;
+    return '';
+  }
+  // THE gate: may this provider's layer be saved? {ok, P, L} or {ok: false, t: the sentence, tip}
+  function offAllowed(pid, lk) {
+    const P = mapHas(MAP_PROVIDERS, pid) ? MAP_PROVIDERS[pid] : null;
+    if (!P || !mapHas(P.layers, lk)) return {ok: false, t: 'This map can\'t be saved.', tip: ''};
+    const no = offNoKey(pid, lk);
+    if (no) return {ok: false, t: OFF_NO[no][0], tip: OFF_NO[no][1]};
+    if (!P.offline) return {ok: false, t: 'This map source\'s terms have not been checked for saving.', tip: ''};
+    if (P.custom) {
+      const u = mapCustomUrl(mapProvCfg.cu.url, 2, 1, 1, '');
+      const h = offHostNo(u);
+      if (h) return {ok: false, t: 'The Custom URL is on a tile server whose terms do not allow saving.', tip: OFF_NO[h][1]};
+      if (!u || mapMixedBlocked(mapProvCfg.cu.url)) return {ok: false, t: 'The Custom URL can\'t be loaded by this page.', tip: 'See Setup Settings → Map.'};
+    }
+    return {ok: true, P, L: P.layers[lk]};
+  }
+  // the sources that allow saving, for the tips (from the descriptors: a provider added later is named too)
+  function offOkNames() {
+    return Object.entries(MAP_PROVIDERS).filter(([k, P]) => P.offline && !P.custom && !mapHas(OFF_NO, k)).map(([, P]) => P.name);
+  }
+  function offWhatWorks() {
+    const n = offOkNames();
+    return 'Saving works with ' + (n.length ? n.map(escapeHtml).join(', ') + ' - pick one in Setup Settings → Map - and with ' : '') +
+      'a Custom source: your own tile server, or one whose terms allow saving its tiles. Or add an MBTiles file you made yourself (QGIS, GDAL): Add file, below.';
+  }
+  // the source of a saved set, if it is the one this browser shows now: {ok, pid, lk} or {ok: false, t}
+  function offSrcForSet(id) {
+    const pid = mapProvId(), P = MAP_PROVIDERS[pid];
+    let lk = '';
+    if (P.custom) { if (id === offCustomSetId()) lk = 'custom'; }
+    else { const m = /^([a-z0-9]+)\.(.+)$/.exec(id); if (m && m[1] === pid && mapHas(P.layers, m[2])) lk = m[2]; }
+    if (!lk) return {ok: false, t: 'To resume: show ' + offSrcName(id)};
+    const a = offAllowed(pid, lk);
+    return a.ok ? {ok: true, pid, lk} : {ok: false, t: a.t};
+  }
+  // what a set came from, in words
+  function offSrcName(id) {
+    if (/^custom\./.test(id)) return 'the Custom source it was saved from';
+    const m = /^([a-z0-9]+)\.(.+)$/.exec(id), P = m && mapHas(MAP_PROVIDERS, m[1]) ? MAP_PROVIDERS[m[1]] : null;
+    return P && mapHas(P.layers, m[2]) ? P.name + ' · ' + P.layers[m[2]].name : 'its source';
+  }
+  // the layer a set id stands for, if it is a built-in one (its attribution is then the layer's own)
+  function offBuiltinLayer(id) {
+    const m = /^([a-z0-9]+)\.(.+)$/.exec(id), P = m && mapHas(MAP_PROVIDERS, m[1]) ? MAP_PROVIDERS[m[1]] : null;
+    return P && !P.custom && mapHas(P.layers, m[2]) ? P.layers[m[2]] : null;
+  }
+
+  // --- the store's state ({"offline_maps"}: connect sync, every change, GET_OFFMAP) ---
+  const OFF_ID = /^[a-z0-9][a-z0-9._-]{0,47}$/;
+  let offPend = new Map();   // req -> {cb}: this page's commands waiting for their ack
+  let offResumeTried = false;
+  function offOnState(m) {
+    if (!m || typeof m !== 'object' || !Array.isArray(m.sets)) return;
+    const old = new Map([...offSets].map(([k, S]) => [k, S.key]));
+    offState = m;
+    offSets.clear();
+    for (const s of m.sets) {
+      if (!s || typeof s.id !== 'string') continue;
+      const ok = !!s.usable && OFF_ID.test(s.id) && Array.isArray(s.areas);
+      const areas = ok ? s.areas.filter(offAreaOk) : [];
+      const a = new Int32Array(areas.length * 6);
+      areas.forEach((r, i) => a.set([r.z, r.zmin, r.x0, r.y0, r.x1, r.y1], i * 6));
+      const own = offBuiltinLayer(s.id);
+      const L = ok && areas.length ? {name: String(s.name || s.id), max: Math.max(0, Math.min(22, s.max | 0)), saved: s.id, light: !!s.light,
+        bg: /^#[0-9a-f]{6}$/i.test(s.bg || '') ? s.bg : (s.light ? undefined : '#171c23'), attr: own ? own.attr : escapeHtml(s.attr || '')} : null;
+      offSets.set(s.id, {s, a, L, key: areas.map(r => [r.z, r.zmin, r.x0, r.y0, r.x1, r.y1].join(',')).join(';')});
+    }
+    // a set gone or its areas changed: its cached tiles go (a deleted area's tiles are gone too)
+    for (const [k, key] of old) {
+      const S = offSets.get(k);
+      if (!S || S.key !== key) offPurge(k, false);
+    }
+    if (m.ack && typeof m.ack.req === 'string' && offPend.has(m.ack.req)) {
+      const p = offPend.get(m.ack.req);
+      offPend.delete(m.ack.req);
+      if (p.cb) p.cb(m.ack);
+    }
+    if (offRun) {   // the area this page saves: its numbers from the receiver too (another page may be ahead)
+      const ar = offArea(offRun.id, offRun.area);
+      if (ar) { offRun.total = ar.total; offRun.done = Math.max(offRun.done, ar.done); }
+    }
+    if (!offResumeTried) { offResumeTried = true; offResumeAfterLoad(); }
+    mapUpdateControls();   // Layers (the tool, the saved rows), the panel
+    mapDraw();
+  }
+  // an area of the state that obeys the contract (anything else is not drawn and not saved to)
+  function offAreaOk(r) {
+    if (!r || typeof r !== 'object') return false;
+    const v = [r.z, r.zmin, r.x0, r.y0, r.x1, r.y1];
+    if (!v.every(Number.isInteger)) return false;
+    const [z, zmin, x0, y0, x1, y1] = v, n = 2 ** z;
+    if (!(zmin >= 0 && zmin <= z && z <= 22 && x0 >= 0 && x0 < n && x1 >= 0 && x1 < n && y0 >= 0 && y0 <= y1 && y1 < n)) return false;
+    return !(x0 > x1 && (n - x0 + x1 + 1) * 2 > n);
+  }
+  function offArea(id, area) {
+    const S = offSets.get(id);
+    return S && Array.isArray(S.s.areas) ? S.s.areas.find(r => r && r.id === area) || null : null;
+  }
+  // a set's cached tiles out of the tile cache (errs: only the ones the receiver had none of)
+  function offPurge(id, errsOnly) {
+    const pre = 'maptiles/' + encodeURIComponent(id) + '/';
+    for (const [k, t] of mapTiles) if (k.startsWith(pre) && (!errsOnly || t.st === 'err')) mapTiles.delete(k);
+  }
+  // a command (page-only, OFFMAP_*): sent with a req, the ack of the broadcast answers it.
+  // Never lost silently: not connected -> said so; send() drops while a remote sync is applied,
+  // so then it goes a moment later
+  function offCmd(pre, o, cb) {
+    if (!ws || ws.readyState !== 1) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'error', text: 'Not connected to the receiver'}); return false; }
+    if (applyingRemote) { setTimeout(() => offCmd(pre, o, cb), 0); return true; }
+    const req = offRid();
+    offPend.set(req, {cb});
+    setTimeout(() => {
+      if (!offPend.has(req)) return;
+      offPend.delete(req);
+      uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', quiet: true, text: 'The receiver did not answer - try again'});
+    }, 15000);
+    send(pre + ':' + JSON.stringify(Object.assign({req}, o)));
+    return true;
+  }
+  function offRid() {
+    const c = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', b = new Uint8Array(12);
+    crypto.getRandomValues(b);
+    return [...b].map(v => c[v % 62]).join('');
+  }
+  // a refusal: told to this page (the ack's error is the receiver's sentence)
+  function offAckErr(a) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', text: a.error || 'Refused by the receiver'}); }
+  // this page's id for the receiver (who saves an area): the tab's, so a reload keeps it
+  function offWho() {
+    let w = '';
+    try { w = sessionStorage.getItem('kraken_offmap_who') || ''; } catch (e) {}
+    if (!/^[A-Za-z0-9]{1,32}$/.test(w)) { w = offRid() + offRid(); try { sessionStorage.setItem('kraken_offmap_who', w); } catch (e) {} }
+    return w;
+  }
+  function offHdr(h) { const t = storedToken(); return Object.assign(t ? {'X-Kraken-Token': t} : {}, h || {}); }
+
+  // --- the view as an area (contract section 6: each edge x 2^z, floored; rows clamped; columns
+  // wrapped; a view a world wide, or one across the antimeridian wider than half the world: every column) ---
+  function offViewRect(mx, my, zv, w, h, z) {
+    const world = 256 * Math.pow(2, zv), n = 2 ** z;
+    const l = mx - w / 2 / world, r = mx + w / 2 / world, t = my - h / 2 / world, b = my + h / 2 / world;
+    const y0 = Math.min(n - 1, Math.max(0, Math.floor(t * n))), y1 = Math.min(n - 1, Math.max(0, Math.floor(b * n)));
+    if (r - l >= 1) return {x0: 0, x1: n - 1, y0, y1};
+    const fl = Math.floor(l * n), fr = Math.floor(r * n), cols = fr - fl + 1;
+    const x0 = ((fl % n) + n) % n, x1 = ((fr % n) + n) % n;
+    if (cols >= n || (x0 > x1 && cols * 2 > n)) return {x0: 0, x1: n - 1, y0, y1};
+    return {x0, x1, y0, y1};
+  }
+  // the tile count of an area (every level zmin..z)
+  function offCount(a) {
+    let t = 0;
+    for (let L = a.zmin; L <= a.z; L++) {
+      const k = a.z - L, X0 = a.x0 >> k, X1 = a.x1 >> k, n = 2 ** L;
+      t += (X0 <= X1 ? X1 - X0 + 1 : n - X0 + X1 + 1) * ((a.y1 >> k) - (a.y0 >> k) + 1);
+    }
+    return t;
+  }
+  // the tile limit of an area of this source: the receiver's, and the source's own if lower
+  function offLimit(P) {
+    const r = offState && +offState.max_area_tiles > 0 ? +offState.max_area_tiles : 100000;
+    return P && P.offline && P.offline.max > 0 ? Math.min(r, P.offline.max) : r;
+  }
+  // the estimated bytes a tile: the set's own average once it has tiles, else the source's stated default
+  function offTileBytes(id, P) {
+    const S = offSets.get(id);
+    if (S && S.s.tiles > 0 && S.s.bytes > 0) return S.s.bytes / S.s.tiles;
+    return ((P && P.offline && P.offline.kb) || 20) * 1024;
+  }
+  const offN = v => Math.round(v).toLocaleString('en');
+  const offB = b => b < 1e6 ? Math.max(1, Math.round(b / 1e3)) + ' kB' : b < 1e9 ? (b / 1e6).toFixed(b < 1e7 ? 1 : 0) + ' MB' : (b / 1e9).toFixed(1) + ' GB';
+
+  // --- the engine: saves one area (offRun) - ask the receiver what is missing, fetch each tile from
+  // the source (CORS, no credentials), post it, again until nothing is missing. At most 2 source
+  // requests at a time, starts at least the source's pace apart; a source error is never a no-tile
+  // mark (only 404 / 204 / 410 are); 429 / 5xx / network: wait (Retry-After, else 2 s doubling to
+  // 60 s), after 5 failures in a row pause; 401 / 403: stop. Every source request goes through
+  // offSrcUrl (the gate, again, for each tile) - none for a source whose terms forbid it. offT: the
+  // clock (a test can replace it) ---
+  const offMine = new Map();   // set|area -> when this page last saved it (the receiver's "active" is then ours)
+  let offT = {now: () => performance.now(), wait: ms => new Promise(res => setTimeout(res, Math.max(0, ms)))};
+  const OFF_BATCH = 200, OFF_FAILS = 5, OFF_INFLIGHT = 2;
+  // start saving area `area` of set `id` (its source must be the one shown, and allowed)
+  function offStart(id, area, name) {
+    if (offRun && offRun.st === 'run') return false;
+    const src = offSrcForSet(id);
+    if (!src.ok) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', text: src.t}); return false; }
+    offRun = {id, area, name: name || '', pid: src.pid, lk: src.lk, st: 'run', why: '', total: 0, done: 0, fails: 0, rxFails: 0,
+              nextStart: 0, notBefore: 0, inflight: 0, okN: 0, gen: 0, acs: new Set(), wakers: [], queue: [], live: new Set()};
+    const ar = offArea(id, area);
+    if (ar) { offRun.total = ar.total; offRun.done = ar.done; if (!offRun.name) offRun.name = ar.name; }
+    offGo(offRun);
+    return true;
+  }
+  function offGo(r) {
+    offMine.set(r.id + '|' + r.area, Date.now());
+    r.st = 'run'; r.why = ''; r.fails = 0; r.rxFails = 0; r.queue = []; r.gen++;
+    offRunSave();
+    offRenderSoon();
+    offPump(r, r.gen);
+  }
+  function offLive(r, g) { return offRun === r && r.st === 'run' && r.gen === g; }
+  function offPoke(r) { const w = r.wakers; r.wakers = []; for (const f of w) f(); }
+  function offSleep(r, ms) { return Promise.race([offT.wait(ms), new Promise(res => r.wakers.push(res))]); }
+  // the next start allowed (the pace, the back-off); false: the run was paused / ended meanwhile
+  async function offSlot(r, g) {
+    for (;;) {
+      if (!offLive(r, g)) return false;
+      const now = offT.now(), at = Math.max(r.notBefore, r.nextStart);
+      if (now >= at) { r.nextStart = now + offPace(r); return true; }
+      await offSleep(r, at - now);
+    }
+  }
+  function offPace(r) { const P = MAP_PROVIDERS[r.pid]; return P && P.offline ? Math.max(0, +P.offline.pace || 0) : 1e9; }
+  // the source URL of a tile of the run - the gate for every source request: the source shown is
+  // still the run's (provider, key, the Custom template), allowed, and not on a forbidden host
+  function offSrcUrl(r, z, x, y) {
+    const a = offSrcForSet(r.id);
+    if (!a.ok || a.pid !== r.pid || a.lk !== r.lk) return null;
+    const P = MAP_PROVIDERS[a.pid];
+    if (!P.offline || mapHas(OFF_NO, a.pid)) return null;
+    const L = P.custom ? mapLayer() : P.layers[a.lk];
+    const u = L && L.url ? L.url(z, x, y, mapProvCtx(a.pid)) : null;
+    if (!u || !/^https?:\/\//i.test(u) || offHostNo(u)) return null;
+    return u;
+  }
+  async function offPump(r, g) {
+    while (offLive(r, g)) {
+      if (!r.queue.length) {
+        if (r.inflight) { await offSleep(r, 1000); continue; }   // (the receiver holds them once posted)
+        const m = await offMissing(r, g);
+        if (!m || !offLive(r, g)) return;
+        r.total = m.total; r.done = m.done;
+        offRenderSoon();
+        if (!m.missing.length) { offEnd(r, 'done', ''); return; }
+        // a receiver that keeps asking for the same tiles though each was stored: stop the loop
+        const first = m.missing[0].join('/');
+        r.rep = first === r.first ? (r.rep || 0) + 1 : 0;
+        r.first = first;
+        if (r.rep >= 3) { offEnd(r, 'paused', 'The receiver keeps asking for the same tiles'); return; }
+        r.queue = m.missing;
+        continue;
+      }
+      if (r.inflight >= OFF_INFLIGHT) { await offSleep(r, 1000); continue; }
+      if (!(await offSlot(r, g))) return;
+      if (r.inflight >= OFF_INFLIGHT || !r.queue.length) continue;
+      const t = r.queue.shift();
+      if (!offSrcUrl(r, t[0], t[1], t[2])) { offEnd(r, 'paused', 'The map shown is no longer this area\'s source: show ' + offSrcName(r.id) + ' to resume'); return; }
+      r.inflight++;
+      offTile(r, g, t).finally(() => { r.inflight--; offPoke(r); offRenderSoon(); });
+    }
+  }
+  // the receiver: what of the area is still missing (a batch); null = the run ended / paused
+  async function offMissing(r, g) {
+    for (;;) {
+      let res = null, j = null;
+      try {
+        res = await fetch('maptiles_missing/' + encodeURIComponent(r.id) + '?area=' + r.area + '&max=' + OFF_BATCH + '&who=' + offWho(),
+                          {headers: offHdr(), cache: 'no-store'});
+        if (res.ok) j = await res.json();
+      } catch (e) { j = null; }
+      if (!offLive(r, g)) return null;
+      if (j && Array.isArray(j.missing)) {
+        r.rxFails = 0;
+        const ok = v => Array.isArray(v) && v.length === 3 && v.every(Number.isInteger) && v[0] >= 0 && v[0] <= 22 &&
+                        v[1] >= 0 && v[1] < 2 ** v[0] && v[2] >= 0 && v[2] < 2 ** v[0];
+        return {total: +j.total || 0, done: +j.done || 0, missing: j.missing.filter(ok)};
+      }
+      const st = res ? res.status : 0;
+      if (st === 409) { offEnd(r, 'paused', 'Another page is saving this area'); return null; }
+      if (st === 404) { offEnd(r, 'stopped', 'This saved area is gone (deleted?)'); return null; }
+      if (st === 401) { offEnd(r, 'paused', 'The receiver needs its access token'); askForToken(); return null; }
+      if (++r.rxFails >= OFF_FAILS) { offEnd(r, 'paused', st ? 'The receiver answered HTTP ' + st : 'The receiver does not answer'); return null; }
+      r.why = (st ? 'The receiver answered HTTP ' + st : 'The receiver does not answer') + ' - trying again';
+      offRenderSoon();
+      await offSleep(r, Math.min(60000, 2000 * Math.pow(2, r.rxFails - 1)));
+    }
+  }
+  // one tile: from the source, then to the receiver
+  async function offTile(r, g, t) {
+    const [z, x, y] = t, ac = new AbortController(), url = offSrcUrl(r, z, x, y);
+    if (!url || !offLive(r, g)) return;
+    r.acs.add(ac);
+    try {
+      let res;
+      try { res = await fetch(url, {mode: 'cors', credentials: 'omit', signal: ac.signal}); }
+      catch (e) {
+        if (ac.signal.aborted || !offLive(r, g)) return;
+        // nothing read from this source yet: a page that may not read its tiles (CORS), or no connection?
+        if (!r.okN && await offCorsProbe(r, g, t)) { offEnd(r, 'stopped', 'This tile server does not let a page read its tiles (CORS)'); return; }
+        offFail(r, t, 'the map source does not answer');
+        return;
+      }
+      if (!offLive(r, g)) return;
+      const st = res.status;
+      if (st === 404 || st === 204 || st === 410) { await offPost(r, g, t, null); return; }   // the source has no tile here
+      if (st === 401 || st === 403) { offEnd(r, 'stopped', 'The map source refuses the key (HTTP ' + st + ') - see Setup Settings → Map'); return; }
+      if (st !== 200) { offFail(r, t, 'the map source answered HTTP ' + st, st === 429 || st >= 500 ? offRetryAfter(res) : null); return; }
+      let blob;
+      try { blob = await res.blob(); } catch (e) { if (offLive(r, g)) offFail(r, t, 'the tile did not arrive whole'); return; }
+      if (!offLive(r, g)) return;
+      const lim = offState && +offState.max_tile_bytes > 0 ? +offState.max_tile_bytes : 2097152;
+      if (!blob.size || blob.size > lim) { offFail(r, t, blob.size ? 'a tile larger than ' + offB(lim) : 'an empty answer from the map source'); return; }
+      if (!(await offIsImage(blob))) { offFail(r, t, 'the map source sent something that is not a PNG / JPEG / WebP tile'); return; }
+      if (!offLive(r, g)) return;
+      await offPost(r, g, t, blob);
+    } finally { r.acs.delete(ac); }
+  }
+  // the same tile with no-cors: it arrives (opaque) = the server answers, but doesn't let a page read it
+  async function offCorsProbe(r, g, t) {
+    if (!(await offSlot(r, g))) return false;
+    const url = offSrcUrl(r, t[0], t[1], t[2]);
+    if (!url) return false;
+    const ac = new AbortController();
+    r.acs.add(ac);
+    try { await fetch(url, {mode: 'no-cors', credentials: 'omit', signal: ac.signal}); return offLive(r, g); }
+    catch (e) { return false; }
+    finally { r.acs.delete(ac); }
+  }
+  // the Retry-After header (seconds or a date; readable only if the server exposes it), ms or null
+  function offRetryAfter(res) {
+    const v = res.headers.get('Retry-After');
+    if (!v) return null;
+    const s = /^\d+$/.test(v.trim()) ? +v * 1000 : Date.parse(v) - Date.now();
+    return Number.isFinite(s) ? Math.max(0, Math.min(600000, s)) : null;
+  }
+  // a PNG / JPEG / WebP by its first bytes (what the receiver stores)
+  async function offIsImage(b) {
+    const u = new Uint8Array(await b.slice(0, 12).arrayBuffer());
+    if (u.length >= 8 && u[0] === 0x89 && u[1] === 0x50 && u[2] === 0x4e && u[3] === 0x47 && u[4] === 0x0d && u[5] === 0x0a && u[6] === 0x1a && u[7] === 0x0a) return true;
+    if (u.length >= 3 && u[0] === 0xff && u[1] === 0xd8 && u[2] === 0xff) return true;
+    return u.length >= 12 && String.fromCharCode(...u.slice(0, 4)) === 'RIFF' && String.fromCharCode(...u.slice(8, 12)) === 'WEBP';
+  }
+  // to the receiver: the tile's bytes, or (blob null) the no-tile mark
+  async function offPost(r, g, t, blob) {
+    for (let k = 0; ; k++) {
+      let res = null;
+      try {
+        res = await fetch(offTileUrl(r.id, t[0], t[1], t[2]) + '?area=' + r.area + (blob ? '' : '&none=1'),
+                          {method: 'POST', cache: 'no-store', headers: offHdr({'Content-Type': blob ? blob.type || 'application/octet-stream' : 'application/octet-stream'}), body: blob || ''});
+      } catch (e) { res = null; }
+      if (res && res.ok) {
+        r.fails = 0; r.okN++; r.done = Math.min(r.total || Infinity, r.done + 1); r.why = '';
+        return;
+      }
+      if (!offLive(r, g)) return;
+      const st = res ? res.status : 0;
+      if (st === 507) { offEnd(r, 'stopped', 'The receiver has no space left for it'); return; }
+      if (st === 401) { offEnd(r, 'paused', 'The receiver needs its access token'); askForToken(); return; }
+      if (st === 404) { offEnd(r, 'stopped', 'This saved area is gone (deleted?)'); return; }
+      if (st === 403) { offEnd(r, 'stopped', 'The receiver keeps this set read only'); return; }
+      if ((st === 503 || st === 0) && k < 4) { await offSleep(r, 1000 * (k + 1)); if (!offLive(r, g)) return; continue; }
+      offFail(r, t, st ? 'the receiver refused a tile (HTTP ' + st + ')' : 'the receiver does not answer');
+      return;
+    }
+  }
+  // a failure: the tile again later; after OFF_FAILS in a row the run pauses with the reason
+  function offFail(r, t, why, ra) {
+    r.fails++;
+    if (r.fails >= OFF_FAILS) { offEnd(r, 'paused', 'Paused after ' + OFF_FAILS + ' failures in a row: ' + why); return; }
+    const d = ra !== null && ra !== undefined ? ra : Math.min(60000, 2000 * Math.pow(2, r.fails - 1));
+    r.notBefore = Math.max(r.notBefore, offT.now() + d);
+    r.queue.unshift(t);
+    r.why = why.charAt(0).toUpperCase() + why.slice(1) + ' - trying again in ' + Math.ceil(d / 1000) + ' s';
+    offRenderSoon();
+  }
+  // the run paused / stopped / done: nothing more starts, the requests out are dropped
+  function offEnd(r, st, why) {
+    if (!r) return;
+    r.st = st; r.why = why || '';
+    r.gen++;
+    for (const ac of r.acs) { try { ac.abort(); } catch (e) {} }
+    r.acs.clear();
+    offPoke(r);
+    if (st === 'done') offPurge(r.id, true);   // (tiles the receiver had none of before: asked again)
+    offRunSave();
+    offRenderSoon();
+    if (offRun === r) mapDraw();
+  }
+  function offPause() { if (offRun && offRun.st === 'run') offEnd(offRun, 'paused', ''); }
+  function offResume() {
+    const r = offRun;
+    if (!r || r.st === 'run') return;
+    const a = offSrcForSet(r.id);
+    if (!a.ok || a.pid !== r.pid || a.lk !== r.lk) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', text: a.ok ? 'To resume: show ' + offSrcName(r.id) : a.t}); return; }
+    offGo(r);
+  }
+  function offCancel() { const r = offRun; if (!r) return; offEnd(r, 'stopped', ''); offRun = null; offRunSave(); offRender(); }
+  function offDismiss() { if (offRun && offRun.st !== 'run' && offRun.st !== 'paused') { offRun = null; offRunSave(); offRender(); } }
+  // the run of this tab, for a reload (sessionStorage: the same tab resumes what it was saving)
+  function offRunSave() {
+    try {
+      const r = offRun;
+      if (r && (r.st === 'run' || r.st === 'paused')) sessionStorage.setItem('kraken_offmap_run', JSON.stringify({id: r.id, area: r.area, name: r.name, st: r.st}));
+      else sessionStorage.removeItem('kraken_offmap_run');
+    } catch (e) {}
+  }
+  // after a reload: this tab was saving an area that is still incomplete - again (a paused one stays paused)
+  function offResumeAfterLoad() {
+    let o = null;
+    try { o = JSON.parse(sessionStorage.getItem('kraken_offmap_run') || 'null'); } catch (e) {}
+    if (!o || typeof o.id !== 'string' || !Number.isInteger(o.area)) return;
+    const ar = offArea(o.id, o.area);
+    if (!ar || ar.done >= ar.total) { try { sessionStorage.removeItem('kraken_offmap_run'); } catch (e) {} return; }
+    if (o.st === 'run') { if (!offStart(o.id, o.area, String(o.name || ''))) { try { sessionStorage.removeItem('kraken_offmap_run'); } catch (e) {} } }
+  }
+
+  // --- the panel (Layers -> Tools -> Offline maps; the Viewshed panel's pattern) ---
+  function offToggle() {
+    mapState.off = !mapState.off;
+    if (mapState.off) { mapState.offOpen = true; send('GET_OFFMAP'); }
+    mapSave();
+    mapUpdateControls();
+    mapDraw();
+  }
+  let offRenderT = 0, offZPick = 0, offUp = null;
+  // from mapDrawNow (the view changed: the counts) - no DOM work there
+  function offRenderSoon() {
+    if (!offReady || offRenderT) return;   // (offReady first: this can run before the section)
+    offRenderT = setTimeout(() => { offRenderT = 0; offRender(); }, 150);
+  }
+  function offPanelBuild(el) {
+    el.dataset.built = '1';
+    el.innerHTML =
+      `<div class="map-vs-h"><span class="t">${icon('download')}<span>Offline maps</span></span>` +
+      helpTip('<b>Offline maps</b>: parts of the map kept in this receiver, so the map works without internet - in every browser that opens it, whatever map it is set to.<br><br>' +
+        '<b>Save this view</b> stores the base map shown, for the area shown, down to the detail you pick - if the map\'s source allows saving. This browser fetches the tiles and hands them to the receiver: keep the page open until it is done.<br><br>' +
+        'Or <b>Add file</b>: an MBTiles file of raster tiles you made yourself.<br><br>Without internet the saved areas show; zoomed in past their detail, enlarged.', true) +
+      `<span class="x cl" data-act="close" role="button" title="Close Offline maps (Layers → Offline maps opens it again)">${icon('close')}</span>` +
+      `<span class="x" id="map-off-fold" data-act="fold" role="button" title="Fold / unfold"></span></div>` +
+      `<div class="map-vs-body"><div id="off-save"></div><div class="off-sec" id="off-run"></div>` +
+      `<div class="off-sec off-list" id="off-list"></div><div class="off-sec" id="off-foot"></div></div>`;
+    el.addEventListener('click', offClick);
+  }
+  function offRender() {
+    const el = $id('map-off');
+    if (!el || !offReady) return;
+    const show = !!(offState && mapState.off);
+    if (el.style.display !== (show ? 'block' : 'none')) el.style.display = show ? 'block' : 'none';
+    if (!show) return;
+    if (!el.dataset.built) offPanelBuild(el);
+    el.classList.toggle('closed', !mapState.offOpen);
+    const fold = $id('map-off-fold'), ft = mapState.offOpen ? 'chev-d' : 'chev-r';
+    if (fold.dataset.ic !== ft) { fold.dataset.ic = ft; fold.innerHTML = icon(ft); }
+    if (!mapState.offOpen) return;
+    offRenderSave();
+    offSetHtml($id('off-run'), offRunHtml());
+    offSetHtml($id('off-list'), offListHtml());
+    offSetHtml($id('off-foot'), offFootHtml());
+  }
+  function offSetHtml(e, h) { if (e && e.dataset.html !== h) { e.dataset.html = h; e.innerHTML = h; } }
+  // 1. Save this view: the base map shown, if its source allows it
+  function offRenderSave() {
+    const box = $id('off-save');
+    const L = mapLayer();
+    let no = null, pid = '', lk = '';
+    if (L.saved) no = {t: 'The map shown is a saved one.', tip: 'Pick one of the map provider\'s own layers in Layers → Base map to save more of it.'};
+    else {
+      pid = mapProvId(); lk = mapLayerKey();
+      const a = offAllowed(pid, lk);
+      if (!a.ok) no = {t: a.t, tip: (a.tip ? escapeHtml(a.tip) + '<br><br>' : '') + offWhatWorks()};
+    }
+    if (no) {
+      offSetHtml(box, `<div class="off-sh">${icon('download')}<span>Save this view</span></div>` +
+        `<div class="off-no"><span class="off-no-t">${escapeHtml(no.t)}</span>${helpTip(no.tip, true)}</div>`);
+      box.dataset.mode = 'no';
+      return;
+    }
+    const P = MAP_PROVIDERS[pid];
+    if (box.dataset.mode !== 'ok:' + pid) {
+      box.dataset.mode = 'ok:' + pid;
+      box.dataset.html = '';
+      const tip = P.custom ? 'A Custom source: save only from your own tile server, or from one whose terms allow saving its tiles.<br><br>' :
+        escapeHtml(P.name) + ' allows saving its tiles (' + escapeHtml(P.offline.why || 'its terms') + ').<br><br>';
+      box.innerHTML = `<div class="off-sh">${icon('download')}<span>Save this view</span><span class="off-src-tip">${helpTip(tip +
+        'Saves the area shown at every zoom from 2 down to the detail you pick (the deepest zoom). Areas of the same map share their tiles. More than the limit of tiles: zoom in, or pick less detail.', true)}</span></div>` +
+        `<div class="map-vs-row"><input type="text" id="off-name" maxlength="60" placeholder="Name" title="The area's name (1 - 60 characters)" onkeydown="if(event.key==='Enter')offSave()">` +
+        `<select id="off-z" title="Detail: the deepest zoom to save - each choice with its tiles and the estimated size" onchange="offZPick=+this.value;offRender()"></select>` +
+        `<button type="button" class="map-btn on" id="off-go" data-act="save">${icon('download')}<span>Save</span></button></div>` +
+        `<div class="off-note" id="off-cnt"></div>`;
+    }
+    const tipEl = box.querySelector('.off-src-tip');
+    // the choices: the view's own zoom to the layer's deepest
+    const Lm = mapLayerMax(L), zlo = Math.max(MAP_MIN_Z, Math.min(Lm, Math.round(mapState.z))), lim = offLimit(P);
+    const id = offSetIdFor(pid, lk), per = offTileBytes(id, P), opts = [];
+    for (let z = zlo; z <= Math.max(zlo, Lm); z++) {
+      const a = Object.assign({z, zmin: Math.min(MAP_MIN_Z, z)}, offViewRect(mapState.mx, mapState.my, mapState.z, mapW, mapH, z));
+      const n = offCount(a);
+      opts.push({z, n, a, b: n * per});
+    }
+    let pick = opts.find(o => o.z === offZPick);
+    if (!pick) {   // the default: two levels of detail past the view, within the limit
+      const fit = opts.filter(o => o.n <= lim && o.z <= zlo + 2);
+      pick = fit.length ? fit[fit.length - 1] : opts[0];
+    }
+    const sel = $id('off-z'), oh = opts.map(o => `<option value="${o.z}">Zoom ${o.z} · ${offN(o.n)} tiles · ${offB(o.b)}</option>`).join('');
+    if (sel.dataset.html !== oh) { sel.dataset.html = oh; sel.innerHTML = oh; }
+    if (sel.value !== String(pick.z)) sel.value = String(pick.z);
+    const busy = !!(offRun && offRun.st === 'run'), over = pick.n > lim;
+    const free = offState && +offState.free_bytes >= 0 ? +offState.free_bytes : Infinity;
+    const go = $id('off-go'), cnt = $id('off-cnt');
+    const dis = over || busy;
+    if (go.disabled !== dis) go.disabled = dis;
+    const gt = busy ? 'This page is saving an area: wait until it is done, or Cancel it' : over ? 'Too many tiles - zoom in, or pick less detail' :
+      'Save the area shown, zoom 2 to ' + pick.z + ' (' + offN(pick.n) + ' tiles)';
+    if (tipText(go) !== gt) go.title = gt;
+    const ct = over ? 'Too many tiles: ' + offN(pick.n) + ' - at most ' + offN(lim) + ' an area' + (P.offline.max > 0 && P.offline.max < (offState.max_area_tiles || 1e9) ? ' from this source' : '') :
+      pick.b > free ? 'About ' + offB(pick.b) + ' - more than the ' + offB(free) + ' free on the receiver' : '';
+    if (cnt.textContent !== ct) cnt.textContent = ct;
+    const cc = 'off-note' + (over || pick.b > free ? ' w' : '');
+    if (cnt.className !== cc) cnt.className = cc;
+    offPick = pick;
+  }
+  let offPick = null;
+  // Save: the set (made if new) + the area - then this page saves its tiles
+  function offSave() {
+    const L = mapLayer();
+    if (L.saved || !offPick || (offRun && offRun.st === 'run')) return;
+    const pid = mapProvId(), lk = mapLayerKey(), a = offAllowed(pid, lk);
+    if (!a.ok) return;
+    const P = a.P, pk = offPick;
+    if (pk.n > offLimit(P)) return;
+    const inp = $id('off-name');
+    let name = (inp.value || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 60);
+    if (!name) {
+      const c = mapUnproj(mapState.mx, mapState.my);
+      name = 'Area at ' + c[0].toFixed(3) + ', ' + (((c[1] + 180) % 360 + 360) % 360 - 180).toFixed(3);
+    }
+    const id = offSetIdFor(pid, lk), Lv = mapLayer();
+    // the set's metadata: its name and credit as text - never the tile URL, the template or a key
+    let host = '';
+    if (P.custom) { const m = /^https?:\/\/(?:[^\/@?#]*@)?([^\/?#]*)/i.exec(mapProvCfg.cu.url || ''); host = m ? m[1].replace(/\{key\}/gi, '') : ''; }
+    const set = {id, name: P.custom ? (host || 'Custom source').slice(0, 60) : (P.name + ' · ' + a.L.name).slice(0, 60),
+                 attr: offAttrText(Lv.attr).slice(0, 200), max: mapLayerMax(Lv), light: !!Lv.light, bg: /^#[0-9a-f]{6}$/i.test(Lv.bg || '') ? Lv.bg : ''};
+    const area = Object.assign({name}, pk.a);
+    offCmd('OFFMAP_ADD', {set, area}, ack => {
+      if (!ack.ok) { offAckErr(ack); return; }
+      if (inp) inp.value = '';
+      offStart(id, ack.area, name);
+    });
+  }
+  // an attribution (HTML of the page's own) as text
+  function offAttrText(h) { return new DOMParser().parseFromString(String(h || ''), 'text/html').body.textContent.replace(/\s+/g, ' ').trim(); }
+  // 2. the area this page is saving
+  function offRunHtml() {
+    const r = offRun;
+    if (!r) return '';
+    const S = offSets.get(r.id), ar = offArea(r.id, r.area);
+    const total = (ar && ar.total) || r.total, done = Math.min(total || 0, Math.max(r.done, ar ? ar.done : 0));
+    const pct = total ? done / total : 0, nm = escapeHtml(r.name || (ar && ar.name) || '');
+    const x = `<button type="button" class="map-btn i" data-act="dismiss" title="Close">${icon('close')}</button>`;
+    if (r.st === 'done' || (r.st !== 'run' && total && done >= total))
+      return `<div class="l1">${icon('ok', 't')}<span class="nm">Saved: ${nm}</span>${x}</div><div class="l2">${offN(total)} tiles` + (S ? ' · ' + offB(S.s.bytes) + ' in this map' : '') + '</div>';
+    if (r.st === 'stopped')
+      return `<div class="l1">${icon('no', 't')}<span class="nm">Stopped: ${nm}</span>${x}</div><div class="off-note e">${escapeHtml(r.why)}</div>` +
+             `<div class="l2">${offN(done)} of ${offN(total)} tiles saved</div>`;
+    const run = r.st === 'run';
+    return `<div class="l1">${icon(run ? 'download' : 'pause', 't')}<span class="nm">${run ? 'Saving' : 'Paused'}: ${nm}</span></div>` +
+      `<div class="off-bar${run ? '' : ' p'}"><i style="width:${(pct * 100).toFixed(1)}%"></i></div>` +
+      `<div class="l1"><span class="nm" style="font-weight:normal">${offN(done)} of ${offN(total)} tiles</span>` +
+      (run ? `<button type="button" class="map-btn" data-act="pause" title="Pause: nothing more is fetched until Resume">${icon('pause')}<span>Pause</span></button>`
+           : `<button type="button" class="map-btn" data-act="resume" title="Go on saving this area">${icon('play')}<span>Resume</span></button>`) +
+      `<button type="button" class="map-btn" data-act="cancel" title="Stop: the area stays as it is, and can be resumed or deleted in the list">${icon('stop')}<span>Cancel</span></button></div>` +
+      (r.why ? `<div class="off-note w">${escapeHtml(r.why)}</div>` : '') +
+      (run ? `<div class="off-note" title="This browser fetches the tiles from the map source and hands them to the receiver: closing or reloading the page pauses it (a reload of this tab goes on by itself). It goes on with the panel closed, the map hidden and in drive mode">Keep this page open while it saves</div>` : '');
+  }
+  // 3. Saved: the sets and their areas
+  function offListHtml() {
+    const sets = offState ? offState.sets.filter(s => s && typeof s.id === 'string') : [];
+    if (!sets.length) return `<div class="l2">Nothing saved yet</div>`;
+    const zz = (a, b) => a === b ? 'zoom ' + a : 'zoom ' + a + '-' + b;
+    const day = ms => { try { return new Date(+ms).toLocaleDateString(); } catch (e) { return ''; } };
+    const btn = (act, ic, title, ds, txt) => `<button type="button" class="map-btn${txt ? '' : ' i'}" data-act="${act}" ${ds} title="${escapeHtml(title)}">${icon(ic)}${txt ? '<span>' + txt + '</span>' : ''}</button>`;
+    return `<div class="off-sh">${icon('folder')}<span>Saved</span></div>` + sets.map(s => {
+      const ds = `data-set="${escapeHtml(s.id)}"`, nm = escapeHtml(s.name || s.id);
+      const del = btn('delset', 'trash', s.managed ? 'Delete this map and every area of it' : 'Delete the file ' + (s.file || ''), ds);
+      if (!s.usable)
+        return `<div class="off-set"><div class="l1"><span class="nm" title="${escapeHtml(s.file || s.name || s.id)}">${nm}</span>${del}</div>` +
+               `<div class="l2 why">${icon('warn', 't')}<span>${escapeHtml(s.why || 'Not usable')}</span></div></div>`;
+      const shown = offSetShown(mapLayer()), cur = shown && shown.s.id === s.id;
+      const head = `<div class="l1"><span class="nm" title="${escapeHtml(s.name || s.id) + (s.file ? ' · ' + escapeHtml(s.file) : '')}">${nm}</span>` +
+        (cur ? `<span class="off-tag" title="The map shown">shown</span>` : '') + (s.managed ? '' : `<span class="off-tag" title="An MBTiles file: read only">file</span>`) +
+        (s.managed ? '' : btn('show', 'fit', 'Show it on the map', ds + ' data-area="0"')) + (s.managed ? '' : del) + `</div>` +
+        `<div class="l2">${zz(s.min, s.max)} · ${offN(s.tiles || 0)} tiles · ${offB(+s.bytes || 0)}</div>`;
+      if (!s.managed) return `<div class="off-set">${head}</div>`;
+      const areas = (Array.isArray(s.areas) ? s.areas : []).filter(offAreaOk).map(a => {
+        const da = ds + ` data-area="${a.id | 0}"`, inc = a.done < a.total, mine = offRun && offRun.id === s.id && offRun.area === a.id;
+        let st = '';
+        if (inc) {
+          st = `<span class="w">${offN(a.done)} of ${offN(a.total)}</span>`;
+          if (mine && (offRun.st === 'run' || offRun.st === 'paused')) st += ' · ' + (offRun.st === 'run' ? 'saving (above)' : 'paused (above)');
+          else if (a.active && !(Date.now() - (offMine.get(s.id + '|' + a.id) || -1e9) < 20000)) st += ` · <span title="Another page is saving it right now">${icon('hourglass', 't')}<span>being saved</span></span>`;
+          else {
+            const src = offSrcForSet(s.id);
+            st += src.ok && !(offRun && offRun.st === 'run') ? ' ' + btn('resume-area', 'play', 'Go on saving this area', da, 'Resume')
+                : ` · <span title="${escapeHtml(src.ok ? 'This page is saving another area' : src.t)}">${src.ok ? 'not complete' : 'to resume: show its source'}</span>`;
+          }
+        }
+        return `<div class="off-ar"><div class="l1"><span class="nm" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</span>` +
+          btn('show', 'fit', 'Show it on the map', da) + btn('rename', 'edit', 'Rename', da) +
+          btn('delarea', 'trash', 'Delete this area (and the tiles only it holds)', da) + `</div>` +
+          `<div class="l2">${zz(a.zmin, a.z)} · ${offN(a.total)} tiles · ${day(a.created_ms)}${inc ? ' · ' + st : ''}</div></div>`;
+      }).join('');
+      return `<div class="off-set">${head}${areas}</div>`;
+    }).join('');
+  }
+  // 4. used / free space, Add file
+  function offFootHtml() {
+    const used = (offState ? offState.sets : []).reduce((t, s) => t + (+(s && s.bytes) || 0), 0);
+    const free = offState && +offState.free_bytes >= 0 ? +offState.free_bytes : null;
+    const u = offUp;
+    return `<div class="off-foot"><span class="u">${offB(used)} used` + (free !== null ? ' · ' + offB(free) + ' free' : '') + `</span>` +
+      `<button type="button" class="map-btn" data-act="add" title="Add an MBTiles file (raster tiles) to the receiver"${u && u.busy ? ' disabled' : ''}>${icon('upload')}<span>Add file</span></button>` +
+      helpTip('<b>MBTiles</b>: one file holding a map\'s tiles (an SQLite database). Make one from maps you may store - your own data, open data such as USGS or LINZ downloads - with ' +
+        'QGIS (Processing → "Generate XYZ tiles (MBTiles)") or GDAL (<code>gdal_translate -of MBTILES</code>, then <code>gdaladdo</code> for the lower zooms). Raster tiles only (PNG, JPEG, WebP); vector tiles can\'t be shown.<br><br>' +
+        'Or copy the file into the receiver\'s <code>offline_maps</code> folder. Every browser that opens this receiver can show it: Layers → Base map.', true) +
+      `<input type="file" id="off-file" accept=".mbtiles" style="display:none"></div>` +
+      (u ? `<div class="off-note${u.err ? ' e' : ''}">${u.html}</div>` : '');
+  }
+  // the panel's buttons (one listener: the rows are rebuilt as the state changes)
+  function offClick(e) {
+    const b = e.target.closest('[data-act]');
+    if (!b || b.disabled) return;
+    const act = b.dataset.act, id = b.dataset.set, area = b.dataset.area !== undefined ? +b.dataset.area : null;
+    if (act === 'close') offToggle();
+    else if (act === 'fold') mapSet('offOpen', !mapState.offOpen);
+    else if (act === 'save') offSave();
+    else if (act === 'pause') offPause();
+    else if (act === 'resume') offResume();
+    else if (act === 'cancel') offCancel();
+    else if (act === 'dismiss') offDismiss();
+    else if (act === 'add') { const f = $id('off-file'); if (f) { f.onchange = () => offUpload(f); f.click(); } }
+    else if (act === 'resume-area') { const ar = offArea(id, area); if (ar) { if (offRun && offRun.st !== 'run') offRun = null; offStart(id, area, ar.name); } }
+    else if (act === 'show') offShow(id, area);
+    else if (act === 'rename') offRename(id, area);
+    else if (act === 'delarea') offDelArea(id, area);
+    else if (act === 'delset') offDelSet(id);
+  }
+  // Show: the view fitted to the area (a file set: its one area)
+  function offShow(id, area) {
+    const S = offSets.get(id);
+    const r = S && Array.isArray(S.s.areas) ? S.s.areas.find(a => a && (area === 0 && !S.s.managed ? true : a.id === area)) : null;
+    if (!r || !offAreaOk(r)) return;
+    const n = 2 ** r.z, w = (r.x0 <= r.x1 ? r.x1 - r.x0 + 1 : n - r.x0 + r.x1 + 1) / n, h = (r.y1 - r.y0 + 1) / n;
+    const cx = r.x0 / n + w / 2, cy = r.y0 / n + h / 2;
+    const z = Math.max(MAP_MIN_Z, Math.min(MAP_MAX_Z, Math.log2(Math.min(mapW * 0.85 / (w * 256), mapH * 0.85 / (h * 256)))));
+    mapAutoFit = false;
+    mapState.mx = cx - Math.floor(cx); mapState.my = cy; mapState.z = z;
+    mapClampView(); mapSave(); mapDraw();
+  }
+  function offRename(id, area) {
+    const ar = offArea(id, area);
+    if (!ar) return;
+    uiPrompt({title: 'Rename', icon: 'edit', ok: 'Rename', text: 'The saved area\'s new name',
+              fields: [{name: 'name', label: 'Name', value: ar.name, maxlength: 60,
+                        validate: v => v.replace(/[\u0000-\u001f\u007f]/g, '').trim() ? '' : 'Enter a name'}]}).then(res => {
+      if (!res) return;
+      const name = String(res.name).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 60);
+      if (name && name !== ar.name) offCmd('OFFMAP_RENAME', {set: id, area, name}, ack => { if (!ack.ok) offAckErr(ack); });
+    });
+  }
+  function offDelArea(id, area) {
+    const ar = offArea(id, area), S = offSets.get(id);
+    if (!ar || !S) return;
+    const last = S.s.areas.length === 1;
+    uiThen(uiConfirm({title: 'Delete saved area', icon: 'trash', ok: 'Delete', danger: true,
+      text: ['Delete ', {b: ar.name}, last ? ' - the last area of ' + (S.s.name || id) + ', so its file goes too?' : ' and the tiles only it holds?']}), () => {
+      if (offRun && offRun.id === id && offRun.area === area) offCancel();
+      offCmd('OFFMAP_DEL', {set: id, area}, ack => { if (!ack.ok) offAckErr(ack); });
+    });
+  }
+  function offDelSet(id) {
+    const s = offState && offState.sets.find(x => x && x.id === id);
+    if (!s) return;
+    uiThen(uiConfirm({title: s.managed ? 'Delete saved map' : 'Delete file', icon: 'trash', ok: 'Delete', danger: true,
+      text: s.managed ? ['Delete ', {b: s.name || id}, ' and every area of it - the file ', {code: s.file || id + '.mbtiles'}, '?']
+                      : ['Delete the file ', {code: s.file || id}, ' from the receiver?']}), () => {
+      if (offRun && offRun.id === id) offCancel();
+      offCmd('OFFMAP_DEL', {set: id}, ack => { if (!ack.ok) offAckErr(ack); });
+    });
+  }
+  // Add file: the MBTiles file to the receiver (maptiles_upload/<name>.mbtiles), with progress
+  function offUpload(input) {
+    const f = input.files && input.files[0];
+    input.value = '';
+    if (!f) return;
+    const say = (html, err, busy) => { offUp = {html, err, busy}; offRender(); };
+    if (!/\.mbtiles$/i.test(f.name)) { say('Only MBTiles files (.mbtiles) can be added', true); return; }
+    const free = offState && +offState.free_bytes >= 0 ? +offState.free_bytes : Infinity;
+    if (f.size > free) { say(escapeHtml(offB(f.size)) + ' doesn\'t fit (' + escapeHtml(offB(free)) + ' free)', true); return; }
+    const stem = f.name.replace(/\.mbtiles$/i, '').replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[._-]+/, '').slice(0, 48) || 'map';
+    const name = stem + '.mbtiles', en = escapeHtml(name);
+    const x = new XMLHttpRequest();
+    x.open('POST', 'maptiles_upload/' + encodeURIComponent(name));
+    const tok = storedToken();
+    if (tok) x.setRequestHeader('X-Kraken-Token', tok);
+    x.upload.onprogress = e => { if (e.lengthComputable) say(icon('upload', 't') + '<span>' + en + ': ' + Math.floor(e.loaded / e.total * 100) + ' % of ' + offB(e.total) + '</span>', false, true); };
+    x.onload = () => {
+      if (x.status === 200) { say(icon('ok', 't') + '<span>' + en + ': added - Layers → Base map shows it</span>'); send('GET_OFFMAP'); }
+      else say(escapeHtml(name + ': not added - ' + (x.responseText || 'HTTP ' + x.status).slice(0, 300)), true);
+    };
+    x.onerror = () => say(en + ': not added (connection)', true);
+    say(icon('upload', 't') + '<span>' + en + ': starting…</span>', false, true);
+    x.send(f);
+  }
+  // the saved areas' outlines with their names, while the panel is open (canvas, CSS px)
+  function offDraw(c) {
+    if (!offReady || !offState || !mapState.off || driveOn) return;
+    const W = mapWorld(), shown = offSetShown(mapLayer());
+    c.save();
+    c.lineWidth = 1.5;
+    c.font = 'bold 11px sans-serif';
+    c.textBaseline = 'top';
+    for (const S of offSets.values()) {
+      if (!S.L) continue;
+      const cur = shown === S;
+      for (const r of S.s.areas) {
+        if (!offAreaOk(r)) continue;
+        const n = 2 ** r.z, cols = r.x0 <= r.x1 ? r.x1 - r.x0 + 1 : n - r.x0 + r.x1 + 1;
+        const [sx, sy] = mapToScreen(r.x0 / n, r.y0 / n);
+        const w = cols / n * W, h = (r.y1 - r.y0 + 1) / n * W;
+        if (sx > mapW || sy > mapH || sx + w < 0 || sy + h < 0) continue;
+        c.setLineDash(r.done < r.total ? [5, 4] : []);
+        c.strokeStyle = cur ? '#7ab8f7' : '#9aa6b4';   // (--ac-t: the map shown; --t3: another map's)
+        c.strokeRect(Math.round(sx) + 0.5, Math.round(sy) + 0.5, Math.round(w), Math.round(h));
+        const label = (S.s.managed ? r.name : S.s.name) || '';
+        if (label && w > 30) {
+          const tx = Math.max(sx, 4) + 4, ty = Math.max(sy, 4) + 4;
+          c.lineWidth = 3; c.strokeStyle = 'rgba(11,15,20,0.85)'; c.setLineDash([]);
+          c.strokeText(label, tx, ty);
+          c.fillStyle = cur ? '#a3cffd' : '#cdd5df';   // (--ac-t2, --t1)
+          c.fillText(label, tx, ty);
+          c.lineWidth = 1.5;
+        }
+      }
+    }
+    c.restore();
+  }
+  offReady = true;
 
   function mapDistKm(la1, lo1, la2, lo2) {
     const r = Math.PI / 180, dla = (la2 - la1) * r, dlo = (lo2 - lo1) * r;
