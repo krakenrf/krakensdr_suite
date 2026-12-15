@@ -292,9 +292,17 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   runs on. Its own CPU time per second of input (0.5 s windows, smoothed) over
   80 % - or a gap the host told of - sheds work one step per window: the
   searches' budget first (x0.6, down to 10 %), then the second signals (the
-  L1C / L1S slot, the second-signal checks), then the audit searches, then
-  over 90 % one tracking slot every 2 s (down to 6; the least valuable goes).
-  Under 65 % for 2 s it gives them back in the opposite order. The event log
+  L1C / L1S slot, the second-signal checks), then the audit searches. Over
+  90 % (or behind) then one step every 2 s: a channel not in the fix (the
+  weakest), then the searches altogether, then a satellite in the fix - the
+  one worth least to the fix per CPU second: what each signal's tracking
+  costs is measured as it runs (C/A ~10 ms per second of signal on this
+  desktop, Galileo E1 ~25, B1C / L1C ~34), what each satellite is worth is
+  the HDOP without it minus the HDOP - so a C/A satellite stays before a B1C
+  one unless the B1C one holds the geometry up (down to 6 slots). Under 65 %
+  for 2 s it gives them back in the opposite order - a slot only while the
+  load with the dearest signal's channel added stays 5 % under the 80 % (no
+  slot filled only to be shed again). The event log
   says when it starts and ends ("CPU: the decoder needs 92 % of real time - it
   sheds work to keep up"), the debug log each step, `GNSS_TRACE` the load.
   `GNSS_GOVERNOR=0` turns it off (offline comparisons); `GNSS_CPU_SCALE=X`

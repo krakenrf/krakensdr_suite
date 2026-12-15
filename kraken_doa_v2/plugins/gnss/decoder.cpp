@@ -116,8 +116,15 @@ public:
     ~GnssDecoder() override {
         // GPS_PROFILE=1: where the time went (offline tests)
         if (getenv("GPS_PROFILE"))
-            fprintf(stderr, "profile: monitor %.2f s, rings %.2f s, tracking %.2f s, acquisition %.2f s (%d searches)\n", cpu_mon_,
+{
+            fprintf(stderr, "profile: monitor %.2f s, rings %.2f s, tracking %.2f s, acquisition %.2f s (%d searches)", cpu_mon_,
                     cpu_push_, rx_.cpu_track, rx_.cpu_acq, rx_.acq_stats.searched);
+            for (int i = 0; i < gnss::NUM_SIG; i++)
+                if (rx_.sig_s_tot[static_cast<size_t>(i)] > 0)
+                    fprintf(stderr, " | %s %.1f ms per s (%.0f ch-s)", gnss::sig_def(static_cast<gnss::Sig>(i)).tag,
+                            1000 * rx_.sig_cpu_tot[static_cast<size_t>(i)] / rx_.sig_s_tot[static_cast<size_t>(i)], rx_.sig_s_tot[static_cast<size_t>(i)]);
+            fprintf(stderr, "\ngovernor: load peak %.2f, slots shed %d (from the fix %d), given back %d\n", gov_peak_, gov_sheds_, gov_shed_fix_, gov_gives_);
+        }
     }
 
     void reset() override {
@@ -377,17 +384,22 @@ private:
     // the host then dropped samples (the pipe holds 1 s), every channel lost lock, and the searches
     // that followed overran it again (a mass loss every 1-3 minutes, no fix kept). Its own CPU time
     // per second of input (this thread's: the other processes' load doesn't count) over 0.5 s
-    // windows, smoothed; and a gap the host told of (Receiver::gap_within) = it fell behind. Over
-    // GOV_HIGH it sheds, one step per window: the searches' budget first (x0.6 down to 10 %), then
-    // the second signals (L1C / L1S slot, second-signal checks), then the audit searches, then -
-    // over GOV_TOP - one tracking slot every 2 s (down to GOV_MIN_CH; the least valuable goes:
-    // trim()); under GOV_LOW it gives them back in the opposite order, a step every 2 s.
-    // GNSS_CPU_SCALE=X multiplies the measured load (a test of a slower machine on a fast one)
-    static constexpr double GOV_WIN_S = 0.5, GOV_HIGH = 0.80, GOV_TOP = 0.90, GOV_LOW = 0.65, GOV_MIN_SCALE = 0.1;
+    // windows, smoothed; and a gap the host told of (Receiver::gap_within) = it fell behind.
+    // Over GOV_HIGH it sheds, one step per window: the searches' budget (x0.6 down to 10 %), the
+    // second signals (L1C / L1S slot, second-signal checks), the audit searches. Over GOV_TOP (or
+    // behind) then, one every 2 s: a channel NOT in the fix (the weakest), then the searches
+    // altogether, then a satellite IN the fix - the one worth least to the HDOP per CPU second
+    // (Receiver::gov_trim: a C/A satellite costs a quarter of a B1C one), down to GOV_MIN_CH.
+    // Under GOV_LOW it gives back in the opposite order, a step every 2 s - a slot only while the
+    // load with the dearest signal's channel added stays GOV_ROOM under GOV_HIGH (no filling a slot
+    // only to shed it again). GNSS_CPU_SCALE=X multiplies the measured load (a test of a slower
+    // machine on a fast one, with the offline host's --cpu-pace X); GNSS_GOVERNOR=0: off.
+    static constexpr double GOV_WIN_S = 0.5, GOV_HIGH = 0.80, GOV_TOP = 0.90, GOV_LOW = 0.65, GOV_ROOM = 0.05, GOV_MIN_SCALE = 0.1;
     static constexpr int GOV_MIN_CH = 6;
     double gov_budget_ = 1500, gov_scale_ = 1, gov_cpu_ = 0, gov_in_ = 0, gov_load_ = -1, gov_up_t_ = -1e9, gov_cut_t_ = -1e9;
     int gov_ch_ = 12, gov_ch_now_ = 0;   // the option's slots; the governor's (0 = the option's)
     double gov_peak_ = 0;                // the highest smoothed load (the trace / the summary)
+    int gov_sheds_ = 0, gov_gives_ = 0, gov_shed_fix_ = 0;   // slots taken / given back; taken from the fix
     const double gov_k_ = getenv("GNSS_CPU_SCALE") ? std::max(0.1, atof(getenv("GNSS_CPU_SCALE"))) : 1.0;
     const bool gov_on_ = !(getenv("GNSS_GOVERNOR") && std::string(getenv("GNSS_GOVERNOR")) == "0");
     std::string gov_said_;
@@ -395,6 +407,56 @@ private:
         timespec ts;
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
         return static_cast<double>(ts.tv_sec) + ts.tv_nsec * 1e-9;
+    }
+    // the HDOP each satellite of the fix is worth (HDOP without it - HDOP): Receiver::fix_worth
+    void set_fix_worth() {
+        rx_.fix_worth.clear();
+        std::vector<const gnss::Meas*> u;
+        for (const auto& q : meas_)
+            if (q.used) u.push_back(&q);
+        auto hdop = [&](size_t skip) {
+            // the geometry's rows: east / north / up unit vector, a clock per group present
+            int col[gnss::NUM_CLK];
+            int nu = 3;
+            for (int g = 0; g < gnss::NUM_CLK; g++) col[g] = -1;
+            for (size_t i = 0; i < u.size(); i++)
+                if (i != skip && col[gnss::clock_group(u[i]->sys)] < 0) col[gnss::clock_group(u[i]->sys)] = nu++;
+            double N[3 + gnss::NUM_CLK][3 + gnss::NUM_CLK] = {};
+            for (size_t i = 0; i < u.size(); i++) {
+                if (i == skip) continue;
+                const double el = u[i]->el * M_PI / 180, az = u[i]->az * M_PI / 180;
+                double h[3 + gnss::NUM_CLK] = {};
+                h[0] = -std::cos(el) * std::sin(az);
+                h[1] = -std::cos(el) * std::cos(az);
+                h[2] = -std::sin(el);
+                h[col[gnss::clock_group(u[i]->sys)]] = 1;
+                for (int p = 0; p < nu; p++)
+                    for (int q = 0; q < nu; q++) N[p][q] += h[p] * h[q];
+            }
+            // Gauss-Jordan: the inverse's first two diagonal entries
+            double A[3 + gnss::NUM_CLK][2 * (3 + gnss::NUM_CLK)] = {};
+            for (int p = 0; p < nu; p++) {
+                for (int q = 0; q < nu; q++) A[p][q] = N[p][q];
+                A[p][nu + p] = 1;
+            }
+            for (int c = 0; c < nu; c++) {
+                int pv = c;
+                for (int r = c + 1; r < nu; r++)
+                    if (std::fabs(A[r][c]) > std::fabs(A[pv][c])) pv = r;
+                if (std::fabs(A[pv][c]) < 1e-9) return 1e3;   // (no fix without it)
+                for (int q = 0; q < 2 * nu; q++) std::swap(A[c][q], A[pv][q]);
+                const double d = A[c][c];
+                for (int q = 0; q < 2 * nu; q++) A[c][q] /= d;
+                for (int r = 0; r < nu; r++)
+                    if (r != c && A[r][c] != 0) {
+                        const double f = A[r][c];
+                        for (int q = 0; q < 2 * nu; q++) A[r][q] -= f * A[c][q];
+                    }
+            }
+            return std::sqrt(std::max(0.0, A[0][nu] + A[1][nu + 1]));
+        };
+        const double h0 = hdop(SIZE_MAX);
+        for (size_t i = 0; i < u.size(); i++) rx_.fix_worth[u[i]->key] = std::max(0.0, hdop(i) - h0);
     }
     void govern(double cpu, double in) {
         gov_cpu_ += cpu;
@@ -410,24 +472,47 @@ private:
         const bool behind = rx_.gap_within(2.0, &g) && g.told;
         int& chn = gov_ch_now_;
         if (chn <= 0) chn = gov_ch_;
+        int nf = 0;
+        const int used = rx_.slots_used(&nf);
         if (gov_load_ > GOV_HIGH || behind) {
             if (gov_scale_ > GOV_MIN_SCALE + 1e-9) gov_scale_ = std::max(GOV_MIN_SCALE, gov_scale_ * 0.6);
             else if (!rx_.shed_second) rx_.shed_second = true;
             else if (!rx_.shed_audit) rx_.shed_audit = true;
-            else if ((gov_load_ > GOV_TOP || behind) && chn > GOV_MIN_CH && t - gov_cut_t_ >= 2) {
-                chn--;
+            else if ((gov_load_ > GOV_TOP || behind) && t - gov_cut_t_ >= 2) {
                 gov_cut_t_ = t;
+                if (nf > 0 && used > GOV_MIN_CH) {   // (trim: one not in the fix)
+                    chn = std::min(chn, used) - 1;
+                    gov_sheds_++;
+                } else if (gov_scale_ > 0) {
+                    gov_scale_ = 0;
+                } else if (used > GOV_MIN_CH) {
+                    chn = std::min(chn, used) - 1;
+                    gov_sheds_++;
+                    gov_shed_fix_++;
+                }
             }
             gov_up_t_ = t;
         } else if (gov_load_ < GOV_LOW && t - gov_up_t_ >= 2 && !rx_.gap_within(10.0)) {
             gov_up_t_ = t;
-            if (chn < gov_ch_) chn++;
-            else if (rx_.shed_audit) rx_.shed_audit = false;
+            // the dearest signal tracked now (a slot given back may well get one)
+            double dear = 0.010;
+            for (const auto& c : rx_.ch)
+                if (c.st != gnss::ChState::IDLE) dear = std::max(dear, rx_.cost_of(c));
+            const bool room = gov_load_ + gov_k_ * dear < GOV_HIGH - GOV_ROOM;
+            if (gov_scale_ <= 0) gov_scale_ = GOV_MIN_SCALE;
+            else if (chn < gov_ch_ && room) {
+                chn = std::max(chn, used) + 1;   // (a slot the receiver could fill now)
+                if (chn >= gov_ch_) chn = gov_ch_;
+                gov_gives_++;
+            } else if (chn < gov_ch_) {
+                // (held: a slot more could tip it over)
+            } else if (rx_.shed_audit) rx_.shed_audit = false;
             else if (rx_.shed_second) rx_.shed_second = false;
             else if (gov_scale_ < 1) gov_scale_ = std::min(1.0, gov_scale_ * 1.25);
         }
         rx_.acq_budget = gov_budget_ * gov_scale_;
         rx_.max_ch = std::min(gov_ch_, chn);
+        rx_.gov_trim = chn < gov_ch_;
         // (said when the level changes: the debug log; the event log once shedding starts / ends)
         const std::string lv = gov_scale_ >= 1 && !rx_.shed_second && !rx_.shed_audit && chn >= gov_ch_
                                    ? ""
@@ -1206,7 +1291,10 @@ private:
         }
         gnss::Fix f;
         if (!gnss::solve(meas_, rx_.ctx.iu, guess, pg, &f) || f.used < 4 || f.pdop > 50 || !std::isfinite(f.lat)) {
-            if (have_fix_ && now() - rx_.time_of(fix_n_) > 10) have_fix_ = false;
+            if (have_fix_ && now() - rx_.time_of(fix_n_) > 10) {
+                have_fix_ = false;
+                rx_.fix_worth.clear();
+            }
             xc_.no_timing();
             return;
         }
@@ -1228,6 +1316,7 @@ private:
         }
         have_fix_ = true;
         fixes_++;
+        set_fix_worth();
         // the oscillator's offset narrows the search for the other satellites
         if (f.have_vel) rx_.clock_hz = f.drift_hz;
         if (f.excluded)

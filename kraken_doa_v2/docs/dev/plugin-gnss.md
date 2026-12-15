@@ -77,9 +77,19 @@ to the other files in this folder (index: `README.md` here, or the table in
   CPU per input second (CLOCK_THREAD_CPUTIME_ID, 0.5 s windows, EWMA 0.3) x
   GNSS_CPU_SCALE; over GOV_HIGH 0.8 or a told gap within 2 s: acq_budget x0.6
   down to 10 %, then `shed_second` (sec_slots() 0, no second_pick), then
-  `shed_audit` (audit_ok false), then over GOV_TOP 0.9 max_ch - 1 per 2 s down
-  to 6 (trim releases); under GOV_LOW 0.65 for 2 s with no gap in 10 s, back
-  in reverse.
+  `shed_audit` (audit_ok false), then over GOV_TOP 0.9 (or a told gap) one
+  step per 2 s: max_ch = slots_used - 1 while a channel not in the fix holds
+  one, then acq_budget 0, then max_ch - 1 down to GOV_MIN_CH 6 - trim() with
+  `gov_trim` releases not-in-fix first (weakest), then the in-fix one with
+  the least `fix_worth` (HDOP without it - HDOP, set_fix_worth() after each
+  fix) per `cost_of()` (`sig_cost`: thread CPU per signal second, timed
+  around each track() in step(), EWMA over 2 s of a signal). Under GOV_LOW
+  0.65 for 2 s with no gap in 10 s, back in reverse - a slot only if load +
+  the dearest tracked signal's cost < GOV_HIGH - GOV_ROOM 0.05. GPS_PROFILE
+  prints each signal's cost and the governor's counts. BOC side-peak
+  correlators (VE / VL) run every SIDE_EVERY_MS 20 ms of signal, every epoch
+  while side_n != 0 (E1 31.5 -> 25.0, B1C 39 -> 34 ms per s; the 200 s
+  capture's trace and log unchanged).
   The AUDIT (an array, a list with < 4 tracked): a satellite with no slot is
   searched anyway (half pass 0's blocks), found -> its per-antenna
   correlations over the rings (`acq_capture`, `AcqSig`) = its spatial

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <random>
 
 namespace gnss {
@@ -26,6 +27,7 @@ constexpr double ROW_LINE = 1.2;       // ... its Doppler row's mean over the gr
 constexpr double SECOND_MAIN_DB = 4;   // ... the tracked one in the same block within this of its C/N0
 constexpr double SECOND_MAIN_BOC_DB = 4;   // ... + this for a BOC code (its peak on the sample grid)
 constexpr double SECOND_MAIN_MIN = 30; // ... and at least this (dB-Hz)
+constexpr double SIDE_EVERY_MS = 20;   // ... checked this often (every epoch while one is above)
 constexpr double SIDE_GUARD_MS = 50;   // BOC: a side correlator above the prompt this long = on a side peak
 constexpr double FDMA_KEY_S = 7200;    // a channel k's satellite (a decoder named it) is assumed on it this long
 constexpr int SEC_TEST_EP = 50;        // the secondary code is tested every this many epochs
@@ -829,19 +831,61 @@ bool Receiver::overlaps_bad(uint64_t a, uint64_t b) const {
     return false;
 }
 
+namespace {
+double thread_cpu_s() {
+    timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+}
+}  // namespace
+
+double Receiver::cost_of(const Channel& c) const {
+    const double k = sig_cost[static_cast<size_t>(sig_index(c.sig))];
+    return k > 0 ? k : c.hard ? 0.010 : 0.040;
+}
+
+int Receiver::slots_used(int* not_in_fix) const {
+    int used = 0, nf = 0;
+    for (const auto& c : ch) {
+        if (c.st == ChState::IDLE || (c.def->sys == Sys::SBAS && !c.def->in_pvt) || second_sig(*c.def)) continue;   // (trim's count)
+        used++;
+        if (!fix_worth.count(c.key)) nf++;
+    }
+    if (not_in_fix) *not_in_fix = nf;
+    return used;
+}
+
 void Receiver::step(double host_t) {
     (void)host_t;
     ctx.host_t = time_of(static_cast<double>(end_));
-    const auto t0 = std::chrono::steady_clock::now();
+    const double t0 = thread_cpu_s();
     trim();
+    // each channel's tracking timed: what a signal costs (sig_cost, the governor's)
+    double ta = t0;
     for (auto& c : ch)
-        if (c.st != ChState::IDLE) track(c);
+        if (c.st != ChState::IDLE) {
+            const uint64_t e0 = c.ep;
+            track(c);
+            const double tb = thread_cpu_s();
+            const size_t k = static_cast<size_t>(sig_index(c.sig));
+            const double s = static_cast<double>(c.ep - e0) * c.pms * 1e-3;
+            cost_cpu_[k] += tb - ta;
+            cost_s_[k] += s;
+            sig_cpu_tot[k] += tb - ta;
+            sig_s_tot[k] += s;
+            if (cost_s_[k] >= 2) {   // (2 s of a signal: smoothed)
+                const double v = cost_cpu_[k] / cost_s_[k];
+                sig_cost[k] = sig_cost[k] > 0 ? 0.7 * sig_cost[k] + 0.3 * v : v;
+                cost_cpu_[k] = cost_s_[k] = 0;
+            }
+            ta = tb;
+        }
     housekeeping();
-    const auto t1 = std::chrono::steady_clock::now();
+    const double t1 = thread_cpu_s();
     acquisition();
-    const auto t2 = std::chrono::steady_clock::now();
-    cpu_track += std::chrono::duration<double>(t1 - t0).count();
-    cpu_acq += std::chrono::duration<double>(t2 - t1).count();
+    const double t2 = thread_cpu_s();
+    cpu_track += t1 - t0;
+    cpu_acq += t2 - t1;
 }
 
 void Receiver::track(Channel& c) {
@@ -1105,8 +1149,13 @@ void Receiver::correlate_bl(Channel& c, uint64_t n0, size_t len, bool want_ant) 
     const Replica* rn = c.rep_noise ? c.rep_noise.get() : nullptr;
     const int os = rl.os();
     const int32_t dE = static_cast<int32_t>(std::llround(c.dll_d * os));
-    const bool side = c.def->mod == Mod::BOC11 && rl.side_peak() > 0;
-    const int32_t dV = side ? static_cast<int32_t>(std::llround(rl.side_peak() * os)) : 0;
+    // the side-peak correlators (BOC: 2 of the 7) every SIDE_EVERY_MS of signal, every epoch once
+    // one beat the prompt (side_n: the guard counts epochs in a row as ever) - a BOC channel's
+    // tracking costs ~1 / 5 less (a side peak found up to one check late: <= 16 ms of 50)
+    const int side_k = std::max(1, static_cast<int>(SIDE_EVERY_MS / c.pms));
+    const bool boc_side = c.def->mod == Mod::BOC11 && rl.side_peak() > 0;
+    const bool side = boc_side && (c.side_n != 0 || c.ep % static_cast<uint64_t>(side_k) == 0);
+    const int32_t dV = boc_side ? static_cast<int32_t>(std::llround(rl.side_peak() * os)) : 0;   // (the clamp: as ever)
     // the prompt's table index per sample (nearest, 1 / os chip), 32.32 fixed
     // point: the epoch begins inside chip 0 and ends inside the next period's
     // first chip, so with the offsets it stays inside the table's margin (kept
@@ -2247,6 +2296,18 @@ void Receiver::trim() {
         int v = -1, over = 0;
         double low = 91;
         bool v_eph = true;
+        // the governor's: by cost (gov_trim) - one not in the fix (the weakest), else the one in
+        // the fix worth least (HDOP lost) per CPU second (a GEO / second signal past its slots first)
+        int gv = -1;
+        double gk = 1e300;
+        if (gov_trim)
+            for (size_t i = 0; i < ch.size(); i++) {
+                const Channel& c = ch[i];
+                if (c.st == ChState::IDLE || !c.def->in_pvt || geo(*c.def) || second_sig(*c.def)) continue;
+                auto it = fix_worth.find(c.key);
+                const double k = it == fix_worth.end() ? -1000 + c.cn0 : it->second / std::max(1e-4, cost_of(c));
+                if (k < gk) gk = k, gv = static_cast<int>(i);
+            }
         for (size_t i = 0; i < ch.size(); i++) {
             const Channel& c = ch[i];
             if (c.st == ChState::IDLE) continue;
@@ -2266,9 +2327,20 @@ void Receiver::trim() {
                                 (o == over && ((!e && v_eph) || ((e != nullptr) == v_eph && (e ? el < low : c.cn0 < ch[static_cast<size_t>(v)].cn0))));
             if (better) v = static_cast<int>(i), over = o, low = el, v_eph = e != nullptr;
         }
+        if (over < 1000 && gv >= 0) v = gv;
         if (v < 0) return;
         Channel& c = ch[static_cast<size_t>(v)];
-        ctx.log.push_back(sig_name(c.key, *c.def) + " released: fewer channels (cpu option)");
+        if (gov_trim) {
+            char b[160];
+            auto it = fix_worth.find(c.key);
+            if (it != fix_worth.end())
+                snprintf(b, sizeof b, " released: the CPU can't keep up (%.0f ms per s, in the fix: HDOP +%.2f without it)", 1000 * cost_of(c), it->second);
+            else
+                snprintf(b, sizeof b, " released: the CPU can't keep up (%.0f ms per s, not in the fix)", 1000 * cost_of(c));
+            ctx.log.push_back(sig_name(c.key, *c.def) + b);
+        } else {
+            ctx.log.push_back(sig_name(c.key, *c.def) + " released: fewer channels (cpu option)");
+        }
         c.st = ChState::IDLE;
     }
 }

@@ -286,6 +286,17 @@ public:
     // L1C / L1S slot nor the second-signal checks - while the decoder can't keep up
     bool shed_audit = false, shed_second = false;
     int sec_slots() const { return shed_second ? 0 : SEC_SLOTS; }
+    // ... and what it weighs: each signal's tracking cost, measured (this thread's CPU seconds
+    // per second of signal, smoothed; 0 = not measured yet), the satellites in the last fix with
+    // what each is worth to it (the HDOP without it - the HDOP; the decoder sets it), and
+    // gov_trim: trim() releases by them - a satellite not in the fix first (the weakest), then
+    // the one in the fix worth least per CPU second (a C/A satellite costs a quarter of a B1C one)
+    std::array<double, NUM_SIG> sig_cost{};
+    std::map<int, double> fix_worth;
+    bool gov_trim = false;
+    double cost_of(const Channel& c) const;   // (not measured: 10 ms/s hard-chip, 40 ms/s band-limited)
+    // the regular slots in use (not the GEOs' / second signals' within theirs), of them not in the fix
+    int slots_used(int* not_in_fix = nullptr) const;
     // where and when the receiver is, for the aided searches (the decoder sets it
     // once a second): the position (the fix's, else the station's) and GPS time
     // (s of week) at absolute sample n (the fix's, else a tracked satellite's
@@ -317,7 +328,8 @@ public:
         return it == ctx.eph.end() ? nullptr : &it->second;
     }
     AcqStats acq_stats;
-    double cpu_track = 0, cpu_acq = 0;   // seconds spent (the offline profile)
+    double cpu_track = 0, cpu_acq = 0;   // this thread's CPU seconds spent (the governor, the offline profile)
+    std::array<double, NUM_SIG> sig_cpu_tot{}, sig_s_tot{};   // tracking per signal: CPU s, signal s (GPS_PROFILE)
     // second-signal (spoofing) search results: the latest findings
     struct Second {
         int key = 0;
@@ -338,6 +350,7 @@ public:
     void request_capture(Channel& c, int epochs);
 
 private:
+    std::array<double, NUM_SIG> cost_cpu_{}, cost_s_{};   // sig_cost's window
     int m_ = 1;
     uint64_t end_ = 0;
     struct NotchSt {
