@@ -352,25 +352,29 @@ allowed, with the provider's reason):
 the routes are in `src/networking/websocket_server.cpp` (`om_*` helpers),
 the commands enter at `ControlHandler::apply_command`.
 
-**Threads.** No SQLite call runs on the uWS loop thread. The routes parse,
-check Host / Origin / token and hand the request over; the answer comes
-back with `loop->defer` (dropped if the client went away).
+**Threads.** No SQLite call runs on the uWS loop thread. A route checks,
+in this order, `X-Kraken-Offmap: 1` (403), Host / Origin (403), the token
+(401), then parses and hands the request over; the answer comes back with
+`loop->defer` (dropped if the client went away).
 - One writer thread owns every write connection and does, in order: the
   commands (`OFFMAP_*`, answered with the ack), queued tile posts (up to
   256 in one transaction per set), placing an upload, the chunked
-  deletions, the folder scan (every 10 s and after each change), a passive
-  checkpoint after 3 s idle, the state broadcast.
+  deletions, the folder look (every 10 s and after each change), a passive
+  checkpoint after 3 s idle, the state broadcast. Nothing thrown leaves
+  it (logged, the loop goes on).
 - Two reader threads answer `GET /maptiles` and `/maptiles_missing` from
   pooled read-only connections (3 per set, 48 in all, keyed by set id and
   a generation that a delete / replace bumps, so a reader never uses a
   connection to a removed file).
 - An upload has its own thread that writes the body to its temporary file
   (the loop thread only copies chunks into a queue: paused above 16 MB
-  queued, resumed below 4 MB).
-- The model (sets, areas, `done`, `active`) is under one mutex, never held
-  during an SQLite call or while answering / publishing.
-- Queues are bounded: more than 512 posts or 1024 reads queued is 503
-  with `Retry-After: 1` (the page waits and posts again).
+  queued, resumed below 4 MB). At most 2 uploads at a time.
+- The model (sets, areas, `done`, `active`) is under one mutex; no SQLite
+  call, file-system call or answer (`Done`, publish) runs while it is held.
+- Bounded: 512 queued posts and 64 MiB of queued tile bytes, 1024 queued
+  reads (past either: 503 + `Retry-After: 1`); 256 queued commands (past
+  it the command is refused "busy"); `GET_OFFMAP` is queued once however
+  often it is sent (one look, one broadcast); a third upload: 503.
 - Broadcasts without an ack: at most one a second (a dirty flag the writer
   looks at); an ack goes out at once with the full state. A page that
   connects gets the last state (without ack) in its connect sync.
@@ -384,17 +388,25 @@ exists are never deleted, so `done` only grows, and the missing scan keeps
 a per-area cursor ("complete up to level L, row y") and starts there: a
 half-saved 100,000-tile area answers in about 0.1 s, a full one at once.
 
-**Deleting.** The last area of a set (or the whole set): the file is
-closed and removed in the same writer step (no chunking: removing a file
-is quick). Another area: one transaction removes the area row, reads the
-area's keys, keeps the ones another area covers, writes `kraken_gc = 1`
-and the new extent, commits - the ack goes out now. The keys are then
-deleted 2000 per transaction between other work (posts and reads go on;
-each chunk re-checks against the areas of that moment, so an area added
-meanwhile keeps its tiles), then `incremental_vacuum(2000)` steps give
-the pages back to the drive. Until a chunk reaches a tile, a GET still
-serves it (harmless). A stop in the middle leaves `kraken_gc = 1`; the next
-start deletes every key no area covers and clears it.
+**Deleting.** The last area of a set (or the whole set): the connections
+are closed, then the file is removed, then its journals (a file that can't
+be removed yet - Windows - is retried and not listed meanwhile). Another
+area: one transaction removes the area row, reads the area's keys, keeps
+the ones another area covers, writes `kraken_gc = 1` and the new extent,
+commits - the ack goes out now. The keys are then deleted 2000 per
+transaction between other work (posts and reads go on; each chunk
+re-checks against the areas of that moment, so an area added meanwhile
+keeps its tiles), then `incremental_vacuum(2000)` steps give the pages
+back to the drive; they end when the free list is empty or a step freed
+nothing (a file without `auto_vacuum`). Until a chunk reaches a tile, a
+GET still serves it (harmless).
+The invariant (Fine rule 11): `kraken_gc = 1` means "this file may hold
+keys no area covers". It is set in the same transaction that removes an
+area row, and cleared only in the transaction of the last chunk of the
+last deletion queued for that file (several deletions share the one
+flag). Opening a file with the flag queues a deletion of every key no
+area covers. So after any stop the file either has the flag (and the next
+open finishes the work) or holds exactly the keys its areas cover.
 
 **Journal.** Created files: `auto_vacuum = INCREMENTAL`, written as
 `.new-<id>.mbtiles` and renamed into place. While open: `journal_mode =
@@ -404,19 +416,52 @@ A clean stop checkpoints (`TRUNCATE`) and sets `journal_mode = DELETE`, so
 A crash (SIGKILL) keeps every acknowledged tile (the `-wal` is replayed
 at the next open); `synchronous = NORMAL` can lose the last transactions
 on a power cut, never corrupt the file.
+A set is its `.mbtiles` file and nothing else (Fine rule 8): a `-wal` /
+`-shm` / `-journal` whose main file is not in the folder is removed at
+every look (after the connections of a file that went are closed), and a
+new file (created or uploaded) is put in place only after its name's
+journals are removed and the removal is made durable (directory fsync):
+a stale journal never meets a new file, also not at a crash.
+
+**The first look at a file (Fine rule 10).** Every file is first opened
+read only and hardened (below), with one time budget of 5 s for all its
+queries. It is a managed set only with `kraken_offmap = 1`, the four
+tables as real tables (not views, not virtual tables) and every
+`kraken_areas` row valid by the `OFFMAP_ADD` checks (a name of 1 - 60
+characters, a valid rectangle, at most `OFFMAP_MAX_AREA_TILES` tiles, at
+most `OFFMAP_MAX_AREAS` rows); then, and only then, it is opened for
+writing. The marker with a damaged list: not usable, with the reason.
+Anything else: a file set, never opened for writing. A managed file
+copied from another receiver is a managed set here too. An upload is
+looked at once (the folder look takes that result).
 
 **File sets (somebody else's SQLite).** Opened read-only
-(`SQLITE_OPEN_READONLY`), `SQLITE_DBCONFIG_DEFENSIVE`, `TRUSTED_SCHEMA`
-off, triggers and extension loading off, `query_only`, `mmap_size = 0`,
-`cell_size_check`, cache 2 MB; limits: a value 4 MB (a bigger blob fails
-with "too big" and is a 404 for that tile only), SQL 1 MB, expression depth
-200, compound select 50, VDBE ops 250,000, no ATTACH, 64 variables; a
-progress handler stops a query after 2 s (a tile), 10 s (a scan); an
-authorizer allows only SELECT / READ / FUNCTION / RECURSIVE. Metadata is
-read as `substr(value, 1, 1024)` of the known names only, at most 100
-rows. A file that fails is listed `usable: false` with the reason (tested:
-a recursive view as `tiles`, a slow view, 100 MB metadata, a trigger,
-wrong column types, 100,000 metadata rows, a 100 MB tile).
+(`SQLITE_OPEN_READONLY`, `NO_CKPT_ON_CLOSE`: a reader never writes the
+file, also not a WAL-mode file's `-wal`), `SQLITE_DBCONFIG_DEFENSIVE`,
+`TRUSTED_SCHEMA` off, triggers and extension loading off, `query_only`,
+`mmap_size = 0`, `cell_size_check`, cache 2 MB; limits: a value 4 MB (a
+bigger blob fails with "too big" and is a 404 for that tile only), SQL
+1 MB, expression depth 200, compound select 50, VDBE ops 250,000, no
+ATTACH, 64 variables; a progress handler stops a query after 2 s (a
+tile), 10 s (a scan), and the first look after 5 s in all; an authorizer
+allows only SELECT / READ / FUNCTION / RECURSIVE. Metadata is read as
+`substr(value, 1, 1024)` of the known names only, at most 100 rows. A
+file that fails is listed `usable: false` with the reason (tested: a
+recursive view as `tiles`, a slow view, 100 MB metadata, a trigger, wrong
+column types, 100,000 metadata rows, a 100 MB tile); a file that is not
+an SQLite database is listed under its file name. A symbolic link named
+`x.mbtiles` to a regular file is followed on purpose (Fine rule 13: a
+large file on another drive); Delete removes the link, not its target.
+
+**Ids (Fine rule 9).** Worked out afresh from the folder at every look:
+managed files first, then the others, each in byte order of the file
+name; the first takes its stem's id, a later one with the same id is
+`<id>~<n>` (n from 2) and never usable. A file is looked at again only
+when it is new or its size / time changed (a managed file in use:
+never); a file past `OFFMAP_MAX_SETS` is remembered with its size / time
+and not looked at until that changes or there is room (warned once). A
+set id that is not a portable file name (`fs_portable_name`: Windows
+`con`, `nul`, ...) is refused by `OFFMAP_ADD`.
 
 **No-tile marks.** The receiver never writes a mark on its own: a mark is
 stored only from a `POST ...?none=1`, the page posts it only for a tile
@@ -428,30 +473,48 @@ a stored tile only if two areas of one set overlap and two pages save them
 at once, each having been told the key was missing.
 
 **Uploads** go to `offline_maps/.upload-<ms>-<n>.part` (created
-exclusively), are `fdatasync`ed, then checked by the writer with the same
-reader a file set gets (415 + the reason), refused if the name or id is
-taken (409) or 64 sets exist, renamed into place and the folder fsynced.
-Free space is checked from the `Content-Length` before the body (507).
-Leftover `.upload-*` / `.new-*` files are removed at start.
+exclusively), are `fdatasync`ed, then looked at once by the writer (415 +
+the reason), refused if the name or id is taken or `OFFMAP_MAX_SETS` sets
+exist (409, answered before the file is looked at), renamed into place
+and the folder fsynced. Leftover `.upload-*` / `.new-*` files are removed
+at start.
+
+**The reserve (Fine rule 12)** holds against what is announced: an upload
+is accepted only if free space, less what the uploads in flight have yet
+to write, less its `Content-Length`, stays above `OFFMAP_FREE_RESERVE`
+(else 507 before the body); a batch of posts is checked against a fresh
+sample less those uploads, with a running sum, each tile counted twice its
+size + 512 bytes (its WAL copy and its page in the file); an `OFFMAP_ADD`
+needs the reserve free.
 
 **Measured** (x86 dev machine shared with other builds, load average
 ~55; a Pi is slower - the numbers compare, they promise nothing):
 a 100,000-tile ADD acks in 0.07 s; posts ~900 tiles/s with 2 clients and
-~1,060/s with 8; missing on an empty / half / full 100,000-tile area 0.01 /
-0.1 / 0.01 s; the 64 x 200 state ~3 MB (see the test record); the 1 Hz
-`{"map":...}` broadcast keeps its cadence while the store is slow.
+~1,100/s with 8; missing on an empty / half / full 100,000-tile area 0.01 /
+0.07 / 0.01 s; deleting a 100,000-tile area (another area left) acks in
+0.04 s, the tiles are gone 1.2 s later, reads and posts to another set go
+on meanwhile (max 0.06 s); the 1 Hz `{"map":...}` broadcast keeps its
+cadence while the store is slow. The limits were 64 sets x 200 areas until
+that state measured 2.15 MB (past the socket's 2 MiB send limit); the
+largest state now (32 x 64, the longest names) is in the test record.
 
 **Tests** (scratch scripts of the job; outputs carry the commit): the
-contract (122 checks), coverage against `coverage_vectors.json` plus
-randomized areas, store invariants with randomized ADD / post / DEL /
-RENAME sequences, SIGTERM / SIGKILL during posts and deletions, hostile
-file sets, uploads, security (traversal, HTML / SVG bodies, Host / Origin,
-the token on all four routes, `OFFMAP_ADD` in `doa_settings.json` not
-run, the assistant refused), the loop-thread cadence, scale, and an
-ASan + UBSan build through the suites. Mutant builds (coverage `>=`,
-a shifted level, no wrap, deleting all / no keys, a wrong `done`, no
-throttle, no `who` check, no sniffing, the store on the loop thread) each
-make their suite fail.
+contract, coverage against `coverage_vectors.json` plus randomized areas,
+store invariants with randomized ADD / post / DEL / RENAME sequences,
+SIGTERM / SIGKILL during posts and deletions, hostile file sets, uploads,
+security (traversal, HTML / SVG bodies, the header, Host / Origin, the
+token on all four routes, `OFFMAP_ADD` in `doa_settings.json` not run, the
+assistant refused), the loop-thread cadence, scale, the fix round's rules
+(randomized save / kill / stop / remove-by-hand / delete / upload
+sequences for rule 8; several deletions + a stop at a random moment for
+rule 11; every order of five folder operations for rule 9; files from
+elsewhere byte-identical after a look; the reserve on a tmpfs), and an
+ASan + UBSan build through the suites. Mutant builds (coverage `>=`, a
+shifted level, no wrap, deleting all / no keys, a wrong `done`, no
+throttle, no `who` check, no sniffing, the store on the loop thread, no
+journal removal, the old one-deletion flag, no header check, uploads in
+flight not counted, no running sum, no vacuum bound, a read-write first
+look) each make their suite fail (the test record says which did).
 
 ## 8. Page: design notes and tests
 
