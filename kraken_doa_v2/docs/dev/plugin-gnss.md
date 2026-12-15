@@ -73,9 +73,18 @@ to the other files in this folder (index: `README.md` here, or the table in
   cyc by fc) and checks "fell out of the ring" only for an epoch it correlates
   (one across the cut's edge is older than the ring). `gap_within(s, &g)` -
   told or inferred (>= 3 ranging satellites lost in 2 s: `loss_ms_`) - is the
-  one question for the rest. The CPU governor (decoder.cpp `govern`): thread
-  CPU per input second (CLOCK_THREAD_CPUTIME_ID, 0.5 s windows, EWMA 0.3) x
-  GNSS_CPU_SCALE; over GOV_HIGH 0.8 or a told gap within 2 s: acq_budget x0.6
+  one question for the rest. The CPU governor (decoder.cpp `govern`): the
+  wall time run() takes per input second (max with the thread's CPU,
+  CLOCK_THREAD_CPUTIME_ID; GNSS_GOV_CLOCK=cpu: that alone), 0.5 s windows,
+  EWMA 0.3, x GNSS_CPU_SCALE. Behind (EWMA > 1 or a told gap within 2 s),
+  every 2 s: acq_budget to 10 %, shed_second, shed_audit, and shed_order()
+  (trim's gov_trim rank) released until need - saved <= need x GOV_FIT 0.7 /
+  load (saved: the searches' measured CPU, cost_of() each), GOV_MIN_CH 5; the
+  give-back: as many slots as (GOV_HIGH - GOV_ROOM - load) / (cost of the
+  dearest x wall / CPU) allows, searches >= GOV_REFILL 0.4. Otherwise over
+  GOV_HIGH 0.8: acq_budget x0.6 (not governed while the input's rate
+  over the wall clock, EWMA 0.017 per window, is over GOV_OFFLINE 1.05 and
+  GNSS_CPU_SCALE is unset: an unpaced offline test)
   down to 10 %, then `shed_second` (sec_slots() 0, no second_pick), then
   `shed_audit` (audit_ok false), then over GOV_TOP 0.9 (or a told gap) one
   step per 2 s: max_ch = slots_used - 1 while a channel not in the fix holds
@@ -89,7 +98,13 @@ to the other files in this folder (index: `README.md` here, or the table in
   prints each signal's cost and the governor's counts. BOC side-peak
   correlators (VE / VL) run every SIDE_EVERY_MS 20 ms of signal, every epoch
   while side_n != 0 (E1 31.5 -> 25.0, B1C 39 -> 34 ms per s; the 200 s
-  capture's trace and log unchanged).
+  capture's trace and log unchanged). Doppler bound: xcorr_suspect() first
+  asks doppler_plausible(found - f_off, clock_hz, carrier, sys) - |found +
+  clock_hz x carrier / L1| <= DOP_MEO_HZ 5500 / DOP_GEO_HZ 600 (SBAS) x
+  carrier / L1, anything while clock_hz is NAN; self-test "Doppler bound"
+  (200000 draws: oscillator +-3 ppm, its estimate +-50 Hz, the search +-300
+  Hz; MEO up to 4.95 kHz, GEO 150 Hz; mutants: 4.5 kHz, 300 Hz, the clock's
+  sign, no bound - all caught).
   The AUDIT (an array, a list with < 4 tracked): a satellite with no slot is
   searched anyway (half pass 0's blocks), found -> its per-antenna
   correlations over the rings (`acq_capture`, `AcqSig`) = its spatial

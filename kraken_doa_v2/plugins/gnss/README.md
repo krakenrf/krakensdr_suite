@@ -288,26 +288,57 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   before). A gap upstream of the host (heimdall's) isn't told: three or more
   satellites lost within one loss window count as one (`gap_within`, the
   monitor's and the spoofing checks' question "was there a gap lately").
+- **Doppler bound**: once a fix knows the oscillator's offset, a find whose
+  Doppler without it is more than a satellite can show - 5.5 kHz (MEO /
+  IGSO: 930 m/s = 4.9 kHz + a vehicle, the estimate, the search's step), 600
+  Hz for an SBAS GEO (150 Hz + the same) - is a false one and isn't tracked.
+  The roof's G10 at -10060 Hz and S140 at -5047 Hz (4 kHz from every real GEO)
+  were such. On the real captures (1481 finds) every find that decoded lay
+  within 515 Hz (GEOs) / 4.68 kHz of the oscillator; the 33 beyond the bound
+  never decoded.
+- **The roof's dead rows** (2026-12-15: G06 "tracking" at 0.1 dB-Hz, G04
+  "tracking" at 48.5 dB-Hz with no data, G02 at 6.1, G10 / S140 "pull-in")
+  were rows 342-358 s old: their channels had ended (the host dropped 278 M
+  samples - every drop cost every channel its lock) and the table kept each
+  row's last values for up to 10 minutes. A row now says "lost" and goes 30
+  s after its channel ends; a channel that tracks but gives the fix nothing
+  for 60 s (no data time: the longest time to data measured was 46 s) gives
+  its slot to a satellite found.
 - **CPU governor**: the decoder keeps up with real time on the machine it
-  runs on. Its own CPU time per second of input (0.5 s windows, smoothed) over
-  80 % - or a gap the host told of - sheds work one step per window: the
-  searches' budget first (x0.6, down to 10 %), then the second signals (the
-  L1C / L1S slot, the second-signal checks), then the audit searches. Over
-  90 % (or behind) then one step every 2 s: a channel not in the fix (the
-  weakest), then the searches altogether, then a satellite in the fix - the
-  one worth least to the fix per CPU second: what each signal's tracking
+  runs on. Its load is the wall time it takes per second of input (0.5 s
+  windows, smoothed): its own CPU time while it has the core, more when other
+  programs take it (its CPU time alone fell when the Pi was starved - four
+  busy loops on its four cores - and saw 56 %). Over 80 % it sheds work one
+  step per window: the searches' budget first (x0.6, down to 10 %), then the
+  second signals (the L1C / L1S slot, the second-signal checks), then the
+  audit searches; over 90 % then one step every 2 s: a channel not in the fix
+  (the weakest), then the searches altogether, then a satellite in the fix -
+  the one worth least to the fix per CPU second: what each signal's tracking
   costs is measured as it runs (C/A ~10 ms per second of signal on this
   desktop, Galileo E1 ~25, B1C / L1C ~34), what each satellite is worth is
-  the HDOP without it minus the HDOP - so a C/A satellite stays before a B1C
-  one unless the B1C one holds the geometry up (down to 6 slots). Under 65 %
-  for 2 s it gives them back in the opposite order - a slot only while the
-  load with the dearest signal's channel added stays 5 % under the 80 % (no
-  slot filled only to be shed again). The event log
-  says when it starts and ends ("CPU: the decoder needs 92 % of real time - it
-  sheds work to keep up"), the debug log each step, `GNSS_TRACE` the load.
-  `GNSS_GOVERNOR=0` turns it off (offline comparisons); `GNSS_CPU_SCALE=X`
-  multiplies the measured load (a slower machine on a fast one - with the
-  offline host's `--cpu-pace X`).
+  the HDOP without it minus the HDOP - a C/A satellite stays before a B1C one
+  unless the B1C one holds the geometry up, a system's lone satellite (its
+  own clock, nothing else) goes early. Behind real time (the load over 100 %
+  or a gap the host told of) it cuts at once, every 2 s, to what the machine
+  gave: searches to 10 %, no second signals, no audit, and channels in that
+  order until their measured costs bring the load to 70 % (down to 5) - a
+  starved receiver keeps the cheapest satellites that hold the fix. Under 65
+  % with no gap for 10 s it gives back in the opposite order every 2 s - as
+  many slots as fit, each with the dearest signal's cost, 5 % under the 80 %
+  (no slot filled only to be shed again), the searches at 40 % at least
+  meanwhile to fill them. The event log says when it starts and ends ("CPU:
+  the decoder needs 92 % of real time - it sheds work to keep up"), the debug
+  log each change of more than the searches' share (that moves ~10 times a
+  minute at a Pi's pace: at most every 30 s), `GNSS_TRACE` the load.
+  Input that comes faster than the wall clock (an offline test fed as fast
+  as the decoder takes it; its ~30 s average over 1.05x real time - live
+  input comes at 1.00x, 1.03x while a stalled pipe drains) isn't governed -
+  the catalogue and regression runs stay deterministic unless the machine is
+  so busy that they run at about real time (then `GNSS_GOVERNOR=0`).
+  `GNSS_GOVERNOR=0` turns it off; `GNSS_CPU_SCALE=X`
+  multiplies the load (a slower machine on a fast one - with the offline
+  host's `--cpu-pace X` and `GNSS_GOV_CLOCK=cpu`: the thread's CPU time, not
+  the wall, on a busy host).
 
 ### False locks (one watchdog for every signal)
 
@@ -2390,6 +2421,25 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   "data"), 200 s capture at cpu 0 / 1 / 2: GPS median 8-22 s, max 46 s (35-40
   dB-Hz); Galileo 9-10 s, max 13 s; B1C 20-35 s; QZSS 10-11 s - DEAD_MS (60 s
   without the time = gives the fix nothing) is above every one of them.
+- **A Pi's pace** (the roof's 20-minute tap capture through the offline host
+  at `--cpu-pace X` = a machine X times slower than this desktop; X = 2 is
+  about a Pi 5, which averaged 75 % of a core on unchanged code with five
+  tuners and dropped 8 % of its input): before (6dedf041) / after (58dee9e4).
+
+  | X | antennas | input dropped | mass losses | fix (mean) | HDOP (median) | rows without data > 60 s |
+  |---|---|---|---|---|---|---|
+  | 2 | 1 | 3.0 s / 0 | 0 / 0 | 10.0 / 11.1 | 1.57 / 1.50 | 9 / 0 |
+  | 2 | 5 | 56.2 s / 0 (600 s) | 1 / 0 | 6.0 / 10.6 | 3.49 / 1.53 | 42 / 0 |
+  | 2.5 | 1 | 91.0 s / 0.6 s | 7 / 0 | 5.0 / 10.8 | 3.56 / 1.45 | 40 / 0 |
+  | 2.5 | 5 | 115.9 of 600 s / 0 | 5 / 0 | 1.3 / 9.6 | 2.01 / 1.61 | 46 / 0 |
+
+  The governor at X = 2.5, five antennas: 4 slots shed and 5 given back in
+  600 s, none from the fix. With `cpu` 2 (16 slots) at X = 2 it never
+  settles: 44 slots shed (22 from the fix), 23 given back in 600 s - a Pi 5
+  with five antennas runs `cpu` Normal. The Pi itself (3eb6f51f, 20 minutes
+  from a cold start, five tuners): 0.36 M samples dropped in the first 200 s
+  and none after (146.5 M before), first fix 33 s (218 s), 11-12 satellites
+  from 2 minutes on (8), HDOP 1.1-1.2 (1.4-1.9).
 - **Gaps** and the **CPU governor**: *Weak signals* above.
 
 ## Limits
