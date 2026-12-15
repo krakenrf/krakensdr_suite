@@ -90,16 +90,17 @@ constexpr double LONG_UNITS = 6.5;
 constexpr double LONG_S = 1.8;
 constexpr double LONG_MIN_S = 0.3;
 // tones: a candidate pitch keys when, in its observables rebuilt over the
-// last CAND_WINDOW_S of kept samples, its levels are keyed (Levels.ok) with
-// >= CAND_MARKS marks <= CAND_MARK_S long and >= CAND_GAPS gaps <= CAND_GAP_S
-// between them, and its gaps are quiet (quiet_gaps: what tells it from a
-// tune). Invariant: its dashes are marks (a dash at UMAX + 5 %, lengthened:
-// 1.7 s) and its gaps in a letter are short gaps (a dot at UMAX: 0.52 s). At
-// 0.9 s / 0.45 s (>= 4 WPM) a 3 WPM ID never got its tone. A candidate
-// counts a failed check only once CAND_LONG_S of it is kept (the spectrum
-// frames are kept that long too: the tune before a slow ID is looked for
-// over them). (An 8 s candidate window when the 3 s one held too few marks
-// changed no test - deleted: its mutant, removing it, was caught by none)
+// last CAND_WINDOW_S of kept samples - or, when that held valid levels with
+// too few marks, the last CAND_LONG_S -, its levels are keyed (Levels.ok)
+// with >= CAND_MARKS marks <= CAND_MARK_S long and >= CAND_GAPS gaps <=
+// CAND_GAP_S between them, and its gaps are quiet (quiet_gaps: what tells it
+// from a tune). Invariant: four marks of Morse at any speed of the range fit
+// the long window (four dashes at 2.5 WPM: 7.2 s), its dashes are marks (a
+// dash at UMAX + 5 %, lengthened: 1.7 s) and its gaps in a letter are short
+// gaps (a dot at UMAX: 0.52 s). At 3 s / 0.9 s / 0.45 s (>= 4 WPM) a 3 WPM
+// ID never got its tone. A candidate counts a failed check only once
+// CAND_LONG_S of it is kept (the spectrum frames are kept that long too:
+// the tune before a slow ID is looked for over them)
 constexpr double CAND_WINDOW_S = 3.0, CAND_LONG_S = 8.0;
 constexpr double CAND_MARK_S = LONG_S, CAND_GAP_S = 0.6;
 constexpr int CAND_MARKS = 4, CAND_GAPS = 2;
@@ -1141,15 +1142,10 @@ private:
         if (src_ >= 0 && var_ >= 0 && lv_[src_][var_].ok) {
             replay(tstart_[src_], HIST_TICKS);
             was_ok_ = true;
-        } else {
-            // not valid yet (a slow ID's first mark is all the new tone has
-            // keyed): the old tone's transmission is over, and the new one is
-            // read from its first mark once the levels are valid (the replay
-            // of a key observable turning valid) - C's first dash was cut by
-            // the tone change and "CQ8UN" read "RQ8UN" at 5 WPM, named
-            ms_.end_now(ev);
-            was_ok_ = false;
         }
+        // (when the new tone's levels were not valid yet, the old tone's
+        // transmission was ended here: without the tune search when they
+        // turn valid, its mutant, removing it, changed no test - deleted)
     }
     // the tune's ticks found again for this tone, over the kept frames
     // (oldest first); where a tune played kept from before them only (at
@@ -1215,8 +1211,10 @@ private:
         Keyed K;
         const int64_t first = first_kept_tick();
         const int SR[3] = {SRC_TONE, SRC_FM, SRC_SB};
-        // the observables at f from tick h0 (WARM ticks to settle), judged over what follows
-        auto judge = [&](int64_t h0) {
+        // the observables at f from tick h0 (WARM ticks to settle), judged over
+        // what follows; `marks`: the most marks a variant's valid levels held
+        int marks = 0;
+        auto judge = [&](int64_t h0, int pass) {
             const int n = static_cast<int>(t_ - (h0 + WARM));
             if (n < 125) return;
             Obs o;
@@ -1240,8 +1238,11 @@ private:
                     if (!fits(v, 0)) continue;
                     const auto& x = a[i][v];
                     const Levels L2 = levels_of(x.data(), static_cast<int>(x.size()), MIN_DPRIME, gate_db_);
+                    // only valid levels count: noise's levels split anywhere (41 "marks" at d' 2.3
+                    // kept the long window below from ever running)
+                    if (L2.ok) marks = std::max(marks, L2.marks);
                     if (fdebug() && std::getenv("MORSE_RDEBUG"))
-                        std::fprintf(stderr, "  keyed %.0f src %d var %d ok %d d' %.1f marks %d keying %d\n", f, SR[i], v, L2.ok,
+                        std::fprintf(stderr, "  keyed %.0f pass %d src %d var %d ok %d d' %.1f marks %d keying %d\n", f, pass, SR[i], v, L2.ok,
                                      L2.dprime, L2.marks, morse_keying(x.data(), static_cast<int>(x.size()), L2));
                     if (L2.dprime <= K.d || !morse_keying(x.data(), static_cast<int>(x.size()), L2)) continue;
                     if (!quiet_gaps(x, h0 + WARM, L2, f, VC[v] + VS[v] - 1)) continue;
@@ -1252,8 +1253,59 @@ private:
                     for (size_t k = 0; k < x.size(); k++) K.on[k] = x[k] > thr;
                 }
         };
-        judge(std::max(first, t_ - static_cast<int64_t>(CAND_WINDOW_S / TICK_S) - WARM));
+        const int64_t hs = std::max(first, t_ - static_cast<int64_t>(CAND_WINDOW_S / TICK_S) - WARM);
+        judge(hs, 0);
+        // keyed in the short window, but too few marks in it to tell (a 3 WPM
+        // "M1" holds 3 at most in 3 s): the long one, when the pitch's line came
+        // and went CAND_MARKS times in its spectrum frames there (a tune's note
+        // at one pitch is one run). The long window costs its 8 s of observables
+        // per check: on every candidate it made the decoder 2.5 x slower. Not
+        // while the tone in use keys: a line keyed with it (its product with a
+        // weak sub-tone, 200 Hz up) passed in 8 s and took a 5 WPM ID over
+        // halfway, "?UN" for CQ8UN; a new pitch then shows in 3 s
+        const bool tone_keys = tone_ > 0 && src_ >= SRC_TONE && var_ >= 0 && lv_[src_][var_].ok;
+        const int64_t hl = std::max(first, t_ - static_cast<int64_t>(CAND_LONG_S / TICK_S) - WARM);
+        if (K.d <= 0 && !tone_keys && marks > 0 && marks < CAND_MARKS && hl < hs && frame_runs(f, hl + WARM) >= CAND_MARKS) judge(hl, 1);
         return K;
+    }
+    // the times the pitch's line came and went in the spectrum frames from
+    // tick `from` (in either view: the discriminator's while the carrier is
+    // held - without one it is noise -, the channel's sideband pair): on 9 dB
+    // over the pitch's 20 % quantile there for 3 frames or more (0.19 s: the
+    // long window is for keying too slow for the short one - its dots 0.24 s
+    // and longer; a fast ID's keying flickers in a harmonic's bins too)
+    int frame_runs(double f, int64_t from) const {
+        const int kf = static_cast<int>(std::lround(f / SBIN_HZ));
+        if (kf < 1 || kf + 2 >= NDB) return 0;
+        std::vector<const DFrame*> fr;
+        for (size_t i = 0; i < dfr_.size(); i++) {
+            const DFrame& x = dfr_[(dfp_ + i) % dfr_.size()];
+            if (x.t0 >= from) fr.push_back(&x);
+        }
+        if (fr.size() < 8) return 0;
+        int best = 0;
+        std::vector<float> lv, tmp;
+        for (int view = 0; view < 2; view++) {
+            lv.clear();
+            for (const DFrame* x : fr) lv.push_back(view == 0 && !carrier_held(x->t0, x->t0 + 16) ? -1.0f : frame_own(*x, view, kf));
+            tmp.clear();
+            for (float x : lv)
+                if (x >= 0) tmp.push_back(x);
+            if (tmp.size() < 8) continue;
+            const float on = 8.0f * quantile_f(tmp, 0.2) + 1e-30f;
+            int runs = 0, len = 0;
+            for (size_t i = 0; i <= lv.size(); i++) {
+                if (i < lv.size() && lv[i] > on) {
+                    len++;
+                    continue;
+                }
+                runs += len >= 3;
+                len = 0;
+            }
+            best = std::max(best, runs);
+        }
+        if (fdebug() && std::getenv("MORSE_RDEBUG")) std::fprintf(stderr, "  runs %.0f: %d\n", f, best);
+        return best;
     }
     // two keys alike: the same marks (over the ticks both cover)
     static double agreement(const Keyed& A, const Keyed& B) {
