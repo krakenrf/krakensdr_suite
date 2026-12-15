@@ -23495,10 +23495,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         satellite: here('explore.satellite.day', 'jpeg', {name: 'Satellite', bg: '#171c23'}),
         dark: here('explore.night', 'png8', {name: 'Night'}),
       }},
+    // USGS The National Map (2026-12-16, 🗺 OFFLINE MAPS): public domain - "Map services and data
+    // downloaded from The National Map are free and in the public domain. There are no restrictions"
+    // (usgs.gov FAQ); the US only. Both services' metadata: maxScale 9027.98 = zoom 16 ("visible to
+    // the 1:9,028 zoom scale"); credit as the services' copyrightText begins
+    usgs: {name: 'USGS The National Map (USA)',
+      offline: {pace: 0, max: 0, kb: 20, why: 'public domain, no restrictions'},
+      layers: {
+        topo: {name: 'Topo', max: 16, light: true, attr: mapA('https://www.usgs.gov/programs/national-geospatial-program/national-map', 'USGS The National Map'),
+               url: (z, x, y) => `https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/${z}/${y}/${x}`},
+        satellite: {name: 'Imagery', max: 16, bg: '#171c23', attr: 'USDA, ' + mapA('https://www.usgs.gov/programs/national-geospatial-program/national-map', 'USGS The National Map') + ': Orthoimagery',
+                    url: (z, x, y) => `https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/${z}/${y}/${x}`},
+      }},
     // offline (🗺 OFFLINE MAPS): saving a view is offered - its terms allow it (docs/dev/offline-maps.md
     // section 6): pace = ms between the starts of two tile requests (at most 2 at a time anyway),
     // max = an area's tile limit of its own (0: the receiver's), kb = the estimated KB per tile until
-    // the saved set has its own average. Absent: not offered (OFF_NO says why)
+    // the saved set has its own average, why = the terms' basis in a few words (the panel's tip).
+    // Absent: not offered (OFF_NO says why)
     custom: {name: 'Custom tile URL', key: {label: 'API key (fills {key} in the URL)', optional: true}, custom: true,
       offline: {pace: 0, max: 0, kb: 20},
       layers: {custom: {name: 'Custom', max: 19, url: (z, x, y, c) => mapMixedBlocked(c.cu.url) ? null : mapCustomUrl(c.cu.url, z, x, y, c.k)}}},
