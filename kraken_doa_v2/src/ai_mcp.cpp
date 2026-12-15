@@ -36,6 +36,7 @@
 #include "power.hpp"
 #include "updater.hpp"
 #include "submit.hpp"
+#include "offline_maps.hpp"
 #include "decimator_manager.hpp"
 #include "decoder_log.hpp"
 #include "decoder_log_names.hpp"
@@ -1206,6 +1207,11 @@ std::string cmd(const std::string& c) {
     if (submit::is_command(c))
         return "Refused: sending IQ recordings to KrakenRF is only for the user (the Recorder's Send IQ button) - the "
                "assistant may not do it";
+    // Offline maps: saving / deleting map areas is the page's Offline maps panel
+    // (offline_maps.cpp refuses every other caller too); GET_OFFMAP stays open
+    if (offmap::is_command(c) && c != "GET_OFFMAP")
+        return "Refused: saving, renaming or deleting offline map areas is only for the user (the page's Offline maps "
+               "panel) - the assistant may not do it";
     return ControlHandler::apply_command(c);
 }
 
