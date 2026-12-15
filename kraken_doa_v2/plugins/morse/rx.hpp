@@ -100,14 +100,20 @@ constexpr double BIN_HZ = static_cast<double>(FS) / NF;
 constexpr double SEARCH_HZ = 12000;  // carriers within +-this of the VFO centre
 constexpr int NS = 1024;             // channel spectrum (15.6 Hz bins, 64 ms)
 constexpr double SBIN_HZ = static_cast<double>(FS2) / NS;
-constexpr int WIN_TICKS = 1500;      // 6 s of key levels
+// the levels' statistics (the two levels, keyed or not) over the last 6 s;
+// the ticks kept (levels, carrier state) 10 s: a slow sender's transmission
+// is read again from its start when its tone or observable changes (at 3 WPM
+// the four marks a tone needs take 5 - 7 s; the 6 s kept lost the ID's first
+// letter - "E5WHV" for S5WHV at 4 WPM)
+constexpr int STAT_TICKS = 1500;
+constexpr int WIN_TICKS = 2500;
 constexpr int STATS_TICKS = 62;      // levels re-evaluated every 0.25 s
 constexpr int LA_TICKS = 64;         // decision lag (0.256 s)
 constexpr int MAX_CHANNELS = 8;
 constexpr double MIN_SEP_HZ = 400;   // carriers this close share a channel (its observables' filter: > 70 dB down from ~360 Hz)
 constexpr double BACKLOG_S = 1.0;
 constexpr double TONE_LO_HZ = 250, TONE_HI_HZ = 2700;
-constexpr int HIST_TICKS = 1000;     // the channel's kept samples: 4 s (rebuilding the observables at a new tone)
+constexpr int HIST_TICKS = 2250;     // the channel's kept samples: 9 s (rebuilding the observables at a new tone; a slow ID's first letters)
 constexpr double HIST_S = HIST_TICKS * TICK_S;
 
 using cf = std::complex<float>;
@@ -125,7 +131,7 @@ enum ModePick { PICK_AUTO = 0, PICK_CARRIER = 1, PICK_TONE = 2 };
 const char* morse_char(const std::string& code);   // ".-" -> "A", nullptr = not a character
 const char* morse_code(char c);                    // 'A' -> ".-", nullptr = none
 
-// the two levels of a key observable over the last WIN_TICKS
+// the two levels of a key observable over the last STAT_TICKS
 struct Levels {
     bool ok = false;                 // keyed: two levels far enough apart
     double hi = 0, lo = 0;           // dB
@@ -194,10 +200,14 @@ public:
     // clean words (no unknown letter, timing fit >= 75 %) in this transmission
     int clean_words() const { return clean_tx_; }
     // the observable began to see at tick t: a mark starting within `near`
-    // ticks of it is cut (its start may be missing)
-    void set_visible(int64_t t, int near) {
+    // ticks of it is cut (its start may be missing). gap: what came before
+    // t is unknown (the channel's start, a replay's) - the transmission's
+    // first word is cut unless a word gap at its own speed (known when the
+    // word ends) lies between t and it
+    void set_visible(int64_t t, int near, bool gap = false) {
         vis_t_ = t;
         vis_near_ = near;
+        vis_gap_ = gap;
     }
     // the transmission in progress ends now (its observable changes)
     void end_now(MorseEvents& ev) {
@@ -233,6 +243,7 @@ private:
     int64_t mute_e_ = -1;
     int64_t vis_t_ = -1000000;       // the observable sees from this tick
     int vis_near_ = 0;
+    bool vis_gap_ = false;
     bool cut_next_ = false;          // the next mark decoded is the transmission's first and touched it
     bool first_cut_ = false;         // the transmission's first mark touched where the observable began (no length of its own)
     int clean_tx_ = 0;

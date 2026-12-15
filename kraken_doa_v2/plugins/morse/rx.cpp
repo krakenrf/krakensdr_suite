@@ -70,7 +70,7 @@ constexpr double NARROW_DB = 8;      // ... and over its neighbourhood 60 - 125 
 constexpr double MIN_CONTRAST_DB = 4;
 constexpr double MIN_DPRIME = 4.5;   // the two levels' distance over their spread
 constexpr double MAX_RANGE_DB = 60;  // levels further under the peak count as that
-constexpr int MIN_MARKS = 3;         // marks in the 4 s window for a keyed observable
+constexpr int MIN_MARKS = 3;         // marks in the levels window (STAT_TICKS) for a keyed observable
 constexpr double MAX_MARK_S = 2.0;
 constexpr double CHAN_IDLE_S = 30 * 60;
 constexpr double REPLACE_IDLE_S = 30;
@@ -90,12 +90,17 @@ constexpr double LONG_UNITS = 6.5;
 constexpr double LONG_S = 1.8;
 constexpr double LONG_MIN_S = 0.3;
 // tones: a candidate pitch keys when, in its observables rebuilt over the
-// last CAND_WINDOW_S of kept samples, its levels are keyed (Levels.ok) with
-// >= CAND_MARKS marks <= CAND_MARK_S long and >= CAND_GAPS gaps <= CAND_GAP_S
-// between them (Morse at >= 4 WPM; a tune's 0.5 s notes at one pitch have
-// gaps of whole notes)
-constexpr double CAND_WINDOW_S = 3.0;
-constexpr double CAND_MARK_S = 0.9, CAND_GAP_S = 0.45;
+// last CAND_WINDOW_S of kept samples - or, failing that, the last
+// CAND_LONG_S -, its levels are keyed (Levels.ok) with >= CAND_MARKS marks
+// <= CAND_MARK_S long and >= CAND_GAPS gaps <= CAND_GAP_S between them, and
+// its gaps are quiet (quiet_gaps: what tells it from a tune). Invariant: four
+// marks of Morse at any speed of the range fit the long window (four dashes
+// at 2.5 WPM: 7.2 s), its dashes are marks (a dash at UMAX + 5 %, lengthened:
+// 1.7 s) and its gaps in a letter are short gaps (a dot at UMAX: 0.52 s). At
+// 3 s / 0.9 s / 0.45 s (>= 4 WPM) a 3 WPM ID never got its tone. The short
+// window first: what reads at >= 4 WPM is decided on the same evidence as before
+constexpr double CAND_WINDOW_S = 3.0, CAND_LONG_S = 8.0;
+constexpr double CAND_MARK_S = LONG_S, CAND_GAP_S = 0.6;
 constexpr int CAND_MARKS = 4, CAND_GAPS = 2;
 constexpr double CAND_RECHECK_S = 0.75;
 constexpr int CAND_CHECKS = 3;          // candidates checked per statistics pass
@@ -219,10 +224,12 @@ void MorseStream::restart() {
 
 void MorseStream::push(bool key, int64_t t, MorseEvents& ev) {
     if (curlen_ == 0) {
-        // the first tick: a mark already in progress is cut - it starts no transmission
+        // the first tick: a mark already in progress is cut - it starts no
+        // transmission, and what came before it is unknown
         cur_ = key;
         cur_a_ = t;
         curlen_ = 1;
+        if (key) set_visible(t, vis_near_, true);
         return;
     } else if (key == cur_) {
         curlen_++;
@@ -526,6 +533,15 @@ void MorseStream::flush_word(MorseEvents& ev) {
     w.word_u = t_word_;
     w.cut = word_cut_;
     word_cut_ = false;
+    // the transmission's first word, the observable seeing from less than a
+    // word gap (6 dots, as hard_near) before it: a mark before may be
+    // missing. Judged here, at its own speed: when the replay began the
+    // speed was unknown (0.4 s then) - at 3 WPM a replay that came 0.9 s
+    // before the second letter of "KK4DQ" (the first lost behind the
+    // samples kept) gave "K4DQ", named. END_S of silence is enough at any
+    // speed of the range: over a letter gap (3 dots at UMAX: 1.56 s), the
+    // word is whole (a word before it, if any, is another word)
+    if (!w.cut && vis_gap_ && w.a == tx_a_ && w.a - vis_t_ <= std::min(6 * unit_ + std::max(0.0, bias_), END_S / TICK_S)) w.cut = true;
     if (fdebug())
         std::fprintf(stderr, "WORD %s [%s] %.2f..%.2f unit %.1f bias %.1f q %.2f cut %d%s\n", w.text.c_str(), w.code.c_str(), w.a * TICK_S,
                      w.e * TICK_S, unit_, bias_, w.quality, w.cut, w.e > mute_e_ ? "" : " (muted)");
@@ -731,7 +747,7 @@ private:
 
 // the two levels of a window (oldest first; GATED values not counted) by
 // Otsu's threshold
-Levels levels_of(const float* v, int n, double min_dprime, double gate_db) {
+Levels levels_of(const float* v, int n, double min_dprime, double gate_db, int min_marks = MIN_MARKS) {
     Levels L;
     float vmin = 1e9f, vmax = -1e9f;
     int have = 0;
@@ -795,7 +811,7 @@ Levels levels_of(const float* v, int n, double min_dprime, double gate_db) {
     longest = std::max(longest, run);
     L.marks = marks;
     L.ok = L.contrast >= std::max(MIN_CONTRAST_DB, gate_db) && L.dprime >= min_dprime && L.p_on >= 0.03 && L.p_on <= 0.97 &&
-           marks >= MIN_MARKS && longest * TICK_S <= MAX_MARK_S;
+           marks >= min_marks && longest * TICK_S <= MAX_MARK_S;
     return L;
 }
 
@@ -1031,6 +1047,8 @@ private:
     int deb_n_ = 0, G_ = 2;
     int64_t last_d_ = -1;
     int64_t clean_until_ = -1;       // the end of the last transmission that read (its last mark): never decided again
+    int64_t given_until_ = -1;
+    bool tunes_pending_ = false;     // the tone changed while its levels were not valid: its tunes not looked for yet       // the end of the last transmission (its last mark): its words were given
     MorseStream ms_;
     // spectra: the channel's (carrier AFC, AM tone) and the discriminator's (FM tone)
     kfft_complex* sbuf_ = nullptr;
@@ -1048,7 +1066,8 @@ private:
     static constexpr int NDB = static_cast<int>(TUNE_HI_HZ / SBIN_HZ) + 2;
     // ... and the channel's own (RF) around its carrier, -NDB < k < NDB at r[k + NDB]
     struct DFrame { int64_t t0 = -1; float p[NDB] = {}; float r[2 * NDB] = {}; };
-    std::vector<DFrame> dfr_ = std::vector<DFrame>(static_cast<size_t>(CAND_WINDOW_S * FS2 / NS) + 4);
+    std::vector<DFrame> dfr_ = std::vector<DFrame>(static_cast<size_t>(CAND_LONG_S * FS2 / NS) + 4);
+    static constexpr int BG_FRAMES = static_cast<int>(CAND_WINDOW_S * FS2 / NS) + 4;   // the bins' background: the last 3.2 s of frames
     size_t dfp_ = 0;
     // the tone's own level in its marks (dB, per view) and the ticks a tune played
     double mark_db_[2] = {0, 0};
@@ -1120,13 +1139,38 @@ private:
         for (int s : {SRC_TONE, SRC_FM, SRC_SB}) tstart_[s] = first + WARM;
         stats_levels();
         choose();
-        // the tune's ticks found again for this tone, over the kept frames
-        // (oldest first); where a tune played kept from before them only (at
-        // the old tone this tone's marks and the gaps between them were
-        // "another note": a second fox's ID after the first's burst)
+        find_tunes();
+        if (src_ >= 0 && var_ >= 0 && lv_[src_][var_].ok) {
+            replay(tstart_[src_], HIST_TICKS);
+            was_ok_ = true;
+        } else {
+            // not valid yet (a slow ID's first mark is all the new tone has
+            // keyed): the old tone's transmission is over, and the new one is
+            // read from its first mark once the levels are valid (the replay
+            // of a key observable turning valid) - C's first dash was cut by
+            // the tone change and "CQ8UN" read "RQ8UN" at 5 WPM, named
+            ms_.end_now(ev);
+            was_ok_ = false;
+            tunes_pending_ = true;
+        }
+    }
+    // the tune's ticks found again for this tone, over the kept frames
+    // (oldest first); where a tune played kept from before them only (at
+    // the old tone this tone's marks and the gaps between them were
+    // "another note": a second fox's ID after the first's burst). Again
+    // when its levels turn valid if they were not at the tone change (no
+    // tune is found before: live_tune needs them) - else the replay read a
+    // 15 s tune's notes at the ID's pitch before it, "EEETEEEECQ8UN"
+    void find_tunes() {
+        tunes_pending_ = false;
         tune_.clear();
         mark_n_ = 0;
         pend_a_ = pend_e_ = -1000000;
+        // (all the frames kept - 8 s, as far as a replay reaches back for a
+        // slow ID's first marks. Over 3 s of frames, as kept before, a
+        // replay of 8 s read a tune's notes before a 5 WPM ID as its first
+        // letter, "SV6HN"; seen, the tune cuts that first ID by the tune /
+        // ID boundary rule, as at 10 - 15 WPM)
         int64_t f0 = t_;
         for (const auto& fr : dfr_)
             if (fr.t0 >= 0) f0 = std::min(f0, fr.t0);
@@ -1142,10 +1186,6 @@ private:
                 const DFrame& fr = dfr_[(dfp_ + i) % dfr_.size()];
                 if (fr.t0 >= 0) live_tune(fr);
             }
-        }
-        if (src_ >= 0 && var_ >= 0 && lv_[src_][var_].ok) {
-            replay(tstart_[src_], HIST_TICKS);
-            was_ok_ = true;
         }
     }
     int64_t first_kept_tick() const {
@@ -1179,43 +1219,100 @@ private:
     Keyed keyed_at(double f) const {
         Keyed K;
         const int64_t first = first_kept_tick();
-        const int64_t h0 = std::max(first, t_ - static_cast<int64_t>(CAND_WINDOW_S / TICK_S) - WARM);
-        const int n = static_cast<int>(t_ - (h0 + WARM));
-        if (n < 125) return K;
-        Obs o;
-        o.set_tone(f);
-        o.set_t(h0);
-        std::vector<float> a[3][NVAR];
-        for (auto& x : a)
-            for (auto& y : x) y.reserve(static_cast<size_t>(n));
-        TickOut out;
-        const size_t L = zh_.size();
         const int SR[3] = {SRC_TONE, SRC_FM, SRC_SB};
-        for (int64_t k = h0 * TICK; k < t_ * TICK; k++) {
-            if (!o.push(zh_[static_cast<size_t>(k % static_cast<int64_t>(L))], out)) continue;
-            const int64_t j = o.t() - 1;
-            if (j < h0 + WARM) continue;
-            for (int i = 0; i < 3; i++)
-                for (int v = 0; v < NVAR; v++)
-                    a[i][v].push_back(SR[i] == SRC_FM && !fm_valid(j, v) ? GATED : out.lvl[SR[i]][v]);
-        }
-        for (int i = 0; i < 3; i++)
-            for (int v = 0; v < NVAR; v++) {
-                if (!fits(v, 0)) continue;
-                const auto& x = a[i][v];
-                const Levels L2 = levels_of(x.data(), static_cast<int>(x.size()), MIN_DPRIME, gate_db_);
-                if (fdebug() && std::getenv("MORSE_RDEBUG"))
-                    std::fprintf(stderr, "  keyed %.0f src %d var %d ok %d d' %.1f marks %d keying %d\n", f, SR[i], v, L2.ok, L2.dprime, L2.marks,
-                                 morse_keying(x.data(), static_cast<int>(x.size()), L2));
-                if (L2.dprime <= K.d || !morse_keying(x.data(), static_cast<int>(x.size()), L2)) continue;
-                if (!quiet_gaps(x, h0 + WARM, L2, f, VC[v] + VS[v] - 1)) continue;
-                K.d = L2.dprime;
-                K.first = h0 + WARM;
-                const float thr = static_cast<float>(L2.lo + 0.5 * L2.contrast);
-                K.on.resize(x.size());
-                for (size_t k = 0; k < x.size(); k++) K.on[k] = x[k] > thr;
+        // the observables at f from tick h0 (WARM ticks to settle), judged over
+        // what follows; `marks`: the most marks a variant's levels held
+        int marks = 0;
+        auto judge = [&](int64_t h0, int pass) {
+            const int n = static_cast<int>(t_ - (h0 + WARM));
+            if (n < 125) return;
+            Obs o;
+            o.set_tone(f);
+            o.set_t(h0);
+            std::vector<float> a[3][NVAR];
+            for (auto& x : a)
+                for (auto& y : x) y.reserve(static_cast<size_t>(n));
+            TickOut out;
+            const size_t L = zh_.size();
+            for (int64_t k = h0 * TICK; k < t_ * TICK; k++) {
+                if (!o.push(zh_[static_cast<size_t>(k % static_cast<int64_t>(L))], out)) continue;
+                const int64_t j = o.t() - 1;
+                if (j < h0 + WARM) continue;
+                for (int i = 0; i < 3; i++)
+                    for (int v = 0; v < NVAR; v++)
+                        a[i][v].push_back(SR[i] == SRC_FM && !fm_valid(j, v) ? GATED : out.lvl[SR[i]][v]);
             }
+            for (int i = 0; i < 3; i++)
+                for (int v = 0; v < NVAR; v++) {
+                    if (!fits(v, 0)) continue;
+                    const auto& x = a[i][v];
+                    const Levels L2 = levels_of(x.data(), static_cast<int>(x.size()), MIN_DPRIME, gate_db_);
+                    marks = std::max(marks, L2.marks);
+                    if (fdebug() && std::getenv("MORSE_RDEBUG"))
+                        std::fprintf(stderr, "  keyed %.0f pass %d src %d var %d ok %d d' %.1f marks %d keying %d\n", f, pass, SR[i], v, L2.ok,
+                                     L2.dprime, L2.marks, morse_keying(x.data(), static_cast<int>(x.size()), L2));
+                    if (L2.dprime <= K.d || !morse_keying(x.data(), static_cast<int>(x.size()), L2)) continue;
+                    if (!quiet_gaps(x, h0 + WARM, L2, f, VC[v] + VS[v] - 1)) continue;
+                    K.d = L2.dprime;
+                    K.first = h0 + WARM;
+                    const float thr = static_cast<float>(L2.lo + 0.5 * L2.contrast);
+                    K.on.resize(x.size());
+                    for (size_t k = 0; k < x.size(); k++) K.on[k] = x[k] > thr;
+                }
+        };
+        const int64_t hs = std::max(first, t_ - static_cast<int64_t>(CAND_WINDOW_S / TICK_S) - WARM);
+        judge(hs, 0);
+        // nothing keyed in the short window, and too few marks in it to tell:
+        // the long one - when the pitch's line came and went CAND_MARKS times
+        // in its spectrum frames there, each time for a slow mark (a tune's
+        // note at one pitch is one run). The long window costs its 8 s of
+        // observables per check: on every candidate it made the decoder 2.5 x slower.
+        // Not while the tone in use keys: a line keyed with it (its product
+        // with a weak sub-tone, 200 Hz up) passed in 8 s and took a 5 WPM ID
+        // over halfway, "?UN" for CQ8UN; a new pitch then shows in 3 s
+        const bool tone_keys = tone_ > 0 && src_ >= SRC_TONE && var_ >= 0 && lv_[src_][var_].ok;
+        const int64_t hl = std::max(first, t_ - static_cast<int64_t>(CAND_LONG_S / TICK_S) - WARM);
+        if (K.d <= 0 && !tone_keys && marks < CAND_MARKS && hl < hs && frame_runs(f, hl + WARM) >= CAND_MARKS) judge(hl, 1);
         return K;
+    }
+    // the times the pitch's line came and went in the spectrum frames from
+    // tick `from` (in either view: the discriminator's while the carrier is
+    // held - without one it is noise -, the channel's sideband pair): on 9 dB
+    // over the pitch's 20 % quantile there for 3 frames or more (0.19 s: the
+    // long window is for keying too slow for the short one - its dots 0.24 s
+    // and longer; a fast ID's keying flickers in a harmonic's bins too)
+    int frame_runs(double f, int64_t from) const {
+        const int kf = static_cast<int>(std::lround(f / SBIN_HZ));
+        if (kf < 1 || kf + 2 >= NDB) return 0;
+        std::vector<const DFrame*> fr;
+        for (size_t i = 0; i < dfr_.size(); i++) {
+            const DFrame& x = dfr_[(dfp_ + i) % dfr_.size()];
+            if (x.t0 >= from) fr.push_back(&x);
+        }
+        if (fr.size() < 8) return 0;
+        int best = 0;
+        std::vector<float> lv, tmp;
+        for (int view = 0; view < 2; view++) {
+            lv.clear();
+            for (const DFrame* x : fr) lv.push_back(view == 0 && !carrier_held(x->t0, x->t0 + 16) ? -1.0f : frame_own(*x, view, kf));
+            tmp.clear();
+            for (float x : lv)
+                if (x >= 0) tmp.push_back(x);
+            if (tmp.size() < 8) continue;
+            const float on = 8.0f * quantile_f(tmp, 0.2) + 1e-30f;
+            int runs = 0, len = 0;
+            for (size_t i = 0; i <= lv.size(); i++) {
+                if (i < lv.size() && lv[i] > on) {
+                    len++;
+                    continue;
+                }
+                runs += len >= 3;
+                len = 0;
+            }
+            best = std::max(best, runs);
+        }
+        if (fdebug() && std::getenv("MORSE_RDEBUG")) std::fprintf(stderr, "  runs %.0f: %d\n", f, best);
+        return best;
     }
     // two keys alike: the same marks (over the ticks both cover)
     static double agreement(const Keyed& A, const Keyed& B) {
@@ -1233,7 +1330,13 @@ private:
     // else sounds (a tune's other notes do; Morse's gaps carry nothing but the
     // sub-tone). From the discriminator's spectra: frames wholly in a gap
     // between two marks, at least QUIET_FRAMES of them, most without another
-    // line within BUSY_DB of the pitch's own marks (and clear of the noise)
+    // line within BUSY_DB of the pitch's own marks (and clear of the noise).
+    // Fast keying's gaps hold no whole frame (a 64 ms frame and its margins
+    // are 80 ms; letter gaps at 31 WPM 116 ms): fewer than QUIET_FRAMES whole
+    // ones are topped up with frames between two marks that hold both marks
+    // and gaps (mostly one gap) - in the discriminator only, clear of the
+    // tone's keying splatter (as live_tune judges a partial frame). Without them a single
+    // word at 31 WPM got no tone in 2 of 6 runs (one whole gap frame)
     bool quiet_gaps(const std::vector<float>& lv, int64_t first, const Levels& L, double f, int span) const {
         const float thr = static_cast<float>(L.lo + 0.5 * L.contrast);
         const int n = static_cast<int>(lv.size());
@@ -1250,47 +1353,69 @@ private:
             if (lv[static_cast<size_t>(k)] > thr) nxt = k;
             next_on[static_cast<size_t>(k)] = nxt;
         }
-        std::vector<const DFrame*> mf, gf;
+        std::vector<const DFrame*> mf, gf, pf;
         for (const auto& fr : dfr_) {
             if (fr.t0 < 0) continue;
             const int64_t a = fr.t0 + sh - 2 - first, e = fr.t0 + 16 + sh + 2 - first;
             if (a < 0 || e > n) continue;
-            bool on = true, off = true;
+            bool on = true, off = true, gated = false;
             for (int64_t k = a; k < e; k++) {
                 const float x = lv[static_cast<size_t>(k)];
-                if (x <= GATED) on = off = false;
+                if (x <= GATED) on = off = false, gated = true;
                 else if (x > thr) off = false;
                 else on = false;
             }
             if (on) mf.push_back(&fr);
-            if (off && a - prev_on[static_cast<size_t>(a)] <= span_t && next_on[static_cast<size_t>(e - 1)] - (e - 1) <= span_t)
-                gf.push_back(&fr);
+            const bool between = a - prev_on[static_cast<size_t>(a)] <= span_t && next_on[static_cast<size_t>(e - 1)] - (e - 1) <= span_t;
+            if (off && between) gf.push_back(&fr);
+            // a partial frame: mostly one gap (half its ticks or more, in one
+            // piece - not a note's level flickering), a mark before and after it
+            else if (!on && !off && !gated && between) {
+                int offn = 0, pieces = 0;
+                bool was = false;
+                for (int64_t k = a; k < e; k++) {
+                    const bool g = lv[static_cast<size_t>(k)] <= thr;
+                    offn += g;
+                    pieces += g && !was;
+                    was = g;
+                }
+                if (pieces == 1 && 2 * offn >= e - a) pf.push_back(&fr);
+            }
         }
-        if (mf.empty() || static_cast<int>(gf.size()) < QUIET_FRAMES || kf + 2 >= NDB) {
-            if (fdebug()) std::fprintf(stderr, "  quiet %.0f: marks %zu gaps %zu: too few frames\n", f, mf.size(), gf.size());
+        const int whole = static_cast<int>(gf.size());
+        if (whole >= QUIET_FRAMES) pf.clear();
+        if (mf.empty() || whole + static_cast<int>(pf.size()) < QUIET_FRAMES || kf + 2 >= NDB) {
+            if (fdebug()) std::fprintf(stderr, "  quiet %.0f: marks %zu gaps %zu+%zu: too few frames\n", f, mf.size(), gf.size(), pf.size());
             return false;
         }
-        int busy_d = 0, busy_r = 0;
+        int busy_d = 0, busy_r = 0, busy_p = 0;
         std::string dl;
         for (int view = 0; view < 2; view++) {
             std::vector<float> pm;
             for (const DFrame* fr : mf) pm.push_back(frame_own(*fr, view, kf));
             const float mark = median_f(pm) * std::pow(10.0f, static_cast<float>(-BUSY_DB[view] / 10));
             const std::vector<float> bg = frame_bg(view, kf);
-            int& busy = view ? busy_r : busy_d;
-            for (const DFrame* fr : gf) {
-                const float other = frame_other(*fr, view, kf, bg);
-                busy += other >= mark;
-                char t[32];
-                std::snprintf(t, sizeof t, " %.0f", db(other) - db(mark));
-                dl += t;
+            for (int part = 0; part < 2; part++) {
+                if (part == 1 && view == 1) break;   // the channel's spectrum: whole gaps only (the tone's products next to its marks)
+                int& busy = part ? busy_p : view ? busy_r : busy_d;
+                for (const DFrame* fr : part ? pf : gf) {
+                    const float other = frame_other(*fr, view, kf, bg, part == 1);
+                    busy += other >= mark;
+                    char t[32];
+                    std::snprintf(t, sizeof t, " %.0f", db(other) - db(mark));
+                    dl += t;
+                }
             }
             dl += " |";
         }
         if (fdebug())
-            std::fprintf(stderr, "  quiet %.0f: marks %zu gaps %zu busy %d/%d:%s\n", f, mf.size(), gf.size(), busy_d, busy_r, dl.c_str());
-        const int gaps = static_cast<int>(gf.size());
-        return 2 * busy_d < gaps && 2 * busy_r < gaps;
+            std::fprintf(stderr, "  quiet %.0f: marks %zu gaps %zu+%zu busy %d/%d/%d:%s\n", f, mf.size(), gf.size(), pf.size(), busy_d, busy_r,
+                         busy_p, dl.c_str());
+        // each kind on its own: a partial frame holds part of a mark - a
+        // pitch keyed along with another (a sub-tone's product 393 Hz from
+        // the tone) shows that other line there, its whole gap frames are silent
+        const int np = static_cast<int>(pf.size());
+        return (whole == 0 || (2 * busy_d < whole && 2 * busy_r < whole)) && (np == 0 || 2 * busy_p < np);
     }
     // the spectra's frames: view 0 the discriminator's (FM: the notes
     // themselves), 1 the channel's (the notes' sidebands - clearer below FM's
@@ -1336,7 +1461,8 @@ private:
         // A2A carrier's tracker drops out, and MOE at 33 dBHz went unread)
         std::vector<const DFrame*> use;
         for (const auto& fr : dfr_)
-            if (fr.t0 >= 0 && (!view || kc <= 0 || carrier_held(fr.t0, fr.t0 + 16))) use.push_back(&fr);
+            if (fr.t0 >= 0 && fr.t0 > t_ - BG_FRAMES * FRAME_TICKS && (!view || kc <= 0 || carrier_held(fr.t0, fr.t0 + 16)))
+                use.push_back(&fr);
         for (int k = lo; k < NDB; k++) {
             if (frame_skip(k, kf, kc)) continue;
             col.clear();
@@ -1678,7 +1804,7 @@ private:
                 // (a fail counts once the pitch's kept samples cover the window:
                 // an A2A fox at 33 dBHz failed thrice in its first 2.5 s and was
                 // looked at again only after 4.5 s more)
-                if (t_ - c.first >= static_cast<int64_t>(CAND_WINDOW_S / TICK_S)) c.fails++;
+                if (t_ - c.first >= static_cast<int64_t>(CAND_LONG_S / TICK_S)) c.fails++;
                 continue;
             }
             if (k.d > best.d) {
@@ -1750,7 +1876,7 @@ private:
 
     // the key at level index d -> debounce -> the Morse stream
     void decide(int64_t d) {
-        if (d == 0) ms_.set_visible(0, hard_near());
+        if (d == 0) ms_.set_visible(0, hard_near(), true);
         // the carrier came up: a tone observable sees from here (nothing was sent
         // before) - when the carrier is held through the marks (its last burst
         // HELD_S or longer); a carrier keyed with the tone starts each mark
@@ -1806,6 +1932,7 @@ private:
         // or more later: a second fox keying up in that time on another pitch
         // was replayed from there at its pitch, its first letter lost)
         if (was && !ms_.in_tx() && clean > 0) clean_until_ = std::min(d, ev.tx_e + G_ - 1);
+        if (was && !ms_.in_tx() && ev.tx_e >= 0) given_until_ = std::max(given_until_, std::min(d, ev.tx_e + G_ - 1));
         last_d_ = d;
     }
     // a word gap: a mark this close to where the observable began to see may have lost its start
@@ -1820,13 +1947,15 @@ private:
     void replay(int64_t from_tick, int64_t back = REPLAY_TICKS, int64_t mute = -1) {
         if (last_d_ < 0) return;
         const int64_t from = std::max({from_tick, last_d_ - back, t_ - WIN_TICKS + 1, clean_until_ + 1, int64_t(0)});
+        // (from the end of a transmission that read: what came before is known)
+        const bool unknown_before = from != clean_until_ + 1;
         if (from > last_d_) return;
         if (fdebug())
             std::fprintf(stderr, "REPLAY ch%d %.2f .. %.2f src %d var %d\n", serial_, from * TICK_S, last_d_ * TICK_S, src_, var_);
         ms_.abort(ev);
         ms_.restart();
         ms_.mute_until(mute);
-        ms_.set_visible(from, hard_near());
+        ms_.set_visible(from, hard_near(), unknown_before);
         raw_ = deb_ = false;
         deb_n_ = 0;
         const int64_t to = last_d_;
@@ -1842,7 +1971,7 @@ private:
     // the window of an observable (oldest first): the FM observable only where
     // its carrier was up; a tone's not where a tune played (its long notes are no marks)
     int window(int s, int v, std::vector<float>& buf) const {
-        const int64_t from = std::max<int64_t>(tstart_[s], t_ - WIN_TICKS);
+        const int64_t from = std::max<int64_t>(tstart_[s], t_ - STAT_TICKS);
         buf.clear();
         int valid = 0;
         for (int64_t k = from; k < t_; k++) {
@@ -1859,9 +1988,9 @@ private:
         // the tune's ticks in the window
         std::fill(tmask_.begin(), tmask_.end(), 0);
         for (const auto& tn : tune_)
-            for (int64_t k = std::max(tn.first, t_ - WIN_TICKS); k < std::min(tn.second, t_); k++) tmask_[static_cast<size_t>(k % WIN_TICKS)] = 1;
+            for (int64_t k = std::max(tn.first, t_ - STAT_TICKS); k < std::min(tn.second, t_); k++) tmask_[static_cast<size_t>(k % WIN_TICKS)] = 1;
         std::vector<float> buf;
-        buf.reserve(WIN_TICKS);
+        buf.reserve(STAT_TICKS);
         for (int s = 0; s < NSRC; s++) {
             const bool avail = (s == SRC_CARRIER || tone_ > 0) && t_ - tstart_[s] >= 100;
             // the shortest smoothing nearly as clear as the clearest: longer
@@ -1873,8 +2002,13 @@ private:
                 // the observable in use stays valid down to a lower clarity (no switching back and forth)
                 if (avail) {
                     window(s, v, buf);
-                    lv_[s][v] = levels_of(buf.data(), static_cast<int>(buf.size()),
-                                          s == src_ && v == var_ ? 0.75 * MIN_DPRIME : MIN_DPRIME, gate_db_);
+                    // (and down to one mark fewer: at 3 WPM the first two
+                    // dashes of a Z fill the window's 6 s with two marks once
+                    // the tune before them leaves it - the levels went invalid
+                    // inside the second dash and cut it, Z read as "MI")
+                    const bool in_use = s == src_ && v == var_;
+                    lv_[s][v] = levels_of(buf.data(), static_cast<int>(buf.size()), in_use ? 0.75 * MIN_DPRIME : MIN_DPRIME, gate_db_,
+                                          in_use ? MIN_MARKS - 1 : MIN_MARKS);
                 } else {
                     lv_[s][v] = Levels();
                 }
@@ -1904,7 +2038,7 @@ private:
     }
     // correlation of two observables' levels (variant 1) over the window (where both count)
     double corr(int a, int b) const {
-        const int64_t from = std::max({tstart_[a], tstart_[b], t_ - WIN_TICKS});
+        const int64_t from = std::max({tstart_[a], tstart_[b], t_ - STAT_TICKS});
         double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
         int64_t n = 0;
         for (int64_t k = from; k < t_; k++) {
@@ -1932,7 +2066,19 @@ private:
         auto score = [&](int s, int v) { return lv_[s][v].dprime * (s == SRC_FM ? 1.25 : 1.0); };
         // between transmissions, or in one that has read no clean word yet:
         // another observable 1.2 x clearer (a separate "two bad words in a
-        // row" clause, BAD_WORDS, changed no test in either round - deleted)
+        // row" clause, BAD_WORDS, changed no test in either round - deleted).
+        // Inside a transmission only when it can be read again from its start
+        // (the replay reaches back as far as the ticks kept): a slow sender's
+        // ID is one word that takes up to 25 s at 3 WPM - a switch late in it
+        // replayed from the middle and lost its first letters ("E5WHV" for
+        // S5WHV at 4 WPM)
+        const bool mid = cur_ok && ms_.in_tx();
+        // (or as far back as the observable in use sees: a switch at the
+        // channel's start, MOE at 10 WPM, is no loss)
+        auto reaches = [&](int s) {
+            const int64_t from = std::max({tstart_[s], t_ - WIN_TICKS + 1, clean_until_ + 1});
+            return from <= ms_.tx_start() - hard_near() - 2 || from <= tstart_[src_];
+        };
         if (!cur_ok || !ms_.in_tx() || ms_.clean_words() == 0) {
             int bs = -1, bvv = -1;
             for (int s = 0; s < NSRC; s++) {
@@ -1941,7 +2087,8 @@ private:
                 if (!lv_[s][v].ok) continue;
                 if (bs < 0 || score(s, v) > score(bs, bvv)) bs = s, bvv = v;
             }
-            if (bs >= 0 && (!cur_ok || !allowed(src_) || score(bs, bvv) > 1.2 * score(src_, var_))) {
+            if (bs >= 0 && (!cur_ok || !allowed(src_) || score(bs, bvv) > 1.2 * score(src_, var_)) &&
+                (!mid || !allowed(src_) || reaches(bs))) {
                 ws = bs;
                 wv = bvv;
             }
@@ -1979,15 +2126,53 @@ private:
         // starting inside the ID's first dash lost it, one starting after a
         // Farnsworth sender's word gaps split its next word's letters)
         if (ok_now && ((!was_ok_ && !ms_.in_tx()) || ((src_ != s0 || var_ != v0) && ms_.clean_words() == 0))) {
+            // (and back to END_S before where its keying began - at 3 WPM
+            // the three marks that make the levels valid take up to 5 s, and
+            // the first was lost behind REPLAY_TICKS; what ended before that
+            // keying was given already. Not further: 3.6 s before it a 15 s
+            // tune's notes at the ID's pitch were read into it, "?NECQ8UN")
+            if (tunes_pending_ && src_ >= SRC_TONE) find_tunes();
             int64_t back = REPLAY_TICKS, mute = -1;
+            const int64_t ks = keying_start();
+            if (ks >= 0 && last_d_ >= 0) {
+                back = std::max(back, last_d_ - (ks - static_cast<int64_t>(END_S / TICK_S) - 10));
+                // (nor the words of a transmission that ended: a cut ID's
+                // tail was given again, "LUN" and "DUN" after CQ8UN)
+                mute = std::max(ks - 1, given_until_ + MUTE_SLACK);
+            }
             if (ms_.in_tx() && last_d_ >= 0) {
                 back = std::max(back, last_d_ - (ms_.tx_start() - hard_near() - 2));
                 // (+ MUTE_SLACK: another variant's smoothing moves a mark's end a few ticks)
-                if (ms_.tx_word_end() >= 0) mute = ms_.tx_word_end() + MUTE_SLACK;
+                if (ms_.tx_word_end() >= 0) mute = std::max(mute, ms_.tx_word_end() + MUTE_SLACK);
             }
             replay(tstart_[src_], back, mute);
         }
         was_ok_ = ok_now;
+    }
+
+    // where the key observable's keying began (-1: none): its marks (at the
+    // levels' middle) back from the last decided tick through gaps under
+    // END_S (a gap that long ends a transmission), within the levels'
+    // window, not into a tune (it ends a transmission too)
+    int64_t keying_start() const {
+        if (src_ < 0 || var_ < 0 || last_d_ < 0) return -1;
+        const Levels& L = lv_[src_][var_];
+        const float thr = static_cast<float>(L.lo + 0.5 * L.contrast);
+        const int64_t lo = std::max<int64_t>(tstart_[src_], t_ - STAT_TICKS);
+        const int64_t gmax = static_cast<int64_t>(END_S / TICK_S);
+        int64_t start = -1, gap = 0;
+        for (int64_t d = std::min(last_d_, t_ - 1); d >= lo; d--) {
+            if (src_ != SRC_CARRIER && in_tune(d)) break;
+            float x = wdb_[src_][var_][static_cast<size_t>(d % WIN_TICKS)];
+            if (src_ == SRC_FM && !fm_valid(d, var_)) x = GATED;
+            if (x > GATED && x > thr) {
+                start = d;
+                gap = 0;
+            } else if (start >= 0 && ++gap > gmax) {
+                break;
+            }
+        }
+        return start;
     }
 
     // --- the carrier: up / down, segments ------------------------------------

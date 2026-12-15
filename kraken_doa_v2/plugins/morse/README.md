@@ -39,15 +39,19 @@ ignores anything beyond it (the resampler's images of a strong carrier).
 | A2A | AM: a continuous carrier with the AF tone keyed, or the carrier keyed together with the tone (ARDF on 2 m) | the tone's sidebands, detected coherently against the carrier |
 | FM MCW | FM with a keyed AF tone (the CW ID of FM fox transmitters), also between the notes of a tune and over a CTCSS sub-tone | the discriminator's tone, or its sideband pair when too weak for the discriminator |
 
-Speed 4 - 50 WPM, found by itself from the marks (dot = u + b, dash = 3u +
+Speed 3 - 50 WPM, found by itself from the marks (dot = u + b, dash = 3u +
 b, the gap in a letter u - b: the detector's lengthening b cancels out), also
-for codes of one mark kind (MO is all dashes, MO5 has five dots). Letter and
+for codes of one mark kind (MO is all dashes, MO5 has five dots). Each
+transmission is read at its own speed: a fox that sends its next ID at
+another speed (a PicCon controller set anywhere from 3 to 31 WPM) is read
+as if heard for the first time, and the table shows the speed of the ID
+read last. Letter and
 word gaps follow the sender, including Farnsworth timing (letters fast,
 gaps stretched - tested from 18/8 to 20/5 WPM: the gaps are learned from the
 first word or two, and a word gap of several seconds doesn't end the
 transmission). Hand keying with +-12 % timing jitter reads cleanly. Repeater
 IDs (FM, once per ID, 10 - 20 WPM) and PicCon-style fox / beacon
-controllers (FM MCW, 5 - 20 WPM, with or without Farnsworth) are covered -
+controllers (FM MCW, 3 - 31 WPM, with or without Farnsworth) are covered -
 results below.
 
 **FM foxes with a tune** (a PicCon-style controller keying a handheld FM

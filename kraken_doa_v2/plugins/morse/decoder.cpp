@@ -7,7 +7,7 @@
 // tone - ARDF 2 m, IARU Region 1 ARDF Rules Part B T2.8, 70 - 80 % depth),
 // FM with a keyed AF tone (the "MCW" ID of FM fox transmitters). rx.cpp finds
 // the carriers in the 32 kHz VFO, keys each on its carrier or on its tone,
-// and reads the Morse at any speed from 4 to 50 WPM.
+// and reads the Morse at any speed from 3 to 50 WPM.
 //
 // ARDF (Rules Part B 28.2, S6.3 - S6.4): the finish beacon sends "MO"
 // continuously; transmitters 1 - 5 send MOE, MOI, MOS, MOH, MO5 in turn on one
@@ -1453,7 +1453,7 @@ KRAKEN_PLUGIN(MorseDecoder, {.id = "morse",
                              .name = "Morse code / ARDF foxes (CW, MCW)",
                              .category = "Amateur radio",
                              .description = "Morse code from every keyed carrier (A1A) or keyed AF tone (A2A / MCW on AM "
-                                            "or FM) in the VFO, 4 - 50 WPM, the speed found by itself. ARDF transmitters "
+                                            "or FM) in the VFO, 3 - 50 WPM, the speed found by itself. ARDF transmitters "
                                             "are named by their IARU codes - MOE, MOI, MOS, MOH, MO5 (foxes 1 - 5), MO (finish "
                                             "beacon), S (spectator) - with their on-air times, cycle (classic 5 x 60 s, "
                                             "sprint 5 x 12 s) and when each is due next; other transmitters by the callsign "
