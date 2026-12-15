@@ -403,6 +403,8 @@ struct Engine::Impl {
     std::map<int64_t, uint8_t> hdr_t;
     int last_hdr = -1, verified_hdr = -1;
     int64_t hdr_last_T = INT64_MIN;                  // newest sub-frame with an NMA header (OSNMA on any satellite)
+    std::array<int64_t, MAX_SVID + 1> osn_last{};    // per satellite: its newest sub-frame with OSNMA
+    int nokey_pkid = -1;                             // a complete DSM-KROOT waits for this PKID's public key
     // per satellite, page by page (sends_osnma): its newest page with a non-zero OSNMA field, the
     // nominal pages since with a zero one
     std::array<int64_t, MAX_SVID + 1> osn_page_t{};
@@ -450,6 +452,7 @@ struct Engine::Impl {
         }
         roots.clear();
         for (const MerkleRoot& r : cfg.roots) roots.push_back({r, true});
+        osn_last.fill(INT64_MIN);
         osn_page_t.fill(INT64_MIN);
         sv_newest.fill(INT64_MIN);
         sv_rx.fill(NAN);
@@ -713,6 +716,7 @@ struct Engine::Impl {
                     if ((held >> j) & 1u) withheld_slot[j]++;
             }
             if (miss & ~s.seen) cnt[C_sf_lost]++;
+            osn_last[static_cast<size_t>(sv)] = T;
             if (!complete && !cfg.partial_subframes) continue;
             use[sv] = true;
             nos++;
@@ -1003,6 +1007,7 @@ struct Engine::Impl {
                 return true;
             }
         pks.push_back(p);
+        if (nokey_pkid == pkid) nokey_pkid = -1;
         emit(Ev::PkrVerified, T, 0, 0, -1, pkid,
              fmt("%s verified: new public key PKID %d (%s, Merkle leaf %d, root %d)", src, pkid,
                  npkt == 3 ? "ECDSA P-521" : "ECDSA P-256", mid, root));
@@ -1062,6 +1067,7 @@ struct Engine::Impl {
             if (p.pkid == pkid && roots[static_cast<size_t>(p.root)].live) keys.push_back(p);
         if (keys.empty()) {
             cnt[C_kroot_wait]++;
+            nokey_pkid = pkid;
             if (!((nokey_told >> pkid) & 1u)) {
                 nokey_told = static_cast<uint16_t>(nokey_told | (1u << pkid));
                 emit(Ev::KrootNoKey, T, 0, 0, -1, pkid, fmt("DSM-KROOT (DSM ID %d) needs public key PKID %d: waiting for its DSM-PKR", id, pkid));
@@ -1805,6 +1811,31 @@ struct Engine::Impl {
         s.kroot_fail = cnt[C_kroot_fail];
         s.pkr_ok = cnt[C_pkr_ok];
         s.pkr_fail = cnt[C_pkr_fail];
+        // what is being collected: per DSM its blocks with every byte, the count block 0 gives
+        double best_k = -1, best_p = -1;
+        for (int id = 0; id < 16; id++) {
+            const Dsm& d = dsm[static_cast<size_t>(id)];
+            if (!d.any()) continue;
+            const bool pkr = id >= 12;
+            int nb = 0, full = 0;
+            for (int i = 0; i < d.nc[0]; i++)
+                if (d.c[0][i].valid & 1u) nb = std::max(nb, pkr ? nbdp_blocks(d.c[0][i].b[0] >> 4) : nbdk_blocks(d.c[0][i].b[0] >> 4));
+            for (int b = 0; b < (nb ? nb : 16); b++)
+                for (int i = 0; i < d.nc[b]; i++)
+                    if (d.c[b][i].valid == 0x1FFF) { full++; break; }
+            const double score = full + (nb ? 0.5 : 0);
+            if (pkr ? score > best_p : score > best_k) {
+                (pkr ? best_p : best_k) = score;
+                (pkr ? s.pkr_blocks : s.kroot_blocks) = full;
+                (pkr ? s.pkr_nb : s.kroot_nb) = nb;
+            }
+        }
+        bool have_key = false;
+        for (const Pk& p : pks) have_key = have_key || p.pkid == nokey_pkid;
+        s.kroot_wait_pkid = have_key ? -1 : nokey_pkid;
+        for (int sv = 1; sv <= MAX_SVID; sv++)
+            if (osn_last[static_cast<size_t>(sv)] != INT64_MIN && last_sf - osn_last[static_cast<size_t>(sv)] <= 600) s.sv_osnma_10min++;
+        s.osnma_sf = hdr_last_T == INT64_MIN ? -1 : hdr_last_T;
         return s;
     }
 

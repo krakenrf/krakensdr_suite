@@ -342,7 +342,14 @@ to the other files in this folder (index: `README.md` here, or the table in
   expires after 15 min of headers with another CID (`hdr_last_T - last_hdr`),
   not 15 min without OSNMA; a verified DSM-KROOT repeat re-applies a chain
   that is gone (`has_chain`) - before 2026-12-16 a sky with one OSNMA sender
-  lost the chain for good ("stale · chain -1" with tags verified)
+  lost the chain for good ("stale · chain -1" with tags verified). The
+  "OSNMA" fact says what it waits for, with progress (`Summary::kroot_blocks /
+  kroot_nb / kroot_wait_pkid / pkr_blocks / pkr_nb / sv_osnma_10min /
+  osnma_sf`): without a key, the next DSM-PKR window (30 min every 6 h from
+  00:00 GST, [SIS] 5.4) and the time left. `sends_osnma(ctx, prn)` /
+  `osnma_needs_data(ctx)` (nav_inav.hpp) are for the receiver's slot choice.
+  A verified public key doesn't survive a process restart: the SDK has no
+  state store (README *Limits*, a possible host feature)
 - Generator `tools/gnss_gen.cpp` (+ `gen_<sys>.hpp`, one translation unit
   including the plugin's sources; prebuilt into tools/build by the Windows
   plugins Makefile): `--sky NAME:az:el[:cn0]` (orbits built through those
