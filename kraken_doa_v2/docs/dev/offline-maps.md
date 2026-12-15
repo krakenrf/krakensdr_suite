@@ -93,7 +93,11 @@ receiver (`src/offline_maps.cpp`) and the page (`kraken_doa.html`,
   stays what other MBTiles readers expect.
 - A managed file is an ordinary MBTiles file (QGIS opens it): tables
   `metadata` and `tiles` (+ the unique index) as in the spec, metadata
-  `name`, `format` (the first stored tile's; `png` until then), `minzoom`,
+  `name`, `format` (the first stored tile's; `png` until then - a source
+  that mixes kinds, as USGS Topo does (PNG at the lowest zooms, JPEG
+  below), keeps the first one's name there; every tile is served with the
+  type of its own bytes, so only an outside reader that trusts `format`
+  could mind), `minzoom`,
   `maxzoom`, `bounds`, `attribution`, `type` = `baselayer`, plus our own
   keys `kraken_offmap` = `1` (what makes a set managed), `kraken_light`,
   `kraken_bg`, and our own tables `kraken_areas`, `kraken_none`.
@@ -320,7 +324,8 @@ Rules added by the review (2026-12-16):
   pattern is not a gate (the first one was passed by a backslash, a
   percent-encoded dot, a full-width letter). The check runs when Save is
   offered, when the area is made, and before every single request.
-  Requests are made with `redirect: 'error'`: a server that passes
+  Requests are made with `redirect: 'manual'` (as built: with `'error'` a
+  redirect can't be told from a network failure): a server that passes
   requests on is not followed (it could lead to a forbidden host), the run
   stops and says that the final address is needed. This gate stops
   mistakes and casual misuse; an address literal or a private proxy of a
