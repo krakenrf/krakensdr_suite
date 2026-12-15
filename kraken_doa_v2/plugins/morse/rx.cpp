@@ -1938,11 +1938,11 @@ private:
     // the key observable just became valid (or a new tone): the last seconds
     // decided again with its levels (a transmission's first marks came before
     // the levels knew there was a signal)
-    void replay(int64_t from_tick, int64_t back = REPLAY_TICKS, int64_t mute = -1) {
+    void replay(int64_t from_tick, int64_t back = REPLAY_TICKS, int64_t mute = -1, int64_t known = -1) {
         if (last_d_ < 0) return;
         const int64_t from = std::max({from_tick, last_d_ - back, t_ - WIN_TICKS + 1, clean_until_ + 1, int64_t(0)});
-        // (from the end of a transmission that read: what came before is known)
-        const bool unknown_before = from != clean_until_ + 1;
+        // (from the end of a transmission that read, or of a tune: what came before is known)
+        const bool unknown_before = from != clean_until_ + 1 && from != known;
         if (from > last_d_) return;
         if (fdebug())
             std::fprintf(stderr, "REPLAY ch%d %.2f .. %.2f src %d var %d\n", serial_, from * TICK_S, last_d_ * TICK_S, src_, var_);
@@ -2126,9 +2126,10 @@ private:
             // keying was given already. Not further: 3.6 s before it a 15 s
             // tune's notes at the ID's pitch were read into it, "?NECQ8UN")
             int64_t back = REPLAY_TICKS, mute = -1;
-            const int64_t ks = keying_start();
+            int64_t floor = -1;
+            const int64_t ks = keying_start(&floor);
             if (ks >= 0 && last_d_ >= 0) {
-                back = std::max(back, last_d_ - (ks - static_cast<int64_t>(END_S / TICK_S) - 10));
+                back = std::max(back, last_d_ - std::max(ks - static_cast<int64_t>(END_S / TICK_S) - 10, floor));
                 // (nor the words of a transmission that ended: a cut ID's
                 // tail was given again, "LUN" and "DUN" after CQ8UN)
                 mute = std::max(ks - 1, given_until_ + MUTE_SLACK);
@@ -2138,7 +2139,8 @@ private:
                 // (+ MUTE_SLACK: another variant's smoothing moves a mark's end a few ticks)
                 if (ms_.tx_word_end() >= 0) mute = std::max(mute, ms_.tx_word_end() + MUTE_SLACK);
             }
-            replay(tstart_[src_], back, mute);
+            if (floor >= 0 && last_d_ >= 0) back = std::min(back, last_d_ - floor);
+            replay(tstart_[src_], back, mute, floor);
         }
         was_ok_ = ok_now;
     }
@@ -2146,19 +2148,34 @@ private:
     // where the key observable's keying began (-1: none): its marks (at the
     // levels' middle) back from the last decided tick through gaps under
     // END_S (a gap that long ends a transmission), within the levels'
-    // window, not into a tune (it ends a transmission too)
-    int64_t keying_start() const {
+    // window, not into a tune (it ends a transmission too). `floor`: the
+    // first tick a replay may decide - after a tune, and after a mark that
+    // touches the tune's end (within a spectrum frame: a note at the pitch
+    // right after the tune's others is the tune's last note - P2; replayed,
+    // it was read into the ID, "TS1TP" at 9 WPM, "ES1TP" at 5)
+    int64_t keying_start(int64_t* floor = nullptr) const {
+        if (floor) *floor = -1;
         if (src_ < 0 || var_ < 0 || last_d_ < 0) return -1;
         const Levels& L = lv_[src_][var_];
         const float thr = static_cast<float>(L.lo + 0.5 * L.contrast);
         const int64_t lo = std::max<int64_t>(tstart_[src_], t_ - STAT_TICKS);
         const int64_t gmax = static_cast<int64_t>(END_S / TICK_S);
-        int64_t start = -1, gap = 0;
+        int64_t start = -1, gap = 0, later = -1, run_end = -1;   // later: the start of the run after this one
         for (int64_t d = std::min(last_d_, t_ - 1); d >= lo; d--) {
-            if (src_ != SRC_CARRIER && in_tune(d)) break;
+            if (src_ != SRC_CARRIER && in_tune(d)) {
+                // the run that began within a frame of the tune: the tune's own
+                if (start >= 0 && start - d <= FRAME_TICKS) {
+                    if (floor) *floor = run_end + 1;
+                    start = later;
+                } else if (floor) {
+                    *floor = d + 1;
+                }
+                break;
+            }
             float x = wdb_[src_][var_][static_cast<size_t>(d % WIN_TICKS)];
             if (src_ == SRC_FM && !fm_valid(d, var_)) x = GATED;
             if (x > GATED && x > thr) {
+                if (start < 0 || gap > 0) later = start, run_end = d;
                 start = d;
                 gap = 0;
             } else if (start >= 0 && ++gap > gmax) {
