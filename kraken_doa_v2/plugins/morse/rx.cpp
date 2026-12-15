@@ -1928,8 +1928,15 @@ private:
             if (corr(SRC_CARRIER, SRC_SB) < -0.2)
                 for (int v = 0; v < NVAR; v++) lv_[SRC_CARRIER][v].ok = false;
             // the discriminator's tone keyed by someone else (it follows the
-            // strongest signal in its band): not with this carrier's sidebands
-            if (corr(SRC_FM, SRC_SB) < 0.2)
+            // strongest signal in its band): neither with this carrier's
+            // sidebands nor against its carrier line. FM's own tone scales
+            // every line of the carrier by J0 (its index) and adds its
+            // sidebands: one of the two moves with it. Not the sidebands
+            // alone: at index ~4 (J1 ~ 0) under a sub-tone near tone / k (546
+            // Hz on 131.8 Hz) they hold the sub-tone's 4th line, which DROPS
+            // with the tone (-0.73) - the tone was dropped and an RF product
+            // read wrong letters
+            if (corr(SRC_FM, SRC_SB) < 0.2 && corr(SRC_FM, SRC_CARRIER) > -0.2)
                 for (int v = 0; v < NVAR; v++) lv_[SRC_FM][v].ok = false;
         }
     }
@@ -1980,9 +1987,10 @@ private:
         }
         if (ws != src_ || wv != var_) {
             if (fdebug())
-                std::fprintf(stderr, "SRC ch%d %d/%d -> %d/%d t %.2f (d' %.1f %.1f %.1f %.1f ok %d%d%d%d)\n", serial_, src_, var_, ws, wv, t_ * TICK_S,
+                std::fprintf(stderr, "SRC ch%d %d/%d -> %d/%d t %.2f (d' %.1f %.1f %.1f %.1f ok %d%d%d%d corr fm/sb %.2f fm/c %.2f)\n", serial_, src_, var_, ws, wv, t_ * TICK_S,
                              lv_[0][best_var_[0]].dprime, lv_[1][best_var_[1]].dprime, lv_[2][best_var_[2]].dprime, lv_[3][best_var_[3]].dprime,
-                             lv_[0][best_var_[0]].ok, lv_[1][best_var_[1]].ok, lv_[2][best_var_[2]].ok, lv_[3][best_var_[3]].ok);
+                             lv_[0][best_var_[0]].ok, lv_[1][best_var_[1]].ok, lv_[2][best_var_[2]].ok, lv_[3][best_var_[3]].ok,
+                             tone_ > 0 ? corr(SRC_FM, SRC_SB) : 0.0, tone_ > 0 ? corr(SRC_FM, SRC_CARRIER) : 0.0);
             src_ = ws;
             var_ = wv;
             raw_ = deb_ = false;
