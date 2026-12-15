@@ -5783,6 +5783,10 @@ on the row). Measured with sub-lanes, a range and a pick, nothing overlapping: 1
 0-50, strip 52-74, D0 75-87, a sub-lane, D1, ruler 114), 1600 x 1000 maximised (plot 0-464, strip 466-502, D0 503-523,
 nine sub-lanes, D1, D2, ruler 701), 2560 x 1440 small as 1600, the phone (strip 78-94, D0 95-115, nine sub-lanes). A
 replay or a file keeps the 4 px well under its row (`R.au` 1), a receiver without audio has neither (`R.au` 0). The
+plot keeps its floor (`BH_LN_PLOT`; under ~50 px its five bearing letters would touch): where it is already at the floor
+- the small layout's 161 px canvas - the strip's height comes out of the lanes' share, one sub-lane fewer (1600 x 1000
+small: two sub-lane rows and "N more" instead of three; the IDs' suite `t_ids` expects three there and fails that one
+check with a strip, 34 of 34 without); maximised the plot gives it up. The
 selected lane's
 retunes: a thin line across the plot at each change of frequency with the new frequency at its top (labels never
 overlap; `k` merged: "N freq."). A label stands only where its frequency holds for the label's width - never across a

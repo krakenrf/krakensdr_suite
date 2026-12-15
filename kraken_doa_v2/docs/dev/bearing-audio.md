@@ -197,10 +197,22 @@ waveform (section 8, *The waveform strip*) without fetching or decoding audio.
 - **An older store**: the first start of this build adds the column and the
   tables in one transaction (`meta env = 1`; FORMAT stays 1, so an older
   program still uses the file) and marks every minute that has audio dirty:
-  30 days of audio (43 200 minutes, 86 400 chunks) took 47 ms to mark; the
-  writer then indexed them in the background in 3 - 4 minutes (the log says
-  when and how long). Meanwhile a long view's answer has those minutes as
+  30 days of audio (43 200 minutes, 86 400 chunks) took 47 - 84 ms to mark;
+  the writer then indexed them in the background in 28 s on the x86 dev
+  machine (the log says when and how long). Meanwhile a long view's answer has those minutes as
   "not known" (`ok` false), a short one reads the chunks directly.
+- **Audio recorded before this change** keeps "level not kept" (`01`): its
+  level is not backfilled. What it would take: the writer decoding stored
+  Opus (a decoder per chunk; 3000 packets, a minute of audio, decode in
+  ~120 ms on the x86 dev machine - ~7 s a recorded hour, ~4 - 6x that on a
+  Pi 4) in slices between its passes, newest first, writing `env` with an
+  UPDATE (the trigger marks the minute dirty, the coarse level follows), with
+  an aligned code (the decoded packet IS the slot - no lookahead question).
+  A full 500 MB store is ~65 hours of audio: ~8 minutes of one core here,
+  ~40 on a Pi 4, on the thread that must also keep up with recording - so
+  it would need its own budget per pass and a way to stop it. Not done: the
+  levels of old audio are worth less than that risk, and the strip already
+  shows where it was recorded.
 - **Cost, measured** (`ub/w`, the keyed FM scene, two VFOs recording, the same
   scene and store for both builds, 120 s each, CPU from
   `/proc/<pid>/task/*/stat`): `baud-dsp` 19.3 ms/s (804a3c4a: 20.2 - within
@@ -296,8 +308,9 @@ Per page (transport level, answered to that socket only, like `BRG_HIST_Q`):
   `--` with `ok` false - asked again later). `ok` false: some of it was not
   read (not indexed yet); `ms`: the receiver's time for it.
 - An answer reads at most 2000 x 60 bytes of `env_min` - a 30 day view at
-  2000 columns answered in 11 ms (22 ms while 31 600 minutes were still
-  dirty), every view under 1 hour in under 1 ms (section 8).
+  2000 columns answered in 11 ms (25 - 44 ms while the minutes were still
+  being indexed), 7 days in 3 ms, a day and less under 1 ms (x86 dev machine;
+  section 8).
 - Answered to the asking socket only, built on the store's reader thread
   (`baud-read`; a lane's pieces first on the bearing history's worker), never
   on the uWS loop; one question per page waits - a newer one replaces it. A
@@ -1007,6 +1020,13 @@ in *bearing-history*), a Pi 5 core ~2 - 3x - so per open VFO ~7 - 10 %
 run should check: baud-dsp's share per VFO kind (`top -H`), `dropped`
 staying put and `err` empty with the VFOs a user really records, and how
 many open WBFM VFOs it takes to reach the overload.
+
+The envelope (2026-12-15; section 3, *The envelope*): the same two-VFO
+keyed NBFM scene for 120 s with and without it (804a3c4a): baud-dsp 19.3 vs
+20.2 ms/s (the max over a frame it already holds: within the runs' noise),
+baud-store 0.50 vs 0.33 ms/s (the envelope's bytes, the triggers and the
+minute rows; per VFO about 0.01 % of a core more), the process 159 vs
+163 ms/s.
 
 WBFM: the live demodulator's resampler passes the 19 kHz stereo pilot to
 48 kHz (-46 dBFS, 24 dB under the audio, on a synthetic multiplex; nothing
@@ -2050,3 +2070,48 @@ select now use the lane or the frequency filter.
 
 Not tested here: a real store that cannot be opened (the page's side of point 26 by a stand-in only); points 21 -
 25, 27, 28 beyond the runs above (the lanes' and the receiver's).
+
+### The waveform: how it was tested (2026-12-15)
+
+On the tip 64c075cb (a `git archive` build; the page's last text change after it is the help's wording), the
+x86 dev machine, no hardware: a fake heimdall with a keyed FM scene (two VFOs, bursts of known deviation =
+known audio levels), the receiver against it, the page in headless Chromium (muted). Scripts and outputs in the
+job's scratch (`ub/w/e2e`, `ub/w/pg`, `ub/w/fk`, `ub/w/out/fin1_*`), not committed.
+
+- **Levels** (`t_env`): for each VFO, asked by track and by lane (`L<vfo>`), at three zooms - 40 s in 2000
+  columns (20 ms a column), 10 min in 1000, 30 min in 100 (wider than a second: the minute level) - every
+  column inside a burst within 1 dB of the burst's known level (max 0.47 dB, mean -0.3 .. -0.4), every
+  column between bursts `00`; answers under 1 ms. Against the decoded Opus itself the codes are reported only:
+  Opus moves a peak by up to a few dB.
+- **Restart** (`t_life before / after`): fine and coarse answers for both tracks and both lanes identical across
+  a receiver restart. **Retune**: each VFO moved, new tracks; the lane follows (before: the old track, after:
+  the new one), the old track has nothing after the retune. **Deletes**: `BRG_HIST_DELETE:T<track>` - its
+  chunks, `env_min` and `env_dirty` rows gone, its answers `00`, the other track unchanged; `BRG_AUD_DELETE`
+  - every subject `00` over the deleted hour.
+- **30 days** (`gen30` + `t_30d`: 86 400 chunks of one track in the old format): marked in 84 ms at start,
+  indexed in 28 s; while indexing every view answered in under 44 ms (`ok` false, the rest `--`), after it
+  30 days in 11 ms (max 23), 7 days 3 ms, a day and less under 1 ms. **The limit** (`t_cap`, 500 -> 20 MB):
+  37.1 -> 19.3 MB, no `env_min` minute without chunks, the trimmed part `00`, the kept part unchanged; with
+  the receiver's own recording running no chunk dropped (`capdrop`: 0 in four runs, the build before the
+  envelope 0; one earlier run of the envelope's build showed 120 dropped chunks during a trim and did not
+  repeat).
+- **The old forms** (`t_ident`): 804a3c4a and this build on copies of the same frozen store - all 28
+  `BRG_AUD_Q` answers byte-identical (wall-clock fields masked); the status identical but for the new `env`
+  key and the base branch's own `lanes` / `play` / `tracks_ver`. 804a3c4a opened and recorded into a store
+  with the envelope's tables; its minutes then showed `01`.
+- **The page on the real receivers** (`t_wave_rx`): this build - the strip at 22 px (1600 x 1000) and 36 px
+  (2560 x 1440 maximised), the page's columns against the receiver's answer for the same pixels (0 off by
+  more than a neighbour), the title, a press on the strip moving the playhead; 804a3c4a on the same store -
+  blocks only, no `BRG_AUD_ENV` asked, the title's update note.
+- **The page on the fake receiver** (`t_wave`, 90 of 90): at 1366 x 768, 1600 x 1000 small and maximised,
+  2560 x 1440 and a phone, with sub-lanes, a range and a pick - the strip's place and height, nothing
+  overlapping, the columns against the fake's truth, the title, press / drag (the playhead), Shift + drag (a
+  range), the pick's subject, Mark's target on the strip, one question per view change (10 wheel steps: 1),
+  none standing still, the LIVE re-ask, an older receiver, no audio (no strip). Budgets at 2560 x 1440 ratio
+  2: a scrub step (pointer move and the whole frame) median 0.9 ms, max 1.4; the strip's own draw median 0.2
+  ms, max 0.4. The lanes' (`t_ln`) and IDs' (`t_ids`) suites with the fake's audio: `t_ln` 31 of 33 (the
+  same two "fallback" checks fail on the page before this change), `t_ids` 33 of 34 (the sub-lane count at
+  1600 x 1000 small: one row fewer with the strip - bearing-history.md, the lanes' layout).
+
+Not tested: a Pi (the CPU figures are x86); real radio audio (the scene's FM bursts only); the strip while a
+recorded file plays through the replay (it keeps the old 4 px well there).
