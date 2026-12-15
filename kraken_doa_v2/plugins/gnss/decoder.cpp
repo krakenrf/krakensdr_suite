@@ -478,7 +478,12 @@ private:
     static constexpr double GOV_WIN_S = 0.5, GOV_HIGH = 0.80, GOV_TOP = 0.90, GOV_LOW = 0.65, GOV_ROOM = 0.05, GOV_MIN_SCALE = 0.1,
                             GOV_FIT = 0.70, GOV_REFILL = 0.4, GOV_RELAPSE_S = 240, GOV_RETRY_S = 600, GOV_CHEAPER = 0.7,
                             GOV_FREE = 0.35, GOV_HOLD_S = 60, GOV_LAG_S = 0.25, GOV_GAPS_S = 4;
-    static constexpr int GOV_PERSIST_N = 6;
+    static constexpr int GOV_PERSIST_N = 6;   // (no longer the discriminator: the backlog is)
+    // (the backlog's limits; GNSS_GOV_BUF_S / GNSS_GOV_HORIZON_S override them for a field test)
+    static double env_or(const char* n, double d) { const char* v = getenv(n); return v && atof(v) > 0 ? atof(v) : d; }
+    const double GOV_BUF_S = env_or("GNSS_GOV_BUF_S", 0.8), GOV_HORIZON_S = env_or("GNSS_GOV_HORIZON_S", 1.0);
+    static constexpr int GOV_DRAIN_N = 8;
+    int gov_spare_n_ = 0;
     static constexpr int GOV_MIN_CH = 5;
     double gov_budget_ = 1500, gov_scale_ = 1, gov_cpu_ = 0, gov_wall_ = 0, gov_acq_ = 0, gov_in_ = 0, gov_load_ = -1, gov_up_t_ = -1e9,
            gov_cut_t_ = -1e9, gov_acq0_ = 0;
@@ -496,6 +501,8 @@ private:
     double gov_unit_ = 0, gov_units0_ = 0;
     int gov_held_ = 0;
     double gov_held_t_ = -1e9;
+    double gov_backlog_ = 0, gov_slope_ = 0, gov_dmin_ = 1e300, gov_share_ = 1, gov_cpu_win_ = 0, gov_wall_win_ = 0;
+    std::chrono::steady_clock::time_point gov_t0_{};
     double gov_lag_ = 0;   // the input waiting for the decoder (s), as the windows' loads add it up
     int gov_over_n_ = 0;   // windows in a row over real time
     std::deque<double> gov_gap_ts_;   // when the told gaps of the last GOV_GAPS_S came
@@ -656,6 +663,8 @@ private:
         gov_cpu_ += cpu;
         gov_wall_ += wall;
         gov_in_ += in;
+        // (a window: GOV_WIN_S of input - one bounded by the wall clock read a stall's first block,
+        // 1.5 s for 0.05 s of input, as a load of 30: every page connect cut to the fix's minimum)
         if (gov_in_ < GOV_WIN_S) return;
         const double lc = gov_cpu_ / gov_in_;                      // this thread's CPU s per input s
         const double lw = std::max(gov_cpu_, gov_wall_) / gov_in_;   // ... and wall s
@@ -678,11 +687,40 @@ private:
         }
         gov_w0_ = wn;
         const double in_s = gov_in_;
+        gov_cpu_win_ = gov_cpu_;
+        gov_wall_win_ = gov_wall_;
         gov_cpu_ = gov_wall_ = gov_in_ = 0;
         gov_load_ = gov_load_ < 0 ? l : 0.7 * gov_load_ + 0.3 * l;
         // the input waiting (s): what the windows over real time added, what those under it worked off
         gov_lag_ = std::max(0.0, gov_lag_ + (l - 1) * in_s);
         gov_over_n_ = l > 1 ? gov_over_n_ + 1 : 0;
+        // the BACKLOG: live (input at the wall clock's rate), the wall clock since the start minus the
+        // input's position (told gaps included: what was dropped waits no more), over its least - the
+        // buffers' fill; else (an offline test) the windows' sum. Its slope (s per wall s, smoothed):
+        // a page client's 1.5 s builds a little that drains, four busy loops build it steadily
+        {
+            const double el = std::chrono::duration<double>(wn - gov_t0_).count();
+            if (gov_t0_ == std::chrono::steady_clock::time_point{}) gov_t0_ = wn;
+            const double d = el - static_cast<double>(rx_.end()) / gnss::FS;
+            gov_dmin_ = std::min(gov_dmin_, d);
+            // (live: the wall clock governs and the input comes at its rate; a test on the thread's
+            // CPU clock - GNSS_GOV_CLOCK=cpu, an emulated machine - or a source slower than real
+            // time: the windows' sum - a generator feeding a fifo slowly read as a backlog that held
+            // the searches at 10 % for 90 s)
+            const bool live = gov_wallclk_ && gov_rate_ > 0 && gov_rate_ < GOV_OFFLINE;
+            // (with CPU to spare for GOV_DRAIN_N windows a real backlog has drained: what remains is
+            // the source's own delay - a stall upstream -, not the decoder's)
+            gov_spare_n_ = gov_slope_ < -0.3 ? gov_spare_n_ + 1 : 0;
+            if (gov_spare_n_ >= GOV_DRAIN_N) gov_dmin_ = d;
+            const double b = live ? d - gov_dmin_ : gov_lag_;
+            // the slope it heads for: this window's CPU per input second over the CPU share the
+            // thread gets (its CPU over the wall clock, smoothed by WINDOWS: a stall of 1.5 s - a
+            // page client connecting - closes one window, four busy loops close every one), - 1
+            const double share = gov_wallclk_ && gov_wall_win_ > 1e-6 ? std::min(1.0, gov_cpu_win_ / gov_wall_win_) : 1.0;
+            gov_share_ = 0.7 * gov_share_ + 0.3 * share;
+            gov_slope_ = gov_k_ * lc / std::max(0.05, gov_share_) - 1;
+            gov_backlog_ = b;
+        }
         gov_peak_ = std::max(gov_peak_, gov_load_);
         if (!gov_on_ || (gov_rate_ > GOV_OFFLINE && gov_cpu_scale_unset_)) return;
         const double t = now();
@@ -700,8 +738,13 @@ private:
             gov_gap_ts_.push_back(t);
         }
         while (!gov_gap_ts_.empty() && t - gov_gap_ts_.front() > GOV_GAPS_S) gov_gap_ts_.pop_front();
-        const bool persist = gov_over_n_ >= GOV_PERSIST_N || (gap_new && gov_gap_ts_.size() >= 2);
-        const bool behind = persist || gap_new || (gov_load_ > 1.0 && l > 1.0) || gov_lag_ > GOV_LAG_S;
+        // slots go when the backlog will overflow the buffers before it drains: its level + slope over
+        // GOV_HORIZON_S past GOV_BUF_S (four busy loops: within 1-2 s; GOV_PERSIST_N windows in a row
+        // over real time waited 6 windows - the Pi's pipe overflowed 67 times first), or told gaps
+        // twice in GOV_GAPS_S; a spike - its backlog small, or draining - costs no slot
+        const bool overflow = gov_slope_ > 0 && gov_backlog_ > GOV_LAG_S && gov_backlog_ + gov_slope_ * GOV_HORIZON_S > GOV_BUF_S;
+        const bool persist = overflow || (gap_new && gov_gap_ts_.size() >= 2);
+        const bool behind = persist || gap_new || (gov_load_ > 1.0 && l > 1.0) || gov_lag_ > GOV_LAG_S || (gov_backlog_ > GOV_LAG_S && gov_slope_ > 0);
         int& chn = gov_ch_now_;
         if (chn <= 0) chn = gov_ch_;
         int nf = 0;

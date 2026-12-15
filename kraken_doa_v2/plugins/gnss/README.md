@@ -294,7 +294,21 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   (35-38 dB-Hz) keeps its lock through both - one half-cycle slip after the
   first -, no row lost, the fix 13 throughout; unflagged (as on a tap
   capture), E21 / E26 / E27 / E15 lose their secondary code at each burst,
-  E21 is reacquired at 164 s, E15's row goes lost, the fix 13 -> 11. A gap
+  E21 is reacquired at 164 s, E15's row goes lost, the fix 13 -> 11. A
+  coasted epoch's code runs on the carrier alone (its Doppler times the chip
+  rate over the carrier): the DLL's last correction carried over a 1 s burst
+  was a range error - on that capture each satellite's pseudorange residual
+  against its own mean of the 10 s before, in the first second after the
+  burst: up to 66 m, median 21 m (G17 -66 m, G14 +47 m; the gate saw "RAIM:
+  G06 (-98 m)"); now up to 4.5 m, median 1.9 m, noise level from the first
+  fix after it, all four bursts of the 1100 s capture under 11 m with no
+  RAIM or spoofing finding - so nothing keeps a coasted satellite out of the
+  fix. For 3 s after a coast (`Channel::reconverging()`) the loops pulling
+  back in earn no loss, no false-lock and no cross-correlation verdict, and
+  the C/N0 / lock windows start over: nothing is judged on sums straddling a
+  gap (the Pi's train of drops - 3.1 s in 8 s with the decoder overloaded -
+  lost 17 satellites and dropped four as "a cross-correlation of E33"; an
+  offline train did not reproduce it, the Pi's live test judges this). A gap
   upstream of the host (heimdall's) isn't told: three or more
   satellites lost within one loss window count as one (`gap_within`, the
   monitor's and the spoofing checks' question "was there a gap lately").
@@ -319,15 +333,25 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   one's too) keeps a data slot beside the `cpu` level's slots - one, two
   while every sender helps (no key / chain yet) - out of no fix satellite's
   slot (the roof's E14, the strongest sender, was dropped 0.23 s after its
-  ephemeris said unhealthy, and the KROOT never completed).
+  ephemeris said unhealthy, and the KROOT never completed). A satellite that
+  came in on a data slot and turns out no sender, not in the fix, is the
+  first to go when the slots are over - not a ranging satellite that had its
+  slot first (the OSNMA scene's E08 pushed G30 out: the first fix 9
+  satellites at HDOP 1.6; now 10 at 1.4, as before the data slots). A second
+  signal (L1C / L1S) past its own slot borrows a free ranging slot only
+  while one more stays free: borrowing the last one made a loop - the Pi's
+  G11-L1C was acquired and "released: fewer channels" 15 times in 20
+  minutes, G06-L1C and G21-L1C likewise; second signals shed again within 4
+  minutes of their give-back stay off (retried after 10).
 - **CPU governor**: the decoder keeps up with real time on the machine it
   runs on. Its load is the wall time it takes per second of input (0.5 s
   windows, smoothed): its own CPU time while it has the core, more when other
   programs take it (its CPU time alone fell when the Pi was starved - four
   busy loops on its four cores - and saw 56 %). Over 80 % it sheds work one
   step per window: the searches' budget first (x0.6, down to 10 %), then the
-  second signals (the L1C / L1S slot, the second-signal checks), then the
-  audit searches; over 90 % then one step every 2 s: a channel not in the fix
+  second signals' slots (L1C / L1S), then the protection checks slowed x4 -
+  the second-signal checks and the audit of satellites with no slot run on,
+  4 times less often, never stop; over 90 % then one step every 2 s: a channel not in the fix
   (the weakest), then the searches altogether, then a satellite in the fix -
   the one worth least to the fix per CPU second: what each signal's tracking
   costs is measured as it runs (C/A ~10 ms per second of signal on this
@@ -347,12 +371,46 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   log each change of more than the searches' share (that moves ~10 times a
   minute at a Pi's pace: at most every 30 s), `GNSS_TRACE` the load.
   A spike is not a starvation: a page client connecting preempts the
-  decoder for a second or two, which the pipe's 1 s absorbs - over real time
-  for less than 3 s (6 windows) with at most one gap the host told of, it
-  sheds only what costs no fix (searches, second signals, audit) and gives
-  them back when the load is gone; slots go only when it stays behind (6
-  windows, or a second told gap within 4 s), each cut sized by the smoothed
-  overload, every 2 s while it lasts. Under 35 % (a machine plainly free
+  decoder for a second or two, which the pipe's 1 s absorbs. The decoder
+  knows its backlog - the wall time since it started minus its position in
+  the input, over its least - and where it heads: its CPU per second of
+  input over the share of the CPU it gets, smoothed per window (a stall
+  closes one window, four busy loops close every one). Slots go only when
+  the backlog plus 1 s of that slope would pass 0.8 s - the buffers' fill
+  before they overflow - or the host told of a gap twice within 4 s; a
+  spike whose backlog drains costs no slot, only what costs no fix
+  (searches, second-signal slots, the checks slowed). `GNSS_GOV_BUF_S` /
+  `GNSS_GOV_HORIZON_S` override the 0.8 s / 1 s for a field test.
+  **Protection is slowed, never switched off, and the Spoofing check row
+  says so** while it applies: "no signs of spoofing (reduced: the CPU can't
+  keep up - searches at 5 % - a satellite or spoofer not yet found is found
+  later, second-signal checks every 10 s instead of 2.5, satellites without
+  a slot checked every 8 s instead of 2, 9 of 12 slots)". The order: the
+  searches, the second signals' slots and the fix's surplus satellites,
+  then the checks by rate and the strongest satellites of a system with
+  none in the fix (its only view: a spoofer shows there), the fix's own 5
+  last; between 65 and 80 % the searches take the room left in proportion
+  to their own load. Before the first fix the second-signal checks and the
+  audit run from 8 s after the start (at half rate when the searches are
+  cut): a takeover before the first fix is when they matter, and the first
+  8 s are the passes' alone - a search between them moves theirs to other
+  samples (the roof's 45 s capture "acquired" three GPS PRNs at another
+  satellite's Doppler and fixed 8 satellites instead of 10). The Jamming row's monitor is never
+  shed. Catalogue spoofers on a machine 1 / 1.5 / 2 / 3 times slower
+  (`GNSS_CPU_SCALE`, `GNSS_GOV_CLOCK=cpu`, streamed), seconds to SPOOFING
+  LIKELY:
+
+  | scene | 1x | 1.5x | 2x | 3x |
+  |---|---|---|---|---|
+  | gnss-sbas-geo-spoofer | 31 | 31 | 64 | 61 |
+  | gnss-gal-spoofer | 20 | 24 | 34 | 61 |
+  | gnss-b1c-spoofer | 28 | 42 | 74 | not in 90 s |
+
+  (before the protection floor: 31 / - / none / none, 24 / - / 75 / none,
+  43 / - / none / none). The limit is the CPU: at 3x the B1C scene's 6 GPS
+  channels and the monitor take ~55 % of the load, its B1C searches get
+  4-11 % of their budget and find the spoofed satellites ~20 times slower -
+  the row says "searches at 5 %" meanwhile. Under 35 % (a machine plainly free
   again) it gives back 3 s after the last gap, not 10, with the searches at
   once at Normal's whole budget. It learns what the machine carries: a slot
   shed within 4 minutes of a give-back (and of the shed before), on its own

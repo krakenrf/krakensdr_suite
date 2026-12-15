@@ -139,8 +139,9 @@ to the other files in this folder (index: `README.md` here, or the table in
   GOV_HIGH 0.8: acq_budget x0.6 (not governed while the input's rate
   over the wall clock, EWMA 0.017 per window, is over GOV_OFFLINE 1.05 and
   GNSS_CPU_SCALE is unset: an unpaced offline test)
-  down to 10 %, then `shed_second` (sec_slots() 0, no second_pick), then
-  `shed_audit` (audit_ok false), then over GOV_TOP 0.9 (or a told gap) one
+  down to 10 %, then `shed_second` (sec_slots() 0: no L1C / L1S slots), then
+  `shed_audit` (`prot_slow` PROT_SLOW 4: the protection checks slowed, never
+  off - see *Protection floor* below), then over GOV_TOP 0.9 (or a told gap) one
   step per 2 s: max_ch = slots_used - 1 while a channel not in the fix holds
   one, then acq_budget 0, then max_ch - 1 down to GOV_MIN_CH 6 - trim() with
   `gov_trim` releases not-in-fix first (weakest), then the in-fix one with
@@ -172,16 +173,24 @@ to the other files in this folder (index: `README.md` here, or the table in
   each window's input, >= 0), `gov_over_n_` (windows in a row with l > 1),
   `gov_gap_ts_` (told gaps of the last GOV_GAPS_S 4 s, each InputGap::at
   once); persist = over_n >= GOV_PERSIST_N 6 or a new told gap with 2 in
-  4 s - only then the slot cut (sized by min(l, the EWMA)); behind but not
+  4 s - only then the slot cut (sized by min(l, the EWMA)) - since follow-up
+  2 the BACKLOG decides, not over_n (below); behind but not
   persistent (a told gap, EWMA and window > 1, or lag > GOV_LAG_S 0.25):
   shed_second, shed_audit, and the searches x (GOV_HIGH - GOV_ROOM) / load -
   in proportion, not to the floor (the gate's QZSS sky, governed on a loaded
   desktop: de93a865 cut to 0 % / 40 % at 2 s and found J04 - L1C/B, narrow
   once J02's almanac gives its Doppler - at 107 s or never, 331-386
   searches instead of 556; now at 31-37 s as ungoverned) - nothing else;
-  a cold start (no fix: `fix_worth` empty) runs the passes before the second
-  signals and the audit (acquisition_multi skips both until the first fix)
-  and High's step-down sheds those two before the searches; the
+  a cold start (no fix: `fix_worth` empty) with the searches cut (`acq_fair`)
+  runs the second signals and the audit at half their rate (COLD_PROT_SLOW 2;
+  a first version skipped both until the first fix: the QZSS spoofer's
+  second J03 came at 45 s instead of 18 with no governor at all), from
+  COLD_PROT_DELAY_MS 8 s after the lists' restart (`cold_t0_`; with none,
+  a second search moved the passes' jobs to other samples: the roof's 45 s
+  capture found G01 / G05 / G06 at G14's Doppler and S133-S137 at S139's,
+  fix 8 / HDOP 1.6 for 10 / 1.1; now equal to 8.2 s, the same real
+  satellites, the fix 10 / 1.1; the QZSS spoofer's J03 at 21 s), and High's
+  step-down sheds those two before the searches; the
   step-down's slot trim also needs this window over GOV_TOP (not a spike's
   decaying EWMA); a relapse is learnt only with wall / CPU < 1.5. High
   (gov_free_scale() < 1): step-down scale to Normal's budget, then second,
@@ -197,7 +206,75 @@ to the other files in this folder (index: `README.md` here, or the table in
   a reset in the same process starts at what the machine carries (a warm
   switch back to L1 at 6x cost the Pi 3.9 M samples, "needs 103-108 %");
   a new process knows nothing and starts at 6x (its first cut comes 2 s
-  in). Ungoverned (offline, `GNSS_GOVERNOR=0`) it stays 6. Facts without
+  in). Ungoverned (offline, `GNSS_GOVERNOR=0`) it stays 6.
+
+  **Protection floor, backlog, coasts (2026-12-16, follow-up 2).** The
+  governor may make protection slower, never absent, never silently.
+  (1) The checks: `Receiver::prot_slow` (x4 while `shed_audit`) stretches
+  the second-signal interval (SECOND_EVERY_MS x prot_slow) and the audit's
+  refresh (AUDIT_EVERY_MS / AUDIT_SLOW_MS x prot_slow, one audit search per
+  AUDIT_GAP_MS x (prot_slow - 1)); `shed_second` only frees the L1C / L1S
+  slots (ranging surplus). (2) The searches are protection too: between
+  GOV_LOW and GOV_HIGH the scale rises in proportion to the room left over
+  the searches' own measured load (it held at 3-6 % with the load at 60 %),
+  and with the searches cut every list gets its share of the budget
+  (`acq_fair`: GPS's list no longer takes the whole). (3) shed_rank's order:
+  not in the fix (weakest first), the fix's surplus (least HDOP worth per
+  CPU second), then PROTECTION - one of the PROT_PER_SYS 4 strongest of a
+  system with no satellite in the fix (the B1C spoofer's C07, the governor's
+  first cut at 3x, was the one-direction check's only view of BeiDou) -,
+  then the fix's own FIX_MIN_KEEP 5 most worth. (4) The Spoofing check row
+  says what is reduced while it is: `prot_note()` appends "(reduced: the
+  CPU can't keep up - searches at N % - a satellite or spoofer not yet found
+  is found later, second-signal checks every X s instead of Y, satellites
+  without a slot checked every X s instead of Y, a of b slots)". The
+  Jamming row's monitor is never shed. Catalogue spoofers at
+  GNSS_CPU_SCALE 1 / 1.5 / 2 / 3 (GNSS_GOV_CLOCK=cpu, streamed through a
+  fifo - a looped scene's restart reads as a time jump), seconds to LIKELY,
+  de93a865-era -> this: sbas-geo 31 / - / no / no -> 31 / 31 / 64 / 61;
+  gal 24 / - / 75 / no -> 20 / 24 / 34 / 61; b1c 43 / - / no / no -> 28 /
+  42 / 74 / not in 90 s (at 3x the 6 GPS channels + monitor are ~0.55 of
+  the load, the B1C searches get 4-11 %: the CPU's limit, the row says so).
+  Governor off all equal to 35fbdf1e (qzss 18, gal 20, b1c 18, geo 31 s).
+  GNSS_GOV_BUF_S / GNSS_GOV_HORIZON_S override the backlog's 0.8 / 1 s.
+  Not measured on a capture: C's churn (the Pi's 20 minutes are the test).
+  Data slots: a channel that came in on a data slot and turned out no
+  OSNMA sender (`data_slot` && !data_ch, not in the fix) is trim's first
+  release - not a ranging satellite that had its slot first (the OSNMA
+  scene's E08 pushed G30 out: first fix 9 / HDOP 1.6 instead of 10 / 1.4).
+  Second signals (C): one past SEC_SLOTS borrows a free ranging slot only
+  while SEC_BORROW_FREE 1 more stays free (slot_for and room_for alike -
+  the Pi's G11-L1C was acquired and "released: fewer channels" 15 times in
+  20 minutes), and a shed of the second signals within GOV_RELAPSE_S of
+  their give-back sets their ceiling (retried after GOV_RETRY_S).
+  Backlog (E): live (wall clock, input at its rate), the wall time since the
+  start minus the input's position (told gaps count as input), over its
+  least, is the backlog; its slope = the window's CPU per input second over
+  the thread's CPU share (CPU / wall per window, EWMA 0.3 per WINDOW - a
+  1.5 s stall closes one window, four busy loops close every one) - 1.
+  Slots go when slope > 0 and backlog + slope x GOV_HORIZON_S 1 s >
+  GOV_BUF_S 0.8 (or told gaps twice in 4 s); with slope < -0.3 for
+  GOV_DRAIN_N 8 windows the least is reset (a source's own delay is no
+  backlog). Offline / GNSS_GOV_CLOCK=cpu: the windows' `gov_lag_` and a
+  share of 1 (a slow fifo source read as a backlog held the searches at
+  10 % for 90 s). A window bounded by the wall clock was tried and dropped:
+  a stall's first block read as a load of 30.
+  Coasts (D): an epoch coasted over a told gap or a calibration span runs
+  on the carrier-aided code rate alone (`coast_aided`: chip_hz x (1 +
+  Doppler / carrier), the DLL's last correction not carried). The key-window
+  capture with --cal, pseudorange residual against each satellite's mean
+  of the 10 s before, first second after the 1 s coast: max 66.5 m /
+  median 20.7 m (G17 -66, G14 +47, E26 -32) before, 4.5 / 1.9 m after -
+  noise level from the first fix after the coast, so no settle time is
+  kept (keeping every channel out of the fix after a calibration burst
+  would leave no fix at all). F: after a coast (`since_coast_ms` <
+  COAST_GRACE_MS 3 s) a low C/N0 adds nothing to `low_ms`, no false-lock
+  verdict, and the channel neither is judged nor judges a cross-correlation;
+  every evidence window (C/N0, PLI, coherent sums) restarts at the coast.
+  An offline gap train (6 cuts of 0.5-0.9 s in 8 s, 67 block cuts in 10 s,
+  one 3 s cut) did not reproduce the Pi's mass loss with or without it
+  (2 unrelated losses each, the fix 10-13 throughout): the Pi's train came
+  with the decoder itself at 114-124 % - a live retest is the judge. Facts without
   a fix (`no_fix_why()`): healthy ranging satellites with an ephemeris
   against 3 + one clock per clock group - "waiting for ephemerides (N of M
   ...)" only while a tracked one has none; all have one: "too few
