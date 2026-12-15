@@ -96,6 +96,7 @@ struct Fix {
     int ref_group = 0;
     std::array<bool, NUM_CLK> group_on{};
     std::array<double, NUM_CLK> isb_s{};   // group clock - reference clock (s)
+    std::array<double, NUM_CLK> isb_dop{}; // its standard error over the ranges' (the solution's covariance; 0 = none)
     std::array<int, NUM_SYS> used_sys{};   // satellites used per system
     std::string why;          // no fix: the reason
 };

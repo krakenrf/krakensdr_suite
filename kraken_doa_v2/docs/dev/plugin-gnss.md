@@ -668,7 +668,20 @@ to the other files in this folder (index: `README.md` here, or the table in
   Es/N0), NavIC subframe order, OSNMA. Across systems (L1): each system's time
   vs its broadcast offset (GGTO, BGTO / A0GPS, NavIC MT26 / MT17; QZSS = GPS
   time, not judged while GPS itself is suspect - GPS is named then) and its
-  steps; each system's own position (4+ satellites alone, 2-3 by their own
+  steps, between estimates of comparable quality only (`xsys.cpp` steps():
+  each offset carries its standard error, SIG_RANGE_M 5 m or the residual rms
+  x pvt's `isb_dop` from the solution's covariance; a step needs STEP_SIG 5 x
+  the two levels' errors combined beside 150 ns and 8 MAD, the new fixes'
+  error at most STEP_WORSE 2 x the level's, the level of fixes as good as the
+  new ones; a remark from worse fixes ends when the offset is back on as good
+  ones. The Pi on f68d3719, after a told gap train: "Galileo - GPS time
+  stepped -211 ns" held 151 s from a 1-2 satellite Galileo at HDOP 4. The
+  roof's 20-minute tap: errors 11-30 ns (median 12 / 15), deviations from
+  the level's median at most 2.14 of them (p99 1.65): STEP_SIG 5 leaves room,
+  and 5 x a good fix's combined error (85-100 ns) stays under 150 ns - good
+  geometry's threshold is unchanged. Randomized test: `steps_selftest`, 400
+  series; mutants caught: the comparability gate off, STEP_WORSE 4, the level
+  of all fixes, STEP_SIG 0 / 3, the remark's end off); each system's own position (4+ satellites alone, 2-3 by their own
   clock; the station's height = the median of the good fixes', else free in
   -500..9000 m); ranges / time at the station without a fix; one satellite's
   two signals (code; Doppler only once the second signal's secondary code is
