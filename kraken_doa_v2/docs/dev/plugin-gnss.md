@@ -653,7 +653,11 @@ to the other files in this folder (index: `README.md` here, or the table in
   peak beside the tracked one, no cross-correlation, found again by the next
   search; not for such a jammer-born satellite), the fix
   vs the station (`pos_tol`), below the horizon (only by a healthy, fresh
-  ephemeris), Doppler / RAIM, transmit-time / clock jumps (whole seconds =
+  ephemeris), Doppler / RAIM (the finding skips a satellite whose channel
+  is re-converging - `Channel::reconverging()`, COAST_GRACE_MS 3 s after a
+  coast - and the residual rms leaves its residual out; the fix still leaves
+  it out. Only the host opens that window: a told gap or a CAL sample; an
+  inferred gap or lost step doesn't coast), transmit-time / clock jumps (whole seconds =
   replay; LNAV frame sync needs the HOW's subframe ID to follow its TOW + the
   t-bits 00, a jump confirmed by the next subframe), PC clock, C/N0 strong /
   uniform, levels together (steady tracking only, never near a gap of the
