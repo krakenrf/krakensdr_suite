@@ -45064,6 +45064,9 @@ function bhClockKey(e) {
     if (e.shiftKey) { bhNavGo(dir); return; }
     if (bhClk.live && dir > 0) return;
     const col = Math.max(1, bhGrid().bin), t = bhClk.live ? bhNow() : bhClk.t;
+    // (Hide silence: one column of the SHOWN axis - bhSilColStep)
+    const R3 = bhSilOn() ? bhRange() : null, Ax = R3 ? bhAxOf(bhGeom(), R3[1], R3[2]) : null;
+    if (Ax) { bhClockSet({t: bhSilColStep(Ax, t, dir), play: false}); return; }
     bhClockSet({t: t + dir * col, play: false});
     return;
   }
@@ -45072,6 +45075,23 @@ function bhClockKey(e) {
   if ((k === 'm' || k === 'M') && baHas()) { e.preventDefault(); baMark(); return; }   // (Mark: select by ear)
   if ((k === 'h' || k === 'H') && !e.shiftKey && bhSilCapShown()) { e.preventDefault(); bhSilToggle(); return; }   // (Hide silence)
   if (k === 'End' || k === 'l' || k === 'L') { e.preventDefault(); bhGoLive(); }
+}
+// Left / Right on the segmented axis: one column of the shown axis from t (the segmented histogram's column there,
+// else a pixel of the stretch); past a stretch's end the first column of the next shown stretch (back: the last of the
+// one before) - never into a break; nothing further that way: t
+function bhSilColStep(A, t, dir) {
+  const H = bhHist, cw = tt => {
+    if (H && H.sg && Array.isArray(H.sd)) for (const s of H.sd) if (tt >= s.a && tt < s.b && s.n > 0) return (s.b - s.a) / s.n;
+    return Math.max(1e-3, A.sPx(tt));
+  };
+  const i = A.idx(t), p = A.P[i], shown = q => q.k === 'h' || q.k === 'u';
+  const n = t + dir * cw(dir > 0 ? t : t - 1e-6);
+  if (shown(p) && n >= p.a && n < p.b) return n;
+  for (let j = i + dir; j >= 0 && j < A.n; j += dir) {
+    const q = A.P[j];
+    if (shown(q)) return dir > 0 ? q.a : Math.max(q.a, q.b - cw(q.b - 1e-6));
+  }
+  return t;
 }
 // --- go to a date and time; the previous / next heard (bearing-history.md, "Bigger graph, jumping to activity ...") ---
 // the recording's graph of a subject (Live, coherent mode, not a replay): where these controls act
