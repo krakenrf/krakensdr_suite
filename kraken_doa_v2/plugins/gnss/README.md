@@ -1003,6 +1003,43 @@ the I/NAV decoder, `osnma.cpp` / `crypto.cpp` the authentication.
   - **State**: the engine (keys, chain, PKID floors, what is authenticated)
     lives in `NavCtx::kept_state` - a decoder reset (a retune, RESET) doesn't
     lose it; `osnma` off only stops feeding it
+  - **Chain expiry** ([SIS] 5.5.3): a TESLA chain is dropped once the NMA
+    header has carried ANOTHER CID for 15 min - minutes with no OSNMA
+    received at all (the one satellite sending it set or lost) don't count;
+    and a DSM-KROOT repeat whose chain is gone (dropped meanwhile) brings it
+    back. Until 2026-12-16 15 min without any OSNMA sub-frame dropped the
+    chain in force and the repeats only re-checked the status: a 34 h live run
+    on the roof read "stale (no recent KROOT) · PKID 2, chain -1" beside 3334
+    tags verified (about an hour's worth at 3-4 senders: most likely the hour
+    after one DSM-PKR window, then nothing - not proven on that run's data).
+    Test: `tools/osnma_replay.cpp` feeds the engine a decoder's page log
+    (`GNSS_OSNMA_PAGES=<file>`) again, with OSNMA zeroed on every page for a
+    stretch: a generated 5-satellite sky (1500 s, the test chain) zeroed from
+    250 to 1200 s - before, chain -1 from the 15th minute on and no tag after
+    OSNMA came back (135 tags at the end); now the chain is kept and the tags
+    resume (290 at the end, 0 failed); each half of the fix alone recovers it
+    (the repeat alone at the next DSM-KROOT, +130 s). Unchanged without the
+    gap (1275 tags, both builds)
+  - **Status ("OSNMA" fact) and the public key's 6-hour wait**: OSNMA comes
+    from a subset of the Galileo satellites ([SIS] 1: on the roof 1-3 of the
+    3-5 tracked; E07 / E08 send none). A receiver needs the public key first,
+    and the key is broadcast only in the DSM-PKR: for 30 min every 6 h,
+    starting 00:00, 06:00, 12:00 and 18:00 GST (GPS time, UTC + 18 s; [SIS]
+    5.4). The rest of the time the satellites send the DSM-KROOT, which can't
+    be checked without the key. So a receiver started just after a window
+    waits up to 5.5 h before anything can be authenticated. The fact says
+    what it has and what it waits for: "waiting for the public key - the
+    public key is broadcast 30 min every 6 h: next at 18:00 GST, in 4 h 38
+    min · DSM-KROOT complete, needs PKID 2 · 2 satellite(s) sending OSNMA"
+    (in the window: "being broadcast now (until 12:30 GST): DSM-PKR 5 of 13
+    blocks"); "public key held, waiting for the key chain: DSM-KROOT 5 of 8
+    blocks · ..."; "suspended: the key chain's status not re-checked for N min
+    (a DSM-KROOT is needed hourly) - ..." (was "stale (no recent KROOT)").
+    One block per satellite per 30 s sub-frame: a DSM-KROOT of 8 blocks takes
+    4 min from one sender with no lost sub-frame (the roof capture, 2026-12-16:
+    E02 at 31 dB-Hz alone, blocks 2 and 3 short of a byte after 20 min; with
+    E14 and E27 as well, complete at 245 s). " · PKID p, chain c" only with a
+    chain; "PKID p" alone otherwise (was "chain -1")
   - **Time source** (`osnma_cold_start`): OSNMA needs a coarse receiver time
     within 15 s to stop replay. Live, that is the PC clock (NTP; `pc_clock`).
     Playing a recording, the wall clock is not the scene time - set
@@ -2761,6 +2798,18 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   time comes from the signal itself, so OSNMA can't catch a replay at all
 - The debug playback loops: OSNMA authenticates in the first pass only (after
   the seam the signal's time is 200 s back)
+- A public key verified once is lost when the plugin process restarts (the
+  engine lives in `kept_state`, which survives a reset or retune but not a
+  restart). The receiver then waits for the next DSM-PKR window again, up to
+  5.5 h. The SDK has no place for a plugin to keep state. A possible host
+  feature, not built: the plugin stores the verified DSM-PKR's content (NPKT,
+  NPKID, the key, MID, the 4 Merkle nodes) and each root's PKID floor through
+  an SDK call pair (e.g. `host.state_put(name, bytes)` / `state_get`, kraken_doa
+  writing a small cwd-relative file per plugin). At start the plugin feeds it
+  to `Engine::add_public_key()`, which checks the Merkle proof against the
+  compiled-in root again and refuses a PKID below the floor ([RG] 3.2 allows
+  "a previously stored Public Key"; [RG] 4.2.2). A changed file then can't
+  add a key, so the trust model stays the same
 - Blind Galileo searches beside every other system share the search budget:
   in a cold start with every system on, satellites under ~36 dB-Hz wait for
   the deep pass - turn off the systems not in view

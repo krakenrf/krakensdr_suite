@@ -173,6 +173,13 @@ struct Summary {
     std::array<int64_t, 15> withheld_slot{};
     int64_t tags_ok = 0, tags_fail = 0, keys_ok = 0, keys_fail = 0;
     int64_t macseq_fail = 0, kroot_ok = 0, kroot_fail = 0, pkr_ok = 0, pkr_fail = 0;
+    // what is being collected (for the status line): the most complete DSM-KROOT / DSM-PKR being
+    // received - its blocks with all 13 bytes and the block count its block 0 gives (0: block 0 not yet
+    // complete) -, the PKID a complete DSM-KROOT waits for (no verified key: -1 none), the satellites
+    // that sent OSNMA in the last 10 min and the newest sub-frame with OSNMA on any satellite
+    int kroot_blocks = 0, kroot_nb = 0, kroot_wait_pkid = -1, pkr_blocks = 0, pkr_nb = 0;
+    int sv_osnma_10min = 0;
+    int64_t osnma_sf = -1;
 };
 
 // Sub-frames are processed once most live satellites' pages are 2 pages into the next one (or
