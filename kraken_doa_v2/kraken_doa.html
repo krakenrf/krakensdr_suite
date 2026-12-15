@@ -46792,7 +46792,7 @@ function bhQuery(delay) {
     // the axis in place of the span: ONE question for every stretch - bhSilSegs)
     if (bhSilHold('q')) return;
     const gs = bhGSubj(), q = bhGrid(), fc = BH_FRAME_CODE[bhLiveFrame()];
-    const R3 = bhSilOn() ? bhRange() : null, A = R3 ? bhAxOf(bhGeom(), R3[1], R3[2]) : null, sq = A ? bhSilSegs(A, bhIdCap() ? 999 : 1000, 1, 1, bhRowS()) : null;
+    const R3 = bhSilOn() ? bhRange() : null, A = R3 ? bhAxOf(bhGeom(), R3[1], R3[2]) : null, sq = A && bhSilCap() ? bhSilSegs(A, bhIdCap() ? 999 : 1000, 1, 1, bhRowS()) : null;   // (the segmented form: this connection's status says axis)
     const key = sq ? `${gs}:${sq.s}:${sq.n}:${fc || ''}` : `${gs}:${q.t0}:${q.t1}:${q.rows}:${fc || ''}`;
     // (one out: the need waits for its answer - unless it is the same question: its answer is on its way, nothing is
     // asked again (a status or a second caller at the start, while a slow store answers: the same question twice - L1 a).
@@ -49730,7 +49730,7 @@ function bhIdCmd(what, S) {
   // (Hide silence: the traces of the shown stretches - the axis' segment list, as the histogram's; asked after the
   // view's runs - bhSilHold)
   if (bhSilHold('id')) return null;
-  const R3 = bhSilOn() ? bhRange() : null, A = R3 ? bhAxOf(bhGeom(), R3[1], R3[2]) : null, sq = A ? bhSilSegs(A, 999, 1, 1, bhRowS()) : null;
+  const R3 = bhSilOn() ? bhRange() : null, A = R3 ? bhAxOf(bhGeom(), R3[1], R3[2]) : null, sq = A && bhSilCap() ? bhSilSegs(A, 999, 1, 1, bhRowS()) : null;
   bhId.k.t.g = {q, t0: G.t0, t1: G.t1, frame: fc, rows: G.rows, sg: sq};
   if (sq) return `BRG_HIST_IDT:${req}:${S.v}:${sq.s}:S:${sq.n}:${fc}:${BH_ID_TRACES}` + (hs.length ? ':' + hs.join(',') : '');
   return `BRG_HIST_IDT:${req}:${S.v}:${G.t0}:${G.t1}:${G.rows}:${fc}:${BH_ID_TRACES}` + (hs.length ? ':' + hs.join(',') : '');
@@ -51642,7 +51642,9 @@ function baAudArrives(S) {
 }
 // the store's final from the status (epoch ms; 0 = none)
 function baStFinal() { const f = baHas() ? +bhStatus.audio.final : 0; return Number.isFinite(f) && f > 0 ? f : 0; }   // ms: an answer lost; an answer not all known asked again (doubling)
-function baEnvCap() { return baHas() && +bhStatus.audio.env >= 1; }
+// (asked: this connection's status says so - bhIdCapKnown; shown: the last status')
+function baEnvShown() { return baHas() && +bhStatus.audio.env >= 1; }
+function baEnvCap() { return baEnvShown() && bhIdCapKnown(); }
 // the strip's subject: {h: the wire's subject ('L<vfo>' or the track), track (the old receiver's line), lane} or null
 function baWaveSubj(t1) {
   const gs = bhGSubj(), lane = bhIsLn(gs) && bhPickSubj() === null;
@@ -51662,7 +51664,7 @@ function baWaveDraw(c, g, t0, t1, span) {
   if (!(aw > 0) || !(mh > 0) || !(span > 0)) return;
   c.fillStyle = baCol.well;
   c.fillRect(x, g.y0, aw, mh);
-  const S = baWaveSubj(t1), env = baEnvCap(), ta0 = t0 * 1000, tv = t1 * 1000, m = Math.max(1, Math.round(mh * d));
+  const S = baWaveSubj(t1), env = baEnvShown(), ta0 = t0 * 1000, tv = t1 * 1000, m = Math.max(1, Math.round(mh * d));
   baWaveG = {ay: g.R.ay, aw, x0: g.R.x0, x1: g.R.x1, t1, span, S, env};
   // the label at its left, in the gutter
   bhRealT(c);
@@ -51853,7 +51855,8 @@ function baWaveFeed(h, ta, tb, live, px, arr = true) {
 function baWaveAsk() {
   baWaveWT = 0;
   const W = baWaveW, now = performance.now();
-  if (!W || W.done || !baEnvCap()) return;
+  if (!W || W.done) return;
+  if (!baEnvCap()) { baWaveW = null; return; }   // (before this connection's status: the draw after it asks)
   if (baWaveFly && now - baWaveFly.at < BA_WAVE_LOST) return;   // (asked when its answer comes)
   if (!ws || ws.readyState !== 1) return;   // (asked again by the next draw after the reconnect: baReconnect)
   W.done = true;
@@ -51915,7 +51918,7 @@ function baWaveDrawAx(c, g, Ax, S, env, t0, t1, span, m, d) {
   // far it is known to have none - nothing asked, drawn as none up to there)
   const arr = baAudArrives(S), F = arr ? 0 : baStFinal();
   if (env) {
-    const seg = +bhStatus.audio.env >= 2;
+    const seg = +bhStatus.audio.env >= 2;   // (the form drawn; asked only with this connection's status: baEnvCap)
     if (seg) baWaveFeedS(S.h, Ax, bhLive(), d, arr);
     else baWaveFeed(S.h, t0 * 1000, t1 * 1000, bhLive(), m, arr);
     const B = seg && baWaveS && baWaveS.h === S.h && !baWaveS.err ? baWaveS : null;
@@ -52067,7 +52070,8 @@ function baWaveSCovers(B, sq, upto) {
 function baWaveAskS() {
   baWaveST = 0;
   const W = baWaveSW, now = performance.now();
-  if (!W || !baEnvCap()) return;
+  if (!W) return;
+  if (!baEnvCap()) { baWaveSW = null; return; }   // (before this connection's status: the draw after it asks)
   if (baWaveSF && now - baWaveSF.at < BA_WAVE_LOST) return;   // (asked when its answer comes)
   if (!ws || ws.readyState !== 1) return;
   if (bhSilPend()) { baWaveST = setTimeout(baWaveAskS, 100); return; }   // (after the view's runs)
