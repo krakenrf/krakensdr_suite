@@ -1081,11 +1081,15 @@ words, the first burst:**
   stood at +-297 Hz, ~30 dB over bins that had held noise, and `live_tune`
   saw "another note" (`TUNE ch1 from 26.96 (view 1)`): W2XYZ read W2XK + Z.
   Without the comb memory (F's mutant `m_combmem`) a channel of its own
-  opens at 22.46 s and the ID is named. Fix: each spectrum frame keeps the
-  mixer's centre (`DFrame::fc`); `frame_bg` takes the channel view's
-  background only from frames mixed at the judged frame's centre (half a
-  bin), none while fewer than `BG_GAP_FRAMES` share it. Mutant (all
-  frames): the loss is back. The comb memory itself stays (C2 below).
+  opens at 22.46 s and the ID is named. The lines at +-297 Hz are 3 x the
+  second fox's 100 Hz sub-tone: its comb's third order. Fix: (c) below -
+  the channel view skips every order of the comb - cures it (scene: W2XYZ
+  named; `twofoxtest.py`, the second fox -700 .. +700 Hz away, seeds 1 -
+  10: round 1's build 8 of 10, this 10 of 10; mutant: 10 of 10 kept by the
+  rule below, 8 of 10 with both off). A second rule, a background taken only
+  from frames mixed at the judged frame's centre, cured it too; with (c) in,
+  its mutant changed no run of the quick set, no seed of the randomized
+  test and no scene, so it went. The comb memory itself stays (C2 below).
 - *(a) A letter added where the carrier drops* ("H9DPZE" for H9DPZ, 3 WPM,
   the discriminator the source). Tick by tick: the tone level rose 12 ticks
   before the carrier detector called the drop; `fm_valid` held back only 6
@@ -1120,9 +1124,24 @@ words, the first burst:**
   of n x the sub-tone): the carrier's own lines are no other note, at any
   order. Mutant: "I4HAJ" back.
 - The kit's `--quick` set (dev seeds, 256 runs), round 1's build -> this:
-  {{R2QUICK}}
+  258 runs, 18 changed: 13 more
+  transmissions named, 2 wrong IDs fewer (V6HNE, WQ4XDOE), 5 packets
+  outside their span fewer; 3 runs lost one transmission each (a 254.1 Hz
+  sub-tone's tune then a 20 / 5 WPM ID, one random scene with tune notes
+  taken for tones) - all three to the tune search at valid levels (its
+  mutant names them). Rule A's randomized test (`tunetest.py`, seeds 1 -
+  40): a tune found inside an ID in 0 runs, with the comb-order skip off in
+  1 (s=37).
+  Round 1's scenes (`mut.sh`): the playback entry clean at both seeds
+  (K7QRS 3 of 3, "FM 790 Hz"; before: "D" from the tune, "FM 960 Hz",
+  U7QRS).
 - *The regression set's other losses* (dev keys; held-out keys not looked
-  into): {{R2REG}}
+  into): the first WX6EX of a PicCon cell at
+  50 dBHz is read whole but not named: the first sighting names only when
+  clear, and the keying observable's d' was 5.3, under `CALL_DPRIME` 6
+  (main named it); JM7RR's first ID loses its J at the tune's end; EV8QZ
+  and R4EHL at a tune deviation of 3 kHz read a transmission in pieces.
+  Not fixed (the tune / ID boundary at 3 kHz deviation).
 - *H4, the packets* (held-out seeds, round 1's build against main): every
   packet the kit counts outside its carrier span or to another ID (632)
   goes to an ID that was not sent - a wrong ID's (H1); none of a right ID
@@ -1135,7 +1154,31 @@ words, the first burst:**
   seg_from takes for another transmitter's keying (packets only after it:
   13 instead of 83).
 - *T's and F's rules whose mutants round 1's scenes did not catch*, each
-  through the kit's `--quick` set: {{R2MUT}}
+  through the kit's `--quick` set: 258 runs per mutant against round 1's build on
+  the same runs (`wI/q/`; `f_v_side7` is the same edit as `f_n_side`).
+  Changing no run there and no scene - deleted: the held sub-tone centre
+  (`f_m_held`; C2's two foxes symmetric about a third), the word-cut tie
+  carried between transmissions (`t_no_wcut_tie`), the `END_S` cap on the
+  first-word cut (`t_firstword_cut_6u`), the mute after an ended
+  transmission (`t_no_given_mute`), the emission taken when a name is
+  given (`f_m_mode`; the once-a-second facts give it: the real recordings'
+  rows still read "FM 787 / 788 Hz"). Values no run pins (the rule kept,
+  its own mutant caught): `COMB_MEMORY_S` 6 -> 2 s (`f_v_mem2`; the memory
+  removed, `f_m_combmem`, gives 8 side lines in the fall scene) and
+  `COMB_MISS` 3 -> 2 (`f_v_miss2`). Kept, with the run that needs them:
+  `t_long_no_runs` (pairs, gen=m, tune then ID, 31 WPM then 3 / 5 / 10:
+  6 transmissions lost), `t_no_reach` (pairs, gen=m, ID only, 5 WPM: the
+  ID lost), `t_cand_gap045` (env s=4009: 3 side lines), `f_n_side` /
+  `f_m_mirror` (32 / 44 side lines: env s=5004, seq const 9 WPM, subtone
+  94.8 Hz), `f_v_steady3` (env s=4009: 2 side lines), `f_h_fmsub` /
+  `f_m_fmsub` (the pairs' weak sub-tone 5 then 3 WPM: "A2A keyed carrier"
+  for FM), `f_v_centre10` (seq fall: 4 more packets, none out of span - a change,
+  not a loss), `f_m_combmem` (above).
+  The first-word cut itself (`t_no_firstword_cut`) changed runs the other
+  way: without it the 3 WPM KK4DQ sequence (seq const, sub-tone real) is
+  named in 4 of 4 transmissions instead of 2, the sprint playback gets 28
+  packets more, and no run or scene publishes a wrong ID - its own case
+  ("K4DQ", round 1) no longer arises; deleted.
 
 
 **The plugin README's results, round by round (moved here 2026-12-16; the README

@@ -67,11 +67,18 @@ bursts. The tune ends a transmission (no Morse is read in it). A note at
 the ID's own pitch that begins within 64 ms (a spectrum frame) of the
 tune's other notes is the tune's last note, not a mark; a word the tune
 touches - within that frame - is "cut" (its first or last letter may be a
-note), and so is a word the tune's start broke off. A cut word, or one
-that is the start or end of a known callsign, never names a transmitter.
-A strong sub-tone is no tune: its comb of lines (94.8 Hz at 620 Hz
-deviation reaches past the ID's tone) is judged in a gap of the ID
-against the other gaps.
+note), and so is a word the tune's start broke off. A cut word never names
+a transmitter it has not named before; one that is the start or end of a
+known callsign names it only once read more often than that callsign (then
+the callsign, one letter longer, was the misreading and is forgotten).
+A sub-tone is no tune: no line of its comb, at any order, is taken for
+another note (94.8 Hz at 620 Hz deviation reaches past the ID's tone), the
+rest of the channel's spectrum is judged in a gap of the ID against the
+other gaps (a channel that moves onto a second fox 300 Hz away sees its
+comb's lines at new places, not a tune).
+The tune is looked for again whenever the keying's levels turn valid
+(a slow ID after its tune: the tune's last note at the pitch is not its
+first letter).
 Measured (results below): a fox whose ID follows its tune is named from
 the second burst on at 56 - 96 % depending on speed, its first burst at
 43 - 100 %; a tune's note close to the ID's pitch can still add or change
