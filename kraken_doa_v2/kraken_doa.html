@@ -26678,7 +26678,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     else { const m = /^([a-z0-9]+)\.(.+)$/.exec(id); if (m && m[1] === pid && mapHas(P.layers, m[2])) lk = m[2]; }
     if (!lk) return {ok: false, t: 'To resume: show ' + offSrcName(id)};
     const a = offAllowed(pid, lk);
-    return a.ok ? {ok: true, pid, lk} : {ok: false, t: a.t};
+    return a.ok ? {ok: true, pid, lk} : {ok: false, t: a.t, no: true};   // (no: shown, but not allowed)
   }
   // what a set came from, in words
   function offSrcName(id) {
@@ -26938,6 +26938,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const a = offSrcForSet(r.id);
     if (!a.ok || a.pid !== r.pid || a.lk !== r.lk) {
       r.gateWhy = a.ok || /^To resume/.test(a.t) ? 'The map source shown is no longer this area\'s: show ' + offSrcName(r.id) + ' (Setup Settings → Map) to resume' : a.t;
+      r.gateStop = !a.ok && !!a.no;   // the run's own source, no longer allowed (a key that completes a forbidden host): stopped
       return null;
     }
     const P = MAP_PROVIDERS[a.pid];
