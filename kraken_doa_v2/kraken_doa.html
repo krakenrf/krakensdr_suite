@@ -43119,7 +43119,9 @@ function bhBcRender() {
   const cb = $id('bh-bc');
   if (!cb) return;
   if (cb.checked !== bhBcOn()) cb.checked = bhBcOn();
-  const H = bhHist, north = H ? !!H.north : bhLiveFrame() !== 'rel', fr = bhLiveFrame();
+  // (the frame: relative, from north by a heading, or as recorded - from north where the recording had a heading: the
+  // graph's histogram says which)
+  const fr = bhLiveFrame(), H = bhHist && bhHist.vfo === bhGSubj() ? bhHist : null, north = fr === 'rel' ? false : fr !== 'rec' ? true : H ? !!H.north : true;
   const fw = north ? 'from north' + (fr === 'rec' ? '' : ' (' + BH_FRAMES[fr][0].toLowerCase() + ')') : 'relative to the array';
   const key = (bhBcOn() ? 1 : 0) + ':' + fw + ':' + (bhIdCapKnown() ? bhAxCapKnown() ? 'a' : 'o' : '?');
   const cv = $id('bh-bc-legend'), nt = $id('bh-bc-frame');
@@ -46058,6 +46060,7 @@ function bhOnBinary(v, buf) {
     if (bhIdIsH(H.vfo) && bhId.hAsk && bhId.hAsk.gs === H.vfo) bhId.hAsk = null;
     const capWas = bhHist && (bhHist.aflags & 64);
     bhHist = H;
+    bhBcRender();   // (Bearing colours: the legend's frame - as recorded is from north only where a heading was)
     if (typeof H.vfo === 'string' && H.vfo[0] === 'X' && (H.aflags & 64) !== capWas) bhRenderSide();   // (the X list's head: "history: 64 frequencies")
     bhDraw();
     return;
