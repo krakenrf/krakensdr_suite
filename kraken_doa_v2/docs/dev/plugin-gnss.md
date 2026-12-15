@@ -54,6 +54,32 @@ to the other files in this folder (index: `README.md` here, or the table in
   stronger than the newcomer; the one that gave way is searched again first;
   a satellite whose clock group has < 2 takes no free slot for 20 s after a
   ranging one of a group with 2+ was lost - loop seams, `newcomer_waits`).
+  A GEO only ever holds one of its GEO_SLOTS (2026-12-16: `slot_for` let a
+  4th-7th GEO take a free regular slot, and `victim_of`'s keep_geo spared every
+  GEO while any of the 20 physical slots was idle - always at `cpu` 0 / 1 - so
+  the roof's 7 GEOs held 4 of the 12 while G04 at 47 dB-Hz, three Galileo and
+  six B1C satellites waited); a GEO past them replaces a silent / 6 dB weaker
+  one, never the one `sbas_corr` uses (`corr_geo()`, sbas::State::corr_geo).
+  A ranging satellite that gives the fix nothing (`useless()`: its ephemeris
+  says unhealthy - E14 at 52 dB-Hz -, or no data time after `DEAD_MS` 60 s
+  tracked) gives way first to a ranging newcomer; an unhealthy newcomer takes
+  only a free slot. Proof: the self-test "slot rules" (1200 randomized skies
+  from the roof / poor / GPS-only / outage / jammer envelopes, invariants
+  S1-S5; the mutants it catches are listed in the README's *Tests*).
+  Gaps (2026-12-16): `Decoder::gap(n)` -> `Receiver::gap`: `bad_` gets the
+  cut [end_, end_ + n), end_ and acq_credit_end_ move by n (no search credit
+  for it), t0_host back by n / FS (time_of(end_) = Host::time()); epoch()
+  jumps the whole epochs inside a told cut at once (nav->gap per epoch, phase /
+  cyc by fc) and checks "fell out of the ring" only for an epoch it correlates
+  (one across the cut's edge is older than the ring). `gap_within(s, &g)` -
+  told or inferred (>= 3 ranging satellites lost in 2 s: `loss_ms_`) - is the
+  one question for the rest. The CPU governor (decoder.cpp `govern`): thread
+  CPU per input second (CLOCK_THREAD_CPUTIME_ID, 0.5 s windows, EWMA 0.3) x
+  GNSS_CPU_SCALE; over GOV_HIGH 0.8 or a told gap within 2 s: acq_budget x0.6
+  down to 10 %, then `shed_second` (sec_slots() 0, no second_pick), then
+  `shed_audit` (audit_ok false), then over GOV_TOP 0.9 max_ch - 1 per 2 s down
+  to 6 (trim releases); under GOV_LOW 0.55 for 2 s with no gap in 10 s, back
+  in reverse.
   The AUDIT (an array, a list with < 4 tracked): a satellite with no slot is
   searched anyway (half pass 0's blocks), found -> its per-antenna
   correlations over the rings (`acq_capture`, `AcqSig`) = its spatial

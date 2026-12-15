@@ -232,7 +232,14 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   released at once, a GEO / second signal past its slots first, then from the
   system most over its share its weakest without an ephemeris, else its
   lowest), + up to 3 SBAS GEOs beside
-  them (never the others' to take, also with every slot busy). With several
+  them (never the others' to take, also with every slot busy; never more than
+  3, never in one of the others - a sky over New Zealand has 7 GEOs above the
+  horizon and they held 4 of the 12 slots while ranging satellites at 47
+  dB-Hz waited; a 4th GEO replaces a silent or 6 dB weaker one, never the
+  one whose corrections the fix uses). A ranging satellite that gives the
+  fix nothing - its ephemeris says unhealthy, or it has decoded no time in 60
+  s of tracking - gives its slot to a ranging one found; an unhealthy one
+  takes only a free slot. With several
   systems each keeps up to its share - the slots over the systems with a
   satellite tracked (a system searched where none is in view takes none): a
   system under its share takes the slot of one without an ephemeris, else the
@@ -262,6 +269,37 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   windows hold no bit edge sums the most (tried every 200 ms over up to 3 s of
   the prompts since the phase lock, the same phase three times). Counting 1
   ms sign changes - the usual way - fails under ~38 dB-Hz.
+- **Gaps in the input** (the host dropped samples: the plugin fell more than
+  the pipe's 1 s behind - a starved CPU). kraken_doa tells the plugin how many
+  (SDK *Gaps in the stream*); the receiver's clock runs on over them and every
+  channel coasts through - code by its rate, carrier by its frequency, the
+  symbol clock by its epochs, whole epochs at once - instead of splicing the two
+  sides together (that cost every channel its lock at once: the Pi 5's live
+  run lost 24-66 satellites at each of its drops). Measured on the roof's 200 s
+  capture with the offline host's `--gaps` (cuts at 40 / 65 / 90 / 115 / 170 s,
+  0.05 / 0.5 / 2 / 5 / 0.2 s long), seconds until each satellite of the fix is
+  in it again: before, the 2 s cut cost every one 10 s and the 5 s cut 12-13
+  s, two satellites didn't come back; now every one is back, after the 0.05 /
+  0.2 / 0.5 s cuts all within 1 s, after the 2 s cut 8 of 10 at once (G02 2 s,
+  G16 16 s), after the 5 s cut 7 of 11 at once and 4 GPS satellites after 12
+  s (their subframes found again). Cut
+  5-50 ms at 5 a second for 30 s: the fix in 21 of 26 s, 5.0 satellites (10 of
+  26, 2.3 before); at 20 a second for 60 s (21 s of 60 cut): 17 of 38 s (0
+  before). A gap upstream of the host (heimdall's) isn't told: three or more
+  satellites lost within one loss window count as one (`gap_within`, the
+  monitor's and the spoofing checks' question "was there a gap lately").
+- **CPU governor**: the decoder keeps up with real time on the machine it
+  runs on. Its own CPU time per second of input (0.5 s windows, smoothed) over
+  80 % - or a gap the host told of - sheds work one step per window: the
+  searches' budget first (x0.6, down to 10 %), then the second signals (the
+  L1C / L1S slot, the second-signal checks), then the audit searches, then
+  over 90 % one tracking slot every 2 s (down to 6; the least valuable goes).
+  Under 55 % for 2 s it gives them back in the opposite order. The event log
+  says when it starts and ends ("CPU: the decoder needs 92 % of real time - it
+  sheds work to keep up"), the debug log each step, `GNSS_TRACE` the load.
+  `GNSS_GOVERNOR=0` turns it off (offline comparisons); `GNSS_CPU_SCALE=X`
+  multiplies the measured load (a slower machine on a fast one - with the
+  offline host's `--cpu-pace X`).
 
 ### False locks (one watchdog for every signal)
 
