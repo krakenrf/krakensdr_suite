@@ -7,7 +7,7 @@
 // tone - ARDF 2 m, IARU Region 1 ARDF Rules Part B T2.8, 70 - 80 % depth),
 // FM with a keyed AF tone (the "MCW" ID of FM fox transmitters). rx.cpp finds
 // the carriers in the 32 kHz VFO, keys each on its carrier or on its tone,
-// and reads the Morse at any speed from 4 to 50 WPM.
+// and reads the Morse at any speed from 3 to 50 WPM.
 //
 // ARDF (Rules Part B 28.2, S6.3 - S6.4): the finish beacon sends "MO"
 // continuously; transmitters 1 - 5 send MOE, MOI, MOS, MOH, MO5 in turn on one
@@ -544,9 +544,10 @@ private:
                 c.suspended = false;
             }
             if (c.id != w.text) return;  // another channel has it
+            const std::string id = c.id;
             confirmed(c, ta, te, n >= 2);
             c.pos = 0;                   // the next mark starts the code again
-            txs_[c.id].wpm = wpm;
+            named_word(c, id, wpm);
             return;
         }
         // a callsign (also "DE <call>" - the word itself)
@@ -584,12 +585,34 @@ private:
         // misreading that recurs every cycle - EK1ABC: the tune's last note
         // joined to the ID - is sighted as often as the right one)
         confirmed(c, ta, te, (n >= 2 || before || name != w.text) && !rival(c, name));
-        txs_[c.id].wpm = wpm;
+        named_word(c, name, wpm);
         if (name == w.text) {
-            txs_[c.id].word_a = ta;
-            txs_[c.id].word_e = te;
+            txs_[name].word_a = ta;
+            txs_[name].word_e = te;
         }
         c.suspended = false;
+    }
+
+    // a transmitter's word read on channel c: its speed (this word's - a fox
+    // heard again at another speed shows the new one) and the channel's
+    // emission. By name, not c.id: confirmed() takes a transmitter off the
+    // air (c.id cleared) when its ID came out after carrier-down - a slow
+    // ID's last word always does (the word ends a word gap after its last
+    // mark), and its row kept no Mode and no WPM (the speed went to a
+    // transmitter with no name)
+    void named_word(const ChanState& c, const std::string& id, double wpm) {
+        auto it = txs_.find(id);
+        if (it == txs_.end()) return;
+        Transmitter& x = it->second;
+        if (wpm > 0) x.wpm = wpm;
+        for (const auto& ci : rx_.channels())
+            if (ci.chan == c.chan) {
+                const std::string m = mode_of(ci);
+                if (!m.empty()) x.mode = m;
+                if (ci.tone_hz > 0) x.tone = ci.tone_hz;
+                if (ci.src >= 0 && ci.lv[ci.src].ok) x.snr = ci.lv[ci.src].contrast;
+            }
+        x.table_t = -1e9;
     }
 
     // the carrier's sub-tone now (Hz, 0 = none, -1 = not measured)
@@ -1440,7 +1463,7 @@ KRAKEN_PLUGIN(MorseDecoder, {.id = "morse",
                              .name = "Morse code / ARDF foxes (CW, MCW)",
                              .category = "Amateur radio",
                              .description = "Morse code from every keyed carrier (A1A) or keyed AF tone (A2A / MCW on AM "
-                                            "or FM) in the VFO, 4 - 50 WPM, the speed found by itself. ARDF transmitters "
+                                            "or FM) in the VFO, 3 - 50 WPM, the speed found by itself. ARDF transmitters "
                                             "are named by their IARU codes - MOE, MOI, MOS, MOH, MO5 (foxes 1 - 5), MO (finish "
                                             "beacon), S (spectator) - with their on-air times, cycle (classic 5 x 60 s, "
                                             "sprint 5 x 12 s) and when each is due next; other transmitters by the callsign "

@@ -39,15 +39,19 @@ ignores anything beyond it (the resampler's images of a strong carrier).
 | A2A | AM: a continuous carrier with the AF tone keyed, or the carrier keyed together with the tone (ARDF on 2 m) | the tone's sidebands, detected coherently against the carrier |
 | FM MCW | FM with a keyed AF tone (the CW ID of FM fox transmitters), also between the notes of a tune and over a CTCSS sub-tone | the discriminator's tone, or its sideband pair when too weak for the discriminator |
 
-Speed 4 - 50 WPM, found by itself from the marks (dot = u + b, dash = 3u +
+Speed 3 - 50 WPM, found by itself from the marks (dot = u + b, dash = 3u +
 b, the gap in a letter u - b: the detector's lengthening b cancels out), also
-for codes of one mark kind (MO is all dashes, MO5 has five dots). Letter and
+for codes of one mark kind (MO is all dashes, MO5 has five dots). Each
+transmission is read at its own speed: a fox that sends its next ID at
+another speed (a PicCon controller set anywhere from 3 to 31 WPM) is read
+as if heard for the first time, and the table shows the speed of the ID
+read last. Letter and
 word gaps follow the sender, including Farnsworth timing (letters fast,
 gaps stretched - tested from 18/8 to 20/5 WPM: the gaps are learned from the
 first word or two, and a word gap of several seconds doesn't end the
 transmission). Hand keying with +-12 % timing jitter reads cleanly. Repeater
 IDs (FM, once per ID, 10 - 20 WPM) and PicCon-style fox / beacon
-controllers (FM MCW, 5 - 20 WPM, with or without Farnsworth) are covered -
+controllers (FM MCW, 3 - 31 WPM, with or without Farnsworth) are covered -
 results below.
 
 **FM foxes with a tune** (a PicCon-style controller keying a handheld FM
@@ -68,7 +72,9 @@ that is the start or end of a known callsign, never names a transmitter.
 The cost: a fox that sends its ID less than a word gap after its tune
 (10 - 15 WPM, a 0.45 s pause) is named mostly from its second burst on,
 once its pitch is locked (10 WPM: 26 % in the first cycle, 52 % by the
-second; before 50 / 63 %).
+second; before 50 / 63 %). At 3 - 6 WPM a word gap is 1.4 - 2.8 s, longer
+than a controller's pause after its tune: such a fox's first burst is not
+named, and its later ones not always (20 - 56 %: results below).
 
 ## ARDF
 
@@ -361,6 +367,44 @@ no text from its comb lines (before: 25 channels, junk text, not named at
 inside the ID); runs naming a wrong ID rose in the pairs with a weak
 sub-tone and a tune (21 -> 34, mostly a first letter added or changed at
 the tune / ID boundary).
+
+### Results: speed 3 - 31 WPM and a speed change (2026-12-16)
+
+The common test kit: 4,210 runs - pairs of transmissions at 3 - 31 WPM
+(fresh and after another speed), sequences of 6 - 10 transmissions,
+sub-tones, a 50 - 70 dBHz envelope, two real recordings (16 paths),
+the 2026-12-06 PicCon matrix as a regression set, false alarms; every
+scene on development seeds and on held-out seeds that no rule was tuned
+on. Before = main (2ff11dea), after = this version (3f328b40):
+
+| | Before | After |
+|---|---|---|
+| a fresh single ID named, 3 / 4 / 5 / 6 / 8 WPM | 0 / 22 / 62 / 62 / 81 % | 66 / 62 / 72 / 69 / 84 % |
+| ... 10 / 13 / 16 / 20 / 25 / 31 WPM | 81 / 84 / 84 / 81 / 88 / 34 % | 84 / 88 / 91 / 84 / 91 / 94 % |
+| of the second transmissions a fresh decoder names, lost after another one (dev / held-out) | 24.7 / 23.4 % | 9.5 / 7.5 % |
+| the table's WPM is the speed just read, <= 8 / > 8 WPM | 80.9 / 99.4 % | 97.5 / 99.0 % |
+| transmissions named: pairs / sequences / sub-tones / envelope / recordings | 52.5 / 52.0 / 33.5 / 52.6 / 62.5 % | 66.2 / 57.1 / 37.2 / 63.7 / 75.0 % |
+| the PicCon regression set: named | 83.4 % | 83.7 % (43 transmissions lost, 46 gained) |
+| runs publishing an ID not sent: pairs / sequences / sub-tones / envelope / recordings / PicCon set | 29 / 5 / 2 / 4 / 0 / 9 | 20 / 7 / 10 / 6 / 2 / 7 |
+| CPU time of the kit's timing files (least of 3 runs) | 1 | 0.86 - 1.10 |
+
+Held-out alone: fresh IDs 3 - 31 WPM 62 / 56 / 62 / 56 / 75 / 81 / 88 / 88
+/ 81 / 94 / 94 % (before 0 / 25 / 50 / 56 / 75 / 81 / 81 / 81 / 81 / 88 / 44 %),
+lost after another transmission 7.5 % (23.4 %), the PicCon set 81.8 %
+(82.8 %).
+
+Not reached. A fresh ID is named 95 % of the time at no speed (the misses
+at 3 - 8 WPM are mostly with a weak sub-tone; with none, 75 - 100 % by
+generator). An ID after its tune is named from the second burst on in
+20 - 80 % (3 - 31 WPM), not 90 %. Each group loses some transmissions it
+named before - 4 - 8 % of them (the recordings 2 of 16), gains
+outnumbering them in every group: mostly an ID right after its tune with
+a letter in front or its first letter changed - the tune's last note, at
+the ID's own pitch, read into the ID ("TWW9PBI" for WW9PBI at 10 WPM) -,
+and a variant chosen with a speed taken from tune notes that smears a 13
+WPM ID's dots ("OTP"). Some were named wrong: the new wrong IDs are one
+letter off, most often in front. The CTCSS cases (a sub-tone's product
+taken as the tone, the table's Mode) are a separate change's.
 
 ### Results: the tune / ID boundary (2026-12-06, round 3)
 
