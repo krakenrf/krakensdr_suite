@@ -214,7 +214,10 @@ top-left column (the Viewshed panel's pattern: fold, close cross). It holds:
    the layer's deepest; each choice shows its tile count and an estimated
    size), Save. Every level above the view's zoom down to zoom 2 is saved
    with it (few tiles; the map then works zoomed out). The rectangle is the
-   view. More than the limit: Save is off and the count says why.
+   view: each of its edges in normalised Web Mercator times `2^z`, floored;
+   rows clamped; columns wrapped; a view at least a world wide, or one
+   across the antimeridian wider than half the world, is every column.
+   More than the limit: Save is off and the count says why.
    If the source does not allow it: one sentence saying so, and in its `?`
    tip why and what works instead (the sources that allow it, an MBTiles
    file).
