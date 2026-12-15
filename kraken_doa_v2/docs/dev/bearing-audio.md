@@ -2073,7 +2073,7 @@ Not tested here: a real store that cannot be opened (the page's side of point 26
 
 ### The waveform: how it was tested (2026-12-15)
 
-On the tip 64c075cb (a `git archive` build; the page's last text change after it is the help's wording), the
+On 64c075cb (a `git archive` build; only docs changed after it), the
 x86 dev machine, no hardware: a fake heimdall with a keyed FM scene (two VFOs, bursts of known deviation =
 known audio levels), the receiver against it, the page in headless Chromium (muted). Scripts and outputs in the
 job's scratch (`ub/w/e2e`, `ub/w/pg`, `ub/w/fk`, `ub/w/out/fin1_*`), not committed.
