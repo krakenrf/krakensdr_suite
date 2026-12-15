@@ -1926,13 +1926,22 @@ struct ByteSource {
     FILE* f = nullptr;
     std::vector<char> mem;
     bool in_mem = false;
+    // a pipe of raw samples (may_stream: not a WAV, whose header is read out of order) is read
+    // in order as it comes, never held whole - a 20-minute capture decoded through
+    // `zstd -dc x.cu8.zst |` is 5.8 GB. Its size shows at its end (size: until then UINT64_MAX)
+    bool stream = false;
     uint64_t size = 0, pos = 0;
-    bool open(const std::string& path) {
+    bool open(const std::string& path, bool may_stream = false) {
         f = fopen(path.c_str(), "rb");
         if (!f) return false;
         struct stat st;
         if (fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode)) {
             size = static_cast<uint64_t>(st.st_size);
+            return true;
+        }
+        if (may_stream) {
+            stream = true;
+            size = UINT64_MAX;
             return true;
         }
         in_mem = true;
@@ -1950,6 +1959,22 @@ struct ByteSource {
         if (in_mem) {
             memcpy(dst, mem.data() + off, n);
             return n;
+        }
+        if (stream) {   // (in order only: forward over what isn't wanted - --start)
+            char skip[1 << 14];
+            while (pos < off) {
+                const size_t k = fread(skip, 1, static_cast<size_t>(std::min<uint64_t>(sizeof skip, off - pos)), f);
+                if (!k) {
+                    size = pos;
+                    return 0;
+                }
+                pos += k;
+            }
+            if (off < pos) return 0;
+            const size_t got = fread(dst, 1, n, f);
+            pos += got;
+            if (got < n) size = pos;
+            return got;
         }
         if (off != pos && fseeko(f, static_cast<off_t>(off), SEEK_SET) != 0) {
             pos = UINT64_MAX;
@@ -1983,7 +2008,7 @@ struct IqFile {
             else if (ext == "wav") fmt = "wav";
             else fmt = "cf32";
         }
-        if (!src.open(path)) { err = "cannot open " + path; return false; }
+        if (!src.open(path, fmt != "wav")) { err = "cannot open " + path; return false; }
         if (fmt == "wav") {
             // minimal RIFF parser: 2 channels (I, Q), int16 or float32; the
             // data runs from its chunk to the end of the file
@@ -2721,11 +2746,14 @@ int test_file(int argc, char** argv) {
 
     if (!quiet && mc_all)
         printf("%s %s: %d antennas of %s at %.0f Hz (process_multi)\n", info.name, info.version, channels, path.c_str(), rate);
-    else if (!quiet)
-        printf("%s %s: %.2f s of %s at %.0f Hz -> %.0f Hz%s%s\n", info.name, info.version,
-               nin / rate, path.c_str(), rate, prate,
+    else if (!quiet) {
+        char len[48];   // (a pipe's length shows at its end)
+        if (channels <= 1 && iq.src.stream && seconds <= 0) snprintf(len, sizeof len, "a pipe (to its end)");
+        else snprintf(len, sizeof len, "%.2f s", nin / rate);
+        printf("%s %s: %s of %s at %.0f Hz -> %.0f Hz%s%s\n", info.name, info.version, len, path.c_str(), rate, prate,
                offset != 0 ? (" (offset " + std::to_string(static_cast<long long>(offset)) + " Hz)").c_str() : "",
                std::isfinite(host.rf_hz_) ? (", RF " + std::to_string(host.rf_hz_ / 1e6).substr(0, 11) + " MHz").c_str() : "");
+    }
     // mix + resample to the plugin's rate, in 10 ms blocks like live
     kp::Nco nco(static_cast<float>(offset), static_cast<float>(rate));
     msresamp_crcf rs = msresamp_crcf_create(static_cast<float>(prate / rate), 60.0f);
