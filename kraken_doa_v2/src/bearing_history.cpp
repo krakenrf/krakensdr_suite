@@ -142,6 +142,11 @@ BH_TESTABLE int64_t RUNS_SEC_MAX = int64_t{5} << 19;
 BH_TESTABLE size_t RUNS_PART_MAX = 1500;
 constexpr int RUNS_MAX = 400;
 constexpr size_t SEG_MAX = 256;
+// (review fix: a segmented BRG_HIST_Q / _IDT answer's bytes, the container whole - about twice the largest uniform Q
+// (2000 rows: ~0.75 MB). Q never reaches it (256 segments and 2000 rows: 1.13 MB at most); IDT with 64 handles of
+// ordinary length ~0.7 MB; 64 handles of 600 characters did (14.8 MB). Past it the remaining - older - segments are not
+// answered, flag 1, as past the read bound)
+BH_TESTABLE size_t SEG_BYTES_MAX = size_t{2} << 20;
 std::atomic<bool> g_lanes_ready{false};    // the lanes are kept and the old part rebuilt (the status' lanes / play)
 // (a segmented time axis, 2026-12-15) per page the number of its newest BRG_HIST_LANES: a segmented answer whose audio
 // columns come in after a newer LANES question of the page is not sent (stale - as a replaced question, no answer)
@@ -6935,17 +6940,32 @@ struct Worker {
     template <typename F> std::string seg_bin(uint32_t req, uint32_t form, const std::vector<Seg>& segs, int64_t bound, F f) {
         const ArchMemoOn memo;   // (the archive's blocks read once over the segments)
         std::vector<std::string> ans(segs.size());
-        std::vector<uint8_t> done;
+        std::vector<uint8_t> done, over(segs.size(), 0);
+        // (review fix: the container's bytes bounded - SEG_BYTES_MAX - newest segment first: a segment whose answer would
+        // pass it, and every older one, is not answered - not even computed)
+        size_t used = 32 + 24 * segs.size();
+        bool full = false;
         seg_each(segs, bound, [&](size_t k) {
+            if (full) {
+                over[k] = 1;
+                return;
+            }
             const Seg& g = segs[k];
             const int64_t secs = g.b - g.a;
             if (g.n > secs) ans[k] = seg_expand(f(g.a, g.b, static_cast<int>(secs)), static_cast<size_t>(secs), static_cast<size_t>(g.n));
             else ans[k] = f(g.a, g.b, g.n);
+            if (used + ans[k].size() > SEG_BYTES_MAX) {
+                std::string().swap(ans[k]);
+                over[k] = 1;
+                full = true;
+                return;
+            }
+            used += ans[k].size();
         }, &done);
         uint32_t flags = 0, rows = 0;
         size_t bytes = 32;
         for (size_t k = 0; k < segs.size(); k++) {
-            if (!done[k]) flags |= 1;
+            if (!done[k] || over[k]) flags |= 1;
             rows += static_cast<uint32_t>(segs[k].n);
             bytes += 24 + ans[k].size();
         }
