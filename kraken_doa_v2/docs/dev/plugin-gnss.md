@@ -120,6 +120,33 @@ to the other files in this folder (index: `README.md` here, or the table in
   took G27's slot 30 ms later. Proof: the self-test "slot rules" (1200 randomized skies
   from the roof / poor / GPS-only / outage / jammer envelopes, invariants
   S1-S5; the mutants it catches are listed in the README's *Tests*).
+  Probation (2026-12-16, `Channel::proven` / `prob`, `Receiver::proof`,
+  `settle`, PROB_SLOTS 2 beside the others in MAX_CH): a find is unproven
+  until `proof()` - TRACK, not reconverging, past its first PROVE_XC_MS 3 s
+  of the young cross-correlation tests (xc_from_ms), then its data's time, or
+  PROVE_LOCK_MS 1 s of lock unless it sits on the whole-kHz line of a proven
+  `line_pair` channel XC_PROVE_DB 15 dB stronger (a cross-correlation locks
+  and carries the strong one's bits); a GEO / L1S needs a message.
+  `slot_for` still gives a free slot or one that gives the fix nothing
+  (`victim_of`'s first categories, a silent GEO) at once; a victim the share
+  rule / REPLACE_DB / `geo_victim` would pick is `need_proof`: the find goes to
+  a probation slot (`prob_free`), never into the victim's slot. `room_for`
+  answers the same (a need_proof victim counts only with a probation slot
+  free). Once proven, `settle()` gives it a free slot or the victim the rules
+  pick with its TRACKED C/N0 - from proven channels only (proven_only: an
+  unproven victim is waited for, it proves itself or goes); not proven in
+  PROB_MAX_MS 8 s it is released (retry 20 s), and so is an unproven one in a
+  free slot under UNPROVEN_KEEP_CN0 32 dB-Hz. An unproven channel's loss feeds
+  neither reacq_ nor loss_ms_ (the inferred gap) nor lost_ (newcomer_waits):
+  the roof's false G06, "lost" at 3.5 s, had kept the first Galileo finds out
+  for 20 s. Probation channels count in no share, no slot count, no governor
+  rank (trim releases them first). Measured: proof 3.2-3.5 s after the start
+  on every real channel of the roof's captures (p99 3.5 s on the 200 s one,
+  387 channels over 20 starts of the 45 s one: p99 4.4 s - one G27 at 36
+  dB-Hz held 45 Hz off by a false lock until the watchdog, 15.9 / 20.4 s) and
+  in the weak scenes (28-34 dB-Hz: 3.3-3.5 s); false finds never proved and
+  read 16-28.6 dB-Hz tracked (the 20-minute capture's 9 and the 45 s one's
+  44). `GNSS_PROBATION=0` turns it off (every channel proven at start).
   Gaps (2026-12-16): `Decoder::gap(n)` -> `Receiver::gap`: `bad_` gets the
   cut [end_, end_ + n), end_ and acq_credit_end_ move by n (no search credit
   for it), t0_host back by n / FS (time_of(end_) = Host::time()); epoch()

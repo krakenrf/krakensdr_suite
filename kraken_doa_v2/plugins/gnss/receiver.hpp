@@ -73,9 +73,14 @@ constexpr int GEO_SLOTS = 3;
 // taking turns (SEC_ROTATE_MS each): with every slot ranging - any rich L1 sky - none was ever
 // tracked, and the C/A-vs-L1C check never ran
 constexpr int SEC_SLOTS = 1;
-// channel slots: the cpu option's 16 at most + the GEO and second-signal slots (16 alone left a
-// GEO none once several systems filled the 16 at cpu = 2: an L1 sky with GPS, BeiDou, QZSS, NavIC)
-constexpr int MAX_CH = 16 + GEO_SLOTS + SEC_SLOTS;
+// a find whose slot would cost a PROVEN channel its own (the share rule, a stronger one of its system,
+// a 6 dB weaker GEO) waits in one of these beside the others until it is proven too (Channel::proven):
+// on the roof's 45 s capture false finds took the slots of G07 / G14 in the fix and were dropped
+// 0.6 s later as cross-correlations
+constexpr int PROB_SLOTS = 2;
+// channel slots: the cpu option's 16 at most + the GEO, second-signal and probation slots (16 alone
+// left a GEO none once several systems filled the 16 at cpu = 2: an L1 sky with GPS, BeiDou, QZSS, NavIC)
+constexpr int MAX_CH = 16 + GEO_SLOTS + SEC_SLOTS + PROB_SLOTS;
 constexpr int64_t COAST_GRACE_MS = 3000;   // after a coast (a gap / calibration): no loss / false-lock / cross-correlation verdict
 
 // a sample ring of the tracking stream or one antenna
@@ -135,6 +140,13 @@ struct SecCode {
 
 struct Channel {
     bool data_slot = false;   // given a data slot (Receiver::data_ch: an OSNMA sender beside max_ch)
+    // A find is not a satellite until it shows what only a real signal shows (Receiver::proof: 1 s of
+    // phase lock past its 3 s cross-correlation window, or its data's time; a GEO a message). Until
+    // then it weighs nothing in the slot rules: it takes a free slot, or waits in a probation slot
+    // (prob, PROB_SLOTS beside the others) for the slot it would win - never a proven channel's -,
+    // and its loss is no satellite lost (no lost_ guard, no inferred gap, no re-search)
+    bool proven = false;
+    bool prob = false;
     int key = 0;                   // the satellite (gnss.hpp)
     Sig sig = Sig::GPS_CA;
     const SigDef* def = &sig_def(Sig::GPS_CA);
@@ -375,6 +387,11 @@ public:
         return c.st != ChState::IDLE && c.def->in_pvt && (c.data_slot || unhealthy(c.key)) && data_keep(c.key, c.cn0, c.ms());
     }
     bool slot_data_ = false;   // slot_for's last slot was a data slot (start_channel marks the channel)
+    bool slot_prob_ = false;   // ... a probation slot
+    // the evidence that channel c is a real signal (Channel::proven), and a proven probation
+    // channel's slot: taken (true), or not yet (false: waiting for a victim to prove itself)
+    bool proof(const Channel& c) const;
+    bool settle(Channel& c);
     int data_slots() const { return osnma_need >= 2 ? 2 : osnma_need >= 1 ? 1 : 0; }
     std::array<double, NUM_SIG> sig_cpu_tot{}, sig_s_tot{};   // tracking per signal: CPU s, signal s (GPS_PROFILE)
     // second-signal (spoofing) search results: the latest findings
@@ -610,9 +627,15 @@ private:
     double refine_freq(const Channel& c) const;
     // all slots used: a channel the new satellite (found at cn0 dB-Hz) may replace (nullptr: none;
     // never an SBAS GEO - those have their own GEO_SLOTS)
-    Channel* make_room(const Target& t, double cn0);
-    // ... its index (-1: none), nothing dropped; ahead: asked before the search (room_for)
-    int victim_of(const Target& t, double cn0, bool ahead = false) const;
+    Channel* make_room(const Target& t, double cn0, int i);
+    // ... its index (-1: none), nothing dropped; ahead: asked before the search (room_for). *need_proof
+    // (out): the victim is a proven channel's slot - one only a proven newcomer may take (else a channel
+    // that gives the fix nothing: a second signal past its slots, useless())
+    int victim_of(const Target& t, double cn0, bool ahead = false, bool* need_proof = nullptr, bool proven_only = false) const;
+    // a GEO newcomer's victim (index, -1: none): a GEO silent 10 s+ (no proof needed), else one 6 dB
+    // weaker than cn0 (*need_proof) - never the one whose corrections the fix uses
+    int geo_victim(double cn0, bool* need_proof, bool proven_only = false) const;
+    bool prob_free() const;   // a probation slot free
     int corr_geo() const;
     bool unhealthy(int key) const;            // its ephemeris (decoded lately) says unhealthy
     bool useless(const Channel& c) const;     // a ranging channel that gives the fix nothing and won't (victim_of)   // the SBAS GEO whose corrections the fix uses (sbas_corr; 0: none)

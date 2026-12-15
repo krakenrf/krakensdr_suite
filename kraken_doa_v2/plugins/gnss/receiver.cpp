@@ -98,6 +98,27 @@ constexpr double LOST_GUARD_MS = 20000;
 // a ranging channel whose decoder found no time (frame sync) in this long gives its slot to a
 // ranging newcomer first (victim_of; useless) ...
 constexpr uint64_t DEAD_MS = 60000;
+// A find's probation (Channel::proven, Receiver::proof): PROVE_LOCK_MS of phase lock in a row, its
+// young cross-correlation tests passed (the first 3 s: xc_from_ms), not reconverging - or its data's
+// time; an SBAS GEO / L1S channel a message. The roof's captures (45 s x 20 starts, 200 s, 20 min):
+// every channel that went on to decode had 1 s of lock 1.0-2.2 s after its start, so proof came
+// 3.2-3.5 s after it (p99 3.5 s; 28-34 dB-Hz weak scenes the same); no false find ever held 0.5 s of
+// lock (they died in 0.1-3.0 s, or held a free slot 8-18 s at 26-28 dB-Hz with no lock). Not proven
+// in PROB_MAX_MS a probation slot's channel is released, and one in a free slot under
+// UNPROVEN_KEEP_CN0 (false finds tracked 11-28.6 dB-Hz; a real one above it that hasn't locked -
+// G27 at 36 dB-Hz held 45 Hz off - is the false-lock watchdog's). A find on a whole-kHz line (C/A family: the same Doppler for SBAS / QZSS)
+// of a XC_PROVE_DB stronger proven channel proves only by its data (a cross-correlation locks and
+// carries the strong one's bits: lock is no proof there)
+constexpr int64_t PROVE_LOCK_MS = 1000;
+constexpr uint64_t PROVE_XC_MS = 3000;
+constexpr uint64_t PROB_MAX_MS = 8000;
+constexpr double XC_PROVE_DB = 15;
+constexpr double UNPROVEN_KEEP_CN0 = 32;
+// GNSS_PROBATION=0: no probation (every find proven at once, takes a slot as before - an A/B switch)
+static bool probation_on() {
+    static const bool on = !(getenv("GNSS_PROBATION") && std::string(getenv("GNSS_PROBATION")) == "0");
+    return on;
+}
 constexpr double OSNMA_UNKNOWN_MS = 30000;   // (an OSNMA sender not known yet: kept this long - data_keep)
 // ... as one whose ephemeris says unhealthy (decoded within this long; such a satellite takes
 // only a free slot)
@@ -931,7 +952,7 @@ std::vector<int> Receiver::shed_order() const {
     std::vector<std::pair<double, int>> v;
     for (size_t i = 0; i < ch.size(); i++) {
         const Channel& c = ch[i];
-        if (c.st == ChState::IDLE || !c.def->in_pvt || second_sig(*c.def) || (c.def->sys == Sys::SBAS && !c.def->in_pvt)) continue;
+        if (c.st == ChState::IDLE || c.prob || !c.def->in_pvt || second_sig(*c.def) || (c.def->sys == Sys::SBAS && !c.def->in_pvt)) continue;
         v.push_back({shed_rank(c), static_cast<int>(i)});
     }
     std::stable_sort(v.begin(), v.end());
@@ -943,7 +964,7 @@ std::vector<int> Receiver::shed_order() const {
 int Receiver::slots_used(int* not_in_fix) const {
     int used = 0, nf = 0;
     for (const auto& c : ch) {
-        if (c.st == ChState::IDLE || (c.def->sys == Sys::SBAS && !c.def->in_pvt) || second_sig(*c.def) || data_ch(c)) continue;   // (trim's count)
+        if (c.st == ChState::IDLE || c.prob || (c.def->sys == Sys::SBAS && !c.def->in_pvt) || second_sig(*c.def) || data_ch(c)) continue;   // (trim's count)
         used++;
         if (!fix_worth.count(c.key)) nf++;
     }
@@ -1749,8 +1770,11 @@ Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
     Channel* slotp = nullptr;
     int used = 0, geos = 0, secs = 0, datas = 0;
     for (auto& c : ch) {
-        if (c.st != ChState::IDLE) (geo(*c.def) ? geos : second_sig(*c.def) ? secs : data_ch(c) ? datas : used)++;
-        else if (!slotp) slotp = &c;
+        if (c.st != ChState::IDLE) {
+            if (!c.prob) (geo(*c.def) ? geos : second_sig(*c.def) ? secs : data_ch(c) ? datas : used)++;
+        } else if (!slotp) {
+            slotp = &c;
+        }
     }
     used += std::max(0, geos - GEO_SLOTS) + std::max(0, secs - sec_slots()) + std::max(0, datas - data_slots());
     const bool is_geo = geo(sig_def(t.sig)), is_sec = second_sig(sig_def(t.sig));
@@ -1758,7 +1782,7 @@ Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
     // no regular slot is free - the share rule left the roof's E27 unsearched, and the KROOT waited)
     const bool unh = unhealthy(t.key);
     const bool is_data = sig_def(t.sig).in_pvt && (unh || osnma_need >= 2) && data_keep(t.key, r.cn0);
-    slot_data_ = false;
+    slot_data_ = slot_prob_ = false;
     if (slotp && unh && is_data && datas < data_slots()) return slot_data_ = true, slotp;
     if (slotp && ((!is_geo && used < max_ch - (is_sec ? SEC_BORROW_FREE : 0)) || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < sec_slots())))
         return !is_geo && !is_sec && newcomer_waits(t) ? nullptr : slotp;
@@ -1777,21 +1801,87 @@ Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
     }
     // (the GEOs in their own GEO_SLOTS aren't the others' to take - also with every slot
     // busy: at cpu = 2 the 16 + 3 fill MAX_CH, and the GEOs gave theirs to ranging ones)
-    if (!is_geo) return make_room(t, r.cn0);
-    // a GEO with no room: it replaces one tracked 10 s+ without a message (a false lock -
-    // a strong satellite's cross-correlation) or 6 dB weaker than it was found - never the one
-    // whose corrections the fix uses (sbas_corr)
+    // A find is unproven: it takes a slot that gives the fix nothing (a second signal past its
+    // slots, a useless one, a silent GEO) at once; one a proven channel holds only once it is proven
+    // itself - meanwhile in a probation slot (settle() decides then, with its tracked C/N0)
+    bool need_proof = false;
+    const int i = is_geo ? geo_victim(r.cn0, &need_proof) : victim_of(t, r.cn0, false, &need_proof);
+    if (i >= 0 && (!need_proof || !probation_on())) return make_room(t, r.cn0, i);
+    if (i >= 0 && prob_free()) return slot_prob_ = true, slotp;
+    return nullptr;
+}
+
+int Receiver::geo_victim(double cn0, bool* need_proof, bool proven_only) const {
+    // a GEO with no room: it replaces one tracked 10 s+ without a message (a false lock - a strong
+    // satellite's cross-correlation) or, proven, one 6 dB weaker than it - never the one whose
+    // corrections the fix uses (sbas_corr), never one on probation
     const int corr = corr_geo();
-    Channel* v = nullptr;
-    for (auto& c : ch)
-        if (c.st != ChState::IDLE && geo(*c.def) && c.key != corr && ((c.nav && c.nav->frames == 0 && c.ms() > 10000) || c.cn0 < r.cn0 - 6) &&
-            (!v || c.cn0 < v->cn0))
-            v = &c;
-    if (v) {
-        ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)) + worth_note(*v));
-        v->st = ChState::IDLE;
+    int v = -1;
+    bool silent_v = false;
+    for (size_t i = 0; i < ch.size(); i++) {
+        const Channel& c = ch[i];
+        if (c.st == ChState::IDLE || c.prob || c.sys() != Sys::SBAS || c.def->in_pvt || c.key == corr) continue;
+        const bool silent = c.nav && c.nav->frames == 0 && c.ms() > 10000;
+        if (!silent && !((c.proven || !proven_only) && c.cn0 < cn0 - 6)) continue;
+        // (a silent one first, then the weakest)
+        if (v < 0 || (silent && !silent_v) || (silent == silent_v && c.cn0 < ch[static_cast<size_t>(v)].cn0)) {
+            v = static_cast<int>(i);
+            silent_v = silent;
+        }
     }
+    *need_proof = v >= 0 && !silent_v;
     return v;
+}
+
+bool Receiver::prob_free() const {
+    int n = 0;
+    bool idle = false;
+    for (const auto& c : ch) {
+        n += c.st != ChState::IDLE && c.prob;
+        idle = idle || c.st == ChState::IDLE;
+    }
+    return idle && n < PROB_SLOTS;
+}
+
+bool Receiver::proof(const Channel& c) const {
+    if (c.st != ChState::TRACK || c.reconverging() || c.ms() < c.xc_from_ms + PROVE_XC_MS) return false;
+    const bool data = c.nav && c.nav->time_known();
+    // (an SBAS GEO / QZSS L1S: a message - the symbols' stand-in decoder has no time)
+    if (c.sys() == Sys::SBAS || c.sig == Sig::QZS_L1S) return c.nav && c.nav->frames > 0;
+    if (data) return true;
+    if (c.locked_ms < PROVE_LOCK_MS) return false;
+    // on a whole-kHz line of a much stronger proven one of its family: its data, not its lock
+    for (const auto& o : ch)
+        if (&o != &c && o.st == ChState::TRACK && o.proven && line_pair(*o.def, *c.def) && o.cn0 >= c.cn0 + XC_PROVE_DB && on_line(c.fc - o.fc, 40))
+            return false;
+    return true;
+}
+
+bool Receiver::settle(Channel& c) {
+    // a proven probation channel: a free slot, else the one it may take now (its tracked C/N0) from a
+    // proven channel; one that may be its victim but isn't proven yet is waited for (it proves itself
+    // or dies) - false: still waiting (housekeeping releases it PROB_MAX_MS after its start)
+    c.prob = false;
+    const Target t{c.sig, c.prn, c.key, c.carrier_hz};
+    const bool is_geo = c.sys() == Sys::SBAS && !c.def->in_pvt;
+    // (slot_for's count: a GEO / second signal / data channel past its own slots counts as the others)
+    int used = 0, geos = 0, secs = 0, datas = 0;
+    for (const auto& q : ch)
+        if (q.st != ChState::IDLE && !q.prob && &q != &c) {
+            if (q.sys() == Sys::SBAS && !q.def->in_pvt) geos++;
+            else if (second_sig(*q.def)) secs++;
+            else if (data_ch(q)) datas++;
+            else used++;
+        }
+    used += std::max(0, geos - GEO_SLOTS) + std::max(0, secs - sec_slots()) + std::max(0, datas - data_slots());
+    if (is_geo ? geos < GEO_SLOTS : used < max_ch) return true;
+    c.prob = true;   // (not counted while its victim is chosen)
+    bool need_proof = false;
+    const int i = is_geo ? geo_victim(c.cn0, &need_proof, true) : victim_of(t, c.cn0, false, &need_proof, true);
+    if (i < 0) return false;
+    c.prob = false;
+    make_room(t, c.cn0, i);
+    return true;
 }
 
 bool Receiver::start_channel(const AcqResult& r, const Target& t) {
@@ -1800,6 +1890,8 @@ bool Receiver::start_channel(const AcqResult& r, const Target& t) {
     Channel& c = *slotp;
     c = Channel{};
     c.data_slot = slot_data_;
+    c.prob = slot_prob_;
+    c.proven = !probation_on();
     const SigDef& d = sig_def(t.sig);
     // FDMA: a channel k a decoder named lately starts with that satellite's
     // key (and its kept ephemeris) - unless its orbit has it below the horizon
@@ -1906,8 +1998,8 @@ bool Receiver::start_channel(const AcqResult& r, const Target& t) {
     // never locked) - a stand-in finds it (navdec.hpp make_symsync)
     if (!c.nav && short_sym) c.nav = make_symsync(t.sig, key, t.prn, &ctx);
     char b[160];
-    snprintf(b, sizeof b, "%s acquired: %+.0f Hz Doppler, ~%.0f dB-Hz (peak %.1f x the mean)", sig_name(key, d).c_str(),
-             r.freq - c.f_off, r.cn0, r.metric);
+    snprintf(b, sizeof b, "%s acquired: %+.0f Hz Doppler, ~%.0f dB-Hz (peak %.1f x the mean)%s", sig_name(key, d).c_str(),
+             r.freq - c.f_off, r.cn0, r.metric, c.prob ? " - on probation" : "");
     c.acq_note = b;   // told once the pull-in succeeded (a false alarm leaves no trace in the event log)
     ctx.log.push_back(b);
     return true;
@@ -2255,8 +2347,8 @@ int Receiver::corr_geo() const {
     return s ? s->corr_geo : 0;
 }
 
-Channel* Receiver::make_room(const Target& t, double cn0) {
-    const int i = victim_of(t, cn0);
+Channel* Receiver::make_room(const Target& t, double cn0, int i) {
+    (void)cn0;
     if (i < 0) return nullptr;
     Channel* v = &ch[static_cast<size_t>(i)];
     ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)) + worth_note(*v));
@@ -2266,7 +2358,9 @@ Channel* Receiver::make_room(const Target& t, double cn0) {
     // receiver alone as it was)
     // A ranging one too (real ION 2017: G28, the strongest, dropped in its pull-in for QZSS J07 - not
     // in view there, a cross-correlation dropped 1.8 s later - was never found again)
-    if (!alone_ && v->st == ChState::TRACK) reacq_.push_back({{v->sig, v->prn, v->key, v->carrier_hz}, v->fc, now_ms() + 4000});
+    // (not a GEO: one that gave way to a GEO 6 dB stronger has no slot to come back to)
+    if (!alone_ && v->st == ChState::TRACK && !(v->sys() == Sys::SBAS && !v->def->in_pvt))
+        reacq_.push_back({{v->sig, v->prn, v->key, v->carrier_hz}, v->fc, now_ms() + 4000});
     v->st = ChState::IDLE;
     return v;
 }
@@ -2295,7 +2389,8 @@ bool Receiver::useless(const Channel& c) const {
     return c.nav && navdec_available(c.sig) && !c.nav->time_known() && c.ms() >= DEAD_MS;
 }
 
-int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
+int Receiver::victim_of(const Target& t, double cn0, bool ahead, bool* need_proof, bool proven_only) const {
+    if (need_proof) *need_proof = false;
     // (a satellite whose ephemeris says it is unhealthy: a free slot only - it doesn't go into the fix -
     // unless its data is wanted (data_keep: an OSNMA sender): then a slot that gives the fix nothing)
     if (!sig_def(t.sig).in_pvt) return -1;
@@ -2307,7 +2402,7 @@ int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
     for (const auto& c : ch) secs += c.st != ChState::IDLE && second_sig(*c.def);
     auto weaker = [&](size_t i) { return v < 0 || ch[i].cn0 < ch[static_cast<size_t>(v)].cn0; };
     for (size_t i = 0; i < ch.size(); i++)
-        if (ch[i].st != ChState::IDLE && !ch[i].def->in_pvt && ch[i].sys() != Sys::SBAS &&
+        if (ch[i].st != ChState::IDLE && !ch[i].prob && !ch[i].def->in_pvt && ch[i].sys() != Sys::SBAS &&
             !(secs <= sec_slots() && second_sig(*ch[i].def)) && weaker(i))
             v = static_cast<int>(i);
     // else a ranging satellite that gives the fix nothing and won't (useless): its ephemeris says
@@ -2315,8 +2410,15 @@ int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
     // no time in DEAD_MS of tracking (no frame sync: a false lock) - the weakest
     if (v < 0)
         for (size_t i = 0; i < ch.size(); i++)
-            if (useless(ch[i]) && !data_ch(ch[i]) && weaker(i)) v = static_cast<int>(i);
-    if (data_only) return v;   // (never a satellite the fix has or will have)
+            if (useless(ch[i]) && !ch[i].prob && !data_ch(ch[i]) && weaker(i)) v = static_cast<int>(i);
+    if (data_only || v >= 0) return v;   // (never a satellite the fix has or will have)
+    // From here on the victim holds a slot the fix has or will have: only a PROVEN newcomer takes it
+    // (slot_for: a find waits in a probation slot until then - the roof's false J08 / J09 took the
+    // slots of G07 / G14 in the fix and were dropped 0.6 s later), and only from a proven channel
+    // (proven_only: settle - an unproven one is waited for, it proves itself or dies in ~3 s)
+    auto proven = [&](const Channel& c) { return c.st != ChState::IDLE && !c.prob && (c.proven || !proven_only); };
+    auto counted = [&](const Channel& c) { return c.st != ChState::IDLE && !c.prob; };
+    if (need_proof) *need_proof = true;
     // else, with several systems, a system short of its share of the slots
     // takes one from a system over its share: its weakest satellite without
     // an ephemeris (it gives the fix nothing yet). The systems sharing them: those with a
@@ -2332,12 +2434,12 @@ int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
             systems++;
         };
         for (const auto& c : ch)
-            if (c.st != ChState::IDLE && c.def->in_pvt && !data_ch(c)) count(c.sys());
+            if (counted(c) && c.def->in_pvt && !data_ch(c)) count(c.sys());
         count(sig_def(t.sig).sys);
         if (systems > 1) {
             std::array<int, NUM_SYS> n{};   // (a data slot's beside the shares)
             for (const auto& c : ch)
-                if (c.st != ChState::IDLE && c.def->in_pvt && !data_ch(c)) n[static_cast<size_t>(c.sys())]++;
+                if (counted(c) && c.def->in_pvt && !data_ch(c)) n[static_cast<size_t>(c.sys())]++;
             const int share = max_ch / systems;
             // a satellite without an ephemeris on its way to one (bit / frame sync, tracked under
             // ON_WAY_MS) isn't taken: the every-system sky's first Galileo satellites took four GPS
@@ -2358,7 +2460,7 @@ int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
                 // (nor below KEEP_MIN of a system: under four it adds its clock and little else)
                 for (size_t i = 0; i < ch.size(); i++) {
                     const Channel& c = ch[i];
-                    if (c.st != ChState::IDLE && c.def->in_pvt && n[static_cast<size_t>(c.sys())] > std::max(share, KEEP_MIN) && !eph_of(c) &&
+                    if (proven(c) && c.def->in_pvt && n[static_cast<size_t>(c.sys())] > std::max(share, KEEP_MIN) && !eph_of(c) &&
                         !on_way(c) && !strong(c) && !data(c) && weaker(i))
                         v = static_cast<int>(i);
                 }
@@ -2370,7 +2472,7 @@ int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
                 int lv = -1, nv = -1;
                 for (size_t i = 0; v < 0 && i < ch.size(); i++) {
                     const Channel& c = ch[i];
-                    if (c.st == ChState::IDLE || !c.def->in_pvt || n[static_cast<size_t>(c.sys())] <= std::max(share, KEEP_SYS) || on_way(c) ||
+                    if (!proven(c) || !c.def->in_pvt || n[static_cast<size_t>(c.sys())] <= std::max(share, KEEP_SYS) || on_way(c) ||
                         strong(c) || data(c))
                         continue;
                     double el = 90, dop = 0;
@@ -2403,7 +2505,7 @@ int Receiver::victim_of(const Target& t, double cn0, bool ahead) const {
         const Sys sy = sig_def(t.sig).sys;
         for (size_t i = 0; i < ch.size(); i++) {
             const Channel& c = ch[i];
-            if (c.st == ChState::TRACK && c.def->in_pvt && c.sys() == sy && (ahead || c.ms() >= REPLACE_MIN_MS) && !eph_of(c) &&
+            if (proven(c) && c.st == ChState::TRACK && c.def->in_pvt && c.sys() == sy && (ahead || c.ms() >= REPLACE_MIN_MS) && !eph_of(c) &&
                 c.cn0 + REPLACE_DB <= cn0 && !data_ch(c) && weaker(i))
                 v = static_cast<int>(i);
         }
@@ -2417,12 +2519,19 @@ void Receiver::trim() {
     // a GEO / second signal past its slots (the weakest), else from the system most over its share
     // (max_ch / systems, victim_of's) its weakest without an ephemeris, else its lowest
     auto geo = [](const SigDef& d) { return d.sys == Sys::SBAS && !d.in_pvt; };
+    // (a probation channel is beside the slots - the governor's cut releases it first)
+    if (gov_trim)
+        for (auto& c : ch)
+            if (c.st != ChState::IDLE && c.prob) {
+                ctx.log.push_back(sig_name(c.key, *c.def) + " released: the CPU can't keep up (on probation)");
+                c.st = ChState::IDLE;
+            }
     for (;;) {
         int used = 0, geos = 0, secs = 0, datas = 0;
         std::array<int, NUM_SYS> n{};
         int systems = 0;
         for (const auto& c : ch) {
-            if (c.st == ChState::IDLE) continue;
+            if (c.st == ChState::IDLE || c.prob) continue;
             (geo(*c.def) ? geos : second_sig(*c.def) ? secs : data_ch(c) ? datas : used)++;
             if (c.def->in_pvt && !data_ch(c) && !n[static_cast<size_t>(c.sys())]++) systems++;
         }
@@ -2438,13 +2547,13 @@ void Receiver::trim() {
         if (gov_trim)
             for (size_t i = 0; i < ch.size(); i++) {
                 const Channel& c = ch[i];
-                if (c.st == ChState::IDLE || !c.def->in_pvt || geo(*c.def) || second_sig(*c.def) || data_ch(c)) continue;
+                if (c.st == ChState::IDLE || c.prob || !c.def->in_pvt || geo(*c.def) || second_sig(*c.def) || data_ch(c)) continue;
                 const double k = shed_rank(c);
                 if (k < gk) gk = k, gv = static_cast<int>(i);
             }
         for (size_t i = 0; i < ch.size(); i++) {
             const Channel& c = ch[i];
-            if (c.st == ChState::IDLE) continue;
+            if (c.st == ChState::IDLE || c.prob) continue;
             const bool g = geo(*c.def), s = !g && second_sig(*c.def), dc = !g && !s && data_ch(c);
             // (a data slot's guest whose data is no longer wanted - not an OSNMA sender after all -,
             // not in the fix: it goes, not a ranging satellite that had its slot first - the OSNMA
@@ -2495,8 +2604,8 @@ bool Receiver::room_for(const Target& t) const {
     int used = 0, geos = 0, secs = 0, datas = 0;
     bool idle = false;
     for (const auto& c : ch) {
-        if (c.st != ChState::IDLE) (geo(*c.def) ? geos : second_sig(*c.def) ? secs : data_ch(c) ? datas : used)++;
-        else idle = true;
+        if (c.st == ChState::IDLE) idle = true;
+        else if (!c.prob) (geo(*c.def) ? geos : second_sig(*c.def) ? secs : data_ch(c) ? datas : used)++;
     }
     used += std::max(0, geos - GEO_SLOTS) + std::max(0, secs - sec_slots()) + std::max(0, datas - data_slots());
     const bool is_geo = geo(sig_def(t.sig)), is_sec = second_sig(sig_def(t.sig));
@@ -2512,13 +2621,13 @@ bool Receiver::room_for(const Target& t) const {
         double best = 0;
         for (const auto& c : ch)
             if (c.st == ChState::TRACK && c.def->in_pvt && c.sys() == sig_def(t.sig).sys) best = std::max(best, c.cn0);
-        return victim_of(t, best, true) >= 0;
+        bool need_proof = false;
+        return victim_of(t, best, true, &need_proof) >= 0 && (!need_proof || !probation_on() || prob_free());
     }
-    // (a GEO: one it might replace - any but the one whose corrections the fix uses)
-    const int corr = corr_geo();
-    for (const auto& c : ch)
-        if (c.st != ChState::IDLE && geo(*c.def) && c.key != corr) return true;
-    return false;
+    // (a GEO: one it might replace - a silent one, or (proven, on probation first) any but the one
+    // whose corrections the fix uses)
+    bool need_proof = false;
+    return geo_victim(99, &need_proof) >= 0 && (!need_proof || !probation_on() || prob_free());
 }
 
 bool Receiver::doppler_plausible(double found_hz, double clock_hz, double carrier_hz, Sys sys) {
@@ -2640,7 +2749,10 @@ void Receiver::housekeeping() {
             // Doppler, for 4 s (dozens of tries; while any such is waiting the
             // passes don't run - 30 s held back the satellites a new signal
             // brought at other Dopplers: the debug playback switching scenes)
-            if (c.st == ChState::TRACK) {
+            // (a proven one: an unproven find lost is a false alarm ending - the roof's false G06,
+            // lost at 3.5 s, kept the first Galileo satellites out for 20 s as a "lost" GPS one -
+            // newcomer_waits - and three of them within 2 s read as a gap of the whole signal)
+            if (c.st == ChState::TRACK && c.proven) {
                 reacq_.push_back({{c.sig, c.prn, c.key, c.carrier_hz}, c.fc, now + 4000});
                 if (c.def->in_pvt) loss_ms_.push_back(now);
                 if (c.def->in_pvt && !alone_) lost_[tkey(c.sig, c.prn)] = {{c.sig, c.prn, c.key, c.carrier_hz}, now};
@@ -2762,6 +2874,22 @@ void Receiver::housekeeping() {
             w.st = ChState::IDLE;
             break;
         }
+    }
+    // probation (Channel::proven): the evidence, once; a probation slot's channel then takes the slot
+    // it would win (settle), or is released - not proven in PROB_MAX_MS it goes. So does one in a free
+    // slot under UNPROVEN_KEEP_CN0 (a false find held a free slot 8.6 / 17.9 s at 26-28 dB-Hz, pull-in
+    // failed; a real one this strong that hasn't locked - G27 at 36 dB-Hz, 45 Hz off for 18 s - is the
+    // false-lock watchdog's)
+    for (auto& c : ch) {
+        if (c.st == ChState::IDLE) continue;
+        if (!c.proven && proof(c)) c.proven = true;
+        if (c.prob && c.proven && settle(c)) continue;
+        if (c.ms() <= PROB_MAX_MS || (!c.prob && (c.proven || c.cn0 >= UNPROVEN_KEEP_CN0))) continue;
+        char b[96];
+        snprintf(b, sizeof b, " released: %s (%.0f dB-Hz)%s", c.proven ? "no slot it may take" : "not proven", c.cn0, c.prob ? " on probation" : "");
+        (c.acq_note.empty() ? ctx.notes : ctx.log).push_back(sig_name(c.key, *c.def) + b);
+        retry_at_[tkey(c.sig, c.prn)] = now + (c.proven ? 30000 : 20000);
+        c.st = ChState::IDLE;
     }
 }
 
@@ -3624,6 +3752,14 @@ void Receiver::run_job() {
 //     one gives the fix nothing
 //  S4 a GEO never takes a ranging satellite's slot, nor the one whose corrections the fix uses
 //  S5 a satellite slot_for gives a slot was searched: room_for said so before
+//  S7 a FALSE find (drawn from the roof's false-find envelope: an acquisition estimate of 31-38
+//     dB-Hz, a PRN not in view; it never proves itself and dies some finds later) never costs a
+//     proven channel its slot - only one that gives the fix nothing; probation channels never more
+//     than PROB_SLOTS
+//  S8 a real find that waited on probation, proven, takes the slot the rules give it with its
+//     tracked C/N0 (the checks S2-S6 above apply to that) - a free one if there is one (the
+//     probation channels hold none), else a PROVEN channel's or one that gives the fix nothing;
+//     with none to take it waits
 bool Receiver::slots_selftest(std::string* why) {
     std::mt19937 rng(20261216);
     auto U = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
@@ -3693,6 +3829,7 @@ bool Receiver::slots_selftest(std::string* why) {
                 }
         };
         auto geo = [](const Channel& c) { return c.st != ChState::IDLE && c.sys() == Sys::SBAS; };
+        std::vector<std::pair<Channel*, int>> falses;   // (S7's false finds on probation, alive until they die)
         const int rounds = kind == 3 ? 2 : 1;
         for (int round = 0; round < rounds; round++) {
             std::shuffle(sky.begin(), sky.end(), rng);
@@ -3718,12 +3855,73 @@ bool Receiver::slots_selftest(std::string* why) {
                     const SigDef* def;
                     bool healthy_eph, spare;   // (spare: gives the fix nothing - useless, or not ranging)
                     bool data;                 // its data wanted (data_keep), unhealthy
+                    bool proven, prob;
                 };
-                std::vector<Snap> before;
-                for (const auto& q : rx.ch)
-                    before.push_back({q.st, q.key, q.def, q.st != ChState::IDLE && rx.eph_of(q) && !rx.unhealthy(q.key),
-                                      q.st != ChState::IDLE && (rx.useless(q) || !q.def->in_pvt),
-                                      rx.data_ch(q)});
+                auto snap = [&]() {
+                    std::vector<Snap> v;
+                    for (const auto& q : rx.ch)
+                        v.push_back({q.st, q.key, q.def, q.st != ChState::IDLE && rx.eph_of(q) && !rx.unhealthy(q.key),
+                                     q.st != ChState::IDLE && (rx.useless(q) || !q.def->in_pvt ||
+                                                               (q.sys() == Sys::SBAS && q.nav && q.nav->frames == 0 && q.ms() > 10000)),
+                                     rx.data_ch(q), q.proven, q.prob});
+                    return v;
+                };
+                // a false find on probation dies some finds after its own (unproven, PROB_MAX_MS)
+                for (auto& [f, fk] : falses)
+                    if (f && (f->st == ChState::IDLE || f->key != fk || !f->prob || I(0, 3) == 0)) {
+                        if (f->st != ChState::IDLE && f->key == fk && f->prob) f->st = ChState::IDLE;
+                        f = nullptr;
+                    }
+                // S7: false finds first, before every other find - up to PROB_SLOTS + 1 in a row (each
+                // dies unproven: never a proven channel's slot)
+                for (int nf = I(0, 1) == 0 ? I(1, PROB_SLOTS + 1) : 0; nf > 0; nf--) {
+                    const Sig fs = sky[static_cast<size_t>(I(0, static_cast<int>(sky.size()) - 1))].sig;
+                    const SigDef& fd = sig_def(fs);
+                    int fp = fs == Sig::SBAS_L1 ? I(120, 158) : fs == Sig::QZS_CA ? I(193, 202) : I(1, 32);
+                    bool inview = false;
+                    for (const Sat& y : sky) inview = inview || (y.sig == fs && y.prn == fp);
+                    if (!inview && !rx.tracked(fp, fs)) {
+                        const Target ft{fs, fp, key_of(fd, fp), fd.carrier_hz};
+                        const auto fb = snap();
+                        if (rx.room_for(ft)) {
+                            AcqResult fr;
+                            fr.sig = fs;
+                            fr.prn = fp;
+                            fr.cn0 = U(31, 38);
+                            Channel* fc = rx.slot_for(fr, ft);
+                            for (size_t i = 0; i < rx.ch.size(); i++)
+                                if (fb[i].st != ChState::IDLE && rx.ch[i].st == ChState::IDLE && !fb[i].spare) {
+                                    snprintf(b, sizeof b, "trial %d: a false find %s took the slot of %s (S7)", trial, sig_name(ft.key, fd).c_str(),
+                                             sig_name(fb[i].key, *fb[i].def).c_str());
+                                    *why = b;
+                                    return false;
+                                }
+                            if (fc && rx.slot_prob_) {   // (tracked, unproven, until it dies)
+                                *fc = Channel{};
+                                fc->key = ft.key;
+                                fc->sig = fs;
+                                fc->def = &fd;
+                                fc->prn = fp;
+                                fc->pms = fd.period_ms;
+                                fc->carrier_hz = ft.carrier_hz;
+                                fc->st = ChState::TRACK;
+                                fc->prob = true;
+                                fc->cn0 = U(20, 30);
+                                falses.push_back({fc, ft.key});
+                            } else if (fc) {
+                                fc->st = ChState::IDLE;   // (in a spare slot: it dies unproven)
+                            }
+                            int probs = 0;
+                            for (const auto& q : rx.ch) probs += q.st != ChState::IDLE && q.prob;
+                            if (probs > PROB_SLOTS) {
+                                snprintf(b, sizeof b, "trial %d: %d probation channels (S7)", trial, probs);
+                                *why = b;
+                                return false;
+                            }
+                        }
+                    }
+                }
+                const std::vector<Snap> before = snap();
                 const bool keep_new = x.unhealthy && rx.data_keep(t.key, cn0);
                 const bool ahead = rx.room_for(t);
                 AcqResult r;
@@ -3731,16 +3929,93 @@ bool Receiver::slots_selftest(std::string* why) {
                 r.prn = x.prn;
                 r.cn0 = cn0;
                 Channel* c = rx.slot_for(r, t);
+                const bool on_prob = c && rx.slot_prob_;
+                size_t lost_i = SIZE_MAX;   // (a channel lost while it waited on probation)
                 checks++;
-                // what was dropped for it
+                if (c) {
+                    // the channel as tracking: an age, maybe an ephemeris, a decoder without the time yet
+                    *c = Channel{};
+                    c->key = t.key;
+                    c->sig = t.sig;
+                    c->def = &d;
+                    c->prn = t.prn;
+                    c->pms = d.period_ms;
+                    c->carrier_hz = t.carrier_hz;
+                    c->st = ChState::TRACK;
+                    c->data_slot = rx.slot_data_;
+                    c->cn0 = cn0;
+                    c->ep = static_cast<uint64_t>(U(0, 150000)) / static_cast<uint64_t>(d.period_ms);
+                    c->nav = make_navdec(t.sig, t.key, t.prn, &rx.ctx);
+                    // (a real satellite proves itself: at once here; a young one now and then not yet)
+                    c->proven = c->ms() >= 3000 || I(0, 1) == 0;
+                    if (d.in_pvt && !x.unhealthy && I(0, 1) == 0) {
+                        Eph e;
+                        e.t_complete = rx.ctx.host_t;
+                        rx.ctx.eph[t.key] = e;
+                    }
+                    // S8: on probation - proven now (its tracked C/N0 within 3 dB of the estimate), it
+                    // takes the slot the rules give it, or none; what it took is checked as any slot
+                    if (on_prob) {
+                        c->prob = true;
+                        c->proven = true;
+                        c->cn0 = cn0 + U(-3, 3);
+                        if (I(0, 2) == 0) {   // meanwhile a channel was lost: its slot is free
+                            std::vector<size_t> held;
+                            for (size_t i = 0; i < rx.ch.size(); i++)
+                                if (rx.ch[i].st != ChState::IDLE && !rx.ch[i].prob && &rx.ch[i] != c) held.push_back(i);
+                            if (!held.empty()) {
+                                lost_i = held[static_cast<size_t>(I(0, static_cast<int>(held.size()) - 1))];
+                                rx.ch[lost_i].st = ChState::IDLE;
+                            }
+                        }
+                        // (waiting for an unproven victim to prove itself: it times out here)
+                        if (!rx.settle(*c)) {
+                            if (!c->prob) {
+                                snprintf(b, sizeof b, "trial %d: %s waits off probation (S8)", trial, sig_name(t.key, d).c_str());
+                                *why = b;
+                                return false;
+                            }
+                            c->st = ChState::IDLE;
+                        }
+                    }
+                }
+                // what was dropped for it (by slot_for, or by its settling)
                 std::vector<size_t> gone;
                 for (size_t i = 0; i < rx.ch.size(); i++)
-                    if (before[i].st != ChState::IDLE && rx.ch[i].st == ChState::IDLE) gone.push_back(i);
+                    if (before[i].st != ChState::IDLE && rx.ch[i].st == ChState::IDLE && (!c || &rx.ch[i] != c) && i != lost_i) gone.push_back(i);
+                if (on_prob && !gone.empty()) {
+                    // S8: a free slot before (the probation channels hold none): nobody's taken
+                    int gg = 0, uu = 0, ss = 0, dd = 0;
+                    for (size_t i = 0; i < before.size(); i++) {
+                        const Snap& v = before[i];
+                        if (v.st == ChState::IDLE || v.prob || i == lost_i) continue;
+                        if (v.def->sys == Sys::SBAS && !v.def->in_pvt) gg++;
+                        else if (second_sig(*v.def)) ss++;
+                        else if (v.data) dd++;
+                        else uu++;
+                    }
+                    uu += std::max(0, gg - GEO_SLOTS) + std::max(0, ss - rx.sec_slots()) + std::max(0, dd - rx.data_slots());
+                    if (d.sys == Sys::SBAS && !d.in_pvt ? gg < GEO_SLOTS : uu < rx.max_ch) {
+                        snprintf(b, sizeof b, "trial %d: %s, proven, took %s's slot with one free (S8)", trial, sig_name(t.key, d).c_str(),
+                                 sig_name(before[gone[0]].key, *before[gone[0]].def).c_str());
+                        *why = b;
+                        return false;
+                    }
+                    // S8: only a proven channel's slot, or one that gives the fix nothing
+                    for (size_t i : gone)
+                        if (!before[i].proven && !before[i].spare) {
+                            snprintf(b, sizeof b, "trial %d: %s took the slot of %s, not proven yet (S8)", trial, sig_name(t.key, d).c_str(),
+                                     sig_name(before[i].key, *before[i].def).c_str());
+                            *why = b;
+                            return false;
+                        }
+                }
                 if (c) {
                     // S5 (a free slot, or one that gives the fix nothing: before the search too - a slot
                     // of a weaker satellite of its system is judged ahead by its system's strongest
                     // C/N0, the rule's own choice: room_for)
-                    bool by_cn0 = false;
+                    // (or a probation slot: the same judgement by its C/N0, made when it is proven)
+                    bool by_cn0 = on_prob;
                     for (size_t i : gone) by_cn0 = by_cn0 || !before[i].spare;
                     if (!ahead && !by_cn0) {
                         snprintf(b, sizeof b, "trial %d: %s got a slot that room_for denied it (it wouldn't be searched)", trial, sig_name(t.key, d).c_str());
@@ -3776,24 +4051,6 @@ bool Receiver::slots_selftest(std::string* why) {
                             return false;
                         }
                     }
-                    // the channel as tracking: an age, maybe an ephemeris, a decoder without the time yet
-                    *c = Channel{};
-                    c->key = t.key;
-                    c->sig = t.sig;
-                    c->def = &d;
-                    c->prn = t.prn;
-                    c->pms = d.period_ms;
-                    c->carrier_hz = t.carrier_hz;
-                    c->st = ChState::TRACK;
-                    c->data_slot = rx.slot_data_;
-                    c->cn0 = cn0;
-                    c->ep = static_cast<uint64_t>(U(0, 150000)) / static_cast<uint64_t>(d.period_ms);
-                    c->nav = make_navdec(t.sig, t.key, t.prn, &rx.ctx);
-                    if (d.in_pvt && !x.unhealthy && I(0, 1) == 0) {
-                        Eph e;
-                        e.t_complete = rx.ctx.host_t;
-                        rx.ctx.eph[t.key] = e;
-                    }
                 } else if (d.in_pvt && keep_new && spare && !rx.newcomer_waits(t)) {
                     // S6: an OSNMA sender whose data is wanted refused while a slot gives the fix nothing
                     snprintf(b, sizeof b, "trial %d: %s (unhealthy, OSNMA wanted) got no slot while one gives the fix nothing", trial, sig_name(t.key, d).c_str());
@@ -3806,22 +4063,26 @@ bool Receiver::slots_selftest(std::string* why) {
                     return false;
                 }
                 // S1
-                int g = 0, u = 0, sc = 0, dt = 0;
+                int g = 0, u = 0, sc = 0, dt = 0, pb = 0;
                 for (const auto& q : rx.ch) {
                     if (q.st == ChState::IDLE) continue;
-                    if (geo(q)) g++;
+                    if (q.prob) pb++;
+                    else if (geo(q)) g++;
                     else if (!q.def->in_pvt) sc++;
                     else if (rx.data_ch(q)) dt++;
                     else u++;
                 }
-                if (g > GEO_SLOTS || u + std::max(0, sc - SEC_SLOTS) + std::max(0, dt - rx.data_slots()) > rx.max_ch) {
-                    snprintf(b, sizeof b, "trial %d: %d GEOs, %d others, %d data (max_ch %d, data slots %d)", trial, g, u + std::max(0, sc - SEC_SLOTS), dt, rx.max_ch, rx.data_slots());
+                if (g > GEO_SLOTS || pb > PROB_SLOTS || u + std::max(0, sc - SEC_SLOTS) + std::max(0, dt - rx.data_slots()) > rx.max_ch) {
+                    snprintf(b, sizeof b, "trial %d: %d GEOs, %d others, %d data, %d on probation (max_ch %d, data slots %d)", trial, g, u + std::max(0, sc - SEC_SLOTS), dt, pb,
+                             rx.max_ch, rx.data_slots());
                     *why = b;
                     return false;
                 }
             }
-            if (kind == 3 && round == 0)   // the outage: every channel lost at once
+            if (kind == 3 && round == 0) {   // the outage: every channel lost at once
                 for (auto& q : rx.ch) q.st = ChState::IDLE;
+                falses.clear();
+            }
         }
     }
     snprintf(b, sizeof b, "%d skies, %d satellites found", trials, checks);
@@ -3830,7 +4091,7 @@ bool Receiver::slots_selftest(std::string* why) {
 }
 
 namespace {
-const SelftestReg slots_test("receiver: slot rules (randomized skies, S1-S6)", &Receiver::slots_selftest);
+const SelftestReg slots_test("receiver: slot rules (randomized skies, S1-S8)", &Receiver::slots_selftest);
 const SelftestReg doppler_test("receiver: Doppler bound (randomized skies and oscillators)", &Receiver::doppler_selftest);
 }
 

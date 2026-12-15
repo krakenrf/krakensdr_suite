@@ -257,6 +257,22 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   audit's finds), now kept. A signal that doesn't range (L1S, L1C) gives way to one that
   does, and is searched again first for 4 s once a slot is free (the new one
   may have been a false alarm).
+- **Probation**: a satellite found is not a satellite until it proves itself
+  - 1 s of phase lock in a row after its first 3 s of cross-correlation
+  tests, or its data's time (an SBAS GEO / L1S: a message); one on the
+  whole-kHz line of a proven satellite 15 dB stronger of its code family
+  proves only by its data. Unproven, it takes a free slot or one that gives
+  the fix nothing; a slot a proven satellite holds it may take only once it
+  is proven itself, and waits meanwhile in one of 2 probation slots (beside
+  the others) - then it takes the slot the rules give it with its tracked
+  C/N0, from a proven satellite (one not proven yet is waited for). Not
+  proven in 8 s it is released (in a free slot: when under 32 dB-Hz - a real
+  satellite that strong is the false-lock watchdog's). An unproven one lost
+  is not searched again as a lost satellite and keeps nobody's slot. The
+  roof: a false J08 (36 dB-Hz at the search, a cross-correlation of J02's
+  L1S) took the slot of G07, in the fix, and was gone 0.6 s later; false
+  G06 / G12 / S120 held free slots 8-18 s at 26-28 dB-Hz.
+  `GNSS_PROBATION=0`: none (every find proven at once, as before).
 - **Pull-in**: the FLL compares 5 ms prompt sums for a satellite found under
   37 dB-Hz (1 ms products left ~20-30 Hz rms of frequency noise at 34 dB-Hz),
   1 ms above; while tracking the FLL assist uses 10 ms sums kept to the bit
@@ -2720,7 +2736,36 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   catches (each one rule broken): a GEO in a regular slot (S1), an unhealthy
   newcomer taking slots (S3), useless channels kept (S2), the correcting GEO
   replaced (S4), room_for refusing a free GEO / second-signal slot (S5), a GEO
-  as a ranging newcomer's victim (S1).
+  as a ranging newcomer's victim (S1). S7 (*Probation*): false finds from the
+  roof's false-find envelope (31-38 dB-Hz at the search, a PRN not in view,
+  up to 3 in a row, each dying some finds later) never cost a proven channel
+  its slot, never more than 2 on probation; S8: a find that waited on
+  probation, proven (its tracked C/N0 within 3 dB of the search's), takes a
+  free slot when there is one (a channel lost meanwhile, now and then) and
+  otherwise only a proven channel's or one that gives the fix nothing.
+  Mutants caught: an unproven find evicting directly (S5), the probation pool
+  unbounded (S7), a settled channel evicting nobody (S1), settling into an
+  unproven channel's slot (S8), probation channels counted as slots in
+  settle (S8).
+- **Probation on the roof's captures** (one antenna, governor off; before =
+  4322aa45, after = probation): the 45 s capture from 20 starts 50 ms apart -
+  proven channels evicted for a find that never proved 2 -> 0 (G07 and G14,
+  both in the fix, for false J08 / J09), an unproven find's slot held at
+  most 7.9 s (before 18 s: a false S120 at 26 dB-Hz), the fix at 45 s 10+
+  satellites in 9 of 20 starts (7), HDOP 1.02-1.12 (1.02-1.54) - the starts
+  short of 10 lack E08's ephemeris at 45 s (found at 11-13 s in every start:
+  its I/NAV pages, not a slot); satellites over 38 dB-Hz acquired within the
+  run, n of 20 before / after: E07 19 / 20, E08 19 / 20, E14 19 / 20, E32
+  15 / 14, C13 13 / 13, S133 5 / 5, S135 1 / 0, every GPS / QZSS / S122 /
+  S130 / S131 / S139 20 / 20; E27 (38 dB-Hz) 9 / 16. The 200 s capture: fix
+  14 / 14 at the end, HDOP 0.89 / 0.78, E07 found at 10 s (51 s: a false
+  GPS find's "loss" had held newcomers back 20 s), and the slots then filled
+  differently - C23 / C28 / E27 of the old end set not acquired (B1C's share
+  full: not searched), C06 / C07 / E02 / G02 instead. The 20-minute capture:
+  13 / 13 in the fix at 600 s and 1200 s, HDOP 1.33 / 1.41 and 1.34 / 1.26;
+  E30 and S133 of the old set not acquired (no slot), E34 48 s later.
+  Weak scenes (generator, 28-35 dB-Hz, one antenna) and the gate's weak-GPS
+  (5 antennas / one): first fix 40 / 46 / 46 / 46 s before and after.
 - **200 s roof capture** (one antenna, cpu Normal, GNSS_GOVERNOR=0): fix 6.7 ->
   9.1 satellites on average (11.6-11.9 from 120 s on; B1C 2.6-3.0 and
   Galileo 2.0 in it, before none / 1.0), HDOP median 1.41 -> 1.16, SBAS rows 7
