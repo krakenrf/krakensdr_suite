@@ -46913,6 +46913,7 @@ function bhOnSeg(v, buf) {
   if (!qs || qs.req !== req || !qs.sg) return;   // (asked uniform, or another question's: not this one's answer)
   const P = bhSegSplit(v, buf, qs.sg);
   if (!P) return;
+  if (qs.fill) { bhSegFillOn(qs, P, req); return; }
   const gs = qs.gs, S = [];
   let V = 0, cols = 0;
   for (const p of P) {
@@ -46939,6 +46940,52 @@ function bhOnSeg(v, buf) {
   const one = S.find(x => x) || null;
   bhHistReq = req;
   bhHistSet(bhSegWrap(S, P, gs, req, cols || 360, one));
+  bhSegFillAsk(bhHist, qs, 0);
+}
+// A segmented answer with segments not answered (len 0: the read bound or the 2 MiB answer bound spent on the newer
+// ones - TL_AXIS_WIRE "Changed after the review" 1): drawn as not known (hatched), and the missing segments alone asked
+// again (a "fill": fewer segments, so the bound reaches older ones), merged into the histogram shown; again while each
+// fill answers at least one more segment, at most BH_SEG_FILL rounds - never a storm, never given up while it helps.
+// The same for the IDs' traces (bhIdTrFillAsk). LIVE's 5-s refresh starts over with the whole list
+const BH_SEG_FILL = 12;
+function bhSegMiss(H) { const m = []; if (H && H.sg) for (let i = H.sd.length - 1; i >= 0; i--) if (!H.segs[i]) m.push(H.sd[i]); return m; }
+function bhSegFillAsk(H, qs, n) {
+  const m = bhSegMiss(H);
+  if (!m.length || n >= BH_SEG_FILL || !(ws && ws.readyState === 1) || bhHist !== H) return;
+  if (bhQFly && performance.now() - bhQFly.at < BH_Q_LOST) return;
+  const sq = {segs: m.map(x => ({a: x.a, b: x.b, n: x.n})), n: m.reduce((t, x) => t + x.n, 0)};
+  sq.s = 'S' + sq.segs.map(x => `${x.a}_${x.b}_${x.n}`).join(',');
+  const req = ++bhReq, fc = BH_FRAME_CODE[bhLiveFrame()];
+  bhQFly = {req, at: performance.now(), key: 'fill:' + req};
+  bhQSubj[req & 15] = {req, gs: qs.gs, askR: qs.askR, sg: sq, fill: {H, n: n + 1, qs}};
+  send(`BRG_HIST_Q:${req}:${qs.gs}:${sq.s}:S:${sq.n}` + (fc ? ':' + fc : ''));
+}
+function bhSegFillOn(qs, P, req) {
+  const F = qs.fill, H = F.H;
+  if (bhHist !== H) return;   // (the view moved on: its own question asks)
+  const S = H.segs.slice().reverse(), sd = H.sd.slice().reverse();
+  let got = 0, V = H.vmax || 0, cols = H.cols;
+  for (const p of P) {
+    if (!p.buf || p.buf.byteLength < 60) continue;
+    const dv = new DataView(p.buf);
+    let Hk = dv.getUint32(0, true) === 12 && dv.getUint32(4, true) === 1 ? bhHParse(dv, p.buf, qs.gs, req) : null;
+    if (Hk && (Hk.rows !== p.n || Math.abs(Hk.t0 - p.a) > 1e-3 || Math.abs(Hk.t1 - p.b) > 1e-3 || Hk.cols !== cols)) Hk = null;
+    const i = sd.findIndex(x => x.a === p.a && x.b === p.b && x.n === p.n);
+    if (!Hk || i < 0 || S[i]) continue;
+    S[i] = Hk; got++;
+    if (Hk.vmax > V) V = Hk.vmax;
+  }
+  if (!got) return;   // (no progress: what is left stays not known until the view's next question)
+  const LV = Math.log1p(4 * V);
+  for (const Hk of S) {
+    if (!Hk || !(Hk.vmax > 0) || !(Hk.vmax < V) || !(LV > 0)) continue;
+    const f = Math.log1p(4 * Hk.vmax) / LV, c2 = new Uint8Array(Hk.cells.length);
+    for (let i = 0; i < c2.length; i++) c2[i] = Math.round(Hk.cells[i] * f);
+    Hk.cells = c2; Hk.vmax = V; Hk.imgKey = '';
+  }
+  bhHistReq = req;
+  bhHistSet(bhSegWrap(S, sd, qs.gs, req, cols, S.find(x => x) || null));
+  bhSegFillAsk(bhHist, F.qs, F.n);
 }
 // the answer of every segment as one histogram for the readers of bhHist: the hull, the rows of every segment (newest
 // first, as a uniform answer's), the bearings summed; segs (newest first) and sd (their asked [a, b) and n) for the drawing
@@ -49923,6 +49970,7 @@ function bhIdOnSegTraces(v, buf) {
   if (!f || v.getUint32(8, true) !== f.req) return;
   K.fly = null;
   const P = f.g && f.g.sg ? bhSegSplit(v, buf, f.g.sg) : null;
+  if (P && f.fill) { if (f.sk === bhId.sk) bhIdTrFillOn(f, P); bhIdPump(); return; }
   if (P && f.sk === bhId.sk) {
     const parts = [];
     let bad = false;
@@ -49940,7 +49988,7 @@ function bhIdOnSegTraces(v, buf) {
       parts.reverse();
       const rows = parts.reduce((s, x) => s + x.p.n, 0), sd = [], T = {sg: true, sd, askR: bhNow() - (performance.now() - f.at) / 1000, req: f.req, q: f.q,
             t0: parts[parts.length - 1].p.a, t1: parts[0].p.b, rows, frame: f.g.frame, total: 0, flags: 0, ids: [], byH: new Map(), ok: true,
-            vt0: f.g.t0, vt1: f.g.t1, vrows: f.g.rows, sk: f.g.sg.s, track: f.track};
+            vt0: f.g.t0, vt1: f.g.t1, vrows: f.g.rows, sk: f.g.sg.s, track: f.track, unk: []};   // (unk: segments not answered - hatched on the sub-lanes)
       let r0 = 0;
       for (const {p, Tk} of parts) {
         sd.push({a: p.a, b: p.b, n: p.n, r0, bin: (p.b - p.a) / p.n});
@@ -49951,13 +49999,57 @@ function bhIdOnSegTraces(v, buf) {
             if (!y) { y = {h: x.h, id: x.id, brg: new Uint16Array(rows).fill(0xFFFF), w: new Uint8Array(rows)}; T.ids.push(y); T.byH.set(x.h, y); }
             y.brg.set(x.brg.subarray(0, p.n), r0); y.w.set(x.w.subarray(0, p.n), r0);
           }
-        } else T.ok = false;
+        } else { T.ok = false; T.unk.push({a: p.a, b: p.b, n: p.n}); }
         r0 += p.n;
       }
       bhIdTrTake(T);
+      bhIdTrFillAsk(T, f, 0);
     }
   }
   bhIdPump();
+}
+// the traces' segments not answered (the 2 MiB answer bound): asked again alone (bhSegFillAsk's rule), merged
+function bhIdTrFillAsk(T, f, n) {
+  const K = bhId.k.t, m = (T.unk || []).slice().sort((x, y) => x.a - y.a);   // (the list in time order)
+  if (!m.length || n >= BH_SEG_FILL || K.fly || !(ws && ws.readyState === 1) || bhId.tr !== T) return;
+  const sq = {segs: m.map(x => ({a: x.a, b: x.b, n: x.n})), n: m.reduce((t, x) => t + x.n, 0)};
+  sq.s = 'S' + sq.segs.map(x => `${x.a}_${x.b}_${x.n}`).join(',');
+  const k = f.key.split(':');   // (BRG_HIST_IDT:<subject>:S<segments>:S:<rows>:<frame>:<max>[:<handles>])
+  if (k.length < 7 || k[3] !== 'S') return;
+  k[2] = sq.s; k[4] = String(sq.n);
+  const req = ++bhId.req;
+  K.fly = Object.assign({}, f, {req, at: performance.now(), key: k.join(':'), g: Object.assign({}, f.g, {sg: sq}), fill: {T, n: n + 1}});
+  bhId.sent++;
+  send(k[0] + ':' + req + ':' + k.slice(1).join(':'));
+}
+function bhIdTrFillOn(f, P) {
+  const B = f.fill.T;
+  if (bhId.tr !== B) return;
+  const T = Object.assign({}, B, {ids: [], byH: new Map(), runs: undefined, unk: []});
+  for (const y of B.ids) { const z = {h: y.h, id: y.id, brg: y.brg.slice(), w: y.w.slice()}; T.ids.push(z); T.byH.set(z.h, z); }
+  let got = 0;
+  for (const p of P) {
+    const s = T.sd.find(x => x.a === p.a && x.b === p.b && x.n === p.n);
+    let Tk = null;
+    if (p.buf && p.buf.byteLength >= 64) {
+      const dv = new DataView(p.buf);
+      if (dv.getUint32(0, true) === 12 && dv.getUint32(4, true) === 3) Tk = bhIdTrParse(dv, p.buf, f);
+      if (Tk && (Tk.rows !== p.n || Tk.track !== f.track)) Tk = null;
+    }
+    if (!s || !Tk) { T.unk.push({a: p.a, b: p.b, n: p.n}); continue; }
+    got++;
+    for (const x of Tk.ids) {
+      let y = T.byH.get(x.h);
+      if (!y) { y = {h: x.h, id: x.id, brg: new Uint16Array(T.rows).fill(0xFFFF), w: new Uint8Array(T.rows)}; T.ids.push(y); T.byH.set(x.h, y); }
+      y.brg.set(x.brg.subarray(0, p.n), s.r0); y.w.set(x.w.subarray(0, p.n), s.r0);
+    }
+  }
+  if (!got) return;
+  T.ok = !T.unk.length;
+  bhIdTrTake(T);
+  // (an answer like the shown one - nobody heard in the filled segments - keeps the shown object: it is known now)
+  if (bhId.tr === B) { B.unk = T.unk; B.ok = T.ok; bhDrawSoon(); }
+  bhIdTrFillAsk(bhId.tr, f, f.fill.n);
 }
 // a traces answer's row holding t: uniform - the old formula (callers clamp); segmented - the row in its segment, or
 // between two segments the older's first row less a half (ceil: the first row older than t; floor: the last newer)
@@ -50694,6 +50786,8 @@ function bhIdSubDraw(c, g, t1, span) {
     c.globalAlpha = 1;
     c.fillStyle = sel ? 'rgba(122,184,247,0.14)' : 'rgba(255,255,255,0.035)';
     c.fillRect(R.x0, r.y0, R.x1 - R.x0, r.h);
+    // (segments of the traces not answered - the answer's bound: not known, hatched - never "not heard")
+    if (T && T.unk && T.unk.length) { c.fillStyle = bhLnHatch(c); for (const u of T.unk) { const Xa = Math.max(R.x0, xo(u.a)), Xb = Math.min(R.x1, xo(u.b)); if (Xb > Xa) c.fillRect(Xa, r.y0, Xb - Xa, r.h); } }
     c.globalAlpha = dim ? 0.35 : 1;
     c.fillStyle = col;
     const runs = bhIdRuns(T, e.h);

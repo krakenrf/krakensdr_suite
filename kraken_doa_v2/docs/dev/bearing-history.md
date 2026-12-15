@@ -6338,6 +6338,12 @@ form's minimum (fewer get no answer): a column narrower than a row is then drawn
 recorded-not-heard column takes the heard column it follows within a row - a heard row across all its pixels, no
 comb). The segmented form has no minimum; it is asked only with this connection's status (`bhSilCap`). The answers are split per segment (`bhSegSplit`,
 `bhOnSeg`, `bhSegWrap`) and blitted per piece (`bhAxBlit`); act / aud / pk come concatenated in segment order.
+A segment answered `len 0` (the read bound or the 2 MiB answer bound spent on the newer segments: TL_AXIS_WIRE
+"Changed after the review" 1) is not known: hatched on the graph, and on the IDs' sub-lanes (the traces' `unk`) -
+never "not heard". The missing segments alone are asked again (`bhSegFillAsk` / `bhSegFillOn` for the histogram,
+`bhIdTrFillAsk` / `bhIdTrFillOn` for the traces: fewer segments, so the bound reaches older ones; one question out at
+a time, merged into the answer shown), again while a fill answers at least one more segment, at most `BH_SEG_FILL`
+(12) rounds; a fill that answers nothing leaves the rest not known until the view's next question.
 The envelope (`baWaveAskS` / `baWaveFeedS`): ms segments at device pixels, its tail asked only while audio can arrive
 (`baAudArrives`), else filled to the status' final (`baStFinal`).
 
