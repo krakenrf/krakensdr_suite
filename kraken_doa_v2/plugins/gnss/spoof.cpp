@@ -1211,14 +1211,30 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
                 }
             if (nd) flag("doppler", nd >= 2 ? 2 : 1, "Doppler that doesn't fit the others: " + dn);
         }
-        if (f->excluded) {
+        // (not one whose loops are re-converging after a coast - a gap / calibration: the fix leaves
+        // it out all the same, but a range off for that reason says nothing of a spoofer)
+        auto rl = live.find(f->excluded);
+        const bool reconv = rl != live.end() && rl->second->reconverging();
+        if (f->excluded && !reconv) {
             auto it = sats_.find(f->excluded);
             if (it != sats_.end()) it->second.raim = true;
             names = sat_name(f->excluded) + fmt(" (%+.0f m)", f->excluded_resid);
             n = 1;
         }
         if (n) flag("raim", 1, "a satellite inconsistent with the others (RAIM): " + names);
-        if (f->rms > 60) flag("resid", 2, fmt("pseudorange residuals %.0f m rms - the signals don't fit one position", f->rms));
+        // (the residuals without the re-converging satellites' - only when one is in the fix)
+        double rms = f->rms, s2 = 0;
+        int nr = 0;
+        bool rc = false;
+        if (meas)
+            for (const auto& q : *meas) {
+                if (!q.used) continue;
+                auto l = live.find(q.key);
+                if (l != live.end() && l->second->reconverging()) rc = true;
+                else s2 += q.resid * q.resid, nr++;
+            }
+        if (rc) rms = nr ? std::sqrt(s2 / nr) : 0;
+        if (rms > 60) flag("resid", 2, fmt("pseudorange residuals %.0f m rms - the signals don't fit one position", rms));
     }
     // 6. transmit-time jumps, receiver clock jumps. A jump of whole seconds is
     // the whole signal starting over in time - a replayed (meaconing) signal,

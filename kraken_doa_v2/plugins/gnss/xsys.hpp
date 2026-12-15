@@ -40,6 +40,7 @@ namespace gnss {
 class XCheck {
 public:
     void reset();
+    static bool steps_selftest(std::string* why);   // the offset-step rule on randomized offset series
     double pos_tol_m = 300;
     // the broadcast offsets of every clock group (system time - GPS time, s; NAN = not
     // broadcast / not decoded), set before times() / timing()
@@ -113,11 +114,13 @@ private:
     void note_height(double h);
     // TIME: per clock group, the offset to the reference group (s) over the last fixes
     struct GroupTime {
-        std::deque<std::pair<double, double>> hist;   // (t, offset)
+        struct Off { double first, second, sig; };    // (t, offset, its standard error - SIG_RANGE_M x the fix's isb_dop)
+        std::deque<Off> hist;
         int ref = -1;                                 // the reference group they are relative to
         int bad_n = 0;                                // fixes in a row off the broadcast
         double last = NAN, diff = NAN;                // the latest offset, its difference to the broadcast
         double step = 0, step_t = -1e9;               // the latest step and when (Host time)
+        double pre = NAN, pre_sig = 0, step_sig = 0;  // the level it stepped from, its and the step's fixes' standard errors
         std::string step_txt;
     };
     std::array<GroupTime, NUM_CLK> gt_{};
@@ -125,7 +128,7 @@ private:
     int qz_bad_ = 0, gq_bad_ = 0;                // QZSS off GPS (GPS trusted) / GPS off QZSS (GPS's own fix far)
     bool qz_out_ = false;
     double qz_off_ = NAN;
-    void offset(int g, int ref, double off, double t, std::vector<SpoofHint>* out);
+    void offset(int g, int ref, double off, double sig, double t, std::vector<SpoofHint>* out);
     void steps(double t);
     void step_hints(double t, std::vector<SpoofHint>* out) const;
     // TIMING
