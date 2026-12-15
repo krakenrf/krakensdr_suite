@@ -472,6 +472,7 @@ private:
     // searches' floor / refill are Normal's work at every `cpu` level (gov_min_scale). Without these
     // High at a Pi's pace shed / gave back the same satellites all the time (44 slots in 600 s, 22
     // from the fix) and fixed worse than Normal.
+    static constexpr double PROT_SLOW = 4;   // (the protection checks slowed x4 while shed - never off)
     static constexpr double GOV_WIN_S = 0.5, GOV_HIGH = 0.80, GOV_TOP = 0.90, GOV_LOW = 0.65, GOV_ROOM = 0.05, GOV_MIN_SCALE = 0.1,
                             GOV_FIT = 0.70, GOV_REFILL = 0.4, GOV_RELAPSE_S = 240, GOV_RETRY_S = 600, GOV_CHEAPER = 0.7,
                             GOV_FREE = 0.35, GOV_HOLD_S = 60, GOV_LAG_S = 0.25, GOV_GAPS_S = 4;
@@ -626,6 +627,23 @@ private:
         }
         gov_shed_t_ = t;
     }
+    // the Spoofing check row while the governor slows the checks: what is reduced, in a user's words
+    // (a busy machine checks slower - never a bare "no signs" while the checks that would see it
+    // run at a fraction)
+    std::string prot_note() const {
+        std::vector<std::string> r;
+        if (gov_scale_ < 1)
+            r.push_back(fmt("searches at %.0f %% - a satellite or spoofer not yet found is found later", 100 * gov_scale_));
+        if (rx_.prot_slow > 1) {
+            r.push_back(fmt("second-signal checks every %.0f s", rx_.second_every_s()) + fmt(" instead of %.1f", rx_.second_every_s() / rx_.prot_slow));
+            if (arr_.array()) r.push_back(fmt("satellites without a slot checked every %.0f s", rx_.audit_every_s()) + fmt(" instead of %.0f", rx_.audit_every_s() / rx_.prot_slow));
+        }
+        if (rx_.max_ch < gov_ch_) r.push_back(std::to_string(rx_.max_ch) + " of " + std::to_string(gov_ch_) + " slots");
+        if (r.empty()) return "";
+        std::string s = " (reduced: the CPU can't keep up - ";
+        for (size_t i = 0; i < r.size(); i++) s += (i ? ", " : "") + r[i];
+        return s + ")";
+    }
     void gov_gave(int kind, double t, int from) {
         gov_give_kind_ = kind;
         gov_give_from_ = from;
@@ -760,11 +778,29 @@ private:
             const double nf_scale = gov_free_scale();
             const double first = nf_scale < 1 ? nf_scale : gov_min_scale();   // (Low / Normal: as before)
             const bool cold = rx_.fix_worth.empty();
-            if (cold && !rx_.shed_second) rx_.shed_second = true;
-            else if (cold && !rx_.shed_audit) rx_.shed_audit = true;
+            // (the second signals / the checks shed again within GOV_RELAPSE_S of their give-back: a
+            // ceiling - the Pi's L1C came and went every 15-75 s, a search and a pull-in each)
+            auto relapse = [&](int kind) { return gov_give_kind_ == kind && t - gov_give_t_ < GOV_RELAPSE_S; };
+            auto shed2 = [&]() {
+                if (relapse(GIVE_SECOND) && !gov_ceil_second_) {
+                    gov_ceil_second_ = true;
+                    gov_ceil_t_ = t;
+                    host.log("CPU: the second signals (L1C / L1S) came back and were shed again - kept off here (retried in 10 min)");
+                }
+                rx_.shed_second = true;
+            };
+            auto shed_a = [&]() {
+                if (relapse(GIVE_AUDIT) && !gov_ceil_audit_) {
+                    gov_ceil_audit_ = true;
+                    gov_ceil_t_ = t;
+                }
+                rx_.shed_audit = true;
+            };
+            if (cold && !rx_.shed_second) shed2();
+            else if (cold && !rx_.shed_audit) shed_a();
             else if (gov_scale_ > first + 1e-9) gov_scale_ = std::max(first, gov_scale_ * 0.6);
-            else if (!rx_.shed_second) rx_.shed_second = true;
-            else if (!rx_.shed_audit) rx_.shed_audit = true;
+            else if (!rx_.shed_second) shed2();
+            else if (!rx_.shed_audit) shed_a();
             else if (gov_scale_ > gov_min_scale() + 1e-9) gov_scale_ = std::max(gov_min_scale(), gov_scale_ * 0.6);
             else if (gov_load_ > GOV_TOP && l > GOV_TOP && t - gov_cut_t_ >= 2) {   // (this window too: not a spike's tail)
                 gov_cut_t_ = t;
@@ -782,6 +818,17 @@ private:
                 }
             }
             gov_up_t_ = t;
+        } else if (gov_load_ >= GOV_LOW && gov_scale_ > 0 && gov_scale_ < gov_ceil_scale_ && t - gov_up_t_ >= 1 && !rx_.gap_within(10.0)) {
+            // between GOV_LOW and GOV_HIGH the searches take the room left up to GOV_HIGH - GOV_ROOM,
+            // in proportion to their own measured load (it held them at 3-6 % with the load at 60 %:
+            // a spoofer's satellites found 4x later, or not in 90 s - the searches are protection
+            // too, slower is all the CPU may make them)
+            const double room = GOV_HIGH - GOV_ROOM - gov_load_;
+            const double al = gov_k_ * acq * cost;   // (the searches' share of the load)
+            if (room > 0.02) {
+                gov_up_t_ = t;
+                gov_scale_ = std::min(gov_ceil_scale_, gov_scale_ * std::min(1.25, 1 + room / std::max(al, 0.02)));
+            }
         } else if (gov_load_ < GOV_LOW && t - gov_up_t_ >= 2 && !rx_.gap_within(gov_load_ < GOV_FREE ? 3.0 : 10.0)) {
             // (a machine plainly free again - the load under GOV_FREE - gives back 3 s after the last
             // gap, not 10, and its searches at once at Normal's full: after a starvation the 10 s wait and the
@@ -810,7 +857,9 @@ private:
             } else if (rx_.shed_audit && !gov_ceil_audit_) {
                 gov_gave(GIVE_AUDIT, t, chn);
                 rx_.shed_audit = false;
-            } else if (rx_.shed_second && !gov_ceil_second_) {
+            } else if (rx_.shed_second && !gov_ceil_second_ && fit >= gnss::SEC_SLOTS) {
+                // (only with room for the second signals' slots at the dearest signal's cost - not
+                // given back to be shed again)
                 gov_gave(GIVE_SECOND, t, chn);
                 rx_.shed_second = false;
             } else if (gov_scale_ < stop) {
@@ -829,12 +878,15 @@ private:
         }
         rx_.max_ch = std::min(gov_ch_, chn);
         rx_.gov_trim = chn < gov_ch_;
+        rx_.acq_fair = gov_scale_ < 1;
+        // (the protection work slowed, never off - said in the Spoofing check row: prot_note)
+        rx_.prot_slow = rx_.shed_audit ? PROT_SLOW : 1.0;   // (shed_second: the L1C / L1S slots alone - ranging surplus)
         rx_.cpu_tight = gov_scale_ < 1 || chn < gov_ch_ || rx_.shed_second || rx_.shed_audit;
         // (said when the level changes: the debug log; the event log once shedding starts / ends)
         const std::string lv = gov_scale_ >= 1 && !rx_.shed_second && !rx_.shed_audit && chn >= gov_ch_
                                    ? ""
-                                   : fmt("searches %.0f %%", 100 * gov_scale_) + (rx_.shed_second ? ", no second signals" : "") +
-                                         (rx_.shed_audit ? ", no audit" : "") + (chn < gov_ch_ ? fmt(", %.0f slots", chn) : "");
+                                   : fmt("searches %.0f %%", 100 * gov_scale_) + (rx_.shed_second ? ", no L1C / L1S" : "") +
+                                         (rx_.shed_audit ? ", spoofing checks x1/4" : "") + (chn < gov_ch_ ? fmt(", %.0f slots", chn) : "");
         // (the searches' share moves often - ~10 times a minute at a Pi's pace: in the debug log
         // only with a change of the rest, or 30 s on)
         const std::string rest = lv.empty() ? "" : lv.substr(lv.find('%'));
@@ -2069,7 +2121,7 @@ private:
             }
             fact("Anti-jam", aj);
         }
-        for (const auto& [k, v] : spoof_.facts()) fact(k, v);
+        for (const auto& [k, v] : spoof_.facts()) fact(k, k == "Spoofing check" ? v + prot_note() : v);
         if (arr_.array()) {
             std::string why;
             const double lim = zen_limit(&why);
