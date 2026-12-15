@@ -579,7 +579,7 @@ std::string build_body() {
     std::vector<std::pair<std::string, std::string>> files;
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        for (auto& s : g_sets) if (s->managed) files.emplace_back(s->id, s->path);
+        for (auto& s : g_sets) files.emplace_back(s->id, s->path);   // every set: managed, file, not usable
     }
     std::map<std::string, int64_t> sizes;
     for (auto& [id, p] : files) sizes[id] = file_size(p) + file_size(p + "-wal");
@@ -595,7 +595,7 @@ std::string build_body() {
     o << "{\"seq\":" << ++g_seq << ",\"sets\":[";
     bool first = true;
     for (auto& s : v) {
-        if (s->managed) { auto it = sizes.find(s->id); if (it != sizes.end()) s->bytes = it->second; }
+        if (auto it = sizes.find(s->id); it != sizes.end()) s->bytes = it->second;
         o << (first ? "" : ",") << "{\"id\":\"" << json_escape(s->id) << "\",\"name\":\"" << json_escape(s->name)
           << "\",\"attr\":\"" << json_escape(s->attr) << "\",\"file\":\"" << json_escape(s->file)
           << "\",\"managed\":" << (s->managed ? "true" : "false") << ",\"usable\":" << (s->usable ? "true" : "false")
