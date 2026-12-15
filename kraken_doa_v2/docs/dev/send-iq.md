@@ -80,6 +80,9 @@ original's station, track, array commands and VFOs stay behind. It holds:
     only the samples are sent. If any of these was there, `core:sha512` goes
     too, since it no longer matches.
   - Integers are written exactly, so sample counts survive.
+- **The form, in the metadata** (2026-12-15; see below): every metadata
+  file sent, and the collection, get `krakensdr:submission` and the note at
+  the end of `core:description`.
 - Which streams:
   - a one-antenna recording: its own, whatever was asked;
   - otherwise each antenna asked for: the stream whose
@@ -91,6 +94,52 @@ original's station, track, array commands and VFOs stay behind. It holds:
   `antennas` (and `antenna`, the first), `array_elements` (the meta's
   `spatial:num_elements`), seconds, `freq_hz`, `format`, and
   `source:"kraken_doa"`.
+
+## The form in the metadata (2026-12-15)
+
+The user's report: "some sigmf recordings sent to krakenrf [do not] have the
+full meta data description about the signal in the sigmf tar. The .json file
+that gets uploaded alongside the sigmf file contains extra description
+information. I want that description info in the sigmf archive metadata
+too."
+
+**What it was.** The form went only into the `POST /v1/submit` body, which
+the service keeps as `<id>.json` next to the archive. The archive's metadata
+was the recording's own:
+- **Record and upload** passed the description to the recorder as notes, so
+  `core:description` ended in " - For KrakenRF: " + its first 300
+  characters. Tags and the purpose were nowhere.
+- **Send** (a recording from the list) added nothing: the five D-STAR / M17
+  submissions of 2026-12-07 that showed it were ordinary recordings of
+  13 - 19 s, sent a quarter of an hour later.
+
+**Now** `prepare()` gets the form (`add_submission`, `submission_json`,
+`with_note`), for both paths:
+- `krakensdr:submission` in each metadata file's `global` and in the
+  collection: `{"purpose", "description", "tags", "terms", "app_version"}`.
+  The description is the whole text (up to 4000 characters, newlines kept),
+  exactly what the form carries.
+- `core:description` ends in " - For KrakenRF: <the description on one line,
+  300 bytes at most>", for readers that know the core keys only.
+  - A note that is there already (Record and upload; a recording sent
+    before) is replaced, never doubled: a recording sent again says what the
+    form said last.
+  - Everything before the note stays, so an older band recording keeps the
+    "VFO D<n> band <x> kHz" its playback reads.
+  - A description that is empty becomes the note alone.
+- A metadata file that does not name the `krakensdr` extension (a recording
+  made elsewhere) gets it in `core:extensions`, optional. A version named
+  there already is left alone.
+- **Not written: the contact address.** It stays in the form, with the
+  service. An archive is handed on (a test signal, a decoder's author); an
+  email address in it would travel along.
+- The recording on the receiver's disk is not changed.
+- A new line in the description is a space in the note (it was dropped:
+  "first line" + "second" gave "first linesecond").
+
+The service needs no change: it checks the archive's member names only. The
+`krakensdr:submission` of an archive sent by a receiver older than this is
+absent; its description is in the service's `<id>.json` only.
 
 ## Recording the antennas chosen
 
@@ -108,7 +157,7 @@ of those antennas for 30-60 s (`SUBMIT_MIN_S` / `SUBMIT_MAX_S`):
     = the tuner's full scale, the VFO's gain divided out and named in
     `krakensdr:vfo_gain`, the width in `krakensdr:bandwidth_hz`
     (*recorder.md*, "Band scale"; SIGMF.md, "VFO band levels"). Each
-    stream's metadata goes as it is, so a band recorded before 2026-12-05 is
+    stream's own keys go as they are, so a band recorded before 2026-12-05 is
     sent without `vfo_gain`: its samples are 16384 x the VFO's own (x 2.4
     MHz / bandwidth the tuner's level) and may be clipped - the submission
     from 2026-12-04 that found this was a 24 kHz band with 99 % of its
@@ -242,7 +291,43 @@ header's **Upload** already means "upload a .sigmf from this computer".
   the purpose.
 - **Disabled** during a playback and while a submission runs.
 
-## Tests (2026-12-02, job scratch, not in the repo)
+## Tests (job scratch, not in the repo)
+
+**The form in the metadata (2026-12-15, 56 checks).** A TEST build (ports
+3848x / 3849x), a fake service over HTTPS with its own CA, commands over a
+page socket; each archive that arrived was read back.
+- **Send, a real one-antenna submission** (the M17 one of 2026-12-07, 82 MB,
+  no note in it):
+  - `krakensdr:submission` holds the whole description (two lines, quotes, a
+    backslash, UTF-8), the purpose, tags, terms and version - those five
+    keys, no contact; the address is nowhere in the metadata;
+  - `core:description` = the recording's + the note;
+  - every other key, the captures and the samples are unchanged;
+    `core:sha512` still matches; the archive has the declared size; the
+    form is as before.
+- **Send, antennas 0 + 4 of a folder recording** with an older note and a
+  station: the collection and both metadata files carry the new form, the
+  older note is gone, the collection's hashes are the sent metadata's, no
+  station / position / heading anywhere, the extensions list is not doubled.
+- **Antenna 4 alone**, a 3,900-character description: whole in
+  `krakensdr:submission`; the note is its first 300 bytes, cut at a
+  character boundary.
+- **A recording made elsewhere** (no description, no extensions): the note
+  alone, the extension declared, its own keys kept.
+- **The archive that arrived** is listed by the receiver as an IQ recording,
+  its description with the note.
+- **Record and upload** (a fake heimdall, antenna 2, 30 s): the note once,
+  the two lines joined by a space; `krakensdr:submission` complete; the
+  recording on the disk as the recorder wrote it. Sent again from the list
+  with another description: the note replaced.
+- A 2-character description is refused as before.
+
+Not run: the page (it is unchanged), a VFO-band recording (the same code
+path writes its metadata), the Windows (MinGW) and Linux-glibc (zig) syntax
+checks (neither tool is on the dev machine; the change is plain C++ on
+`geo::Json`).
+
+## Tests of 2026-12-02
 
 **Upload log (13 checks):**
 - After an upload, the list item's `uploads` holds the id, status, antennas

@@ -171,8 +171,8 @@ meta / description / rate).
 
 Tell them apart by the `krakensdr:vfo_gain` key in each stream's metadata,
 not by the extension's version: Send IQ to KrakenRF sends each stream's
-metadata as it is but writes a new collection (version 1.1.0) for an older
-recording too.
+metadata with the version it names but writes a new collection (version
+1.1.0) for an older recording too.
 
 ```python
 import json, numpy as np
@@ -229,6 +229,27 @@ positions up as a custom array. `krakensdr:station` / `krakensdr:track` (and `co
 are only written with "Include the station position" ticked
 (default on): leave it off before sharing a recording if the position is
 private.
+
+## A recording sent to KrakenRF
+
+"Upload IQ to KrakenRF" sends the antennas chosen as an archive of this
+form, without the station, its position, heading and track. What the user
+wrote in the dialog is in the archive too, in every `.sigmf-meta`'s `global`
+and in the collection (several antennas):
+
+```json
+"core:description": "KrakenSDR coherent IQ recording, antenna 0 of 5 (ANT0), full band 2.4 MHz - For KrakenRF: <the description, one line, 300 bytes at most>",
+"krakensdr:submission": {"purpose": "sigid",            "decoder" (a decoder request) | "sigid" (Signal ID training)
+                         "description": "<the whole description, up to 4000 characters, with its line breaks>",
+                         "tags": ["m17", "dm32"],
+                         "terms": "2026-12-01",        the terms the user accepted
+                         "app_version": "r1235 · 66ea018"}
+```
+
+The contact address is not in the archive. A recording sent by a receiver
+older than 2026-12-15 has no `krakensdr:submission`, and the note in
+`core:description` only when it was recorded by the dialog itself. The
+recording on the receiver keeps its own metadata.
 
 ## Reading a recording elsewhere
 

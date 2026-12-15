@@ -209,6 +209,85 @@ void strip_metadata(Json* meta) {
     if (data_changed) erase_key(g, "core:sha512");
 }
 
+// --- the form, in what is sent ---
+// The archive says by itself what the signal is (the service keeps the form
+// in a file of its own next to the archive, and the two get separated):
+// - krakensdr:submission = the purpose, the whole description, the tags, the
+//   terms and this receiver's version;
+// - core:description ends in " - For KrakenRF: <the description, one line,
+//   300 characters>", for readers that know the core keys only. A recording
+//   made by Record and upload has that note already (the recorder's notes);
+//   it is replaced, so a recording sent again says what the form said last.
+// The contact address is not written: it stays with the service.
+const char* const NOTE_MARK = "For KrakenRF: ";
+
+std::string form_note(const Form& f) {
+    std::string d = f.description;
+    for (char& c : d)
+        if (c == '\n') c = ' ';
+    return NOTE_MARK + clean_text(d, 300, false);
+}
+
+std::string with_note(std::string desc, const Form& f) {
+    const std::string mark = std::string(" - ") + NOTE_MARK;
+    if (desc.rfind(NOTE_MARK, 0) == 0) desc.clear();
+    else if (const size_t at = desc.find(mark); at != std::string::npos) desc.resize(at);
+    return desc.empty() ? form_note(f) : desc + " - " + form_note(f);
+}
+
+Json jstr(const std::string& s) {
+    Json j;
+    j.type = Json::STR;
+    j.s = s;
+    return j;
+}
+
+Json submission_json(const Form& f) {
+    Json tags;
+    tags.type = Json::ARR;
+    for (const auto& t : f.tags) tags.a.push_back(jstr(t));
+    Json j;
+    j.type = Json::OBJ;
+    j.o.push_back({"purpose", jstr(f.purpose)});
+    j.o.push_back({"description", jstr(f.description)});
+    j.o.push_back({"tags", tags});
+    j.o.push_back({"terms", jstr(f.terms)});
+    j.o.push_back({"app_version", jstr(clean_text(appver::get().text, 64, false))});
+    return j;
+}
+
+void set_key(Json* obj, const std::string& key, Json v) {
+    if (Json* old = get_mut(obj, key)) *old = std::move(v);
+    else obj->o.push_back({key, std::move(v)});
+}
+
+// a metadata file's global object (a recording made elsewhere may not name
+// the krakensdr extension yet)
+void add_submission(Json* g, const Form& f) {
+    if (!g || g->type != Json::OBJ) return;
+    const Json* d = g->get("core:description");
+    set_key(g, "core:description", jstr(with_note(d && d->type == Json::STR ? d->s : "", f)));
+    set_key(g, "krakensdr:submission", submission_json(f));
+    Json* ext = get_mut(g, "core:extensions");
+    if (!ext) {
+        Json arr;
+        arr.type = Json::ARR;
+        g->o.push_back({"core:extensions", arr});
+        ext = &g->o.back().second;
+    }
+    if (ext->type != Json::ARR) return;
+    for (const auto& e : ext->a)
+        if (e.type == Json::OBJ && e.str("name") == "krakensdr") return;
+    Json e, opt;
+    opt.type = Json::BOOL;
+    opt.b = true;
+    e.type = Json::OBJ;
+    e.o.push_back({"name", jstr("krakensdr")});
+    e.o.push_back({"version", jstr(sigmf::KRAKEN_VERSION)});
+    e.o.push_back({"optional", opt});
+    ext->a.push_back(e);
+}
+
 // --- what is sent ---
 // one antenna:  <base>/, <base>/<base>.sigmf-meta, <base>/<base>.sigmf-data
 // several:      <rec>/, <rec>/<rec>.sigmf-collection (written here: the
@@ -242,7 +321,7 @@ std::string int_list(const std::vector<int>& a, const char* sep) {
     return o;
 }
 
-bool prepare(const std::string& name, const std::vector<int>& want, Prepared* p, std::string* err) {
+bool prepare(const std::string& name, const std::vector<int>& want, const Form& form, Prepared* p, std::string* err) {
     const std::string path = rec::item_path(name);
     if (path.empty()) return *err = "no recording named " + name, false;
     if (rec::recording_name() == name) return *err = "it is still being recorded", false;
@@ -281,6 +360,7 @@ bool prepare(const std::string& name, const std::vector<int>& want, Prepared* p,
         Json meta;
         if (!geo::json_parse(text, &meta) || meta.type != Json::OBJ) return *err = "its metadata is not valid JSON", false;
         strip_metadata(&meta);
+        add_submission(get_mut(&meta, "global"), form);
         std::string mt;
         dump(meta, mt);
         if (items.empty()) first_meta = meta;
@@ -308,9 +388,11 @@ bool prepare(const std::string& name, const std::vector<int>& want, Prepared* p,
     if (multi) {
         // a collection of the antennas sent: written here, so nothing of the
         // original's station, track, array settings or VFOs goes along
+        std::string sub;
+        dump(submission_json(form), sub);
         std::ostringstream c;
         c << "{\"collection\":{\"core:version\":\"" << sigmf::CORE_VERSION << "\",\"core:description\":\""
-          << json_escape(r.description) << "\",\"core:extensions\":[{\"name\":\"spatial\",\"version\":\"" << sigmf::SPATIAL_VERSION
+          << json_escape(with_note(r.description, form)) << "\",\"core:extensions\":[{\"name\":\"spatial\",\"version\":\"" << sigmf::SPATIAL_VERSION
           << "\",\"optional\":true},{\"name\":\"krakensdr\",\"version\":\"" << sigmf::KRAKEN_VERSION
           << "\",\"optional\":true}],\"core:streams\":[";
         for (size_t i = 0; i < items.size(); i++)
@@ -332,7 +414,7 @@ bool prepare(const std::string& name, const std::vector<int>& want, Prepared* p,
         if (r.format == "band" && r.tuner_hz > 0)
             c << ",\"krakensdr:band\":{\"offset_hz\":" << fmt(r.band_offset_hz, 1) << ",\"tuner_hz\":" << fmt(r.tuner_hz, 0)
               << (r.band_bw_hz > 0 ? ",\"bandwidth_hz\":" + fmt(r.band_bw_hz, 0) : std::string()) << "}";
-        c << ",\"krakensdr:channels\":" << items.size() << "}}";
+        c << ",\"krakensdr:channels\":" << items.size() << ",\"krakensdr:submission\":" << sub << "}}";
         const std::string coll = c.str();
         mem(sigmf::tar_file_header(dir + p->base + ".sigmf-collection", coll.size(), mtime));
         mem(coll);
@@ -442,7 +524,7 @@ void upload_main(std::string name, std::vector<int> ants, Form form) {
         }
     };
     Prepared p;
-    if (!prepare(name, ants, &p, &err)) return fail(err);
+    if (!prepare(name, ants, form, &p, &err)) return fail(err);
     {
         std::lock_guard<std::mutex> lk(g_mu);
         g_st.total = p.total;
@@ -637,7 +719,7 @@ std::string handle_command(std::string_view m, bool from_page) {
             return refuse("band: full or vfo");
         }
         std::string name;
-        const std::string e = rec::start_iq_antennas(ants, seconds, vfo, "For KrakenRF: " + clean_text(f.description, 300, false), &name);
+        const std::string e = rec::start_iq_antennas(ants, seconds, vfo, form_note(f), &name);
         if (!e.empty()) return refuse("can't record: " + e);
         {
             std::lock_guard<std::mutex> lk(g_mu);
