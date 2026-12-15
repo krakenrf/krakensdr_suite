@@ -26874,11 +26874,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       catch (e) {
         if (ac.signal.aborted || !offLive(r, g)) return;
         // nothing read from this source yet: a page that may not read its tiles (CORS), or no connection?
-        // (asked once a run: the failures meanwhile count as they come). Until it is known, nothing
-        // else starts before the back-off this failure gets (the probe itself waits for it too)
-        if (!r.okN && !r.probed) r.notBefore = Math.max(r.notBefore, offT.now() + Math.min(60000, 2000 * Math.pow(2, r.fails)));
-        if (!r.okN && !r.probed && (r.probed = true) && await offCorsProbe(r, g, t)) { offEnd(r, 'stopped', 'This tile server does not let a page read its tiles (CORS)'); return; }
-        if (!offLive(r, g)) return;   // (stopped / paused while the probe waited)
+        // Counted as a failure at once (its back-off holds every start, the check's too); then the same
+        // tile with no-cors, once a run: it arrives -> the server answers but a page may not read it
+        if (!r.okN && !r.probed) {
+          r.probed = true;
+          offFail(r, t, 'the map source does not answer');
+          if (offLive(r, g) && await offCorsProbe(r, g, t)) offEnd(r, 'stopped', 'This tile server does not let a page read its tiles (CORS)');
+          return;
+        }
         offFail(r, t, 'the map source does not answer');
         return;
       }
