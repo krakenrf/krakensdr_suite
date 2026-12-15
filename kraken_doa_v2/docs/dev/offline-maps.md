@@ -698,7 +698,7 @@ MAPS", right after `mapRenderStatus`; the providers in `MAP_PROVIDERS`).
   ResizeObserver - not in the draw path), else not drawn. ImageBitmaps are
   closed on eviction (unused for 1 s) and on purge.
 - A receiver 404 for a tile of an area being saved is asked again only
-  after that area's `done` grew (`t.gate`), through a token bucket of 10 a
+  after that area's `done` grew (`t.gate`), through a token bucket of 4 a
   second (no bursts while viewing a save).
 - The offline notice: with any panel of the top-left column open it moves
   into that column (`offNoticePlace`, above the panels; not in drive mode,

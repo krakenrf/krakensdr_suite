@@ -26571,7 +26571,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     return d;
   }
   // a budget for asking saved tiles again (a token bucket: OFF_REASK a second)
-  const OFF_REASK = 10, offReaskB = {n: OFF_REASK, t: 0};
+  const OFF_REASK = 4, offReaskB = {n: OFF_REASK, t: 0};
   function offReaskOk() {
     const now = Date.now();
     offReaskB.n = Math.min(OFF_REASK, offReaskB.n + (now - offReaskB.t) * OFF_REASK / 1000);
@@ -27377,11 +27377,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     const id = offSetIdFor(pid, lk), Lv = mapLayer();
     // the set's metadata: its name and credit as text - never the tile URL, the template or a key.
-    // A Custom set's name: the host name of its address (no port, no userinfo; a label holding {key} left out)
+    // A Custom set's name: the host name of its address (no port, no userinfo; a label holding {key} or the key left out)
     let host = '';
     if (P.custom) {
-      const g = offGateUrl(mapCustomUrl(mapProvCfg.cu.url, 2, 0, 0, 'offkeymark'));
-      host = g.ok ? g.host.split('.').filter(l => l && !l.includes('offkeymark')).join('.') : '';
+      const g = offGateUrl(mapCustomUrl(mapProvCfg.cu.url, 2, 0, 0, 'offkeymark')), k = String(mapProvCtx(pid).k || '').toLowerCase();
+      host = g.ok ? g.host.split('.').filter(l => l && !l.includes('offkeymark') && !(k && l.includes(k))).join('.') : '';
     }
     const set = {id, name: P.custom ? (host || 'Custom source').slice(0, 60) : (P.name + ' · ' + a.L.name).slice(0, 60),
                  attr: offAttrText(Lv.attr).slice(0, 200), max: mapLayerMax(Lv), light: !!Lv.light, bg: /^#[0-9a-f]{6}$/i.test(Lv.bg || '') ? Lv.bg : ''};
