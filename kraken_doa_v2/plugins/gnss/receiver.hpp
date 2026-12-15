@@ -431,8 +431,13 @@ private:
     std::vector<cf> nb_[MAX_ANT];
     std::vector<std::complex<double>> racc_, rcov_;
     // the tracking stream's tuner (cov_update, set_array, acquisition: trk_order / trk_move)
-    int trk_ant_ = 0, trk_pass0_ = 0;
+    int trk_ant_ = 0;
     bool trk_said_ = false;
+    // the evidence that the tracking tuner is deaf: counted from trk_epoch_ - bumped by a move, a
+    // channel started, a pass's near-miss (sky on this tuner); trk_deaf() - every list's deep pass
+    // since, with nothing found or near
+    int trk_epoch_ = 0;
+    bool trk_deaf() const;
     std::vector<int> trk_order() const;
     void trk_move(int a, bool say);
     double rcnt_ = 0, noise_ = 0, excess_ = 0, coh_jn_db_ = -99, pi_on_ = 0, pi_off_ = 0;
@@ -483,6 +488,8 @@ private:
         int searched = 0, no_room = 0;   // this pass: searches begun / satellites skipped, no slot for them
         int audited = 0;            // ... searches of satellites with no slot (the audit)
         int audit_passes = 0;       // passes in a row with such searches (from the second: no cold-start budget)
+        int pass_epoch = -1;        // trk_epoch_ when this pass began
+        int deep_epoch = -1;        // ... when its last deep pass (the deepest K) began, that ended with nothing on this tuner
         void restart() {            // the state of a new run (the targets stay)
             left.clear();
             i = 0;
@@ -495,6 +502,7 @@ private:
             look_ms = -1e18;
             empty = 0;
             searched = no_room = audited = audit_passes = 0;
+            pass_epoch = deep_epoch = -1;
         }
     };
     std::vector<AcqList> lists_;    // in Sig order of their leaders (the C/A family first)

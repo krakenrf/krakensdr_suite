@@ -1313,10 +1313,14 @@ samples (with anti-jam on: the array's weighted sum, kept at that tuner's
 gain and phase). That tuner is CH0, unless another one is 3 dB stronger
 in noise power: an active antenna's amplifier shows 8-9 dB over an open
 tuner. A dead CH0 used to leave the receiver with nothing tracked at all,
-and so with no array judged. If a whole search pass finds no satellite on
-that tuner and the array isn't judged yet, it moves on to the next tuner
-by power, round robin, at the searches' own pace. This is said once: "No
-satellite found on CH0: tracking tries the other tuners in turn". Once the
+and so with no array judged. If that tuner is shown deaf and the array
+isn't judged yet, it moves on to the next tuner by power, round robin.
+Deaf means: the GPS / QZSS / SBAS list's deepest pass (the longest
+integration over the most satellites) ran on that tuner, nothing was found
+and nothing came near the threshold in any list, and no channel is tracked
+or on probation. A find or a near-miss starts the count again. That pass
+takes ~45 s, so on tuners alike in power it moves about once a minute. This is said once: "No satellite found
+on CH0: tracking tries the other tuners in turn". Once the
 array is judged, the tracking tuner stays as long as it receives. If the
 array leaves it out, it moves to the strongest tuner that receives
 ("Tracking moves from CH0 to CH2 ... they are acquired again"). Measured:
@@ -1326,7 +1330,14 @@ array leaves it out, it moves to the strongest tuner that receives
 - the roof's 5-tuner capture with the antenna moved to CH2: before, nothing
   was tracked; now 18 satellites, a fix, "1 of 5 tuners receive (CH2)";
 - with the antenna on CH0, the output is identical to before;
-- all five tuners open: one line, and no more decode time than before.
+- all five tuners open: one line, and no more decode time than before
+  (first move at 85 s, then 108 s and 161 s: a near-miss on noise at 60 s
+  started the count again);
+- the gate's weak-GPS sky (28-33 dB-Hz, every tuner alike) with the
+  near-miss re-search off (`GNSS_NEAR=0`): the one-pass rule moved the
+  tuner at 4.3 s, which threw away the collected samples and the deep pass,
+  and the first fix came at 110 s. Now it stays and the fix comes at 52 s.
+  With the re-search on: 46 s, as before.
 
 What follows from it:
 

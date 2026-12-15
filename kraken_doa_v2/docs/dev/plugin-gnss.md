@@ -426,9 +426,17 @@ to the other files in this folder (index: `README.md` here, or the table in
   needs that tuner in the array (`k0`), takes `e0` there and keeps its
   gain and phase. At the first covariance (`cov_update`) it is CH0 unless
   the strongest diagonal is > 2x CH0's. In `acquisition()`, with no array
-  set and no channel out of IDLE after `acq_stats.passes` grew by
-  `lists_.size()` since the last move, it moves to the next by power,
-  round robin; the first such move is a note (`trk_said_`). `set_array`
+  set and `trk_deaf()`, it moves to the next by power, round robin; the
+  first such move is a note (`trk_said_`), every move a log line.
+  `trk_deaf()`: no channel out of IDLE (probation included), `near_` empty,
+  and the first list's `deep_epoch == trk_epoch_` - a pass at `pass >= 2`
+  begun and ended in this epoch (`GNSS_TRK_ALL=1`: every list's; with five
+  systems that is > 180 s: BeiDou's share hadn't reached even its 4 ms
+  pass). `trk_epoch_` grows with a move, a channel
+  started and a pass's near-miss. (Until 2026-12-16 it was one pass of each
+  list, any depth: on the weak-GPS sky, alike on every tuner, it moved at
+  4.3 s, cleared `acq_buf_`, and the first fix came at 110 s instead of 46 s.)
+  `GNSS_NEAR=0` turns off the near-miss re-search (a test switch). `set_array`
   moves it off a tuner the array leaves out, to the strongest receiving
   one (a note), and clears `acq_buf_`. The gate's dead-antenna variant
   (L1-spoof-all, CH0 + CH4 replaced by noise -8.5 dB) tracked nothing

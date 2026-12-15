@@ -1892,6 +1892,7 @@ bool Receiver::start_channel(const AcqResult& r, const Target& t) {
     c.data_slot = slot_data_;
     c.prob = slot_prob_;
     c.proven = !probation_on();
+    trk_epoch_++;   // (something heard on the tracking tuner: trk_deaf counts again)
     const SigDef& d = sig_def(t.sig);
     // FDMA: a channel k a decoder named lately starts with that satellite's
     // key (and its kept ephemeris) - unless its orbit has it below the horizon
@@ -2910,26 +2911,43 @@ void Receiver::trk_move(int a, bool say) {
         ctx.notes.push_back("Tracking moves from CH" + std::to_string(trk_ant_) + " to CH" + std::to_string(a) + " (CH" + std::to_string(trk_ant_) +
                             " doesn't receive the satellites): they are acquired again");
     trk_ant_ = a;
-    trk_pass0_ = acq_stats.passes;
+    trk_epoch_++;
     acq_buf_.clear();
+}
+
+bool Receiver::trk_deaf() const {
+    // this tuner hears nothing: no channel (tracked or on probation), no near-miss waiting, and the
+    // first list's deepest pass (the C/A family's: the most satellites, the longest integration)
+    // ran on it with nothing found or near anywhere (each bumps trk_epoch_). One empty pass of any
+    // depth was the rule (8fc2266c): a weak sky (28-33 dB-Hz, every antenna alike) lost the tuner at
+    // 4.3 s - its collected samples and the deep passes with it - and the first fix came at 110 s
+    // instead of 46 s. Every list's deep pass (GNSS_TRK_ALL=1) is > 180 s with 5 systems sharing
+    // the budget (BeiDou's: not even its 4 ms pass by then); the C/A family's takes ~45 s. A deaf
+    // tuner beside receiving ones moves at once by their power (cov_update): this is the rule for
+    // tuners alike in power
+    static const bool all = getenv("GNSS_TRK_ALL") && std::string(getenv("GNSS_TRK_ALL")) == "1";
+    if (!near_.empty() || lists_.empty()) return false;
+    for (const auto& c : ch)
+        if (c.st != ChState::IDLE) return false;
+    for (const auto& L : lists_) {
+        if (L.deep_epoch != trk_epoch_) return false;
+        if (!all) break;
+    }
+    return true;
 }
 
 void Receiver::acquisition() {
     const double now = now_ms();
-    // nothing found on the tracking tuner in a whole search pass of every list (and no array
-    // judged): the next tuner by power, round robin - at the passes' own pace, said once
-    if (m_ >= 2 && arr_.empty() && acq_stats.passes - trk_pass0_ >= static_cast<int>(lists_.size())) {
-        bool any = false;
-        for (const auto& c : ch) any = any || c.st != ChState::IDLE;
-        if (any) {
-            trk_pass0_ = acq_stats.passes;
-        } else {
-            const std::vector<int> o = trk_order();
-            const size_t i = static_cast<size_t>(std::find(o.begin(), o.end(), trk_ant_) - o.begin());
-            if (!trk_said_) ctx.notes.push_back("No satellite found on CH" + std::to_string(trk_ant_) + ": tracking tries the other tuners in turn");
-            trk_said_ = true;
-            trk_move(o[(i + 1) % o.size()], false);
-        }
+    // nothing found on the tracking tuner - a deep pass, nothing near (trk_deaf) - and no
+    // array judged: the next tuner by power, round robin - at the passes' own pace, said once
+    if (m_ >= 2 && arr_.empty() && trk_deaf()) {
+        const std::vector<int> o = trk_order();
+        const size_t i = static_cast<size_t>(std::find(o.begin(), o.end(), trk_ant_) - o.begin());
+        if (!trk_said_) ctx.notes.push_back("No satellite found on CH" + std::to_string(trk_ant_) + ": tracking tries the other tuners in turn");
+        trk_said_ = true;
+        ctx.log.push_back("tracking: CH" + std::to_string(trk_ant_) + " heard nothing in every list's deep pass - on to CH" +
+                          std::to_string(o[(i + 1) % o.size()]));
+        trk_move(o[(i + 1) % o.size()], false);
     }
     // the AcqAid::FIX lists come and go with the receiver's own fix and their orbits
     if (!gated_.empty() && now >= gate_check_ms_) {
@@ -3024,6 +3042,7 @@ void Receiver::acquisition() {
                 if (L.pass >= sig_def(t.sig).acq_from_pass && !tracked(t.prn, t.sig) && retry_ok(t, now)) L.left.push_back(t);
             L.i = 0;
             L.active = true;
+            L.pass_epoch = trk_epoch_;
             L.searched = L.no_room = L.audited = 0;
         }
         if (L.active && L.i >= L.left.size() && L.searched == 0 && L.no_room > 0) {
@@ -3038,6 +3057,7 @@ void Receiver::acquisition() {
         if (L.active && L.i >= L.left.size()) {
             L.active = false;
             acq_stats.passes++;
+            if (L.pass >= 2 && L.pass_epoch == trk_epoch_) L.deep_epoch = trk_epoch_;
             L.empty = list_has(L) ? 0 : L.empty + 1;
             L.audit_passes = L.audited > 0 ? L.audit_passes + 1 : 0;
             L.next_pass_ms = now + (L.pass == 0 ? 200 : L.pass == 1 ? 1000 : 3000);
@@ -3717,9 +3737,11 @@ void Receiver::run_job() {
         // alone no test, both together)
         if (job_.kind == Job::PASS && !r.found && r.thresh > 0 && r.metric >= NEAR_MT * r.thresh && r.second_ratio >= NEAR_SR &&
             !xcorr_suspect(r, t)) {
+            trk_epoch_++;   // (sky on this tuner: trk_deaf counts again)
             // (the same search - its span, integration, alignment rule - on later samples: a narrow
             // one around the near-miss's peak found noise there: 4 false finds in 45 s on the roof)
-            if (!job_.near && near_.size() < 8) {
+            static const bool near_on = !(getenv("GNSS_NEAR") && std::string(getenv("GNSS_NEAR")) == "0");   // (a test switch)
+            if (near_on && !job_.near && near_.size() < 8) {
                 Job n = job_;
                 n.near = true;
                 n.until = now + NEAR_MS;
