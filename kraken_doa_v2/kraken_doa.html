@@ -6445,6 +6445,12 @@ let bhImgLast = null, bhImgT = null, bhImgAt = -1e9;
 // full-strength colour of each hue (360 x 3), css its CSS text, lut the histogram's hue x level table (360 x 256 words),
 // hk each bin count's hue rows (bhBcHues), pat the bearing strip's pattern {ctx, cols, p}
 let bhBc = {rgb: null, css: null, lut: null, hk: new Map(), pat: null};
+// LIVE's ONE cadence (bhLiveTick, bearing-history.md "LIVE: one cadence, the newest seconds from the live frames"): the
+// timer (t), the receiver's second and pixel step drawn last (sec, px), draws it made (n, tests), new live data waiting
+// (dirty). The live tail bhLt (bhLtGet): the graph's newest rows made from the live frames the page has, ahead of the
+// receiver's rows - {key, gs, r0 (s: from where it is drawn), e1, bin, rows, cells, mon, on, pk, img, lnImg}; the
+// sub-lanes' live ticks bhLtId {key, from, ticks: Map id -> [s, ...]}
+let bhTick = {t: 0, sec: -1, px: -1, n: 0, dirty: false}, bhLt = null, bhLtId = null;
 // a file a Live replay closed {name, src, sel, at, bytes, rows, t0, t1} - File says so and opens it again (bhGoneRender);
 // forgotten when it is stale: the Live replay that closed it is closed, another file is opened in File, the
 // receiver's file or archived day is no longer on the receiver (bhGoneStale)
@@ -43087,8 +43093,11 @@ function bhBcSelAt() {
   const A = bhLnOn() ? bhLn.ans : null, L = bhUi.flt ? null : bhLnSel(), P = A && L && L.pk && bhLnPkOk() ? L.pk : null;
   const H = bhHist && bhHist.vfo === bhGSubj() && bhHist.pk && bhHist.rows > 0 ? bhHist : null;
   const aw = A ? (A.t1 - A.t0) / A.cols : 0, hw = H ? (H.t1 - H.t0) / H.rows : 0, lo = H && H.cutT !== null ? H.cutT : -Infinity;
+  // (LIVE: the graph's live tail - bhLtGet - its rows from T.rs on, as the graph and the lane draw them)
+  const T = H && bhLt && bhLt.H === H && bhLtGet(H) === bhLt ? bhLt : null;
   return t => {
     if (P && t >= A.t0 && t < A.t1) { const i = Math.floor((t - A.t0) / aw); return i >= 0 && i < P.length ? P[i] : -1; }
+    if (T && t >= T.rs && t < T.e1) { const r = Math.floor((T.e1 - t) / T.bin); return r >= 0 && r < T.rows && T.pk[r] >= 0 ? Math.round(T.pk[r] * 360 / T.cols) % 360 : -1; }
     if (!H || t < H.t0 || t >= H.t1 || t < lo) return -1;
     const r = Math.floor((H.t1 - t) / hw);
     return r >= 0 && r < H.rows && H.pk[r] >= 0 ? Math.round(H.pk[r] * 360 / H.cols) % 360 : -1;
@@ -43777,22 +43786,40 @@ function bhLnDraw(c, g, H, t1, span) {
     // (an image of the rows, made once per histogram: a row a pixel - a draw a frame, not a rectangle a row: 2.6-4.4 ms
     // with a month's rows at 1600 x 1000; t_budget_tl2.py)
     if (L.key === sk && !flt && H && H.rows > 0) {
-      // (Bearing colours: the rows' bearings past the answer - the live tail coloured as the answer's columns will be;
-      // over an answer without the lanes' bearings - an older receiver - its heard rows coloured from the graph's peaks)
+      // (the graph's live tail - bhLtGet: its rows from T.rs on, the answer's before it)
+      const T = bhLt && bhLt.H === H ? bhLt : null, yt = T ? Math.max(g.y0, yOf(T.rs)) : g.y0;
+      // (Bearing colours: the rows' bearings past the answer - the live tail's too - coloured as the answer's columns
+      // will be (bhBrgRgb); over an answer without the lanes' bearings - an older receiver - its heard rows coloured
+      // from the graph's peaks, the live tail's from its own)
       const bc = bhBcOn() ? 'c' : '', hc = H.cutT !== null ? H.cutT : -Infinity;
       if (bc && I && !(L.pk && bhLnPkOk()) && ta > hc) {
+        const ya = Math.min(g.y1, yOf(hc));
         c.save();
-        c.beginPath(); c.rect(x0, yOf(ta), r.h, Math.min(g.y1, yOf(hc)) - yOf(ta)); c.clip();
+        c.beginPath(); c.rect(x0, Math.max(yOf(ta), yt), r.h, ya - Math.max(yOf(ta), yt)); c.clip();
         c.imageSmoothingEnabled = false;
         c.drawImage(bhLnRowsImg(H, false, 'o'), x0, yOf(H.t1), r.h, yOf(H.t0) - yOf(H.t1));
         c.restore();
+        if (T && yt > yOf(ta)) {
+          c.save();
+          c.beginPath(); c.rect(x0, yOf(ta), r.h, Math.min(ya, yt) - yOf(ta)); c.clip();
+          c.imageSmoothingEnabled = false;
+          c.drawImage(bhLnRowsImg(T, false, 'o'), x0, yOf(T.e1), r.h, yOf(T.rs) - yOf(T.e1));
+          c.restore();
+        }
       }
       const O = bhLnRowsImg(H, !I, bc), lo = Math.max(ta, hc);   // (past a cut: not known - the hatch)
       if (lo < H.t1) {
         c.save();
-        c.beginPath(); c.rect(x0, g.y0, r.h, Math.min(g.y1, yOf(lo)) - g.y0); c.clip();
+        c.beginPath(); c.rect(x0, yt, r.h, Math.min(g.y1, yOf(lo)) - yt); c.clip();
         c.imageSmoothingEnabled = false;
         c.drawImage(O, x0, yOf(H.t1), r.h, yOf(H.t0) - yOf(H.t1));
+        c.restore();
+      }
+      if (T && lo < T.e1) {
+        c.save();
+        c.beginPath(); c.rect(x0, g.y0, r.h, Math.min(g.y1, yOf(lo), yt) - g.y0); c.clip();
+        c.imageSmoothingEnabled = false;
+        c.drawImage(bhLnRowsImg(T, !I, bc), x0, yOf(T.e1), r.h, yOf(T.rs) - yOf(T.e1));
         c.restore();
       }
     }
@@ -44145,6 +44172,7 @@ function bhViewSet(t1, span) {
   }
   if (was !== bhLive() || sp !== bhUi.span) bhRenderSide();
   if (bhUi.live + ':' + bhUi.t1 + ':' + bhUi.span !== k0) bhLnWant();   // (the lanes of the new view: asked when it stands - debounced)
+  bhTick.px = -1; bhLiveKick();   // (LIVE's cadence: following again, another zoom - its step)
 }
 const BH_END_NOW = 1.5;   // s
 // (the day's words kept per local day: toLocaleDateString costs ~80 us - the IDs list writes four a row)
@@ -44191,10 +44219,24 @@ function bhHelp() {
 }
 
 // --- the receiver's status ---------------------------------------------------
+// The receiver's clock (bhNow = Date.now + bhClockOff). The status' now is whole seconds (the second it was sent in):
+// one status' offset fell up to 1 s short, by the phase of the second it was sent in - each status moved the present
+// (the timeline, the clock text) by up to a second, back and forth. Every time stamp of the receiver is a lower bound
+// of its present when it arrives: the offset only rises to the largest bound (the statuses' seconds, the live frames'
+// ms); a status' second + 1.25 s is an upper bound it is clipped to (the clocks' drift, a receiver's clock set back).
+// Never forgotten by age: a VFO not heard sends no frames, and the statuses alone are up to a second short
+let bhClkHave = false;
+function bhClkBound(rs, hi) {
+  if (!Number.isFinite(rs)) return;
+  const d = Date.now() / 1000;
+  if (!bhClkHave || rs - d > bhClockOff) bhClockOff = rs - d;
+  if (Number.isFinite(hi) && bhClockOff > hi - d) bhClockOff = hi - d;
+  bhClkHave = true;
+}
 function bhOnStatus(m) {
   bhStatus = m;
   bhStatusNew = true;   // (this connection's receiver has spoken: its capabilities are known)
-  if (Number.isFinite(m.now)) bhClockOff = m.now - Date.now() / 1000;
+  if (Number.isFinite(m.now)) bhClkBound(m.now, m.now + 1.25);
   baOnStatus(m);   // (the audio's final, a deletion - 🔊 BEARING AUDIO)
   drRender();   // (the DoA Recording box)
   bhTkWaitMark();
@@ -44208,6 +44250,7 @@ function bhOnStatus(m) {
   bhLnOnStatus();           // (the lanes: this connection's capability - asked once it is known)
   bhClkNeedAsk();           // (the playhead's moment on this connection: asked by itself - G1)
   bhBcRender();             // (Bearing colours: whether this receiver gives the lanes' bearings - the switch's title)
+  bhLiveKick();             // (LIVE's cadence: started when it can run)
 }
 // A reconnect (the socket's open, before any of its messages) - perhaps to a receiver that restarted (its frames
 // numbered from 0 again, its exports from 1, nothing of the old connection's questions known): the live frames
@@ -44219,6 +44262,7 @@ function bhOnStatus(m) {
 // and let go only when the check says it is gone)
 function bhReconnect() {
   bhStatusNew = false;   // (perhaps another receiver: what it can do is not known until its status)
+  bhClkHave = false;   // (its clock: its own bounds - bhClkBound; the offset kept until its first)
   bhLiveSub = null;
   // (perhaps another run: its list asked again - the picked one waits for it, its questions too: bhTkPending)
   // (a known list is held - the earlier frequency it names stays the subject, a pick on it too - until this
@@ -44574,7 +44618,7 @@ function bhSync() {
   if (bhLiveSub !== key) {
     bhLiveSub = key;
     send('BRG_HIST_LIVE:' + key);
-    if (key !== bhRowsVfo) { bhRows = []; bhRowsVfo = key; }
+    if (key !== bhRowsVfo) { bhRows = []; bhRowsVfo = key; bhRowsCov = bhNow(); }
   }
   if (want !== null) {
     bhRenderSide();
@@ -44855,7 +44899,7 @@ function bhAgoTxt(s) {
   const d = Math.round(s / 86400);
   return d + (d === 1 ? ' day' : ' days') + ' ago';
 }
-setInterval(() => { if (bhReady && bhShown() && bhClk.live) bhTrRender(); }, 1000);   // (LIVE: the time shown is the present's)
+setInterval(() => { if (bhReady && bhShown() && bhClk.live && !bhTick.t) bhTrRender(); }, 1000);   // (LIVE: the time shown is the present's - bhLiveTick's on the second while it runs)
 // The keyboard, the focus in the window (TL_SPEC 1.6; not in a field, not Space on a button): Space play / pause,
 // Left / Right one graph column (Shift: previous / next heard), Home the view's start, End or L LIVE
 function bhClockKey(e) {
@@ -45979,7 +46023,7 @@ function bhQuery(delay) {
     bhQAt = performance.now();
     bhQFly = {req: bhReq + 1, at: bhQAt, key};
     bhQSent++;
-    bhQSubj[(bhReq + 1) & 15] = {req: bhReq + 1, gs};
+    bhQSubj[(bhReq + 1) & 15] = {req: bhReq + 1, gs, askR: bhNow()};   // (askR: what the answer holds - bhLtGet)
     if (bhIdIsH(gs)) bhId.hAsk = bhId.hAsk && bhId.hAsk.gs === gs ? bhId.hAsk : {gs, at: performance.now()};
     send(`BRG_HIST_Q:${++bhReq}:${gs}:${q.t0}:${q.t1}:${q.rows}` + (fc ? ':' + fc : ''));
     bhIdViewMoved();   // (the IDs of the same view)
@@ -46049,6 +46093,7 @@ function bhOnBinary(v, buf) {
       else { let k = -1; for (let r = 0; r < rows; r++) if (H.mon[r]) k = r; H.cutT = H.t1 - (k + 1) * (H.t1 - H.t0) / rows; }
     }
     H.ms = Math.round(performance.now() - bhQAt);
+    { const qs = bhQSubj[req & 15]; H.req = req; H.askR = qs && qs.req === req && Number.isFinite(qs.askR) ? qs.askR : null; }   // (the live tail's start: bhLtGet)
     // each row's strongest bearing (the peak line): the argmax of its cells, -1 = none
     H.pk = new Int16Array(rows).fill(-1);
     for (let r = 0; r < rows; r++) {
@@ -46080,14 +46125,16 @@ function bhOnBinary(v, buf) {
       const hf = v.getUint32(436, true), g = v.getFloat32(424, true), cp = v.getFloat32(428, true), fx = v.getFloat32(432, true);
       r.H = {gps: hf & 1 && Number.isFinite(g) ? g : null, compass: hf & 4 && Number.isFinite(cp) ? cp : null, fixed: hf & 8 && Number.isFinite(fx) ? fx : null};
     }
-    if (bhRows.length && Math.abs(bhRows[bhRows.length - 1].freq - r.freq) > 10000) bhRows = [];   // retuned
-    if (bhRows.length && r.seq < bhRows[bhRows.length - 1].seq) bhRows = [];   // numbered from 0 again: the receiver restarted
+    if (bhRows.length && Math.abs(bhRows[bhRows.length - 1].freq - r.freq) > 10000) { bhRows = []; bhRowsCov = r.t / 1000; }   // retuned
+    if (bhRows.length && r.seq < bhRows[bhRows.length - 1].seq) { bhRows = []; bhRowsCov = r.t / 1000; }   // numbered from 0 again: the receiver restarted
     if (bhRows.length && r.seq === bhRows[bhRows.length - 1].seq) return;     // (the same frame twice)
     // the frame's lobe in the chosen frame; the strongest bearing of the frame (the peak line): its argmax
     bhLiveTurn(r);
+    if (!(r.flags0 & 32)) bhClkBound(r.t / 1000);   // (the receiver's clock: a lower bound in ms)
     bhRows.push(r);
     if (bhRows.length > BH_WF_MAX) bhRows.splice(0, bhRows.length - BH_WF_MAX);
     bhWfDirty = true;
+    bhTick.dirty = true;   // (the graph's live tail: drawn at LIVE's next step - bhLiveTick)
   }
 }
 let bhWfDirty = false;
@@ -46153,6 +46200,43 @@ function bhDraw() {
 function bhDrawSoon() {   // once per frame however often the pointer moves
   if (!bhRaf) bhRaf = requestAnimationFrame(() => { bhRaf = 0; bhDraw(); });
 }
+// LIVE: ONE cadence for the whole timeline. While the window is shown in a visible tab and the view follows the
+// present (bhLive) or the clock is LIVE, one timer steps on whole fractions of the receiver's second: the timeline -
+// the graph and its live tail, its ruler, the lanes, the sub-lanes, the audio line, the retune lines, the clock's
+// marks - is drawn in ONE call (bhDraw: every part with the same present, in the same frame) whenever the present has
+// moved one device pixel's worth of time (at most 10 times a second, at least once a second while a pixel is under a
+// second) or new live data came (bhTick.dirty: drawn at the next step, BH_TICK_DATA at most); the clock's text on each
+// new second. Before, each part moved on its own clock - the graph on the receiver's status (0.5-6 s apart), its data
+// every 5.5 s.
+// Nothing runs hidden, closed or in the past with the view held: bhLiveKick starts it again (a status, the view, the
+// clock, the window shown, the tab visible - and a 1-s check)
+function bhTickOn() { return bhReady && bhShown() && !document.hidden && !bhRpView() && bhModeNow() === 'live' && (bhLive() || bhClk.live); }
+// s of the present a device pixel of the plot shows (bhGeom's plot width, without making the layout)
+function bhPxSec() {
+  const sz = bhSize($id('bh-hist')), pw = Math.max(1, (sz.w || 0) - 6 - BH_BL - BH_MARG);
+  return bhRange()[2] / (pw * (window.devicePixelRatio || 1));
+}
+function bhTickStep() { const p = bhPxSec(); return p >= 1 ? 1 : 1 / Math.min(10, Math.ceil(1 / Math.max(p, 0.1))); }
+// (the timer's own step: the pixel's, at most BH_TICK_DATA - new data waits no longer than that to be drawn)
+const BH_TICK_DATA = 0.25;
+function bhLiveKick() {
+  if (bhTick.t || !bhTickOn()) return;
+  const st = Math.min(bhTickStep(), BH_TICK_DATA), now = bhNow(), next = (Math.floor(now / st + 1e-6) + 1) * st;
+  // (and the clock text's own second: bhTime shows this computer's clock - its seconds are not the receiver's)
+  const nextW = Math.floor(Date.now() / 1000 + 1e-6) + 1 + bhClockOff;
+  bhTick.t = setTimeout(bhLiveTick, Math.max(0, (Math.min(next, nextW) - now) * 1000) + 2);
+}
+function bhLiveTick() {
+  bhTick.t = 0;
+  if (!bhTickOn()) return;
+  const now = bhNow(), sec = Math.floor(Date.now() / 1000), p = bhPxSec(), px = p >= 1 ? Math.floor(now / p) : Math.floor(now / bhTickStep() + 1e-6);
+  if (bhClk.live && sec !== bhTick.sec) { bhTick.sec = sec; bhTrRender(); }   // (the clock's text: on the second)
+  bhLtIdSample();   // (the sub-lanes' live ticks)
+  if (bhLive() && (px !== bhTick.px || bhTick.dirty)) { bhTick.px = px; bhTick.dirty = false; bhTick.n++; bhDrawSoon(); }
+  bhLiveKick();
+}
+setInterval(bhLiveKick, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { bhTick.px = -1; bhLiveKick(); if (bhTickOn()) bhDrawSoon(); } });
 // A state message on a plot, readable at any width: each [text, colour, px] wrapped at word
 // boundaries to the width x0..x1, centred around cy; a word wider than the room shrinks the
 // font (down to 8 px) rather than run off the edges. bhMsgLines: the lines drawn last (tests)
@@ -46287,6 +46371,14 @@ function bhDrawHist() {
     const hb = 0.5 * mw / H.cols;
     c.drawImage(off, g.x0 - hb, ya, mw, yb - ya);
     c.drawImage(off, g.x0 - hb + mw, ya, mw, yb - ya);
+    // (the live tail: the newest seconds from the live frames over the answer from T.rs on - bhLtGet)
+    const T = rp ? null : bhLtGet(H);
+    if (T) {
+      const ta = g.y0 + (t1 - T.e1) / span * mh, tb = g.y0 + (t1 - T.rs) / span * mh, ti = bhLtImg(T, ik, mw * dpr);
+      c.clearRect(g.x0, ta, mw, tb - ta);
+      c.drawImage(ti, g.x0 - hb, ta, mw, tb - ta);
+      c.drawImage(ti, g.x0 - hb + mw, ta, mw, tb - ta);
+    }
     // (a cut answer: the part older than where the receiver stopped reading - not known: hatched, said; zooming in asks again)
     if (H.cutT !== null && H.cutT > H.t0) {
       const yc = g.y0 + (t1 - H.cutT) / span * mh;
@@ -46748,14 +46840,20 @@ function bhPeakLine(c, box, pts, link, minRun) {
 function bhDrawPeak(c, g, H, t1, span) {
   const mw = g.x1 - g.x0, mh = g.y1 - g.y0, bin = (H.t1 - H.t0) / H.rows, w = Math.min(H.cols, bhPeakImgW);
   const hb = 0.5 * mw / H.cols, xOf = k => g.x0 - hb + (bhPeakCol(k, H.cols, w) + 0.5) / w * mw;   // as the image is drawn
-  const pts = new Array(H.rows).fill(null);
+  // (the live tail's rows first, newest first, then the answer's older than its start - one grid: bhLtGet)
+  const T = bhLt && bhLt.H === H && bhLtGet(H) === bhLt ? bhLt : null, off = T ? Math.round((T.e1 - H.t1) / bin) : 0;
+  const pts = new Array(H.rows + off).fill(null);
+  const put = (i, bk, tEnd) => {
+    const y = g.y0 + (t1 - tEnd + 0.5 * bin) / span * mh;
+    if (y < g.y0 || y > g.y1) return;
+    pts[i] = {r: i - off, k: bk, b: bk * 360 / H.cols, x: xOf(bk), y};
+    bhPeakPts.push(pts[i]);
+  };
+  if (T) for (let r = 0; r < T.rows; r++) if (T.pk[r] >= 0) put(r, T.pk[r], T.e1 - r * bin);
   for (let r = 0; r < H.rows; r++) {
     const bk = H.pk[r];
-    if (bk < 0) continue;
-    const y = g.y0 + (t1 - H.t1 + (r + 0.5) * bin) / span * mh;
-    if (y < g.y0 || y > g.y1) continue;
-    pts[r] = {r, k: bk, b: bk * 360 / H.cols, x: xOf(bk), y};
-    bhPeakPts.push(pts[r]);
+    if (bk < 0 || (T && H.t1 - (r + 1) * bin >= T.rs - 1e-6)) continue;
+    put(r + off, bk, H.t1 - r * bin);
   }
   bhPeakPts.segs = bhPeakLine(c, g, pts, null, 1);
   // the span's strongest bearing in the strip below: a tick + its bearing
@@ -46852,6 +46950,100 @@ function bhImgLater() {
     if (H.imgKey !== ik) bhImgMake(H, ik, mw * dpr);
     bhDrawSoon();
   }, Math.max(0, BH_IMG_GAP - (performance.now() - bhImgAt)));
+}
+// --- the graph's live tail (bearing-history.md "LIVE: one cadence, the newest seconds from the live frames") -------
+// The receiver's rows lag the present: a second is stored 1.5 s after its end (CLOSE_LAG_MS) and the graph is asked
+// again every 5 s - the newest columns came in steps of ~5 s, 3-7 s old. The page has every live frame of the selected
+// lane's VFO (BRG_HIST_LIVE, bhRows): the newest seconds are made from them on the answer's own grid as the receiver
+// makes them (bearing_history.cpp take / flush / histogram: a second = its frames' mean lobe, min..max to u8, its
+// confidence the frames' mean to u8; a row adds nf x conf / 255 x lobe / sum(lobe) per second; a cell 255 log(1 + 4 v) /
+// log(1 + 4 vmax) with the answer's vmax), and drawn over the answer from rs on: the row edge at or before the first
+// second the answer may lack (asked at a, it holds every second up to a - BH_LT_LAG: CLOSE_LAG_MS, the worker's turn,
+// the two clocks) - where the frames the page has reach back that far (bhRowsCov). The receiver's next answer
+// replaces them: rs moves on. Only for the subject the live frames are of (the lane L<v> or the VFO v of bhLiveSub, in
+// the answer's frame), rows of seconds (under 60 s), the recording on; an ID's history, an earlier frequency, minute
+// rows, a file: the receiver's rows alone
+const BH_LT_LAG = 3;   // s: an answer asked at a holds every second before a - BH_LT_LAG
+let bhRowsCov = Infinity;   // (the receiver's s from which bhRows has every frame of the VFO: its subscription, a retune)
+function bhLtGet(H) {
+  const v = bhLiveSub, gs = H ? H.vfo : null, now = bhNow();
+  if (!H || !(H.rows > 0) || !Number.isFinite(H.askR) || H.src_s !== 1 || bhRpView() || !bhStatus || !bhStatus.on) return null;
+  if (!(typeof v === 'number' && v >= 0 && bhRowsVfo === v && (gs === v || (bhIsLn(gs) && +gs.slice(1) === v)))) return null;
+  if (H.frame !== (BH_FRAME_CODE[bhLiveFrame()] || 0)) return null;
+  const bin = (H.t1 - H.t0) / H.rows;
+  if (!(bin > 0 && bin < 60)) return null;
+  const edgeUp = x => H.t1 - Math.floor((H.t1 - x) / bin + 1e-9) * bin;   // (the grid's edge at or after x)
+  const first = Math.floor(H.askR - BH_LT_LAG) + 1;   // (the first second the answer may lack)
+  const rs = Math.max(H.t1 - Math.ceil((H.t1 - first) / bin - 1e-9) * bin, edgeUp(bhRowsCov));
+  const e1 = Math.max(H.t1, H.t1 + Math.ceil((now - H.t1) / bin - 1e-9) * bin), n = Math.round((e1 - rs) / bin);
+  if (!(n > 0) || n > 600 || bhRange()[1] <= rs) return null;   // (a view ending before the tail: nothing built - a drag's step)
+  const last = bhRows.length ? bhRows[bhRows.length - 1] : null;
+  const key = [H.req, H.t1, rs, e1, n, last ? last.seq : 0, bhRows.length, Math.floor(now)].join(':');
+  if (bhLt && bhLt.key === key && bhLt.H === H) return bhLt;
+  // the seconds from the frames (newest first; a playback's frames are not stored - flags 32)
+  const secs = new Map();
+  for (let i = bhRows.length - 1; i >= 0; i--) {
+    const r = bhRows[i], s = Math.floor(r.t / 1000);
+    if (s < rs) break;
+    if (r.flags0 & 32) continue;
+    let x = secs.get(s);
+    if (!x) { x = {sum: new Float32Array(360), nf: 0, nl: 0, cs: 0}; secs.set(s, x); }
+    x.nf++; x.cs += Math.max(0, Math.min(1, Number.isFinite(r.conf) ? r.conf : 0));
+    if (!r.miss) { x.nl++; for (let k = 0; k < 360; k++) x.sum[k] += r.lobe[k] / 255; }
+  }
+  const cols = 360, val = new Float32Array(n * cols), mon = new Uint8Array(n), on = new Uint8Array(n), pk = new Int16Array(n).fill(-1);
+  const watched = new Float32Array(n), heard = new Float32Array(n), L = new Float32Array(cols);
+  let vm = 0;
+  for (let r = 0; r < n; r++) {   // (row 0 the newest, as the answer's)
+    const a = e1 - (r + 1) * bin, b = Math.min(e1 - r * bin, now);
+    watched[r] = Math.max(0, b - a);
+  }
+  for (const [s, x] of secs) {
+    const r = Math.floor((e1 - s - 0.5) / bin);
+    if (r < 0 || r >= n) continue;
+    heard[r]++;
+    if (!x.nl) continue;
+    let mx = -Infinity, mn = Infinity, tot = 0;
+    for (let k = 0; k < cols; k++) { const m = x.sum[k] / x.nl; if (m > mx) mx = m; if (m < mn) mn = m; }
+    for (let k = 0; k < cols; k++) { L[k] = mx > mn ? Math.round(255 * (x.sum[k] / x.nl - mn) / (mx - mn)) : 0; tot += L[k]; }
+    if (!(tot > 0)) continue;
+    const w = x.nf * Math.round(255 * Math.min(1, x.cs / x.nf)) / 255 / tot, o = r * cols;
+    for (let k = 0; k < cols; k++) val[o + k] += w * L[k];
+  }
+  for (let i = 0; i < val.length; i++) if (val[i] > vm) vm = val[i];
+  const lm = Math.log1p(4 * (H.vmax > 0 ? H.vmax : vm)), cells = new Uint8Array(n * cols);
+  for (let r = 0; r < n; r++) {
+    mon[r] = Math.round(255 * Math.min(1, watched[r] / bin));
+    on[r] = watched[r] > 0 ? Math.round(255 * Math.min(1, heard[r] / Math.max(1, Math.ceil(watched[r])))) : 0;
+    let best = 0, lo = 255;
+    for (let k = 0; k < cols; k++) {
+      const c = lm > 0 ? Math.min(255, Math.round(255 * Math.log1p(4 * val[r * cols + k]) / lm)) : 0;
+      cells[r * cols + k] = c;
+      if (c > best) { best = c; pk[r] = k; }
+      if (c < lo) lo = c;
+    }
+    if (!mon[r] || !on[r] || !(best > lo)) pk[r] = -1;
+  }
+  bhLt = {key, H, gs, rs, e1, bin, rows: n, cols, cells, mon, on, pk, img: null, imgKey: '', lnImg: null};
+  return bhLt;
+}
+// its image (bhImage, as the answer's: the same width, the same scale - a row's max for Scale "row")
+function bhLtImg(T, ik, tw) {
+  if (T.imgKey === ik) return T.img;
+  const rmax = new Float32Array(T.rows).fill(255);
+  if (bhUi.norm === 'row')
+    for (let r = 0; r < T.rows; r++) { let mx = 1; for (let k = 0; k < T.cols; k++) mx = Math.max(mx, T.cells[r * T.cols + k]); rmax[r] = mx; }
+  T.img = bhImage(T.rows, T.cols, tw, T.cells, rmax, T.mon, bhBcOn() ? bhBcHues(T.cols) : null);   // (Bearing colours: as the answer's)
+  T.imgKey = ik;
+  return T.img;
+}
+// (tests, L1's measure: the newest second the tail shows heard / recorded)
+function bhLtNewest() {
+  const T = bhLt;
+  if (!T || !bhHist || T.H !== bhHist) return null;
+  let on = null, mon = null;
+  for (let r = 0; r < T.rows; r++) { if (on === null && T.on[r]) on = Math.min(T.e1 - r * T.bin, bhNow()); if (mon === null && T.mon[r]) mon = Math.min(T.e1 - r * T.bin, bhNow()); }
+  return {on, mon};
 }
 // The lobe plot (TL_SPEC 1.3; the live pane's Live tab, where the live waterfall was): ONE lobe, polar, north up
 // (bearings from north) or the array's front up (relative). What it shows: the moment shown in the window - pointed at,
@@ -48665,7 +48857,7 @@ function bhIdOnTraces(v, buf) {
   const track = Number(v.getBigInt64(16, true)), rows = v.getUint32(40, true), nids = v.getUint32(48, true);
   if (f.sk === bhId.sk && track === f.track) {
     K.done = {key: f.key, at: performance.now()};
-    const T = {req: f.req, q: f.q, t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, frame: v.getUint32(44, true),
+    const T = {askR: bhNow() - (performance.now() - f.at) / 1000, req: f.req, q: f.q, t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, frame: v.getUint32(44, true),
                total: v.getUint32(52, true), flags: v.getUint32(56, true), ids: [], byH: new Map()};
     const dec = new TextDecoder();
     let o = 64, okAll = true;
@@ -49325,8 +49517,49 @@ function bhLnGrpDraw(c, g) {
     c.restore();
   }
 }
+// The sub-lanes' live ticks (bhLtId, globals block): the IDs the receiver's talker DoA hears now on the selected lane's
+// VFO (the map's status, 2 Hz: rdfStatus.talkers, active or heard within the last second - its ages in whole s) - a tick
+// on each one's sub-lane at the second heard, ahead of the traces (BRG_HIST_IDT: its points are written every 5 s, the
+// traces asked again every few s): drawn where the traces' answer may not reach yet (from its question less
+// BH_LT_ID_LAG on); the receiver's rows replace them as it answers. Before, an ID's tick came 5-15 s late, in steps
+const BH_LT_ID_LAG = 10;
+let bhLtIdAt = 0;
+function bhLtIdSample() {
+  const S = typeof rdfStatus !== 'undefined' ? rdfStatus : null, v = bhLiveSub;
+  if (!S || !Array.isArray(S.talkers) || typeof rdfStatusT === 'undefined' || rdfStatusT === bhLtIdAt) return;
+  bhLtIdAt = rdfStatusT;
+  if (!bhLtId || bhLtId.v !== v) bhLtId = {v, ticks: new Map()};
+  if (!(typeof v === 'number' && v >= 0)) return;
+  const at = bhNow() - (performance.now() - rdfStatusT) / 1000;
+  for (const t of S.talkers) {
+    if (t.vfo !== v || !t.tid) continue;
+    const age = Number.isFinite(t.age) ? t.age : Infinity;
+    if (age > 1) continue;
+    const k = t.tid + '|' + (t.pl || ''), sec = Math.floor(at - age);
+    let a = bhLtId.ticks.get(k);
+    if (!a) { a = []; bhLtId.ticks.set(k, a); }
+    if (!a.includes(sec)) { a.push(sec); a.sort((x, y) => x - y); bhTick.dirty = true; }
+    while (a.length && a[0] < at - 120) a.shift();
+  }
+}
+// the seconds of e's live ticks to draw: the selected lane's VFO's, newer than the traces T may hold
+function bhLtIdFor(e, T) {
+  const S = bhIdSubj(), v = bhLiveSub;
+  if (!T || !Number.isFinite(T.askR) || !bhLtId || bhLtId.v !== v || !S || !(v >= 0) || bhModeNow() !== 'live') return [];
+  if (bhIsLn(S.v) ? +S.v.slice(1) !== v : bhVfo() !== v) return [];
+  const a = bhLtId.ticks.get(e.id + '|' + (e.plugin || ''));
+  return a ? a.filter(s => s > T.askR - BH_LT_ID_LAG) : [];
+}
+// (tests, L1's measure: the newest second a live tick shows)
+function bhLtIdNewest() {
+  const SI = bhGeom().L.SI, T = bhIdTrCur();
+  let nw = null;
+  if (SI) for (const e of SI.ids) for (const s of bhLtIdFor(e, T)) nw = Math.max(nw || 0, s + 1);
+  return nw;
+}
 // drawn in the real frame after the lanes (bhDrawHist); the picked one outlined, the others dimmed while one is picked
 function bhIdSubDraw(c, g, t1, span) {
+  bhLtIdSample();
   const Ly = g.L, SI = Ly.SI;
   if (!SI || !Ly.subs.length) return;
   bhRealT(c);
@@ -49365,6 +49598,12 @@ function bhIdSubDraw(c, g, t1, span) {
     } else if (+e.f > 0) {
       const Xa = Math.max(R.x0, xo(+e.f)), Xb = Math.min(R.x1, xo(+e.l + 1));
       if (Xb > Xa) { c.globalAlpha *= 0.45; c.fillRect(Xa, r.y0 + r.h / 2 - 1, Xb - Xa, 2); }
+    }
+    // (heard now, ahead of the traces' answer: the live ticks - bhLtIdFor)
+    for (const s of bhLtIdFor(e, T)) {
+      const Xa = Math.max(R.x0, xo(s)), Xb = Math.min(R.x1, xo(s + 1));
+      if (Xb < R.x0 || Xa > R.x1) continue;
+      c.fillRect(Xa, r.y0 + 1, Math.max(1.5, Xb - Xa), r.h - 2);
     }
     c.globalAlpha = dim ? 0.55 : 1;
     c.font = (sel ? 'bold ' : '') + (r.h >= 12 ? '11px' : '10px') + ' sans-serif'; c.textAlign = 'right';
@@ -49441,7 +49680,7 @@ const BA_RE_GAP = 1000, BA_RE_MAX = 8000;   // runs known up to their final: ask
 const BA_AHEAD = 12000, BA_REFILL = 7000;   // ms of playback the fetches reach ahead; asked again below this
 const BA_BEHIND = 20000, BA_KEEP = 600000;  // raw audio kept from this far behind the playhead; at most this much in all (P5)
 const BA_Q_GAP = 250, BA_Q_LOST = 4000;    // BRG_AUD_Q: at most one every BA_Q_GAP ms, one out at a time; no answer in BA_Q_LOST: lost
-const BA_LANE_LIVE = 2000;                  // the lane following the present: asked again every 2 s
+const BA_LANE_LIVE = 1000;                  // the lane following the present: asked again every 1 s (its newest edge moves by ~1 s, the store's commit)
 const BA_SKIP_LOOK = 2000, BA_SKIP_PRE = 500;   // Skip silence: when the next 2 s are silent, to 0.5 s before the next audio
 let baTimer = 0, baCol = null;
 window.addEventListener('resize', () => { try { if (bhStatus) baRecRender(); } catch (e) {} });   // (P7: the top line's audio switch where it fits)
@@ -50156,11 +50395,27 @@ function baLineOf(track, ta, tb, live, lane) {
   if (A && A.cols > 0 && A.t1 > A.t0) {
     const w = (A.t1 - A.t0) * 1000 / A.cols, runs = [], known = [];
     const add = (o, a, b) => { const l = o[o.length - 1]; if (l && l[1] === a) l[1] = b; else o.push([a, b]); };
+    let ke = -Infinity;   // (where the columns' known part ends)
     for (let i = 0; i < A.cols; i++) {
       const v = A.val[i], a = A.t0 * 1000 + i * w, b = a + w;
-      if (b < ta || a > tb || !(v >= 0)) continue;
+      if (!(v >= 0)) continue;
+      ke = Math.max(ke, b);
+      if (b < ta || a > tb) continue;
       add(known, a, b);
       if (v > 0) add(runs, a, b);
+    }
+    // (LIVE - the view following the present: the lanes' answer is asked once a minute, its newest audio up to a minute
+    // old. Past its known end the lane's current track's own answer (BRG_AUD_Q, asked every BA_LANE_LIVE from there on:
+    // baLaneFeed) - bearing-history.md "LIVE: one cadence")
+    if (live && Number.isFinite(track) && track > 0 && ke < tb) {
+      const k0 = Math.max(ta, ke, bhNow() * 1000 - 120000);
+      baLaneFeed(track, k0, tb, live);
+      const B = baLane && baLane.track === track && !baLane.stale ? baLane : null;
+      const kb = B ? Math.min(tb, B.t1, B.fin) : 0, ka = B ? Math.max(k0, B.t0) : 0;
+      if (B && kb > ka) {
+        add(known, ka, kb);
+        for (const r of B.runs) if (r[1] > ka && r[0] < kb) add(runs, Math.max(ka, r[0]), Math.min(kb, r[1]));
+      }
     }
     return {runs, known};
   }
@@ -50233,7 +50488,7 @@ function baColsGet() {
 // columns or BRG_AUD_Q), drawn as "level not kept"; its title says the waveform comes with an updated receiver.
 // One function draws it for the view given from the cached answer (the timeline's draw - its LIVE cadence - moves it);
 // the only timer is the question's (baWaveFeed's debounce)
-const BA_WAVE_LOST = 5000, BA_WAVE_RE = 1000, BA_WAVE_RE_MAX = 8000;   // ms: an answer lost; an answer not all known asked again (doubling)
+const BA_WAVE_LOST = 5000, BA_WAVE_RE = 1000, BA_WAVE_RE_MAX = 8000, BA_WAVE_PAST = 5000;   // ms: an answer lost; an answer not all known asked again (doubling)
 function baEnvCap() { return baHas() && +bhStatus.audio.env >= 1; }
 // the strip's subject: {h: the wire's subject ('L<vfo>' or the track), track (the old receiver's line), lane} or null
 function baWaveSubj(t1) {
@@ -50248,7 +50503,7 @@ function baWaveDraw(c, g, t0, t1, span) {
   if (!(aw > 0) || !(mh > 0) || !(span > 0)) return;
   c.fillStyle = baCol.well;
   c.fillRect(x, g.y0, aw, mh);
-  const S = baWaveSubj(t1), env = baEnvCap(), ta = t0 * 1000, tb = t1 * 1000, n = Math.max(1, Math.round(mh * d));
+  const S = baWaveSubj(t1), env = baEnvCap(), ta0 = t0 * 1000, tv = t1 * 1000, m = Math.max(1, Math.round(mh * d));
   baWaveG = {ay: g.R.ay, aw, x0: g.R.x0, x1: g.R.x1, t1, span, S, env};
   // the label at its left, in the gutter
   bhRealT(c);
@@ -50256,29 +50511,32 @@ function baWaveDraw(c, g, t0, t1, span) {
   c.fillText('Audio', g.R.x0 - 4, g.R.ay + aw / 2 + 0.5, g.R.x0 - 6);
   bhPlotT(c, g);
   if (!S) { baWaveMs = performance.now() - T0; return; }
-  // per device pixel along time (k = 0 the newest): -1 not known, 0 none, 1 level not kept, 2..255 the peak's code
+  // per device pixel along time (k = 0 the newest): -1 not known, 0 none, 1 level not kept, 2..255 the peak's code.
+  // The pixels' grid is fixed in time (multiples of msPx from the epoch), drawn where the graph puts its times: the
+  // strip moves with the graph's present by fractions of a pixel (LIVE: bhLiveTick), its columns' content stays
+  // put. tb: the newest grid line at or past the view's end (fr: how far past it, in pixels); n + 1 columns cover it
+  const msPx = (tv - ta0) / m, jHi = Math.floor(tv / msPx), tb = (jHi + 1) * msPx, n = m + 1, ta = tb - n * msPx;
   const col = new Int16Array(n);
-  const msPx = (tb - ta) / n;
   let A = null;
   if (env) {
-    baWaveFeed(S.h, ta, tb, bhLive(), n);
+    baWaveFeed(S.h, ta0, tv, bhLive(), m);
     A = baWave && baWave.h === S.h && !baWave.stale ? baWave : null;
     if (A && A.err) A = null;
     for (let k = 0; k < n; k++) {
       const hi = tb - k * msPx, lo = hi - msPx;
-      if (!A || lo < A.t0 || hi > A.t1 + 0.5 * A.w) { col[k] = -1; continue; }
+      // (not known: outside the answer, or wholly past the store's final - an answer's column reaching past the final
+      // holds the level of its part before it only: never drawn where the store has not confirmed it)
+      if (!A || lo < A.t0 || hi > A.t1 + 0.5 * A.w || lo >= A.fin) { col[k] = -1; continue; }
       let i0 = Math.floor((lo - A.t0) / A.w), i1 = Math.ceil((hi - A.t0) / A.w) - 1;
       if (i1 < i0) i1 = i0;
       i0 = Math.max(0, i0); i1 = Math.min(A.cols - 1, i1);
       let v = -2, unk = false;
       for (let i = i0; i <= i1; i++) { const u = A.v[i]; if (u < 0) unk = true; else if (u > v) v = u; }
-      // (past the answer's final: what is not recorded there yet is not known)
-      if (v <= 0 && lo >= A.fin) unk = true;
       col[k] = v >= 1 ? v : unk || v < 0 ? -1 : 0;
     }
   } else {
     // (an older receiver: where audio was recorded, from the line's source - "level not kept")
-    const D = baLineOf(S.track, ta, tb, bhLive(), S.lane);
+    const D = baLineOf(S.track, ta0, tv, bhLive(), S.lane);
     col.fill(-1);
     if (D) {
       const put = (r, val) => {
@@ -50289,9 +50547,11 @@ function baWaveDraw(c, g, t0, t1, span) {
       for (const r of D.runs) if (r[1] >= r[0] && r[1] >= ta && r[0] <= tb) put([r[0], Math.max(r[1], r[0] + msPx)], 1);
     }
   }
-  baWaveG.col = col; baWaveG.msPx = msPx; baWaveG.tb = tb;
-  // the drawing: runs of equal kinds as one rectangle each, one fill a kind
-  const py = k => g.y0 + k / d, hh = aw / 2 - 0.5, nkh = Math.max(1, Math.round(aw / 4));
+  baWaveG.col = col; baWaveG.msPx = msPx; baWaveG.tb = tb; baWaveG.fr = (tb - tv) / msPx;
+  // the drawing: runs of equal kinds as one rectangle each, one fill a kind; column k's newer edge at the graph's y of
+  // its time (the turned frame: y = g.y0 at the view's end), on the nearest device pixel - as the graph's image is
+  // placed (exact, no smoothing): no blur, and each column's edge where the graph shows the same time
+  const py = k => Math.round((g.y0 + (tv - (tb - k * msPx)) / (tv - ta0) * mh) * d) / d, hh = aw / 2 - 0.5, nkh = Math.max(1, Math.round(aw / 4));
   c.save();
   c.beginPath(); c.rect(x, g.y0, aw, mh); c.clip();
   if (!baHatch || baHatch.col !== baCol) {
@@ -50370,27 +50630,44 @@ function baWaveDraw(c, g, t0, t1, span) {
   baWaveMs = performance.now() - T0;
 }
 // The strip's question (BRG_AUD_ENV) follows the view: asked for the view and a quarter more on each side, about a
-// column a device pixel (<= 2000 - the receiver's cap); again when the view leaves that, when its columns are much
-// coarser than the view's pixels, past the answer's final every BA_LANE_LIVE (slower while final stands still), and
+// column a device pixel (<= 2000 - the receiver's cap; a whole number of ms a column, the columns on multiples of it
+// from the epoch); again when the view leaves that, when its columns are much coarser than the view's pixels, and
 // while the answer has parts not known yet (minutes the receiver is still indexing: after 1 s, doubling to 8 s).
-// Debounced as the audio line's: nothing per pointer move, wheel step or drag step - asked once the view stood still
-// BA_LANE_DEB (at the latest BA_LANE_MAXW after it began to move); one out at a time, the newest view waits
+// LIVE (bearing-history.md "LIVE: one cadence"): past the answer's final every BA_LANE_LIVE (slower while final stands
+// still: A.gap) only the TAIL is asked - from the answer's last column before its final on, on the same columns - and
+// put in the answer (baWaveOnAnswer): nothing the page has is asked again, and nothing past the store's final is
+// drawn (the receiver answers it "--"). Debounced as the audio line's: nothing per pointer move, wheel step or drag
+// step - asked once the view stood still BA_LANE_DEB (at the latest BA_LANE_MAXW after it began to move); one out at
+// a time, the newest view waits
 function baWaveFeed(h, ta, tb, live, px) {
   const A = baWave && baWave.h === h ? baWave : null, w = tb - ta, now = performance.now();
   if (!(w > 0)) return;
   const need = Math.max(20, w / Math.max(1, px));   // ms a device pixel (the store's slot at the finest)
-  const q0 = Math.floor(ta - w / 4), q1 = Math.ceil(tb + (live ? 5 * BA_LANE_LIVE : w / 4));
-  const cols = Math.max(1, Math.min(2000, Math.round((q1 - q0) / need)));
+  const r0 = ta - w / 4, r1 = tb + (live ? 5 * BA_LANE_LIVE : w / 4);
+  const cw = Math.max(Math.ceil(need), Math.ceil((r1 - r0) / 2000)), q0 = Math.floor(r0 / cw) * cw;
+  const cols = Math.max(1, Math.ceil((r1 - q0) / cw)), q1 = q0 + cols * cw;
   // (coarser than a question now would give - zoomed in: asked again; the 2000 columns' cap is no reason)
-  const want = !A || A.stale || ta < A.t0 || tb > A.t1 || A.w > 1.6 * (q1 - q0) / cols ||
-               (tb > A.fin && now - A.at >= Math.max(BA_LANE_LIVE, A.gap || 0)) || ((A.err || !A.ok) && now - A.at >= (A.gap || BA_WAVE_RE));
-  if (!want) return;
-  const key = `${h}:${Math.round(ta / 1000)}:${Math.round(tb / 1000)}:${Math.round(need)}`, W = baWaveW;
+  const full = !A || A.stale || ta < A.t0 || A.w > 1.6 * cw || ((A.err || !A.ok) && now - A.at >= (A.gap || BA_WAVE_RE));
+  // (past the final: LIVE every BA_LANE_LIVE; a view standing still in PAST with its end past the final - the present
+  // in it - every BA_WAVE_PAST, as the history's own refresh)
+  const past = !full && tb > A.fin && now - A.at >= Math.max(live ? BA_LANE_LIVE : BA_WAVE_PAST, A.gap || 0);
+  const out = !full && tb > A.t1;
+  if (!full && !past && !out) return;
+  let q;
+  if (full) q = {t0: q0, t1: q1, cols, tail: false};
+  else {
+    // the tail: A's columns from the last one that ends at or before its final (or before the view's end) on
+    const i = Math.max(0, Math.min(A.cols, Math.floor((Math.min(A.fin, tb) - A.t0) / A.w)));
+    const t0 = A.t0 + i * A.w, c = Math.ceil((r1 - t0) / A.w);
+    q = c >= 1 && c <= 2000 ? {t0, t1: t0 + c * A.w, cols: c, tail: true} : {t0: q0, t1: q1, cols, tail: false};
+  }
+  const key = `${h}:${q.tail ? 'T' + q.t0 : Math.round(ta / 1000) + ':' + Math.round(tb / 1000)}:${cw}`, W = baWaveW;
   if ((W && !W.done && W.key === key) || (baWaveFly && now - baWaveFly.at < BA_WAVE_LOST && (baWaveFly.key === key || (live && baWaveFly.h === h)))) return;
   const since = W && !W.done ? W.since : now;
-  baWaveW = {h, t0: q0, t1: q1, cols, key, since, done: false};
+  baWaveW = {h, t0: q.t0, t1: q.t1, cols: q.cols, tail: q.tail, key, since, done: false};
   clearTimeout(baWaveWT);
-  baWaveWT = setTimeout(baWaveAsk, Math.max(0, Math.min(BA_LANE_DEB, since + BA_LANE_MAXW - now)));
+  // (a LIVE tail: asked at once - the view moves on its own, it never stands still)
+  baWaveWT = setTimeout(baWaveAsk, q.tail ? 0 : Math.max(0, Math.min(BA_LANE_DEB, since + BA_LANE_MAXW - now)));
 }
 function baWaveAsk() {
   baWaveWT = 0;
@@ -50399,7 +50676,7 @@ function baWaveAsk() {
   if (baWaveFly && now - baWaveFly.at < BA_WAVE_LOST) return;   // (asked when its answer comes)
   if (!ws || ws.readyState !== 1) return;   // (asked again by the next draw after the reconnect: baReconnect)
   W.done = true;
-  baWaveFly = {req: ++baWaveReq, h: W.h, t0: W.t0, t1: W.t1, cols: W.cols, key: W.key, at: now};
+  baWaveFly = {req: ++baWaveReq, h: W.h, t0: W.t0, t1: W.t1, cols: W.cols, key: W.key, tail: W.tail, at: now};
   baWaveSent++;
   ws.send(`BRG_AUD_ENV:${baWaveFly.req}:${W.h}:${W.t0}:${W.t1}:${W.cols}`);   // (transport level, as BRG_AUD_Q)
 }
@@ -50421,7 +50698,19 @@ function baWaveOnAnswer(m) {
   } else if (!A.err) A.err = 'malformed';
   // (asked again after 1 s while final stands still / the answer is not all known: doubling to 8 s)
   A.gap = P && !(A.fin > P.fin) || !A.ok || A.err ? Math.min(BA_WAVE_RE_MAX, Math.max(BA_WAVE_RE, 2 * ((P && P.gap) || BA_WAVE_RE / 2))) : BA_WAVE_RE;
-  baWave = A;
+  // a LIVE tail: into the answer it continues (the same columns), its oldest columns before the view's quarter dropped
+  if (q.tail && P && !P.stale && !A.err && Math.abs(P.w - A.w) < 1e-9 && A.t0 >= P.t0 && A.t0 <= P.t1) {
+    const i0 = Math.round((A.t0 - P.t0) / P.w), keep = Math.max(0, Math.min(i0, Math.floor(((bhLive() ? bhNow() * 1000 - 1.25 * bhGV().span * 1000 : P.t0) - P.t0) / P.w)));
+    const n = i0 - keep + A.cols, v = new Int16Array(n);
+    v.set(P.v.subarray(keep, i0), 0);
+    v.set(A.v, i0 - keep);
+    const M = {h: P.h, t0: P.t0 + keep * P.w, cols: n, w: P.w, at: now, key: P.key, res: A.res, ok: P.ok && A.ok, err: '', fin: A.fin, gap: A.gap, v};
+    M.t1 = M.t0 + n * M.w;
+    baWave = M;
+  } else if (q.tail && P && !P.stale) {
+    // (a tail that does not fit the answer, or refused: dropped - the whole view asked again by the next draw)
+    P.stale = true;
+  } else baWave = A;
   bhDrawSoon();
   if (baWaveW && !baWaveW.done && !baWaveWT) baWaveAsk();
 }
@@ -50433,7 +50722,7 @@ function baWaveTip(X, Y) {
   const old = G.env ? '' : '\nThe waveform shows once the receiver is updated (this one keeps no audio level): the bands are where audio was recorded';
   const t = G.t1 - (G.x1 - X) / (G.x1 - G.x0) * G.span, ts = bhTime(t, true, G.span >= 86400);
   if (!G.S || !G.col) return `Audio · ${ts} · no audio for this subject here` + old;
-  const n = G.col.length, k = Math.max(0, Math.min(n - 1, Math.floor((G.tb - t * 1000) / G.msPx))), v = G.col[k];
+  const n = G.col.length, k = Math.max(0, Math.min(n - 1, Math.floor((G.tb - t * 1000) / G.msPx))), v = G.col[k];   // (G.tb: the grid's newest line)
   if (v < 0) return `Audio · ${ts} · not known yet` + old;
   if (v === 0) return `Audio · ${ts} · no audio recorded` + old;
   let a = k, b = k;

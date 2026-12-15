@@ -5617,6 +5617,41 @@ after it asks (the view following the present refreshes its newest row every 5 s
 reconnect and a delete forget the answers out (`bhQForget`, `K.done = null`). The tester's "asked twice" after a
 reconnect (`t2_rc.py`, 5 s after the reconnect) was that refresh of a view following the present - by design.
 
+**LIVE: one cadence, the newest seconds from the live frames** (2026-12-15, work order TL_LIVE). Measured before
+(29a372d0, the FM and P25 scenes, 90 s runs): the receiver sends evenly (the live rows at 5 Hz, the statuses every
+1-6 s), but the page drew the timeline only on a status or an answer - its present up to 5.3 s behind, the graph's
+newest data 3-7 s old and jumping 5-6 s at each 5 s refresh (18 device px maximised), the ID ticks up to 9 s old, the
+audio line up to 108 s old (the lanes' `aud` columns, asked once a minute), the clock text up to 0.86 s past the second
+and a second early every ~11 s. What moves when in LIVE now:
+- ONE timer (`bhLiveTick`, started by `bhLiveKick` from a status, `bhViewSet`, the window or tab shown, and a 1 s
+  check) steps on whole fractions of the receiver's second: every part (graph and its tail, ruler, lanes, sub-lanes,
+  audio line, retune lines) is drawn in one `bhDraw` - all with the same present - when the present moved a device
+  pixel (`bhPxSec`; at most 10 a second, at least once a second while a pixel is under a second) or live data came
+  (`bhTick.dirty`, at most `BH_TICK_DATA` 0.25 s later); the clock's text on each new second of this computer's clock
+  (`bhTime` shows it; its seconds are not the receiver's). Nothing runs while the
+  window is closed, the tab hidden, a file or the past is shown or the view is held (`bhTickOn`); shown again, it
+  draws at once. The questions are unchanged (the histogram's refresh every 5 s, the lanes' once a minute).
+- The graph's newest rows (`bhLtGet`): the rows the receiver's answer cannot hold yet (a second closes 1.5 s after its
+  end, the store flushes every 5 s: an answer asked at a holds every second up to a - 2.5 s; the tail starts at a - 3 s,
+  `BH_LT_LAG`) are rebuilt from the live frames (`bhRows`) with the receiver's own per-second aggregation (the
+  frames' mean lobe renormalised, weighted by frames x mean confidence; the cells log-encoded on the answer's vmax;
+  mon / on / the peak by the answer's rules) and drawn over the answer's rows; the next answer replaces them. Only
+  for the live subscription's VFO or its lane, rows of seconds (under a minute: the minutes' rows are another
+  encoding), a recording receiver, the answer's frame. The peak line and the selected lane's brightness take the same rows. `t_lt_true.py` holds them
+  against the receiver's own rows.
+- The sub-lanes' newest ticks (`bhLtIdSample`): the map's talkers (2 Hz, age <= 1 s) for the live VFO, as seconds
+  after the traces answer's time (`BH_LT_ID_LAG` 10 s back), until the next traces answer holds them.
+- (Merged with tl-wave: the audio line is the waveform strip above the lane - bearing-audio.md "The waveform strip",
+  LIVE. A receiver with the envelope: the strip's own `BRG_AUD_ENV` tail past its final every 1 s, drawn by this
+  cadence's `bhDraw`; an older receiver: the line's source below, unchanged.)
+- The audio line past the lanes' columns: its own `BRG_AUD_Q` from the columns' known end, asked every 1 s in LIVE
+  (`BA_LANE_LIVE`, was 2 s; through `baQPump`, one at a time). Its known end moves in the receiver's commit steps
+  (~1-2 s, up to 4 s).
+- The receiver's clock (`bhClkBound`): the status' `now` is whole seconds, so one status' offset fell up to 1 s short
+  by the phase of the second it was sent in (the present moved back and forth by up to a second). The offset is the
+  largest lower bound of the last 30 s (statuses' seconds, the live frames' ms); a status' second + 1.5 s bounds it
+  from above (a clock set back starts again); a reconnect starts again.
+
 **The transport** (`#bh-tr`, under the plots, across the window; a file in the window - stage 4 - is driven by the
 same transport, `bhTrFile`: see below): previous heard (`#bh-prevh`, `bhNavGo(-1)`), play / pause (`#bh-play`, `bhPlayToggle`), next
 heard (`#bh-nexth`), the speed (`#bh-speed`), the playhead's time (`#bh-clk`: "Live · 01:02:03", in PAST the time and
@@ -9818,3 +9853,98 @@ daily, best of 3, load ~6, `out_r4_cost.txt`): 24 h - no pk 3.2 ms, every lane's
 - 45 ms, 271 ms, 98 ms. At 30 days the lane's own `BRG_HIST_Q` is cut by `LANE_READ_MAX` on this store (its trailer
 flag 16, its `from` ~20.5 days back, at 1000 and at 2000 rows alike - the uniform form, unchanged), so the pk of the
 oldest third is `---` and the answer says `cut:true`.
+
+### The window as a timeline: LIVE smooth (2026-12-15; work order TL_LIVE, from 29a372d0)
+
+The user: LIVE "laggy ... updates seem to come in bursts instead of smoothly". Measured first (L1), from outside the
+page (CDP: every WebSocket message and question with its arrival, every draw of each part with what it showed, long
+tasks; no change to the page), 90 s per run, on clean TEST builds of the tip (`kdtl_v`) and of 804a3c4a
+(`kdtl_v804`), the fake heimdall's FM scene (three NBFM VFOs, D1 always keyed, audio recorded) and the P25 scene
+(three units), zooms 10 min / 1 h / 6 h, 1600 x 1000, 2560 x 1440 dpr 2 maximised and the phone (390 x 844 dpr 3).
+
+Causes, with numbers (29a372d0, tip receiver; the 804a3c4a receiver alike):
+- The receiver sends evenly - the live rows every 0.2 s while keyed, the statuses every 1-6 s (median 2 s) - but the
+  page drew the timeline only on a status or an answer: the present 0.9-1.2 s behind on median, up to 5.3 s; gaps
+  between draws up to 5.5 s (6.9 s at 6 h).
+- The graph's data from the histogram answer asked every 5 s (a 500 ms interval checking 5 s): 3.3-4 s old on median,
+  up to 7.8 s, advancing in jumps of 5-6 s (4.7 device px at 1600, 19.3 maximised).
+- The ID ticks from the traces answer (every 5 s): up to 9.3 s old, jumps of 6-8 s.
+- The audio line from the lanes' `aud` columns (asked once a minute): up to 60 s old, jumps of ~60 s (108 s seen).
+- The clock text from a 1 s interval not on the second: 0.26-0.41 s off it (p95), gaps to 1.5 s.
+- The receiver's clock: the status' `now` is whole seconds; the offset moved with each status' phase (up to 1 s).
+- Costs were not a cause: a redraw 0.6-0.9 ms median, p95 1.1-2.1 ms (2560 x 1440 dpr 2), no long task; 0.38
+  questions/s (0.56 with IDs).
+
+Changed (page only; no C++, no wire change): `bhLiveTick` / `bhLiveKick` (one cadence), `bhLtGet` and its image /
+peak / lane uses (the graph's tail from the live frames), `bhLtIdSample` / `bhLtIdFor` (the ID ticks from the talkers),
+`baLineOf` + `BA_LANE_LIVE` 1 s (the audio line past the lanes' columns), `bhClkBound` (the receiver's clock), the
+clock text on this computer's second. See "LIVE: one cadence, the newest seconds from the live frames" above.
+
+After (70b9e679 / 1255b090 / 4779e81c for the parts each changed; the same runs):
+
+Runs: `<scene>_<layout>_<zoom s>` on lane D0 (d1: the keyed D1; old: the 804a3c4a receiver); "ID tick age" the
+sub-lanes' newest tick; "audio known" where the audio line's known part ends.
+
+| run | present lag max s | graph gap max s | graph data age p95/max s | graph data jump max s (devpx) | ID tick age p95/max s | audio known age med/max s | audio heard age med/max s | clock text off the second p95 s | draws/s | bhDraw p95 ms | questions/s | long tasks |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 29a372d0 fm_small_600 | 4.92 | 5.25 | 6.42/7.22 | 6.00 (4.7) | -/- | 24.82/58.92 | 533.3/577.4 | 0.26 | 1.39 | 1.30 | 0.38 | 0.00 |
+| 70b9e679 fm_small_600 | 1.43 | 1.50 | 0.97/1.43 | 1.50 (1.2) | -/- | 4.27/6.33 | 11.8/35.9 | 0.00 | 3.47 | 1.40 | 0.92 | 0.00 |
+| 29a372d0 fm_max_600 | 5.25 | 5.31 | 6.75/7.25 | 6.00 (19.3) | -/- | 25.35/59.95 | 41.2/66.8 | 0.30 | 1.34 | 2.00 | 0.38 | 0.00 |
+| 70b9e679 fm_max_600 | 0.22 | 0.27 | 0.18/0.22 | 0.27 (0.9) | -/- | 4.13/5.58 | 9.5/43.7 | 0.00 | 6.21 | 1.40 | 1.04 | 0.00 |
+| 29a372d0 fm_small_3600 | 4.91 | 5.50 | 5.01/6.81 | 6.86 (0.9) | -/- | -/- | 34.9/59.9 | 0.34 | 1.32 | 1.10 | 0.38 | 0.00 |
+| 70b9e679 fm_small_3600 | 3.97 | 4.00 | 2.46/3.97 | 4.00 (0.5) | -/- | 4.54/8.37 | 10.2/38.2 | 0.00 | 2.57 | 1.10 | 0.82 | 0.00 |
+| 29a372d0 oldfm_small_600 | 4.71 | 4.73 | 6.91/7.71 | 6.00 (4.7) | -/- | 5.33/9.58 | 11.3/34.3 | 0.28 | 1.59 | 1.10 | 0.56 | 0.00 |
+| 70b9e679 oldfm_small_600 | 1.44 | 1.50 | 0.92/1.44 | 1.50 (1.2) | -/- | 4.13/5.80 | 10.7/34.1 | 0.00 | 3.47 | 1.10 | 0.85 | 0.00 |
+| 29a372d0 fm_max_3600 | 4.60 | 5.50 | 5.41/6.61 | 6.69 (3.6) | -/- | -/- | 39.1/71.8 | 0.32 | 1.41 | 2.00 | 0.38 | 0.00 |
+| 1255b090 fm_max_3600 | 1.86 | 1.87 | 1.17/1.86 | 1.87 (1.0) | -/- | 4.25/6.32 | 5.0/17.6 | 0.33 | 4.22 | 1.40 | 0.99 | 0.00 |
+| 29a372d0 fm_phone_600 | 4.90 | 5.00 | 6.30/7.10 | 6.00 (9.0) | -/- | 25.35/60.00 | 604.9/649.0 | 0.37 | 1.37 | 1.10 | 0.38 | 0.00 |
+| 1255b090 fm_phone_600 | 0.47 | 0.50 | 0.46/0.47 | 0.50 (0.8) | -/- | 4.12/5.65 | 12.4/28.7 | 0.28 | 4.66 | 1.20 | 1.05 | 0.00 |
+| 29a372d0 d1fm_max_600 | 5.36 | 5.51 | 6.87/7.37 | 6.00 (19.3) | -/- | 25.36/59.97 | 29.1/63.1 | 0.41 | 1.37 | 2.10 | 0.38 | 0.00 |
+| 1255b090 d1fm_max_600 | 0.22 | 0.27 | 0.22/0.22 | 0.27 (0.9) | -/- | 4.26/5.67 | 4.3/8.5 | 0.09 | 6.02 | 1.40 | 1.04 | 0.00 |
+| 29a372d0 p25_small_600 | 5.32 | 5.50 | 6.02/6.82 | 6.00 (4.7) | 7.22/9.32 | 25.42/59.92 | 28.6/62.5 | 0.37 | 1.12 | 1.10 | 0.56 | 0.00 |
+| 1255b090 p25_small_600 | 0.48 | 0.52 | 0.28/0.50 | 0.52 (0.4) | 2.00/3.00 | 4.44/5.64 | 4.4/7.7 | 0.12 | 5.51 | 1.60 | 1.22 | 0.00 |
+| 29a372d0 p25_max_600 | 5.31 | 5.33 | 6.31/6.81 | 6.00 (19.3) | 7.61/8.81 | 25.16/59.31 | 28.9/63.0 | 0.32 | 1.14 | 1.80 | 0.56 | 0.00 |
+| 1255b090 p25_max_600 | 0.20 | 0.26 | 0.20/0.46 | 0.51 (1.6) | 1.86/2.46 | 4.61/5.61 | 4.7/7.5 | 0.12 | 5.73 | 2.10 | 1.22 | 0.00 |
+| 29a372d0 oldfm_max_600 | 4.78 | 4.79 | 7.28/7.78 | 6.00 (19.3) | -/- | 5.65/9.60 | 10.5/42.5 | 0.29 | 1.58 | 1.50 | 0.54 | 0.00 |
+| 1255b090 oldfm_max_600 | 0.23 | 0.27 | 0.17/0.23 | 0.27 (0.9) | -/- | 4.23/5.76 | 9.2/43.5 | 0.35 | 5.93 | 1.20 | 0.95 | 0.00 |
+| 29a372d0 fm_small_21600 | 4.94 | 6.88 | 4.34/6.85 | 6.88 (0.1) | -/- | -/- | 25.3/59.9 | 0.37 | 1.32 | 1.30 | 0.38 | 0.00 |
+| 4779e81c fm_small_21600 | 5.50 | 4.97 | 3.58/5.50 | 4.97 (0.1) | -/- | 4.57/8.86 | 9.3/35.2 | 0.01 | 2.47 | 1.30 | 0.80 | 0.00 |
+
+Tests (fail before, pass after):
+- `ua/L/t_live.py` (the contract's checks on a measured run: the present at most a step behind, all parts with the
+  graph's present, <= 10 draws/s, a heard bearing within 1.5 s, an ID tick within 2 s, the clock text on its second,
+  no jump over max(2 device px, 1.5 s), the receiver clock steady, <= 2 questions/s, a redraw < 4 ms p95): 29a372d0
+  84 of 173 failed (every run fails the present / jump / clock checks); after: 70b9e679 2 of 48 failed, 1255b090 19 of 136 (9 the clock text - fixed in 70b9e679 -, 10 the audio line's known end), every failure after is the audio line's known end (below).
+- `ua/L/t_lt_true.py` (TRUE: the tail's rows against the receiver's own rows for the same rows when they come):
+  tip receiver 30 of 30 rows, 804a3c4a 26 of 26: the peak the same, heard / not heard the same, the cells identical
+  (max change 0 of 255: no flicker). Before: no tail (0 rows - by construction, not run).
+- `ua/i/v/t_live_fb.py` (fake receiver: the timeline moves with no status and no frame, <= 10 draws/s, every draw
+  with the present, the clock text on its second - also with the receiver's clock 1000 s ahead in whole seconds -,
+  the receiver's clock settled from whole-second statuses, nothing drawn hidden or closed, drawn within a frame when
+  shown): 29a372d0 10-12 of 18, 1255b090 16 of 18, 70b9e679 18 of 18.
+
+Not met: the audio line's KNOWN end still moves in the receiver's commit steps (median 1.5 s, up to 4.4 s; it was
+up to 60 s): the receiver's `final` advances by chunks (HOLD 2 s, COMMIT 1 s) and the line asks every 1 s; drawing
+audio ahead of the store would claim what the store has not said. The 6 h view draws a pixel's worth (46 s) at a
+time, by design. Questions rose from 0.38 to 0.8-1.2 a second (the audio line's `BRG_AUD_Q` every 1 s in LIVE).
+
+L3 (nothing else broke):
+
+| suite | receiver | page | result | path (ua/) |
+|---|---|---|---|---|
+| fake group 1: t_p1 14, t_p2 19, t_p3 31, t_ln 33, t_map 23, t_rng 23, t_ids 34, t_flt_ids 3, t_retune_fb 6, t_from 8, t_nok 9, s_tr 50, s_lay 15, s_fit 90, t_ids_s3 6, t_play_pick 5, t_follow_fb 9, t_pinch_fb 6, smoke 5 | fake | 4779e81c | all passed | out/g1_*.txt |
+| t_file (19) | fake | 70b9e679 | 19/19 (in g1 its old-page copy was missing, then a port clash with a budget: run again alone) | out/w4_t_file.txt |
+| fx: t_f1_nok 9, t_f2_nav 13, t_f3_mark 17, t_f4 6, t_g1_stale 7, t_g2_file 9, t_g4_words 9, t_g5 8, t_g5b 4, t_l1a_dup 7 | fake | 4779e81c | all passed | out/g1_fx_*.txt |
+| fx t_l1b_img (29), alone | fake | 29a372d0 / 70b9e679 | 28/29 / 29/29 (the failing one a drag step with an answer 5.2 ms vs 5 on the base page; loaded in g1: both pages 27/29) | out/b3_*_t_l1b_img.txt |
+| rb_smoke, rb_t1, rb_t2, rb_t3 | fake | 4779e81c | passed (moment questions 3 / 3 / 1 a second at most) | out/g1_rb_*.txt |
+| budgets t_budget_ln, t_budget_map, t_budget_ids, rb_budget_l1b, alone | fake | 29a372d0 / 70b9e679 | no event over budget on either; drag with an answer p95 3.4 / 3.3 ms, scrub p95 1.2 / 1.2 ms, moment questions 18-20 / 19-20 a session | out/b3_*.txt |
+| mutants mut_ln, mut_map (+more), mut_ids_s3 | fake | 4779e81c | every mutant killed | out/g2_mut_*.txt |
+| t_live_fb (new) | fake | 29a372d0 / 1255b090 / 70b9e679 | 12/18 (10/18 under load) / 16/18 / 18/18 | out/b3_*_t_live_fb.txt |
+| ti/e2e t1 clock (1600, 1366, phone), lanes, ids (IDVIA=filter) | tip kdtl_v | 70b9e679 | 19, 19, 19, 14, 8: all passed | out/t1_new_*.txt |
+| ti/e2e t1 clock (1600, 1366, phone), lanes, ids | 804a3c4a kdtl_v804 | 70b9e679 | 19, 19, 19, 14, 8: all passed | out/t1_old_*.txt |
+| L/t_live.py (the contract, 90 s runs) | tip + 804a3c4a | 29a372d0 / 1255b090 / 70b9e679 | 84 of 173 failed / 19 of 136 / 2 of 48 (the audio line's known end) | L/before_t_live.txt, L/after_a2_t_live.txt, L/after_a3_t_live.txt |
+| L/t_lt_true.py (TRUE) | tip, 804a3c4a | 4779e81c / 1255b090 | 30/30, 26/26, 31/31 rows identical | L/out/tt_*.txt |
+
+Ports of checks: none needed - the histogram's 5 s refresh, the lanes' minute and every question kind are
+unchanged; the checks that assumed the 5 s refresh (t2_rc's "twice", the budgets' question counts) still hold. The
+copied suites' Chromium / receiver ports outside 29500-29549 were moved into it (sequential runs only).
