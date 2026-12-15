@@ -72,6 +72,16 @@ constexpr double NOPAGE_HZ = 150;      // ... and a search finding the PRN withi
 // the audit (receiver.hpp AuditMem): a satellite found with no slot is found again this often
 // (its first AUDIT_FAST finds: the one-direction test wants 3 signatures), then every AUDIT_SLOW_MS ...
 constexpr double AUDIT_EVERY_MS = 2000;
+constexpr double AUDIT_GAP_MS = 1000;   // prot_slow: x (prot_slow - 1) between two audit searches
+constexpr double COLD_PROT_SLOW = 2;   // acquisition_multi: the second signals / audit before the first fix, the searches cut
+constexpr int FIX_MIN_KEEP = 5;   // shed_rank: the fix's own, shed last
+constexpr int64_t COAST_GRACE_MS = 3000;   // after a coast (a gap / calibration): no loss / false-lock / cross-correlation verdict
+constexpr int PROT_PER_SYS = 4;   // shed_rank: protection - of a system with none in the fix, its strongest
+// a second signal (L1C, L1S) past its SEC_SLOTS borrows a free ranging slot only while SEC_BORROW_FREE
+// more stay free - trim releases it when the ranging satellites need the slot: borrowing the last
+// free one made a loop (the Pi's G11-L1C acquired and "released: fewer channels" 15 times in 20
+// minutes, every 15-75 s, a search and a pull-in each)
+constexpr int SEC_BORROW_FREE = 1;
 constexpr int AUDIT_FAST = 3;
 constexpr double AUDIT_SLOW_MS = 5000;
 constexpr double AUDIT_SPAN_HZ = 150;  // ... within this of its last carrier (+ 1 / 4T) ...
@@ -882,10 +892,36 @@ std::string Receiver::worth_note(const Channel& c) const {
 }
 
 double Receiver::shed_rank(const Channel& c) const {
+    // the governor's order, first shed first: (1) not in the fix, weakest first (an OSNMA sender
+    // whose data is wanted last of them); (2) the fix's surplus - beyond its FIX_MIN_KEEP worth
+    // most -, least HDOP worth per CPU second first; (3) PROTECTION: one of the first
+    // PROT_PER_SYS of a system with no satellite in the fix - the only view of it, where a spoofer
+    // shows (the B1C spoofer's C07, not in the fix yet, was the governor's first cut at 3x load:
+    // the one-direction check lost its satellites); (4) the fix's own FIX_MIN_KEEP
     auto it = fix_worth.find(c.key);
-    // (not in the fix: shed first, weakest first - one whose data is wanted, an OSNMA sender, last of them)
-    if (it == fix_worth.end()) return (data_keep(c.key, c.cn0, c.ms()) ? -500 : -1000) + c.cn0;
-    return it->second / std::max(1e-4, cost_of(c));
+    if (it == fix_worth.end()) {
+        if (c.def->in_pvt && !useless(c)) {
+            bool sys_in_fix = false;
+            int stronger = 0;
+            for (const auto& q : ch) {
+                if (q.st == ChState::IDLE || !q.def->in_pvt || q.sys() != c.sys()) continue;
+                sys_in_fix = sys_in_fix || fix_worth.count(q.key);
+                stronger += &q != &c && !fix_worth.count(q.key) && q.cn0 > c.cn0;
+            }
+            if (!sys_in_fix && stronger < PROT_PER_SYS) return 1e5 + c.cn0;
+        }
+        return (data_keep(c.key, c.cn0, c.ms()) ? -500 : -1000) + c.cn0;
+    }
+    const double r = it->second / std::max(1e-4, cost_of(c));
+    int better = 0;
+    for (const auto& [k, w] : fix_worth) {
+        if (k == c.key) continue;
+        const Channel* q = nullptr;
+        for (const auto& x : ch)
+            if (x.st != ChState::IDLE && x.key == k && x.def->in_pvt && !second_sig(*x.def)) q = &x;
+        if (q && w / std::max(1e-4, cost_of(*q)) > r) better++;
+    }
+    return better < FIX_MIN_KEEP ? 1e6 + r : r;
 }
 
 std::vector<int> Receiver::shed_order() const {
@@ -951,7 +987,7 @@ void Receiver::track(Channel& c) {
 }
 
 bool Receiver::epoch(Channel& c) {
-    const double Ls = c.chips / c.code_rate * FS;
+    double Ls = c.chips / c.code_rate * FS;
     const double ce = std::ceil(c.t_epoch);
     if (ce < 0) {   // (never: a channel starts inside the ring)
         c.st = ChState::IDLE;
@@ -962,6 +998,10 @@ bool Receiver::epoch(Channel& c) {
     // epochs is 5000; one by one they took 25 steps, and the channel fell out of the ring)
     for (const InputGap& g : gaps_) {
         if (!g.told || c.t_epoch + Ls <= static_cast<double>(g.at - g.n) || c.t_epoch >= static_cast<double>(g.at)) continue;
+        // (the code by the carrier alone: the DLL's last correction - its noise, or the burst's
+        // edge - carried over the gap is a range error until it pulls back in: coast_aided)
+        coast_aided(c);
+        Ls = c.chips / c.code_rate * FS;
         const double whole = std::floor((static_cast<double>(g.at) - c.t_epoch) / Ls) - 1;
         if (whole < 1) break;
         const uint64_t k = static_cast<uint64_t>(whole);
@@ -1008,6 +1048,7 @@ bool Receiver::epoch(Channel& c) {
         if (c.cyc_hist.size() > 11) c.cyc_hist.pop_front();
     }
     if (coast) {
+        coast_aided(c);
         c.fl_have = false;
         c.fl_n = 0;
         c.fl_sum = 0;
@@ -1576,8 +1617,10 @@ void Receiver::loops(Channel& c, double T) {
         }
         c.s_acc = c.n_acc = c.pli_acc = 0;
         c.acc_n = 0;
-        if (c.cn0 < CN0_LOCK) c.low_ms += c.cn0_ep * c.pms;
-        else c.low_ms = 0;
+        // (re-converging after a coast - COAST_GRACE_MS -: a low C/N0 is the loops pulling back in,
+        // not a loss; a train of gaps restarted this, and the Pi's 3 s of drops in 8 s lost 17)
+        if (c.cn0 >= CN0_LOCK) c.low_ms = 0;
+        else if (c.since_coast_ms >= COAST_GRACE_MS) c.low_ms += c.cn0_ep * c.pms;
     }
     // carrier: FLL (pull-in), then the FLL-assisted Costas PLL. The FLL's
     // discriminator compares sums of fl_len epochs (atan: a data bit's sign flip
@@ -1663,6 +1706,7 @@ void Receiver::loops(Channel& c, double T) {
     const double bd = c.st == ChState::PULL_IN ? 3.0 : (ms_track < 3000 ? 1.0 : 0.5);
     c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz) - 4 * bd * err;
     // phase lock (for the symbols)
+    c.since_coast_ms += c.pms;
     if (c.st == ChState::TRACK && c.pli > c.pli_lock && c.cn0 >= CN0_LOCK + 2) c.locked_ms += c.pms;
     else c.locked_ms = 0;
     // the navigation decoder: the data component's prompt of every phase-tracked epoch
@@ -1713,7 +1757,7 @@ Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
     const bool is_data = sig_def(t.sig).in_pvt && (unh || osnma_need >= 2) && data_keep(t.key, r.cn0);
     slot_data_ = false;
     if (slotp && unh && is_data && datas < data_slots()) return slot_data_ = true, slotp;
-    if (slotp && ((!is_geo && used < max_ch) || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < sec_slots())))
+    if (slotp && ((!is_geo && used < max_ch - (is_sec ? SEC_BORROW_FREE : 0)) || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < sec_slots())))
         return !is_geo && !is_sec && newcomer_waits(t) ? nullptr : slotp;
     if (slotp && is_data && datas < data_slots()) return slot_data_ = true, slotp;
     // a second signal with no room: the satellites take turns - the one tracked SEC_ROTATE_MS
@@ -1886,7 +1930,6 @@ bool Receiver::newcomer_waits(const Target& t) const {
 }
 
 bool Receiver::audit_ok(const Target& t) const {
-    if (shed_audit) return false;   // (the CPU governor: the decoder can't keep up)
     if (m_ < 2 || !audit_array || alone_ || !sig_def(t.sig).in_pvt) return false;
     // its list with fewer than KEEP_MIN satellites tracked (none in a sky that fills the slots before
     // it gets one): with more, the tracked ones carry the checks, and its PRNs not in view would be
@@ -1916,7 +1959,7 @@ void Receiver::audit_hit(const Target& t, const AcqResult& r) {
     e.fc = r.freq;
     e.t_ms = now_ms();
     e.hits++;
-    e.next_ms = e.t_ms + (e.hits < AUDIT_FAST ? AUDIT_EVERY_MS : AUDIT_SLOW_MS);
+    e.next_ms = e.t_ms + (e.hits < AUDIT_FAST ? AUDIT_EVERY_MS : AUDIT_SLOW_MS) * prot_slow;
     e.miss = 0;
     AcqSig a;
     if (!acq_capture(t, r, e.rep.get(), &a.cap)) return;
@@ -2146,6 +2189,10 @@ bool Receiver::false_lock(Channel& c, double now) {
     if (sec && !c.sec.synced && c.sec.fails > 0 && c.cn0 >= 28) why = "secondary code not found";
     else if (pull_refine(*c.def) && c.cn0 >= CN0_LOCK + 3 && c.pli < 0.5 * c.pli_lock) why = "no phase lock";
     if (!why) {
+        c.fl_bad_ms = 0;
+        return false;
+    }
+    if (c.since_coast_ms < COAST_GRACE_MS) {   // (no verdict on loops re-converging after a coast)
         c.fl_bad_ms = 0;
         return false;
     }
@@ -2396,8 +2443,13 @@ void Receiver::trim() {
             const Channel& c = ch[i];
             if (c.st == ChState::IDLE) continue;
             const bool g = geo(*c.def), s = !g && second_sig(*c.def), dc = !g && !s && data_ch(c);
-            if (g || s || dc) {
-                if (!((g && geos > GEO_SLOTS) || (s && secs > sec_slots()) || (dc && datas > data_slots()))) continue;
+            // (a data slot's guest whose data is no longer wanted - not an OSNMA sender after all -,
+            // not in the fix: it goes, not a ranging satellite that had its slot first - the OSNMA
+            // scene's E08 came in on a data slot, turned out a non-sender and pushed G30 out: the
+            // first fix 9 satellites, not 10)
+            const bool guest = !g && !s && !dc && c.data_slot && c.def->in_pvt && !fix_worth.count(c.key);
+            if (g || s || dc || guest) {
+                if (!((g && geos > GEO_SLOTS) || (s && secs > sec_slots()) || (dc && datas > data_slots()) || guest)) continue;
                 if (v < 0 || over < 1000 || c.cn0 < ch[static_cast<size_t>(v)].cn0) v = static_cast<int>(i), over = 1000;
                 continue;
             }
@@ -2419,6 +2471,8 @@ void Receiver::trim() {
             snprintf(b, sizeof b, " released: the CPU can't keep up (%.0f ms per s", 1000 * cost_of(c));
             const std::string w = worth_note(c);
             ctx.log.push_back(sig_name(c.key, *c.def) + b + (w.empty() ? std::string(", not in the fix)") : ", " + w.substr(2)));
+        } else if (shed_second && second_sig(*c.def)) {
+            ctx.log.push_back(sig_name(c.key, *c.def) + " released: the CPU can't keep up (second signals shed)");
         } else {
             ctx.log.push_back(sig_name(c.key, *c.def) + " released: fewer channels (cpu option)");
         }
@@ -2445,7 +2499,7 @@ bool Receiver::room_for(const Target& t) const {
     const bool is_geo = geo(sig_def(t.sig)), is_sec = second_sig(sig_def(t.sig));
     // (an unhealthy satellite whose data is wanted: a data slot - its C/N0 unknown before the search)
     if (idle && sig_def(t.sig).in_pvt && (unhealthy(t.key) || osnma_need >= 2) && data_keep(t.key, 99) && datas < data_slots()) return true;
-    if (idle && ((!is_geo && used < max_ch) || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < sec_slots())))
+    if (idle && ((!is_geo && used < max_ch - (is_sec ? SEC_BORROW_FREE : 0)) || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < sec_slots())))
         return is_geo || is_sec || !newcomer_waits(t);
     if (is_sec) return sec_turn(ch) >= 0;
     if (!is_geo) {
@@ -2643,8 +2697,15 @@ void Receiver::housekeeping() {
         if (a.st == ChState::IDLE) continue;
         bool xc = false;
         const Channel* by = nullptr;
+        // (a channel re-converging after a coast is judged by nobody's cross-correlation, nor judges:
+        // its C/N0 dented for the pull-in - the Pi dropped G12 / E26 / G05 / G19 "a cross-correlation
+        // of E33" right after a gap train)
+        if (a.since_coast_ms < COAST_GRACE_MS) {
+            a.xc_ep0 = 0;
+            continue;
+        }
         for (auto& b : ch) {
-            if (&a == &b || b.st == ChState::IDLE || b.cn0 == 0 || a.cn0 == 0) continue;
+            if (&a == &b || b.st == ChState::IDLE || b.cn0 == 0 || a.cn0 == 0 || b.since_coast_ms < COAST_GRACE_MS) continue;
             if (a.sig == b.sig && a.prn == b.prn && a.cn0 < b.cn0) {
                 a.st = ChState::IDLE;
                 break;
@@ -2810,7 +2871,7 @@ void Receiver::acquisition() {
         // (a list whose passes are the audit's - no slot for its satellites -: the cold start's 6x for
         // its first such pass only; every quick sweep at 6x would hold the budget 6x for good)
         double budget = (ntrk < 4 || (L.pass < 2 && L.audit_passes == 0)) ? cold_x * acq_budget : acq_budget;
-        if (!solo && L.lead != Sig::GPS_CA) budget *= share_of(L) / shares;
+        if (!solo && (L.lead != Sig::GPS_CA || acq_fair)) budget *= share_of(L) / shares;
         L.credit += dt * budget;
         L.credit = std::min(L.credit, std::max(2 * budget, std::max(12000.0, 1.1 * L.max_cost)));   // (its largest search fits)
     }
@@ -2910,7 +2971,7 @@ void Receiver::acquisition() {
             second_on_ = true;
             second_prn_ = c->prn;
             second_sig_ = c->sig;
-            second_next_ms_ = now + SECOND_EVERY_MS;
+            second_next_ms_ = now + SECOND_EVERY_MS * prot_slow;
         }
     }
     // the next satellite of a pass and its search (SBAS - geostationary,
@@ -3136,15 +3197,17 @@ void Receiver::acquisition_multi(double now) {
     // 2. a second-signal search of a tracked ranging satellite (spoofing check), every
     // 2.5 s - one short of its list's credit waits for it (the list counts as wanting
     // the budget meanwhile: acquisition())
-    // (a cold start - no fix yet -: the passes before the second signals and the audit; they come
-    // back with the first fix)
-    const bool cold = fix_worth.empty();
-    if (now >= second_next_ms_ && !cold) {
+    // (a cold start - no fix yet - with the searches cut (acq_fair: the governor): the second
+    // signals and the audit at a share, COLD_PROT_SLOW x their interval - a gate on "a fix exists"
+    // put the QZSS spoofer's second J03 from 18 s to 45 s with no governor at all, and a spoofed
+    // receiver may never get a true first fix; never off)
+    const double cold_slow = fix_worth.empty() && acq_fair ? COLD_PROT_SLOW : 1.0;
+    if (now >= second_next_ms_) {
         const Channel* c = second_pick(now);
         AcqList* L2 = c ? list_of(c->sig) : nullptr;
         if (!c || !L2) {
             second_rr_ += c != nullptr;
-            second_next_ms_ = now + SECOND_EVERY_MS;
+            second_next_ms_ = now + SECOND_EVERY_MS * prot_slow * cold_slow;
         } else {
             // an FDMA channel (GLONASS: every satellite the same code, k shared by antipodal
             // satellites that are never in view together - a second signal on k at any Doppler
@@ -3159,7 +3222,7 @@ void Receiver::acquisition_multi(double now) {
             const double cost = Acquirer::cost(K, span, 1, period_samples(*c->def), Acquirer::components(c->sig));
             if (take(*L2, cost)) {
                 second_rr_++;
-                second_next_ms_ = now + SECOND_EVERY_MS;
+                second_next_ms_ = now + SECOND_EVERY_MS * prot_slow * cold_slow;
                 job_ = Job{};
                 job_.kind = Job::SECOND;
                 job_.t = tc;
@@ -3177,7 +3240,7 @@ void Receiver::acquisition_multi(double now) {
     }
     // 2b. the audit's satellites (audit_mem_): each found again every AUDIT_EVERY_MS around its
     // last carrier - its signature kept fresh (its list's credit); one with a slot by then is tracked
-    if (!cold) {
+    {
         AuditMem* due = nullptr;
         for (auto it = audit_mem_.begin(); it != audit_mem_.end();) {
             AuditMem& e = it->second;
@@ -3205,7 +3268,7 @@ void Receiver::acquisition_multi(double now) {
                 job_.centre = due->fc;
                 job_.span = AUDIT_SPAN_HZ;
                 job_.cost = cost;
-                due->next_ms = now + AUDIT_EVERY_MS;
+                due->next_ms = now + AUDIT_EVERY_MS * prot_slow * cold_slow;
                 return;
             }
         }
@@ -3238,7 +3301,7 @@ void Receiver::acquisition_multi(double now) {
             const bool no_room = !room_for(t);
             if (no_room) {
                 A.no_room++;
-                if (!audit_ok(t)) {
+                if (!audit_ok(t) || now < audit_gate_ms_) {
                     A.i++;
                     continue;
                 }
@@ -3324,6 +3387,7 @@ void Receiver::acquisition_multi(double now) {
             A.i++;
             A.searched++;
             A.audited += no_room;
+            if (no_room && prot_slow > 1) audit_gate_ms_ = now + AUDIT_GAP_MS * (prot_slow - 1);
             turn_ = (j + 1) % lists_.size();
             job_ = Job{};
             job_.kind = Job::PASS;
@@ -3346,8 +3410,11 @@ void Receiver::acquisition_multi(double now) {
     acq_want_ = 0;
 }
 
+double Receiver::second_every_s() const { return SECOND_EVERY_MS * prot_slow / 1000; }
+double Receiver::audit_every_s() const { return AUDIT_EVERY_MS * prot_slow / 1000; }
+
 const Channel* Receiver::second_pick(double now) const {
-    if (now < second_next_ms_ || shed_second) return nullptr;
+    if (now < second_next_ms_) return nullptr;   // (shed_second: slower - prot_slow -, never off)
     // (a second signal found once - that satellite again first: run_job)
     if (second_pend_.key)
         for (const auto& c : ch)

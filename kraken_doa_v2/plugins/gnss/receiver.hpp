@@ -188,6 +188,7 @@ struct Channel {
     double pli_lock = 0.6;
     double low_ms = 0;             // ms with C/N0 under the lock limit
     int64_t locked_ms = 0;         // consecutive ms in phase lock (a geostationary satellite: for weeks)
+    int64_t since_coast_ms = 1LL << 40;   // ms tracked since an epoch coasted (a gap / calibration)
     uint64_t xc_ep0 = 0;           // a cross-correlation suspicion began (epoch), 0 = none
     // ms of signal its cross-correlation window (3 s: a false lock happens at the acquisition)
     // starts from - the start, and every move of its carrier by the false-lock watchdog (a move
@@ -286,8 +287,17 @@ public:
     int max_ch = 12;               // channels (+ up to GEO_SLOTS SBAS GEOs beside them)
     // the CPU governor's (decoder.cpp): no audit searches / no second signals - neither the
     // L1C / L1S slot nor the second-signal checks - while the decoder can't keep up
+    // the CPU governor's: shed_second - no second-signal (L1C / L1S) slots (ranging surplus);
+    // shed_audit - the PROTECTION work slowed by prot_slow, never off: the second-signal checks of the tracked
+    // satellites (second_pick, every SECOND_EVERY_MS x prot_slow) and the audit of those with no
+    // slot (one audit search per AUDIT_GAP_MS x (prot_slow - 1), each refreshed AUDIT_EVERY_MS x
+    // prot_slow) - a busy machine checks slower, it doesn't stop checking (the gate's spoofer
+    // scenes under load gave no verdict at all with them off)
     bool shed_audit = false, shed_second = false;
+    double prot_slow = 1;
     int sec_slots() const { return shed_second ? 0 : SEC_SLOTS; }
+    double second_every_s() const;   // (the Spoofing check row's "reduced" note)
+    double audit_every_s() const;
     // ... and what it weighs: each signal's tracking cost, measured (this thread's CPU seconds
     // per second of signal, smoothed; 0 = not measured yet), the satellites in the last fix with
     // what each is worth to it (the HDOP without it - the HDOP; the decoder sets it), and
@@ -337,6 +347,10 @@ public:
     double cpu_track = 0, cpu_acq = 0;   // this thread's CPU seconds spent (the governor, the offline profile)
     double acq_units = 0;   // the searches' cost units (FFTs) taken from the credits (the governor: CPU per FFT)
     double cold_x = 6;      // the cold start's budget multiplier (the governor: what the machine is known to carry)
+    // the governor's searches cut: GPS's list shares the budget like the others (beside them it kept
+    // the whole of it - at 3 % its passes over the PRNs not in view took most, B1C's spoofer got
+    // its satellites searched 1 in 5)
+    bool acq_fair = false;
     bool cpu_tight = false;   // the governor sheds something: no satellite in the fix gives its slot to a newcomer (victim_of)
     // a satellite's DATA worth beside its ranging worth: Galileo OSNMA's DSM-KROOT / PKR blocks and
     // TESLA keys are the same on every sender, an unhealthy one's too (the roof's E14, the strongest
@@ -413,6 +427,7 @@ private:
     std::vector<float> blr_[7];     // band-limited: per sample, the replicas P, E, L, N, D, VE, VL
     std::vector<float> blri_[6];    // ... a complex replica's imaginary parts: P, E, L, D, VE, VL
     std::deque<std::pair<uint64_t, uint64_t>> bad_;   // calibration / gaps
+    double audit_gate_ms_ = 0;                         // prot_slow: the next audit search not before
     std::deque<InputGap> gaps_;     // gap(): the last minute's (gap_within)
     // what is searched (set_band)
     double rf_ = NAN, rf_set_ = NAN;
@@ -562,6 +577,17 @@ private:
     void correlate_bl(Channel& c, uint64_t n0, size_t len, bool want_ant);
     void capture_add(Channel& c, const std::complex<double>* pa, uint64_t n0, uint64_t n1, size_t len);
     void loops(Channel& c, double T);
+    // a coasted epoch: the code rate the carrier gives (no DLL correction carried), the clock since
+    // the coast restarted
+    static void coast_aided(Channel& c) {
+        c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz);
+        c.since_coast_ms = 0;
+        // (no evidence window straddles a coast: the C/N0, lock and coherent sums start over)
+        c.s_acc = c.n_acc = c.pli_acc = 0;
+        c.acc_n = c.pli_n = 0;
+        c.ic = c.qc = 0;
+        c.icn = 0;
+    }
     void wipe(Channel& c, int64_t k);     // the secondary code / the decoder's known signs off epoch k's prompts
     void sec_test(Channel& c);            // the secondary code's synchronisation / its check
     bool start_channel(const AcqResult& r, const Target& t);   // false: no slot for it
