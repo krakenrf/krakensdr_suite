@@ -339,6 +339,29 @@ in turn a few hundred Hz apart + a CW beacon, 60 s) and
 `morse-mixed-emissions` (an A1A beacon, an FM fox and an A2A finish beacon
 keying at once, 30 s).
 
+### Results: a strong sub-tone (2026-12-15)
+
+The job's regression kit (4,210 runs per decoder: held-out seeds, the
+baseline beside this version; transmissions named):
+
+| Group (held-out seeds) | before | now |
+|---|---|---|
+| FM foxes, CTCSS 67 - 254.1 Hz at 300 - 800 Hz deviation, 3 - 31 WPM (384) | 133 (34.6 %) | 167 (43.5 %) |
+| random scenes over all of it, VFO 12 - 48 kHz (288) | 155 (53.8 %) | 185 (64.2 %) |
+| speed pairs, no / weak sub-tone (2,552) | 1,366 (53.5 %) | 1,387 (54.3 %) |
+| the README's claims (472) | 391 (82.8 %) | 415 (87.9 %) |
+| talker packets more than 30 Hz off the true carrier | 1,736 | 106 |
+
+Named FM rows that show "FM <tone> Hz": before 390 of 1,960 in the pairs
+(1,292 empty), now 1,911 of 2,125. The real recording of a fox with a 94.85
+Hz sub-tone at 624 Hz deviation: one channel at its carrier, named as FM
+788 Hz at 9 WPM by file (2.4 MS/s and 48 kHz) and at a 24 / 48 kHz VFO, with
+no text from its comb lines (before: 25 channels, junk text, not named at
+48 kHz). Not met: a 12 kHz VFO reads its callsign as two words (a tune seen
+inside the ID); runs naming a wrong ID rose in the pairs with a weak
+sub-tone and a tune (21 -> 34, mostly a first letter added or changed at
+the tune / ID boundary).
+
 ### Results: the tune / ID boundary (2026-12-06, round 3)
 
 The reduced PicCon matrix: orders tune,id and id,tune,id x CTCSS 0 / 100 /
