@@ -577,6 +577,11 @@ private:
     static void coast_aided(Channel& c) {
         c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz);
         c.since_coast_ms = 0;
+        // (no evidence window straddles a coast: the C/N0, lock and coherent sums start over)
+        c.s_acc = c.n_acc = c.pli_acc = 0;
+        c.acc_n = c.pli_n = 0;
+        c.ic = c.qc = 0;
+        c.icn = 0;
     }
     void wipe(Channel& c, int64_t k);     // the secondary code / the decoder's known signs off epoch k's prompts
     void sec_test(Channel& c);            // the secondary code's synchronisation / its check

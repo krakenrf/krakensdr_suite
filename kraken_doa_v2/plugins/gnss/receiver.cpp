@@ -75,6 +75,7 @@ constexpr double AUDIT_EVERY_MS = 2000;
 constexpr double AUDIT_GAP_MS = 1000;   // prot_slow: x (prot_slow - 1) between two audit searches
 constexpr double COLD_PROT_SLOW = 2;   // acquisition_multi: the second signals / audit before the first fix, the searches cut
 constexpr int FIX_MIN_KEEP = 5;   // shed_rank: the fix's own, shed last
+constexpr int64_t COAST_GRACE_MS = 3000;   // after a coast (a gap / calibration): no loss / false-lock / cross-correlation verdict
 constexpr int PROT_PER_SYS = 4;   // shed_rank: protection - of a system with none in the fix, its strongest
 // a second signal (L1C, L1S) past its SEC_SLOTS borrows a free ranging slot only while SEC_BORROW_FREE
 // more stay free - trim releases it when the ranging satellites need the slot: borrowing the last
@@ -1600,8 +1601,10 @@ void Receiver::loops(Channel& c, double T) {
         }
         c.s_acc = c.n_acc = c.pli_acc = 0;
         c.acc_n = 0;
-        if (c.cn0 < CN0_LOCK) c.low_ms += c.cn0_ep * c.pms;
-        else c.low_ms = 0;
+        // (re-converging after a coast - COAST_GRACE_MS -: a low C/N0 is the loops pulling back in,
+        // not a loss; a train of gaps restarted this, and the Pi's 3 s of drops in 8 s lost 17)
+        if (c.cn0 >= CN0_LOCK) c.low_ms = 0;
+        else if (c.since_coast_ms >= COAST_GRACE_MS) c.low_ms += c.cn0_ep * c.pms;
     }
     // carrier: FLL (pull-in), then the FLL-assisted Costas PLL. The FLL's
     // discriminator compares sums of fl_len epochs (atan: a data bit's sign flip
@@ -2173,6 +2176,10 @@ bool Receiver::false_lock(Channel& c, double now) {
         c.fl_bad_ms = 0;
         return false;
     }
+    if (c.since_coast_ms < COAST_GRACE_MS) {   // (no verdict on loops re-converging after a coast)
+        c.fl_bad_ms = 0;
+        return false;
+    }
     const uint64_t ms = c.ms();
     if (!c.fl_bad_ms) {
         c.fl_bad_ms = ms;
@@ -2674,8 +2681,15 @@ void Receiver::housekeeping() {
         if (a.st == ChState::IDLE) continue;
         bool xc = false;
         const Channel* by = nullptr;
+        // (a channel re-converging after a coast is judged by nobody's cross-correlation, nor judges:
+        // its C/N0 dented for the pull-in - the Pi dropped G12 / E26 / G05 / G19 "a cross-correlation
+        // of E33" right after a gap train)
+        if (a.since_coast_ms < COAST_GRACE_MS) {
+            a.xc_ep0 = 0;
+            continue;
+        }
         for (auto& b : ch) {
-            if (&a == &b || b.st == ChState::IDLE || b.cn0 == 0 || a.cn0 == 0) continue;
+            if (&a == &b || b.st == ChState::IDLE || b.cn0 == 0 || a.cn0 == 0 || b.since_coast_ms < COAST_GRACE_MS) continue;
             if (a.sig == b.sig && a.prn == b.prn && a.cn0 < b.cn0) {
                 a.st = ChState::IDLE;
                 break;
