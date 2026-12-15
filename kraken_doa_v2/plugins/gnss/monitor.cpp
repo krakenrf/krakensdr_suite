@@ -839,6 +839,11 @@ const Band* Monitor::band() const {
     const Band* best = nullptr;
     for (const Band& b : bands())
         if (std::fabs(rf_ - b.centre_hz) < FS / 2 && (!best || std::fabs(rf_ - b.centre_hz) < std::fabs(rf_ - best->centre_hz))) best = &b;
+    // (a GLONASS window off the G1 band's centre - windows 1, 3, 4 sit 1.7-3.4 MHz from it: G1
+    // when an FDMA carrier k -7..+7 lies within 0.9 MHz)
+    if (!best)
+        for (int k = -7; k <= 7 && !best; k++)
+            if (std::fabs(1602e6 + 562.5e3 * k - rf_) <= 0.9e6) best = band_by_key("G1");
     return best;
 }
 
@@ -891,5 +896,34 @@ kp::Plot Monitor::plot() const {
     }
     return p;
 }
+
+// every GLONASS window (decoder.cpp glo_band: 1-4) and auto named by its channels, the other
+// bands by name
+namespace {
+bool band_selftest(std::string* why) {
+    struct C {
+        double rf;
+        const char* want;
+    };
+    const C cs[] = {{1598.90625e6, "GLONASS window k -7..-4"}, {1601.15625e6, "GLONASS window k -3..+0"},
+                    {1603.40625e6, "GLONASS window k +1..+4"}, {1605.09375e6, "GLONASS window k +4..+7"},
+                    {1601.71875e6, "GLONASS window k -2..+1"}, {1561.098e6, "BeiDou B1I band"},
+                    {1176.45e6, "NavIC L5 band"},          {1575.42e6, "GPS band"}};
+    int bad = 0;
+    std::string w;
+    for (const C& c : cs) {
+        Monitor m;
+        m.set_rf(c.rf);
+        const std::string n = m.band_name();
+        if (n != c.want) {
+            bad++;
+            w += fmt(" %.3f MHz: ", c.rf / 1e6) + n;
+        }
+    }
+    *why = "band names (4 GLONASS windows, auto, B1I, L5, L1): " + std::to_string(bad) + " wrong" + w;
+    return bad == 0;
+}
+const SelftestReg st_monitor_band("monitor_band", band_selftest);
+}  // namespace
 
 }  // namespace gnss

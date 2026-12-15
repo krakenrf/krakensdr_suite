@@ -210,7 +210,9 @@ to the other files in this folder (index: `README.md` here, or the table in
   down >= 6 dB (the "⚠ JAMMING" event once per interference, when its J/N
   first reaches +10 dB: a jammer switched on inside a window is first seen
   weak - the playback's GLONASS CW entry had none in 1 run of 2); the verdict names the band's systems ("GPS / Galileo / BeiDou
-  B1C / QZSS / SBAS band", "GLONASS window k -2..+1"), the fact "C/N0 per
+  B1C / QZSS / SBAS band", "GLONASS window k -2..+1" - every window 1-4,
+  self-test `monitor_band`; `band()` took only a band within 1.2 MHz of its
+  centre, and windows 1, 3, 4 read "1598.906 MHz band" until 2026-12-16), the fact "C/N0 per
   system", a system with 3+ satellites tracked (SYS_MIN_N; B1C's 2 reached a
   5.5 dB median on the clean 20-minute capture, 3+ stayed <= 4.0), 2+ of
   them down, >= 3 dB more than the least hit named - "⚠ JAMMED" only beside
