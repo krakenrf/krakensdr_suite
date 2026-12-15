@@ -10021,6 +10021,8 @@ timeline section above. Tests (scratch `ud/`, ports 29700-29749; outputs carry t
 | t_live_fb (ua's, copied) | fake | 3afa01c4 | 18/18 | out/t_live_fb.txt |
 | t_wave (ub's, copied; colours on and BCOFF=1) | fake | 3afa01c4 | 89/90 on, 89/90 off | out/t_wave.txt |
 | t_wave_rx (ub's, copied; the strip against the receiver's own BRG_AUD_ENV, colours on) | 904fb038's C++ / 804a3c4a | 3afa01c4 | 1600 and 2560 max PASS / PASS | out/t_wave_rx*.txt |
+| t_bc and t_real again on the merge (two checks ported: the strip's pixel X on the merged base's fixed time grid, `baWaveG.fr`; the switch's "nothing sent" allows LIVE's own 1-s `BRG_AUD_ENV` tail; t_real's graph check skips the amber marks) | fake / 904fb038's C++ | 3afa01c4 | t_bc 90/90; t_real 1600, 2560 max, 1366: all passed, one colour per transmitter (hues 300 / 150 both sides, pixels within 0.6 deg) | out/t_bc_m.txt, out/t_real_new_m.txt |
+| tk's fake suites (copied): t_p1 14, t_p2 19, t_p3 31, t_ln 33, t_map 23, t_rng 23, t_ids 34, t_flt_ids 3, t_retune_fb 6, t_from 8, t_nok 9, t_ids_s3 6, t_play_pick 5, t_follow_fb 9, t_pinch_fb 6, t_file 19 | fake | 3afa01c4 | all passed, no port needed | tk/out/g*_summary.txt |
 | budgets again on the merge | fake | 3afa01c4 on vs 69cdb5bb | no step over 5 ms (scrub max 4.3 / 4.2 ms at 2560 dpr 2, drag max 3.0 / 2.5); `bhLnDraw` max 0.6 / 0.5 ms; `bhImage` x20 at 2560 dpr 2 median 1.6 / 1.4 ms | out/budget_m_*.txt |
 
 Ports of checks: t_wave's "the DRAWN strip agrees with its columns" counted the strip's `--spec` purple; with the
