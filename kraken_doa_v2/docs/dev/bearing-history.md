@@ -9642,3 +9642,105 @@ press with no follow left pending); the fake's t_ln 33/33, t_ids 34/34, t_follow
 store 14/14 each. The ids and lanes run in one session fail the lanes' "Frequencies lists 154.6300": the
 ids group leaves the frequency filter on 154.43 (its seeded p25 track), and the lanes group starts under it - the
 test's order, not the page.
+
+### A segmented time axis, heard runs, the lanes' bearings (2026-12-15)
+
+The timeline's "hide silence": the page asks a subject's heard runs, lays segments out in pixels and asks each
+columnar form ONCE with the segment list in place of `t0:t1`. Receiver only (branch `tl-axis`, from 29a372d0); the page
+is a separate worker's. The page's full wire contract, with examples, special values, caps and what a page must never
+assume, was handed to it as `TL_AXIS_WIRE.md`; the essentials:
+
+- Status `"axis":1` (store ready): every form below. An older receiver drops them unanswered (its parsing fails).
+- **`BRG_HIST_RUNS:<req>:<subject>:<t0>:<t1>:<gap 1..86400>:<max 1..400>`** (VFO, `T`, `L`, `I`, `X`; t0 / t1 with an
+  optional fraction, floored; at most 400 days, else `brg_hist_ids_err`; kind 10, the subject's slot) ->
+  `{"brg_hist_runs":{req, h, vfo, track, t0, t1, gap, gap_used, res, n, total, runs:[[a, b, n]..], unk:[[a, b]..], ok,
+  cut[, cut_cap], arch, ms}}`. "Heard" as `BRG_HIST_NEXT` (VFO / T: `nf > 0`; L: such seconds inside the lane's runs;
+  I / X: a point). Runs oldest first, `b` = last heard second + 1, joined at `gap`; more than `max`: joined across the
+  shortest silences (`gap_used`). Reading: the heard minutes newest first within `RUNS_MIN_MAX` (2 MiB; a lane day-slab
+  by day-slab, a slab not read whole dropped), then the seconds of the minutes not heard throughout within
+  `RUNS_SEC_MAX` (2.5 MiB) and only if there are at most `RUNS_PART_MAX` (1500) of them - else, or cut, `res` 60
+  (whole minutes; a lane: its runs' seconds of those minutes). `unk`: the unread part (`cut`, `[t0, known)`), unreadable
+  archives, lanes not rebuilt.
+- **The segment list**: `S<a>_<b>_<n>,..` in place of `<t0>`, `S` in place of `<t1>` - 1..256 segments `[a, b)` (12
+  digits at most, integers), `n` 1-4 digits, in order, not overlapping (touching allowed), the form's rows / cols field
+  = the sum of `n` (<= 2000), the question <= 64 KiB; parsed character by character, bounded before anything is kept.
+  Forms: `BRG_HIST_Q:<req>:<subject>:S..:S:<rows>[:<frame>]` (VFO, T, L, I, X), `BRG_HIST_IDT:<req>:<subject>:S..:S:
+  <rows>:<frame>:<max>[:<handles>]`, `BRG_HIST_LANES:<req>:S..:S:<cols>[:P<frame>[.<vfo>]]`. Same kind and slot as the
+  uniform form (one replaces the other).
+- Each segment is answered by the UNIFORM code of `[a, b)` with `n` rows, newest segment first, within ONE read bound
+  for the question (`rd_cap_`: `rd_begin` takes the least of its limit and what is left; `rd_total_` counts every
+  reading): the form's own per-question bound (ID / X `ID_READ_MAX`, a lane's Q `LANE_READ_MAX`, LANES' activity
+  `ACT_READ_MAX`; a VFO / track Q none). A segment past it is not answered. A segment finer than the second
+  (`n > b - a`) is answered with `b - a` rows and its rows repeated (row i shows second `floor((2i+1)(b-a)/(2n))`:
+  `seg_expand` / `seg_expand_cols`), never interpolated - the uniform forms keep their one-row-a-second stripes.
+- Q / IDT answer: binary type 12 **sub 5**: `u32 12, 5, req, form (1 Q | 3 IDT), segments, rows, flags (1: a segment
+  not answered), 0`, then per segment `f64 a, f64 b, u32 n, u32 len` + the uniform answer's bytes (len 0: not answered).
+- LANES segmented: the hull's lanes and time-based blocks (the narrow-block merge uses the column width of the
+  segment a block starts in); `"seg":[[a, b, n, from]..]` (each segment's `from` as the uniform answer's), the top
+  `from` the block cap's; `act` / `aud` / `pk` the segments' columns concatenated. Audio: one `baud::lane_audio` job per
+  segment (key: the page's serial with the segment's index and bit 63), joined when the last is in; a per-page
+  generation (`lane_gen_bump` / `lane_gen_now`, bumped by every LANES question) drops a joined answer a newer LANES
+  question made stale.
+- **`P<frame>[.<vfo>]`** (uniform or segmented; without it the answer is byte-identical): `"pkf"` (and `"pkl"`), per
+  lane (and `earlier`; with `.<vfo>` that lane only) `"pk"`: 3 hex digits a column = the bin (whole degrees 0..359) of
+  the largest value of the lane's `BRG_HIST_Q` row in that frame (column i = row n-1-i; the histogram's cells taken
+  before the log scale through `capq_`; ties the lowest bin), `---` = nothing heard / not known (act `--`, before the
+  histogram's `from`, the lane's bound spent). Each lane within its own `LANE_READ_MAX` over the segments (as its own
+  segmented Q), lane by lane.
+- The archives, for a segmented question (and LANES with `P`): `ArchMemoOn` keeps for the question the store's file
+  list (`store_files_q`), the files opened, the blocks' bytes (48 MiB) and the last 8 blocks decoded (by decoder: the
+  seconds with / without lobes, the minutes by the frames decoded) - every other reading as before (a file opened for
+  the call only). Two readings that use only a second's integer columns decode the archives' seconds without their
+  lobes (`arch::decode_secs_head`: the lobes' predictor and exact length checked as `get_matrix` checks them - the same
+  blocks accepted or refused): the histogram's north vote over an archived span, and `sec_mask` (NEXT, ACT, RUNS, the
+  lanes' activity). Their answers are unchanged (the old forms' comparison below); they are faster.
+
+Costs (the probe at -O2 on a 30-day store of 4 decimators - a call every 3-10 min, a coin-flip second, a call an hour, a
+decimator retuned every 30 min -, archived daily; best of 3; load 4-6; `uc/out_r1_cost.txt`, `uc/out_r2_cost.txt`):
+
+| Question | 1 h | 24 h | 30 d |
+|---|---|---|---|
+| RUNS (T, L, I, X; gap 1 / 30) worst | 4 ms | 55 ms | 69.6 ms |
+| Q uniform 2000 rows (T / L) | 5-11 ms | 18-108 ms | 55-81 ms |
+| Q 16 segments, 2000 rows | 6-12 ms | 24-87 ms | 81-99 ms |
+| Q 256 segments, 1792 rows | 29-39 ms (I / X 83-91) | 50-119 ms | 97-332 ms (T 289 / 332; L 97-138) |
+| LANES 4 lanes x 2000 cols | 5 ms | 42 ms | 34 ms |
+| LANES + pk (all lanes) | 24 ms | 152 ms (1000 cols: 15 ms) | 256 ms |
+| LANES + pk of one lane (`.1`) | 10 ms | 96 ms (1000 cols: 6 ms) | 84 ms |
+| LANES 16 segments + pk / + pk.1 | 49 / 34 ms | 197 / 141 ms | 299 / 101 ms |
+| LANES 256 segments, no pk / + pk / + pk.1 | 149 / 211 / 156 ms | 105 / 159 / 126 ms | 180 / 571 / 274 ms |
+
+R3's target (4 lanes x 2000 columns under 150 ms at 1 h, 24 h, 30 d) is met at 1 h only. pk is the lanes' histograms
+themselves: at 24 h in 2000 columns (43 s each) every lane's seconds with their lobes are read (per-second rows, as its
+Q) - in 1000 columns (the minute level) 15 ms; at 30 days 4 x 30 days of minute histograms (~65 ms a lane). What
+does: ask pk for the selected lane only (`P<frame>.<vfo>`: 10 / 96 / 84 ms), or 24 h in at most 1440 columns (the
+minute level). Before the memo the 256-segment forms cost up to 1.5 s (Q) / 2.9 s (LANES + pk): the per-segment
+re-listing, re-opening and re-decoding (measured with a sampling profiler: decode_secs' lobes 62 %).
+
+Tests (the probe `t_axis` builds the worktree's bearing_history.cpp, bearing_ids.cpp, bearing_archive.cpp against the
+test build's objects; outputs in `/home/carl/.claude/jobs/c76725df/tmp/uc/`, each headed by its commit):
+
+- `t_axis runs 1 4` (`out_r1_runs.txt`): 569 checks, 0 failed - 39 subjects (L0-4, tracks, VFOs, I, X p25) on the
+  t_lanes scenario against a truth model: 351 RUNS answers equal the model to the second (random spans and gaps, max
+  1 / 3 / 17), NEXT's forward walk agrees run for run, res 60 (RUNS_SEC_MAX 1) equal the model's minutes, cut by
+  RUNS_MIN_MAX each equal from `known` on, an archive renamed away: ok false and its span in `unk`.
+- `t_axis seg 1 3`, `seg 2 3` (`out_r2_seg.txt`): 64,632 and 99,304 checks, 0 failed - through `query()` (the parse
+  included), segmented Q for 27 subjects x 5 frames (3,391 / 3,189 segments) and IDT (719 / 622) byte-equal to the
+  uniform question of each segment (IDT's ms zeroed; finer than the second: to the uniform's seconds repeated, 1,194 /
+  1,084 such segments), LANES' act and pk per segment (1,744 / 1,694 lane-segments), pk against the lane's Q at 3 zooms
+  (each pk bin holds its row's largest byte, `---` only on an empty or unknown row; 49,666 / 85,084 columns), one
+  lane's pk equal to the all-lanes pk, the one bound over segments (newest equal to its own question, the unanswered
+  the oldest, flags 1, LANES cut), finer-than-the-second rows checked on their own (3 rows a second = the second's row),
+  the parse's edges (256 segments, 257, 2001 rows, overlap, touching, 13 digits, fraction, sign, P5, P0.16, ...) and
+  43,000 garbage / mangled questions (no crash). The same suite under ASan + UBSan (`seg 3 2`,
+  `out_r2_san.txt`): 100,936 checks, 0 failed, no report.
+- Over the wire (`uc/rg/newforms.py` on the test build, seeded trunk + sparse store): status axis 1; 728 segments of
+  Q / IDT (VFO, T, L, I, X) byte-equal to their uniform questions, 100 LANES lane-segments (act / pk / aud - the audio
+  columns per segment), RUNS for every subject kind, refusals; 1,232 checks, 0 failed.
+- The old forms, byte for byte: (1) `uc/rg/run_rg.sh` - clean TEST builds of 29a372d0 and b23535f5 on identical
+  copies of a seeded store (trunk + sparse), 1,326 answers (the earlier rounds' 1,110 plus LANES uniform at 8 spans x
+  4 offsets, ACT / NEXT / ATS / AT / IDW and the L / X forms after the lanes' rebuild): all the same (the tracks
+  list's `ver` is random at each start), 3 unanswered by both; the status' keys gain only `axis` (`uc/out_rg_cmp.txt`).
+  (2) `t_dump` - the base's and the head's bearing_history.cpp on copies of the 30-day store archived daily (the
+  archives' paths: the north vote, `sec_mask`, the memo-less readings), 1,398 questions (Q, ACT, IDT, NEXT, AT, ATS,
+  IDQ, LANES; IDT's ms zeroed, JSON's ms removed): the two outputs identical, 113 MB each (`uc/out_dump.txt`).

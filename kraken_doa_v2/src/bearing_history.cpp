@@ -6791,7 +6791,7 @@ struct Worker {
     }
     // a segmented question's segments read newest first within ONE read bound (bound: the form's own per-question
     // limit; INT64_MAX - a form without one - none): f(segment index) answers a segment as its uniform question would.
-    // false from want(k): the bound was spent before segment k (not answered)
+    // (*done)[k] 0: the bound was spent before segment k (not answered)
     template <typename F> void seg_each(const std::vector<Seg>& segs, int64_t bound, F f, std::vector<uint8_t>* done) {
         struct Reset {
             Worker* w;

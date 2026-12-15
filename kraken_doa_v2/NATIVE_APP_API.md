@@ -414,6 +414,26 @@ Every found moment answer (`BRG_HIST_AT` of a VFO / T / L / I / X, `BRG_HIST_ATS
 also carries `"pos":{"lat","lon"}` (the station's place then) or null. An
 older receiver answers none of these and has no `lanes` / `play` key.
 
+A segmented time axis, heard runs, the lanes' bearings (2026-12-15; the
+status' `brg_hist.axis` = 1 has all three; full contract:
+`docs/dev/bearing-history.md`, "A segmented time axis, heard runs, the
+lanes' bearings"). A segment list `S<a>_<b>_<n>,<a>_<b>_<n>,...` (1-256
+segments `[a, b)` of integer epoch seconds, in order, not overlapping, `n`
+1-4 digits) replaces `<t0>`, and `S` replaces `<t1>`, in `BRG_HIST_Q`,
+`BRG_HIST_IDT` and `BRG_HIST_LANES`; the rows / cols field is the sum of the
+`n` (at most 2000). Each segment is answered as the uniform question of
+`[a, b)` with `n` rows (a segment with more rows than seconds repeats each
+second's row), the segments read newest first within one read bound
+(a segment past it: not answered).
+
+| Command | Answer |
+|---|---|
+| `BRG_HIST_RUNS:<req>:<subject>:<t0>:<t1>:<gap 1-86400>:<max 1-400>` | `{"brg_hist_runs":{req, h, vfo, track, t0, t1, gap, gap_used, res, n, total, runs:[[a, b, n]], unk:[[a, b]], ok, cut[, cut_cap], arch, ms}}`: the heard runs (oldest first; `b` the last heard second + 1; `n` heard seconds), joined across the shortest silences when more than `max` (`gap_used`); `res` 1 = to the second, 60 = whole minutes (a long, partly heard span); `unk` = not known (never silence). At most 400 days, else `brg_hist_ids_err`. |
+| `BRG_HIST_Q:<req>:<subject>:S<segments>:S:<rows>[:<frame>]`, `BRG_HIST_IDT:<req>:<subject>:S<segments>:S:<rows>:<frame>:<max>[:<handles>]` | Binary type `12` sub `5`: `uint32` 12, 5, req, form (1 Q, 3 IDT), segments, rows, flags (1 = a segment not answered), 0; per segment (oldest first) `float64 a, float64 b, uint32 n, uint32 len` + `len` bytes: the uniform answer (sub 1 / sub 3) of that segment, each normalised on its own; `len` 0 = not answered (not known). |
+| `BRG_HIST_LANES:<req>:S<segments>:S:<cols>[:P<frame>[.<vfo>]]` | As the uniform answer with `t0` / `t1` the hull, `seg:[[a, b, n, from]]`, the blocks time-based over the hull, `act` / `aud` (/ `pk`) the segments' columns concatenated. |
+| `BRG_HIST_LANES:<req>:<t0>:<t1>:<cols>:P<frame>[.<vfo>]` | The uniform answer plus `pkf` (`pkl`) and per lane (with `.<vfo>` that lane only; `earlier` too) `pk`: 3 hex digits a column = the dominant bearing in whole degrees (the peak bin of the lane's `BRG_HIST_Q` row in that frame), `---` = nothing heard / not known. |
+
+
 **Protocol 3 (`brg_hist.v` = 3, 2026-11-25): archives and the bearing frames.**
 The full contract with examples is `docs/dev/bearing-history.md`, "Protocol 3".
 When the store reaches `BRG_HIST_MB` its oldest data moves into compressed
