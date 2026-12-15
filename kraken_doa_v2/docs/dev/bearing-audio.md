@@ -1521,6 +1521,18 @@ audio line under the selected lane (one place for the audio on the timeline).
   audio is drawn that the store has not confirmed. A PAST view whose end is
   past the final asks every 5 s (`BA_WAVE_PAST`). The known end therefore moves
   in the store's commit steps (HOLD 2 s, COMMIT 1 s): measured below.
+- **Only while audio can arrive** (`baAudArrives`; the orchestrator's
+  acceptance: 0.8 `BRG_AUD_ENV` a second with recording off): the tail past
+  the final - and an older receiver's `BRG_AUD_Q` tail (`baLaneFeed`,
+  `baLineOf`) - is asked only while the status says recording is on (or went
+  off less than `BA_WAVE_TAIL` 12 s ago) AND a VFO of the subject (the lane's;
+  for a track, a VFO on that track) is in the status' `rec` (a run open) or
+  was within 12 s (its last packets reach the final after the run closes).
+  Otherwise nothing is asked in LIVE (a view change still asks), and the
+  status' own `final` says how far the subject is known to have none: those
+  pixels are drawn "no audio", not hatched. A run opening asks at once (the
+  status is sent when `rec` changes). Assumed: a run shorter than the
+  status' step could be missed until the view changes.
 - **An older receiver** (no `audio.env`, e.g. 804a3c4a): the strip is there,
   in the same place, the blocks of the line's source (`baLineOf`: the lanes'
   `aud` columns, else `BRG_AUD_Q` for the track) drawn as "level not kept";
@@ -2144,3 +2156,56 @@ job's scratch (`ub/w/e2e`, `ub/w/pg`, `ub/w/fk`, `ub/w/out/fin1_*`), not committ
 
 Not tested: a Pi (the CPU figures are x86); real radio audio (the scene's FM bursts only); the strip while a
 recorded file plays through the replay (it keeps the old 4 px well there).
+
+### The waveform on the LIVE cadence: merged and tested (2026-12-15)
+
+`tl-base3` = the segmented axis (`tl-axis-s2`, which holds tl-wave 257062c0) + LIVE smooth (`tl-live-s1`); the page
+merged without conflict, then the strip was moved onto the one cadence (827f628b). Clean TEST builds of the merge
+(ebb0267b; the receiver is the same at 827f628b) and of 804a3c4a, the fake heimdall's keyed FM scene (three NBFM
+VFOs, audio recorded), the live worker's measurement (`ua/L` copied: `meas.js` wraps `baWaveDraw` as a part - the
+view end it drew with, its known end, its newest audio, any audio column past the store's final).
+
+| run (90 s) | strip offset from the graph, device px max | audio past final (columns) | known end age med / max s | known end jump med / max s | questions / s (BRG_AUD_ENV) |
+|---|---|---|---|---|---|
+| D0 1600 x 1000, 10 min | 0.002 | 0 | 4.1 / 5.5 | 1.2 / 2.4 | 1.15 (0.78) |
+| D0 2560 x 1440 dpr 2 max, 10 min | 0.006 | 0 | 4.1 / 5.3 | 1.0 / 2.3 | 1.20 (0.82) |
+| D0 1600 x 1000, 1 h | 0.000 | 0 | 4.9 / 9.7 | 2.0 / 6.5 | 0.86 (0.48) |
+| D0 phone, 10 min | 0.003 | 0 | 4.3 / 5.7 | 1.0 / 2.0 | 1.15 (0.78) |
+| D1 (keyed) 1600, 10 min | - | 0 | 4.0 / 5.2 | 1.0 / 2.0 | 1.20 (0.82) |
+| D1 (keyed) max, 10 min | - | 0 | 4.0 / 8.1 | 1.0 / 4.5 | - |
+| 804a3c4a D0 1600 / max, 10 min | - | (BRG_AUD_Q blocks) | 3.5 / 5.7, 4.1 / 5.6 | 2.6 / 3.9, 1.6 / 2.8 | 0.81 / 0.95 (BRG_AUD_Q) |
+
+`t_live.py` (the contract, with the strip's checks S1 - S3 added and C3's audio check taken from the strip when it is
+drawn): 6 of 114 failed - every one S3, the strip's known end jumping more than max(2 device px, 1.5 s) + 0.25 in a
+step: the store's `final` advances by chunks (HOLD 2 s, COMMIT 1 s), a jump of 2 s and once 4.5 s; drawing ahead of
+it would show audio the store has not said it has. The line before it (tl-live): jumps up to 4.4 s, median 1.5 s.
+`t_lt_true.py` 33 / 33 rows (merged receiver), 28 / 28 (804a3c4a) identical. `t_wave_rx`: 20 / 20 on each receiver.
+Pictures (looked at): LIVE at 10 min, 1600 x 1000 and 2560 x 1440 maximised, 8 s apart - the strip's bursts under
+the graph's bearing ticks, both growing at the right edge (`ub/w/pg/shots/live_f827f628b_*`).
+
+Fake receiver on 827f628b: `t_wave` 90 / 90, `t_live_fb` 18 / 18; the live worker's L3 suites copied from `ua/`
+(paths and ports moved): t_p1 14, t_p2 19, t_p3 31, t_ln 33, t_map 23, t_rng 23, t_ids 34, t_flt_ids 3,
+t_retune_fb 6, t_from 8, t_nok 9, s_tr 50, s_lay 15, s_fit 90, t_ids_s3 6, t_play_pick 5, t_follow_fb 9,
+t_pinch_fb 6, rb_smoke / rb_t1 - t3, fx t_f1_nok 9, t_f2_nav 13, t_f3_mark 17, t_f4 6, t_g1_stale 7, t_g2_file 9,
+t_g4_words 9, t_g5 8, t_g5b 4, t_l1a_dup 7 - all passed; the budgets (t_budget_ln / map / ids) no event over budget.
+With the fake's audio (the strip shown): t_ln 33 / 33 and t_ids 34 / 34 - the earlier "fallback" failures were a
+stale copy of t_ln (from before the Earlier lanes became one lane a frequency), not the page; t_ids' sub-lane count at
+1600 x 1000 small is ported to the strip's: two rows and "N more" (`t_ids_aud.py`).
+
+Then (the orchestrator's acceptance of 69cdb5bb: 0.8 `BRG_AUD_ENV` a second in LIVE with recording off): the tail is
+asked only while audio can arrive (section 8, *The waveform strip*, "Only while audio can arrive"). Questions per kind
+in 30 s of LIVE (10 min view), on clean TEST builds (`t_wave_q_rx.py`; the scene's D0 keyed only in its first 45 s,
+D1 always) and on the fake (`t_wave_q.py`):
+
+| receiver | recording on, subject keyed | on, nothing keyed | recording off |
+|---|---|---|---|
+| merged (envelope), lane D1 / D0 / D1 | BRG_AUD_ENV 24, HIST_Q 6, IDQ 6 | ENV 0; all 0.40 / s; known to 6.4 s | ENV 0; all 0.33 / s; known to 0.6 s |
+| 804a3c4a (BRG_AUD_Q) | BRG_AUD_Q 20, HIST_Q 6, IDQ 3 | AUD_Q 0; all 0.27 / s; known to 7.3 s | AUD_Q 0; all 0.23 / s; known to 1.5 s |
+| fake (envelope) | ENV 20 | ENV 0; all 0.50 / s (its IDs' IDQ / IDT) | ENV 0; all 0.63 / s |
+
+"Known to": how far before now the strip shows what is known - with nothing arriving, from the status' final. On the
+fake the older receiver's three states cannot be run: its status gives the VFO no track in LIVE (a fake artefact; the
+real 804a3c4a above). Also found and fixed: a lane at the present past its blocks had no track, so an older receiver's
+strip asked `BRG_AUD_Q` for nothing new - `baWaveSubj` takes the lane VFO's track from the status. After it:
+`t_wave` 90 / 90 (its PAST standing-still check allows the one 5 s re-ask of a view whose end is past the final while
+audio arrives), `t_live_fb` 18 / 18.
