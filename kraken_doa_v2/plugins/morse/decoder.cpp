@@ -65,6 +65,15 @@ namespace {
 
 using namespace morse;
 
+// MORSE_X=a,b: experiment switches, each a rule taken out (work in progress; removed before the round's last commit)
+bool mx(const char* n) {
+    static const std::string s = [] {
+        const char* e = std::getenv("MORSE_X");
+        return e ? "," + std::string(e) + "," : std::string();
+    }();
+    return !s.empty() && s.find("," + std::string(n) + ",") != std::string::npos;
+}
+
 constexpr double CALL_MEMORY_S = 1800;     // a callsign heard again within this long is confirmed
 constexpr double FACTS_EVERY_S = 1.0;
 constexpr double LEVEL_JUMP_DB = 8;        // a mark this far from the transmitter's level is someone else's
@@ -468,8 +477,27 @@ private:
         // a known callsign with its first or last marks lost: a cut word (ARDF
         // codes are each other's prefixes - MO, MOE - and have their own rule)
         bool cut = w.cut;
+        std::string whole_of;
         for (const auto& [id, x] : txs_)
-            if (!cut && x.fox < 0 && id != w.text && !ardf_code(w.text) && piece_of(w.code, id)) cut = true;
+            if (!cut && x.fox < 0 && id != w.text && !ardf_code(w.text) && piece_of(w.code, id)) cut = true, whole_of = id;
+        // ... unless the piece is sighted more often than that name: the name
+        // was the misreading (a letter added - "H9DPZE" named once from a
+        // mark at the carrier's drop, then H9DPZ read four times and never
+        // named). Its sightings count while it is a piece; once they outnumber
+        // the name's (twice at least), it is read as a callsign, and the name
+        // one letter away is forgotten (reconcile: the one sighted more often)
+        if (cut && !w.cut && !whole_of.empty() && clean && is_callsign(w.text) && !mx("piece")) {
+            Sighting& sg = heard_[w.text];
+            const bool before = sg.n > 0 && sg.e < ta && ta - sg.e <= CALL_MEMORY_S;
+            const int n_would = sg.e < ta ? (before ? sg.n + 1 : 1) : sg.n;
+            const int n_whole = heard_.count(whole_of) ? heard_[whole_of].n : 0;
+            if (n_would >= 2 && n_would > n_whole) {
+                cut = false;              // (the callsign path below counts this sighting)
+            } else {
+                sg.n = n_would;
+                sg.e = std::max(sg.e, te);
+            }
+        }
         // a presumed transmitter, and the burst sends another's ID: the presumption ends now
         if (c.presumed && clean && !cut && !c.id.empty() && w.text != c.id && (ardf_code(w.text) || is_callsign(w.text))) {
             if (debug_) host.log(fmt("[%8.3f] ", ta) + fmt("ch%.0f presumption refuted: ", c.chan) + c.id + " / " + w.text);

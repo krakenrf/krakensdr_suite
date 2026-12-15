@@ -18,6 +18,15 @@ bool fdebug() {
     return on;
 }
 
+// MORSE_X=a,b: experiment switches, each a rule taken out (work in progress; removed before the round's last commit)
+bool mx(const char* n) {
+    static const std::string s = [] {
+        const char* e = std::getenv("MORSE_X");
+        return e ? "," + std::string(e) + "," : std::string();
+    }();
+    return !s.empty() && s.find("," + std::string(n) + ",") != std::string::npos;
+}
+
 // ITU-R M.1677-1 (International Morse code), plus the common prosigns
 const char* const MORSE[][2] = {
     {".-", "A"},     {"-...", "B"},   {"-.-.", "C"},   {"-..", "D"},    {".", "E"},      {"..-.", "F"},
@@ -1122,7 +1131,7 @@ private:
     // is 3080 Hz, over the highest ID tone)
     static constexpr int NDB = static_cast<int>(TUNE_HI_HZ / SBIN_HZ) + 2;
     // ... and the channel's own (RF) around its carrier, -NDB < k < NDB at r[k + NDB]
-    struct DFrame { int64_t t0 = -1; float p[NDB] = {}; float r[2 * NDB] = {}; };
+    struct DFrame { int64_t t0 = -1; double fc = 0; float p[NDB] = {}; float r[2 * NDB] = {}; };
     std::vector<DFrame> dfr_ = std::vector<DFrame>(static_cast<size_t>(CAND_LONG_S * FS2 / NS) + 4);
     static constexpr int BG_FRAMES = static_cast<int>(CAND_WINDOW_S * FS2 / NS) + 4;   // the bins' background: the last 3.2 s of frames
     size_t dfp_ = 0;
@@ -1499,9 +1508,18 @@ private:
     }
     // bins no other note is looked for in: the sub-tone's comb around the
     // carrier, the pitch and its harmonics, and their products with the sub-tone (kct bins)
-    static bool frame_skip(int k, int kf, int kct, int near = 4) {
+    // ct (the channel's spectrum only): the sub-tone, every order of its
+    // comb skipped too - the carrier's own lines are no other note. Past
+    // COMB_MAX_HZ only a sub-tone over 130 Hz has its 2nd line: 413 Hz of a
+    // weak 206.5 Hz one, 9 dB over the gaps' median in one gap, was "a tune"
+    // touching a 5 WPM ID's first letter - "I4HAJ" for H4HAJ
+    static bool frame_skip(int k, int kf, int kct, int near = 4, double ct = 0) {
         const int a = std::abs(k);
         if (a < static_cast<int>(std::ceil(COMB_MAX_HZ / SBIN_HZ))) return true;
+        if (ct > 0) {
+            const double hz = a * SBIN_HZ, n = std::round(hz / ct);
+            if (n >= 1 && std::fabs(hz - n * ct) < SBIN_HZ) return true;
+        }
         for (int m = 1; m <= 4; m++) {
             if (std::abs(a - m * kf) <= (m == 1 ? near : 4)) return true;
             if (kct > 0)
@@ -1509,6 +1527,12 @@ private:
                     if (std::abs(a - m * kf - j * kct) <= 2 || std::abs(a - m * kf + j * kct) <= 2) return true;
         }
         return false;
+    }
+    double ct_hz() const {
+        if (mx("combskip")) return 0;
+        for (auto it = segs_.rbegin(); it != segs_.rend(); ++it)
+            if (it->ctcss_hz > 0) return it->ctcss_hz;
+        return 0;
     }
     int kct() const {
         for (auto it = segs_.rbegin(); it != segs_.rend(); ++it)
@@ -1532,9 +1556,21 @@ private:
     }
     // gaps: the channel's spectrum of a carrier with a sub-tone, judged in a
     // gap of the keyed tone, against the bins' level in the other gaps
-    std::vector<float> frame_bg(int view, int kf, bool gaps = false) const {
+    // at: the frame judged. The channel's spectrum is the mixer's: a frame
+    // mixed at another centre has every line elsewhere, and is no background
+    // for it - none at all (an empty result) while fewer than BG_GAP_FRAMES
+    // frames share its centre. A second fox 300 Hz from the first, keyed
+    // while the first's remembered comb held the channel on the first's
+    // centre: the channel moved onto it 6 s after the first's carrier-down,
+    // in the middle of its ID, and its own carrier and comb line 300 Hz
+    // below stood ~30 dB over bins that held noise before the move - "TUNE
+    // ch1 from 26.96 (view 1)", W2XYZ read W2XK + Z, never named (regress
+    // twofox df=300, every seed)
+    std::vector<float> frame_bg(int view, int kf, bool gaps = false, const DFrame* at = nullptr) const {
         const int lo = view ? 1 - NDB : 0, kc = kct();
+        const double ct = ct_hz();
         std::vector<float> bg(static_cast<size_t>(NDB - lo), 0.0f), col;
+        const bool same_fc = view && at && !mx("fcall");
         // the channel's spectrum of a carrier with a sub-tone: the frames with
         // the carrier up only - after a pause the window is the noise's, and a
         // strong carrier's sub-tone comb past COMB_MAX_HZ (its 3rd - 8th lines
@@ -1543,8 +1579,10 @@ private:
         // A2A carrier's tracker drops out, and MOE at 33 dBHz went unread)
         std::vector<const DFrame*> use;
         for (const auto& fr : dfr_)
-            if (fr.t0 >= 0 && fr.t0 > t_ - BG_FRAMES * FRAME_TICKS && (!view || kc <= 0 || carrier_held(fr.t0, fr.t0 + 16)))
+            if (fr.t0 >= 0 && fr.t0 > t_ - BG_FRAMES * FRAME_TICKS && (!view || kc <= 0 || carrier_held(fr.t0, fr.t0 + 16)) &&
+                (!same_fc || std::fabs(fr.fc - at->fc) <= 0.5 * SBIN_HZ))
                 use.push_back(&fr);
+        if (same_fc && static_cast<int>(use.size()) < BG_GAP_FRAMES) return {};
         // ... and in a gap, the gaps' frames only. In a mark the tone's FM
         // takes the carrier's comb down by J0 of the tone's index (788 Hz at
         // 1.4 kHz: -9.6 dB) and spreads it around the tone's sidebands; in a
@@ -1562,7 +1600,7 @@ private:
             if (static_cast<int>(g.size()) >= BG_GAP_FRAMES) use.swap(g);
         }
         for (int k = lo; k < NDB; k++) {
-            if (frame_skip(k, kf, kc)) continue;
+            if (frame_skip(k, kf, kc, 4, view ? ct : 0)) continue;
             col.clear();
             for (const DFrame* fr : use) col.push_back(frame_at(*fr, view, k));
             bg[static_cast<size_t>(k - lo)] = col.empty() ? 0.0f : median_f(col);
@@ -1573,11 +1611,12 @@ private:
     // over KEY_SPLAT_HZ either side)
     float frame_other(const DFrame& fr, int view, int kf, const std::vector<float>& bg, bool edge = false, int* where = nullptr) const {
         const int lo = view ? 1 - NDB : 0, kc = kct();
+        const double ct = ct_hz();
         const int near = edge ? static_cast<int>(std::lround(KEY_SPLAT_HZ / SBIN_HZ)) : 4;
         float other = 0;
         auto mark_at = [&](int k) { if (where) *where = k; };
         for (int k = view ? 1 : 0; k < NDB; k++) {
-            if (frame_skip(k, kf, kc, near)) continue;
+            if (frame_skip(k, kf, kc, near, view ? ct : 0)) continue;
             const float b = bg[static_cast<size_t>(k - lo)], x = frame_at(fr, view, k);
             if (!view) {
                 const float l = k >= LINE_NB ? fr.p[k - LINE_NB] : 0.0f, r = k + LINE_NB < NDB ? fr.p[k + LINE_NB] : 0.0f;
@@ -1637,7 +1676,8 @@ private:
             if (v == 0 && (!carrier_held(fr.t0, fr.t0 + 16) || !fm_seen())) continue;
             if (v == 1 && !frame_centred(fr)) continue;
             int kw = 0;
-            const std::vector<float> bgv = frame_bg(v, kf, true);
+            const std::vector<float> bgv = frame_bg(v, kf, true, &fr);
+            if (bgv.empty()) continue;
             const float other = frame_other(fr, v, kf, bgv, !off, &kw);
             if (other <= 0 || db(other) < mark_db_[v] - BUSY_DB[v]) continue;
             if (fdebug() && std::getenv("MORSE_TDEBUG"))
@@ -2040,6 +2080,10 @@ private:
             rawk_ = k0;
             if (tail_) key = false;
         }
+        if (key != raw_ && fdebug() && std::getenv("MORSE_KDEBUG") && src_ >= 0 && var_ >= 0)
+            std::fprintf(stderr, "KEY ch%d %d at %.3f src %d/%d lvl %.1f lo %.1f c %.1f up(d) %d up(d+6) %d decided %.3f\n", serial_, key ? 1 : 0,
+                         d * TICK_S, src_, var_, wdb_[src_][var_][static_cast<size_t>(d % WIN_TICKS)], lv_[src_][var_].lo, lv_[src_][var_].contrast,
+                         uprun_[static_cast<size_t>(d % WIN_TICKS)], uprun_[static_cast<size_t>((d + 6) % WIN_TICKS)], decided_ * TICK_S);
         raw_ = key;
         // debounce: a change counts after G ticks; both edges move by the same G - 1
         if (key != deb_) {
@@ -2298,6 +2342,16 @@ private:
                 if (ms_.tx_word_end() >= 0) mute = std::max(mute, ms_.tx_word_end() + MUTE_SLACK);
             }
             if (floor >= 0 && last_d_ >= 0) back = std::min(back, last_d_ - floor);
+            // the levels just turned valid: the tune looked for again over the
+            // kept frames first, as at a tone change (live, live_tune saw nothing
+            // while they were not valid). A 4 WPM ID after its tune on the last
+            // transmission's tone: no tone change, the levels valid only 0.7 s
+            // into the ID, and the tune's last note at the pitch, a letter gap
+            // before the ID, read as its first letter - "EI0HLW" in 3 of 6
+            // transmissions. (Over only the frames it had passed over, adding to
+            // the tunes found before: a 3 WPM ID's first K went into a tune,
+            // KK4DQ named in none of 4 transmissions instead of 2)
+            if (!was_ok_ && !mx("oktunes")) find_tunes();
             replay(tstart_[src_], back, mute, floor);
         }
         was_ok_ = ok_now;
@@ -2474,11 +2528,28 @@ private:
         if (j < a) return state_ == UP;
         return uprun_[static_cast<size_t>(j % WIN_TICKS)] >= j - a + 1 && (j == e - 1 || state_ == UP);
     }
+    // Before the drop of a held carrier (up HELD_S - its drop ends the
+    // transmission, no mark): EDGE_TICKS, as after carrier-up. The
+    // discriminator turns to noise where the carrier goes, and the carrier's
+    // detector calls it down some ticks later: a 3 WPM ID's tone level rose
+    // 12 ticks before the detector's drop, a 6-tick mark read as a dot -
+    // "H9DPZE" for H9DPZ, and that name, sighted once, kept the four right
+    // readings after it from naming. A carrier keyed with the marks (each
+    // burst shorter than HELD_S): a few ticks, its click
+    // (Looked at only as far as the carrier is decided: a tick the drop is not
+    // known for yet is not held back - live_tune's frames and the levels'
+    // newest ticks waited 18 ticks more, a tune went unseen and its notes read
+    // as an ID's first letters, "ITI I T A4XDO" for WQ4XDO)
     bool fm_valid(int64_t k, int v) const {
-        const int64_t e = k + 6;     // ... and a few ticks before the carrier drops (its click)
+        const int64_t e = k + 6;
         if (e > decided_ || state_ == UNKNOWN) return state_ == UNKNOWN && decided_ < 0;
         const int span = VC[v] + VS[v] - 1;
-        return uprun_[static_cast<size_t>(e % WIN_TICKS)] >= span + EDGE_TICKS + 6;
+        if (uprun_[static_cast<size_t>(e % WIN_TICKS)] < span + EDGE_TICKS + 6) return false;
+        if (!mx("dropguard") && uprun_[static_cast<size_t>(k % WIN_TICKS)] >= static_cast<int>(HELD_S / TICK_S)) {
+            const int64_t e2 = std::min(k + EDGE_TICKS, decided_);
+            if (uprun_[static_cast<size_t>(e2 % WIN_TICKS)] < e2 - k) return false;   // it drops within EDGE_TICKS
+        }
+        return true;
     }
     double seg_abs(int64_t tick) const {
         // the carrier filter's and the channel filter's delays; a tick's middle
@@ -2737,6 +2808,7 @@ private:
         DFrame& fr = dfr_[dfp_];
         dfp_ = (dfp_ + 1) % dfr_.size();
         fr.t0 = (n2_ - NS) / TICK;
+        fr.fc = fc_;
         for (int i = 0; i < NS; i++) {
             const float p = sout_[i][0] * sout_[i][0] + sout_[i][1] * sout_[i][1];
             favg_[i] += a * (p - favg_[i]);

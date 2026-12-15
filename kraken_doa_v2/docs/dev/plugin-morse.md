@@ -1068,6 +1068,75 @@ words, the first burst:**
     C5 (`keyed_at`, `frame_runs` and the finder chain allocate per call;
     CPU is within H3).
 
+**The harm side: a second fox, wrong IDs, DoA packets (2026-12-16, round 2):**
+
+- *The second of two foxes 300 Hz apart never named* (regression set
+  `twofox df=300`, every seed; main named it). Cause: F's comb memory
+  (`rx.cpp` "a comb's lines fading after carrier-down", `COMB_MEMORY_S` 6 s)
+  kept the first fox's comb, and so its channel and centre, for 6 s after
+  its carrier-down. The second fox, keyed 1.3 s later, was read on that
+  channel (its carrier 300 Hz off the centre) until the memory ran out; then
+  the channel moved onto it - in the middle of its ID. The channel view's
+  spectrum is the mixer's: after the move its own carrier and a comb line
+  stood at +-297 Hz, ~30 dB over bins that had held noise, and `live_tune`
+  saw "another note" (`TUNE ch1 from 26.96 (view 1)`): W2XYZ read W2XK + Z.
+  Without the comb memory (F's mutant `m_combmem`) a channel of its own
+  opens at 22.46 s and the ID is named. Fix: each spectrum frame keeps the
+  mixer's centre (`DFrame::fc`); `frame_bg` takes the channel view's
+  background only from frames mixed at the judged frame's centre (half a
+  bin), none while fewer than `BG_GAP_FRAMES` share it. Mutant (all
+  frames): the loss is back. The comb memory itself stays (C2 below).
+- *(a) A letter added where the carrier drops* ("H9DPZE" for H9DPZ, 3 WPM,
+  the discriminator the source). Tick by tick: the tone level rose 12 ticks
+  before the carrier detector called the drop; `fm_valid` held back only 6
+  ticks before it (the click), so a 6-tick mark passed and read as a dot.
+  Fix: before the drop of a held carrier (up `HELD_S`) `fm_valid` holds back
+  `EDGE_TICKS`, as after carrier-up, looking only as far as the carrier is
+  decided (a first version that waited for 24 decided ticks everywhere held
+  back `live_tune`'s newest frames: a tune unseen, "ITI I T A4XDO" for
+  WQ4XDO). Mutant: "H9DPZE" back.
+- *(a') A name sighted once blocking the right one* (`decoder.cpp`
+  `piece_of`): H9DPZ is a piece of H9DPZE, so each later reading was a cut
+  word, uncounted, and named nothing - four right readings lost. Now a
+  piece's sightings count; once they are two or more and outnumber the
+  name's, it is read as a callsign and `reconcile` forgets the name one
+  letter away (the one sighted more often is the name). Mutant (with the
+  carrier-drop rule off too): H9DPZ never named after H9DPZE; with it, named
+  from the third transmission on.
+- *(b) A tune note in front of a slow ID* ("EI0HLW" for I0HLW, 4 WPM, a
+  strong sub-tone). No tune was found in that transmission: the levels
+  turned valid 0.7 s into the ID, and `live_tune` judges nothing while they
+  are not valid; with no tone change, `find_tunes` (run at a tone change)
+  never looked again. T had removed the search at valid levels as caught by
+  no test; it is back, before the replay. Scene: I0HLW named in 6 of 6
+  transmissions (3 read EI0HLW before); mutant: EI0HLW back. A variant that
+  looked only at the frames passed over (keeping the tunes found before)
+  lost the first K of a 3 WPM KK4DQ: not taken.
+- *(c) A comb line taken for a tune* ("I4HAJ" for H4HAJ: 413 Hz, the 2nd line
+  of a weak 206.5 Hz sub-tone, 9 dB over the gaps' median in one gap,
+  touching the ID's first letter). The A1 rule judged the comb against the
+  gaps; it does not keep a line that varies out. Now `frame_skip` skips, in
+  the channel view, every order of the comb (a bin within one bin's width
+  of n x the sub-tone): the carrier's own lines are no other note, at any
+  order. Mutant: "I4HAJ" back.
+- The kit's `--quick` set (dev seeds, 256 runs), round 1's build -> this:
+  {{R2QUICK}}
+- *The regression set's other losses* (dev keys; held-out keys not looked
+  into): {{R2REG}}
+- *H4, the packets* (held-out seeds, round 1's build against main): every
+  packet the kit counts outside its carrier span or to another ID (632)
+  goes to an ID that was not sent - a wrong ID's (H1); none of a right ID
+  starts before its carrier-up or ends after its carrier-down (`h4split.py`).
+  The 170 named bursts with fewer packets than main: 131 are the first
+  sighting of a name, which is provisional (seg_from: only the last 1.25 s
+  of carrier until a second sighting confirms it; main sent the marks'
+  packets from the first word), 3 were named later, 36 later bursts: e.g.
+  a tune's notes read as a word ("JT") in the burst before its ID, which
+  seg_from takes for another transmitter's keying (packets only after it:
+  13 instead of 83).
+- *T's and F's rules whose mutants round 1's scenes did not catch*, each
+  through the kit's `--quick` set: {{R2MUT}}
+
 
 **The plugin README's results, round by round (moved here 2026-12-16; the README
 keeps the current numbers only):**
