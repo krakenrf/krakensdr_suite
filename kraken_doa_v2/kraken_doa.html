@@ -46846,10 +46846,17 @@ function bhSilSkipTick(now) {
   return false;
 }
 // the playhead put in a hidden stretch (a go-to, a step, a press on the ruler): it is drawn on the break; said
+// (in a silence the axis JOINS into a shown stretch - shorter than "Join bursts closer than" - nothing is hidden: the
+// graph's row there recorded and not heard says only "Nothing heard then"; the break's words never stay over it)
+const BH_SIL_HID = 'Nothing heard then (a stretch Hide silence hides)';
 function bhSilNothing() {
   if (!bhSilOn()) return;
-  const [, t1, span] = bhRange(), A = bhAxOf(bhGeom(), t1, span);
-  if (A && bhClk.t >= A.t0 && bhClk.t <= A.t1 && A.brk(bhClk.t)) bhNavSay('Nothing heard then (a stretch Hide silence hides)');
+  const [, t1, span] = bhRange(), A = bhAxOf(bhGeom(), t1, span), t = bhClk.t, el = $id('bh-navmsg');
+  if (A && t >= A.t0 && t <= A.t1 && A.brk(t)) { bhNavSay(BH_SIL_HID); return; }
+  const H = bhHist && bhHist.vfo === bhGSubj() ? bhSegAt(bhHist, t) : null;
+  const r = H ? Math.floor((H.t1 - t) / ((H.t1 - H.t0) / H.rows)) : -1;
+  if (A && H && r >= 0 && r < H.rows && H.mon[r] && !H.on[r]) bhNavSay('Nothing heard then');
+  else if (el && el.textContent === BH_SIL_HID) bhNavSay('');
 }
 function bhSilBrkAt(X, k) { for (const b of bhSilBrk) if ((!k || b.k === k) && X >= b.X0 - 1 && X <= b.X1 + 1) return b; return null; }
 // its hover: what it hides
