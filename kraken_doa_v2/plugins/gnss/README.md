@@ -1012,6 +1012,34 @@ the I/NAV decoder, `osnma.cpp` / `crypto.cpp` the authentication.
     E02 at 31 dB-Hz alone, blocks 2 and 3 short of a byte after 20 min; with
     E14 and E27 as well, complete at 245 s). " · PKID p, chain c" only with a
     chain; "PKID p" alone otherwise (was "chain -1")
+  - **What OSNMA needs on a real sky** (the roof, one L-band patch on CH0,
+    two tap captures of 2026-12-15, decoded offline at 35fbdf1e):
+    - The public key comes only in the 30-minute windows from 00:00, 06:00,
+      12:00 and 18:00 GST (GPS time, about UTC + 18 s). Within a window the
+      satellites alternate the DSM-PKR (13 blocks, about 5 min per pass)
+      with the DSM-KROOT (8 blocks, about 4 min). Each satellite sends one
+      block per 30 s, and satellites in step with each other send the same
+      block.
+    - A receiver that is running when a window opens needs one clean 5-min
+      DSM-PKR pass for the key. Started inside one, as in the capture (12
+      min into the 18:00 window, 4 satellites sending OSNMA: E13, E21, E26,
+      E27): key verified after 11 min (652 s), key chain 30 s later, all 4
+      satellites authenticated at 683 s, 281 tags by 21 min, none failed.
+      The first pass missed 2 of the 13 blocks, the second pass completed
+      them.
+    - The key chain's root (DSM-KROOT) takes about 4 min from one sender
+      that loses no page. In the 13:15 UTC capture (outside any window) one
+      weak sender (E02, 31 dB-Hz) did not complete it in 20 min: 2 bytes
+      were missing. With three senders (E02, E14, E27) it was complete after
+      245 s. Without a key from the window, nothing authenticates either way.
+    - Coherent mode's calibration noise bursts (every ~301 s) cost every
+      satellite one page of the 30 s sub-frame they fall in. In the window
+      capture that cost the first pass its 2 blocks (one 2 bytes short, one
+      lost when E21 lost lock), which delayed the key by about 5 min.
+    - With ONE antenna, coherent mode gains nothing. Independent mode has no
+      calibration bursts: the field measured it on this roof with no
+      dropped input and 10 satellites in the fix (the orchestrator's field
+      run, 2026-12-15).
   - **Time source** (`osnma_cold_start`): OSNMA needs a coarse receiver time
     within 15 s to stop replay. Live, that is the PC clock (NTP; `pc_clock`).
     Playing a recording, the wall clock is not the scene time - set
