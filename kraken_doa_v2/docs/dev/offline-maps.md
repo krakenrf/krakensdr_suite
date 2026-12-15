@@ -55,7 +55,11 @@ receiver (`src/offline_maps.cpp`) and the page (`kraken_doa.html`,
   digits of SHA-256 of the URL template as typed, trimmed). A file set's id
   is its file stem, lower-cased, every character outside `[a-z0-9._-]`
   replaced by `-`, cut to 48; a file whose id collides with another set's is
-  listed as not usable ("same name as another file").
+  listed as not usable ("same name as another file"): the set already
+  known keeps the id (else the managed file, else the first file name in
+  byte order), and the other's `id` in the state is `<id>~<n>` (n from 2;
+  `~` is outside the pattern, so it never equals a real id), which
+  `OFFMAP_DEL` takes to delete that file.
 - **Area** (managed sets): an integer tile rectangle at its deepest zoom plus
   every level above it down to `zmin`:
   `{z, zmin, x0, y0, x1, y1}` with `0 <= zmin <= z <= 22`, `y0 <= y1`,
@@ -122,8 +126,11 @@ every change, at most once a second while tiles arrive, and in answer to
 }}
 ```
 
-- `sets` sorted by `name`; `areas` by `created_ms`. `bytes` = the file's
-  size. `min` / `max` = the zooms the set holds. `light` = a light map (the
+- `sets` sorted by `name` (ASCII case folded), then `id`; `areas` by
+  `created_ms`. `bytes` = the file's size (with its journal while open),
+  `tiles` = stored tiles (no-tile marks not counted). `min` / `max` = the
+  zooms the set holds (they follow the areas; `set.max` of `OFFMAP_ADD` is
+  checked, 0 - 22, and not stored). `light` = a light map (the
   page draws rings dark), `bg` = `#rrggbb` under the tiles or `""`.
 - `usable: false` + `why` (a sentence for the user) for a file that cannot
   be shown: not an MBTiles file, vector tiles, a colliding name. Such a set
@@ -188,7 +195,7 @@ loads saved tiles with `fetch`, not with `<img>`). Every answer carries
 - `GET /maptiles_missing/<set>?area=<id>&max=<1..2000>&who=<1-32 of [A-Za-z0-9]>`
   -> `{"total":T,"done":D,"missing":[[z,x,y],...]}`: the area's tiles the
   set does not hold yet, lowest zoom first (then y, then x), at most `max`.
-  `who` names the page that is saving; while another `who` was active on
+  `who` names the page that is saving (required: 400 without); while another `who` was active on
   the area in the last 15 s: 409 (one page saves an area at a time).
 - `POST /maptiles_upload/<name>.mbtiles` (the raw file as the body, a
   length required): stored under a temporary name in `offline_maps/`,
