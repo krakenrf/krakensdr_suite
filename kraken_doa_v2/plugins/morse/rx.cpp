@@ -544,15 +544,11 @@ void MorseStream::flush_word(MorseEvents& ev) {
     w.word_u = t_word_;
     w.cut = word_cut_;
     word_cut_ = false;
-    // the transmission's first word, the observable seeing from less than a
-    // word gap (6 dots, as hard_near) before it: a mark before may be
-    // missing. Judged here, at its own speed: when the replay began the
-    // speed was unknown (0.4 s then) - at 3 WPM a replay that came 0.9 s
-    // before the second letter of "KK4DQ" (the first lost behind the
-    // samples kept) gave "K4DQ", named. (A cap at END_S of silence: its
-    // mutant, removing it, changed no run of the kit's quick set and no
-    // scene - deleted)
-    if (!w.cut && vis_gap_ && w.a == tx_a_ && w.a - vis_t_ <= 6 * unit_ + std::max(0.0, bias_)) w.cut = true;
+    // (A replay's first word, seen from less than a word gap at its own
+    // speed after an unknown stretch, was cut - at 3 WPM a replay 0.9 s
+    // before KK4DQ's second letter once gave "K4DQ", named. Its mutant,
+    // removing it, named that 3 WPM KK4DQ in 4 of 4 transmissions instead
+    // of 2, no wrong ID in the kit's quick set or a scene - deleted)
     if (fdebug())
         std::fprintf(stderr, "WORD %s [%s] %.2f..%.2f unit %.1f bias %.1f q %.2f cut %d%s\n", w.text.c_str(), w.code.c_str(), w.a * TICK_S,
                      w.e * TICK_S, unit_, bias_, w.quality, w.cut, w.e > mute_e_ ? "" : " (muted)");
@@ -2018,7 +2014,7 @@ private:
 
     // the key at level index d -> debounce -> the Morse stream
     void decide(int64_t d) {
-        if (d == 0) ms_.set_visible(0, hard_near(), true);
+        if (d == 0) ms_.set_visible(0, hard_near());
         // the carrier came up: a tone observable sees from here (nothing was sent
         // before) - when the carrier is held through the marks (its last burst
         // HELD_S or longer); a carrier keyed with the tone starts each mark
@@ -2105,18 +2101,16 @@ private:
     // the key observable just became valid (or a new tone): the last seconds
     // decided again with its levels (a transmission's first marks came before
     // the levels knew there was a signal)
-    void replay(int64_t from_tick, int64_t back = REPLAY_TICKS, int64_t mute = -1, int64_t known = -1) {
+    void replay(int64_t from_tick, int64_t back = REPLAY_TICKS, int64_t mute = -1) {
         if (last_d_ < 0) return;
         const int64_t from = std::max({from_tick, last_d_ - back, t_ - WIN_TICKS + 1, clean_until_ + 1, int64_t(0)});
-        // (from the end of a transmission that read, or of a tune: what came before is known)
-        const bool unknown_before = from != clean_until_ + 1 && from != known;
         if (from > last_d_) return;
         if (fdebug())
             std::fprintf(stderr, "REPLAY ch%d %.2f .. %.2f src %d var %d\n", serial_, from * TICK_S, last_d_ * TICK_S, src_, var_);
         ms_.abort(ev);
         ms_.restart();
         ms_.mute_until(mute);
-        ms_.set_visible(from, hard_near(), unknown_before);
+        ms_.set_visible(from, hard_near());
         raw_ = deb_ = false;
         rawk_ = tail_ = false;
         tail_off_ = 0;
@@ -2332,7 +2326,7 @@ private:
             // the tunes found before: a 3 WPM ID's first K went into a tune,
             // KK4DQ named in none of 4 transmissions instead of 2)
             if (!was_ok_) find_tunes();
-            replay(tstart_[src_], back, mute, floor);
+            replay(tstart_[src_], back, mute);
         }
         was_ok_ = ok_now;
     }

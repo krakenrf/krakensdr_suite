@@ -199,14 +199,10 @@ public:
     // clean words (no unknown letter, timing fit >= 75 %) in this transmission
     int clean_words() const { return clean_tx_; }
     // the observable began to see at tick t: a mark starting within `near`
-    // ticks of it is cut (its start may be missing). gap: what came before
-    // t is unknown (the channel's start, a replay's) - the transmission's
-    // first word is cut unless a word gap at its own speed (known when the
-    // word ends) lies between t and it
-    void set_visible(int64_t t, int near, bool gap = false) {
+    // ticks of it is cut (its start may be missing)
+    void set_visible(int64_t t, int near) {
         vis_t_ = t;
         vis_near_ = near;
-        vis_gap_ = gap;
     }
     // the transmission in progress ends now (its observable changes)
     void end_now(MorseEvents& ev) {
@@ -242,7 +238,6 @@ private:
     int64_t mute_e_ = -1;
     int64_t vis_t_ = -1000000;       // the observable sees from this tick
     int vis_near_ = 0;
-    bool vis_gap_ = false;
     bool cut_next_ = false;          // the next mark decoded is the transmission's first and touched it
     bool first_cut_ = false;         // the transmission's first mark touched where the observable began (no length of its own)
     int clean_tx_ = 0;
