@@ -5616,6 +5616,37 @@ after it asks (the view following the present refreshes its newest row every 5 s
 reconnect and a delete forget the answers out (`bhQForget`, `K.done = null`). The tester's "asked twice" after a
 reconnect (`t2_rc.py`, 5 s after the reconnect) was that refresh of a view following the present - by design.
 
+**LIVE: one cadence, the newest seconds from the live frames** (2026-12-15, work order TL_LIVE). Measured before
+(29a372d0, the FM and P25 scenes, 90 s runs): the receiver sends evenly (the live rows at 5 Hz, the statuses every
+1-6 s), but the page drew the timeline only on a status or an answer - its present up to 5.3 s behind, the graph's
+newest data 3-7 s old and jumping 5-6 s at each 5 s refresh (18 device px maximised), the ID ticks up to 9 s old, the
+audio line up to 108 s old (the lanes' `aud` columns, asked once a minute), the clock text up to 0.86 s past the second
+and a second early every ~11 s. What moves when in LIVE now:
+- ONE timer (`bhLiveTick`, started by `bhLiveKick` from a status, `bhViewSet`, the window or tab shown, and a 1 s
+  check) steps on whole fractions of the receiver's second: every part (graph and its tail, ruler, lanes, sub-lanes,
+  audio line, retune lines) is drawn in one `bhDraw` - all with the same present - when the present moved a device
+  pixel (`bhPxSec`; at most 10 a second, at least once a second while a pixel is under a second) or live data came
+  (`bhTick.dirty`, at most `BH_TICK_DATA` 0.25 s later); the clock's text on each new second. Nothing runs while the
+  window is closed, the tab hidden, a file or the past is shown or the view is held (`bhTickOn`); shown again, it
+  draws at once. The questions are unchanged (the histogram's refresh every 5 s, the lanes' once a minute).
+- The graph's newest rows (`bhLtGet`): the rows the receiver's answer cannot hold yet (a second closes 1.5 s after its
+  end, the store flushes every 5 s: an answer asked at a holds every second up to a - 2.5 s; the tail starts at a - 3 s,
+  `BH_LT_LAG`) are rebuilt from the live frames (`bhRows`) with the receiver's own per-second aggregation (the
+  frames' mean lobe renormalised, weighted by frames x mean confidence; the cells log-encoded on the answer's vmax;
+  mon / on / the peak by the answer's rules) and drawn over the answer's rows; the next answer replaces them. Only
+  for the live subscription's VFO or its lane, rows of seconds (under a minute: the minutes' rows are another
+  encoding), a recording receiver, the answer's frame. The peak line and the selected lane's brightness take the same rows. `t_lt_true.py` holds them
+  against the receiver's own rows.
+- The sub-lanes' newest ticks (`bhLtIdSample`): the map's talkers (2 Hz, age <= 1 s) for the live VFO, as seconds
+  after the traces answer's time (`BH_LT_ID_LAG` 10 s back), until the next traces answer holds them.
+- The audio line past the lanes' columns: its own `BRG_AUD_Q` from the columns' known end, asked every 1 s in LIVE
+  (`BA_LANE_LIVE`, was 2 s; through `baQPump`, one at a time). Its known end moves in the receiver's commit steps
+  (~1-2 s, up to 4 s).
+- The receiver's clock (`bhClkBound`): the status' `now` is whole seconds, so one status' offset fell up to 1 s short
+  by the phase of the second it was sent in (the present moved back and forth by up to a second). The offset is the
+  largest lower bound of the last 30 s (statuses' seconds, the live frames' ms); a status' second + 1.5 s bounds it
+  from above (a clock set back starts again); a reconnect starts again.
+
 **The transport** (`#bh-tr`, under the plots, across the window; a file in the window - stage 4 - is driven by the
 same transport, `bhTrFile`: see below): previous heard (`#bh-prevh`, `bhNavGo(-1)`), play / pause (`#bh-play`, `bhPlayToggle`), next
 heard (`#bh-nexth`), the speed (`#bh-speed`), the playhead's time (`#bh-clk`: "Live · 01:02:03", in PAST the time and

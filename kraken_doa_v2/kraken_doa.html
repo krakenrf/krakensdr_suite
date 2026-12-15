@@ -43993,23 +43993,21 @@ function bhHelp() {
 // The receiver's clock (bhNow = Date.now + bhClockOff). The status' now is whole seconds (the second it was sent in):
 // one status' offset fell up to 1 s short, by the phase of the second it was sent in - each status moved the present
 // (the timeline, the clock text) by up to a second, back and forth. Every time stamp of the receiver is a lower bound
-// of its present when it arrives: the offset is the largest bound of the last 30 s (the statuses' seconds, the live
-// frames' ms); a status' second + 1.5 s an upper bound (the receiver's clock set back: the bounds dropped).
-let bhClkB = [];
+// of its present when it arrives: the offset only rises to the largest bound (the statuses' seconds, the live frames'
+// ms); a status' second + 1.25 s is an upper bound it is clipped to (the clocks' drift, a receiver's clock set back).
+// Never forgotten by age: a VFO not heard sends no frames, and the statuses alone are up to a second short
+let bhClkHave = false;
 function bhClkBound(rs, hi) {
   if (!Number.isFinite(rs)) return;
   const d = Date.now() / 1000;
-  if (Number.isFinite(hi) && bhClkB.length && bhClockOff > hi - d) bhClkB = [];
-  bhClkB.push([d, rs - d]);
-  while (bhClkB.length > 1 && bhClkB[0][0] < d - 30) bhClkB.shift();
-  let m = -Infinity;
-  for (const b of bhClkB) if (b[1] > m) m = b[1];
-  bhClockOff = m;
+  if (!bhClkHave || rs - d > bhClockOff) bhClockOff = rs - d;
+  if (Number.isFinite(hi) && bhClockOff > hi - d) bhClockOff = hi - d;
+  bhClkHave = true;
 }
 function bhOnStatus(m) {
   bhStatus = m;
   bhStatusNew = true;   // (this connection's receiver has spoken: its capabilities are known)
-  if (Number.isFinite(m.now)) bhClkBound(m.now, m.now + 1.5);
+  if (Number.isFinite(m.now)) bhClkBound(m.now, m.now + 1.25);
   baOnStatus(m);   // (the audio's final, a deletion - 🔊 BEARING AUDIO)
   drRender();   // (the DoA Recording box)
   bhTkWaitMark();
@@ -44034,7 +44032,7 @@ function bhOnStatus(m) {
 // and let go only when the check says it is gone)
 function bhReconnect() {
   bhStatusNew = false;   // (perhaps another receiver: what it can do is not known until its status)
-  bhClkB = [];   // (its clock: its own bounds - bhClkBound; the offset kept until its first)
+  bhClkHave = false;   // (its clock: its own bounds - bhClkBound; the offset kept until its first)
   bhLiveSub = null;
   // (perhaps another run: its list asked again - the picked one waits for it, its questions too: bhTkPending)
   // (a known list is held - the earlier frequency it names stays the subject, a pick on it too - until this
@@ -46720,7 +46718,7 @@ function bhLtGet(H) {
   const first = Math.floor(H.askR - BH_LT_LAG) + 1;   // (the first second the answer may lack)
   const rs = Math.max(H.t1 - Math.ceil((H.t1 - first) / bin - 1e-9) * bin, edgeUp(bhRowsCov));
   const e1 = Math.max(H.t1, H.t1 + Math.ceil((now - H.t1) / bin - 1e-9) * bin), n = Math.round((e1 - rs) / bin);
-  if (!(n > 0) || n > 600) return null;
+  if (!(n > 0) || n > 600 || bhRange()[1] <= rs) return null;   // (a view ending before the tail: nothing built - a drag's step)
   const last = bhRows.length ? bhRows[bhRows.length - 1] : null;
   const key = [H.req, H.t1, rs, e1, n, last ? last.seq : 0, bhRows.length, Math.floor(now)].join(':');
   if (bhLt && bhLt.key === key && bhLt.H === H) return bhLt;
