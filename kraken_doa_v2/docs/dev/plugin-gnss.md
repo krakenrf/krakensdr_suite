@@ -590,7 +590,13 @@ to the other files in this folder (index: `README.md` here, or the table in
   steps; each system's own position (4+ satellites alone, 2-3 by their own
   clock; the station's height = the median of the good fixes', else free in
   -500..9000 m); ranges / time at the station without a fix; one satellite's
-  two signals (code, Doppler, signature); L1C missing. A system arriving from
+  two signals (code; Doppler only once the second signal's secondary code is
+  synced (`SecCode::synced`): the Pi's "G11 ... Doppler -50 Hz apart" was an
+  L1C pilot false-locked 50 Hz off, acquired at 48 s, flagged at 53 s, moved
+  by the false-lock check at 53 s, its secondary code found only at 57 s; a
+  coast keeps `synced`, and a false lock after a gap loses it only after 3
+  failed secondary-code tests (no scene shows that case yet); the roof tap's 931 settled pairs: max 0.13 Hz;
+  signature); L1C missing. A system arriving from
   one direction, with second signals or failing its own position / time
   leaves a fix of several while the others still give one (at the first fix
   at once when no height explains its spread)
