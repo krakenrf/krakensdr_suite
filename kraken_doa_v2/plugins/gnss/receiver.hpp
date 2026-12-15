@@ -57,6 +57,7 @@
 #include <complex>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -132,6 +133,7 @@ struct SecCode {
 };
 
 struct Channel {
+    bool data_slot = false;   // given a data slot (Receiver::data_ch: an OSNMA sender beside max_ch)
     int key = 0;                   // the satellite (gnss.hpp)
     Sig sig = Sig::GPS_CA;
     const SigDef* def = &sig_def(Sig::GPS_CA);
@@ -333,6 +335,28 @@ public:
     }
     AcqStats acq_stats;
     double cpu_track = 0, cpu_acq = 0;   // this thread's CPU seconds spent (the governor, the offline profile)
+    double acq_units = 0;   // the searches' cost units (FFTs) taken from the credits (the governor: CPU per FFT)
+    double cold_x = 6;      // the cold start's budget multiplier (the governor: what the machine is known to carry)
+    bool cpu_tight = false;   // the governor sheds something: no satellite in the fix gives its slot to a newcomer (victim_of)
+    // a satellite's DATA worth beside its ranging worth: Galileo OSNMA's DSM-KROOT / PKR blocks and
+    // TESLA keys are the same on every sender, an unhealthy one's too (the roof's E14, the strongest
+    // sender, dropped as useless 0.23 s after its ephemeris: the KROOT never completed in 1230 s).
+    // osnma_need (the decoder, nav_inav's osnma_needs_data: 0 off, 1 the chain in force, 2 every
+    // sender helps - data_slots 1 / 2, the strongest keep them), osnma_sender (nav_inav's
+    // sends_osnma by key: 1 / 0 / -1 unknown - kept while it has tracked under OSNMA_UNKNOWN_MS;
+    // unset: every Galileo E1 one sends): whatever their health; one found takes a slot that gives
+    // the fix nothing (data_keep)
+    int osnma_need = 0;
+    std::function<int(int key)> osnma_sender;
+    bool data_keep(int key, double cn0, double tracked_ms = 0) const;
+    // an unhealthy satellite kept for its data holds a DATA slot beside max_ch (data_slots: 1, 2
+    // while every sender helps) - out of no fix satellite's slot: the roof's E14 kept in a regular
+    // one cost the fix a satellite (11.4 -> 10.4) and E27 its slot
+    bool data_ch(const Channel& c) const {
+        return c.st != ChState::IDLE && c.def->in_pvt && (c.data_slot || unhealthy(c.key)) && data_keep(c.key, c.cn0, c.ms());
+    }
+    bool slot_data_ = false;   // slot_for's last slot was a data slot (start_channel marks the channel)
+    int data_slots() const { return osnma_need >= 2 ? 2 : osnma_need >= 1 ? 1 : 0; }
     std::array<double, NUM_SIG> sig_cpu_tot{}, sig_s_tot{};   // tracking per signal: CPU s, signal s (GPS_PROFILE)
     // second-signal (spoofing) search results: the latest findings
     struct Second {

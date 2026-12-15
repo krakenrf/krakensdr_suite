@@ -51,6 +51,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <deque>
 #include <map>
 #include <set>
 #include <string>
@@ -123,7 +124,7 @@ public:
                 if (rx_.sig_s_tot[static_cast<size_t>(i)] > 0)
                     fprintf(stderr, " | %s %.1f ms per s (%.0f ch-s)", gnss::sig_def(static_cast<gnss::Sig>(i)).tag,
                             1000 * rx_.sig_cpu_tot[static_cast<size_t>(i)] / rx_.sig_s_tot[static_cast<size_t>(i)], rx_.sig_s_tot[static_cast<size_t>(i)]);
-            fprintf(stderr, "\ngovernor: load peak %.2f, slots shed %d (from the fix %d), given back %d, starved cuts %d\n", gov_peak_, gov_sheds_, gov_shed_fix_, gov_gives_, gov_cuts_);
+            fprintf(stderr, "\ngovernor: load peak %.2f, slots shed %d (from the fix %d), given back %d, starved cuts %d, ceilings learnt %d (now %d)\n", gov_peak_, gov_sheds_, gov_shed_fix_, gov_gives_, gov_cuts_, gov_relapses_, gov_ceil_);
         }
     }
 
@@ -400,11 +401,22 @@ private:
     // GOV_FIT - so a starved receiver settles on the cheapest satellites that hold the fix.
     // Under GOV_LOW (no gap in 10 s) it gives back in the opposite order every 2 s - as many slots
     // as fit with the dearest signal's cost each GOV_ROOM under GOV_HIGH (the searches at least
-    // GOV_REFILL meanwhile, to fill them). GNSS_CPU_SCALE=X multiplies the load (a slower machine
-    // on a fast one, with the offline host's --cpu-pace X); GNSS_GOV_CLOCK=cpu reads the thread's
-    // CPU time instead of the wall (--cpu-pace on a busy host); GNSS_GOVERNOR=0: off.
+    // GOV_REFILL meanwhile, to fill them; under GOV_FREE 3 s after the last gap, the searches at
+    // once at Normal's full). GNSS_CPU_SCALE=X multiplies the load (a slower machine on a fast one,
+    // with the offline host's --cpu-pace X); GNSS_GOV_CLOCK=cpu reads the thread's CPU time instead
+    // of the wall (--cpu-pace on a busy host); GNSS_GOVERNOR=0: off.
+    // CEILINGS it learns: a slot shed within GOV_RELAPSE_S of a give-back (and of the shed before)
+    // says what that give-back gave doesn't hold - slots, the audit, the second signals or the
+    // searches' share: give-backs of it stop where that one started (slots: one lower at each
+    // relapse). Retried one step up GOV_RETRY_S on, all lifted at once when the machine's measured
+    // cost per signal falls under GOV_CHEAPER of what it was (a starving neighbour gone). The
+    // searches' floor / refill are Normal's work at every `cpu` level (gov_min_scale). Without these
+    // High at a Pi's pace shed / gave back the same satellites all the time (44 slots in 600 s, 22
+    // from the fix) and fixed worse than Normal.
     static constexpr double GOV_WIN_S = 0.5, GOV_HIGH = 0.80, GOV_TOP = 0.90, GOV_LOW = 0.65, GOV_ROOM = 0.05, GOV_MIN_SCALE = 0.1,
-                            GOV_FIT = 0.70, GOV_REFILL = 0.4;
+                            GOV_FIT = 0.70, GOV_REFILL = 0.4, GOV_RELAPSE_S = 240, GOV_RETRY_S = 600, GOV_CHEAPER = 0.7,
+                            GOV_FREE = 0.35, GOV_HOLD_S = 60, GOV_LAG_S = 0.25, GOV_GAPS_S = 4;
+    static constexpr int GOV_PERSIST_N = 6;
     static constexpr int GOV_MIN_CH = 5;
     double gov_budget_ = 1500, gov_scale_ = 1, gov_cpu_ = 0, gov_wall_ = 0, gov_acq_ = 0, gov_in_ = 0, gov_load_ = -1, gov_up_t_ = -1e9,
            gov_cut_t_ = -1e9, gov_acq0_ = 0;
@@ -412,6 +424,32 @@ private:
     int gov_ch_ = 12, gov_ch_now_ = 0;   // the option's slots; the governor's (0 = the option's)
     double gov_peak_ = 0;                // the highest smoothed load (the trace / the summary)
     int gov_sheds_ = 0, gov_gives_ = 0, gov_shed_fix_ = 0, gov_cuts_ = 0;   // slots taken / given back; from the fix; starved cuts
+    // the learnt ceilings (slots: 0 none; searches' scale: 1 none; audit / second signals kept off) and
+    // the last give-back: what it gave (GIVE_*), from where, when
+    enum { GIVE_SLOTS, GIVE_AUDIT, GIVE_SECOND, GIVE_SCALE };
+    int gov_ceil_ = 0, gov_give_kind_ = GIVE_SLOTS, gov_give_from_ = 0, gov_relapses_ = 0;
+    double gov_ceil_scale_ = 1, gov_give_scale_ = 1;
+    bool gov_ceil_audit_ = false, gov_ceil_second_ = false;
+    double gov_ceil_t_ = -1e9, gov_ceil_wr_ = 1, gov_give_t_ = -1e9, gov_shed_t_ = -1e9;
+    double gov_unit_ = 0, gov_units0_ = 0;
+    int gov_held_ = 0;
+    double gov_held_t_ = -1e9;
+    double gov_lag_ = 0;   // the input waiting for the decoder (s), as the windows' loads add it up
+    int gov_over_n_ = 0;   // windows in a row over real time
+    std::deque<double> gov_gap_ts_;   // when the told gaps of the last GOV_GAPS_S came
+    uint64_t gov_gap_seen_ = 0;       // the last told gap counted (InputGap::at)   // the slots in use the last time a level stood GOV_HOLD_S with no shed / give-back   // the searches' CPU s per cost unit (0: not measured yet)
+    std::array<double, gnss::NUM_SIG> gov_ceil_sig_{};   // the signals' costs when the ceilings were learnt
+    bool gov_ceiled() const { return gov_ceil_ > 0 || gov_ceil_scale_ < 1 || gov_ceil_audit_ || gov_ceil_second_; }
+    void gov_lift() {
+        gov_ceil_ = 0;
+        gov_ceil_scale_ = 1;
+        gov_ceil_audit_ = gov_ceil_second_ = false;
+    }
+    // the searches' floor and refill: the same work at every `cpu` level (Normal's 10 % / 40 % - at
+    // High 10 % of its 5000 FFT/s was a third of Normal's whole budget, and 4 slots less held)
+    double gov_min_scale() const { return GOV_MIN_SCALE * std::min(1.0, 1500 / gov_budget_); }
+    double gov_refill() const { return GOV_REFILL * std::min(1.0, 1500 / gov_budget_); }
+    double gov_free_scale() const { return std::min(1.0, 1500 / gov_budget_); }   // (a free machine's jump: Normal's full)
     const double gov_k_ = getenv("GNSS_CPU_SCALE") ? std::max(0.1, atof(getenv("GNSS_CPU_SCALE"))) : 1.0;
     const bool gov_on_ = !(getenv("GNSS_GOVERNOR") && std::string(getenv("GNSS_GOVERNOR")) == "0");
     const bool gov_cpu_scale_unset_ = !getenv("GNSS_CPU_SCALE");   // (a slower machine's test is governed always)
@@ -476,6 +514,65 @@ private:
         const double h0 = hdop(SIZE_MAX);
         for (size_t i = 0; i < u.size(); i++) rx_.fix_worth[u[i]->key] = std::max(0.0, hdop(i) - h0);
     }
+    // the machine's cost per signal now over when the ceilings were learnt: each tracked signal's
+    // measured cost over its own then (not the mix: shedding the dear ones isn't a cheaper machine),
+    // x the wall's share over the CPU (a starved thread) now over then
+    double gov_contention(double lw, double lc) const { return gov_wallclk_ ? std::max(1.0, lw / std::max(1e-9, lc)) : 1.0; }
+    double gov_cost_ratio(double lw, double lc) const {
+        double s = 0;
+        int n = 0;
+        for (const auto& c : rx_.ch) {
+            const size_t i = static_cast<size_t>(gnss::sig_index(c.sig));
+            if (c.st != gnss::ChState::IDLE && rx_.sig_cost[i] > 0 && gov_ceil_sig_[i] > 0) {
+                s += rx_.sig_cost[i] / gov_ceil_sig_[i];
+                n++;
+            }
+        }
+        return (n ? s / n : 1.0) * gov_contention(lw, lc) / gov_ceil_wr_;
+    }
+    // a shed from `from` slots: after a give-back and a shed both within GOV_RELAPSE_S, what that
+    // give-back gave doesn't hold - its ceiling is where it started (slots: and under `from`)
+    void gov_shed_at(double t, int from, double wr) {
+        // (not a starving neighbour's: the wall over the CPU 1.5x - what was given back held, the
+        // machine was taken)
+        if (t - gov_give_t_ < GOV_RELAPSE_S && t - gov_shed_t_ < GOV_RELAPSE_S && wr < 1.5) {
+            std::string what;
+            if (gov_give_kind_ == GIVE_SLOTS && gov_give_from_ > 0) {
+                // (what held: a level that stood GOV_HOLD_S - a give-back right after a cut started
+                // low, from what the cut left, and put High's ceiling at 6 - else one under `from`)
+                // (a held level of the last GOV_RELAPSE_S only: High's start, 8 slots, became a ceiling at 220 s)
+                const bool held = gov_held_ > 0 && t - gov_held_t_ < GOV_RELAPSE_S;
+                const int c = std::max(GOV_MIN_CH, std::min(from - 1, held ? gov_held_ : from - 1));
+                if (gov_ceil_ <= 0 || c < gov_ceil_) {
+                    gov_ceil_ = c;
+                    what = fmt("%.0f slots", c);
+                }
+            } else if (gov_give_kind_ == GIVE_SCALE && gov_give_scale_ < gov_ceil_scale_) {
+                gov_ceil_scale_ = std::max(gov_min_scale(), gov_give_scale_);
+                what = fmt("searches at %.0f %%", 100 * gov_ceil_scale_);
+            } else if (gov_give_kind_ == GIVE_AUDIT && !gov_ceil_audit_) {
+                gov_ceil_audit_ = true;
+                what = "no audit";
+            } else if (gov_give_kind_ == GIVE_SECOND && !gov_ceil_second_) {
+                gov_ceil_second_ = true;
+                what = "no second signals";
+            }
+            if (!what.empty()) {
+                gov_relapses_++;
+                host.log("CPU: the receiver holds " + what + " here - given back no further" + fmt(" (retried in %.0f min)", GOV_RETRY_S / 60));
+            }
+            gov_ceil_t_ = t;
+            gov_ceil_sig_ = rx_.sig_cost;
+            gov_ceil_wr_ = wr;
+        }
+        gov_shed_t_ = t;
+    }
+    void gov_gave(int kind, double t, int from) {
+        gov_give_kind_ = kind;
+        gov_give_from_ = from;
+        gov_give_scale_ = gov_scale_;
+        gov_give_t_ = t;
+    }
     void govern(double cpu, double wall, double in) {
         gov_cpu_ += cpu;
         gov_wall_ += wall;
@@ -484,7 +581,12 @@ private:
         const double lc = gov_cpu_ / gov_in_;                      // this thread's CPU s per input s
         const double lw = std::max(gov_cpu_, gov_wall_) / gov_in_;   // ... and wall s
         const double acq = (rx_.cpu_acq - gov_acq0_) / gov_in_;      // of it the searches'
+        // the searches' CPU per cost unit (FFT) - the machine's, the same on every band: what a band
+        // change's cold start may take (cold_x below)
+        const double du = rx_.acq_units - gov_units0_;
+        if (du > 50 && acq > 0) gov_unit_ = gov_unit_ > 0 ? 0.8 * gov_unit_ + 0.2 * acq * gov_in_ / du : acq * gov_in_ / du;
         gov_acq0_ = rx_.cpu_acq;
+        gov_units0_ = rx_.acq_units;
         const double l = gov_k_ * (gov_wallclk_ ? lw : lc);
         // input faster than the wall clock (an offline test: the host feeds as fast as the decoder
         // takes it): nothing to keep up with - not governed (the input's rate over the wall's, smoothed
@@ -496,8 +598,12 @@ private:
             gov_rate_ = gov_rate_ < 0 ? r : 0.983 * gov_rate_ + 0.017 * r;
         }
         gov_w0_ = wn;
+        const double in_s = gov_in_;
         gov_cpu_ = gov_wall_ = gov_in_ = 0;
         gov_load_ = gov_load_ < 0 ? l : 0.7 * gov_load_ + 0.3 * l;
+        // the input waiting (s): what the windows over real time added, what those under it worked off
+        gov_lag_ = std::max(0.0, gov_lag_ + (l - 1) * in_s);
+        gov_over_n_ = l > 1 ? gov_over_n_ + 1 : 0;
         gov_peak_ = std::max(gov_peak_, gov_load_);
         if (!gov_on_ || (gov_rate_ > GOV_OFFLINE && gov_cpu_scale_unset_)) return;
         const double t = now();
@@ -505,12 +611,51 @@ private:
         // (a gap the host told of since the last cut - one before it is what that cut answered - or
         // the load over real time, smoothed and in this window: not one heavy window, not the past)
         const bool gap_new = rx_.gap_within(2.0, &g) && g.told && g.at > gov_cut_n_;
-        const bool behind = gap_new || (gov_load_ > 1.0 && l > 1.0);
+        // PERSISTENTLY behind - GOV_PERSIST_N windows in a row over real time, or a told gap with the
+        // overload still on - costs slots; a spike only what costs no fix (searches, second signals,
+        // audit): a page client connecting preempts the plugin for a second or two - the pipe's 1 s
+        // takes it - and the cut to 5 slots held the Pi's fix at 5 satellites ~25 s, three times
+        // (told gaps: two within GOV_GAPS_S - the pipe overflowing again, not once)
+        if (gap_new && g.at > gov_gap_seen_) {
+            gov_gap_seen_ = g.at;
+            gov_gap_ts_.push_back(t);
+        }
+        while (!gov_gap_ts_.empty() && t - gov_gap_ts_.front() > GOV_GAPS_S) gov_gap_ts_.pop_front();
+        const bool persist = gov_over_n_ >= GOV_PERSIST_N || (gap_new && gov_gap_ts_.size() >= 2);
+        const bool behind = persist || gap_new || (gov_load_ > 1.0 && l > 1.0) || gov_lag_ > GOV_LAG_S;
         int& chn = gov_ch_now_;
         if (chn <= 0) chn = gov_ch_;
         int nf = 0;
         const int used = rx_.slots_used(&nf);
-        if (behind) {
+        const double cost = gov_contention(lw, lc);   // (gov_shed_at's)
+        // the ceiling retried: GOV_RETRY_S on one slot up, or gone when the machine got cheaper
+        const double cheaper = gov_ceiled() ? gov_cost_ratio(lw, lc) : 1.0;
+        if (cheaper < GOV_CHEAPER) {
+            host.log(fmt("CPU: the cost per signal fell to %.0f %% - the ceilings lifted", 100 * cheaper));
+            gov_lift();
+        } else if (gov_ceiled() && t - gov_ceil_t_ >= GOV_RETRY_S) {
+            // (one step up: the last learnt first - the second signals, the audit, the searches, a slot)
+            if (gov_ceil_second_) gov_ceil_second_ = false;
+            else if (gov_ceil_audit_) gov_ceil_audit_ = false;
+            else if (gov_ceil_scale_ < 1) gov_ceil_scale_ = std::min(1.0, gov_ceil_scale_ * 1.25);
+            else gov_ceil_ = gov_ceil_ + 1 >= gov_ch_ ? 0 : gov_ceil_ + 1;
+            gov_ceil_t_ = t;
+        }
+        const int top = gov_ceil_ > 0 ? std::min(gov_ch_, gov_ceil_) : gov_ch_;   // what give-backs go up to
+        if (t - gov_shed_t_ >= GOV_HOLD_S) {   // (no shed for a minute: what is in use held)
+            gov_held_ = used;
+            gov_held_t_ = t;
+        }
+        if (behind && !persist) {
+            // (a spike: what costs no fix - the second signals and the audit -, and the searches in
+            // proportion to the overload, not to the floor: every signal keeps its turn, slower - the
+            // QZSS sky's J04 (L1C/B, its narrow search once J02's almanac gives its Doppler) was never
+            // found at "searches 0 %" / 40 %, 331 searches instead of 556 in 120 s)
+            gov_up_t_ = t;
+            const double over = std::max(l, gov_load_);
+            if (over > 1) gov_scale_ = std::max(std::min(gov_scale_, gov_min_scale()), gov_scale_ * (GOV_HIGH - GOV_ROOM) / over);
+            rx_.shed_second = rx_.shed_audit = true;
+        } else if (behind) {
             gov_up_t_ = t;
             if (t - gov_cut_t_ >= 2) {
                 // cut to what the machine gave: the load (wall per input second, x the scale) is
@@ -520,9 +665,15 @@ private:
                 gov_cuts_++;
                 // (the load this window: it says how much the cut must save - a gap with the load
                 // under GOV_FIT by now saves the searches' and the second signals' only)
-                const double need = lc, want = lc * GOV_FIT / std::max(l, GOV_FIT);
-                double saved = gov_scale_ > GOV_MIN_SCALE ? acq * (1 - GOV_MIN_SCALE / gov_scale_) : 0;
-                gov_scale_ = std::min(gov_scale_, GOV_MIN_SCALE);
+                // (the load alone over real time - no input lost: to GOV_HIGH - GOV_ROOM, not GOV_FIT -
+                // a new dear signal took High from 78 % to 109 % and the cut to GOV_FIT took 11 of its
+                // 17 channels, 5 in the fix)
+                // (proportional to the overload as smoothed, not this window's: a cut every 2 s while
+                // it lasts converges on what the machine gives)
+                const double to = gap_new ? GOV_FIT : GOV_HIGH - GOV_ROOM;
+                const double need = lc, want = lc * to / std::max(std::min(l, gov_load_), to);
+                double saved = gov_scale_ > gov_min_scale() ? acq * (1 - gov_min_scale() / gov_scale_) : 0;
+                gov_scale_ = std::min(gov_scale_, gov_min_scale());
                 rx_.shed_second = rx_.shed_audit = true;
                 const auto order = rx_.shed_order();
                 int keep = static_cast<int>(order.size()), cut = 0;
@@ -535,51 +686,91 @@ private:
                     cut++;
                 }
                 if (cut > 0) {
+                    gov_shed_at(t, std::min(chn, used), cost);
                     chn = std::min(chn, used) - cut;
                     gov_sheds_ += cut;
                 }
                 if (need - saved > want && keep <= GOV_MIN_CH) gov_scale_ = 0;   // (the fix's own satellites first)
             }
         } else if (gov_load_ > GOV_HIGH) {
-            if (gov_scale_ > GOV_MIN_SCALE + 1e-9) gov_scale_ = std::max(GOV_MIN_SCALE, gov_scale_ * 0.6);
+            // (High: the searches down to Normal's whole budget, then the second signals and the
+            // audit, then the searches on - its searches at 3 % of 5000 FFT/s fed 16 slots of
+            // tracking a fix of 9.4 satellites beside Normal's 10.9)
+            // (a cold start - no fix yet -: the second signals and the audit first, the searches are
+            // what brings the fix)
+            const double nf_scale = gov_free_scale();
+            const double first = nf_scale < 1 ? nf_scale : gov_min_scale();   // (Low / Normal: as before)
+            const bool cold = rx_.fix_worth.empty();
+            if (cold && !rx_.shed_second) rx_.shed_second = true;
+            else if (cold && !rx_.shed_audit) rx_.shed_audit = true;
+            else if (gov_scale_ > first + 1e-9) gov_scale_ = std::max(first, gov_scale_ * 0.6);
             else if (!rx_.shed_second) rx_.shed_second = true;
             else if (!rx_.shed_audit) rx_.shed_audit = true;
-            else if (gov_load_ > GOV_TOP && t - gov_cut_t_ >= 2) {
+            else if (gov_scale_ > gov_min_scale() + 1e-9) gov_scale_ = std::max(gov_min_scale(), gov_scale_ * 0.6);
+            else if (gov_load_ > GOV_TOP && l > GOV_TOP && t - gov_cut_t_ >= 2) {   // (this window too: not a spike's tail)
                 gov_cut_t_ = t;
                 if (nf > 0 && used > GOV_MIN_CH) {   // (trim: one not in the fix)
+                    gov_shed_at(t, std::min(chn, used), cost);
                     chn = std::min(chn, used) - 1;
                     gov_sheds_++;
                 } else if (gov_scale_ > 0) {
                     gov_scale_ = 0;
                 } else if (used > GOV_MIN_CH) {
+                    gov_shed_at(t, std::min(chn, used), cost);
                     chn = std::min(chn, used) - 1;
                     gov_sheds_++;
                     gov_shed_fix_++;
                 }
             }
             gov_up_t_ = t;
-        } else if (gov_load_ < GOV_LOW && t - gov_up_t_ >= 2 && !rx_.gap_within(10.0)) {
+        } else if (gov_load_ < GOV_LOW && t - gov_up_t_ >= 2 && !rx_.gap_within(gov_load_ < GOV_FREE ? 3.0 : 10.0)) {
+            // (a machine plainly free again - the load under GOV_FREE - gives back 3 s after the last
+            // gap, not 10, and its searches at once at Normal's full: after a starvation the 10 s wait and the
+            // searches' ramp were 18 of the 30 s back to the fix's size)
             gov_up_t_ = t;
+            const bool free = gov_load_ < GOV_FREE;
             // the dearest signal tracked now (a slot given back may well get one)
             double dear = 0.010;
             for (const auto& c : rx_.ch)
                 if (c.st != gnss::ChState::IDLE) dear = std::max(dear, rx_.cost_of(c));
             const int fit = static_cast<int>((GOV_HIGH - GOV_ROOM - gov_load_) / (gov_k_ * dear * (gov_wallclk_ ? std::max(1.0, lw / std::max(1e-9, lc)) : 1.0)));
-            if (chn < gov_ch_ && fit >= 1) {
-                chn = std::min(gov_ch_, std::max(chn, used) + fit);   // (slots the receiver could fill now)
+            const double stop = gov_ceil_scale_;   // (the searches' ceiling)
+            if (chn < top && fit >= 1) {
+                gov_gave(GIVE_SLOTS, t, std::min(chn, used));
+                chn = std::min(top, std::max(chn, used) + fit);   // (slots the receiver could fill now)
                 gov_gives_++;
-                gov_scale_ = std::max(gov_scale_, GOV_REFILL);
+                gov_scale_ = std::max(gov_scale_, std::min(stop, free ? gov_free_scale() : gov_refill()));
             } else if (gov_scale_ <= 0) {
-                gov_scale_ = GOV_MIN_SCALE;
-            } else if (chn < gov_ch_) {
+                gov_scale_ = std::min(stop, free ? gov_free_scale() : gov_min_scale());
+            } else if (chn < top) {
                 // (held: a slot more could tip it over)
-            } else if (rx_.shed_audit) rx_.shed_audit = false;
-            else if (rx_.shed_second) rx_.shed_second = false;
-            else if (gov_scale_ < 1) gov_scale_ = std::min(1.0, gov_scale_ * 1.25);
+            } else if (gov_free_scale() < 1 && gov_scale_ < std::min(stop, gov_free_scale()) - 1e-9) {
+                // (the searches back to Normal's whole budget before the audit and second signals)
+                gov_gave(GIVE_SCALE, t, chn);
+                gov_scale_ = std::min({stop, gov_free_scale(), std::max(free ? gov_free_scale() : 0.0, gov_scale_ * 1.25)});
+            } else if (rx_.shed_audit && !gov_ceil_audit_) {
+                gov_gave(GIVE_AUDIT, t, chn);
+                rx_.shed_audit = false;
+            } else if (rx_.shed_second && !gov_ceil_second_) {
+                gov_gave(GIVE_SECOND, t, chn);
+                rx_.shed_second = false;
+            } else if (gov_scale_ < stop) {
+                gov_gave(GIVE_SCALE, t, chn);
+                gov_scale_ = std::min(stop, std::max(free ? gov_free_scale() : 0.0, gov_scale_ * 1.25));
+            }
         }
         rx_.acq_budget = gov_budget_ * gov_scale_;
+        // a cold start's 6x - after a band / window change, a reset - only as far as the machine is
+        // known to carry it: what the tracking leaves under GOV_HIGH, at the measured CPU per FFT
+        // (a warm switch back to L1 at 6x cost the Pi 3.9 M samples dropped, "needs 103-108 %")
+        if (gov_unit_ > 0 && rx_.acq_budget > 0) {
+            const double per = gov_k_ * gov_unit_ * cost * rx_.acq_budget;   // the load of 1x
+            const double track = std::max(0.0, gov_load_ - gov_k_ * acq * cost);
+            rx_.cold_x = std::clamp((GOV_HIGH - track) / std::max(1e-9, per), 1.0, 6.0);
+        }
         rx_.max_ch = std::min(gov_ch_, chn);
         rx_.gov_trim = chn < gov_ch_;
+        rx_.cpu_tight = gov_scale_ < 1 || chn < gov_ch_ || rx_.shed_second || rx_.shed_audit;
         // (said when the level changes: the debug log; the event log once shedding starts / ends)
         const std::string lv = gov_scale_ >= 1 && !rx_.shed_second && !rx_.shed_audit && chn >= gov_ch_
                                    ? ""
@@ -1237,7 +1428,57 @@ private:
         }
     }
 
+    // the Fix row without a fix: what is missing - satellites with an ephemeris against the 3 + one
+    // clock per system a fix needs (G1 with every tracked one's ephemeris and no fix said "waiting
+    // for ephemerides": a 2.4 MHz window holds 4 of GLONASS's channels, 3 satellites in it), or with
+    // nothing tracked what the band's signals need
+    std::string no_fix_why(bool gps_only) const {
+        int trk = 0, ok = 0, noeph = 0;
+        std::array<bool, gnss::NUM_CLK> grp{};
+        bool glo = false;
+        for (const auto& c : rx_.ch) {
+            if (c.st == gnss::ChState::IDLE || !c.def->in_pvt) continue;
+            trk++;
+            glo = glo || c.sys() == gnss::Sys::GLO;
+            const gnss::Eph* e = rx_.eph_of(c);
+            noeph += !e;
+            if (!e || e->health != 0) continue;
+            ok++;
+            grp[static_cast<size_t>(gnss::clock_group(c.sys()))] = true;
+        }
+        if (trk == 0) {
+            const std::vector<gnss::Sig>& sg = rx_.signals();
+            const bool l1 = std::find(sg.begin(), sg.end(), gnss::Sig::GPS_CA) != sg.end();
+            if (l1 || sg.empty())
+                return gps_only ? "none: no satellite (an active GPS antenna on the bias tee?)" : "none: no satellite (an active GNSS antenna on the bias tee?)";
+            std::string names;
+            bool regional = true;
+            for (gnss::Sig s : sg) {
+                names += (names.empty() ? "" : ", ") + std::string(gnss::sig_def(s).name);
+                regional = regional && gnss::sig_def(s).sys == gnss::Sys::IRN;
+            }
+            return "none: no satellite (an active antenna for " + names + " on the bias tee?" +
+                   (regional ? " NavIC is a regional system, in view over India and around it)" : ")");
+        }
+        int ng = 0;
+        for (bool g : grp) ng += g;
+        const int need = 3 + std::max(1, ng);
+        const std::string n = fmt("%.0f", ok) + fmt(" of %.0f satellites have an ephemeris, ", trk) + fmt("%.0f needed", need) +
+                              (ng > 1 ? " (3 + a clock per system)" : "");
+        if (ok >= need) return "none yet: no solution (" + n + ")";
+        if (noeph > 0) return "none yet: waiting for ephemerides (" + n + "; up to 30 s per satellite)";
+        // every one tracked has its ephemeris: too few satellites, not too little time
+        if (glo)
+            return "none: too few satellites (" + n + ") - a 2.4 MHz window holds 4 of GLONASS's frequency channels: another window (glo_window) may hold more";
+        return "none: too few satellites (" + n + ")";
+    }
+
     void pvt() {
+        // the receiver's data worth: the strongest OSNMA sender keeps its slot whatever its health,
+        // two while the key / KROOT is missing (one page lost in a sub-frame loses that block)
+        rx_.osnma_need = gnss::inav::osnma_needs_data(rx_.ctx);
+        if (!rx_.osnma_sender)
+            rx_.osnma_sender = [this](int key) { return gnss::sat_sys(key) == gnss::Sys::GAL ? gnss::inav::sends_osnma(rx_.ctx, gnss::sat_num(key)) : 0; };
         update_full_week();
         update_aid();
         // a common receive instant: the earliest epoch still to come
@@ -1582,11 +1823,15 @@ private:
             }
             ++it;
         }
-        // per system: GPS and SBAS always, the others when tracked
-        std::string per = fmt(" (%.0f GPS", nsys[static_cast<size_t>(gnss::Sys::GPS)]) + fmt(", %.0f SBAS", nsys[static_cast<size_t>(gnss::Sys::SBAS)]);
-        for (gnss::Sys s : {gnss::Sys::GAL, gnss::Sys::BDS, gnss::Sys::QZSS, gnss::Sys::GLO, gnss::Sys::IRN})
-            if (nsys[static_cast<size_t>(s)]) per += fmt(", %.0f ", nsys[static_cast<size_t>(s)]) + gnss::sys_name(s);
-        fact("Satellites", fmt("%.0f tracked", trk) + per + ")" + fmt(", %.0f with an ephemeris", eph));
+        // per system: the band's own (searched: on L1 GPS and SBAS; on L5 NavIC alone - "0 GPS, 0
+        // SBAS" there named systems it never searches), the others when tracked
+        std::array<bool, gnss::NUM_SYS> band_sys{};
+        for (gnss::Sig s : rx_.signals()) band_sys[static_cast<size_t>(gnss::sig_def(s).sys)] = true;
+        std::string per;
+        for (gnss::Sys s : {gnss::Sys::GPS, gnss::Sys::SBAS, gnss::Sys::GAL, gnss::Sys::BDS, gnss::Sys::QZSS, gnss::Sys::GLO, gnss::Sys::IRN})
+            if (nsys[static_cast<size_t>(s)] || band_sys[static_cast<size_t>(s)])
+                per += (per.empty() ? " (" : ", ") + fmt("%.0f ", nsys[static_cast<size_t>(s)]) + gnss::sys_name(s);
+        fact("Satellites", fmt("%.0f tracked", trk) + (per.empty() ? "" : per + ")") + fmt(", %.0f with an ephemeris", eph));
         // the signals searched, when it is more than GPS L1 C/A + SBAS (or none:
         // why - the band's signals not supported yet, or their systems off)
         bool gps_only = true;
@@ -1686,13 +1931,8 @@ private:
             p.ttl_s = 60;
             host.map_point(p);
             fix_on_map_ = true;
-        } else if (gps_only) {
-            fact("Fix", trk ? "none yet: " + std::string(eph < 4 ? "waiting for ephemerides (subframes 1-3, up to 30 s per satellite)"
-                                                                      : "no solution")
-                                 : "none: no satellite (an active GPS antenna on the bias tee?)");
         } else {
-            fact("Fix", trk ? "none yet: " + std::string(eph < 4 ? "waiting for ephemerides (up to 30 s per satellite)" : "no solution")
-                                 : "none: no satellite (an active GNSS antenna on the bias tee?)");
+            fact("Fix", no_fix_why(gps_only));
         }
         // a valid frame a second while a satellite's data is read (phase locked)
         // or there is a fix: the decoder's state, the Digital squelch (under a
@@ -1769,7 +2009,7 @@ private:
         int used = 0;
         for (const auto& c : rx_.ch) used += c.st != gnss::ChState::IDLE;
         s += fmt(" ch %.0f", used);
-        if (gov_load_ >= 0) s += fmt(" cpu %.2f", gov_load_) + fmt(" scale %.2f", gov_scale_) + fmt(" slots %.0f", rx_.max_ch);
+        if (gov_load_ >= 0) s += fmt(" cpu %.2f", gov_load_) + fmt(" scale %.2f", gov_scale_) + fmt(" slots %.0f", rx_.max_ch) + fmt(" cold %.1f", rx_.cold_x);
         s += " |";
         for (auto it = trace_rows_.begin(); it != trace_rows_.end();) {
             if (now() - it->second.first > 600) {   // (the page's table_keep)
