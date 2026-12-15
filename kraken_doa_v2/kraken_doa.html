@@ -50161,7 +50161,7 @@ let baHatch = null;
 // what is known of where the audio is in [ta, tb) (ms, the recording's clock): {runs: [[a, b], ...] in time order,
 // known: [[a, b], ...] the parts they are known for - the rest is not known}; null: nothing known. lane: the
 // selected lane's aud columns (bhLaneAud) when there are; else `track`'s BRG_AUD_Q answer
-function baLineOf(track, ta, tb, live, lane) {
+function baLineOf(track, ta, tb, live, lane, arr = true) {
   const A = lane ? bhLaneAud() : null;
   if (A && A.cols > 0 && A.t1 > A.t0) {
     const w = (A.t1 - A.t0) * 1000 / A.cols, runs = [], known = [];
@@ -50178,9 +50178,9 @@ function baLineOf(track, ta, tb, live, lane) {
     // (LIVE - the view following the present: the lanes' answer is asked once a minute, its newest audio up to a minute
     // old. Past its known end the lane's current track's own answer (BRG_AUD_Q, asked every BA_LANE_LIVE from there on:
     // baLaneFeed) - bearing-history.md "LIVE: one cadence")
-    if (live && Number.isFinite(track) && track > 0 && ke < tb) {
+    if (live && arr && Number.isFinite(track) && track > 0 && ke < tb) {
       const k0 = Math.max(ta, ke, bhNow() * 1000 - 120000);
-      baLaneFeed(track, k0, tb, live);
+      baLaneFeed(track, k0, tb, live, arr);
       const B = baLane && baLane.track === track && !baLane.stale ? baLane : null;
       const kb = B ? Math.min(tb, B.t1, B.fin) : 0, ka = B ? Math.max(k0, B.t0) : 0;
       if (B && kb > ka) {
@@ -50191,7 +50191,7 @@ function baLineOf(track, ta, tb, live, lane) {
     return {runs, known};
   }
   if (track === null || !Number.isFinite(track)) return null;
-  baLaneFeed(track, ta, tb, live);
+  baLaneFeed(track, ta, tb, live, arr);
   const L = baLane && baLane.track === track && !baLane.stale ? baLane : null;
   return L ? {runs: L.runs, known: [[Math.max(ta, L.t0), Math.min(tb, L.t1, L.fin)]]} : null;
 }
@@ -50200,11 +50200,13 @@ function baLineOf(track, ta, tb, live, lane) {
 // (slower while final stands still: L.gap; following the present the question reaches 10 s into the future so that
 // only this rule asks again). Debounced: nothing per pointer move, wheel step or drag step - asked once the view stood
 // still BA_LANE_DEB (at the latest BA_LANE_MAXW after it began to move), the newest view wins (and the queue's newest)
-function baLaneFeed(track, ta, tb, live) {
+// arr: audio can be arriving for it (baAudArrives) - else past the final is not asked again (nothing is coming), and
+// in LIVE the view's newest part (past what was asked) is not asked either
+function baLaneFeed(track, ta, tb, live, arr = true) {
   const L = baLane && baLane.track === track ? baLane : null, w = tb - ta;
   if (!(w > 0)) return;
-  const want = !L || L.stale || ta < L.t0 || tb > L.t1 || (L.t1 - L.t0 > 4 * 1.5 * w && L.res > 1000) ||
-               (tb > L.fin && performance.now() - L.at >= Math.max(BA_LANE_LIVE, L.gap || 0));
+  const want = !L || L.stale || ta < L.t0 || (tb > L.t1 && (arr || !live)) || (L.t1 - L.t0 > 4 * 1.5 * w && L.res > 1000) ||
+               (arr && tb > L.fin && performance.now() - L.at >= Math.max(live ? BA_LANE_LIVE : BA_WAVE_PAST, L.gap || 0));
   if (!want) return;
   const key = track + ':' + Math.round(ta / 1000) + ':' + Math.round(tb / 1000), W = baLaneW;
   // (asked already: waiting for the view to stand still, queued, or out - following the present, any of the line's
@@ -50259,12 +50261,41 @@ function baColsGet() {
 // columns or BRG_AUD_Q), drawn as "level not kept"; its title says the waveform comes with an updated receiver.
 // One function draws it for the view given from the cached answer (the timeline's draw - its LIVE cadence - moves it);
 // the only timer is the question's (baWaveFeed's debounce)
-const BA_WAVE_LOST = 5000, BA_WAVE_RE = 1000, BA_WAVE_RE_MAX = 8000, BA_WAVE_PAST = 5000;   // ms: an answer lost; an answer not all known asked again (doubling)
+const BA_WAVE_LOST = 5000, BA_WAVE_RE = 1000, BA_WAVE_RE_MAX = 8000, BA_WAVE_PAST = 5000, BA_WAVE_TAIL = 12000;
+// Audio can be arriving for a subject (its tail worth asking: baWaveFeed, baLaneFeed) only while the receiver records
+// (status audio.on, or within BA_WAVE_TAIL after it went off) and a VFO of the subject - the lane's, or one on the
+// subject's track - is being recorded (the status' rec: a run open) or was within BA_WAVE_TAIL (its last packets
+// reach the store's final a few seconds after the run closes). Otherwise the store's final in the status is how far
+// the subject is known to have no audio: nothing is asked in LIVE (the view's change still asks). The status is sent
+// when rec changes, so a run shows in it; one shorter than the status' own step could be missed - drawn after the
+// next change of the view. baRecSeen: vfo -> when last seen recording (performance.now ms); baOnSeen: recording on
+let baRecSeen = new Map(), baOnSeen = 0;
+function baAudArrives(S) {
+  const A = baHas() ? bhStatus.audio : null, now = performance.now();
+  if (!A || !S) return false;
+  if (A.on) baOnSeen = now;
+  for (const v of Array.isArray(A.rec) ? A.rec : []) baRecSeen.set(+v, now);
+  if (now - baOnSeen > BA_WAVE_TAIL) return false;
+  const lv = S.lane ? +String(S.h).slice(1) : null;
+  for (const [v, t] of baRecSeen) {
+    if (now - t > BA_WAVE_TAIL) { baRecSeen.delete(v); continue; }
+    if (lv !== null ? v === lv : (st => !!st && +st.track === S.track)(bhVfoStatus(v))) return true;
+  }
+  return false;
+}
+// the store's final from the status (epoch ms; 0 = none)
+function baStFinal() { const f = baHas() ? +bhStatus.audio.final : 0; return Number.isFinite(f) && f > 0 ? f : 0; }   // ms: an answer lost; an answer not all known asked again (doubling)
 function baEnvCap() { return baHas() && +bhStatus.audio.env >= 1; }
 // the strip's subject: {h: the wire's subject ('L<vfo>' or the track), track (the old receiver's line), lane} or null
 function baWaveSubj(t1) {
   const gs = bhGSubj(), lane = bhIsLn(gs) && bhPickSubj() === null;
-  const track = bhAudTrackAt(bhClk.live ? t1 : bhClk.t);
+  let track = bhAudTrackAt(bhClk.live ? t1 : bhClk.t);
+  // (a lane at the present, past what its blocks know yet: the track its VFO is on now - the old receiver's line asks
+  // that track's BRG_AUD_Q; baAudArrives matches the lane's VFO)
+  if (lane && !(Number.isFinite(track) && track > 0)) {
+    const st = bhVfoStatus(+String(gs).slice(1)), L = st && +st.track > 0 ? null : bhLnSel();
+    track = st && +st.track > 0 ? +st.track : L && +L.track > 0 ? +L.track : null;
+  }
   if (lane) return {h: gs, track, lane: true};
   return track !== null && Number.isFinite(track) ? {h: String(track), track, lane: false} : null;
 }
@@ -50289,15 +50320,19 @@ function baWaveDraw(c, g, t0, t1, span) {
   const msPx = (tv - ta0) / m, jHi = Math.floor(tv / msPx), tb = (jHi + 1) * msPx, n = m + 1, ta = tb - n * msPx;
   const col = new Int16Array(n);
   let A = null;
+  // (audio can be arriving for the subject: its tail is asked; else the store's final in the status says how far
+  // the subject is known to have none - nothing asked: baAudArrives)
+  const arr = baAudArrives(S), F = arr ? 0 : baStFinal();
   if (env) {
-    baWaveFeed(S.h, ta0, tv, bhLive(), m);
+    baWaveFeed(S.h, ta0, tv, bhLive(), m, arr);
     A = baWave && baWave.h === S.h && !baWave.stale ? baWave : null;
     if (A && A.err) A = null;
     for (let k = 0; k < n; k++) {
       const hi = tb - k * msPx, lo = hi - msPx;
       // (not known: outside the answer, or wholly past the store's final - an answer's column reaching past the final
       // holds the level of its part before it only: never drawn where the store has not confirmed it)
-      if (!A || lo < A.t0 || hi > A.t1 + 0.5 * A.w || lo >= A.fin) { col[k] = -1; continue; }
+      if (!A || lo < A.t0) { col[k] = -1; continue; }
+      if (hi > A.t1 + 0.5 * A.w || lo >= A.fin) { col[k] = lo >= A.fin && hi <= F ? 0 : -1; continue; }
       let i0 = Math.floor((lo - A.t0) / A.w), i1 = Math.ceil((hi - A.t0) / A.w) - 1;
       if (i1 < i0) i1 = i0;
       i0 = Math.max(0, i0); i1 = Math.min(A.cols - 1, i1);
@@ -50307,7 +50342,7 @@ function baWaveDraw(c, g, t0, t1, span) {
     }
   } else {
     // (an older receiver: where audio was recorded, from the line's source - "level not kept")
-    const D = baLineOf(S.track, ta0, tv, bhLive(), S.lane);
+    const D = baLineOf(S.track, ta0, tv, bhLive(), S.lane, arr);
     col.fill(-1);
     if (D) {
       const put = (r, val) => {
@@ -50316,6 +50351,9 @@ function baWaveDraw(c, g, t0, t1, span) {
       };
       for (const r of D.known) if (r[1] > r[0] && r[1] >= ta && r[0] <= tb) put(r, 0);
       for (const r of D.runs) if (r[1] >= r[0] && r[1] >= ta && r[0] <= tb) put([r[0], Math.max(r[1], r[0] + msPx)], 1);
+      // (nothing arriving: from the known end up to the store's final, none - as the envelope's)
+      const ke = D.known.reduce((x, r) => Math.max(x, r[1]), -Infinity);
+      if (F > ke) for (let k = 0; k < n; k++) { const hi = tb - k * msPx; if (col[k] < 0 && hi - msPx >= ke && hi <= F) col[k] = 0; }
     }
   }
   baWaveG.col = col; baWaveG.msPx = msPx; baWaveG.tb = tb; baWaveG.fr = (tb - tv) / msPx;
@@ -50386,7 +50424,7 @@ function baWaveDraw(c, g, t0, t1, span) {
 // drawn (the receiver answers it "--"). Debounced as the audio line's: nothing per pointer move, wheel step or drag
 // step - asked once the view stood still BA_LANE_DEB (at the latest BA_LANE_MAXW after it began to move); one out at
 // a time, the newest view waits
-function baWaveFeed(h, ta, tb, live, px) {
+function baWaveFeed(h, ta, tb, live, px, arr = true) {
   const A = baWave && baWave.h === h ? baWave : null, w = tb - ta, now = performance.now();
   if (!(w > 0)) return;
   const need = Math.max(20, w / Math.max(1, px));   // ms a device pixel (the store's slot at the finest)
@@ -50397,8 +50435,9 @@ function baWaveFeed(h, ta, tb, live, px) {
   const full = !A || A.stale || ta < A.t0 || A.w > 1.6 * cw || ((A.err || !A.ok) && now - A.at >= (A.gap || BA_WAVE_RE));
   // (past the final: LIVE every BA_LANE_LIVE; a view standing still in PAST with its end past the final - the present
   // in it - every BA_WAVE_PAST, as the history's own refresh)
-  const past = !full && tb > A.fin && now - A.at >= Math.max(live ? BA_LANE_LIVE : BA_WAVE_PAST, A.gap || 0);
-  const out = !full && tb > A.t1;
+  // (only while audio can be arriving for the subject - baAudArrives; else nothing is coming: not asked again)
+  const past = !full && arr && tb > A.fin && now - A.at >= Math.max(live ? BA_LANE_LIVE : BA_WAVE_PAST, A.gap || 0);
+  const out = !full && tb > A.t1 && (arr || !live);
   if (!full && !past && !out) return;
   let q;
   if (full) q = {t0: q0, t1: q1, cols, tail: false};
