@@ -95,6 +95,7 @@ constexpr int OPUS_COMPLEXITY = 3;           // (section 7: CPU) voice at 16 kbi
 constexpr int64_t ENV_PASS_MS = 15;          // (the envelope) the writer's work on the dirty minutes a pass at most ...
 constexpr int64_t ENV_PASS_MAX = 400;        // ... and minutes
 constexpr int64_t ENV_LIVE_MAX = 240;        // a reader makes at most this many dirty minutes itself an answer (the rest "--")
+constexpr int64_t ENV_SEG_MAX = 256;         // (a segmented time axis) segments a BRG_AUD_ENV question may have
 
 #ifdef BAUD_TEST
 int64_t wall_ms() { return test::now ? test::now() : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
@@ -3013,8 +3014,9 @@ std::string status_json() {
         o << (first ? "" : ",") << v;
         first = false;
     }
-    // (the envelope, 2026-12-15: BRG_AUD_ENV - its presence tells a page; the members before it are as they were)
-    o << "],\"dropped\":" << dropped << ",\"err\":\"" << json_escape(err) << "\",\"final\":" << g_final.load() << ",\"env\":1}";
+    // (the envelope, 2026-12-15: BRG_AUD_ENV - its presence tells a page; the members before it are as they were.
+    // 2: BRG_AUD_ENV also with a segment list - a segmented time axis)
+    o << "],\"dropped\":" << dropped << ",\"err\":\"" << json_escape(err) << "\",\"final\":" << g_final.load() << ",\"env\":2}";
     return o.str();
 }
 
@@ -3230,8 +3232,37 @@ bool parse_env(const std::string& cmd, EnvAsk* a) {
         return s.find_first_not_of("0123456789") == std::string::npos && parse_count(s, lo, hi, out);
     };
     int64_t req = 0, t0 = 0, t1 = 0, cols = 0, subj = 0;
-    if (!num(f[0], 0, 0xFFFFFFFFLL, &req) || !num(f[2], 0, INT64_MAX, &t0) || !num(f[3], 0, INT64_MAX, &t1) || !num(f[4], 1, 2000, &cols)) return false;
-    if (t1 <= t0 || t1 - t0 > 400LL * 86400 * 1000 || t1 > (int64_t{1} << 53)) return false;
+    std::vector<std::array<int64_t, 3>> segs;
+    if (!f[2].empty() && f[2][0] == 'S') {
+        // (a segmented time axis, 2026-12-15) S<a_ms>_<b_ms>_<n>,... in place of t0, S in place of t1: at most
+        // ENV_SEG_MAX segments, ascending and not overlapping (touching is fine), each as the uniform form's [t0, t1),
+        // n 1..2000 columns, their sum the cols field
+        if (f[3] != "S" || cmd.size() > 64 * 1024 || !num(f[0], 0, 0xFFFFFFFFLL, &req) || !num(f[4], 1, 2000, &cols)) return false;
+        const std::string& v = f[2];
+        size_t p2 = 1;
+        int64_t sum = 0;
+        for (;;) {
+            if (static_cast<int64_t>(segs.size()) >= ENV_SEG_MAX) return false;
+            std::array<int64_t, 3> x{};
+            for (int k = 0; k < 3; k++) {
+                const size_t e = k < 2 ? v.find('_', p2) : std::min(v.find(',', p2), v.size());
+                if (e == std::string::npos || e == p2 || e - p2 > (k < 2 ? 16u : 4u)) return false;
+                if (!num(v.substr(p2, e - p2), k < 2 ? 0 : 1, k < 2 ? INT64_MAX : 2000, &x[static_cast<size_t>(k)])) return false;
+                p2 = e + 1;
+            }
+            if (x[1] <= x[0] || x[1] - x[0] > 400LL * 86400 * 1000 || x[1] > (int64_t{1} << 53) || (!segs.empty() && x[0] < segs.back()[1])) return false;
+            segs.push_back(x);
+            sum += x[2];
+            if (p2 >= v.size() + 1) break;   // (the last segment ended at the end of the list)
+            if (p2 == v.size()) return false;   // (a trailing comma)
+        }
+        if (sum != cols) return false;
+        t0 = segs.front()[0];
+        t1 = segs.back()[1];
+    } else {
+        if (!num(f[0], 0, 0xFFFFFFFFLL, &req) || !num(f[2], 0, INT64_MAX, &t0) || !num(f[3], 0, INT64_MAX, &t1) || !num(f[4], 1, 2000, &cols)) return false;
+        if (t1 <= t0 || t1 - t0 > 400LL * 86400 * 1000 || t1 > (int64_t{1} << 53)) return false;
+    }
     a->vfo = -1;
     a->track = 0;
     if (!f[1].empty() && f[1][0] == 'L') {
@@ -3246,12 +3277,23 @@ bool parse_env(const std::string& cmd, EnvAsk* a) {
     a->t0 = t0;
     a->t1 = t1;
     a->cols = static_cast<int>(cols);
+    a->segs = std::move(segs);
     return true;
 }
 
 std::string env_head(const EnvAsk& a) {
     std::ostringstream o;
-    o << "{\"brg_aud_env\":{\"req\":" << a.req << ",\"h\":\"" << json_escape(a.h) << "\",\"t0\":" << a.t0 << ",\"t1\":" << a.t1 << ",\"cols\":" << a.cols;
+    o << "{\"brg_aud_env\":{\"req\":" << a.req << ",\"h\":\"" << json_escape(a.h) << "\"";
+    if (a.segs.empty()) {
+        o << ",\"t0\":" << a.t0 << ",\"t1\":" << a.t1;
+    } else {
+        // (a segmented time axis) the segments as asked: [a ms, b ms, n], in their order - in place of t0 / t1
+        o << ",\"seg\":[";
+        for (size_t k = 0; k < a.segs.size(); k++)
+            o << (k ? "," : "") << "[" << a.segs[k][0] << "," << a.segs[k][1] << "," << a.segs[k][2] << "]";
+        o << "]";
+    }
+    o << ",\"cols\":" << a.cols;
     return o.str();
 }
 std::string env_refused(const EnvAsk& a, const std::string& why) { return env_head(a) + ",\"err\":\"" + json_escape(why) + "\"}}"; }
@@ -3277,9 +3319,12 @@ bool in_secs(const std::vector<std::pair<int64_t, int64_t>>& iv, int64_t s) {
 // of the chunks in the view (its own code; a span <= 2000 s at 2000 columns); wider - the minutes' rows (a code a
 // second: at most 60 x the minutes of the view read, whatever the span), the dirty ones made from their chunks here
 // (at most ENV_LIVE_MAX an answer: the rest "--", ok false - the writer is still indexing them)
-std::string env_answer(sqlite3* db, const EnvAsk& a, const std::vector<LanePiece>& pieces, const std::vector<std::pair<int64_t, int64_t>>& unknown_s, bool ok,
-                       bool unreadable, int64_t fin) {
-    const int64_t st0 = steady_ms();
+// (a segmented time axis, 2026-12-15: the columns of one question of [a.t0, a.t1) with a.cols columns - a uniform
+// question's, or one segment's: *okp cleared when a column is not known, *livep the dirty minutes made so far (the
+// bound over a whole question), *res the columns' resolution)
+std::string env_cols(sqlite3* db, const EnvAsk& a, const std::vector<LanePiece>& pieces, const std::vector<std::pair<int64_t, int64_t>>& unknown_s, bool* okp,
+                     bool unreadable, int64_t* livep, int* res) {
+    bool ok = *okp;
     const EnvCols C{a.t0, static_cast<double>(a.t1 - a.t0) / a.cols, a.cols};
     std::vector<uint8_t> val(static_cast<size_t>(a.cols), 0), unk(static_cast<size_t>(a.cols), 0);
     auto mark_unk = [&](double x, double y) {
@@ -3350,7 +3395,7 @@ std::string env_answer(sqlite3* db, const EnvAsk& a, const std::vector<LanePiece
         const bool pr = sqlite3_prepare_v2(db, "SELECT m, lv FROM env_min WHERE track=? AND m>=? AND m<=?", -1, &qm, nullptr) == SQLITE_OK &&
                         sqlite3_prepare_v2(db, "SELECT m FROM env_dirty WHERE track=? AND m>=? AND m<=?", -1, &qd, nullptr) == SQLITE_OK &&
                         sqlite3_prepare_v2(db, ENV_MINUTE_SQL, -1, &qc, nullptr) == SQLITE_OK;
-        int64_t live = 0;   // dirty minutes made here
+        int64_t& live = *livep;   // dirty minutes made here (over the whole question)
         // a minute's codes into the columns (the seconds of the subject's pieces only)
         auto minute = [&](const std::vector<std::pair<int64_t, int64_t>>& iv, int64_t m, const uint8_t* lv, int nlv, bool unknown) {
             for (int s = 0; s < ENV_SECS; s++) {
@@ -3420,9 +3465,55 @@ std::string env_answer(sqlite3* db, const EnvAsk& a, const std::vector<LanePiece
         h += X[v >> 4];
         h += X[v & 15];
     }
+    *okp = ok;
+    *res = static_cast<int>(fine ? FRAME_MS : 1000);
+    return h;
+}
+
+std::string env_answer(sqlite3* db, const EnvAsk& a, const std::vector<LanePiece>& pieces, const std::vector<std::pair<int64_t, int64_t>>& unknown_s, bool ok,
+                       bool unreadable, int64_t fin) {
+    const int64_t st0 = steady_ms();
+    int64_t live = 0;
+    int res = 0;
+    const std::string h = env_cols(db, a, pieces, unknown_s, &ok, unreadable, &live, &res);
     std::ostringstream o;
-    o << env_head(a) << ",\"res\":" << (fine ? FRAME_MS : 1000) << ",\"final\":" << fin << ",\"lvl\":\"" << h << "\",\"ok\":" << (ok ? "true" : "false")
+    o << env_head(a) << ",\"res\":" << res << ",\"final\":" << fin << ",\"lvl\":\"" << h << "\",\"ok\":" << (ok ? "true" : "false")
       << ",\"ms\":" << steady_ms() - st0 << "}}";
+    return o.str();
+}
+
+// (a segmented time axis, 2026-12-15) a segmented question's answer: each segment's columns as env_cols makes the
+// uniform question's of it, the newest segment first (the dirty minutes' bound goes to the newest), joined in the
+// segments' order; per segment its resolution and whether all its columns are known
+std::string env_answer_seg(sqlite3* db, const EnvAsk& a, const std::vector<EnvPart>& parts, bool unreadable, int64_t fin) {
+    const int64_t st0 = steady_ms();
+    const size_t ns = a.segs.size();
+    std::vector<std::string> h(ns);
+    std::vector<int> res(ns, 0);
+    std::vector<char> okv(ns, 0);
+    int64_t live = 0;
+    for (size_t k = ns; k-- > 0;) {
+        EnvAsk s = a;
+        s.segs.clear();
+        s.t0 = a.segs[k][0];
+        s.t1 = a.segs[k][1];
+        s.cols = static_cast<int>(a.segs[k][2]);
+        bool ok = parts[k].ok;
+        h[k] = env_cols(db, s, parts[k].pieces, parts[k].unknown_s, &ok, unreadable, &live, &res[k]);
+        okv[k] = ok ? 1 : 0;
+    }
+    std::ostringstream o;
+    bool all = true;
+    o << env_head(a) << ",\"res\":[";
+    for (size_t k = 0; k < ns; k++) o << (k ? "," : "") << res[k];
+    o << "],\"final\":" << fin << ",\"lvl\":\"";
+    for (size_t k = 0; k < ns; k++) o << h[k];
+    o << "\",\"sok\":[";
+    for (size_t k = 0; k < ns; k++) {
+        o << (k ? "," : "") << (okv[k] ? "true" : "false");
+        all = all && okv[k];
+    }
+    o << "],\"ok\":" << (all ? "true" : "false") << ",\"ms\":" << steady_ms() - st0 << "}}";
     return o.str();
 }
 
@@ -3444,6 +3535,30 @@ bool envelope(const EnvAsk& a, std::vector<LanePiece> pieces, std::vector<std::p
                 }
             }
             reply(env_answer(db, a, pieces, unknown_s, ok, unreadable, fin));
+        };
+    }
+    rd_cv.notify_one();
+    return true;
+}
+
+bool envelope_seg(const EnvAsk& a, std::vector<EnvPart> parts, std::function<void(std::string)> reply, uint64_t page) {
+    if (parts.size() != a.segs.size()) return false;
+    {
+        std::lock_guard<std::mutex> lk(rd_mu);
+        if (!g_running.load()) return false;
+        // (the same queue as the uniform form's: one a page - a segmented question replaces a uniform one and back)
+        if (!rd_envs.count(page)) rd_env_order.push_back(page);
+        rd_envs[page] = [a, parts = std::move(parts), reply = std::move(reply)](sqlite3* db) {
+            const int64_t fin = g_final.load();
+            bool unreadable = false;
+            if (!db) {
+                unreadable = g_running.load() && g_store_gen.load() != 0;
+                if (!unreadable && g_running.load()) {
+                    std::lock_guard<std::mutex> lk2(s_mu);
+                    unreadable = !g_st.err.empty();
+                }
+            }
+            reply(env_answer_seg(db, a, parts, unreadable, fin));
         };
     }
     rd_cv.notify_one();

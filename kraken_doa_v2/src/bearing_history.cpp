@@ -5888,7 +5888,11 @@ struct Worker {
         for (int64_t hi = t1; hi > t0; hi -= slab) {
             const int64_t lo = std::max(t0, hi - slab);
             for (size_t li = 0; li < lanes.size(); li++)
-                for (const auto& [tr, iv] : *lanes[li]) {
+                for (const auto& tiv : *lanes[li]) {
+                    // (named variables, not structured bindings: the lambda below captures them - Apple clang 14 refuses
+                    // a capture of a structured binding)
+                    const int64_t tr = tiv.first;
+                    const std::vector<std::pair<int64_t, int64_t>>& iv = tiv.second;
                     if (!meets_ivs(iv, lo - 60, hi + 60)) continue;
                     bool ar = false, bad = false, lim = false;
                     int64_t from = 0;
@@ -6367,36 +6371,45 @@ struct Worker {
     // the present) - and the spans whose lanes are not known; then the audio store's reader answers
     void lane_env_q(const baud::EnvAsk& a, std::function<void(std::string)> reply, uint64_t page) {
         flush();
-        const int64_t lo = floor_div(a.t0, 1000), hi = floor_div(a.t1 - 1, 1000) + 1, now = now_ms() / 1000;
-        std::vector<baud::LanePiece> pieces;
-        std::vector<std::pair<int64_t, int64_t>> unk;
-        bool ok = true;
-        if (!db.db || !db.lanes_ok) {
-            unk.push_back({lo, hi});
-            ok = false;
-        } else {
-            std::vector<LaneIv> runs = lane_runs(a.vfo, lo, hi);
-            int64_t feed = 0;
-            {
-                std::lock_guard<std::mutex> lk(SH().mu);
-                const bool rec = g_on.load(std::memory_order_relaxed) && !SH().sandbox;
-                auto vt = SH().vfo_track.find(a.vfo);
-                auto sn = SH().vfo_seen_ms.find(a.vfo);
-                if (rec && vt != SH().vfo_track.end() && sn != SH().vfo_seen_ms.end() && steady_ms() - sn->second <= GONE_MS) {
-                    auto it = SH().tracks.find(vt->second);
-                    if (it != SH().tracks.end() && it->second.vfo == a.vfo) feed = vt->second;
-                }
+        const int64_t now = now_ms() / 1000;
+        int64_t feed = 0;
+        if (db.db && db.lanes_ok) {
+            std::lock_guard<std::mutex> lk(SH().mu);
+            const bool rec = g_on.load(std::memory_order_relaxed) && !SH().sandbox;
+            auto vt = SH().vfo_track.find(a.vfo);
+            auto sn = SH().vfo_seen_ms.find(a.vfo);
+            if (rec && vt != SH().vfo_track.end() && sn != SH().vfo_seen_ms.end() && steady_ms() - sn->second <= GONE_MS) {
+                auto it = SH().tracks.find(vt->second);
+                if (it != SH().tracks.end() && it->second.vfo == a.vfo) feed = vt->second;
             }
+        }
+        // the pieces of [t0, t1) ms (a uniform question's, or one segment's - a segmented time axis, 2026-12-15)
+        auto part = [&](int64_t t0, int64_t t1, baud::EnvPart* out) {
+            const int64_t lo = floor_div(t0, 1000), hi = floor_div(t1 - 1, 1000) + 1;
+            if (!db.db || !db.lanes_ok) {
+                out->unknown_s.push_back({lo, hi});
+                out->ok = false;
+                return;
+            }
+            std::vector<LaneIv> runs = lane_runs(a.vfo, lo, hi);
             for (auto& r : runs)
                 if (feed && r.track == feed && r.b >= now - RUN_GAP_S && r.b <= now + 1) r.b = std::max(r.b, now + 1);
             for (const auto& [tr, iv] : lane_by_track(runs, lo, hi))
-                for (const auto& [x, y] : iv) pieces.push_back({tr, x, y});
-            lane_unknown_each(lo, hi, [&](int64_t x, int64_t y) {
-                unk.push_back({x, y});
-                ok = false;
+                for (const auto& [x, y] : iv) out->pieces.push_back({tr, x, y});
+            lane_unknown_each(lo, hi, [out](int64_t x, int64_t y) {
+                out->unknown_s.push_back({x, y});
+                out->ok = false;
             });
+        };
+        if (!a.segs.empty()) {
+            std::vector<baud::EnvPart> parts(a.segs.size());
+            for (size_t k = 0; k < a.segs.size(); k++) part(a.segs[k][0], a.segs[k][1], &parts[k]);
+            if (!baud::envelope_seg(a, std::move(parts), reply, page)) reply(baud::env_refused(a, "the receiver keeps no audio"));
+            return;
         }
-        if (!baud::envelope(a, std::move(pieces), std::move(unk), ok, reply, page)) reply(baud::env_refused(a, "the receiver keeps no audio"));
+        baud::EnvPart p;
+        part(a.t0, a.t1, &p);
+        if (!baud::envelope(a, std::move(p.pieces), std::move(p.unknown_s), p.ok, reply, page)) reply(baud::env_refused(a, "the receiver keeps no audio"));
     }
     // BRG_HIST_ACT of a lane (L<vfo>): BRG_HIST_ACT's answer (binary type 12 sub 4) - vfo -1, track 0; 0:0 its runs' span
     std::string lane_activity(uint32_t req, const Subj& s, int64_t t0, int64_t t1, int rows) {

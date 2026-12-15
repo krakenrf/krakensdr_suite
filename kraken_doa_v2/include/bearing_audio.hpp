@@ -134,6 +134,10 @@ struct EnvAsk {
     int vfo = -1;                // a lane's (L<vfo>: 0..999 - the bearing history refuses those it has no slot for)
     int64_t t0 = 0, t1 = 0;      // ms
     int cols = 0;
+    // (a segmented time axis, 2026-12-15) BRG_AUD_ENV:<req>:<subject>:S<a_ms>_<b_ms>_<n>,...:S:<cols> - each segment
+    // (a, b ms, n columns) answered as the uniform question of [a, b) with n columns; empty: the uniform form. With
+    // segments t0 / t1 are the first a and the last b, cols the sum of the n
+    std::vector<std::array<int64_t, 3>> segs;
 };
 bool parse_env(const std::string& cmd, EnvAsk* a);
 // the answer built on the reader thread (one question a page waits: a newer replaces it - that one gets no answer):
@@ -141,6 +145,15 @@ bool parse_env(const std::string& cmd, EnvAsk* a);
 // ("--"); ok false: the pieces were not all read. false: no audio store thread (reply not called)
 bool envelope(const EnvAsk& a, std::vector<LanePiece> pieces, std::vector<std::pair<int64_t, int64_t>> unknown_s, bool ok,
               std::function<void(std::string)> reply, uint64_t page);
+// (a segmented time axis) a segmented question's parts: one a segment of a.segs, in its order - each what envelope()
+// takes for the uniform question of that segment. One answer; the dirty minutes made by the reader are bounded over
+// the whole question (the newest segments first)
+struct EnvPart {
+    std::vector<LanePiece> pieces;
+    std::vector<std::pair<int64_t, int64_t>> unknown_s;
+    bool ok = true;
+};
+bool envelope_seg(const EnvAsk& a, std::vector<EnvPart> parts, std::function<void(std::string)> reply, uint64_t page);
 // the answer that says the question was refused (a lane without a question slot; a receiver whose audio store is not running)
 std::string env_refused(const EnvAsk& a, const std::string& why);
 

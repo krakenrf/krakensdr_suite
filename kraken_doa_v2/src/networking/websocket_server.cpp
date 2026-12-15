@@ -246,7 +246,7 @@ void bh_audio_question(ClientWS* ws, string_view message) {
 }
 
 // (the envelope, 2026-12-15) BRG_AUD_ENV:<req>:<track | L<vfo>>:<t0 ms>:<t1 ms>:<cols> - the peak of a subject's stored
-// audio per column, answered to the asking page only (one question per page waits - a newer one replaces it); a lane's
+// audio per column (or with a segment list S<a ms>_<b ms>_<n>,...:S in place of t0:t1 - a segmented time axis), answered to the asking page only (one question per page waits - a newer one replaces it); a lane's
 // pieces come from the bearing history's worker first. A malformed question gets no answer
 void bh_audio_env(ClientWS* ws, string_view message) {
     baud::EnvAsk a;
@@ -264,6 +264,14 @@ void bh_audio_env(ClientWS* ws, string_view message) {
     };
     if (a.vfo >= 0) {
         if (!bhist::lane_env(a, reply, serial)) reply(baud::env_refused(a, "the bearing history is not running"));
+        return;
+    }
+    if (!a.segs.empty()) {
+        // (a segmented time axis) a track's segments: each one piece, as the uniform question of it
+        std::vector<baud::EnvPart> parts(a.segs.size());
+        for (size_t k = 0; k < a.segs.size(); k++)
+            parts[k].pieces.push_back({a.track, a.segs[k][0] >= 0 ? a.segs[k][0] / 1000 : 0, (a.segs[k][1] - 1) / 1000 + 1});
+        if (!baud::envelope_seg(a, std::move(parts), reply, serial)) reply(baud::env_refused(a, "the receiver keeps no audio"));
         return;
     }
     const int64_t lo = a.t0 >= 0 ? a.t0 / 1000 : 0, hi = (a.t1 - 1) / 1000 + 1;
