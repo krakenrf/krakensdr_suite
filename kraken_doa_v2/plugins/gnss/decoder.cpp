@@ -116,8 +116,15 @@ public:
     ~GnssDecoder() override {
         // GPS_PROFILE=1: where the time went (offline tests)
         if (getenv("GPS_PROFILE"))
-            fprintf(stderr, "profile: monitor %.2f s, rings %.2f s, tracking %.2f s, acquisition %.2f s (%d searches)\n", cpu_mon_,
+{
+            fprintf(stderr, "profile: monitor %.2f s, rings %.2f s, tracking %.2f s, acquisition %.2f s (%d searches)", cpu_mon_,
                     cpu_push_, rx_.cpu_track, rx_.cpu_acq, rx_.acq_stats.searched);
+            for (int i = 0; i < gnss::NUM_SIG; i++)
+                if (rx_.sig_s_tot[static_cast<size_t>(i)] > 0)
+                    fprintf(stderr, " | %s %.1f ms per s (%.0f ch-s)", gnss::sig_def(static_cast<gnss::Sig>(i)).tag,
+                            1000 * rx_.sig_cpu_tot[static_cast<size_t>(i)] / rx_.sig_s_tot[static_cast<size_t>(i)], rx_.sig_s_tot[static_cast<size_t>(i)]);
+            fprintf(stderr, "\ngovernor: load peak %.2f, slots shed %d (from the fix %d), given back %d\n", gov_peak_, gov_sheds_, gov_shed_fix_, gov_gives_);
+        }
     }
 
     void reset() override {
@@ -185,8 +192,10 @@ public:
                     }
         } else if (key == "cpu") {
             const int c = value.empty() ? 1 : std::clamp(atoi(value.c_str()), 0, 2);
-            rx_.acq_budget = c == 0 ? 700 : c == 1 ? 1500 : 5000;
-            rx_.max_ch = c == 0 ? 8 : c == 1 ? 12 : 16;
+            gov_budget_ = c == 0 ? 700 : c == 1 ? 1500 : 5000;
+            gov_ch_ = c == 0 ? 8 : c == 1 ? 12 : 16;
+            rx_.acq_budget = gov_budget_ * gov_scale_;
+            rx_.max_ch = std::min(gov_ch_, gov_ch_now_ > 0 ? gov_ch_now_ : gov_ch_);
         } else if (key == "zenith") {
             zen_opt_ = value.empty() || value == "auto" ? -1 : std::clamp(atoi(value.c_str()), 10, 90);
         } else if (key == "pos_tol") {
@@ -204,6 +213,9 @@ public:
         run(p, 1, n);
     }
     void process_multi(const kp::cf* const* x, int m, size_t n) override { run(x, m, n); }
+    // samples the host dropped (its pipe was full): the receiver's clock runs on over them and the
+    // channels coast through (Receiver::gap; Receiver::gap_within is where the rest asks)
+    void gap(uint64_t n) override { rx_.gap(n); }
 
 private:
     const std::vector<std::string> COLS = {"Satellite", "State", "C/N0 dB-Hz", "Doppler Hz", "Az °", "El °",
@@ -212,7 +224,13 @@ private:
         bool on_map = false;
         double t_out = -1e9;
         std::string sat;   // its satellite's name
+        bool tracked = false;   // its channel got past the pull-in
+        double lost_t = -1;     // its channel ended then (the row says "lost"; -1: live)
     };
+    // a row whose channel ended says "lost" this long, then goes (the page kept such a row for its
+    // 10 min table_keep as it last was - the roof's G06 "tracking 0.1 dB-Hz", G04 "tracking 48.5" with
+    // no data, G10 "pull-in" for 6 minutes, all lost then); a pull-in that never locked goes at once
+    static constexpr double LOST_ROW_S = 30;
     gnss::Receiver rx_;
     gnss::Monitor mon_;
     // which tuners receive the sky (array.hpp): the monitor, the nulling, the signatures and the
@@ -355,6 +373,160 @@ private:
     }
 
     void run(const kp::cf* const* x0, int m, size_t n) {
+        const double g0 = thread_cpu_s();
+        run_block(x0, m, n);
+        govern(thread_cpu_s() - g0, static_cast<double>(n) / gnss::FS);
+    }
+
+    // ---- the CPU governor ----
+    // The decoder must keep up with real time on the machine it runs on: a Pi 5 with five tuners
+    // at cpu Normal averaged ~75 % of its core and its cold start / reacquisition peaks overran it -
+    // the host then dropped samples (the pipe holds 1 s), every channel lost lock, and the searches
+    // that followed overran it again (a mass loss every 1-3 minutes, no fix kept). Its own CPU time
+    // per second of input (this thread's: the other processes' load doesn't count) over 0.5 s
+    // windows, smoothed; and a gap the host told of (Receiver::gap_within) = it fell behind.
+    // Over GOV_HIGH it sheds, one step per window: the searches' budget (x0.6 down to 10 %), the
+    // second signals (L1C / L1S slot, second-signal checks), the audit searches. Over GOV_TOP (or
+    // behind) then, one every 2 s: a channel NOT in the fix (the weakest), then the searches
+    // altogether, then a satellite IN the fix - the one worth least to the HDOP per CPU second
+    // (Receiver::gov_trim: a C/A satellite costs a quarter of a B1C one), down to GOV_MIN_CH.
+    // Under GOV_LOW it gives back in the opposite order, a step every 2 s - a slot only while the
+    // load with the dearest signal's channel added stays GOV_ROOM under GOV_HIGH (no filling a slot
+    // only to shed it again). GNSS_CPU_SCALE=X multiplies the measured load (a test of a slower
+    // machine on a fast one, with the offline host's --cpu-pace X); GNSS_GOVERNOR=0: off.
+    static constexpr double GOV_WIN_S = 0.5, GOV_HIGH = 0.80, GOV_TOP = 0.90, GOV_LOW = 0.65, GOV_ROOM = 0.05, GOV_MIN_SCALE = 0.1;
+    static constexpr int GOV_MIN_CH = 6;
+    double gov_budget_ = 1500, gov_scale_ = 1, gov_cpu_ = 0, gov_in_ = 0, gov_load_ = -1, gov_up_t_ = -1e9, gov_cut_t_ = -1e9;
+    int gov_ch_ = 12, gov_ch_now_ = 0;   // the option's slots; the governor's (0 = the option's)
+    double gov_peak_ = 0;                // the highest smoothed load (the trace / the summary)
+    int gov_sheds_ = 0, gov_gives_ = 0, gov_shed_fix_ = 0;   // slots taken / given back; taken from the fix
+    const double gov_k_ = getenv("GNSS_CPU_SCALE") ? std::max(0.1, atof(getenv("GNSS_CPU_SCALE"))) : 1.0;
+    const bool gov_on_ = !(getenv("GNSS_GOVERNOR") && std::string(getenv("GNSS_GOVERNOR")) == "0");
+    std::string gov_said_;
+    static double thread_cpu_s() {
+        timespec ts;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        return static_cast<double>(ts.tv_sec) + ts.tv_nsec * 1e-9;
+    }
+    // the HDOP each satellite of the fix is worth (HDOP without it - HDOP): Receiver::fix_worth
+    void set_fix_worth() {
+        rx_.fix_worth.clear();
+        std::vector<const gnss::Meas*> u;
+        for (const auto& q : meas_)
+            if (q.used) u.push_back(&q);
+        auto hdop = [&](size_t skip) {
+            // the geometry's rows: east / north / up unit vector, a clock per group present
+            int col[gnss::NUM_CLK];
+            int nu = 3;
+            for (int g = 0; g < gnss::NUM_CLK; g++) col[g] = -1;
+            for (size_t i = 0; i < u.size(); i++)
+                if (i != skip && col[gnss::clock_group(u[i]->sys)] < 0) col[gnss::clock_group(u[i]->sys)] = nu++;
+            double N[3 + gnss::NUM_CLK][3 + gnss::NUM_CLK] = {};
+            for (size_t i = 0; i < u.size(); i++) {
+                if (i == skip) continue;
+                const double el = u[i]->el * M_PI / 180, az = u[i]->az * M_PI / 180;
+                double h[3 + gnss::NUM_CLK] = {};
+                h[0] = -std::cos(el) * std::sin(az);
+                h[1] = -std::cos(el) * std::cos(az);
+                h[2] = -std::sin(el);
+                h[col[gnss::clock_group(u[i]->sys)]] = 1;
+                for (int p = 0; p < nu; p++)
+                    for (int q = 0; q < nu; q++) N[p][q] += h[p] * h[q];
+            }
+            // Gauss-Jordan: the inverse's first two diagonal entries
+            double A[3 + gnss::NUM_CLK][2 * (3 + gnss::NUM_CLK)] = {};
+            for (int p = 0; p < nu; p++) {
+                for (int q = 0; q < nu; q++) A[p][q] = N[p][q];
+                A[p][nu + p] = 1;
+            }
+            for (int c = 0; c < nu; c++) {
+                int pv = c;
+                for (int r = c + 1; r < nu; r++)
+                    if (std::fabs(A[r][c]) > std::fabs(A[pv][c])) pv = r;
+                if (std::fabs(A[pv][c]) < 1e-9) return 1e3;   // (no fix without it)
+                for (int q = 0; q < 2 * nu; q++) std::swap(A[c][q], A[pv][q]);
+                const double d = A[c][c];
+                for (int q = 0; q < 2 * nu; q++) A[c][q] /= d;
+                for (int r = 0; r < nu; r++)
+                    if (r != c && A[r][c] != 0) {
+                        const double f = A[r][c];
+                        for (int q = 0; q < 2 * nu; q++) A[r][q] -= f * A[c][q];
+                    }
+            }
+            return std::sqrt(std::max(0.0, A[0][nu] + A[1][nu + 1]));
+        };
+        const double h0 = hdop(SIZE_MAX);
+        for (size_t i = 0; i < u.size(); i++) rx_.fix_worth[u[i]->key] = std::max(0.0, hdop(i) - h0);
+    }
+    void govern(double cpu, double in) {
+        gov_cpu_ += cpu;
+        gov_in_ += in;
+        if (gov_in_ < GOV_WIN_S) return;
+        const double l = gov_k_ * gov_cpu_ / gov_in_;
+        gov_cpu_ = gov_in_ = 0;
+        gov_load_ = gov_load_ < 0 ? l : 0.7 * gov_load_ + 0.3 * l;
+        gov_peak_ = std::max(gov_peak_, gov_load_);
+        if (!gov_on_) return;
+        const double t = now();
+        gnss::Receiver::InputGap g;
+        const bool behind = rx_.gap_within(2.0, &g) && g.told;
+        int& chn = gov_ch_now_;
+        if (chn <= 0) chn = gov_ch_;
+        int nf = 0;
+        const int used = rx_.slots_used(&nf);
+        if (gov_load_ > GOV_HIGH || behind) {
+            if (gov_scale_ > GOV_MIN_SCALE + 1e-9) gov_scale_ = std::max(GOV_MIN_SCALE, gov_scale_ * 0.6);
+            else if (!rx_.shed_second) rx_.shed_second = true;
+            else if (!rx_.shed_audit) rx_.shed_audit = true;
+            else if ((gov_load_ > GOV_TOP || behind) && t - gov_cut_t_ >= 2) {
+                gov_cut_t_ = t;
+                if (nf > 0 && used > GOV_MIN_CH) {   // (trim: one not in the fix)
+                    chn = std::min(chn, used) - 1;
+                    gov_sheds_++;
+                } else if (gov_scale_ > 0) {
+                    gov_scale_ = 0;
+                } else if (used > GOV_MIN_CH) {
+                    chn = std::min(chn, used) - 1;
+                    gov_sheds_++;
+                    gov_shed_fix_++;
+                }
+            }
+            gov_up_t_ = t;
+        } else if (gov_load_ < GOV_LOW && t - gov_up_t_ >= 2 && !rx_.gap_within(10.0)) {
+            gov_up_t_ = t;
+            // the dearest signal tracked now (a slot given back may well get one)
+            double dear = 0.010;
+            for (const auto& c : rx_.ch)
+                if (c.st != gnss::ChState::IDLE) dear = std::max(dear, rx_.cost_of(c));
+            const bool room = gov_load_ + gov_k_ * dear < GOV_HIGH - GOV_ROOM;
+            if (gov_scale_ <= 0) gov_scale_ = GOV_MIN_SCALE;
+            else if (chn < gov_ch_ && room) {
+                chn = std::max(chn, used) + 1;   // (a slot the receiver could fill now)
+                if (chn >= gov_ch_) chn = gov_ch_;
+                gov_gives_++;
+            } else if (chn < gov_ch_) {
+                // (held: a slot more could tip it over)
+            } else if (rx_.shed_audit) rx_.shed_audit = false;
+            else if (rx_.shed_second) rx_.shed_second = false;
+            else if (gov_scale_ < 1) gov_scale_ = std::min(1.0, gov_scale_ * 1.25);
+        }
+        rx_.acq_budget = gov_budget_ * gov_scale_;
+        rx_.max_ch = std::min(gov_ch_, chn);
+        rx_.gov_trim = chn < gov_ch_;
+        // (said when the level changes: the debug log; the event log once shedding starts / ends)
+        const std::string lv = gov_scale_ >= 1 && !rx_.shed_second && !rx_.shed_audit && chn >= gov_ch_
+                                   ? ""
+                                   : fmt("searches %.0f %%", 100 * gov_scale_) + (rx_.shed_second ? ", no second signals" : "") +
+                                         (rx_.shed_audit ? ", no audit" : "") + (chn < gov_ch_ ? fmt(", %.0f slots", chn) : "");
+        if (lv != gov_said_) {
+            if (gov_said_.empty()) host.event(fmt("CPU: the decoder needs %.0f %% of real time - it sheds work to keep up (", 100 * gov_load_) + lv + ")", 60.0);
+            else if (lv.empty()) host.event("CPU: back to the full receiver", 60.0);
+            host.log(fmt("CPU %.0f %%: ", 100 * gov_load_) + (lv.empty() ? std::string("full") : lv));
+            gov_said_ = lv;
+        }
+    }
+
+    void run_block(const kp::cf* const* x0, int m, size_t n) {
         if (!started_) {
             rx_.t0_host = host.time() - static_cast<double>(rx_.end()) / gnss::FS;
             started_ = true;
@@ -1119,7 +1291,10 @@ private:
         }
         gnss::Fix f;
         if (!gnss::solve(meas_, rx_.ctx.iu, guess, pg, &f) || f.used < 4 || f.pdop > 50 || !std::isfinite(f.lat)) {
-            if (have_fix_ && now() - rx_.time_of(fix_n_) > 10) have_fix_ = false;
+            if (have_fix_ && now() - rx_.time_of(fix_n_) > 10) {
+                have_fix_ = false;
+                rx_.fix_worth.clear();
+            }
             xc_.no_timing();
             return;
         }
@@ -1141,6 +1316,7 @@ private:
         }
         have_fix_ = true;
         fixes_++;
+        set_fix_worth();
         // the oscillator's offset narrows the search for the other satellites
         if (f.have_vel) rx_.clock_hz = f.drift_hz;
         if (f.excluded)
@@ -1288,6 +1464,8 @@ private:
             // its sub-satellite point: the DF panel compares the bearing with it
             Row& r = rows_[id];
             r.sat = gnss::sat_name(c.key);
+            r.tracked = r.tracked || c.st == gnss::ChState::TRACK;
+            r.lost_t = -1;
             if (sats_map_ && sv && sv->have_pos && !beside_ranging(c)) {   // (one point per satellite)
                 kp::MapPoint p;
                 p.id = id;
@@ -1308,18 +1486,29 @@ private:
             }
         }
         for (auto it = rows_.begin(); it != rows_.end();) {
-            if (!live.count(it->first)) {
-                if (it->second.on_map) host.map_remove(it->first);
-                // (its table row ages out - but a second signal's row renamed, its satellite's ranging
-                // signal lost / back: J02-L1S <-> J02, goes now)
-                if (live.count(it->second.sat)) {
-                    host.table_remove(it->first);
-                    trace_remove(it->first);
-                }
-                it = rows_.erase(it);
-            } else {
+            Row& r = it->second;
+            if (live.count(it->first)) {
                 ++it;
+                continue;
             }
+            if (r.on_map) host.map_remove(it->first);
+            r.on_map = false;
+            // a second signal's row renamed (its satellite's ranging signal lost / back: J02-L1S <->
+            // J02), a pull-in that never locked (a false alarm of the search) and a lost row's time
+            // over: gone now; else the row says "lost" (searched again - the event log tells if found)
+            if (live.count(r.sat) || !r.tracked || (r.lost_t >= 0 && now() - r.lost_t >= LOST_ROW_S)) {
+                host.table_remove(it->first);
+                trace_remove(it->first);
+                it = rows_.erase(it);
+                continue;
+            }
+            if (r.lost_t < 0) {
+                r.lost_t = now();
+                host.table_row(it->first, {it->first + (r.sat[0] == 'S' ? " (SBAS)" : ""), "lost", "", "", "", "", "", "", ""});
+                host.table_detail(it->first, {{"Tracking", "lost - searched again"}});
+                trace_row(it->first, "lost", 0, "");
+            }
+            ++it;
         }
         // per system: GPS and SBAS always, the others when tracked
         std::string per = fmt(" (%.0f GPS", nsys[static_cast<size_t>(gnss::Sys::GPS)]) + fmt(", %.0f SBAS", nsys[static_cast<size_t>(gnss::Sys::SBAS)]);
@@ -1507,7 +1696,9 @@ private:
         }
         int used = 0;
         for (const auto& c : rx_.ch) used += c.st != gnss::ChState::IDLE;
-        s += fmt(" ch %.0f |", used);
+        s += fmt(" ch %.0f", used);
+        if (gov_load_ >= 0) s += fmt(" cpu %.2f", gov_load_) + fmt(" scale %.2f", gov_scale_) + fmt(" slots %.0f", rx_.max_ch);
+        s += " |";
         for (auto it = trace_rows_.begin(); it != trace_rows_.end();) {
             if (now() - it->second.first > 600) {   // (the page's table_keep)
                 it = trace_rows_.erase(it);
@@ -1618,4 +1809,5 @@ KRAKEN_PLUGIN(GnssDecoder,
                .fixed_freq_hz = gnss::L1_HZ,
                .talkers = true,
                .multichannel = true,
-               .tunes = true})
+               .tunes = true,
+               .gaps = true})

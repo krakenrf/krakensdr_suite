@@ -232,7 +232,14 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   released at once, a GEO / second signal past its slots first, then from the
   system most over its share its weakest without an ephemeris, else its
   lowest), + up to 3 SBAS GEOs beside
-  them (never the others' to take, also with every slot busy). With several
+  them (never the others' to take, also with every slot busy; never more than
+  3, never in one of the others - a sky over New Zealand has 7 GEOs above the
+  horizon and they held 4 of the 12 slots while ranging satellites at 47
+  dB-Hz waited; a 4th GEO replaces a silent or 6 dB weaker one, never the
+  one whose corrections the fix uses). A ranging satellite that gives the
+  fix nothing - its ephemeris says unhealthy, or it has decoded no time in 60
+  s of tracking - gives its slot to a ranging one found; an unhealthy one
+  takes only a free slot. With several
   systems each keeps up to its share - the slots over the systems with a
   satellite tracked (a system searched where none is in view takes none): a
   system under its share takes the slot of one without an ephemeris, else the
@@ -262,6 +269,45 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   windows hold no bit edge sums the most (tried every 200 ms over up to 3 s of
   the prompts since the phase lock, the same phase three times). Counting 1
   ms sign changes - the usual way - fails under ~38 dB-Hz.
+- **Gaps in the input** (the host dropped samples: the plugin fell more than
+  the pipe's 1 s behind - a starved CPU). kraken_doa tells the plugin how many
+  (SDK *Gaps in the stream*); the receiver's clock runs on over them and every
+  channel coasts through - code by its rate, carrier by its frequency, the
+  symbol clock by its epochs, whole epochs at once - instead of splicing the two
+  sides together (that cost every channel its lock at once: the Pi 5's live
+  run lost 24-66 satellites at each of its drops). Measured on the roof's 200 s
+  capture with the offline host's `--gaps` (cuts at 40 / 65 / 90 / 115 / 170 s,
+  0.05 / 0.5 / 2 / 5 / 0.2 s long), seconds until each satellite of the fix is
+  in it again: before, the 2 s cut cost every one 10 s and the 5 s cut 12-13
+  s, two satellites didn't come back; now every one is back, after the 0.05 /
+  0.2 / 0.5 s cuts all within 1 s, after the 2 s cut 8 of 10 at once (G02 2 s,
+  G16 16 s), after the 5 s cut 7 of 11 at once and 4 GPS satellites after 12
+  s (their subframes found again). Cut
+  5-50 ms at 5 a second for 30 s: the fix in 21 of 26 s, 5.0 satellites (10 of
+  26, 2.3 before); at 20 a second for 60 s (21 s of 60 cut): 17 of 38 s (0
+  before). A gap upstream of the host (heimdall's) isn't told: three or more
+  satellites lost within one loss window count as one (`gap_within`, the
+  monitor's and the spoofing checks' question "was there a gap lately").
+- **CPU governor**: the decoder keeps up with real time on the machine it
+  runs on. Its own CPU time per second of input (0.5 s windows, smoothed) over
+  80 % - or a gap the host told of - sheds work one step per window: the
+  searches' budget first (x0.6, down to 10 %), then the second signals (the
+  L1C / L1S slot, the second-signal checks), then the audit searches. Over
+  90 % (or behind) then one step every 2 s: a channel not in the fix (the
+  weakest), then the searches altogether, then a satellite in the fix - the
+  one worth least to the fix per CPU second: what each signal's tracking
+  costs is measured as it runs (C/A ~10 ms per second of signal on this
+  desktop, Galileo E1 ~25, B1C / L1C ~34), what each satellite is worth is
+  the HDOP without it minus the HDOP - so a C/A satellite stays before a B1C
+  one unless the B1C one holds the geometry up (down to 6 slots). Under 65 %
+  for 2 s it gives them back in the opposite order - a slot only while the
+  load with the dearest signal's channel added stays 5 % under the 80 % (no
+  slot filled only to be shed again). The event log
+  says when it starts and ends ("CPU: the decoder needs 92 % of real time - it
+  sheds work to keep up"), the debug log each step, `GNSS_TRACE` the load.
+  `GNSS_GOVERNOR=0` turns it off (offline comparisons); `GNSS_CPU_SCALE=X`
+  multiplies the measured load (a slower machine on a fast one - with the
+  offline host's `--cpu-pace X`).
 
 ### False locks (one watchdog for every signal)
 
@@ -2316,6 +2362,35 @@ points (G05-L1C, J02-L1S ...) hidden beside their satellites; Δ pos (DF
 bearing - the bearing to the sub-satellite point) within 0.6° on every
 system's clean scene below 65° elevation (2.3° on the 3-antenna Galileo
 scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
+
+### Slots, rows, gaps, CPU (2026-12-16, the roof's real sky)
+
+- **Self-test "slot rules"** (`GNSS_SELFTEST=1`): 1200 skies drawn from the
+  envelopes of real ones - the roof (GPS 8-10 at 33-48 dB-Hz, Galileo 6-8 at
+  33-52, B1C 6-7 at 33-40, QZSS 2-4, SBAS 3-7 GEOs, now and then an unhealthy
+  satellite), a poor sky (5 satellites, 28-40), GPS + SBAS alone, an outage
+  (every channel lost, the sky found again), a jammer (half the sky 10 dB down)
+  - at 8 / 12 / 16 slots; every satellite found goes through room_for and
+  slot_for. Invariants: S1 GEOs never past GEO_SLOTS, the others never past
+  max_ch; S2 a ranging satellite found while a slot gives the fix nothing
+  (unhealthy, no data time in 60 s, a second signal past its slots) gets one,
+  never by dropping a healthy satellite with an ephemeris; S3 an unhealthy one
+  takes no one's slot; S4 a GEO never takes a ranging satellite's slot nor the
+  correcting GEO's; S5 a satellite given a slot was searched. Mutants it
+  catches (each one rule broken): a GEO in a regular slot (S1), an unhealthy
+  newcomer taking slots (S3), useless channels kept (S2), the correcting GEO
+  replaced (S4), room_for refusing a free GEO / second-signal slot (S5), a GEO
+  as a ranging newcomer's victim (S1).
+- **200 s roof capture** (one antenna, cpu Normal, GNSS_GOVERNOR=0): fix 6.7 ->
+  9.1 satellites on average (11.6-11.9 from 120 s on; B1C 2.6-3.0 and
+  Galileo 2.0 in it, before none / 1.0), HDOP median 1.41 -> 1.16, SBAS rows 7
+  -> 3, first fix 24 s both, the fix's distance from the station median 131 ->
+  134 m; no satellite of the old fix missing.
+- **Time to data** (frame sync to the satellite's time, the rows' first
+  "data"), 200 s capture at cpu 0 / 1 / 2: GPS median 8-22 s, max 46 s (35-40
+  dB-Hz); Galileo 9-10 s, max 13 s; B1C 20-35 s; QZSS 10-11 s - DEAD_MS (60 s
+  without the time = gives the fix nothing) is above every one of them.
+- **Gaps** and the **CPU governor**: *Weak signals* above.
 
 ## Limits
 
