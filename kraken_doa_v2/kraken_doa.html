@@ -43696,8 +43696,9 @@ function bhLnAsk() {
   if (sq) {
     // (Bearing colours: the lanes' bearings on the segment list too - P<frame>, the segments' columns as act's)
     const pkQ = bhLnPkQ(sq.segs[sq.segs.length - 1].b - sq.segs[0].a), pkf = pkQ ? BH_FRAME_CODE[bhLiveFrame()] : -1;
-    bhLn.fly = {req: ++bhLn.req, at: now, t0: sq.segs[0].a, t1: sq.segs[sq.segs.length - 1].b, cols: sq.n, sg: sq, pkf, pkQ, askR: bhNow()};
-    bhLn.at = now; bhLn.tat = now;   // (the tail's clock from the view's question: none within bhLnTailEvery of it)
+    const same = bhLnSameView();
+    bhLn.fly = {req: ++bhLn.req, at: now, t0: sq.segs[0].a, t1: sq.segs[sq.segs.length - 1].b, cols: sq.n, sg: sq, pkf, pkQ, askR: bhNow(), same};
+    bhLn.at = now; if (!same) bhLn.tat = now;   // (the tail's clock from a NEW view's question: none within bhLnTailEvery of it)
     bhLn.sent++;
     send(`BRG_HIST_LANES:${bhLn.req}:${sq.s}:S:${sq.n}` + (pkQ ? ':' + pkQ : ''));
     return;
@@ -43706,8 +43707,9 @@ function bhLnAsk() {
   if (!(b > a)) return;
   // (Bearing colours: every lane's bearings with the lanes - P<frame>, the graph's frame; never a question of its own)
   const pkQ = bhLnPkQ(b - a), pkf = pkQ ? BH_FRAME_CODE[bhLiveFrame()] : -1;
-  bhLn.fly = {req: ++bhLn.req, at: now, t0: a, t1: b, cols, pkf, pkQ, askR: bhNow()};
-  bhLn.at = now; bhLn.tat = now;   // (the tail's clock from the view's question: none within bhLnTailEvery of it)
+  const same = bhLnSameView();
+  bhLn.fly = {req: ++bhLn.req, at: now, t0: a, t1: b, cols, pkf, pkQ, askR: bhNow(), same};
+  bhLn.at = now; if (!same) bhLn.tat = now;   // (the tail's clock from a NEW view's question: none within bhLnTailEvery of it)
   bhLn.sent++;
   send(`BRG_HIST_LANES:${bhLn.req}:${a}:${b}:${cols}` + (pkQ ? ':' + pkQ : ''));
 }
@@ -43778,6 +43780,15 @@ function bhLnTailEvery() {
   const A = bhLn.ans;
   if (!A || !(A.cols > 0)) return BH_LN_TAIL;
   return Math.max(BH_LN_TAIL, 1000 * (A.sg ? A.sg.segs[A.sg.segs.length - 1].w : (A.t1 - A.t0) / A.cols));
+}
+// the lanes' view as a question's: following the present or its end, the span, the plot's width (the layout; not the
+// columns asked, which Hide silence's pieces move), Hide silence and its join gap, the graph's subject - one asked again
+// with all of them the same (Hide silence's re-ask in LIVE) is the SAME view: it does not restart the tail's clock
+// (bhLnAsk) nor drop the tail (bhOnLanes)
+function bhLnSameView() {
+  const [, t1, span] = bhRange(), g = bhGeom(), k = [bhLive() ? 'L' : Math.round(t1), Math.round(span), Math.round(g.R.x1 - g.R.x0), bhSilOn() ? 1 : 0, bhUi.silg, bhGSubj()].join(':'), same = bhLn.vk === k;
+  bhLn.vk = k;
+  return same && bhLive();
 }
 function bhLnTailOn() { return bhLive() && !!bhLn.ans && !document.hidden; }
 function bhLnTailAsk() {
@@ -43858,7 +43869,11 @@ function bhOnLanes(m) {
   // graph's rows, from there on - BH_LT_LAG)
   bhLn.ans = {req: m.req, t0, t1, q1: f.t1, cols, from: Number.isFinite(+m.from) ? +m.from : t0, cut: !!m.cut, ok: m.ok !== false, lanes, earlier: E, got: performance.now(), now: bhNow(), sg, pkf, pkq: f.pkf, pkQ: f.pkQ,
               fin: Math.min(t1, Number.isFinite(f.askR) ? Math.floor(f.askR - BH_LT_LAG) : t1)};
-  bhLn.tail = null; bhLn.timg.clear(); bhLn.tfly = null;
+  // (a re-ask of the SAME view following the present - Hide silence's when its stretches change: the tail merged for
+  // the columns this answer does not reach is kept, and one out goes on; a new view's drops them)
+  const OT = bhLn.tail;
+  if (f.same && OT && bhLive() && OT.t1 > t1) bhLn.timg.clear();
+  else { bhLn.tail = null; bhLn.timg.clear(); bhLn.tfly = null; }
   for (const l of lanes) if (!l.now) bhLn.seen.add(l.vfo);
   bhLn.err = '';
   bhLn.img.clear();

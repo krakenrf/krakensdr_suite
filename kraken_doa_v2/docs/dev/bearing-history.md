@@ -6394,7 +6394,10 @@ the lanes' answer and the graph's live tail, its strip plain there.
 - **F-A.** `bhLnTailAsk` (a 250 ms tick) asks only the TAIL in LIVE: from the first column the page does not have final
   (the answer's or the tail's `fin`) to the present. It asks at most every `bhLnTailEvery()` - `BH_LN_TAIL` (5 s), or one
   column of the lanes' answer when that is wider (a 24 h view: ~200 s; the stale rule's allowance follows it) - and
-  never within that of a view question (`bhLnAsk` restarts its clock: `bhLn.tat`), on a fixed grid of whole seconds: the
+  never within that of a NEW view's question (`bhLnAsk` restarts its clock: `bhLn.tat`; `bhLnSameView`: the end or
+  following the present, the span, the plot's width (the layout), Hide silence and its join gap, the graph's subject - a re-ask of the same view,
+  Hide silence's ~30 s one in LIVE, neither restarts the clock nor drops the tail merged past its answer's end: that
+  had a lane's newest columns ~9 s old), on a fixed grid of whole seconds: the
   store's row while the answer's columns are at most 3 s, else about the answer's column.
   - Form: a receiver with the axis gets one segment `S<a>_<b>_<n>:S:<n>`; an older one gets the uniform form, at least
     16 columns (begun earlier to have them).
@@ -10323,5 +10326,9 @@ tail) + tl-silence-s3 (3446f0b7, docs), and on the merged page:
   `t_tcad.py` 1 -> 9 of 9; ue/tk's `t_nok` 8 -> 9 of 9 ("24 h view: no lanes question within 12 s"); `t_tail` 9 of 9
   off and on.
 - **(c)**: "hides" only in a hidden break. `t_navj.py` 3 -> 5 of 5.
+- **The same view's re-ask** (the coordinator's decision): (b) only for a new view (`bhLnSameView`). `t_age7.py` (D1's
+  newest coloured pixel sampled every second for 80 s, 600 s and 120 s views, Hide silence on) before 1 of 3, after 3
+  of 3 (off 3 of 3); `t_tail` on 7 -> 9 of 9 (off 9); `t_tcad` 9 of 9 (its clock check counts only a NEW view's
+  question, timed by the page's own ask time); `t_redge` 10 of 10 both.
 - **The right end of the lane rows** (the coordinator's acceptance finding): `t_redge.py` (0.25 / 0.6 / 1.3 s a pixel,
   D0 selected, D1 / D3, Hide silence off and on) before 1 of 10 both, after 10 of 10 both.
