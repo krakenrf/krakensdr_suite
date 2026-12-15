@@ -5627,7 +5627,8 @@ and a second early every ~11 s. What moves when in LIVE now:
   check) steps on whole fractions of the receiver's second: every part (graph and its tail, ruler, lanes, sub-lanes,
   audio line, retune lines) is drawn in one `bhDraw` - all with the same present - when the present moved a device
   pixel (`bhPxSec`; at most 10 a second, at least once a second while a pixel is under a second) or live data came
-  (`bhTick.dirty`, at most `BH_TICK_DATA` 0.25 s later); the clock's text on each new second of this computer's clock
+  that can change a pixel (`bhTick.dirty`, at most `BH_TICK_DATA` 0.25 s later: `bhLtCan` - the graph's live tail
+  built from the frames, or Hide silence's live runs; a 30-day view's minute rows wait for the pixel step); the clock's text on each new second of this computer's clock
   (`bhTime` shows it; its seconds are not the receiver's). Nothing runs while the
   window is closed, the tab hidden, a file or the past is shown or the view is held (`bhTickOn`); shown again, it
   draws at once. The questions are unchanged (the histogram's refresh every 5 s, the lanes' once a minute).
@@ -5640,7 +5641,8 @@ and a second early every ~11 s. What moves when in LIVE now:
   encoding), a recording receiver, the answer's frame. The peak line and the selected lane's brightness take the same rows. `t_lt_true.py` holds them
   against the receiver's own rows.
 - The sub-lanes' newest ticks (`bhLtIdSample`): the map's talkers (2 Hz, age <= 1 s) for the live VFO, as seconds
-  after the traces answer's time (`BH_LT_ID_LAG` 10 s back), until the next traces answer holds them.
+  after the traces answer's time (`BH_LT_ID_LAG` 10 s back), until the next traces answer holds them. Bounded: every
+  ID's seconds older than 120 s dropped at each sample, an empty entry deleted.
 - (Merged with tl-wave: the audio line is the waveform strip above the lane - bearing-audio.md "The waveform strip",
   LIVE. A receiver with the envelope: the strip's own `BRG_AUD_ENV` tail past its final every 1 s, drawn by this
   cadence's `bhDraw`; an older receiver: the line's source below, unchanged.)
@@ -6331,7 +6333,10 @@ hidden (one long heard stretch, or the button off): the old formulas, the same p
 **Columnar questions.** `bhSilSegs(A, maxN, px, unit, rowS)` turns the shown stretches into a segment list: `n` of a
 segment = its share of the pixels, never more than its rows (`bhRowS()`: the status' `interval_ms`) - a column finer than
 a row holds a value only where a row's time falls (every lane a comb of 1 px stripes). The same rule with Hide
-silence off: `bhLnColsOf()` asks at most one lane column a row. The answers are split per segment (`bhSegSplit`,
+silence off: `bhLnColsOf()` asks at most one lane column a row - but never under 16 columns, the receiver's uniform
+form's minimum (fewer get no answer): a column narrower than a row is then drawn from the row's time (`bhLnImg`: a
+recorded-not-heard column takes the heard column it follows within a row - a heard row across all its pixels, no
+comb). The segmented form has no minimum; it is asked only with this connection's status (`bhSilCap`). The answers are split per segment (`bhSegSplit`,
 `bhOnSeg`, `bhSegWrap`) and blitted per piece (`bhAxBlit`); act / aud / pk come concatenated in segment order.
 The envelope (`baWaveAskS` / `baWaveFeedS`): ms segments at device pixels, its tail asked only while audio can arrive
 (`baAudArrives`), else filled to the status' final (`baStFinal`).
@@ -6339,6 +6344,13 @@ The envelope (`baWaveAskS` / `baWaveFeedS`): ms segments at device pixels, its t
 **The break.** Drawn the same through the plot, ruler, lanes, sub-lanes and strip (`bhSilBreaksDraw`); hover:
 "4 min 12 s not heard · 12:03:10 – 12:07:22"; a press puts the playhead at the start of the next stretch
 (`bhSilBrkPress`). Another lane's activity inside a hidden stretch is hidden with it (the title says so).
+
+**Whose runs.** The axis is laid out only from the runs of the graph's subject on this connection (`bhSilAns`): another
+subject's are kept drawn only while the subject's runs are on their way (no flash) or, after a reconnect, until its
+status came; refused or lost (`bhSil.err`), the uniform axis - and nothing columnar is asked on a kept layout.
+
+**Left / Right** step one column of the SHOWN axis (`bhSilColStep`: the segmented histogram's column there); past a
+stretch's end the first column of the next stretch (Left: the last column of the one before) - never into a break.
 
 **The clock stays real time.** Scrub, Shift+drag ranges (the bar's real duration), next / previous heard, Mark all,
 go-to: a time in a hidden stretch puts the playhead on the break and says "Nothing heard then". Playing crosses a break
@@ -10120,3 +10132,39 @@ the store's rows - `bhLnColsOf` and `bhSilSegs` now never ask more columns than 
 asked every second (the receiver's final follows the present) - `baWaveSCovers` takes cover only up to what was
 answered; (3) ID traces asked again after each list answer in LIVE (the segmented traces' view a moment later than
 the list's) - compared within a row now. Not done: `ue/tk` / `wfk` suites other than the ones above were not rerun.
+
+### The page review's findings (2026-12-15; work order TL_PAGEFIX, from a4d5c6a5 tl-silence-s1)
+
+An independent review of the four features (LIVE on one cadence, the waveform strip, bearing colours, Hide silence)
+found ten defects; each fixed in its own commit on `tl-pagefix` with a test that fails on a4d5c6a5 (fake receiver,
+headless Chromium; scripts in the job's scratch `uh/t/`). Before -> after:
+1. `baWaveFeed`: the uniform envelope asked 2001 columns (any plot over ~1333 device px) and over 400 days (a view over
+   ~266 days); a 400-day view's lanes' hull was 400 days + 1 s (`BH_MAX_SPAN` now 400 days less 2 s); a lost envelope
+   question - and the one waiting behind it - was never asked again. `t_caps.py` (every question the timeline sends over
+   random views x 1600 / 3400 max / 2400 dpr 2, Hide silence on and off, LIVE and PAST, against the receiver's parsers):
+   7 -> 12 of 12.
+2. `bhAxOf`: another subject's / connection's runs laid out the axis (the old lane's breaks over the new one, the
+   segmented questions on its list, an untrue title). `bhSilAns`. `t_subj.py` 5 -> 10 of 10.
+3. `bhLnColsOf`: the uniform lanes' question under 16 columns with "Rows every" >= 7.5 s (no answer, on every
+   receiver); no comb (`bhLnImg`). `t_lncols.py` 2 of 7 -> 12 of 12.
+4. `bhLtIdSample`: the sub-lanes' live ticks grew without bound (6 simulated hours: 2,160 IDs, 258,540 s -> 24, 1,571).
+   `t_ltid.py` 2 -> 4 of 4. The other stores the LIVE tick feeds are bounded (the commit says by what).
+5. `bhClockKey`: Left / Right with Hide silence stepped the uniform bin (8 s, 42 px, into a break). `bhSilColStep`.
+   `t_arrow.py` 2 -> 7 of 7.
+6. `bhOnBinary`: every live frame redrew the whole timeline (30 days: 44 draws in 10 s with frames, 4 without -> 4 and
+   4). `bhLtCan`. `t_tick.py` 2 -> 3 of 3; ua's `t_live_fb.py` 18 of 18.
+7. Reconnect: the envelope asked on the previous connection's status. `baEnvCap` / `baEnvShown`, the segmented Q / IDT
+   with `bhSilCap`. `t_recon.py` 4 -> 9 of 9.
+8. The two envelope forms' in-flight flags: a toggle with one out cost 5 s. `t_toggle.py` 5 -> 7 of 7 (0.36-0.41 s).
+9. `bhSilLiveRuns` cached without the join gap. `t_gap.py` 3 -> 4 of 4.
+10. Dead code: `bhYOfF` removed (found mechanically; `bhLtNewest` / `bhLtIdNewest` are the LIVE measures' hooks).
+    `t_dead.py` 0 -> 1 of 1.
+The suites on the tip: ue's t_core 27/27, t_axis11 18/18, t_bcsil 8/8, t_clock 8/8, t_live 8/8, t_old 7/7, t_offpix
+20/20; ud's t_bc 90/90, t_off 13/16 - its three misses are finding 1's fix itself: at 2560 x 1440 ratio 2 the base page
+asked the envelope with 2001 columns (the real receiver does not answer that; the fake did), the fixed page 2000 - other
+columns, so the strip's pixels (only those, rows 1912-1979) differ; a4d5c6a5 16/16; ub's t_wave 85/90 - the five misses
+("the DRAWN strip agrees with its columns") are a4d5c6a5's too (the same counts: its pixel reader expects the strip's
+own purple, Bearing colours on colours it); ua's t_live_fb 18/18.
+Not run: ua/L's `t_live.py` (it analyses runs measured on a real build with the fake heimdall - no build was made);
+the hardware.
+

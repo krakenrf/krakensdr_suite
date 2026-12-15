@@ -1506,7 +1506,17 @@ audio line under the selected lane (one place for the audio on the timeline).
   with a back-off (1 s doubling to 8 s) while the answer is not all known.
   Debounced as the line was (`BA_LANE_DEB` 300 ms, at most `BA_LANE_MAXW` 1 s
   after the view began to move); one out at a time (lost after 5 s), the
-  newest view waits.
+  newest view waits. Within the receiver's caps (`parse_env`: at most 2000
+  columns, at most 400 days - anything else gets NO answer): the margins
+  shrink to the 400-day hull less two columns of aligning (the older first;
+  a view longer than that its newest part), the columns widen when aligning
+  the first column made one more than 2000. A question lost (no answer in 5 s)
+  is asked again by itself, one per 5 s (`baWaveLostT`: the question waiting
+  behind it too). The uniform and the segmented form (Hide silence) share the
+  receiver's one waiting question a page: sending either clears the other's
+  in flight. After a reconnect nothing is asked before the new connection's
+  status (`baEnvCap`: `bhIdCapKnown()`; `baEnvShown` what is drawn).
+  (The page review's findings, 2026-12-15: bearing-history.md's test history.)
 - **LIVE** (merged with the timeline's one cadence, bearing-history.md "LIVE:
   one cadence"): the strip has NO timer of its own - `bhLiveTick`'s `bhDraw`
   draws it with the graph's own view end, from the cached answer. Its pixels
