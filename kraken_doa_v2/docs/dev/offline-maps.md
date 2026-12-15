@@ -204,8 +204,10 @@ would give the station's whereabouts away) nor disturb a save through
 - `GET /maptiles_missing/<set>?area=<id>&max=<1..2000>&who=<1-32 of [A-Za-z0-9]>`
   -> `{"total":T,"done":D,"missing":[[z,x,y],...]}`: the area's tiles the
   set does not hold yet, lowest zoom first (then y, then x), at most `max`.
-  `who` names the page that is saving (required: 400 without); while another `who` was active on
-  the area in the last 15 s: 409 (one page saves an area at a time).
+  `who` names the page that is saving (required: 400 without); while
+  another `who` was active on the SET - any of its areas - in the last
+  15 s: 409. One page saves from a source at a time, whatever the tab or
+  device: the source's pace is kept per receiver, not per tab.
 - `POST /maptiles_upload/<name>.mbtiles` (the raw file as the body, a
   length required): stored under a temporary name in `offline_maps/`,
   checked (an SQLite file with `metadata` and `tiles`, a raster `format`),
@@ -306,7 +308,44 @@ again, and after 5 failures in a row pause with the reason; a CORS failure
 on the first tiles -> stop ("this tile server does not let a page read its
 tiles (CORS)"). From the receiver: 507 -> stop (no space), 401 -> the token
 prompt, 503 -> wait and retry, 409 on `missing` -> "another page is saving
-this area".
+from this source".
+
+Rules added by the review (2026-12-16):
+- **The gate is decided on the address the browser will really ask.**
+  Every tile URL, fully expanded (`{key}`, `{s}` and all), is parsed with
+  the browser's own `URL` parser - the one `fetch` uses - and its
+  `hostname` (lower case, a trailing dot dropped) is checked against the
+  hosts that forbid saving, by registrable domain and every subdomain
+  (the providers' aliases too: `osm.org`, ...). A hand-written host
+  pattern is not a gate (the first one was passed by a backslash, a
+  percent-encoded dot, a full-width letter). The check runs when Save is
+  offered, when the area is made, and before every single request.
+  Requests are made with `redirect: 'error'`: a server that passes
+  requests on is not followed (it could lead to a forbidden host), the run
+  stops and says that the final address is needed. This gate stops
+  mistakes and casual misuse; an address literal or a private proxy of a
+  forbidden source is the user's own breach, and the Custom tip says whose
+  terms apply.
+- **One run per source**: the receiver's 409 keeps a second tab or device
+  off the same set; a page makes its `who` anew when it is a copy of a tab
+  that is still open (a duplicated tab copies `sessionStorage`), and a
+  copy never resumes a run by itself.
+- **A tile the source will not give does not hold the run**: any other
+  answer (400, ...) or a failure that repeats on the same tile 3 times
+  sets that tile aside for this run; the wait after a failure is that
+  tile's own, only 429 / 503 / network failures (the source asking for
+  less) hold every start. The run ends "n tiles the source would not give
+  (HTTP 400)" with the area incomplete and Resume to try again; such a
+  tile never becomes a no-tile mark. A request without an answer in 30 s
+  counts as a network failure.
+- **The per-source area limit holds at Resume too**: an area larger than
+  the shown source allows (made elsewhere) is not resumed from it.
+- A saving run belongs to the source it started from (provider, and for
+  Custom the template's hash), not to the layer shown: looking at a saved
+  layer does not pause it; changing the provider or the template does.
+- Only a managed set is merged with the built-in layer of the same id; a
+  file set named like one is a `saved:` row of its own with its own
+  credit.
 
 **Which sources** (`offline` on a provider in `MAP_PROVIDERS`; absent = not
 allowed, with the provider's reason):
