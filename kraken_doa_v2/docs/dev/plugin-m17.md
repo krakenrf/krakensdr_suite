@@ -571,7 +571,9 @@ the IQ library (`~/krakensdr_iq_library`) and its result here.
 
 ### A user's DM32 (Lyra firmware) recordings, 2026-12-07
 
-Private (not in the library): 2.4 MS/s cu8, one antenna, 146.55 MHz, the
+Submissions kept in the IQ library's `m17/` and `dstar/` folders (private
+content, not catalogued; short names = the four characters after the date
+in the submission's id): 2.4 MS/s cu8, one antenna, 146.55 MHz, the
 signal ~-0.1 kHz off the centre (`--offset -100`). `m17_3c69` (decoder =
 M17, reported "audio OK but extremely low level compared to other digital
 modes from same radio") and `m17_ca69`, one stream each; `dstar_30ca` is
