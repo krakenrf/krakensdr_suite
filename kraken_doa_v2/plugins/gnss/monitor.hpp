@@ -187,13 +187,14 @@ private:
     int start_n_ = 0;          // evaluations in a row with a kind (START_N)
     // the power step check (sky()): the C/N0 samples of the last seconds; the kind's run - its
     // first evaluation, its windows' power; the check's state: 0 none, 1 hidden while it is
-    // decided, 2 decided (shown as before); its reference (per signal, before the run)
+    // decided, 2 decided (shown as before), 3 the slow check (hidden); its reference (per signal, before the run)
     std::deque<std::pair<double, std::vector<std::pair<int, double>>>> sky_;
     double run_t0_ = -1;
     std::vector<double> run_pm_;
     int step_st_ = 0;
     double step_t_ = -1;
     std::vector<std::pair<int, double>> step_ref_;
+    std::vector<std::pair<int, double>> slow_ref_;   // the slow check's reference (state 3: GAIN_SLOW_*)
     int relearns_ = 0;
     bool jam_told_ = false;   // this interference's "⚠ JAMMING" event was sent
     double t_now_ = 0;

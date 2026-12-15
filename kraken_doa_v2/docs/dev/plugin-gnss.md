@@ -300,6 +300,19 @@ to the other files in this folder (index: `README.md` here, or the table in
   table row `J02`, also on its second signal alone; a second signal's own
   row `G05-L1C` / `J02-L1S` exists only beside its ranging one and has no
   point) + the fix
+- The tracking tuner (receiver.cpp `trk_ant_`, `trk_order`, `trk_move`;
+  2026-12-16): `push()` tracks `xs[trk_ant_]` (was `xs[0]`). The nulling
+  needs that tuner in the array (`k0`), takes `e0` there and keeps its
+  gain and phase. At the first covariance (`cov_update`) it is CH0 unless
+  the strongest diagonal is > 2x CH0's. In `acquisition()`, with no array
+  set and no channel out of IDLE after `acq_stats.passes` grew by
+  `lists_.size()` since the last move, it moves to the next by power,
+  round robin; the first such move is a note (`trk_said_`). `set_array`
+  moves it off a tuner the array leaves out, to the strongest receiving
+  one (a note), and clears `acq_buf_`. The gate's dead-antenna variant
+  (L1-spoof-all, CH0 + CH4 replaced by noise -8.5 dB) tracked nothing
+  before. The roof capture with CH0 and CH2 swapped tracked nothing before.
+  With CH0 alive the output is identical (decode time aside).
 - The array = the tuners that receive the satellites (`array.cpp`, 2026-12-16;
   README *Which tuners receive*). The roof Pi had one L-band patch on CH0 of
   a 5-tuner KrakenSDR in coherent mode, and that gave SPOOFING LIKELY
@@ -415,10 +428,22 @@ to the other files in this folder (index: `README.md` here, or the table in
   102-103 s with no interference event; before, they read "wideband noise"
   or "JAMMING +17.4". Noise +3 / +6 / +10 dB and the ramp are reported at
   103 / 103 / 101 / 113 s, as before (a loss confirms from the first sample
-  after the run began; only the gain waits for GAIN_SETTLE_S). Not done: a step
-  under 3 dB of cost, e.g. the field's 44.5 -> 49.6 dB step (+1.6 dB, "in-band
-  signal -3.5 dB" for 94 s), is still shown; it can't be told from weak
-  interference within 2 s, and the floor creeps up only 0.5 dB/min. A gain
+  after the run began; only the gain waits for GAIN_SETTLE_S). A step under 3 dB
+  of cost (the field's 44.5 -> 49.6 dB, +1.6 dB: "in-band signal -3.5 dB" for
+  94 s) goes to the slow check (step_st_ 3, GAIN_SLOW_*): with L <= 3 and
+  GAIN_SLOW_N 6+ signals averaged over GAIN_SLOW_REF_S 10 s before the run,
+  after GAIN_SLOW_S 20 s the median of (ref - mean since run + 1 s) under L / 2
+  (L from the run's mean power over the floor) relearns the floor without an
+  event. A latest loss >= GAIN_SLOW_CONFIRM_DB 1.5 dB (and within 3 dB of L)
+  shows it at once, and L growing past 3 dB goes back to the fast check; the
+  kind is hidden meanwhile. `sky_` keeps 15 s. Evidence: `w_alarm/tools/skyd_long.py`
+  (10-60 s medians: L1 20 min -0.81..+0.70 dB, B1I -0.37..+0.46, G1 3
+  satellites -2.89..+2.80). `steps_small.sh` (stepcap.py, from 100 s): gain
+  +1 dB SLOW at 120 s -> gain (D +0.34 of L 2.07), no event, Interference row
+  none at 110 / 125 / 140 s (before: "in-band signal -2.4 dB" for good); +1.6 /
+  +2 / +3 dB relearned at 103 s by the fast check; noise +1.5 / +2 / +3 dB and
+  J/N +3 reported at 103 s, unchanged. The outer gate is `step_st_ != 2` (with
+  `< 2` the slow state never ran: the first C2 build showed the kind as before). A gain
   change while an interference is already shown isn't checked
 - The C/N0-collapse verdict (spoof.cpp jam_, 2026-12-16; README *Jamming
   detection*). The median drop needs COLL_MIN_N 4 tracked signals, and the
@@ -475,13 +500,18 @@ to the other files in this folder (index: `README.md` here, or the table in
     the common-step test, l1_blk read "GPS time jumped +6828.83 us" once;
     it is clean when re-run.
   - `pcpace.sh`: behind 2.5 s kept and the catch-up stalls stay quiet;
-    ahead 3 s and a replay 3 s late are flagged at 25 s. One open case:
-    one run under machine load 26 read "-13.5 s" at 156 s on the stalls
-    scene. That was a fix whose time had stood still since the capture's
-    burst 13 s before. The takeover scenes' +4 s with the PC clock rest on
-    the same thing (the fix's time stands still after the takeover, -1 s a
-    second against the PC). A rule that wanted two agreeing fixes removed
-    both, so the takeovers went back to their 10-16 s.
+    ahead 3 s and a replay 3 s late are flagged at 25 s. One run under
+    machine load 26 read "-13.5 s" at 156 s on the stalls scene: a fix whose
+    time had stood still since the capture's burst 13 s before. The
+    takeover scenes' "+4 s" with the PC clock was the same thing (the fix's
+    time stood still after the takeover, -1 s a second against the PC).
+    Fixed after the merge: decoder.cpp hands `Spoof::pc_clock` only a fix
+    whose GPS time advanced with `now()` since the last one, within 0.5 s
+    over at most 2.5 s (`pc_prev_t_` / `pc_prev_gps_`, reset by reset()).
+    After the fix, `take3.sh` (spoofer time +-3 / +-5 s, over the limit):
+    pc on = pc off, LIKELY at +11..+15 s, the PC finding 2 s later. The
+    28-scene matrix with pc on equals pc off. pcpace: flagged at 26 s
+    (one fix later), the stalls quiet.
   - `replay.sh`: unchanged.
 - Lost samples, the PC clock's lateness, a doubtful time (2026-12-16, after the
   roof Pi's starvation run on de93a865: "GPS time differs from this computer's

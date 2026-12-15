@@ -1218,6 +1218,26 @@ antennas: one-antenna checks only; the satellites on CH1 -32 dB, CH2 -35 dB,
 CH3 none, CH4 -43 dB under the best antenna's", or "5 antennas, every tuner
 receives the satellites".
 
+**The tuner that tracks.** Searches and tracking run on one tuner's
+samples (with anti-jam on: the array's weighted sum, kept at that tuner's
+gain and phase). That tuner is CH0, unless another one is 3 dB stronger
+in noise power: an active antenna's amplifier shows 8-9 dB over an open
+tuner. A dead CH0 used to leave the receiver with nothing tracked at all,
+and so with no array judged. If a whole search pass finds no satellite on
+that tuner and the array isn't judged yet, it moves on to the next tuner
+by power, round robin, at the searches' own pace. This is said once: "No
+satellite found on CH0: tracking tries the other tuners in turn". Once the
+array is judged, the tracking tuner stays as long as it receives. If the
+array leaves it out, it moves to the strongest tuner that receives
+("Tracking moves from CH0 to CH2 ... they are acquired again"). Measured:
+- a 5-tuner spoofer scene with CH0 and CH4 replaced by their own noise
+  -8.5 dB: before, nothing was tracked; now "from ONE direction" at 10 s on
+  the 3 antennas left (CH0 alone dead: at 7 s);
+- the roof's 5-tuner capture with the antenna moved to CH2: before, nothing
+  was tracked; now 18 satellites, a fix, "1 of 5 tuners receive (CH2)";
+- with the antenna on CH0, the output is identical to before;
+- all five tuners open: one line, and no more decode time than before.
+
 What follows from it:
 
 - **Fewer than two receiving tuners = no array.** No one-direction or
@@ -1317,8 +1337,19 @@ C/N0 down only 0.3 dB (median of 16 signals; interference that strong
 would cost them 15.7): the receiver's gain changed - its noise floor
 learned anew". A loss that fits, or satellites lost, shows it at once.
 While neither is clear it is held for at most 2 s. A step that costs 3 dB
-or less (J/N <= 0 dB) is shown as before: it can't be told from a gain
-change. On the clean 20-minute capture the median C/N0 change over 1-3 s
+or less (J/N <= 0 dB) can't be told from a gain change that fast: it is
+decided by the C/N0 loss averaged over 20 s instead (each signal's mean
+over the 10 s before against its mean since, the median over 6 or more
+signals). Less than half of what that much interference would cost means
+the gain: the floor is learned anew with no event. Otherwise the kind is
+shown, and at once when the latest loss already reads 1.5 dB or more.
+Nothing is shown while it is undecided. On the clean 20-minute capture
+that 10-60 s median change stayed within -0.8..+0.7 dB (16 signals; B1I
+-0.4..+0.5 dB). With GLONASS's 3 satellites it swung -2.9..+2.8 dB, so
+there is no decision with fewer than 6 signals. On the 200 s tap capture
+the field's +1.6 dB step and +1 dB are learned (silently at 120 s, or at
+103 s by the fast check), and noise raising the power +1.5 / +2 / +3 dB is
+reported at 103 s as before. On the clean 20-minute capture the median C/N0 change over 1-3 s
 stayed within -1.5..+2.6 dB (outside the calibration bursts). On the 200 s
 tap capture, its second half scaled +3 / +6 / +10 / +15 dB (dithered,
 re-quantized to 8 bits): every step was learned as a gain change, where
@@ -1435,7 +1466,7 @@ satellite); the modules add their own findings (`NavCtx::hints`).
 | Doppler | 1-2 | Doppler residuals > 25 Hz after the velocity + clock-drift fit |
 | RAIM / residuals | 1-2 | a satellite left out by RAIM; pseudorange residuals > 60 m rms |
 | transmit time / clock jumps | 2 | a tracked satellite's time of week not where its own clock says; GPS time between fixes not advancing with the sample clock (> 50 us); the oscillator drift jumping > 0.05 ppm/s. Jumps of whole seconds are one finding ("replay": a replayed / meaconing signal, or a recording looping). Only across a satellite tracked all the while. A satellite's jump (LNAV: GPS, QZSS) counts once the next subframe follows the new time, and only from a time two subframes had agreed on; a frame sync needs the HOW's subframe ID to follow from its TOW and both t-bit pairs 00 (a data word starting with the preamble, 7 words before QZSS J04's real TLM, gave "transmit time jumped -259444 s" - a replay finding on a genuine satellite). (Satellites whose transmit times are > 0.1 s from the others' - they kept a time from before such a jump - are left out of the fix until their next subframe; the group confirmed by a subframe most recently stays) |
-| PC clock | 2 | GPS time vs this computer's clock > 2 s (option `pc_clock`; off for recordings). GPS AHEAD of the PC always counts; GPS BEHIND it only beyond the decoder's own lateness - the wall clock minus its input's position, over the least of the last hour (the input waits in the pipe and kraken_doa's queues while the machine is busy; the row then says "this decoder 2.5 s behind its input"). The lateness starts anew with a retune. |
+| PC clock | 2 | GPS time vs this computer's clock > 2 s (option `pc_clock`; off for recordings). GPS AHEAD of the PC always counts; GPS BEHIND it only beyond the decoder's own lateness - the wall clock minus its input's position, over the least of the last hour (the input waits in the pipe and kraken_doa's queues while the machine is busy; the row then says "this decoder 2.5 s behind its input"). The lateness starts anew with a retune. Only a fix whose time moves on with the samples counts: one that stands still says nothing about GPS time |
 | C/N0 | 1 | 3+ satellites above 53 dB-Hz; 6+ satellites within 0.8 dB of each other |
 | levels together | 1 | the satellites' C/N0 rising and falling together (r > 0.7 over 40 s, detrended, clipped to +-3 dB), only over the seconds every one of them was tracked steadily - 5 s after its acquisition, not the last 6 s before a loss - and not within -4..+8 s of a second where most satellites were lost or 3 dB down at once (a gap of the whole signal - a looping recording, a blockage - drops every level together: the C/N0-drop check reports that; it made the clean looped open sky of the debug playback "SPOOFING LIKELY"), nor of a second the monitor saw interference (a jammer's noise moves every level together too: it fired after every jamming scene, and on real B1I after an 8 s in-band signal, r 0.75) |
 | ephemeris | 2 | an ephemeris changed without a new issue of data (like with like: *One satellite, two messages*) |
@@ -2794,6 +2825,21 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   PC clock check while the machine is starved (the lateness counts as the
   pipeline's); a replay's delay stays when the machine keeps up again, and the
   check sees it then
+- The PC clock check compares only a fix whose time moves on with the
+  samples since the last one. A fix that stands still (held, or coasted
+  through an outage) says nothing about GPS time. So a takeover is caught
+  through the PC clock only once the receiver has fixed on the spoofer and
+  the spoofer's time is off by more than 2 s
+- Galileo I/NAV takes a step of its time under 0.5 s without a word (the
+  page's time word fits the running time to the second). An attacker gains
+  nothing the other checks don't see: a step of one system's time moves its
+  offset against the others' (the systems' offsets check), and a step of
+  every system alike is the lost-samples case above
+- GLONASS: after a cut of whole 2 s (the strings' own period) the time mark
+  comes back where it was, so the string's time is taken from its running
+  count until string 1 (every 30 s) says the time of day again. A spoofer
+  stepping GLONASS by whole 2 s could hold a wrong time that long. GLONASS
+  is alone in its band, so only the PC clock check (over 2 s) sees that
 - GPS almanac pages are not read (GPS searches stay blind; the other systems'
   searches use an almanac once a decoder provides one); not yet tried on the
   live array (it needs GNSS antennas) - expect the R820T's noise figure at

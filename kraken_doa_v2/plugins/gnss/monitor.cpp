@@ -72,6 +72,20 @@ constexpr double GAIN_REFUTE_DB = 3;
 constexpr double GAIN_CONFIRM_DB = 2;
 constexpr double GAIN_HOLD_S = 2;
 constexpr double GAIN_CN0_LOW = 25;
+// A smaller step (wideband noise / an in-band signal costing <= GAIN_REFUTE_DB) is decided by the
+// C/N0 loss averaged over GAIN_SLOW_S: per signal its mean over GAIN_SLOW_REF_S before the run
+// minus its mean since (from 1 s in), the median over at least GAIN_SLOW_N signals, against half
+// the run's mean power step L (what that much interference costs every satellite). Under L / 2:
+// the gain - the floor learned anew, no event; else shown. Hidden meanwhile, unless the latest
+// loss already reads >= GAIN_SLOW_CONFIRM_DB (and within GAIN_REFUTE_DB of L) or L grows past
+// GAIN_REFUTE_DB (the fast check then). On the clean 20-minute L1 capture (16 signals) the median
+// over 10-60 s of the signals' change stayed within -0.81..+0.70 dB, on B1I (9) within
+// -0.37..+0.46 - so a +1.5 dB step (half: 0.75) is told apart; with GLONASS's 3 satellites it
+// swung -2.9..+2.8 dB: no decision under GAIN_SLOW_N
+constexpr double GAIN_SLOW_S = 20;
+constexpr double GAIN_SLOW_REF_S = 10;
+constexpr int GAIN_SLOW_N = 6;
+constexpr double GAIN_SLOW_CONFIRM_DB = 1.5;
 
 }  // namespace monitor_impl
 }  // namespace
@@ -371,7 +385,7 @@ void Monitor::sky(double t, const std::vector<std::pair<int, double>>& cn0) {
         for (const auto& [id, c] : cn0) fprintf(stderr, " %d:%.2f", id, c);
         fprintf(stderr, "\n");
     }
-    while (!sky_.empty() && t - sky_.front().first > 8) sky_.pop_front();
+    while (!sky_.empty() && t - sky_.front().first > 15) sky_.pop_front();
 }
 
 void Monitor::evaluate() {
@@ -666,13 +680,13 @@ void Monitor::evaluate() {
     if (slow && m < 2 && excess_rob < 10 && since_ < 0 && start_n_ < START_N) s.kind.clear();
     // one antenna: a power step with no C/N0 loss is the receiver's gain (GAIN_*)
     if (start_n_ == 0 && since_ < 0) step_st_ = 0;
-    if (m < 2 && since_ < 0 && !s.kind.empty() && s.kind != "CW" && s.kind != "narrowband" && !dme && step_st_ < 2) {
-        if (step_st_ == 0) {
-            // the reference: each signal's mean over GAIN_REF_S before the run
-            std::vector<std::pair<int, double>> acc;   // id, sum (count in the id's twin below)
+    if (m < 2 && since_ < 0 && !s.kind.empty() && s.kind != "CW" && s.kind != "narrowband" && !dme && step_st_ != 2) {
+        // each signal's mean C/N0 over [lo, hi] (2+ samples)
+        auto sky_mean = [this](double lo, double hi) {
+            std::vector<std::pair<int, double>> acc;   // id, sum (count in cnt)
             std::vector<int> cnt;
             for (const auto& [ts, v] : sky_) {
-                if (ts < run_t0_ - GAIN_REF_S || ts > run_t0_) continue;
+                if (ts < lo || ts > hi) continue;
                 for (const auto& [id, c] : v) {
                     size_t i = 0;
                     while (i < acc.size() && acc[i].first != id) i++;
@@ -684,11 +698,60 @@ void Monitor::evaluate() {
                     cnt[i]++;
                 }
             }
-            step_ref_.clear();
+            std::vector<std::pair<int, double>> out;
             for (size_t i = 0; i < acc.size(); i++)
-                if (cnt[i] >= 2) step_ref_.push_back({acc[i].first, acc[i].second / cnt[i]});
+                if (cnt[i] >= 2) out.push_back({acc[i].first, acc[i].second / cnt[i]});
+            return out;
+        };
+        const double L_now = 10 * std::log10(1 + std::pow(10.0, (slow ? excess_rob : excess_db) / 10));
+        if (step_st_ == 0) {
+            // the reference: each signal's mean over GAIN_REF_S before the run (the slow check's:
+            // GAIN_SLOW_REF_S)
+            step_ref_ = sky_mean(run_t0_ - GAIN_REF_S, run_t0_);
             step_st_ = static_cast<int>(step_ref_.size()) >= GAIN_MIN_N ? 1 : 2;
+            if (step_st_ == 1 && slow && L_now <= GAIN_REFUTE_DB) {
+                slow_ref_ = sky_mean(run_t0_ - GAIN_SLOW_REF_S, run_t0_);
+                if (static_cast<int>(slow_ref_.size()) >= GAIN_SLOW_N) step_st_ = 3;
+            }
             step_t_ = t_now_;
+        }
+        if (step_st_ == 3) {
+            // the slow check (a step costing <= GAIN_REFUTE_DB)
+            std::vector<double> d1;
+            if (!sky_.empty() && sky_.back().first > run_t0_)
+                for (const auto& [id, r] : step_ref_)
+                    for (const auto& [id2, c] : sky_.back().second)
+                        if (id2 == id) d1.push_back(r - c);
+            const double D1 = static_cast<int>(d1.size()) >= GAIN_MIN_N ? median(d1) : 0.0;
+            if (L_now > GAIN_REFUTE_DB) {
+                step_st_ = 1;   // (grown: the fast check)
+            } else if (D1 >= GAIN_SLOW_CONFIRM_DB && D1 >= L_now - GAIN_REFUTE_DB) {
+                step_st_ = 2;
+            } else if (t_now_ - run_t0_ >= GAIN_SLOW_S) {
+                const auto now = sky_mean(run_t0_ + GAIN_SETTLE_S, t_now_);
+                std::vector<double> d;
+                for (const auto& [id, r] : slow_ref_)
+                    for (const auto& [id2, c] : now)
+                        if (id2 == id) d.push_back(r - c);
+                double pm = 0;
+                for (double v : run_pm_) pm += v;
+                pm /= std::max<size_t>(1, run_pm_.size());
+                const double L = 10 * std::log10(std::max(pm, 1e-30) / std::max(floor_, 1e-30));
+                const double D = static_cast<int>(d.size()) >= GAIN_SLOW_N ? median(d) : L;
+                static const bool tr = getenv("GNSS_MON_TRACE") != nullptr;
+                if (tr) fprintf(stderr, "SLOW t %.2f run %.2f n %zu L %.2f D %+.2f -> %s\n", t_now_, run_t0_, d.size(), L, D, D < L / 2 ? "gain" : "shown");
+                if (D < L / 2) {
+                    floor_ = median(std::vector<double>(run_pm_));
+                    kurt_floor_ = -1;
+                    relearns_++;
+                    s.kind.clear();
+                    start_n_ = 0;
+                    step_st_ = 0;
+                } else {
+                    step_st_ = 2;
+                }
+            }
+            if (step_st_ == 3) s.kind.clear();
         }
         if (step_st_ == 1) {
             // (the latest sample since the run began: a loss confirms at once, the gain needs the
@@ -697,7 +760,7 @@ void Monitor::evaluate() {
             const bool settled = now && sky_.back().first >= run_t0_ + GAIN_SETTLE_S;
             int decided = 0;   // 1 interference, -1 the gain
             double D = 0, E = 0;
-            const double L = 10 * std::log10(1 + std::pow(10.0, (slow ? excess_rob : excess_db) / 10));
+            const double L = L_now;
             if (L <= GAIN_REFUTE_DB) {
                 decided = 1;
             } else if (now) {
