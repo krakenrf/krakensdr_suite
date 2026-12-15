@@ -46308,7 +46308,7 @@ function bhSilLay(t0, t1, W) {
 function bhSilLiveSig() { return bhRows.length ? bhRows[bhRows.length - 1].seq * 64 + ((bhLiveSub + 1) & 63) : -1; }
 function bhSilLiveRuns() {
   const v = bhLiveSub, gs = bhSil.ans ? bhSil.ans.gs : null, sg = bhSilLiveSig();
-  if (bhSil.lr && bhSil.lr.sg === sg && bhSil.lr.gs === gs) return bhSil.lr.r;
+  if (bhSil.lr && bhSil.lr.sg === sg && bhSil.lr.gs === gs && bhSil.lr.j === bhUi.silg) return bhSil.lr.r;   // (j: joined at that gap)
   let r = [];
   if (typeof v === 'number' && v >= 0 && bhRowsVfo === v && bhStatus && bhStatus.on && (gs === String(v) || gs === 'L' + v)) {
     let a = -1, b = -1;
@@ -46325,7 +46325,7 @@ function bhSilLiveRuns() {
     for (const x of r) { const L = j[j.length - 1]; if (L && x[0] - L[1] < bhUi.silg) L[1] = Math.max(L[1], x[1]); else j.push(x); }
     r = j;
   }
-  bhSil.lr = {sg, gs, r};
+  bhSil.lr = {sg, gs, r, j: bhUi.silg};
   return r;
 }
 // the turned y of a time: a closure for the view (t1, span) - the callers' own formula without the axis
