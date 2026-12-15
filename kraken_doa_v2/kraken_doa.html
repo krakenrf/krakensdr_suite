@@ -43990,10 +43990,26 @@ function bhHelp() {
 }
 
 // --- the receiver's status ---------------------------------------------------
+// The receiver's clock (bhNow = Date.now + bhClockOff). The status' now is whole seconds (the second it was sent in):
+// one status' offset fell up to 1 s short, by the phase of the second it was sent in - each status moved the present
+// (the timeline, the clock text) by up to a second, back and forth. Every time stamp of the receiver is a lower bound
+// of its present when it arrives: the offset is the largest bound of the last 30 s (the statuses' seconds, the live
+// frames' ms); a status' second + 1.5 s an upper bound (the receiver's clock set back: the bounds dropped).
+let bhClkB = [];
+function bhClkBound(rs, hi) {
+  if (!Number.isFinite(rs)) return;
+  const d = Date.now() / 1000;
+  if (Number.isFinite(hi) && bhClkB.length && bhClockOff > hi - d) bhClkB = [];
+  bhClkB.push([d, rs - d]);
+  while (bhClkB.length > 1 && bhClkB[0][0] < d - 30) bhClkB.shift();
+  let m = -Infinity;
+  for (const b of bhClkB) if (b[1] > m) m = b[1];
+  bhClockOff = m;
+}
 function bhOnStatus(m) {
   bhStatus = m;
   bhStatusNew = true;   // (this connection's receiver has spoken: its capabilities are known)
-  if (Number.isFinite(m.now)) bhClockOff = m.now - Date.now() / 1000;
+  if (Number.isFinite(m.now)) bhClkBound(m.now, m.now + 1.5);
   baOnStatus(m);   // (the audio's final, a deletion - 🔊 BEARING AUDIO)
   drRender();   // (the DoA Recording box)
   bhTkWaitMark();
@@ -44018,6 +44034,7 @@ function bhOnStatus(m) {
 // and let go only when the check says it is gone)
 function bhReconnect() {
   bhStatusNew = false;   // (perhaps another receiver: what it can do is not known until its status)
+  bhClkB = [];   // (its clock: its own bounds - bhClkBound; the offset kept until its first)
   bhLiveSub = null;
   // (perhaps another run: its list asked again - the picked one waits for it, its questions too: bhTkPending)
   // (a known list is held - the earlier frequency it names stays the subject, a pick on it too - until this
@@ -45880,6 +45897,7 @@ function bhOnBinary(v, buf) {
     if (bhRows.length && r.seq === bhRows[bhRows.length - 1].seq) return;     // (the same frame twice)
     // the frame's lobe in the chosen frame; the strongest bearing of the frame (the peak line): its argmax
     bhLiveTurn(r);
+    if (!(r.flags0 & 32)) bhClkBound(r.t / 1000);   // (the receiver's clock: a lower bound in ms)
     bhRows.push(r);
     if (bhRows.length > BH_WF_MAX) bhRows.splice(0, bhRows.length - BH_WF_MAX);
     bhWfDirty = true;
