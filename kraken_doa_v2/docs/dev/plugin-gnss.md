@@ -211,8 +211,11 @@ to the other files in this folder (index: `README.md` here, or the table in
   first reaches +10 dB: a jammer switched on inside a window is first seen
   weak - the playback's GLONASS CW entry had none in 1 run of 2); the verdict names the band's systems ("GPS / Galileo / BeiDou
   B1C / QZSS / SBAS band", "GLONASS window k -2..+1"), the fact "C/N0 per
-  system", a system with 2+ satellites down >= 3 dB more than the least hit
-  named - one with a lone satellite only when a monitor line lies in its
+  system", a system with 3+ satellites tracked (SYS_MIN_N; B1C's 2 reached a
+  5.5 dB median on the clean 20-minute capture, 3+ stayed <= 4.0), 2+ of
+  them down, >= 3 dB more than the least hit named - "⚠ JAMMED" only beside
+  a line or a J/N >= SYS_JAM_JN 0 dB, and no "(a jammer on that system's
+  spectrum?)" hint without an interference any more - one with a lone satellite only when a monitor line lies in its
   signal's main lobe (`psd_rel`: a CW 1 MHz off L1 names B1C beside Galileo,
   not GPS C/A) - never under wideband noise. Anti-jam: lines (J/N > -8 dB, < 30 kHz)
   notched alike on every antenna (complex single pole, r 0.98; the covariance
@@ -272,6 +275,29 @@ to the other files in this folder (index: `README.md` here, or the table in
   "wideband noise +1.7 dB" kind of the open tuners plus that collapse read
   "⚠ JAMMED: ... C/N0 down 15-40 dB on every satellite" at every mass loss
   (D2)
+- Gaps and the spoofing / jamming checks (2026-12-16; README *Gaps in the
+  input*). The decoder hands every gap `rx_.gap_within(60, &g)` reports (told
+  or inferred; once per gap) to `Spoof::input_gap(t, told)` and
+  `XCheck::input_gap(t)`. Principle: a finding that compares across time, or
+  that a frame straddling a cut can make, is no evidence from GAP_PRE_S 10 s
+  before a gap to GAP_TIME_S 45 s after it (`temporal_check()` lists the
+  flag keys: drift, systime, pcclock, ephemeris, raim, resid, doppler,
+  position, together, second, auth, geodop, and every module hint "m|"
+  except "m|xkp_back|"). Such findings are dropped when the gap is learned
+  (the last GAP_PRE_S) and refused in its window (`flag()`, `hint()`,
+  `system_time()`); check 6 re-anchors the per-satellite transmit-time jump
+  count near a gap (either sign) and excuses the receiver clock's jump only
+  AHEAD (`gap_explains_jump`); xsys voids the group-time steps (their base
+  starts anew) and a time-at-station jump ahead; one back is "xkp_back" and
+  stays. The C/N0 collapse is "after samples were lost" for GAP_HOLD_S 15 s.
+  Self-test `spoof_gaps` (40 027 random cases and the key classes). Tests:
+  `w_alarm/tools/h5.sh` (told: offline host `--gaps`; untold:
+  `cutstream.py` removes blocks before the decoder) - before, every class-B
+  finding reproduced; after, none in 8 runs. Not proven: the replay of a
+  whole second caught while no gap explains it - the generator's 2 s GPS
+  replay and a looped capture lose every satellite at the switch and were
+  not caught before either (the GPS takeover is even taken for an inferred
+  gap: its time checks pause for 45 s)
 - Spoofing (`spoof.cpp`, `xsys.cpp`, the modules' hints; weights -> "no signs"
   0, "suspicious" 1-2, "⚠ SPOOFING LIKELY" 3+, held 15 s): one direction
   (|u_i^H u_j|^2 >= 0.9 for 3 satellites the ephemeris puts >= 25 deg apart -

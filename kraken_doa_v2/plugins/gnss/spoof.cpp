@@ -24,6 +24,54 @@ constexpr double SECOND_HOLD_S = 90;
 // the C/N0 drop on every satellite an interference without a line explains, plus this (dB): more
 // is something else - lost samples, the antenna (the Jamming verdict)
 constexpr double DROP_MARGIN = 6;
+// a system is named from its satellites' C/N0 ("C/N0 down most on ...") only with this many tracked:
+// on the 20-minute clean tap capture BeiDou B1C's 2 satellites' median drop reached 5.5 dB (one low
+// satellite fading) and would have been named 7 s; with 3+ (Galileo, GPS, SBAS) it stayed <= 4.0 dB
+constexpr int SYS_MIN_N = 3;
+// ... and makes "⚠ JAMMED" only with an interference the monitor measures at J/N >= this (or a
+// line): the clean captures' windows read J/N <= +2.9 dB, but none for the START_N evaluations an
+// interference without a line needs (monitor.cpp)
+constexpr double SYS_JAM_JN = 0;
+// a gap in the input (input_gap): no C/N0-collapse verdict for GAP_HOLD_S after it; no finding of a
+// check that compares across time from GAP_PRE_S before it to GAP_TIME_S after it (the first
+// decoded time of week after it: GPS / BeiDou every 6 s, Galileo / GLONASS within 30 s, plus the
+// reacquisition; an SBAS CRC window of 20 messages)
+constexpr double GAP_HOLD_S = 15;
+constexpr double GAP_PRE_S = 10;
+constexpr double GAP_TIME_S = 45;
+
+// The checks that compare across time, or whose evidence a frame straddling a cut can make: a
+// gap moves what they compare. Discarded near a gap (Spoof::input_gap): the receiver clock's
+// drift jump, one system's time (systime), GPS time against this PC, ephemeris changed without
+// an issue of data, RAIM / residuals / Doppler of the fix and the position (the channels' times
+// re-anchor after the gap), levels rising together, two signals of one PRN (the reacquired copy
+// beside the coasting channel), authentication, a GEO's Doppler run, and every module's hint
+// ("m|": CRC / Hamming rates over the last 20 messages, SBAS preamble cycles, frame orders, the
+// inter-system time offsets and steps, the time at the station) - with check 6's per-satellite
+// transmit-time jumps (inline, either way: a message count may not run on over a gap) and the
+// receiver clock's jump between fixes (inline: AHEAD only - lost samples make the satellites'
+// time run ahead of the sample count, never back). Kept: the instantaneous / spatial ones - one
+// direction, the GEOs' / audit's directions, below the horizon, FDMA channel, the weak coherent
+// signal, strong / uniform levels - and the time at the station stepping BACK (xsys.cpp's
+// "xkp_back": the median over the satellites' own receive-time estimates; a takeover's step)
+bool temporal_check(const std::string& key) {
+    static const char* const keys[] = {"drift", "systime", "pcclock", "ephemeris", "raim", "resid", "doppler",
+                                       "position", "together", "second", "auth", "geodop", "m"};
+    if (key.rfind("m|xkp_back|", 0) == 0) return false;   // (the time back: no gap's - xsys.cpp)
+    for (const char* k : keys)
+        if (key == k || key.rfind(std::string(k) + "|", 0) == 0) return true;
+    return false;
+}
+// t in the window of a gap at gap_t (< 0: none)
+bool in_gap_window(double t, double gap_t) { return gap_t >= 0 && t >= gap_t - GAP_PRE_S && t <= gap_t + GAP_TIME_S; }
+// ... of any of the gaps
+bool near_any_gap(const std::deque<double>& gaps, double t) {
+    for (double g : gaps)
+        if (in_gap_window(t, g)) return true;
+    return false;
+}
+// the receiver clock's jump of jump_s found near a gap (or not) is the gap's: one AHEAD only
+bool gap_explains_jump(bool near, double jump_s) { return near && jump_s > 0; }
 // the audit's satellites (found, no slot): a signature this fresh counts (each is found again every
 // ~2 s - the passes' other searches come first) ...
 constexpr double ACQ_FRESH_S = 20;
@@ -97,6 +145,10 @@ void Spoof::reset() {
     pos_bad_s_ = 0;
     dist_m_ = -1;
     clk_jump_t_ = drift_jump_t_ = -1;
+    in_gap_t_ = -1;
+    in_gaps_t_.clear();
+    in_gaps_ = in_gaps_told_ = 0;
+    tj_base_.clear();
     group_.clear();
     group_cov_.clear();
     last_verdict_.clear();
@@ -112,6 +164,8 @@ void Spoof::reset() {
 }
 
 void Spoof::flag(const std::string& key, int weight, const std::string& text) {
+    using namespace spoof_impl;
+    if (temporal_check(key) && gap_near(t_)) return;
     Check& c = checks_[key];
     if (c.since < 0) c.since = t_;
     c.key = key;
@@ -254,18 +308,49 @@ void Spoof::fix(const Fix& f, double t_s, const Fix* prev, double prev_t_s) {
     }
 }
 
+void Spoof::input_gap(double t, bool told) {
+    using namespace spoof_impl;
+    in_gap_t_ = t;
+    in_gaps_t_.push_back(t);
+    while (!in_gaps_t_.empty() && t - in_gaps_t_.front() > 180) in_gaps_t_.pop_front();
+    in_gaps_++;
+    if (told) in_gaps_told_++;
+    gap_t_.push_back(t);   // (the levels-together test's whole-signal gaps)
+    // what was found since GAP_PRE_S before it is the gap's
+    // (check 6's: found again at the next evaluation if no gap explains them)
+    for (auto it = checks_.begin(); it != checks_.end();)
+        if ((temporal_check(it->first) || it->first == "clock" || it->first == "replay" || it->first == "tjump") &&
+            it->second.last >= t - GAP_PRE_S)
+            it = checks_.erase(it);
+        else ++it;
+    for (auto it = hints_.begin(); it != hints_.end();)
+        if (it->second.t >= t - GAP_PRE_S && it->second.h.check != "xkp_back") it = hints_.erase(it);
+        else ++it;
+    if (systime_t_ >= t - GAP_PRE_S) systime_t_ = -1;
+    if (pc_t_ >= t - GAP_PRE_S) pc_t_ = -1;
+}
+
+bool Spoof::gap_recent() const { return in_gap_t_ >= 0 && t_ - in_gap_t_ < spoof_impl::GAP_HOLD_S; }
+
+bool Spoof::gap_near(double t) const {
+    return spoof_impl::near_any_gap(in_gaps_t_, t);
+}
+
 void Spoof::pc_clock(double diff_s, double t) {
     pc_diff_ = diff_s;
     pc_t_ = t;
 }
 
 void Spoof::system_time(const std::string& what, double t) {
+    if (gap_near(t)) return;
     systime_ = what;
     systime_t_ = t;
 }
 
 void Spoof::hint(const SpoofHint& h, double t) {
     if (h.check.empty() || h.weight <= 0) return;
+    // (a module's finding is a comparison across time, or a frame's - but the time back: no gap's)
+    if (gap_near(t) && h.check != "xkp_back") return;
     Hint& e = hints_[h.check + "|" + std::to_string(h.key)];
     e.h = h;
     e.h.weight = std::min(h.weight, 3);
@@ -684,7 +769,15 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         SatInfo& v = sats_[p];
         v.key = p;
         v.below = v.dop_bad = v.raim = false;
-        v.time_jumps = ch->nav ? ch->nav->time_jumps : 0;
+        {
+            // (the jumps counted near a gap are the gap's, either way: the channel's time re-anchored
+            // at its next time of week, or a message count that didn't run on over the gap - SBAS
+            // "its time jumped -3 s against GPS time" after a told 3 s gap, -6 s inside a starvation)
+            const int tj = ch->nav ? ch->nav->time_jumps : 0;
+            int& b = tj_base_[p];
+            if (tj < b || (ch->nav && gap_near(t_))) b = tj;
+            v.time_jumps = tj - b;
+        }
         v.carrier_hz = ch->carrier_hz;
         v.ranging = ch->def->in_pvt;
         v.decoded = ch->nav && ch->nav->frames > 0;
@@ -948,7 +1041,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         std::string names, big, scale = "GPS";
         int n = 0;
         for (const auto& [p, c] : live)
-            if (c->nav && c->nav->time_jumps > 0 && t - c->nav->last_frame_t < 60) {
+            if (c->nav && sats_[p].time_jumps > 0 && t - c->nav->last_frame_t < 60) {
                 if (std::fabs(c->nav->last_jump_s) >= 1) {
                     big = fmt("%+.1f s", c->nav->last_jump_s);
                     // (its own system's time: BeiDou's satellites say BDT)
@@ -959,7 +1052,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
                 names += (names.empty() ? "" : ", ") + sat_name(p) + fmt(" (%+.3f s)", c->nav->last_jump_s);
                 n++;
             }
-        const bool clk = clk_jump_t_ >= 0 && t - clk_jump_t_ < 30;
+        const bool clk = clk_jump_t_ >= 0 && t - clk_jump_t_ < 30 && !gap_explains_jump(gap_near(clk_jump_t_), clk_jump_);
         if (clk && std::fabs(clk_jump_) >= 1) {
             big = fmt("%+.1f s", clk_jump_);
             scale = "GPS";   // (the fix's time)
@@ -970,7 +1063,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         if (n) flag("tjump", 2, "transmit time jumped while tracked: " + names);
         if (clk && std::fabs(clk_jump_) < 1)
             flag("clock", 2, fmt("the receiver's GPS time jumped %+.1f us between fixes", clk_jump_ * 1e6));
-        if (drift_jump_t_ >= 0 && t - drift_jump_t_ < 30)
+        if (drift_jump_t_ >= 0 && t - drift_jump_t_ < 30 && !gap_near(drift_jump_t_))
             flag("drift", 1, fmt("the receiver clock's drift jumped %+.3f ppm", drift_jump_));
     }
     // 6b. one system's time against the others' (the inter-system biases are ns .. us)
@@ -1007,7 +1100,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     }
     // 6e. the modules' own findings, while they keep coming
     for (auto it = hints_.begin(); it != hints_.end();) {
-        if (t - it->second.t > CHECK_HOLD_S) {
+        if (t - it->second.t > CHECK_HOLD_S || (gap_near(it->second.t) && it->second.h.check != "xkp_back")) {
             it = hints_.erase(it);
             continue;
         }
@@ -1186,8 +1279,8 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
                         if (psd_rel(c->def->mod, c->def->chip_hz, l.f_hz - (c->carrier_hz - rx.rf_hz())) >= 0.5) lobe[nm] = true;
                     }
             }
-            // a system is named only with 2+ of its satellites down (one satellite's fade - the one SBAS
-            // GEO, the NavIC L1 satellite, a lone B1C - is no jammer) or a lone one with a jammer's
+            // a system is named only with SYS_MIN_N+ of its satellites tracked and 2+ of them down (one
+            // satellite's fade - the one SBAS GEO, a lone or a pair of B1C - is no jammer) or a lone one with a jammer's
             // line in its main lobe (`lobe`), and not for a WIDEBAND noise
             // jammer: it covers every system, the BOC signals just lose more of it ("C/N0 down most
             // on BeiDou B1C" under one)
@@ -1195,7 +1288,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
             double lo = 1e9, rest = 0;
             int named = 0;
             for (const auto& [nm, d] : per)
-                if (d.size() >= 2) {
+                if (d.size() >= SYS_MIN_N) {
                     lo = std::min(lo, median(d));
                     named++;
                 }
@@ -1204,10 +1297,12 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
                 drops_ += (drops_.empty() ? "" : ", ") + nm + fmt(" %.1f dB", md) + " (" + std::to_string(d.size()) + ")";
                 const auto down = std::count_if(d.begin(), d.end(), [](double x) { return x >= 3; });
                 // (a lone satellite: with the jammer's line in its lobe, beside a system of 2+ to compare)
-                if (!wide && ((named >= 2 && down >= 2) || (d.size() == 1 && lobe.count(nm) && named >= 1 && down == 1)) && md >= lo + 3) {
+                if (!wide && !gap_recent() &&
+                    ((named >= 2 && d.size() >= SYS_MIN_N && down >= 2) || (d.size() == 1 && lobe.count(nm) && named >= 1 && down == 1)) &&
+                    md >= lo + 3) {
                     only += (only.empty() ? "" : ", ") + nm + fmt(" %.1f dB", md);
                     only_db = std::max(only_db, md);
-                } else if (d.size() >= 2) {
+                } else if (d.size() >= SYS_MIN_N) {
                     rest = std::max(rest, md);
                 }
             }
@@ -1224,16 +1319,18 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         // code depends on where it sits, not on its power over the band alone
         const bool line_kind = in.valid && (in.kind == "CW" || in.kind == "narrowband");
         const double explained = in.valid && !in.kind.empty() ? 10 * std::log10(1 + std::pow(10.0, in.jn_db / 10)) : 0.0;
-        const bool drop_jam = drop >= 6 && (line_kind || drop <= explained + DROP_MARGIN);
+        const bool drop_jam = drop >= 6 && !gap_recent() && (line_kind || drop <= explained + DROP_MARGIN);
         std::string j;
         if (in.valid && !in.kind.empty()) {
-            j = (in.jn_db >= 10 || drop_jam || only_db >= 6 ? "⚠ JAMMED: " : "interference: ") + in.kind + fmt(", J/N %+.1f dB", in.jn_db);
+            const bool sys_jam = only_db >= 6 && (line_kind || in.jn_db >= SYS_JAM_JN);
+            j = (in.jn_db >= 10 || drop_jam || sys_jam ? "⚠ JAMMED: " : "interference: ") + in.kind + fmt(", J/N %+.1f dB", in.jn_db);
             if (!only.empty()) j += ", C/N0 down most on " + only;
+            else if (drop >= 3 && gap_recent()) j += fmt("; C/N0 down %.1f dB on every satellite after samples were lost", drop);
             else if (drop >= 3 && (line_kind || drop <= explained + DROP_MARGIN)) j += fmt(", C/N0 down %.1f dB on every satellite", drop);
             else if (drop >= 3) j += fmt("; C/N0 down %.1f dB on every satellite - more than this interference explains", drop);
             if (live.empty() && in.jn_db >= 10) j += " - no satellite received";
-        } else if (!only.empty() && only_db >= 6) {
-            j = "C/N0 down most on " + only + " (a jammer on that system's spectrum?)";
+        } else if (drop >= 6 && gap_recent()) {
+            j = fmt("no; C/N0 down %.1f dB on every satellite after samples were lost (the computer falling behind)", drop);
         } else if (drop >= 6) {
             j = fmt("no; C/N0 down %.1f dB on every satellite with no interference in the band (the antenna or its cable, or samples "
                     "lost: the computer falling behind)",
@@ -1291,6 +1388,10 @@ std::vector<std::pair<std::string, std::string>> Spoof::facts() const {
     for (const auto& [k, c] : checks_) v.push_back(&c);
     std::sort(v.begin(), v.end(), [](const Check* a, const Check* b) { return a->weight > b->weight; });
     for (size_t i = 0; i < v.size() && i < 3; i++) s += (i ? "; " : ": ") + v[i]->text;
+    // (the time checks leave the input's gaps out: said while they do)
+    if (gap_near(t_))
+        s += (v.empty() ? " - " : "; ") + std::string("time checks paused: samples lost ") + fmt("%.0f s ago", t_ - in_gap_t_) +
+             (in_gaps_told_ ? fmt(" (%.0f gaps", in_gaps_) + fmt(", %.0f told by the host)", in_gaps_told_) : fmt(" (%.0f gaps)", in_gaps_));
     f.push_back({"Spoofing check", s});
     f.push_back({"Jamming", jam_});
     if (multi) f.push_back({"C/N0 per system", drops_});
@@ -1389,6 +1490,39 @@ bool psd_selftest(std::string* why) {
     return b1 >= 0.5 && c1 < 0.01 && b0 < 0.2 && c0 > 0.9 && bp > 0.95 && bp <= 1.0001;
 }
 const SelftestReg st_spoof_psd("spoof_psd", psd_selftest);
+
+// the gap rule (Spoof::input_gap): random gaps and findings against the rule as stated - a check
+// that compares across time is void from 10 s before a gap to 45 s after it, a time jump there
+// only when AHEAD; every flag key of this file classed as the list says
+bool gaps_selftest(std::string* why) {
+    uint64_t z = 0x9E3779B97F4A7C15ull;
+    auto rnd = [&z](double a, double b) {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        return a + (b - a) * static_cast<double>(z >> 11) / 9007199254740992.0;
+    };
+    int bad = 0;
+    for (int i = 0; i < 20000; i++) {
+        std::deque<double> gs;
+        const int ng = static_cast<int>(rnd(0, 4));
+        for (int k = 0; k < ng; k++) gs.push_back(rnd(0, 300));
+        const double t = rnd(-100, 400);
+        const double j = (rnd(0, 1) < 0.5 ? -1 : 1) * std::pow(10, rnd(-7, 2));
+        bool win = false;
+        for (double g : gs) win = win || (t - g >= -10 && t - g <= 45);
+        bad += near_any_gap(gs, t) != win;
+        bad += gap_explains_jump(near_any_gap(gs, t), j) != (win && j > 0);
+    }
+    const char* temporal[] = {"drift", "systime", "pcclock", "ephemeris", "raim", "resid", "doppler", "position", "together",
+                              "second", "auth", "geodop|131", "m|sbas_crc|130", "m|xkp_jump|0", "m|xtime|Galileo|0"};
+    const char* kept[] = {"spatial", "geodir", "acqdir", "horizon", "fdma|3", "inband", "strong", "uniform", "replay", "tjump", "clock", "m|xkp_back|0"};
+    for (const char* k : temporal) bad += !temporal_check(k);
+    for (const char* k : kept) bad += temporal_check(k);
+    *why = "gap windows / jumps / check classes: " + std::to_string(bad) + " wrong of 40027 (random gaps, findings, jumps)";
+    return bad == 0;
+}
+const SelftestReg st_spoof_gaps("spoof_gaps", gaps_selftest);
 
 }  // namespace spoof_impl
 }  // namespace

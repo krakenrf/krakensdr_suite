@@ -65,6 +65,10 @@ public:
                 std::vector<SpoofHint>* out);
     // no fix and no timing this second (its fact cleared)
     void no_timing() { tm_.ok = false; }
+    // a gap in the input at t (Spoof::input_gap): the systems' time offsets start a new base after
+    // it, a step found from 10 s before it to 45 s after it is the gap's, and so is the time at
+    // the station jumping AHEAD there (one jumping back stays: no gap makes that)
+    void input_gap(double t);
     // cross-SIGNAL, from the receiver's channels and the satellites' signatures
     void signals(const Receiver& rx, const Spoof& sp, double t, std::vector<SpoofHint>* out);
     std::vector<std::pair<std::string, std::string>> facts() const;
@@ -128,6 +132,8 @@ private:
     std::map<int, int> kp_bad_;                  // -1 - clock group -> evaluations in a row its ranges disagreed
     double pend_jump_ = 0, pend_t_ = -1e9;       // a time step seen once, confirmed by the next solution
     double jump_ = 0, jump_t_ = -1e9;
+    std::deque<double> gaps_;                    // input_gap, the last 3 minutes
+    bool near_gap(double t) const;
     // SIGNALS: per satellite and check, evaluations in a row it failed
     struct Pair {
         int code_n = 0, dop_n = 0, dir_n = 0;

@@ -288,7 +288,17 @@ private:
     // when their condition ends / osnma is off, the monitor's, a fix's lost, the zenith one with
     // one antenna ...) are cleared - the host keeps a fact until it gets ""
     std::set<std::string> facts_sent_, facts_now_;
+    // GNSS_FACT_TRACE=1 (offline tests): every change of the verdict facts on stderr, "FACT t key: value"
+    const bool fact_trace_ = getenv("GNSS_FACT_TRACE") != nullptr;
+    uint64_t gap_seen_at_ = 0;   // the latest input gap handed to spoof_ (its receiver sample)
+    bool gap_seen_told_ = false;
+    std::map<std::string, std::string> fact_last_;
     void fact(const std::string& k, const std::string& v) {
+        if (fact_trace_ && (k == "Jamming" || k == "Spoofing check" || k == "Interference" || k == "Anti-jam")) {
+            std::string& o = fact_last_[k];
+            if (o != v) fprintf(stderr, "FACT %.1f %s: %s\n", now(), k.c_str(), v.c_str());
+            o = v;
+        }
         host.fact(k, v);
         if (v.empty()) facts_sent_.erase(k);
         else facts_now_.insert(k);
@@ -594,6 +604,19 @@ private:
             rx_.ctx.notes.clear();
             for (const auto& s : rx_.ctx.log) host.log(s);
             rx_.ctx.log.clear();
+            // a gap in the input (told by the host, or inferred): the spoofing / jamming checks
+            // that compare across time leave it out (Spoof::input_gap)
+            {
+                gnss::Receiver::InputGap g;
+                if (rx_.gap_within(60, &g) && (g.at != gap_seen_at_ || g.told != gap_seen_told_)) {
+                    gap_seen_at_ = g.at;
+                    gap_seen_told_ = g.told;
+                    const double gt = now() - static_cast<double>(rx_.end() - std::min(g.at, rx_.end())) / gnss::FS;
+                    spoof_.input_gap(gt, g.told);
+                    xc_.input_gap(gt);
+                    if (fact_trace_) fprintf(stderr, "GAP %.1f at %.2f told %d n %.0f\n", now(), gt, g.told ? 1 : 0, static_cast<double>(g.n));
+                }
+            }
             for (const auto& h : rx_.ctx.hints) spoof_.hint(h, now());
             rx_.ctx.hints.clear();
             if (multi_) {

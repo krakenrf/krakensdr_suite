@@ -1203,9 +1203,9 @@ alone keep the GPS receiver's texts):
 - each system's C/N0 drop (the median of its satellites' fall from their best
   of the last minutes) is a fact, "C/N0 per system: down from their best of
   the last minutes: BeiDou B1C 16.9 dB (1), GPS 8.7 dB (5), Galileo 11.8 dB
-  (4)" (satellites in brackets), and a system with 2 or more satellites down
-  >= 3 dB, its median >= 3 dB more than the least-hit system's (of those with
-  2+ satellites), is named in the verdict - a jammer on one system's spectrum
+  (4)" (satellites in brackets), and a system with 3 or more satellites
+  tracked, 2 or more of them down >= 3 dB, its median >= 3 dB more than the
+  least-hit system's (of those with 3+), is named in the verdict - a jammer on one system's spectrum
   (a narrowband one on the BOC(1,1) lobes of Galileo E1 / BeiDou B1C at +-1
   MHz, where GPS C/A has its first null; one on a GLONASS channel). A system
   with ONE satellite there is named only on spectral evidence: a monitor line
@@ -1215,9 +1215,16 @@ alone keep the GPS receiver's texts):
   0.0005) - beside a system of 2+ to compare: "⚠ JAMMED: CW, J/N +20.0 dB,
   C/N0 down most on BeiDou B1C 16.9 dB, Galileo 11.8 dB (the others' up to
   8.7 dB)" (the lone B1C satellite was left out after F5 below: "down most on
-  Galileo 11.8 dB"). Without an interference verdict a system down >= 6 dB
-  that way is "C/N0 down most on ... (a jammer on that system's spectrum?)".
-  Never from one satellite's fade (a lone SBAS GEO, NavIC L1 or B1C satellite
+  Galileo 11.8 dB"). It makes "⚠ JAMMED" only beside an interference the monitor
+  measures: a line, or J/N >= 0 dB. Without an interference the Jamming row
+  says nothing of it (the per-system fact keeps the numbers): "C/N0 down
+  most on BeiDou B1C 6-9 dB ... (a jammer on that system's spectrum?)" came
+  on the roof Pi's clean sky with 1-2 B1C satellites tracked, and next to the
+  old monitor's sub-noise "swept (chirp)" it read "⚠ JAMMED". On the
+  20-minute tap capture the median drop of B1C's 2 satellites reached 5.5 dB
+  (one low satellite fading; named 7 s); with 3 or more satellites a
+  system's median stayed <= 4.0 dB (Galileo 3, GPS 5-10, SBAS 3). Never
+  after lost samples, and never from one satellite's or a pair's fade (a lone SBAS GEO, NavIC L1 or B1C satellite
   with no line on its spectrum), nor under **wideband noise**: it covers every
   system - the BOC signals just lose a little more of it (+15 dB noise read
   "down most on BeiDou B1C 4.6 dB" before)
@@ -1372,6 +1379,41 @@ signature. A satellite has no talker from its audit (no DoA in the 📡 DF list)
 Satellites at high elevation have little azimuth on a horizontal array (their
 phases across it shrink with cos el): their bearings mean little; the
 signature test leaves pairs close in the sky out by their ephemeris.
+
+**Gaps in the input** never make a verdict. When samples are lost - told by
+the host, or inferred (three or more satellites lost within one loss window)
+- every check that compares across time, or whose evidence a frame
+straddling the cut can make, is void from 10 s before the gap to 45 s after
+it (the first decoded time of week after it: GPS / BeiDou every 6 s, Galileo
+/ GLONASS within 30 s, plus the reacquisition): the receiver clock's drift
+and its jump ahead, one system's time, GPS time against this PC, an
+ephemeris changed without a new issue, RAIM / residuals / Doppler / the
+position, levels rising together, two signals of one PRN, authentication, a
+GEO's Doppler run, a satellite's transmit-time jump (either way: a message
+count need not run on over the gap) and every module's hint - CRC / Hamming
+rates, SBAS preamble cycles, frame orders, the systems' time offsets and
+their steps, the time at the station jumping ahead. Kept: what is measured
+at one instant - one direction, the GEOs' and the audit's directions, below
+the horizon, the FDMA channel, strong / uniform levels - and every jump of
+the time BACK (the receiver clock between fixes, the time at the station):
+lost samples only make the signals' time run ahead of the sample count, a
+replay or a takeover steps it back. A C/N0 collapse after a gap is no
+jamming ("no; C/N0 down X dB on every satellite after samples were lost (the
+computer falling behind)", 15 s). The Spoofing row says so meanwhile: "no
+signs of spoofing - time checks paused: samples lost 3 s ago (2 gaps, 1
+told by the host)". Before, cuts of 5-50 ms at 10 a second and three long
+cuts (0.8 / 2.5 / 4 s) on the roof Pi's real captures read "⚠ SPOOFING
+LIKELY" (SBAS CRC failures, a preamble cycle, RAIM, "transmit time jumped
++0.200 s", the fix 1 km off), "suspicious" (a GEO's CRC rate), and "C/N0
+down most on GPS ... (a jammer?)". Now the 8 runs - the 200 s tap capture,
+the 45 s 8091 capture and the 20-minute tap capture, told and untold, 5-50 ms
+cuts at 10-20 a second for 30-180 s (up to 1483 cuts, 40 s of 200 lost) and
+cuts of 0.8-4 s - give no spoofing / suspicious / jamming / interference
+verdict or event (`h5.sh`). The generator's replay / takeover scenes read
+the same as before (a GPS takeover is taken for a gap there: its time
+checks pause for 45 s; the one-direction and level checks still see it).
+Self-test `spoof_gaps`: random gaps, findings and jumps against the rule,
+and every check's class.
 
 ### Every check, every system
 

@@ -121,6 +121,19 @@ public:
     // the array's antennas changed: every signature and the fitted geometry are another
     // array's - forgotten
     void array_changed();
+    // A gap in the input at t (the decoder's clock; Receiver::gap_within): samples the host
+    // dropped and told of (told), or a loss the receiver inferred (3+ satellites lost at once:
+    // samples of unknown count missing, told or not). The rule, for every check that compares
+    // across time: evidence that spans a gap, or is taken from GAP_PRE_S before one (an inferred
+    // gap is found after the losses it explains) to GAP_TIME_S after it (the quantities the gap
+    // moved re-anchor: each channel's time at its next decoded time of week, a CRC / message
+    // window refilled), is discarded - those checks are listed in temporal_check() (spoof.cpp).
+    // Exceptions: the receiver clock's jump between fixes and the time at the station stepping
+    // BACK are no gap's (lost samples only make the signals' time run ahead of the sample count):
+    // a replay's / a takeover's step back stays. A single satellite's transmit-time jump near a
+    // gap is the gap's either way (its message count may not run on over the gap).
+    // The C/N0 collapse on every satellite within GAP_HOLD_S after a gap is the gap's too
+    void input_gap(double t, bool told);
     const SatInfo* sat(int key) const;
     // a second signal of the satellite's PRN found lately (the "two signals of one PRN" finding)
     bool second_now(int key) const;
@@ -189,6 +202,12 @@ private:
     std::string auth_;                      // the authentication fact ("" until a decoder authenticates)
     double pos_bad_s_ = 0, dist_m_ = -1;
     double clk_jump_ = 0, clk_jump_t_ = -1, drift_jump_ = 0, drift_jump_t_ = -1;
+    double in_gap_t_ = -1;                  // input_gap: the latest (-1: none)
+    std::deque<double> in_gaps_t_;          // ... the last 3 minutes
+    int in_gaps_ = 0, in_gaps_told_ = 0;    // ... how many (the Spoofing facts)
+    std::map<int, int> tj_base_;            // per satellite: its transmit-time jumps a gap explains
+    bool gap_recent() const;                // the C/N0 collapse's window
+    bool gap_near(double t) const;          // the time checks' window around the latest gap
     std::vector<int> group_;                // satellites (keys) sharing one signature
     double group_rho_ = 0, group_sep_ = 0;
     std::vector<cd> group_cov_;
@@ -208,6 +227,7 @@ private:
     int zen_n_ = 0;
     static constexpr double ZEN_KEEP_S = 300;
     void flag(const std::string& key, int weight, const std::string& text);
+    // (the flag()s of the checks that compare across time: none near a gap - input_gap)
     void spatial(int m);
     void direction(int m);
 };

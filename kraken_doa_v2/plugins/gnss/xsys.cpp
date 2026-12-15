@@ -114,7 +114,25 @@ void fit_group(const std::vector<double>& r, const std::vector<double>& se, cons
 }  // namespace xsys_impl
 }  // namespace
 
+void XCheck::input_gap(double t) {
+    gaps_.push_back(t);
+    while (!gaps_.empty() && t - gaps_.front() > 180) gaps_.pop_front();
+    for (auto& G : gt_) {
+        if (G.step_t >= t - 10) G.step_txt.clear();
+        G.hist.clear();
+    }
+    if (jump_ > 0 && jump_t_ >= t - 10) jump_t_ = -1e9;
+    if (pend_jump_ > 0) pend_t_ = -1e9;
+}
+
+bool XCheck::near_gap(double t) const {
+    for (double g : gaps_)
+        if (t >= g - 10 && t <= g + 45) return true;
+    return false;
+}
+
 void XCheck::reset() {
+    gaps_.clear();
     sf_ = {};
     out_.fill(false);
     tried_.fill(false);
@@ -399,6 +417,11 @@ void XCheck::offset(int g, int ref, double off, double t, std::vector<SpoofHint>
 // a step of a group's offset: its last 3 fixes all beyond the earlier ones' median, together
 void XCheck::steps(double t) {
     using namespace xsys_impl;
+    // (near a gap in the input: no step - the base starts anew after it)
+    if (near_gap(t)) {
+        for (auto& G : gt_) G.hist.clear();
+        return;
+    }
     std::array<double, NUM_CLK> step{};
     std::array<bool, NUM_CLK> stepped{};
     int ref = -1, present = 0;
@@ -734,20 +757,26 @@ void XCheck::timing(std::vector<Meas>& meas, const IonoUtc& iu, const double* st
                 pend_jump_ = jump;
                 pend_t_ = t;
             } else if (t - pend_t_ < 3) {
-                // (the step held: the next second follows from the new time)
-                jump_ = pend_jump_;
-                jump_t_ = t;
+                // (the step held: the next second follows from the new time; ahead near a gap in
+                // the input: the gap's)
+                if (!(pend_jump_ > 0 && near_gap(t))) {
+                    jump_ = pend_jump_;
+                    jump_t_ = t;
+                }
                 pend_t_ = -1e9;
             }
         }
     }
     if (t - jump_t_ < STEP_HOLD_S) {
         const std::string who = clock_group_name(ref);
+        // (back in time: "xkp_back" - no gap in the input makes that, the spoofing checks keep it
+        // near one; ahead: what samples lost make - Spoof::input_gap)
+        const char* id = jump_ < 0 ? "xkp_back" : "xkp_jump";
         if (std::fabs(jump_) >= 1)
-            out->push_back({"xkp_jump", 0, 2, who + " time jumped " + fmt("%+.1f s", jump_) +
+            out->push_back({id, 0, 2, who + " time jumped " + fmt("%+.1f s", jump_) +
                                                   " (at the station's location, no fix) - the signal starts over in time: replayed (meaconing), or a recording looping"});
         else
-            out->push_back({"xkp_jump", 0, 2, who + " time jumped " + dt_txt(jump_) +
+            out->push_back({id, 0, 2, who + " time jumped " + dt_txt(jump_) +
                                                   " between seconds (at the station's location, no fix) - its signals' time changed (faked?)"});
     }
 }
