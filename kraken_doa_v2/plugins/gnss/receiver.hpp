@@ -297,6 +297,10 @@ public:
     double cost_of(const Channel& c) const;   // (not measured: 10 ms/s hard-chip, 40 ms/s band-limited)
     // the regular slots in use (not the GEOs' / second signals' within theirs), of them not in the fix
     int slots_used(int* not_in_fix = nullptr) const;
+    std::string worth_note(const Channel& c) const;
+    // the regular channels in the order gov_trim releases them (indices into ch)
+    std::vector<int> shed_order() const;
+    double shed_rank(const Channel& c) const;   // (lower goes first: not in the fix -1000 + C/N0, else worth / cost)   // " (in the fix: HDOP +x without it)" or "" (the log)
     // where and when the receiver is, for the aided searches (the decoder sets it
     // once a second): the position (the fix's, else the station's) and GPS time
     // (s of week) at absolute sample n (the fix's, else a tracked satellite's
@@ -346,6 +350,10 @@ public:
     std::vector<std::pair<int, int>> rekeys;
     // the slot rules' randomized self-test (GNSS_SELFTEST, receiver.cpp)
     static bool slots_selftest(std::string* why);
+    // a find's Doppler (Hz, as found: the oscillator's offset in it) one a satellite of system sys
+    // can have, the oscillator's offset at L1 being clock_hz (NAN: unknown - anything goes)
+    static bool doppler_plausible(double found_hz, double clock_hz, double carrier_hz, Sys sys);
+    static bool doppler_selftest(std::string* why);
     // per-antenna raw covariance of the latest block (for the noise correction of the captures)
     void request_capture(Channel& c, int epochs);
 
