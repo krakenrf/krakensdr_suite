@@ -855,6 +855,14 @@ double Receiver::cost_of(const Channel& c) const {
     return k > 0 ? k : c.hard ? 0.010 : 0.040;
 }
 
+std::string Receiver::worth_note(int key) const {
+    auto it = fix_worth.find(key);
+    if (it == fix_worth.end()) return "";
+    char b[64];
+    snprintf(b, sizeof b, " (in the fix: HDOP +%.2f without it)", it->second);
+    return b;
+}
+
 int Receiver::slots_used(int* not_in_fix) const {
     int used = 0, nf = 0;
     for (const auto& c : ch) {
@@ -1688,7 +1696,7 @@ Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
             (!v || c.cn0 < v->cn0))
             v = &c;
     if (v) {
-        ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)));
+        ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)) + worth_note(v->key));
         v->st = ChState::IDLE;
     }
     return v;
@@ -2155,7 +2163,7 @@ Channel* Receiver::make_room(const Target& t, double cn0) {
     const int i = victim_of(t, cn0);
     if (i < 0) return nullptr;
     Channel* v = &ch[static_cast<size_t>(i)];
-    ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)));
+    ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)) + worth_note(v->key));
     // a signal that doesn't range gave its slot to one found a moment ago, which may be a false
     // alarm (G02 at 26 dB-Hz, lost 0.5 s later, took J02's L1S for good): it is searched again
     // first, as a lost one is, while a slot is there for it (acquisition_multi; the GPS
