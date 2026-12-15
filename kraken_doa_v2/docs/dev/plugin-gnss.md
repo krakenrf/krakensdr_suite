@@ -338,7 +338,11 @@ to the other files in this folder (index: `README.md` here, or the table in
   field zero on >= half the satellite sub-frames of 5 min - `Summary::
   sf_withheld`, fact "OSNMA withheld": a spoofer zeroing the key's last page
   everywhere stops the keys and the DSM-KROOT, so neither "no keys" nor
-  "stale" excuses it then; genuine Galmon pages: at most 8 of 39)
+  "stale" excuses it then; genuine Galmon pages: at most 8 of 39). A chain
+  expires after 15 min of headers with another CID (`hdr_last_T - last_hdr`),
+  not 15 min without OSNMA; a verified DSM-KROOT repeat re-applies a chain
+  that is gone (`has_chain`) - before 2026-12-16 a sky with one OSNMA sender
+  lost the chain for good ("stale · chain -1" with tags verified)
 - Generator `tools/gnss_gen.cpp` (+ `gen_<sys>.hpp`, one translation unit
   including the plugin's sources; prebuilt into tools/build by the Windows
   plugins Makefile): `--sky NAME:az:el[:cn0]` (orbits built through those

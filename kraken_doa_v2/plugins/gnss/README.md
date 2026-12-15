@@ -975,6 +975,23 @@ the I/NAV decoder, `osnma.cpp` / `crypto.cpp` the authentication.
   - **State**: the engine (keys, chain, PKID floors, what is authenticated)
     lives in `NavCtx::kept_state` - a decoder reset (a retune, RESET) doesn't
     lose it; `osnma` off only stops feeding it
+  - **Chain expiry** ([SIS] 5.5.3): a TESLA chain is dropped once the NMA
+    header has carried ANOTHER CID for 15 min - minutes with no OSNMA
+    received at all (the one satellite sending it set or lost) don't count;
+    and a DSM-KROOT repeat whose chain is gone (dropped meanwhile) brings it
+    back. Until 2026-12-16 15 min without any OSNMA sub-frame dropped the
+    chain in force and the repeats only re-checked the status: a 34 h live run
+    on the roof read "stale (no recent KROOT) · PKID 2, chain -1" beside 3334
+    tags verified (about an hour's worth at 3-4 senders: most likely the hour
+    after one DSM-PKR window, then nothing - not proven on that run's data).
+    Test: `tools/osnma_replay.cpp` feeds the engine a decoder's page log
+    (`GNSS_OSNMA_PAGES=<file>`) again, with OSNMA zeroed on every page for a
+    stretch: a generated 5-satellite sky (1500 s, the test chain) zeroed from
+    250 to 1200 s - before, chain -1 from the 15th minute on and no tag after
+    OSNMA came back (135 tags at the end); now the chain is kept and the tags
+    resume (290 at the end, 0 failed); each half of the fix alone recovers it
+    (the repeat alone at the next DSM-KROOT, +130 s). Unchanged without the
+    gap (1275 tags, both builds)
   - **Time source** (`osnma_cold_start`): OSNMA needs a coarse receiver time
     within 15 s to stop replay. Live, that is the PC clock (NTP; `pc_clock`).
     Playing a recording, the wall clock is not the scene time - set

@@ -402,6 +402,7 @@ struct Engine::Impl {
     std::deque<DsmDone> done;
     std::map<int64_t, uint8_t> hdr_t;
     int last_hdr = -1, verified_hdr = -1;
+    int64_t hdr_last_T = INT64_MIN;                  // newest sub-frame with an NMA header (OSNMA on any satellite)
     // per satellite, page by page (sends_osnma): its newest page with a non-zero OSNMA field, the
     // nominal pages since with a zero one
     std::array<int64_t, MAX_SVID + 1> osn_page_t{};
@@ -736,6 +737,7 @@ struct Engine::Impl {
             hdr_t[T] = static_cast<uint8_t>(best);
             if (best != last_hdr) emit(Ev::NmaHeader, T, 0, 0, -1, best, "NMA header " + hdr_txt(best));
             last_hdr = best;
+            hdr_last_T = T;
             for (Chain& c : chains)
                 if (c.cid == ((best >> 4) & 3)) c.last_hdr = T;
         }
@@ -1028,6 +1030,12 @@ struct Engine::Impl {
                     if (c->applied) {
                         cnt[C_kroot_repeat]++;
                         kroot_status(T, H);
+                        // its chain gone meanwhile (pruned): learnt again from the verified repeat
+                        if (!has_chain(buf))
+                            if (const Pk* p = pk_get(c->pkid, c->root)) {
+                                const Pk key = *p;
+                                apply_kroot(T, id, buf, key, H);
+                            }
                     } else if (const Pk* p = pk_get(c->pkid, c->root)) {   // verified while its header wasn't broadcast
                         const Pk key = *p;
                         c->applied = true;
@@ -1132,6 +1140,19 @@ struct Engine::Impl {
             apply_kroot(T, id, buf, key, signed_hdr);
         }
         return RS_OK;
+    }
+
+    // the chain a verified DSM-KROOT (buf) gives is held (CID, alpha, its parameters), or revoked
+    bool has_chain(const uint8_t* buf) const {
+        const int cidkr = static_cast<int>(getbits(buf, 8, 2)), hf = static_cast<int>(getbits(buf, 12, 2));
+        const int mf = static_cast<int>(getbits(buf, 14, 2)), mlt = static_cast<int>(getbits(buf, 24, 8));
+        const int lk = ks_bits(static_cast<int>(getbits(buf, 16, 4))), lt = ts_bits(static_cast<int>(getbits(buf, 20, 4)));
+        std::array<uint8_t, 6> alpha;
+        std::memcpy(alpha.data(), buf + 7, 6);
+        if (std::find(revoked_alpha.begin(), revoked_alpha.end(), alpha) != revoked_alpha.end()) return true;
+        for (const Chain& c : chains)
+            if (c.cid == cidkr && c.alpha == alpha && c.lk == lk && c.lt == lt && c.hf == hf && c.mf == mf && c.maclt == mlt) return true;
+        return false;
     }
 
     // GST0 = WNK weeks + TOWHK hours ([SIS] 5.5.1); its week is mod 4096: put it into T's 4096-week era
@@ -1687,11 +1708,15 @@ struct Engine::Impl {
                 it = drop ? c.keys.erase(it) : std::next(it);
             }
         }
-        // chains: expired once their CID left the header for 15 min ([SIS] 5.5.3 step 2), a never
-        // used one after 3 days; above 8 the least recently broadcast go (never broadcast first)
+        // chains: expired once their CID left the header for 15 min ([SIS] 5.5.3 step 2) - headers
+        // carrying ANOTHER CID for 15 min, not 15 min of sub-frames without OSNMA: with the one
+        // satellite sending it set or lost (the roof's sky, 2026-12-16: E02 alone for 5 min of 20),
+        // the chain in force was dropped and never learnt again (the DSM-KROOT's repeats only
+        // re-checked the status) - "stale · chain -1" with tags verified before -; a never used one
+        // after 3 days; above 8 the least recently broadcast go (never broadcast first)
         for (size_t i = 0; i < chains.size();) {
             const Chain& c = chains[i];
-            const bool expired = c.last_hdr >= 0 ? c.last_hdr < T - 900 : c.created < T - 3 * 86400;
+            const bool expired = c.last_hdr >= 0 ? hdr_last_T - c.last_hdr > 900 : c.created < T - 3 * 86400;
             if (expired) chains.erase(chains.begin() + static_cast<std::ptrdiff_t>(i));
             else i++;
         }

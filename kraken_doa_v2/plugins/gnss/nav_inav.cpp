@@ -734,6 +734,15 @@ private:
         std::memcpy(of, odd + 18, 40);
         bits_pack(of, 40, p.osnma.data());
         p.rx_gst = rx_gst_now(*ctx);
+        // GNSS_OSNMA_PAGES=<file>: every page given to the engine, for tools/osnma_replay.cpp (offline)
+        static FILE* const page_log = getenv("GNSS_OSNMA_PAGES") ? fopen(getenv("GNSS_OSNMA_PAGES"), "w") : nullptr;
+        if (page_log) {
+            fprintf(page_log, "P %d %lld %.3f %.3f ", p.svid, static_cast<long long>(p.gst), p.rx_gst, ctx->host_t);
+            for (uint8_t v : p.word) fprintf(page_log, "%02X", v);
+            fputc(' ', page_log);
+            for (uint8_t v : p.osnma) fprintf(page_log, "%02X", v);
+            fputc('\n', page_log);
+        }
         os.eng->add_page(p);
     }
 
