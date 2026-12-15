@@ -131,6 +131,11 @@ constexpr size_t LANE_BLOCKS_MAX = 4000;   // BRG_HIST_LANES: blocks in one answ
 // (fix round 1, A2) a lane's BRG_HIST_Q / _AT: the bytes of rows read (a second's row: its lobe + 48, a minute's: its
 // histograms + 48 - counted as read, every row of the tracks' hulls, the other decimators' too)
 BH_TESTABLE int64_t LANE_READ_MAX = int64_t{12} << 20;   // (~240 ms here at load 5: as an X handle's step)
+// BRG_HIST_LANES' bearings (P<frame>): ONE bound for the question's lanes together - a lane's own Q's (review fix 4);
+// each lane-segment also counts PK_CALL_COST against it - its fixed cost (~0.2 ms here, what ~12 KB of reading costs):
+// 16 lanes x 256 segments were 4096 histograms, 0.9 s here, whatever they read
+BH_TESTABLE int64_t PK_READ_MAX = int64_t{12} << 20;
+BH_TESTABLE int64_t PK_CALL_COST = int64_t{16} << 10;
 constexpr int64_t ATS_MAX_S = 120;         // BRG_HIST_ATS: seconds a question
 // a segmented time axis, heard runs, the lanes' bearings (2026-12-15): BRG_HIST_RUNS reads the subject's heard minutes
 // within RUNS_MIN_MAX and then the seconds of those not heard throughout within RUNS_SEC_MAX (NEXT's charges) - beyond
@@ -142,6 +147,11 @@ BH_TESTABLE int64_t RUNS_SEC_MAX = int64_t{5} << 19;
 BH_TESTABLE size_t RUNS_PART_MAX = 1500;
 constexpr int RUNS_MAX = 400;
 constexpr size_t SEG_MAX = 256;
+// (review fix: a segmented BRG_HIST_Q / _IDT answer's bytes, the container whole - about twice the largest uniform Q
+// (2000 rows: ~0.75 MB). Q never reaches it (256 segments and 2000 rows: 1.13 MB at most); IDT with 64 handles of
+// ordinary length ~0.7 MB; 64 handles of 600 characters did (14.8 MB). Past it the remaining - older - segments are not
+// answered, flag 1, as past the read bound)
+BH_TESTABLE size_t SEG_BYTES_MAX = size_t{2} << 20;
 std::atomic<bool> g_lanes_ready{false};    // the lanes are kept and the old part rebuilt (the status' lanes / play)
 // (a segmented time axis, 2026-12-15) per page the number of its newest BRG_HIST_LANES: a segmented answer whose audio
 // columns come in after a newer LANES question of the page is not sent (stale - as a replaced question, no answer)
@@ -1127,13 +1137,60 @@ Seen seen_of(sqlite3* db) {
 // data: past it the oldest are let go - the segments go newest first, a block is wanted by its neighbours only), and
 // let go with the question. Every other reading as before: a file opened for the call only
 constexpr size_t ARCH_MEMO_MAX = size_t{48} << 20;
+// (review fix: ONE set of a question's open archive files - its NavFiles' readers and the memo's reading share it, each
+// file opened once whatever its readers - and at most QFILES_MAX of them held open by the set: past it the one used
+// longest ago is let go (a reader still in it keeps its own reference until it is done with that file). Before, the
+// memo opened a second handle beside NavFiles', and a question held every file it reached: 400 daily archives = 400
+// handles (macOS' soft limit is 256; a failed open was "not readable")
+constexpr size_t QFILES_MAX = 24;
+struct QFiles {
+    std::map<std::string, std::shared_ptr<arch::File>> m;
+    std::deque<std::string> lru;   // (front: used longest ago)
+    std::set<std::string> bad;     // (not readable: said once a question)
+    // fi opened (its skip set) - nullptr: not readable (said once)
+    std::shared_ptr<arch::File> get(const arch::FileInfo& fi) {
+        if (bad.count(fi.name)) return nullptr;
+        if (auto it = m.find(fi.name); it != m.end()) {
+            lru.erase(std::find(lru.begin(), lru.end(), fi.name));
+            lru.push_back(fi.name);
+            return it->second;
+        }
+        auto f = std::make_shared<arch::File>();
+        std::string oe;
+        if (!f->open(arch::dir_path() + "/" + fi.name, true, &oe)) {
+            read_fail(fi.name, f->last_rc(), oe);
+            bad.insert(fi.name);
+            return nullptr;
+        }
+        f->set_skip(fi.skip);
+        m[fi.name] = f;
+        lru.push_back(fi.name);
+        while (m.size() > QFILES_MAX) {
+            m.erase(lru.front());
+            lru.pop_front();
+        }
+        return f;
+    }
+};
+thread_local QFiles* t_qf = nullptr;
+// the question's set: the first of NavFiles / ArchMemoOn to begin makes it, the others use it
+struct QFilesOn {
+    QFiles own;
+    bool mine;
+    QFilesOn() : mine(t_qf == nullptr) {
+        if (mine) t_qf = &own;
+    }
+    ~QFilesOn() {
+        if (mine) t_qf = nullptr;
+    }
+    QFilesOn(const QFilesOn&) = delete;
+    QFilesOn& operator=(const QFilesOn&) = delete;
+};
 struct ArchMemo {
     bool listed = false;
     std::string store;
     std::vector<arch::FileInfo> files, miss;
     bool complete = true;
-    std::map<std::string, std::unique_ptr<arch::File>> open;
-    std::set<std::string> bad;
     std::map<std::pair<std::string, int64_t>, std::string> data;   // (file, block id) -> its bytes
     std::deque<std::pair<std::string, int64_t>> order;
     size_t bytes = 0;
@@ -1145,6 +1202,7 @@ struct ArchMemo {
 constexpr size_t ARCH_MEMO_ROWS = 8;
 thread_local ArchMemo* t_memo = nullptr;
 struct ArchMemoOn {
+    QFilesOn qf;   // (the question's open files: shared with its NavFiles)
     ArchMemo m;
     ArchMemo* prev;
     ArchMemoOn() : prev(t_memo) { t_memo = &m; }
@@ -1194,27 +1252,23 @@ bool arch_each(int tbl, int64_t track, int64_t lo, int64_t hi, Dec dec, F f, con
         if (!(fi.t1 * k + (k - 1) < lo || (fi.t0 - 60) * k > hi)) {
             arch::File own;
             arch::File* af = nullptr;
-            if (mm) {
-                if (mm->bad.count(fi.name)) {   // (said once a question)
+            std::shared_ptr<arch::File> held;   // (the question's set: held while this file is read)
+            if (t_qf) {
+                held = t_qf->get(fi);   // (not readable: said once a question)
+                if (!held) {
                     ok = false;
                     continue;
                 }
-                auto it = mm->open.find(fi.name);
-                if (it != mm->open.end()) af = it->second.get();
-            }
-            if (!af) {
-                std::unique_ptr<arch::File> up;
-                arch::File* nf = mm ? (up = std::make_unique<arch::File>()).get() : &own;
+                af = held.get();
+            } else {
                 std::string oe;
-                if (!nf->open(dir + "/" + fi.name, true, &oe)) {
-                    read_fail(fi.name, nf->last_rc(), oe);
-                    if (mm) mm->bad.insert(fi.name);
+                if (!own.open(dir + "/" + fi.name, true, &oe)) {
+                    read_fail(fi.name, own.last_rc(), oe);
                     ok = false;
                     continue;
                 }
-                nf->set_skip(fi.skip);   // (round 8, K4: a segment is read once)
-                if (mm) mm->open[fi.name] = std::move(up);
-                af = nf;
+                own.set_skip(fi.skip);   // (round 8, K4: a segment is read once)
+                af = &own;
             }
             std::vector<arch::File::Block> bl;
             if (!af->blocks(tbl, track, lo, hi, &bl)) {
@@ -3772,33 +3826,24 @@ struct Worker {
     }
     // (fix round 1, F1) a question's archive files: each opened once whatever its readers (each_heard_min, sec_mask,
     // each_piece_x) while a NavFiles of the question lives; without one each reader opens its own
+    // (review fix: the files themselves in the question's QFiles - shared with the memo's reading, at most QFILES_MAX
+    // held open; a reader keeps its reference to a file while it reads it)
     struct NavFiles {
-        Worker* w;
-        std::map<std::string, std::unique_ptr<arch::File>> m;
-        std::set<std::string> bad;
-        explicit NavFiles(Worker* w_) : w(w_) { w->nf_ = this; }
-        ~NavFiles() { w->nf_ = nullptr; }
+        QFilesOn qf;
+        explicit NavFiles(Worker*) {}
     };
-    NavFiles* nf_ = nullptr;
-    // fi's file opened (with its skip set): the question's copy, or a new one kept in *own. nullptr: not readable -
-    // said here (once a question)
-    arch::File* qfile(const arch::FileInfo& fi, std::unique_ptr<arch::File>* own) {
-        if (nf_) {
-            if (auto it = nf_->m.find(fi.name); it != nf_->m.end()) return it->second.get();
-            if (nf_->bad.count(fi.name)) return nullptr;
-        }
-        auto af = std::make_unique<arch::File>();
+    // fi's file opened (with its skip set): from the question's set, or a new one. nullptr: not readable - said here
+    // (once a question)
+    std::shared_ptr<arch::File> qfile(const arch::FileInfo& fi) {
+        if (t_qf) return t_qf->get(fi);
+        auto af = std::make_shared<arch::File>();
         std::string oe;
         if (!af->open(arch::dir_path() + "/" + fi.name, true, &oe)) {
             read_fail(fi.name, af->last_rc(), oe);
-            if (nf_) nf_->bad.insert(fi.name);
             return nullptr;
         }
         af->set_skip(fi.skip);
-        arch::File* p = af.get();
-        if (nf_) nf_->m[fi.name] = std::move(af);
-        else *own = std::move(af);
-        return p;
+        return af;
     }
     bool rd_end() {
         rd_left_ = INT64_MAX;
@@ -3988,7 +4033,8 @@ struct Worker {
         // (F8: what the answer needed)
         std::vector<arch::FileInfo> files, miss;
         std::vector<arch::File*> open;
-        std::vector<std::unique_ptr<arch::File>> own;
+        std::vector<std::shared_ptr<arch::File>> own;   // (a file let go once its last block is read - review fix)
+        std::vector<int> pend;
         struct FB {
             size_t fi;
             arch::File::Block b;
@@ -4011,6 +4057,7 @@ struct Worker {
             }
             open.resize(files.size(), nullptr);
             own.resize(files.size());
+            pend.assign(files.size(), 0);
             for (size_t i = 0; i < files.size(); i++) {
                 const auto& fi = files[i];
                 if (fi.idblks > 0 && fi.id_t0 <= hi && fi.id_t1 >= lo) fq.push_back({asc ? std::max(fi.id_t0, lo) : std::min(fi.id_t1, hi), i, false});
@@ -4036,7 +4083,8 @@ struct Worker {
                 return;
             }
             const auto& fi = files[q.i];
-            arch::File* af = qfile(fi, &own[q.i]);
+            own[q.i] = qfile(fi);
+            arch::File* af = own[q.i].get();
             if (!af) {
                 ok = false;
                 return;
@@ -4050,9 +4098,13 @@ struct Worker {
             for (const auto& b : bl)
                 if (trset.count(b.track) && seen.ok(fi, b)) {   // (else the store still holds these pieces)
                     todo.push_back({q.i, b});
+                    pend[q.i]++;
                     any = true;
                 }
-            if (!any) return;
+            if (!any) {
+                own[q.i].reset();
+                return;
+            }
             open[q.i] = af;
             std::sort(todo.begin() + static_cast<std::ptrdiff_t>(bi), todo.end(), border);
             tkeys.clear();
@@ -4186,7 +4238,12 @@ struct Worker {
                 const FB& x = todo[bi++];
                 tnext[x.b.track]++;
                 const auto& fi = files[x.fi];
+                const std::shared_ptr<arch::File> cur = own[x.fi];   // (its last block: the file let go after it)
                 arch::File* af = open[x.fi];
+                if (--pend[x.fi] == 0) {
+                    open[x.fi] = nullptr;
+                    own[x.fi].reset();
+                }
                 if (!af) continue;
                 if (!rd_take(x.b.bytes, frc)) {
                     stop = true;
@@ -5101,7 +5158,8 @@ struct Worker {
         // when the reading reaches it)
         std::vector<arch::FileInfo> files, miss;
         std::vector<arch::File*> open;
-        std::vector<std::unique_ptr<arch::File>> own;
+        std::vector<std::shared_ptr<arch::File>> own;   // (a file let go once its last block is read - review fix)
+        std::vector<int> pend;
         struct FB {
             size_t fi;
             arch::File::Block b;
@@ -5127,6 +5185,7 @@ struct Worker {
                 if (!(miss[i].t1 < lo || miss[i].t0 - 60 > hi)) fq.push_back({key(miss[i]), i, true});
             open.resize(files.size(), nullptr);
             own.resize(files.size());
+            pend.assign(files.size(), 0);
             for (size_t i = 0; i < files.size(); i++) {
                 const auto& fi = files[i];
                 if (fi.t1 < lo || fi.t0 - 60 > hi) continue;
@@ -5151,7 +5210,8 @@ struct Worker {
             }
             const size_t i = q.i;
             const auto& fi = files[i];
-            arch::File* af = qfile(fi, &own[i]);
+            own[i] = qfile(fi);
+            arch::File* af = own[i].get();
             if (!af) {
                 ok = false;
                 return;
@@ -5165,8 +5225,10 @@ struct Worker {
             for (const auto& b : bl)
                 if (seen.ok(fi, b)) {
                     todo.push_back({i, b});
+                    pend[i]++;
                     any = true;
                 }
+            if (!any) own[i].reset();
             if (any) {
                 open[i] = af;
                 std::sort(todo.begin() + static_cast<std::ptrdiff_t>(bpos), todo.end(), border);
@@ -5230,7 +5292,12 @@ struct Worker {
             } else {
                 const FB& x = todo[bpos++];
                 const auto& fi = files[x.fi];
+                const std::shared_ptr<arch::File> cur = own[x.fi];   // (its last block: the file let go after it)
                 arch::File* af = open[x.fi];
+                if (--pend[x.fi] == 0) {
+                    open[x.fi] = nullptr;
+                    own[x.fi].reset();
+                }
                 if (!af) continue;
                 rowsv.clear();
                 bool good;
@@ -5282,7 +5349,7 @@ struct Worker {
         std::vector<arch::FileInfo> files, miss;
         std::map<size_t, std::vector<arch::File::Block>> fblocks;   // file -> its blocks of seconds of the track
         std::set<std::pair<size_t, int64_t>> blocks_done;
-        std::map<size_t, std::unique_ptr<arch::File>> own;          // (without the question's NavFiles)
+        std::map<size_t, std::shared_ptr<arch::File>> own;          // (without the question's NavFiles)
     };
     bool sec_mask(int64_t tr, int64_t m, bool asc, SecMasks& c, uint64_t* out, bool* bad, bool force = false) {
         if (!c.st_done.count(m)) {
@@ -5326,8 +5393,17 @@ struct Worker {
             for (const auto& t : fi.tracks) has = has || (t.id == tr && t.secs > 0);
             if (!has) continue;
             arch::File* af = nullptr;
+            std::shared_ptr<arch::File> held;   // (the question's set: held for this minute only - review fix)
             auto open = [&] {
-                if (!af) af = c.own[i] ? c.own[i].get() : qfile(fi, &c.own[i]);
+                if (!af) {
+                    if (c.own[i]) {
+                        af = c.own[i].get();
+                    } else {
+                        held = qfile(fi);
+                        if (!t_qf) c.own[i] = held;
+                        af = held.get();
+                    }
+                }
                 return af != nullptr;
             };
             auto fb = c.fblocks.find(i);
@@ -6198,22 +6274,33 @@ struct Worker {
                 }
             } reset{this};
             // (lane by lane, each lane's segments newest first: a lane's archive blocks decoded once - the memo's)
-            std::vector<int64_t> spent(NL, 0);
+            // (review fix: ONE bound for the question's bearings, PK_READ_MAX = a lane's own Q's, shared by its lanes -
+            // before, each lane had its own LANE_READ_MAX: 16 decimators and `earlier` were 17 bounds in one question.
+            // Each lane in order (`earlier` last) gets an equal share of what is left - what one does not spend goes to
+            // the next; a lane's first slab is read whatever it costs, as its own Q's, so the question reads at most
+            // the bound and one slab more - a lane that finds nothing left gets "---" and the answer cut. A segment's
+            // histogram counts PK_CALL_COST besides its reading: many segments are bounded in time too)
+            int64_t spent = 0;
+            size_t left = 0;
+            for (size_t li = 0; li < NL; li++) left += pkl < 0 || order[li] == pkl;
             for (size_t li = 0; li < NL; li++) {
                 if (pkl >= 0 && order[li] != pkl) continue;   // (one lane's asked: the others carry no "pk")
+                const int64_t share = std::max<int64_t>(0, PK_READ_MAX - spent) / static_cast<int64_t>(std::max<size_t>(1, left));
+                left--;
+                int64_t lspent = 0;
                 for (size_t k = NS; k-- > 0;) {
                     const int64_t a = segs[k].a, b = segs[k].b;
                     const int n = cn(k);
                     const double w = static_cast<double>(b - a) / n;
                     std::string& h = pks[k][li];
                     CapQ cq;
-                    if (done[k] && spent[li] < LANE_READ_MAX) {
-                        rd_cap_ = LANE_READ_MAX - spent[li];
+                    if (done[k] && lspent < share) {
+                        rd_cap_ = share - lspent;
                         const int64_t r0 = rd_total_;
                         capq_ = &cq;
                         lane_histogram(req, order[li], a, b, n, pkf);
                         capq_ = nullptr;
-                        spent[li] += rd_total_ - r0;
+                        lspent += rd_total_ - r0 + PK_CALL_COST;
                     }
                     if (!cq.got || (cq.flags & 16)) cut = true;
                     h.reserve(static_cast<size_t>(n) * 3);
@@ -6235,6 +6322,7 @@ struct Worker {
                         h += HX[best & 15];
                     }
                 }
+                spent += lspent;
             }
         }
         // (a segment computed a column a second: its columns repeated to n)
@@ -6603,9 +6691,9 @@ struct Worker {
             if (b > a) out->push_back({a, b});
         };
         for (const auto& f : miss) add(f);
-        if (nf_)
+        if (t_qf)
             for (const auto& f : files)
-                if (nf_->bad.count(f.name)) add(f);
+                if (t_qf->bad.count(f.name)) add(f);
     }
     // BRG_HIST_RUNS: the stretches of [t0, t1) in which the subject was heard - BRG_HIST_NEXT's "heard" and its joining
     // rule (two neighbouring heard seconds at most gap apart are one run) - oldest first, [a, b) with n heard seconds.
@@ -6654,8 +6742,11 @@ struct Worker {
             const TrackIvs bt = lane_by_track(lane_runs(s.vfo, t0, t1), t0, t1);
             rd_begin(RUNS_MIN_MAX);
             constexpr int64_t SL = 86400;
-            for (int64_t hi = t1; hi > t0 && !cut; hi -= SL) {
-                const int64_t lo = std::max(t0, hi - SL);
+            // (review fix: the slab edges below t1 on whole minutes - a minute lies whole in one slab. An edge inside a
+            // minute left the minute to the older slab, which reads only the tracks whose runs meet IT: a track whose
+            // first run starts between the edge and the minute's end was never read - its seconds lost, ok true)
+            for (int64_t hi = t1, lo = 0; hi > t0 && !cut; hi = lo) {
+                lo = std::max(t0, floor_div(hi - SL, 60) * 60);
                 const size_t n0 = hm.size();
                 for (const auto& [ltr, iv] : bt) {
                     if (!meets_ivs(iv, lo, hi)) continue;
@@ -6664,8 +6755,8 @@ struct Worker {
                     int64_t from = 0;
                     if (!each_heard_min(ltr, floor_div(a, 60) * 60, floor_div(b - 1, 60) * 60, false, [&, trk = ltr, ivp = &iv](int64_t m, int non, bool ar) {
                             arch_ = arch_ || ar;
-                            // (each minute once: in the slab holding its start - the one holding the oldest slab's start
-                            // there too)
+                            // (each minute once: in the slab holding its start - every slab edge but t0 is a minute's
+                            // start; the minute holding t0 in the oldest slab)
                             if (m < lo && lo > t0) return true;
                             uint64_t keep = 0;
                             for (int k = 0; k < 60; k++)
@@ -6932,17 +7023,32 @@ struct Worker {
     template <typename F> std::string seg_bin(uint32_t req, uint32_t form, const std::vector<Seg>& segs, int64_t bound, F f) {
         const ArchMemoOn memo;   // (the archive's blocks read once over the segments)
         std::vector<std::string> ans(segs.size());
-        std::vector<uint8_t> done;
+        std::vector<uint8_t> done, over(segs.size(), 0);
+        // (review fix: the container's bytes bounded - SEG_BYTES_MAX - newest segment first: a segment whose answer would
+        // pass it, and every older one, is not answered - not even computed)
+        size_t used = 32 + 24 * segs.size();
+        bool full = false;
         seg_each(segs, bound, [&](size_t k) {
+            if (full) {
+                over[k] = 1;
+                return;
+            }
             const Seg& g = segs[k];
             const int64_t secs = g.b - g.a;
             if (g.n > secs) ans[k] = seg_expand(f(g.a, g.b, static_cast<int>(secs)), static_cast<size_t>(secs), static_cast<size_t>(g.n));
             else ans[k] = f(g.a, g.b, g.n);
+            if (used + ans[k].size() > SEG_BYTES_MAX) {
+                std::string().swap(ans[k]);
+                over[k] = 1;
+                full = true;
+                return;
+            }
+            used += ans[k].size();
         }, &done);
         uint32_t flags = 0, rows = 0;
         size_t bytes = 32;
         for (size_t k = 0; k < segs.size(); k++) {
-            if (!done[k]) flags |= 1;
+            if (!done[k] || over[k]) flags |= 1;
             rows += static_cast<uint32_t>(segs[k].n);
             bytes += 24 + ans[k].size();
         }

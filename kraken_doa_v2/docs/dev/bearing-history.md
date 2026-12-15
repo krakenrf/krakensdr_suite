@@ -9849,12 +9849,14 @@ assume, was handed to it as `TL_AXIS_WIRE.md`; the essentials:
   lane (and `earlier`; with `.<vfo>` that lane only) `"pk"`: 3 hex digits a column = the bin (whole degrees 0..359) of
   the largest value of the lane's `BRG_HIST_Q` row in that frame (column i = row n-1-i; the histogram's cells taken
   before the log scale through `capq_`; ties the lowest bin), `---` = nothing heard / not known (act `--`, before the
-  histogram's `from`, the lane's bound spent). Each lane within its own `LANE_READ_MAX` over the segments (as its own
-  segmented Q), lane by lane.
+  histogram's `from`, the bound spent). Lane by lane, each over the segments as its own segmented Q - within ONE bound
+  for the question's lanes together since the review (`PK_READ_MAX`, below; before: each lane its own
+  `LANE_READ_MAX`).
 - The archives, for a segmented question (and LANES with `P`): `ArchMemoOn` keeps for the question the store's file
-  list (`store_files_q`), the files opened, the blocks' bytes (48 MiB) and the last 8 blocks decoded (by decoder: the
+  list (`store_files_q`), the blocks' bytes (48 MiB) and the last 8 blocks decoded (by decoder: the
   seconds with / without lobes, the minutes by the frames decoded) - every other reading as before (a file opened for
-  the call only). Two readings that use only a second's integer columns decode the archives' seconds without their
+  the call only; the files opened: one bounded set a question since the review, `QFiles`, below). Two readings that
+  use only a second's integer columns decode the archives' seconds without their
   lobes (`arch::decode_secs_head`: the lobes' predictor and exact length checked as `get_matrix` checks them - the same
   blocks accepted or refused): the histogram's north vote over an archived span, and `sec_mask` (NEXT, ACT, RUNS, the
   lanes' activity). Their answers are unchanged (the old forms' comparison below); they are faster.
@@ -9966,6 +9968,87 @@ daily, best of 3, load ~6, `out_r4_cost.txt`): 24 h - no pk 3.2 ms, every lane's
 - 45 ms, 271 ms, 98 ms. At 30 days the lane's own `BRG_HIST_Q` is cut by `LANE_READ_MAX` on this store (its trailer
 flag 16, its `from` ~20.5 days back, at 1000 and at 2000 rows alike - the uniform form, unchanged), so the pk of the
 oldest third is `---` and the answer says `cut:true`.
+
+#### The receiver's review fixes (2026-12-15, branch `tl-rxfix-a` from cbf2ff49)
+
+An independent review of the segmented axis, RUNS and the lanes' bearings proved five defects; each fix has a test
+that fails before and passes after (the reviewer's probes `uf/p.cpp` copied to `uc/t/p.cpp`; `p_before` built from
+cbf2ff49's bearing_history.cpp, `p_after` from the fix).
+
+- **The segmented answer had no size bound** (57f490ff). `ids_traces` writes each asked handle
+  that matches the track - up to 600 characters, with its ID text - into EVERY segment, so 64 handles of 600
+  characters over 256 one-second segments gave a 14,833,696-byte container from a 44,573-byte question (65 ms, ~30 MB
+  peak on the worker, a 14.8 MB deflate on the loop thread). Now `seg_bin` bounds the whole container at
+  `SEG_BYTES_MAX` (2 MiB): newest segment first, a segment whose answer would pass it and every older one are not
+  computed - `len 0`, flags 1, as past the read bound. Worst sizes, every segmented form: Q 1.13 MB (256 segments,
+  2000 rows - never reaches the bound); IDT ~0.72 MB with 64 handles of 11 characters (256 segments, 2000 rows -
+  `p amp`'s honest case), 2,091,296 bytes at the bound (the 600-character handles: the newest 36 of 256 segments,
+  each equal to its uniform question); LANES (+pk, +aud) ~0.53 MB (the 4000-block cap ~0.28 MB, 17 lanes x 2000
+  columns of act / pk / aud 0.24 MB, the segment list 12 KB; measured 393 KB on the 16-lane store with 4000 blocks and
+  no audio); RUNS ~70 KB (400 runs, `unk` at most 1500 minutes plus the unreadable archives, a 600-character handle).
+- **RUNS of a lane lost heard seconds at a day-slab edge** (3b4c4082). The slabs' edges `t1 - k*86400` fell inside
+  minutes: the minute holding an edge went to the older slab, which reads only the tracks whose runs meet IT - a track
+  whose first run starts between the edge and the minute's end was never read (`ok:true`). The edges below `t1` are
+  whole minutes now (`lo = floor(hi - 86400, 60)`). `lane_heard` (fine: seconds split by slab; coarse: a minute's
+  middle decides), `lane_rows_secs` / `_mins` (per second / minute start), LANES' act and the segmented forms were
+  checked for the same mistake: they place each second / minute by its own time, not by a slab skip. Tests: the
+  reviewer's `p slab` (lane 3 track 11, truth 32 heard seconds: two slabs 0 before, 32 after); the model test `t_axis
+  slab 31 1 600` - a 31-day lane retuned among 6 frequencies at random seconds, a second decimator on the lane's
+  frequencies one hour in seven, archived daily; 573 adversarial RUNS questions with slab edges on and around run starts
+  and minute edges, 300 random 1-31-day spans at res 1, 150 at res 60, 150 LANES act questions (137,569 columns)
+  against the model: before 1,173 checks, 5 failed (4 res-1 spans of 9-22 days, 1 res-60); after 0 failed.
+- **Two handles per archive file, every file of the question held** (158a9423). The memo opened its own handle on each
+  file beside NavFiles', and both kept every file to the end of the question. Now one `QFiles` set a question
+  (`QFilesOn`, made by the first of `NavFiles` / `ArchMemoOn`, a thread_local `t_qf`) serves NavFiles' readers,
+  `sec_mask` and the memo's `arch_each` - each file opened once - and holds at most `QFILES_MAX` (24), the one used
+  longest ago let go past it; the ID and lane block readers hold a file (`shared_ptr`) only until its last pending
+  block is read. Test (`p memo`, `FDMAX=32`: peak descriptors above the worker's own): a 121-archive store (120 days
+  of one decimator), 400-day questions - LANES 1000 columns, + `P0`, 256 segments + `P0`, Q `L0` uniform / 256
+  segments, RUNS `L0`, LANES of the last 120 days + `P0`: before 120-240 above (peaks 128-248), 6 of 8 checks failed;
+  after 25 above (peak 33) in every form, 0 failed; every answer identical (hash with `ms` zeroed).
+  The same on a 401-archive store (400 days of one decimator; also Q `T1` 256 segments): before 271-542 above (peaks
+  279-550), 6 of 7 failed; after 25 above (peak 33) in every form, 0 failed, the answers identical. The bound: at most
+  `QFILES_MAX` + the files a reader is still in (one or two with daily archives) - flat in the store's files and the
+  question's forms.
+- **The lanes' bearings: one bound a lane** (8dd35dd5). `P<frame>` without `.<vfo>` gave each lane its own
+  `LANE_READ_MAX`: 16 decimators + `earlier` = 17 bounds. Now ONE bound, `PK_READ_MAX` (12 MiB, a lane's own Q's), shared
+  in lane order (`earlier` last), each lane an equal share of what is left, a lane's first slab read whatever it costs
+  (so the question reads at most the bound and one slab more), and each lane-segment counts `PK_CALL_COST` (16 KiB: a
+  segment's histogram costs ~0.2 ms here whatever it reads - 16 lanes x 256 segments were 4,096 of them, 0.9 s).
+  `.<vfo>`: the whole bound for that lane, as before. Test (`t_axis seg`, "the lanes' one bearing bound": 16 uniform
+  questions on the R2 scenario at 4 bounds, pk read = the question's reading less the same question's without `P`):
+  before 16 of 16 failed (read up to 330 % of the bound + one slab), after 0 (at most 94 %), every pk column given equal
+  to the unbounded one, `cut:true` where one is missing. Costs on a 30-day store of 16 busy decimators (`t_axis genn`,
+  14,400 runs; x86, load ~6, `out_fix4_*.txt`): 1000 columns every lane's pk 1,042-1,076 ms / 202 MB read before,
+  206-234 ms / 12.9 MB after (cut); `P0.5` 197-225 ms; 24 h in 1440 columns (minute level) 69-86 ms, not cut; 2 h in
+  2000 columns (per second) 143-155 ms, cut (was 158 ms, 16.2 MB, not cut); 256 segments of 600 s + every lane's pk
+  1,740 ms before, 585-590 ms after (no pk: 316-341 ms). The page's rule (TL_AXIS_WIRE 2e) is now: over 2 h ask every
+  lane's pk with columns at least 60 s wide (`cols <= min(1000, span / 60)` - the old "at most 1000 columns = the
+  minute level" was wrong: the minute level needs a column of 60 s), the selected lane at full resolution with
+  `.<vfo>`; `---` with `cut:true` is expected with many busy lanes.
+- **Documents**: TL_AXIS_WIRE 2a said a segmented Q over 400 days was "refused, as uniform" - a VFO / track / lane Q
+  over 400 days and `L16`.. get NO answer (as the uniform form); only I / X over 7 days are refused. NATIVE_APP_API's
+  `P<frame>[.<vfo>]` row read as if `earlier` carried `pk` with `.<vfo>` - it does not (`pkl < 0 || v == pkl`).
+
+Wire-visible (TL_AXIS_WIRE "Changed after the review"): the 2 MiB bound (a segment `len 0` / flags 1 - a state a page
+already handles) and the shared bearing bound (more `---` / `cut:true`); nothing else - no key, type or field changed.
+
+The whole set on the fixed code (8dd35dd5; outputs `uc/out_fx_*.txt`):
+
+- `t_axis runs 1 4`: 569 checks, 0 failed. `t_axis seg 1 3` / `seg 2 3`: 106,568 / 141,372 checks, 0 failed (the
+  segments' semantics with the lanes' bound lifted; the bound on its own: at most 94 % of the bound and one slab).
+  `t_axis slab 31 1 600`: 1,173 checks, 0 failed. ASan + UBSan `seg 3 2`: 152,620 checks, 0 failed, no
+  report. `clang++` 14 `-fsyntax-only` of bearing_history.cpp: no error (the known config.hpp warning).
+- The old forms, byte for byte, over the wire (`uc/rg/run_rg.sh`, clean TEST builds on identical copies of the
+  seeded store): against cbf2ff49, 1,326 answers the same, 3 unanswered by both, the status' keys the same; against
+  804a3c4a, every form 804a3c4a answers is the same (1,212 incl. the 3 unanswered by both) - the 114 others are the
+  lane forms (`L<vfo>`, LANES) and ATS, which 804a3c4a does not answer. New forms over the wire: 1,232 checks, 0 failed.
+- `t_dump` (1,398 old-form questions through `query()`, cbf2ff49's bearing_history.cpp against the fix on copies of
+  the same store): the 121-archive store (QFiles evicting) 77.5 MB of answers identical; the 16-decimator 30-day store
+  69.9 MB identical.
+- Not run: a Pi (no hardware in this job: the costs above are x86), the page against the fixed receiver (page
+  workers' part), MinGW / zig cross-checks (not installed here).
+
 
 ### The window as a timeline: LIVE smooth (2026-12-15; work order TL_LIVE, from 29a372d0)
 
