@@ -6279,9 +6279,19 @@ little lighter than the spectrum's. Strength scales the colour by `0.4 + 0.6 s` 
 (a second heard) still has HSL saturation >= 0.62, never grey. Colour-blind users lose nothing: the bearing is still
 shown by position (the graph) and in the tips; the colours only add.
 
+**A lane column's strength** (`bhLnShare`, colours on and off - the plain look's `0.3 + 0.7 s` - uniform and
+segmented columns, the tail, every lane): `act` is the receiver's heard seconds over the column's LENGTH, at most 255,
+so with 1 s rows and 1.29 s columns a steady signal's columns held one or two rows and came out 0.78 / 1.0 - the row
+finely striped in two strengths (the coordinator's acceptance at a 10 min view, 466 px). The strength is now the heard
+rows over the rows that CAN fall in the column - the row instants in `[c0, c1)` (a second `s` at `s + 0.5`, the
+status' row interval apart; a column of a minute or more: the minutes by their middle, as the receiver counts them) -
+at most 1; 255 is every row. `[c0, c1)` is the receiver's own column: a segment finer than the second was asked a
+column a second and repeated (`src_row`), so a page column maps to that second (`bhLnImg`'s `cbOf`). A column half
+heard (2 rows, 1 heard) stays dimmer. `t_steady.py`: see the history.
+
 **What is coloured, with the switch on.**
 - Every lane's row: a column with a block, heard (`act` > 0) and a known bearing (`pk`, the lanes' answer) is
-  `bhBrgRgb(pk, act / 255)`, opaque; a column recorded but not heard stays as before (plain), not known stays hatched,
+  `bhBrgRgb(pk, s)`, opaque (`s`: `bhLnShare`, above); a column recorded but not heard stays as before (plain), not known stays hatched,
   a block dimmed by the filter stays dimmed (`bhLnImg`, its key `:c`). The bearings are asked WITH the lanes'
   question (`BRG_HIST_LANES:...:P<frame>` with the graph's frame, `bhLnAsk`) - up to 2 h never a question of their own; an
   answer whose `pkf` is not the frame asked, or not the frame shown, is not drawn (`bhLnPkOk`) and the lanes are asked
@@ -6395,7 +6405,7 @@ the lanes' answer and the graph's live tail, its strip plain there.
   (the answer's or the tail's `fin`) to the present. It asks at most every `bhLnTailEvery()` - `BH_LN_TAIL` (5 s), or one
   column of the lanes' answer when that is wider (a 24 h view: ~200 s; the stale rule's allowance follows it) - and
   never within that of a NEW view's question (`bhLnAsk` restarts its clock: `bhLn.tat`; `bhLnSameView`: the end or
-  following the present, the span, the plot's width (the layout), Hide silence and its join gap, the graph's subject - a re-ask of the same view,
+  following the present, the span, the plot's width (the layout), the bearings asked with it (`pkQ`), Hide silence and its join gap, the graph's subject - a re-ask of the same view,
   Hide silence's ~30 s one in LIVE, neither restarts the clock nor drops the tail merged past its answer's end: that
   had a lane's newest columns ~9 s old), on a fixed grid of whole seconds: the
   store's row while the answer's columns are at most 3 s, else about the answer's column.
@@ -10332,3 +10342,13 @@ tail) + tl-silence-s3 (3446f0b7, docs), and on the merged page:
   question, timed by the page's own ask time); `t_redge` 10 of 10 both.
 - **The right end of the lane rows** (the coordinator's acceptance finding): `t_redge.py` (0.25 / 0.6 / 1.3 s a pixel,
   D0 selected, D1 / D3, Hide silence off and on) before 1 of 10 both, after 10 of 10 both.
+- **A steady lane one colour** (the coordinator's acceptance on 73bed427: D1 keyed all the time striped 0.78 / 1.0 at
+  1.29 s a column): `bhLnShare`. `t_steady.py` (1.29 / 2.6 s a column uniform, 0.77 / 1.29 s segmented, colours on and
+  off, D1 unselected and selected; D0 heard every second row at 2.6 s dimmer) before 7 of 17 (max channel difference
+  30-35), after 17 of 17 (0). Its first run after the change still had, with Hide silence on and just after the
+  colours were switched on, a 3-8 px stretch of the row in the plain look - read as the same view's re-ask keeping a
+  tail asked without the bearings: the same view's key now holds the bearings asked (`pkQ`); then 17 of 17. A column
+  narrower than a row filled from the heard column it follows takes that column's strength (`t_lncols` 12 of 12). The
+  fake now bins a second by its middle, as the receiver (`col_sec`), and asks a segment finer than the second a column
+  a second, repeated (`src_row`); the colour oracles (`t_pkb`, `t_bcsil`, ud's `LANE_READ`) expect the new strength.
+  ud `t_off`'s "#bh-hist identical to the base page" now differs by design: the plain look's beat is gone too.

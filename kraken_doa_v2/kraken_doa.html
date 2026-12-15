@@ -43696,7 +43696,7 @@ function bhLnAsk() {
   if (sq) {
     // (Bearing colours: the lanes' bearings on the segment list too - P<frame>, the segments' columns as act's)
     const pkQ = bhLnPkQ(sq.segs[sq.segs.length - 1].b - sq.segs[0].a), pkf = pkQ ? BH_FRAME_CODE[bhLiveFrame()] : -1;
-    const same = bhLnSameView();
+    const same = bhLnSameView(pkQ);
     bhLn.fly = {req: ++bhLn.req, at: now, t0: sq.segs[0].a, t1: sq.segs[sq.segs.length - 1].b, cols: sq.n, sg: sq, pkf, pkQ, askR: bhNow(), same};
     bhLn.at = now; if (!same) bhLn.tat = now;   // (the tail's clock from a NEW view's question: none within bhLnTailEvery of it)
     bhLn.sent++;
@@ -43707,7 +43707,7 @@ function bhLnAsk() {
   if (!(b > a)) return;
   // (Bearing colours: every lane's bearings with the lanes - P<frame>, the graph's frame; never a question of its own)
   const pkQ = bhLnPkQ(b - a), pkf = pkQ ? BH_FRAME_CODE[bhLiveFrame()] : -1;
-  const same = bhLnSameView();
+  const same = bhLnSameView(pkQ);
   bhLn.fly = {req: ++bhLn.req, at: now, t0: a, t1: b, cols, pkf, pkQ, askR: bhNow(), same};
   bhLn.at = now; if (!same) bhLn.tat = now;   // (the tail's clock from a NEW view's question: none within bhLnTailEvery of it)
   bhLn.sent++;
@@ -43782,11 +43782,11 @@ function bhLnTailEvery() {
   return Math.max(BH_LN_TAIL, 1000 * (A.sg ? A.sg.segs[A.sg.segs.length - 1].w : (A.t1 - A.t0) / A.cols));
 }
 // the lanes' view as a question's: following the present or its end, the span, the plot's width (the layout; not the
-// columns asked, which Hide silence's pieces move), Hide silence and its join gap, the graph's subject - one asked again
-// with all of them the same (Hide silence's re-ask in LIVE) is the SAME view: it does not restart the tail's clock
-// (bhLnAsk) nor drop the tail (bhOnLanes)
-function bhLnSameView() {
-  const [, t1, span] = bhRange(), g = bhGeom(), k = [bhLive() ? 'L' : Math.round(t1), Math.round(span), Math.round(g.R.x1 - g.R.x0), bhSilOn() ? 1 : 0, bhUi.silg, bhGSubj()].join(':'), same = bhLn.vk === k;
+// columns asked, which Hide silence's pieces move), the bearings asked with it (pkQ: Bearing colours, their frame, the
+// lane), Hide silence and its join gap, the graph's subject - one asked again with all of them the same (Hide silence's
+// re-ask in LIVE) is the SAME view: it does not restart the tail's clock (bhLnAsk) nor drop the tail (bhOnLanes)
+function bhLnSameView(pkQ) {
+  const [, t1, span] = bhRange(), g = bhGeom(), k = [bhLive() ? 'L' : Math.round(t1), Math.round(span), Math.round(g.R.x1 - g.R.x0), pkQ || '-', bhSilOn() ? 1 : 0, bhUi.silg, bhGSubj()].join(':'), same = bhLn.vk === k;
   bhLn.vk = k;
   return same && bhLive();
 }
@@ -43981,24 +43981,48 @@ function bhLnImg(L, flt) {
   // (the uniform form's columns narrower than a row - its 16 columns' minimum: a heard row drawn across all its pixels -
   // a column with no row's time in it takes the heard column it follows within a row; never over a column not known)
   const rs = bhRowS();
-  let act = L.act, pk = P;
+  let act = L.act, pk = P, src = null;
   if (!A.sg && w < rs) {
-    act = L.act.slice(); pk = P ? P.slice() : null;
+    act = L.act.slice(); pk = P ? P.slice() : null; src = new Map();
     for (let i = 0, h = -1; i < A.cols; i++) {
       if (L.act[i] > 0) { h = i; continue; }
-      if (h >= 0 && L.act[i] === 0 && (i - h) * w < rs) { act[i] = L.act[h]; if (pk) pk[i] = P[h]; }
+      if (h >= 0 && L.act[i] === 0 && (i - h) * w < rs) { act[i] = L.act[h]; if (pk) pk[i] = P[h]; src.set(i, h); }
     }
   }
   const fh = A.sg ? 0.5 * A.sg.segs[A.sg.segs.length - 1].w : 0.5 * w, fin = L.now && A.fin !== undefined && A.fin < A.t1 ? A.fin - fh : undefined;
-  I = {cv: bhLnPaint(A.cols, i => A.sg ? bhLnColMid(A, i) : A.t0 + (i + 0.5) * w, act, pk, L.blocks, flt, fin), a0: A.t0, a1: A.t1, sg: A.sg};
+  // (the receiver's own column of page column i: a segment finer than the second was asked a column a second - repeated)
+  // (a column filled from the heard column it follows: that column's strength)
+  const cbOf = i => {
+    if (!A.sg) { const j = src && src.has(i) ? src.get(i) : i; return [A.t0 + j * w, A.t0 + (j + 1) * w]; }
+    const S = bhLnColSeg(A, i), nr = Math.min(S.n, S.b - S.a), wr = (S.b - S.a) / nr, q = Math.min(nr - 1, Math.floor((i - S.c0 + 0.5) * S.w / wr));
+    return [S.a + q * wr, S.a + (q + 1) * wr];
+  };
+  I = {cv: bhLnPaint(A.cols, i => A.sg ? bhLnColMid(A, i) : A.t0 + (i + 0.5) * w, act, pk, L.blocks, flt, fin, cbOf), a0: A.t0, a1: A.t1, sg: A.sg};
   bhLn.img.set(key, I);
   return I;
 }
+// A lane column's strength 0..1 from its act (the receiver's heard seconds over the column's length, at most 255 -
+// BRG_HIST_LANES): its heard rows over the rows that CAN fall in it [c0, c1) - the row instants (a second s at s + 0.5,
+// the status' row interval apart; a column of a minute or more: the minutes, by their middle) - at most 1. A steady
+// signal one strength whatever the beat between rows and columns (a 1.29 s column holds one or two 1 s rows: by the
+// length 0.78 / 1.0, striped); 255 is every row (its count reaches the length only with all of them in)
+function bhLnShare(a, c0, c1) {
+  if (!(a > 0)) return 0;
+  if (a >= 255) return 1;
+  const w = c1 - c0, rs = bhRowS(), cnt = a / 255 * w;
+  if (!(w > 0)) return a / 255;
+  if (w < 60) {
+    const k = Math.ceil((c1 - 0.5) / rs - 1e-9) - Math.ceil((c0 - 0.5) / rs - 1e-9);
+    return k > 0 ? Math.min(1, Math.round(cnt) / k) : a / 255;
+  }
+  const k = Math.ceil((c1 - 30) / 60 - 1e-9) - Math.ceil((c0 - 30) / 60 - 1e-9);
+  return k > 0 ? Math.min(1, cnt / (k * 60 / rs)) : a / 255;
+}
 // one lane's columns as a 1 x n image (the newest at the top): tcOf(i) column i's middle time, act / P its heard share
-// and bearings, B its blocks
+// and bearings, B its blocks; cbOf(i) the receiver's column [c0, c1] it comes from (its strength: bhLnShare)
 // fin (a lane recording now): a column ending after it not final - nothing heard there yet is not known yet: left clear
 // (bhLnDraw's one "not known yet" fill under it, to the present)
-function bhLnPaint(n, tcOf, act, P, B, flt, fin) {
+function bhLnPaint(n, tcOf, act, P, B, flt, fin, cbOf) {
   const cv = document.createElement('canvas');
   cv.width = 1; cv.height = n;
   const x = cv.getContext('2d'), im = x.createImageData(1, n), d = im.data, bg = bhLnRgb('#0b0f14');
@@ -44009,12 +44033,13 @@ function bhLnPaint(n, tcOf, act, P, B, flt, fin) {
     const b = j < B.length && B[j].t0 <= tc ? B[j] : null, a = act[i], o = 4 * (n - 1 - i);
     if (fin !== undefined && tc > fin && !(a > 0)) continue;
     let r = 0, g = 0, bl = 0, al = 0;
+    const cb = a > 0 && a < 255 ? cbOf(i) : null, sh = cb ? bhLnShare(a, cb[0], cb[1]) : a >= 255 ? 1 : 0;
     if (b && P && P[i] >= 0 && a > 0 && !(flt && b.track !== flt)) {
-      [r, g, bl] = bhBrgRgb(P[i], a / 255);
+      [r, g, bl] = bhBrgRgb(P[i], sh);
       al = 255;
     } else if (b) {
       const c = bhLnRgb(b.k ? BH_LN_MERGED : b.mhz !== null ? bhLnTint(b.mhz) : BH_LN_MERGED);
-      const f = a < 0 ? 0.55 : 0.3 + 0.7 * a / 255, dim = flt && b.track !== flt;
+      const f = a < 0 ? 0.55 : 0.3 + 0.7 * sh, dim = flt && b.track !== flt;
       [r, g, bl] = c.map((v, k) => { const x2 = v * f; return dim ? bg[k] + (x2 - bg[k]) * 0.25 : x2; });
       al = a < 0 ? 150 : 255;
     } else if (a >= 0) { [r, g, bl] = bg; al = 255; }
@@ -44035,7 +44060,7 @@ function bhLnTailImg(L, flt) {
   const P = bhBcOn() && l.pk && T.pkf >= 0 ? l.pk : null, key = L.key + ':' + flt + (P ? ':c' : '');
   let I = bhLn.timg.get(key);
   if (I) return I;
-  I = {cv: bhLnPaint(T.n, i => T.t0 + (i + 0.5) * T.w, l.act, P, l.blocks, flt, L.now && T.fin < T.t1 ? T.fin - 0.5 * T.w : undefined), a0: T.t0, a1: T.t1};
+  I = {cv: bhLnPaint(T.n, i => T.t0 + (i + 0.5) * T.w, l.act, P, l.blocks, flt, L.now && T.fin < T.t1 ? T.fin - 0.5 * T.w : undefined, i => [T.t0 + i * T.w, T.t0 + (i + 1) * T.w]), a0: T.t0, a1: T.t1};
   bhLn.timg.set(key, I);
   return I;
 }
