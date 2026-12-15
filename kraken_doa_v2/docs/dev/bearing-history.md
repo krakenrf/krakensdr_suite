@@ -6372,6 +6372,11 @@ the lanes' answer and the graph's live tail, its strip plain there.
     long while).
   - Nothing is asked while the tab is hidden, the window is not shown, or in PAST.
 - 804a3c4a has no lanes at all (no `BRG_HIST_LANES` in that binary), so there is nothing to follow there.
+- **The line: every shown lane row within 7 s of the present in LIVE.** That is the 5 s cadence + the store's lag (about
+  1 s) + one row. Measured on the fake receiver (1 s lag): max 5.8 s at a 600 s view and 6.6 s at 120 s. On a real
+  kdtl_s with three NBFM VFOs (unselected lane): 5.7 s / 6.4 s on a quiet machine, 7.2 s under a load of about 18. The
+  cadence stays 5 s (accepted): with Hide silence on and off, LIVE with recording on and keyed asks 1.22 / 1.57
+  questions a second in total.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
