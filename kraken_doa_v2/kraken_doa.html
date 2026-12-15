@@ -43720,7 +43720,7 @@ function bhLnAsk() {
 // 2 h every lane's bearings with the lanes, at their columns ('P<f>'); over 2 h the lanes' question carries only the
 // selected lane's ('P<f>.<vfo>': the whole bound to itself - full resolution, none without a VFO lane selected) and
 // every lane's come in a coarse question of their own (bhLnPcAsk). span: the time asked (a segment list's hull)
-const BH_LN_PK_ALL = 7200;
+const BH_LN_PK_ALL = 7202;   // (2 h and the view ends rounded out to whole seconds: a 2 h view asks 7201 s)
 function bhLnPkQ(span) {
   if (!bhBcAsk()) return '';
   const f = BH_FRAME_CODE[bhLiveFrame()];
