@@ -43603,14 +43603,19 @@ function bhLnSubAt(g, Y) {
 // --- asking: BRG_HIST_LANES for the view -----------------------------------------------------------------------------
 // (the plot's width; with the lanes' bearings asked over more than 2 h at most 1000 columns - the receiver reads the lanes'
 // histograms per minute there: TL_AXIS_WIRE 2e)
-function bhLnColsOf() { const g = bhGeom(); return Math.max(16, Math.min(bhBcAsk() && bhRange()[2] > 7200 ? 1000 : 2000, Math.round(g.R.x1 - g.R.x0))); }
+// (never finer than the store's rows - bhRowS: a column narrower than a row holds a value only where a row's time falls,
+// every lane a comb of 1 px stripes; a column of whole rows is drawn across all its pixels)
+function bhLnColsOf() {
+  const g = bhGeom(), rows = Math.max(1, Math.floor(Math.ceil(bhRange()[2]) / bhRowS()));
+  return Math.max(Math.min(16, rows), Math.min(bhBcAsk() && bhRange()[2] > 7200 ? 1000 : 2000, Math.round(g.R.x1 - g.R.x0), rows));
+}
 // Hide silence: the segment list the lanes are asked with (the axis' shown stretches, a column a CSS pixel, at most 2000 -
 // 1000 with the lanes' bearings over a real span over 2 h, as bhLnColsOf);
 // null - the uniform view's question. A segmented answer's columns: segment k's n columns from c0 on, w s each
 function bhLnSegWant() {
   if (!bhSilOn() || bhSilPend()) return bhLn.ans && bhLn.ans.sg && bhSilPend() ? bhLn.ans.sg : null;
   const [, t1, span] = bhRange(), A = bhAxOf(bhGeom(), t1, span);
-  return A ? bhSilSegs(A, bhBcAsk() && span > 7200 ? 1000 : 2000, 1) : null;
+  return A ? bhSilSegs(A, bhBcAsk() && span > 7200 ? 1000 : 2000, 1, 1, bhRowS()) : null;
 }
 function bhLnShape(sq) { const S = sq.segs; return S.map((x, i) => (i ? x.a : '') + '_' + (i < S.length - 1 ? x.b : '')).join(','); }
 function bhLnColSeg(A, i) {
@@ -46324,7 +46329,10 @@ function bhAxFill(c, A, yOf, x, w, ta, tb) {
 // The shown stretches of the axis in the view for a segmented question: [{a, b, n}] in time order, whole seconds
 // (unit 1000: milliseconds - the envelope's), touching ones joined, n ~ their pixels x f (at most maxN in all; px a
 // pixel's worth: 1 CSS px, or the device's). s: the wire's segment list (S<a>_<b>_<n>,...), n the sum
-function bhSilSegs(A, maxN, px, unit) {
+// rowS (s): the store's row interval - a segment's columns never finer than its rows (n <= its rows: a column finer
+// than a row holds a value only where a row's time falls - every lane a comb of 1 px stripes); the status' interval_ms
+function bhRowS() { const v = bhStatus ? +bhStatus.interval_ms : NaN; return Number.isFinite(v) && v >= 1000 ? v / 1000 : 1; }
+function bhSilSegs(A, maxN, px, unit, rowS) {
   const u = unit || 1, out = [];
   let tot = 0;
   for (const p of A.P) {
@@ -46345,7 +46353,7 @@ function bhSilSegs(A, maxN, px, unit) {
   }
   const f = Math.min(1, maxN / Math.max(1, tot));
   let n = 0;
-  for (const s of out) { s.n = Math.max(1, Math.min(9999, Math.round(s.w * f))); n += s.n; }
+  for (const s of out) { s.n = Math.max(1, Math.min(9999, Math.round(s.w * f), rowS > 0 ? Math.floor((s.b - s.a) / (rowS * u)) : 9999)); n += s.n; }
   while (n > maxN) {
     let bi = -1;
     for (let i = 0; i < out.length; i++) if (out[i].n > 1 && (bi < 0 || out[i].n > out[bi].n)) bi = i;
@@ -46736,7 +46744,7 @@ function bhQuery(delay) {
     // the axis in place of the span: ONE question for every stretch - bhSilSegs)
     if (bhSilHold('q')) return;
     const gs = bhGSubj(), q = bhGrid(), fc = BH_FRAME_CODE[bhLiveFrame()];
-    const R3 = bhSilOn() ? bhRange() : null, A = R3 ? bhAxOf(bhGeom(), R3[1], R3[2]) : null, sq = A ? bhSilSegs(A, bhIdCap() ? 999 : 1000, 1) : null;
+    const R3 = bhSilOn() ? bhRange() : null, A = R3 ? bhAxOf(bhGeom(), R3[1], R3[2]) : null, sq = A ? bhSilSegs(A, bhIdCap() ? 999 : 1000, 1, 1, bhRowS()) : null;
     const key = sq ? `${gs}:${sq.s}:${sq.n}:${fc || ''}` : `${gs}:${q.t0}:${q.t1}:${q.rows}:${fc || ''}`;
     // (one out: the need waits for its answer - unless it is the same question: its answer is on its way, nothing is
     // asked again (a status or a second caller at the start, while a slow store answers: the same question twice - L1 a).
@@ -49664,7 +49672,7 @@ function bhIdCmd(what, S) {
   // (Hide silence: the traces of the shown stretches - the axis' segment list, as the histogram's; asked after the
   // view's runs - bhSilHold)
   if (bhSilHold('id')) return null;
-  const R3 = bhSilOn() ? bhRange() : null, A = R3 ? bhAxOf(bhGeom(), R3[1], R3[2]) : null, sq = A ? bhSilSegs(A, 999, 1) : null;
+  const R3 = bhSilOn() ? bhRange() : null, A = R3 ? bhAxOf(bhGeom(), R3[1], R3[2]) : null, sq = A ? bhSilSegs(A, 999, 1, 1, bhRowS()) : null;
   bhId.k.t.g = {q, t0: G.t0, t1: G.t1, frame: fc, rows: G.rows, sg: sq};
   if (sq) return `BRG_HIST_IDT:${req}:${S.v}:${sq.s}:S:${sq.n}:${fc}:${BH_ID_TRACES}` + (hs.length ? ':' + hs.join(',') : '');
   return `BRG_HIST_IDT:${req}:${S.v}:${G.t0}:${G.t1}:${G.rows}:${fc}:${BH_ID_TRACES}` + (hs.length ? ':' + hs.join(',') : '');
