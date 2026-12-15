@@ -239,6 +239,12 @@ public:
     // anti-jam: the array's power-inversion nulls on interference above the noise
     bool anti_jam = true;
     bool nulling() const { return !weights_.empty(); }
+    // the antennas that receive the sky (array.hpp; indices < m, ascending): the coherent J/N and
+    // the power inversion work on them alone, none with fewer than 2 or without antenna 0 (the
+    // tracking stream's); empty = every antenna. The captures stay on every antenna (the judgement)
+    void set_array(const std::vector<int>& a);
+    // the tuners form an array (2+ receive): the audit's searches for signatures (none without)
+    bool audit_array = true;
     // the (notched) antennas' covariance per sample, the noise per antenna and
     // what is above it (the interference's power per antenna), recent
     const std::vector<std::complex<double>>& cov() const { return rcov_; }
@@ -322,6 +328,7 @@ private:
     std::vector<cf> nb_[MAX_ANT];
     std::vector<std::complex<double>> racc_, rcov_;
     double rcnt_ = 0, noise_ = 0, excess_ = 0, coh_jn_db_ = -99, pi_on_ = 0, pi_off_ = 0;
+    std::vector<int> arr_;          // set_array's (empty: every antenna)
     void cov_update();
     Ring trk_;
     std::vector<Ring> ant_;

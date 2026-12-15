@@ -654,20 +654,58 @@ void Receiver::cov_update() {
     if (rcov_.size() != R.size()) rcov_ = R;
     else
         for (size_t i = 0; i < R.size(); i++) rcov_[i] = 0.5 * rcov_[i] + 0.5 * R[i];
-    std::vector<double> lam;
+    // the array's antennas (set_array): a tuner that receives no sky carries only its own noise -
+    // its lower floor (an open tuner's is 8-9 dB under an amplified antenna's) read as a coherent
+    // source of +1.7 dB J/N and turned the nulling on (the roof Pi: one antenna on CH0 of five)
+    std::vector<int> ix;
+    if (arr_.empty())
+        for (int i = 0; i < m; i++) ix.push_back(i);
+    else
+        for (int a : arr_)
+            if (a >= 0 && a < m) ix.push_back(a);
+    const int q = static_cast<int>(ix.size());
+    if (q < 2 || ix[0] != 0) {   // no array (or not antenna 0's, which the tracking stream is): no nulling
+        noise_ = std::max(rcov_[0].real(), 1e-30);
+        excess_ = 0;
+        coh_jn_db_ = -99;
+        pi_on_ = 0;
+        pi_off_ = 2;
+        if (!weights_.empty()) {
+            weights_.clear();
+            ctx.notes.push_back("Anti-jam off (no array: fewer than 2 antennas receive)");
+        }
+        return;
+    }
+    std::vector<cd> S(static_cast<size_t>(q * q)), Cn(static_cast<size_t>(q * q));
+    for (int a = 0; a < q; a++)
+        for (int b = 0; b < q; b++) S[static_cast<size_t>(a * q + b)] = rcov_[static_cast<size_t>(ix[static_cast<size_t>(a)] * m + ix[static_cast<size_t>(b)])];
+    // the coherence: normalised by each antenna's own power (antennas whose floors differ - an
+    // antenna weaker than the others, another amplifier - are no coherent source; for equal
+    // floors the J/N below is the raw covariance's)
+    for (int a = 0; a < q; a++)
+        for (int b = 0; b < q; b++) {
+            const double d = std::sqrt(std::max(S[static_cast<size_t>(a * q + a)].real(), 1e-30) * std::max(S[static_cast<size_t>(b * q + b)].real(), 1e-30));
+            Cn[static_cast<size_t>(a * q + b)] = S[static_cast<size_t>(a * q + b)] / d;
+        }
+    auto noise_of = [q](const std::vector<double>& lam) {
+        double noise = 0;
+        const int nn = q >= 3 ? q - 1 : 1;
+        for (int i = 0; i < nn; i++) noise += lam[static_cast<size_t>(i)];
+        noise /= nn;
+        if (q >= 3 && lam[static_cast<size_t>(q - 2)] > 1.3 * lam[0]) noise = lam[0];   // more than one source
+        return std::max(noise, 1e-30);
+    };
+    std::vector<double> lam, lamc;
     std::vector<cd> V;
-    herm_eig(rcov_, m, &lam, &V);
-    double noise = 0;
-    const int nn = m >= 3 ? m - 1 : 1;
-    for (int i = 0; i < nn; i++) noise += lam[static_cast<size_t>(i)];
-    noise /= nn;
-    if (m >= 3 && lam[static_cast<size_t>(m - 2)] > 1.3 * lam[0]) noise = lam[0];   // more than one source
-    noise_ = std::max(noise, 1e-30);
+    herm_eig(S, q, &lam, &V);
+    noise_ = noise_of(lam);   // (the nulling's diagonal loading)
     double tr = 0;
-    for (int i = 0; i < m; i++) tr += rcov_[static_cast<size_t>(i * m + i)].real();
-    excess_ = std::max(0.0, tr / m - noise_);
+    for (int i = 0; i < q; i++) tr += S[static_cast<size_t>(i * q + i)].real();
+    excess_ = std::max(0.0, tr / q - noise_);
+    herm_eig(Cn, q, &lamc, &V);
+    const double nc = noise_of(lamc);
     // (capped as the monitor's JN_MAX: an ADC saturated by one signal has no noise left - +108 dB was read)
-    coh_jn_db_ = std::min(60.0, 10 * std::log10(std::max(1e-6, (lam[static_cast<size_t>(m - 1)] - noise_) / (m * noise_))));
+    coh_jn_db_ = std::min(60.0, 10 * std::log10(std::max(1e-6, (lamc[static_cast<size_t>(q - 1)] - nc) / (q * nc))));
     // power inversion: on above +3 dB coherent J/N for 1 s, off under -3 dB for 2 s
     if (coh_jn_db_ > 3) {
         pi_on_ += 0.25;
@@ -679,11 +717,15 @@ void Receiver::cov_update() {
     // (on after 1 s: a narrowband line is notched within ~0.5 s and needs no null)
     const bool want = anti_jam && (weights_.empty() ? pi_on_ >= 1.0 : pi_off_ < 2);
     if (want) {
-        std::vector<cd> Rl = rcov_;
-        for (int i = 0; i < m; i++) Rl[static_cast<size_t>(i * m + i)] += 0.1 * noise_;
-        std::vector<cd> e0(static_cast<size_t>(m), 0.0), w;
+        // (on the array's antennas; the others weigh 0)
+        std::vector<cd> Rl = S;
+        for (int i = 0; i < q; i++) Rl[static_cast<size_t>(i * q + i)] += 0.1 * noise_;
+        std::vector<cd> e0(static_cast<size_t>(q), 0.0), wq, w(static_cast<size_t>(m), 0.0);
         e0[0] = 1;
-        if (herm_solve(Rl, m, e0, &w) && std::abs(w[0]) > 0) {
+        const bool ok = herm_solve(Rl, q, e0, &wq);
+        if (ok)
+            for (int a = 0; a < q; a++) w[static_cast<size_t>(ix[static_cast<size_t>(a)])] = wq[static_cast<size_t>(a)];
+        if (ok && std::abs(w[0]) > 0) {
             if (weights_.empty()) {
                 char b[128];
                 snprintf(b, sizeof b, "Anti-jam on: the array nulls the interference (J/N %+.1f dB)", coh_jn_db_);
@@ -700,6 +742,13 @@ void Receiver::cov_update() {
         weights_.clear();
         ctx.notes.push_back("Anti-jam off (no interference above the noise)");
     }
+}
+
+void Receiver::set_array(const std::vector<int>& a) {
+    if (a == arr_) return;
+    arr_ = a;
+    // the covariance's eigenvalues of the old set are another array's: the nulling decided anew
+    pi_on_ = 0;
 }
 
 void Receiver::set_notches(const std::vector<double>& f) {
@@ -1664,7 +1713,7 @@ bool Receiver::newcomer_waits(const Target& t) const {
 }
 
 bool Receiver::audit_ok(const Target& t) const {
-    if (m_ < 2 || alone_ || !sig_def(t.sig).in_pvt) return false;
+    if (m_ < 2 || !audit_array || alone_ || !sig_def(t.sig).in_pvt) return false;
     // its list with fewer than KEEP_MIN satellites tracked (none in a sky that fills the slots before
     // it gets one): with more, the tracked ones carry the checks, and its PRNs not in view would be
     // searched for nothing at every pass (the clean 10-min loop at cpu High: 22 s of searches, 7 before)

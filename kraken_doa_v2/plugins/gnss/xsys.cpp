@@ -806,7 +806,7 @@ void XCheck::signals(const Receiver& rx, const Spoof& sp, double t, std::vector<
             // the spatial signatures (the array): one antenna sends both
             p.rho = -1;
             const SatInfo* si = sp.sat(key);
-            if (si && si->sig_n >= 5 && si->sig2_n >= 5 && si->sig_q >= 0.6 && si->sig2_q >= 0.6 && si->u.size() == si->u2.size() &&
+            if (si && sp.array_on && si->sig_n >= 5 && si->sig2_n >= 5 && si->sig_q >= 0.6 && si->sig2_q >= 0.6 && si->u.size() == si->u2.size() &&
                 !si->u.empty() && t - si->sig_t < 10 && t - si->sig2_t < 10) {
                 cd d = 0;
                 for (size_t k = 0; k < si->u.size(); k++) d += std::conj(si->u[k]) * si->u2[k];

@@ -33,6 +33,7 @@
 // location when there are too few satellites for a fix, a satellite's two signals
 // against each other.
 
+#include "array.hpp"
 #include "kraken_plugin.hpp"
 #include "linalg.hpp"
 #include "monitor.hpp"
@@ -130,6 +131,7 @@ public:
         rx_.reset();
         mon_.reset();
         spoof_.reset();
+        arr_.reset();
         xc_.reset();
         have_fix_ = false;
         fixes_ = 0;
@@ -212,6 +214,9 @@ private:
     };
     gnss::Receiver rx_;
     gnss::Monitor mon_;
+    // which tuners receive the sky (array.hpp): the monitor, the nulling, the signatures and the
+    // bearings work on those
+    gnss::ArrayRx arr_;
     gnss::Spoof spoof_;
     gnss::XCheck xc_;
     // the band holds more than GPS C/A + SBAS (the cross-system / cross-signal checks run;
@@ -373,7 +378,16 @@ private:
         }
         const bool cal = host.calibrating();
         const auto c0 = std::chrono::steady_clock::now();
-        mon_.feed(x, m, n, cal, host.time(), rx_.end());
+        // the monitor sees the antennas that receive the sky (every one until that is known)
+        const std::vector<int>& ants = arr_.ants();
+        std::vector<const kp::cf*> xa;
+        for (int a : ants)
+            if (a < m) xa.push_back(x[a]);
+        if (xa.empty())
+            for (int a = 0; a < m; a++) xa.push_back(x[a]);
+        mon_.feed(xa.data(), static_cast<int>(xa.size()), n, cal, host.time(), rx_.end());
+        rx_.set_array(arr_.known() ? ants : std::vector<int>{});
+        rx_.audit_array = !arr_.known() || arr_.array();
         const auto c1 = std::chrono::steady_clock::now();
         rx_.anti_jam = anti_jam_;
         rx_.set_notches(anti_jam_ ? mon_.notch_freqs() : std::vector<double>{});
@@ -414,7 +428,10 @@ private:
                 xc_.signals(rx_, spoof_, now(), &xh_);
                 for (const auto& h : xh_) spoof_.hint(h, now());
             }
-            spoof_.evaluate(rx_, have_fix_ ? &fix_ : nullptr, have_fix_ ? &meas_ : nullptr, station(), mon_, now(), m);
+            // which tuners receive (a change: every signature is another array's)
+            if (arr_.update(m, now())) spoof_.array_changed();
+            spoof_.array_on = arr_.array();
+            spoof_.evaluate(rx_, have_fix_ ? &fix_ : nullptr, have_fix_ ? &meas_ : nullptr, station(), mon_, now(), arr_m(m));
             for (const auto& e : spoof_.events) host.event(e, 0.0);
             spoof_.events.clear();
             for (const auto& e : mon_.events) host.event(e, 0.0);
@@ -497,10 +514,58 @@ private:
         }
     }
 
+    // the array's antennas (array.hpp): the receiving ones once known, else every one
+    std::vector<int> arr_ix(int m) const {
+        std::vector<int> ix;
+        if (arr_.known())
+            for (int a : arr_.ants())
+                if (a < m) ix.push_back(a);
+        if (ix.empty() && !arr_.known())
+            for (int a = 0; a < m; a++) ix.push_back(a);
+        return ix;
+    }
+    int arr_m(int m) const { return static_cast<int>(arr_ix(m).size()); }
+    // an m x m matrix's rows / columns of antennas ix
+    static std::vector<std::complex<double>> sub_mat(const std::vector<std::complex<double>>& R, int m, const std::vector<int>& ix) {
+        const size_t q = ix.size();
+        std::vector<std::complex<double>> S(q * q);
+        for (size_t a = 0; a < q; a++)
+            for (size_t b = 0; b < q; b++) S[a * q + b] = R[static_cast<size_t>(ix[a] * m + ix[b])];
+        return S;
+    }
+    // a capture of the array's antennas only
+    static gnss::SpatialCap sub_cap(const gnss::SpatialCap& cp, int m, const std::vector<int>& ix) {
+        gnss::SpatialCap s = cp;
+        if (static_cast<int>(ix.size()) == m) return s;
+        s.m = static_cast<int>(ix.size());
+        s.R = sub_mat(cp.R, m, ix);
+        return s;
+    }
+    // a talker of the array's antennas (t.m = q) as every tuner's: the others hold no signal, a
+    // little noise (kraken_doa's MUSIC takes the VFO's antennas)
+    void pad_talker(kp::Talker& t, int m) const {
+        const std::vector<int> ix = arr_ix(m);
+        const int q = static_cast<int>(ix.size());
+        if (t.m != q || q == m || static_cast<int>(t.cov.size()) != q * q) return;
+        std::vector<kp::cf> P(static_cast<size_t>(m * m), kp::cf(0, 0));
+        double tr = 0;
+        for (int a = 0; a < q; a++) {
+            tr += t.cov[static_cast<size_t>(a * q + a)].real();
+            for (int b = 0; b < q; b++) P[static_cast<size_t>(ix[static_cast<size_t>(a)] * m + ix[static_cast<size_t>(b)])] = t.cov[static_cast<size_t>(a * q + b)];
+        }
+        for (int k = 0; k < m; k++)
+            if (std::find(ix.begin(), ix.end(), k) == ix.end()) P[static_cast<size_t>(k * m + k)] = kp::cf(static_cast<float>(0.01 * tr / std::max(1, q)), 0);
+        t.m = m;
+        t.cov = std::move(P);
+    }
+
     // each satellite's per-antenna prompts -> its spatial covariance (by code)
     void captures(int m) {
         if (m < 2) return;
         const std::vector<std::complex<double>>& Rin = rx_.cov();
+        // no array (one tuner receives): a capture every 10 s per satellite only - which tuners
+        // receive is still judged (an antenna plugged in later), nothing else uses them
+        const uint64_t every = arr_.known() && !arr_.array() ? 10000 : 1000;
         for (auto& c : rx_.ch) {
             if (c.st != gnss::ChState::TRACK) {
                 c.cap_left = 0;
@@ -514,7 +579,7 @@ private:
             // the next capture: 50 ms of every second (kraken_doa averages each
             // satellite's packets over 10 s) - at least 10 epochs (a 10 ms code:
             // 100 ms) and the 2 m spatial_report takes
-            if (c.cap_left == 0 && !c.cap_ready && c.cn0 > 30 && c.ms() % 1000 < 20)
+            if (c.cap_left == 0 && !c.cap_ready && c.cn0 > 30 && c.ms() % every < 20)
                 rx_.request_capture(c, std::max({10, 2 * m, 50 / c.pms}));
         }
     }
@@ -522,24 +587,35 @@ private:
     // a satellite the audit found with no slot (Receiver::acq_sigs): its signature for the
     // spoofing checks (no talker: its direction from its orbit isn't known to be right)
     void acq_report(const gnss::AcqSig& a, int m) {
+        if (arr_.known() && !arr_.array()) return;   // (no array: no signature)
+        const std::vector<int> ix = arr_ix(m);
+        const int q = static_cast<int>(ix.size());
+        if (q < 2 || static_cast<int>(rx_.cov().size()) != m * m || a.cap.m != m) return;
         std::vector<std::complex<double>> R;
         bool clean = false;
-        if (steering(a.cap, rx_.cov(), m, &R, &clean)) spoof_.add_signature_acq(a.key, R, m, a.cn0, now(), clean, a.carrier_hz);
+        if (steering(sub_cap(a.cap, m, ix), sub_mat(rx_.cov(), m, ix), q, &R, &clean))
+            spoof_.add_signature_acq(a.key, R, q, a.cn0, now(), clean, a.carrier_hz);
     }
 
     void spatial_report(gnss::Channel& c, const std::vector<std::complex<double>>& Rin, int m) {
-        const gnss::SpatialCap& cp = c.cap;
         using cd = std::complex<double>;
+        // which tuners receive: every antenna's SNR of this satellite
+        if (static_cast<int>(Rin.size()) == m * m) arr_.add(c.cap, Rin, m, c.cn0, now());
+        if (arr_.known() && !arr_.array()) return;   // (no array: no signature, no bearing)
+        const std::vector<int> ix = arr_ix(m);
+        const int q = static_cast<int>(ix.size());
+        if (q < 2 || static_cast<int>(Rin.size()) != m * m) return;
+        const gnss::SpatialCap cp = sub_cap(c.cap, m, ix);
         std::vector<cd> R;
         bool clean = false;
-        if (!steering(cp, Rin, m, &R, &clean)) return;
+        if (!steering(cp, sub_mat(Rin, m, ix), q, &R, &clean)) return;
         // a satellite tracked on two signals reports its ranging one's (the other's signature is
         // kept beside it: xsys.cpp compares the two)
         if (beside_ranging(c)) {
-            if (multi_) spoof_.add_signature_alt(c.key, R, m, c.cn0, now(), clean);
+            if (multi_) spoof_.add_signature_alt(c.key, R, q, c.cn0, now(), clean);
             return;
         }
-        spoof_.add_signature(c.key, R, m, c.cn0, now(), clean);
+        spoof_.add_signature(c.key, R, q, c.cn0, now(), clean);
         kp::Talker t;
         t.id = gnss::sat_name(c.key);
         const auto* sv = spoof_.sat(c.key);
@@ -552,10 +628,13 @@ private:
         t.packet = true;
         t.avg_s = 10;
         t.keep_s = 300;
-        t.m = m;
+        t.m = q;
         t.cov.resize(R.size());
         for (size_t i = 0; i < R.size(); i++) t.cov[i] = kp::cf(static_cast<float>(R[i].real()), static_cast<float>(R[i].imag()));
-        if (spoof_.signature_ok(c.key) && !zen_unsure(sv) && !near_zenith(c.key, sv)) host.talker(t);
+        pad_talker(t, m);
+        // (a bearing only from an array known to receive: before that, one antenna and open
+        // tuners would give every satellite one)
+        if (arr_.array() && spoof_.signature_ok(c.key) && !zen_unsure(sv) && !near_zenith(c.key, sv)) host.talker(t);
     }
     // a satellite whose direction isn't known yet (no ephemeris / almanac) can't be judged by the
     // zenith rule: its talker waits when its signature is nearly in phase on every antenna -
@@ -1355,19 +1434,23 @@ private:
         for (const auto& c : rx_.ch) reading = reading || (c.st == gnss::ChState::TRACK && c.def->in_pvt && c.locked_ms > 1000);
         if (have_fix_ || reading) host.valid();
         // the monitor's and the spoofing check's facts
-        for (const auto& [k, v] : mon_.facts(m)) fact(k, v);
+        const int q = arr_m(m);
+        for (const auto& [k, v] : mon_.facts(q)) fact(k, v);
+        if (const std::string a = arr_.fact(m); !a.empty()) fact("Array", a);   // (facts_done clears it)
         {
             std::string aj;
             if (!anti_jam_) aj = "off";
             else {
                 if (rx_.nulling()) aj = "ON: the array nulls the interference" + fmt(" (J/N %+.1f dB)", rx_.coh_jn_db());
                 if (rx_.notches()) aj += std::string(aj.empty() ? "" : "; ") + fmt("%.0f narrowband line(s) notched", rx_.notches());
-                if (aj.empty()) aj = m >= 2 ? "standby (" + std::to_string(m) + " antennas)" : "standby (notches only: one antenna)";
+                if (aj.empty())
+                    aj = q >= 2 ? "standby (" + std::to_string(q) + " antennas)"
+                                : m >= 2 ? "standby (notches only: one antenna receives)" : "standby (notches only: one antenna)";
             }
             fact("Anti-jam", aj);
         }
         for (const auto& [k, v] : spoof_.facts()) fact(k, v);
-        if (m >= 2) {
+        if (arr_.array()) {
             std::string why;
             const double lim = zen_limit(&why);
             std::string v = lim >= 90 ? "every satellite gets a bearing (" + why + ")"
@@ -1386,8 +1469,14 @@ private:
         for (const auto& [k, v] : osnma_facts_) fact(k, v);   // Galileo OSNMA (nav_inav.cpp)
         facts_done();
         // jammer / spoofer talkers
-        for (const auto& t : mon_.talkers()) host.talker(t);
-        for (const auto& t : spoof_.talkers()) host.talker(t);
+        for (auto t : mon_.talkers()) {
+            pad_talker(t, m);
+            host.talker(t);
+        }
+        for (auto t : spoof_.talkers()) {
+            pad_talker(t, m);
+            host.talker(t);
+        }
         if (mon_.plot_due()) host.plot(mon_.plot());
     }
 };

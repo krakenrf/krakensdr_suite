@@ -114,6 +114,13 @@ public:
     // the band holds more than GPS C/A + SBAS (decoder.cpp): the per-system C/N0 drops in the
     // jamming verdict and their fact (with those two alone the GPS receiver's texts as they were)
     bool multi = false;
+    // the receiving antennas form an array (array.hpp: known, 2+): the direction checks run
+    // (the one direction, the GEOs' / audit's directions, the weak coherent in-band signal, the
+    // Spoofer talker; xsys.cpp's two signals' directions) - else none
+    bool array_on = true;
+    // the array's antennas changed: every signature and the fitted geometry are another
+    // array's - forgotten
+    void array_changed();
     const SatInfo* sat(int key) const;
     // a second signal of the satellite's PRN found lately (the "two signals of one PRN" finding)
     bool second_now(int key) const;
