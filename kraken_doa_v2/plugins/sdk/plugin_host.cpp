@@ -46,6 +46,13 @@
 //                    T1, PER_S a second on average, each L0..L1 s long; seed:N picks the draw).
 //                    Info::gaps plugins get Decoder::gap(n) before the next block; the
 //                    summary prints every cut. Not for array plugins (their bursts flag gaps)
+//   --realtime X     feed the input X times as fast as real time (1 = live pace) through a pipe
+//                    of 1 s, as kraken_doa does: a plugin slower than that loses what doesn't
+//                    fit (counted as gaps - Decoder::gap for Info::gaps plugins - and printed as
+//                    "dropped"); X = 2 gives the plugin half the CPU (a slower machine)
+//   --cpu-pace X     the same on a clock of the process's own CPU time x X instead of the wall
+//                    clock (time spent waiting for input is skipped): a machine X times slower
+//                    than this one, whatever else this one is running - repeatable on a busy host
 //   --uca R          with --channels M: the antennas form kraken_doa's UCA of
 //                    radius R metres (clockwise, ANT0 on +x); antenna 0 is
 //                    decoded (multichannel plugins: every antenna) and the
@@ -68,6 +75,8 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <thread>
+#include <ctime>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -2604,6 +2613,8 @@ int test_file(int argc, char** argv) {
     bool quiet = false, verbose = false, have_station = false, raw = false;
     double st_lat = 0, st_lon = 0;
     std::string gaps_spec;   // --gaps
+    double realtime = 0;     // --realtime / --cpu-pace
+    bool cpu_pace = false;
     std::vector<std::pair<std::string, std::string>> opts;
     std::vector<std::pair<std::string, kp::Secret>> secrets;   // --secret, per option key
     for (int i = 1; i < argc; i++) {
@@ -2629,6 +2640,11 @@ int test_file(int argc, char** argv) {
         else if (a == "--all") all = true;
         else if (a == "--uca") uca_r = atof(next().c_str());
         else if (a == "--gaps") gaps_spec = next();
+        else if (a == "--realtime") realtime = atof(next().c_str());
+        else if (a == "--cpu-pace") {
+            realtime = atof(next().c_str());
+            cpu_pace = true;
+        }
         else if (a == "--station") {
             std::string v = next();
             if (sscanf(v.c_str(), "%lf,%lf", &st_lat, &st_lon) != 2) { fprintf(stderr, "--station needs LAT,LON\n"); return 2; }
@@ -2849,12 +2865,71 @@ int test_file(int argc, char** argv) {
     }
     // --gaps: the cuts in the plugin's input stream (its rate, positions of the uncut stream)
     std::vector<std::pair<uint64_t, uint64_t>> cuts;   // (start, length) in samples, in order
+    if (!gaps_spec.empty() && realtime > 0) {
+        fprintf(stderr, "error: --gaps or --realtime, not both\n");
+        return 2;
+    }
     if (!gaps_spec.empty() && !parse_gaps(gaps_spec, prate, &cuts)) {
         fprintf(stderr, "error: --gaps %s: g:T:LEN, b:T0:T1:PER_S:L0:L1, seed:N (comma-separated)\n", gaps_spec.c_str());
         return 2;
     }
     size_t cut_i = 0;
     uint64_t stream_pos = 0, cut_pending = 0, cut_told = 0, cut_total = 0;
+    // --realtime: the input arrives at realtime x the plugin's rate from the first block on; the
+    // pipe holds 1 s - what arrives while it is full is dropped (a cut appended here), as
+    // kraken_doa's Engine drops a chunk the pipe refuses
+    const uint64_t pipe_n = static_cast<uint64_t>(prate);
+    uint64_t rt_dropped = 0, rt_cut_end = 0;
+    double rt_max_lag = 0;
+    std::chrono::steady_clock::time_point rt0;
+    bool rt_started = false;
+    double vclock = 0, cpu_last = 0;   // --cpu-pace: the input's clock (s)
+    auto proc_cpu = []() {
+        timespec ts;
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+        return static_cast<double>(ts.tv_sec) + ts.tv_nsec * 1e-9;
+    };
+    auto pace = [&]() {
+        if (realtime <= 0) return;
+        const auto t = std::chrono::steady_clock::now();
+        if (!rt_started) {
+            rt_started = true;
+            rt0 = t;
+            cpu_last = proc_cpu();
+        }
+        double el;
+        if (cpu_pace) {
+            const double c = proc_cpu();
+            vclock += c - cpu_last;   // (realtime x below: the input comes X x faster against it)
+            cpu_last = c;
+            el = vclock;
+        } else {
+            el = std::chrono::duration<double>(t - rt0).count();
+        }
+        const uint64_t arrived = static_cast<uint64_t>(el * realtime * prate);
+        rt_max_lag = std::max(rt_max_lag, (static_cast<double>(arrived) - static_cast<double>(stream_pos)) / prate);
+        const uint64_t s0 = std::max(stream_pos + pipe_n, rt_cut_end);
+        if (arrived > s0) {
+            if (!cuts.empty() && cuts.back().first + cuts.back().second == s0) cuts.back().second += arrived - s0;
+            else cuts.push_back({s0, arrived - s0});
+            rt_dropped += arrived - s0;
+            rt_cut_end = arrived;
+        }
+    };
+    auto wait_for = [&](uint64_t upto) {   // the plugin is ahead of the input: it waits
+        if (realtime <= 0 || !rt_started) return;
+        if (cpu_pace) {   // (idle: the clock moves on to the input's arrival)
+            vclock = std::max(vclock, static_cast<double>(upto) / (realtime * prate));
+            cpu_last = proc_cpu();
+            return;
+        }
+        for (;;) {
+            const double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - rt0).count();
+            const double need = static_cast<double>(upto) / (realtime * prate) - el;
+            if (need <= 0) return;
+            std::this_thread::sleep_for(std::chrono::duration<double>(std::min(need, 0.01)));
+        }
+    };
     // a block for the plugin through the cuts: the samples inside one are never delivered, and an
     // Info::gaps plugin hears of them (Decoder::gap) before the next block, as live
     auto deliver = [&](const kp::cf* const* x, int m, size_t n) {
@@ -2874,8 +2949,11 @@ int test_file(int argc, char** argv) {
                 cut_total += k;
                 continue;
             }
+            pace();
+            if (cut_i < cuts.size() && stream_pos >= cuts[cut_i].first) continue;   // (a cut pace() just made)
             size_t k = n - i;
             if (cut_i < cuts.size()) k = static_cast<size_t>(std::min<uint64_t>(k, cuts[cut_i].first - stream_pos));
+            wait_for(stream_pos + k);
             if (cut_pending) {
                 if (info.gaps) {
                     dec->gap(cut_pending);
@@ -2900,7 +2978,7 @@ int test_file(int argc, char** argv) {
         size_t done = 0;
         for (size_t got; done < want && (got = mcr.read(std::min(blk, want - done), b)) > 0; done += got) {
             for (int k = 0; k < channels; k++) ptrs[static_cast<size_t>(k)] = b[static_cast<size_t>(k)].data();
-            if (cuts.empty()) {   // (as it always was)
+            if (cuts.empty() && realtime <= 0) {   // (as it always was)
                 host.block_end_s_ = (host.samples_ + static_cast<double>(got)) / prate;
                 dec->process_multi(ptrs.data(), channels, got);
                 host.samples_ += got;
@@ -2922,7 +3000,7 @@ int test_file(int argc, char** argv) {
         } else {
             msresamp_crcf_execute(rs, in.data(), static_cast<unsigned int>(n), outb.data(), &ny);
         }
-        if (ny && cuts.empty()) {   // (as it always was)
+        if (ny && cuts.empty() && realtime <= 0) {   // (as it always was)
             host.block_end_s_ = (host.samples_ + ny) / prate;
             dec->process(outb.data(), ny);
             host.samples_ += ny;
@@ -2936,6 +3014,9 @@ int test_file(int argc, char** argv) {
     double cpu = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
     printf("\n=== %s summary ===\n", info.name);
+    if (realtime > 0)
+        printf(cpu_pace ? "cpu-pace x%.2f: %.3f s of input dropped" : "realtime x%.2f: %.3f s of input dropped (the plugin behind more than the pipe's 1 s), the plugin's lag at most %.2f s\n",
+               realtime, static_cast<double>(rt_dropped) / prate, rt_max_lag);
     if (!cuts.empty())
         printf("gaps: %zu cuts, %.3f s of input cut; told the plugin (Info::gaps): %.3f s\n", cut_i, static_cast<double>(cut_total) / prate,
                static_cast<double>(cut_told) / prate);
@@ -3047,7 +3128,7 @@ int main(int argc, char** argv) {
             "usage: %s --info | --serve | --file REC [--rate HZ] [--format cf32|cu8|cs16|wav]\n"
             "          [--offset HZ] [--start S] [--seconds S] [--verbose]\n"
             "          [--opt key=value] [--secret key:label=value] [--audio out.wav] [--plots out.jsonl] [--station LAT,LON]\n"
-            "          [--rf HZ] [--raw] [--quiet] [--gaps g:T:LEN,b:T0:T1:PER_S:L0:L1,seed:N]\n"
+            "          [--rf HZ] [--raw] [--quiet] [--gaps g:T:LEN,b:T0:T1:PER_S:L0:L1,seed:N] [--realtime X | --cpu-pace X]\n"
             "          [--channels M (every antenna, interleaved) [--channel K (only that one)] [--uca RADIUS_M]]\n"
             "          array plugins: [--channels M] [--all] [--uca RADIUS_M]\n",
             info.name, info.description, argv[0]);

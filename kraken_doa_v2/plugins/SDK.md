@@ -361,7 +361,11 @@ it never calls `gap()`. Array plugins keep `ArrayBlock::gap`. Wire: `GAP` 12
 (uint64 n). Offline: `--gaps g:T:LEN,b:T0:T1:PER_S:L0:L1,seed:N` cuts the
 input as live (a cut LEN s long at input second T; cuts at random times
 between T0 and T1, PER_S a second, each L0..L1 s long) and prints every cut
-and the total told.
+and the total told. `--realtime X` feeds the input X times as fast as real
+time through a 1 s pipe and drops what doesn't fit, as kraken_doa does (X = 2:
+the plugin has half the CPU); `--cpu-pace X` does the same on a clock of the
+process's own CPU time (a machine X times slower than this one, repeatable on a
+busy host) - the summary prints the input dropped and the largest lag.
 
 **Retuning.** A decoder that searches for its signal beyond the VFO (the
 cells plugin looks for an LTE / NR carrier up to 20 MHz away) sets `.tunes =
