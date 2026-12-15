@@ -44314,6 +44314,7 @@ function bhHelp() {
     '<b>Shift + drag</b> (or Ctrl / Cmd + drag; touch: the range button in the transport, then drag; keys: [ at the playhead, ] to end it) on the graph or the lanes: select a <b>range</b> - more add to it, the playhead stays. ' +
     'The bar above the graph (under the strip of the whole recording): <b>Heat map on the map</b> (of the ranges, in blue; its line on the map says what it is and removes it), <b>Export…</b>, <b>Zoom to it</b>, <b>Clear</b>.<br>' +
     '<b>Lanes</b> under the graph: one per decimator (D0, D1, …), a block per frequency - press a lane to select it, a block\'s frequency to show that frequency on every lane (its chip in the transport removes it). Under <b>Earlier</b>: the frequencies no VFO is on now (a receiver without lanes: one lane each). A picked ID heard on another frequency selects that frequency\'s lane. ' +
+    '<b>Hide silence</b> (the squiggle button beside the time button, key <b>H</b>; off by default): only the stretches in which the graph\'s subject (the selected lane, the frequency filter or the picked ID) was heard, side by side at one scale; a squiggle marks each hidden stretch - point at it for how long, press it to go to the next heard. The View menu\'s <b>Join bursts closer than</b> (2 s ... 1 min) keeps close bursts together. The other lanes show what falls in the shown stretches. The clock stays real time: scrubbing, ranges, next / previous heard and Mark all work as before; playing skips each hidden stretch in half a second and says so. Not known parts of the recording are shown hatched, never hidden. It needs the receiver update; it is hidden while a file is open. ' +
     '<b>Bearing colours</b> (the View menu; on by default): the colour of a lane\'s column, of the audio waveform and of the graph\'s cells is the bearing heard there, on the spectrum\'s colour ring (the ring in the View menu, the strip beside the graph): brighter where more was heard, a lane plain where nothing was heard - a transmission from an unusual direction shows in another colour on any lane. ' +
     'Relative bearings have the spectrum\'s colours; from north the colour is that of the bearing as the graph shows it. ' +
     '<b>IDs</b>: the thin rows under the selected lane, one per ID heard on it (the IDs button: all of them, searchable). Press a row, a chip beside the lobe or an entry of the list to <b>pick</b> the ID: ' +
@@ -49789,7 +49790,14 @@ function bhIdOnIds(m) {
       if (e && +e.last > P.last) { P.last = +e.last; bhSave(); }
       // (the traces follow the list shown: of its filter, span and frame - asked unless here or out already. A
       // filter typed or cleared in a view that does not move ends with its own traces)
-      const same = x => x && x.q === f.q && (x.sg ? x.vt0 : x.t0) === +m.t0 && (x.sg ? x.vt1 : x.t1) === +m.t1 && x.frame === +m.frame;
+      // (segmented traces - Hide silence: asked after the runs' answer, a moment after the list in LIVE - the same view
+      // within a row, as bhIdTrCur takes them; else every list's answer asked the traces again)
+      // (x: the traces shown - vt0 / vt1 / vrows - or a question out, its g: t0 / t1 / rows the view's)
+      const sgV = x => x.vt0 !== undefined ? [x.vt0, x.vt1, x.vrows] : [x.t0, x.t1, x.rows];
+      const same = x => { if (!x || x.q !== f.q || x.frame !== +m.frame) return false;
+        if (!x.sg) return x.t0 === +m.t0 && x.t1 === +m.t1;
+        const [a, b, r] = sgV(x), tol = Math.max(1, 1.5 * (b - a) / Math.max(1, r || 1));
+        return Math.abs(a - m.t0) <= tol && Math.abs(b - m.t1) <= tol; };
       const tf = bhId.k.t.fly;
       if (!bhIdOver() && !same(bhId.tr) && !(tf && same(tf.g))) bhIdWant('t', 't');
     } else if (f.what === 'find') {
@@ -51950,15 +51958,24 @@ function baWaveFeedS(h, Ax, live, d, arr = true) {
   if (B && B.key === key && !again) return;
   // (LIVE with nothing arriving: the view moving on changes the list's first stretch only - what is kept still covers
   // every stretch shown: nothing asked)
-  if (B && live && !arr && !again && !B.err && baWaveSCovers(B, sq)) return;
+  // (and the stretch growing with the present past what was answered: nothing can arrive there - not asked again; the
+  // strip draws it as none up to the status' final - baWaveDrawAx. Found on the real receiver, recording off and the
+  // subject heard: the envelope asked every second - the receiver's final follows the present then)
+  if (B && live && !arr && !again && !B.err && baWaveSCovers(B, sq, B.segs.reduce((m, q) => Math.max(m, q.b), 0))) return;
   if (B && live && B.key !== key && now - B.at < BA_LANE_LIVE && !again) return;   // (following the present: every BA_LANE_LIVE)
   if (baWaveSW && baWaveSW.key === key) return;
   baWaveSW = {h, sq, key, since: baWaveSW ? baWaveSW.since : now};
   clearTimeout(baWaveST);
   baWaveST = setTimeout(baWaveAskS, live ? 0 : Math.max(0, Math.min(BA_LANE_DEB, baWaveSW.since + BA_LANE_MAXW - now)));
 }
-function baWaveSCovers(B, sq) {
-  for (const s of sq.segs) if (!B.segs.some(q => q.a <= s.a + 1 && q.b >= s.b - 1)) return false;
+// upto (ms, optional): the segments' parts after it need no cover (past the answer's final with nothing arriving)
+function baWaveSCovers(B, sq, upto) {
+  const u = upto > 0 ? upto : Infinity;
+  for (const s of sq.segs) {
+    if (s.a >= u) continue;
+    const b = Math.min(s.b, u);
+    if (!B.segs.some(q => q.a <= s.a + 1 && q.b >= b - 1)) return false;
+  }
   return true;
 }
 function baWaveAskS() {

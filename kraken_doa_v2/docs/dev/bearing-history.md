@@ -6304,6 +6304,53 @@ overview identical pixel for pixel with the base page, at 1600 x 1000 and 2560 x
 own peaks, the other lanes stay plain; the switch's title says the other decimators' colours come with the receiver
 update.
 
+#### Hide silence (2026-12-15, work order TL_SILENCE)
+
+The user: "add a button that allows users to hide squelched parts of the timeline, maybe just adding a small squiggle
+inbetween bursts indicating that some time has passed". Page only; the receiver's side is the segmented axis wire
+(`brg_hist.axis` = 1, `BRG_HIST_RUNS`, the `S<a>_<b>_<n>,...` segment lists of `BRG_HIST_Q` / `IDT` / `LANES` and
+`BRG_AUD_ENV` with `audio.env >= 2` - "A segmented time axis, heard runs, the lanes' bearings" in the test history).
+
+**The button.** `#bh-silbtn` (squiggle icon `i-hidesil`) right after the zoom button, key **H**, `bhUi.sil` remembered in
+`kraken_bh` (off by default); the View menu's **Join bursts closer than** 2 s / 5 s / 15 s / 1 min (`bhUi.silg`, 5 s).
+The subject is the graph's (`bhGSubj()`: the selected lane, the filter's `T<track>`, a picked ID's handle). On only
+in LIVE-recording mode (`bhSilOn()`): a receiver without `axis` (804a3c4a) - the button disabled, its title "needs the
+receiver update", nothing new asked even with it saved ON; a file open in the window - the button hidden.
+
+**One mapping.** `bhSilAsk` asks the runs of the subject over the view plus a margin (`BRG_HIST_RUNS`, gap = the
+Join value, at most `BH_SIL_MAX` 400 runs), every `BH_SIL_EVERY` 5 s in LIVE and on a view change outside the runs had
+(cached: a drag inside them asks nothing; the old layout stays until the new runs come; a late or other question's
+answer is dropped by its req). `bhSilLay(t0, t1, W)` lays the view out as pieces - `h` heard, `u` not known (the
+answer's `unk`, `ok` false or `cut`: hatched, never hidden), `w` not asked, `b` a break of `BH_SIL_BW` 10 px - the
+shown stretches at ONE scale (s/px); more silences than the width holds are kept as time (the title says so).
+`bhAxMake` gives the axis `A`: `A.y(t)`, `A.t(y)` (binary search, O(log n)), `A.idx`, `A.sPx(t)`. Everything that maps
+time to x goes through it (`bhXOfT`): the graph, the ruler (labels never across a break; each stretch's start
+labelled), the lanes, ID sub-lanes, the waveform strip, the selection, marks, the playhead. `A` is null when nothing is
+hidden (one long heard stretch, or the button off): the old formulas, the same pixels and questions (t_offpix, t_core 7).
+
+**Columnar questions.** `bhSilSegs(A, maxN, px, unit, rowS)` turns the shown stretches into a segment list: `n` of a
+segment = its share of the pixels, never more than its rows (`bhRowS()`: the status' `interval_ms`) - a column finer than
+a row holds a value only where a row's time falls (every lane a comb of 1 px stripes). The same rule with Hide
+silence off: `bhLnColsOf()` asks at most one lane column a row. The answers are split per segment (`bhSegSplit`,
+`bhOnSeg`, `bhSegWrap`) and blitted per piece (`bhAxBlit`); act / aud / pk come concatenated in segment order.
+The envelope (`baWaveAskS` / `baWaveFeedS`): ms segments at device pixels, its tail asked only while audio can arrive
+(`baAudArrives`), else filled to the status' final (`baStFinal`).
+
+**The break.** Drawn the same through the plot, ruler, lanes, sub-lanes and strip (`bhSilBreaksDraw`); hover:
+"4 min 12 s not heard · 12:03:10 – 12:07:22"; a press puts the playhead at the start of the next stretch
+(`bhSilBrkPress`). Another lane's activity inside a hidden stretch is hidden with it (the title says so).
+
+**The clock stays real time.** Scrub, Shift+drag ranges (the bar's real duration), next / previous heard, Mark all,
+go-to: a time in a hidden stretch puts the playhead on the break and says "Nothing heard then". Playing crosses a break
+in `BH_SIL_CROSS` 0.5 s (`bhSilSkipTick`, the playhead sliding over the break) and says "Skipped 5 min not heard (Hide
+silence)", whatever the audio's Skip silence says.
+
+**LIVE.** The right edge is the present: the last stretch grows while heard; while quiet a trailing break with "quiet
+11 min 48 s" on the ruler. The base's LIVE cadence (every 5 s) with the runs on the same tick.
+
+**Zoom and pan.** The wheel zooms real time around the pointer's time; ruler drag, right-drag and Shift+wheel pan by the
+s/px of the stretch the pointer is in; pinch as the wheel.
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite
@@ -10043,3 +10090,33 @@ then yellow-green, the strip the same, sub-lanes keep their own colours); real_c
 and waterfall magenta at 446.05 and green at 445.75, D0's lane magenta, D1's green - the same colours);
 real_c_past / real_c_d1 (PAST, D1 selected: its strip green); real_o_old (804a3c4a: D0 magenta from the graph, D1
 plain).
+
+### The window as a timeline: Hide silence (2026-12-15; work order TL_SILENCE, from 69cdb5bb tl-base3-s1, merged tl-color-s1 and tl-base3-s2)
+
+The user: a button to hide the squelched parts of the timeline, "a small squiggle inbetween bursts indicating that some
+time has passed". The page only; design: "Hide silence" in the timeline section above. Tests in scratch `ue/` (ports
+29850-29899), Hide silence ON unless said:
+
+| test | receiver | result |
+|---|---|---|
+| prop_axis.js: the one mapping (`bhSilLay`, `bhAxMake`, `bhSilSegs`) on 1500 random run sets: no heard second hidden, not known never hidden, breaks bounded, `A.t(A.y(t))` = t, O(log n), segment lists (incl. never more columns than rows, 1 s and 3 s rows) | node | 16728 checks, 0 failed; layout of 400 runs at 2560 px 0.25 ms |
+| t_core: the button, popover, key H, kraken_bh; breaks through every row, hover text, press; ruler labels; every heard second shown; unk hatched; titles (gap_used, other lanes, playing skips); wheel / ruler drag / Shift+wheel on real time, runs cached; empty state; one long stretch = without the button, pixel for pixel | fake (`fake_sil.js`, `fake_silln.js`, `fake_silaud.js`) | 27/27 |
+| t_offpix: button off = the page without Hide silence (tl-color-s1 + tl-base3-s2 by `git merge-file`) pixel for pixel and question for question, small / max / 1366 / phone, 10 min / 1 h / 6 h | fake, frozen clock | 20/20 |
+| t_axis11: lanes, waveform strip (envelope segmented), Earlier lane, frequency filter, ranges (real duration), env 1 receiver, ID sub-lanes, a pick - all on the axis | fake | 18/18 |
+| t_bcsil: bearing colours on the axis (lanes, strip, graph's ':c' images), colours off with Hide silence on; the comb rule at 120 s and 600 s views (every pixel of a heard run in its colour, lane row and strip) | fake | 8/8 |
+| t_clock: playing crosses a 5 min break in 475 ms and says so; go-to in a hidden stretch; next / previous heard; scrub across a break at the real time under the pointer | fake | 8/8 |
+| t_live: LIVE heard (last stretch to the present) and quiet (trailing break, "quiet 11 min 48 s"); a fixed second's x per frame over 60 s: no jump without a change of the runs; runs / histogram every 5 s | fake | 8/8 |
+| t_old: no `axis` (button disabled, title, saved ON asks nothing new; the update brings it back); a file open (button hidden, nothing segmented; back to live: on again) | fake + the real export rx_drive.sqlite | 7/7 |
+| t_budget_sil: 2560 x 1440 dpr 2 and 1, 103 runs, 55 pieces, 28 breaks: scrub / wheel / ruler drag step medians 2.1-3.4 ms (off: 1.0-1.4), p95 3.8-5.6 ms - single wheel / scrub steps over 5 ms on the shared machine (load 4.5-5.5); questions per view change: runs 1, histogram / lanes <= 3 per 20 notches | fake | 9/12 (the three over 5 ms at p95) |
+| ud t_bc / t_off (colours, button off) | fake | 90/90, 16/16 |
+| ub t_wave_q (the strip's questions; copied, `SIL=0/1`) | fake | off 10/14, on 9/14: the older-receiver part fails 4 the same with the base page tl-base3-s2 (as in ub's own run q6); on: one BRG_AUD_ENV in 30 s with recording off |
+| ub t_wave_q_rx (`SIL=0/1`, scene q_scene.json) | real kdtl_s (tl-base3-s1 C++) | off PASS; on PASS after the fix below |
+| t_sil_rx: fb.py scene_sil.json (D0 bursts 3-8 s, silences 2 s - 2 min); every keyed second of D0 (from fb's key log, 1 s in) on a shown stretch, 1600 and 2560 dpr 2; LIVE right edge the present (heard and quiet); graph, lanes, envelope asked segmented | real kdtl_s | 12/12 (34 + 31 seconds of 12 + 11 bursts, 0 hidden) |
+| t_sil_804: saved ON on 804a3c4a: button disabled with its title, no RUNS and no segment list in 20 s | real kdtl_s804 | 3/3 |
+
+Found and fixed on the way: (1) the comb (found by the orchestrator on a real build): lane columns asked finer than
+the store's rows - `bhLnColsOf` and `bhSilSegs` now never ask more columns than rows (`bhRowS`, the status'
+`interval_ms`), Hide silence off and on; (2) real receiver, recording off, subject heard: the segmented envelope was
+asked every second (the receiver's final follows the present) - `baWaveSCovers` takes cover only up to what was
+answered; (3) ID traces asked again after each list answer in LIVE (the segmented traces' view a moment later than
+the list's) - compared within a row now. Not done: `ue/tk` / `wfk` suites other than the ones above were not rerun.
