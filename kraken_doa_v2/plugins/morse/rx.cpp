@@ -17,11 +17,6 @@ bool fdebug() {
     static const bool on = std::getenv("MORSE_FDEBUG") != nullptr;
     return on;
 }
-// TEMPORARY (worker I experiments): MORSE_X=a,b,... switches variants
-bool xopt(const char* n) {
-    static const std::string s = std::getenv("MORSE_X") ? std::string(",") + std::getenv("MORSE_X") + "," : std::string();
-    return s.find(std::string(",") + n + ",") != std::string::npos;
-}
 
 // ITU-R M.1677-1 (International Morse code), plus the common prosigns
 const char* const MORSE[][2] = {
@@ -191,8 +186,8 @@ constexpr double DASH_MIN = 2.2, DASH_MAX = 5.0;
 // note 120 Hz from the third harmonic was missed)
 constexpr double KEY_SPLAT_HZ = 110;
 constexpr double FM_SEEN_S = 30;         // the discriminator read the keying this recently: an FM tone
-constexpr double WORD_UNITS = 7;         // Morse's word gap, dots
 constexpr int FRAME_TICKS = NS / TICK;   // a channel spectrum frame (64 ms): the tune detector's resolution
+constexpr int TAIL_HOLD = 2 * FRAME_TICKS;   // a tune's last note at the pitch ends once the key stayed off this long
 
 }  // namespace
 
@@ -999,7 +994,7 @@ public:
     // products as the tone (788 -> 474 -> 1262 Hz; review B3)
     double subtone_held() const {
         const double f = subtone_carrier();
-        if (std::isfinite(f) || xopt("m_hold")) return f;
+        if (std::isfinite(f)) return f;
         const double now = seg_abs(t_);
         for (auto it = segs_.rbegin(); it != segs_.rend(); ++it) {
             if (it->open && !it->settled) continue;
@@ -1142,7 +1137,6 @@ private:
     // every tune span found, at any tone (tune_ is found again for each new
     // tone; this one is kept): where a tune played, for the edges of words
     std::deque<std::pair<int64_t, int64_t>> tunes_any_;
-    bool tx_pitch_ = false;                   // the transmission being read began at an established pitch
     std::vector<uint8_t> tmask_ = std::vector<uint8_t>(WIN_TICKS, 0);
     // tone candidates: pitches seen as lines, checked for keying in the kept samples
     struct Cand { double f; float p; int64_t seen, checked; int fails; int64_t first; };
@@ -1214,7 +1208,7 @@ private:
             // (not giving again a word given at the old tone: a heimdall
             // calibration burst mid-ID made the tone hop 788 -> 474 -> 1262 ->
             // 788 and each replay of 9 s gave "K1" again - 4 times; review B3)
-            replay(tstart_[src_], HIST_TICKS, xopt("m_acqmute") ? -1 : given_word_e_ + MUTE_SLACK);
+            replay(tstart_[src_], HIST_TICKS, given_word_e_ + MUTE_SLACK);
             was_ok_ = true;
         }
         // (when the new tone's levels were not valid yet, the old tone's
@@ -1336,8 +1330,11 @@ private:
         // per check: on every candidate it made the decoder 2.5 x slower. Not
         // while the tone in use keys: a line keyed with it (its product with a
         // weak sub-tone, 200 Hz up) passed in 8 s and took a 5 WPM ID over
-        // halfway, "?UN" for CQ8UN; a new pitch then shows in 3 s
-        const bool tone_keys = tone_ > 0 && src_ >= SRC_TONE && var_ >= 0 && lv_[src_][var_].ok && !(!xopt("m_tonelong") && std::fabs(f - tone_) < 30);
+        // halfway, "?UN" for CQ8UN; a new pitch then shows in 3 s. The tone in
+        // use itself always may: judged on 3 s, a 4 WPM ID's tone had d' 0
+        // ("vs tone 788 d' 0.0 same 0") and a tune note at 1873 Hz (d' 5.0)
+        // replaced it mid-ID - A1ABC read for K1ABC
+        const bool tone_keys = tone_ > 0 && src_ >= SRC_TONE && var_ >= 0 && lv_[src_][var_].ok && std::fabs(f - tone_) >= 30;
         const int64_t hl = std::max(first, t_ - static_cast<int64_t>(CAND_LONG_S / TICK_S) - WARM);
         if (K.d <= 0 && !tone_keys && marks > 0 && marks < CAND_MARKS && hl < hs && frame_runs(f, hl + WARM) >= CAND_MARKS) judge(hl, 1);
         return K;
@@ -1562,9 +1559,7 @@ private:
             std::vector<const DFrame*> g;
             for (const DFrame* fr : use)
                 if (frame_gap(*fr) == 1) g.push_back(fr);
-            if (fdebug() && std::getenv("MORSE_TDEBUG")) std::fprintf(stderr, "  bg gaps %zu of %zu\n", g.size(), use.size());
-            static const int bgmin = std::getenv("MORSE_XBG") ? std::atoi(std::getenv("MORSE_XBG")) : BG_GAP_FRAMES;
-            if (static_cast<int>(g.size()) >= bgmin && !xopt("m_gapbg")) use.swap(g);
+            if (static_cast<int>(g.size()) >= BG_GAP_FRAMES) use.swap(g);
         }
         for (int k = lo; k < NDB; k++) {
             if (frame_skip(k, kf, kc)) continue;
@@ -1690,15 +1685,6 @@ private:
         std::sort(tunes_any_.begin(), tunes_any_.end());
         while (tunes_any_.size() > 64) tunes_any_.pop_front();
     }
-    // the pitch is the one a clear word was read at (in this burst, or in the
-    // last burst of the same carrier and sub-tone)
-    bool pitch_established() const {
-        return tone_ > 0 && lock_tone_ > 0 && std::fabs(tone_ - lock_tone_) < 30 && (locked() || soft_locked());
-    }
-    static int tail_hold() {
-        static const int h = std::getenv("MORSE_XTAIL") ? std::atoi(std::getenv("MORSE_XTAIL")) : 2 * FRAME_TICKS;
-        return h;
-    }
     // a tune (at this tone) ended within a spectrum frame before tick k
     bool tune_end_near(int64_t k) const {
         for (auto it = tune_.rbegin(); it != tune_.rend(); ++it)
@@ -1758,30 +1744,27 @@ public:
             if (t.first < e + off && t.second > a + off) return true;
         return false;
     }
-    // a word's edge a tune may have made: a tune (found at any tone) less
-    // than a word gap - 7 dots at the word's own speed - before its first
-    // mark or after its last. By timing alone the tune's last note may be
-    // the word's first letter (its first the word's last). Pitch settles
-    // it when the word's transmission began at an established pitch (the
-    // tune's notes at other pitches are no marks there) - unless the tune
-    // touches the word (within one spectrum frame: a note at the pitch
-    // itself, right after or before the tune's others)
+    // a word's edge a tune may have made: a tune (found at any tone) that
+    // touches the word - within one spectrum frame of its first mark or its
+    // last (P2: a note at the pitch itself right after the tune's others is
+    // the tune's last note; one right before them its first). A tune further
+    // away makes no uncertain edge: a replay starts after the tune's last
+    // note and after a mark touching it (keying_start's floor), and live
+    // such a mark is no keying (the tail rule in decide). (It was any tune
+    // within a word gap - 7 dots - unless the pitch was established: a
+    // fresh 20 WPM V6HN read whole after its tune was cut, "EDGE word V6HN
+    // 4.48..6.95 tune 3.10..4.05 pitch 0", and never named)
     bool edge_uncertain(const Word& w) const {
-        const double u = w.unit_ticks > 0 ? w.unit_ticks : unit_ticks();
-        const int64_t g = u > 0 ? static_cast<int64_t>(std::lround(WORD_UNITS * u)) : static_cast<int64_t>(UMAX * WORD_UNITS);
         const int64_t off = G_ - 1;
         const int64_t a = w.a + off, e = w.e + off;
-        bool near = false, touch = false;
-        for (const auto& t : tunes_any_) {
-            if (t.second <= a - g || t.first >= e + g) continue;
-            near = true;
-            if (t.second > a - FRAME_TICKS && t.first < e + FRAME_TICKS) touch = true;
-            if (fdebug())
-                std::fprintf(stderr, "EDGE ch%d word %s %.2f..%.2f tune %.2f..%.2f g %.2f s pitch %d\n", serial_, w.text.c_str(),
-                             a * TICK_S, e * TICK_S, t.first * TICK_S, t.second * TICK_S, g * TICK_S, w.pitch_known);
-        }
-        if (xopt("m_touch")) return near && (touch || !w.pitch_known);
-        return near && touch;
+        for (const auto& t : tunes_any_)
+            if (t.second > a - FRAME_TICKS && t.first < e + FRAME_TICKS) {
+                if (fdebug())
+                    std::fprintf(stderr, "EDGE ch%d word %s %.2f..%.2f tune %.2f..%.2f\n", serial_, w.text.c_str(), a * TICK_S, e * TICK_S,
+                                 t.first * TICK_S, t.second * TICK_S);
+                return true;
+            }
+        return false;
     }
     // a word's cut for a tune: one with the tune's notes in it (true: its
     // transmission ends, the next marks start afresh), one with an uncertain edge
@@ -1915,7 +1898,7 @@ private:
         double bf = 0;
         for (auto& c : cands_) {
             if (checks >= CAND_CHECKS) break;
-            if (lk && !((xopt("x_fmread") ? fm_read() : fm_carrier()) ? std::fabs(c.f - tone_) >= 30 : subtone_apart(c.f, tone_) || harmonic_of(tone_, c.f))) continue;
+            if (lk && !(fm_carrier() ? std::fabs(c.f - tone_) >= 30 : subtone_apart(c.f, tone_) || harmonic_of(tone_, c.f))) continue;
             const int64_t wait = static_cast<int64_t>(CAND_RECHECK_S / TICK_S) * (c.fails >= 3 ? 6 : 1);
             if (t_ - c.checked < wait) continue;
             c.checked = t_;
@@ -1971,7 +1954,7 @@ private:
             // stronger: two FM foxes without sub-tones taking turns, 1000 / 600 Hz -
             // the old tone kept reading the second through its RF sidebands, its
             // row "A2A 1000 Hz"; review B1)
-            const bool disc = !xopt("m_b1") && fline(bf, cur) >= PRODUCT_RATIO * fline(tone_, cur);
+            const bool disc = fline(bf, cur) >= PRODUCT_RATIO * fline(tone_, cur);
             if (same && (fm_carrier() || harmonic_of(tone_, bf) || disc) && std::fabs(tone_ - bf) >= 30) {
                 // the same Morse at another pitch of an FM carrier (a sub-tone's
                 // product, a tune's note keyed with it): the stronger discriminator line
@@ -2027,7 +2010,6 @@ private:
         const size_t nw0 = ev.words.size();
         if (tune && ms_.in_tx()) ms_.end_now(ev);
         for (size_t i = nw0; i < ev.words.size(); i++) {
-            ev.words[i].pitch_known = tx_pitch_;
             if (!ev.words[i].cut) {
                 ev.words[i].cut = true;
                 ms_.uncount(ev.words[i]);
@@ -2046,19 +2028,15 @@ private:
         // floor -; live it was read into the ID after the controller's pause,
         // "TWW9PBI" for WW9PBI at 10 WPM, and its length made the unit a
         // slow one's, a long smoothing smeared the ID's dots: "OTP" for S1TP)
-        if (!xopt("m_tail") && src_ >= SRC_TONE) {
+        if (src_ >= SRC_TONE) {
             const bool k0 = key;
             if (k0 && !rawk_ && tune_end_near(d)) tail_ = true;
-            if (k0 && !rawk_ && fdebug() && std::getenv("MORSE_TDEBUG")) {
-                int64_t te = -1;
-                for (const auto& t : tune_) if (t.second <= d) te = t.second;
-                std::fprintf(stderr, "  rise ch%d %.3f tune end %.3f tail %d\n", serial_, d * TICK_S, te * TICK_S, tail_);
-            }
-            // (it ends once the key stayed off a spectrum frame: a note at the
-            // edge of the tone's filter flickers - "ES1TP" at 6 WPM, a 884 Hz
-            // note 232 Hz under the tone rose three times in 100 ms)
+            // (it ends once the key stayed off two spectrum frames, 128 ms: a
+            // note at the edge of the tone's filter flickers - "ES1TP" at 6 WPM,
+            // an 884 Hz note 232 Hz under the tone rose three times in 100 ms;
+            // with one frame a 5 WPM one came back after an 88 ms gap)
             if (k0) tail_off_ = 0;
-            else if (tail_ && ++tail_off_ >= tail_hold()) tail_ = false;
+            else if (tail_ && ++tail_off_ >= TAIL_HOLD) tail_ = false;
             rawk_ = k0;
             if (tail_) key = false;
         }
@@ -2079,11 +2057,9 @@ private:
         // a word next to a tune's notes is the tune's: cut, and its
         // transmission ends with it (the next marks start afresh - an ID after
         // a pause is not read at the tune's "speed")
-        if (!was && ms_.in_tx()) tx_pitch_ = pitch_established();
         bool tuned = false;
         for (size_t i = nw; i < ev.words.size(); i++) {
             Word& w = ev.words[i];
-            w.pitch_known = tx_pitch_;
             const bool c0 = w.cut;
             tuned |= tune_cut(w);
             if (w.cut && !c0) ms_.uncount(w);
@@ -2204,7 +2180,7 @@ private:
             // with the tone (-0.73) - the tone was dropped and an RF product
             // read wrong letters
             const double cs = corr(SRC_FM, SRC_SB), cc = corr(SRC_FM, SRC_CARRIER);
-            const bool veto = !xopt("m_subveto") && subtone_centred(true) ? false : cs < 0.2 && cc > -0.2;
+            const bool veto = !subtone_centred(true) && cs < 0.2 && cc > -0.2;
             if (veto)
                 for (int v = 0; v < NVAR; v++) lv_[SRC_FM][v].ok = false;
         }
