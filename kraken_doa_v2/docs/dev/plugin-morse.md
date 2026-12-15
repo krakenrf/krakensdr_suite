@@ -1156,8 +1156,7 @@ words, the first burst:**
 - *T's and F's rules whose mutants round 1's scenes did not catch*, each
   through the kit's `--quick` set: 258 runs per mutant against round 1's build on
   the same runs (`wI/q/`; `f_v_side7` is the same edit as `f_n_side`).
-  Changing no run there and no scene - deleted: the held sub-tone centre
-  (`f_m_held`; C2's two foxes symmetric about a third), the word-cut tie
+  Changing no run there and no scene - deleted: the word-cut tie
   carried between transmissions (`t_no_wcut_tie`), the `END_S` cap on the
   first-word cut (`t_firstword_cut_6u`), the mute after an ended
   transmission (`t_no_given_mute`), the emission taken when a name is
@@ -1166,6 +1165,10 @@ words, the first burst:**
   its own mutant caught): `COMB_MEMORY_S` 6 -> 2 s (`f_v_mem2`; the memory
   removed, `f_m_combmem`, gives 8 side lines in the fall scene) and
   `COMB_MISS` 3 -> 2 (`f_v_miss2`). Kept, with the run that needs them:
+  the held sub-tone centre (`f_m_held`): no run of the quick set changed
+  and it was deleted, but the final run's orchestrator scene ct67_800 (a 67
+  Hz sub-tone at 800 Hz deviation, 13 / 13 / 20 / 9 WPM) then showed 3
+  carriers instead of 1 - restored after the final run (below);
   `t_long_no_runs` (pairs, gen=m, tune then ID, 31 WPM then 3 / 5 / 10:
   6 transmissions lost), `t_no_reach` (pairs, gen=m, ID only, 5 WPM: the
   ID lost), `t_cand_gap045` (env s=4009: 3 side lines), `f_n_side` /
@@ -1180,6 +1183,43 @@ words, the first burst:**
   packets more, and no run or scene publishes a wrong ID - its own case
   ("K4DQ", round 1) no longer arises; deleted.
 
+
+- *Round 2's final run* (8c09bf52, the full kit; held-out seeds, main ->
+  round 1 -> this). Wrong-ID runs per 100 named transmissions: pairs 1.54
+  -> 1.93 -> 1.76 (21 -> 44 -> 42 runs), sequences 0 -> 0.61 -> 0.39 (0 ->
+  3 -> 2), CTCSS cells 0.75 -> 2.39 -> 1.26 (1 -> 7 -> 4), random scenes
+  0.65 -> 0.79 -> 0 (1 -> 2 -> 0), regression set 1.28 -> 0.68 -> 0.90 (5
+  -> 3 -> 4; two of them main's too, the mixed-emissions playback's
+  JO0VVV). Not at main in the pairs, sequences and CTCSS cells. The
+  wrong IDs left (seq, CTCSS, regression set) are all the start of a slow
+  ID after its tune: a tune note read as a first letter (IQ0UNH, TQ8FFD,
+  EO4KG, IG5YJW, EI9VKY - 3 - 10 WPM, three of five under a 162.2 / 67 Hz
+  sub-tone at 3 WPM) or a first letter changed or lost (E2LMR, T9BMA,
+  M2RG). A cure would need the tune's end found when the tune's last note
+  is at the ID's pitch and no other note is near it - (b) covers it only
+  when the levels turn valid during the ID. Transmissions main named and
+  this did not: pairs 43 -> 22, sequences 26 -> 22, CTCSS cells 12 -> 9,
+  random scenes 7 -> 6, regression set 12 -> 10 (2.12 %, over the 1 %
+  bound; twofox df=300 now loses one seed of four, held s=1002, its cause
+  not looked into - a held-out seed). DoA packets outside their span or to
+  another ID 510 -> 632 -> 546, every one to an ID not sent; named bursts
+  with fewer packets than main 170 -> 160: 123 a name's first sighting
+  (provisional), 4 named later, 33 later bursts (17 with 10 or more fewer,
+  most in one random sequence, s=100112, where tune fragments read as
+  words in the burst start `seg_from`'s packets after them - round 1's
+  rule, not round 2's).
+
+- *After the final run*: its orchestrator scene ct67_800 showed 3
+  carriers where round 1 showed 1. The held sub-tone centre, deleted above,
+  was the cause (restored: 1 carrier); with it back the quick set is
+  unchanged run for run (527f5e10; its held-out half of the kit:
+  `wI/final_527f5e10/`). The two-fox randomized test (`twofoxtest.py`,
+  the second fox -700 .. +700 Hz away): development draws 1 - 10 round 1 8,
+  this 10; held-out draws 1001 - 1010 main 9, round 1 6, this 7 (lost at
+  +580, +500, -400 Hz; not looked into - held-out draws). Rule A's
+  randomized test: a tune found inside an ID in 0 of 60 development draws
+  (round 1: 1) and 2 of 30 held-out (round 1: 3). The review's cal scene
+  gained a "?" side line at 7.15 s (its IDs as before).
 
 **The plugin README's results, round by round (moved here 2026-12-16; the README
 keeps the current numbers only):**

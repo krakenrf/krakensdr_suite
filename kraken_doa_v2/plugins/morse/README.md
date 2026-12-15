@@ -369,29 +369,30 @@ kHz), the claims below as a regression set (the playback entries, the
 ARDF codes, the PicCon matrix, two foxes taking turns), false alarms;
 development seeds and held-out seeds no rule was tuned on. The table: the
 held-out half (2,105 runs). Before = main (2ff11dea), merged = the strong
-sub-tone and the slow-speed work put together, now = this version
-(6a3bd470); transmissions named, runs that published an ID not sent:
+sub-tone and the slow-speed work put together, round 1 = 6a3bd470, now =
+this version (8c09bf52); transmissions named, runs that published an ID
+not sent:
 
-| Held-out seeds | Before | Merged | Now |
-|---|---|---|---|
-| pairs (2,552 transmissions) | 53.5 %, 21 wrong | 67.0 %, 24 wrong | 89.3 %, 44 wrong |
-| sequences (574) | 51.9 %, 0 wrong | 59.9 %, 2 wrong | 85.4 %, 3 wrong |
-| CTCSS cells (384) | 34.6 %, 1 wrong | 49.0 %, 7 wrong | 76.3 %, 7 wrong |
-| random scenes (288) | 53.8 %, 1 wrong | 73.6 %, 1 wrong | 87.8 %, 2 wrong |
-| real recordings (8 paths) | 5 | 6 | 8, every one "FM <tone>", its speed, on its carrier, no side text |
-| regression set (472) | 82.8 %, 5 wrong | 86.0 %, 2 wrong | 94.1 %, 3 wrong |
-| false alarms (63) | 0 | 0 | 0 |
-| a fresh ID, 3 / 4 / 5 / 6 / 8 WPM | 0 / 25 / 50 / 56 / 75 % | | 81 / 75 / 81 / 88 / 88 % |
-| ... 10 / 13 / 16 / 20 / 25 / 31 WPM | 81 / 81 / 81 / 81 / 88 / 44 % | | 94 % each |
-| tune then ID at one speed, 2nd transmission on, 3 / 4 / 5 / 6 / 8 WPM | 0 / 32 / 35 / 64 / 64 % | | 56 / 60 / 84 / 64 / 96 % |
-| ... 10 / 13 / 16 / 20 / 25 / 31 WPM | 68 / 53 / 72 / 67 / 80 / 51 % | | 96 / 86 / 88 / 74 / 84 / 65 % |
-| the table's WPM is the speed just read, <= 8 / > 8 WPM | 83.9 / 99.5 % | | 99.4 / 100 % |
-| talker packets more than 30 Hz off the carrier | 1,736 | | 30 |
-| CPU time, the kit's timing files (least of 3) | 1 | | 0.49 - 0.67 |
+| Held-out seeds | Before | Merged | Round 1 | Now |
+|---|---|---|---|---|
+| pairs (2,552 transmissions) | 53.5 %, 21 wrong | 67.0 %, 24 wrong | 89.3 %, 44 wrong | 93.8 %, 42 wrong |
+| sequences (574) | 51.9 %, 0 wrong | 59.9 %, 2 wrong | 85.4 %, 3 wrong | 89.9 %, 2 wrong |
+| CTCSS cells (384) | 34.6 %, 1 wrong | 49.0 %, 7 wrong | 76.3 %, 7 wrong | 82.6 %, 4 wrong |
+| random scenes (288) | 53.8 %, 1 wrong | 73.6 %, 1 wrong | 87.8 %, 2 wrong | 91.7 %, 0 wrong |
+| real recordings (8 paths) | 5 | 6 | 8 | 8, every one "FM <tone>", its speed, on its carrier, no side text |
+| regression set (472) | 82.8 %, 5 wrong | 86.0 %, 2 wrong | 94.1 %, 3 wrong | 94.1 %, 4 wrong |
+| false alarms (63) | 0 | 0 | 0 | 0 |
+| a fresh ID, 3 / 4 / 5 / 6 / 8 WPM | 0 / 25 / 50 / 56 / 75 % | | 81 / 75 / 81 / 88 / 88 % | 88 / 88 / 94 / 88 / 94 % |
+| ... 10 / 13 / 16 / 20 / 25 / 31 WPM | 81 / 81 / 81 / 81 / 88 / 44 % | | 94 % each | 94 % each |
+| tune then ID at one speed, 2nd transmission on, 3 / 4 / 5 / 6 / 8 WPM | 0 / 32 / 35 / 64 / 64 % | | 56 / 60 / 84 / 64 / 96 % | 60 / 80 / 86 / 80 / 80 % |
+| ... 10 / 13 / 16 / 20 / 25 / 31 WPM | 68 / 53 / 72 / 67 / 80 / 51 % | | 96 / 86 / 88 / 74 / 84 / 65 % | 96 / 86 / 100 / 77 / 72 / 81 % |
+| the table's WPM is the speed just read, <= 8 / > 8 WPM | 83.9 / 99.5 % | | 99.4 / 100 % | 99.4 / 100 % |
+| talker packets more than 30 Hz off the carrier | 1,736 | | 30 | 19 |
+| CPU time, the kit's timing files (least of 3) | 1 | | 0.49 - 0.67 | 0.67 - 1.08 (the machine at a load of 17 on 16 cores during the run; median over all runs 0.94) |
 
-The development half gives the same picture (pairs 51.5 -> 92.6 %, 8 -> 23
+The development half gives the same picture (pairs 51.5 -> 95.5 %, 8 -> 7
 wrong). Every CTCSS cell names more fresh IDs (now 4 - 6 of 6 per cell,
-before 0 - 4) and shows "FM <tone>" on its row in 162 of 165 named rows (before 26 of 79).
+before 0 - 4) and shows "FM <tone>" on its row in 168 of 173 named rows (before 26 of 79).
 The real recordings (a fox with a 94.85 Hz sub-tone at 624 Hz deviation, 9
 and 20 WPM): named, one channel on the carrier, no text from comb lines,
 at 2.4 MS/s, 48 / 24 kHz by file and at a 12 / 24 / 48 kHz VFO, each row
@@ -399,26 +400,29 @@ at 2.4 MS/s, 48 / 24 kHz by file and at a 12 / 24 / 48 kHz VFO, each row
 12 kHz, the 9 WPM one shown as "A1A" or with no mode and with side text).
 
 The `morse-piccon-slow-subtone` playback entry offline (its scene at six
-noise seeds, 5 antennas): the bearing 130.0 deg every time; all three IDs
-(20, 6 and 3 WPM) named at four seeds, two at the other two (the 3 WPM or
-the 6 WPM ID read with its first letter changed); a letter read
-from the tune ("D") at five seeds, the row's Mode "FM 960 Hz"
-at one.
+noise seeds, 5 antennas): the bearing 130.0 deg every time, the row's
+Mode "FM 790 Hz"; all three IDs (20, 6 and 3 WPM) named at five seeds
+(round 1: four), one at the sixth (seed 10: the tune read as text, the 20
+WPM ID as "?QRS" and the 3 WPM one as "A7QRS"; round 1 named two there);
+no text from the tune at three seeds (round 1: none; "D" at five).
 
 **Not met.** More runs publish a wrong ID than before in the pairs (21 ->
-44 held-out), the sequences (0 -> 3), the CTCSS cells (1 -> 7) and the
-random scenes (1 -> 2), as many more slow IDs are named: an "E" added
-after a 3 - 5 WPM ID, read where the carrier drops; a tune's note read in
-front of a slow ID when no tune was found at the ID's pitch in that
-transmission; a first letter changed when a line at twice the sub-tone
-was taken for a tune touching the ID ("I4HAJ" for H4HAJ). A wrong ID
-also keeps later right readings of that callsign from naming. Every group
-still loses some transmissions main named (held-out: regression set 12 of
-472, pairs 43, sequences 26); in the regression set the second of two
-foxes 300 Hz apart taking turns is read in pieces and not named. Fresh
-IDs are named 75 - 94 %, not 95 %; a tune then an ID at 20 - 31 WPM is
-named from the second burst on 65 - 84 %. The details and the causes:
-`docs/dev/plugin-morse.md`.
+42 held-out; per named transmission 1.54 -> 1.76 %), the sequences (0 ->
+2) and the CTCSS cells (1 -> 4; 0.75 -> 1.26 %), as many more slow IDs are
+named. What is left is one kind: the start of a slow ID read wrong after
+its tune - a tune's note read as a first letter ("EI9VKY", "TQ8FFD", 3 - 10
+WPM, three of five at 3 WPM under a sub-tone) or a first letter changed or lost
+("E2LMR" for Z2LMR, "M2RG" for OM2RG). Every group still loses some
+transmissions main named (held-out: regression set 10 of 472, sequences
+22 of 574, CTCSS cells 9, random scenes 6, pairs 22); of two foxes 300 Hz
+apart taking turns the second is named at 3 of 4 seeds (main 4, round 1
+none), and with the second fox at random distances in 7 of 10 held-out
+draws (main 9, round 1 6). Fresh IDs are named 88 - 94 %, not 95 %; a tune then an ID at 20 -
+31 WPM is named from the second burst on 72 - 81 %. DoA packets: 546
+outside their carrier span or to another ID (main 510), every one sent to
+a wrong ID; 160 named bursts get fewer than main, most of them a name's
+first sighting (provisional: only its last 1.25 s). The details and the
+causes: `docs/dev/plugin-morse.md`.
 
 ## Sources
 
