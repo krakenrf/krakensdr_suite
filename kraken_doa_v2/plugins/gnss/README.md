@@ -410,7 +410,23 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   43 / - / none / none). The limit is the CPU: at 3x the B1C scene's 6 GPS
   channels and the monitor take ~55 % of the load, its B1C searches get
   4-11 % of their budget and find the spoofed satellites ~20 times slower -
-  the row says "searches at 5 %" meanwhile. Under 35 % (a machine plainly free
+  the row says "searches at 5 %" meanwhile. The note appears once a
+  reduction has held 5 s (a cold start's first windows over 80 % are no
+  "can't keep up") and goes with it; the checks are given back first when
+  the load falls, with no learnt ceiling (the Pi's row still said "reduced"
+  two minutes after a starvation). A second signal is not searched while the
+  governor sheds them, and given back only with room for its own measured
+  cost (L1C ~75 ms per s on the Pi: G11-L1C was acquired and shed 11 times
+  in one starvation run).
+- **Near-misses**: a pass's search under the threshold whose peak still
+  stands out (metric >= 0.85 x the threshold and >= 1.2 x the next peak) is
+  run again on later samples within 1.5 s, the same search. A block whose
+  start puts a secondary-code or data sign change inside the coherent sum
+  halves the peak: the Galileo spoofer scene's E07 (41-43 dB-Hz) missed at
+  10.38 s (0.94 x the threshold) and was next searched 47 s later, after the
+  takeover - now found at 11.85 s, the three one-system takeover scenes
+  LIKELY at 64 / 64 / 59 s again. Empty PRNs: 1-4 % of their misses qualify
+  (the roof's 45 s capture and three generated skies). Under 35 % (a machine plainly free
   again) it gives back 3 s after the last gap, not 10, with the searches at
   once at Normal's whole budget. It learns what the machine carries: a slot
   shed within 4 minutes of a give-back (and of the shed before), on its own

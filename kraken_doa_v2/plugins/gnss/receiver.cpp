@@ -73,6 +73,7 @@ constexpr double NOPAGE_HZ = 150;      // ... and a search finding the PRN withi
 // (its first AUDIT_FAST finds: the one-direction test wants 3 signatures), then every AUDIT_SLOW_MS ...
 constexpr double AUDIT_EVERY_MS = 2000;
 constexpr double AUDIT_GAP_MS = 1000;   // prot_slow: x (prot_slow - 1) between two audit searches
+constexpr double NEAR_MT = 0.85, NEAR_SR = 1.2, NEAR_MS = 1500;   // run_job: a pass's near-miss searched again
 constexpr double COLD_PROT_DELAY_MS = 8000;   // acquisition_multi: a cold start's first passes before the second signals / audit
 constexpr double COLD_PROT_SLOW = 2;   // acquisition_multi: the second signals / audit before the first fix, the searches cut
 constexpr int FIX_MIN_KEEP = 5;   // shed_rank: the fix's own, shed last
@@ -221,6 +222,7 @@ void Receiver::reset() {
     lost_.clear();
     rekeys.clear();
     reacq_.clear();
+    near_.clear();
     below_n_.clear();
     aid_miss_.clear();
     job_ = Job{};
@@ -2498,6 +2500,9 @@ bool Receiver::room_for(const Target& t) const {
     }
     used += std::max(0, geos - GEO_SLOTS) + std::max(0, secs - sec_slots()) + std::max(0, datas - data_slots());
     const bool is_geo = geo(sig_def(t.sig)), is_sec = second_sig(sig_def(t.sig));
+    // (a second signal while the governor sheds them: not searched - it would be released at once;
+    // the search decision is the keep decision)
+    if (is_sec && shed_second) return false;
     // (an unhealthy satellite whose data is wanted: a data slot - its C/N0 unknown before the search)
     if (idle && sig_def(t.sig).in_pvt && (unhealthy(t.key) || osnma_need >= 2) && data_keep(t.key, 99) && datas < data_slots()) return true;
     if (idle && ((!is_geo && used < max_ch - (is_sec ? SEC_BORROW_FREE : 0)) || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < sec_slots())))
@@ -3195,6 +3200,16 @@ void Receiver::acquisition_multi(double now) {
         job_.until = r.until;
         return;
     }
+    // 1b. a pass's near-miss, the same search again (run_job; NEAR_MS, its list's credit)
+    near_.erase(std::remove_if(near_.begin(), near_.end(), [&](const Job& j) { return j.until < now || tracked(j.t.prn, j.t.sig); }),
+                near_.end());
+    for (size_t i = 0; i < near_.size(); i++) {
+        AcqList* LN = list_of(near_[i].t.sig);
+        if (!LN || !room_for(near_[i].t) || !take(*LN, near_[i].cost)) continue;
+        job_ = near_[i];
+        near_.erase(near_.begin() + static_cast<long>(i));
+        return;
+    }
     // 2. a second-signal search of a tracked ranging satellite (spoofing check), every
     // 2.5 s - one short of its list's credit waits for it (the list counts as wanting
     // the budget meanwhile: acquisition())
@@ -3563,8 +3578,28 @@ void Receiver::run_job() {
         for (auto& q : reacq_)
             if (q.t.sig == t.sig && q.t.prn == t.prn) return;
         if (job_.until >= now) reacq_.push_back({t, job_.fc, job_.until});
-    } else if (job_.pass >= 2 || job_.aided) {
-        retry_at_[tkey(t.sig, t.prn)] = now + sig_def(t.sig).retry_ms;
+    } else {
+        // a NEAR-MISS of a pass (under the threshold, its peak standing out of the rest): searched
+        // again within NEAR_MS on other samples - a block whose start puts a secondary-code / data
+        // sign change inside the coherent sum halves the peak, and the list comes round again only
+        // a pass later (the Galileo spoofer scene's E07, 41-43 dB-Hz, missed at 10.38 s with
+        // metric / threshold 0.94, second ratio 1.34 - next searched 47 s later, after the
+        // takeover). Empty PRNs: 1-4 % of their misses qualify (the roof's 45 s capture, three
+        // generated skies: metric / threshold p99 0.88-0.99, second ratio p99 1.25-1.34 - each
+        // alone no test, both together)
+        if (job_.kind == Job::PASS && !r.found && r.thresh > 0 && r.metric >= NEAR_MT * r.thresh && r.second_ratio >= NEAR_SR &&
+            !xcorr_suspect(r, t)) {
+            // (the same search - its span, integration, alignment rule - on later samples: a narrow
+            // one around the near-miss's peak found noise there: 4 false finds in 45 s on the roof)
+            if (!job_.near && near_.size() < 8) {
+                Job n = job_;
+                n.near = true;
+                n.until = now + NEAR_MS;
+                near_.push_back(n);
+                near_n++;
+            }
+        }
+        if (job_.pass >= 2 || job_.aided) retry_at_[tkey(t.sig, t.prn)] = now + sig_def(t.sig).retry_ms;
     }
 }
 

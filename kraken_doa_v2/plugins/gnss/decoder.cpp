@@ -483,6 +483,8 @@ private:
     static double env_or(const char* n, double d) { const char* v = getenv(n); return v && atof(v) > 0 ? atof(v) : d; }
     const double GOV_BUF_S = env_or("GNSS_GOV_BUF_S", 0.8), GOV_HORIZON_S = env_or("GNSS_GOV_HORIZON_S", 1.0);
     static constexpr int GOV_DRAIN_N = 8;
+    static constexpr double GOV_NOTE_S = 5;
+    double gov_red_t_ = -1;   // prot_note: the reduction began (s)
     int gov_spare_n_ = 0;
     static constexpr int GOV_MIN_CH = 5;
     double gov_budget_ = 1500, gov_scale_ = 1, gov_cpu_ = 0, gov_wall_ = 0, gov_acq_ = 0, gov_in_ = 0, gov_load_ = -1, gov_up_t_ = -1e9,
@@ -619,9 +621,6 @@ private:
             } else if (gov_give_kind_ == GIVE_SCALE && gov_give_scale_ < gov_ceil_scale_) {
                 gov_ceil_scale_ = std::max(gov_min_scale(), gov_give_scale_);
                 what = fmt("searches at %.0f %%", 100 * gov_ceil_scale_);
-            } else if (gov_give_kind_ == GIVE_AUDIT && !gov_ceil_audit_) {
-                gov_ceil_audit_ = true;
-                what = "no audit";
             } else if (gov_give_kind_ == GIVE_SECOND && !gov_ceil_second_) {
                 gov_ceil_second_ = true;
                 what = "no second signals";
@@ -639,7 +638,13 @@ private:
     // the Spoofing check row while the governor slows the checks: what is reduced, in a user's words
     // (a busy machine checks slower - never a bare "no signs" while the checks that would see it
     // run at a fraction)
-    std::string prot_note() const {
+    std::string prot_note() {
+        // (a reduction held GOV_NOTE_S: a cold start's first windows over 80 % - its searches' 6x
+        // trimmed - are no "can't keep up"; gone at once when the reduction is)
+        const bool red = gov_scale_ < 1 || rx_.prot_slow > 1 || rx_.max_ch < gov_ch_;
+        if (!red) gov_red_t_ = -1;
+        else if (gov_red_t_ < 0) gov_red_t_ = now();
+        if (!red || now() - gov_red_t_ < GOV_NOTE_S) return "";
         std::vector<std::string> r;
         if (gov_scale_ < 1)
             r.push_back(fmt("searches at %.0f %% - a satellite or spoofer not yet found is found later", 100 * gov_scale_));
@@ -834,13 +839,9 @@ private:
                 }
                 rx_.shed_second = true;
             };
-            auto shed_a = [&]() {
-                if (relapse(GIVE_AUDIT) && !gov_ceil_audit_) {
-                    gov_ceil_audit_ = true;
-                    gov_ceil_t_ = t;
-                }
-                rx_.shed_audit = true;
-            };
+            // (the protection checks: no learnt ceiling - slowed while the load lasts, back as soon
+            // as it is gone: the Pi's row said "reduced" two minutes after a starvation ended)
+            auto shed_a = [&]() { rx_.shed_audit = true; };
             if (cold && !rx_.shed_second) shed2();
             else if (cold && !rx_.shed_audit) shed_a();
             else if (gov_scale_ > first + 1e-9) gov_scale_ = std::max(first, gov_scale_ * 0.6);
@@ -884,9 +885,16 @@ private:
             double dear = 0.010;
             for (const auto& c : rx_.ch)
                 if (c.st != gnss::ChState::IDLE) dear = std::max(dear, rx_.cost_of(c));
-            const int fit = static_cast<int>((GOV_HIGH - GOV_ROOM - gov_load_) / (gov_k_ * dear * (gov_wallclk_ ? std::max(1.0, lw / std::max(1e-9, lc)) : 1.0)));
+            const double wl = gov_wallclk_ ? std::max(1.0, lw / std::max(1e-9, lc)) : 1.0;
+            const int fit = static_cast<int>((GOV_HIGH - GOV_ROOM - gov_load_) / (gov_k_ * dear * wl));
+            const double sec_cost = std::max({dear, rx_.sig_cost[static_cast<size_t>(gnss::Sig::GPS_L1C)], 0.034});
+            const int sec_fit = static_cast<int>((GOV_HIGH - GOV_ROOM - gov_load_) / (gov_k_ * sec_cost * wl));
             const double stop = gov_ceil_scale_;   // (the searches' ceiling)
-            if (chn < top && fit >= 1) {
+            // (the checks first: shed after the ranging surplus, back before it)
+            if (rx_.shed_audit) {
+                gov_gave(GIVE_AUDIT, t, chn);
+                rx_.shed_audit = false;
+            } else if (chn < top && fit >= 1) {
                 gov_gave(GIVE_SLOTS, t, std::min(chn, used));
                 chn = std::min(top, std::max(chn, used) + fit);   // (slots the receiver could fill now)
                 gov_gives_++;
@@ -899,12 +907,10 @@ private:
                 // (the searches back to Normal's whole budget before the audit and second signals)
                 gov_gave(GIVE_SCALE, t, chn);
                 gov_scale_ = std::min({stop, gov_free_scale(), std::max(free ? gov_free_scale() : 0.0, gov_scale_ * 1.25)});
-            } else if (rx_.shed_audit && !gov_ceil_audit_) {
-                gov_gave(GIVE_AUDIT, t, chn);
-                rx_.shed_audit = false;
-            } else if (rx_.shed_second && !gov_ceil_second_ && fit >= gnss::SEC_SLOTS) {
-                // (only with room for the second signals' slots at the dearest signal's cost - not
-                // given back to be shed again)
+            } else if (rx_.shed_second && !gov_ceil_second_ && sec_fit >= gnss::SEC_SLOTS) {
+                // (only with room for the second signals' slots at THEIR measured cost - an L1C
+                // channel ~75 ms per s on the Pi, dearer than any signal tracked meanwhile: G11-L1C
+                // was given back, acquired and shed again 11 times in a starvation run)
                 gov_gave(GIVE_SECOND, t, chn);
                 rx_.shed_second = false;
             } else if (gov_scale_ < stop) {

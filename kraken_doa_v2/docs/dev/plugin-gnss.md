@@ -238,6 +238,23 @@ to the other files in this folder (index: `README.md` here, or the table in
   Governor off all equal to 35fbdf1e (qzss 18, gal 20, b1c 18, geo 31 s).
   GNSS_GOV_BUF_S / GNSS_GOV_HORIZON_S override the backlog's 0.8 / 1 s.
   Not measured on a capture: C's churn (the Pi's 20 minutes are the test).
+  prot_note() shows a reduction once it has held GOV_NOTE_S 5 s; the
+  audit (shed_audit) has no learnt ceiling and is given back first. A
+  second signal: room_for false while shed_second; given back only when
+  `sec_fit` (the room over max(the dearest tracked, sig_cost[GPS_L1C],
+  34 ms/s)) holds SEC_SLOTS. Near-misses (run_job): a PASS miss with metric
+  >= NEAR_MT 0.85 x thresh and second_ratio >= NEAR_SR 1.2 (not
+  xcorr_suspect) queues a copy of the job (`near_`, Job::near, NEAR_MS
+  1.5 s, at most 8), run before the second signals on its list's credit.
+  Pass-miss statistics of empty PRNs (debug print, governor off): the roof
+  45 s capture metric / thresh p99 0.99, three generated Galileo skies
+  0.88-0.96; second_ratio p99 1.25-1.34; both over the levels: 5 of 132,
+  1-3 of 233-246 misses. 20 start offsets 50 ms apart (40 s), acquired in
+  n of 20, before -> after: roof 45 s E07 / E08 / E14 18 -> 19, E30 7 ->
+  12, E32 18 -> 15, C13 11 -> 12 (C13 is not reached by the B1C list in
+  40 s in the others - its pace, not its alignment; one run had no
+  Galileo slot: false GPS finds at 5x filled them); generated sky E29
+  19 -> 20, E15 19 -> 19, the rest 20 / 20 both.
   Data slots: a channel that came in on a data slot and turned out no
   OSNMA sender (`data_slot` && !data_ch, not in the fix) is trim's first
   release - not a ranging satellite that had its slot first (the OSNMA

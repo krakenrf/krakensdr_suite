@@ -348,6 +348,7 @@ public:
         return it == ctx.eph.end() ? nullptr : &it->second;
     }
     AcqStats acq_stats;
+    int64_t near_n = 0;             // pass near-misses searched again (run_job)
     double cpu_track = 0, cpu_acq = 0;   // this thread's CPU seconds spent (the governor, the offline profile)
     double acq_units = 0;   // the searches' cost units (FFTs) taken from the credits (the governor: CPU per FFT)
     double cold_x = 6;      // the cold start's budget multiplier (the governor: what the machine is known to carry)
@@ -538,8 +539,10 @@ private:
         bool sec = false;           // a secondary code wiped (sv_time_at aligns the blocks: K x Kc coherent)
         int extra = 0;              // periods collected beyond K x Kc (the alignment's offset)
         bool audit = false;         // PASS: a satellite with no slot (room_for), searched for its signature
+        bool near = false;          // PASS: the search again of a near-miss (run_job; not again)
     };
     Job job_;
+    std::vector<Job> near_;         // pass near-misses: the same search on later samples (until = ms)
     // The audit (m >= 2, several lists): a satellite a list's pass can't give a slot is searched
     // anyway, at the pass-0 integration; found, its per-antenna correlations over the rings
     // (acq_capture) go out as an AcqSig, and it is found again every AUDIT_EVERY_MS around where
