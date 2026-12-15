@@ -599,6 +599,8 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
    waterfall, the long-term histogram */
 .info-tab-list > .help {align-self:center}   /* the panel title's ? (Bearings): on the title's middle */
 .bh-viewpop .bh-row {margin-top:4px}
+.bh-viewpop .bh-bcrow {gap:5px 8px;flex-wrap:nowrap}   /* Bearing colours: the switch, its ?, the ring */
+.bh-bcnote {font-size:11px;color:var(--t4);max-width:230px}
 .bh-viewpop select {background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;height:26px;padding:3px 7px;font-size:12px}
 .bh-row {display:flex;gap:5px;align-items:center;flex-wrap:wrap}
 .bh-row.sws {gap:5px 16px}
@@ -4798,6 +4800,13 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div class="bh-row">
                 <label class="bh-framel">Bearing <select id="bh-frame" onchange="bhSetFrame(this.value)"><option value="rec">As recorded</option></select></label>
               </div>
+              <!-- Bearing colours: the timeline's own switch (bhBcSet; the spectrum's ring as its legend) -->
+              <div class="bh-row sws bh-bcrow">
+                <label id="bh-bcl" title="Colours the timeline by the bearing heard"><input type="checkbox" class="sw" id="bh-bc" checked onchange="bhBcSet(this.checked)"><span>Bearing colours</span></label>
+                <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Bearing colours</b> colour the timeline by the direction a signal came from, with the spectrum's colour ring: <b>each lane</b> (every decimator's) - each column in the colour of the strongest bearing heard there, brighter where more was heard, plain where nothing was heard, hatched where not known -, the <b>audio waveform</b> above the selected lane - each moment in the colour of that lane's bearing -, and the <b>graph</b> - each cell its bearing's colour (its place on the bearing axis), brighter where more was heard; the strip beside the graph is the key. A transmission from an unusual direction shows in another colour on any lane, without selecting it. The colours are the spectrum's Bearing colours: a transmitter has the same colour here as in the spectrum while the graph shows <b>relative</b> bearings (the spectrum's frame); <b>from north</b> the colour is that of the bearing as the graph shows it (the line under the ring says which). The deepest blues are drawn a little lighter here, to stay readable on the dark lanes. Only the timeline: nothing is sent to the receiver, the spectrum's switch is its own.</span></span>
+                <canvas id="bh-bc-legend" width="40" height="40" style="width:40px;height:40px;margin-left:auto"></canvas>
+              </div>
+              <div class="bh-bcnote" id="bh-bc-frame"></div>
           </div>
           <!-- the window's "..." menu: the heat map of the view (what Replay did: the present loader, bhReplay) and the
                timeframes selected for it (Select: until stage 4's range selection) -->
@@ -6432,6 +6441,10 @@ let bhSelLive = [], bhSelMode = false, bhSelDrag = null, bhSelR = null, bhSelKey
 // the histogram's image during a pointer gesture (bhDrawHist, bhImgLater - L1 b): the last drawn, the timer, made when
 const BH_IMG_GAP = 300;
 let bhImgLast = null, bhImgT = null, bhImgAt = -1e9;
+// the timeline's bearing colours (bhBrgRgb - bearing-history.md "Bearing colours"), made once when first drawn: rgb the
+// full-strength colour of each hue (360 x 3), css its CSS text, lut the histogram's hue x level table (360 x 256 words),
+// hk each bin count's hue rows (bhBcHues), pat the bearing strip's pattern {ctx, cols, p}
+let bhBc = {rgb: null, css: null, lut: null, hk: new Map(), pat: null};
 // a file a Live replay closed {name, src, sel, at, bytes, rows, t0, t1} - File says so and opens it again (bhGoneRender);
 // forgotten when it is stale: the Live replay that closed it is closed, another file is opened in File, the
 // receiver's file or archived day is no longer on the receiver (bhGoneStale)
@@ -42632,7 +42645,7 @@ const BH_BL = 30, BH_ACT = 12, BH_MARG = 22, BH_AX = 14;
 // per browser (localStorage kraken_bh), each field checked on load: a damaged or
 // hand-edited value is dropped, never used (it went into the span select's HTML)
 const bhUi = (() => {
-  const d = {vfo: null, tk: null, flt: false, span: 3600, live: true, t1: 0, norm: 'span', peak: true, frame: 'rec', id: null, max: false, idx: null};
+  const d = {vfo: null, tk: null, flt: false, span: 3600, live: true, t1: 0, norm: 'span', peak: true, frame: 'rec', id: null, max: false, idx: null, bc: true};
   try {
     const s = JSON.parse(localStorage.getItem('kraken_bh') || '{}') || {};
     if (Number.isInteger(s.vfo) && s.vfo >= 0 && s.vfo < 64) d.vfo = s.vfo;
@@ -42651,6 +42664,7 @@ const bhUi = (() => {
     if (Number.isFinite(s.t1) && s.t1 > 1e9 && s.t1 < 1e10) d.t1 = s.t1;
     if (s.norm === 'span' || s.norm === 'row') d.norm = s.norm;
     if (typeof s.peak === 'boolean') d.peak = s.peak;
+    if (typeof s.bc === 'boolean') d.bc = s.bc;   // (the timeline's Bearing colours; a record without it: on)
     if (['rec', 'rel', 'gps', 'cmp', 'fix'].includes(s.frame)) d.frame = s.frame;
     if (!d.live && !d.t1) d.live = true;
     if (s.trk !== undefined && s.trk !== null) { d.live = true; d.t1 = 0; }   // (that record's view was the pick's)
@@ -42986,6 +43000,151 @@ const BH_LUT = (() => {
   }
   return lut;
 })();
+// --- BEARING COLOURS on the timeline (bearing-history.md "Bearing colours"; TL_COLOR) ------------------------------------
+// The View menu's switch (bhUi.bc, remembered; on by default) - the timeline's own: it sends nothing to the receiver and
+// does not touch the spectrum's BIN_DOA. ONE mapping, the spectrum's: a bearing b as the timeline shows it (degrees
+// clockwise in the timeline's frame - from north, or from the array's front) has binDoaLut's colour of the direction b -
+// binDoaHue of the MUSIC azimuth 360 - b, the spectrum's colour of a relative bearing b (the store's relative bin k is
+// 360 - the DoA angle: bearing_history.cpp frame()). So a transmitter has the spectrum's colour wherever the timeline
+// shows bearings in the frame the spectrum colours by (relative to the array); from north the hue is that of the bearing
+// as shown, and the legend says so. One exception (the readability rule): binDoaLut's blues and violets (hues 230-262)
+// fall under a contrast of 3:1 against the lanes' dark (#0b0f14); those are lifted towards white just to 3:1 - the same
+// hue, lighter (BH_BC_MIN). Every part of the timeline takes its colours from bhBrgRgb / bhBrgHue: the lanes (bhLnImg,
+// bhLnRowsImg), the waveform strip (baWaveDraw), the histogram's image (bhImage via bhBcLut) and its bearing strip.
+const BH_BC_MIN = 3;   // the least contrast of a full-strength colour against the lanes' dark
+function bhBcOn() { return bhUi.bc !== false; }
+// the lanes' bearings asked with the lanes (P<frame>): the switch on and this connection's status says "axis" (R-cap; an
+// older receiver drops the form unanswered - TL_AXIS_WIRE)
+function bhAxCapKnown() { return bhIdCapKnown() && +bhStatus.axis >= 1; }
+function bhBcAsk() { return bhBcOn() && bhAxCapKnown(); }
+// the hue row (0..359) of a bearing as the timeline shows it - the spectrum's function
+function bhBrgHue(b) { return binDoaHue(360 - b); }
+// the full-strength colours, made once: binDoaLut's, the dark ones lifted to BH_BC_MIN
+function bhBcRgb() {
+  if (bhBc.rgb) return bhBc.rgb;
+  const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  const lum = (r, g, b) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b), Lbg = lum(11, 15, 20);
+  const t = new Uint8Array(360 * 3), css = new Array(360);
+  for (let h = 0; h < 360; h++) {
+    const r0 = binDoaLut[h * 3], g0 = binDoaLut[h * 3 + 1], b0 = binDoaLut[h * 3 + 2];
+    let r = r0, g = g0, b = b0;
+    for (let w = 0.01; (lum(r, g, b) + 0.05) / (Lbg + 0.05) < BH_BC_MIN && w <= 1; w += 0.01) {
+      r = Math.round(r0 + (255 - r0) * w); g = Math.round(g0 + (255 - g0) * w); b = Math.round(b0 + (255 - b0) * w);
+    }
+    t[h * 3] = r; t[h * 3 + 1] = g; t[h * 3 + 2] = b;
+    css[h] = `rgb(${r},${g},${b})`;
+  }
+  bhBc.css = css;
+  return (bhBc.rgb = t);
+}
+// THE colour of a bearing b on the timeline at strength s (0..1: how much was heard; 1 = full): [r, g, b]. A faint
+// column keeps its hue (0.4 of full at the least - coloured, never grey)
+function bhBrgRgb(b, s) {
+  const T = bhBcRgb(), h = bhBrgHue(b) * 3, k = s >= 1 ? 1 : 0.4 + 0.6 * Math.max(0, s);
+  return [Math.round(T[h] * k), Math.round(T[h + 1] * k), Math.round(T[h + 2] * k)];
+}
+function bhBrgCss(b) { bhBcRgb(); return bhBc.css[bhBrgHue(b)]; }
+// the histogram's hue x level table (bhImage): per hue the level 0..255 as brightness - level 0 the palette's own floor
+// (silence looks as without colours), then from the floor towards the hue's full colour (a power curve: weak cells
+// stay visible); 360 x 256 32-bit words, made once
+function bhBcLut() {
+  if (bhBc.lut) return bhBc.lut;
+  const T = bhBcRgb(), u8 = new Uint8ClampedArray(360 * 256 * 4), r0 = BH_LUT[0], g0 = BH_LUT[1], b0 = BH_LUT[2];
+  for (let h = 0; h < 360; h++)
+    for (let q = 0; q < 256; q++) {
+      const f = q === 0 ? 0 : 0.15 + 0.85 * Math.pow(q / 255, 0.7), o = (h * 256 + q) * 4;
+      u8[o] = r0 + (T[h * 3] - r0) * f; u8[o + 1] = g0 + (T[h * 3 + 1] - g0) * f; u8[o + 2] = b0 + (T[h * 3 + 2] - b0) * f; u8[o + 3] = 255;
+    }
+  return (bhBc.lut = new Uint32Array(u8.buffer));
+}
+// each bin's hue row x 256 (the lut's row start) for a histogram of n bins: bin k = the bearing k x 360 / n
+function bhBcHues(n) {
+  let a = bhBc.hk.get(n);
+  if (!a) { a = new Int32Array(n); for (let k = 0; k < n; k++) a[k] = bhBrgHue(k * 360 / n) * 256; bhBc.hk.set(n, a); }
+  return a;
+}
+// the bearing strip's fill (the span's histogram at the graph's side): a pattern of the bins' colours along the bearing
+// axis - one fillStyle for every bar (the turned frame: x the bearing; bin k centred on the axis' k)
+function bhBcPattern(c, cols, x0, bw) {
+  let P = bhBc.pat;
+  if (!P || P.ctx !== c || P.cols !== cols) {
+    const cv = document.createElement('canvas');
+    cv.width = cols; cv.height = 1;
+    const x = cv.getContext('2d'), im = x.createImageData(cols, 1), T = bhBcRgb();
+    for (let k = 0; k < cols; k++) { const h = bhBrgHue(k * 360 / cols) * 3; im.data.set([T[h], T[h + 1], T[h + 2], 255], 4 * k); }
+    x.putImageData(im, 0, 0);
+    P = bhBc.pat = {ctx: c, cols, p: c.createPattern(cv, 'repeat')};
+  }
+  P.p.setTransform(new DOMMatrix([bw, 0, 0, 1, x0 - 0.5 * bw, 0]));
+  return P.p;
+}
+// The selected lane's bearing at a time, for one draw (the lane's row past the lanes' answer, the waveform strip): the
+// lanes' answer's pk of that lane where the answer reaches and holds it (the receiver's lanes' bearings), else the
+// graph's own rows' peaks (bhHist.pk - an older receiver, the newest part the answer does not reach yet). The function
+// returns the bearing (whole degrees in the timeline's frame) at t, or -1 (nothing heard / not known). null: colours off
+function bhBcSelAt() {
+  if (!bhBcOn() || bhRpView() || bhModeNow() !== 'live') return null;
+  const A = bhLnOn() ? bhLn.ans : null, L = bhUi.flt ? null : bhLnSel(), P = A && L && L.pk && bhLnPkOk() ? L.pk : null;
+  const H = bhHist && bhHist.vfo === bhGSubj() && bhHist.pk && bhHist.rows > 0 ? bhHist : null;
+  const aw = A ? (A.t1 - A.t0) / A.cols : 0, hw = H ? (H.t1 - H.t0) / H.rows : 0, lo = H && H.cutT !== null ? H.cutT : -Infinity;
+  return t => {
+    if (P && t >= A.t0 && t < A.t1) { const i = Math.floor((t - A.t0) / aw); return i >= 0 && i < P.length ? P[i] : -1; }
+    if (!H || t < H.t0 || t >= H.t1 || t < lo) return -1;
+    const r = Math.floor((H.t1 - t) / hw);
+    return r >= 0 && r < H.rows && H.pk[r] >= 0 ? Math.round(H.pk[r] * 360 / H.cols) % 360 : -1;
+  };
+}
+// the lanes' answer's bearings are in the frame shown (asked with P<frame> of the graph's frame; another frame's are not
+// drawn - R-shown)
+function bhLnPkOk() { const A = bhLn.ans; return !!(A && A.pkf >= 0 && A.pkf === BH_FRAME_CODE[bhLiveFrame()]); }
+// 3 hex digits a column ('---': nothing heard / not known) -> -1 / 0..359
+function bhLnPk(s, n) {
+  if (typeof s !== 'string' || !(n > 0) || s.length < 3 * n) return null;
+  const a = new Int16Array(n).fill(-1);
+  for (let i = 0; i < n; i++) { if (s.charCodeAt(3 * i) === 45) continue; const x = parseInt(s.substr(3 * i, 3), 16); if (x >= 0 && x < 360) a[i] = x; }
+  return a;
+}
+// the switch (the View menu): remembered; its images made again; the lanes asked again with their bearings when they are
+// missing (or without them: the lanes as before)
+function bhBcSet(on) {
+  bhUi.bc = !!on;
+  bhSave();
+  bhLn.img.clear();
+  if (bhReady) bhLnWant(0, true);
+  bhBcRender();
+  bhDraw();
+}
+// the switch, its legend (the spectrum's ring: the direction of each colour, labelled in the graph's frame) and its words
+function bhBcRender() {
+  const cb = $id('bh-bc');
+  if (!cb) return;
+  if (cb.checked !== bhBcOn()) cb.checked = bhBcOn();
+  const H = bhHist, north = H ? !!H.north : bhLiveFrame() !== 'rel', fr = bhLiveFrame();
+  const fw = north ? 'from north' + (fr === 'rec' ? '' : ' (' + BH_FRAMES[fr][0].toLowerCase() + ')') : 'relative to the array';
+  const key = (bhBcOn() ? 1 : 0) + ':' + fw + ':' + (bhIdCapKnown() ? bhAxCapKnown() ? 'a' : 'o' : '?');
+  const cv = $id('bh-bc-legend'), nt = $id('bh-bc-frame');
+  if (cv && cv.dataset.k !== key) {
+    cv.dataset.k = key;
+    const c = cv.getContext('2d'), w = cv.width, r = w / 2 - 3;
+    c.clearRect(0, 0, w, cv.height);
+    c.globalAlpha = bhBcOn() ? 1 : 0.35;
+    binDoaRing(c, w / 2, cv.height / 2, r, Math.max(3, r * 0.28));
+    c.font = 'bold 9px Arial'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = '#cdd5df';
+    // (the ring: the MUSIC azimuth anticlockwise from the top - a bearing b clockwise sits at the azimuth 360 - b)
+    const lab = north ? ['N', 'E', 'S', 'W'] : ['F', 'R', 'B', 'L'], rr = r * 0.52;
+    for (let i = 0; i < 4; i++) { const a = (360 - 90 * i) * Math.PI / 180; c.fillText(lab[i], w / 2 - rr * Math.sin(a), cv.height / 2 - rr * Math.cos(a)); }
+    c.globalAlpha = 1;
+    const ft = 'Bearing colours: the colour of each direction, ' + (north ? 'from north (N at the top)' : 'relative to the array (its front at the top)');
+    if (tipText(cv) !== ft) cv.title = ft;
+  }
+  const nx = 'Colours ' + fw + (north ? ' - the spectrum colours relative bearings' : '');
+  if (nt && nt.textContent !== nx) nt.textContent = nx;
+  const lb = $id('bh-bcl');
+  const tip = 'Colours the timeline by the bearing heard: each lane\'s row (every decimator\'s) - each column in the colour of the strongest bearing heard there, brighter where more was heard, plain where nothing was heard, hatched where not known -, the audio waveform above the selected lane, and the graph - each cell its bearing\'s colour, brighter where more was heard. ' +
+              'The colours are the spectrum\'s Bearing colours (the same ring): a transmitter has the same colour here as in the spectrum and the waterfall while the graph shows relative bearings; from north the colour is that of the bearing as the graph shows it. A transmission from an unusual direction stands out on any lane without selecting it. Only the timeline: the spectrum\'s switch is its own.' +
+              (bhIdCapKnown() && !bhAxCapKnown() ? ' This receiver does not give the other decimators\' bearings: until it is updated the selected lane, the waveform and the graph are coloured (from the graph\'s own rows), the other lanes stay plain.' : '');
+  if (lb && tipText(lb) !== tip) lb.title = tip;
+}
 let bhStatusNew = false;   // (bhIdCapKnown: a status came on this connection)
 let bhStatus = null, bhClockOff = 0, bhHist = null, bhReq = 0, bhHistReq = 0, bhAtReq = 0, bhRows = [], bhRowsVfo = null;
 let bhQAt = 0;   // when the newest history question went out (performance.now: the archives' read time)
@@ -43284,13 +43443,13 @@ function bhLnBuild() {
       // (a VFO's frequency now from the status - a retune or a VFO added since the answer: the lane's frequency and the
       // block recorded now are the one it is on now until the next answer, never the old one; bhLnOnStatus asks)
       const s = live ? bhVfoStatus(v) : null, st = s && +s.track > 0 && Number.isFinite(+s.mhz) ? s : null;
-      out.push({key: 'v' + v, vfo: v, now: live, name: 'D' + v + (live ? '' : ' closed'), blocks: l ? l.blocks : [], act: l ? l.act : null, aud: l ? l.aud : null,
+      out.push({key: 'v' + v, vfo: v, now: live, name: 'D' + v + (live ? '' : ' closed'), blocks: l ? l.blocks : [], act: l ? l.act : null, aud: l ? l.aud : null, pk: l ? l.pk : null,
                 track: live ? (st ? +st.track : l ? l.track : 0) : 0, mhz: live ? (st ? +st.mhz : l ? l.mhz : null) : null, known: !!l});
     }
     const E = A && A.earlier;
     // (present when the answer has it - with no blocks too: a span whose lanes are not known yet, its columns '--')
     if (E || sel === 'E')
-      out.push({key: 'E', vfo: null, earlier: true, now: false, name: 'Earlier', blocks: E ? E.blocks : [], act: E ? E.act : null, aud: E ? E.aud : null, track: 0, mhz: null, known: !!E});
+      out.push({key: 'E', vfo: null, earlier: true, now: false, name: 'Earlier', blocks: E ? E.blocks : [], act: E ? E.act : null, aud: E ? E.aud : null, pk: E ? E.pk : null, track: 0, mhz: null, known: !!E});
   } else {
     // (a receiver without the lanes' wire: a VFO's lane is its current frequency's recording, one block)
     const now = bhNow();
@@ -43398,13 +43557,16 @@ function bhLnSubAt(g, Y) {
   return null;
 }
 // --- asking: BRG_HIST_LANES for the view -----------------------------------------------------------------------------
-function bhLnColsOf() { const g = bhGeom(); return Math.max(16, Math.min(2000, Math.round(g.R.x1 - g.R.x0))); }
+// (the plot's width; with the lanes' bearings asked over more than 2 h at most 1000 columns - the receiver reads the lanes'
+// histograms per minute there: TL_AXIS_WIRE 2e)
+function bhLnColsOf() { const g = bhGeom(); return Math.max(16, Math.min(bhBcAsk() && bhRange()[2] > 7200 ? 1000 : 2000, Math.round(g.R.x1 - g.R.x0))); }
 // the answer kept is not the view's: none, another span or width, following the present and a minute old, or another end
 function bhLnStale() {
   const A = bhLn.ans;
   if (!A) return true;
   const [, t1, span] = bhRange();
   if (Math.abs((A.t1 - A.t0) - Math.ceil(span)) > 2 || A.cols !== bhLnColsOf()) return true;
+  if (bhBcAsk() && A.pkq !== BH_FRAME_CODE[bhLiveFrame()]) return true;   // (Bearing colours: the lanes' bearings not asked, or in another frame)
   // (following the present: asked again each BH_LN_EVERY - and at once when its end is not where the present has
   // moved it since (the end asked - the receiver may round the answer's to a column): a view brought to now from the past, same span - next heard reaching now - kept the past's lanes
   // up to a minute, a lane follow waiting on them)
@@ -43428,10 +43590,12 @@ function bhLnAsk() {
   bhLn.force = false; bhLn.again = false;
   const [t0, t1] = bhRange(), cols = bhLnColsOf(), a = Math.floor(t0), b = Math.ceil(t1);
   if (!(b > a)) return;
-  bhLn.fly = {req: ++bhLn.req, at: now, t0: a, t1: b, cols};
+  // (Bearing colours: every lane's bearings with the lanes - P<frame>, the graph's frame; never a question of its own)
+  const pkf = bhBcAsk() ? BH_FRAME_CODE[bhLiveFrame()] : -1;
+  bhLn.fly = {req: ++bhLn.req, at: now, t0: a, t1: b, cols, pkf};
   bhLn.at = now;
   bhLn.sent++;
-  send(`BRG_HIST_LANES:${bhLn.req}:${a}:${b}:${cols}`);
+  send(`BRG_HIST_LANES:${bhLn.req}:${a}:${b}:${cols}` + (pkf >= 0 ? ':P' + pkf : ''));
 }
 setInterval(() => {
   if (!bhReady) return;
@@ -43461,11 +43625,13 @@ function bhOnLanes(m) {
   // draw that many; a malformed span keeps the question's; at most 64 lanes, 4000 blocks a lane - F4 (5))
   const cols = +m.cols > 0 ? Math.min(Math.round(+m.cols), f.cols > 0 ? f.cols : 2000, 2000) : f.cols;
   const t0 = Number.isFinite(+m.t0) ? +m.t0 : f.t0, t1 = Number.isFinite(+m.t1) && +m.t1 > t0 ? +m.t1 : f.t1;
+  // (the lanes' bearings, Bearing colours: read only when asked and answered in the frame asked - pkf; else none)
+  const pkf = f.pkf >= 0 && +m.pkf === f.pkf ? f.pkf : -1, pkOf = x => pkf >= 0 ? bhLnPk(x.pk, cols) : null;
   const lanes = (Array.isArray(m.lanes) ? m.lanes.slice(0, 64) : []).filter(l => l && Number.isInteger(l.vfo) && l.vfo >= 0 && l.vfo < 64)
     .map(l => ({vfo: l.vfo, now: !!l.now, track: Number.isSafeInteger(l.track) && l.track > 0 ? l.track : 0, mhz: l.mhz !== null && Number.isFinite(+l.mhz) ? +l.mhz : null,
-                blocks: bhLnBlocks(l.blocks), act: bhLnCols(l.act, cols), aud: typeof l.aud === 'string' ? bhLnCols(l.aud, cols) : null}));
-  const E = m.earlier && typeof m.earlier === 'object' ? {blocks: bhLnBlocks(m.earlier.blocks), act: bhLnCols(m.earlier.act, cols), aud: typeof m.earlier.aud === 'string' ? bhLnCols(m.earlier.aud, cols) : null} : null;
-  bhLn.ans = {req: m.req, t0, t1, q1: f.t1, cols, from: Number.isFinite(+m.from) ? +m.from : t0, cut: !!m.cut, ok: m.ok !== false, lanes, earlier: E, got: performance.now(), now: bhNow()};
+                blocks: bhLnBlocks(l.blocks), act: bhLnCols(l.act, cols), aud: typeof l.aud === 'string' ? bhLnCols(l.aud, cols) : null, pk: pkOf(l)}));
+  const E = m.earlier && typeof m.earlier === 'object' ? {blocks: bhLnBlocks(m.earlier.blocks), act: bhLnCols(m.earlier.act, cols), aud: typeof m.earlier.aud === 'string' ? bhLnCols(m.earlier.aud, cols) : null, pk: pkOf(m.earlier)} : null;
+  bhLn.ans = {req: m.req, t0, t1, q1: f.t1, cols, from: Number.isFinite(+m.from) ? +m.from : t0, cut: !!m.cut, ok: m.ok !== false, lanes, earlier: E, got: performance.now(), now: bhNow(), pkf, pkq: f.pkf};
   for (const l of lanes) if (!l.now) bhLn.seen.add(l.vfo);
   bhLn.err = '';
   bhLn.img.clear();
@@ -43499,29 +43665,41 @@ function bhLnHatch(c) {
 }
 // the graph's rows as the selected lane's brightness (bhLnDraw): a pixel a row, the newest at the top - a heard share
 // darkened from the lane's tint; a row not watched transparent (dark where no lanes' answer is under it: dark)
-function bhLnRowsImg(H, dark) {
-  const k = dark ? 'd' : 'l';
-  if (H.lnImg && H.lnImg.k === k) return H.lnImg.cv;
+// Bearing colours (bc): a row heard with a peak (H.pk) is its bearing's colour (bhBrgRgb) at its heard share as strength,
+// opaque; bc 'o' (over a lanes' answer without the lanes' bearings - an older receiver): those rows only, the rest clear
+function bhLnRowsImg(H, dark, bc) {
+  const k = (dark ? 'd' : 'l') + (bc || '');
+  if (H.lnImg && H.lnImg[k]) return H.lnImg[k];   // (one image a kind: a draw may use two)
   const cv = document.createElement('canvas'), n = H.rows;
   cv.width = 1; cv.height = n;
   const x = cv.getContext('2d'), im = x.createImageData(1, n), d = im.data;
   for (let r = 0; r < n; r++) {
     const o = 4 * r;
+    if (bc && H.mon[r] && H.on[r] > 0 && H.pk && H.pk[r] >= 0) {
+      const c = bhBrgRgb(H.pk[r] * 360 / H.cols, H.on[r] / 255);
+      d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = 255;
+      continue;
+    }
+    if (bc === 'o') continue;
     if (!H.mon[r]) { if (dark) { d[o] = 11; d[o + 1] = 15; d[o + 2] = 20; d[o + 3] = 255; } continue; }
     d[o + 3] = Math.round(255 * 0.6 * (1 - H.on[r] / 255));
   }
   x.putImageData(im, 0, 0);
-  H.lnImg = {k, cv};
+  (H.lnImg || (H.lnImg = {}))[k] = cv;
   return cv;
 }
 function bhLnRgb(hex) { const n = parseInt(hex.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
 // A lane of the answer as an image in the turned frame (1 px wide, a pixel per column, the newest at the top), made
 // once per answer and filter: a block's tint, its column's heard share as brightness (dim: recorded, nothing heard);
 // a column not known: transparent over the hatch (a block's: its tint faint over it); no block: the plot's dark
+// Bearing colours (bhBcOn, the lane's bearings pk in the frame shown): a column heard with a known bearing is that
+// bearing's colour (bhBrgRgb) at its heard share as strength - a block dimmed by the filter, a column with nothing
+// heard or no bearing as before; the image's key says which (made again when the switch or the answer changes)
 function bhLnImg(L, flt) {
   const A = bhLn.ans;
   if (!A || !L.act) return null;
-  const key = L.key + ':' + flt;
+  const P = bhBcOn() && L.pk && bhLnPkOk() ? L.pk : null;
+  const key = L.key + ':' + flt + (P ? ':c' : '');
   let I = bhLn.img.get(key);
   if (I) return I;
   const n = A.cols, w = (A.t1 - A.t0) / n, cv = document.createElement('canvas');
@@ -43533,7 +43711,10 @@ function bhLnImg(L, flt) {
     while (j < B.length && B[j].t1 <= tc) j++;
     const b = j < B.length && B[j].t0 <= tc ? B[j] : null, a = L.act[i], o = 4 * (n - 1 - i);
     let r = 0, g = 0, bl = 0, al = 0;
-    if (b) {
+    if (b && P && P[i] >= 0 && a > 0 && !(flt && b.track !== flt)) {
+      [r, g, bl] = bhBrgRgb(P[i], a / 255);
+      al = 255;
+    } else if (b) {
       const c = bhLnRgb(b.k ? BH_LN_MERGED : b.mhz !== null ? bhLnTint(b.mhz) : BH_LN_MERGED);
       const f = a < 0 ? 0.55 : 0.3 + 0.7 * a / 255, dim = flt && b.track !== flt;
       [r, g, bl] = c.map((v, k) => { const x2 = v * f; return dim ? bg[k] + (x2 - bg[k]) * 0.25 : x2; });
@@ -43594,7 +43775,17 @@ function bhLnDraw(c, g, H, t1, span) {
     // (an image of the rows, made once per histogram: a row a pixel - a draw a frame, not a rectangle a row: 2.6-4.4 ms
     // with a month's rows at 1600 x 1000; t_budget_tl2.py)
     if (L.key === sk && !flt && H && H.rows > 0) {
-      const O = bhLnRowsImg(H, !I), lo = Math.max(ta, H.cutT !== null ? H.cutT : -Infinity);   // (past a cut: not known - the hatch)
+      // (Bearing colours: the rows' bearings past the answer - the live tail coloured as the answer's columns will be;
+      // over an answer without the lanes' bearings - an older receiver - its heard rows coloured from the graph's peaks)
+      const bc = bhBcOn() ? 'c' : '', hc = H.cutT !== null ? H.cutT : -Infinity;
+      if (bc && I && !(L.pk && bhLnPkOk()) && ta > hc) {
+        c.save();
+        c.beginPath(); c.rect(x0, yOf(ta), r.h, Math.min(g.y1, yOf(hc)) - yOf(ta)); c.clip();
+        c.imageSmoothingEnabled = false;
+        c.drawImage(bhLnRowsImg(H, false, 'o'), x0, yOf(H.t1), r.h, yOf(H.t0) - yOf(H.t1));
+        c.restore();
+      }
+      const O = bhLnRowsImg(H, !I, bc), lo = Math.max(ta, hc);   // (past a cut: not known - the hatch)
       if (lo < H.t1) {
         c.save();
         c.beginPath(); c.rect(x0, g.y0, r.h, Math.min(g.y1, yOf(lo)) - g.y0); c.clip();
@@ -43984,6 +44175,8 @@ function bhHelp() {
     '<b>Shift + drag</b> (or Ctrl / Cmd + drag; touch: the range button in the transport, then drag; keys: [ at the playhead, ] to end it) on the graph or the lanes: select a <b>range</b> - more add to it, the playhead stays. ' +
     'The bar above the graph (under the strip of the whole recording): <b>Heat map on the map</b> (of the ranges, in blue; its line on the map says what it is and removes it), <b>Export…</b>, <b>Zoom to it</b>, <b>Clear</b>.<br>' +
     '<b>Lanes</b> under the graph: one per decimator (D0, D1, …), a block per frequency - press a lane to select it, a block\'s frequency to show that frequency on every lane (its chip in the transport removes it). Under <b>Earlier</b>: the frequencies no VFO is on now (a receiver without lanes: one lane each). A picked ID heard on another frequency selects that frequency\'s lane. ' +
+    '<b>Bearing colours</b> (the View menu; on by default): the colour of a lane\'s column, of the audio waveform and of the graph\'s cells is the bearing heard there, on the spectrum\'s colour ring (the ring in the View menu, the strip beside the graph): brighter where more was heard, a lane plain where nothing was heard - a transmission from an unusual direction shows in another colour on any lane. ' +
+    'Relative bearings have the spectrum\'s colours; from north the colour is that of the bearing as the graph shows it. ' +
     '<b>IDs</b>: the thin rows under the selected lane, one per ID heard on it (the IDs button: all of them, searchable). Press a row, a chip beside the lobe or an entry of the list to <b>pick</b> the ID: ' +
     'the graph, the lobe, the map and previous / next heard then follow it on every frequency; the x of its chip in the transport lets go.<br>' +
     '<b>Audio</b>, the strip right above the selected lane (when the receiver records audio with the bearings): the recorded audio\'s waveform - its loudness mirrored about the middle line, a thin line wherever audio was recorded even when quiet, a flat outlined band where audio was recorded before the receiver kept its level, nothing where none was recorded, hatched where not known yet; hovering says the time, when that audio ran and its frequency; press or drag it to move the playhead as on the lane, Shift + drag selects a range. ' +
@@ -44012,6 +44205,7 @@ function bhOnStatus(m) {
   bhXSync();   // (the pick on every frequency: where it was heard - its check)
   bhLnOnStatus();           // (the lanes: this connection's capability - asked once it is known)
   bhClkNeedAsk();           // (the playhead's moment on this connection: asked by itself - G1)
+  bhBcRender();             // (Bearing colours: whether this receiver gives the lanes' bearings - the switch's title)
 }
 // A reconnect (the socket's open, before any of its messages) - perhaps to a receiver that restarted (its frames
 // numbered from 0 again, its exports from 1, nothing of the old connection's questions known): the live frames
@@ -45499,6 +45693,7 @@ function bhSetFrame(f) {
     bhHoverView = null;
     bhApplyView();
     if (!bhRpView()) { bhHist = null; bhQuery(0); }
+    if (bhBcAsk()) bhLnWant(0, true);   // (Bearing colours: the lanes' bearings in the new frame)
   }
   bhRenderSide();
   bhDraw();
@@ -46068,7 +46263,7 @@ function bhDrawHist() {
   if (H && H.rows > 0) {
     // the matrix: its rows were asked for the span then; placed by their own
     // times (made once per histogram, colour scale and width)
-    const dpr = window.devicePixelRatio || 1, ik = bhUi.norm + ':' + Math.round(mw * dpr);
+    const dpr = window.devicePixelRatio || 1, ik = bhUi.norm + ':' + Math.round(mw * dpr) + (bhBcOn() ? ':c' : '');
     // (L1 b: during a pointer gesture a new answer's image is not made here - in the pointer's step or the answer's
     // task - but by bhImgLater, at most every BH_IMG_GAP ms in a task of its own; meanwhile the last image of the same
     // subject is drawn, placed by its own times. A subject's first image, every image outside a gesture and a file's: at once)
@@ -46113,8 +46308,9 @@ function bhDrawHist() {
     if (mm > 0) {
       c.save();
       c.beginPath(); c.rect(g.x0, g.my0, mw, g.my1 - g.my0); c.clip();
-      c.fillStyle = '#64b5f6';
       const bw = mw / H.cols;
+      // (Bearing colours: each bar its bearing's colour - the strip is the colours' key along the bearing axis)
+      c.fillStyle = bhBcOn() ? bhBcPattern(c, H.cols, g.x0, bw) : '#64b5f6';
       for (let k = 0; k < H.cols; k++) {
         const hgt = (g.my1 - g.my0) * Math.sqrt(H.marg[k] / mm);
         c.fillRect(g.x0 + (k - 0.5) * bw, g.my1 - hgt, Math.max(1, bw), hgt);
@@ -46589,13 +46785,30 @@ function bhDrawPeak(c, g, H, t1, span) {
 // span's scale (a row's max 255) is the cell itself: 255 * c / 255 is c exactly. The same pixels as before, at a
 // fraction of the cost - the test compares them)
 // cells: rows x cols bytes; rmax: each row's max (255: the span's scale); mon: a row 0 = not recorded (left clear)
-function bhImage(rows, cols, tw, cells, rmax, mon) {
+// hk (Bearing colours on - bhBcHues): each bin's hue row in bhBcLut - a pixel takes the colour of its bin's bearing (of
+// its strongest bin's, several bins a pixel) at the cell's level as brightness; null: the palette as before
+function bhImage(rows, cols, tw, cells, rmax, mon, hk) {
   const w = Math.max(1, Math.min(cols, Math.round(tw))), off = document.createElement('canvas');
   off.width = w; off.height = Math.max(1, rows);
   const oc = off.getContext('2d'), im = oc.createImageData(w, off.height), d32 = new Uint32Array(im.data.buffer);
   const lut = new Uint32Array(BH_LUT.buffer, BH_LUT.byteOffset, 256), one = w === cols;
   const ka = new Int32Array(w), kb = new Int32Array(w);
   for (let j = 0; j < w; j++) { ka[j] = Math.floor(j * cols / w); kb[j] = Math.max(ka[j] + 1, Math.floor((j + 1) * cols / w)); }
+  if (hk) {
+    const L2 = bhBcLut();
+    for (let r = 0; r < rows; r++) {
+      if (mon && mon[r] === 0) continue;
+      const o = r * w, b = r * cols, m = rmax[r];
+      if (one && m === 255) { for (let j = 0; j < w; j++) d32[o + j] = L2[hk[j] + cells[b + j]]; continue; }
+      for (let j = 0; j < w; j++) {
+        let q = 0, kq = ka[j];
+        for (let k = ka[j]; k < kb[j]; k++) { const v = m === 255 ? cells[b + k] : Math.round(255 * cells[b + k] / m); if (v > q) { q = v; kq = k; } }
+        if (q <= 255) d32[o + j] = L2[hk[kq] + q];
+      }
+    }
+    oc.putImageData(im, 0, 0);
+    return off;
+  }
   for (let r = 0; r < rows; r++) {
     if (mon && mon[r] === 0) continue;
     const o = r * w, b = r * cols, m = rmax[r];
@@ -46618,7 +46831,7 @@ function bhImgMake(H, ik, tw) {
   const rmax = new Float32Array(H.rows).fill(255);
   if (bhUi.norm === 'row')
     for (let r = 0; r < H.rows; r++) { let mx = 1; for (let k = 0; k < H.cols; k++) mx = Math.max(mx, H.cells[r * H.cols + k]); rmax[r] = mx; }
-  H.img = bhImage(H.rows, H.cols, tw, H.cells, rmax, H.mon);
+  H.img = bhImage(H.rows, H.cols, tw, H.cells, rmax, H.mon, bhBcOn() ? bhBcHues(H.cols) : null);
   H.imgKey = ik;
   bhImgAt = performance.now();
   clearTimeout(bhImgT); bhImgT = null;
@@ -46632,7 +46845,7 @@ function bhImgLater() {
     bhImgT = null;
     const H = bhHist;
     if (!H || !bhReady || !bhShown()) return;
-    const g = bhGeom(), dpr = window.devicePixelRatio || 1, mw = g.x1 - g.x0, ik = bhUi.norm + ':' + Math.round(mw * dpr);
+    const g = bhGeom(), dpr = window.devicePixelRatio || 1, mw = g.x1 - g.x0, ik = bhUi.norm + ':' + Math.round(mw * dpr) + (bhBcOn() ? ':c' : '');
     if (H.imgKey !== ik) bhImgMake(H, ik, mw * dpr);
     bhDrawSoon();
   }, Math.max(0, BH_IMG_GAP - (performance.now() - bhImgAt)));
@@ -46778,6 +46991,7 @@ function bhRenderSide() {
   bhTrRender();
   $id('bh-norm').value = bhUi.norm;
   $id('bh-peak').checked = bhUi.peak !== false;
+  bhBcRender();   // (Bearing colours: the switch, its ring and words in the graph's frame)
   // the moment shown (pinned: the pin before its time)
   const vw = $id('bh-view');
   let h = '';
@@ -50103,18 +50317,42 @@ function baWaveDraw(c, g, t0, t1, span) {
   span_(v => v === 1, (y, h) => { c.rect(xc - nkh, y, 1, h); c.rect(xc + nkh - 1, y, 1, h); });
   span_(v => v >= 1, (y, h) => c.rect(xc - 0.5, y, 1, h));
   c.fill();
-  c.fillStyle = baCol.run;   // the envelope: mirrored about the centre, -60 .. 0 dBFS over the half height
-  c.beginPath();
-  for (let k = 0; k < n;) {
-    const v = col[k];
-    if (v < 2) { k++; continue; }
-    let e = k + 1;
-    while (e < n && col[e] === v) e++;
-    const a = Math.max(0.5, (v - 2) / 253 * hh);
-    c.rect(xc - a, py(k), 2 * a, py(e) - py(k));
-    k = e;
+  // the envelope: mirrored about the centre, -60 .. 0 dBFS over the half height. Bearing colours (bhBcSelAt): each column
+  // in the colour of the selected lane's bearing there (bhBrgCss - the lanes' and the graph's function), the strip's
+  // own colour where no bearing is known; a path a colour
+  const at = bhBcSelAt(), hu = at ? new Int16Array(n) : null;
+  if (hu) for (let k = 0; k < n; k++) { if (col[k] < 2) continue; const b = at((tb - (k + 0.5) * msPx) / 1000); hu[k] = b >= 0 ? bhBrgHue(b) : -1; }
+  if (!hu) {
+    c.fillStyle = baCol.run;
+    c.beginPath();
+    for (let k = 0; k < n;) {
+      const v = col[k];
+      if (v < 2) { k++; continue; }
+      let e = k + 1;
+      while (e < n && col[e] === v) e++;
+      const a = Math.max(0.5, (v - 2) / 253 * hh);
+      c.rect(xc - a, py(k), 2 * a, py(e) - py(k));
+      k = e;
+    }
+    c.fill();
+  } else {
+    const paths = new Map();
+    for (let k = 0; k < n;) {
+      const v = col[k];
+      if (v < 2) { k++; continue; }
+      const h = hu[k];
+      let e = k + 1;
+      while (e < n && col[e] === v && hu[e] === h) e++;
+      const a = Math.max(0.5, (v - 2) / 253 * hh);
+      let p = paths.get(h);
+      if (!p) paths.set(h, p = new Path2D());
+      p.rect(xc - a, py(k), 2 * a, py(e) - py(k));
+      k = e;
+    }
+    bhBcRgb();
+    for (const [h, p] of paths) { c.fillStyle = h < 0 ? baCol.run : bhBc.css[h]; c.fill(p); }
   }
-  c.fill();
+  if (baWaveG) baWaveG.hu = hu;   // (tests: each column's hue row, -1 none)
   // (the run a press on Mark would take: amber around it - dim when it cannot be marked; from the same function a
   // press uses, so what is shown is what a press takes)
   const T = baMkTarget();
