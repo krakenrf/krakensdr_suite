@@ -152,6 +152,65 @@ orchestrating session). The implementers add their own sections after it
 - The writer never blocks the decimation thread or the uWS loop (a bounded
   queue; what does not fit is dropped and counted in the status).
 
+### The envelope (2026-12-15)
+
+The store keeps the recorded audio's level too, so a page can draw its
+waveform (section 8, *The waveform strip*) without fetching or decoding audio.
+
+- **What**: per stored Opus packet (20 ms) one byte, the peak of what that
+  packet decodes to - the PCM the encoder takes, aligned by its lookahead:
+  packet i covers the last `lookahead` samples of input frame i - 1 and the
+  first `frame - lookahead` of frame i, so a code lines up with the packet's
+  own stamp (the decoded stream's), not ~6.5 ms early. Scale: 2 + 253 x
+  (dBFS + 60) / 60, rounded, 2..255 (-60 .. 0 dBFS, 0.24 dB a step; quieter
+  than -60 dBFS, digital silence included: 2). 0 and 1 are kept for the wire
+  (below). Computed on the audio thread (`baud-dsp`, the encoder's own thread:
+  a max over the frame it already holds - no lock, no write there) and carried
+  with the packet to the writer.
+- **Why 20 ms, not 50 / 100**: every cut the store makes is by packet (a
+  release split, a track split, the overlap rule, `drop_first_packet`, a
+  deletion across a chunk, the limit), so an envelope of a code per packet is
+  sliced with exactly the same indices as the audio - it can never be off by
+  a slot or belong to audio that went. Its cost: 50 B a second of audio
+  (below).
+- **Where**: a column `env BLOB` of the chunk (n bytes for n packets; NULL =
+  not kept - audio written before this change, or by an older program). Same
+  track, same retention, deleted with its chunk by every deletion
+  (`BRG_AUD_DELETE`, `BRG_HIST_DELETE`, the limit), counted in the file's
+  size, survives a restart.
+- **The coarse level** for long views: `env_min(track, m, lv)` - per track and
+  minute (m = epoch minute) 60 bytes, the max code of the packets starting in
+  each second (1: a chunk there without an envelope, 0: none) - and
+  `env_dirty(track, m)`, the minutes whose `env_min` row is not made yet.
+  Triggers on `chunks` (insert, delete, update) put both minutes a chunk
+  touches into `env_dirty` - so the cache stays right whatever writes the
+  file (an older kraken_doa writing into it too: its chunks, without an
+  envelope, show as "level not kept" once indexed). The store's writer
+  (`baud-store`) makes dirty minutes again after its other work every pass
+  (every 200 ms at most): newest first, at most 400 minutes or 15 ms a pass,
+  in a transaction of its own. A deletion drops the `env_min` / `env_dirty`
+  rows before its cut in the same transaction; the limit drops those before
+  the oldest chunk left, also in its transaction (its next size measurement
+  counts no envelope of audio already gone - without that it trimmed ~10 %
+  more audio than the limit asked: 39.4 -> 17.1 MB for a 20 MB limit, with it
+  19.3 MB as the build before the envelope trims to, 19.5).
+- **An older store**: the first start of this build adds the column and the
+  tables in one transaction (`meta env = 1`; FORMAT stays 1, so an older
+  program still uses the file) and marks every minute that has audio dirty:
+  30 days of audio (43 200 minutes, 86 400 chunks) took 47 ms to mark; the
+  writer then indexed them in the background in 3 - 4 minutes (the log says
+  when and how long). Meanwhile a long view's answer has those minutes as
+  "not known" (`ok` false), a short one reads the chunks directly.
+- **Cost, measured** (`ub/w`, the keyed FM scene, two VFOs recording, the same
+  scene and store for both builds, 120 s each, CPU from
+  `/proc/<pid>/task/*/stat`): `baud-dsp` 19.3 ms/s (804a3c4a: 20.2 - within
+  run to run noise), `baud-store` 0.50 ms/s (0.33: +0.17 ms/s, the envelope's
+  bytes, the triggers and the minute rows), the process 159 ms/s (163).
+  Size: 180 kB per hour of audio for the envelope (2.4 % of the Opus at
+  7.5 MB/h) plus about 4 kB per hour and track for `env_min` (a 60-byte row
+  a minute). The 30-day store: 29.4 MB without, 33.7 MB with the envelope and
+  its minutes.
+
 ## 4. Commands and status
 
 Control commands (uWS loop, `ControlHandler`):
@@ -175,8 +234,13 @@ receiver has this feature (a page hides every audio control without it):
            "newest": <epoch s of the newest audio, 0 = none>,
            "rec": [<vfo ids being recorded right now>],
            "dropped": <chunks dropped since start>, "err": "",
-           "final": <epoch ms> }
+           "final": <epoch ms>, "env": 1 }
 ```
+
+`env` (2026-12-15): the receiver keeps the envelope and answers
+`BRG_AUD_ENV` (below). Absent: an older receiver - a page draws only where
+audio was recorded (from `BRG_AUD_Q`). The members before it are unchanged,
+byte for byte (shown in section 8, *The waveform: how it was tested*).
 
 `final`: the store is complete up to this moment - audio stamped before it
 is never added later (audio is held back until its stamp is final: about
@@ -205,6 +269,41 @@ Per page (transport level, answered to that socket only, like `BRG_HIST_Q`):
   one replaces a waiting older one).
 - Times are epoch ms on the receiver's clock (the page converts with its
   `bhClockOff`).
+
+`BRG_AUD_ENV:<req>:<subject>:<t0_ms>:<t1_ms>:<cols>` (2026-12-15; status
+`audio.env`) -> the envelope of `[t0, t1)` in `cols` equal columns:
+
+```
+{"brg_aud_env":{"req":<req>,"h":"<subject>","t0":<t0_ms>,"t1":<t1_ms>,"cols":<cols>,
+                "res":20|1000,"final":<ms>,"lvl":"<2 x cols characters>","ok":true|false,"ms":<ms>}}
+```
+
+- `subject`: a track (1 - 4294967295), or a lane `L<vfo>` (0 - 999): each
+  second the track that VFO's lane was on then (the bearing history's lanes,
+  across retunes - `lane_runs` / `lane_by_track`; its seconds the lanes do not
+  know are "not known"). `cols` 1 - 2000; `t1 > t0`, a span of 400 days at
+  most. `req` 0 - 4294967295.
+- `lvl`: per column two characters - `--` not known (no answer for it yet:
+  minutes not indexed yet, the lane not known there, past `final`, the store
+  unreadable); `00` no audio recorded there; `01` audio recorded, its level
+  not kept (recorded before this change or by an older program); `02` - `ff`
+  the column's peak (the scale above: -60 .. 0 dBFS). A column takes the
+  highest of what it covers (a level over 01 over 00; `--` only where nothing
+  in it is known).
+- `res`: what a column was made from - `20` (columns under a second wide: the
+  packets' own codes, read from the chunks) or `1000` (wider: the seconds of
+  `env_min`, a dirty minute made on the spot, up to 240 a question; the rest
+  `--` with `ok` false - asked again later). `ok` false: some of it was not
+  read (not indexed yet); `ms`: the receiver's time for it.
+- An answer reads at most 2000 x 60 bytes of `env_min` - a 30 day view at
+  2000 columns answered in 11 ms (22 ms while 31 600 minutes were still
+  dirty), every view under 1 hour in under 1 ms (section 8).
+- Answered to the asking socket only, built on the store's reader thread
+  (`baud-read`; a lane's pieces first on the bearing history's worker), never
+  on the uWS loop; one question per page waits - a newer one replaces it. A
+  malformed question gets no answer (as `BRG_AUD_Q`); a receiver without the
+  history running or without an audio store: `{"brg_aud_env":{... "err":"<why>"}}`.
+- Supersedes nothing: `BRG_AUD_Q`, the status and the route are unchanged.
 
 HTTP (same protections as `/bearing_history/export`: Host / Origin check,
 the API token when one is set, and the `X-Kraken-Export: 1` request header):
@@ -261,8 +360,8 @@ browser dialogs, shared state only from the receiver's broadcasts).
   a file opened in the window has no audio (the three are hidden while it
   is shown), a range's heat map plays nothing. While it is heard:
   - the audio of the track is heard in step with the playhead, only where
-    audio is stored (the violet line under the selected lane; nothing for
-    a time without it);
+    audio is stored (the Audio strip above the selected lane - section 8,
+    *The waveform strip*; nothing for a time without it);
   - a voice is never shown with another transmission's bearing: the moment
     at the playhead is that second's own (`BRG_HIST_AT` / `_ATS`, nothing
     held for 30 s), so a call's first half second shows "nothing heard
@@ -1171,8 +1270,8 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
    `baMkAction`): the run itself (ms) into `bhSelLive` through `lrSelAdd` /
    `bhSelPut` - the range bar follows; on a range Mark made (`baMk.marks`)
    it takes it out; inside a hand-made range nothing; a range Mark merged
-   with a hand-made one counts as hand-made. The target is drawn amber in
-   the audio line under the lane (dim when it cannot be marked), from the
+   with a hand-made one counts as hand-made. The target is outlined amber on
+   the Audio strip above the lane (dim when it cannot be marked), from the
    same function a press uses; the button's tip says what a press would do
    (add / take out the transmission <time - time>, inside a range you made,
    no bearing row of its own, nothing heard yet, LIVE). It takes part in the
@@ -1319,6 +1418,65 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
   Bearings window's help explains it (a canvas has no tip of its own).
 - A receiver without `audio` in its status: none of it - no control, no
   `BRG_AUD_Q`, no fetch; the timeline is as before.
+
+### The waveform strip (2026-12-15)
+
+The user: "display an audio waveform just above D0, that shows the audio
+waveform on the timeline, and where audio was active". It replaces the 4 px
+audio line under the selected lane (one place for the audio on the timeline).
+
+- **Where**: right above the selected lane's row, on the graph's time axis,
+  between the plot (or the lane above) and the row; the label "Audio" in the
+  gutter. Height (`baWaveH`, `BA_WAVE_H`): 22 px in the small layout, 36 px
+  maximised, 16 px on the phone and in a low window (under 900 px tall -
+  1366 x 768 - or a canvas under 120 px). The plot gives the height up:
+  `bhLnLay` places it (`wy`, `wh`) above the selected row, `bhGeom` gives it
+  (`R.ay`, `R.aw`; the turned frame's `ax0`, `aw`); `bhLnRowAt` counts it as
+  the selected row's, so a press, a drag (the playhead), a hover (the moment)
+  and Shift + drag (a range) act exactly as on the row. A replay or a file
+  shown keeps the 4 px well under its row as before (`R.au` 1; a DoA log has
+  no receiver audio); a receiver that records no audio: no strip, the layout
+  as before (`R.au` 0).
+- **What** (`baWaveDraw`, one column per device pixel, the newest at the
+  right): the envelope in `--spec` mirrored about the strip's centre line, its
+  half height (code - 2) / 253 of the half strip (the dB scale: speech and a
+  quiet carrier both readable); a 1 px base line in `--spec-m` wherever audio
+  was recorded, also where it is quiet (so where audio was active reads at
+  every zoom); "recorded, level not kept" a flat band of half height in
+  `--spec-d` outlined in `--spec-m`; nothing (the well, `--s0`) where no
+  audio was recorded; hatched (the lane row's two tones) where not known.
+  Each kind is one path and one fill: 0.2 ms median, 0.3 ms max at 2560 x
+  1440 ratio 2. Mark's target: an amber (`--warn-t`) outline around its run,
+  dim when it cannot be marked. The playhead and the moment lines cross it.
+- **The title** (`baWaveTip`, from what the last draw drew - no layout and no
+  question per pointer move): "Audio · 17:50:01 · audio recorded 17:49:56 –
+  17:50:02 · 446.05 MHz · peak -12 dBFS", "no audio recorded", "not known
+  yet"; level not kept says so.
+- **Which audio** (what the line showed): a lane - `BRG_AUD_ENV` with `L<vfo>`,
+  each second the track the lane was on (the receiver joins them); the
+  frequency filter / an Earlier block - its track; a picked ID - the track of
+  the frequency it is on at the playhead (the present in LIVE: `bhAudTrackAt`,
+  the audio the clock plays). Chosen because the store keeps audio per
+  frequency, not per ID: the strip shows that frequency's audio, the ID's own
+  sub-lane right under the lane row says which of it is the ID's - an "ID's
+  audio" would be the same audio cut by the ID's seconds, and hide the other
+  stations the user hears when playing.
+- **The question** (`baWaveFeed` / `baWaveAsk` / `baWaveOnAnswer`): the view and
+  a quarter more each side, about a column a device pixel (at most 2000: at
+  2560 ratio 2 a column is ~2 device pixels); asked again when the view leaves
+  that, when its columns are much coarser than a question now would give,
+  past the answer's `final` every 2 s while following the present
+  (`BA_LANE_LIVE`; slower while final stands still), and with a back-off (1 s
+  doubling to 8 s) while the answer is not all known. Debounced as the line
+  was (`BA_LANE_DEB` 300 ms, at most `BA_LANE_MAXW` 1 s after the view began
+  to move); one out at a time (lost after 5 s), the newest view waits. The
+  strip has NO timer of its own: the timeline's draw (its LIVE cadence) calls
+  it, it draws the cached answer for the view given, and asks when needed.
+- **An older receiver** (no `audio.env`, e.g. 804a3c4a): the strip is there,
+  in the same place, the blocks of the line's source (`baLineOf`: the lanes'
+  `aud` columns, else `BRG_AUD_Q` for the track) drawn as "level not kept";
+  its title adds "The waveform shows once the receiver is updated (this one
+  keeps no audio level)". Nothing is asked with `BRG_AUD_ENV`.
 
 ### The window's clock as the driver (2026-12-15)
 

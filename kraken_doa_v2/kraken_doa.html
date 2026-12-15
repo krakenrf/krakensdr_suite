@@ -6407,7 +6407,7 @@ const baQWant = {mk: null, ck: null, lane: null};
 // The audio's ONE driver (🔊 BEARING AUDIO, "The window's clock as the driver"): the window's clock, BA_CK - a session
 // (baS.id) and the fetched audio (baSt.id) carry it (a loaded replay drove them before the timeline: no replay plays
 // audio now - bearing-audio.md, "One sound"). baCr: the clock's runs around the playhead (BRG_AUD_Q - Skip silence);
-// baLaneW: the audio line's wanted question (debounced); baLoaded: the section is evaluated (hooks called from earlier
+// baLaneW: the old receiver's strip's wanted BRG_AUD_Q (debounced); baLoaded: the section is evaluated (hooks called from earlier
 // code wait for it)
 const BA_CK = {k: 'clk'};
 let baCr = null, baLaneW = null, baLaneWT = 0, baLoaded = false;
@@ -43376,7 +43376,7 @@ function bhLnLay(h, au) {
     y += rh;
     if (i === si && au === 1) { wy = y + 1; y += wh + 1; }   // (the well: under it)
     y += 1;
-    if (i === si) {   // (the sub-lanes: right under their lane - its audio line between)
+    if (i === si) {   // (the sub-lanes: right under their lane)
       for (let s = 0; s < ns; s++) { subs.push({sub: s, y0: y, y1: y + sh, h: sh}); y += sh + 1; }
       if (fh) { subs.push({sub: -1, y0: y, y1: y + fh, h: fh}); y += fh + 1; }
     }
@@ -43788,7 +43788,8 @@ function bhLaneTrackAt(t) {
   return 0;
 }
 // A lane's audio columns (the lanes' answer's aud: per column the share of seconds with stored audio, -1 not known):
-// {t0, t1, cols, val: Int16Array} or null (no answer, no audio store) - for the lane row's audio line
+// {t0, t1, cols, val: Int16Array} or null (no answer, no audio store) - for the waveform strip of a receiver without the
+// envelope (baLineOf)
 function bhLaneAud(key) {
   const A = bhLnOn() ? bhLn.ans : null, L = bhLnBuild().find(l => l.key === (key === undefined ? bhLnSelKey() : key));
   return A && L && L.aud ? {t0: A.t0, t1: A.t1, cols: A.cols, val: L.aud} : null;
@@ -43985,9 +43986,9 @@ function bhHelp() {
     '<b>Lanes</b> under the graph: one per decimator (D0, D1, …), a block per frequency - press a lane to select it, a block\'s frequency to show that frequency on every lane (its chip in the transport removes it). Under <b>Earlier</b>: the frequencies no VFO is on now (a receiver without lanes: one lane each). A picked ID heard on another frequency selects that frequency\'s lane. ' +
     '<b>IDs</b>: the thin rows under the selected lane, one per ID heard on it (the IDs button: all of them, searchable). Press a row, a chip beside the lobe or an entry of the list to <b>pick</b> the ID: ' +
     'the graph, the lobe, the map and previous / next heard then follow it on every frequency; the x of its chip in the transport lets go.<br>' +
-    'The violet line under the selected lane (when the receiver records audio with the bearings): when its audio was recorded (hatched: not known yet). ' +
+    '<b>Audio</b>, the strip right above the selected lane (when the receiver records audio with the bearings): the recorded audio\'s waveform - its loudness mirrored about the middle line, a thin line wherever audio was recorded even when quiet, a flat outlined band where audio was recorded before the receiver kept its level, nothing where none was recorded, hatched where not known yet; hovering says the time, when that audio ran and its frequency; press or drag it to move the playhead as on the lane, Shift + drag selects a range. ' +
     '<b>Playing</b> at 1x plays it in step with the playhead - a picked ID: the audio of the frequency it is heard on; the live audio is silent meanwhile (the speaker beside the speed: the recorded audio on / off; the next button: Skip silence). ' +
-    '<b>Mark</b> (the flag after them, or M) selects by ear: in the past it adds the transmission heard last to the ranges (the run under the playhead once it has sounded 1.5 s, else the one before it; amber in the violet line) - pressed on one it marked, it takes it out again; it never changes a range you made; a transmission without a bearing of its own cannot be marked. ' +
+    '<b>Mark</b> (the flag after them, or M) selects by ear: in the past it adds the transmission heard last to the ranges (the run under the playhead once it has sounded 1.5 s, else the one before it; outlined amber in the Audio strip) - pressed on one it marked, it takes it out again; it never changes a range you made; a transmission without a bearing of its own cannot be marked. ' +
     'Paused, faster than 1x, LIVE, a file or a range\'s heat map: no recorded audio - one sound at a time.<br>' +
     '<b>A recording file</b> (the ... menu: Open a recording file…; or a log dropped here or on the map): the timeline shows ' +
     'the file - its signal, on its own timeline (long pauses shortened, marked with their length), "File: name" over it; the transport plays it, point or click to go there. ' +
@@ -45715,7 +45716,7 @@ function bhLocT(ms, withS, withDay) {   // a replay's time (its own clock: shown
 // frame (bhPlotT): x = the bearing (g.x0..g.x1), y = the time back from the view's end (g.y0..g.y1, the newest at
 // g.y0) - the frame the graph had before it was turned, so each drawing and each pointer reading (bhPos) keeps one
 // formula. Real place of a turned point: X = R.x1 - y, Y = R.y0 + x (bhRealOf). The turned x past g.x1 reaches the
-// lane row (g.lx0..g.lx1) and the audio line (g.ax0); the turned y past g.y1 the histogram strip (g.my0..g.my1).
+// lane row (g.lx0..g.lx1) and the waveform strip (g.ax0, g.aw wide); the turned y past g.y1 the histogram strip (g.my0..g.my1).
 // Text is always drawn in the real frame (bhRealT)
 function bhGeom() {
   const cv = $id('bh-hist'), sz = bhSize(cv), w = sz.w, h = sz.h;
@@ -46137,7 +46138,7 @@ function bhDrawHist() {
       c.fillRect(g.lx0, y, BH_ACT, hh + 0.5);
     }
   } else { bhLnDraw(c, g, H, t1, span); bhIdSubDraw(c, g, t1, span); bhLnGrpDraw(c, g); }
-  baLaneDraw(c, g, rp, t0, t1, span);   // (when audio was recorded - BEARING AUDIO: the lane row's audio line)
+  baLaneDraw(c, g, rp, t0, t1, span);   // (BEARING AUDIO: the waveform strip above the lane row - baWaveDraw)
   bhGridB(c, g.x0, g.x1, g.y0, g.y1);
   c.strokeStyle = '#333b46'; c.lineWidth = 1; c.strokeRect(g.x0 + 0.5, g.y0 + 0.5, mw - 1, mh - 1);
   bhRealT(c);
@@ -46873,7 +46874,7 @@ function bhDelete() {
 }
 
 // --- the pointer on the history ----------------------------------------------
-// zone: 'm' the plot, 'act' the lane row and its audio line (a moment at any bearing), 'ruler' the time ruler under
+// zone: 'm' the plot, 'act' the lanes and the waveform strip (a moment at any bearing), 'ruler' the time ruler under
 // them (no moment: a drag there pans), 'marg' the bearing histogram and labels at the side (no time). x / y: the
 // TURNED frame's (bhGeom: x the bearing, y the time back from the view's end); X / Y the real place in the canvas
 function bhPos(e, rect) {
@@ -49203,7 +49204,7 @@ function bhIdSubDraw(c, g, t1, span) {
 // 🔊 BEARING AUDIO (bearing_audio.cpp; docs/dev/bearing-audio.md - its sections 5 and 8)
 // ================================================================
 // The audio recorded with the bearing history: the recording controls (brg_hist.audio: BRG_AUD,
-// BRG_AUD_MB, BRG_AUD_DELETE), the audio line in the Bearings graph (BRG_AUD_Q), listening in step
+// BRG_AUD_MB, BRG_AUD_DELETE), the waveform strip in the Bearings graph (BRG_AUD_ENV; BRG_AUD_Q), listening in step
 // with the window's clock (PAST, playing at 1x - "The window's clock as the driver"; GET bearing_audio,
 // KBA1), Skip silence and the Download (fmt=ogg). A receiver without `audio` in its status: none of it -
 // no control, no question, no fetch. The state is in the globals block (baUi, baLane, baS, baSt, baCr ...).
@@ -49919,8 +49920,8 @@ function baCrAsk() {
       !(R.fin < R.t1 && t + BA_SKIP_LOOK + 5000 > R.fin && performance.now() - R.at >= Math.max(2 * BA_RE_GAP, R.gap))) return;
   baAsk('ck', S.track, t - 2000, t + BA_CR_W);
 }
-// --- the audio line (bhDrawHist) -----------------------------------------------
-// The lane row's thin audio line under it (the graph turned; drawn in the turned frame): where the subject's track has
+// --- where audio was recorded (baLineOf: the waveform strip of a receiver without the envelope) -------------------
+// (Before the waveform strip: the lane row's thin audio line under it.) Where the subject's track has
 // audio (--spec), on the graph's axis; what is not known (no answer yet, outside what
 // was answered, past its final, audio that went away - baGone) hatched as the lane row's "not recorded" and the
 // overview's "not known". Its data comes through ONE function, baLineOf: a lane the graph's subject (L<vfo>) - the
@@ -50200,7 +50201,7 @@ function baWaveTip(X, Y) {
   const t0 = (G.tb - (b + 1) * G.msPx) / 1000, t1 = (G.tb - a * G.msPx) / 1000;
   const tr = G.S.lane ? bhLaneTrackAt(t) : G.S.track, e = tr > 0 && bhTk.list ? bhTk.list.find(x => x.track === tr) : null;
   const mhz = e ? ` · ${bhLnMhzTxt(e.mhz)} MHz` : '';
-  const lv = v >= 2 ? ` · peak ${Math.round((v - 2) * 60 / 253 - 60)} dBFS` : ' · level not kept (recorded before the receiver kept levels)';
+  const lv = v >= 2 ? ` · peak ${Math.round((v - 2) * 60 / 253 - 60)} dBFS` : G.env ? ' · level not kept (recorded before the receiver kept levels)' : '';
   return `Audio · ${ts} · audio recorded ${bhTime(t0, true, false)} – ${bhTime(t1, true, false)}${mhz}${lv}` + old;
 }
 
@@ -50253,7 +50254,7 @@ function baClkRender() {
   const mk = has ? baMkState() : null;
   const k = [has, baUi.clk, baUi.skip, fault, heard, mk ? mk.k : ''].join('|');
   if (k === baClkRendered) return;
-  if (mk && baClkRendered && mk.k !== baClkRendered.split('|').pop()) bhDrawSoon();   // (the target in the audio line)
+  if (mk && baClkRendered && mk.k !== baClkRendered.split('|').pop()) bhDrawSoon();   // (the target in the waveform strip)
   baClkRendered = k;
   if (box.hidden !== !has) { box.hidden = !has; if (typeof bhSizeDirty === 'function') bhSizeDirty(); bhTrFitSoon(); }
   if (!has) return;
@@ -50307,7 +50308,7 @@ function baClkSkip() {
 // baMk: {R: Mark's runs around the playhead (+- BA_MK_WIN), in: the run the playhead is in {r, tr, from, hi},
 // last / lastTr, endPlay, play (ms of listening), pn, marks: the ranges Mark made, rows: run -> {v, exp}, rowQ}
 const BA_MK_HEARD = 1500, BA_MK_AFTER = 3000, BA_MK_WIN = 600000;
-// (baMk: in the globals block - the audio line draws its target)
+// (baMk: in the globals block - the waveform strip draws its target)
 // Mark works on the recording's clock in the past (coherent mode, the recording's timeline, not a file)
 function baMkCan() { return baHas() && bhReady && !bhClk.live && bhModeNow() === 'live' && !bhRpView() && opMode === 'coherent' && !!ws && ws.readyState === 1; }
 function baMkRunsAt(t) { const R = baMk.R; return R && R.res <= 1000 && t >= R.t0 && t <= R.t1 && t < R.fin ? R : null; }
