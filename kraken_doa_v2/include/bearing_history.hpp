@@ -71,6 +71,8 @@
 #include <string>
 #include <vector>
 
+namespace baud { struct EnvAsk; }
+
 namespace bhist {
 
 constexpr int BINS = 360;                  // stored lobe: 1 deg bins
@@ -291,5 +293,9 @@ std::string store_id();
 // worker has not closed that moment's seconds - ask again; wait = false: the
 // rows made so far decide, -1 only if there is none and the moment is open)
 int64_t audio_track(int vfo, int64_t t_ms, bool wait);
+// (the envelope, 2026-12-15) BRG_AUD_ENV of a lane (L<vfo>): its pieces - which track the decimator recorded when -
+// found on the worker (one such question a page waits: a newer replaces it), then the audio store's reader answers
+// (baud::envelope); a decimator number without a question slot is refused there. reply: on either thread
+bool lane_env(const baud::EnvAsk& a, std::function<void(std::string)> reply, uint64_t page);
 
 }  // namespace bhist

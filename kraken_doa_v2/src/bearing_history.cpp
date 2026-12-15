@@ -6016,6 +6016,42 @@ struct Worker {
         }
         if (!baud::lane_audio(t0, t1, cols, from, std::move(groups), finish, page)) finish(false, {});
     }
+    // (the envelope, 2026-12-15) BRG_AUD_ENV of a lane: the pieces of [t0, t1) ms - per track the seconds decimator
+    // a.vfo recorded it (its runs, as BRG_HIST_LANES' audio columns take them; the run of the track it records NOW reaches
+    // the present) - and the spans whose lanes are not known; then the audio store's reader answers
+    void lane_env_q(const baud::EnvAsk& a, std::function<void(std::string)> reply, uint64_t page) {
+        flush();
+        const int64_t lo = floor_div(a.t0, 1000), hi = floor_div(a.t1 - 1, 1000) + 1, now = now_ms() / 1000;
+        std::vector<baud::LanePiece> pieces;
+        std::vector<std::pair<int64_t, int64_t>> unk;
+        bool ok = true;
+        if (!db.db || !db.lanes_ok) {
+            unk.push_back({lo, hi});
+            ok = false;
+        } else {
+            std::vector<LaneIv> runs = lane_runs(a.vfo, lo, hi);
+            int64_t feed = 0;
+            {
+                std::lock_guard<std::mutex> lk(SH().mu);
+                const bool rec = g_on.load(std::memory_order_relaxed) && !SH().sandbox;
+                auto vt = SH().vfo_track.find(a.vfo);
+                auto sn = SH().vfo_seen_ms.find(a.vfo);
+                if (rec && vt != SH().vfo_track.end() && sn != SH().vfo_seen_ms.end() && steady_ms() - sn->second <= GONE_MS) {
+                    auto it = SH().tracks.find(vt->second);
+                    if (it != SH().tracks.end() && it->second.vfo == a.vfo) feed = vt->second;
+                }
+            }
+            for (auto& r : runs)
+                if (feed && r.track == feed && r.b >= now - RUN_GAP_S && r.b <= now + 1) r.b = std::max(r.b, now + 1);
+            for (const auto& [tr, iv] : lane_by_track(runs, lo, hi))
+                for (const auto& [x, y] : iv) pieces.push_back({tr, x, y});
+            lane_unknown_each(lo, hi, [&](int64_t x, int64_t y) {
+                unk.push_back({x, y});
+                ok = false;
+            });
+        }
+        if (!baud::envelope(a, std::move(pieces), std::move(unk), ok, reply, page)) reply(baud::env_refused(a, "the receiver keeps no audio"));
+    }
     // BRG_HIST_ACT of a lane (L<vfo>): BRG_HIST_ACT's answer (binary type 12 sub 4) - vfo -1, track 0; 0:0 its runs' span
     std::string lane_activity(uint32_t req, const Subj& s, int64_t t0, int64_t t1, int rows) {
         flush();
@@ -9529,7 +9565,8 @@ constexpr int Q_LANE = Q_ID + 1;   // (lanes by decimator) the slot of a questio
 // slot: the VFO, or Q_VFOS for a question by track (an earlier frequency: one queued per page and kind, whatever track),
 // Q_ID for one by an ID's handle (I or X) and BRG_HIST_IDW
 // (2026-12-15) 7 BRG_HIST_LANES, 8 BRG_HIST_ATS; slot Q_LANE: a lane's (L<vfo>) - per page <= 9 x 19 queued
-constexpr int Q_KINDS = 9;
+// (the envelope, 2026-12-15) 9 BRG_AUD_ENV of a lane (slot Q_LANE)
+constexpr int Q_KINDS = 10;
 bool post_question(uint64_t page, int kind, int slot, std::function<void()> f) {
     if (slot < 0 || slot > Q_LANE || kind < 0 || kind >= Q_KINDS) return false;   // (no such VFO: refused - the bound per page holds whatever the numbers)
     if (!page) {
@@ -9556,6 +9593,18 @@ bool post_question(uint64_t page, int kind, int slot, std::function<void()> f) {
             g();
         });
     return true;
+}
+
+bool lane_env(const baud::EnvAsk& a, std::function<void(std::string)> reply, uint64_t page) {
+    if (a.vfo < 0) return false;
+    if (a.vfo >= Q_VFOS) {   // (as the lanes' other questions: a decimator number the receiver has no slot for)
+        reply(baud::env_refused(a, "no such VFO: " + a.h));
+        return true;
+    }
+    return post_question(page, 9, Q_LANE, [a, reply, page] {
+        if (g_worker) g_worker->lane_env_q(a, reply, page);
+        else reply(baud::env_refused(a, "the bearing history is not running"));
+    });
 }
 
 bool query(const std::string& cmd, Reply reply, uint64_t page) {
