@@ -210,6 +210,12 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
   viewshed and the replay through the popover now, `test_merge.py` counts
   the base map rows.
 
+**🗺 Offline maps (2026-12-16):** parts of the map kept in the receiver -
+saved views of the sources that allow it and MBTiles files; the saved tiles
+come first in `mapDrawTile`, `saved:<set id>` rows in Layers -> Base map, a
+panel in Layers -> Tools. Contract, design and tests: *offline-maps.md*.
+Which providers may be saved: their `offline` descriptor and `OFF_NO` there.
+
 **Tile providers (⚙ Setup Settings - "⚙ Settings" until 2026-11-17 -, 2026-10-25):**
 - The top bar's ⚙ (`#settings-btn`, at the right end, as tall as the chips' and the telemetry's lines;
   on the phone's bar on the status chips' line - *sidebar.md*, "Top bar and
@@ -219,7 +225,10 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
   the provider and takes its API key: OpenStreetMap + Esri (default, no
   key), Mapbox (public token, `styles/v1` raster tiles, 512 px), Google
   Maps (Map Tiles API), Azure Maps, MapTiler, Thunderforest, Stadia Maps
-  (key optional: domain auth), HERE (Raster Tile API v3), Custom (an XYZ
+  (key optional: domain auth), HERE (Raster Tile API v3), USGS The National
+  Map (Topo, Imagery; no key), Sentinel-2 cloudless 2016 by EOX (no key),
+  LINZ Basemaps (Aerial, Topographic; key) - those three added 2026-12-16
+  for Offline maps -, Custom (an XYZ
   template: `{z} {x} {y} {-y} {s} {key}`, deepest zoom, dark flag,
   attribution text - escaped). Test loads one tile (on failure a `fetch`
   of it reads the server's error where CORS allows, e.g. Mapbox's "Invalid

@@ -639,16 +639,28 @@ map - and the tools: Viewshed and Range (a panel of their own) and Replay
   and shown as markers for 24 hours.
 - **The station**: click and drag it to move it, or right-click →
   **Set station here**.
-- **Map provider**: OpenStreetMap and Esri imagery need no key. With your
-  own API key you can switch to Mapbox, Google Maps, Azure Maps, MapTiler,
-  Thunderforest, Stadia Maps, HERE or any tile URL: the **Map** tab of
-  **Setup Settings** (the cog at the right of the top bar). The provider
-  and key are kept in that browser only, and **Test** checks the key before
-  you save it.
+- **Map provider**: OpenStreetMap and Esri imagery, USGS The National Map
+  (USA) and Sentinel-2 cloudless 2016 (EOX, the whole world) need no key.
+  With your own API key you can switch to LINZ Basemaps (New Zealand),
+  Mapbox, Google Maps, Azure Maps, MapTiler, Thunderforest, Stadia Maps,
+  HERE or any tile URL: the **Map** tab of **Setup Settings** (the cog at
+  the right of the top bar). The provider and key are kept in that browser
+  only, and **Test** checks the key before you save it.
+- **Offline maps** (Layers → Tools): keep parts of the map in the receiver,
+  so it works in the field without internet - in every browser that opens
+  the receiver. **Save this view** stores the base map shown, for the area
+  on screen, down to the detail you pick; your browser fetches the tiles,
+  so keep the page open until it is done. It is offered only where the map
+  source allows it: USGS, Sentinel-2 cloudless 2016, LINZ, and a custom tile
+  URL (your own tile server, or one whose terms allow saving). OpenStreetMap's
+  tile server, Esri, Mapbox, Google, Azure, MapTiler, Thunderforest, Stadia
+  and HERE don't allow it. Or **Add file**: an MBTiles file of raster tiles
+  you made yourself (QGIS, GDAL), also by copying it into the receiver's
+  `offline_maps` folder. Saved maps show up in Layers → Base map.
 
 Map tiles, terrain, masts and address lookups come from the internet,
-loaded by your browser. Without a connection the map still works on a plain
-latitude / longitude grid.
+loaded by your browser. Without a connection the map shows what Offline
+maps keeps, and elsewhere a plain latitude / longitude grid.
 
 ### Saved frequencies and scanning
 

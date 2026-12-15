@@ -300,4 +300,177 @@ allowed, with the provider's reason):
 
 ## 8. Page: design notes and tests
 
-(written by the page's author)
+Written 2026-12-16 by the page's author (`kraken_doa.html`, section "🗺 OFFLINE
+MAPS", right after `mapRenderStatus`; the providers in `MAP_PROVIDERS`).
+
+**Code map.**
+- Globals block: `offState` (the last `offline_maps` state), `offSets`
+  (set id -> `{s, a, L, key}`: `a` an `Int32Array` of six numbers an area -
+  what the draw path reads, no objects per tile -, `L` the layer object of a
+  usable set with areas, `key` the areas' signature for cache purging),
+  `offRun` (the area this page saves), `offTileOkAt`, `offCid` (the Custom
+  template's cached hash), `offReady` (set at the end of the section: the
+  draw path can run before the section is evaluated, so everything it calls
+  is a function declaration that uses only globals).
+- Coverage: `offIn` (contract section 2, integers only), `offHas` (any area
+  of a set), `offCount`, `offAreaOk` (an area of the state that fails the
+  contract's checks is neither drawn nor saved to), `offViewRect`
+  (section 6). UNDER is not a function: `mapDrawTile`'s walk up the
+  ancestors (`Math.floor(x / 2^up)`) finds the saved one.
+- Set ids: `<provider>.<layer>`; Custom `custom.` + 8 hex of `offSha256`
+  (a synchronous SHA-256 of the trimmed template's UTF-8 bytes - the draw
+  path needs it at once, so no `crypto.subtle`).
+- Drawing: `mapDrawTile(urlf, tz, x, y, sx, sy, size, fallback, S)` - S is
+  the saved set of the layer shown (`offSetShown`). A tile IN an area is
+  asked from the receiver first; until its first answer the source is not
+  asked (no double fetch); a 404 (an `err` with `nf`) lets the source go. The
+  fallback walk goes up to zoom 0 when S is set (6 levels otherwise, as
+  before); of the saved ancestors only the nearest is requested a frame, and
+  past one the receiver has none of (404) the next one up. `saved:<id>`
+  rows: `urlf` is null - only the receiver is asked. Saved tiles load with
+  `fetch` + `X-Kraken-Token` -> `createImageBitmap` (`offTileLoad`); they
+  share the 400-entry tile cache, keyed `maptiles/<id>/<z>/<x>/<y>`, and the
+  back-off of failed tiles (15 s doubling to 5 min). A set whose areas
+  change or that goes is purged from the cache; at a run's end the 404s of
+  its set are purged (asked again).
+- `mapRings` counts a saved tile as a loaded one (light map -> dark rings);
+  the attribution of a `saved:` layer is its own (`mapAttrDyn` skips the
+  provider's dynamic credit).
+- The gate: `offAllowed(pid, lk)` - the provider has `offline`, is not in
+  `OFF_NO` (frozen; keyed by owner: osm, esri for OpenStreetMap's satellite
+  layer, mapbox, google, azure, maptiler, thunderforest, stadia, here, and
+  carto / wikimedia / opentopomap for Custom URLs), and a Custom URL is not
+  on one of their hosts (`offHostNo`: the host after any userinfo, case
+  folded, a trailing dot dropped, the domain or a subdomain of it). Every
+  source request of the engine goes through `offSrcUrl`, which runs the
+  gate again and requires that the source shown is still the run's
+  (provider, layer, the Custom template via its hash); URLs are never passed
+  around or stored.
+- Engine: `offStart` / `offGo` / `offPump` / `offMissing` / `offTile` /
+  `offPost` / `offFail` / `offEnd`; clock `offT` ({now, wait}: the tests
+  replace it). `offSlot` reserves a start at `max(notBefore, nextStart)`
+  and sets `nextStart = now + pace`; after the slot a start is re-checked
+  against `notBefore` (a failure that arrived meanwhile). A failure puts the
+  tile back at the front of the queue; Retry-After (seconds or a date,
+  capped at 10 min) when the server exposes it (`Access-Control-Expose-
+  Headers`), else 2 s doubling to 60 s; 5 in a row pause. A source error
+  never makes a no-tile mark. The CORS check: a `TypeError` before any tile
+  succeeded -> the same tile with `mode: 'no-cors'` (one request, paced; not
+  a back-off case); it arrives -> stop "CORS", it fails too -> a network
+  failure. Posts are retried on 503 / network 4 times (1, 2, 3, 4 s). The
+  next `missing` batch is asked only when nothing is out (so the receiver
+  never lists a tile still in flight); a receiver that lists the same first
+  tile 3 times after storing pauses the run (no endless loop).
+  `who`: sessionStorage `kraken_offmap_who` (per tab, survives a reload);
+  the run: sessionStorage `kraken_offmap_run` - after a reload the same tab
+  goes on by itself once the first state arrives (a paused one stays
+  paused).
+- Commands: `offCmd(prefix, obj, cb)` with a random 12-character `req`;
+  waits for its ack (15 s, then "the receiver did not answer"); while a
+  remote sync is applied (`send()` drops) it goes a moment later. Nothing
+  changes in the page before the receiver's broadcast.
+- Panel: `offPanelBuild` once, then `offRender` (from `mapUpdateControls`,
+  and `offRenderSoon` - 150 ms - from `mapDrawNow` so the counts follow the
+  view; no DOM work in the draw path), each block replaced only when its
+  HTML changed; one delegated click listener (`data-act`, `data-set`,
+  `data-area`). Every third-party text (set / area / file names, attr, why,
+  the receiver's refusal text) is escaped or set as text.
+- What `OFFMAP_ADD` carries: the set's id, name (built-in: "<provider> ·
+  <layer>"; Custom: the template's host with any `{key}` removed), attr (the
+  layer's attribution as text), max, light, bg - never a URL, a template or
+  a key.
+
+**Choices where the contract left room** (reported to the coordinator):
+- A tile IN an area is asked from the receiver first; a tile UNDER one from
+  the source, the saved ancestor drawn enlarged while it is missing (agreed,
+  written into section 6).
+- The detail choices start at the view's own zoom (rounded); the default is
+  two levels past the view within the limit. zmin is always 2 (or the
+  chosen zoom if lower).
+- A Custom URL on a forbidden source's host is refused (not in the
+  contract's table: a Custom URL is otherwise "the user's own"); carto,
+  wikimedia and opentopomap are refused on that path too (their terms, in
+  `OFF_NO`'s tips).
+- The default name of an area: "Area at <lat>, <lon>" of the view's centre.
+- The estimate: the set's `bytes / tiles` once it has tiles (bytes include
+  the journal and the file's overhead - a small set over-estimates), else
+  the source's `kb` (Custom / USGS 20, EOX 25, LINZ 30 KB).
+- Resume of an area another page saved: offered when the area is not
+  `active`; the receiver's 409 decides.
+- Add file: the name is made safe in the page (`[^A-Za-z0-9._-]` -> `_`,
+  48 characters) before the upload; the receiver's own checks still apply.
+
+**The new providers** (each its own commit; the facts as read on
+2026-12-16):
+- **USGS The National Map** (`usgs`: Topo, Imagery; USA; no key). "Map
+  services and data downloaded from The National Map are free and in the
+  public domain. There are no restrictions" (usgs.gov FAQ). Both services'
+  metadata (`MapServer?f=json`): `maxScale` 9027.98 = zoom 16; the Imagery
+  service: "visible to the 1:9,028 zoom scale"; `exportTilesAllowed` true.
+  Credit as the services' `copyrightText` begins ("USGS The National Map";
+  "USDA, USGS The National Map: Orthoimagery").
+- **Sentinel-2 cloudless 2016 by EOX** (`eox`: one layer; world; no key).
+  The 2016 layer is CC BY 4.0 (later years are non-commercial). The FAQ:
+  "EPSG:3857 (Web Mercator): zoom levels 0-14"; conditions include "Accept
+  that a Fair Use Policy applies", "spread out your requests rather than
+  sending large batches all at once" and "Do not resell or redistribute the
+  raw source tiles as a standalone GIS dataset" - so 100 ms between
+  requests, 20,000 tiles an area, and one clause in its tip ("for this
+  receiver's map - not to pass on as a dataset"). Credit from the WMTS
+  capabilities: "EOxCloudless https://cloudless.eox.at by EOX IT Services
+  GmbH (Contains modified Copernicus Sentinel data 2016)".
+- **LINZ Basemaps** (`linz`: Aerial, Topographic; New Zealand; key
+  required). CC BY 4.0; LINZ's attribution page: "Your product must always
+  visibly show attribution and link to the LINZ copyright statement and the
+  Basemap's custom attribution text." The key: LINZ's technical page says
+  "Standard access ... do not require registration. A dynamic API key is
+  allocated to you." and "Standard API keys expire after 90 days. ... Visit
+  our app at https://basemaps.linz.govt.nz after 90 days to grab your new
+  key" - access without registration, not without a key, so the key is
+  required (two test tiles without one did load: that is not a written
+  permission). Limits: "1,000 tile requests per minute and 1,000,000
+  requests per month", rate-limited "at the API token and IP address
+  level" (HTTP 429) - so 200 ms between requests (300 a minute) and 50,000
+  tiles an area. Aerial: "Web Mercator 0 - 22". Topographic is LINZ's
+  `topo-raster` tile set (basemaps-config: NZ Topo250 to zoom 12, Topo50
+  from 13); its deepest zoom 16 is an estimate from the 1:50,000 maps (not
+  stated by LINZ). Its attribution ("LINZ CC BY 4.0 · NZ Topo50 / Topo250")
+  is not LINZ's own wording - LINZ's "custom attribution text" for that
+  tile set was not found.
+
+**Tests** (2026-12-16; headless Chromium over DevTools against a TEST build
+of kraken_doa from before this feature, with the receiver's side replaced
+by a Python model of sections 2 - 5 through DevTools Fetch interception;
+every request outside the page's own origin intercepted - none reached a
+real map source). Scripts in the job's scratch folder (not committed):
+- Suite 1, coverage: the page's `offAreaOk`, `offCount`, `offIn`, `offHas`,
+  `offViewRect` and the walk's UNDER rule against the contract's vectors
+  (158 areas, 58 views) and a Python reference on 2 x (3000 random areas,
+  3000 views, 300 multi-area sets): ~141,000 checks a seed, all equal; 13
+  mutants (wrap inverted, shift off, exclusive edge, zmin ignored, count
+  without wrap / from zmin+1, wide wrap valid, round not floor, no
+  half-world rule, rows not clamped, x0 not wrapped, first area only) all
+  caught. `r - l > 1` for `>= 1` is an equivalent mutant (a view exactly a
+  world wide has `cols = n + 1`).
+- Suite 2, the engine on a virtual clock: whole areas from EOX / LINZ /
+  Custom with invariants (at most 2 source requests out, starts the pace
+  apart, no start before the back-off / Retry-After, every post a tile of
+  the area with the source's bytes, no request to any other host); each
+  failure class (404 / 204 / 410, 500 x5, 503 x4, 429 + Retry-After,
+  network, CORS, 401 / 403, HTML, empty, receiver 503 / 507 / 409),
+  Pause (aborts what is out) / Resume / Cancel, the provider switched
+  mid-run, a reload mid-run (the same tab goes on, the same `who`), the
+  LINZ key never in a frame / route / state; 10 mutants caught.
+- Suite 3, drawing (pixels read from screenshots - the canvas is tainted by
+  the source's images): saved tile first, the source for a missing one and
+  for one UNDER an area, offline the ancestor's right quarter enlarged, 7
+  levels past it, past 404 gaps; the offline notice; 200 pan frames without
+  a repeated receiver request; `saved:` rows (also in drive mode), a hostile
+  name / attr escaped, an unusable `~n` set never requested, the token on
+  every receiver tile request; 4 mutants caught.
+- Suite 4, the panel with real clicks: the sentence and tip for each of the
+  nine forbidden sources on every layer, 17 Custom URLs on their hosts, the
+  gate by every other path (offStart, an injected descriptor, OFF_NO
+  frozen, offSrcUrl); Save, the estimate, the limit, Show / Rename /
+  Delete, two pages, Add file, layouts at 1700 / 1300 / a 260 px pane / a
+  400 px phone, tips on every control.
