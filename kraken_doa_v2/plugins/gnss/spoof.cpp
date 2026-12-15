@@ -21,6 +21,9 @@ constexpr double ALIKE_RHO = 0.9;      // |u_i^H u_j|^2 at least this = the same
 constexpr double SEP_DEG = 25;         // ... while their predicted directions are this far apart
 constexpr double CHECK_HOLD_S = 15;    // a finding stays this long after it was last seen
 constexpr double SECOND_HOLD_S = 90;
+// the C/N0 drop on every satellite an interference without a line explains, plus this (dB): more
+// is something else - lost samples, the antenna (the Jamming verdict)
+constexpr double DROP_MARGIN = 6;
 // the audit's satellites (found, no slot): a signature this fresh counts (each is found again every
 // ~2 s - the passes' other searches come first) ...
 constexpr double ACQ_FRESH_S = 20;
@@ -1211,16 +1214,30 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
             if (!only.empty()) only += rest < 1.5 ? std::string(" only") : fmt(" (the others' up to %.1f dB)", rest);
             if (!drops_.empty()) drops_ = "down from their best of the last minutes: " + drops_;
         }
+        // Every satellite's C/N0 down at once is jamming only with the monitor's evidence that
+        // explains it: an interference without a line (noise, a sweep, pulses, an in-band signal)
+        // of J/N x takes 10 log10(1 + 10^(x/10)) dB off every C/N0 - a drop more than DROP_MARGIN
+        // dB beyond that is something else. On the roof Pi, samples lost while the computer fell
+        // behind (the host drops what the plugin can't take and doesn't tell it: every channel
+        // loses its code phase at a cut) read "⚠ JAMMED: wideband noise, J/N +1.7 dB, C/N0 down
+        // 38.4 dB on every satellite". A line (CW / narrowband) keeps the old rule: its effect on a
+        // code depends on where it sits, not on its power over the band alone
+        const bool line_kind = in.valid && (in.kind == "CW" || in.kind == "narrowband");
+        const double explained = in.valid && !in.kind.empty() ? 10 * std::log10(1 + std::pow(10.0, in.jn_db / 10)) : 0.0;
+        const bool drop_jam = drop >= 6 && (line_kind || drop <= explained + DROP_MARGIN);
         std::string j;
         if (in.valid && !in.kind.empty()) {
-            j = (in.jn_db >= 10 || drop >= 6 || only_db >= 6 ? "⚠ JAMMED: " : "interference: ") + in.kind + fmt(", J/N %+.1f dB", in.jn_db);
+            j = (in.jn_db >= 10 || drop_jam || only_db >= 6 ? "⚠ JAMMED: " : "interference: ") + in.kind + fmt(", J/N %+.1f dB", in.jn_db);
             if (!only.empty()) j += ", C/N0 down most on " + only;
-            else if (drop >= 3) j += fmt(", C/N0 down %.1f dB on every satellite", drop);
+            else if (drop >= 3 && (line_kind || drop <= explained + DROP_MARGIN)) j += fmt(", C/N0 down %.1f dB on every satellite", drop);
+            else if (drop >= 3) j += fmt("; C/N0 down %.1f dB on every satellite - more than this interference explains", drop);
             if (live.empty() && in.jn_db >= 10) j += " - no satellite received";
         } else if (!only.empty() && only_db >= 6) {
             j = "C/N0 down most on " + only + " (a jammer on that system's spectrum?)";
         } else if (drop >= 6) {
-            j = fmt("C/N0 down %.1f dB on every satellite (a jammer, or the antenna blocked)", drop);
+            j = fmt("no; C/N0 down %.1f dB on every satellite with no interference in the band (the antenna or its cable, or samples "
+                    "lost: the computer falling behind)",
+                    drop);
         } else {
             j = "no";
         }

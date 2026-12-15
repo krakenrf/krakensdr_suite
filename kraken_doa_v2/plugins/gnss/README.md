@@ -1123,8 +1123,21 @@ and on five. The pulsed jammer at -4 dB is now named "pulsed" (it was "in-band
 signal"). On the roof Pi's 8091 capture (45 s, CH0 alone and the 5 tuners)
 and its 200 s tap capture no event is left but the tap's calibration burst
 (no CAL flag in a file). "Jamming"
-combines it with the satellites: ⚠ JAMMED at J/N >= +10 dB or C/N0 down >= 6
-dB on every satellite. Events: "⚠ JAMMING in the GPS band: ..." (once per
+combines it with the satellites: ⚠ JAMMED at J/N >= +10 dB, or C/N0 down >= 6
+dB on every satellite when the interference explains that drop. A CW /
+narrowband line always explains it. Without a line, a J/N of x takes 10
+log10(1 + 10^(x/10)) dB off every C/N0, and the drop may exceed that by at
+most 6 dB. On the generator's jammer scenes the drop exceeded it by up to
++3.4 dB (pulsed, +5.7 dB J/N). On the roof Pi a collapse exceeded it by 36 dB:
+"⚠ JAMMED: wideband noise, J/N +1.7 dB, C/N0 down 38.4 dB on every
+satellite". There the host had dropped samples while the computer fell
+behind, and every channel lost its code phase at each cut. Such a collapse
+now reads "...; C/N0 down 38.4 dB on every satellite - more than this
+interference explains", and with no interference at all it reads "no; C/N0
+down X dB on every satellite with no interference in the band (the antenna
+or its cable, or samples lost: the computer falling behind)". On the
+generator's J/N sweep every jammer scene reads ⚠ JAMMED at the same J/N
+as before. Events: "⚠ JAMMING in the GPS band: ..." (once per
 interference, when its J/N first reaches +10 dB - a jammer switched on inside
 an evaluation window is first seen weak, and the headline used to come only
 with the first evaluation: 2 of 20 start offsets of the GLONASS CW scene had

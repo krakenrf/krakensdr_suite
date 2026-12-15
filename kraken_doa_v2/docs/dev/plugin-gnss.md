@@ -224,6 +224,18 @@ to the other files in this folder (index: `README.md` here, or the table in
   third independent real capture was kept out: the stand-in (tap CH0 + 4
   open tuners, mkarr) comes from the tap capture, so it is no independent
   check
+- The C/N0-collapse verdict (spoof.cpp jam_, 2026-12-16; README *Jamming
+  detection*). "C/N0 down >= 6 dB on every satellite" makes ⚠ JAMMED only
+  if the interference explains it (`drop_jam`): a line kind always does;
+  otherwise drop <= 10 log10(1 + 10^(J/N/10)) + DROP_MARGIN 6 dB is
+  required. The worst excess on the generator's jammer sweep was +3.4 dB
+  (pulsed +5.7 J/N, drop 10.1). The sweep's ⚠ JAMMED rows before and after
+  are the same: one antenna chirp / noise at +6 dB, pulsed at +3 / +6;
+  five antennas pulsed at +3. The roof Pi's live 5-tuner decoder fell behind (the
+  host dropped 0.2-2.9 M samples at a time without telling it). The false
+  "wideband noise +1.7 dB" kind of the open tuners plus that collapse read
+  "⚠ JAMMED: ... C/N0 down 15-40 dB on every satellite" at every mass loss
+  (D2)
 - Spoofing (`spoof.cpp`, `xsys.cpp`, the modules' hints; weights -> "no signs"
   0, "suspicious" 1-2, "⚠ SPOOFING LIKELY" 3+, held 15 s): one direction
   (|u_i^H u_j|^2 >= 0.9 for 3 satellites the ephemeris puts >= 25 deg apart -
