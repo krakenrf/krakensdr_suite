@@ -1001,6 +1001,15 @@ bool osnma_off(const NavCtx& ctx) {
     auto it = ctx.opt.find("osnma");
     return it != ctx.opt.end() && it->second == "0";
 }
+int sends_osnma(const NavCtx& ctx, int prn) {
+    const OsnmaState* os = find_osnma(ctx);
+    return os && os->eng ? os->eng->sends_osnma(prn) : -1;
+}
+int osnma_needs_data(const NavCtx& ctx) {
+    if (osnma_off(ctx)) return 0;
+    const OsnmaState* os = find_osnma(ctx);
+    return os && os->eng ? os->eng->needs_data() : 2;
+}
 void osnma_root_changed(NavCtx& ctx) {
     OsnmaState& os = osnma_state(ctx);
     auto it = ctx.opt.find("osnma_root");

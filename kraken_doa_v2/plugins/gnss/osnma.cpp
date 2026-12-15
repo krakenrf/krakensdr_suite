@@ -301,6 +301,8 @@ const char* const CNT_NAME[C_N] = {
 
 enum Res : int { RS_OK, RS_FAIL, RS_REJECT, RS_PENDING };
 
+constexpr int SENDS_ZERO_PAGES = 8;              // nominal pages in a row with a zero OSNMA field: the satellite doesn't send it
+constexpr int64_t KEYS_FLOWING_S = 300;          // the chain's newest verified key this recent: keys keep coming
 constexpr int ECDSA_PER_SUBFRAME = 16;           // bounds the work junk DSMs can cause (P-521: ~2.7 ms each)
 constexpr int64_t DSM_GEN_S = 3600;              // a DSM block not received for this long: an earlier broadcast's
 
@@ -400,6 +402,10 @@ struct Engine::Impl {
     std::deque<DsmDone> done;
     std::map<int64_t, uint8_t> hdr_t;
     int last_hdr = -1, verified_hdr = -1;
+    // per satellite, page by page (sends_osnma): its newest page with a non-zero OSNMA field, the
+    // nominal pages since with a zero one
+    std::array<int64_t, MAX_SVID + 1> osn_page_t{};
+    std::array<uint8_t, MAX_SVID + 1> osn_zero_pages{};
     int64_t kroot_check = -1;
     int ecdsa_budget = 0;
     std::array<std::array<AdkdState, 3>, MAX_SVID + 1> auth{};
@@ -443,6 +449,7 @@ struct Engine::Impl {
         }
         roots.clear();
         for (const MerkleRoot& r : cfg.roots) roots.push_back({r, true});
+        osn_page_t.fill(INT64_MIN);
         sv_newest.fill(INT64_MIN);
         sv_rx.fill(NAN);
     }
@@ -616,6 +623,10 @@ struct Engine::Impl {
             if (p.osnma[0] | p.osnma[1] | p.osnma[2] | p.osnma[3] | p.osnma[4]) {   // all zero = none ([SIS] 2)
                 std::memcpy(s.f[j], p.osnma.data(), 5);
                 s.osn = static_cast<uint16_t>(s.osn | (1u << j));
+                osn_page_t[svi] = t;
+                osn_zero_pages[svi] = 0;
+            } else if (osn_zero_pages[svi] < 255) {
+                osn_zero_pages[svi]++;
             }
         }
         close_ready();
@@ -1693,6 +1704,27 @@ struct Engine::Impl {
         }
     }
 
+    // sends_osnma: 1 / 0 / -1 unknown. A satellite of the OSNMA subset sends a non-zero field in
+    // every nominal page but the withheld ones (0.5 % of the sub-frames, spread over the pages): 8
+    // nominal pages in a row without (16 s at least) = it doesn't; one page with = it does. Kept
+    // across a loss of the signal (the subset changes seldom: a reacquired sender is known at once)
+    int sends(int sv) const {
+        const size_t i = static_cast<size_t>(sv);
+        if (osn_zero_pages[i] >= SENDS_ZERO_PAGES) return 0;
+        return osn_page_t[i] != INT64_MIN ? 1 : -1;
+    }
+    // needs_data: 2 = every satellite sending OSNMA helps (no public key, no TESLA chain in force,
+    // the NMA status stale, or the keys stopped coming - the DSM blocks come one per satellite and
+    // sub-frame); 1 = the chain is in force and keys keep coming (one or two senders suffice)
+    int needs_data() const {
+        if (pks.empty() || last_hdr < 0 || last_sf < 0 || nma_stale(last_sf)) return 2;
+        const int cid = (last_hdr >> 4) & 3;
+        int64_t key = INT64_MIN;
+        for (const Chain& c : chains)
+            if (c.cid == cid && !c.keys.empty() && c.keys.rbegin()->first >= c.gst0) key = std::max(key, c.keys.rbegin()->first);
+        return key != INT64_MIN && last_sf - key <= KEYS_FLOWING_S ? 1 : 2;
+    }
+
     Summary summary() const {
         Summary s;
         if (last_hdr >= 0) {
@@ -1840,6 +1872,8 @@ const AdkdState& Engine::state(int svid, int adkd) const {
     if (svid < 1 || svid > MAX_SVID || (adkd != 0 && adkd != 4 && adkd != 12)) return none;
     return d_->auth[static_cast<size_t>(svid)][static_cast<size_t>(adkd_index(adkd))];
 }
+int Engine::sends_osnma(int svid) const { return svid < 1 || svid > MAX_SVID ? -1 : d_->sends(svid); }
+int Engine::needs_data() const { return d_->needs_data(); }
 bool Engine::data_authenticated(int svid, int adkd, uint64_t data_id, int64_t now_gst, int64_t max_age_s) const {
     return d_->authenticated(svid, adkd, &data_id, now_gst, max_age_s);
 }

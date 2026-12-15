@@ -212,6 +212,14 @@ public:
     // Some data of svid / adkd was authenticated within max_age_s (same conditions) - for display
     // only: it says nothing about the words a caller is using.
     bool recently_authenticated(int svid, int adkd, int64_t now_gst = -1, int64_t max_age_s = 600) const;
+    // Does svid send OSNMA (it is of the subset that does, [SIS] 1): 1 yes (a page with a non-zero
+    // OSNMA field), 0 no (8 nominal pages in a row without one: 16 s at least), -1 not known yet.
+    // Learnt page by page (no sub-frame lag), kept across a loss of its signal.
+    int sends_osnma(int svid) const;
+    // How much the engine needs the OSNMA satellites' data: 2 = every sender helps (no public key,
+    // no TESLA chain in force, NMA status stale, or keys stopped coming), 1 = chain in force and keys
+    // coming (one or two senders suffice). Cheap (no DSM walk), for the receiver's slot choice.
+    int needs_data() const;
     Summary summary() const;
     std::vector<Event> take_events();        // the events since the last call (<= 2000 kept, oldest dropped)
     std::vector<std::pair<std::string, int64_t>> stats() const;   // counters by name, non-zero only
