@@ -52,7 +52,7 @@ constexpr int AMASK = 32767;
 constexpr int PRE_REF = 2400, PRE_GAP = 120, PRE_D = 60, PRE_SUB = 480, PRE_NSUB = 8, PRE_TAPS = 63;
 constexpr int PRE_LOOK = PRE_D + PRE_NSUB * PRE_SUB + PRE_TAPS / 2 + 1;   // audio needed after the tone
 constexpr int PRE_WAIT = 24000;   // a tone going on (unsteady) after its segment: looked at again for 2 s
-constexpr float PRE_LVL = 0.3f, PRE_QMEAN = 0.06f, PRE_SPREAD = 0.35f, PRE_TONE = 0.4f;
+constexpr float PRE_LVL = 0.3f, PRE_QMEAN = 0.06f, PRE_SPREAD = 0.35f, PRE_TONE = 0.4f, PRE_HIT = 2.0f;
 const float DTMF_LO[4] = {697, 770, 852, 941};
 const float DTMF_HI[4] = {1209, 1336, 1477, 1633};
 const char DTMF_KEYS[17] = "123A456B789C*0#D";
@@ -939,8 +939,9 @@ void Sig::pend_eval() {
 // segment) - looked at again from where it ends. Symbols follow when, from
 // the first window without the tone, the mean q >= PRE_QMEAN, the level >=
 // PRE_LVL of the tone's, the power steady (std / mean <= PRE_SPREAD: FM
-// symbols have a constant level, voice and music do not) and no tone again
-// (measured, README *Digital preambles*)
+// symbols have a constant level, voice and music do not) and no tone again,
+// over those windows less up to two of a carrier dropout's clicks (measured,
+// README *Digital preambles*)
 Sig::After Sig::preamble_follows(double f, int64_t k1, int* skip) const {
     if (!(f > 0) || f * 1.5 >= 0.5 * FS_AU) return AFTER_OTHER;
     // band-pass 0.5 f .. 1.5 f (windowed sinc, Hamming)
@@ -1004,19 +1005,35 @@ Sig::After Sig::preamble_follows(double f, int64_t k1, int* skip) const {
         a = AFTER_TONE;
         *skip = j - 1;
     } else {
-        const int n = PRE_NSUB - j;   // 7 or 8
-        for (int s = j; s < PRE_NSUB; s++) {
+        // a carrier dropout (a fade, 5-30 ms) fills one or two windows with
+        // FM clicks: windows over PRE_HIT x the median power are left out,
+        // at most two, at least five kept
+        bool use[PRE_NSUB];
+        float sorted[PRE_NSUB];
+        int n = 0;
+        for (int s = j; s < PRE_NSUB; s++) sorted[n++] = ps[s];
+        std::sort(sorted, sorted + n);
+        const float med = n % 2 ? sorted[n / 2] : 0.5f * (sorted[n / 2 - 1] + sorted[n / 2]);
+        int hit = 0;
+        for (int s = j; s < PRE_NSUB; s++) hit += ps[s] > PRE_HIT * med;
+        for (int s = 0; s < PRE_NSUB; s++) use[s] = s >= j && (hit > 2 || n - hit < 5 || ps[s] <= PRE_HIT * med);
+        n = 0;
+        for (int s = 0; s < PRE_NSUB; s++) {
+            if (!use[s]) continue;
+            n++;
             qm += qs[s];
             pm += ps[s];
             tmax = std::max(tmax, static_cast<double>(ts[s]));
         }
         qm /= n;
         pm /= n;
-        for (int s = j; s < PRE_NSUB; s++) pv += (ps[s] - pm) * (ps[s] - pm);
+        for (int s = 0; s < PRE_NSUB; s++)
+            if (use[s]) pv += (ps[s] - pm) * (ps[s] - pm);
         const double spread = pm > 0 ? std::sqrt(pv / n) / pm : 1e9;
         if (std::sqrt(pm) >= PRE_LVL && qm >= PRE_QMEAN && spread <= PRE_SPREAD && tmax < PRE_TONE) a = AFTER_SYMBOLS;
         if (dump)
-            fprintf(stderr, "PREAMBLE? from window %d: level %.2f q %.3f spread %.2f\n", j, std::sqrt(pm), qm, spread);
+            fprintf(stderr, "PREAMBLE? from window %d (%d left out): level %.2f q %.3f spread %.2f\n", j,
+                    PRE_NSUB - j - n, std::sqrt(pm), qm, spread);
     }
     if (dump) {
         fprintf(stderr, "PREAMBLE? k1=%lld f=%.2f %.2f Hz q", static_cast<long long>(k1), f, w * FS_AU / (2 * PI));
