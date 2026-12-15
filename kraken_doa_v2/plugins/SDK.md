@@ -286,7 +286,13 @@ the plugin: the same `process()` / `process_multi()`, `host.time()`,
 stream), carrier offset; a plugin at `.sample_rate = 0` gets that stream's
 rate. The one whose `valid()` frames dominate is shown, and only its voice /
 carrier offset is used. So a plugin must never call `valid()` on noise or
-on other protocols - it would steal the detection. (`Info::auto_detect` is
+on other protocols - it would steal the detection. Frames are counted, not
+time: a plugin that calls `valid()` every 10 ms outvotes one that calls it
+once per 40 ms frame. One false claim can then hold the VFO for a whole
+transmission. Other protocols can look like your own signal: a digital
+radio's preamble is a steady tone in an FM discriminator (M17 / D-STAR:
+2400 Hz, up to 0.33 s), so `analog_id` checks what follows a tone before it
+reports one. (`Info::auto_detect` is
 deprecated and ignored; it is only kept so older plugins compile.) Hosts
 from before 2026-11 left out the plugins whose `min_vfo_rate` was more than
 twice the VFO's rate; the offline test harness (`tools/digi_test.cpp`, which

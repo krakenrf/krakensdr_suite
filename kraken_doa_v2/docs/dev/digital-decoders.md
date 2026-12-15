@@ -68,7 +68,16 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   inmarsat_c 0 "Signal lost" in 100 s in both modes and "Signal lost" 9.3 -
   9.5 s after its last frame; aprs, no long hold, lost 4.0 s after its last
   packet on the old and the new engine; another plugin taking over from a
-  held one was not exercised). Only the "lead"
+  held one was not exercised). The count is of `valid()` calls, not of air
+  time: analog_id reports its signal spans ~100 times a second, M17 ~25 and
+  D-STAR ~2.5 (2026-12-16), so one false analog_id claim at key-up held
+  the lead for the whole transmission - a DM32's 0.33 s M17 / 0.26 s
+  D-STAR preamble read as a 2400 Hz tone burst; Auto detect never moved
+  and played no voice. Fixed in the plugin (`plugin-analog-id.md`). Open:
+  dstar_710e (one of those recordings) plays 1.84 s after key-up in Auto
+  detect, 0.82 s with the decoder chosen by hand (detected on its second
+  frame, 0.5 s after the first; the rest not looked into); dstar_30ca 1.62
+  / 1.64 s, M17 equal. Only the "lead"
   plugin (the fixed one, or the detected one) gets VOICE_WANTED and has its
   audio / voice state / carrier offset used. AFC: plugin offset reports are
   averaged and applied at most every 300 ms, ignoring reports from the 300 ms
