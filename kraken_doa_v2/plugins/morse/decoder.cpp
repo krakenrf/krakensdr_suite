@@ -490,6 +490,9 @@ private:
             if (c.id != w.text) return;
             c.calls[w.text] = te;
             confirmed(c, ta, te, true);   // (heard before on this channel)
+            // its row's speed and Mode too (review B4: a name given by a cut
+            // word left the row's WPM at the last clean word's)
+            named_word(c, w.text, wpm);
             return;
         }
         if (clean && w.text.size() >= 3) c.good_words_tx++;
