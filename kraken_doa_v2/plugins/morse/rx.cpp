@@ -225,12 +225,10 @@ void MorseStream::restart() {
 
 void MorseStream::push(bool key, int64_t t, MorseEvents& ev) {
     if (curlen_ == 0) {
-        // the first tick: a mark already in progress is cut - it starts no
-        // transmission, and what came before it is unknown
+        // the first tick: a mark already in progress is cut - it starts no transmission
         cur_ = key;
         cur_a_ = t;
         curlen_ = 1;
-        if (key) set_visible(t, vis_near_, true);
         return;
     } else if (key == cur_) {
         curlen_++;
@@ -1354,11 +1352,12 @@ private:
         if (fdebug())
             std::fprintf(stderr, "  quiet %.0f: marks %zu gaps %zu+%zu busy %d/%d/%d:%s\n", f, mf.size(), gf.size(), pf.size(), busy_d, busy_r,
                          busy_p, dl.c_str());
-        // each kind on its own: a partial frame holds part of a mark - a
-        // pitch keyed along with another (a sub-tone's product 393 Hz from
-        // the tone) shows that other line there, its whole gap frames are silent
+        // the discriminator's gap frames, whole and partial, together; the
+        // channel's spectrum over whole ones only. (Each kind on its own
+        // changed no test, and the 16 fresh 31 WPM IDs of the kit named one
+        // fewer: deleted)
         const int np = static_cast<int>(pf.size());
-        return (whole == 0 || (2 * busy_d < whole && 2 * busy_r < whole)) && (np == 0 || 2 * busy_p < np);
+        return 2 * (busy_d + busy_p) < whole + np && (whole == 0 || 2 * busy_r < whole);
     }
     // the spectra's frames: view 0 the discriminator's (FM: the notes
     // themselves), 1 the channel's (the notes' sidebands - clearer below FM's
