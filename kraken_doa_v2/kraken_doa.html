@@ -43974,13 +43974,16 @@ function bhLnImg(L, flt) {
       if (h >= 0 && L.act[i] === 0 && (i - h) * w < rs) { act[i] = L.act[h]; if (pk) pk[i] = P[h]; }
     }
   }
-  I = {cv: bhLnPaint(A.cols, i => A.sg ? bhLnColMid(A, i) : A.t0 + (i + 0.5) * w, act, pk, L.blocks, flt), a0: A.t0, a1: A.t1, sg: A.sg};
+  const fh = A.sg ? 0.5 * A.sg.segs[A.sg.segs.length - 1].w : 0.5 * w, fin = L.now && A.fin !== undefined && A.fin < A.t1 ? A.fin - fh : undefined;
+  I = {cv: bhLnPaint(A.cols, i => A.sg ? bhLnColMid(A, i) : A.t0 + (i + 0.5) * w, act, pk, L.blocks, flt, fin), a0: A.t0, a1: A.t1, sg: A.sg};
   bhLn.img.set(key, I);
   return I;
 }
 // one lane's columns as a 1 x n image (the newest at the top): tcOf(i) column i's middle time, act / P its heard share
 // and bearings, B its blocks
-function bhLnPaint(n, tcOf, act, P, B, flt) {
+// fin (a lane recording now): a column ending after it not final - nothing heard there yet is not known yet: left clear
+// (bhLnDraw's one "not known yet" fill under it, to the present)
+function bhLnPaint(n, tcOf, act, P, B, flt, fin) {
   const cv = document.createElement('canvas');
   cv.width = 1; cv.height = n;
   const x = cv.getContext('2d'), im = x.createImageData(1, n), d = im.data, bg = bhLnRgb('#0b0f14');
@@ -43989,6 +43992,7 @@ function bhLnPaint(n, tcOf, act, P, B, flt) {
     const tc = tcOf(i);
     while (j < B.length && B[j].t1 <= tc) j++;
     const b = j < B.length && B[j].t0 <= tc ? B[j] : null, a = act[i], o = 4 * (n - 1 - i);
+    if (fin !== undefined && tc > fin && !(a > 0)) continue;
     let r = 0, g = 0, bl = 0, al = 0;
     if (b && P && P[i] >= 0 && a > 0 && !(flt && b.track !== flt)) {
       [r, g, bl] = bhBrgRgb(P[i], a / 255);
@@ -44016,7 +44020,7 @@ function bhLnTailImg(L, flt) {
   const P = bhBcOn() && l.pk && T.pkf >= 0 ? l.pk : null, key = L.key + ':' + flt + (P ? ':c' : '');
   let I = bhLn.timg.get(key);
   if (I) return I;
-  I = {cv: bhLnPaint(T.n, i => T.t0 + (i + 0.5) * T.w, l.act, P, l.blocks, flt), a0: T.t0, a1: T.t1};
+  I = {cv: bhLnPaint(T.n, i => T.t0 + (i + 0.5) * T.w, l.act, P, l.blocks, flt, L.now && T.fin < T.t1 ? T.fin - 0.5 * T.w : undefined), a0: T.t0, a1: T.t1};
   bhLn.timg.set(key, I);
   return I;
 }
@@ -44046,22 +44050,30 @@ function bhLnDraw(c, g, H, t1, span) {
     let ta = Infinity;   // (from where on the graph's rows give the selected lane's activity)
     if (I) {
       c.imageSmoothingEnabled = false;
-      if (sgd) bhLnBlitI(c, Ax, yOf, I, x0, r.h);
-      else c.drawImage(I.cv, x0, yOf(I.a1), r.h, yOf(I.a0) - yOf(I.a1));
       // (the selected lane: the graph's rows from where the answer's columns stop being final - its last seconds were
       // not in the store yet when asked: a standing slot between the answer and the live tail otherwise)
       ta = Math.min(I.a1, A.fin !== undefined ? A.fin : I.a1);
       // (LIVE: the tail on from there - bhLnTailAsk)
       const TI = bhLnTailImg(L, flt), e1 = TI ? Math.max(I.a1, TI.a1) : I.a1;
-      if (TI) { bhAxBlit(c, Ax, yOf, TI.cv, TI.a0, TI.a1, x0, r.h); ta = Math.max(ta, bhLn.tail.fin); }
-      // (its decimator records now: the block on to the present - not known yet how much was heard)
-      const lb = L.blocks.length ? L.blocks[L.blocks.length - 1] : null;
-      if (L.now && L.track > 0 && e1 < now && (!lb || lb.track !== L.track || lb.t1 >= I.a1 - 31)) {
+      if (TI) ta = Math.max(ta, bhLn.tail.fin);
+      // (its decimator records now: ONE "not known yet" look from where the columns stop being final to the present -
+      // the block on, not known yet how much was heard; the columns not final and not heard yet are clear over it
+      // (bhLnPaint's fin): no darker slot of a second not in the store yet, no differently shaded sliver at the edge)
+      const lb = L.blocks.length ? L.blocks[L.blocks.length - 1] : null, f0 = Math.min(I.a1, A.fin !== undefined ? A.fin : I.a1);
+      if (L.now && L.track > 0 && f0 < now && (!lb || lb.track !== L.track || lb.t1 >= I.a1 - 31)) {
         const c3 = bhLnRgb(bhLnTint(L.mhz !== null ? L.mhz : 0)), dim = flt && L.track !== flt;
         c.fillStyle = `rgba(${c3.map(v => Math.round(v * 0.55)).join(',')},${dim ? 0.3 : 0.85})`;
-        if (Ax) bhAxFill(c, Ax, yOf, x0, r.h, e1, now);
-        else c.fillRect(x0, yOf(now), r.h, yOf(e1) - yOf(now));
+        if (Ax) bhAxFill(c, Ax, yOf, x0, r.h, f0, now);
+        else c.fillRect(x0, yOf(now), r.h, yOf(f0) - yOf(now));
       }
+      // (the selected lane with the graph's rows: the lanes' columns only before ta - after it the rows and the live
+      // tail alone, over the fill)
+      const selR = L.key === sk && !flt && H && H.rows > 0;
+      if (selR) { c.save(); c.beginPath(); c.rect(x0, yOf(ta), r.h, g.y1 - yOf(ta)); c.clip(); }
+      if (sgd) bhLnBlitI(c, Ax, yOf, I, x0, r.h);
+      else c.drawImage(I.cv, x0, yOf(I.a1), r.h, yOf(I.a0) - yOf(I.a1));
+      if (TI) bhAxBlit(c, Ax, yOf, TI.cv, TI.a0, TI.a1, x0, r.h);
+      if (selR) c.restore();
     } else {
       // (no answer of the lanes: a block a stretch, its tint - the activity not known but the selected lane's)
       for (const b of L.blocks) {

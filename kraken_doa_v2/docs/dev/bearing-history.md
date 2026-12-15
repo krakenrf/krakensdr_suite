@@ -6369,7 +6369,10 @@ status came; refused or lost (`bhSil.err`), the uniform axis - and nothing colum
 stretch's end the first column of the next stretch (Left: the last column of the one before) - never into a break.
 
 **The clock stays real time.** Scrub, Shift+drag ranges (the bar's real duration), next / previous heard, Mark all,
-go-to: a time in a hidden stretch puts the playhead on the break and says "Nothing heard then". Playing crosses a break
+go-to: a time in a hidden stretch puts the playhead on the break and says "Nothing heard then (a stretch Hide silence
+hides)" (`bhSilNothing`); in a silence the axis joins into a shown stretch (shorter than "Join bursts closer than")
+nothing is hidden: on a graph row recorded and not heard it says only "Nothing heard then", and the break's words
+never stay over it. Playing crosses a break
 in `BH_SIL_CROSS` 0.5 s (`bhSilSkipTick`, the playhead sliding over the break) and says "Skipped 5 min not heard (Hide
 silence)", whatever the audio's Skip silence says.
 
@@ -6389,12 +6392,20 @@ the lanes' answer and the graph's live tail, its strip plain there.
   less `BH_LT_LAG`, 3 s). The selected lane's row and the strip's colour (`bhBcSelAt`) take the graph's rows and the live
   tail from `fin` on, not from the answer's end.
 - **F-A.** `bhLnTailAsk` (a 250 ms tick) asks only the TAIL in LIVE: from the first column the page does not have final
-  (the answer's or the tail's `fin`) to the present. It asks at most every `BH_LN_TAIL` (5 s), on a fixed grid of whole
-  seconds: the store's row while the answer's columns are at most 3 s, else about the answer's column.
+  (the answer's or the tail's `fin`) to the present. It asks at most every `bhLnTailEvery()` - `BH_LN_TAIL` (5 s), or one
+  column of the lanes' answer when that is wider (a 24 h view: ~200 s; the stale rule's allowance follows it) - and
+  never within that of a view question (`bhLnAsk` restarts its clock: `bhLn.tat`), on a fixed grid of whole seconds: the
+  store's row while the answer's columns are at most 3 s, else about the answer's column.
   - Form: a receiver with the axis gets one segment `S<a>_<b>_<n>:S:<n>`; an older one gets the uniform form, at least
     16 columns (begun earlier to have them).
   - `bhLnOnTail` merges the answer into `bhLn.tail`: the columns from its start replaced, the tail cut to the view.
   - Every lane row and the Earlier lane draw the tail over the answer (`bhLnTailImg`, on the axis with Hide silence).
+  - The right end of a lane recording now: ONE "not known yet" look (the block's tint 0.55 at 0.85 over the hatch) from
+    where the answer's columns stop being final (`fin`) to the present, drawn first; the answer's and the tail's columns
+    past their `fin` with nothing heard yet are left clear over it (`bhLnPaint`'s `fin`) - a second not in the store yet
+    was drawn "recorded, nothing heard" (a darker slot), a tail column past the block's end the plot's dark, and the
+    fill from the tail's end on a third shade. The selected lane shows the lanes' columns only before `ta`; from there
+    the graph's rows and the live tail alone, over the same fill.
   - The view is no longer asked again each minute while a tail follows the present. It is asked again when the view
     changes, when a segment list changes shape, or when the tail would pass `BH_LN_TAILMAX` columns (a tab hidden a
     long while).
@@ -10294,3 +10305,23 @@ own purple, Bearing colours on colours it); ua's t_live_fb 18/18.
 Not run: ua/L's `t_live.py` (it analyses runs measured on a real build with the fake heimdall - no build was made);
 the hardware.
 
+### Merging into tl-final (2026-12-15/16; the coordinator's merge orders)
+
+tl-final = tl-pagefix + tl-rxfix-a-s1 (8c456cc5, the receiver's review fixes) + tl-silence-s2 (57b89004, the lanes' LIVE
+tail) + tl-silence-s3 (3446f0b7, docs), and on the merged page:
+
+- **The 2 MiB bound** (TL_AXIS_WIRE "Changed after the review" 1): a segmented Q / IDT answer cut after N of M segments
+  (newest first) - the cut segments hatched on the graph and, new, on the IDs' sub-lanes (`unk`), never "not heard"; the
+  missing segments alone asked again (`bhSegFillAsk` / `bhIdTrFillAsk`). `t_cut.py` (the fake answers the newest 3):
+  6 -> 11 of 11.
+- **The lanes' one bearing bound** (2e as revised): `bhLnPkQ` / `bhLnPcAsk`. `t_pkb.py` (`fake_pkb.js`: the shared bound;
+  16 busy lanes over 31 days at 1 h / 24 h / 30 days): before, the selected lane 241 of 416 heard columns coloured at
+  30 days and a false "only since" note; after 17 of 17.
+- **The merge of the tail**: `bhLnImg` / `bhLnPaint` (the comb fills act / pk in `bhLnImg` before `bhLnPaint`; the
+  auto-merge had left `pk` undefined there); the traces' `unk` copied when `bhIdTrTake` keeps the shown traces.
+- **(a) / (b)**: the tail every `bhLnTailEvery()` (max 5 s, a column), its clock restarted by a view question.
+  `t_tcad.py` 1 -> 9 of 9; ue/tk's `t_nok` 8 -> 9 of 9 ("24 h view: no lanes question within 12 s"); `t_tail` 9 of 9
+  off and on.
+- **(c)**: "hides" only in a hidden break. `t_navj.py` 3 -> 5 of 5.
+- **The right end of the lane rows** (the coordinator's acceptance finding): `t_redge.py` (0.25 / 0.6 / 1.3 s a pixel,
+  D0 selected, D1 / D3, Hide silence off and on) before 1 of 10 both, after 10 of 10 both.
