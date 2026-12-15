@@ -132,7 +132,32 @@ constexpr size_t LANE_BLOCKS_MAX = 4000;   // BRG_HIST_LANES: blocks in one answ
 // histograms + 48 - counted as read, every row of the tracks' hulls, the other decimators' too)
 BH_TESTABLE int64_t LANE_READ_MAX = int64_t{12} << 20;   // (~240 ms here at load 5: as an X handle's step)
 constexpr int64_t ATS_MAX_S = 120;         // BRG_HIST_ATS: seconds a question
+// a segmented time axis, heard runs, the lanes' bearings (2026-12-15): BRG_HIST_RUNS reads the subject's heard minutes
+// within RUNS_MIN_MAX and then the seconds of those not heard throughout within RUNS_SEC_MAX (NEXT's charges) - beyond
+// it the answer is the minutes' (res 60); at most RUNS_MAX runs an answer; a segmented question at most SEG_MAX segments
+BH_TESTABLE int64_t RUNS_MIN_MAX = int64_t{2} << 20;
+BH_TESTABLE int64_t RUNS_SEC_MAX = int64_t{5} << 19;
+// (and not tried at all past RUNS_PART_MAX minutes not heard throughout: ~40 us each on the test machine - a cut exact pass
+// would cost the whole bound for nothing; a day of them is exact)
+BH_TESTABLE size_t RUNS_PART_MAX = 1500;
+constexpr int RUNS_MAX = 400;
+constexpr size_t SEG_MAX = 256;
 std::atomic<bool> g_lanes_ready{false};    // the lanes are kept and the old part rebuilt (the status' lanes / play)
+// (a segmented time axis, 2026-12-15) per page the number of its newest BRG_HIST_LANES: a segmented answer whose audio
+// columns come in after a newer LANES question of the page is not sent (stale - as a replaced question, no answer)
+std::mutex g_lgen_mu;
+std::map<uint64_t, uint64_t> g_lgen;
+uint64_t lane_gen_bump(uint64_t page) {
+    std::lock_guard<std::mutex> lk(g_lgen_mu);
+    if (g_lgen.size() > 4096 && !g_lgen.count(page)) g_lgen.clear();   // (pages come and go: bounded - numbers only grow)
+    static uint64_t next = 0;
+    return g_lgen[page] = ++next;
+}
+uint64_t lane_gen_now(uint64_t page) {
+    std::lock_guard<std::mutex> lk(g_lgen_mu);
+    auto it = g_lgen.find(page);
+    return it == g_lgen.end() ? 0 : it->second;
+}
 constexpr size_t QUEUE_MAX = 20000;         // frames waiting for the thread
 constexpr size_t RQUEUE_MAX = 20000;        // legacy rows waiting for the thread
 constexpr int64_t SYNC_MS = 30000;          // a session's file is made durable this often (as the logger did)
@@ -1096,14 +1121,65 @@ Seen seen_of(sqlite3* db) {
 // units: recs ms) from this store's archives, to f (false: stop). A file is
 // opened for the call only (never held: an archive can be deleted - on Windows
 // not while open). false: an archive could not be read (its rows are missing)
+// (a segmented time axis, 2026-12-15) a segmented question's segments read the same archive blocks again and again
+// (a segment of a few seconds: a block of an hour decoded for each): while one is answered - on the worker thread only
+// - the store's file list, the files opened and the blocks read are kept for it (at most ARCH_MEMO_MAX bytes of block
+// data: past it the oldest are let go - the segments go newest first, a block is wanted by its neighbours only), and
+// let go with the question. Every other reading as before: a file opened for the call only
+constexpr size_t ARCH_MEMO_MAX = size_t{48} << 20;
+struct ArchMemo {
+    bool listed = false;
+    std::string store;
+    std::vector<arch::FileInfo> files, miss;
+    bool complete = true;
+    std::map<std::string, std::unique_ptr<arch::File>> open;
+    std::set<std::string> bad;
+    std::map<std::pair<std::string, int64_t>, std::string> data;   // (file, block id) -> its bytes
+    std::deque<std::pair<std::string, int64_t>> order;
+    size_t bytes = 0;
+    // (the blocks decoded - a reading that names its decoder (dkey >= 0): (file, block id, table, dkey) -> its rows; the
+    // last ARCH_MEMO_ROWS kept - a day's seconds block decoded is tens of MB)
+    std::map<std::tuple<std::string, int64_t, int, int64_t>, std::shared_ptr<void>> rows;
+    std::deque<std::tuple<std::string, int64_t, int, int64_t>> rorder;
+};
+constexpr size_t ARCH_MEMO_ROWS = 8;
+thread_local ArchMemo* t_memo = nullptr;
+struct ArchMemoOn {
+    ArchMemo m;
+    ArchMemo* prev;
+    ArchMemoOn() : prev(t_memo) { t_memo = &m; }
+    ~ArchMemoOn() { t_memo = prev; }
+    ArchMemoOn(const ArchMemoOn&) = delete;
+    ArchMemoOn& operator=(const ArchMemoOn&) = delete;
+};
+// the store's archive files as the readers take them (rot::store_files with the store's state) - while a segmented
+// question is answered (t_memo), listed once for it
+std::vector<arch::FileInfo> store_files_q(const Seen& seen, std::vector<arch::FileInfo>* miss, bool* complete) {
+    ArchMemo* mm = t_memo && (!t_memo->listed || t_memo->store == seen.store) ? t_memo : nullptr;
+    if (mm && mm->listed) {
+        *miss = mm->miss;
+        *complete = mm->complete;
+        return mm->files;
+    }
+    const rot::State pst = state_of(seen);
+    std::vector<arch::FileInfo> files = rot::store_files(seen.store, miss, complete, nullptr, &pst);
+    if (mm) {
+        mm->listed = true;
+        mm->store = seen.store;
+        mm->files = files;
+        mm->miss = *miss;
+        mm->complete = *complete;
+    }
+    return files;
+}
 template <typename Row, typename Dec, typename F>
-bool arch_each(int tbl, int64_t track, int64_t lo, int64_t hi, Dec dec, F f, const Seen& seen) {
+bool arch_each(int tbl, int64_t track, int64_t lo, int64_t hi, Dec dec, F f, const Seen& seen, int64_t dkey = -1) {
     const int64_t k = tbl == arch::T_RECS ? 1000 : 1;
     bool ok = true;
     bool complete = true;
     std::vector<arch::FileInfo> miss;
-    const rot::State pst = state_of(seen);
-    const std::vector<arch::FileInfo> files = rot::store_files(seen.store, &miss, &complete, nullptr, &pst);
+    const std::vector<arch::FileInfo> files = store_files_q(seen, &miss, &complete);
+    ArchMemo* mm = t_memo && t_memo->store == seen.store ? t_memo : nullptr;
     // (the store's state not readable, or the folder not listed to its end: its archives are not "none")
     if (!complete || seen.store.empty()) ok = false;
     // a file of this store that was readable and is not now, in the span: its rows may be missing - said, not
@@ -1116,28 +1192,92 @@ bool arch_each(int tbl, int64_t track, int64_t lo, int64_t hi, Dec dec, F f, con
     for (const auto& fi : files) {
         // (the minutes' rows start up to 59 s before the file's first second)
         if (!(fi.t1 * k + (k - 1) < lo || (fi.t0 - 60) * k > hi)) {
-            arch::File af;
-            std::string oe;
-            if (!af.open(dir + "/" + fi.name, true, &oe)) {
-                read_fail(fi.name, af.last_rc(), oe);
-                ok = false;
-                continue;
+            arch::File own;
+            arch::File* af = nullptr;
+            if (mm) {
+                if (mm->bad.count(fi.name)) {   // (said once a question)
+                    ok = false;
+                    continue;
+                }
+                auto it = mm->open.find(fi.name);
+                if (it != mm->open.end()) af = it->second.get();
             }
-            af.set_skip(fi.skip);   // (round 8, K4: a segment is read once)
+            if (!af) {
+                std::unique_ptr<arch::File> up;
+                arch::File* nf = mm ? (up = std::make_unique<arch::File>()).get() : &own;
+                std::string oe;
+                if (!nf->open(dir + "/" + fi.name, true, &oe)) {
+                    read_fail(fi.name, nf->last_rc(), oe);
+                    if (mm) mm->bad.insert(fi.name);
+                    ok = false;
+                    continue;
+                }
+                nf->set_skip(fi.skip);   // (round 8, K4: a segment is read once)
+                if (mm) mm->open[fi.name] = std::move(up);
+                af = nf;
+            }
             std::vector<arch::File::Block> bl;
-            if (!af.blocks(tbl, track, lo, hi, &bl)) {
-                read_fail(fi.name, af.last_rc(), rc_why(af, ""));
+            if (!af->blocks(tbl, track, lo, hi, &bl)) {
+                read_fail(fi.name, af->last_rc(), rc_why(*af, ""));
                 ok = false;
             }
             for (const auto& b : bl) {
                 if (!seen.ok(fi, b)) continue;   // (the store still holds these rows)
-                rows.clear();
-                if (!af.block_data(b.id, &data)) {
-                    read_fail(fi.name, af.last_rc(), rc_why(af, ""));
-                    ok = false;
+                if (mm && dkey >= 0) {
+                    const auto key = std::make_tuple(fi.name, b.id, tbl, dkey);
+                    std::shared_ptr<std::vector<Row>> rp;
+                    if (auto it = mm->rows.find(key); it != mm->rows.end()) rp = std::static_pointer_cast<std::vector<Row>>(it->second);
+                    if (!rp) {
+                        rp = std::make_shared<std::vector<Row>>();
+                        if (!af->block_data(b.id, &data)) {
+                            read_fail(fi.name, af->last_rc(), rc_why(*af, ""));
+                            ok = false;
+                            continue;
+                        }
+                        if (!dec(data.data(), data.size(), b.track, rp.get())) {
+                            read_fail_block(fi.name, b.id);   // (D1: this block - the rest is read)
+                            ok = false;
+                            continue;
+                        }
+                        while (mm->rorder.size() >= ARCH_MEMO_ROWS) {
+                            mm->rows.erase(mm->rorder.front());
+                            mm->rorder.pop_front();
+                        }
+                        mm->rows[key] = rp;
+                        mm->rorder.push_back(key);
+                    }
+                    for (const auto& r : *rp)
+                        if (r.t >= lo && r.t <= hi && !f(r)) return ok;
                     continue;
                 }
-                if (!dec(data.data(), data.size(), b.track, &rows)) {
+                rows.clear();
+                const std::string* dp = &data;
+                bool got = false;
+                if (mm) {
+                    auto it = mm->data.find({fi.name, b.id});
+                    if (it != mm->data.end()) dp = &it->second, got = true;
+                }
+                if (!got) {
+                    if (!af->block_data(b.id, &data)) {
+                        read_fail(fi.name, af->last_rc(), rc_why(*af, ""));
+                        ok = false;
+                        continue;
+                    }
+                    if (mm && data.size() <= ARCH_MEMO_MAX) {
+                        while (mm->bytes + data.size() > ARCH_MEMO_MAX && !mm->order.empty()) {
+                            auto it = mm->data.find(mm->order.front());
+                            if (it != mm->data.end()) {
+                                mm->bytes -= it->second.size();
+                                mm->data.erase(it);
+                            }
+                            mm->order.pop_front();
+                        }
+                        mm->bytes += data.size();
+                        mm->order.push_back({fi.name, b.id});
+                        dp = &(mm->data[{fi.name, b.id}] = data);
+                    }
+                }
+                if (!dec(dp->data(), dp->size(), b.track, &rows)) {
                     read_fail_block(fi.name, b.id);   // (D1: this block - the rest is read)
                     ok = false;
                     continue;
@@ -3079,11 +3219,35 @@ struct Worker {
         return it == SH().vfo_track.end() ? 0 : it->second;
     }
 
+    // (a segmented time axis, 2026-12-15) a segment of a segmented question: [a, b) s in n rows / columns
+    struct Seg {
+        int64_t a, b;
+        int n;
+    };
+    // (the lanes' bearings) a histogram's cells taken instead of its message (hist_msg)
+    struct CapQ {
+        std::vector<float> cell;
+        std::vector<double> onn;
+        int64_t from = 0;
+        uint32_t flags = 0;
+        bool got = false;
+    };
+    CapQ* capq_ = nullptr;
     // the type 12 sub 1 message of a histogram (BRG_HIST_Q: a VFO's / a track's, an ID's own)
     std::string hist_msg(uint32_t req, int vfo, int64_t tr, int64_t t0, int64_t t1, int rows, int frame, bool from_secs, double bin, int north, int arr,
                          uint32_t hflags, std::vector<float>& cell, std::vector<float>& marg, const std::vector<double>& mon, const std::vector<double>& onn,
                          const std::vector<int>& snr, const std::vector<double>& covn, const std::vector<double>& covd,
                          const std::vector<uint8_t>* keep = nullptr, const int64_t* lane_from = nullptr) {
+        // (the lanes' bearings, 2026-12-15: LANES' pk takes a lane's cells as computed - before the log scale - and no
+        // message)
+        if (capq_) {
+            capq_->cell.swap(cell);
+            capq_->onn = onn;
+            capq_->from = lane_from ? *lane_from : t0;
+            capq_->flags = hflags;
+            capq_->got = true;
+            return std::string();
+        }
         float vmax = 0;
         for (int r = 0; r < rows; r++)
             for (int k = 0; k < BINS; k++) {
@@ -3244,7 +3408,7 @@ struct Worker {
                         each_sec(pt.track, pt.a, pt.b - 1, true, [&](const arch::SecRow& x) {
                             (x.flags != arch::NONE && (x.flags & F_NORTH)) ? north++ : arr++;
                             return ++n < 200;
-                        });
+                        }, true);
                     }
                 }
             }
@@ -3596,8 +3760,12 @@ struct Worker {
     // (fix round 2, G2) what the last question read, by kind - its tests and the doc's costs
     enum RdKind { RD_SEC_ROWS, RD_SEC_QUERIES, RD_MIN_ROWS, RD_AR_MIN_BYTES, RD_AR_SEC_BYTES, RD_AR_SEC_ROWS, RD_HEAD_BYTES, RD_PTS_BYTES, RD_AR_ID_BYTES, RD_KINDS };
     int64_t rd_n_[RD_KINDS] = {};
+    // (a segmented time axis, 2026-12-15) a segmented question's segments share ONE read bound: each segment's reading
+    // begins with at most what is left of it (rd_cap_; INT64_MAX otherwise - every other question as before), and
+    // rd_total_ counts what every reading took (never reset by rd_begin)
+    int64_t rd_cap_ = INT64_MAX, rd_total_ = 0;
     void rd_begin(int64_t limit = ID_READ_MAX) {
-        rd_left_ = limit;
+        rd_left_ = std::min(limit, rd_cap_);
         rd_cut_ = false;
         rd_bytes_ = 0;
         for (auto& x : rd_n_) x = 0;
@@ -3646,6 +3814,7 @@ struct Worker {
         }
         rd_left_ -= n;
         rd_bytes_ += n;
+        rd_total_ += n;
         return true;
     }
     // (an ID on every frequency, 2026-12-06) the minute hook: every piece of one minute - of all the tracks read -
@@ -3834,8 +4003,7 @@ struct Worker {
         size_t fqi = 0;
         {
             bool complete = true;
-            const rot::State pst = state_of(seen);
-            files = rot::store_files(seen.store, &miss, &complete, nullptr, &pst);
+            files = store_files_q(seen, &miss, &complete);
             if (!complete || seen.store.empty()) ok = false;
             for (size_t i = 0; i < miss.size(); i++) {
                 const auto& m = miss[i];
@@ -4952,8 +5120,7 @@ struct Worker {
         size_t fqi = 0;
         {
             bool complete = true;
-            const rot::State pst = state_of(seen);
-            files = rot::store_files(seen.store, &miss, &complete, nullptr, &pst);
+            files = store_files_q(seen, &miss, &complete);
             if (!complete || seen.store.empty()) ok = false;
             auto key = [&](const arch::FileInfo& f) { return asc ? std::max(f.t0 - 60, lo) : std::min(f.t1, hi); };
             for (size_t i = 0; i < miss.size(); i++)
@@ -5147,8 +5314,7 @@ struct Worker {
             c.listed = true;
             c.seen = seen_of(db.db);
             bool complete = true;
-            const rot::State pst = state_of(c.seen);
-            c.files = rot::store_files(c.seen.store, &c.miss, &complete, nullptr, &pst);
+            c.files = store_files_q(c.seen, &c.miss, &complete);
         }
         // (a file not readable whose span meets the minute: its seconds may be there)
         for (const auto& f : c.miss)
@@ -5189,7 +5355,7 @@ struct Worker {
                 rd_n_[RD_AR_SEC_ROWS] += blk.n;
                 c.blocks_done.insert({i, blk.id});
                 v.clear();
-                if (!arch::decode_secs(data.data(), data.size(), tr, &v)) {
+                if (!arch::decode_secs_head(data.data(), data.size(), tr, &v)) {   // (t and nf only: the lobes checked, not decoded)
                     read_fail_block(fi.name, blk.id);
                     *bad = true;
                     continue;
@@ -5771,8 +5937,23 @@ struct Worker {
     }
     // BRG_HIST_LANES: which decimator recorded which frequency when, per column what was heard and what has audio.
     // Answered on this thread, its audio columns then on the audio store's reader (baud::lane_audio) - reply from there
-    void lanes_q(uint32_t req, int64_t t0, int64_t t1, int cols, Reply reply, uint64_t page = 0) {
+    // (pkf >= 0, the lanes' bearings: also each lane's dominant bearing per column in frame pkf - pkl >= 0: that lane's
+    // only)
+    void lanes_q(uint32_t req, int64_t t0, int64_t t1, int cols, Reply reply, uint64_t page = 0, int pkf = -1, int pkl = -1) {
+        lanes_qs(req, std::vector<Seg>{{t0, t1, cols}}, false, pkf, pkl, std::move(reply), page);
+    }
+    // (a segmented time axis, 2026-12-15) the same over segments: the blocks over the segments' hull (time-based), the
+    // column arrays segment by segment - each segment's columns as the uniform question of [a, b) with n columns answers
+    // them, read newest segment first within one ACT_READ_MAX (and the bearings within one LANE_READ_MAX)
+    void lanes_qs(uint32_t req, const std::vector<Seg>& segs, bool segmented, int pkf, int pkl, Reply reply, uint64_t page) {
         const int64_t st0 = steady_ms();
+        const int64_t t0 = segs.front().a, t1 = segs.back().b;
+        int cols = 0;
+        for (const auto& sg : segs) cols += sg.n;
+        const uint64_t gen = lane_gen_bump(page);
+        // (segmented, or the lanes' bearings - a lane's histogram after its act: the archive's blocks read once)
+        std::unique_ptr<ArchMemoOn> memo;
+        if (segmented || pkf >= 0) memo = std::make_unique<ArchMemoOn>();
         flush();
         const NavFiles nfq(this);
         const int64_t now = now_ms() / 1000;
@@ -5814,7 +5995,13 @@ struct Worker {
             }
             for (const auto& [id, t] : SH().tracks) mhz[id] = t.freq / 1e6;
         }
-        const double w = static_cast<double>(t1 - t0) / cols;
+        // a column's width at t: the segment's holding t (in a hidden stretch the next segment's; after the last, the
+        // last one's) - uniform: the one width
+        auto wat = [&](int64_t t) {
+            for (const auto& sg : segs)
+                if (t < sg.b) return static_cast<double>(sg.b - sg.a) / sg.n;
+            return static_cast<double>(segs.back().b - segs.back().a) / segs.back().n;
+        };
         struct B {
             int64_t a, b, track;
             int k;
@@ -5866,8 +6053,10 @@ struct Worker {
                 if (x.b > e) nv.push_back({e, x.b, x.track, x.k, false});
                 else if (A.b > e) nv.push_back({e, A.b, A.track, A.k, false});
             }
-            // neighbouring blocks each narrower than a column: one block, track 0, k of them
+            // neighbouring blocks each narrower than a column: one block, track 0, k of them (segmented: the column of
+            // the segment the block starts in)
             for (const auto& x : nv) {
+                const double w = wat(x.a);
                 const bool nar = static_cast<double>(x.b - x.a) < w;
                 if (nar && !o.empty() && o.back().narrow && static_cast<double>(x.a - o.back().b) < w) {
                     o.back().b = std::max(o.back().b, x.b);
@@ -5909,60 +6098,158 @@ struct Worker {
         // (also when a part of the span has lanes not known - fix round 1, A3: its columns "--" there, even with no run)
         const bool earlier = (blocks.count(-1) && !blocks[-1].empty()) || lane_unknown(t0, t1);
         if (earlier) order.push_back(-1);
-        // heard per column (the same "heard" as BRG_HIST_ACT): from `from` on, within ACT_READ_MAX
-        std::vector<TrackIvs> ivs;
-        for (int v : order) ivs.push_back(lane_by_track(runs[v], from, t1));
-        std::vector<const TrackIvs*> ptrs;
-        for (const auto& x : ivs) ptrs.push_back(&x);
-        std::vector<std::vector<double>> cnt(order.size(), std::vector<double>(static_cast<size_t>(cols), 0.0));
-        uint32_t fl = 0;
-        const bool fine = w < 60;
-        const int64_t span2 = 2 * (t1 - t0);
-        auto col_sec = [&](int64_t s) { return floor_div((2 * (s - t0) + 1) * cols, span2); };
-        auto col_min = [&](int64_t m) { return floor_div((2 * (m - t0) + 60) * cols, span2); };
-        // (columns meeting a part that could not be read: "--" as those before `from` - never drawn as silence; the runs
-        // themselves not read: every column)
-        std::vector<std::vector<uint8_t>> unr(order.size(), std::vector<uint8_t>(static_cast<size_t>(cols), ok ? 0 : 1));
-        auto unread = [&](size_t li, int64_t a, int64_t b) {
-            const int64_t c0 = std::max<int64_t>(0, floor_div((a - t0) * cols, t1 - t0)), c1 = std::min<int64_t>(cols - 1, floor_div((b - 1 - t0) * cols, t1 - t0));
-            for (int64_t c = c0; c <= c1; c++) unr[li][static_cast<size_t>(c)] = 1;
-        };
-        // (fix round 1, A3: a span whose lanes are not known - the rebuild could not read it, or has not got there yet -
-        // is unknown in every lane)
-        lane_unknown_each(t0, t1, [&](int64_t a, int64_t b) {
-            ok = false;
-            for (size_t li = 0; li < order.size(); li++) unread(li, a, b);
-        });
-        rd_begin(ACT_READ_MAX);
-        const int64_t afrom = from < t1 ? lane_heard(ptrs, from, t1, fine, [&](size_t li, int64_t s) {
-            const int64_t c = col_sec(s);
-            if (c >= 0 && c < cols) cnt[li][static_cast<size_t>(c)] += 1;
-        }, [&](size_t li, int64_t m, int non) {
-            const int64_t c = col_min(m);
-            if (c >= 0 && c < cols) cnt[li][static_cast<size_t>(c)] += non;
-        }, &fl, unread) : from;
-        if (rd_end() || afrom > from) cut = true;
-        from = std::max(from, afrom);
-        if (fl & 2) ok = false;
+        const size_t NL = order.size(), NS = segs.size();
+        const bool ok_runs = ok;
+        // per segment: each lane's act (hex), its columns not known, the segment's `from`, the lanes' pieces (audio)
+        std::vector<std::vector<std::string>> acts(NS, std::vector<std::string>(NL)), pks(NS, std::vector<std::string>(NL));
+        std::vector<std::vector<std::vector<uint8_t>>> unrs(NS);
+        std::vector<int64_t> sfrom(NS);
+        std::vector<std::vector<std::vector<baud::LanePiece>>> sgroups(NS);
         static const char* HX = "0123456789abcdef";
-        auto hex = [&](const std::vector<double>& c, const std::vector<uint8_t>& un) {
-            std::string h;
-            h.reserve(static_cast<size_t>(cols) * 2);
-            for (int i = 0; i < cols; i++) {
-                if (t0 + i * w < static_cast<double>(from) || un[static_cast<size_t>(i)]) {
-                    h += "--";
-                    continue;
+        // the columns computed for a segment: n, or (segmented, a segment finer than the second) one a second - repeated
+        // to n afterwards (seg_expand_cols: never interpolated)
+        auto cn = [&](size_t k) { return segmented ? static_cast<int>(std::min<int64_t>(segs[k].n, segs[k].b - segs[k].a)) : segs[k].n; };
+        auto seg_act = [&](size_t k) {
+            const int64_t a = segs[k].a, b = segs[k].b;
+            const int n = cn(k);
+            const double w = static_cast<double>(b - a) / n;
+            int64_t fr = std::max(a, from);
+            // heard per column (the same "heard" as BRG_HIST_ACT): from `from` on, within ACT_READ_MAX
+            std::vector<TrackIvs> ivs;
+            for (int v : order) ivs.push_back(lane_by_track(runs[v], fr, b));
+            std::vector<const TrackIvs*> ptrs;
+            for (const auto& x : ivs) ptrs.push_back(&x);
+            std::vector<std::vector<double>> cnt(NL, std::vector<double>(static_cast<size_t>(n), 0.0));
+            uint32_t fl = 0;
+            const bool fine = w < 60;
+            const int64_t span2 = 2 * (b - a);
+            auto col_sec = [&](int64_t s) { return floor_div((2 * (s - a) + 1) * n, span2); };
+            auto col_min = [&](int64_t m) { return floor_div((2 * (m - a) + 60) * n, span2); };
+            // (columns meeting a part that could not be read: "--" as those before `from` - never drawn as silence; the
+            // runs themselves not read: every column)
+            std::vector<std::vector<uint8_t>> unr(NL, std::vector<uint8_t>(static_cast<size_t>(n), ok_runs ? 0 : 1));
+            auto unread = [&](size_t li, int64_t x, int64_t y) {
+                const int64_t c0 = std::max<int64_t>(0, floor_div((x - a) * n, b - a)), c1 = std::min<int64_t>(n - 1, floor_div((y - 1 - a) * n, b - a));
+                for (int64_t c = c0; c <= c1; c++) unr[li][static_cast<size_t>(c)] = 1;
+            };
+            // (fix round 1, A3: a span whose lanes are not known - the rebuild could not read it, or has not got there
+            // yet - is unknown in every lane)
+            lane_unknown_each(a, b, [&](int64_t x, int64_t y) {
+                ok = false;
+                for (size_t li = 0; li < NL; li++) unread(li, x, y);
+            });
+            rd_begin(ACT_READ_MAX);
+            const int64_t afrom = fr < b ? lane_heard(ptrs, fr, b, fine, [&](size_t li, int64_t s) {
+                const int64_t c = col_sec(s);
+                if (c >= 0 && c < n) cnt[li][static_cast<size_t>(c)] += 1;
+            }, [&](size_t li, int64_t m, int non) {
+                const int64_t c = col_min(m);
+                if (c >= 0 && c < n) cnt[li][static_cast<size_t>(c)] += non;
+            }, &fl, unread) : fr;
+            if (rd_end() || afrom > fr) cut = true;
+            fr = std::max(fr, afrom);
+            if (fl & 2) ok = false;
+            for (size_t li = 0; li < NL; li++) {
+                std::string& h = acts[k][li];
+                h.reserve(static_cast<size_t>(n) * 2);
+                for (int i = 0; i < n; i++) {
+                    if (a + i * w < static_cast<double>(fr) || unr[li][static_cast<size_t>(i)]) {
+                        h += "--";
+                        continue;
+                    }
+                    const int v = static_cast<int>(std::lround(255.0 * std::clamp(cnt[li][static_cast<size_t>(i)] / w, 0.0, 1.0)));
+                    h += HX[v >> 4];
+                    h += HX[v & 15];
                 }
-                const int v = static_cast<int>(std::lround(255.0 * std::clamp(c[static_cast<size_t>(i)] / w, 0.0, 1.0)));
-                h += HX[v >> 4];
-                h += HX[v & 15];
             }
-            return h;
+            unrs[k] = std::move(unr);
+            sfrom[k] = fr;
+            for (const auto& t : ivs) {
+                sgroups[k].emplace_back();
+                for (const auto& [tr, iv] : t)
+                    for (const auto& [x, y] : iv) sgroups[k].back().push_back({tr, x, y});
+            }
         };
+        std::vector<uint8_t> done;
+        seg_each(segs, ACT_READ_MAX, seg_act, &done);
+        for (size_t k = 0; k < NS; k++)
+            if (!done[k]) {
+                // (not reached within the bound: not known)
+                cut = true;
+                for (size_t li = 0; li < NL; li++) acts[k][li].assign(static_cast<size_t>(cn(k)) * 2, '-');
+                unrs[k].assign(NL, std::vector<uint8_t>(static_cast<size_t>(cn(k)), 1));
+                sfrom[k] = segs[k].b;
+                sgroups[k].assign(NL, {});
+            }
+        // (the lanes' bearings) per lane and column the dominant bearing: the peak of the lane's BRG_HIST_Q of the
+        // segment with a row a column (in frame pkf), from its cells; "---" where nothing was heard or it is not known
+        // (before the histogram's `from`, a column "--" in act) - newest segment first, each lane within one
+        // LANE_READ_MAX (its own BRG_HIST_Q's bound: the same answer as its segmented BRG_HIST_Q)
+        if (pkf >= 0) {
+            struct Reset {
+                Worker* w;
+                ~Reset() {
+                    w->rd_cap_ = INT64_MAX;
+                    w->capq_ = nullptr;
+                }
+            } reset{this};
+            // (lane by lane, each lane's segments newest first: a lane's archive blocks decoded once - the memo's)
+            std::vector<int64_t> spent(NL, 0);
+            for (size_t li = 0; li < NL; li++) {
+                if (pkl >= 0 && order[li] != pkl) continue;   // (one lane's asked: the others carry no "pk")
+                for (size_t k = NS; k-- > 0;) {
+                    const int64_t a = segs[k].a, b = segs[k].b;
+                    const int n = cn(k);
+                    const double w = static_cast<double>(b - a) / n;
+                    std::string& h = pks[k][li];
+                    CapQ cq;
+                    if (done[k] && spent[li] < LANE_READ_MAX) {
+                        rd_cap_ = LANE_READ_MAX - spent[li];
+                        const int64_t r0 = rd_total_;
+                        capq_ = &cq;
+                        lane_histogram(req, order[li], a, b, n, pkf);
+                        capq_ = nullptr;
+                        spent[li] += rd_total_ - r0;
+                    }
+                    if (!cq.got || (cq.flags & 16)) cut = true;
+                    h.reserve(static_cast<size_t>(n) * 3);
+                    for (int i = 0; i < n; i++) {
+                        const size_t r = static_cast<size_t>(n - 1 - i);
+                        int best = -1;
+                        float bv = 0;
+                        if (cq.got && cq.cell.size() == static_cast<size_t>(n) * BINS && !(a + i * w < static_cast<double>(cq.from)) && !unrs[k][li][static_cast<size_t>(i)])
+                            for (int x = 0; x < BINS; x++) {
+                                const float v = cq.cell[r * BINS + static_cast<size_t>(x)];
+                                if (v > bv) bv = v, best = x;
+                            }
+                        if (best < 0) {
+                            h += "---";
+                            continue;
+                        }
+                        h += HX[(best >> 8) & 15];
+                        h += HX[(best >> 4) & 15];
+                        h += HX[best & 15];
+                    }
+                }
+            }
+        }
+        // (a segment computed a column a second: its columns repeated to n)
+        for (size_t k = 0; k < NS; k++) {
+            const size_t m = static_cast<size_t>(cn(k)), n = static_cast<size_t>(segs[k].n);
+            if (m == n) continue;
+            for (size_t li = 0; li < NL; li++) {
+                acts[k][li] = seg_expand_cols(acts[k][li], m, n, 2);
+                if (pkf >= 0) pks[k][li] = seg_expand_cols(pks[k][li], m, n, 3);
+                std::vector<uint8_t> e(n);
+                for (size_t i = 0; i < n && unrs[k][li].size() == m; i++) e[i] = unrs[k][li][src_row(i, m, n)];
+                unrs[k][li].swap(e);
+            }
+        }
         // each lane's object up to its "aud"
         std::vector<std::string> parts;
+        std::vector<std::vector<uint8_t>> unr_all(NL);
         size_t nb = 0;
-        for (size_t i = 0; i < order.size(); i++) {
+        for (size_t i = 0; i < NL; i++) {
             const int v = order[i];
             std::ostringstream o;
             if (v >= 0) {
@@ -5982,17 +6269,37 @@ struct Worker {
                 fb = false;
                 nb++;
             }
-            o << "],\"act\":\"" << hex(cnt[i], unr[i]) << "\"";
+            o << "],\"act\":\"";
+            for (size_t k = 0; k < NS; k++) o << acts[k][i];
+            o << "\"";
+            if (pkf >= 0 && (pkl < 0 || v == pkl)) {
+                o << ",\"pk\":\"";
+                for (size_t k = 0; k < NS; k++) o << pks[k][i];
+                o << "\"";
+            }
             parts.push_back(o.str());
+            for (size_t k = 0; k < NS; k++) unr_all[i].insert(unr_all[i].end(), unrs[k][i].begin(), unrs[k][i].end());
+        }
+        // the answer's head: uniform as before; segmented with its segments ([a, b, n, from])
+        std::ostringstream hd;
+        hd << "{\"brg_hist_lanes\":{\"req\":" << req << ",\"t0\":" << t0 << ",\"t1\":" << t1 << ",\"cols\":" << cols;
+        if (pkf >= 0) hd << ",\"pkf\":" << pkf;
+        if (pkf >= 0 && pkl >= 0) hd << ",\"pkl\":" << pkl;
+        if (segmented) {
+            hd << ",\"seg\":[";
+            for (size_t k = 0; k < NS; k++) hd << (k ? "," : "") << "[" << segs[k].a << "," << segs[k].b << "," << segs[k].n << "," << sfrom[k] << "]";
+            hd << "],\"from\":" << from;
+        } else {
+            hd << ",\"from\":" << sfrom[0];
         }
         // the audio's columns (the reader of the audio store), then the answer
-        auto finish = [req, t0, t1, cols, from, cut, ok, nb, st0, earlier, parts, reply, unr](bool have, std::vector<std::string> aud) {
+        auto finish = [head = hd.str(), cut, ok, nb, st0, earlier, parts, reply, unr = std::move(unr_all)](bool have, std::vector<std::string> aud) {
             // (the columns not known in a lane - not read, not rebuilt - are not known in its audio either)
             for (size_t i = 0; i < aud.size() && i < unr.size(); i++)
                 for (size_t c = 0; c < unr[i].size() && 2 * c + 1 < aud[i].size(); c++)
                     if (unr[i][c]) aud[i][2 * c] = aud[i][2 * c + 1] = '-';
             std::ostringstream o;
-            o << "{\"brg_hist_lanes\":{\"req\":" << req << ",\"t0\":" << t0 << ",\"t1\":" << t1 << ",\"cols\":" << cols << ",\"from\":" << from << ",\"lanes\":[";
+            o << head << ",\"lanes\":[";
             const size_t nl = parts.size() - (earlier ? 1 : 0);
             for (size_t i = 0; i < nl; i++) {
                 o << (i ? "," : "") << parts[i];
@@ -6008,13 +6315,52 @@ struct Worker {
             o << ",\"blocks\":" << nb << ",\"cut\":" << (cut ? "true" : "false") << ",\"ok\":" << (ok ? "true" : "false") << ",\"ms\":" << steady_ms() - st0 << "}}";
             reply(o.str(), false);
         };
-        std::vector<std::vector<baud::LanePiece>> groups;
-        for (const auto& t : ivs) {
-            groups.emplace_back();
-            for (const auto& [tr, iv] : t)
-                for (const auto& [a, b] : iv) groups.back().push_back({tr, a, b});
+        if (!segmented) {
+            if (!baud::lane_audio(t0, t1, cols, sfrom[0], std::move(sgroups[0]), finish, page)) finish(false, {});
+            return;
         }
-        if (!baud::lane_audio(t0, t1, cols, from, std::move(groups), finish, page)) finish(false, {});
+        // segmented: one audio question per segment (each its own place in the audio reader's queue: the page's serial
+        // with the segment's index - a newer question of the page replaces the waiting ones of the same index); the answer
+        // when the last is in, and only if no newer BRG_HIST_LANES of the page came meanwhile (its answer would be stale)
+        struct Join {
+            std::mutex mu;
+            size_t left = 0;
+            bool have = false;
+            std::vector<std::vector<std::string>> per;   // segment -> lane -> hex
+        };
+        auto J = std::make_shared<Join>();
+        J->left = NS;
+        J->per.resize(NS);
+        std::vector<int> ns(NS), ms(NS);
+        for (size_t k = 0; k < NS; k++) ns[k] = segs[k].n, ms[k] = cn(k);
+        auto fin = std::make_shared<decltype(finish)>(std::move(finish));
+        auto seg_done = [J, fin, ns, ms, NL, gen, page](size_t k, bool have, std::vector<std::string> aud) {
+            bool last = false;
+            {
+                std::lock_guard<std::mutex> lk(J->mu);
+                if (have) J->have = true;
+                if (!have || aud.size() != NL) aud.assign(NL, std::string(static_cast<size_t>(ns[k]) * 2, '-'));
+                else
+                    for (auto& x : aud) x = seg_expand_cols(x, static_cast<size_t>(ms[k]), static_cast<size_t>(ns[k]), 2);
+                J->per[k] = std::move(aud);
+                last = --J->left == 0;
+            }
+            if (!last || lane_gen_now(page) != gen) return;
+            std::vector<std::string> all(NL);
+            for (size_t k2 = 0; k2 < J->per.size(); k2++)
+                for (size_t li = 0; li < NL; li++) all[li] += J->per[k2][li];
+            (*fin)(J->have, std::move(all));
+        };
+        for (size_t k = 0; k < NS; k++) {
+            if (!done[k]) {
+                seg_done(k, false, {});
+                continue;
+            }
+            const uint64_t key = (uint64_t{1} << 63) | (page << 9) | k;
+            if (!baud::lane_audio(segs[k].a, segs[k].b, cn(k), sfrom[k], std::move(sgroups[k]), [seg_done, k](bool have, std::vector<std::string> aud) { seg_done(k, have, std::move(aud)); },
+                                  key))
+                seg_done(k, false, {});
+        }
     }
     // BRG_HIST_ACT of a lane (L<vfo>): BRG_HIST_ACT's answer (binary type 12 sub 4) - vfo -1, track 0; 0:0 its runs' span
     std::string lane_activity(uint32_t req, const Subj& s, int64_t t0, int64_t t1, int rows) {
@@ -6191,6 +6537,384 @@ struct Worker {
         else to = edge;
         if (!r.started && !cut && (asc ? to < t : to > t)) to = t;
         return next_json(req, s, -1, 0, t, dir, gap, r, arch_, ok, cut, st0, false, to);
+    }
+
+    // ---- a segmented time axis, heard runs, the lanes' bearings (2026-12-15; docs "A segmented time axis, heard runs,
+    // the lanes' bearings") ----------------------------------------------------------------------------------------
+    // the spans of this store's archive files not readable now (listed so, or failing to open in this question) that
+    // meet [t0, t1) - a part whose rows may be missing; *all: the folder / the store's state not readable (every part)
+    void unread_spans(int64_t t0, int64_t t1, std::vector<std::pair<int64_t, int64_t>>* out, bool* all) {
+        const Seen seen = seen_of(db.db);
+        bool complete = true;
+        std::vector<arch::FileInfo> miss;
+        const std::vector<arch::FileInfo> files = store_files_q(seen, &miss, &complete);
+        if (!complete || seen.store.empty()) *all = true;
+        auto add = [&](const arch::FileInfo& f) {
+            const int64_t a = std::max(t0, f.t0 - 59), b = std::min(t1, f.t1 + 1);
+            if (b > a) out->push_back({a, b});
+        };
+        for (const auto& f : miss) add(f);
+        if (nf_)
+            for (const auto& f : files)
+                if (nf_->bad.count(f.name)) add(f);
+    }
+    // BRG_HIST_RUNS: the stretches of [t0, t1) in which the subject was heard - BRG_HIST_NEXT's "heard" and its joining
+    // rule (two neighbouring heard seconds at most gap apart are one run) - oldest first, [a, b) with n heard seconds.
+    // Read newest first: the subject's heard minutes (as NEXT / ACT read them, the worker's open minute too) within
+    // RUNS_MIN_MAX, then the seconds of the minutes not heard throughout within RUNS_SEC_MAX - res 1. Not within it: the
+    // minutes alone, every second of a heard minute counted heard (res 60). More than mx runs: joined across the
+    // shortest silences - the answer is exactly the one of gap = gap_used. What could not be read: "unk" stretches
+    std::string runs_q(uint32_t req, const Subj& s, int64_t t0, int64_t t1, int64_t gap, int mx) {
+        const int64_t st0 = steady_ms();
+        flush();
+        const NavFiles nfq(this);
+        const XPlugin xp(this, s.plugin, s.kind == 3);
+        constexpr uint64_t ALL60 = (uint64_t{1} << 60) - 1;
+        int vfo = s.kind == 0 ? s.vfo : -1;
+        const int64_t tr = s.kind == 0 ? track_of(s.vfo) : s.kind == 1 || s.kind == 2 ? s.track : 0;
+        bool ok = true, arch_ = false, capped = false, cut = false, all_bad = false;
+        std::vector<std::pair<int64_t, int64_t>> unk;
+        // (the minutes read: track, minute, heard seconds by its rows, the seconds that count - a lane's runs on the
+        // track, a VFO's / track's every second)
+        struct Hm {
+            int64_t tr, m;
+            int non;
+            uint64_t keep;
+        };
+        std::vector<Hm> hm;
+        std::map<int64_t, std::pair<uint64_t, int64_t>> mk;   // minute -> (heard seconds mask, heard count by the rows)
+        int64_t known = t0;   // (from here on the reading is complete; before it: not known - cut)
+        bool exact = false;
+        const int64_t mlo = floor_div(t0, 60) * 60;   // (the minute holding t0)
+        if (db.db && s.kind <= 1 && tr) {
+            int64_t from = 0;
+            rd_begin(RUNS_MIN_MAX);
+            if (!each_heard_min(tr, mlo, t1 - 1, false, [&](int64_t m, int non, bool a) {
+                    arch_ = arch_ || a;
+                    hm.push_back({tr, m, non, ALL60});
+                    return true;
+                }, &from, true))
+                ok = false;
+            if (rd_end()) {
+                cut = true;
+                known = std::min(t1, std::max(t0, floor_div(from + 59, 60) * 60));
+            }
+        } else if (db.db && s.kind == 4) {
+            // (a lane: its runs per track; read newest first in slabs of a day, every track's part of a slab before the
+            // next older one - a cut leaves the newest part whole)
+            const TrackIvs bt = lane_by_track(lane_runs(s.vfo, t0, t1), t0, t1);
+            rd_begin(RUNS_MIN_MAX);
+            constexpr int64_t SL = 86400;
+            for (int64_t hi = t1; hi > t0 && !cut; hi -= SL) {
+                const int64_t lo = std::max(t0, hi - SL);
+                const size_t n0 = hm.size();
+                for (const auto& [ltr, iv] : bt) {
+                    if (!meets_ivs(iv, lo, hi)) continue;
+                    const int64_t a = std::max(lo, iv.front().first), b = std::min(hi, iv.back().second);
+                    if (b <= a) continue;
+                    int64_t from = 0;
+                    if (!each_heard_min(ltr, floor_div(a, 60) * 60, floor_div(b - 1, 60) * 60, false, [&, trk = ltr, ivp = &iv](int64_t m, int non, bool ar) {
+                            arch_ = arch_ || ar;
+                            // (each minute once: in the slab holding its start - the one holding the oldest slab's start
+                            // there too)
+                            if (m < lo && lo > t0) return true;
+                            uint64_t keep = 0;
+                            for (int k = 0; k < 60; k++)
+                                if (m + k >= t0 && m + k < t1 && in_ivs(*ivp, m + k)) keep |= uint64_t{1} << k;
+                            if (keep) hm.push_back({trk, m, non, keep});
+                            return true;
+                        }, &from, true))
+                        ok = false;
+                    if (rd_cut_) break;
+                }
+                if (rd_cut_) {
+                    hm.resize(n0);   // (the slab not read whole: not used)
+                    cut = true;
+                    known = std::min(t1, floor_div(hi + 59, 60) * 60);
+                }
+            }
+            rd_end();
+            lane_unknown_each(t0, t1, [&](int64_t a, int64_t b) {
+                ok = false;
+                unk.push_back({a, b});
+            });
+        }
+        if (db.db && (s.kind <= 1 ? tr != 0 : s.kind == 4)) {
+            // the seconds of the minutes not heard throughout inside the counted part (sec_mask: NEXT's reading)
+            rd_begin(RUNS_SEC_MAX);
+            std::map<int64_t, SecMasks> sms;
+            std::map<int64_t, uint64_t> ex;
+            size_t part = 0;
+            for (const auto& h : hm) part += h.non < 60;
+            bool lim = part > RUNS_PART_MAX;
+            std::vector<int64_t> badm;
+            for (const auto& h : hm) {
+                if (lim) break;
+                uint64_t x = h.keep;
+                if (h.non < 60) {   // (heard throughout: by its count)
+                    bool b = false;
+                    if (!sec_mask(h.tr, h.m, false, sms[h.tr], &x, &b)) {
+                        lim = true;
+                        break;
+                    }
+                    if (b) ok = false;
+                    if (x == 0) badm.push_back(h.m);   // (a heard minute whose seconds are nowhere: not known)
+                    x &= h.keep;
+                }
+                ex[h.m] |= x;
+            }
+            rd_end();
+            exact = !lim;
+            for (const auto& h : hm) {
+                auto& e = mk[h.m];
+                e.first |= exact ? ex[h.m] : h.keep;
+                e.second += h.non;
+            }
+            if (exact)
+                for (int64_t m : badm) {
+                    ok = false;
+                    unk.push_back({m, m + 60});
+                }
+        } else if (db.db && (s.kind == 2 || s.kind == 3)) {
+            // an ID: the seconds with a point of it (any of an X handle's tracks: a second on two tracks once) - first the
+            // pieces' heads (which minutes), then the points within RUNS_SEC_MAX
+            std::vector<int64_t> trs;
+            if (s.kind == 2) trs.push_back(s.track);
+            else trs = x_tracks(s.plugin, s.tid, mlo, t1 - 1, false, &capped);
+            const std::set<std::string> want{s.tid};
+            int64_t from = 0;
+            rd_begin(RUNS_MIN_MAX);
+            std::map<int64_t, int64_t> hc;   // minute -> points by the heads
+            if (!trs.empty() && !each_piece_x(trs, mlo, t1 - 1, &want, [](const bids::DPiece&) { return false; }, [&](const bids::DPiece& p) {
+                    if (p.arch) arch_ = true;
+                    for (const auto& x : p.ids)
+                        if (x.tid == s.tid && x.npts > 0) hc[p.t0] += x.npts;
+                    return true;
+                }, false, &from, false, nullptr))
+                ok = false;
+            if (rd_end()) {
+                cut = true;
+                known = std::min(t1, std::max(t0, floor_div(from + 59, 60) * 60));
+            }
+            std::map<int64_t, uint64_t> ex;
+            bool lim = false;
+            if (!hc.empty()) {
+                rd_begin(RUNS_SEC_MAX);
+                if (!each_piece_x(trs, std::max(mlo, floor_div(known, 60) * 60), t1 - 1, &want, [](const bids::DPiece&) { return true; }, [&](const bids::DPiece& p) {
+                        for (const auto& x : p.ids)
+                            if (x.tid == s.tid)
+                                for (const auto& q : x.pts) ex[p.t0] |= uint64_t{1} << std::clamp(q.sec, 0, 59);
+                        return true;
+                    }, false, nullptr, false, nullptr))
+                    ok = false;
+                lim = rd_end();
+            }
+            exact = !lim;
+            for (const auto& [m, n] : hc) {
+                auto& e = mk[m];
+                e.first = exact ? ex[m] : ALL60;
+                e.second = n;
+            }
+        } else {
+            exact = true;
+        }
+        if (!ok) {
+            unread_spans(t0, t1, &unk, &all_bad);
+            if (all_bad) unk.push_back({t0, t1});
+        }
+        if (cut && known > t0) unk.push_back({t0, known});
+        // the runs at gap (oldest first), the silences between them
+        struct R {
+            int64_t a, last, n;
+        };
+        std::vector<R> rs;
+        for (const auto& [m, e] : mk) {
+            const uint64_t x = e.first;
+            if (!x) continue;
+            for (int k = 0; k < 60; k++) {
+                if (!(x >> k & 1)) continue;
+                const int64_t sec = m + k;
+                if (sec < known || sec >= t1) continue;
+                if (!rs.empty() && sec - rs.back().last <= gap) {
+                    rs.back().last = sec;
+                    rs.back().n++;
+                } else {
+                    rs.push_back({sec, sec, 1});
+                }
+            }
+        }
+        // (res 60: n of a run = its minutes' heard seconds by their rows / heads - not the seconds counted)
+        if (!exact)
+            for (auto& r : rs) {
+                r.n = 0;
+                for (auto it = mk.lower_bound(floor_div(r.a, 60) * 60); it != mk.end() && it->first <= r.last; ++it) r.n += it->second.second;
+            }
+        const size_t total = rs.size();
+        int64_t gap_used = gap;
+        if (rs.size() > static_cast<size_t>(mx)) {
+            std::vector<int64_t> sil;
+            sil.reserve(rs.size());
+            for (size_t i = 1; i < rs.size(); i++) sil.push_back(rs[i].a - rs[i - 1].last);
+            std::nth_element(sil.begin(), sil.begin() + (mx - 1), sil.end(), std::greater<int64_t>());
+            gap_used = std::max(gap, sil[static_cast<size_t>(mx - 1)]);
+            std::vector<R> o;
+            for (const auto& r : rs) {
+                if (!o.empty() && r.a - o.back().last <= gap_used) {
+                    o.back().last = r.last;
+                    o.back().n += r.n;
+                } else {
+                    o.push_back(r);
+                }
+            }
+            rs.swap(o);
+        }
+        // the unknown stretches merged, oldest first
+        std::sort(unk.begin(), unk.end());
+        std::vector<std::pair<int64_t, int64_t>> um;
+        for (const auto& [a, b] : unk) {
+            const int64_t x = std::max(a, t0), y = std::min(b, t1);
+            if (y <= x) continue;
+            if (!um.empty() && x <= um.back().second) um.back().second = std::max(um.back().second, y);
+            else um.push_back({x, y});
+        }
+        std::ostringstream o;
+        o << "{\"brg_hist_runs\":{\"req\":" << req << ",\"h\":\"" << json_escape(s.text) << "\",\"vfo\":" << vfo << ",\"track\":" << tr << ",\"t0\":" << t0
+          << ",\"t1\":" << t1 << ",\"gap\":" << gap << ",\"gap_used\":" << gap_used << ",\"res\":" << (exact ? 1 : 60) << ",\"n\":" << rs.size()
+          << ",\"total\":" << total << ",\"runs\":[";
+        for (size_t i = 0; i < rs.size(); i++) o << (i ? "," : "") << "[" << rs[i].a << "," << rs[i].last + 1 << "," << rs[i].n << "]";
+        o << "],\"unk\":[";
+        for (size_t i = 0; i < um.size(); i++) o << (i ? "," : "") << "[" << um[i].first << "," << um[i].second << "]";
+        o << "],\"ok\":" << (ok ? "true" : "false") << ",\"cut\":" << (cut ? "true" : "false");
+        if (s.kind == 3) o << ",\"cut_cap\":" << (capped ? "true" : "false");
+        o << ",\"arch\":" << (arch_ ? "true" : "false") << ",\"ms\":" << steady_ms() - st0 << "}}";
+        return o.str();
+    }
+    // a segmented question's segments read newest first within ONE read bound (bound: the form's own per-question
+    // limit; INT64_MAX - a form without one - none): f(segment index) answers a segment as its uniform question would.
+    // false from want(k): the bound was spent before segment k (not answered)
+    template <typename F> void seg_each(const std::vector<Seg>& segs, int64_t bound, F f, std::vector<uint8_t>* done) {
+        struct Reset {
+            Worker* w;
+            ~Reset() { w->rd_cap_ = INT64_MAX; }
+        } reset{this};
+        done->assign(segs.size(), 0);
+        int64_t spent = 0;
+        for (size_t k = segs.size(); k-- > 0;) {
+            if (bound != INT64_MAX && spent >= bound) continue;
+            rd_cap_ = bound == INT64_MAX ? INT64_MAX : bound - spent;
+            const int64_t r0 = rd_total_;
+            f(k);
+            spent += rd_total_ - r0;
+            (*done)[k] = 1;
+        }
+    }
+    // a segmented BRG_HIST_Q / _IDT (binary type 12 sub 5): u32 12, u32 5, u32 req, u32 form (1 Q, 3 IDT), u32 segments,
+    // u32 rows (all segments'), u32 flags (1: a segment not answered - the bound spent), u32 0; then per segment, oldest
+    // first: f64 a, f64 b, u32 n, u32 len, then len bytes - the uniform answer of [a, b) with n rows, byte for byte
+    // (len 0: not answered - not known)
+    // (a segment finer than the stored second - n > b - a rows: the rows repeat the second's value, never
+    // interpolated) row r of n (0 the newest) shows the second of row src_row(r) of the b - a rows of a second each:
+    // the one holding the row's middle
+    static size_t src_row(size_t r, size_t m, size_t n) { return std::min(m - 1, static_cast<size_t>((2 * r + 1) * m / (2 * n))); }
+    // a uniform answer of m rows (one a second) as n rows: BRG_HIST_Q (sub 1) - the cells, watched, heard, snr and the
+    // trailer's coverage row by row; the header's rows n; the marginal and the scale as computed (the seconds' own) -
+    // and BRG_HIST_IDT (sub 3) - each trace's bearings and weights. Anything else (a refusal) as it is
+    static std::string seg_expand(const std::string& u, size_t m, size_t n) {
+        auto u32 = [&](size_t o) {
+            uint32_t v = 0;
+            if (o + 4 <= u.size()) memcpy(&v, u.data() + o, 4);
+            return v;
+        };
+        if (m == 0 || n <= m || u.size() < 64 || u32(0) != BRG_HIST_BIN_TYPE || u32(40) != m) return u;
+        std::string o;
+        auto rows_of = [&](size_t at, size_t w) {   // m rows of w bytes at u[at] -> n rows
+            for (size_t r = 0; r < n; r++) o.append(u, at + src_row(r, m, n) * w, w);
+        };
+        auto set_rows = [&] {
+            const uint32_t nn = static_cast<uint32_t>(n);
+            memcpy(&o[40], &nn, 4);
+        };
+        if (u32(4) == 1) {
+            // 60 header, m x BINS cells, m watched, m heard, m snr, BINS f32 marginal, trailer 28 + m coverage [+ 12]
+            const size_t cells = 60, mon = cells + m * BINS, onn = mon + m, snr = onn + m, marg = snr + m, tr = marg + BINS * 4, cov = tr + 28, end = cov + m;
+            if (u.size() != end && u.size() != end + 12) return u;
+            o.assign(u, 0, 60);
+            set_rows();
+            rows_of(cells, BINS);
+            rows_of(mon, 1);
+            rows_of(onn, 1);
+            rows_of(snr, 1);
+            o.append(u, marg, cov - marg);
+            rows_of(cov, 1);
+            o.append(u, end, std::string::npos);
+            return o;
+        }
+        if (u32(4) == 3) {
+            // 64 header; per trace: u16 + its handle, u16 + its text (or frequency), m u16 bearings, m u8 weights
+            o.assign(u, 0, 64);
+            set_rows();
+            size_t p = 64;
+            for (uint32_t i = 0; i < u32(48); i++) {
+                for (int k = 0; k < 2; k++) {
+                    if (p + 2 > u.size()) return u;
+                    uint16_t l = 0;
+                    memcpy(&l, u.data() + p, 2);
+                    if (p + 2 + l > u.size()) return u;
+                    o.append(u, p, 2 + static_cast<size_t>(l));
+                    p += 2 + static_cast<size_t>(l);
+                }
+                if (p + m * 3 > u.size()) return u;
+                rows_of(p, 2);
+                rows_of(p + m * 2, 1);
+                p += m * 3;
+            }
+            return p == u.size() ? o : u;
+        }
+        return u;
+    }
+    // a column array (oldest first, w characters a column) of m columns as n (LANES: one column a second -> n)
+    static std::string seg_expand_cols(const std::string& h, size_t m, size_t n, size_t w) {
+        if (n <= m || h.size() != m * w) return h;
+        std::string o;
+        o.reserve(n * w);
+        for (size_t i = 0; i < n; i++) o.append(h, src_row(i, m, n) * w, w);
+        return o;
+    }
+    template <typename F> std::string seg_bin(uint32_t req, uint32_t form, const std::vector<Seg>& segs, int64_t bound, F f) {
+        const ArchMemoOn memo;   // (the archive's blocks read once over the segments)
+        std::vector<std::string> ans(segs.size());
+        std::vector<uint8_t> done;
+        seg_each(segs, bound, [&](size_t k) {
+            const Seg& g = segs[k];
+            const int64_t secs = g.b - g.a;
+            if (g.n > secs) ans[k] = seg_expand(f(g.a, g.b, static_cast<int>(secs)), static_cast<size_t>(secs), static_cast<size_t>(g.n));
+            else ans[k] = f(g.a, g.b, g.n);
+        }, &done);
+        uint32_t flags = 0, rows = 0;
+        size_t bytes = 32;
+        for (size_t k = 0; k < segs.size(); k++) {
+            if (!done[k]) flags |= 1;
+            rows += static_cast<uint32_t>(segs[k].n);
+            bytes += 24 + ans[k].size();
+        }
+        std::string m;
+        m.reserve(bytes);
+        put<uint32_t>(m, BRG_HIST_BIN_TYPE);
+        put<uint32_t>(m, 5);
+        put<uint32_t>(m, req);
+        put<uint32_t>(m, form);
+        put<uint32_t>(m, static_cast<uint32_t>(segs.size()));
+        put<uint32_t>(m, rows);
+        put<uint32_t>(m, flags);
+        put<uint32_t>(m, 0);
+        for (size_t k = 0; k < segs.size(); k++) {
+            put<double>(m, static_cast<double>(segs[k].a));
+            put<double>(m, static_cast<double>(segs[k].b));
+            put<uint32_t>(m, static_cast<uint32_t>(segs[k].n));
+            put<uint32_t>(m, static_cast<uint32_t>(ans[k].size()));
+            m += ans[k];
+        }
+        return m;
     }
     // BRG_HIST_IDQ / _IDT of a lane (L<vfo>): the IDs whose points lie inside the lane's runs in [t0, t1), one entry per
     // (plugin, ID text) - "h" its X handle (a pick follows it everywhere), "hs" its handles on the lane's tracks. Every
@@ -6436,15 +7160,17 @@ struct Worker {
     // first, then the store's - each to f (false: stop). The histogram's and the
     // lobe's reading. false: an archive could not be read (its rows are missing)
     // (this thread is the store's only deleter: the state read here holds for the whole reading)
-    template <typename F> bool each_sec(int64_t tr, int64_t lo, int64_t hi, bool frames_only, F f) {
+    // (head, 2026-12-15: the archives' rows without their lobes - arch::decode_secs_head: the same rows, the same blocks
+    // read or refused; the store's rows as ever)
+    template <typename F> bool each_sec(int64_t tr, int64_t lo, int64_t hi, bool frames_only, F f, bool head = false) {
         bool stopped = false;
         const Seen seen = seen_of(db.db);
-        const bool ok = arch_each<arch::SecRow>(arch::T_SECS, tr, lo, hi, arch::decode_secs, [&](const arch::SecRow& x) {
+        const bool ok = arch_each<arch::SecRow>(arch::T_SECS, tr, lo, hi, head ? arch::decode_secs_head : arch::decode_secs, [&](const arch::SecRow& x) {
             if (frames_only && !x.nf) return true;
             if (f(x)) return true;
             stopped = true;
             return false;
-        }, seen);
+        }, seen, head ? 1 : 0);
         if (!stopped) live_secs(tr, lo, hi, frames_only, f);
         return ok;
     }
@@ -6457,7 +7183,7 @@ struct Worker {
             if (f(x)) return true;
             stopped = true;
             return false;
-        }, seen);
+        }, seen, frames);
         if (!stopped) live_mins(tr, lo, hi, f, frames);
         return ok;
     }
@@ -9498,6 +10224,9 @@ std::string status_message() {
     // rebuilt; play - BRG_HIST_ATS and the moment answers' "pos" - with the store open
     if (g_lanes_ready.load() && g_db_ready.load()) o << ",\"lanes\":1";
     if (g_db_ready.load()) o << ",\"play\":1";
+    // (2026-12-15) axis - BRG_HIST_RUNS, the segmented time axis of BRG_HIST_Q / _IDT / _LANES, LANES' "pk" - with the
+    // store open (a lane's forms need "lanes" too)
+    if (g_db_ready.load()) o << ",\"axis\":1";
     // the earlier frequencies' list: its version (BRG_HIST_TRACKS answers the list; a page asks again when this moves)
     tk_refresh_locked();
     o << ",\"tracks_ver\":" << S.tk_ver;
@@ -9529,7 +10258,10 @@ constexpr int Q_LANE = Q_ID + 1;   // (lanes by decimator) the slot of a questio
 // slot: the VFO, or Q_VFOS for a question by track (an earlier frequency: one queued per page and kind, whatever track),
 // Q_ID for one by an ID's handle (I or X) and BRG_HIST_IDW
 // (2026-12-15) 7 BRG_HIST_LANES, 8 BRG_HIST_ATS; slot Q_LANE: a lane's (L<vfo>) - per page <= 9 x 19 queued
-constexpr int Q_KINDS = 9;
+// (2026-12-15, a segmented time axis) 10 BRG_HIST_RUNS (the subject's slot, as NEXT / ACT; 9 is kept for the bearing
+// audio's envelope of a lane, branch tl-wave); a segmented BRG_HIST_Q /
+// _IDT / _LANES takes its uniform form's kind and slot - one replaces the other - per page <= 11 x 19 queued
+constexpr int Q_KINDS = 11;
 bool post_question(uint64_t page, int kind, int slot, std::function<void()> f) {
     if (slot < 0 || slot > Q_LANE || kind < 0 || kind >= Q_KINDS) return false;   // (no such VFO: refused - the bound per page holds whatever the numbers)
     if (!page) {
@@ -9605,6 +10337,16 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             if (!(v[i] >= '0' && v[i] <= '9') && !(neg && i == 0 && v[i] == '-' && v.size() > 1)) return false;
         return true;
     };
+    // (2026-12-15) epoch seconds: <= 12 digits with an optional fraction of 1-9 digits, floored
+    auto epoch_s = [&](const std::string& ts, int64_t* out) {
+        const size_t dot = ts.find('.');
+        const std::string ti = ts.substr(0, dot);
+        if (!digits(ti, false) || ti.size() > 12 ||
+            (dot != std::string::npos && (dot + 1 >= ts.size() || ts.size() - dot - 1 > 9 || ts.find_first_not_of("0123456789", dot + 1) != std::string::npos)))
+            return false;
+        *out = std::stoll(ti);
+        return true;
+    };
     // (the IDs' questions: the subject as digits only - a VFO number or T + digits: no space, no sign)
     auto strict_who = [&](const std::string& v) { return !v.empty() && (v[0] == 'T' ? digits(v.substr(1), false) : digits(v, false)); };
     // (times: |t| <= 2^53 - beyond it a question is malformed, every form: no arithmetic on them can overflow)
@@ -9625,7 +10367,128 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
         const int n = std::stoi(v.substr(1));
         return n < Q_VFOS ? n : -3;
     };
+    // (a segmented time axis, 2026-12-15) S<a>_<b>_<n>,<a>_<b>_<n>,.. - in place of <t0>, with "S" in place of <t1>:
+    // 1..SEG_MAX segments [a, b) s (digits, <= 12 each, a < b) of n rows (1-4 digits, >= 1), in order, not overlapping
+    // (b <= the next a); *total: the rows of all. Read character by character, bounded before anything is kept
+    auto seglist = [](const std::string& v, std::vector<Worker::Seg>* out, int64_t* total) {
+        out->clear();
+        *total = 0;
+        if (v.size() < 6 || v.size() > 1 + SEG_MAX * 32 || v[0] != 'S') return false;
+        size_t p = 1;
+        for (;;) {
+            if (out->size() >= SEG_MAX) return false;
+            int64_t x[3];
+            for (int k = 0; k < 3; k++) {
+                const size_t q0 = p;
+                int64_t val = 0;
+                while (p < v.size() && v[p] >= '0' && v[p] <= '9' && p - q0 < 12) val = val * 10 + (v[p++] - '0');
+                const size_t len = p - q0;
+                if (len == 0 || len > (k == 2 ? 4u : 12u) || (p < v.size() && v[p] >= '0' && v[p] <= '9')) return false;
+                x[k] = val;
+                if (k < 2) {
+                    if (p >= v.size() || v[p] != '_') return false;
+                    p++;
+                }
+            }
+            if (x[1] <= x[0] || x[2] < 1 || (!out->empty() && x[0] < out->back().b)) return false;
+            out->push_back({x[0], x[1], static_cast<int>(x[2])});
+            *total += x[2];
+            if (p == v.size()) break;
+            if (v[p] != ',' || p + 1 == v.size()) return false;
+            p++;
+        }
+        return true;
+    };
     try {
+        // (a segmented time axis, 2026-12-15) BRG_HIST_Q / _IDT with a segment list: each segment answered as the
+        // uniform question of [a, b) with n rows - binary type 12 sub 5 (seg_bin); every field else as the uniform form
+        if ((cmd.rfind("BRG_HIST_Q:", 0) == 0 || cmd.rfind("BRG_HIST_IDT:", 0) == 0) && cmd.size() <= 64 * 1024) {
+            const bool q = cmd[9] == 'Q';
+            const std::vector<std::string> a = split(q ? 11 : 13);
+            if (a.size() > 3 && !a[2].empty() && a[2][0] == 'S') {
+                std::vector<Worker::Seg> segs;
+                int64_t total = 0;
+                if (!digits(a[0], false) || a[0].size() > 10 || a[3] != "S" || !seglist(a[2], &segs, &total)) return false;
+                const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
+                const int64_t t0 = segs.front().a, t1 = segs.back().b;
+                const std::string& sj = a[1];
+                const int ln = lane_of(sj);
+                if (q) {
+                    // BRG_HIST_Q:<req>:<subject>:S<segments>:S:<rows>[:<frame>]
+                    if (a.size() < 5 || a.size() > 6 || !digits(a[4], false) || a[4].size() > 4 || (a.size() > 5 && (!digits(a[5], false) || a[5].size() > 1))) return false;
+                    const int rows = std::stoi(a[4]), frame = a.size() > 5 ? std::stoi(a[5]) : 0;
+                    if (rows != total || rows < 1 || rows > 2000 || frame < 0 || frame > 4 || !sane(t0, t1)) return false;
+                    if (!sj.empty() && (sj[0] == 'I' || sj[0] == 'X')) {
+                        int64_t tr = 0;
+                        std::string tid, plugin;
+                        const bool x = sj[0] == 'X';
+                        if (!(x ? bids::parse_xhandle(sj, &plugin, &tid) : bids::parse_handle(sj, &tr, &tid))) return false;
+                        if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_Q", "an ID's history: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+                        return post_question(page, 0, Q_ID, [=] {
+                            if (!g_worker) return;
+                            reply(g_worker->seg_bin(req, 1, segs, ID_READ_MAX, [&](int64_t sa, int64_t sb, int n) {
+                                return x ? g_worker->x_hist(req, plugin, tid, sa, sb, n, frame) : g_worker->id_hist(req, tr, tid, sa, sb, n, frame);
+                            }), true);
+                        });
+                    }
+                    if (t1 - t0 > 400LL * 86400) return false;
+                    if (ln == -2) return false;
+                    if (ln >= 0)
+                        return post_question(page, 0, Q_LANE, [=] {
+                            if (g_worker)
+                                reply(g_worker->seg_bin(req, 1, segs, LANE_READ_MAX, [&](int64_t sa, int64_t sb, int n) { return g_worker->histogram(req, -1, sa, sb, n, frame, 0, ln); }), true);
+                        });
+                    int vfo = 0;
+                    int64_t track = 0;
+                    if (!strict_who(sj) || !who(sj, &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS))) return false;
+                    return post_question(page, 0, track ? Q_VFOS : vfo, [=] {
+                        if (g_worker)
+                            reply(g_worker->seg_bin(req, 1, segs, INT64_MAX, [&](int64_t sa, int64_t sb, int n) { return g_worker->histogram(req, vfo, sa, sb, n, frame, track); }), true);
+                    });
+                }
+                // BRG_HIST_IDT:<req>:<subject>:S<segments>:S:<rows>:<frame>:<max>[:<handle>,<handle>..] (X: no handle list)
+                if (a.size() < 7 || a.size() > 8 || !digits(a[4], false) || a[4].size() > 4 || !digits(a[5], false) || a[5].size() > 1 || !digits(a[6], false) || a[6].size() > 2)
+                    return false;
+                const int rows = std::stoi(a[4]), frame = std::stoi(a[5]), mx = std::stoi(a[6]);
+                if (rows != total || rows < 1 || rows > 2000 || frame < 0 || frame > 4 || mx < 1 || mx > 64 || !sane(t0, t1)) return false;
+                if (!sj.empty() && sj[0] == 'X') {
+                    std::string plugin, tid;
+                    if (a.size() != 7 || !bids::parse_xhandle(sj, &plugin, &tid)) return false;
+                    if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+                    return post_question(page, 3, Q_ID, [=] {
+                        if (g_worker)
+                            reply(g_worker->seg_bin(req, 3, segs, ID_READ_MAX, [&](int64_t sa, int64_t sb, int n) { return g_worker->ids_traces_x(req, plugin, tid, sa, sb, n, frame, mx); }), true);
+                    });
+                }
+                if (ln == -2) return false;
+                int vfo = 0;
+                int64_t track = 0;
+                if (ln == -1 && (!strict_who(sj) || !who(sj, &vfo, &track) || (!track && (vfo < 0 || vfo >= Q_VFOS)))) return false;
+                std::vector<std::string> hs;
+                if (a.size() > 7) {
+                    if (a[7].size() > 64 * 600) return false;
+                    size_t p0 = 0;
+                    while (p0 <= a[7].size() && hs.size() <= 64) {
+                        const size_t c = a[7].find(',', p0);
+                        hs.push_back(a[7].substr(p0, c == std::string::npos ? std::string::npos : c - p0));
+                        if (c == std::string::npos) break;
+                        p0 = c + 1;
+                    }
+                    if (hs.size() > 64) return false;
+                }
+                if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+                if (ln == -3) return refuse(req, "BRG_HIST_IDT", "no such VFO: " + sj);
+                if (ln >= 0)
+                    return post_question(page, 3, Q_LANE, [=] {
+                        if (g_worker)
+                            reply(g_worker->seg_bin(req, 3, segs, ID_READ_MAX, [&](int64_t sa, int64_t sb, int n) { return g_worker->lane_ids(req, ln, sa, sb, frame, true, n, mx, "", hs); }), true);
+                    });
+                return post_question(page, 3, track ? Q_VFOS : vfo, [=] {
+                    if (g_worker)
+                        reply(g_worker->seg_bin(req, 3, segs, ID_READ_MAX, [&](int64_t sa, int64_t sb, int n) { return g_worker->ids_traces(req, vfo, track, sa, sb, n, frame, mx, hs); }), true);
+                });
+            }
+        }
         // IDs in the history: a question about one ID (BRG_HIST_Q / BRG_HIST_AT with its handle I<track>.<hex>)
         // (an ID on every frequency: the handle X<plugin>.<hex> - the ID on every track it was heard on)
         if ((cmd.rfind("BRG_HIST_Q:", 0) == 0 || cmd.rfind("BRG_HIST_AT:", 0) == 0) && (cmd.find(":I") != std::string::npos || cmd.find(":X") != std::string::npos)) {
@@ -9779,7 +10642,31 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             // BRG_HIST_LANES:<req>:<t0 s>:<t1 s>:<cols 16..2000> - which decimator recorded which frequency when (t0 / t1:
             // digits with an optional fraction - floored)
             const std::vector<std::string> a = split(15);
-            if (a.size() != 4 || !digits(a[0], false) || !digits(a[3], false) || a[3].size() > 4) return false;
+            // (the lanes' bearings, 2026-12-15) an optional 5th field P<frame 0..4>: each lane's "pk" in that frame; (a
+            // segmented time axis) S<segments>:S in place of <t0>:<t1>, cols = the segments' columns (1..2000)
+            if ((a.size() != 4 && a.size() != 5) || !digits(a[0], false) || !digits(a[3], false) || a[3].size() > 4) return false;
+            // (P<frame>.<vfo>: that lane's only - a fourth of the cost)
+            int pkf = -1, pkl = -1;
+            if (a.size() == 5) {
+                const std::string& pf = a[4];
+                if (pf.size() < 2 || pf[0] != 'P' || pf[1] < '0' || pf[1] > '4') return false;
+                pkf = pf[1] - '0';
+                if (pf.size() > 2) {
+                    if (pf[2] != '.' || !digits(pf.substr(3), false) || pf.size() > 5) return false;
+                    pkl = std::stoi(pf.substr(3));
+                    if (pkl >= Q_VFOS) return false;
+                }
+            }
+            if (!a[1].empty() && a[1][0] == 'S') {
+                std::vector<Worker::Seg> segs;
+                int64_t total = 0;
+                if (cmd.size() > 64 * 1024 || a[0].size() > 10 || a[2] != "S" || !seglist(a[1], &segs, &total)) return false;
+                const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
+                const int cols = std::stoi(a[3]);
+                if (cols != total || cols < 1 || cols > 2000) return false;
+                if (segs.back().b - segs.front().a > 400LL * 86400) return refuse(req, "BRG_HIST_LANES", "lanes: at most 400 days a question");
+                return post_question(page, 7, Q_LANE, [=] { if (g_worker) g_worker->lanes_qs(req, segs, true, pkf, pkl, reply, page); });
+            }
             int64_t tt[2];
             for (int i = 0; i < 2; i++) {
                 const std::string& ts = a[1 + i];
@@ -9795,7 +10682,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const int64_t t0 = tt[0], t1 = tt[1];
             if (cols < 16 || cols > 2000 || t1 <= t0) return false;
             if (t1 - t0 > 400LL * 86400) return refuse(req, "BRG_HIST_LANES", "lanes: at most 400 days a question");
-            return post_question(page, 7, Q_LANE, [=] { if (g_worker) g_worker->lanes_q(req, t0, t1, cols, reply, page); });
+            return post_question(page, 7, Q_LANE, [=] { if (g_worker) g_worker->lanes_q(req, t0, t1, cols, reply, page, pkf, pkl); });
         }
         if (cmd.rfind("BRG_HIST_ATS:", 0) == 0) {
             // BRG_HIST_ATS:<req>:<subject>:<t0 s>:<t1 s>[:<frame>] - every stored second's moment answer (a window to play)
@@ -9857,6 +10744,23 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             if (sk == 0 || rows < 1 || rows > 2000 || (t1 <= t0 && !(t0 == 0 && t1 == 0))) return false;
             if (sk == 2) return refuse(req, "BRG_HIST_ACT", "no such VFO: " + a[1]);
             return post_question(page, 6, slot_of(s), [=] { if (g_worker) reply(g_worker->activity(req, s, t0, t1, rows), true); });
+        }
+        if (cmd.rfind("BRG_HIST_RUNS:", 0) == 0) {
+            // BRG_HIST_RUNS:<req>:<subject>:<t0 s>:<t1 s>:<gap 1..86400>:<max 1..400> - the heard runs of [t0, t1) (t0 / t1:
+            // digits with an optional fraction - floored)
+            const std::vector<std::string> a = split(14);
+            if (a.size() != 6 || !digits(a[0], false) || a[0].size() > 10 || !digits(a[4], false) || a[4].size() > 5 || !digits(a[5], false) || a[5].size() > 3) return false;
+            int64_t tt[2];
+            if (!epoch_s(a[2], &tt[0]) || !epoch_s(a[3], &tt[1])) return false;
+            const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
+            Worker::Subj s;
+            const int sk = subject(a[1], &s);
+            const int64_t t0 = tt[0], t1 = tt[1], gap = std::stoll(a[4]);
+            const int mx = std::stoi(a[5]);
+            if (sk == 0 || t1 <= t0 || gap < 1 || gap > 86400 || mx < 1 || mx > RUNS_MAX) return false;
+            if (sk == 2) return refuse(req, "BRG_HIST_RUNS", "no such VFO: " + a[1]);
+            if (t1 - t0 > 400LL * 86400) return refuse(req, "BRG_HIST_RUNS", "runs: at most 400 days a question");
+            return post_question(page, 10, slot_of(s), [=] { if (g_worker) reply(g_worker->runs_q(req, s, t0, t1, gap, mx), false); });
         }
         if (cmd.rfind("BRG_HIST_Q:", 0) == 0) {
             // BRG_HIST_Q:<req>:<vfo | T<track>>:<t0 s>:<t1 s>:<rows>

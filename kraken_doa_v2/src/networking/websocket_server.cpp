@@ -1642,7 +1642,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 message.starts_with("BRG_HIST_IDQ:") || message.starts_with("BRG_HIST_IDT:") ||
                 message.starts_with("BRG_HIST_IDW:") || message.starts_with("BRG_HIST_NEXT:") ||
                 message.starts_with("BRG_HIST_ACT:") || message.starts_with("BRG_HIST_LANES:") ||
-                message.starts_with("BRG_HIST_ATS:")) {
+                message.starts_with("BRG_HIST_ATS:") || message.starts_with("BRG_HIST_RUNS:")) {
                 bh_page_command(ws, message);
                 return;
             }

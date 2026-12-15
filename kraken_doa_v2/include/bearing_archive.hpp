@@ -97,6 +97,9 @@ std::string encode_recs(const std::vector<RecRow>& rows);
 std::string encode_mins(const std::vector<MinRow>& rows);
 // false: damaged (every length and count is checked - an archive is a file)
 bool decode_secs(const void* data, size_t len, int64_t track, std::vector<SecRow>* out);
+// (2026-12-15) the same rows without their lobes (empty) - the same blocks accepted: the lobes' bytes checked, not
+// decoded (a reading of the integer columns only: the histogram's north vote)
+bool decode_secs_head(const void* data, size_t len, int64_t track, std::vector<SecRow>* out);
 bool decode_recs(const void* data, size_t len, int64_t track, std::vector<RecRow>* out);
 // frames: which histograms to decode (bits: 1 hist, 2 hraw, 4 hgps, 8 hcmp, 16 hfix; the others stay empty)
 bool decode_mins(const void* data, size_t len, int64_t track, std::vector<MinRow>* out, unsigned frames = 31);

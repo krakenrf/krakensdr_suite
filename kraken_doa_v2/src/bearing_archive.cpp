@@ -349,7 +349,7 @@ std::string encode_secs(const std::vector<SecRow>& rows) {
 }
 
 namespace {
-bool decode_secs_(const void* data, size_t len, int64_t track, std::vector<SecRow>* out) {
+bool decode_secs_(const void* data, size_t len, int64_t track, std::vector<SecRow>* out, bool lobes = true) {
     std::string body;
     size_t n = 0;
     if (!unseal(data, len, T_SECS, &body, &n)) return false;
@@ -386,6 +386,11 @@ bool decode_secs_(const void* data, size_t len, int64_t track, std::vector<SecRo
         if (s.t == NONE || s.nf == NONE) return false;
         if ((static_cast<uint8_t>(bits[i / 8]) >> (i % 8)) & 1) m.push_back(&s.lobe);
     }
+    if (!lobes) {
+        // (the lobes not decoded - checked as get_matrix checks them: the predictor, then exactly their bytes)
+        const int pred = r.u8();
+        return r.ok && pred >= 0 && pred <= 3 && static_cast<size_t>(r.e - r.p) == m.size() * static_cast<size_t>(NB);
+    }
     return get_matrix(r, m.size(), m) && r.p == r.e;
 }
 }  // namespace
@@ -393,6 +398,12 @@ bool decode_secs(const void* data, size_t len, int64_t track, std::vector<SecRow
     const size_t n0 = out->size();
     if (decode_secs_(data, len, track, out)) return true;
     out->resize(n0);   // (no row of a damaged block)
+    return false;
+}
+bool decode_secs_head(const void* data, size_t len, int64_t track, std::vector<SecRow>* out) {
+    const size_t n0 = out->size();
+    if (decode_secs_(data, len, track, out, false)) return true;
+    out->resize(n0);
     return false;
 }
 
