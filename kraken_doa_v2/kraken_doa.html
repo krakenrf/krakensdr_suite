@@ -24176,7 +24176,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           `<input type="radio" name="ml-base-${scope}" data-ml-layer="${escapeHtml(k)}" onchange="mapLaySet(this)"></span></label>`).join('') +
           // 🗺 the receiver's saved sets that are not one of this provider's layers (OFFLINE MAPS)
           offSavedRows().map(S => `<label class="ml-row" title="Saved in the receiver (Offline maps): only its saved areas are shown, elsewhere a plain grid">` +
-            `<span class="ml-n">${escapeHtml(S.s.name)}<span class="ml-sv">saved</span></span><span class="ml-c">` +
+            `<span class="ml-n">${offTx(S.s.name)}<span class="ml-sv">saved</span></span><span class="ml-c">` +
             `<input type="radio" name="ml-base-${scope}" data-ml-layer="saved:${escapeHtml(S.s.id)}" onchange="mapLaySet(this)"></span></label>`).join(''), '', 'radiogroup'));
       } else if (g === 'show') out.push(grp('show', 'Show', ML_ROWS.show.map(sw).join('')));
       else if (g === 'df') out.push(grp('df', 'Direction finding', ML_ROWS.df.map(sw).join(''), 'coh-only'));
@@ -26486,7 +26486,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // the set id of a provider's layer: <provider>.<layer key>; the Custom source's: its hash
   function offSetIdFor(pid, lk) { return MAP_PROVIDERS[pid] && MAP_PROVIDERS[pid].custom ? offCustomSetId() : pid + '.' + lk; }
   // the contract's coverage rule (section 2; integers only, so the receiver and the page agree):
-  // tile (L, x, y) is IN area i of a (six numbers z, zmin, x0, y0, x1, y1 a piece)
+  // tile (L, x, y) is IN area i of a (six numbers z, zmin, x0, y0, x1, y1 a piece). A tile UNDER
+  // an area (deeper than its z, its ancestor at z in it) is not looked up as such: mapDrawTile's walk
+  // up the ancestors finds the saved one
   function offIn(a, i, L, x, y) {
     const z = a[i];
     if (L > z || L < a[i + 1]) return false;
@@ -26495,8 +26497,6 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const X0 = a[i + 2] >> k, X1 = a[i + 4] >> k;
     return X0 <= X1 ? x >= X0 && x <= X1 : x >= X0 || x <= X1;
   }
-  // ... UNDER it: deeper than its z, and its ancestor at z in it
-  function offUnder(a, i, L, x, y) { const z = a[i]; return L > z && offIn(a, i, z, x >> (L - z), y >> (L - z)); }
   // in one of a set's areas (S: an offSets entry) - a few integer operations an area, no allocation
   function offHas(S, L, x, y) {
     const a = S.a;
@@ -26644,8 +26644,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const a = new Int32Array(areas.length * 6);
       areas.forEach((r, i) => a.set([r.z, r.zmin, r.x0, r.y0, r.x1, r.y1], i * 6));
       const own = offBuiltinLayer(s.id);
-      const L = ok && areas.length ? {name: String(s.name || s.id), max: Math.max(0, Math.min(22, s.max | 0)), saved: s.id, light: !!s.light,
-        bg: /^#[0-9a-f]{6}$/i.test(s.bg || '') ? s.bg : (s.light ? undefined : '#171c23'), attr: own ? own.attr : escapeHtml(s.attr || '')} : null;
+      const L = ok && areas.length ? {name: offPlain(s.name || s.id), max: Math.max(0, Math.min(22, s.max | 0)), saved: s.id, light: !!s.light,
+        bg: /^#[0-9a-f]{6}$/i.test(s.bg || '') ? s.bg : (s.light ? undefined : '#171c23'), attr: own ? own.attr : offTx(s.attr || '')} : null;
       offSets.set(s.id, {s, a, L, key: areas.map(r => [r.z, r.zmin, r.x0, r.y0, r.x1, r.y1].join(',')).join(';')});
     }
     // a set gone or its areas changed: its cached tiles go (a deleted area's tiles are gone too)
@@ -26748,8 +26748,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (S && S.s.tiles > 0 && S.s.bytes > 0) return S.s.bytes / S.s.tiles;
     return ((P && P.offline && P.offline.kb) || 20) * 1024;
   }
+  // third-party text (set / area / file names, attr, why) for the panel: escaped, and without the
+  // bidi controls that could make it read as something else (U+202A-202E, U+2066-2069, LRM / RLM)
+  function offPlain(v) { return String(v === undefined || v === null ? '' : v).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ''); }
+  function offTx(v) { return escapeHtml(offPlain(v)); }
   const offN = v => Math.round(v).toLocaleString('en');
-  const offB = b => b < 1e6 ? Math.max(1, Math.round(b / 1e3)) + ' kB' : b < 1e9 ? (b / 1e6).toFixed(b < 1e7 ? 1 : 0) + ' MB' : (b / 1e9).toFixed(1) + ' GB';
+  const offB = b => !(b > 0) ? '0 kB' : b < 1e6 ? Math.max(1, Math.round(b / 1e3)) + ' kB' : b < 1e9 ? (b / 1e6).toFixed(b < 1e7 ? 1 : 0) + ' MB' : (b / 1e9).toFixed(1) + ' GB';
 
   // --- the engine: saves one area (offRun) - ask the receiver what is missing, fetch each tile from
   // the source (CORS, no credentials), post it, again until nothing is missing. At most 2 source
@@ -26775,6 +26779,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function offGo(r) {
     offMine.set(r.id + '|' + r.area, Date.now());
+    r.probed = false;
     r.st = 'run'; r.why = ''; r.fails = 0; r.rxFails = 0; r.queue = []; r.gen++;
     offRunSave();
     offRenderSoon();
@@ -26824,7 +26829,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       }
       if (r.inflight >= OFF_INFLIGHT) { await offSleep(r, 1000); continue; }
       if (!(await offSlot(r, g))) return;
-      if (r.inflight >= OFF_INFLIGHT || !r.queue.length) continue;
+      // (a failure that arrived meanwhile sets a later start: wait for it)
+      if (r.inflight >= OFF_INFLIGHT || !r.queue.length || offT.now() < r.notBefore) continue;
       const t = r.queue.shift();
       if (!offSrcUrl(r, t[0], t[1], t[2])) { offEnd(r, 'paused', 'The map shown is no longer this area\'s source: show ' + offSrcName(r.id) + ' to resume'); return; }
       r.inflight++;
@@ -26868,7 +26874,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       catch (e) {
         if (ac.signal.aborted || !offLive(r, g)) return;
         // nothing read from this source yet: a page that may not read its tiles (CORS), or no connection?
-        if (!r.okN && await offCorsProbe(r, g, t)) { offEnd(r, 'stopped', 'This tile server does not let a page read its tiles (CORS)'); return; }
+        // (asked once a run: the failures meanwhile count as they come)
+        if (!r.okN && !r.probed && (r.probed = true) && await offCorsProbe(r, g, t)) { offEnd(r, 'stopped', 'This tile server does not let a page read its tiles (CORS)'); return; }
+        if (!offLive(r, g)) return;   // (stopped / paused while the probe waited)
         offFail(r, t, 'the map source does not answer');
         return;
       }
@@ -27102,7 +27110,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const P = a.P, pk = offPick;
     if (pk.n > offLimit(P)) return;
     const inp = $id('off-name');
-    let name = (inp.value || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 60);
+    let name = (inp.value || '').replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 60);
     if (!name) {
       const c = mapUnproj(mapState.mx, mapState.my);
       name = 'Area at ' + c[0].toFixed(3) + ', ' + (((c[1] + 180) % 360 + 360) % 360 - 180).toFixed(3);
@@ -27128,12 +27136,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!r) return '';
     const S = offSets.get(r.id), ar = offArea(r.id, r.area);
     const total = (ar && ar.total) || r.total, done = Math.min(total || 0, Math.max(r.done, ar ? ar.done : 0));
-    const pct = total ? done / total : 0, nm = escapeHtml(r.name || (ar && ar.name) || '');
+    const pct = total ? done / total : 0, nm = offTx(r.name || (ar && ar.name) || '');
     const x = `<button type="button" class="map-btn i" data-act="dismiss" title="Close">${icon('close')}</button>`;
     if (r.st === 'done' || (r.st !== 'run' && total && done >= total))
       return `<div class="l1">${icon('ok', 't')}<span class="nm">Saved: ${nm}</span>${x}</div><div class="l2">${offN(total)} tiles` + (S ? ' · ' + offB(S.s.bytes) + ' in this map' : '') + '</div>';
     if (r.st === 'stopped')
-      return `<div class="l1">${icon('no', 't')}<span class="nm">Stopped: ${nm}</span>${x}</div><div class="off-note e">${escapeHtml(r.why)}</div>` +
+      return `<div class="l1">${icon('no', 't')}<span class="nm">Stopped: ${nm}</span>${x}</div><div class="off-note e">${offTx(r.why)}</div>` +
              `<div class="l2">${offN(done)} of ${offN(total)} tiles saved</div>`;
     const run = r.st === 'run';
     return `<div class="l1">${icon(run ? 'download' : 'pause', 't')}<span class="nm">${run ? 'Saving' : 'Paused'}: ${nm}</span></div>` +
@@ -27142,7 +27150,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       (run ? `<button type="button" class="map-btn" data-act="pause" title="Pause: nothing more is fetched until Resume">${icon('pause')}<span>Pause</span></button>`
            : `<button type="button" class="map-btn" data-act="resume" title="Go on saving this area">${icon('play')}<span>Resume</span></button>`) +
       `<button type="button" class="map-btn" data-act="cancel" title="Stop: the area stays as it is, and can be resumed or deleted in the list">${icon('stop')}<span>Cancel</span></button></div>` +
-      (r.why ? `<div class="off-note w">${escapeHtml(r.why)}</div>` : '') +
+      (r.why ? `<div class="off-note w">${offTx(r.why)}</div>` : '') +
       (run ? `<div class="off-note" title="This browser fetches the tiles from the map source and hands them to the receiver: closing or reloading the page pauses it (a reload of this tab goes on by itself). It goes on with the panel closed, the map hidden and in drive mode">Keep this page open while it saves</div>` : '');
   }
   // 3. Saved: the sets and their areas
@@ -27153,13 +27161,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const day = ms => { try { return new Date(+ms).toLocaleDateString(); } catch (e) { return ''; } };
     const btn = (act, ic, title, ds, txt) => `<button type="button" class="map-btn${txt ? '' : ' i'}" data-act="${act}" ${ds} title="${escapeHtml(title)}">${icon(ic)}${txt ? '<span>' + txt + '</span>' : ''}</button>`;
     return `<div class="off-sh">${icon('folder')}<span>Saved</span></div>` + sets.map(s => {
-      const ds = `data-set="${escapeHtml(s.id)}"`, nm = escapeHtml(s.name || s.id);
-      const del = btn('delset', 'trash', s.managed ? 'Delete this map and every area of it' : 'Delete the file ' + (s.file || ''), ds);
+      const ds = `data-set="${escapeHtml(s.id)}"`, nm = offTx(s.name || s.id);
+      const del = btn('delset', 'trash', s.managed ? 'Delete this map and every area of it' : 'Delete the file ' + offPlain(s.file), ds);
       if (!s.usable)
-        return `<div class="off-set"><div class="l1"><span class="nm" title="${escapeHtml(s.file || s.name || s.id)}">${nm}</span>${del}</div>` +
-               `<div class="l2 why">${icon('warn', 't')}<span>${escapeHtml(s.why || 'Not usable')}</span></div></div>`;
+        return `<div class="off-set"><div class="l1"><span class="nm" title="${offTx(s.file || s.name || s.id)}">${nm}</span>${del}</div>` +
+               `<div class="l2 why">${icon('warn', 't')}<span>${offTx(s.why || 'Not usable')}</span></div></div>`;
       const shown = offSetShown(mapLayer()), cur = shown && shown.s.id === s.id;
-      const head = `<div class="l1"><span class="nm" title="${escapeHtml(s.name || s.id) + (s.file ? ' · ' + escapeHtml(s.file) : '')}">${nm}</span>` +
+      const head = `<div class="l1"><span class="nm" title="${offTx(s.name || s.id) + (s.file ? ' · ' + offTx(s.file) : '')}">${nm}</span>` +
         (cur ? `<span class="off-tag" title="The map shown">shown</span>` : '') + (s.managed ? '' : `<span class="off-tag" title="An MBTiles file: read only">file</span>`) +
         (s.managed ? '' : btn('show', 'fit', 'Show it on the map', ds + ' data-area="0"')) + (s.managed ? '' : del) + `</div>` +
         `<div class="l2">${zz(s.min, s.max)} · ${offN(s.tiles || 0)} tiles · ${offB(+s.bytes || 0)}</div>`;
@@ -27177,7 +27185,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
                 : ` · <span title="${escapeHtml(src.ok ? 'This page is saving another area' : src.t)}">${src.ok ? 'not complete' : 'to resume: show its source'}</span>`;
           }
         }
-        return `<div class="off-ar"><div class="l1"><span class="nm" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</span>` +
+        return `<div class="off-ar"><div class="l1"><span class="nm" title="${offTx(a.name)}">${offTx(a.name)}</span>` +
           btn('show', 'fit', 'Show it on the map', da) + btn('rename', 'edit', 'Rename', da) +
           btn('delarea', 'trash', 'Delete this area (and the tiles only it holds)', da) + `</div>` +
           `<div class="l2">${zz(a.zmin, a.z)} · ${offN(a.total)} tiles · ${day(a.created_ms)}${inc ? ' · ' + st : ''}</div></div>`;
@@ -27233,10 +27241,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const ar = offArea(id, area);
     if (!ar) return;
     uiPrompt({title: 'Rename', icon: 'edit', ok: 'Rename', text: 'The saved area\'s new name',
-              fields: [{name: 'name', label: 'Name', value: ar.name, maxlength: 60,
+              fields: [{name: 'name', label: 'Name', value: offPlain(ar.name), maxlength: 60,
                         validate: v => v.replace(/[\u0000-\u001f\u007f]/g, '').trim() ? '' : 'Enter a name'}]}).then(res => {
       if (!res) return;
-      const name = String(res.name).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 60);
+      const name = String(res.name).replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 60);
       if (name && name !== ar.name) offCmd('OFFMAP_RENAME', {set: id, area, name}, ack => { if (!ack.ok) offAckErr(ack); });
     });
   }
@@ -27245,7 +27253,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!ar || !S) return;
     const last = S.s.areas.length === 1;
     uiThen(uiConfirm({title: 'Delete saved area', icon: 'trash', ok: 'Delete', danger: true,
-      text: ['Delete ', {b: ar.name}, last ? ' - the last area of ' + (S.s.name || id) + ', so its file goes too?' : ' and the tiles only it holds?']}), () => {
+      text: ['Delete ', {b: offPlain(ar.name)}, last ? ' - the last area of ' + offPlain(S.s.name || id) + ', so its file goes too?' : ' and the tiles only it holds?']}), () => {
       if (offRun && offRun.id === id && offRun.area === area) offCancel();
       offCmd('OFFMAP_DEL', {set: id, area}, ack => { if (!ack.ok) offAckErr(ack); });
     });
@@ -27254,8 +27262,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const s = offState && offState.sets.find(x => x && x.id === id);
     if (!s) return;
     uiThen(uiConfirm({title: s.managed ? 'Delete saved map' : 'Delete file', icon: 'trash', ok: 'Delete', danger: true,
-      text: s.managed ? ['Delete ', {b: s.name || id}, ' and every area of it - the file ', {code: s.file || id + '.mbtiles'}, '?']
-                      : ['Delete the file ', {code: s.file || id}, ' from the receiver?']}), () => {
+      text: s.managed ? ['Delete ', {b: offPlain(s.name || id)}, ' and every area of it - the file ', {code: offPlain(s.file || id + '.mbtiles')}, '?']
+                      : ['Delete the file ', {code: offPlain(s.file || id)}, ' from the receiver?']}), () => {
       if (offRun && offRun.id === id) offCancel();
       offCmd('OFFMAP_DEL', {set: id}, ack => { if (!ack.ok) offAckErr(ack); });
     });
@@ -27278,7 +27286,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     x.upload.onprogress = e => { if (e.lengthComputable) say(icon('upload', 't') + '<span>' + en + ': ' + Math.floor(e.loaded / e.total * 100) + ' % of ' + offB(e.total) + '</span>', false, true); };
     x.onload = () => {
       if (x.status === 200) { say(icon('ok', 't') + '<span>' + en + ': added - Layers → Base map shows it</span>'); send('GET_OFFMAP'); }
-      else say(escapeHtml(name + ': not added - ' + (x.responseText || 'HTTP ' + x.status).slice(0, 300)), true);
+      else say(offTx(name + ': not added - ' + (x.responseText || 'HTTP ' + x.status).slice(0, 300)), true);
     };
     x.onerror = () => say(en + ': not added (connection)', true);
     say(icon('upload', 't') + '<span>' + en + ': starting…</span>', false, true);
@@ -27304,7 +27312,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         c.setLineDash(r.done < r.total ? [5, 4] : []);
         c.strokeStyle = cur ? '#7ab8f7' : '#9aa6b4';   // (--ac-t: the map shown; --t3: another map's)
         c.strokeRect(Math.round(sx) + 0.5, Math.round(sy) + 0.5, Math.round(w), Math.round(h));
-        const label = (S.s.managed ? r.name : S.s.name) || '';
+        const label = offPlain(S.s.managed ? r.name : S.s.name);
         if (label && w > 30) {
           const tx = Math.max(sx, 4) + 4, ty = Math.max(sy, 4) + 4;
           c.lineWidth = 3; c.strokeStyle = 'rgba(11,15,20,0.85)'; c.setLineDash([]);
