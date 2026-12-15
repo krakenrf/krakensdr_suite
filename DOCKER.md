@@ -221,6 +221,8 @@ docker-data/kraken_doa/bearing_archive/       ... its older days, compressed (on
                                               keep it writable (a read-only folder: nothing is deleted from it) -
                                               known limits in kraken_doa_v2/docs/dev/bearing-history.md
 docker-data/kraken_doa/recordings/            📼 IQ (SigMF) and audio recordings
+docker-data/kraken_doa/offline_maps/          Offline maps: saved map areas and MBTiles files (one
+                                              <name>.mbtiles per map; copy one in to add a map)
 docker-data/codecs/                           optional self-built voice codecs (libmbe.so.1,
                                               cdecoder, sdecoder; libfdk-aac.so.2 for DAB+ -
                                               README "Digital voice codecs"; for Inmarsat Aero
