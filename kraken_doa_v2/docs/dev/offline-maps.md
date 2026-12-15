@@ -205,6 +205,27 @@ loads saved tiles with `fetch`, not with `<img>`). Every answer carries
   file (the reason as text), 507 not enough free space (the file's length
   plus the reserve).
 
+Fine rules (as built; the page relies on them):
+1. A path with a `%`, or z / x / y with a sign or a leading zero: 400.
+   `?area=0` is "no such area" (404); a file set is never written (POST:
+   403) and has no `missing` (404).
+2. POST: 413 comes from `Content-Length` alone, before the body; `none=1`
+   with a body, or an empty body without it: 400.
+3. Every answer of these routes also carries `Content-Security-Policy:
+   default-src 'none'; sandbox`; all but a 200 tile `Cache-Control:
+   no-store`; a 503 `Retry-After: 1`. Error bodies are plain-text sentences.
+4. An upload's name: `<stem>.mbtiles`, the stem of `[A-Za-z0-9 ._()-]`
+   starting with a letter or digit, at most 100 characters (URL-decoded
+   first).
+5. A command that cannot be read (bad JSON, bad `req`) is answered with
+   `ack.req = ""`, `ok: false`. `GET_OFFMAP` answers without `ack`. `seq`
+   grows with every broadcast.
+6. A file set's synthetic area: `done = total`, `created_ms` = the file's
+   time; `light` is true only with metadata `kraken_light` = `1`. A set
+   that is not usable has `fmt` `""` and no areas.
+7. A no-tile mark stored where a tile is replaces it, and the other way
+   round; `done` counts a tile once.
+
 A file set is somebody else's SQLite file: opened read-only, with
 `trusted_schema` off and SQLite's defensive mode on, a limit on the time a
 query may take and on a blob's length, and only the two spec tables read

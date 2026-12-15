@@ -24,6 +24,15 @@ constexpr const char* SUBMIT_KEY = "ks-2026-12";
 constexpr const char* SUBMIT_TERMS_VERSION = "2026-12-01";
 constexpr int SUBMIT_MIN_S = 30;
 constexpr int SUBMIT_MAX_S = 60;
+// Offline maps (docs/dev/offline-maps.md): saved map areas and MBTiles files
+// in offline_maps/ (cwd-relative); the limits are sent to the page in the state
+constexpr const char* OFFMAP_DIR = "offline_maps";
+constexpr int64_t OFFMAP_MAX_AREA_TILES = 100000;              // tiles per area
+constexpr int64_t OFFMAP_MAX_TILE_BYTES = 2 * 1024 * 1024;     // one tile's bytes
+constexpr int64_t OFFMAP_FREE_RESERVE = 512LL * 1024 * 1024;   // kept free on the drive
+constexpr int OFFMAP_MAX_SETS = 64;
+constexpr int OFFMAP_MAX_AREAS = 200;                          // per set
+
 constexpr uint32_t TCP_MAGIC = 0x4D434851; // 'MCHQ'
 
 // GPS / gpsd Configuration

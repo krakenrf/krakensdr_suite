@@ -129,6 +129,8 @@ bearing_history.sqlite-wal
 bearing_history.sqlite-shm
 # its archives (bearing_archive.cpp: the oldest data, compressed, one file per day)
 bearing_archive/
+# Offline maps (offline_maps.cpp, docs/dev/offline-maps.md): saved map areas and MBTiles files
+offline_maps/
 # this receiver's own noise floors per tuner and gain (noise_floor.cpp)
 noise_floors.json
 noise_floors.json.tmp

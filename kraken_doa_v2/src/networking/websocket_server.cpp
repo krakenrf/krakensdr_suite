@@ -5,6 +5,7 @@
 #include "playback.hpp"
 #include "recorder.hpp"
 #include "submit.hpp"
+#include "offline_maps.hpp"
 #include "utils/json_escape.hpp"
 #include "utils/host_check.hpp"
 #include "utils/parse_num.hpp"
@@ -926,6 +927,55 @@ void send_ca_certificate(Res* res, uWS::HttpRequest* req) {
        ->end(pem);
 }
 
+
+// --- Offline maps (offline_maps.hpp): the HTTP side -------------------------------
+// Every answer of these routes carries nosniff and a CSP that runs nothing: a
+// stored blob goes out only with an image type taken from its own bytes.
+template <typename Res>
+void om_send(Res* res, const offmap::Reply& r) {
+    res->writeStatus(offmap::status_line(r.code));
+    res->writeHeader("X-Content-Type-Options", "nosniff");
+    res->writeHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    res->writeHeader("Content-Type", r.content_type.empty() ? std::string_view("text/plain; charset=utf-8")
+                                                            : std::string_view(r.content_type));
+    res->writeHeader("Cache-Control", r.code == 200 && r.cacheable ? "private, max-age=300" : "no-store");
+    if (r.code == 503) res->writeHeader("Retry-After", "1");
+    res->end(r.body);
+}
+// the Host / Origin check and the token; false = answered
+template <typename Res>
+bool om_allowed(Res* res, uWS::HttpRequest* req) {
+    if (!request_allowed(req)) {
+        std::cerr << "[WS] Refused cross-origin / unknown-host request (Host: " << req->getHeader("host")
+                  << ", Origin: " << req->getHeader("origin") << ") - set KRAKEN_ALLOWED_HOSTS to allow a name" << std::endl;
+        om_send(res, offmap::Reply{403, "request refused", "", false});
+        return false;
+    }
+    if (auth_required() && !token_matches(req->getHeader("x-kraken-token"))) {
+        om_send(res, offmap::Reply{401, "Access token required", "", false});
+        return false;
+    }
+    return true;
+}
+// an answer from a store thread, sent on the uWS loop (unless the client left)
+template <typename Res>
+offmap::Done om_later(Res* res, std::shared_ptr<bool> aborted) {
+    return [res, aborted](offmap::Reply r) {
+        if (!loop) return;
+        loop->defer([res, aborted, r = std::move(r)]() {
+            if (*aborted) return;
+            *aborted = true;
+            om_send(res, r);
+        });
+    };
+}
+// the part after prefix, raw: no '%' (nothing encoded is taken), no query
+bool om_rest(uWS::HttpRequest* req, std::string_view prefix, std::string_view* rest) {
+    const std::string_view url = req->getUrl();
+    if (url.size() <= prefix.size() || url.substr(0, prefix.size()) != prefix) return false;
+    *rest = url.substr(prefix.size());
+    return rest->find('%') == std::string_view::npos;
+}
 } // namespace
 
 string WebSocketServer::load_html_content() {
@@ -1129,6 +1179,125 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                     rec::upload_on_drain(st->up, [res, st]() {
                         if (!loop) return;
                         loop->defer([res, st]() { if (!st->aborted) res->resume(); });
+                    });
+                }
+            });
+        })
+        // 🗺 Offline maps (offline_maps.hpp, docs/dev/offline-maps.md section 5):
+        // saved tiles; the store's work runs on its own threads
+        .get("/maptiles/*", [](auto* res, auto* req) {
+            if (!om_allowed(res, req)) return;
+            std::string_view rest;
+            std::string set;
+            int z = 0;
+            uint32_t x = 0, y = 0;
+            if (!om_rest(req, "/maptiles/", &rest) || !offmap::parse_tile_path(rest, &set, &z, &x, &y)) {
+                om_send(res, offmap::Reply{400, "bad tile path", "", false});
+                return;
+            }
+            auto aborted = std::make_shared<bool>(false);
+            res->onAborted([aborted]() { *aborted = true; });
+            offmap::get_tile(set, z, x, y, om_later(res, aborted));
+        })
+        .post("/maptiles/*", [](auto* res, auto* req) {
+            if (!om_allowed(res, req)) return;
+            std::string_view rest;
+            std::string set;
+            int z = 0;
+            uint32_t x = 0, y = 0;
+            uint64_t area = 0, len = 0;
+            const std::string_view none_q = req->getQuery("none");
+            const bool none = none_q == "1";
+            if (!om_rest(req, "/maptiles/", &rest) || !offmap::parse_tile_path(rest, &set, &z, &x, &y) ||
+                !offmap::parse_uint(req->getQuery("area"), (uint64_t(1) << 53), &area) ||
+                !(none_q.empty() || none_q == "0" || none)) {
+                om_send(res, offmap::Reply{400, "bad tile path", "", false});
+                return;
+            }
+            const std::string_view cl = req->getHeader("content-length");
+            if (cl.empty()) { om_send(res, offmap::Reply{411, "a length is needed", "", false}); return; }
+            if (!offmap::parse_uint(cl, uint64_t(1) << 40, &len)) { om_send(res, offmap::Reply{400, "bad length", "", false}); return; }
+            if (len > static_cast<uint64_t>(OFFMAP_MAX_TILE_BYTES)) {
+                om_send(res, offmap::Reply{413, "the tile is larger than " + std::to_string(OFFMAP_MAX_TILE_BYTES) + " bytes", "", false});
+                return;
+            }
+            if (none != (len == 0)) {
+                om_send(res, offmap::Reply{400, none ? "a no-tile mark has no body" : "no tile in the body", "", false});
+                return;
+            }
+            struct St { std::string body; uint64_t len; };
+            auto st = std::make_shared<St>(St{std::string(), len});
+            st->body.reserve(static_cast<size_t>(len));
+            auto aborted = std::make_shared<bool>(false);
+            res->onAborted([aborted]() { *aborted = true; });
+            res->onData([res, st, aborted, set, z, x, y, area, none](std::string_view chunk, bool last) {
+                if (*aborted) return;
+                if (st->body.size() + chunk.size() > st->len) return;   // (uWS stops at the length)
+                st->body.append(chunk);
+                if (!last) return;
+                offmap::post_tile(set, z, x, y, static_cast<int64_t>(area), none, std::move(st->body), om_later(res, aborted));
+            });
+        })
+        .get("/maptiles_missing/*", [](auto* res, auto* req) {
+            if (!om_allowed(res, req)) return;
+            std::string_view set;
+            uint64_t area = 0, max = 0;
+            const std::string_view who = req->getQuery("who");
+            if (!om_rest(req, "/maptiles_missing/", &set) || !offmap::valid_set_id(set) ||
+                !offmap::parse_uint(req->getQuery("area"), (uint64_t(1) << 53), &area) ||
+                !offmap::parse_uint(req->getQuery("max"), 2000, &max) || max == 0 || !offmap::valid_who(who)) {
+                om_send(res, offmap::Reply{400, "bad request", "", false});
+                return;
+            }
+            auto aborted = std::make_shared<bool>(false);
+            res->onAborted([aborted]() { *aborted = true; });
+            offmap::get_missing(std::string(set), static_cast<int64_t>(area), static_cast<int>(max), std::string(who),
+                                om_later(res, aborted));
+        })
+        .post("/maptiles_upload/*", [](auto* res, auto* req) {
+            if (!om_allowed(res, req)) return;
+            const std::string_view url = req->getUrl();
+            const std::string_view prefix = "/maptiles_upload/";
+            const std::string name = url.size() > prefix.size() ? url_decode(url.substr(prefix.size())) : std::string();
+            const std::string_view cl = req->getHeader("content-length");
+            uint64_t len = 0;
+            const bool has_len = !cl.empty() && offmap::parse_uint(cl, uint64_t(1) << 50, &len);
+            if (!cl.empty() && !has_len) { om_send(res, offmap::Reply{400, "bad length", "", false}); return; }
+            offmap::Reply refusal;
+            offmap::Upload* up = request_name_ok(name) ? offmap::upload_begin(name, has_len, len, &refusal) : nullptr;
+            if (!up) {
+                if (!request_name_ok(name)) refusal = offmap::Reply{400, "not a valid file name", "", false};
+                om_send(res, refusal);
+                return;
+            }
+            struct St { offmap::Upload* up; std::shared_ptr<bool> aborted; };
+            auto st = std::make_shared<St>(St{up, std::make_shared<bool>(false)});
+            res->onAborted([st]() {
+                *st->aborted = true;
+                if (st->up) offmap::upload_abort(st->up);
+                st->up = nullptr;
+            });
+            res->onData([res, st](std::string_view chunk, bool last) {
+                if (!st->up) return;
+                bool pause = false;
+                if (!offmap::upload_data(st->up, chunk, &pause)) {
+                    offmap::upload_abort(st->up);
+                    st->up = nullptr;
+                    *st->aborted = true;
+                    om_send(res, offmap::Reply{400, "more data than announced", "", false});
+                    return;
+                }
+                if (last) {
+                    offmap::Upload* u = st->up;
+                    st->up = nullptr;
+                    offmap::upload_finish(u, om_later(res, st->aborted));
+                    return;
+                }
+                if (pause) {
+                    res->pause();
+                    offmap::upload_on_drain(st->up, [res, st]() {
+                        if (!loop) return;
+                        loop->defer([res, st]() { if (!*st->aborted) res->resume(); });
                     });
                 }
             });
