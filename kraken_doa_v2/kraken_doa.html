@@ -409,7 +409,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .dig-info td:first-child {color:var(--t5);white-space:nowrap;width:40%}
 .dig-info tr.stale td:last-child {color:var(--t5)}
 /* a voice codec that is missing: a voice plugin's "Voice codec" fact, its voice state
-   next to Listen (digCodecFactBad / digVoiceStateBad) and Setup Settings' codec list */
+   in the VFO's row (digCodecFactBad / digVoiceStateBad) and Setup Settings' codec list */
 .dig-info td.dig-bad,.dig-info tr.stale td.dig-bad,.info-dec-settings .v.dig-bad,.dig-codec.missing .s {color:var(--bad-t)}
 .dig-log {max-height:240px;overflow-y:auto;font-family:monospace;font-size:10.5px;background:var(--s1);border:1px solid var(--l1);border-radius:3px;padding:3px 4px;line-height:1.35}
 .dig-log div {white-space:pre-wrap;word-break:break-word;border-bottom:1px solid var(--s4)}
@@ -526,7 +526,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .dig-table tr.dig-det td td {border:none;padding:1px 0;white-space:normal;color:var(--t0);font-family:monospace}
 .dig-table tr.talker {cursor:pointer}
 .dig-table tr.talker td:first-child {color:var(--warn-t2)}
-/* a row that is one of an option's run-time choices (dab: a programme): click = select it (+ Listen) */
+/* a row that is one of an option's run-time choices (dab: a programme): click = select it (+ heard) */
 .dig-table tr.choice {cursor:pointer}
 .dig-table tr.choice td:first-child {color:var(--ok-t)}
 .dig-table-wrap > .cap {color:var(--ac-t);font-size:11px;padding:3px 7px;position:sticky;left:0}
@@ -4953,7 +4953,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <div class="sec"><span>Voice codecs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The voice codecs the digital decoders can use. The AMBE and TETRA codecs are not shipped (licensing): you build them yourself, for personal use - whether that is allowed where you live is your responsibility. Codec 2 (M17) is free software that install.sh installs with the system's packages; on Windows you add its DLL yourself.</span></span></span>
         <button class="btn sm" type="button" onclick="send('PLUGIN_CODECS')" title="Look for the voice codecs again after installing one - then switch the decoder off and on"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span>Check</span></button></div>
       <div id="dig-codecs-box"><div class="dig-help">Checking the voice codecs…</div></div>
-      <div class="sec"><span>Decoder plugins <span id="dig-plug-count"></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Auto detect</b> on a plugin = it runs when a VFO's decoder is on Auto detect (untick the ones you never need: each costs CPU). Plugins are plain source folders (plugins/&lt;id&gt;/): to add one, <span class="os-win os-win-pkg">build it in the KrakenSDR source folder (build_windows.bat - this package has no sources or compiler), copy its kraken_doa_v2\plugins\&lt;id&gt;\build\decoder.exe into the same place in this folder</span><span class="os-win-src">copy its folder into kraken_doa_v2/plugins/, run </span><span class="os-lin">make in kraken_doa_v2</span><span class="os-win os-win-src">build_windows.bat (or make in kraken_doa_v2 in the MSYS2 UCRT64 shell)</span> and press <b>Rescan</b>. To decode a VFO, tick <b>Digital decoder</b> on it in the Decimators box and pick <b>Auto detect</b> or a decoder; any number of VFOs can decode at once, each with its own tab in the panel under the waterfall. Voice plays with Demod "Digital" (or Listen in the VFO's tab).</span></span></span>
+      <div class="sec"><span>Decoder plugins <span id="dig-plug-count"></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Auto detect</b> on a plugin = it runs when a VFO's decoder is on Auto detect (untick the ones you never need: each costs CPU). Plugins are plain source folders (plugins/&lt;id&gt;/): to add one, <span class="os-win os-win-pkg">build it in the KrakenSDR source folder (build_windows.bat - this package has no sources or compiler), copy its kraken_doa_v2\plugins\&lt;id&gt;\build\decoder.exe into the same place in this folder</span><span class="os-win-src">copy its folder into kraken_doa_v2/plugins/, run </span><span class="os-lin">make in kraken_doa_v2</span><span class="os-win os-win-src">build_windows.bat (or make in kraken_doa_v2 in the MSYS2 UCRT64 shell)</span> and press <b>Rescan</b>. To decode a VFO, tick <b>Digital decoder</b> on it in the Decimators box and pick <b>Auto detect</b> or a decoder; any number of VFOs can decode at once, each with its own tab in the panel under the waterfall. Voice plays with Demod "Digital" on the VFO card.</span></span></span>
         <button class="btn sm" type="button" onclick="send('PLUGINS_RESCAN')" title="Re-read the plugins folder (after copying a plugin in and running make)"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span>Rescan</span></button></div>
       <div id="ai-plugins"><div class="dig-help">No plugins yet.</div></div>
     </div>
@@ -5938,8 +5938,8 @@ const DIG_VERBOSE_TIP = 'Also show the messages a control channel repeats consta
 let decAllOn = false, decAllAct = '', decAllPtr = '', decAllDismiss = null;
 // The demod a VFO had before it was switched to Digital and whether it was
 // heard (🔊): VFO id -> {demod, audio}. setDecimatorDemodMode keeps it, the
-// decoder tab's "🔊 Listening" and the card's Demod list go back to it. Per
-// browser (localStorage kraken_dig_demod_before)
+// card's Demod list goes back to it (the bandwidth kept, muted again if it
+// was muted). Per browser (localStorage kraken_dig_demod_before)
 const DEMOD_ANALOG = ['WBFM', 'NBFM', 'AM', 'USB', 'LSB', 'CW'];
 // The CW demod's BFO pitch and filter width (Hz) - one setting for every CW
 // VFO (CW_PITCH / CW_WIDTH, persisted and replayed by the receiver); the VFO
@@ -18663,7 +18663,7 @@ function addTouchHandlers(el, down, move, up) {
     return digName(digModePlugin(mode));
   }
   function digAutoPlugins() { return digPlugins.filter(p => p.built && p.auto && !p.manual_only); }
-  // Does the decoder play voice (kp::Info::voice)? Only then the tab offers Listen
+  // Does the decoder play voice (kp::Info::voice)? Only then the tab's row has the voice text
   function digHasVoice(mode, st) {
     if (mode === 'AUTO') {
       if (st && st.detected) return !!(digPlugin(st.detected) || {}).voice;
@@ -18671,8 +18671,15 @@ function addTouchHandlers(el, down, move, up) {
     }
     return !!(digPlugin(digModePlugin(mode)) || {}).voice;
   }
-  // Is this VFO's decoded audio heard (the tab's "🔊 Listening")?
+  // Is this VFO's decoded audio heard (Demod Digital, its 🔊 on, the top bar's Audio on)?
   function digListening(d) { return !!(d && decAudioOn(d) && d.demod_mode === 'DIGITAL' && fmEnabled); }
+  // Why it is not: [state, what to do] ('' = it is heard) - the tab's row
+  function digNotHeard(d) {
+    if (!d || digListening(d)) return ['', ''];
+    if (d.demod_mode !== 'DIGITAL') return ['Demod not Digital', `Its decoded audio plays through the Digital demod: set this VFO's Demod to Digital (D${d.id}'s card) to hear it`];
+    if (!decAudioOn(d)) return ['Muted', `D${d.id} is muted: click its speaker (next to D${d.id} on its card) to hear it`];
+    return ['Audio off', 'The audio is off in the top bar: click its speaker to hear it'];
+  }
   // A voice plugin's codec is missing (docs/dev/digital-voice.md) - shown in red. Its
   // "Voice codec" fact: "not installed (libfdk-aac2)", "AMBE+2: not installed (see README...)",
   // "disabled (KRAKEN_AAC_LIB=none)", "... lacks the AMBE functions", "... - too old, not used)"
@@ -18848,11 +18855,16 @@ function addTouchHandlers(el, down, move, up) {
     return null;
   }
   // click on a choice's row: the same command as picking it in the option's list (not sent
-  // again when it is the value set); a voice plugin's Listen goes on if it is off - the
-  // tab's Listen button, so a listener hears the new choice
+  // again when it is the value set); a voice plugin's VFO is made heard if it is not, so a
+  // listener hears the new choice: into Digital (which makes it heard), or - in Digital
+  // already - its audio on (vfoMakeHeard)
   function digPickChoice(ch) {
     if (!ch.cur) digSetOptFor(ch.vfo, ch.key, ch.val);
-    if (ch.voice && !digListening(digDec(ch.vfo))) digListenFor(ch.vfo);
+    const d = digDec(ch.vfo);
+    if (!ch.voice || !d || digListening(d)) return;
+    if (d.demod_mode !== 'DIGITAL') setDecimatorDemodMode(d.id, 'DIGITAL');
+    else vfoMakeHeard(d.id);
+    setTimeout(digRenderAll, 300);
   }
   function digTableRowClick(tr) {
     const k = tr.dataset.k, p = mapPts.get(k);
@@ -19406,39 +19418,6 @@ function addTouchHandlers(el, down, move, up) {
     const tk = id + ':' + el.dataset.key;
     if (digSliderTimers[tk]) { clearTimeout(digSliderTimers[tk]); delete digSliderTimers[tk]; }
     digSetOptFor(id, el.dataset.key, el.value);
-  }
-
-  // The demod "🔊 Listening" goes back to: the one the VFO had before
-  // Digital, else WBFM on a VFO as wide as an FM broadcast channel (Digital
-  // set by another page), else none (it is only muted, as before)
-  function digListenBack(d) {
-    const p = digDemodBefore[d.id];
-    if (p) return p.demod;
-    return decBwMhz(d) >= 0.15 ? 'WBFM' : '';
-  }
-
-  // Listen: hear this VFO (🔊, with any others heard) with the Digital
-  // demodulator, audio on; while listening: back to the demod it had before
-  // (heard or muted as it was then, the bandwidth kept) - the RDS plugin's
-  // SCA audio back to the station's WBFM
-  function digListenFor(id) {
-    const d = digDec(id);
-    if (!d) return;
-    if (digListening(d)) {
-      const p = digDemodBefore[d.id], back = digListenBack(d);
-      if (back) {
-        setDecimatorDemodMode(d.id, back, true);
-        if (p && !p.audio) setVfoAudio(d.id, false);
-      } else {
-        setVfoAudio(d.id, false);
-      }
-    } else {
-      // the demod first: it remembers whether the VFO was heard
-      if (d.demod_mode !== 'DIGITAL') setDecimatorDemodMode(d.id, 'DIGITAL');
-      if (!decAudioOn(d)) setVfoAudio(d.id, true);
-      if (!fmEnabled) tfm();
-    }
-    setTimeout(digRenderAll, 300);
   }
 
   // Clear in a tab: hides its log lines up to now (the decoders keep theirs -
@@ -20809,7 +20788,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const p = digPlugin(tab);
     return p ? !!p.map : !!(st && st.map_capable);
   }
-  // One VFO's settings row in a tab: VFO + state, mode, Listen, the plugin's
+  // One VFO's settings row in a tab: VFO + state, mode, the voice state, the plugin's
   // options, Logging, Positions every, Show all messages, Plot on map, bandwidth / plugin problems
   function digVfoRowHtml(id, tab, about = '') {
     const d = digDec(id);
@@ -20895,21 +20874,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (bad.length) warn += `<div class="dig-warn" style="display:block">D${id}: ${bad.map(x => digEsc(x.error || (x.name + ': ' + x.state))).join('<br>')}</div>`;
     const vs = st && st.voice && st.voice.state;
     const hasVoice = digHasVoice(mode, st);
-    const back = d && listening ? digListenBack(d) : '';
-    const listenTip = !listening
-      ? 'Play this VFO\'s decoded audio (digital voice; RDS: an SCA or the main programme): hears it (with any other VFOs heard) with the Digital demodulator. Click again to go back'
-      : back ? `Hearing this VFO's decoded audio - click to go back to ${back}` + (digDemodBefore[id] && !digDemodBefore[id].audio ? ' (muted, as it was)' : '')
-      : 'Hearing this VFO\'s decoded audio - click to mute it';
     const hasMessages = digHasMessages(mode, st);
+    // the decoded voice: the plugin's state while heard, else why it is not (what to do in the tip)
+    const [nh, nhTip] = hasVoice ? digNotHeard(d) : ['', ''];
     const voice = st && st.detected === 'mpt1327' ? 'MPT1327 voice is analogue: tune a VFO to the granted channel with NBFM'
-      : !hasVoice ? '' : (listening ? (vs || 'no voice call') : 'voice not played');
+      : !hasVoice ? '' : (listening ? (vs || 'no voice call') : nh);
     const [col, txt] = digStateOf(id);
     return `<div class="info-dec-settings dig-vfo-row">` +
         `<span class="dig-vfo" style="border-color:${getDecimatorColor(id)}" title="${digEsc(txt)}"><span style="color:${col}">●</span> D${id} · ${digMhzOf(id)} MHz</span>` +
         about +
         `<label>Mode <select class="dig-mode-sel" data-vfo="${id}" onchange="digSetModeFor(${id}, this.value)">${digModeOptions(mode)}</select></label>` +
-        (hasVoice ? `<button class="btn sm${listening ? ' primary' : ''}" type="button" onclick="digListenFor(${id})" title="${digEsc(listenTip)}">${icon('speaker')}<span>${listening ? 'Listening' : 'Listen'}</span></button>` : '') +
-        (voice ? `<span class="v${listening && vs && digVoiceStateBad(vs) ? ' dig-bad' : ''}">${digEsc(voice)}</span>` : '') +
+        (voice ? `<span class="v${listening && vs && digVoiceStateBad(vs) ? ' dig-bad' : ''}"${!listening && nhTip && voice === nh ? ` title="${digEsc(nhTip)}"` : ''}>${hasVoice ? icon('speaker', 't') : ''}<span>${digEsc(voice)}</span></span>` : '') +
         opts + digLogCtlHtml(id, o, digReportsPositions(tab, st)) +
         (st && (st.map_capable || st.map_points > 0 || hasMessages)
           ? `<label title="Show this VFO's positions (e.g. aircraft) / incidents on the Map in the right-hand pane"><input type="checkbox" ${o.map === true ? 'checked' : ''} onchange="digSetOptFor(${id}, 'map', this.checked ? 1 : 0); if (this.checked) mapToggle(true)"> ${icon('map', 't')}<span>Plot on map${st.map_points ? ' (' + st.map_points + ')' : ''}</span></label>` +
