@@ -27901,8 +27901,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const out = [];
       for (const p of r) {
         if (++pts > 200000) return;
-        if (!Array.isArray(p) || p.length < 2) continue;
-        const lo = +p[0], la = +p[1];
+        if (!Array.isArray(p) || p.length < 2 || typeof p[0] !== 'number' || typeof p[1] !== 'number') continue;
+        const lo = p[0], la = p[1];
         if (Number.isFinite(lo) && Number.isFinite(la) && Math.abs(la) <= 90 && Math.abs(lo) <= 540) out.push([lo, la]);
       }
       if (out.length >= 3) rings.push(out);
@@ -28138,9 +28138,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   async function ovFailed(r, g, e, key, aside) {
     if (!offLive(r, g) || e.k === 'abort') return false;
     if (e.k === 'stop') { offEnd(r, 'stopped', e.why); if (e.repl) ovFiles.clear(); return false; }
+    const say = d => { r.why = e.why.charAt(0).toUpperCase() + e.why.slice(1) + ' - trying again in ' + Math.ceil(d / 1000) + ' s'; offRenderSoon(); };
+    // the source asks for less (429 / 503) or does not answer: every request waits (Retry-After, else
+    // 2 s doubling); 5 in a row pause the run. Not the tile's fault: no strike against it
+    if (e.k === 'glob') {
+      r.fails++;
+      if (r.fails >= OFF_FAILS) { offEnd(r, 'paused', 'Paused after ' + OFF_FAILS + ' failures in a row: ' + e.why); return false; }
+      const d = e.ra !== null && e.ra !== undefined ? e.ra : Math.min(60000, 2000 * Math.pow(2, r.fails - 1));
+      r.notBefore = Math.max(r.notBefore, offT.now() + d);
+      say(d);
+      await offSleep(r, d);
+      return offLive(r, g);
+    }
+    // this request failed (another 5xx, 408, a body cut short; 'now': an answer that will not
+    // change): asked again up to OFF_STRIKES times, then its tiles are set aside
     const n = (r.strikes.get(key) || 0) + 1;
     r.strikes.set(key, n);
-    if (e.k === 'glob' || n === 1) {
+    if (n === 1) {
       r.fails++;
       if (r.fails >= OFF_FAILS) { offEnd(r, 'paused', 'Paused after ' + OFF_FAILS + ' failures in a row: ' + e.why); return false; }
     }
@@ -28149,25 +28163,29 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       aside(e.k === 'now' ? 'HTTP ' + (e.st || '') : e.why);
       return false;
     }
-    const d = e.k === 'glob' ? (e.ra !== null && e.ra !== undefined ? e.ra : Math.min(60000, 2000 * Math.pow(2, r.fails - 1))) : Math.min(60000, 2000 * Math.pow(2, n - 1));
-    if (e.k === 'glob') r.notBefore = Math.max(r.notBefore, offT.now() + d);
-    r.why = e.why.charAt(0).toUpperCase() + e.why.slice(1) + ' - trying again in ' + Math.ceil(d / 1000) + ' s';
-    offRenderSoon();
+    const d = Math.min(60000, 2000 * Math.pow(2, n - 1));
+    say(d);
     await offSleep(r, d);
     return offLive(r, g);
   }
   // a source request of the run, with the failure rules: the result, or null (ended / set aside)
+  // After a failure only one request goes out (a probe) until one succeeds: the waits then double
+  // one after the other, not two at a time
   async function ovSrc(r, g, key, fn, aside) {
     for (;;) {
-      while (offLive(r, g) && offT.now() < r.notBefore) await offSleep(r, r.notBefore - offT.now());
+      while (offLive(r, g) && (offT.now() < r.notBefore || (r.fails > 0 && r.probing)))
+        await offSleep(r, offT.now() < r.notBefore ? r.notBefore - offT.now() : 100);
       if (!offLive(r, g)) return null;
+      const probe = r.fails > 0;
+      if (probe) r.probing = true;
       try {
         const v = await fn();
         if (offLive(r, g)) { r.fails = 0; if (r.why && !r.posting) r.why = ''; }
         return v;
       } catch (e) {
+        if (probe) r.probing = false;
         if (!(await ovFailed(r, g, e || {k: 'part', why: 'failed'}, key, aside))) return null;
-      }
+      } finally { if (probe) r.probing = false; }
     }
   }
   // the receiver: an area's cells / rectangle (GET maptiles_area)
@@ -28281,7 +28299,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   async function ovPump(r, g) {
     await offWhoInit();
     if (!offLive(r, g)) return;
-    r.batch = ovBatchNew(); r.post = null; r.newer = null;
+    r.batch = ovBatchNew(); r.post = null; r.newer = null; r.probing = false; r.busy = 0;
     const ar = offArea(r.id, r.area);
     const a = await ovArea(r, g);
     if (!a) return;
