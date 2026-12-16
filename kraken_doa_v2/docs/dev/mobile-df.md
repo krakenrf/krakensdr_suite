@@ -102,7 +102,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   true bearing of its "up" - the page's `rdfGridDraw` draws the raster
   there turned by it; a page from before stretches it between nw and se),
   data (b64 u8, row 0 north, 255 * (1 + s (M - Mmax) / 12 nats))},
-  est:{lat, lon, r50, r95, a, b, ang, mass, edge, off, off_sd}, lines:[[lat,
+  one_place (every record within 15 m of the first: est null; *Record
+  gate*), est:{lat, lon, r50, r95, a, b, ang, mass, edge, off, off_sd}, lines:[[lat,
   lon, bearing, t]] (last 150 records)}}`; `GET_RDF` (page opening the map)
   makes the next push carry every VFO
 - Right-hand pane tabs (coherent mode, map on): MUSIC DoA | 🗺 Map | ⊞ Both
@@ -206,15 +207,37 @@ heatmap should also be plotted for stationary stations."
   `auto`; Enter / blur sends, an invalid value reverts to the status's).
   Hidden when the receiver sends no `rdf.gate` (an older receiver: nothing
   sent, and the static / slow tips keep their earlier advice). The line shows "next in N s" in time mode; an older page on a new
-  receiver shows no "next in N m" (gate_m 0). A map whose records are all
-  from one place (`rdfOnGrid`: every line at the same position) has no
-  position - the grid's estimate is only the far end of the wedge, at the
-  grid's edge -: the page drops it (no X / ellipse, none in drive mode or
-  for the centre button) and says "one place: a direction only". The JS
-  port (`RdfGate` in lrWorkerMain) has the same config and code paths; the
-  log replay keeps the defaults.
-- A Reset (RDF_RESET) clears the map, not the window open in the sampler
-  (as before, in both modes): that window's record can still follow.
+  receiver shows no "next in N m" (gate_m 0). The time tip names the
+  bound frames are kept within (the distance setting: its value, or
+  "15-60 m (automatic distance)"), which the field does not show then. The
+  JS port (`RdfGate` in lrWorkerMain) has the same config and code paths;
+  the log replay keeps the defaults.
+- One place: a map whose every record lies within `ONE_PLACE_M` 15 m of
+  its first one has no position - the grid's estimate is only the far end
+  of the wedge, at the grid's edge. The receiver decides it over ALL the
+  map's records (`OnePlace` in the engine thread's EVfo, updated as records
+  are added: records later thinned count, resumed ones too; once false it
+  stays false until a Reset / retune clears the map), not over the 150
+  lines a grid carries. 15 m: less than one automatic driven step; a parked
+  GPS + compass station's jitter stays inside it most of the time.
+  `rdf_grid` has `one_place: true|false` and `est` null while it is true
+  (a page from before then says "not enough geometry yet"); `est` is also
+  dropped from the sampler's snapshot (the automatic distance then uses
+  the default range). Parked maps (retune, talker cap) keep the flag; the
+  session file has no field for it, so a resumed map works it out from its
+  saved records (a map thinned before saving could lose the far records
+  that made it two places - only if few of them, as thinning keeps every
+  other one). The page uses `one_place` when the key is there (the lines
+  test only for a grid without it): no X / ellipse, none in drive mode or
+  for the centre button, and "one place: a direction only". No AI tool
+  reads a map's estimate (`get_bearings` reports the collecting and the
+  gate only).
+- A Reset (RDF_RESET, uWS thread) goes to the sampler: the maps it clears
+  (all / a VFO and its talkers / one talker) start their open windows over
+  in both modes, frames older than the Reset are left out of them (a
+  talker's arrive up to 6 s late), and the sampler queues the engine's
+  RESET jobs itself, after any record it made before - no record of
+  frames from before a Reset reaches a map it cleared.
 - Measured lateness (a TEST build printing t - stamp at the gate, the
   plugins' debug playback through the real pipeline): VFO frames max 0.11
   s after their stamp (+ FRAME_LAG = 0.41 s < 1 s); P25 talkers (named ~0.5
@@ -249,10 +272,25 @@ heatmap should also be plotted for stationary stations."
     per transmission, on time), the settings across a restart and a second
     page, invalid values refused, the AI view, two VFOs (Reset of one,
     the period changed mid-window), a static move / turn and Collect off
-    mid-window, debug playback (settings not written); the page by real
-    input (fits at 640 px, no errors), the new page on a bf819041
-    receiver (hidden, nothing sent) and the bf819041 page on a new one in
-    time mode (no "next in N m"). 6 mapper mutants, all caught.
+    mid-window, debug playback (settings not written); one place at 1 s
+    over 174 records (every grid one_place, est null), across a restart
+    with Collect off (the resumed map's own flag: still one place; without
+    it the grid-edge estimate came back), the station moved 500 m by hand (the first
+    grid with a record from there has an estimate - the fake array keeps
+    its own place, so that estimate lies at the grid edge), 150 lines from
+    the second place with older records from the first (still not one
+    place), then a Reset (one place again); a Reset of the VFO and of all
+    in the middle of a 20 s period (the next record: one full window of
+    frames after it, on the page 20.4 s after). The page by real input
+    (fits at 640 px, no errors, the time tip naming the distance: automatic
+    / 100 m), 174 one-place records (the panel's "one place: a direction
+    only", no estimate, the centre button leaves the view), the move of
+    500 m (the estimate, the centre button goes to it), the new page on a
+    bf819041 receiver (hidden, nothing sent) and the bf819041 page on a new
+    one in time mode (no "next in N m"). 10 mapper mutants (incl. one place
+    from the last 150 records, not restored on resume, not cleared by
+    Reset; Reset leaving the open windows) and one page mutant (one_place
+    ignored), all caught.
   - Not tested: the heading sigma of a static location (4 deg) is set by
     code only.
 
