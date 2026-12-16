@@ -129,7 +129,10 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   old rule picks it - and ten mutants (thresholds, no lead arm, presence in
   the best, no holdoff, a set-aside claim kept after a 0 count, holdoff
   from the yield, set aside by step overlap = 2f24abfc, ...) must each fail
-  a property.
+  a property. Timelines: `tools/digi_test.cpp --realtime --window` (the
+  input paced at its own rate, so the 4 s window means what it does live;
+  the input position on each event line and the per-plugin window counts
+  every 0.5 s).
   analog_id with the old claim (its preamble check off) on the DM32 and
   ID-5100 recordings + 15 s of noise, three VFO widths: Auto detect is on
   M17 / D-STAR at the decoder's second frame, plays, and never gives the
