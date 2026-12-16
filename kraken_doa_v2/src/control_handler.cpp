@@ -2024,7 +2024,9 @@ void ControlHandler::handle_message_impl(string_view message) {
         } else {
             double d = NAN;
             size_t used = 0;
-            try { d = std::stod(v, &used); } catch (const std::exception&) {}
+            // (plain decimal degrees only: no sign, exponent, space, nan / inf)
+            if (v.find_first_not_of("0123456789.") == string::npos)
+                try { d = std::stod(v, &used); } catch (const std::exception&) {}
             if (v.empty() || used != v.size() || !is_finite_value(d) || d < 0 || d > 360)
                 throw CommandRejected("heading must be auto or 0-360");
             d = std::round(d * 10) / 10 + 0.0;   // (+ 0.0: no -0)
