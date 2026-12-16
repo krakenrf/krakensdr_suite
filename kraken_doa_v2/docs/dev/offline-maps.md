@@ -1033,7 +1033,7 @@ this (so equal areas have equal lists).
   Allowed for raster sets too.
 - `GET /vendor/<path>` - the vendored libraries (section 9.6): a file under
   the cwd-relative folder `web_vendor/`. The path: 1 - 4 segments of
-  `[A-Za-z0-9][A-Za-z0-9._@-]{0,63}` (the `@` for `icons@2x.png`), the last
+  `[A-Za-z0-9][A-Za-z0-9._@-]{0,63}` (the `@` for `base@2x.png`), the last
   ending `.js`, `.mjs`, `.css`, `.json`, `.png` or `.txt` (anything else, a
   `%`, a `..`: 404 without looking at the disk). Behind the Host check like the page itself; no token, no
   `X-Kraken-Offmap` (a `<script>` and a worker can't send them, and the
@@ -1067,7 +1067,7 @@ with the device's own fonts (MapLibre >= 5.11); the sprite comes from
 loaded from any other host, ever; the library is loaded only when a vector
 set is first shown.
 A library is added only if its licence and that of everything bundled in
-it is BSD / MIT / ISC / Apache-2.0 / 0BSD / CC0 / Unlicense, read from its
+it is BSD / MIT / ISC / Apache-2.0 / 0BSD / CC0 / Unicode, read from its
 LICENSE files (the npm field was wrong for three of MapLibre's
 dependencies) - never GPL / AGPL / LGPL / MPL, never a "non-commercial"
 or CC-BY-NC design.
