@@ -53,10 +53,14 @@
 //                    of 1 s, as kraken_doa does: a plugin slower than that loses what doesn't
 //                    fit (counted as gaps - Decoder::gap for Info::gaps plugins - and printed as
 //                    "dropped"); X = 2 gives the plugin half the CPU (a slower machine)
-//   --cpu-pace X     the same on a clock of the process's own CPU time x X instead of the wall
-//                    clock (time spent waiting for input is skipped): a machine X times slower
+//   --cpu-pace X     the same on a clock of the plugin's own CPU time x X instead of the wall
+//                    clock (time spent waiting for input is skipped; the host's reading and
+//                    converting not counted - kraken_doa's, live): a machine X times slower
 //                    than this one, whatever else this one is running - repeatable on a busy host.
 //                    With --gaps both cut: the given cuts and the pipe's overflow, merged
+//   --pace-window N@T0:T1  with --cpu-pace: from input second T0 to T1 the machine N times slower
+//                    still (a step overload and its end - busy loops on the plugin's core; the
+//                    plugin's own CPU reading is its business: the gnss plugin's GNSS_CPU_WINDOW)
 //   --uca R         with --channels M: the antennas form kraken_doa's UCA of
 //                    radius R metres (clockwise, ANT0 on +x); antenna 0 is
 //                    decoded (multichannel plugins: every antenna) and the
@@ -1305,6 +1309,8 @@ public:
     double sample_rate() const override { return rate_; }
     bool calibrating() const override { return cal_; }
     bool cal_ = false;   // --cal: the block is calibration noise
+    bool realtime_ = false;   // --realtime / --cpu-pace (Host::realtime)
+    bool realtime() const override { return realtime_; }
     double array_t_ = -1;
     void log(const std::string& t) override {
         if (!quiet_) fprintf(stderr, "[%9.3f s] log: %s\n", time(), t.c_str());
@@ -2622,6 +2628,7 @@ int test_file(int argc, char** argv) {
     std::string cal_spec;    // --cal
     double realtime = 0;     // --realtime / --cpu-pace
     bool cpu_pace = false;
+    double pw_n = 1, pw_t0 = 0, pw_t1 = 0;   // --pace-window N@T0:T1
     std::vector<std::pair<std::string, std::string>> opts;
     std::vector<std::pair<std::string, kp::Secret>> secrets;   // --secret, per option key
     for (int i = 1; i < argc; i++) {
@@ -2652,6 +2659,10 @@ int test_file(int argc, char** argv) {
         else if (a == "--cpu-pace") {
             realtime = atof(next().c_str());
             cpu_pace = true;
+        }
+        else if (a == "--pace-window") {
+            std::string v = next();
+            if (sscanf(v.c_str(), "%lf@%lf:%lf", &pw_n, &pw_t0, &pw_t1) != 3 || pw_n <= 0) { fprintf(stderr, "--pace-window needs N@T0:T1\n"); return 2; }
         }
         else if (a == "--station") {
             std::string v = next();
@@ -2813,6 +2824,7 @@ int test_file(int argc, char** argv) {
         return 1;
     }
     TestHost host(prate, quiet);
+    host.realtime_ = realtime > 0;
     host.verbose_ = verbose;
     host.want_audio_ = !audio_path.empty();
     host.have_station_ = have_station;
@@ -2903,10 +2915,19 @@ int test_file(int argc, char** argv) {
     std::chrono::steady_clock::time_point rt0;
     bool rt_started = false;
     double vclock = 0, cpu_last = 0;   // --cpu-pace: the input's clock (s)
-    auto proc_cpu = []() {
+    // (--cpu-pace's clock: the process's CPU less the host's own part of this thread - reading,
+    // converting, cutting -: the plugin's CPU, all its threads. Live, kraken_doa does the host's
+    // part in its own process; counted here it was ~20 % more load than the plugin's own)
+    double plug_main = 0;   // this thread's CPU inside the plugin's calls
+    auto thr_cpu = []() {
+        timespec ts;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        return static_cast<double>(ts.tv_sec) + ts.tv_nsec * 1e-9;
+    };
+    auto proc_cpu = [&]() {
         timespec ts;
         clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
-        return static_cast<double>(ts.tv_sec) + ts.tv_nsec * 1e-9;
+        return static_cast<double>(ts.tv_sec) + ts.tv_nsec * 1e-9 - (thr_cpu() - plug_main);
     };
     // a cut [a, b) of the uncut stream (a >= stream_pos: not delivered yet) into `cuts` from cut_i on,
     // sorted, merged with the --gaps cuts it overlaps or touches; returns the samples it newly cuts
@@ -2938,7 +2959,8 @@ int test_file(int argc, char** argv) {
         double el;
         if (cpu_pace) {
             const double c = proc_cpu();
-            vclock += c - cpu_last;   // (realtime x below: the input comes X x faster against it)
+            const double ts = static_cast<double>(stream_pos) / prate;
+            vclock += (c - cpu_last) * (ts >= pw_t0 && ts < pw_t1 ? pw_n : 1.0);   // (realtime x below: the input comes X x faster against it)
             cpu_last = c;
             el = vclock;
         } else {
@@ -2955,7 +2977,7 @@ int test_file(int argc, char** argv) {
     auto wait_for = [&](uint64_t upto) {   // the plugin is ahead of the input: it waits
         if (realtime <= 0 || !rt_started) return;
         if (cpu_pace) {   // (idle: the clock moves on to the input's arrival)
-            vclock = std::max(vclock, static_cast<double>(upto) / (realtime * prate));
+            vclock = std::max(vclock, static_cast<double>(upto) / (realtime * prate));   // (the window: the same - idle is idle)
             cpu_last = proc_cpu();
             return;
         }
@@ -3009,8 +3031,10 @@ int test_file(int argc, char** argv) {
             }
             for (int a = 0; a < m; a++) p[static_cast<size_t>(a)] = x[a] + i;
             host.block_end_s_ = (host.samples_ + static_cast<double>(k)) / prate;
+            const double pc0 = cpu_pace ? thr_cpu() : 0;
             if (m > 1) dec->process_multi(p.data(), m, k);
             else dec->process(p[0], k);
+            if (cpu_pace) plug_main += thr_cpu() - pc0;
             host.samples_ += k;
             i += k;
             stream_pos += k;

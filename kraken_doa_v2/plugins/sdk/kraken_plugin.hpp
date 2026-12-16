@@ -556,6 +556,11 @@ public:
     // A decoder that measures the band itself (the gnss plugin's jamming
     // monitor) ignores them. Always false offline and in an older host
     virtual bool calibrating() const { return false; }
+    // true when the input arrives in real time - the live host, kraken_doa's debug playback, the
+    // offline host's --realtime / --cpu-pace; false for a file read as fast as the plugin takes it:
+    // there is nothing to keep up with, and a plugin that sheds work under CPU load (the gnss
+    // plugin's governor) stays off - an offline result must not depend on what else the machine runs
+    virtual bool realtime() const { return true; }
     // The rate process() / process_multi() get (Hz): Info::sample_rate, or
     // the VFO's rate for a plugin that declares 0 - known from the
     // constructor on. NAN = an older host

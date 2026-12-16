@@ -297,7 +297,8 @@ public:
     // admission (the governor's): the CPU (s per s of input) a new OPTIONAL channel - a second
     // signal, or a ranging one with ADMIT_FIX_N satellites in the fix - may take; its measured
     // cost (sig_cost) over it: not searched, not started. 1e9: any (not governed)
-    double admit_room = 1e9;
+    double admit_room = 1e9;       // (a second signal's: under the highest window load of ADMIT_PEAK_S)
+    double admit_room_rng = 1e9;   // (a ranging satellite's beyond ADMIT_FIX_N: under the tracking's load alone)
     static constexpr int ADMIT_FIX_N = 8;
     // channels that ended inside step() with no reason given (end_ch's invariant; 0 always)
     int silent_ends = 0;
@@ -346,6 +347,10 @@ public:
     std::string worth_note(const Channel& c) const;
     // the regular channels in the order gov_trim releases them (indices into ch)
     std::vector<int> shed_order() const;
+    // the fix still solvable without channel c: the fix's satellites left >= 3 + a clock per system
+    // left (one alone in its system takes its clock with it) - the governor's cuts keep to it (the
+    // Pi's cut to 4 slots of three systems: 5 needed, no fix for 60 s)
+    bool fix_keeps_without(const Channel& c) const;
     double shed_rank(const Channel& c) const;   // (lower goes first: not in the fix -1000 + C/N0, else worth / cost)   // " (in the fix: HDOP +x without it)" or "" (the log)
     // where and when the receiver is, for the aided searches (the decoder sets it
     // once a second): the position (the fix's, else the station's) and GPS time

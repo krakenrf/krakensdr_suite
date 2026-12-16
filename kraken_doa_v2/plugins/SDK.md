@@ -419,6 +419,7 @@ Older hosts refuse such a plugin ("bad sample_rate").
 | `host.freq_error(hz)` | measured carrier offset (+ = above the VFO centre): the host slowly re-centres the input. Optional |
 | `host.verbose()` | also report the messages a control channel repeats constantly: the decoder tab's "Show all messages" tick, or its Logging at "Log All" (while logging to disk is allowed) |
 | `host.time()` | seconds of input processed so far (sample clock) - use it for timeouts, not the wall clock |
+| `host.realtime()` | true when the input arrives in real time (live, kraken_doa's debug playback, the offline host's `--realtime` / `--cpu-pace`); false for a file read as fast as the plugin takes it - work shed under CPU load (the gnss plugin's governor) stays off there, so an offline result does not depend on the machine's other load. True in an older host |
 | `host.calibrating()` | true while the samples are heimdall's noise source (a calibration burst: the antennas are switched off) or the moments after a retune - broadband noise, no signal. A decoder that measures the band itself (the gnss plugin's jamming monitor) ignores them, a tracking loop coasts. Wire CAL (11, one byte, sent when it changes, before the samples); always false offline and in an older host |
 | `host.sample_rate()` | the rate `process()` gets (Hz): `Info::sample_rate`, or the VFO's for a plugin that declares 0 |
 | `host.log(text)` | debug output (stderr) |

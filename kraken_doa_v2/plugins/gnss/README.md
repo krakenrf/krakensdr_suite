@@ -417,14 +417,31 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   own clock, nothing else) goes early. Behind real time (the load over 100 %
   or a gap the host told of) it cuts at once, every 2 s, to what the machine
   gave: searches to 10 %, no second signals, no audit, and channels in that
-  order - one cut takes the shortfall over 95 % of the CPU the decoder needs
-  at the share it gets (a told gap: to 70 %), the second signals it sheds
-  counted first, down to 5 - a starved receiver keeps the cheapest
+  order - one cut takes the WHOLE shortfall measured in this window and the
+  last, down to 75 % of the CPU the decoder needs at the share it gets (a
+  told gap: to 70 %), the second signals it sheds counted first, never
+  under 5 slots and never a satellite the fix can't do without (3 + a clock
+  per system must stay; one alone in its system takes its clock with it) -
+  a starved receiver keeps the cheapest
   satellites that hold the fix. One late window is no starvation: slots go
   only when the backlog overflows in two windows in a row (the Pi, 0.5 s
   behind its input for one window right after an L1C channel started, cut
-  from 13 satellites to 5 slots; the next window had drained it). Under 65
-  % with no gap for 10 s it gives back in the opposite order every 2 s - as
+  from 13 satellites to 5 slots; the next window had drained it) - or when
+  the step shows itself first: over 130 % of real time in the first 0.15 s
+  of a window stops the searches and the second signals at once, and that
+  window still over real time with the backlog growing cuts the slots then
+  (a stall - a page client connecting - gets them back at the window's end).
+  After such a cut the receiver comes back ONE step at a time, each held 3
+  s and given only where its measured cost fits under 75 %: the searches at
+  25 %, then the slots (one, or a few with room for twice their cost), the
+  checks, the searches on, the second signals. While the CPUs never idle
+  (other work fills every gap the decoder leaves - busy loops, a throttled
+  Pi) a step's cost is reckoned at the CPU share the decoder had in the
+  overload, not at the low load a few channels show right after the cut. A
+  step that overflows within 30 s backs the next one off: 10, 20, 40 s ... up
+  to 5 minutes, so a lasting overload settles instead of cycling - and no
+  wait once the CPUs idle again (the other work has gone). Otherwise,
+  under 65 % with no gap for 10 s it gives back in the opposite order every 2 s - as
   many slots as fit, each with the dearest signal's cost, 5 % under the 80 %
   (no slot filled only to be shed again), the searches at 40 % at least
   meanwhile to fill them. With the backlog at its least and not growing it
@@ -439,9 +456,14 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   when it starts and ends ("CPU: the decoder needs 92 % of real time - it
   sheds work to keep up") and every channel it releases, with its reason; the
   debug log each change of stage; `GNSS_TRACE` the load. The CPU row says
-  where it stands: "86 % of real time; searches for new satellites at 50 %;
-  9 of 12 slots" (moved by 5 points of load, 10 of the searches, or a
-  change of stage).
+  where it stands: "about 90 % of real time; searches for new satellites at
+  50 %; 9 of 12 slots" - in 10 % steps, a step moved only 8 points past it,
+  and the text changed only when the new one has held 5 s (the Pi's row
+  changed 371 times in 20 minutes). The governor works only where the input
+  comes in real time (live, kraken_doa's debug playback, the offline host's
+  `--realtime` / `--cpu-pace`); a file read as fast as the decoder takes it
+  is decoded in full and its CPU row stays empty, so an offline result does
+  not depend on what else the machine runs.
   A spike is not a starvation: a page client connecting preempts the
   decoder for a second or two, which the pipe's 1 s absorbs. The decoder
   knows its backlog - the wall time since it started minus its position in

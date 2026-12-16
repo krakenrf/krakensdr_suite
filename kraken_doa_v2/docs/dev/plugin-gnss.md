@@ -340,6 +340,82 @@ to the other files in this folder (index: `README.md` here, or the table in
   with GNSS_CPU_SCALE 3-4 emulates the load, not the drain (the backlog
   drains at this desktop's speed), and the cuts it gave on the base were
   one satellite. The 200 s capture ungoverned: unchanged (14 / HDOP 0.78).
+  **Starvation (2026-12-16).** The Pi under four busy loops on bdbddfec
+  (u2_starve, a hot hour) cycled: a cut to 3-4 slots held for minutes (no
+  fix: three systems need 5), then "CPU 13-20 %: searches 100 %" gave
+  everything back at once, overload, drops, cut - every 20-30 s, 753 packets
+  dropped. Reproduced here on the WALL clock (tools: starve.sh in the job's
+  scratch - the 20-minute capture at `--realtime 1`, the decoder pinned with
+  taskset to one core beside N busy loops for 180 s): `--cpu-pace` with
+  `--pace-window` / GNSS_CPU_WINDOW (new: a window of N x dearer CPU) does
+  NOT reproduce it - it scales every cost alike, while the CFS scheduler
+  runs a thread that sleeps a lot at once: four channels under four loops
+  read "CPU 14 %", and three slots given back at "CPU 33 %" took it to 90 %.
+  Causes and changes: (1) the slot floor: the cut counted the data slots'
+  channels in `keep` but trim releases only ranging slots - now `keep` =
+  slots_used, chn never under GOV_MIN_CH 5, and neither the cut nor trim's
+  governor victim (shed_order, `Receiver::fix_keeps_without`) takes a
+  satellite the fix can't do without (3 + a clock per system left; one alone
+  in its system takes its clock); (2) the cut takes the whole shortfall of
+  this window and the last (min of the two: one stall's window is no step),
+  at least 1 + the backlog's own measured growth - the model (CPU over the
+  share) misses the time outside the decoder's calls (the host's reading,
+  the scheduler's latency): a backlog grew 0.4 s per s while it read -0.05;
+  GOV_STEP's partial cut is gone; the slope uses this window's share when
+  lower than the smoothed one; (3) a fast stop inside the window
+  (GOV_FAST_IN_S 0.15 s of input over GOV_FAST 1.3): the searches and the
+  second signals stop at once, and that window still over real time with
+  the backlog growing cuts then (a stall gets them back at the window's
+  end); (4) the recovery (GOV_REC_*): after a starved cut one step at a
+  time, each held 3 s (2 s with the load under 35 % and the CPUs idle),
+  only where its measured cost fits under 75 % - the searches at 25 %, the
+  slots (1-3 by the room for twice their cost, one while the CPUs never
+  idle - three with their re-acquisitions took 20 % to 135 % in half a
+  second; the last ones filled first or 8 s waited), the checks, the searches x1.5, the second signals; while the
+  CPUs never idle (/proc/stat over the process's affinity, Linux; elsewhere
+  -1: as idle) a step's cost is reckoned against the CPU per input second the
+  cut carried (`gov_rec_share_`), not the low load a few channels show; a
+  cut within GOV_REC_FAIL_S 30 s of a give-back doubles the wait for the
+  next (10, 20, 40 s ... 320 s; back to 10 s a minute after a recovery ends,
+  and the wait dropped at once when the CPUs idle again after a contended
+  cut - the other work is gone).
+  The re-probe and the Low rule stay out while it runs. The Fix row says
+  "no satellite tracked now - the CPU can't keep up (the CPU row): locking
+  again" (or "- locking again") within 30 s of a tracked channel, under the
+  governor's trim or after a gap - the antenna's text only when the input
+  shows nothing for 30 s. `--cpu-pace` now counts the plugin's CPU only (the
+  host's reading and converting, ~20 %, is kraken_doa's live).
+  Measured (starve.sh, 180 s of N loops from 300 s, the decoder alone on its
+  core before - ~55 % of real time, the Pi's level; one run each, this
+  desktop shared): 1 loop (2x, the Pi's 4-loop case) f68d3719 0 s dropped /
+  fix min 9, bdbddfec 1.4 s / 7, this 0 s / 5, back to 12+ satellites at
+  once; 2 loops (3x) f68d3719 8.9 s dropped and 8 s with no fix, bdbddfec
+  15.8 s / fix min 5, this 0 s / 5, 1 cycle, back in 11 s; 3 loops (4x)
+  this 1.4 s dropped (one gap 1.75 s into the step: the backlog reached 1.3
+  s before the first window's cut), fix min 5, back in 31 s. With a loop
+  beside it all along (2.5x after the step) f68d3719 18.7 s, bdbddfec 25.2
+  s. The 200 s capture offline: the acquisition list identical to the
+  integration head's (ungoverned).
+  Pi follow-ups to bdbddfec (u1_coldhour, same commit): a second signal is
+  admitted against the highest WINDOW load of the last 20 s (`admit_room`;
+  the Pi's L1C pairs were admitted by the smoothed load and shed 0-2 s later
+  in the window of a search job), a ranging satellite past ADMIT_FIX_N 8 in
+  the fix against what the tracking leaves (`admit_room_rng` - the searches
+  give way to it: the cold start's 8 / 10 / 10); a channel released or
+  giving its turn in its pull-in gets its acquisition told with its end
+  (the rows that vanished with no event at 749 / 933 s); the CPU row moves
+  in 10 % steps, 8 points past the shown one, and its text changes only
+  when the new one held CPU_ROW_HOLD_S 5 s (371 changes in 20 minutes on the
+  Pi). The governor acts only where the input comes in real time:
+  `Host::realtime()` (SDK; kraken_doa's host and its debug playback: true,
+  the offline host: `--realtime` / `--cpu-pace`) - an offline file run is
+  ungoverned and its CPU row empty. L1C's spike (the Pi: "CPU 136 %" in the
+  half second after "J02-L1C acquired"): measured at `--cpu-pace 3`, the
+  first acquisition of an L1C PRN is one search call of 217-233 ms plus
+  125-133 ms building the channel's replicas (10230 chips x16, Bluestein) -
+  the same PRN again 19-22 ms and 0 ms (the replica cache): a turn to a PRN
+  outside the cache costs ~350 ms of this desktop's CPU in one step; the
+  search slicing and a replica prefetch thread take it off the sample path.
   GNSS_SLOW_MS=N prints every call over N ms ("SLOW t what ms": track per
   channel, housekeeping, acquisition, push, step, pvt, osnma_tick,
   xsys+array, spoof.evaluate, outputs).

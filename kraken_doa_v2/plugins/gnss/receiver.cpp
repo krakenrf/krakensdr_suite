@@ -970,12 +970,30 @@ double Receiver::shed_rank(const Channel& c) const {
     return better < FIX_MIN_KEEP ? 1e6 + r : r;
 }
 
+bool Receiver::fix_keeps_without(const Channel& c) const {
+    if (!fix_worth.count(c.key)) return true;
+    std::array<int, NUM_CLK> grp{};
+    int n = 0;
+    for (const auto& q : ch)
+        if (q.st != ChState::IDLE && q.def->in_pvt && !second_sig(*q.def) && fix_worth.count(q.key)) {
+            grp[static_cast<size_t>(clock_group(q.sys()))]++;
+            n++;
+        }
+    const size_t g0 = static_cast<size_t>(clock_group(c.sys()));
+    grp[g0]--;
+    int ng = 0;
+    for (int x : grp) ng += x > 0;
+    return n - 1 >= 3 + std::max(1, ng);
+}
+
 std::vector<int> Receiver::shed_order() const {
+    // (trim's governor victims: no data-slot channel - their slots are the data slots' -, and one the
+    // fix can't do without after the others)
     std::vector<std::pair<double, int>> v;
     for (size_t i = 0; i < ch.size(); i++) {
         const Channel& c = ch[i];
-        if (c.st == ChState::IDLE || c.prob || !c.def->in_pvt || second_sig(*c.def) || (c.def->sys == Sys::SBAS && !c.def->in_pvt)) continue;
-        v.push_back({shed_rank(c), static_cast<int>(i)});
+        if (c.st == ChState::IDLE || c.prob || !c.def->in_pvt || second_sig(*c.def) || (c.def->sys == Sys::SBAS && !c.def->in_pvt) || data_ch(c)) continue;
+        v.push_back({shed_rank(c) + (fix_keeps_without(c) ? 0.0 : 1e7), static_cast<int>(i)});
     }
     std::stable_sort(v.begin(), v.end());
     std::vector<int> r;
@@ -999,6 +1017,13 @@ int Receiver::slots_used(int* not_in_fix) const {
 // tracked). The ONLY way a channel ends inside step() - checked there (silent_ends: a governor's
 // releases went to the debug log alone, and the page showed seven satellites "lost" with no event)
 void Receiver::end_ch(Channel& c, const std::string& why, bool quiet) {
+    // (released by a rule - the governor, a slot, a turn - in its pull-in: the acquisition was real, its
+    // row on the page: both told - the Pi's J02-L1C / J03-L1C rows vanished with no event; a pull-in
+    // that fails, a false alarm, stays out of the event log)
+    if (!quiet && !c.acq_note.empty() && (why.find(" released: ") != std::string::npos || why.find(" gives its turn to ") != std::string::npos)) {
+        ctx.notes.push_back(c.acq_note);
+        c.acq_note.clear();
+    }
     (c.acq_note.empty() && !quiet ? ctx.notes : ctx.log).push_back(why);
     c.st = ChState::IDLE;
     const size_t i = static_cast<size_t>(&c - ch.data());
@@ -2718,7 +2743,7 @@ void Receiver::trim() {
             for (size_t i = 0; i < ch.size(); i++) {
                 const Channel& c = ch[i];
                 if (c.st == ChState::IDLE || c.prob || !c.def->in_pvt || geo(*c.def) || second_sig(*c.def) || data_ch(c)) continue;
-                const double k = shed_rank(c);
+                const double k = shed_rank(c) + (fix_keeps_without(c) ? 0.0 : 1e7);   // (shed_order's)
                 if (k < gk) gk = k, gv = static_cast<int>(i);
             }
         for (size_t i = 0; i < ch.size(); i++) {
@@ -2813,13 +2838,19 @@ std::string Receiver::data_slots_why() const {
 bool Receiver::admitted(const Target& t) const {
     // (the Pi admitted G20-L1C at 90 ms per s at ~95 % load: the next window was 118 %, and the cut
     // took seven satellites; an unmeasured signal is admitted - its first channel measures it)
-    if (admit_room >= 1e8) return true;
+    // a second signal: under the highest window load of the last ADMIT_PEAK_S (the Pi's L1C pairs:
+    // admitted by the smoothed load, shed 0-2 s later in the window of a search job - 8 tries in 20
+    // minutes, none tracked for good, never announced as not tracked); a ranging satellite past
+    // ADMIT_FIX_N in the fix: under what the TRACKING leaves (the searches give way to it - the Pi's
+    // cold start held 8 / 10 / 10 in the fix in its first minutes at a 50-60 % steady load)
+    if (admit_room >= 1e8 && admit_room_rng >= 1e8) return true;
     const SigDef& d = sig_def(t.sig);
-    const bool optional = second_sig(d) || (d.in_pvt && static_cast<int>(fix_worth.size()) >= ADMIT_FIX_N);
+    const bool sec = second_sig(d);
+    const bool optional = sec || (d.in_pvt && static_cast<int>(fix_worth.size()) >= ADMIT_FIX_N);
     if (!optional) return true;
     const size_t i = static_cast<size_t>(sig_index(t.sig));
     const double k = std::max(sig_cost[i], sig_cost0[i]);
-    return !(k > 0) || k <= admit_room;
+    return !(k > 0) || k <= (sec ? admit_room : admit_room_rng);
 }
 
 bool Receiver::room_for(const Target& t) const {
