@@ -43543,8 +43543,9 @@ function bhLnSel() { const k = bhLnSelKey(); return bhLnBuild().find(l => l.key 
 function bhLnOf(v) { return bhLnBuild().find(l => l.vfo === v) || null; }
 // The lanes' rows (bhGeom): how many are shown (the room under the plot; the phone: the selected one), which (from
 // bhLn.off, the selected one kept in sight), each row's place from the lanes' top (px). A receiver that records audio
-// (au): the waveform strip right ABOVE the selected lane's row (wy, wh: baWaveH px - au 2); a replay / a file shown
-// (au 1): the 4 px audio well under its row as before (BA_LANE - a DoA log carries no receiver audio)
+// (au): the waveform strip at the lanes' top, right under the graph and above all the rows (wy 0, wh: baWaveH px - au
+// 2; it shows the selected lane's audio, its label says whose); a replay / a file shown (au 1): the 4 px audio well
+// under its row as before (BA_LANE - a DoA log carries no receiver audio)
 // (the strip's height: maximised BA_WAVE_H.max; the phone, a low window (1366 x 768: under 900 px) or a canvas under
 // 120 px: .low; else .small)
 function baWaveH(h) {
@@ -43585,9 +43586,11 @@ function bhLnLay(h, au) {
   bhLn.off = off;
   const rows = [], subs = [];
   let y = 0, sy = 0, wy = 0;
+  // (the strip: right under the graph, above ALL the rows - the same place whichever row is selected, however many rows
+  // and sub-rows there are; 2026-12-16, the user: "keep the audio bar in the same spot always")
+  if (au === 2) { wy = 0; y = wh + 1; }
   for (let k = 0; k < N; k++) {
     const i = off + k;
-    if (i === si && au === 2) { wy = y; y += wh + 1; }   // (the strip: above the row)
     rows.push({i, y0: y, y1: y + rh, h: rh});
     if (i === si) sy = y;
     y += rh;
@@ -43600,12 +43603,14 @@ function bhLnLay(h, au) {
   }
   return {rows, subs, SI, hgt: y, sy, si, n: L.length, off, N, rh, wy, wh: au ? wh : 0};
 }
-// the row of the lanes at a real y in the canvas (bhPos): the list index, or null - the waveform strip above the
-// selected row (the audio well under it) is that row's: a press, a drag, a hover there act as on the row
+// the row of the lanes at a real y in the canvas (bhPos): the list index, or null - the waveform strip (above all the
+// rows, the selected one's audio) and the audio well under a replay's row are the selected row's: a press, a drag, a
+// hover there act as on the row
 function bhLnRowAt(g, Y) {
+  if (g.R.au === 2 && g.L.rows.length && Y >= g.R.ay - 0.5 && Y < g.R.ay + g.L.wh + 1) return g.L.si;
   for (const r of g.L.rows) {
-    const s = r.i === g.L.si ? g.R.au : 0, top = s === 2 ? r.y0 - g.L.wh - 1 : r.y0, bot = r.y0 + r.h + (s === 1 ? g.L.wh + 1 : 0) + 1;
-    if (Y >= top - 0.5 && Y < bot) return r.i;
+    const s = r.i === g.L.si ? g.R.au : 0, bot = r.y0 + r.h + (s === 1 ? g.L.wh + 1 : 0) + 1;
+    if (Y >= r.y0 - 0.5 && Y < bot) return r.i;
   }
   return null;
 }
@@ -44183,16 +44188,35 @@ function bhLnDraw(c, g, H, t1, span) {
     c.restore();
   }
   bhRealT(c);
-  // the names, the selected lane outlined, the marks of lanes out of sight
+  // the names, the selected lane marked, the marks of lanes out of sight. The selected lane at a glance (2026-12-16, the
+  // user: "make the decimator selection a little more obvious"; the palette's tokens, docs/dev/theme.md - the row's
+  // data never dimmed or recoloured, its hue is the bearing): its name in a filled accent tag (--ac-d, the text
+  // --t0, bold), an accent bar at the row's left edge (--ac-l, BH_LN_SELBAR px, in the gutter against the plot) and
+  // its frame in the 1 px gaps around the row (--ac-l, was a light blue line); the other names a step dimmer (--t5,
+  // a lane not recording now --l5 as before). bhLn.selMk: what was drawn (tests)
   c.font = '10px sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'right';
+  bhLn.selMk = null;
   for (const r of g.L.rows) {
     const L = list[r.i];
-    const nm = L ? L.name : 'D' + bhVfoDec(), sel = !L || L.key === sk;
-    c.fillStyle = sel ? '#e6edf3' : L.now || L.earlier ? '#8d98a6' : '#5f6a77';
+    const nm = L ? L.name : 'D' + bhVfoDec(), sel = !L || L.key === sk, many = list.length > 1;
     // (the page's small text where the row has the room, never under the ruler's 10 px - I5 of the IDs' round)
     c.font = (sel ? 'bold ' : '') + (r.h >= 16 ? '11px' : '10px') + ' sans-serif';
-    c.fillText(nm, R.x0 - 4, r.y0 + r.h / 2 + 0.5, R.x0 - 6);
-    if (sel && list.length > 1) { c.strokeStyle = BH_LIVE_COL; c.lineWidth = 1; c.strokeRect(R.x0 - 0.5, r.y0 - 0.5, R.x1 - R.x0 + 1, r.h + 1); }
+    const ym = r.y0 + r.h / 2 + 0.5;
+    if (sel && many) {
+      const W = R.x0 - 6 - BH_LN_SELBAR, tw = Math.min(W - 4, c.measureText(nm).width), x1 = R.x0 - 1 - BH_LN_SELBAR, x0 = x1 - tw - 6;
+      c.fillStyle = '#004f8b';   // (--ac-d: the tag)
+      c.beginPath(); c.roundRect ? c.roundRect(x0, r.y0, x1 - x0, r.h, 2) : c.rect(x0, r.y0, x1 - x0, r.h); c.fill();
+      c.fillStyle = '#48a0f4';   // (--ac-l: the bar and the frame)
+      c.fillRect(R.x0 - BH_LN_SELBAR, r.y0 - 1, BH_LN_SELBAR, r.h + 2);
+      c.fillRect(R.x0, r.y0 - 1, R.x1 - R.x0, 1); c.fillRect(R.x0, r.y0 + r.h, R.x1 - R.x0, 1);
+      c.fillRect(R.x1, r.y0 - 1, 1, r.h + 2);
+      c.fillStyle = '#dde4ec';   // (--t0)
+      c.fillText(nm, x1 - 3, ym, W - 4);
+      bhLn.selMk = {i: r.i, y0: r.y0, h: r.h, tag: [x0, x1], bar: [R.x0 - BH_LN_SELBAR, R.x0]};
+      continue;
+    }
+    c.fillStyle = sel ? '#dde4ec' : L.now || L.earlier ? '#7f8995' : '#5f6a77';   // (--t0; --t5, --l5)
+    c.fillText(nm, R.x0 - 4, ym, R.x0 - 6);
   }
   const tri = (y, up) => { c.beginPath(); c.moveTo(3, y + (up ? 4 : 0)); c.lineTo(9, y + (up ? 4 : 0)); c.lineTo(6, y + (up ? 0 : 4)); c.closePath(); c.fill(); };
   c.fillStyle = '#7ab8f7';
@@ -46354,8 +46378,8 @@ function bhGeom() {
   const au = !baHas() ? 0 : bhRpView() || bhModeNow() !== 'live' ? 1 : 2;
   const X0 = BH_BL + BH_MARG + 2, X1 = Math.max(X0 + 1, w - 4), Y0 = 2;
   // (the lanes under the plot - bhLnLay: their rows from la0 down; the selected lane's row ly0..ly1; the waveform strip
-  // above it (the well under it) from ay, aw px - the lane row and the strip of the drawing code; one lane: the layout
-  // before the lanes)
+  // at la0, above all the rows (a replay's well under its row) from ay, aw px - the lane row and the strip of the
+  // drawing code; one lane: the layout before the lanes)
   const L = bhLnLay(h, au), ry = h - BH_AX, la0 = ry - L.hgt, ly0 = la0 + L.sy, ly1 = ly0 + L.rh, ay = la0 + L.wy, aw = L.wh, Y1 = Math.max(Y0 + 1, la0 - 2);
   for (const r of L.rows.concat(L.subs)) { r.y0 += la0; r.y1 += la0; }
   return {cv, w, h, x0: 0, x1: Y1 - Y0, y0: 0, y1: X1 - X0, lx0: ly0 - Y0, lx1: ly1 - Y0, ax0: ay - Y0, aw,
@@ -52068,11 +52092,19 @@ function baWaveDraw(c, g, t0, t1, span) {
   c.fillStyle = baCol.well;
   c.fillRect(x, g.y0, aw, mh);
   const S = baWaveSubj(t1), env = baEnvShown(), ta0 = t0 * 1000, tv = t1 * 1000, m = Math.max(1, Math.round(mh * d));
-  baWaveG = {ay: g.R.ay, aw, x0: g.R.x0, x1: g.R.x1, t1, span, S, env};
-  // the label at its left, in the gutter
+  baWaveG = {ay: g.R.ay, aw, x0: g.R.x0, x1: g.R.x1, t1, span, S, env, lab: ''};
+  // the label at its left, in the gutter: whose audio it is - "Audio" and the selected lane's name (the strip stays in
+  // one place above all the rows: 2026-12-16), on one line where it fits, else on two where the strip is tall enough,
+  // else the name alone (the strip's tip says the rest)
   bhRealT(c);
   c.font = (aw >= 20 ? '11px' : '10px') + ' sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'right'; c.fillStyle = baCol.lab;
-  c.fillText('Audio', g.R.x0 - 4, g.R.ay + aw / 2 + 0.5, g.R.x0 - 6);
+  const sl = bhLnSel(), nm = sl && bhLnBuild().length > 1 ? sl.name : '', W = g.R.x0 - 6, X = g.R.x0 - 4, ym = g.R.ay + aw / 2 + 0.5;
+  let lab = nm ? 'Audio ' + nm : 'Audio';
+  if (nm && c.measureText(lab).width > W) {
+    if (aw >= 22) { c.fillText('Audio', X, ym - 6, W); c.fillText(nm, X, ym + 6, W); lab = 'Audio\n' + nm; }
+    else { lab = nm; c.fillText(nm, X, ym, W); }
+  } else c.fillText(lab, X, ym, W);
+  baWaveG.lab = lab;   // (tests: the label drawn)
   bhPlotT(c, g);
   if (!S) { baWaveMs = performance.now() - T0; return; }
   // (Hide silence: the strip on the axis - its own drawing, baWaveDrawAx)
