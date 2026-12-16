@@ -36,9 +36,14 @@ BufferPool<std::vector<ComplexBuffer>> l2_buffer_pool(4);
 // The INNER SampleBuffers are owned by the per-device sample_pools (the callback
 // acquires them, the drain moves them in, the conversion worker returns each to
 // devices[i]->sample_pool). Only the OUTER vector is recycled via this pool.
-moodycamel::BlockingConcurrentQueue<std::vector<SampleBuffer>> l2_raw_buffer;
+moodycamel::BlockingConcurrentQueue<RawSet> l2_raw_buffer;
 std::atomic<size_t> l2_raw_buffer_size{0};
 BufferPool<std::vector<SampleBuffer>> l2_raw_buffer_pool(L2_RAW_MAX + 4);
+std::atomic<uint64_t> l2_raw_dropped_sets{0};
+// RawSet::seq of the last set the drain handed off. The drain only (one drain
+// at a time: a restart joins the old one first); never reset, so a restarted
+// drain doesn't reuse numbers the worker has seen.
+static uint64_t l2_raw_last_seq = 0;
 
 // C5: runtime L2-raw depth cap. Starts at the tighter L2_RAW_CAL_MAX (calibration
 // runs from boot) so the lag/phase loops see fresher data under conversion-worker
@@ -906,14 +911,18 @@ void sample_processor(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
         // Dropping a full set is coherence-safe (every channel loses the same
         // set, so the next set stays aligned) - unlike the old per-device L1
         // drop, which shifted one channel by a packet and silently desynced.
+        // Not silent: counted here, logged by the worker (no stream I/O on
+        // this realtime thread), and the hole it leaves in the sets' seq is
+        // told to the 8091 clients with the first set sent after it.
         if (l2_raw_buffer_size.load(std::memory_order_relaxed) >= l2_raw_cap.load(std::memory_order_relaxed)) {
-            std::vector<SampleBuffer> discard;
+            RawSet discard;
             if (l2_raw_buffer.try_dequeue(discard)) {
                 l2_raw_buffer_size.fetch_sub(1, std::memory_order_relaxed);
-                recycle_raw_set(discard);
+                recycle_raw_set(discard.ch);
+                l2_raw_dropped_sets.fetch_add(1, std::memory_order_relaxed);
             }
         }
-        l2_raw_buffer.enqueue(std::move(raw_set));
+        l2_raw_buffer.enqueue(RawSet{std::move(raw_set), ++l2_raw_last_seq});
         l2_raw_buffer_size.fetch_add(1, std::memory_order_relaxed);
     }
 }
@@ -1049,6 +1058,38 @@ int convert_block_config() {
     return std::max(b, 0);
 }
 
+// TEST ONLY - HEIMDALL_TEST_CONVERT_STALL=<every>:<ms>: the conversion worker
+// sleeps <ms> after every <every>-th set, so it falls behind and the drain
+// drops sets at the L2-raw cap on a machine that keeps up (checks of the
+// drop count and the 8091 gap signal; docs/dev/configuration.md). Unset in
+// normal use; read once per worker start.
+struct ConvertStall {
+    uint64_t every = 0;
+    int ms = 0;
+};
+ConvertStall convert_stall_config() {
+    ConvertStall s;
+    const char* e = std::getenv("HEIMDALL_TEST_CONVERT_STALL");
+    if (!e || !*e) return s;
+    char* end = nullptr;
+    const long long every = std::strtoll(e, &end, 10);
+    long ms = -1;
+    if (end != e && *end == ':') {
+        const char* m = end + 1;
+        ms = std::strtol(m, &end, 10);
+        if (end == m || *end != '\0') ms = -1;
+    }
+    if (every >= 1 && ms >= 1 && ms <= 10000) {
+        s.every = static_cast<uint64_t>(every);
+        s.ms = static_cast<int>(ms);
+        std::cerr << "HEIMDALL_TEST_CONVERT_STALL: the conversion stalls " << s.ms << " ms after every "
+                  << s.every << " set(s) - a TEST setting, sets will be dropped" << std::endl;
+    } else {
+        std::cerr << "HEIMDALL_TEST_CONVERT_STALL=" << e << " ignored (<every>:<ms>, ms 1 - 10000)" << std::endl;
+    }
+    return s;
+}
+
 }  // namespace
 
 // Heavy DSP stage (#4): consume aligned raw sets, convert uint8 IQ -> complex
@@ -1078,11 +1119,26 @@ void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
               << (ct.automatic ? " (automatic)" : "")
               << ", blocks of " << (conv_state.block > 0 ? std::to_string(conv_state.block) : std::string("a whole set"))
               << std::endl;
+    const ConvertStall stall = convert_stall_config();
+    uint64_t sets_converted = 0;
+    // The 8091 gap signal: the seq of the last set sent to the taps. A hole
+    // in seq before the next set sent is the sets that never went out - the
+    // drain's drops at the L2-raw cap, and also the sets a downstream flush
+    // emptied from L2-raw or caught mid-conversion - told in that next set's
+    // header: exactly once, with the set that follows the hole. Across an L1
+    // flush (retune, coherence recovery, lag reset, sweep hop) the count is a
+    // lower bound: the packets the flush empties from L1 never became sets;
+    // those events show in the header by themselves (frequency, state, flags).
+    bool sent_any = false;
+    uint64_t sent_seq = 0;
+    // The drop count's log line, throttled (here, not on the realtime drain)
+    uint64_t drops_reported = 0;
+    std::chrono::steady_clock::time_point drops_logged{};
     while (global_running && pipeline_running.load(std::memory_order_acquire)) {
         // Read BEFORE the dequeue: a set dequeued before a flush must carry
         // the pre-flush epoch (see l2_flush_epoch)
         const uint32_t epoch = l2_flush_epoch.load(std::memory_order_acquire);
-        std::vector<SampleBuffer> raw_set;
+        RawSet raw_set;
         // Sweep mode waits in short slices: a wait that spans a flush keeps
         // the epoch read before it, so the first set after every hop's flush
         // (the first valid one, a packet period later) was dropped as
@@ -1100,14 +1156,28 @@ void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
         // in the depth counter after each pipeline stop (element-count change).
         l2_raw_buffer_size.fetch_sub(1, std::memory_order_relaxed);
         if (!global_running || !pipeline_running.load(std::memory_order_acquire)) {
-            recycle_raw_set(raw_set);
+            recycle_raw_set(raw_set.ch);
             return;
+        }
+
+        // The drain's drops, on stderr at most every 5 s (one relaxed load
+        // per set otherwise)
+        if (const uint64_t dropped = l2_raw_dropped_sets.load(std::memory_order_relaxed); dropped != drops_reported) {
+            const auto now = std::chrono::steady_clock::now();
+            if (drops_reported == 0 || now - drops_logged >= std::chrono::seconds(5)) {
+                std::cerr << "Sample pipeline: conversion fell behind, dropped " << (dropped - drops_reported)
+                          << " set(s) (" << (raw_set.ch.empty() ? size_t{0} : raw_set.ch[0].size() / 2)
+                          << " samples per channel each; " << dropped << " since the start) - "
+                          << "the computer can't keep up; 8091 clients are told of the gap" << std::endl;
+                drops_reported = dropped;
+                drops_logged = now;
+            }
         }
 
         // -------- Convert (in place into the pooled set) --------
         // Channel count comes from the SET, not a captured constant: the drain
         // sizes each aligned set to the element count it collected under.
-        const int num_elements = static_cast<int>(std::min(raw_set.size(), devices.size()));
+        const int num_elements = static_cast<int>(std::min(raw_set.ch.size(), devices.size()));
 
         auto complex_samples = l2_buffer_pool.acquire();
         complex_samples.resize(num_elements);
@@ -1115,7 +1185,7 @@ void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
         conv_state.epoch = epoch;
         // conv_state is only read by the tasks; each writes its own complex_samples[i]
         const auto convert_one = [&](int i) {
-            auto& sb = raw_set[i];
+            auto& sb = raw_set.ch[i];
             // sb.size() is bytes of interleaved IQ; divide by 2 for complex count
             samples_to_complex_with_compensation(
                 sb.data(), static_cast<int>(sb.size()) / 2, devices[i]->index,
@@ -1140,7 +1210,12 @@ void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
                 // 0 too) - a hop's dwell lasts until one has gone out
                 const bool sweep = operating_mode.load(std::memory_order_relaxed) == OperatingMode::SWEEP;
                 const bool valid_before = sweep && !sweep_state.retuning_in_progress.load();
-                if (tcp_data_server) tcp_data_server->broadcast_data(complex_samples);
+                // sets dropped between the last set sent and this one (see sent_seq)
+                uint64_t dropped_before = 0;
+                if (sent_any && raw_set.seq > sent_seq + 1) dropped_before = raw_set.seq - sent_seq - 1;
+                sent_any = true;
+                sent_seq = raw_set.seq;
+                if (tcp_data_server) tcp_data_server->broadcast_data(complex_samples, dropped_before);
                 if (rtl_tcp_server)  rtl_tcp_server->broadcast_data(complex_samples);
                 if (valid_before && !sweep_state.retuning_in_progress.load()) sweep_note_valid_set();
 
@@ -1158,7 +1233,10 @@ void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
         }
 
         // -------- Recycle the raw set (inner buffers -> per-device pools) --------
-        recycle_raw_set(raw_set);
+        recycle_raw_set(raw_set.ch);
+
+        if (stall.every && ++sets_converted % stall.every == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(stall.ms));   // TEST ONLY (convert_stall_config)
     }
 }
 
@@ -1181,10 +1259,10 @@ void signal_coherence_lost(const char* reason) {
 // coherence recovery) also drains L2-raw - otherwise stale raw sets sitting
 // between L1 and L2 would be converted and leak downstream after the flush.
 void clear_l2_raw_buffer() {
-    std::vector<SampleBuffer> discard;
+    RawSet discard;
     while (l2_raw_buffer.try_dequeue(discard)) {
         l2_raw_buffer_size.fetch_sub(1, std::memory_order_relaxed);
-        recycle_raw_set(discard);
+        recycle_raw_set(discard.ch);
     }
     // NO store(0): these size counters are maintained purely by matched
     // fetch_add (on enqueue) / fetch_sub (on every dequeue, including the loop
