@@ -522,6 +522,7 @@ public:
         trunk_reset();   // ... and its trunked system
         std::lock_guard<std::mutex> lk(st_mu_);
         detected_.clear();
+        lead_st_ = AutoLeadState{};
         valid_.clear();
         totals_.clear();
         last_valid_ms_ = 0;
@@ -648,6 +649,7 @@ private:
     std::deque<std::pair<int64_t, std::string>> valid_;
     std::map<std::string, uint64_t> totals_;
     std::string detected_;
+    AutoLeadState lead_st_;   // Auto detect's presence-only state (auto_lead.hpp)
     float afc_hz_ = 0;
     bool cal_ = false;   // the block being processed is calibration noise (wire CAL)
     float residual_hz_ = 0;
@@ -684,6 +686,7 @@ private:
         {
             std::lock_guard<std::mutex> lk(st_mu_);
             detected_.clear();
+            lead_st_ = AutoLeadState{};
             valid_.clear();
             totals_.clear();
             afc_hz_ = residual_hz_ = 0;
@@ -2130,7 +2133,7 @@ private:
                 // with no other plugin taking over; a presence-only plugin
                 // (analog_id) yields to a checked one with standing
                 // (auto_lead.hpp)
-                detected_ = auto_lead(detected_, cnt, held,
+                detected_ = auto_lead(lead_st_, t, detected_, cnt, held,
                                       [&](const std::string& id) { return presence.count(id) > 0; });
             }
             now = detected_;
