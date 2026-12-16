@@ -273,6 +273,8 @@ public:
     };
     // the latest gap whose end lies within the last `seconds` of input (end()); false = none
     bool gap_within(double seconds, InputGap* g = nullptr) const;
+    // a calibration burst ending within the last `seconds` of input, or going on
+    bool cal_within(double seconds) const { return cal_end_ > 0 && static_cast<double>(end_ - std::min(end_, cal_end_)) <= seconds * FS; }
     // narrowband interference (Hz at baseband): notched out of every antenna
     // alike, before anything else (at most 4)
     void set_notches(const std::vector<double>& f);
@@ -445,6 +447,7 @@ private:
     std::array<double, NUM_SIG> cost0_cpu_{}, cost0_s_{};   // sig_cost0's
     int m_ = 1;
     uint64_t end_ = 0;
+    uint64_t cal_end_ = 0;   // the last calibration-flagged sample's end (cal_within)
     struct NotchSt {
         double f = 0;
         float r = 0.98f;           // notch width ~ (1 - r) fs / pi = 15 kHz
@@ -538,6 +541,19 @@ private:
     size_t acq_want_ = 0;           // samples wanted
     uint64_t acq_t0_ = 0;           // absolute sample of acq_buf_[0]
     std::deque<double> loss_ms_;    // satellites lost in the last 2 s (ms)
+    // the mass-loss diagnosis (debug log): each lost channel's epoch grid; at 3+ lost within 2 s,
+    // every satellite found again within MASS_S its code phase against that grid - an input cut
+    // of N samples upstream (untold) puts all of them N off modulo their code periods, channels
+    // broken in the receiver don't agree (the Pi under four busy loops: every satellite lost with
+    // no drop counted - mass_note)
+    struct LossRec {
+        double t_epoch, Ls, ms;
+    };
+    std::map<int, LossRec> loss_rec_;
+    double mass_ms_ = -1e18;
+    bool mass_said_ = true;
+    std::vector<std::pair<std::string, std::pair<double, double>>> mass_d_;   // name, (offset, period) samples
+    void mass_note(double now);
     uint64_t acq_credit_end_ = 0;
     std::map<int, double> retry_at_;  // per signal + satellite: no search before this (ms)
     struct Reacq {

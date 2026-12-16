@@ -396,6 +396,43 @@ to the other files in this folder (index: `README.md` here, or the table in
   beside it all along (2.5x after the step) f68d3719 18.7 s, bdbddfec 25.2
   s. The 200 s capture offline: the acquisition list identical to the
   integration head's (ungoverned).
+  Pi on ab183212 (w3_settled / w1_starve, 2026-12-16): worse. (A) Settled,
+  no load: in-fix satellites released 7-21 times per 5 minutes, the fix
+  12-13 -> 5-6 eight times in 20 minutes, ~2 s after the 5-minute
+  calibration bursts ("back to the full receiver", then "needs 103-105 %
+  ... 5 slots") and after single L1C spikes: a fast stop and the
+  whole-shortfall cut in the next window answered a transient with the
+  floor. (B1) Under four loops the first cut went to 5 slots at "CPU
+  73 %". (B2) every channel lost at once with no drop counted - heimdall's
+  silent L2-raw set drop (sdr_pipeline.cpp: the drain recycles the oldest
+  aligned set when the conversion worker is 16 sets behind; the 8091 header
+  carried no count), an untold cut of 16384 x k samples; heimdall now counts
+  them in the header (gnss-heim), kraken_doa tells the plugin a gap.
+  Changes: a slot cut needs (1) a whole window measured with the searches
+  and the second signals already stopped (`gov_stop_in_`), (2) THIS window's
+  measured backlog growth over GOV_GROW 3 % per s (`gov_wgrow_`, not the
+  smoothed slope that still holds the spike), (3) the input at risk: backlog
+  over GOV_LAG_S and heading over GOV_BUF_S within the horizon - or told
+  gaps twice in GOV_GAPS_S; (4) no backlog cut within GOV_BURST_S 5 s of
+  input after a flagged calibration burst (`Receiver::cal_within`: every
+  channel re-converges at once), only input lost. The cut keeps
+  GOV_CUT_MARGIN 85 % of (1 - growth) of the CPU it kept up with (the told
+  gaps' loss per second when one came this window), re-measured every 2 s:
+  no jump to the floor. The ceiling on the second signals is said in the
+  CPU row as the machine's state ("off: this machine can't hold them, tried
+  again every 10 min"). Mass-loss debug line (`Receiver::mass_note`): at 3+
+  satellites lost within 2 s, every one found again within 5 s - its code
+  phase against the lost channel's grid, one cut N that fits them modulo
+  their code periods (searched over multiples of the longest, 5 samples):
+  16384 samples cut out of the 200 s capture at 100 s untold read "16 found
+  again ... N = +16384.3 samples fits 16 of 16 - an input cut upstream
+  (untold)". Here (this desktop at load 26-47 on 16 cores from other work:
+  the "no load" runs had under 5 % idle in 80 % of their windows - the
+  local numbers are no Pi proxy) side by side with ab183212, 180 s of 1 / 2
+  / 3 loops: both dropped tens of seconds, much of it before the step (the
+  machine's own load): in the step 19.0 / 60.4 / 74.3 s (ab183212) against
+  7.8 / 69.8 / 77.9 s - no verdict either way; the Pi is the test. The
+  self-test and the 200 s list unchanged.
   Pi follow-ups to bdbddfec (u1_coldhour, same commit): a second signal is
   admitted against the highest WINDOW load of the last 20 s (`admit_room`;
   the Pi's L1C pairs were admitted by the smoothed load and shed 0-2 s later

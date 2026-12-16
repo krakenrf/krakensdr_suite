@@ -575,6 +575,16 @@ private:
     double gov_lag_ = 0;   // the input waiting for the decoder (s), as the windows' loads add it up
     int gov_over_n_ = 0;   // windows in a row over real time
     std::deque<double> gov_gap_ts_;   // when the told gaps of the last GOV_GAPS_S came
+    std::deque<std::pair<double, double>> gov_gap_s_;   // ... and their input seconds lost (the cut's measured shortfall)
+    // a slot cut is for a shortfall that PERSISTS with the input at risk: measured over a whole window
+    // that began with the searches and the second signals already stopped (gov_stop_in_: the input's
+    // time they stopped; -1: running) - one spike (a page client connecting, a new L1C's first
+    // search) costs those alone. ab183212 cut on the spike's own window: the Pi, settled and with no
+    // load, released 7 of the fix's 13 at "needs 54 %" every 40-80 s
+    double gov_stop_in_ = -1, gov_win_in0_ = 0, gov_wgrow_ = 0;
+    static constexpr double GOV_GROW = 0.03;
+    static constexpr double GOV_BURST_S = 5.0;   // a calibration burst's re-convergence: no slot cut on the backlog      // s per s: the backlog growing (measured)
+    static constexpr double GOV_CUT_MARGIN = 0.85;   // a cut to this of what the decoder kept up with
     uint64_t gov_gap_seen_ = 0;       // the last told gap counted (InputGap::at)   // the slots in use the last time a level stood GOV_HOLD_S with no shed / give-back   // the searches' CPU s per cost unit (0: not measured yet)
     std::array<double, gnss::NUM_SIG> gov_ceil_sig_{};   // the signals' costs when the ceilings were learnt
     bool gov_ceiled() const { return gov_ceil_ > 0 || gov_ceil_scale_ < 1 || gov_ceil_audit_ || gov_ceil_second_; }
@@ -742,7 +752,10 @@ private:
     std::string cpu_fact() {
         if (!gov_on_ || !host.realtime() || gov_load_ < 0) return "";
         std::string rest;
-        if (rx_.shed_second) rest += "; second signals (L1C / L1S) not tracked";
+        // (kept off by a ceiling - came back and were shed again -: the machine's state, said as one -
+        // the Pi at cpu Normal never tracked an L1C pair in 20 minutes, it read as a side effect)
+        if (rx_.shed_second && gov_ceil_second_) rest += fmt("; second signals (L1C / L1S) off: this machine can't hold them (tried again every %.0f min)", GOV_RETRY_S / 60);
+        else if (rx_.shed_second) rest += "; second signals (L1C / L1S) not tracked";
         if (rx_.max_ch < gov_ch_) rest += "; " + std::to_string(rx_.max_ch) + " of " + std::to_string(gov_ch_) + " slots";
         if (rx_.prot_slow > 1) rest += "; protection checks slowed (the Spoofing check row)";
         const int ld = step10(gov_load_, cpu_row_load_);
@@ -793,6 +806,7 @@ private:
                 gov_scale_ = 0;
                 rx_.acq_budget = 0;
                 rx_.shed_second = true;
+                if (gov_stop_in_ < 0) gov_stop_in_ = static_cast<double>(rx_.end()) / gnss::FS;
                 if (fact_trace_) fprintf(stderr, "GOVFAST %.2f lf %.2f\n", now(), lf);
             }
         }
@@ -829,6 +843,10 @@ private:
         }
         gov_lc_ = 0.7 * gov_lc_ + 0.3 * lc;
         const double in_s = gov_in_;
+        const double in_now = static_cast<double>(rx_.end()) / gnss::FS;
+        // (this window measured with the searches and the second signals stopped all along)
+        const bool stopped_win = gov_stop_in_ >= 0 && gov_stop_in_ <= gov_win_in0_ + 1e-6;
+        gov_win_in0_ = in_now;
         gov_cpu_win_ = gov_cpu_;
         gov_wall_win_ = gov_wall_;
         gov_cpu_ = gov_wall_ = gov_in_ = 0;
@@ -874,9 +892,17 @@ private:
             // and the backlog's own growth (s per wall s, two windows, none across a told gap: what is
             // dropped waits no more): the model misses the decoder's time outside its calls - the host's
             // reading, the scheduler's latency -, a backlog grew 0.4 s per s while it read -0.05
-            if (live && gov_win_dt_ > 0.05 && b >= gov_backlog_ - 0.05 && !rx_.gap_within(1.0)) {
-                gov_mslope_ = 0.5 * gov_mslope_ + 0.5 * (b - gov_backlog_) / gov_win_dt_;
-                gov_slope_ = std::max(gov_slope_, gov_mslope_);
+            // (this window's own growth - gov_wgrow_, the cut's measure: what the window measured with
+            // the searches stopped, not a smoothing that still holds the spike's)
+            gov_wgrow_ = 0;
+            if (live && gov_win_dt_ > 0.05 && !rx_.gap_within(1.0)) {
+                gov_wgrow_ = (b - gov_backlog_) / gov_win_dt_;
+                if (b >= gov_backlog_ - 0.05) {
+                    gov_mslope_ = 0.5 * gov_mslope_ + 0.5 * gov_wgrow_;
+                    gov_slope_ = std::max(gov_slope_, gov_mslope_);
+                } else {
+                    gov_mslope_ = 0;
+                }
             } else {
                 gov_mslope_ = 0;
             }
@@ -900,8 +926,12 @@ private:
         if (gap_new && g.at > gov_gap_seen_) {
             gov_gap_seen_ = g.at;
             gov_gap_ts_.push_back(t);
+            gov_gap_s_.push_back({t, static_cast<double>(g.n) / gnss::FS});
         }
         while (!gov_gap_ts_.empty() && t - gov_gap_ts_.front() > GOV_GAPS_S) gov_gap_ts_.pop_front();
+        while (!gov_gap_s_.empty() && t - gov_gap_s_.front().first > GOV_GAPS_S) gov_gap_s_.pop_front();
+        double lost_rate = 0;   // input s lost per s lately (told gaps)
+        for (const auto& q : gov_gap_s_) lost_rate += q.second / GOV_GAPS_S;
         // slots go when the backlog will overflow the buffers before it drains: its level + slope over
         // GOV_HORIZON_S past GOV_BUF_S (four busy loops: within 1-2 s; GOV_PERSIST_N windows in a row
         // over real time waited 6 windows - the Pi's pipe overflowed 67 times first), or told gaps
@@ -916,8 +946,20 @@ private:
         // at once, not a window later: the pipe overflowed 1.5 s into the step meanwhile)
         // (or with the fast stop's window over real time and the backlog growing at this window's
         // share - the backlog's level read 0.05 s 3 s into the step, the pipe had overflowed twice)
-        const bool persist = (overflow && (gov_ovf_n_ >= GOV_OVF_N || gov_fast_)) || (gov_fast_ && l > 1.05 && gov_slope_ > 0.1) ||
-                             (gap_new && gov_gap_ts_.size() >= 2);
+        // PERSISTS: a whole window with the searches and the second signals stopped, the backlog
+        // MEASURED still growing and the input at risk (past GOV_LAG_S, overflowing within the
+        // horizon), or told gaps twice in GOV_GAPS_S after they stopped - never on the model's slope
+        // alone, never while it drains (the need under real time)
+        const double grow = gap_new ? std::max(gov_wgrow_, lost_rate) : gov_wgrow_;   // (a told gap in this window: its loss)
+        // (a calibration burst in the last GOV_BURST_S of input: every channel re-converges at once -
+        // wider loops, the side-peak sums, the searches of what it cost - a transient over real time
+        // for a second or two, no shortfall; the Pi on ab183212, settled with no load, cut to the
+        // floor ~2 s after each of its 5-minute bursts. Only input lost - the pipe overflowing twice -
+        // costs slots then)
+        const bool burst = rx_.cal_within(GOV_BURST_S) && !gap_new;
+        const bool persist = stopped_win && grow > GOV_GROW &&
+                             ((!burst && gov_backlog_ > GOV_LAG_S && gov_backlog_ + grow * GOV_HORIZON_S > GOV_BUF_S) || (gap_new && gov_gap_ts_.size() >= 2));
+        (void)overflow;
         if (fact_trace_)
             fprintf(stderr, "GOVW %.2f l %.2f lc %.3f share %.2f/%.2f backlog %.2f slope %.2f/%.2f ovf %d fast %d idle %.2f\n", now(), l, lc, gov_share_now_,
                     gov_share_, gov_backlog_, gov_slope_, gov_mslope_, gov_ovf_n_, gov_fast_ ? 1 : 0, gov_idle_);
@@ -963,6 +1005,8 @@ private:
             gov_up_t_ = t;
             const double over = std::max(l, gov_load_);
             if (over > 1) gov_scale_ = std::max(std::min(gov_scale_, gov_min_scale()), gov_scale_ * (GOV_HIGH - GOV_ROOM) / over);
+            // (the backlog at risk and growing: the searches stop whole - the first step before any slot)
+            if (gov_backlog_ > GOV_LAG_S && grow > GOV_GROW) gov_scale_ = 0;
             // (the protection checks keep their rate through a spike: the shed order is what is not
             // in the fix, the fix's surplus, protection, the fix's own - the Pi's row said "spoofing
             // checks x1/4" with 12-13 satellites in the fix, every spike setting it again)
@@ -975,31 +1019,18 @@ private:
                 gov_cut_t_ = t;
                 gov_cut_n_ = rx_.end();
                 gov_cuts_++;
-                // (the load this window: it says how much the cut must save - a gap with the load
-                // under GOV_FIT by now saves the searches' and the second signals' only)
-                // (the load alone over real time - no input lost: to GOV_HIGH - GOV_ROOM, not GOV_FIT -
-                // a new dear signal took High from 78 % to 109 % and the cut to GOV_FIT took 11 of its
-                // 17 channels, 5 in the fix)
-                // (proportional to the overload as smoothed, not this window's: a cut every 2 s while
-                // it lasts converges on what the machine gives)
-                // (input lost lately: the full cut to GOV_FIT; else to GOV_HIGH - GOV_ROOM)
-                const bool lost = gap_new || rx_.gap_within(GOV_GAPS_S);
-                const double to = lost ? GOV_FIT : GOV_HIGH - GOV_ROOM;
-                // the WHOLE measured shortfall at once - the overload of this window and the last
-                // (the least of the two: one stall's window is not a step), not the smoothed load: a
-                // step (four busy loops on the Pi) lagged behind it for seconds, and a cut of a part of
-                // the shortfall every 2 s - one satellite per second - let the pipe overflow 22 times
-                // in 180 s, where f68d3719's full cut held it with nothing lost
-                // (after a fast stop this window's: the step's)
-                const double lv = gov_fast_ ? l : std::min(l, gov_l_prev_);
-                // (no input lost: the CPU the thread needs over the share it gets - a stall's window
-                // has a wall load of 2-3, its CPU need hardly moved)
-                // (+ what the backlog's own growth says beyond it: the need is 1 + that slope)
-                const double lstep = lost ? lv : std::max(std::min(lv, gov_k_ * lc / std::max(0.05, std::min(gov_share_now_, gov_share_))), 1 + gov_mslope_);
-                gov_cut_need_ = lstep;
-                const double need = lc, want = lc * to / std::max(lstep, to);
-                double saved = gov_scale_ > gov_min_scale() ? acq * (1 - gov_min_scale() / gov_scale_) : 0;
-                gov_scale_ = std::min(gov_scale_, gov_min_scale());
+                // sized by what is still missing with the searches and the second signals stopped,
+                // MEASURED: the decoder works off 1 - grow input s per s (the backlog's own growth, or
+                // the told gaps' loss) - the cut leaves GOV_CUT_MARGIN of what it kept up with. One cut
+                // every 2 s at most, each measured anew: it converges on what the machine gives, the
+                // floor (GOV_MIN_CH, the fix's satellites) the last resort. ab183212 sized it from the
+                // spike's own window - "CPU 73 %" cut to 5 slots at once, 6 of the fix; with 5 slots
+                // one loss of lock is no fix
+                const double kept = std::clamp(1 - grow, 0.1, 1.0);
+                gov_cut_need_ = 1 / kept;
+                const double need = lc, want = lc * kept * GOV_CUT_MARGIN;
+                double saved = gov_scale_ > 0 ? acq : 0;
+                gov_scale_ = 0;   // (the searches stay stopped while slots go - the recovery gives them back first)
                 // (the second signals shed now are saved too: trim releases them first - the newcomer
                 // whose cost tipped it, G20-L1C at 90 ms per s, goes before any satellite of the fix)
                 if (!rx_.shed_second)
@@ -1316,6 +1347,9 @@ private:
                            0.0);
             }
         }
+        // (the searches and the second signals stopped since when - persist's whole window)
+        if (gov_scale_ > 0 || !rx_.shed_second) gov_stop_in_ = -1;
+        else if (gov_stop_in_ < 0) gov_stop_in_ = static_cast<double>(rx_.end()) / gnss::FS;
         rx_.gov_trim = chn < gov_ch_;
         rx_.acq_fair = gov_scale_ < 1;
         // (the protection work slowed, never off - said in the Spoofing check row: prot_note)

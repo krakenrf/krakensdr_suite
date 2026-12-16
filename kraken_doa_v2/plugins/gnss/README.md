@@ -415,22 +415,38 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   the HDOP without it minus the HDOP - a C/A satellite stays before a B1C one
   unless the B1C one holds the geometry up, a system's lone satellite (its
   own clock, nothing else) goes early. Behind real time (the load over 100 %
-  or a gap the host told of) it cuts at once, every 2 s, to what the machine
-  gave: searches to 10 %, no second signals, no audit, and channels in that
-  order - one cut takes the WHOLE shortfall measured in this window and the
-  last, down to 75 % of the CPU the decoder needs at the share it gets (a
-  told gap: to 70 %), the second signals it sheds counted first, never
-  under 5 slots and never a satellite the fix can't do without (3 + a clock
-  per system must stay; one alone in its system takes its clock with it) -
-  a starved receiver keeps the cheapest
-  satellites that hold the fix. One late window is no starvation: slots go
-  only when the backlog overflows in two windows in a row (the Pi, 0.5 s
-  behind its input for one window right after an L1C channel started, cut
-  from 13 satellites to 5 slots; the next window had drained it) - or when
-  the step shows itself first: over 130 % of real time in the first 0.15 s
-  of a window stops the searches and the second signals at once, and that
-  window still over real time with the backlog growing cuts the slots then
-  (a stall - a page client connecting - gets them back at the window's end).
+  or a gap the host told of) it stops the searches and the second signals
+  first - over 130 % of real time in the first 0.15 s of a window stops
+  them at once, inside the window. Slots go only when that is not enough:
+  a whole window measured with them already stopped, the backlog still
+  growing (measured, not predicted) and the input at risk (past 0.25 s and
+  heading over the buffers within a second, or the pipe overflowing twice
+  in 4 s). A spike - a page client connecting, a new L1C PRN's first search
+  - costs the searches and the second signals alone, and never a slot while
+  the decoder's need is under real time and its backlog drains (the Pi,
+  settled and with no load, on ab183212: one L1C spike read as a shortfall
+  released 7 of the fix's 13 satellites every 40-80 s), nor within 5 s
+  after a flagged calibration burst, while every channel re-converges at
+  once (only input lost costs slots then). A cut is sized by
+  what is still missing, measured: the decoder worked off 1 - g input
+  seconds per second (g the backlog's growth, or the told gaps' loss), and
+  the cut leaves 85 % of what it kept up with - one cut every 2 s at most,
+  each measured anew, so it converges on what the machine gives (ab183212
+  went to 5 slots as its first reaction at "CPU 73 %"; with 5 slots one loss
+  of lock is no fix). Channels go in the order above, the second signals
+  first, never under 5 slots and never a satellite the fix can't do without
+  (3 + a clock per system must stay; one alone in its system takes its clock
+  with it) - the floor is the last resort.
+  At a mass loss (3+ satellites lost within 2 s) the debug log says whether
+  the input was cut upstream: every satellite found again within 5 s, its
+  code phase against its lost channel's, and one cut of N samples that fits
+  them modulo their code periods ("an input cut upstream (untold)") or none
+  ("the channels themselves"). A heimdall without the set count in its
+  header drops whole 16384-sample sets unsaid when its conversion worker
+  falls 16 sets behind (every core busy): N = 16384 x k.
+  Second signals shed again right after coming back are kept off; the CPU
+  row says so as the machine's state ("off: this machine can't hold them",
+  tried again every 10 minutes).
   After such a cut the receiver comes back ONE step at a time, each held 3
   s and given only where its measured cost fits under 75 %: the searches at
   25 %, then the slots (one, or a few with room for twice their cost), the

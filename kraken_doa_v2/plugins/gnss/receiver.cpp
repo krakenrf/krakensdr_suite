@@ -703,6 +703,7 @@ void Receiver::push(const cf* const* x, int m, size_t n, bool cal) {
             for (size_t i = 0; i < n; i++) r.b[static_cast<size_t>((end_ + i) & Ring::MASK)] = xs[k][i];
         }
     if (cal) {
+        cal_end_ = end_ + n;
         if (!bad_.empty() && bad_.back().second == end_) bad_.back().second = end_ + n;
         else bad_.push_back({end_, end_ + n});
     }
@@ -1057,6 +1058,54 @@ void Receiver::step(double host_t) {
 double slow_ms() {
     static const double v = getenv("GNSS_SLOW_MS") ? atof(getenv("GNSS_SLOW_MS")) : 0;
     return v;
+}
+
+void Receiver::mass_note(double now) {
+    for (auto it = loss_rec_.begin(); it != loss_rec_.end();)
+        it = now - it->second.ms > 10000 ? loss_rec_.erase(it) : std::next(it);
+    if (mass_said_ || now - mass_ms_ < 5000) return;
+    mass_said_ = true;
+    std::string b = fmt("mass loss at %.1f s: ", mass_ms_ / 1000);
+    if (mass_d_.empty()) {
+        ctx.log.push_back(b + "none found again within 5 s");
+        fprintf(stderr, "MASSLOSS %s\n", ctx.log.back().c_str());
+        return;
+    }
+    // N: the samples cut, from the longest code period's offset (d = -N modulo each period)
+    size_t L = 0;
+    for (size_t i = 1; i < mass_d_.size(); i++)
+        if (mass_d_[i].second.second > mass_d_[L].second.second) L = i;
+    // (known modulo that period: the multiple most of them agree on, the smallest such)
+    auto fits = [&](double n) {
+        int a = 0;
+        for (const auto& q : mass_d_) a += std::fabs(std::remainder(-q.second.first - n, q.second.second)) <= 5;
+        return a;
+    };
+    double N = -mass_d_[L].second.first;
+    int agree = fits(N);
+    for (int k = 1; k <= 8; k++)
+        for (int sg : {1, -1}) {
+            const double n = -mass_d_[L].second.first + sg * k * mass_d_[L].second.second;
+            const int a = fits(n);
+            if (a > agree) {
+                agree = a;
+                N = n;
+            }
+        }
+    std::string each;
+    for (const auto& [name, dp] : mass_d_) {
+        char e[96];
+        snprintf(e, sizeof e, " %s %+.1f (of %.0f)", name.c_str(), dp.first, dp.second);
+        each += e;
+    }
+    char e[160];
+    snprintf(e, sizeof e, "%zu found again within 5 s, their code phase against the lost channel's (samples):", mass_d_.size());
+    b += e + each;
+    snprintf(e, sizeof e, "; one cut of N = %+.1f samples fits %d of %zu", N, agree, mass_d_.size());
+    b += e;
+    b += agree == static_cast<int>(mass_d_.size()) && mass_d_.size() >= 2 ? " - an input cut upstream (untold)" : " - no common cut: the channels themselves";
+    ctx.log.push_back(b);
+    fprintf(stderr, "MASSLOSS %s\n", b.c_str());
 }
 
 void Receiver::step_body() {
@@ -2101,6 +2150,16 @@ bool Receiver::start_channel(const AcqResult& r, const Target& t) {
     const double target = static_cast<double>(end_) - 2.0 * period_samples(d);
     const double k = std::max(0.0, std::floor((target - first) / Ls));
     c.t_epoch = first + k * Ls;
+    {
+        // (mass_note's: the code phase found against the lost channel's grid)
+        const double nm = now_ms();
+        const auto it = loss_rec_.find(tkey(t.sig, t.prn));
+        if (nm - mass_ms_ < 5000 && it != loss_rec_.end() && nm - it->second.ms < 8000 && it->second.Ls > 0) {
+            const LossRec& q = it->second;
+            const double pred = q.t_epoch + std::round((c.t_epoch - q.t_epoch) / q.Ls) * q.Ls;
+            mass_d_.push_back({sig_name(t.key, d), {c.t_epoch - pred, q.Ls}});
+        }
+    }
     // (GNSS_SIDE_START=+-1, a test: a BOC channel started on its early / late side peak - the
     // side-peak guard's time to take it off)
     static const int side_start = getenv("GNSS_SIDE_START") ? atoi(getenv("GNSS_SIDE_START")) : 0;
@@ -3021,6 +3080,7 @@ void Receiver::housekeeping() {
                 if (retake_on() && !alone_ && c.def->in_pvt && !second_sig(*c.def)) hold(c, now, 100);
                 else reacq_.push_back({{c.sig, c.prn, c.key, c.carrier_hz}, c.fc, now + 4000});
                 if (c.def->in_pvt) loss_ms_.push_back(now);
+                loss_rec_[tkey(c.sig, c.prn)] = {c.t_epoch, c.chips / c.code_rate * FS, now};
                 if (c.def->in_pvt && !alone_) lost_[tkey(c.sig, c.prn)] = {{c.sig, c.prn, c.key, c.carrier_hz}, now};
             }
             if (c.sys() == Sys::SBAS && c.nav && c.nav->frames > 0)
@@ -3054,8 +3114,14 @@ void Receiver::housekeeping() {
     // the passes start over with the quick ones - the deep pass alone took
     // ~100 s over the PRNs, and a satellite whose Doppler moved waited for it
     while (!loss_ms_.empty() && now - loss_ms_.front() > 2000) loss_ms_.pop_front();
+    mass_note(now);
     if (loss_ms_.size() >= 3) {
         loss_ms_.clear();
+        if (mass_said_) {
+            mass_ms_ = now;
+            mass_d_.clear();
+            mass_said_ = false;
+        }
         // (a gap of the whole signal, inferred: none told just before - gap_within)
         if (!gap_within(LOSS_MS / 1000.0 + 2.5)) {
             gaps_.push_back({end_ - std::min<uint64_t>(end_, static_cast<uint64_t>(LOSS_MS / 1000.0 * FS)), 0, false});
