@@ -49402,7 +49402,7 @@ async function bhReplay(rng) {
     src.noDraw = !lrOpen;        // Layers -> Replay switched off meanwhile: loaded off the map
     lrLoadBuffer(name, buf, null, src);
   } catch (e) {
-    if (!stale() && !(e && e.name === 'AbortError')) lrFail(`${name}: ${e && e.message ? e.message : e}`);
+    if (!stale() && !(e && e.name === 'AbortError')) lrFail(`${name}: ${baNetWhy(e)}`);   // (the browser refusing the connection: said - baNetWhy)
   } finally {
     if (bhRpFetch === me) bhRpFetch = null;
     bhRpBusy = !!bhRpFetch;
@@ -51155,6 +51155,7 @@ const BA_SCHED = 1.5, BA_SCHED_HID = 5;   // s of sound scheduled ahead (a hidde
 const BA_DEC = 4000, BA_DEC_HID = 8000;   // ms of audio decoded ahead of the playhead
 const BA_FETCH_TO = 6000;    // ms: a fetch's timeout (P4: the playhead never waits longer than BA_HOLD anyway)
 const BA_BUSY = 1000;        // ms: a fetch the receiver answered 503 (busy, shutting down) is asked again after this
+const BA_CERT_RE = 30000;    // ms: a fetch the browser refused (baNetRefused): again after 5 s, doubling to this
 const BA_EDGE = 6000;        // ms: a receiver without `final` (P6): its store is taken as complete up to now less this
 const BA_PAD0 = 1000;        // ms: fetched from this far behind the playhead (a transmission's pre-roll; T4)
 const BA_CK_STALL = 1500;    // ms of performance time: a speaker clock that has not moved this long ends the session (P4)
@@ -51522,6 +51523,16 @@ function baFetchPump() {
   const end = Math.max(t + BA_AHEAD, u + 1000);
   baFetch(St, u, end, St.contNext !== null && Math.abs(u - St.contNext) < 1);
 }
+// A request of the timeline (the recorded audio, its Download, the DoA log's export) that failed as a NETWORK error - a
+// TypeError: no HTTP status, not our timeout or abort - while the page's WebSocket is open: the browser refused a new
+// secure connection to this receiver (2026-12-16, the user's console: GET .../bearing_audio net::ERR_CERT_AUTHORITY_INVALID,
+// shown as "Failed to fetch", while the page and its socket worked - the browser had let the page's own connection
+// through but not a new one). Said in words a person can act on - the Certificate tab's own words; the cause is on
+// the browser's side. With the socket closed it is the receiver not answering, as before
+const BA_CERT_WHY = 'the browser refused a new secure connection to this receiver (it does not trust the receiver\'s certificate): ' +
+                    'install the receiver\'s certificate - Setup Settings → Certificate → Download CA certificate, then Install on a device - and reload the page';
+function baNetRefused(e) { return !!e && e.name === 'TypeError' && !!ws && ws.readyState === 1; }
+function baNetWhy(e) { return baNetRefused(e) ? BA_CERT_WHY : e && e.name === 'TypeError' ? 'the receiver did not answer' : (e && e.message) || String(e); }
 async function baFetch(St, t0, t1, cont) {
   const ctl = new AbortController(), me = {ctl, t0, t1, cont, timedOut: false, fin: baFinal()};   // (the final known before the question: P6)
   baFetches++;
@@ -51544,15 +51555,18 @@ async function baFetch(St, t0, t1, cont) {
     const A = baParse(buf);
     if (A.track !== St.track) throw new Error('the receiver answered for another track');
     baAdd(St, A, Math.floor(t0), me.fin);
-    St.fails = 0; St.err = '';
+    St.fails = 0; St.err = ''; St.cert = false;
   } catch (e) {
     if (mine() && !me.dropped) {
       St.fails++;
       // (in a person's words: a request that never got an answer - the browser's own "Failed to fetch" - is the
-      // receiver not answering)
-      St.err = me.timedOut ? 'the receiver did not send the audio in time'
-             : e && e.name === 'TypeError' ? 'the receiver did not answer' : (e && e.message) || String(e);
-      St.retryAt = performance.now() + (me.busy ? BA_BUSY : Math.min(8000, 500 * Math.pow(2, St.fails)));
+      // receiver not answering, or with the socket open the browser refusing the connection: baNetWhy)
+      St.cert = !me.timedOut && baNetRefused(e);
+      St.err = me.timedOut ? 'the receiver did not send the audio in time' : baNetWhy(e);
+      // (asked again: busy - after BA_BUSY; refused by the browser - after 5 s, doubling to BA_CERT_RE while it keeps
+      // being refused: it will not change by itself, never a storm; else 1 s doubling to 8 s)
+      St.retryAt = performance.now() + (me.busy ? BA_BUSY : St.cert ? Math.min(BA_CERT_RE, 2500 * Math.pow(2, St.fails))
+                                                           : Math.min(8000, 500 * Math.pow(2, St.fails)));
     }
   } finally {
     clearTimeout(to);
@@ -52565,7 +52579,7 @@ function baClkFault() {
   if (ctx.state !== 'running') return 'The browser holds the page\'s audio: press the speaker beside the speed to hear the recorded audio';
   if (baCk) return 'The audio output stands still (the output device stalled): playing goes on silently - press the speaker to try again';
   const St = baSt;
-  if (St && St.id === BA_CK && St.err) return 'The recorded audio could not be fetched: ' + St.err + ' - trying again';
+  if (St && St.id === BA_CK && St.err) return 'The recorded audio could not be fetched: ' + St.err + (St.cert ? ' (tried again every few seconds)' : ' - trying again');
   if (baFault) return 'The recorded audio could not be decoded: ' + baFault + ' - trying again';
   return '';
 }
@@ -52886,7 +52900,7 @@ async function baDownload() {
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   } catch (e) {
     // (in a person's words: a request that never got an answer - the browser's own "Failed to fetch" - is the receiver not answering)
-    uiAlert({title: 'Download audio', icon: 'download', text: 'The download failed: ' + (e && e.name === 'TypeError' ? 'the receiver did not answer' : (e && e.message) || e)});
+    uiAlert({title: 'Download audio', icon: 'download', text: 'The download failed: ' + baNetWhy(e)});
   } finally { if (btn) btn.disabled = false; }
 }
 // (a tab hidden / shown: decoding and scheduling reach farther ahead while hidden - BA_DEC_HID, BA_SCHED_HID)
