@@ -4826,6 +4826,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <div class="view-pop bh-pop bh-zoompop" id="bh-zoompop" role="dialog" aria-label="Time shown" hidden>
             <div class="vp-head">Time shown</div>
             <div class="bh-zooms" id="bh-zooms">
+              <button class="btn sm" type="button" data-s="30" onclick="bhSetSpan(30)" title="The last 30 seconds of the view (it keeps its end)">30 s</button>
               <button class="btn sm" type="button" data-s="600" onclick="bhSetSpan(600)" title="The last 10 minutes of the view (it keeps its end)">10 min</button>
               <button class="btn sm" type="button" data-s="3600" onclick="bhSetSpan(3600)" title="One hour">1 h</button>
               <button class="btn sm" type="button" data-s="21600" onclick="bhSetSpan(21600)" title="Six hours">6 h</button>
@@ -42661,7 +42662,8 @@ function pbTick() { if (pbState && pbState.active) pbRender(); }
 // frequency), BRG_HIST_LIVE, BRG_HIST_TRACKS (bearing-history.md, "Earlier frequencies")
 // (the receiver's hull is 400 days: the view 2 s less, so a question's whole seconds around a view that ends on a
 // fraction - floor(t0), ceil(t1) - stay within it)
-const BH_MIN_SPAN = 120, BH_MAX_SPAN = 400 * 86400 - 2;
+// (BH_MIN_SPAN: the shortest view, s - 120 until 2026-12-16, the user: "zoom in further than 2 min, maybe down to 30 s")
+const BH_MIN_SPAN = 30, BH_MAX_SPAN = 400 * 86400 - 2;
 const BH_WF_MAX = 1200;     // frames the waterfall keeps (the receiver's ring)
 // the graph (turned, bhGeom): bearing labels BH_BL | the view's bearing histogram BH_MARG | the plot; under the plot the
 // lane row BH_ACT, the waveform strip above the selected one (baWaveH), the time ruler BH_AX
@@ -42683,7 +42685,7 @@ const bhUi = (() => {
     // (the lanes: tk is the frequency filter - flt -, else the Earlier lane's block selected; today's page reads tk as
     // its earlier frequency picked)
     if (d.tk && s.flt === true) d.flt = true;
-    if (Number.isFinite(s.span)) d.span = Math.round(Math.max(120, Math.min(400 * 86400, s.span)));
+    if (Number.isFinite(s.span)) d.span = Math.round(Math.max(BH_MIN_SPAN, Math.min(400 * 86400, s.span)));
     if (typeof s.live === 'boolean') d.live = s.live;
     if (Number.isFinite(s.t1) && s.t1 > 1e9 && s.t1 < 1e10) d.t1 = s.t1;
     if (s.norm === 'span' || s.norm === 'row') d.norm = s.norm;
@@ -43433,10 +43435,12 @@ function bhTkResolve() {
 // another).
 const BH_LN_EVERY = 60000;   // ms: the lanes asked at most this often while the view stands (following the present)
 const BH_LN_DEB = 350;       // ms: a view change asked after this calm
-const BH_LN_TAIL = 5000;     // ms: LIVE - the lanes' TAIL (what the page lacks, up to the present) asked at most this often
+const BH_LN_TAIL = 5000;     // ms: LIVE - the lanes' TAIL (what the page lacks, up to the present) asked at most this often ...
+const BH_LN_TAIL_MIN = 1000; // ... in a view of 200 s or more; shorter views every span / 40, down to this (bhLnTailEvery)
 const BH_LN_TAILMAX = 2000;  // columns a tail holds at most (more: the view asked again)
 const BH_LN_MAX = 8;         // lanes shown at most (more scroll)
 const BH_LN_PLOT = 56;      // px the plot keeps above the lanes
+const BH_LN_SELBAR = 3;     // px: the selected lane's accent bar at its row's left edge (bhLnDraw's names)
 const BH_ACT_BIG = 20;      // px a lane's row grows to where its share of the canvas holds it (BH_ACT at least)
 // the frequencies' tints: a data palette (fixed; theme.md), given out in the order the frequencies are met
 const BH_LN_TINTS = ['#4e9de0', '#e0a33e', '#5cbf7a', '#c46fd6', '#e06a6a', '#3fc1c0', '#b8b84a', '#8a8fe6', '#d98ab0', '#7fbf3f', '#e0803e', '#5f9fb0'];
@@ -43617,9 +43621,13 @@ function bhLnSubAt(g, Y) {
 // every lane a comb of 1 px stripes; a column of whole rows is drawn across all its pixels) - but never under 16: the
 // receiver's uniform form takes 16..2000 (cols < 16 gets no answer, on every receiver); a column narrower than a row is
 // then drawn from the row's time (bhLnImg: a heard row across all its pixels)
+// (rows of a second with fewer than the plot's pixels - a view of 30 s .. ~8 min: a column EXACTLY a second, the asked
+// [floor(t0), ceil(t1)) - span + 1 s while following - in whole seconds: a column of 1.03 s at 30 s (31 s in 30) drifted
+// against the seconds, a heard second's colour up to a column late at the view's right; 2026-12-16)
 function bhLnColsOf() {
-  const g = bhGeom(), rows = Math.max(1, Math.floor(Math.ceil(bhRange()[2]) / bhRowS()));
-  return Math.max(16, Math.min(2000, Math.round(g.R.x1 - g.R.x0), rows));   // (16: the receiver's least)
+  const g = bhGeom(), [t0, t1, span] = bhRange(), rs = bhRowS(), px = Math.round(g.R.x1 - g.R.x0);
+  const rows = Math.max(1, rs === 1 ? Math.ceil(t1) - Math.floor(t0) : Math.floor(Math.ceil(span) / rs));
+  return Math.max(16, Math.min(2000, px, rows));   // (16: the receiver's least)
 }
 // Hide silence: the segment list the lanes are asked with (the axis' shown stretches, a column a CSS pixel, at most 2000 -
 // 1000 with the lanes' bearings over a real span over 2 h, as bhLnColsOf);
@@ -43713,10 +43721,10 @@ function bhLnAsk() {
   bhLn.sent++;
   send(`BRG_HIST_LANES:${bhLn.req}:${a}:${b}:${cols}` + (pkQ ? ':' + pkQ : ''));
 }
-// LIVE: the lanes' TAIL - every BH_LN_TAIL, from the first column the page does not have final (the answer's or the
-// tail's: BH_LT_LAG before it was asked) to the present, on a fixed grid of whole seconds (w: the answer's column, at
-// least the store's row - bhRowS); merged into bhLn.tail (bhOnLanes). Every lane row and the Earlier lane known to
-// within BH_LN_TAIL + BH_LT_LAG of the present, never by asking the whole view again. Nothing while the window is not
+// LIVE: the lanes' TAIL - every bhLnTailEvery() (5 s; shorter views down to 1 s), from the first column the page does
+// not have final (the answer's or the tail's: BH_LT_LAG before it was asked) to the present, on a fixed grid of whole
+// seconds (w: the answer's column, at least the store's row - bhRowS); merged into bhLn.tail (bhOnLanes). Every lane row
+// and the Earlier lane known to within that + the store's lag of the present, never by asking the whole view again. Nothing while the window is not
 // shown, the tab hidden, PAST, a question of the lanes out.
 // Bearing colours, the cost rule (TL_AXIS_WIRE 2e; the receiver's lanes share ONE read bound for their bearings): up to
 // 2 h every lane's bearings with the lanes, at their columns ('P<f>'); over 2 h the lanes' question carries only the
@@ -43774,12 +43782,13 @@ function bhLnPcOf(L, A, w) {
   }
   return out;
 }
-// the tail's cadence: BH_LN_TAIL, or one column of the lanes' answer when that is wider (a 24 h view: ~200 s - the
-// newest column is all a tail could add)
+// the tail's cadence: clamp(span / 40, BH_LN_TAIL_MIN, BH_LN_TAIL) - 30 s: 1 s, 2 min: 3 s, from 200 s on 5 s (2026-12-16,
+// the 30 s view: a 5 s cadence was a sixth of it, an unselected row up to 7 s behind) - or one column of the lanes'
+// answer when that is wider (a 24 h view: ~200 s - the newest column is all a tail could add)
 function bhLnTailEvery() {
-  const A = bhLn.ans;
-  if (!A || !(A.cols > 0)) return BH_LN_TAIL;
-  return Math.max(BH_LN_TAIL, 1000 * (A.sg ? A.sg.segs[A.sg.segs.length - 1].w : (A.t1 - A.t0) / A.cols));
+  const A = bhLn.ans, base = Math.max(BH_LN_TAIL_MIN, Math.min(BH_LN_TAIL, 1000 * bhRange()[2] / 40));
+  if (!A || !(A.cols > 0)) return base;
+  return Math.max(base, 1000 * (A.sg ? A.sg.segs[A.sg.segs.length - 1].w : (A.t1 - A.t0) / A.cols));
 }
 // the lanes' view as a question's: following the present or its end, the span, the plot's width (the layout; not the
 // columns asked, which Hide silence's pieces move), the bearings asked with it (pkQ: Bearing colours, their frame, the
@@ -47464,7 +47473,15 @@ function bhPxSec() {
   const sz = bhSize($id('bh-hist')), pw = Math.max(1, (sz.w || 0) - 6 - BH_BL - BH_MARG);
   return bhRange()[2] / (pw * (window.devicePixelRatio || 1));
 }
-function bhTickStep() { const p = bhPxSec(); return p >= 1 ? 1 : 1 / Math.min(10, Math.ceil(1 / Math.max(p, 0.1))); }
+// (a step a device pixel up to 10 a second, as before; a faster view - 30 s over a wide plot: 50 px a second and more -
+// steps of about BH_TICK_PX device pixels, at most BH_TICK_MAX a second: 2026-12-16)
+const BH_TICK_PX = 3, BH_TICK_MAX = 20;
+function bhTickStep() {
+  const p = bhPxSec();
+  if (p >= 1) return 1;
+  const pps = 1 / Math.max(p, 1e-3);
+  return 1 / (pps <= 10 ? Math.ceil(pps) : Math.max(10, Math.min(BH_TICK_MAX, Math.ceil(pps / BH_TICK_PX))));
+}
 // (the timer's own step: the pixel's, at most BH_TICK_DATA - new data waits no longer than that to be drawn)
 const BH_TICK_DATA = 0.25;
 function bhLiveKick() {
@@ -48522,7 +48539,7 @@ function bhDurShort(ms) {
   if (s < 365.25 * 86400) return (s / 86400).toFixed(s < 10 * 86400 ? 1 : 0) + ' d';
   return (s / 365.25 / 86400).toFixed(1) + ' y';
 }
-function bhSpanName(s) { return s >= 86400 ? (s / 86400).toFixed(s % 86400 ? 1 : 0) + (s === 86400 ? ' day' : ' days') : s >= 3600 ? (s / 3600).toFixed(s % 3600 ? 1 : 0) + ' h' : Math.round(s / 60) + ' min'; }
+function bhSpanName(s) { return s >= 86400 ? (s / 86400).toFixed(s % 86400 ? 1 : 0) + (s === 86400 ? ' day' : ' days') : s >= 3600 ? (s / 3600).toFixed(s % 3600 ? 1 : 0) + ' h' : s < 60 || (s < 120 && s % 60) ? Math.round(s) + ' s' : Math.round(s / 60) + ' min'; }
 // (the page's own dialog: asked about this VFO's track, sent only if the VFO
 // still watches that track when the answer comes)
 function bhDelete() {
