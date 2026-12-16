@@ -555,6 +555,39 @@ What each protocol needs:
 - Following pauses while a scanner runs. DMR Capacity Plus and Connect Plus
   calls are not followed.
 
+### Calibration
+
+In Coherent mode Heimdall keeps the tuners in step with the built-in noise
+source: it aligns their samples (sample sync) and their phases (phase
+calibration) at start, after a retune or a gain change, and when its
+periodic check finds a drift. Heimdall's page (port 8070) shows the state
+and has **Check Calibration** and **Full Recalibration**.
+
+**Manual calibration.** Heimdall's page, Calibration Settings → **Mode**:
+**Manual** stops all automatic calibration. Heimdall then starts
+uncalibrated (the raw samples, noise source off) and calibrates only when
+asked, with the buttons under the calibration table: **Sync Samples**,
+**Calibrate Phase** (needs the samples in sync), **Full Calibration** (both),
+**Apply Measured** / **Clear** to switch between the last measurement and the
+raw samples, and the **Noise source** switch. A retune or gain change keeps
+the calibration but marks it **stale**; a lost sample sync (coherence loss)
+leaves it uncalibrated until you calibrate again. Use it to study the
+array, for teaching, or with an external tool that does its own
+calibration. Direction finding works as well as the calibration applied:
+the KrakenSDR DOA page shows a "Manual calibration" banner with the state.
+The mode is remembered across restarts. A KerberosSDR without antenna
+switches (`--kerberos`) is always manual.
+
+**For MATLAB, GNU Radio and other external tools.** The same steps are
+JSON commands on port 8092 (`set_calibration_mode`, `set_noise_source`,
+`calibration_step`, `apply_calibration`, `clear_calibration`; the status
+there reports the state, the lag of every channel in samples and the
+measured phase and gain), and the IQ stream on port 8091 says in its header
+whether the samples are calibrated (the state's low byte; bit `0x4000` =
+manual mode, `0x200` = stale). Details:
+[heimdall_v2/README.md](heimdall_v2/README.md) and
+[the protocol documents](gr-krakensdr_v2/docs/).
+
 ### Direction finding
 
 Direction finding needs Coherent mode.

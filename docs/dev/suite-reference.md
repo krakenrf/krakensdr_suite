@@ -1583,8 +1583,10 @@ disconnected for a calibration to be valid. Start heimdall with `--kerberos`
   compensation stays applied - approximately valid nearby - with a warning)
   instead of recalibrating, and a coherence loss or element-count change
   flushes and drops back to UNCALIBRATED
-  (`kerberos_enter_uncalibrated()` / `kerberos_manual_cal_only()` in
-  `heimdall_v2/src/dsp/compensation.cpp` + `core/config.hpp`)
+  (`manual_enter_uncalibrated()` / `kerberos_manual_cal_only()` in
+  `heimdall_v2/src/dsp/manual_calibration.cpp` + `core/config.hpp`; the
+  same paths serve heimdall's manual calibration mode on a KrakenSDR,
+  `heimdall_v2/docs/dev/manual-calibration.md`)
 - Leaving the tuner-spread wideband scan never runs the automatic recal here:
   a manual calibration from before the scan is put back (STALE if the
   frequency moved meanwhile), otherwise the state stays UNCALIBRATED

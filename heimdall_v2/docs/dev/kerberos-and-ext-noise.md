@@ -10,21 +10,25 @@ names refer to sections of the other files in this folder (index:
 KerberosSDR has no noise-source RF switch (noise couples in via a directional
 coupler), so calibration is only valid with the antennas manually
 disconnected. With `--kerberos`, every automatic noise-on path is suppressed
-(`kerberos_manual_cal_only()` in core/config.hpp guards them all):
+(`kerberos_manual_cal_only()` in core/config.hpp; since 2026-12-17 the
+guards test `manual_cal_only()` = plain `--kerberos` OR the manual
+calibration mode, `manual-calibration.md`, which shares these paths):
 
 - Startup, coherence loss and element-count reconfiguration land in
-  `kerberos_enter_uncalibrated()` (compensation.cpp): noise off, FFT off
-  (idles the lag/phase machines, same trick as the watchdog's 120s abort),
-  machines reset, identity compensation, `kerberos_cal_stale` cleared
+  `manual_enter_uncalibrated()` (manual_calibration.cpp; was
+  `kerberos_enter_uncalibrated()`): noise off, FFT off (idles the lag/phase
+  machines, same trick as the watchdog's 120s abort), machines reset,
+  identity compensation, `manual_cal_stale` (was `kerberos_cal_stale`)
+  cleared
 - Frequency/gain changes keep the old compensation applied and set
-  `kerberos_cal_stale` (STALE) instead of entering the cooldown recal
+  `manual_cal_stale` (STALE) instead of entering the cooldown recal
   (web_server.cpp SDR_SETTINGS, tcp_control_server.cpp set_frequency,
   handle_settings_change); the periodic monitor never checks
 - The ONLY calibration trigger is FORCE_RECAL (web UI "Full Recalibration" button, confirm
   dialog): the watchdog calls `recover_coherence(manual=true)`, which runs
   the normal full noise-source recalibration; convergence clears the stale
   flag in `complete_phase_calibration_locked()`
-- Status: `kerberos_calibration_state()` returns
+- Status: `manual_calibration_state()` (was `kerberos_calibration_state()`) returns
   uncalibrated/calibrating/calibrated/stale - reported in the 8092 status
   JSON, the web STATE message (banner + greyed periodic-recal controls), and
   as HIGH BITS of the 8091 header's phase-state field (bit 8 = kerberos,

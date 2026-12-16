@@ -252,6 +252,8 @@ compensation, and the live phase and correlation graphs
 | `SDR_SETTINGS:{"frequency":F,"gain":G}` | Set center frequency / gain with cooldown handling |
 | `RTL_TCP_CHANNEL:<n>` | Select which channel the RTL-TCP server streams |
 | `ANT_BIAS_MASK:<mask>` | Antenna bias tees, bit N = channel N (saved; the control port's `set_antenna_bias_tees` does the same) |
+| `CAL_MODE:auto` / `CAL_MODE:manual` | Calibration mode (saved); the sender gets `CAL_REPLY:{"ok":..,"message":..}` |
+| `CAL_STEP:lag` / `:phase` / `:full`, `CAL_APPLY`, `CAL_CLEAR` | Manual calibration mode: run a step, apply / clear the last measurement (`CAL_REPLY` as above). In manual mode `BIAS_TEE_*`, `FORCE_RECAL` (= the full step) and `CHECK_CAL` answer with `CAL_REPLY` too |
 
 ### TCP control (port 8092, JSON)
 
@@ -259,6 +261,10 @@ Newline-delimited JSON commands; the server also **broadcasts a status JSON at 2
 with `settings` (center_freq, gain, sample_rate, rtl_tcp_channel), `num_channels`,
 `operating_mode` (`coherent`/`wideband`), `wideband_enabled`, `cooldown_active` /
 `cooldown_remaining_ms`, the coherence fields `coherence_events` + `recovering`, and
+`calibration_mode`, `noise_source`, `phase_state`, `manual_calibration` (state,
+applied stages, the step in progress, the last result, the saved measurement),
+the per-channel `channel_lag` / `channel_lag_state` / `channel_measured`
+(`docs/dev/manual-calibration.md`), and
 `lag_no_peak`: the channels whose lag calibration has found no correlation peak for
 60 s (normally `[]`; the dongles' streams most likely started more than +-16384
 samples apart - run a Full Recalibration / `reset_lag_compensation`, and restart
@@ -285,7 +291,11 @@ echo '{"command":"set_frequency","frequency":433000000}' | nc localhost 8092
 | `set_wideband_frequencies` | `base_frequency` | Per-tuner spacing in wideband |
 | `set_wideband_edge_clip` | `edge_clip` (0.1–1.0) | Usable bandwidth fraction/tuner |
 | `get_wideband_status` | — | Query wideband coverage/frequencies |
-| `reset_lag_compensation` | — | Force lag back to MEASURING |
+| `reset_lag_compensation` | — | A full recalibration (lag + phase); in manual calibration mode the full step |
+| `set_calibration_mode` | `mode` (`auto`/`manual`) | Calibration mode, saved. `manual`: heimdall calibrates only when asked (starts uncalibrated; retunes and gain changes mark the calibration stale; a coherence loss leaves it uncalibrated). `auto` starts a full calibration. Plain `--kerberos` is always manual |
+| `set_noise_source` | `enable` (bool) | Manual mode: the noise source on / off (refused while a step runs) |
+| `calibration_step` | `step` (`lag`/`phase`/`full`) | Manual mode: sample sync (lag servo until converged), phase calibration (phasor + per-bin EQ, applied; needs the sync), or both. Answers at once; progress and result in the status `manual_calibration` |
+| `apply_calibration` / `clear_calibration` | — | Manual mode: put the last phase measurement back / remove it (the raw stream; the sample sync stays). Nothing is measured |
 | `configure_scanner` | `frequency_groups[]`, `dwell_time_ms` | Set up discrete scanner |
 | `start_scanner` / `stop_scanner` | — | Run/stop frequency hopping |
 | `get_scanner_status` | — | Query scanner state |
@@ -306,7 +316,8 @@ then IQ bytes...
 Total = `32 + num_channels·8 + num_channels·num_samples·2` bytes. `phase_state`
 mirrors the phase compensator enum so clients know when the stream is fully
 calibrated; its high bits are flags (consumers mask the low byte): 0x100
-KerberosSDR manual calibration, 0x200 calibration stale, 0x400 wideband scan
+KerberosSDR manual calibration, 0x200 calibration stale (both manual
+workflows), 0x4000 manual calibration mode (never with 0x100), 0x400 wideband scan
 mode, 0x800 independent mode, 0x1000 generic RTL-SDRs, 0x2000 sweep mode
 (always with 0x800). In wideband / independent / sweep mode each channel
 carries its own frequency, in independent mode also its own gain. In sweep

@@ -115,8 +115,9 @@ loop thread only; from other threads post with `loop->defer`.
 
 **8091 phase-state field**: low byte = calibration state; flags above it
 (0x100 KerberosSDR manual, 0x200 calibration stale, 0x400 wideband scan,
-0x800 independent, 0x1000 generic RTL-SDRs, 0x2000 sweep - sent with 0x800).
-Every consumer masks the low byte.
+0x800 independent, 0x1000 generic RTL-SDRs, 0x2000 sweep - sent with 0x800,
+0x4000 manual calibration mode - never with 0x100). Every consumer masks the
+low byte.
 
 ## Modes and hardware variants
 
@@ -138,6 +139,11 @@ Every consumer masks the low byte.
   only the web UI's Full Recalibration; a retune marks calibration STALE.
   **`--kerberos_sw`**: antenna switches on Pi GPIO 23/24 restore automatic
   calibration (falls back to manual).
+- **Manual calibration mode** (`calibration_mode` manual, saved; any
+  KrakenSDR variant): the same no-automatic-calibration rules, the user runs
+  each step (noise source, sample sync, phase, apply / clear) from 8070 or
+  8092; `manual_cal_only()` is the guard
+  (`heimdall_v2/docs/dev/manual-calibration.md`).
 - **`--ext_noise`**: an add-on array's noise source on the CH0 bias tee
   (GPIO1) replaces GPIO0; refused with `--wideband` / `--kerberos*`.
 - **Generic RTL-SDRs** (fewer than 2 KrakenSDR / KerberosSDR serials, no
