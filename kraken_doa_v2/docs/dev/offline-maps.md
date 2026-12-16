@@ -1120,9 +1120,16 @@ does not depend on the base map shown):
   edge - none left out), merged (four siblings all present -> their parent,
   repeated), are at most `max_cells`: those merged cells. An outline's
   edges are straight lines in Web Mercator tile coordinates; only its
-  outer rings count (a hole is filled). The antimeridian needs no special
-  case (cells are absolute); longitudes are taken into -180 .. 180,
-  latitudes cut to the Web Mercator limit.
+  outer rings count (a hole is filled). Latitudes are cut to the Web
+  Mercator limit. The antimeridian: an edge whose two ends are more than
+  180 degrees of longitude apart is taken the short way, across it (walking
+  the ring, each next longitude is the value nearest the previous one, plus
+  or minus 360) - unless both ends lie on the +-180 meridian (an edge along
+  the map's edge: Antarctica, a ring around the world). A ring that then
+  reaches past +-180 also covers its copy shifted by 360 degrees (a tile's
+  column is taken modulo the level's width; cells are absolute). A ring
+  already split at the antimeridian (Nominatim's answers) is unchanged by
+  this.
 - **The engine**: the source file's header and block index once (cached for
   the session with the file's `ETag`); per block the receiver's missing
   bits, then the block's tile index, then the wanted tiles' byte ranges
