@@ -1044,16 +1044,16 @@ this (so equal areas have equal lists).
 
 ### 9.6 Vendored libraries (licence rule: `docs/dev/licensing.md`)
 
-`kraken_doa_v2/web_vendor/` (2.8 MB; served as `/vendor/`; in the Dockerfile
+`kraken_doa_v2/web_vendor/` (2.3 MB; served as `/vendor/`; in the Dockerfile
 `COPY`, `docker/entrypoint.sh` `link_files`, `.dockerignore`, the Windows
 package), each folder with its `LICENSE` texts, every one with a row and
 its text in `THIRD_PARTY_NOTICES.md` and in `scripts/collect-licenses.sh`:
 
 | Folder | What | Licence |
 |---|---|---|
-| `maplibre/` | MapLibre GL JS 5.24.2: `maplibre-gl-csp.js`, `maplibre-gl-csp-worker.js` (the worker by URL, not from a blob), `maplibre-gl.css` | BSD-3-Clause; bundles BSD-2 / BSD-3 / ISC / MIT / 0BSD code (18 packages, each with its notice) |
+| `maplibre/` | MapLibre GL JS 5.24.2: `maplibre-gl-csp.js`, `maplibre-gl-csp-worker.js` (the worker by URL, not from a blob); not its CSS (no MapLibre control is shown, the page sizes the box itself, 5.24.2 does not check for it) | BSD-3-Clause; bundles BSD-2 / BSD-3 / ISC / MIT / 0BSD code (18 packages, each with its notice) and code copied from 9 other projects (ISC / BSD-3 / Apache-2.0 / MIT, each with its notice: `THIRD_PARTY_NOTICES.md` S1 - S9) |
 | `rtl-text/` | mapbox-gl-rtl-text 0.3.0: `mapbox-gl-rtl-text.js` - MapLibre's plugin for right-to-left scripts (Hebrew and Arabic labels in reading order, Arabic letters joined); given to MapLibre by address, loaded by its worker when such a label is met | BSD-2-Clause; contains ICU code (Unicode licence, text in its `LICENSE.md`) |
-| `versatiles-style/` | VersaTiles Style 9.1.3 (release files of github.com/versatiles-org/versatiles-style): the in-browser style generator, and the sprite sheets the styles used here name | code MIT (c) 2023-2026 yetzt, Michael Kreil; "Iconsets and Rendered Spritemaps: CC0 1.0 Universal" |
+| `versatiles-style/` | VersaTiles Style 9.1.3 (release files of github.com/versatiles-org/versatiles-style): the in-browser style generator, and the sprite sheet the styles used here name (`base`; the release's `extras` and `icons` are left out) | code MIT (c) 2023-2026 yetzt, Michael Kreil; "Iconsets and Rendered Spritemaps: CC0 1.0 Universal" |
 | `brotli/` | `decode.js` of github.com/google/brotli (`js/`), an ES module exporting `BrotliDecode` | MIT (c) the Brotli Authors / Google |
 
 Read from the LICENSE files on 2026-12-16. What a vendored file is, where
@@ -1087,14 +1087,21 @@ or CC-BY-NC design.
   pixel ratio, in drive mode, the phone layout and after a resize.
 - Tiles come only from this receiver (`/maptiles/<set>/...` with the
   header and the token): a tile the set does not hold is simply not there
-  (MapLibre shows the ancestor it has, else the background). Zoomed in past
-  14 the tiles are drawn enlarged (vector: still sharp).
+  (MapLibre shows the ancestor it has, else the background); so is a tile
+  larger than the page's limit once inflated (a hostile file). Zoomed in
+  past 14 the tiles are drawn enlarged (vector: still sharp). Labels in
+  right-to-left scripts are drawn in reading order (MapLibre's plugin,
+  vendored).
 - No WebGL (or the library fails to start): the row says so and the map
-  stays on the layer it had. The library loads when the layer is first
-  shown, not with the page.
+  stays on the layer it had; picked again, it tries again (no WebGL: not in
+  this page). The library loads when the layer is first shown, not with the
+  page. A page that crashed while drawing the vector map starts the next
+  time with the layer of before and says so.
 - Credit: `© OpenStreetMap contributors` linking to
   `https://www.openstreetmap.org/copyright`, with the data date; offline
   the link can't open, so its tip names the licence (ODbL) and the address.
+  It stays on the screen in every layout (a file set's own credit is cut
+  short, whole in its tip).
 - Whatever reads the base map's pixels or tiles elsewhere in the page (an
   export, a snapshot) must be found and made to work or be said not to.
 
@@ -1341,26 +1348,42 @@ a Pi, TSan.
 Written 2026-12-16 by the vector renderer's author (`kraken_doa.html`,
 section "🗺 VECTOR BASE MAP (MapLibre GL)", right before "🗺 OFFLINE MAPS";
 the hooks in the map's code are marked 🗺 and name the section). Section 9.7
-is the contract; this is how it is met and what was decided.
+is the contract; this is how it is met and what was decided. Fix round 1
+(the same day, after an independent review): right-to-left labels, the
+tile size limit and the crash guard, retries while hidden, the missing
+tiles of the view, a library load tried again, the keyboard focus, the
+credit's length, the 401 notice, the inner-code notices (texts S, T) and
+the vendored files cut to what the page loads.
 
 **Code map.**
 - Globals block: `vec` (the library's state `lib` '' / 'load' / 'ok' /
-  'fail' and `why`; `map` / `el` the MapLibre map and `#map-vec`; what was
-  last applied to it: `sid`, `gen`, `theme`, `w`, `h`, `dpr`, `max`, `cam`; the
-  tiles' bookkeeping `missing`, `retry`, `cells`, `done`; counters for the
-  tests), `VEC_NONE`. `mapState.vecTheme` ('auto' / 'light' / 'dark').
+  'err' (picked again, it tries again) / 'fail' (no WebGL: not in this page)
+  and `why`; `map` / `el` the MapLibre map and `#map-vec`; what was last
+  applied to it: `sid`, `gen`, `theme`, `w`, `h`, `dpr`, `max`, `cam`; the
+  tiles' bookkeeping `missing`, `retry`, `cells`, `done`; `lostAt` (the
+  losses of the graphics context); the crash guard's `pid`, `guard`,
+  `crash`; counters for the tests, `big` among them), `VEC_NONE`.
+  `mapState.vecTheme` ('auto' / 'light' / 'dark').
 - Hooks outside the section (one line each): `offOnState` makes a `pbf`
   set's layer with `vecLayerOf` (null for a schema other than `shortbread`:
   no row) and calls `vecOnState`; `mapDrawNow` asks `vecFrame(L)` first -
   true: `vecClear` instead of the background and the graticule, and no
   tiles (`offSetShown` is not asked for a vector layer); `mapRenderStatus`
-  takes the notice from `vecNotice` for a vector layer; `mapLayerKey`
-  passes over a vector set this browser can't draw; `mapLayHtml` /
-  `mapLaySet` / `mapLaySync` - the row (`vecRowHtml`), the Style row
-  (`vecThemeRowHtml`), `vecPicked`, `vecLaySync`; `driveDaySet` redraws
-  (Auto follows Day / Night); CSS `#map-vec`, `.ml-why`, `.ml-row.dis`,
-  `.ml-vt`, and `:not(#map-vec)` in drive mode's rule that hides the pane's
-  other children.
+  takes the notice from `vecNotice` for a vector layer and from
+  `vecCrashNotice` for any other; `mapLayerKey` passes over a vector set
+  this browser can't draw now ('err' / 'fail'); `mapLayHtml` / `mapLaySet` /
+  `mapLaySync` - the row (`vecRowHtml`), the Style row (`vecThemeRowHtml`),
+  `vecPicked`, `vecLaySync`; `mapLaySet` compares with the layer SHOWN
+  (`mapLayerKey`), so a vector set stored but passed over can be picked
+  again; `driveDaySet` redraws (Auto follows Day / Night); CSS `#map-vec`,
+  `.ml-why`, `.ml-row.dis`, `.ml-vt`, `.map-attr .vec-own`, and
+  `:not(#map-vec)` in drive mode's rule that hides the pane's other
+  children.
+- The Layers rows' HTML does not depend on the library's state (a menu
+  rebuilt under the keyboard's focus drops it to `<body>`): `vecLaySync`
+  (every `mapLaySync`) sets the row's class, tip, "loading…" / "not
+  loaded" / "not available" and `disabled` in place, and hides the Style
+  row for 'fail'.
 - The layer object: `{name, max, saved, vec: true, osm: true, areas, attr,
   light}` (`light` a getter: the theme), so every reader of `mapLayer()`
   (the rings' colour, the credit, the zoom limit) works unchanged.
@@ -1408,7 +1431,8 @@ be asked at all:
 - A refusal or any error makes MapLibre keep the nearest ancestor it has
   LOADED (an `errored` tile); a 404 handed to MapLibre as such would be an
   EMPTY tile that hides the ancestor - so a 404 is refused the same way and
-  remembered (`vec.missing`). Limit: MapLibre asks only the tiles of the
+  remembered (`vec.missing`, at most `VEC_MISS_MAX` = 4096 keys, the oldest
+  dropped). Limit (kept, no workaround: the open question of the review): MapLibre asks only the tiles of the
   zoom it shows, so an ancestor it never loaded (the map opened, or jumped,
   straight to a zoom the set lacks there) is not fetched: that spot shows
   the background until zoomed out. A set's areas are saved with every zoom
@@ -1416,10 +1440,20 @@ be asked at all:
   downloading, or a failed one), not a normal view.
 - Tiles saved while shown: `vecOnState` (each state) sees the set's done
   count grow and, at most every 2 s, `refreshTiles` for the remembered
-  missing ones. The count to compare with is taken when the set is shown
+  missing ones that are IN VIEW (`vecInView`: the tile's square against the
+  page's view, a tile's margin, the world's copies side by side); the rest
+  stay remembered. One out of view needs no refresh: MapLibre keeps no
+  errored tile, so it asks again when the tile comes into view. (Until fix
+  round 1 the first 512 remembered were refreshed and the rest forgotten:
+  after a long look around a large area the tiles of the view never came;
+  `t9_retry miss`.) The count to compare with is taken when the set is shown
   (`vecDoneOf`), not at the next state: tiles saved at once may come in one
-  state (a race `t3_tiles` once caught). 5xx / no connection: asked again after 2 s, doubling to
-  60 s while in view (`vecRetryLater`, one timer).
+  state (a race `t3_tiles` once caught).
+- 5xx / no connection: asked again after 2 s, doubling to 60 s while in
+  view (`vecRetryLater`, one timer). A retry that falls due while another
+  base map is shown stays due and is asked when the vector map is shown
+  again (`vecFrame` re-arms the timer on the change to shown); before, it
+  was dropped and the tiles stayed blank until a pan (`t9_retry hidden`).
 - The HTTP cache: the receiver sends a tile `private, max-age=300`, a 404
   `no-store`. `?v=` is a hash of the set's areas (id, `created_ms`, zooms,
   rectangle, cell count); the receiver ignores the query string. An area
@@ -1429,6 +1463,14 @@ be asked at all:
   body that still starts `1f 8b` is inflated by the page
   (`DecompressionStream`). MapLibre's errors go to its `error` event (a
   listener keeps them out of the console; counted in `vec.errs`).
+- Size limit: a body is read as a stream (`vecTake`) and dropped past
+  `VEC_TILE_MAX` = 8 MiB inflated - the reading stops, so the browser
+  inflates no more; the tile is refused like a missing one (quiet, the
+  ancestor stays; counted in `vec.big`). The same limit on the page's own
+  inflating. Measured (inflated): the largest tile of the real fixture
+  (Vaduz, zooms 0 - 14) is 199,765 B (zoom 7); a 45 MB `.versatiles` set of
+  8,591 tiles has none above 23,205 B - 8 MiB is 40 times the largest real
+  one. The receiver stores a tile of at most 2 MiB (compressed).
 - Zoomed in past the set's deepest zoom: the source's `maxzoom` is the
   set's, MapLibre draws those tiles enlarged, still sharp.
 
@@ -1437,7 +1479,21 @@ projection: 'mercator', sky: false})` with the tiles above and the sprite
 `base` at `<page>/vendor/versatiles-style/sprites/base`; `glyphs` deleted
 (labels in the device's own sans-serif), the source's attribution deleted
 (the credit is the page's). `vecStyleFor` builds it; the style names no
-other host (tested: no request leaves the receiver). Light / Dark / Auto: a
+other host (tested: no request leaves the receiver). Right-to-left labels
+(Hebrew, Arabic): `setRTLTextPlugin('<page>/vendor/rtl-text/mapbox-gl-rtl-text.js',
+true)` once per page when the library starts (MapLibre refuses a second
+call); lazy - MapLibre's worker loads it when it first meets such a label
+(about 148 kB, WebAssembly inside; nothing is asked of another host). Set
+only when the file is there (asked with the library's files, its body
+dropped): a plugin that FAILS to load ('error') makes MapLibre leave out
+every label after the first right-to-left one in a tile's label layer -
+Latin ones too (`symbol_bucket.ts`: text is shaped only when the plugin is
+'unavailable' or parsed; measured: the Latin control label vanished) -
+while without a plugin ('unavailable') it draws them unshaped as before. A
+file missing: labels as before, the file asked once (`t9_rtl missing`;
+mutant `rtlnocheck`). Limit: a plugin present at the check that then fails
+to load (the receiver gone at that moment) stays failed in that page: those
+labels stay out until a reload. Light / Dark / Auto: a
 Style row under the vector row in Layers -> Base map (three buttons, the
 choice per browser in `mapState`); Auto is light, and in drive mode follows
 its Day / Night. A theme change is `setStyle(..., {diff: true})`. Labels:
@@ -1446,17 +1502,71 @@ VersaTiles' default, the local name.
 **Lifecycle.** The library (`/vendor/maplibre/maplibre-gl-csp.js`, the
 style generator; the worker by `setWorkerUrl` with an absolute address) is
 loaded when a vector set is first shown, never with the page. Picking a
-vector set first checks WebGL (a test context, let go at once). No WebGL, a
-vendored file missing (the worker is fetched once to know it is there), or
-the map failing to start: `vecFail` - the row says why ("not available", the
-reason in its tip), is disabled, and the map goes back to the layer it had
-when it was picked in this page; a stored choice made elsewhere stays stored
-and the provider's first layer is shown. Hidden (another base map, the map
-pane closed): kept for 60 s (picking it again is instant), then removed
+vector set first checks WebGL (a test context, let go at once). No WebGL:
+`vecFail` with 'fail' - the row says "not available" (why in its tip), is
+disabled for this page. A vendored file that does not come (the worker is
+fetched once to know it is there) or the map failing to start: 'err' - the
+row says "not loaded", why in its tip, and stays pickable: picked again, it
+tries again (a script that failed is removed from the page, one that ran is
+not loaded twice). Which file and why: the file is asked once more - a 404
+says "an older or damaged installation", anything else names the status or
+"no connection". Either way the map goes back to the layer shown before it
+was picked in this page; a stored choice made elsewhere stays stored and
+the provider's first layer is shown (picking the row then tries again:
+`mapLaySet` compares with the layer shown). Hidden (another base map, the
+map pane closed): kept for 60 s (picking it again is instant), then removed
 (`map.remove()`: its GPU memory, tiles and worker go). A lost graphics
-context: the page draws its own grid with the notice until MapLibre restores
-it; not restored within 5 s: the map is made again; the third time in a page
-the row says it can't be shown.
+context: the page draws its own grid with the notice until MapLibre
+restores it; not restored within 5 s: the map is made again; the third loss
+within 10 minutes (`VEC_LOST_N` 3, `VEC_LOST_MS`; older ones do not count)
+turns it to 'err' (the row says so; picked again, it tries again).
+
+**The crash guard.** One stored tile can still take the tab's memory (the
+size limit stops a large body, not every expensive one - below) and a
+reload would draw the same view again. While MapLibre loads (`dataloading`,
+and when the map is made) a mark is in localStorage (`kraken_vec_guard`:
+the page's random id, the set, the layer of before); it is cleared once
+MapLibre has been `idle` for 3 s (`VEC_GUARD_MS`, a timer that also shows
+the page answers), when the map is removed, and on `pagehide` (a closed or
+reloaded tab; a crash has none). A page that finds a mark of another page
+when it is about to draw a vector set (`vecGuardTrip`, once per page) puts
+the layer of before back (stored), and `vecCrashNotice` says "The vector
+map did not finish drawing last time ... pick the vector map again in
+Layers to retry" for a minute or until a layer is picked. The vector row
+stays pickable. Limit: a second tab opened while another tab is drawing the
+vector map finds that tab's mark and starts on the layer of before (no
+harm; a pick draws it). Proven with `bomb2g` (2 MiB stored, 2 GiB inflated)
+in a browser held to 4 GiB with the size limit taken out (mutant
+`nolimit`): the tab crashes, the reload shows the raster layer with the
+notice and does not crash (`t9_crash_guard`); without the guard the reload
+crashes again (`t9_crash_noguard`, and the page as merged:
+`t9_crash_base`).
+
+**What a hostile file can still do** (an MBTiles file put into
+`offline_maps` by someone; measured with the review's sets, one zoom-14
+tile 14/8624/5752 each, the view moved onto it at zoom 15.2; headless
+Chromium, software WebGL, a 16-core x86 desktop at load about 16 - 38):
+- Stopped by the size limit (the page answered within 0.2 s, MapLibre idle
+  in 3 s, the ancestor kept; `t9_heavy`, `t9_crash`): `bomb2g` (2,079,126 B
+  stored, 2,139,095,040 inflated - as merged it crashed the tab within 22 s
+  in a browser held to 4 GiB, and the reload crashed again), `bomb256`
+  (268 MB),
+  `poly1m` (53 kB stored, 22,000,021 B inflated, 1,000,000 polygons - as
+  merged the page did not answer for over 400 s; `t9_heavy_poly1m_base`:
+  no answer within 60 s), a 64 MiB gzip body with and without
+  `Content-Encoding`.
+- NOT stopped (under 8 MiB, but costly to lay out): `flood300k` (6,079,364 B
+  inflated, 300,000 features) - the page's main thread stalled up to 7.3 s
+  while it loaded (idle after 13 s), a 20-step drag over it took 30 s (one
+  stall 15.8 s), the browser's memory grew by about 860 MB; `cjk12k`
+  (12,000 CJK labels): stalls up to 7.6 s, idle after 8.7 s, a drag after
+  that is normal; `cjk3000`: 2.0 s; `flood20k` (410 kB): 0.2 s
+  (`PV/out/h3_floods_r1.txt`, the review's `h3_heavy.py`). No crash in
+  these; a file several times worse in features or labels per tile, under
+  the byte limit, could still freeze the tab for a long time or exhaust a
+  phone's memory - the crash guard then brings the next load back to the
+  raster map. A limit on features or labels would need MapLibre's worker
+  (no hook for it in 5.24.2); not done.
 
 **Other readers of the base map.** None: nothing in the page reads the map
 canvas' pixels or tiles (the `toDataURL` / `toBlob` / `getImageData` uses are
@@ -1467,11 +1577,20 @@ overlays over a vector map, so a future snapshot must draw both canvases.
 **Credit and notice.** `© OpenStreetMap contributors` linking to
 `https://www.openstreetmap.org/copyright`, `· data <date>` (the areas' own
 `date`, a range when they differ), and a file set's own credit when it is
-not OpenStreetMap's; the link's tip names the ODbL and the address (offline
-it can't open). The offline notice of the raster maps ("can't be loaded (no
-internet?)") never shows for a vector set; its own notices: a lost graphics
-context, and "the receiver does not send the saved map's tiles" while tile
-requests fail and none has come for 30 s.
+not OpenStreetMap's - cut to one line of at most 12em (`.vec-own`, an
+ellipsis), whole in its tip: a long one (up to 200 characters) made the
+credit box four lines tall and pushed OpenStreetMap's link under the DF
+panel in the narrowest pane and on phones (`t9_ui credit`). The link's tip
+names the ODbL and the address (offline it can't open). The offline notice
+of the raster maps ("can't be loaded (no internet?)") never shows for a
+vector set; its own notices: a lost graphics context; "the receiver does
+not send the saved map's tiles ... asked again by itself" while tile
+requests fail and none has come for 30 s; for 401 / 403 instead: "the
+receiver refuses the saved map's tiles (this browser's API token is missing
+or wrong) - reload the page and enter the receiver's API token when asked"
+(a reload's connection asks for the token; the tiles keep being asked with
+the back-off, so they come once it is right); and, over any layer, the
+crash guard's.
 
 **Cost** (`t8_cost`: headless Chromium, SOFTWARE WebGL - SwiftShader -, a
 16-core x86 desktop shared with other work; the receiver's data stream
@@ -1527,8 +1646,9 @@ failing on a mutant):
   zoomed in from zoom 13), 503 and no connection are asked again and get
   the notice, the map pans while tiles are slow. Mutants: no coverage check, a 404 as an empty tile,
   no refresh, no token.
-- `t4_fallbacks` - `--disable-3d-apis`, each vendored file blocked, a lost
-  context (`WEBGL_lose_context`: notice, the page's grid, restored; not
+- `t4_fallbacks` - `--disable-3d-apis`, each vendored file blocked (404:
+  the row names the file and "damaged installation", stays pickable), a
+  lost context (`WEBGL_lose_context`: notice, the page's grid, restored; not
   restored: made again), an old receiver's state (no `fmt`), an
   openmaptiles schema (no row). Mutants: no WebGL check, no lost handling.
 - `t5_switch` - raster / vector / raster ... five times by clicks in
@@ -1541,20 +1661,49 @@ failing on a mutant):
 - `t7_paperwork` - the THIRD_PARTY_NOTICES rows and texts against the
   source maps and LICENSE files in the MapLibre 5.24.2 tarball (every
   bundled package named, its version and licence right, its text present
-  verbatim) and against `collect-licenses.sh`. Five mutants of the notices.
+  verbatim) and against `collect-licenses.sh`; every "copied / ported /
+  taken / based on / inspired by / source: <URL>" comment in the two files'
+  sources accounted for (texts S1 - S9, or a package's own text); the RTL
+  plugin's row, text T and checksum; the vendored files = what the page
+  loads (no CSS, only the `base` sprite, the READMEs' checksums). Nine
+  mutants (a row, a text, a version, a word, collect-licenses, the
+  Apache-2.0 text of S6, the plugin's put, a new "copied from" comment, the
+  ICU notice).
+- Fix round 1 (`t9_*`; each stage seen FAILING on the page as merged at
+  3badc559 - `--page base`, `t7 ... --page base` on that commit's files -
+  and passing after; a mutant per rule):
+  `t9_rtl` (on: plugin loaded from `/vendor/`, Hebrew's lamed at the right
+  end, Arabic one run of ink, Latin unchanged, nothing from another host;
+  missing: labels as before, the file asked once; mutants `nortl`,
+  `rtlnocheck`), `t9_heavy` (poly1m, bomb256, a 64 MiB gzip body with /
+  without Content-Encoding in a browser held to 4 GiB: answers within 5 s,
+  `vec.big`, idle, an ancestor kept; mutant `nolimit`), `t9_crash`
+  (bomb2g: no crash; with `nolimit` the crash and the guarded reload;
+  mutant `nolimit,noguard`), `t9_retry` (hidden; 401; more than 512
+  missing then the view's tiles saved: all asked again within 12 s and
+  drawn; the cap; mutants `hiddenlost`, `missall`, `nocap`, `no401`),
+  `t9_ui` (library files not reached / missing: back, pickable, picked
+  again draws, the script once; the vector set stored and not reached at
+  load, then picked; three losses then picked again, two losses older than
+  10 minutes not counted; the keyboard - the focus stays on the row, the
+  menu not rebuilt; the long credit in five layouts; mutants `liberr`,
+  `lostnotime`, `rebuild`, `longcredit`).
 - `t8_cost` - above. Mutant: the camera set at every page frame.
 - The raster suites of section 8 (offmap-p's `P/h`: t0, s1 - s8, g_gate),
   copied and pointed at this branch's TEST receiver and page (`PV/rp`; the
   model suites drop the receiver's own `offline_maps` messages, in place of
-  a receiver built from main). On the page with section 12 merged
-  (9361506c): s1, s3, s8, g_gate, s6 (with and without a token) and s7
-  pass; s2 passes (its "3 in flight" mutant once went uncaught, caught on
-  the rerun). Not the vector map's: t0 fails one check by design (it asks
-  for a receiver WITHOUT offline maps); s5 fails "the file ... shows on the
-  map" twice - the point it reads lies under the Offline maps panel (the
-  same with the page of s5's own passing run, 398cddaa); s4 fails "estimate:
-  the set's bytes / tiles once it has tiles" (`offTileBytes`; it passed
-  before section 12 was merged, ea5cc56f). s9 (twin tabs) was not run.
+  a receiver built from main). On the page of fix round 1 (a3e57bf9):
+  s1, s3, s8, g_gate, s6 and s5 (each with and without a token) and s7
+  pass - s5 with the Offline maps panel closed for its map probe (as the
+  downloading side's copy does: the panel covered the point it reads); s2
+  passes, but its "3 in flight" mutant (`OFF_INFLIGHT`, section 12's) went
+  uncaught in both runs of this round and in a run with the page as merged
+  (3badc559) - not this round's change; in phase 1 it was caught on the
+  rerun (a timing-dependent mutant). Not
+  the vector map's: t0 fails one check by design (it asks for a receiver
+  WITHOUT offline maps); s4 fails "estimate: the set's bytes / tiles once
+  it has tiles" (`offTileBytes`, section 12's; it passed before section 12
+  was merged, ea5cc56f). s9 (twin tabs) was not run.
 
 ## 12. Vector maps: page notes - downloading
 

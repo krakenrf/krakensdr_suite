@@ -104,9 +104,12 @@ if [[ -f $ROOT/kraken_doa_v2/plugins/dab/minimp3.h ]]; then
 fi
 # the browser libraries kraken_doa serves to its page as /vendor/ (web_vendor/):
 # MapLibre GL JS (BSD-3-Clause; the packages bundled in its files: texts O1 -
-# O18 of kraken_doa_v2/THIRD_PARTY_NOTICES.md), VersaTiles Style (MIT; its
-# sprites CC0), the Brotli decoder (MIT)
+# O18 of kraken_doa_v2/THIRD_PARTY_NOTICES.md, the code copied into them from
+# other projects: texts S1 - S9), its right-to-left text plugin (BSD-2-Clause,
+# with ICU code under the Unicode licence), VersaTiles Style (MIT; its sprites
+# CC0), the Brotli decoder (MIT)
 put maplibre-gl-js "$ROOT/kraken_doa_v2/web_vendor/maplibre/LICENSE.txt"
+put mapbox-gl-rtl-text "$ROOT/kraken_doa_v2/web_vendor/rtl-text/LICENSE.md"
 put versatiles-style "$ROOT/kraken_doa_v2/web_vendor/versatiles-style/LICENSE.md" \
     "$ROOT/kraken_doa_v2/web_vendor/versatiles-style/LICENSE-icons.md"
 put brotli "$ROOT/kraken_doa_v2/web_vendor/brotli/LICENSE"

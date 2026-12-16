@@ -8,12 +8,13 @@ notices are in `../../THIRD_PARTY_NOTICES.md`.
 Source: npm `maplibre-gl@5.24.2` (`https://registry.npmjs.org/maplibre-gl/-/maplibre-gl-5.24.2.tgz`,
 fetched 2026-12-16), files of its `dist/` and its `LICENSE.txt`, unchanged.
 The CSP pair is used: the worker is started from its own file
-(`setWorkerUrl`), not from a blob.
+(`setWorkerUrl`), not from a blob. The release's `maplibre-gl.css` is not here: the page
+shows no MapLibre control (no attribution, no buttons, no popups) and sizes
+the map's box and canvas itself; 5.24.2 does not check for its CSS.
 
 | File | Bytes | sha256 |
 |---|---|---|
 | `maplibre-gl-csp.js` | 975,496 | 14a009703ef66cf393b25ceebec2a2ecaf29d3bca09141b811a94c68bc008ad1 |
 | `maplibre-gl-csp-worker.js` | 457,974 | 46c0bbcf88ecb561572360061be97f9dead0e97f2f3acb0f5b4d84e90ffb586c |
-| `maplibre-gl.css` | 70,024 | ab1e70d59ec40465bae7e7030da2f3ccf28133fd502e62bd598eefbadfd7a732 |
 
 Not 6.x: it needs WebGL2 and module workers; 5.x also runs on WebGL1.
