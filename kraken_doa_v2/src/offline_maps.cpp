@@ -2323,12 +2323,23 @@ void process_batch(const std::string& set, int64_t area_id, const std::string& w
 // --- deletion in slices (writer) --------------------------------------------------------
 // Up to `want` keys of table t from the job's read position (advanced past them);
 // false: a statement failed (the position is where it was before it)
+// (Db::prep caches a statement by the text's address: string literals only)
+#define GC_WHOLE_SQL(T) "SELECT zoom_level, tile_column, tile_row FROM " T \
+    " WHERE (zoom_level, tile_column, tile_row) > (?1, ?2, ?3) ORDER BY zoom_level, tile_column, tile_row LIMIT ?4"
+#define GC_COL_SQL(T) "SELECT tile_column, tile_row FROM " T \
+    " WHERE zoom_level=?1 AND tile_column=?2 AND tile_row BETWEEN ?3 AND ?4 ORDER BY tile_row LIMIT ?5"
+#define GC_RANGE_SQL(T) "SELECT tile_column, tile_row FROM " T \
+    " WHERE zoom_level=?1 AND (tile_column, tile_row) >= (?2, ?3) AND tile_column <= ?4" \
+    " AND tile_row BETWEEN ?5 AND ?6 ORDER BY tile_column, tile_row LIMIT ?7"
+const char* const GC_WHOLE[2] = {GC_WHOLE_SQL("tiles"), GC_WHOLE_SQL("kraken_none")};
+const char* const GC_COL[2] = {GC_COL_SQL("tiles"), GC_COL_SQL("kraken_none")};
+const char* const GC_RANGE[2] = {GC_RANGE_SQL("tiles"), GC_RANGE_SQL("kraken_none")};
+#undef GC_WHOLE_SQL
+#undef GC_COL_SQL
+#undef GC_RANGE_SQL
 bool gc_read(Db& d, Gc& g, size_t want, int64_t until, std::vector<uint64_t>* out) {
-    const char* tn = g.tbl == 0 ? "tiles" : "kraken_none";
     if (g.whole) {
-        const std::string sql = std::string("SELECT zoom_level, tile_column, tile_row FROM ") + tn +
-                                " WHERE (zoom_level, tile_column, tile_row) > (?1, ?2, ?3) ORDER BY zoom_level, tile_column, tile_row LIMIT ?4";
-        Q q(d.prep(sql.c_str()));
+        Q q(d.prep(GC_WHOLE[g.tbl]));
         if (!q) return false;
         sqlite3_bind_int64(q.s, 1, g.wz); sqlite3_bind_int64(q.s, 2, g.cx); sqlite3_bind_int64(q.s, 3, g.crow);
         sqlite3_bind_int64(q.s, 4, static_cast<int64_t>(want));
@@ -2350,7 +2361,7 @@ bool gc_read(Db& d, Gc& g, size_t want, int64_t until, std::vector<uint64_t>* ou
     std::vector<RectL> rs;
     while (out->size() < want && g.tbl < 2 && steady_ms() < until) {
         if (g.l < g.del.r.zmin) g.l = g.del.r.zmin;
-        if (g.l > g.del.r.z) { g.tbl++; g.l = g.del.r.zmin; g.ri = 0; g.fresh = true; tn = "kraken_none"; continue; }
+        if (g.l > g.del.r.z) { g.tbl++; g.l = g.del.r.zmin; g.ri = 0; g.fresh = true; continue; }
         level_rects(g.del, g.l, &rs);
         if (g.ri >= rs.size()) { g.l++; g.ri = 0; g.fresh = true; continue; }
         const RectL& r = rs[g.ri];
@@ -2362,9 +2373,7 @@ bool gc_read(Db& d, Gc& g, size_t want, int64_t until, std::vector<uint64_t>* ou
         int rc;
         const int L = g.l;
         if (by_column(r, L)) {
-            const std::string sql = std::string("SELECT tile_column, tile_row FROM ") + tn +
-                                    " WHERE zoom_level=?1 AND tile_column=?2 AND tile_row BETWEEN ?3 AND ?4 ORDER BY tile_row LIMIT ?5";
-            Q q(d.prep(sql.c_str()));
+            Q q(d.prep(GC_COL[g.tbl]));
             if (!q) return false;
             sqlite3_bind_int(q.s, 1, L); sqlite3_bind_int64(q.s, 2, g.cx); sqlite3_bind_int64(q.s, 3, g.crow);
             sqlite3_bind_int64(q.s, 4, r1); sqlite3_bind_int64(q.s, 5, lim);
@@ -2377,10 +2386,7 @@ bool gc_read(Db& d, Gc& g, size_t want, int64_t until, std::vector<uint64_t>* ou
             if (n < lim) { g.cx++; g.crow = r0; }
             else g.crow = lr + 1;
         } else {
-            const std::string sql = std::string("SELECT tile_column, tile_row FROM ") + tn +
-                                    " WHERE zoom_level=?1 AND (tile_column, tile_row) >= (?2, ?3) AND tile_column <= ?4"
-                                    " AND tile_row BETWEEN ?5 AND ?6 ORDER BY tile_column, tile_row LIMIT ?7";
-            Q q(d.prep(sql.c_str()));
+            Q q(d.prep(GC_RANGE[g.tbl]));
             if (!q) return false;
             sqlite3_bind_int(q.s, 1, L); sqlite3_bind_int64(q.s, 2, g.cx); sqlite3_bind_int64(q.s, 3, g.crow);
             sqlite3_bind_int64(q.s, 4, r.x1); sqlite3_bind_int64(q.s, 5, r0); sqlite3_bind_int64(q.s, 6, r1);
