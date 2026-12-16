@@ -107,16 +107,48 @@ void Gate::reset() {
     tsum_ = 0;
     sum_.fill(0);
     moved_m_ = 0;
+    open_ = false;
+}
+
+void Gate::configure(const GateCfg& c) {
+    cfg_ = c;
+    reset();   // a window is never made under two rules
+}
+
+double Gate::gate_for(double est_range_m) const {
+    if (cfg_.fixed_gate_m > 0) return cfg_.fixed_gate_m;
+    const double R = est_range_m > 0 ? est_range_m : cfg_.default_range_m;
+    return std::clamp(R * std::tan(cfg_.gate_sigma_deg * D2R), cfg_.min_gate_m, cfg_.max_gate_m);
+}
+
+// the window's record (then reset). Distance mode: the position is the plain
+// mean (as it always was); time mode: the mean of the offsets from the first
+// frame - a static location's records are exactly its position
+void Gate::emit(Record* out) {
+    const bool time = cfg_.mode == GateMode::TIME;
+    out->t_ms = t0_ + tsum_ / n_;
+    out->lat = time ? lat0_ + slat_ / n_ : slat_ / n_;
+    out->lon = time ? lon0_ + slon_ / n_ : slon_ / n_;
+    if (time && out->lon > 180) out->lon -= 360;   // (the offsets are taken across the antimeridian)
+    else if (time && out->lon < -180) out->lon += 360;
+    out->conf = static_cast<float>(sconf_ / n_);
+    out->frames = n_;
+    // the window's bearing: normalised geometric mean of its frames
+    const double mx = *std::max_element(sum_.begin(), sum_.end());
+    double tot = 0;
+    for (int k = 0; k < BINS; k++) tot += std::exp((sum_[k] - mx) / n_);
+    for (int k = 0; k < BINS; k++) out->p[k] = static_cast<float>(std::exp((sum_[k] - mx) / n_) / tot);
+    reset();
 }
 
 bool Gate::add(int64_t t_ms, double lat, double lon, const Lobe& p, float conf, double est_range_m, Record* out) {
+    if (cfg_.mode == GateMode::TIME) return add_time(t_ms, lat, lon, p, conf, est_range_m, out);
     if (n_ > 0 && t_ms - tlast_ > cfg_.max_gap_s * 1000) reset();   // a pause: the window's geometry is lost
     if (n_ == 0) {
         lat0_ = lat;
         lon0_ = lon;
         t0_ = t_ms;
-        const double R = est_range_m > 0 ? est_range_m : cfg_.default_range_m;
-        gate_m_ = std::clamp(R * std::tan(cfg_.gate_sigma_deg * D2R), cfg_.min_gate_m, cfg_.max_gate_m);
+        gate_m_ = gate_for(est_range_m);
     }
     // repeated views of one bearing multiply: sum the per-frame log
     // probabilities (with an outlier floor, so one bad frame can't veto)
@@ -129,21 +161,57 @@ bool Gate::add(int64_t t_ms, double lat, double lon, const Lobe& p, float conf, 
     tlast_ = t_ms;
     moved_m_ = distance_m(lat0_, lon0_, lat, lon);
     if (moved_m_ >= gate_m_ && n_ >= cfg_.min_frames) {
-        out->t_ms = t0_ + tsum_ / n_;
-        out->lat = slat_ / n_;
-        out->lon = slon_ / n_;
-        out->conf = static_cast<float>(sconf_ / n_);
-        out->frames = n_;
-        // the window's bearing: normalised geometric mean of its frames
-        const double mx = *std::max_element(sum_.begin(), sum_.end());
-        double tot = 0;
-        for (int k = 0; k < BINS; k++) tot += std::exp((sum_[k] - mx) / n_);
-        for (int k = 0; k < BINS; k++) out->p[k] = static_cast<float>(std::exp((sum_[k] - mx) / n_) / tot);
-        reset();
+        emit(out);
         return true;
     }
     if (t_ms - t0_ > cfg_.max_window_s * 1000) reset();   // crawling / circling on the spot
     return false;
+}
+
+bool Gate::close_time(Record* out) {
+    const bool rec = n_ >= cfg_.min_frames;
+    closed_until_ = end_ms();
+    if (rec) emit(out);
+    else reset();
+    return rec;
+}
+
+bool Gate::add_time(int64_t t_ms, double lat, double lon, const Lobe& p, float conf, double est_range_m, Record* out) {
+    // a frame of a later period closes the open window first
+    const bool rec = open_ && t_ms >= end_ms() && close_time(out);
+    // older than the open window, or inside a period already closed: dropped
+    if (t_ms < closed_until_ || (open_ && t_ms < t0_)) {
+        late_++;
+        return rec;
+    }
+    if (!open_) {
+        open_ = true;
+        lat0_ = lat;
+        lon0_ = lon;
+        t0_ = t_ms;
+        gate_m_ = gate_for(est_range_m);
+    }
+    moved_m_ = distance_m(lat0_, lon0_, lat, lon);
+    if (moved_m_ > gate_m_) {   // one record = one view
+        far_++;
+        return rec;
+    }
+    for (int k = 0; k < BINS; k++) sum_[k] += std::log(0.95 * p[k] + 0.05 / BINS);
+    double dlon = lon - lon0_;
+    if (dlon > 180) dlon -= 360;
+    else if (dlon < -180) dlon += 360;
+    slat_ += lat - lat0_;
+    slon_ += dlon;
+    sconf_ += conf;
+    tsum_ += t_ms - t0_;
+    n_++;
+    tlast_ = t_ms;
+    return rec;
+}
+
+bool Gate::poll(int64_t t_ms, Record* out) {
+    if (cfg_.mode != GateMode::TIME || !open_ || t_ms < end_ms()) return false;
+    return close_time(out);
 }
 
 // ---------------------------------------------------------------- grid

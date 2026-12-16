@@ -86,13 +86,32 @@ struct Record {
     Lobe p{};
 };
 
+// What closes a window (the user's setting, RDF_GATE: in rdf_mapper):
+//  DISTANCE - the vehicle moved the distance gate from the window's first
+//    frame (a moving platform; standing still adds nothing).
+//  TIME - period_s after the window's first frame (a fixed station). The
+//    window gives one record if it holds >= min_frames; frames farther than
+//    the distance gate from its first frame are left out of it (one record =
+//    one view: a fast platform gets the first stretch of each period, never
+//    a bearing smeared along the road). No pause / max-window rule: an
+//    intermittent signal still gives a record per period it is heard in.
+//    It closes on a frame of the next period (add) or on poll(), which the
+//    caller runs whether frames come or not. A frame older than the open
+//    window's first frame, or than the end of a window already closed, is
+//    dropped (late()): a period is never recorded twice, no frame is in two
+//    records.
+enum class GateMode { DISTANCE, TIME };
+
 struct GateCfg {
     double gate_sigma_deg = 3;             // gate = R * tan(this)
     double min_gate_m = 15, max_gate_m = 60;
     double default_range_m = 1000;         // R before an estimate exists
-    double max_gap_s = 10;                 // a pause longer than this restarts the window
-    double max_window_s = 90;              // crawling: a window not closed after this is dropped
+    double max_gap_s = 10;                 // a pause longer than this restarts the window (distance mode)
+    double max_window_s = 90;              // crawling: a window not closed after this is dropped (distance mode)
     int min_frames = 2;
+    GateMode mode = GateMode::DISTANCE;
+    double fixed_gate_m = 0;               // > 0: the distance gate (no clamp, no range); 0 = the rule above
+    double period_s = 10;                  // time mode: a window lasts this long from its first frame
 };
 
 class Gate {
@@ -100,18 +119,40 @@ public:
     explicit Gate(GateCfg c = {}) : cfg_(c) {}
     // a frame at (lat, lon, t); est_range_m <= 0 = unknown. True + *out when a window closed
     bool add(int64_t t_ms, double lat, double lon, const Lobe& p, float conf, double est_range_m, Record* out);
+    // time mode: the open window closes when t_ms (frame time: the newest
+    // frame time that can no longer arrive) has reached its end. True + *out
+    // when that gave a record. Distance mode: nothing
+    bool poll(int64_t t_ms, Record* out);
+    // the open window is dropped (its frames go nowhere); a new configuration
+    // starts with the next frame
     void reset();
+    void configure(const GateCfg& c);
+    const GateCfg& cfg() const { return cfg_; }
     int frames() const { return n_; }
     double gate_m() const { return gate_m_; }
     double moved_m() const { return moved_m_; }
+    // time mode: a window is open since t0 (its frames may be 0 when every
+    // one was beyond the distance gate), it ends at end_ms()
+    bool open() const { return open_; }
+    int64_t end_ms() const { return t0_ + static_cast<int64_t>(cfg_.period_s * 1000); }
+    int64_t closed_until_ms() const { return closed_until_; }
+    int late() const { return late_; }     // time mode: frames dropped as older than an open / closed window
+    int far() const { return far_; }       // time mode: frames left out beyond the distance gate
 
 private:
+    bool add_time(int64_t t_ms, double lat, double lon, const Lobe& p, float conf, double est_range_m, Record* out);
+    bool close_time(Record* out);
+    void emit(Record* out);
+    double gate_for(double est_range_m) const;
     GateCfg cfg_;
     int n_ = 0;
     double lat0_ = 0, lon0_ = 0, slat_ = 0, slon_ = 0, sconf_ = 0;
     int64_t t0_ = 0, tlast_ = 0, tsum_ = 0;
     std::array<double, BINS> sum_{};
     double gate_m_ = 0, moved_m_ = 0;
+    bool open_ = false;                    // time mode
+    int64_t closed_until_ = INT64_MIN;     // time mode: the end of the last window closed
+    int late_ = 0, far_ = 0;
 };
 
 struct Estimate {
