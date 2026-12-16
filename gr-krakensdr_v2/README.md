@@ -41,6 +41,15 @@ data when `phase_state == 4` and `noise_source == 0`. With `coherent_only`
 enabled the block pauses output during noise-source calibration
 automatically; expect a several-second gap after each retune.
 
+In heimdall's **manual calibration mode** (header flag `0x4000`, added
+2026-12-17) nothing recalibrates by itself: a retune or gain change keeps
+the applied calibration but marks it stale (flag `0x200`; `phase_state`
+stays 4), and the stream may run uncalibrated (`phase_state` 0) until the
+user calibrates from heimdall's page or its control port
+(`docs/heimdall_v2_control_protocol.md` §2.20). `coherent_only` still drops
+every frame with the noise source on, also when the user switched it on
+by hand. The `phase_state` tag carries the low byte only.
+
 ### DoA MUSIC v2 (`krakensdr_v2.doa_music`)
 
 MUSIC direction finder, C++/Eigen port of the kraken_doa_v2 algorithm.

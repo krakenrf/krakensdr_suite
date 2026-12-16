@@ -126,7 +126,10 @@ plus, when enabled: `"tuner_frequencies":[...]`, `"usable_bandwidth_per_tuner":<
 ```json
 {"command":"reset_lag_compensation"}
 ```
-→ `reset_lag_compensation_all_channels()`; response `{"status":"success","message":"Lag compensation reset for all channels"}`.
+→ a full recalibration through the coherence watchdog (lag + phase);
+response `{"status":"success","message":"Full recalibration (lag + phase) started"}`.
+In manual calibration mode (§2.20) it is the full step, with that step's
+reply (refused with a reason, e.g. while another step runs).
 
 ### 2.13 `configure_scanner` (line 772)
 ```json
@@ -406,6 +409,38 @@ is not running.
   STATE message carries the same object, and is re-sent at once when it
   changes. Never set = `{"callsign":"","color":"none"}`.
 
+### 2.20 Manual calibration mode (added 2026-12-17, checked right before `check_calibration`)
+
+```json
+{"command":"set_calibration_mode","mode":"manual"}     // or "auto"; saved
+{"command":"set_noise_source","enable":true}            // manual mode only
+{"command":"calibration_step","step":"lag"}             // "lag" | "phase" | "full"
+{"command":"apply_calibration"}
+{"command":"clear_calibration"}
+```
+
+Each answers at once: `{"status":"success","message":"...","calibration_mode":"manual|auto"}`
+or `{"status":"error","message":"<the reason>"}`. `manual`: heimdall never
+calibrates on its own (starts uncalibrated, a retune / gain change marks
+the applied calibration stale, a coherence loss re-pairs the streams and
+leaves them uncalibrated, no periodic check); `auto` starts a full
+calibration. The steps: `lag` runs the lag servo until every channel is
+CONVERGED; `phase` measures and applies the phasor and the per-bin EQ
+(refused until every lag is converged); `full` both. A step turns the noise
+source on if it is off and back off when it ends; its progress and result
+are in the status's `manual_calibration` (`step`, `stage`, `step_s`,
+`last.result` done / failed / cancelled with `last.message`). Timeouts: lag
+90 s, phase 60 s, full 150 s. `apply_calibration` puts the last phase
+measurement back (stale if the settings changed since; refused with another
+channel count), `clear_calibration` removes it (identity phase, no EQ; the
+sample sync stays). Refused: in auto mode (the steps / noise / apply /
+clear), outside coherent mode, during an element-count change, a discrete
+scan, another step or a calibration check. Plain `--kerberos` reports
+`calibration_mode` manual; `auto` is refused there (no noise-source switch)
+and so are the steps. Generic RTL-SDRs refuse all of them (§2.16).
+`check_calibration` in manual mode measures and reports only (never
+recalibrates). Design: `heimdall_v2/docs/dev/manual-calibration.md`.
+
 ## 3. The 2 Hz status broadcast (exact schema, `broadcast_status()` lines 53–147)
 
 One line per broadcast, terminated `"}\n"`:
@@ -496,7 +531,20 @@ element-count change). Always `[]` outside coherent mode. The remedy is a Full
 Recalibration (its buffer flush re-pairs the streams), else a heimdall restart.
 The web STATE message carries the same field.
 
-**Important — what is NOT in this JSON:** the numeric `phase_state` and per-channel lag state are **not** broadcast on port 8092. They travel in the **data-port packet header (port 8091)**, big-endian uint32s (`tcp_data_server.cpp:88–166`):
+Manual calibration (added 2026-12-17, always present; `heimdall_v2/docs/dev/manual-calibration.md`):
+`calibration_mode` (`"auto"` / `"manual"`; plain `--kerberos` = manual),
+`noise_source` (bool), `phase_state` (the 8091 low byte),
+`calibration_state` (only when calibration is manual: `uncalibrated` /
+`calibrating` / `calibrated` / `stale`), `manual_calibration`
+(`steps_available`, `state`, `stages` {lag, phase, eq}, `stale`, `step`,
+`stage`, `step_s`, `last` {step, result, message, s_ago}, `measurement`
+{available, stale, eq, channels [{amp_db, phase_deg}]}, `event` {what,
+count, s_ago}), and per channel `channel_lag` (samples vs the reference,
+null with the FFT off), `channel_lag_state` (`ref` / `measuring` /
+`servoing` / `converged`), `channel_measured` (`{amp_db, phase_deg}` live,
+null unless measured).
+
+**Important — what is NOT in this JSON** (before 2026-12-17): the numeric `phase_state` and per-channel lag state were **not** broadcast on port 8092 (they are now, above; the header still carries them too). They travel in the **data-port packet header (port 8091)**, big-endian uint32s (`tcp_data_server.cpp:88–166`):
 
 ```
 magic(4)=0x4D434851 'MCHQ' | num_channels(4) | num_samples(4) |
@@ -518,7 +566,8 @@ then uint8 interleaved IQ per channel
     KerberosSDR manual mode, `0x200` calibration stale, `0x400` wideband scan,
     `0x800` independent, `0x1000` generic RTL-SDRs (no coherent array; set on
     every frame with `0x800` or `0x400`, §2.16), `0x2000` sweep mode (with
-    `0x800`, §2.18).
+    `0x800`, §2.18), `0x4000` manual calibration mode (§2.20; never with
+    `0x100`).
 - `noise_source` = `bias_tee_enabled ? 1 : 0` (1 = calibration noise source is routed in; data is NOT antenna signal).
 - Lag states (`LagCompensatorState`, types.hpp:22): `0`=`MEASURING`, `1`=`SERVOING`, `2`=`CONVERGED` — visible only in the web UI/WebSocket, not on 8092/8091.
 
