@@ -1540,13 +1540,15 @@ failing on a mutant):
 - The raster suites of section 8 (offmap-p's `P/h`: t0, s1 - s8, g_gate),
   copied and pointed at this branch's TEST receiver and page (`PV/rp`; the
   model suites drop the receiver's own `offline_maps` messages, in place of
-  a receiver built from main): s1, s2, s3, s4, s8, g_gate, s6 (with and
-  without a token) and s7 pass. t0 fails one check by design (it asks for
-  a receiver WITHOUT offline maps). s5 fails two checks - "the file ...
-  shows on the map": the point it reads lies under the Offline maps panel
-  (`#off-foot`); the same with the page of s5's own passing run (398cddaa),
-  so it comes from the newer receiver's state or the test, not the vector
-  map. s9 (twin tabs) was not run.
+  a receiver built from main). On the page with section 12 merged
+  (9361506c): s1, s3, s8, g_gate, s6 (with and without a token) and s7
+  pass; s2 passes (its "3 in flight" mutant once went uncaught, caught on
+  the rerun). Not the vector map's: t0 fails one check by design (it asks
+  for a receiver WITHOUT offline maps); s5 fails "the file ... shows on the
+  map" twice - the point it reads lies under the Offline maps panel (the
+  same with the page of s5's own passing run, 398cddaa); s4 fails "estimate:
+  the set's bytes / tiles once it has tiles" (`offTileBytes`; it passed
+  before section 12 was merged, ea5cc56f). s9 (twin tabs) was not run.
 
 ## 12. Vector maps: page notes - downloading
 
