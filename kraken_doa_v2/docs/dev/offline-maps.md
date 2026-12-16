@@ -1691,15 +1691,18 @@ failing on a mutant):
 - The raster suites of section 8 (offmap-p's `P/h`: t0, s1 - s8, g_gate),
   copied and pointed at this branch's TEST receiver and page (`PV/rp`; the
   model suites drop the receiver's own `offline_maps` messages, in place of
-  a receiver built from main). On the page with section 12 merged
-  (9361506c): s1, s3, s8, g_gate, s6 (with and without a token) and s7
-  pass; s2 passes (its "3 in flight" mutant once went uncaught, caught on
-  the rerun). Not the vector map's: t0 fails one check by design (it asks
-  for a receiver WITHOUT offline maps); s5 fails "the file ... shows on the
-  map" twice - the point it reads lies under the Offline maps panel (the
-  same with the page of s5's own passing run, 398cddaa); s4 fails "estimate:
-  the set's bytes / tiles once it has tiles" (`offTileBytes`; it passed
-  before section 12 was merged, ea5cc56f). s9 (twin tabs) was not run.
+  a receiver built from main). On the page of fix round 1 (a3e57bf9):
+  s1, s3, s8, g_gate, s6 and s5 (each with and without a token) and s7
+  pass - s5 with the Offline maps panel closed for its map probe (as the
+  downloading side's copy does: the panel covered the point it reads); s2
+  passes, but its "3 in flight" mutant (`OFF_INFLIGHT`, section 12's) went
+  uncaught in both runs of this round and in a run with the page as merged
+  (3badc559) - not this round's change; in phase 1 it was caught on the
+  rerun (a timing-dependent mutant). Not
+  the vector map's: t0 fails one check by design (it asks for a receiver
+  WITHOUT offline maps); s4 fails "estimate: the set's bytes / tiles once
+  it has tiles" (`offTileBytes`, section 12's; it passed before section 12
+  was merged, ea5cc56f). s9 (twin tabs) was not run.
 
 ## 12. Vector maps: page notes - downloading
 
