@@ -358,14 +358,19 @@ location, and knows the heading of the array."
   (`MANUAL_STILL_S`) of fixes below 1.0 m/s (`MANUAL_STILL_MPS`) in a row
   end it. A frame whose time lies in a stretch enters no map (state
   `manual_moving`, the live lobe dashed, drive mode no bearing from north -
-  the relative one stays); the start drops every open window. The state is
+  the relative one stays); the start drops every open window (no record
+  mixes frames from before and after a move - the array may stand turned
+  after it; a move beyond the distance bound would close the window
+  anyway, a shorter one would not). The state is
   the station's while it moves, frames or not. A typed-heading frame waits
   (`SVfo::held`) until a fix at or after its time is known, and in time
   mode no window closes before that fix (`ManualMotion::bound`): without
-  the wait a frame from the second before the GPS reported the speed could
-  already be in a record (t_manual: 51 of 6500 records in 60 scenes). The
-  cost: a record of a typed-heading station comes up to one fix interval +
-  its latency later (~1.5 s).
+  both a frame from the second before the GPS reported the speed could
+  already be in a record (t_manual: 51 of 6500 records in 60 scenes). Each
+  of the two closes that gap with the stretch-start reset (end to end,
+  removing only one is not caught: MT3 / MT4 below; the replica in
+  t_manual catches each). The cost: a record of a typed-heading station
+  comes up to one fix interval + its latency later (~1.5 s).
   The envelope (assumed - no parked gpsd log was at hand): a receiver's
   reported speed is its Doppler speed, not the position's change (a 30 m
   position jump does not show in it); parked: Rayleigh with sigma 0.05-0.25
@@ -415,8 +420,8 @@ location, and knows the heading of the array."
   heimdall + fake gpsd with the speed envelope): p1 parked sigma 5 m,
   typed = the array's heading, time 5 s - 8 records in 42 s, all on the
   true bearing, one place, src manual / Manual; auto there: slow, nothing
-  recorded; p2 drive off at 6 m/s for 14 s and stop - no record within 5 s
-  of the drive, records only at the start or 90 m on, `manual_moving` and
+  recorded; p2 drive off at 6 m/s for 14 s and stop - no record whose
+  window overlaps the drive, records only at the start or 90 m on, `manual_moving` and
   0 frames in the open window while moving, records 7.7 s after the stop;
   p2b a 40 s window open when it drives off: dropped, no record mixes the
   places; p3 typed -> typed, typed -> auto (compass), auto -> typed (time)
@@ -426,11 +431,21 @@ location, and knows the heading of the array."
   persisted, replayed, after a restart, 0.1 deg, 360 = 0, eight invalid
   forms refused, kept across Static and back; p7 the 8081 line (heading 30
   in the GPS column, sensor GPS), the bearing history (`hdg.used` fixed,
-  rows F_MANUAL + F_HDG_OK, not F_STATIC), the AI view. Mutants of the
-  receiver (`man_mut_apply.py`, `run_man_mut.sh`): see the job's report.
+  rows F_MANUAL + F_HDG_OK, not F_STATIC), the DoA Recording CSV (same
+  layout), the AI view. Receiver mutants (`man_mut_apply.py`,
+  `run_man_mut.sh`): caught - MT1 no manual_moving (p2), MT2 no reset at
+  the stretch start (p2b), MT5 no restart on a heading change (p3), MT6 a
+  typed heading taken as a GPS course (p1), MT7 the compass wins (p4), MT8
+  not persisted (p6), MT9 the pause never ends (p2); not caught - MT3 no
+  wait for the fix, MT4 no poll bound (each alone is covered by the other
+  and the stretch-start reset; the sampler takes a frame after the last
+  fix at that fix's position).
   Page (`e2e/t_manual_page.py`): the row and its sends, the panel's one
   place and moving texts, drive mode, a page from before on this receiver
-  and this page on a receiver from before.
+  and this page on a receiver from before; its mutants
+  (`run_man_page_mut.sh`: the row for every source, the typed-heading tips
+  on an older receiver, no manual_moving text, an optimistic field) 4 / 4
+  caught.
 
 **Drive mode (2026-11-18, *drive-mode.md*):** the page's second face for
 DF from a vehicle - the map full-window and one big bearing readout of the
