@@ -52060,23 +52060,40 @@ function baEnvAvg(s, n) {
   }
   return a;
 }
-// the mean amplitude of an answer's columns i0..i1 (V the peaks, Aa the means) for a pixel whose peak is v: the mean of
-// the columns' means where they have a level (a column a device pixel or so: rarely more than two); -1 not known (a
-// column with a level whose mean is '--' - a receiver still making its minutes again); an answer without means (an
-// older receiver, audio.env 2): the peak's own amplitude - the same drawing from lvl alone
-function baMeanOf(V, Aa, i0, i1, v) {
+// (2026-12-16) an answer's "pk": the column runs whose mean level is made from peaks (audio recorded before the
+// receiver kept the RMS) -> 1 per such column; null without it (a receiver that does not say)
+function baEnvPk(r, n) {
+  if (!Array.isArray(r)) return null;
+  const p = new Uint8Array(n);
+  for (const x of r) if (Array.isArray(x)) for (let i = Math.max(0, +x[0] | 0), e = Math.min(n - 1, +x[1] | 0); i <= e; i++) p[i] = 1;
+  return p;
+}
+// the mean amplitude of an answer's columns i0..i1 (V the peaks, Aa the mean levels, Pp their "pk") for a pixel whose
+// peak is v: the columns' mean levels where they have a level (a column a device pixel or so: rarely more than two) -
+// their power mean (the receiver's RMS) where one of them is not from peaks, else their plain mean; baMeanPk: 1 the
+// pixel's level is the peaks' (the title says so), 2 the answer has no mean levels, 0 the RMS. -1 not known (a column with a level whose mean is '--' - a
+// receiver still making its minutes again); an answer without means (an older receiver, audio.env 2): the peak's own
+// amplitude - the same drawing from lvl alone
+let baMeanPk = 0;
+function baMeanOf(V, Aa, i0, i1, v, Pp) {
+  baMeanPk = 0;
   if (!(v >= 2)) return 0;
-  if (!Aa) return baAmp(v);
-  let s = 0, c = 0;
-  for (let i = i0; i <= i1; i++) { const q = Aa[i]; if (q >= 2) { s += baAmp(q); c++; } }
-  return c ? s / c : -1;
+  if (!Aa) { baMeanPk = 2; return baAmp(v); }
+  let s = 0, q2 = 0, c = 0, rm = false;
+  for (let i = i0; i <= i1; i++) {
+    const q = Aa[i];
+    if (q >= 2) { const a = baAmp(q); s += a; q2 += a * a; c++; if (!Pp || !Pp[i]) rm = true; }
+  }
+  baMeanPk = Pp && c > 0 && !rm ? 1 : 0;
+  return !c ? -1 : rm && Pp ? Math.sqrt(q2 / c) : s / c;
 }
 // The waveform's paint (both drawings, uniform and on the Hide-silence axis): per pixel k with a level (col >= 2) the
-// PEAK as a faint tint (BA_WAVE_PK of the body's strength) behind the MEAN (am, linear) as the body - mirrored about the
+// PEAK as a faint tint (BA_WAVE_PK of the body's strength) behind the MEAN LEVEL (am, linear: the RMS - 2026-12-16; audio
+// recorded before the receiver kept it, the mean of the peaks) as the body - mirrored about the
 // centre xc on a LINEAR amplitude scale, full scale = the half height hh; never under 1 px each side (2 px of body where
 // audio is: a quiet channel's activity stays visible); edges on whole device pixels. Runs of equal pixels one
 // rectangle; a path per colour (hu: the bearing's hue, -1 / none the strip's own colour, the plain purple)
-const BA_WAVE_PK = 0.33;
+const BA_WAVE_PK = 0.45;
 function baWavePaint(c, n, col, am, hu, xc, hh, d, py) {
   const half = a => Math.max(1, Math.min(hh, Math.round(a * hh * d) / d));
   const pk = k => half(baAmp(col[k])), bd = (k, p) => am[k] > 0 ? Math.min(p, half(am[k])) : 1;
@@ -52129,7 +52146,7 @@ function baWaveDraw(c, g, t0, t1, span) {
   // strip moves with the graph's present by fractions of a pixel (LIVE: bhLiveTick), its columns' content stays
   // put. tb: the newest grid line at or past the view's end (fr: how far past it, in pixels); n + 1 columns cover it
   const msPx = (tv - ta0) / m, jHi = Math.floor(tv / msPx), tb = (jHi + 1) * msPx, n = m + 1, ta = tb - n * msPx;
-  const col = new Int16Array(n), am = new Float32Array(n);   // (am: each pixel's mean amplitude - baMeanOf)
+  const col = new Int16Array(n), am = new Float32Array(n), pk = new Uint8Array(n);   // (am: each pixel's mean amplitude - baMeanOf; pk: from peaks)
   let A = null;
   // (audio can be arriving for the subject: its tail is asked; else the store's final in the status says how far
   // the subject is known to have none - nothing asked: baAudArrives)
@@ -52150,7 +52167,8 @@ function baWaveDraw(c, g, t0, t1, span) {
       let v = -2, unk = false;
       for (let i = i0; i <= i1; i++) { const u = A.v[i]; if (u < 0) unk = true; else if (u > v) v = u; }
       col[k] = v >= 1 ? v : unk || v < 0 ? -1 : 0;
-      am[k] = baMeanOf(A.v, A.a, i0, i1, col[k]);
+      am[k] = baMeanOf(A.v, A.a, i0, i1, col[k], A.p);
+      pk[k] = baMeanPk;
     }
   } else {
     // (an older receiver: where audio was recorded, from the line's source - "level not kept")
@@ -52168,7 +52186,7 @@ function baWaveDraw(c, g, t0, t1, span) {
       if (F > ke) for (let k = 0; k < n; k++) { const hi = tb - k * msPx; if (col[k] < 0 && hi - msPx >= ke && hi <= F) col[k] = 0; }
     }
   }
-  baWaveG.col = col; baWaveG.am = am; baWaveG.msPx = msPx; baWaveG.tb = tb; baWaveG.fr = (tb - tv) / msPx;
+  baWaveG.col = col; baWaveG.am = am; baWaveG.pk = pk; baWaveG.msPx = msPx; baWaveG.tb = tb; baWaveG.fr = (tb - tv) / msPx;
   // the drawing: runs of equal kinds as one rectangle each, one fill a kind; column k's newer edge at the graph's y of
   // its time (the turned frame: y = g.y0 at the view's end), on the nearest device pixel - as the graph's image is
   // placed (exact, no smoothing): no blur, and each column's edge where the graph shows the same time
@@ -52305,6 +52323,7 @@ function baWaveOnAnswer(m) {
     A.v[i] = Number.isFinite(v) ? v : -1;
   } else if (!A.err) A.err = 'malformed';
   A.a = A.err ? null : baEnvAvg(m.avg, q.cols);   // (the columns' mean level: audio.env 3 - null from an older receiver)
+  A.p = A.a ? baEnvPk(m.pk, q.cols) : null;       // (the columns whose mean level is the peaks')
   // (asked again after 1 s while final stands still / the answer is not all known: doubling to 8 s)
   A.gap = P && !(A.fin > P.fin) || !A.ok || A.err ? Math.min(BA_WAVE_RE_MAX, Math.max(BA_WAVE_RE, 2 * ((P && P.gap) || BA_WAVE_RE / 2))) : BA_WAVE_RE;
   // a LIVE tail: into the answer it continues (the same columns), its oldest columns before the view's quarter dropped
@@ -52314,9 +52333,10 @@ function baWaveOnAnswer(m) {
     v.set(P.v.subarray(keep, i0), 0);
     v.set(A.v, i0 - keep);
     // (the means with it - both answers having them; else none: drawn from the peaks, as an older receiver's)
-    let a = null;
+    let a = null, p = null;
     if (P.a && A.a) { a = new Int16Array(n); a.set(P.a.subarray(keep, i0), 0); a.set(A.a, i0 - keep); }
-    const M = {h: P.h, t0: P.t0 + keep * P.w, cols: n, w: P.w, at: now, key: P.key, res: A.res, ok: P.ok && A.ok, err: '', fin: A.fin, gap: A.gap, v, a};
+    if (a && P.p && A.p) { p = new Uint8Array(n); p.set(P.p.subarray(keep, i0), 0); p.set(A.p, i0 - keep); }
+    const M = {h: P.h, t0: P.t0 + keep * P.w, cols: n, w: P.w, at: now, key: P.key, res: A.res, ok: P.ok && A.ok, err: '', fin: A.fin, gap: A.gap, v, a, p};
     M.t1 = M.t0 + n * M.w;
     baWave = M;
   } else if (q.tail && P && !P.stale) {
@@ -52337,7 +52357,7 @@ function baWaveDrawAx(c, g, Ax, S, env, t0, t1, span, m, d) {
   const aw = g.aw, x = g.ax0, xc = x + aw / 2, n = m, mh = g.y1 - g.y0;
   const pt = new Float64Array(n + 1);   // (each pixel's edges in ms: k's newer edge pt[k], older pt[k + 1])
   for (let k = 0; k <= n; k++) pt[k] = Ax.t(g.y0 + Math.min(mh, k / d)) * 1000;
-  const col = new Int16Array(n).fill(-1), am = new Float32Array(n);
+  const col = new Int16Array(n).fill(-1), am = new Float32Array(n), pk = new Uint8Array(n);
   const brk = new Uint8Array(n);
   for (let k = 0; k < n; k++) { const p = Ax.P[Ax.idx((pt[k] + pt[k + 1]) / 2000)]; if (p.k === 'b') { brk[k] = 1; col[k] = -3; } }
   // (audio can be arriving for the subject - baAudArrives: its tail asked; else the store's final in the status says how
@@ -52352,7 +52372,7 @@ function baWaveDrawAx(c, g, Ax, S, env, t0, t1, span, m, d) {
     for (let k = 0; k < n; k++) {
       if (brk[k]) continue;
       const hi = pt[k], lo = pt[k + 1];
-      const o = {m: 0};
+      const o = {m: 0, p: 0};
       let v = B ? baWaveSAt(B, lo, hi, o) : -1;
       if (v === -1 && U && !(lo < U.t0 || hi > U.t1 + 0.5 * U.w || lo >= U.fin)) {
         let i0 = Math.floor((lo - U.t0) / U.w), i1 = Math.ceil((hi - U.t0) / U.w) - 1;
@@ -52361,11 +52381,13 @@ function baWaveDrawAx(c, g, Ax, S, env, t0, t1, span, m, d) {
         let w = -2, unk = false;
         for (let i = i0; i <= i1; i++) { const u = U.v[i]; if (u < 0) unk = true; else if (u > w) w = u; }
         v = w >= 1 ? w : unk || w < 0 ? -1 : 0;
-        o.m = baMeanOf(U.v, U.a, i0, i1, v);
+        o.m = baMeanOf(U.v, U.a, i0, i1, v, U.p);
+        o.p = baMeanPk;
       }
       if (v === -1 && F > 0 && hi <= F && (B || U) && lo >= Math.max(B ? B.fin : 0, U ? U.fin : 0)) v = 0;   // (past what was asked, before the store's final: none)
       col[k] = v;
       am[k] = v >= 2 ? o.m : 0;
+      pk[k] = v >= 2 ? o.p : 0;
     }
   } else {
     const D = baLineOf(S.track, t0 * 1000, t1 * 1000, bhLive(), S.lane, arr);
@@ -52387,7 +52409,7 @@ function baWaveDrawAx(c, g, Ax, S, env, t0, t1, span, m, d) {
       if (F > ke) for (let k = 0; k < n; k++) if (col[k] === -1 && pt[k + 1] >= ke && pt[k] <= F) col[k] = 0;
     }
   }
-  baWaveG.col = col; baWaveG.am = am; baWaveG.pt = {t: pt, ax: Ax, y0: g.y0, d};
+  baWaveG.col = col; baWaveG.am = am; baWaveG.pk = pk; baWaveG.pt = {t: pt, ax: Ax, y0: g.y0, d};
   const py = k => g.y0 + k / d, hh = aw / 2 - 0.5, nkh = Math.max(1, Math.round(aw / 4));
   c.save();
   c.beginPath(); c.rect(x, g.y0, aw, mh); c.clip();
@@ -52448,7 +52470,7 @@ function baWaveSAt(B, lo, hi, o) {
   let w = -2, unk = false;
   for (let j = s.c0 + i0; j <= s.c0 + i1; j++) { const u = B.v[j]; if (u < 0) unk = true; else if (u > w) w = u; }
   const v = w >= 1 ? w : unk || w < 0 ? -1 : 0;
-  if (o) o.m = baMeanOf(B.v, B.a, s.c0 + i0, s.c0 + i1, v);   // (the mean amplitude there: baMeanOf)
+  if (o) { o.m = baMeanOf(B.v, B.a, s.c0 + i0, s.c0 + i1, v, B.p); o.p = baMeanPk; }   // (the mean amplitude there: baMeanOf)
   return v;
 }
 // The segmented question: the axis' shown stretches in ms, a column a device pixel (at most 2000); asked when its list
@@ -52521,6 +52543,7 @@ function baWaveOnSeg(m) {
     B.v[i] = Number.isFinite(v) ? v : -1;
   } else if (!B.err) B.err = 'malformed';
   B.a = B.err ? null : baEnvAvg(m.avg, q.sq.n);
+  B.p = B.a ? baEnvPk(m.pk, q.sq.n) : null;
   B.gap = P && P.key === B.key && !(B.fin > P.fin) || !B.ok || B.err ? Math.min(BA_WAVE_RE_MAX, Math.max(BA_WAVE_RE, 2 * ((P && P.gap) || BA_WAVE_RE / 2))) : BA_WAVE_RE;
   if (!B.err || !P) baWaveS = B;   // (an answer that is not the question's: the one had kept, asked again later)
   else P.at = now;
@@ -52545,8 +52568,11 @@ function baWaveTip(X, Y) {
   const t0 = G.pt ? G.pt.t[b + 1] / 1000 : (G.tb - (b + 1) * G.msPx) / 1000, t1 = G.pt ? G.pt.t[a] / 1000 : (G.tb - a * G.msPx) / 1000;
   const tr = G.S.lane ? bhLaneTrackAt(t) : G.S.track, e = tr > 0 && bhTk.list ? bhTk.list.find(x => x.track === tr) : null;
   const mhz = e ? ` · ${bhLnMhzTxt(e.mhz)} MHz` : '';
-  const mn = G.am && G.am[k] > 0 ? Math.round(20 * Math.log10(G.am[k])) : null;
-  const lv = v >= 2 ? `${mn !== null ? ` · mean ${mn} dBFS` : ''} · peak ${Math.round((v - 2) * 60 / 253 - 60)} dBFS` : G.env ? ' · level not kept (recorded before the receiver kept levels)' : '';
+  const fp = G.pk ? G.pk[k] : 2, mn = G.am && G.am[k] > 0 && fp !== 2 ? Math.round(20 * Math.log10(G.am[k])) : null;
+  // (2026-12-16: the body is the RMS; audio recorded before the receiver kept it: the mean of the peaks - drawn fuller;
+  // an answer without mean levels - an older receiver: the peak alone)
+  const mt = mn === null ? '' : fp === 1 ? ` · level ${mn} dBFS from the peaks (recorded before the receiver kept the RMS: drawn fuller)` : ` · RMS ${mn} dBFS`;
+  const lv = v >= 2 ? `${mt} · peak ${Math.round((v - 2) * 60 / 253 - 60)} dBFS` : G.env ? ' · level not kept (recorded before the receiver kept levels)' : '';
   return `Audio · ${ts} · audio recorded ${bhTime(t0, true, false)} – ${bhTime(t1, true, false)}${mhz}${lv}` + old;
 }
 
