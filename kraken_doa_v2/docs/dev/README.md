@@ -26,7 +26,7 @@ every session needs and points here.
 | `log-replay.md` | Log replay |
 | `map-search.md` | Map search, 🏠 / 🎯 |
 | `map.md` | Map (right-hand pane) and decoder map points |
-| `mobile-df.md` | Mobile direction finding |
+| `mobile-df.md` | Mobile direction finding; the heat map's record gate (distance / time) |
 | `noise-floor.md` | Noise floor (the spectrum's 0 dB) |
 | `trunk-following.md` | Trunk following: grants of a trunked system's control channel -> temporary voice VFOs (optionally retuning: excursions outside the span, voice tuners; the control-channel search, its memory, click to follow) |
 | `bearing-spectrum.md` | Bearing spectrum: the spectrum coloured by direction (type 9) |

@@ -13,9 +13,10 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (bearing from north tau of array angle b: tau = heading - b; b unit circle
   CCW from ANT0 = vehicle front) and publishes it as 720 x 0.5 deg u8 - the
   pseudospectrum LINEAR, min..max, the MUSIC DoA plot's (PolarPlot) scale; a
-  dB scale drew a far fatter lobe than the plot - + the sub-bin peak in `{"rdf":{on, range_km, state, station
-  {lat, lon, hdg, spd, src}, vfos:[{id, mhz, lobe, peak, conf, held, frames,
-  gate_m, moved_m, records}]}}` (websocket_server rdf_timer, 2 Hz).
+  dB scale drew a far fatter lobe than the plot - + the sub-bin peak in `{"rdf":{on, range_km, gate:{mode,
+  m, s}, state, station {lat, lon, hdg, spd, src}, vfos:[{id, mhz, lobe, peak, conf, held, frames,
+  gate_m, moved_m, records, gate_s, wait_s[, late]}]}}` (websocket_server rdf_timer, 2 Hz; *Record
+  gate* below).
   `held` = GPS course while slower than MIN_SPEED (drawn dashed)
 - Time alignment (the Android app pairs a frame with the latest fix): the
   GPS track is kept 20 s (fix valid time = local receive time -
@@ -24,9 +25,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   over +-0.5 s (`fix_at`)
 - Gating per frame (`state`): coherent mode + DoA on + a fix (< 3 s old) +
   no noise-source calibration (`doa_is_calibrating`) + collecting on (RDF:)
-  + not a static location + GPS course: speed >= 2 m/s and turn rate <= 8
+  + not a static location (in distance mode) + GPS course: speed >= 2 m/s and turn rate <= 8
   deg/s (compass: <= 30 deg/s). Frame bearing sigma = hypot(2 deg MUSIC /
-  site, heading: compass 4, GPS course 1.5 + 8 / speed)
+  site, heading: compass or static location 4, GPS course 1.5 + 8 / speed)
 - `rdf::north_lobe` (rotate + interpolate + Gaussian blur + normalise) ->
   `rdf::Gate` per VFO: frames are combined as the normalised GEOMETRIC mean
   of their (5 % floored) probabilities - repeated views of one bearing
@@ -34,7 +35,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   Android app in the simulator) - and the window closes after R *
   tan(3 deg) of travel, 15-60 m (R = distance to the estimate, 1 km before
   one); a pause > 10 s drops the window, > 90 s without closing too.
-  Stopped = no records (no double counting)
+  Stopped = no records (no double counting). Since 2026-12-16 the distance
+  can be fixed, or the window closed by time instead (*Record gate* below)
 - `rdf::Grid`: cells in METRES (azimuthal equidistant around an origin,
   n x n), cell bearing = planar angle in that frame + the meridian
   convergence at the record (exact to << 0.1 deg over 50 km; the Android
@@ -115,8 +117,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   Lobe = the lobe shapes, Lines = EVERY bearing line: the lobes' peak lines,
   a talker's earlier bearings, the driving records' lines - the peak lines
   used to come with Lobe, so Lines did nothing at a fixed station),
-  Collect (RDF:), Range (RDF_RANGE_KM:), ◎ (centre on the estimate), Reset;
-  status per VFO (bearings, next in N m, TX +-r95, edge / mode-mass
+  Collect (RDF:), Range (RDF_RANGE_KM:), Bearing every (RDF_GATE*: *Record
+  gate*), ◎ (centre on the estimate), Reset;
+  status per VFO (bearings, next in N m / next in N s, TX +-r95, edge / mode-mass
   warnings, measured offset when |off| >= 2 deg and > 2 sd after 20
   records) and the reason frames aren't used (`RDF_STATE`). `rdfDraw` (in
   `mapDrawNow` before the rings): heat canvases (`RDF_LUT` blue..red,
@@ -142,6 +145,115 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   of the true bearing, estimate within ~10 m after 26 bearings, VFO select,
   Reset
 
+
+**Record gate: distance or time (2026-12-16; `rdf::Gate` / `GateCfg` in
+`rdf_engine`, the sampler in `rdf_mapper.cpp`).** Carl: "Make the heatmap
+recording distances a user setting. We should be able to switch between
+distance based gating, and time based gating. Time based gating is useful
+for fixed stations, and distance based, useful for moving platforms. The
+heatmap should also be plotted for stationary stations."
+- Settings (persisted next to `RDF_RANGE_KM:`, replayed to new pages; an
+  invalid value is refused - not saved, not echoed; the page redraws from
+  the status, no optimistic update): `RDF_GATE:distance|time` (default
+  distance), `RDF_GATE_M:<0 = automatic | 5-1000>` (default 0),
+  `RDF_GATE_S:<1-3600>` (default 10; whole metres / seconds, a fraction
+  is rounded and the applied value echoed). Status: `rdf.gate {mode, m,
+  s}`; per VFO / talker `gate_m` / `moved_m` (distance mode, 0 in time
+  mode), `gate_s` (time mode, 0 in distance mode), `wait_s` (time mode: s
+  until the open window's period ends, null without one) and `late` (only
+  when > 0: frames dropped as late). The AI view: `get_bearings` ->
+  `heat_map {collect, gate}`.
+- Distance mode = the gate as it was. `m` 0 (automatic) gives records
+  bit-identical to the old code (R * tan(3 deg), 15-60 m); a fixed `m` has
+  no clamp and no range dependence; the pause > 10 s, the 90 s and the
+  2-frame rules stay. A static location gives state `static` (the tip:
+  set Bearing every to time).
+- Time mode: a window opens with its first frame (frame time t0 = stamp -
+  FRAME_LAG) and covers [t0, t0 + period). A frame at or after its end
+  closes it - one record when it holds >= 2 frames (normalised geometric
+  mean, mean position as offsets from the first frame, antimeridian-safe)
+  - and opens the next one. Without further frames the sampler POLLS every
+  map's gate (VFOs and talkers) each tick with t - FRAME_LAG - late: the
+  window is closed once no frame of its period can still arrive. Late =
+  `GATE_LATE_VFO_S` 1 s for a VFO (its frame is taken by the next 10 Hz
+  tick: measured below), `GATE_LATE_TALKER_S` 7 s for a talker (frames
+  wait in TalkerDoa until their radio is named, at most
+  tdoa::FRAME_WAIT_S 6 s; a static_assert keeps the two in step). A
+  record is therefore made at most period + FRAME_LAG + late + one tick
+  after its window's first frame (wall time). A frame older than the open
+  window's t0, or older than the end of a period already closed
+  (`closed_until`), is dropped and counted (`late`): it never opens a
+  second window inside a recorded period and no frame is in two records.
+  Frames farther than the distance gate (auto or fixed) from the window's
+  first frame are left out (counted as `far`). No pause / 90 s rule.
+- Time mode takes a static location (heading sigma 4 deg, like a compass)
+  and a GPS with a compass standing still or moving; a GPS course alone
+  still needs >= 2 m/s (`slow`: the last course is not held). Collect off
+  drops the open windows; calibrating, not coherent, DoA off, no fix: as
+  before.
+- Changes while windows are open: a change of `RDF_GATE*` reconfigures
+  every gate (`Gate::configure`: the open windows START OVER, the records
+  taken stay - no record is made under mixed rules); in time mode a change
+  of the static position / heading / location source does the same. Reset
+  of one VFO / talker leaves the others alone (per-key gates).
+- Parked with a compass, distance mode: GPS jitter moves the "position" and
+  closes small fixed gates (records per hour of a parked station, scratch
+  t_gate, 3 / 5 / 10 m sigma + 2 % 30 m jumps): automatic 0-6, 5 m
+  1700 / 3200 / 4600, 15 m 150 / 420 / 1800, 30 m 60 / 60 / 310, 60 m 0-3.
+  The distance mode's tip says so; time mode is the one for standing still.
+- Page: the DF panel's row after Range: "Bearing every" + distance / time +
+  one number field (m or s; empty distance = automatic, placeholder
+  `auto`; Enter / blur sends, an invalid value reverts to the status's).
+  Hidden when the receiver sends no `rdf.gate` (an older receiver: nothing
+  sent, and the static / slow tips keep their earlier advice). The line shows "next in N s" in time mode; an older page on a new
+  receiver shows no "next in N m" (gate_m 0). A map whose records are all
+  from one place (`rdfOnGrid`: every line at the same position) has no
+  position - the grid's estimate is only the far end of the wedge, at the
+  grid's edge -: the page drops it (no X / ellipse, none in drive mode or
+  for the centre button) and says "one place: a direction only". The JS
+  port (`RdfGate` in lrWorkerMain) has the same config and code paths; the
+  log replay keeps the defaults.
+- A Reset (RDF_RESET) clears the map, not the window open in the sampler
+  (as before, in both modes): that window's record can still follow.
+- Measured lateness (a TEST build printing t - stamp at the gate, the
+  plugins' debug playback through the real pipeline): VFO frames max 0.11
+  s after their stamp (+ FRAME_LAG = 0.41 s < 1 s); P25 talkers (named ~0.5
+  s into a call) max 0.33 s; DMR talkers on two timeslots max 1.61 s
+  (CHANNEL_HOLD 1.5 s; with the VFO's 1 s bound 25 of a talker's frames
+  were dropped as late in 100 s at a 2 s period). The bound is the code's limit (FRAME_WAIT_S), not
+  these: a talker named late (up to 6 s) still makes its windows.
+- Tests (scratch, job 438fcc9a; each rule has a mutant that a test
+  catches):
+  - `t_gate.cpp` (randomized, 200 scenes, not the development seeds): the
+    defaults bit for bit against bf819041's Gate (45 085 records); time
+    mode against a batch transcription of the contract for in-order
+    delivery (VFO, talker held 0.5-6 s: every window, 0 late, closed at
+    most period + 1.4 / 7.4 s); out-of-order 0-6 s and 0-12 s (beyond the
+    bound) with frames identified by their lobes: no frame in two records,
+    none outside its window or beyond the gate, one record per period,
+    records at their frames' mean; across the antimeridian; fixed
+    distance; a static location moved by hand; settings changed mid-window.
+    17 engine mutants, all caught.
+  - `replay_validate.mjs --cpp` section 5: JS vs C++ in 5 configurations
+    (frames late and out of order, the antimeridian); 10 JS mutants of
+    RdfGate, all caught. The log replay's results are unchanged (the
+    defaults); `tools/rdf_sim.cpp` output unchanged.
+  - End to end (TEST build on its own ports, a fake heimdall whose MUSIC
+    azimuth follows a scripted world, a fake gpsd with TPV / ATT): static +
+    time 5 s (records every 5 s exactly at the station, bearings within 1.5
+    deg, the wedge within 3 deg, the countdown), static + distance
+    (`static`), GPS drives (automatic: the old build's count; 100 m: ~100
+    m spacing), GPS parked without a compass (`slow`) and with one
+    (records), intermittent 2 s on / 20 s off with the squelch (one record
+    per transmission, on time), the settings across a restart and a second
+    page, invalid values refused, the AI view, two VFOs (Reset of one,
+    the period changed mid-window), a static move / turn and Collect off
+    mid-window, debug playback (settings not written); the page by real
+    input (fits at 640 px, no errors), the new page on a bf819041
+    receiver (hidden, nothing sent) and the bf819041 page on a new one in
+    time mode (no "next in N m"). 6 mapper mutants, all caught.
+  - Not tested: the heading sigma of a static location (4 deg) is set by
+    code only.
 
 **Drive mode (2026-11-18, *drive-mode.md*):** the page's second face for
 DF from a vehicle - the map full-window and one big bearing readout of the
