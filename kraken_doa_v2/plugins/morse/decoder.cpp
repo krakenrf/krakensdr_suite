@@ -679,8 +679,9 @@ private:
             if (one_edit(call, name) && host.time() - sg.e <= CALL_MEMORY_S) return true;
         return false;
     }
-    // a name that was the wrong reading of another: gone
-    void forget(const std::string& id, const std::string& right) {
+    // a name that was the wrong reading of another: gone (the name by value:
+    // reconcile passes txs_'s own key, freed by the erase - ASan, main too)
+    void forget(const std::string id, const std::string& right) {
         auto it = txs_.find(id);
         if (it == txs_.end()) return;
         for (auto& [k, o] : chans_)
