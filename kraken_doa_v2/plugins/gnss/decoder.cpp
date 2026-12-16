@@ -1467,6 +1467,9 @@ private:
         rx_.set_notches(anti_jam_ ? mon_.notch_freqs() : std::vector<double>{});
         rx_.push(x, m, n, cal);
         const auto c2 = std::chrono::steady_clock::now();
+        // (real-time input: the searches in slices, their replicas built on a thread of their own -
+        // an offline file run searches each in one call, as before: its results don't depend on timing)
+        rx_.acq_async = host.realtime();
         rx_.step(host.time());
         if (gnss::slow_ms() > 0) {
             const auto c3 = std::chrono::steady_clock::now();

@@ -145,7 +145,9 @@ std::shared_ptr<const Replica> get_replica(Sig s, int prn, bool pilot, double ce
         recent.push_front(sp);
         if (recent.size() > KEEP) recent.pop_back();
     };
-    const std::lock_guard<std::mutex> lock(mu);
+    // (the lock not held while one is built - 50-130 ms for E1 / B1C: a build on the receiver's
+    // prefetch thread must not stall the sample path's lookups; two builds of one key: the first kept)
+    std::unique_lock<std::mutex> lock(mu);
     const long long ckhz = std::llround(centre_hz / 1e3);   // the band's middle, kHz (0: symmetric)
     const long long key = ((static_cast<long long>(sig_index(s)) * 4096 + prn + 2048) * 2 + (pilot ? 1 : 0)) * 8192 + ckhz + 4096;
     auto it = cache.find(key);
@@ -154,6 +156,7 @@ std::shared_ptr<const Replica> get_replica(Sig s, int prn, bool pilot, double ce
             keep(sp);
             return sp;
         }
+    lock.unlock();
     const SigDef& d = sig_def(s);
     std::vector<int8_t> chips;
     if (prn == 0) {
@@ -168,7 +171,11 @@ std::shared_ptr<const Replica> get_replica(Sig s, int prn, bool pilot, double ce
         chips = primary_code(s, prn, pilot);
     }
     if (chips.empty()) return nullptr;
-    auto sp = std::make_shared<const Replica>(chips, d.mod, d.chip_hz, d.rep_bw_hz, 16, static_cast<double>(ckhz) * 1e3);
+    std::shared_ptr<const Replica> sp = std::make_shared<const Replica>(chips, d.mod, d.chip_hz, d.rep_bw_hz, 16, static_cast<double>(ckhz) * 1e3);
+    lock.lock();
+    it = cache.find(key);
+    if (it != cache.end())
+        if (auto had = it->second.lock()) sp = had;
     cache[key] = sp;
     keep(sp);
     // forget the entries nobody holds any more
