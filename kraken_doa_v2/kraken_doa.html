@@ -1504,6 +1504,18 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-off .off-foot .u {flex:1 1 auto;color:var(--t4)}
 .map-off .off-list {max-height:none}
 .ml-sv {flex:none;margin:0 auto 0 -6px;font-size:9px;line-height:12px;padding:0 3px;border:1px solid var(--l4);border-radius:3px;color:var(--t3);vertical-align:1px}
+/* 🗺 the vector base map (VECTOR BASE MAP in the script): MapLibre's canvas under the map's canvas, as
+   large as the page's map (vecFrame sizes it), never a target of the pointer or the keyboard; its
+   Layers row (why it can't be drawn) and the style buttons under it */
+#map-vec {position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:hidden}
+#map-vec canvas {position:absolute;left:0;top:0;width:100% !important;height:100% !important;outline:none}
+.ml-row .ml-why {flex:none;margin:0 auto 0 -4px;font-size:10px;color:var(--warn-t2);white-space:nowrap}
+.ml-row.dis {cursor:default;color:var(--t5)}
+.ml-row.dis:hover {color:var(--t5)}
+.ml-vt {cursor:default}
+.ml-vt .map-seg button {height:22px;min-width:0;padding:0 7px;font-size:11px}
+.dv-lay-pop .ml-vt .map-seg button {height:44px;padding:0 12px;font-size:16px}
+@media (max-width:900px), (pointer:coarse) and (max-width:1280px) {.ml-vt .map-seg button {height:32px;padding:0 10px;font-size:13px}}
 /* the link at the bottom of the map: numbers left, profile right */
 .map-plk {position:absolute;left:6px;right:6px;bottom:20px;height:232px;z-index:4;display:flex;gap:8px;background:rgba(17,21,27,.95);border:1px solid var(--l4);border-radius:4px;padding:5px 7px;font-size:11px;color:var(--t0);box-sizing:border-box}
 .plk-t {flex:0 1 410px;min-width:220px;overflow-y:auto}
@@ -3054,7 +3066,7 @@ body.drive #ai-fab,body.drive #help-banner,body.drive #sf-toast {display:none !i
 body.drive #map-pane {visibility:visible;display:block;position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;z-index:900;border:0;border-radius:0}
 /* the map's own controls, panels and popups: the HUD stands in for them (the attribution and the
    offline notice stay, inside the part of the map the HUD leaves free - driveLayout) */
-body.drive #map-pane > :not(#map-canvas):not(.map-attr):not(.map-offline) {display:none !important}
+body.drive #map-pane > :not(#map-canvas):not(#map-vec):not(.map-attr):not(.map-offline) {display:none !important}
 body.drive .map-attr {right:var(--dv-ar,0px);bottom:var(--dv-ab,0px)}
 body.drive .map-offline {left:var(--dv-oc,50%);top:var(--dv-ot,40px);font-size:15px}
 .drive-hud {position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;z-index:950;pointer-events:none;color:var(--t0);font-family:Arial,sans-serif;
@@ -5878,7 +5890,7 @@ const MAP_TRAIL_BALLOON_MAX = 4000, MAP_TRAIL_BALLOON_S = 4 * 3600;
 const mapState = (() => {
   const d = {on: false, pane: true, tab: 'doa', w: 0, layer: 'street', z: 0, mx: 0.5, my: 0.5, trails: true, masts: false,
              rdfVfo: 'all', rdfTid: '', rdfLobe: true, rdfLines: true, rdfHeat: true, rdfOpen: true,
-             vs: false, vsOpen: true, srch: false, off: false, offOpen: true};
+             vs: false, vsOpen: true, srch: false, off: false, offOpen: true, vecTheme: 'auto'};
   try {
     const st = JSON.parse(localStorage.getItem('kraken_map') || '{}');
     // stored before the pane could be hidden: MUSIC DoA always showed in
@@ -5889,6 +5901,15 @@ const mapState = (() => {
 })();
 // the map's Layers popover is open (mapLayOpen); its ResizeObserver on the map pane
 let mapLayOn = false, mapLayRO = null;
+// 🗺 the vector base map (see 🗺 VECTOR BASE MAP; docs/dev/offline-maps.md sections 9.7 and 11): MapLibre
+// GL draws a saved vector set under the map's canvas. lib: '' (not asked for yet) | 'load' | 'ok' |
+// 'fail' (why: the sentence for the Layers row); map: the MapLibre map or null; el: its container;
+// the rest is what was last applied to it and the tiles' bookkeeping. Up here: mapDrawNow, mapLayerKey
+// and mapLayHtml read it, and they can run before that section is evaluated
+const vec = {lib: '', why: '', map: null, el: null, ready: false, lost: 0, relost: 0, sid: '', gen: '', theme: '', w: 0, h: 0, dpr: 0, max: -1,
+             shown: false, cam: '', prev: null, parkT: 0, missing: new Set(), retry: new Map(), retryT: 0, refreshT: 0, refreshAt: 0, done: -1,
+             okAt: 0, errAt: 0, errWhy: '', errs: 0, lastErr: '', cells: new Map(), tiles: 0, frames: 0, frameMs: 0, made: 0};
+const VEC_NONE = 'not in the saved map';   // a tile none of the set's areas holds (vecTileLoad's refusal)
 // 🚗 drive mode (see 🚗 DRIVE MODE): on; what entering changed in memory and leaving puts back -
 // the map's view and DF selection (mapSave keeps the stored ones while it is on); Follow. Up here:
 // rpOpen / rpApply / mapSave read them, and they can run before that section is evaluated
@@ -23605,7 +23626,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const ls = mapProv().layers, k = mapState.layer;
     if (typeof k === 'string' && k.startsWith('saved:')) {
       const S = offSets.get(k.slice(6));
-      return S && S.L ? k : Object.keys(ls)[0];
+      return S && S.L && !(S.L.vec && vec.lib === 'fail') ? k : Object.keys(ls)[0];   // (🗺 a vector set this browser can't draw: VECTOR BASE MAP)
     }
     return mapHas(ls, k) ? k : Object.keys(ls)[0];
   }
@@ -24199,9 +24220,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           `<label class="ml-row" title="${tip}"><span class="ml-n">${escapeHtml(l.name)}</span><span class="ml-c">` +
           `<input type="radio" name="ml-base-${scope}" data-ml-layer="${escapeHtml(k)}" onchange="mapLaySet(this)"></span></label>`).join('') +
           // 🗺 the receiver's saved sets that are not one of this provider's layers (OFFLINE MAPS)
-          offSavedRows().map(S => `<label class="ml-row" title="Saved in the receiver (Offline maps): only its saved areas are shown, elsewhere a plain grid">` +
+          offSavedRows().map(S => S.L.vec ? vecRowHtml(S, scope) : `<label class="ml-row" title="Saved in the receiver (Offline maps): only its saved areas are shown, elsewhere a plain grid">` +
             `<span class="ml-n">${offTx(S.s.name)}</span><span class="ml-sv">saved</span><span class="ml-c">` +
-            `<input type="radio" name="ml-base-${scope}" data-ml-layer="saved:${escapeHtml(S.s.id)}" onchange="mapLaySet(this)"></span></label>`).join(''), '', 'radiogroup'));
+            `<input type="radio" name="ml-base-${scope}" data-ml-layer="saved:${escapeHtml(S.s.id)}" onchange="mapLaySet(this)"></span></label>`).join('') +
+          vecThemeRowHtml(scope), '', 'radiogroup'));   // (🗺 a vector set's light / dark: VECTOR BASE MAP)
       } else if (g === 'show') out.push(grp('show', 'Show', ML_ROWS.show.map(sw).join('')));
       else if (g === 'df') out.push(grp('df', 'Direction finding', ML_ROWS.df.map(sw).join(''), 'coh-only'));
       else if (g === 'tools') out.push(grp('tools', 'Tools', ML_ROWS.tools.map(sw).join('') +
@@ -24213,7 +24235,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // a row's switch / radio changed: the state it stands for (the tools open / close their panels)
   function mapLaySet(el) {
     const L = el.dataset.mlLayer, k = el.dataset.ml;
-    if (L !== undefined) { if (el.checked && mapState.layer !== L) mapSet('layer', L); }
+    if (L !== undefined) { if (el.checked && mapState.layer !== L) { vecPicked(L); mapSet('layer', L); } }   // (🗺 vecPicked: VECTOR BASE MAP)
     else if (k === 'vs') { if (!!mapState.vs !== el.checked) vsToggle(); }
     else if (k === 'lr') { if (lrOpen !== el.checked) lrToggle(el.checked); }
     else if (k === 'rg') { if (!!rgState.on !== el.checked) rgToggle(); }
@@ -24228,6 +24250,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     for (const e of document.querySelectorAll('input[data-ml]')) { const v = !!st[e.dataset.ml]; if (e.checked !== v) e.checked = v; }
     const lk = mapLayerKey();
     for (const e of document.querySelectorAll('input[data-ml-layer]')) { const v = e.dataset.mlLayer === lk; if (e.checked !== v) e.checked = v; }
+    vecLaySync();   // 🗺 the vector map's style buttons (VECTOR BASE MAP)
   }
   // the popover's rows (again when the provider changed its layers), then the states
   function mapLayRender() {
@@ -24973,9 +24996,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const c = mapCtx;
     c.setTransform(mapDpr, 0, 0, mapDpr, 0, 0);
     const L = mapLayer(), ctx = mapProvCtx();
-    c.fillStyle = L.bg || '#1f252d';
-    c.fillRect(0, 0, mapW, mapH);
-    mapGraticule(c);
+    // 🗺 a vector set (VECTOR BASE MAP): MapLibre has drawn the base map under this canvas, in step
+    // with this frame - the page paints no background and no tiles (only outside the world's rows)
+    if (vecFrame(L)) vecClear(c);
+    else {
+      c.fillStyle = L.bg || '#1f252d';
+      c.fillRect(0, 0, mapW, mapH);
+      mapGraticule(c);
+    }
     // tiles at the nearest integer zoom (512 px tiles: the one below, as
     // they cover twice the width), scaled to the fractional one
     const tz = Math.max(0, Math.min(mapLayerMax(L), Math.round(mapState.z) - (L.tile === 512 ? 1 : 0)));
@@ -24984,7 +25012,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const left = mapState.mx * n - mapW / 2 / size, top = mapState.my * n - mapH / 2 / size;
     const x0 = Math.floor(left), y0 = Math.max(0, Math.floor(top));
     const x1 = Math.floor(left + mapW / size), y1 = Math.min(n - 1, Math.floor(top + mapH / size));
-    const S = offSetShown(L);   // 🗺 the receiver's saved set of this layer (OFFLINE MAPS), or null
+    const S = L.vec ? null : offSetShown(L);   // 🗺 the receiver's saved set of this layer (OFFLINE MAPS), or null (a vector set: no tiles here)
     for (const [uf, fb] of [[L.url, true], [L.labels, false]]) {
       if (!uf && !(fb && S)) continue;
       const urlf = uf ? (z, x, y) => uf(z, x, y, ctx) : null;
@@ -26436,8 +26464,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // offline: tiles failing and none loaded for a while
     // (a blocked custom http:// URL requests nothing: say so at once)
     const blk = mapProv().custom && mapMixedBlocked(mapProvCfg.cu.url);
-    const off = blk || mapTileErrAt && Date.now() - mapTileErrAt < 60000 && Date.now() - mapTileOk > 30000;
+    // (🗺 a vector set asks no source: its own notice - VECTOR BASE MAP)
+    const vt = mapLayer().vec ? vecNotice() : null;
+    const off = vt !== null ? !!vt : blk || mapTileErrAt && Date.now() - mapTileErrAt < 60000 && Date.now() - mapTileOk > 30000;
     const ob = $id('map-offline');
+    if (vt !== null) {
+      if (ob.style.display !== (off ? 'block' : 'none')) ob.style.display = off ? 'block' : 'none';
+      if (off) { if (ob.textContent !== vt[0]) ob.textContent = vt[0]; offNoticePlace(ob); if (tipText(ob) !== vt[1]) ob.title = vt[1]; }
+      return;
+    }
     if (ob.style.display !== (off ? 'block' : 'none')) ob.style.display = off ? 'block' : 'none';
     if (off) {
       const P = mapProv(), sv = !!offSetShown(mapLayer());   // 🗺 the layer shown has saved areas (OFFLINE MAPS)
@@ -26456,6 +26491,446 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
                     : 'The map tiles can\'t be loaded (no internet connection?) - positions are still shown, on a plain grid';
       if (tipText(ob) !== tt) ob.title = tt;
     }
+  }
+
+  // ============================================================================
+  // 🗺 VECTOR BASE MAP (MapLibre GL) - docs/dev/offline-maps.md section 9.7 (the contract) and 11
+  // A saved vector set (OpenStreetMap data in the Shortbread schema: an MBTiles set of format pbf) is a
+  // row of Layers -> Base map. Picked, the vendored MapLibre GL JS 5.24.2 (web_vendor/, served as
+  // /vendor/, loaded on first use - never with the page) draws it on a canvas of its own (#map-vec)
+  // under the map's canvas, in a style made by VersaTiles Style (light: colorful, dark:
+  // colorful-dark). The page's own map code stays what moves the map and draws everything else:
+  // mapDrawNow calls vecFrame, which sets MapLibre's camera from the page's view (MapLibre's world is
+  // 512 px wide at its zoom 0: its zoom = the page's - 1) and makes it draw at once (redraw), so both
+  // canvases show the same frame; the page then paints no background and no tiles. MapLibre is not
+  // interactive: no handlers, no controls, no attribution control, no animation, pointer-events none.
+  // Its tiles come only from this receiver: the protocol kmapv:// -> GET maptiles/<set>/<z>/<x>/<y>
+  // with the header and the token (offHdr); a tile none of the set's areas holds is answered at once,
+  // without a request, as an error - MapLibre then keeps the nearest ancestor it has (a 404 would be an
+  // empty tile to it, hiding the ancestor). Tiles saved while it is shown are asked again when the
+  // state says the set's done count grew. The style names no other host (vecStyleFor; tested).
+  // Everything here is a function declaration that uses only globals (vec: the globals block) - the
+  // map can be drawn before this section is evaluated.
+  // ============================================================================
+
+  // --- the layer (offOnState makes it for a usable vector set) ---
+  // the layer object of a vector set, or null for a schema this page can't draw (the receiver lists
+  // such a file as not usable anyway); areas: the set's areas that pass offAreaOk (S.a's order)
+  function vecLayerOf(s, areas) {
+    if (s.schema !== 'shortbread') return null;
+    return {name: offPlain(s.name || s.id), max: Math.max(0, Math.min(22, offI(s.max))), saved: s.id, vec: true, osm: true,
+            areas, attr: vecAttr(s, areas), get light() { return vecTheme() === 'light'; }};
+  }
+  // the credit (contract 9.7): OpenStreetMap's, linking to its copyright page, with the data's date
+  // (the areas' own; a range when they differ) - offline the link can't open, so its tip names the
+  // licence and the address. A file set's own credit is added when it is not OpenStreetMap's
+  function vecAttr(s, areas) {
+    const ds = areas.map(r => String(r.date || '')).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+    const d = !ds.length ? '' : ds[0] === ds[ds.length - 1] ? ds[0] : ds[0] + ' – ' + ds[ds.length - 1];
+    const tip = 'Map data © OpenStreetMap contributors, under the Open Database License (ODbL): https://www.openstreetmap.org/copyright' +
+                (d ? ' - this saved map holds the data of ' + d : '');
+    let h = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" title="' + escapeHtml(tip) +
+            '">OpenStreetMap</a> contributors' + (d ? ' · data ' + escapeHtml(d) : '');
+    const a = offPlain(s.attr || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200);
+    if (a && !/openstreetmap/i.test(a)) h += ' · ' + escapeHtml(a);
+    return h;
+  }
+  // light or dark: the one picked (Layers -> Base map -> Style); Auto = light, and in drive mode its
+  // Day / Night look
+  function vecTheme() {
+    const t = mapState.vecTheme;
+    if (t === 'light' || t === 'dark') return t;
+    return driveOn && typeof driveDay === 'function' && !driveDay() ? 'dark' : 'light';
+  }
+  // the page's own address up to its folder (the vendored files, the worker and the sprite need absolute addresses)
+  function vecBase() { return location.href.replace(/[#?].*$/, '').replace(/[^\/]*$/, ''); }
+
+  // --- Layers -> Base map: the row (why it can't be drawn) and the style buttons ---
+  function vecRowHtml(S, scope) {
+    const dis = vec.lib === 'fail', st = dis ? 'not available' : vec.lib === 'load' ? 'loading…' : '';
+    const tip = dis ? vec.why : 'Saved in the receiver (Offline maps): OpenStreetMap data drawn in this browser (MapLibre GL) - ' +
+      'sharp at every zoom, also past its detail. Outside the saved areas: the coarser data it holds there, if any';
+    return `<label class="ml-row${dis ? ' dis' : ''}" title="${escapeHtml(tip)}"><span class="ml-n">${offTx(S.s.name)}</span><span class="ml-sv">saved</span>` +
+      (st ? `<span class="ml-why">${st}</span>` : '') +
+      `<span class="ml-c"><input type="radio" name="ml-base-${scope}" data-ml-layer="saved:${escapeHtml(S.s.id)}" onchange="mapLaySet(this)"${dis ? ' disabled' : ''}></span></label>`;
+  }
+  function vecThemeRowHtml(scope) {
+    if (vec.lib === 'fail' || !offSavedRows().some(S => S.L.vec)) return '';
+    const b = (k, n, t) => `<button type="button" data-ml-vt="${k}" aria-pressed="false" onclick="vecThemeSet('${k}')" title="${t}">${n}</button>`;
+    return `<div class="ml-row ml-vt" title="The saved vector map's colours"><span class="ml-n">Style</span>` +
+      `<span class="map-seg" role="group" aria-label="The vector map's style">` +
+      b('auto', 'Auto', 'Light; in drive mode it follows the Day / Night look') + b('light', 'Light', 'Light colours') + b('dark', 'Dark', 'Dark colours') +
+      `</span></div>`;
+  }
+  function vecLaySync() {
+    const t = mapState.vecTheme === 'light' || mapState.vecTheme === 'dark' ? mapState.vecTheme : 'auto';
+    for (const e of document.querySelectorAll('[data-ml-vt]')) {
+      const on = e.dataset.mlVt === t;
+      if (e.classList.contains('on') !== on) { e.classList.toggle('on', on); e.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+    }
+  }
+  function vecThemeSet(k) { if ((k === 'auto' || k === 'light' || k === 'dark') && mapState.vecTheme !== k) mapSet('vecTheme', k); }
+  // a base-map row picked: picking the vector set remembers the layer it replaces (it comes back if
+  // this browser can't draw the vector map)
+  function vecPicked(lk) {
+    if (typeof lk !== 'string' || !lk.startsWith('saved:')) return;
+    const S = offSets.get(lk.slice(6));
+    if (S && S.L && S.L.vec && !mapLayer().vec) vec.prev = mapState.layer;
+  }
+
+  // --- the library: loaded when a vector set is first shown ---
+  function vecLoad() {
+    if (vec.lib) return;
+    vec.lib = 'load';
+    setTimeout(mapLayRender, 0);   // (the row says so; no DOM work in the draw path)
+    // WebGL at all? (MapLibre 5: WebGL 2, else WebGL 1.) The test context is let go at once
+    let gl = null;
+    try { const cv = document.createElement('canvas'); gl = cv.getContext('webgl2') || cv.getContext('webgl'); } catch (e) { gl = null; }
+    if (!gl) { vecFail('Needs WebGL, which this browser does not offer (turned off, or not supported) - pick another base map'); return; }
+    try { const lc = gl.getExtension('WEBGL_lose_context'); if (lc) lc.loseContext(); } catch (e) {}
+    const base = vecBase(), W = 'vendor/maplibre/maplibre-gl-csp-worker.js';
+    const js = f => new Promise((res, rej) => {
+      const e = document.createElement('script');
+      e.src = base + f;
+      e.onload = res;
+      e.onerror = () => rej(f);
+      document.head.appendChild(e);
+    });
+    // (the worker is fetched once here to know it is there: it then comes from the browser's cache)
+    const wk = fetch(base + W, {cache: 'no-cache'}).then(r => { if (!r.ok) throw W; }, () => { throw W; });
+    Promise.all([js('vendor/maplibre/maplibre-gl-csp.js'), js('vendor/versatiles-style/versatiles-style.js'), wk]).then(() => {
+      const ml = window.maplibregl, vs = window.VersaTilesStyle;
+      if (!ml || typeof ml.Map !== 'function' || typeof ml.addProtocol !== 'function' || !vs || typeof vs.osm !== 'function') throw 'the files did not start';
+      ml.setWorkerUrl(base + W);
+      ml.addProtocol('kmapv', vecTileLoad);
+      vec.lib = 'ok';
+      mapLayRender();
+      mapDraw();
+    }).catch(f => vecFail('This receiver does not serve the map library (' + String(f).slice(0, 80) + ' is missing - an older or damaged installation) - pick another base map'));
+  }
+  // the vector map can't be drawn in this page: the row says why, and the map goes back to the layer
+  // it had (picked in this page) - else mapLayerKey shows the provider's first layer and the stored
+  // choice stays (another browser, or this one later, may draw it)
+  function vecFail(why) {
+    vec.lib = 'fail';
+    vec.why = why;
+    vecDestroy();
+    const k = mapState.layer;
+    if (typeof k === 'string' && k.startsWith('saved:') && vec.prev !== null) {
+      const S = offSets.get(k.slice(6));
+      if (S && S.L && S.L.vec) { mapState.layer = vec.prev; mapSave(); }
+    }
+    setTimeout(() => { mapUpdateControls(); mapDraw(); }, 0);
+  }
+
+  // --- the map: made when the layer is first shown ---
+  function vecMake(L) {
+    const pane = $id('map-pane');
+    if (!pane || !mapCv) return false;
+    if (!vec.el) {
+      vec.el = document.createElement('div');
+      vec.el.id = 'map-vec';
+      vec.el.setAttribute('aria-hidden', 'true');
+      pane.insertBefore(vec.el, mapCv);   // (under the map's canvas: before it, neither has a z-index)
+    }
+    const el = vec.el;
+    el.style.display = '';
+    vec.sid = L.saved; vec.gen = vecGenOf(offSets.get(L.saved)); vec.theme = vecTheme(); vec.max = L.max; vec.done = vecDoneOf(offSets.get(L.saved));
+    const ll = mapUnproj(mapState.mx, mapState.my);
+    let m = null;
+    try {
+      m = new maplibregl.Map({container: el, style: vecStyleFor(L, vec.theme), center: [ll[1], ll[0]], zoom: mapState.z - 1,
+        interactive: false, attributionControl: false, trackResize: false, fadeDuration: 0, renderWorldCopies: true,
+        pixelRatio: mapDpr, maxPitch: 0, refreshExpiredTiles: false, validateStyle: false,
+        // the page keeps its own view inside the world: MapLibre takes it as it is (its own rule would
+        // zoom in where a tall map is higher than the world at the page's lowest zoom)
+        transformConstrain: (c, z) => ({center: c, zoom: z})});
+    } catch (e) {
+      vecFail('The vector map could not start in this browser (' + String(e && e.message || e).slice(0, 120) + ') - pick another base map');
+      return false;
+    }
+    vec.map = m; vec.ready = false; vec.lost = 0; vec.made = Date.now(); vec.cam = '';
+    vec.w = mapW; vec.h = mapH; vec.dpr = mapDpr;
+    const cv = m.getCanvas();
+    cv.removeAttribute('tabindex');
+    cv.setAttribute('aria-hidden', 'true');
+    m.on('style.load', () => { if (vec.map === m) { vec.ready = true; mapDraw(); } });
+    // every error is MapLibre's to keep quiet about (a listener stops its console line): a tile the
+    // set does not hold is one by design (vecNone); the rest is counted for the tests
+    m.on('error', e => {
+      const er = e && e.error, t = String(er && er.message || er || '');
+      if (t.indexOf(VEC_NONE) >= 0) return;   // (its own flag does not survive the trip through MapLibre's worker: the text does)
+      vec.errs++;
+      vec.lastErr = t.slice(0, 200);
+    });
+    // an icon the sprite lacks: an empty one (no console warning per icon)
+    m.on('styleimagemissing', e => { try { if (e && e.id && !m.hasImage(e.id)) m.addImage(e.id, {width: 1, height: 1, data: new Uint8Array(4)}); } catch (x) {} });
+    // the browser took the graphics context away (a background tab on a phone, a GPU reset): the page
+    // draws its own grid meanwhile; MapLibre restores it (its handler allows that) - not back in 5 s:
+    // the map is made again, and after the third time in a page the row says it can't be shown
+    m.on('webglcontextlost', () => { if (vec.map !== m) return; vec.lost = Date.now(); mapDraw(); setTimeout(vecLostCheck, 5000); });
+    m.on('webglcontextrestored', () => { if (vec.map !== m) return; vec.lost = 0; vec.cam = ''; mapDraw(); });
+    return true;
+  }
+  function vecLostCheck() {
+    if (!vec.lost || Date.now() - vec.lost < 4900) return;
+    vec.relost = (vec.relost || 0) + 1;
+    if (vec.relost >= 3) { vecFail('The browser keeps taking the vector map\'s graphics context away - pick another base map'); return; }
+    vecDestroy();
+    mapDraw();   // (made again by the next frame)
+  }
+  function vecDestroy() {
+    clearTimeout(vec.parkT); clearTimeout(vec.retryT);
+    vec.parkT = vec.retryT = 0;
+    if (vec.map) { const m = vec.map; vec.map = null; try { m.remove(); } catch (e) {} }
+    vec.ready = false; vec.lost = 0; vec.sid = ''; vec.gen = ''; vec.theme = ''; vec.w = vec.h = vec.dpr = 0; vec.max = -1; vec.done = -1; vec.cam = '';
+    vec.missing.clear(); vec.retry.clear();
+    if (vec.el) vec.el.style.display = 'none';
+  }
+  // not shown (another base map, the map hidden): kept, hidden, for a minute - picking it again is then
+  // at once - then removed (its graphics memory, tiles and worker go; made again when shown)
+  function vecHide() {
+    if (!vec.shown) return;
+    vec.shown = false;
+    if (vec.el) vec.el.style.display = 'none';
+    vecParkSoon();
+  }
+  function vecParkSoon() { clearTimeout(vec.parkT); vec.parkT = vec.map ? setTimeout(vecPark, 60000) : 0; }
+  function vecPark() {
+    vec.parkT = 0;
+    if (vec.shown && document.body.classList.contains('rp-map')) return;   // (shown and still: nothing to do)
+    vecDestroy();
+  }
+
+  // --- the style: VersaTiles Style for the Shortbread schema, this receiver's tiles and sprite only ---
+  // (no glyphs: the labels are drawn with the device's own fonts; no globe, no sky; no transitions)
+  function vecStyleFor(L, theme) {
+    const s = VersaTilesStyle.osm({theme: theme === 'dark' ? 'colorful-dark' : 'colorful', projection: 'mercator', sky: false,
+      urls: {osm: {tilejson: '3.0.0', tiles: [vecTileUrl(L.saved)], minzoom: 0, maxzoom: Math.max(0, Math.min(22, L.max))},
+             sprite: [{id: 'base', url: vecBase() + 'vendor/versatiles-style/sprites/base'}]}});
+    delete s.glyphs;
+    for (const k in s.sources) delete s.sources[k].attribution;   // (the credit is the page's: mapAttrUpdate)
+    s.transition = {duration: 0, delay: 0};
+    return s;
+  }
+  // a tile's address for MapLibre: the set, and the version of its areas (a new version - areas deleted
+  // and saved again - is a new address: the browser's cache can't show the old picture)
+  function vecTileUrl(id) { return 'kmapv://' + id + '/{z}/{x}/{y}?v=' + vec.gen; }
+  function vecGenOf(S) {
+    if (!S) return '';
+    if (S.vgen === undefined) {   // (once per state: offOnState makes new entries)
+      const ar = Array.isArray(S.s.areas) ? S.s.areas : [];
+      S.vgen = gmHash(JSON.stringify(ar.map(r => r && [r.id, r.created_ms, r.z, r.zmin, r.x0, r.y0, r.x1, r.y1, r.cells])));
+    }
+    return S.vgen;
+  }
+
+  // --- the frame: in step with the page's ---
+  // From mapDrawNow, every frame: true = MapLibre has drawn the base map for this very view (the page
+  // then paints none); false = the page draws its own background and grid (not a vector set, the
+  // library loading, the map's style loading, a lost context)
+  function vecFrame(L) {
+    if (!L.vec) { vecHide(); return false; }
+    vec.shown = true;
+    if (vec.lib !== 'ok') { if (!vec.lib) vecLoad(); return false; }
+    if (!vec.map && !vecMake(L)) return false;
+    const m = vec.map, t0 = performance.now();
+    vecParkSoon();
+    if (vec.el.style.display === 'none') vec.el.style.display = '';
+    // another set, its zoom range, the style: a new style (MapLibre applies the difference); the areas
+    // changed: the tiles' new address (they reload in place)
+    const th = vecTheme(), gen = vecGenOf(offSets.get(L.saved));
+    if (vec.sid !== L.saved || vec.theme !== th || vec.max !== L.max) {
+      vec.sid = L.saved; vec.theme = th; vec.max = L.max; vec.gen = gen; vec.done = vecDoneOf(offSets.get(L.saved));
+      vec.missing.clear(); vec.retry.clear();
+      m.setStyle(vecStyleFor(L, th), {diff: true});
+    } else if (vec.gen !== gen) {
+      vec.gen = gen;
+      vec.missing.clear(); vec.retry.clear();
+      const src = m.getSource('versatiles-shortbread');
+      if (src && src.setTiles) src.setTiles([vecTileUrl(L.saved)]);
+    }
+    // the page's canvas: the pane's box (CSS 100%: a fractional width too), drawn at the rounded size
+    // mapW x mapH and stretched to it - MapLibre's the same (its container is that box, its canvas
+    // 100% of it: the CSS rule), at the same device pixels
+    if (vec.w !== mapW || vec.h !== mapH || vec.dpr !== mapDpr) {
+      if (vec.dpr !== mapDpr) m.setPixelRatio(mapDpr);
+      m.resize();
+      vec.w = mapW; vec.h = mapH; vec.dpr = mapDpr;
+    }
+    if (vec.lost) return false;
+    // the camera: only when the view (or the size) changed - a frame of the page's for its overlays
+    // alone (the DoA data redraws the map twice a second) leaves MapLibre's last picture, which is
+    // the same view, on its canvas; MapLibre draws by itself only when its tiles or style change
+    const cam = mapState.z + ' ' + mapState.mx + ' ' + mapState.my + ' ' + mapW + ' ' + mapH + ' ' + mapDpr;
+    if (cam !== vec.cam || !vec.ready) {
+      const ll = mapUnproj(mapState.mx, mapState.my);
+      m.jumpTo({center: [ll[1], ll[0]], zoom: mapState.z - 1});
+      m.redraw();   // (now, in this task: drawn with the page's canvas, not a frame later)
+      vec.cam = cam;
+      vec.frames++;
+      vec.frameMs += performance.now() - t0;
+    }
+    if (!vec.ready) return false;
+    offTileOkAt = Date.now();   // (the rings' colour follows the map's: mapRings)
+    return true;
+  }
+  // the page's canvas over a drawn vector map: clear, but outside the world's rows (a low zoom in a
+  // tall map) the page's background, as with the raster maps
+  function vecClear(c) {
+    c.clearRect(0, 0, mapW, mapH);
+    const W = mapWorld(), top = mapH / 2 - mapState.my * W, bot = top + W;
+    c.fillStyle = '#1f252d';
+    if (top > 0) c.fillRect(0, 0, mapW, Math.min(mapH, top));
+    if (bot < mapH) c.fillRect(0, Math.max(0, bot), mapW, mapH - Math.max(0, bot));
+  }
+
+  // --- tiles: only from this receiver ---
+  // MapLibre's request for a tile (kmapv://<set>/<z>/<x>/<y>?v=<gen>), on the page's thread. A tile
+  // none of the set's areas holds: refused at once, no request (vecNone - MapLibre keeps the ancestor
+  // it has). Else GET maptiles/<set>/<z>/<x>/<y> (header + token; the receiver sends it gzip'd with
+  // Content-Encoding: the browser inflates it); a 404 (not saved yet) is the same refusal and is asked
+  // again when the set's done count grows (vecOnState); 5xx / no connection: again after 2 s doubling
+  // to 60 s while the tile is in view
+  function vecTileLoad(params, ac) {
+    const m = /^kmapv:\/\/([a-z0-9][a-z0-9._-]{0,47})\/(\d{1,2})\/(\d{1,7})\/(\d{1,7})\?v=([0-9a-z]*)$/.exec(String(params && params.url || ''));
+    if (!m) return Promise.reject(vecNone());
+    const id = m[1], z = +m[2], x = +m[3], y = +m[4], key = z + '/' + x + '/' + y;
+    if (!vecCovers(id, z, x, y)) return Promise.reject(vecNone());
+    vec.tiles++;
+    return fetch(offTileUrl(id, z, x, y) + '?v=' + m[5], {headers: offHdr(), signal: ac && ac.signal}).then(r => {
+      if (r.status === 404) { vec.missing.add(key); throw vecNone(); }
+      if (!r.ok) { vecRetryLater(key, 'HTTP ' + r.status); throw new Error('HTTP ' + r.status); }
+      return r.arrayBuffer();
+    }, e => {
+      if (!(ac && ac.signal && ac.signal.aborted)) vecRetryLater(key, 'no connection');
+      throw e;
+    }).then(vecUnzip).then(data => { vec.okAt = Date.now(); vec.retry.delete(key); return {data}; });
+  }
+  function vecNone() { return new Error(VEC_NONE); }
+  // a body that is still gzip (a receiver that did not say Content-Encoding): inflated here - MapLibre
+  // never inflates a tile itself
+  function vecUnzip(b) {
+    const u = new Uint8Array(b, 0, Math.min(2, b.byteLength));
+    if (u.length < 2 || u[0] !== 0x1f || u[1] !== 0x8b || typeof DecompressionStream !== 'function') return b;
+    return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  }
+  // is tile (z, x, y) in one of the set's areas (contract sections 2 and 9.3)? A cells area by its
+  // cells (asked once from the receiver: vecCellsOf), until they are known by its rectangle
+  function vecCovers(id, z, x, y) {
+    const S = offSets.get(id);
+    if (!S || !S.L || !S.L.vec) return false;
+    const ar = S.L.areas;
+    for (let i = 0, j = 0; j < ar.length; i += 6, j++) {
+      const r = ar[j];
+      if (offI(r.cells) > 0) {
+        const c = vecCellsOf(id, r);
+        if (c) { if (vecInCells(c, r.z, r.zmin, z, x, y)) return true; continue; }
+      }
+      if (offIn(S.a, i, z, x, y)) return true;
+    }
+    return false;
+  }
+  // the coverage rule of a cells area (9.3): a cell, everything under it down to z, its ancestors up to zmin
+  function vecInCells(c, az, zmin, L, x, y) {
+    if (L > az || L < zmin) return false;
+    for (let i = 0; i < c.length; i += 3) {
+      const cz = c[i];
+      if (L >= cz) { if ((x >>> (L - cz)) === c[i + 1] && (y >>> (L - cz)) === c[i + 2]) return true; }
+      else if ((c[i + 1] >>> (cz - L)) === x && (c[i + 2] >>> (cz - L)) === y) return true;
+    }
+    return false;
+  }
+  // a cells area's cells (GET maptiles_area): an Int32Array of [c, x, y] triples, or null while unknown
+  // (asked once; a failure again after 30 s)
+  function vecCellsOf(id, r) {
+    const k = id + '|' + r.id + '|' + r.created_ms + '|' + r.cells;
+    const e = vec.cells.get(k);
+    if (e && e.c) return e.c;
+    if (e && (e.busy || Date.now() < e.retry)) return null;
+    const n = {busy: true, c: null, retry: 0};
+    vec.cells.set(k, n);
+    fetch('maptiles_area/' + encodeURIComponent(id) + '?area=' + encodeURIComponent(r.id), {headers: offHdr()})
+      .then(x => x.ok ? x.json() : Promise.reject(x.status)).then(j => {
+        const cs = Array.isArray(j && j.cells) ? j.cells : null;
+        if (!cs || !cs.length || cs.length > 100000) throw 'cells';
+        const a = new Int32Array(cs.length * 3);
+        cs.forEach((t, i) => {
+          if (!Array.isArray(t) || t.length !== 3 || !t.every(Number.isInteger)) throw 'cells';
+          const [cz, cx, cy] = t;
+          if (cz < r.zmin || cz > r.z || cx < 0 || cy < 0 || cx >= 2 ** cz || cy >= 2 ** cz) throw 'cells';
+          a[i * 3] = cz; a[i * 3 + 1] = cx; a[i * 3 + 2] = cy;
+        });
+        n.c = a;
+      }).catch(() => { n.retry = Date.now() + 30000; }).finally(() => { n.busy = false; });
+    return null;
+  }
+  // a tile that failed (5xx, no connection): asked again after 2 s doubling to 60 s - one timer for all
+  function vecRetryLater(key, why) {
+    vec.errAt = Date.now();
+    vec.errWhy = why;
+    const r = vec.retry.get(key) || {n: 0, at: 0};
+    r.n++;
+    r.at = Date.now() + Math.min(60000, 2000 * Math.pow(2, r.n - 1));
+    vec.retry.set(key, r);
+    vecRetryArm();
+  }
+  function vecRetryArm() {
+    clearTimeout(vec.retryT);
+    vec.retryT = 0;
+    if (!vec.retry.size || !vec.map) return;
+    let at = Infinity;
+    for (const r of vec.retry.values()) at = Math.min(at, r.at);
+    vec.retryT = setTimeout(() => {
+      vec.retryT = 0;
+      if (!vec.map) return;
+      const now = Date.now(), due = [];
+      for (const [k, r] of vec.retry) if (r.at <= now) { const [z, x, y] = k.split('/').map(Number); due.push({z, x, y}); r.at = Infinity; }
+      if (due.length && vec.shown) vec.map.refreshTiles('versatiles-shortbread', due);
+      vecRetryArm();
+    }, Math.max(50, at - Date.now()));
+  }
+  // the state of the store came ({"offline_maps"}, offOnState): when the set's done count grew, its
+  // tiles that were not there are asked again - at most every 2 s (the state comes at most once a
+  // second while tiles arrive). The areas' version is applied by the next frame (vecFrame)
+  function vecOnState() {
+    if (!vec.map || !vec.sid) return;
+    const S = offSets.get(vec.sid);
+    if (!S) { mapDraw(); return; }
+    // (the count is taken when the set is shown - vecMake / vecFrame -, so the first state after it
+    // counts: two tiles saved at once may come in one state)
+    const d = vecDoneOf(S), grew = d > vec.done;
+    vec.done = d;
+    if (vecGenOf(S) !== vec.gen) { mapDraw(); return; }
+    if (grew) vecRefreshSoon();
+  }
+  function vecDoneOf(S) {   // the set's saved tiles, all its areas
+    let d = 0;
+    for (const r of (S && Array.isArray(S.s.areas) ? S.s.areas : [])) d += offI(r && r.done);
+    return d;
+  }
+  function vecRefreshSoon() {
+    if (vec.refreshT) return;
+    const wait = Math.max(0, vec.refreshAt + 2000 - Date.now());
+    vec.refreshT = setTimeout(() => {
+      vec.refreshT = 0;
+      vec.refreshAt = Date.now();
+      if (!vec.map || !vec.missing.size) return;
+      const ids = [...vec.missing].slice(0, 512).map(k => { const [z, x, y] = k.split('/').map(Number); return {z, x, y}; });
+      vec.missing.clear();
+      vec.map.refreshTiles('versatiles-shortbread', ids);
+    }, wait);
+  }
+
+  // --- the map's notice (mapRenderStatus): a vector set asks no source, so "can't be loaded (no
+  // internet?)" does not apply. '' = none; [text, tip] ---
+  function vecNotice() {
+    if (vec.lost) return ['The vector map is being restored (the browser took its graphics away for a moment) - positions are shown on a plain grid meanwhile',
+                          'The browser freed the vector map\'s graphics context (a background tab, a graphics reset); it comes back by itself'];
+    if (vec.map && vec.errAt && Date.now() - vec.errAt < 60000 && Date.now() - vec.okAt > 30000)
+      return ['The receiver does not send the saved map\'s tiles (' + vec.errWhy + ') - what is loaded stays shown; asked again by itself',
+              'The tiles of the saved vector map come from this receiver: it answers with an error or not at all'];
+    return '';
   }
 
   // ============================================================================
@@ -26729,8 +27204,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       areas.forEach((r, i) => a.set([r.z, r.zmin, r.x0, r.y0, r.x1, r.y1], i * 6));
       // only a managed set is the built-in layer of its id (a file named like one has its own credit)
       const own = s.managed ? offBuiltinLayer(s.id) : null;
-      const L = ok && areas.length ? {name: offPlain(s.name || s.id), max: Math.max(0, Math.min(22, offI(s.max))), saved: s.id, light: !!s.light,
-        bg: /^#[0-9a-f]{6}$/i.test(s.bg || '') ? s.bg : (s.light ? undefined : '#171c23'), attr: own ? own.attr : offTx(s.attr || '')} : null;
+      // (🗺 a vector set: the layer MapLibre draws, or none for a schema this page can't draw - VECTOR BASE MAP)
+      const L = ok && areas.length ? (s.fmt === 'pbf' ? vecLayerOf(s, areas) : {name: offPlain(s.name || s.id), max: Math.max(0, Math.min(22, offI(s.max))), saved: s.id, light: !!s.light,
+        bg: /^#[0-9a-f]{6}$/i.test(s.bg || '') ? s.bg : (s.light ? undefined : '#171c23'), attr: own ? own.attr : offTx(s.attr || '')}) : null;
       // for offDraw (no work per frame): each area's label, done, incomplete
       const lab = areas.map(r => offPlain(s.managed ? r.name : s.name)), d = new Float64Array(areas.map(r => offI(r.done)));
       const inc = areas.map(r => offI(r.done) < offI(r.total));
@@ -26753,6 +27229,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     // after a reload: this tab's run again - only once it is known not to be a copy of an open tab
     if (!offResumeTried) { offResumeTried = true; offWhoInit().then(own => { if (own) offResumeAfterLoad(); else offRunForget(); }); }
+    vecOnState();   // 🗺 the vector map's tiles follow the store (VECTOR BASE MAP)
     mapUpdateControls();   // Layers (the tool, the saved rows), the panel
     mapDraw();
   }
@@ -44436,6 +44913,7 @@ function driveDay() {
 function driveDaySet(on) {
   try { localStorage.setItem(DRIVE_DAY_KEY, on ? '1' : '0'); } catch (e) {}
   driveSync();
+  mapDraw();   // 🗺 a vector map's Auto style follows Day / Night (VECTOR BASE MAP: vecTheme)
 }
 
 // --- which VFO: the selected one, among those with DoA ---

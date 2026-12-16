@@ -221,6 +221,12 @@ name - a city, a state, a country - as cells of its outline); its two
 addresses (map source, place search) in Setup Settings -> Map; contract
 9.8, design and tests section 12 there.
 
+A saved **vector** set (OpenStreetMap, Shortbread schema) is drawn by the
+vendored MapLibre GL JS on `#map-vec`, a canvas UNDER `#map-canvas`, in step
+with the page's view at every frame (`vecFrame` in `mapDrawNow`; section
+"🗺 VECTOR BASE MAP"); the page's gestures, overlays and credit stay its
+own. Design, decisions and tests: *offline-maps.md* sections 9.7 and 11.
+
 **Tile providers (⚙ Setup Settings - "⚙ Settings" until 2026-11-17 -, 2026-10-25):**
 - The top bar's ⚙ (`#settings-btn`, at the right end, as tall as the chips' and the telemetry's lines;
   on the phone's bar on the status chips' line - *sidebar.md*, "Top bar and
