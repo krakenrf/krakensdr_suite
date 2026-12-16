@@ -47,6 +47,9 @@ cp "$OUT/heimdall_v2/VERSION" "$OUT/kraken_doa_v2/VERSION"
 # (WINDOWS.md: each user installs them)
 cp "$K/kraken_doa.exe" "$K/kraken_doa.html" "$K/array_calculator.html" \
    "$K/opus-decoder.min.js" "$OUT/kraken_doa_v2/"
+# the vendored map libraries served as /vendor/ (offline-maps.md 9.6): a folder
+# of the repository's own files only
+cp -r "$K/web_vendor" "$OUT/kraken_doa_v2/"
 # Signal ID's model (without it the feature says it is unavailable)
 [[ -f "$K/sigclass.model" ]] && cp "$K/sigclass.model" "$OUT/kraken_doa_v2/"
 
