@@ -5653,6 +5653,24 @@ and a second early every ~11 s. What moves when in LIVE now:
   by the phase of the second it was sent in (the present moved back and forth by up to a second). The offset is the
   largest lower bound of the last 30 s (statuses' seconds, the live frames' ms); a status' second + 1.5 s bounds it
   from above (a clock set back starts again); a reconnect starts again.
+- What a step draws and what it may cost (2026-12-16, work order TL2-PERF; measured in "The window as a timeline:
+  what a LIVE step costs" below). Following the present, `bhDraw` draws with the present on whole device pixels of
+  the plot (`bhNowQ`: the pixel the present is in, `Math.ceil` - the floor would hide up to a pixel of the newest
+  data). The graph's image - the turned, stretched `drawImage` of the answer that was most of a step's cost - is
+  composed once into a canvas of its own at device pixels (`bhGlBlit`) and each draw copies it unscaled to the
+  device column where the image begins; the composition is anchored to the image (its fraction of a pixel and its
+  length on a 1/1024 px grid), never to the present, so it is the same canvas whenever the image lands on the same
+  fraction - a step after any number of steps is pixel for pixel a draw from scratch (`t_pic.py`). Made again for a
+  new answer, another size or zoom, another fraction (never during a gesture: drawn as before then), or an image
+  longer than 2.2 plots (drawn as before). The overview (`bhOvDrawIf`) and the lobe plot (`bhDrawWfIf`) are drawn
+  only when what they show changed (the lobe plot at least once a second). Everything else is drawn as before.
+- The governor (`bhGovOk`, `bhDrawSoon`): a step's cost is the span from its frame callback to a message posted from
+  it - the frame's whole work, its commit included (a running mean); the steps are at least cost / `BH_GOV_SHARE`
+  (8 %) apart, at most 5 s. A step also waits while a long task ended less than 120 ms ago (at most a second past its
+  gap) and, alone in a frame already 12 ms late, for the next frame (three at most). Docked a step costs ~10-17 ms of
+  frame span (the steps follow the pixel and the data: 5-6 changes a second); maximised at 2560 x 1440 dpr 2 ~40 ms
+  (about two steps a second). `bhGov` holds the counters (cost; base - the span of a frame without a step, for the
+  tests -; gap, steps, skipG / skipL / skipR).
 
 **The transport** (`#bh-tr`, under the plots, across the window; a file in the window - stage 4 - is driven by the
 same transport, `bhTrFile`: see below): previous heard (`#bh-prevh`, `bhNavGo(-1)`), play / pause (`#bh-play`, `bhPlayToggle`), next
@@ -10352,3 +10370,105 @@ tail) + tl-silence-s3 (3446f0b7, docs), and on the merged page:
   fake now bins a second by its middle, as the receiver (`col_sec`), and asks a segment finer than the second a column
   a second, repeated (`src_row`); the colour oracles (`t_pkb`, `t_bcsil`, ud's `LANE_READ`) expect the new strength.
   ud `t_off`'s "#bh-hist identical to the base page" now differs by design: the plain look's beat is gone too.
+
+### The window as a timeline: what a LIVE step costs (2026-12-16/17; work order TL2-PERF, from 06ad8efa)
+
+The user, after "LIVE smooth": slow audio and a slow waterfall, `AudioWorklet: the feed stalled 1328 ms`, `1043 ms
+of late audio dropped`. The data rate was not it (81 kB/s closed, 130-152 kB/s in LIVE, the same before and after
+LIVE smooth); the receiver was not it (below). The page's main thread was: a LIVE step drew the whole graph again,
+and maximised (2560 x 1440 dpr 2, the graph's canvas 2048 x 2492) that is a turned, stretched `drawImage` of the
+answer's image over 5 million pixels and their copy to the compositor, 5-10 times a second.
+
+Measured on this machine (headless Chromium, software raster - the worst case: a GPU canvas does the raster and the
+copy elsewhere), TEST builds on ports 29850-29854, the user's store and settings, the fake heimdall's FM scene. The
+machine was shared: the load average was 15-85 while these ran; every number is beside its load, base and new
+alternated in the same minutes.
+
+**Before: one step by phase** (06ad8efa; the draw functions wrapped with a raster flush before and after, so the ms
+include the canvas' raster; `prof.py`):
+
+| layout (graph canvas) | steps/s | bhDrawHist ms/step | of it |
+|---|---|---|---|
+| docked 1600 x 1000 dpr 1 (524 x 161) | 7.6 | 10.0 | lanes 1.9, peak 1.3, audio lane 1.1; lobe plot 1.1 x 12.6/s |
+| docked 2560 x 1440 dpr 2 (2162 x 322) | 5.4 | 17.2 | lanes 5.6, audio lane 1.3; lobe plot 1.9 x 9.5/s |
+| maximised 2560 x 1440 dpr 2 (2048 x 2492) | 7.5 | 55.9 | the image's drawImage and the clear ~45; lanes 5.1, peak 1.5; lobe plot 3.5 x 12.6/s |
+| phone 412 x 915 dpr 2.625 (998 x 690) | 7.5 | 13.5 | lobe plot 1.8 x 12.5/s, lanes 1.9 |
+
+Maximised, the renderer's main thread was 88 % busy (`LayerTreeHost::DoUpdateLayers` 29.5 %, `FinalizeFrame` 12.6 %,
+`ProduceCanvasResource` 9.7 %; script 11 %) and the compositor's viz thread 60 % (`DoDrawQuad`). By CPU time
+(`exp.py`, a canvas change of each kind 7.5 times a second): a 1 px change +2.5 points, an unscaled full-canvas copy
++7.5, the whole `bhDrawHist` +25.5: the image's turned, stretched draw was most of a step; the fixed cost of a change
+small.
+
+**Changed** (page only; no wire change, older receivers alike): `bhDraw` (the present on whole device pixels in
+LIVE - `bhNowQ`, the pixel the present is in), `bhGlBlit` (new: the graph's image composed once at device pixels,
+anchored to the image, copied unscaled - in `bhDrawHist` around the image's two `drawImage`s, which stay the fallback),
+`bhDrawSoon` / `bhLiveTick` / `bhGovOk` / `bhGovSpan` / `bhGovProbe` (the governor), `bhOvDrawIf` / `bhDrawWfIf` / `bhWfSigOf`
+(new: the overview and the lobe plot only when what they show changed). See "LIVE: one cadence" above for what a step
+draws now. Not done: a cache of the other layers (the peak line's dash phase and the ruler's edge labels are not
+shift-invariant, and the lanes are another work order's); the means' order (a) - do not repaint what did not change -
+is met for the image, the overview and the lobe plot.
+
+After, maximised: `bhDrawHist` 27.6 ms a step with the flush (55.9 before; the peak line 5.4, lanes 3.1, audio lane
+1.3, the rest the clear, the copy and the tail), about 2 steps a second by the governor (cost ~40 ms of frame span);
+docked 2560 x 1440: 15.4 ms (17.2), 2.7 steps/s.
+
+**The budget** (`perf2.py`, 30 s a state, Bearings open in LIVE against closed at the same size; base and new
+alternating, base 3 runs, new 2 runs, the median; "main" the renderer's main thread busy share by TaskDuration -
+wall clock, inflated by the load -, "CPU" the same thread's CPU time from /proc):
+
+| state | docked: main / CPU rise, base -> new | docked fps / long tasks | maximised: main / CPU rise, base -> new | maximised fps / long tasks, base -> new |
+|---|---|---|---|---|
+| 10 min | +12.1 / +6.9 -> +8.7 / +5.5 | 56.9 / 0 -> 57.5 / 0 | +24.7 / -9.0 -> +13.5 / -20.6 | 19.6 / 172 -> 30.2 / 50 |
+| 1 h | +8.7 / +7.1 -> +9.4 / +5.9 | 58.1 / 0 -> 58.2 / 0 | +23.9 / -7.5 -> +14.0 / -20.5 | 21.9 / 165 -> 28.6 / 51 |
+| 24 h | +6.3 / +2.6 -> +5.6 / +2.4 | 58.3 / 0 -> 58.7 / 0 | -3.1 / -29.4 -> +7.2 / -26.1 | 45.6 / 13 -> 33.2 / 15 |
+| 2 min | +16.1 / +9.1 -> +10.4 / +5.9 | 56.1 / 1 -> 58.0 / 0 | +33.2 / -1.5 -> +15.7 / -21.6 | 15.7 / 242 -> 25.6 / 62 |
+| 30 s (`BH_MIN_SPAN` 30) | +23.8 / +11.9 -> +9.1 / +4.8 | 53.7 / 0 -> 58.7 / 0 | +31.2 / -3.1 -> +13.5 / -20.8 | 17.2 / 215 -> 29.4 / 48 |
+| Hide silence 10 min | +18.2 / +10.3 -> +11.0 / +5.2 | 55.2 / 1 -> 58.4 / 0 | +22.5 / -9.8 -> +13.4 / -19.9 | 21.0 / 170 -> 30.6 / 51 |
+| Hide silence 1 h | +21.2 / +10.3 -> +9.8 / +4.8 | 54.3 / 1 -> 58.7 / 0 | +23.2 / -11.7 -> +15.2 / -19.6 | 18.2 / 167 -> 31.1 / 52 |
+| Hide silence 30 s | +26.3 / +12.9 -> +14.5 / +5.9 | 51.0 / 2 -> 57.0 / 0 | +33.2 / -3.8 -> +15.7 / -20.2 | 15.3 / 220 -> 29.4 / 52 |
+
+Loads: base 25-85, new 50-85 (the new runs had the higher loads). Maximised, closed itself ran at 19-27 fps with
+these loads (the spectrum and waterfall at full size; covered by the maximised window they are not drawn - hence the
+negative CPU rises). Not met: the +3 / +6 points (docked the window open with no step at all - 24 h - already costs
++5.6 by TaskDuration, +2.4 CPU: native work, the page's JS is under 1 % in a sampling profile), 57 fps maximised, and
+<= 2 long tasks maximised: a step's frame there is ~40-55 ms of commit (`DoUpdateLayers`, the 2048 x 2492 canvas
+copied to the compositor) at these loads - every step a long task. Only moving the image's layer with CSS (a
+compositor-only transform, the graph's other layers on a canvas of their own) would avoid that copy.
+
+**Smooth LIVE docked** (`t_smooth.py`: the graph canvas read every frame, 40 s at 10 min): new 5.4 / 5.3 / 6.0
+changes a second, the gap between changes median 189 / 209 / 183 ms, max 528 / 504 / 501 ms (load 29-40); the base
+page 6.7-7.0 a second, median 133-152 ms, max 314-356 ms (load 36-38 - its draws between pixel steps moved the
+picture by fractions of a pixel). Rounding the present down hid up to a pixel of the newest data (3.0 a second,
+max gap 1.5 s): rounded up since.
+
+**The picture** (`t_pic.py`): in LIVE, the draw at the last step's present (A) against a draw from scratch at the
+same present - the composition dropped (B) - and against the old drawing (C: `bhGlBlit` off), pixel for pixel; at
+30 s / 2 min / 10 min / 1 h / 24 h with Hide silence off and on, across answers arriving, another lane selected, a
+resize, Bearing colours switched and back. A = B in every check: docked 1600 39 of 39, maximised 2560 dpr 2 27 of 27
+(and 21 of 21 earlier), phone 412 dpr 2.625 21 of 21 (no tolerance needed; a repeat draw identical too). Against C
+(the old turned `drawImage`): differences in up to 23069 px maximised, 99 % of them a pixel taking the colour of a
+neighbour - a cell edge that falls on exactly half a pixel rounds the other way - and the image's newest column's
+antialiased edge (<= 26 of 255). The composition's first version, anchored to the present, failed A = B in 14 of 39
+checks maximised (cell edges one pixel apart): anchored to the image since.
+
+**One-off stalls** (`t_stall.py`, maximised 2560 x 1440 dpr 2, the longest task from the action to 6-15 s after it,
+median of 3 runs, base -> new, load 55-73): opening the window 135 -> 153 ms; 30 days 91 -> 80; All 125 -> 92; Hide
+silence on 132 -> 97, off 119 -> 81; another lane 137 -> 94; a drag into the past 118 -> 117; play 138 -> 127; play
+with `bearing_audio` failing (a network error) 138 -> 124 - 4 requests in 15 s on both pages, no storm, the clock
+plays on -; a reconnect 145 -> 115. At these loads every frame of the maximised window that changes the graph is a
+long task (the commit above), on both pages; the count of long tasks after each action fell to a third. Opening
+the window: its first frame (a ResizeObserver callback's draw ~59 ms and the commit ~62 ms) - with the composition
+made in it, not cut.
+
+**The receiver A/B** (TEST builds of 29a372d0 (A) and 06ad8efa (B), each with its own page, the user's settings, a
+fresh copy of the store each start, the fake heimdall; A B A B A B, 2 min with no page and 2 min with a page in LIVE
+maximised; CPU of the receiver's threads from /proc, the feed's inter-arrival at a raw WebSocket client):
+CPU no page A 40.4 / 42.4 / 40.2 % (load 41-64), B 41.9 / 42.8 / 39.7 % (load 48-67); with a page A 41.6 / 43.0 /
+41.7 %, B 42.9 / 42.7 / 43.4 % (load 46-73); the main thread ~30 %, `baud-dsp` ~11 %, `bhist-store` 0.1-0.2 %.
+The feed: spectrum frames median 50.0 ms, p99 55-60, max 59-81 ms; audio median 40.0 ms, p99 45-61, max 50-73 ms;
+the DoA frames 200 ms, p99 206-212 - alike on A and B (B's audio p99 55-60 ms in the rounds with load 50-73). The
+receiver neither costs more nor stalls the feed: the stalls the user saw are the page's main thread.
+
+**Not tested**: a real browser with a GPU canvas; the user's own machine; the Wideband / sweep / independent modes
+in LIVE; a recording replay (File) with the composition (it draws through the same `bhGlBlit`).
