@@ -47476,11 +47476,13 @@ function bhDrawSoon(live) {   // once per frame however often the pointer moves
 }
 // --- the governor (TL2-PERF): a LIVE step never takes more than about BH_GOV_SHARE of the main thread --------------
 // What a step costs is measured where the browser does it: from the step's frame callback to a message posted from it
-// (the frame's own work - the canvas' raster, its copy to the compositor - comes before that message), less the same
-// span of a frame without a step (a probe, at most every BH_GOV_PROBE ms); a running mean of each. The steps are then
-// at least cost / BH_GOV_SHARE apart (bhGovOk; at most BH_GOV_MAXGAP): a slow machine or a huge canvas gets fewer
-// steps, never a starved audio feed. A step also waits while a long task (> 50 ms) ended less than BH_GOV_LT ms ago
-// (the main thread is behind - the audio's and the spectrum's messages first), never more than a second past its gap
+// (the frame's own work - the canvas' raster, its copy to the compositor - comes before that message); a running mean.
+// The whole span is counted, the frame's other work with it (less than that a frame without a step costs - bhGov.base,
+// a probe now and then - read too low on a loaded machine: the canvas' copy to the compositor of a 2048 x 2492 canvas
+// is in the frame's commit). The steps are at least cost / BH_GOV_SHARE apart (bhGovOk; at most BH_GOV_MAXGAP): a slow
+// machine or a huge canvas gets fewer steps, never a starved audio feed. A step also waits while a long task (> 50 ms)
+// ended less than BH_GOV_LT ms ago (the main thread is behind - the audio's and the spectrum's messages first), never
+// more than a second past its gap
 const BH_GOV_SHARE = 0.08, BH_GOV_MAXGAP = 5000, BH_GOV_PROBE = 1000, BH_GOV_LT = 120, BH_GOV_LATE = 12;
 const bhGovMc = typeof MessageChannel === 'function' ? new MessageChannel() : null, bhGovQ = [];
 if (bhGovMc) bhGovMc.port1.onmessage = () => {
@@ -47489,7 +47491,7 @@ if (bhGovMc) bhGovMc.port1.onmessage = () => {
   const span = performance.now() - q.t0, a = 0.2;
   if (q.step) { bhGov.cost = bhGov.nw ? bhGov.cost + a * (span - bhGov.cost) : span; bhGov.nw++; }
   else { bhGov.base = bhGov.nb ? bhGov.base + a * (span - bhGov.base) : span; bhGov.nb++; }
-  const c = Math.max(bhGov.js, bhGov.cost - bhGov.base);
+  const c = Math.max(bhGov.js, bhGov.cost);
   bhGov.gap = Math.min(BH_GOV_MAXGAP, c / BH_GOV_SHARE);
 };
 function bhGovSpan(t0, step) {
