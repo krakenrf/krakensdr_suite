@@ -1052,6 +1052,7 @@ its text in `THIRD_PARTY_NOTICES.md` and in `scripts/collect-licenses.sh`:
 | Folder | What | Licence |
 |---|---|---|
 | `maplibre/` | MapLibre GL JS 5.24.2: `maplibre-gl-csp.js`, `maplibre-gl-csp-worker.js` (the worker by URL, not from a blob), `maplibre-gl.css` | BSD-3-Clause; bundles BSD-2 / BSD-3 / ISC / MIT / 0BSD code (18 packages, each with its notice) |
+| `rtl-text/` | mapbox-gl-rtl-text 0.3.0: `mapbox-gl-rtl-text.js` - MapLibre's plugin for right-to-left scripts (Hebrew and Arabic labels in reading order, Arabic letters joined); given to MapLibre by address, loaded by its worker when such a label is met | BSD-2-Clause; contains ICU code (Unicode licence, text in its `LICENSE.md`) |
 | `versatiles-style/` | VersaTiles Style 9.1.3 (release files of github.com/versatiles-org/versatiles-style): the in-browser style generator, and the sprite sheets the styles used here name | code MIT (c) 2023-2026 yetzt, Michael Kreil; "Iconsets and Rendered Spritemaps: CC0 1.0 Universal" |
 | `brotli/` | `decode.js` of github.com/google/brotli (`js/`), an ES module exporting `BrotliDecode` | MIT (c) the Brotli Authors / Google |
 
