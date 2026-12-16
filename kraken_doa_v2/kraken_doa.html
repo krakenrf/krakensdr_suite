@@ -25355,6 +25355,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     doa_off: ['DoA is off', 'Switch it on in the MUSIC DoA box'],
     not_coherent: ['Needs coherent mode', 'Direction finding needs the tuners as one array: Mode in the top bar'],
   };
+  // (a receiver from before Bearing every - no rdf.gate: these tips without it)
+  const RDF_STATE_NO_GATE = {
+    slow: 'Below 7 km/h the GPS course is unreliable - no heading (a compass gives one)',
+    static: 'The lobe is shown; drive with GPS (Station Information) to build a heat map'};
   // one map's heat-map status (records, next gate, estimate)
   function rdfMapLine(name, col, key, live) {
     const G = rdfGrids[key], e = G && G.m.est;
@@ -25582,7 +25586,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     let h = '';
     if (!vs.length) h = '<span class="w" title="It needs DoA on, the coherent mode and a signal in the VFO">No DoA results yet</span>';
     else if (!rdfStatus.on) h = '<span class="w" title="The lobes are shown; no heat map is built until Collect is ticked">Not collecting</span>';
-    else if (RDF_STATE[rdfStatus.state]) h = `<span class="w" title="${digEsc(RDF_STATE[rdfStatus.state][1])}">${digEsc(RDF_STATE[rdfStatus.state][0])}</span>`;
+    else if (RDF_STATE[rdfStatus.state]) {
+      const st = RDF_STATE[rdfStatus.state], tip = !rdfStatus.gate && RDF_STATE_NO_GATE[rdfStatus.state] || st[1];
+      h = `<span class="w" title="${digEsc(tip)}">${digEsc(st[0])}</span>`;
+    }
     if (tsel === '') {
       for (const id of rdfSelIds()) h += (h ? '<br>' : '') + rdfMapLine('D' + id, getDecimatorColor(id), rdfGk(id, ''), vs.find(x => x.id === id));
     } else if (tsel !== '*') {
