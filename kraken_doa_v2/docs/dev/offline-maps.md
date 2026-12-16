@@ -1027,9 +1027,9 @@ this (so equal areas have equal lists).
   Allowed for raster sets too.
 - `GET /vendor/<path>` - the vendored libraries (section 9.6): a file under
   the cwd-relative folder `web_vendor/`. The path: 1 - 4 segments of
-  `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, the last ending `.js`, `.mjs`, `.css`,
-  `.json` or `.txt` (anything else, a `%`, a `..`: 404 without looking at
-  the disk). Behind the Host check like the page itself; no token, no
+  `[A-Za-z0-9][A-Za-z0-9._@-]{0,63}` (the `@` for `icons@2x.png`), the last
+  ending `.js`, `.mjs`, `.css`, `.json`, `.png` or `.txt` (anything else, a
+  `%`, a `..`: 404 without looking at the disk). Behind the Host check like the page itself; no token, no
   `X-Kraken-Offmap` (a `<script>` and a worker can't send them, and the
   files are public code). `Content-Type` by extension, `nosniff`,
   `Cache-Control: no-cache` with an `ETag` (size + time) and 304; a query
@@ -1038,7 +1038,7 @@ this (so equal areas have equal lists).
 
 ### 9.6 Vendored libraries (licence rule: `docs/dev/licensing.md`)
 
-`kraken_doa_v2/web_vendor/` (served as `/vendor/`; in the Dockerfile
+`kraken_doa_v2/web_vendor/` (2.8 MB; served as `/vendor/`; in the Dockerfile
 `COPY`, `docker/entrypoint.sh` `link_files`, `.dockerignore`, the Windows
 package), each folder with its `LICENSE` texts, every one with a row and
 its text in `THIRD_PARTY_NOTICES.md` and in `scripts/collect-licenses.sh`:
