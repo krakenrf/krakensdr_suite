@@ -34,6 +34,7 @@
 // fails one. A few seconds (60 000 steps a run; the steps as an argument).
 // Build and run (from kraken_doa_v2):
 //   g++ -std=c++20 -O2 -Iinclude -o /tmp/auto_lead_test tools/auto_lead_test.cpp && /tmp/auto_lead_test
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
