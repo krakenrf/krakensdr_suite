@@ -5894,7 +5894,7 @@ let mapLayOn = false, mapLayRO = null;
 // the rest is what was last applied to it and the tiles' bookkeeping. Up here: mapDrawNow, mapLayerKey
 // and mapLayHtml read it, and they can run before that section is evaluated
 const vec = {lib: '', why: '', map: null, el: null, ready: false, lost: 0, relost: 0, sid: '', gen: '', theme: '', w: 0, h: 0, dpr: 0, max: -1,
-             shown: false, prev: null, parkT: 0, missing: new Set(), retry: new Map(), retryT: 0, refreshT: 0, refreshAt: 0, done: -1,
+             shown: false, cam: '', prev: null, parkT: 0, missing: new Set(), retry: new Map(), retryT: 0, refreshT: 0, refreshAt: 0, done: -1,
              okAt: 0, errAt: 0, errWhy: '', errs: 0, lastErr: '', cells: new Map(), tiles: 0, frames: 0, frameMs: 0, made: 0};
 const VEC_NONE = 'not in the saved map';   // a tile none of the set's areas holds (vecTileLoad's refusal)
 // 🚗 drive mode (see 🚗 DRIVE MODE): on; what entering changed in memory and leaving puts back -
@@ -26629,7 +26629,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       vecFail('The vector map could not start in this browser (' + String(e && e.message || e).slice(0, 120) + ') - pick another base map');
       return false;
     }
-    vec.map = m; vec.ready = false; vec.lost = 0; vec.made = Date.now();
+    vec.map = m; vec.ready = false; vec.lost = 0; vec.made = Date.now(); vec.cam = '';
     vec.w = mapW; vec.h = mapH; vec.dpr = mapDpr;
     const cv = m.getCanvas();
     cv.removeAttribute('tabindex');
@@ -26649,7 +26649,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // draws its own grid meanwhile; MapLibre restores it (its handler allows that) - not back in 5 s:
     // the map is made again, and after the third time in a page the row says it can't be shown
     m.on('webglcontextlost', () => { if (vec.map !== m) return; vec.lost = Date.now(); mapDraw(); setTimeout(vecLostCheck, 5000); });
-    m.on('webglcontextrestored', () => { if (vec.map !== m) return; vec.lost = 0; mapDraw(); });
+    m.on('webglcontextrestored', () => { if (vec.map !== m) return; vec.lost = 0; vec.cam = ''; mapDraw(); });
     return true;
   }
   function vecLostCheck() {
@@ -26663,7 +26663,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     clearTimeout(vec.parkT); clearTimeout(vec.retryT);
     vec.parkT = vec.retryT = 0;
     if (vec.map) { const m = vec.map; vec.map = null; try { m.remove(); } catch (e) {} }
-    vec.ready = false; vec.lost = 0; vec.sid = ''; vec.gen = ''; vec.theme = ''; vec.w = vec.h = vec.dpr = 0; vec.max = -1; vec.done = -1;
+    vec.ready = false; vec.lost = 0; vec.sid = ''; vec.gen = ''; vec.theme = ''; vec.w = vec.h = vec.dpr = 0; vec.max = -1; vec.done = -1; vec.cam = '';
     vec.missing.clear(); vec.retry.clear();
     if (vec.el) vec.el.style.display = 'none';
   }
@@ -26698,8 +26698,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function vecTileUrl(id) { return 'kmapv://' + id + '/{z}/{x}/{y}?v=' + vec.gen; }
   function vecGenOf(S) {
     if (!S) return '';
-    const ar = Array.isArray(S.s.areas) ? S.s.areas : [];
-    return gmHash(JSON.stringify(ar.map(r => r && [r.id, r.created_ms, r.z, r.zmin, r.x0, r.y0, r.x1, r.y1, r.cells])));
+    if (S.vgen === undefined) {   // (once per state: offOnState makes new entries)
+      const ar = Array.isArray(S.s.areas) ? S.s.areas : [];
+      S.vgen = gmHash(JSON.stringify(ar.map(r => r && [r.id, r.created_ms, r.z, r.zmin, r.x0, r.y0, r.x1, r.y1, r.cells])));
+    }
+    return S.vgen;
   }
 
   // --- the frame: in step with the page's ---
@@ -26736,11 +26739,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       vec.w = mapW; vec.h = mapH; vec.dpr = mapDpr;
     }
     if (vec.lost) return false;
-    const ll = mapUnproj(mapState.mx, mapState.my);
-    m.jumpTo({center: [ll[1], ll[0]], zoom: mapState.z - 1});
-    m.redraw();   // (now, in this task: drawn with the page's canvas, not a frame later)
-    vec.frames++;
-    vec.frameMs += performance.now() - t0;
+    // the camera: only when the view (or the size) changed - a frame of the page's for its overlays
+    // alone (the DoA data redraws the map twice a second) leaves MapLibre's last picture, which is
+    // the same view, on its canvas; MapLibre draws by itself only when its tiles or style change
+    const cam = mapState.z + ' ' + mapState.mx + ' ' + mapState.my + ' ' + mapW + ' ' + mapH + ' ' + mapDpr;
+    if (cam !== vec.cam || !vec.ready) {
+      const ll = mapUnproj(mapState.mx, mapState.my);
+      m.jumpTo({center: [ll[1], ll[0]], zoom: mapState.z - 1});
+      m.redraw();   // (now, in this task: drawn with the page's canvas, not a frame later)
+      vec.cam = cam;
+      vec.frames++;
+      vec.frameMs += performance.now() - t0;
+    }
     if (!vec.ready) return false;
     offTileOkAt = Date.now();   // (the rings' colour follows the map's: mapRings)
     return true;
