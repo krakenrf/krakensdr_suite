@@ -254,10 +254,10 @@ bool gain_equal(double a, double b) {
 // antennas'. heimdall's PhaseCompensatorState: 0 WAITING_LAG, 1 MEASURING,
 // 2 APPLYING, 3 VERIFYING, 4 CONVERGED, 5 WAITING_STABILITY (after a retune:
 // identity compensation, noise off - the spectrum is fine), 6 MEASURING_PER_BIN.
-// KerberosSDR manual mode parks with a low state and never calibrates by
+// KerberosSDR / manual calibration mode parks with a low state and never calibrates by
 // itself: only the noise source counts there (as the continuous scanner)
 bool phase_calibrating() {
-    if (server_kerberos_mode.load(std::memory_order_relaxed)) return false;
+    if (server_manual_calibration()) return false;
     const uint32_t ph = scanner_manager.getPhaseState();
     return ph <= 3 || ph == 6;
 }
@@ -559,9 +559,9 @@ void Scan::tick() {
 // Coherent mode: while it searches, heimdall's retunes don't recalibrate
 // (hold_calibration - a calibration per band cost ~3.5 s); a lock releases
 // the hold and the calibration starts at once (the user's call 2026-10-22).
-// Not in KerberosSDR manual mode (no automatic calibrations to hold)
+// Not with manual calibration (KerberosSDR, manual mode) (no automatic calibrations to hold)
 void Scan::hold() {
-    if (!coherent() || server_kerberos_mode.load(std::memory_order_relaxed)) return;
+    if (!coherent() || server_manual_calibration()) return;
     const int64_t now = now_ms();
     if (st_ != LISTEN) {
         if (!holding_ || now - hold_sent_ >= HOLD_RENEW_MS) {
@@ -948,7 +948,7 @@ void Scan::lock(int entry, int slot) {
     // right after a retune in coherent mode heimdall sits in its cooldown
     // (held): the release starts the calibration - muted until it has run,
     // instead of a moment of audio cut off by the noise source
-    l.cal_wait = coherent() && !server_kerberos_mode.load(std::memory_order_relaxed) &&
+    l.cal_wait = coherent() && !server_manual_calibration() &&
                  scanner_manager.getPhaseState() == 5;   // WAITING_FOR_STABILITY
     l.heard = !l.cal_wait;
     l.db = level_[entry];

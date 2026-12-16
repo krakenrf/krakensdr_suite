@@ -2985,7 +2985,7 @@ double coh_rf(const Inst& i) {
 }
 
 bool exc_calibrated() {
-    if (server_kerberos_mode.load(std::memory_order_relaxed)) return true;
+    if (server_manual_calibration()) return true;
     return (scanner_manager.getPhaseState() & 0xFF) == 4 && !scanner_manager.isNoiseSourceActive();
 }
 

@@ -330,6 +330,9 @@ void DataReceiver::data_receiver_thread() {
                 // every downstream phase-state comparison keeps working.
                 server_kerberos_mode.store((phase_comp_state & 0x100u) != 0, std::memory_order_relaxed);
                 server_cal_stale.store((phase_comp_state & 0x200u) != 0, std::memory_order_relaxed);
+                // bit 14: heimdall's manual calibration mode (calibrates only
+                // when asked; the stale bit 9 applies there too)
+                server_manual_cal.store((phase_comp_state & 0x4000u) != 0, std::memory_order_relaxed);
                 // Bits 10 / 11 / 13: heimdall's operating mode (wideband scan /
                 // independent / sweep - sweep comes with 0x800, so a client
                 // that doesn't know it sees independent tuners), acted on after
