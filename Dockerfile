@@ -152,6 +152,9 @@ COPY --from=build /src/kraken_doa_v2/kraken_doa \
                   /src/kraken_doa_v2/array_calculator.html \
                   /src/kraken_doa_v2/opus-decoder.min.js \
                   /src/kraken_doa_v2/sigclass.mode[l] kraken_doa_v2/
+# the vendored map libraries served as /vendor/ (MapLibre GL JS, VersaTiles
+# Style, Brotli's decoder; kraken_doa_v2/docs/dev/offline-maps.md 9.6)
+COPY --from=build /src/kraken_doa_v2/web_vendor/ kraken_doa_v2/web_vendor/
 # decoder plugins (built ones: plugins/<id>/build/decoder); kraken_doa finds
 # them through KRAKEN_PLUGIN_DIR (entrypoint)
 COPY --from=build /src/kraken_doa_v2/plugins/ kraken_doa_v2/plugins/
