@@ -128,7 +128,8 @@ struct OsnmaState {
     bool authenticated = false;           // a satellite's navigation data in use is authenticated now
     int sv_auth = 0;                      // ... how many (the decoders' verdicts, a fact)
     int64_t last_sf = -1;                 // the engine's newest processed sub-frame (GST)
-    // the decoders' verdicts: PRN -> (auth +1 / 0 / -1, the Host time it was given)
+    // the decoders' verdicts: PRN -> (auth +1 / 0 / -1, or 2 = re-verifying a new data set after an
+    // authenticated one - not authenticated; the Host time it was given)
     std::map<int, std::pair<int, double>> sat_auth;
     // osnma_tick's bookkeeping for the "absent" sign and the held findings
     int64_t sf_prev = -1;

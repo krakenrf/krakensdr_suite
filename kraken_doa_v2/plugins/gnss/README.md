@@ -1091,6 +1091,33 @@ the I/NAV decoder, `osnma.cpp` / `crypto.cpp` the authentication.
     broadcast (the flag used to stay set: the chain-revocation, key-revocation
     and alert vectors kept 24-25 satellites "authenticated"); two failed tags
     in a row mark it FAILED
+  - **A new data set** (a new IODnav, every 10 min or so): the satellite's
+    new ephemeris / clock is in use at once and is NOT authenticated until
+    tags over it verify. The tags come in the sub-frame after the new words
+    are complete and their TESLA key one sub-frame later (the OSNMA SIS
+    ICD: a sub-frame's tags are checked with the next sub-frame's key), so
+    ~65-95 s; the roof measured ~95 s, the key-window capture 93-94 s. Meanwhile
+    the satellite reads "re-verifying new navigation data (IODnav n was
+    authenticated) - in use, not authenticated yet" in its table row and
+    is counted apart in the status: "2 satellite(s) authenticated, 4
+    re-verifying new navigation data · PKID 2, chain 1" (before, the count
+    simply fell to 1-2 every 10 min and looked like a loss). It stays in
+    the fix as any satellite does: OSNMA never removes a satellite from
+    the fix, and nothing unauthenticated is shown authenticated. Not
+    verified within 4 min: plainly not authenticated, logged ("new
+    navigation data, IODnav n, not authenticated within 4 min (IODnav m
+    was) - in use, unauthenticated")
+  - **The log** says each change of a satellite's state: the first "OSNMA
+    authenticated"; "authentication lapsed, IODnav n unchanged, for 30 s"
+    (the same data no longer covered by a verified tag in 3 min, or the
+    status no longer allows it - a lapse shorter than 30 s, e.g. a page or
+    two lost to a calibration burst, isn't logged); "authenticated again
+    ... after N s without" (always, after a logged lapse); and the routine
+    re-authentication after new data ("authenticated again (ADKD 0,
+    IODnav n: new navigation data, verified 94 s after it came)") at most
+    once per satellite per 10 min. The tag counts are their own fact,
+    "OSNMA tags: N verified, M failed" (shown once a tag is checked; a
+    failed one is also a spoofing finding)
   - **Spoofing findings**: a failed tag / key / MACSEQ, keys that disagree, a
     DSM-KROOT or DSM-PKR that fails verification - weight 3, every one (genuine
     broadcasts gave none in ~430,000 tags - *Tests*, real data), held 45 s (DSM
@@ -1193,6 +1220,19 @@ the I/NAV decoder, `osnma.cpp` / `crypto.cpp` the authentication.
       calibration bursts: the field measured it on this roof with no
       dropped input and 10 satellites in the fix (the orchestrator's field
       run, 2026-12-15).
+    - Live, the 00:00 GST window of 2026-12-16 (the roof, coherent mode,
+      build f68d3719, the receiver running when the window opened): DSM-PKR
+      6 / 10 / 12 of 13 blocks at 00:01 / 00:02 / 00:04:00, the key
+      verified at 00:04:19 - one clean pass, 4 min 19 s - and the DSM-KROOT
+      (DSM ID 4) with the chain at 00:04:49. Authenticated at 00:04:49-50:
+      E31, E23, E33, E19, E26 (E33 sent no OSNMA: other satellites' tags
+      cover its data); E07 at 00:07:19 (ADKD 12, the slow MAC), E29 at
+      00:17:50; the next DSM-KROOT (ID 5) at 00:09:19. 7 satellites sent
+      OSNMA (E07 E16 E19 E23 E26 E29 E31), 12 calibration bursts, no tag
+      failed all hour. The count fell to 1-2 at 00:10:46, 00:20:47 and
+      00:30:46 and came back ~95 s later: new data sets (IODnav) being
+      verified, not a loss (E23 and E33, keeping theirs, stayed
+      authenticated) - the status now says so (*A new data set*, above).
   - **Time source** (`osnma_cold_start`): OSNMA needs a coarse receiver time
     within 15 s to stop replay. Live, that is the PC clock (NTP; `pc_clock`).
     Playing a recording, the wall clock is not the scene time - set

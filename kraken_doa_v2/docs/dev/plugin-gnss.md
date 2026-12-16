@@ -831,6 +831,12 @@ to the other files in this folder (index: `README.md` here, or the table in
   osnma_sf`): without a key, the next DSM-PKR window (30 min every 6 h from
   00:00 GST, [SIS] 5.4) and the time left. `sends_osnma(ctx, prn)` /
   `osnma_needs_data(ctx)` (nav_inav.hpp) are for the receiver's slot choice.
+  A new IODnav after an authenticated one is "re-verifying" (`Inav::rev_`,
+  `sat_auth` value 2, REVERIFY_S 240 s; counted apart in the fact, never as
+  authenticated; ~95 s per data set on the roof), and the log carries every
+  state change after the first (a lapse with the same data after
+  LAPSE_LOG_S 30 s, its return always, routine re-authentication once per
+  10 min per satellite).
   A verified public key doesn't survive a process restart: the SDK has no
   state store (README *Limits*, a possible host feature)
 - Generator `tools/gnss_gen.cpp` (+ `gen_<sys>.hpp`, one translation unit
