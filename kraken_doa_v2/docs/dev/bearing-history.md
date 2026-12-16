@@ -92,9 +92,14 @@ then:
 - Flags per frame / second: F_POS, F_NORTH (heading known), F_STATIC,
   F_COMPASS, F_HDG_OK (the heading is good enough for the heat map:
   rdf_mapper's gates - a static location, a compass turning <= 30 deg/s, a
-  GPS course at >= 2 m/s turning <= 8 deg/s), F_SANDBOX (a playback's).
+  GPS course at >= 2 m/s turning <= 8 deg/s), F_SANDBOX (a playback's),
+  F_MANUAL (64, 2026-12-17: the heading was a GPS station's typed one -
+  `GPS_HEADING:`, *mobile-df.md* "Typed heading on a GPS station": a FIXED
+  heading in the bearing frames' terms - the used heading kind 4, `hf` -
+  on a row whose position is the GPS's; F_HDG_OK only while it stands. A
+  receiver from before reads such a row's heading as a GPS course).
   The bearing sigma as the heat map's: hypot(2, compass 4 | GPS course 1.5
-  + 8 / speed | static 1).
+  + 8 / speed | static or typed 1).
 - `bearing_history.sqlite` (cwd, gitignored - `*.sqlite` already was; WAL;
   `meta` format 3 since 2026-11-25 - 2 before; every table's rows carry `k`,
   the chunk they were written in: "Rotation and archives" below):
@@ -1327,7 +1332,7 @@ impossible.
 
 - **What is kept now** (format 3), per second (`secs`): the lobe as before
   (as recorded: from north by the heading used, relative without one), the
-  heading used (`hdg`, flags F_NORTH / F_COMPASS / F_STATIC), and what every
+  heading used (`hdg`, flags F_NORTH / F_COMPASS / F_STATIC / F_MANUAL), and what every
   source said at the second's last frame: `hg` the GPS course, `hc` the
   compass heading, `hf` the fixed heading (centideg, NULL = that source had
   nothing), `hb` their bits (1 GPS course present, 2 it passes the heat

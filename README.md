@@ -574,8 +574,12 @@ Direction finding needs Coherent mode.
   the front of the vehicle. The DF panel's **Bearing every** sets what
   closes one bearing: a **distance** (empty = automatic, 15-60 m; or 5-1000
   m) for driving, or a **time** (1-3600 s) for a fixed station - a static
-  location with its heading, or a GPS with a compass standing still. A
-  fixed station's heat map shows the direction (a wedge), not a position.
+  location with its heading, or a GPS standing still with a compass or with
+  the array's heading typed in (Station Information → **Heading**, shown for
+  KrakenPi GPS; empty = from the GPS). A typed heading is only true while
+  the array stands: while the GPS says the station moves, no bearings are
+  collected - clear it to drive. A fixed station's heat map shows the
+  direction (a wedge), not a position.
 - **Drive mode.** For direction finding from a vehicle: the **Drive**
   button at the foot of the rail (on a phone: in the sidebar's Panels box),
   or the page's address with `#drive` at the end - bookmark it on the

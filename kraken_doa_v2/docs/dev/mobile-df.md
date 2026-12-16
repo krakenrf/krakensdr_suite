@@ -294,6 +294,144 @@ heatmap should also be plotted for stationary stations."
   - Not tested: the heading sigma of a static location (4 deg) is set by
     code only.
 
+**Typed heading on a GPS station (2026-12-17; `GPS_HEADING:`,
+`station_info.hpp`, `rdfmap::ManualMotion` in `rdf_mapper.hpp`).** Carl,
+after trying the record gate: "For a parked GPS, couldn't we make it so
+that we can still enter a heading manually, and then have that update based
+on a time basis? The use case for this is a user who runs a GPS at a fixed
+location, and knows the heading of the array."
+- The setting: `GPS_HEADING:auto|<deg>` - auto (the default: the GPS's
+  heading, a compass, else the course) or 0 <= deg <= 360 (360 = 0; rounded
+  to 0.1 deg, the applied value echoed; text, -1, 361, NaN, inf, "12abc"
+  refused). True north, clockwise, where ANT0 / the array's front faces - as
+  a static location's heading. Persisted after `STATIC_LOCATION:`, replayed
+  to new pages, a debug playback's change not written (the settings
+  sandbox). It applies only while the location source is GPS and is kept
+  across a switch to Static and back. `StationInfo::resolve()`: the fix's
+  position / speed / time, the typed heading (`heading_valid`,
+  `from_compass` false, `manual_heading` true) - over a compass and the
+  course; a playback's station override still wins.
+  `heading_source_str()` = `Manual`. The 8081 `DOA_value.html` line, the
+  DoA CSV / SQLite and the web mapper's record keep their layout: the typed
+  heading falls into the GPS heading column with sensor `GPS`
+  (`capture_doa_record` - a static location's goes there too). Status:
+  `system_status.station.gps_heading` ("auto" or the number; the page shows
+  the field only when the key is there); `system_status.gps` stays the GPS's
+  own; `rdf.station.src` = `manual`; the bearing history's `hdg.used` =
+  `fixed` (`hdg.fixed` the typed heading, `gps` / `compass` the GPS's own
+  beside it); the AI view's station gets `heading_source`.
+- "static" meant two things before - the POSITION is fixed and the HEADING
+  is typed. A typed heading on GPS is position live, heading typed. Every
+  reader, and which of the two it means:
+
+  | Reader | Means | With a typed GPS heading |
+  |---|---|---|
+  | rdf_mapper `Fix::fixed`, `fix_at` (holds the last fix) | position | static only; `Fix::manual` new: the typed heading is not interpolated between fixes and has no turn rate |
+  | rdf_mapper `gps_course`, `held`, `slow`, yaw limits | heading | not a GPS course: not held, never slow, the compass's yaw limit (its yaw is 0) |
+  | rdf_mapper `hs` (frame heading sigma) | heading | 4 deg, as a static location's |
+  | rdf_mapper `static` (distance mode refuses) | position | static only: a typed GPS heading is used in distance mode too (GPS jitter: below) |
+  | rdf_mapper `cal_state` (array calibration) | heading / standing | a known heading; `moving` (> 1 m/s) stays |
+  | `array_cal::add(... heading_fixed ...)` | heading | `fixed \|\| manual`: a change of the typed heading starts the collection over (call site only; `array_cal.cpp` unchanged) |
+  | rdf `station.src` | heading source | `manual` (a page from before takes it as `gps`) |
+  | rdf_mapper restart on a static move / turn | position + heading | unchanged for static; a typed heading changed or auto <-> typed: every open window starts over in BOTH gate modes, frames from before it are left out (`restart_ms`) |
+  | bearing history `F_STATIC`, the second's `static` | position | static only; new `F_MANUAL` (64): the row's heading was typed |
+  | bearing history used heading / `hf` / `hdgs.fixed` / `hdg.used` | heading | `fixed` (frame 4) - the typed heading; `hg` / `hc` the GPS's own beside |
+  | bearing history `F_HDG_OK` | heading | while the station stands (not in a moving stretch) |
+  | bearing history row sigma | heading | 1 deg, as a static location's there |
+  | `doa_logger.cpp` 81-83, 8081, CSV export of a second | heading | GPS column, sensor GPS (no change) |
+  | `message_builders.cpp` 718 | heading | `Manual` |
+  | `recorder.cpp` station / track | position: GPS | unchanged: the track (the typed heading in its heading column); a playback of it takes that heading as a GPS course (dashed when slow) - not marked as typed |
+  | `web_mapper.cpp` | position gpsd, heading typed | unchanged; a heading the cloud pushes back is still ignored for a GPS station |
+  | `voice2text.cpp`, `ai_mcp.cpp` compass bearings | heading | use it (no change) |
+  | incidents, map builder, playback test-signal position | position | no change |
+  | page `mapStaticSource()` (drag / turn the station, Set station here asks) | position | GPS: unchanged |
+  | page heading tick (`src !== 'static'`) | heading | drawn (the typed heading) |
+  | page `rdfStaticCompass` (a talker's bearing after its lobe is gone), `bhFixedHdg` | heading | static or manual |
+  | page `rgBsd` (range from signal strength) | heading | 4 deg, as a compass |
+  | page range origin (`rgFits`, `skey`), one-place fallback | position | GPS: unchanged |
+  | page GPS badge, drive mode's digits | heading | "(typed)"; the digits' tip names the typed heading |
+- While the station moves (the HARM bound: a typed heading is only true
+  while the array stands): `ManualMotion`, fed every GPS fix (its time =
+  receive - FIX_LATENCY, the reported speed). A fix at >= 2.0 m/s
+  (`MANUAL_MOVING_MPS` = MIN_SPEED_MPS, where the GPS course takes over)
+  starts a moving stretch from the fix BEFORE it; 5 s
+  (`MANUAL_STILL_S`) of fixes below 1.0 m/s (`MANUAL_STILL_MPS`) in a row
+  end it. A frame whose time lies in a stretch enters no map (state
+  `manual_moving`, the live lobe dashed, drive mode no bearing from north -
+  the relative one stays); the start drops every open window. The state is
+  the station's while it moves, frames or not. A typed-heading frame waits
+  (`SVfo::held`) until a fix at or after its time is known, and in time
+  mode no window closes before that fix (`ManualMotion::bound`): without
+  the wait a frame from the second before the GPS reported the speed could
+  already be in a record (t_manual: 51 of 6500 records in 60 scenes). The
+  cost: a record of a typed-heading station comes up to one fix interval +
+  its latency later (~1.5 s).
+  The envelope (assumed - no parked gpsd log was at hand): a receiver's
+  reported speed is its Doppler speed, not the position's change (a 30 m
+  position jump does not show in it); parked: Rayleigh with sigma 0.05-0.25
+  m/s per axis (typically < 0.5 m/s) and 1 % of fixes a spike of 1.0-1.8
+  m/s. Measured on it (t_manual, below, seed 20261217): 0 stretches in 200
+  receiver-hours; a vehicle pulling away at 1-3 m/s^2 is caught 1.85 s
+  (median; p95 2.8 s, max 3.4 s) after it starts, at 0.5-1 m/s^2 3.5 s
+  (max 5.6 s), having driven 3.6 m (median; max 8.0 m) - and the frames of
+  those seconds are left out too (the stretch reaches back to the fix
+  before; 1,219 of 1.49 M frames taken at 0-3 m/s while pulling away or
+  stopping did get into records, none at >= 3 m/s). Beyond the envelope
+  (spikes up to 3 m/s in 1 % of fixes): ~17 pauses an hour, each >= 5 s with its
+  open window dropped - fewer records, never a wrong one. A GPS that
+  reports no speed never pauses (the tip says to clear the heading to
+  drive).
+- GPS jitter, distance mode: a typed heading uses every standing frame,
+  like a compass, so parked jitter passes small fixed distances (t_manual,
+  records per hour, sigma 3 / 5 / 10 m + 2 % 30 m jumps): automatic 0 / 0 /
+  12, 5 m 1732 / 3090 / 5342, 15 m 177 / 382 / 1700, 30 m 43 / 66 / 348, 60
+  m 0 / 0 / 1 - as with a compass (the numbers above). The
+  distance tip says so and names time; the Heading field's tip says the
+  heat map wants Bearing every: time. With time and the jitter inside
+  `ONE_PLACE_M` the map says "one place: a direction only".
+- Page (Station Information): a row "Heading" (number field + °,
+  placeholder `GPS` = empty = from the GPS) after the static fields, shown
+  only while Location is KrakenPi GPS and the status has
+  `station.gps_heading` (an older receiver: hidden, nothing sent). Enter /
+  blur sends `GPS_HEADING:<v>` or `GPS_HEADING:auto`; the field redraws from
+  the status (no optimistic update; not a heading: back to the receiver's).
+  The GPS details show "Heading N° (typed)" while one is set. RDF texts:
+  `manual_moving` "Moving: the typed heading is paused" + how to drive;
+  `slow` / `no_heading` name the typed heading (Station Information) - only
+  for a receiver that has it (`RDF_STATE_NO_TYPED`, `rdfStateTxt`); the
+  Bearing every / distance tips name it. A page from before on a new
+  receiver: `src` "manual" counts as GPS there (no text for
+  `manual_moving`: the panel shows the bearings only).
+- Tests (scratch, job 438fcc9a brief 2, `w1/`): `gt/t_manual.cpp` -
+  randomized, ManualMotion + a transcription of the sampler's use of it
+  with the real `rdf::Gate` (time / distance, VFO frames in order, talker
+  frames up to 6.3 s late in any order): the parked envelope (0 stretches),
+  pull-away detection, no record frame in a stretch or taken at >= 3 m/s,
+  records resume after every stretch, distance-mode jitter; 200 scenes /
+  seed 20261217: 1.49 M frames, 22,595 records, 0 failures.
+  `gt/mut_manual.py`: 10 header mutants (thresholds, the stretch's start,
+  the still count, forgotten stretches, no hold, no bound) - 10 / 10 caught
+  (seed 77). End to end (`e2e/t_manual_e2e.py`, the TEST build + fake
+  heimdall + fake gpsd with the speed envelope): p1 parked sigma 5 m,
+  typed = the array's heading, time 5 s - 8 records in 42 s, all on the
+  true bearing, one place, src manual / Manual; auto there: slow, nothing
+  recorded; p2 drive off at 6 m/s for 14 s and stop - no record within 5 s
+  of the drive, records only at the start or 90 m on, `manual_moving` and
+  0 frames in the open window while moving, records 7.7 s after the stop;
+  p2b a 40 s window open when it drives off: dropped, no record mixes the
+  places; p3 typed -> typed, typed -> auto (compass), auto -> typed (time)
+  and typed -> typed (distance): the open window starts over, the record
+  after it on the new heading's bearing; p4 compass + typed: typed wins,
+  cleared: the compass; p5 no fix: `no_fix`, nothing recorded; p6
+  persisted, replayed, after a restart, 0.1 deg, 360 = 0, eight invalid
+  forms refused, kept across Static and back; p7 the 8081 line (heading 30
+  in the GPS column, sensor GPS), the bearing history (`hdg.used` fixed,
+  rows F_MANUAL + F_HDG_OK, not F_STATIC), the AI view. Mutants of the
+  receiver (`man_mut_apply.py`, `run_man_mut.sh`): see the job's report.
+  Page (`e2e/t_manual_page.py`): the row and its sends, the panel's one
+  place and moving texts, drive mode, a page from before on this receiver
+  and this page on a receiver from before.
+
 **Drive mode (2026-11-18, *drive-mode.md*):** the page's second face for
 DF from a vehicle - the map full-window and one big bearing readout of the
 selected VFO, taken from this status: its `peak` (compass), `peak -
