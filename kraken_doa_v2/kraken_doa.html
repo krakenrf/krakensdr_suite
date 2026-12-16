@@ -26615,7 +26615,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     const el = vec.el;
     el.style.display = '';
-    vec.sid = L.saved; vec.gen = vecGenOf(offSets.get(L.saved)); vec.theme = vecTheme(); vec.max = L.max; vec.done = -1;
+    vec.sid = L.saved; vec.gen = vecGenOf(offSets.get(L.saved)); vec.theme = vecTheme(); vec.max = L.max; vec.done = vecDoneOf(offSets.get(L.saved));
     const ll = mapUnproj(mapState.mx, mapState.my);
     let m = null;
     try {
@@ -26721,7 +26721,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // changed: the tiles' new address (they reload in place)
     const th = vecTheme(), gen = vecGenOf(offSets.get(L.saved));
     if (vec.sid !== L.saved || vec.theme !== th || vec.max !== L.max) {
-      vec.sid = L.saved; vec.theme = th; vec.max = L.max; vec.gen = gen; vec.done = -1;
+      vec.sid = L.saved; vec.theme = th; vec.max = L.max; vec.gen = gen; vec.done = vecDoneOf(offSets.get(L.saved));
       vec.missing.clear(); vec.retry.clear();
       m.setStyle(vecStyleFor(L, th), {diff: true});
     } else if (vec.gen !== gen) {
@@ -26877,12 +26877,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!vec.map || !vec.sid) return;
     const S = offSets.get(vec.sid);
     if (!S) { mapDraw(); return; }
-    let d = 0;
-    for (const r of (Array.isArray(S.s.areas) ? S.s.areas : [])) d += offI(r && r.done);
-    const grew = vec.done >= 0 && d > vec.done;
+    // (the count is taken when the set is shown - vecMake / vecFrame -, so the first state after it
+    // counts: two tiles saved at once may come in one state)
+    const d = vecDoneOf(S), grew = d > vec.done;
     vec.done = d;
     if (vecGenOf(S) !== vec.gen) { mapDraw(); return; }
     if (grew) vecRefreshSoon();
+  }
+  function vecDoneOf(S) {   // the set's saved tiles, all its areas
+    let d = 0;
+    for (const r of (S && Array.isArray(S.s.areas) ? S.s.areas : [])) d += offI(r && r.done);
+    return d;
   }
   function vecRefreshSoon() {
     if (vec.refreshT) return;

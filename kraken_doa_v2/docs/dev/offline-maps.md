@@ -1399,7 +1399,9 @@ be asked at all:
   (`vec.missing`).
 - Tiles saved while shown: `vecOnState` (each state) sees the set's done
   count grow and, at most every 2 s, `refreshTiles` for the remembered
-  missing ones. 5xx / no connection: asked again after 2 s, doubling to
+  missing ones. The count to compare with is taken when the set is shown
+  (`vecDoneOf`), not at the next state: tiles saved at once may come in one
+  state (a race `t3_tiles` once caught). 5xx / no connection: asked again after 2 s, doubling to
   60 s while in view (`vecRetryLater`, one timer).
 - The HTTP cache: the receiver sends a tile `private, max-age=300`, a 404
   `no-store`. `?v=` is a hash of the set's areas (id, `created_ms`, zooms,
