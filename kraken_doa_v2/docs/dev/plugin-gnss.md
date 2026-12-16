@@ -712,7 +712,47 @@ to the other files in this folder (index: `README.md` here, or the table in
   +2 / +3 dB relearned at 103 s by the fast check; noise +1.5 / +2 / +3 dB and
   J/N +3 reported at 103 s, unchanged. The outer gate is `step_st_ != 2` (with
   `< 2` the slow state never ran: the first C2 build showed the kind as before). A gain
-  change while an interference is already shown isn't checked
+  change while an interference is already shown isn't checked.
+  The shape gate (GAIN_SHAPE, 2026-12-16): C/N0 only confirms. `shape()`
+  compares the run's windows with the SHAPE_REF 40 before it (SHAPE_REF_N 8
+  at least, else "moved"): any window's envelope line > ENV_LINE or its
+  flatness more than FLAT_SHAPE 0.05 under the reference median; over the
+  run's windows after its first (SHAPE_N 3): the median kurtosis more than
+  max(KURT_SHAPE 1.5, SHAPE_IQR 2 x the reference interquartile) over the
+  reference median, the lowest kurtosis more than max(KURT_LOW 1.0, 2 x
+  (median - lower quartile)) over the reference's lower quartile, or the
+  median mean-over-median power more than max(DUTY_SHAPE 3 dB, 2 x IQR) over
+  its median. Moved = interference (fast check: decided = 1; slow: state
+  2); the gain needs sh == -1. Measured (`w_alarm/tools/shapedist2.py`,
+  `shapelow.py`, GNSS_MON_TRACE): 20-minute tap, 3 windows vs the 40 before:
+  kurtosis median <= +0.68, flatness <= 0.004 under, mean-over-median <=
+  +1.58 dB, line <= 38; lowest kurtosis over the lower quartile: key-window
+  tap (1100 s) p99 +0.41, max +0.80 (its own 3 s of bursts at 110-113 s),
+  200 s tap max +0.37; real gain steps +1..+15 dB (stepcap.py) within those;
+  the generator's pulsed J/N +10: line 16 000, flatness 0.135, kurtosis 4.47.
+  Cause of the regression: the pulsed +10 dB scene's 6 signals lost 2-5 dB
+  and one 24 - the median said "gain" (99a1897f / 5df39dcf); f68d3719 showed
+  "pulsed, J/N +9.9 dB" at 5 s. The gate's one-antenna J/N table (w_gate
+  `--only '^jn1-'`): every cell as on f68d3719 - CW at every J/N 5.0 s, chirp /
+  pulsed -4..+10 dB 5.0 s, noise -4..+10 dB 7.0 s, the clean seeds none; the
+  gate now has an expect row for each of those cells. The gain-step table
+  (`steps_tab.sh`: gain +1 / +1.6 / +2 / +3 / +5.9 / +6 / +10 / +11 / +15 dB,
+  noise +1.5 / +2 / +3 dB over the floor, J/N +3 / +6 / +10) is identical to
+  the build before, line for line. monitor_test's shape cases (its header):
+  gain steps +4..+15 dB must be relearned with no interference event;
+  pulsed, chirp, band-limited noise and random noise bursts at J/N +4..+12
+  dB, one signal losing 10-25 dB (the median says "gain"), must be shown
+  within 3 s and never relearned (random bursts: never relearned - a floor
+  as bursty as they are can't tell them from a gain). The build before
+  failed 32 of 40; the shape gate passes 72 + 80. Mutants
+  (`w_alarm/tools/shape_mutants.sh`, 40 shape cases): the gate off FAIL 31,
+  no line test FAIL 4, FLAT_SHAPE 0.9 FAIL 8, KURT_LOW 50 FAIL 3,
+  SHAPE_REF_N 100 FAIL 8; KURT_LOW 0.6 / 0.3 pass the harness but the
+  key-window tap's own windows (+0.80) would read "moved"; the median
+  kurtosis (KURT_SHAPE 50) and duty (DUTY_SHAPE 50) tests, SHAPE_N 1 and
+  SHAPE_IQR 0 survive the 40 shape cases - kept as the principle's
+  statistics, each measured on real data above (`shape_mut2.sh` runs them on
+  the full 152)
 - The C/N0-collapse verdict (spoof.cpp jam_, 2026-12-16; README *Jamming
   detection*). The median drop needs COLL_MIN_N 4 tracked signals, and the
   remark without interference COLL_HOLD_S 4 s (the roof Pi's G1 run, 3

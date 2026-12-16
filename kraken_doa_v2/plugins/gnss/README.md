@@ -1523,6 +1523,17 @@ floor is learned anew and nothing is shown: "Band power up 15.7 dB, but
 C/N0 down only 0.3 dB (median of 16 signals; interference that strong
 would cost them 15.7): the receiver's gain changed - its noise floor
 learned anew". A loss that fits, or satellites lost, shows it at once.
+The C/N0 can only confirm a gain change, never prove one: a gain change
+scales the input and leaves its shape alone, so the step must also keep
+the shape the floor had before it - no periodic envelope line, the
+spectrum as flat, the kurtosis (its median and its quietest window) and
+the 100 us blocks' mean-over-median power within the floor's own scatter
+of the 10 s before. If any of them moved, it is interference, whatever
+the C/N0 says. A duty-cycled jammer costs the satellites unevenly: the
+generator's pulsed jammer at J/N +10 dB on one antenna cost six signals
+2-5 dB and one 24 dB, and their median called it the gain - it was
+learned as "the receiver's gain changed" and never shown. Now it is
+shown at 5 s, as before that check came in.
 While neither is clear it is held for at most 2 s. A step that costs 3 dB
 or less (J/N <= 0 dB) can't be told from a gain change that fast: it is
 decided by the C/N0 loss averaged over 20 s instead (each signal's mean
@@ -2937,6 +2948,16 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
 
 ### GPS / every system
 
+- **A gain change and a noise-shaped jammer** look alike on one antenna if
+  the jammer also costs the satellites less than its J/N should: wideband
+  noise with the C/N0 unchanged has the floor's shape, so only the C/N0
+  tells them apart (a real noise jammer costs every satellite its share).
+  Noise in bursts at random, without a period, on a floor that is itself
+  as bursty (the test harness's 0..30 bursts / s), moves the kurtosis no
+  more than the floor's own scatter: such a jammer and a gain change can't
+  be told apart there either. On a floor of up to 5 bursts / s it is never
+  learned as the gain. The real skies' floors measured so far sit far
+  below that (see the shape gate's numbers above)
 - A satellite inside the array's beam around a strong **swept** jammer reads
   a few degrees towards it: with the 0.08 m test array (beam ~70° wide) and a
   +20 dB chirp, the satellites 30° either side came out 2-8° off (a noise
