@@ -1172,6 +1172,158 @@ does not depend on the base map shown):
   usable set with `schema` it knows; a receiver that does not send
   `max_cells` gets no Download part.
 
+## 10. Vector maps: receiver notes
+
+Section 9 as built in `src/offline_maps.cpp`; section 7 still holds for
+everything said there (threads, `done`, deleting, the journal, the first
+look, the reserve).
+
+**A set's kind.** A managed set is `pbf` when it is made with `fmt:"pbf"`
+(its file's `format` row says `pbf`); a file set is `pbf` when its
+`format` is `pbf`, `mvt`, `application/x-protobuf` or
+`application/vnd.mapbox-vector-tile`. A vector file set is usable only with
+the Shortbread schema: the `json` row is read (at most 1 MiB, as a blob, so
+a NUL or bad UTF-8 is just text) and scanned without building a tree (no
+recursion, depth at most 64, `\uXXXX` decoded); the schema is Shortbread
+when the top-level `vector_layers` holds objects whose `id`s include
+`streets`, `ocean` and `place_labels`. No json row, a row that is not JSON
+or nests deeper, another layer list: listed, `usable: false`, the reason
+naming Shortbread. A file without `format` whose first tile is gzip is not
+taken for a raster set (not usable).
+
+**Tiles.** A `pbf` set takes a tile only if it starts `1f 8b 08` (single
+posts and batches; else 415), a raster set only PNG / JPEG / WebP (a gzip
+blob: 415, and a raster set never serves one: 404). A vector tile is served
+as stored with `Content-Type: application/x-protobuf` and
+`Content-Encoding: gzip` when its bytes start `1f 8b` (a file set's
+non-gzip tiles go out without it), with section 5's headers. uWS's
+`end()` writes the length of the bytes given and compresses no HTTP body,
+so nothing is compressed twice. The receiver never inflates a tile.
+
+**Areas made of cells.** `kraken_areas` has three more columns, `cells`
+(the list as text `[[c,x,y],...]`), `src`, `date` (`TEXT NOT NULL DEFAULT
+''`; a file made before them gets them with `ALTER TABLE` at its first
+read-write open, in one transaction). `x0 .. y1` hold the cells' box at `z`
+(section 9.4), so an older receiver still reads the row (as that box).
+Loading a row: the text is parsed strictly (at most 512 cells, 20,000
+bytes), checked as `OFFMAP_ADD` checks it, and its box must equal the
+stored `x0 .. y1`; a row that fails makes the file "damaged" (not usable,
+said why), as a bad rectangle row did.
+In memory a cells area is a `Cover`: per level `zmin .. z` its disjoint
+rectangles (each cell's subtree at that level, plus each ancestor once), a
+hash set of the cells and one of the cells and their ancestors. Building it
+for 512 cells at z 14 takes well under a millisecond (OFFMAP_ADD of the
+1.92 M-tile area below: 0.08 s in all, the count included). "Is this tile
+in the area" is one hash lookup (a cell or an ancestor) plus at most
+`L - zmin` lookups (under a cell), only at levels that have cells: a few
+hundred nanoseconds, done once per posted tile per area. Everything that
+walks an area (count, missing scan, deletion) walks the level rectangles
+through the same code as a rectangle area. The total is counted, not
+enumerated (each shared ancestor once).
+A count or key walk over a rectangle at a level goes by column (`tile_column
+= x AND tile_row BETWEEN ..`, the primary key's order) when it is at most
+4096 columns wide and its height at least a quarter of the level, else by
+one range over the level; both use the index.
+
+**`done` at 2 M tiles.** As in section 7: counted once when the area is
+added or the file opened (0.6 s for 1.92 M held tiles here, including the
+restart), then +1 per key a commit made new. A broadcast only formats the
+model; nothing walks the file for it.
+
+**Missing by block.** A reader thread: the area's rectangles at level `L`
+cut to the block give the bits; the held keys inside them (tiles and marks,
+by the column / range rule above) clear theirs; `n` is the population count.
+An area with `done >= total` answers at once without the file. 8192 bytes
+-> 10,924 base64 characters a block; the list form (`max`) walks a cells
+area by 256-row bands in (level, y, x) order and keeps its per-area cursor
+as before.
+
+**Batches.** The route needs `Content-Length` (411 without, 400 not a
+number, 413 above 16 MiB before a byte of the body is read); the body is
+collected on the loop thread into one string reserved to that length
+(memory only: no SQLite, no file). At most 3 bodies at a time (48 MiB at
+worst): a fourth request gets 503 + `Retry-After: 1` at once; a body that
+never completes (client gone, wrong length) gives its slot back when uWS
+aborts it, and a completed one when its answer is sent. The store's writer
+thread parses it, checks every record (in order; the first bad one answers
+with its number: 400 / 409 / 413 / 415), checks the reserve (Fine rule 12:
+the sum of `post_cost` of every record, like a queue of single posts, plus
+the WAL debt and the uploads in flight; 507), then stores it in one
+`BEGIN IMMEDIATE` transaction - each record as a single post would be, a
+later copy of the same tile wins - and answers 204 only after `COMMIT`
+(else `ROLLBACK`, 507 when the drive is full, 503 otherwise). `done`, the
+tile count and `active` change after the commit. A SIGTERM / SIGKILL while
+batches arrive leaves each batch whole or absent (tested, section 10's
+tests). A batch of 4096 small tiles takes 0.03 s here.
+
+**While a long deletion holds the writer.** Deleting an area that leaves
+others: the ack waits for the one transaction that reads its keys (0.68 s
+for 1.92 M keys here); during it other posts and batches queue (memory),
+reads and block scans go on (reader threads), the loop thread is free.
+Then the keys go 2000 per transaction between other work: a page's batches
+into another set during the 8 s of that deletion answered in 0.007 s
+(median), 0.038 s at most; the 1 Hz broadcast kept its 1.0 s gaps.
+
+**`/vendor/`** (`vendor_get`, read per request like the page). The path is
+checked as text before the disk: 1 - 4 segments of
+`[A-Za-z0-9][A-Za-z0-9._@-]{0,63}`, none holding `..`, the last ending
+`.js`, `.mjs`, `.css`, `.json`, `.png` or `.txt` (so `%`, `\`, NUL, an empty
+segment, a leading `/` or `.` never reach the disk: 404). Then the disk:
+`web_vendor` (cwd-relative) must be a directory - it may be a symbolic link
+to one, which is how Docker's `link_files` puts it into `/data/kraken_doa`;
+below it no component may be a symbolic link (checked one by one with
+`symlink_status`, a link that stays inside included), the last must be a
+regular file (not a FIFO, a directory or a device) of at most 8 MiB, and
+its canonical path must lie inside the folder's canonical path. Every
+failure is the same 404. Answers: `Content-Type` by extension,
+`X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy:
+same-origin`, `Cache-Control: no-cache`, `ETag` = `"<size hex>-<mtime
+hex>"`; `If-None-Match` (the tag, a list holding it, its `W/` form, or `*`)
+-> 304 without a body. No `Content-Security-Policy` here: a worker script
+runs under its own response's CSP, and MapLibre's worker must fetch the
+tiles. The Host / Origin check as on every route; no token, no
+`X-Kraken-Offmap`. Packaged in the Dockerfile `COPY`, `link_files`,
+`.dockerignore` and `windows/package.sh`.
+
+**`OFFMAP_MAX_VECTOR_AREA_TILES` = 2,000,000**, measured on the dev machine
+(x86-64, NVMe) with one cells area of 1,922,394 tiles (z 14, zmin 0, 7
+cells) and the smallest gzip tiles (117 MB file): `OFFMAP_ADD` 0.08 s; a
+full block scan (42 blocks) 0.12 s empty, 0.69 s with all but 1370 held;
+the fill by 470 batches of 4096 14.6 s (132,000 tiles/s, the slowest batch
+0.07 s); a restart with `done` counted 0.7 s; a second area of 1.4 M tiles
+over it 0.14 s; deleting the area 0.68 s to the ack, 8.1 s in all;
+receiver RSS 59 MB; the state message 696 bytes. A deletion holds the area's
+keys in memory (8 bytes each: 16 MB at the limit).
+On a Pi 4 with an SD card these are **estimates, not measured**: SQLite's
+CPU work about 5x slower and random writes 10 - 20x slower, so roughly
+0.5 s for the ADD, 3 - 5 s for a full block scan, 5 - 10 s to the ack of a
+deletion and 1 - 3 minutes for the rest of it, and 10,000 - 30,000 tiles/s
+stored (far above what a download from the source delivers). Nothing of it
+runs on the loop thread. A larger limit would only make the deletion's ack
+and its key list grow in step; 2,000,000 tiles hold z 14 for about
+1,200 x 1,200 tiles at that level (some 2,000 km square at 45 degrees of
+latitude), z 13 for four times the area.
+
+**Tests** (scratch, not committed; the TEST receiver on its own ports,
+tiles only from the local fixture): the contract clause by clause (97
+checks); cells against `cells_vectors.json` (70 areas with their blocks and
+probes, 22 invalid lists, 6 edge cases, 8 big ones) and against an
+independent Python implementation on random lists, with the broken forms
+refused; store invariants over random add (cells and rectangle) / post /
+batch / mark / delete / rename / restart; batches all or nothing (a bad
+record first, in the middle, last; cut short; a wrong length; 4096 / 4097
+records; 16 MiB / + 1; 5 bodies at once; SIGTERM and SIGKILL while 3
+clients stream batches); `/vendor/` traversal (`..`, `%2e`, `%2f`, `\`, NUL,
+leading `/`, links in and out, a FIFO, over 8 MiB, Host / Origin, 304, the
+token not needed); vector file sets (the Vaduz fixture, another schema,
+non-gzip tiles, hostile json rows); the 1 Hz broadcast under batches and
+block scans on a slow-store build; scale at the limit (above). Mutants
+(cells: shift, `>=` for `>`, a rectangle end, the ancestors dropped, their
+dedupe dropped, the sort / nesting checks; a batch in several
+transactions; links followed; `..` allowed; block scans on the loop
+thread) each fail their suite. Not run: MinGW, zig (Linux glibc), Docker,
+a Pi, TSan.
+
 ## 12. Vector maps: page notes - downloading
 
 The page side of 9.8 (2026-12-16): the panel's **Download a map** part,

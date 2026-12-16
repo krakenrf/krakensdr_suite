@@ -435,7 +435,8 @@ bool json_layer_ids(std::string_view t, std::vector<std::string>* ids) {
     std::vector<Fr> st;
     size_t p = 0;
     auto ws = [&] { while (p < t.size() && (t[p] == ' ' || t[p] == '\t' || t[p] == '\n' || t[p] == '\r')) p++; };
-    // a string at p (p at its '"'); *val gets it when wanted (escapes kept as written: ids are plain names)
+    // a string at p (p at its '"'); *val gets it decoded when wanted (\uXXXX as UTF-8, a surrogate as U+FFFD:
+    // ids are only compared with plain ASCII names)
     auto str = [&](std::string* val) {
         p++;
         while (p < t.size()) {
@@ -448,12 +449,22 @@ bool json_layer_ids(std::string_view t, std::vector<std::string>* ids) {
                 if (e == 'u') {
                     if (p + 5 >= t.size()) return false;
                     for (size_t k = 2; k < 6; k++) if (!std::isxdigit(static_cast<unsigned char>(t[p + k]))) return false;
-                    if (val) val->append(t.substr(p, 6));
+                    if (val) {
+                        unsigned u = static_cast<unsigned>(std::stoul(std::string(t.substr(p + 2, 4)), nullptr, 16));
+                        if (u >= 0xD800 && u <= 0xDFFF) u = 0xFFFD;
+                        if (u < 0x80) val->push_back(static_cast<char>(u));
+                        else if (u < 0x800) { val->push_back(static_cast<char>(0xC0 | (u >> 6))); val->push_back(static_cast<char>(0x80 | (u & 0x3F))); }
+                        else {
+                            val->push_back(static_cast<char>(0xE0 | (u >> 12)));
+                            val->push_back(static_cast<char>(0x80 | ((u >> 6) & 0x3F)));
+                            val->push_back(static_cast<char>(0x80 | (u & 0x3F)));
+                        }
+                    }
                     p += 6;
                     continue;
                 }
                 if (!std::strchr("\"\\/bfnrt", e)) return false;
-                if (val) val->push_back(e);
+                if (val) val->push_back(e == 'b' ? '\b' : e == 'f' ? '\f' : e == 'n' ? '\n' : e == 'r' ? '\r' : e == 't' ? '\t' : e);
                 p += 2;
                 continue;
             }
@@ -2740,7 +2751,7 @@ void do_area(const std::string& set, int64_t area_id, const Done& done) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         SetP s = find_locked(set);
-        const Area* a = s && s->usable && s->managed ? area_locked(*s, area_id) : nullptr;
+        const Area* a = s && s->usable ? area_locked(*s, area_id) : nullptr;   // (a file set's area 0 too: the state lists it)
         if (a) {
             out = "{\"id\":" + std::to_string(a->id) + ",\"z\":" + std::to_string(a->r.z) + ",\"zmin\":" + std::to_string(a->r.zmin) +
                   ",\"x0\":" + std::to_string(a->r.x0) + ",\"y0\":" + std::to_string(a->r.y0) + ",\"x1\":" + std::to_string(a->r.x1) +

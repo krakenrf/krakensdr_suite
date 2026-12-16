@@ -221,7 +221,7 @@ run_kraken_doa() {
     done
     mkdir -p "$DATA/kraken_doa"
     link_files "$DATA/kraken_doa" "$APP/kraken_doa_v2" \
-        kraken_doa.html array_calculator.html opus-decoder.min.js VERSION
+        kraken_doa.html array_calculator.html opus-decoder.min.js VERSION web_vendor
     link_if_absent "$DATA/kraken_doa" "$APP/kraken_doa_v2" sigclass.model
     cd "$DATA/kraken_doa"
     # self-installed digital voice codecs (README "Digital voice codecs"):
