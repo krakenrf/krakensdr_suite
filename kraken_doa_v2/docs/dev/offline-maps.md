@@ -1393,10 +1393,15 @@ be asked at all:
   cells (`GET maptiles_area`, once per area version, `vecCellsOf`; until
   they are known its rectangle - a superset). Not covered: refused at once
   with `VEC_NONE`, no request.
-- A refusal or any error makes MapLibre keep the nearest ancestor it has (an
-  `errored` tile); a 404 handed to MapLibre as such would be an EMPTY tile
-  that hides the ancestor - so a 404 is refused the same way and remembered
-  (`vec.missing`).
+- A refusal or any error makes MapLibre keep the nearest ancestor it has
+  LOADED (an `errored` tile); a 404 handed to MapLibre as such would be an
+  EMPTY tile that hides the ancestor - so a 404 is refused the same way and
+  remembered (`vec.missing`). Limit: MapLibre asks only the tiles of the
+  zoom it shows, so an ancestor it never loaded (the map opened, or jumped,
+  straight to a zoom the set lacks there) is not fetched: that spot shows
+  the background until zoomed out. A set's areas are saved with every zoom
+  from `zmin` to `z`, so this is a tile missing inside an area (still
+  downloading, or a failed one), not a normal view.
 - Tiles saved while shown: `vecOnState` (each state) sees the set's done
   count grow and, at most every 2 s, `refreshTiles` for the remembered
   missing ones. The count to compare with is taken when the set is shown
@@ -1501,9 +1506,10 @@ failing on a mutant):
   another host), the token and `X-Kraken-Offmap` on every tile, zoom past 14
   asks zoom 14, a cells area asks only covered tiles, tiles saved while
   shown appear (a managed set filled by POSTs while in view), 404 / broken
-  body / 503 / no connection / slow (12 s) tiles: the ancestor stays drawn,
-  503 and no connection are asked again and get the notice, the map pans
-  while tiles are slow. Mutants: no coverage check, a 404 as an empty tile,
+  body / 503 / no connection / slow (12 s) tiles: no page error; over a 404
+  the loaded ancestor stays drawn (map detail measured in the screenshot,
+  zoomed in from zoom 13), 503 and no connection are asked again and get
+  the notice, the map pans while tiles are slow. Mutants: no coverage check, a 404 as an empty tile,
   no refresh, no token.
 - `t4_fallbacks` - `--disable-3d-apis`, each vendored file blocked, a lost
   context (`WEBGL_lose_context`: notice, the page's grid, restored; not
