@@ -6,6 +6,7 @@
 #include "../sdr/sdr_pipeline.hpp"
 #include "../sdr/sweep.hpp"
 #include "../dsp/compensation.hpp"
+#include "../dsp/manual_calibration.hpp"
 #include "../core/config.hpp"
 #include "../core/version_info.hpp"
 #include "../core/station_identity.hpp"
@@ -329,12 +330,12 @@ void TcpControlServer::stop() {
 // A setting that moves the hardware (frequency, mixer side, antenna ring) is
 // about to change: enter the retune cooldown first, so no frame taken while it
 // moves goes out flagged CONVERGED. Only from CONVERGED (the later retunes of a
-// drag are in the cooldown already); not with --kerberos (STALE would be
-// logged twice), during a recovery or a discrete scan (each call restarts /
+// drag are in the cooldown already); not with manual calibration (STALE
+// would be logged twice), during a recovery or a discrete scan (each call restarts /
 // defers again). The caller still runs begin_retune_cooldown() after the
 // change, which restarts the timer from the moment the hardware settled.
 static void cooldown_before_change(const char* what) {
-    if (kerberos_manual_cal_only() || discrete_scanner.enabled.load() ||
+    if (manual_cal_only() || discrete_scanner.enabled.load() ||
         recovery_in_progress.load(std::memory_order_acquire) ||
         get_phase_compensation_state() != PhaseCompensatorState::CONVERGED)
         return;
@@ -385,9 +386,14 @@ std::string TcpControlServer::build_status_json(bool as_reply) {
                     per_bin_cal.ready.load(std::memory_order_acquire) ? "true" : "false");
     if (kerberos_mode.load()) {
         status_json << ",\"kerberos_mode\":true"
-                    << ",\"kerberos_sw\":" << (kerberos_sw_mode.load() ? "true" : "false")
-                    << ",\"calibration_state\":\"" << kerberos_calibration_state() << "\"";
+                    << ",\"kerberos_sw\":" << (kerberos_sw_mode.load() ? "true" : "false");
     }
+    // Manual calibration (plain --kerberos, calibration_mode manual): the
+    // calibration state; the mode, the manual workflow's state and the
+    // per-channel lag / measured phase always (docs/dev/manual-calibration.md)
+    if (manual_cal_only())
+        status_json << ",\"calibration_state\":\"" << manual_calibration_state() << "\"";
+    status_json << manual_cal_status_fields();
 
     // KrakenSDR Wideband (downconverter) variant state. center_freq above is
     // the true RF; this reports the fixed IF, injection side and computed LO.
@@ -1017,7 +1023,8 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
             }
         }).detach();
         return "{\"status\":\"success\",\"num_elements\":" + std::to_string(n) +
-               ",\"message\":\"reconfiguration started (devices reopen + full recalibration)\"}";
+               (manual_cal_only() ? ",\"message\":\"reconfiguration started (devices reopen; manual calibration: uncalibrated after it)\"}"
+                                  : ",\"message\":\"reconfiguration started (devices reopen + full recalibration)\"}");
     }
 
     // Per-port antenna bias tees (DC on the antenna ports, for active
@@ -1546,6 +1553,68 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
         return response.str();
     }
 
+    // ---- Manual calibration (docs/dev/manual-calibration.md). Each answers
+    // at once: started / done, or refused with the reason; a step's progress
+    // and outcome are in the status (manual_calibration). Names checked
+    // against the substring matching: none contains, or is contained in,
+    // another command's name.
+    //   {"command":"set_calibration_mode","mode":"auto"|"manual"}  (saved)
+    //   {"command":"set_noise_source","enable":true|false}
+    //   {"command":"calibration_step","step":"lag"|"phase"|"full"}
+    //   {"command":"apply_calibration"}   {"command":"clear_calibration"}
+    {
+        auto manual_reply = [](const std::string& why, const std::string& msg) {
+            if (!why.empty())
+                return "{\"status\":\"error\",\"message\":\"" + station::json_escape(why) + "\"}";
+            return "{\"status\":\"success\",\"message\":\"" + station::json_escape(msg) +
+                   "\",\"calibration_mode\":\"" + (manual_cal_only() ? "manual" : "auto") + "\"}";
+        };
+        auto word_value = [&](const char* key) -> std::string {
+            // "key":"word" (whitespace tolerated around the colon)
+            const std::string k = std::string("\"") + key + "\"";
+            size_t p = json_str.find(k);
+            if (p == std::string::npos) return "";
+            p = json_str.find(':', p + k.size());
+            if (p == std::string::npos) return "";
+            p = json_str.find_first_not_of(" \t", p + 1);
+            if (p == std::string::npos) return "";
+            if (json_str[p] != '"') {
+                const size_t e = json_str.find_first_of(",} \t", p);
+                return json_str.substr(p, e == std::string::npos ? std::string::npos : e - p);
+            }
+            const size_t e = json_str.find('"', p + 1);
+            return e == std::string::npos ? "" : json_str.substr(p + 1, e - p - 1);
+        };
+        std::string msg;
+        if (json_str.find("\"set_calibration_mode\"") != std::string::npos) {
+            const std::string m = word_value("mode");
+            if (m != "auto" && m != "manual")
+                return "{\"status\":\"error\",\"message\":\"mode must be \\\"auto\\\" or \\\"manual\\\"\"}";
+            const std::string why = manual_cal_set_mode(m == "manual", msg);
+            return manual_reply(why, msg);
+        }
+        if (json_str.find("\"set_noise_source\"") != std::string::npos) {
+            const std::string v = word_value("enable");
+            if (v != "true" && v != "false")
+                return "{\"status\":\"error\",\"message\":\"enable must be true or false\"}";
+            const std::string why = manual_cal_set_noise(v == "true", msg);
+            return manual_reply(why, msg);
+        }
+        if (json_str.find("\"calibration_step\"") != std::string::npos) {
+            const std::string v = word_value("step");
+            const ManualStep st = v == "lag" ? ManualStep::LAG : v == "phase" ? ManualStep::PHASE
+                                : v == "full" ? ManualStep::FULL : ManualStep::NONE;
+            if (st == ManualStep::NONE)
+                return "{\"status\":\"error\",\"message\":\"step must be \\\"lag\\\", \\\"phase\\\" or \\\"full\\\"\"}";
+            const std::string why = manual_cal_start_step(st, msg);
+            return manual_reply(why, msg);
+        }
+        if (json_str.find("\"apply_calibration\"") != std::string::npos)
+            return manual_reply(manual_cal_apply(msg), msg);
+        if (json_str.find("\"clear_calibration\"") != std::string::npos)
+            return manual_reply(manual_cal_clear(msg), msg);
+    }
+
     // On-demand calibration check (the web UI's "Check Calibration"): the
     // periodic monitor measures the residual lag/phase at its next tick and
     // recalibrates only if drifted. Result in the web STATE (cal_check).
@@ -1554,8 +1623,12 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
         if (kerberos_manual_cal_only()) {
             return "{\"status\":\"error\",\"message\":\"not available in KerberosSDR manual mode\"}";
         }
+        // manual calibration mode: measures and reports only, never recalibrates
+        if (manual_calibration_mode() && manual_step_running() != ManualStep::NONE)
+            return "{\"status\":\"error\",\"message\":\"a calibration step is running\"}";
         calibration_check_requested.store(true, std::memory_order_release);
-        return "{\"status\":\"success\",\"message\":\"calibration check requested\"}";
+        return std::string("{\"status\":\"success\",\"message\":\"calibration check requested") +
+               (manual_calibration_mode() ? " (manual mode: report only)" : "") + "\"}";
     }
 
     // Reset lag compensation
@@ -1566,6 +1639,12 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
     // trim just vanished, and mid-VERIFYING it could latch a false CONVERGED.
     if (json_str.find("\"reset_lag_compensation\"") != std::string::npos) {
         if (generic_rtlsdr()) return GENERIC_NO_CALIBRATION_REPLY;
+        if (manual_calibration_mode()) {   // manual mode: the full step, answered now
+            std::string msg;
+            const std::string why = manual_cal_start_step(ManualStep::FULL, msg);
+            if (!why.empty()) return "{\"status\":\"error\",\"message\":\"" + station::json_escape(why) + "\"}";
+            return "{\"status\":\"success\",\"message\":\"" + station::json_escape(msg) + "\"}";
+        }
         force_recalibration.store(true, std::memory_order_release);
         std::cout << "Lag reset requested via control port (full recalibration)" << std::endl;
         return "{\"status\":\"success\",\"message\":\"Full recalibration (lag + phase) started\"}";
@@ -1679,7 +1758,9 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
         // and recalibrate once the scan stops. Under state_mutex so one can't
         // start in between. (A periodic check in flight - CONVERGED - stands
         // itself down; a pending cooldown waits for the scan to stop.)
-        if (phase_compensation && !kerberos_manual_cal_only()) {
+        // (manual calibration: nothing to defer - a manual step running is
+        // cancelled by its supervisor, with the noise source as before it)
+        if (phase_compensation && !manual_cal_only()) {
             std::lock_guard<std::mutex> sl(phase_compensation->state_mutex);
             if (phase_compensation->state != PhaseCompensatorState::CONVERGED &&
                 bias_tee_enabled.load(std::memory_order_acquire)) {

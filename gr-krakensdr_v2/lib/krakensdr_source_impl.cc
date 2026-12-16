@@ -420,9 +420,12 @@ void krakensdr_source_impl::process_packet(const uint8_t* pkt,
                                            uint32_t nsamp,
                                            size_t header_size)
 {
-    // Low byte is the phase-state enum; high bits carry KerberosSDR support
-    // flags (bit 8 = kerberos mode, bit 9 = calibration stale) - mask them so
-    // phase_state comparisons (e.g. == 4 CONVERGED) keep working.
+    // Low byte is the phase-state enum; high bits carry flags (0x100
+    // KerberosSDR, 0x200 calibration stale, 0x400 wideband scan, 0x800
+    // independent, 0x1000 generic RTL-SDRs, 0x2000 sweep, 0x4000 manual
+    // calibration mode) - mask them so phase_state comparisons (e.g. == 4
+    // CONVERGED) keep working. coherent_only gates on the noise source and
+    // retuning only, which holds in manual calibration mode too.
     const uint32_t phase_state = read_be32(pkt + 12) & 0xFFu;
     const uint32_t noise_source = read_be32(pkt + 16);
     const uint32_t retuning = read_be32(pkt + 28);

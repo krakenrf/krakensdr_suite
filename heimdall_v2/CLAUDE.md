@@ -13,6 +13,7 @@ IQ on 8091, with JSON control on 8092, RTL-TCP on 1234 and a web UI on
 | Drag retunes (fast path), failed-retune replies | `docs/dev/drag-retunes.md` |
 | Operating modes (incl. sweep, generic RTL-SDR) | `docs/dev/operating-modes.md` |
 | Coherence-loss detection and recovery | `docs/dev/coherence-recovery.md` |
+| Manual calibration mode (`calibration_mode` manual: the user's steps) | `docs/dev/manual-calibration.md` |
 | `--kerberos`, `--kerberos_sw`, `--ext_noise`; `--wideband` | `docs/dev/kerberos-and-ext-noise.md`, `docs/dev/wideband-variant.md` |
 | FFT (pffft); the 8070 page | `docs/dev/fft-pffft.md`, `docs/dev/web-ui.md` |
 | librtlsdr fork, Windows USB; wire protocols | `../docs/dev/librtlsdr-fork.md`, `../docs/dev/windows.md`; `../gr-krakensdr_v2/docs/` |
@@ -35,7 +36,8 @@ exists. `index.html` sits in `heimdall_v2/`, read at startup by
 
 - `src/core/`: `types.hpp` (state enums, `CorrelationResult`,
   `ChannelCompensation`, `OperatingMode`), `config.hpp` (wraps `config.h`;
-  `kerberos_manual_cal_only()`, `external_noise_mode`, `generic_rtlsdr()`),
+  `kerberos_manual_cal_only()`, `manual_cal_only()`, `external_noise_mode`,
+  `generic_rtlsdr()`),
   `buffer_pool.hpp`, `atomic_complex.hpp`, `logging.hpp` (`LOG_I/W/E`),
   `utils` (`set_thread_realtime()`), the copies shared with kraken_doa.
 - `src/sdr/`: `sdr_device.cpp` (L1, RTL callback), `sdr_init.cpp`
@@ -46,7 +48,9 @@ exists. `index.html` sits in `heimdall_v2/`, read at startup by
   `downconverter.cpp`, `kerberos_gpio.cpp`, `sweep.cpp`.
 - `src/dsp/`: `fft_plan.cpp`, `correlation.cpp` (`process_correlations()`),
   `compensation.cpp` (lag / phase state machines, coherence watchdog,
-  `recover_coherence()`, calibration hold, KerberosSDR states).
+  `recover_coherence()`, calibration hold), `manual_calibration.cpp` (the
+  manual calibration mode's steps and gates; the KerberosSDR / manual
+  uncalibrated state).
 - `src/net/`: `tcp_data_server.cpp` (8091), `tcp_control_server.cpp`
   (8092, `handle_command()`, status JSON at 2 Hz), `rtl_tcp_server.cpp`.
   `src/web/web_server.cpp`: 8070.
@@ -94,7 +98,12 @@ Calibration
   `finish_fast_retunes()` hook in there). An entry point that skips it
   (noise already on) must call `finish_fast_retunes()` itself.
 - "Calibration stands down" is `operating_mode != COHERENT`.
-  `kerberos_manual_cal_only()` guards every automatic noise-on path.
+  `manual_cal_only()` (plain `--kerberos` or calibration mode manual)
+  guards every automatic noise-on and recalibration path; a new automatic
+  calibration trigger must test it. In manual mode the lag servo and the
+  phase machine advance only inside a user's step (the gates in
+  `manual_calibration.hpp`), also with the noise source and FFT on
+  (`docs/dev/manual-calibration.md`).
 - Generic RTL-SDR mode (`generic_rtlsdr()`, chosen once at startup):
   INDEPENDENT before any thread starts, no coherent mode or calibration, NO
   GPIO write ever - a new noise-source, GPIO or calibration path must check
@@ -113,7 +122,7 @@ Calibration
   reasons; don't bring them back.
 - The compensation vector belongs to the per-bin EQ it was measured with
   (`per_bin_cal`, `fold_after_eq`): turning the EQ off recalibrates, and a
-  path that drops the EQ must recalibrate or mark `--kerberos` STALE -
+  path that drops the EQ must recalibrate or mark the manual calibration STALE -
   except restoring the same taps at the same tuning.
 
 Hardware and replies
@@ -157,7 +166,7 @@ Persistence (`heimdall_settings.conf`)
   the dongles open; scanner and sweep hops are not saved. Also saved: the
   operating mode and per-tuner tuning (`settings::note_mode`), the sweep
   plan (`settings::note_sweep`, not run / pause), the station identity
-  (`station_callsign` / `station_color`), and an element count only when
+  (`station_callsign` / `station_color`), `calibration_mode`, and an element count only when
   chosen at runtime (`persisted_num_elements`, never from `-n` /
   `--kerberos`).
 

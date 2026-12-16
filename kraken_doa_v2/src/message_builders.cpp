@@ -658,8 +658,11 @@ string MessageBuilders::build_system_status_message() {
     // so the UI must warn when the server is uncalibrated or the calibration
     // went stale after a settings change. State derived from the masked phase
     // state + the header flag bits (see data_receiver.cpp).
+    // heimdall's manual calibration mode (header bit 14) gets the same
+    // cal_state, under its own flag (no KerberosSDR wording on the page)
     json << ",\"kerberos\":" << (server_kerberos_mode.load(std::memory_order_relaxed) ? "true" : "false");
-    if (server_kerberos_mode.load(std::memory_order_relaxed)) {
+    json << ",\"manual_cal\":" << (server_manual_cal.load(std::memory_order_relaxed) ? "true" : "false");
+    if (server_manual_calibration()) {
         const char* cal_state;
         if (phase_state == 4) {  // CONVERGED
             cal_state = server_cal_stale.load(std::memory_order_relaxed) ? "stale" : "calibrated";

@@ -4213,7 +4213,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 
   <!-- MAIN CONTENT AREA -->
   <div class="main-content">
-    <!-- KerberosSDR manual-calibration banner (hidden unless heimdall runs --kerberos) -->
+    <!-- Manual-calibration banner: KerberosSDR (heimdall --kerberos) or heimdall's manual calibration mode; hidden otherwise -->
     <div id="kerberos-banner" style="display:none;padding:8px 12px;font-weight:bold;font-size:13px;
          border-bottom:1px solid #aa4843;background:#3a1514;color:#ffb3b0;"></div>
     <!-- KrakenSDR Wideband board: firmware too old / board alarm (hidden otherwise) -->
@@ -40609,9 +40609,10 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     biasOnState(status.antenna_bias);
     // the HTTPS certificate: Setup Settings' Certificate tab and the notices (absent from an older kraken_doa)
     certOnStatus(status.cert);
-    // KerberosSDR manual-calibration warnings (heimdall --kerberos). The
-    // server never recalibrates automatically there: warn when uncalibrated
-    // or when a settings change made the calibration stale.
+    // Manual-calibration warnings (heimdall --kerberos, or heimdall's manual
+    // calibration mode). The server never recalibrates automatically there:
+    // warn when uncalibrated or when a settings change made the calibration
+    // stale.
     const kb = $id('kerberos-banner');
     if (kb) {
       if (status.kerberos) {
@@ -40640,6 +40641,23 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
         kb.style.background = bg;
         kb.style.borderBottomColor = border;
         kb.style.color = color;
+        kb.style.display = 'block';
+      } else if (status.manual_cal) {
+        // heimdall's manual calibration mode (header bit 14): it calibrates
+        // only when asked (its web UI, port 8070, or 8092). The DoA keeps
+        // running; it is only as good as the calibration applied.
+        const cal = status.cal_state || 'uncalibrated';
+        let text, ic = 'warn', tone;
+        if (cal === 'calibrated') { text = 'Manual calibration \u00b7 calibrated'; ic = 'ok'; tone = 'ok'; }
+        else if (cal === 'calibrating') { text = 'Manual calibration \u00b7 calibrating (noise source on)'; ic = 'hourglass'; tone = 'ac'; }
+        else if (cal === 'stale') { text = 'Manual calibration \u00b7 STALE - the settings changed since calibrating: DoA unreliable'; tone = 'warn'; }
+        else { text = 'Manual calibration \u00b7 UNCALIBRATED - DoA invalid until calibrated'; tone = 'warn'; }
+        kb.innerHTML = icon(ic, 't') + '<span>' + text + '</span>';   // constants only
+        kb.title = 'heimdall runs in manual calibration mode: it calibrates only when asked. Calibrate (or apply a ' +
+                   'measurement) in the heimdall web UI (port 8070), Calibration Settings: Mode.';
+        kb.style.background = tone === 'ok' ? 'var(--ok-d)' : tone === 'ac' ? 'var(--ac-d2)' : 'var(--warn-d)';
+        kb.style.borderBottomColor = tone === 'ok' ? 'var(--ok-m)' : tone === 'ac' ? 'var(--ac-d)' : 'var(--warn-m)';
+        kb.style.color = tone === 'ok' ? 'var(--ok-t2)' : tone === 'ac' ? 'var(--ac-t3)' : 'var(--warn-t2)';
         kb.style.display = 'block';
       } else {
         kb.style.display = 'none';

@@ -14,6 +14,7 @@
 #include "sdr/sweep.hpp"
 #include "dsp/correlation.hpp"
 #include "dsp/compensation.hpp"
+#include "dsp/manual_calibration.hpp"
 #include "net/tcp_data_server.hpp"
 #include "net/tcp_control_server.hpp"
 #include "net/rtl_tcp_server.hpp"
@@ -66,8 +67,12 @@ std::atomic<bool> kerberos_mode{false};
 // GPIOs; implies kerberos_mode but restores automatic calibration (Phase 4).
 std::atomic<bool> kerberos_sw_mode{false};
 // Calibration completed at some frequency, but settings changed since (only
-// meaningful in kerberos mode; cleared when a calibration converges).
-std::atomic<bool> kerberos_cal_stale{false};
+// meaningful with manual calibration - plain --kerberos or calibration mode
+// manual; cleared when a calibration converges or is cleared).
+std::atomic<bool> manual_cal_stale{false};
+// Calibration mode of coherent mode: 0 auto, 1 manual (core/config.hpp,
+// docs/dev/manual-calibration.md); settings::load() restores it
+std::atomic<int> calibration_mode_setting{0};
 // --ext_noise: add-on array whose noise source is powered from the CH0 bias
 // tee (see core/config.hpp)
 std::atomic<bool> external_noise_mode{false};
@@ -229,13 +234,15 @@ void discrete_scanner_thread() {
                 // The calibration belongs to the frequency it was made at: a
                 // scan stopped elsewhere must not keep it as if valid.
                 // Automatic mode recalibrates when the scan stops (the lag
-                // driver watches scanner_cal_deferred); --kerberos marks it
-                // STALE for the UIs, as a retune does.
+                // driver watches scanner_cal_deferred); manual calibration
+                // (--kerberos, manual mode) marks it STALE for the UIs, as a
+                // retune does.
                 if (next_frequency != current_frequency.load()) {
-                    if (!kerberos_manual_cal_only()) {
+                    if (!manual_cal_only()) {
                         scanner_cal_deferred.store(true, std::memory_order_release);
                     } else if (cal_converged) {
-                        kerberos_cal_stale.store(true, std::memory_order_release);
+                        manual_cal_stale.store(true, std::memory_order_release);
+                        manual_cal_note_settings_changed();
                     }
                 }
                 current_frequency = next_frequency;
@@ -837,8 +844,10 @@ int main(int argc, char* argv[]) {
     // startup calibration run (with the antennas connected it would calibrate
     // against live signals). Data streams with identity compensation; the
     // user disconnects the antennas and presses Recalibrate in the web UI.
-    if (kerberos_manual_cal_only()) {
-        kerberos_enter_uncalibrated("startup");
+    // Manual calibration mode starts the same way: the raw, unsynchronised
+    // stream with the noise source off, until the user runs a step.
+    if (manual_cal_only()) {
+        manual_enter_uncalibrated("startup", true);
     }
 
     // The saved wideband / independent / sweep mode (and independent mode's

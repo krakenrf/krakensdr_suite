@@ -287,7 +287,7 @@ bool ContinuousScanner::isCalibrationActive() {
     // KerberosSDR manual mode (header bit 8): heimdall never calibrates on
     // its own and parks UNCALIBRATED with the phase state low, so that test
     // held the scan forever - only a manual calibration (noise on) counts.
-    if (server_kerberos_mode.load(std::memory_order_relaxed)) {
+    if (server_manual_calibration()) {   // (heimdall's manual calibration mode too)
         return scanner_manager.isNoiseRecentlyActive();
     }
     return scanner_manager.isNoiseRecentlyActive() ||
@@ -1093,7 +1093,7 @@ void ContinuousScanner::scannerThread() {
                                              "APPLYING", "VERIFYING", "CONVERGED"};
                 const char* phase_name = (phase <= 5) ? phase_names[phase] : "UNKNOWN";
 
-                if (!calibration_started_ && server_kerberos_mode.load(std::memory_order_relaxed)) {
+                if (!calibration_started_ && server_manual_calibration()) {
                     // KerberosSDR manual mode: a retune only marks the
                     // calibration stale, none will start - go straight to
                     // the settle (it used to sit out the 60 s timeout per band)

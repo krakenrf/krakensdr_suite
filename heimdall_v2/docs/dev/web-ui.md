@@ -85,14 +85,20 @@ client page was redesigned. It now follows the client's palette and rules:
 - **Banners** under it, a state in a few words with the rest in the title:
   KerberosSDR (`#kerberos-banner`, the client's wording: uncalibrated /
   calibrating / stale say to disconnect ALL antennas and run Full
-  Recalibration) and the mode (`#mode-banner`: wideband scan, independent,
+  Recalibration; in manual calibration mode the same element says "Manual
+  calibration ·" and the state, with a coherence loss of the last 2 min,
+  `applyManualState`) and the mode (`#mode-banner`: wideband scan, independent,
   generic RTL-SDR with the receiver count).
 - **Left column** (330 px): Status (config, update rate, what is active),
-  Tuning, Calibration Settings (noise source, FFT graphs, per-bin EQ, the
-  periodic check and its counters), Array Elements (the count, the bias
+  Tuning, Calibration Settings (the calibration Mode auto / manual, noise
+  source, FFT graphs, per-bin EQ, the periodic check and its counters), Array Elements (the count, the bias
   tees), RTL-TCP, Wideband Board (only with `--wideband`), Forward
   Compensation. **Right**: Calibration (the channel table, Check Calibration,
-  Full Recalibration, the last check), Phase History, Cross-Correlation. The
+  Full Recalibration, the last check; in manual calibration mode the
+  Manual calibration block instead of Full Recalibration: Sync Samples,
+  Calibrate Phase, Full Calibration, Apply Measured, Clear, and the state,
+  what is applied, the step in progress, the last result and the
+  measurement per channel), Phase History, Cross-Correlation. The
   page is at most 1480 px wide, centred. The graphs follow their card's
   width (a resize handler calls `setSize`).
 - **Phone** (<= 860 px, or a coarse pointer): one column - Calibration,
@@ -103,7 +109,17 @@ client page was redesigned. It now follows the client's palette and rules:
   periodic check, the bias tees, the Array Elements card and the calibration
   buttons (`applyGenericState`); the Wideband variant hides the bias tees;
   plain `--kerberos` disables the noise source, the periodic check and Check
-  Calibration.
+  Calibration, and locks the Mode selector at manual. Manual calibration
+  mode (`applyManualState`, `docs/dev/manual-calibration.md`): the switches
+  are never locked by a calibration (no `lockForRecal` on Set / mode
+  change, the switches unlock at once), the noise source and FFT switches
+  are disabled while a step runs, the periodic check is disabled, the step
+  buttons are disabled while a step or a check runs (Calibrate Phase also
+  until the samples are synchronised, Apply until something was measured);
+  a command's refusal (`CAL_REPLY` with ok false) opens a `uiAlert` with the
+  reason; switching to auto asks first (`uiConfirm`: a full calibration
+  starts) and locks the switches until it is done. The last check reads
+  "Out of tolerance" instead of "Drifted, recalibrating".
 
 ### The calibration chip
 

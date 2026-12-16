@@ -59,8 +59,13 @@ bits are flags every consumer masks off - `0x100` KerberosSDR manual mode,
 array, coherent mode unavailable; set on every frame together with `0x800`
 or `0x400`), `0x2000` sweep mode (always together with `0x800`, so a client
 that doesn't know sweep mode takes the stream for independent tuners; one
-that does tests `0x2000` first). (The trial gain bits of round 10's Auto
-gain, `0x4000` and `0x10000 << ch`, were never released and are gone.)
+that does tests `0x2000` first), `0x4000` manual calibration mode (added
+2026-12-17: heimdall's `calibration_mode` manual - it calibrates only when
+the user asks; never together with `0x100`, which stays plain
+`--kerberos`'s; `0x200` marks a stale calibration in both). (An unreleased
+trial once used `0x4000` - with `0x10000 << ch` - for round 10's Auto gain;
+it never shipped and is gone, so `0x4000` now means only manual
+calibration mode.)
 
 **Sweep mode** (`0x2000`, added 2026-11-20; the contract:
 `kraken_doa_v2/docs/dev/sweep-mode.md`): the chosen tuners hop through the

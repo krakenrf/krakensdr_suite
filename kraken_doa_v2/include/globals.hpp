@@ -43,6 +43,15 @@ extern std::atomic<int> active_num_elements;  // Synced from server (set via -n 
 // masked phase state.
 extern std::atomic<bool> server_kerberos_mode;
 extern std::atomic<bool> server_cal_stale;
+// heimdall's manual calibration mode (calibration_mode manual; phase-state
+// flag bit 14, 0x4000 - never with 0x100): heimdall calibrates only when the
+// user asks, as with a KerberosSDR, but nothing about the hardware changes.
+extern std::atomic<bool> server_manual_cal;
+// Calibration is manual (KerberosSDR or manual mode): heimdall never starts
+// a calibration by itself, so nothing may wait for one
+inline bool server_manual_calibration() {
+    return server_kerberos_mode.load(std::memory_order_relaxed) || server_manual_cal.load(std::memory_order_relaxed);
+}
 // heimdall found no KrakenSDR and runs whatever plain RTL-SDR dongles are
 // attached (one or more): phase-state flag bit 12 (0x1000), set on every
 // packet then. No coherent array - only independent mode (and wideband scan
