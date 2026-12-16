@@ -137,6 +137,28 @@ public:
     bool spectrumFromCovariance(const Eigen::MatrixXcd& R, Eigen::VectorXd* spec, float* peak_deg, float* conf,
                                 int sources = 0) const;
 
+    // Educational mode (doa_educational, EDU_DOA:; edu_doa.hpp,
+    // docs/dev/educational-doa.md): while it is on, every PUBLISHED frame
+    // (the live one and publishFromCovariance's) also gets Bartlett, Capon
+    // and MEM from the same R, eigendecomposition and steering vectors as its
+    // MUSIC, with the same output transforms (half-plane mask, array offset).
+    // A held frame (setPublishHold) holds them with MUSIC. 3D custom arrays:
+    // the 2D grid, then the maximum over elevation per azimuth - the
+    // projection MUSIC's azimuth spectrum is. For the page only: every
+    // operational consumer keeps reading the MUSIC pseudospectrum.
+    struct EduSpectra {
+        Eigen::VectorXd bartlett, capon, mem;   // linear, num_angles bins as getPseudospectrum()
+        std::vector<float> eig;                 // the eigenvalues of R (trace-normalised), largest first
+        int signal_dim = 0;                     // the signal-subspace dimension MUSIC used
+        int est_sources = -1;                   // the automatic estimate (-1: the manual setting is used)
+        float offset_deg = 0.0f;                // the array offset baked into the bins
+        ArrayTopology topology = ArrayTopology::UCA;
+        ULAOutputMode half = ULAOutputMode::BOTH;   // the half-plane mask in force
+        bool is3d = false;
+    };
+    // false: mode off, no published frame with them yet, or MUSIC has none
+    bool getEducational(EduSpectra* out) const;
+
     // 🎨 Bearing spectrum (bin_doa.hpp): the azimuth steering vectors this
     // processor's MUSIC uses - topology, radius / spacing / custom positions,
     // chirality (uca_angle_sign), the ✈ array calibration - built for freq_hz
@@ -498,6 +520,14 @@ private:
 
     // Publish hold (see setPublishHold)
     std::atomic<bool> publish_hold_{false};
+
+    // Educational mode (see getEducational; under config_mutex_)
+    EduSpectra edu_;
+    bool edu_valid_ = false;
+    Eigen::MatrixXcd edu_B_;   // scratch: V^H S
+    // after a published frame: compute the extras when the mode is on, drop them when off
+    void updateEducationalLocked(const Eigen::VectorXd& lambda, const Eigen::MatrixXcd& V, int signal_dim,
+                                 int est_sources, bool use_2d);
 
     // Whether the current frame updated the published pseudospectrum (false
     // while held). Written and read on the processing path under config_mutex_.

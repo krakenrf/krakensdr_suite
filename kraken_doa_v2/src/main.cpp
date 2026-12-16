@@ -78,6 +78,7 @@ atomic<int> active_channel{0};
 atomic<bool> data_ready{false};
 atomic<bool> fm_enabled{true};
 atomic<bool> doa_enabled{true};
+atomic<bool> doa_educational{false};   // EDU_DOA: (edu_doa.hpp)
 atomic<bool> beamforming_enabled{false};
 atomic<int> ws_client_count{0};  // live browser WebSocket client count (dashboard)
 

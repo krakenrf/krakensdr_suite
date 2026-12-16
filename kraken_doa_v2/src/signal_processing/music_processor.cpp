@@ -1,4 +1,5 @@
 #include "signal_processing/music_processor.hpp"
+#include "signal_processing/edu_doa.hpp"
 #include "array_cal.hpp"
 #include "utils/parse_num.hpp"
 #include "config.hpp"
@@ -767,6 +768,62 @@ void MUSICProcessor::computeMUSICSpectrumOptimized() {
 
     // ULA front/back truncation and array orientation offset
     applyOutputTransforms();
+
+    // Educational mode: Bartlett / Capon / MEM from this R (one atomic load when off)
+    updateEducationalLocked(eigensolver_->eigenvalues(), eigenvectors, signal_dimension,
+                            estimated_num_sources_.load(std::memory_order_relaxed), false);
+}
+
+void MUSICProcessor::updateEducationalLocked(const Eigen::VectorXd& lambda, const Eigen::MatrixXcd& V,
+                                             int signal_dim, int est_sources, bool use_2d) {
+    if (!doa_educational.load(std::memory_order_relaxed)) {
+        if (edu_valid_ || edu_B_.size()) {   // switched off: free the buffers
+            edu_valid_ = false;
+            edu_ = EduSpectra();
+            edu_B_.resize(0, 0);
+        }
+        return;
+    }
+    const Eigen::MatrixXcd& S = use_2d ? steering_vectors_2d_ : steering_vectors;
+    if (S.rows() != V.rows() || num_angles_ <= 0) {
+        edu_valid_ = false;
+        return;
+    }
+    edu_doa::spectra(lambda, V, S, edu_B_, edu_.bartlett, edu_.capon, edu_.mem);
+    if (use_2d) {
+        // the maximum over elevation per azimuth, as marginalizeSpectrums does for MUSIC
+        for (Eigen::VectorXd* v : {&edu_.bartlett, &edu_.capon, &edu_.mem}) {
+            Eigen::VectorXd az(num_angles_);
+            for (int a = 0; a < num_angles_; a++)
+                az(a) = v->segment(static_cast<Eigen::Index>(a) * num_elevation_angles_, num_elevation_angles_).maxCoeff();
+            v->swap(az);
+        }
+    }
+    float residual = 0.0f;
+    applyOutputTransformsTo(edu_.bartlett, &residual);
+    applyOutputTransformsTo(edu_.capon, &residual);
+    applyOutputTransformsTo(edu_.mem, &residual);
+    const Eigen::Index M = lambda.size();
+    std::vector<double> ev(lambda.data(), lambda.data() + M);
+    std::sort(ev.begin(), ev.end(), std::greater<double>());
+    edu_.eig.assign(ev.begin(), ev.end());
+    edu_.signal_dim = signal_dim;
+    edu_.est_sources = est_sources;
+    edu_.offset_deg = array_offset_deg_;
+    edu_.topology = current_topology;
+    edu_.half = activeOutputMode();
+    edu_.is3d = use_2d;
+    edu_valid_ = true;
+}
+
+bool MUSICProcessor::getEducational(EduSpectra* out) const {
+    lock_guard<mutex> config_lock(config_mutex_);
+    if (!edu_valid_ || !doa_educational.load(std::memory_order_relaxed) ||
+        static_cast<int>(edu_.bartlett.size()) != num_angles_ || pseudospectrum.size() != num_angles_ ||
+        !(pseudospectrum.maxCoeff() > 0.0))
+        return false;
+    if (out) *out = edu_;
+    return true;
 }
 
 
@@ -1844,6 +1901,10 @@ void MUSICProcessor::computeMUSICSpectrum2D() {
 
     // Array orientation offset (ULA truncation is a no-op for 3D custom arrays)
     applyOutputTransforms();
+
+    // Educational mode: the extras on the same 2D grid, projected alike
+    updateEducationalLocked(eigensolver_->eigenvalues(), eigenvectors, signal_dimension,
+                            estimated_num_sources_.load(std::memory_order_relaxed), true);
 }
 
 void MUSICProcessor::marginalizeSpectrums(const Eigen::VectorXd& spectrum_2d) {
@@ -1917,6 +1978,8 @@ bool MUSICProcessor::publishFromCovariance(const Eigen::MatrixXcd& R) {
         pseudospectrum = pseudospectrum.cwiseMax(1e-15).cwiseInverse();
     }
     applyOutputTransforms();
+    // Educational mode: the extras from this R too (the Digital squelch publishes through here)
+    updateEducationalLocked(es.eigenvalues(), es.eigenvectors(), signal_dimension, auto_num_sources_ ? k : -1, use_2d);
     result_stale_.store(false, std::memory_order_relaxed);
     result_noise_.store(false, std::memory_order_relaxed);   // (talker DoA: never noise-source samples)
     result_stamp_ms_.store(std::chrono::duration_cast<std::chrono::milliseconds>(

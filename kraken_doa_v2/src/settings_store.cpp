@@ -116,6 +116,8 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"fft_size",                 "FFT_SIZE:",                 VType::NUMBER, "16384"},
         // 🎨 Bearing spectrum: the spectrum coloured by direction (bin_doa.hpp)
         {"bin_doa",                  "BIN_DOA:",                  VType::BOOL,   "0"},
+        // Educational mode: Bartlett / Capon / MEM next to MUSIC on the DoA plots (edu_doa.hpp)
+        {"edu_doa",                  "EDU_DOA:",                  VType::BOOL,   "0"},
         // CW demod: the BFO pitch and the audio filter's width (Hz, every CW VFO)
         {"cw_pitch",                 "CW_PITCH:",                 VType::NUMBER, "700"},
         {"cw_width",                 "CW_WIDTH:",                 VType::NUMBER, "500"},

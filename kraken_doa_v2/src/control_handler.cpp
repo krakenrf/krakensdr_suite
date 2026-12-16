@@ -379,6 +379,7 @@ static bool is_replayed_command(string_view msg) {
         "BEAMFORMING_MODE:", "MANUAL_STEERING:", "STEERING_ANGLE:",
         "MVDR_DIAGONAL_LOADING:",
         "BIN_DOA:",   // 🎨 bearing spectrum
+        "EDU_DOA:",   // Educational mode (all DoA estimators)
         "CW_PITCH:", "CW_WIDTH:",   // the CW demod's BFO pitch and filter
         "SIGCLASS:",  // Signal ID (the pages draw the {"sigclass"} state)
         "STATION_ID:", "STATION_COLOR:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
@@ -2795,6 +2796,15 @@ void ControlHandler::handle_message_impl(string_view message) {
         const string_view v = message.substr(8);
         if (v != "0" && v != "1") throw CommandRejected("format: BIN_DOA:0|1");
         bin_doa::set_enabled(v == "1");
+    }
+    else if (message.starts_with("EDU_DOA:")) {
+        // Educational mode on / off (edu_doa.hpp; persisted, replayed): every
+        // VFO's MUSIC also computes Bartlett / Capon / MEM from the same
+        // covariance, sent as the type 3 frame's trailer. Display only - nothing
+        // operational reads them, nothing reaches heimdall (fine in a playback)
+        const string_view v = message.substr(8);
+        if (v != "0" && v != "1") throw CommandRejected("format: EDU_DOA:0|1");
+        doa_educational.store(v == "1", std::memory_order_relaxed);
     }
     else if (message.starts_with("SIGCLASS:")) {
         // Signal ID on / off (sigclass_service.hpp; persisted, replayed);

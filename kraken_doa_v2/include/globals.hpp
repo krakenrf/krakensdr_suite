@@ -55,6 +55,9 @@ extern std::atomic<int> active_channel;
 extern std::atomic<bool> data_ready;
 extern std::atomic<bool> fm_enabled;
 extern std::atomic<bool> doa_enabled;
+// Educational mode (EDU_DOA:): MUSIC's VFOs also compute Bartlett / Capon / MEM
+// for the page's comparison (edu_doa.hpp, docs/dev/educational-doa.md)
+extern std::atomic<bool> doa_educational;
 extern std::atomic<bool> beamforming_enabled;
 
 // Currently-connected browser WebSocket clients (live count for the status
