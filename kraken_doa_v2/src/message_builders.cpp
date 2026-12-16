@@ -717,6 +717,13 @@ string MessageBuilders::build_system_status_message() {
     json << ",\"heading\":" << setprecision(1) << sl.heading;
     json << ",\"heading_source\":\"" << sl.heading_source_str() << "\"";
     json << ",\"heading_valid\":" << (sl.heading_valid ? "true" : "false");
+    // the GPS station's typed heading (GPS_HEADING:): "auto" or degrees - the
+    // page shows its field only when this key is there (an older receiver: none)
+    {
+        const double gh = station_info.getGpsHeading();
+        if (is_finite_value(gh)) json << ",\"gps_heading\":" << setprecision(1) << gh;
+        else json << ",\"gps_heading\":\"auto\"";
+    }
     json << ",\"speed\":" << setprecision(2) << sl.speed;
     json << ",\"timestamp\":" << sl.timestamp_ms;
     json << "}";

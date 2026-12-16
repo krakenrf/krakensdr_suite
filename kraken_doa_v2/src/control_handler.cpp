@@ -381,7 +381,7 @@ static bool is_replayed_command(string_view msg) {
         "BIN_DOA:",   // 🎨 bearing spectrum
         "CW_PITCH:", "CW_WIDTH:",   // the CW demod's BFO pitch and filter
         "SIGCLASS:",  // Signal ID (the pages draw the {"sigclass"} state)
-        "STATION_ID:", "STATION_COLOR:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
+        "STATION_ID:", "STATION_COLOR:", "LOCATION_SOURCE:", "STATIC_LOCATION:", "GPS_HEADING:",
         "LOG_INTERVAL:", "LOG_FORMAT:",
         "WEB_MAPPER:", "WEB_MAPPER_MODE:", "WEB_MAPPER_KEY:",
         "WEB_MAPPER_URL:", "WEB_MAPPER_WS_PORT:",
@@ -2012,6 +2012,29 @@ void ControlHandler::handle_message_impl(string_view message) {
         station_info.setStatic(lat, lon, heading);
         cout << "Static location set to " << lat << ", " << lon
              << ", heading " << heading << endl;
+    }
+    // A GPS station's typed array heading (station_info.hpp): auto (from the
+    // GPS: a compass, else the course) or 0 <= deg < 360 (360 = 0; rounded
+    // to 0.1 deg, the applied value echoed). Applies while the source is GPS
+    else if (message.starts_with("GPS_HEADING:")) {
+        const string v(message.substr(12));
+        if (v == "auto") {
+            station_info.setGpsHeading(NAN);
+            cout << "GPS station heading: auto (from the GPS)" << endl;
+        } else {
+            double d = NAN;
+            size_t used = 0;
+            try { d = std::stod(v, &used); } catch (const std::exception&) {}
+            if (v.empty() || used != v.size() || !is_finite_value(d) || d < 0 || d > 360)
+                throw CommandRejected("heading must be auto or 0-360");
+            d = std::round(d * 10) / 10 + 0.0;   // (+ 0.0: no -0)
+            if (d >= 360) d = 0;
+            station_info.setGpsHeading(d);
+            ostringstream os;
+            os << "GPS_HEADING:" << setprecision(10) << d;
+            g_applied_cmd = os.str();
+            cout << "GPS station heading: typed " << d << " deg" << endl;
+        }
     }
     // --- Web mapper output (built-in replacement for web_mapper_middleware) ---
     // Applied commands are echoed as {"sync_cmd":...}, replayed to new clients

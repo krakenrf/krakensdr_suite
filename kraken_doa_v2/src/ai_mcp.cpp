@@ -390,7 +390,8 @@ std::string station_json() {
     o << "{\"callsign\":" << q(s.id) << ",\"source\":" << q(s.source_str());
     if (s.lat != 0 || s.lon != 0) o << ",\"lat\":" << num(s.lat, 6) << ",\"lon\":" << num(s.lon, 6);
     else o << ",\"lat\":null,\"lon\":null";
-    o << ",\"heading_deg\":" << (s.heading_valid ? num(s.heading, 1) : "null") << ",\"speed_mps\":" << num(s.speed, 1) << "}";
+    o << ",\"heading_deg\":" << (s.heading_valid ? num(s.heading, 1) : "null")
+      << ",\"heading_source\":" << q(s.heading_source_str()) << ",\"speed_mps\":" << num(s.speed, 1) << "}";
     return o.str();
 }
 

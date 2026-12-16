@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -18,6 +19,18 @@
 //             yet, so this resolves to 0's.
 //   STATIC  - fixed lat/lon/heading typed in by the user.
 //   GPS     - live fix from the gpsd-connected receiver (see GpsdClient).
+//
+// A GPS station's heading (GPS_HEADING:<auto|deg>): auto = from the GPS (a
+// compass, else the course over ground); a typed heading (0-360, true north,
+// the direction ANT0 / the array's front faces - as a static location's) is
+// for a GPS station that stands still and whose array heading is known: the
+// position stays live from the fix, the heading is the typed one
+// (manual_heading; it wins over a compass and the GPS course). It is only
+// true while the array stands: mobile DF keeps frames taken while the GPS
+// says the station moves out of every map (rdf_mapper.hpp MANUAL_*). "static"
+// meant both "the position is fixed" and "the heading is typed" before; the
+// readers of each are listed in docs/dev/mobile-df.md (*Typed heading on a
+// GPS station*). A playback's station override still wins over everything.
 
 enum class LocationSource { MOBILE = 0, STATIC = 1, GPS = 2 };
 
@@ -30,6 +43,7 @@ struct StationLocation {
     double        heading = 0.0;    // degrees (0 when unavailable)
     bool          heading_valid = false;
     bool          from_compass = false;  // true => heading is a magnetic/compass heading
+    bool          manual_heading = false; // GPS station with a typed heading (GPS_HEADING:<deg>): position live, heading typed
     double        speed = 0.0;      // m/s
     int64_t       timestamp_ms = 0; // epoch ms (0 if unknown)
 
@@ -48,6 +62,7 @@ struct StationLocation {
             case LocationSource::STATIC: return heading_valid ? "Static" : "None";
             case LocationSource::MOBILE: return "Mobile";
             case LocationSource::GPS:
+                if (manual_heading) return "Manual";
                 if (from_compass) return "Compass";
                 return heading_valid ? "GPS" : "None";
         }
@@ -71,6 +86,12 @@ public:
     void setStatic(double lat, double lon, double heading);
     void getStatic(double& lat, double& lon, double& heading) const;
 
+    // A GPS station's typed heading (GPS_HEADING:): NaN = auto (from the GPS),
+    // else 0 <= deg < 360. Applies only while the source is GPS; kept across
+    // a switch to another source and back
+    void setGpsHeading(double deg);
+    double getGpsHeading() const;
+
     // 📼 Playback of a recording: where the station was while it was recorded
     // (static, or moved along the recording's GPS track) - resolve() returns
     // it instead of the live source until cleared (the map, mobile DF, the
@@ -92,6 +113,7 @@ private:
     double         static_lat_ = 0.0;
     double         static_lon_ = 0.0;
     double         static_heading_ = 0.0;
+    double         gps_heading_ = NAN;   // NaN = auto
     bool           ov_on_ = false;
     double         ov_lat_ = 0.0, ov_lon_ = 0.0, ov_heading_ = -1.0, ov_speed_ = 0.0;
     bool           ov_moving_ = false;

@@ -227,6 +227,8 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"station_color",            "STATION_COLOR:",            VType::STRING, "none"},
         {"location_source",          "LOCATION_SOURCE:",          VType::STRING, "gps"},
         {"static_location",          "STATIC_LOCATION:",          VType::STRING, "0,0,0"},
+        // a GPS station's typed array heading: auto (from the GPS) or degrees
+        {"gps_heading",              "GPS_HEADING:",              VType::STRING, "auto"},
         // Web mapper output (built-in replacement for web_mapper_middleware).
         // Config precedes the enable flag in replay order so a restored
         // "enabled" starts with its key/mode/url already applied.
