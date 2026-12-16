@@ -6473,7 +6473,7 @@ let bhTick = {t: 0, sec: -1, px: -1, n: 0, dirty: false}, bhLt = null, bhLtId = 
 // cost of a step and of a frame without one, the gap it allows between steps, the counters the tests read); the
 // overview's and the lobe plot's last drawn inputs (drawn again only when they change: bhOvDrawIf, bhDrawWfIf)
 let bhNowQ = null, bhGl = null, bhOvSig = '', bhWfSig = '';
-let bhGov = {cost: 0, base: 0, nw: 0, nb: 0, gap: 0, last: -1e9, ltEnd: -1e9, skipL: 0, skipG: 0, skipR: 0, steps: 0, js: 0, late: 0, pend: false, ext: false, probeAt: 0};
+let bhGov = {heavy: false, sp: [], med: 0, cost: 0, base: 0, nw: 0, nb: 0, gap: 0, last: -1e9, ltEnd: -1e9, skipL: 0, skipG: 0, skipR: 0, steps: 0, js: 0, late: 0, pend: false, ext: false, probeAt: 0};
 // a file a Live replay closed {name, src, sel, at, bytes, rows, t0, t1} - File says so and opens it again (bhGoneRender);
 // forgotten when it is stale: the Live replay that closed it is closed, another file is opened in File, the
 // receiver's file or archived day is no longer on the receiver (bhGoneStale)
@@ -47509,23 +47509,36 @@ function bhDrawSoon(live) {   // once per frame however often the pointer moves
 }
 // --- the governor (TL2-PERF): a LIVE step never takes more than about BH_GOV_SHARE of the main thread --------------
 // What a step costs is measured where the browser does it: from the step's frame callback to a message posted from it
-// (the frame's own work - the canvas' raster, its copy to the compositor - comes before that message); a running mean.
+// (the frame's own work - the canvas' raster, its copy to the compositor - comes before that message); the median of the
+// last 5 (bhGov.cost keeps a running mean for the tests).
 // The whole span is counted, the frame's other work with it (less than that a frame without a step costs - bhGov.base,
 // a probe now and then - read too low on a loaded machine: the canvas' copy to the compositor of a 2048 x 2492 canvas
 // is in the frame's commit). The steps are at least cost / BH_GOV_SHARE apart (bhGovOk; at most BH_GOV_MAXGAP): a slow
 // machine or a huge canvas gets fewer steps, never a starved audio feed. A step also waits while a long task (> 50 ms)
 // ended less than BH_GOV_LT ms ago (the main thread is behind - the audio's and the spectrum's messages first), never
-// more than a second past its gap
+// more than a second past its gap. A step that is itself a long task on a big graph (the median of its last 5 spans
+// >= BH_GOV_HEAVY ms and the graph's canvas >= BH_GOV_HPX device px: a huge canvas in software raster) is rationed
+// harder - at least max(cost / BH_GOV_HSHARE, 1 s) apart, about as often as the page redrew before LIVE smooth -
+// until that median falls under BH_GOV_LIGHT ms (no flapping around 50 ms). The median, not the running mean: the
+// first steps after the window opens carry its layout (spans of 100s of ms) and a rationed mean would keep them a
+// minute. A smaller canvas is never rationed so: its raster is a few ms, a long span there is the machine's load
+const BH_GOV_HEAVY = 50, BH_GOV_LIGHT = 35, BH_GOV_HSHARE = 0.04, BH_GOV_HMIN = 1000, BH_GOV_HPX = 1e6;
 const BH_GOV_SHARE = 0.08, BH_GOV_MAXGAP = 5000, BH_GOV_PROBE = 1000, BH_GOV_LT = 120, BH_GOV_LATE = 12;
 const bhGovMc = typeof MessageChannel === 'function' ? new MessageChannel() : null, bhGovQ = [];
 if (bhGovMc) bhGovMc.port1.onmessage = () => {
   const q = bhGovQ.shift();
   if (!q) return;
   const span = performance.now() - q.t0, a = 0.2;
-  if (q.step) { bhGov.cost = bhGov.nw ? bhGov.cost + a * (span - bhGov.cost) : span; bhGov.nw++; }
+  if (q.step) {
+    bhGov.cost = bhGov.nw ? bhGov.cost + a * (span - bhGov.cost) : span; bhGov.nw++;
+    bhGov.sp.push(span); if (bhGov.sp.length > 5) bhGov.sp.shift();
+    const m = bhGov.sp.slice().sort((x, y) => x - y)[bhGov.sp.length >> 1], cv = $id('bh-hist');
+    bhGov.med = m;
+    bhGov.heavy = !!cv && cv.width * cv.height >= BH_GOV_HPX && (bhGov.heavy ? m >= BH_GOV_LIGHT : m >= BH_GOV_HEAVY);
+  }
   else { bhGov.base = bhGov.nb ? bhGov.base + a * (span - bhGov.base) : span; bhGov.nb++; }
-  const c = Math.max(bhGov.js, bhGov.cost);
-  bhGov.gap = Math.min(BH_GOV_MAXGAP, c / BH_GOV_SHARE);
+  const c = Math.max(bhGov.js, bhGov.nw ? bhGov.med : 0);   // (the median of the last 5 spans: an outlier - the window's first draw - drops out in 3 steps)
+  bhGov.gap = Math.min(BH_GOV_MAXGAP, bhGov.heavy ? Math.max(bhGov.med / BH_GOV_HSHARE, BH_GOV_HMIN) : c / BH_GOV_SHARE);
 };
 function bhGovSpan(t0, step) {
   if (!bhGovMc) return;

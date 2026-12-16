@@ -5665,8 +5665,14 @@ and a second early every ~11 s. What moves when in LIVE now:
   longer than 2.2 plots (drawn as before). The overview (`bhOvDrawIf`) and the lobe plot (`bhDrawWfIf`) are drawn
   only when what they show changed (the lobe plot at least once a second). Everything else is drawn as before.
 - The governor (`bhGovOk`, `bhDrawSoon`): a step's cost is the span from its frame callback to a message posted from
-  it - the frame's whole work, its commit included (a running mean); the steps are at least cost / `BH_GOV_SHARE`
-  (8 %) apart, at most 5 s. A step also waits while a long task ended less than 120 ms ago (at most a second past its
+  it - the frame's whole work, its commit included (the median of the last 5: the window's first draw, its layout
+  included, drops out in 3 steps); the steps are at least cost / `BH_GOV_SHARE` (8 %) apart, at most 5 s. A step that
+  is itself a long task on a big graph - that median >= 50 ms (`BH_GOV_HEAVY`) and the graph's canvas >= 1 M device px
+  (`BH_GOV_HPX`: maximised 2560 x 1440 dpr 2 is 5.1 M, docked 1600 x 1000 0.08 M) - is rationed harder: at least
+  max(cost / 4 %, 1 s) apart, about as often as the page redrew before LIVE smooth, until the median falls under 35 ms
+  (`BH_GOV_LIGHT`; no flapping). A small graph is never rationed so: its raster is a few ms, a long span there is the
+  machine's load (`t_gov2.py`: fed 10 / 60 / 40 / 30 ms spans maximised - gaps 128 / 1502 / 1005 (still heavy) /
+  376 ms; docked never heavy; maximised with every draw 60 ms longer, steps >= 1.5 s apart). A step also waits while a long task ended less than 120 ms ago (at most a second past its
   gap) and, alone in a frame already 12 ms late, for the next frame (three at most). Docked a step costs ~10-17 ms of
   frame span (the steps follow the pixel and the data: 5-6 changes a second); maximised at 2560 x 1440 dpr 2 ~40 ms
   (about two steps a second). `bhGov` holds the counters (cost; base - the span of a frame without a step, for the
