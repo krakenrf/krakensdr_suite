@@ -19366,7 +19366,7 @@ function addTouchHandlers(el, down, move, up) {
     digRenderAll();
   }
 
-  // Mode list (card or tab): picking a decoder also switches it on
+  // The card's Mode list (and a tab's "Start on" buttons): picking a decoder also switches it on
   function digSetModeFor(id, mode) {
     digWanted[id] = mode;
     try { localStorage.setItem('kraken_dig_wanted', JSON.stringify(digWanted)); } catch (e) {}
@@ -20883,7 +20883,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     return `<div class="info-dec-settings dig-vfo-row">` +
         `<span class="dig-vfo" style="border-color:${getDecimatorColor(id)}" title="${digEsc(txt)}"><span style="color:${col}">●</span> D${id} · ${digMhzOf(id)} MHz</span>` +
         about +
-        `<label>Mode <select class="dig-mode-sel" data-vfo="${id}" onchange="digSetModeFor(${id}, this.value)">${digModeOptions(mode)}</select></label>` +
+        // (the decoder is chosen in the VFO card's list only; Auto detect is said here - the tab
+        // is the plugin it found)
+        (mode === 'AUTO' ? `<span class="v" title="${digEsc(`D${id}'s decoder is on Auto detect${st && st.detected ? ': it found ' + digName(st.detected) : ''}. The decoder list on D${id}'s card changes it`)}">Auto detect</span>` : '') +
         (voice ? `<span class="v${listening && vs && digVoiceStateBad(vs) ? ' dig-bad' : ''}"${!listening && nhTip && voice === nh ? ` title="${digEsc(nhTip)}"` : ''}>${hasVoice ? icon('speaker', 't') : ''}<span>${digEsc(voice)}</span></span>` : '') +
         opts + digLogCtlHtml(id, o, digReportsPositions(tab, st)) +
         (st && (st.map_capable || st.map_points > 0 || hasMessages)
@@ -21152,20 +21154,20 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const top = idle + ids.map((id, i) => digVfoRowHtml(id, tab, i ? '' : about)).join('') + digLogWarnHtml(ids) +
       (plugin && plugin.messages ? digIncidentsRow(tab) : '');
     const topEl = $id('info-dec-top');
-    // only an input / list being edited (or an open mode list) holds the
+    // only an input / list being edited (or an open two-line list) holds the
     // rebuild back: a clicked button keeps the focus, and an on / off option
     // button showed its new state only after a click elsewhere. The focused
     // button gets the focus back (the same one by position)
     const ae = document.activeElement, inTop = ae && topEl.contains(ae);
     // (a clicked link - the incidents' OpenStreetMap attribution - keeps the focus too).
-    // An open mode list holds it wherever the focus is (its filter is in body)
+    // An open two-line list (ddEnhance; none in the rows since their Mode list went, 2026-12-16)
+    // holds it wherever the focus is (its filter is in body)
     const editing = (ddOpenSel && topEl.contains(ddOpenSel)) || (inTop && ae.tagName !== 'BUTTON' && ae.tagName !== 'A');
     if (force || (topEl.dataset.html !== top && !editing)) {
       const btns = inTop ? [...topEl.querySelectorAll('button')] : [];
       const bi = btns.indexOf(ae);
       topEl.dataset.html = top;
       topEl.innerHTML = top;
-      topEl.querySelectorAll('select.dig-mode-sel').forEach(sl => { sl.value = digModeOf(+sl.dataset.vfo); ddEnhance(sl); });
       if (bi >= 0) {
         const nb = topEl.querySelectorAll('button')[bi];
         if (nb) nb.focus({preventScroll: true});
