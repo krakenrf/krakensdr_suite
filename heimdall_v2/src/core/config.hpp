@@ -33,7 +33,11 @@ extern std::vector<std::string> expected_serials;
 #include <atomic>
 extern std::atomic<bool> kerberos_mode;
 extern std::atomic<bool> kerberos_sw_mode;
-extern std::atomic<bool> kerberos_cal_stale;
+// Manual calibration (plain --kerberos or calibration mode "manual"): the
+// applied calibration is kept across a settings change but no longer matches
+// it (8091 header bit 9, 0x200). Cleared when a calibration converges or the
+// compensation is cleared.
+extern std::atomic<bool> manual_cal_stale;
 
 // --ext_noise: a standard KrakenSDR with an add-on antenna array that has its
 // own noise source, powered from the CH0 antenna bias tee (GPIO1 of the
@@ -61,5 +65,30 @@ inline bool generic_rtlsdr() { return generic_rtlsdr_mode.load(std::memory_order
 inline bool kerberos_manual_cal_only() {
     return kerberos_mode.load(std::memory_order_relaxed) &&
            !kerberos_sw_mode.load(std::memory_order_relaxed);
+}
+
+// Calibration mode, a setting of coherent mode (docs/dev/manual-calibration.md):
+// 0 = auto (default: heimdall calibrates by itself), 1 = manual (the user runs
+// each step: noise source, sample sync, phase calibration, apply / clear).
+// Persisted (calibration_mode); written only by manual_cal_set_mode() and
+// settings::load(). Defined in main.cpp.
+extern std::atomic<int> calibration_mode_setting;
+
+// The manual mode with its steps: the setting is manual, on hardware that can
+// calibrate (not generic RTL-SDRs) and not plain --kerberos (which keeps its
+// own manual workflow: Full Recalibration only, no noise switch).
+inline bool manual_calibration_mode() {
+    return calibration_mode_setting.load(std::memory_order_relaxed) == 1 &&
+           !generic_rtlsdr() && !kerberos_manual_cal_only();
+}
+
+// True when calibration may ONLY be started by the user - plain --kerberos or
+// manual mode: every AUTOMATIC noise-on / recalibration path checks this
+// (startup, retune / gain cooldown, coherence recovery, element-count change,
+// the way back to coherent, the periodic check, the scanner). What is
+// KerberosSDR-only (header bit 0x100, the "disconnect all antennas" wording,
+// the refused noise switch) keeps kerberos_manual_cal_only().
+inline bool manual_cal_only() {
+    return kerberos_manual_cal_only() || manual_calibration_mode();
 }
 

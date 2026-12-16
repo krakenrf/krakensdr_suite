@@ -195,14 +195,16 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
     //   bit 11 (0x800) = independent mode (every tuner its own receiver)
     //   bit 12 (0x1000) = generic RTL-SDRs: no coherent array, coherent mode
     //                     unavailable (set on every frame, with 0x800 / 0x400)
+    //   bit 14 (0x4000) = manual calibration mode (calibration_mode manual):
+    //                     heimdall calibrates only when the user asks; never
+    //                     with 0x100 (plain --kerberos keeps its own bit)
     // --kerberos_sw is intentionally NOT flagged: calibration is automatic
     // there, so the client should behave exactly as with a KrakenSDR.
     auto phase_state = get_phase_compensation_state_nonblocking();
     uint32_t phase_state_value = phase_state ? static_cast<uint32_t>(*phase_state) : 0;
-    if (kerberos_manual_cal_only()) {
-        phase_state_value |= 0x100u;
-        if (kerberos_cal_stale.load(std::memory_order_relaxed)) phase_state_value |= 0x200u;
-    }
+    if (kerberos_manual_cal_only()) phase_state_value |= 0x100u;
+    else if (manual_calibration_mode()) phase_state_value |= 0x4000u;
+    if (manual_cal_only() && manual_cal_stale.load(std::memory_order_relaxed)) phase_state_value |= 0x200u;
     if (mode == OperatingMode::WIDEBAND_SCAN) phase_state_value |= 0x400u;
     // bit 13 (0x2000) = sweep mode, always with 0x800: a client that doesn't
     // know sweep mode takes the stream for independent tuners

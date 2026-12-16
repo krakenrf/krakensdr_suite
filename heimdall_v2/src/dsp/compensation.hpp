@@ -77,22 +77,16 @@ void reset_lag_compensation_all_channels();
 // `manual` marks a user-requested recalibration (FORCE_RECAL): in --kerberos
 // mode that is the ONLY trigger allowed to run the noise-source calibration
 // (the user has confirmed the antennas are disconnected); an automatic trigger
-// there flushes and drops to the uncalibrated idle state instead.
+// there flushes and drops to the uncalibrated idle state instead. Manual
+// calibration mode flushes and drops to uncalibrated for every trigger (the
+// watchdog turns its FORCE_RECAL into the manual full step instead).
 void recover_coherence(bool manual = false);
 void coherence_watchdog();
 
-// --kerberos: current calibration state for status reporting:
-// "calibrating" (manual recal running), "calibrated", "stale" (calibrated but
-// settings changed since), or "uncalibrated". Only meaningful when
-// kerberos_mode is set.
-const char* kerberos_calibration_state();
-
-// --kerberos: park the system in the uncalibrated idle state - noise source
-// off, FFT off (which idles the lag/phase machines), lag+phase reset to their
-// startup states, identity compensation. Data keeps streaming; DF output is
-// meaningless until a manual recalibration. Used at startup, after a
-// coherence loss, and after an element-count reconfiguration.
-void kerberos_enter_uncalibrated(const char* reason);
+// Manual calibration (plain --kerberos and calibration mode manual):
+// manual_calibration_state() and manual_enter_uncalibrated() (was
+// kerberos_calibration_state / kerberos_enter_uncalibrated) are in
+// manual_calibration.hpp.
 
 // Periodic calibration monitor: every periodic_recal_minutes (while enabled and
 // the system is in steady CONVERGED coherent operation) briefly engages the

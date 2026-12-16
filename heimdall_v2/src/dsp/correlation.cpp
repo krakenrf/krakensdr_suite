@@ -2,6 +2,7 @@
 #include "../sdr/sdr_pipeline.hpp"
 #include "../sdr/sdr_device.hpp"
 #include "../dsp/fft_plan.hpp"
+#include "manual_calibration.hpp"
 #include "../core/config.hpp"
 #include "../core/utils.hpp"
 #include "../core/buffer_pool.hpp"
@@ -571,7 +572,10 @@ void process_correlations(CorrelationResult& correlation_result, FFTProcessingCo
         bool user_wants_monitoring = false;
         {
             std::lock_guard<std::mutex> fft_lock(fft_control.control_mutex);
-            user_wants_monitoring = fft_control.fft_enabled && fft_control.user_override;
+            // (manual calibration mode: the FFT graphs on are the user's
+            // monitoring - nothing there recalibrates on what it shows)
+            user_wants_monitoring = fft_control.fft_enabled &&
+                                    (fft_control.user_override || manual_calibration_mode());
         }
 
         if (user_wants_monitoring) {
@@ -618,9 +622,14 @@ void process_correlations(CorrelationResult& correlation_result, FFTProcessingCo
             }
             
             // Calculate phases and amplitudes using eigenvalue decomposition when in appropriate states
+            // (manual calibration mode, no step running: in every state - the
+            // graphs show the live residual of what is applied, and no machine
+            // advances on it: the gates in compensation.cpp; a step sees
+            // exactly what the automatic calibration sees)
             if (phase_state == PhaseCompensatorState::MEASURING_INITIAL_PHASE ||
                 phase_state == PhaseCompensatorState::VERIFYING_CONVERGENCE ||
-                phase_state == PhaseCompensatorState::APPLYING_COMPENSATION) {
+                phase_state == PhaseCompensatorState::APPLYING_COMPENSATION ||
+                (manual_calibration_mode() && manual_step_running() == ManualStep::NONE)) {
 
                 phases_measured = calculate_phase_amplitude_calibration_eigen(complex_set, current_phases, current_amplitudes);
 
@@ -647,6 +656,11 @@ void process_correlations(CorrelationResult& correlation_result, FFTProcessingCo
                     current_amplitudes[ch] = correlation_result.amplitudes.count(ch) ? correlation_result.amplitudes[ch] : 1.0f;
                 }
             }
+        } else if (manual_calibration_mode() && manual_step_running() == ManualStep::NONE) {
+            // Manual mode, lags not synchronised (uncalibrated): the live phase
+            // anyway (the graphs; meaningful once the lags are within a
+            // fraction of a sample, which the lag graph shows)
+            phases_measured = calculate_phase_amplitude_calibration_eigen(complex_set, current_phases, current_amplitudes);
         } else {
             // Lag compensation not complete - set all phases and amplitudes to defaults
             for (int ch = 0; ch < num_channels; ch++) {

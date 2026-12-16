@@ -464,7 +464,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
     </header>
 
     <div class="banners">
-        <!-- KerberosSDR manual calibration (STATE.kerberos_mode; hidden otherwise) -->
+        <!-- Manual calibration: KerberosSDR (STATE.kerberos_mode) or calibration mode manual (STATE.calibration_mode); hidden otherwise -->
         <div class="banner" id="kerberos-banner" style="display:none"></div>
         <!-- Wideband scan / independent / sweep mode, generic RTL-SDRs (STATE.operating_mode) -->
         <div class="banner bn-ac" id="mode-banner" style="display:none"></div>
@@ -537,6 +537,10 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         <section class="card" id="cal-settings-card">
             <div class="card-h"><h2>Calibration Settings</h2></div>
             <div class="card-b">
+                <div class="row" id="calmode-control-group">
+                    <span class="lbl">Mode<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Auto</b>: heimdall calibrates by itself - at start, after a retune or a gain change, after a coherence loss, and when the periodic check finds a drift.<br><br><b>Manual</b>: heimdall calibrates only when you ask. It starts uncalibrated (the raw stream); you switch the noise source and run each step from the Manual calibration buttons under the table: <b>Sync Samples</b> (the lag servo), <b>Calibrate Phase</b> (phase and per-bin EQ), or both with <b>Full Calibration</b>. <b>Apply</b> / <b>Clear</b> switch between the last measurement and the raw stream without measuring. A retune or gain change keeps what is applied and marks it stale; a coherence loss re-pairs the streams and leaves them uncalibrated. Remembered across restarts.<br><br>A KerberosSDR without antenna switches is always manual.</span></span></span>
+                    <select id="calmode-select" aria-label="Calibration mode"><option value="auto">Auto</option><option value="manual">Manual</option></select>
+                </div>
                 <div class="row disabled" id="bias-control-group">
                     <span class="lbl">Noise source<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The calibration noise source. Calibration switches it on and off by itself. With a KerberosSDR it is switched only by Full Recalibration, with the antennas disconnected.</span></span></span>
                     <input type="checkbox" class="sw" id="bias-chk" autocomplete="off" aria-label="Noise source">
@@ -651,6 +655,24 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                         <button class="btn danger" id="full-recal-btn"><span class="ic" data-ico="recal"></span>Full Recalibration</button>
                     </div>
                     <div class="kv sep"><span>Last check</span><span id="cal-check-result" data-ro>None yet</span></div>
+                </div>
+                <!-- Manual calibration mode (STATE.calibration_mode manual; applyManualState) -->
+                <div id="manual-actions" class="sep" style="display:none">
+                    <div class="sub">Manual calibration<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Each step switches the noise source on if it is off, runs, and switches it back off when it ends.<br><br><b>Sync Samples</b>: the lag servo aligns every channel's sample clock (5-30 s). A phase correction already applied stays, marked stale.<br><b>Calibrate Phase</b>: measures each channel's phase and the per-bin EQ, and applies them (a few seconds). Needs synchronised samples.<br><b>Full Calibration</b>: both, from scratch.<br><b>Apply Measured</b>: puts the last phase measurement back. <b>Clear</b>: the raw stream (no phase correction, no EQ; the sample sync stays).<br><br>Check Calibration measures what is applied and only reports in manual mode. With the noise source and the FFT graphs on, the table and graphs show the live lag and phase without anything being calibrated.</span></span></div>
+                    <div class="btns">
+                        <button class="btn" id="man-lag-btn" title="Run the lag servo until every channel is sample-synchronised">Sync Samples</button>
+                        <button class="btn" id="man-phase-btn" title="Measure and apply the phase correction and the per-bin EQ">Calibrate Phase</button>
+                        <button class="btn primary" id="man-full-btn" title="Sample sync, then the phase calibration">Full Calibration</button>
+                    </div>
+                    <div class="btns">
+                        <button class="btn" id="man-apply-btn" title="Apply the last phase measurement again (nothing is measured)">Apply Measured</button>
+                        <button class="btn" id="man-clear-btn" title="Remove the phase correction and the EQ: the raw stream (the sample sync stays)">Clear</button>
+                    </div>
+                    <div class="kv sep"><span>State</span><span id="man-state" data-ro>-</span></div>
+                    <div class="kv"><span>Applied</span><span id="man-stages" data-ro>-</span></div>
+                    <div class="kv"><span>Step</span><span id="man-step" data-ro>-</span></div>
+                    <div class="kv"><span>Last result</span><span id="man-last" data-ro>-</span></div>
+                    <div class="kv stack"><span>Measurement (gain / phase per channel)</span><span id="man-meas" data-ro>-</span></div>
                 </div>
             </div>
         </section>
@@ -1735,7 +1757,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 const worst = ` · |lag| ${Number(c.lag).toFixed(3)} · |phase| ${Number(c.phase).toFixed(2)}°`;
                 el.textContent = c.running ? 'Running…'
                     : c.result === 'ok' ? 'OK' + worst
-                    : c.result === 'drifted' ? 'Drifted, recalibrating' + worst
+                    : c.result === 'drifted' ? (calMode === 'manual' ? 'Out of tolerance' : 'Drifted, recalibrating') + worst
                     : c.result === 'no_verdict' ? 'No result'
                     : 'None yet';
                 el.title = c.result === 'no_verdict' && !c.running
@@ -1755,7 +1777,10 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
             kerberosMode = st.kerberos_mode;
             kerberosSw = !!st.kerberos_sw;
             const banner = $('kerberos-banner');
-            if (!kerberosMode) { banner.style.display = 'none'; return; }
+            if (!kerberosMode) {
+                if (calMode !== 'manual') banner.style.display = 'none';   // (applyManualState owns it then)
+                return;
+            }
             const cal = st.calibration_state || 'uncalibrated';
             let text, tip, cls;
             if (kerberosSw) {
@@ -1806,6 +1831,103 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     el.title = manualOnly ? 'Disabled in KerberosSDR mode (manual calibration only)' : '';
                 }
             });
+        };
+
+        // --- Manual calibration mode (STATE.calibration_mode / manual_calibration) ---
+        // The mode selector, the step buttons, the state lines and the banner.
+        // Plain --kerberos reports "manual" too: its own banner and workflow
+        // stay (applyKerberosState), the selector is locked there.
+        let calMode = 'auto', manualSteps = false, manualRunning = false;
+        const fmtAgo = s => s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${(s / 3600).toFixed(1)} h ago`;
+        const applyManualState = st => {
+            if (typeof st.calibration_mode !== 'string') return;
+            calMode = st.calibration_mode;
+            const m = st.manual_calibration || {};
+            manualSteps = calMode === 'manual' && m.steps_available === true;
+            manualRunning = manualSteps && m.step && m.step !== 'none';
+            const sel = $('calmode-select');
+            if (document.activeElement !== sel) sel.value = calMode;
+            const kerbPlain = kerberosMode && !kerberosSw;
+            sel.disabled = kerbPlain;
+            sel.title = kerbPlain ? 'KerberosSDR without antenna switches: calibration is always manual (use --kerberos_sw for automatic)' : '';
+            $('manual-actions').style.display = manualSteps ? '' : 'none';
+            $('full-recal-btn').style.display = manualSteps ? 'none' : '';
+            if (!manualSteps) {
+                if (!kerberosMode) $('kerberos-banner').style.display = 'none';
+                return;
+            }
+            // Manual mode: the switches are the user's (no calibration locks them)
+            setLock = null;
+            if (!controlsEnabled) updateControls(true);
+            const bc = $('bias-chk');
+            bc.disabled = manualRunning;
+            bc.title = manualRunning ? 'A calibration step is running: it switches the noise source back when it ends' : '';
+            $('fft-chk').disabled = manualRunning;
+            ['recal-chk', 'recal-min-input', 'recal-min-btn'].forEach(id => {
+                $(id).disabled = true;
+                $(id).title = 'Manual calibration: no periodic check (Check Calibration reports only)';
+            });
+            const stages = m.stages || {};
+            const meas = m.measurement || {};
+            const busy = manualRunning || (st.cal_check && st.cal_check.running);
+            $('man-lag-btn').disabled = busy;
+            $('man-phase-btn').disabled = busy || !stages.lag;
+            $('man-phase-btn').title = stages.lag ? 'Measure and apply the phase correction and the per-bin EQ'
+                                                  : 'Sync Samples first: the phase is measured on synchronised samples';
+            $('man-full-btn').disabled = busy;
+            $('man-apply-btn').disabled = busy || !meas.available;
+            $('man-clear-btn').disabled = busy;
+            $('check-cal-btn').disabled = manualRunning;
+
+            const state = m.state || st.calibration_state || 'uncalibrated';
+            const stateEl = $('man-state');
+            stateEl.textContent = state === 'stale' ? 'Calibrated, STALE (settings changed since)' :
+                state === 'calibrated' ? 'Calibrated' : state === 'calibrating' ? 'Calibrating…' : 'Uncalibrated (raw stream)';
+            stateEl.style.color = state === 'calibrated' ? 'var(--ok-t)' : state === 'calibrating' ? 'var(--ac-t)' : 'var(--warn-t)';
+            const parts = [];
+            parts.push(stages.lag ? 'sample sync' : 'no sample sync');
+            parts.push(stages.phase ? 'phase' : 'no phase');
+            if (stages.phase) parts.push(stages.eq ? 'per-bin EQ' : 'no EQ');
+            $('man-stages').textContent = parts.join(' · ') + (st.noise_source ? ' · noise source ON' : '');
+            const stageNames = { lag: 'sample sync', phase: 'phase', per_bin: 'per-bin EQ', verify: 'verifying' };
+            $('man-step').textContent = manualRunning
+                ? `${m.step === 'lag' ? 'Sync Samples' : m.step === 'phase' ? 'Calibrate Phase' : 'Full Calibration'} - ` +
+                  `${stageNames[m.stage] || m.stage} · ${Number(m.step_s || 0).toFixed(0)} s`
+                : 'None';
+            const l = m.last || {};
+            const lastEl = $('man-last');
+            if (l.result && l.result !== 'none') {
+                const nm = { lag: 'Sync Samples', phase: 'Calibrate Phase', full: 'Full Calibration' }[l.step] || l.step;
+                lastEl.textContent = `${nm}: ${l.result}${l.message ? ' - ' + l.message : ''} (${fmtAgo(l.s_ago || 0)})`;
+                lastEl.style.color = l.result === 'done' ? 'var(--ok-t)' : l.result === 'failed' ? 'var(--bad-t)' : '';
+            } else { lastEl.textContent = 'None yet'; lastEl.style.color = ''; }
+            const measEl = $('man-meas');
+            if (meas.available && Array.isArray(meas.channels)) {
+                measEl.textContent = meas.channels.map((c, i) =>
+                    `CH${i} ${Number(c.amp_db).toFixed(1)} dB ${Number(c.phase_deg).toFixed(1)}°`).join(' · ') +
+                    (meas.eq ? ' · with EQ' : '') + (meas.stale ? ' · STALE' : '');
+            } else measEl.textContent = 'None yet';
+
+            // The banner (the KerberosSDR one keeps its own wording)
+            if (kerberosMode) return;
+            const banner = $('kerberos-banner');
+            const ev = m.event || {};
+            const evText = ev.count && ev.s_ago < 120 ? ` · ${ev.what} (${fmtAgo(ev.s_ago)})` : '';
+            let text, cls;
+            if (state === 'calibrated') { text = 'Manual calibration · calibrated'; cls = 'bn-ok'; }
+            else if (state === 'calibrating') { text = 'Manual calibration · calibrating'; cls = 'bn-ac'; }
+            else if (state === 'stale') { text = 'Manual calibration · STALE - the settings changed since calibrating'; cls = 'bn-warn'; }
+            else { text = 'Manual calibration · UNCALIBRATED - the stream is raw'; cls = 'bn-warn'; }
+            banner.textContent = text + evText;
+            banner.title = 'heimdall calibrates only when asked (Calibration Settings: Mode). ' +
+                'The DoA needs a calibrated array: run Full Calibration, or Sync Samples and Calibrate Phase.';
+            banner.className = 'banner ' + cls;
+            banner.style.display = 'block';
+        };
+        // A manual calibration command's answer to this page (CAL_REPLY:{ok, message})
+        const handleCalReply = r => {
+            if (r.ok) { log(`Manual calibration: ${r.message}`); return; }
+            uiAlert({ title: 'Manual calibration', kind: 'warn', text: `Refused: ${r.message}.` });
         };
 
         // --- Operating mode (STATE.operating_mode): no calibration outside coherent ---
@@ -1963,6 +2085,10 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         };
 
         const handleTextMessage = msg => {
+            if (msg.startsWith('CAL_REPLY:')) {
+                try { handleCalReply(JSON.parse(msg.slice(10))); } catch (err) { console.error('Bad CAL_REPLY', err); }
+                return;
+            }
             if (msg.startsWith('STATE:')) {
                 try {
                     const st = JSON.parse(msg.slice(6));
@@ -1970,6 +2096,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     applyFwdCompState(st);
                     applyElementsState(st);
                     applyKerberosState(st);
+                    applyManualState(st);
                     applyModeState(st);
                     applyWidebandState(st);
                     applyVersionState(st);
@@ -2452,9 +2579,10 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 const freqHz = newFreq * 1e6;
                 if (ws?.readyState === 1) {
                     ws.send(`SDR_SETTINGS:{"frequency":${freqHz}}`);
-                    log(`Frequency change requested: ${newFreq} MHz - will trigger recalibration`);
+                    log(`Frequency change requested: ${newFreq} MHz` + (calMode === 'manual' ? '' : ' - will trigger recalibration'));
                     // Reset calibration tracking since we're triggering a recalibration
-                    lockForRecal();  // Disable controls during recalibration
+                    // (manual calibration: none runs, the calibration turns stale)
+                    if (calMode !== 'manual') lockForRecal();  // Disable controls during recalibration
                 }
             }
         };
@@ -2478,7 +2606,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     }
                 }
                 // Reset calibration tracking since we're triggering a recalibration
-                lockForRecal();  // Disable controls during recalibration
+                if (calMode !== 'manual') lockForRecal();  // Disable controls during recalibration
             }
         };
 
@@ -2528,6 +2656,30 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 lockForRecal();  // Disable controls during recalibration
             }
         });
+
+        // Manual calibration mode: the selector and the step buttons. The
+        // answer comes back as CAL_REPLY (a refusal opens a dialog), the
+        // progress in STATE.
+        const calSend = cmd => { if (ws?.readyState === 1) { ws.send(cmd); log(`Sent ${cmd}`); } };
+        $('calmode-select').addEventListener('change', async e => {
+            const v = e.target.value;
+            if (v === 'auto') {
+                const ok = await uiConfirm({
+                    title: 'Automatic calibration', icon: 'recal', ok: 'Switch to auto',
+                    text: 'heimdall then calibrates by itself, starting with a full calibration now ' +
+                          '(~30-60\u00a0s, the noise source on). Switch to automatic calibration?',
+                    help: 'Manual mode calibrates only when you ask.'
+                });
+                if (!ok) { e.target.value = calMode; return; }
+            }
+            calSend(`CAL_MODE:${v}`);
+            if (v === 'auto') lockForRecal();   // the automatic calibration locks the switches until it is done
+        });
+        $('man-lag-btn').addEventListener('click', () => calSend('CAL_STEP:lag'));
+        $('man-phase-btn').addEventListener('click', () => calSend('CAL_STEP:phase'));
+        $('man-full-btn').addEventListener('click', () => calSend('CAL_STEP:full'));
+        $('man-apply-btn').addEventListener('click', () => calSend('CAL_APPLY'));
+        $('man-clear-btn').addEventListener('click', () => calSend('CAL_CLEAR'));
 
         // "Check Calibration": the periodic check, now (recalibrates only if drifted)
         $('check-cal-btn').addEventListener('click', () => {

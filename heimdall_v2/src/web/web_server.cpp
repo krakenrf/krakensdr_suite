@@ -7,6 +7,7 @@
 #include "../sdr/sweep.hpp"
 #include "../dsp/correlation.hpp"  // For build_correlation_message
 #include "../dsp/compensation.hpp" // get_phase_compensation_state (kerberos stale check)
+#include "../dsp/manual_calibration.hpp"
 #include "../core/config.hpp"
 #include "../core/logging.hpp"
 #include "../core/utils.hpp"
@@ -189,10 +190,16 @@ static std::string build_state_message() {
     if (kerberos_mode.load(std::memory_order_relaxed)) {
         s += ",\"kerberos_sw\":";
         s += kerberos_sw_mode.load(std::memory_order_relaxed) ? "true" : "false";
+    }
+    // Manual calibration (plain --kerberos, calibration_mode manual): the
+    // state for the banner; the mode and the manual workflow always (the
+    // same fields as the 8092 status; docs/dev/manual-calibration.md)
+    if (manual_cal_only()) {
         s += ",\"calibration_state\":\"";
-        s += kerberos_calibration_state();
+        s += manual_calibration_state();
         s += "\"";
     }
+    s += manual_cal_status_fields();
 
     // Forward (S2P) phase compensation state.
     s += ",\"fwd_comp_enabled\":";
@@ -351,6 +358,11 @@ void web_server_main(CorrelationResult& correlation_result, FFTProcessingControl
                         std::cout << "FFT: Enabled" << std::endl;
                     }},
                     {"FFT_DISABLE", [&fft_control]() {
+                        // a manual step reads the correlation (restored after it)
+                        if (manual_step_running() != ManualStep::NONE) {
+                            std::cerr << "FFT: disable refused - a manual calibration step is running" << std::endl;
+                            return;
+                        }
                         std::lock_guard<std::mutex> lock(fft_control.control_mutex);
                         fft_control.fft_enabled = false;
                         fft_control.auto_disabled = false;
@@ -467,6 +479,51 @@ void web_server_main(CorrelationResult& correlation_result, FFTProcessingControl
                     }}
                 };
             
+                // Manual calibration (docs/dev/manual-calibration.md). The
+                // sender gets "CAL_REPLY:{ok, message}" at once (refused: the
+                // reason); every page a fresh STATE. In manual mode the noise
+                // switch, Full Recalibration and Check Calibration go through
+                // here too (the step's rules and its reply).
+                //   CAL_MODE:auto|manual  CAL_STEP:lag|phase|full  CAL_APPLY  CAL_CLEAR
+                {
+                    std::string why, msg;
+                    bool handled = true;
+                    if (message.find("CAL_MODE:") == 0) {
+                        const auto v = message.substr(9);
+                        if (v == "manual" || v == "auto") why = manual_cal_set_mode(v == "manual", msg);
+                        else why = "mode must be auto or manual";
+                    } else if (message.find("CAL_STEP:") == 0) {
+                        const auto v = message.substr(9);
+                        const ManualStep st = v == "lag" ? ManualStep::LAG : v == "phase" ? ManualStep::PHASE
+                                            : v == "full" ? ManualStep::FULL : ManualStep::NONE;
+                        if (st == ManualStep::NONE) why = "step must be lag, phase or full";
+                        else why = manual_cal_start_step(st, msg);
+                    } else if (message == "CAL_APPLY") {
+                        why = manual_cal_apply(msg);
+                    } else if (message == "CAL_CLEAR") {
+                        why = manual_cal_clear(msg);
+                    } else if (manual_calibration_mode() &&
+                               (message == "BIAS_TEE_ENABLE" || message == "BIAS_TEE_DISABLE")) {
+                        why = manual_cal_set_noise(message == "BIAS_TEE_ENABLE", msg);
+                    } else if (manual_calibration_mode() && (message == "FORCE_RECAL" || message == "RESET_LAG_COMPENSATION")) {
+                        why = manual_cal_start_step(ManualStep::FULL, msg);
+                    } else if (manual_calibration_mode() && message == "CHECK_CAL" &&
+                               manual_step_running() != ManualStep::NONE) {
+                        why = "a calibration step is running";
+                    } else {
+                        handled = false;
+                    }
+                    if (handled) {
+                        if (!why.empty())
+                            std::cerr << "Web: " << std::string(message).substr(0, 40) << " refused - " << why << std::endl;
+                        ws->send("CAL_REPLY:{\"ok\":" + std::string(why.empty() ? "true" : "false") +
+                                 ",\"message\":\"" + json_escape(why.empty() ? msg : why) + "\"}", uWS::TEXT);
+                        if (global_app)
+                            static_cast<uWS::App*>(global_app)->publish("broadcast", build_state_message(), uWS::TEXT, false);
+                        return;
+                    }
+                }
+
                 // Check for SDR settings
                 if (message.find("SDR_SETTINGS:") == 0) {
                     auto json_part = message.substr(13);
