@@ -1171,3 +1171,201 @@ does not depend on the base map shown):
 - Older page / older receiver: a page shows the vector row only for a
   usable set with `schema` it knows; a receiver that does not send
   `max_cells` gets no Download part.
+
+## 11. Vector maps: page notes - drawing
+
+Written 2026-12-16 by the vector renderer's author (`kraken_doa.html`,
+section "🗺 VECTOR BASE MAP (MapLibre GL)", right before "🗺 OFFLINE MAPS";
+the hooks in the map's code are marked 🗺 and name the section). Section 9.7
+is the contract; this is how it is met and what was decided.
+
+**Code map.**
+- Globals block: `vec` (the library's state `lib` '' / 'load' / 'ok' /
+  'fail' and `why`; `map` / `el` the MapLibre map and `#map-vec`; what was
+  last applied to it: `sid`, `gen`, `theme`, `w`, `h`, `dpr`, `max`, `cam`; the
+  tiles' bookkeeping `missing`, `retry`, `cells`, `done`; counters for the
+  tests), `VEC_NONE`. `mapState.vecTheme` ('auto' / 'light' / 'dark').
+- Hooks outside the section (one line each): `offOnState` makes a `pbf`
+  set's layer with `vecLayerOf` (null for a schema other than `shortbread`:
+  no row) and calls `vecOnState`; `mapDrawNow` asks `vecFrame(L)` first -
+  true: `vecClear` instead of the background and the graticule, and no
+  tiles (`offSetShown` is not asked for a vector layer); `mapRenderStatus`
+  takes the notice from `vecNotice` for a vector layer; `mapLayerKey`
+  passes over a vector set this browser can't draw; `mapLayHtml` /
+  `mapLaySet` / `mapLaySync` - the row (`vecRowHtml`), the Style row
+  (`vecThemeRowHtml`), `vecPicked`, `vecLaySync`; `driveDaySet` redraws
+  (Auto follows Day / Night); CSS `#map-vec`, `.ml-why`, `.ml-row.dis`,
+  `.ml-vt`, and `:not(#map-vec)` in drive mode's rule that hides the pane's
+  other children.
+- The layer object: `{name, max, saved, vec: true, osm: true, areas, attr,
+  light}` (`light` a getter: the theme), so every reader of `mapLayer()`
+  (the rings' colour, the credit, the zoom limit) works unchanged.
+
+**Staying in step.** At every frame the page draws whose view or size
+changed, `vecFrame` sets MapLibre's camera from the page's view - centre
+`mapUnproj(mx, my)`, zoom `mapState.z - 1` (MapLibre's world is 512 px at
+zoom 0) - with `jumpTo`, then `redraw()`: MapLibre renders synchronously in
+the same task, so the two canvases always show the same view (MapLibre's
+own pending frame is cancelled). A frame for the overlays alone (the DoA
+data redraws the map about twice a second) leaves MapLibre's picture as it
+is: it is already that view (`vec.cam`, a key of zoom, centre, size and
+pixel ratio). MapLibre draws by itself only when a tile arrives or the
+style changes, never in a loop. No animation of MapLibre's: `fadeDuration` 0, the style's
+`transition` 0, no `easeTo`/`flyTo`. Not interactive (`interactive: false`,
+no controls, `pointer-events: none` on the container, its canvas out of the
+tab order and `aria-hidden`), so every gesture is the page's.
+- The box: `#map-vec` is the pane's box (CSS 100%, like `#map-canvas`), its
+  canvas 100% of it. Both apps draw at the rounded size (`mapW` x `mapH`,
+  MapLibre's `clientWidth` - equal, measured) and both canvases are
+  stretched by the browser to the same, possibly fractional, box. A frame
+  between a layout change and the page's `mapResize` is therefore stretched
+  alike in both.
+- Size and pixel ratio: when `mapW`, `mapH` or `mapDpr` change, MapLibre's
+  `setPixelRatio(mapDpr)` and `resize()` run BEFORE the camera is set (a
+  camera set before the resize would draw that frame with the old size).
+- `maxCanvasSize` stays MapLibre's default 4096 x 4096: a larger map (a 4K
+  drive screen at 3 device pixels per CSS pixel) is drawn with fewer device
+  pixels, still in step (MapLibre lowers its own pixel ratio; tested). It
+  keeps the canvas within what phone GPUs allow.
+- View limits: the page's own (zoom 2 - 22, no rotation, no pitch:
+  `maxPitch: 0`). MapLibre's own constraint would zoom in where a tall map is
+  higher than the world (page zoom 2): `transformConstrain` is the identity,
+  and `vecClear` paints the page's background above and below the world's
+  rows. `renderWorldCopies` on (the page wraps horizontally the same way).
+
+**Tiles.** A protocol `kmapv://<set>/{z}/{x}/{y}?v=<gen>` (`addProtocol`,
+`vecTileLoad`), not a plain URL, because MapLibre can't send the header and
+the token itself and because a tile none of the set's areas holds must not
+be asked at all:
+- Coverage (`vecCovers`): a rectangle area by `offIn`; a cells area by its
+  cells (`GET maptiles_area`, once per area version, `vecCellsOf`; until
+  they are known its rectangle - a superset). Not covered: refused at once
+  with `VEC_NONE`, no request.
+- A refusal or any error makes MapLibre keep the nearest ancestor it has (an
+  `errored` tile); a 404 handed to MapLibre as such would be an EMPTY tile
+  that hides the ancestor - so a 404 is refused the same way and remembered
+  (`vec.missing`).
+- Tiles saved while shown: `vecOnState` (each state) sees the set's done
+  count grow and, at most every 2 s, `refreshTiles` for the remembered
+  missing ones. 5xx / no connection: asked again after 2 s, doubling to
+  60 s while in view (`vecRetryLater`, one timer).
+- The HTTP cache: the receiver sends a tile `private, max-age=300`, a 404
+  `no-store`. `?v=` is a hash of the set's areas (id, `created_ms`, zooms,
+  rectangle, cell count); the receiver ignores the query string. An area
+  deleted and saved again is a new address (`setTiles`), so the browser's
+  cache can't show the old tile.
+- The receiver sends gzip with `Content-Encoding` (the browser inflates); a
+  body that still starts `1f 8b` is inflated by the page
+  (`DecompressionStream`). MapLibre's errors go to its `error` event (a
+  listener keeps them out of the console; counted in `vec.errs`).
+- Zoomed in past the set's deepest zoom: the source's `maxzoom` is the
+  set's, MapLibre draws those tiles enlarged, still sharp.
+
+**Styles.** `VersaTilesStyle.osm({theme: 'colorful' | 'colorful-dark',
+projection: 'mercator', sky: false})` with the tiles above and the sprite
+`base` at `<page>/vendor/versatiles-style/sprites/base`; `glyphs` deleted
+(labels in the device's own sans-serif), the source's attribution deleted
+(the credit is the page's). `vecStyleFor` builds it; the style names no
+other host (tested: no request leaves the receiver). Light / Dark / Auto: a
+Style row under the vector row in Layers -> Base map (three buttons, the
+choice per browser in `mapState`); Auto is light, and in drive mode follows
+its Day / Night. A theme change is `setStyle(..., {diff: true})`. Labels:
+VersaTiles' default, the local name.
+
+**Lifecycle.** The library (`/vendor/maplibre/maplibre-gl-csp.js`, the
+style generator; the worker by `setWorkerUrl` with an absolute address) is
+loaded when a vector set is first shown, never with the page. Picking a
+vector set first checks WebGL (a test context, let go at once). No WebGL, a
+vendored file missing (the worker is fetched once to know it is there), or
+the map failing to start: `vecFail` - the row says why ("not available", the
+reason in its tip), is disabled, and the map goes back to the layer it had
+when it was picked in this page; a stored choice made elsewhere stays stored
+and the provider's first layer is shown. Hidden (another base map, the map
+pane closed): kept for 60 s (picking it again is instant), then removed
+(`map.remove()`: its GPU memory, tiles and worker go). A lost graphics
+context: the page draws its own grid with the notice until MapLibre restores
+it; not restored within 5 s: the map is made again; the third time in a page
+the row says it can't be shown.
+
+**Other readers of the base map.** None: nothing in the page reads the map
+canvas' pixels or tiles (the `toDataURL` / `toBlob` / `getImageData` uses are
+the station favicon, the spectrum picture and the path-loss work canvas;
+`array_calculator.html` has no map). The map's own canvas holds only the
+overlays over a vector map, so a future snapshot must draw both canvases.
+
+**Credit and notice.** `© OpenStreetMap contributors` linking to
+`https://www.openstreetmap.org/copyright`, `· data <date>` (the areas' own
+`date`, a range when they differ), and a file set's own credit when it is
+not OpenStreetMap's; the link's tip names the ODbL and the address (offline
+it can't open). The offline notice of the raster maps ("can't be loaded (no
+internet?)") never shows for a vector set; its own notices: a lost graphics
+context, and "the receiver does not send the saved map's tiles" while tile
+requests fail and none has come for 30 s.
+
+**Cost** (`t8_cost`: headless Chromium, SOFTWARE WebGL - SwiftShader -, a
+16-core x86 desktop shared with other work, load average about 45; the
+receiver's data stream running; a 1500 x 950 window, page zoom 15.4 over the
+test town; CPU of the browser's whole process tree; 10 s idle, then 10 s of
+a drag sent at 60 events a second):
+- Idle: the vector map costs what a raster one does - 0.35 against 0.37 of a
+  core (most of it the page's spectrum and DoA work); the page drew 20 frames
+  for its overlays, MapLibre drew none. Before `vec.cam` MapLibre drew every
+  one of them: 0.95 of a core (a mutant of the suite keeps that).
+- Panning: 1.4 cores against 0.64; a page frame with the vector map 25 ms on
+  average (95th percentile 63 ms) against 0.9 ms. In software GL the
+  rasterising, not the page, is the limit: the browser took 41 of the drag's
+  events in 10 s against 337 with a raster map, so the map moved in about 4
+  steps a second. A real GPU does that work in hardware; the drawing cost
+  on a Pi 4 / Pi 5 with its GPU was NOT measured here (no Pi in this test).
+- Not an animation loop: MapLibre draws on a view change, a tile's arrival,
+  a style change - nothing else (`idle_maplibre_renders` 0).
+
+**Tests** (job scratch `PV/`, `run_all.sh` + `suites.list`; headless
+Chromium over the DevTools protocol, real mouse / key input, software WebGL;
+the TEST receiver on its own ports with a fake heimdall; the fixture's
+MBTiles as a file set and a managed set made through the page's own
+connection and filled by POSTs; a suite counts only after it was seen
+failing on a mutant):
+- `t1_step` - in step, exact: random window sizes, pixel ratios 1 - 3, zooms
+  2 - 22, the desktop / phone / drive layouts, a window resize each (every
+  MapLibre frame through it checked); 40 random points per view, MapLibre's
+  `project()` against the page's `mapLatLonToScreen`, both in CSS pixels of
+  the screen: within 0.5 px (measured: 0.000 px); the canvas' device size
+  and box; the 4096 px clamp. Mutants caught: the zoom offset dropped, the
+  pixel ratio ignored, the box shifted by 1 px, the camera set before a
+  resize.
+- `t1b_pixels` - real pixels: the buildings of the fixture's zoom-14 tiles
+  (decoded from the MVT in Python, drawn as a mask) found in screenshots
+  at pixel ratio 1 and 2, three views each: best offset (0, -0.25) CSS px,
+  overlap 0.82 - 0.96 (the style draws buildings with a 2 px shadow and
+  rounds corners). Mutants: shift, zoom.
+- `t2_moving` - a recorded drag and wheel sequence (real input events):
+  per page frame, the drawn position of 40 points against the page's own
+  at that frame: 0.000 px over about 200 frames, at pixel ratio 1 and 2.
+  Mutant: MapLibre left to draw on its own frame (a frame behind).
+- `t3_tiles` - only this receiver is asked (every request logged; none to
+  another host), the token and `X-Kraken-Offmap` on every tile, zoom past 14
+  asks zoom 14, a cells area asks only covered tiles, tiles saved while
+  shown appear (a managed set filled by POSTs while in view), 404 / broken
+  body / 503 / no connection / slow (12 s) tiles: the ancestor stays drawn,
+  503 and no connection are asked again and get the notice, the map pans
+  while tiles are slow. Mutants: no coverage check, a 404 as an empty tile,
+  no refresh, no token.
+- `t4_fallbacks` - `--disable-3d-apis`, each vendored file blocked, a lost
+  context (`WEBGL_lose_context`: notice, the page's grid, restored; not
+  restored: made again), an old receiver's state (no `fmt`), an
+  openmaptiles schema (no row). Mutants: no WebGL check, no lost handling.
+- `t5_switch` - raster / vector / raster ... five times by clicks in
+  Layers, light / dark / auto, drive mode's Day / Night: the overlays (the
+  station marker) drawn over each, the page's canvas transparent only over
+  a vector map, gestures still the page's. Mutant: the theme ignored.
+- `t6_shots` - screenshots (`PV/shots/v_*.png`): light, dark, Layers,
+  zoomed out, zoom 2 (the world's rows), zoom 19, the edge of an area, the
+  phone layout and its Layers sheet, drive mode Night / Day / Layers.
+- `t7_paperwork` - the THIRD_PARTY_NOTICES rows and texts against the
+  source maps and LICENSE files in the MapLibre 5.24.2 tarball (every
+  bundled package named, its version and licence right, its text present
+  verbatim) and against `collect-licenses.sh`. Five mutants of the notices.
+- `t8_cost` - above. Mutant: the camera set at every page frame.
+- The raster suites of section 8 (offmap-p's `P/h`: t0, s1 - s8, g_gate),
+  copied and pointed at this branch's TEST receiver and page: RASTER_TBD
