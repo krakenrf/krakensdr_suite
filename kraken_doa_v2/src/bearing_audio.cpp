@@ -646,7 +646,7 @@ uint8_t env_code_amp(double a) {
 // counts, 60 bytes the mean as a code (env_code_amp; 0 where the count is 0 - a column's mean from them is within a
 // code of the packets' own: 0.24 dB). A row of 60 bytes (format 1): the mean not known where a second has a level
 // (`mean` false)
-constexpr int ENV_ROW1 = 60, ENV_ROW2 = 180;
+constexpr int ENV_ROW2 = 180;   // (format 1: 60 bytes)
 struct EnvMin {
     uint8_t mx[60];
     uint8_t cnt[60];
