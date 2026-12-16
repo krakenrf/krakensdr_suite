@@ -196,6 +196,10 @@ void DataReceiver::data_receiver_thread() {
     // bytes were lost before the next packet (a resync, a reconnect, a
     // source switch): the Signal ID tap restarts its snapshot (sigclass_service.hpp)
     bool stream_gap = true;
+    // samples per channel heimdall told missing (8091 phase_state bits 16-31) that
+    // no packet has carried to the decimation yet (the packets it skips here:
+    // retuning ones) - the next packet queued carries them (RawDataPacket::upstream_lost)
+    uint64_t upstream_pending = 0;
 
     // Upper bound for the per-channel sample count in a packet header
     constexpr size_t MAX_SAMPLES_PER_CHANNEL = 65536;
@@ -268,6 +272,7 @@ void DataReceiver::data_receiver_thread() {
         // into one structurally-valid-but-garbage packet.
         bytes_in_buffer = 0;
         stream_gap = true;
+        upstream_pending = 0;
 
         while (running) {
             if (playback::active() != pb) break;   // source switched
@@ -340,6 +345,11 @@ void DataReceiver::data_receiver_thread() {
                 // Stored after the sanity gate below (a false magic match
                 // must not flip it); bits above it are ignored
                 const bool generic_bit = (phase_comp_state & 0x1000u) != 0;
+                // Bits 16-31: whole sets (of this packet's size) heimdall did not
+                // send right before this packet - its conversion fell behind, a
+                // flush, or this connection was too slow. 0 from an older heimdall.
+                // Acted on once the packet is complete (below)
+                const uint32_t told_sets = phase_comp_state >> 16;
                 phase_comp_state &= 0xFFu;
                 uint32_t frequency_change_counter = EndianUtils::read_be32(buffer.data(), offset + 20);
                 uint32_t current_group_index = EndianUtils::read_be32(buffer.data(), offset + 24);
@@ -467,9 +477,35 @@ void DataReceiver::data_receiver_thread() {
                     break;
                 }
                 
-                // every whole packet is numbered (a jump after the decimation = lost packets)
+                // every whole packet is numbered (a jump after the decimation = lost packets);
+                // the sets heimdall told missing keep the numbers they would have had, so
+                // whatever watches the numbers (the VFO-band recorder, the bearing
+                // spectrum) sees that hole as well
                 static uint64_t packet_seq = 0;
+                packet_seq += told_sets;
                 packet_seq++;
+                // (sweep mode: every hop's flush is a hole - nothing here decimates, the
+                // sweep engine watches the round counter instead)
+                if (told_sets && hmode != 3) {
+                    // lost before it reached us: every VFO's stream position advances over
+                    // it as over our own drops (lost_raw in the decimation thread) - a gap
+                    // told to the plugins; the Signal ID snapshot restarts (stream_gap)
+                    upstream_pending += static_cast<uint64_t>(told_sets) * samples;
+                    raw_data_buffer.note_upstream_dropped(told_sets);
+                    stream_gap = true;
+                    // a fault of the receiver's machine: on stderr, at most every 10 s
+                    static uint64_t told_since_log = 0;
+                    static int64_t told_logged_ms = 0;
+                    told_since_log += told_sets;
+                    const int64_t now_ms = steady_now_ms();
+                    if (now_ms - told_logged_ms >= 10000) {
+                        cerr << "heimdall dropped " << told_since_log << " set(s) of " << samples
+                             << " samples before they reached us (its conversion fell behind, a flush, or this"
+                                " connection was slow) - the decoders are told of the gap" << endl;
+                        told_since_log = 0;
+                        told_logged_ms = now_ms;
+                    }
+                }
                 RawDataPacket raw_packet;
                 raw_packet.seq = packet_seq;
                 raw_packet.num_channels = channels;
@@ -525,6 +561,7 @@ void DataReceiver::data_receiver_thread() {
                     pi.phase_state = phase_comp_state;
                     pi.noise = noise_source != 0;
                     pi.retuning = is_retuning;
+                    pi.lost = hmode != 3 ? static_cast<uint64_t>(told_sets) * samples : 0;
                     pi.freq_hz = rf;
                     pi.gain_db = rg;
                     rec::on_packet(buffer.data() + offset + header_size, channels, samples, pi);
@@ -593,6 +630,7 @@ void DataReceiver::data_receiver_thread() {
                         ch_gain[ch] = EndianUtils::read_le_float(buffer.data(), offset + 32 + ch * 8 + 4);
                     sweep::on_packet(buffer.data() + offset + header_size, channels, samples, ch_freq_hz.data(), ch_gain.data(),
                                      frequency_change_counter, current_group_index, is_retuning);
+                    upstream_pending = 0;   // nothing is decimated in sweep mode
                     num_channels = channels;
                     data_ready = true;
                     offset += packet_size;
@@ -710,6 +748,8 @@ void DataReceiver::data_receiver_thread() {
                     }
                 }
                 
+                raw_packet.upstream_lost = upstream_pending;
+                upstream_pending = 0;
                 // OPTIMIZATION: Use move semantics
                 if (!raw_data_buffer.push_packet(std::move(raw_packet))) {
                     global_stats.increment_errors(thread_idx);
@@ -763,6 +803,9 @@ void DataReceiver::decimation_processor_thread() {
             continue;
         }
 
+        // what heimdall told missing before this packet: lost upstream, whether
+        // or not this packet is used (a stale one below is lost on top)
+        lost_raw += raw_packet.upstream_lost;
         if (raw_packet.is_stale(milliseconds(1500))) {
             global_stats.increment_errors(thread_idx);
             lost_raw += raw_packet.samples_per_channel;

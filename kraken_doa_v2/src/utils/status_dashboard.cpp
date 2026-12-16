@@ -526,7 +526,10 @@ void render() {
           << col::DIM << "  dropF " << col::RST
           << (rb.packets_dropped_full ? col::YEL : col::DIM) << rb.packets_dropped_full << col::RST
           << col::DIM << " dropS " << col::RST
-          << (rb.packets_dropped_stale ? col::YEL : col::DIM) << rb.packets_dropped_stale << col::RST;
+          << (rb.packets_dropped_stale ? col::YEL : col::DIM) << rb.packets_dropped_stale << col::RST
+          // whole sets heimdall told missing in its stream (its drops, not ours)
+          << col::DIM << " dropH " << col::RST
+          << (rb.sets_dropped_upstream ? col::YEL : col::DIM) << rb.sets_dropped_upstream << col::RST;
         add(o.str());
     }
 

@@ -23,7 +23,8 @@ RawDataBuffer::~RawDataBuffer() {
 void RawDataBuffer::drop_front(atomic<size_t>& drop_counter) {
     // Discard the oldest packet (caller must hold lock)
     total_memory_bytes.fetch_sub(packet_queue.front().memory_usage());
-    samples_dropped.fetch_add(packet_queue.front().samples_per_channel);
+    // (and what heimdall told missing before it: the packet carried that count)
+    samples_dropped.fetch_add(packet_queue.front().samples_per_channel + packet_queue.front().upstream_lost);
     packet_queue.pop_front();
     drop_counter.fetch_add(1);
 }
@@ -141,6 +142,7 @@ RawDataBuffer::Stats RawDataBuffer::get_stats() const {
     stats.packets_consumed = packets_consumed.load();
     stats.packets_dropped_full = packets_dropped_full.load();
     stats.packets_dropped_stale = packets_dropped_stale.load();
+    stats.sets_dropped_upstream = sets_dropped_upstream.load();
     stats.current_queue_size = packet_queue.size();
     stats.memory_usage_bytes = total_memory_bytes.load();
     stats.fill_percentage = (static_cast<float>(packet_queue.size()) / max_queue_size) * 100.0f;
@@ -153,6 +155,7 @@ void RawDataBuffer::reset_stats() {
     packets_consumed = 0;
     packets_dropped_full = 0;
     packets_dropped_stale = 0;
+    sets_dropped_upstream = 0;
 }
 
 void RawDataBuffer::print_stats(const string& prefix) const {
@@ -165,7 +168,8 @@ void RawDataBuffer::print_stats(const string& prefix) const {
          << "/" << max_memory_mb << " MB" << endl;
     cout << "  Added: " << stats.packets_added << ", Consumed: " << stats.packets_consumed << endl;
     cout << "  Dropped (full): " << stats.packets_dropped_full 
-         << ", Dropped (stale): " << stats.packets_dropped_stale << endl;
+         << ", Dropped (stale): " << stats.packets_dropped_stale
+         << ", Dropped upstream (heimdall): " << stats.sets_dropped_upstream << endl;
 }
 
 void RawDataBuffer::set_max_queue_size(size_t size) {

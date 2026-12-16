@@ -1802,6 +1802,8 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
     auto sp = session();
     if (!sp || sp->band) return;
     IqSession& s = *sp;
+    // heimdall told sets missing before this packet: a gap, like the retune's below
+    if (s.taken) s.gap_pending += pi.lost;
     if (pi.retuning) {
         // heimdall retunes: these samples are noise - left out, a gap noted
         if (s.taken) s.gap_pending += samples;

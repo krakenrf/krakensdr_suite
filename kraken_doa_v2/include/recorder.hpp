@@ -96,6 +96,7 @@ struct PacketInfo {
     uint32_t phase_state = 0;   // low byte (heimdall PhaseCompensatorState)
     bool noise = false;         // noise source on (calibration burst)
     bool retuning = false;      // heimdall retunes: the samples are noise - not recorded
+    uint64_t lost = 0;          // samples per channel heimdall told missing before this packet
     const float* freq_hz = nullptr;   // per channel, from the header (float32)
     const float* gain_db = nullptr;
 };
