@@ -383,8 +383,9 @@ ARDF codes, the PicCon matrix, two foxes taking turns), false alarms;
 development seeds and held-out seeds no rule was tuned on. The table: the
 held-out half (2,105 runs). Before = main (2ff11dea), merged = the strong
 sub-tone and the slow-speed work put together, round 1 = 6a3bd470, round 2
-= 8c09bf52, round 3 = this version (869460a7); transmissions named, runs
-that published an ID not sent:
+= 8c09bf52, round 3 = its first build (869460a7: the final code's full
+kit did not fit the time box - its measurements follow below); transmissions
+named, runs that published an ID not sent:
 
 | Held-out seeds | Before | Merged | Round 1 | Round 2 | Round 3 |
 |---|---|---|---|---|---|
@@ -411,14 +412,14 @@ right ID's packets within its carrier span 153,723 / 307,791 / 410,955.
 Per fox, on a set of 150 foxes (three transmissions each, 3 - 31 WPM,
 tune or not, drawn for this test and decoded once by each build):
 
-| Per fox | Main | Round 2 | Round 3 |
+| Per fox | Main | Round 2 | Round 3 (final code, c5d6b4c7) |
 |---|---|---|---|
-| foxes with a wrong ID, all / <= 6 WPM (70) / > 6 WPM (80) | 4 / 4 / 0 | 4 / 3 / 1 | 1 / 1 / 0 |
-| ... with a tune before the ID at <= 6 WPM (62) / no tune (21) | 4 / 0 | 3 / 0 | 1 / 0 |
-| transmissions named (450) | 35.1 % | 85.6 % | 90.9 % |
-| foxes with all three named / never named | 33 / 78 | 105 / 5 | 117 / 1 |
-| packets to an ID not sent or outside its span / off the carrier | 299 / 714 | 209 / 41 | 58 / 41 |
-| packets per first naming / later naming | 16.3 / 38.6 | 15.1 / 72.1 | 51.8 / 71.0 |
+| foxes with a wrong ID, all / <= 6 WPM (70) / > 6 WPM (80) | 4 / 4 / 0 | 4 / 3 / 1 | 0 / 0 / 0 |
+| ... with a tune before the ID at <= 6 WPM (62) / no tune (21) | 4 / 0 | 3 / 0 | 0 / 0 |
+| transmissions named (450) | 35.1 % | 85.6 % | 93.3 % |
+| foxes with all three named / never named | 33 / 78 | 105 / 5 | 126 / 0 |
+| packets to an ID not sent or outside its span / off the carrier | 299 / 714 | 209 / 41 | 0 / 41 |
+| packets per first naming / later naming | 16.3 / 38.6 | 15.1 / 72.1 | 51.9 / 71.7 |
 | named transmissions with no packet | 0 | 3 | 0 |
 
 (Round 2's text from here.) The development half gives the same picture (pairs 51.5 -> 95.5 %, 8 -> 7
@@ -443,35 +444,41 @@ in every run; the morse-mixed-emissions beacon MO named in every run at 13
 - 18 s as "A2A keyed carrier 1020 Hz" (round 2: once of five by 20 s,
 its row flipping to the FM fox's 800 Hz next to it).
 
-**Not met (round 3).** One of the two real recordings (a fox that keys its
-tune at once after its ID) is no longer named on any path: the sound runs
-take the ID's last mark into the tune (with them off it is named, as by
-main and round 2). The regression set loses transmissions round 2 named
-(held-out 26, gains 12): Farnsworth-spaced FM IDs (13/5, 18/8, 20/5 WPM:
-every run) and an FM ID at 25 WPM, where the sound runs see "another
-pitch" in a plain keyed FM tone - frames at a mark's edge -, and the first
-transmission of many PicCon-style tune-then-ID cells at 10 - 25 WPM. The
-`morse-piccon-slow-subtone` entry offline names all three IDs at three of
-six noise seeds (round 2: five); live in the receiver's playback, all three
-in 4 of 4 runs (round 2: 1 of 2). Wrong IDs left: 21 runs of 4,210 (the
-start of a slow ID after its tune, "T7EKV" for V7EKV), and 2 runs send 200
-packets to such a wrong name. Fresh IDs are named 88 - 94 %, not 95 %. The
-details and the causes: `docs/dev/plugin-morse.md`.
+**Round 3, final code (c5d6b4c7).** After the first build: another pitch
+counts for the sound runs only once it holds through two frames (a
+mark's edge splatters the tone into a line at another pitch for one frame,
+and a run turned tune on it - the real recording's loss and the Farnsworth
+and 25 WPM losses); a word's speed comes from its own marks (a letter read
+at a unit guessed from one kind of mark is read again once the
+transmission has both, and a mark long only at a unit taken from a tune's
+notes starts a new transmission instead of ending one); a frame with the
+tone's own line at its marks' level is no gap for the tune detector; and a
+provisional name's packets start at its word's first mark on every path.
+Measured on the final code (one decoder at a time on a loaded machine;
+the full kit did not fit the time box): the 150-fox set above (no wrong
+ID, 93.3 % named, no packet to an ID not sent); the quick kit (516 runs,
+both seed sets) 904 transmissions named (round 2 871, main 429 on the 514
+runs they share: 897), 4 runs with a wrong ID (round 2 14, main 5), both
+real recordings named on all 16 paths with their mode, speed and carrier
+and no side text; the first namings whose packets cover under 80 % of
+their word 8 of 134 on the 150-fox set (round 2 109 of 129, main 53 of
+65); live in the receiver's own playback (2 runs per entry) every row
+PASS, the beacon MO "A2A keyed carrier 1020 Hz" in both runs, the PicCon
+fox's first sighting 18 packets (the second pass's build: 6), the slow
+sub-tone fox's three IDs in both runs.
 
-**Round 3, second pass (fd3785a0; the table above is the first build,
-869460a7).** The cause of the recording's loss and of the Farnsworth and
-25 WPM losses was one frame: a mark's edge splatters the tone into a line
-at another pitch for a frame, and a run turned tune on one such frame.
-Another pitch now has to hold through two frames (a note does; the
-shortest tune note covers four). Measured: both real recordings named on
-all 16 paths again, every Farnsworth and FM emission run named, the
-PicCon tune-then-ID first transmissions named 15 more (1 fewer) than
-round 2; the quick kit names 895 of 1,017 transmissions (round 2 871,
-main 429) with 4 wrong-ID runs (round 2 14, main 5). Not met: the
-regression group loses 9 held-out transmissions round 2 named (gains 14:
-1.9 %; dev 1.1 %), one two-fox scene gets a wrong ID, and in the
-orchestrator's mix_real scene the 5 and 6 WPM transmissions are not
-named (round 2 names them). The full kit was not run on it.
+**Not met (final code).** The orchestrator's mix_real sequence: its 5
+and 6 WPM transmissions are not named (round 2 names them): the 5 WPM
+one's first mark is cut by a replay after a tone change, the 6 WPM one
+reads "6" from frames with no sound at the pitch and loses the K's first
+dash. The regression group and the full kit were not run on the final
+code. Wrong IDs left in the traced sets (CV0EV read V0EV after its first
+transmission - a word split at a letter gap by one tune detection -, and
+six others, each its own cause, no rule covering two of them); a right name
+confirmed once can still be replaced by a reading that differs only at
+the word's start. Fresh IDs at 3 and 5 WPM are named 88 %, not 95 %. The
+details and the causes:
+`docs/dev/plugin-morse.md`.
 
 ## Sources
 
