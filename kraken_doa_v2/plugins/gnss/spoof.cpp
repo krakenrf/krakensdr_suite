@@ -5,8 +5,10 @@
 #include "signals.hpp"
 
 #include <algorithm>
+#include <random>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 namespace gnss {
 
@@ -25,7 +27,7 @@ constexpr double CHECK_HOLD_S = 15;    // a finding stays this long after it was
 // SBAS's message timing re-synced 0.4 s after a 0.8 s cut and the third loss came 1.3 s later
 // (the governor shedding, the L1 tap capture) - the finding counted for a second
 constexpr double JUMP_YOUNG_S = 2;
-bool jump_key(const std::string& k) { return k == "tjump" || k == "replay" || k == "clock" || k.rfind("m|sbas_cycle|", 0) == 0; }
+bool jump_key(const std::string& k) { return k == "tjump" || k == "tjump1" || k == "replay" || k == "clock" || k.rfind("m|sbas_cycle|", 0) == 0; }
 constexpr double SECOND_HOLD_S = 90;
 // the C/N0 drop on every satellite an interference without a line explains, plus this (dB): more
 // is something else - lost samples, the antenna (the Jamming verdict)
@@ -376,7 +378,7 @@ void Spoof::input_gap(double t, bool told, const std::vector<int>& coast_keys, d
     // what was found since that straddles it (a time jump: judged again at the next evaluation)
     for (auto it = checks_.begin(); it != checks_.end();)
         if (spoof_impl::straddles(it->first, it->second.last, t, told, !coast.empty(), pre) ||
-            ((it->first == "clock" || it->first == "replay" || it->first == "tjump") && it->second.last >= t - pre))
+            ((it->first == "clock" || it->first == "replay" || it->first == "tjump" || it->first == "tjump1") && it->second.last >= t - pre))
             it = checks_.erase(it);
         else ++it;
     for (auto it = hints_.begin(); it != hints_.end();)
@@ -439,6 +441,61 @@ static double tx_jump(const Channel* c) {
 // ... which tells the step only modulo 1 s (messages every second: a 0.8 s cut reads -0.2 s, a
 // 2.5 s one +-0.5 s; its time against GPS time jumps by whole seconds)
 static bool tx_jump_mod1(const Channel* c) { return c->sys() == Sys::SBAS && c->nav && std::fabs(c->nav->last_jump_s) < 1; }
+// two satellites' whole-second jumps the same step (a replay moves every satellite of a system alike;
+// B-CNAV1 / NavIC L1 / CNAV-2 frames are 18 s, LNAV subframes 6 s: whole steps, ms apart at most)
+constexpr double REPLAY_SAME_S = 0.002;
+// one system's satellites' whole-second jumps (key, step): a replay's step = the most of them within
+// REPLAY_SAME_S of one another, two at least
+static bool replay_step(const std::vector<std::pair<int, double>>& v, double* step) {
+    size_t best = 0, at = 0;
+    for (size_t i = 0; i < v.size(); i++) {
+        size_t k = 0;
+        for (const auto& o : v) k += std::fabs(o.second - v[i].second) <= REPLAY_SAME_S;
+        if (k > best) best = k, at = i;
+    }
+    if (best < 2) return false;
+    *step = v[at].second;
+    return true;
+}
+// randomized: a replay (2..12 satellites by one step of 1..7200 s, +-0.5 ms each, among others'
+// own jumps) is found with its step; lone jumps (1..6 satellites, each its own step - a misread
+// SOH / TOI moves a satellite by 18 s x a wrong count: steps 18 s apart at least) never
+static bool replay_selftest(std::string* why) {
+    uint64_t z = 0x853C49E6748FEA9Bull;
+    auto u = [&z]() {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        return static_cast<double>(z >> 11) / 9007199254740992.0;
+    };
+    int bad = 0;
+    for (int i = 0; i < 20000; i++) {
+        std::vector<std::pair<int, double>> v;
+        const bool rep = i % 2 == 0;
+        const double st = (u() < 0.5 ? -1 : 1) * (1 + u() * 7199);
+        const int nl = static_cast<int>(u() * (rep ? 3 : 6)) + (rep ? 0 : 1);
+        std::vector<double> used;
+        for (int k = 0; k < nl; k++) {
+            double j;
+            do j = (u() < 0.5 ? -1 : 1) * 18.0 * (1 + static_cast<int>(u() * 400));
+            while (std::any_of(used.begin(), used.end(), [j](double o) { return std::fabs(o - j) < 18; }) || (rep && std::fabs(j - st) < 18));
+            used.push_back(j);
+            v.push_back({k, j});
+        }
+        if (rep)
+            for (int k = 0, n = 2 + static_cast<int>(u() * 11); k < n; k++) v.push_back({100 + k, st + (u() - 0.5) * 1e-3});
+        std::shuffle(v.begin(), v.end(), std::mt19937(static_cast<unsigned>(i)));
+        double got = NAN;
+        const bool f = replay_step(v, &got);
+        bad += rep ? !(f && std::fabs(got - st) <= 1e-3) : f;
+    }
+    if (bad) {
+        *why = "the replay step rule: " + std::to_string(bad) + " of 20000 wrong";
+        return false;
+    }
+    *why = "the replay step rule: 20000 randomized sets (replays among lone jumps, lone jumps alone)";
+    return true;
+}
 // the coast through a TOLD gap may slip a channel by whole code periods (its symbol clock runs on
 // by epochs): a jump of at most this, decoded within its frame's period after the gap, is that
 constexpr double TOLD_SLIP_S = 0.0105;
@@ -908,6 +965,107 @@ void Spoof::direction(int m) {
     }
 }
 
+// levels together (evaluate's 9): C/N0 is signal over noise, so every satellite's C/N0 moves together
+// for two causes - the signals move together (one path: a spoofer, an obstruction, the antenna) or the
+// noise moves (interference, a calibration burst): a rise of the noise by D dB lowers each C/N0 by
+// about D. The band's power over the receiver's floor (Monitor power_db) is that noise: each level's
+// series is fitted on it and what it explains taken out - only the rest is evidence of one path. A
+// weak emitter coming and going under the monitor's own threshold (J/N -5..0 dB, the roof Pi's
+// live sky twice: r 0.70-0.72 for minutes) explains every level; a gain step moves the power and no
+// level (its slope ~0: nothing taken out). The slope's range [NOISE_SLOPE_MIN, 0]: a noise never
+// raises a C/N0; the band's power measures less than a signal's lobe sees from a narrower noise
+// (measured: see docs/dev/plugin-gnss.md, levels together)
+namespace {
+namespace spoof_impl {
+constexpr double TOGETHER_R = 0.7;          // the mean pairwise correlation that says "together"
+constexpr double TOGETHER_MOVE = 0.25;      // a series counts if it moves > 0.5 dB rms (its mean square)
+constexpr double NOISE_SLOPE_MIN = -4;      // dB of C/N0 per dB of band power, the steepest taken out
+constexpr double POWER_MOVE = 0.2;          // dB rms (detrended): the band's power moves - else nothing taken out
+constexpr double TOGETHER_BOTH = 0.8;       // (selftest) a path's "together" under a weak noise still seen
+
+void detrend(std::vector<double>& s) {
+    const size_t n = s.size();
+    if (n == 0) return;
+    double mx = 0, my = 0, sxx = 0, sxy = 0;
+    for (size_t i = 0; i < n; i++) {
+        mx += static_cast<double>(i);
+        my += s[i];
+    }
+    mx /= static_cast<double>(n);
+    my /= static_cast<double>(n);
+    for (size_t i = 0; i < n; i++) {
+        sxx += (static_cast<double>(i) - mx) * (static_cast<double>(i) - mx);
+        sxy += (static_cast<double>(i) - mx) * (s[i] - my);
+    }
+    const double b = sxx > 0 ? sxy / sxx : 0;
+    for (size_t i = 0; i < n; i++) s[i] -= my + b * (static_cast<double>(i) - mx);
+}
+
+// the mean pairwise correlation of the series that move (clipped to +-3 dB); -2 = fewer than 4
+double mean_corr(std::vector<std::vector<double>> ser) {
+    std::vector<std::vector<double>> mv;
+    for (auto& s : ser) {
+        double e = 0;
+        for (double& v : s) {
+            v = std::clamp(v, -3.0, 3.0);
+            e += v * v;
+        }
+        if (!s.empty() && e / static_cast<double>(s.size()) > TOGETHER_MOVE) mv.push_back(std::move(s));
+    }
+    if (mv.size() < 4) return -2;
+    double sum = 0;
+    int k = 0;
+    for (size_t a = 0; a < mv.size(); a++)
+        for (size_t b = a + 1; b < mv.size(); b++) {
+            double sab = 0, saa = 0, sbb = 0;
+            for (size_t i = 0; i < mv[a].size(); i++) {
+                sab += mv[a][i] * mv[b][i];
+                saa += mv[a][i] * mv[a][i];
+                sbb += mv[b][i] * mv[b][i];
+            }
+            sum += sab / std::sqrt(std::max(1e-12, saa * sbb));
+            k++;
+        }
+    return sum / k;
+}
+
+// lv: the satellites' C/N0 over the same seconds; pw: the band's power over the floor at those
+// seconds (dB; empty = unknown, or moving < POWER_MOVE: nothing taken out). The mean correlation of what the noise doesn't
+// explain (never more than the levels' own); r_raw (if given): of the levels as they are
+double together_r(const std::vector<std::vector<double>>& lv, const std::vector<double>& pw, double* r_raw) {
+    std::vector<double> p = pw;
+    const bool have_p = !lv.empty() && !p.empty() && p.size() == lv.front().size();
+    double pp = 0;
+    if (have_p) {
+        detrend(p);
+        for (double& v : p) {
+            v = std::clamp(v, -3.0, 3.0);
+            pp += v * v;
+        }
+        if (pp / static_cast<double>(p.size()) < POWER_MOVE * POWER_MOVE) pp = 0;   // (a flat band: nothing to take out)
+    }
+    std::vector<std::vector<double>> raw, rest;
+    for (const auto& s0 : lv) {
+        std::vector<double> s = s0;
+        detrend(s);
+        raw.push_back(s);
+        if (have_p && pp > 1e-12 && s.size() == p.size()) {
+            double sp = 0;
+            for (size_t i = 0; i < s.size(); i++) sp += s[i] * p[i];
+            const double k = std::clamp(sp / pp, NOISE_SLOPE_MIN, 0.0);
+            for (size_t i = 0; i < s.size(); i++) s[i] -= k * p[i];
+        }
+        rest.push_back(std::move(s));
+    }
+    const double r0 = mean_corr(std::move(raw)), r1 = mean_corr(std::move(rest));
+    if (r_raw) *r_raw = r0;
+    // (taking the noise out removes evidence, never makes it: a fit on a power the levels don't
+    // follow adds its shape to every series)
+    return r1 > -2 && r0 > -2 ? std::min(r0, r1) : r1;
+}
+}  // namespace spoof_impl
+}  // namespace
+
 void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* meas, const double* station, const Monitor& mon,
                      double t, int m) {
     using namespace spoof_impl;
@@ -1084,6 +1242,9 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         // "levels together" fired after every jammer, and on real B1I after an 8 s in-band signal)
         if (mon.state().valid && !mon.state().kind.empty() && mon.state().kind != DME_KIND) jam_t_.push_back(t);
         while (!jam_t_.empty() && t - jam_t_.front() > 60) jam_t_.pop_front();
+        // ... and a noise too weak to be named one (the levels test takes out what it explains)
+        if (mon.state().valid && !mon.state().cal) pw_.push_back({t, mon.state().power_db});
+        while (!pw_.empty() && t - pw_.front().first > 60) pw_.pop_front();
     }
     for (auto& [p, v] : sats_) {
         const bool l = live.count(p) > 0;
@@ -1238,22 +1399,36 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     }
     // 6. transmit-time jumps, receiver clock jumps. A jump of whole seconds is
     // the whole signal starting over in time - a replayed (meaconing) signal,
-    // or a recording looping: one finding, however many satellites show it
+    // or a recording looping: one finding, however many satellites show it. It
+    // moves every satellite of the system alike, so it is that only when two or
+    // more of them jumped by the same step (REPLAY_SAME_S): one satellite alone,
+    // or two by different steps, read their own frames wrong (the key-window
+    // capture: C29 -810 s and C30 -1782 s after a noise burst over their
+    // subframe 1) - a weight-1 sign each, the time its decoder holds out of the fix
     {
-        std::string names, big, scale = "GPS";
+        std::string names, big, scale = "GPS", lone;
         int n = 0;
+        // (its own system's time: BeiDou's satellites say BDT; QZSS / SBAS GPS time)
+        std::map<std::string, std::vector<std::pair<int, double>>> bigj;
         for (const auto& [p, c] : live)
             if (c->nav && sats_[p].time_jumps > 0 && t - c->nav->last_frame_t < 60) {
                 if (std::fabs(c->nav->last_jump_s) >= 1) {
-                    big = fmt("%+.1f s", c->nav->last_jump_s);
-                    // (its own system's time: BeiDou's satellites say BDT)
                     const Sys s = sat_sys(p);
-                    scale = s == Sys::QZSS || s == Sys::SBAS ? "GPS" : sys_name(s);
+                    bigj[s == Sys::QZSS || s == Sys::SBAS ? "GPS" : sys_name(s)].push_back({p, c->nav->last_jump_s});
                     continue;
                 }
                 names += (names.empty() ? "" : ", ") + sat_name(p) + fmt(" (%+.3f s)", c->nav->last_jump_s);
                 n++;
             }
+        for (const auto& [sc, v] : bigj) {
+            double step;
+            if (replay_step(v, &step)) {
+                big = fmt("%+.1f s", step);
+                scale = sc;
+            } else {
+                for (const auto& [p, j] : v) lone += (lone.empty() ? "" : ", ") + sat_name(p) + fmt(" %+.1f s", j);
+            }
+        }
         const bool clk = clk_jump_t_ >= 0 && t - clk_jump_t_ < 30 && !reanchor(clk_jump_t_, clk_jump_);
         if (clk && std::fabs(clk_jump_) >= 1) {
             big = fmt("%+.1f s", clk_jump_);
@@ -1263,6 +1438,8 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
             flag("replay", 2, scale + " time jumped " + big +
                                   " - the signal starts over in time: replayed (meaconing), or a recording looping");
         if (n) flag("tjump", 2, "transmit time jumped while tracked: " + names);
+        if (!lone.empty() && big.empty())
+            flag("tjump1", 1, "transmit time jumped " + lone + ", no other satellite of its system by that step - its frame misread, or one signal faked");
         if (clk && std::fabs(clk_jump_) < 1)
             flag("clock", 2, fmt("the receiver's GPS time jumped %+.1f us between fixes", clk_jump_ * 1e6));
         if (drift_jump_t_ >= 0 && t - drift_jump_t_ < 30 && !straddled("drift", drift_jump_t_))
@@ -1347,7 +1524,8 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     // mean correlation of the last 40 s of C/N0, detrended and clipped to +-3
     // dB, over the seconds every satellite compared was tracked steadily (a gap
     // of the whole signal - a looping recording, a blockage - drops every level
-    // at once: that is the C/N0-drop check's, not one path's)
+    // at once: that is the C/N0-drop check's, not one path's), less what the
+    // band's noise explains (spoof_impl::together_r)
     {
         std::map<double, int> at;
         std::vector<const SatInfo*> cand;
@@ -1368,7 +1546,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
             for (double g : jam_t_) gap = gap || (tt >= g - 4 && tt <= g + 8);
             if (n == static_cast<int>(cand.size()) && !gap) common.push_back(tt);
         }
-        std::vector<std::vector<double>> ser;
+        std::vector<std::vector<double>> lv;
         for (const SatInfo* v : (common.size() >= 25 ? cand : std::vector<const SatInfo*>{})) {
             std::vector<double> s;
             size_t j = 0;
@@ -1376,43 +1554,22 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
                 while (j < common.size() && common[j] < q.first) j++;
                 if (j < common.size() && common[j] == q.first) s.push_back(q.second);
             }
-            // detrend
-            double mx = 0, my = 0, sxx = 0, sxy = 0;
-            for (size_t i = 0; i < s.size(); i++) {
-                mx += i;
-                my += s[i];
-            }
-            mx /= s.size();
-            my /= s.size();
-            for (size_t i = 0; i < s.size(); i++) {
-                sxx += (i - mx) * (i - mx);
-                sxy += (i - mx) * (s[i] - my);
-            }
-            const double b = sxx > 0 ? sxy / sxx : 0;
-            double e = 0;
-            for (size_t i = 0; i < s.size(); i++) {
-                s[i] = std::clamp(s[i] - (my + b * (i - mx)), -3.0, 3.0);
-                e += s[i] * s[i];
-            }
-            if (e / s.size() > 0.25) ser.push_back(s);   // only satellites that do move (> 0.5 dB rms)
+            lv.push_back(s);
         }
-        if (ser.size() >= 4) {
-            double sum = 0;
-            int k = 0;
-            for (size_t a = 0; a < ser.size(); a++)
-                for (size_t b = a + 1; b < ser.size(); b++) {
-                    double sab = 0, saa = 0, sbb = 0;
-                    for (size_t i = 0; i < ser[a].size(); i++) {
-                        sab += ser[a][i] * ser[b][i];
-                        saa += ser[a][i] * ser[a][i];
-                        sbb += ser[b][i] * ser[b][i];
-                    }
-                    sum += sab / std::sqrt(std::max(1e-12, saa * sbb));
-                    k++;
-                }
-            const double r = sum / k;
-            if (r > 0.7) flag("together", 1, fmt("the satellites' levels rise and fall together (r = %.2f): one path?", r));
+        // the band's power at those seconds (its last reading at or before each); none = unknown
+        std::vector<double> pw;
+        if (!lv.empty() && !pw_.empty() && pw_.front().first <= common.front()) {
+            size_t j = 0;
+            for (double tt : common) {
+                while (j + 1 < pw_.size() && pw_[j + 1].first <= tt) j++;
+                pw.push_back(pw_[j].second);
+            }
         }
+        double r_raw = -2;
+        const double r = spoof_impl::together_r(lv, pw, &r_raw);
+        static const bool trace = getenv("GNSS_TOGETHER_TRACE") != nullptr;
+        if (trace && r > -2) fprintf(stderr, "TOGETHER t %.1f n %zu pw %d r %.3f raw %.3f\n", t, lv.size(), pw.empty() ? 0 : 1, r, r_raw);
+        if (r > spoof_impl::TOGETHER_R) flag("together", 1, fmt("the satellites' levels rise and fall together (r = %.2f): one path?", r));
     }
     // 10. an ephemeris that changed without a new issue of data
     {
@@ -1763,6 +1920,91 @@ bool gaps_selftest(std::string* why) {
     return bad == 0;
 }
 const SelftestReg st_spoof_gaps("spoof_gaps", gaps_selftest);
+const SelftestReg st_spoof_replay("spoof_replay", replay_selftest);
+
+// levels together against noise (together_r): random 40 s skies of 4-10 satellites, each with its
+// own estimator noise (0.3-0.7 dB rms), trend and multipath wobble (0-1.5 dB, 10-60 s). NOISE: a weak
+// emitter (J/N swinging -8..-3 to -2..+2 dB, period 20-90 s; and a stronger swing, -12..-6 to 0..+3
+// dB in 20-50 s) lowers every level by its share of the band's power (0.8-1.3 x it; the power read
+// +-0.03 dB, the floor creeping) - never "together" once the noise is taken out (<= 1 %); PATH: one
+// transmitter's levels (1-3 dB, 8-40 s) with a flat power or a gain step in it (+3..+15 dB for 1-3
+// s, the C/N0 unmoved) - every "together" of the levels as they are still one (>= 99 %); LOUD: a
+// spoofer whose own power (-12..-3 dB under the noise) raises the band with its levels - the same;
+// BOTH: path + weak emitter, the path still seen (>= TOGETHER_BOTH); GAIN: a gain step and
+// independent levels, and OUTSIDE: a band power moving that the levels don't follow - no more
+// "together" than as they are; in no sky may taking the noise out raise r
+bool together_selftest(std::string* why) {
+    std::mt19937_64 rng(4711);
+    std::uniform_real_distribution<double> U(0, 1);
+    std::normal_distribution<double> G(0, 1);
+    const int TR = 3000, n = 40;
+    int noise_hit = 0, noise_raw = 0, path_raw = 0, path_kept = 0, both_raw = 0, both_kept = 0, gain_raw = 0, gain_hit = 0, raised = 0;
+    for (int kind = 0; kind < 7; kind++)
+        for (int tr = 0; tr < TR; tr++) {
+            const int N = 4 + static_cast<int>(U(rng) * 7);
+            std::vector<double> p(n, 0.0), ptrue(n, 0.0), c(n, 0.0);
+            const double creep = (U(rng) - 0.5) * 0.4;
+            if (kind == 0 || kind == 2 || kind == 4 || kind == 6) {   // a weak emitter
+                const bool st = kind == 4;
+                const double lo = st ? -12 + 6 * U(rng) : -8 + 5 * U(rng), hi = st ? 3 * U(rng) : -2 + 4 * U(rng),
+                             per = st ? 20 + 30 * U(rng) : 20 + 70 * U(rng), ph = 2 * M_PI * U(rng);
+                for (int i = 0; i < n; i++) {
+                    const double jn = lo + (hi - lo) * (0.5 - 0.5 * std::cos(2 * M_PI * i / per + ph));
+                    ptrue[static_cast<size_t>(i)] = 10 * std::log10(1 + std::pow(10.0, jn / 10));
+                }
+            }
+            if ((kind == 1 && U(rng) < 0.5) || kind == 3) {   // a gain step: the power alone
+                const int at = static_cast<int>(U(rng) * (n - 4)), len = 1 + static_cast<int>(U(rng) * 3);
+                const double g = 3 + 12 * U(rng);
+                for (int i = at; i < at + len && i < n; i++) p[static_cast<size_t>(i)] += g;
+            }
+            if (kind == 1 || kind == 2 || kind == 5) {   // one path
+                const double a1 = 1 + 2 * U(rng), p1 = 8 + 32 * U(rng), f1 = 2 * M_PI * U(rng), a2 = 0.5 * U(rng), p2 = 5 + 20 * U(rng);
+                for (int i = 0; i < n; i++) c[static_cast<size_t>(i)] = a1 * std::sin(2 * M_PI * i / p1 + f1) + a2 * std::sin(2 * M_PI * i / p2);
+            }
+            const double loud = -12 + 9 * U(rng);   // (LOUD: the spoofer's power under the noise, dB)
+            for (int i = 0; i < n; i++)
+                p[static_cast<size_t>(i)] += ptrue[static_cast<size_t>(i)] + creep * i / n + 0.03 * G(rng) +
+                                             (kind == 5 ? 10 * std::log10(1 + std::pow(10.0, (loud + c[static_cast<size_t>(i)]) / 10)) : 0.0);
+            std::vector<std::vector<double>> lv;
+            for (int k = 0; k < N; k++) {
+                double share = 0.8 + 0.5 * U(rng);
+                const double sd = 0.3 + 0.4 * U(rng), tr2 = (U(rng) - 0.5) * 4, wa = 1.5 * U(rng), wp = 10 + 50 * U(rng), wf = 2 * M_PI * U(rng),
+                             gk = 0.8 + 0.4 * U(rng), base = 35 + 15 * U(rng);
+                if (kind == 6) share = 0;   // (OUTSIDE: the levels don't follow the band's power)
+                std::vector<double> s(static_cast<size_t>(n));
+                for (int i = 0; i < n; i++)
+                    s[static_cast<size_t>(i)] = base + tr2 * i / n + wa * std::sin(2 * M_PI * i / wp + wf) + sd * G(rng) -
+                                                share * ptrue[static_cast<size_t>(i)] + gk * c[static_cast<size_t>(i)];
+                lv.push_back(std::move(s));
+            }
+            double raw = -2;
+            const double r = together_r(lv, p, &raw);
+            const bool hr = raw > TOGETHER_R, h = r > TOGETHER_R;
+            if (r > -2 && raw > -2 && r > raw + 0.02) raised++;
+            if (kind == 0 || kind == 4) {
+                noise_raw += hr;
+                noise_hit += h;
+            } else if (kind == 1 || kind == 5) {
+                path_raw += hr;
+                path_kept += hr && h;
+            } else if (kind == 2) {
+                both_raw += hr;
+                both_kept += hr && h;
+            } else {
+                gain_raw += hr;
+                gain_hit += h;
+            }
+        }
+    char b[500];
+    snprintf(b, sizeof b,
+             "levels together, %d skies each: noise (2 kinds) %d (as they are: %d), one path (2 kinds) kept %d of %d, path + noise kept %d of %d, gain step / "
+             "a power not followed %d (as they are: %d), r raised %d",
+             TR, noise_hit, noise_raw, path_kept, path_raw, both_kept, both_raw, gain_hit, gain_raw, raised);
+    *why = b;
+    return raised == 0 && noise_hit <= 2 * TR / 100 && path_kept >= 0.99 * path_raw && both_kept >= TOGETHER_BOTH * both_raw && gain_hit <= gain_raw + TR / 200;
+}
+const SelftestReg st_spoof_together("spoof_together", together_selftest);
 
 }  // namespace spoof_impl
 }  // namespace

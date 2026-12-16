@@ -918,6 +918,86 @@ to the other files in this folder (index: `README.md` here, or the table in
   JUMP_YOUNG_S 2 s old (`Check::counted`): an untold 0.8 s cut's SBAS jumps were
   decoded 0.4 s before the receiver lost its third satellite and inferred the
   gap 1.3 s later (the governor shedding): "SPOOFING LIKELY" for one second
+- A frame's time and its erased symbols (2026-12-16; README *Spoofing*,
+  the B1C bullet). The key-window tap capture without `--cal` gave "⚠ GNSS
+  SPOOFING LIKELY (score 4)" at 1087 s: an untold calibration burst erased
+  57 and 70 of C29's / C30's 72 subframe-1 symbols; the 15 and 2 left
+  decoded to SOH words with MlResult::corr 0.6+ (best over the sum of
+  |soft|: blind to erasures) - "transmit time jumped -810 / -1782 s", then
+  replay (2) + tjump (2). Not a half-cycle slip: the SOH, PRN and NavIC TOI
+  words inverted are no codewords (corr <= 0.385 against any). `fec.hpp
+  word_clear(word, soft, n, amp)` = sum of clamp(soft, +-amp) x the word's
+  sign / (n amp), amp = `typical_amp` (the frame's median |symbol|): an
+  erased symbol counts 0, a too-strong one no more than a typical one.
+  Thresholds: the SOH taken at 0.3, a first time / the TOI at 0.6.
+  Measured (w_alarm patches/sohclear.py, toiclear.py): the key window's 112
+  CRC-passed B1C frames read 0.827-1.000 (median 0.940), the two erased ones
+  0.184 / 0.030; 23 L1C TOI words 0.847-1.000. Selftest `fec_word_clear`
+  (30 000 random words: BDS SOH, L1C TOI, NavIC TOI): clean at Es/N0 >= 4
+  dB clear >= 0.6 in >= 99 % (6840 / 6840), erased (21+ symbols),
+  inverted and noise words never clear for a wrong value - except the
+  L1C TOI inverted, which IS TOI ^ 256 (the 9th bit inverts the BCH word):
+  nav_cnav2 takes a word whose complement's time is the running one as
+  that ("CNAV-2 TOI read inverted"). Mutants: erasure-blind (soft summed
+  unclipped over |soft|) FAIL 7054, no clip FAIL 278, threshold 0.45 FAIL
+  799, 0.85 FAIL (clean 3879 / 6840). nav_bcnav1: the first time needs the
+  frame's subframe 2 good and its SOH clear, a doubt confirmed only by a
+  frame with subframe 2 good; nav_irn_l1 the same with its TOI. GLONASS
+  needs nothing: its strings carry relative time (a weak string is ERASED,
+  > 4 weak symbols), and a step must be said twice / by the others.
+  Verdict side: `replay_step` - a replay needs 2+ satellites of one system
+  that jumped by the same step (within REPLAY_SAME_S 2 ms); a lone one is
+  "tjump1" (weight 1, "its frame misread, or one signal faked"). Selftest
+  `spoof_replay` (20 000 random jump sets) and mutants: REPLAY_SAME_S 1000
+  FAIL 4837, 0.1 ms FAIL 1461, one satellite enough FAIL 10 000.
+  decoder.cpp system_times: a system's time off GPS's counts (systime,
+  weight 2) only when 2+ of its satellites agree within SYSTIME_ALIKE_S 0.1
+  s (their ranges differ: up to ~55 ms GEO vs MEO; the first value, 1 ms,
+  lost the takeover matrix's sys_gal_m05s - a -0.5 s Galileo spoofer whose
+  four satellites sat 2-5 ms apart: LIKELY +14 s became "suspicious"); one alone is left out of the fix until its next frames
+  (nav->drop_time()) with an event. Results: the key window without /
+  with `--cal` (1100 s): no jump, "no signs of spoofing", B1C subframes C29
+  114 / C30 111 as before (with `--cal` 110 / 107 / C32 60), first
+  ephemeris 76.68 s as before; with HEAD's nav_bcnav1 and the new verdict
+  only, the jumps still come and the result is "suspicious" (tjump1), C30
+  left out with its event, no LIKELY. A generated half-cycle slip scene
+  (gnss_gen `--phase-step`: C19 53.40 s, C20 62.00, C12 71.80, G05 57.62,
+  G12 21.30; w_alarm tools/pslip.sh): the build before said "C19: transmit
+  time +630.0 s off the other satellites'" at 72 s, now nothing. The
+  receiver could tell nav of a polarity turn it saw (receiver.cpp, not this
+  change)
+- Levels together vs noise (2026-12-16; README table "levels together"). The
+  roof Pi on one antenna showed "the satellites' levels rise and fall
+  together (r = 0.70-0.83): one path?" for 15.5 % of a cold-start hour (557
+  frames, 10 stretches of 15-148 s, mostly with no interference remark) and
+  0.8 % of another. Cause: C/N0 = signal / noise and one antenna has one
+  front end - the band's power over the floor (the info row "Noise floor")
+  wanders (40 s rms median 0.70 dB, p90 0.96 dB in that hour) and every
+  C/N0 follows it: 1 s steps of the median C/N0 on the band power -0.79 dB
+  per dB, r -0.88 (`w_alarm/tools/togreplay.py`, which replays the test on a
+  page log's 1 Hz table). Not the governor: 503 of the 567 logged seconds
+  were in its "full receiver" stage. `spoof_impl::together_r`: each level
+  series and the power (Spoof::pw_, a second each from Monitor power_db,
+  not in CAL) detrended and clipped like the levels; a least-squares slope
+  per satellite within [NOISE_SLOPE_MIN -4, 0] taken out while the power
+  moves > POWER_MOVE 0.2 dB rms; the result is min(r as before, r with the
+  noise out). Replayed (r as before -> noise out, the most): the cold hour
+  0.86 -> 0.43 (logged 16.0 %, replayed 10.2 % -> 0 %), the 44ca6702 hour
+  0.74 -> 0.41 (0.8 % -> 0), s4 window 0.81 -> 0.42, u2 0.87 -> 0.46, 24
+  other logged runs <= 0.65 -> <= 0.41; the key-window tap through the
+  decoder (GNSS_TOGETHER_TRACE: "TOGETHER t n pw r raw" each evaluation,
+  raw = the code before, exactly): "r = 0.72" at 1102 s on the base, 0.16
+  now; r median 0.07 -> 0.02, p99 0.68 -> 0.29, max 0.42. So on one antenna
+  the floor of r from the shared front end, with the noise out, is <= 0.46
+  over ~25 h: the 0.7 needs no second sign. Selftest `spoof_together` (3000
+  random 40 s skies a kind: weak emitters, a stronger swing, one path with a
+  flat power or a gain step, a loud spoofer that raises the band with its
+  levels, path + emitter, a gain step alone, a band power the levels don't
+  follow): noise 0 left (1664 before), paths kept 4375 / 4388, path +
+  emitter 1945 / 2287, r never raised. Mutants: no correction FAIL (1664),
+  slope allowed positive FAIL (paths 3098), slope floor -0.5 FAIL (noise
+  62), unbounded FAIL, POWER_MOVE 3 FAIL, no min() FAIL (r raised 1919);
+  POWER_MOVE 0 survives (it only changes flat-power skies, by <= 0.5 %)
 - Spoofing (`spoof.cpp`, `xsys.cpp`, the modules' hints; weights -> "no signs"
   0, "suspicious" 1-2, "⚠ SPOOFING LIKELY" 3+, held 15 s): one direction
   (|u_i^H u_j|^2 >= 0.9 for 3 satellites the ephemeris puts >= 25 deg apart -

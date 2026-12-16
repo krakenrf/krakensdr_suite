@@ -371,10 +371,19 @@ private:
                 sec_frame_ = at;
             }
         }
-        const int soh = r.sf1 >= 0 && r.sf1_corr >= 0.3f ? r.sf1 : -1;
+        // the SOH word's clearness against the frame's level (fec.hpp word_clear: erased symbols
+        // count nothing - a noise burst over subframe 1 left 2 of its 72 symbols, whose "SOH"
+        // then read 1.000 by MlResult::corr and moved the time 1782 s)
+        float soh_clear = 0;
+        if (r.sf1 >= 0) {
+            uint8_t w[51];
+            short_encode(BDS_SF1_SOH, static_cast<uint32_t>(r.sf1), w);
+            soh_clear = word_clear(w, buf + 21, 51, typical_amp(buf, FRAME));
+        }
+        const int soh = r.sf1 >= 0 && soh_clear >= 0.3f ? r.sf1 : -1;
         Bcnav1Sf2 f2;
         if (r.ok2) bcnav1_sf2_decode(sf2, &f2);
-        advance(s, soh, r.sf1_corr, r.ok2 ? &f2 : nullptr);
+        advance(s, soh, soh_clear, r.ok2 ? &f2 : nullptr);
         frames += (r.ok2 ? 1 : 0) + (r.ok3 ? 1 : 0);
         if (!r.ok2 || !r.ok3) frame_fail++;
         last_frame_t = ctx->host_t;
@@ -392,6 +401,8 @@ private:
     void advance(int64_t s, int soh, float soh_corr, const Bcnav1Sf2* f2) {
         if (soh >= 0) soh_ = soh;
         const bool how_ok = f2 && f2->how >= 0 && f2->how <= 167 && soh >= 0 && soh <= 199;
+        // (the first time only from a clear SOH: its CRC-less word is all that places the frame in the hour)
+        if (!have_time_ && !(how_ok && soh_corr >= 0.6f)) return;
         double pred = 0;
         if (have_time_) {
             pred = t_ref_ + static_cast<double>(s - k_ref_) * SYM_S;
@@ -417,8 +428,10 @@ private:
         if (have_time_) {
             const double dt = wrap_week(t - pred);
             // a jump only from a clear subframe 1 with a good subframe 2 (its CRC doesn't
-            // cover the SOH: a weak SOH word that decoded wrong must not read as a jump)
-            const bool twice = doubt_ && std::fabs(dt - doubt_dt_) <= 0.0005;
+            // cover the SOH: a weak SOH word that decoded wrong must not read as a jump), or
+            // a doubtful step the next frame says again - one whose subframe 2 passed its CRC
+            // (a frame without one has no time of its own to confirm with)
+            const bool twice = doubt_ && how_ok && std::fabs(dt - doubt_dt_) <= 0.0005;
             if (std::fabs(dt) > 0.0005 && !(soh_corr >= 0.6f && how_ok) && !twice) {
                 // (doubtful: a weak SOH word that decoded wrong, or samples lost - kept as the
                 // reference to compare the next frame with, not lent to the fix)
