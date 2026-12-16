@@ -26935,7 +26935,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     r.rep = 0; r.first = ''; r.gen++;
     offRunSave();
     offRenderSoon();
-    (r.vec ? ovPump : offPump)(r, r.gen);   // (vec: a vector area, Download a map)
+    (r.vec ? ovRun : offPump)(r, r.gen);   // (vec: a vector area, Download a map)
   }
   function offLive(r, g) { return offRun === r && r.st === 'run' && r.gen === g; }
   function offPoke(r) { const w = r.wakers; r.wakers = []; for (const f of w) f(); }
@@ -27254,7 +27254,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // the join gap, the cut of one request, a tile's unpacked limit, the index budget for exact sizes,
   // the batch's records; the gzip size against the source's Brotli (measured +6 to +12 %)
   const OV_JOIN = 262144, OV_CUT = 8388608, OV_RAW_MAX = 16777216, OV_IDX_BUDGET = 16777216, OV_IDX_REQS = 48, OV_BATCH_N = 4096;
-  const OV_GZ = 1.09, OV_GZ_HI = 1.12, OV_ZLO = 6, OV_ZHI = 14;
+  const OV_GZ = 1.09, OV_GZ_HI = 1.12, OV_ZLO = 6, OV_ZHI = 14, OV_INFLIGHT = 2;
   const OV_REPLACED = 'The map file at the source was replaced by another one while this page read it - pick the place again to download from the new one';
   let ovT = {stall: 30000, catAge: 600000};   // (tests shorten them)
   // the two addresses (Setup Settings -> Map, per browser): empty = the default
@@ -27363,15 +27363,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       for (let i = 0; i < S.length; i += 4) all.push(i);
       return {S: Float64Array.from(S), R: Int32Array.from(R), nr, B, NB, all, par: new Uint8Array(nr)};
     }
-    // the segment (i) meets the closed square [x0, x1] x [y0, y1]
+    // the segment (i) meets the OPEN square (x0, x1) x (y0, y1): the projections overlap on x, on y
+    // and on the segment's normal (a tile that only shares a side or a corner with the outline is not touched)
     function hit(S, i, x0, y0, x1, y1) {
       const ax = S[i], ay = S[i + 1], bx = S[i + 2], by = S[i + 3];
-      if (Math.max(ax, bx) < x0 || Math.min(ax, bx) > x1 || Math.max(ay, by) < y0 || Math.min(ay, by) > y1) return false;
-      if (ax >= x0 && ax <= x1 && ay >= y0 && ay <= y1) return true;
+      if (Math.max(ax, bx) <= x0 || Math.min(ax, bx) >= x1 || Math.max(ay, by) <= y0 || Math.min(ay, by) >= y1) return false;
       const dx = bx - ax, dy = by - ay;
+      if (dx === 0 && dy === 0) return true;
       const c1 = dx * (y0 - ay) - dy * (x0 - ax), c2 = dx * (y0 - ay) - dy * (x1 - ax);
       const c3 = dx * (y1 - ay) - dy * (x0 - ax), c4 = dx * (y1 - ay) - dy * (x1 - ax);
-      return !((c1 > 0 && c2 > 0 && c3 > 0 && c4 > 0) || (c1 < 0 && c2 < 0 && c3 < 0 && c4 < 0));
+      return Math.max(c1, c2, c3, c4) > 0 && Math.min(c1, c2, c3, c4) < 0;
     }
     // inside any ring (even-odd per ring)
     function pip(pr, px, py) {
@@ -27387,8 +27388,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       for (let k = 0; k < par.length; k++) if (par[k]) return true;
       return false;
     }
-    // the tiles of zoom c that the outline touches (closed square and closed polygon share a
-    // point), merged (four siblings -> their parent, repeated): sorted by c, y, x; null when more
+    // the tiles of zoom c that the outline touches (the tile's open square meets the outline's
+    // inside or its edge), merged (four siblings -> their parent, repeated): sorted by c, y, x; null when more
     // than max. A quadtree walk: a square no edge meets is all in or all out; one an edge meets is
     // split down to zoom c
     function at(pr, c, max) {
@@ -28235,7 +28236,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     return true;
   }
   async function ovPost(r, g, b) {
-    const body = new Blob(b.parts, {type: 'application/octet-stream'});
+    const body = new Uint8Array(b.bytes);
+    for (let i = 0, o = 0; i < b.parts.length; o += b.parts[i].length, i++) body.set(b.parts[i], o);
+    b.parts = null;
     for (let k = 0; ; k++) {
       let res = null;
       offMine.set(r.id, Date.now());
@@ -28244,6 +28247,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (res && res.ok) { r.done = Math.min(r.total || Infinity, r.done + b.n); offRenderSoon(); return; }
       if (!(await ovRxFail(r, g, res ? res.status : 0, res, k))) return;
     }
+  }
+  // the run (from offGo); a fault in it pauses the run with what went wrong
+  function ovRun(r, g) {
+    ovPump(r, g).catch(e => { if (offLive(r, g)) offEnd(r, 'paused', 'The download stopped on an error (' + String(e && e.message || e).slice(0, 120) + ') - Resume tries again'); });
   }
   // the run: the area from the receiver, the source file (the area's own while the catalog lists it),
   // then every block of every level, low zooms first
