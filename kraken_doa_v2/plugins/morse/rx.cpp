@@ -1135,6 +1135,7 @@ private:
     int mark_n_ = 0;
     int64_t pend_a_ = -1000000, pend_e_ = -1000000;
     // the sound run in progress (P2's judge, level ticks; run_a_ < 0: none) and whether it holds another pitch
+    bool am_dbg_ = false;
     int64_t run_a_ = -1, run_e_ = -1;
     bool run_tune_ = false;
     std::vector<float> nm_keep_;     // the last noise estimate the judge could make
@@ -1348,11 +1349,31 @@ private:
         // (Not only once it read the keying, as live_tune: at a fresh fox's
         // tone change the FM levels were not valid yet, the judge saw nothing
         // of the tune, and a 3 WPM T4IFL's tune left "A" in front - A4IFL)
-        // Clear of carrier-up and -down by EDGE_TICKS, as the FM observable: the
-        // discriminator's click at carrier-up is a frame of lines at every
-        // pitch, and joined to an ID's first dash it made the dash tune - a 3
-        // WPM QM0BK read "?M0BK", not named
-        if (nm.empty() || tone_ <= 0 || !carrier_held(fr.t0 - EDGE_TICKS, fr.t0 + FRAME_TICKS + EDGE_TICKS)) {
+        // Clear of carrier-up and -down by EDGE_TICKS, as the FM observable (the
+        // discriminator's click at carrier-up is a frame of lines at every pitch).
+        // Not on a carrier keyed with its marks (A1A / A2A keyed): no tune
+        // there, and in its gaps the discriminator is a neighbour's - the
+        // morse-mixed-emissions entry's A2A beacon MO read nothing in 3 of 4
+        // seeds, its marks "tune" for the FM fox's 800 Hz next to it.
+        // Not on an AM tone: its dips make broadband discriminator noise, lines
+        // at every pitch - the kit's AM emission, ARDF foxes and real A2A
+        // recording ran "tune" in every word and named nothing (the
+        // discriminator "keys" there too, its noise in the marks: d' 4.3 ok).
+        // AM by its sidebands: coherently against the carrier (SRC_TONE) an
+        // AM pair adds up to the power of the two (SRC_SB) in the marks; an FM
+        // pair (opposite signs) cancels, leaving what a sub-tone's phase wobble
+        // leaks and the noise - an FM fox's coherent level 3.4 - 17 dB under
+        // the pair's (half the noise: 6 dB under at S/N 0 dB in the marks).
+        // AM: S + N/2 against S + N, within 1.8 dB down to S/N -3 dB - 2 dB.
+        const Levels& lt = levels(SRC_TONE);
+        const Levels& ls = levels(SRC_SB);
+        const bool am_tone = lt.ok && lt.hi >= ls.hi - 2;
+        if (fdebug() && am_tone != am_dbg_) {
+            std::fprintf(stderr, "AMTONE ch%d %d at %.2f (coherent %.1f dB, pair %.1f dB)\n", serial_, am_tone ? 1 : 0, fr.t0 * TICK_S, lt.hi, ls.hi);
+            am_dbg_ = am_tone;
+        }
+        if (nm.empty() || tone_ <= 0 || am_tone || keyed_carrier() ||
+            !carrier_held(fr.t0 - EDGE_TICKS, fr.t0 + FRAME_TICKS + EDGE_TICKS)) {
             run_a_ = -1;
             run_tune_ = false;
             return;
@@ -1791,14 +1812,18 @@ private:
         // a frame in a gap - or partly: a fast run of a tune's notes keeps the
         // tone's level flickering (the tone's own products are not looked at)
         if (mark_n_ < 2) return;
-        // The channel's spectrum (view 1) only: the discriminator's (view 0)
-        // is the sound runs' (run_frame). (Its own gap-frame test here, kept
-        // beside them, changed no run of round 2's 68 wrong-ID runs and 12 it
-        // lost when removed - deleted)
-        for (int v = 1; v < 2; v++) {
+        for (int v = 0; v < 2; v++) {
             // the channel's spectrum only in a whole gap (the tone's own products
             // with the sub-tone and the noise make lines next to its marks there)
             if (v == 1 && !off) continue;
+            // the discriminator only with the carrier up (a keyed carrier's
+            // gaps are the discriminator's noise, not another note) and when it
+            // reads the keying (an FM tone: an AM tone's dips make broadband
+            // discriminator noise, no note). (Kept beside the sound runs: they
+            // do not run where the envelope keys too - an FM fox's weak
+            // sub-tone can make it - and a 31 WPM T4IFL's tune then read
+            // "T" in front without this view)
+            if (v == 0 && (!carrier_held(fr.t0, fr.t0 + 16) || !fm_seen())) continue;
             if (v == 1 && !frame_centred(fr)) continue;
             int kw = 0;
             const std::vector<float> bgv = frame_bg(v, kf, true);
@@ -1952,10 +1977,17 @@ private:
     // a pitch's RF sidebands in the frames inside its marks: AM's and FM's are
     // a pair of equal power; a carrier on one side only (a neighbour keying
     // - two neighbours taking turns at +-f look like a pair on average) is no tone
+    // a carrier keyed with its marks (its bursts under HELD_S - A1A / A2A
+    // keyed, the transmitter's tone on it in each mark)
+    bool keyed_carrier() const {
+        if (state_ == UNKNOWN || decided_ < 0 || last_burst_held()) return false;
+        return !(state_ == UP && uprun_[static_cast<size_t>(decided_ % WIN_TICKS)] >= static_cast<int>(HELD_S / TICK_S));
+    }
     bool pair_in_marks(double f, const Keyed& K) const {
         const int k = static_cast<int>(std::lround(f / SBIN_HZ));
         if (k < 1 || k + 1 >= NDB || K.on.empty()) return true;
         std::vector<float> ratio, tmp;
+        int n_in = 0;
         for (const auto& fr : dfr_) {
             if (fr.t0 < 0) continue;
             bool on = true;
@@ -1968,8 +2000,22 @@ private:
             const float up = at(k), lo = at(-k);
             tmp.assign(fr.r, fr.r + 2 * NDB);
             const float noise = median_f(tmp) + 1e-30f;
+            n_in++;
             if (std::max(up, lo) < 10 * noise) continue;   // too weak to tell (FM with J1 ~ 0)
             ratio.push_back(std::max(up, lo) / (std::min(up, lo) + 1e-30f));
+        }
+        // On a carrier keyed with its marks a tone of its own is in every mark
+        // (A2A: AM's pair at +-f): a pitch with no sidebands in most of its
+        // marks' frames is another transmitter's - the discriminator follows
+        // whatever else is in the channel's band. (The morse-mixed-emissions
+        // entry's FM fox MOE 5.5 kHz below the A2A keyed beacon MO: its 800 Hz
+        // keyed in MO's channel, "CAND ch3 800 d' 7.9 (tone 1020)", and took
+        // the tone from MO's 1020 Hz whenever MO's 3 s window held its word
+        // gap ("vs tone 1020 d' 0.0") - live every 1 - 2 s, the row's mode
+        // flipping A2A / FM, MO named late or not at all)
+        if (keyed_carrier() && n_in >= 2 && 2 * static_cast<int>(ratio.size()) < n_in) {
+            if (fdebug()) std::fprintf(stderr, "  %.0f: sidebands in %d of %d mark frames on a keyed carrier\n", f, static_cast<int>(ratio.size()), n_in);
+            return false;
         }
         return ratio.size() < 2 || median_f(ratio) < SIDE_ASYM;
     }
