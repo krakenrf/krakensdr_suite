@@ -193,4 +193,16 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   radiosonde decoder reads none of it). A 4FSK radio with alpha 0.2 shaping
   (P25 / DMR / YSF style) and a >= 0.25 s alternating preamble would mostly
   stay a burst (q 0.02-0.07; no such radio known - those modes start with
-  their frame sync)
+  their frame sync). Since 2026-12-17 analog_id is `presence_only` (`kp::Info`): in
+  Auto detect it yields to a checked decoder with standing (2+ frames in
+  the window, or 1+ while leading) and takes a VFO back only with a new
+  claim or 12 s after (`digital-decoders.md` *Who leads*) - so a false
+  claim no longer holds a digital transmission. Of the known limits that
+  handles DSDcc's YSF sample (YSF leads from its second frame, 7.0 s,
+  against 9.0 s before; the claim before YSF's first frame still shows
+  "Analog FM IDs") and any repeat of the DM32 preamble claim (with the
+  preamble check switched off, M17 / D-STAR lead at their second frame
+  and play); `tetra-two-cells` was TETRA's already. Not handled: POCSAG
+  512 at x0.7 (pagers decodes one batch: no standing) and the iMet
+  radiosonde (no checked decoder reads it) stay "Analog FM IDs", as
+  before

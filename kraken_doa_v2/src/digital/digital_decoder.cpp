@@ -1,6 +1,7 @@
 #include "digital/digital_decoder.hpp"
 #include "digital/dig_plugin.hpp"
 #include "digital/dig_secrets.hpp"
+#include "digital/auto_lead.hpp"
 #include "ai_sandbox.hpp"
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
 #include <sstream>
 
 #include <pthread.h>
@@ -520,6 +522,7 @@ public:
         trunk_reset();   // ... and its trunked system
         std::lock_guard<std::mutex> lk(st_mu_);
         detected_.clear();
+        lead_st_ = AutoLeadState{};
         valid_.clear();
         totals_.clear();
         last_valid_ms_ = 0;
@@ -646,6 +649,7 @@ private:
     std::deque<std::pair<int64_t, std::string>> valid_;
     std::map<std::string, uint64_t> totals_;
     std::string detected_;
+    AutoLeadState lead_st_;   // Auto detect's presence-only state (auto_lead.hpp)
     float afc_hz_ = 0;
     bool cal_ = false;   // the block being processed is calibration noise (wire CAL)
     float residual_hz_ = 0;
@@ -682,6 +686,7 @@ private:
         {
             std::lock_guard<std::mutex> lk(st_mu_);
             detected_.clear();
+            lead_st_ = AutoLeadState{};
             valid_.clear();
             totals_.clear();
             afc_hz_ = residual_hz_ = 0;
@@ -2099,11 +2104,21 @@ private:
     void housekeeping() {
         int64_t t = now_ms();
         std::string old, now;
+        // kp::Info::presence_only plugins (a plugin not started yet: checked)
+        std::set<std::string> presence;
+        for (const auto& r : runners_)
+            if (r->known && r->info.presence_only) presence.insert(r->id);
         {
             std::lock_guard<std::mutex> lk(st_mu_);
             while (!valid_.empty() && t - valid_.front().first > DETECT_WINDOW_MS) valid_.pop_front();
             std::map<std::string, int> cnt;
-            for (const auto& v : valid_) cnt[v.second]++;
+            std::map<std::string, WindowFrames> win;   // + their arrival times (auto_lead.hpp)
+            for (const auto& v : valid_) {
+                cnt[v.second]++;
+                auto& w = win[v.second];
+                if (w.count++ == 0) w.oldest = v.first;   // valid_ is in arrival order
+                w.newest = v.first;
+            }
             afc_update(t);
             old = detected_;
             // A plugin whose valid frames come further apart than the window
@@ -2119,20 +2134,13 @@ private:
             if (mode_ == Mode::PLUGIN) {
                 detected_ = cnt[plugin_] > 0 || held(plugin_) ? plugin_ : "";
             } else {
-                std::string best;
-                int bc = 0;
-                for (const auto& kv : cnt)
-                    if (kv.second > bc) { bc = kv.second; best = kv.first; }
                 // switch only on a clear majority (2+ frames), keep the
                 // current one while it is still receiving - or held (above)
-                // with no other plugin taking over
-                if (!detected_.empty() && cnt[detected_] > 0 && cnt[detected_] * 2 >= bc) {
-                    // keep
-                } else if (bc >= 2) {
-                    detected_ = best;
-                } else if (detected_.empty() || !held(detected_)) {
-                    detected_ = "";
-                }
+                // with no other plugin taking over; a presence-only plugin
+                // (analog_id) yields to a checked one with standing
+                // (auto_lead.hpp)
+                detected_ = auto_lead(lead_st_, t, detected_, win, held,
+                                      [&](const std::string& id) { return presence.count(id) > 0; });
             }
             now = detected_;
             if (now.empty() && t - last_valid_ms_ > 5000) {
