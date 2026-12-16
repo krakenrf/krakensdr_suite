@@ -352,10 +352,14 @@ frame timer) can ask to be told: set `.gaps = true` and override
 `void gap(uint64_t n)`. `n` = the samples cut, per antenna, at the plugin's
 input rate (`sample_rate`, or the VFO's); it comes before the first block
 after the cut. Several cuts with no block between them may come as one count
-or as calls one after another - add them up. Not covered: samples lost before
-kraken_doa had them (8091 packets heimdall dropped for a slow client carry no
-sequence number) - a plugin that must survive those too still needs its own
-check (the gnss plugin: every channel losing lock in the same epoch). Only a
+or as calls one after another - add them up. Samples heimdall lost before
+kraken_doa had them (its conversion fell behind, a flush, a slow connection)
+are told the same way since 2026-12-16: heimdall counts them in the 8091
+header. Not covered: an older heimdall (it sends no count), the packets
+kraken_doa skips while heimdall retunes, and the part of a heimdall L1 flush
+(retune, coherence recovery) that never became a sample set - a plugin that
+must survive those too still needs its own check (the gnss plugin: every
+channel losing lock in the same epoch). Only a
 plugin whose `--info` says `"gaps":true` gets the message; a host from before
 it never calls `gap()`. Array plugins keep `ArrayBlock::gap`. Wire: `GAP` 12
 (uint64 n). Offline: `--gaps g:T:LEN,b:T0:T1:PER_S:L0:L1,seed:N` cuts the

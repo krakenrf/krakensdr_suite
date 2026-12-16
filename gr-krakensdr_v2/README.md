@@ -40,6 +40,9 @@ recalibration using the built-in noise source. `phase_state` walks
 data when `phase_state == 4` and `noise_source == 0`. With `coherent_only`
 enabled the block pauses output during noise-source calibration
 automatically; expect a several-second gap after each retune.
+The block reads `phase_state & 0xFF`; heimdall's count of sets missing
+before a packet (`phase_state` bits 16-31, data protocol §1.4) is not acted
+on - a hole heimdall tells shows in the output only as a time / phase jump.
 
 ### DoA MUSIC v2 (`krakensdr_v2.doa_music`)
 

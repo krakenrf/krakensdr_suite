@@ -41,7 +41,7 @@ Fixed 32-byte header, then per-channel metadata, then payload:
 | +0 | magic | `read_be32` | **Big-endian** `TCP_MAGIC = 0x4D434851` = ASCII `"MCHQ"` in wire order (`config.hpp:11`) |
 | +4 | num_channels | `read_be32` | Big-endian |
 | +8 | samples_per_channel | `read_be32` | Big-endian |
-| +12 | phase_comp_state | `read_be32` | Big-endian |
+| +12 | phase_comp_state | `read_be32` | Big-endian (low byte state, flags 0x100-0x2000, bits 16-31 sets missing before this packet) |
 | +16 | noise_source (0/1) | `read_be32` | Big-endian |
 | +20 | frequency_change_counter | `read_be32` | Big-endian |
 | +24 | current_group_index | `read_be32` | Big-endian |
@@ -61,6 +61,33 @@ or `0x400`), `0x2000` sweep mode (always together with `0x800`, so a client
 that doesn't know sweep mode takes the stream for independent tuners; one
 that does tests `0x2000` first). (The trial gain bits of round 10's Auto
 gain, `0x4000` and `0x10000 << ch`, were never released and are gone.)
+
+**Bits 16-31: sets missing before this packet** (added 2026-12-16): the
+number of whole sets (of this packet's `samples_per_channel`) that this
+connection did not get immediately before this packet, saturating at
+`0xFFFF`; 0 in every other packet (and always 0 from an older heimdall).
+A hole is told exactly once, in the first packet the client gets after it.
+It counts:
+- sets heimdall dropped at its L2-raw cap (the conversion worker fell
+  behind: the computer can't keep up - also in the 8092 status as
+  `raw_sets_dropped` and on heimdall's stderr);
+- sets a downstream flush emptied from L2-raw or caught mid-conversion
+  (calibration steps, retunes, recoveries, sweep hops);
+- packets this connection was skipped because it was too slow to read
+  (heimdall's "TCP Data: slow client(s)" line).
+
+Across an L1 flush (retune, coherence recovery, lag reset, sweep hop) the
+count is a lower bound: the packets the flush empties from heimdall's
+per-dongle queues never became sets. Those events show in the header by
+themselves (frequency, `frequency_change_counter`, the state, the noise
+flag). Every set is coherence-safe - all channels lose the same set - so a
+client only has to advance its sample clock: positions after the packet are
+`told x samples_per_channel` later than a plain count of the packets says.
+A client that doesn't know the field and masks the low byte / tests single
+flag bits (every consumer in the suite does) keeps working; one that
+compares the whole word must mask it now. The RTL-TCP tap (1234) has no
+framing and cannot tell a hole; heimdall's own web page uses the converted
+sets for its graphs only.
 
 **Sweep mode** (`0x2000`, added 2026-11-20; the contract:
 `kraken_doa_v2/docs/dev/sweep-mode.md`): the chosen tuners hop through the

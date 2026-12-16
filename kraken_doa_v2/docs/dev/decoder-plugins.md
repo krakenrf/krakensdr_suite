@@ -48,7 +48,18 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   per VFO), so they arrive as the same jump - a B1I run's 262 "Dropped (full)" packets reached
   no plugin before; positions then are the input's, and talker DoA / MUSIC frame positions /
   pos_map start over at the jump as at a queue drop; retune skips aren't drops; heimdall's
-  8091 drops aren't seen) / trunked systems, for trunk following
+  8091 drops are told since 2026-12-16: the header's `phase_state` bits 16-31 = whole sets
+  missing before the packet (its L2-raw cap, a flush, a slow connection; a lower bound across
+  an L1 flush), read in `data_receiver.cpp` before the mask - `told x samples` rides on the
+  next packet queued (`RawDataPacket::upstream_lost`, carried past a skipped retuning packet)
+  and is added to `lost_raw` first, also when kraken_doa then drops that packet itself
+  (`drop_front` adds it, the stale path adds it) - so it is counted once; `packet_seq` skips
+  the told sets (the VFO-band recorder's gap, bin_doa's contiguity), the full-band recorder
+  notes a gap (`PacketInfo::lost`), the Signal ID snapshot restarts (`stream_gap`); counted
+  apart as "dropH" / "Dropped upstream (heimdall)" with a stderr line every 10 s at most;
+  ignored in sweep mode (every hop's flush is a told hole there). Checked on the fake-librtlsdr
+  rig with heimdall's conversion stalled: the gnss plugin's `dropped` 35.6 M samples in 67 s
+  against 15 k (pipe refusals only) with the previous kraken_doa) / trunked systems, for trunk following
   (2026-11-20; `Info::trunking`, `--info` "trunking", `list_json`
   "trunking"): trunk_system (`kp::TrunkSystem` key / name / site / control,
   wire TRUNK_SYSTEM 43), trunk_channel / control_channel / grant_end
