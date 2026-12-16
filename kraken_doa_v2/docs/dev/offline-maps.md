@@ -1150,8 +1150,9 @@ does not depend on the base map shown):
   `If-Match` and `cache: 'no-store'` Chromium sent one OPTIONS per range,
   measured 2026-12-16); every 206 is checked instead: its `ETag` and the
   total in its `Content-Range` must be those of the file as it was opened,
-  else the file was replaced: the body is dropped, the run stops and says
-  so (a 412 means the same). The same gate as section 6 on every request
+  else the file was replaced: the body is dropped unread, the run pauses
+  and says so, and Resume carries on from the changed file (a 412 means
+  the same). Without a readable `ETag` the total is the only check. The same gate as section 6 on every request
   (the parsed host, `redirect: 'manual'`); one run per set (`who`).
 - **Which file**: the catalog's `latest` gives the newest map's date and
   an undated address that is overwritten when a new map comes out; the
