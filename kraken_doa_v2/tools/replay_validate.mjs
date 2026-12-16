@@ -213,19 +213,22 @@ function cmpCpp(recs, lab) {
   fs.rmSync(tmp, {recursive: true, force: true});
 }
 // ---- 5. the record gate: JS vs C++, every configuration, on one stream of frames + the sampler's polls
-function gateEvents(lat0 = -36.95, lon0 = 174.88) {
+function gateEvents(lat0 = -36.95, lon0 = 174.88, course0 = 60) {
   const ev = [];
-  let [lat, lon] = [lat0, lon0], course = 60, t = 1729000000000, on = true, until = t + 20000;
+  let [lat, lon] = [lat0, lon0], course = course0, t = 1729000000000, on = true, until = t + 20000;
   let v = 12;
   for (let i = 0; i < 9000; i++) {
-    t += 120 + Math.floor(230 * rnd());   // frames 3-8 / s
+    t += 10 * (12 + Math.floor(23 * rnd()));   // frames 3-8 / s (on 10 ms: some at a window's end exactly)
     if (t > until) {   // the signal: on 0.3-30 s, off 1-40 s; the vehicle: stops now and then
       on = !on;
       until = t + (on ? 300 + 29700 * rnd() : 1000 + 39000 * rnd());
       if (on) { v = rnd() < 0.3 ? 0 : 2 + 25 * rnd(); course = (course + 120 * rnd() - 60 + 360) % 360; }
       continue;
     }
-    if (!on) continue;
+    if (!on) {   // (the sampler polls on while the signal is off)
+      if (rnd() < 0.5) ev.push({kind: 1, t: t - 1300});
+      continue;
+    }
     const dt = 0.3;
     [lat, lon] = T.rdfFromEnu(lat, lon, v * dt * Math.sin(course * Math.PI / 180) + 3 * gauss() * 0.3, v * dt * Math.cos(course * Math.PI / 180) + 3 * gauss() * 0.3);
     const b = (T.rdfBrg(lat, lon, TX[0], TX[1]) + 3 * gauss() + 360) % 360;
@@ -291,7 +294,7 @@ if (cpp) {
   cmpGate(ev, 'distance', 40, 10);
   cmpGate(ev, 'time', 0, 7);
   cmpGate(ev, 'time', 25, 30);
-  cmpGate(gateEvents(-17.0, 179.999), 'time', 0, 7, ' across the antimeridian');
+  cmpGate(gateEvents(-17.0, 179.9995, 90), 'time', 1000, 7, ' across the antimeridian');
 } else console.log('(the C++ comparison: build tools/rdf_cmp.cpp and pass --cpp ./rdf_cmp)');
 console.log(fail ? `${fail} of ${n} FAILED` : `all ${n} passed`);
 process.exit(fail ? 1 : 0);
