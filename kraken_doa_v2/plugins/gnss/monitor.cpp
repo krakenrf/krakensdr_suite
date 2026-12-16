@@ -86,6 +86,39 @@ constexpr double GAIN_SLOW_S = 20;
 constexpr double GAIN_SLOW_REF_S = 10;
 constexpr int GAIN_SLOW_N = 6;
 constexpr double GAIN_SLOW_CONFIRM_DB = 1.5;
+// The C/N0 check is two-sided. A gain change G multiplies the sky and the noise alike: C/N0 stays
+// where it was, but for what the receiver's own noise q (after the gain: the tuner's, the ADC's) took
+// from it - against the antenna's noise N, the C/N0 moves G - B (B the band's step, dB): never more
+// than 10 log10(1 + q/N) up, and as much as the band only with q >= sqrt(G) N (the receiver losing
+// over 3 dB to its own noise before). The roof Pi's live switches 38.6 -> 44.5 -> 49.6 dB -> AGC
+// raised the median C/N0 +1.4 / +0.4 / -0.2 dB settled (13 of 14 signals up together at the first,
+// the band +2.7 dB: q = 0.8 N at 38.6 dB - a switch from there to the AGC can read up to ~+2.5 dB),
+// so "C/N0 up" alone is no proof. More SIGNAL in the band - a stronger copy of every signal, a
+// spoofer's - raises the C/N0 more than the band (the sky's signals sum to ~-6.5 dB of the noise: 17
+// copies at +3 dB add +0.9 dB, at +10 dB +4.8). So a power step with the signals' median C/N0 up
+// CN0_RISE_DB and at least the band's step is neither the gain nor interference: never learned as
+// the gain (the floor kept: its power stays in every later J/N; none learned while it holds), shown as
+// before, and Spoof's sign "rise" (rise()) while the band stays up. Found at any evaluation (any
+// antenna count): the band's absolute power over the last RISE_NOW_S up RISE_BAND_DB on its median over [t -
+// RISE_REF_S, t - RISE_GAP_S]; each signal's mean over the last RISE_NOW_S against the larger of its
+// mean over [t - RISE_GAP_S - RISE_MEAN_S, t - RISE_GAP_S] and its median over [t - RISE_HIST_S, t -
+// RISE_GAP_S] (a level that dipped - a stall, lost samples, a calibration burst - is no rise when it comes
+// back; signals under GAIN_CN0_LOW left out; none without RISE_REF_S of levels), the median over
+// RISE_MIN_N+ signals; and by the gain check, against the run's start. Measured (tools:
+// risedet.py, the rule on the pages' per-second rows): 74 real page logs of the roof Pis (34 000 s
+// with 4+ signals: cold starts, an hour's windows, starved / dropping / told gaps, calibration bursts,
+// the governor's stages, 1..5 antennas, the live gain switches): with the band up >= 0.5 dB the median
+// rise at most +0.67 dB (p99 +0.03), at any band +2.6 (the band falling: an interference ending); the
+// takeover scenes' spoofer (every satellite replaced, 0.3 chip off) at +3 dB: +2.2..+2.7 dB with the
+// band +0.85, at +10 dB: +5.3..+6.0 with the band +4.5
+constexpr double CN0_RISE_DB = 2.0;
+constexpr double RISE_BAND_DB = 0.5;
+constexpr int RISE_MIN_N = 4;
+constexpr double RISE_NOW_S = 1;
+constexpr double RISE_GAP_S = 3;
+constexpr double RISE_MEAN_S = 3;
+constexpr double RISE_REF_S = 12;
+constexpr double RISE_HIST_S = 15;
 // A gain change multiplies the input by a constant: it moves the power and no statistic of the
 // samples' shape. So a power step is learned as the gain only while every shape statistic of the
 // run's windows stays where the SHAPE_REF windows before the run had it (their median): the
@@ -164,6 +197,11 @@ void Monitor::reset() {
     step_st_ = 0;
     step_t_ = -1;
     step_ref_.clear();
+    pw_hist_.clear();
+    rise_ref_.clear();
+    rise_ = Rise{};
+    rise_bref_ = 0;
+    rise_bref_run_ = 1e9;
     relearns_ = 0;
     line_bins_.clear();
     line_R_.clear();
@@ -409,6 +447,63 @@ void Monitor::frame(int m) {
             }
     }
     frames_++;
+}
+
+std::vector<std::pair<int, double>> Monitor::sky_mean(double lo, double hi) const {
+    // each signal's mean C/N0 over [lo, hi] (2+ samples)
+    std::vector<std::pair<int, double>> acc;   // id, sum (count in cnt)
+    std::vector<int> cnt;
+    for (const auto& [ts, v] : sky_) {
+        if (ts < lo || ts > hi) continue;
+        for (const auto& [id, c] : v) {
+            size_t i = 0;
+            while (i < acc.size() && acc[i].first != id) i++;
+            if (i == acc.size()) {
+                acc.push_back({id, 0.0});
+                cnt.push_back(0);
+            }
+            acc[i].second += c;
+            cnt[i]++;
+        }
+    }
+    std::vector<std::pair<int, double>> out;
+    for (size_t i = 0; i < acc.size(); i++)
+        if (cnt[i] >= 2) out.push_back({acc[i].first, acc[i].second / cnt[i]});
+    return out;
+}
+
+std::vector<std::pair<int, double>> Monitor::rise_ref_at(double t1) const {
+    using namespace monitor_impl;
+    std::vector<std::pair<int, double>> out;
+    if (sky_.empty() || sky_.front().first > t1 - RISE_REF_S + 0.5) return out;   // (RISE_REF_S of levels: none after a start)
+    auto ref = sky_mean(t1 - RISE_MEAN_S, t1);
+    for (auto [id, r] : ref) {
+        std::vector<double> v;
+        for (const auto& [ts, sk] : sky_)
+            if (ts >= t1 - RISE_HIST_S && ts <= t1)
+                for (const auto& [id2, c] : sk)
+                    if (id2 == id) v.push_back(c);
+        if (!v.empty()) r = std::max(r, median(v));
+        if (r >= GAIN_CN0_LOW) out.push_back({id, r});
+    }
+    return out;
+}
+
+double Monitor::rise_of(const std::vector<std::pair<int, double>>& ref, const std::vector<std::pair<int, double>>& now, int* n) {
+    using namespace monitor_impl;
+    std::vector<double> d;
+    for (const auto& [id, r] : ref)
+        for (const auto& [id2, c] : now)
+            if (id2 == id) d.push_back(c - r);
+    if (n) *n = static_cast<int>(d.size());
+    return static_cast<int>(d.size()) >= RISE_MIN_N ? median(d) : -99;
+}
+
+void Monitor::rise_found(double db, double band_db, int n, double bref) {
+    rise_ = Rise{true, t_now_, db, band_db, n};
+    rise_bref_ = bref;
+    static const bool tr = getenv("GNSS_MON_TRACE") != nullptr;
+    if (tr) fprintf(stderr, "RISE t %.2f db %+.2f band %+.2f n %d\n", t_now_, db, band_db, n);
 }
 
 void Monitor::sky(double t, const std::vector<std::pair<int, double>>& cn0) {
@@ -721,31 +816,31 @@ void Monitor::evaluate() {
         while (shape_ref_.size() > SHAPE_REF) shape_ref_.pop_front();
     }
     if (slow && m < 2 && excess_rob < 10 && since_ < 0 && start_n_ < START_N) s.kind.clear();
+    // the rise (CN0_RISE_*): the band's step and the signals' C/N0 against the seconds before (the
+    // band's power absolute, dB: a floor learned anew moves no step of it)
+    double rise_bnow = 0;
+    {
+        pw_hist_.push_back({t_now_, s.power_db + db(std::max(floor_, 1e-30))});
+        while (!pw_hist_.empty() && t_now_ - pw_hist_.front().first > RISE_HIST_S) pw_hist_.pop_front();
+        double bnow = 0;
+        int nn = 0;
+        std::vector<double> bref;
+        for (const auto& [tp, p] : pw_hist_) {
+            if (tp >= t_now_ - RISE_NOW_S - 1e-6) bnow += p, nn++;
+            if (tp >= t_now_ - RISE_REF_S - 1e-6 && tp <= t_now_ - RISE_GAP_S + 1e-6) bref.push_back(p);
+        }
+        bnow /= std::max(1, nn);
+        rise_bnow = bnow;
+        if (rise_.on && bnow < rise_bref_ + RISE_BAND_DB / 2) rise_.on = false;
+        if (!rise_.on && bref.size() >= 4 && bnow - median(bref) >= RISE_BAND_DB) {
+            int n = 0;
+            const double R = rise_of(rise_ref_at(t_now_ - RISE_GAP_S), sky_mean(t_now_ - RISE_NOW_S, t_now_), &n);
+            if (R >= std::max(CN0_RISE_DB, bnow - median(bref))) rise_found(R, bnow - median(bref), n, median(bref));
+        }
+    }
     // one antenna: a power step with no C/N0 loss is the receiver's gain (GAIN_*)
     if (start_n_ == 0 && since_ < 0) step_st_ = 0;
     if (m < 2 && since_ < 0 && !s.kind.empty() && s.kind != "CW" && s.kind != "narrowband" && !dme && step_st_ != 2) {
-        // each signal's mean C/N0 over [lo, hi] (2+ samples)
-        auto sky_mean = [this](double lo, double hi) {
-            std::vector<std::pair<int, double>> acc;   // id, sum (count in cnt)
-            std::vector<int> cnt;
-            for (const auto& [ts, v] : sky_) {
-                if (ts < lo || ts > hi) continue;
-                for (const auto& [id, c] : v) {
-                    size_t i = 0;
-                    while (i < acc.size() && acc[i].first != id) i++;
-                    if (i == acc.size()) {
-                        acc.push_back({id, 0.0});
-                        cnt.push_back(0);
-                    }
-                    acc[i].second += c;
-                    cnt[i]++;
-                }
-            }
-            std::vector<std::pair<int, double>> out;
-            for (size_t i = 0; i < acc.size(); i++)
-                if (cnt[i] >= 2) out.push_back({acc[i].first, acc[i].second / cnt[i]});
-            return out;
-        };
         const double L_now = 10 * std::log10(1 + std::pow(10.0, (slow ? excess_rob : excess_db) / 10));
         // the run's shape against the floor's (GAIN_SHAPE): 1 moved, -1 the floor's (SHAPE_N windows), 0 not yet
         auto shape = [&]() {
@@ -775,6 +870,20 @@ void Monitor::evaluate() {
             // GAIN_SLOW_REF_S)
             step_ref_ = sky_mean(run_t0_ - GAIN_REF_S, run_t0_);
             step_st_ = static_cast<int>(step_ref_.size()) >= GAIN_MIN_N ? 1 : 2;
+            rise_ref_ = rise_ref_at(run_t0_);   // (the two-sided check: CN0_RISE_DB)
+            {
+                // the band's power before the run (absolute): the lower of its mean over RISE_MEAN_S and
+                // its median over the levels kept (none: 1e9, no step)
+                std::vector<double> v3, v15;
+                for (const auto& [tp, p] : pw_hist_)
+                    if (tp <= run_t0_ + 1e-6) {
+                        v15.push_back(p);
+                        if (tp >= run_t0_ - RISE_MEAN_S - 1e-6) v3.push_back(p);
+                    }
+                double m3 = 0;
+                for (double v : v3) m3 += v;
+                rise_bref_run_ = v15.size() < 4 ? 1e9 : v3.empty() ? median(v15) : std::min(m3 / static_cast<double>(v3.size()), median(v15));
+            }
             if (step_st_ == 1 && slow && L_now <= GAIN_REFUTE_DB) {
                 slow_ref_ = sky_mean(run_t0_ - GAIN_SLOW_REF_S, run_t0_);
                 if (static_cast<int>(slow_ref_.size()) >= GAIN_SLOW_N) step_st_ = 3;
@@ -791,8 +900,8 @@ void Monitor::evaluate() {
             const double D1 = static_cast<int>(d1.size()) >= GAIN_MIN_N ? median(d1) : 0.0;
             if (L_now > GAIN_REFUTE_DB) {
                 step_st_ = 1;   // (grown: the fast check)
-            } else if (sh == 1 || (D1 >= GAIN_SLOW_CONFIRM_DB && D1 >= L_now - GAIN_REFUTE_DB)) {
-                step_st_ = 2;
+            } else if (rise_.on || sh == 1 || (D1 >= GAIN_SLOW_CONFIRM_DB && D1 >= L_now - GAIN_REFUTE_DB)) {
+                step_st_ = 2;   // (a rise: more signal - shown, never the gain)
             } else if (t_now_ - run_t0_ >= GAIN_SLOW_S) {
                 const auto now = sky_mean(run_t0_ + GAIN_SETTLE_S, t_now_);
                 std::vector<double> d;
@@ -804,9 +913,15 @@ void Monitor::evaluate() {
                 pm /= std::max<size_t>(1, run_pm_.size());
                 const double L = 10 * std::log10(std::max(pm, 1e-30) / std::max(floor_, 1e-30));
                 const double D = static_cast<int>(d.size()) >= GAIN_SLOW_N ? median(d) : L;
+                // (two-sided: the C/N0 up together over the run - a slow rise - is more signal, never the gain)
+                int rn = 0;
+                // (the band's step: over the floor, at least the absolute one since the run's start - a floor
+                // learned anew within the C/N0's reference moves the one, not the other)
+                const double R = rise_of(rise_ref_, now, &rn), B = std::max(L, rise_bnow - rise_bref_run_);
+                if (B >= RISE_BAND_DB && R >= std::max(CN0_RISE_DB, B)) rise_found(R, B, rn, rise_bnow - B);
                 static const bool tr = getenv("GNSS_MON_TRACE") != nullptr;
-                if (tr) fprintf(stderr, "SLOW t %.2f run %.2f n %zu L %.2f D %+.2f shape %d -> %s\n", t_now_, run_t0_, d.size(), L, D, sh, D < L / 2 && sh == -1 ? "gain" : "shown");
-                if (D < L / 2 && sh == -1) {
+                if (tr) fprintf(stderr, "SLOW t %.2f run %.2f n %zu L %.2f D %+.2f rise %+.2f shape %d -> %s\n", t_now_, run_t0_, d.size(), L, D, R, sh, D < L / 2 && sh == -1 && !rise_.on ? "gain" : "shown");
+                if (D < L / 2 && sh == -1 && !rise_.on) {
                     floor_ = median(std::vector<double>(run_pm_));
                     kurt_floor_ = -1;
                     relearns_++;
@@ -825,7 +940,7 @@ void Monitor::evaluate() {
             const auto* now = !sky_.empty() && sky_.back().first > run_t0_ ? &sky_.back().second : nullptr;
             const bool settled = now && sky_.back().first >= run_t0_ + GAIN_SETTLE_S;
             int decided = 0;   // 1 interference, -1 the gain
-            double D = 0, E = 0;
+            double D = 0, E = 0, R = -99;
             const double L = L_now;
             if (L <= GAIN_REFUTE_DB || sh == 1) {
                 decided = 1;   // (a step that can't be refuted, or the shape moved: never the gain)
@@ -843,19 +958,27 @@ void Monitor::evaluate() {
                 } else {
                     D = median(d);
                     E = median(e);
-                    decided = D >= std::max(E - GAIN_REFUTE_DB, GAIN_CONFIRM_DB) ? 1 : settled && sh == -1 && median(ed) > GAIN_REFUTE_DB ? -1 : 0;
+                    // (two-sided: the C/N0 up together against the run's start - more signal, never the gain)
+                    int rn = 0;
+                    if (settled && !rise_.on) R = rise_of(rise_ref_, sky_mean(t_now_ - RISE_NOW_S, t_now_), &rn);
+                    const double B = std::max(L, rise_bnow - rise_bref_run_);   // (as the slow check's)
+                    if (B >= RISE_BAND_DB && R >= std::max(CN0_RISE_DB, B)) rise_found(R, B, rn, rise_bnow - B);
+                    decided = D >= std::max(E - GAIN_REFUTE_DB, GAIN_CONFIRM_DB) || rise_.on ? 1
+                              : settled && sh == -1 && median(ed) > GAIN_REFUTE_DB ? -1
+                                                                                   : 0;
                 }
                 static const bool tr = getenv("GNSS_MON_TRACE") != nullptr;
-                if (tr) fprintf(stderr, "STEP t %.2f run %.2f n %zu of %zu jn %+.1f L %.1f E %.1f D %+.2f shape %d -> %d\n", t_now_, run_t0_, d.size(), step_ref_.size(), slow ? excess_rob : excess_db, L, E, D, sh, decided);
+                if (tr) fprintf(stderr, "STEP t %.2f run %.2f n %zu of %zu jn %+.1f L %.1f E %.1f D %+.2f rise %+.2f%s shape %d -> %d\n", t_now_, run_t0_, d.size(), step_ref_.size(), slow ? excess_rob : excess_db, L, E, D, R, rise_.on ? " (on)" : "", sh, decided);
             }
             if (decided == -1) {
                 floor_ = median(std::vector<double>(run_pm_));
                 kurt_floor_ = -1;
                 relearns_++;
-                char b[260];
-                snprintf(b, sizeof b, "Band power up %.1f dB, but C/N0 down only %.1f dB (median of %zu signals; interference that strong would "
+                // (a C/N0 up - what a gain change can give back, CN0_RISE_DB - is told as up, never as a negative "down")
+                char b[300];
+                snprintf(b, sizeof b, "Band power up %.1f dB, %s %.1f dB (median of %zu signals; interference that strong would "
                                       "cost them %.1f): the receiver's gain changed - its noise floor learned anew",
-                         L, D, step_ref_.size(), E);
+                         L, D < -0.05 ? "C/N0 up" : "but C/N0 down only", std::fabs(D), step_ref_.size(), E);
                 events.push_back(b);
                 s.kind.clear();
                 start_n_ = 0;

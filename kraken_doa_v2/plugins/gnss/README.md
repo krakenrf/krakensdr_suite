@@ -1650,6 +1650,40 @@ dB) was reported at 103 / 103 / 101 / 113 s, as before, and the capture's
 calibration burst (+27..+31 dB, every satellite lost) after each gain step
 still read JAMMING at once.
 
+**More signal is neither.** The C/N0 check works both ways. A gain change
+leaves the C/N0 where it was, except for what the receiver's own noise
+(the tuner's, the ADC's) took from it: the roof Pi's switch from 38.6 to
+44.5 dB raised the band +2.7 dB and every satellite's C/N0 with it, +1.4
+dB (13 of 14 up). That can't exceed the band's own step unless the
+receiver was losing over 3 dB to its own noise before. A spoofer's copies
+do just that: GNSS signals sum to ~-6.5 dB of the noise, so 17 copies 3
+dB stronger than the sky raise the band +0.9 dB and every C/N0 +2.2..+2.7
+dB, copies 10 dB stronger +4.5 dB and +5..+6 dB. So when the band's power
+steps up (0.5 dB or more over its median of 3-12 s before; its absolute
+power, so a floor learned anew moves no step) and the
+satellites' C/N0 rises by 2 dB or more and at least as much as the band
+(the median of 4 or more satellites over 25 dB-Hz, each over the last
+second against the larger of its mean 3-6 s before and its median over
+3-15 s before, so a level that dipped - a stall, lost samples, a
+calibration burst - is no rise when it comes back), it is no gain change:
+the floor is not learned anew - that would hide the spoofer's own power
+from every later J/N - and its power shows as interference ("wideband
+noise, J/N +2.6 dB"). The spoofing check takes it as a sign of weight 1:
+"every satellite's level rose 5.1 dB, more than the band's power (+4.5
+dB; 17 signals): a stronger copy of every signal - one transmitter?". It
+holds while the band stays up; a gap in the input within its 15 s proves
+nothing. The gain change's own text says "C/N0 up 1.2 dB" when the C/N0
+went up, never a negative "down". Replayed over 74 page logs of the roof
+Pis (34 000 s with 4+ satellites: cold starts, an hour's windows, starved
+and dropping input, told gaps, calibration bursts, the governor's stages,
+1-5 antennas, the live gain switches 38.6 / 44.5 / 49.6 dB / AGC), the
+median rise with the band up 0.5 dB or more was +0.67 dB at most: the sign
+never fired. On one antenna, the generator's takeover (every satellite
+replaced at 45 s, the copies 0.3 chip off) now reads SPOOFING LIKELY: at
++3 dB at 47 s (the rise, every satellite at the same level, the levels
+moving together), at +10 dB at 47-53 s; before, "suspicious" at most, and
+at +10 dB "the receiver's gain changed".
+
 The first J/N each jammer kind is reported at is unchanged on the
 generator's scenes: noise / chirp / pulsed -4 dB, CW -12 dB, on one antenna
 and on five. The pulsed jammer at -4 dB is now named "pulsed" (it was "in-band
@@ -1759,6 +1793,7 @@ satellite); the modules add their own findings (`NavCtx::hints`).
 | transmit time / clock jumps | 2 | a tracked satellite's time of week not where its own clock says; GPS time between fixes not advancing with the sample clock (> 50 us); the oscillator drift jumping > 0.05 ppm/s. Jumps of whole seconds are one finding ("replay": a replayed / meaconing signal, or a recording looping). Only across a satellite tracked all the while. A satellite's jump (LNAV: GPS, QZSS) counts once the next subframe follows the new time, and only from a time two subframes had agreed on; a frame sync needs the HOW's subframe ID to follow from its TOW and both t-bit pairs 00 (a data word starting with the preamble, 7 words before QZSS J04's real TLM, gave "transmit time jumped -259444 s" - a replay finding on a genuine satellite). (Satellites whose transmit times are > 0.1 s from the others' - they kept a time from before such a jump - are left out of the fix until their next subframe; the group confirmed by a subframe most recently stays). A replay moves every satellite of its system alike: whole seconds are the replay finding only when two or more satellites of one system jumped by the same step (within 2 ms). One satellite alone, or two by different steps, is weight 1: "transmit time jumped C30 -1782.0 s, no other satellite of its system by that step - its frame misread, or one signal faked". In the same way, a system's time > 0.1 s off the others' counts (weight 2) only when two or more of its satellites are off alike (within 0.1 s: their ranges differ by up to ~55 ms). A satellite off on its own is left out until its next frames, its time dropped, with no finding: "C30: transmit time ... off GPS's, no other satellite of its system with it" |
 | PC clock | 2 | GPS time vs this computer's clock > 2 s (option `pc_clock`; off for recordings). GPS AHEAD of the PC always counts; GPS BEHIND it only beyond the decoder's own lateness - the wall clock minus its input's position, over the least of the last hour (the input waits in the pipe and kraken_doa's queues while the machine is busy; the row then says "this decoder 2.5 s behind its input"). The lateness starts anew with a retune. Only a fix whose time moves on with the samples counts: one that stands still says nothing about GPS time |
 | C/N0 | 1 | 3+ satellites above 53 dB-Hz; 6+ satellites within 0.8 dB of each other |
+| more signal | 1 | the band's power stepped up (>= 0.5 dB) and every satellite's C/N0 rose with it, by 2 dB or more and at least as much as the band (the median of 4+ satellites; *More signal is neither* under *Jamming detection*): a stronger copy of every signal. Held while the band stays up; not across a gap in the input |
 | levels together | 1 | the satellites' C/N0 rising and falling together (r > 0.7 over 40 s, detrended, clipped to +-3 dB), only over the seconds every one of them was tracked steadily - 5 s after its acquisition, not the last 6 s before a loss - and not within -4..+8 s of a second where most satellites were lost or 3 dB down at once (a gap of the whole signal - a looping recording, a blockage - drops every level together: the C/N0-drop check reports that; it made the clean looped open sky of the debug playback "SPOOFING LIKELY"), nor of a second the monitor saw interference (a jammer's noise moves every level together too: it fired after every jamming scene, and on real B1I after an 8 s in-band signal, r 0.75). And only what the band's noise doesn't explain counts: C/N0 is signal over noise, so a noise moves every level together as surely as one path does - on one antenna the roof's band power wanders by 1-2 dB for minutes (the front end, weak emitters too faint to be named) and every satellite's C/N0 follows it (-0.8 dB per dB over a logged hour, r -0.88): r 0.70-0.86 for 16 % of that hour. Each level is fitted on the band's power over the receiver's floor (the "Noise floor" row; slope 0 to -4, only while that power moves > 0.2 dB rms over the 40 s) and that part taken out - never raising r. Replayed over the roof's logged hours (one antenna, ~25 h): 0 % of the seconds left over 0.7 (the most 0.46). A spoofer's levels stay evidence: one whose own power raises the band with them is never taken out (the slope is never positive), and the noise out never raises r |
 | ephemeris | 2 | an ephemeris changed without a new issue of data (like with like: *One satellite, two messages*) |
 | in-band signal | 1 | a weak coherent source in the band (coherent J/N <= +3 dB) while 4+ satellites are tracked |
@@ -3054,6 +3089,20 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   be told apart there either. On a floor of up to 5 bursts / s it is never
   learned as the gain. The real skies' floors measured so far sit far
   below that (see the shape gate's numbers above)
+- **Raising the gain of a receiver that was losing over 3 dB to its own
+  noise** can raise every satellite's C/N0 by more than the band's power,
+  as a spoofer's stronger copies do: "more signal" (suspicious, weight 1),
+  and the floor isn't learned anew - the step shows as interference until
+  the floor creeps up to it (0.5 dB/min). At the roof Pi's 38.6 dB the
+  tuner's own noise was ~0.8 of the antenna's (its switch to 44.5 dB: C/N0
+  +1.4 dB, band +2.7), so no step from there can; from a gain ~4 dB lower,
+  raising it 4 dB would read C/N0 +2.3 dB with the band +1.8 dB
+- **A spoofer that turns its power up slowly** (over 10-20 s) on one
+  antenna can be learned as a gain change before its copies' rise
+  outgrows the band's since the power began to climb ("C/N0 up 2.0 dB"
+  against the band's +3.1 dB, a ramp over 20 s): the floor is learned anew,
+  as it was for every such step before the rise check; the copies' levels
+  are still flagged when they rise together or stand equal
 - A satellite inside the array's beam around a strong **swept** jammer reads
   a few degrees towards it: with the 0.08 m test array (beam ~70° wide) and a
   +20 dB chirp, the satellites 30° either side came out 2-8° off (a noise

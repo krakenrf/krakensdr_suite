@@ -1073,6 +1073,62 @@ to the other files in this folder (index: `README.md` here, or the table in
   SHAPE_IQR 0 survive the 40 shape cases - kept as the principle's
   statistics, each measured on real data above (`shape_mut2.sh` runs them on
   the full 152)
+- The rise (monitor.cpp CN0_RISE_*, spoof.cpp 8b "rise", 2026-12-16;
+  README *More signal is neither*). The gate's one-antenna takeover
+  (tko-a03-p10: every satellite replaced at 45 s by copies 0.3 chip off,
+  +10 dB) read "Band power up 4.5 dB, but C/N0 down only -5.7 dB ... the
+  receiver's gain changed" at 47.5 s: the fast check accepted any C/N0 at
+  or above the reference as the gain and relearned the floor (the spoofer's
+  power gone from every later J/N). Physics of a gain step G against the
+  receiver's own noise q (after the gain) and the antenna's N: C/N0 moves
+  G - B (B the band's step), at most 10 log10(1 + q/N) up, and >= B only
+  with q >= sqrt(G) N. Measured on the field run's live switches
+  (`w_alarm/tools/d3sw2.py` on d3_gain_58dee9e4, the sessions' files joined):
+  38.6 -> 44.5 dB: band +2.7, the median C/N0 +1.4 settled (13 of 14 up;
+  +1.8..+2.0 on the 3 signals that stayed through the switch's stall) - q
+  = 0.8 N; 44.5 -> 49.6: +0.4; 49.6 -> AGC: -0.2. "C/N0 up" alone is no
+  proof, so the rule is the band: the median rise >= max(CN0_RISE_DB 2.0,
+  B). Spoofer copies add their own power: the sky sums to ~-6.5 dB of the
+  noise, so copies +3 dB give B +0.9 with every C/N0 +2.2..+2.7 (tko-a03-p3,
+  never a monitor run: its excess is -7 dB, under every kind), +10 dB B +4.5
+  with +5..+6. The sliding detector (every evaluation, any m; `pw_hist_`,
+  `sky_` 15 s): B = the band's mean absolute power (dB) over RISE_NOW_S 1 s
+  minus its median over [t-12, t-3] (>= RISE_BAND_DB 0.5) - absolute, as
+  first built over the floor a gain step relearned at 17.25 s read B +1.5
+  against the signals' C/N0 +2.3 at 18.25 s (monitor_test's gain up with
+  the C/N0 up 2.1..3: a flicker of "rise" after every such gain step; the
+  floor_band mutant); per signal (reference >=
+  GAIN_CN0_LOW 25) its 1 s mean minus max(mean over [t-6, t-3], median over
+  [t-15, t-3]) - the median makes a stall's dip no rise (monitor_test's dip
+  cases; the no_median mutant fails them); RISE_MIN_N 4 signals; no
+  reference without RISE_REF_S 12 s of `sky_` (after a start). The gain
+  check uses the same rule against the run's start (`rise_ref_`, fast and
+  slow; B the larger of the excess over the floor and the absolute power
+  over the lower of its mean 3 s and median 15 s before the run), and `rise_.on` refuses every gain while it holds (bnow >= the
+  power before + RISE_BAND_DB / 2). Spoof flags "rise" (weight 1) while
+  on and no gap straddles its finding (gap_class stream span 16 s; checked
+  at the finding's time too, so a gap registered later drops it). The gain
+  text says "C/N0 up x dB" for D < -0.05. Replay (`w_alarm/tools/risedet.py`,
+  the detector on the pages' per-second rows, 74 logs of w_field, 34 000 s
+  with 4+ signals): with B >= 0.5 dB the median rise <= +0.67 dB (p99
+  +0.03), B >= 0.25: <= +0.70, any B: <= +2.57 (B -2.1: an interference
+  ending); never >= max(2, B). Without the median and the 4-signal floor
+  (`risereplay.py`, 3+ signals, the 3 s mean alone) recoveries after drops
+  and starved input read up to +44 dB.
+  monitor_test's rise cases (`./mt 0 0 40`, its header; PASS 40, the
+  base monitor FAIL 39 - every "gain changed" with a C/N0 rise printed as
+  "down only -x"): rises at once and over 4-8 s, gain steps with the C/N0
+  up 0-2 / 2.1-3 dB / over a 0.5-1 dB band step, dips 0.5-1.5 / 3.2-4.2 s
+  before a gain step (the near one reads as the dip's loss - JAMMING -
+  in the base monitor too: either verdict allowed). Mutants
+  (`w_alarm/tools/rise_mutants.sh`, 24 cases): caught - all off, the
+  sliding detector off, one-sided (R >= 2 alone), no median in the
+  reference, the gain not refused while on, the old text, CN0_RISE_DB 5
+  and 1 (the small noise-limited gain steps); survive - the gain check's
+  own rise test off and its band step over the floor only (every case the
+  sliding detector finds first: kept for a run whose reference the
+  detector's window has passed). A ramp over 10-20 s
+  can be learned as the gain first (README *Limits*).
 - The C/N0-collapse verdict (spoof.cpp jam_, 2026-12-16; README *Jamming
   detection*). The median drop needs COLL_MIN_N 4 tracked signals, and the
   remark without interference COLL_HOLD_S 4 s (the roof Pi's G1 run, 3

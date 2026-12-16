@@ -43,6 +43,29 @@
 //          from it there: README *Limits*.)
 //          (Shaped like noise - wideband noise with the C/N0 unchanged - it can't be told from the
 //          gain: README *Limits*.)
+// rise cases (CN0_RISE_DB: the C/N0 check is two-sided), 8 signals as above, in turn:
+//  rise:      noise added at J/N -3..+6 dB (a spoofer's sum of PRNs: the band B +1.8..+7 dB, shaped like
+//             the gain's) with every signal's C/N0 up max(3, B) + 0.5..5 dB, in turn at once and in a
+//             ramp over 4..8 s (the power and the dB lift linear): never "gain changed", Monitor::rise
+//             on within 4 s of the ramp's end and still on at the end (the floor kept). A ramp over up
+//             to 20 s can be learned as the gain before the signals' rise outgrows the band's since the
+//             run's start (a 20 s one: at 29 s, C/N0 +2.0 against the band +3.1) - README *Limits*;
+//  gain up:   in turn a gain step of +1.6..+15 dB with every signal's C/N0 up 0..min(2, 0.7 x the
+//             step) dB; +3.5..+15 dB with the C/N0 up 2.1..min(3, 0.7 x the step) (over CN0_RISE_DB,
+//             under the band's step: a real one raised it +1.4 - less of the tuner's own noise; a large
+//             one from there up to ~+2.5): learned as the gain ("gain changed" over 3 dB, its text never
+//             a negative "down"; under it silently), the step not shown as interference, no rise; and
+//             the band up 0.5..1 dB with the C/N0 up more, from max(1, the band) + 0.05 to 1.9 dB (a step of
+//             +1.5..+2.9 dB with the receiver's own noise 1.5..4 x the antenna's; CN0_RISE_DB's floor,
+//             the real logs' +0.67 at most): no rise, either verdict on the step;
+//  dip:       a gain step of +4..+15 dB after every signal dipped 10..30 dB for 1..2 s (the decoder
+//             stalled) and came back, in turn 3.2..4.2 s before the step (the gain check's 3 s reference
+//             clear of it: the gain) and 0.5..1.5 s before (in that reference: the step reads as the
+//             dip's loss - interference, or the gain - as before 2026-12-16; the base monitor gives the
+//             same): no rise either way (the rise's reference is the larger of the mean and the median);
+//  gain rise: a gain step of +4..+15 dB with every signal's C/N0 up more than it (+0.5..5 dB more):
+//             C/N0 up more than the band is never the gain - as "rise".
+//  the step at 16 s (the reference's RISE_REF_S of levels), 44 s a case (the slow check: 20 s).
 // output: one line per failure, then "PASS n" / "FAIL k of n"
 #include "monitor.hpp"
 
@@ -57,10 +80,12 @@
 using cf = std::complex<float>;
 
 static int shape_cases(int cases);
+static int rise_cases(int cases);
 
 int main(int argc, char** argv) {
     const int cases = argc > 1 ? atoi(argv[1]) : 40;
     const int scases = argc > 2 ? atoi(argv[2]) : 0;
+    const int rcases = argc > 3 ? atoi(argv[3]) : 0;
     std::mt19937_64 rng(12345);
     auto U = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
     std::normal_distribution<double> nd(0, 1);
@@ -179,8 +204,9 @@ int main(int argc, char** argv) {
         }
     }
     fails += shape_cases(scases);
-    if (fails) printf("FAIL %d of %d\n", fails, cases + scases);
-    else printf("PASS %d\n", cases + scases);
+    fails += rise_cases(rcases);
+    if (fails) printf("FAIL %d of %d\n", fails, cases + scases + rcases);
+    else printf("PASS %d\n", cases + scases + rcases);
     return fails ? 1 : 0;
 }
 
@@ -329,6 +355,100 @@ static int shape_cases(int cases) {
         } else if (kind != 0 && ((kind != 4 && (first.empty() || first_t > T_ON + 3)) || !gain_ev.empty())) {
             printf("shape case %d %s J/N %+.1f (lsb %.1f, bursts %.0f/s, ma %d, burst %.0f us %.0f %%): %s at %.2f s%s\n", c, kn[kind], jn, lsb, brate,
                    ma, bw_s * 1e6, bduty * 100, first.empty() ? "no event" : first.c_str(), first_t, gain_ev.empty() ? "" : " - relearned as the gain");
+            fails++;
+        }
+    }
+    return fails;
+}
+
+static int rise_cases(int cases) {
+    std::mt19937_64 rng(24680);
+    auto U = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
+    std::normal_distribution<double> nd(0, 1);
+    const double FS = 2.4e6, T_ON = 16, secs = 44;
+    int fails = 0;
+    for (int c = 0; c < cases; c++) {
+        // case c % 4: 0 a rise (noise added: more signal), 1 a gain step with the C/N0 up within CN0_RISE_DB,
+        // 2 a dip, then the gain, 3 a gain step with the C/N0 up
+        const int kind = c % 4;
+        const bool rise = kind == 0 || kind == 3;
+        const bool alt = (c / 4) % 2;   // (rise: a ramp; dip: 3.2..4.2 s before)
+        const int gv = (c / 4) % 3;      // (gain up: the C/N0 up 0..2 dB / 2.1..3 dB / over the band's small step)
+        const double gdb = kind == 1 ? (gv == 1 ? U(3.5, 15) : gv == 2 ? U(0.5, 1.0) : U(1.6, 15)) : U(4, 15), g_on = std::pow(10, gdb / 20);
+        const double jn = U(-3, 6), band = kind == 0 ? 10 * std::log10(1 + std::pow(10, jn / 10)) : gdb;
+        const double up = rise ? std::max(3.0, band) + U(0.5, 5)
+                        : kind == 1 ? (gv == 1 ? U(2.1, std::min(3.0, 0.7 * gdb)) : gv == 2 ? U(std::max(1.0, gdb) + 0.05, 1.9) : U(0, std::min(2.0, 0.7 * gdb)))
+                                    : U(0, 1);
+        const double ramp = kind == 0 && alt ? U(4, 8) : 0.0;
+        auto frac = [&](double tt) { return tt < T_ON ? 0.0 : ramp > 0 ? std::min(1.0, (tt - T_ON) / ramp) : 1.0; };
+        const double dip_db = U(10, 30), dip_len = U(1, 2), dip_gap = U(0.5, 1.5) + (alt ? 2.7 : 0.0);
+        const double lsb = std::exp(U(std::log(0.6), std::log(kind == 0 ? 20.0 : 10.0 / g_on)));
+        const double brate = U(0, 30), wander_db = U(0, 1), wander_hz = U(0.5, 20);
+        std::vector<double> cn0(8);
+        for (auto& v : cn0) v = U(38, 48);
+        gnss::Monitor mon;
+        mon.set_rf(1575.42e6);
+        const size_t blk = 24000;
+        std::vector<cf> x(blk);
+        double burst_left = 0, burst_g = 1, t = 0, sky_t = -1;
+        uint64_t abs = 0;
+        std::string first, gain_ev;
+        double first_t = -1, rise_t = -1;
+        const double sig = lsb / 127.5;
+        for (size_t b = 0; b < static_cast<size_t>(secs * FS / blk); b++) {
+            if (t - sky_t >= 0.25) {
+                sky_t = t;
+                const bool dip = kind == 2 && t >= T_ON - dip_gap - dip_len && t < T_ON - dip_gap;
+                const double lift = ramp > 0 ? up * frac(t) : t >= T_ON + 0.25 ? up : 0.0;
+                std::vector<std::pair<int, double>> sk;
+                for (int i = 0; i < 8; i++) sk.push_back({i + 1, cn0[static_cast<size_t>(i)] + 0.3 * nd(rng) + lift - (dip ? dip_db : 0.0)});
+                mon.sky(t, sk);
+            }
+            for (size_t i = 0; i < blk; i++) {
+                const double tt = t + i / FS;
+                if (burst_left <= 0 && U(0, 1) < brate / FS) {
+                    burst_left = U(1e-4, 1e-2) * FS;
+                    burst_g = std::pow(10, U(3, 12) / 20);
+                }
+                double g = burst_left > 0 ? burst_g : 1.0;
+                if (burst_left > 0) burst_left--;
+                g *= std::pow(10, wander_db / 20 * std::sin(2 * M_PI * wander_hz * tt));
+                double re = sig * g * nd(rng), im = sig * g * nd(rng);
+                if (tt >= T_ON && kind != 0) {   // (a gain step: 1, 2, 3)
+                    re *= g_on;
+                    im *= g_on;
+                } else if (tt >= T_ON) {
+                    const double a = sig * std::sqrt(frac(tt) * std::pow(10, jn / 10));
+                    re += a * nd(rng);
+                    im += a * nd(rng);
+                }
+                auto q = [](double v) { return static_cast<float>((std::floor(std::clamp(v * 127.5 + 128.0, 0.0, 255.0)) - 127.5) / 127.5); };
+                x[i] = cf(q(re), q(im));
+            }
+            const cf* xs[1] = {x.data()};
+            mon.feed(xs, 1, blk, false, t, abs);
+            for (const auto& e : mon.events) {
+                // (the step's own: the harness' floor makes a rare event of its own over 30 s)
+                if (first.empty() && t < T_ON + 5 && (e.find("Interference in") != std::string::npos || e.find("JAMMING") != std::string::npos)) {
+                    first = e;
+                    first_t = t;
+                }
+                if (gain_ev.empty() && e.find("gain changed") != std::string::npos) gain_ev = e;
+            }
+            mon.events.clear();
+            if (rise_t < 0 && mon.rise().on) rise_t = t;
+            t += blk / FS;
+            abs += blk;
+        }
+        const char* kn[] = {"rise", "gain up", "dip", "gain rise"};
+        bool bad = false;
+        if (rise) bad = !gain_ev.empty() || rise_t < 0 || rise_t > T_ON + ramp + 4 || !mon.rise().on;
+        else if ((kind == 2 && !alt) || (kind == 1 && gv == 2)) bad = rise_t >= 0 || gain_ev.find("down only -") != std::string::npos;   // (either verdict, as before)
+        else bad = rise_t >= 0 || (kind == 2 && gain_ev.empty()) || !first.empty() || gain_ev.find("down only -") != std::string::npos;
+        if (bad) {
+            printf("rise case %d %s (gain %+.1f dB, J/N %+.1f, C/N0 up %.1f, dip %.0f dB %.1f s before, lsb %.1f, bursts %.0f/s): rise at %.2f s (now %s), %s, %s at %.2f s\n", c,
+                   kn[kind], gdb, jn, up, dip_db, dip_gap, lsb, brate, rise_t, mon.rise().on ? "on" : "off", gain_ev.empty() ? "no gain event" : gain_ev.c_str(),
+                   first.empty() ? "no interference" : first.c_str(), first_t);
             fails++;
         }
     }

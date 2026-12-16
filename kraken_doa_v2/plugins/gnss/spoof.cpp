@@ -90,7 +90,8 @@ constexpr double REANCHOR_TOL_S = 2e-3;
 int gap_class(const std::string& key, double* span) {
     struct S { const char* k; double span; };
     static const S stream[] = {{"m|sbas_crc|", 22}, {"m|sbas_cycle|", 62}, {"m|glo_ham|", 42}, {"m|irn_sf_order|", 50},
-                               {"m|cnav2_lnav|", 20}, {"m|osnma_absent|", 62}, {"auth", 62}, {"together", 42}};
+                               {"m|cnav2_lnav|", 20}, {"m|osnma_absent|", 62}, {"auth", 62}, {"together", 42},
+                               {"rise", 16}};
     static const char* const fix[] = {"drift", "systime", "raim", "resid", "doppler", "position", "second", "geodop", "pcclock", "m|x"};
     *span = 0;
     if (key.rfind("m|xkp_back|", 0) == 0) return 0;   // (time back: no gap's)
@@ -1519,6 +1520,16 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         levels_ = fmt("C/N0 median %.1f dB-Hz", median(cn));
     } else {
         levels_.clear();
+    }
+    // 8b. the band's power stepped up with every signal's C/N0 up together, by more than the band -
+    // more signal, neither the gain nor interference (Monitor::rise, CN0_RISE_DB): a stronger copy of every signal, one
+    // transmitter's. Held while the band stays up; a gap (told or inferred) within its span - the 15 s
+    // of levels before its finding - proves nothing, also one found later (gap_class)
+    if (mon.rise().on && !straddled("rise", mon.rise().t)) {
+        char b[220];
+        snprintf(b, sizeof b, "every satellite's level rose %.1f dB, more than the band's power (+%.1f dB; %d signals): a stronger copy of every signal - one transmitter?",
+                 mon.rise().db, mon.rise().band_db, mon.rise().n);
+        flag("rise", 1, b);
     }
     // 9. levels that rise and fall together (one transmitter's path): the
     // mean correlation of the last 40 s of C/N0, detrended and clipped to +-3

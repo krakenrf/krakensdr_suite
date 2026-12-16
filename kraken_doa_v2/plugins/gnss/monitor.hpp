@@ -122,6 +122,16 @@ public:
     // step is interference only with the C/N0 loss its J/N implies - without it the receiver's
     // gain changed (the plugin isn't told), and the floor is learned anew (GAIN_* in monitor.cpp)
     void sky(double t, const std::vector<std::pair<int, double>>& cn0);
+    // the band's power stepped up with the tracked signals' C/N0 UP together, by more than the band's
+    // step (CN0_RISE_DB in monitor.cpp): neither a gain change nor interference - more signal in the
+    // band, a stronger copy of every signal (Spoof's "rise" sign); never learned as the gain. on while the band stays up;
+    // t its finding (Host time), db the signals' median rise, band_db the band's step, n the signals
+    struct Rise {
+        bool on = false;
+        double t = -1, db = 0, band_db = 0;
+        int n = 0;
+    };
+    const Rise& rise() const { return rise_; }
 
 private:
     static constexpr int NF = 1024;          // spectrum FFT
@@ -200,6 +210,20 @@ private:
     double step_t_ = -1;
     std::vector<std::pair<int, double>> step_ref_;
     std::vector<std::pair<int, double>> slow_ref_;   // the slow check's reference (state 3: GAIN_SLOW_*)
+    // the rise (CN0_RISE_*): the evaluations' band power (absolute, dB; the last RISE_HIST_S), the
+    // power before the finding, the gain check's per-signal reference for it
+    std::deque<std::pair<double, double>> pw_hist_;
+    double rise_bref_ = 0;        // the band's power (absolute, dB) the finding's step is over
+    double rise_bref_run_ = 1e9;  // the band's power before the gain check's run (absolute, dB)
+    std::vector<std::pair<int, double>> rise_ref_;
+    Rise rise_;
+    // each signal's reference (its mean over [t1 - RISE_MEAN_S, t1], at least its median over
+    // [t1 - RISE_HIST_S, t1]; signals under GAIN_CN0_LOW left out) and the median rise over it of now's
+    // values (-99 under RISE_MIN_N signals; *n their number)
+    std::vector<std::pair<int, double>> rise_ref_at(double t1) const;
+    static double rise_of(const std::vector<std::pair<int, double>>& ref, const std::vector<std::pair<int, double>>& now, int* n = nullptr);
+    std::vector<std::pair<int, double>> sky_mean(double lo, double hi) const;
+    void rise_found(double db, double band_db, int n, double bref);
     int relearns_ = 0;
     bool jam_told_ = false;   // this interference's "⚠ JAMMING" event was sent
     double t_now_ = 0;
