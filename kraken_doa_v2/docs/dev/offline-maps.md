@@ -1404,10 +1404,11 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   area.
 - The worker computes the cells for every c from 0 to 14 at once
   (`cells` op); each detail z takes the largest c <= z that fits.
-- Measured (node 12, this machine under load): Germany 90 - 150 ms (c 11,
-  279 cells, 233,312 tiles), New Zealand 60 - 80 ms (c 11, 511 cells,
-  209,234 tiles), Liechtenstein 1 ms (c 14, 39 cells, 141 tiles) - main's
-  numbers from `orc/outline_ref.py` exactly.
+- Measured (node 12, this machine under load, one c): Germany 52 ms (c
+  11, 279 cells, 233,312 tiles), New Zealand 27 ms (c 11, 511 cells,
+  209,234 tiles), Liechtenstein 1 ms (c 14, 39 cells, 141 tiles) - the
+  numbers of the reference check (`outline_ref.py`) exactly; 400 random
+  outlines at most 7 ms each.
 
 ### 12.3 The engine
 
@@ -1453,7 +1454,15 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   8,591-tile run (DevTools `Runtime.getHeapUsage` every 0.25 s).
 - **The page stays live**: the run's main-thread work is fetches, the
   bits, the batch's bytes; loops over records yield every 256 records
-  (marks every 1,024). Measured in s6 (below): see 12.6.
+  (marks every 1,024). Measured (s6, 8,591 tiles of ~8 kB Brotli, 45 MB,
+  into the TEST receiver, machine load 30 - 45 on 16 cores): 200 - 300
+  tiles/s; the download's own work on the page's thread 0.3 - 0.5 s in
+  all (1.0 - 1.3 % of the run), its longest stretch 16 - 41 ms; no long
+  task (> 50 ms) in the page. Not with DevTools' Network domain on: it
+  copies every batch body on the page's thread (3.4 s of `ovPost`, tasks
+  of 1.5 s, the run 3x slower) - the first measurements were that. A
+  naive batch builder (16 MiB bodies, no yields, a byte loop) gives
+  stretches of 93 - 123 ms: the mutant s6 must catch.
 
 ### 12.4 The source (`ovGet`, `ovCatalog`, `ovOpen`)
 
@@ -1550,11 +1559,16 @@ for suites that script the receiver's refusals.
   (1.13 s apart), parts, a point's box, markup escaped, junk and huge
   answers, refusals, the address setting for both searches, the settings
   dialog's checks.
-- s6 live: an 8,591-tile synthetic planet file (45 MB) into the TEST
-  receiver: see the numbers in the hand-back / `PD/out/s6_live.log`.
-- s7 engine (rules + 11 mutants): the byte ranges equal an independent
-  planner's on randomized files, at most 2 at once, If-Match, marks;
-  Retry-After; a 200; no restart when paused; 412; the 1 GB bomb.
+- s6 live (8): an 8,591-tile synthetic planet file (45 MB) into the TEST
+  receiver: the numbers in 12.3; at most 2 requests at once by the
+  stand-in's own log; every tile held; + the naive-builder mutant.
+- s7 engine (6 rules + 11 mutants, 17): the byte ranges equal an
+  independent planner's on randomized files (some tiles missing; one
+  file the whole square: runs cut at 8 MiB), at most 2 at once, If-Match,
+  marks; Retry-After (exposed by a stub); a 200; no restart when paused;
+  412; the 1 GB bomb. Mutants: no joins, 1 MB joins, 16 MB requests, 3 at
+  once, no If-Match, no marks, Retry-After ignored, a 200 read, a paused
+  run restarting, 412 as a part failure, no output limit.
 - s8 screenshots (`PD/shots/s8_*`) + an older receiver: no Download part.
 - The raster suites of section 8 (P/h, copied and re-pointed to this
   receiver and page): see the hand-back.
