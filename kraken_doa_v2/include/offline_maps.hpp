@@ -34,10 +34,16 @@ std::string state_message();           // the last state, no ack (a connecting p
 
 // --- HTTP (websocket_server.cpp) ---------------------------------------------
 struct Reply {
+    Reply() = default;
+    Reply(int c, std::string b, std::string type = "", bool cache = false, std::string enc = "", std::string tag = "")
+        : code(c), body(std::move(b)), content_type(std::move(type)), cacheable(cache), content_encoding(std::move(enc)),
+          etag(std::move(tag)) {}
     int code = 500;
     std::string body;
     std::string content_type;          // "" = text/plain; charset=utf-8
     bool cacheable = false;            // a tile: Cache-Control: private, max-age=300
+    std::string content_encoding;      // "gzip": a vector tile stored gzip'd (its bytes start 1f 8b)
+    std::string etag;                  // /vendor/ files
 };
 using Done = std::function<void(Reply)>;   // called once, on any thread
 const char* status_line(int code);         // 200 -> "200 OK", ...
@@ -54,6 +60,24 @@ void get_tile(const std::string& set, int z, uint32_t x, uint32_t y, Done done);
 void post_tile(const std::string& set, int z, uint32_t x, uint32_t y, int64_t area, bool none,
                std::string body, Done done);
 void get_missing(const std::string& set, int64_t area, int max, const std::string& who, Done done);
+// GET /maptiles_missing/<set>?...&z=&bx=&by=: one 256 x 256 block of level z as bits
+void get_missing_block(const std::string& set, int64_t area, const std::string& who, int z, uint32_t bx, uint32_t by,
+                       Done done);
+// GET /maptiles_area/<set>?area=<id>: the area's cells (or its rectangle)
+void get_area(const std::string& set, int64_t area, Done done);
+// POST /maptiles_batch/<set>?area=&who=: records z(1) x(4) y(4) len(4) bytes...,
+// stored in one transaction or not at all. batch_begin() takes one of the few
+// slots for bodies in flight (false: 503); post_batch() / batch_abort() give it back.
+bool batch_begin();
+void batch_abort();
+void post_batch(const std::string& set, int64_t area, const std::string& who, std::string body, Done done);
+
+// GET /vendor/<path>: a file of web_vendor/ (path checked before the disk is
+// touched; a regular file inside the folder only). url = the request's path
+// (no query), inm = If-None-Match. 200 / 304 / 404 (runs on the caller's
+// thread: a few stat calls and one read of at most 8 MiB, like the page)
+Reply vendor_get(std::string_view url, std::string_view inm);
+bool vendor_path_ok(std::string_view rest);   // the path check alone (pure)
 
 // POST /maptiles_upload/<name>.mbtiles: the body streamed to a temporary file
 // by a thread of its own, checked, moved into place

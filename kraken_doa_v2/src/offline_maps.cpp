@@ -44,6 +44,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -82,6 +83,13 @@ constexpr int64_t WRITE_LIMIT_MS = 30000;     // a writer statement
 constexpr int SQL_MAX_LENGTH = 4 * 1024 * 1024;   // a value's bytes (a blob past it fails: TOOBIG)
 constexpr size_t POOL_PER_SET = 3, POOL_TOTAL = 48;
 constexpr uint64_t UP_HIGH = 16u << 20, UP_LOW = 4u << 20;
+constexpr int MAX_BATCHES = 3;                // batch bodies in flight (received, queued, being stored): 48 MiB at most
+constexpr size_t JSON_META_MAX = 64 * 1024;   // the `json` metadata row an OFFMAP_ADD may carry
+constexpr int64_t JSON_READ_MAX = 1024 * 1024;   // ... and how much of a file set's `json` row is read
+constexpr int64_t VENDOR_MAX_BYTES = 8 * 1024 * 1024;   // a /vendor/ file
+constexpr const char* VENDOR_DIR = "web_vendor";
+constexpr const char* OSM_CREDIT = "\xC2\xA9 OpenStreetMap contributors";
+constexpr const char* OSM_CREDIT_FILE = "\xC2\xA9 OpenStreetMap contributors (ODbL, https://www.openstreetmap.org/copyright)";
 
 int64_t steady_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -154,6 +162,155 @@ inline uint64_t key_of(int Lz, uint32_t x, uint32_t y) { return (uint64_t(Lz) <<
 inline int key_z(uint64_t k) { return int(k >> 56); }
 inline uint32_t key_x(uint64_t k) { return uint32_t((k >> 28) & 0xFFFFFFF); }
 inline uint32_t key_y(uint64_t k) { return uint32_t(k & 0xFFFFFFF); }
+
+// --- areas made of cells (section 9.3: integers only) ------------------------------
+// A cells area is kept as a Cover, made once (ADD, the file's load) and shared
+// read-only: the levels' tiles as disjoint rectangles (a cell's subtree at a
+// level >= its own is one rectangle; its ancestors are single tiles, shared
+// ones once - the subtrees of cells that do not nest are disjoint, and an
+// ancestor of one cell can't lie in another's subtree, that would nest them),
+// and two hash sets for the per-tile test.
+struct Cell { int c; uint32_t x, y; };
+struct RectL { uint32_t x0, x1, y0, y1; };   // inclusive, at one level
+struct Cover {
+    int z = 0, zmin = 0;
+    std::vector<Cell> cells;                  // sorted (c, y, x)
+    std::vector<std::vector<RectL>> lv;       // [L - zmin]: the level's tiles as disjoint rectangles
+    std::unordered_set<uint64_t> cellk;       // the cells
+    std::unordered_set<uint64_t> anck;        // every cell and its ancestors down to zmin
+    uint32_t cell_levels = 0;                 // bit c: a cell at level c
+    int64_t total = 0;
+    Rect bbox;                                // x0..y1 at z: the smallest ranges holding every cell, not wrapping
+};
+using CoverP = std::shared_ptr<const Cover>;
+
+bool cell_less(const Cell& a, const Cell& b) {
+    if (a.c != b.c) return a.c < b.c;
+    if (a.y != b.y) return a.y < b.y;
+    return a.x < b.x;
+}
+// the contract's checks on a cell list ("" = valid), then the Cover
+std::string make_cover(int z, int zmin, std::vector<Cell> cells, CoverP* out) {
+    if (zmin < 0 || zmin > z || z > MAXZ) return "bad zoom levels";
+    if (cells.empty()) return "no cell";
+    if (cells.size() > static_cast<size_t>(OFFMAP_MAX_CELLS)) return "more than " + std::to_string(OFFMAP_MAX_CELLS) + " cells";
+    auto v = std::make_shared<Cover>();
+    v->z = z;
+    v->zmin = zmin;
+    for (size_t i = 0; i < cells.size(); i++) {
+        const Cell& c = cells[i];
+        if (c.c < zmin || c.c > z) return "cell " + std::to_string(i + 1) + " is outside the zoom levels";
+        const uint64_t n = uint64_t(1) << c.c;
+        if (c.x >= n || c.y >= n) return "cell " + std::to_string(i + 1) + " is outside its level";
+        if (i && !cell_less(cells[i - 1], c)) return "the cells are not sorted (cell " + std::to_string(i + 1) + ")";
+        v->cellk.insert(key_of(c.c, c.x, c.y));
+        v->cell_levels |= uint32_t(1) << c.c;
+    }
+    for (size_t i = 0; i < cells.size(); i++) {
+        const Cell& c = cells[i];
+        for (int up = 1; up <= c.c; up++)
+            if (v->cellk.count(key_of(c.c - up, c.x >> up, c.y >> up)))
+                return "cell " + std::to_string(i + 1) + " lies inside another cell";
+    }
+    v->lv.resize(static_cast<size_t>(z - zmin + 1));
+    std::unordered_set<uint64_t> anc;
+    for (int L = zmin; L <= z; L++) {
+        auto& rs = v->lv[static_cast<size_t>(L - zmin)];
+        anc.clear();
+        for (const Cell& c : cells) {
+            if (c.c <= L) {
+                const int k = L - c.c;
+                rs.push_back({c.x << k, ((c.x + 1) << k) - 1, c.y << k, ((c.y + 1) << k) - 1});
+                v->total += int64_t(1) << (2 * k);
+            } else {
+                const int k = c.c - L;
+                const uint64_t key = key_of(L, c.x >> k, c.y >> k);
+                if (anc.insert(key).second) {
+                    rs.push_back({c.x >> k, c.x >> k, c.y >> k, c.y >> k});
+                    v->total++;
+                }
+            }
+        }
+        for (uint64_t k : anc) v->anck.insert(k);
+    }
+    for (const Cell& c : cells) v->anck.insert(key_of(c.c, c.x, c.y));
+    uint32_t x0 = UINT32_MAX, y0 = UINT32_MAX, x1 = 0, y1 = 0;
+    for (const Cell& c : cells) {
+        const int k = z - c.c;
+        x0 = std::min(x0, c.x << k);
+        y0 = std::min(y0, c.y << k);
+        x1 = std::max(x1, ((c.x + 1) << k) - 1);
+        y1 = std::max(y1, ((c.y + 1) << k) - 1);
+    }
+    v->bbox = Rect{z, zmin, x0, y0, x1, y1};
+    v->cells = std::move(cells);
+    *out = v;
+    return "";
+}
+bool cover_contains(const Cover& v, int L, uint32_t x, uint32_t y) {
+    if (L < v.zmin || L > v.z) return false;
+    if (v.anck.count(key_of(L, x, y))) return true;   // a cell or an ancestor of one
+    for (int c = v.zmin; c < L; c++)                  // under a cell
+        if (((v.cell_levels >> c) & 1) && v.cellk.count(key_of(c, x >> (L - c), y >> (L - c)))) return true;
+    return false;
+}
+// "[[c,x,y],...]" - how kraken_areas.cells holds them
+std::string cells_text(const std::vector<Cell>& cs) {
+    std::string o = "[";
+    for (size_t i = 0; i < cs.size(); i++)
+        o += (i ? ",[" : "[") + std::to_string(cs[i].c) + "," + std::to_string(cs[i].x) + "," + std::to_string(cs[i].y) + "]";
+    return o + "]";
+}
+bool parse_cells_text(std::string_view s, std::vector<Cell>* out) {
+    out->clear();
+    size_t p = 0;
+    auto num = [&](uint32_t* v) {
+        size_t q = p;
+        uint64_t n = 0;
+        while (q < s.size() && s[q] >= '0' && s[q] <= '9' && q - p < 9) n = n * 10 + uint64_t(s[q++] - '0');
+        if (q == p || (q < s.size() && s[q] >= '0' && s[q] <= '9')) return false;
+        *v = static_cast<uint32_t>(n);
+        p = q;
+        return true;
+    };
+    auto ch = [&](char c) { if (p < s.size() && s[p] == c) { p++; return true; } return false; };
+    if (!ch('[')) return false;
+    if (ch(']')) return p == s.size();
+    for (;;) {
+        uint32_t c = 0, x = 0, y = 0;
+        if (!ch('[') || !num(&c) || !ch(',') || !num(&x) || !ch(',') || !num(&y) || !ch(']') || c > MAXZ) return false;
+        if (out->size() >= static_cast<size_t>(OFFMAP_MAX_CELLS)) return false;
+        out->push_back({int(c), x, y});
+        if (ch(']')) return p == s.size();
+        if (!ch(',')) return false;
+    }
+}
+
+// an area's shape: a rectangle (cov null) or cells
+struct Shape { Rect r; CoverP cov; };
+bool covers(const Shape& s, int L, uint32_t x, uint32_t y) {
+    return s.cov ? cover_contains(*s.cov, L, x, y) : contains(s.r, L, x, y);
+}
+// the level's tiles as disjoint rectangles
+void level_rects(const Shape& s, int L, std::vector<RectL>* out) {
+    out->clear();
+    if (L < s.r.zmin || L > s.r.z) return;
+    if (s.cov) { *out = s.cov->lv[static_cast<size_t>(L - s.r.zmin)]; return; }
+    const Lv v = level(s.r, L);
+    uint32_t c[2][2];
+    const int nc = col_ranges(v, L, c);
+    for (int i = 0; i < nc; i++) out->push_back({c[i][0], c[i][1], v.Y0, v.Y1});
+}
+bool same_shape(const Shape& a, const Shape& b) {
+    if (!a.cov != !b.cov) return false;
+    if (!a.cov) return same_rect(a.r, b.r);
+    if (a.r.z != b.r.z || a.r.zmin != b.r.zmin || a.cov->cells.size() != b.cov->cells.size()) return false;
+    for (size_t i = 0; i < a.cov->cells.size(); i++) {
+        const Cell &p = a.cov->cells[i], &q = b.cov->cells[i];
+        if (p.c != q.c || p.x != q.x || p.y != q.y) return false;
+    }
+    return true;
+}
 
 double tile2lon(int64_t x, int z) { return double(x) / double(int64_t(1) << z) * 360.0 - 180.0; }
 double tile2lat(int64_t y, int z) {
@@ -259,7 +416,152 @@ const char* sniff(std::string_view b) {
     if (b.size() >= 3 && static_cast<unsigned char>(b[0]) == 0xFF && static_cast<unsigned char>(b[1]) == 0xD8 &&
         static_cast<unsigned char>(b[2]) == 0xFF) return "jpg";
     if (b.size() >= 12 && std::memcmp(b.data(), "RIFF", 4) == 0 && std::memcmp(b.data() + 8, "WEBP", 4) == 0) return "webp";
+    // a gzip stream (deflate): a vector tile as MBTiles keeps it (section 9.2; never inflated here)
+    if (b.size() >= 3 && static_cast<unsigned char>(b[0]) == 0x1F && static_cast<unsigned char>(b[1]) == 0x8B &&
+        static_cast<unsigned char>(b[2]) == 0x08) return "gz";
     return nullptr;
+}
+bool is_gzip(std::string_view b) {
+    return b.size() >= 2 && static_cast<unsigned char>(b[0]) == 0x1F && static_cast<unsigned char>(b[1]) == 0x8B;
+}
+
+// A JSON text read without building a tree (a file's `json` row is somebody
+// else's: no recursion, depth at most 64, every byte looked at once). true =
+// valid JSON whose top is an object; *ids = the "id" strings of the objects in
+// its top-level "vector_layers" array (at most 256 of 64 bytes).
+bool json_layer_ids(std::string_view t, std::vector<std::string>* ids) {
+    ids->clear();
+    struct Fr { bool obj; int kind; };   // kind: 0 other, 1 the vector_layers array, 2 a layer object
+    std::vector<Fr> st;
+    size_t p = 0;
+    auto ws = [&] { while (p < t.size() && (t[p] == ' ' || t[p] == '\t' || t[p] == '\n' || t[p] == '\r')) p++; };
+    // a string at p (p at its '"'); *val gets it when wanted (escapes kept as written: ids are plain names)
+    auto str = [&](std::string* val) {
+        p++;
+        while (p < t.size()) {
+            const unsigned char c = static_cast<unsigned char>(t[p]);
+            if (c == '"') { p++; return true; }
+            if (c < 0x20) return false;
+            if (c == '\\') {
+                if (p + 1 >= t.size()) return false;
+                const char e = t[p + 1];
+                if (e == 'u') {
+                    if (p + 5 >= t.size()) return false;
+                    for (size_t k = 2; k < 6; k++) if (!std::isxdigit(static_cast<unsigned char>(t[p + k]))) return false;
+                    if (val) val->append(t.substr(p, 6));
+                    p += 6;
+                    continue;
+                }
+                if (!std::strchr("\"\\/bfnrt", e)) return false;
+                if (val) val->push_back(e);
+                p += 2;
+                continue;
+            }
+            if (val) val->push_back(static_cast<char>(c));
+            p++;
+        }
+        return false;
+    };
+    auto scalar = [&] {
+        if (t.substr(p, 4) == "true" || t.substr(p, 4) == "null") { p += 4; return true; }
+        if (t.substr(p, 5) == "false") { p += 5; return true; }
+        const size_t s0 = p;
+        if (p < t.size() && t[p] == '-') p++;
+        if (p >= t.size() || !std::isdigit(static_cast<unsigned char>(t[p]))) return false;
+        if (t[p] == '0') p++;
+        else while (p < t.size() && std::isdigit(static_cast<unsigned char>(t[p]))) p++;
+        if (p < t.size() && t[p] == '.') {
+            p++;
+            if (p >= t.size() || !std::isdigit(static_cast<unsigned char>(t[p]))) return false;
+            while (p < t.size() && std::isdigit(static_cast<unsigned char>(t[p]))) p++;
+        }
+        if (p < t.size() && (t[p] == 'e' || t[p] == 'E')) {
+            p++;
+            if (p < t.size() && (t[p] == '+' || t[p] == '-')) p++;
+            if (p >= t.size() || !std::isdigit(static_cast<unsigned char>(t[p]))) return false;
+            while (p < t.size() && std::isdigit(static_cast<unsigned char>(t[p]))) p++;
+        }
+        return p > s0;
+    };
+    ws();
+    if (p >= t.size() || t[p] != '{') return false;
+    // a value starts at p; key = the member name it belongs to (objects), "" else
+    std::string key;
+    bool expect_value = true;
+    for (;;) {
+        ws();
+        if (p >= t.size()) return false;
+        if (expect_value) {
+            const char c = t[p];
+            if (c == '{' || c == '[') {
+                if (st.size() >= 64) return false;
+                int kind = 0;
+                if (c == '[' && st.size() == 1 && key == "vector_layers") kind = 1;
+                if (c == '{' && !st.empty() && st.back().kind == 1) kind = 2;
+                st.push_back({c == '{', kind});
+                p++;
+                ws();
+                if (p < t.size() && t[p] == (c == '{' ? '}' : ']')) { p++; st.pop_back(); expect_value = false; if (st.empty()) break; continue; }
+                if (c == '{') {
+                    if (p >= t.size() || t[p] != '"') return false;
+                    key.clear();
+                    if (!str(&key)) return false;
+                    ws();
+                    if (p >= t.size() || t[p] != ':') return false;
+                    p++;
+                    if (key.size() > 64) key = "#";
+                } else key.clear();
+                continue;
+            }
+            if (c == '"') {
+                std::string v;
+                const bool want = !st.empty() && st.back().kind == 2 && key == "id";
+                if (!str(want ? &v : nullptr)) return false;
+                if (want && ids->size() < 256 && v.size() <= 64) ids->push_back(v);
+            } else if (!scalar()) return false;
+            expect_value = false;
+            continue;
+        }
+        // after a value: ',' or the end of the container
+        if (st.empty()) return false;
+        const char c = t[p];
+        if (c == ',') {
+            p++;
+            ws();
+            if (st.back().obj) {
+                if (p >= t.size() || t[p] != '"') return false;
+                key.clear();
+                if (!str(&key)) return false;
+                ws();
+                if (p >= t.size() || t[p] != ':') return false;
+                p++;
+                if (key.size() > 64) key = "#";
+            } else key.clear();
+            expect_value = true;
+            continue;
+        }
+        if (c == (st.back().obj ? '}' : ']')) {
+            p++;
+            st.pop_back();
+            if (st.empty()) break;
+            key.clear();
+            continue;
+        }
+        return false;
+    }
+    ws();
+    return p == t.size();
+}
+// the schema a vector file's layer list names ("" = none this page can draw)
+std::string schema_of(const std::vector<std::string>& ids) {
+    bool s = false, o = false, pl = false;
+    for (auto& i : ids) { s = s || i == "streets"; o = o || i == "ocean"; pl = pl || i == "place_labels"; }
+    return s && o && pl ? "shortbread" : "";
+}
+bool valid_schema(std::string_view s) {
+    if (s.empty() || s.size() > 32) return false;
+    for (char c : s) if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+    return true;
 }
 const char* mime_of(const char* fmt) {
     if (!fmt) return nullptr;
@@ -387,7 +689,11 @@ bool table_is(Db& d, const char* name, const char* type) {
 struct Area {
     int64_t id = 0;
     std::string name;
-    Rect r;
+    Rect r;                      // a cells area: its z, zmin and box (x0..y1)
+    CoverP cov;                  // a cells area's cells (null: a rectangle area)
+    std::string src, date;       // the source file and its data date (section 9.4), "" = not given
+    Shape shape() const { return Shape{r, cov}; }
+    bool covers(int L, uint32_t x, uint32_t y) const { return cov ? cover_contains(*cov, L, x, y) : contains(r, L, x, y); }
     int64_t created_ms = 0, total = 0, done = 0;
     int64_t act_ms = -1000000;   // steady ms of the last missing request / stored tile
     std::string who;
@@ -400,6 +706,7 @@ struct Set {
     bool managed = false, usable = true;
     std::string why;
     std::string name, attr, fmt = "png", bg;
+    std::string schema;               // a vector (pbf) set's: "shortbread"; "" else
     int minz = 0, maxz = 0;
     bool light = false;
     int64_t tiles = 0, bytes = 0;
@@ -657,6 +964,7 @@ std::string build_body() {
           << "\",\"attr\":\"" << json_escape(s->attr) << "\",\"file\":\"" << json_escape(s->file)
           << "\",\"managed\":" << (s->managed ? "true" : "false") << ",\"usable\":" << (s->usable ? "true" : "false")
           << ",\"why\":\"" << json_escape(s->why) << "\",\"fmt\":\"" << json_escape(s->usable ? s->fmt : "")
+          << "\",\"schema\":\"" << json_escape(s->usable && s->fmt == "pbf" ? s->schema : "")
           << "\",\"min\":" << s->minz << ",\"max\":" << s->maxz << ",\"light\":" << (s->light ? "true" : "false")
           << ",\"bg\":\"" << json_escape(s->bg) << "\",\"tiles\":" << s->tiles << ",\"bytes\":" << s->bytes << ",\"areas\":[";
         first = false;
@@ -671,13 +979,16 @@ std::string build_body() {
             o << (fa ? "" : ",") << "{\"id\":" << a->id << ",\"name\":\"" << json_escape(a->name) << "\",\"z\":" << a->r.z
               << ",\"zmin\":" << a->r.zmin << ",\"x0\":" << a->r.x0 << ",\"y0\":" << a->r.y0 << ",\"x1\":" << a->r.x1
               << ",\"y1\":" << a->r.y1 << ",\"total\":" << a->total << ",\"done\":" << a->done
-              << ",\"active\":" << (a->shown_active ? "true" : "false") << ",\"created_ms\":" << a->created_ms << "}";
+              << ",\"active\":" << (a->shown_active ? "true" : "false") << ",\"created_ms\":" << a->created_ms
+              << ",\"cells\":" << (a->cov ? a->cov->cells.size() : 0) << ",\"src\":\"" << json_escape(a->src)
+              << "\",\"date\":\"" << json_escape(a->date) << "\"}";
             fa = false;
         }
         o << "]}";
     }
     o << "],\"free_bytes\":" << fr << ",\"max_area_tiles\":" << OFFMAP_MAX_AREA_TILES
-      << ",\"max_tile_bytes\":" << OFFMAP_MAX_TILE_BYTES;
+      << ",\"max_tile_bytes\":" << OFFMAP_MAX_TILE_BYTES << ",\"max_vector_area_tiles\":" << OFFMAP_MAX_VECTOR_AREA_TILES
+      << ",\"max_cells\":" << OFFMAP_MAX_CELLS << ",\"max_batch_bytes\":" << OFFMAP_MAX_BATCH_BYTES;
     return o.str();
 }
 
@@ -758,42 +1069,94 @@ void bind5(sqlite3_stmt* s, int Lz, uint32_t c0, uint32_t c1, uint32_t r0, uint3
     sqlite3_bind_int64(s, 4, r0);
     sqlite3_bind_int64(s, 5, r1);
 }
-// how many keys of the area the file holds (-1: failed)
-int64_t count_done(Db& d, const Rect& r) {
+// ... the same for one column (the index is (zoom, column, row): a rectangle
+// that is a narrow band of a tall level is read column by column, so a query
+// never walks the rows of the other areas in its columns)
+const char* SQL_COUNT_COL =
+    "SELECT (SELECT COUNT(*) FROM tiles WHERE zoom_level=?1 AND tile_column=?2 AND tile_row BETWEEN ?3 AND ?4)"
+    " + (SELECT COUNT(*) FROM kraken_none WHERE zoom_level=?1 AND tile_column=?2 AND tile_row BETWEEN ?3 AND ?4)";
+const char* SQL_KEYS_COL =
+    "SELECT tile_row FROM tiles WHERE zoom_level=?1 AND tile_column=?2 AND tile_row BETWEEN ?3 AND ?4"
+    " UNION ALL SELECT tile_row FROM kraken_none WHERE zoom_level=?1 AND tile_column=?2 AND tile_row BETWEEN ?3 AND ?4";
+bool by_column(const RectL& q, int Lz) {
+    const int64_t w = int64_t(q.x1) - q.x0 + 1, h = int64_t(q.y1) - q.y0 + 1;
+    return w <= 4096 && h * 4 <= (int64_t(1) << Lz);
+}
+// how many keys of a level's rectangle the file holds (-1: failed)
+int64_t count_rect(Db& d, int l, const RectL& q) {
+    if (!by_column(q, l)) {
+        Q s(d.prep(SQL_COUNT));
+        if (!s) return -1;
+        bind5(s.s, l, q.x0, q.x1, tms(l, q.y1), tms(l, q.y0));
+        if (sqlite3_step(s.s) != SQLITE_ROW) return -1;
+        return sqlite3_column_int64(s.s, 0);
+    }
     int64_t n = 0;
-    for (int l = r.zmin; l <= r.z; l++) {
-        const Lv v = level(r, l);
-        uint32_t c[2][2];
-        const int nc = col_ranges(v, l, c);
-        for (int i = 0; i < nc; i++) {
-            Q q(d.prep(SQL_COUNT));
-            if (!q) return -1;
-            bind5(q.s, l, c[i][0], c[i][1], tms(l, v.Y1), tms(l, v.Y0));
-            if (sqlite3_step(q.s) != SQLITE_ROW) return -1;
-            n += sqlite3_column_int64(q.s, 0);
+    for (uint64_t x = q.x0; x <= q.x1; x++) {
+        Q s(d.prep(SQL_COUNT_COL));
+        if (!s) return -1;
+        sqlite3_bind_int(s.s, 1, l);
+        sqlite3_bind_int64(s.s, 2, static_cast<int64_t>(x));
+        sqlite3_bind_int64(s.s, 3, tms(l, q.y1));
+        sqlite3_bind_int64(s.s, 4, tms(l, q.y0));
+        if (sqlite3_step(s.s) != SQLITE_ROW) return -1;
+        n += sqlite3_column_int64(s.s, 0);
+    }
+    return n;
+}
+// every key of a level's rectangle the file holds, as f(x, y) (false: failed)
+template <typename F>
+bool keys_rect(Db& d, int l, const RectL& q, F&& f) {
+    const int64_t n = int64_t(1) << l;
+    int rc = SQLITE_DONE;
+    if (!by_column(q, l)) {
+        Q s(d.prep(SQL_KEYS));
+        if (!s) return false;
+        bind5(s.s, l, q.x0, q.x1, tms(l, q.y1), tms(l, q.y0));
+        while ((rc = sqlite3_step(s.s)) == SQLITE_ROW) {
+            const int64_t x = sqlite3_column_int64(s.s, 0), row = sqlite3_column_int64(s.s, 1);
+            if (x < 0 || x >= n || row < 0 || row >= n) continue;
+            f(uint32_t(x), tms(l, uint32_t(row)));
+        }
+        return rc == SQLITE_DONE;
+    }
+    for (uint64_t x = q.x0; x <= q.x1; x++) {
+        Q s(d.prep(SQL_KEYS_COL));
+        if (!s) return false;
+        sqlite3_bind_int(s.s, 1, l);
+        sqlite3_bind_int64(s.s, 2, static_cast<int64_t>(x));
+        sqlite3_bind_int64(s.s, 3, tms(l, q.y1));
+        sqlite3_bind_int64(s.s, 4, tms(l, q.y0));
+        while ((rc = sqlite3_step(s.s)) == SQLITE_ROW) {
+            const int64_t row = sqlite3_column_int64(s.s, 0);
+            if (row < 0 || row >= n) continue;
+            f(uint32_t(x), tms(l, uint32_t(row)));
+        }
+        if (rc != SQLITE_DONE) return false;
+    }
+    return true;
+}
+// how many keys of the area the file holds (-1: failed)
+int64_t count_done(Db& d, const Shape& sh) {
+    int64_t n = 0;
+    std::vector<RectL> rs;
+    for (int l = sh.r.zmin; l <= sh.r.z; l++) {
+        level_rects(sh, l, &rs);
+        for (const RectL& q : rs) {
+            const int64_t c = count_rect(d, l, q);
+            if (c < 0) return -1;
+            n += c;
         }
     }
     return n;
 }
 // every key of the area the file holds
-bool keys_in(Db& d, const Rect& r, std::vector<uint64_t>* out) {
-    for (int l = r.zmin; l <= r.z; l++) {
-        const Lv v = level(r, l);
-        uint32_t c[2][2];
-        const int nc = col_ranges(v, l, c);
-        for (int i = 0; i < nc; i++) {
-            Q q(d.prep(SQL_KEYS));
-            if (!q) return false;
-            bind5(q.s, l, c[i][0], c[i][1], tms(l, v.Y1), tms(l, v.Y0));
-            int rc;
-            while ((rc = sqlite3_step(q.s)) == SQLITE_ROW) {
-                const int64_t x = sqlite3_column_int64(q.s, 0), row = sqlite3_column_int64(q.s, 1);
-                const int64_t n = int64_t(1) << l;
-                if (x < 0 || x >= n || row < 0 || row >= n) continue;
-                out->push_back(key_of(l, uint32_t(x), tms(l, uint32_t(row))));
-            }
-            if (rc != SQLITE_DONE) return false;
-        }
+bool keys_in(Db& d, const Shape& sh, std::vector<uint64_t>* out) {
+    std::vector<RectL> rs;
+    for (int l = sh.r.zmin; l <= sh.r.z; l++) {
+        level_rects(sh, l, &rs);
+        for (const RectL& q : rs)
+            if (!keys_rect(d, l, q, [&](uint32_t x, uint32_t y) { out->push_back(key_of(l, x, y)); })) return false;
     }
     return true;
 }
@@ -820,7 +1183,7 @@ std::string meta_get_all(Db& d, std::map<std::string, std::string>* m) {
     d.limit(READ_LIMIT_MS);
     sqlite3_stmt* s = nullptr;
     const char* sql = "SELECT name, substr(value, 1, 1024) FROM metadata WHERE name IN ('name','format','minzoom','maxzoom',"
-                      "'bounds','attribution','kraken_offmap','kraken_light','kraken_bg','kraken_gc') LIMIT 100";
+                      "'bounds','attribution','kraken_offmap','kraken_light','kraken_bg','kraken_gc','kraken_schema') LIMIT 100";
     if (sqlite3_prepare_v2(d.db, sql, -1, &s, nullptr) != SQLITE_OK) { std::string e = d.err(); d.limit(0); return e; }
     int rc;
     while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
@@ -841,14 +1204,48 @@ bool parse_zoom(const std::string& s, int* z) {
     return true;
 }
 
+bool fmt_is_pbf(const std::string& f0) {
+    const std::string f = lower_ascii(clean_text(f0, 40));
+    return f == "pbf" || f == "mvt" || f == "application/x-protobuf" || f == "application/vnd.mapbox-vector-tile";
+}
+// the `json` metadata row, at most JSON_READ_MAX bytes (false: none, or longer)
+bool read_json_meta(Db& d, std::string* out) {
+    out->clear();
+    d.limit(READ_LIMIT_MS);
+    sqlite3_stmt* s = nullptr;
+    bool ok = false;
+    if (sqlite3_prepare_v2(d.db, "SELECT length(CAST(value AS BLOB)), substr(CAST(value AS BLOB), 1, ?1) FROM metadata WHERE name='json' LIMIT 1",
+                           -1, &s, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(s, 1, JSON_READ_MAX);
+        if (sqlite3_step(s) == SQLITE_ROW && sqlite3_column_int64(s, 0) <= JSON_READ_MAX) {
+            const void* b = sqlite3_column_blob(s, 1);
+            const int n = sqlite3_column_bytes(s, 1);
+            if (b && n > 0) { out->assign(static_cast<const char*>(b), static_cast<size_t>(n)); ok = true; }
+        }
+    }
+    sqlite3_finalize(s);
+    d.limit(0);
+    return ok;
+}
+
 // a managed file's area list, checked as the contract checks an OFFMAP_ADD
 // (why = "": every row valid, at most OFFMAP_MAX_AREAS)
-std::string read_areas(Db& d, const std::string& path, std::vector<Area>* out) {
+// (vector: the file is a pbf set - its areas' limit is OFFMAP_MAX_VECTOR_AREA_TILES).
+// A file made before vector maps has no cells / src / date columns: read without them.
+std::string read_areas(Db& d, const std::string& path, std::vector<Area>* out, bool vector) {
     out->clear();
     sqlite3_stmt* q = nullptr;
-    const std::string sql = "SELECT id, name, z, zmin, x0, y0, x1, y1, created_ms FROM kraken_areas LIMIT " +
-                            std::to_string(OFFMAP_MAX_AREAS + 1);
-    if (sqlite3_prepare_v2(d.db, sql.c_str(), -1, &q, nullptr) != SQLITE_OK) return "its areas can't be read: " + clean_text(d.err(), 120);
+    const std::string lim = " FROM kraken_areas LIMIT " + std::to_string(OFFMAP_MAX_AREAS + 1);
+    bool ext = true;
+    if (sqlite3_prepare_v2(d.db, ("SELECT id, name, z, zmin, x0, y0, x1, y1, created_ms, cells, src, date" + lim).c_str(), -1, &q,
+                           nullptr) != SQLITE_OK) {
+        ext = false;
+        q = nullptr;
+        if (sqlite3_prepare_v2(d.db, ("SELECT id, name, z, zmin, x0, y0, x1, y1, created_ms" + lim).c_str(), -1, &q, nullptr) !=
+            SQLITE_OK)
+            return "its areas can't be read: " + clean_text(d.err(), 120);
+    }
+    const int64_t limit = vector ? OFFMAP_MAX_VECTOR_AREA_TILES : OFFMAP_MAX_AREA_TILES;
     std::string why;
     int rc = SQLITE_DONE;
     while (why.empty() && (rc = sqlite3_step(q)) == SQLITE_ROW) {
@@ -871,9 +1268,30 @@ std::string read_areas(Db& d, const std::string& path, std::vector<Area>* out) {
             a.r = Rect{int(v[0]), int(v[1]), uint32_t(v[2]), uint32_t(v[3]), uint32_t(v[4]), uint32_t(v[5])};
             ok = rect_valid(a.r);
         }
-        if (ok) a.total = total_of(a.r);
-        if (!ok) why = "area " + std::to_string(a.id) + " is not a valid tile rectangle";
-        else if (a.total > OFFMAP_MAX_AREA_TILES) why = "area " + std::to_string(a.id) + " has more tiles than the limit";
+        if (ext) {
+            auto col = [&](int i, size_t mx, std::string* o) {
+                const unsigned char* t = sqlite3_column_text(q, i);
+                const size_t n = static_cast<size_t>(sqlite3_column_bytes(q, i));
+                if (sqlite3_column_type(q, i) == SQLITE_NULL) { o->clear(); return true; }
+                if (!t || n > mx) return false;
+                *o = std::string((const char*)t, n);
+                return true;
+            };
+            std::string cs;
+            ok = ok && col(9, 20000, &cs) && col(10, 400, &a.src) && col(11, 40, &a.date);
+            a.src = clean_text(a.src, 100);
+            a.date = clean_text(a.date, 10);
+            if (ok && !cs.empty()) {
+                std::vector<Cell> cells;
+                CoverP cv;
+                ok = parse_cells_text(cs, &cells) && make_cover(a.r.z, a.r.zmin, std::move(cells), &cv).empty() &&
+                     same_rect(cv->bbox, a.r);
+                if (ok) a.cov = cv;
+            }
+        }
+        if (ok) a.total = a.cov ? a.cov->total : total_of(a.r);
+        if (!ok) why = "area " + std::to_string(a.id) + " is not a valid tile rectangle or cell list";
+        else if (a.total > limit) why = "area " + std::to_string(a.id) + " has more tiles than the limit";
         else out->push_back(std::move(a));
     }
     if (why.empty() && rc != SQLITE_DONE) why = "its areas can't be read: " + clean_text(d.err(), 120);
@@ -903,9 +1321,23 @@ bool open_managed(const std::string& path, Set* s, std::unique_ptr<Db>* out, boo
     if (std::string e = meta_get_all(*d, &m); !e.empty()) { *err = e; return false; }
     if (m["kraken_offmap"] != "1") { *err = "not a saved-areas file"; return false; }
     std::vector<Area> areas;
+    const bool vector = fmt_is_pbf(m["format"]);
     d->limit(WRITE_LIMIT_MS);
-    if (std::string e = read_areas(*d, path, &areas); !e.empty()) { *err = e; return false; }
+    if (std::string e = read_areas(*d, path, &areas, vector); !e.empty()) { *err = e; return false; }
     d->limit(WRITE_LIMIT_MS);
+    {
+        // a file made before vector maps: kraken_areas gets the cells / src / date columns
+        sqlite3_stmt* t = nullptr;
+        const bool has = sqlite3_prepare_v2(d->db, "SELECT cells, src, date FROM kraken_areas LIMIT 0", -1, &t, nullptr) == SQLITE_OK;
+        sqlite3_finalize(t);
+        if (!has) {
+            const bool ok = d->exec("BEGIN IMMEDIATE") &&
+                            d->exec("ALTER TABLE kraken_areas ADD COLUMN cells TEXT NOT NULL DEFAULT ''") &&
+                            d->exec("ALTER TABLE kraken_areas ADD COLUMN src TEXT NOT NULL DEFAULT ''") &&
+                            d->exec("ALTER TABLE kraken_areas ADD COLUMN date TEXT NOT NULL DEFAULT ''") && d->exec("COMMIT");
+            if (!ok) { *err = "can't add the cells columns: " + d->err(); d->exec("ROLLBACK"); return false; }
+        }
+    }
     sqlite3_stmt* jm = nullptr;
     if (sqlite3_prepare_v2(d->db, "PRAGMA journal_mode=WAL", -1, &jm, nullptr) != SQLITE_OK) { *err = d->err(); return false; }
     const int jrc = sqlite3_step(jm);
@@ -918,13 +1350,22 @@ bool open_managed(const std::string& path, Set* s, std::unique_ptr<Db>* out, boo
     s->name = clean_text(m["name"], 200);
     s->attr = clean_text(m["attribution"], 200);
     std::string f = lower_ascii(m["format"]);
-    s->fmt = f == "jpeg" ? "jpg" : (f == "jpg" || f == "webp") ? f : "png";
+    s->fmt = vector ? "pbf" : f == "jpeg" ? "jpg" : (f == "jpg" || f == "webp") ? f : "png";
+    s->schema = "";
+    if (vector) {
+        if (valid_schema(m["kraken_schema"])) s->schema = m["kraken_schema"];
+        else {
+            std::string js;
+            std::vector<std::string> ids;
+            if (read_json_meta(*d, &js) && json_layer_ids(js, &ids)) s->schema = schema_of(ids);
+        }
+    }
     s->light = m["kraken_light"] == "1";
     s->bg = valid_bg(m["kraken_bg"]) ? m["kraken_bg"] : "";
     *gc = m["kraken_gc"] == "1";
     s->areas = std::move(areas);
     for (auto& a : s->areas) {
-        const int64_t n = count_done(*d, a.r);
+        const int64_t n = count_done(*d, a.shape());
         if (n < 0) { *err = d->err(); return false; }
         a.done = std::min(n, a.total);
     }
@@ -965,10 +1406,21 @@ void read_file_set(const std::string& path, Set* s, int64_t cap, const std::stri
     s->light = m["kraken_light"] == "1";
     s->bg = valid_bg(m["kraken_bg"]) ? m["kraken_bg"] : "";
     std::string f = lower_ascii(clean_text(m["format"], 20));
-    if (f == "pbf" || f == "mvt" || f == "application/x-protobuf")
-        return bad("vector tiles (pbf): only raster maps (png / jpg / webp) can be shown");
+    s->schema = "";
+    if (fmt_is_pbf(m["format"])) {
+        // vector tiles: usable when the `json` row's layer list is one this page can draw (section 9.1)
+        std::string js;
+        std::vector<std::string> ids;
+        const char* need = "only OpenStreetMap vector tiles of the Shortbread schema (shortbread-tiles.org) can be shown";
+        if (!read_json_meta(*d, &js)) return bad(std::string("vector tiles without a readable layer list (json metadata): ") + need);
+        if (!json_layer_ids(js, &ids)) return bad(std::string("vector tiles whose layer list (json metadata) is not valid JSON: ") + need);
+        const std::string sc = schema_of(ids);
+        if (sc.empty()) return bad(std::string("vector tiles of another schema: ") + need);
+        s->schema = sc;
+        f = "pbf";
+    }
     if (f == "jpeg") f = "jpg";
-    if (f != "png" && f != "jpg" && f != "webp") {
+    if (f != "png" && f != "jpg" && f != "webp" && f != "pbf") {
         // no / another format: the first tile says
         d->limit(READ_LIMIT_MS);
         Q q(d->prep("SELECT tile_data FROM tiles LIMIT 1"));
@@ -978,6 +1430,7 @@ void read_file_set(const std::string& path, Set* s, int64_t cap, const std::stri
             sn = b ? sniff(std::string_view(static_cast<const char*>(b), static_cast<size_t>(sqlite3_column_bytes(q.s, 0)))) : nullptr;
         }
         d->limit(0);
+        if (sn && !std::strcmp(sn, "gz")) sn = nullptr;   // (vector tiles say so in `format`)
         if (!sn) return bad(f.empty() ? "no raster tiles found in it (png / jpg / webp)"
                                       : "its tiles are \"" + f + "\": only png / jpg / webp can be shown");
         f = sn;
@@ -1076,7 +1529,7 @@ void classify(const std::string& path, Set* s, const std::string& stem) {
                 if (meta_get_all(*d, &m).empty() && m["kraken_offmap"] == "1") {
                     std::vector<Area> areas;
                     d->limit(SCAN_LIMIT_MS);
-                    const std::string why = read_areas(*d, path, &areas);
+                    const std::string why = read_areas(*d, path, &areas, fmt_is_pbf(m["format"]));
                     s->name = clean_text(m["name"], 200);
                     if (s->name.empty()) s->name = clean_text(stem, 200);
                     s->attr = clean_text(m["attribution"], 200);
@@ -1295,7 +1748,7 @@ bool scan_folder() {
             c->fmtime = w.s->fmtime;
             if (w.s->managed || w.s->cls_managed) classify(c->path, c.get(), fs::path(c->file).stem().string());
             else {
-                c->name = w.s->name; c->attr = w.s->attr; c->fmt = w.s->fmt; c->light = w.s->light; c->bg = w.s->bg;
+                c->name = w.s->name; c->attr = w.s->attr; c->fmt = w.s->fmt; c->schema = w.s->schema; c->light = w.s->light; c->bg = w.s->bg;
                 c->minz = w.s->minz; c->maxz = w.s->maxz; c->tiles = w.s->tiles; c->areas = w.s->areas;
                 c->cls_managed = w.s->cls_managed; c->cls_usable = w.s->cls_usable; c->cls_why = w.s->cls_why;
             }
@@ -1337,7 +1790,7 @@ bool scan_folder() {
                 s->usable = true;
                 s->why = "";
                 s->name = loaded.name.empty() ? clean_text(fs::path(s->file).stem().string(), 200) : loaded.name;
-                s->attr = loaded.attr; s->fmt = loaded.fmt; s->light = loaded.light; s->bg = loaded.bg;
+                s->attr = loaded.attr; s->fmt = loaded.fmt; s->schema = loaded.schema; s->light = loaded.light; s->bg = loaded.bg;
                 s->areas = std::move(loaded.areas); s->tiles = loaded.tiles; s->minz = loaded.minz; s->maxz = loaded.maxz;
                 g_wdb[s->id] = std::move(wconn);
                 if (gc) {
@@ -1348,7 +1801,7 @@ bool scan_folder() {
                     if (all_keys(d, &keys))
                         for (uint64_t k : keys) {
                             bool cov = false;
-                            for (auto& a : s->areas) if (contains(a.r, key_z(k), key_x(k), key_y(k))) { cov = true; break; }
+                            for (auto& a : s->areas) if (a.covers(key_z(k), key_x(k), key_y(k))) { cov = true; break; }
                             if (!cov) drop.push_back(k);
                         }
                     d.limit(0);
@@ -1394,6 +1847,49 @@ int64_t wal_backlog() {
     return n;
 }
 
+// a tile's bytes of the wrong kind for the set (fmt = their sniff, null = a no-tile mark): "" = fine
+std::string kind_refusal(const Set& s, const char* fmt) {
+    if (!fmt) return "";
+    const bool gz = !std::strcmp(fmt, "gz");
+    if (s.fmt == "pbf" && !gz) return "this map holds vector tiles: the tile must be a gzip'd vector tile";
+    if (s.fmt != "pbf" && gz) return "this map holds images (PNG / JPEG / WebP): a vector tile can't be stored in it";
+    return "";
+}
+
+// one tile (none: the no-tile mark) into the open transaction: a tile replaces a
+// mark and the other way round; *had_tile / *had_none: what was there before
+bool store_one(Db& d, int z, uint32_t x, uint32_t y, bool none, std::string_view body, bool* had_tile, bool* had_none) {
+    const uint32_t row = tms(z, y);
+    for (int t = 0; t < 2; t++) {
+        Q q(d.prep(t == 0 ? "SELECT 1 FROM tiles WHERE zoom_level=?1 AND tile_column=?2 AND tile_row=?3"
+                          : "SELECT 1 FROM kraken_none WHERE zoom_level=?1 AND tile_column=?2 AND tile_row=?3"));
+        if (!q) return false;
+        sqlite3_bind_int(q.s, 1, z); sqlite3_bind_int64(q.s, 2, x); sqlite3_bind_int64(q.s, 3, row);
+        const int rc = sqlite3_step(q.s);
+        if (rc != SQLITE_ROW && rc != SQLITE_DONE) return false;
+        (t == 0 ? *had_tile : *had_none) = rc == SQLITE_ROW;
+    }
+    const char* sql_a = none ? "DELETE FROM tiles WHERE zoom_level=?1 AND tile_column=?2 AND tile_row=?3"
+                             : "DELETE FROM kraken_none WHERE zoom_level=?1 AND tile_column=?2 AND tile_row=?3";
+    if (none ? *had_tile : *had_none) {
+        Q q(d.prep(sql_a));
+        if (!q) return false;
+        sqlite3_bind_int(q.s, 1, z); sqlite3_bind_int64(q.s, 2, x); sqlite3_bind_int64(q.s, 3, row);
+        if (sqlite3_step(q.s) != SQLITE_DONE) return false;
+    }
+    if (none) {
+        Q q(d.prep("INSERT OR IGNORE INTO kraken_none(zoom_level, tile_column, tile_row) VALUES(?1, ?2, ?3)"));
+        if (!q) return false;
+        sqlite3_bind_int(q.s, 1, z); sqlite3_bind_int64(q.s, 2, x); sqlite3_bind_int64(q.s, 3, row);
+        return sqlite3_step(q.s) == SQLITE_DONE;
+    }
+    Q q(d.prep("INSERT OR REPLACE INTO tiles(zoom_level, tile_column, tile_row, tile_data) VALUES(?1, ?2, ?3, ?4)"));
+    if (!q) return false;
+    sqlite3_bind_int(q.s, 1, z); sqlite3_bind_int64(q.s, 2, x); sqlite3_bind_int64(q.s, 3, row);
+    sqlite3_bind_blob(q.s, 4, body.data(), static_cast<int>(body.size()), SQLITE_STATIC);
+    return sqlite3_step(q.s) == SQLITE_DONE;
+}
+
 void process_posts(std::vector<Job>& batch) {
     struct Item { PostReq* p; int code = 0; std::string err; };
     std::vector<Item> items;
@@ -1422,7 +1918,8 @@ void process_posts(std::vector<Job>& batch) {
             if (!s->managed) { it.code = 403; it.err = "this map set is a file: read only"; continue; }
             Area* a = area_locked(*s, p.area);
             if (!a) { it.code = 404; it.err = "no such area"; continue; }
-            if (!contains(a->r, p.z, p.x, p.y)) { it.code = 409; it.err = "the tile is not in that area"; continue; }
+            if (!a->covers(p.z, p.x, p.y)) { it.code = 409; it.err = "the tile is not in that area"; continue; }
+            if (const std::string k = kind_refusal(*s, p.none ? nullptr : p.fmt); !k.empty()) { it.code = 415; it.err = k; continue; }
             if (fr - sum - post_cost(p.body.size()) < OFFMAP_FREE_RESERVE) {
                 it.code = 507;
                 it.err = "not enough free space (" + fmt_mb(std::max<int64_t>(fr - sum, 0)) + " free, keeping " + fmt_mb(OFFMAP_FREE_RESERVE) + ")";
@@ -1442,55 +1939,21 @@ void process_posts(std::vector<Job>& batch) {
         bool ok = d.exec("BEGIN IMMEDIATE");
         std::string first_fmt;
         int64_t tiles_before = 0;
+        bool vector = false;
         {
             std::lock_guard<std::mutex> lk(g_mu);
-            if (SetP s = find_locked(id)) tiles_before = s->tiles;
+            if (SetP s = find_locked(id)) { tiles_before = s->tiles; vector = s->fmt == "pbf"; }
         }
         for (Item* it : list) {
             if (!ok) break;
             PostReq& p = *it->p;
-            const uint32_t row = tms(p.z, p.y);
             bool had_tile = false, had_none = false;
-            {
-                Q q(d.prep("SELECT 1 FROM tiles WHERE zoom_level=?1 AND tile_column=?2 AND tile_row=?3"));
-                if (!q) { ok = false; break; }
-                sqlite3_bind_int(q.s, 1, p.z); sqlite3_bind_int64(q.s, 2, p.x); sqlite3_bind_int64(q.s, 3, row);
-                const int rc = sqlite3_step(q.s);
-                if (rc != SQLITE_ROW && rc != SQLITE_DONE) { ok = false; break; }
-                had_tile = rc == SQLITE_ROW;
-            }
-            {
-                Q q(d.prep("SELECT 1 FROM kraken_none WHERE zoom_level=?1 AND tile_column=?2 AND tile_row=?3"));
-                if (!q) { ok = false; break; }
-                sqlite3_bind_int(q.s, 1, p.z); sqlite3_bind_int64(q.s, 2, p.x); sqlite3_bind_int64(q.s, 3, row);
-                const int rc = sqlite3_step(q.s);
-                if (rc != SQLITE_ROW && rc != SQLITE_DONE) { ok = false; break; }
-                had_none = rc == SQLITE_ROW;
-            }
-            const char* sql_a = p.none ? "DELETE FROM tiles WHERE zoom_level=?1 AND tile_column=?2 AND tile_row=?3"
-                                       : "DELETE FROM kraken_none WHERE zoom_level=?1 AND tile_column=?2 AND tile_row=?3";
-            if (p.none ? had_tile : had_none) {
-                Q q(d.prep(sql_a));
-                if (!q) { ok = false; break; }
-                sqlite3_bind_int(q.s, 1, p.z); sqlite3_bind_int64(q.s, 2, p.x); sqlite3_bind_int64(q.s, 3, row);
-                if (sqlite3_step(q.s) != SQLITE_DONE) { ok = false; break; }
-            }
+            if (!store_one(d, p.z, p.x, p.y, p.none, p.body, &had_tile, &had_none)) { ok = false; break; }
             if (p.none) {
-                Q q(d.prep("INSERT OR IGNORE INTO kraken_none(zoom_level, tile_column, tile_row) VALUES(?1, ?2, ?3)"));
-                if (!q) { ok = false; break; }
-                sqlite3_bind_int(q.s, 1, p.z); sqlite3_bind_int64(q.s, 2, p.x); sqlite3_bind_int64(q.s, 3, row);
-                if (sqlite3_step(q.s) != SQLITE_DONE) { ok = false; break; }
                 if (had_tile) tile_delta--;
-            } else {
-                Q q(d.prep("INSERT OR REPLACE INTO tiles(zoom_level, tile_column, tile_row, tile_data) VALUES(?1, ?2, ?3, ?4)"));
-                if (!q) { ok = false; break; }
-                sqlite3_bind_int(q.s, 1, p.z); sqlite3_bind_int64(q.s, 2, p.x); sqlite3_bind_int64(q.s, 3, row);
-                sqlite3_bind_blob(q.s, 4, p.body.data(), static_cast<int>(p.body.size()), SQLITE_STATIC);
-                if (sqlite3_step(q.s) != SQLITE_DONE) { ok = false; break; }
-                if (!had_tile) {
-                    tile_delta++;
-                    if (tiles_before == 0 && first_fmt.empty()) first_fmt = p.fmt;
-                }
+            } else if (!had_tile) {
+                tile_delta++;
+                if (tiles_before == 0 && first_fmt.empty() && !vector) first_fmt = p.fmt;
             }
             if (!had_tile && !had_none) new_keys.push_back(key_of(p.z, p.x, p.y));
         }
@@ -1512,7 +1975,7 @@ void process_posts(std::vector<Job>& batch) {
         if (!s) continue;
         for (uint64_t k : new_keys)
             for (auto& a : s->areas)
-                if (contains(a.r, key_z(k), key_x(k), key_y(k))) a.done = std::min(a.done + 1, a.total);
+                if (a.covers(key_z(k), key_x(k), key_y(k))) a.done = std::min(a.done + 1, a.total);
         s->tiles += tile_delta;
         if (!first_fmt.empty()) s->fmt = first_fmt;
         for (Item* it : list) {
@@ -1530,18 +1993,171 @@ void process_posts(std::vector<Job>& batch) {
     }
 }
 
+// the `who` rule (one page saves from a set at a time) and the area of a request:
+// code 0 = taken (who / act_ms set), else the refusal; check(a) may refuse first (400)
+template <typename F>
+Reply take_area(const std::string& set, int64_t area_id, const std::string& who, F&& check, SetP* sp, Area* copy) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    SetP s = find_locked(set);
+    Area* a = s && s->usable && s->managed ? area_locked(*s, area_id) : nullptr;
+    const int64_t now = steady_ms();
+    if (!s || !s->usable) return text(404, "no such map set");
+    if (!s->managed) return text(404, "this map set is a file: nothing to save");
+    if (!a) return text(404, "no such area");
+    if (Reply r = check(*s, *a); r.code) return r;
+    for (const auto& b : s->areas)
+        if (now - b.act_ms < ACTIVE_MS && !b.who.empty() && b.who != who) return text(409, "another page is saving from this map set");
+    if (!(now - a->act_ms < ACTIVE_MS)) g_dirty.store(true);
+    a->who = who;
+    a->act_ms = now;
+    *sp = s;
+    *copy = *a;
+    Reply ok;
+    ok.code = 0;
+    return ok;
+}
+
+// --- a batch of tiles (writer; section 9.5) ---------------------------------------------------
+// Records z (1 byte), x, y, len (4 bytes each, big-endian), then len bytes
+// (len 0 = the no-tile mark). Every check before the transaction; one
+// transaction; 204 only after its COMMIT. A refusal names the record (from 1).
+std::atomic<int> g_batches{0};   // bodies in flight: being received, queued or stored
+
+void process_batch(const std::string& set, int64_t area_id, const std::string& who, const std::string& body, const Done& done) {
+    struct Rec { int z; uint32_t x, y; size_t off, len; const char* fmt; };
+    std::vector<Rec> recs;
+    SetP s;
+    Area a;
+    bool vector = false;
+    Reply ref = take_area(set, area_id, who, [&](const Set& st, const Area&) {
+        vector = st.fmt == "pbf";
+        Reply r;
+        r.code = 0;
+        return r;
+    }, &s, &a);
+    if (ref.code == 404) {
+        // (a file set: never written - 403 as for a single post)
+        std::lock_guard<std::mutex> lk(g_mu);
+        SetP f = find_locked(set);
+        if (f && f->usable && !f->managed) ref = text(403, "this map set is a file: read only");
+    }
+    if (ref.code) return done(std::move(ref));
+    auto rn = [](size_t i) { return "record " + std::to_string(i + 1) + ": "; };
+    auto be32 = [&](size_t o) {
+        return (uint32_t(uint8_t(body[o])) << 24) | (uint32_t(uint8_t(body[o + 1])) << 16) | (uint32_t(uint8_t(body[o + 2])) << 8) |
+               uint32_t(uint8_t(body[o + 3]));
+    };
+    if (body.empty()) return done(text(400, "an empty batch"));
+    for (size_t o = 0; o < body.size();) {
+        const size_t i = recs.size();
+        if (i >= static_cast<size_t>(OFFMAP_MAX_BATCH_RECORDS))
+            return done(text(400, rn(i) + "more than " + std::to_string(OFFMAP_MAX_BATCH_RECORDS) + " tiles in one batch"));
+        if (body.size() - o < 13) return done(text(400, rn(i) + "cut short"));
+        Rec r;
+        r.z = uint8_t(body[o]);
+        r.x = be32(o + 1);
+        r.y = be32(o + 5);
+        const uint32_t len = be32(o + 9);
+        o += 13;
+        if (r.z > MAXZ || r.x >= (uint64_t(1) << r.z) || r.y >= (uint64_t(1) << r.z)) return done(text(400, rn(i) + "not a tile address"));
+        if (len > body.size() - o) return done(text(400, rn(i) + "cut short"));
+        if (int64_t(len) > OFFMAP_MAX_TILE_BYTES)
+            return done(text(413, rn(i) + "the tile is larger than " + std::to_string(OFFMAP_MAX_TILE_BYTES) + " bytes"));
+        r.off = o;
+        r.len = len;
+        r.fmt = len ? sniff(std::string_view(body).substr(o, len)) : nullptr;
+        o += len;
+        if (len && !r.fmt) return done(text(415, rn(i) + (vector ? "not a gzip'd vector tile" : "not a PNG, JPEG or WebP image")));
+        if (len) {
+            Set probe;
+            probe.fmt = vector ? "pbf" : "png";
+            if (const std::string k = kind_refusal(probe, r.fmt); !k.empty()) return done(text(415, rn(i) + k));
+        }
+        if (!a.covers(r.z, r.x, r.y))
+            return done(text(409, rn(i) + "the tile " + std::to_string(r.z) + "/" + std::to_string(r.x) + "/" + std::to_string(r.y) +
+                                      " is not in that area"));
+        recs.push_back(r);
+    }
+    // the reserve against what is announced (rule 12): the whole batch, as process_posts counts posts
+    int64_t all = 0;
+    for (const Rec& r : recs) all += post_cost(r.len);
+    int64_t fr = free_bytes(true) - up_pending();
+    int64_t debt = wal_files_bytes();
+    if (fr - debt - all < OFFMAP_FREE_RESERVE) {
+        debt = wal_backlog();
+        fr = free_bytes(true) - up_pending();
+    }
+    fr -= debt;
+    if (fr - all < OFFMAP_FREE_RESERVE)
+        return done(text(507, "not enough free space for the batch (" + fmt_mb(std::max<int64_t>(fr, 0)) + " free, keeping " +
+                                  fmt_mb(OFFMAP_FREE_RESERVE) + ")"));
+    auto wit = g_wdb.find(set);
+    if (wit == g_wdb.end() || !wit->second) return done(text(404, "no such map set"));
+    Db& d = *wit->second;
+    d.limit(WRITE_LIMIT_MS);
+    std::vector<uint64_t> new_keys;
+    int64_t tile_delta = 0;
+    std::string first_fmt;
+    int64_t tiles_before;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        tiles_before = s->tiles;
+    }
+    bool ok = d.exec("BEGIN IMMEDIATE");
+    for (const Rec& r : recs) {
+        if (!ok) break;
+        bool had_tile = false, had_none = false;
+        if (!store_one(d, r.z, r.x, r.y, r.len == 0, std::string_view(body).substr(r.off, r.len), &had_tile, &had_none)) { ok = false; break; }
+        if (r.len == 0) {
+            if (had_tile) tile_delta--;
+        } else if (!had_tile) {
+            tile_delta++;
+            if (tiles_before == 0 && first_fmt.empty() && !vector) first_fmt = r.fmt;
+        }
+        if (!had_tile && !had_none) new_keys.push_back(key_of(r.z, r.x, r.y));
+    }
+    if (ok && !first_fmt.empty()) ok = meta_put(d, "format", first_fmt);
+    if (ok) ok = d.exec("COMMIT");
+    if (!ok) {
+        const std::string e = d.err();
+        const bool full = sqlite3_extended_errcode(d.db) == SQLITE_FULL;
+        d.exec("ROLLBACK");
+        d.limit(0);
+        warn_throttled("storing a batch in " + set + " failed: " + e);
+        return done(text(full ? 507 : 503, full ? "the drive is full" : "the store is busy: try again"));
+    }
+    d.limit(0);
+    {
+        const int64_t now = steady_ms();
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (SetP cur = find_locked(set); cur && cur == s) {
+            for (uint64_t k : new_keys)
+                for (auto& ar : s->areas)
+                    if (ar.covers(key_z(k), key_x(k), key_y(k))) ar.done = std::min(ar.done + 1, ar.total);
+            s->tiles += tile_delta;
+            if (!first_fmt.empty()) s->fmt = first_fmt;
+            if (Area* ap = area_locked(*s, area_id)) ap->act_ms = now;
+            s->last_write_ms = now;
+            s->ckpt_due = true;
+            g_dirty.store(true);
+        }
+    }
+    Reply r = text(204, "");
+    done(std::move(r));
+}
+
 // --- deletion in chunks (writer) --------------------------------------------------------
 void gc_step() {
     if (g_gc.empty()) return;
     Gc& g = g_gc.front();
-    std::vector<Rect> rects;
+    std::vector<Shape> rects;
     bool alive = false;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         SetP s = find_locked(g.id);
         if (s && s->gen == g.gen && s->managed) {
             alive = true;
-            for (auto& a : s->areas) rects.push_back(a.r);
+            for (auto& a : s->areas) rects.push_back(a.shape());
         }
     }
     auto wit = g_wdb.find(g.id);
@@ -1572,7 +2188,7 @@ void gc_step() {
         const int z = key_z(k);
         const uint32_t x = key_x(k), y = key_y(k);
         bool cov = false;
-        for (const Rect& r : rects) if (contains(r, z, x, y)) { cov = true; break; }
+        for (const Shape& r : rects) if (covers(r, z, x, y)) { cov = true; break; }
         if (cov) continue;   // an area added meanwhile covers it: it stays
         for (const char* sql : {"DELETE FROM tiles WHERE zoom_level=?1 AND tile_column=?2 AND tile_row=?3",
                                 "DELETE FROM kraken_none WHERE zoom_level=?1 AND tile_column=?2 AND tile_row=?3"}) {
@@ -1617,6 +2233,8 @@ struct AddCmd {
     Ack ack;
     std::string id, name, attr, bg;
     bool light = false;
+    bool vector = false;          // set.fmt "pbf": a vector set (its file's kind must agree)
+    std::string schema, json;     // a vector set's, used when its file is made
     Area area;
 };
 
@@ -1637,11 +2255,16 @@ std::string create_file(const AddCmd& c, std::string* final_path) {
                   d->exec("CREATE TABLE tiles (zoom_level integer, tile_column integer, tile_row integer, tile_data blob)") &&
                   d->exec("CREATE UNIQUE INDEX tile_index ON tiles (zoom_level, tile_column, tile_row)") &&
                   d->exec("CREATE TABLE kraken_areas (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, z INTEGER, "
-                          "zmin INTEGER, x0 INTEGER, y0 INTEGER, x1 INTEGER, y1 INTEGER, created_ms INTEGER)") &&
+                          "zmin INTEGER, x0 INTEGER, y0 INTEGER, x1 INTEGER, y1 INTEGER, created_ms INTEGER, "
+                          "cells TEXT NOT NULL DEFAULT '', src TEXT NOT NULL DEFAULT '', date TEXT NOT NULL DEFAULT '')") &&
                   d->exec("CREATE TABLE kraken_none (zoom_level integer, tile_column integer, tile_row integer, "
                           "PRIMARY KEY (zoom_level, tile_column, tile_row)) WITHOUT ROWID") &&
-                  meta_put(*d, "name", c.name) && meta_put(*d, "format", "png") && meta_put(*d, "type", "baselayer") &&
-                  meta_put(*d, "attribution", c.attr) && meta_put(*d, "kraken_offmap", "1") &&
+                  meta_put(*d, "name", c.name) && meta_put(*d, "format", c.vector ? "pbf" : "png") && meta_put(*d, "type", "baselayer") &&
+                  // a vector set of OpenStreetMap data: the notice a copy of the file must carry (section 9.4)
+                  meta_put(*d, "attribution", c.vector && c.attr == OSM_CREDIT ? std::string(OSM_CREDIT_FILE) : c.attr) &&
+                  (!c.vector || c.schema.empty() || meta_put(*d, "kraken_schema", c.schema)) &&
+                  (!c.vector || c.json.empty() || meta_put(*d, "json", c.json)) &&
+                  meta_put(*d, "kraken_offmap", "1") &&
                   meta_put(*d, "kraken_light", c.light ? "1" : "0") && meta_put(*d, "kraken_bg", c.bg) &&
                   meta_put(*d, "description", "KrakenSDR offline map (saved areas)") &&
                   meta_extent(*d, {c.area.r}) && d->exec("COMMIT");
@@ -1682,8 +2305,11 @@ void cmd_add(AddCmd c) {
         } else if (s) {
             if (s->areas.size() >= static_cast<size_t>(OFFMAP_MAX_AREAS))
                 why = "this map holds " + std::to_string(OFFMAP_MAX_AREAS) + " saved areas, the most it keeps: delete one first";
+            if (why.empty() && (s->fmt == "pbf") != c.vector)
+                why = s->fmt == "pbf" ? "this map holds vector tiles: an area of images can't be added to it"
+                                      : "this map holds images (PNG / JPEG / WebP): a vector area can't be added to it";
             for (auto& a : s->areas)
-                if (why.empty() && same_rect(a.r, c.area.r)) why = "this area is saved already (" + a.name + ")";
+                if (why.empty() && same_shape(a.shape(), c.area.shape())) why = "this area is saved already (" + a.name + ")";
         } else if (g_sets.size() >= static_cast<size_t>(OFFMAP_MAX_SETS)) {
             why = "the receiver holds " + std::to_string(OFFMAP_MAX_SETS) + " maps, the most it keeps: delete one first";
         }
@@ -1728,11 +2354,12 @@ void cmd_add(AddCmd c) {
         std::lock_guard<std::mutex> lk(g_mu);
         for (auto& a : s->areas) rects.push_back(a.r);
     }
-    rects.push_back(c.area.r);
+    rects.push_back(c.area.r);   // (a cells area: its box)
     c.area.created_ms = epoch_ms();
     bool ok = d.exec("BEGIN IMMEDIATE");
     if (ok) {
-        Q q(d.prep("INSERT INTO kraken_areas(name, z, zmin, x0, y0, x1, y1, created_ms) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"));
+        Q q(d.prep("INSERT INTO kraken_areas(name, z, zmin, x0, y0, x1, y1, created_ms, cells, src, date) "
+                   "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"));
         ok = (bool)q;
         if (ok) {
             const Rect& r = c.area.r;
@@ -1741,12 +2368,16 @@ void cmd_add(AddCmd c) {
             sqlite3_bind_int64(q.s, 4, r.x0); sqlite3_bind_int64(q.s, 5, r.y0);
             sqlite3_bind_int64(q.s, 6, r.x1); sqlite3_bind_int64(q.s, 7, r.y1);
             sqlite3_bind_int64(q.s, 8, c.area.created_ms);
+            const std::string cs = c.area.cov ? cells_text(c.area.cov->cells) : std::string();
+            sqlite3_bind_text(q.s, 9, cs.c_str(), static_cast<int>(cs.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_text(q.s, 10, c.area.src.c_str(), static_cast<int>(c.area.src.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_text(q.s, 11, c.area.date.c_str(), static_cast<int>(c.area.date.size()), SQLITE_TRANSIENT);
             ok = sqlite3_step(q.s) == SQLITE_DONE;
             c.area.id = sqlite3_last_insert_rowid(d.db);
         }
     }
     if (ok) ok = meta_extent(d, rects);
-    const int64_t done = ok ? count_done(d, c.area.r) : -1;
+    const int64_t done = ok ? count_done(d, c.area.shape()) : -1;
     ok = ok && done >= 0 && d.exec("COMMIT");
     if (!ok) {
         const std::string e = d.err();
@@ -1799,13 +2430,14 @@ void cmd_del(Ack ack, bool whole) {
     if (wit == g_wdb.end() || !wit->second) return answer(ack, "the map's file is not open");
     Db& d = *wit->second;
     d.limit(WRITE_LIMIT_MS);
-    std::vector<Rect> rest;
+    std::vector<Shape> rest;
+    std::vector<Rect> rest_r;
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        for (auto& a : s->areas) if (a.id != area.id) rest.push_back(a.r);
+        for (auto& a : s->areas) if (a.id != area.id) { rest.push_back(a.shape()); rest_r.push_back(a.r); }
     }
     std::vector<uint64_t> keys, drop;
-    bool ok = d.exec("BEGIN IMMEDIATE") && keys_in(d, area.r, &keys);
+    bool ok = d.exec("BEGIN IMMEDIATE") && keys_in(d, area.shape(), &keys);
     if (ok) {
         Q q(d.prep("DELETE FROM kraken_areas WHERE id=?1"));
         ok = (bool)q;
@@ -1813,11 +2445,11 @@ void cmd_del(Ack ack, bool whole) {
     }
     for (uint64_t k : keys) {
         bool cov = false;
-        for (const Rect& r : rest) if (contains(r, key_z(k), key_x(k), key_y(k))) { cov = true; break; }
+        for (const Shape& r : rest) if (covers(r, key_z(k), key_x(k), key_y(k))) { cov = true; break; }
         if (!cov) drop.push_back(k);
     }
     if (ok && !drop.empty()) ok = meta_put(d, "kraken_gc", "1");
-    if (ok) ok = meta_extent(d, rest);
+    if (ok) ok = meta_extent(d, rest_r);
     if (ok) ok = d.exec("COMMIT");
     if (!ok) {
         const std::string e = d.err();
@@ -1962,6 +2594,163 @@ void writer_main() {
 }
 
 // --- missing (reader) -----------------------------------------------------------------------
+// --- missing, block by block (reader) ---------------------------------------------------------
+// The tiles of level L in block (bx, by) - x >> 8 == bx, y >> 8 == by - that
+// are in the area (rs: the level's disjoint rectangles) and that the file does
+// not hold, as 8192 bytes: tile (x, y) = bit (y & 255) * 256 + (x & 255). The
+// file is read column by column (rows of the block only), only the columns
+// with a tile of the area. false: a query failed.
+bool block_missing(Db& d, const std::vector<RectL>& rs, int L, uint32_t bx, uint32_t by, std::vector<uint8_t>* bits, int* n) {
+    bits->assign(8192, 0);
+    *n = 0;
+    const uint64_t side = uint64_t(1) << L;
+    const uint64_t bx0 = uint64_t(bx) << 8, by0 = uint64_t(by) << 8;
+    const uint64_t bx1 = std::min<uint64_t>(bx0 + 255, side - 1), by1 = std::min<uint64_t>(by0 + 255, side - 1);
+    bool col_any[256] = {};
+    uint32_t col_lo[256], col_hi[256];
+    for (const RectL& q : rs) {
+        const uint64_t x0 = std::max<uint64_t>(q.x0, bx0), x1 = std::min<uint64_t>(q.x1, bx1);
+        const uint64_t y0 = std::max<uint64_t>(q.y0, by0), y1 = std::min<uint64_t>(q.y1, by1);
+        if (x0 > x1 || y0 > y1) continue;
+        for (uint64_t y = y0; y <= y1; y++)
+            for (uint64_t x = x0; x <= x1; x++) {
+                const uint32_t i = uint32_t((y & 255) * 256 + (x & 255));
+                (*bits)[i >> 3] |= uint8_t(1u << (i & 7));
+            }
+        for (uint64_t x = x0; x <= x1; x++) {
+            const size_t c = size_t(x & 255);
+            if (!col_any[c]) { col_any[c] = true; col_lo[c] = uint32_t(y0); col_hi[c] = uint32_t(y1); }
+            else { col_lo[c] = std::min(col_lo[c], uint32_t(y0)); col_hi[c] = std::max(col_hi[c], uint32_t(y1)); }
+        }
+    }
+    for (size_t c = 0; c < 256; c++) {
+        if (!col_any[c]) continue;
+        const uint32_t x = uint32_t(bx0 + c);
+        const bool ok = keys_rect(d, L, RectL{x, x, col_lo[c], col_hi[c]}, [&](uint32_t, uint32_t y) {
+            const uint32_t i = uint32_t((y & 255) * 256 + c);
+            (*bits)[i >> 3] &= uint8_t(~(1u << (i & 7)));
+        });
+        if (!ok) return false;
+    }
+    for (uint8_t b : *bits) *n += __builtin_popcount(b);
+    return true;
+}
+std::string base64(const uint8_t* p, size_t n) {
+    static const char* A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string o;
+    o.reserve((n + 2) / 3 * 4);
+    for (size_t i = 0; i < n; i += 3) {
+        const uint32_t v = (uint32_t(p[i]) << 16) | (i + 1 < n ? uint32_t(p[i + 1]) << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
+        o += A[(v >> 18) & 63];
+        o += A[(v >> 12) & 63];
+        o += i + 1 < n ? A[(v >> 6) & 63] : '=';
+        o += i + 2 < n ? A[v & 63] : '=';
+    }
+    return o;
+}
+// the list form for a cells area: (level, row, column) order from the cursor,
+// a band of 256 rows at a time (the blocks of the band that the area touches)
+void missing_cells(Db& d, const Shape& sh, int cur_l, uint32_t cur_y, int max, std::string* out, int* n, int* new_l,
+                   uint32_t* new_y, bool* failed) {
+    bool complete_prefix = true;
+    std::vector<RectL> rs;
+    std::vector<uint32_t> bxs;
+    std::vector<std::vector<uint8_t>> bits;
+    for (int l = cur_l; l <= sh.r.z && *n < max && !*failed; l++) {
+        level_rects(sh, l, &rs);
+        uint32_t ymin = UINT32_MAX, ymax = 0;
+        for (const RectL& q : rs) { ymin = std::min(ymin, q.y0); ymax = std::max(ymax, q.y1); }
+        const uint32_t ys = l == cur_l ? std::max(cur_y, ymin) : ymin;
+        if (rs.empty() || ys > ymax) { if (complete_prefix) { *new_l = l + 1; *new_y = 0; } continue; }
+        for (uint32_t by = ys >> 8; by <= (ymax >> 8) && *n < max && !*failed; by++) {
+            const uint32_t r0 = std::max(ys, by << 8), r1 = std::min(ymax, (by << 8) + 255);
+            bxs.clear();
+            for (const RectL& q : rs)
+                if (q.y1 >= r0 && q.y0 <= r1)
+                    for (uint32_t b = q.x0 >> 8; b <= (q.x1 >> 8); b++) bxs.push_back(b);
+            std::sort(bxs.begin(), bxs.end());
+            bxs.erase(std::unique(bxs.begin(), bxs.end()), bxs.end());
+            bits.resize(bxs.size());
+            for (size_t i = 0; i < bxs.size() && !*failed; i++) {
+                int nb = 0;
+                if (!block_missing(d, rs, l, bxs[i], by, &bits[i], &nb)) *failed = true;
+            }
+            if (*failed) break;
+            for (uint32_t y = r0; y <= r1 && *n < max; y++) {
+                bool row_full = true;
+                for (size_t i = 0; i < bxs.size() && *n < max; i++)
+                    for (uint32_t xl = 0; xl < 256 && *n < max; xl++) {
+                        const uint32_t k = (y & 255) * 256 + xl;
+                        if (!((bits[i][k >> 3] >> (k & 7)) & 1)) continue;
+                        row_full = false;
+                        *out += (*n ? ",[" : "[") + std::to_string(l) + "," + std::to_string((uint64_t(bxs[i]) << 8) + xl) + "," +
+                                std::to_string(y) + "]";
+                        (*n)++;
+                    }
+                if (complete_prefix && row_full) { *new_l = l; *new_y = y + 1; }
+                else complete_prefix = false;
+            }
+        }
+        if (complete_prefix && !*failed && *n < max) { *new_l = l + 1; *new_y = 0; }
+    }
+}
+
+void do_missing_block(const std::string& set, int64_t area_id, const std::string& who, int L, uint32_t bx, uint32_t by,
+                      const Done& done) {
+    SetP s;
+    Area a;
+    Reply ref = take_area(set, area_id, who, [&](const Set&, const Area& ar) {
+        Reply r;
+        r.code = 0;
+        const uint64_t nb = ((uint64_t(1) << L) + 255) >> 8;   // blocks of the level per side
+        if (L < ar.r.zmin || L > ar.r.z) r = text(400, "the level is outside the area's zoom levels");
+        else if (bx >= nb || by >= nb) r = text(400, "the block is outside the level");
+        return r;
+    }, &s, &a);
+    if (ref.code) return done(std::move(ref));
+    std::vector<uint8_t> bits(8192, 0);
+    int n = 0;
+    if (a.done < a.total) {
+        std::string path, err;
+        uint64_t gen = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            path = s->path;
+            gen = s->gen;
+        }
+        auto d = pool_get(set, gen, path, &err);
+        if (!d) return done(text(503, "the store is busy: try again"));
+        d->limit(SCAN_LIMIT_MS);
+        std::vector<RectL> rs;
+        level_rects(a.shape(), L, &rs);
+        const bool ok = block_missing(*d, rs, L, bx, by, &bits, &n);
+        d->limit(0);
+        pool_put(set, gen, std::move(d));
+        if (!ok) return done(text(503, "the store is busy: try again"));
+    }
+    done(Reply{200,
+               "{\"total\":" + std::to_string(a.total) + ",\"done\":" + std::to_string(a.done) + ",\"z\":" + std::to_string(L) +
+                   ",\"bx\":" + std::to_string(bx) + ",\"by\":" + std::to_string(by) + ",\"n\":" + std::to_string(n) +
+                   ",\"bits\":\"" + base64(bits.data(), bits.size()) + "\"}",
+               "application/json", false});
+}
+
+void do_area(const std::string& set, int64_t area_id, const Done& done) {
+    std::string out;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        SetP s = find_locked(set);
+        const Area* a = s && s->usable && s->managed ? area_locked(*s, area_id) : nullptr;
+        if (a) {
+            out = "{\"id\":" + std::to_string(a->id) + ",\"z\":" + std::to_string(a->r.z) + ",\"zmin\":" + std::to_string(a->r.zmin) +
+                  ",\"x0\":" + std::to_string(a->r.x0) + ",\"y0\":" + std::to_string(a->r.y0) + ",\"x1\":" + std::to_string(a->r.x1) +
+                  ",\"y1\":" + std::to_string(a->r.y1) + ",\"cells\":" + (a->cov ? cells_text(a->cov->cells) : std::string("[]")) + "}";
+        }
+    }
+    if (out.empty()) return done(text(404, "no such area"));
+    done(Reply{200, out, "application/json", false});
+}
+
 void do_missing(const std::string& set, int64_t area_id, int max, const std::string& who, const Done& done) {
     std::string path;
     uint64_t gen = 0;
@@ -1969,6 +2758,7 @@ void do_missing(const std::string& set, int64_t area_id, int max, const std::str
     int64_t total = 0, held = 0;
     int cur_l = -1;
     uint32_t cur_y = 0;
+    CoverP cov;
     Reply refusal;   // (answered outside g_mu; code 0 = none)
     refusal.code = 0;
     {
@@ -1994,8 +2784,9 @@ void do_missing(const std::string& set, int64_t area_id, int max, const std::str
             r = a->r;
             total = a->total;
             held = a->done;
+            cov = a->cov;
             cur_l = a->cur_l < 0 ? a->r.zmin : a->cur_l;
-            cur_y = a->cur_l < 0 ? level(a->r, a->r.zmin).Y0 : a->cur_y;
+            cur_y = a->cur_l < 0 ? (cov ? 0 : level(a->r, a->r.zmin).Y0) : a->cur_y;
             path = s->path;
             gen = s->gen;
         }
@@ -2012,6 +2803,10 @@ void do_missing(const std::string& set, int64_t area_id, int max, const std::str
     int new_l = cur_l;
     uint32_t new_y = cur_y;
     std::unordered_set<uint64_t> have;
+    if (cov) {   // a cells area: block by block, in the same order (level, row, column)
+        missing_cells(*d, Shape{r, cov}, cur_l, cur_y, max, &out, &n, &new_l, &new_y, &failed);
+        cur_l = r.z + 1;   // (the loop below is the rectangle's)
+    }
     for (int l = cur_l; l <= r.z && n < max && !failed; l++) {
         const Lv v = level(r, l);
         const uint32_t ys = l == cur_l ? std::max(cur_y, v.Y0) : v.Y0;
@@ -2058,11 +2853,11 @@ void do_missing(const std::string& set, int64_t area_id, int max, const std::str
 void do_get(const std::string& set, int z, uint32_t x, uint32_t y, const Done& done) {
     std::string path;
     uint64_t gen = 0;
-    bool found = false;
+    bool found = false, vector = false;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         SetP s = find_locked(set);
-        if (s && s->usable) { found = true; path = s->path; gen = s->gen; }
+        if (s && s->usable) { found = true; path = s->path; gen = s->gen; vector = s->fmt == "pbf"; }
     }
     if (!found) return done(text(404, "no such map set"));   // (answered outside g_mu)
     std::string err;
@@ -2079,7 +2874,10 @@ void do_get(const std::string& set, int z, uint32_t x, uint32_t y, const Done& d
                 const void* b = sqlite3_column_blob(q.s, 0);
                 const int nb = sqlite3_column_bytes(q.s, 0);
                 const std::string_view v(static_cast<const char*>(b ? b : ""), static_cast<size_t>(std::max(nb, 0)));
-                if (const char* m = mime_of(sniff(v))) r = Reply{200, std::string(v), m, true};
+                if (vector) {
+                    // a vector set: a protobuf, gzip'd when its bytes say so (a file set may hold plain MVT); never an image type
+                    r = Reply{200, std::string(v), "application/x-protobuf", true, is_gzip(v) ? "gzip" : "", ""};
+                } else if (const char* m = mime_of(sniff(v))) r = Reply{200, std::string(v), m, true};
                 else r = text(404, "the stored tile is not an image");
             } else if (rc != SQLITE_DONE) {
                 r = text(404, "the tile can't be read");
@@ -2161,6 +2959,7 @@ const char* status_line(int code) {
     switch (code) {
         case 200: return "200 OK";
         case 204: return "204 No Content";
+        case 304: return "304 Not Modified";
         case 400: return "400 Bad Request";
         case 401: return "401 Unauthorized";
         case 403: return "403 Forbidden";
@@ -2173,6 +2972,98 @@ const char* status_line(int code) {
         case 507: return "507 Insufficient Storage";
         default: return "500 Internal Server Error";
     }
+}
+
+// --- /vendor/ (section 9.5) ------------------------------------------------------------------
+// The one route of this feature without the X-Kraken-Offmap header and the
+// token (a <script> and a worker can't send them): so nothing but a file of
+// web_vendor/ can come out of it. The path is checked as text first (no disk):
+// 1 - 4 segments of [A-Za-z0-9][A-Za-z0-9._@-]{0,63}, no "..", no '%', the
+// last with an extension of the list. Then the disk: web_vendor itself may be
+// a symbolic link (Docker links it into /data/kraken_doa), nothing below it may
+// be (each step is looked at with symlink_status), the last a regular file of at
+// most 8 MiB, its canonical path inside the folder's canonical path.
+const char* vendor_type(std::string_view last) {
+    auto ends = [&](std::string_view e) { return last.size() > e.size() && last.substr(last.size() - e.size()) == e; };
+    if (ends(".js") || ends(".mjs")) return "text/javascript; charset=utf-8";
+    if (ends(".css")) return "text/css; charset=utf-8";
+    if (ends(".json")) return "application/json";
+    if (ends(".png")) return "image/png";
+    if (ends(".txt")) return "text/plain; charset=utf-8";
+    return nullptr;
+}
+bool vendor_path_ok(std::string_view rest) {
+    if (rest.empty() || rest.size() > 4 * 65) return false;
+    int segs = 0;
+    std::string_view last;
+    while (true) {
+        const size_t e = rest.find('/');
+        const std::string_view seg = rest.substr(0, e);
+        if (++segs > 4 || seg.empty() || seg.size() > 64) return false;
+        if (!std::isalnum(static_cast<unsigned char>(seg[0]))) return false;
+        for (char c : seg)
+            if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '@' || c == '-')) return false;
+        if (seg.find("..") != std::string_view::npos) return false;
+        last = seg;
+        if (e == std::string_view::npos) break;
+        rest.remove_prefix(e + 1);
+    }
+    return vendor_type(last) != nullptr;
+}
+Reply vendor_get(std::string_view url, std::string_view inm) {
+    const Reply nf = text(404, "not found");
+    const std::string_view prefix = "/vendor/";
+    if (url.size() <= prefix.size() || url.substr(0, prefix.size()) != prefix) return nf;
+    const std::string_view rest = url.substr(prefix.size());
+    if (!vendor_path_ok(rest)) return nf;   // (nothing touched yet)
+    std::error_code ec;
+    const fs::path base(VENDOR_DIR);
+    if (!fs::is_directory(fs::status(base, ec)) || ec) return nf;   // (the folder: followed if a link)
+    fs::path p = base;
+    size_t b = 0;
+    while (true) {
+        const size_t e = rest.find('/', b);
+        p /= std::string(rest.substr(b, e == std::string_view::npos ? std::string_view::npos : e - b));
+        const fs::file_status st = fs::symlink_status(p, ec);
+        if (ec || fs::is_symlink(st)) return nf;
+        if (e == std::string_view::npos) { if (!fs::is_regular_file(st)) return nf; break; }
+        if (!fs::is_directory(st)) return nf;
+        b = e + 1;
+    }
+    const fs::path cb = fs::canonical(base, ec);
+    if (ec) return nf;
+    const fs::path cp = fs::canonical(p, ec);
+    if (ec) return nf;
+    const std::string cbs = cb.generic_string() + "/", cps = cp.generic_string();
+    if (cps.size() <= cbs.size() || cps.compare(0, cbs.size(), cbs) != 0) return nf;
+    const auto size = fs::file_size(p, ec);
+    if (ec || size > static_cast<uintmax_t>(VENDOR_MAX_BYTES)) return nf;
+    const auto mt = fs::last_write_time(p, ec);
+    if (ec) return nf;
+    char tag[64];
+    std::snprintf(tag, sizeof tag, "\"%llx-%llx\"", static_cast<unsigned long long>(size),
+                  static_cast<unsigned long long>(mt.time_since_epoch().count()));
+    Reply r;
+    r.etag = tag;
+    r.content_type = vendor_type(rest.substr(rest.rfind('/') == std::string_view::npos ? 0 : rest.rfind('/') + 1));
+    // If-None-Match: the tag, a list holding it (a weak W/ form too), or *
+    for (size_t i = 0; i <= inm.size();) {
+        size_t e = inm.find(',', i);
+        if (e == std::string_view::npos) e = inm.size();
+        std::string_view t = inm.substr(i, e - i);
+        while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
+        while (!t.empty() && (t.back() == ' ' || t.back() == '\t')) t.remove_suffix(1);
+        if (t.size() > 2 && t.substr(0, 2) == "W/") t.remove_prefix(2);
+        if (!t.empty() && (t == r.etag || t == "*")) { r.code = 304; return r; }
+        i = e + 1;
+    }
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return nf;
+    r.body.resize(static_cast<size_t>(size));
+    if (size && !f.read(&r.body[0], static_cast<std::streamsize>(size))) return nf;
+    if (f.peek() != std::char_traits<char>::eof()) return nf;   // (grew while read: asked again next time)
+    r.code = 200;
+    return r;
 }
 
 void start() {
@@ -2272,18 +3163,70 @@ std::string handle_command(std::string_view m, bool from_page) {
         }
         c.bg = js->str("bg");
         if (const Json* b = js->get("bg"); (b && b->type != Json::STR) || !valid_bg(c.bg)) return refuse("bad background colour");
+        // a vector set (section 9.4): fmt "pbf" (else absent), schema and json used when its file is made
+        if (const Json* f = js->get("fmt")) {
+            if (f->type != Json::STR || f->s != "pbf") return refuse("the map's format must be pbf (vector tiles) or not given");
+            c.vector = true;
+        }
+        if (const Json* sc = js->get("schema")) {
+            if (sc->type != Json::STR || (!sc->s.empty() && !valid_schema(sc->s))) return refuse("bad schema");
+            c.schema = sc->s;
+        }
+        if (const Json* jj = js->get("json")) {
+            std::vector<std::string> ids;
+            if (jj->type != Json::STR || jj->s.size() > JSON_META_MAX || !json_layer_ids(jj->s, &ids))
+                return refuse("bad layer list (json: a JSON object of at most " + std::to_string(JSON_META_MAX / 1024) + " kB)");
+            c.json = jj->s;
+        }
         if (std::string e = parse_name(ja->get("name"), &c.area.name); !e.empty()) return refuse("the area: " + e);
-        int64_t v[6];
-        const char* keys[6] = {"z", "zmin", "x0", "y0", "x1", "y1"};
-        for (int i = 0; i < 6; i++)
-            if (!json_int(*ja, keys[i], 0, 0xFFFFFFF, &v[i])) return refuse("the area is not a valid tile rectangle");
-        c.area.r = Rect{int(std::min<int64_t>(v[0], 99)), int(std::min<int64_t>(v[1], 99)), uint32_t(v[2]), uint32_t(v[3]),
-                        uint32_t(v[4]), uint32_t(v[5])};
-        if (v[0] > MAXZ || !rect_valid(c.area.r)) return refuse("the area is not a valid tile rectangle");
-        c.area.total = total_of(c.area.r);
-        if (c.area.total > OFFMAP_MAX_AREA_TILES)
-            return refuse("the area has " + thousands(c.area.total) + " tiles; the limit is " + thousands(OFFMAP_MAX_AREA_TILES) +
-                          " - choose less detail or a smaller view");
+        for (const char* k : {"src", "date"}) {
+            const Json* t = ja->get(k);
+            if (!t) continue;
+            const size_t mx = k[0] == 's' ? 100 : 10;
+            if (t->type != Json::STR || utf8_chars(t->s) > mx) return refuse(std::string("bad ") + k + " (text of at most " + std::to_string(mx) + " characters)");
+            (k[0] == 's' ? c.area.src : c.area.date) = clean_text(t->s, mx);
+        }
+        if (const Json* cl = ja->get("cells")) {
+            // an area made of cells (section 9.3)
+            int64_t z = 0, zmin = 0;
+            if (!json_int(*ja, "z", 0, MAXZ, &z) || !json_int(*ja, "zmin", 0, MAXZ, &zmin) || zmin > z)
+                return refuse("the area's zoom levels are not valid");
+            if (cl->type != Json::ARR) return refuse("the area's cells are not a list");
+            if (cl->a.size() > static_cast<size_t>(OFFMAP_MAX_CELLS))
+                return refuse("the area has more than " + std::to_string(OFFMAP_MAX_CELLS) + " cells");
+            std::vector<Cell> cells;
+            for (size_t i = 0; i < cl->a.size(); i++) {
+                const Json& e = cl->a[i];
+                bool good = e.type == Json::ARR && e.a.size() == 3;
+                int64_t v[3] = {0, 0, 0};
+                for (int k = 0; good && k < 3; k++) {
+                    const Json& n = e.a[static_cast<size_t>(k)];
+                    good = n.type == Json::NUM && is_finite_value(n.n) && n.n == std::floor(n.n) && n.n >= 0 && n.n <= double(0xFFFFFFF);
+                    if (good) v[k] = static_cast<int64_t>(n.n);
+                }
+                if (!good || v[0] > MAXZ) return refuse("the area's cell " + std::to_string(i + 1) + " is not a tile address [z, x, y]");
+                cells.push_back({int(v[0]), uint32_t(v[1]), uint32_t(v[2])});
+            }
+            CoverP cv;
+            if (std::string e = make_cover(int(z), int(zmin), std::move(cells), &cv); !e.empty())
+                return refuse("the area's cells are not valid: " + e);
+            c.area.cov = cv;
+            c.area.r = cv->bbox;
+            c.area.total = cv->total;
+        } else {
+            int64_t v[6];
+            const char* keys[6] = {"z", "zmin", "x0", "y0", "x1", "y1"};
+            for (int i = 0; i < 6; i++)
+                if (!json_int(*ja, keys[i], 0, 0xFFFFFFF, &v[i])) return refuse("the area is not a valid tile rectangle");
+            c.area.r = Rect{int(std::min<int64_t>(v[0], 99)), int(std::min<int64_t>(v[1], 99)), uint32_t(v[2]), uint32_t(v[3]),
+                            uint32_t(v[4]), uint32_t(v[5])};
+            if (v[0] > MAXZ || !rect_valid(c.area.r)) return refuse("the area is not a valid tile rectangle");
+            c.area.total = total_of(c.area.r);
+        }
+        const int64_t limit = c.vector ? OFFMAP_MAX_VECTOR_AREA_TILES : OFFMAP_MAX_AREA_TILES;
+        if (c.area.total > limit)
+            return refuse("the area has " + thousands(c.area.total) + " tiles; the limit is " + thousands(limit) +
+                          " - choose less detail or a smaller area");
         if (!writer_post([c = std::move(c)]() mutable { cmd_add(std::move(c)); })) return refuse("the receiver is busy: try again");
         return "";
     }
@@ -2330,7 +3273,7 @@ void post_tile(const std::string& set, int z, uint32_t x, uint32_t y, int64_t ar
     j.p.none = none;
     j.p.fmt = none ? nullptr : sniff(body);
     j.p.body = std::move(body);
-    if (!none && !j.p.fmt) return done(text(415, "not a PNG, JPEG or WebP image"));
+    if (!none && !j.p.fmt) return done(text(415, "not a PNG, JPEG or WebP image, nor a gzip'd vector tile"));
     j.p.done = std::move(done);
     {
         std::lock_guard<std::mutex> lk(g_qmu);
@@ -2349,6 +3292,47 @@ void post_tile(const std::string& set, int z, uint32_t x, uint32_t y, int64_t ar
 void get_missing(const std::string& set, int64_t area, int max, const std::string& who, Done done) {
     auto d = std::make_shared<Done>(std::move(done));
     if (!reader_post([set, area, max, who, d] { do_missing(set, area, max, who, *d); })) (*d)(text(503, "busy: try again"));
+}
+
+void get_missing_block(const std::string& set, int64_t area, const std::string& who, int z, uint32_t bx, uint32_t by, Done done) {
+    auto d = std::make_shared<Done>(std::move(done));
+    if (!reader_post([set, area, who, z, bx, by, d] { do_missing_block(set, area, who, z, bx, by, *d); }))
+        (*d)(text(503, "busy: try again"));
+}
+
+void get_area(const std::string& set, int64_t area, Done done) {
+    auto d = std::make_shared<Done>(std::move(done));
+    if (!reader_post([set, area, d] { do_area(set, area, *d); })) (*d)(text(503, "busy: try again"));
+}
+
+bool batch_begin() {
+    if (!g_started.load()) return false;
+    int n = g_batches.load();
+    while (n < MAX_BATCHES)
+        if (g_batches.compare_exchange_weak(n, n + 1)) return true;
+    return false;
+}
+void batch_abort() { g_batches.fetch_sub(1); }
+void post_batch(const std::string& set, int64_t area, const std::string& who, std::string body, Done done) {
+    // the slot is given back before the answer goes out (a page's next batch may follow it at once)
+    // (answered once, also when the store's thread fails while storing it)
+    auto once = std::make_shared<std::atomic<bool>>(false);
+    auto dn = std::make_shared<Done>([done = std::move(done), once](Reply r) {
+        if (once->exchange(true)) return;
+        g_batches.fetch_sub(1);
+        done(std::move(r));
+    });
+    auto b = std::make_shared<std::string>(std::move(body));
+    if (!writer_post([set, area, who, b, dn] {
+            try {
+                process_batch(set, area, who, *b, *dn);
+            } catch (...) {
+                (*dn)(text(503, "the store is busy: try again"));
+                throw;
+            }
+            (*dn)(text(503, "the store is busy: try again"));   // (no-op: answered above)
+        }))
+        (*dn)(text(503, "busy: try again"));
 }
 
 // --- upload ---------------------------------------------------------------------------------

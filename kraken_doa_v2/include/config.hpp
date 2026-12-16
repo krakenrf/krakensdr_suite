@@ -27,7 +27,14 @@ constexpr int SUBMIT_MAX_S = 60;
 // Offline maps (docs/dev/offline-maps.md): saved map areas and MBTiles files
 // in offline_maps/ (cwd-relative); the limits are sent to the page in the state
 constexpr const char* OFFMAP_DIR = "offline_maps";
-constexpr int64_t OFFMAP_MAX_AREA_TILES = 100000;              // tiles per area
+constexpr int64_t OFFMAP_MAX_AREA_TILES = 100000;              // tiles per area (of a raster set)
+// Vector maps (offline-maps.md section 9): an area of a vector (pbf) set may
+// hold this many tiles (measured: section 10), an area may be a list of up to
+// OFFMAP_MAX_CELLS quadtree cells, a POST /maptiles_batch body at most this many bytes
+constexpr int64_t OFFMAP_MAX_VECTOR_AREA_TILES = 2000000;
+constexpr int OFFMAP_MAX_CELLS = 512;
+constexpr int64_t OFFMAP_MAX_BATCH_BYTES = 16 * 1024 * 1024;
+constexpr int OFFMAP_MAX_BATCH_RECORDS = 4096;
 constexpr int64_t OFFMAP_MAX_TILE_BYTES = 2 * 1024 * 1024;     // one tile's bytes
 constexpr int64_t OFFMAP_FREE_RESERVE = 512LL * 1024 * 1024;   // kept free on the drive
 constexpr int OFFMAP_MAX_SETS = 32;                            // (32 x 64 areas: a state message well under 1 MiB)
