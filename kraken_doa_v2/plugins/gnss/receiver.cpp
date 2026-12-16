@@ -36,6 +36,21 @@ constexpr double SIDE_GUARD_MS = 50;   // BOC: a side correlator above the promp
 constexpr int SIDE_SUM_N = 40;
 constexpr double SIDE_SUM_RATIO = 1.6, SIDE_SUM_CN0 = 27;
 constexpr double SIDE_MIN_CN0 = 20;   // ... the run's rule: its channel's C/N0 at least this
+// ... and at least SIDE_RUN_MIN wins in a row (SIDE_GUARD_MS alone was 5 at 10 ms epochs: L1C / B1C
+// at 30 dB-Hz moved off the main peak and back within 0.2 s); none while a channel re-converges
+// after a coast (COAST_GRACE_MS)
+constexpr int SIDE_RUN_MIN = 10;
+// coast_step: the C/A-like channels' first COAST_STEP_EP epochs after a burst (at least
+// COAST_STEP_CN0, three channels at least, within COAST_STEP_MS of its end), their median moved
+// every channel when over COAST_STEP_MIN samples and the channels agree within COAST_STEP_MAD; at
+// most COAST_STEP_N times (the discriminator reads short past half a chip: the rest the next time);
+// bursts / gaps up to COAST_STEP_SPAN_S (a long coast's errors are each satellite's own)
+constexpr double COAST_STEP_MS = 400;
+constexpr int COAST_STEP_EP = 3;
+constexpr double COAST_STEP_CN0 = 33;
+constexpr double COAST_STEP_MIN = 0.12, COAST_STEP_MAD = 0.3;
+constexpr int COAST_STEP_N = 3;
+constexpr double COAST_STEP_SPAN_S = 2.5;
 bool side_sum_on() {
     static const bool on = !(getenv("GNSS_SIDE_SUM") && std::string(getenv("GNSS_SIDE_SUM")) == "0");
     return on;
@@ -1109,6 +1124,62 @@ void Receiver::mass_note(double now) {
     fprintf(stderr, "MASSLOSS %s\n", b.c_str());
 }
 
+// (see cs_end_ in receiver.hpp)
+void Receiver::coast_step() {
+    if (bad_.empty()) return;
+    const uint64_t b0 = bad_.back().first, b1 = bad_.back().second;
+    if (b1 >= end_) return;   // (inside it still)
+    if (b1 != cs_end_) {
+        cs_end_ = b1;
+        cs_sum_ = 0;
+        cs_n_ = static_cast<double>(b1 - b0) / FS <= COAST_STEP_SPAN_S ? 0 : -1;
+    }
+    if (cs_n_ < 0) return;
+    const bool late = static_cast<double>(end_ - b1) / FS * 1e3 > COAST_STEP_MS;
+    std::vector<double> v;
+    int waiting = 0;
+    for (const auto& c : ch) {
+        if (c.st != ChState::TRACK || !c.hard || c.cn0 < COAST_STEP_CN0 || c.since_coast_ms >= COAST_STEP_MS) continue;
+        if (c.step_n >= COAST_STEP_EP) v.push_back(c.step_err / c.step_n);
+        else waiting++;
+    }
+    auto done = [&] {
+        if (cs_sum_ != 0) {
+            char b[160];
+            snprintf(b, sizeof b, "the input's timing stepped %+.2f samples across the calibration burst / gap of %.1f s (every channel moved with it)",
+                     cs_sum_, static_cast<double>(b1 - b0) / FS);
+            ctx.log.push_back(b);
+        }
+        cs_n_ = -1;
+    };
+    if (v.size() < 3 || (waiting > 0 && !late)) {
+        if (late) done();
+        return;
+    }
+    std::sort(v.begin(), v.end());
+    const size_t h = v.size() / 2;
+    const double med = v.size() % 2 ? v[h] : 0.5 * (v[h - 1] + v[h]);
+    std::vector<double> dev;
+    for (double x : v) dev.push_back(std::fabs(x - med));
+    std::sort(dev.begin(), dev.end());
+    const double mad = dev[dev.size() / 2];
+    if (std::fabs(med) < COAST_STEP_MIN || mad > COAST_STEP_MAD) {
+        done();
+        return;
+    }
+    for (auto& c : ch) {
+        if (c.st == ChState::IDLE) continue;
+        c.t_epoch += med;
+        c.step_err = 0;
+        c.step_n = 0;
+        c.side_n = 0;
+        c.sp_p = c.sp_e = c.sp_l = 0;
+        c.sp_n = 0;
+    }
+    cs_sum_ += med;
+    if (++cs_n_ >= COAST_STEP_N) done();
+}
+
 void Receiver::step_body() {
     ctx.host_t = time_of(static_cast<double>(end_));
     const double t0 = thread_cpu_s();
@@ -1145,6 +1216,7 @@ void Receiver::step_body() {
             }
             ta = tb;
         }
+    coast_step();
     housekeeping();
     const double t1 = thread_cpu_s();
     acquisition();
@@ -1876,8 +1948,14 @@ void Receiver::loops(Channel& c, double T) {
             // (neither under SIDE_MIN_CN0: an untold calibration burst - noise in every correlator,
             // C/N0 -4 dB-Hz - gave C37 a run of 5 and a jump there and back)
             int jump = 0;
-            if (std::abs(c.side_n) * c.pms >= SIDE_GUARD_MS && c.cn0 >= SIDE_MIN_CN0) jump = c.side_n > 0 ? 1 : -1;
-            if (side_sum_on() && ve + vl > 0) {
+            if (std::abs(c.side_n) * c.pms >= SIDE_GUARD_MS && std::abs(c.side_n) >= SIDE_RUN_MIN && c.cn0 >= SIDE_MIN_CN0)
+                jump = c.side_n > 0 ? 1 : -1;
+            if (c.reconverging()) {   // (after a coast: the loops' own to pull back - no decision)
+                jump = 0;
+                c.side_n = 0;
+                c.sp_p = c.sp_e = c.sp_l = 0;
+                c.sp_n = 0;
+            } else if (side_sum_on() && ve + vl > 0) {
                 c.sp_p += p * p;
                 c.sp_e += ve * ve;
                 c.sp_l += vl * vl;
@@ -1905,6 +1983,10 @@ void Receiver::loops(Channel& c, double T) {
                 ctx.log.push_back(sig_name(c.key, *c.def) + std::string(": off a BOC side peak"));
             }
         }
+    }
+    if (c.since_coast_ms < COAST_STEP_MS && c.step_n < COAST_STEP_EP) {   // (coast_step's)
+        c.step_err += err * FS / c.code_rate;
+        c.step_n++;
     }
     const double bd = c.st == ChState::PULL_IN ? 3.0 : (ms_track < 3000 ? 1.0 : 0.5);
     c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz) - 4 * bd * err;

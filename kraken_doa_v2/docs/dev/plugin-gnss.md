@@ -673,7 +673,29 @@ to the other files in this folder (index: `README.md` here, or the table in
   key-window capture (with `--cal`) and the 20-minute one no residual
   within 116-176 m for over 3 s before or after (the desktop never held a
   side peak there: the Pi's J04 case is its slower, 1 ms one); fix 14 / 13
-  and HDOP at 300-1200 s the same, DSM-PKR verified at 622 s either way. Doppler bound: xcorr_suspect() first
+  and HDOP at 300-1200 s the same, DSM-PKR verified at 622 s either way.
+  The input's timing step across a told burst (2026-12-16,
+  `Receiver::coast_step`): heimdall's bursts step the sample timing by
+  -0.53..-0.76 samples - every C/A channel came out ~0.3 chip late, every
+  BOC one on its peak's flank, and the side-peak run rule (5 wins at 10 ms
+  epochs) moved some wrong and back within 0.2 s. Now the first
+  COAST_STEP_EP 3 epochs after the latest `bad_` span (burst or gap, within
+  COAST_STEP_MS 400 ms) sum each hard TRACK channel's DLL error (C/N0 >=
+  COAST_STEP_CN0 33, at least COAST_STEP_N 3 channels); a median of at
+  least COAST_STEP_MIN 0.12 samples with a spread (MAD) under COAST_STEP_MAD
+  0.3 moves every channel's epoch by it at once (up to 3 times, the side
+  counters reset) and the log says "the input's timing stepped -0.71
+  samples across the calibration burst / gap of 1.1 s (every channel moved
+  with it)"; the side-peak run rule needs SIDE_RUN_MIN 10 wins and decides
+  nothing while a channel re-converges (`reconverging()`). Key-window tap
+  (--cal, 800 s, flag past the noise): side moves 8 -> 0, satellite-seconds
+  out of the fix 4 -> 0, |residual| max 20 / 7 / 8 -> 13 / 6 / 6 m; with
+  the tail guard's scenes (tailrun.sh, 4 bursts, the flag 0 / 30 / 110 ms
+  early): satellites out of the fix 2 / 3 / 3 -> 1 / 2 / 2, side moves 0 /
+  2 / 2 -> 0 / 0 / 0, the worst C/N0 dip after a burst 9.0 / 8.0 / 8.0 ->
+  2.8 / 2.7 / 2.7 dB; "no signs of spoofing" in all; the 200 s list and the
+  self-test unchanged. The Pi: 35 side moves an hour on 4981f488, half 3.5-7
+  s after a burst. Doppler bound: xcorr_suspect() first
   asks doppler_plausible(found - f_off, clock_hz, carrier, sys) - |found +
   clock_hz x carrier / L1| <= DOP_MEO_HZ 5500 / DOP_GEO_HZ 600 (SBAS) x
   carrier / L1, anything while clock_hz is NAN; self-test "Doppler bound"

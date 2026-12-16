@@ -171,6 +171,10 @@ struct Channel {
     // (the run of consecutive wins never came at 1 ms epochs - QZSS L1C/B)
     double sp_p = 0, sp_e = 0, sp_l = 0;
     int sp_n = 0;
+    // the DLL's error (samples) summed over the first epochs after a coast or a common step
+    // (Receiver::coast_step: the input's timing stepped across a told burst)
+    double step_err = 0;
+    int step_n = 0;
     // per-signal counts (epochs) - for a 1 ms signal the GPS numbers
     int cn0_ep = 100;              // epochs per C/N0 estimate (100 ms)
     double cn0_off = 30;           // 10 log10 (1 / period) (+ the loops' component's power share)
@@ -687,6 +691,8 @@ private:
     static void coast_aided(Channel& c) {
         c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz);
         c.since_coast_ms = 0;
+        c.step_err = 0;
+        c.step_n = 0;
         // (no evidence window straddles a coast: the C/N0, lock and coherent sums start over)
         c.s_acc = c.n_acc = c.pli_acc = 0;
         c.acc_n = c.pli_n = 0;
@@ -777,6 +783,15 @@ private:
     long long pre_key_ = 0;   // (the target the running prefetch is for)
     bool prefetch(const Target& t);   // true: its replicas are there (begin the search)
     int64_t slice_end_ = 0;
+    // the input's timing across a told burst / gap: heimdall's calibration bursts move the samples
+    // (the key-window capture: every C/A channel came out of each burst 0.3 chip late, every BOC one
+    // on its peak's flank - the side-peak guard moved those the wrong way, then back; the Pi's
+    // satellites left the fix 2-4 s after each burst) - the tracked C/A-like channels' DLL errors
+    // after it, one value for all, move every channel at once (coast_step)
+    void coast_step();
+    uint64_t cs_end_ = 0;   // the burst / gap the step is for (its end)
+    int cs_n_ = 0;          // steps taken for it (-1: done)
+    double cs_sum_ = 0;     // samples moved for it
     // the tracked satellite whose second-signal check is due (acquisition_multi; nullptr: none)
     const Channel* second_pick(double now) const;
     // the aid for target t (SigDef::acq_aid): 2 = the same satellite on another
