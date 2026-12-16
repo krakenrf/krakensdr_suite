@@ -211,6 +211,16 @@ void push(Job j) {
 
 std::thread sampler_thr, engine_thr;
 
+// RDF_RESET (uWS thread) -> the sampler: the maps it clears (all: vfo -1 / a
+// VFO and its talkers: tid "" / one talker) also start their open record
+// windows over, and frames from before it (a talker's come up to
+// tdoa::FRAME_WAIT_S late) are left out of them. The sampler queues the
+// engine's RESET jobs itself, after any record it made before - no record of
+// frames from before a Reset reaches a map it cleared
+struct ResetReq { int vfo; std::string tid; std::vector<Key> keys; int64_t t_ms; };
+std::mutex g_reset_mu;
+std::vector<ResetReq> g_resets;
+
 // --- sampler -------------------------------------------------------------------
 struct SVfo {
     rdf::Gate gate{rdf::GateCfg{}};
@@ -325,9 +335,35 @@ void sampler() {
     // it was (a switch to time mode reconfigures every gate anyway)
     bool st_fixed = false, st_hv = false;
     double st_lat = NAN, st_lon = NAN, st_hdg = NAN;
+    // the latest Reset of everything / per VFO (with its talkers) / per talker:
+    // a map's frames older than its latest one are left out
+    int64_t reset_all_ms = INT64_MIN;
+    std::map<int, int64_t> reset_vfo_ms;
+    std::map<Key, int64_t> reset_key_ms;
+    auto reset_from = [&](const Key& k) {
+        int64_t r = reset_all_ms;
+        if (auto it = reset_vfo_ms.find(k.vfo); it != reset_vfo_ms.end()) r = std::max(r, it->second);
+        if (auto it = reset_key_ms.find(k); it != reset_key_ms.end()) r = std::max(r, it->second);
+        return r;
+    };
     while (!g_stop.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const int64_t t = now_ms();
+        {
+            std::vector<ResetReq> rq;
+            {
+                std::lock_guard<std::mutex> lk(g_reset_mu);
+                rq.swap(g_resets);
+            }
+            for (const auto& r : rq) {
+                if (r.vfo < 0) reset_all_ms = std::max(reset_all_ms, r.t_ms);
+                else if (r.tid.empty()) reset_vfo_ms[r.vfo] = std::max(reset_vfo_ms[r.vfo], r.t_ms);
+                else if (reset_key_ms.size() < 10000) reset_key_ms[Key{r.vfo, r.tid}] = r.t_ms;
+                for (auto& [k, s] : vs)
+                    if (r.vfo < 0 || (k.vfo == r.vfo && (r.tid.empty() || k.tid == r.tid))) s.gate.reset();
+                for (const auto& k : r.keys) push({Job::RESET, k, 0, {}});
+            }
+        }
         // the record gate's settings now (a change: each map's gate is reconfigured in follow)
         unsigned gver = 0;
         const rdf::GateCfg gcfg = gate_cfg(&gver);
@@ -504,7 +540,7 @@ void sampler() {
                     const double R = e.valid && e.mode_mass > 0.5 ? rdf::distance_m(f.lat, f.lon, e.lat, e.lon) : 0;
                     rdf::Record r;
                     const int64_t tq = stamp - static_cast<int64_t>(FRAME_LAG_S * 1000);
-                    if (s.gate.add(tq, f.lat, f.lon, p, conf, R, &r)) push({Job::RECORD, k, s.freq, r});
+                    if (tq >= reset_from(k) && s.gate.add(tq, f.lat, f.lon, p, conf, R, &r)) push({Job::RECORD, k, s.freq, r});
                 }
             } else if (why != "off") {
                 frame_state = why;
@@ -515,7 +551,7 @@ void sampler() {
         // null the other way - a page from before then shows no "next in N m"). The
         // record comes then with the next frame, or GATE_LATE_* later by the poll
         // when no frame comes
-        auto gate_disp = [&](const Key& k, const SVfo& s, Disp* d) {
+        auto gate_disp = [&](const SVfo& s, Disp* d) {
             d->frames = s.gate.frames();
             if (!time_gate) {
                 d->gate = s.gate.gate_m();
@@ -572,7 +608,7 @@ void sampler() {
                         feed(vk, s, spec, res, mp.getPeakAngleWithConfidence().second, stamp, &d);
                     }
                 }
-                gate_disp(vk, s, &d);
+                gate_disp(s, &d);
                 // 📏 its level (vfo_level.cpp); a moment counted since the last tick
                 // waits for its talker (below)
                 vlvl::Level vl;
@@ -616,7 +652,7 @@ void sampler() {
                     td_.k = tk;
                     td_.mhz = freq / 1e6;
                     td_.talker = true;
-                    gate_disp(tk, ts, &td_);
+                    gate_disp(ts, &td_);
                     td_.lvl = ts.lvl;
                     // the latest transmission's lobe, north frame (heading at its last
                     // frame); a packet talker's (aircraft) = its bearing of the last
@@ -786,8 +822,32 @@ void sampler() {
 }
 
 // --- engine --------------------------------------------------------------------
+// whether every record a map was given lies within ONE_PLACE_M of its first
+// one - kept as they come (records thinned later or resumed count too); once
+// false it stays false until the map is reset
+struct OnePlace {
+    bool any = false, one = true;
+    double lat = 0, lon = 0;
+    void add(const rdf::Record& r) {
+        if (!any) {
+            any = true;
+            lat = r.lat;
+            lon = r.lon;
+        } else if (one && rdf::distance_m(lat, lon, r.lat, r.lon) > ONE_PLACE_M) {
+            one = false;
+        }
+    }
+    bool yes() const { return any && one; }
+};
+OnePlace one_place_of(const std::vector<rdf::Record>& recs) {
+    OnePlace p;
+    for (const auto& r : recs) p.add(r);
+    return p;
+}
+
 struct EVfo {
     rdf::Solver solver;
+    OnePlace place;
     double freq = 0;
     uint64_t built_ver = ~0ull;
     int64_t built_ms = 0;
@@ -800,8 +860,9 @@ struct EVfo {
 constexpr size_t MAX_TALKER_MAPS = 32;
 
 // saved sessions not (yet) claimed by a VFO / talker: (frequency, talker) ->
-// (saved, records)
-struct Pending { int64_t saved_ms; std::vector<rdf::Record> recs; };
+// (saved, records, one place - parked in this run: the map's own; from the
+// session file: worked out from its records, the file has no field for it)
+struct Pending { int64_t saved_ms; std::vector<rdf::Record> recs; OnePlace place; };
 using PendKey = std::pair<int64_t, std::string>;
 PendKey pend_key(double freq, const std::string& tid) {
     return {static_cast<int64_t>(std::llround(freq / 1000.0)) * 1000, tid};
@@ -883,9 +944,10 @@ void load_session(std::map<PendKey, Pending>* pending) {
             if (tl && !in.read(tid.data(), tl)) break;
         }
         if (!in.read(reinterpret_cast<char*>(&n), 4) || n > 100000) break;
-        Pending p{saved, {}};
+        Pending p{saved, {}, {}};
         rdf::Record r;
         for (uint32_t i = 0; i < n && read_rec(in, &r); i++) p.recs.push_back(r);
+        p.place = one_place_of(p.recs);
         if (t - saved < SESSION_MAX_AGE_H * 3600e3 && !p.recs.empty()) (*pending)[pend_key(freq, tid)] = std::move(p);
     }
 }
@@ -909,11 +971,13 @@ std::string grid_json(const char* name, const rdf::Grid* g) {
 std::string build_grid(const Key& k, const EVfo& e) {
     const rdf::Solver& s = e.solver;
     const rdf::Estimate& est = s.estimate();
+    const bool one = e.place.yes();   // a direction only: no estimate (its "position" is the wedge's far end)
     std::ostringstream o;
     o << "{\"rdf_grid\":{\"vfo\":" << k.vfo << ",\"tid\":\"" << json_escape(k.tid) << "\",\"mhz\":" << num(e.freq / 1e6, 4) << ",\"records\":"
       << s.records().size() << ",\"range_km\":" << num(s.range_km(), 1) << ",\"nats\":" << num(NATS_RANGE, 0) << ","
-      << grid_json("coarse", s.coarse()) << "," << grid_json("fine", s.fine()) << ",\"est\":";
-    if (est.valid)
+      << grid_json("coarse", s.coarse()) << "," << grid_json("fine", s.fine())
+      << ",\"one_place\":" << (one ? "true" : "false") << ",\"est\":";
+    if (est.valid && !one)
         o << "{\"lat\":" << num(est.lat, 6) << ",\"lon\":" << num(est.lon, 6) << ",\"r50\":" << num(est.r50_m, 0)
           << ",\"r95\":" << num(est.r95_m, 0) << ",\"a\":" << num(est.ell_a_m, 0) << ",\"b\":" << num(est.ell_b_m, 0)
           << ",\"ang\":" << num(est.ell_ang_deg, 1) << ",\"mass\":" << num(est.mode_mass, 3)
@@ -946,6 +1010,7 @@ void engine() {
                 std::cout << "RDF map: resuming " << it->second.recs.size() << " records at " << num(freq / 1e6, 4)
                           << " MHz" << (k.tid.empty() ? "" : " for talker " + k.tid) << std::endl;
                 e.solver.load(std::move(it->second.recs));
+                e.place = it->second.place;
                 pending.erase(it);
                 return;
             }
@@ -953,7 +1018,7 @@ void engine() {
     auto park = [&](const Key& k, EVfo& e) {
         // keep the records for a VFO / talker that comes back on that frequency
         if (e.solver.records().empty() || e.freq <= 0) return;
-        pending[pend_key(e.freq, k.tid)] = {now_ms(), e.solver.records()};
+        pending[pend_key(e.freq, k.tid)] = {now_ms(), e.solver.records(), e.place};
     };
     // a talker's map was parked (memory cap): forget what the page shows
     auto drop_display = [&](const Key& k) {
@@ -1051,6 +1116,7 @@ void engine() {
                 case Job::RESET:
                     if (j.freq > 0 && j.freq != e.freq) park(j.key, e);   // retuned: keep the old signal's session
                     e.solver.reset();
+                    e.place = {};
                     if (j.freq > 0) {
                         e.freq = j.freq;
                         claim(j.key, e, j.freq);
@@ -1061,6 +1127,7 @@ void engine() {
                 case Job::RECORD:
                     if (e.freq == 0) e.freq = j.freq;
                     e.solver.add(j.rec);
+                    e.place.add(j.rec);
                     e.fed_ms = now_ms();
                     e.dirty = true;
                     dirty_file = true;
@@ -1082,7 +1149,7 @@ void engine() {
             auto& v = vit->second;
             v.grid = std::move(msg);
             v.grid_ver++;
-            v.est = e->solver.estimate();
+            v.est = e->place.yes() ? rdf::Estimate{} : e->solver.estimate();
             v.records = static_cast<int>(e->solver.records().size());
         }
         if (dirty_file && !sandbox && t - saved_ms > 30000) {
@@ -1153,7 +1220,9 @@ void reset(int vfo, const std::string& tid) {
             if (vfo < 0 || (k.vfo == vfo && (tid.empty() || k.tid == tid))) keys.push_back(k);
     }
     if (vfo >= 0 && tid.empty()) keys.push_back({vfo, ""});
-    for (const auto& k : keys) push({Job::RESET, k, 0, {}});
+    // (the sampler queues the RESET jobs: after the records it made before)
+    std::lock_guard<std::mutex> lk(g_reset_mu);
+    if (g_resets.size() < 1000) g_resets.push_back({vfo, tid, std::move(keys), now_ms()});
 }
 
 void request_full() {

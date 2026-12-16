@@ -41,8 +41,9 @@
 // closes a record's window, default distance), RDF_GATE_M:0|5-1000 (the
 // distance; 0 = automatic 15-60 m, the default), RDF_GATE_S:1-3600 (the
 // period, default 10). A change of the gate starts every open window over
-// (the records taken stay). RDF_RESET:<vfo|-1>[:<talker>], GET_RDF (the next
-// grid push carries every VFO / talker).
+// (the records taken stay). RDF_RESET:<vfo|-1>[:<talker>] (clears those
+// maps; their open windows start over without the frames from before it),
+// GET_RDF (the next grid push carries every VFO / talker).
 
 #include <cstdint>
 #include <string>
@@ -62,6 +63,11 @@ constexpr double NATS_RANGE = 12;          // heat map colour scale: 0 .. -12 na
 // (frame time) - how late a frame may reach the gate (rdf_mapper.cpp late_ms)
 constexpr double GATE_LATE_VFO_S = 1.0;
 constexpr double GATE_LATE_TALKER_S = 7.0;   // tdoa::FRAME_WAIT_S (6 s) + 1
+// a map whose every record (since its start / last reset) lies this close to
+// its first one is from one place: a direction, no position - its rdf_grid
+// says one_place:true and carries no estimate (less than one automatic
+// driven step; a parked GPS / compass station's jitter stays inside it)
+constexpr double ONE_PLACE_M = 15;
 
 void start();
 void stop();   // shutdown: saves the session
@@ -90,7 +96,8 @@ void request_full();
 // (tdoa::TalkerInfo::label_private) - the AI assistant's view
 std::string status_message(bool peek = false, bool withhold_private = false);
 // {"rdf_grid":{...}} per VFO whose map changed since the last call (at most
-// every 2 s each; every VFO after request_full())
+// every 2 s each; every VFO after request_full()); one_place: every record
+// within ONE_PLACE_M of the first (est then null)
 std::vector<std::string> grid_messages();
 
 }  // namespace rdfmap
