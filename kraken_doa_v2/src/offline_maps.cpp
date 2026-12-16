@@ -75,7 +75,21 @@ constexpr int MAX_UPLOADS = 2;                // uploads at a time (a third: 503
 constexpr int64_t CLASSIFY_MS = 5000;         // one file's first look, all its queries together
 constexpr size_t MAX_READS_QUEUED = 1024;     // reader queue past this: 503
 constexpr size_t POST_BATCH = 256;            // posts in one transaction at most
-constexpr size_t GC_CHUNK = 2000;             // keys deleted per transaction
+constexpr size_t GC_CHUNK = 2000;             // keys deleted per transaction (a slice)
+constexpr int64_t GC_SLICE_MS = 20;           // a deletion slice's reading, at most (then it commits)
+constexpr int64_t COUNT_SLICE_MS = 20;        // a counting slice (section 10), at most about
+constexpr int64_t COUNT_COLS = 64;            // columns of an area's rectangle per count statement
+constexpr int64_t COUNT_STEP = 20000;         // tiles-table keys per count statement
+// The state message's worst case (section 2): OFFMAP_MAX_SETS managed sets of
+// OFFMAP_MAX_AREAS areas, every text at its cap (a set's name / attr 200 characters,
+// an area's name 60, src 100, date 10) in 4-byte UTF-8, every number at its widest
+// (a 48-character id, int64 ids / times / counts): 216 bytes of an area's JSON
+// besides its texts, 345 of a set's, 1 kB for the rest (seq, limits, an ack). It must
+// stay under the WebSocket's 2 MiB send limit (maxBackpressure: past it uWS closes
+// the socket) - 1,900,352 bytes now.
+constexpr int64_t STATE_MAX_BYTES =
+    1024 + int64_t(OFFMAP_MAX_SETS) * (345 + 1 + 4 * (200 + 200) + int64_t(OFFMAP_MAX_AREAS) * (216 + 1 + 4 * (60 + 100 + 10)));
+static_assert(STATE_MAX_BYTES < 2 * 1024 * 1024, "the offline-maps state could pass the WebSocket's 2 MiB send limit");
 constexpr int64_t SCAN_EVERY_MS = 10000;      // the folder looked at again
 constexpr int64_t READ_LIMIT_MS = 2000;       // one tile / metadata query on a file
 constexpr int64_t SCAN_LIMIT_MS = 10000;      // a missing scan, a count
@@ -118,6 +132,8 @@ void warn_throttled(const std::string& what) {
 
 // --- coverage (section 2: integers only) ------------------------------------------
 struct Rect { int z = 0, zmin = 0; uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0; };
+// a position in the tiles table's key order (zoom, column, TMS row)
+struct TileCur { int64_t z = -1, x = 0, row = 0; };
 struct Lv { uint32_t X0, X1, Y0, Y1; bool wrap; int64_t count; };
 
 Lv level(const Rect& a, int Lz) {
@@ -331,7 +347,7 @@ uint32_t lat2y(double lat, int z) {
 }
 
 // --- text ---------------------------------------------------------------------------
-// control characters (C0, DEL, C1) and invalid UTF-8 removed, trimmed, at most
+// control characters (C0, DEL, C1, the Unicode direction controls) and invalid UTF-8 removed, trimmed, at most
 // max_chars code points (*cut: it was longer)
 std::string clean_text(std::string_view s, size_t max_chars, bool* cut = nullptr) {
     std::string out;
@@ -350,6 +366,11 @@ std::string clean_text(std::string_view s, size_t max_chars, bool* cut = nullptr
         const size_t n = json_utf8_len(s, i);
         if (n == 0) { i++; continue; }
         if (c == 0xC2 && static_cast<unsigned char>(s[i + 1]) <= 0x9F) { i += n; continue; }   // C1
+        if (n == 3 && c == 0xE2) {
+            // the direction controls U+202A - U+202E (E2 80 AA-AE) and U+2066 - U+2069 (E2 81 A6-A9)
+            const unsigned char c1 = static_cast<unsigned char>(s[i + 1]), c2 = static_cast<unsigned char>(s[i + 2]);
+            if ((c1 == 0x80 && c2 >= 0xAA && c2 <= 0xAE) || (c1 == 0x81 && c2 >= 0xA6 && c2 <= 0xA9)) { i += n; continue; }
+        }
         if (chars >= max_chars) { if (cut) *cut = true; break; }
         out.append(s.substr(i, n));
         chars++;
@@ -711,6 +732,13 @@ struct Area {
     bool shown_active = false;   // as in the last broadcast
     int cur_l = -1;              // missing scan: every tile before (cur_l, cur_y) is held
     uint32_t cur_y = 0;
+    // `done` while it is being counted (a set opened without trusted counts, section 10):
+    // levels below count_l are counted, at count_l the rectangles below count_ri, and
+    // of rectangle count_ri the columns below count_x; count_l > r.z = counted
+    int count_l = MAXZ + 1;
+    size_t count_ri = 0;
+    uint32_t count_x = 0;
+    bool counted() const { return count_l > r.z; }
 };
 struct Set {
     std::string id, file, path;
@@ -721,6 +749,8 @@ struct Set {
     int minz = 0, maxz = 0;
     bool light = false;
     int64_t tiles = 0, bytes = 0;
+    bool tiles_known = true;          // false: `tiles` not counted yet (counted by the writer between jobs)
+    TileCur tcur;                     // ... the tiles before this key are counted
     std::vector<Area> areas;
     int64_t fsize = -1, fmtime = 0;   // file sets: the scan's cache key
     bool cls_managed = false;         // the first look: a valid managed file
@@ -738,6 +768,13 @@ std::atomic<uint64_t> g_gen{1};
 std::atomic<bool> g_dirty{false};   // the state changed (broadcast within a second)
 std::atomic<bool> g_started{false};
 
+// its `done` / `tiles` still being counted (section 10; the state's "counting")
+bool set_counting(const Set& s) {
+    if (!s.managed || !s.usable) return false;
+    if (!s.tiles_known) return true;
+    for (const Area& a : s.areas) if (!a.counted()) return true;
+    return false;
+}
 SetP find_locked(std::string_view id) {
     for (auto& s : g_sets) if (s->id == id) return s;
     return nullptr;
@@ -892,15 +929,29 @@ Reply text(int code, std::string body) {
 
 // ======================= writer-thread state (only the writer touches it) =================
 std::map<std::string, std::unique_ptr<Db>> g_wdb;   // set id -> write connection
+// A deletion's tiles, collected in slices by the writer between its jobs: the keys
+// of the deleted area (whole: of the whole file, after a stop in the middle of one -
+// rule 11) are read in key order, a slice at a time, and every key no area covers
+// at that moment goes.
 struct Gc {
     std::string id;
-    uint64_t gen;
-    std::vector<uint64_t> keys;
-    size_t pos = 0;
+    uint64_t gen = 0;
+    bool whole = false;
+    Shape del;                          // the deleted area (not whole)
+    std::map<int64_t, bool> ovl;        // per area id: can it share a tile with `del` (tested once)
+    // the read position: table (0 tiles, 1 kraken_none), then level / rectangle /
+    // column / next TMS row (whole: the last key read, z -1 = none yet)
+    int tbl = 0, l = -1;
+    size_t ri = 0;
+    bool fresh = true;
+    int64_t cx = 0, crow = 0, wz = -1;
+    bool scanned = false;
+    int64_t gone = 0;                   // keys removed
     bool vacuum = false;
     int64_t last_free = -1;   // the free-list size after the last vacuum step (no progress: done)
 };
 std::deque<Gc> g_gc;
+bool g_counting = false;   // (writer) a set still counted: the writer does not wait for jobs
 std::vector<std::string> g_pending_remove;          // files that could not be removed yet (Windows: still open)
 int64_t g_free = 0, g_free_ms = -100000;
 int64_t g_seq = 0;
@@ -977,7 +1028,8 @@ std::string build_body() {
           << ",\"why\":\"" << json_escape(s->why) << "\",\"fmt\":\"" << json_escape(s->usable ? s->fmt : "")
           << "\",\"schema\":\"" << json_escape(s->usable && s->fmt == "pbf" ? s->schema : "")
           << "\",\"min\":" << s->minz << ",\"max\":" << s->maxz << ",\"light\":" << (s->light ? "true" : "false")
-          << ",\"bg\":\"" << json_escape(s->bg) << "\",\"tiles\":" << s->tiles << ",\"bytes\":" << s->bytes << ",\"areas\":[";
+          << ",\"bg\":\"" << json_escape(s->bg) << "\",\"tiles\":" << s->tiles << ",\"bytes\":" << s->bytes
+          << (set_counting(*s) ? ",\"counting\":true" : "") << ",\"areas\":[";
         first = false;
         std::vector<Area*> as;
         for (auto& a : s->areas) as.push_back(&a);
@@ -1161,32 +1213,69 @@ int64_t count_done(Db& d, const Shape& sh) {
     }
     return n;
 }
-// every key of the area the file holds
-bool keys_in(Db& d, const Shape& sh, std::vector<uint64_t>* out) {
-    std::vector<RectL> rs;
-    for (int l = sh.r.zmin; l <= sh.r.z; l++) {
-        level_rects(sh, l, &rs);
-        for (const RectL& q : rs)
-            if (!keys_rect(d, l, q, [&](uint32_t x, uint32_t y) { out->push_back(key_of(l, x, y)); })) return false;
+
+// --- counting in slices (section 10) --------------------------------------------------------
+// Is a key the area covers inside the part of it already counted? (counted in the
+// order level, rectangle of level_rects(), column; a cells level's rectangles are disjoint)
+bool area_key_counted(const Area& a, int L, uint32_t x, uint32_t y) {
+    if (a.counted() || L < a.count_l) return true;
+    if (L > a.count_l) return false;
+    std::vector<RectL> tmp;
+    const std::vector<RectL>* rs = &tmp;
+    if (a.cov) rs = &a.cov->lv[static_cast<size_t>(L - a.r.zmin)];
+    else level_rects(a.shape(), L, &tmp);
+    for (size_t i = 0; i < rs->size(); i++) {
+        const RectL& q = (*rs)[i];
+        if (x < q.x0 || x > q.x1 || y < q.y0 || y > q.y1) continue;
+        return i < a.count_ri || (i == a.count_ri && x < a.count_x);
     }
-    return true;
+    return false;
 }
-bool all_keys(Db& d, std::vector<uint64_t>* out) {
-    for (const char* sql : {"SELECT zoom_level, tile_column, tile_row FROM tiles", "SELECT zoom_level, tile_column, tile_row FROM kraken_none"}) {
-        sqlite3_stmt* s = nullptr;
-        if (sqlite3_prepare_v2(d.db, sql, -1, &s, nullptr) != SQLITE_OK) return false;
-        int rc;
-        while ((rc = sqlite3_step(s)) == SQLITE_ROW) {
-            const int64_t z = sqlite3_column_int64(s, 0), x = sqlite3_column_int64(s, 1), row = sqlite3_column_int64(s, 2);
-            if (z < 0 || z > MAXZ) continue;
-            const int64_t n = int64_t(1) << z;
-            if (x < 0 || x >= n || row < 0 || row >= n) continue;   // nothing a page can ask for: left alone
-            out->push_back(key_of(int(z), uint32_t(x), tms(int(z), uint32_t(row))));
+// Is a key of the tiles table inside the part of it already counted? (key order)
+bool tile_key_counted(const Set& s, int z, uint32_t x, uint32_t y) {
+    if (s.tiles_known) return true;
+    const int64_t row = tms(z, y);
+    if (z != s.tcur.z) return z < s.tcur.z;
+    if (int64_t(x) != s.tcur.x) return int64_t(x) < s.tcur.x;
+    return row < s.tcur.row;
+}
+// a new key held (a tile or a no-tile mark where neither was): each area covering it
+// whose count has passed it gets one more; dtile: the tiles table's change (+1 / -1 / 0)
+struct KeyChange { uint64_t k; bool new_key; int dtile; };
+void key_changed_locked(Set& s, uint64_t k, bool new_key, int dtile) {
+    const int z = key_z(k);
+    const uint32_t x = key_x(k), y = key_y(k);
+    if (new_key)
+        for (auto& a : s.areas)
+            if (a.covers(z, x, y) && area_key_counted(a, z, x, y)) a.done = std::min(a.done + 1, a.total);
+    if (dtile && tile_key_counted(s, z, x, y)) s.tiles = std::max<int64_t>(0, s.tiles + dtile);
+}
+
+// --- can two areas share a tile? (exact: their rectangles level by level) -------------------
+bool shapes_overlap(const Shape& a, const Shape& b) {
+    const int lo = std::max(a.r.zmin, b.r.zmin), hi = std::min(a.r.z, b.r.z);
+    std::vector<RectL> ra, rb;
+    for (int l = lo; l <= hi; l++) {
+        level_rects(a, l, &ra);
+        level_rects(b, l, &rb);
+        if (ra.empty() || rb.empty()) continue;
+        // the boxes first, then b's rectangles sorted by x0 against each of a's
+        auto box = [](const std::vector<RectL>& v) {
+            RectL r = v[0];
+            for (const RectL& q : v) { r.x0 = std::min(r.x0, q.x0); r.x1 = std::max(r.x1, q.x1); r.y0 = std::min(r.y0, q.y0); r.y1 = std::max(r.y1, q.y1); }
+            return r;
+        };
+        const RectL A = box(ra), B = box(rb);
+        if (A.x1 < B.x0 || B.x1 < A.x0 || A.y1 < B.y0 || B.y1 < A.y0) continue;
+        std::sort(rb.begin(), rb.end(), [](const RectL& p, const RectL& q) { return p.x0 < q.x0; });
+        for (const RectL& p : ra) {
+            if (p.x1 < B.x0 || p.x0 > B.x1 || p.y1 < B.y0 || p.y0 > B.y1) continue;
+            const auto end = std::upper_bound(rb.begin(), rb.end(), p.x1, [](uint32_t v, const RectL& q) { return v < q.x0; });
+            for (auto it = rb.begin(); it != end; ++it)
+                if (it->x1 >= p.x0 && it->y1 >= p.y0 && it->y0 <= p.y1) return true;
         }
-        sqlite3_finalize(s);
-        if (rc != SQLITE_DONE) return false;
     }
-    return true;
+    return false;
 }
 
 std::string meta_get_all(Db& d, std::map<std::string, std::string>* m) {
@@ -1321,9 +1410,53 @@ bool managed_tables(Db& d) {
            table_is(d, "kraken_none", "table");
 }
 
+// The counts row (metadata kraken_counts): "1 <change counter> <tiles> <id>:<done>:<total> ...".
+// The change counter is the file header's (offset 24), which SQLite raises by one with
+// every transaction committed in journal_mode=DELETE (the mode a clean stop leaves the
+// file in, and the one another program finds it in): the row names the value its own
+// commit leaves, so a change made while the receiver is stopped is seen.
+int64_t header_counter(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    unsigned char h[28];
+    if (!f || !f.read(reinterpret_cast<char*>(h), 28)) return -1;
+    return (int64_t(h[24]) << 24) | (int64_t(h[25]) << 16) | (int64_t(h[26]) << 8) | int64_t(h[27]);
+}
+std::string counts_text(const Set& s, int64_t counter) {
+    std::string o = "1 " + std::to_string(counter) + " " + std::to_string(s.tiles);
+    for (const Area& a : s.areas) o += " " + std::to_string(a.id) + ":" + std::to_string(a.done) + ":" + std::to_string(a.total);
+    return o;
+}
+// true: the row fits the file's areas (the same ids, in order, and totals) and its
+// counts are taken; false: nothing taken
+bool counts_parse(const std::string& t, int64_t counter, Set* s) {
+    std::istringstream in(t);
+    std::string v;
+    long long tiles = -1, ctr = -1;
+    if (!(in >> v) || v != "1" || !(in >> ctr) || ctr < 0 || ctr != counter || !(in >> tiles) || tiles < 0) return false;
+    std::vector<int64_t> done;
+    for (const Area& a : s->areas) {
+        std::string f;
+        long long id = 0, dn = 0, tot = 0;
+        char c1 = 0, c2 = 0;
+        if (!(in >> f)) return false;
+        std::istringstream fi(f);
+        if (!(fi >> id >> c1 >> dn >> c2 >> tot) || c1 != ':' || c2 != ':' || fi.peek() != EOF) return false;
+        if (id != a.id || tot != a.total || dn < 0 || dn > tot) return false;
+        done.push_back(dn);
+    }
+    if (in >> v) return false;
+    for (size_t i = 0; i < done.size(); i++) s->areas[i].done = done[i];
+    s->tiles = tiles;
+    s->tiles_known = true;
+    return true;
+}
+
 // open a managed file for writing (only after classify() found it managed) and
 // load it into a Set (false: err says why)
 bool open_managed(const std::string& path, Set* s, std::unique_ptr<Db>* out, bool* gc, std::string* err) {
+    // (the header as the file was left: before SQLite opens it; a journal beside it = changed)
+    std::error_code jec;
+    const int64_t counter = fs::exists(path + "-wal", jec) || fs::exists(path + "-journal", jec) ? -1 : header_counter(path);
     auto d = open_db(path, Mode::Write, err);
     if (!d) return false;
     d->limit(WRITE_LIMIT_MS);
@@ -1375,14 +1508,27 @@ bool open_managed(const std::string& path, Set* s, std::unique_ptr<Db>* out, boo
     s->bg = valid_bg(m["kraken_bg"]) ? m["kraken_bg"] : "";
     *gc = m["kraken_gc"] == "1";
     s->areas = std::move(areas);
-    for (auto& a : s->areas) {
-        const int64_t n = count_done(*d, a.shape());
-        if (n < 0) { *err = d->err(); return false; }
-        a.done = std::min(n, a.total);
-    }
+    // the counts: the row a clean stop wrote (its last change to the file) is
+    // trusted and taken out in its own commit before anything else is written -
+    // so it is there only when nothing changed after it; without it every count
+    // starts at 0 and the writer counts between its jobs (count_step)
+    std::string counts;
     {
-        Q q(d->prep("SELECT COUNT(*) FROM tiles"));
-        if (q && sqlite3_step(q.s) == SQLITE_ROW) s->tiles = sqlite3_column_int64(q.s, 0);
+        Q q(d->prep("SELECT value FROM metadata WHERE name='kraken_counts'"));
+        if (!q) { *err = d->err(); return false; }
+        if (sqlite3_step(q.s) == SQLITE_ROW && sqlite3_column_text(q.s, 0))
+            counts.assign(reinterpret_cast<const char*>(sqlite3_column_text(q.s, 0)), static_cast<size_t>(sqlite3_column_bytes(q.s, 0)));
+    }
+    if (!counts.empty() && !(d->exec("BEGIN IMMEDIATE") && meta_del(*d, "kraken_counts") && d->exec("COMMIT"))) {
+        *err = d->err();
+        d->exec("ROLLBACK");
+        return false;
+    }
+    if (!counts_parse(counts, counter, s)) {
+        for (auto& a : s->areas) { a.done = 0; a.count_l = a.r.zmin; a.count_ri = 0; a.count_x = 0; }
+        s->tiles = 0;
+        s->tiles_known = false;
+        s->tcur = TileCur{};
     }
     d->limit(0);
     zooms_locked(*s);
@@ -1803,20 +1949,16 @@ bool scan_folder() {
                 s->name = loaded.name.empty() ? clean_text(fs::path(s->file).stem().string(), 200) : loaded.name;
                 s->attr = loaded.attr; s->fmt = loaded.fmt; s->schema = loaded.schema; s->light = loaded.light; s->bg = loaded.bg;
                 s->areas = std::move(loaded.areas); s->tiles = loaded.tiles; s->minz = loaded.minz; s->maxz = loaded.maxz;
+                s->tiles_known = loaded.tiles_known; s->tcur = loaded.tcur;
                 g_wdb[s->id] = std::move(wconn);
                 if (gc) {
-                    // a deletion that did not finish (rule 11): every key no area covers goes
-                    std::vector<uint64_t> keys, drop;
-                    Db& d = *g_wdb[s->id];
-                    d.limit(WRITE_LIMIT_MS);
-                    if (all_keys(d, &keys))
-                        for (uint64_t k : keys) {
-                            bool cov = false;
-                            for (auto& a : s->areas) if (a.covers(key_z(k), key_x(k), key_y(k))) { cov = true; break; }
-                            if (!cov) drop.push_back(k);
-                        }
-                    d.limit(0);
-                    g_gc.push_back({s->id, s->gen, std::move(drop), 0, false});
+                    // a deletion that did not finish (rule 11): every key no area covers goes,
+                    // read from the whole file in slices
+                    Gc g;
+                    g.id = s->id;
+                    g.gen = s->gen;
+                    g.whole = true;
+                    g_gc.push_back(std::move(g));
                 }
             } else {
                 s->usable = false;
@@ -1945,28 +2087,28 @@ void process_posts(std::vector<Job>& batch) {
         if (wit == g_wdb.end()) { for (Item* it : list) { it->code = 404; it->err = "no such map set"; } continue; }
         Db& d = *wit->second;
         d.limit(WRITE_LIMIT_MS);
-        std::vector<uint64_t> new_keys;
-        int64_t tile_delta = 0;
+        std::vector<KeyChange> changes;
         bool ok = d.exec("BEGIN IMMEDIATE");
         std::string first_fmt;
         int64_t tiles_before = 0;
         bool vector = false;
         {
             std::lock_guard<std::mutex> lk(g_mu);
-            if (SetP s = find_locked(id)) { tiles_before = s->tiles; vector = s->fmt == "pbf"; }
+            if (SetP s = find_locked(id)) { tiles_before = s->tiles_known ? s->tiles : 1; vector = s->fmt == "pbf"; }
         }
         for (Item* it : list) {
             if (!ok) break;
             PostReq& p = *it->p;
             bool had_tile = false, had_none = false;
             if (!store_one(d, p.z, p.x, p.y, p.none, p.body, &had_tile, &had_none)) { ok = false; break; }
+            int dt = 0;
             if (p.none) {
-                if (had_tile) tile_delta--;
+                if (had_tile) dt = -1;
             } else if (!had_tile) {
-                tile_delta++;
+                dt = 1;
                 if (tiles_before == 0 && first_fmt.empty() && !vector) first_fmt = p.fmt;
             }
-            if (!had_tile && !had_none) new_keys.push_back(key_of(p.z, p.x, p.y));
+            changes.push_back({key_of(p.z, p.x, p.y), !had_tile && !had_none, dt});
         }
         if (ok && !first_fmt.empty()) ok = meta_put(d, "format", first_fmt);
         if (ok) ok = d.exec("COMMIT");
@@ -1984,10 +2126,7 @@ void process_posts(std::vector<Job>& batch) {
         std::lock_guard<std::mutex> lk(g_mu);
         SetP s = find_locked(id);
         if (!s) continue;
-        for (uint64_t k : new_keys)
-            for (auto& a : s->areas)
-                if (a.covers(key_z(k), key_x(k), key_y(k))) a.done = std::min(a.done + 1, a.total);
-        s->tiles += tile_delta;
+        for (const KeyChange& c : changes) key_changed_locked(*s, c.k, c.new_key, c.dtile);
         if (!first_fmt.empty()) s->fmt = first_fmt;
         for (Item* it : list) {
             it->code = 204;
@@ -2005,9 +2144,12 @@ void process_posts(std::vector<Job>& batch) {
 }
 
 // the `who` rule (one page saves from a set at a time) and the area of a request:
-// code 0 = taken (who / act_ms set), else the refusal; check(a) may refuse first (400)
+// code 0 = taken (who / act_ms set; take false: only tested), else the refusal;
+// check(a) may refuse first (400); *prev: the area's who / act_ms before
+struct Taken { std::string who; int64_t act_ms = 0, now = 0; };
 template <typename F>
-Reply take_area(const std::string& set, int64_t area_id, const std::string& who, F&& check, SetP* sp, Area* copy) {
+Reply take_area(const std::string& set, int64_t area_id, const std::string& who, F&& check, SetP* sp, Area* copy,
+                bool take = true, Taken* prev = nullptr) {
     std::lock_guard<std::mutex> lk(g_mu);
     SetP s = find_locked(set);
     Area* a = s && s->usable && s->managed ? area_locked(*s, area_id) : nullptr;
@@ -2018,9 +2160,12 @@ Reply take_area(const std::string& set, int64_t area_id, const std::string& who,
     if (Reply r = check(*s, *a); r.code) return r;
     for (const auto& b : s->areas)
         if (now - b.act_ms < ACTIVE_MS && !b.who.empty() && b.who != who) return text(409, "another page is saving from this map set");
-    if (!(now - a->act_ms < ACTIVE_MS)) g_dirty.store(true);
-    a->who = who;
-    a->act_ms = now;
+    if (prev) *prev = Taken{a->who, a->act_ms, now};
+    if (take) {
+        if (!(now - a->act_ms < ACTIVE_MS)) g_dirty.store(true);
+        a->who = who;
+        a->act_ms = now;
+    }
     *sp = s;
     *copy = *a;
     Reply ok;
@@ -2039,13 +2184,17 @@ void process_batch(const std::string& set, int64_t area_id, const std::string& w
     std::vector<Rec> recs;
     SetP s;
     Area a;
+    Taken taken;
     bool vector = false;
-    Reply ref = take_area(set, area_id, who, [&](const Set& st, const Area&) {
+    // the `who` test first; the area is taken (who / act_ms) only when every record
+    // passed and there is room: a refused batch changes nothing
+    auto fmt_check = [&](const Set& st, const Area&) {
         vector = st.fmt == "pbf";
         Reply r;
         r.code = 0;
         return r;
-    }, &s, &a);
+    };
+    Reply ref = take_area(set, area_id, who, fmt_check, &s, &a, false);
     if (ref.code == 404) {
         // (a file set: never written - 403 as for a single post)
         std::lock_guard<std::mutex> lk(g_mu);
@@ -2104,28 +2253,36 @@ void process_batch(const std::string& set, int64_t area_id, const std::string& w
                                   fmt_mb(OFFMAP_FREE_RESERVE) + ")"));
     auto wit = g_wdb.find(set);
     if (wit == g_wdb.end() || !wit->second) return done(text(404, "no such map set"));
+    {
+        Taken prev;
+        SetP s2;
+        Area a2;
+        if (Reply r2 = take_area(set, area_id, who, fmt_check, &s2, &a2, true, &prev); r2.code) return done(std::move(r2));
+        if (s2 != s) return done(text(503, "the store is busy: try again"));
+        taken = prev;
+    }
     Db& d = *wit->second;
     d.limit(WRITE_LIMIT_MS);
-    std::vector<uint64_t> new_keys;
-    int64_t tile_delta = 0;
+    std::vector<KeyChange> changes;
     std::string first_fmt;
     int64_t tiles_before;
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        tiles_before = s->tiles;
+        tiles_before = s->tiles_known ? s->tiles : 1;
     }
     bool ok = d.exec("BEGIN IMMEDIATE");
     for (const Rec& r : recs) {
         if (!ok) break;
         bool had_tile = false, had_none = false;
         if (!store_one(d, r.z, r.x, r.y, r.len == 0, std::string_view(body).substr(r.off, r.len), &had_tile, &had_none)) { ok = false; break; }
+        int dt = 0;
         if (r.len == 0) {
-            if (had_tile) tile_delta--;
+            if (had_tile) dt = -1;
         } else if (!had_tile) {
-            tile_delta++;
+            dt = 1;
             if (tiles_before == 0 && first_fmt.empty() && !vector) first_fmt = r.fmt;
         }
-        if (!had_tile && !had_none) new_keys.push_back(key_of(r.z, r.x, r.y));
+        changes.push_back({key_of(r.z, r.x, r.y), !had_tile && !had_none, dt});
     }
     if (ok && !first_fmt.empty()) ok = meta_put(d, "format", first_fmt);
     if (ok) ok = d.exec("COMMIT");
@@ -2135,6 +2292,15 @@ void process_batch(const std::string& set, int64_t area_id, const std::string& w
         d.exec("ROLLBACK");
         d.limit(0);
         warn_throttled("storing a batch in " + set + " failed: " + e);
+        {
+            // nothing stored: the area as it was before the take
+            std::lock_guard<std::mutex> lk(g_mu);
+            if (SetP cur = find_locked(set); cur && cur == s)
+                if (Area* ap = area_locked(*s, area_id); ap && ap->who == who && ap->act_ms == taken.now) {
+                    ap->who = taken.who;
+                    ap->act_ms = taken.act_ms;
+                }
+        }
         return done(text(full ? 507 : 503, full ? "the drive is full" : "the store is busy: try again"));
     }
     d.limit(0);
@@ -2142,10 +2308,7 @@ void process_batch(const std::string& set, int64_t area_id, const std::string& w
         const int64_t now = steady_ms();
         std::lock_guard<std::mutex> lk(g_mu);
         if (SetP cur = find_locked(set); cur && cur == s) {
-            for (uint64_t k : new_keys)
-                for (auto& ar : s->areas)
-                    if (ar.covers(key_z(k), key_x(k), key_y(k))) ar.done = std::min(ar.done + 1, ar.total);
-            s->tiles += tile_delta;
+            for (const KeyChange& c : changes) key_changed_locked(*s, c.k, c.new_key, c.dtile);
             if (!first_fmt.empty()) s->fmt = first_fmt;
             if (Area* ap = area_locked(*s, area_id)) ap->act_ms = now;
             s->last_write_ms = now;
@@ -2157,27 +2320,114 @@ void process_batch(const std::string& set, int64_t area_id, const std::string& w
     done(std::move(r));
 }
 
-// --- deletion in chunks (writer) --------------------------------------------------------
+// --- deletion in slices (writer) --------------------------------------------------------
+// Up to `want` keys of table t from the job's read position (advanced past them);
+// false: a statement failed (the position is where it was before it)
+// (Db::prep caches a statement by the text's address: string literals only)
+#define GC_WHOLE_SQL(T) "SELECT zoom_level, tile_column, tile_row FROM " T \
+    " WHERE (zoom_level, tile_column, tile_row) > (?1, ?2, ?3) ORDER BY zoom_level, tile_column, tile_row LIMIT ?4"
+#define GC_COL_SQL(T) "SELECT tile_column, tile_row FROM " T \
+    " WHERE zoom_level=?1 AND tile_column=?2 AND tile_row BETWEEN ?3 AND ?4 ORDER BY tile_row LIMIT ?5"
+#define GC_RANGE_SQL(T) "SELECT tile_column, tile_row FROM " T \
+    " WHERE zoom_level=?1 AND (tile_column, tile_row) >= (?2, ?3) AND tile_column <= ?4" \
+    " AND tile_row BETWEEN ?5 AND ?6 ORDER BY tile_column, tile_row LIMIT ?7"
+const char* const GC_WHOLE[2] = {GC_WHOLE_SQL("tiles"), GC_WHOLE_SQL("kraken_none")};
+const char* const GC_COL[2] = {GC_COL_SQL("tiles"), GC_COL_SQL("kraken_none")};
+const char* const GC_RANGE[2] = {GC_RANGE_SQL("tiles"), GC_RANGE_SQL("kraken_none")};
+#undef GC_WHOLE_SQL
+#undef GC_COL_SQL
+#undef GC_RANGE_SQL
+bool gc_read(Db& d, Gc& g, size_t want, int64_t until, std::vector<uint64_t>* out) {
+    if (g.whole) {
+        Q q(d.prep(GC_WHOLE[g.tbl]));
+        if (!q) return false;
+        sqlite3_bind_int64(q.s, 1, g.wz); sqlite3_bind_int64(q.s, 2, g.cx); sqlite3_bind_int64(q.s, 3, g.crow);
+        sqlite3_bind_int64(q.s, 4, static_cast<int64_t>(want));
+        size_t n = 0;
+        int rc;
+        while ((rc = sqlite3_step(q.s)) == SQLITE_ROW) {
+            n++;
+            const int64_t z = sqlite3_column_int64(q.s, 0), x = sqlite3_column_int64(q.s, 1), row = sqlite3_column_int64(q.s, 2);
+            g.wz = z; g.cx = x; g.crow = row;
+            if (z < 0 || z > MAXZ) continue;
+            const int64_t m = int64_t(1) << z;
+            if (x < 0 || x >= m || row < 0 || row >= m) continue;   // nothing a page can ask for: left alone
+            out->push_back(key_of(int(z), uint32_t(x), tms(int(z), uint32_t(row))));
+        }
+        if (rc != SQLITE_DONE) return false;
+        if (n < want) { g.tbl++; g.wz = -1; g.cx = 0; g.crow = 0; }
+        return true;
+    }
+    std::vector<RectL> rs;
+    // (one statement at least, however late the slice starts: every slice makes progress)
+    for (bool first = true; out->size() < want && g.tbl < 2 && (first || steady_ms() < until);) {
+        if (g.l < g.del.r.zmin) g.l = g.del.r.zmin;
+        if (g.l > g.del.r.z) { g.tbl++; g.l = g.del.r.zmin; g.ri = 0; g.fresh = true; continue; }
+        level_rects(g.del, g.l, &rs);
+        if (g.ri >= rs.size()) { g.l++; g.ri = 0; g.fresh = true; continue; }
+        const RectL& r = rs[g.ri];
+        const int64_t r0 = tms(g.l, r.y1), r1 = tms(g.l, r.y0);
+        if (g.fresh) { g.cx = r.x0; g.crow = r0; g.fresh = false; }
+        if (g.cx > int64_t(r.x1)) { g.ri++; g.fresh = true; continue; }
+        first = false;
+        const int64_t lim = static_cast<int64_t>(want - out->size());
+        int64_t n = 0, lc = g.cx, lr = g.crow - 1;
+        int rc;
+        const int L = g.l;
+        if (by_column(r, L)) {
+            Q q(d.prep(GC_COL[g.tbl]));
+            if (!q) return false;
+            sqlite3_bind_int(q.s, 1, L); sqlite3_bind_int64(q.s, 2, g.cx); sqlite3_bind_int64(q.s, 3, g.crow);
+            sqlite3_bind_int64(q.s, 4, r1); sqlite3_bind_int64(q.s, 5, lim);
+            while ((rc = sqlite3_step(q.s)) == SQLITE_ROW) {
+                n++;
+                lr = sqlite3_column_int64(q.s, 1);
+                out->push_back(key_of(L, uint32_t(g.cx), tms(L, uint32_t(lr))));
+            }
+            if (rc != SQLITE_DONE) return false;
+            if (n < lim) { g.cx++; g.crow = r0; }
+            else g.crow = lr + 1;
+        } else {
+            Q q(d.prep(GC_RANGE[g.tbl]));
+            if (!q) return false;
+            sqlite3_bind_int(q.s, 1, L); sqlite3_bind_int64(q.s, 2, g.cx); sqlite3_bind_int64(q.s, 3, g.crow);
+            sqlite3_bind_int64(q.s, 4, r.x1); sqlite3_bind_int64(q.s, 5, r0); sqlite3_bind_int64(q.s, 6, r1);
+            sqlite3_bind_int64(q.s, 7, lim);
+            while ((rc = sqlite3_step(q.s)) == SQLITE_ROW) {
+                n++;
+                lc = sqlite3_column_int64(q.s, 0);
+                lr = sqlite3_column_int64(q.s, 1);
+                out->push_back(key_of(L, uint32_t(lc), tms(L, uint32_t(lr))));
+            }
+            if (rc != SQLITE_DONE) return false;
+            if (n < lim) { g.cx = int64_t(r.x1) + 1; }
+            else { g.cx = lc; g.crow = lr + 1; }
+        }
+    }
+    return true;
+}
+
 void gc_step() {
     if (g_gc.empty()) return;
     Gc& g = g_gc.front();
-    std::vector<Shape> rects;
+    std::vector<std::pair<int64_t, Shape>> cur;
     bool alive = false;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         SetP s = find_locked(g.id);
         if (s && s->gen == g.gen && s->managed) {
             alive = true;
-            for (auto& a : s->areas) rects.push_back(a.shape());
+            for (auto& a : s->areas) cur.push_back({a.id, a.shape()});
         }
     }
     auto wit = g_wdb.find(g.id);
     if (!alive || wit == g_wdb.end()) { g_gc.pop_front(); return; }
     Db& d = *wit->second;
-    d.limit(WRITE_LIMIT_MS);
+    const int64_t until = steady_ms() + GC_SLICE_MS;
     if (g.vacuum) {
         // the freed pages back to the drive, a few thousand at a time; ends when
         // nothing is left or a step freed nothing (a file without auto_vacuum)
+        d.limit(WRITE_LIMIT_MS);
         d.exec("PRAGMA incremental_vacuum(2000)");
         int64_t fl = 0;
         {
@@ -2191,52 +2441,188 @@ void gc_step() {
         else g_dirty.store(true);
         return;
     }
-    const size_t end = std::min(g.keys.size(), g.pos + GC_CHUNK);
+    // the areas that can share a tile with the deleted one: each tested once (an
+    // area added meanwhile when first seen), a slice's time at most; only these
+    // are tested against the keys
+    std::vector<Shape> test;
+    bool tested = false;
+    for (auto& [id, sh] : cur) {
+        if (g.whole) { test.push_back(sh); continue; }
+        auto it = g.ovl.find(id);
+        if (it == g.ovl.end()) {
+            if (tested && steady_ms() >= until) { g_dirty.store(true); return; }   // (the rest next slice; one at least)
+            tested = true;
+            it = g.ovl.emplace(id, shapes_overlap(g.del, sh)).first;
+        }
+        if (it->second) test.push_back(sh);
+    }
+    d.limit(WRITE_LIMIT_MS);
     bool ok = d.exec("BEGIN IMMEDIATE");
-    int64_t tiles_gone = 0;
-    for (size_t i = g.pos; ok && i < end; i++) {
-        const uint64_t k = g.keys[i];
+    const Gc saved = g;   // (the read position goes back if the slice fails)
+    std::vector<uint64_t> keys, gone_tiles;
+    if (ok) ok = gc_read(d, g, GC_CHUNK, until, &keys);
+    int64_t gone = 0;
+    for (size_t i = 0; ok && i < keys.size(); i++) {
+        const uint64_t k = keys[i];
         const int z = key_z(k);
         const uint32_t x = key_x(k), y = key_y(k);
         bool cov = false;
-        for (const Shape& r : rects) if (covers(r, z, x, y)) { cov = true; break; }
-        if (cov) continue;   // an area added meanwhile covers it: it stays
+        for (const Shape& r : test) if (covers(r, z, x, y)) { cov = true; break; }
+        if (cov) continue;   // an area covers it (one added meanwhile too): it stays
+        bool any = false;
         for (const char* sql : {"DELETE FROM tiles WHERE zoom_level=?1 AND tile_column=?2 AND tile_row=?3",
                                 "DELETE FROM kraken_none WHERE zoom_level=?1 AND tile_column=?2 AND tile_row=?3"}) {
             Q q(d.prep(sql));
             if (!q) { ok = false; break; }
             sqlite3_bind_int(q.s, 1, z); sqlite3_bind_int64(q.s, 2, x); sqlite3_bind_int64(q.s, 3, tms(z, y));
             if (sqlite3_step(q.s) != SQLITE_DONE) { ok = false; break; }
-            if (sql[12] == 't') tiles_gone += sqlite3_changes(d.db);
+            if (sqlite3_changes(d.db) > 0) {
+                any = true;
+                if (sql[12] == 't') gone_tiles.push_back(k);
+            }
         }
+        if (any) gone++;
     }
-    const bool last = end == g.keys.size();
+    const bool last = ok && g.tbl >= 2;
     // kraken_gc ("may hold tiles no area covers") is set in the transaction that
-    // removes an area row and cleared only with the last chunk of the last
+    // removes an area row and cleared only with the last slice of the last
     // deletion queued for this file (rule 11: several deletions, one flag)
     bool others = false;
     for (const Gc& o : g_gc)
-        if (&o != &g && o.id == g.id && !o.vacuum && o.pos < o.keys.size()) others = true;
+        if (&o != &g && o.id == g.id && !o.vacuum && !o.scanned) others = true;
     if (ok && last && !others) ok = meta_del(d, "kraken_gc");
     if (ok) ok = d.exec("COMMIT");
     if (!ok) {
         warn_throttled("deleting tiles of " + g.id + " failed: " + d.err() + " - tried again");
         d.exec("ROLLBACK");
         d.limit(0);
+        g = saved;
         return;
     }
     d.limit(0);
-    g.pos = end;
+    g.gone += gone;
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        if (SetP s = find_locked(g.id)) {
-            s->tiles = std::max<int64_t>(0, s->tiles - tiles_gone);
-            s->last_write_ms = steady_ms();
-            s->ckpt_due = true;
+        if (SetP s = find_locked(g.id); s && s->gen == g.gen) {
+            for (uint64_t k : gone_tiles) key_changed_locked(*s, k, false, -1);
+            if (!gone_tiles.empty() || last) {
+                s->last_write_ms = steady_ms();
+                s->ckpt_due = true;
+            }
         }
     }
     g_dirty.store(true);
-    if (last) g.vacuum = true;
+    if (last) {
+        g.scanned = true;
+        g.vacuum = true;
+        int64_t n_ovl = 0;
+        for (auto& [id, o] : g.ovl) n_ovl += o;
+        std::cout << "Offline maps: " << L(g.id) << ": " << (g.whole ? "tiles no area covers" : "the deleted area's tiles")
+                  << " removed (" << g.gone << " tiles" << (g.whole ? "" : ", " + std::to_string(n_ovl) + " other areas overlap it") << ")"
+                  << std::endl;
+    }
+}
+
+// --- counting in slices (writer; section 10) ---------------------------------------------------
+// The first set (in list order) with something not counted: its areas' `done` by
+// 64-column chunks, then its `tiles` by COUNT_STEP keys in key order, a slice's time
+// at most. A failed statement is tried again at the next slice (warned, throttled);
+// the set stays usable throughout. false: nothing to count.
+bool count_step() {
+    SetP s;
+    int64_t aid = -1;
+    Shape sh;
+    int l = 0;
+    size_t ri = 0;
+    uint32_t x = 0;
+    TileCur tc;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (auto& c : g_sets) {
+            if (!set_counting(*c) || !g_wdb.count(c->id)) continue;
+            s = c;
+            for (auto& a : c->areas)
+                if (!a.counted()) { aid = a.id; sh = a.shape(); l = a.count_l; ri = a.count_ri; x = a.count_x; break; }
+            tc = c->tcur;
+            break;
+        }
+    }
+    if (!s) return false;
+    Db& d = *g_wdb[s->id];
+    const int64_t until = steady_ms() + COUNT_SLICE_MS;
+    std::vector<RectL> rs;
+    bool failed = false;
+    for (bool first = true; (first || steady_ms() < until) && !failed; first = false) {   // (one step at least)
+        if (aid >= 0) {
+            int64_t n = 0;
+            if (l > sh.r.z) break;   // (just counted: the next slice takes the next one)
+            level_rects(sh, l, &rs);
+            if (ri >= rs.size()) { l++; ri = 0; x = 0; }
+            else {
+                const RectL& q = rs[ri];
+                const uint32_t x0 = std::max(x, q.x0);
+                const uint32_t x1 = static_cast<uint32_t>(std::min<int64_t>(int64_t(x0) + COUNT_COLS - 1, q.x1));
+                d.limit(SCAN_LIMIT_MS);
+                n = count_rect(d, l, RectL{x0, x1, q.y0, q.y1});
+                d.limit(0);
+                if (n < 0) { failed = true; break; }
+                if (x1 >= q.x1) { ri++; x = 0; }
+                else x = x1 + 1;
+                if (ri >= rs.size()) { l++; ri = 0; x = 0; }   // (the level done: the cursor at the next one)
+            }
+            std::lock_guard<std::mutex> lk(g_mu);
+            if (find_locked(s->id) != s) return true;
+            Area* a = area_locked(*s, aid);
+            if (!a) return true;   // deleted meanwhile
+            a->done = std::min(a->done + n, a->total);
+            a->count_l = l > sh.r.z ? MAXZ + 1 : l;
+            a->count_ri = ri;
+            a->count_x = x;
+            g_dirty.store(true);
+            if (a->counted()) break;
+            continue;
+        }
+        // the tiles table: the key COUNT_STEP keys on, or the rest
+        int64_t n = -1;
+        TileCur next = tc;
+        bool end = false;
+        d.limit(SCAN_LIMIT_MS);
+        {
+            Q q(d.prep("SELECT zoom_level, tile_column, tile_row FROM tiles WHERE (zoom_level, tile_column, tile_row) >= (?1, ?2, ?3)"
+                       " ORDER BY zoom_level, tile_column, tile_row LIMIT 1 OFFSET ?4"));
+            if (q) {
+                sqlite3_bind_int64(q.s, 1, tc.z); sqlite3_bind_int64(q.s, 2, tc.x); sqlite3_bind_int64(q.s, 3, tc.row);
+                sqlite3_bind_int64(q.s, 4, COUNT_STEP);
+                const int rc = sqlite3_step(q.s);
+                if (rc == SQLITE_ROW) {
+                    n = COUNT_STEP;
+                    next = TileCur{sqlite3_column_int64(q.s, 0), sqlite3_column_int64(q.s, 1), sqlite3_column_int64(q.s, 2)};
+                } else if (rc == SQLITE_DONE) end = true;
+            }
+        }
+        if (end) {
+            Q q(d.prep("SELECT COUNT(*) FROM tiles WHERE (zoom_level, tile_column, tile_row) >= (?1, ?2, ?3)"));
+            if (q) {
+                sqlite3_bind_int64(q.s, 1, tc.z); sqlite3_bind_int64(q.s, 2, tc.x); sqlite3_bind_int64(q.s, 3, tc.row);
+                if (sqlite3_step(q.s) == SQLITE_ROW) n = sqlite3_column_int64(q.s, 0);
+            }
+        }
+        d.limit(0);
+        if (n < 0) { failed = true; break; }
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (find_locked(s->id) != s) return true;
+        s->tiles += n;
+        g_dirty.store(true);
+        if (end) { s->tiles_known = true; break; }
+        s->tcur = tc = next;
+    }
+    if (failed) warn_throttled("counting the tiles of " + s->id + " failed: " + d.err() + " - tried again");
+    else {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (find_locked(s->id) == s && !set_counting(*s))
+            std::cout << "Offline maps: " << L(s->id) << " counted (" << s->tiles << " tiles)" << std::endl;
+    }
+    return true;
 }
 
 // --- commands (writer) --------------------------------------------------------------------
@@ -2441,25 +2827,20 @@ void cmd_del(Ack ack, bool whole) {
     if (wit == g_wdb.end() || !wit->second) return answer(ack, "the map's file is not open");
     Db& d = *wit->second;
     d.limit(WRITE_LIMIT_MS);
-    std::vector<Shape> rest;
     std::vector<Rect> rest_r;
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        for (auto& a : s->areas) if (a.id != area.id) { rest.push_back(a.shape()); rest_r.push_back(a.r); }
+        for (auto& a : s->areas) if (a.id != area.id) rest_r.push_back(a.r);
     }
-    std::vector<uint64_t> keys, drop;
-    bool ok = d.exec("BEGIN IMMEDIATE") && keys_in(d, area.shape(), &keys);
+    // the row and the mark only: the area's tiles are collected afterwards, in slices
+    // (gc_step), tested against the areas that can overlap it - they stay served until then
+    bool ok = d.exec("BEGIN IMMEDIATE");
     if (ok) {
         Q q(d.prep("DELETE FROM kraken_areas WHERE id=?1"));
         ok = (bool)q;
         if (ok) { sqlite3_bind_int64(q.s, 1, area.id); ok = sqlite3_step(q.s) == SQLITE_DONE; }
     }
-    for (uint64_t k : keys) {
-        bool cov = false;
-        for (const Shape& r : rest) if (covers(r, key_z(k), key_x(k), key_y(k))) { cov = true; break; }
-        if (!cov) drop.push_back(k);
-    }
-    if (ok && !drop.empty()) ok = meta_put(d, "kraken_gc", "1");
+    if (ok) ok = meta_put(d, "kraken_gc", "1");
     if (ok) ok = meta_extent(d, rest_r);
     if (ok) ok = d.exec("COMMIT");
     if (!ok) {
@@ -2475,8 +2856,12 @@ void cmd_del(Ack ack, bool whole) {
                        s->areas.end());
         zooms_locked(*s);
     }
-    std::cout << "Offline maps: " << L(s->id) << ": area " << area.id << " deleted (" << drop.size() << " tiles to remove)" << std::endl;
-    if (!drop.empty()) g_gc.push_back({s->id, s->gen, std::move(drop), 0, false});
+    std::cout << "Offline maps: " << L(s->id) << ": area " << area.id << " deleted (its tiles are removed in the background)" << std::endl;
+    Gc g;
+    g.id = s->id;
+    g.gen = s->gen;
+    g.del = area.shape();
+    g_gc.push_back(std::move(g));
     answer(ack);
 }
 
@@ -2560,7 +2945,7 @@ void writer_main() {
         {
             std::unique_lock<std::mutex> lk(g_qmu);
             if (g_q.empty() && !g_stop)
-                g_qcv.wait_for(lk, std::chrono::milliseconds(g_gc.empty() ? 200 : 0), [] { return !g_q.empty() || g_stop; });
+                g_qcv.wait_for(lk, std::chrono::milliseconds(g_gc.empty() && !g_counting ? 200 : 0), [] { return !g_q.empty() || g_stop; });
             if (g_q.empty() && g_stop) break;
             if (!g_q.empty()) {
                 if (g_q.front().post) {
@@ -2584,6 +2969,7 @@ void writer_main() {
                 else batch[0].fn();
             }
             gc_step();
+            g_counting = count_step();
             const int64_t now = steady_ms();
             if (now - last_hk >= 100) { housekeeping(); last_hk = now; }
         } catch (const std::exception& e) {
@@ -2593,12 +2979,39 @@ void writer_main() {
         }
     }
     if (g_dirty.load()) publish(nullptr);
-    // a clean stop: every file back to journal_mode=DELETE (no -wal / -shm needed by a copy)
+    // a clean stop: every file back to journal_mode=DELETE (no -wal / -shm needed by a
+    // copy), then the counts row of a set fully counted, as the file's last change (section 10; open_managed takes it out before any write)
     for (auto& [id, d] : g_wdb) {
         if (!d || !d->db) continue;
         d->limit(WRITE_LIMIT_MS);
         sqlite3_wal_checkpoint_v2(d->db, nullptr, SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr);
-        d->exec("PRAGMA journal_mode=DELETE");
+        bool del_mode = false;
+        {
+            Q q(d->prep("PRAGMA journal_mode=DELETE"));
+            del_mode = q && sqlite3_step(q.s) == SQLITE_ROW && sqlite3_column_text(q.s, 0) &&
+                       std::string(reinterpret_cast<const char*>(sqlite3_column_text(q.s, 0))) == "delete";
+        }
+        Set tmp;
+        bool eligible = false;
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            // (a deletion still collecting is fine: its kraken_gc mark stays, and the pass
+            // after the start subtracts what it removes from these counts)
+            SetP s = find_locked(id);
+            if (s && s->managed && s->usable && !set_counting(*s)) {
+                eligible = true;
+                tmp.path = s->path; tmp.tiles = s->tiles; tmp.areas = s->areas;
+            }
+        }
+        const int64_t c0 = eligible && del_mode ? header_counter(tmp.path) : -1;
+        if (c0 >= 0) {
+            const std::string path = tmp.path;
+            const std::string row = counts_text(tmp, (c0 + 1) & 0xFFFFFFFF);
+            if (d->exec("BEGIN IMMEDIATE") && meta_put(*d, "kraken_counts", row) && d->exec("COMMIT")) {
+                // (the counter as SQLite left it: else the row is taken out again)
+                if (header_counter(path) != ((c0 + 1) & 0xFFFFFFFF)) meta_del(*d, "kraken_counts");
+            } else d->exec("ROLLBACK");
+        }
         d->close();
     }
     g_wdb.clear();
@@ -2706,6 +3119,64 @@ void missing_cells(Db& d, const Shape& sh, int cur_l, uint32_t cur_y, int max, s
     }
 }
 
+// ... and for a rectangle area, in the same order: the rows of a level a chunk at a
+// time (its held keys into a bitmap of the chunk's rows x the level's columns), the
+// first chunk 65,536 tiles, each next one twice the last up to 1,048,576 - so a request
+// costs what its `max` needs and holds one chunk's bitmap (128 kB at most; a row of a
+// level wider than that is one chunk of one row)
+void missing_rect(Db& d, const Rect& r, int cur_l, uint32_t cur_y, int max, std::string* out, int* n, int* new_l, uint32_t* new_y,
+                  bool* failed) {
+    bool complete_prefix = true;
+    std::vector<uint8_t> bits;
+    int64_t budget = int64_t(1) << 16;
+    for (int l = cur_l; l <= r.z && *n < max && !*failed; l++) {
+        const Lv v = level(r, l);
+        const uint32_t ys = l == cur_l ? std::max(cur_y, v.Y0) : v.Y0;
+        if (ys > v.Y1) { if (complete_prefix) { *new_l = l + 1; *new_y = 0; } continue; }
+        uint32_t c[2][2];
+        const int nc = col_ranges(v, l, c);
+        int64_t W = 0;
+        for (int i = 0; i < nc; i++) W += int64_t(c[i][1]) - c[i][0] + 1;
+        for (int64_t ya = ys; ya <= int64_t(v.Y1) && *n < max && !*failed;) {
+            const int64_t rows = std::max<int64_t>(1, budget / W);
+            const int64_t yb = std::min<int64_t>(v.Y1, ya + rows - 1);
+            budget = std::min<int64_t>(budget * 2, int64_t(1) << 20);
+            const int64_t H = yb - ya + 1;
+            bits.assign(static_cast<size_t>((W * H + 7) / 8), 0);
+            // a column's bit offset: its place in the (one or two) column ranges
+            int64_t base = 0;
+            for (int i = 0; i < nc && !*failed; i++) {
+                const RectL q{c[i][0], c[i][1], uint32_t(ya), uint32_t(yb)};
+                const int64_t b0 = base;
+                if (!keys_rect(d, l, q, [&](uint32_t x, uint32_t y) {
+                        const int64_t k = (int64_t(y) - ya) * W + b0 + (int64_t(x) - q.x0);
+                        bits[static_cast<size_t>(k >> 3)] |= uint8_t(1u << (k & 7));
+                    }))
+                    *failed = true;
+                base += int64_t(c[i][1]) - c[i][0] + 1;
+            }
+            if (*failed) break;
+            for (int64_t y = ya; y <= yb && *n < max; y++) {
+                bool row_full = true;
+                int64_t col = 0;
+                for (int i = 0; i < nc && *n < max; i++)
+                    for (uint64_t x = c[i][0]; x <= c[i][1] && *n < max; x++, col++) {
+                        const int64_t k = (y - ya) * W + col;
+                        if ((bits[static_cast<size_t>(k >> 3)] >> (k & 7)) & 1) continue;
+                        row_full = false;
+                        *out += (*n ? ",[" : "[") + std::to_string(l) + "," + std::to_string(x) + "," + std::to_string(y) + "]";
+                        (*n)++;
+                    }
+                if (complete_prefix && row_full) { *new_l = l; *new_y = uint32_t(y + 1); }
+                else complete_prefix = false;
+            }
+            ya = yb + 1;
+        }
+        if (complete_prefix && !*failed && *n < max) { *new_l = l + 1; *new_y = 0; }
+    }
+    std::vector<uint8_t>().swap(bits);
+}
+
 void do_missing_block(const std::string& set, int64_t area_id, const std::string& who, int L, uint32_t bx, uint32_t by,
                       const Done& done) {
     SetP s;
@@ -2810,45 +3281,11 @@ void do_missing(const std::string& set, int64_t area_id, int max, const std::str
     if (!d) return done(text(503, "the store is busy: try again"));
     d->limit(SCAN_LIMIT_MS);
     int n = 0;
-    bool failed = false, complete_prefix = true;
+    bool failed = false;
     int new_l = cur_l;
     uint32_t new_y = cur_y;
-    std::unordered_set<uint64_t> have;
-    if (cov) {   // a cells area: block by block, in the same order (level, row, column)
-        missing_cells(*d, Shape{r, cov}, cur_l, cur_y, max, &out, &n, &new_l, &new_y, &failed);
-        cur_l = r.z + 1;   // (the loop below is the rectangle's)
-    }
-    for (int l = cur_l; l <= r.z && n < max && !failed; l++) {
-        const Lv v = level(r, l);
-        const uint32_t ys = l == cur_l ? std::max(cur_y, v.Y0) : v.Y0;
-        if (ys > v.Y1) { if (complete_prefix) { new_l = l + 1; new_y = 0; } continue; }
-        have.clear();
-        uint32_t c[2][2];
-        const int nc = col_ranges(v, l, c);
-        for (int i = 0; i < nc && !failed; i++) {
-            Q q(d->prep(SQL_KEYS));
-            if (!q) { failed = true; break; }
-            bind5(q.s, l, c[i][0], c[i][1], tms(l, v.Y1), tms(l, ys));
-            int rc;
-            while ((rc = sqlite3_step(q.s)) == SQLITE_ROW)
-                have.insert((uint64_t(sqlite3_column_int64(q.s, 0)) << 32) | uint64_t(tms(l, uint32_t(sqlite3_column_int64(q.s, 1)))));
-            if (rc != SQLITE_DONE) failed = true;
-        }
-        if (failed) break;
-        for (uint32_t y = ys; y <= v.Y1 && n < max; y++) {
-            bool row_full = true;
-            for (int i = 0; i < nc && n < max; i++)
-                for (uint64_t x = c[i][0]; x <= c[i][1] && n < max; x++) {
-                    if (have.count((x << 32) | y)) continue;
-                    row_full = false;
-                    out += (n ? ",[" : "[") + std::to_string(l) + "," + std::to_string(x) + "," + std::to_string(y) + "]";
-                    n++;
-                }
-            if (complete_prefix && row_full) { new_l = l; new_y = y + 1; }
-            else complete_prefix = false;
-        }
-        if (complete_prefix) { new_l = l + 1; new_y = 0; }
-    }
+    if (cov) missing_cells(*d, Shape{r, cov}, cur_l, cur_y, max, &out, &n, &new_l, &new_y, &failed);   // (level, row, column)
+    else missing_rect(*d, r, cur_l, cur_y, max, &out, &n, &new_l, &new_y, &failed);
     d->limit(0);
     pool_put(set, gen, std::move(d));
     if (failed) return done(text(503, "the store is busy: try again"));

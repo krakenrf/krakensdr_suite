@@ -37,7 +37,7 @@ constexpr int64_t OFFMAP_MAX_BATCH_BYTES = 16 * 1024 * 1024;
 constexpr int OFFMAP_MAX_BATCH_RECORDS = 4096;
 constexpr int64_t OFFMAP_MAX_TILE_BYTES = 2 * 1024 * 1024;     // one tile's bytes
 constexpr int64_t OFFMAP_FREE_RESERVE = 512LL * 1024 * 1024;   // kept free on the drive
-constexpr int OFFMAP_MAX_SETS = 32;                            // (32 x 64 areas: a state message well under 1 MiB)
+constexpr int OFFMAP_MAX_SETS = 32;                            // (32 x 64 areas: a state message of 1.9 MB at worst - STATE_MAX_BYTES)
 constexpr int OFFMAP_MAX_AREAS = 64;                           // per set
 
 constexpr uint32_t TCP_MAGIC = 0x4D434851; // 'MCHQ'
