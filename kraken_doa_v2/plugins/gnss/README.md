@@ -737,7 +737,9 @@ talkers the satellites are `C07`, `C19` ...
 - **B-CNAV1** (`nav_bcnav1.cpp`): frame sync on subframe 1 (this satellite's
   PRN word BCH(21,6) + the SOH word BCH(51,8), both polarities), the frame
   (1800 symbols, 18 s) through the 36 x 48 de-interleaver, the GF(64) LDPC
-  codes of subframes 2 / 3 and CRC-24Q (`ldpc.hpp`); time = BDT WN / HOW
+  codes of subframes 2 / 3 and CRC-24Q (`ldpc.hpp`; decoded a few LDPC
+  iterations per 10 ms step, one satellite's frame at a time, so a frame
+  that won't decode never stalls the receiver); time = BDT WN / HOW
   (subframe 2) + SOH x 18 s, BDT = GPS time - 14 s (BDT week 0 = GPS week
   1356); subframe 2 (every frame) = the whole ephemeris (CNAV-type: A_ref + dA,
   A-dot, dn0, dn0-dot ...), clock and group delays (the pilot's TGD_B1Cp is

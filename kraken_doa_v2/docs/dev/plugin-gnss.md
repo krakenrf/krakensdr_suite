@@ -352,11 +352,43 @@ to the other files in this folder (index: `README.md` here, or the table in
   s) - the B-CNAV1 frame's GF(64) LDPC decodes in one go (nav_bcnav1.cpp
   frame(): up to three bcnav1_decode tries of 50 iterations; a failed try
   runs all 50), two in one step at 312.85 s: ~0.5 s on a Pi, the Pi's stall
-  class at 463 s. Not changed here: the decode belongs on a worker thread
-  (its frame's symbols copied, the result applied at a later epoch) or
-  sliced by iterations over epochs; the searches sliced by blocks (acq.cpp
-  search: the K blocks' non-coherent sums kept across steps, the metric
-  over the whole grid at the end).
+  class at 463 s. The B-CNAV1 decode is now sliced (2026-12-16, below);
+  the searches are not yet - they belong sliced by blocks (acq.cpp search:
+  the K blocks' non-coherent sums kept across steps, the metric over the
+  whole grid at the end).
+  B-CNAV1 decode budget (2026-12-16): `LdpcGf64::begin` / `resume` run the
+  same FFT-BP in slices (its messages kept in `LdpcGf64::Run`),
+  `bcnav1_begin` / `bcnav1_resume` subframe 2 then 3; nav_bcnav1 queues
+  each frame to decode (`jobs_`) and runs at most B1C_SLICE 8 iterations a
+  receiver step, one B1C satellite a step (`B1cTurn`, a NavCtx state: two
+  frames ending in the same step decode one after the other), its other
+  polarity / its tail flipped as the next tries. Why no iteration cap or
+  stall rule: frames that decode need 0-5 iterations on the roof captures
+  (the 20-minute and the key-window taps: 238 + 225 converged subframes,
+  231 + 210 at 0), but up to 48 near the threshold (bcnav1_encode through
+  AWGN, 300 frames per Es/N0: at -2.5 dB 184 decode, their longest run
+  without a new low of unsatisfied checks 30 iterations; a cap of 20 + a
+  stall of 4 lost 33 of 173 subframes 2 at -2 dB, 50 + 12 lost 6 of 184
+  frames at -2.5 dB) -
+  every frame that decoded before must still decode, so the 50 stay and
+  are spread instead. Proof of equality: 400 AWGN frames (Es/N0 -3..+1 dB,
+  a quarter with 50-300 erased symbols): one call, slices of 1 / 3 / 10
+  iterations and the code before give the same ok / iterations / bits (0
+  differences of 1200). Measured with a per-call trace (B1CTRY, this desktop
+  at load 30-50): the decode's longest call on the sample path 223 / 172 ms
+  before (20-minute / key-window tap; 3 + 3 over 30 ms) -> 13.7 / 11.6 ms
+  (none over 15 ms; a slice ~4.7 ms); B-CNAV1 subframes per satellite equal
+  (C13 122, C37 116; C29 114, C30 111), first ephemeris equal (C30 76.69 s
+  vs 76.68). gnss-b1c-sky, gnss-b1c-spoofer, L1-spoof-B1C (4 variants):
+  the gate rows / verdict times / fixes as before, subframes per satellite
+  equal, first ephemerides at most 0.15 s later (frames ending in the same
+  step now decode one per step: the sky's six at 30.07-30.12 s). Selftest
+  `ldpc_slices` (40 frames, slices of 1 / 3 / 8 / 10): the same results as
+  one call, no call over its slice, every clean frame at >= -1 dB decoded
+  as sent; mutants - no max_iter in resume, iterations counted per call,
+  the messages restarted each call, subframe 3 cut short, no budget carried
+  from subframe 2 to 3 - all FAIL. The CNAV-2 (L1C) LDPC is binary
+  min-sum: a failed try 1.8-5.0 ms, a decoded one <= 0.4 ms - left as it is.
   Untold sample slip (2026-12-16): 16384 samples cut out of the 200 s capture
   at 100 s with the host not told - every channel "lost" at 101.6-102.7 s
   (with its event), 16 re-acquired by 104 s, no fix 102-113 s (data time and
