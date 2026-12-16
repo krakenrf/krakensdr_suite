@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "dig_common.hpp"
@@ -36,6 +37,17 @@ private:
     std::deque<Job> jobs_;
     // voice-frame state (21-frame superframes, sync in frame 0)
     int64_t frame_sync_end_ = -1;   // last data-sync end sample
+    // valid(): a data sync in the 420 ms cadence of the previous peak (at
+    // any distance) or of a CONFIRMED sync of the last two superframes (a
+    // false peak between two syncs no longer hides the pair), or 756 bits
+    // after a header whose CRC passed - checked when the sync is seen, not
+    // when its superframe's bits are in
+    std::deque<int64_t> sync_ok_;   // confirmed data syncs, newest last
+    int64_t last_peak_ = -1;          // the previous data-sync peak (-1 after an end pattern)
+    std::deque<std::pair<int64_t, float>> sync_unpaired_;   // peaks in no cadence yet (+ centre): a header CRC pairs them
+    void data_sync_check(int64_t sync_end, float center);
+    void header_pair(int64_t hdr_sync);
+    void sync_confirmed(int64_t from, int64_t sync_end, float center);
     uint8_t slow_[60] = {0};       // 20 frames x 3 bytes
     std::string msg_[4];
     std::string header_desc_;

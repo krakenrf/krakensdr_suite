@@ -21,6 +21,24 @@ that ended without its end pattern was taken for a false sync inside the old
 one and came up without a talker. An end pattern in noise long after a
 transmission no longer logs "End of transmission".
 
+## Valid frames (Auto detect, Digital squelch)
+`valid()` for: an RF header whose CRC passes (its span), a header copy in
+the slow data whose CRC passes, and a data sync in the 420 ms superframe
+cadence (+-3 bits) of the previous data-sync peak or of a confirmed sync of
+the last two superframes, or 756 bits after a CRC-passed header (the span
+since that sync / header, at most two superframes: the voice frames
+between two syncs carry no check of their own, the standard's sync period
+covers them). Since 2026-12-17 checked when the sync is seen (before: 0.4 s
+later, when its superframe's bits were in, so the last superframe before
+the end pattern never counted) and continued past a false correlation peak
+between two syncs (DM32 and ID-5100 voice has some at 0.81-0.86; one
+before a key-up made dstar_710e's first real sync fail). Not against any
+peak: DMR's 60 ms frames put its sync-like peaks 420 ms apart (a library
+DMR recording gave a valid frame that way). On the user's recordings valid
+spans now cover the header to the last data sync without a hole; in Auto
+detect D-STAR leads at its second checked frame (header + first sync,
+~0.16 s after the header) and plays as early as chosen by hand.
+
 ## Tests
 Generator `tools/dstar_gen.py` (preamble, frame sync, RF header with real
 FEC / CRC, voice frames with data syncs and scrambled slow data, end
