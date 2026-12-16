@@ -3573,7 +3573,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Station Information -->
     <div class="sb-section" data-sb="station">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign &amp; location are published to DOA_value.html and the API. <b>Mobile App</b> takes location from a phone app (pending — reports 0's for now); <b>Static</b> uses the values above; <span class="os-lin"><b>KrakenPi GPS</b> uses the gpsd-connected receiver.</span><span class="os-win"><b>Receiver GPS</b> uses gpsd - Windows has none of its own: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign &amp; location are published to DOA_value.html and the API. <b>Mobile App</b> takes location from a phone app (pending — reports 0's for now); <b>Static</b> uses the values above; <span class="os-lin"><b>KrakenPi GPS</b> uses the gpsd-connected receiver (its heading, or one typed in Heading).</span><span class="os-win"><b>Receiver GPS</b> uses gpsd - Windows has none of its own: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
@@ -3615,10 +3615,17 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <span id="get-gps-status" class="sb-note"></span>
           </div>
         </div>
+        <!-- a GPS station's typed array heading (GPS_HEADING:): only for KrakenPi GPS, when the receiver has it - gpsHdgRender() -->
+        <div class="ctrl-row" id="gps-heading-row" style="display:none">
+          <label>Heading</label>
+          <input type="number" id="gps-heading" min="0" max="360" step="any" placeholder="GPS" style="width:80px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="setGpsHeading(this)">
+          <span class="u">°</span>
+          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">For a GPS station that stands still and whose array heading you know: the direction ANT0 (the array's front) faces, degrees from true north, clockwise. The position stays the GPS's; the bearings, the map's lobes and the heat map then use this heading (the heat map with Bearing every: time). Empty = from the GPS (a compass, else the course while moving). Only true while the array stands: while the GPS says it moves, no bearings go into the heat map - clear it to drive.</span></span>
+        </div>
         <!-- GPS (gpsd): the fix and what the receiver reports - updateGpsStatus() -->
         <div class="sec" id="gps-sec">
           <div class="ctrl-row">
-            <label>GPS<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Location &amp; heading come from gpsd. A compass heading is used when the receiver provides one; otherwise heading is inferred from movement (course over ground). With no GPS, all values are 0.<span class="os-win"> Windows has no gpsd of its own: set KRAKEN_GPSD_HOST (and KRAKEN_GPSD_PORT) to one on the network, or use a Static location.</span></span></span></label>
+            <label>GPS<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Location &amp; heading come from gpsd. A heading typed in Heading above wins; else a compass heading is used when the receiver provides one; otherwise heading is inferred from movement (course over ground). With no GPS, all values are 0.<span class="os-win"> Windows has no gpsd of its own: set KRAKEN_GPSD_HOST (and KRAKEN_GPSD_PORT) to one on the network, or use a Static location.</span></span></span></label>
             <span class="cv" id="gps-status-cv">
               <span id="gps-dot" style="color:#707883">&#9679;</span>
               <span id="gps-status-text">No GPS</span>
@@ -4778,7 +4785,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div class="map-df-row">
                 <label title="Collect bearings for the heat map: driving with GPS, or at a fixed station with Bearing every set to time (Station Information: the location and heading)"><input type="checkbox" id="map-df-on" onchange="send('RDF:' + (this.checked ? 1 : 0))"> Collect</label>
                 <label title="Half-width of the heat map's grid - the grid moves with the vehicle (and keeps a confident estimate of the transmitter inside)">Range <input type="number" id="map-df-range" min="1" max="50" step="1" style="width:44px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetRange(this.value)"> km</label>
-                <span class="map-df-gate" id="map-df-gate" style="display:none"><label title="What makes one bearing of the heat map. Distance: the frames over so many metres driven (a moving vehicle - standing still adds nothing). Time: the frames of so many seconds (a fixed station: a static location, or GPS with a compass); while the signal is off, none">Bearing every <select id="map-df-gmode" onchange="rdfSetGate(this.value)"><option value="distance">distance</option><option value="time">time</option></select></label>
+                <span class="map-df-gate" id="map-df-gate" style="display:none"><label title="What makes one bearing of the heat map. Distance: the frames over so many metres driven (a moving vehicle - standing still adds nothing). Time: the frames of so many seconds (a fixed station: a static location, or GPS with a compass or a typed heading); while the signal is off, none">Bearing every <select id="map-df-gmode" onchange="rdfSetGate(this.value)"><option value="distance">distance</option><option value="time">time</option></select></label>
                 <label id="map-df-gvl"><input type="number" id="map-df-gv" min="0" step="1" style="width:52px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetGateVal(this)"> <span id="map-df-gu">m</span></label></span>
                 <button type="button" class="map-btn" onclick="rdfCentreEst()" title="Centre the map on the estimated transmitter"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg></button>
                 <button type="button" class="map-btn" onclick="rdfReset()" title="Forget the bearings collected (the shown VFO / radio, or all)">Reset</button>
@@ -5324,6 +5331,10 @@ const stnNow = (function () {
   const c = stnCacheLoad('kdoa.station') || {};
   return {callsign: typeof c.callsign === 'string' ? c.callsign : '', color: stnValidId(c.color) ? c.color : STN_NONE};
 })();
+// A GPS station's typed array heading (GPS_HEADING:, Station Information): system_status.station's
+// gps_heading - 'auto' or degrees; undefined = the receiver has no such setting (from before
+// 2026-12-17: the row hidden, nothing sent, the DF texts don't name it)
+let stnGpsHdg;
 // ============================================================================
 // DIALOGS: the page's own confirm / alert / prompt - never the browser's (docs/dev/sidebar.md,
 // "Dialogs: confirm, alert, prompt"). Each returns a promise; requests wait in a queue and are
@@ -9012,6 +9023,7 @@ function applySyncCmdInner(cmd) {
     if (el && el.value !== v) el.value = v;
     const sf = $id('static-location-fields');
     if (sf) sf.style.display = (v === 'static') ? '' : 'none';
+    if (typeof gpsHdgRender === 'function') gpsHdgRender();
   }
   else if ((v = arg('STATIC_LOCATION:')) !== null) {
     const parts = v.split(',');
@@ -18581,6 +18593,29 @@ function addTouchHandlers(el, down, move, up) {
     send('LOCATION_SOURCE:' + v);
     const sf = $id('static-location-fields');
     if (sf) sf.style.display = (v === 'static') ? '' : 'none';
+    gpsHdgRender();
+  }
+  // A GPS station's typed heading (GPS_HEADING:<auto|deg>): the row only while Location is KrakenPi
+  // GPS and the receiver has the setting; the field drawn from the status (no optimistic update);
+  // empty = from the GPS. st: system_status.station (undefined: keep the last one)
+  function gpsHdgRender(st) {
+    if (st !== undefined) stnGpsHdg = st && 'gps_heading' in st ? st.gps_heading : undefined;
+    const row = $id('gps-heading-row'), f = $id('gps-heading');
+    if (!row || !f) return;
+    const has = stnGpsHdg !== undefined;
+    row.style.display = has && ($id('location-source') || {}).value === 'gps' ? '' : 'none';
+    if (has && document.activeElement !== f) f.value = typeof stnGpsHdg === 'number' ? String(stnGpsHdg) : '';
+  }
+  // the typed heading is the one used (Location KrakenPi GPS and a number set)
+  function gpsHdgTyped() {
+    return typeof stnGpsHdg === 'number' && ($id('location-source') || {}).value === 'gps';
+  }
+  function setGpsHeading(f) {
+    if (stnGpsHdg === undefined) return;
+    const t = f.validity.badInput ? 'x' : String(f.value).trim(), x = Number(t);
+    if (t === '' || t.toLowerCase() === 'auto') send('GPS_HEADING:auto');
+    else if (Number.isFinite(x) && x >= 0 && x <= 360) send('GPS_HEADING:' + x);
+    else f.value = typeof stnGpsHdg === 'number' ? String(stnGpsHdg) : '';   // not a heading: back to the receiver's
   }
   function setStaticLocation() {
     const lat = parseFloat(($id('static-lat') || {}).value) || 0;
@@ -23275,8 +23310,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const kmh = (g.speed || 0) * 3.6;
       row('Speed', kmh.toFixed(1) + ' km/h');
 
-      // Heading: show the value plus which sensor produced it.
-      if (g.has_compass || g.track_valid) {
+      // Heading: show the value plus which sensor produced it - a typed one (GPS_HEADING:) wins
+      // over both (the receiver uses it; the GPS's own is not)
+      if (gpsHdgTyped()) {
+        row('Heading', stnGpsHdg.toFixed(1) + '° <span style="color:#e3a842;font-size:10px" title="Typed in the Heading field above - the GPS\'s own course / compass is not used">(typed)</span>');
+      } else if (g.has_compass || g.track_valid) {
         const badge = g.heading_source === 'Compass' ? 'compass' : 'movement';
         const bc = g.heading_source === 'Compass' ? '#26c6da' : '#7ccd93';
         row('Heading', g.heading.toFixed(1) + '° <span style="color:' + bc +
@@ -23291,7 +23329,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     } else if (g.connected && g.device) {
       row('Satellites', (g.sats_used || 0) + ' used / ' + (g.sats_visible || 0) + ' in view');
       // A compass can report a heading even before a position fix.
-      if (g.has_compass) row('Heading', g.heading.toFixed(1) + '° <span style="color:#26c6da;font-size:10px">(compass)</span>');
+      if (gpsHdgTyped()) row('Heading', stnGpsHdg.toFixed(1) + '° <span style="color:#e3a842;font-size:10px">(typed)</span>');
+      else if (g.has_compass) row('Heading', g.heading.toFixed(1) + '° <span style="color:#26c6da;font-size:10px">(compass)</span>');
     }
 
     details.innerHTML = rows.join('');
@@ -25352,8 +25391,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // [what the panel says, the tooltip]
   const RDF_STATE = {
     no_fix: ['No station position', 'The map needs the station location: Station Information in the sidebar (a static location or GPS)'],
-    no_heading: ['No heading yet - drive a little', 'The GPS course is only known while moving. Standing still: fit a compass, or use a static location with a heading (Station Information)'],
-    slow: ['Too slow: bearings paused', 'Below 7 km/h the GPS course is unreliable - no heading. Standing still: a compass, or a static location with a heading, and Bearing every: time'],
+    no_heading: ['No heading yet - drive a little', 'The GPS course is only known while moving. Standing still: type the array\'s heading (Station Information), fit a compass, or use a static location'],
+    slow: ['Too slow: bearings paused', 'Below 7 km/h the GPS course is unreliable - no heading. Standing still: type the array\'s heading (Station Information) or fit a compass, and set Bearing every to time'],
+    manual_moving: ['Moving: the typed heading is paused', 'The GPS says the station moves: a typed heading is only true while the array stands, so no bearings go into the heat map. To drive, clear the Heading in Station Information (the GPS course or a compass gives it then)'],
     turning: ['Turning: bearings paused', 'The heading lags in turns'],
     static: ['Static location: lobe only', 'For a heat map at a fixed station set Bearing every to time - or drive with GPS (Station Information)'],
     calibrating: ['Calibrating: bearings paused', ''],
@@ -25364,6 +25404,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   const RDF_STATE_NO_GATE = {
     slow: 'Below 7 km/h the GPS course is unreliable - no heading (a compass gives one)',
     static: 'The lobe is shown; drive with GPS (Station Information) to build a heat map'};
+  // (a receiver without a typed GPS heading - no station.gps_heading: these tips without it)
+  const RDF_STATE_NO_TYPED = {
+    no_heading: 'The GPS course is only known while moving. Standing still: fit a compass, or use a static location with a heading (Station Information)',
+    slow: 'Below 7 km/h the GPS course is unreliable - no heading. Standing still: a compass, or a static location with a heading, and Bearing every: time'};
+  // [what the panel says, the tooltip] of state k for the receiver this page talks to (null: none)
+  function rdfStateTxt(k) {
+    const st = RDF_STATE[k];
+    if (!st) return null;
+    return [st[0], rdfStatus && !rdfStatus.gate && RDF_STATE_NO_GATE[k] || stnGpsHdg === undefined && RDF_STATE_NO_TYPED[k] || st[1]];
+  }
   // one map's heat-map status (records, next gate, estimate)
   function rdfMapLine(name, col, key, live) {
     const G = rdfGrids[key], e = G && G.m.est;
@@ -25409,10 +25459,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // A talker whose lobe is gone (a packet talker 60 s after its last packet -
   // ISM devices stay listed for hours): its bearing from north from the station
-  // heading, when the station doesn't move (static location) - null otherwise
+  // heading, when the heading doesn't change (a static location's, a GPS
+  // station's typed one) - null otherwise
   function rdfStaticCompass(t) {
     const st = rdfStatus && rdfStatus.station;
-    if (!st || st.src !== 'static' || st.hdg === null || st.hdg === undefined || t.doa === null || t.doa === undefined) return null;
+    if (!st || (st.src !== 'static' && st.src !== 'manual') || st.hdg === null || st.hdg === undefined || t.doa === null || t.doa === undefined) return null;
     return doaToCompass(t.doa, st.hdg);
   }
   // the bearing the list sorts by: compass, else the DoA plot's angle
@@ -25592,8 +25643,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!vs.length) h = '<span class="w" title="It needs DoA on, the coherent mode and a signal in the VFO">No DoA results yet</span>';
     else if (!rdfStatus.on) h = '<span class="w" title="The lobes are shown; no heat map is built until Collect is ticked">Not collecting</span>';
     else if (RDF_STATE[rdfStatus.state]) {
-      const st = RDF_STATE[rdfStatus.state], tip = !rdfStatus.gate && RDF_STATE_NO_GATE[rdfStatus.state] || st[1];
-      h = `<span class="w" title="${digEsc(tip)}">${digEsc(st[0])}</span>`;
+      const [txt, tip] = rdfStateTxt(rdfStatus.state);
+      h = `<span class="w" title="${digEsc(tip)}">${digEsc(txt)}</span>`;
     }
     if (tsel === '') {
       for (const id of rdfSelIds()) h += (h ? '<br>' : '') + rdfMapLine('D' + id, getDecimatorColor(id), rdfGk(id, ''), vs.find(x => x.id === id));
@@ -25786,7 +25837,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // (time: the bound is the distance setting, not shown while the select is on time - named)
   const RDF_GATE_TIP = {
     distance: () => 'Metres driven between bearings - empty = automatic (15-60 m, from the distance to the transmitter). ' +
-                    'With a compass a parked vehicle\'s GPS jitter can pass a small distance (a few metres) and add bearings',
+                    'With a compass or a typed heading a parked vehicle\'s GPS jitter can pass a small distance (a few metres) and add bearings - standing still, use time',
     time: g => 'Seconds between bearings (1-3600): the frames of each period make one bearing; driving, frames more than ' +
                (g.m > 0 ? g.m + ' m' : '15-60 m (automatic distance)') + ' from its first are left out'};
   function rdfGateRender() {
@@ -34713,11 +34764,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function rgSigma(f, g) { const s = rgState; return Math.hypot(rgSigmaL(f), s.sigM, s.sigE, rgCalSd(g, f)); }
   // the bearing's uncertainty (deg): the setting, else as mobile DF's frames
-  // (2 deg + the heading's: compass 4, else 1.5 + 8 / speed - a static
-  // location counts as a slow GPS course, 5.5)
+  // (2 deg + the heading's: compass or a GPS station's typed heading 4, else
+  // 1.5 + 8 / speed - a static location counts as a slow GPS course, 5.5)
   function rgBsd(sn) {
     if (rgState.bsd !== null) return rgState.bsd;
-    return Math.hypot(RG_BASE_SD, sn.src === 'compass' ? 4 : 1.5 + 8 / Math.max(sn.spd || 0, 2));
+    return Math.hypot(RG_BASE_SD, sn.src === 'compass' || sn.src === 'manual' ? 4 : 1.5 + 8 / Math.max(sn.spd || 0, 2));
   }
 
   // ---- the source: the DF panel's selection ----
@@ -40455,7 +40506,8 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     // Wideband board telemetry (absent unless heimdall runs --wideband)
     updateWbTelemetry(status.wb_telemetry);
 
-    // Update GPS status panel
+    // Update GPS status panel (+ a GPS station's typed heading: Station Information's row)
+    gpsHdgRender(status.station || null);
     if (status.gps) updateGpsStatus(status.gps);
 
     // Update the DoA Recording panel (file size / entries / state)
@@ -41888,14 +41940,18 @@ function driveBearing(id) {
   if (dec.squelch_enabled && !dec.squelch_open) return {why: ['Squelch closed', 'The VFO\'s squelch is closed: MUSIC runs only while it is open']};
   const hdg = st && Number.isFinite(st.hdg) ? st.hdg : null;
   const v = S && rdfVfos().find(x => x.id === id);
+  // a typed heading while the station moves: no bearing from north (the heading is not current) -
+  // the relative one stands
+  if (v && v.lobe && Number.isFinite(v.peak) && S.state === 'manual_moving' && hdg !== null)
+    return {deg: null, rel: (v.peak - hdg + 360) % 360, conf: Number.isFinite(v.conf) ? v.conf : null, why: rdfStateTxt('manual_moving')};
   if (v && v.lobe && Number.isFinite(v.peak))
     return {deg: v.peak, rel: hdg !== null ? (v.peak - hdg + 360) % 360 : null, conf: Number.isFinite(v.conf) ? v.conf : null};
   // the receiver has no bearing for it: why, and the DoA plot's own angle if it has one
   let why = null;
   if (!S) why = ['Waiting for DoA data…', 'The receiver\'s direction-finding status has not come yet'];
-  else if (S.state === 'no_fix' || S.state === 'no_heading') why = RDF_STATE[S.state];
+  else if (S.state === 'no_fix' || S.state === 'no_heading') why = rdfStateTxt(S.state);
   else if (!v) why = ['No DoA results yet', 'It needs DoA on, the coherent mode and a signal in the VFO'];
-  else if (hdg === null) why = RDF_STATE.no_heading;
+  else if (hdg === null) why = rdfStateTxt('no_heading');
   else why = ['No DoA results yet', 'No MUSIC frame for a few seconds: no signal in the VFO?'];
   const p = doaPlots[id];
   const fresh = p && p.at && performance.now() - p.at < 3000 && p.peakIdx >= 0;
@@ -41915,8 +41971,21 @@ function driveModel(id = driveVfo()) {
           vfo: dec ? `D${id} · ${(vfoCenterMhz(dec) + dec.freq_offset_hz / 1e6).toFixed(4)} MHz` : '', col: dec ? getDecimatorColor(id) : ''};
 }
 // the readout, at most every DRIVE_TICK_MS (force: now); the DOM only where something changed
+// the digits' tip: which heading turns the bearing to north (a GPS station's typed one: says so)
+const DRIVE_DEG_TIP = 'The signal\'s bearing from north, degrees clockwise: the relative bearing (from the vehicle\'s front) turned by the heading - ';
+function driveDegTip() {
+  const st = rdfStatus && rdfStatus.station;
+  return DRIVE_DEG_TIP + (st && st.src === 'manual' ? 'the heading typed in Station Information (true north): true while the vehicle stands - clear it to drive'
+                                                    : 'true north by the GPS course, magnetic north by a compass');
+}
 function driveRender(force) {
   if (!driveOn) return null;
+  {
+    // (the page's tooltips move a title to data-tip on first use)
+    const d = $id('dv-deg'), tip = driveDegTip();
+    if ('tip' in d.dataset) { if (d.dataset.tip !== tip) d.dataset.tip = tip; if (d.title) d.title = ''; }
+    else if (d.title !== tip) d.title = tip;
+  }
   const m = driveModel();
   const key = JSON.stringify(m);
   if (key !== driveShown || force) {
@@ -43177,7 +43246,7 @@ const BH_FRAMES = {rec: ['As recorded', 'from north, as recorded'], rel: ['Relat
 function bhFixedHdg() {
   let st = null;
   try { st = typeof rdfStatus !== 'undefined' && rdfStatus ? rdfStatus.station : null; } catch (e) {}
-  return st && st.src === 'static' && st.hdg !== null && st.hdg !== undefined && Number.isFinite(+st.hdg) ? ((+st.hdg % 360) + 360) % 360 : null;
+  return st && (st.src === 'static' || st.src === 'manual') && st.hdg !== null && st.hdg !== undefined && Number.isFinite(+st.hdg) ? ((+st.hdg % 360) + 360) % 360 : null;
 }
 // [[key, label, rows of the signal it covers]] - as recorded always; the others where a replay is shown and
 // any of its signal's rows has that heading (relative: every row; fixed: the station is fixed now)
