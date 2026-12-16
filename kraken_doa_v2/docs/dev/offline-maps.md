@@ -1520,4 +1520,12 @@ failing on a mutant):
   verbatim) and against `collect-licenses.sh`. Five mutants of the notices.
 - `t8_cost` - above. Mutant: the camera set at every page frame.
 - The raster suites of section 8 (offmap-p's `P/h`: t0, s1 - s8, g_gate),
-  copied and pointed at this branch's TEST receiver and page: RASTER_TBD
+  copied and pointed at this branch's TEST receiver and page (`PV/rp`; the
+  model suites drop the receiver's own `offline_maps` messages, in place of
+  a receiver built from main): s1, s2, s3, s4, s8, g_gate, s6 (with and
+  without a token) and s7 pass. t0 fails one check by design (it asks for
+  a receiver WITHOUT offline maps). s5 fails two checks - "the file ...
+  shows on the map": the point it reads lies under the Offline maps panel
+  (`#off-foot`); the same with the page of s5's own passing run (398cddaa),
+  so it comes from the newer receiver's state or the test, not the vector
+  map. s9 (twin tabs) was not run.
