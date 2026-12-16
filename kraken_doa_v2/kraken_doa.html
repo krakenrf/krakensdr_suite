@@ -1491,6 +1491,14 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-off .off-ar .l1 .nm {font-weight:normal}
 .map-off .l2 {color:var(--t4);display:flex;gap:4px;align-items:center;flex-wrap:wrap;line-height:1.4}
 .map-off .l2 .w {color:var(--warn-t)}
+.map-off .ov-res {display:flex;flex-direction:column;gap:1px;margin-top:3px;max-height:180px;overflow-y:auto}
+.map-off .ov-it {display:flex;flex-direction:column;align-items:flex-start;text-align:left;background:var(--s2);border:1px solid var(--l2);border-radius:3px;color:var(--t1);padding:2px 5px;font:inherit;font-size:11px;cursor:pointer;min-width:0}
+.map-off .ov-it:hover, .map-off .ov-it:focus-visible {border-color:var(--ac-l);outline:none}
+.map-off .ov-it .nm {font-weight:bold;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;unicode-bidi:plaintext}
+.map-off .ov-it .d {color:var(--t4);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;unicode-bidi:plaintext}
+.map-off .ov-pick {margin-top:4px}
+.map-off .ov-parts {display:flex;flex-direction:column;gap:1px;margin:2px 0;max-height:150px;overflow-y:auto}
+.map-off .ov-parts .ck {display:flex;gap:4px;align-items:center;color:var(--t2)}
 .map-off .off-tag {font-size:9px;line-height:12px;padding:0 3px;border:1px solid var(--l4);border-radius:3px;color:var(--t3);font-weight:normal}
 .map-off .off-foot {display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .map-off .off-foot .u {flex:1 1 auto;color:var(--t4)}
@@ -4981,6 +4989,11 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <input type="text" id="set-mp-attr" maxlength="200" style="width:100%" placeholder="© Example Maps · © OpenStreetMap contributors" oninput="setDlgEdit()">
     </div>
     <div class="info" id="set-mp-msg"></div>
+    <!-- 🗺 Download a map (OFFLINE MAPS): the vector map source and the place search, per browser -->
+    <div class="lbl">Vector map source<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Where Offline maps → Download a map reads OpenStreetMap vector maps: a catalog (.json) like the default, or one .versatiles file. Empty = the default, https://download.versatiles.org/catalog.json (free, run by one person - downloads are only ever started by you). Another address is your own choice: its terms apply. Kept in this browser only.</span></span></div>
+    <input type="text" id="set-ov-cat" style="width:100%" spellcheck="false" autocapitalize="off" placeholder="https://download.versatiles.org/catalog.json" oninput="setDlgEdit()">
+    <div class="lbl">Place search<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The search address used by the map's search and by Download a map: a Nominatim-compatible /search address. Empty = OpenStreetMap's Nominatim (https://nominatim.openstreetmap.org/search; its usage policy: searches only when you press Enter, at most one a second). Kept in this browser only.</span></span></div>
+    <input type="text" id="set-ov-geo" style="width:100%" spellcheck="false" autocapitalize="off" placeholder="https://nominatim.openstreetmap.org/search" oninput="setDlgEdit()">
     <div class="b">
       <button type="button" class="btn sm" onclick="setDlgTest()" title="Load a tile with these settings to check the key">Test</button>
       <span class="sp"></span>
@@ -5928,6 +5941,10 @@ const gmSess = (() => { try { return JSON.parse(localStorage.getItem('kraken_map
 let offState = null, offRun = null, offTileOkAt = 0, offReady = false;   // offReady: set at the end of the section
 const offSets = new Map(), offCid = {t: null, id: ''};
 const offColR = {r: 0, b: 0};   // the top-left column's right / bottom edge over the map (offColMeasure): offDraw keeps names clear of it
+// 🗺 Download a map (vector maps, OFFLINE MAPS): the place or view picked (its outline: offDraw), and
+// the outlines of saved cells areas (set:area:created -> Float64Array of segments; null = asked)
+let offVec = null;
+const offCellsAt = new Map();
 // 🔍 the map search (see 🔍 MAP SEARCH): the text searched, the rows listed
 // (+ the highlighted one, the list shown), OpenStreetMap's rows for srchOnlQ,
 // the status line, the online request running (for which text), the answers
@@ -24599,6 +24616,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     $id('set-mp-attr').value = cu.attr || '';
     $id('set-mp-key').type = 'password';
     $id('set-mp-show').textContent = 'Show';
+    offVecDlgFill();   // (Download a map's two addresses, OFFLINE MAPS)
     setDlgFill();
     setDlgTab(tab || setDlgTabId);
     $id('set-dlg-bg').style.display = 'flex';
@@ -24650,7 +24668,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // what's missing for the provider picked ('' = nothing)
   function setDlgCheck(proto = location.protocol) {
-    const id = setDlgCfg.p, P = MAP_PROVIDERS[id];
+    const id = setDlgCfg.p, P = MAP_PROVIDERS[id], ov = offVecDlgWhy();   // (Download a map's addresses, OFFLINE MAPS)
+    if (ov) return ov;
     if (P.key && !P.key.optional && !setDlgCfg.keys[id]) return 'Enter the ' + P.key.label.toLowerCase() + ' - or pick OpenStreetMap, which needs none.';
     if (P.custom && !mapCustomUrl(setDlgCfg.cu.url, 0, 0, 0, '')) return 'The tile URL must start with https:// (or http://).';
     if (P.custom && mapMixedBlocked(setDlgCfg.cu.url, proto))
@@ -24694,6 +24713,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const bad = setDlgCheck();
     if (bad) { setDlgMsg(escapeHtml(bad), 'bad'); return; }
     for (const k of Object.keys(setDlgCfg.keys)) if (!setDlgCfg.keys[k]) delete setDlgCfg.keys[k];
+    offVecDlgSave();
     mapProvCfg.p = setDlgCfg.p;
     mapProvCfg.keys = setDlgCfg.keys;
     mapProvCfg.cu = setDlgCfg.cu;
@@ -26714,7 +26734,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // for offDraw (no work per frame): each area's label, done, incomplete
       const lab = areas.map(r => offPlain(s.managed ? r.name : s.name)), d = new Float64Array(areas.map(r => offI(r.done)));
       const inc = areas.map(r => offI(r.done) < offI(r.total));
-      offSets.set(s.id, {s, a, L, lab, d, inc, lw: new Map(), key: areas.map(r => [r.z, r.zmin, r.x0, r.y0, r.x1, r.y1].join(',')).join(';')});
+      offSets.set(s.id, {s, a, ar: areas, L, lab, d, inc, lw: new Map(), key: areas.map(r => [r.z, r.zmin, r.x0, r.y0, r.x1, r.y1].join(',')).join(';')});
+      for (const r of areas) if (offI(r.cells) > 0) ovAreaCells(s.id, r);   // (a cells area's outline: its cells, asked once)
     }
     // a set gone or its areas changed: its cached tiles go (a deleted area's tiles are gone too)
     for (const [k, key] of old) {
@@ -26914,7 +26935,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     r.rep = 0; r.first = ''; r.gen++;
     offRunSave();
     offRenderSoon();
-    offPump(r, r.gen);
+    (r.vec ? ovPump : offPump)(r, r.gen);   // (vec: a vector area, Download a map)
   }
   function offLive(r, g) { return offRun === r && r.st === 'run' && r.gen === g; }
   function offPoke(r) { const w = r.wakers; r.wakers = []; for (const f of w) f(); }
@@ -27179,6 +27200,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function offResume() {
     const r = offRun;
     if (!r || r.st === 'run') return;
+    if (r.vec) { offGo(r); return; }   // (a vector area: its source is the map file, checked by the run)
     const a = offSrcForSet(r.id);
     if (!a.ok || a.pid !== r.pid || a.lk !== r.lk) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', text: a.ok ? 'To resume: show ' + offSrcName(r.id) : a.t}); return; }
     const big = offOverLimit(offArea(r.id, r.area), MAP_PROVIDERS[a.pid]);
@@ -27191,6 +27213,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function offOnToken() {
     const r = offRun;
     if (!r || r.st !== 'paused' || r.why !== OFF_TOKEN_WHY) return;
+    if (r.vec) { offGo(r); return; }
     const a = offSrcForSet(r.id);
     if (a.ok && a.pid === r.pid && a.lk === r.lk && !offOverLimit(offArea(r.id, r.area), MAP_PROVIDERS[a.pid])) offGo(r);
     else { r.why = ''; offRenderSoon(); }
@@ -27199,7 +27222,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function offRunSave() {
     try {
       const r = offRun;
-      if (r && (r.st === 'run' || r.st === 'paused')) sessionStorage.setItem('kraken_offmap_run', JSON.stringify({id: r.id, area: r.area, name: r.name, st: r.st}));
+      if (r && (r.st === 'run' || r.st === 'paused')) sessionStorage.setItem('kraken_offmap_run', JSON.stringify({id: r.id, area: r.area, name: r.name, st: r.st, vec: !!r.vec}));
       else sessionStorage.removeItem('kraken_offmap_run');
     } catch (e) {}
   }
@@ -27212,7 +27235,1237 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!o || typeof o.id !== 'string' || !Number.isInteger(o.area)) return;
     const ar = offArea(o.id, o.area);
     if (!ar || offI(ar.done) >= offI(ar.total)) { offRunForget(); return; }
-    if (o.st === 'run') { if (!offStart(o.id, o.area, String(o.name || ''))) offRunForget(); }
+    if (o.st === 'run') { if (!(o.vec ? ovStart : offStart)(o.id, o.area, String(o.name || ''))) offRunForget(); }
+  }
+
+  // --- vector maps: Download a map (contract section 9.8; design notes: docs section 12) ---
+  // The user picks the view or a place found by name; this browser reads the needed parts of the
+  // VersaTiles planet file (catalog -> header -> block index -> per block its tile index -> the
+  // tiles' byte ranges) and posts the tiles, Brotli turned into gzip, to the receiver in batches
+  // (POST maptiles_batch). The heavy work (Brotli, gzip, the per-tile planning, the cells of an
+  // outline) runs in a worker (ovWorkerMain) so the page stays live. The run is offRun with vec:
+  // true: Pause / Resume / Cancel / a reload are the raster run's. Every source request goes
+  // through ovGet: the gate (offGateUrl) on the parsed address, redirect 'manual', If-Match with the
+  // file's ETag, a Range answered 200 refused before its body is read, a body never longer than
+  // asked for. The geocoder (the place search; the map search's too - one address, one pace):
+  // offGeoUrl / offGeoSlot.
+  const OV_SET = 'osm.shortbread', OV_SET_NAME = 'OpenStreetMap (vector)', OV_ATTR = '© OpenStreetMap contributors';
+  const OV_CAT_DEF = 'https://download.versatiles.org/catalog.json', OV_GEO_DEF = 'https://nominatim.openstreetmap.org/search';
+  // the join gap, the cut of one request, a tile's unpacked limit, the index budget for exact sizes,
+  // the batch's records; the gzip size against the source's Brotli (measured +6 to +12 %)
+  const OV_JOIN = 262144, OV_CUT = 8388608, OV_RAW_MAX = 16777216, OV_IDX_BUDGET = 16777216, OV_IDX_REQS = 48, OV_BATCH_N = 4096;
+  const OV_GZ = 1.09, OV_GZ_HI = 1.12, OV_ZLO = 6, OV_ZHI = 14;
+  const OV_REPLACED = 'The map file at the source was replaced by another one while this page read it - pick the place again to download from the new one';
+  let ovT = {stall: 30000, catAge: 600000};   // (tests shorten them)
+  // the two addresses (Setup Settings -> Map, per browser): empty = the default
+  function offVecCfg() {
+    let s = null;
+    try { s = JSON.parse(localStorage.getItem('kraken_offmap_src') || 'null'); } catch (e) {}
+    const t = v => typeof v === 'string' ? v.trim().slice(0, 500) : '';
+    const cat = t(s && s.cat), geo = t(s && s.geo);
+    return {cat: cat || OV_CAT_DEF, geo: geo || OV_GEO_DEF, catSet: cat, geoSet: geo};
+  }
+  // why an address can't be used ('' = it can): http(s) only, no user name, not blocked as mixed
+  // content (http only to this machine on an https page); the map file's host passes the gate
+  function offVecAddrWhy(v, geo) {
+    let p = null;
+    try { p = new URL(v); } catch (e) { return 'is not a web address'; }
+    if (p.protocol !== 'https:' && p.protocol !== 'http:') return 'must start with https://';
+    if (p.username || p.password) return 'must not hold a user name or password';
+    if (mapMixedBlocked(p.href)) return 'is http:// - this https page can only ask https:// addresses (or http://localhost)';
+    if (!geo) { const g = offGateUrl(p.href); if (!g.ok) return g.no ? 'is on a server whose terms do not allow saving its maps' : 'is not an address this page can ask'; }
+    return '';
+  }
+  // the geocoder's address (the place search and the map search's): the setting, else Nominatim's
+  function offGeoUrl() { const c = offVecCfg(); return offVecAddrWhy(c.geo, true) ? OV_GEO_DEF : new URL(c.geo).href; }
+  // ONE pace for every geocoder request of this page (Nominatim's policy: one a second for the
+  // whole application): reserves the next slot, returns how long to wait for it
+  function offGeoSlot() {
+    const now = Date.now(), at = Math.max(now, srchLastAt + SRCH_GAP_MS);
+    srchLastAt = at;
+    return at - now;
+  }
+  // Setup Settings -> Map: the two fields (offVecDlgFill on open, offVecDlgWhy in the check, offVecDlgSave)
+  function offVecDlgFill() {
+    const c = offVecCfg(), a = $id('set-ov-cat'), b = $id('set-ov-geo');
+    if (a) a.value = c.catSet;
+    if (b) b.value = c.geoSet;
+  }
+  function offVecDlgWhy() {
+    const a = $id('set-ov-cat'), b = $id('set-ov-geo');
+    const ca = a ? a.value.trim() : '', ge = b ? b.value.trim() : '';
+    let w = ca ? offVecAddrWhy(ca, false) : '';
+    if (w) return 'The vector map source ' + w + '.';
+    if (ca && !/\.(json|versatiles)$/i.test(new URL(ca).pathname)) return 'The vector map source must be a catalog (.json) or a .versatiles file.';
+    w = ge ? offVecAddrWhy(ge, true) : '';
+    return w ? 'The place search address ' + w + '.' : '';
+  }
+  function offVecDlgSave() {
+    const a = $id('set-ov-cat'), b = $id('set-ov-geo');
+    const o = {cat: a ? a.value.trim() : '', geo: b ? b.value.trim() : ''};
+    const old = offVecCfg();
+    try { if (o.cat || o.geo) localStorage.setItem('kraken_offmap_src', JSON.stringify(o)); else localStorage.removeItem('kraken_offmap_src'); } catch (e) {}
+    if ((o.cat || OV_CAT_DEF) !== old.cat) { ovCat.at = 0; ovCat.v = null; if (offVec) offVecClear(); }   // another source: what was read of the old one goes
+  }
+
+  // --- cells from an outline (contract 9.8): a pure function of (rings, z, max) - also run in the
+  // worker (its text is copied there), so it uses nothing outside itself ---
+  function offCellsLib() {
+    const LAT = 85.0511287798066, OVER = {};
+    const my = la => { const s = Math.sin(Math.max(-LAT, Math.min(LAT, la)) * Math.PI / 180); return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI); };
+    const nm = l => (l > 180 || l < -180) ? ((l + 180) % 360 + 360) % 360 - 180 : l;
+    // rings ([[lon, lat], ...] each; outer rings only) -> segments in normalised Web Mercator
+    // (x 0..1 west to east, y 0..1 north to south). Walking a ring, each next longitude is the one
+    // nearest the previous (unwrapped) one, +-360 - except an edge with both ends exactly on +-180
+    // (taken as given) and a difference of exactly 180 (as given). A ring that then reaches past
+    // +-180 also counts shifted by 360 (cells are absolute: the column is taken modulo 2^c)
+    function prep(rings) {
+      const S = [], R = [];
+      let nr = 0;
+      for (const ring of (Array.isArray(rings) ? rings : [])) {
+        if (!Array.isArray(ring)) continue;
+        const P = [];
+        let prev = null, prevG = null;
+        for (const p of ring) {
+          if (!Array.isArray(p) || p.length < 2) continue;
+          const lo = +p[0], la = +p[1];
+          if (!Number.isFinite(lo) || !Number.isFinite(la)) continue;
+          const g = nm(lo);
+          let l = g;
+          if (prev !== null && !(Math.abs(g) === 180 && Math.abs(prevG) === 180)) {
+            while (l - prev > 180) l -= 360;
+            while (prev - l > 180) l += 360;
+          }
+          prev = l; prevG = g;
+          P.push((l + 180) / 360, my(la));
+        }
+        if (!P.length) continue;
+        let x0 = Infinity, x1 = -Infinity;
+        for (let i = 0; i < P.length; i += 2) { x0 = Math.min(x0, P[i]); x1 = Math.max(x1, P[i]); }
+        for (let k = Math.max(-3, Math.ceil(-x1)); k <= Math.min(3, Math.floor(1 - x0)); k++) {
+          const m = P.length;
+          for (let i = 0; i < m; i += 2) {
+            const j = (i + 2) % m;
+            S.push(P[i] + k, P[i + 1], P[j] + k, P[j + 1]);
+            R.push(nr);
+          }
+          nr++;
+        }
+      }
+      // the segments by row band, for the point-in-polygon test
+      const NB = 256, B = Array.from({length: NB}, () => []);
+      for (let i = 0, s = 0; i < S.length; i += 4, s++) {
+        const b0 = Math.max(0, Math.min(NB - 1, Math.floor(Math.min(S[i + 1], S[i + 3]) * NB)));
+        const b1 = Math.max(0, Math.min(NB - 1, Math.floor(Math.max(S[i + 1], S[i + 3]) * NB)));
+        for (let b = b0; b <= b1; b++) B[b].push(i);
+      }
+      const all = [];
+      for (let i = 0; i < S.length; i += 4) all.push(i);
+      return {S: Float64Array.from(S), R: Int32Array.from(R), nr, B, NB, all, par: new Uint8Array(nr)};
+    }
+    // the segment (i) meets the closed square [x0, x1] x [y0, y1]
+    function hit(S, i, x0, y0, x1, y1) {
+      const ax = S[i], ay = S[i + 1], bx = S[i + 2], by = S[i + 3];
+      if (Math.max(ax, bx) < x0 || Math.min(ax, bx) > x1 || Math.max(ay, by) < y0 || Math.min(ay, by) > y1) return false;
+      if (ax >= x0 && ax <= x1 && ay >= y0 && ay <= y1) return true;
+      const dx = bx - ax, dy = by - ay;
+      const c1 = dx * (y0 - ay) - dy * (x0 - ax), c2 = dx * (y0 - ay) - dy * (x1 - ax);
+      const c3 = dx * (y1 - ay) - dy * (x0 - ax), c4 = dx * (y1 - ay) - dy * (x1 - ax);
+      return !((c1 > 0 && c2 > 0 && c3 > 0 && c4 > 0) || (c1 < 0 && c2 < 0 && c3 < 0 && c4 < 0));
+    }
+    // inside any ring (even-odd per ring)
+    function pip(pr, px, py) {
+      const {S, R, B, NB, par} = pr, list = B[Math.max(0, Math.min(NB - 1, Math.floor(py * NB)))];
+      par.fill(0);
+      for (const i of list) {
+        const ay = S[i + 1], by = S[i + 3];
+        if ((ay > py) !== (by > py)) {
+          const xi = S[i] + (py - ay) * (S[i + 2] - S[i]) / (by - ay);
+          if (xi > px) par[R[i >> 2]] ^= 1;
+        }
+      }
+      for (let k = 0; k < par.length; k++) if (par[k]) return true;
+      return false;
+    }
+    // the tiles of zoom c that the outline touches (closed square and closed polygon share a
+    // point), merged (four siblings -> their parent, repeated): sorted by c, y, x; null when more
+    // than max. A quadtree walk: a square no edge meets is all in or all out; one an edge meets is
+    // split down to zoom c
+    function at(pr, c, max) {
+      const S = pr.S, out = [];
+      function rec(l, x, y, list) {
+        const s = 1 / Math.pow(2, l), x0 = x * s, y0 = y * s, x1 = x0 + s, y1 = y0 + s, mine = [];
+        for (const i of list) if (hit(S, i, x0, y0, x1, y1)) mine.push(i);
+        if (!mine.length) return pip(pr, x0 + s / 2, y0 + s / 2) ? 1 : 0;
+        if (l === c) return 1;
+        const r = [rec(l + 1, 2 * x, 2 * y, mine), rec(l + 1, 2 * x + 1, 2 * y, mine), rec(l + 1, 2 * x, 2 * y + 1, mine), rec(l + 1, 2 * x + 1, 2 * y + 1, mine)];
+        if (r[0] === 1 && r[1] === 1 && r[2] === 1 && r[3] === 1) return 1;
+        for (let k = 0; k < 4; k++) if (r[k] === 1) { out.push([l + 1, 2 * x + (k & 1), 2 * y + (k >> 1)]); if (out.length > max) throw OVER; }
+        return 2;
+      }
+      try { if (rec(0, 0, 0, pr.all) === 1) out.push([0, 0, 0]); }
+      catch (e) { if (e === OVER) return null; throw e; }
+      if (out.length > max) return null;
+      return out.sort((a, b) => a[0] - b[0] || a[2] - b[2] || a[1] - b[1]);
+    }
+    // the cells of an outline for detail z: at the largest c <= z whose merged cells are at most max
+    function from(rings, z, max) {
+      const pr = prep(rings);
+      if (!pr.all.length) return [];
+      for (let c = z; c >= 0; c--) { const r = at(pr, c, max); if (r) return r; }
+      return null;
+    }
+    return {prep, at, from};
+  }
+  // the pure function main's checker calls: rings, the deepest zoom, max_cells -> [[c, x, y], ...]
+  function offCellsFrom(rings, z, max) { return offCellsLib().from(rings, z, max); }
+
+  // --- an area's tiles by level, as rectangles (contract 9.3 / section 2: integers only) ---
+  // [x0, x1, y0, y1] inclusive, disjoint; a cells area: a cell's tiles at L >= c, its ancestor at L < c (once)
+  function ovRects(a, L) {
+    const out = [];
+    if (L < a.zmin || L > a.z) return out;
+    if (a.cells) {
+      const anc = new Set();
+      for (const [c, x, y] of a.cells) {
+        if (L >= c) { const m = Math.pow(2, L - c); out.push([x * m, x * m + m - 1, y * m, y * m + m - 1]); }
+        else { const m = Math.pow(2, c - L), ax = Math.floor(x / m), ay = Math.floor(y / m), k = ax + ',' + ay; if (!anc.has(k)) { anc.add(k); out.push([ax, ax, ay, ay]); } }
+      }
+    } else {
+      const k = a.z - L, X0 = a.x0 >> k, X1 = a.x1 >> k, Y0 = a.y0 >> k, Y1 = a.y1 >> k, n = Math.pow(2, L);
+      if (X0 <= X1) out.push([X0, X1, Y0, Y1]); else out.push([X0, n - 1, Y0, Y1], [0, X1, Y0, Y1]);
+    }
+    return out;
+  }
+  function ovTotal(a) {
+    let t = 0;
+    for (let L = a.zmin; L <= a.z; L++) for (const r of ovRects(a, L)) t += (r[1] - r[0] + 1) * (r[3] - r[2] + 1);
+    return t;
+  }
+  // the blocks (256 x 256 tiles, the source file's unit) holding tiles of the area at level L,
+  // each with the area's rectangles cut to it: [{bx, by, rects}] sorted by by, bx
+  function ovBlocks(a, L) {
+    const m = new Map();
+    for (const r of ovRects(a, L)) {
+      for (let by = r[2] >> 8; by <= r[3] >> 8; by++) for (let bx = r[0] >> 8; bx <= r[1] >> 8; bx++) {
+        const k = by * 65536 + bx;
+        let b = m.get(k);
+        if (!b) m.set(k, b = {bx, by, rects: []});
+        b.rects.push([Math.max(r[0], bx * 256), Math.min(r[1], bx * 256 + 255), Math.max(r[2], by * 256), Math.min(r[3], by * 256 + 255)]);
+      }
+    }
+    return [...m.values()].sort((p, q) => p.by - q.by || p.bx - q.bx);
+  }
+
+  // --- the worker: Brotli / gzip / the per-tile planning / cells, off the page's thread ---
+  // Its own scope: only this function's text runs there (offCellsLib's is put before it). The
+  // vendored decoder (/vendor/brotli/decode.js, unchanged) has no output limit, so the worker counts
+  // what it allocates while one stream decodes (every new Int8Array of a length) and drops the
+  // stream past 2 x the limit + 32 MiB (its window and tables); the output is then checked against
+  // the limit itself. Tile indexes are kept here (LRU, 96 MB), not copied back to the page.
+  function ovWorkerMain(brUrl) {
+    const RealI8 = self.Int8Array;
+    let lim = null, BD = null;
+    function I8() {
+      if (lim && typeof arguments[0] === 'number') { lim.n += arguments[0]; if (lim.n > lim.max) throw new Error('ovlimit'); }
+      return new RealI8(...arguments);
+    }
+    I8.prototype = RealI8.prototype;
+    Object.setPrototypeOf(I8, RealI8);
+    self.Int8Array = I8;
+    const ready = import(brUrl).then(m => { BD = m.BrotliDecode; if (typeof BD !== 'function') throw new Error('no decoder'); });
+    function br(u8, max) {
+      lim = {n: 0, max: 2 * max + 33554432};
+      try {
+        const o = BD(new RealI8(u8.buffer, u8.byteOffset, u8.byteLength));
+        if (o.length > max) throw new Error('ovlimit');
+        return new Uint8Array(o.buffer, o.byteOffset, o.length);
+      } finally { lim = null; }
+    }
+    async function gunzip(u8, max) {
+      const rd = new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip')).getReader(), parts = [];
+      let n = 0;
+      for (;;) {
+        const {done, value} = await rd.read();
+        if (done) break;
+        n += value.length;
+        if (n > max) { try { rd.cancel(); } catch (e) {} throw new Error('ovlimit'); }
+        parts.push(value);
+      }
+      const o = new Uint8Array(n);
+      let p = 0;
+      for (const v of parts) { o.set(v, p); p += v.length; }
+      return o;
+    }
+    async function unpack(pre, u8, max) {
+      if (pre === 2) return br(u8, max);
+      if (pre === 1) return gunzip(u8, max);
+      if (u8.length > max) throw new Error('ovlimit');
+      return u8;
+    }
+    async function gz(u8) { return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()); }
+    // a Mapbox vector tile at its top level: only layers (field 3, length-delimited), exactly filling it
+    function mvtOk(u) {
+      if (!u.length) return false;
+      let i = 0;
+      while (i < u.length) {
+        if (u[i++] !== 0x1a) return false;
+        let len = 0, sh = 0, b;
+        do { if (i >= u.length || sh > 35) return false; b = u[i++]; len += (b & 0x7f) * Math.pow(2, sh); sh += 7; } while (b & 0x80);
+        i += len;
+        if (i > u.length) return false;
+      }
+      return true;
+    }
+    const idx = new Map();
+    let idxBytes = 0;
+    function idxGet(k) { const v = idx.get(k); if (v) { idx.delete(k); idx.set(k, v); } return v; }
+    function entry(T, e) { return [T.getUint32(e) * 4294967296 + T.getUint32(e + 4), T.getUint32(e + 8)]; }
+    const ops = {
+      async br(m) { const o = await unpack(m.pre, new Uint8Array(m.buf), m.max); return {out: o.slice().buffer}; },
+      async idx(m) {
+        const want = m.n * 12, o = br(new Uint8Array(m.buf), want);
+        if (o.length !== want) throw new Error('size');
+        const k = m.key;
+        if (idx.has(k)) { idxBytes -= idx.get(k).byteLength; idx.delete(k); }
+        idx.set(k, new DataView(o.buffer, o.byteOffset, o.length)); idxBytes += o.length;
+        for (const [kk, v] of idx) { if (idxBytes <= 100663296 || kk === k) break; idx.delete(kk); idxBytes -= v.byteLength; }
+        return {};
+      },
+      // the present tiles and their bytes in the rectangles of one block
+      async size(m) {
+        const b = m.blk;
+        let n = 0, bytes = 0;
+        if (!b) return {n, bytes};
+        const T = idxGet(m.key);
+        if (!T) return {need: true};
+        const w = b.c1 - b.c0 + 1;
+        for (const r of m.rects) {
+          const lx0 = Math.max(r[0] & 255, b.c0), lx1 = Math.min(r[1] & 255, b.c1), ly0 = Math.max(r[2] & 255, b.r0), ly1 = Math.min(r[3] & 255, b.r1);
+          for (let ly = ly0; ly <= ly1; ly++) for (let lx = lx0; lx <= lx1; lx++) {
+            const l = T.getUint32(((ly - b.r0) * w + (lx - b.c0)) * 12 + 8);
+            if (l) { n++; bytes += l; }
+          }
+        }
+        return {n, bytes};
+      },
+      // the missing tiles of one block (the receiver's bits) -> no-tile marks, tiles set aside, and
+      // the byte ranges to ask: each blob once however many tiles name it, sorted by offset, joined
+      // where the gap is under m.join, cut at m.cut bytes
+      async plan(m) {
+        const b = m.blk, bits = new Uint8Array(m.bits), marks = [], bad = [], byOff = new Map();
+        const T = b ? idxGet(m.key) : null;
+        if (b && !T) return {need: true};
+        const X = m.bx * 256, Y = m.by * 256, w = b ? b.c1 - b.c0 + 1 : 0;
+        for (let i = 0; i < 65536; i++) {
+          if (!(bits[i >> 3] & (1 << (i & 7)))) continue;
+          const lx = i & 255, ly = i >> 8, x = X + lx, y = Y + ly;
+          if (!b || lx < b.c0 || lx > b.c1 || ly < b.r0 || ly > b.r1) { marks.push(x, y); continue; }
+          const [o, l] = entry(T, ((ly - b.r0) * w + (lx - b.c0)) * 12);
+          if (!l) { marks.push(x, y); continue; }
+          if (o + l > b.blen) { bad.push({keys: [x, y], code: 'an index entry outside its block'}); continue; }
+          if (l > m.cut) { bad.push({keys: [x, y], code: 'too large'}); continue; }
+          const k = o + ':' + l;
+          let g = byOff.get(k);
+          if (!g) byOff.set(k, g = {o: b.off + o, l, keys: []});
+          g.keys.push(x, y);
+        }
+        const items = [...byOff.values()].sort((p, q) => p.o - q.o), ranges = [];
+        let cur = null;
+        for (const it of items) {
+          const e = it.o + it.l - 1;
+          if (cur && it.o - (cur.b + 1) < m.join && Math.max(cur.b, e) - cur.a + 1 <= m.cut) { cur.b = Math.max(cur.b, e); cur.items.push(it); }
+          else { cur = {a: it.o, b: e, items: [it]}; ranges.push(cur); }
+        }
+        return {marks, bad, ranges};
+      },
+      // one range's bytes -> each blob unpacked, checked to be a vector tile, gzip'd (at most m.max)
+      async tiles(m) {
+        const buf = new Uint8Array(m.buf), recs = [], bad = [], tr = [];
+        for (const it of m.items) {
+          let raw;
+          try { raw = await unpack(m.pre, buf.subarray(it.o - m.a, it.o - m.a + it.l), m.raw); }
+          catch (e) { bad.push({keys: it.keys, code: String(e && e.message) === 'ovlimit' ? 'unpacks past ' + Math.round(m.raw / 1048576) + ' MB' : 'a broken stream'}); continue; }
+          if (!mvtOk(raw)) { bad.push({keys: it.keys, code: 'not a vector tile'}); continue; }
+          const g = await gz(raw);
+          if (g.length > m.max) { bad.push({keys: it.keys, code: 'too large'}); continue; }
+          recs.push({keys: it.keys, gz: g.buffer});
+          tr.push(g.buffer);
+        }
+        return {recs, bad, _tr: tr};
+      },
+      async cells(m) {
+        const lib = offCellsLib(), pr = lib.prep(m.rings), out = [];
+        for (let c = 0; c <= m.z; c++) out.push(pr.all.length ? lib.at(pr, c, m.max) : []);
+        return {byC: out};
+      },
+    };
+    self.onmessage = async e => {
+      const m = e.data;
+      try {
+        await ready;
+        const r = await ops[m.op](m), tr = r._tr || (r.out ? [r.out] : []);
+        delete r._tr;
+        self.postMessage(Object.assign({id: m.id, ok: true}, r), tr);
+      } catch (err) { self.postMessage({id: m.id, ok: false, err: String(err && err.message || err)}); }
+    };
+  }
+  let ovW = null, ovWid = 0;
+  const ovWcb = new Map();
+  // a job for the worker (made on first use; a worker that died is made again)
+  function ovWork(m, tr) {
+    if (!ovW) {
+      const src = 'const offCellsLib = ' + offCellsLib.toString() + ';\n(' + ovWorkerMain.toString() + ')(' + JSON.stringify(new URL('vendor/brotli/decode.js', location.href).href) + ');';
+      ovW = new Worker(URL.createObjectURL(new Blob([src], {type: 'text/javascript'})));
+      ovW.onmessage = e => { const c = ovWcb.get(e.data.id); if (c) { ovWcb.delete(e.data.id); c(e.data); } };
+      ovW.onerror = e => { e.preventDefault(); const w = ovW; ovW = null; try { w.terminate(); } catch (x) {} for (const [, c] of ovWcb) c({ok: false, err: 'the worker stopped'}); ovWcb.clear(); };
+    }
+    return new Promise(res => { const id = ++ovWid; ovWcb.set(id, res); ovW.postMessage(Object.assign({id}, m), tr || []); });
+  }
+
+  // --- the source: one request (ovGet), the catalog, a file's header / block index / metadata ---
+  // One request to the source. a / b: the byte range (inclusive; a === null: the whole answer, at
+  // most cap bytes - the catalog, a geocoder answer); F: the file as known ({etag, len}) - its ETag
+  // goes as If-Match, and a 206 naming another ETag or length is the file replaced. Throws {k, why}:
+  // k 'glob' (the source asks for less, or no answer: every start waits), 'part' (this request
+  // again later: other 5xx, 408, a body cut short), 'now' (an answer that will not change: another
+  // 4xx), 'stop' (412 / replaced, a redirect, a Range answered with the whole file, the gate), 'abort'
+  async function ovGet(url, a, b, F, r, cap) {
+    const g = offGateUrl(url);
+    if (!g.ok || mapMixedBlocked(url)) throw {k: 'stop', why: g.no ? 'The map file is on a server whose terms do not allow saving its maps (' + OFF_NO[g.no][0] + ')' : 'The map source\'s address is not one this page can ask - see Setup Settings → Map'};
+    const h = {};
+    if (a !== null) h.Range = 'bytes=' + a + '-' + b;
+    if (F && F.etag) h['If-Match'] = F.etag;
+    const ac = new AbortController();
+    let late = false, tm = 0;
+    const arm = () => { clearTimeout(tm); tm = setTimeout(() => { late = true; ac.abort(); }, ovT.stall); };
+    if (r) r.acs.add(ac);
+    const host = g.host;
+    try {
+      arm();
+      let res;
+      try { res = await fetch(url, {mode: 'cors', credentials: 'omit', redirect: 'manual', cache: 'no-store', headers: h, signal: ac.signal}); }
+      catch (e) {
+        if (ac.signal.aborted && !late) throw {k: 'abort'};
+        throw {k: 'glob', net: true, why: late ? 'the map source did not answer within ' + Math.round(ovT.stall / 1000) + ' s' : 'can\'t reach ' + host + ' (no internet?), or it does not let a page read its files (CORS)'};
+      }
+      if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) throw {k: 'stop', why: 'The map source sends the requests on to another address (a redirect), which this page does not follow - put the final address in Setup Settings → Map'};
+      const st = res.status;
+      if (st === 412) throw {k: 'stop', repl: true, why: OV_REPLACED};
+      if (a !== null && st === 200) throw {k: 'stop', why: 'The map source sends the whole file instead of the part asked for (it does not answer Range requests) - nothing more is asked of it'};
+      if (st === 429 || st === 503) throw {k: 'glob', ra: offRetryAfter(res), why: 'the map source answered HTTP ' + st};
+      if (st >= 500 || st === 408) throw {k: 'part', why: 'the map source answered HTTP ' + st};
+      if (st !== 200 && st !== 206) throw {k: 'now', st, why: 'the map source answered HTTP ' + st};
+      const etag = res.headers.get('ETag');
+      let len = null, want = cap;
+      if (a !== null) {
+        if (st !== 206) throw {k: 'now', st, why: 'the map source answered HTTP ' + st};
+        const cr = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(res.headers.get('Content-Range') || '').trim());
+        if (!cr) throw {k: 'stop', why: 'The map source does not let a page read which part of the file it sent (Content-Range)'};
+        len = +cr[3];
+        if (F && (len !== F.len || (F.etag && etag && etag !== F.etag))) throw {k: 'stop', repl: true, why: OV_REPLACED};
+        if (+cr[1] !== a || +cr[2] !== Math.min(b, len - 1)) throw {k: 'part', why: 'the map source sent another part than the one asked for'};
+        want = +cr[2] - +cr[1] + 1;
+      }
+      // the body as it comes: 30 s without a byte = no answer; never more than asked for
+      const rd = res.body.getReader();
+      const out = a !== null ? new Uint8Array(want) : null, parts = [];
+      let n = 0;
+      for (;;) {
+        arm();
+        let x;
+        try { x = await rd.read(); }
+        catch (e) {
+          if (ac.signal.aborted && !late) throw {k: 'abort'};
+          if (late) throw {k: 'glob', why: 'the map source did not answer within ' + Math.round(ovT.stall / 1000) + ' s'};
+          throw {k: 'part', why: 'a part of the map file did not arrive whole'};
+        }
+        if (x.done) break;
+        if (n + x.value.length > want) { try { rd.cancel(); } catch (e) {} throw a !== null ? {k: 'part', why: 'the map source sent more than the part asked for'} : {k: 'now', why: 'the answer is larger than ' + offB(cap)}; }
+        if (out) out.set(x.value, n); else parts.push(x.value);
+        n += x.value.length;
+      }
+      if (a !== null && n !== want) throw {k: 'part', why: 'a part of the map file did not arrive whole'};
+      let buf = out;
+      if (!buf) { buf = new Uint8Array(n); let p = 0; for (const v of parts) { buf.set(v, p); p += v.length; } }
+      return {buf, etag, len};
+    } finally {
+      clearTimeout(tm);
+      if (r) r.acs.delete(ac);
+      try { ac.abort(); } catch (e) {}
+    }
+  }
+  // the catalog (or a .versatiles address as the setting): the dated files; cached ovT.catAge ms.
+  // -> {files: [{url, name, date}], latest: one of them or null, index: the size index's address}
+  const ovCat = {at: 0, key: '', v: null};
+  const OV_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.versatiles$/;
+  function ovFileOf(u, date) {
+    let p = null;
+    try { p = new URL(u); } catch (e) { return null; }
+    const name = decodeURIComponent(p.pathname.split('/').pop() || '');
+    if (!OV_NAME.test(name) || offVecAddrWhy(p.href, false)) return null;
+    const m = /\.(\d{4})(\d\d)(\d\d)\.versatiles$/.exec(name);
+    const d = typeof date === 'string' && /^\d{4}-\d\d-\d\d$/.test(date) ? date : m ? m[1] + '-' + m[2] + '-' + m[3] : '';
+    return {url: p.href, name, date: d};
+  }
+  async function ovCatalog(r, force) {
+    const c = offVecCfg(), why = offVecAddrWhy(c.cat, false);
+    if (why) throw {k: 'stop', why: 'The vector map source ' + why + ' - see Setup Settings → Map'};
+    if (!force && ovCat.v && ovCat.key === c.cat && Date.now() - ovCat.at < ovT.catAge) return ovCat.v;
+    let v;
+    if (/\.versatiles$/i.test(new URL(c.cat).pathname)) {
+      const f = ovFileOf(c.cat);
+      if (!f) throw {k: 'stop', why: 'The vector map source\'s address is not a .versatiles file this page can read'};
+      v = {files: [f], latest: f, index: f.url + '.index.json'};
+    } else {
+      const res = await ovGet(c.cat, null, null, null, r, 2097152);
+      let j = null;
+      try { j = JSON.parse(new TextDecoder().decode(res.buf)); } catch (e) {}
+      const ds = j && Array.isArray(j.datasets) ? j.datasets.find(d => d && d.slug === 'osm-vector') : null;
+      if (!ds) throw {k: 'stop', why: 'The vector map source\'s catalog is not one this page can read (no "osm-vector" map in it)'};
+      const files = (Array.isArray(ds.versions) ? ds.versions : []).slice(0, 50).map(x => x && typeof x.url === 'string' ? ovFileOf(x.url, x.date) : null).filter(Boolean);
+      const ld = ds.latest && typeof ds.latest.date === 'string' ? ds.latest.date : '';
+      // the dated file of latest.date (latest.url is the undated address, overwritten by the next map)
+      const latest = files.find(f => ld && f.date === ld) || files[0] || null;
+      if (!latest) throw {k: 'stop', why: 'The vector map source\'s catalog names no map file this page can read'};
+      const ix = ds.latest && typeof ds.latest.index === 'string' && latest.date === ld ? ovFileOf(ds.latest.index.replace(/\.index\.json$/, '')) : null;
+      v = {files, latest, index: ix ? ix.url + '.index.json' : ''};
+    }
+    ovCat.v = v; ovCat.key = c.cat; ovCat.at = Date.now();
+    return v;
+  }
+  // a file: header (66 bytes), block index, metadata - kept for the session with its ETag; the
+  // header asked again (with If-Match) when a run starts. Every offset / length is checked against
+  // the file's length before it is asked for
+  const ovFiles = new Map();
+  const OV_DAMAGED = 'The map file at the source is damaged or not one this page can read';
+  async function ovOpen(f, r, again) {
+    let F = ovFiles.get(f.url);
+    if (F && !again) return F;
+    const h = await ovGet(f.url, 0, 65, F || null, r);
+    const u = h.buf, dv = new DataView(u.buffer, u.byteOffset, 66);
+    const u64 = o => { const v = dv.getUint32(o) * 4294967296 + dv.getUint32(o + 4); return v <= Number.MAX_SAFE_INTEGER ? v : -1; };
+    if (String.fromCharCode(...u.subarray(0, 14)) !== 'versatiles_v02') throw {k: 'stop', why: OV_DAMAGED + ' (not a VersaTiles v02 file)'};
+    const fmt = u[14], pre = u[15], zmin = u[16], zmax = u[17];
+    if (fmt !== 0x20) throw {k: 'stop', why: 'The map file at the source does not hold vector tiles (MVT)'};
+    if (pre > 2) throw {k: 'stop', why: 'The map file at the source is compressed in a way this page can\'t read (' + (pre === 3 ? 'Zstandard' : 'code ' + pre) + ')'};
+    const len = h.len, mo = u64(34), ml = u64(42), bo = u64(50), bl = u64(58);
+    if (!(len > 66) || zmin > zmax || zmax > 30 || mo < 0 || ml < 0 || bo < 0 || bl < 1 || mo + ml > len || bo + bl > len || ml > 1048576 || bl > 33554432)
+      throw {k: 'stop', why: OV_DAMAGED + ' (its header)'};
+    if (F && F.len === len && F.etag === h.etag) return F;
+    F = {url: f.url, name: f.name, date: f.date, etag: h.etag, len, pre, zmin, zmax, blocks: new Map(), json: '', idx: new Set()};
+    const bi = await ovGet(f.url, bo, bo + bl - 1, F, r);
+    const d = await ovWork({op: 'br', pre: 2, max: 33 * 65536 * 4, buf: bi.buf.buffer}, [bi.buf.buffer]);
+    if (!d.ok) throw {k: 'stop', why: OV_DAMAGED + ' (its block index can\'t be unpacked)'};
+    const B = new DataView(d.out);
+    if (B.byteLength % 33) throw {k: 'stop', why: OV_DAMAGED + ' (its block index)'};
+    for (let e = 0; e < B.byteLength; e += 33) {
+      const L = B.getUint8(e), bx = B.getUint32(e + 1), by = B.getUint32(e + 5), c0 = B.getUint8(e + 9), r0 = B.getUint8(e + 10), c1 = B.getUint8(e + 11), r1 = B.getUint8(e + 12);
+      const off = B.getUint32(e + 13) * 4294967296 + B.getUint32(e + 17), blen = B.getUint32(e + 21) * 4294967296 + B.getUint32(e + 25), ilen = B.getUint32(e + 29);
+      const nb = Math.pow(2, Math.max(0, L - 8)), k = L + '/' + bx + '/' + by;
+      if (L > 30 || bx >= nb || by >= nb || c0 > c1 || r0 > r1 || !(off + blen + ilen <= len) || ilen < 1 || ilen > 16777216 || F.blocks.has(k))
+        throw {k: 'stop', why: OV_DAMAGED + ' (an entry of its block index points outside it)'};
+      const nl = Math.pow(2, L);
+      if (bx * 256 + c1 >= nl || by * 256 + r1 >= nl) throw {k: 'stop', why: OV_DAMAGED + ' (its block index)'};
+      F.blocks.set(k, {L, bx, by, c0, r0, c1, r1, off, blen, ilen});
+    }
+    if (ml > 0) {
+      const mt = await ovGet(f.url, mo, mo + ml - 1, F, r);
+      const md = await ovWork({op: 'br', pre, max: 4194304, buf: mt.buf.buffer}, [mt.buf.buffer]);
+      let j = null;
+      try { j = md.ok ? JSON.parse(new TextDecoder().decode(new Uint8Array(md.out))) : null; } catch (e) {}
+      const vl = j && Array.isArray(j.vector_layers) ? j.vector_layers : null;
+      if (vl) { const s = JSON.stringify({vector_layers: vl}); if (s.length <= 65536) F.json = s; }
+    }
+    ovFiles.set(f.url, F);
+    return F;
+  }
+  // a block's tile index into the worker (once per file and block while the worker keeps it)
+  async function ovIdx(F, blk, r) {
+    const k = F.url + '|' + F.etag + '|' + blk.L + '/' + blk.bx + '/' + blk.by, a = blk.off + blk.blen;
+    const x = await ovGet(F.url, a, a + blk.ilen - 1, F, r);
+    const d = await ovWork({op: 'idx', key: k, n: (blk.c1 - blk.c0 + 1) * (blk.r1 - blk.r0 + 1), buf: x.buf.buffer}, [x.buf.buffer]);
+    if (!d.ok) throw {k: 'stop', why: OV_DAMAGED + ' (the tile index of zoom ' + blk.L + ' can\'t be read)'};
+    return k;
+  }
+  // the source's own size index (its address in the catalog): estimates where the exact sizes
+  // would need too many requests. A quadtree per level of mean bytes a tile
+  const ovSizeIx = {url: '', v: null, p: null};
+  async function ovSizeIndex(cat) {
+    if (!cat.index) return null;
+    if (ovSizeIx.url === cat.index) return ovSizeIx.p;
+    ovSizeIx.url = cat.index;
+    ovSizeIx.p = ovGet(cat.index, null, null, null, null, 8388608).then(x => {
+      const j = JSON.parse(new TextDecoder().decode(x.buf));
+      return j && j.levels && typeof j.levels === 'object' ? j.levels : null;
+    }).catch(() => null);
+    return ovSizeIx.p;
+  }
+  function ovEst(node, nx, ny, ns, r, depth) {
+    if (nx > r[1] || nx + ns - 1 < r[0] || ny > r[3] || ny + ns - 1 < r[2] || depth > 40) return 0;
+    if (typeof node === 'number') return Number.isFinite(node) && node > 0 ? (Math.min(nx + ns - 1, r[1]) - Math.max(nx, r[0]) + 1) * (Math.min(ny + ns - 1, r[3]) - Math.max(ny, r[2]) + 1) * node : 0;
+    if (!Array.isArray(node) || node.length !== 4 || ns < 2) return 0;
+    const h = ns / 2;
+    return ovEst(node[0], nx, ny, h, r, depth + 1) + ovEst(node[1], nx + h, ny, h, r, depth + 1) + ovEst(node[2], nx, ny + h, h, r, depth + 1) + ovEst(node[3], nx + h, ny + h, h, r, depth + 1);
+  }
+
+  // --- the pick: the view, or a place (the geocoder) - its outline, parts, and per detail its area and size ---
+  // offVec (globals): {kind: 'view' | 'place', name, typ, box, rings, parts, tick, v (the view),
+  // z: the detail picked, per: [z] -> {a: the area, n: tiles, b: bytes, est}, st: reading / error}
+  const ovGeoCache = new Map();
+  let ovRes = null, ovMsg = '', ovMsgW = false, ovBusy = false, ovSeq = 0, ovZ = 0;
+  // the place search: on the button / Enter only, one request at a time, the page's one pace,
+  // answers kept for the session (an identical query is never sent again)
+  async function ovFind() {
+    const inp = $id('ov-q');
+    const q = (inp ? inp.value : '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200);
+    if (!q || ovBusy) return;
+    const base = offGeoUrl(), key = base + '|' + q.toLowerCase();
+    if (ovGeoCache.has(key)) { ovRes = ovGeoCache.get(key); ovMsg = ovRes.length ? '' : 'Nothing found for “' + q + '”'; ovMsgW = !ovRes.length; offRender(); return; }
+    const seq = ++ovSeq;
+    ovBusy = true; ovMsg = 'Searching…'; ovMsgW = false; offRender();
+    const wait = offGeoSlot();
+    if (wait > 0) await new Promise(res => setTimeout(res, wait));
+    let rows = null, why = '';
+    const u = base + (base.includes('?') ? '&' : '?') + 'format=jsonv2&limit=8&polygon_geojson=1&polygon_threshold=0.01&q=' + encodeURIComponent(q);
+    try {
+      const x = await ovGetGeo(u);
+      let j = null;
+      try { j = JSON.parse(new TextDecoder().decode(x)); } catch (e) {}
+      if (!Array.isArray(j)) why = 'The place search sent an answer this page can\'t read';
+      else rows = j.slice(0, 8).map(ovGeoRow).filter(Boolean);
+    } catch (e) { why = e && e.why ? e.why : 'The place search failed'; }
+    ovBusy = false;
+    if (seq !== ovSeq) return;
+    if (rows) {
+      if (ovGeoCache.size >= 100) ovGeoCache.delete(ovGeoCache.keys().next().value);
+      ovGeoCache.set(key, rows);
+      ovRes = rows; ovMsg = rows.length ? '' : 'Nothing found for “' + q + '”'; ovMsgW = !rows.length;
+    } else { ovMsg = why; ovMsgW = true; }
+    offRender();
+  }
+  // a geocoder request: the address parsed (http(s), not mixed content), no redirect followed, no
+  // credentials, 20 s, at most 8 MB
+  async function ovGetGeo(u) {
+    if (offVecAddrWhy(u, true)) throw {why: 'The place search address can\'t be asked - see Setup Settings → Map'};
+    const ac = new AbortController(), tm = setTimeout(() => ac.abort(), 20000);
+    try {
+      let res;
+      try { res = await fetch(u, {mode: 'cors', credentials: 'omit', redirect: 'manual', signal: ac.signal}); }
+      catch (e) { throw {why: 'Can\'t reach the place search (no internet?)'}; }
+      if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) throw {why: 'The place search sends the request on to another address (a redirect), which this page does not follow'};
+      if (res.status === 429 || res.status === 503) throw {why: 'The place search is busy - try again in a minute'};
+      if (!res.ok) throw {why: 'The place search answered HTTP ' + res.status};
+      const rd = res.body.getReader(), parts = [];
+      let n = 0;
+      for (;;) {
+        let x;
+        try { x = await rd.read(); } catch (e) { throw {why: 'The place search\'s answer did not arrive whole'}; }
+        if (x.done) break;
+        n += x.value.length;
+        if (n > 8388608) { try { rd.cancel(); } catch (e) {} throw {why: 'The place search\'s answer is too large'}; }
+        parts.push(x.value);
+      }
+      const b = new Uint8Array(n);
+      let p = 0;
+      for (const v of parts) { b.set(v, p); p += v.length; }
+      return b;
+    } finally { clearTimeout(tm); }
+  }
+  // a geocoder result, read defensively: name, what it is, address; its outline's outer rings
+  // (at most 5,000 rings and 200,000 points, numbers finite) - or its bounding box (box: true)
+  function ovGeoRow(o) {
+    if (!o || typeof o !== 'object') return null;
+    const s = (v, n) => typeof v === 'string' ? offPlain(v).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n) : '';
+    const dn = s(o.display_name, 300), name = s(o.name, 120) || dn.split(',')[0] || '';
+    const typ = s(o.addresstype || o.type, 40).replace(/_/g, ' ');
+    const bb = Array.isArray(o.boundingbox) && o.boundingbox.length === 4 ? o.boundingbox.map(v => parseFloat(v)) : null;   // [south, north, west, east]
+    const box = bb && bb.every(Number.isFinite) && Math.abs(bb[0]) <= 90 && Math.abs(bb[1]) <= 90 && bb[0] <= bb[1] && Math.abs(bb[2]) <= 180 && Math.abs(bb[3]) <= 180 ? bb : null;
+    let rings = [], pts = 0;
+    const g = o.geojson;
+    const ring = r => {
+      if (!Array.isArray(r) || rings.length >= 5000) return;
+      const out = [];
+      for (const p of r) {
+        if (++pts > 200000) return;
+        if (!Array.isArray(p) || p.length < 2) continue;
+        const lo = +p[0], la = +p[1];
+        if (Number.isFinite(lo) && Number.isFinite(la) && Math.abs(la) <= 90 && Math.abs(lo) <= 540) out.push([lo, la]);
+      }
+      if (out.length >= 3) rings.push(out);
+    };
+    if (g && g.type === 'Polygon' && Array.isArray(g.coordinates)) ring(g.coordinates[0]);
+    else if (g && g.type === 'MultiPolygon' && Array.isArray(g.coordinates)) for (const P of g.coordinates) if (Array.isArray(P)) ring(P[0]);
+    if (pts > 200000) rings = [];
+    let isBox = false;
+    if (!rings.length) {
+      if (!box) return null;
+      const [S, N, W, E] = box, d = 0.0005;   // (a point's box can be a point: a little room)
+      rings = [[[W - d, S - d], [E + d, S - d], [E + d, N + d], [W - d, N + d]]];
+      isBox = true;
+    }
+    if (!name) return null;
+    return {name, typ, dn, rings, box: isBox};
+  }
+  // the parts of a place: its outer rings grouped - two rings are one part when their bounding
+  // boxes are at most 250 km apart (France: the mainland with Corsica; New Zealand: the main
+  // islands) - largest first, each with its area; parts under 100 km^2 (and past the 8th) are one
+  // row "n small parts". Ticked at first: parts of at least 1 % of the largest
+  function ovParts(rings) {
+    const R = rings.map(r => {
+      let prev = null, w = Infinity, e = -Infinity, s = Infinity, n = -Infinity, A = 0;
+      const P = r.map(p => { let l = p[0]; if (prev !== null) { while (l - prev > 180) l -= 360; while (prev - l > 180) l += 360; } prev = l; return [l, p[1]]; });
+      for (let i = 0; i < P.length; i++) {
+        const [l1, f1] = P[i], [l2, f2] = P[(i + 1) % P.length];
+        w = Math.min(w, l1); e = Math.max(e, l1); s = Math.min(s, f1); n = Math.max(n, f1);
+        A += (l2 - l1) * Math.PI / 180 * (2 + Math.sin(f1 * Math.PI / 180) + Math.sin(f2 * Math.PI / 180));
+      }
+      return {w, e, s, n, km2: Math.abs(A) * 6371.0088 * 6371.0088 / 2};
+    });
+    const up = R.map((_, i) => i), find = i => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+    if (R.length <= 2000) for (let i = 0; i < R.length; i++) for (let j = i + 1; j < R.length; j++) {
+      const a = R[i], b = R[j];
+      const dla = Math.max(0, a.s - b.n, b.s - a.n) * 111.2;
+      let dlo = Infinity;
+      for (const k of [-360, 0, 360]) dlo = Math.min(dlo, Math.max(0, a.w - (b.e + k), (b.w + k) - a.e));
+      const cosm = Math.cos(Math.min(89, Math.min(Math.abs(a.s), Math.abs(a.n), Math.abs(b.s), Math.abs(b.n))) * Math.PI / 180);
+      if (Math.hypot(dla, dlo * 111.2 * cosm) <= 250) up[find(i)] = find(j);
+    }
+    const G = new Map();
+    R.forEach((x, i) => { const k = find(i); let g = G.get(k); if (!g) G.set(k, g = {rings: [], km2: 0, la: 0, lo: 0, wt: 0}); g.rings.push(i); g.km2 += x.km2; if (x.km2 >= g.wt) { g.wt = x.km2; g.la = (x.s + x.n) / 2; g.lo = (x.w + x.e) / 2; } });
+    const gs = [...G.values()].sort((p, q) => q.km2 - p.km2);
+    if (gs.length < 2) return null;
+    const rows = [], small = {rings: [], km2: 0, n: 0, small: true};
+    for (const g of gs) { if (rows.length < 8 && (g.km2 >= 100 || !rows.length)) rows.push(g); else { small.rings.push(...g.rings); small.km2 += g.km2; small.n++; } }
+    if (small.n) rows.push(small);
+    return rows;
+  }
+  function ovPickView() {
+    if (!mapW || !mapH) return;
+    const c = mapUnproj(mapState.mx, mapState.my);
+    offVec = {kind: 'view', name: 'Area at ' + c[0].toFixed(3) + ', ' + (((c[1] + 180) % 360 + 360) % 360 - 180).toFixed(3), typ: '',
+              v: {mx: mapState.mx, my: mapState.my, z: mapState.z, w: mapW, h: mapH}, per: [], seg: null, gen: (offVec ? offVec.gen : 0) + 1};
+    ovPrep();
+  }
+  function ovPickPlace(i) {
+    const row = ovRes && ovRes[i];
+    if (!row) return;
+    const parts = row.rings.length > 1 ? ovParts(row.rings) : null;
+    const big = parts ? parts[0].km2 : 0;
+    offVec = {kind: 'place', name: row.name, typ: row.typ, box: row.box, rings: row.rings, parts,
+              tick: parts ? parts.map(p => !p.small && p.km2 >= big / 100) : null, per: [], seg: null, gen: (offVec ? offVec.gen : 0) + 1};
+    ovPrep();
+    ovShowPick();
+  }
+  function offVecClear() { offVec = null; ovZ = 0; offRender(); mapDraw(); }
+  // the rings of the parts ticked
+  function ovRings(p) {
+    if (!p.parts) return p.rings;
+    const out = [];
+    p.parts.forEach((g, i) => { if (p.tick[i]) for (const k of g.rings) out.push(p.rings[k]); });
+    return out;
+  }
+  // the outline for offDraw: segments in normalised Web Mercator (a Float64Array: x1, y1, x2, y2 ...)
+  function ovOutline(p) {
+    if (p.kind === 'view') {
+      const v = p.v, W = 256 * Math.pow(2, v.z), l = v.mx - v.w / 2 / W, r = v.mx + v.w / 2 / W, t = Math.max(0, v.my - v.h / 2 / W), b = Math.min(1, v.my + v.h / 2 / W);
+      return Float64Array.from([l, t, r, t, r, t, r, b, r, b, l, b, l, b, l, t]);
+    }
+    return offCellsLib().prep(ovRings(p)).S;
+  }
+  // the view fitted to the pick
+  function ovShowPick() {
+    const p = offVec;
+    if (!p || p.kind !== 'place') return;
+    const S = ovOutline(p);
+    if (!S.length) return;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let i = 0; i < S.length; i += 2) { x0 = Math.min(x0, S[i]); x1 = Math.max(x1, S[i]); y0 = Math.min(y0, S[i + 1]); y1 = Math.max(y1, S[i + 1]); }
+    const w = Math.max(x1 - x0, 1e-7), h = Math.max(y1 - y0, 1e-7);
+    mapAutoFit = false;
+    const cx = (x0 + x1) / 2;
+    mapState.mx = cx - Math.floor(cx); mapState.my = (y0 + y1) / 2;
+    mapState.z = Math.max(MAP_MIN_Z, Math.min(17, Math.log2(Math.min(mapW * 0.8 / (w * 256), mapH * 0.8 / (h * 256)))));
+    mapClampView(); mapSave(); mapDraw();
+  }
+  // a pick made or changed: its cells per detail (the worker), then the source read for the sizes
+  async function ovPrep() {
+    const p = offVec;
+    if (!p) return;
+    const gen = ++p.gen;
+    p.per = []; p.st = 'Working out the area…'; p.err = ''; p.seg = ovOutline(p);
+    offRender(); mapDraw();
+    const maxc = offI(offState && offState.max_cells) || 512;
+    if (p.kind === 'place') {
+      const rings = ovRings(p);
+      if (!rings.length) { p.st = ''; p.err = 'Tick at least one part'; offRender(); return; }
+      const d = await ovWork({op: 'cells', rings, z: OV_ZHI, max: maxc});
+      if (p !== offVec || gen !== p.gen) return;
+      if (!d.ok) { p.st = ''; p.err = d.err === 'the worker stopped' ? 'This browser could not run the map decoder (is /vendor/ served?)' : 'The outline could not be worked out'; offRender(); return; }
+      for (let z = OV_ZLO; z <= OV_ZHI; z++) {
+        let c = z;
+        while (c >= 0 && !d.byC[c]) c--;
+        const cells = c >= 0 ? d.byC[c] : null;
+        if (cells && cells.length) { const a = {z, zmin: 0, cells}; p.per[z] = {a, n: ovTotal(a), b: null, est: false}; }
+      }
+    } else {
+      const v = p.v;
+      for (let z = OV_ZLO; z <= OV_ZHI; z++) { const a = Object.assign({z, zmin: 0}, offViewRect(v.mx, v.my, v.z, v.w, v.h, z)); p.per[z] = {a, n: ovTotal(a), b: null, est: false}; }
+    }
+    if (!p.per.some(Boolean)) { p.st = ''; p.err = 'The outline covers no map tile'; offRender(); return; }
+    p.st = 'Reading the map\'s index…';
+    offRender();
+    try {
+      const cat = await ovCatalog(null, false);
+      const F = await ovOpen(cat.latest, null, false);
+      if (p !== offVec || gen !== p.gen) return;
+      p.file = F;
+      await ovSizes(p, gen, F, cat);
+      if (p !== offVec || gen !== p.gen) return;
+      p.st = '';
+    } catch (e) {
+      if (p !== offVec || gen !== p.gen) return;
+      p.st = ''; p.err = e && e.why ? e.why.charAt(0).toUpperCase() + e.why.slice(1) : 'The map source could not be read';
+    }
+    offRender();
+  }
+  // the size of each detail: exact from the blocks' tile indexes (read in the order of the levels
+  // while they stay within OV_IDX_BUDGET bytes and OV_IDX_REQS requests - the download needs them
+  // anyway), the deeper ones estimated from the source's size index
+  async function ovSizes(p, gen, F, cat) {
+    let spent = 0, reqs = 0, exactTo = -1;
+    for (let z = OV_ZLO; z <= OV_ZHI; z++) {
+      const e = p.per[z];
+      if (!e) continue;
+      // the blocks this detail needs that are not read yet
+      const need = [];
+      for (let L = 0; L <= z; L++) for (const b of ovBlocks(e.a, L)) { const B = F.blocks.get(L + '/' + b.bx + '/' + b.by); if (B && !F.idx.has(L + '/' + b.bx + '/' + b.by) && !need.includes(B)) need.push(B); }
+      if (spent + need.reduce((t, B) => t + B.ilen, 0) > OV_IDX_BUDGET || reqs + need.length > OV_IDX_REQS) break;
+      for (const B of need) {
+        p.st = 'Reading the map\'s index… (' + offB(spent) + ')';
+        offRenderSoon();
+        await ovIdx(F, B, null);
+        F.idx.add(B.L + '/' + B.bx + '/' + B.by);
+        spent += B.ilen; reqs++;
+        if (p !== offVec || gen !== p.gen) return;
+      }
+      let n = 0, bytes = 0;
+      for (let L = 0; L <= z; L++) for (const b of ovBlocks(e.a, L)) {
+        const B = F.blocks.get(L + '/' + b.bx + '/' + b.by);
+        if (!B) continue;
+        let d = await ovWork({op: 'size', key: F.url + '|' + F.etag + '|' + L + '/' + b.bx + '/' + b.by, blk: B, rects: b.rects});
+        if (d.need) { await ovIdx(F, B, null); d = await ovWork({op: 'size', key: F.url + '|' + F.etag + '|' + L + '/' + b.bx + '/' + b.by, blk: B, rects: b.rects}); }
+        if (!d.ok) throw {why: OV_DAMAGED};
+        n += d.n; bytes += d.bytes;
+      }
+      if (p !== offVec || gen !== p.gen) return;
+      e.b = bytes; e.has = n; e.est = false; exactTo = z;
+      offRenderSoon();
+    }
+    if (exactTo >= OV_ZHI) return;
+    const ix = await ovSizeIndex(cat);
+    if (p !== offVec || gen !== p.gen || !ix || F.url !== cat.latest.url) return;
+    for (let z = Math.max(OV_ZLO, exactTo + 1); z <= OV_ZHI; z++) {
+      const e = p.per[z];
+      if (!e) continue;
+      let b = 0;
+      for (let L = 0; L <= z; L++) for (const r of ovRects(e.a, L)) b += ovEst(ix[L], 0, 0, Math.pow(2, L), r, 0);
+      e.b = b; e.est = true;
+    }
+  }
+  // the default detail: the deepest that fits the limits (else the least)
+  function ovFit(p) {
+    const lim = offI(offState && offState.max_vector_area_tiles) || 2000000, fr = offFree();
+    const zs = [];
+    for (let z = OV_ZLO; z <= OV_ZHI; z++) if (p.per[z]) zs.push(z);
+    const ok = zs.filter(z => p.per[z].n <= lim && (fr === null || p.per[z].b === null || p.per[z].b * OV_GZ_HI <= fr));
+    return ok.length ? ok[ok.length - 1] : zs[0];
+  }
+  // Download: the area made (OFFMAP_ADD with the set's metadata the first time), then filled
+  let ovAdding = false;
+  function ovDownload() {
+    const p = offVec;
+    if (!p || ovAdding || (offRun && offRun.st === 'run') || !p.file) return;
+    const z = ovZ && p.per[ovZ] ? ovZ : ovFit(p), e = p.per[z];
+    if (!e || ovWhyNot(p, e)) return;
+    const F = p.file, inp = $id('ov-name');
+    let name = (inp && inp.value ? inp.value : p.name).replace(/[\u0000-\u001f\u007f‎‏‪-‮⁦-⁩]/g, '').trim().slice(0, 60) || 'Map area';
+    const set = {id: OV_SET, name: OV_SET_NAME, attr: OV_ATTR, max: 14, light: true, bg: '', fmt: 'pbf', schema: 'shortbread'};
+    if (F.json) set.json = F.json;
+    const area = Object.assign({name}, e.a.cells ? {z: e.a.z, zmin: 0, cells: e.a.cells} : {z: e.a.z, zmin: 0, x0: e.a.x0, y0: e.a.y0, x1: e.a.x1, y1: e.a.y1}, {src: F.name.slice(0, 100), date: F.date});
+    ovAdding = true;
+    offRender();
+    offCmd('OFFMAP_ADD', {set, area}, ack => {
+      if (!ack.ok) { offAckErr(ack); return; }
+      if (inp) inp.value = '';
+      offVec = null; ovZ = 0; mapDraw();
+      ovStart(OV_SET, ack.area, name);
+    }, () => { ovAdding = false; offRenderSoon(); });
+  }
+  // why a detail can't be downloaded ('' = it can)
+  function ovWhyNot(p, e) {
+    const lim = offI(offState && offState.max_vector_area_tiles) || 2000000, fr = offFree();
+    if (e.n > lim) return 'Too many tiles: ' + offN(e.n) + ' - at most ' + offN(lim) + ' an area: pick less detail' + (p.kind === 'place' ? ', or fewer parts' : '');
+    if (fr !== null && e.b !== null && e.b * OV_GZ_HI > fr) return 'About ' + offB(e.b * OV_GZ) + ' - more than the ' + offB(fr) + ' the receiver has free for maps';
+    return '';
+  }
+
+  // --- the run (offRun with vec: true): block by block, low zooms first ---
+  function ovStart(id, area, name) {
+    if (offRun && offRun.st === 'run') return false;
+    const ar = offArea(id, area);
+    offRun = {vec: true, id, area, name: name || (ar ? String(ar.name || '') : ''), st: 'run', why: '', total: ar ? offI(ar.total) : 0, done: ar ? offI(ar.done) : 0,
+              fails: 0, notBefore: 0, gen: 0, acs: new Set(), wakers: [], aside: new Map(), strikes: new Map(), newer: null};
+    offGo(offRun);
+    return true;
+  }
+  function ovSleep(r, ms) { return offSleep(r, ms); }
+  // a failed source request (e from ovGet): true = try this request again (after the wait); false =
+  // the run ended (paused / stopped) or the request's tiles are set aside (aside: what to set aside)
+  async function ovFailed(r, g, e, key, aside) {
+    if (!offLive(r, g) || e.k === 'abort') return false;
+    if (e.k === 'stop') { offEnd(r, 'stopped', e.why); if (e.repl) ovFiles.clear(); return false; }
+    const n = (r.strikes.get(key) || 0) + 1;
+    r.strikes.set(key, n);
+    if (e.k === 'glob' || n === 1) {
+      r.fails++;
+      if (r.fails >= OFF_FAILS) { offEnd(r, 'paused', 'Paused after ' + OFF_FAILS + ' failures in a row: ' + e.why); return false; }
+    }
+    if (e.k === 'now' || n >= OFF_STRIKES) {
+      if (!aside) { offEnd(r, 'paused', 'The map source would not give its index (' + e.why + ') - Resume tries again'); return false; }
+      aside(e.k === 'now' ? 'HTTP ' + (e.st || '') : e.why);
+      return false;
+    }
+    const d = e.k === 'glob' ? (e.ra !== null && e.ra !== undefined ? e.ra : Math.min(60000, 2000 * Math.pow(2, r.fails - 1))) : Math.min(60000, 2000 * Math.pow(2, n - 1));
+    if (e.k === 'glob') r.notBefore = Math.max(r.notBefore, offT.now() + d);
+    r.why = e.why.charAt(0).toUpperCase() + e.why.slice(1) + ' - trying again in ' + Math.ceil(d / 1000) + ' s';
+    offRenderSoon();
+    await offSleep(r, d);
+    return offLive(r, g);
+  }
+  // a source request of the run, with the failure rules: the result, or null (ended / set aside)
+  async function ovSrc(r, g, key, fn, aside) {
+    for (;;) {
+      while (offLive(r, g) && offT.now() < r.notBefore) await offSleep(r, r.notBefore - offT.now());
+      if (!offLive(r, g)) return null;
+      try {
+        const v = await fn();
+        if (offLive(r, g)) { r.fails = 0; if (r.why && !r.posting) r.why = ''; }
+        return v;
+      } catch (e) {
+        if (!(await ovFailed(r, g, e || {k: 'part', why: 'failed'}, key, aside))) return null;
+      }
+    }
+  }
+  // the receiver: an area's cells / rectangle (GET maptiles_area)
+  async function ovArea(r, g) {
+    for (let k = 0; ; k++) {
+      let res = null, j = null;
+      try { res = await fetch('maptiles_area/' + encodeURIComponent(r.id) + '?area=' + r.area, {headers: offHdr(), cache: 'no-store'}); if (res.ok) j = await res.json(); } catch (e) {}
+      if (!offLive(r, g)) return null;
+      if (j && Number.isInteger(j.z) && Number.isInteger(j.zmin) && j.z <= 22 && j.zmin >= 0 && j.zmin <= j.z) {
+        if (Array.isArray(j.cells) && j.cells.length) {
+          const cells = j.cells.filter(c => Array.isArray(c) && c.length === 3 && c.every(Number.isInteger) && c[0] >= j.zmin && c[0] <= j.z && c[1] >= 0 && c[2] >= 0 && c[1] < Math.pow(2, c[0]) && c[2] < Math.pow(2, c[0]));
+          if (cells.length === j.cells.length) return {z: j.z, zmin: j.zmin, cells};
+        } else if (offAreaOk(j)) return {z: j.z, zmin: j.zmin, x0: j.x0, y0: j.y0, x1: j.x1, y1: j.y1};
+        offEnd(r, 'stopped', 'The receiver sent an area this page can\'t read'); return null;
+      }
+      const st = res ? res.status : 0;
+      if (await ovRxFail(r, g, st, res, k)) continue;
+      return null;
+    }
+  }
+  // a receiver answer that is not a success: true = ask again (after a wait)
+  async function ovRxFail(r, g, st, res, k) {
+    if (!offLive(r, g)) return false;
+    if (st === 409) { offEnd(r, 'paused', 'Another page is saving this map right now (one page at a time) - Resume once it is done'); return false; }
+    if (st === 404) { offEnd(r, 'stopped', 'This saved area is gone (deleted?)'); return false; }
+    if (st === 401) { offEnd(r, 'paused', OFF_TOKEN_WHY); askForToken(); return false; }
+    if (st === 507) { offEnd(r, 'stopped', 'The receiver has no space left for it'); return false; }
+    if (st === 403 || st === 400 || st === 413 || st === 415) { const tx = res ? await offRxText(res) : ''; offEnd(r, 'stopped', 'The receiver refuses: ' + (tx || 'HTTP ' + st)); return false; }
+    if (k >= 4) { offEnd(r, 'paused', st ? 'The receiver answered HTTP ' + st : 'The receiver does not answer'); return false; }
+    r.why = (st ? 'The receiver answered HTTP ' + st : 'The receiver does not answer') + ' - trying again';
+    offRenderSoon();
+    const ra = res ? offRetryAfter(res) : null;
+    await offSleep(r, ra !== null ? Math.max(500, ra) : 1000 * (k + 1));
+    return offLive(r, g);
+  }
+  // the receiver: the tiles of one block still missing (the bits) - null when the run ended
+  async function ovMissing(r, g, L, bx, by) {
+    for (let k = 0; ; k++) {
+      let res = null, j = null;
+      offMine.set(r.id, Date.now());
+      try {
+        res = await fetch('maptiles_missing/' + encodeURIComponent(r.id) + '?area=' + r.area + '&who=' + offWho() + '&z=' + L + '&bx=' + bx + '&by=' + by, {headers: offHdr(), cache: 'no-store'});
+        if (res.ok) j = await res.json();
+      } catch (e) {}
+      if (!offLive(r, g)) return null;
+      if (j && typeof j.bits === 'string') {
+        let b = null;
+        try { b = Uint8Array.from(atob(j.bits), ch => ch.charCodeAt(0)); } catch (e) {}
+        if (b && b.length === 8192) { r.total = offI(j.total) || r.total; r.done = Math.max(r.done, offI(j.done)); return {n: offI(j.n), bits: b}; }
+      }
+      if (await ovRxFail(r, g, res ? (res.ok ? 0 : res.status) : 0, res, k)) continue;
+      return null;
+    }
+  }
+  // the batch being filled, and the post in flight (at most one): records z, x, y, len (big-endian), bytes
+  function ovBatchNew() { return {parts: [], n: 0, bytes: 0, tiles: 0}; }
+  function ovAddRec(r, z, x, y, u8) {
+    const h = new Uint8Array(13), dv = new DataView(h.buffer);
+    h[0] = z; dv.setUint32(1, x); dv.setUint32(5, y); dv.setUint32(9, u8 ? u8.length : 0);
+    r.batch.parts.push(h);
+    if (u8) r.batch.parts.push(u8);
+    r.batch.n++; r.batch.bytes += 13 + (u8 ? u8.length : 0);
+  }
+  // room for a record of len bytes: posts the batch first when it is full (waits for the post before
+  // it: one in flight, one filling)
+  async function ovRoom(r, g, len) {
+    const max = Math.min(16777216, offI(offState && offState.max_batch_bytes) || 16777216);
+    if (r.batch.n < OV_BATCH_N && r.batch.bytes + 13 + len <= max) return offLive(r, g);
+    return ovFlush(r, g);
+  }
+  async function ovFlush(r, g) {
+    if (r.post) await r.post;
+    if (!offLive(r, g)) return false;
+    if (!r.batch.n) return true;
+    const b = r.batch;
+    r.batch = ovBatchNew();
+    r.post = ovPost(r, g, b).finally(() => { r.post = null; });
+    return true;
+  }
+  async function ovPost(r, g, b) {
+    const body = new Blob(b.parts, {type: 'application/octet-stream'});
+    for (let k = 0; ; k++) {
+      let res = null;
+      offMine.set(r.id, Date.now());
+      try { res = await fetch('maptiles_batch/' + encodeURIComponent(r.id) + '?area=' + r.area + '&who=' + offWho(), {method: 'POST', cache: 'no-store', headers: offHdr({'Content-Type': 'application/octet-stream'}), body}); }
+      catch (e) { res = null; }
+      if (res && res.ok) { r.done = Math.min(r.total || Infinity, r.done + b.n); offRenderSoon(); return; }
+      if (!(await ovRxFail(r, g, res ? res.status : 0, res, k))) return;
+    }
+  }
+  // the run: the area from the receiver, the source file (the area's own while the catalog lists it),
+  // then every block of every level, low zooms first
+  async function ovPump(r, g) {
+    await offWhoInit();
+    if (!offLive(r, g)) return;
+    r.batch = ovBatchNew(); r.post = null; r.newer = null;
+    const ar = offArea(r.id, r.area);
+    const a = await ovArea(r, g);
+    if (!a) return;
+    const want = ar && typeof ar.src === 'string' ? ar.src : '';
+    const cat = await ovSrc(r, g, 'catalog', () => ovCatalog(r, true));
+    if (!cat) return;
+    const f = want ? cat.files.find(x => x.name === want) : cat.latest;
+    if (!f) {
+      r.newer = cat.latest;
+      offEnd(r, 'stopped', 'The source no longer has the map file this area was downloaded from (' + want + ')' + (cat.latest && cat.latest.date ? ' - it has a newer map (' + cat.latest.date + ')' : ''));
+      return;
+    }
+    const F = await ovSrc(r, g, 'file', () => ovOpen(f, r, true));
+    if (!F) return;
+    for (let L = a.zmin; L <= a.z; L++) {
+      for (const b of ovBlocks(a, L)) {
+        if (!(await ovBlock(r, g, F, a, L, b))) return;
+      }
+    }
+    if (!(await ovFlush(r, g))) return;
+    if (r.post) await r.post;
+    if (!offLive(r, g)) return;
+    if (r.aside.size) offEnd(r, 'paused', offAsideWhy(r));
+    else offEnd(r, 'done', '');
+  }
+  // one block: what the receiver lacks of it, the block's tile index, the marks, the ranges
+  async function ovBlock(r, g, F, a, L, b) {
+    const m = await ovMissing(r, g, L, b.bx, b.by);
+    if (!m) return false;
+    if (!m.n) return true;
+    const B = F.blocks.get(L + '/' + b.bx + '/' + b.by) || null;
+    const key = F.url + '|' + F.etag + '|' + L + '/' + b.bx + '/' + b.by;
+    // tiles set aside in this run are not asked again: their bits off
+    for (const k of r.aside.keys()) {
+      const [z, x, y] = k.split('/').map(Number);
+      if (z === L && x >> 8 === b.bx && y >> 8 === b.by) { const i = (y & 255) * 256 + (x & 255); m.bits[i >> 3] &= ~(1 << (i & 7)); }
+    }
+    let pl = null;
+    for (let t = 0; t < 2 && !pl; t++) {
+      const d = await ovWork({op: 'plan', key, blk: B, bx: b.bx, by: b.by, join: OV_JOIN, cut: OV_CUT, bits: m.bits.buffer.slice(0)});
+      if (!offLive(r, g)) return false;
+      if (d.need) { if (!(await ovSrc(r, g, 'idx ' + key, () => ovIdx(F, B, r)))) return false; continue; }
+      if (!d.ok) { offEnd(r, 'paused', 'The map decoder failed (' + d.err + ') - Resume tries again'); return false; }
+      pl = d;
+    }
+    if (!pl) { offEnd(r, 'paused', 'The map\'s tile index could not be read - Resume tries again'); return false; }
+    for (const x of pl.bad) ovAside(r, L, x.keys, x.code);
+    for (let i = 0; i < pl.marks.length; i += 2) { if (!(await ovRoom(r, g, 0))) return false; ovAddRec(r, L, pl.marks[i], pl.marks[i + 1], null); }
+    // the ranges, at most OV_INFLIGHT at a time (fetched, unpacked, put into the batch)
+    const pend = new Set();
+    for (const rg of pl.ranges) {
+      while (pend.size >= OV_INFLIGHT) await Promise.race(pend);
+      if (!offLive(r, g)) return false;
+      const p = ovRange(r, g, F, L, rg).finally(() => pend.delete(p));
+      pend.add(p);
+    }
+    while (pend.size) await Promise.race(pend);
+    return offLive(r, g);
+  }
+  function ovAside(r, L, keys, code) {
+    for (let i = 0; i < keys.length; i += 2) r.aside.set(L + '/' + keys[i] + '/' + keys[i + 1], code);
+    r.why = 'A tile the source would not give (' + code + ') - ' + offN(r.aside.size) + (r.aside.size === 1 ? ' tile' : ' tiles') + ' set aside for now';
+    if (r.aside.size > 100000) offEnd(r, 'paused', offAsideWhy(r));
+    offRenderSoon();
+  }
+  async function ovRange(r, g, F, L, rg) {
+    const all = rg.items.reduce((t, it) => t.concat(Array.from(it.keys)), []);
+    const x = await ovSrc(r, g, 'range ' + rg.a, () => ovGet(F.url, rg.a, rg.b, F, r), why => ovAside(r, L, all, why));
+    if (!x || !offLive(r, g)) return;
+    const max = offI(offState && offState.max_tile_bytes) || 2097152;
+    const d = await ovWork({op: 'tiles', buf: x.buf.buffer, a: rg.a, pre: F.pre, items: rg.items, raw: OV_RAW_MAX, max}, [x.buf.buffer]);
+    if (!offLive(r, g)) return;
+    if (!d.ok) { ovAside(r, L, all, 'the decoder failed'); return; }
+    for (const b of d.bad) ovAside(r, L, b.keys, b.code);
+    for (const rec of d.recs) {
+      const u = new Uint8Array(rec.gz);
+      for (let i = 0; i < rec.keys.length; i += 2) {
+        if (!(await ovRoom(r, g, u.length))) return;
+        ovAddRec(r, L, rec.keys[i], rec.keys[i + 1], u);
+      }
+    }
+  }
+  // a vector area that can't be resumed from the source's files any more: deleted and made again
+  // from its own cells with the newest file (the user is asked first)
+  function ovAgain(id, area) {
+    const ar = offArea(id, area);
+    if (!ar) return;
+    uiThen(uiConfirm({title: 'Download again', icon: 'download', ok: 'Delete and download',
+      text: ['The source has a newer map. Delete ', {b: offPlain(ar.name)}, ' and download it again from the newer map?']}), async () => {
+      let j = null;
+      try { const res = await fetch('maptiles_area/' + encodeURIComponent(id) + '?area=' + area, {headers: offHdr(), cache: 'no-store'}); if (res.ok) j = await res.json(); } catch (e) {}
+      if (!j) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', text: 'The receiver did not send the area'}); return; }
+      let cat = null, F = null;
+      try { cat = await ovCatalog(null, true); F = await ovOpen(cat.latest, null, true); }
+      catch (e) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', text: e && e.why || 'The map source could not be read'}); return; }
+      const a = Array.isArray(j.cells) && j.cells.length ? {z: j.z, zmin: j.zmin, cells: j.cells} : {z: j.z, zmin: j.zmin, x0: j.x0, y0: j.y0, x1: j.x1, y1: j.y1};
+      const name = String(ar.name || 'Map area');
+      if (offRun && offRun.id === id && offRun.area === area) offCancel();
+      offCmd('OFFMAP_DEL', {set: id, area}, ack => {
+        if (!ack.ok) { offAckErr(ack); return; }
+        const set = {id: OV_SET, name: OV_SET_NAME, attr: OV_ATTR, max: 14, light: true, bg: '', fmt: 'pbf', schema: 'shortbread'};
+        if (F.json) set.json = F.json;
+        offCmd('OFFMAP_ADD', {set, area: Object.assign({name}, a, {src: F.name, date: F.date})}, k => { if (!k.ok) offAckErr(k); else ovStart(id, k.area, name); });
+      });
+    });
+  }
+  // the cells of saved cells areas, for their outlines (GET maptiles_area once per area)
+  function ovAreaCells(id, ar) {
+    const k = id + ':' + ar.id + ':' + ar.created_ms;
+    if (offCellsAt.has(k)) return offCellsAt.get(k);
+    offCellsAt.set(k, null);
+    fetch('maptiles_area/' + encodeURIComponent(id) + '?area=' + ar.id, {headers: offHdr(), cache: 'no-store'}).then(res => res.ok ? res.json() : null).then(j => {
+      if (!j || !Array.isArray(j.cells) || !j.cells.length || j.cells.length > 4096) return;
+      const cells = j.cells.filter(c => Array.isArray(c) && c.length === 3 && c.every(Number.isInteger) && c[0] >= 0 && c[0] <= 22);
+      offCellsAt.set(k, ovCellsOutline(cells));
+      mapDraw();
+    }).catch(() => {});
+    return null;
+  }
+  // the outline of a set of cells (no cell inside another): each side of a cell less the parts
+  // another cell lies against -> segments in normalised Web Mercator
+  function ovCellsOutline(cells) {
+    const C = cells.map(([c, x, y]) => { const s = Math.pow(2, -c); return [x * s, y * s, (x + 1) * s, (y + 1) * s]; });
+    const seg = [];
+    const cut = (iv, a, b) => { const o = []; for (const [p, q] of iv) { if (b <= p || a >= q) o.push([p, q]); else { if (a > p) o.push([p, a]); if (b < q) o.push([b, q]); } } return o; };
+    for (let i = 0; i < C.length; i++) {
+      const [x0, y0, x1, y1] = C[i];
+      let L = [[y0, y1]], R = [[y0, y1]], T = [[x0, x1]], Bo = [[x0, x1]];
+      for (let j = 0; j < C.length; j++) {
+        if (j === i) continue;
+        const [a0, b0, a1, b1] = C[j];
+        if (a1 === x0) L = cut(L, b0, b1);
+        if (a0 === x1) R = cut(R, b0, b1);
+        if (b1 === y0) T = cut(T, a0, a1);
+        if (b0 === y1) Bo = cut(Bo, a0, a1);
+      }
+      for (const [p, q] of L) seg.push(x0, p, x0, q);
+      for (const [p, q] of R) seg.push(x1, p, x1, q);
+      for (const [p, q] of T) seg.push(p, y0, q, y0);
+      for (const [p, q] of Bo) seg.push(p, y1, q, y1);
+    }
+    return Float64Array.from(seg);
+  }
+  // segments (normalised Web Mercator) onto the map: each at the copy of the world nearest the view
+  function ovStrokeSegs(c, S, W) {
+    c.beginPath();
+    for (let i = 0; i < S.length; i += 4) {
+      let dx = (S[i] + S[i + 2]) / 2 - mapState.mx;
+      const k = Math.round(dx);
+      const ax = mapW / 2 + (S[i] - k - mapState.mx) * W, ay = mapH / 2 + (S[i + 1] - mapState.my) * W;
+      const bx = mapW / 2 + (S[i + 2] - k - mapState.mx) * W, by = mapH / 2 + (S[i + 3] - mapState.my) * W;
+      if ((ax < 0 && bx < 0) || (ax > mapW && bx > mapW) || (ay < 0 && by < 0) || (ay > mapH && by > mapH)) continue;
+      c.moveTo(ax, ay); c.lineTo(bx, by);
+    }
+    c.stroke();
+  }
+
+  // --- the panel's part: Download a map (offered only by a receiver that sends max_cells) ---
+  function ovHtml() {
+    if (!offState || !(offI(offState.max_cells) > 0)) return '';
+    const p = offVec, c = offVecCfg(), def = c.geo === OV_GEO_DEF || offVecAddrWhy(c.geo, true);
+    let h = `<div class="off-sh">${icon('globe')}<span>Download a map</span>` + helpTip('<b>Download a map</b>: OpenStreetMap as a vector map (sharp at every zoom), stored in this receiver for use without internet - ' +
+      'the view, or a place found by name: a city, a state, a country.<br><br>This browser reads the parts it needs of the VersaTiles map file (download.versatiles.org, free; data © OpenStreetMap contributors, ODbL) and hands the tiles to the receiver: keep the page open until it is done. ' +
+      'The map file is renewed every few months; an area keeps the date of its file.<br><br>The source and the place search can be changed in Setup Settings → Map.', true) + `</div>` +
+      `<div class="map-vs-row"><button type="button" class="map-btn" data-act="ovview" title="Download the area shown now">${icon('fit')}<span>This view</span></button>` +
+      `<input type="text" id="ov-q" data-k="ovq" maxlength="200" placeholder="Find a place…" autocomplete="off" spellcheck="false" enterkeyhint="search" title="A city, a state, a country… - Enter searches (OpenStreetMap's search, online)" onkeydown="if(event.key==='Enter'){event.preventDefault();ovFind()}">` +
+      `<button type="button" class="map-btn i" data-act="ovfind" aria-label="Find" title="Find the place (OpenStreetMap's search, online)"${ovBusy ? ' disabled' : ''}>${icon('search')}</button></div>`;
+    if (ovMsg) h += `<div class="off-note${ovMsgW ? ' w' : ''}">${escapeHtml(ovMsg)}</div>`;
+    if (ovRes && ovRes.length && !p) {
+      h += `<div class="ov-res" data-k="ovres">` + ovRes.map((x, i) => `<button type="button" class="ov-it" data-act="ovpick" data-area="${i}" data-k="ovr${i}"><span class="nm">${offTx(x.name)}</span>` +
+        `<span class="d">${offTx([x.typ, x.dn].filter(Boolean).join(' · '))}</span></button>`).join('') + `</div>` +
+        `<div class="off-note ov-cr">Places: ${def ? 'Nominatim · © OpenStreetMap contributors' : offTx(new URL(c.geo).host)}</div>`;
+    }
+    if (!p) return h;
+    h += `<div class="ov-pick" data-k="ovpick"><div class="l1">${icon('pin', 't')}<span class="nm" title="${offTx(p.name)}">${offTx(p.name)}</span>` + (p.typ ? `<span class="off-tag">${offTx(p.typ)}</span>` : '') +
+      `<button type="button" class="map-btn i" data-act="ovclear" aria-label="Clear" title="Clear: pick another place">${icon('close')}</button></div>`;
+    if (p.box) h += `<div class="off-note w">No outline for this place: its bounding box is used</div>`;
+    if (p.parts) {
+      h += `<div class="ov-parts">` + p.parts.map((g, i) => `<label class="ck" data-k="ovp${i}"><input type="checkbox" data-act="ovpart" data-area="${i}"${p.tick[i] ? ' checked' : ''}>` +
+        `<span>${g.small ? offN(g.n) + ' small parts' : i === 0 ? 'The largest part' : 'Part near ' + ovLL(g.la, g.lo)} · ${ovKm2(g.km2)}</span></label>`).join('') + `</div>`;
+    }
+    const zs = [];
+    for (let z = OV_ZLO; z <= OV_ZHI; z++) if (p.per[z]) zs.push(z);
+    if (zs.length) {
+      const pick = ovZ && p.per[ovZ] ? ovZ : ovFit(p), e = p.per[pick];
+      const opt = z => { const x = p.per[z]; return `<option value="${z}">Zoom ${z}${z === 14 ? ' (all)' : ''} · ${offN(x.n)} tiles` + (x.b === null ? '' : ' · ' + (x.est ? '≈ ' : 'about ') + offB(x.b * OV_GZ)) + `</option>`; };
+      const busy = !!(offRun && offRun.st === 'run'), why = ovWhyNot(p, e), dis = busy || ovAdding || !p.file || !!why || !!p.st;
+      h += `<div class="map-vs-row"><input type="text" id="ov-name" data-k="ovname" maxlength="60" placeholder="${offTx(p.name)}" title="The area's name (1 - 60 characters)">` +
+        `<select id="ov-z" data-k="ovz" title="Detail: the deepest zoom (14 = everything; less = smaller) - each with its tiles and size" onchange="ovZ=+this.value;offRender()">${zs.map(opt).join('')}</select>` +
+        `<button type="button" class="map-btn on" data-act="ovgo"${dis ? ' disabled' : ''} title="${escapeHtml(ovAdding ? 'Waiting for the receiver…' : busy ? 'This page is saving an area: wait until it is done, or Cancel it' : why || 'Download zoom 0 to ' + pick)}">${icon('download')}<span>Download</span></button></div>`;
+      const fr = offFree();
+      const note = p.err || p.st || why || (e.b === null ? '' : (e.est ? 'An estimate from the source\'s size index' : 'Exact from the map\'s index') + ' · map of ' + escapeHtml(p.file ? p.file.date || '?' : '?') + (fr !== null ? ' · ' + offB(fr) + ' free' : ''));
+      h += `<div class="off-note${p.err || why ? ' w' : ''}">${p.err ? escapeHtml(p.err) : note}</div>`;
+      ovZ = pick;
+    } else h += `<div class="off-note${p.err ? ' w' : ''}">${escapeHtml(p.err || p.st || '')}</div>`;
+    return h + `</div>`;
+  }
+  function ovLL(la, lo) { lo = ((lo + 180) % 360 + 360) % 360 - 180; return Math.abs(la).toFixed(1) + '°' + (la < 0 ? 'S' : 'N') + ' ' + Math.abs(lo).toFixed(1) + '°' + (lo < 0 ? 'W' : 'E'); }
+  function ovKm2(v) { return v >= 1e4 ? offN(Math.round(v / 1000) * 1000) + ' km²' : v >= 10 ? offN(v) + ' km²' : '< 10 km²'; }
+  // after the HTML: the controls' properties the markup can't hold (a select's value, ticks)
+  function ovAfter() {
+    const s = $id('ov-z');
+    if (s && ovZ && s.value !== String(ovZ)) s.value = String(ovZ);
+    const p = offVec;
+    if (p && p.parts) for (const b of document.querySelectorAll('#off-dl input[data-act="ovpart"]')) { const i = +b.dataset.area; if (b.checked !== !!p.tick[i]) b.checked = !!p.tick[i]; }
+  }
+  function ovClick(act, i, b) {
+    if (act === 'ovview') { ovZ = 0; ovPickView(); }
+    else if (act === 'ovfind') ovFind();
+    else if (act === 'ovpick') { ovZ = 0; ovPickPlace(i); }
+    else if (act === 'ovclear') offVecClear();
+    else if (act === 'ovpart') { const p = offVec; if (p && p.parts) { p.tick[i] = !!b.checked; ovZ = 0; ovPrep(); } }
+    else if (act === 'ovgo') ovDownload();
+    else return false;
+    return true;
   }
 
   // --- the panel (Layers -> Tools -> Offline maps; the Viewshed panel's pattern) ---
@@ -27238,7 +28491,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         'Or <b>Add file</b>: an MBTiles file of raster tiles you made yourself.<br><br>Without internet the saved areas show; zoomed in past their detail, enlarged.', true) +
       `<button type="button" class="x cl" data-act="close" aria-label="Close Offline maps" title="Close Offline maps (Layers → Offline maps opens it again)">${icon('close')}</button>` +
       `<button type="button" class="x" id="map-off-fold" data-act="fold" aria-label="Fold / unfold Offline maps" title="Fold / unfold"></button></div>` +
-      `<div class="map-vs-body"><div id="off-save"></div><div class="off-sec" id="off-run"></div>` +
+      `<div class="map-vs-body"><div id="off-save"></div><div class="off-sec" id="off-dl"></div><div class="off-sec" id="off-run"></div>` +
       `<div class="off-sec off-list" id="off-list"></div><div class="off-sec" id="off-foot"></div></div>`;
     el.addEventListener('click', offClick);
   }
@@ -27254,6 +28507,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (fold.dataset.ic !== ft) { fold.dataset.ic = ft; fold.innerHTML = icon(ft); fold.setAttribute('aria-expanded', mapState.offOpen ? 'true' : 'false'); }
     if (!mapState.offOpen) return;
     offRenderSave();
+    offSetHtml($id('off-dl'), ovHtml());
+    ovAfter();
     offSetHtml($id('off-run'), offRunHtml());
     offSetHtml($id('off-list'), offListHtml());
     offSetHtml($id('off-foot'), offFootHtml());
@@ -27409,9 +28664,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       return `<div class="l1">${icon('ok', 't')}<span class="nm">Saved: ${nm}</span>${x}</div><div class="l2">${offN(total)} tiles` + (S ? ' · ' + offB(S.s.bytes) + ' in this map' : '') + '</div>';
     if (r.st === 'stopped')
       return `<div class="l1">${icon('no', 't')}<span class="nm">Stopped: ${nm}</span>${x}</div><div class="off-note e">${offTx(r.why)}</div>` +
-             `<div class="l2">${offN(done)} of ${offN(total)} tiles saved</div>`;
+             `<div class="l2">${offN(done)} of ${offN(total)} tiles saved` + (r.vec && r.newer && ar ? ` <button type="button" class="map-btn" data-act="ovagain" data-set="${escapeHtml(r.id)}" data-area="${offI(r.area)}" title="Delete this area and download it again from the newer map">${icon('download')}<span>Download again</span></button>` : '') + `</div>`;
     const run = r.st === 'run';
-    return `<div class="l1">${icon(run ? 'download' : 'pause', 't')}<span class="nm">${run ? 'Saving' : 'Paused'}: ${nm}</span></div>` +
+    return `<div class="l1">${icon(run ? 'download' : 'pause', 't')}<span class="nm">${run ? (r.vec ? 'Downloading' : 'Saving') : 'Paused'}: ${nm}</span></div>` +
       `<div class="off-bar${run ? '' : ' p'}"><i style="width:${(pct * 100).toFixed(1)}%"></i></div>` +
       `<div class="l1"><span class="nm" style="font-weight:normal">${offN(done)} of ${offN(total)} tiles</span>` +
       (run ? `<button type="button" class="map-btn" data-act="pause" title="Pause: nothing more is fetched until Resume">${icon('pause')}<span>Pause</span></button>`
@@ -27450,6 +28705,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           st = `<span class="w">${offN(done)} of ${offN(total)}</span>`;
           if (mine && (offRun.st === 'run' || offRun.st === 'paused')) st += ' · ' + (offRun.st === 'run' ? 'saving (above)' : 'paused (above)');
           else if (a.active && !offOurs(s.id)) st += ` · <span title="Another page is saving it right now">${icon('hourglass', 't')}<span>being saved</span></span>`;
+          else if (s.fmt === 'pbf')   // (a vector area: Download a map's run; the source is the map file)
+            st += offRun && offRun.st === 'run' ? ` · <span title="This page is saving another area">not complete</span>` : ' ' + btn('ovresume', 'play', 'Go on downloading this area', da, 'Resume');
           else {
             const src = offSrcForSet(s.id), big = src.ok ? offOverLimit(a, MAP_PROVIDERS[src.pid]) : '';
             st += src.ok && !big && !(offRun && offRun.st === 'run') ? ' ' + btn('resume-area', 'play', 'Go on saving this area', da, 'Resume')
@@ -27459,7 +28716,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         return `<div class="off-ar" data-k="a:${escapeHtml(s.id)}:${ai}"><div class="l1"><span class="nm" title="${offTx(a.name)}">${offTx(a.name)}</span>` +
           btn('show', 'fit', 'Show it on the map', da) + btn('rename', 'edit', 'Rename', da) +
           btn('delarea', 'trash', 'Delete this area (and the tiles only it holds)', da) + `</div>` +
-          `<div class="l2">${zz(a.zmin, a.z)} · ${offN(total)} tiles · ${day(a.created_ms)}${inc ? ' · ' + st : ''}</div></div>`;
+          `<div class="l2">${zz(a.zmin, a.z)} · ${offN(total)} tiles · ${day(a.created_ms)}${typeof a.date === 'string' && a.date ? ' · <span title="The date of the map file it was downloaded from">map of ' + offTx(a.date.slice(0, 10)) + '</span>' : ''}${inc ? ' · ' + st : ''}</div></div>`;
       }).join('');
       return `<div class="off-set" ${dk}>${head}${areas}</div>`;
     }).join('');
@@ -27483,7 +28740,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const b = e.target.closest('[data-act]');
     if (!b || b.disabled) return;
     const act = b.dataset.act, id = b.dataset.set, area = b.dataset.area !== undefined ? +b.dataset.area : null;
-    if (act === 'close') offToggle();
+    if (ovClick(act, area, b)) return;   // (Download a map)
+    if (act === 'ovresume') { const ar = offArea(id, area); if (ar) { if (offRun && offRun.st !== 'run') offRun = null; ovStart(id, area, ar.name); } }
+    else if (act === 'ovagain') ovAgain(id, area);
+    else if (act === 'close') offToggle();
     else if (act === 'fold') mapSet('offOpen', !mapState.offOpen);
     else if (act === 'save') offSave();
     else if (act === 'settings') setDlgOpen('map');
@@ -27595,7 +28855,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     c.font = 'bold 11px sans-serif';
     c.textBaseline = 'top';
     for (const S of offSets.values()) {
-      if (!S.L) continue;
+      if (!S.L && S.s.fmt !== 'pbf') continue;
       const cur = shown === S, a = S.a;
       for (let i = 0, j = 0; i < a.length; i += 6, j++) {
         const n = 2 ** a[i], x0 = a[i + 2], y0 = a[i + 3], x1 = a[i + 4], y1 = a[i + 5];
@@ -27604,11 +28864,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         dx -= Math.round(dx);   // (mapToScreen's nearest copy of the world, without its array)
         const sx = mapW / 2 + dx * W, sy = mapH / 2 + (y0 / n - mapState.my) * W;
         const w = cols / n * W, h = (y1 - y0 + 1) / n * W;
-        if (sx > mapW || sy > mapH || sx + w < 0 || sy + h < 0) continue;
+        // a cells area (Download a map): the outline of its cells, once they came (else nothing yet)
+        const A = S.ar && S.ar[j], cs = A && A.cells > 0 ? offCellsAt.get(S.s.id + ':' + A.id + ':' + A.created_ms) : undefined;
+        if (cs === null) continue;
+        if (cs === undefined && (sx > mapW || sy > mapH || sx + w < 0 || sy + h < 0)) continue;
         c.lineWidth = 1.5;
         c.setLineDash(S.inc[j] ? OFF_DASH : OFF_SOLID);
         c.strokeStyle = cur ? '#7ab8f7' : '#9aa6b4';   // (--ac-t: the map shown; --t3: another map's)
-        c.strokeRect(Math.round(sx) + 0.5, Math.round(sy) + 0.5, Math.round(w), Math.round(h));
+        if (cs) { ovStrokeSegs(c, cs, W); if (sx > mapW || sy > mapH || sx + w < 0 || sy + h < 0) continue; }
+        else c.strokeRect(Math.round(sx) + 0.5, Math.round(sy) + 0.5, Math.round(w), Math.round(h));
         const label = S.lab[j];
         if (!label || w <= 30) continue;
         let lw = S.lw.get(label);
@@ -27627,6 +28891,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         c.fillStyle = cur ? '#a3cffd' : '#cdd5df';   // (--ac-t2, --t1)
         c.fillText(label, tx, ty);
       }
+    }
+    // the place or view picked in Download a map: its outline
+    if (offVec && offVec.seg && offVec.seg.length) {
+      c.lineWidth = 2; c.setLineDash(OFF_SOLID); c.strokeStyle = '#7ab8f7';
+      if (offVec.kind === 'view') {
+        const S = offVec.seg, W2 = W;
+        c.beginPath();
+        let dx = S[0] - mapState.mx; const k = Math.round(dx);
+        for (let i = 0; i < S.length; i += 4) { c.moveTo(mapW / 2 + (S[i] - k - mapState.mx) * W2, mapH / 2 + (S[i + 1] - mapState.my) * W2); c.lineTo(mapW / 2 + (S[i + 2] - k - mapState.mx) * W2, mapH / 2 + (S[i + 3] - mapState.my) * W2); }
+        c.stroke();
+      } else ovStrokeSegs(c, offVec.seg, W);
     }
     c.restore();
   }
@@ -31642,7 +32917,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // ⏯ replay's at the moment shown, then the 📡 DF panel's heat maps (what it
   // shows) - again = the next one; its 95 % region in view.
   // State: the globals block (srch*)
-  const SRCH_URL = 'https://nominatim.openstreetmap.org/search';
+  // the geocoder's address: offGeoUrl() (Setup Settings -> Map, default Nominatim's - its policy asks
+  // that it can be changed without a new version); one pace for this search and Download a map's
+  // place search together (offGeoSlot: the policy's one request a second is for the whole page)
   const SRCH_GAP_MS = 1100;   // Nominatim: one request a second at most
   const SRCH_BANDS = 'CDEFGHJKLMNPQRSTUVWX';   // UTM latitude bands, 8° each from 80° S (X 72-84° N)
   const SRCH_COLS = ['ABCDEFGH', 'JKLMNPQR', 'STUVWXYZ'];               // MGRS 100 km columns by zone (1-based) % 3
@@ -32028,15 +33305,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     srchMsg = 'Searching OpenStreetMap…';
     srchMsgW = false;
     srchRender();
-    const wait = srchLastAt + SRCH_GAP_MS - Date.now();
+    const wait = offGeoSlot();   // (the slot is reserved: a newer search waits for the next one)
     if (wait > 0) await new Promise(r => setTimeout(r, wait));
     if (seq !== srchSeq) return;   // a newer search, or cleared
-    srchLastAt = Date.now();
     let res;
     try {
-      const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 15000);
-      const r = await fetch(`${SRCH_URL}?format=jsonv2&limit=10&q=${encodeURIComponent(q)}${vb ? '&viewbox=' + vb : ''}`, {signal: ctl.signal});
+      const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 15000), base = offGeoUrl();
+      const r = await fetch(`${base}${base.includes('?') ? '&' : '?'}format=jsonv2&limit=10&q=${encodeURIComponent(q)}${vb ? '&viewbox=' + vb : ''}`,
+                            {signal: ctl.signal, credentials: 'omit', redirect: 'manual'});
       clearTimeout(to);
+      if (r.type === 'opaqueredirect') throw {http: 'redirect'};
       if (!r.ok) throw {http: r.status};
       res = await r.json();
     } catch (e) {
