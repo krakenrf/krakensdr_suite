@@ -25049,6 +25049,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (mapCv && document.body.classList.contains('rp-map')) mapDraw();
   }
   function rdfOnGrid(g) {
+    // every record from one place (a fixed station, Bearing every: time): a direction, no
+    // position - the grid's "estimate" is only the far end of the wedge (at the grid's edge):
+    // not shown (map, panel, drive mode, centre button)
+    const L = g.lines;
+    g.onePlace = !!L && L.length > 0 && L.length >= g.records && L.every(l => l[0] === L[0][0] && l[1] === L[0][1]);
+    if (g.onePlace) g.est = null;
     rdfGrids[rdfGk(g.vfo, g.tid)] = {m: g, coarse: rdfHeatCanvas(g.coarse), fine: rdfHeatCanvas(g.fine)};
     rdfRenderPanel();
     if (mapCv && document.body.classList.contains('rp-map')) mapDraw();
@@ -25363,7 +25369,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       else if (e.mass < 0.6) line += ` <span class="w">(${Math.round(100 * (1 - e.mass))} % elsewhere - drive around it)</span>`;
       if (n >= 20 && Math.abs(e.off) >= 2 && Math.abs(e.off) > 2 * e.off_sd)
         line += ` · bearings read ${Math.abs(e.off).toFixed(1)}° ${e.off > 0 ? 'anticlockwise' : 'clockwise'} of true (array mounting?)`;
-    } else if (n) line += rdfStatus.station && rdfStatus.station.src === 'static' ? ' · one place: a direction only' : ' · not enough geometry yet - keep driving';
+    } else if (n) line += (G ? G.m.onePlace : rdfStatus.station && rdfStatus.station.src === 'static') ? ' · one place: a direction only' : ' · not enough geometry yet - keep driving';
     return line;
   }
   // A VFO's decoded packets (aircraft, ships, beacons, ISM devices): how many
