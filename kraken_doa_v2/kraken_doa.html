@@ -27253,7 +27253,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   const OV_CAT_DEF = 'https://download.versatiles.org/catalog.json', OV_GEO_DEF = 'https://nominatim.openstreetmap.org/search';
   // the join gap, the cut of one request, a tile's unpacked limit, the index budget for exact sizes,
   // the batch's records; the gzip size against the source's Brotli (measured +6 to +12 %)
-  const OV_JOIN = 262144, OV_CUT = 8388608, OV_RAW_MAX = 16777216, OV_IDX_BUDGET = 16777216, OV_IDX_REQS = 48, OV_BATCH_N = 4096;
+  const OV_JOIN = 262144, OV_CUT = 8388608, OV_RAW_MAX = 16777216, OV_IDX_BUDGET = 16777216, OV_IDX_REQS = 48, OV_BATCH_N = 4096, OV_BATCH_B = 4194304;
   const OV_GZ = 1.09, OV_GZ_HI = 1.12, OV_ZLO = 6, OV_ZHI = 14, OV_INFLIGHT = 2;
   const OV_REPLACED = 'The map file at the source was replaced by another one while this page read it - pick the place again to download from the new one';
   let ovT = {stall: 30000, catAge: 600000};   // (tests shorten them)
@@ -28253,8 +28253,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // the batch being filled, and the post in flight (at most one): records z, x, y, len (big-endian), bytes
   function ovBatchNew() { return {parts: [], n: 0, bytes: 0, t0: Date.now()}; }
   function ovAddRec(r, z, x, y, u8) {
-    const h = new Uint8Array(13), dv = new DataView(h.buffer);
-    h[0] = z; dv.setUint32(1, x); dv.setUint32(5, y); dv.setUint32(9, u8 ? u8.length : 0);
+    const h = new Uint8Array(13), n = u8 ? u8.length : 0;
+    h[0] = z;
+    h[1] = x >>> 24; h[2] = (x >>> 16) & 255; h[3] = (x >>> 8) & 255; h[4] = x & 255;
+    h[5] = y >>> 24; h[6] = (y >>> 16) & 255; h[7] = (y >>> 8) & 255; h[8] = y & 255;
+    h[9] = n >>> 24; h[10] = (n >>> 16) & 255; h[11] = (n >>> 8) & 255; h[12] = n & 255;
     r.batch.parts.push(h);
     if (u8) r.batch.parts.push(u8);
     r.batch.n++; r.batch.bytes += 13 + (u8 ? u8.length : 0);
@@ -28262,7 +28265,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // room for a record of len bytes: posts the batch first when it is full, or older than 5 s (the
   // progress, and what a reload loses), waiting for the post before it: one in flight, one filling
   async function ovRoom(r, g, len) {
-    const max = Math.min(16777216, offI(offState && offState.max_batch_bytes) || 16777216);
+    // (at most 4 MiB a body, below the receiver's max_batch_bytes: the page copies each body once - shorter tasks)
+    const max = Math.min(OV_BATCH_B, offI(offState && offState.max_batch_bytes) || OV_BATCH_B);
     if (r.batch.n < OV_BATCH_N && r.batch.bytes + 13 + len <= max && !(r.batch.n && Date.now() - r.batch.t0 > 5000 && !r.post)) return offLive(r, g);
     return ovFlush(r, g);
   }
@@ -28347,7 +28351,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     if (!pl) { offEnd(r, 'paused', 'The map\'s tile index could not be read - Resume tries again'); return false; }
     for (const x of pl.bad) ovAside(r, L, x.keys, x.code);
-    for (let i = 0; i < pl.marks.length; i += 2) { if (!(await ovRoom(r, g, 0))) return false; ovAddRec(r, L, pl.marks[i], pl.marks[i + 1], null); }
+    for (let i = 0; i < pl.marks.length; i += 2) {
+      if ((i & 2047) === 2046) await offT.wait(0);   // (a task of its own now and then: the page stays live)
+      if (!(await ovRoom(r, g, 0))) return false;
+      ovAddRec(r, L, pl.marks[i], pl.marks[i + 1], null);
+    }
     // the ranges, at most OV_INFLIGHT at a time (fetched, unpacked, put into the batch)
     const pend = new Set();
     for (const rg of pl.ranges) {
@@ -28366,17 +28374,19 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     offRenderSoon();
   }
   async function ovRange(r, g, F, L, rg) {
-    const all = rg.items.reduce((t, it) => t.concat(Array.from(it.keys)), []);
-    const x = await ovSrc(r, g, 'range ' + rg.a, () => ovGet(F.url, rg.a, rg.b, F, r), why => ovAside(r, L, all, why));
+    const all = () => { const o = []; for (const it of rg.items) for (const k of it.keys) o.push(k); return o; };   // (the range's tiles, when set aside)
+    const x = await ovSrc(r, g, 'range ' + rg.a, () => ovGet(F.url, rg.a, rg.b, F, r), why => ovAside(r, L, all(), why));
     if (!x || !offLive(r, g)) return;
     const max = offI(offState && offState.max_tile_bytes) || 2097152;
     const d = await ovWork({op: 'tiles', buf: x.buf.buffer, a: rg.a, pre: F.pre, items: rg.items, raw: OV_RAW_MAX, max}, [x.buf.buffer]);
     if (!offLive(r, g)) return;
-    if (!d.ok) { ovAside(r, L, all, 'the decoder failed'); return; }
+    if (!d.ok) { ovAside(r, L, all(), 'the decoder failed'); return; }
     for (const b of d.bad) ovAside(r, L, b.keys, b.code);
+    let k = 0;
     for (const rec of d.recs) {
       const u = new Uint8Array(rec.gz);
       for (let i = 0; i < rec.keys.length; i += 2) {
+        if (++k % 256 === 0) { await offT.wait(0); if (!offLive(r, g)) return; }   // (the page stays live)
         if (!(await ovRoom(r, g, u.length))) return;
         ovAddRec(r, L, rec.keys[i], rec.keys[i + 1], u);
       }
