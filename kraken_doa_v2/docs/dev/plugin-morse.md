@@ -1535,7 +1535,8 @@ words, the first burst:**
   "T" + "1ABC" without). Not cured: a rule "no mark in frames the judge
   calls quiet" would have to be measured over the kit first. (2) The
   regression group (424 runs) and the full kit were not run on the final
-  code; the regression rows that differ between round 2 and fd3785a0 were.
+  code in this pass; the regression rows that differ between round 2 and
+  fd3785a0 were (the kit's held-out half followed: the final check below).
   (3) Wrong IDs left in the traced sets: CV0EV, XX8P, EJ7DU, Q4BON,
   NK7OO, TE6TNE, EA1ABC (above). A right name confirmed on the first transmission can
   still be replaced by a reading that differs from it only at the word's
@@ -1547,6 +1548,50 @@ words, the first burst:**
   junk read from a tune (OL5PW's), and it was not measured. (4) mix_real
   aside, Y1 - Y4 and H1 / H3 / H4 fail against round 2 on the quick kit as
   on fd3785a0 (H3: the load).
+- *The final check* (the orchestrator's own runs on c5d6b4c7, 2026-12-17,
+  the machine idle; the integration worktree's build of the branch has the
+  tested decoder's code and data sections byte for byte):
+  - The kit's held-out half (2,105 runs), main / round 2 / the first
+    build 869460a7 / final - transmissions named, runs with a wrong ID:
+    pairs 53.5 %, 21 / 93.8 %, 42 / 94.8 %, 4 / 96.3 %, 3; sequences 51.9 %,
+    0 / 89.9 %, 2 / 92.5 %, 2 / 94.3 %, 2; CTCSS cells 34.6 %, 1 / 82.6 %, 4
+    / 90.6 %, 1 / 90.9 %, 1; random scenes 53.8 %, 1 / 91.7 %, 0 / 94.1 %, 1
+    / 95.5 %, 1; the regression set 82.8 %, 5 / 94.1 %, 4 / 91.1 %, 4 /
+    95.3 %, 5; the real recordings 5 / 8 / 3 / 8 of 8 paths; false alarms
+    0. Against main, lost / gained: pairs 11 / 1,102, sequences 11 / 254,
+    CTCSS 2 / 218, random 3 / 123, regression 8 / 67; CPU 0.46 - 0.58 of
+    main's; 72 named bursts with fewer packets (the first build 84, round 2
+    155). Against the first build, lost / gained: pairs 3 / 40, sequences 3
+    / 13, CTCSS 1 / 2, random 0 / 4, regression 0 / 20, real 0 / 5.
+  - Packets outside a span or to an ID not sent, the same four builds: 510
+    / 546 / 215 / 632, in 27 / 50 / 10 / 9 runs, 0.63 / 0.34 / 0.10 / 0.29 %
+    of all talker packets. The provisional name's rule on every path gives
+    a wrong first reading its whole word, and a misreading made the same
+    way in every transmission is confirmed and gets the carrier: five
+    wrong names take 553 of the 632, one of them (a 10 WPM ID's first dot
+    lost in five of six transmissions) 197. Off the carrier 1,736 / 19 / 57
+    / 57 (one run).
+  - Per fox, two sets of 300 (the README's table; five foxes of the first
+    were traced in the third pass, the second was decoded by no build
+    before): foxes with a wrong ID at any time main 10 / 9, round 2 7 / 8,
+    final 6 / 4 (fd3785a0 on the first set: 5); still at the end 10 / 8, 7
+    / 4, 2 / 4 (fd3785a0: 3). The 150-fox set's 0 is not what an unseen fox
+    gets. On the first set, the final code against fd3785a0: one wrong-ID
+    fox cured, two new wrong first readings (both forgotten by the end;
+    not traced), four foxes gain a transmission, three lose one. On the
+    second set the four wrong-ID foxes: three never named right - the ID's
+    first mark lost, or a mark added, in every transmission; one of them at
+    3.2 WPM with 264 of the set's 441 packets to an ID not sent - and one
+    named right first and misread from its second transmission on (its
+    first dash lost).
+  - mycheck: as the worker's (mix_real 6 of 8, every other scene and the
+    real recordings named). Live (the rig, 2 runs per entry, then 6 more
+    of morse-piccon on this build and on round 2): every row PASS; MO "A2A
+    keyed carrier 1020 Hz" in both runs; K7QRS's three IDs in both runs
+    (244 / 243 packets); K1ABC's first sighting 18 packets in 8 of 8 runs
+    (round 2: 6 in 6 of 6); W2XYZ named at its first ID with 107 packets in
+    7 of 8 runs and once at its second ID only (49 s, 20 packets, the kit
+    decoding beside that run; round 2: 6 of 6).
 
 **The plugin README's results, round by round (moved here 2026-12-16; the README
 keeps the current numbers only):**
