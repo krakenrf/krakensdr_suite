@@ -752,6 +752,81 @@ static void startup_flush(int num_elements) {
     std::cout << "Sample drain: first packets at " << per << " us (channel order), startup flush done" << std::endl;
 }
 
+// The 8091 header's noise flag travels WITH the samples: the drain stamps each
+// set it collects (RawSet::noise); the data server used to read
+// bias_tee_enabled when it SENT a set, so sets taken before the switch-off but
+// still in the pipeline (USB transfers, L1, the L2-raw queue, the conversion)
+// went out flagged clean while holding noise-source samples - 0-1 packets per
+// burst on the rig, ~8 with the L2-raw queue at its cap. The rule is
+// asymmetric: the flag may rise early and fall late by a few sets, never fall
+// early.
+//  - On: noise_switching_on is set before the GPIO writes, bias_tee_enabled
+//    after them: a set collected while either is on is a noise set. A packet
+//    holding a noise sample arrived after the write began, so it is collected
+//    after the flag rose.
+//  - Off: the drain sees both off at T (no earlier than the writes ended) and
+//    holds the flag until a set is proven clean: its reference-channel packet
+//    follows packet s whose earliest-arrival line (line_at, the sweep gate's
+//    bound above: E_s >= f(s) - L* - d, L* the fastest delivery among the
+//    window's packets, ~1 ms) lies at T + NOISE_HOLD_MARGIN_NS or later - so
+//    its first sample was taken after the switch-off as long as L* + d plus
+//    the noise source's decay stay under the margin: four packet periods
+//    (27 ms at 2.4 MS/s) - a reader running steadily ~20 ms behind still
+//    keeps the flag up. Without a line (a window not complete yet, a stamp
+//    overwritten, a stream restart) the hold ends after a count of sets: the
+//    deepest L1 at T plus the transfers a stalled USB reader can still
+//    deliver (RTL_USB_BUF_COUNT; later samples are lost in the RTL2832's
+//    FIFO) plus the packet being filled plus NOISE_HOLD_MARGIN_SETS - every
+//    packet that can hold a sample from before T. What this costs a client:
+//    the flag falls 4-7 packets after the last noise packet on the rig,
+//    ~30-50 ms of clean signal per check.
+// Only what the header says changes: bias_tee_enabled, the switching times and
+// the calibration that reads them are untouched.
+static constexpr int64_t NOISE_HOLD_MARGIN_NS =
+    static_cast<int64_t>(4 * 1e9 * NUM_SAMPLES / SAMPLE_RATE);
+static constexpr uint64_t NOISE_HOLD_MARGIN_SETS = 2;
+struct NoiseStamp {
+    // false: a drain starting with the noise off (generic RTL-SDRs, a restart
+    // after a flush) starts no hold - nothing in its pipeline predates it
+    bool was_on = false;
+    bool hold = false;
+    int64_t off_ns = 0;      // when the drain saw the noise source off
+    uint64_t sets = 0;       // sets collected since then
+    uint64_t count = 0;      // the hold's fallback length in sets
+    // stamp a set just collected; ref_packet = l1_put number of its
+    // reference-channel packet (0 = unknown)
+    bool stamp(int num_elements, uint64_t ref_packet) {
+        // switching first: it is cleared only after bias_tee_enabled is stored,
+        // so a switch-on can't fall between the two reads unseen
+        const bool switching = noise_switching_on.load();
+        const bool on = switching || bias_tee_enabled.load();
+        bool noise = on;
+        if (on) {
+            hold = false;
+        } else {
+            if (was_on) {
+                hold = true;
+                off_ns = steady_now_ns();
+                sets = 0;
+                size_t depth = 0;
+                for (int i = 0; i < num_elements && i < static_cast<int>(devices.size()); i++)
+                    if (devices[i]) depth = std::max(depth, devices[i]->l1_buffer_size.load(std::memory_order_relaxed));
+                count = depth + RTL_USB_BUF_COUNT + 1 + NOISE_HOLD_MARGIN_SETS;
+            }
+            if (hold) {
+                sets++;
+                const double period_ns = 1e9 * NUM_SAMPLES / SAMPLE_RATE;
+                const int64_t f = (ref_packet >= 1 && !devices.empty() && devices[0])
+                                      ? line_at(*devices[0], ref_packet - 1, period_ns) : INT64_MIN;
+                if ((f != INT64_MIN && f >= off_ns + NOISE_HOLD_MARGIN_NS) || sets > count) hold = false;
+                else noise = true;
+            }
+        }
+        was_on = on;
+        return noise;
+    }
+};
+
 // Minimal, time-critical L1 -> L2-raw drain (#4). Does ONLY the cheap aligned
 // collection: pull one block from each device's L1 in lockstep and hand the
 // aligned raw set to the conversion_worker. No IQ conversion, no compensation,
@@ -801,6 +876,7 @@ void sample_processor(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
     };
 
     startup_flush(std::min(active_num_elements.load(), static_cast<int>(devices.size())));
+    NoiseStamp noise_stamp;
 
     while (global_running && pipeline_running.load(std::memory_order_acquire)) {
         // Re-read per pass: the thread is restarted by a reconfiguration, but a
@@ -836,6 +912,7 @@ void sample_processor(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
         auto raw_set = l2_raw_buffer_pool.acquire();
         raw_set.resize(num_elements);
         bool flushed_mid_set = false;
+        uint64_t ref_packet = 0;   // the l1_put number of the reference channel's packet (NoiseStamp)
 
         // -------- Phase 1: Collect in device order (only active elements) --------
         for (int i = 0; i < num_elements; i++) {
@@ -882,7 +959,16 @@ void sample_processor(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
                 recycle_partial(raw_set, i + 1);
                 return;
             }
-            device->l1_buffer_size.fetch_sub(1, std::memory_order_relaxed);
+            if (i == 0) {
+                // the head's number: l1_put first, the size after (the callback
+                // counts the size before it numbers the packet), so a race
+                // gives an earlier number - a later proof, never an early one
+                const uint64_t put = device->l1_put.load(std::memory_order_acquire);
+                const size_t before = device->l1_buffer_size.fetch_sub(1, std::memory_order_relaxed);
+                ref_packet = put >= before ? put - before : 0;
+            } else {
+                device->l1_buffer_size.fetch_sub(1, std::memory_order_relaxed);
+            }
 
             if (first_run) {
                 std::cout << "Sample processor: Position " << i
@@ -922,7 +1008,8 @@ void sample_processor(const std::vector<std::unique_ptr<SDRDevice>>& devices) {
                 l2_raw_dropped_sets.fetch_add(1, std::memory_order_relaxed);
             }
         }
-        l2_raw_buffer.enqueue(RawSet{std::move(raw_set), ++l2_raw_last_seq});
+        const bool noise = noise_stamp.stamp(num_elements, ref_packet);
+        l2_raw_buffer.enqueue(RawSet{std::move(raw_set), ++l2_raw_last_seq, noise});
         l2_raw_buffer_size.fetch_add(1, std::memory_order_relaxed);
     }
 }
@@ -1215,7 +1302,7 @@ void conversion_worker(const std::vector<std::unique_ptr<SDRDevice>>& devices,
                 if (sent_any && raw_set.seq > sent_seq + 1) dropped_before = raw_set.seq - sent_seq - 1;
                 sent_any = true;
                 sent_seq = raw_set.seq;
-                if (tcp_data_server) tcp_data_server->broadcast_data(complex_samples, dropped_before);
+                if (tcp_data_server) tcp_data_server->broadcast_data(complex_samples, dropped_before, raw_set.noise);
                 if (rtl_tcp_server)  rtl_tcp_server->broadcast_data(complex_samples);
                 if (valid_before && !sweep_state.retuning_in_progress.load()) sweep_note_valid_set();
 

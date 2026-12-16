@@ -28,6 +28,10 @@ extern BufferPool<std::vector<ComplexBuffer>> l2_buffer_pool;
 struct RawSet {
     std::vector<SampleBuffer> ch;   // element i = devices[i]'s buffer
     uint64_t seq = 0;
+    // the noise source may have been on while these samples were taken: the
+    // 8091 header's noise flag for this set (stamped by the drain, see
+    // NoiseStamp in sdr_pipeline.cpp) - never 0 on a set holding noise samples
+    bool noise = true;
 };
 extern moodycamel::BlockingConcurrentQueue<RawSet> l2_raw_buffer;
 extern std::atomic<size_t> l2_raw_buffer_size;

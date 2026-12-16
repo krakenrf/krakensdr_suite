@@ -29,7 +29,9 @@ public:
     // in the header's phase_state bits
     // 16-31, with what this client itself missed (packets skipped while it
     // was behind)
-    void broadcast_data(const std::vector<ComplexBuffer>& channel_data, uint64_t dropped_before = 0);
+    // noise: the set's noise flag as the drain stamped it (RawSet::noise)
+    void broadcast_data(const std::vector<ComplexBuffer>& channel_data, uint64_t dropped_before = 0,
+                        bool noise = false);
 
     // Live connected-client count for the status dashboard.
     size_t client_count() { std::lock_guard<std::mutex> lk(clients_mutex); return clients.size(); }
