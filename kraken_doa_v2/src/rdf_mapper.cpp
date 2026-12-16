@@ -114,7 +114,7 @@ struct Shared {
         bool held = false;                 // the lobe's heading is not current (stopped, GPS course)
         int frames = 0;                    // in the open window
         double gate_m = 0, moved_m = 0;    // distance mode (0 in time mode)
-        double gate_s = 0, wait_s = NAN;   // time mode: the period, until the open window closes (NAN: none)
+        double gate_s = 0, wait_s = NAN;   // time mode: the period, until the open window's period ends (NAN: none)
         int late = 0;                      // time mode: frames that came after their period was closed
         int records = 0;
         rdf::Estimate est;
@@ -419,7 +419,7 @@ void sampler() {
             bool held = false;
             int frames = 0;
             double gate = 0, moved = 0;
-            double gate_s = 0, wait_s = NAN;   // time mode: the period, until the open window closes
+            double gate_s = 0, wait_s = NAN;   // time mode: the period, until the open window's period ends
             int late = 0;
             bool talker = false;
             tdoa::TalkerInfo ti;
@@ -511,8 +511,10 @@ void sampler() {
             }
         };
         // a map's gate for the status: distance mode the distance (gate / moved), time
-        // mode the period and the seconds until its open window is closed (0 / null
-        // the other way - a page from before then shows no "next in N m")
+        // mode the period and the seconds until its open window's period ends (0 /
+        // null the other way - a page from before then shows no "next in N m"). The
+        // record comes then with the next frame, or GATE_LATE_* later by the poll
+        // when no frame comes
         auto gate_disp = [&](const Key& k, const SVfo& s, Disp* d) {
             d->frames = s.gate.frames();
             if (!time_gate) {
@@ -523,7 +525,7 @@ void sampler() {
             d->gate_s = gcfg.period_s;
             d->late = s.gate.late();
             if (s.gate.open())
-                d->wait_s = std::max<double>(0.0, static_cast<double>(s.gate.end_ms() + late_ms(k) - (t - frame_lag_ms())) / 1000.0);
+                d->wait_s = std::max<double>(0.0, static_cast<double>(s.gate.end_ms() - (t - frame_lag_ms())) / 1000.0);
         };
         // a VFO / talker key on this frequency: a new one says hello, a retuned one starts over
         auto follow = [&](const Key& k, double freq) -> SVfo& {
