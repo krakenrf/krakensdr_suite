@@ -981,6 +981,10 @@ this (so equal areas have equal lists).
 
 - A set: `"fmt":"pbf"`, `"schema":"shortbread"` (`""` for a raster set and
   for a vector file this page can't draw, which is `usable: false`).
+  `"counting": true` while the set's `done` / `tiles` are still being
+  counted after a start (absent otherwise): the numbers are then too low,
+  never too high, and the page shows "counting" in place of a percentage;
+  tiles are served and the missing answers are exact meanwhile.
 - An area: `"cells": n` (0 = a rectangle area), `"src"` and `"date"` (text,
   at most 100 / 10 characters: the source file the area is downloaded from,
   e.g. `osm-vector.20261027.versatiles`, and its data date `2026-10-27`;
