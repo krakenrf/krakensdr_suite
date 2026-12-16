@@ -1366,6 +1366,11 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
   the source no longer lists the area's file: the sentence names the newer
   map and offers **Download again** (asks first, then deletes the area and
   makes it again from its own cells with the newest file).
+- A set sent with `"counting": true` (9.4: a receiver just started; any
+  set, raster too): "counting tiles…" in place of its tiles and bytes,
+  "counting…" in place of its areas' x of y, no Resume offered for them
+  (this page's own run keeps its line), and `offTileBytes` ignores its
+  counts meanwhile. Tested in s8 (and its mutant: "22 of 45" + Resume).
 - The outline of a saved cells area on the map: the boundary of its cells
   (`ovCellsOutline`, from `GET maptiles_area` once per area and creation
   time, `offCellsAt`); a rectangle area keeps its rectangle.
@@ -1507,10 +1512,16 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   it; else it stops "The source no longer has the map file this area was
   downloaded from (...) - it has a newer map (<date>)" with Download
   again.
-- **Requests seen by the source** (the test stand-in, any browser): each
-  range with If-Match is a non-simple CORS request: a preflight OPTIONS
-  unless the browser's preflight cache holds it (the host says max-age
-  86400; Chromium under DevTools interception sent one per range).
+- **The catalog** is read again at the start of every run (cached 10
+  minutes for the pick only): a run notices a newer map.
+- **Requests seen by the source**: each range with If-Match is a
+  non-simple CORS request, so a preflight OPTIONS goes first unless the
+  browser's preflight cache holds it (the host says max-age 86400). In
+  the real run (below) Chromium (headless shell 1248, DevTools Network
+  domain on, no interception of that host) still sent one per range: 33
+  OPTIONS for 34 ranges. Unknown whether a plain browser caches them;
+  without If-Match the ranges would be simple requests (but a replaced
+  file would then only be caught by the ETag / length check of 206s).
 
 ### 12.5 Sizes before the download
 
@@ -1569,6 +1580,19 @@ for suites that script the receiver's refusals.
   412; the 1 GB bomb. Mutants: no joins, 1 MB joins, 16 MB requests, 3 at
   once, no If-Match, no marks, Retry-After ignored, a 200 read, a paused
   run restarting, 412 as a part failure, no output limit.
-- s8 screenshots (`PD/shots/s8_*`) + an older receiver: no Download part.
-- The raster suites of section 8 (P/h, copied and re-pointed to this
-  receiver and page): see the hand-back.
+- s8 screenshots (`PD/shots/s8_*`) + an older receiver: no Download
+  part; `counting`.
+- The raster suites of section 8 (copied and re-pointed to this page and
+  the TEST receiver): all pass but t0's "older receiver" check, which
+  needs main's receiver without offline maps (not built here). s5_e2e's
+  pixel probe and s4_panel's estimate check needed harness fixes (the
+  panel is ~55 px taller; the model's state push is up to 1 s late).
+- s9 the one real run (2026-12-16, download.versatiles.org, the file of
+  2026-10-27, 66.6 GB): This view of a village (map zoom 16), detail 14:
+  18 tiles (exact: 1.03 MB), the pick read 2.44 MB (catalog, header,
+  block index, metadata, the tile indexes), the whole session 3.83 MB in
+  36 GETs (34 ranges, all 206 with If-Match after the first; the catalog
+  twice) + 33 preflights, 64 s from the first request to the last (pick
+  and download); the receiver holds 18 gzip'd
+  vector tiles; the request log is `PD/out/s9_real.log` (scratch). A dry
+  run of the same script against the stand-in came first.
