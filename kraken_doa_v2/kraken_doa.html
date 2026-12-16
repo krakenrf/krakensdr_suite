@@ -6473,7 +6473,7 @@ let bhTick = {t: 0, sec: -1, px: -1, n: 0, dirty: false}, bhLt = null, bhLtId = 
 // cost of a step and of a frame without one, the gap it allows between steps, the counters the tests read); the
 // overview's and the lobe plot's last drawn inputs (drawn again only when they change: bhOvDrawIf, bhDrawWfIf)
 let bhNowQ = null, bhGl = null, bhOvSig = '', bhWfSig = '';
-let bhGov = {heavy: false, sp: [], med: 0, cost: 0, base: 0, nw: 0, nb: 0, gap: 0, last: -1e9, ltEnd: -1e9, skipL: 0, skipG: 0, skipR: 0, steps: 0, js: 0, late: 0, pend: false, ext: false, probeAt: 0};
+let bhGov = {heavy: false, sp: [], med: 0, drawAt: -1e9, drawSz: '', cost: 0, base: 0, nw: 0, nb: 0, gap: 0, last: -1e9, ltEnd: -1e9, skipL: 0, skipG: 0, skipR: 0, steps: 0, js: 0, late: 0, pend: false, ext: false, probeAt: 0};
 // a file a Live replay closed {name, src, sel, at, bytes, rows, t0, t1} - File says so and opens it again (bhGoneRender);
 // forgotten when it is stale: the Live replay that closed it is closed, another file is opened in File, the
 // receiver's file or archived day is no longer on the receiver (bhGoneStale)
@@ -43934,7 +43934,7 @@ function bhLnOnTail(m) {
   for (const v of new Set([...(O ? O.lanes.keys() : []), ...got.keys()])) lanes.set(v, join(O && O.lanes.get(v), got.get(v)));
   bhLn.tail = {t0, t1: f.t1, w: f.w, n: N, q1: f.t1, fin: Math.min(f.t1, Math.floor(f.askR - BH_LT_LAG)), lanes, earlier: join(O && O.earlier, GE), pkf, got: performance.now()};
   bhLn.timg.clear();
-  bhDrawSoon();
+  bhDrawData();
 }
 // a refusal (over 400 days, a malformed form): said on the lanes; asked again with the next view or minute
 function bhLnRefused(m) {
@@ -44724,7 +44724,8 @@ function bhReconcile() {
   // playhead it moved stay - the review's finding 2: outside coherent mode every status reset
   // them and leaving the graph left the replay paused where the pointer had been)
   const rpHover = bhHover && bhHover.key === 'rp' && bhHover.src === 'hist' && bhRpView() && bhShown();
-  if (v !== bhCurVfo || tr !== bhTrack || gs !== bhCurGS) {
+  const subj = v !== bhCurVfo || tr !== bhTrack || gs !== bhCurGS;
+  if (subj) {
     // another VFO or frequency, or an ID picked / let go: its own history; what was asked / pointed at for the old one goes
     bhCurVfo = v;
     bhCurGS = gs;
@@ -44749,7 +44750,7 @@ function bhReconcile() {
   else bhClkNeedAsk();   // (the playhead's second that could not be asked: now, if it can be)
   bhApplyView();
   bhRenderSide();
-  bhDraw();
+  if (subj) bhDraw(); else bhDrawData(true);   // (a status like the last: at LIVE's next step on a heavy graph)
   if (baLoaded) baSync();   // (the recorded audio follows the subject and the window at once - 🔊 BEARING AUDIO)
 }
 // a moment is alive while its VFO exists and watches the same track as when the
@@ -45018,7 +45019,7 @@ function bhSync() {
   if (want !== null) {
     bhRenderSide();
     if (!bhHist || bhHist.vfo !== bhGSubj()) bhQuery(0);
-    bhDraw();
+    bhDrawData(true);
   }
 }
 function bhSetVfo(v) {
@@ -47150,7 +47151,7 @@ function bhHistSet(H) {
   bhHist = H;
   bhBcRender();   // (Bearing colours: the legend's frame - as recorded is from north only where a heading was)
   if (typeof H.vfo === 'string' && H.vfo[0] === 'X' && (H.aflags & 64) !== capWas) bhRenderSide();   // (the X list's head: "history: 64 frequencies")
-  bhDraw();
+  bhDrawData(true);
 }
 // --- Hide silence: the segmented answers (BRG_HIST_Q / BRG_HIST_IDT with a segment list: binary type 12 sub 5) -------
 // header (LE): u32 12, u32 5, u32 req, u32 form (1 the histogram, 3 the IDs' traces), u32 segments, u32 rows, u32 flags
@@ -47492,6 +47493,8 @@ function bhDraw() {
     bhDrawWfIf();   // (the lobe plot: when what it shows changed)
   } finally { bhGov.tq = bhNowQ; bhNowQ = null; }
   bhGov.js = performance.now() - T0;
+  const cv = $id('bh-hist');
+  bhGov.drawAt = performance.now(); bhGov.drawSz = cv ? cv.width + 'x' + cv.height : '';
 }
 // a LIVE step's draw (bhLiveTick: live) or any other (a pointer, an answer, a layout): one per frame however often asked
 function bhDrawSoon(live) {   // once per frame however often the pointer moves
@@ -47506,6 +47509,17 @@ function bhDrawSoon(live) {   // once per frame however often the pointer moves
     bhDraw();
     if (step) bhGovSpan(T0, true);
   });
+}
+// Data that came in (an answer, a status, a lane's tail - not the user): drawn now (sync) or in the next frame; in LIVE
+// on a heavy graph (bhGov.heavy: a draw there is itself a long task) at the governor's next step instead - a status
+// every ~1.4 s, the strip's and the lanes' tails would each draw the whole canvas again between the rationed steps.
+// Only while the graph stands as last drawn (its canvas' size, drawn within the gap + 1.5 s): shown again or resized,
+// it is drawn at once
+function bhDrawData(sync) {
+  const cv = $id('bh-hist');
+  if (bhGov.heavy && bhTickOn() && bhLive() && !bhGesture() && cv && bhGov.drawSz === cv.width + 'x' + cv.height &&
+      performance.now() - bhGov.drawAt < bhGov.gap + 1500) { bhTick.dirty = true; bhLiveKick(); return; }
+  if (sync) bhDraw(); else bhDrawSoon();
 }
 // --- the governor (TL2-PERF): a LIVE step never takes more than about BH_GOV_SHARE of the main thread --------------
 // What a step costs is measured where the browser does it: from the step's frame callback to a message posted from it
@@ -50354,7 +50368,7 @@ function bhIdOnIds(m) {
     }
     // (a probe that found none changes nothing shown: a page without IDs does no more than one did before)
     if (f.what !== 'probe' || bhIdShown() !== was) bhRenderSide();
-    if (f.what === 'list' || bhIdShown() !== was) { bhSizeDirty(); bhDrawSoon(); }   // (the sub-lanes' rows: the graph's layout)
+    if (f.what === 'list' || bhIdShown() !== was) { bhSizeDirty(); bhDrawData(); }   // (the sub-lanes' rows: the graph's layout)
   }
   bhIdPump();
 }
@@ -52519,7 +52533,7 @@ function baWaveOnAnswer(m) {
     // (a tail that does not fit the answer, or refused: dropped - the whole view asked again by the next draw)
     P.stale = true;
   } else baWave = A;
-  bhDrawSoon();
+  bhDrawData();
   if (baWaveW && !baWaveW.done && !baWaveWT) baWaveAsk();
 }
 // --- Hide silence: the strip on the segmented axis (bearing-history.md "Hide silence") -----------------------------

@@ -5671,8 +5671,14 @@ and a second early every ~11 s. What moves when in LIVE now:
   (`BH_GOV_HPX`: maximised 2560 x 1440 dpr 2 is 5.1 M, docked 1600 x 1000 0.08 M) - is rationed harder: at least
   max(cost / 4 %, 1 s) apart, about as often as the page redrew before LIVE smooth, until the median falls under 35 ms
   (`BH_GOV_LIGHT`; no flapping). A small graph is never rationed so: its raster is a few ms, a long span there is the
-  machine's load (`t_gov2.py`: fed 10 / 60 / 40 / 30 ms spans maximised - gaps 128 / 1502 / 1005 (still heavy) /
-  376 ms; docked never heavy; maximised with every draw 60 ms longer, steps >= 1.5 s apart). A step also waits while a long task ended less than 120 ms ago (at most a second past its
+  machine's load. On a heavy graph the data that comes in LIVE - a status (~1.4 s: `bhReconcile` / `bhSync` drew
+  twice), the strip's and the lanes' tails, an answer - is drawn at the next step, not on its own (`bhDrawData`;
+  maximised at 10 min that was 78-96 whole-canvas draws in 30 s against ~15 steps, ~30 long tasks; now one draw a
+  step); not while the user works the graph (`bhGesture`), and at once when the graph was shown again or resized (its
+  canvas' size not the last draw's, or no draw within the gap + 1.5 s). `t_gov2.py`: fed 10 / 60 / 40 / 20 ms spans
+  maximised - gaps 126 / 1503 / 1002 (still heavy) / 252 ms; docked never heavy; maximised with every draw 60 ms
+  longer, steps >= 1.5 s apart and 7 draws to 6 steps in 20 s (docked 99 draws to 41 steps, unchanged); shown again
+  on the heavy graph, drawn in 9 ms. A step also waits while a long task ended less than 120 ms ago (at most a second past its
   gap) and, alone in a frame already 12 ms late, for the next frame (three at most). Docked a step costs ~10-17 ms of
   frame span (the steps follow the pixel and the data: 5-6 changes a second); maximised at 2560 x 1440 dpr 2 ~40 ms
   (about two steps a second). `bhGov` holds the counters (cost; base - the span of a frame without a step, for the
