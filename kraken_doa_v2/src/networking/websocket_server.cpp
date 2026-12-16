@@ -940,7 +940,28 @@ void om_send(Res* res, const offmap::Reply& r) {
     res->writeHeader("Content-Type", r.content_type.empty() ? std::string_view("text/plain; charset=utf-8")
                                                             : std::string_view(r.content_type));
     res->writeHeader("Cache-Control", r.code == 200 && r.cacheable ? "private, max-age=300" : "no-store");
+    // a vector tile stored gzip'd goes out as stored (uWS writes the length of
+    // these bytes and compresses no HTTP body itself: nothing is compressed twice)
+    if (r.code == 200 && !r.content_encoding.empty()) res->writeHeader("Content-Encoding", r.content_encoding);
     if (r.code == 503) res->writeHeader("Retry-After", "1");
+    res->end(r.body);
+}
+// GET /vendor/: the vendored libraries (no CSP here: a worker script runs
+// under its own response's CSP, and MapLibre's worker fetches the tiles)
+template <typename Res>
+void vendor_send(Res* res, const offmap::Reply& r) {
+    res->writeStatus(offmap::status_line(r.code));
+    res->writeHeader("X-Content-Type-Options", "nosniff");
+    res->writeHeader("Cross-Origin-Resource-Policy", "same-origin");
+    if (r.code == 200 || r.code == 304) {
+        res->writeHeader("Cache-Control", "no-cache");
+        res->writeHeader("ETag", r.etag);
+    } else {
+        res->writeHeader("Cache-Control", "no-store");
+    }
+    if (r.code == 304) { res->endWithoutBody(); return; }
+    res->writeHeader("Content-Type", r.content_type.empty() ? std::string_view("text/plain; charset=utf-8")
+                                                            : std::string_view(r.content_type));
     res->end(r.body);
 }
 // the Host / Origin check, the X-Kraken-Offmap header and the token; false =
@@ -1069,6 +1090,11 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                ->end(js_content);
         })
         .get("/krakensdr-ca.crt", [](auto* res, auto* req) { send_ca_certificate(res, req); })
+        // 🗺 the vendored map libraries (web_vendor/, offline-maps.md 9.5 / 9.6): read per request like the page
+        .get("/vendor/*", [](auto* res, auto* req) {
+            if (!request_allowed(req)) { refuse_request(res, req); return; }
+            vendor_send(res, offmap::vendor_get(req->getUrl(), req->getHeader("if-none-match")));
+        })
         .get("/krakensdr.crt", [](auto* res, auto* req) { send_ca_certificate(res, req); })   // PR #5's page
         .get("/array_calculator.html", [](auto* res, auto* /*req*/) {
             // Antenna array calculator (opened from the MUSIC DoA panel):
@@ -1252,6 +1278,22 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             std::string_view set;
             uint64_t area = 0, max = 0;
             const std::string_view who = req->getQuery("who");
+            const std::string_view zq = req->getQuery("z"), bxq = req->getQuery("bx"), byq = req->getQuery("by");
+            if (!zq.empty() || !bxq.empty() || !byq.empty()) {
+                // one 256 x 256 block of a level as bits (section 9.5): the three together
+                uint64_t z = 0, bx = 0, by = 0;
+                if (!om_rest(req, "/maptiles_missing/", &set) || !offmap::valid_set_id(set) ||
+                    !offmap::parse_uint(req->getQuery("area"), (uint64_t(1) << 53), &area) || !offmap::valid_who(who) ||
+                    !offmap::parse_uint(zq, 22, &z) || !offmap::parse_uint(bxq, 1u << 14, &bx) || !offmap::parse_uint(byq, 1u << 14, &by)) {
+                    om_send(res, offmap::Reply{400, "bad request", "", false});
+                    return;
+                }
+                auto aborted = std::make_shared<bool>(false);
+                res->onAborted([aborted]() { *aborted = true; });
+                offmap::get_missing_block(std::string(set), static_cast<int64_t>(area), std::string(who), static_cast<int>(z),
+                                          static_cast<uint32_t>(bx), static_cast<uint32_t>(by), om_later(res, aborted));
+                return;
+            }
             if (!om_rest(req, "/maptiles_missing/", &set) || !offmap::valid_set_id(set) ||
                 !offmap::parse_uint(req->getQuery("area"), (uint64_t(1) << 53), &area) ||
                 !offmap::parse_uint(req->getQuery("max"), 2000, &max) || max == 0 || !offmap::valid_who(who)) {
@@ -1262,6 +1304,57 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             res->onAborted([aborted]() { *aborted = true; });
             offmap::get_missing(std::string(set), static_cast<int64_t>(area), static_cast<int>(max), std::string(who),
                                 om_later(res, aborted));
+        })
+        .get("/maptiles_area/*", [](auto* res, auto* req) {
+            if (!om_allowed(res, req)) return;
+            std::string_view set;
+            uint64_t area = 0;
+            if (!om_rest(req, "/maptiles_area/", &set) || !offmap::valid_set_id(set) ||
+                !offmap::parse_uint(req->getQuery("area"), (uint64_t(1) << 53), &area)) {
+                om_send(res, offmap::Reply{400, "bad request", "", false});
+                return;
+            }
+            auto aborted = std::make_shared<bool>(false);
+            res->onAborted([aborted]() { *aborted = true; });
+            offmap::get_area(std::string(set), static_cast<int64_t>(area), om_later(res, aborted));
+        })
+        .post("/maptiles_batch/*", [](auto* res, auto* req) {
+            // many tiles in one request (section 9.5): the body (at most 16 MiB) is
+            // collected here, then parsed, checked and stored by the store's thread
+            if (!om_allowed(res, req)) return;
+            std::string_view set;
+            uint64_t area = 0, len = 0;
+            const std::string_view who = req->getQuery("who");
+            if (!om_rest(req, "/maptiles_batch/", &set) || !offmap::valid_set_id(set) ||
+                !offmap::parse_uint(req->getQuery("area"), (uint64_t(1) << 53), &area) || !offmap::valid_who(who)) {
+                om_send(res, offmap::Reply{400, "bad request", "", false});
+                return;
+            }
+            const std::string_view cl = req->getHeader("content-length");
+            if (cl.empty()) { om_send(res, offmap::Reply{411, "a length is needed", "", false}); return; }
+            if (!offmap::parse_uint(cl, uint64_t(1) << 40, &len)) { om_send(res, offmap::Reply{400, "bad length", "", false}); return; }
+            if (len > static_cast<uint64_t>(OFFMAP_MAX_BATCH_BYTES)) {
+                om_send(res, offmap::Reply{413, "a batch is at most " + std::to_string(OFFMAP_MAX_BATCH_BYTES) + " bytes", "", false});
+                return;
+            }
+            if (len == 0) { om_send(res, offmap::Reply{400, "an empty batch", "", false}); return; }
+            if (!offmap::batch_begin()) { om_send(res, offmap::Reply{503, "busy: try again", "", false}); return; }
+            struct St { std::string body; uint64_t len; bool handed = false; };
+            auto st = std::make_shared<St>(St{std::string(), len});
+            st->body.reserve(static_cast<size_t>(len));
+            auto aborted = std::make_shared<bool>(false);
+            res->onAborted([aborted, st]() {
+                *aborted = true;
+                if (!st->handed) { st->handed = true; offmap::batch_abort(); }   // (the slot back: the body never came)
+            });
+            res->onData([res, st, aborted, set = std::string(set), area, who = std::string(who)](std::string_view chunk, bool last) {
+                if (*aborted || st->handed) return;
+                if (st->body.size() + chunk.size() > st->len) return;   // (uWS stops at the length)
+                st->body.append(chunk);
+                if (!last) return;
+                st->handed = true;
+                offmap::post_batch(set, static_cast<int64_t>(area), who, std::move(st->body), om_later(res, aborted));
+            });
         })
         .post("/maptiles_upload/*", [](auto* res, auto* req) {
             if (!om_allowed(res, req)) return;
