@@ -6466,6 +6466,13 @@ let bhBc = {rgb: null, css: null, lut: null, hk: new Map(), pat: null};
 // receiver's rows - {key, gs, r0 (s: from where it is drawn), e1, bin, rows, cells, mon, on, pk, img, lnImg}; the
 // sub-lanes' live ticks bhLtId {key, from, ticks: Map id -> [s, ...]}
 let bhTick = {t: 0, sec: -1, px: -1, n: 0, dirty: false}, bhLt = null, bhLtId = null;
+// What a LIVE step costs (TL2-PERF; bearing-history.md "LIVE: one cadence" - what a step draws, the governor): bhNowQ
+// the present a LIVE draw uses (bhNow() during bhDraw: on whole device pixels of the plot - null outside a draw); bhGl the
+// graph's image composed once at device pixels (bhGlBlit: {img, geo, sc, fa, cv, cy0, made, used}); bhGov the governor (the measured
+// cost of a step and of a frame without one, the gap it allows between steps, the counters the tests read); the
+// overview's and the lobe plot's last drawn inputs (drawn again only when they change: bhOvDrawIf, bhDrawWfIf)
+let bhNowQ = null, bhGl = null, bhOvSig = '', bhWfSig = '';
+let bhGov = {cost: 0, base: 0, nw: 0, nb: 0, gap: 0, last: -1e9, ltEnd: -1e9, skipL: 0, skipG: 0, skipR: 0, steps: 0, js: 0, late: 0, pend: false, ext: false, probeAt: 0};
 // a file a Live replay closed {name, src, sel, at, bytes, rows, t0, t1} - File says so and opens it again (bhGoneRender);
 // forgotten when it is stale: the Live replay that closed it is closed, another file is opened in File, the
 // receiver's file or archived day is no longer on the receiver (bhGoneStale)
@@ -43244,7 +43251,7 @@ function bhNokExp(gs) {
 }
 function bhNokOk(gs) { if (bhNok.gs === gs) bhNok.n = 0; }
 
-function bhNow() { return Date.now() / 1000 + bhClockOff; }
+function bhNow() { return bhNowQ !== null ? bhNowQ : Date.now() / 1000 + bhClockOff; }
 function bhShown() { return infoOpen('brg'); }
 function bhVfoIds() { return (decimatorInfo || []).map(d => d.id).sort((a, b) => a - b); }
 // What the window works on: a VFO (its number), or an earlier frequency - 'T<track>' (bhUi.tk: picked in the
@@ -47386,7 +47393,7 @@ function bhLtCan() {
   return !!(H && bhLtGet(H.sg ? (Array.isArray(H.segs) ? H.segs[0] : null) : H));
 }
 let bhWfDirty = false;
-setInterval(() => { if (bhWfDirty && bhReady && bhShown()) { bhWfDirty = false; bhDrawWf(); } }, 100);
+setInterval(() => { if (bhWfDirty && bhReady && bhShown()) bhDrawWfIf(true); }, 100);
 
 // --- drawing -------------------------------------------------------------------
 // The sizes of the window's canvases (client width / height), measured once per layout change and kept (fix round
@@ -47441,12 +47448,114 @@ function bhFit(cv) {
 }
 function bhDraw() {
   if (!bhReady || !bhShown()) return;
-  bhDrawHist();
-  bhOvDraw();   // (the overview: its bracket follows the view whatever the graph draws)
-  bhDrawWf();
+  // (TL2-PERF: following the present, the draw's present is on whole device pixels of the plot - every part drawn with
+  // it, and the graph's image moved in whole pixels: bhGlBlit. The pixel the present is in: its column shows the
+  // newest data as it comes - ceil, never the floor, which would hide up to a pixel of it)
+  const T0 = performance.now(), p = bhLive() && !bhRpView() ? bhPxSec() : 0;
+  bhNowQ = p > 0 && Number.isFinite(p) ? Math.ceil((Date.now() / 1000 + bhClockOff) / p) * p : null;
+  try {
+    bhDrawHist();
+    bhOvDrawIf();   // (the overview: its bracket follows the view whatever the graph draws - drawn when it moved)
+    bhDrawWfIf();   // (the lobe plot: when what it shows changed)
+  } finally { bhGov.tq = bhNowQ; bhNowQ = null; }
+  bhGov.js = performance.now() - T0;
 }
-function bhDrawSoon() {   // once per frame however often the pointer moves
-  if (!bhRaf) bhRaf = requestAnimationFrame(() => { bhRaf = 0; bhDraw(); });
+// a LIVE step's draw (bhLiveTick: live) or any other (a pointer, an answer, a layout): one per frame however often asked
+function bhDrawSoon(live) {   // once per frame however often the pointer moves
+  if (live) bhGov.pend = true; else bhGov.ext = true;
+  if (!bhRaf) bhRaf = requestAnimationFrame(ts => {
+    bhRaf = 0;
+    const T0 = performance.now(), step = bhGov.pend, only = step && !bhGov.ext;
+    // (the governor's second rule: a LIVE step alone, in a frame that is already late - the main thread busy with
+    // something else this frame - waits for the next one; three frames at most)
+    if (only && T0 - ts > BH_GOV_LATE && bhGov.late < 3) { bhGov.late++; bhGov.skipR++; bhDrawSoon(true); return; }
+    bhGov.pend = false; bhGov.ext = false; bhGov.late = 0;
+    bhDraw();
+    if (step) bhGovSpan(T0, true);
+  });
+}
+// --- the governor (TL2-PERF): a LIVE step never takes more than about BH_GOV_SHARE of the main thread --------------
+// What a step costs is measured where the browser does it: from the step's frame callback to a message posted from it
+// (the frame's own work - the canvas' raster, its copy to the compositor - comes before that message), less the same
+// span of a frame without a step (a probe, at most every BH_GOV_PROBE ms); a running mean of each. The steps are then
+// at least cost / BH_GOV_SHARE apart (bhGovOk; at most BH_GOV_MAXGAP): a slow machine or a huge canvas gets fewer
+// steps, never a starved audio feed. A step also waits while a long task (> 50 ms) ended less than BH_GOV_LT ms ago
+// (the main thread is behind - the audio's and the spectrum's messages first), never more than a second past its gap
+const BH_GOV_SHARE = 0.08, BH_GOV_MAXGAP = 5000, BH_GOV_PROBE = 1000, BH_GOV_LT = 120, BH_GOV_LATE = 12;
+const bhGovMc = typeof MessageChannel === 'function' ? new MessageChannel() : null, bhGovQ = [];
+if (bhGovMc) bhGovMc.port1.onmessage = () => {
+  const q = bhGovQ.shift();
+  if (!q) return;
+  const span = performance.now() - q.t0, a = 0.2;
+  if (q.step) { bhGov.cost = bhGov.nw ? bhGov.cost + a * (span - bhGov.cost) : span; bhGov.nw++; }
+  else { bhGov.base = bhGov.nb ? bhGov.base + a * (span - bhGov.base) : span; bhGov.nb++; }
+  const c = Math.max(bhGov.js, bhGov.cost - bhGov.base);
+  bhGov.gap = Math.min(BH_GOV_MAXGAP, c / BH_GOV_SHARE);
+};
+function bhGovSpan(t0, step) {
+  if (!bhGovMc) return;
+  if (bhGovQ.length > 8) bhGovQ.length = 0;
+  bhGovQ.push({t0, step});
+  bhGovMc.port2.postMessage(0);
+}
+// (a frame without a step: its span, now and then - the mean the steps' spans are taken against)
+function bhGovProbe() {
+  if (!bhGovMc || bhRaf || performance.now() - (bhGov.probeAt || 0) < BH_GOV_PROBE) return;
+  bhGov.probeAt = performance.now();
+  requestAnimationFrame(() => { if (!bhRaf) bhGovSpan(performance.now(), false); });
+}
+function bhGovOk() {
+  const now = performance.now(), since = now - bhGov.last;
+  if (since < bhGov.gap) { bhGov.skipG++; return false; }
+  if (now - bhGov.ltEnd < BH_GOV_LT && since < bhGov.gap + 1000) { bhGov.skipL++; return false; }
+  bhGov.last = now; bhGov.steps++;
+  return true;
+}
+try {
+  new PerformanceObserver(l => { for (const e of l.getEntries()) bhGov.ltEnd = Math.max(bhGov.ltEnd, e.startTime + e.duration); }).observe({entryTypes: ['longtask']});
+} catch (e) {}
+// The overview drawn again only when what it shows moved (TL2-PERF): its answer, its size, the bracket's pixels, the
+// labels. Its words (bhOvSay) follow the view either way
+const bhOids = new WeakMap();
+let bhOidN = 0;
+function bhOid(o) { if (!o || typeof o !== 'object') return String(o); let i = bhOids.get(o); if (!i) bhOids.set(o, i = ++bhOidN); return i; }
+function bhOvDrawIf() {
+  const G = bhOvGeom();
+  if (!G) { bhOvSig = ''; return bhOvDraw(); }
+  const A = G.A, dpr = window.devicePixelRatio || 1, sw = Math.max(1, G.x1 - G.x0), [v0, v1] = bhRange();
+  let xa = 0, xb = 0;
+  if (A && !A.empty && !A.unknown) {   // (the bracket as bhOvDraw places it)
+    const X = t => G.x0 + (t - A.t0) / (A.t1 - A.t0) * sw;
+    xa = X(v0); xb = X(v1);
+    if (xb - xa < 3) { const m = (xa + xb) / 2; xa = m - 1.5; xb = m + 1.5; }
+    xa = Math.max(G.x0 - 1, xa); xb = Math.min(G.x1 + 1, xb);
+  }
+  const sig = [G.w, G.h, G.x0, G.x1, dpr, bhOid(A), A ? A.ck : '', A && A.lab ? A.lab.join('|') : '', bhAct.imgKey,
+               !A && bhAct.fly ? performance.now() - bhAct.fly.at < BH_Q_LOST : '', A && (A.empty || A.unknown) ? bhOvShort(A) + ':' + A.unknown : '',
+               Math.round(xa), Math.round(xb - xa), xb > xa].join(':');
+  if (sig === bhOvSig && bhAct.drawn) {
+    if (A && !A.empty && !A.unknown) { bhAct.drawn.xa = xa; bhAct.drawn.xb = xb; bhOvSay(A, v0, v1); }
+    return;
+  }
+  bhOvSig = sig;
+  bhOvDraw();
+}
+// The lobe plot drawn again only when what it shows changed (TL2-PERF): a new live frame (bhWfDirty), the moment, the
+// clock, the subject, the size - and at least once a second (its words' clock)
+function bhWfSigOf() {
+  const cv = $id('bh-wf');
+  if (!cv) return '';
+  const sz = bhSize(cv), last = bhRows.length ? bhRows[bhRows.length - 1] : null, v = bhView;
+  return [sz.w, sz.h, window.devicePixelRatio || 1, opMode, bhVfo(), bhMaxOn(), bhOid(v), v ? v.t_ms : '', bhOid(bhPin), bhClk.live,
+          Math.floor(bhClk.t || 0), bhClkNeed, typeof ws !== 'undefined' && ws ? ws.readyState : -1, bhClkW ? performance.now() - bhClkW.at > 300 : '',
+          bhOid(last), bhRows.length, bhLiveSub, bhLiveFrame(), bhOid(bhStatus), typeof doaEnabled !== 'undefined' ? doaEnabled : '',
+          typeof noiseLive !== 'undefined' ? noiseLive : '', Math.floor(Date.now() / 1000)].join(':');
+}
+function bhDrawWfIf(force) {
+  const sig = bhWfSigOf();
+  if (!force && !bhWfDirty && sig === bhWfSig) return;
+  bhWfDirty = false; bhWfSig = sig;
+  bhDrawWf();
 }
 // LIVE: ONE cadence for the whole timeline. While the window is shown in a visible tab and the view follows the
 // present (bhLive) or the clock is LIVE, one timer steps on whole fractions of the receiver's second: the timeline -
@@ -47477,10 +47586,14 @@ function bhLiveKick() {
 function bhLiveTick() {
   bhTick.t = 0;
   if (!bhTickOn()) return;
-  const now = bhNow(), sec = Math.floor(Date.now() / 1000), p = bhPxSec(), px = p >= 1 ? Math.floor(now / p) : Math.floor(now / bhTickStep() + 1e-6);
+  // (px: the draw's present on whole device pixels - bhDraw's bhNowQ -, at most 10 steps a second)
+  const now = bhNow(), sec = Math.floor(Date.now() / 1000), p = bhPxSec(), px = Math.floor(now / Math.max(p, 0.1));
   if (bhClk.live && sec !== bhTick.sec) { bhTick.sec = sec; bhTrRender(); }   // (the clock's text: on the second)
   bhLtIdSample();   // (the sub-lanes' live ticks)
-  if (bhLive() && (px !== bhTick.px || bhTick.dirty)) { bhTick.px = px; bhTick.dirty = false; bhTick.n++; bhDrawSoon(); }
+  // (the governor: a step waits while the steps would take more than their share - bhGovOk; it is drawn at a later
+  // tick, with the present then)
+  if (bhLive() && (px !== bhTick.px || bhTick.dirty) && bhGovOk()) { bhTick.px = px; bhTick.dirty = false; bhTick.n++; bhDrawSoon(true); }
+  else bhGovProbe();
   bhLiveKick();
 }
 setInterval(bhLiveKick, 1000);
@@ -47553,6 +47666,50 @@ function bhCap(html, rp, tip) {
   const t = tip || (rp ? BH_CAP_TIP_RP : BH_CAP_TIP);
   if (tipText(cap) !== t) cap.title = t;
 }
+// The graph's image composed ONCE at device pixels (TL2-PERF): drawing the answer's image turned and stretched over the
+// whole plot was most of a LIVE step's cost (a 2048 x 2492 canvas: ~25 of ~34 ms of the renderer's CPU a step). The
+// image is composed turned into a canvas of its own at device pixels, and each draw copies that unscaled to the whole
+// device column where the image now begins: in LIVE (the present on whole device pixels - bhNowQ) the image moves by
+// whole pixels and the composition is used again until the next answer. The composition is anchored to the image
+// itself, never to the present: its numbers (the image's fraction of a pixel and its length, on a 1/1024 px grid -
+// exact in floating point) are the same whenever the image lands on the same fraction of a pixel, so a draw after any
+// number of steps is the same pixels as a draw from scratch (t_pic checks it pixel for pixel). Not composed (false: the
+// caller draws the image itself, as before) during a gesture when it does not fit, or for an image longer than 2.2
+// plots. c: the graph's context in the turned frame, its plot clipped
+const BH_GL_Q = 1024;
+function bhGlBlit(c, g, img, hb, ya, yb) {
+  const d = window.devicePixelRatio || 1, R = g.R, mw = g.x1 - g.x0, mh = g.y1 - g.y0;
+  if (!img || !(mw > 0) || !(mh > 0) || !(yb > ya)) return false;
+  const vx0 = d * R.x0, vx1 = d * R.x1, xa = d * (R.x1 - yb), xb = d * (R.x1 - ya);   // (the plot's and the image's device columns)
+  if (xb <= vx0 || xa >= vx1) return false;
+  const geo = [d, R.x0, R.x1, R.y0, mw, mh, hb].join(':'), sc = Math.round((yb - ya) * BH_GL_Q) / BH_GL_Q;
+  let base = Math.floor(xa), fa = Math.round((xa - base) * BH_GL_Q) / BH_GL_Q;
+  if (fa >= 1) { fa -= 1; base += 1; }
+  let G = bhGl, why = '';   // (why it was made again: tests)
+  if (!G || G.img !== img) why = G ? 'image' : 'none';
+  else if (G.geo !== geo || G.sc !== sc) why = 'geometry';
+  else if (G.fa !== fa) why = 'fraction';
+  if (why) {
+    if (bhGesture()) return false;   // (a gesture's draws: seldom on the same fraction - drawn as before)
+    const tx = fa + d * sc, w = Math.ceil(tx), cy0 = Math.floor(d * R.y0), h = Math.ceil(d * (R.y0 + mw)) - cy0;
+    if (!(w > 0 && h > 0) || w > 2.2 * (vx1 - vx0)) return false;
+    const cv = G && G.cv ? G.cv : document.createElement('canvas');
+    cv.width = w; cv.height = h;   // (cleared)
+    const o = cv.getContext('2d');
+    o.setTransform(0, d, -d, 0, tx, d * (R.y0 + g.x0 - hb) - cy0);   // (bhPlotT's frame, the image's start at (0, 0))
+    o.imageSmoothingEnabled = false;
+    o.drawImage(img, 0, 0, mw, sc);
+    o.drawImage(img, mw, 0, mw, sc);
+    G = bhGl = {img, geo, sc, fa, cv, cy0, made: (bhGl ? bhGl.made : 0) + 1, why: (bhGl && bhGl.why ? bhGl.why + ',' : '').slice(-80) + why};
+  }
+  c.save();
+  c.setTransform(1, 0, 0, 1, 0, 0);   // (the plot's clip stays: it is in device pixels)
+  c.imageSmoothingEnabled = false;
+  c.drawImage(G.cv, base, G.cy0);
+  c.restore();
+  G.used = (G.used || 0) + 1; G.at = base;
+  return true;
+}
 function bhDrawHist() {
   const g = bhGeom(), c = bhFit(g.cv), R = g.R;
   c.clearRect(0, 0, g.w, g.h);
@@ -47620,8 +47777,11 @@ function bhDrawHist() {
     // bin k = the bearing k: centred on the axis' k (half a bin before it; the
     // first half of bin 0 comes back at the far edge, at 360)
     const hb = 0.5 * mw / H.cols;
-    c.drawImage(off, g.x0 - hb, ya, mw, yb - ya);
-    c.drawImage(off, g.x0 - hb + mw, ya, mw, yb - ya);
+    // (TL2-PERF: composed once at device pixels and moved in whole pixels - bhGlBlit; else drawn here as before)
+    if (!bhGlBlit(c, g, off, hb, ya, yb)) {
+      c.drawImage(off, g.x0 - hb, ya, mw, yb - ya);
+      c.drawImage(off, g.x0 - hb + mw, ya, mw, yb - ya);
+    }
     // (the live tail: the newest seconds from the live frames over the answer from T.rs on - bhLtGet)
     const T = rp ? null : bhLtGet(H);
     if (T) {
