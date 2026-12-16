@@ -919,6 +919,38 @@ to the other files in this folder (index: `README.md` here, or the table in
   time +630.0 s off the other satellites'" at 72 s, now nothing. The
   receiver could tell nav of a polarity turn it saw (receiver.cpp, not this
   change)
+- Levels together vs noise (2026-12-16; README table "levels together"). The
+  roof Pi on one antenna showed "the satellites' levels rise and fall
+  together (r = 0.70-0.83): one path?" for 15.5 % of a cold-start hour (557
+  frames, 10 stretches of 15-148 s, mostly with no interference remark) and
+  0.8 % of another. Cause: C/N0 = signal / noise and one antenna has one
+  front end - the band's power over the floor (the info row "Noise floor")
+  wanders (40 s rms median 0.70 dB, p90 0.96 dB in that hour) and every
+  C/N0 follows it: 1 s steps of the median C/N0 on the band power -0.79 dB
+  per dB, r -0.88 (`w_alarm/tools/togreplay.py`, which replays the test on a
+  page log's 1 Hz table). Not the governor: 503 of the 567 logged seconds
+  were in its "full receiver" stage. `spoof_impl::together_r`: each level
+  series and the power (Spoof::pw_, a second each from Monitor power_db,
+  not in CAL) detrended and clipped like the levels; a least-squares slope
+  per satellite within [NOISE_SLOPE_MIN -4, 0] taken out while the power
+  moves > POWER_MOVE 0.2 dB rms; the result is min(r as before, r with the
+  noise out). Replayed (r as before -> noise out, the most): the cold hour
+  0.86 -> 0.43 (logged 16.0 %, replayed 10.2 % -> 0 %), the 44ca6702 hour
+  0.74 -> 0.41 (0.8 % -> 0), s4 window 0.81 -> 0.42, u2 0.87 -> 0.46, 24
+  other logged runs <= 0.65 -> <= 0.41; the key-window tap through the
+  decoder (GNSS_TOGETHER_TRACE: "TOGETHER t n pw r raw" each evaluation,
+  raw = the code before, exactly): "r = 0.72" at 1102 s on the base, 0.16
+  now; r median 0.07 -> 0.02, p99 0.68 -> 0.29, max 0.42. So on one antenna
+  the floor of r from the shared front end, with the noise out, is <= 0.46
+  over ~25 h: the 0.7 needs no second sign. Selftest `spoof_together` (3000
+  random 40 s skies a kind: weak emitters, a stronger swing, one path with a
+  flat power or a gain step, a loud spoofer that raises the band with its
+  levels, path + emitter, a gain step alone, a band power the levels don't
+  follow): noise 0 left (1664 before), paths kept 4375 / 4388, path +
+  emitter 1945 / 2287, r never raised. Mutants: no correction FAIL (1664),
+  slope allowed positive FAIL (paths 3098), slope floor -0.5 FAIL (noise
+  62), unbounded FAIL, POWER_MOVE 3 FAIL, no min() FAIL (r raised 1919);
+  POWER_MOVE 0 survives (it only changes flat-power skies, by <= 0.5 %)
 - Spoofing (`spoof.cpp`, `xsys.cpp`, the modules' hints; weights -> "no signs"
   0, "suspicious" 1-2, "⚠ SPOOFING LIKELY" 3+, held 15 s): one direction
   (|u_i^H u_j|^2 >= 0.9 for 3 satellites the ephemeris puts >= 25 deg apart -

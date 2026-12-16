@@ -24,6 +24,8 @@
 //   --clock-ppm P (0.3)  --seed S  --format cu8|cf32
 //   --jammer cw|chirp|noise|pulse --jam-bearing B --jam-jnr DB --jam-at T0 --jam-until T1
 //            --jam-freq HZ (cw / pulse carrier, from the band's centre)  --jam-sweep-mhz W --jam-period-us P (chirp)
+//            --jam-fade PER:LO  its J/N swings LO..--jam-jnr dB (a cosine of period PER s from --jam-at), faded
+//            in / out over 10 s at --jam-at / --jam-until (a weak emitter coming and going)
 //   --spoofer --spoof-bearing B --spoof-db DB (over the genuine) --spoof-north M --spoof-east M
 //            --spoof-at T0 --spoof-sys SYS,... (the systems it fakes; default all) --no-genuine (the faked
 //            systems' genuine signals left out) --genuine-until T1 (... from T1 s on: a takeover - the
@@ -257,6 +259,14 @@ int main(int argc, char** argv) {
     const double jam_b = arg_d(argc, argv, "--jam-bearing", 120), jam_jnr = arg_d(argc, argv, "--jam-jnr", 20);
     const double jam_at = arg_d(argc, argv, "--jam-at", 0), jam_until = arg_d(argc, argv, "--jam-until", 1e9);
     const double jam_f = arg_d(argc, argv, "--jam-freq", 150e3);
+    double fade_per = 0, fade_lo = 0;
+    {
+        const std::string a = arg_s(argc, argv, "--jam-fade", "");
+        if (!a.empty() && sscanf(a.c_str(), "%lf:%lf", &fade_per, &fade_lo) != 2) {
+            fprintf(stderr, "--jam-fade PER:LO\n");
+            return 1;
+        }
+    }
     const double jam_sweep = arg_d(argc, argv, "--jam-sweep-mhz", 16) * 1e6, jam_per = arg_d(argc, argv, "--jam-period-us", 9) * 1e-6;
     // --phase-step: NAME:T,... (sat_name's names)
     std::vector<std::pair<std::string, double>> psteps;
@@ -664,6 +674,11 @@ int main(int argc, char** argv) {
                 const double t = t_file0 + i / FS;
                 if (t < jam_at || t >= jam_until) continue;
                 std::complex<double> j;
+                double fade = 1;   // --jam-fade: the amplitude against --jam-jnr's
+                if (fade_per > 0) {
+                    const double u = t - jam_at, jn = fade_lo + (jam_jnr - fade_lo) * (0.5 - 0.5 * std::cos(2 * M_PI * u / fade_per));
+                    fade = std::pow(10.0, (jn - jam_jnr) / 20) * std::clamp(std::min(u, jam_until - t) / 10.0, 0.0, 1.0);
+                }
                 if (jam == "cw") {
                     j = std::sqrt(J) * std::polar(1.0, 2 * M_PI * std::fmod(jam_f * t, 1.0));
                 } else if (jam == "chirp") {
@@ -679,6 +694,7 @@ int main(int argc, char** argv) {
                 } else {   // noise
                     j = std::sqrt(J) * std::complex<double>(G(rng), G(rng)) / std::sqrt(sig2);
                 }
+                j *= fade;
                 std::complex<double>* o = &acc[i * static_cast<size_t>(M)];
                 for (int a2 = 0; a2 < M; a2++) o[a2] += j * jst[static_cast<size_t>(a2)];
             }
