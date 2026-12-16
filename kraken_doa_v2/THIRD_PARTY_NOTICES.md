@@ -118,10 +118,18 @@ commercial product or service.
 
 - **OpenStreetMap** map tiles (tile.openstreetmap.org), the Overpass API
   (masts layer) and Nominatim (incident address search, the map's search
-  box - one request a second, sent on Enter only): data © OpenStreetMap
+  box and the place search of Offline maps - one request a second, sent on
+  Enter only): data © OpenStreetMap
   contributors, available under the Open Database License (ODbL) -
   https://www.openstreetmap.org/copyright. Usage policies:
   https://operations.osmfoundation.org/policies/
+- **VersaTiles** (download.versatiles.org; Offline maps, "Download a map"):
+  the browser reads the parts it needs of the service's OpenStreetMap
+  vector map file (Shortbread schema) and the receiver stores them. Map
+  data © OpenStreetMap contributors, ODbL, as above; the service is free
+  and asks to be used only to download its files. The place search of that
+  panel asks Nominatim (as above). Both addresses can be changed in
+  ⚙ Setup Settings.
 - **Esri World Imagery** (satellite layer): © Esri and its data providers;
   Esri's terms of use apply.
 - **Optional map providers** (⚙ Setup Settings, only with the user's own API
