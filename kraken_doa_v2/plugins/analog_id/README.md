@@ -203,6 +203,15 @@ Bursts are reported ~0.33 s after they end, or up to 2 s later while the
 tone runs on. The transmission still starts at the carrier's rise.
 Tests: *Digital preambles* under Tests.
 
+A second line of defence is in the host (2026-12-17): analog_id sets
+`kp::Info::presence_only`, so in Auto detect it yields to a decoder whose
+frames pass a check (2 in the 4 s window, or 1 while it leads) and takes the
+VFO back only with a new claim or 12 s later. A false claim on a digital
+signal no longer holds the VFO: the YSF sample of the known limits is YSF's
+from its second frame. Still "Analog FM IDs" where no checked decoder has
+standing: POCSAG 512 at x0.7 deviation (one batch decoded), the iMet
+radiosonde. `docs/dev/plugin-analog-id.md`.
+
 ## How (`rx.cpp`, `sig.cpp`)
 
 - Front end (24 kHz complex in): 41-tap channel filter (±7.5 kHz), FM

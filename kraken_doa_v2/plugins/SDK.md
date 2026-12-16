@@ -301,11 +301,16 @@ is possible and your calls are dense (analog_id: every ~10 ms from one tone
 or ID to carrier off). In Auto detect a plugin without it is "checked"; a
 checked plugin has *standing* with 2+ frames in the 4 s window, or 1+ while
 it leads. While one has standing the presence-only plugins are no
-candidates (one that leads yields at once); while none has, every plugin
-counts as before - so a presence-only plugin still leads an analog
-channel, and packets under a CTCSS tone are the packet decoder's once it
-has two frames in the window. Nothing else changes: the squelch, DoA
-spans, talkers and a plugin chosen by hand. An older host ignores the key.
+candidates (one that leads yields at once). After it, a presence-only
+plugin whose claim went on is a candidate again 12 s after the last
+moment with standing (`PRESENCE_HOLDOFF_MS`), a new claim (its window
+count was 0 in between) at once; otherwise every plugin counts as before.
+So a presence-only plugin still leads an analog channel, a false claim
+neither holds the VFO nor takes it back when the decoder's frames pause or
+end, and packets under a CTCSS tone are the packet decoder's while it has
+standing - the tone's again 12 s after (no lead in between). Nothing else
+changes: the squelch, DoA spans, talkers and a plugin chosen by hand. An
+older host ignores the key.
 (`Info::auto_detect` is
 deprecated and ignored; it is only kept so older plugins compile.) Hosts
 from before 2026-11 left out the plugins whose `min_vfo_rate` was more than
