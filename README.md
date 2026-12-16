@@ -738,8 +738,9 @@ it up: [AI assistant setup](#ai-assistant-setup).
 
 ### Digital voice codecs
 
-A decoder can play the voice of a call: click **Listen** in its tab, or
-set the VFO's demod to **Digital**. Encrypted calls can't be decoded.
+A decoder can play the voice of a call: set the VFO's **Demod** to
+**Digital** on its card - the VFO is then heard (its speaker and the top
+bar's audio go on). Encrypted calls can't be decoded.
 
 | System | Voice codec | Needs |
 |---|---|---|

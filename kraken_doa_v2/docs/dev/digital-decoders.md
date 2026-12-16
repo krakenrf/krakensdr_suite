@@ -634,9 +634,10 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   run-time choices of one of the plugin's options (below; 2026-11-17, dab:
   an audio service's SId) selects that choice (`digRowChoice` /
   `digPickChoice`: the dropdown's `DIGITAL_OPT:<vfo>:<id>.<key>:<value>`,
-  not sent when it is the value set; for a `voice` plugin also the tab's
-  Listen - `digListenFor` - when the VFO isn't heard, so a listener just
-  hears the new choice). The first that applies counts: map point, talker,
+  not sent when it is the value set; for a `voice` plugin the VFO is also
+  made heard when it isn't - into Demod Digital, which makes it heard, or in
+  Digital already its audio on (`vfoMakeHeard`, 2026-12-16; the tab's Listen
+  button until then) - so a listener just hears the new choice). The first that applies counts: map point, talker,
   choice (the map / talker rules as before; a plugin wanting a selectable
   row keeps that key out of its map points and talkers). A choice row:
   `tr.choice` (pointer, green VFO cell, tooltip "Listen to this
@@ -836,7 +837,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   adsb ...) silently stopped) and a mode list
   (`digSetModeFor`: picking a decoder also switches it on) plus a state line
   (`digRenderCards`, also run at the end of updateDecimatorList, which
-  rebuilds the cards). The mode lists (VFO card + the tab's Mode) are
+  rebuilds the cards). The card's list is the only mode list since
+  2026-12-16 (the tab row's Mode list went - *The tab row without Listen and
+  Mode*, below). The mode lists (VFO card + the tab's Mode) were
   two-line dropdowns: a native `<select>` draws options on one line, and
   the then "SFN Separation (DVB-T/T2, ISDB-T, ATSC 1.0/3.0, DTMB, DAB)" ran past the
   card. The `<select>` stays as the hidden model (value, options from
@@ -888,8 +891,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (`infoPanelOpen('dec:<vfo>')` still works: the tab that VFO is in,
   `digTabOfVfo`). A VFO is in tab P while it runs P fixed or Auto detect
   locked onto P (`digVfoPlugin`, `digTabVfos`). There is NO Auto detect tab:
-  a VFO in AUTO appears in the tab of the decoder it detected (its mode list
-  there says Auto detect), and in none while it is still searching (its VFO
+  a VFO in AUTO appears in the tab of the decoder it detected (its row there
+  says Auto detect), and in none while it is still searching (its VFO
   card shows "Searching…"). Tabs only for the decoders in use, a list
   for the rest (2026-11-18; the user accepted the recommendation to
   "tame the decoder tabs" - the strip had a tab for every installed
@@ -952,9 +955,10 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   The panel follows a VFO whose mode is picked
   (`digSetModeFor` / `digToggle` -> `infoPanelOpen('dec:<id>')`). A tab
   (`infoRenderDecoder`) shows: a settings row per VFO in it
-  (`digVfoRowHtml`: coloured VFO + MHz + state, mode, Listen - only for
-  voice decoders, `kp::Info::voice` (p25 dmr dstar nxdn ysf tetra; `digHasVoice`:
-  in AUTO the detected plugin, else any ticked one) -, the plugin's options -
+  (`digVfoRowHtml`: coloured VFO + MHz + state, "Auto detect" for a VFO in
+  AUTO, the voice text - only for voice decoders, `kp::Info::voice` (p25
+  dmr dstar nxdn ysf tetra m17 dab rds ...; `digHasVoice`: in AUTO the
+  detected plugin, else any ticked one) -, the plugin's options -
   in AUTO those of the detected plugin -, then `digLogCtlHtml`: **Logging**
   (a select: Off / Log / Log All - the user's words, 2026-11-19, in place
   of the "Log all" tick; greyed while logging to disk is not allowed: Log /
@@ -1026,6 +1030,37 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   src/geo_address.cpp liquid-dsp/build-kraken/libliquid.a` (liquid built by `make` first - see
   *liquid-dsp*; the plugin processes are kproc's, `utils/process.hpp`; the
   Windows command line is in the file's header)
+- **The tab row without Listen and Mode** (2026-12-16, the user: "do we
+  even need the 'Listen' button? If we want to listen to the digital audio,
+  we just select the demod mode as 'Digital'" and "We also don't need the
+  'Mode' selector in the bottom decoder info pane"). Demod Digital on the
+  VFO card is the way to hear a VFO's decoded voice: entering it makes the
+  VFO heard (`vfoMakeHeard`, *vfo-audio.md* "Demod Digital = listen"). The
+  row (`digVfoRowHtml`) lost the Listen / Listening button (`digListenFor`,
+  `digListenBack` gone) and the Mode list (`.dig-mode-sel`). Its voice text
+  (a speaker icon + text) is the plugin's voice state while heard ("no
+  voice call" without one; a missing codec red exactly as before: only
+  while heard), else why it is not heard (`digNotHeard`: "Demod not
+  Digital" / "Muted" / "Audio off", what to do in the tip - set the Demod
+  to Digital on the card / the VFO's speaker / the top bar's speaker). A
+  VFO in AUTO says "Auto detect" (tip: what it found, the card's list
+  changes it). Nothing was reachable only through the removed controls:
+  the card has the same Mode list (Off never was in the tab's; the tab's
+  "Start on Dn" buttons stay), the phone drawer is the same sidebar, sweep
+  mode hides the panel, the card's speaker mutes / un-mutes; the one
+  difference is a trunk following voice VFO, whose card disables its Demod
+  and Mode (the receiver sets them for each call and takes a change back) -
+  the tab's list and Listen were a way around that, now closed. Test (job
+  a777883c scratch wc/t_listen.py, a TEST receiver with the
+  m17-three-stations and dab-single-offset debug playbacks, headless
+  Chromium, real clicks, the Demod list driven by type-ahead keys, the
+  page's Opus stream decoded): new page 43 / 43, the page before 29 / 43 -
+  every new check failed there (Digital on a muted VFO heard: audio rms
+  0.24 vs no audio; back to NBFM muted again; the row's Muted / Audio off /
+  Demod not Digital texts; no Listen / Mode; Auto detect said; a saved
+  frequency with mode DIGITAL heard; a second page sees the VFO heard). The
+  top bar's Audio is receiver-wide (`FM:` is a sync command): switching it
+  on for a muted VFO switches it on on every page, as Listen did
 - Validated on live P25 (VFO on a trunked control channel + its voice
   channel) and DMR Tier III here, and on recordings for TETRA, D-STAR, DMR,
   NXDN, MPT1327 and P25 (regression of 33 checks incl. voice passes through
