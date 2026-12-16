@@ -387,13 +387,13 @@ sub-tone and the slow-speed work put together, round 1 = 6a3bd470, round 2
 kit did not fit the time box - its measurements follow below); transmissions
 named, runs that published an ID not sent:
 
-| Held-out seeds | Before | Merged | Round 1 | Round 2 | Round 3 |
+| Held-out seeds | Before | Merged | Round 1 | Round 2 | Round 3, first build |
 |---|---|---|---|---|---|
 | pairs (2,552 transmissions) | 53.5 %, 21 wrong | 67.0 %, 24 wrong | 89.3 %, 44 wrong | 93.8 %, 42 wrong | 94.8 %, 4 wrong |
 | sequences (574) | 51.9 %, 0 wrong | 59.9 %, 2 wrong | 85.4 %, 3 wrong | 89.9 %, 2 wrong | 92.5 %, 2 wrong |
 | CTCSS cells (384) | 34.6 %, 1 wrong | 49.0 %, 7 wrong | 76.3 %, 7 wrong | 82.6 %, 4 wrong | 90.6 %, 1 wrong |
 | random scenes (288) | 53.8 %, 1 wrong | 73.6 %, 1 wrong | 87.8 %, 2 wrong | 91.7 %, 0 wrong | 94.1 %, 1 wrong |
-| real recordings (8 paths) | 5 | 6 | 8 | 8, every one "FM <tone>", its speed, on its carrier, no side text | 3 (one of the two recordings lost on every path) |
+| real recordings (8 paths) | 5 | 6 | 8 | 8, every one "FM <tone>", its speed, on its carrier, no side text | 3 (one of the two recordings lost on every path; the final code names both on every path, below) |
 | regression set (472) | 82.8 %, 5 wrong | 86.0 %, 2 wrong | 94.1 %, 3 wrong | 94.1 %, 4 wrong | 91.1 %, 4 wrong |
 | false alarms (63) | 0 | 0 | 0 | 0 | 0 |
 | a fresh ID, 3 / 4 / 5 / 6 / 8 WPM | 0 / 25 / 50 / 56 / 75 % | | 81 / 75 / 81 / 88 / 88 % | 88 / 88 / 94 / 88 / 94 % | 88 / 88 / 94 / 88 / 94 % |
