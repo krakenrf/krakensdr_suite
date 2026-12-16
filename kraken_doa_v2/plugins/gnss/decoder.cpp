@@ -2459,6 +2459,11 @@ private:
             const gnss::Eph* e = rx_.eph_of(c);
             if (e) eph++;
             const std::string id = chan_id(c);
+            // (a pull-in shows no row - nor keeps one of its satellite's alive -: its row comes at
+            // TRACK. One that never locked, a search's false alarm, ended with no event: the Pi's J05 /
+            // G23 rows vanished in pull-in, E36's "lost" row came back as a pull-in and went "lost"
+            // again with nothing in the log)
+            if (c.st == gnss::ChState::PULL_IN) continue;
             live[id] = true;
             const gnss::Meas* q = mm.count(c.key) && c.def->in_pvt ? mm[c.key] : nullptr;
             const auto* sv = spoof_.sat(c.key);

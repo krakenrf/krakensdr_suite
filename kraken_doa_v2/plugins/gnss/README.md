@@ -55,8 +55,9 @@ signal tracked alone reports under the satellite's id).
 
 ## What it shows
 
-- Table (a row per satellite, key = the talker id): state (pull-in,
-  tracking, bit sync, frame sync, ephemeris, in fix, UNHEALTHY), C/N0,
+- Table (a row per satellite, key = the talker id, from its phase lock on - a
+  search's find in pull-in shows none): state (tracking, bit sync, frame
+  sync, ephemeris, in fix, UNHEALTHY), C/N0,
   Doppler, azimuth / elevation from its ephemeris, ephemeris issue,
   pseudorange residual, its spoofing flags; details: phase lock, subframes and
   parity / FEC errors, ephemeris and orbit, residuals, the spatial signature,

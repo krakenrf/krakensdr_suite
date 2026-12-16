@@ -480,7 +480,11 @@ to the other files in this folder (index: `README.md` here, or the table in
   at 42-44 ms, the worst 64 ms at the 2.8 s cold start; before the noise
   replica's prefetch 85 ms (start_channel built an L1C / B1C noise replica,
   55-60 ms); unsliced 248 ms. rowcheck: only pull-in false alarms end
-  their rows (debug "acquired ... lost", by design). Offline: the 45 s list
+  their rows (debug "acquired ... lost") - now a
+  channel in pull-in shows no row and keeps none of its satellite's alive
+  (the Pi on 98dcad69: J05 / G23 vanished in pull-in, E36's "lost" row came
+  back as a pull-in and went "lost" again, no event); the 200 s capture's
+  rowcheck 1 -> 0 rows ending without an event, its list unchanged. Offline: the 45 s list
   identical; on the 200 s capture one weak C07 re-acquisition differs - the
   refactored arithmetic under GCC's default -ffp-contract=fast (both trees
   built with -ffp-contract=off give identical lists, 219f0f2b).
