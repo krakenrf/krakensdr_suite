@@ -379,7 +379,19 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   came in on a data slot and turns out no sender, not in the fix, is the
   first to go when the slots are over - not a ranging satellite that had its
   slot first (the OSNMA scene's E08 pushed G30 out: the first fix 9
-  satellites at HDOP 1.6; now 10 at 1.4, as before the data slots). A second
+  satellites at HDOP 1.6; now 10 at 1.4, as before the data slots). When
+  the data slots shrink (the key chain held: two -> one), a HEALTHY
+  satellite in the surplus one stays as a ranging channel and is judged with
+  the others - the least valuable ranging channel goes (one not in the fix
+  before one in it; of the fix's, the one whose loss costs the HDOP least),
+  an OSNMA sender
+  only when nothing else is left (the key-window capture released E27 / E26,
+  45 dB-Hz senders authenticated 0.3 s before, and never tracked them
+  again: 3 satellites authenticated instead of 4). A release names its real
+  cause ("the OSNMA key chain is held: one data slot fewer"; "fewer
+  channels (cpu option)" only when the option lowered the slots), and a
+  satellite trim releases is held for the re-take: tracked again once a
+  slot is free for it. A second
   signal (L1C / L1S) past its own slot borrows a free ranging slot only
   while one more stays free: borrowing the last one made a loop - the Pi's
   G11-L1C was acquired and "released: fewer channels" 15 times in 20
@@ -2855,13 +2867,16 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   probation's clock never releases it, and a later find takes its slot
   before one that gives the fix something; S10: the governor trims to 5
   slots and 40 steps run with no input - every channel that ends says why,
-  in the event log when its acquisition was told there.
+  in the event log when its acquisition was told there; S11: the data
+  slots shrink 2 -> 1 - no healthy sender released while a non-sender
+  ranging channel stays, no "cpu option" reason, the slots add up.
   Mutants caught: an unproven find evicting directly (S5), the probation pool
   unbounded (S7), a settled channel evicting nobody (S1), settling into an
   unproven channel's slot (S8), probation channels counted as slots in
   settle (S8), an unproven one in a free slot released under 32 dB-Hz (S9),
   no unproven-past-its-time victim (S2), a governor release to the debug
-  log alone and every end to the debug log (S10).
+  log alone and every end to the debug log (S10), the data slot's sender
+  released, no sender last in the ranking, the old "cpu option" text (S11).
 - **Probation on the roof's captures** (one antenna, governor off; before =
   4322aa45, after = probation): the 45 s capture from 20 starts 50 ms apart -
   proven channels evicted for a find that never proved 2 -> 0 (G07 and G14,

@@ -2700,11 +2700,16 @@ void Receiver::trim() {
             (geo(*c.def) ? geos : second_sig(*c.def) ? secs : data_ch(c) ? datas : used)++;
             if (c.def->in_pvt && !data_ch(c) && !n[static_cast<size_t>(c.sys())]++) systems++;
         }
-        if (used + std::max(0, geos - GEO_SLOTS) + std::max(0, secs - sec_slots()) + std::max(0, datas - data_slots()) <= max_ch) return;
+        if (used + std::max(0, geos - GEO_SLOTS) + std::max(0, secs - sec_slots()) + std::max(0, datas - data_slots()) <= max_ch) {
+            trim_max_ = max_ch;
+            trim_data_ = false;
+            return;
+        }
         const int share = max_ch / std::max(1, systems);
         int v = -1, over = 0;
         double low = 91;
-        bool v_eph = true;
+        bool v_eph = true, v_snd = false, v_inf = false;
+        double v_worth = 0;
         // the governor's: by cost (gov_trim) - one not in the fix (the weakest), else the one in
         // the fix worth least (HDOP lost) per CPU second (a GEO / second signal past its slots first)
         int gv = -1;
@@ -2731,6 +2736,21 @@ void Receiver::trim() {
                 continue;
             }
             if (!c.def->in_pvt || over >= 1000) continue;
+            // (an OSNMA sender while its data is wanted: only when no other ranging channel is left to go
+            // - the key-window capture's E27, 45 dB-Hz, authenticated 0.3 s before, went for a weak one)
+            const bool snd = osnma_need > 0 && sat_sys(c.key) == Sys::GAL && (!osnma_sender || osnma_sender(c.key) > 0);
+            if (v >= 0 && snd && !v_snd) continue;
+            if (v >= 0 && !snd && v_snd) v = -1;
+            // (then one the fix doesn't use before one it does - of those the one worth least to the
+            // HDOP: the key-window capture's shrink took G14, 44 dB-Hz, from the fix - HDOP 1.54 -> 1.85)
+            const auto fw = fix_worth.find(c.key);
+            const bool inf = fw != fix_worth.end();
+            if (v >= 0 && inf && !v_inf) continue;
+            if (v >= 0 && !inf && v_inf) v = -1;
+            if (inf) {
+                if (v < 0 || fw->second < v_worth) v = static_cast<int>(i), over = 0, v_snd = snd, v_inf = true, v_worth = fw->second;
+                continue;
+            }
             const int o = n[static_cast<size_t>(c.sys())] - share;
             const Eph* e = eph_of(c);
             double el = 90, dop = 0;
@@ -2738,11 +2758,22 @@ void Receiver::trim() {
             // (more over its share; then without an ephemeris before with one; then the weakest / lowest)
             const bool better = v < 0 || o > over ||
                                 (o == over && ((!e && v_eph) || ((e != nullptr) == v_eph && (e ? el < low : c.cn0 < ch[static_cast<size_t>(v)].cn0))));
-            if (better) v = static_cast<int>(i), over = o, low = el, v_eph = e != nullptr;
+            if (better) v = static_cast<int>(i), over = o, low = el, v_eph = e != nullptr, v_snd = snd, v_inf = false;
         }
         if (over < 1000 && gv >= 0) v = gv;
         if (v < 0) return;
         Channel& c = ch[static_cast<size_t>(v)];
+        // a data slot fewer (OSNMA's key chain held: data_slots 2 -> 1) and its surplus satellite healthy:
+        // it stays as a ranging channel on its merits - judged with the others in the next round, the
+        // least valuable of them goes (the key-window capture: E27 / E26, 45 dB-Hz OSNMA senders just
+        // authenticated, released and never tracked again)
+        const bool data_over = over >= 1000 && !geo(*c.def) && !second_sig(*c.def) && data_ch(c) && datas > data_slots();
+        if (data_over && c.data_slot && c.def->in_pvt && !unhealthy(c.key)) {
+            c.data_slot = false;
+            trim_data_ = true;
+            ctx.log.push_back(sig_name(c.key, *c.def) + ": its data slot closed (" + data_slots_why() + ") - kept as a ranging channel");
+            continue;
+        }
         if (gov_trim) {
             char b[96];
             snprintf(b, sizeof b, " released: the CPU can't keep up (%.0f ms per s", 1000 * cost_of(c));
@@ -2754,9 +2785,29 @@ void Receiver::trim() {
         } else if (shed_second && second_sig(*c.def)) {
             end_ch(c, sig_name(c.key, *c.def) + " released: the CPU can't keep up (second signals shed)");
         } else {
-            end_ch(c, sig_name(c.key, *c.def) + " released: fewer channels (cpu option)");
+            // (the real cause: the cpu option only when it lowered max_ch)
+            std::string why;
+            if (geo(*c.def)) why = "more SBAS GEOs than their slots";
+            else if (second_sig(*c.def)) why = "more second signals than their slots";
+            else if (data_over) why = data_slots_why();
+            else if (over >= 1000) why = "its data slot is no longer needed (no OSNMA data from it)";
+            else if (max_ch < trim_max_) why = "fewer channels (cpu option)";
+            else if (trim_data_) why = "a data slot's satellite kept for ranging - the least valuable goes";
+            else why = "more channels than slots";
+            // (held for the re-take as a slot rule's: tracked again when a slot is free for it - the
+            // key-window capture's E27 / E26, released here, were never tracked again)
+            if (c.st == ChState::TRACK) {
+                hold(c, now_ms(), 0);
+                auto hh = held_.find(tkey(c.sig, c.prn));
+                if (hh != held_.end()) hh->second.rule = true;
+            }
+            end_ch(c, sig_name(c.key, *c.def) + " released: " + why);
         }
     }
+}
+
+std::string Receiver::data_slots_why() const {
+    return osnma_need >= 1 ? "the OSNMA key chain is held: one data slot fewer" : "OSNMA needs no more data: no data slot";
 }
 
 bool Receiver::admitted(const Target& t) const {
@@ -4044,7 +4095,7 @@ bool Receiver::slots_selftest(std::string* why) {
         double cn0;
         bool unhealthy;
     };
-    int checks = 0, trials = 0;
+    int checks = 0, trials = 0, s11_n = 0;
     char b[256];
     for (int trial = 0; trial < 1200; trial++, trials++) {
         const int kind = trial % 5;   // 0 roof, 1 poor, 2 GPS + SBAS alone, 3 outage, 4 jammer
@@ -4391,6 +4442,53 @@ bool Receiver::slots_selftest(std::string* why) {
                 falses.clear();
             }
         }
+        // S11: the data slots shrink (OSNMA's key chain held: every sender helped, now one data slot):
+        // a healthy satellite in the surplus data slot stays as a ranging one unless only senders are
+        // left to give way, nothing released says "cpu option", and the slots add up after
+        // (not in S10's trials: it draws no random numbers, the skies after stay S1-S10's)
+        if (rx.osnma_need == 2 && trial % 4 != 0) {
+            std::vector<int> healthy_data;
+            for (const auto& q : rx.ch)
+                if (q.st != ChState::IDLE && q.data_slot && q.def->in_pvt && !rx.unhealthy(q.key) && rx.data_ch(q)) healthy_data.push_back(q.key);
+            if (!healthy_data.empty()) {
+                s11_n++;
+                const size_t n0 = rx.ctx.notes.size(), l0 = rx.ctx.log.size();
+                rx.osnma_need = 1;
+                rx.trim();
+                bool other_kept = false, gone = false;
+                for (const auto& q : rx.ch)
+                    if (q.st != ChState::IDLE && q.def->in_pvt && q.sys() != Sys::GAL && !rx.data_ch(q)) other_kept = true;
+                for (int k : healthy_data) {
+                    bool alive = false;
+                    for (const auto& q : rx.ch) alive = alive || (q.st != ChState::IDLE && q.key == k);
+                    gone = gone || !alive;
+                }
+                bool cpu_text = false;
+                for (size_t i = n0; i < rx.ctx.notes.size(); i++) cpu_text = cpu_text || rx.ctx.notes[i].find("cpu option") != std::string::npos;
+                for (size_t i = l0; i < rx.ctx.log.size(); i++) cpu_text = cpu_text || rx.ctx.log[i].find("cpu option") != std::string::npos;
+                int u = 0, g = 0, sc = 0, dt = 0;
+                for (const auto& q : rx.ch) {
+                    if (q.st == ChState::IDLE || q.prob) continue;
+                    if (geo(q)) g++;
+                    else if (!q.def->in_pvt) sc++;
+                    else if (rx.data_ch(q)) dt++;
+                    else u++;
+                }
+                const bool over = u + std::max(0, g - GEO_SLOTS) + std::max(0, sc - rx.sec_slots()) + std::max(0, dt - rx.data_slots()) > rx.max_ch;
+                if ((gone && other_kept) || cpu_text || over) {
+                    if (getenv("GNSS_S11_DEBUG")) {
+                        for (size_t i = n0; i < rx.ctx.notes.size(); i++) fprintf(stderr, "S11 note: %s\n", rx.ctx.notes[i].c_str());
+                        for (size_t i = l0; i < rx.ctx.log.size(); i++) fprintf(stderr, "S11 log: %s\n", rx.ctx.log[i].c_str());
+                    }
+                    snprintf(b, sizeof b, "trial %d: data slots 2 -> 1: %s (S11)", trial,
+                             gone && other_kept ? "a healthy sender released while a non-sender ranging channel stayed"
+                             : cpu_text         ? "a release said \"cpu option\" with no option change"
+                                                : "the slots over max_ch after the trim");
+                    *why = b;
+                    return false;
+                }
+            }
+        }
         // S10: every channel that ends inside step() says why (end_ch) - the governor's trim to 5
         // slots, then the clock run on with no input (the loss tests); one in four a channel's
         // acquisition told, its end then in the event log (notes)
@@ -4422,13 +4520,13 @@ bool Receiver::slots_selftest(std::string* why) {
             }
         }
     }
-    snprintf(b, sizeof b, "%d skies, %d satellites found", trials, checks);
+    snprintf(b, sizeof b, "%d skies, %d satellites found, %d data-slot shrinks", trials, checks, s11_n);
     *why = b;
     return true;
 }
 
 namespace {
-const SelftestReg slots_test("receiver: slot rules (randomized skies, S1-S10)", &Receiver::slots_selftest);
+const SelftestReg slots_test("receiver: slot rules (randomized skies, S1-S11)", &Receiver::slots_selftest);
 const SelftestReg doppler_test("receiver: Doppler bound (randomized skies and oscillators)", &Receiver::doppler_selftest);
 }
 

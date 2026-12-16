@@ -422,6 +422,31 @@ to the other files in this folder (index: `README.md` here, or the table in
   OSNMA sender (`data_slot` && !data_ch, not in the fix) is trim's first
   release - not a ranging satellite that had its slot first (the OSNMA
   scene's E08 pushed G30 out: first fix 9 / HDOP 1.6 instead of 10 / 1.4).
+  **Data slots shrinking (2026-12-16)**: osnma_needs_data 2 -> 1 when the
+  key and chain are held, data_slots() 2 -> 1, and trim() released the
+  weakest data channel - on the key-window capture E27 (def) / E26 (cal), 45
+  dB-Hz senders authenticated 0.3 s before, "released: fewer channels (cpu
+  option)", never tracked again on 5c2a9496 / bdbddfec (no free slot, no
+  victim): 3 authenticated, tags 249 / 259 instead of 269 / 290. Now a
+  healthy channel in the surplus data slot loses only its `data_slot` mark
+  (it counts as a ranging one) and the next round judges it with the
+  others: OSNMA senders (osnma_need > 0, osnma_sender > 0 or unset) are
+  the ranking's last resort, then a satellite of the fix goes after one not
+  in it, and among the fix's the lowest fix_worth (HDOP without it - HDOP)
+  goes - before that tier G14 (44 dB-Hz) went on the def run, HDOP 1.54 ->
+  1.85 for the rest of the capture; with it G17: 700-1300 s def 12.97
+  satellites (min 12), HDOP 1.63 / max 1.67; cal 12.95 (12), 1.61 / 1.72;
+  33256406 12.85 (11), 1.62 / 1.88 and 12.97 (12), 1.62 / 1.75; 4
+  authenticated, tags 281 / 294 (33256406 269 / 290). The reason names the rule (data_slots_why(),
+  "more channels than slots", "a data slot's satellite kept for ranging -
+  the least valuable goes"; the cpu option only when max_ch fell under
+  trim_max_, its value when trim last found nothing over). A ranging channel
+  trim releases is held (held_, as a slot rule's) - the re-take tracks it
+  again when a slot is free. Self-test S11 (155 shrinks in 1200 skies, in
+  the trials without S10 - it draws no random numbers, the skies stay S1-
+  S10's): no healthy sender released while a non-sender ranging channel
+  stays, no "cpu option" text, the slots add up; its mutants (no
+  conversion, no sender tier, the old text) each fail it.
   Second signals (C): one past SEC_SLOTS borrows a free ranging slot only
   while SEC_BORROW_FREE 1 more stays free (slot_for and room_for alike -
   the Pi's G11-L1C was acquired and "released: fewer channels" 15 times in

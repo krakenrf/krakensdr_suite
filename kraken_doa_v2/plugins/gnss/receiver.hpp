@@ -696,6 +696,9 @@ private:
     };
     std::vector<StepLive> step_live_;
     void trim();   // max_ch lowered (the cpu option): the least valuable channels over it released
+    std::string data_slots_why() const;   // (trim's reason when the data slots shrink)
+    int trim_max_ = -1;   // max_ch when trim last found nothing over it (a lower one: the cpu option; -1 not yet)
+    bool trim_data_ = false;   // a data slot's satellite kept as a ranging one this round
     // a free slot isn't t's: its system has fewer than 2 satellites (tracked + being searched again)
     // while a ranging satellite of a system with 2+ waits for its re-acquisition (reacq_: every
     // satellite is lost at once at a recording's loop seam / a blockage - a lone B1C satellite, or
