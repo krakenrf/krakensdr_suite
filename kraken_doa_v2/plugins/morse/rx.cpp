@@ -246,6 +246,25 @@ void MorseStream::reset() {
     cut_next_ = word_cut_ = false;
     clean_tx_ = 0;
     tx_word_e_ = mute_e_ = -1;
+    guessed_ = false;
+    given_mark_e_ = -1;
+    has_pend_ = false;
+    given_words_.clear();
+}
+
+static bool own_gap_on() {
+    static const bool b = std::getenv("MORSE_NOOWNGAP") == nullptr;
+    return b;
+}
+
+static bool longnew_on() {
+    static const bool b = std::getenv("MORSE_NOLONGNEW") == nullptr;
+    return b;
+}
+
+static bool reread_off() {
+    static const bool b = std::getenv("MORSE_NOREREAD") != nullptr;
+    return b;
 }
 
 void MorseStream::restart() {
@@ -255,6 +274,32 @@ void MorseStream::restart() {
 }
 
 void MorseStream::push(bool key, int64_t t, MorseEvents& ev) {
+    if (has_pend_) {
+        has_pend_ = false;
+        if (!in_tx_) {
+            in_tx_ = true;
+            started_ = false;
+            tx_a_ = pend_.a;
+            last_mark_e_ = pend_.a + pend_.len;
+            runs_.clear();
+            next_ = 0;
+            unit_ = bias_ = 0;
+            wcut_ = 5;
+            gap_next_ = GAP_START;
+            char_.clear();
+            word_.clear();
+            word_code_.clear();
+            word_fit_ = word_n_ = word_unknown_ = 0;
+            flushed_char_ = flushed_word_ = false;
+            clean_tx_ = 0;
+            tx_word_e_ = -1;
+            word_cut_ = false;
+            guessed_ = false;
+            cut_next_ = first_cut_ = false;
+            given_words_.clear();
+            add_run(pend_, ev);
+        }
+    }
     if (curlen_ == 0) {
         // the first tick: a mark already in progress is cut - it starts no transmission
         cur_ = key;
@@ -292,6 +337,7 @@ void MorseStream::push(bool key, int64_t t, MorseEvents& ev) {
         clean_tx_ = 0;
         tx_word_e_ = -1;
         word_cut_ = false;
+        given_words_.clear();
         // its first mark began where the observable began to see: maybe not its start
         cut_next_ = t - vis_t_ <= vis_near_;
         first_cut_ = cut_next_;
@@ -315,6 +361,19 @@ void MorseStream::add_run(const Run& r, MorseEvents& ev) {
                 std::fprintf(stderr, "LONGNOTE %.2f len %d unit %.1f prior %.1f bias %.1f\n", r.a * TICK_S, r.len, unit_, prior_, bias_);
             if (started_) {
                 end_tx(ev);
+                // P1: a mark of the range (a dash at UMAX, its transmission
+                // with no speed yet, is no steady note) that is "long" only at
+                // the transmission's unit is not decided at that unit: the
+                // speed came from other marks (a tune's notes read as Morse at
+                // 25 WPM, "S5D"), and the first two dashes of a 3.4 WPM O
+                // after them ended it and started nothing - TL5PW named over
+                // OL5PW. It is the first mark of a new transmission, read at
+                // its own speed
+                // (at the next tick: the ended transmission's events go out first)
+                if (!long_note(r.len) && longnew_on()) {
+                    pend_ = r;
+                    has_pend_ = true;
+                }
             } else {
                 in_tx_ = false;      // nothing went out yet: as if it never started
                 runs_.clear();
@@ -342,8 +401,52 @@ void MorseStream::add_run(const Run& r, MorseEvents& ev) {
         for (; next_ < runs_.size(); next_++) decode_run(runs_[next_], ev);
         return;
     }
-    if (r.on) estimate();
+    if (r.on) {
+        const double u0 = unit_, b0 = bias_;
+        const bool g0 = guessed_;
+        // P1: a word's speed comes from its own marks. A unit from one kind
+        // of mark is a guess (four equal marks with short gaps: dots of a
+        // lengthening variant, or dashes at twice the speed - an "H" after a
+        // PicCon tune read "----" at 41 WPM, the fox's 21 WPM ID then "6UZB",
+        // a named fox with no bearing for a whole transmission). Once the
+        // transmission has both kinds, the unit is measured: what was decided
+        // at the guess and reads otherwise at it is not decided - the
+        // transmission's runs are read again at the measured unit
+        if (estimate() && g0 && !guessed_ && !reread_off() && reread_differs(u0, b0)) reread();
+    }
     for (; next_ < runs_.size(); next_++) decode_run(runs_[next_], ev);
+}
+
+// the runs decoded so far read otherwise at the unit (u0, b0) they were
+// decoded at than at the current one: an element or a gap's class differs
+bool MorseStream::reread_differs(double u0, double b0) const {
+    auto el = [](const Run& r, double u, double b) { return r.len - b < 2 * u ? 0 : 1; };
+    auto gap = [&](const Run& r, double u, double b, double cut) {
+        const double g = (r.len + b) / u;
+        return g < 2 ? GAP_INTRA : g < cut ? GAP_CHAR : GAP_WORD;
+    };
+    for (size_t i = 0; i < next_ && i < runs_.size(); i++) {
+        const Run& r = runs_[i];
+        if (r.on ? el(r, u0, b0) != el(r, unit_, bias_) : gap(r, u0, b0, wcut_) != gap(r, unit_, bias_, wcut_)) return true;
+    }
+    return false;
+}
+
+void MorseStream::reread() {
+    if (fdebug())
+        std::fprintf(stderr, "REREAD %.2f..: unit %.1f bias %.1f (was a guess)\n", tx_a_ * TICK_S, unit_, bias_);
+    next_ = 0;
+    gap_next_ = GAP_START;
+    char_.clear();
+    word_.clear();
+    word_code_.clear();
+    word_fit_ = word_n_ = word_unknown_ = 0;
+    flushed_char_ = flushed_word_ = false;
+    clean_tx_ = 0;
+    tx_word_e_ = -1;
+    t_dash_ = t_intra_ = t_char_ = t_word_ = 0;
+    word_cut_ = false;
+    cut_next_ = first_cut_;
 }
 
 // the dot length u and the detector's mark lengthening b (ticks) from the
@@ -420,6 +523,7 @@ bool MorseStream::estimate() {
     if (u < UMIN || u > UMAX) return false;
     unit_ = u;
     bias_ = b;
+    guessed_ = !two;
     // letter / word gaps: 3 and 7 units - or stretched (Farnsworth timing:
     // letters at one speed, the gaps for a slower one). Two clusters of the
     // gaps over 2 units: the cut between them; one cluster far over 3 units
@@ -481,7 +585,10 @@ void MorseStream::decode_run(const Run& r, MorseEvents& ev) {
         mk.gap_before = gap_next_;
         mk.fit = fit;
         mk.cut = cut;
-        if (mk.e > mute_e_) ev.marks.push_back(mk);
+        if (mk.e > mute_e_ && mk.e > given_mark_e_) {
+            ev.marks.push_back(mk);
+            given_mark_e_ = mk.e;
+        }
         gap_next_ = GAP_INTRA;
         flushed_char_ = flushed_word_ = false;
         last_mark_e_ = r.a + r.len;
@@ -578,9 +685,13 @@ void MorseStream::flush_word(MorseEvents& ev) {
     if (w.unknown == 0 && w.quality >= 0.85 && w.text.size() >= 3 && !w.cut && w.code.find('.') != std::string::npos &&
         w.code.find('-') != std::string::npos)
         clean_tx_++;
-    if (w.e > mute_e_) {
+    // (a re-read gives no word twice: one read the same at both units went out already)
+    bool given = false;
+    for (const auto& g : given_words_) given = given || (g.first == w.a && g.second == w.text);
+    if (w.e > mute_e_ && !given) {
         ev.words.push_back(w);
         ev.chars += ' ';
+        if (given_words_.size() < 64) given_words_.emplace_back(w.a, w.text);
     }
     word_.clear();
     word_code_.clear();
@@ -1425,7 +1536,10 @@ private:
             return;
         }
         const int c = run_class(fr, nm);
+        if (fdebug() && std::getenv("MORSE_RUNDEBUG") && run_a_ >= 0)
+            std::fprintf(stderr, "RUNFR ch%d %.2f class %d (run from %.2f tune %d)\n", serial_, fr.t0 * TICK_S, c, run_a_ * TICK_S, run_tune_ ? 1 : 0);
         if (c == 0) {
+            if (fdebug() && run_tune_) std::fprintf(stderr, "TUNE ch%d run %.2f .. %.2f ends\n", serial_, run_a_ * TICK_S, run_e_ * TICK_S);
             run_a_ = -1;
             run_tune_ = false;
             std::fill(held_.begin(), held_.end(), 0);
@@ -1891,10 +2005,19 @@ private:
             const std::vector<float> bgv = frame_bg(v, kf, true);
             const float other = frame_other(fr, v, kf, bgv, !off, &kw);
             if (other <= 0 || db(other) < mark_db_[v] - BUSY_DB[v]) continue;
+            const double own = db(frame_own(fr, v, kf));
             if (fdebug() && std::getenv("MORSE_TDEBUG"))
-                std::fprintf(stderr, "  tunefr ch%d %.2f view %d off %d k %d (%.0f Hz) x %.1f dB bg %.1f dB mark %.1f dB kct %d\n", serial_,
+                std::fprintf(stderr, "  tunefr ch%d %.2f view %d off %d k %d (%.0f Hz) x %.1f dB bg %.1f dB mark %.1f dB own %.1f dB kct %d\n", serial_,
                              fr.t0 * TICK_S, v, off, kw, kw * SBIN_HZ, db(frame_at(fr, v, kw)), db(bgv[static_cast<size_t>(kw - (v ? 1 - NDB : 0))]),
-                             mark_db_[v], kct());
+                             mark_db_[v], own, kct());
+            // P2: the gap is the view's own too - a whole gap by the key's
+            // levels with the tone's line in the same frame at its marks'
+            // level is a mark the levels did not see (just after a change of
+            // the key observable, CF8BQD's 3.6 WPM first dash read "off"
+            // through 0.6 s). The lines next to it are the tone's FM products
+            // with its strong sub-tone (n x tone + 3 x sub-tone), no other
+            // note: the dash went into a tune, "RF8BQD" named over CF8BQD
+            if (off && own_gap_on() && own >= mark_db_[v] - BUSY_DB[v]) continue;
             // a tune plays on: two such frames in a row (one alone may be a click)
             const bool run = pend_e_ >= a - 4;
             const int64_t a0 = run ? pend_a_ : ta;

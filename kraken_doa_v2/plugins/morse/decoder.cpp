@@ -726,8 +726,16 @@ private:
     double seg_from(const ChanState& c, const Segment& sg, double a, double word_a, bool sure) const {
         const double recent = std::max(a + SEG_EDGE_S, host.time() - kp::STREAM_DEFAULT_REACH_S);
         if (sg.cause != SEG_UP || !sg.up_seen) {
-            if (debug_ && !sure) host.log(fmt("[%8.3f] seg_from: provisional, a step began the segment - the last", host.time()) + fmt(" %.2f s", kp::STREAM_DEFAULT_REACH_S));
-            return sure ? recent : std::max(recent, word_a);
+            // a provisional name: from its word's first mark here too (D1).
+            // (It was the later of that and the last 1.25 s - "recent" - so a
+            // word that ended more than 1.25 s before its name went out got
+            // only the last 1.25 s: in the receiver's morse-piccon playback a
+            // tone change just before K1ABC's name began a step segment, and
+            // its first sighting had 6 packets, not 18)
+            if (sure) return recent;
+            const double from = std::max(a + SEG_EDGE_S, word_a);
+            if (debug_) host.log(fmt("[%8.3f] seg_from: provisional, a step began the segment - from", host.time()) + fmt(" %.3f (word)", from));
+            return from;
         }
         double from = a + SEG_EDGE_S;
         if (!sure) from = std::max(from, word_a);

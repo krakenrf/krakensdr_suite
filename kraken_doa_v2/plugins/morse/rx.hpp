@@ -257,6 +257,14 @@ private:
     int word_fit_ = 0, word_n_ = 0, word_unknown_ = 0;
 
     bool estimate();
+    // P1 for a word's speed: the transmission's runs read again at a measured unit
+    Run pend_{};                     // a mark long only at the ended transmission's unit: the next one's first
+    bool has_pend_ = false;
+    std::vector<std::pair<int64_t, std::string>> given_words_;   // this transmission's words given (a, text)
+    bool guessed_ = false;           // the unit came from one kind of mark (a guess: dots or dashes?)
+    int64_t given_mark_e_ = -1;      // the end of the last mark given (a re-read gives none twice)
+    bool reread_differs(double u, double b) const;
+    void reread();
     void decode_run(const Run& r, MorseEvents& ev);
     void ongoing_gap(MorseEvents& ev);
     void flush_char(MorseEvents& ev);
