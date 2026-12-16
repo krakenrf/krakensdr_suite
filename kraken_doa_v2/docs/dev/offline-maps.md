@@ -1295,12 +1295,12 @@ beside it:
   exact, no counting. Before the fix: 11.6 s, every set waiting for the
   count.
 - After a SIGKILL at full speed: the first state after 0.2 - 0.3 s, with
-  `counting`. The count is done 13.9 - 16.9 s after the start (128 M keys
+  `counting`. The count is done 9.2 - 16.9 s after the start (128 M keys
   counted), exact. Before the fix: 13.2 s until any state.
 - After a SIGKILL with the reviewer's 5x slowdown (SIGSTOP / SIGCONT, 20 ms
   running of every 100): the first state after 0.7 s, all three sets
-  usable. 47 - 62 GETs of the big set while it was counted answered 200 in
-  0.02 s at most. The count was done 97 - 128 s after the start, exact.
+  usable. 37 - 62 GETs of the big set while it was counted answered 200 in
+  0.02 s at most. The count was done 76 - 128 s after the start, exact.
   Before the fix: the first state after 30.6 s, the big set "not usable:
   can't open it for writing: interrupted" until the next restart at full
   speed.
@@ -1319,9 +1319,9 @@ up to 1,048,576 (128 kB of bits; a level wider than that: one row a chunk).
 A request costs what its `max` needs, holds one chunk's bits, and gives them
 back. One rectangle area of 1,960,000 tiles (1400 x 1400 at z 11), all
 held but its first tile: `max=1` 0.04 s (before: 0.99 - 1.03 s); 8 at once
-0.07 - 0.19 s (before: 1.07 - 4.34 s); the receiver's RSS 54 -> 59 MB
-(before: 54 -> 246 MB, and it stayed). `max=2000` walks every row to the
-end: 0.78 s (before: 0.90 s).
+0.07 - 0.25 s (before: 1.07 - 4.34 s); the receiver's RSS 54 -> 59 MB
+and 46 -> 51 MB in two runs (before: 54 -> 246 MB, and it stayed).
+`max=2000` walks every row to the end: 0.78 - 0.88 s (before: 0.90 s).
 
 **Batches.** The route needs `Content-Length` (411 without, 400 not a
 number, 413 above 16 MiB before a byte of the body is read); the body is
@@ -1366,9 +1366,9 @@ areas overlap it)". Measured with one full area of 1,987,933 keys:
 - Beside 63 disjoint empty areas at the limit (the reviewer's case): the
   ack after 0.002 - 0.007 s (before: 7.97 s). A one-tile batch into
   another set, every 0.05 s meanwhile, answered in 0.072 s at most (before:
-  7.97 s). The tiles were gone 25.6 - 28.6 s after the ack.
+  7.97 s). The tiles were gone 22.9 - 28.6 s after the ack.
 - Beside 8 areas over the same keys and 55 disjoint ones: the ack after
-  0.002 - 0.003 s (before: 7.18 s), the other set's batches 0.015 s at
+  0.002 - 0.003 s (before: 7.18 s), the other set's batches 0.017 s at
   most (before: 7.15 s). The collection read the 1,987,933 keys and
   removed none, in 0.9 - 1.5 s.
 
@@ -1404,7 +1404,7 @@ message 696 bytes. Deleting that one area took 0.68 s to the ack and 8.1 s
 in all, with the keys read inside the ack's transaction; that is no longer
 how it works. With MANY areas (64, each at the limit, after this fix
 round): a restart counts nothing before the set is listed. A count after
-an unclean stop takes 14 - 17 s for 64 x 1,987,933 keys, in slices, with
+an unclean stop takes 9 - 17 s for 64 x 1,987,933 keys, in slices, with
 the set usable. The ack of a deletion takes 0.002 - 0.007 s whatever the
 other areas, and the collection holds one slice (at most 2000 keys) in
 memory. All of these are measured above.
