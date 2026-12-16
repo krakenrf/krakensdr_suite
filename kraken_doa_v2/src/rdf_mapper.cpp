@@ -113,7 +113,9 @@ struct Shared {
         int64_t lobe_t = 0;
         bool held = false;                 // the lobe's heading is not current (stopped, GPS course)
         int frames = 0;                    // in the open window
-        double gate_m = 0, moved_m = 0;
+        double gate_m = 0, moved_m = 0;    // distance mode (0 in time mode)
+        double gate_s = 0, wait_s = NAN;   // time mode: the period, until the open window closes (NAN: none)
+        int late = 0;                      // time mode: frames that came after their period was closed
         int records = 0;
         rdf::Estimate est;
         std::string grid;                  // the last {"rdf_grid":..}
@@ -156,6 +158,22 @@ Shared& SH() {
 
 std::atomic<bool> g_enabled{true};
 std::atomic<double> g_range_km{10.0};
+// the record gate (RDF_GATE:, RDF_GATE_M:, RDF_GATE_S:): ver counts the
+// changes - the sampler reconfigures every map's gate when it moves (their
+// open windows start over: none is made under two rules)
+std::mutex g_gate_mu;
+bool g_gate_time = false;
+double g_gate_m = 0, g_gate_s = 10;
+unsigned g_gate_ver = 1;
+rdf::GateCfg gate_cfg(unsigned* ver = nullptr) {
+    std::lock_guard<std::mutex> lk(g_gate_mu);
+    rdf::GateCfg c;
+    c.mode = g_gate_time ? rdf::GateMode::TIME : rdf::GateMode::DISTANCE;
+    c.fixed_gate_m = g_gate_m;
+    c.period_s = g_gate_s;
+    if (ver) *ver = g_gate_ver;
+    return c;
+}
 std::atomic<bool> g_stop{false};
 
 // talker IDs of plugins' spatial talkers (TalkerInfo::spatial) seen in this
@@ -196,6 +214,7 @@ std::thread sampler_thr, engine_thr;
 // --- sampler -------------------------------------------------------------------
 struct SVfo {
     rdf::Gate gate{rdf::GateCfg{}};
+    unsigned gate_ver = 0;   // g_gate_ver its gate was configured at
     int64_t last_stamp = 0;
     double freq = 0;
     Lvl lvl;                 // a talker's (a VFO's comes from vfo_level)
@@ -212,6 +231,16 @@ struct SVfo {
 constexpr double LVL_GUARD_S = 0.15;
 constexpr double LVL_SETTLE_S = 0.5;
 constexpr int64_t LVL_WAIT_MS = static_cast<int64_t>(tdoa::FRAME_WAIT_S * 1000);
+
+// time mode: how late a frame may reach the gate after its own time (stamp -
+// FRAME_LAG) - a window is closed only once none of its period can still come.
+// A VFO's frame is taken by the next 10 Hz tick after MUSIC publishes it; a
+// talker's waits in TalkerDoa until its span is named (tdoa::FRAME_WAIT_S)
+static_assert(GATE_LATE_TALKER_S >= tdoa::FRAME_WAIT_S + 0.5, "a talker's frames wait up to FRAME_WAIT_S");
+int64_t late_ms(const Key& k) {
+    return static_cast<int64_t>((k.tid.empty() ? GATE_LATE_VFO_S : GATE_LATE_TALKER_S) * 1000);
+}
+constexpr int64_t frame_lag_ms() { return static_cast<int64_t>(FRAME_LAG_S * 1000); }
 
 // position / heading at time t from the track (false: no usable fix then)
 bool fix_at(const std::deque<Fix>& tr, int64_t t, Fix* out, double* yaw_dps) {
@@ -288,13 +317,36 @@ void sampler() {
     std::map<Key, TLobe> tlobes;
     int64_t last_fix_stamp = -1;
     double last_lat = 0, last_lon = 0, last_hdg = -1, last_gps_h = -1, last_cmp_h = -1;
+    // a static location as the gates last saw it: when it moves or turns (typed,
+    // dragged on the map, "Set station here", another page) or the source
+    // changes, every open time-mode window starts over - a window never mixes
+    // two positions / headings (the records taken stay: a second view). Not in
+    // distance mode: it takes no frames at a static location, and it stays as
+    // it was (a switch to time mode reconfigures every gate anyway)
+    bool st_fixed = false, st_hv = false;
+    double st_lat = NAN, st_lon = NAN, st_hdg = NAN;
     while (!g_stop.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const int64_t t = now_ms();
+        // the record gate's settings now (a change: each map's gate is reconfigured in follow)
+        unsigned gver = 0;
+        const rdf::GateCfg gcfg = gate_cfg(&gver);
+        const bool time_gate = gcfg.mode == rdf::GateMode::TIME;
         // the track
         StationLocation sl = station_info.resolve();
         const bool fixed = sl.source == LocationSource::STATIC;
         const bool has = !(sl.lat == 0.0 && sl.lon == 0.0) && is_finite_value(sl.lat) && is_finite_value(sl.lon);
+        auto moved = [](double a, double b) { return !(a == b || (std::isnan(a) && std::isnan(b))); };
+        if (fixed != st_fixed || (fixed && (moved(sl.lat, st_lat) || moved(sl.lon, st_lon) || sl.heading_valid != st_hv ||
+                                            (sl.heading_valid && moved(sl.heading, st_hdg))))) {
+            if (time_gate)
+                for (auto& [k, s] : vs) s.gate.reset();
+            st_fixed = fixed;
+            st_lat = sl.lat;
+            st_lon = sl.lon;
+            st_hdg = sl.heading;
+            st_hv = sl.heading_valid;
+        }
         if (has) {
             // every heading source (a GPS with a compass: both, whichever one the station uses)
             bool gps_v = false, cmp_v = false;
@@ -367,6 +419,8 @@ void sampler() {
             bool held = false;
             int frames = 0;
             double gate = 0, moved = 0;
+            double gate_s = 0, wait_s = NAN;   // time mode: the period, until the open window closes
+            int late = 0;
             bool talker = false;
             tdoa::TalkerInfo ti;
             std::vector<Shared::V::H> hist;
@@ -438,11 +492,12 @@ void sampler() {
             std::string why;
             if (state != "ok") why = state;
             else if (!g_enabled.load()) why = "off";
-            else if (f.fixed) why = "static";
+            else if (f.fixed && !time_gate) why = "static";
             else if (gps_course && f.spd < MIN_SPEED_MPS) why = "slow";
             else if (yaw > (gps_course ? YAW_LIMIT_GPS_DPS : YAW_LIMIT_COMPASS_DPS)) why = "turning";
             if (why.empty()) {
-                const double hs = f.compass ? 4.0 : 1.5 + 8.0 / std::max(f.spd, MIN_SPEED_MPS);
+                // (a static location's typed heading: 4 deg, as the log replay's)
+                const double hs = f.compass || f.fixed ? 4.0 : 1.5 + 8.0 / std::max(f.spd, MIN_SPEED_MPS);
                 rdf::Lobe p;
                 if (rdf::north_lobe(spec.data(), n, res, f.hdg, std::hypot(BASE_SIGMA_DEG, hs), &p)) {
                     const rdf::Estimate& e = ests[k];
@@ -455,10 +510,29 @@ void sampler() {
                 frame_state = why;
             }
         };
+        // a map's gate for the status: distance mode the distance (gate / moved), time
+        // mode the period and the seconds until its open window is closed (0 / null
+        // the other way - a page from before then shows no "next in N m")
+        auto gate_disp = [&](const Key& k, const SVfo& s, Disp* d) {
+            d->frames = s.gate.frames();
+            if (!time_gate) {
+                d->gate = s.gate.gate_m();
+                d->moved = s.gate.moved_m();
+                return;
+            }
+            d->gate_s = gcfg.period_s;
+            d->late = s.gate.late();
+            if (s.gate.open())
+                d->wait_s = std::max<double>(0.0, static_cast<double>(s.gate.end_ms() + late_ms(k) - (t - frame_lag_ms())) / 1000.0);
+        };
         // a VFO / talker key on this frequency: a new one says hello, a retuned one starts over
         auto follow = [&](const Key& k, double freq) -> SVfo& {
             seen.insert(k);
             SVfo& s = vs[k];
+            if (s.gate_ver != gver) {   // the gate's settings changed: its open window starts over
+                s.gate.configure(gcfg);
+                s.gate_ver = gver;
+            }
             if (s.freq == 0 || std::fabs(freq - s.freq) > RETUNE_RESET_HZ) {
                 const bool first = s.freq == 0;
                 s.freq = freq;
@@ -496,9 +570,7 @@ void sampler() {
                         feed(vk, s, spec, res, mp.getPeakAngleWithConfidence().second, stamp, &d);
                     }
                 }
-                d.frames = s.gate.frames();
-                d.gate = s.gate.gate_m();
-                d.moved = s.gate.moved_m();
+                gate_disp(vk, s, &d);
                 // 📏 its level (vfo_level.cpp); a moment counted since the last tick
                 // waits for its talker (below)
                 vlvl::Level vl;
@@ -542,9 +614,7 @@ void sampler() {
                     td_.k = tk;
                     td_.mhz = freq / 1e6;
                     td_.talker = true;
-                    td_.frames = ts.gate.frames();
-                    td_.gate = ts.gate.gate_m();
-                    td_.moved = ts.gate.moved_m();
+                    gate_disp(tk, ts, &td_);
                     td_.lvl = ts.lvl;
                     // the latest transmission's lobe, north frame (heading at its last
                     // frame); a packet talker's (aircraft) = its bearing of the last
@@ -636,6 +706,19 @@ void sampler() {
             }
         }
         if (cal_on) array_cal::set_state(cal_state);
+        // time mode: each map's open window closes on time, frames or not (a
+        // transmission that ended, a squelch that closed) - once no frame of its
+        // period can still arrive (late_ms); Collect off drops the open windows
+        if (time_gate)
+            for (auto& [k, s] : vs) {
+                if (!seen.count(k)) continue;
+                if (!g_enabled.load()) {
+                    s.gate.reset();
+                    continue;
+                }
+                rdf::Record r;
+                if (s.gate.poll(t - frame_lag_ms() - late_ms(k), &r)) push({Job::RECORD, k, s.freq, r});
+            }
         // VFOs / talkers gone (or DoA off for them)
         for (auto it = vs.begin(); it != vs.end();) {
             if (!seen.count(it->first)) {
@@ -667,6 +750,9 @@ void sampler() {
             v.frames = d.frames;
             v.gate_m = d.gate;
             v.moved_m = d.moved;
+            v.gate_s = d.gate_s;
+            v.wait_s = d.wait_s;
+            v.late = d.late;
             v.lvl = d.lvl;
             if (d.k.tid.empty()) v.pk = std::move(d.pk);
             if (d.talker) {
@@ -1023,6 +1109,31 @@ void stop() {
 
 void set_enabled(bool on) { g_enabled = on; }
 
+// (a value that is already set changes nothing: the open windows go on)
+bool set_gate_mode(const std::string& mode) {
+    if (mode != "distance" && mode != "time") return false;
+    std::lock_guard<std::mutex> lk(g_gate_mu);
+    if (g_gate_time != (mode == "time")) g_gate_ver++;
+    g_gate_time = mode == "time";
+    return true;
+}
+
+bool set_gate_m(double m) {
+    if (!(m == 0 || (m >= 5 && m <= 1000))) return false;
+    std::lock_guard<std::mutex> lk(g_gate_mu);
+    if (g_gate_m != m) g_gate_ver++;
+    g_gate_m = m;
+    return true;
+}
+
+bool set_gate_s(double s) {
+    if (!(s >= 1 && s <= 3600)) return false;
+    std::lock_guard<std::mutex> lk(g_gate_mu);
+    if (g_gate_s != s) g_gate_ver++;
+    g_gate_s = s;
+    return true;
+}
+
 void set_sandbox(bool on) { push({on ? Job::SANDBOX_ON : Job::SANDBOX_OFF, {}, 0, {}}); }
 
 bool set_range_km(double km) {
@@ -1049,6 +1160,13 @@ void request_full() {
     SH().talkers_full = true;
 }
 
+// {"mode":"distance"|"time","m":<0 = automatic|m>,"s":<period>}
+static std::string gate_json() {
+    std::lock_guard<std::mutex> lk(g_gate_mu);
+    return std::string("{\"mode\":\"") + (g_gate_time ? "time" : "distance") + "\",\"m\":" + num(g_gate_m, 0) +
+           ",\"s\":" + num(g_gate_s, 0) + "}";
+}
+
 std::string status_message(bool peek, bool withhold_private) {
     Shared& S = SH();
     std::lock_guard<std::mutex> lk(S.mu);
@@ -1068,6 +1186,7 @@ std::string status_message(bool peek, bool withhold_private) {
     }
     o << "{\"" << (tfull ? "rdf" : "rdf_part") << "\":{\"on\":" << (g_enabled.load() ? "true" : "false")
       << ",\"range_km\":" << num(g_range_km.load(), 1)
+      << ",\"gate\":" << gate_json()
       << ",\"state\":\"" << S.state << "\",\"station\":";
     if (S.have_fix)
         o << "{\"lat\":" << num(S.last.lat, 6) << ",\"lon\":" << num(S.last.lon, 6) << ",\"hdg\":"
@@ -1079,7 +1198,9 @@ std::string status_message(bool peek, bool withhold_private) {
         o << ",\"mhz\":" << num(v.mhz, 4) << ",\"lobe\":" << (v.lobe.empty() ? "null" : "\"" + v.lobe + "\"")
           << ",\"peak\":" << (v.lobe.empty() ? "null" : num(v.peak, 1)) << ",\"conf\":" << num(v.conf, 2)
           << ",\"held\":" << (v.held ? "true" : "false") << ",\"frames\":" << v.frames << ",\"gate_m\":"
-          << num(v.gate_m, 0) << ",\"moved_m\":" << num(v.moved_m, 0) << ",\"records\":" << v.records;
+          << num(v.gate_m, 0) << ",\"moved_m\":" << num(v.moved_m, 0) << ",\"records\":" << v.records
+          << ",\"gate_s\":" << num(v.gate_s, 0) << ",\"wait_s\":" << num(v.wait_s, 1);
+        if (v.late) o << ",\"late\":" << v.late;
         // 📏 the received level (vfo_level.hpp): dBFS of the signal, the band's
         // noise, the whole band (clipping), the tuner gain then, its age, moments
         vlvl::write_json(o, v.lvl);

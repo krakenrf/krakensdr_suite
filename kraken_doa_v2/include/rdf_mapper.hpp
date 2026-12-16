@@ -49,11 +49,20 @@ constexpr double YAW_LIMIT_COMPASS_DPS = 30;
 constexpr double RETUNE_RESET_HZ = 10000;
 constexpr double SESSION_MAX_AGE_H = 24;
 constexpr double NATS_RANGE = 12;          // heat map colour scale: 0 .. -12 nats below the peak
+// time-gated records: a window is closed this long after its period ended
+// (frame time) - how late a frame may reach the gate (rdf_mapper.cpp late_ms)
+constexpr double GATE_LATE_VFO_S = 1.0;
+constexpr double GATE_LATE_TALKER_S = 7.0;   // tdoa::FRAME_WAIT_S (6 s) + 1
 
 void start();
 void stop();   // shutdown: saves the session
 
 void set_enabled(bool on);
+// the record gate: "distance" | "time"; the distance (0 = automatic, else
+// 5-1000 m); the period (1-3600 s). false = refused (nothing changed)
+bool set_gate_mode(const std::string& mode);
+bool set_gate_m(double m);
+bool set_gate_s(double s);
 // Debug playback: on = the session saved and rdf_session.bin left alone;
 // off = what the playback added is dropped and the saved session reloaded
 void set_sandbox(bool on);

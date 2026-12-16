@@ -385,6 +385,7 @@ static bool is_replayed_command(string_view msg) {
         "LOG_INTERVAL:", "LOG_FORMAT:",
         "WEB_MAPPER:", "WEB_MAPPER_MODE:", "WEB_MAPPER_KEY:",
         "WEB_MAPPER_URL:", "WEB_MAPPER_WS_PORT:",
+        "RDF_GATE:", "RDF_GATE_M:", "RDF_GATE_S:",   // the heat map's record gate (also in the rdf status)
     };
     for (const char* p : prefixes) {
         if (msg.starts_with(p)) return true;
@@ -2522,6 +2523,27 @@ void ControlHandler::handle_message_impl(string_view message) {
     else if (message.starts_with("RDF_RANGE_KM:")) {
         double km = std::stod(string(message.substr(13)));
         if (!rdfmap::set_range_km(km)) throw CommandRejected("range must be 1-50 km");
+    }
+    // the heat map's record gate (rdf_engine.hpp GateCfg): what closes a window
+    // of bearings - distance (driving) or time (a fixed station) -, the
+    // distance (0 = automatic) and the period
+    else if (message.starts_with("RDF_GATE:")) {
+        const string mode(message.substr(9));
+        if (!rdfmap::set_gate_mode(mode)) throw CommandRejected("gate must be distance or time");
+    }
+    else if (message.starts_with("RDF_GATE_M:")) {
+        // whole metres (a fraction is rounded - the applied value is echoed)
+        double m = NAN;
+        try { m = std::round(parse_double(message, 11)); } catch (const std::exception&) {}
+        if (!rdfmap::set_gate_m(m)) throw CommandRejected("distance must be 0 (automatic) or 5-1000 m");
+        set_applied("RDF_GATE_M:", m, 0);
+    }
+    else if (message.starts_with("RDF_GATE_S:")) {
+        // whole seconds
+        double sec = NAN;
+        try { sec = std::round(parse_double(message, 11)); } catch (const std::exception&) {}
+        if (!rdfmap::set_gate_s(sec)) throw CommandRejected("period must be 1-3600 s");
+        set_applied("RDF_GATE_S:", sec, 0);
     }
     else if (message.starts_with("RDF_RESET:")) {
         // RDF_RESET:<vfo|-1>[:<talker id>]

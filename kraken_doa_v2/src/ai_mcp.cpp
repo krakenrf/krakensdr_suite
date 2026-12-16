@@ -714,7 +714,12 @@ void t_get_bearings(const Json& a, Reply r) {
     std::ostringstream o;
     o << "{\"df_state\":" << q(st.str("state")) << ",\"station\":";
     const Json* sta = st.get("station");
-    o << (sta ? dump(*sta) : "null") << ",\"doa_on\":" << (doa_enabled.load() ? "true" : "false") << ",\"vfos\":[";
+    // the heat map's collecting and record gate (rdf_mapper: RDF:, RDF_GATE:, RDF_GATE_M:, RDF_GATE_S:)
+    const Json* on = st.get("on");
+    const Json* gate = st.get("gate");
+    const std::string heat = std::string("{\"collect\":") + (on ? dump(*on) : "null") + ",\"gate\":" + (gate ? dump(*gate) : "null") + "}";
+    o << (sta ? dump(*sta) : "null") << ",\"heat_map\":" << heat << ",\"doa_on\":" << (doa_enabled.load() ? "true" : "false")
+      << ",\"vfos\":[";
     bool first = true;
     for (const auto& v : vfos()) {
         if (only >= 0 && v.d.id != only) continue;
@@ -756,7 +761,10 @@ void t_get_bearings(const Json& a, Reply r) {
            "else clockwise from the array's front; array_deg = MUSIC's counter-clockwise angle; talkers = "
            "transmitters the "
            "decoders named (radios, aircraft, devices) with their own bearing; earlier = [age_s, compass, "
-           "array, confidence, frames] of earlier transmissions")
+           "array, confidence, frames] of earlier transmissions. heat_map: whether bearings are collected for "
+           "the map's heat map and what closes one record - gate.mode distance (every gate.m metres driven, 0 = "
+           "automatic 15-60 m; standing still adds nothing) or time (one record every gate.s seconds: a fixed "
+           "station); df_state says why bearings are not used now (static = a static location in distance mode)")
       << "}";
     r(o.str(), false);
 }

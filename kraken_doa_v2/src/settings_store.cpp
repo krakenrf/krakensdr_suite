@@ -161,6 +161,11 @@ bool write_file_atomic(const char* path, const std::string& data) {
         // half-width of the grid (km)
         {"rdf_enabled",              "RDF:",                      VType::BOOL,   "1"},
         {"rdf_range_km",             "RDF_RANGE_KM:",             VType::NUMBER, "10"},
+        // ... what closes a window of bearings (one record): distance (driving)
+        // or time (a fixed station); the distance (0 = automatic), the period (s)
+        {"rdf_gate",                 "RDF_GATE:",                 VType::STRING, "distance"},
+        {"rdf_gate_m",               "RDF_GATE_M:",               VType::NUMBER, "0"},
+        {"rdf_gate_s",               "RDF_GATE_S:",               VType::NUMBER, "10"},
         // Bearing history (bearing_history.sqlite): recording on, its size limit (MB)
         {"brg_hist_enabled",         "BRG_HIST:",                 VType::BOOL,   "1"},
         {"brg_hist_mb",              "BRG_HIST_MB:",              VType::NUMBER, "500"},
