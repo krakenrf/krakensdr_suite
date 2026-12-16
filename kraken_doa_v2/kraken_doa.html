@@ -17945,7 +17945,7 @@ function eduDrawPanel(id) {
   if (E && e.eig.length) {
     const {ctx, w, h} = E, M = e.eig.length, top = e.eig[0] > 0 ? e.eig[0] : 1;
     ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
-    const L = 30, T = 3, B = 12, pw = w - L - 4, ph = h - T - B, bw = pw / M;
+    const L = 30, T = 6, B = 12, pw = w - L - 4, ph = h - T - B, bw = pw / M;
     ctx.strokeStyle = '#333b46'; ctx.fillStyle = '#707883'; ctx.font = '9px Arial'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
     for (const d of [0, -30, -60]) {
       const y = T + ph * (-d / -EDU_FLOOR_DB);
