@@ -460,7 +460,11 @@ private:
     std::array<double, NUM_SIG> cost0_cpu_{}, cost0_s_{};   // sig_cost0's
     int m_ = 1;
     uint64_t end_ = 0;
-    uint64_t cal_end_ = 0;   // the last calibration-flagged sample's end (cal_within)
+    uint64_t cal_end_ = 0;
+    // the DLLs' common correction of the carrier-aided code rate (fraction; coast_aided): the strong
+    // settled channels' -4 bd err over the aided rate, smoothed over RATE_BIAS_MS channel-ms
+    double rate_bias_ = 0;
+    static constexpr double RATE_BIAS_MS = 60000, RATE_BIAS_CN0 = 33;   // the last calibration-flagged sample's end (cal_within)
     struct NotchSt {
         double f = 0;
         float r = 0.98f;           // notch width ~ (1 - r) fs / pi = 15 kHz
@@ -688,8 +692,13 @@ private:
     void loops(Channel& c, double T);
     // a coasted epoch: the code rate the carrier gives (no DLL correction carried), the clock since
     // the coast restarted
-    static void coast_aided(Channel& c) {
-        c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz);
+    // the code's rate in a coast: the carrier's, times the receiver's common code-rate bias - carrier
+    // aiding is exact only while the sample clock and the LO share one crystal: heimdall's lag servo
+    // moves the sample clock alone (the resampler, ~0.3 ppm), so the DLL held a steady correction
+    // that a coast by the carrier alone dropped - every channel came out of a told burst -0.53..-0.76
+    // samples off, of a 5 s told gap ~-4 (coast_step measured it after the fact)
+    void coast_aided(Channel& c) const {
+        c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz) * (1 + rate_bias_);
         c.since_coast_ms = 0;
         c.step_err = 0;
         c.step_n = 0;

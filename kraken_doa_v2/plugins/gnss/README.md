@@ -336,11 +336,14 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   power - at least 14 ms, never over 300 ms past the flag (a jammer that
   starts inside a burst goes to the normal paths) - for the receiver, the
   monitor and the checks alike; the debug log says how long it held.
-  heimdall's bursts also step the input's timing by about -0.7 samples: the
-  first epochs after a burst measure it on every strong channel at once and
-  move them all by the median ("the input's timing stepped -0.71 samples
-  across the calibration burst"), so no channel comes out late or on a BOC
-  side peak's flank.
+  A coast runs the code at the carrier's rate times the receiver's learnt
+  code-rate bias (heimdall's lag servo moves the sample clock apart from
+  the LO by ~0.3 ppm; without it every channel came out of a burst ~0.7
+  samples late, of a 5 s told gap ~4, and lost lock after 5-60 s gaps - now
+  the fix holds through them); what is left is measured in the first epochs
+  after a burst on every strong channel at once and all are moved by the
+  median ("the input's timing stepped -0.24 samples across the calibration
+  burst"), so no channel comes out late or on a BOC side peak's flank.
   The key-window tap capture (bursts at 162.4 / 463.5 s found by their power
   step; the offline host's `--cal 162.40:163.50,463.45:464.55`): flagged, E21
   (35-38 dB-Hz) keeps its lock through both - one half-cycle slip after the

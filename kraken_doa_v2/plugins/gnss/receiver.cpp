@@ -1989,7 +1989,11 @@ void Receiver::loops(Channel& c, double T) {
         c.step_n++;
     }
     const double bd = c.st == ChState::PULL_IN ? 3.0 : (ms_track < 3000 ? 1.0 : 0.5);
-    c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz) - 4 * bd * err;
+    const double aided = c.chip_hz * (1 + c.doppler() / c.carrier_hz);
+    c.code_rate = aided - 4 * bd * err;
+    // (the DLLs' common correction: coast_aided's rate bias - settled, strong, not re-converging)
+    if (c.st == ChState::TRACK && c.hard && ms_track >= 3000 && c.cn0 >= RATE_BIAS_CN0 && !c.reconverging() && c.locked_ms > 0)
+        rate_bias_ += (-4 * bd * err / aided - rate_bias_) * std::min(1.0, c.pms / RATE_BIAS_MS);
     // phase lock (for the symbols)
     c.since_coast_ms += c.pms;
     if (c.st == ChState::TRACK && c.pli > c.pli_lock && c.cn0 >= CN0_LOCK + 2) c.locked_ms += c.pms;

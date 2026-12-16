@@ -533,7 +533,40 @@ to the other files in this folder (index: `README.md` here, or the table in
   strongest channels at each) instead of code x Doppler per satellite, then
   every channel re-anchored at once (t_epoch + slip, its nav decoder told a
   gap of the slip's whole epochs - the told-gap path of epoch()), keeping
-  data sync and the fix.
+  data sync and the fix. With heimdall's set count in the 8091 header
+  (2026-12-16) the Pi's cuts are TOLD gaps: this re-anchoring stays the
+  fallback design for a heimdall without it.
+  Time handover after a told gap / burst (2026-12-16, designed, built,
+  measured, NOT shipped): a satellite of the fix before the gap, found
+  again after it by a new channel, gets its transmit time predicted - the
+  last fix's receive time carried on with its drift (fix_.t_rx +
+  age x (1 - drift / L1)), the satellite's range (Sagnac) and clock from
+  its ephemeris, the result's sub-code-period part checked against the
+  measured code phase within HO_TOL_S 20 us (6 km; the integer periods come
+  from the prediction), within HO_MAX_S 60 s of a fix taken at most 10 s
+  before the gap; GPS / QZSS C/A (LNAV, bit edges from it) and Galileo E1-B
+  (I/NAV); the decoder shows "time predicted" until its own frame confirms
+  it, a frame that disagrees by over 0.5 ms is a transmit time jump
+  (time_jumps, a note) - `NavDec::predict_time` / `check_predicted`. The
+  patch: job scratch w_rx2/tools/ho_patch.py. Measured on the 200 s
+  capture with a told gap at 100 s: 5 s - 10 handovers, every prediction
+  2.2-8.6 us from the code phase, all 10 confirmed by their frames, 0
+  jumps, "no signs of spoofing"; 10 / 30 / 60 s - none (the fix was lost
+  for over 10 s before the gap ended - the condition read have_fix_, and
+  the gap's end was taken as its start: both corrected in the patch, not
+  re-measured). Why not shipped: the fix did not come back sooner - after
+  the 5 s gap the published fix held 7 satellites for 9 s either way, and
+  with the handover one run published a 5-satellite fix (HDOP 19) for 3 s
+  where without it 7 held: the predicted satellites (exactly determined:
+  3 + two clocks, no RAIM) and the coasted ones did not join in one fix
+  until ~110 s. And it is not needed for told gaps any more: the channels
+  were lost because the coast ran at the wrong code rate (below); with the
+  rate bias learnt a 5 / 10 / 30 / 60 s told gap loses 0 / 0 / 3 / 0
+  satellites (9 / 20 / 19 / 17 before) and the fix holds 11-14 throughout
+  (before: 6-7 for 9 s, or none for 2-4 s and 4-10 for 20 s) - nothing is
+  left to hand over. Kept as a design for a loss of lock that a coast can't
+  bridge; before shipping: the takeover scene started inside a told gap
+  (w_alarm/tools/take3.sh with --gaps), the spoofer matrix unchanged.
 
   **Protection floor, backlog, coasts (2026-12-16, follow-up 2).** The
   governor may make protection slower, never absent, never silently.
@@ -699,7 +732,24 @@ to the other files in this folder (index: `README.md` here, or the table in
   2 / 2 -> 0 / 0 / 0, the worst C/N0 dip after a burst 9.0 / 8.0 / 8.0 ->
   2.8 / 2.7 / 2.7 dB; "no signs of spoofing" in all; the 200 s list and the
   self-test unchanged. The Pi: 35 side moves an hour on 4981f488, half 3.5-7
-  s after a burst. Doppler bound: xcorr_suspect() first
+  s after a burst.
+  The step was OURS (2026-12-16, later): it scales with the coast's length -
+  a 5 s told gap put every re-acquired satellite -2.4..-5.1 samples off its
+  lost channel's coasted grid (the mass-loss line), -0.8 samples per s; a
+  2 s one -0.95. `coast_aided` ran the code at the carrier-aided rate
+  alone, which is exact only while the sample clock and the LO share one
+  crystal: heimdall's lag servo moves the sample clock alone (the
+  resampler, ~0.3 ppm), and the DLL - proportional only - held that as a
+  steady correction the coast dropped. The receiver now learns it
+  (`rate_bias_`: -4 bd err over the aided rate of the settled channels at
+  C/N0 >= 33, smoothed over 60 channel-seconds) and the coast applies it.
+  The bursts' measured steps -0.53..-0.76 -> -0.15..-0.25 samples
+  (coast_step stays, for the rest and a real step); told gaps of 2 / 5 / 10
+  / 30 / 60 s (200 s capture, cut at 100 s): satellites lost 3 / 9 / 20 /
+  19 / 17 -> 0 / 0 / 0 / 3 / 0, the fix 14 / 14 / 13-14 / 11-14 / 12-14
+  through and after them (before: 6-7 for 9 s after 5 s; none for 2-4 s,
+  then 4-10, after 10-60 s); "no signs of spoofing" in all; the 200 s list
+  and the self-test unchanged. Doppler bound: xcorr_suspect() first
   asks doppler_plausible(found - f_off, clock_hz, carrier, sys) - |found +
   clock_hz x carrier / L1| <= DOP_MEO_HZ 5500 / DOP_GEO_HZ 600 (SBAS) x
   carrier / L1, anything while clock_hz is NAN; self-test "Doppler bound"
