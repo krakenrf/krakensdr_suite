@@ -17,11 +17,6 @@ bool fdebug() {
     static const bool on = std::getenv("MORSE_FDEBUG") != nullptr;
     return on;
 }
-// (round 3 mutants, temporary: MORSE_MUT bits switch rules off)
-int mut() {
-    static const int m = std::getenv("MORSE_MUT") ? std::atoi(std::getenv("MORSE_MUT")) : 0;
-    return m;
-}
 
 // ITU-R M.1677-1 (International Morse code), plus the common prosigns
 const char* const MORSE[][2] = {
@@ -192,7 +187,6 @@ constexpr double DASH_MIN = 2.2, DASH_MAX = 5.0;
 constexpr double KEY_SPLAT_HZ = 110;
 constexpr double FM_SEEN_S = 30;         // the discriminator read the keying this recently: an FM tone
 constexpr int FRAME_TICKS = NS / TICK;   // a channel spectrum frame (64 ms): the tune detector's resolution
-constexpr int TAIL_HOLD = 2 * FRAME_TICKS;   // a tune's last note at the pitch ends once the key stayed off this long
 // P2, the tune / ID boundary's judge: a SOUND RUN is a stretch of the
 // discriminator's spectrum frames with a line at any pitch (the sub-tone's
 // comb aside), bounded by frames quiet on every pitch; a run with a line at
@@ -206,6 +200,7 @@ constexpr int TAIL_HOLD = 2 * FRAME_TICKS;   // a tune's last note at the pitch 
 // marks fill far fewer than 80 % of the frames of one bin)
 constexpr float SOUND_OVER = 20;
 constexpr float NOISE_Q20 = 0.223f;
+constexpr int RUN_NOISE_FRAMES = 48;   // (3 s: the estimate within ~30 % of itself)
 
 }  // namespace
 
@@ -1111,8 +1106,6 @@ private:
     int best_var_[NSRC] = {};
     int src_ = -1, var_ = -1;
     bool raw_ = false, deb_ = false, was_ok_ = false;
-    bool rawk_ = false, tail_ = false;   // the key before the tune's last note is left out; that note
-    int tail_off_ = 0;
     int deb_n_ = 0, G_ = 2;
     int64_t last_d_ = -1;
     int64_t clean_until_ = -1;       // the end of the last transmission that read (its last mark): never decided again
@@ -1144,13 +1137,11 @@ private:
     // the sound run in progress (P2's judge, level ticks; run_a_ < 0: none) and whether it holds another pitch
     int64_t run_a_ = -1, run_e_ = -1;
     bool run_tune_ = false;
+    std::vector<float> nm_keep_;     // the last noise estimate the judge could make
     int64_t lock_t_ = -1, lock_seg_ = 0;
     double lock_tone_ = 0, lock_freq_ = 0, lock_ct_ = 0;
     int64_t fm_seen_t_ = -1;                  // the last tick the discriminator read the keying      // a clear word read on the tone: when, in which segment
     std::deque<std::pair<int64_t, int64_t>> tune_;
-    // every tune span found, at any tone (tune_ is found again for each new
-    // tone; this one is kept): where a tune played, for the edges of words
-    std::deque<std::pair<int64_t, int64_t>> tunes_any_;
     std::vector<uint8_t> tmask_ = std::vector<uint8_t>(WIN_TICKS, 0);
     // tone candidates: pitches seen as lines, checked for keying in the kept samples
     struct Cand { double f; float p; int64_t seen, checked; int fails; int64_t first; };
@@ -1224,7 +1215,7 @@ private:
             // 788 and each replay of 9 s gave "K1" again - 4 times; review B3)
             replay(tstart_[src_], HIST_TICKS, given_word_e_ + MUTE_SLACK);
             was_ok_ = true;
-        } else if (!(mut() & 128)) {
+        } else {
             // the new tone's levels not valid yet: the old tone's are no
             // "valid" either - when the new ones turn valid the last seconds
             // are decided again (stats). Its first tone a tune note 393 Hz off
@@ -1255,9 +1246,6 @@ private:
         int64_t f0 = t_;
         for (const auto& fr : dfr_)
             if (fr.t0 >= 0) f0 = std::min(f0, fr.t0);
-        for (auto& t : tunes_any_) t.second = std::min(t.second, f0);
-        tunes_any_.erase(std::remove_if(tunes_any_.begin(), tunes_any_.end(), [](const auto& t) { return t.second <= t.first; }),
-                         tunes_any_.end());
         // twice: the first pass learns the tone's level in its marks, the
         // second finds a tune before the first mark too (the one before an ID)
         for (int pass = 0; pass < 2; pass++) {
@@ -1278,14 +1266,19 @@ private:
         }
     }
     // --- P2: the tune / ID boundary's judge ----------------------------------
-    // the discriminator's noise mean per bin (empty: too few frames with the
-    // carrier held to tell): its 20 % quantile over the kept frames
-    std::vector<float> run_noise() const {
+    // the discriminator's noise mean per bin (empty: not known yet): its 20 %
+    // quantile over the kept frames with the carrier held - RUN_NOISE_FRAMES
+    // of them at least, else the last such estimate (the 20 % quantile of n
+    // exponential samples spreads by ~0.9 / sqrt(n * 0.2) of itself: over 16
+    // frames, 1 s of a new burst, the noise was read low, a frame inside a 3
+    // WPM ID's first dash held "another pitch" and the dash became tune -
+    // QM0BK read "?M0BK" after an earlier transmission, 11 of 12 such runs)
+    std::vector<float> run_noise() {
         std::vector<const DFrame*> use;
         for (const auto& fr : dfr_)
             if (fr.t0 >= 0 && carrier_held(fr.t0, fr.t0 + FRAME_TICKS)) use.push_back(&fr);
+        if (static_cast<int>(use.size()) < RUN_NOISE_FRAMES) return nm_keep_;
         std::vector<float> nm;
-        if (use.size() < 16) return nm;
         nm.assign(NDB, 0.0f);
         std::vector<float> col;
         col.reserve(use.size());
@@ -1294,6 +1287,7 @@ private:
             for (const DFrame* fr : use) col.push_back(fr->p[k]);
             nm[static_cast<size_t>(k)] = quantile_f(col, 0.2) / NOISE_Q20 + 1e-30f;
         }
+        nm_keep_ = nm;
         return nm;
     }
     // a frame of the discriminator's spectrum: 0 quiet (no line at any pitch
@@ -1350,12 +1344,15 @@ private:
     // ticks of its notes at the ID's pitch too (P2: a note followed or
     // preceded at once by another pitch is the tune's, whatever its length)
     void run_frame(const DFrame& fr, const std::vector<float>& nm) {
-        if (mut() & 1) return;
         // the discriminator only with the carrier held (without it, noise).
         // (Not only once it read the keying, as live_tune: at a fresh fox's
         // tone change the FM levels were not valid yet, the judge saw nothing
         // of the tune, and a 3 WPM T4IFL's tune left "A" in front - A4IFL)
-        if (nm.empty() || tone_ <= 0 || !carrier_held(fr.t0, fr.t0 + FRAME_TICKS) || ((mut() & 64) && !fm_seen())) {
+        // Clear of carrier-up and -down by EDGE_TICKS, as the FM observable: the
+        // discriminator's click at carrier-up is a frame of lines at every
+        // pitch, and joined to an ID's first dash it made the dash tune - a 3
+        // WPM QM0BK read "?M0BK", not named
+        if (nm.empty() || tone_ <= 0 || !carrier_held(fr.t0 - EDGE_TICKS, fr.t0 + FRAME_TICKS + EDGE_TICKS)) {
             run_a_ = -1;
             run_tune_ = false;
             return;
@@ -1381,7 +1378,6 @@ private:
         if (run_tune_) add_tune(run_a_, run_e_);
     }
     void add_tune(int64_t a, int64_t e) {
-        note_tune(a, e);
         for (auto it = tune_.rbegin(); it != tune_.rend(); ++it)
             if (it->first <= e && a <= it->second) {
                 it->first = std::min(it->first, a);
@@ -1795,16 +1791,14 @@ private:
         // a frame in a gap - or partly: a fast run of a tune's notes keeps the
         // tone's level flickering (the tone's own products are not looked at)
         if (mark_n_ < 2) return;
-        for (int v = 0; v < 2; v++) {
+        // The channel's spectrum (view 1) only: the discriminator's (view 0)
+        // is the sound runs' (run_frame). (Its own gap-frame test here, kept
+        // beside them, changed no run of round 2's 68 wrong-ID runs and 12 it
+        // lost when removed - deleted)
+        for (int v = 1; v < 2; v++) {
             // the channel's spectrum only in a whole gap (the tone's own products
             // with the sub-tone and the noise make lines next to its marks there)
             if (v == 1 && !off) continue;
-            // the discriminator only with the carrier up (a keyed carrier's
-            // gaps are the discriminator's noise, not another note) and when it
-            // reads the keying (an FM tone: an AM tone's dips make broadband
-            // discriminator noise, no note)
-            if (v == 0 && (!carrier_held(fr.t0, fr.t0 + 16) || !fm_seen())) continue;
-            if (v == 0 && (mut() & 2)) continue;
             if (v == 1 && !frame_centred(fr)) continue;
             int kw = 0;
             const std::vector<float> bgv = frame_bg(v, kf, true);
@@ -1820,7 +1814,6 @@ private:
             pend_a_ = ta;
             pend_e_ = e;
             if (!run || te <= ta) return;
-            note_tune(a0, te);
             if (!tune_.empty() && tune_.back().second >= a0) {
                 tune_.back().second = te;
                 return;
@@ -1843,24 +1836,6 @@ private:
         for (auto it = segs_.rbegin(); it != segs_.rend(); ++it)
             if (it->a_abs <= s) return it->settled && it->settled_abs <= s;
         return true;
-    }
-    void note_tune(int64_t a, int64_t e) {
-        for (auto& t : tunes_any_)
-            if (t.first <= e && a <= t.second) {
-                t.first = std::min(t.first, a);
-                t.second = std::max(t.second, e);
-                return;
-            }
-        tunes_any_.emplace_back(a, e);
-        std::sort(tunes_any_.begin(), tunes_any_.end());
-        while (tunes_any_.size() > 64) tunes_any_.pop_front();
-    }
-    // a tune (at this tone) ended within a spectrum frame before tick k
-    bool tune_end_near(int64_t k) const {
-        for (auto it = tune_.rbegin(); it != tune_.rend(); ++it)
-            if (it->second <= k && k - it->second <= FRAME_TICKS) return true;
-            else if (it->second < k - 2 * WIN_TICKS) break;
-        return false;
     }
     bool in_tune(int64_t k) const {
         for (auto it = tune_.rbegin(); it != tune_.rend(); ++it)
@@ -1887,8 +1862,7 @@ private:
 public:
     // a word read (after its cut flag): a clear one locks the tone
     void note_word(const Word& w) {
-        // (a word cut only for a tune at its edge was still read at its pitch)
-        if ((w.cut && !w.edge) || w.unknown || w.quality < 0.9 || w.text.size() < 3) return;
+        if (w.cut || w.unknown || w.quality < 0.9 || w.text.size() < 3) return;
         lock_t_ = t_;
         // its segment: the open one - or the last, closed after the word's
         // last mark (an ID at the end of a burst comes out after carrier-down:
@@ -1914,35 +1888,15 @@ public:
             if (t.first < e + off && t.second > a + off) return true;
         return false;
     }
-    // a word's edge a tune may have made: a tune (found at any tone) that
-    // touches the word - within one spectrum frame of its first mark or its
-    // last (P2: a note at the pitch itself right after the tune's others is
-    // the tune's last note; one right before them its first). A tune further
-    // away makes no uncertain edge: a replay starts after the tune's last
-    // note and after a mark touching it (keying_start's floor), and live
-    // such a mark is no keying (the tail rule in decide). (It was any tune
-    // within a word gap - 7 dots - unless the pitch was established: a
-    // fresh 20 WPM V6HN read whole after its tune was cut, "EDGE word V6HN
-    // 4.48..6.95 tune 3.10..4.05 pitch 0", and never named)
-    bool edge_uncertain(const Word& w) const {
-        if (mut() & 16) return false;
-        const int64_t off = G_ - 1;
-        const int64_t a = w.a + off, e = w.e + off;
-        for (const auto& t : tunes_any_)
-            if (t.second > a - FRAME_TICKS && t.first < e + FRAME_TICKS) {
-                if (fdebug())
-                    std::fprintf(stderr, "EDGE ch%d word %s %.2f..%.2f tune %.2f..%.2f\n", serial_, w.text.c_str(), a * TICK_S, e * TICK_S,
-                                 t.first * TICK_S, t.second * TICK_S);
-                return true;
-            }
-        return false;
-    }
     // a word's cut for a tune: one with the tune's notes in it (true: its
-    // transmission ends, the next marks start afresh), one with an uncertain edge
+    // transmission ends, the next marks start afresh). (A word a tune only
+    // touched - within a spectrum frame of its first or last mark - was cut
+    // too, its edge "uncertain": with the sound-run judge its mutant,
+    // removing it, changed no run of round 2's 68 wrong-ID runs and 12 runs
+    // it lost - deleted)
     bool tune_cut(Word& w) const {
         if (w.cut) return false;
         if (overlaps_tune(w.a, w.e)) return w.cut = true;
-        if (edge_uncertain(w)) w.cut = w.edge = true;
         return false;
     }
 
@@ -2193,24 +2147,11 @@ private:
             key = raw_ ? v > L.lo + 0.42 * L.contrast : v > L.lo + 0.58 * L.contrast;
             last_key_abs = tick_origin() + static_cast<double>(d) * TICK * DEC;
         }
-        // P2: a mark that begins within a spectrum frame of a tune's end is
-        // the tune's last note (at the pitch itself, right after the tune's
-        // others): no keying while it lasts. (Only replays left it out - the
-        // floor -; live it was read into the ID after the controller's pause,
-        // "TWW9PBI" for WW9PBI at 10 WPM, and its length made the unit a
-        // slow one's, a long smoothing smeared the ID's dots: "OTP" for S1TP)
-        if (src_ >= SRC_TONE) {
-            const bool k0 = key;
-            if (k0 && !rawk_ && tune_end_near(d) && !(mut() & 4)) tail_ = true;
-            // (it ends once the key stayed off two spectrum frames, 128 ms: a
-            // note at the edge of the tone's filter flickers - "ES1TP" at 6 WPM,
-            // an 884 Hz note 232 Hz under the tone rose three times in 100 ms;
-            // with one frame a 5 WPM one came back after an 88 ms gap)
-            if (k0) tail_off_ = 0;
-            else if (tail_ && ++tail_off_ >= TAIL_HOLD) tail_ = false;
-            rawk_ = k0;
-            if (tail_) key = false;
-        }
+        // (A mark that began within a spectrum frame of a tune's end was held
+        // off as the tune's last note until the key stayed off 128 ms - "the
+        // tail rule". The sound runs judge that note now, whatever its pitch:
+        // with the rule removed two more transmissions were named on round 2's
+        // 68 wrong-ID runs and none lost - deleted)
         if (key != raw_ && fdebug() && std::getenv("MORSE_KDEBUG") && src_ >= 0 && var_ >= 0)
             std::fprintf(stderr, "KEY ch%d %d at %.3f src %d/%d lvl %.1f lo %.1f c %.1f up(d) %d up(d+6) %d decided %.3f\n", serial_, key ? 1 : 0,
                          d * TICK_S, src_, var_, wdb_[src_][var_][static_cast<size_t>(d % WIN_TICKS)], lv_[src_][var_].lo, lv_[src_][var_].contrast,
@@ -2267,8 +2208,6 @@ private:
         ms_.mute_until(mute);
         ms_.set_visible(from, hard_near());
         raw_ = deb_ = false;
-        rawk_ = tail_ = false;
-        tail_off_ = 0;
         deb_n_ = 0;
         const int64_t to = last_d_;
         for (int64_t d = from; d <= to; d++) decide(d);
@@ -2424,8 +2363,6 @@ private:
             src_ = ws;
             var_ = wv;
             raw_ = deb_ = false;
-            rawk_ = tail_ = false;
-        tail_off_ = 0;
             deb_n_ = 0;
         }
         if (!ms_.in_tx()) {
@@ -2480,7 +2417,7 @@ private:
             // transmissions. (Over only the frames it had passed over, adding to
             // the tunes found before: a 3 WPM ID's first K went into a tune,
             // KK4DQ named in none of 4 transmissions instead of 2)
-            if (!was_ok_ && !(mut() & 32)) find_tunes();
+            if (!was_ok_) find_tunes();
             replay(tstart_[src_], back, mute);
         }
         was_ok_ = ok_now;
@@ -2505,7 +2442,7 @@ private:
         for (int64_t d = std::min(last_d_, t_ - 1); d >= lo; d--) {
             if (src_ != SRC_CARRIER && in_tune(d)) {
                 // the run that began within a frame of the tune: the tune's own
-                if (start >= 0 && start - d <= FRAME_TICKS && !(mut() & 8)) {
+                if (start >= 0 && start - d <= FRAME_TICKS) {
                     if (floor) *floor = run_end + 1;
                     start = later;
                 } else if (floor) {

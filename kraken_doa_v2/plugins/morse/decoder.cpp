@@ -356,7 +356,6 @@ private:
     double base_ = 0, facts_t_ = -1e9;
     double avg_s_ = 10, keep_s_ = 6 * 3600;
     bool debug_ = std::getenv("MORSE_DEBUG") != nullptr;
-    bool prov_recent_ = std::getenv("MORSE_PROVREC") != nullptr;   // (round 3 mutant, temporary: the old 1.25 s)
     bool whole_ = true;            // FM: bearing from the whole carrier
     bool presume_ = false;         // ... and the next bursts presumed (opt-in: not provably safe)
 
@@ -729,7 +728,6 @@ private:
             if (debug_ && !sure) host.log(fmt("[%8.3f] seg_from: provisional, a step began the segment - the last", host.time()) + fmt(" %.2f s", kp::STREAM_DEFAULT_REACH_S));
             return sure ? recent : std::max(recent, word_a);
         }
-        if (!sure && prov_recent_) return recent;
         double from = a + SEG_EDGE_S;
         if (!sure) from = std::max(from, word_a);
         for (const auto& k : c.keyed)
