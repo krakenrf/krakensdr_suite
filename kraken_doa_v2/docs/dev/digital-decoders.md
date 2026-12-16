@@ -904,6 +904,49 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     VFOs' `digArchive`) or incident rows. Those a VFO runs first, then the
     rest, each group by name; the tabs' look, state dot and "· D0 D2" are
     as before.
+  - **A close X on a tab no VFO runs** (2026-12-17, the user: "At the
+    moment there is no way to close inactive decoder tabs. Each decoder tab
+    should have a little X next to it for closing. Active decoders won't
+    have the X"). An idle tab (and an idle tab picked in All decoders) is
+    `.info-tab-g` = the tab's button + `.info-tab-x`, a button of its own
+    over the tab's right end (`icon('close')`, 24 px wide and as tall as the
+    tab; 34 px wide with `pointer:coarse` - the tab's height is the page's
+    small-button height, ~22 px; `aria-label` "Close <name>", the tip says
+    nothing is cleared and how it comes back). `digCloseTab` takes it out of
+    the strip and does nothing else - nothing cleared or stopped, no command
+    to the receiver; the shown tab: the panel goes to the first decoder in
+    use, else "No decoder is running" (`infoPanelOpen('dec')`, as when its
+    VFO stops); the focus goes to the tab that took its place, else to All
+    decoders; a tab a VFO runs since the strip was drawn is left alone.
+    `digClosed` (localStorage `kraken_dig_closed`, per browser, one entry
+    per decoder: `{e, i}` = the newest event - the receiver's time - and
+    incident - this page's time - the tab had then). `digTabsInUse` takes
+    the "something to show" sources through `digShowable` and counts a
+    closed decoder only with something newer: (1) a VFO running it (fixed
+    or Auto detect locked onto it) - forgets the close, the tab is back for
+    good; (2) events not hidden by Clear of live VFOs and of VFOs since
+    switched (`digEvents`) and (3) of removed VFOs (`digArchive`): an event
+    newer than `e` (a reload's DIGITAL_HISTORY brings the old ones back with
+    their times: still closed); (4) incident rows: one whose time (its age
+    counted back from the message, a second early) is more than 2 s after
+    `i` (the ages are whole seconds); (5) the shown tab (`digTabList`): a
+    pick in All decoders forgets the close, the tab is back with its log and
+    tables (closing is not Clear; `kraken_dig_cleared` unchanged). All
+    decoders lists a closed decoder under "Not running". Test (job a777883c
+    scratch wc/t_tabs.py, a TEST receiver with the m17-three-stations
+    playback, headless Chromium, real clicks / keys / touch): 38 / 38 - an
+    idle tab with lines and a picked idle tab have the X, the running one
+    none; a close sends nothing, keeps the shown tab, survives a reload
+    (its lines kept); the shown tab's X moves the panel to P25 in use, the
+    last one to "No decoder is running" with the focus on All decoders; a
+    pick brings it back with its lines, Clear clears, a close again; run
+    again = back without X, new lines then switched away = idle with X; a
+    closed tab with nothing new stays closed over 32 s of status messages;
+    Auto detect's found tab has no X; Tab reaches the X, Enter and Space
+    close, the focus on the next tab; an X whose decoder a VFO runs since
+    the draw does nothing; 400 px touch: X 34 x 20 px, a tap closes, a tap
+    on a tab selects. The page before: the X's checks fail at once (none
+    there)
   - **All decoders** (`#dec-all-btn`, "All decoders (28)" - the count of
     installed plugins) after the tabs opens a popover in the View
     popover's pattern (`decAllOpen` / `decAllClose` / `decAllPlace`): under
