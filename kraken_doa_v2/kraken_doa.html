@@ -12479,13 +12479,28 @@ function toggleVfoAudio(id) {
   if (dec) setVfoAudio(id, !decAudioOn(dec));
 }
 
+// Make a VFO heard: its audio (🔊) on and the top bar's Audio on. The one
+// place for "Digital = listen" (the user's wish 2026-12-16): the page putting
+// a VFO into Digital by a user's action (setDecimatorDemodMode - the card's
+// Demod list, a saved frequency, a Signal ID tune) and a click on a decoder
+// table's choice row (a DAB programme). Nothing else calls it: a VFO already
+// in Digital and muted (its speaker, another page, the receiver) stays muted
+function vfoMakeHeard(id) {
+  const dec = decimatorInfo.find(d => d.id === id);
+  if (!dec) return;
+  if (!decAudioOn(dec)) setVfoAudio(id, true);   // (switches the top bar's Audio on too)
+  else if (!fmEnabled) tfm();
+}
+
 // keepBw: leave the bandwidth as it is (going back from Digital to the demod
-// the VFO had before it - entering Digital kept the bandwidth)
+// the VFO had before it - entering Digital kept the bandwidth). Every caller
+// is a user's action: entering Digital makes the VFO heard (vfoMakeHeard)
 function setDecimatorDemodMode(id, mode, keepBw) {
   send('SET_DECIMATOR_DEMOD:' + id + ':' + mode);
 
   // Update local state
   const dec = decimatorInfo.find(d => d.id === id);
+  const enterDigital = !!dec && mode === 'DIGITAL' && dec.demod_mode !== 'DIGITAL';
   if (dec) {
     if (mode === 'DIGITAL' && DEMOD_ANALOG.includes(dec.demod_mode)) {
       digDemodBefore[id] = {demod: dec.demod_mode, audio: decAudioOn(dec)};
@@ -12501,6 +12516,8 @@ function setDecimatorDemodMode(id, mode, keepBw) {
       updateDecimatorList(decimatorInfo.map(d => d.id === id ? {...d, demod_mode: mode} : d));
     else dec.demod_mode = mode;
   }
+  // (after the demod: digDemodBefore remembered whether it was heard)
+  if (enterDigital) vfoMakeHeard(id);
   updatePlotTitle();
 
   // Clear frequency change lock so tuning bar updates immediately
@@ -12529,11 +12546,15 @@ function setDecimatorDemodMode(id, mode, keepBw) {
 }
 
 // The card's Demod list: back to the demod the VFO had before Digital keeps
-// the bandwidth (a 400 kHz RDS VFO stays wide enough for its 92 kHz SCA)
+// the bandwidth (a 400 kHz RDS VFO stays wide enough for its 92 kHz SCA) and
+// mutes the VFO again if it was muted before Digital (entering Digital made
+// it heard); any other demod: audio as it is, the mode's usual bandwidth
 function decDemodPicked(id, mode) {
   const dec = decimatorInfo.find(d => d.id === id);
   const before = digDemodBefore[id];
-  setDecimatorDemodMode(id, mode, !!(dec && dec.demod_mode === 'DIGITAL' && before && before.demod === mode));
+  const back = !!(dec && dec.demod_mode === 'DIGITAL' && before && before.demod === mode);
+  setDecimatorDemodMode(id, mode, back);
+  if (back && !before.audio && decAudioOn(decimatorInfo.find(d => d.id === id))) setVfoAudio(id, false);
 }
 
 function requestDecimatorInfo() {
