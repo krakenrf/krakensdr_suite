@@ -1144,9 +1144,13 @@ does not depend on the base map shown):
   decodes; not empty), gzip'd, posted in batches. A tile the index does
   not have (length 0) is posted as the no-tile mark. At most 2 requests to
   the source at a time; 429 / 503 / network failures as in section 6 (the
-  `Retry-After`, 2 s doubling, pause after 5 in a row); `If-Match` with
-  the file's `ETag` on every range request - a 412 means the file was
-  replaced: stop, say so. The same gate as section 6 on every request
+  `Retry-After`, 2 s doubling, pause after 5 in a row). A range request
+  carries only `Range` (a CORS-safelisted header: no preflight - with
+  `If-Match` and `cache: 'no-store'` Chromium sent one OPTIONS per range,
+  measured 2026-12-16); every 206 is checked instead: its `ETag` and the
+  total in its `Content-Range` must be those of the file as it was opened,
+  else the file was replaced: the body is dropped, the run stops and says
+  so (a 412 means the same). The same gate as section 6 on every request
   (the parsed host, `redirect: 'manual'`); one run per set (`who`).
 - **Which file**: the catalog's `latest` gives the newest map's date and
   an undated address that is overwritten when a new map comes out; the
