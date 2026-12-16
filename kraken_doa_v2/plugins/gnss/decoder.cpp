@@ -234,6 +234,7 @@ private:
         bool on_map = false;
         double t_out = -1e9;
         std::string sat;   // its satellite's name
+        std::string label;   // its first column (a second signal alone: "G28-L1C", as the events name it)
         bool tracked = false;   // its channel got past the pull-in
         double lost_t = -1;     // its channel ended then (the row says "lost"; -1: live)
     };
@@ -2473,7 +2474,10 @@ private:
             if (q && q->used) state = "in fix";
             const std::string checks = spoof_.sat_flags(c.key);
             const bool sb = c.sys() == gnss::Sys::SBAS;
-            host.table_row(id, {id + (sb ? " (SBAS)" : ""), state, fmt("%.1f", c.cn0), fmt("%+.0f", c.doppler()), az, el, data,
+            // (a second signal holding its satellite's row alone - G28's L1C with no L1 C/A - shows its
+            // tag: the events name it G28-L1C, and the Pi's "G28 ... overlay sync" row read as the C/A one)
+            const std::string label = sb ? id + " (SBAS)" : (!c.def->in_pvt && id == gnss::sat_name(c.key) ? id + "-" + c.def->tag : id);
+            host.table_row(id, {label, state, fmt("%.1f", c.cn0), fmt("%+.0f", c.doppler()), az, el, data,
                                 q && q->used ? fmt("%+.1f", q->resid) : "", checks});
             trace_row(id, state, c.cn0, data);
             // (GNSS_RES_TRACE=1, a test: each measurement's residual per fix - a BOC side peak is
@@ -2529,6 +2533,7 @@ private:
             // its sub-satellite point: the DF panel compares the bearing with it
             Row& r = rows_[id];
             r.sat = gnss::sat_name(c.key);
+            r.label = label;
             r.tracked = r.tracked || c.st == gnss::ChState::TRACK;
             r.lost_t = -1;
             if (sats_map_ && sv && sv->have_pos && !beside_ranging(c)) {   // (one point per satellite)
@@ -2569,7 +2574,7 @@ private:
             }
             if (r.lost_t < 0) {
                 r.lost_t = now();
-                host.table_row(it->first, {it->first + (r.sat[0] == 'S' ? " (SBAS)" : ""), "lost", "", "", "", "", "", "", ""});
+                host.table_row(it->first, {r.label.empty() ? it->first : r.label, "lost", "", "", "", "", "", "", ""});
                 host.table_detail(it->first, {{"Tracking", "lost - searched again"}});
                 trace_row(it->first, "lost", 0, "");
             }

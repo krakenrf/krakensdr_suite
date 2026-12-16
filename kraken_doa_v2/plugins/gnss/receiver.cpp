@@ -1902,7 +1902,7 @@ void Receiver::loops(Channel& c, double T) {
                 c.side_n = 0;
                 c.sp_p = c.sp_e = c.sp_l = 0;
                 c.sp_n = 0;
-                ctx.log.push_back(sat_name(c.key) + std::string(": off a BOC side peak"));
+                ctx.log.push_back(sig_name(c.key, *c.def) + std::string(": off a BOC side peak"));
             }
         }
     }
