@@ -825,10 +825,14 @@ void DataReceiver::decimation_processor_thread() {
         // display jumps to the new state. The EMA works in dB, so a strong
         // antenna signal took ~3 frames (~150 ms) to sink into the noise-source
         // spectrum and the noise ~2 to clear - a third of a ~0.4 s retune
-        // calibration burst showed the signal "with the noise on". The flag
-        // trails the samples by 0-2 packets, so this packet is already the
-        // new state. Queued items from before the switch are dropped: they
-        // would consume the reset (see the retune reset above).
+        // calibration burst showed the signal "with the noise on". A heimdall
+        // that stamps the flag on the set (the one that tells dropped sets)
+        // raises it 0-1 packets early and drops it a few packets after the
+        // last noise sample; an older one read it at send time, so there it
+        // trails the samples by 0-2 packets (more on a busy machine). Either
+        // way this packet is the new state to within a packet. Queued items
+        // from before the switch are dropped: they would consume the reset
+        // (see the retune reset above).
         {
             static bool last_noise = false;
             const bool noise = raw_packet.noise_source_active != 0;
