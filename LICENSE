@@ -25,6 +25,11 @@ The KrakenSDR suite is made of separate programs under different licences:
   + the macOS shims (kraken_doa_v2/mac/ and
   heimdall_v2/mac/)
 
+  kraken_doa_v2/web_vendor/: third-party libraries   each its own licence
+  the web page loads, unchanged (MapLibre GL JS,     (the LICENSE files there;
+  VersaTiles Style and its icons, the Brotli         kraken_doa_v2/
+  decoder)                                           THIRD_PARTY_NOTICES.md)
+
   A decoder plugin folder kraken_doa_v2/plugins/<id>/ that holds a LICENSE
   file of its own is under that licence:
     plugins/ism/     ISM device decoder (follows     GNU General Public License

@@ -117,6 +117,20 @@ Set up 2026-10-21 (the user's request): the root `LICENSE` maps the parts.
   (`KRAKEN_AAC_LIB`); THIRD_PARTY_NOTICES section 3. The GPL receivers used
   to check the generator (welle.io, dablin, eti-stuff) ran only as black
   boxes in job scratch; their sources were not opened
+- Vector maps (2026-12-16): the page's browser libraries are vendored,
+  unchanged, in `kraken_doa_v2/web_vendor/` (served as `/vendor/`, never
+  from another host): MapLibre GL JS 5.24.2 (BSD-3-Clause), VersaTiles
+  Style 9.1.3 (MIT; its sprites CC0 1.0), Google's JavaScript Brotli
+  decoder (MIT). THIRD_PARTY_NOTICES rows + texts N - R; text O lists the
+  18 npm packages bundled inside MapLibre's two files - taken from the
+  files' own source maps (plus quickselect and unitbezier, which the style
+  spec's file inlines), versions from the release's lock file, each text
+  from that package's LICENSE file - the npm `license` field is wrong for
+  three: the style spec (ISC; its LICENSE: BSD-3-Clause), geojson-vt
+  (ISC; MIT) and vt-pbf (MIT; also BSD-3-Clause for a Mapbox part);
+  murmurhash-js has no licence file (its README's MIT text);
+  `scripts/collect-licenses.sh` copies the vendored LICENSE files. On a
+  library update: re-list the bundled packages from the new source maps
 - CLEAN-ROOM REWRITES (2026-10-22, the user's request): `radiosonde` v2.0
   (v1.x had code translated from rs1729/RS) and `flarm` v2.0 (v1.0 was built
   on the unlicensed OGN tracker's source) - spec writer (old code + permitted

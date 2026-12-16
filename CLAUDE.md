@@ -214,7 +214,9 @@ Every consumer masks the low byte.
   `scripts/collect-licenses.sh`.
 - `heimdall_v2/`, `gr-krakensdr_v2/`: GPL-3.0-or-later. `plugins/sdk/`,
   `win/`, root scripts, `docker/`, `windows/`, `scripts/`, `.githooks/`,
-  `.github/`: MIT.
+  `.github/`: MIT. `kraken_doa_v2/web_vendor/`: third-party files, each
+  under its own licence (and everything bundled in them: rows + texts in
+  `THIRD_PARTY_NOTICES.md`).
 - Pull requests tick the contribution-terms sentence; it is identical in
   `.github/PULL_REQUEST_TEMPLATE.md`, `CONTRIBUTING.md` and
   `.github/workflows/contribution-terms.yml` (runs on
