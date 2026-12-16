@@ -1226,6 +1226,106 @@ words, the first burst:**
   (round 1: 1) and 2 of 30 held-out (round 1: 3). The review's cal scene
   gained a "?" side line at 7.15 s (its IDs as before).
 
+**The tune / ID boundary judged by sound runs; a provisional name's packets
+(2026-12-16, round 3):**
+
+- *Causes.* Of round 2's 68 kit runs with a wrong ID (18 foxes), class A
+  (marks added in front of the ID: "TWW9PBI", "EI9VKY") was the tune's last
+  note at the ID's own pitch, keyed with no other note near it: every older
+  rule looked for another pitch next to a mark (`live_tune`, gap frames
+  only) or a tune's end within a frame (the tail rule), and a note at the
+  pitch followed by the ID's pause passed both. Class B (the ID's first
+  marks lost, the rest named as a callsign: "A4IFL" for T4IFL, "E2LMR" for
+  Z2LMR) was the reverse: a tune span reaching into the ID (the edge rule
+  cutting a word a tune touched, a 3 s noise estimate read low on a new
+  burst), or no replay at a tone change from a tune note to the ID's tone
+  (`acquire`: the levels at the new tone not valid yet, nothing re-read -
+  T4IFL at 5 WPM read "VIFL").
+- *The judge* (`run_frame`, `run_class`, `run_noise` in rx.cpp; one
+  function live and in replays, prototyped in numpy first, P2): each
+  discriminator frame is quiet, sound at the ID's pitch (its harmonics and
+  sub-tone products) or another pitch (a line 4x over its neighbours 4
+  bins away, 13 dB over the noise, within 12 dB of the tone's own line in
+  a frame that holds it and past its keying splatter, 110 Hz). Consecutive
+  non-quiet frames are a run; a run with another pitch in it is tune, all
+  of it - a note at the pitch followed or preceded at once by another
+  pitch is the tune's, whatever its length or speed. The noise per bin is
+  the 20 % quantile of 3 s of carrier-up frames / 0.223 (exponential
+  power); frames within EDGE_TICKS of carrier-up or -down are not judged.
+  The prototype on 300 foxes at 55 - 80 dBHz: 0 class A, 0 class B, 0 of
+  6,224 marks misjudged; it degrades under ~55 dBHz (45 - 55: 4 noise-like
+  A, 1 B in 150). Thresholds swept there: other pitch at 10 dB misjudged 16
+  marks, 13 and 16 dB none; sound at 7 dB took 718 pause frames as sound.
+- *Where the judge does not run:* on a carrier keyed with its marks (A1A /
+  A2A keyed: in its gaps the discriminator is a neighbour's - the
+  morse-mixed-emissions entry's beacon MO read its marks as "tune" for the
+  FM fox's 800 Hz next to it and named nothing at 3 of 4 offline seeds)
+  and on an AM tone (its dips make broadband discriminator noise: the AM
+  emission, the ARDF foxes and a real A2A recording ran "tune" in every
+  word). AM is told by the tone's sidebands: coherently against the
+  carrier their level is the pair's (an AM pair adds), within 2 dB; an FM
+  pair cancels (3.4 - 17 dB under it on FM foxes with a sub-tone).
+- *Deleted:* the tail rule (`TAIL_HOLD`, `tune_end_near`: a mark within a
+  frame of a tune's end held off; removing it named 2 more transmissions
+  on the 68 runs, lost none) and the uncertain word edge (`edge_uncertain`,
+  `tunes_any_`, `Word::edge`: no run changed). Kept, each with a mutant
+  that changes runs: the keying_start floor's frame margin (T9BMA came back
+  without it), `find_tunes` at valid levels (+2 / -1), the `acquire`
+  replay at a tone change (T4IFL at 5 WPM), live_tune's discriminator
+  view - deleted in 3cfa5752 and back in 869460a7: where the judge does
+  not run (a weak sub-tone can make the envelope key too), a 31 WPM T4IFL
+  read "T" in front without it.
+- *Neighbour's tone on a keyed carrier (live):* in the receiver's own
+  playback the mixed-emissions beacon MO flipped between "A2A keyed
+  carrier 1020 Hz" and "FM 800 Hz" every 1 - 2 s (main too): when its 3 s
+  window held its word gap its tone's d' was 0 ("vs tone 1020 d' 0.0") and
+  the FM fox's 800 Hz, keyed in the beacon's channel discriminator only,
+  took over. On a keyed carrier a pitch now needs its sideband pair in
+  most of its marks' frames (`pair_in_marks`): MO's row stays A2A, named
+  in 4 of 4 live runs of this build, first bearing at 13 - 18 s (main 18 -
+  21 s), 78 - 92 packets (main 76 / 86).
+- *Packets:* a provisional name (first sighting) on a whole-carrier FM
+  channel gets its carrier from its word's first mark to now (`seg_from`;
+  main's 1.25 s): a first sighting in the morse-piccon entry gets 18 packets
+  live (main and round 2: 6). Nothing older than the host's reach (28 s
+  granted) is sent: `emit` clips to it, so a 3 WPM ID longer than that
+  loses only its start's packets. `seg_from` logs which clause set its
+  start (debug).
+- *forget()* took the name by reference to the `txs_` key it erased (ASan:
+  heap-use-after-free in 2 of 43 sanitizer runs; main and round 2 too):
+  by value now (b470b455), results unchanged on those runs.
+- *Results* (869460a7, the full kit, 4,210 runs; main / round 2 / this):
+  transmissions named 4,587 / 7,881 / 7,963; runs publishing a wrong ID 49
+  / 68 / 21; the right ID's packets within its carrier span 153,723 /
+  307,791 / 410,955; packets outside a span or to an ID not sent 867 / 946
+  / 529 (two 3 WPM wrong IDs, YQ4XDO and K4DQ, get 200 of the held-out
+  quick set's). Held-out per group: README. A per-fox set of 150 foxes
+  (foxset.py, a seed nobody tuned on): wrong-ID foxes 4 / 4 / 1,
+  transmissions named 35.1 / 85.6 / 90.9 %, no named transmission without
+  a packet (round 2: 3). Live (worker P's rig, 2 runs per entry): every
+  entry PASS; MO named 4 of 4, K7QRS's three IDs 4 of 4, a first sighting
+  18 packets (6 before). Block size (KRAKEN_FILE_BLOCK 1 / 4093 /
+  random): names and wrong IDs identical on 12 runs, packets 1,125 - 1,145
+  (round 2: 895 against 834 at 4093). H3: CPU 0.56 - 0.77 of main's on the
+  timing files.
+- *Not met.* (1) The real 2026-12-14 recording is lost on every path (Y5 3
+  of 8; round 2 8): its fox keys the tune at once after the ID; the sound
+  runs take the ID's last dash ("TUNE run from 22.03 (other pitch at
+  22.21)", the word ending 0.25 s early, its last letter misread) - with
+  the judge off it is named. A span from the first other pitch only and a
+  mark on at a span's start running on did not cure it (tried, measured,
+  reverted). (2) The regression set loses 26 held-out transmissions round
+  2 named (gains 12): all Farnsworth FM runs (13/5, 18/8, 20/5 WPM) and an
+  FM ID at 25 WPM - the judge sees another pitch in a plain keyed FM tone
+  ("TUNE run from 3.97" in a scene with no tune; frames at a mark's edge,
+  not looked into further) - and the first transmission of many PicCon
+  tune,id cells at 10 - 25 WPM (round 2 named them with 5 - 15 packets).
+  (3) The slow-subtone entry offline: all three IDs at 3 of 6 seeds (round
+  2: 5); at seeds 8 and 10 the first (20 WPM) ID is read whole right after
+  its tune but flagged cut (no tune span overlaps it - `keying_start`'s
+  floor touching its first mark). (4) Fresh IDs 88 - 94 %, not 95 %; H1,
+  H2 and H4 FAIL against round 2 and main in the groups the README lists.
+
 **The plugin README's results, round by round (moved here 2026-12-16; the README
 keeps the current numbers only):**
 
