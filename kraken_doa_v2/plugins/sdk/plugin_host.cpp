@@ -55,8 +55,9 @@
 //                    "dropped"); X = 2 gives the plugin half the CPU (a slower machine)
 //   --cpu-pace X     the same on a clock of the process's own CPU time x X instead of the wall
 //                    clock (time spent waiting for input is skipped): a machine X times slower
-//                    than this one, whatever else this one is running - repeatable on a busy host
-//   --uca R          with --channels M: the antennas form kraken_doa's UCA of
+//                    than this one, whatever else this one is running - repeatable on a busy host.
+//                    With --gaps both cut: the given cuts and the pipe's overflow, merged
+//   --uca R         with --channels M: the antennas form kraken_doa's UCA of
 //                    radius R metres (clockwise, ANT0 on +x); antenna 0 is
 //                    decoded (multichannel plugins: every antenna) and the
 //                    summary gives each TALKER's bearing from its own samples
@@ -2872,10 +2873,6 @@ int test_file(int argc, char** argv) {
     }
     // --gaps: the cuts in the plugin's input stream (its rate, positions of the uncut stream)
     std::vector<std::pair<uint64_t, uint64_t>> cuts;   // (start, length) in samples, in order
-    if (!gaps_spec.empty() && realtime > 0) {
-        fprintf(stderr, "error: --gaps or --realtime, not both\n");
-        return 2;
-    }
     if (!gaps_spec.empty() && !parse_gaps(gaps_spec, prate, &cuts)) {
         fprintf(stderr, "error: --gaps %s: g:T:LEN, b:T0:T1:PER_S:L0:L1, seed:N (comma-separated)\n", gaps_spec.c_str());
         return 2;
@@ -2911,6 +2908,25 @@ int test_file(int argc, char** argv) {
         clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
         return static_cast<double>(ts.tv_sec) + ts.tv_nsec * 1e-9;
     };
+    // a cut [a, b) of the uncut stream (a >= stream_pos: not delivered yet) into `cuts` from cut_i on,
+    // sorted, merged with the --gaps cuts it overlaps or touches; returns the samples it newly cuts
+    // (--gaps with --realtime / --cpu-pace: a told gap train on a paced input)
+    auto add_cut = [&](uint64_t a, uint64_t b) -> uint64_t {
+        uint64_t covered = 0;
+        size_t j = cut_i;
+        while (j < cuts.size() && cuts[j].first + cuts[j].second < a) j++;
+        uint64_t lo = a, hi = b;
+        size_t k = j;
+        for (; k < cuts.size() && cuts[k].first <= hi; k++) {
+            const uint64_t c0 = cuts[k].first, c1 = c0 + cuts[k].second;
+            covered += std::min(c1, b) > std::max(c0, a) ? std::min(c1, b) - std::max(c0, a) : 0;
+            lo = std::min(lo, c0);
+            hi = std::max(hi, c1);
+        }
+        cuts.erase(cuts.begin() + static_cast<long>(j), cuts.begin() + static_cast<long>(k));
+        cuts.insert(cuts.begin() + static_cast<long>(j), {lo, hi - lo});
+        return (b - a) - covered;
+    };
     auto pace = [&]() {
         if (realtime <= 0) return;
         const auto t = std::chrono::steady_clock::now();
@@ -2932,9 +2948,7 @@ int test_file(int argc, char** argv) {
         rt_max_lag = std::max(rt_max_lag, (static_cast<double>(arrived) - static_cast<double>(stream_pos)) / prate);
         const uint64_t s0 = std::max(stream_pos + pipe_n, rt_cut_end);
         if (arrived > s0) {
-            if (!cuts.empty() && cuts.back().first + cuts.back().second == s0) cuts.back().second += arrived - s0;
-            else cuts.push_back({s0, arrived - s0});
-            rt_dropped += arrived - s0;
+            rt_dropped += add_cut(s0, arrived);
             rt_cut_end = arrived;
         }
     };

@@ -521,6 +521,23 @@ private:
         double until = 0;           // ms
     };
     std::vector<Reacq> reacq_;      // lost satellites: searched first, near their Doppler
+    // a ranging satellite the receiver held and let go - lost (a gap, a blockage), released by the
+    // governor, dropped by a slot rule: re-taken first (acquisition_multi, before every other search)
+    // while a free slot is there for it - narrow around its orbit's Doppler (or where it was, moved
+    // by the oscillator), the fix's satellites first by their worth (GNSS_RETAKE=0: off)
+    struct Held {
+        Target t;
+        double fc = 0, clock_hz = 0;   // its carrier and the oscillator's offset when it went (clock: NaN unknown)
+        double t_ms = 0, next_ms = 0;
+        double worth = -1;          // its HDOP worth in the fix then (fix_worth), -1 not in it
+        double cn0 = 0;
+        int tries = 0;
+        bool gov = false;           // released by the governor: held while it trims (its age from its end)
+        bool rule = false;          // dropped by a slot rule (make_room): after the lost / released ones
+    };
+    std::map<int, Held> held_;      // per signal + satellite (tkey)
+    void hold(const Channel& c, double now, double first_ms);
+    int free_slots(const Target& t) const;   // room_for's free slots alone (nobody's slot taken)
     // an SBAS GEO received (its messages decoded) and lost - a blockage: it comes back where
     // it was (its Doppler barely moves), but the next deep pass reaches it only after minutes.
     // For 10 min a lost satellite's search (reacq_) around that carrier every 5 s
@@ -558,6 +575,7 @@ private:
         int K = 1, Kc = 1, pass = 0;
         double centre = 0, span = 0, cost = 0;
         double fc = 0, until = 0;   // REACQ: its carrier when lost, how long it is searched for
+        bool held = false;          // REACQ: a held_ satellite's re-take
         bool aided = false;
         int aid = 0;                // aid_of's: 1 its orbit, 2 the same satellite on another signal
         bool wide = false;          // SECOND of an FDMA channel: its whole Doppler range (centre, span)
@@ -646,6 +664,8 @@ private:
     bool prob_free() const;   // a probation slot free
     int corr_geo() const;
     bool unhealthy(int key) const;            // its ephemeris (decoded lately) says unhealthy
+    bool stale(const Channel& c) const;       // a find not proven in PROB_MAX_MS in a regular slot (victim_of: any find's)
+    bool prob_expired(const Channel& c) const;   // a probation slot's channel past PROB_MAX_MS (housekeeping releases it)
     bool useless(const Channel& c) const;     // a ranging channel that gives the fix nothing and won't (victim_of)   // the SBAS GEO whose corrections the fix uses (sbas_corr; 0: none)
     bool room_for(const Target& t) const;   // a slot free, or one make_room would give it (else not searched)
     void trim();   // max_ch lowered (the cpu option): the least valuable channels over it released

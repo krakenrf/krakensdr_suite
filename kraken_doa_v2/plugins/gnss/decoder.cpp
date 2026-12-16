@@ -1626,6 +1626,7 @@ private:
     // nothing tracked what the band's signals need
     std::string no_fix_why(bool gps_only) const {
         int trk = 0, ok = 0, noeph = 0;
+        int use = 0, relock = 0, notime = 0, weak = 0;   // (of ok: the fix's admission - measure())
         std::array<bool, gnss::NUM_CLK> grp{};
         bool glo = false;
         for (const auto& c : rx_.ch) {
@@ -1637,6 +1638,10 @@ private:
             if (!e || e->health != 0) continue;
             ok++;
             grp[static_cast<size_t>(gnss::clock_group(c.sys()))] = true;
+            if (c.st != gnss::ChState::TRACK || c.locked_ms < 500 || c.reconverging() || spoof_.coasting(c.key)) relock++;
+            else if (!c.nav || !c.nav->time_known()) notime++;
+            else if (c.cn0 < 28) weak++;
+            else use++;
         }
         if (trk == 0) {
             const std::vector<gnss::Sig>& sg = rx_.signals();
@@ -1657,6 +1662,18 @@ private:
         const int need = 3 + std::max(1, ng);
         const std::string n = fmt("%.0f", ok) + fmt(" of %.0f satellites have an ephemeris, ", trk) + fmt("%.0f needed", need) +
                               (ng > 1 ? " (3 + a clock per system)" : "");
+        // (the field's "no solution (8 of 9 satellites have an ephemeris)" after input gaps: they had,
+        // but the fix takes only those locked, with their time, at 28 dB-Hz or more)
+        if (ok >= need && use < need) {
+            std::string w;
+            auto add = [&](int k, const char* what) {
+                if (k > 0) w += (w.empty() ? "" : ", ") + fmt("%.0f ", k) + what;
+            };
+            add(relock, "locking again");
+            add(notime, "waiting for their time");
+            add(weak, "under 28 dB-Hz");
+            return "none yet: " + fmt("%.0f of ", use) + fmt("%.0f satellites usable, ", ok) + fmt("%.0f needed", need) + " (" + w + ")";
+        }
         if (ok >= need) return "none yet: no solution (" + n + ")";
         if (noeph > 0) return "none yet: waiting for ephemerides (" + n + "; up to 30 s per satellite)";
         // every one tracked has its ephemeris: too few satellites, not too little time

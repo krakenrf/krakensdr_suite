@@ -104,16 +104,26 @@ constexpr uint64_t DEAD_MS = 60000;
 // every channel that went on to decode had 1 s of lock 1.0-2.2 s after its start, so proof came
 // 3.2-3.5 s after it (p99 3.5 s; 28-34 dB-Hz weak scenes the same); no false find ever held 0.5 s of
 // lock (they died in 0.1-3.0 s, or held a free slot 8-18 s at 26-28 dB-Hz with no lock). Not proven
-// in PROB_MAX_MS a probation slot's channel is released, and one in a free slot under
-// UNPROVEN_KEEP_CN0 (false finds tracked 11-28.6 dB-Hz; a real one above it that hasn't locked -
-// G27 at 36 dB-Hz held 45 Hz off - is the false-lock watchdog's). A find on a whole-kHz line (C/A family: the same Doppler for SBAS / QZSS)
+// in PROB_MAX_MS a probation slot's channel is released; one in a regular slot stays - the loss
+// tests decide, as for any channel - but any find may take its slot (victim_of: stale). A release
+// of one in a free slot under 32 dB-Hz cost the weak-GPS sky with a +3 ppm oscillator its G05 (29-31
+// dB-Hz, no phase lock for 8 s, then frame sync): first fix 70 s, not 52. A find on a whole-kHz line (C/A family: the same Doppler for SBAS / QZSS)
 // of a XC_PROVE_DB stronger proven channel proves only by its data (a cross-correlation locks and
 // carries the strong one's bits: lock is no proof there)
 constexpr int64_t PROVE_LOCK_MS = 1000;
 constexpr uint64_t PROVE_XC_MS = 3000;
 constexpr uint64_t PROB_MAX_MS = 8000;
 constexpr double XC_PROVE_DB = 15;
-constexpr double UNPROVEN_KEEP_CN0 = 32;
+// the re-take (held_): HELD_MS long; searched every HELD_FAST_MS the first HELD_FAST_FOR_MS, then
+// every HELD_SLOW_MS; without its orbit HELD_SPAN_HZ around where it was + HELD_DRIFT_HZ_S a second
+// since (a satellite's Doppler moves < 1 Hz/s at L1), at most HELD_SPAN_MAX_HZ
+constexpr double HELD_MS = 60000, HELD_FAST_MS = 1000, HELD_FAST_FOR_MS = 15000, HELD_SLOW_MS = 3000;
+constexpr double HELD_SPAN_HZ = 400, HELD_DRIFT_HZ_S = 4, HELD_SPAN_MAX_HZ = 1000;
+constexpr int HELD_FRESH = 3;
+static bool retake_on() {
+    static const bool on = !(getenv("GNSS_RETAKE") && std::string(getenv("GNSS_RETAKE")) == "0");
+    return on;
+}
 // GNSS_PROBATION=0: no probation (every find proven at once, takes a slot as before - an A/B switch)
 static bool probation_on() {
     static const bool on = !(getenv("GNSS_PROBATION") && std::string(getenv("GNSS_PROBATION")) == "0");
@@ -243,6 +253,7 @@ void Receiver::reset() {
     lost_.clear();
     rekeys.clear();
     reacq_.clear();
+    held_.clear();
     near_.clear();
     below_n_.clear();
     aid_miss_.clear();
@@ -277,6 +288,7 @@ void Receiver::set_band(double rf_hz, const std::array<bool, NUM_SYS>& on) {
         ctx.notes.push_back(b);
     }
     reacq_.erase(std::remove_if(reacq_.begin(), reacq_.end(), [&](const Reacq& r) { return !searched(r.t.sig); }), reacq_.end());
+    for (auto it = held_.begin(); it != held_.end();) it = searched(it->second.t.sig) ? std::next(it) : held_.erase(it);
     if (second_on_ && !searched(second_sig_)) second_on_ = false;
     if (job_.kind != Job::NONE && !searched(job_.t.sig)) {
         job_ = Job{};
@@ -2251,6 +2263,11 @@ double Receiver::refine_freq(const Channel& c) const {
 //    stays: its decoder's finding, nav_sbas.cpp). Not one lost anyway (the loss is handled
 //    after this)
 // true: c was dropped
+static bool fl_nolock_on() {
+    static const bool on = !(getenv("GNSS_FL_NOLOCK") && std::string(getenv("GNSS_FL_NOLOCK")) == "0");
+    return on;
+}
+
 bool Receiver::false_lock(Channel& c, double now) {
     if (c.st != ChState::TRACK) {
         c.fl_bad_ms = 0;
@@ -2283,7 +2300,11 @@ bool Receiver::false_lock(Channel& c, double now) {
     const bool sec = c.def->pilot && !c.sec.code.empty();
     const char* why = nullptr;
     if (sec && !c.sec.synced && c.sec.fails > 0 && c.cn0 >= 28) why = "secondary code not found";
-    else if (pull_refine(*c.def) && c.cn0 >= CN0_LOCK + 3 && c.pli < 0.5 * c.pli_lock) why = "no phase lock";
+    // (or no 1 s of lock in a row: the weak-GPS sky's G05 with a +3 ppm oscillator sat 50 Hz off
+    // (the 20 ms bits' false lock) at 30 dB-Hz with its PLI bouncing 0.26-0.62 - each bounce over
+    // half the lock level started the watch again: moved after 23 s, its frame sync 30 s late)
+    else if (pull_refine(*c.def) && c.cn0 >= CN0_LOCK + 3 && (c.pli < 0.5 * c.pli_lock || (fl_nolock_on() && c.locked_ms < PROVE_LOCK_MS)))
+        why = "no phase lock";
     if (!why) {
         c.fl_bad_ms = 0;
         return false;
@@ -2352,7 +2373,8 @@ Channel* Receiver::make_room(const Target& t, double cn0, int i) {
     (void)cn0;
     if (i < 0) return nullptr;
     Channel* v = &ch[static_cast<size_t>(i)];
-    ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)) + worth_note(*v));
+    ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)) +
+                      (stale(*v) ? std::string(" (not proven in 8 s)") : worth_note(*v)));
     // a signal that doesn't range gave its slot to one found a moment ago, which may be a false
     // alarm (G02 at 26 dB-Hz, lost 0.5 s later, took J02's L1S for good): it is searched again
     // first, as a lost one is, while a slot is there for it (acquisition_multi; the GPS
@@ -2360,10 +2382,42 @@ Channel* Receiver::make_room(const Target& t, double cn0, int i) {
     // A ranging one too (real ION 2017: G28, the strongest, dropped in its pull-in for QZSS J07 - not
     // in view there, a cross-correlation dropped 1.8 s later - was never found again)
     // (not a GEO: one that gave way to a GEO 6 dB stronger has no slot to come back to)
-    if (!alone_ && v->st == ChState::TRACK && !(v->sys() == Sys::SBAS && !v->def->in_pvt))
+    if (!alone_ && v->st == ChState::TRACK && v->proven && !(v->sys() == Sys::SBAS && !v->def->in_pvt))
         reacq_.push_back({{v->sig, v->prn, v->key, v->carrier_hz}, v->fc, now_ms() + 4000});
+    if (v->st == ChState::TRACK) {
+        hold(*v, now_ms(), 4000);
+        auto hh = held_.find(tkey(v->sig, v->prn));
+        if (hh != held_.end()) hh->second.rule = true;
+    }
     v->st = ChState::IDLE;
     return v;
+}
+
+void Receiver::hold(const Channel& c, double now, double first_ms) {
+    if (!retake_on() || alone_ || !c.def->in_pvt || second_sig(*c.def) || !c.proven) return;
+    Held h;
+    h.t = {c.sig, c.prn, c.key, c.carrier_hz};
+    h.fc = c.fc;
+    h.clock_hz = clock_hz;
+    h.t_ms = now;
+    h.next_ms = now + first_ms;
+    auto it = fix_worth.find(c.key);
+    h.worth = it != fix_worth.end() ? it->second : -1;
+    h.cn0 = c.cn0;
+    held_[tkey(c.sig, c.prn)] = h;
+}
+
+int Receiver::free_slots(const Target& t) const {
+    // (room_for's first rule: regular slots free under max_ch - the GEOs / second signals / data
+    // channels past their own slots counted in)
+    int used = 0, geos = 0, secs = 0, datas = 0;
+    bool idle = false;
+    for (const auto& c : ch) {
+        if (c.st == ChState::IDLE) idle = true;
+        else if (!c.prob) ((c.sys() == Sys::SBAS && !c.def->in_pvt) ? geos : second_sig(*c.def) ? secs : data_ch(c) ? datas : used)++;
+    }
+    used += std::max(0, geos - GEO_SLOTS) + std::max(0, secs - sec_slots()) + std::max(0, datas - data_slots());
+    return idle && !newcomer_waits(t) ? std::max(0, max_ch - used) : 0;
 }
 
 bool Receiver::unhealthy(int key) const {
@@ -2378,6 +2432,17 @@ bool Receiver::data_keep(int key, double cn0, double tracked_ms) const {
     if (s < 0) return tracked_ms < OSNMA_UNKNOWN_MS;   // (not known yet: its first pages decide)
     (void)cn0;   // (which ones: the data slots, the strongest - trim drops the weakest past them)
     return s > 0;
+}
+
+bool Receiver::prob_expired(const Channel& c) const {
+    // (only a probation slot's: one in a regular slot is the loss tests' - and any find's, stale)
+    return c.prob && c.ms() > PROB_MAX_MS;
+}
+
+bool Receiver::stale(const Channel& c) const {
+    // a ranging find in a regular slot, not proven in PROB_MAX_MS: it keeps the slot until a find
+    // wants it (a GEO's: geo_victim's silent one; a second signal's: its turn)
+    return c.st != ChState::IDLE && c.def->in_pvt && !c.proven && !c.prob && c.ms() > PROB_MAX_MS;
 }
 
 bool Receiver::useless(const Channel& c) const {
@@ -2411,7 +2476,7 @@ int Receiver::victim_of(const Target& t, double cn0, bool ahead, bool* need_proo
     // no time in DEAD_MS of tracking (no frame sync: a false lock) - the weakest
     if (v < 0)
         for (size_t i = 0; i < ch.size(); i++)
-            if (useless(ch[i]) && !ch[i].prob && !data_ch(ch[i]) && weaker(i)) v = static_cast<int>(i);
+            if ((useless(ch[i]) || stale(ch[i])) && !ch[i].prob && !data_ch(ch[i]) && weaker(i)) v = static_cast<int>(i);
     if (data_only || v >= 0) return v;   // (never a satellite the fix has or will have)
     // From here on the victim holds a slot the fix has or will have: only a PROVEN newcomer takes it
     // (slot_for: a find waits in a probation slot until then - the roof's false J08 / J09 took the
@@ -2584,6 +2649,9 @@ void Receiver::trim() {
             snprintf(b, sizeof b, " released: the CPU can't keep up (%.0f ms per s", 1000 * cost_of(c));
             const std::string w = worth_note(c);
             ctx.log.push_back(sig_name(c.key, *c.def) + b + (w.empty() ? std::string(", not in the fix)") : ", " + w.substr(2)));
+            hold(c, now_ms(), 0);
+            auto hh = held_.find(tkey(c.sig, c.prn));
+            if (hh != held_.end()) hh->second.gov = true;
         } else if (shed_second && second_sig(*c.def)) {
             ctx.log.push_back(sig_name(c.key, *c.def) + " released: the CPU can't keep up (second signals shed)");
         } else {
@@ -2754,7 +2822,11 @@ void Receiver::housekeeping() {
             // lost at 3.5 s, kept the first Galileo satellites out for 20 s as a "lost" GPS one -
             // newcomer_waits - and three of them within 2 s read as a gap of the whole signal)
             if (c.st == ChState::TRACK && c.proven) {
-                reacq_.push_back({{c.sig, c.prn, c.key, c.carrier_hz}, c.fc, now + 4000});
+                // (a ranging one: the re-take's narrower, deeper search instead - reacq_'s +-1 kHz
+                // of 10 ms took the roof's G16, lost in a gap train, at -3435 Hz - it was at -3800 -
+                // and it was not searched again for 70 s)
+                if (retake_on() && !alone_ && c.def->in_pvt && !second_sig(*c.def)) hold(c, now, 100);
+                else reacq_.push_back({{c.sig, c.prn, c.key, c.carrier_hz}, c.fc, now + 4000});
                 if (c.def->in_pvt) loss_ms_.push_back(now);
                 if (c.def->in_pvt && !alone_) lost_[tkey(c.sig, c.prn)] = {{c.sig, c.prn, c.key, c.carrier_hz}, now};
             }
@@ -2877,15 +2949,14 @@ void Receiver::housekeeping() {
         }
     }
     // probation (Channel::proven): the evidence, once; a probation slot's channel then takes the slot
-    // it would win (settle), or is released - not proven in PROB_MAX_MS it goes. So does one in a free
-    // slot under UNPROVEN_KEEP_CN0 (a false find held a free slot 8.6 / 17.9 s at 26-28 dB-Hz, pull-in
-    // failed; a real one this strong that hasn't locked - G27 at 36 dB-Hz, 45 Hz off for 18 s - is the
-    // false-lock watchdog's)
+    // it would win (settle), or is released - not proven in PROB_MAX_MS it goes. One in a regular slot
+    // nobody wanted stays: the loss tests decide (a false find held a free slot 8.6 / 17.9 s at 26-28
+    // dB-Hz - any find takes such a slot: victim_of's stale)
     for (auto& c : ch) {
         if (c.st == ChState::IDLE) continue;
         if (!c.proven && proof(c)) c.proven = true;
         if (c.prob && c.proven && settle(c)) continue;
-        if (c.ms() <= PROB_MAX_MS || (!c.prob && (c.proven || c.cn0 >= UNPROVEN_KEEP_CN0))) continue;
+        if (!prob_expired(c)) continue;
         char b[96];
         snprintf(b, sizeof b, " released: %s (%.0f dB-Hz)%s", c.proven ? "no slot it may take" : "not proven", c.cn0, c.prob ? " on probation" : "");
         (c.acq_note.empty() ? ctx.notes : ctx.log).push_back(sig_name(c.key, *c.def) + b);
@@ -2959,7 +3030,7 @@ void Receiver::acquisition() {
             // (a search being collected: its credit - and a lost satellite's search - back)
             if (job_.kind != Job::NONE) {
                 if (AcqList* L = list_of(job_.t.sig)) L->credit += job_.cost;
-                if (job_.kind == Job::REACQ) reacq_.push_back({job_.t, job_.fc, job_.until});
+                if (job_.kind == Job::REACQ && !job_.held) reacq_.push_back({job_.t, job_.fc, job_.until});
             }
             job_ = Job{};
             acq_want_ = 0;
@@ -3323,6 +3394,74 @@ void Receiver::acquisition_multi(double now) {
         acq_units += cost;
         return true;
     };
+    // 0. the re-take (held_): due, a free slot for it - the fix's first (by its worth), then the strongest
+    if (retake_on() && !held_.empty()) {
+        for (auto it = held_.begin(); it != held_.end();) {
+            Held& h = it->second;
+            if (h.gov && gov_trim) h.t_ms = now, h.next_ms = std::max(h.next_ms, now);
+            it = (now - h.t_ms > HELD_MS || tracked(h.t.prn, h.t.sig) || ranging_tracked(h.t.key)) ? held_.erase(it) : std::next(it);
+        }
+        // (the order: the fix's first by their worth, then the strongest; one a slot rule dropped
+        // after the lost / released ones - the rule judged it, a gap didn't - and it takes a free
+        // slot only beside one for each lost / released one in its first HELD_FRESH tries: the
+        // roof's G16, lost in a gap train, saw G02 - dropped 16 s before - take the slot it left.
+        // Not one place per rank: C06, fading after a loss, kept E02 - lost in the same second,
+        // there - from its one search for 15 s)
+        std::vector<Held*> rank;
+        int fresh = 0;
+        for (auto& [k, h] : held_)
+            if (list_of(h.t.sig)) {
+                rank.push_back(&h);
+                fresh += !h.rule && h.tries < HELD_FRESH && now < h.next_ms;
+            }
+        std::sort(rank.begin(), rank.end(), [](const Held* a, const Held* b) {
+            return a->rule != b->rule ? b->rule : a->worth != b->worth ? a->worth > b->worth : a->cn0 > b->cn0;
+        });
+        Held* best = nullptr;
+        for (Held* h : rank) {
+            if (now < h->next_ms) continue;
+            const int nf = free_slots(h->t);
+            if (nf > (h->rule ? fresh : 0)) {
+                best = h;
+                break;
+            }
+        }
+        if (best) {
+            Held& h = *best;
+            AcqList* LH = list_of(h.t.sig);
+            const SigDef& d = sig_def(h.t.sig);
+            double centre = 0, span = 0;
+            bool below = false;
+            if (aid_of(h.t, &centre, &span, &below) != 1 || below) {
+                centre = h.fc - (std::isfinite(clock_hz) && std::isfinite(h.clock_hz) ? (clock_hz - h.clock_hz) * (h.t.carrier_hz / L1_HZ) : 0.0);
+                span = std::min(HELD_SPAN_MAX_HZ, HELD_SPAN_HZ + HELD_DRIFT_HZ_S * (now - h.t_ms) / 1000);
+            }
+            int K, Kc;
+            pass_params(h.cn0 < 36 ? 1 : 0, d, &K, &Kc);
+            const double cost = Acquirer::cost(K, span, Kc, period_samples(d), Acquirer::components(h.t.sig));
+            if (take(*LH, cost)) {
+                h.tries++;
+                h.next_ms = now + (now - h.t_ms < HELD_FAST_FOR_MS ? HELD_FAST_MS : HELD_SLOW_MS);
+                job_ = Job{};
+                job_.kind = Job::REACQ;
+                job_.held = true;
+                job_.t = h.t;
+                job_.lead = LH->lead;
+                job_.K = K;
+                job_.Kc = Kc;
+                job_.pass = 1;
+                job_.centre = centre;
+                job_.span = span;
+                job_.cost = cost;
+                job_.fc = h.fc;
+                job_.until = h.t_ms + HELD_MS;
+                return;
+            }
+            // (its list's credit kept for it - the passes waiting, as for reacq_: the Galileo pass
+            // spent it first and E02, lost on the 200 s capture, was searched once in 15 s)
+            return;
+        }
+    }
     // 1. a satellite lost a moment ago: 10 ms, +-1 kHz around its Doppler (its list's credit) -
     // while a slot is there for it (one that gave its slot waits: make_room)
     reacq_.erase(std::remove_if(reacq_.begin(), reacq_.end(), [&](const Reacq& r) { return r.until < now || tracked(r.t.prn, r.t.sig); }),
@@ -3721,6 +3860,8 @@ void Receiver::run_job() {
         // missed AUDIT_MISS times in a row: forgotten (the passes look for it again)
         auto it = audit_mem_.find(tkey(t.sig, t.prn));
         if (it != audit_mem_.end() && ++it->second.miss >= AUDIT_MISS) audit_mem_.erase(it);
+    } else if (job_.kind == Job::REACQ && job_.held) {
+        // (the re-take: again at its next_ms while held_ keeps it)
     } else if (job_.kind == Job::REACQ) {
         // again, until it expires
         for (auto& q : reacq_)
@@ -3782,6 +3923,9 @@ void Receiver::run_job() {
 //     tracked C/N0 (the checks S2-S6 above apply to that) - a free one if there is one (the
 //     probation channels hold none), else a PROVEN channel's or one that gives the fix nothing;
 //     with none to take it waits
+//  S9 a find in a slot nobody contested (a false one, from S7's envelope, alive 8-28 s unproven) is
+//     not released for being unproven - the loss tests decide; any later find takes its slot before
+//     a channel that gives the fix something
 bool Receiver::slots_selftest(std::string* why) {
     std::mt19937 rng(20261216);
     auto U = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
@@ -3878,14 +4022,15 @@ bool Receiver::slots_selftest(std::string* why) {
                     bool healthy_eph, spare;   // (spare: gives the fix nothing - useless, or not ranging)
                     bool data;                 // its data wanted (data_keep), unhealthy
                     bool proven, prob;
+                    bool stale;                // (S9: unproven past PROB_MAX_MS in a regular slot)
                 };
                 auto snap = [&]() {
                     std::vector<Snap> v;
                     for (const auto& q : rx.ch)
                         v.push_back({q.st, q.key, q.def, q.st != ChState::IDLE && rx.eph_of(q) && !rx.unhealthy(q.key),
-                                     q.st != ChState::IDLE && (rx.useless(q) || !q.def->in_pvt ||
+                                     q.st != ChState::IDLE && (rx.useless(q) || rx.stale(q) || !q.def->in_pvt ||
                                                                (q.sys() == Sys::SBAS && q.nav && q.nav->frames == 0 && q.ms() > 10000)),
-                                     rx.data_ch(q), q.proven, q.prob});
+                                     rx.data_ch(q), q.proven, q.prob, rx.stale(q)});
                     return v;
                 };
                 // a false find on probation dies some finds after its own (unproven, PROB_MAX_MS)
@@ -3930,8 +4075,28 @@ bool Receiver::slots_selftest(std::string* why) {
                                 fc->prob = true;
                                 fc->cn0 = U(20, 30);
                                 falses.push_back({fc, ft.key});
-                            } else if (fc) {
+                            } else if (fc && I(0, 1) == 0) {
                                 fc->st = ChState::IDLE;   // (in a spare slot: it dies unproven)
+                            } else if (fc) {
+                                // S9: in a slot nobody contested it lives on unproven - 8-28 s; the
+                                // probation's clock doesn't release it, a later find may take the slot
+                                *fc = Channel{};
+                                fc->key = ft.key;
+                                fc->sig = fs;
+                                fc->def = &fd;
+                                fc->prn = fp;
+                                fc->pms = fd.period_ms;
+                                fc->carrier_hz = ft.carrier_hz;
+                                fc->st = ChState::TRACK;
+                                fc->data_slot = rx.slot_data_;
+                                fc->cn0 = U(20, 30);
+                                fc->ep = static_cast<uint64_t>(U(PROB_MAX_MS + 1, 28000)) / static_cast<uint64_t>(fd.period_ms);
+                                if (rx.prob_expired(*fc)) {
+                                    snprintf(b, sizeof b, "trial %d: %s, unproven in a slot nobody contested, released by the clock (S9)", trial,
+                                             sig_name(ft.key, fd).c_str());
+                                    *why = b;
+                                    return false;
+                                }
                             }
                             int probs = 0;
                             for (const auto& q : rx.ch) probs += q.st != ChState::IDLE && q.prob;
@@ -3952,6 +4117,18 @@ bool Receiver::slots_selftest(std::string* why) {
                 r.cn0 = cn0;
                 Channel* c = rx.slot_for(r, t);
                 const bool on_prob = c && rx.slot_prob_;
+                // S9: a slot that gives the fix something taken while an unproven one held a slot past its time
+                {
+                    bool had_stale = false;
+                    for (const auto& q : before) had_stale = had_stale || (q.st != ChState::IDLE && q.stale);
+                    for (size_t i = 0; had_stale && i < rx.ch.size(); i++)
+                        if (before[i].st != ChState::IDLE && rx.ch[i].st == ChState::IDLE && !before[i].spare && !before[i].stale && !before[i].prob) {
+                            snprintf(b, sizeof b, "trial %d: %s took the slot of %s with an unproven one past its time there (S9)", trial,
+                                     sig_name(t.key, d).c_str(), sig_name(before[i].key, *before[i].def).c_str());
+                            *why = b;
+                            return false;
+                        }
+                }
                 size_t lost_i = SIZE_MAX;   // (a channel lost while it waited on probation)
                 checks++;
                 if (c) {
@@ -4113,7 +4290,7 @@ bool Receiver::slots_selftest(std::string* why) {
 }
 
 namespace {
-const SelftestReg slots_test("receiver: slot rules (randomized skies, S1-S8)", &Receiver::slots_selftest);
+const SelftestReg slots_test("receiver: slot rules (randomized skies, S1-S9)", &Receiver::slots_selftest);
 const SelftestReg doppler_test("receiver: Doppler bound (randomized skies and oscillators)", &Receiver::doppler_selftest);
 }
 

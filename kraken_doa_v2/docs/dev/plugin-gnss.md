@@ -135,8 +135,19 @@ to the other files in this folder (index: `README.md` here, or the table in
   free). Once proven, `settle()` gives it a free slot or the victim the rules
   pick with its TRACKED C/N0 - from proven channels only (proven_only: an
   unproven victim is waited for, it proves itself or goes); not proven in
-  PROB_MAX_MS 8 s it is released (retry 20 s), and so is an unproven one in a
-  free slot under UNPROVEN_KEEP_CN0 32 dB-Hz. An unproven channel's loss feeds
+  PROB_MAX_MS 8 s a probation slot's channel is released (retry 20 s,
+  `prob_expired`). One in a regular slot is never released for that: it is
+  `stale()` and victim_of's first ranging victim for any find (with
+  `useless()`; not a GEO - geo_victim's silent rule - nor a data slot). The
+  release of one in a free slot under 32 dB-Hz (33256406's
+  UNPROVEN_KEEP_CN0) cost weak-GPS-osc+3ppm 1ant its G05 (29-31 dB-Hz, PLI
+  0.3 for 8 s): first fix 70 s, not 52. G05 was a false lock 50 Hz off
+  (PLI 0.26-0.62, over false_lock's 0.5 x pli_lock part of the time: moved
+  only at 44 s, -45.7 Hz); false_lock's "no phase lock" now also holds while
+  locked_ms < PROVE_LOCK_MS (`fl_nolock_on`, GNSS_FL_NOLOCK=0 off): moved at
+  24.2 s (-54.7 Hz), first fix 52 s; weak-GPS def / 1ant 46 / 46 s, the 45 s
+  roof table identical. Self-test S9 (mutants
+  stale_released, no_stale_victim). An unproven channel's loss feeds
   neither reacq_ nor loss_ms_ (the inferred gap) nor lost_ (newcomer_waits):
   the roof's false G06, "lost" at 3.5 s, had kept the first Galileo finds out
   for 20 s. Probation channels count in no share, no slot count, no governor
@@ -147,6 +158,47 @@ to the other files in this folder (index: `README.md` here, or the table in
   in the weak scenes (28-34 dB-Hz: 3.3-3.5 s); false finds never proved and
   read 16-28.6 dB-Hz tracked (the 20-minute capture's 9 and the 45 s one's
   44). `GNSS_PROBATION=0` turns it off (every channel proven at start).
+  Re-take (2026-12-16, `Receiver::held_` / `hold` / `free_slots`,
+  acquisition_multi step 0, `Job::held`): `hold()` takes a proven ranging
+  primary signal - lost (the loss branch, instead of `reacq_`), released by
+  the governor (`gov`: `t_ms` kept at now while `gov_trim`), a `make_room`
+  victim (`rule`). It is searched as a REACQ job with `aid_of()` (else
+  `fc` minus the clock change, span 400 + 4 Hz/s up to 1 kHz), K / Kc of pass 1
+  under 36 dB-Hz, pass 0 above. Order: `rule` last, then the fix worth, then
+  C/N0. A `rule` one needs more free slots than the fresh (under 3 tries,
+  not due) lost / released ones. With no credit, acquisition_multi returns
+  (the passes wait). The GPS-alone path (`acquisition()`) keeps `reacq_`.
+  Gap trains (the 200 s capture, `--cpu-pace 1.5 --gaps`: 6 cuts of
+  0.5-0.9 s within 8 s, from 60 s and from 120 s): the fix count is back 2 s
+  after the first train either way. G16 (lost) is back in the fix at +15 s;
+  before, it was gone for 80 s. After the second train the count is back at
+  +9 s either way: C06 is out from +3 s to +9 s, but it fades out of the fix
+  at the same time without gaps too (26-22 dB-Hz). Under 3 s for a lost
+  satellite would need its time handed over from the lost channel (a
+  sub-frame read again: 6-12 s); not done. "No solution (8 of 9 satellites
+  have an ephemeris)" (the field, after gaps) now says what keeps them out
+  of the fix: "3 of 8 satellites usable, 4 needed (5 locking again)" -
+  locked under 0.5 s, coasting, or re-converging after a gap; their time not
+  read yet; under 28 dB-Hz (`no_fix_why`, the admission of `measure()`).
+  The SDK's offline host takes `--gaps` with `--realtime` / `--cpu-pace`
+  (the cuts merged with the pipe's overflow). A 180 s starvation (6 busy
+  loops beside the decoder): single runs, re-take on and off, differed more
+  between runs than between builds - not proven either way.
+  Later first finds traced to no slot rule (2026-12-16): the roof 5-tuner
+  capture's G14 (0.6 s on f68d3719, 3.9 s since 4322aa45: the near-miss
+  re-search of G11 shifts the later searches by one block; G14's pass-0
+  metric on its new block 4.13 against 5.04, found by pass 1), GAL-only
+  1ant's E24 (a near-miss 7.80 / 7.86, its re-search on later samples 6.37,
+  found at 51 s; first fix 5 satellites / HDOP 2.7 instead of 6 / 1.2) and
+  the OSNMA-forgery scene's E18 (35.4 s on f68d3719 too: pass 0 at 13.96 s
+  0.78 x the threshold, second ratio 1.199 - just under the near-miss
+  levels; NEAR_MT 0.75 / NEAR_SR 1.19 found it at 14.6 s with the first
+  fix unchanged, but tripled the noise near-misses, 2 -> 6 of 549 - not
+  changed). A marginal 1 ms x 8 detection depends on where its block starts:
+  the re-search with twice the blocks brought GAL-only's 6 / 1.2 and G14's
+  0.6 s back but moved weak-GPS's first fix 46 -> 70 s; with its credit kept
+  for it as well, weak-GPS 40 s but osc+3ppm 52 -> 92 s - neither kept. L1-spoof-GPS with antennas 3-4 dead: 8 satellites in the first fix
+  on f68d3719, 33256406 and this commit alike (the 7 not reproduced).
   Gaps (2026-12-16): `Decoder::gap(n)` -> `Receiver::gap`: `bad_` gets the
   cut [end_, end_ + n), end_ and acq_credit_end_ move by n (no search credit
   for it), t0_host back by n / FS (time_of(end_) = Host::time()); epoch()
@@ -432,7 +484,10 @@ to the other files in this folder (index: `README.md` here, or the table in
   and the first list's `deep_epoch == trk_epoch_` - a pass at `pass >= 2`
   begun and ended in this epoch (`GNSS_TRK_ALL=1`: every list's; with five
   systems that is > 180 s: BeiDou's share hadn't reached even its 4 ms
-  pass). `trk_epoch_` grows with a move, a channel
+  pass). `lists_` is in `Sig` order of the leaders, so the first list is the
+  C/A family's on L1 (Galileo E1's with GPS / QZSS / SBAS off). B1I, G1 and
+  L5 (NavIC) are bands of one signal each, so there it is that signal's own
+  list. `trk_epoch_` grows with a move, a channel
   started and a pass's near-miss. (Until 2026-12-16 it was one pass of each
   list, any depth: on the weak-GPS sky, alike on every tuner, it moved at
   4.3 s, cleared `acq_buf_`, and the first fix came at 110 s instead of 46 s.)

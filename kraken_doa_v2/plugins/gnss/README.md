@@ -266,13 +266,36 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   is proven itself, and waits meanwhile in one of 2 probation slots (beside
   the others) - then it takes the slot the rules give it with its tracked
   C/N0, from a proven satellite (one not proven yet is waited for). Not
-  proven in 8 s it is released (in a free slot: when under 32 dB-Hz - a real
-  satellite that strong is the false-lock watchdog's). An unproven one lost
+  proven in 8 s it leaves a probation slot. One in a slot nobody else
+  wanted stays: the loss tests decide, as for any channel, but any later
+  find takes that slot first ("dropped: its slot goes to G10 (not proven in
+  8 s)"). Releasing it there under 32 dB-Hz (33256406) cost the weak-GPS sky
+  with a +3 ppm oscillator its G05: 29-31 dB-Hz, no phase lock for 8 s,
+  frame sync later; first fix 70 s instead of 52 s. (Its truth: a false
+  lock 50 Hz off - PLI 0.26-0.62 just over half its lock level, so the
+  false-lock watchdog waited until 44 s; the watchdog now also counts a
+  lock that never held 1 s: moved at 24 s, first fix 52 s.) An unproven one lost
   is not searched again as a lost satellite and keeps nobody's slot. The
   roof: a false J08 (36 dB-Hz at the search, a cross-correlation of J02's
   L1S) took the slot of G07, in the fix, and was gone 0.6 s later; false
   G06 / G12 / S120 held free slots 8-18 s at 26-28 dB-Hz.
   `GNSS_PROBATION=0`: none (every find proven at once, as before).
+- **Re-take**: a ranging satellite the receiver let go is searched for again
+  before anything else, for 60 s. That covers three cases: lost (a gap, a
+  blockage), released by the CPU governor (held for as long as the governor
+  trims, its 60 s counted from then), or dropped by a slot rule. Each search
+  is narrow and deep: around the Doppler its orbit predicts (else where it
+  was, moved by the oscillator's change), +-400 Hz plus 4 Hz a second, 4 ms
+  coherent under 36 dB-Hz. It runs every second for 15 s, then every 3 s,
+  and only into a free slot: it takes nobody's. The fix's satellites go
+  first by their worth to the HDOP, then the strongest. One a slot rule
+  dropped comes after the lost ones (the rule judged it). Its list's passes
+  wait for it. It replaces the lost satellites' 10 ms +-1 kHz search of 4 s
+  (still used for second signals and SBAS). The roof's G16, lost in a gap
+  train, was taken at -3435 Hz by that search (it was at -3800), lost, and
+  not searched again for 70 s; now it is back 0.5 s after the loss, and in
+  the fix 15 s after the train once its time (a sub-frame) is read.
+  `GNSS_RETAKE=0`: off.
 - **Pull-in**: the FLL compares 5 ms prompt sums for a satellite found under
   37 dB-Hz (1 ms products left ~20-30 Hz rms of frequency noise at 34 dB-Hz),
   1 ms above; while tracking the FLL assist uses 10 ms sums kept to the bit
@@ -479,7 +502,8 @@ signal itself gives:
   fits the prompts' signs at >= 28 dB-Hz - the Costas loop's other stable
   point (B1C: 7 % of its acquisitions held 50 Hz off for good before);
 - a data-only signal flagged `SigDef::pull_refine` (NavIC L5 / L1), and GPS /
-  QZSS C/A (`Receiver::pull_refine`): C/N0 >= 28 dB-Hz but no phase lock (NavIC L5 sat
+  QZSS C/A (`Receiver::pull_refine`): C/N0 >= 28 dB-Hz but no phase lock - the
+  PLI under half its lock level, or a lock that never held 1 s (NavIC L5 sat
   50-130 Hz off, kicked by DME pulses; QZSS J07 at 43 dB-Hz 53 Hz off its own
   L1S in Tokyo).
 
@@ -1315,7 +1339,8 @@ in noise power: an active antenna's amplifier shows 8-9 dB over an open
 tuner. A dead CH0 used to leave the receiver with nothing tracked at all,
 and so with no array judged. If that tuner is shown deaf and the array
 isn't judged yet, it moves on to the next tuner by power, round robin.
-Deaf means: the GPS / QZSS / SBAS list's deepest pass (the longest
+Deaf means: the GPS / QZSS / SBAS list's deepest pass (on B1I, G1 or L5:
+that band's own signal; the longest
 integration over the most satellites) ran on that tuner, nothing was found
 and nothing came near the threshold in any list, and no channel is tracked
 or on probation. A find or a near-miss starts the count again. That pass
@@ -2753,11 +2778,15 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   its slot, never more than 2 on probation; S8: a find that waited on
   probation, proven (its tracked C/N0 within 3 dB of the search's), takes a
   free slot when there is one (a channel lost meanwhile, now and then) and
-  otherwise only a proven channel's or one that gives the fix nothing.
+  otherwise only a proven channel's or one that gives the fix nothing; S9:
+  a false find in a slot nobody contested lives on unproven 8-28 s - the
+  probation's clock never releases it, and a later find takes its slot
+  before one that gives the fix something.
   Mutants caught: an unproven find evicting directly (S5), the probation pool
   unbounded (S7), a settled channel evicting nobody (S1), settling into an
   unproven channel's slot (S8), probation channels counted as slots in
-  settle (S8).
+  settle (S8), an unproven one in a free slot released under 32 dB-Hz (S9),
+  no unproven-past-its-time victim (S2).
 - **Probation on the roof's captures** (one antenna, governor off; before =
   4322aa45, after = probation): the 45 s capture from 20 starts 50 ms apart -
   proven channels evicted for a find that never proved 2 -> 0 (G07 and G14,
