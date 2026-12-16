@@ -328,6 +328,13 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   in coherent mode): a span the host flags (`Host::calibrating()`, wire CAL)
   is coasted exactly as a told gap - loops frozen, NCOs running, no lock or
   C/N0 verdict, the navigation decoders told of erasures (`bad_`, epoch()).
+  The flag trails the samples at the burst's end (heimdall flags a set when
+  it sends it: the sets still in its pipeline go out unflagged, 0-1 packets
+  of 6.8 ms on an idle rig, up to ~16 on a loaded Pi): after a flagged span
+  the burst lasts while the block's power stays 10 dB over the band's learnt
+  power - at least 14 ms, never over 300 ms past the flag (a jammer that
+  starts inside a burst goes to the normal paths) - for the receiver, the
+  monitor and the checks alike; the debug log says how long it held.
   The key-window tap capture (bursts at 162.4 / 463.5 s found by their power
   step; the offline host's `--cal 162.40:163.50,463.45:464.55`): flagged, E21
   (35-38 dB-Hz) keeps its lock through both - one half-cycle slip after the

@@ -1374,6 +1374,51 @@ private:
         }
     }
 
+    // the calibration burst's TAIL: heimdall sets the noise-source flag of a set when it broadcasts it,
+    // so the sets still in its pipeline (USB, L1, L2-raw, the conversion) when the source switches off
+    // go out flagged clean - 0-1 packets of 6.8 ms on an idle rig, up to 16 (109 ms) on a loaded Pi,
+    // and kraken_doa's decimator smears the edge: pure noise +30 dB over the band, unflagged. The
+    // loops released from the coast into it moved: satellites out of the fix 2-4 s after a burst,
+    // BOC channels on a side peak. So after a flagged span the burst lasts while the block's power
+    // stays over CAL_TAIL_DB above the band's learnt power (no signal change makes +10 dB within a
+    // block; the noise source makes +30), and at least CAL_TAIL_MIN_S for the smear - never over
+    // CAL_TAIL_MAX_S past the flag: after that it is not the burst's (a jammer starting inside a
+    // burst goes to the normal paths). heimdall's flag travelling with its sets makes this a no-op
+    static constexpr double CAL_TAIL_DB = 10, CAL_TAIL_MIN_S = 0.014, CAL_TAIL_MAX_S = 0.3;
+    double tail_pw_ = -1;          // the band's block power outside the bursts (slow, follows a lower at once)
+    double tail_fall_ = -1;        // input second the flag fell; < 0: no burst behind
+    double tail_held_ = 0;         // seconds held past the flag (the debug line's)
+    bool cal_guard(bool flag, const kp::cf* x, size_t n) {
+        const double t = static_cast<double>(rx_.end()) / gnss::FS;
+        if (flag) {
+            tail_fall_ = -2;   // (in a burst: the fall's time is the next clean block's)
+            return true;
+        }
+        double p = 0;
+        if (n > 0) {
+            float s = 0;
+            const float* f = reinterpret_cast<const float*>(x);
+            for (size_t i = 0; i < 2 * n; i++) s += f[i] * f[i];
+            p = s / static_cast<double>(n);
+        }
+        if (tail_fall_ == -2) tail_fall_ = t;
+        if (tail_fall_ >= 0) {
+            const double since = t - tail_fall_;
+            const bool loud = tail_pw_ > 0 && p > tail_pw_ * std::pow(10.0, CAL_TAIL_DB / 10);
+            if (since < CAL_TAIL_MAX_S && (since < CAL_TAIL_MIN_S || loud)) {
+                tail_held_ = since + static_cast<double>(n) / gnss::FS;
+                return true;
+            }
+            if (tail_held_ > CAL_TAIL_MIN_S + 0.005)
+                host.log(fmt("calibration burst: its noise went on %.0f ms past the flag - held as calibration", 1000 * tail_held_) +
+                         (since >= CAL_TAIL_MAX_S ? " (the limit: the rest is not the burst's)" : ""));
+            tail_fall_ = -1;
+            tail_held_ = 0;
+        }
+        if (p > 0) tail_pw_ = tail_pw_ < 0 || p < tail_pw_ ? p : tail_pw_ + (p - tail_pw_) * 0.002;
+        return false;
+    }
+
     void run_block(const kp::cf* const* x0, int m, size_t n) {
         if (!started_) {
             rx_.t0_host = host.time() - static_cast<double>(rx_.end()) / gnss::FS;
@@ -1397,7 +1442,7 @@ private:
             }
             x = ptrs.data();
         }
-        const bool cal = host.calibrating();
+        const bool cal = cal_guard(host.calibrating(), x[0], n);
         const auto c0 = std::chrono::steady_clock::now();
         // the monitor sees the antennas that receive the sky (every one until that is known)
         const std::vector<int>& ants = arr_.ants();

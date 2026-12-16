@@ -713,7 +713,32 @@ to the other files in this folder (index: `README.md` here, or the table in
   `send_settings` sends W_CAL per runner (`cal_sent`); the data receiver
   passes `doa_is_calibrating() || doa_retune_hold_active()`. The receiver
   marks such samples `bad_` (epochs coast, the search block restarts, the
-  monitor learns nothing). Plugins that never call it are unchanged
+  monitor learns nothing). Plugins that never call it are unchanged.
+  The tail guard (`cal_guard`, decoder.cpp, before the monitor and the
+  receiver): heimdall's noise_source word trailed the samples at the
+  burst's END (gnss-heim on the rig: 4 of 7 bursts' first clean-flagged
+  packet still pure noise; a loaded Pi's L2-raw queue holds 16 sets) - after
+  the flag falls the burst lasts while the block's power is over
+  CAL_TAIL_DB 10 dB above the band's power (`tail_pw_`: outside bursts,
+  follows a lower block at once, a higher one by 0.2 % per block), at least
+  CAL_TAIL_MIN_S 14 ms (the decimator's smear), at most CAL_TAIL_MAX_S 300
+  ms past the flag.
+  Measured (tools tailrun.sh / burst3.py, the key-window tap, 1080 s, its
+  4 bursts' edges found in the samples - noise 162.4216-163.4626,
+  463.4790-464.5196, 764.5971-765.6372, 1065.7109-1066.7528 s, +32 dB; the
+  --cal spans used before ended 13-37 ms after them, so no earlier run saw
+  a tail - the flag's end set 0 / 7 / 30 / 110 ms before the noise's end;
+  per run over the 4 bursts: in-fix satellites out of the fix in the 10 s
+  after (1 s trace samples), side-peak moves, the worst C/N0 dip of a
+  satellite in the fix):
+  without the guard 2 / 17 / 17 / 48 out (the 110 ms tail: 13-14 of ~14
+  satellites out at 3 of 4 bursts, fix min 6), 2 / 2 / 5 / 0 side moves,
+  dips 8.7 / 14.7 / 15.6 / 23.8 dB - the Pi's picture; with it 2 / 4 / 3 / 3
+  out, 0 / 0 / 2 / 2 side moves, dips 9.0 / 8.0 / 8.0 / 8.0 dB, the guard's
+  line "its noise went on 110-117 ms past the flag" for the 110 ms tail
+  (20-37 ms for the others: the decimation's edge). "no signs of spoofing"
+  in all 8. Without a flag at all the guard does nothing: the 200 s list
+  unchanged.
 - Talkers (packets with `kp::Talker::cov`): a satellite = its prompt on every
   antenna over 50 ms of each second, whitened by the antennas' noise + jammer
   covariance (Rin^-1/2), the one eigenvalue above 1, its eigenvector
