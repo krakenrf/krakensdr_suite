@@ -1325,6 +1325,50 @@ words, the first burst:**
   its tune but flagged cut (no tune span overlaps it - `keying_start`'s
   floor touching its first mark). (4) Fresh IDs 88 - 94 %, not 95 %; H1,
   H2 and H4 FAIL against round 2 and main in the groups the README lists.
+- *Second pass (fd3785a0): a note holds its pitch.* The cause of (1) and
+  (2) above was not a tune after the ID (the recording has none: from
+  22.23 s the audio is quiet until the carrier ends) but ONE frame: a run
+  turned tune on a single frame with a line at another pitch, and a mark's
+  edge is such a frame - the tone only partly in it, so its own line is
+  low and the 12 dB "busy" bound lets the splatter through (at the
+  recording's last dot, 22.20 s, a line at 688 Hz 145 Hz deviation; at
+  22.216 a key-up thump, 336 Hz). Every mark's edges show the same; at
+  Farnsworth and fast speeds there is an edge in every frame. A tune note
+  holds one pitch for its length (the shortest, 0.35 s, covers 4 whole
+  frames); an edge, a click or a thump does not hold one through the
+  next frame. So another pitch counts only once it holds +-2 bins
+  (NOTE_BINS) through NOTE_FRAMES = 2 frames in a row; the run is then
+  tune from its first frame as before. Prototype (300 foxes, 6,151
+  marks): N = 1 two foxes with ID marks in a tune run, N = 2 - 5 none and
+  no class A, N = 7 one class-A fox and 24 tune frames missed. N = 3 costs
+  nothing there either; 2 leaves two frames of margin for a note's line
+  dropping under the sound threshold in one of its frames. With it, two
+  rules the judge had made needed: a replay that starts at a tune's end
+  (the keying_start floor) no longer flags the ID's first mark cut (the
+  quiet between them was seen - PicCon tune,id first transmissions
+  waited for the third), and a candidate keyed in the same Morse as the
+  tone and n / m of it (n, m <= 4) is the ID's own to the judge (a weak 25
+  WPM FM fox locked on its 2400 Hz third harmonic: its 800 Hz fundamental
+  "another pitch" in every dash; same keying alone took a second fox's
+  1000 Hz and PicCon notes - "EA1ABC").
+- *Second pass, measured* (round 2 8c09bf52 -> fd3785a0): both real
+  recordings named on all 16 paths (FM, their speeds, no side text, the
+  carriers as round 2); the regression group 444 -> 449 held-out (lost 9,
+  gained 14: 1.9 %), 446 -> 458 dev (5 / 17: 1.1 %); every Farnsworth and
+  emission run named; PicCon tune,id first transmissions at 10 - 25 WPM
+  lost 1, gained 15. The quick kit: named 871 -> 895 (main 429), runs with
+  a wrong ID 14 -> 4 (main 5), packets outside a span or to an ID not sent
+  157 -> 200 (main 58; two 3 WPM wrong IDs). Not met: the regression
+  group's loss is not within one point on the held-out seeds - later
+  transmissions of PicCon cells where the stream reads the ID's first
+  letter at a wrong speed after the tune (H as "----" at 41 WPM, its
+  variant's marks 28 ms long; round 2 kept unit and variant), two cn0-50
+  cells whose tone locks late; one new wrong ID (a two-fox scene,
+  "EA1ABC"); and the orchestrator's mix_real scene: its 5 WPM first
+  transmission is read with its first mark cut ("A1ABC", not named) and
+  its 6 WPM one with "6" read in the pause after the tune and the K's
+  first dash and dot lost ("T 1ABC") - round 2 names both, round 3's first
+  build neither.
 
 **The plugin README's results, round by round (moved here 2026-12-16; the README
 keeps the current numbers only):**

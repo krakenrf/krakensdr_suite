@@ -66,7 +66,8 @@ tone, and the tone that read a clear word stays over the tune and the next
 bursts. The tune ends a transmission (no Morse is read in it). Where the
 tune ends is judged by sound runs: every 64 ms spectrum frame of the
 discriminator is quiet, sound at the ID's pitch or a line at another
-pitch, and frames with sound and no quiet frame between them are one run;
+pitch - a note, held at one pitch through two frames (a mark's edge or a
+key click lasts one) - and frames with sound and no quiet frame between them are one run;
 a run with another pitch in it is the tune's, all of it - so a note at
 the ID's own pitch played right before or after the tune's other notes is
 the tune's last (or first) note, not a mark, at any speed. A word with the
@@ -456,6 +457,21 @@ in 4 of 4 runs (round 2: 1 of 2). Wrong IDs left: 21 runs of 4,210 (the
 start of a slow ID after its tune, "T7EKV" for V7EKV), and 2 runs send 200
 packets to such a wrong name. Fresh IDs are named 88 - 94 %, not 95 %. The
 details and the causes: `docs/dev/plugin-morse.md`.
+
+**Round 3, second pass (fd3785a0; the table above is the first build,
+869460a7).** The cause of the recording's loss and of the Farnsworth and
+25 WPM losses was one frame: a mark's edge splatters the tone into a line
+at another pitch for a frame, and a run turned tune on one such frame.
+Another pitch now has to hold through two frames (a note does; the
+shortest tune note covers four). Measured: both real recordings named on
+all 16 paths again, every Farnsworth and FM emission run named, the
+PicCon tune-then-ID first transmissions named 15 more (1 fewer) than
+round 2; the quick kit names 895 of 1,017 transmissions (round 2 871,
+main 429) with 4 wrong-ID runs (round 2 14, main 5). Not met: the
+regression group loses 9 held-out transmissions round 2 named (gains 14:
+1.9 %; dev 1.1 %), one two-fox scene gets a wrong ID, and in the
+orchestrator's mix_real scene the 5 and 6 WPM transmissions are not
+named (round 2 names them). The full kit was not run on it.
 
 ## Sources
 
