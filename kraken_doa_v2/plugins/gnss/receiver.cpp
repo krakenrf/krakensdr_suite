@@ -11,6 +11,11 @@
 #include <cstdio>
 #include <ctime>
 #include <random>
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace gnss {
 
@@ -28,6 +33,7 @@ constexpr double SECOND_MAIN_DB = 4;   // ... the tracked one in the same block 
 constexpr double SECOND_MAIN_BOC_DB = 4;   // ... + this for a BOC code (its peak on the sample grid)
 constexpr double SECOND_MAIN_MIN = 30; // ... and at least this (dB-Hz)
 constexpr double ACQ_SLICE_CAP = 0.040;   // s of CPU: a search's slice in one step at most (acq_slice)
+constexpr double ACQ_HOLD_MAX_S = 2.5;    // a search held by the governor's stop: dropped past this age of its block
 constexpr double SIDE_EVERY_MS = 20;   // ... checked this often (every epoch while one is above)
 constexpr double SIDE_GUARD_MS = 50;   // BOC: a side correlator above the prompt this long = on a side peak
 // ... or its power summed over SIDE_SUM_N checked epochs over SIDE_SUM_RATIO x the prompt's (the
@@ -3719,6 +3725,25 @@ void Receiver::acquisition_multi(double now) {
         const double dt = static_cast<double>(end_ - slice_end_) / FS;
         slice_end_ = end_;
         if (dt > 0 && dt < 10) slice_tok_ = std::min(ACQ_SLICE_CAP, slice_tok_ + dt * acq_rate);
+        // the governor's stop (acq_budget 0 - "searches 0 %": a spike, a cut) holds a search in
+        // slices AT ONCE - no slice runs while it holds: one went on in slices through the stop at
+        // acq_rate, so the windows read as "with the searches stopped" still held its CPU - the High
+        // rule (searches at their floor, the load over GOV_TOP) and the cut (the searches' CPU not
+        // counted as saved) released in-fix satellites for a search's CPU (the Pi on c99c241a /
+        // 925a9ef5, settled with no load: 17 in-fix releases in 6 minutes, 0 on 8e2ce2fe). A held
+        // search resumes when the searches come back; one whose block is over ACQ_HOLD_MAX_S old by
+        // then is dropped (a lost satellite's re-acquisition queued again)
+        if (acq_async && acq_budget <= 0) {
+            slice_tok_ = 0;
+            const double age = static_cast<double>(end_ - acq_t0_) / FS;
+            if (job_.kind != Job::NONE && job_.kind != Job::SECOND && job_.started && age > ACQ_HOLD_MAX_S) {
+                acq_.finish(nullptr);
+                if (job_.kind == Job::REACQ && !job_.held) reacq_.push_back({job_.t, job_.fc, job_.until});
+                job_ = Job{};
+                acq_want_ = 0;
+                acq_stopped++;
+            }
+        }
     }
     if (job_.kind != Job::NONE) {
         const size_t want = static_cast<size_t>(job_.K * job_.Kc + job_.extra) * static_cast<size_t>(period_samples(sig_def(job_.t.sig)));
@@ -4110,23 +4135,80 @@ bool Receiver::acq_slice() {
     return done;
 }
 
+Prefetcher::~Prefetcher() {
+    {
+        const std::lock_guard<std::mutex> lk(mu_);
+        stop_ = true;
+    }
+    cv_.notify_all();
+    if (th_.joinable()) th_.join();   // (the decoder's end: a build under way runs to its end)
+}
+
+Prefetcher::State Prefetcher::poll(long long key) {
+    const std::lock_guard<std::mutex> lk(mu_);
+    if (!has_) return IDLE;
+    if (!done_) return BUSY;
+    return key_ == key ? DONE : OTHER;
+}
+
+void Prefetcher::start(long long key, std::function<Reps()> fn) {
+    {
+        const std::lock_guard<std::mutex> lk(mu_);
+        key_ = key;
+        fn_ = std::move(fn);
+        out_.clear();
+        has_ = true;
+        done_ = false;
+        if (!th_.joinable()) th_ = std::thread([this] { run(); });
+    }
+    cv_.notify_all();
+}
+
+void Prefetcher::take(Reps* out) {
+    const std::lock_guard<std::mutex> lk(mu_);
+    if (out) *out = std::move(out_);
+    out_.clear();
+    has_ = done_ = false;
+}
+
+void Prefetcher::run() {
+    // the lowest priority: on a core it shares with the sample path's thread it takes none of that
+    // thread's time (the governor reads the sample path's wall time: what keeps it off its core counts)
+#if defined(__linux__)
+    setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 19);
+#endif
+    std::unique_lock<std::mutex> lk(mu_);
+    for (;;) {
+        cv_.wait(lk, [this] { return stop_ || (has_ && !done_ && fn_); });
+        if (stop_) return;
+        std::function<Reps()> fn = std::move(fn_);
+        fn_ = nullptr;
+        lk.unlock();
+        Reps r = fn();   // (no lock held while it builds)
+        lk.lock();
+        out_ = std::move(r);
+        done_ = true;
+    }
+}
+
 bool Receiver::prefetch(const Target& t) {
     if (!acq_async || !sig_def(t.sig).bandlimit) return true;
     const long long key = tkey(t.sig, t.prn);
-    if (pre_on_ && pre_key_ != key) {
-        // (another job's, dropped meanwhile: its build runs to its end, then this one's)
-        if (pre_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
-        pre_.get();
-        pre_on_ = false;
+    const Prefetcher::State st = pf_.poll(key);
+    if (st == Prefetcher::DONE) {
+        pf_.take(&pre_reps_);
+        return true;
     }
-    if (!pre_on_) {
-        pre_key_ = key;
+    if (st == Prefetcher::BUSY) return false;   // (this one's being built - or another's, dropped meanwhile: it runs to its end first)
+    if (st == Prefetcher::OTHER) pf_.take(nullptr);
+    {
         const SigDef& d = sig_def(t.sig);
         const double f_off = t.carrier_hz - rf_;
         const double centre = std::fabs(f_off) >= 1000 ? -f_off : 0.0;
         const Sig s = t.sig;
         const int prn = t.prn;
-        pre_ = std::async(std::launch::async, [s, prn, centre, pilot = d.pilot, data = d.data, ns = d.noise_sig, np = d.noise_prn]() {
+        pre_builds++;
+        pf_.start(key, [s, prn, centre, pilot = d.pilot, data = d.data, ns = d.noise_sig, np = d.noise_prn]() {
             std::vector<std::shared_ptr<const Replica>> v;
             // (the search's: centred, each component; the channel's: at its centre; the noise
             // correlator's - a signal's first channel built it in line, 55-60 ms for L1C / B1C)
@@ -4140,13 +4222,8 @@ bool Receiver::prefetch(const Target& t) {
             if (v.front() && (!v.back() || v.back()->size() != v.front()->size())) v.push_back(get_replica(s, 0, false));
             return v;
         });
-        pre_on_ = true;
-        return false;
     }
-    if (pre_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
-    pre_reps_ = pre_.get();
-    pre_on_ = false;
-    return true;
+    return false;
 }
 
 bool Receiver::run_job() {

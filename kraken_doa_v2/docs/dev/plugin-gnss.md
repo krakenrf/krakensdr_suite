@@ -472,10 +472,22 @@ to the other files in this folder (index: `README.md` here, or the table in
   "acquisition: a search in slices = the search"); `Receiver::acq_slice`
   gives a search at most ACQ_SLICE_CAP 40 ms of CPU per step from a bucket
   filled at acq_rate 0.6 x the input's time, and `prefetch` builds the next
-  job's replicas (search, centred, noise) on a std::async thread before it
+  job's replicas (search, centred, noise) on one long-lived thread at nice 19
+  (`Prefetcher`, results polled, never joined on the sample path) before it
   begins (replica.cpp builds outside its lock) - all only with real-time
   input (`acq_async` = Host::realtime(): an offline run searches each job
-  whole in one call, its results independent of timing). Measured live
+  whole in one call, its results independent of timing). The bucket's
+  rate is the governor's (every window: the room the tracking leaves under
+  GOV_HIGH - GOV_ROOM, 0.1-0.6 of the input's time; 0 while the searches
+  are stopped), and the governor's stop (acq_budget 0) holds a search in
+  slices at once (dropped if its block is over 2.5 s old when the searches
+  come back). First shipped with a fixed 0.6 and no hold: a Pi search of
+  0.4-0.9 s became tracking + 0.6 of load over several windows, and went on
+  through "searches 0 %" - the High rule and the cut read it as the
+  tracking's and released satellites of the fix (the Pi settled with no
+  load: 17 in-fix releases in 6 minutes on c99c241a, 0 on 8e2ce2fe; the
+  releases with no CPU event before them; Galileo's quoted cost 45-103 ms
+  per s). Measured live
   pace (1200 s, GNSS_SLOW_MS=40): 0 dropped, acquisition steps over 40 ms
   at 42-44 ms, the worst 64 ms at the 2.8 s cold start; before the noise
   replica's prefetch 85 ms (start_channel built an L1C / B1C noise replica,
