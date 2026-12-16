@@ -15,11 +15,15 @@
 //      + heading error) and normalised.
 //   2. Gate: frames are combined (geometric mean of their probabilities = the
 //      repeated views of one bearing multiply, tempered to one record) over a
-//      window that closes
-//      when the vehicle has moved far enough for the bearing to the
-//      transmitter to change by about the bearing noise (R * tan(sigma),
-//      15-60 m). One Record per window: parking adds nothing, a slow crawl
-//      adds little, and the records are close to independent.
+//      window that closes (GateCfg::mode)
+//      - DISTANCE (the default; driving): when the vehicle has moved far
+//        enough for the bearing to the transmitter to change by about the
+//        bearing noise (R * tan(sigma), 15-60 m), or a fixed distance. One
+//        Record per window: parking adds nothing, a slow crawl adds little,
+//        and the records are close to independent.
+//      - TIME (a fixed station, or one parked with a compass): period_s
+//        after its first frame - one Record per period with frames; frames
+//        farther than the distance gate from the first one are left out.
 //   3. Grid: every record adds alpha * log((1 - eps) * p(bearing to cell) *
 //      BINS + eps) to every cell (log-likelihood ratio against "no
 //      information"; eps = outlier / multipath floor), bearing = exact great

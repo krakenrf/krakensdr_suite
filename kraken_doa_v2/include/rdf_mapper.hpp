@@ -1,8 +1,9 @@
 #pragma once
 
 // Mobile direction finding on the 🗺 Map (coherent mode): each VFO's DoA lobe
-// drawn at the station, and - while driving - a heat map of where the
-// transmitter is (rdf_engine.hpp has the algorithm).
+// drawn at the station, and - while driving, or at a fixed station with the
+// time gate - a heat map of where the transmitter is (rdf_engine.hpp has the
+// algorithm).
 //
 // Sampler thread (10 Hz): records the station's GPS track (position,
 // heading, speed - stamped with the local receive time minus FIX_LATENCY),
@@ -10,9 +11,13 @@
 // pairs it with the position + heading interpolated to the frame's time
 // (stamp - FRAME_LAG), rejects it while the heading is unusable (no fix /
 // GPS course below MIN_SPEED / turning faster than the yaw limit / noise-
-// source calibration), rotates it to true north (rdf::north_lobe, blurred by
-// the bearing uncertainty of that heading source) and feeds the VFO's
-// distance gate. Engine thread: adds the gated records to the VFO's
+// source calibration; a static location in distance mode), rotates it to
+// true north (rdf::north_lobe, blurred by the bearing uncertainty of that
+// heading source) and feeds the VFO's gate - distance (driving) or time (a
+// fixed station: the static location and its heading, or a GPS with a
+// compass standing still). In time mode the sampler also polls every map's
+// gate so a window closes on time without further frames: GATE_LATE_* after
+// its period ends (frame time). Engine thread: adds the gated records to the VFO's
 // rdf::Solver and prepares the grid messages. A VFO's map starts over when
 // its frequency changes by more than RETUNE_RESET_HZ (another signal).
 // Records are saved (rdf_session.bin, cwd) every 30 s and at shutdown and
@@ -32,8 +37,12 @@
 // tuner gain of the moment - "lvl" in the status.
 //
 // Settings (persisted): RDF:0|1 (collect, default on), RDF_RANGE_KM:1-50
-// (half-width of the coarse grid, default 10). RDF_RESET:<vfo|-1>[:<talker>],
-// GET_RDF (the next grid push carries every VFO / talker).
+// (half-width of the coarse grid, default 10), RDF_GATE:distance|time (what
+// closes a record's window, default distance), RDF_GATE_M:0|5-1000 (the
+// distance; 0 = automatic 15-60 m, the default), RDF_GATE_S:1-3600 (the
+// period, default 10). A change of the gate starts every open window over
+// (the records taken stay). RDF_RESET:<vfo|-1>[:<talker>], GET_RDF (the next
+// grid push carries every VFO / talker).
 
 #include <cstdint>
 #include <string>

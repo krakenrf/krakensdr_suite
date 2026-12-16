@@ -1028,12 +1028,13 @@ the station heading) + bearing on the 🗺 Map, and while driving a heat map
 of the transmitter's position: `kraken_doa_v2/src/rdf_engine.cpp` (the
 algorithm - an improved version of the KrakenSDR Android app's grid; offline
 comparison `tools/rdf_sim.cpp`) + `src/rdf_mapper.cpp` (GPS track, MUSIC
-frames time-aligned to it, distance gate, per-VFO solver, rdf_session.bin).
+frames time-aligned to it, record gate - distance or time -, per-VFO solver, rdf_session.bin).
 The heat map's grids are windows that SLIDE cell by cell (the coarse one
 with the vehicle, the fine one with the estimate) - no ~7 km re-centring
 jump near the edge any more (2026-10-21); `rdf_grid` carries each window's
 centre / half-width / rotation, drawn by the page's `rdfGridDraw`.
-`RDF:0|1`, `RDF_RANGE_KM:1-50` (persisted), `RDF_RESET:<vfo|-1>[:<talker>]`, `GET_RDF`;
+`RDF:0|1`, `RDF_RANGE_KM:1-50`, `RDF_GATE:distance|time`, `RDF_GATE_M:0|5-1000`,
+`RDF_GATE_S:1-3600` (persisted; *mobile-df.md* *Record gate*), `RDF_RESET:<vfo|-1>[:<talker>]`, `GET_RDF`;
 pushes `{"rdf":..}` 2 Hz + `{"rdf_grid":..}` per changed VFO / talker. Right pane
 tab "⊞ Both" shows the MUSIC DoA plots and the map at once
 

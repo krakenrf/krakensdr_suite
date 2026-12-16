@@ -571,7 +571,11 @@ Direction finding needs Coherent mode.
   15-60 m of driving and builds a heat map with the most likely position
   and its 95 % ellipse. It needs the station's position and heading
   (Station Information → GPS, through gpsd), and the array's ANT0 must face
-  the front of the vehicle.
+  the front of the vehicle. The DF panel's **Bearing every** sets what
+  closes one bearing: a **distance** (empty = automatic, 15-60 m; or 5-1000
+  m) for driving, or a **time** (1-3600 s) for a fixed station - a static
+  location with its heading, or a GPS with a compass standing still. A
+  fixed station's heat map shows the direction (a wedge), not a position.
 - **Drive mode.** For direction finding from a vehicle: the **Drive**
   button at the foot of the rail (on a phone: in the sidebar's Panels box),
   or the page's address with `#drive` at the end - bookmark it on the
