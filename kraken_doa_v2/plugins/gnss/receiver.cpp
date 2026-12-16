@@ -29,6 +29,16 @@ constexpr double SECOND_MAIN_BOC_DB = 4;   // ... + this for a BOC code (its pea
 constexpr double SECOND_MAIN_MIN = 30; // ... and at least this (dB-Hz)
 constexpr double SIDE_EVERY_MS = 20;   // ... checked this often (every epoch while one is above)
 constexpr double SIDE_GUARD_MS = 50;   // BOC: a side correlator above the prompt this long = on a side peak
+// ... or its power summed over SIDE_SUM_N checked epochs over SIDE_SUM_RATIO x the prompt's (the
+// channel's C/N0 at least SIDE_SUM_CN0 - a side peak reads ~6 dB under the signal; noise alone 1:1);
+// GNSS_SIDE_SUM=0: the run alone (as before)
+constexpr int SIDE_SUM_N = 40;
+constexpr double SIDE_SUM_RATIO = 1.6, SIDE_SUM_CN0 = 27;
+constexpr double SIDE_MIN_CN0 = 20;   // ... the run's rule: its channel's C/N0 at least this
+bool side_sum_on() {
+    static const bool on = !(getenv("GNSS_SIDE_SUM") && std::string(getenv("GNSS_SIDE_SUM")) == "0");
+    return on;
+}
 constexpr double FDMA_KEY_S = 7200;    // a channel k's satellite (a decoder named it) is assumed on it this long
 constexpr int SEC_TEST_EP = 50;        // the secondary code is tested every this many epochs
 constexpr double SEC_SYNC_M = 0.6;     // ... found: this share of the prompts' magnitudes fits one phase ...
@@ -1784,9 +1794,39 @@ void Receiver::loops(Channel& c, double T) {
             if (ve > p && ve >= vl) c.side_n = std::max(0, c.side_n) + 1;
             else if (vl > p) c.side_n = std::min(0, c.side_n) - 1;
             else c.side_n = 0;
-            if (std::abs(c.side_n) * c.pms >= SIDE_GUARD_MS) {
-                c.t_epoch += (c.side_n > 0 ? -1 : 1) * c.rep_loop->side_peak() * FS / c.code_rate;
+            // (the sums: each checked epoch's powers - on a side peak the main peak's correlator holds
+            // ~4x the prompt's power, on the main peak the side correlators ~1/4, noise alone 1; a run of
+            // SIDE_GUARD_MS needs 50 wins in a row at 1 ms epochs, ~0.8^50 at 35 dB-Hz: QZSS J04's L1C/B
+            // sat 142-172 m off for minutes, RAIM objecting)
+            // (neither under SIDE_MIN_CN0: an untold calibration burst - noise in every correlator,
+            // C/N0 -4 dB-Hz - gave C37 a run of 5 and a jump there and back)
+            int jump = 0;
+            if (std::abs(c.side_n) * c.pms >= SIDE_GUARD_MS && c.cn0 >= SIDE_MIN_CN0) jump = c.side_n > 0 ? 1 : -1;
+            if (side_sum_on() && ve + vl > 0) {
+                c.sp_p += p * p;
+                c.sp_e += ve * ve;
+                c.sp_l += vl * vl;
+                if (++c.sp_n >= SIDE_SUM_N) {
+                    static const bool sd_trace = getenv("GNSS_SIDE_TRACE") != nullptr;
+                    if (sd_trace)
+                        fprintf(stderr, "SIDE %.3f %s e/p %.2f l/p %.2f cn0 %.1f\n", static_cast<double>(end_) / FS, sat_name(c.key).c_str(),
+                                c.sp_e / std::max(1e-30, c.sp_p), c.sp_l / std::max(1e-30, c.sp_p), c.cn0);
+                    if (!jump && c.cn0 >= SIDE_SUM_CN0 && c.sp_p > 0) {
+                        // (and over the other side correlator - it sits a chip from the main peak, where
+                        // BOC(1,1) has none: an untold calibration burst lifted all three alike and C37
+                        // jumped there and back twice)
+                        if (c.sp_e > SIDE_SUM_RATIO * c.sp_p && c.sp_e > SIDE_SUM_RATIO * c.sp_l) jump = 1;
+                        else if (c.sp_l > SIDE_SUM_RATIO * c.sp_p && c.sp_l > SIDE_SUM_RATIO * c.sp_e) jump = -1;
+                    }
+                    c.sp_p = c.sp_e = c.sp_l = 0;
+                    c.sp_n = 0;
+                }
+            }
+            if (jump) {
+                c.t_epoch += -jump * c.rep_loop->side_peak() * FS / c.code_rate;
                 c.side_n = 0;
+                c.sp_p = c.sp_e = c.sp_l = 0;
+                c.sp_n = 0;
                 ctx.log.push_back(sat_name(c.key) + std::string(": off a BOC side peak"));
             }
         }
@@ -2036,6 +2076,11 @@ bool Receiver::start_channel(const AcqResult& r, const Target& t) {
     const double target = static_cast<double>(end_) - 2.0 * period_samples(d);
     const double k = std::max(0.0, std::floor((target - first) / Ls));
     c.t_epoch = first + k * Ls;
+    // (GNSS_SIDE_START=+-1, a test: a BOC channel started on its early / late side peak - the
+    // side-peak guard's time to take it off)
+    static const int side_start = getenv("GNSS_SIDE_START") ? atoi(getenv("GNSS_SIDE_START")) : 0;
+    if (side_start && d.mod == Mod::BOC11 && c.rep_loop && c.rep_loop->side_peak() > 0)
+        c.t_epoch += (side_start > 0 ? 1 : -1) * c.rep_loop->side_peak() * FS / c.code_rate;
     // the carrier refined first where the search's bins are wider than the pull-in's
     // two-quadrant FLL holds: a 4 / 10 ms band-limited code (bins 1 / 2T apart, the
     // FLL +-1 / 4T), a 1 ms code with short symbols (500 Hz bins, +-250 Hz: SBAS /

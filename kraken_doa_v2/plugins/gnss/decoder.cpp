@@ -2086,6 +2086,10 @@ private:
             host.table_row(id, {id + (sb ? " (SBAS)" : ""), state, fmt("%.1f", c.cn0), fmt("%+.0f", c.doppler()), az, el, data,
                                 q && q->used ? fmt("%+.1f", q->resid) : "", checks});
             trace_row(id, state, c.cn0, data);
+            // (GNSS_RES_TRACE=1, a test: each measurement's residual per fix - a BOC side peak is
+            // +-146.5 m, half a chip)
+            static const bool res_trace = getenv("GNSS_RES_TRACE") != nullptr;
+            if (res_trace && q) fprintf(stderr, "RES %.1f %s %+.1f %d %.1f\n", now(), id.c_str(), q->resid, q->used ? 1 : 0, c.cn0);
             std::vector<std::pair<std::string, std::string>> det;
             if (c.sys() == gnss::Sys::GPS && c.sig == gnss::Sig::GPS_CA) det.push_back({"PRN", std::to_string(c.prn) + " (GPS)"});
             else if (sb) det.push_back({"PRN", std::to_string(c.prn) + " (SBAS geostationary)"});

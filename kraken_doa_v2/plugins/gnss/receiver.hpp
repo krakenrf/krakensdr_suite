@@ -165,6 +165,10 @@ struct Channel {
     double dll_g = 0;              // band-limited: the E-L discriminator's gain (replica.hpp)
     double dll_d = 0;              // its E / L offset, chips
     int side_n = 0;                // BOC side-peak guard: consecutive epochs a side correlator beat the prompt (+ early, - late)
+    // ... and its sums: the side correlators' and the prompt's power over SIDE_SUM_N checked epochs
+    // (the run of consecutive wins never came at 1 ms epochs - QZSS L1C/B)
+    double sp_p = 0, sp_e = 0, sp_l = 0;
+    int sp_n = 0;
     // per-signal counts (epochs) - for a 1 ms signal the GPS numbers
     int cn0_ep = 100;              // epochs per C/N0 estimate (100 ms)
     double cn0_off = 30;           // 10 log10 (1 / period) (+ the loops' component's power share)

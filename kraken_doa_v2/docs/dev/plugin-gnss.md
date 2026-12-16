@@ -466,7 +466,29 @@ to the other files in this folder (index: `README.md` here, or the table in
   0 SBAS". BOC side-peak
   correlators (VE / VL) run every SIDE_EVERY_MS 20 ms of signal, every epoch
   while side_n != 0 (E1 31.5 -> 25.0, B1C 39 -> 34 ms per s; the 200 s
-  capture's trace and log unchanged). Doppler bound: xcorr_suspect() first
+  capture's trace and log unchanged). **Side-peak sums (2026-12-16)**: the
+  run rule (|side_n| x pms >= SIDE_GUARD_MS 50 ms of wins in a row) needs 50
+  single-epoch wins at QZSS L1C/B's 1 ms epochs (13 at E1's 4 ms, 5 at
+  B1C's 10 ms) - ~0.8^50 at 35 dB-Hz: the Pi's J04 (QZS-1R, L1C/B) sat
+  +142..+172 m off the fix for 20 frames after the 902 s calibration burst
+  and again at 1180 s, RAIM objecting. Now also each checked epoch's powers
+  are summed over SIDE_SUM_N 40 checks (0.8 s at the 20 ms check): a side
+  correlator over SIDE_SUM_RATIO 1.6 x the prompt AND x the other side
+  correlator (on a side peak the main peak's correlator holds ~4x the
+  prompt, the other one - a chip from the main peak, where BOC(1,1) has
+  none - less; an untold burst lifts all three alike: with the prompt test
+  alone C37 jumped there and back at 600 / 900 s), at C/N0 >= 27; the run
+  rule only at C/N0 >= SIDE_MIN_CN0 20 (a burst reads -4 dB-Hz).
+  `GNSS_SIDE_START=+-1` starts every BOC channel on its early / late side
+  peak, `GNSS_SIDE_SUM=0` the run rule alone, `GNSS_SIDE_TRACE` the sums,
+  `GNSS_RES_TRACE` each fix's residuals. Started on a side peak: the roof's
+  45 s capture E07 E08 E14 E27 E30 C13 off in 0.05-0.15 s (both rules
+  alike); the QZSS sky with J04's L1C/B at 35 dB-Hz: off in 0.65 s - with
+  the run rule alone never (+191 m for 80 s, left out of the fix). On the
+  key-window capture (with `--cal`) and the 20-minute one no residual
+  within 116-176 m for over 3 s before or after (the desktop never held a
+  side peak there: the Pi's J04 case is its slower, 1 ms one); fix 14 / 13
+  and HDOP at 300-1200 s the same, DSM-PKR verified at 622 s either way. Doppler bound: xcorr_suspect() first
   asks doppler_plausible(found - f_off, clock_hz, carrier, sys) - |found +
   clock_hz x carrier / L1| <= DOP_MEO_HZ 5500 / DOP_GEO_HZ 600 (SBAS) x
   carrier / L1, anything while clock_hz is NAN; self-test "Doppler bound"
