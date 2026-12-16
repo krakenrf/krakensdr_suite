@@ -1581,7 +1581,11 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
   is centred near 180°, not on a world view centred on 0° (the page's
   map shows any longitude in its middle). The keyboard focus goes to the
   pick's Clear button (the result list is gone), after Clear to the place
-  box, after Download to the run's Pause.
+  box, after Download to the run's Pause - each only if the focus is still
+  where the click left it (that control, or nothing once its row was made
+  again): the receiver's answer to Download can come seconds later, and a
+  user who has moved on - typing the next place - keeps the focus (round 2:
+  Enter in the place box paused the run).
 - A place whose outer rings are more than 250 km apart (bounding boxes)
   lists its **parts**, largest first, each with its area (spherical, km²)
   and a tick; parts under 100 km² (and past the 8th) are ONE row "n small
@@ -1606,10 +1610,12 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
 - The run is the raster run's panel ("Downloading: name", progress,
   Pause / Resume / Cancel, Resume after a reload). A saved vector area's
   row says "map of <date>"; an unfinished one has Resume. The file at the
-  source changed during the run (a 206 naming another ETag or total, or a
-  412): paused, "The map file at the source changed while this page read
-  it - Resume downloads the rest from the changed file (the tiles saved so
-  far stay)" - Resume opens the file again. (One area can then hold tiles
+  source changed during the run (a 206 with another file identity - 12.4 -
+  or a 412): paused, "The map file at the source changed while this page
+  read it - Resume downloads the rest from the changed file (the tiles saved
+  so far stay)". Everything the page and its worker kept of the old file
+  goes at that moment; Resume opens the file again and plans from the
+  changed file's own tile indexes, also without a reload. (One area can then hold tiles
   of two versions of a dated file; a dated file is not expected to change,
   and its date stays the area's.) After a reload of the tab while paused,
   its own area offers Resume at once: the tab keeps, with its `who`, when
@@ -1694,7 +1700,9 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   sorted by level / row / column, handed back as two typed arrays - the
   page looks a block up by halving, `ovBlockTab`, no Map of 262,144
   objects on its thread), `idx` (a block's tile index, exactly n × 12
-  bytes, kept in the worker: LRU 96 MB, keyed by file + ETag + block),
+  bytes, kept in the worker: LRU 96 MB, keyed by the file's identity -
+  address, total, ETag, 12.4 - and the block), `forget` (a changed file's
+  tile indexes dropped),
   `size` (present tiles and bytes in rectangles), `plan` (from the
   receiver's bits: no-tile marks, tiles set aside, the ranges), `tiles`
   (unpack, check, gzip - in pieces, below), `cells`, and for the place
@@ -1731,13 +1739,21 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   bytes a block index, n × 12 a tile index). A 1 GB bomb (a few kB packed)
   is refused in 7.8 s here, in the worker (a bomb ties up the worker, not
   the page's thread). One 100 MiB bomb of the reviewer's: 0.5 s. **Tiles
-  refused in a row**: 16 tiles the decoder refuses (they do not unpack
-  within the limit, or are not vector tiles) with no good tile between
-  stop the run, "The map file at the source is damaged or not one this
-  page can read: 16 tiles in a row could not be unpacked" - a file of
-  bombs is not ground through (s10 rowbomb: stopped after 5.6 s; the
-  mutant without the rule ran on past 150 s). Gzip (precompression 1)
-  through `DecompressionStream`, counted per chunk.
+  refused**: 16 tiles the decoder refuses (they do not unpack within the
+  limit, or are not vector tiles) with no good tile between, or 32 in one
+  run (`OV_BAD_RUN`) however they are spread, stop the run "The map file
+  at the source is damaged or not one this page can read: 16 tiles in a
+  row could not be unpacked" / "... 32 of its tiles could not be
+  unpacked". The cap is small on purpose: the real file gives none (s9's
+  real run: 18 tiles, none set aside; the stand-ins' fixtures none), and a
+  writer that makes a broken tile makes many. Before round 2 a file of 15
+  bombs to each good tile was ground through (the reviewer's q_alt2: 675
+  bombs in 298 s, then "Resume tries them again" did it again; a whole
+  block would be hours). A file found damaged is remembered for the tab's
+  session by its identity (12.4): a Resume of its area stops at once with
+  the same sentence; a changed file is another identity; after a reload
+  one more try, bounded the same way. Gzip (precompression 1) through
+  `DecompressionStream`, counted per chunk.
 - **A tile is checked** to be a vector tile at its top level (only field 3
   - layers - length-delimited, exactly filling it) and gzip'd
   (`CompressionStream`); over `max_tile_bytes` gzip'd: set aside "too
@@ -1796,22 +1812,36 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   points but copying the rings to the worker. The geocoder's answer is
   parsed there (`geo`); the parts (`parts`), the cells (`cells`) and the
   outline drawn (`outline`) too. The outline is drawn from levels of
-  detail: level z (z = 0, 2, 4 ... 18) is each ring thinned by distance
-  (half a pixel at zoom z, 1 / 2^(z+9) of the world) and then by
-  Douglas-Peucker within a pixel at zoom z (a point stays only if the line
-  without it would be more than that off) - a smooth wiggle keeps few
-  points, where distance thinning alone kept about one a pixel along it
-  (8,800 segments a frame for the reviewer's 40-lobed star, 60 - 110 ms a
-  draw). Douglas-Peucker's work is capped (3 × 10^7 point visits a
-  level; past it the distance thinning alone), so a crafted ring cannot
-  tie the worker up. The levels end - the next being every point - once
-  one keeps half the points or they hold 3 × the outline's together (at
-  most ~4 × the full outline in memory). A frame draws the first level
-  with z >= the map's zoom (`ovLod`: within a pixel), consecutive segments
-  stroked as one polyline (`ovStrokeSegs`: a path of thousands of
-  2-point pieces strokes several times slower). The cells are still
-  worked out from the whole outline accepted (at most 5,000 rings,
-  200,000 points).
+  detail. The rings are walked as `offCellsLib` walks them (12.2: each
+  next longitude the one nearest the previous, except an edge with both
+  ends exactly on ±180), the closing edge too: it goes to the copy of the
+  first point nearest the last one (before round 2 it went back across
+  the map - a ring around a pole got a line across the world, the
+  whole-world box a line). Level z (z = 0, 2, 4 ... 18, t = 1 / 2^(z+8) of
+  the world: a pixel at zoom z) is each ring thinned by distance (t / 2 on
+  each axis) and then by Douglas-Peucker within t (a point stays only if
+  the line without it would be more than t off) - a smooth wiggle keeps
+  few points, where distance thinning alone kept about one a pixel along
+  it (8,800 segments a frame for the reviewer's 40-lobed star, 60 - 110 ms
+  a draw). **The bound**: every point of the ring lies within (1 +
+  1/√2) t of the level's line (t from Douglas-Peucker, t/√2 from the
+  thinning), and every point of the line within the same of the ring (a
+  kept edge joins two points of the ring, and the ring between them stays
+  within that band) - under 1.71 px at the zooms the level is drawn for
+  (z - 2 .. z, `ovLod`). Douglas-Peucker's work is capped (3 × 10^7 point
+  visits a level; past it the distance thinning alone, within t/√2), so a
+  crafted ring cannot tie the worker up. The levels end once one keeps
+  half the points, or they hold 3 × the outline's together (at most ~4 ×
+  the full outline in memory), or at z 18; a level that keeps 90 % is not
+  made. **The last level (z 99) is always the whole ring**, every point
+  and edge, drawn past the levels' zooms (before round 2, a level that
+  kept 90 % was labelled the last and dropped points: 4 of 300 random
+  town-sized outlines had a real point 210 - 3,709 px off the line drawn
+  at zoom 16 - s12 below). A frame draws the first level with z >= the
+  map's zoom, consecutive segments stroked as one polyline
+  (`ovStrokeSegs`: a path of thousands of 2-point pieces strokes several
+  times slower). The cells are still worked out from the whole outline
+  accepted (at most 5,000 rings, 200,000 points).
   Measured (b2_geo_draw: a 40-lobed star of 5,000 / 20,000 / 60,000 /
   199,000 points; long tasks > 50 ms at the pick, 3 s idle and a 3 s drag
   of the map; load 19 - 26): none at any size (before: 57 ms / 544 /
@@ -1834,18 +1864,50 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   CORS-safelisted request, no preflight - s2 / s3 / s7 / s10 count zero
   OPTIONS in the stand-in's log; with `If-Match` the real host saw 33
   OPTIONS for 34 ranges); a stall timer (30 s without a byte) and a total
-  limit: 30 s + the size asked at 16 kB/s (`ovT.rate`) - a source that
-  drips a byte now and then ends as "sends too slowly" (a glob failure:
-  the wait, 5 in a row pause); the body read with a reader, never more
+  limit: 30 s + the size asked at 16 kB/s (`ovT.rate`) - a glob failure
+  (the wait, 5 in a row pause) whose sentence says what came: no answer
+  at all, "did not answer within 30 s"; an answer and then nothing for at
+  least half the stall time, "stopped answering (nothing for N s)" (said
+  "sends too slowly" before round 2: for a small range the total limit is
+  about the stall time, and which timer was nearer chose the words); bytes
+  that kept coming, "sends too slowly (less than 16 kB/s)" - a source that
+  drips a byte now and then. The body read with a reader, never more
   than asked for (a range: exactly its length, else "did not arrive
   whole").
-- **Every 206 is checked** against the file as opened: its `ETag` and the
-  total in its `Content-Range` must be the same (a missing ETag where the
-  file had one counts as another); else its body is cancelled unread and
-  the run pauses with the "changed" sentence of 12.1 (`ovFiles` emptied:
-  Resume opens the file again). A 412 means the same. In a pick the
-  sentence is "... pick again". s7's etag rule wraps `ovGet` and finds no
-  answer with another ETag handed on; its mutant (no check) is caught.
+- **A file's identity** (`ovTag`, `ovSame`, `F.id`) is its total (the
+  `Content-Range` total) and its ETag when the page can read one (the
+  host sends it and exposes it to CORS). The rules (round 2):
+  (a) the weak and strong forms of a tag are the same tag (`W/"x"` =
+  `"x"`; a host or a cache in between may weaken a tag of the same bytes);
+  (b) a file opened with a readable tag and a later 206 without one: the
+  total alone decides - the same total is the same file. Chosen over
+  "changed" because a host that tags only some answers (the header range
+  but not the rest, or the other way round) would otherwise pause the run
+  at every Resume and never finish; the price is (d)'s, for those answers
+  only; (c) a file opened without a readable tag (later 206s carry one):
+  the total alone (before round 2 every pick was refused "changed ... pick
+  again"); (d) no readable tag at all: the total is the only check - **a
+  replaced file of exactly the same length is then not noticed**, its
+  tiles are read with the old file's tile indexes. download.versatiles.org
+  sends a strong ETag and exposes it, so this is the fallback for other
+  hosts. Tags are compared only when both answers have one.
+- **Everything kept of a file is keyed by its identity**: the page's open
+  files (`ovFiles`, reused only by `ovSame`), the sizes, the worker's tile
+  indexes (`F.id` + block, never the address and tag alone). Before round
+  2 the tile indexes were keyed by address + ETag: a file replaced by one
+  of another total but the same (or no readable) tag was opened again on
+  Resume and planned with the OLD file's offsets - "16 tiles in a row
+  could not be unpacked", or, where the old offsets hold valid tiles of
+  other places in the new file, those stored under the wrong coordinates
+  with no message (s13 s9 - s11 make that file).
+- **Every 206 is checked** against the file as opened (`ovSame`); else its
+  body is cancelled unread, and the run pauses with the "changed"
+  sentence of 12.1. At that moment `ovFiles` is emptied and the worker
+  drops the file's tile indexes (`forget`; with the identity in the keys
+  this frees memory - a stale index could not be found anyway). Resume
+  opens the file again. A 412 means the same. In a pick the sentence is
+  "... pick again". s7's etag rule wraps `ovGet` and finds no answer with
+  another ETag handed on; its mutant (no check) is caught.
 - Its other failures: a redirect, a Range answered 200 (refused before
   its body is read: the whole planet is 66 GB), no readable
   Content-Range, the gate -> stop with
@@ -1876,8 +1938,8 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   bytes, each entry inside the file and its level, no block twice), the
   metadata's `vector_layers` (at most 65,536 UTF-8 bytes as
   `{"vector_layers": ...}` - bytes, as the receiver counts: the set's
-  `json`). Kept for the session by URL; a run asks the header again (its
-  206 checked: a changed file pauses).
+  `json`; s10 meta). Kept for the session by URL; a run asks the header
+  again and reuses the file only if its identity is the same.
 - **Errors have their sentence**: an exception that is not one of
   `ovGet`'s (a script error on a file's bytes) becomes "damaged (...)" in
   `ovSrc`; `ovFailed` never reads a missing text. A catalog entry whose
@@ -1992,6 +2054,46 @@ for suites that script the receiver's refusals.
   `find` waits for its own search (after Clear the last list is shown);
   d_bombs cancels while a tiles job of bombs is in the worker (the run
   stops itself otherwise) and times from Cancel.
+- Round 2 (each stage fails on the page of round 1, 0e5d57d1, and passes
+  after; each fix has a mutant that undoes it, caught; logs `PD/v4/out_r2*`,
+  `PD/out/s12_*`):
+  - s12_outline (node, the page's own worker text; 613 outlines: the
+    reviewer's canned and polar ones, its 300 random town-sized polygons,
+    200 wiggly stars and thin shapes of 200 - 6,000 points, 100 rings
+    across 180; 3,235 levels): the last level is the whole ring, every
+    point and edge; every ring point within 1.71 px of each level's line at
+    its deepest zoom (worst 1.53 px) and every point of the line within
+    1.71 px of the ring (worst 1.24 px); the whole ring has no edge across
+    the map but one given on ±180. Mutants: the 90 % level as the last,
+    the old closing edge, Douglas-Peucker within 2 t.
+  - s13_etag (the reviewer's o_etag with rules for every case): a changed
+    file with another ETag, the same ETag, no ETag, an ETag not exposed
+    (s1 - s4: paused, Resume without a reload completes from the new file;
+    s2 - s4 stopped "16 tiles in a row" before); weak = strong (s6); a tag
+    that disappears or comes on the header only (s7, s7b: no pause); the
+    header without a tag (s8: the pick offered - refused before); **s9 -
+    s11, the serious variant**: `PD/v4/t/mkperm.py` makes P1 and P2 with
+    the same tile bytes at the same offsets but P2's tile indexes naming
+    other places' tiles (and 4 kB more: another total) - with the same
+    ETag, no ETag, an unexposed one the round-1 page completed the area
+    with 29 tiles of P1's bytes under places where P2 has others, no
+    message; now every tile stored after the change is P2's own. The
+    reviewer's o2_etag_stale passes (its last step needed a harness fix:
+    the first Resume completes). Mutants: keys by address + ETag without
+    `forget`, weak not stripped, rule (b) as "changed", rule (c) refused.
+  - s14_alt (the reviewer's 15 bombs + 1 good tile over a z14 block):
+    stopped "damaged: 32 of its tiles could not be unpacked" in 39 s (load
+    91), a Resume in the tab stops at once with the same sentence, after a
+    reload one more try stopped the same way (42 s); before: 675 bombs in
+    298 s, then paused "Resume tries them again". Mutants: no cap, no
+    memory of the damaged file.
+  - s15_wording (`ovT.stall` 4 s): headers then nothing -> "stopped
+    answering (nothing for 4 s)" (round 1: "did not answer within 4 s" in
+    this stage; "sends too slowly" for the reviewer's); no answer -> "did not
+    answer within 4 s"; 8 kB/s -> "sends too slowly". Mutant: the old words.
+  - s_misc2 m2 (focus: the place box keeps it when the receiver answers,
+    Enter there does not pause the run; mutant: no guard) and m1 (the
+    reviewer's Droptown / Dropcity at zoom 16: every point on the line).
 - The raster suites of section 8 (copied and re-pointed to this page and
   the TEST receiver): all pass but t0's "older receiver" check, which
   needs main's receiver without offline maps (not built here). s5_e2e's
