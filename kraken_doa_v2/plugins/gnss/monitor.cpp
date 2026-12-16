@@ -86,6 +86,39 @@ constexpr double GAIN_SLOW_S = 20;
 constexpr double GAIN_SLOW_REF_S = 10;
 constexpr int GAIN_SLOW_N = 6;
 constexpr double GAIN_SLOW_CONFIRM_DB = 1.5;
+// A gain change multiplies the input by a constant: it moves the power and no statistic of the
+// samples' shape. So a power step is learned as the gain only while every shape statistic of the
+// run's windows stays where the SHAPE_REF windows before the run had it (their median): the
+// envelope's periodic line (over ENV_LINE in any window - pulses, a sweep), the spectral flatness
+// (under theirs by FLAT_SHAPE in any window - a comb, a narrow signal), and over the windows after
+// the run's first (the step's own) the kurtosis (the median over theirs by KURT_SHAPE - bursts) and
+// the 100 us blocks' mean-over-median power (by DUTY_SHAPE dB - a duty cycle), or by SHAPE_IQR x
+// their own scatter (interquartile) where that is more - a floor of bursts reads them a window at
+// a time (monitor_test's harshest: kurtosis 2-9, its gain steps' medians up to 1.5 x it). One moved:
+// interference, whatever the C/N0 says (a duty-cycled or narrow jammer costs the satellites
+// unevenly, not in proportion to the band's mean power: the pulsed J/N +10 dB scene's 6 signals lost
+// 2-5 dB and one 24 - their median called it the gain). The gain needs SHAPE_N windows; fewer than
+// SHAPE_REF_N before the run prove nothing. Measured (GNSS_MON_TRACE, tools: shapedist2.py): the
+// 20-minute roof tap at every window, 3 windows against the 40 before - kurtosis <= +0.68, flatness
+// <= 0.004 under, mean-over-median <= +1.58 dB, line <= 38 (the kurtosis' interquartile of 40 windows 0.08,
+// at most 0.74: the fixed limits rule there); the 200 s tap with real gain steps +1..+15 dB (stepcap.py) the same or
+// less; the generator's pulsed jammer at J/N +10 dB: line 16 000, flatness 0.135 (before 0.996),
+// kurtosis 4.47 (2.0)
+constexpr double FLAT_SHAPE = 0.05;
+constexpr double KURT_SHAPE = 1.5;
+// ... and the run's every window over the floor's lower quartile (by KURT_LOW, or SHAPE_IQR x the
+// lower half's scatter, median - lower quartile): the floor's bursts come and go - some window of a
+// gain step's run is as clean as the floor's quiet ones - a burst jammer's stay (monitor_test's random
+// bursts at 10-30 % duty on a floor of 2-3 bursts / s: the run's median within the floor's
+// interquartile, every window +1.3..+3 over its lower quartile). Measured (tools: shapelow.py, 3
+// windows against the 40 before, at every window): the key-window tap (1100 s) p99 +0.41, max +0.80
+// (110-113 s: the floor's own bursts for 3 s, mean-over-median +1 dB), the 200 s tap max +0.37
+constexpr double KURT_LOW = 1.0;
+constexpr double DUTY_SHAPE = 3;
+constexpr double SHAPE_IQR = 2;
+constexpr int SHAPE_N = 3;
+constexpr size_t SHAPE_REF = 40;
+constexpr size_t SHAPE_REF_N = 8;
 
 }  // namespace monitor_impl
 }  // namespace
@@ -123,6 +156,7 @@ void Monitor::reset() {
     last_kind_.clear();
     jam_told_ = false;
     kurt_floor_ = -1;
+    shape_ref_.clear();
     start_n_ = kind_n_ = 0;
     sky_.clear();
     run_t0_ = -1;
@@ -675,8 +709,17 @@ void Monitor::evaluate() {
     if (start_n_ == 1) {
         run_t0_ = t_now_ - EVAL_S;
         run_pm_.clear();
+        run_shape_.clear();
     }
-    if (start_n_ > 0) run_pm_.push_back(Pm);
+    // (the window's shape: the run's, or the reference's - GAIN_SHAPE)
+    const Shape shp{t_now_, s.kurt, s.flatness, s.power_db - rob_db, s.env_line};
+    if (start_n_ > 0) {
+        run_pm_.push_back(Pm);
+        run_shape_.push_back(shp);
+    } else {
+        shape_ref_.push_back(shp);
+        while (shape_ref_.size() > SHAPE_REF) shape_ref_.pop_front();
+    }
     if (slow && m < 2 && excess_rob < 10 && since_ < 0 && start_n_ < START_N) s.kind.clear();
     // one antenna: a power step with no C/N0 loss is the receiver's gain (GAIN_*)
     if (start_n_ == 0 && since_ < 0) step_st_ = 0;
@@ -704,6 +747,29 @@ void Monitor::evaluate() {
             return out;
         };
         const double L_now = 10 * std::log10(1 + std::pow(10.0, (slow ? excess_rob : excess_db) / 10));
+        // the run's shape against the floor's (GAIN_SHAPE): 1 moved, -1 the floor's (SHAPE_N windows), 0 not yet
+        auto shape = [&]() {
+            if (shape_ref_.size() < SHAPE_REF_N) return 1;
+            std::vector<double> rk, rf, rd, k, d;
+            for (const auto& w : shape_ref_) rk.push_back(w.kurt), rf.push_back(w.flat), rd.push_back(w.duty);
+            const double flat0 = median(rf);
+            for (const auto& w : run_shape_) {
+                if (w.line > ENV_LINE || w.flat < flat0 - FLAT_SHAPE) return 1;
+                if (w.t >= run_t0_ + 2 * EVAL_S - 1e-6) k.push_back(w.kurt), d.push_back(w.duty);
+            }
+            if (static_cast<int>(k.size()) < SHAPE_N) return 0;
+            auto q = [](std::vector<double> v, int num) {
+                std::sort(v.begin(), v.end());
+                return v[static_cast<size_t>(num) * v.size() / 4];
+            };
+            auto iqr = [&q](const std::vector<double>& v) { return q(v, 3) - q(v, 1); };
+            if (median(k) > median(rk) + std::max(KURT_SHAPE, SHAPE_IQR * iqr(rk)) ||
+                median(d) > median(rd) + std::max(DUTY_SHAPE, SHAPE_IQR * iqr(rd)) ||
+                *std::min_element(k.begin(), k.end()) > q(rk, 1) + std::max(KURT_LOW, SHAPE_IQR * (q(rk, 2) - q(rk, 1))))
+                return 1;
+            return -1;
+        };
+        const int sh = shape();
         if (step_st_ == 0) {
             // the reference: each signal's mean over GAIN_REF_S before the run (the slow check's:
             // GAIN_SLOW_REF_S)
@@ -725,7 +791,7 @@ void Monitor::evaluate() {
             const double D1 = static_cast<int>(d1.size()) >= GAIN_MIN_N ? median(d1) : 0.0;
             if (L_now > GAIN_REFUTE_DB) {
                 step_st_ = 1;   // (grown: the fast check)
-            } else if (D1 >= GAIN_SLOW_CONFIRM_DB && D1 >= L_now - GAIN_REFUTE_DB) {
+            } else if (sh == 1 || (D1 >= GAIN_SLOW_CONFIRM_DB && D1 >= L_now - GAIN_REFUTE_DB)) {
                 step_st_ = 2;
             } else if (t_now_ - run_t0_ >= GAIN_SLOW_S) {
                 const auto now = sky_mean(run_t0_ + GAIN_SETTLE_S, t_now_);
@@ -739,8 +805,8 @@ void Monitor::evaluate() {
                 const double L = 10 * std::log10(std::max(pm, 1e-30) / std::max(floor_, 1e-30));
                 const double D = static_cast<int>(d.size()) >= GAIN_SLOW_N ? median(d) : L;
                 static const bool tr = getenv("GNSS_MON_TRACE") != nullptr;
-                if (tr) fprintf(stderr, "SLOW t %.2f run %.2f n %zu L %.2f D %+.2f -> %s\n", t_now_, run_t0_, d.size(), L, D, D < L / 2 ? "gain" : "shown");
-                if (D < L / 2) {
+                if (tr) fprintf(stderr, "SLOW t %.2f run %.2f n %zu L %.2f D %+.2f shape %d -> %s\n", t_now_, run_t0_, d.size(), L, D, sh, D < L / 2 && sh == -1 ? "gain" : "shown");
+                if (D < L / 2 && sh == -1) {
                     floor_ = median(std::vector<double>(run_pm_));
                     kurt_floor_ = -1;
                     relearns_++;
@@ -761,8 +827,8 @@ void Monitor::evaluate() {
             int decided = 0;   // 1 interference, -1 the gain
             double D = 0, E = 0;
             const double L = L_now;
-            if (L <= GAIN_REFUTE_DB) {
-                decided = 1;
+            if (L <= GAIN_REFUTE_DB || sh == 1) {
+                decided = 1;   // (a step that can't be refuted, or the shape moved: never the gain)
             } else if (now) {
                 std::vector<double> d, e, ed;
                 for (const auto& [id, r] : step_ref_)
@@ -777,10 +843,10 @@ void Monitor::evaluate() {
                 } else {
                     D = median(d);
                     E = median(e);
-                    decided = D >= std::max(E - GAIN_REFUTE_DB, GAIN_CONFIRM_DB) ? 1 : settled && median(ed) > GAIN_REFUTE_DB ? -1 : 0;
+                    decided = D >= std::max(E - GAIN_REFUTE_DB, GAIN_CONFIRM_DB) ? 1 : settled && sh == -1 && median(ed) > GAIN_REFUTE_DB ? -1 : 0;
                 }
                 static const bool tr = getenv("GNSS_MON_TRACE") != nullptr;
-                if (tr) fprintf(stderr, "STEP t %.2f run %.2f n %zu of %zu jn %+.1f L %.1f E %.1f D %+.2f -> %d\n", t_now_, run_t0_, d.size(), step_ref_.size(), slow ? excess_rob : excess_db, L, E, D, decided);
+                if (tr) fprintf(stderr, "STEP t %.2f run %.2f n %zu of %zu jn %+.1f L %.1f E %.1f D %+.2f shape %d -> %d\n", t_now_, run_t0_, d.size(), step_ref_.size(), slow ? excess_rob : excess_db, L, E, D, sh, decided);
             }
             if (decided == -1) {
                 floor_ = median(std::vector<double>(run_pm_));

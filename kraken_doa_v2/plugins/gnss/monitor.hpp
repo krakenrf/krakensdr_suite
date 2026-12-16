@@ -191,6 +191,11 @@ private:
     std::deque<std::pair<double, std::vector<std::pair<int, double>>>> sky_;
     double run_t0_ = -1;
     std::vector<double> run_pm_;
+    struct Shape {
+        double t, kurt, flat, duty, line;
+    };
+    std::vector<Shape> run_shape_;   // the run's windows' shape (GAIN_SHAPE: a gain change moves none)
+    std::deque<Shape> shape_ref_;    // ... and the windows' before it (SHAPE_REF)
     int step_st_ = 0;
     double step_t_ = -1;
     std::vector<std::pair<int, double>> step_ref_;
