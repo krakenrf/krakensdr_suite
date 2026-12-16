@@ -1271,7 +1271,8 @@ for writing: interrupted"). So opening never counts:
   cursor is in the model. A key a commit makes new adds to an area's
   `done` only if the area's count has passed that key, and the same holds
   for `tiles` and a removed tile. A part not counted yet is counted later,
-  once. So `done` never exceeds the true value and ends exactly at it. A
+  once. So `done` never exceeds the true value and ends exactly at it.
+  Every slice does one step at least, however late it starts. A
   slice that fails (interrupted) is tried again at the next one (warned,
   throttled); the set is never failed for it.
 - While a set is counted the state says `"counting": true` on it (absent
@@ -1294,12 +1295,12 @@ beside it:
   exact, no counting. Before the fix: 11.6 s, every set waiting for the
   count.
 - After a SIGKILL at full speed: the first state after 0.2 - 0.3 s, with
-  `counting`. The count is done 13.9 - 15.4 s after the start (128 M keys
+  `counting`. The count is done 13.9 - 16.9 s after the start (128 M keys
   counted), exact. Before the fix: 13.2 s until any state.
 - After a SIGKILL with the reviewer's 5x slowdown (SIGSTOP / SIGCONT, 20 ms
   running of every 100): the first state after 0.7 s, all three sets
-  usable. 47 GETs of the big set while it was counted answered 200 in
-  0.02 s at most. The count was done about 97 s after the start, exact.
+  usable. 47 - 62 GETs of the big set while it was counted answered 200 in
+  0.02 s at most. The count was done 97 - 128 s after the start, exact.
   Before the fix: the first state after 30.6 s, the big set "not usable:
   can't open it for writing: interrupted" until the next restart at full
   speed.
@@ -1348,7 +1349,8 @@ tests). A batch of 4096 small tiles takes 0.03 s here.
 the ack waits only for one transaction that removes the area row, sets
 `kraken_gc = 1` and the extent. The area's keys are then collected by the
 writer in slices between other work, each slice one transaction. A slice
-reads at most 2000 keys or for about 20 ms, in key order from a cursor
+reads at most 2000 keys or for about 20 ms (but always one statement: a
+slice that starts late still moves on), in key order from a cursor
 (level, rectangle, column, row; tiles first, then the marks), with `LIMIT`.
 It deletes the keys that none of the areas *that can overlap the deleted
 one* covers. Which areas can overlap is tested once per area, before any
@@ -1362,13 +1364,13 @@ same, over every key of the file and against every area. The log says
 when it ends: "the deleted area's tiles removed (<n> tiles, <k> other
 areas overlap it)". Measured with one full area of 1,987,933 keys:
 - Beside 63 disjoint empty areas at the limit (the reviewer's case): the
-  ack after 0.007 s (before: 7.97 s). A one-tile batch into another set,
-  every 0.05 s meanwhile, answered in 0.071 s at most (before: 7.97 s).
-  The tiles were gone 28.6 s after the ack.
+  ack after 0.002 - 0.007 s (before: 7.97 s). A one-tile batch into
+  another set, every 0.05 s meanwhile, answered in 0.072 s at most (before:
+  7.97 s). The tiles were gone 25.6 - 28.6 s after the ack.
 - Beside 8 areas over the same keys and 55 disjoint ones: the ack after
-  0.002 s (before: 7.18 s), the other set's batches 0.007 s at most
-  (before: 7.15 s). The collection read the 1,987,933 keys and removed
-  none, in 1.5 s.
+  0.002 - 0.003 s (before: 7.18 s), the other set's batches 0.015 s at
+  most (before: 7.15 s). The collection read the 1,987,933 keys and
+  removed none, in 0.9 - 1.5 s.
 
 **`/vendor/`** (`vendor_get`, read per request like the page). The path is
 checked as text before the disk: 1 - 4 segments of
@@ -1402,7 +1404,7 @@ message 696 bytes. Deleting that one area took 0.68 s to the ack and 8.1 s
 in all, with the keys read inside the ack's transaction; that is no longer
 how it works. With MANY areas (64, each at the limit, after this fix
 round): a restart counts nothing before the set is listed. A count after
-an unclean stop takes 14 - 15 s for 64 x 1,987,933 keys, in slices, with
+an unclean stop takes 14 - 17 s for 64 x 1,987,933 keys, in slices, with
 the set usable. The ack of a deletion takes 0.002 - 0.007 s whatever the
 other areas, and the collection holds one slice (at most 2000 keys) in
 memory. All of these are measured above.
@@ -1456,13 +1458,18 @@ Further cases:
   with SQLite while stopped (10 tiles deleted) leads to a count; an older
   copy put back is trusted and exact; a stop during a deletion's
   collection, then the rule-11 pass, ends exact; an area deleted and added
-  again during its collection keeps what is left, counted right.
+  again during its collection keeps what is left, counted right; an area of
+  tiles and marks deleted leaves none of either.
 - The state's size at the caps.
 Mutants, each caught:
 - a post into a part not yet counted counted at once;
 - the count cursor a chunk ahead;
 - the row kept at open; the row's counter not checked; both together;
-- the overlap pre-test inverted, or dropped (the log line);
+- the overlap pre-test inverted, or dropped (the log line; dropped, the
+  collections took 39.8 s instead of 28.6 s and 14.8 s instead of 1.5 s);
+- the marks' pass reading the tiles table;
+- a slice that starts late reading nothing (the rule-11 suite on the
+  slow-store build: the deletion never got on);
 - the slice bound dropped (the other set's batches);
 - the rectangle list unbounded;
 - a batch taking the area before its checks.

@@ -2359,7 +2359,8 @@ bool gc_read(Db& d, Gc& g, size_t want, int64_t until, std::vector<uint64_t>* ou
         return true;
     }
     std::vector<RectL> rs;
-    while (out->size() < want && g.tbl < 2 && steady_ms() < until) {
+    // (one statement at least, however late the slice starts: every slice makes progress)
+    for (bool first = true; out->size() < want && g.tbl < 2 && (first || steady_ms() < until);) {
         if (g.l < g.del.r.zmin) g.l = g.del.r.zmin;
         if (g.l > g.del.r.z) { g.tbl++; g.l = g.del.r.zmin; g.ri = 0; g.fresh = true; continue; }
         level_rects(g.del, g.l, &rs);
@@ -2368,6 +2369,7 @@ bool gc_read(Db& d, Gc& g, size_t want, int64_t until, std::vector<uint64_t>* ou
         const int64_t r0 = tms(g.l, r.y1), r1 = tms(g.l, r.y0);
         if (g.fresh) { g.cx = r.x0; g.crow = r0; g.fresh = false; }
         if (g.cx > int64_t(r.x1)) { g.ri++; g.fresh = true; continue; }
+        first = false;
         const int64_t lim = static_cast<int64_t>(want - out->size());
         int64_t n = 0, lc = g.cx, lr = g.crow - 1;
         int rc;
@@ -2443,11 +2445,13 @@ void gc_step() {
     // area added meanwhile when first seen), a slice's time at most; only these
     // are tested against the keys
     std::vector<Shape> test;
+    bool tested = false;
     for (auto& [id, sh] : cur) {
         if (g.whole) { test.push_back(sh); continue; }
         auto it = g.ovl.find(id);
         if (it == g.ovl.end()) {
-            if (steady_ms() >= until) { g_dirty.store(true); return; }   // (the rest next slice)
+            if (tested && steady_ms() >= until) { g_dirty.store(true); return; }   // (the rest next slice; one at least)
+            tested = true;
             it = g.ovl.emplace(id, shapes_overlap(g.del, sh)).first;
         }
         if (it->second) test.push_back(sh);
@@ -2548,7 +2552,7 @@ bool count_step() {
     const int64_t until = steady_ms() + COUNT_SLICE_MS;
     std::vector<RectL> rs;
     bool failed = false;
-    while (steady_ms() < until && !failed) {
+    for (bool first = true; (first || steady_ms() < until) && !failed; first = false) {   // (one step at least)
         if (aid >= 0) {
             int64_t n = 0;
             if (l > sh.r.z) break;   // (just counted: the next slice takes the next one)
