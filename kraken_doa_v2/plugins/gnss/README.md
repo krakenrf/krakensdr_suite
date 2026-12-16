@@ -453,6 +453,16 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   first, never under 5 slots and never a satellite the fix can't do without
   (3 + a clock per system must stay; one alone in its system takes its clock
   with it) - the floor is the last resort.
+  Under four busy loops on the test Pi's four cores (74-79 C, 98dcad69 with
+  heimdall's set count, 2 x 180 s) the floor is what fits: the cut reached
+  5 slots within 3-5 s ("CPU 91 %: searches 0 %, no L1C / L1S", then
+  "CPU 114 %: ... 5 slots"; 6 in-fix satellites released at +0.01..+0.11
+  HDOP each), every frame had a fix (5-6 satellites at the fewest; 178 /
+  139 s without one on ab183212), all 24-25 gaps were told and the fix
+  carried through them, and the pre-load receiver was back 19-28 s after
+  the load. At the floor the spoofing checks' x1/4 step may toggle (5 cut /
+  give-back pairs in one run): left as is - holding them slowed longer
+  would trade protection for a quieter log.
   At a mass loss (3+ satellites lost within 2 s) the debug log says whether
   the input was cut upstream: every satellite found again within 5 s, its
   code phase against its lost channel's, and one cut of N samples that fits
