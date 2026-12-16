@@ -937,9 +937,10 @@ sections 1 - 6 holds unless this section says otherwise.
 
 ### 9.2 Tiles of a vector set
 
-- Stored bytes: a gzip stream (first bytes `1f 8b`) of an MVT. `POST`
-  (single or batch) to a `pbf` set takes nothing else (415), and a raster
-  set takes no gzip (415, as before).
+- Stored bytes: a gzip stream of an MVT (the receiver tests the first
+  bytes `1f 8b 08`: gzip with deflate). `POST` (single or batch) to a `pbf`
+  set takes nothing else (415), and a raster set takes no gzip (415, as
+  before).
 - `GET /maptiles/<set>/<z>/<x>/<y>` of a `pbf` set: `Content-Type:
   application/x-protobuf`; `Content-Encoding: gzip` when the stored bytes
   start `1f 8b` (a file set may hold plain MVT: then no such header). Every
@@ -998,7 +999,8 @@ this (so equal areas have equal lists).
 - A vector set's file also gets `attribution` = `© OpenStreetMap
   contributors (ODbL, https://www.openstreetmap.org/copyright)` when the
   page's `attr` is the plain credit - the notice a copy of the file must
-  carry.
+  carry. The state's `attr` of the set is what the file holds (this long
+  form); the page's credit for a Shortbread set is its own text (9.7).
 
 ### 9.5 HTTP (additions; every rule of section 5 holds for them)
 
