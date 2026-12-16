@@ -131,6 +131,17 @@ Set up 2026-10-21 (the user's request): the root `LICENSE` maps the parts.
   murmurhash-js has no licence file (its README's MIT text);
   `scripts/collect-licenses.sh` copies the vendored LICENSE files. On a
   library update: re-list the bundled packages from the new source maps
+  AND search their sources for "copied from / ported from / taken from /
+  based on / a copy of / source:" comments - texts S1 - S9 are code
+  MapLibre's packages took from other projects that way (grid-index,
+  polylabel, cheap-ruler: ISC; Wreck, chroma.js: BSD-3-Clause;
+  JavaFastPFOR's IntWrapper / Delta / FastPFOR format and Bazel's VarInt:
+  Apache-2.0, neither has a NOTICE file; feross/buffer,
+  node-buffer-more-ints: MIT), each traced
+  into the shipped bytes through the source maps' mappings; their licence
+  files fetched 2026-12-16 (ISC files that keep the year current are
+  copied as fetched). Text T: mapbox-gl-rtl-text 0.3.0 (BSD-2-Clause; its
+  ICU code under the Unicode licence - both texts from its `LICENSE.md`).
 - CLEAN-ROOM REWRITES (2026-10-22, the user's request): `radiosonde` v2.0
   (v1.x had code translated from rs1729/RS) and `flarm` v2.0 (v1.0 was built
   on the unlicensed OGN tracker's source) - spec writer (old code + permitted
