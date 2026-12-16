@@ -53,45 +53,19 @@
 #include "navdec.hpp"
 #include "replica.hpp"
 
+#include <future>
+
 #include <array>
 #include <complex>
-#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace gnss {
-
-// the replica prefetch's thread (Receiver::prefetch): ONE, long-lived, started on first use, at the
-// lowest priority; one build at a time, its result polled - the sample path never waits on it (a
-// std::async per job made a thread per job, and a dropped future joins it in its destructor)
-class Prefetcher {
-public:
-    using Reps = std::vector<std::shared_ptr<const Replica>>;
-    enum State { IDLE, BUSY, DONE, OTHER };   // poll: nothing; building; done (this key); done (another's)
-    Prefetcher() = default;
-    Prefetcher(const Prefetcher&) = delete;
-    Prefetcher& operator=(const Prefetcher&) = delete;
-    ~Prefetcher();
-    State poll(long long key);
-    void start(long long key, std::function<Reps()> fn);   // (only when not BUSY)
-    void take(Reps* out);                                   // a DONE / OTHER build's replicas (nullptr: dropped)
-private:
-    void run();
-    std::mutex mu_;
-    std::condition_variable cv_;
-    std::thread th_;
-    std::function<Reps()> fn_;
-    Reps out_;
-    long long key_ = 0;
-    bool has_ = false, done_ = false, stop_ = false;
-};
 
 constexpr int MAX_ANT = 8;
 // SBAS GEOs tracked beside the max_ch others, at most this many (never in one of the others): they
@@ -425,8 +399,6 @@ public:
     double acq_rate = 0.6;
     bool acq_async = false;   // (the decoder: Host::realtime - the replicas prefetched, acq_slice's slices)
     int acq_slices = 0, acq_sliced = 0;
-    int64_t pre_builds = 0;   // the replica prefetches started (prefetch; the offline profile line)
-    int acq_stopped = 0;      // sliced searches dropped, held by the governor's stop too long (acquisition_multi)
     double acq_slice_max = 0;
     double acq_units = 0;   // the searches' cost units (FFTs) taken from the credits (the governor: CPU per FFT)
     double cold_x = 6;      // the cold start's budget multiplier (the governor: what the machine is known to carry)
@@ -811,11 +783,13 @@ private:
     void run_job_end(const AcqResult& r);
     double slice_tok_ = 0;
     // (acq_async: the job's replicas - its search's code FFT, the channel's loop / data ones - built on a
-    // thread of their own (Prefetcher: one, low priority, polled) before its search begins: 50-130 ms
-    // each for E1 / B1C, the biggest part of a search's first call left after the slicing; the
-    // offline host without --realtime / --cpu-pace builds them in line, as before)
-    Prefetcher pf_;
+    // thread of their own before its search begins: 50-130 ms each for E1 / B1C, the biggest part of
+    // a search's first call left after the slicing; the offline host without --realtime / --cpu-pace
+    // builds them in line, as before)
+    std::future<std::vector<std::shared_ptr<const Replica>>> pre_;
     std::vector<std::shared_ptr<const Replica>> pre_reps_;   // (the last job's: kept alive for its channel)
+    bool pre_on_ = false;
+    long long pre_key_ = 0;   // (the target the running prefetch is for)
     bool prefetch(const Target& t);   // true: its replicas are there (begin the search)
     int64_t slice_end_ = 0;
     // the input's timing across a told burst / gap: heimdall's calibration bursts move the samples

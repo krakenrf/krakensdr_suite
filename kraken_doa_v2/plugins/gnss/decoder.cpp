@@ -121,8 +121,8 @@ public:
         // GPS_PROFILE=1: where the time went (offline tests)
         if (getenv("GPS_PROFILE"))
 {
-            fprintf(stderr, "profile: monitor %.2f s, rings %.2f s, tracking %.2f s, acquisition %.2f s (%d searches, %lld replica prefetches, %d dropped held at a stop)", cpu_mon_,
-                    cpu_push_, rx_.cpu_track, rx_.cpu_acq, rx_.acq_stats.searched, static_cast<long long>(rx_.pre_builds), rx_.acq_stopped);
+            fprintf(stderr, "profile: monitor %.2f s, rings %.2f s, tracking %.2f s, acquisition %.2f s (%d searches)", cpu_mon_,
+                    cpu_push_, rx_.cpu_track, rx_.cpu_acq, rx_.acq_stats.searched);
             for (int i = 0; i < gnss::NUM_SIG; i++)
                 if (rx_.sig_s_tot[static_cast<size_t>(i)] > 0)
                     fprintf(stderr, " | %s %.1f ms per s (%.0f ch-s)", gnss::sig_def(static_cast<gnss::Sig>(i)).tag,
@@ -482,7 +482,6 @@ private:
     static constexpr double GOV_WIN_S = 0.5, GOV_HIGH = 0.80, GOV_TOP = 0.90, GOV_LOW = 0.65, GOV_ROOM = 0.05, GOV_MIN_SCALE = 0.1,
                             GOV_FIT = 0.70, GOV_REFILL = 0.4, GOV_RELAPSE_S = 240, GOV_RETRY_S = 600, GOV_CHEAPER = 0.7,
                             GOV_FREE = 0.35, GOV_HOLD_S = 60, GOV_LAG_S = 0.25, GOV_GAPS_S = 4;
-    static constexpr double ACQ_RATE_MIN = 0.1, ACQ_RATE_MAX = 0.6;   // a search in slices: CPU s per input s (govern)
     static constexpr int GOV_PERSIST_N = 6;   // (no longer the discriminator: the backlog is)
     // (the backlog's limits; GNSS_GOV_BUF_S / GNSS_GOV_HORIZON_S override them for a field test)
     static double env_or(const char* n, double d) { const char* v = getenv(n); return v && atof(v) > 0 ? atof(v) : d; }
@@ -1068,8 +1067,8 @@ private:
                     cut++;
                 }
                 if (fact_trace_)
-                    fprintf(stderr, "GOVCUT %.2f l %.2f load %.2f lc %.2f share %.2f backlog %.2f slope %.2f ovf %d gap %d cut %d acq %.3f stopped %d\n", t, l,
-                            gov_load_, lc, gov_share_, gov_backlog_, gov_slope_, gov_ovf_n_, gap_new ? 1 : 0, cut, acq, stopped_win ? 1 : 0);
+                    fprintf(stderr, "GOVCUT %.2f l %.2f load %.2f lc %.2f share %.2f backlog %.2f slope %.2f ovf %d gap %d cut %d\n", t, l, gov_load_, lc,
+                            gov_share_, gov_backlog_, gov_slope_, gov_ovf_n_, gap_new ? 1 : 0, cut);
                 if (cut > 0) {
                     gov_shed_at(t, std::min(chn, used), cost);
                     chn = std::min(chn, used) - cut;
@@ -1312,17 +1311,6 @@ private:
             const double per = gov_k_ * gov_unit_ * cost * rx_.acq_budget;   // the load of 1x
             const double track = std::max(0.0, gov_load_ - gov_k_ * acq * cost);
             rx_.cold_x = std::clamp((GOV_HIGH - track) / std::max(1e-9, per), 1.0, 6.0);
-        }
-        // a search in slices (acq_slice) runs at the room the tracking leaves under GOV_HIGH - GOV_ROOM,
-        // in the receiver's CPU per input second - at least ACQ_RATE_MIN, at most ACQ_RATE_MAX; none
-        // while the searches are stopped. A fixed 0.6 of real time made a Pi search of 0.4-0.9 s a
-        // load of tracking + 0.6 over several windows: over GOV_TOP the High rule shed the fix's
-        // surplus one by one, no CPU event (the Pi settled on c99c241a: 17 in-fix releases in 6
-        // minutes, 0 on 8e2ce2fe, whose searches came as one window's spike)
-        {
-            const double track = std::max(0.0, gov_load_ - gov_k_ * acq * cost);
-            rx_.acq_rate = gov_scale_ <= 0 ? 0.0
-                                           : std::clamp((GOV_HIGH - GOV_ROOM - track) / std::max(1e-9, gov_k_ * cost), ACQ_RATE_MIN, ACQ_RATE_MAX);
         }
         chn = std::max(chn, std::min(gov_ch_, GOV_MIN_CH));   // (the fix's floor: every cut's)
         rx_.max_ch = std::min(gov_ch_, chn);
