@@ -1368,7 +1368,21 @@ words, the first burst:**
   transmission is read with its first mark cut ("A1ABC", not named) and
   its 6 WPM one with "6" read in the pause after the tune and the K's
   first dash and dot lost ("T 1ABC") - round 2 names both, round 3's first
-  build neither.
+  build neither. The 150-fox set: wrong-ID foxes 2 (round 2 4, first
+  build 1), transmissions named 92.9 % (85.6 / 90.9 %), none never named,
+  packets to an ID not sent or outside a span 142 (209 / 58). Live (2 runs
+  per entry): every row PASS, MO "A2A keyed carrier 1020 Hz" both runs;
+  K7QRS's three IDs in 1 of 2 runs (the 3 WPM one missed once; the first
+  build 2 of 2), K1ABC's first sighting 6 packets (first build 18).
+  ASan / UBSan on 43 runs: nothing.
+- *The fallback without the judge* (branch ...-nojudge: 97508fd5 with
+  forget() by value and the keyed carrier's sideband rule, b6904ccd; the
+  packet rule on top, 4c90cfc4): b6904ccd equals round 2 on the quick kit
+  (no transmission lost or gained, 14 wrong-ID runs, 157 packets outside),
+  every mycheck scene named, MO named in both live runs as "A2A keyed
+  carrier 1020 Hz". The packet rule on round 2's boundary rules multiplies
+  its wrong IDs' packets (quick kit 157 -> 995, the 150-fox set 209 ->
+  425): safe only where wrong IDs are rare.
 
 **The plugin README's results, round by round (moved here 2026-12-16; the README
 keeps the current numbers only):**
