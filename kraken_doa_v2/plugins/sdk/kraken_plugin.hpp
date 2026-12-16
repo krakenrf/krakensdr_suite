@@ -398,6 +398,13 @@ struct Info {
     // decoder on each granted channel for the length of the call. Shown in
     // the plugin list; set it when the plugin sends grants or calls
     bool trunking = false;
+    // true: valid() marks that a signal is there - a tone, a carrier with an
+    // ID, a pattern - not frames that passed a check code (CRC / FEC). In
+    // Auto detect such a plugin yields to a checked one with two frames in
+    // the window (or one, if that one already leads): a false claim can't
+    // hold the VFO. Nothing else changes (squelch, DoA spans, talkers, the
+    // plugin chosen by hand). An older host ignores it (analog_id)
+    bool presence_only = false;
 };
 
 // --- Trunked systems ------------------------------------------------------

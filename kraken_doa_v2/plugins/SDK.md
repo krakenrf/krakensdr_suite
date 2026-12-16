@@ -205,7 +205,8 @@ KRAKEN_PLUGIN(MyDecoder, {.id = "mydec",
                           .multichannel = false,          // true: takes every antenna (process_multi, below)
                           .video = false,                 // true: rebuilds a picture (host.video_frame, below)
                           .squelch_hold_s = 0,            // > 0: the Digital squelch's hold (below)
-                          .trunking = false})             // true: reports a trunked system (host.grant, below)
+                          .trunking = false,              // true: reports a trunked system (host.grant, below)
+                          .presence_only = false})        // true: valid() marks presence, not checked frames (Auto detect)
 ```
 
 The fields of `kp::Info` must be given **in this order** (C++20 designated
@@ -288,11 +289,24 @@ rate. The one whose `valid()` frames dominate is shown, and only its voice /
 carrier offset is used. So a plugin must never call `valid()` on noise or
 on other protocols - it would steal the detection. Frames are counted, not
 time: a plugin that calls `valid()` every 10 ms outvotes one that calls it
-once per 40 ms frame. One false claim can then hold the VFO for a whole
-transmission. Other protocols can look like your own signal: a digital
-radio's preamble is a steady tone in an FM discriminator (M17 / D-STAR:
-2400 Hz, up to 0.33 s), so `analog_id` checks what follows a tone before it
-reports one. (`Info::auto_detect` is
+once per 40 ms frame. Other protocols can look like your own signal: a
+digital radio's preamble is a steady tone in an FM discriminator (M17 /
+D-STAR: 2400 Hz, up to 0.33 s), so `analog_id` checks what follows a tone
+before it reports one.
+
+**`.presence_only = true`** says your `valid()` marks that a signal is
+there (a tone, a carrier with an ID, a pattern), not frames that passed a
+check code (CRC, FEC, a checked sync with its parity). Set it when a false claim
+is possible and your calls are dense (analog_id: every ~10 ms from one tone
+or ID to carrier off). In Auto detect a plugin without it is "checked"; a
+checked plugin has *standing* with 2+ frames in the 4 s window, or 1+ while
+it leads. While one has standing the presence-only plugins are no
+candidates (one that leads yields at once); while none has, every plugin
+counts as before - so a presence-only plugin still leads an analog
+channel, and packets under a CTCSS tone are the packet decoder's once it
+has two frames in the window. Nothing else changes: the squelch, DoA
+spans, talkers and a plugin chosen by hand. An older host ignores the key.
+(`Info::auto_detect` is
 deprecated and ignored; it is only kept so older plugins compile.) Hosts
 from before 2026-11 left out the plugins whose `min_vfo_rate` was more than
 twice the VFO's rate; the offline test harness (`tools/digi_test.cpp`, which
