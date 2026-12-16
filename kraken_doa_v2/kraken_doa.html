@@ -1499,8 +1499,8 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 /* 🗺 the vector base map (VECTOR BASE MAP in the script): MapLibre's canvas under the map's canvas, as
    large as the page's map (vecFrame sizes it), never a target of the pointer or the keyboard; its
    Layers row (why it can't be drawn) and the style buttons under it */
-#map-vec {position:absolute;left:0;top:0;pointer-events:none;overflow:hidden}
-#map-vec canvas {position:absolute;left:0;top:0;outline:none}
+#map-vec {position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:hidden}
+#map-vec canvas {position:absolute;left:0;top:0;width:100% !important;height:100% !important;outline:none}
 .ml-row .ml-why {flex:none;margin:0 auto 0 -4px;font-size:10px;color:var(--warn-t2);white-space:nowrap}
 .ml-row.dis {cursor:default;color:var(--t5)}
 .ml-row.dis:hover {color:var(--t5)}
@@ -26615,9 +26615,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     const el = vec.el;
     el.style.display = '';
-    el.style.width = mapW + 'px';
-    el.style.height = mapH + 'px';
-    vec.sid = L.saved; vec.gen = vecGenOf(offSets.get(L.saved)); vec.theme = vecTheme(); vec.max = L.max;
+    vec.sid = L.saved; vec.gen = vecGenOf(offSets.get(L.saved)); vec.theme = vecTheme(); vec.max = L.max; vec.done = -1;
     const ll = mapUnproj(mapState.mx, mapState.my);
     let m = null;
     try {
@@ -26665,7 +26663,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     clearTimeout(vec.parkT); clearTimeout(vec.retryT);
     vec.parkT = vec.retryT = 0;
     if (vec.map) { const m = vec.map; vec.map = null; try { m.remove(); } catch (e) {} }
-    vec.ready = false; vec.lost = 0; vec.sid = ''; vec.gen = ''; vec.theme = ''; vec.w = vec.h = vec.dpr = 0; vec.max = -1;
+    vec.ready = false; vec.lost = 0; vec.sid = ''; vec.gen = ''; vec.theme = ''; vec.w = vec.h = vec.dpr = 0; vec.max = -1; vec.done = -1;
     vec.missing.clear(); vec.retry.clear();
     if (vec.el) vec.el.style.display = 'none';
   }
@@ -26720,7 +26718,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // changed: the tiles' new address (they reload in place)
     const th = vecTheme(), gen = vecGenOf(offSets.get(L.saved));
     if (vec.sid !== L.saved || vec.theme !== th || vec.max !== L.max) {
-      vec.sid = L.saved; vec.theme = th; vec.max = L.max; vec.gen = gen;
+      vec.sid = L.saved; vec.theme = th; vec.max = L.max; vec.gen = gen; vec.done = -1;
       vec.missing.clear(); vec.retry.clear();
       m.setStyle(vecStyleFor(L, th), {diff: true});
     } else if (vec.gen !== gen) {
@@ -26729,10 +26727,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const src = m.getSource('versatiles-shortbread');
       if (src && src.setTiles) src.setTiles([vecTileUrl(L.saved)]);
     }
-    // the same CSS box as the page's canvas (its integer size), at the same device pixels
+    // the page's canvas: the pane's box (CSS 100%: a fractional width too), drawn at the rounded size
+    // mapW x mapH and stretched to it - MapLibre's the same (its container is that box, its canvas
+    // 100% of it: the CSS rule), at the same device pixels
     if (vec.w !== mapW || vec.h !== mapH || vec.dpr !== mapDpr) {
-      vec.el.style.width = mapW + 'px';
-      vec.el.style.height = mapH + 'px';
       if (vec.dpr !== mapDpr) m.setPixelRatio(mapDpr);
       m.resize();
       vec.w = mapW; vec.h = mapH; vec.dpr = mapDpr;
@@ -43559,6 +43557,7 @@ function driveDay() {
 function driveDaySet(on) {
   try { localStorage.setItem(DRIVE_DAY_KEY, on ? '1' : '0'); } catch (e) {}
   driveSync();
+  mapDraw();   // 🗺 a vector map's Auto style follows Day / Night (VECTOR BASE MAP: vecTheme)
 }
 
 // --- which VFO: the selected one, among those with DoA ---
