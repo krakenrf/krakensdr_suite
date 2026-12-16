@@ -135,8 +135,9 @@ public:
     int frames() const { return n_; }
     double gate_m() const { return gate_m_; }
     double moved_m() const { return moved_m_; }
-    // time mode: a window is open since t0 (its frames may be 0 when every
-    // one was beyond the distance gate), it ends at end_ms()
+    // time mode: a window is open since t0 - its first frame, which is always
+    // in it (frames() >= 1: the distance gate is measured from it) - and ends
+    // at end_ms()
     bool open() const { return open_; }
     int64_t end_ms() const { return t0_ + static_cast<int64_t>(cfg_.period_s * 1000); }
     int64_t closed_until_ms() const { return closed_until_; }
