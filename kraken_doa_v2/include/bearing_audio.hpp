@@ -125,6 +125,8 @@ bool lane_audio(int64_t t0, int64_t t1, int cols, int64_t from, std::vector<std:
 // (the envelope, 2026-12-15) BRG_AUD_ENV:<req>:<track | L<vfo>>:<t0_ms>:<t1_ms>:<cols 1..2000> - the peak of the stored
 // audio per column of [t0, t1): {"brg_aud_env":{...,"lvl":"<2 hex digits a column>"}} - 00 no audio, 01 audio recorded
 // with no level kept, 02..ff the peak (-60 .. 0 dBFS), -- not known (docs/dev/bearing-audio.md, "The envelope").
+// (2026-12-16, status audio.env 3) "avg" beside it, the same length and coding: the column's MEAN level - the mean of
+// its packets' amplitudes (linear), as a code.
 // parse_env: false = malformed (no answer); a lane (vfo >= 0) is turned into its pieces by the bearing history
 // (bhist::lane_env), a track is one piece
 struct EnvAsk {
