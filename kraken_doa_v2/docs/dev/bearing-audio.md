@@ -167,6 +167,22 @@ waveform (section 8, *The waveform strip*) without fetching or decoding audio.
   (below). Computed on the audio thread (`baud-dsp`, the encoder's own thread:
   a max over the frame it already holds - no lock, no write there) and carried
   with the packet to the writer.
+- **The RMS beside it (2026-12-16)**: per packet also the RMS of the same
+  samples (the same lookahead split: the last `lookahead` samples' squares of
+  frame i - 1 plus the first `frame - lookahead` of frame i, over `frame`;
+  the run's first packet takes silence for the part before its input), as a
+  code on the same scale (`env_code(rms)`). The squares are summed in the
+  peak's own loops - no second pass over the PCM. Why: the peak of a 20 ms
+  packet of broadcast programme audio is 0.7 - 0.95 of full scale almost
+  everywhere (compressed audio), so a body drawn from the mean of peaks
+  filled the strip; the RMS sits 6 - 9 dB under it (crest factor) and moves
+  with the programme. Kept in `chunks.rms BLOB` (n bytes, NULL = not kept),
+  cut wherever `env` is cut (`env_slice`: a column of another length is not
+  kept). Cost, measured (`ui/unit/t_rmsunit`: the real encoder, 91 s of
+  programme audio): the envelope's loops 1.23 - 1.50 us a 20 ms frame with
+  or without the squares (the difference within the timer's noise,
+  -0.03 .. +0.002 us), `run_frame` whole 151 - 164 us - nothing measurable;
+  50 B a second of audio more in the file (as `env`).
 - **Why 20 ms, not 50 / 100**: every cut the store makes is by packet (a
   release split, a track split, the overlap rule, `drop_first_packet`, a
   deletion across a chunk, the limit), so an envelope of a code per packet is
@@ -174,7 +190,13 @@ waveform (section 8, *The waveform strip*) without fetching or decoding audio.
   a slot or belong to audio that went. Its cost: 50 B a second of audio
   (below).
 - **Where**: a column `env BLOB` of the chunk (n bytes for n packets; NULL =
-  not kept - audio written before this change, or by an older program). Same
+  not kept - audio written before this change, or by an older program) and,
+  2026-12-16, `rms BLOB` beside it (added at open with `ALTER TABLE ... ADD
+  COLUMN`: no rewrite; NULL for every chunk before it - their mean level is
+  their peaks'). An older build (06ad8efa with the envelope, 29a372d0 without
+  it) opens, plays and writes such a file as before (tested: *The RMS body:
+  how it was tested*): its chunks get no `rms`, a chunk it cuts keeps an
+  `rms` of the old length - not kept, its peaks count. Same
   track, same retention, deleted with its chunk by every deletion
   (`BRG_AUD_DELETE`, `BRG_HIST_DELETE`, the limit), counted in the file's
   size, survives a restart.
@@ -182,8 +204,12 @@ waveform (section 8, *The waveform strip*) without fetching or decoding audio.
   minute (m = epoch minute) a row of 180 bytes (format 2, 2026-12-16): 60
   bytes the max code of the packets starting in each second (1: a chunk there
   without an envelope, 0: none), 60 bytes how many of them have a level (0 -
-  50), 60 bytes their MEAN as a code (code -> dBFS -> linear amplitude,
-  averaged, back to a code with `env_code`'s rounding; 0 where none) - and
+  50; bit 7 set: the second's mean is a power mean - one of its packets has
+  its RMS), 60 bytes their MEAN LEVEL as a code (codes -> dBFS -> linear
+  amplitude; where a packet has its RMS the power mean - sqrt of the mean
+  square - of the packets' RMS, a packet without one taking its peak; where
+  none has, the plain mean of the peak amplitudes; back to a code with
+  `env_code`'s rounding; 0 where none) - and
   `env_dirty(track, m)`, the minutes whose `env_min` row is not made yet.
   Triggers on `chunks` (insert, delete, update) put both minutes a chunk
   touches into `env_dirty` - so the cache stays right whatever writes the
@@ -323,7 +349,8 @@ receiver has this feature (a page hides every audio control without it):
 `env` (2026-12-15): the receiver keeps the envelope and answers
 `BRG_AUD_ENV` (below); `2` (the segmented time axis): it also takes the
 segment list; `3` (2026-12-16): its answers carry `avg`, the columns' mean
-level, beside `lvl`. Absent: an older receiver - a page draws only where
+level (the RMS; from the peaks for audio recorded before the RMS was kept:
+`pk` says where), beside `lvl`. Absent: an older receiver - a page draws only where
 audio was recorded (from `BRG_AUD_Q`). The members before it are unchanged,
 byte for byte (shown in section 8, *The waveform: how it was tested*).
 
@@ -377,15 +404,25 @@ Per page (transport level, answered to that socket only, like `BRG_HIST_Q`):
   of what it covers (a level over 01 over 00; `--` only where nothing in it is
   known).
 - `avg` (status `audio.env` 3, 2026-12-16): the same length and coding as
-  `lvl`, beside it - the column's MEAN level: the mean of its packets' peak
-  amplitudes (each code -> dBFS -> linear, averaged, back to a code). Fine
-  columns from the packets (a packet in every column it meets, as for
-  `lvl`); coarse ones from `env_min`'s per-second means weighted by their
-  packets (a second in every column it meets). `--` where `lvl` is `--`, and
+  `lvl`, beside it - the column's MEAN level: where one of its packets has
+  its RMS (recorded since 2026-12-16), the power mean of its packets' RMS -
+  each code -> dBFS -> linear, squared, averaged, the square root, back to a
+  code (a packet without an RMS takes its peak); where none has (audio
+  recorded before), the mean of its packets' peak amplitudes, as before -
+  such audio draws with a fuller body. Fine columns from the packets (a
+  packet in every column it meets, as for `lvl`); coarse ones from
+  `env_min`'s per-second levels weighted by their packets (a second in every
+  column it meets; a peak-only second in a column that also has power means
+  counts with its mean of peaks - the one approximation, only where the RMS
+  began). `--` where `lvl` is `--`, and
   where the column has a level but its mean is not known yet (a format-1 row
   not made again yet - `ok` false); `01` / `00` as `lvl` (a column with
   levels takes their mean, so a level over `01`). `lvl` is byte for byte
-  what `audio.env` 2 answered. A client without `avg` (status `env` 2) draws
+  what `audio.env` 2 answered.
+- `pk` (with `avg`, 2026-12-16): the runs of columns whose `avg` is made from
+  peaks only (no packet there has its RMS), `[[first, last], ...]` column
+  indices, inclusive, over the whole answer (a segmented one: its joined
+  columns); `[]` none. The page's title says "from the peaks" there. A client without `avg` (status `env` 2) draws
   from `lvl` alone (the page: section 8).
 - **`final`** is not applied to `lvl`: a column after `final` is what the
   store holds at that moment - `00` where nothing is stored yet, a level that
@@ -1586,13 +1623,30 @@ audio line under the selected lane (one place for the audio on the timeline).
   right; 2026-12-16, the user: "the waveform image looks like it's always
   clipped, it basically looks like a solid bar"): a mirrored waveform on a
   LINEAR amplitude scale - full scale (0 dBFS) = half the strip's height. The
-  BODY is the column's MEAN level (`avg`: `baMeanOf`, the mean of the
-  answer's column means a pixel covers), in the bearing's hue with Bearing
-  colours, plain `--spec` without; the PEAK (`lvl`) a faint tint of the same
-  colour behind it at a third of its strength (`BA_WAVE_PK` 0.33). Each half
+  BODY is the column's MEAN level (`avg`: `baMeanOf` over the answer's columns
+  a pixel covers - their power mean, as the receiver's), in the bearing's hue
+  with Bearing colours, plain `--spec` without; the PEAK (`lvl`) a tint of the
+  same colour behind it at 0.45 of its strength (`BA_WAVE_PK`; 0.33 until the
+  body became the RMS - see below). The body is the RMS (2026-12-16, a
+  review of the pictures: the mean of peaks still read as a solid
+  band at 30 s, where a column is one 20 ms packet and broadcast packets all
+  peak at 0.7 - 0.95): what a person expects from an audio editor - the RMS
+  as the body, the peak as the outline. Audio recorded before the receiver
+  kept the RMS keeps the mean of its peaks (`pk` in the answer): it draws
+  with a fuller body, and the title says "level ... from the peaks (recorded
+  before the receiver kept the RMS: drawn fuller)" there; elsewhere "RMS ...
+  dBFS". Measured on real broadcast programme audio through the receiver
+  (WBFM, limited at -0.5 dBFS peak as the user's FM recordings are): the
+  body at -8.8 dBFS median (0.36 of full scale) where it was -2.1 dBFS (0.79)
+  from the peaks, 7.8 dB under the peak. The tint's strength, chosen by eye
+  on those recordings (0.33 / 0.45 / 0.55 / 0.65 compared, docked and
+  maximised): with a body a third of the height the outline is most of the
+  strip, so it must still say at a glance where audio was - at 0.33 it read
+  as a dark band on the dark well, at 0.55 and over as a solid band again
+  with the body lost in it; 0.45 keeps both. Each half
   height `max(1, min(hh, round(a * hh * d) / d))` (`baWavePaint`): at least
   2 px of body wherever audio is (a quiet channel's activity stays visible),
-  edges on whole device pixels. Why: the dB scale before (half height (code
+  edges on whole device pixels. Why linear: the dB scale before (half height (code
   - 2) / 253) put anything louder than -20 dBFS in the top third - an FM
   broadcast or a keyed NBFM voice peaks at -0.5 dBFS in every 20 ms packet,
   so every column was full height; on the user's store the peaks of tracks
@@ -1611,7 +1665,7 @@ audio line under the selected lane (one place for the audio on the timeline).
   dim when it cannot be marked. The playhead and the moment lines cross it.
 - **The title** (`baWaveTip`, from what the last draw drew - no layout and no
   question per pointer move): "Audio · 17:50:01 · audio recorded 17:49:56 –
-  17:50:02 · 446.05 MHz · mean -18 dBFS · peak -12 dBFS", "no audio recorded", "not known
+  17:50:02 · 446.05 MHz · RMS -18 dBFS · peak -12 dBFS", "no audio recorded", "not known
   yet"; level not kept says so.
 - **Which audio** (what the line showed): a lane - `BRG_AUD_ENV` with `L<vfo>`,
   each second the track the lane was on (the receiver joins them); the
@@ -2423,3 +2477,56 @@ NBFM VFOs recording) where it says "recording"; the machine at load 15 - 70 from
   tracks 14 / 19 at 30 s / 2 min / 10 min): every drawn column's body 2 x half(mean) and its tint 2 x half(peak)
   device px, within 1 px a side: the base page 10 of 10 runs fail (no mean), this page 10 / 10 (1 784 columns at
   ratio 1 and 3 566 at ratio 2); on the old receiver (no `avg`) 10 / 10, the body from the peak, no tint.
+
+### The RMS body: how it was tested (2026-12-16; work order TL2_LOOK, the review of its pictures)
+
+TEST builds `kdui_new` (this change), `kdui_3d` (3d1c8778: the mean of peaks), `kdui_old` (06ad8efa) and `kdui_o29`
+(29a372d0, before the envelope), scratch `ui/`, ports 29800 - 29849, the machine at load 20 - 70 from other jobs.
+Real programme audio: three broadcast-FM recordings of the IQ library (SDRplay 88.11 MHz, IQEngine 90.9 MHz, SDRangel
+99 MHz; local use only, nothing of them committed) FM-demodulated to 48 kHz (`ui/fm/progaudio.py`: 91 s, crest factor
+per 20 ms 6.3 - 8.4 dB median) and put on the fake heimdall's carriers in place of its tones (`"audio"` in the scene),
+received as WBFM (75 kHz deviation; the receiver's audio peaks at -0.5 dBFS, as on the user's FM recordings) and as
+NBFM (2.5 kHz). Each recording: a copy of the user's store, 5 min recorded by 06ad8efa (peak only), then 6 - 8 min by
+this build - old and new audio of the same lanes side by side.
+
+- **The recorder against the PCM it was fed** (`ui/unit/t_rmsunit.cpp`: `bearing_audio.cpp` compiled in with
+  `BAUD_TEST`, the real Opus encoder through `run_begin` / `run_frame`, the 91 s of programme audio at gains 1, 0.3,
+  0.05, 0.002 with a run start, 0.5 s of digital silence and 0.2 s of full scale; per packet the brute force takes
+  the samples the decoder gives back for it - input [i x frame - lookahead, (i + 1) x frame - lookahead), silence
+  before the run): RMS codes 18 388 / 18 388 equal, peak codes 18 388 / 18 388 equal. Cost: the envelope's loops
+  1.23 - 1.50 us a frame with and without the squares (difference -0.03 .. +0.002 us, three runs), `run_frame`
+  151 - 164 us.
+- **`avg` against a brute force** (`t_avg.py`, the store copy with synthetic tracks: 9001 - 9003 peak only as before;
+  9004 chunks with RMS across a minute's edge and partly recorded seconds; 9005 peak-only and RMS chunks meeting inside
+  a second and at a minute's edge, an `rms` of another length - an older build's cut -, an `rms` without `env`, RMS =
+  peak; 9006 two hours of random chunks, a third peak only, a tenth without a level): this build fine 188 / 188
+  exact, coarse 107 / 107 within one code, `lvl` 295 / 295, `pk` 295 / 295, segmented 45 / 45; the mixed columns
+  (RMS and peak-only packets) fine 162 / 162 exact, coarse 1 180 / 1 180 within one code of the coarse rule (a
+  peak-only second counts with its mean of peaks) - against the per-packet power mean 580 / 1 180 within one code,
+  worst 21 codes on these random codes (2 - 255 within a second: far wider than audio); on the real recordings
+  11 / 16 within one code, worst 4 codes (0.95 dB) - only the columns where the RMS began. Old audio unchanged: 14 757 peak-only columns among them, every one the mean of its peaks
+  as before. 3d1c8778: fine 146 / 188, coarse 59 / 107, segmented 5 / 45, mixed fine 5 / 162 (no `pk`); 06ad8efa:
+  fine 87 / 188, coarse 5 / 107, `lvl` 293 / 295 (two coarse columns its own way - not this change's; not looked
+  into).
+- **On the real recordings** (`t_real.py`: the tracks with RMS chunks, 30 s - 1 day views around the moment the RMS
+  began, uniform and segmented, against the brute force): WBFM 48 / 48 questions (`lvl`, `pk`, fine exact, coarse
+  within one code), NBFM 72 / 72 on the store three builds wrote (below). The body's level: WBFM -10.7 dBFS median
+  from the RMS (0.29 of full scale; 9.0 dB under the peak) against -2.8 dBFS (0.72) from the peaks; NBFM -25.1 and
+  -16.8 dBFS.
+- **Older builds on a store this build wrote** (`t_compat.py`): 06ad8efa opened it (status `err` empty,
+  `BRG_AUD_ENV` ok), recorded into it for 90 s and served a stretch across the first RMS chunk - 100 chunks, 2 980
+  packets with an RMS and 1 464 without - byte for byte as stored; 29a372d0 the same (no envelope: `BRG_AUD_ENV`
+  unanswered, as before), and recorded 60 s; this build then opened the file all three had written (06ad8efa had set
+  `meta env` 1: its minutes made again in 3 s) and answered 72 / 72 as above.
+- **`lvl` unchanged**: the old receiver's 400 answers on the user's store with 9001 - 9003 against this build's:
+  400 / 400 byte for byte, `ok` and `res` equal. The 30-day store's upgrade with three VFOs recording: 200 / 200
+  during it (51 `ok` false: as before) and 200 / 200 after, 345 600 minutes in 184 s, every chunk recorded meanwhile
+  with its RMS (326), `final` 6.7 s behind the wall clock during and 4.3 s after; `dropped` 14 at load 46 - 70 (the
+  old build dropped 15 and 5 on the same scene under load in the earlier A/B).
+- **The page** (`t_strip.py`, both device ratios): 10 / 10 on the user's audio (every column `pk`: from the peaks)
+  and 10 / 10 on the WBFM recordings (30 s and 2 min all RMS, 10 min both kinds); the titles say "RMS -10 dBFS" and
+  "level -4 dBFS from the peaks (recorded before the receiver kept the RMS: drawn fuller)" (`t_tip.py`).
+- Pictures (`ui/shots/wave_rms_*`, `wave_rmsD0a_*`, `wave_rmsD0b_*`: the always-on lane D1 and the keyed lane D0 at
+  10 min / 2 min / 30 s, docked and maximised, old audio left, new right; `wave_try2_*`: the tint at 0.33 / 0.45 /
+  0.55). Not tested: a Pi (the loops' cost on an A76 / A72 - the same loop shape as the peak's, vectorised), Windows
+  and macOS builds (the change is portable C++: no platform code).
