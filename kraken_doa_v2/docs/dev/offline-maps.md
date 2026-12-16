@@ -1573,7 +1573,13 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
   and **Find** / Enter. Results: name, what it is (country, state, town
   ...), the address; under them the credit "Places: Nominatim · ©
   OpenStreetMap contributors" (another geocoder: its host). Picking one
-  draws its outline on the map and fits the view to it.
+  draws its outline on the map and fits the view to it - on the round
+  world (`offCellsLib`'s `span`: the longest stretch of longitude the
+  outline leaves empty is its outside), so New Zealand with the Chathams
+  is centred near 180°, not on a world view centred on 0° (the page's
+  map shows any longitude in its middle). The keyboard focus goes to the
+  pick's Clear button (the result list is gone), after Clear to the place
+  box, after Download to the run's Pause.
 - A place whose outer rings are more than 250 km apart (bounding boxes)
   lists its **parts**, largest first, each with its area (spherical, km²)
   and a tick; parts under 100 km² (and past the 8th) are ONE row "n small
@@ -1584,15 +1590,32 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
   bounding box, said so.
 - **Detail**: zoom 6 - 14, each "Zoom z · N tiles · about X MB" (`≈` for
   an estimate); the default is the deepest that fits the tile limit and
-  the free space. Under it: "Exact from the map's index" or "An estimate
-  from the source's size index", the map's date, the free space. Download
+  the free space, worked out again as the sizes come in (a detail whose
+  size is not known yet does not count as fitting while the receiver
+  reports its free space); a detail the user picked stays picked, also
+  when parts are ticked, until another place or view is picked. The name
+  typed for the area is kept through a recount (ticking a part). Under
+  it: "Exact from the map's index" or "An estimate from the source's
+  size index", the map's date, the free space. Download
   is disabled with the reason when the area has more than
   `max_vector_area_tiles` tiles or more than the free space (the size ×
   1.12: stored gzip is 6 - 12 % more than the file's Brotli; shown
   "about" × 1.09).
 - The run is the raster run's panel ("Downloading: name", progress,
   Pause / Resume / Cancel, Resume after a reload). A saved vector area's
-  row says "map of <date>"; an unfinished one has Resume. Stopped because
+  row says "map of <date>"; an unfinished one has Resume. The file at the
+  source changed during the run (a 206 naming another ETag or total, or a
+  412): paused, "The map file at the source changed while this page read
+  it - Resume downloads the rest from the changed file (the tiles saved so
+  far stay)" - Resume opens the file again. (One area can then hold tiles
+  of two versions of a dated file; a dated file is not expected to change,
+  and its date stays the area's.) After a reload of the tab while paused,
+  its own area offers Resume at once: the tab keeps, with its `who`, when
+  it last asked the receiver for each set (sessionStorage), so the
+  receiver's `active` (15 s) is known to be its own - before, the row said
+  "being saved" with no Resume until the receiver's mark lapsed, 15 s
+  after the last request (s10 reloadpaused: 11.9 s after the reload on
+  the old page, 0.4 s now). Stopped because
   the source no longer lists the area's file: the sentence names the newer
   map and offers **Download again** (asks first, then deletes the area and
   makes it again from its own cells with the newest file).
@@ -1603,15 +1626,23 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
   counts meanwhile. Tested in s8 (and its mutant: "22 of 45" + Resume).
 - The outline of a saved cells area on the map: the boundary of its cells
   (`ovCellsOutline`, from `GET maptiles_area` once per area and creation
-  time, `offCellsAt`); a rectangle area keeps its rectangle.
+  time, `offCellsAt`; a GET that fails is made again after 1, 2, 4 ... 60
+  s, at most 12 times, while the area exists); a rectangle area keeps its
+  rectangle. **Show** on a cells area fits the view to its cells' extent
+  on the round world (its rectangle can span the whole width for a place
+  across 180°); until its cells are known, to the rectangle.
 - Setup Settings -> Map: **Vector map source** (a catalog `.json` or one
   `.versatiles` file; empty = download.versatiles.org) and **Place
   search** (a Nominatim-compatible `/search` address; empty = Nominatim's),
   per browser in localStorage `kraken_offmap_src` `{cat, geo}`. Refused
-  with a sentence: not http(s), a user name in it, plain http to another
-  host from the https page (mixed content), the catalog on a host of the
-  gate's forbidden list. The geocoder is not under the forbidden list
-  (Nominatim's own host is on it, for tiles).
+  with a sentence: not http(s), a user name in it, a `#` (a fragment: the
+  query would go after it), plain http to another host from the https
+  page (mixed content), the catalog on a host of the gate's forbidden
+  list. Every geocoder request (the place search and the map search) is
+  built with `URL` / `searchParams` (`offGeoQuery`): the address's own
+  query kept, the fragment of an address stored before dropped. The
+  geocoder is not under the forbidden list (Nominatim's own host is on
+  it, for tiles).
 
 ### 12.2 Cells from an outline (`offCellsLib`)
 
@@ -1638,7 +1669,14 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   count (a tie either way in the contract's terms) - it still gives an
   area.
 - The worker computes the cells for every c from 0 to 14 at once
-  (`cells` op); each detail z takes the largest c <= z that fits.
+  (`cells` op); each detail z takes the largest c <= z that fits. Rings
+  come as `[[lon, lat], ...]` or flat (a Float64Array lon, lat, ...: the
+  place search's, from the worker's `geo`).
+- `span(S)`: the extent of segments on the round world - 4,096 bins of
+  longitude marked along each segment, the longest empty run of bins is
+  the outside, the extent the rest, refined to the points -> `{x0, x1, y0,
+  y1}` with x0 in [0, 1) and x1 - x0 <= 1. Used to fit the view to a
+  pick (`ovFitView`) and to a saved cells area on Show.
 - Measured (node 12, this machine under load, one c): Germany 52 ms (c
   11, 279 cells, 233,312 tiles), New Zealand 27 ms (c 11, 511 cells,
   209,234 tiles), Liechtenstein 1 ms (c 14, 39 cells, 141 tiles) - the
@@ -1650,19 +1688,53 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
 - **The worker** (`ovWorkerMain`, made from the function's text with
   `offCellsLib`'s before it): `import()` of the absolute
   `/vendor/brotli/decode.js` (Google's decoder, unchanged). Ops: `br`
-  (block index, metadata), `idx` (a block's tile index, exactly n × 12
+  (metadata), `bi` (a file's block index: unpacked, every entry checked,
+  sorted by level / row / column, handed back as two typed arrays - the
+  page looks a block up by halving, `ovBlockTab`, no Map of 262,144
+  objects on its thread), `idx` (a block's tile index, exactly n × 12
   bytes, kept in the worker: LRU 96 MB, keyed by file + ETag + block),
   `size` (present tiles and bytes in rectangles), `plan` (from the
   receiver's bits: no-tile marks, tiles set aside, the ranges), `tiles`
-  (unpack, check, gzip), `cells`. A worker that dies is made again; its
-  jobs fail with "the worker stopped".
+  (unpack, check, gzip - in pieces, below), `cells`, and for the place
+  search `geo` (the geocoder's JSON parsed, the rings as Float64Arrays),
+  `parts` (the rings grouped, sorted by their south edge: pairs only
+  within 2.3° of latitude, no loop over every pair) and `outline` (the
+  outline drawn: levels of detail, below, and its extent). Only `br`,
+  `bi`, `idx` and `tiles` wait for the decoder's import; the place
+  search's ops and `cells` / `size` / `plan` do not (s11 under a load of
+  45 - 50: the import took long enough that a search waiting for it was
+  not answered in 30 s). A decoder that does not load: "This browser could
+  not load the map decoder (is /vendor/ served?)" at the file's opening. A
+  worker that dies is made again; its jobs fail with "the worker
+  stopped".
+- **A run's jobs leave the worker at once** when the run ends (Pause,
+  Cancel, a stop - `offEnd` -> `ovWFree`): if a job of that run is still
+  in the worker, the worker is ended and made again (`ovWRestart`); the
+  run's jobs answer "cancelled", the page's other jobs (a pick's cells,
+  sizes ... - sent as copies, never with transferred buffers) are sent
+  again to the new one. Chosen over a cancel mark looked at between tiles
+  because one Brotli stream can't be stopped from outside: the mark would
+  still wait for the tile in hand. The price: the worker's cache of tile
+  indexes goes with it (read again when needed). Measured (d_bombs, the
+  reviewer's file of 100 MiB Brotli bombs at zoom 14, Cancel while a
+  tiles job of bombs is in the worker): a place search and a pick have
+  their answer and cells 1.4 - 1.5 s after Cancel (load 48 - 54); the
+  mutant without the restart 9.9 s; before round 1 the reviewer measured
+  224 s. A run left alone stops itself after 16 bombs in a row (below).
 - **The Brotli limit**: decode.js has no output limit. The worker swaps
   `self.Int8Array` for a counting wrapper before importing it (the
   decoder allocates its output chunks and window with `new Int8Array(n)`)
   and throws past 2 × the limit + 32 MiB while one stream decodes; the
   output is then checked against the limit (16 MiB a tile, 33 × 65,536 × 4
   bytes a block index, n × 12 a tile index). A 1 GB bomb (a few kB packed)
-  is refused in 7.8 s here, the page unaffected. Gzip (precompression 1)
+  is refused in 7.8 s here, in the worker (a bomb ties up the worker, not
+  the page's thread). One 100 MiB bomb of the reviewer's: 0.5 s. **Tiles
+  refused in a row**: 16 tiles the decoder refuses (they do not unpack
+  within the limit, or are not vector tiles) with no good tile between
+  stop the run, "The map file at the source is damaged or not one this
+  page can read: 16 tiles in a row could not be unpacked" - a file of
+  bombs is not ground through (s10 rowbomb: stopped after 5.6 s; the
+  mutant without the rule ran on past 150 s). Gzip (precompression 1)
   through `DecompressionStream`, counted per chunk.
 - **A tile is checked** to be a vector tile at its top level (only field 3
   - layers - length-delimited, exactly filling it) and gzip'd
@@ -1675,18 +1747,38 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   mark. Each blob once however many tiles name it (keyed by offset and
   length); sorted by offset; joined while the gap is under 256 kB and the
   request stays within 8 MiB. Tiles set aside in this run are taken out
-  of the bits.
+  of the bits. Two index entries that share bytes without being the same
+  blob (the writer stores each blob once) stop the run "damaged (its tile
+  index has entries that overlap)": a way to make one range unpack to far
+  more than it holds (the reviewer's file: 1.6 MB of range -> 308 MB).
 - **Batches** (`POST maptiles_batch`): up to 4,096 records or 4 MiB (below
   `max_batch_bytes`: the page copies each body once - shorter tasks) or 5 s
-  old; one in flight, one filling. The receiver's 503 (busy: at most 3
-  bodies) is a wait (`Retry-After`, 1 s), not a failure; 409 pauses
-  ("another page is saving"), 507 stops, 401 asks for the token, 404 says
-  the area is gone, 400 / 403 / 413 / 415 stop with the receiver's
-  sentence; anything else 4 tries, then pauses.
-- **Memory**: a request at most 8 MiB, a tile at most 16 MiB unpacked,
-  a batch 4 MiB, 2 ranges + their tiles in the worker, 96 MB of tile
-  indexes in the worker. Measured: the page's JS heap +5 MB during an
-  8,591-tile run (DevTools `Runtime.getHeapUsage` every 0.25 s).
+  old; one in flight, one filling - also across Pause / Resume: a run
+  resumed while its post from before the Pause is still out waits for it
+  ("Waiting for the receiver…"), a post clears only its own mark, and
+  "Saved" never shows with one out (k5: 2 at once before). A post that
+  hangs ends after 60 s + its size at 16 kB/s. The receiver's 503 (busy:
+  at most 3 bodies) is a wait (`Retry-After`, 1 s), not a failure; 409
+  pauses ("another page is saving"), 507 stops, 401 asks for the token,
+  404 says the area is gone, 400 / 403 / 413 / 415 stop with the
+  receiver's sentence; anything else 4 tries, then pauses.
+- **Memory**, a bound by construction: a source request at most 8 MiB
+  (`OV_CUT`), 2 at a time; in the worker per range its bytes, one tile
+  unpacked (at most 16 MiB; the decoder may allocate 2 × that + 32 MiB
+  while it runs) and the gzip'd tiles not yet handed over - at most
+  `OV_PIECE` (4 MiB; a piece goes before a tile would take it past that,
+  and one tile is at most `max_tile_bytes`, 2 MiB): a `tiles` job hands
+  its tiles over in pieces and waits for the page to take each
+  ("more"), and the page takes a piece only as fast as its batches are
+  posted (the back-pressure); all of one range may unpack to at most
+  64 MiB + 16 × its length (more: "damaged"); 96 MB of tile indexes. On the
+  page: the batch filling (4 MiB) + the post's body (4 MiB) + at most 2
+  pieces in hand. So at most 4 MiB of tiles per message (s10 piece: the
+  control file's largest 3.15 MB, 6.29 MB before and with the mutant
+  that hands a range over in one message; the reviewer's overlapping
+  file stopped before any tile; 308 MB in one message before).
+  Measured: the page's JS heap +5 MB during an 8,591-tile run (DevTools
+  `Runtime.getHeapUsage` every 0.25 s).
 - **The page stays live**: the run's main-thread work is fetches, the
   bits, the batch's bytes; loops over records yield every 256 records
   (marks every 1,024). Measured (s6, 8,591 tiles of ~8 kB Brotli, 45 MB,
@@ -1698,19 +1790,63 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   of 1.5 s, the run 3x slower) - the first measurements were that. A
   naive batch builder (16 MiB bodies, no yields, a byte loop) gives
   stretches of 73 - 123 ms: the mutant s6 must catch.
+- **A place's outline on the page's thread**: nothing proportional to its
+  points but copying the rings to the worker. The geocoder's answer is
+  parsed there (`geo`); the parts (`parts`), the cells (`cells`) and the
+  outline drawn (`outline`) too. The outline is drawn from levels of
+  detail: level z (z = 0, 2, 4 ... 18) is each ring thinned by distance
+  (half a pixel at zoom z, 1 / 2^(z+9) of the world) and then by
+  Douglas-Peucker within a pixel at zoom z (a point stays only if the line
+  without it would be more than that off) - a smooth wiggle keeps few
+  points, where distance thinning alone kept about one a pixel along it
+  (8,800 segments a frame for the reviewer's 40-lobed star, 60 - 110 ms a
+  draw). Douglas-Peucker's work is capped (3 × 10^7 point visits a
+  level; past it the distance thinning alone), so a crafted ring cannot
+  tie the worker up. The levels end - the next being every point - once
+  one keeps half the points or they hold 3 × the outline's together (at
+  most ~4 × the full outline in memory). A frame draws the first level
+  with z >= the map's zoom (`ovLod`: within a pixel), consecutive segments
+  stroked as one polyline (`ovStrokeSegs`: a path of thousands of
+  2-point pieces strokes several times slower). The cells are still
+  worked out from the whole outline accepted (at most 5,000 rings,
+  200,000 points).
+  Measured (b2_geo_draw: a 40-lobed star of 5,000 / 20,000 / 60,000 /
+  199,000 points; long tasks > 50 ms at the pick, 3 s idle and a 3 s drag
+  of the map; load 19 - 26): none at any size (before: 57 ms / 544 /
+  648 / 679 ms blocked at the pick and 1.1 - 1.4 s of 2 s dragging from
+  20,000 points up; before round 1: 1.2 s and 4.6 s blocked at the pick
+  for 60,000 and 199,000 points). One run at load 39 had one 57 - 68 ms
+  task at the first pick (5,000 points), not seen again at load ~20 nor
+  under the profiler. b_geo_hostile: rings2000 / rings5000 no long task
+  (370 ms / 106 ms tasks before), a map frame with the outline 0.4 ms.
+- **Opening a file**: the block index read in the worker (`bi`); the
+  reviewer's largest accepted index (262,144 entries) gave a 355 ms task
+  on the page before; now no long task while the file is opened
+  (c_bigbi).
 
 ### 12.4 The source (`ovGet`, `ovCatalog`, `ovOpen`)
 
 - Every request: `offGateUrl` on the parsed address and the mixed-content
   check, `mode: 'cors'`, `credentials: 'omit'`, `redirect: 'manual'`,
-  `cache: 'no-store'`, `If-Match` with the file's ETag once known; a stall
-  timer (30 s without a byte); the body read with a reader, never more
+  `cache: 'no-store'`, only a `Range` header (no `If-Match`: a
+  CORS-safelisted request, no preflight - s2 / s3 / s7 / s10 count zero
+  OPTIONS in the stand-in's log; with `If-Match` the real host saw 33
+  OPTIONS for 34 ranges); a stall timer (30 s without a byte) and a total
+  limit: 30 s + the size asked at 16 kB/s (`ovT.rate`) - a source that
+  drips a byte now and then ends as "sends too slowly" (a glob failure:
+  the wait, 5 in a row pause); the body read with a reader, never more
   than asked for (a range: exactly its length, else "did not arrive
   whole").
-- Its failures: 412, a 206 naming another ETag or total length -> stop
-  "The map file at the source was replaced ... pick the place again"; a
-  redirect, a Range answered 200 (refused before its body is read: the
-  whole planet is 66 GB), no readable Content-Range, the gate -> stop with
+- **Every 206 is checked** against the file as opened: its `ETag` and the
+  total in its `Content-Range` must be the same (a missing ETag where the
+  file had one counts as another); else its body is cancelled unread and
+  the run pauses with the "changed" sentence of 12.1 (`ovFiles` emptied:
+  Resume opens the file again). A 412 means the same. In a pick the
+  sentence is "... pick again". s7's etag rule wraps `ovGet` and finds no
+  answer with another ETag handed on; its mutant (no check) is caught.
+- Its other failures: a redirect, a Range answered 200 (refused before
+  its body is read: the whole planet is 66 GB), no readable
+  Content-Range, the gate -> stop with
   the sentence; 429 / 503 / no answer / a network failure (also CORS) ->
   every request waits (Retry-After when the host exposes it, else 2 s
   doubling to 60 s), 5 in a row pause; after a failure ONE request goes
@@ -1732,26 +1868,30 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   version is the latest. A `.versatiles` setting is the file itself.
 - **The file** (`ovOpen`): the 66-byte header (magic, MVT, precompression
   0 / 1 / 2 - Zstandard and others: "compressed in a way this page can't
-  read"), offsets and lengths within the file's length (from
-  Content-Range), the block index (Brotli, a multiple of 33 bytes, each
-  entry inside the file and its level, no block twice), the metadata's
-  `vector_layers` (at most 64 kB as `{"vector_layers": ...}`: the set's
-  `json`). Kept for the session by URL; a run asks the header again with
-  If-Match (a changed file: stop).
+  read"; a file shorter than its 66 bytes: "damaged (shorter than its
+  header)"), offsets and lengths within the file's length (from
+  Content-Range), the block index (in the worker: Brotli, a multiple of 33
+  bytes, each entry inside the file and its level, no block twice), the
+  metadata's `vector_layers` (at most 65,536 UTF-8 bytes as
+  `{"vector_layers": ...}` - bytes, as the receiver counts: the set's
+  `json`). Kept for the session by URL; a run asks the header again (its
+  206 checked: a changed file pauses).
+- **Errors have their sentence**: an exception that is not one of
+  `ovGet`'s (a script error on a file's bytes) becomes "damaged (...)" in
+  `ovSrc`; `ovFailed` never reads a missing text. A catalog entry whose
+  file name has a broken %-escape is skipped (the others still read).
 - **A resume** uses the area's own file (`src`) while the catalog lists
   it; else it stops "The source no longer has the map file this area was
   downloaded from (...) - it has a newer map (<date>)" with Download
   again.
 - **The catalog** is read again at the start of every run (cached 10
   minutes for the pick only): a run notices a newer map.
-- **Requests seen by the source**: each range with If-Match is a
-  non-simple CORS request, so a preflight OPTIONS goes first unless the
-  browser's preflight cache holds it (the host says max-age 86400). In
-  the real run (below) Chromium (headless shell 1248, DevTools Network
-  domain on, no interception of that host) still sent one per range: 33
-  OPTIONS for 34 ranges. Unknown whether a plain browser caches them;
-  without If-Match the ranges would be simple requests (but a replaced
-  file would then only be caught by the ETag / length check of 206s).
+- **Requests seen by the source**: GETs only. Before round 1 each range
+  carried If-Match, a non-simple CORS request: the real run of s9 (below)
+  sent 33 preflights for 34 ranges (main measured 33 for 34 in a plain
+  session too). Since then a range is a simple request; the replaced
+  file is caught by the 206 check above. (s9 was not run again in round
+  1: no outside request in that round.)
 
 ### 12.5 Sizes before the download
 
@@ -1767,6 +1907,10 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
 - Liechtenstein's 141 tiles at zoom 14: exact; Germany: the shallow
   details exact, the deep ones estimated (the planet's zoom-14 tile
   indexes are ~1 MB each).
+- The default detail (12.1) is worked out again at each redraw from the
+  sizes known then; the user's choice (`ovZ`) is kept apart from it
+  (before round 1 the first redraw, with no size known, fixed it: zoom 14
+  of 1.3 TB preselected with 476 GB free - e_default_detail).
 
 ### 12.6 Tests (scratch `PD/t/`, not committed; `run_all.sh`, `suites.list`)
 
@@ -1785,12 +1929,15 @@ for suites that script the receiver's refusals.
 - s2 end to end (21 on the TEST receiver, 20 on the model): Vaduz from the
   fixture; the exact size = vt_ref's blob lengths; OFFMAP_ADD with cells,
   src, date, the set's json; the receiver's file (format pbf, json row,
-  attribution) holds exactly the truth + marks; 206 / If-Match / bytes /
-  at most 2 at once; a reload mid-run resumes.
+  attribution) holds exactly the truth + marks; 206 / bytes / at most 2
+  at once; no If-Match and no OPTIONS in the stand-in's log (round 1); a
+  reload mid-run resumes.
 - s3 failures (25): 429, 503 × 5 (waits 2, 4, 8, 16 s, paused, nothing
   asked while paused, Resume), stall, cut, 200 to a Range, no CORS, the
-  file replaced (412), another length, a redirect, the receiver's 503 / 507
-  / 409, the area's file gone from the catalog -> Download again.
+  file replaced (412; round 1: another ETag in a 206 -> paused "changed",
+  Resume offered, no OPTIONS), another length, a redirect, the receiver's
+  503 / 507 / 409, the area's file gone from the catalog -> Download
+  again.
 - s4 cells (21): main's numbers for the three saved outlines, 400
   randomized outlines (across the antimeridian, near the poles, several
   rings) + 6 special ones checked by main's `outline_ref.check`, 12
@@ -1805,18 +1952,59 @@ for suites that script the receiver's refusals.
   stand-in's own log; every tile held; + the naive-builder mutant.
 - s7 engine (6 rules + 11 mutants, 17): the byte ranges equal an
   independent planner's on randomized files (some tiles missing; one
-  file the whole square: runs cut at 8 MiB), at most 2 at once, If-Match,
-  marks; Retry-After (exposed by a stub); a 200; no restart when paused;
-  412; the 1 GB bomb. Mutants: no joins, 1 MB joins, 16 MB requests, 3 at
-  once, no If-Match, no marks, Retry-After ignored, a 200 read, a paused
-  run restarting, 412 as a part failure, no output limit.
+  file the whole square: runs cut at 8 MiB), at most 2 at once, no
+  If-Match and no OPTIONS, marks; Retry-After (exposed by a stub); a 200;
+  no restart when paused; 412; the 206 check (`ovGet` wrapped: no answer
+  with another ETag handed on); the 1 GB bomb. Mutants: no joins, 1 MB
+  joins, 16 MB requests, 3 at once, If-Match sent again, no marks,
+  Retry-After ignored, a 200 read, a paused run restarting, 412 as a part
+  failure, the 206 check skipped, no output limit.
 - s8 screenshots (`PD/shots/s8_*`) + an older receiver: no Download
   part; `counting`.
+- s10 round 1 (6 rules + 7 mutants, 13; each rule fails on the page
+  before round 1 - `s10_round1_oldpage.log`): drip (a source sending a
+  byte now and then ends "too slowly"), meta (30,000 × '€' in the
+  metadata: not sent, counted in bytes), replresume (the replaced file:
+  paused with the sentence, Resume completes the area from the new
+  file), rowbomb (16 refused in a row stop the run), piece (no worker
+  message over 4 MiB; the overlapping index stops "damaged"),
+  reloadpaused (the TEST receiver: Resume at once after the tab's own
+  reload - 0.4 s; 11.9 s before). Mutants: no total time limit,
+  characters counted, the replaced file kept, no row limit, one message a
+  range, overlaps not refused, the tab's marks not kept.
+- s11 vecshow (8): the TEST receiver and the renderer's "OpenStreetMap
+  (vector)" layer: a running download's tiles drawn by MapLibre without a
+  reload (features at map zoom 9: 0 -> 135 while the run is at 10 of 45;
+  `PD/shots/s11_vecshow_*`). Swiftshader WebGL in headless Chromium; at a
+  load of 45 - 50 the vendor import took long enough that the page's
+  place search had to stop waiting for it (12.3, the worker).
+- The reviewer's scripts (`PD/v4/t`, copied, re-pointed to 27800 - 27849;
+  `round1_v4.sh`), each failing on the page before round 1 and passing
+  after: j_nz (B1), e_default_detail (B2), g_ui (B3, B12), d_bombs (B4),
+  f2_memory (B5), b_geo_hostile + b2_geo_draw (B6), k_misc k4 (B7),
+  c_bigbi (B8), k2 (B9), k3 (B10), h_geo (B11), k5 (B13); with 8 mutants
+  that undo a fix, each caught (b1 min / max x, b2 free space ignored,
+  b3 name not kept, b12 no focus, b4 no restart, b6 no levels of detail,
+  b7 no retry, b13 the round-0 posts). Harness fixes on the way: the
+  mutant page needs the Private Network Access flags (as `PD/t/cdp.py`);
+  `find` waits for its own search (after Clear the last list is shown);
+  d_bombs cancels while a tiles job of bombs is in the worker (the run
+  stops itself otherwise) and times from Cancel.
 - The raster suites of section 8 (copied and re-pointed to this page and
   the TEST receiver): all pass but t0's "older receiver" check, which
   needs main's receiver without offline maps (not built here). s5_e2e's
   pixel probe and s4_panel's estimate check needed harness fixes (the
   panel is ~55 px taller; the model's state push is up to 1 s late).
+  s4's estimate check ("the set's bytes / tiles once it has tiles",
+  `offTileBytes`) is a harness timing matter, not the `counting` branch:
+  it failed the same at d5926370, before that branch existed; the model
+  (`offmodel.py`) never sends `counting`; and the page asks for no state
+  at a run's end while the model pushes it at most once a second, so a
+  read right after "Saved" can see the old counts (section 11's note on
+  it). Round 1 (shared code changed: `offEnd`, `offMine`, `offShow`,
+  `offWhoInit`, `srchOnline`): all pass (s1 15, s2 83, s3 33, s4 97, s8
+  56, g_gate 9, s6 43 / 45 with a token, s5 28 / 28, s7 4, s9 twins 14)
+  but t0's check above.
 - s9 the one real run (2026-12-16, download.versatiles.org, the file of
   2026-10-27, 66.6 GB): This view of a village (map zoom 16), detail 14:
   18 tiles (exact: 1.03 MB), the pick read 2.44 MB (catalog, header,
