@@ -1,0 +1,276 @@
+# Educational mode (`EDU_DOA:`, the type 3 trailer)
+
+Not loaded automatically. *Italic* topic names refer to the other files in
+this folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`).
+
+**Bartlett, Capon (MVDR), MEM and MUSIC side by side on every VFO's DoA
+plot - `src/signal_processing/edu_doa.cpp` (`include/signal_processing/edu_doa.hpp`),
+`MUSICProcessor::updateEducationalLocked` / `getEducational`, the trailer in
+`MessageBuilders::build_multi_doa_message`, kraken_doa.html "EDUCATIONAL DOA":**
+
+- The request (2026-12-16): a university customer teaching array signal
+  processing wants to see the spatial spectra of several DoA estimators at
+  once, as the old KerberosSDR software showed Bartlett, Capon, MEM and
+  MUSIC together. Carl's decision: an **Educational mode** in the kraken_doa
+  GUI that shows all of them at once so users can compare them - a
+  kraken_doa setting like Bearing colours (*bearing-spectrum.md*), not a
+  heimdall operating mode; heimdall is untouched
+- MUSIC DoA > **Educational**, the row under Bearing colours: a switch
+  (`.sw`) with a `?` tip and a state line (`.sb-note`, hidden while empty:
+  "Needs DoA on", "Waiting for a DoA frame", "This receiver has no
+  Educational mode (an older kraken_doa)"). In the box `data-sb="doa"`, which
+  is coherent-only (`.coh-only`) - so is the mode: outside coherent mode
+  there is no MUSIC and no DoA plot. `EDU_DOA:0|1` is the receiver's setting:
+  persisted (schema `edu_doa`, off by default), echoed, replayed to new
+  pages (`is_replayed_command`), and in `system_status` as `edu_doa` (the
+  key itself tells the page the receiver has the mode). Every page follows
+  it; the shared state lives in the receiver (no optimistic update: the
+  switch sends, the echo sets it). Allowed during a playback (nothing
+  reaches heimdall; not in `playback::refuse`)
+- Each VFO's DoA plot draws the four methods in dB, each below its own peak
+  (0 dB on the rim, -40 dB at the centre, the rings every 10 dB, labelled),
+  with a dot on the rim at each method's peak. Under the plot (`.edu`, shown
+  only with `body.edu-on`): the legend (a chip per method: its line and
+  name; a click hides / shows that method on every plot - per browser,
+  localStorage `kraken_edu_hide`), the same curves over the bearing (the
+  whole circle for a UCA / custom array; a ULA's half-plane - the one its
+  Direction keeps, the front for Both - centred on its axis; labelled in
+  the DoA Angles convention, Compass or Unit circle), a table (each
+  method's peak bearing, the main lobe's -3 dB width, the strongest other
+  local maximum and its level), the caption "Eigenvalues · MUSIC: k sources
+  (set | Auto, estimate e)" and the covariance's eigenvalues as bars in dB
+  below the largest (the signal subspace MUSIC used light, the noise
+  subspace dark)
+- Everything operational keeps using MUSIC only (by construction: the
+  extras live in `MUSICProcessor::edu_`, and the only reader of
+  `getEducational()` is `build_multi_doa_message`; `pseudospectrum` is
+  unchanged). Checked by inspection (2026-12-17): the DoA log, the web
+  mapper and the 8081 DoA page read `capture_doa_record`
+  (`doa_logger.cpp`: `getPeakAngleWithConfidence` / `getPseudospectrum`);
+  the map DF (`rdf_mapper.cpp`), DoA per talker (`talker_doa.cpp`:
+  `spectrumFromCovariance`, which has no extras), the beamformer's steering
+  (`data_receiver.cpp`), Voice to Text's lobes (`voice2text.cpp`), the AI
+  assistant / MCP (`ai_mcp.cpp`), the status dashboard read MUSIC;
+  bearing colours (`bin_doa.cpp`) has its own estimator on
+  `azimuthSteering`; bearing history takes the rows of `capture_doa_record`
+
+## The estimators (one covariance, one eigendecomposition)
+
+`edu_doa::spectra(lambda, V, S, ...)` with R = V diag(lambda) V^H, MUSIC's
+own eigendecomposition (`eigensolver_`, or the one `publishFromCovariance`
+makes), and S = MUSIC's steering vectors:
+
+| | P(a) | from the eigendecomposition |
+|---|---|---|
+| Bartlett (delay-and-sum) | a^H R a | sum_i lambda_i \|v_i^H a\|^2 |
+| Capon / MVDR | 1 / (a^H R^-1 a) | 1 / sum_i \|v_i^H a\|^2 / lambda_i |
+| MEM (Burg maximum entropy) | 1 / \|e1^H R^-1 a\|^2 | 1 / \|sum_i v_i[0] (v_i^H a) / lambda_i\|^2 |
+| MUSIC (unchanged) | 1 / \|E_n^H a\|^2 | the M - k smallest eigenvectors |
+
+- One product B = V^H S (M x N) gives all three; R^-1 = V diag(1/lambda)
+  V^H as the brief asked - no second factorisation. e1 = the reference
+  element ANT0 (element 0): row 0 of R^-1 is sum_i v_i[0] v_i^H / lambda_i
+- **R is MUSIC's, exactly** (written down as asked): the frame's sample
+  covariance, forward-backward averaged when that is on (ULA only),
+  trace-normalised, temporally averaged with `MUSIC_COVARIANCE_ALPHA`, plus
+  MUSIC's 1e-12 diagonal loading (`computeCorrelationMatrixOptimized`). The
+  Digital squelch's frames: the talker covariance `publishFromCovariance`
+  gets, as is. So the eigenvalues sum to ~1 and the extras see the same
+  averaging, snapshots and loading as MUSIC
+- Eigenvalues are floored at `EIG_FLOOR` 1e-15 x trace (a guard against
+  rounding to <= 0 only - the 1e-12 loading is above it), a Capon / MEM
+  denominator at `DYN_FLOOR` 1e-15 of its largest (150 dB; a MEM null would
+  be an infinite peak). No extra diagonal loading: Capon shows the
+  covariance as MUSIC sees it (see Knobs)
+- **Normalisation of a**: MUSIC's steering columns have unit norm (1 /
+  sqrt(M) per element; the array calibration changes positions and delays,
+  never the modulus), so a different normalisation would only scale each
+  spectrum by a constant. The page normalises each to its own peak; the
+  wire carries the raw linear values
+- The same output transforms as MUSIC: `applyOutputTransformsTo` (the
+  half-plane mask - ULA / custom Direction - and the array offset's
+  whole-bin rotation) on each of the three. The sub-bin residual is the
+  same for all four (the page's peaks are the bins' parabola, as
+  PolarPlot's)
+- **The publish hold**: the extras are computed right after MUSIC's
+  `applyOutputTransforms()` - after the hold's early return - so a held
+  frame (FFT squelch closed with beamforming, Digital squelch) keeps the
+  last published extras with the last published MUSIC. `publishFromCovariance`
+  (the Digital squelch's DoA) computes them from its R as well
+- **3D custom arrays** (azimuth x elevation MUSIC): the extras are computed
+  on the same 2D grid (`steering_vectors_2d_`, 360 x 181) and each azimuth
+  takes the maximum over elevation - the projection MUSIC's azimuth spectrum
+  is (`marginalizeSpectrums`), so the four curves are the same kind of cut.
+  The horizon cut would be cheaper (see Cost) but would compare a cut with
+  a projection. Flag bit 0 of the trailer; the caption says "3D: max over
+  elevation"
+- Zero cost when off: `updateEducationalLocked` returns after one relaxed
+  atomic load (and frees the buffers once after a switch-off);
+  `build_multi_doa_message` loads the flag once per VFO and appends
+  nothing
+
+## Knobs (what exists, what was chosen)
+
+Seen in the MUSIC DoA box: Sources (`MUSIC_SIGNAL_SOURCES`, 1 .. M-1 or
+Auto), Averaging (`MUSIC_COVARIANCE_ALPHA`), Snapshots / snapshot length,
+FB average (ULA), Direction (ULA / custom), the array offset. All of them
+act on R or on the output, so they apply to all four methods alike - which
+is what a lesson wants (more averaging, fewer snapshots, the wrong number
+of sources). Sources only changes MUSIC (and the eigenvalue bars' shading).
+No new knob: the beamformer's `MVDR_DIAGONAL_LOADING` (0.5 of the mean
+eigenvalue by default) belongs to the beamformer and would make Capon look
+like Bartlett; a Capon loading slider would be cheap (lambda_i + delta in
+the same loop) but the brief allowed it only "at most" - left out, noted
+as an option.
+
+## Protocol
+
+- `EDU_DOA:0|1` (ControlHandler, uWS thread; `CommandRejected` otherwise),
+  persisted / echoed / replayed. `system_status.edu_doa` (bool)
+- The type 3 frame's **trailer** (`NATIVE_APP_API.md` 5.4), only while the
+  mode is on and only for VFOs with extras: u32 0x31554445 "EDU1" | u32
+  count | per VFO: u32 id | u32 n | u8 M | u8 topology (0 UCA, 1 ULA, 2
+  custom) | u8 half-plane (0 both, 1 forward, 2 backward) | u8 flags (1 =
+  3D) | i8 signal dimension | i8 auto estimate (-1 = set) | u16 0 | f32
+  offset | f32 eigenvalues[M] (largest first) | f32 Bartlett[n] | f32
+  Capon[n] | f32 MEM[n] (linear). ~4.4 KB per VFO at 5 frames / s
+- Why a trailer and not a new message type: the page's binary dispatch
+  falls through to the type 0 FFT parser for an unknown type (an older page
+  in an open tab would draw a new type as a spectrum), and a per-VFO tail
+  would shift an older page's next VFO block. After the last block, a reader
+  that stops after `decimator_count` blocks (every page so far, the
+  documented format) never sees it. Free type numbers anyway: 2, 5, 13+ (0,
+  1, 3, 4, 6, 7, 8, 9, 10, 11, 12 are taken)
+- Older page on a newer receiver: ignores the trailer, ignores the
+  `EDU_DOA` sync_cmd and the `edu_doa` key. Newer page on an older
+  receiver: no `edu_doa` key in `system_status` - "This receiver has no
+  Educational mode (an older kraken_doa)" under the switch; a switch sent
+  anyway is echoed (as any unknown command) but no trailer comes, so the
+  plots stay MUSIC-only
+- Page: `eduScan` skips the frame's VFO blocks and reads the trailer before
+  the blocks are applied, so `PolarPlot.updateData(spectrum, res, edu)`
+  gets the extras of the same frame (the bearing history's replay calls
+  `updateData` without them, so a past moment never shows today's extras).
+  State used by the plots (`eduOn`, `eduHidden`) is in the globals block
+
+## Page rules followed
+
+- No explanations on the controls: the switch's `?` tip says what each
+  method is and what to look for; the legend chips, the plots and the table
+  headers have `title`s. No emoji; no browser dialogs
+- Colours: the panel's CSS uses tokens only (`theme_palette.py --check`
+  OK); the canvases use the tokens' hexes (s0 well, l1 grid, t6 labels, t2 /
+  l4 the eigenvalue bars). The four curves are **data colours** (not
+  palette, *theme.md*): Bartlett #c58a00, Capon #4a8fe0, MEM #25a07a, MUSIC
+  #c55553 (the plot's own MUSIC colour), with dash patterns (long dash,
+  solid, dotted, thick solid) so they are told apart without colour.
+  Contrast (scratch colours.py): on the plot well (--s3 #171c23) 5.7 / 5.1
+  / 5.2 / 3.9, on the panel (--s2) 6.1 / 5.5 / 5.6 / 4.2, on white 3.0 /
+  3.3 / 3.3 / 4.4 - they read on a light background too, though the page
+  has one (dark) look: its canvases are drawn in fixed colours
+  (*theme.md*, "Not a light theme for the page"), so a light system
+  preference changes nothing here. Colour-blind (Machado 2009,
+  deuteranopia): MEM / MUSIC are the closest pair (OKLab 0.057) - the dots
+  vs the thick solid line keep them apart
+- Phone width: the panel stacks under the plot, the canvases take the
+  card's width, the table's cells don't wrap and fit 390 px. Desktop: the
+  plot's container-query size leaves 450 px for the panel
+  (`body.edu-on .doa-display .dp`)
+
+- Computed for every MUSIC result (the DSP thread, under MUSIC's lock: ~8 a
+  second per VFO in the end-to-end test), sent at the type 3 rate (5 Hz).
+  MUSIC's block and the extras are read by two locked calls, so in a rare
+  frame they are one MUSIC update apart - invisible on a display, and why
+  the page takes the extras' peaks from their own curves
+
+## Cost
+
+`edu_doa::spectra` against MUSIC's own noise-subspace step on the same grid
+(scratch `bench_edu.cpp`, i7-11800H, `-O3 -march=native`, measured at a load
+average of ~100 on 16 threads - other workers' builds - so upper bounds; an
+earlier run at load ~34 gave about half):
+
+| M | grid | extras / frame | MUSIC's step / frame |
+|---|---|---|---|
+| 2 | 360 (azimuth) | 17 us | 7 us |
+| 5 | 360 | 32 us | 12 us |
+| 8 | 360 | 59 us | 36 us |
+| 2 | 360 x 181 (3D custom) | 3.4 ms | 1.6 ms |
+| 5 | 360 x 181 | 8.5 ms | 4.6 ms |
+| 8 | 360 x 181 | 11.2 ms | 9.1 ms |
+
+- At ~8 MUSIC results a second per VFO: an azimuth array costs ~0.03 % of
+  an x86 core per VFO; a Pi 4 (not measured: estimated 5-10x slower per
+  core for complex double products - Cortex-A72, 2-wide NEON doubles) ~0.1-
+  0.5 %. Negligible
+- A **3D custom array** is the exception: ~7 % of an x86 core per VFO, a Pi
+  4 estimated at roughly a third to two thirds of a core per VFO (MUSIC's
+  own 2D grid costs about half that again). Levers if it matters: compute
+  the 3D extras only at the send rate (5 of the ~8 a second), or on the
+  horizon row only (1/181 of the work, but then a cut, not MUSIC's
+  projection). Not done: the mode is an opt-in display for a lesson, and 3D
+  arrays are rare; Carl to decide
+- Off: one relaxed atomic load per MUSIC result and per VFO per type 3
+  frame. The end-to-end test counts calls with a gdb `dprintf` on
+  `edu_doa::spectra`: 0 in 10 s with the mode off (before it was ever on,
+  and again after a page switched it off), 80 in 10 s with it on
+
+## Tests (2026-12-17, the job's scratch folder `wb/`; not in the repo)
+
+- **Numeric** (`numtest/`: `test_edu.cpp` links the real
+  `music_processor.cpp` + `edu_doa.cpp`; `cases.py` is an independent numpy
+  implementation - its own steering vectors from the geometry, R^-1 by
+  `np.linalg.inv`, MEM from row 0 of R^-1, its own mask / offset / 3D
+  projection): 39 cases - 12 named ones (UCA 5 / 8: one source, two at
+  25 and 40 deg, a coherent pair, Auto sources; ULA 4 / 5: both / forward
+  with an offset / backward; 2D and 3D custom arrays), 24 random Wishart
+  covariances across topologies and M = 2..8, 3 cases from IQ through `processDecimatedIQ` (R from the frame's
+  tap). Each known-covariance case also calls `edu_doa::spectra` with a
+  phase-rotated eigenbasis. Tolerance 1e-3 dB below each curve's own peak;
+  worst differences 4e-12 (MUSIC), 3e-14 (Bartlett), 3e-13 (Capon), 6e-12
+  (MEM) dB. **Mutants** (9, each must fail the suite): Capon with lambda
+  for 1/lambda, MEM on ANT1, MEM without the inverse, MEM's reference row
+  conjugated, Bartlett with 1/lambda, V^T for V^H, a 1e-3 eigenvalue
+  floor (hidden loading), no output transforms on the extras, 3D mean for
+  max - all 9 caught. The conjugated row survived the first version: Eigen
+  returns eigenvectors with a real first element, so conj(v_i[0]) =
+  v_i[0]; the phase-rotated basis catches it
+- **End to end** (`e2e/run_edu.py`): a fake heimdall (a coherent 5-element
+  UCA, r 294 mm, 433.9 MHz, receiver noise 6 per I/Q; sources are
+  independent 20 kHz noise bands at the VFO, +100 kHz) -> the TEST
+  receiver under gdb -> a WebSocket client and two headless Chromium pages.
+  39 checks, all pass. Measured (Sources = 1 for one source, 2 for pairs;
+  medians over 50-75 frames; "dip" = the deepest point between the two
+  peaks below the weaker peak):
+
+| scene (eigenvalues 2 / 3 below the largest) | Bartlett | Capon | MEM | MUSIC |
+|---|---|---|---|---|
+| one source at 30 (-34 / -34 dB) | 30.0, -3 dB width 48.6 | 30.0, 1.0 | 30.0, 0.2 | 30.0, 0.2 |
+| 0 / 25, amplitude 20 (-7 / -37 dB) | one lobe at 12.5 | 0.1 / 24.9, dip 12 dB | 0.0 / 25.0, 33 dB | 0.0 / 25.0, 34 dB |
+| 0 / 40, amplitude 20 (-3 / -36 dB) | one lobe at 20.1 | 0.0 / 40.0, 21 dB | 0.0 / 40.0, 40 dB | 0.0 / 40.0, 43 dB |
+| 0 / 25, amplitude 6 (-8 / -26 dB) | one lobe at 12.4 | 1.0 / 24.0, 3 dB | 0.0 / 24.8, 26 dB (96 % of frames) | 0.0 / 25.0, 29 dB |
+| 0 / 40, amplitude 6 (-3 / -25 dB) | one lobe at 20.1 | 0.1 / 39.9, 11 dB | 0.0 / 39.9, 32 dB (97 %) | 0.0 / 40.0, 38 dB |
+
+  This UCA's Bartlett lobe is ~49 deg wide at -3 dB (r / lambda = 0.43),
+  so neither pair separates; Capon separates both, with a shallow dip at
+  25 deg and the lower SNR, and pulls its peaks ~1 deg towards each other
+  there; MEM and MUSIC separate both with deep nulls (MEM showed a single
+  lobe in 3-4 % of the frames at the lower SNR). The page's table on the 0 / 40 pair (Compass
+  convention, 360 - azimuth): Bartlett 340.4 deg, -3 dB width 80.7 deg (the
+  merged lobe); Capon 0.0 / 2.0; MEM 0.0 / 0.3; MUSIC 0.0 / 0.3, each with
+  the other source as the next peak at 320 deg
+- The same run checks: no trailer and no computation while off; the
+  trailer's fields; `EDU_DOA:2` refused; the legend hides / restores a
+  method (localStorage); a second page at phone width (390 px, the
+  comparison fits the card) follows a switch clicked on the first, both
+  ways; the setting survives a receiver restart (file, replay,
+  system_status, a new page); main's page on the new receiver with the
+  trailer on draws its plot with no errors; the new page given a
+  system_status without `edu_doa` says "an older kraken_doa"; no page
+  errors. Screenshots: dark desktop, phone, the emulated light preference
+  (identical: the page has one look), Bartlett hidden, mode off, the old
+  page
+- Not run: a Pi (no measurement there, estimates above), real hardware
+  (another worker had the bench), MinGW / zig syntax checks (neither is
+  installed on the dev machine; the change adds no platform code), a real
+  older receiver build (simulated through the page's status handler)

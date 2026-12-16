@@ -190,6 +190,7 @@ No automated suite in the repo; write tests in the job's scratch directory
 | Patch / 3D topology; array calculator | `patch-3d-topology.md`, `array-calculator.md` |
 | Spectrum views (FFT type 7), Data rate (`NET_STATS:`), waterfall recolour, PNG export | `spectrum-views.md` |
 | Noise floor; bearing spectrum (type 9, `BIN_DOA:`) | `noise-floor.md`, `bearing-spectrum.md` |
+| Educational mode (Bartlett / Capon / MEM beside MUSIC, `EDU_DOA:`, the type 3 trailer) | `educational-doa.md` |
 | Signal ID (classifier, training, `SIGCLASS:`; in sweep mode looks on a held round: `set_sweep_look`, rules R1 - R12, the message's `sweep` key); the Bands bar | `signal-classifier.md` |
 | VFO audio (mixer, latency, SSB / CW demodulators) | `vfo-audio.md` |
 | FFT (pffft); liquid-dsp | `fft-pffft.md`, `liquid-dsp.md` |

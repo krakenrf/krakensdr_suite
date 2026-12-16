@@ -190,6 +190,7 @@ are decimal; booleans are `1`/`0` unless noted.
 | `ULA_MODE:<FORWARD\|BACKWARD\|BOTH>` | ULA front/back truncation. Resolves the linear-array mirror ambiguity by zeroing one half-plane of the pseudospectrum (forward = within ±90° of 0°). No effect unless topology is `ULA`. Default `BOTH`. |
 | `ARRAY_OFFSET:<deg>` | Array orientation offset (0–359) added to the reported bearing; rotates the pseudospectrum so it aligns with the array's physical mounting. Applies to all topologies. Default `0`. |
 | `MUSIC_FB_AVERAGING:<0\|1>` | Forward-backward covariance averaging. Doubles the effective snapshot support and partially decorrelates coherent multipath. Only valid for a centro-symmetric array, so it is applied only while topology is `ULA` (inert otherwise). Default `0`. |
+| `EDU_DOA:<0\|1>` | Educational mode: every VFO's MUSIC also computes Bartlett, Capon (MVDR) and MEM from the same covariance, sent as the type 3 frame's trailer (§5.4) - for comparing the methods on the page; nothing operational uses them. Saved, echoed and replayed; off by default; `system_status.edu_doa` carries the state (an older receiver has no such key). |
 | `MUSIC_COVARIANCE_ALPHA:<a>` | Temporal covariance smoothing across updates: `R_avg = (1-a)*R_avg + a*R_frame`. `a` is the newest-frame weight, clamped to `0.05..1.0`; `1.0` = off (default). The average resets on retune/topology/config changes. |
 | `EDGE_CLIP:<pct>` | Wideband stitch edge clip. |
 
@@ -500,6 +501,38 @@ The `pseudospectrum` already reflects `MUSIC_SIGNAL_SOURCES`, `ULA_MODE`, and
 `i * resolution` degrees in world frame), and ULA forward/backward truncation
 zeroes the masked half-plane (those bins arrive as `0.0`). No client-side
 correction for these settings is needed.
+
+**Educational mode's trailer** (only while `EDU_DOA:1`, only for the VFOs that
+have the extras; a reader that stops after `decimator_count` blocks never sees
+it). After the last block:
+
+| Field | Type | Notes |
+|---|---|---|
+| magic | uint32 | `0x31554445` ("EDU1") |
+| count | uint32 | VFOs following |
+
+Then, repeated `count` times:
+
+| Field | Type | Notes |
+|---|---|---|
+| id | uint32 | decimator id (its block above) |
+| n | uint32 | bins, as `num_angles` |
+| elements | uint8 | M |
+| topology | uint8 | 0 UCA (also the Wideband topology), 1 ULA, 2 custom |
+| half_plane | uint8 | 0 both, 1 forward, 2 backward (the mask in force; masked bins are `0.0`) |
+| flags | uint8 | bit 0: a 3D custom array - each azimuth is the maximum over elevation, as MUSIC's |
+| signal_dim | int8 | the signal-subspace dimension MUSIC used for this frame |
+| est_sources | int8 | the automatic estimate (`MUSIC_SIGNAL_SOURCES:0`), -1 with a set number |
+| reserved | uint16 | 0 |
+| offset | float32 | the array offset baked into the bins (degrees) |
+| eigenvalues | float32 × M | of the trace-normalised covariance, largest first |
+| bartlett | float32 × n | aᴴ R a, linear |
+| capon | float32 × n | 1 / (aᴴ R⁻¹ a), linear |
+| mem | float32 × n | 1 / \|e₁ᴴ R⁻¹ a\|², e₁ = ANT0, linear |
+
+All three come from the same R, eigendecomposition and steering vectors as
+this frame's `pseudospectrum`, with the same half-plane mask and offset;
+normalise each to its own peak to compare them (`docs/dev/educational-doa.md`).
 
 ---
 

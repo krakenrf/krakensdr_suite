@@ -561,6 +561,24 @@ Direction finding needs Coherent mode.
 
 - **Live bearing.** MUSIC DoA for every VFO, as a plot and as a lobe and
   bearing line on the map.
+- **Educational mode** (MUSIC DoA box → **Educational**): every VFO's DoA
+  plot shows four direction-finding methods at once, all computed from the
+  same antenna covariance, so they can be compared side by side - with
+  the curves over angle, each method's peak and -3 dB width, and the
+  covariance's eigenvalues under the plot. **Bartlett** (delay-and-sum)
+  steers the array's beam around: robust, but its lobe is as wide as the
+  array is small, so two transmitters closer than about a beamwidth merge
+  into one peak. **Capon** (MVDR) forms, for each direction, the beam that
+  passes it and suppresses everything else: narrower peaks, separates close
+  sources at good SNR. **MEM** (Burg's maximum entropy, referenced to
+  ANT0) gives sharp peaks, sometimes with spurious ones. **MUSIC** uses the
+  noise subspace: the sharpest peaks, but it needs the number of sources
+  (**Sources**) right and fails on coherent sources (a reflection of the
+  same signal). Things to try: two transmitters on one channel at close
+  bearings (Bartlett shows one lobe, the others two), a weak signal, the
+  wrong number of sources, more averaging. The eigenvalue bars show how
+  many signals stand above the noise. Display only: logging, the map and
+  everything else use MUSIC.
 - **A bearing per transmitter.** When a signal names its transmitter (a
   radio ID, callsign, aircraft address, ship, sonde serial, cell ID ...),
   each one gets a bearing from its own transmissions only. Several radios

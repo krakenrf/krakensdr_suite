@@ -19,6 +19,7 @@ every session needs and points here.
 | `digital-voice.md` | Digital voice |
 | `doa-per-talker.md` | DoA per talker |
 | `drive-mode.md` | Drive mode: DF from a vehicle (the map full-window, one big bearing, big buttons, Day / Night) |
+| `educational-doa.md` | Educational mode: Bartlett, Capon (MVDR), MEM and MUSIC side by side from one covariance (`EDU_DOA:`, the type 3 trailer) |
 | `fft-pffft.md` | FFT (pffft) |
 | `fixed-frequency-decoders.md` | Fixed-frequency decoders |
 | `incident-map.md` | Incident map |
