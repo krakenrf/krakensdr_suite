@@ -579,13 +579,12 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   tracking's load and the searches' measured CPU per FFT leave room for (a
   new process starts at 6x: nothing is known yet).
   Input that isn't real time (an offline file read as fast as the decoder
-  takes it: `Host::realtime()` false) isn't governed, and its searches run
-  whole in one call each - the catalogue and regression runs stay
-  deterministic however busy the machine is. Real-time input searches in
-  slices: a search takes at most ~40 ms of CPU per step (`acq_slice`, a
-  bucket filled at 0.6 x the input's time), its replicas built on a thread
-  of their own before it begins - a new L1C / B1C PRN's ~350 ms (search +
-  Bluestein replicas) was one step's on the sample path.
+  takes it: `Host::realtime()` false) isn't governed - the catalogue and
+  regression runs stay deterministic however busy the machine is. A search
+  runs whole in one step: a new L1C / B1C PRN's ~350 ms (search + Bluestein
+  replicas) is one step's on the sample path, on a Pi some tens of packets
+  dropped and told as a gap (slicing it was tried and taken out:
+  docs/dev/plugin-gnss.md).
   `GNSS_GOVERNOR=0` turns it off; `GNSS_CPU_SCALE=X`
   multiplies the load (a slower machine on a fast one - with the offline
   host's `--cpu-pace X` and `GNSS_GOV_CLOCK=cpu`: the thread's CPU time, not

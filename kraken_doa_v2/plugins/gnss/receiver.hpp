@@ -53,8 +53,6 @@
 #include "navdec.hpp"
 #include "replica.hpp"
 
-#include <future>
-
 #include <array>
 #include <complex>
 #include <cstdint>
@@ -393,13 +391,6 @@ public:
     AcqStats acq_stats;
     int64_t near_n = 0;             // pass near-misses searched again (run_job)
     double cpu_track = 0, cpu_acq = 0;   // this thread's CPU seconds spent (the governor, the offline profile)
-    // the searches' slices (acq_slice): the CPU one step may spend on a search - a token bucket
-    // filled at acq_rate x the input's time, at most ACQ_SLICE_CAP; the steps a search took, the
-    // longest slice (s)
-    double acq_rate = 0.6;
-    bool acq_async = false;   // (the decoder: Host::realtime - the replicas prefetched, acq_slice's slices)
-    int acq_slices = 0, acq_sliced = 0;
-    double acq_slice_max = 0;
     double acq_units = 0;   // the searches' cost units (FFTs) taken from the credits (the governor: CPU per FFT)
     double cold_x = 6;      // the cold start's budget multiplier (the governor: what the machine is known to carry)
     // the governor's searches cut: GPS's list shares the budget like the others (beside them it kept
@@ -641,10 +632,6 @@ private:
         int extra = 0;              // periods collected beyond K x Kc (the alignment's offset)
         bool audit = false;         // PASS: a satellite with no slot (room_for), searched for its signature
         bool near = false;          // PASS: the search again of a near-miss (run_job; not again)
-        bool started = false;       // its search begun (Acquirer::begin; run_job finishes it in slices)
-        bool sliced_sec = false;    // ... with the secondary code wiped from acq_buf_ + off
-        int64_t off = 0;
-        double code0 = 0;           // SECOND: the tracked signal's code phase in the block
     };
     Job job_;
     std::vector<Job> near_;         // pass near-misses: the same search on later samples (until = ms)
@@ -777,21 +764,7 @@ private:
     bool second_real(const Channel& c, const AcqResult& r, double code0) const;
     void acquisition();
     void acquisition_multi(double now);
-    bool run_job();   // false: its search not done yet (sliced across steps - acq_slice)
-    bool acq_slice();  // the job's search, its next slices: true when done
-    void job_begin();
-    void run_job_end(const AcqResult& r);
-    double slice_tok_ = 0;
-    // (acq_async: the job's replicas - its search's code FFT, the channel's loop / data ones - built on a
-    // thread of their own before its search begins: 50-130 ms each for E1 / B1C, the biggest part of
-    // a search's first call left after the slicing; the offline host without --realtime / --cpu-pace
-    // builds them in line, as before)
-    std::future<std::vector<std::shared_ptr<const Replica>>> pre_;
-    std::vector<std::shared_ptr<const Replica>> pre_reps_;   // (the last job's: kept alive for its channel)
-    bool pre_on_ = false;
-    long long pre_key_ = 0;   // (the target the running prefetch is for)
-    bool prefetch(const Target& t);   // true: its replicas are there (begin the search)
-    int64_t slice_end_ = 0;
+    void run_job();
     // the input's timing across a told burst / gap: heimdall's calibration bursts move the samples
     // (the key-window capture: every C/A channel came out of each burst 0.3 chip late, every BOC one
     // on its peak's flank - the side-peak guard moved those the wrong way, then back; the Pi's

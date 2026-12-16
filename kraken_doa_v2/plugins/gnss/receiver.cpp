@@ -27,7 +27,6 @@ constexpr double ROW_LINE = 1.2;       // ... its Doppler row's mean over the gr
 constexpr double SECOND_MAIN_DB = 4;   // ... the tracked one in the same block within this of its C/N0
 constexpr double SECOND_MAIN_BOC_DB = 4;   // ... + this for a BOC code (its peak on the sample grid)
 constexpr double SECOND_MAIN_MIN = 30; // ... and at least this (dB-Hz)
-constexpr double ACQ_SLICE_CAP = 0.040;   // s of CPU: a search's slice in one step at most (acq_slice)
 constexpr double SIDE_EVERY_MS = 20;   // ... checked this often (every epoch while one is above)
 constexpr double SIDE_GUARD_MS = 50;   // BOC: a side correlator above the prompt this long = on a side peak
 // ... or its power summed over SIDE_SUM_N checked epochs over SIDE_SUM_RATIO x the prompt's (the
@@ -3714,23 +3713,17 @@ bool Receiver::second_real(const Channel& c, const AcqResult& r, double code0) c
 // its credit taken from its own list when it is chosen (a list short of credit
 // waits without holding the others back), its block collected, then searched
 void Receiver::acquisition_multi(double now) {
-    {
-        // (acq_slice's bucket)
-        const double dt = static_cast<double>(end_ - slice_end_) / FS;
-        slice_end_ = end_;
-        if (dt > 0 && dt < 10) slice_tok_ = std::min(ACQ_SLICE_CAP, slice_tok_ + dt * acq_rate);
-    }
     if (job_.kind != Job::NONE) {
         const size_t want = static_cast<size_t>(job_.K * job_.Kc + job_.extra) * static_cast<size_t>(period_samples(sig_def(job_.t.sig)));
         const double age_s = static_cast<double>(end_ - acq_t0_) / FS;
-        if (!job_.started && (acq_want_ != want || (acq_buf_.size() >= acq_want_ && age_s > ACQ_MAX_AGE_S))) {   // (re)collect
+        if (acq_want_ != want || (acq_buf_.size() >= acq_want_ && age_s > ACQ_MAX_AGE_S)) {   // (re)collect
             acq_want_ = want;
             acq_buf_.clear();
             acq_buf_.reserve(want);
             return;
         }
         if (acq_buf_.size() < acq_want_) return;
-        if (!run_job()) return;   // (its search continues next step)
+        run_job();
         job_ = Job{};
         acq_want_ = 0;
         return;
@@ -4088,91 +4081,22 @@ const Channel* Receiver::second_pick(double now) const {
     return nullptr;
 }
 
-// the job's search, as much of it as this step's CPU allows: the bucket fills at acq_rate x the
-// input's time since the last step, at most ACQ_SLICE_CAP (a search of 120-290 ms on this desktop
-// - B1C's deep pass, NavIC, the B1I GEOs - is 0.4-0.9 s on a Pi 5, longer than the input pipe
-// holds: GNSS_SLOW_MS found them, the Pi's quiet-run drops). One piece - a block's spectra, or one
-// coarse Doppler bin of it - at least; the sums are the unsliced search's (Acquirer::advance).
-// GNSS_ACQ_SLICE=0: the whole search in one step (as before)
-bool Receiver::acq_slice() {
-    static const bool on = !(getenv("GNSS_ACQ_SLICE") && std::string(getenv("GNSS_ACQ_SLICE")) == "0");
-    if (!on || !acq_async) return acq_.advance([] { return false; });
-    const double t0 = thread_cpu_s();
-    const double budget = slice_tok_;
-    if (budget <= 0) return false;
-    acq_slices++;
-    const bool done = acq_.advance([&] { return thread_cpu_s() - t0 >= budget; });
-    const double used = thread_cpu_s() - t0;
-    slice_tok_ -= used;
-    if (slow_ms() > 0 && used * 1e3 > slow_ms()) fprintf(stderr, "SLOW %.3f search slice %.0f ms\n", static_cast<double>(end_) / FS, used * 1e3);
-    acq_slice_max = std::max(acq_slice_max, used);
-    if (done) acq_sliced++;
-    return done;
-}
-
-bool Receiver::prefetch(const Target& t) {
-    if (!acq_async || !sig_def(t.sig).bandlimit) return true;
-    const long long key = tkey(t.sig, t.prn);
-    if (pre_on_ && pre_key_ != key) {
-        // (another job's, dropped meanwhile: its build runs to its end, then this one's)
-        if (pre_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
-        pre_.get();
-        pre_on_ = false;
-    }
-    if (!pre_on_) {
-        pre_key_ = key;
-        const SigDef& d = sig_def(t.sig);
-        const double f_off = t.carrier_hz - rf_;
-        const double centre = std::fabs(f_off) >= 1000 ? -f_off : 0.0;
-        const Sig s = t.sig;
-        const int prn = t.prn;
-        pre_ = std::async(std::launch::async, [s, prn, centre, pilot = d.pilot, data = d.data, ns = d.noise_sig, np = d.noise_prn]() {
-            std::vector<std::shared_ptr<const Replica>> v;
-            // (the search's: centred, each component; the channel's: at its centre; the noise
-            // correlator's - a signal's first channel built it in line, 55-60 ms for L1C / B1C)
-            if (pilot) v.push_back(get_replica(s, prn, true));
-            if (!pilot || data) v.push_back(get_replica(s, prn, false));
-            if (centre != 0) {
-                if (pilot) v.push_back(get_replica(s, prn, true, centre));
-                if (!pilot || data) v.push_back(get_replica(s, prn, false, centre));
-            }
-            v.push_back(get_replica(ns, np, false));
-            if (v.front() && (!v.back() || v.back()->size() != v.front()->size())) v.push_back(get_replica(s, 0, false));
-            return v;
-        });
-        pre_on_ = true;
-        return false;
-    }
-    if (pre_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
-    pre_reps_ = pre_.get();
-    pre_on_ = false;
-    return true;
-}
-
-bool Receiver::run_job() {
+void Receiver::run_job() {
     const double now = now_ms();
-    // (the Acquirer's search replaced meanwhile - acquisition()'s own, unsliced: begun again)
-    if (job_.started && !acq_.active()) job_.started = false;
     const Target& t = job_.t;
     AcqList* L = list_of(t.sig);
     if (job_.kind == Job::SECOND) {
         const Channel* c = nullptr;
         for (const auto& q : ch)
             if (q.st == ChState::TRACK && q.sig == t.sig && q.prn == t.prn) c = &q;
-        if (!c) return true;
+        if (!c) return;
         const int ns = period_samples(*c->def);
-        if (!job_.started) {
-            const double Ls = c->chips / c->code_rate * FS;
-            const double x = c->t_epoch - static_cast<double>(acq_t0_);
-            job_.code0 = x - std::floor(x / Ls) * Ls;
-            if (job_.wide) acq_.begin(c->sig, c->prn, acq_buf_.data(), job_.K, job_.centre, job_.span, job_.code0, 4.0);
-            else acq_.begin(c->sig, c->prn, acq_buf_.data(), job_.K, c->fc, 1500, job_.code0, 4.0);
-            job_.started = true;
-        }
-        if (!acq_slice()) return false;
-        const double code0 = job_.code0;
+        const double Ls = c->chips / c->code_rate * FS;
+        const double x = c->t_epoch - static_cast<double>(acq_t0_);
+        const double code0 = x - std::floor(x / Ls) * Ls;
         AcqResult r;
-        acq_.finish(&r);
+        if (job_.wide) acq_.search(c->sig, c->prn, acq_buf_.data(), job_.K, job_.centre, job_.span, &r, code0, 4.0);
+        else acq_.search(c->sig, c->prn, acq_buf_.data(), job_.K, c->fc, 1500, &r, code0, 4.0);
         Second s;
         s.key = c->key;
         s.sig = c->sig;
@@ -4217,34 +4141,15 @@ bool Receiver::run_job() {
             second_pend_ = SecondPend{};   // (not there again: a one-off)
         }
         seconds.push_back(s);
-        return true;
+        return;
     }
     // the satellite was found meanwhile (a lost one's search, another list): its credit back
-    // (found while its search ran in slices: the search spent, nothing more)
     if (tracked(t.prn, t.sig) || (job_.kind == Job::AUDIT && ranging_tracked(t.key))) {
-        if (L && !job_.started) L->credit += job_.cost;
-        if (job_.started) acq_.finish(nullptr);
-        return true;
+        if (L) L->credit += job_.cost;
+        return;
     }
-    if (!job_.started) {
-        if (!prefetch(t)) return false;   // (its replicas being built: the search begins once they are)
-        job_begin();
-        job_.started = true;
-    }
-    if (!acq_slice()) return false;
     AcqResult r;
-    acq_.finish(&r);
-    if (job_.sliced_sec) r.code_start += static_cast<double>(job_.off);
-    acq_stats.searched++;
-    run_job_end(r);
-    return true;
-}
-
-// the job's search begun (run_job): a secondary code wiped where the satellite's time is known
-void Receiver::job_begin() {
-    const Target& t = job_.t;
     bool searched = false;
-    job_.sliced_sec = false;
     if (job_.sec) {
         // the block from the first code epoch at a bit half (its satellite time a
         // multiple of 10 ms): every period one chip of the secondary code, every
@@ -4259,26 +4164,20 @@ void Receiver::job_begin() {
             const int c0 = static_cast<int>(std::llround(std::fmod(tb, sec.size() * (static_cast<double>(ns) / FS)) * FS / ns)) %
                            static_cast<int>(sec.size());
             if (off >= 0 && static_cast<size_t>(off) + static_cast<size_t>(job_.K * job_.Kc) * ns <= acq_buf_.size()) {
-                acq_.begin(t.sig, t.prn, acq_buf_.data() + off, job_.K, job_.centre, job_.span, -1, 3.5, job_.Kc, sec.data(),
-                           static_cast<int>(sec.size()), c0);
-                job_.off = off;
-                job_.sliced_sec = true;
+                acq_.search(t.sig, t.prn, acq_buf_.data() + off, job_.K, job_.centre, job_.span, &r, -1, 3.5, job_.Kc, sec.data(),
+                            static_cast<int>(sec.size()), c0);
+                r.code_start += static_cast<double>(off);
                 searched = true;
             }
         }
         // (not known now after all: the same samples 1 ms coherent)
         if (!searched) {
-            acq_.begin(t.sig, t.prn, acq_buf_.data(), job_.K * job_.Kc, job_.centre, job_.span);
+            acq_.search(t.sig, t.prn, acq_buf_.data(), job_.K * job_.Kc, job_.centre, job_.span, &r);
             searched = true;
         }
     }
-    if (!searched) acq_.begin(t.sig, t.prn, acq_buf_.data(), job_.K, job_.centre, job_.span, -1, 3.5, job_.Kc);
-}
-
-// a pass / audit / re-acquisition search's result (run_job)
-void Receiver::run_job_end(const AcqResult& r) {
-    const double now = now_ms();
-    const Target& t = job_.t;
+    if (!searched) acq_.search(t.sig, t.prn, acq_buf_.data(), job_.K, job_.centre, job_.span, &r, -1, 3.5, job_.Kc);
+    acq_stats.searched++;
     bool hit = r.found && r.second_ratio > 1.15 && !xcorr_suspect(r, t);
     // (a PRN dropped for decoding nothing - false_lock's NOPAGE rule - found again where it was)
     if (hit && !nopage_.empty()) {

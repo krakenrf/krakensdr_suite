@@ -66,24 +66,6 @@ public:
     // blocks to the data bits, from the satellite's predicted time - Receiver)
     void search(Sig s, int prn, const cf* x, int K, double f_center, double span, AcqResult* r, double mask_code = -1,
                 double mask_w = 3.5, int Kc = 1, const int8_t* sec = nullptr, int sec_len = 0, int sec_c0 = 0);
-    // ... the same search in slices (search() = begin, advance to the end, finish): advance does
-    // one piece - a block's spectra, one coarse Doppler bin of it, one coarse bin's rows of the
-    // result's scan (the grid zeroed by the first block's, scanned by the last's) - at a time until stop()
-    // says so (called after each; at least one piece per call) and returns true when all are
-    // done; finish then gives search()'s result, bit for bit (the same sums in the same order).
-    // x must stay as it is until then; sec is copied. One search at a time: begin starts over
-    void begin(Sig s, int prn, const cf* x, int K, double f_center, double span, double mask_code = -1, double mask_w = 3.5,
-               int Kc = 1, const int8_t* sec = nullptr, int sec_len = 0, int sec_c0 = 0);
-    template <class Stop>
-    bool advance(Stop stop) {
-        while (piece()) {
-            if (stop()) return false;
-        }
-        return true;
-    }
-    void finish(AcqResult* r);
-    bool active() const { return sl_.on; }
-    int pieces() const { return sl_.K * (2 * sl_.J + 2) + 2 * sl_.J + 1; }   // (a search's pieces in all)
     // false-alarm threshold (peak / mean) for K blocks over `cells` cells, probability pfa
     static double threshold(int K, double cells, double pfa);
     // the cost of a search in 2400-point FFTs (the acquisition budget's unit);
@@ -107,24 +89,6 @@ private:
     // (signal, prn) -> conj(FFT(code)) per component, made on first use
     std::map<long long, std::vector<std::vector<cf>>> codef_;
     Plan& plan(int ns);
-    // the search in progress (begin .. finish)
-    struct Slice {
-        bool on = false;
-        Sig s{};
-        int prn = 0, K = 0, Kc = 1, ns = 0, nc = 0, J = 0, nf = 1, nbt = 0, sec_c0 = 0;
-        const cf* x = nullptr;
-        double f_center = 0, mask_code = -1, mask_w = 3.5, hb = 0, h = 0, w0 = 0, w5 = 0;
-        Plan* pl = nullptr;
-        const std::vector<std::vector<cf>>* CC = nullptr;
-        std::vector<int8_t> sec;
-        std::vector<float> twr, twi;
-        int k = 0, j = 0;   // the next piece: block k, its spectra (j = -J - 1) or coarse bin j; k = K: the
-                            // result's second scan, coarse bin j's rows
-        double sum = 0;     // the grid's scans: its sum, best (bj, bn) - the last block's pieces -, then the
-        float best = -1, other = 0, masked = 0;   // best elsewhere / under the mask (finish)
-        int bj = 0, bn = 0;
-    } sl_;
-    bool piece();   // the next piece; false: none left
     const std::vector<std::vector<cf>>& code_fft(Sig s, int prn, Plan& p);
 };
 
