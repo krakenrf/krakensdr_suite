@@ -2527,6 +2527,17 @@ body.map-on .doa-header .rp-tab.sel {color:var(--t2);font-weight:600;border-bott
 .info-tab.sel {background:var(--ac);border-color:var(--ac-h);color:#fff}
 .info-close {color:var(--t4);border-radius:4px;padding:1px 6px}
 .info-close:hover {background:var(--l3);color:var(--t0)}
+/* a decoder tab no VFO runs: its X, a button of its own over the tab's right end (digCloseTab) */
+.info-tab-g {position:relative;display:inline-flex;flex:none}
+.info-tab.has-x {padding-right:28px}
+.info-tab-x {position:absolute;top:1px;right:1px;bottom:1px;width:24px;display:flex;align-items:center;justify-content:center;
+  padding:0;margin:0;background:transparent;border:none;border-left:1px solid var(--l2);border-radius:0 4px 4px 0;color:var(--t3);cursor:pointer}
+.info-tab-x .ic {font-size:12px}
+.info-tab-x:hover {background:var(--l3);color:var(--t0)}
+.info-tab-x:focus-visible {outline:2px solid var(--ac-h);outline-offset:-2px}
+.info-tab-x.sel {color:#fff;border-left-color:var(--ac-h)}
+.info-tab-x.sel:hover {background:var(--ac-h)}
+@media (pointer:coarse) { .info-tab.has-x {padding-right:38px} .info-tab-x {width:34px} }
 /* the panel's name while it shows the transcripts (no tabs then) */
 .info-title {font-size:12.5px;font-weight:600;color:var(--t1);padding:3px 2px;white-space:nowrap}
 /* "All decoders" after the decoders' tabs and its list (decAllOpen): the View popover's look, a
@@ -18612,8 +18623,7 @@ function addTouchHandlers(el, down, move, up) {
   // Decimators box has a "Digital decoder" tick + a mode list (Auto detect or
   // a plugin). The panel under the waterfall has one tab per decoder MODE
   // (plugin) - persistent: it stays when its VFOs are retuned to another mode
-  // or removed (closable with ✕ once idle) - plus "Auto detect" while a VFO is
-  // searching. A tab shows every VFO running that mode: a settings row each,
+  // or removed (closable with its X once idle: digCloseTab). A tab shows every VFO running that mode: a settings row each,
   // their status + facts, the plugin's tables merged with VFO / MHz columns,
   // the incidents its messages produced, and one event log of all of them
   // (events carry their plugin id, so a VFO switched from Pagers to DMR keeps
@@ -18647,6 +18657,25 @@ function addTouchHandlers(el, down, move, up) {
   function digSaveCleared() {
     try { localStorage.setItem('kraken_dig_cleared', JSON.stringify(digCleared)); } catch (e) {}
   }
+  // Tabs closed with their X (2026-12-17, the user: "Each decoder tab should have a little X
+  // next to it for closing. Active decoders won't have the X"): plugin id -> {e, i} = the
+  // newest event (the receiver's time) / incident (this page's time) the tab had to show when
+  // it was closed. Out of the strip until a VFO runs it, it gets something newer, or it is
+  // picked in All decoders; nothing is cleared, nothing goes to the receiver. Per browser
+  // (localStorage kraken_dig_closed), one entry per decoder
+  const digClosed = (() => {
+    const d = {};
+    try {
+      const o = JSON.parse(localStorage.getItem('kraken_dig_closed') || '{}');
+      for (const k in (o && typeof o === 'object') ? o : {})
+        if (o[k] && typeof o[k] === 'object') d[k] = {e: +o[k].e || 0, i: +o[k].i || 0};
+    } catch (e) {}
+    return d;
+  })();
+  function digSaveClosed() {
+    try { localStorage.setItem('kraken_dig_closed', JSON.stringify(digClosed)); } catch (e) {}
+  }
+  let incAt = 0;   // when the last incidents message came (its rows' ages count from then)
 
   function digEsc(t) {
     return String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -18739,6 +18768,7 @@ function addTouchHandlers(el, down, move, up) {
   }
   function incOnMessage(m) {
     incData = m;
+    incAt = Date.now();
     if (m.geo) geoStatus = m.geo;
     infoRenderTabs();
     infoRenderDecoder();
@@ -19293,16 +19323,56 @@ function addTouchHandlers(el, down, move, up) {
   // list for the rest): a VFO runs it now (fixed, or Auto detect locked onto
   // it), or it has something to show - events not cleared (live VFOs, VFOs
   // since switched, removed VFOs), incident rows. Those a VFO runs first, then
-  // the rest, each group by name
+  // the rest, each group by name. A tab closed with its X (digClosed) counts
+  // only with something newer than it had then; a VFO running it again
+  // forgets the close
   function digTabsInUse() {
     const active = new Set(digActiveIds().map(digVfoPlugin).filter(Boolean));
+    let forgot = false;
+    for (const t of active) if (digClosed[t]) { delete digClosed[t]; forgot = true; }
+    if (forgot) digSaveClosed();
     const ids = new Set(active);
-    const fresh = e => e.src && e.t > (digCleared[e.src] || 0);
-    for (const k of Object.keys(digEvents)) for (const e of digEvents[k]) if (fresh(e)) ids.add(e.src);
-    for (const a of digArchive) for (const e of a.ev) if (fresh(e)) ids.add(e.src);
-    for (const r of (incData && incData.rows) || []) ids.add(r[2]);
+    for (const [src, n] of digShowable()) {
+      const c = digClosed[src];
+      if (!c || n.e > c.e || n.i > c.i + 2000) ids.add(src);
+    }
     ids.delete('incidents');
     return [...ids].sort((a, b) => (active.has(b) - active.has(a)) || digName(a).localeCompare(digName(b)));
+  }
+  // Every decoder with something to show and its newest item: plugin id -> {e = the newest
+  // event not hidden by Clear (live VFOs, VFOs since switched, removed VFOs' digArchive), the
+  // receiver's time; i = the newest incident row, this page's time (the row's age counted
+  // back from the message's arrival, a second early - the ages are whole seconds)}
+  function digShowable() {
+    const m = new Map();
+    const get = s => m.get(s) || (m.set(s, {e: 0, i: 0}), m.get(s));
+    const ev = e => { if (e.src && e.t > (digCleared[e.src] || 0)) { const n = get(e.src); if (e.t > n.e) n.e = e.t; } };
+    for (const k of Object.keys(digEvents)) for (const e of digEvents[k]) ev(e);
+    for (const a of digArchive) for (const e of a.ev) ev(e);
+    for (const r of (incData && incData.rows) || []) {
+      const n = get(r[2]), t = incAt - ((+r[1] || 0) + 1) * 1000;
+      if (t > n.i) n.i = t;
+    }
+    return m;
+  }
+  // The X of a tab no VFO runs: out of the strip (digClosed), nothing else. The shown tab:
+  // the panel goes to the first decoder in use, else says none is (as when its VFO stops).
+  // A tab a VFO runs since the strip was drawn is left alone. The focus goes to the tab
+  // that took its place, else to All decoders
+  function digCloseTab(t, ev) {
+    if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+    if (!t || digTabVfos(t).length) return;
+    const el = $id('info-tab-list');
+    const at = el ? [...el.querySelectorAll('.info-tab')].findIndex(b => b.dataset.tab === t) : -1;
+    const n = digShowable().get(t) || {e: 0, i: 0};
+    // (nothing to show yet - a tab picked in All decoders: its events from now on are new)
+    digClosed[t] = {e: n.e || Date.now(), i: Math.max(n.i, Date.now())};
+    digSaveClosed();
+    if (infoTab === 'dig:' + t) { digTabShown = null; infoPanelOpen('dec'); }
+    else infoRenderTabs();
+    const tabs = el ? [...el.querySelectorAll('.info-tab')] : [];
+    const f = (at >= 0 && tabs[at]) || $id('dec-all-btn');
+    if (f && !f.hidden) f.focus({preventScroll: true});
   }
   // the tabs: the decoders in use, plus the shown one when it is not (picked
   // from All decoders, or its VFO stopped meanwhile) - at the end, until
@@ -20524,8 +20594,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const name = digName(t);
       const sel = infoTab === 'dig:' + t ? ' sel' : '';
       const vfos = ids.length ? ' · ' + ids.map(i => 'D' + i).join(' ') : '';
-      return `<button type="button" class="info-tab${sel}${ids.length ? '' : ' idle'}" onclick="infoPanelOpen('dig:${digEsc(t)}')" title="${digEsc(name)}: ${what}">` +
+      const tab = `<button type="button" class="info-tab${sel}${ids.length ? '' : ' idle has-x'}" data-tab="${digEsc(t)}" onclick="infoPanelOpen('dig:${digEsc(t)}')" title="${digEsc(name)}: ${what}">` +
              `<span style="color:${col}">&#9679;</span> ${digEsc(digShort(name))}${vfos}</button>`;
+      if (ids.length) return tab;
+      // no VFO runs it: its X (a button of its own over the tab's right end - digCloseTab)
+      const xt = `Close ${name}: out of this strip, nothing is cleared. It comes back when a VFO runs it, when it has something new, or from All decoders`;
+      return `<span class="info-tab-g">${tab}<button type="button" class="info-tab-x${sel}" data-tab="${digEsc(t)}" onclick="digCloseTab(this.dataset.tab, event)"` +
+             ` aria-label="${digEsc('Close ' + name)}" title="${digEsc(xt)}">${icon('close')}</button></span>`;
     }).join('');
     if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
     const bh = $id('bh-head');
@@ -20675,6 +20750,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function decAllPick(id, byKey) {
     if (!id) return;
+    // (a tab closed with its X is back, with everything it had)
+    if (digClosed[id]) { delete digClosed[id]; digSaveClosed(); }
     decAllClose(!!byKey);
     infoPanelOpen('dig:' + id);
   }
