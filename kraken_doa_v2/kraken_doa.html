@@ -26869,7 +26869,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // the estimated bytes a tile: the set's own average once it has tiles, else the source's stated default
   function offTileBytes(id, P) {
     const S = offSets.get(id);
-    if (S && S.s.tiles > 0 && S.s.bytes > 0) return S.s.bytes / S.s.tiles;
+    if (S && S.s.tiles > 0 && S.s.bytes > 0 && S.s.counting !== true) return S.s.bytes / S.s.tiles;
     return ((P && P.offline && P.offline.kb) || 20) * 1024;
   }
   // third-party text (set / area / file names, attr, why) for the panel: escaped, and without the
@@ -28751,17 +28751,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         return `<div class="off-set" ${dk}><div class="l1"><span class="nm" title="${offTx(s.file || s.name || s.id)}">${nm}</span>${del}</div>` +
                `<div class="l2 why">${icon('warn', 't')}<span>${offTx(s.why || 'Not usable')}</span></div></div>`;
       const shown = offSetShown(mapLayer()), cur = shown && shown.s.id === s.id;
+      // (counting: for a few seconds after the receiver starts, its tiles and the areas' done are still
+      // being counted - too low, never too high: no counts shown, no area taken for incomplete)
+      const cnt = s.counting === true;
       const head = `<div class="l1"><span class="nm" title="${offTx(s.name || s.id) + (s.file ? ' · ' + offTx(s.file) : '')}">${nm}</span>` +
         (cur ? `<span class="off-tag" title="The map shown">shown</span>` : '') + (s.managed ? '' : `<span class="off-tag" title="An MBTiles file: read only">file</span>`) +
         (s.managed ? '' : btn('show', 'fit', 'Show it on the map', ds + ' data-area="0"')) + (s.managed ? '' : del) + `</div>` +
-        `<div class="l2">${zz(s.min, s.max)} · ${offN(s.tiles)} tiles · ${offB(s.bytes)}</div>`;
+        `<div class="l2">${zz(s.min, s.max)} · ${cnt ? '<span title="The receiver has just started and is still counting its tiles">counting tiles…</span>' : offN(s.tiles) + ' tiles · ' + offB(s.bytes)}</div>`;
       if (!s.managed) return `<div class="off-set" ${dk}>${head}</div>`;
       const areas = (Array.isArray(s.areas) ? s.areas : []).filter(offAreaOk).map(a => {
-        const ai = offI(a.id), da = ds + ` data-area="${ai}"`, done = offI(a.done), total = offI(a.total), inc = done < total;
+        const ai = offI(a.id), da = ds + ` data-area="${ai}"`, done = offI(a.done), total = offI(a.total);
         const mine = offRun && offRun.id === s.id && offRun.area === a.id;
-        let st = '';
+        const inc = done < total && !(cnt && !mine), cs = `<span title="The receiver has just started and is still counting this area's tiles">counting…</span>`;
+        let st = cnt && done < total ? cs : '';
         if (inc) {
-          st = `<span class="w">${offN(done)} of ${offN(total)}</span>`;
+          st = cnt ? cs : `<span class="w">${offN(done)} of ${offN(total)}</span>`;
           if (mine && (offRun.st === 'run' || offRun.st === 'paused')) st += ' · ' + (offRun.st === 'run' ? 'saving (above)' : 'paused (above)');
           else if (a.active && !offOurs(s.id)) st += ` · <span title="Another page is saving it right now">${icon('hourglass', 't')}<span>being saved</span></span>`;
           else if (s.fmt === 'pbf')   // (a vector area: Download a map's run; the source is the map file)
@@ -28775,7 +28779,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         return `<div class="off-ar" data-k="a:${escapeHtml(s.id)}:${ai}"><div class="l1"><span class="nm" title="${offTx(a.name)}">${offTx(a.name)}</span>` +
           btn('show', 'fit', 'Show it on the map', da) + btn('rename', 'edit', 'Rename', da) +
           btn('delarea', 'trash', 'Delete this area (and the tiles only it holds)', da) + `</div>` +
-          `<div class="l2">${zz(a.zmin, a.z)} · ${offN(total)} tiles · ${day(a.created_ms)}${typeof a.date === 'string' && a.date ? ' · <span title="The date of the map file it was downloaded from">map of ' + offTx(a.date.slice(0, 10)) + '</span>' : ''}${inc ? ' · ' + st : ''}</div></div>`;
+          `<div class="l2">${zz(a.zmin, a.z)} · ${offN(total)} tiles · ${day(a.created_ms)}${typeof a.date === 'string' && a.date ? ' · <span title="The date of the map file it was downloaded from">map of ' + offTx(a.date.slice(0, 10)) + '</span>' : ''}${st ? ' · ' + st : ''}</div></div>`;
       }).join('');
       return `<div class="off-set" ${dk}>${head}${areas}</div>`;
     }).join('');

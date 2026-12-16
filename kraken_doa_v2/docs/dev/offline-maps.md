@@ -1455,14 +1455,14 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
 - **The page stays live**: the run's main-thread work is fetches, the
   bits, the batch's bytes; loops over records yield every 256 records
   (marks every 1,024). Measured (s6, 8,591 tiles of ~8 kB Brotli, 45 MB,
-  into the TEST receiver, machine load 30 - 45 on 16 cores): 200 - 300
-  tiles/s; the download's own work on the page's thread 0.3 - 0.5 s in
-  all (1.0 - 1.3 % of the run), its longest stretch 16 - 41 ms; no long
+  into the TEST receiver, machine load 30 - 45 on 16 cores): 200 - 500
+  tiles/s; the download's own work on the page's thread 0.2 - 0.5 s in
+  all (1.0 - 1.3 % of the run), its longest stretch 12 - 41 ms; no long
   task (> 50 ms) in the page. Not with DevTools' Network domain on: it
   copies every batch body on the page's thread (3.4 s of `ovPost`, tasks
   of 1.5 s, the run 3x slower) - the first measurements were that. A
   naive batch builder (16 MiB bodies, no yields, a byte loop) gives
-  stretches of 93 - 123 ms: the mutant s6 must catch.
+  stretches of 73 - 123 ms: the mutant s6 must catch.
 
 ### 12.4 The source (`ovGet`, `ovCatalog`, `ovOpen`)
 
