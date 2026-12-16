@@ -17,6 +17,11 @@ bool fdebug() {
     static const bool on = std::getenv("MORSE_FDEBUG") != nullptr;
     return on;
 }
+// (round 3 mutants, temporary: MORSE_MUT bits switch rules off)
+int mut() {
+    static const int m = std::getenv("MORSE_MUT") ? std::atoi(std::getenv("MORSE_MUT")) : 0;
+    return m;
+}
 
 // ITU-R M.1677-1 (International Morse code), plus the common prosigns
 const char* const MORSE[][2] = {
@@ -188,6 +193,19 @@ constexpr double KEY_SPLAT_HZ = 110;
 constexpr double FM_SEEN_S = 30;         // the discriminator read the keying this recently: an FM tone
 constexpr int FRAME_TICKS = NS / TICK;   // a channel spectrum frame (64 ms): the tune detector's resolution
 constexpr int TAIL_HOLD = 2 * FRAME_TICKS;   // a tune's last note at the pitch ends once the key stayed off this long
+// P2, the tune / ID boundary's judge: a SOUND RUN is a stretch of the
+// discriminator's spectrum frames with a line at any pitch (the sub-tone's
+// comb aside), bounded by frames quiet on every pitch; a run with a line at
+// another pitch than the ID's anywhere in it is tune, all of it. A line:
+// SOUND_OVER x its bin's noise mean (a bin's noise power is exponential: over
+// 20 x its mean once in e^20 - over the ~210 bins of a frame, no false sound
+// bridges the 0.45 s pause after a tune; at 5 x, 11 of 150 random foxes had
+// their ID's first mark joined to the tune, at 10 x the pause sounded in 9
+// frames of 150 foxes). The noise mean: the bin's 20 % quantile over the kept
+// frames / 0.223 (the exponential's 20 % quantile; a note or a slow ID's
+// marks fill far fewer than 80 % of the frames of one bin)
+constexpr float SOUND_OVER = 20;
+constexpr float NOISE_Q20 = 0.223f;
 
 }  // namespace
 
@@ -1123,6 +1141,9 @@ private:
     double mark_db_[2] = {0, 0};
     int mark_n_ = 0;
     int64_t pend_a_ = -1000000, pend_e_ = -1000000;
+    // the sound run in progress (P2's judge, level ticks; run_a_ < 0: none) and whether it holds another pitch
+    int64_t run_a_ = -1, run_e_ = -1;
+    bool run_tune_ = false;
     int64_t lock_t_ = -1, lock_seg_ = 0;
     double lock_tone_ = 0, lock_freq_ = 0, lock_ct_ = 0;
     int64_t fm_seen_t_ = -1;                  // the last tick the discriminator read the keying      // a clear word read on the tone: when, in which segment
@@ -1203,6 +1224,14 @@ private:
             // 788 and each replay of 9 s gave "K1" again - 4 times; review B3)
             replay(tstart_[src_], HIST_TICKS, given_word_e_ + MUTE_SLACK);
             was_ok_ = true;
+        } else if (!(mut() & 128)) {
+            // the new tone's levels not valid yet: the old tone's are no
+            // "valid" either - when the new ones turn valid the last seconds
+            // are decided again (stats). Its first tone a tune note 393 Hz off
+            // the ID's (it keyed with the ID through its filter), the judge saw
+            // the ID's marks as "another pitch", and at the change to the ID's
+            // tone nothing was replayed: T4IFL at 5 WPM read VIFL, not named
+            was_ok_ = false;
         }
         // (when the new tone's levels were not valid yet, the old tone's
         // transmission was ended here: without the tune search when they
@@ -1239,6 +1268,129 @@ private:
                 if (fr.t0 >= 0) live_tune(fr);
             }
         }
+        // the sound runs, over the same frames (one judge, live and here)
+        run_a_ = -1;
+        run_tune_ = false;
+        const std::vector<float> nm = run_noise();
+        for (size_t i = 0; i + 1 < dfr_.size(); i++) {
+            const DFrame& fr = dfr_[(dfp_ + i) % dfr_.size()];
+            if (fr.t0 >= 0) run_frame(fr, nm);
+        }
+    }
+    // --- P2: the tune / ID boundary's judge ----------------------------------
+    // the discriminator's noise mean per bin (empty: too few frames with the
+    // carrier held to tell): its 20 % quantile over the kept frames
+    std::vector<float> run_noise() const {
+        std::vector<const DFrame*> use;
+        for (const auto& fr : dfr_)
+            if (fr.t0 >= 0 && carrier_held(fr.t0, fr.t0 + FRAME_TICKS)) use.push_back(&fr);
+        std::vector<float> nm;
+        if (use.size() < 16) return nm;
+        nm.assign(NDB, 0.0f);
+        std::vector<float> col;
+        col.reserve(use.size());
+        for (int k = 0; k < NDB; k++) {
+            col.clear();
+            for (const DFrame* fr : use) col.push_back(fr->p[k]);
+            nm[static_cast<size_t>(k)] = quantile_f(col, 0.2) / NOISE_Q20 + 1e-30f;
+        }
+        return nm;
+    }
+    // a frame of the discriminator's spectrum: 0 quiet (no line at any pitch
+    // COMB_MAX_HZ - TUNE_HI_HZ but the sub-tone's comb), 1 sound at the ID's
+    // pitch only (its harmonics and their products with the sub-tone too),
+    // 2 a line at another pitch: SOUND_OVER over the noise, a line (LINE_OVER
+    // over the bins LINE_NB away on both sides) - and, with the ID's tone in the
+    // frame, within BUSY_DB of it and past its keying splatter (a mark's edge
+    // in a frame spreads the tone 18 - 25 dB under its line, hundreds of Hz
+    // wide: in the prototype 9 of 6,224 marks were "tune" without this)
+    int run_class(const DFrame& fr, const std::vector<float>& nm) const {
+        const int kf = static_cast<int>(std::lround(tone_ / SBIN_HZ));
+        const int kc = kct();
+        const double ct = ct_hz();
+        const int k0 = static_cast<int>(std::ceil(COMB_MAX_HZ / SBIN_HZ));
+        auto comb = [&](int k) {
+            if (ct <= 0) return false;
+            const double hz = k * SBIN_HZ, n = std::round(hz / ct);
+            return n >= 1 && std::fabs(hz - n * ct) < SBIN_HZ;
+        };
+        auto at_tone = [&](int k) {
+            for (int m = 1; m <= 4; m++) {
+                if (std::abs(k - m * kf) <= (m == 1 ? 2 : 3)) return true;
+                if (kc > 0)
+                    for (int j = 1; j <= 2; j++)
+                        if (std::abs(k - m * kf - j * kc) <= 2 || std::abs(k - m * kf + j * kc) <= 2) return true;
+            }
+            return false;
+        };
+        bool sound = false, tone_on = false;
+        float tpk = 0;
+        for (int k = k0; k < NDB; k++) {
+            if (comb(k)) continue;
+            const float x = fr.p[k];
+            if (x < SOUND_OVER * nm[static_cast<size_t>(k)]) continue;
+            sound = true;
+            if (at_tone(k)) tone_on = true;
+            if (std::abs(k - kf) <= 2) tpk = std::max(tpk, x);
+        }
+        if (!sound) return 0;
+        const int splat = static_cast<int>(std::lround(KEY_SPLAT_HZ / SBIN_HZ));
+        const float rel = tone_on ? tpk * std::pow(10.0f, static_cast<float>(-BUSY_DB[0] / 10)) : 0.0f;
+        for (int k = k0; k < NDB; k++) {
+            if (comb(k) || at_tone(k) || (tone_on && std::abs(k - kf) <= splat)) continue;
+            const float x = fr.p[k];
+            if (x < SOUND_OVER * nm[static_cast<size_t>(k)] || x < rel) continue;
+            const float l = k >= LINE_NB ? fr.p[k - LINE_NB] : 0.0f, r = k + LINE_NB < NDB ? fr.p[k + LINE_NB] : 0.0f;
+            if (x >= LINE_OVER * std::max(l, r)) return 2;
+        }
+        return 1;
+    }
+    // one frame (in time order) into the sound runs: a run with another
+    // pitch in it is a tune span from its first frame to its last - the
+    // ticks of its notes at the ID's pitch too (P2: a note followed or
+    // preceded at once by another pitch is the tune's, whatever its length)
+    void run_frame(const DFrame& fr, const std::vector<float>& nm) {
+        if (mut() & 1) return;
+        // the discriminator only with the carrier held (without it, noise).
+        // (Not only once it read the keying, as live_tune: at a fresh fox's
+        // tone change the FM levels were not valid yet, the judge saw nothing
+        // of the tune, and a 3 WPM T4IFL's tune left "A" in front - A4IFL)
+        if (nm.empty() || tone_ <= 0 || !carrier_held(fr.t0, fr.t0 + FRAME_TICKS) || ((mut() & 64) && !fm_seen())) {
+            run_a_ = -1;
+            run_tune_ = false;
+            return;
+        }
+        const int c = run_class(fr, nm);
+        if (c == 0) {
+            run_a_ = -1;
+            run_tune_ = false;
+            return;
+        }
+        // the frame's ticks in the levels (their filters' delays, as live_tune)
+        const int span = var_ >= 0 ? VC[var_] + VS[var_] - 1 : 2;
+        const int64_t a = fr.t0 + 2 + span / 2 - 2, e = fr.t0 + FRAME_TICKS + 2 + span / 2 + 2;
+        if (run_a_ < 0 || a > run_e_) {
+            run_a_ = a;
+            run_tune_ = false;
+        }
+        run_e_ = e;
+        if (c == 2 && !run_tune_) {
+            run_tune_ = true;
+            if (fdebug()) std::fprintf(stderr, "TUNE ch%d run from %.2f (other pitch at %.2f) tone %.0f\n", serial_, run_a_ * TICK_S, fr.t0 * TICK_S, tone_);
+        }
+        if (run_tune_) add_tune(run_a_, run_e_);
+    }
+    void add_tune(int64_t a, int64_t e) {
+        note_tune(a, e);
+        for (auto it = tune_.rbegin(); it != tune_.rend(); ++it)
+            if (it->first <= e && a <= it->second) {
+                it->first = std::min(it->first, a);
+                it->second = std::max(it->second, e);
+                return;
+            }
+        tune_.emplace_back(a, e);
+        std::sort(tune_.begin(), tune_.end());
+        while (tune_.size() > 64) tune_.pop_front();
     }
     int64_t first_kept_tick() const {
         const int64_t s0 = std::max<int64_t>(0, n2_ - static_cast<int64_t>(zh_.size()));
@@ -1652,6 +1804,7 @@ private:
             // reads the keying (an FM tone: an AM tone's dips make broadband
             // discriminator noise, no note)
             if (v == 0 && (!carrier_held(fr.t0, fr.t0 + 16) || !fm_seen())) continue;
+            if (v == 0 && (mut() & 2)) continue;
             if (v == 1 && !frame_centred(fr)) continue;
             int kw = 0;
             const std::vector<float> bgv = frame_bg(v, kf, true);
@@ -1772,6 +1925,7 @@ public:
     // fresh 20 WPM V6HN read whole after its tune was cut, "EDGE word V6HN
     // 4.48..6.95 tune 3.10..4.05 pitch 0", and never named)
     bool edge_uncertain(const Word& w) const {
+        if (mut() & 16) return false;
         const int64_t off = G_ - 1;
         const int64_t a = w.a + off, e = w.e + off;
         for (const auto& t : tunes_any_)
@@ -2047,7 +2201,7 @@ private:
         // slow one's, a long smoothing smeared the ID's dots: "OTP" for S1TP)
         if (src_ >= SRC_TONE) {
             const bool k0 = key;
-            if (k0 && !rawk_ && tune_end_near(d)) tail_ = true;
+            if (k0 && !rawk_ && tune_end_near(d) && !(mut() & 4)) tail_ = true;
             // (it ends once the key stayed off two spectrum frames, 128 ms: a
             // note at the edge of the tone's filter flickers - "ES1TP" at 6 WPM,
             // an 884 Hz note 232 Hz under the tone rose three times in 100 ms;
@@ -2326,7 +2480,7 @@ private:
             // transmissions. (Over only the frames it had passed over, adding to
             // the tunes found before: a 3 WPM ID's first K went into a tune,
             // KK4DQ named in none of 4 transmissions instead of 2)
-            if (!was_ok_) find_tunes();
+            if (!was_ok_ && !(mut() & 32)) find_tunes();
             replay(tstart_[src_], back, mute);
         }
         was_ok_ = ok_now;
@@ -2351,7 +2505,7 @@ private:
         for (int64_t d = std::min(last_d_, t_ - 1); d >= lo; d--) {
             if (src_ != SRC_CARRIER && in_tune(d)) {
                 // the run that began within a frame of the tune: the tune's own
-                if (start >= 0 && start - d <= FRAME_TICKS) {
+                if (start >= 0 && start - d <= FRAME_TICKS && !(mut() & 8)) {
                     if (floor) *floor = run_end + 1;
                     start = later;
                 } else if (floor) {
@@ -2791,6 +2945,7 @@ private:
         for (int k = 1 - NDB; k < NDB; k++) fr.r[k + NDB] = pf[static_cast<size_t>((k + NS) % NS)];
         // the frame before (its ticks' levels are in by now)
         live_tune(dfr_[(dfp_ + dfr_.size() - 2) % dfr_.size()]);
+        run_frame(dfr_[(dfp_ + dfr_.size() - 2) % dfr_.size()], run_noise());
         seg_frame(pf);
         nspec_++;
         if (nspec_ < 6) return;

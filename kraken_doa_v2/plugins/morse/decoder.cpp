@@ -356,6 +356,7 @@ private:
     double base_ = 0, facts_t_ = -1e9;
     double avg_s_ = 10, keep_s_ = 6 * 3600;
     bool debug_ = std::getenv("MORSE_DEBUG") != nullptr;
+    bool prov_recent_ = std::getenv("MORSE_PROVREC") != nullptr;   // (round 3 mutant, temporary: the old 1.25 s)
     bool whole_ = true;            // FM: bearing from the whole carrier
     bool presume_ = false;         // ... and the next bursts presumed (opt-in: not provably safe)
 
@@ -713,10 +714,24 @@ private:
     // garbled or another's is taken for another transmitter's ID - foxes
     // taking turns with no gap in one segment: the second one's ID took 6.7 s
     // of the first one's carrier); an ID, tune, ID fox keeps its whole burst
+    // A provisional name gets the carrier over the span of the word that named
+    // it - from its first mark on, never before it (the tune and the carrier
+    // before the word wait for the confirmation: keep_prov / send_prov). The
+    // carrier that carried the word is the transmitter that sent it, whichever
+    // letters were read; the marks-only path always sent a provisional name's
+    // marks. (It was the last STREAM_DEFAULT_REACH_S, 1.25 s: once FM foxes were
+    // seen as FM - main took most for A2A and sent their marks - a fox heard
+    // once got 4 - 9 packets where main gave it 20 - 50; the kit's held-out
+    // pairs, 96 named transmissions with fewer packets than main, 1,681 lost)
     double seg_from(const ChanState& c, const Segment& sg, double a, double word_a, bool sure) const {
         const double recent = std::max(a + SEG_EDGE_S, host.time() - kp::STREAM_DEFAULT_REACH_S);
-        if (!sure || sg.cause != SEG_UP || !sg.up_seen) return recent;
+        if (sg.cause != SEG_UP || !sg.up_seen) {
+            if (debug_ && !sure) host.log(fmt("[%8.3f] seg_from: provisional, a step began the segment - the last", host.time()) + fmt(" %.2f s", kp::STREAM_DEFAULT_REACH_S));
+            return sure ? recent : std::max(recent, word_a);
+        }
+        if (!sure && prov_recent_) return recent;
         double from = a + SEG_EDGE_S;
+        if (!sure) from = std::max(from, word_a);
         for (const auto& k : c.keyed)
             if (k.ta < word_a - 1e-6 && k.te > a && k.text != c.id) from = std::max(from, k.te + SEG_EDGE_S);
         const double half = clear_bw(c, sg.bw_hz > 0 ? sg.bw_hz : 12000) / 2 + CLEAR_HZ;
@@ -730,7 +745,10 @@ private:
                 if (xe > from) from = std::max(from, std::min(xe + SEG_EDGE_S, host.time()));
             }
         }
-        return std::max(std::min(from, recent), a + SEG_EDGE_S);
+        const double r = std::max(std::min(from, recent), a + SEG_EDGE_S);
+        if (sure) return r;
+        if (debug_) host.log(fmt("[%8.3f] seg_from: provisional", host.time()) + fmt(" from %.3f", std::max(r, word_a)) + fmt(" (word %.3f", word_a) + fmt(", segment %.3f)", a));
+        return std::max(r, word_a);
     }
 
     // c's transmitter confirmed by a word [ta, te]: its marks (A1A / A2A), or
