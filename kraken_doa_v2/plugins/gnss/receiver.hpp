@@ -138,6 +138,8 @@ struct SecCode {
     int fails = 0;                 // not synced: tests in a row that found no phase (a pilot at >= 28 dB-Hz: a false lock?)
 };
 
+double slow_ms();   // GNSS_SLOW_MS (0: off) - receiver.cpp
+
 struct Channel {
     bool data_slot = false;   // given a data slot (Receiver::data_ch: an OSNMA sender beside max_ch)
     // A find is not a satellite until it shows what only a real signal shows (Receiver::proof: 1 s of
@@ -288,6 +290,15 @@ public:
     double coh_jn_db() const { return coh_jn_db_; }
     // track every channel as far as the data goes, one acquisition step
     void step(double host_t);
+    // admission (the governor's): the CPU (s per s of input) a new OPTIONAL channel - a second
+    // signal, or a ranging one with ADMIT_FIX_N satellites in the fix - may take; its measured
+    // cost (sig_cost) over it: not searched, not started. 1e9: any (not governed)
+    double admit_room = 1e9;
+    static constexpr int ADMIT_FIX_N = 8;
+    // channels that ended inside step() with no reason given (end_ch's invariant; 0 always)
+    int silent_ends = 0;
+    // a channel's end with its reason (the event log when its acquisition was told; quiet: debug only)
+    void end_ch(Channel& c, const std::string& why, bool quiet = false);
     // what is searched: the VFO's RF (the input's 0 Hz, NAN = assume L1) and
     // the systems turned on; the signals inside the band whose code is
     // registered. Cheap when nothing changed (call it every block)
@@ -320,6 +331,9 @@ public:
     // gov_trim: trim() releases by them - a satellite not in the fix first (the weakest), then
     // the one in the fix worth least per CPU second (a C/A satellite costs a quarter of a B1C one)
     std::array<double, NUM_SIG> sig_cost{};
+    // ... and in a channel's first second (the pull-in: the Pi's L1C channels pushed the load to
+    // 95-164 % as they started - admission's measure, with sig_cost)
+    std::array<double, NUM_SIG> sig_cost0{};
     std::map<int, double> fix_worth;
     bool gov_trim = false;
     double cost_of(const Channel& c) const;   // (not measured: 10 ms/s hard-chip, 40 ms/s band-limited)
@@ -419,6 +433,7 @@ public:
 
 private:
     std::array<double, NUM_SIG> cost_cpu_{}, cost_s_{};   // sig_cost's window
+    std::array<double, NUM_SIG> cost0_cpu_{}, cost0_s_{};   // sig_cost0's
     int m_ = 1;
     uint64_t end_ = 0;
     struct NotchSt {
@@ -469,6 +484,7 @@ private:
         int key = 0;
         double carrier_hz = L1_HZ;
     };
+    bool admitted(const Target& t) const;   // (admit_room's test)
     // one acquisition list: its signals' satellites, its passes, its credit
     struct AcqList {
         Sig lead = Sig::GPS_CA;     // SigDef::acq_with of its signals
@@ -668,6 +684,13 @@ private:
     bool prob_expired(const Channel& c) const;   // a probation slot's channel past PROB_MAX_MS (housekeeping releases it)
     bool useless(const Channel& c) const;     // a ranging channel that gives the fix nothing and won't (victim_of)   // the SBAS GEO whose corrections the fix uses (sbas_corr; 0: none)
     bool room_for(const Target& t) const;   // a slot free, or one make_room would give it (else not searched)
+    void step_body();
+    std::vector<uint32_t> ch_ends_, ch_gen_;   // per slot: ends through end_ch, starts (start_channel)
+    struct StepLive {
+        bool live;
+        uint32_t gen, ends;
+    };
+    std::vector<StepLive> step_live_;
     void trim();   // max_ch lowered (the cpu option): the least valuable channels over it released
     // a free slot isn't t's: its system has fewer than 2 satellites (tracked + being searched again)
     // while a ranging satellite of a system with 2+ waits for its re-acquisition (reacq_: every

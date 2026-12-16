@@ -287,6 +287,90 @@ to the other files in this folder (index: `README.md` here, or the table in
   a new process knows nothing and starts at 6x (its first cut comes 2 s
   in). Ungoverned (offline, `GNSS_GOVERNOR=0`) it stays 6.
 
+  **Governor L / J / K (2026-12-16).** The Pi's "silent mass loss" (f68d3719,
+  an undisturbed hour: C06 C08 E07 E29 G15 G20 G29 "lost" in one frame, the
+  fix 13 -> 6, with no event) was the governor: the plugin's own log (the
+  page's frames, digital/0/plugins/0/log) has "CPU 118 %: ... 5 slots" and
+  eight "released: the CPU can't keep up" lines in that second, right after
+  G20-L1C was acquired (90 ms per s); the decoder 0.5 s behind its input for
+  one frame, nothing dropped. One window's overflow cut to the minimum, and
+  the releases went to the debug log only. Now: (L) `persist` by overflow
+  needs it in GOV_OVF_N 2 windows in a row (`gov_ovf_n_`,
+  GNSS_GOV_OVF_N); a cut with no input lost takes the shortfall over
+  GOV_STEP 0.95 of `lstep` = min(l, EWMA, GNSS_CPU_SCALE x lc / gov_share_)
+  in one step (GNSS_GOV_STEP=0: all the way, as before), counting the
+  second signals shed by it as saved (they go first); every channel end
+  goes through `Receiver::end_ch(c, why, quiet)` - an event when its
+  acquisition was told (acq_note empty), else the debug log - and step()
+  checks it: a channel live before step() that is free after it, or holds a
+  new start (`ch_gen_`), with no end_ch call is `silent_ends` and a debug
+  line. Self-test S10 (the governor's trim to 5 slots, 40 steps with no
+  input; mutants gov_release_silent, end_debug_only). (J) High's order: the
+  searches to Normal's, the second signals, the searches to the floor, then
+  over GOV_TOP a channel not in the fix, the fix's surplus over
+  GOV_SURPLUS_CH 8, and only then `shed_audit`; a spike sheds the searches
+  and the second signals, not the checks. The Spoofing check row's
+  "reduced" is the slowed checks only (`prot_note`); the load, the
+  searches' share, the second signals and the slots are the CPU fact row's
+  ("62 % of real time; searches for new satellites at 40 %; 9 of 12 slots"),
+  moved by 5 points of load / 10 of the searches or a change of stage; the
+  debug log's "CPU N %" line only on a change of stage (no 30 s repeat).
+  Re-probe (the gate's QZSS sky at machine load 20+ held 30 % for 79 s):
+  `calm` (backlog < GOV_LAG_S, slope <= 0, no gap in 10 s) and load >=
+  GOV_LOW: every GOV_PROBE_S 10 s one step back (the checks, the searches
+  x1.5 to the ceiling, the second signals); High waits while it stays calm
+  (`gov_probed_`), and sheds again once the backlog grows. (K) Admission
+  (`Receiver::admitted`, room_for, start_channel, the re-take): a second
+  signal, or a ranging one with ADMIT_FIX_N 8 in the fix, starts only if
+  max(sig_cost, sig_cost0 - its first second, the pull-in) fits
+  `admit_room` = (GOV_HIGH - load) / (GNSS_CPU_SCALE x contention), 0 while
+  the backlog grows; kept out a minute it says so once ("GPS L1C: not
+  tracked - no CPU room at this cpu setting ...", again only after a minute
+  admitted). A lost channel's C/N0 under 10 reads "under 10 dB-Hz".
+  Measured (this desktop, shared with other jobs - only runs side by side
+  compare): the 200 s capture from cold at `--cpu-pace 2` (GNSS_CPU_SCALE 2,
+  GNSS_GOV_CLOCK=cpu), 5c2a9496 -> this: the Spoofing check row "reduced"
+  64 % -> 0 % of the run, CPU stage lines 27 -> 8, falls of > 2 satellites in
+  2 s 2 -> 0, 295 -> 376 searches, the fix the same (12 at 180 s, first fix
+  24 s, nothing dropped); at `--cpu-pace 3` "reduced" 87 % -> 0 %. 180 s of
+  four busy loops on the decoder's core (starve.sh, two pairs on cores 6 / 8
+  swapped): the core decided, not the build (dropped 12.3 / 4.7 s before,
+  5.5 / 20.5 s after) - not proven either way here; the Pi run decides. The
+  field's one-window cut is not reproduced here: a SIGSTOP stall at live pace
+  with GNSS_CPU_SCALE 3-4 emulates the load, not the drain (the backlog
+  drains at this desktop's speed), and the cuts it gave on the base were
+  one satellite. The 200 s capture ungoverned: unchanged (14 / HDOP 0.78).
+  GNSS_SLOW_MS=N prints every call over N ms ("SLOW t what ms": track per
+  channel, housekeeping, acquisition, push, step, pvt, osnma_tick,
+  xsys+array, spoof.evaluate, outputs).
+  What it found on the 20-minute capture (this desktop; a Pi 5 core ~3x
+  slower, the pipe holds 1 s): single acquisition jobs of 120-290 ms - B1C
+  pass 1 (K 3, 10 ms code: C13 189 ms, C20 159 ms), B1C pass 2 (K 16: C37
+  159 ms), L1C / L1C/B pass 0 (K 16: 127-131 ms), NavIC (I10 128 ms), a B1I
+  GEO (C01 128 ms) - one job per step, 0.4-0.9 s each on a Pi: K's cold-start
+  drops; and one B1C epoch of 57-89 ms (C37 / C13 at 312.85 s, C37 at 906.85
+  s) - the B-CNAV1 frame's GF(64) LDPC decodes in one go (nav_bcnav1.cpp
+  frame(): up to three bcnav1_decode tries of 50 iterations; a failed try
+  runs all 50), two in one step at 312.85 s: ~0.5 s on a Pi, the Pi's stall
+  class at 463 s. Not changed here: the decode belongs on a worker thread
+  (its frame's symbols copied, the result applied at a later epoch) or
+  sliced by iterations over epochs; the searches sliced by blocks (acq.cpp
+  search: the K blocks' non-coherent sums kept across steps, the metric
+  over the whole grid at the end).
+  Untold sample slip (2026-12-16): 16384 samples cut out of the 200 s capture
+  at 100 s with the host not told - every channel "lost" at 101.6-102.7 s
+  (with its event), 16 re-acquired by 104 s, no fix 102-113 s (data time and
+  frame sync again), 6 satellites at 114 s, 11 at 116 s; the same on
+  f68d3719, 44ca6702 and 5c2a9496 - an old weakness, not a regression. All
+  channels slip by the same count: design (not done) - the inferred common
+  step (Spoof's lost_samples / B') as one shared unknown: each channel's
+  coasted code phase plus the slip mod its code period, one search over the
+  slip (a few hundred candidates in sample steps: the prompts of the three
+  strongest channels at each) instead of code x Doppler per satellite, then
+  every channel re-anchored at once (t_epoch + slip, its nav decoder told a
+  gap of the slip's whole epochs - the told-gap path of epoch()), keeping
+  data sync and the fix.
+
   **Protection floor, backlog, coasts (2026-12-16, follow-up 2).** The
   governor may make protection slower, never absent, never silently.
   (1) The checks: `Receiver::prot_slow` (x4 while `shed_audit`) stretches

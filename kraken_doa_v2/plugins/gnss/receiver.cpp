@@ -984,8 +984,47 @@ int Receiver::slots_used(int* not_in_fix) const {
     return used;
 }
 
+// a channel's end, with its reason: in the event log when its acquisition was told there (the page's
+// row then says "lost"), else the debug log; `quiet`: the debug log always (its satellite stays
+// tracked). The ONLY way a channel ends inside step() - checked there (silent_ends: a governor's
+// releases went to the debug log alone, and the page showed seven satellites "lost" with no event)
+void Receiver::end_ch(Channel& c, const std::string& why, bool quiet) {
+    (c.acq_note.empty() && !quiet ? ctx.notes : ctx.log).push_back(why);
+    c.st = ChState::IDLE;
+    const size_t i = static_cast<size_t>(&c - ch.data());
+    if (i < ch.size()) {
+        if (ch_ends_.size() < ch.size()) ch_ends_.resize(ch.size(), 0);
+        ch_ends_[i]++;
+    }
+}
+
 void Receiver::step(double host_t) {
     (void)host_t;
+    // (the invariant: a channel live before step() that is free after it - or holds a new start -
+    // ended through end_ch)
+    if (ch_ends_.size() < ch.size()) ch_ends_.resize(ch.size(), 0);
+    if (ch_gen_.size() < ch.size()) ch_gen_.resize(ch.size(), 0);
+    step_live_.resize(ch.size());
+    for (size_t i = 0; i < ch.size(); i++) step_live_[i] = {ch[i].st != ChState::IDLE, ch_gen_[i], ch_ends_[i]};
+    step_body();
+    for (size_t i = 0; i < ch.size(); i++) {
+        const auto& [live, gen, ends] = step_live_[i];
+        if (!live || ch_ends_[i] != ends) continue;
+        if (ch[i].st == ChState::IDLE || ch_gen_[i] != gen) {
+            silent_ends++;
+            ctx.log.push_back(sat_name(ch[i].key) + ": its channel ended with no reason given (a receiver fault)");
+        }
+    }
+}
+
+// GNSS_SLOW_MS=N (a test): every call over N ms of CPU on stderr, "SLOW t what ms" - the Pi's decoder
+// stood still 1-2 s once, ~7.7 minutes after a start
+double slow_ms() {
+    static const double v = getenv("GNSS_SLOW_MS") ? atof(getenv("GNSS_SLOW_MS")) : 0;
+    return v;
+}
+
+void Receiver::step_body() {
     ctx.host_t = time_of(static_cast<double>(end_));
     const double t0 = thread_cpu_s();
     trim();
@@ -1002,6 +1041,18 @@ void Receiver::step(double host_t) {
             cost_s_[k] += s;
             sig_cpu_tot[k] += tb - ta;
             sig_s_tot[k] += s;
+            if (slow_ms() > 0 && (tb - ta) * 1e3 > slow_ms())
+                fprintf(stderr, "SLOW %.3f track %s %.0f ms (%llu epochs)\n", static_cast<double>(end_) / FS, sig_name(c.key, *c.def).c_str(), (tb - ta) * 1e3,
+                        static_cast<unsigned long long>(c.ep - e0));
+            if (c.ms() <= 1000 + 10) {   // (its first second)
+                cost0_cpu_[k] += tb - ta;
+                cost0_s_[k] += s;
+                if (cost0_s_[k] >= 1) {
+                    const double v = cost0_cpu_[k] / cost0_s_[k];
+                    sig_cost0[k] = sig_cost0[k] > 0 ? 0.7 * sig_cost0[k] + 0.3 * v : v;
+                    cost0_cpu_[k] = cost0_s_[k] = 0;
+                }
+            }
             if (cost_s_[k] >= 2) {   // (2 s of a signal: smoothed)
                 const double v = cost_cpu_[k] / cost_s_[k];
                 sig_cost[k] = sig_cost[k] > 0 ? 0.7 * sig_cost[k] + 0.3 * v : v;
@@ -1013,6 +1064,8 @@ void Receiver::step(double host_t) {
     const double t1 = thread_cpu_s();
     acquisition();
     const double t2 = thread_cpu_s();
+    if (slow_ms() > 0 && (t1 - ta) * 1e3 > slow_ms()) fprintf(stderr, "SLOW %.3f housekeeping %.0f ms\n", static_cast<double>(end_) / FS, (t1 - ta) * 1e3);
+    if (slow_ms() > 0 && (t2 - t1) * 1e3 > slow_ms()) fprintf(stderr, "SLOW %.3f acquisition %.0f ms\n", static_cast<double>(end_) / FS, (t2 - t1) * 1e3);
     cpu_track += t1 - t0;
     cpu_acq += t2 - t1;
 }
@@ -1026,7 +1079,7 @@ bool Receiver::epoch(Channel& c) {
     double Ls = c.chips / c.code_rate * FS;
     const double ce = std::ceil(c.t_epoch);
     if (ce < 0) {   // (never: a channel starts inside the ring)
-        c.st = ChState::IDLE;
+        end_ch(c, sat_name(c.key) + ": dropped (its epoch before the input's start)");
         return false;
     }
     // inside a gap the host told of (gap()): the epochs it holds whole are carried at once - code
@@ -1061,8 +1114,7 @@ bool Receiver::epoch(Channel& c) {
     const bool coast = overlaps_bad(n0, n1);
     // (an epoch coasted reads nothing: one across a gap's edge is older than the ring holds)
     if (!coast && n0 + Ring::SZ < end_ + 16) {   // fell out of the ring (a stall)
-        c.st = ChState::IDLE;
-        ctx.notes.push_back(sat_name(c.key) + ": dropped (fell behind the input)");
+        end_ch(c, sat_name(c.key) + ": dropped (fell behind the input)");
         return false;
     }
     const size_t len = static_cast<size_t>(n1 - n0);
@@ -1805,9 +1857,8 @@ Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
         const int i = sec_turn(ch);
         Channel* v = i >= 0 ? &ch[static_cast<size_t>(i)] : nullptr;
         if (v) {
-            ctx.log.push_back(sig_name(v->key, *v->def) + " gives its turn to " + sig_name(t.key, sig_def(t.sig)));
             retry_at_[tkey(v->sig, v->prn)] = now_ms() + SEC_AGAIN_MS;
-            v->st = ChState::IDLE;
+            end_ch(*v, sig_name(v->key, *v->def) + " gives its turn to " + sig_name(t.key, sig_def(t.sig)));
         }
         return v;
     }
@@ -1897,10 +1948,16 @@ bool Receiver::settle(Channel& c) {
 }
 
 bool Receiver::start_channel(const AcqResult& r, const Target& t) {
+    if (!admitted(t)) return false;
     Channel* slotp = slot_for(r, t);
     if (!slotp) return false;
     Channel& c = *slotp;
     c = Channel{};
+    {
+        const size_t i = static_cast<size_t>(&c - ch.data());
+        if (ch_gen_.size() < ch.size()) ch_gen_.resize(ch.size(), 0);
+        if (i < ch_gen_.size()) ch_gen_[i]++;
+    }
     c.data_slot = slot_data_;
     c.prob = slot_prob_;
     c.proven = !probation_on();
@@ -2285,16 +2342,14 @@ bool Receiver::false_lock(Channel& c, double now) {
         char b[160];
         snprintf(b, sizeof b, "%s dropped: no I/NAV page in %.0f s and no orbit of it (%.0f dB-Hz at %+.0f Hz - not a satellite)",
                  sig_name(c.key, *c.def).c_str(), NOPAGE_MS / 1000.0, c.cn0, c.doppler());
-        ctx.log.push_back(b);
         nopage_[tkey(c.sig, c.prn)] = {c.fc, now + NOPAGE_KEEP_MS};
         retry_at_[tkey(c.sig, c.prn)] = now + 60000;
-        c.st = ChState::IDLE;
+        end_ch(c, b);
         return true;
     }
     if (sbas_msg && c.low_ms <= LOSS_MS && c.nav && navdec_available(c.sig) && c.nav->frames == 0 && c.ms() > 30000 && c.cn0 < 32) {
-        ctx.log.push_back(sig_name(c.key, *c.def) + " dropped: no message in 30 s (a false lock)");
         retry_at_[tkey(c.sig, c.prn)] = now + 60000;
-        c.st = ChState::IDLE;
+        end_ch(c, sig_name(c.key, *c.def) + " dropped: no message in 30 s (a false lock)");
         return true;
     }
     const bool sec = c.def->pilot && !c.sec.code.empty();
@@ -2373,8 +2428,8 @@ Channel* Receiver::make_room(const Target& t, double cn0, int i) {
     (void)cn0;
     if (i < 0) return nullptr;
     Channel* v = &ch[static_cast<size_t>(i)];
-    ctx.log.push_back(sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)) +
-                      (stale(*v) ? std::string(" (not proven in 8 s)") : worth_note(*v)));
+    const std::string why = sig_name(v->key, *v->def) + " dropped: its slot goes to " + sig_name(t.key, sig_def(t.sig)) +
+                            (stale(*v) ? std::string(" (not proven in 8 s)") : worth_note(*v));
     // a signal that doesn't range gave its slot to one found a moment ago, which may be a false
     // alarm (G02 at 26 dB-Hz, lost 0.5 s later, took J02's L1S for good): it is searched again
     // first, as a lost one is, while a slot is there for it (acquisition_multi; the GPS
@@ -2389,7 +2444,7 @@ Channel* Receiver::make_room(const Target& t, double cn0, int i) {
         auto hh = held_.find(tkey(v->sig, v->prn));
         if (hh != held_.end()) hh->second.rule = true;
     }
-    v->st = ChState::IDLE;
+    end_ch(*v, why);
     return v;
 }
 
@@ -2589,8 +2644,7 @@ void Receiver::trim() {
     if (gov_trim)
         for (auto& c : ch)
             if (c.st != ChState::IDLE && c.prob) {
-                ctx.log.push_back(sig_name(c.key, *c.def) + " released: the CPU can't keep up (on probation)");
-                c.st = ChState::IDLE;
+                end_ch(c, sig_name(c.key, *c.def) + " released: the CPU can't keep up (on probation)");
             }
     for (;;) {
         int used = 0, geos = 0, secs = 0, datas = 0;
@@ -2648,20 +2702,32 @@ void Receiver::trim() {
             char b[96];
             snprintf(b, sizeof b, " released: the CPU can't keep up (%.0f ms per s", 1000 * cost_of(c));
             const std::string w = worth_note(c);
-            ctx.log.push_back(sig_name(c.key, *c.def) + b + (w.empty() ? std::string(", not in the fix)") : ", " + w.substr(2)));
             hold(c, now_ms(), 0);
             auto hh = held_.find(tkey(c.sig, c.prn));
             if (hh != held_.end()) hh->second.gov = true;
+            end_ch(c, sig_name(c.key, *c.def) + b + (w.empty() ? std::string(", not in the fix)") : ", " + w.substr(2)));
         } else if (shed_second && second_sig(*c.def)) {
-            ctx.log.push_back(sig_name(c.key, *c.def) + " released: the CPU can't keep up (second signals shed)");
+            end_ch(c, sig_name(c.key, *c.def) + " released: the CPU can't keep up (second signals shed)");
         } else {
-            ctx.log.push_back(sig_name(c.key, *c.def) + " released: fewer channels (cpu option)");
+            end_ch(c, sig_name(c.key, *c.def) + " released: fewer channels (cpu option)");
         }
-        c.st = ChState::IDLE;
     }
 }
 
+bool Receiver::admitted(const Target& t) const {
+    // (the Pi admitted G20-L1C at 90 ms per s at ~95 % load: the next window was 118 %, and the cut
+    // took seven satellites; an unmeasured signal is admitted - its first channel measures it)
+    if (admit_room >= 1e8) return true;
+    const SigDef& d = sig_def(t.sig);
+    const bool optional = second_sig(d) || (d.in_pvt && static_cast<int>(fix_worth.size()) >= ADMIT_FIX_N);
+    if (!optional) return true;
+    const size_t i = static_cast<size_t>(sig_index(t.sig));
+    const double k = std::max(sig_cost[i], sig_cost0[i]);
+    return !(k > 0) || k <= admit_room;
+}
+
 bool Receiver::room_for(const Target& t) const {
+    if (!admitted(t)) return false;
     // slot_for's rules, nothing dropped: an SBAS GEO beside the max_ch others (GEO_SLOTS of
     // them), a free slot under max_ch, else a channel make_room would give it - its C/N0
     // isn't known before the search: taken as its system's strongest tracked one (one found
@@ -2810,9 +2876,9 @@ void Receiver::housekeeping() {
         if (false_lock(c, now)) continue;
         if (c.low_ms > LOSS_MS) {
             char b[96];
-            snprintf(b, sizeof b, "%s lost (C/N0 %.0f dB-Hz)", sig_name(c.key, *c.def).c_str(), c.cn0);
-            if (c.acq_note.empty()) ctx.notes.push_back(b);   // (a pull-in that never succeeded: only the debug log)
-            else ctx.log.push_back(b);
+            // (the estimator reads under its floor once the signal is gone - "E16 lost (C/N0 -3 dB-Hz)")
+            if (c.cn0 < 10) snprintf(b, sizeof b, "%s lost (C/N0 under 10 dB-Hz)", sig_name(c.key, *c.def).c_str());
+            else snprintf(b, sizeof b, "%s lost (C/N0 %.0f dB-Hz)", sig_name(c.key, *c.def).c_str(), c.cn0);
             retry_at_[tkey(c.sig, c.prn)] = now + 500;
             // a satellite that was tracked is searched for first, around its
             // Doppler, for 4 s (dozens of tries; while any such is waiting the
@@ -2832,7 +2898,7 @@ void Receiver::housekeeping() {
             }
             if (c.sys() == Sys::SBAS && c.nav && c.nav->frames > 0)
                 geo_lost_[tkey(c.sig, c.prn)] = {{{c.sig, c.prn, c.key, c.carrier_hz}, c.fc, 0}, clock_hz, now, now + 5000};
-            c.st = ChState::IDLE;
+            end_ch(c, b);
         }
     }
     for (auto it = lost_.begin(); it != lost_.end();) {
@@ -2898,7 +2964,8 @@ void Receiver::housekeeping() {
         for (auto& b : ch) {
             if (&a == &b || b.st == ChState::IDLE || b.cn0 == 0 || a.cn0 == 0 || b.since_coast_ms < COAST_GRACE_MS) continue;
             if (a.sig == b.sig && a.prn == b.prn && a.cn0 < b.cn0) {
-                a.st = ChState::IDLE;
+                // (its satellite stays tracked by the other: no row ends - the debug log)
+                end_ch(a, sig_name(a.key, *a.def) + " dropped: tracked twice (the stronger channel kept)", true);
                 break;
             }
             if (!line_pair(*a.def, *b.def)) continue;
@@ -2913,9 +2980,8 @@ void Receiver::housekeeping() {
         if (xc) {
             if (a.xc_ep0 == 0) a.xc_ep0 = a.ep;
             if ((a.ep - a.xc_ep0) * static_cast<uint64_t>(a.pms) >= 500) {
-                (a.acq_note.empty() ? ctx.notes : ctx.log).push_back(sig_name(a.key, *a.def) + " dropped: a cross-correlation of " + sig_name(by->key, *by->def));
                 retry_at_[tkey(a.sig, a.prn)] = now + 20000;
-                a.st = ChState::IDLE;
+                end_ch(a, sig_name(a.key, *a.def) + " dropped: a cross-correlation of " + sig_name(by->key, *by->def));
             }
         }
         if (!xc) a.xc_ep0 = 0;
@@ -2928,9 +2994,8 @@ void Receiver::housekeeping() {
         const int dk = a.nav->dup_key;
         a.nav->dup_key = 0;
         if (a.nav->foreign_orbit) {
-            ctx.notes.push_back(sig_name(a.key, *a.def) + " dropped: its data names an orbit not of its system (another satellite's: a cross-correlation)");
             retry_at_[tkey(a.sig, a.prn)] = now + 20000;
-            a.st = ChState::IDLE;
+            end_ch(a, sig_name(a.key, *a.def) + " dropped: its data names an orbit not of its system (another satellite's: a cross-correlation)");
             continue;
         }
         if (!dk) continue;
@@ -2942,9 +3007,8 @@ void Receiver::housekeeping() {
             char t[200];
             snprintf(t, sizeof t, "%s dropped: a cross-correlation of %s (its data, %.0f dB weaker)", sig_name(w.key, *w.def).c_str(),
                      sig_name(s.key, *s.def).c_str(), s.cn0 - w.cn0);
-            ctx.notes.push_back(t);
             retry_at_[tkey(w.sig, w.prn)] = now + 20000;
-            w.st = ChState::IDLE;
+            end_ch(w, t);
             break;
         }
     }
@@ -2959,9 +3023,8 @@ void Receiver::housekeeping() {
         if (!prob_expired(c)) continue;
         char b[96];
         snprintf(b, sizeof b, " released: %s (%.0f dB-Hz)%s", c.proven ? "no slot it may take" : "not proven", c.cn0, c.prob ? " on probation" : "");
-        (c.acq_note.empty() ? ctx.notes : ctx.log).push_back(sig_name(c.key, *c.def) + b);
         retry_at_[tkey(c.sig, c.prn)] = now + (c.proven ? 30000 : 20000);
-        c.st = ChState::IDLE;
+        end_ch(c, sig_name(c.key, *c.def) + b);
     }
 }
 
@@ -3419,7 +3482,7 @@ void Receiver::acquisition_multi(double now) {
         });
         Held* best = nullptr;
         for (Held* h : rank) {
-            if (now < h->next_ms) continue;
+            if (now < h->next_ms || !admitted(h->t)) continue;
             const int nf = free_slots(h->t);
             if (nf > (h->rule ? fresh : 0)) {
                 best = h;
@@ -4283,6 +4346,36 @@ bool Receiver::slots_selftest(std::string* why) {
                 falses.clear();
             }
         }
+        // S10: every channel that ends inside step() says why (end_ch) - the governor's trim to 5
+        // slots, then the clock run on with no input (the loss tests); one in four a channel's
+        // acquisition told, its end then in the event log (notes)
+        if (trial % 4 == 0) {
+            int live = 0, told = 0;
+            for (auto& q : rx.ch)
+                if (q.st != ChState::IDLE) {
+                    live++;
+                    if (I(0, 3) == 0) q.acq_note.clear();
+                    else if (q.acq_note.empty()) q.acq_note = "x";
+                    if (q.acq_note.empty()) told++;
+                }
+            rx.max_ch = 5;
+            rx.gov_trim = true;
+            const size_t n0 = rx.ctx.notes.size(), l0 = rx.ctx.log.size();
+            for (int k = 0; k < 40; k++) rx.step(rx.ctx.host_t);
+            int left = 0, left_told = 0;
+            for (const auto& q : rx.ch)
+                if (q.st != ChState::IDLE) {
+                    left++;
+                    if (q.acq_note.empty()) left_told++;
+                }
+            const int notes = static_cast<int>(rx.ctx.notes.size() - n0), logs = static_cast<int>(rx.ctx.log.size() - l0);
+            if (rx.silent_ends > 0 || notes < told - left_told || notes + logs < live - left) {
+                snprintf(b, sizeof b, "trial %d: %d of %d channels ended (%d told), %d events, %d debug lines, %d silent (S10)", trial, live - left, live,
+                         told - left_told, notes, logs, rx.silent_ends);
+                *why = b;
+                return false;
+            }
+        }
     }
     snprintf(b, sizeof b, "%d skies, %d satellites found", trials, checks);
     *why = b;
@@ -4290,7 +4383,7 @@ bool Receiver::slots_selftest(std::string* why) {
 }
 
 namespace {
-const SelftestReg slots_test("receiver: slot rules (randomized skies, S1-S9)", &Receiver::slots_selftest);
+const SelftestReg slots_test("receiver: slot rules (randomized skies, S1-S10)", &Receiver::slots_selftest);
 const SelftestReg doppler_test("receiver: Doppler bound (randomized skies and oscillators)", &Receiver::doppler_selftest);
 }
 

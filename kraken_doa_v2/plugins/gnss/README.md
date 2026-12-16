@@ -364,7 +364,10 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   were rows 342-358 s old: their channels had ended (the host dropped 278 M
   samples - every drop cost every channel its lock) and the table kept each
   row's last values for up to 10 minutes. A row now says "lost" and goes 30
-  s after its channel ends; a channel that tracks but gives the fix nothing
+  s after its channel ends - and the event log says why it ended (lost,
+  released by the CPU governor, its slot given to another, dropped as a
+  cross-correlation ...): every end of a channel whose acquisition the log
+  announced is an event, a self-tested rule; a channel that tracks but gives the fix nothing
   for 60 s (no data time: the longest time to data measured was 46 s) gives
   its slot to a satellite found. An unhealthy satellite still worth its
   DATA is not one of them: a Galileo satellite sending OSNMA (the DSM-KROOT
@@ -388,10 +391,12 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   programs take it (its CPU time alone fell when the Pi was starved - four
   busy loops on its four cores - and saw 56 %). Over 80 % it sheds work one
   step per window: the searches' budget first (x0.6, down to 10 %), then the
-  second signals' slots (L1C / L1S), then the protection checks slowed x4 -
-  the second-signal checks and the audit of satellites with no slot run on,
-  4 times less often, never stop; over 90 % then one step every 2 s: a channel not in the fix
-  (the weakest), then the searches altogether, then a satellite in the fix -
+  second signals' slots (L1C / L1S); between 80 and 90 % nothing more (a
+  little short, the protection checks at their rate); over 90 % one step
+  every 2 s: a channel not in the fix (the weakest), the fix's surplus over 8
+  satellites, then the protection checks slowed x4 - the second-signal
+  checks and the audit of satellites with no slot run on, 4 times less
+  often, never stop -, then the searches altogether, then a satellite in the fix -
   the one worth least to the fix per CPU second: what each signal's tracking
   costs is measured as it runs (C/A ~10 ms per second of signal on this
   desktop, Galileo E1 ~25, B1C / L1C ~34), what each satellite is worth is
@@ -400,15 +405,31 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   own clock, nothing else) goes early. Behind real time (the load over 100 %
   or a gap the host told of) it cuts at once, every 2 s, to what the machine
   gave: searches to 10 %, no second signals, no audit, and channels in that
-  order until their measured costs bring the load to 70 % (down to 5) - a
-  starved receiver keeps the cheapest satellites that hold the fix. Under 65
+  order - one cut takes the shortfall over 95 % of the CPU the decoder needs
+  at the share it gets (a told gap: to 70 %), the second signals it sheds
+  counted first, down to 5 - a starved receiver keeps the cheapest
+  satellites that hold the fix. One late window is no starvation: slots go
+  only when the backlog overflows in two windows in a row (the Pi, 0.5 s
+  behind its input for one window right after an L1C channel started, cut
+  from 13 satellites to 5 slots; the next window had drained it). Under 65
   % with no gap for 10 s it gives back in the opposite order every 2 s - as
   many slots as fit, each with the dearest signal's cost, 5 % under the 80 %
   (no slot filled only to be shed again), the searches at 40 % at least
-  meanwhile to fill them. The event log says when it starts and ends ("CPU:
-  the decoder needs 92 % of real time - it sheds work to keep up"), the debug
-  log each change of more than the searches' share (that moves ~10 times a
-  minute at a Pi's pace: at most every 30 s), `GNSS_TRACE` the load.
+  meanwhile to fill them. With the backlog at its least and not growing it
+  re-probes every 10 s - one step back (the checks, the searches x1.5, the
+  second signals) - and sheds again only once the backlog grows: a level
+  learnt in one bad second doesn't govern the next minute (the QZSS sky on a
+  loaded desktop held its searches at 30 % for 79 s). A new optional channel
+  - a second signal, or a ranging one beside 8 in the fix - starts only if
+  its measured cost, the first second's pull-in included, fits under 80 %
+  (none while the backlog grows); one kept out a minute is said once ("GPS
+  L1C: not tracked - no CPU room at this cpu setting"). The event log says
+  when it starts and ends ("CPU: the decoder needs 92 % of real time - it
+  sheds work to keep up") and every channel it releases, with its reason; the
+  debug log each change of stage; `GNSS_TRACE` the load. The CPU row says
+  where it stands: "86 % of real time; searches for new satellites at 50 %;
+  9 of 12 slots" (moved by 5 points of load, 10 of the searches, or a
+  change of stage).
   A spike is not a starvation: a page client connecting preempts the
   decoder for a second or two, which the pipe's 1 s absorbs. The decoder
   knows its backlog - the wall time since it started minus its position in
@@ -422,9 +443,9 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   `GNSS_GOV_HORIZON_S` override the 0.8 s / 1 s for a field test.
   **Protection is slowed, never switched off, and the Spoofing check row
   says so** while it applies: "no signs of spoofing (reduced: the CPU can't
-  keep up - searches at 5 % - a satellite or spoofer not yet found is found
-  later, second-signal checks every 10 s instead of 2.5, satellites without
-  a slot checked every 8 s instead of 2, 9 of 12 slots)". The order: the
+  keep up - second-signal checks every 10 s instead of 2.5, satellites
+  without a slot checked every 8 s instead of 2)" - only while a check runs
+  slower; the searches' share and the slots are the CPU row's. The order: the
   searches, the second signals' slots and the fix's surplus satellites,
   then the checks by rate and the strongest satellites of a system with
   none in the fix (its only view: a spoofer shows there), the fix's own 5
@@ -449,7 +470,7 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   43 / - / none / none). The limit is the CPU: at 3x the B1C scene's 6 GPS
   channels and the monitor take ~55 % of the load, its B1C searches get
   4-11 % of their budget and find the spoofed satellites ~20 times slower -
-  the row says "searches at 5 %" meanwhile. The note appears once a
+  the CPU row says "searches for new satellites at 5 %" meanwhile. The note appears once a
   reduction has held 5 s (a cold start's first windows over 80 % are no
   "can't keep up") and goes with it; the checks are given back first when
   the load falls, with no learnt ceiling (the Pi's row still said "reduced"
@@ -2821,12 +2842,15 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   otherwise only a proven channel's or one that gives the fix nothing; S9:
   a false find in a slot nobody contested lives on unproven 8-28 s - the
   probation's clock never releases it, and a later find takes its slot
-  before one that gives the fix something.
+  before one that gives the fix something; S10: the governor trims to 5
+  slots and 40 steps run with no input - every channel that ends says why,
+  in the event log when its acquisition was told there.
   Mutants caught: an unproven find evicting directly (S5), the probation pool
   unbounded (S7), a settled channel evicting nobody (S1), settling into an
   unproven channel's slot (S8), probation channels counted as slots in
   settle (S8), an unproven one in a free slot released under 32 dB-Hz (S9),
-  no unproven-past-its-time victim (S2).
+  no unproven-past-its-time victim (S2), a governor release to the debug
+  log alone and every end to the debug log (S10).
 - **Probation on the roof's captures** (one antenna, governor off; before =
   4322aa45, after = probation): the 45 s capture from 20 starts 50 ms apart -
   proven channels evicted for a find that never proved 2 -> 0 (G07 and G14,
