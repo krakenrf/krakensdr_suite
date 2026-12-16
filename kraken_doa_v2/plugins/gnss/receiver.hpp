@@ -173,6 +173,11 @@ struct Channel {
     // (Receiver::coast_step: the input's timing stepped across a told burst)
     double step_err = 0;
     int step_n = 0;
+    // the DLL's own steady error (samples, ~1 s mean, held through a coast and its re-convergence):
+    // a first-order DLL under the common code-rate bias (rate_bias_) tracks ~0.2 samples behind -
+    // a coast keeps that lag, so the first epochs after it read it again; coast_step counted it as
+    // the input's step (-0.13..-0.26 after every exact cut, 48 ms to 0.7 s alike)
+    double err_ss = 0;
     // per-signal counts (epochs) - for a 1 ms signal the GPS numbers
     int cn0_ep = 100;              // epochs per C/N0 estimate (100 ms)
     double cn0_off = 30;           // 10 log10 (1 / period) (+ the loops' component's power share)

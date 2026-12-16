@@ -606,9 +606,8 @@ private:
     double gov_kw_n_ = 1, gov_kw_t0_ = 0, gov_kw_t1_ = 0;
     bool gov_kw_read_ = false;
     const bool gov_on_ = !(getenv("GNSS_GOVERNOR") && std::string(getenv("GNSS_GOVERNOR")) == "0");
-    const bool gov_cpu_scale_unset_ = !getenv("GNSS_CPU_SCALE");   // (a slower machine's test is governed always)
     static constexpr double GOV_OFFLINE = 1.05;
-    double gov_rate_ = -1;
+    double gov_rate_ = -1, gov_rin_ = 0, gov_rel_ = 0;
     std::chrono::steady_clock::time_point gov_w0_{};
     const bool gov_wallclk_ = !(getenv("GNSS_GOV_CLOCK") && std::string(getenv("GNSS_GOV_CLOCK")) == "cpu");
     std::string gov_said_, gov_rest_;
@@ -797,8 +796,7 @@ private:
         // shows it: four busy loops on a hot Pi overflowed the 1 s pipe in the first 10-20 s of the step
         // on both f68d3719 and bdbddfec. At the window's end they come back unless it is behind (a
         // stall - a page client connecting - costs them half a second)
-        if (!gov_fast_ && gov_load_ >= 0 && gov_in_ >= GOV_FAST_IN_S && gov_scale_ > 0 && gov_on_ && host.realtime() &&
-            !(gov_rate_ > GOV_OFFLINE && gov_cpu_scale_unset_)) {
+        if (!gov_fast_ && gov_load_ >= 0 && gov_in_ >= GOV_FAST_IN_S && gov_scale_ > 0 && gov_on_ && host.realtime()) {
             const double lf = gov_k_ * (gov_wallclk_ ? std::max(gov_cpu_, gov_wall_) : gov_cpu_) / gov_in_;
             if (lf > GOV_FAST) {
                 gov_fast_ = true;
@@ -824,14 +822,20 @@ private:
         gov_acq0_ = rx_.cpu_acq;
         gov_units0_ = rx_.acq_units;
         const double l = gov_k_ * (gov_wallclk_ ? lw : lc);
-        // input faster than the wall clock (an offline test: the host feeds as fast as the decoder
-        // takes it): nothing to keep up with - not governed (the input's rate over the wall's, smoothed
-        // over ~30 s: live input comes at 1.00, + at most the pipe's 1 s backlog drained = 1.03)
+        // the input's rate over the wall's, smoothed over ~30 s: live input comes at 1.00, + at most the
+        // pipe's 1 s backlog drained = 1.03; over GOV_OFFLINE only a test whose input is paced by another
+        // clock - the offline host's --cpu-pace (the plugin's CPU clock) or --realtime X > 1 - which the
+        // backlog rules below must not read as live (whether to govern at all is Host::realtime's)
         const auto wn = std::chrono::steady_clock::now();
         if (gov_w0_ != std::chrono::steady_clock::time_point{}) {
             const double el = std::chrono::duration<double>(wn - gov_w0_).count();
-            const double r = gov_in_ / std::max(1e-6, el);
-            gov_rate_ = gov_rate_ < 0 ? r : 0.983 * gov_rate_ + 0.017 * r;
+            // (the input's sum over the wall's, each smoothed - not the windows' rates smoothed: a
+            // window's input is fixed and its wall time jitters, and the mean of in / el reads high by
+            // the jitter (Jensen) - a live decoder that stalls and then drains its pipe in bursts read
+            // 1.05-1.07 with no gap at all; the first window weighs as any other)
+            gov_rin_ = 0.983 * gov_rin_ + 0.017 * gov_in_;
+            gov_rel_ = 0.983 * gov_rel_ + 0.017 * el;
+            gov_rate_ = gov_rin_ / std::max(1e-6, gov_rel_);
             gov_win_dt_ = el;
         }
         gov_w0_ = wn;
@@ -911,9 +915,12 @@ private:
             gov_backlog_ = b;
         }
         gov_peak_ = std::max(gov_peak_, gov_load_);
-        // (a file read at full speed - no --realtime / --cpu-pace -: nothing to keep up with, not governed;
-        // the input's rate over the wall's still tells a live host's faster-than-real-time catch-up)
-        if (!gov_on_ || !host.realtime() || (gov_rate_ > GOV_OFFLINE && gov_cpu_scale_unset_)) return;
+        // (a file read at full speed - no --realtime / --cpu-pace -: nothing to keep up with, not governed.
+        // The host says so (Host::realtime); the input's rate over the wall's said it too until ce3f769c -
+        // a live decoder that stalls and drains its pipe in bursts read as faster than real time, and the
+        // governor stood down: the Pi, cold start, no load, 15 told gaps in 30 s (5.7 s of input dropped)
+        // with no word from it, then "needs 155 %" and three satellites from the fix at once)
+        if (!gov_on_ || !host.realtime()) return;
         const double t = now();
         gnss::Receiver::InputGap g;
         // (a gap the host told of since the last cut - one before it is what that cut answered - or

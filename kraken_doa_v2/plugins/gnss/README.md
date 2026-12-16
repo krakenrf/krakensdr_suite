@@ -340,7 +340,8 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   code-rate bias (heimdall's lag servo moves the sample clock apart from
   the LO by ~0.3 ppm; without it every channel came out of a burst ~0.7
   samples late, of a 5 s told gap ~4, and lost lock after 5-60 s gaps - now
-  the fix holds through them); what is left is measured in the first epochs
+  the fix holds through them); what is left - against each channel's own
+  steady tracking error before the burst - is measured in the first epochs
   after a burst on every strong channel at once and all are moved by the
   median ("the input's timing stepped -0.24 samples across the calibration
   burst"), so no channel comes out late or on a BOC side peak's flank.

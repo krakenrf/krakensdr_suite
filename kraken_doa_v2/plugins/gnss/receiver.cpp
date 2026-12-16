@@ -1983,10 +1983,11 @@ void Receiver::loops(Channel& c, double T) {
             }
         }
     }
-    if (c.since_coast_ms < COAST_STEP_MS && c.step_n < COAST_STEP_EP) {   // (coast_step's)
-        c.step_err += err * FS / c.code_rate;
+    if (c.since_coast_ms < COAST_STEP_MS && c.step_n < COAST_STEP_EP) {   // (coast_step's: the change from the steady lag)
+        c.step_err += err * FS / c.code_rate - c.err_ss;
         c.step_n++;
-    }
+    } else if (c.st == ChState::TRACK && !c.reconverging())
+        c.err_ss += (err * FS / c.code_rate - c.err_ss) * std::min(1.0, c.pms / 1000.0);
     const double bd = c.st == ChState::PULL_IN ? 3.0 : (ms_track < 3000 ? 1.0 : 0.5);
     const double aided = c.chip_hz * (1 + c.doppler() / c.carrier_hz);
     c.code_rate = aided - 4 * bd * err;

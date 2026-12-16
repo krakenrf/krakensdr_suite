@@ -206,7 +206,11 @@ to the other files in this folder (index: `README.md` here, or the table in
   cyc by fc) and checks "fell out of the ring" only for an epoch it correlates
   (one across the cut's edge is older than the ring). `gap_within(s, &g)` -
   told or inferred (>= 3 ranging satellites lost in 2 s: `loss_ms_`) - is the
-  one question for the rest. The CPU governor (decoder.cpp `govern`): the
+  one question for the rest. A told gap carries only n: the plugin can't
+  tell its own pipe's overflow (the strongest evidence of a CPU shortfall)
+  from a drop upstream (heimdall's, kraken_doa's). An SDK note for later:
+  `gap(n, kind)` with kind PIPE_OVERFLOW / UPSTREAM - the plugin host
+  counts its pipe's overflows already. The CPU governor (decoder.cpp `govern`): the
   wall time run() takes per input second (max with the thread's CPU,
   CLOCK_THREAD_CPUTIME_ID; GNSS_GOV_CLOCK=cpu: that alone), 0.5 s windows,
   EWMA 0.3, x GNSS_CPU_SCALE. Behind (EWMA > 1 or a told gap within 2 s),
@@ -215,9 +219,14 @@ to the other files in this folder (index: `README.md` here, or the table in
   load (saved: the searches' measured CPU, cost_of() each), GOV_MIN_CH 5; the
   give-back: as many slots as (GOV_HIGH - GOV_ROOM - load) / (cost of the
   dearest x wall / CPU) allows, searches >= GOV_REFILL 0.4. Otherwise over
-  GOV_HIGH 0.8: acq_budget x0.6 (not governed while the input's rate
-  over the wall clock, EWMA 0.017 per window, is over GOV_OFFLINE 1.05 and
-  GNSS_CPU_SCALE is unset: an unpaced offline test)
+  GOV_HIGH 0.8: acq_budget x0.6 (governed whenever `Host::realtime()`
+  says the input comes in real time - no longer also "not while the
+  input's rate over the wall clock is over GOV_OFFLINE 1.05": that rate,
+  the windows' own in / el averaged, read 1.05-1.07 on a live decoder that
+  drains its pipe in bursts (Jensen), and on ce3f769c the Pi dropped 5.7 s
+  of input in 15 told gaps with the governor blind for 30 s. The rate - now
+  the input's EWMA over the wall's - only tells the backlog rules a test
+  paced by another clock, --cpu-pace or --realtime X > 1)
   down to 10 %, then `shed_second` (sec_slots() 0: no L1C / L1S slots), then
   `shed_audit` (`prot_slow` PROT_SLOW 4: the protection checks slowed, never
   off - see *Protection floor* below), then over GOV_TOP 0.9 (or a told gap) one
@@ -740,7 +749,14 @@ to the other files in this folder (index: `README.md` here, or the table in
   (`rate_bias_`: -4 bd err over the aided rate of the settled channels at
   C/N0 >= 33, smoothed over 60 channel-seconds) and the coast applies it.
   The bursts' measured steps -0.53..-0.76 -> -0.15..-0.25 samples
-  (coast_step stays, for the rest and a real step); told gaps of 2 / 5 / 10
+  (coast_step stays, for the rest and a real step). That rest was the
+  proportional DLL's own steady lag (-4 bd err holds the rate bias: ~0.2
+  samples behind), which the coast keeps and the first epochs after it read
+  again - the gate's exact cuts every 2 s (48 ms / 0.2 / 0.7 s) "stepped"
+  -0.13..-0.26 after 29-30 of 30. coast_step now measures each channel's
+  error against its `err_ss` (its ~1 s mean before the coast, held through
+  the re-convergence), so an exact cut reads ~0 and only a real step moves
+  the channels. Told gaps of 2 / 5 / 10
   / 30 / 60 s (200 s capture, cut at 100 s): satellites lost 3 / 9 / 20 /
   19 / 17 -> 0 / 0 / 0 / 3 / 0, the fix 14 / 14 / 13-14 / 11-14 / 12-14
   through and after them (before: 6-7 for 9 s after 5 s; none for 2-4 s,
