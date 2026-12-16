@@ -25051,9 +25051,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function rdfOnGrid(g) {
     // every record from one place (a fixed station, Bearing every: time): a direction, no
     // position - the grid's "estimate" is only the far end of the wedge (at the grid's edge):
-    // not shown (map, panel, drive mode, centre button)
-    const L = g.lines;
-    g.onePlace = !!L && L.length > 0 && L.length >= g.records && L.every(l => l[0] === L[0][0] && l[1] === L[0][1]);
+    // not shown (map, panel, drive mode, centre button). The receiver says so (one_place: over
+    // ALL the map's records, est then null); a receiver from before then: the lines, when
+    // they are all of its records
+    if ('one_place' in g) g.onePlace = !!g.one_place;
+    else {
+      const L = g.lines;
+      g.onePlace = !!L && L.length > 0 && L.length >= g.records && L.every(l => l[0] === L[0][0] && l[1] === L[0][1]);
+    }
     if (g.onePlace) g.est = null;
     rdfGrids[rdfGk(g.vfo, g.tid)] = {m: g, coarse: rdfHeatCanvas(g.coarse), fine: rdfHeatCanvas(g.fine)};
     rdfRenderPanel();
@@ -25778,11 +25783,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // Bearing every (the record gate: RDF_GATE / _M / _S): drawn from the status' gate - a receiver
   // from before has none: hidden, nothing sent
+  // (time: the bound is the distance setting, not shown while the select is on time - named)
   const RDF_GATE_TIP = {
-    distance: 'Metres driven between bearings - empty = automatic (15-60 m, from the distance to the transmitter). ' +
-              'With a compass a parked vehicle\'s GPS jitter can pass a small distance (a few metres) and add bearings',
-    time: 'Seconds between bearings (1-3600): the frames of each period make one bearing; driving, only those within ' +
-          'the automatic distance of its first one'};
+    distance: () => 'Metres driven between bearings - empty = automatic (15-60 m, from the distance to the transmitter). ' +
+                    'With a compass a parked vehicle\'s GPS jitter can pass a small distance (a few metres) and add bearings',
+    time: g => 'Seconds between bearings (1-3600): the frames of each period make one bearing; driving, frames more than ' +
+               (g.m > 0 ? g.m + ' m' : '15-60 m (automatic distance)') + ' from its first are left out'};
   function rdfGateRender() {
     const g = rdfStatus && rdfStatus.gate, box = $id('map-df-gate');
     box.style.display = g ? '' : 'none';
@@ -25791,7 +25797,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (document.activeElement !== sel) sel.value = time ? 'time' : 'distance';
     $id('map-df-gu').textContent = time ? 's' : 'm';
     // (the page's tooltips move a title to data-tip on first use)
-    const l = $id('map-df-gvl'), tip = RDF_GATE_TIP[time ? 'time' : 'distance'];
+    const l = $id('map-df-gvl'), tip = RDF_GATE_TIP[time ? 'time' : 'distance'](g);
     if ('tip' in l.dataset) { if (l.dataset.tip !== tip) l.dataset.tip = tip; if (l.title) l.title = ''; }
     else if (l.title !== tip) l.title = tip;
     f.placeholder = time ? '' : 'auto';
