@@ -466,9 +466,24 @@ to the other files in this folder (index: `README.md` here, or the table in
   frame(): up to three bcnav1_decode tries of 50 iterations; a failed try
   runs all 50), two in one step at 312.85 s: ~0.5 s on a Pi, the Pi's stall
   class at 463 s. The B-CNAV1 decode is now sliced (2026-12-16, below);
-  the searches are not yet - they belong sliced by blocks (acq.cpp search:
-  the K blocks' non-coherent sums kept across steps, the metric over the
-  whole grid at the end).
+  the searches too (2026-12-16): `Acquirer::begin` / `advance` / `piece` /
+  `finish` run one search's K blocks in pieces, the non-coherent sums kept
+  across steps, the metric over the whole grid at the end (the self-test's
+  "acquisition: a search in slices = the search"); `Receiver::acq_slice`
+  gives a search at most ACQ_SLICE_CAP 40 ms of CPU per step from a bucket
+  filled at acq_rate 0.6 x the input's time, and `prefetch` builds the next
+  job's replicas (search, centred, noise) on a std::async thread before it
+  begins (replica.cpp builds outside its lock) - all only with real-time
+  input (`acq_async` = Host::realtime(): an offline run searches each job
+  whole in one call, its results independent of timing). Measured live
+  pace (1200 s, GNSS_SLOW_MS=40): 0 dropped, acquisition steps over 40 ms
+  at 42-44 ms, the worst 64 ms at the 2.8 s cold start; before the noise
+  replica's prefetch 85 ms (start_channel built an L1C / B1C noise replica,
+  55-60 ms); unsliced 248 ms. rowcheck: only pull-in false alarms end
+  their rows (debug "acquired ... lost", by design). Offline: the 45 s list
+  identical; on the 200 s capture one weak C07 re-acquisition differs - the
+  refactored arithmetic under GCC's default -ffp-contract=fast (both trees
+  built with -ffp-contract=off give identical lists, 219f0f2b).
   B-CNAV1 decode budget (2026-12-16): `LdpcGf64::begin` / `resume` run the
   same FFT-BP in slices (its messages kept in `LdpcGf64::Run`),
   `bcnav1_begin` / `bcnav1_resume` subframe 2 then 3; nav_bcnav1 queues

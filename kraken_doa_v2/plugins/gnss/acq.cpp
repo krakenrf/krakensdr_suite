@@ -5,6 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <random>
+#include <string>
 
 namespace gnss {
 
@@ -13,6 +16,11 @@ namespace {
 // 2400 samples (measured 1 / 38000 on an x86-64-v3 desktop; NEON is 4 lanes
 // wide - taken as half that)
 constexpr double DFT_UNIT = 1.0 / 20000;
+// two code phases' distance on a period of ns samples
+double cdist(double a, double b, int ns) {
+    const double d = std::fabs(a - b);
+    return std::min(d, ns - d);
+}
 // fine bins per coarse bin: 2 Kc (Kc = 1: the coarse bin itself)
 int fine_bins(int Kc) { return Kc > 1 ? 2 * Kc : 1; }
 // a pilot + data signal whose pilot holds >= 70 % of the power in the band (B1C:
@@ -132,20 +140,48 @@ double Acquirer::cost(int K, double span, int Kc, int ns, int comps) {
 
 void Acquirer::search(Sig s, int prn, const cf* x, int K, double f_center, double span, AcqResult* r, double mask_code,
                       double mask_w, int Kc, const int8_t* sec, int sec_len, int sec_c0) {
+    begin(s, prn, x, K, f_center, span, mask_code, mask_w, Kc, sec, sec_len, sec_c0);
+    advance([] { return false; });
+    finish(r);
+}
+
+void Acquirer::begin(Sig s, int prn, const cf* x, int K, double f_center, double span, double mask_code, double mask_w, int Kc,
+                     const int8_t* sec, int sec_len, int sec_c0) {
+    Slice& q = sl_;
     Kc = std::clamp(Kc, 1, KC_MAX);
-    const SigDef& sd = sig_def(s);
-    Plan& pl = plan(period_samples(sd));
+    Plan& pl = plan(period_samples(sig_def(s)));
     const int ns = pl.n;
     const double T = ns / FS;              // the code period, s
     const double hb = FS / (2.0 * ns);     // half an FFT bin (500 Hz for 1 ms)
-    const std::vector<std::vector<cf>>& CC = code_fft(s, prn, pl);
-    const int nc = static_cast<int>(CC.size());
-    const int J = std::max(0, static_cast<int>(std::floor(span / hb)));
-    const int nbc = 2 * J + 1;      // coarse bins, hb apart
-    const int nf = fine_bins(Kc);   // the fine ones in each, hb / nf apart: a carrier
-    const int nbt = nbc * nf;       // between two loses <= 0.2 dB over the block, one at a
-    const double h = hb / nf;       // coarse bin's edge <= 0.9 dB within each period
-    grid_.assign(static_cast<size_t>(nbt) * ns, 0.0f);
+    q.on = true;
+    q.s = s;
+    q.prn = prn;
+    q.x = x;
+    q.K = K;
+    q.Kc = Kc;
+    q.ns = ns;
+    q.pl = &pl;
+    q.CC = &code_fft(s, prn, pl);
+    q.nc = static_cast<int>(q.CC->size());
+    q.f_center = f_center;
+    q.mask_code = mask_code;
+    q.mask_w = mask_w;
+    q.hb = hb;
+    q.J = std::max(0, static_cast<int>(std::floor(span / hb)));
+    const int nbc = 2 * q.J + 1;   // coarse bins, hb apart
+    q.nf = fine_bins(Kc);          // the fine ones in each, hb / nf apart: a carrier
+    q.nbt = nbc * q.nf;            // between two loses <= 0.2 dB over the block, one at a
+    q.h = hb / q.nf;               // coarse bin's edge <= 0.9 dB within each period
+    q.sec.assign(sec && sec_len > 0 ? sec : nullptr, sec && sec_len > 0 ? sec + sec_len : nullptr);
+    q.sec_c0 = sec_c0;
+    // (zeroed by the first block's pieces, each its coarse bin's rows: no 77 MB memset in one call -
+    // B1C's 10 ms x 2 over +-5 kHz)
+    grid_.resize(static_cast<size_t>(q.nbt) * ns);
+    if (K < 1) std::fill(grid_.begin(), grid_.end(), 0.0f);
+    q.sum = 0;
+    q.best = -1;
+    q.other = q.masked = 0;
+    q.bj = q.bn = 0;
     X0_.resize(static_cast<size_t>(Kc) * ns);
     X5_.resize(static_cast<size_t>(Kc) * ns);
     cre_.resize(static_cast<size_t>(Kc) * ns);
@@ -154,20 +190,51 @@ void Acquirer::search(Sig s, int prn, const cf* x, int K, double f_center, doubl
     sim_.resize(static_cast<size_t>(ns));
     // fine bin i at (i - (nf - 1) / 2) x h from its coarse bin: the phase step
     // e^-j 2 pi delta x T from one period to the next
-    std::vector<float> twr(static_cast<size_t>(nf) * Kc), twi(static_cast<size_t>(nf) * Kc);
+    const int nf = q.nf;
+    q.twr.resize(static_cast<size_t>(nf) * Kc);
+    q.twi.resize(static_cast<size_t>(nf) * Kc);
     for (int i = 0; i < nf; i++)
         for (int m = 0; m < Kc; m++) {
-            const double d = (i - 0.5 * (nf - 1)) * h;
+            const double d = (i - 0.5 * (nf - 1)) * q.h;
             const double a = -2 * M_PI * d * m * T;
-            twr[static_cast<size_t>(i * Kc + m)] = static_cast<float>(std::cos(a));
-            twi[static_cast<size_t>(i * Kc + m)] = static_cast<float>(std::sin(a));
+            q.twr[static_cast<size_t>(i * Kc + m)] = static_cast<float>(std::cos(a));
+            q.twi[static_cast<size_t>(i * Kc + m)] = static_cast<float>(std::sin(a));
         }
     // the mixers to the centre and to centre + hb (continuous over a block)
-    const double w0 = -2 * M_PI * f_center / FS, w5 = -2 * M_PI * (f_center + hb) / FS;
-    for (int k = 0; k < K; k++) {
-        const cf* xb = x + static_cast<size_t>(k) * Kc * ns;
+    q.w0 = -2 * M_PI * f_center / FS;
+    q.w5 = -2 * M_PI * (f_center + hb) / FS;
+    q.k = 0;
+    q.j = -q.J - 1;
+}
+
+bool Acquirer::piece() {
+    Slice& st = sl_;
+    if (!st.on || st.k > st.K || (st.k == st.K && st.K < 1)) return false;
+    Plan& pl = *st.pl;
+    const int ns = st.ns, Kc = st.Kc, k = st.k, J = st.J, nf = st.nf, nc = st.nc;
+    if (k == st.K) {
+        // the result's second scan, coarse bin j's rows: the best elsewhere than the peak, the best
+        // under the mask (finish)
+        const int r0 = (st.j + J) * nf;
+        for (int jr = r0; jr < r0 + nf; jr++) {
+            const float* g = &grid_[static_cast<size_t>(jr) * ns];
+            for (int n = 0; n < ns; n++) {
+                if (st.mask_code >= 0 && cdist(n, st.mask_code, ns) <= st.mask_w) {
+                    st.masked = std::max(st.masked, g[n]);
+                    continue;
+                }
+                if (cdist(n, st.bn, ns) <= 3.5) continue;
+                st.other = std::max(st.other, g[n]);
+            }
+        }
+        if (++st.j > J) st.k++;
+        return true;
+    }
+    if (st.j < -J) {
+        // block k's spectra
+        const cf* xb = st.x + static_cast<size_t>(k) * Kc * ns;
         for (int hh = 0; hh < 2; hh++) {
-            const double w = hh ? w5 : w0;
+            const double w = hh ? st.w5 : st.w0;
             const cf step = std::polar(1.0f, static_cast<float>(w));
             cf z(1, 0);
             std::vector<cf>& X = hh ? X5_ : X0_;
@@ -185,107 +252,121 @@ void Acquirer::search(Sig s, int prn, const cf* x, int K, double f_center, doubl
                 for (int n = 0; n < ns; n++) Xm[n] = cf(pl.out[n][0], pl.out[n][1]);
             }
         }
-        for (int j = -J; j <= J; j++) {
-            // coarse bin j = centre + j x hb: even j = X0 shifted by j / 2
-            // whole bins, odd = X5 by (j - 1) / 2
-            const std::vector<cf>& X = (j & 1) ? X5_ : X0_;
-            const int mb = (j & 1) ? (j - 1) / 2 : j / 2;
-            const int mm = ((mb % ns) + ns) % ns;
-            float* gj = &grid_[static_cast<size_t>((j + J) * nf) * ns];
-            for (int c = 0; c < nc; c++) {
-                const std::vector<cf>& C = CC[static_cast<size_t>(c)];
+        st.j = -J;
+        return true;
+    }
+    const int j = st.j;
+    {
+        const std::vector<std::vector<cf>>& CC = *st.CC;
+        const int8_t* sec = st.sec.empty() ? nullptr : st.sec.data();
+        const int sec_len = static_cast<int>(st.sec.size());
+        const int sec_c0 = st.sec_c0;
+        const std::vector<float>& twr = st.twr;
+        const std::vector<float>& twi = st.twi;
+        // coarse bin j = centre + j x hb: even j = X0 shifted by j / 2
+        // whole bins, odd = X5 by (j - 1) / 2
+        const std::vector<cf>& X = (j & 1) ? X5_ : X0_;
+        const int mb = (j & 1) ? (j - 1) / 2 : j / 2;
+        const int mm = ((mb % ns) + ns) % ns;
+        float* gj = &grid_[static_cast<size_t>((j + J) * nf) * ns];
+        if (k == 0) std::fill(gj, gj + static_cast<size_t>(nf) * ns, 0.0f);
+        for (int c = 0; c < nc; c++) {
+            const std::vector<cf>& C = CC[static_cast<size_t>(c)];
+            for (int m = 0; m < Kc; m++) {
+                const cf* Xm = X.data() + static_cast<size_t>(m) * ns;
+                // two runs without the wrap test
+                auto mulrun = [&](int q0, int q1, int src0) {
+                    const cf* __restrict xs = Xm + src0;
+                    const cf* __restrict cs = C.data();
+                    for (int q = q0; q < q1; q++) {
+                        const cf a = xs[q - q0], b = cs[q];
+                        pl.tmp[q][0] = a.real() * b.real() - a.imag() * b.imag();
+                        pl.tmp[q][1] = a.real() * b.imag() + a.imag() * b.real();
+                    }
+                };
+                mulrun(0, ns - mm, mm);
+                mulrun(ns - mm, ns, 0);
+                kfft_execute(pl.inv);
+                float* __restrict cr = cre_.data() + static_cast<size_t>(m) * ns;
+                float* __restrict ci = cim_.data() + static_cast<size_t>(m) * ns;
+                for (int n = 0; n < ns; n++) {
+                    cr[n] = pl.res[n][0];
+                    ci[n] = pl.res[n][1];
+                }
+            }
+            // the secondary code's chips off the periods (a sign: exact)
+            if (sec && sec_len > 0)
                 for (int m = 0; m < Kc; m++) {
-                    const cf* Xm = X.data() + static_cast<size_t>(m) * ns;
-                    // two runs without the wrap test
-                    auto mulrun = [&](int q0, int q1, int src0) {
-                        const cf* __restrict xs = Xm + src0;
-                        const cf* __restrict cs = C.data();
-                        for (int q = q0; q < q1; q++) {
-                            const cf a = xs[q - q0], b = cs[q];
-                            pl.tmp[q][0] = a.real() * b.real() - a.imag() * b.imag();
-                            pl.tmp[q][1] = a.real() * b.imag() + a.imag() * b.real();
-                        }
-                    };
-                    mulrun(0, ns - mm, mm);
-                    mulrun(ns - mm, ns, 0);
-                    kfft_execute(pl.inv);
+                    if (sec[(sec_c0 + k * Kc + m) % sec_len] >= 0) continue;
                     float* __restrict cr = cre_.data() + static_cast<size_t>(m) * ns;
                     float* __restrict ci = cim_.data() + static_cast<size_t>(m) * ns;
                     for (int n = 0; n < ns; n++) {
-                        cr[n] = pl.res[n][0];
-                        ci[n] = pl.res[n][1];
+                        cr[n] = -cr[n];
+                        ci[n] = -ci[n];
                     }
                 }
-                // the secondary code's chips off the periods (a sign: exact)
-                if (sec && sec_len > 0)
-                    for (int m = 0; m < Kc; m++) {
-                        if (sec[(sec_c0 + k * Kc + m) % sec_len] >= 0) continue;
-                        float* __restrict cr = cre_.data() + static_cast<size_t>(m) * ns;
-                        float* __restrict ci = cim_.data() + static_cast<size_t>(m) * ns;
-                        for (int n = 0; n < ns; n++) {
-                            cr[n] = -cr[n];
-                            ci[n] = -ci[n];
-                        }
-                    }
-                if (Kc == 1) {
-                    const float* __restrict cr = cre_.data();
-                    const float* __restrict ci = cim_.data();
-                    for (int n = 0; n < ns; n++) gj[n] += cr[n] * cr[n] + ci[n] * ci[n];
-                    continue;
-                }
-                for (int i = 0; i < nf; i++) {
-                    float* __restrict sr = sre_.data();
-                    float* __restrict si = sim_.data();
-                    std::copy(cre_.begin(), cre_.begin() + ns, sre_.begin());
-                    std::copy(cim_.begin(), cim_.begin() + ns, sim_.begin());
-                    for (int m = 1; m < Kc; m++) {
-                        const float a = twr[static_cast<size_t>(i * Kc + m)], b = twi[static_cast<size_t>(i * Kc + m)];
-                        const float* __restrict cr = cre_.data() + static_cast<size_t>(m) * ns;
-                        const float* __restrict ci = cim_.data() + static_cast<size_t>(m) * ns;
-                        for (int n = 0; n < ns; n++) {
-                            sr[n] += cr[n] * a - ci[n] * b;
-                            si[n] += cr[n] * b + ci[n] * a;
-                        }
-                    }
-                    float* __restrict g = gj + static_cast<size_t>(i) * ns;
-                    for (int n = 0; n < ns; n++) g[n] += sr[n] * sr[n] + si[n] * si[n];
-                }
-            }
-        }
-    }
-    // peak, mean, and the best elsewhere
-    auto cdist = [ns](double a, double b) {
-        double d = std::fabs(a - b);
-        return std::min(d, ns - d);
-    };
-    double sum = 0;
-    float best = -1;
-    int bj = 0, bn = 0;
-    for (int j = 0; j < nbt; j++) {
-        const float* g = &grid_[static_cast<size_t>(j) * ns];
-        for (int n = 0; n < ns; n++) {
-            sum += g[n];
-            if (mask_code >= 0 && cdist(n, mask_code) <= mask_w) continue;
-            if (g[n] > best) {
-                best = g[n];
-                bj = j;
-                bn = n;
-            }
-        }
-    }
-    const double mean = sum / (static_cast<double>(nbt) * ns);
-    float other = 0, masked = 0;
-    for (int j = 0; j < nbt; j++) {
-        const float* g = &grid_[static_cast<size_t>(j) * ns];
-        for (int n = 0; n < ns; n++) {
-            if (mask_code >= 0 && cdist(n, mask_code) <= mask_w) {
-                masked = std::max(masked, g[n]);
+            if (Kc == 1) {
+                const float* __restrict cr = cre_.data();
+                const float* __restrict ci = cim_.data();
+                for (int n = 0; n < ns; n++) gj[n] += cr[n] * cr[n] + ci[n] * ci[n];
                 continue;
             }
-            if (cdist(n, bn) <= 3.5) continue;
-            other = std::max(other, g[n]);
+            for (int i = 0; i < nf; i++) {
+                float* __restrict sr = sre_.data();
+                float* __restrict si = sim_.data();
+                std::copy(cre_.begin(), cre_.begin() + ns, sre_.begin());
+                std::copy(cim_.begin(), cim_.begin() + ns, sim_.begin());
+                for (int m = 1; m < Kc; m++) {
+                    const float a = twr[static_cast<size_t>(i * Kc + m)], b = twi[static_cast<size_t>(i * Kc + m)];
+                    const float* __restrict cr = cre_.data() + static_cast<size_t>(m) * ns;
+                    const float* __restrict ci = cim_.data() + static_cast<size_t>(m) * ns;
+                    for (int n = 0; n < ns; n++) {
+                        sr[n] += cr[n] * a - ci[n] * b;
+                        si[n] += cr[n] * b + ci[n] * a;
+                    }
+                }
+                float* __restrict g = gj + static_cast<size_t>(i) * ns;
+                for (int n = 0; n < ns; n++) g[n] += sr[n] * sr[n] + si[n] * si[n];
+            }
         }
     }
+    if (k == st.K - 1) {
+        // the last block's: its rows' sum and best (the first scan - rows in order, as one pass would)
+        const int r0 = (j + J) * nf;
+        for (int jr = r0; jr < r0 + nf; jr++) {
+            const float* g = &grid_[static_cast<size_t>(jr) * ns];
+            for (int n = 0; n < ns; n++) {
+                st.sum += g[n];
+                if (st.mask_code >= 0 && cdist(n, st.mask_code, ns) <= st.mask_w) continue;
+                if (g[n] > st.best) {
+                    st.best = g[n];
+                    st.bj = jr;
+                    st.bn = n;
+                }
+            }
+        }
+    }
+    if (++st.j > J) {
+        st.k++;
+        st.j = st.k == st.K ? -J : -J - 1;
+    }
+    return true;
+}
+
+void Acquirer::finish(AcqResult* r) {
+    Slice& q = sl_;
+    q.on = false;
+    if (!r) return;   // (dropped)
+    const Sig s = q.s;
+    const int prn = q.prn, K = q.K, Kc = q.Kc, ns = q.ns, nc = q.nc, nbt = q.nbt;
+    const SigDef& sd = sig_def(s);
+    const double f_center = q.f_center, h = q.h;
+    // peak, mean, and the best elsewhere (the pieces' scans)
+    if (q.K >= 1) advance([] { return false; });   // (anything left)
+    const double sum = q.sum;
+    const float best = q.best, other = q.other, masked = q.masked;
+    const int bj = q.bj, bn = q.bn;
+    const double mean = sum / (static_cast<double>(nbt) * ns);
     r->sig = s;
     r->prn = prn;
     r->metric = mean > 0 ? best / mean : 0;
@@ -328,5 +409,52 @@ void Acquirer::search(Sig s, int prn, const cf* x, int K, double f_center, doubl
     r->masked_cn0 = r->cn0 + 10 * std::log10(std::max(1e-3, (mean > 0 ? masked / mean : 0) - 1)) -
                     10 * std::log10(std::max(1e-3, r->metric - 1));
 }
+
+namespace {
+// the sliced search (begin, advance a piece at a time, finish) against search(): the same result
+// bit for bit - C/A, E1 2 x 4 ms, B1C 10 ms with a secondary code, a masked search - on noise (its
+// peak, second peak, interpolations: all of them compared)
+bool slice_selftest(std::string* why) {
+    std::mt19937 rng(7);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    struct Case {
+        Sig s;
+        int prn, K, Kc;
+        double span, mask;
+        bool sec;
+    };
+    const Case cases[] = {{Sig::GPS_CA, 5, 3, 1, 2000, -1, false}, {Sig::GAL_E1, 11, 2, 2, 500, -1, false},
+                          {Sig::BDS_B1C, 20, 1, 2, 250, -1, true}, {Sig::GPS_CA, 7, 2, 1, 1500, 700.0, false}};
+    Acquirer a, b;
+    for (const Case& cs : cases) {
+        const int ns = period_samples(sig_def(cs.s));
+        std::vector<cf> x(static_cast<size_t>(cs.K * cs.Kc) * ns);
+        for (auto& v : x) v = cf(nd(rng), nd(rng));
+        std::vector<int8_t> sec;
+        if (cs.sec) {
+            sec.resize(100);
+            for (auto& c : sec) c = (rng() & 1) ? 1 : -1;
+        }
+        AcqResult r1, r2;
+        a.search(cs.s, cs.prn, x.data(), cs.K, 300, cs.span, &r1, cs.mask, 3.5, cs.Kc, cs.sec ? sec.data() : nullptr,
+                 static_cast<int>(sec.size()), 3);
+        b.begin(cs.s, cs.prn, x.data(), cs.K, 300, cs.span, cs.mask, 3.5, cs.Kc, cs.sec ? sec.data() : nullptr,
+                static_cast<int>(sec.size()), 3);
+        int calls = 0;
+        while (!b.advance([] { return true; })) calls++;
+        b.finish(&r2);
+        if (calls != b.pieces() || r1.found != r2.found || std::memcmp(&r1.code_start, &r2.code_start, sizeof(double)) ||
+            std::memcmp(&r1.freq, &r2.freq, sizeof(double)) || std::memcmp(&r1.metric, &r2.metric, sizeof(double)) ||
+            std::memcmp(&r1.second_ratio, &r2.second_ratio, sizeof(double)) || std::memcmp(&r1.cn0, &r2.cn0, sizeof(double)) ||
+            std::memcmp(&r1.masked_cn0, &r2.masked_cn0, sizeof(double)) || std::memcmp(&r1.row_ratio, &r2.row_ratio, sizeof(double))) {
+            *why = std::string(sig_def(cs.s).tag) + ": the sliced search differs (" + std::to_string(calls) + " pieces of " +
+                   std::to_string(b.pieces()) + ")";
+            return false;
+        }
+    }
+    return true;
+}
+const SelftestReg slice_test("acquisition: a search in slices = the search", slice_selftest);
+}  // namespace
 
 }  // namespace gnss
