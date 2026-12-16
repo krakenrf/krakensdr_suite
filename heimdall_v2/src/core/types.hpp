@@ -520,6 +520,11 @@ struct WidebandConfig {
 extern std::atomic<uint64_t> current_frequency;
 extern std::atomic<int> current_gain;
 extern std::atomic<bool> bias_tee_enabled;
+// set_bias_tee_all_devices() is switching the noise source ON (set before the
+// GPIO writes, cleared once bias_tee_enabled says so): the sample drain stamps
+// every set it collects meanwhile as a noise set (the 8091 header's noise flag
+// must never be 0 on a set holding noise-source samples). Nothing else reads it.
+extern std::atomic<bool> noise_switching_on;
 // Per-port antenna bias tee state, bit N = channel N (GPIO N+1 on the
 // channel-0 chip; GPIO0 is the noise source). Persisted across restarts.
 extern std::atomic<uint32_t> antenna_bias_tee_mask;

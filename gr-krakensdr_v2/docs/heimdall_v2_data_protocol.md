@@ -42,7 +42,7 @@ Fixed 32-byte header, then per-channel metadata, then payload:
 | +4 | num_channels | `read_be32` | Big-endian |
 | +8 | samples_per_channel | `read_be32` | Big-endian |
 | +12 | phase_comp_state | `read_be32` | Big-endian (low byte state, flags 0x100-0x2000, bits 16-31 sets missing before this packet) |
-| +16 | noise_source (0/1) | `read_be32` | Big-endian |
+| +16 | noise_source (0/1): 1 = the noise source may have been on while this packet's samples were taken (below) | `read_be32` | Big-endian |
 | +20 | frequency_change_counter | `read_be32` | Big-endian |
 | +24 | current_group_index | `read_be32` | Big-endian |
 | +28 | retuning_in_progress | `read_be32` | Big-endian |
@@ -88,6 +88,21 @@ flag bits (every consumer in the suite does) keeps working; one that
 compares the whole word must mask it now. The RTL-TCP tap (1234) has no
 framing and cannot tell a hole; heimdall's own web page uses the converted
 sets for its graphs only.
+
+**noise_source travels with the samples** (2026-12-16): heimdall's drain
+stamps each set when it collects it (before its conversion), and the flag
+is 1 for every set whose samples the noise source can have touched. It
+rises before the first noise sample can be taken (set before the GPIO
+writes, so a set or two of antenna signal before the noise may be flagged
+too) and falls only once a set is proven to start after the switch-off:
+its first sample later than the switch-off by four packet periods by the
+stream's earliest-arrival line, else after the deepest L1 queue + the
+USB transfers in flight (`RTL_USB_BUF_COUNT`) + 3 sets. It never falls
+early; it falls ~4-7 packets after the last noise sample. Before, heimdall
+read its switch state when it SENT a set, so the first 0-2 packets after a
+burst (up to the pipeline's depth on a busy computer) went out flagged 0
+with noise-source samples in them; clients that hold on the flag by a few
+packets kept working, and still do.
 
 **Sweep mode** (`0x2000`, added 2026-11-20; the contract:
 `kraken_doa_v2/docs/dev/sweep-mode.md`): the chosen tuners hop through the

@@ -758,6 +758,10 @@ void set_bias_tee_all_devices(bool enable, const std::vector<std::unique_ptr<SDR
     // first - normally the coherence watchdog did that already. Outside
     // ENABLE_BIAS_TEE too: the calibration runs without GPIO control as well.
     if (enable) finish_fast_retunes(devices, "noise source on", false);
+    // the 8091 noise flag rises BEFORE the first noise sample can be taken
+    // (the drain stamps sets with it; bias_tee_enabled is only stored after the
+    // writes below - calibration keeps reading that, unchanged)
+    if (enable) noise_switching_on.store(true);
 #if ENABLE_BIAS_TEE
     // --ext_noise: the KrakenSDR's own noise source (GPIO0) stays OFF - the
     // add-on array's noise source, on the CH0 bias tee, is switched instead
@@ -795,6 +799,7 @@ void set_bias_tee_all_devices(bool enable, const std::vector<std::unique_ptr<SDR
     // switch GPIOs were claimed at startup.
     kerberos_gpio_set_noise_path(enable);
     bias_tee_enabled = enable;
+    noise_switching_on.store(false);
     // Anchor the phase-cal settle gate to the moment the noise source comes ON. Only on
     // ENABLE: a retune turns it on just before measuring, so the gate then waits out the
     // in-flight pre-noise USB samples and the tuner AGC ramp. Startup turns the bias tee on per-device in
@@ -812,6 +817,7 @@ void set_bias_tee_all_devices(bool enable, const std::vector<std::unique_ptr<SDR
     // recalibration after startup stalled until the 120 s abort
     std::cout << "Bias Tee: Control disabled in config" << std::endl;
     bias_tee_enabled = enable;
+    noise_switching_on.store(false);
 #endif
 }
 

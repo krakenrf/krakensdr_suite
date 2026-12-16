@@ -72,7 +72,7 @@ void TcpDataServer::stop() {
     }
 }
 
-void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_data, uint64_t dropped_before) {
+void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_data, uint64_t dropped_before, bool noise) {
     if (channel_data.empty()) return;
     
     std::lock_guard<std::mutex> lock(clients_mutex);
@@ -214,7 +214,9 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
     if (independent || sweep) phase_state_value |= 0x800u;
     if (sweep) phase_state_value |= 0x2000u;
     if (generic_rtlsdr()) phase_state_value |= 0x1000u;
-    uint32_t noise_source_active = bias_tee_enabled.load() ? 1 : 0;
+    // the noise flag of THIS set, stamped when its samples were collected
+    // (RawSet::noise): never 0 on a set holding noise-source samples
+    uint32_t noise_source_active = noise ? 1 : 0;
 
     append_big_endian(packet, phase_state_value);
     append_big_endian(packet, noise_source_active);
