@@ -1135,7 +1135,9 @@ does not depend on the base map shown):
   the file's `ETag` on every range request - a 412 means the file was
   replaced: stop, say so. The same gate as section 6 on every request
   (the parsed host, `redirect: 'manual'`); one run per set (`who`).
-- **Which file**: the dated file the catalog's `latest` names
+- **Which file**: the catalog's `latest` gives the newest map's date and
+  an undated address that is overwritten when a new map comes out; the
+  page uses the entry of `versions` with that date
   (`osm-vector.<date>.versatiles`), kept in the area (`src`); a resume
   uses the area's own file while the catalog still lists it, else says the
   source has a newer map and offers to delete and download again.
