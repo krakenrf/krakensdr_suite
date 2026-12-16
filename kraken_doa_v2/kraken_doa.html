@@ -1325,6 +1325,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-df-body {margin-top:4px;line-height:1.45}
 .map-df-row {display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:3px}
 .map-df-row label {display:flex;align-items:center;gap:3px}
+.map-df-gate {display:flex;align-items:center;gap:4px}
 .map-df.closed .map-df-body, .map-df.closed #map-df-vfo, .map-df.closed #map-df-tid {display:none}
 #map-df-txt .w {color:var(--warn-t2)}
 #map-df-txt .g {color:#a2d7aa}
@@ -4775,8 +4776,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               </div>
               <div class="map-df-tl" id="map-df-tl" onpointerdown="rdfTlDown(event)" onpointerup="rdfTlUp(event)" onpointercancel="rdfTlPress = null"></div>
               <div class="map-df-row">
-                <label title="Collect bearings for the heat map while driving (needs GPS: Station Information)"><input type="checkbox" id="map-df-on" onchange="send('RDF:' + (this.checked ? 1 : 0))"> Collect</label>
+                <label title="Collect bearings for the heat map: driving with GPS, or at a fixed station with Bearing every set to time (Station Information: the location and heading)"><input type="checkbox" id="map-df-on" onchange="send('RDF:' + (this.checked ? 1 : 0))"> Collect</label>
                 <label title="Half-width of the heat map's grid - the grid moves with the vehicle (and keeps a confident estimate of the transmitter inside)">Range <input type="number" id="map-df-range" min="1" max="50" step="1" style="width:44px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetRange(this.value)"> km</label>
+                <span class="map-df-gate" id="map-df-gate" style="display:none"><label title="What makes one bearing of the heat map. Distance: the frames over so many metres driven (a moving vehicle - standing still adds nothing). Time: the frames of so many seconds (a fixed station: a static location, or GPS with a compass); while the signal is off, none">Bearing every <select id="map-df-gmode" onchange="rdfSetGate(this.value)"><option value="distance">distance</option><option value="time">time</option></select></label>
+                <label id="map-df-gvl"><input type="number" id="map-df-gv" min="0" step="1" style="width:52px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetGateVal(this)"> <span id="map-df-gu">m</span></label></span>
                 <button type="button" class="map-btn" onclick="rdfCentreEst()" title="Centre the map on the estimated transmitter"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg></button>
                 <button type="button" class="map-btn" onclick="rdfReset()" title="Forget the bearings collected (the shown VFO / radio, or all)">Reset</button>
               </div>
@@ -25338,10 +25341,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // [what the panel says, the tooltip]
   const RDF_STATE = {
     no_fix: ['No station position', 'The map needs the station location: Station Information in the sidebar (a static location or GPS)'],
-    no_heading: ['No heading yet - drive a little', 'The GPS course is only known while moving (or fit a compass)'],
-    slow: ['Too slow: bearings paused', 'Bearings are only collected above 7 km/h - the GPS course is unreliable below'],
+    no_heading: ['No heading yet - drive a little', 'The GPS course is only known while moving. Standing still: fit a compass, or use a static location with a heading (Station Information)'],
+    slow: ['Too slow: bearings paused', 'Below 7 km/h the GPS course is unreliable - no heading. Standing still: a compass, or a static location with a heading, and Bearing every: time'],
     turning: ['Turning: bearings paused', 'The heading lags in turns'],
-    static: ['Static location: lobe only', 'The lobe is shown; drive with GPS (Station Information) to build a heat map'],
+    static: ['Static location: lobe only', 'For a heat map at a fixed station set Bearing every to time - or drive with GPS (Station Information)'],
     calibrating: ['Calibrating: bearings paused', ''],
     doa_off: ['DoA is off', 'Switch it on in the MUSIC DoA box'],
     not_coherent: ['Needs coherent mode', 'Direction finding needs the tuners as one array: Mode in the top bar'],
@@ -25352,13 +25355,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const n = G ? G.m.records : (live ? live.records : 0);
     let line = `<b style="color:${col}">${digEsc(name)}</b> ${n} bearing${n === 1 ? '' : 's'}`;
     if (live && rdfStatus.on && rdfStatus.state === 'ok' && live.gate_m) line += ` · next in ${Math.max(0, Math.round(live.gate_m - live.moved_m))} m`;
+    // (time mode: until the open window's period ends - none open: no countdown)
+    else if (live && rdfStatus.on && rdfStatus.state === 'ok' && live.gate_s && Number.isFinite(live.wait_s)) line += ` · next in ${Math.ceil(live.wait_s)} s`;
     if (e) {
       line += ` · <span class="g">TX ±${rdfDist(e.r95)} (95 %)</span>`;
       if (e.edge) line += ' <span class="w">at the grid edge - it may be outside: raise the range</span>';
       else if (e.mass < 0.6) line += ` <span class="w">(${Math.round(100 * (1 - e.mass))} % elsewhere - drive around it)</span>`;
       if (n >= 20 && Math.abs(e.off) >= 2 && Math.abs(e.off) > 2 * e.off_sd)
         line += ` · bearings read ${Math.abs(e.off).toFixed(1)}° ${e.off > 0 ? 'anticlockwise' : 'clockwise'} of true (array mounting?)`;
-    } else if (n) line += ' · not enough geometry yet - keep driving';
+    } else if (n) line += rdfStatus.station && rdfStatus.station.src === 'static' ? ' · one place: a direction only' : ' · not enough geometry yet - keep driving';
     return line;
   }
   // A VFO's decoded packets (aircraft, ships, beacons, ISM devices): how many
@@ -25567,6 +25572,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (document.activeElement !== on) on.checked = !!rdfStatus.on;
     const rg = $id('map-df-range');
     if (document.activeElement !== rg) rg.value = rdfStatus.range_km;
+    rdfGateRender();
     let h = '';
     if (!vs.length) h = '<span class="w" title="It needs DoA on, the coherent mode and a signal in the VFO">No DoA results yet</span>';
     else if (!rdfStatus.on) h = '<span class="w" title="The lobes are shown; no heat map is built until Collect is ticked">Not collecting</span>';
@@ -25756,6 +25762,42 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (p.sort) { rdfSetSort(p.sort); return; }
     mapSet('rdfTid', p.k === rdfTidSel() ? '' : p.k);
     rdfRenderPanel();
+  }
+  // Bearing every (the record gate: RDF_GATE / _M / _S): drawn from the status' gate - a receiver
+  // from before has none: hidden, nothing sent
+  const RDF_GATE_TIP = {
+    distance: 'Metres driven between bearings - empty = automatic (15-60 m, from the distance to the transmitter). ' +
+              'With a compass a parked vehicle\'s GPS jitter can pass a small distance (a few metres) and add bearings',
+    time: 'Seconds between bearings (1-3600): the frames of each period make one bearing; driving, only those within ' +
+          'the automatic distance of its first one'};
+  function rdfGateRender() {
+    const g = rdfStatus && rdfStatus.gate, box = $id('map-df-gate');
+    box.style.display = g ? '' : 'none';
+    if (!g) return;
+    const time = g.mode === 'time', sel = $id('map-df-gmode'), f = $id('map-df-gv');
+    if (document.activeElement !== sel) sel.value = time ? 'time' : 'distance';
+    $id('map-df-gu').textContent = time ? 's' : 'm';
+    // (the page's tooltips move a title to data-tip on first use)
+    const l = $id('map-df-gvl'), tip = RDF_GATE_TIP[time ? 'time' : 'distance'];
+    if ('tip' in l.dataset) { if (l.dataset.tip !== tip) l.dataset.tip = tip; if (l.title) l.title = ''; }
+    else if (l.title !== tip) l.title = tip;
+    f.placeholder = time ? '' : 'auto';
+    f.min = time ? 1 : 0;
+    f.max = time ? 3600 : 1000;
+    if (document.activeElement !== f) f.value = time ? g.s : g.m > 0 ? g.m : '';
+  }
+  function rdfSetGate(v) {
+    if (v === 'distance' || v === 'time') send('RDF_GATE:' + v);
+  }
+  function rdfSetGateVal(f) {
+    const g = rdfStatus && rdfStatus.gate;
+    if (!g) return;
+    const t = f.validity.badInput ? 'x' : String(f.value).trim(), x = Math.round(parseFloat(t));
+    if (g.mode === 'time') {
+      if (x >= 1 && x <= 3600) { send('RDF_GATE_S:' + x); return; }
+    } else if (t === '' || t.toLowerCase() === 'auto') { send('RDF_GATE_M:0'); return; }
+    else if (x === 0 || (x >= 5 && x <= 1000)) { send('RDF_GATE_M:' + x); return; }
+    $id('map-df-gv').value = g.mode === 'time' ? g.s : g.m > 0 ? g.m : '';   // not a value it takes: back to the receiver's
   }
   function rdfSetRange(v) {
     const km = Math.round(parseFloat(v));
@@ -36435,15 +36477,38 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const d = den < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / den)) : 0;
       return wrap360((m + d) * RBD);
     }
-    // distance gate: frames -> records (the window's normalised geometric mean)
+    // the record gate: frames -> records (the window's normalised geometric mean). cfg = rdf_engine.hpp's
+    // GateCfg: {mode: 'distance' (a window closes after the distance gate of travel) | 'time' (s seconds
+    // after its first frame; frames beyond the distance gate left out; poll(t) closes it without frames),
+    // m: the distance gate (0 = R * tan 3 deg, 15-60 m), s: the period}. The log replay uses the defaults
     class RdfGate {
-      constructor() { this.sum = new Float64Array(RB); this.reset(); this.tlast = 0; }
-      reset() { this.n = 0; this.slat = this.slon = this.sconf = 0; this.tsum = 0; this.sum.fill(0); this.moved = 0; }
+      constructor(cfg) { this.sum = new Float64Array(RB); this.configure(cfg); this.tlast = 0; this.closedUntil = -Infinity; this.late = 0; this.far = 0; }
+      configure(cfg) { this.cfg = Object.assign({mode: 'distance', m: 0, s: 10}, cfg || {}); this.reset(); }
+      reset() { this.n = 0; this.slat = this.slon = this.sconf = 0; this.tsum = 0; this.sum.fill(0); this.moved = 0; this.open = false; }
+      gateFor(R) { return this.cfg.m > 0 ? this.cfg.m : Math.max(15, Math.min(60, (R > 0 ? R : 1000) * Math.tan(3 * D2R))); }
+      endMs() { return this.t0 + this.cfg.s * 1000; }
+      // the window's record, then reset (time mode: the mean of the offsets from its first frame)
+      emit() {
+        const s = this.sum, time = this.cfg.mode === 'time';
+        let mx = -Infinity;
+        for (let k = 0; k < RB; k++) if (s[k] > mx) mx = s[k];
+        const q = new Float32Array(RB);
+        let tot = 0;
+        for (let k = 0; k < RB; k++) tot += q[k] = Math.exp((s[k] - mx) / this.n);
+        for (let k = 0; k < RB; k++) q[k] /= tot;
+        let lon = time ? this.lon0 + this.slon / this.n : this.slon / this.n;
+        if (time && lon > 180) lon -= 360;
+        else if (time && lon < -180) lon += 360;
+        const out = {t: this.t0 + this.tsum / this.n, lat: time ? this.lat0 + this.slat / this.n : this.slat / this.n, lon, conf: this.sconf / this.n, frames: this.n, p: q};
+        this.reset();
+        return out;
+      }
       add(t, lat, lon, p, conf, R) {
+        if (this.cfg.mode === 'time') return this.addTime(t, lat, lon, p, conf, R);
         if (this.n > 0 && t - this.tlast > 10000) this.reset();
         if (this.n === 0) {
           this.lat0 = lat; this.lon0 = lon; this.t0 = t;
-          this.gate = Math.max(15, Math.min(60, (R > 0 ? R : 1000) * Math.tan(3 * D2R)));
+          this.gate = this.gateFor(R);
         }
         const s = this.sum;
         for (let k = 0; k < RB; k++) s[k] += Math.log(0.95 * p[k] + 0.05 / RB);
@@ -36452,17 +36517,41 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         this.tlast = t;
         this.moved = rdfDistM(this.lat0, this.lon0, lat, lon);
         let out = null;
-        if (this.moved >= this.gate && this.n >= 2) {
-          let mx = -Infinity;
-          for (let k = 0; k < RB; k++) if (s[k] > mx) mx = s[k];
-          const q = new Float32Array(RB);
-          let tot = 0;
-          for (let k = 0; k < RB; k++) tot += q[k] = Math.exp((s[k] - mx) / this.n);
-          for (let k = 0; k < RB; k++) q[k] /= tot;
-          out = {t: this.t0 + this.tsum / this.n, lat: this.slat / this.n, lon: this.slon / this.n, conf: this.sconf / this.n, frames: this.n, p: q};
-          this.reset();
-        } else if (t - this.t0 > 90000) this.reset();
+        if (this.moved >= this.gate && this.n >= 2) out = this.emit();
+        else if (t - this.t0 > 90000) this.reset();
         return out;
+      }
+      closeTime() {
+        const rec = this.n >= 2 ? this.emit() : null;
+        if (!rec) this.reset();
+        return rec;
+      }
+      addTime(t, lat, lon, p, conf, R) {
+        let rec = null;
+        if (this.open && t >= this.endMs()) { this.closedUntil = this.endMs(); rec = this.closeTime(); }
+        if (t < this.closedUntil || (this.open && t < this.t0)) { this.late++; return rec; }
+        if (!this.open) {
+          this.open = true;
+          this.lat0 = lat; this.lon0 = lon; this.t0 = t;
+          this.gate = this.gateFor(R);
+        }
+        this.moved = rdfDistM(this.lat0, this.lon0, lat, lon);
+        if (this.moved > this.gate) { this.far++; return rec; }
+        const s = this.sum;
+        for (let k = 0; k < RB; k++) s[k] += Math.log(0.95 * p[k] + 0.05 / RB);
+        let dlon = lon - this.lon0;
+        if (dlon > 180) dlon -= 360;
+        else if (dlon < -180) dlon += 360;
+        this.slat += lat - this.lat0; this.slon += dlon; this.sconf += conf; this.tsum += t - this.t0;
+        this.n++;
+        this.tlast = t;
+        return rec;
+      }
+      // time mode: the open window closes once t (the newest frame time that can no longer come) reached its end
+      poll(t) {
+        if (this.cfg.mode !== 'time' || !this.open || t < this.endMs()) return null;
+        this.closedUntil = this.endMs();
+        return this.closeTime();
       }
     }
     // n x n cells of a WINDOW (half-width `half`) onto a metric frame around

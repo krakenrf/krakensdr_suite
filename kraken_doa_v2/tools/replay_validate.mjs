@@ -19,6 +19,11 @@
 //     offset. Build it first:
 //       g++ -std=c++20 -O2 -Iinclude tools/rdf_cmp.cpp src/rdf_engine.cpp -o rdf_cmp
 //     Run this after changing either engine: the two must stay alike.
+//  5. --cpp: the record gate's port (RdfGate) vs the C++ rdf::Gate on one
+//     stream of frames and polls (a drive with stops, an intermittent
+//     signal, some frames late and out of order), in each configuration -
+//     distance automatic (the replay's), distance fixed, time (also across
+//     the antimeridian): the same records from the same frames
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -207,9 +212,86 @@ function cmpCpp(recs, lab) {
   check(Math.abs(jo.off - off[0]) < 0.01 && Math.abs(jo.sd - off[1]) < 0.01, `${lab} offset JS ${jo.off.toFixed(3)} ± ${jo.sd.toFixed(3)}, C++ ${off[0].toFixed(3)} ± ${off[1].toFixed(3)}`);
   fs.rmSync(tmp, {recursive: true, force: true});
 }
+// ---- 5. the record gate: JS vs C++, every configuration, on one stream of frames + the sampler's polls
+function gateEvents(lat0 = -36.95, lon0 = 174.88) {
+  const ev = [];
+  let [lat, lon] = [lat0, lon0], course = 60, t = 1729000000000, on = true, until = t + 20000;
+  let v = 12;
+  for (let i = 0; i < 9000; i++) {
+    t += 120 + Math.floor(230 * rnd());   // frames 3-8 / s
+    if (t > until) {   // the signal: on 0.3-30 s, off 1-40 s; the vehicle: stops now and then
+      on = !on;
+      until = t + (on ? 300 + 29700 * rnd() : 1000 + 39000 * rnd());
+      if (on) { v = rnd() < 0.3 ? 0 : 2 + 25 * rnd(); course = (course + 120 * rnd() - 60 + 360) % 360; }
+      continue;
+    }
+    if (!on) continue;
+    const dt = 0.3;
+    [lat, lon] = T.rdfFromEnu(lat, lon, v * dt * Math.sin(course * Math.PI / 180) + 3 * gauss() * 0.3, v * dt * Math.cos(course * Math.PI / 180) + 3 * gauss() * 0.3);
+    const b = (T.rdfBrg(lat, lon, TX[0], TX[1]) + 3 * gauss() + 360) % 360;
+    ev.push({kind: 0, t, lat, lon, R: i > 3000 ? 300 + 4000 * rnd() : 0, conf: rnd(), p: T.rdfBearingLobe(b, 2 + 6 * rnd())});
+    if (rnd() < 0.5) ev.push({kind: 1, t: t - 1300});   // (the sampler: tick - FRAME_LAG - the lateness bound)
+  }
+  // a quiet spell with polls only: the open window closes on time
+  for (let k = 1; k <= 600; k++) ev.push({kind: 1, t: t + 100 * k - 1300});
+  // some frames come late, out of order (a talker's: up to ~10 s) - the late / closed-period rules
+  for (let i = ev.length - 1; i >= 0; i--) {
+    if (ev[i].kind || rnd() >= 0.06) continue;
+    const [e] = ev.splice(i, 1);
+    ev.splice(Math.min(ev.length, i + 1 + Math.floor(60 * rnd())), 0, e);
+  }
+  return ev;
+}
+function cmpGate(ev, mode, m, s, what = '') {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rdfgate-'));
+  const nf = ev.filter(e => e.kind === 0).length;
+  const buf = Buffer.alloc(4 + ev.length * 9 + nf * (8 * 3 + 4 + 720 * 4));
+  let o = buf.writeUInt32LE(ev.length, 0);
+  for (const e of ev) {
+    o = buf.writeUInt8(e.kind, o); o = buf.writeDoubleLE(e.t, o);
+    if (e.kind) continue;
+    o = buf.writeDoubleLE(e.lat, o); o = buf.writeDoubleLE(e.lon, o); o = buf.writeDoubleLE(e.R, o); o = buf.writeFloatLE(e.conf, o);
+    for (let k = 0; k < 720; k++) o = buf.writeFloatLE(e.p[k], o);
+  }
+  fs.writeFileSync(path.join(tmp, 'ev.bin'), buf);
+  const cout = execFileSync(path.resolve(cpp), ['--gate', path.join(tmp, 'ev.bin'), tmp, mode, String(m), String(s)]).toString().trim().split(' ').map(Number);
+  const cb = fs.readFileSync(path.join(tmp, 'gate.bin')), rl = 4 + 8 * 3 + 4 + 4 + 720 * 4, cr = [];
+  for (let q = 0; q + rl <= cb.length; q += rl) {
+    const p = new Float32Array(720);
+    for (let k = 0; k < 720; k++) p[k] = cb.readFloatLE(q + 36 + 4 * k);
+    cr.push({i: cb.readUInt32LE(q), t: cb.readDoubleLE(q + 4), lat: cb.readDoubleLE(q + 12), lon: cb.readDoubleLE(q + 20), conf: cb.readFloatLE(q + 28), frames: cb.readInt32LE(q + 32), p});
+  }
+  // the replay's construction (no configuration) for the automatic distance gate
+  const g = mode === 'distance' && !m ? new T.RdfGate() : new T.RdfGate({mode, m, s});
+  const jr = [];
+  ev.forEach((e, i) => {
+    const r = e.kind ? g.poll(e.t) : g.add(e.t, e.lat, e.lon, Float32Array.from(e.p), Math.fround(e.conf), e.R);
+    if (r) jr.push(Object.assign({i}, r));
+  });
+  let bad = 0, dt = 0, dpos = 0, dp = 0;
+  for (let k = 0; k < Math.max(jr.length, cr.length); k++) {
+    const a = jr[k], c = cr[k];
+    if (!a || !c || a.i !== c.i || a.frames !== c.frames) { bad++; continue; }
+    // (time: JS keeps the window's mean time unrounded, C++ in whole ms)
+    dt = Math.max(dt, Math.abs(a.t - c.t));
+    dpos = Math.max(dpos, Math.abs(a.lat - c.lat), Math.abs(a.lon - c.lon));
+    for (let q = 0; q < 720; q++) dp = Math.max(dp, Math.abs(a.p[q] - c.p[q]) / Math.max(c.p[q], 1e-30));
+  }
+  check(!bad && jr.length > 10 && dt < 1 && dpos < 1e-9 && dp < 1e-4 && g.late === cout[1] && g.far === cout[2] && (mode !== 'time' || g.late > 0),
+        `record gate JS vs C++${what}, ${mode}${m ? ' ' + m + ' m' : ' automatic'}${mode === 'time' ? ', ' + s + ' s' : ''}: ${jr.length} / ${cr.length} records from ` +
+        `${nf} frames, ${bad} differ in their frames or the frame that made them, times within ${dt.toFixed(3)} ms, positions within ${dpos.toExponential(1)} deg, ` +
+        `lobes within ${(dp * 100).toExponential(1)} %, late ${g.late} / ${cout[1]}, beyond the distance ${g.far} / ${cout[2]}`);
+  fs.rmSync(tmp, {recursive: true, force: true});
+}
 if (cpp) {
   if (gpsRecs) cmpCpp(gpsRecs, 'CSV drive');
   cmpCpp(longRecs, '120 km drive');
+  const ev = gateEvents();
+  cmpGate(ev, 'distance', 0, 10);
+  cmpGate(ev, 'distance', 40, 10);
+  cmpGate(ev, 'time', 0, 7);
+  cmpGate(ev, 'time', 25, 30);
+  cmpGate(gateEvents(-17.0, 179.999), 'time', 0, 7, ' across the antimeridian');
 } else console.log('(the C++ comparison: build tools/rdf_cmp.cpp and pass --cpp ./rdf_cmp)');
 console.log(fail ? `${fail} of ${n} FAILED` : `all ${n} passed`);
 process.exit(fail ? 1 : 0);
