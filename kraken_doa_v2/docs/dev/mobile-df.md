@@ -242,8 +242,9 @@ heatmap should also be plotted for stationary stations."
     azimuth follows a scripted world, a fake gpsd with TPV / ATT): static +
     time 5 s (records every 5 s exactly at the station, bearings within 1.5
     deg, the wedge within 3 deg, the countdown), static + distance
-    (`static`), GPS drives (automatic: the old build's count; 100 m: ~100
-    m spacing), GPS parked without a compass (`slow`) and with one
+    (`static`), GPS drives (automatic: 18 / 18 / 18 records in three runs
+    of a scripted 100 s drive, bf819041's build 17 / 18 / 18 - the frames'
+    timing differs run to run; 100 m: median spacing 97 m), GPS parked without a compass (`slow`) and with one
     (records), intermittent 2 s on / 20 s off with the squelch (one record
     per transmission, on time), the settings across a restart and a second
     page, invalid values refused, the AI view, two VFOs (Reset of one,
