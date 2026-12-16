@@ -2205,9 +2205,27 @@ body.mode-independent #band-strip-main {display:none}
   @supports (width:1cqh) {
     .doa-content {container-type:size}
     .doa-display .dp {max-width:min(100%,max(150px,calc(100cqh - 118px)))}
+    body.edu-on .doa-display .dp {max-width:min(100%,max(150px,calc(100cqh - 450px)))}   /* (Educational: its panel) */
   }
 }
 .doa-display .peak {color:var(--bad);font-weight:bold}
+/* Educational mode (EDUCATIONAL DOA): the comparison under each DoA plot - the legend (toggles), the curves
+   over angle, the table, the eigenvalues. The curves' colours are data (EDU_ALGOS), the rest tokens */
+.doa-display .edu {display:none;margin-top:6px;border-top:1px solid var(--l1);padding-top:4px}
+body.edu-on .doa-display .edu {display:block}
+.doa-display .edu canvas.edu-lin {height:140px}
+.doa-display .edu canvas.edu-eig {height:52px}
+.edu-leg {display:flex;flex-wrap:wrap;gap:4px;justify-content:center;margin:2px 0 4px}
+.edu-chip {display:inline-flex;align-items:center;gap:4px;padding:2px 7px;font-size:11px;line-height:14px;background:var(--s3);border:1px solid var(--l2);border-radius:10px;color:var(--t1);cursor:pointer}
+.edu-chip:hover {background:var(--s5)}
+.edu-chip[aria-pressed="false"] {color:var(--t6);border-style:dashed}
+.edu-chip[aria-pressed="false"] svg {opacity:.3}
+.edu-tab {width:100%;border-collapse:collapse;font-size:11px;margin:4px 0;font-variant-numeric:tabular-nums}
+.edu-tab th {color:var(--t4);font-weight:normal;text-align:right;padding:1px 4px;white-space:nowrap}
+.edu-tab td {color:var(--t1);text-align:right;padding:1px 4px;white-space:nowrap}
+.edu-tab th:first-child, .edu-tab td:first-child {text-align:left}
+.edu-tab tr.off td {color:var(--t6)}
+.edu-cap {font-size:10px;color:var(--t5);margin:4px 0 2px;text-align:center}
 .doa-display .ti {background:var(--l2);padding:4px 8px;border-radius:3px;margin:5px 0;text-align:center;font-size:12px;color:var(--ac-t)}
 
 /* Decimator list in sidebar */
@@ -3341,6 +3359,13 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <canvas id="bin-doa-legend" width="48" height="48" style="width:48px;height:48px;margin-left:auto" title="Bearing colours: the colour of each direction"></canvas>
         </div>
         <div class="sb-note" id="bin-doa-status"></div>
+        <!-- EDUCATIONAL DOA: Bartlett, Capon, MEM and MUSIC side by side on every VFO's DoA plot (see the
+             EDUCATIONAL DOA script block); the receiver's setting EDU_DOA:0|1 -->
+        <div class="ctrl-row">
+          <label for="edu-doa-cb">Educational<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Shows four direction-finding methods at once on every VFO's DoA plot, all computed from the same antenna covariance as MUSIC, so they can be compared: Bartlett (delay-and-sum beamforming: the array simply steered around - broad lobes, close signals merge), Capon / MVDR (minimum-variance beamforming: narrower, suppresses the other signals), MEM (Burg's maximum entropy, referenced to ANT0: sharp peaks) and MUSIC (the noise subspace: the sharpest, needs the number of sources right). Each curve is in dB below its own peak; click a name in the legend to hide or show it. Under each plot: the same curves over angle, each method's peak, its -3 dB width and the next peak, and the covariance's eigenvalues (the bars above the noise are the sources; Sources below sets how many MUSIC assumes). The array settings, Sources and Averaging apply to all four. Display only: logging, the map and everything else use MUSIC. Needs DoA on; coherent mode only.</span></span></label>
+          <input type="checkbox" class="sw" id="edu-doa-cb" onchange="eduSet(this.checked)">
+        </div>
+        <div class="sb-note" id="edu-doa-status"></div>
         <div class="ctrl-row">
           <label>Array</label>
           <div class="tb-group" id="topo-group">
@@ -5596,6 +5621,10 @@ let ws,fftPlot,audioEngine,activeChannel=0,currentAveraging=85,
 // the latest type 9 frame, the receiver's {"bin_doa"} state. Up here: the
 // spectrum's draw hook, the waterfall and the DoA plots read them
 let binDoaOn = false, binDoaFrame = null, binDoaState = null;
+// Educational mode (see EDUCATIONAL DOA below): the receiver's setting (EDU_DOA:) and the curves
+// hidden by a click on the legend (per browser, localStorage kraken_edu_hide). Up here: the DoA
+// plots read them
+let eduOn = false, eduHidden = {};
 // Signal ID (see SIGNAL ID below): the receiver's {"sigclass"} state (null =
 // none yet) and when it came, whether one came on this connection; per
 // browser (localStorage kraken_sigclass): the least confidence shown, the
@@ -8335,11 +8364,13 @@ class PolarPlot {
     for(let i=0;i<=4;i++) {
       const v=this.min+(i*range/4);
       let txt=v<0.001?v.toExponential(1):v<1?v.toFixed(3):v<100?v.toFixed(2):v.toFixed(0);
+      if(this.eduShown()) txt=(i*EDU_RANGE_DB/4-EDU_RANGE_DB)+' dB';   // Educational mode: dB below each peak
       ctx.fillText(txt,cx+5,cy-r*i/4);
     }
   }
 
-  updateData(spectrum,resolution=1.0) {
+  // edu: the Educational mode's curves of the same frame (eduScan), or null
+  updateData(spectrum,resolution=1.0,edu=null) {
     if(spectrum.length===0)return;
 
     // Validate spectrum data - skip frames during resolution transition
@@ -8355,6 +8386,7 @@ class PolarPlot {
       return;
     }
 
+    this.edu=edu && edu.n===spectrum.length ? edu : null;
     this.data=spectrum.slice();
     this.resolution=resolution;
     this.numAngles=spectrum.length;
@@ -8392,8 +8424,12 @@ class PolarPlot {
     this.draw();
   }
 
+  // Educational mode: the four methods in dB (EDUCATIONAL DOA)
+  eduShown() { return eduOn && !!this.edu; }
+
   draw() {
     this.drawBg();
+    if (this.eduShown()) { eduDrawPolar(this); return; }
     const ctx=this.ctx,cx=this.cx,cy=this.cy,r=this.r,range=this.max-this.min;
 
     ctx.strokeStyle='#c55553';
@@ -8852,6 +8888,7 @@ function setDoaConvention(v){
   }
   sendUI('DOA_CONV',doaConvention);  // no-op send while applying a remote sync
   binDoaLegend();   // the bearing colours' legend: its labels follow the convention
+  for(const id in doaPlots) eduDrawPanel(id);   // Educational mode: its angles too
 }
 
 // Discrete-scanner run state -> button, lock panel, tuning bar. Used by the
@@ -8901,6 +8938,9 @@ function applySyncCmdInner(cmd) {
   }
   else if ((v = arg('BIN_DOA:')) !== null) {
     binDoaApply(v === '1');   // bearing spectrum
+  }
+  else if ((v = arg('EDU_DOA:')) !== null) {
+    eduApply(v === '1');   // Educational mode
   }
   else if ((v = arg('CW_PITCH:')) !== null || (v = arg('CW_WIDTH:')) !== null) {
     // the CW demod's pitch / filter (the receiver's applied value)
@@ -12204,6 +12244,7 @@ function createDoaDisplay(decimatorId) {
       <div style="font-size:10px;color:#7f8995;margin-bottom:4px;">Elevation: <span id="el-peak-${decimatorId}" class="peak" style="color:#c55553">--°</span></div>
       <canvas id="elcan-${decimatorId}" width="250" height="80"></canvas>
     </div>
+    <div class="edu" id="edu-${decimatorId}">${eduPanelHtml(decimatorId)}</div>
   `;
 
   container.appendChild(doaDiv);
@@ -12216,6 +12257,7 @@ function createDoaDisplay(decimatorId) {
     const ro = new ResizeObserver(() => {
       if (doaPlots[decimatorId]) doaPlots[decimatorId].fit();
       if (elevationPlots[decimatorId]) elevationPlots[decimatorId].fit();
+      eduDrawPanel(decimatorId);
     });
     ro.observe(doaDiv.querySelector('.dp'));
     ro.observe($id(`elcan-${decimatorId}`));
@@ -13539,6 +13581,7 @@ function connect() {
             if(msg.beamforming_status) {
               updateBeamformingStatus(msg.beamforming_status);
             }
+            eduOnStatus(msg.system_status);   // Educational mode (EDUCATIONAL DOA)
           }
           else if(msg.beamforming_status) {
             // Real-time beamforming status updates (standalone message)
@@ -13737,6 +13780,7 @@ function connect() {
         // Multi-DoA message type
         if(e.data.byteLength<8)return;
         const numDecimatorsInMsg=v.getUint32(o,true);o+=4;
+        const eduMap=eduScan(v,e.data,o,numDecimatorsInMsg);   // Educational mode's trailer (EDUCATIONAL DOA)
 
         // Process each decimator's DoA data
         for(let i=0;i<numDecimatorsInMsg;i++) {
@@ -13783,7 +13827,8 @@ function connect() {
             const plot=doaPlots[decimatorId];
             if (bhHolds(decimatorId)) { const fo = $id(`fo-${decimatorId}`); if (fo) fo.textContent = freqOffsetKhz.toFixed(1); }   // (the VFO's offset is live)
             if(plot && !bhHolds(decimatorId)) {   // (not while it shows a past moment: bearing history)
-              plot.updateData(spectrum,resolution);
+              plot.updateData(spectrum,resolution,eduMap ? eduMap[decimatorId] || null : null);
+              eduDrawPanel(decimatorId);
               const peakEl=$id(`dpk-${decimatorId}`);
               const offsetEl=$id(`fo-${decimatorId}`);
               if(peakEl)peakEl.textContent=plot.getFormattedPeakAngle();
@@ -17629,6 +17674,295 @@ if (mobileLayoutMQ.addEventListener) mobileLayoutMQ.addEventListener('change', s
 stnBadgePlace();
 stnPickBuild();
 stnRender();
+
+// ============================================================================
+// EDUCATIONAL DOA (EDU_DOA:, the type 3 frame's trailer) - docs/dev/educational-doa.md
+// ----------------------------------------------------------------------------
+// "Educational" in the MUSIC DoA box (the receiver's setting EDU_DOA:0|1, synced to every page): each
+// VFO's MUSIC also computes Bartlett, Capon (MVDR) and MEM from the same covariance and sends them as
+// a trailer after the type 3 frame's last VFO block (an older page stops reading before it):
+// u32 0x31554445 "EDU1" | u32 count | per VFO: u32 id | u32 n | u8 M | u8 topology (0 UCA, 1 ULA,
+// 2 custom) | u8 half-plane (0 both, 1 forward, 2 backward) | u8 flags (1 3D: max over elevation) |
+// i8 signal dimension | i8 auto estimate (-1 manual) | u16 0 | f32 offset deg | f32 eig[M] (largest
+// first) | f32 Bartlett[n] | f32 Capon[n] | f32 MEM[n] (linear, the array offset baked in like MUSIC's).
+// The DoA plot then draws the four in dB, each below its own peak (EDU_RANGE_DB at the centre), and the
+// panel under it (eduPanelHtml) the same curves over angle, each method's peak / -3 dB width / next
+// peak, and the eigenvalues. A click on a legend entry hides / shows that method everywhere (per
+// browser). Display only: nothing else on the page reads these curves.
+const EDU_MAGIC = 0x31554445;   // "EDU1"
+const EDU_RANGE_DB = 40;        // the polar plot: 0 dB at the rim, -40 dB at the centre
+const EDU_FLOOR_DB = -60;       // the linear plot's and the eigenvalue chart's floor
+// drawing order, MUSIC last (on top). Data colours (docs/dev/theme.md: not the palette): >= 3.9:1 on the
+// plot well, >= 3:1 on white; the dash patterns tell them apart without colour
+const EDU_ALGOS = [
+  {k: 'bartlett', name: 'Bartlett', col: '#c58a00', dash: [7, 4], w: 1.6},
+  {k: 'capon', name: 'Capon', col: '#4a8fe0', dash: [], w: 1.6},
+  {k: 'mem', name: 'MEM', col: '#25a07a', dash: [2, 3], w: 1.9},
+  {k: 'music', name: 'MUSIC', col: '#c55553', dash: [], w: 2.2},
+];
+let eduRxHas = null;   // the receiver has the mode (its system_status carries edu_doa); null: not heard yet
+let eduLastAt = 0;     // when a frame with the trailer last came
+try { eduHidden = JSON.parse(localStorage.getItem('kraken_edu_hide') || '{}') || {}; } catch (e) { eduHidden = {}; }
+
+// the user's switch: the receiver's setting - its echo (sync_cmd) applies it
+function eduSet(on) { send('EDU_DOA:' + (on ? 1 : 0)); }
+function eduApply(on) {
+  eduOn = !!on;
+  const cb = $id('edu-doa-cb');
+  if (cb && cb.checked !== eduOn) cb.checked = eduOn;
+  document.body.classList.toggle('edu-on', eduOn);
+  eduShowState();
+  for (const id in doaPlots) { const p = doaPlots[id]; if (p) p.draw(); eduDrawPanel(id); }
+}
+function eduOnStatus(s) {
+  const has = !!s && 'edu_doa' in s;
+  eduRxHas = has;
+  if (has && !!s.edu_doa !== eduOn) eduApply(!!s.edu_doa); else eduShowState();
+}
+function eduStateText() {
+  if (eduRxHas === false) return 'This receiver has no Educational mode (an older kraken_doa)';
+  if (!eduOn) return '';
+  if (!doaEnabled) return 'Needs DoA on';
+  if (Date.now() - eduLastAt > 3000) return 'Waiting for a DoA frame';
+  return '';
+}
+function eduShowState() {
+  const el = $id('edu-doa-status');
+  if (!el) return;
+  const t = eduStateText();
+  if (el.textContent !== t) el.textContent = t;   // (.sb-note: hidden while empty)
+}
+setInterval(eduShowState, 1000);
+
+// The trailer of a type 3 frame: skip the count VFO blocks from offset o, then read it. {id: edu} or null
+function eduScan(v, buf, o, count) {
+  const L = buf.byteLength;
+  for (let i = 0; i < count; i++) {
+    if (o + 28 > L) return null;
+    o += 28 + 4 * v.getUint32(o + 12, true);
+    if (o + 4 > L) return null;
+    const is3 = v.getUint32(o, true) !== 0; o += 4;
+    if (is3) { if (o + 12 > L) return null; o += 12 + 4 * v.getUint32(o, true); }
+  }
+  if (o + 8 > L || v.getUint32(o, true) !== EDU_MAGIC) return null;
+  const k = v.getUint32(o + 4, true); o += 8;
+  const out = {};
+  const f32 = (n) => { const a = new Float32Array(n); for (let j = 0; j < n; j++) a[j] = v.getFloat32(o + 4 * j, true); o += 4 * n; return a; };
+  for (let i = 0; i < k; i++) {
+    if (o + 24 > L) break;
+    const id = v.getUint32(o, true), n = v.getUint32(o + 4, true), M = v.getUint8(o + 8);
+    const e = {n, M, topo: v.getUint8(o + 9), half: v.getUint8(o + 10), is3d: (v.getUint8(o + 11) & 1) !== 0,
+               sdim: v.getInt8(o + 12), est: v.getInt8(o + 13), offset: v.getFloat32(o + 16, true)};
+    o += 20;
+    if (n < 3 || n > 3600 || o + 4 * (M + 3 * n) > L) break;
+    e.eig = f32(M); e.bartlett = f32(n); e.capon = f32(n); e.mem = f32(n);
+    out[id] = e;
+  }
+  eduLastAt = Date.now();
+  return out;
+}
+
+// a method's linear curve on plot p (MUSIC: the frame's own pseudospectrum)
+function eduCurve(p, k) { return k === 'music' ? p.data : p.edu[k]; }
+// dB below the curve's own peak (masked bins, 0: -Infinity)
+function eduDb(a) {
+  let m = 0;
+  for (let i = 0; i < a.length; i++) if (a[i] > m) m = a[i];
+  const d = new Float32Array(a.length);
+  for (let i = 0; i < a.length; i++) d[i] = m > 0 && a[i] > 0 ? 10 * Math.log10(a[i] / m) : -Infinity;
+  return d;
+}
+// The bins shown and analysed: the whole circle (UCA, custom), or a ULA's half-plane - the one its
+// Direction keeps (Both: the front, the mirror shows the same). {s: first bin, len, full}
+function eduSpan(e, n, res) {
+  if (e.topo !== 1) return {s: 0, len: n, full: true};
+  const c = e.offset + (e.half === 2 ? 180 : 0);
+  const half = Math.round(90 / res);
+  return {s: ((Math.round(c / res) - half) % n + n) % n, len: Math.min(n, 2 * half + 1), full: false};
+}
+// One method's numbers over span sp: the peak (array azimuth, interpolated on the dB curve as the
+// receiver does), the -3 dB width (deg; null = the lobe never falls 3 dB inside the span) and the
+// strongest other local maximum {az, db} (null: none)
+function eduAnalyse(db, sp, res) {
+  const n = db.length, L = sp.len, at = (k) => db[(sp.s + k) % n];
+  let k0 = -1, best = -Infinity;
+  for (let k = 0; k < L; k++) if (at(k) > best) { best = at(k); k0 = k; }
+  if (k0 < 0 || !isFinite(best)) return null;
+  const nb = (k) => sp.full ? (k + L) % L : k;   // neighbour index (null outside a half-plane)
+  const inside = (k) => sp.full || (k >= 0 && k < L);
+  let delta = 0;
+  if (inside(k0 - 1) && inside(k0 + 1)) {
+    const y1 = at(nb(k0 - 1)), y2 = best, y3 = at(nb(k0 + 1));
+    const den = y1 - 2 * y2 + y3;
+    if (isFinite(y1) && isFinite(y3) && den < -1e-9) delta = Math.max(-0.5, Math.min(0.5, 0.5 * (y1 - y3) / den));
+  }
+  // the -3 dB crossings, walking out from the peak
+  const edge = (dir) => {
+    for (let s = 1; s < L; s++) {
+      const k = k0 + dir * s;
+      if (!inside(k)) return null;
+      const y = at(nb(k));
+      if (!(y >= -3)) {
+        const yp = at(nb(k - dir));
+        const f = isFinite(y) ? (yp + 3) / (yp - y) : 0;
+        return dir * (s - 1 + Math.max(0, Math.min(1, f)));
+      }
+    }
+    return null;
+  };
+  const l = edge(-1), r = edge(1);
+  const width = l === null || r === null ? null : (r - l) * res;
+  let k2 = -1, b2 = -Infinity;
+  for (let k = 0; k < L; k++) {
+    if (k === k0 || !inside(k - 1) || !inside(k + 1)) continue;
+    const y = at(k);
+    if (y > b2 && y > at(nb(k - 1)) && y >= at(nb(k + 1))) { b2 = y; k2 = k; }
+  }
+  return {az: ((sp.s + k0 + delta) * res % 360 + 360) % 360, width,
+          second: k2 >= 0 && isFinite(b2) ? {az: ((sp.s + k2) * res) % 360, db: b2} : null};
+}
+
+// the polar plot: the four curves, a dot on the rim at each one's peak
+function eduDrawPolar(p) {
+  const ctx = p.ctx, r = p.r, n = p.numAngles, res = p.resolution, sp = eduSpan(p.edu, n, res);
+  for (const a of EDU_ALGOS) {
+    if (eduHidden[a.k]) continue;
+    const db = eduDb(eduCurve(p, a.k));
+    ctx.save();
+    ctx.strokeStyle = a.col; ctx.lineWidth = a.w; ctx.setLineDash(a.dash);
+    ctx.beginPath();
+    for (let i = 0; i <= n; i++) {
+      const j = i % n, y = db[j];
+      const f = isFinite(y) ? Math.max(0, Math.min(1, (y + EDU_RANGE_DB) / EDU_RANGE_DB)) : 0;
+      const [x, yy] = p.azPos(j * res, r * f);
+      if (i) ctx.lineTo(x, yy); else ctx.moveTo(x, yy);
+    }
+    ctx.stroke();
+    const an = eduAnalyse(db, sp, res);
+    if (an) {
+      const [x, y] = p.azPos(an.az, r);
+      ctx.setLineDash([]);
+      ctx.fillStyle = a.col;
+      ctx.beginPath(); ctx.arc(x, y, 4, 0, 2 * Math.PI); ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function eduPanelHtml(id) {
+  const chips = EDU_ALGOS.map(a => `<button type="button" class="edu-chip" data-k="${a.k}" aria-pressed="${eduHidden[a.k] ? 'false' : 'true'}" ` +
+    `onclick="eduToggle('${a.k}')" title="Show or hide ${a.name} on every DoA plot"><svg width="18" height="8" aria-hidden="true">` +
+    `<line x1="1" y1="4" x2="17" y2="4" stroke="${a.col}" stroke-width="2.2" stroke-dasharray="${a.dash.join(' ')}"/></svg>${a.name}</button>`).join('');
+  return `<div class="edu-leg">${chips}</div>` +
+    `<canvas class="edu-lin" id="edu-lin-${id}" title="Each method in dB below its own peak, over the bearing"></canvas>` +
+    `<table class="edu-tab" id="edu-tab-${id}"></table>` +
+    `<div class="edu-cap" id="edu-cap-${id}"></div>` +
+    `<canvas class="edu-eig" id="edu-eig-${id}" title="The covariance's eigenvalues, largest first, in dB below the largest: the ones standing above the flat noise floor are the sources"></canvas>`;
+}
+function eduToggle(k) {
+  if (eduHidden[k]) delete eduHidden[k]; else eduHidden[k] = 1;
+  try { localStorage.setItem('kraken_edu_hide', JSON.stringify(eduHidden)); } catch (e) {}
+  document.querySelectorAll(`.edu-chip[data-k="${k}"]`).forEach(b => b.setAttribute('aria-pressed', eduHidden[k] ? 'false' : 'true'));
+  for (const id in doaPlots) { const p = doaPlots[id]; if (p) p.draw(); eduDrawPanel(id); }
+}
+// a canvas's bitmap at its on-screen size: the 2D context in CSS pixels, or null (hidden)
+function eduCanvas(cv) {
+  const w = cv.clientWidth, h = cv.clientHeight, dpr = window.devicePixelRatio || 1;
+  if (w < 20 || h < 10) return null;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return {ctx, w, h};
+}
+function eduFmt(p, az) { const a = p.displayAngle(az); return (a >= 359.95 ? 0 : a).toFixed(1) + '°'; }
+
+// the panel under VFO id's plot: the linear plot, the table, the eigenvalues
+function eduDrawPanel(id) {
+  const p = doaPlots[id];
+  if (!eduOn || !p || !p.edu) return;
+  const e = p.edu, n = p.numAngles, res = p.resolution, sp = eduSpan(e, n, res);
+  const span = sp.full ? 360 : sp.len * res - res;
+  // where bin b sits on the x axis: its displayed bearing, measured from the span's left end
+  const dc = sp.full ? 180 : p.displayAngle(e.offset + (e.half === 2 ? 180 : 0));
+  const xOf = (b) => { let d = p.displayAngle(b * res) - dc; d = ((d + 540) % 360) - 180; return d + span / 2; };
+  const rows = [];
+  const lin = $id(`edu-lin-${id}`), C = lin && eduCanvas(lin);
+  if (C) {
+    const {ctx, w, h} = C, L = 30, R = 6, T = 6, B = 16, pw = w - L - R, ph = h - T - B;
+    ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#333b46'; ctx.lineWidth = 1; ctx.fillStyle = '#707883'; ctx.font = '9px Arial';
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (let d = 0; d >= EDU_FLOOR_DB; d -= 10) {
+      const y = T + ph * (-d / -EDU_FLOOR_DB);
+      ctx.beginPath(); ctx.moveTo(L, y + 0.5); ctx.lineTo(L + pw, y + 0.5); ctx.stroke();
+      ctx.fillText(d + '', L - 3, y);
+    }
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    const step = [30, 45, 60, 90].find(st => span / st <= pw / 30) || 90;   // a label per >= 30 px
+    for (let t = 0; t <= span + 0.01; t += step) {
+      const x = L + pw * t / span;
+      ctx.beginPath(); ctx.moveTo(x + 0.5, T); ctx.lineTo(x + 0.5, T + ph); ctx.stroke();
+      const lab = ((Math.round(dc - span / 2 + t) % 360) + 360) % 360;
+      ctx.fillText(lab + '°', x, T + ph + 3);
+    }
+    ctx.save();
+    ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
+    for (const a of EDU_ALGOS) {
+      if (eduHidden[a.k]) continue;
+      const db = eduDb(eduCurve(p, a.k)), pts = [];
+      for (let k = 0; k < sp.len; k++) { const b = (sp.s + k) % n; pts.push([xOf(b), db[b]]); }
+      pts.sort((u, v2) => u[0] - v2[0]);
+      if (sp.full && pts.length) pts.push([pts[0][0] + 360, pts[0][1]]);   // (closes the circle)
+      ctx.strokeStyle = a.col; ctx.lineWidth = a.w; ctx.setLineDash(a.dash);
+      ctx.beginPath();
+      pts.forEach(([x, y], i) => {
+        const yy = T + ph * Math.min(1, -(isFinite(y) ? y : EDU_FLOOR_DB) / -EDU_FLOOR_DB);
+        const xx = L + pw * x / span;
+        if (i) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy);
+      });
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  for (const a of EDU_ALGOS) rows.push([a, eduAnalyse(eduDb(eduCurve(p, a.k)), sp, res)]);
+  const tab = $id(`edu-tab-${id}`);
+  if (tab) {
+    let h = '<tr><th>Method</th><th>Peak</th><th title="The main lobe\'s width 3 dB below its peak">-3 dB</th><th title="The strongest other peak: its bearing and its level below the main peak">Next peak</th></tr>';
+    for (const [a, an] of rows) {
+      const w = !an ? '-' : an.width === null ? '>' + Math.round(span) + '°' : an.width.toFixed(1) + '°';
+      const s2 = an && an.second ? eduFmt(p, an.second.az) + ' ' + an.second.db.toFixed(1) + ' dB' : '-';
+      h += `<tr class="${eduHidden[a.k] ? 'off' : ''}" data-k="${a.k}"><td><svg width="14" height="8" aria-hidden="true"><line x1="1" y1="4" x2="13" y2="4" stroke="${a.col}" stroke-width="2.2" stroke-dasharray="${a.dash.join(' ')}"/></svg> ${a.name}</td>` +
+           `<td>${an ? eduFmt(p, an.az) : '-'}</td><td>${w}</td><td>${s2}</td></tr>`;
+    }
+    if (tab.innerHTML !== h) tab.innerHTML = h;
+  }
+  const cap = $id(`edu-cap-${id}`);
+  if (cap) {
+    const t = `Eigenvalues · MUSIC: ${e.sdim} source${e.sdim === 1 ? '' : 's'} ` + (e.est >= 0 ? `(Auto, estimate ${e.est})` : '(set)') + (e.is3d ? ' · 3D: max over elevation' : '');
+    if (cap.textContent !== t) cap.textContent = t;
+  }
+  const eig = $id(`edu-eig-${id}`), E = eig && eduCanvas(eig);
+  if (E && e.eig.length) {
+    const {ctx, w, h} = E, M = e.eig.length, top = e.eig[0] > 0 ? e.eig[0] : 1;
+    ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
+    const L = 30, T = 3, B = 12, pw = w - L - 4, ph = h - T - B, bw = pw / M;
+    ctx.strokeStyle = '#333b46'; ctx.fillStyle = '#707883'; ctx.font = '9px Arial'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    for (const d of [0, -30, -60]) {
+      const y = T + ph * (-d / -EDU_FLOOR_DB);
+      ctx.beginPath(); ctx.moveTo(L, y + 0.5); ctx.lineTo(L + pw, y + 0.5); ctx.stroke();
+      ctx.fillText(d + '', L - 3, y);
+    }
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    for (let i = 0; i < M; i++) {
+      const d = e.eig[i] > 0 ? Math.max(EDU_FLOOR_DB, 10 * Math.log10(e.eig[i] / top)) : EDU_FLOOR_DB;
+      const y = T + ph * (-d / -EDU_FLOOR_DB);
+      ctx.fillStyle = i < e.sdim ? '#b5bfcb' : '#4f5a69';   // signal subspace / noise subspace
+      ctx.fillRect(L + i * bw + bw * 0.2, y, bw * 0.6, T + ph - y);
+      ctx.fillStyle = '#707883';
+      ctx.fillText('λ' + (i + 1), L + i * bw + bw / 2, T + ph + 1);
+    }
+  }
+}
 
 // ============================================================================
 // SIGNAL ID ({"sigclass"}, SIGCLASS:) - docs/dev/signal-classifier.md
