@@ -135,6 +135,10 @@ void DstarReceiver::reset() {
     pk_ = Peak();
     jobs_.clear();
     frame_sync_end_ = -1;
+    sync_ok_.clear();   // positions restart with the buffer
+    sync_unpaired_.clear();
+    voice_ok_.clear();
+    last_peak_ = -1;
     for (auto& m : msg_) m.clear();
     header_desc_.clear();
     my_.clear();
@@ -266,7 +270,8 @@ void DstarReceiver::correlate() {
         } else if (pk_.which == 1) {
             tx_sync(pk_.idx);
             data_sync_check(pk_.idx, src.center);
-            jobs_.push_back({1, src, 20 * 96});
+            const int v = voice_check(pk_.idx);
+            jobs_.push_back({1, src, 20 * 96, v});
         } else {
             tx_end_pattern(pk_.idx);
             end_sync_end_ = pk_.idx;
@@ -285,6 +290,7 @@ void DstarReceiver::correlate() {
             sync_ok_.clear();   // nothing pairs across an end pattern
             sync_unpaired_.clear();
             last_peak_ = -1;
+            voice_ok_.clear();   // nothing more until a new header / chain
         }
     } else if (std::fabs(best) >= THRESHOLD) {
         pk_.active = true;
@@ -403,7 +409,42 @@ void DstarReceiver::data_sync_check(int64_t se, float center) {
     sync_ok_.push_back(se);
 }
 
+// Voice and slow data: once per superframe on the air. A data-sync peak
+// starts its superframe only when confirmed: (a) 756 bits after a header
+// whose CRC passed (here, or in header_pair() when the CRC comes later),
+// (b) in the cadence of a sync confirmed so within the last two
+// superframes, (c) with no reference yet: held, and handed out when the
+// next peak one superframe later (+-3 bits) confirms it - dropped when that
+// does not come. A peak that fits none while a chain runs starts nothing
+// (false peaks inside DM32 / ID-5100 voice handed out 21 frames each before
+// 2026-12-17). valid() has its own, older checks (data_sync_check()).
+int DstarReceiver::voice_check(int64_t se) {
+    const int64_t sf = static_cast<int64_t>(SUPERFRAME_BITS) * SPS;
+    auto near = [&](int64_t dt, int64_t want) { return std::llabs(dt - want) < 3 * SPS; };
+    while (!voice_ok_.empty() && se - voice_ok_.front() > 2 * sf + 3 * SPS) voice_ok_.pop_front();
+    bool ok = hdr_ok_sync_ >= 0 && near(se - hdr_ok_sync_, 756 * SPS);   // (a)
+    for (const int64_t c : voice_ok_)
+        if (near(se - c, sf) || near(se - c, 2 * sf)) ok = true;   // (b)
+    for (auto& j : jobs_)   // (c): a held sync one period back
+        if (j.which == 1 && j.voice == 0 && near(se - j.src.sync_end, sf)) {
+            j.voice = 1;
+            voice_ok_.push_back(j.src.sync_end);
+            ok = true;
+        }
+    if (ok) {
+        voice_ok_.push_back(se);
+        return 1;
+    }
+    return voice_ok_.empty() ? 0 : -1;
+}
+
 void DstarReceiver::header_pair(int64_t hdr_sync) {
+    // (a) for a sync seen before the header's CRC was known
+    for (auto& j : jobs_)
+        if (j.which == 1 && j.voice != 1 && std::llabs(j.src.sync_end - hdr_sync - 756 * SPS) < 3 * SPS) {
+            j.voice = 1;
+            voice_ok_.push_back(j.src.sync_end);
+        }
     for (auto it = sync_unpaired_.begin(); it != sync_unpaired_.end(); ++it)
         if (std::llabs(it->first - hdr_sync - 756 * SPS) < 3 * SPS) {
             const auto [se, center] = *it;
@@ -561,11 +602,21 @@ void DstarReceiver::process(const float* d, size_t n) {
         b_.push(sum_ / SPS);
         correlate();
     }
+    bool held = false;   // data jobs stay in order behind a held one
     for (auto it = jobs_.begin(); it != jobs_.end();) {
-        if (!it->src.has(it->need_k)) { ++it; continue; }
+        if (!it->src.has(it->need_k) || (held && it->which == 1)) { ++it; continue; }
+        if (it->which == 1 && it->voice == 0) {
+            // held: until the peak one period later could have been seen
+            if (b_.end() - it->src.sync_end <= static_cast<int64_t>(SUPERFRAME_BITS + 6) * SPS) {
+                held = true;
+                ++it;
+                continue;
+            }
+            it->voice = -1;   // not confirmed: dropped
+        }
         if (it->which == 0) {
             decode_header(it->src);
-        } else {
+        } else if (it->voice == 1) {
             // (its valid(): data_sync_check(), when the sync was seen)
             frame_sync_end_ = it->src.sync_end;
             decode_superframe(it->src);

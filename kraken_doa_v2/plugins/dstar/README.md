@@ -39,6 +39,31 @@ spans now cover the header to the last data sync without a hole; in Auto
 detect D-STAR leads at its second checked frame (header + first sync,
 ~0.16 s after the header) and plays as early as chosen by hand.
 
+## Voice and slow data: one superframe per superframe on the air
+A data-sync peak starts a superframe (its 21 voice frames and its slow
+data) only when the sync is confirmed: 756 bits after a header whose CRC
+passed (at once, or when the CRC comes later); in the 420 ms cadence
+(+-3 bits) of a confirmed sync of the last two superframes (at once); with
+no reference yet (a late entry) it is held and handed out when the next
+peak one superframe later confirms it, else dropped. A peak that fits none
+of these while a chain runs starts nothing; after the end pattern nothing
+until a new header or chain. `valid()` keeps its own checks (above). Until
+2026-12-17 every data-sync peak started one: the false peaks inside a
+DM32's / ID-5100's voice played 21 frames of noise each (3 per
+transmission on dstar_30ca / 710e, and more in the noise after it: chosen
+by hand up to 2.5 s more voice than the transmission), corrupted the slow
+data (header copies with a good CRC now 14 instead of 3 on 30ca, 18
+instead of 0 on 710e), and noise gave 3 superframes a minute. Measured (job a777883c, offline): voice superframes at air syncs
+the same on a generated transmission (clean, CNR 30 .. 0 per 48 kHz,
+offsets to 2 kHz, a fade over one sync, a late entry), the user's
+recordings, the catalogue scene and dsdcc's samples; 0 on noise, analog
+FM scenes and the other modes' catalogue entries. Limits: a late entry
+hands out its first superframe one period late (none lost); a sync missed
+in a fade loses its superframe (no flywheel), and below the header's
+threshold (CNR -2 .. -6) an isolated sync whose neighbours were missed is
+dropped (1-2 of 21 superframes there); two false
+peaks exactly one period apart still pass.
+
 ## Tests
 Generator `tools/dstar_gen.py` (preamble, frame sync, RF header with real
 FEC / CRC, voice frames with data syncs and scrambled slow data, end
