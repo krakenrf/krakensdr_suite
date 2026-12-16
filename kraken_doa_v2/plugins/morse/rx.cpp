@@ -2012,12 +2012,12 @@ private:
                              mark_db_[v], own, kct());
             // P2: the gap is the view's own too - a whole gap by the key's
             // levels with the tone's line in the same frame at its marks'
-            // level is a mark the levels did not see (just after a change of
+            // level (its marks' mean or over) is a mark the levels did not see (just after a change of
             // the key observable, CF8BQD's 3.6 WPM first dash read "off"
             // through 0.6 s). The lines next to it are the tone's FM products
             // with its strong sub-tone (n x tone + 3 x sub-tone), no other
             // note: the dash went into a tune, "RF8BQD" named over CF8BQD
-            if (off && own_gap_on() && own >= mark_db_[v] - BUSY_DB[v]) continue;
+            if (off && own_gap_on() && own >= mark_db_[v]) continue;
             // a tune plays on: two such frames in a row (one alone may be a click)
             const bool run = pend_e_ >= a - 4;
             const int64_t a0 = run ? pend_a_ : ta;
