@@ -201,6 +201,14 @@ constexpr int FRAME_TICKS = NS / TICK;   // a channel spectrum frame (64 ms): th
 constexpr float SOUND_OVER = 20;
 constexpr float NOISE_Q20 = 0.223f;
 constexpr int RUN_NOISE_FRAMES = 48;   // (3 s: the estimate within ~30 % of itself)
+// a NOTE: a line holding one pitch (+-NOTE_BINS, 31 Hz) through NOTE_FRAMES
+// frames in a row. A tune's shortest note, 0.35 s (the 50 ms blip only
+// follows notes), covers 4 whole 64 ms frames at least; 2 leaves 2 of margin
+// (for a note's line to fall under SOUND_OVER in one of its frames). An edge,
+// a click or a thump lasts one frame (two where it straddles a frame boundary
+// at another pitch each)
+constexpr int NOTE_BINS = 2;
+constexpr int NOTE_FRAMES = 2;
 
 }  // namespace
 
@@ -1138,6 +1146,10 @@ private:
     bool am_dbg_ = false;
     int64_t run_a_ = -1, run_e_ = -1;
     bool run_tune_ = false;
+    std::vector<double> same_f_;   // pitches keyed with the tone (note_same)
+    // per bin, the frames in a row a line at another pitch held there (+-NOTE_BINS)
+    std::vector<int> held_ = std::vector<int>(NDB, 0), held_new_ = std::vector<int>(NDB, 0);
+    std::vector<char> line_ = std::vector<char>(NDB, 0);
     std::vector<float> nm_keep_;     // the last noise estimate the judge could make
     int64_t lock_t_ = -1, lock_seg_ = 0;
     double lock_tone_ = 0, lock_freq_ = 0, lock_ct_ = 0;
@@ -1201,7 +1213,30 @@ private:
     }
     // a new tone: its observables rebuilt from the kept samples, the Morse
     // decided again from where they begin
+    // a pitch keyed in the same Morse as the tone and harmonic with it (n / m
+    // of it, n, m <= 4): the ID's own line (the fundamental under a tone
+    // locked on its harmonic, or another harmonic) - not "another pitch" to
+    // the sound runs, which are judged again. A weak 25 WPM FM fox's tone
+    // locked at 2400 Hz, its 800 Hz fundamental held through every dash: all
+    // of it "tune", nothing named. (Harmonic only: same keying alone took a
+    // second fox's 1000 Hz beside an 800 Hz one, and PicCon tune notes keyed
+    // "alike" with the ID at a 1000 / 1140 Hz tone - "EA1ABC", a tune note
+    // in front of the ID)
+    void note_same(double f) {
+        bool harm = false;
+        for (int n = 1; n <= 4 && !harm; n++)
+            for (int m = 1; m <= 4 && !harm; m++)
+                if (n != m && std::fabs(f * m - tone_ * n) < 0.02 * tone_ * n) harm = true;
+        if (!harm) return;
+        for (double g : same_f_)
+            if (std::fabs(g - f) < 30) return;
+        if (same_f_.size() >= 4) return;
+        same_f_.push_back(f);
+        if (fdebug()) std::fprintf(stderr, "SAME ch%d %.0f keyed with tone %.0f: the ID's own\n", serial_, f, tone_);
+        find_tunes();
+    }
     void acquire(double f) {
+        same_f_.clear();
         if (fdebug()) std::fprintf(stderr, "TONE ch%d %.0f -> %.0f t %.2f\n", serial_, tone_, f, t_ * TICK_S);
         set_tone_now(f);
         const int64_t first = first_kept_tick();
@@ -1299,7 +1334,7 @@ private:
     // frame, within BUSY_DB of it and past its keying splatter (a mark's edge
     // in a frame spreads the tone 18 - 25 dB under its line, hundreds of Hz
     // wide: in the prototype 9 of 6,224 marks were "tune" without this)
-    int run_class(const DFrame& fr, const std::vector<float>& nm) const {
+    int run_class(const DFrame& fr, const std::vector<float>& nm) {
         const int kf = static_cast<int>(std::lround(tone_ / SBIN_HZ));
         const int kc = kct();
         const double ct = ct_hz();
@@ -1310,6 +1345,11 @@ private:
             return n >= 1 && std::fabs(hz - n * ct) < SBIN_HZ;
         };
         auto at_tone = [&](int k) {
+            for (double g : same_f_) {
+                const int kg = static_cast<int>(std::lround(g / SBIN_HZ));
+                for (int m = 1; m <= 4; m++)
+                    if (std::abs(k - m * kg) <= (m == 1 ? 2 : 3)) return true;
+            }
             for (int m = 1; m <= 4; m++) {
                 if (std::abs(k - m * kf) <= (m == 1 ? 2 : 3)) return true;
                 if (kc > 0)
@@ -1320,6 +1360,7 @@ private:
         };
         bool sound = false, tone_on = false;
         float tpk = 0;
+        std::fill(line_.begin(), line_.end(), 0);
         for (int k = k0; k < NDB; k++) {
             if (comb(k)) continue;
             const float x = fr.p[k];
@@ -1331,14 +1372,18 @@ private:
         if (!sound) return 0;
         const int splat = static_cast<int>(std::lround(KEY_SPLAT_HZ / SBIN_HZ));
         const float rel = tone_on ? tpk * std::pow(10.0f, static_cast<float>(-BUSY_DB[0] / 10)) : 0.0f;
+        int c = 1;
         for (int k = k0; k < NDB; k++) {
             if (comb(k) || at_tone(k) || (tone_on && std::abs(k - kf) <= splat)) continue;
             const float x = fr.p[k];
             if (x < SOUND_OVER * nm[static_cast<size_t>(k)] || x < rel) continue;
             const float l = k >= LINE_NB ? fr.p[k - LINE_NB] : 0.0f, r = k + LINE_NB < NDB ? fr.p[k + LINE_NB] : 0.0f;
-            if (x >= LINE_OVER * std::max(l, r)) return 2;
+            if (x >= LINE_OVER * std::max(l, r)) {
+                line_[static_cast<size_t>(k)] = 1;
+                c = 2;
+            }
         }
-        return 1;
+        return c;
     }
     // one frame (in time order) into the sound runs: a run with another
     // pitch in it is a tune span from its first frame to its last - the
@@ -1376,12 +1421,14 @@ private:
             !carrier_held(fr.t0 - EDGE_TICKS, fr.t0 + FRAME_TICKS + EDGE_TICKS)) {
             run_a_ = -1;
             run_tune_ = false;
+            std::fill(held_.begin(), held_.end(), 0);
             return;
         }
         const int c = run_class(fr, nm);
         if (c == 0) {
             run_a_ = -1;
             run_tune_ = false;
+            std::fill(held_.begin(), held_.end(), 0);
             return;
         }
         // the frame's ticks in the levels (their filters' delays, as live_tune)
@@ -1392,9 +1439,24 @@ private:
             run_tune_ = false;
         }
         run_e_ = e;
-        if (c == 2 && !run_tune_) {
+        // a NOTE holds one pitch for a note's length; a mark's edge, a key
+        // click or a key-up thump in a frame does not hold one through the
+        // next (the real 2026-12-14 recording's last dot: its key-up frame a
+        // line at 688 Hz, the frame after a thump at 336 Hz - "tune", and its
+        // last dash went with it; Farnsworth and 25 WPM FM IDs, an edge in
+        // every frame, read "tune" in plain keying)
+        int hold = 0, hold_k = -1;
+        for (int k = 0; k < NDB; k++) {
+            int h = 0;
+            if (line_[static_cast<size_t>(k)])
+                for (int j = std::max(0, k - NOTE_BINS); j <= std::min(NDB - 1, k + NOTE_BINS); j++) h = std::max(h, held_[static_cast<size_t>(j)]);
+            held_new_[static_cast<size_t>(k)] = line_[static_cast<size_t>(k)] ? h + 1 : 0;
+            if (held_new_[static_cast<size_t>(k)] > hold) { hold = held_new_[static_cast<size_t>(k)]; hold_k = k; }
+        }
+        held_.swap(held_new_);
+        if (c == 2 && !run_tune_ && hold >= NOTE_FRAMES) {
             run_tune_ = true;
-            if (fdebug()) std::fprintf(stderr, "TUNE ch%d run from %.2f (other pitch at %.2f) tone %.0f\n", serial_, run_a_ * TICK_S, fr.t0 * TICK_S, tone_);
+            if (fdebug()) std::fprintf(stderr, "TUNE ch%d run from %.2f (another pitch, %.0f Hz, held %d frames to %.2f) tone %.0f\n", serial_, run_a_ * TICK_S, hold_k * SBIN_HZ, hold, fr.t0 * TICK_S, tone_);
         }
         if (run_tune_) add_tune(run_a_, run_e_);
     }
@@ -2088,6 +2150,10 @@ private:
                 if (dbg) std::fprintf(stderr, "  %.0f one-sided: another carrier\n", c.f);
                 k.d = 0;
             }
+            if (k.d > 0 && tone_ > 0 && std::fabs(c.f - tone_) >= 30) {
+                const Keyed cur = keyed_at(tone_);
+                if (cur.d > 0 && agreement(cur, k) >= SAME_KEYING) note_same(c.f);
+            }
             if (k.d <= 0) {
                 // (a fail counts once the pitch's kept samples cover the window:
                 // an A2A fox at 33 dBHz failed thrice in its first 2.5 s and was
@@ -2243,7 +2309,7 @@ private:
     // the key observable just became valid (or a new tone): the last seconds
     // decided again with its levels (a transmission's first marks came before
     // the levels knew there was a signal)
-    void replay(int64_t from_tick, int64_t back = REPLAY_TICKS, int64_t mute = -1) {
+    void replay(int64_t from_tick, int64_t back = REPLAY_TICKS, int64_t mute = -1, int64_t quiet_from = -1) {
         if (last_d_ < 0) return;
         const int64_t from = std::max({from_tick, last_d_ - back, t_ - WIN_TICKS + 1, clean_until_ + 1, int64_t(0)});
         if (from > last_d_) return;
@@ -2252,7 +2318,12 @@ private:
         ms_.abort(ev);
         ms_.restart();
         ms_.mute_until(mute);
-        ms_.set_visible(from, hard_near());
+        // (from a tune's end - the floor - the observable saw the quiet
+        // between it and the ID's first mark: not a cut start. With the
+        // judge's runs held to notes the floor is the tune's last note; a
+        // 10 WPM ID 0.4 s after its tune was "cut" in its first transmission,
+        // its name waiting for the third - PicCon cells at 10 - 25 WPM)
+        ms_.set_visible(from, from == quiet_from ? 0 : hard_near());
         raw_ = deb_ = false;
         deb_n_ = 0;
         const int64_t to = last_d_;
@@ -2464,7 +2535,7 @@ private:
             // the tunes found before: a 3 WPM ID's first K went into a tune,
             // KK4DQ named in none of 4 transmissions instead of 2)
             if (!was_ok_) find_tunes();
-            replay(tstart_[src_], back, mute);
+            replay(tstart_[src_], back, mute, floor);
         }
         was_ok_ = ok_now;
     }
