@@ -1572,7 +1572,7 @@ private:
                 if (gnss::clock_group(meas_[i].sys) == g) idx.push_back(i);
             if (idx.size() >= 2) group_times(idx, mch, keep);
         }
-        system_times(keep);
+        system_times(keep, mch);
         std::vector<gnss::Meas> kept;
         for (size_t i = 0; i < meas_.size(); i++)
             if (keep[i]) kept.push_back(meas_[i]);
@@ -1625,17 +1625,27 @@ private:
     // us): a group more than 0.1 s from the one with the most satellites (GPS on
     // a tie) has one system's time wrong - faked, or misread - and is left out of
     // this fix; which one isn't known, so no satellite's time is dropped: it goes
-    // to the spoofing checks
-    void system_times(std::vector<char>& keep) {
+    // to the spoofing checks. A faked (or misread) system time moves all its
+    // satellites alike: only two or more off by the same (within SYSTIME_ALIKE_S: their
+    // ranges differ, up to ~55 ms between a GEO's and a MEO's; 1 ms took a -0.5 s Galileo
+    // spoofer's four satellites, 2-5 ms apart, for four misreads) say so.
+    // A satellite off on its own says nothing of its system - its own frame misread
+    // (a noise burst over B-CNAV1's subframe 1 left 2 of its 72 symbols: its CRC-less
+    // SOH put C30 1782 s off, C29 810 s): its time is dropped (its next frames give it
+    // again), no spoofing finding
+    static constexpr double SYSTIME_ALIKE_S = 0.1;
+    void system_times(std::vector<char>& keep, std::vector<gnss::Channel*>& mch) {
         std::array<int, gnss::NUM_CLK> n{};
         std::array<std::vector<double>, gnss::NUM_CLK> rel;
+        std::vector<double> rel_i(meas_.size(), 0.0);
         size_t anchor = meas_.size();
         for (size_t i = 0; i < meas_.size(); i++)
             if (keep[i]) {
                 if (anchor == meas_.size()) anchor = i;
                 const int g = gnss::clock_group(meas_[i].sys);
                 n[static_cast<size_t>(g)]++;
-                rel[static_cast<size_t>(g)].push_back(gnss::wrap_week(meas_[i].t_gps() - meas_[anchor].t_gps()));
+                rel_i[i] = gnss::wrap_week(meas_[i].t_gps() - meas_[anchor].t_gps());
+                rel[static_cast<size_t>(g)].push_back(rel_i[i]);
             }
         int ref = 0, groups = 0;
         for (int g = 0; g < gnss::NUM_CLK; g++) {
@@ -1648,6 +1658,19 @@ private:
             if (g == ref || !n[static_cast<size_t>(g)]) continue;
             const double off = gnss::median(rel[static_cast<size_t>(g)]) - tr;
             if (std::fabs(off) <= 0.1) continue;
+            int alike = 0;
+            for (double r : rel[static_cast<size_t>(g)]) alike += std::fabs(r - tr - off) <= SYSTIME_ALIKE_S;
+            if (alike < 2) {
+                for (size_t i = 0; i < meas_.size(); i++)
+                    if (keep[i] && gnss::clock_group(meas_[i].sys) == g && std::fabs(rel_i[i] - tr) > 0.1) {
+                        keep[i] = 0;
+                        if (mch[i]->nav) mch[i]->nav->drop_time();
+                        host.event(gnss::sat_name(meas_[i].key) + fmt(": transmit time %+.3f s off ", rel_i[i] - tr) +
+                                       gnss::clock_group_name(ref) + "'s, no other satellite of its system with it - left out until its next frames (its time misread?)",
+                                   30);
+                    }
+                continue;
+            }
             for (size_t i = 0; i < meas_.size(); i++)
                 if (keep[i] && gnss::clock_group(meas_[i].sys) == g) keep[i] = 0;
             const std::string txt = std::string(gnss::clock_group_name(g)) + fmt(" transmit times %+.3f s off ", off) +

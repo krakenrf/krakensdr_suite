@@ -5,6 +5,7 @@
 #include "signals.hpp"
 
 #include <algorithm>
+#include <random>
 #include <cmath>
 #include <cstdio>
 
@@ -25,7 +26,7 @@ constexpr double CHECK_HOLD_S = 15;    // a finding stays this long after it was
 // SBAS's message timing re-synced 0.4 s after a 0.8 s cut and the third loss came 1.3 s later
 // (the governor shedding, the L1 tap capture) - the finding counted for a second
 constexpr double JUMP_YOUNG_S = 2;
-bool jump_key(const std::string& k) { return k == "tjump" || k == "replay" || k == "clock" || k.rfind("m|sbas_cycle|", 0) == 0; }
+bool jump_key(const std::string& k) { return k == "tjump" || k == "tjump1" || k == "replay" || k == "clock" || k.rfind("m|sbas_cycle|", 0) == 0; }
 constexpr double SECOND_HOLD_S = 90;
 // the C/N0 drop on every satellite an interference without a line explains, plus this (dB): more
 // is something else - lost samples, the antenna (the Jamming verdict)
@@ -376,7 +377,7 @@ void Spoof::input_gap(double t, bool told, const std::vector<int>& coast_keys, d
     // what was found since that straddles it (a time jump: judged again at the next evaluation)
     for (auto it = checks_.begin(); it != checks_.end();)
         if (spoof_impl::straddles(it->first, it->second.last, t, told, !coast.empty(), pre) ||
-            ((it->first == "clock" || it->first == "replay" || it->first == "tjump") && it->second.last >= t - pre))
+            ((it->first == "clock" || it->first == "replay" || it->first == "tjump" || it->first == "tjump1") && it->second.last >= t - pre))
             it = checks_.erase(it);
         else ++it;
     for (auto it = hints_.begin(); it != hints_.end();)
@@ -439,6 +440,61 @@ static double tx_jump(const Channel* c) {
 // ... which tells the step only modulo 1 s (messages every second: a 0.8 s cut reads -0.2 s, a
 // 2.5 s one +-0.5 s; its time against GPS time jumps by whole seconds)
 static bool tx_jump_mod1(const Channel* c) { return c->sys() == Sys::SBAS && c->nav && std::fabs(c->nav->last_jump_s) < 1; }
+// two satellites' whole-second jumps the same step (a replay moves every satellite of a system alike;
+// B-CNAV1 / NavIC L1 / CNAV-2 frames are 18 s, LNAV subframes 6 s: whole steps, ms apart at most)
+constexpr double REPLAY_SAME_S = 0.002;
+// one system's satellites' whole-second jumps (key, step): a replay's step = the most of them within
+// REPLAY_SAME_S of one another, two at least
+static bool replay_step(const std::vector<std::pair<int, double>>& v, double* step) {
+    size_t best = 0, at = 0;
+    for (size_t i = 0; i < v.size(); i++) {
+        size_t k = 0;
+        for (const auto& o : v) k += std::fabs(o.second - v[i].second) <= REPLAY_SAME_S;
+        if (k > best) best = k, at = i;
+    }
+    if (best < 2) return false;
+    *step = v[at].second;
+    return true;
+}
+// randomized: a replay (2..12 satellites by one step of 1..7200 s, +-0.5 ms each, among others'
+// own jumps) is found with its step; lone jumps (1..6 satellites, each its own step - a misread
+// SOH / TOI moves a satellite by 18 s x a wrong count: steps 18 s apart at least) never
+static bool replay_selftest(std::string* why) {
+    uint64_t z = 0x853C49E6748FEA9Bull;
+    auto u = [&z]() {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        return static_cast<double>(z >> 11) / 9007199254740992.0;
+    };
+    int bad = 0;
+    for (int i = 0; i < 20000; i++) {
+        std::vector<std::pair<int, double>> v;
+        const bool rep = i % 2 == 0;
+        const double st = (u() < 0.5 ? -1 : 1) * (1 + u() * 7199);
+        const int nl = static_cast<int>(u() * (rep ? 3 : 6)) + (rep ? 0 : 1);
+        std::vector<double> used;
+        for (int k = 0; k < nl; k++) {
+            double j;
+            do j = (u() < 0.5 ? -1 : 1) * 18.0 * (1 + static_cast<int>(u() * 400));
+            while (std::any_of(used.begin(), used.end(), [j](double o) { return std::fabs(o - j) < 18; }) || (rep && std::fabs(j - st) < 18));
+            used.push_back(j);
+            v.push_back({k, j});
+        }
+        if (rep)
+            for (int k = 0, n = 2 + static_cast<int>(u() * 11); k < n; k++) v.push_back({100 + k, st + (u() - 0.5) * 1e-3});
+        std::shuffle(v.begin(), v.end(), std::mt19937(static_cast<unsigned>(i)));
+        double got = NAN;
+        const bool f = replay_step(v, &got);
+        bad += rep ? !(f && std::fabs(got - st) <= 1e-3) : f;
+    }
+    if (bad) {
+        *why = "the replay step rule: " + std::to_string(bad) + " of 20000 wrong";
+        return false;
+    }
+    *why = "the replay step rule: 20000 randomized sets (replays among lone jumps, lone jumps alone)";
+    return true;
+}
 // the coast through a TOLD gap may slip a channel by whole code periods (its symbol clock runs on
 // by epochs): a jump of at most this, decoded within its frame's period after the gap, is that
 constexpr double TOLD_SLIP_S = 0.0105;
@@ -1238,22 +1294,36 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     }
     // 6. transmit-time jumps, receiver clock jumps. A jump of whole seconds is
     // the whole signal starting over in time - a replayed (meaconing) signal,
-    // or a recording looping: one finding, however many satellites show it
+    // or a recording looping: one finding, however many satellites show it. It
+    // moves every satellite of the system alike, so it is that only when two or
+    // more of them jumped by the same step (REPLAY_SAME_S): one satellite alone,
+    // or two by different steps, read their own frames wrong (the key-window
+    // capture: C29 -810 s and C30 -1782 s after a noise burst over their
+    // subframe 1) - a weight-1 sign each, the time its decoder holds out of the fix
     {
-        std::string names, big, scale = "GPS";
+        std::string names, big, scale = "GPS", lone;
         int n = 0;
+        // (its own system's time: BeiDou's satellites say BDT; QZSS / SBAS GPS time)
+        std::map<std::string, std::vector<std::pair<int, double>>> bigj;
         for (const auto& [p, c] : live)
             if (c->nav && sats_[p].time_jumps > 0 && t - c->nav->last_frame_t < 60) {
                 if (std::fabs(c->nav->last_jump_s) >= 1) {
-                    big = fmt("%+.1f s", c->nav->last_jump_s);
-                    // (its own system's time: BeiDou's satellites say BDT)
                     const Sys s = sat_sys(p);
-                    scale = s == Sys::QZSS || s == Sys::SBAS ? "GPS" : sys_name(s);
+                    bigj[s == Sys::QZSS || s == Sys::SBAS ? "GPS" : sys_name(s)].push_back({p, c->nav->last_jump_s});
                     continue;
                 }
                 names += (names.empty() ? "" : ", ") + sat_name(p) + fmt(" (%+.3f s)", c->nav->last_jump_s);
                 n++;
             }
+        for (const auto& [sc, v] : bigj) {
+            double step;
+            if (replay_step(v, &step)) {
+                big = fmt("%+.1f s", step);
+                scale = sc;
+            } else {
+                for (const auto& [p, j] : v) lone += (lone.empty() ? "" : ", ") + sat_name(p) + fmt(" %+.1f s", j);
+            }
+        }
         const bool clk = clk_jump_t_ >= 0 && t - clk_jump_t_ < 30 && !reanchor(clk_jump_t_, clk_jump_);
         if (clk && std::fabs(clk_jump_) >= 1) {
             big = fmt("%+.1f s", clk_jump_);
@@ -1263,6 +1333,8 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
             flag("replay", 2, scale + " time jumped " + big +
                                   " - the signal starts over in time: replayed (meaconing), or a recording looping");
         if (n) flag("tjump", 2, "transmit time jumped while tracked: " + names);
+        if (!lone.empty() && big.empty())
+            flag("tjump1", 1, "transmit time jumped " + lone + ", no other satellite of its system by that step - its frame misread, or one signal faked");
         if (clk && std::fabs(clk_jump_) < 1)
             flag("clock", 2, fmt("the receiver's GPS time jumped %+.1f us between fixes", clk_jump_ * 1e6));
         if (drift_jump_t_ >= 0 && t - drift_jump_t_ < 30 && !straddled("drift", drift_jump_t_))
@@ -1763,6 +1835,7 @@ bool gaps_selftest(std::string* why) {
     return bad == 0;
 }
 const SelftestReg st_spoof_gaps("spoof_gaps", gaps_selftest);
+const SelftestReg st_spoof_replay("spoof_replay", replay_selftest);
 
 }  // namespace spoof_impl
 }  // namespace
