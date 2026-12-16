@@ -27312,7 +27312,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // worker (its text is copied there), so it uses nothing outside itself ---
   function offCellsLib() {
     const LAT = 85.0511287798066, OVER = {};
-    const my = la => { const s = Math.sin(Math.max(-LAT, Math.min(LAT, la)) * Math.PI / 180); return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI); };
+    const my = la => { const s = Math.sin(Math.max(-LAT, Math.min(LAT, la)) * Math.PI / 180); return Math.max(0, Math.min(1, 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI))); };
     const nm = l => (l > 180 || l < -180) ? ((l + 180) % 360 + 360) % 360 - 180 : l;
     // rings ([[lon, lat], ...] each; outer rings only) -> segments in normalised Web Mercator
     // (x 0..1 west to east, y 0..1 north to south). Walking a ring, each next longitude is the one
@@ -27364,15 +27364,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       return {S: Float64Array.from(S), R: Int32Array.from(R), nr, B, NB, all, par: new Uint8Array(nr)};
     }
     // the segment (i) meets the OPEN square (x0, x1) x (y0, y1): the projections overlap on x, on y
-    // and on the segment's normal (a tile that only shares a side or a corner with the outline is not touched)
-    function hit(S, i, x0, y0, x1, y1) {
+    // and on the segment's normal (a tile that only shares a side or a corner with the outline is not
+    // touched). cl: the closed square instead (an outline with no inside at all: see pick)
+    function hit(S, i, x0, y0, x1, y1, cl) {
       const ax = S[i], ay = S[i + 1], bx = S[i + 2], by = S[i + 3];
-      if (Math.max(ax, bx) <= x0 || Math.min(ax, bx) >= x1 || Math.max(ay, by) <= y0 || Math.min(ay, by) >= y1) return false;
+      if (cl) {
+        if (Math.max(ax, bx) < x0 || Math.min(ax, bx) > x1 || Math.max(ay, by) < y0 || Math.min(ay, by) > y1) return false;
+      } else if (Math.max(ax, bx) <= x0 || Math.min(ax, bx) >= x1 || Math.max(ay, by) <= y0 || Math.min(ay, by) >= y1) return false;
       const dx = bx - ax, dy = by - ay;
       if (dx === 0 && dy === 0) return true;
       const c1 = dx * (y0 - ay) - dy * (x0 - ax), c2 = dx * (y0 - ay) - dy * (x1 - ax);
       const c3 = dx * (y1 - ay) - dy * (x0 - ax), c4 = dx * (y1 - ay) - dy * (x1 - ax);
-      return Math.max(c1, c2, c3, c4) > 0 && Math.min(c1, c2, c3, c4) < 0;
+      return cl ? Math.max(c1, c2, c3, c4) >= 0 && Math.min(c1, c2, c3, c4) <= 0 : Math.max(c1, c2, c3, c4) > 0 && Math.min(c1, c2, c3, c4) < 0;
     }
     // inside any ring (even-odd per ring)
     function pip(pr, px, py) {
@@ -27396,7 +27399,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const S = pr.S, out = [];
       function rec(l, x, y, list) {
         const s = 1 / Math.pow(2, l), x0 = x * s, y0 = y * s, x1 = x0 + s, y1 = y0 + s, mine = [];
-        for (const i of list) if (hit(S, i, x0, y0, x1, y1)) mine.push(i);
+        for (const i of list) if (hit(S, i, x0, y0, x1, y1, pr.cl)) mine.push(i);
         if (!mine.length) return pip(pr, x0 + s / 2, y0 + s / 2) ? 1 : 0;
         if (l === c) return 1;
         const r = [rec(l + 1, 2 * x, 2 * y, mine), rec(l + 1, 2 * x + 1, 2 * y, mine), rec(l + 1, 2 * x, 2 * y + 1, mine), rec(l + 1, 2 * x + 1, 2 * y + 1, mine)];
@@ -27410,16 +27413,24 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       return out.sort((a, b) => a[0] - b[0] || a[2] - b[2] || a[1] - b[1]);
     }
     // the cells of an outline for detail z: at the largest c <= z whose merged cells are at most max
-    function from(rings, z, max) {
+    // -> {c, cells} (cells [] when the outline covers no tile; null when none fits - max < 1)
+    function pick(rings, z, max) {
       const pr = prep(rings);
-      if (!pr.all.length) return [];
-      for (let c = z; c >= 0; c--) { const r = at(pr, c, max); if (r) return r; }
+      if (!pr.all.length) return {c: z, cells: []};
+      flat(pr, z);
+      for (let c = z; c >= 0; c--) { const r = at(pr, c, max); if (r) return {c, cells: r}; }
       return null;
     }
-    return {prep, at, from};
+    // an outline that meets no tile's open square (it has no inside: all of it beyond the Web
+    // Mercator limit, cut onto the map's top or bottom edge, or a line along tile sides): the tiles
+    // its points touch count instead (a tie either way in the contract's terms), so it still gives an area
+    function flat(pr, z) { const t = pr.cl ? null : at(pr, z, 1); if (t && !t.length) pr.cl = true; }
+    return {prep, at, pick, flat};
   }
-  // the pure function main's checker calls: rings, the deepest zoom, max_cells -> [[c, x, y], ...]
-  function offCellsFrom(rings, z, max) { return offCellsLib().from(rings, z, max); }
+  // the pure function of contract 9.8: rings ([[lon, lat], ...] each), the deepest zoom, max_cells ->
+  // the cells [[c, x, y], ...] (offCellsPick: with the zoom c they were made at)
+  function offCellsPick(rings, z, max) { return offCellsLib().pick(rings, z, max); }
+  function offCellsFrom(rings, z, max) { const r = offCellsLib().pick(rings, z, max); return r ? r.cells : null; }
 
   // --- an area's tiles by level, as rectangles (contract 9.3 / section 2: integers only) ---
   // [x0, x1, y0, y1] inclusive, disjoint; a cells area: a cell's tiles at L >= c, its ancestor at L < c (once)
@@ -27597,6 +27608,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       },
       async cells(m) {
         const lib = offCellsLib(), pr = lib.prep(m.rings), out = [];
+        if (pr.all.length) lib.flat(pr, m.z);
         for (let c = 0; c <= m.z; c++) out.push(pr.all.length ? lib.at(pr, c, m.max) : []);
         return {byC: out};
       },
@@ -28172,13 +28184,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         offEnd(r, 'stopped', 'The receiver sent an area this page can\'t read'); return null;
       }
       const st = res ? res.status : 0;
-      if (await ovRxFail(r, g, st, res, k)) continue;
+      const f = await ovRxFail(r, g, st, res, k);
+      if (f === 2) k--;
+      if (f) continue;
       return null;
     }
   }
-  // a receiver answer that is not a success: true = ask again (after a wait)
+  // a receiver answer that is not a success: true = ask again (after a wait); 2 = again, not counted
+  // as a failure (503: the receiver is busy - it takes at most 3 batches at a time - and asks to wait)
   async function ovRxFail(r, g, st, res, k) {
     if (!offLive(r, g)) return false;
+    if (st === 503 && (r.busy = (r.busy || 0) + 1) <= 300) {
+      const ra = res ? offRetryAfter(res) : null;
+      await offSleep(r, Math.min(30000, Math.max(250, ra !== null ? ra : 1000)));
+      return offLive(r, g) ? 2 : false;
+    }
     if (st === 409) { offEnd(r, 'paused', 'Another page is saving this map right now (one page at a time) - Resume once it is done'); return false; }
     if (st === 404) { offEnd(r, 'stopped', 'This saved area is gone (deleted?)'); return false; }
     if (st === 401) { offEnd(r, 'paused', OFF_TOKEN_WHY); askForToken(); return false; }
@@ -28204,14 +28224,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (j && typeof j.bits === 'string') {
         let b = null;
         try { b = Uint8Array.from(atob(j.bits), ch => ch.charCodeAt(0)); } catch (e) {}
-        if (b && b.length === 8192) { r.total = offI(j.total) || r.total; r.done = Math.max(r.done, offI(j.done)); return {n: offI(j.n), bits: b}; }
+        if (b && b.length === 8192) { r.busy = 0; r.total = offI(j.total) || r.total; r.done = Math.max(r.done, offI(j.done)); return {n: offI(j.n), bits: b}; }
       }
-      if (await ovRxFail(r, g, res ? (res.ok ? 0 : res.status) : 0, res, k)) continue;
+      const f = await ovRxFail(r, g, res ? (res.ok ? 0 : res.status) : 0, res, k);
+      if (f === 2) k--;
+      if (f) continue;
       return null;
     }
   }
   // the batch being filled, and the post in flight (at most one): records z, x, y, len (big-endian), bytes
-  function ovBatchNew() { return {parts: [], n: 0, bytes: 0, tiles: 0}; }
+  function ovBatchNew() { return {parts: [], n: 0, bytes: 0, t0: Date.now()}; }
   function ovAddRec(r, z, x, y, u8) {
     const h = new Uint8Array(13), dv = new DataView(h.buffer);
     h[0] = z; dv.setUint32(1, x); dv.setUint32(5, y); dv.setUint32(9, u8 ? u8.length : 0);
@@ -28219,11 +28241,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (u8) r.batch.parts.push(u8);
     r.batch.n++; r.batch.bytes += 13 + (u8 ? u8.length : 0);
   }
-  // room for a record of len bytes: posts the batch first when it is full (waits for the post before
-  // it: one in flight, one filling)
+  // room for a record of len bytes: posts the batch first when it is full, or older than 5 s (the
+  // progress, and what a reload loses), waiting for the post before it: one in flight, one filling
   async function ovRoom(r, g, len) {
     const max = Math.min(16777216, offI(offState && offState.max_batch_bytes) || 16777216);
-    if (r.batch.n < OV_BATCH_N && r.batch.bytes + 13 + len <= max) return offLive(r, g);
+    if (r.batch.n < OV_BATCH_N && r.batch.bytes + 13 + len <= max && !(r.batch.n && Date.now() - r.batch.t0 > 5000 && !r.post)) return offLive(r, g);
     return ovFlush(r, g);
   }
   async function ovFlush(r, g) {
@@ -28244,8 +28266,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       offMine.set(r.id, Date.now());
       try { res = await fetch('maptiles_batch/' + encodeURIComponent(r.id) + '?area=' + r.area + '&who=' + offWho(), {method: 'POST', cache: 'no-store', headers: offHdr({'Content-Type': 'application/octet-stream'}), body}); }
       catch (e) { res = null; }
-      if (res && res.ok) { r.done = Math.min(r.total || Infinity, r.done + b.n); offRenderSoon(); return; }
-      if (!(await ovRxFail(r, g, res ? res.status : 0, res, k))) return;
+      if (res && res.ok) { r.busy = 0; r.done = Math.min(r.total || Infinity, r.done + b.n); offRenderSoon(); return; }
+      const f = await ovRxFail(r, g, res ? res.status : 0, res, k);
+      if (f === 2) k--;
+      if (!f) return;
     }
   }
   // the run (from offGo); a fault in it pauses the run with what went wrong
