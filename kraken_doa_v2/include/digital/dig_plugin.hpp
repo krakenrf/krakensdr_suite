@@ -52,7 +52,7 @@ struct PluginInfo {
     // kp::Info::lock_vfo_opt "key=value": the lock_vfo lock (with the whole 2.4 MHz) only while
     // the option key (one of the plugin's own) has that value on the VFO; "" = none. holds_vfo()
     std::string lock_opt_key, lock_opt_val;
-    bool voice = false;           // decodes voice (kp::Info::voice): the panel offers Listen
+    bool voice = false;           // decodes voice (kp::Info::voice): played with Demod Digital
     bool messages = false;        // sends text messages (kp::Info::messages): incident addresses
     bool talkers = false;         // reports who transmits (kp::Info::talkers): DoA per talker
     bool multichannel = false;    // takes every antenna of a coherent array (kp::Info::multichannel)
