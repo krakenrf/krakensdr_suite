@@ -5810,11 +5810,12 @@ frequencies are met, the same frequency the same tint while the page is open), i
 (dim: recorded, nothing heard), a stretch narrower than a column (the receiver's merged `k` block - a trunk
 follower) grey. Not known is HATCHED, never dark: a `--` column, a column before `from` (a cut), anything outside the
 answer's own span. The frequency is written on each block wide enough (at least the label + 8 px). The selected
-lane is outlined and has the waveform strip right ABOVE it (2026-12-15; the 4 px audio line under it before - the
-bearing audio's own drawing, bearing-audio.md section 8 *The waveform strip*). The layout (`bhLnLay`): from the lanes'
-top down the rows in order, the strip (`baWaveH`: 22 px small, 36 maximised, 16 on the phone and in a low window)
-placed in front of the selected row (`wy`, `wh`), then that row, its sub-lanes and their "N more" row, then the other
-rows, then the ruler; the plot gives up the strip's height (`free` counts it), `bhGeom` returns it as `R.ay` / `R.aw`
+lane is marked (2026-12-16, below: a filled accent tag behind its name, an accent bar and a frame) and the waveform
+strip shows its audio (bearing-audio.md section 8 *The waveform strip*). The layout (`bhLnLay`; 2026-12-16, *The
+look*): from the lanes' top down the strip (`baWaveH`: 26 px small, 40 maximised, 16 on the phone and in a low window;
+`wy` 0, `wh`) - right under the graph, above ALL the rows, whichever is selected -, then the rows in order, the
+selected row's sub-lanes and their "N more" row right under it, then the ruler (until 2026-12-16 the strip sat in front
+of the selected row and moved with the selection); the plot gives up the strip's height (`free` counts it), `bhGeom` returns it as `R.ay` / `R.aw`
 (turned: `ax0`, `aw`), `bhLnRowAt` takes the strip as the selected row's (press, drag, hover, Shift + drag the same as
 on the row). Measured with sub-lanes, a range and a pick, nothing overlapping: 1366 x 768 and 1600 x 1000 small (plot
 0-50, strip 52-74, D0 75-87, a sub-lane, D1, ruler 114), 1600 x 1000 maximised (plot 0-464, strip 466-502, D0 503-523,
@@ -6402,7 +6403,8 @@ the lanes' answer and the graph's live tail, its strip plain there.
   less `BH_LT_LAG`, 3 s). The selected lane's row and the strip's colour (`bhBcSelAt`) take the graph's rows and the live
   tail from `fin` on, not from the answer's end.
 - **F-A.** `bhLnTailAsk` (a 250 ms tick) asks only the TAIL in LIVE: from the first column the page does not have final
-  (the answer's or the tail's `fin`) to the present. It asks at most every `bhLnTailEvery()` - `BH_LN_TAIL` (5 s), or one
+  (the answer's or the tail's `fin`) to the present. It asks at most every `bhLnTailEvery()` - clamp(span / 40,
+  `BH_LN_TAIL_MIN` 1 s, `BH_LN_TAIL` 5 s) since 2026-12-16 (30 s: 1 s, 2 min: 3 s, 200 s and wider 5 s), or one
   column of the lanes' answer when that is wider (a 24 h view: ~200 s; the stale rule's allowance follows it) - and
   never within that of a NEW view's question (`bhLnAsk` restarts its clock: `bhLn.tat`; `bhLnSameView`: the end or
   following the present, the span, the plot's width (the layout), the bearings asked with it (`pkQ`), Hide silence and its join gap, the graph's subject - a re-ask of the same view,
@@ -10352,3 +10354,83 @@ tail) + tl-silence-s3 (3446f0b7, docs), and on the merged page:
   fake now bins a second by its middle, as the receiver (`col_sec`), and asks a segment finer than the second a column
   a second, repeated (`src_row`); the colour oracles (`t_pkb`, `t_bcsil`, ud's `LANE_READ`) expect the new strength.
   ud `t_off`'s "#bh-hist identical to the base page" now differs by design: the plain look's beat is gone too.
+
+### The look: the strip in one place, 30 s, the selection, the refused audio request (2026-12-16; work order TL2_LOOK)
+
+The user: "The waveform image looks like it's always clipped, it basically looks like a solid bar. 2) Let us zoom in
+further that 2 min, maybe down to 30s. 3) Keep the audio bar in the same spot always, and make the decimator selection
+a little more obvious looking." The waveform's drawing (the mean on a linear scale, the receiver's `avg`) is in
+bearing-audio.md (section 3 *The envelope*, section 4, section 8 *The waveform strip*).
+
+- **30 s** (`BH_MIN_SPAN` 120 -> 30): every way a span is set reaches it - a "30 s" preset first in `#bh-zooms`, the
+  wheel and the pinch (both clamp to `BH_MIN_SPAN`), `bhViewSet`, and the saved view (`kraken_bh`'s span was read
+  with a 120 s floor of its own: now `BH_MIN_SPAN`). The timeline has no zoom keys (the menu, the wheel, the pinch, the
+  overview's keys). `bhSpanName` says "30 s" / "90 s". A replay / a file view keeps its own limits (`bhRvSet`).
+  Every question the timeline sends at 30 s is one the receiver takes (its parsers take spans from 1 s): `BRG_HIST_Q`,
+  `_LANES` (uniform, at least 16 columns - `bhLnColsOf`; with `P<f>`), `_IDT`, `_RUNS`, `BRG_AUD_ENV` uniform and
+  segmented - no receiver minimum moved; yesterday's receiver (06ad8efa) answers the same questions at 30 s too.
+- **The lanes' columns at 30 s**: with rows of a second and fewer seconds than plot pixels the lanes are asked a column
+  EXACTLY a second (`bhLnColsOf`: the seconds of [floor(t0), ceil(t1)) - 31 while following a 30 s view). They were
+  asked `ceil(span)` columns over that, 31 s in 30 columns of 1.033 s: drifting against the seconds, a heard second's
+  colour up to a column late at the view's right (15 px at 30 s docked). Not changed: with the store's rows every 5 or
+  10 s (`LOG_INTERVAL`) the lanes' columns are not on the rows' grid (16 columns over 31 s, or 24 over 121 s) - a
+  lane row's colour edge can fall inside a row, at 120 s as before (t_rows: 4 of 281 / 18 of 131 rows at 120 s, 12
+  of 53 / 2 of 20 at 30 s); the graph's rows are on the grid at every interval.
+- **LIVE at 30 s** (`bhTickStep`): a step a device pixel up to 10 a second as before; a faster view steps about
+  `BH_TICK_PX` (3) device pixels, at most `BH_TICK_MAX` (20) a second, never under 10 a second (docked 1600 x 1000:
+  15.5 px a second, 10 steps of 1.55 px). The lanes' tail every clamp(span / 40, 1 s, 5 s) (above, F-A).
+- **The strip in one place** (`bhLnLay`, `bhLnRowAt`, `bhGeom`): right under the graph, above ALL the rows, whichever
+  row is selected and however many rows / sub-rows there are; its label "Audio D1" (two lines or the name alone as
+  the room allows; bearing-audio.md section 8). The rows keep their order; a replay / a file's well stays under its
+  row. A press, a drag, a hover on the strip act on the selected row, as before.
+- **The selection** (the lane names in `bhLnDraw`; `BH_LN_SELBAR`): the selected row's name bold in a filled accent tag
+  (`--ac-d` behind `--t0`), a 3 px `--ac-l` bar at the row's left edge in the gutter, a 1 px `--ac-l` frame in the gaps
+  around the row (the light blue `BH_LIVE_COL` outline before); the other names a step dimmer (`--t5`; a lane not
+  recording `--l5` as before). The rows' data is never dimmed or recoloured. `bhLn.selMk`: what was drawn (tests).
+  The page has no light theme (drive mode's "Day" look does not show the timeline); `tools/theme_palette.py --check`
+  OK.
+- **The audio request refused by the browser** (`baFetch`, `baNetWhy`, `baDownload`, `bhReplay`): a `bearing_audio`
+  (or export) fetch failing as a network error - a `TypeError`, not our timeout or abort, not an HTTP status - while
+  the page's WebSocket is open is the browser refusing a NEW secure connection to the receiver (the user's console:
+  `net::ERR_CERT_AUTHORITY_INVALID` on `bearing_audio` while the page and its socket worked): the replay status says
+  so and to install the receiver's certificate (Setup Settings → Certificate → Download CA certificate, then Install
+  on a device) and reload, instead of "Failed to fetch". Asked again after 5 s, doubling to `BA_CERT_RE` (30 s) while
+  it keeps being refused (before: 1 s doubling to 8 s); with the socket closed it is "the receiver did not answer" as
+  before. The Download and the DoA log's export say the same.
+
+How it was tested (TEST builds `kdui_new` / `kdui_old` = 06ad8efa, scratch `ui/`, the fake heimdall's FM scene with
+three VFOs recording, a copy of the user's store; headless Chromium, `--mute-audio`; load 15 - 70 from other jobs):
+
+- **The strip in one place, the selection** (`t_layout.py`, LIVE 10 min, D0 - D2, real clicks): the strip's y the
+  same for every selected row without and with sub-rows (stubbed `bhIdSubIds`), the rows in list order, a click on a
+  row selects it and one on the strip or the graph keeps the selection, the marks in the canvas' pixels (`--ac-l` bar
+  and frame, `--ac-d` tag) on the selected row only: the base page 22 of 27 (the strip moved with the selection: y 61
+  / 82 / 103; no bar, no tag), this page 27 / 27. Pictures docked, maximised and at phone width (390 x 844 ratio 3),
+  with 1, 3 and 12 VFOs, sub-rows and Hide silence.
+- **30 s, the rows** (`t_rows.py`, maximised, PAST over the newest 30 s, the peak line off, the store's rows every 1, 5
+  and 10 s by `LOG_INTERVAL`): within each store row's pixels one colour on the graph at 7 heights and on every lane
+  row - the graph 353 / 59 / 20 rows, none wrong at any interval; the lane rows at 1 s none wrong once the lanes were
+  asked a second a column (above); at 5 / 10 s the lanes' columns off the rows' grid as at 120 s (above). The ruler's
+  faint tick lines are at the page clock's whole seconds (the receiver's less `bhClockOff`, here -0.36 s): at 30 s a
+  tick line lies ~5 px inside the second it names - by design (the labels are the page's time), more visible at 30 s.
+- **Every question at 30 s answered** (`t_q30.py`, LIVE and PAST, Hide silence off and on: the page's questions and
+  the socket's answers by kind; `t_rx30.py`: BRG_HIST_Q uniform / with a frame / segmented, BRG_HIST_IDT uniform and
+  segmented, BRG_HIST_ACT, 30 s, on the socket): all answered, none refused, on this receiver and on 06ad8efa's.
+- **LIVE at 30 s** (`t_live.py`, docked 1600 x 1000, three VFOs recording, 20 s a view, 30 s and 10 min in turn three
+  times; the machine at load 33 - 52): 10 steps a second of 1.55 device px (15.5 px a second); questions 1.8 - 2.8 a
+  second at 30 s (at most 3), 1.1 - 1.55 at 10 min (Hide silence 1.35 - 1.9; the base page on the same scene 1.15 -
+  1.35, Hide silence 1.1 - 1.25 - the tail at 10 min is every 5 s on both; the difference is Hide silence's re-ask of
+  the whole view when a new heard stretch changes the axis' shape, which follows the scene's keying, 2 in 30 s in one
+  sample); an unselected row's newest data at most
+  1.0 - 2.5 s behind the present at 30 s (the tail's end sampled every 250 ms, + the store's ~1 s; the bound 3 s),
+  3.0 - 3.4 s at 2 min (5 s), 4.8 - 6.0 s at 10 min (7 s), 4.5 - 6.8 s at 1 h (the tail every column, 7.7 s). The
+  main thread's busy share (CDP `TaskDuration`) at 30 s against 10 min: +4.0 / +2.7 points median in the last run
+  (off / Hide silence), but +7 / +6 over the earlier runs, every pair between -11 and +20 - the load moves it more
+  than the view does; the page's own drawing (`bhDraw` timed) 21 - 34 ms a second at 30 s against 9 - 19 at 10 min
+  (+1.0 to +2.1 points: 14 draws a second against 5). Not settled on this machine.
+- **The refused request** (`t_cert.py`: Chromium fails every `bearing_audio` request as a network error -
+  `Fetch.failRequest`, ConnectionRefused - while the page and its socket work; PAST, playing over recorded audio, 40
+  s): the base page 0 of 6 ("the receiver did not answer", 7 requests at 0, 1, 3, 7, 15, 23, 32 s); this page 6 / 6
+  (the status, the transport's line and the Download say the browser refused the connection and to install the
+  certificate; 4 requests at 0, 5, 15, 35 s). The status line read with the output's own fault (`baCk`: a muted
+  headless output stalls, and that is said first) set aside.

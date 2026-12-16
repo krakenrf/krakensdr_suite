@@ -179,8 +179,11 @@ waveform (section 8, *The waveform strip*) without fetching or decoding audio.
   (`BRG_AUD_DELETE`, `BRG_HIST_DELETE`, the limit), counted in the file's
   size, survives a restart.
 - **The coarse level** for long views: `env_min(track, m, lv)` - per track and
-  minute (m = epoch minute) 60 bytes, the max code of the packets starting in
-  each second (1: a chunk there without an envelope, 0: none) - and
+  minute (m = epoch minute) a row of 180 bytes (format 2, 2026-12-16): 60
+  bytes the max code of the packets starting in each second (1: a chunk there
+  without an envelope, 0: none), 60 bytes how many of them have a level (0 -
+  50), 60 bytes their MEAN as a code (code -> dBFS -> linear amplitude,
+  averaged, back to a code with `env_code`'s rounding; 0 where none) - and
   `env_dirty(track, m)`, the minutes whose `env_min` row is not made yet.
   Triggers on `chunks` (insert, delete, update) put both minutes a chunk
   touches into `env_dirty` - so the cache stays right whatever writes the
@@ -214,6 +217,38 @@ waveform (section 8, *The waveform strip*) without fetching or decoding audio.
   its backlog, logged); a build without it, or without the envelope at all
   (804a3c4a, 29a372d0), keeps the index up like any other - `meta env` stays
   `1`.
+- **The mean level (`meta env = 2`, 2026-12-16)**: the rows of format 1 (60
+  bytes, the max only) are made again with their mean - a cache format
+  change, `meta env` 1 -> 2. The first open by this build marks NOTHING: it
+  finds the tracks with rows (`SELECT MIN(track) ... WHERE track > ?`, a
+  step a track) and writes `meta env_up` = one cursor per track
+  (`track:bound,...`, every bound past the newest minute) with `env = 2`, in
+  one short transaction (0 ms on the user's store and on the 30-day store).
+  The writer, after its dirty minutes each pass, takes the track whose cursor
+  is newest, reads up to 64 rows under it (`m < bound ORDER BY m DESC`),
+  makes again from the chunks those of format 1 that are not dirty (a dirty
+  one is made by the dirty pass anyway) and moves the cursor - within the
+  same 15 ms / 400 rows budget as the dirty pass, in its own transaction,
+  the cursors written in it (a restart goes on where it stopped). When every
+  cursor is through, `env_up` goes and the log says how long it took.
+  Meanwhile an answer reads a format-1 row's max as before (`lvl` unchanged)
+  and makes its mean from the chunks within the 240 minutes a question may
+  make (`ENV_LIVE_MAX`, shared with the dirty minutes); beyond that the
+  column's `avg` is `--` and `ok` false - asked again. An older build reads
+  the first 60 bytes of a row: a format-2 file still works with it (its own
+  rows are format 1 again, and this build makes them again only if `meta env`
+  says 1 - an older build leaves it at 2, so its minutes show the mean as
+  `--` until they are made dirty; acceptable: an older build writing into
+  the file is a downgrade). Measured (x86 dev machine, load 15 - 70 from
+  other jobs): the user's store (1026 minutes) 1 - 3 s; the 30-day 8-track
+  store (345 600 minutes) 182 s, with the fake heimdall's three VFOs
+  recording all through it (see *The mean level: how it was tested*). Size:
+  `env_min` 21 -> 62 MB of payload on the 30-day store (a row 60 -> 180
+  bytes; 29 -> 116 MB of pages, the B-tree's splits as the rows grow in
+  place), the file 175 -> 262 MB - about 12 kB per hour and track (was 4 kB)
+  on a real store, where a minute with audio has far more than its row in
+  Opus. A store indexed from scratch makes format-2 rows directly (`meta env =
+  2`).
 - **Audio recorded before this change** keeps "level not kept" (`01`): its
   level is not backfilled. What it would take: the writer decoding stored
   Opus (a decoder per chunk; 3000 packets, a minute of audio, decode in
@@ -233,7 +268,7 @@ waveform (section 8, *The waveform strip*) without fetching or decoding audio.
   bytes, the triggers and the minute rows), the process 159 ms/s (163).
   Size: 180 kB per hour of audio for the envelope (2.4 % of the Opus at
   7.5 MB/h) plus about 4 kB per hour and track for `env_min` (a 60-byte row
-  a minute). The 30-day store: 29.4 MB without, 33.7 MB with the envelope and
+  a minute; 12 kB with the mean's 180-byte row, 2026-12-16). The 30-day store: 29.4 MB without, 33.7 MB with the envelope and
   its minutes.
 - **Bytes written** (2026-12-15, a review found it): the writes are what
   wear an SD card, and the first build of the envelope (cbf2ff49) wrote its
@@ -282,12 +317,13 @@ receiver has this feature (a page hides every audio control without it):
            "newest": <epoch s of the newest audio, 0 = none>,
            "rec": [<vfo ids being recorded right now>],
            "dropped": <chunks dropped since start>, "err": "",
-           "final": <epoch ms>, "env": 2 }
+           "final": <epoch ms>, "env": 3 }
 ```
 
 `env` (2026-12-15): the receiver keeps the envelope and answers
 `BRG_AUD_ENV` (below); `2` (the segmented time axis): it also takes the
-segment list. Absent: an older receiver - a page draws only where
+segment list; `3` (2026-12-16): its answers carry `avg`, the columns' mean
+level, beside `lvl`. Absent: an older receiver - a page draws only where
 audio was recorded (from `BRG_AUD_Q`). The members before it are unchanged,
 byte for byte (shown in section 8, *The waveform: how it was tested*).
 
@@ -324,7 +360,8 @@ Per page (transport level, answered to that socket only, like `BRG_HIST_Q`):
 
 ```
 {"brg_aud_env":{"req":<req>,"h":"<subject>","t0":<t0_ms>,"t1":<t1_ms>,"cols":<cols>,
-                "res":20|1000,"final":<ms>,"lvl":"<2 x cols characters>","ok":true|false,"ms":<ms>}}
+                "res":20|1000,"final":<ms>,"lvl":"<2 x cols characters>","avg":"<2 x cols characters>",
+                "ok":true|false,"ms":<ms>}}
 ```
 
 - `subject`: a track (1 - 4294967295), or a lane `L<vfo>` (0 - 999): each
@@ -339,6 +376,17 @@ Per page (transport level, answered to that socket only, like `BRG_HIST_Q`):
   column's peak (the scale above: -60 .. 0 dBFS). A column takes the highest
   of what it covers (a level over 01 over 00; `--` only where nothing in it is
   known).
+- `avg` (status `audio.env` 3, 2026-12-16): the same length and coding as
+  `lvl`, beside it - the column's MEAN level: the mean of its packets' peak
+  amplitudes (each code -> dBFS -> linear, averaged, back to a code). Fine
+  columns from the packets (a packet in every column it meets, as for
+  `lvl`); coarse ones from `env_min`'s per-second means weighted by their
+  packets (a second in every column it meets). `--` where `lvl` is `--`, and
+  where the column has a level but its mean is not known yet (a format-1 row
+  not made again yet - `ok` false); `01` / `00` as `lvl` (a column with
+  levels takes their mean, so a level over `01`). `lvl` is byte for byte
+  what `audio.env` 2 answered. A client without `avg` (status `env` 2) draws
+  from `lvl` alone (the page: section 8).
 - **`final`** is not applied to `lvl`: a column after `final` is what the
   store holds at that moment - `00` where nothing is stored yet, a level that
   may still rise - and not `--` for being after it (a lane's seconds the
@@ -379,7 +427,7 @@ the timeline's segmented time axis - `bearing-history.md`, *A segmented time
 axis*; status `audio.env` 2) -> each segment `[a, b)` ms with `n` columns
 answered as the uniform question of it, in one answer:
 `{"brg_aud_env":{req, h, "seg":[[a, b, n]..], cols, "res":[<per segment>],
-final, lvl (the segments' columns joined, oldest first), "sok":[<per
+final, lvl (the segments' columns joined, oldest first), avg (the same, env 3), "sok":[<per
 segment: its ok>], ok (all), ms}}`. The times stay MILLISECONDS (as the
 uniform form; the history's segment lists are seconds). 1 - 256 segments in
 order, not overlapping (touching allowed), `a` / `b` 1 - 16 digits (`b` <=
@@ -1517,12 +1565,17 @@ The user: "display an audio waveform just above D0, that shows the audio
 waveform on the timeline, and where audio was active". It replaces the 4 px
 audio line under the selected lane (one place for the audio on the timeline).
 
-- **Where**: right above the selected lane's row, on the graph's time axis,
-  between the plot (or the lane above) and the row; the label "Audio" in the
-  gutter. Height (`baWaveH`, `BA_WAVE_H`): 22 px in the small layout, 36 px
-  maximised, 16 px on the phone and in a low window (under 900 px tall -
+- **Where** (2026-12-16, the user: "keep the audio bar in the same spot
+  always"): right under the graph, above ALL the lane rows, on the graph's
+  time axis - the same place whichever row is selected, however many rows and
+  ID sub-rows there are (it was above the selected row: it moved with the
+  selection). The label in the gutter says whose audio it is: "Audio D1" on
+  one line where it fits, "Audio" / "D1" on two in a strip 22 px or taller,
+  else the name alone (just "Audio" with one lane). Height (`baWaveH`,
+  `BA_WAVE_H`): 26 px in the small layout, 40 px maximised (22 / 36 before
+  2026-12-16), 16 px on the phone and in a low window (under 900 px tall -
   1366 x 768 - or a canvas under 120 px). The plot gives the height up:
-  `bhLnLay` places it (`wy`, `wh`) above the selected row, `bhGeom` gives it
+  `bhLnLay` places it (`wy` 0, `wh`) at the lanes' top, `bhGeom` gives it
   (`R.ay`, `R.aw`; the turned frame's `ax0`, `aw`); `bhLnRowAt` counts it as
   the selected row's, so a press, a drag (the playhead), a hover (the moment)
   and Shift + drag (a range) act exactly as on the row. A replay or a file
@@ -1530,9 +1583,25 @@ audio line under the selected lane (one place for the audio on the timeline).
   no receiver audio); a receiver that records no audio: no strip, the layout
   as before (`R.au` 0).
 - **What** (`baWaveDraw`, one column per device pixel, the newest at the
-  right): the envelope in `--spec` mirrored about the strip's centre line, its
-  half height (code - 2) / 253 of the half strip (the dB scale: speech and a
-  quiet carrier both readable); a 1 px base line in `--spec-m` wherever audio
+  right; 2026-12-16, the user: "the waveform image looks like it's always
+  clipped, it basically looks like a solid bar"): a mirrored waveform on a
+  LINEAR amplitude scale - full scale (0 dBFS) = half the strip's height. The
+  BODY is the column's MEAN level (`avg`: `baMeanOf`, the mean of the
+  answer's column means a pixel covers), in the bearing's hue with Bearing
+  colours, plain `--spec` without; the PEAK (`lvl`) a faint tint of the same
+  colour behind it at a third of its strength (`BA_WAVE_PK` 0.33). Each half
+  height `max(1, min(hh, round(a * hh * d) / d))` (`baWavePaint`): at least
+  2 px of body wherever audio is (a quiet channel's activity stays visible),
+  edges on whole device pixels. Why: the dB scale before (half height (code
+  - 2) / 253) put anything louder than -20 dBFS in the top third - an FM
+  broadcast or a keyed NBFM voice peaks at -0.5 dBFS in every 20 ms packet,
+  so every column was full height; on the user's store the peaks of tracks
+  14 / 19 are 0.92 - 0.95 of full scale in 90 % of the columns, the means
+  0.44 - 0.93 (at 30 s) - the mean on a linear scale is what moves. A
+  receiver without `avg` (status `env` 2): the same drawing from `lvl`
+  alone (the body the peak, no tint). A pixel whose mean is `--` (a minute
+  not made again yet) draws the 1 px body, the peak's tint around it.
+  The rest as before: a 1 px base line in `--spec-m` wherever audio
   was recorded, also where it is quiet (so where audio was active reads at
   every zoom); "recorded, level not kept" a flat band of half height in
   `--spec-d` outlined in `--spec-m`; nothing (the well, `--s0`) where no
@@ -1542,7 +1611,7 @@ audio line under the selected lane (one place for the audio on the timeline).
   dim when it cannot be marked. The playhead and the moment lines cross it.
 - **The title** (`baWaveTip`, from what the last draw drew - no layout and no
   question per pointer move): "Audio · 17:50:01 · audio recorded 17:49:56 –
-  17:50:02 · 446.05 MHz · peak -12 dBFS", "no audio recorded", "not known
+  17:50:02 · 446.05 MHz · mean -18 dBFS · peak -12 dBFS", "no audio recorded", "not known
   yet"; level not kept says so.
 - **Which audio** (what the line showed): a lane - `BRG_AUD_ENV` with `L<vfo>`,
   each second the track the lane was on (the receiver joins them); the
@@ -2328,3 +2397,29 @@ retune / track delete checks - at load 30 - 47 the Python fake heimdall falls be
 land late, or nothing is stored for minutes), and cbf2ff49 on the same machine failed the same checks
 (retune / deltrack identically; restart 8 of 16). To run again on a quiet machine. `t_env`'s status check
 was ported (`audio.env` is 2 since the segmented axis).
+
+### The mean level: how it was tested (2026-12-16; work order TL2_LOOK)
+
+TEST builds `kdui_new` (this change) and `kdui_old` (06ad8efa, the build before it), scratch `ui/`, ports 29800 -
+29849; a copy of the user's store (format 1, `meta env` 1, 1026 minutes, tracks 2 - 19) with synthetic tracks 9001 -
+9003 (known packets across minute and chunk boundaries, a partly recorded second); the fake heimdall's FM scene (three
+NBFM VFOs recording) where it says "recording"; the machine at load 15 - 70 from other jobs.
+
+- **`avg` against a brute-force mean** (`t_avg.py`: each column's mean from the chunks' own codes, fine and coarse,
+  uniform and segmented): fine 104 / 104 exact, coarse 56 / 56 within one code (0.24 dB: the per-second mean is kept
+  as a code), `lvl` 160 / 160, segmented 25 / 25. The old receiver: 221 failures (no `avg`).
+- **`lvl` unchanged**: 400 random questions (tracks and lanes, uniform and segmented, 2 s - 3 days, 1 - 2000
+  columns), the old receiver's answers against the new one's on the same store: 400 / 400 `lvl` byte for byte, `ok`
+  and `res` equal, every answer with `avg`. The 30-day 8-track store (`gen30.py`, 345 600 format-1 rows): 200 / 200
+  during the upgrade (51 `ok` false: means not made yet - as designed) and 200 / 200 after it (0 `ok` differences).
+- **The upgrade 1 -> 2 against a store indexed from scratch** (the user's store copy: one opened by this build and
+  upgraded with recording on; one with its envelope tables dropped, made from scratch): 300 / 300 answers with `lvl`
+  and `avg` identical; "level not kept" (`01`) in 102 answers of both.
+- **With recording on**: the user's store's 1026 minutes in 1 s; the 30-day store's 345 600 minutes in 180 s, the
+  three VFOs recording all through (180 s of audio on each, 314 chunks): `dropped` 0, `err` empty, `final` 6.3 s
+  behind the wall clock during the upgrade and 4.6 s after it. `dropped` under load is the machine's, not the
+  upgrade's: the old build on the same scene, 300 s at load 48 - 52, dropped 15 chunks (the A/B in the report).
+- **The page** (`t_strip.py`, the strip's pixels read from the canvas, 1600 x 1000 at ratio 1 and 2, PAST over
+  tracks 14 / 19 at 30 s / 2 min / 10 min): every drawn column's body 2 x half(mean) and its tint 2 x half(peak)
+  device px, within 1 px a side: the base page 10 of 10 runs fail (no mean), this page 10 / 10 (1 784 columns at
+  ratio 1 and 3 566 at ratio 2); on the old receiver (no `avg`) 10 / 10, the body from the peak, no tint.
