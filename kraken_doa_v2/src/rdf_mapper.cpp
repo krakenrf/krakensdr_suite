@@ -84,7 +84,8 @@ std::string num(double v, int prec) {
 struct Fix {
     int64_t t;          // when it was valid (local clock)
     double lat, lon, hdg, spd;
-    bool hvalid, compass, fixed;   // fixed = static location
+    bool hvalid, compass, fixed;   // fixed = static location (the POSITION is fixed; its heading typed too)
+    bool manual = false;           // a GPS station's typed heading (GPS_HEADING:): position live, heading typed
     // every heading source then (the bearing history keeps them all: the
     // bearing frames), whichever one hdg is: the GPS course, the compass
     bool gps = false, cmp = false;
@@ -230,6 +231,13 @@ struct SVfo {
     Lvl lvl;                 // a talker's (a VFO's comes from vfo_level)
     uint64_t lvl_seq = 0;    // a VFO's: the vfo_level moment last taken for its talkers
     std::deque<vlvl::Moment> lvl_wait;   // a VFO's: its moments until the decoder says whose they are
+    // a GPS station's typed heading: its frames wait here until a GPS fix at or
+    // after their time says whether the station stood then (ManualMotion) -
+    // then they go to the gate, or nowhere (a moving stretch). Without the wait
+    // a frame taken in the second before the GPS reported the speed could be in
+    // a record already (t_manual: 51 of 6500 records in 60 scenes)
+    struct Held { int64_t tq; double lat, lon, R; float conf; rdf::Lobe p; };
+    std::deque<Held> held;
 };
 
 // 📏 a VFO moment goes to the talker whose transmission holds its stream
@@ -285,6 +293,10 @@ bool fix_at(const std::deque<Fix>& tr, int64_t t, Fix* out, double* yaw_dps) {
         if (x.t >= t + 500) { p1 = &x; break; }
     }
     *yaw_dps = p1->t > p0->t ? std::fabs(std::remainder(p1->hdg - p0->hdg, 360.0)) / ((p1->t - p0->t) / 1000.0) : 0;
+    // a typed heading is not interpolated (a change is a step, not a turn: the
+    // open windows start over at it - sampler) and does not turn
+    if (a.manual || b.manual) out->hdg = a.hdg;
+    if (out->manual) *yaw_dps = 0;
     out->gps_yaw = p1->t > p0->t ? std::fabs(std::remainder(p1->gps_hdg - p0->gps_hdg, 360.0)) / ((p1->t - p0->t) / 1000.0) : 0;
     return true;
 }
@@ -335,13 +347,22 @@ void sampler() {
     // it was (a switch to time mode reconfigures every gate anyway)
     bool st_fixed = false, st_hv = false;
     double st_lat = NAN, st_lon = NAN, st_hdg = NAN;
+    // a GPS station's typed heading as the gates last saw it (NaN: auto): a
+    // change of it, or auto <-> typed, starts every open window over in BOTH
+    // gate modes and leaves the frames from before out (restart_ms) - no
+    // record mixes two headings
+    double st_typed = NAN;
+    int64_t restart_ms = INT64_MIN;
+    // the GPS's speed: when a typed heading's station moves (rdf_mapper.hpp
+    // ManualMotion; fed every GPS fix, used for typed-heading frames)
+    ManualMotion motion;
     // the latest Reset of everything / per VFO (with its talkers) / per talker:
     // a map's frames older than its latest one are left out
     int64_t reset_all_ms = INT64_MIN;
     std::map<int, int64_t> reset_vfo_ms;
     std::map<Key, int64_t> reset_key_ms;
     auto reset_from = [&](const Key& k) {
-        int64_t r = reset_all_ms;
+        int64_t r = std::max(reset_all_ms, restart_ms);
         if (auto it = reset_vfo_ms.find(k.vfo); it != reset_vfo_ms.end()) r = std::max(r, it->second);
         if (auto it = reset_key_ms.find(k); it != reset_key_ms.end()) r = std::max(r, it->second);
         return r;
@@ -383,6 +404,12 @@ void sampler() {
             st_hdg = sl.heading;
             st_hv = sl.heading_valid;
         }
+        const double typed = sl.manual_heading ? sl.heading : NAN;
+        if (moved(typed, st_typed)) {
+            for (auto& [k, s] : vs) s.gate.reset();
+            restart_ms = t;
+            st_typed = typed;
+        }
         if (has) {
             // every heading source (a GPS with a compass: both, whichever one the station uses)
             bool gps_v = false, cmp_v = false;
@@ -394,8 +421,8 @@ void sampler() {
                 cmp_v = gf.has_compass;
                 cmp_h = gf.compass_heading;
             }
-            const bool fresh = fixed || sl.timestamp_ms != last_fix_stamp || sl.lat != last_lat || sl.lon != last_lon ||
-                               sl.heading != last_hdg || gps_h != last_gps_h || cmp_h != last_cmp_h;
+            const bool new_fix = sl.timestamp_ms != last_fix_stamp || sl.lat != last_lat || sl.lon != last_lon;
+            const bool fresh = fixed || new_fix || sl.heading != last_hdg || gps_h != last_gps_h || cmp_h != last_cmp_h;
             last_gps_h = gps_h;
             last_cmp_h = cmp_h;
             if (fresh) {
@@ -409,8 +436,14 @@ void sampler() {
                 f.gps_hdg = gps_h;
                 f.cmp = cmp_v;
                 f.cmp_hdg = cmp_h;
+                f.manual = sl.manual_heading;
                 if (fixed) track.clear();
                 track.push_back(f);
+                // the GPS's speed, each new fix: a typed heading's station that starts
+                // to move - every open window starts over (its frames since the fix
+                // before are left out: ManualMotion::excluded)
+                if (sl.source == LocationSource::GPS && new_fix && motion.fix(f.t, sl.speed) && sl.manual_heading)
+                    for (auto& [k, s] : vs) s.gate.reset();
             }
         }
         // (60 s: a packet talker's bearing may come from samples ~30 s old - TalkerInfo::spec_t_ms)
@@ -428,7 +461,7 @@ void sampler() {
         if (!coherent) cal_state = "not_coherent";
         else if (!doa_enabled.load()) cal_state = "doa_off";
         else if (!has) cal_state = "no_station";
-        else if (!fixed && !sl.from_compass) cal_state = "no_heading";
+        else if (!fixed && !sl.from_compass && !sl.manual_heading) cal_state = "no_heading";
         else if (!fixed && sl.speed > 1.0) cal_state = "moving";
         else if (doa_is_calibrating()) cal_state = "calibrating";
         if (cal_on && sl.source == LocationSource::GPS) {
@@ -442,6 +475,9 @@ void sampler() {
         else if (!fix_ok) state = "no_fix";
         else if (doa_is_calibrating()) state = "calibrating";
         else state = "ok";
+        // a typed heading's station moving: nothing goes into a map (also said
+        // without frames - the station's state)
+        std::string frame_state0 = state == "ok" && sl.manual_heading && motion.moving ? "manual_moving" : state;
 
         // the VFOs and their talkers
         std::set<Key> seen;
@@ -469,7 +505,7 @@ void sampler() {
             std::lock_guard<std::mutex> lk(SH().mu);
             for (const auto& [k, v] : SH().v) ests[k] = v.est;
         }
-        std::string frame_state = state;
+        std::string frame_state = frame_state0;
         // the vehicle when a frame's samples were taken (false: no usable heading then)
         // (stamp: a frame's - its samples FRAME_LAG_S before it; samples = true:
         // stamp is the samples' own time already - a late packet talker's spec_t_ms / hist rows)
@@ -505,13 +541,15 @@ void sampler() {
                 bf.yaw_dps = byaw;
                 bf.compass = bfix.compass;
                 bf.fixed = bfix.fixed;
+                bf.manual = bfix.manual;
+                bf.manual_ok = bfix.manual && !motion.excluded(bf.t_ms);
                 // every source of that moment (the bearing frames)
                 bf.gps = pos && bfix.gps;
                 bf.gps_hdg = bfix.gps_hdg;
                 bf.gps_ok = bf.gps && bfix.spd >= MIN_SPEED_MPS && bfix.gps_yaw <= YAW_LIMIT_GPS_DPS;
                 bf.cmp = pos && bfix.cmp;
                 bf.cmp_hdg = bfix.cmp_hdg;
-                bf.fix = pos && bfix.fixed && bfix.hvalid;
+                bf.fix = pos && (bfix.fixed || bfix.manual) && bfix.hvalid;
                 bf.fix_hdg = bfix.hdg;
                 bhist::frame(bf);
             }
@@ -522,25 +560,33 @@ void sampler() {
             d->frame = true;
             d->conf = conf;
             d->lobe = display_lobe(spec, res, f.hdg, &d->peak);
-            const bool gps_course = !f.compass && !f.fixed;
-            d->held = gps_course && f.spd < MIN_SPEED_MPS;
+            const bool gps_course = !f.compass && !f.fixed && !f.manual;
+            const int64_t tq = stamp - static_cast<int64_t>(FRAME_LAG_S * 1000);
+            // (a typed heading while the station moves: not current - drawn dashed)
+            const bool moving = f.manual && motion.excluded(tq);
+            d->held = (gps_course && f.spd < MIN_SPEED_MPS) || moving;
             // usable for the heat map?
             std::string why;
             if (state != "ok") why = state;
             else if (!g_enabled.load()) why = "off";
             else if (f.fixed && !time_gate) why = "static";
+            else if (moving) why = "manual_moving";
             else if (gps_course && f.spd < MIN_SPEED_MPS) why = "slow";
             else if (yaw > (gps_course ? YAW_LIMIT_GPS_DPS : YAW_LIMIT_COMPASS_DPS)) why = "turning";
             if (why.empty()) {
-                // (a static location's typed heading: 4 deg, as the log replay's)
-                const double hs = f.compass || f.fixed ? 4.0 : 1.5 + 8.0 / std::max(f.spd, MIN_SPEED_MPS);
+                // (a static location's or a GPS station's typed heading: 4 deg, as the log replay's)
+                const double hs = f.compass || f.fixed || f.manual ? 4.0 : 1.5 + 8.0 / std::max(f.spd, MIN_SPEED_MPS);
                 rdf::Lobe p;
                 if (rdf::north_lobe(spec.data(), n, res, f.hdg, std::hypot(BASE_SIGMA_DEG, hs), &p)) {
                     const rdf::Estimate& e = ests[k];
                     const double R = e.valid && e.mode_mass > 0.5 ? rdf::distance_m(f.lat, f.lon, e.lat, e.lon) : 0;
                     rdf::Record r;
-                    const int64_t tq = stamp - static_cast<int64_t>(FRAME_LAG_S * 1000);
-                    if (tq >= reset_from(k) && s.gate.add(tq, f.lat, f.lon, p, conf, R, &r)) push({Job::RECORD, k, s.freq, r});
+                    if (tq < reset_from(k)) {
+                    } else if (f.manual && !motion.known(tq)) {
+                        if (s.held.size() < 2000) s.held.push_back({tq, f.lat, f.lon, R, conf, p});
+                    } else if (s.gate.add(tq, f.lat, f.lon, p, conf, R, &r)) {
+                        push({Job::RECORD, k, s.freq, r});
+                    }
                 }
             } else if (why != "off") {
                 frame_state = why;
@@ -570,17 +616,31 @@ void sampler() {
             if (s.gate_ver != gver) {   // the gate's settings changed: its open window starts over
                 s.gate.configure(gcfg);
                 s.gate_ver = gver;
+                s.held.clear();
             }
             if (s.freq == 0 || std::fabs(freq - s.freq) > RETUNE_RESET_HZ) {
                 const bool first = s.freq == 0;
                 s.freq = freq;
                 s.gate.reset();
+                s.held.clear();
                 s.lvl = Lvl{};
                 s.lvl_wait.clear();
                 push({first ? Job::HELLO : Job::RESET, k, freq, {}});
             }
             return s;
         };
+        // a typed heading's frames that waited for the fix after them (SVfo::held):
+        // now known standing - the gate; in a moving stretch, without a fix, after
+        // a Reset / heading change or with Collect off - nowhere
+        for (auto& [k, s] : vs) {
+            while (!s.held.empty() && (motion.known(s.held.front().tq) || !fix_ok)) {
+                const SVfo::Held hf = std::move(s.held.front());
+                s.held.pop_front();
+                if (!fix_ok || !g_enabled.load() || state != "ok" || hf.tq < reset_from(k) || motion.excluded(hf.tq)) continue;
+                rdf::Record r;
+                if (s.gate.add(hf.tq, hf.lat, hf.lon, hf.p, hf.conf, hf.R, &r)) push({Job::RECORD, k, s.freq, r});
+            }
+        }
         if (coherent && doa_enabled.load()) {
             const double centre = ChannelManager::get_frequency(active_channel.load());
             for (const auto& dec : decimator_manager.getAllDecimators()) {
@@ -675,7 +735,8 @@ void sampler() {
                         if (late ? fix_for(ti.spec_t_ms, &f, &yaw, true) : fix_for(lt, &f, &yaw)) {
                             L.t = lt;
                             L.lobe = display_lobe(ti.spec, ti.res, f.hdg, &L.peak);
-                            L.held = (!f.compass && !f.fixed && f.spd < MIN_SPEED_MPS) || lt < t - 20000;
+                            L.held = (!f.compass && !f.fixed && !f.manual && f.spd < MIN_SPEED_MPS) || lt < t - 20000 ||
+                                     (f.manual && motion.excluded(late ? ti.spec_t_ms : lt - frame_lag_ms()));
                             L.hist[lt] = L.peak;
                         }
                     }
@@ -716,7 +777,8 @@ void sampler() {
                     // steering angle = heading - array offset - compass bearing
                     const double off = mp.getArrayOffset(), f_hz = mp.getEffectiveFrequency();
                     for (const auto& c : cps)
-                        array_cal::add(c.R, c.id, c.lat, c.lon, c.alt_m, sl.lat, sl.lon, st_alt, sl.heading, fixed, off, f_hz);
+                        array_cal::add(c.R, c.id, c.lat, c.lon, c.alt_m, sl.lat, sl.lon, st_alt, sl.heading,
+                                       fixed || sl.manual_heading, off, f_hz);   // (heading_fixed: a typed heading)
                 }
                 talker_frames(tframes);
                 auto snap = td->snapshot();
@@ -755,7 +817,11 @@ void sampler() {
                     continue;
                 }
                 rdf::Record r;
-                if (s.gate.poll(t - frame_lag_ms() - late_ms(k), &r)) push({Job::RECORD, k, s.freq, r});
+                // (a typed heading: no window closes before the fix after its end is known -
+                // its last frames wait for it, SVfo::held)
+                int64_t until = t - frame_lag_ms() - late_ms(k);
+                if (sl.manual_heading && fix_ok) until = motion.bound(until);
+                if (s.gate.poll(until, &r)) push({Job::RECORD, k, s.freq, r});
             }
         // VFOs / talkers gone (or DoA off for them)
         for (auto it = vs.begin(); it != vs.end();) {
@@ -1262,7 +1328,7 @@ std::string status_message(bool peek, bool withhold_private) {
     if (S.have_fix)
         o << "{\"lat\":" << num(S.last.lat, 6) << ",\"lon\":" << num(S.last.lon, 6) << ",\"hdg\":"
           << (S.last.hvalid ? num(S.last.hdg, 1) : "null") << ",\"spd\":" << num(S.last.spd, 1) << ",\"src\":\""
-          << (S.last.fixed ? "static" : S.last.compass ? "compass" : "gps") << "\"}";
+          << (S.last.fixed ? "static" : S.last.manual ? "manual" : S.last.compass ? "compass" : "gps") << "\"}";
     else
         o << "null";
     auto common = [&](const Shared::V& v) {

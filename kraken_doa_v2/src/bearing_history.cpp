@@ -921,7 +921,7 @@ bool arch_each(int tbl, int64_t track, int64_t lo, int64_t hi, Dec dec, F f, con
 int used_hdg_kind(const arch::SecRow& x) {   // 0 none, 2 gps, 3 compass, 4 fixed
     const int fl = x.flags == arch::NONE ? 0 : x.flags;
     if (!(fl & F_NORTH) || x.hdg == arch::NONE) return 0;
-    return (fl & F_STATIC) ? 4 : (fl & F_COMPASS) ? 3 : 2;
+    return (fl & (F_STATIC | F_MANUAL)) ? 4 : (fl & F_COMPASS) ? 3 : 2;
 }
 // the heading of source kind (2-4) of a second, centideg; NONE: unknown
 int src_hdg(const arch::SecRow& x, int kind) {
@@ -1371,7 +1371,7 @@ struct Worker {
                 std::array<uint8_t, BINS> u{};
                 for (int i = 0; i < BINS; i++)
                     u[i] = static_cast<uint8_t>(std::lround(mx > mn ? 255.0 * (v[i] - mn) / (mx - mn) : 0.0));
-                const uint32_t flags = (x.fand & (F_POS | F_NORTH | F_HDG_OK)) | (x.flast & (F_STATIC | F_COMPASS));
+                const uint32_t flags = (x.fand & (F_POS | F_NORTH | F_HDG_OK)) | (x.flast & (F_STATIC | F_COMPASS | F_MANUAL));
                 sqlite3_bind_int(st, 6, static_cast<int>(std::lround(255.0 * std::clamp(x.csum / x.nf, 0.0, 1.0))));
                 sqlite3_bind_int(st, 7, static_cast<int>(std::lround(lobe_peak(v.data()) * 100)) % 36000);
                 sqlite3_bind_int(st, 8, static_cast<int>(flags));
@@ -4026,16 +4026,18 @@ void frame(const Frame& f) {
     if (north) q.flags |= F_NORTH;
     if (f.fixed) q.flags |= F_STATIC;
     if (f.compass) q.flags |= F_COMPASS;
-    // rdf_mapper's gates: a static location, a compass not turning fast, a GPS
-    // course while moving and not turning
-    const bool gps_course = !f.compass && !f.fixed;
+    if (f.manual) q.flags |= F_MANUAL;
+    // rdf_mapper's gates: a static location, a GPS station's typed heading
+    // while it stands, a compass not turning fast, a GPS course while moving
+    // and not turning
+    const bool gps_course = !f.compass && !f.fixed && !f.manual;
     if (north && pos &&
-        (f.fixed || (f.compass && f.yaw_dps <= rdfmap::YAW_LIMIT_COMPASS_DPS) ||
+        (f.fixed || (f.manual && f.manual_ok) || (f.compass && f.yaw_dps <= rdfmap::YAW_LIMIT_COMPASS_DPS) ||
          (gps_course && f.spd >= rdfmap::MIN_SPEED_MPS && f.yaw_dps <= rdfmap::YAW_LIMIT_GPS_DPS)))
         q.flags |= F_HDG_OK;
     if (playback::active()) q.flags |= F_SANDBOX;
     // the frame's bearing sigma (as rdf_mapper's heat map): MUSIC / site + the heading source
-    const double hs = f.fixed ? 1.0 : f.compass ? 4.0 : 1.5 + 8.0 / std::max(f.spd, rdfmap::MIN_SPEED_MPS);
+    const double hs = f.fixed || f.manual ? 1.0 : f.compass ? 4.0 : 1.5 + 8.0 / std::max(f.spd, rdfmap::MIN_SPEED_MPS);
     q.sig = static_cast<float>(std::hypot(BASE_SIGMA_DEG, hs));
     q.lat = pos ? f.lat : NAN;
     q.lon = pos ? f.lon : NAN;
@@ -4626,12 +4628,12 @@ bool status_changed() {
 static std::string hdg_now_json() {
     const StationLocation sl = station_info.resolve();
     const bool fixed = sl.source == LocationSource::STATIC;
-    const char* used = !sl.heading_valid ? "none" : fixed ? "fixed" : sl.from_compass ? "compass" : "gps";
+    // (a GPS station's typed heading: the fixed one, the GPS's own beside it)
+    const char* used = !sl.heading_valid ? "none" : fixed || sl.manual_heading ? "fixed" : sl.from_compass ? "compass" : "gps";
     double gps = NAN, cmp = NAN, fix = NAN;
     bool gps_ok = false;
-    if (fixed && sl.heading_valid) {
-        fix = sl.heading;
-    } else if (sl.source == LocationSource::GPS) {
+    if ((fixed || sl.manual_heading) && sl.heading_valid) fix = sl.heading;
+    if (!fixed && sl.source == LocationSource::GPS) {
         const GpsFix f = gps_client.get();
         if (f.track_valid) {
             gps = f.track;

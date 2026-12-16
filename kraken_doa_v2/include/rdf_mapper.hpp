@@ -15,7 +15,8 @@
 // true north (rdf::north_lobe, blurred by the bearing uncertainty of that
 // heading source) and feeds the VFO's gate - distance (driving) or time (a
 // fixed station: the static location and its heading, or a GPS with a
-// compass standing still). In time mode the sampler also polls every map's
+// compass or a typed heading - GPS_HEADING:, ManualMotion below - standing
+// still). In time mode the sampler also polls every map's
 // gate so a window closes on time without further frames: GATE_LATE_* after
 // its period ends (frame time). Engine thread: adds the gated records to the VFO's
 // rdf::Solver and prepares the grid messages. A VFO's map starts over when
@@ -45,8 +46,10 @@
 // maps; their open windows start over without the frames from before it),
 // GET_RDF (the next grid push carries every VFO / talker).
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rdfmap {
@@ -68,6 +71,68 @@ constexpr double GATE_LATE_TALKER_S = 7.0;   // tdoa::FRAME_WAIT_S (6 s) + 1
 // says one_place:true and carries no estimate (less than one automatic
 // driven step; a parked GPS / compass station's jitter stays inside it)
 constexpr double ONE_PLACE_M = 15;
+
+// A typed heading on a GPS station (GPS_HEADING:<deg>, station_info.hpp) is
+// only true while the array stands. The GPS's reported speed says when it
+// moves: a fix at MANUAL_MOVING_MPS or more starts a moving stretch (from the
+// fix before it), MANUAL_STILL_S of fixes below MANUAL_STILL_MPS end it. A
+// frame whose time lies in a stretch enters no map (state manual_moving); the
+// start of one starts every open window over. The numbers: a parked
+// receiver's reported (Doppler) speed is noise - typically < 0.5 m/s, spikes
+// above 1 m/s (envelope: Rayleigh with sigma 0.05-0.25 m/s per axis, 1 % of
+// fixes 1.0-1.8 m/s) - below 2 m/s: no pause; a vehicle pulling away at
+// 0.5-3 m/s^2 passes 2 m/s 0.7-4 s after it starts and is caught by the next
+// fix (docs/dev/mobile-df.md *Typed heading*). 2 m/s = MIN_SPEED_MPS: where
+// the GPS course takes over as the heading. A typed heading's frame waits
+// until a fix at or after its time is known (known(); time mode: bound()), so
+// none taken in the second before the GPS reported the speed reaches a record
+constexpr double MANUAL_MOVING_MPS = 2.0;
+constexpr double MANUAL_STILL_MPS = 1.0;
+constexpr double MANUAL_STILL_S = 5.0;
+struct ManualMotion {
+    bool moving = false;
+    int64_t from = 0;                   // the open stretch: frames from this time on (the fix before the first fast one)
+    int64_t still_since = -1;           // moving: the first of the slow fixes in a row (-1: none)
+    int64_t last_t = INT64_MIN;         // the latest fix's time
+    std::vector<std::pair<int64_t, int64_t>> past;   // ended stretches [from, to), the latest few
+    // one GPS fix (its time, ms; its speed, m/s): true when a stretch starts
+    bool fix(int64_t t, double spd) {
+        bool started = false;
+        if (!moving) {
+            if (spd >= MANUAL_MOVING_MPS) {
+                moving = true;
+                started = true;
+                still_since = -1;
+                // (a fix more than 3 s before: frames had no fix then anyway)
+                from = last_t != INT64_MIN && t - last_t <= 3000 ? last_t : t - 3000;
+            }
+        } else if (spd < MANUAL_STILL_MPS) {
+            if (still_since < 0) still_since = t;
+            if (t - still_since >= static_cast<int64_t>(MANUAL_STILL_S * 1000)) {
+                moving = false;
+                past.push_back({from, t});
+                if (past.size() > 16) past.erase(past.begin());
+            }
+        } else {
+            still_since = -1;
+        }
+        last_t = t;
+        return started;
+    }
+    // a frame taken at t can be judged: a fix at or after it is known (until
+    // then it waits - else one taken in the second before the GPS reported the
+    // speed could close a window standing)
+    bool known(int64_t t) const { return t <= last_t; }
+    // time mode: no window closes before the fix after its end is known
+    int64_t bound(int64_t until) const { return std::min(until, last_t); }
+    // a frame taken at t: in a moving stretch?
+    bool excluded(int64_t t) const {
+        if (moving && t >= from) return true;
+        for (const auto& p : past)
+            if (t >= p.first && t < p.second) return true;
+        return false;
+    }
+};
 
 void start();
 void stop();   // shutdown: saves the session

@@ -94,6 +94,11 @@ constexpr uint32_t F_STATIC = 4;           // a static location (Station Informa
 constexpr uint32_t F_COMPASS = 8;          // the heading came from a compass
 constexpr uint32_t F_HDG_OK = 16;          // the heading is good enough for the heat map (rdf_mapper's gates)
 constexpr uint32_t F_SANDBOX = 32;         // a debug playback's frame (live rows only, never stored)
+// the heading was a GPS station's typed one (GPS_HEADING:): a FIXED heading in
+// the bearing frames' terms (as F_STATIC's), on a row whose position is the
+// GPS's, not a static location's (since 2026-12-16; a receiver from before
+// reads such a row's heading as a GPS course)
+constexpr uint32_t F_MANUAL = 64;
 
 struct Frame {
     int vfo = -1;
@@ -108,9 +113,12 @@ struct Frame {
     bool heading = false;                  // heading then known (hdg, compass deg)
     double hdg = 0, spd = 0, yaw_dps = 0;
     bool compass = false, fixed = false;   // heading from a compass / a static location
+    // the heading typed for a GPS station (manual_ok: not while it moves -
+    // rdf_mapper's ManualMotion: the heat map takes it)
+    bool manual = false, manual_ok = false;
     // every heading source of that moment (the bearing frames, protocol 3): the
     // GPS course (gps_ok: it passes the heat map's gate - moving, not turning),
-    // the compass, a static location's fixed heading
+    // the compass, a static location's or a GPS station's typed (fixed) heading
     bool gps = false, gps_ok = false, cmp = false, fix = false;
     double gps_hdg = 0, cmp_hdg = 0, fix_hdg = 0;
 };
