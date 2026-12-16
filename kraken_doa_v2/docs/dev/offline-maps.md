@@ -886,3 +886,277 @@ Fixed in round 1 (seen in the review's screenshots): the offline notice
 sat top centre and, with the panel open in a narrow pane, partly under the
 panel; it now moves into the top-left column whenever a panel is open
 there.
+
+## 9. Vector maps (OpenStreetMap, drawn by MapLibre GL) - contract
+
+Started 2026-12-16 (the user's decision: MapLibre GL in the page, regions /
+cities / states / countries downloaded with a few presses, the page rule
+"no map library" relaxed to licence-compatible vendored libraries). This
+section is the contract between the receiver and the page for it, like
+sections 1 - 6; sections 10 - 12 are the sides' notes. Everything of
+sections 1 - 6 holds unless this section says otherwise.
+
+### 9.1 What it is
+
+- A **vector set** is a set whose tiles are Mapbox Vector Tiles: MBTiles
+  `format` = `pbf`, each tile gzip-compressed (the MBTiles 1.3 rule). The
+  page draws it with a vendored MapLibre GL JS on a canvas of its own under
+  the map's canvas; the page's own map code stays what moves the map and
+  draws everything else.
+- One schema: **Shortbread** (shortbread-tiles.org, CC0). The managed set
+  is `osm.shortbread`, name `OpenStreetMap (vector)`, attr
+  `© OpenStreetMap contributors`.
+- **The source** is the VersaTiles planet file (`osm-vector` in
+  `https://download.versatiles.org/catalog.json`): one 66 GB file read by
+  HTTP Range requests from the browser - the host is made for it ("permissive
+  CORS so browser fetch() works cross-origin"; "If you only need tiles for a
+  specific region ... you can use VersaTiles to download them"; "Please use
+  this download service only to download these files"), data "© OpenStreetMap
+  Contributors, available under ODbL", commercial use welcome. Zoom 0 - 14,
+  tiles and indexes Brotli-compressed, a new file every few months (the
+  catalog names dated files; the newest four stay). Research record with
+  the quotes and the live checks: the job's `VEC_RESEARCH_DATA.md`; the
+  facts the code relies on are repeated in section 11.
+  Not usable from a browser, found the same day: the Protomaps daily builds
+  (CORS only for their own sites), OpenFreeMap (its terms ask for a
+  User-Agent a page can't send; 50 MB a download), vector.openstreetmap.org
+  ("Bulk downloading is prohibited"). Never add those as sources.
+- **The browser fetches, the receiver only stores** - as in section 1. The
+  page reads the source's indexes, fetches byte ranges, turns each tile from
+  Brotli into gzip and posts batches.
+- A vector **file set**: an MBTiles file with `format` = `pbf` whose
+  `json` metadata names the Shortbread layers (`vector_layers` ids contain
+  `streets`, `ocean` and `place_labels`) is usable (`schema` =
+  `shortbread`); any other vector file stays "not usable" with a `why`
+  that names the schema this page can draw. (Geofabrik's per-region
+  "shortbread" MBTiles are such files.)
+- Not in this version: terrain / hillshade, updating a saved area to a
+  newer source file (delete it, download again), PMTiles / .versatiles
+  files as file sets, a font shipped with the software (labels use the
+  device's own fonts).
+
+### 9.2 Tiles of a vector set
+
+- Stored bytes: a gzip stream (first bytes `1f 8b`) of an MVT. `POST`
+  (single or batch) to a `pbf` set takes nothing else (415), and a raster
+  set takes no gzip (415, as before).
+- `GET /maptiles/<set>/<z>/<x>/<y>` of a `pbf` set: `Content-Type:
+  application/x-protobuf`; `Content-Encoding: gzip` when the stored bytes
+  start `1f 8b` (a file set may hold plain MVT: then no such header). Every
+  other header as in section 5.
+- `OFFMAP_MAX_TILE_BYTES` (2 MiB, of the stored gzip bytes) holds.
+
+### 9.3 Areas made of cells
+
+A country's bounding box is no use (New Zealand's is 358 degrees wide), so
+an area can be a list of quadtree **cells** instead of one rectangle:
+
+`{"z":14,"zmin":0,"cells":[[c,x,y],...]}` - each cell a tile address with
+`zmin <= c <= z`, `0 <= x, y < 2^c`; 1 .. `OFFMAP_MAX_CELLS` (512) cells; no
+cell equal to, inside or containing another; sorted by `c`, then `y`, then
+`x` (ascending, numeric). The receiver refuses a list that breaks any of
+this (so equal areas have equal lists).
+
+- **Coverage** (integers only): tile `(L, x, y)` with `zmin <= L <= z` is in
+  the area iff for some cell `(c, cx, cy)`: `L >= c` and
+  `(x >> (L - c), y >> (L - c)) == (cx, cy)`, or `L < c` and
+  `(cx >> (c - L), cy >> (c - L)) == (x, y)`. In words: a cell, everything
+  under it down to `z`, and its ancestors up to `zmin`.
+- **Count**: the number of distinct such tiles (ancestors shared by cells
+  count once).
+- A rectangle area (section 2) stays what it was and is allowed in any set;
+  a cells area is allowed in any set too (the page makes them only for
+  vector sets).
+- Limits: `OFFMAP_MAX_VECTOR_AREA_TILES` for an area of a `pbf` set (at
+  least 2,000,000; the receiver's author sets it from measurements of
+  `OFFMAP_ADD`, the missing scan and a deletion at that size, and says so in
+  section 10), `OFFMAP_MAX_AREA_TILES` (100000) for an area of a raster set,
+  whatever its kind. Both go to the page in the state
+  (`max_vector_area_tiles`, `max_cells`, `max_batch_bytes`).
+- Deleting an area deletes the tiles no other area of the set covers - the
+  same rule, now with both kinds of area.
+
+### 9.4 State and commands (additions)
+
+- A set: `"fmt":"pbf"`, `"schema":"shortbread"` (`""` for a raster set and
+  for a vector file this page can't draw, which is `usable: false`).
+- An area: `"cells": n` (0 = a rectangle area), `"src"` and `"date"` (text,
+  at most 100 / 10 characters: the source file the area is downloaded from,
+  e.g. `osm-vector.20261027.versatiles`, and its data date `2026-10-27`;
+  `""` when not given). For a cells area `x0, y0, x1, y1` are the smallest
+  column range and row range at `z` that hold every cell (not wrapping: the
+  whole width when the cells lie on both sides of the antimeridian); the
+  page takes anything exact from the cells themselves.
+- `OFFMAP_ADD`: `set` may carry `"fmt":"pbf"`, `"schema":"shortbread"` and
+  `"json"` (the source's `vector_layers` JSON text, at most 64 kB, stored as
+  the MBTiles `json` metadata row that the spec asks of a `pbf` file); they
+  count only when the set's file is made. `area` is either the six numbers
+  of section 2 or `{"name","z","zmin","cells":[...]}`, plus optional `"src"`
+  and `"date"`. Refused in addition: a bad cell list, more tiles than the
+  set's kind allows, `fmt` other than `pbf` or absent, a `pbf` area for a
+  raster set's file or the other way round (the set's kind is its file's).
+- A vector set's file also gets `attribution` = `© OpenStreetMap
+  contributors (ODbL, https://www.openstreetmap.org/copyright)` when the
+  page's `attr` is the plain credit - the notice a copy of the file must
+  carry.
+
+### 9.5 HTTP (additions; every rule of section 5 holds for them)
+
+- `GET /maptiles_area/<set>?area=<id>` ->
+  `{"id":3,"z":14,"zmin":0,"cells":[[c,x,y],...]}` (a rectangle area:
+  `"cells":[]` and its `x0 .. y1`). 404 no such set / area.
+- `GET /maptiles_missing/<set>?area=<id>&who=<who>&z=<L>&bx=<n>&by=<n>` (the
+  three new parameters together; without them the route answers as before):
+  the tiles of level `L` with `x >> 8 == bx` and `y >> 8 == by` (one
+  256 x 256 block, the source file's unit) that are in the area and that the
+  set does not hold ->
+  `{"total":T,"done":D,"z":L,"bx":bx,"by":by,"n":<how many>,"bits":"<base64
+  of 8192 bytes>"}`; tile `(x, y)` is bit `i = (y & 255) * 256 + (x & 255)`,
+  byte `i >> 3`, mask `1 << (i & 7)`. The `who` rule and the 409 as before.
+  400: `L` outside the area's `zmin .. z`, or `bx` / `by` outside the level.
+- `POST /maptiles_batch/<set>?area=<id>&who=<who>` - many tiles in one
+  request. Body: records one after the other, each `z` (1 byte), `x`, `y`,
+  `len` (4 bytes each, big-endian), then `len` bytes; `len` 0 = the no-tile
+  mark. At most 4096 records and `OFFMAP_MAX_BATCH_BYTES` (16 MiB) a body
+  (`Content-Length` required; 413 from it alone). All of it is stored in
+  one transaction, or nothing: 204 when committed. Refused, with the
+  record's number in the sentence: 400 malformed / a record cut short, 409
+  a tile not in the area (or another `who` is saving), 413 a tile over
+  `max_tile_bytes`, 415 bytes of the wrong kind for the set, 404, 403 (a
+  file set), 507, 503. The reserve counts the whole body (Fine rule 12).
+  Allowed for raster sets too.
+- `GET /vendor/<path>` - the vendored libraries (section 9.6): a file under
+  the cwd-relative folder `web_vendor/`. The path: 1 - 4 segments of
+  `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, the last ending `.js`, `.mjs`, `.css`,
+  `.json` or `.txt` (anything else, a `%`, a `..`: 404 without looking at
+  the disk). Behind the Host check like the page itself; no token, no
+  `X-Kraken-Offmap` (a `<script>` and a worker can't send them, and the
+  files are public code). `Content-Type` by extension, `nosniff`,
+  `Cache-Control: no-cache` with an `ETag` (size + time) and 304; a query
+  string is ignored. A regular file only (no directory, no symbolic link
+  out of the folder), at most 8 MiB.
+
+### 9.6 Vendored libraries (licence rule: `docs/dev/licensing.md`)
+
+`kraken_doa_v2/web_vendor/` (served as `/vendor/`; in the Dockerfile
+`COPY`, `docker/entrypoint.sh` `link_files`, `.dockerignore`, the Windows
+package), each folder with its `LICENSE` texts, every one with a row and
+its text in `THIRD_PARTY_NOTICES.md` and in `scripts/collect-licenses.sh`:
+
+| Folder | What | Licence |
+|---|---|---|
+| `maplibre/` | MapLibre GL JS 5.24.2: `maplibre-gl-csp.js`, `maplibre-gl-csp-worker.js` (the worker by URL, not from a blob), `maplibre-gl.css` | BSD-3-Clause; bundles BSD-2 / BSD-3 / ISC / MIT / 0BSD code (19 packages, each with its notice) |
+| `versatiles-style/` | VersaTiles Style 9.1.3 (release files of github.com/versatiles-org/versatiles-style): the in-browser style generator, and the sprite sheets the styles used here name | code MIT (c) 2023-2026 yetzt, Michael Kreil; "Iconsets and Rendered Spritemaps: CC0 1.0 Universal" |
+| `brotli/` | `decode.js` of github.com/google/brotli (`js/`), an ES module exporting `BrotliDecode` | MIT (c) the Brotli Authors / Google |
+
+Read from the LICENSE files on 2026-12-16. What a vendored file is, where
+it came from (URL, version, date, sha256) and what was changed in it (best:
+nothing) is written in a `README.md` in its folder.
+
+5.24.2, not 6.x: 6 needs WebGL2 and a 2023 browser; 5 also runs on WebGL1
+and older phones. No glyph files: a style without `glyphs` draws its text
+with the device's own fonts (MapLibre >= 5.11); the sprite comes from
+`/vendor/`. Nothing is
+loaded from any other host, ever; the library is loaded only when a vector
+set is first shown.
+A library is added only if its licence and that of everything bundled in
+it is BSD / MIT / ISC / Apache-2.0 / 0BSD / CC0 / Unlicense, read from its
+LICENSE files (the npm field was wrong for three of MapLibre's
+dependencies) - never GPL / AGPL / LGPL / MPL, never a "non-commercial"
+or CC-BY-NC design.
+
+### 9.7 The page: showing a vector set
+
+- A usable vector set is a row of Layers -> Base map ("OpenStreetMap
+  (vector)", marked saved), light and dark (two styles of the same tiles;
+  how the choice is offered is the page's). Picking it: MapLibre draws the
+  base map under the page's canvas, which then paints no tiles and no
+  background of its own; every overlay, gesture, the rings, the scale and
+  the credit stay the page's. MapLibre is not interactive (no handlers, no
+  controls, no attribution control, no animation: `fadeDuration` 0).
+- In step: at every draw of the page's map, MapLibre's centre and zoom are
+  set from the page's (`MapLibre zoom = page zoom - 1`; both Web Mercator)
+  - a point of the map must be at the same pixel in both, at any size,
+  pixel ratio, in drive mode, the phone layout and after a resize.
+- Tiles come only from this receiver (`/maptiles/<set>/...` with the
+  header and the token): a tile the set does not hold is simply not there
+  (MapLibre shows the ancestor it has, else the background). Zoomed in past
+  14 the tiles are drawn enlarged (vector: still sharp).
+- No WebGL (or the library fails to start): the row says so and the map
+  stays on the layer it had. The library loads when the layer is first
+  shown, not with the page.
+- Credit: `© OpenStreetMap contributors` linking to
+  `https://www.openstreetmap.org/copyright`, with the data date; offline
+  the link can't open, so its tip names the licence (ODbL) and the address.
+- Whatever reads the base map's pixels or tiles elsewhere in the page (an
+  export, a snapshot) must be found and made to work or be said not to.
+
+### 9.8 The page: downloading a place
+
+In the Offline maps panel, a part **Download a map** (always offered: it
+does not depend on the base map shown):
+
+1. **What**: the view (a rectangle area), or a place found by name - the
+   search asks the geocoder (Nominatim: only on Enter / the button, never
+   while typing, at most one request a second, results cached for the
+   session, `polygon_geojson=1&polygon_threshold=0.01`) and lists the
+   results with what they are (country, state, city ...); picking one
+   shows its outline on the map. A place made of parts far from each other
+   (France, New Zealand) lists the parts (largest first, each with its
+   size) with a tick each. A result without an outline (a point): its
+   bounding box, said so.
+2. **Detail**: the deepest zoom (14 = everything; lower = smaller), each
+   choice with its tile count and size - exact from the source's indexes
+   where that is few requests, else the source's own size index, said to be
+   an estimate.
+3. **Download**: the area is made (`OFFMAP_ADD` with cells, `src`,
+   `date`), then filled block by block; progress, Pause / Resume, Cancel,
+   and Resume after a reload or another day, as for raster areas. More
+   than the free space less the reserve, or than the tile limit: not
+   offered, the reason said.
+
+- **Cells from an outline**: at the largest zoom `c <= z` for which the
+  tiles of zoom `c` that the outline touches (inside it or crossed by its
+  edge - none left out), merged (four siblings all present -> their parent,
+  repeated), are at most `max_cells`: those merged cells. The antimeridian
+  needs no special case (cells are absolute); longitudes are taken into
+  -180 .. 180, latitudes cut to the Web Mercator limit.
+- **The engine**: the source file's header and block index once (cached for
+  the session with the file's `ETag`); per block the receiver's missing
+  bits, then the block's tile index, then the wanted tiles' byte ranges
+  sorted by offset, joined where the gap is under 256 kB, cut into requests
+  of at most 8 MB; each tile Brotli-decoded, checked to be a tile (it
+  decodes; not empty), gzip'd, posted in batches. A tile the index does
+  not have (length 0) is posted as the no-tile mark. At most 2 requests to
+  the source at a time; 429 / 503 / network failures as in section 6 (the
+  `Retry-After`, 2 s doubling, pause after 5 in a row); `If-Match` with
+  the file's `ETag` on every range request - a 412 means the file was
+  replaced: stop, say so. The same gate as section 6 on every request
+  (the parsed host, `redirect: 'manual'`); one run per set (`who`).
+- **Which file**: the dated file the catalog's `latest` names
+  (`osm-vector.<date>.versatiles`), kept in the area (`src`); a resume
+  uses the area's own file while the catalog still lists it, else says the
+  source has a newer map and offers to delete and download again.
+- **Settings** (Setup Settings -> Map, per browser like the provider
+  setup): the catalog address (default
+  `https://download.versatiles.org/catalog.json`; a `.versatiles` address
+  works too) and the geocoder address (default Nominatim's) - both
+  changeable without a new version of the software, which Nominatim's
+  policy asks for. A source other than the default is the user's own
+  choice, like a Custom tile URL (the gate's forbidden hosts still hold).
+- Courtesy: the default source is run by one person. Nothing is fetched
+  that is not stored (no speculative ranges beyond the 256 kB joins), a
+  download is only ever started by the user, and tests against the real
+  host stay small (section 12).
+
+### 9.9 Rules for both sides
+
+- The receiver never fetches from the source; it never Brotli-decodes or
+  parses a tile (it checks the gzip signature and the size).
+- A tile is in the store exactly as posted; the page never posts a tile it
+  did not check.
+- New routes follow section 5's order of checks (the header, Host /
+  Origin, the token) - except `/vendor/`, as said.
+- Older page / older receiver: a page shows the vector row only for a
+  usable set with `schema` it knows; a receiver that does not send
+  `max_cells` gets no Download part.

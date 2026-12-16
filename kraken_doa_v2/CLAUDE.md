@@ -82,7 +82,14 @@ make -C plugins PLUGIN=<id>    # one plugin (a failing plugin only warns in the 
 ## Rules
 
 The page (`kraken_doa.html`)
-- Works without internet: no CDN, no map library (uPlot is inlined).
+- Works without internet: no CDN, nothing loaded from another host. A
+  library is allowed when it is vendored (inlined like uPlot, or a file
+  under `web_vendor/`, served as `/vendor/`) and it and everything bundled
+  in it is licence-compatible (BSD / MIT / ISC / Apache-2.0 / 0BSD / CC0,
+  read from its LICENSE files; never GPL / AGPL / LGPL): notice kept, a row
+  in `THIRD_PARTY_NOTICES.md` (`docs/dev/offline-maps.md` section 9.6).
+  MapLibre GL draws only the saved vector base map; the map's own code
+  stays the page's.
   Tiles, terrain, Overpass, Nominatim are fetched by the browser, never by
   kraken_doa; honour usage policies (Nominatim: on Enter only, <= 1/s).
   Saved map tiles (Offline maps) are stored and served by the receiver.
