@@ -100,6 +100,19 @@ constexpr int SF1_LEN = 72;
 constexpr double SYM_S = 0.010;      // one symbol = one primary code period
 constexpr size_t MAX_SYMS = 2 * FRAME + SF1_LEN + 8;
 constexpr size_t MAX_CAND = 24;
+// a frame's LDPC decode runs on the sample path in slices (ldpc.hpp bcnav1_resume): at most
+// B1C_SLICE iterations of one subframe a call, one call per receiver step whichever B1C
+// satellite (B1cTurn), the frame's other polarity / its tail flipped on the following epochs -
+// the same 50 iterations and results as one call. One call took up to 42 ms when a try failed
+// (50 iterations of both subframes; the 20-minute roof capture on this desktop, a Pi 5 core
+// ~3x slower) and three tries + two satellites in one step up to 89 ms. Frames that decode
+// need 0-5 iterations on the roof captures, up to 48 at the threshold (Es/N0 -2 dB): no
+// iteration cap or stall rule keeps those (docs/dev/plugin-gnss.md, B-CNAV1 decode budget)
+constexpr int B1C_SLICE = 8;
+// one B1C frame slice per receiver step, whichever satellite (a NavCtx state)
+struct B1cTurn {
+    double t = -1;
+};
 
 struct Cand {
     int64_t k;                        // the frame's first epoch
@@ -195,6 +208,22 @@ private:
     int64_t sec_k0_ = -1;             // the secondary code's epoch (mod 1800), -1 = not synchronised
     int sec_frame_ = 0;               // +1 = it was the frame start, -1 = it wasn't (0 = not seen yet)
     std::vector<Cand> cand_;
+    // frames waiting for their decode (frame_try) and the one being decoded
+    struct Pend {
+        int64_t k;
+        int pol;
+        bool synced;
+    };
+    std::deque<Pend> jobs_;
+    struct Job {
+        int64_t s = 0;
+        int pol = 0, post = 0, stage = -1;   // stage -1 = none
+        bool synced = false, weak = false, running = false;
+        int64_t flip = -1;
+        std::vector<float> buf;
+        Bcnav1Run run;
+    };
+    Job job_;
     bool fsync_ = false;
     int64_t fk_ = 0;                  // the next frame's first epoch (in sync)
     // time: epoch k_ref_ began at BDT t_ref_ (s of week) of BDT week wn_
@@ -218,12 +247,34 @@ private:
     float sym(int64_t k) const { return y_[static_cast<size_t>(k - k0_)]; }
 
     void push(int64_t k, float v) {
+        push_sym(k, v);
+        if (job_.stage < 0 && !jobs_.empty()) {
+            job_.running = false;
+            job_.weak = false;
+            job_.flip = -1;
+            job_.s = jobs_.front().k;
+            job_.pol = jobs_.front().pol;
+            job_.synced = jobs_.front().synced;
+            job_.stage = 0;
+            jobs_.pop_front();
+        }
+        if (job_.stage < 0) return;
+        B1cTurn& turn = ctx->state<B1cTurn>();
+        if (turn.t == ctx->host_t) return;   // (another satellite's try this step)
+        turn.t = ctx->host_t;
+        frame_try();
+    }
+
+    void push_sym(int64_t k, float v) {
         if (!y_.empty() && k != k0_ + static_cast<int64_t>(y_.size())) {
             const int64_t nxt = k0_ + static_cast<int64_t>(y_.size());
             if (k < nxt || k - nxt > FRAME) {   // out of order / a long hole: start over (the frame sync too)
                 y_.clear();
                 seg_of_.clear();
                 cand_.clear();
+                jobs_.clear();
+                job_.stage = -1;
+                job_.running = false;
                 fsync_ = false;
             } else {
                 while (k0_ + static_cast<int64_t>(y_.size()) < k) {
@@ -248,9 +299,8 @@ private:
             if (fk_ < k0_) {   // fell out of the buffer
                 fsync_ = false;
             } else if (end >= fk_ + FRAME) {
-                const int64_t s = fk_;
+                jobs_.push_back({fk_, 0, true});
                 fk_ += FRAME;
-                frame(s, 0, true);
             }
             return;
         }
@@ -263,12 +313,9 @@ private:
             if (end >= cand_[i].k + FRAME) {
                 const Cand c = cand_[i];
                 cand_.erase(cand_.begin() + static_cast<long>(i));
-                if (frame(c.k, c.pol, false)) {
-                    fsync_ = true;
-                    fk_ = c.k + FRAME;
-                    cand_.clear();
-                    return;
-                }
+                bool queued = false;
+                for (const Pend& q : jobs_) queued = queued || q.k == c.k;
+                if (!queued && !(job_.stage >= 0 && job_.s == c.k)) jobs_.push_back({c.k, c.pol, false});
                 continue;
             }
             i++;
@@ -303,52 +350,93 @@ private:
         cand_.push_back({s, pol});
     }
 
-    // decode the frame starting at epoch s (pol 0 = from its subframe 1); true = a good subframe
-    bool frame(int64_t s, int pol, bool synced) {
-        if (s < k0_ || s + FRAME > k0_ + static_cast<int64_t>(y_.size())) return false;
-        uint8_t cw[21];
-        short_encode(BDS_SF1_PRN, static_cast<uint32_t>(prn), cw);
-        // (in sync: a subframe 1 erased - a calibration gap, a fade - or too weak to say
-        // reads ~0: the previous frame's polarity, stable once the pilot's is known; the
-        // other one tried too if that fails - c >= 0 took +1 and lost the frame)
-        bool weak = false;
-        if (pol == 0) {
-            double c = 0, a = 0;
-            for (int j = 0; j < 21; j++) {
-                c += cw[j] ? -sym(s + j) : sym(s + j);
-                a += std::fabs(sym(s + j));
+    // the frame job_ (starting at epoch s; pol 0 = from its subframe 1): one decode try, the
+    // next on the next epoch (stage 0: the polarity from subframe 1 / the last frame's; 1: the
+    // other one, when subframe 1 was too weak to say; 2: the symbols after the pilot's polarity
+    // became known inside the frame flipped)
+    void frame_try() {
+        Job& j = job_;
+        if (!j.running) {
+            if (!frame_prep()) return;
+            bcnav1_begin(j.run, j.buf.data(), prn, 0);
+            j.running = true;
+        }
+        if (!bcnav1_resume(j.run, B1C_SLICE)) return;   // (more on the next epoch)
+        j.running = false;
+        const FrameResult& r = j.run.r;
+        if (!r.ok2 && !r.ok3) {
+            const int next = j.stage == 0 && j.weak ? 1 : j.stage < 2 && j.flip > SF1_LEN ? 2 : -1;
+            if (next > 0) {
+                j.stage = next;
+                return;
             }
-            weak = !(a > 0) || std::fabs(c) < 0.3 * a;
-            pol = weak && last_pol_ ? last_pol_ : c >= 0 ? 1 : -1;
         }
-        float buf[FRAME];
-        for (int j = 0; j < FRAME; j++) buf[j] = static_cast<float>(pol) * sym(s + j);
-        uint8_t sf2[600], sf3[264];
-        FrameResult r = bcnav1_decode(buf, sf2, sf3, prn, 0, 50);
-        if (!r.ok2 && !r.ok3 && weak) {
-            pol = -pol;
-            for (int j = 0; j < FRAME; j++) buf[j] = -buf[j];
-            r = bcnav1_decode(buf, sf2, sf3, prn, 0, 50);
-        }
-        // the pilot's polarity became known inside the frame: the symbols after that
-        // may have the other sign
-        int64_t flip = -1;
-        for (int j = 1; j < FRAME; j++)
-            if (seg_of_[static_cast<size_t>(s + j - k0_)] != seg_of_[static_cast<size_t>(s - k0_)]) {
-                flip = j;
-                break;
+        j.stage = -1;
+        frame_done(r, j.run.sf2, j.run.sf3);
+    }
+
+    // the symbols of job_'s stage; false = the frame is gone from the buffer
+    bool frame_prep() {
+        Job& j = job_;
+        const int64_t s = j.s;
+        if (j.stage == 0) {
+            if (s < k0_ || s + FRAME > k0_ + static_cast<int64_t>(y_.size())) {
+                j.stage = -1;
+                return false;
             }
-        int post = pol;   // the sign of the symbols after the pilot's polarity became known
-        if (!r.ok2 && !r.ok3 && flip > SF1_LEN) {
-            for (int j = static_cast<int>(flip); j < FRAME; j++) buf[j] = -buf[j];
-            r = bcnav1_decode(buf, sf2, sf3, prn, 0, 50);
-            post = -pol;
+            uint8_t cw[21];
+            short_encode(BDS_SF1_PRN, static_cast<uint32_t>(prn), cw);
+            // (in sync: a subframe 1 erased - a calibration gap, a fade - or too weak to say
+            // reads ~0: the previous frame's polarity, stable once the pilot's is known; the
+            // other one tried too if that fails - c >= 0 took +1 and lost the frame)
+            if (j.pol == 0) {
+                double c = 0, a = 0;
+                for (int i = 0; i < 21; i++) {
+                    c += cw[i] ? -sym(s + i) : sym(s + i);
+                    a += std::fabs(sym(s + i));
+                }
+                j.weak = !(a > 0) || std::fabs(c) < 0.3 * a;
+                j.pol = j.weak && last_pol_ ? last_pol_ : c >= 0 ? 1 : -1;
+            }
+            j.buf.resize(FRAME);
+            for (int i = 0; i < FRAME; i++) j.buf[static_cast<size_t>(i)] = static_cast<float>(j.pol) * sym(s + i);
+            // the pilot's polarity became known inside the frame: the symbols after that
+            // may have the other sign
+            j.flip = -1;
+            for (int i = 1; i < FRAME; i++)
+                if (seg_of_[static_cast<size_t>(s + i - k0_)] != seg_of_[static_cast<size_t>(s - k0_)]) {
+                    j.flip = i;
+                    break;
+                }
+            j.post = j.pol;
+        } else if (j.stage == 1) {
+            j.pol = -j.pol;
+            j.post = j.pol;
+            for (float& x : j.buf) x = -x;
+        } else {
+            for (int i = static_cast<int>(j.flip); i < FRAME; i++) j.buf[static_cast<size_t>(i)] = -j.buf[static_cast<size_t>(i)];
+            j.post = -j.pol;
         }
+        return true;
+    }
+
+    void frame_done(const FrameResult& r, const uint8_t* sf2, const uint8_t* sf3) {
+        const Job& j = job_;
+        const int64_t s = j.s;
+        const bool synced = j.synced;
+        const int post = j.post;
+        const float* buf = j.buf.data();
         const bool good = r.ok2 || r.ok3;
         if (!good) {
             if (synced) frame_fail++;
             if (synced && have_time_) advance(s, -1, 0.0f, nullptr);
-            return false;
+            return;
+        }
+        if (!synced) {   // a candidate decoded: the frame sync
+            fsync_ = true;
+            fk_ = s + FRAME;
+            cand_.clear();
+            jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(), [](const Pend& q) { return !q.synced; }), jobs_.end());
         }
         last_pol_ = post;   // (the next frame's subframe 1 comes after the flip, if any)
         last_it_ = std::max(r.it2, r.it3);
@@ -393,7 +481,6 @@ private:
             bcnav1_sf3_decode(sf3, &p);
             page(p);
         }
-        return true;
     }
 
     // the time of the frame starting at epoch s: from its SOH (+ HOW / WN of subframe 2), else
