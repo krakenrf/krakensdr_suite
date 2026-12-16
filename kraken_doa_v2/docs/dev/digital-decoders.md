@@ -78,11 +78,31 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   presence_only` (analog_id: its `valid()` marks a tone / ID carrier, not
   checked frames) yields: a checked plugin has *standing* with 2+ frames in
   the window, or 1+ while it leads; while one has, the presence-only
-  plugins are no candidates. After the last moment with standing (t_std) a
-  presence-only plugin is a candidate again when its window count has been
-  0 since (a new claim: at once - an FM over after a D-STAR over on a
-  mixed-mode repeater), or `PRESENCE_HOLDOFF_MS` (12 s) after t_std (the
-  same claim, set aside: it heals). Among the candidates the old rule
+  plugins are no candidates. A presence claim that *coexisted* with
+  checked frames - it began (its oldest `valid()` since its count was last
+  0) at or before the newest frame of a checked plugin with standing - is
+  set aside: a false claim on the digital signal runs alongside its frames,
+  a new transmission's claim begins after the last of them. A set-aside
+  claim is a candidate again once its count has been 0 (it ended), or
+  `PRESENCE_HOLDOFF_MS` (12 s) after the last moment with standing (t_std:
+  the same claim, it heals). A claim that began after the last checked
+  frame (an FM over right after a D-STAR over on a mixed-mode repeater) is
+  not set aside: it only waits while the old lead's standing lasts - its
+  last frame + the 4 s window - and leads at the first step after. Until
+  2026-12-17 (2f24abfc) every presence claim with frames at a step with
+  standing was set aside, so an FM reply keyed within those 4 s got no
+  lead for up to 16 s (paced digi_test, a made-up D-STAR or M17 over at
+  1-7 s, then a 10 s FM over with CTCSS: no lead at all with the reply
+  keyed 0.2-2 s after the over, 12 s late at 3 s); now the FM lead comes
+  at the end of the digital's standing (its last frame + 4 s, within the
+  0.5 s of a window line), for a reply keyed 2 s before to 6 s after the
+  over's end; the host before 2026-12-17 gave it to FM inside the
+  digital's tail. Frame times are arrival times, each plugin with its own
+  report delay, so a claim beginning within that delay of the last
+  checked frame would count as coexisting; not seen: analog_id's first
+  `valid()` of a real FM over comes 0.5-1 s after the digital carrier
+  stops, also when the FM carrier was keyed up to 2 s before (no margin
+  constant). Among the candidates the old rule
   (keep the lead while it has frames and half the best's, else the best
   with 2+, else nobody unless held). Mixed carriers are decided, not a
   fault: packets with standing lead; after the last one the tone's plugin
@@ -96,14 +116,20 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (dstar README; 0.84 s before); dmr 1.17; nxdn 0.80; p25 0.93; ysf 1.91 on
   the library sample; tetra 1.52 - some of those between two overs) =
   6.7 s; 12 s leaves room, and bounds how long two stray checked frames
-  can hide a real analog claim (16 s with the 4 s of standing). Tests
-  (job scratch): the function against a verbatim copy of the old rule over
-  200 000 random steps (2-6 plugins, random held / presence sets): equal
-  with no presence plugin, with only presence plugins and wherever no claim
-  is set aside; never a presence lead while a checked plugin has standing,
-  nor a set-aside claim's lead before the holdoff; a continuing claim leads
-  one step after it; nine mutants (thresholds, no lead arm, presence in the
-  best, no holdoff, no new-claim arm, holdoff from the yield) each killed.
+  can hide a real analog claim (16 s with the 4 s of standing). Tests:
+  `tools/auto_lead_test.cpp` (build line in its header; a few seconds,
+  exit status 0 = pass) runs the function against a verbatim copy of the
+  old rule over 60 000 random steps of frames with arrival times (2-6
+  plugins, random held / presence sets, heal scenes, FM replies 0-5 s after
+  a checked over): equal with no presence plugin, with only presence
+  plugins and wherever no coexisted claim waits; never a presence lead
+  while a checked plugin has standing, nor a coexisted claim's lead before
+  the holdoff; a continuing claim leads one step after it; a claim that
+  began after the checked frames is never set aside and leads when the
+  old rule picks it - and ten mutants (thresholds, no lead arm, presence in
+  the best, no holdoff, a set-aside claim kept after a 0 count, holdoff
+  from the yield, set aside by step overlap = 2f24abfc, ...) must each fail
+  a property.
   analog_id with the old claim (its preamble check off) on the DM32 and
   ID-5100 recordings + 15 s of noise, three VFO widths: Auto detect is on
   M17 / D-STAR at the decoder's second frame, plays, and never gives the

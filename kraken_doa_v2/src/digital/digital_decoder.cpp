@@ -2112,7 +2112,13 @@ private:
             std::lock_guard<std::mutex> lk(st_mu_);
             while (!valid_.empty() && t - valid_.front().first > DETECT_WINDOW_MS) valid_.pop_front();
             std::map<std::string, int> cnt;
-            for (const auto& v : valid_) cnt[v.second]++;
+            std::map<std::string, WindowFrames> win;   // + their arrival times (auto_lead.hpp)
+            for (const auto& v : valid_) {
+                cnt[v.second]++;
+                auto& w = win[v.second];
+                if (w.count++ == 0) w.oldest = v.first;   // valid_ is in arrival order
+                w.newest = v.first;
+            }
             afc_update(t);
             old = detected_;
             // A plugin whose valid frames come further apart than the window
@@ -2133,7 +2139,7 @@ private:
                 // with no other plugin taking over; a presence-only plugin
                 // (analog_id) yields to a checked one with standing
                 // (auto_lead.hpp)
-                detected_ = auto_lead(lead_st_, t, detected_, cnt, held,
+                detected_ = auto_lead(lead_st_, t, detected_, win, held,
                                       [&](const std::string& id) { return presence.count(id) > 0; });
             }
             now = detected_;

@@ -301,10 +301,12 @@ is possible and your calls are dense (analog_id: every ~10 ms from one tone
 or ID to carrier off). In Auto detect a plugin without it is "checked"; a
 checked plugin has *standing* with 2+ frames in the 4 s window, or 1+ while
 it leads. While one has standing the presence-only plugins are no
-candidates (one that leads yields at once). After it, a presence-only
-plugin whose claim went on is a candidate again 12 s after the last
-moment with standing (`PRESENCE_HOLDOFF_MS`), a new claim (its window
-count was 0 in between) at once; otherwise every plugin counts as before.
+candidates (one that leads yields at once). A claim that coexisted with
+checked frames (it began at or before the newest of them) is set aside
+until its count is 0 or 12 s after the last moment with standing
+(`PRESENCE_HOLDOFF_MS`); a claim that began after them (an FM over right
+after a digital one) waits only for the old lead's standing to end - up
+to 4 s after its last frame; otherwise every plugin counts as before.
 So a presence-only plugin still leads an analog channel, a false claim
 neither holds the VFO nor takes it back when the decoder's frames pause or
 end, and packets under a CTCSS tone are the packet decoder's while it has
