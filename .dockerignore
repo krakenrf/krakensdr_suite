@@ -36,6 +36,8 @@
 !kraken_doa_v2/kraken_doa.html
 !kraken_doa_v2/array_calculator.html
 !kraken_doa_v2/opus-decoder.min.js
+# the vendored map libraries (/vendor/, offline-maps.md 9.6)
+!kraken_doa_v2/web_vendor/
 # Signal ID's model (docs/dev/signal-classifier.md)
 !kraken_doa_v2/sigclass.model
 !kraken_doa_v2/plugins/
