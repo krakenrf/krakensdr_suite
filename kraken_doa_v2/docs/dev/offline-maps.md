@@ -1462,20 +1462,24 @@ context, and "the receiver does not send the saved map's tiles" while tile
 requests fail and none has come for 30 s.
 
 **Cost** (`t8_cost`: headless Chromium, SOFTWARE WebGL - SwiftShader -, a
-16-core x86 desktop shared with other work, load average about 45; the
-receiver's data stream running; a 1500 x 950 window, page zoom 15.4 over the
-test town; CPU of the browser's whole process tree; 10 s idle, then 10 s of
-a drag sent at 60 events a second):
-- Idle: the vector map costs what a raster one does - 0.35 against 0.37 of a
-  core (most of it the page's spectrum and DoA work); the page drew 20 frames
-  for its overlays, MapLibre drew none. Before `vec.cam` MapLibre drew every
-  one of them: 0.95 of a core (a mutant of the suite keeps that).
-- Panning: 1.4 cores against 0.64; a page frame with the vector map 25 ms on
-  average (95th percentile 63 ms) against 0.9 ms. In software GL the
-  rasterising, not the page, is the limit: the browser took 41 of the drag's
-  events in 10 s against 337 with a raster map, so the map moved in about 4
-  steps a second. A real GPU does that work in hardware; the drawing cost
-  on a Pi 4 / Pi 5 with its GPU was NOT measured here (no Pi in this test).
+16-core x86 desktop shared with other work; the receiver's data stream
+running; a 1500 x 950 window, page zoom 15.4 over the test town; CPU of the
+browser's whole process tree; 10 s idle, then 10 s of a drag sent at 60
+events a second; two runs, at load averages about 45 and about 18):
+- Idle: the vector map costs what a raster one does - 0.35 / 0.34 of a core
+  against 0.37 / 0.34 (most of it the page's spectrum and DoA work); the page
+  drew about 20 frames for its overlays, MapLibre drew none. Before
+  `vec.cam` MapLibre drew every one of them: 0.95 of a core (the suite's
+  mutant `always` keeps that, and fails).
+- Panning: software GL rasterises on the CPU, so a moving vector map is
+  expensive here and depends on the machine's load: 1.4 cores (load 45) or
+  3.8 cores (load 18) against 0.6 for a raster map; a page frame 25 ms or
+  9.7 ms on average (95th percentile 63 / 20 ms) against 0.8 - 0.9 ms; the
+  browser took 41 or 112 drag events in 10 s (each is sent when the last
+  was handled, at most 60 a second; a raster map: 311 - 337), so the map
+  moved in 4 - 11 steps a second. A real GPU does
+  the rasterising in hardware; the cost on a Pi 4 / Pi 5 or a phone with
+  its GPU was NOT measured here.
 - Not an animation loop: MapLibre draws on a view change, a tile's arrival,
   a style change - nothing else (`idle_maplibre_renders` 0).
 
