@@ -941,6 +941,18 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .dr-used {color:var(--t1);font-size:12px;white-space:nowrap}
 .dr-sub {margin-top:8px;border-top:1px solid var(--l1);padding-top:2px}
 .dr-note {font-size:11.5px;color:var(--t3);line-height:1.45;margin:3px 0}
+/* Recordings (recRender; a receiver with brg_hist.rec): the present one beside New recording, the list under it */
+.dr-rec-cur {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 4px}
+.dr-rec-cur .n {color:var(--t1);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px}
+.dr-rec-cur .s {color:var(--t3);font-size:11.5px}
+.dr-rec-list {max-height:230px;overflow-y:auto;border:1px solid var(--l1);border-radius:5px;background:var(--s2);margin:2px 0 6px}
+.dr-rec-list:empty {display:none}
+.dr-rec {padding:4px 6px;border-bottom:1px solid var(--l1);line-height:1.4}
+.dr-rec:last-child {border-bottom:0}
+.dr-rec .n {color:var(--t1);font-weight:600;word-break:break-word}
+.dr-rec .m {color:var(--t3);font-size:11.5px}
+.dr-rec .m .w {color:var(--warn-t)}
+.dr-rec .b {display:flex;gap:4px;flex-wrap:wrap;margin-top:3px}
 .dr-note:empty {display:none}
 .dr-note b {color:var(--t1);font-weight:600}
 .dr-note .e {color:var(--bad-t)}
@@ -4679,7 +4691,15 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <div class="view-pop bh-pop" id="bh-recpop" role="dialog" aria-label="Recording" hidden>
             <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>DoA results</b> of every VFO with DoA - bearing, confidence, the lobe, power, frequency, the station's position and heading - <b>all the time</b>, on <b>this device's disk</b> (<span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>), up to the size limit: past it the oldest go. It is the history the <b>Bearings</b> window shows in <b>Live</b>. For IQ samples or audio use the <b>IQ &amp; Audio Recorder</b>.<br><br><b>Rows every</b>: how often a row is kept per VFO (1 ms - 60 s; shorter than a MUSIC frame = every frame). Space per VFO and day: <b>1 s</b> ~25 MB, <b>0.1 s</b> ~165 MB, <b>every frame</b> (~70 a second) ~1.1 GB - the limit then holds hours, not weeks. The Bearings graph is the same at any interval.</span></span></div>
             <div id="dr-new" style="display:none">
-              <div class="kv"><span>Since</span><span id="dr-since">&mdash;</span></div>
+              <div class="kv" id="dr-since-row"><span>Since</span><span id="dr-since">&mdash;</span></div>
+              <!-- recordings (a receiver with brg_hist.rec - recRender): the present one and New recording, then the
+                   list of recordings (newest first): Show, Rename, Save as one file, Delete -->
+              <div id="dr-recs" hidden>
+                <div class="dr-rec-cur"><span class="s">Recording</span><span class="n" id="dr-rec-name">&mdash;</span><span class="s" id="dr-rec-since"></span>
+                  <button type="button" class="btn sm" id="dr-rec-new" onclick="brcNew()" title="End the present recording now and begin a new one (its name: you choose, or its start)"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>New recording</span></button></div>
+                <div class="dr-rec-list" id="dr-rec-list" role="list" aria-label="Recordings"></div>
+                <div class="dr-note" id="dr-rec-note" aria-live="polite"></div>
+              </div>
               <div class="ctrl-row">
                 <label title="Space the recording takes on the receiver, of its size limit">Stored</label>
                 <span id="dr-used" class="dr-used">&mdash;</span><span class="u">of</span>
@@ -13865,6 +13885,8 @@ function connect() {
           else if(msg.ai_page) { aiPageCmd(msg.ai_page); }
           else if(msg.voice2text) { v2tOnMessage(msg.voice2text); }
           else if(msg.brg_hist) { bhOnStatus(msg.brg_hist); }
+          else if(msg.brg_rec) { msg.brg_rec.got = Date.now(); brcOnList(msg.brg_rec); }
+          else if(msg.brg_rec_delq) { brcOnDelq(msg.brg_rec_delq); }
           else if(msg.brg_hist_at) { bhOnAt(msg.brg_hist_at); }
           else if(msg.brg_hist_ats) { bhOnAts(msg.brg_hist_ats); }
           else if(msg.brg_hist_lanes) { bhOnLanes(msg.brg_hist_lanes); }
@@ -22947,6 +22969,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const resp = await fetch('recordings/' + encodeURIComponent(name),
                                { cache: 'no-store', headers: token ? { 'X-Kraken-Token': token } : {} });
       if (!resp.ok) { uiAlert({title: 'Could not load the recording', kind: 'error', text: [{b: name}, ': HTTP ' + resp.status]}); return; }
+      if (/\.zip$/i.test(name)) { await lrOpenFiles([new File([await resp.blob()], name)]); return; }   // (a saved recording: its bearings)
       lrLoadBuffer(name, await resp.arrayBuffer(), null, {kind: 'rx', name});
     } catch (e) {
       uiAlert({title: 'Could not load the recording', kind: 'error', text: [{b: name}, ': ' + (e && e.message ? e.message : e)]});
@@ -23390,6 +23413,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     set('dr-x-state', xh);
     baRecRender(force);   // (the audio recorded with it - 🔊 BEARING AUDIO)
+    if (typeof brcOnStatus === 'function') brcOnStatus();   // (its recordings - RECORDINGS)
     drArchRender(force);
     const xb = $id('dr-x-btn');
     if (xb) xb.disabled = !!(X && X.state === 'running');
@@ -38388,7 +38412,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const inp = document.createElement('input');
     inp.type = 'file';
     inp.multiple = true;   // (an SQLite file + its -wal)
-    inp.accept = '.csv,.txt,.log,.sqlite,.sqlite3,.db,.db3,.sqlite-wal,.db-wal,.sqlite3-wal,text/csv';
+    inp.accept = '.csv,.txt,.log,.sqlite,.sqlite3,.db,.db3,.sqlite-wal,.db-wal,.sqlite3-wal,.zip,text/csv,application/zip';
     inp.onchange = () => lrOpenFiles(inp.files);
     inp.click();
   }
@@ -38400,8 +38424,76 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (main.size > 1024 * 1024 * 1024) { lrOpenFail(`${main.name} is ${formatBytes(main.size)} - logs up to 1 GB can be replayed here`); return; }
     if (/-wal$/i.test(main.name)) { lrOpenFail('That is only the -wal part of an SQLite log: open the database file itself (pick both at once)'); return; }
     try {
+      // a saved recording (RECORDINGS: a .zip of bearings.sqlite, audio/*.opus, manifest.json): its bearings open as a
+      // file does; one line says what else it holds (its audio in step with the file: not yet)
+      if (/\.zip$/i.test(main.name)) {
+        const z = await brcZipRead(main);
+        lrLoadBuffer(main.name.replace(/\.zip$/i, '') + ' (bearings.sqlite)', z.buf, null);
+        if (z.note) setTimeout(() => bhNavSay(z.note, 30000), 600);
+        return;
+      }
       lrLoadBuffer(main.name, await main.arrayBuffer(), wal ? await wal.arrayBuffer() : null);
     } catch (e) { lrOpenFail('Could not read ' + main.name + ': ' + (e.message || e)); }
+  }
+  // a saved recording's zip: its central directory (zip64 too), bearings.sqlite inflated (deflate-raw) or stored, the
+  // manifest's audio counted - only the parts it needs are read from the file
+  async function brcZipRead(file) {
+    const rd = async (a, n) => new DataView(await file.slice(a, a + n).arrayBuffer());
+    const tailN = Math.min(file.size, 65557);
+    const tail = await rd(file.size - tailN, tailN);
+    let e = -1;
+    for (let i = tailN - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { e = i; break; }
+    if (e < 0) throw new Error('not a zip file');
+    let n = tail.getUint16(e + 10, true), cdSize = tail.getUint32(e + 12, true), cdOff = tail.getUint32(e + 16, true);
+    if (n === 0xffff || cdSize === 0xffffffff || cdOff === 0xffffffff) {
+      if (e < 20 || tail.getUint32(e - 20, true) !== 0x07064b50) throw new Error('a zip64 file without its locator');
+      const z = await rd(Number(tail.getBigUint64(e - 20 + 8, true)), 56);
+      if (z.getUint32(0, true) !== 0x06064b50) throw new Error('a damaged zip64 directory');
+      n = Number(z.getBigUint64(32, true)); cdSize = Number(z.getBigUint64(40, true)); cdOff = Number(z.getBigUint64(48, true));
+    }
+    const cd = await rd(cdOff, cdSize), ents = [];
+    for (let p = 0, k = 0; k < n && p + 46 <= cdSize; k++) {
+      if (cd.getUint32(p, true) !== 0x02014b50) throw new Error('a damaged zip directory');
+      const method = cd.getUint16(p + 10, true), nl = cd.getUint16(p + 28, true), xl = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true);
+      let cs = cd.getUint32(p + 20, true), us = cd.getUint32(p + 24, true), off = cd.getUint32(p + 42, true);
+      const name = new TextDecoder().decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nl));
+      for (let x = p + 46 + nl, xe = x + xl; x + 4 <= xe;) {
+        const id = cd.getUint16(x, true), sz = cd.getUint16(x + 2, true);
+        if (id === 1) {
+          let q = x + 4;
+          if (us === 0xffffffff) { us = Number(cd.getBigUint64(q, true)); q += 8; }
+          if (cs === 0xffffffff) { cs = Number(cd.getBigUint64(q, true)); q += 8; }
+          if (off === 0xffffffff) { off = Number(cd.getBigUint64(q, true)); }
+        }
+        x += 4 + sz;
+      }
+      ents.push({name, method, cs, us, off});
+      p += 46 + nl + xl + cl;
+    }
+    const data = async en => {
+      const h = await rd(en.off, 30);
+      if (h.getUint32(0, true) !== 0x04034b50) throw new Error('a damaged zip entry');
+      const a = en.off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
+      const blob = file.slice(a, a + en.cs);
+      if (en.method === 0) return await blob.arrayBuffer();
+      if (en.method !== 8) throw new Error(en.name + ': a compression this page cannot read');
+      return await new Response(blob.stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+    };
+    const b = ents.find(x => x.name === 'bearings.sqlite');
+    if (!b) throw new Error('this zip holds no bearings.sqlite (not a saved recording)');
+    if (b.us > 1024 * 1024 * 1024) throw new Error(`its bearings are ${formatBytes(b.us)} - logs up to 1 GB can be replayed here`);
+    const buf = await data(b);
+    const aud = ents.filter(x => /^audio\/.+\.opus$/i.test(x.name));
+    let note = '';
+    if (aud.length) {
+      let ms = 0;
+      const m = ents.find(x => x.name === 'manifest.json');
+      if (m && m.us < 16 * 1024 * 1024) {
+        try { const j = JSON.parse(new TextDecoder().decode(await data(m))); for (const x of j.audio || []) ms += +x.audio_ms || 0; } catch (e) { /* (the audio is counted without it) */ }
+      }
+      note = `${file.name} also holds ${ms ? brcDur(ms / 1000) + ' of ' : ''}audio in ${aud.length} Ogg Opus file${aud.length > 1 ? 's' : ''} (its audio/ folder) - unzip it to play them; playing them here in step with the bearings is not there yet`;
+    }
+    return {buf, note};
   }
   // Every way of opening a log ends here (Layers -> Replay's Open, the window's Open, a drop on
   // the map or the window, the DoA Recording box's Replay, the Bearings Replay): the drawings on
@@ -45429,12 +45521,12 @@ function bhNavBounds() {
 // a short note in the window about what a jump did ("The recording starts 3 Dec 14:02", "Nothing earlier"): the side's
 // status line, gone after 8 s or at the next jump
 let bhNavMsgT = null;
-function bhNavSay(t) {
+function bhNavSay(t, ms) {
   const el = $id('bh-navmsg');
   if (!el) return;
   if (el.textContent !== t) el.textContent = t;
   clearTimeout(bhNavMsgT);
-  if (t) bhNavMsgT = setTimeout(() => { if (el.textContent === t) el.textContent = ''; }, 8000);
+  if (t) bhNavMsgT = setTimeout(() => { if (el.textContent === t) el.textContent = ''; }, ms || 8000);
 }
 // a stretch found / a moment gone to, marked on the graph for a moment (bhNavMarkDraw)
 let bhNavMark = null;   // {t0, t1, until (performance.now)}
@@ -53137,6 +53229,174 @@ function baArmedLine(A, ids) {
   const open = ids.filter(v => arm.includes(v)).concat(ids.filter(v => !arm.includes(v)));
   return `<div>Records the audio of ${D(arm)} while ${arm.length === 1 ? 'its' : 'their'} squelch is open - ${open.length ? 'open now: ' + D(open) : 'none open now'}</div>`;
 }
+// === RECORDINGS (a receiver with brg_hist.rec - bearing_recs.hpp; docs/dev/bearing-history.md "Recordings") ===
+// Every moment belongs to one recording: New recording ends the present one and begins the next; what came before
+// the first press is the first recording. The status carries the present one and a version; the list is asked for
+// (BRG_REC_LIST, answered to this page) when the version moves while the Recording popover is open. An older
+// receiver: no rec member - nothing of this is shown
+let brcList = null, brcAskedVer = null, brcDelAsk = null, brcNoteT = 0;
+function brcHas() { return !!(bhStatus && bhStatus.rec && +bhStatus.rec.v >= 1); }
+// a recording's words: its name, else its start as the page prints times
+function brcName(r) { return r && r.name ? r.name : r && (r.start || r.t0) ? bhTime((r.start || r.t0) / 1000, true, true) : 'the first recording'; }
+function brcSpanText(r) {
+  const a = (r.start || r.t0) / 1000;
+  if (!a) return '';
+  if (r.present) return 'since ' + bhTime(a, true, true);
+  const b = r.t1 / 1000;
+  return bhTime(a, true, true) + ' - ' + bhTime(b, true, !bhSameDay(a, b));
+}
+function brcSay(t, warn) {
+  const e = $id('dr-rec-note');
+  if (!e) return;
+  e.textContent = t || '';
+  e.classList.toggle('w', !!warn);
+  clearTimeout(brcNoteT);
+  if (t) brcNoteT = setTimeout(() => { if (e.textContent === t) e.textContent = ''; }, 12000);
+}
+function brcPopOpen() { return bhPopOn === 'rec'; }
+function brcAsk() {
+  if (!brcHas()) return;
+  brcAskedVer = bhStatus.rec.ver;
+  send('BRG_REC_LIST');
+}
+// (bhOnStatus -> drRender -> here) the present recording drawn; the list asked again when it changed
+function brcOnStatus() {
+  const R = brcHas() ? bhStatus.rec : null;
+  const box = $id('dr-recs'), since = $id('dr-since-row');
+  if (box) box.hidden = !R;
+  if (since) { const d = R ? 'none' : ''; if (since.style.display !== d) since.style.display = d; }   // (the present recording says since when)
+  if (!R) { brcList = null; return; }
+  if (brcPopOpen() && (!brcList || brcList.ver !== R.ver) && brcAskedVer !== R.ver) brcAsk();
+  brcRender();
+}
+function brcOnList(m) {
+  if (m.ack) {
+    if (m.ack.err) brcSay(m.ack.err, true);
+    else if (m.ack.cmd === 'BRG_REC_NEW') brcSay('A new recording began');
+    else if (m.ack.cmd === 'BRG_REC_DELETE') brcSay('Deleting the recording…');
+    else if (m.ack.cmd === 'BRG_REC_SAVE') brcSay('Saving the recording as one file…');
+  }
+  if (m.ready === false) return;
+  brcList = m;
+  brcRender();
+}
+function brcRender() {
+  const R = brcHas() ? bhStatus.rec : null;
+  if (!R) return;
+  const cur = brcList && brcList.recs ? brcList.recs.find(r => r.present) : null;
+  const c = cur || {id: R.cur.id, name: R.cur.name, t0: R.cur.t0, start: R.cur.t0, present: true};
+  const nm = $id('dr-rec-name'), sn = $id('dr-rec-since');
+  if (nm) { const t = brcName(c); if (nm.textContent !== t) { nm.textContent = t; nm.title = t; } }
+  if (sn) { const t = c.start ? 'since ' + bhTime(c.start / 1000, false, true) : ''; if (sn.textContent !== t) sn.textContent = t; }
+  const L = $id('dr-rec-list');
+  if (!L) return;
+  if (!brcList || !brcList.recs) { if (L.dataset.html !== '') { L.dataset.html = ''; L.innerHTML = ''; } return; }
+  const S = R.save || {}, D = R.del || {}, now = brcList.now ? brcList.now + (Date.now() - (brcList.got || Date.now())) : Date.now();
+  let h = '';
+  for (const r of brcList.recs) {
+    const parts = [];
+    const st = brcSpanText(r);
+    if (st) parts.push(escapeHtml(st));
+    if (r.bk || r.ak) {
+      const kept = [];
+      if (r.bk) kept.push('bearings kept from ' + bhTime(r.bk / 1000, false, true));
+      if (r.ak) kept.push('audio from ' + bhTime(r.ak / 1000, false, true));
+      parts.push(`<span class="w" title="The size limits deleted what was recorded before">${escapeHtml(kept.join(', '))}</span>`);
+    }
+    if (r.saved) parts.push(`saved as ${escapeHtml(r.saved)}`);
+    const saving = S.state === 'running' && S.id === r.id;
+    if (saving) parts.push(`<b>saving ${+S.pct || 0} %</b>`);
+    if (r.deleting) parts.push('<b>being deleted…</b>');
+    const delWhy = r.present ? 'The present recording: start a new recording first' : r.deleting ? 'Being deleted' :
+                   r.del_at && now < r.del_at ? `It ended less than ${Math.round(150 / 60 * 10) / 10} min ago: it can be deleted ${Math.max(1, Math.ceil((r.del_at - now) / 1000))} s from now (what it recorded last is still being written)` : '';
+    const busy = S.state === 'running';
+    h += `<div class="dr-rec" role="listitem" data-id="${r.id}"><div class="n">${escapeHtml(brcName(r))}${r.present ? ' <span class="m">(the present recording)</span>' : ''}</div>` +
+         `<div class="m">${parts.join(' · ')}</div><div class="b">` +
+         `<button type="button" class="btn sm" onclick="brcShow(${r.id})" title="The timeline on this recording: from its start to its end${r.present ? ' (now)' : ''}, the playhead at its start - its audio plays as any stored audio">${icon('eye')}<span>Show</span></button>` +
+         `<button type="button" class="btn sm" onclick="brcRename(${r.id})" title="Name it">${icon('edit')}<span>Rename</span></button>` +
+         (saving ? `<button type="button" class="btn sm" onclick="send('BRG_REC_SAVE_CANCEL')" title="Stop saving it (nothing is kept of the file)">${icon('close')}<span>Cancel</span></button>`
+                 : `<button type="button" class="btn sm" onclick="brcSave(${r.id})"${busy ? ' disabled' : ''} title="${busy ? 'Another recording is being saved - wait for it' : 'Save it as one file on the receiver (a .zip: its bearings as a DoA log, its audio as Ogg Opus files, a manifest) - it appears in the receiver\'s files' + (r.present ? ' (up to now)' : '')}">${icon('download')}<span>Save as one file</span></button>`) +
+         `<button type="button" class="btn sm" onclick="brcDelete(${r.id})"${delWhy ? ' disabled' : ''} title="${escapeHtml(delWhy || 'Delete its bearings and its audio from the receiver')}">${icon('trash')}<span>Delete</span></button>` +
+         `</div></div>`;
+  }
+  if (brcList.more) h += `<div class="dr-rec"><div class="m">${brcList.more} older recording(s) not listed</div></div>`;
+  if (L.dataset.html !== h) { L.dataset.html = h; L.innerHTML = h; }
+  // a save that ended: said once
+  if (S.state && S.state !== 'running' && brcRender.lastSave !== S.state + S.id + S.file) {
+    if (brcRender.lastSave !== undefined) {
+      if (S.state === 'done') brcSay(`Saved as ${S.file} - in the receiver's files (… → Open a recording file)`);
+      else if (S.state === 'error') brcSay('Not saved: ' + (S.err || 'an error'), true);
+      else if (S.state === 'cancelled') brcSay('Saving was cancelled');
+    }
+    brcRender.lastSave = S.state + S.id + S.file;
+  }
+  if (D.state && brcRender.lastDel !== D.state + D.id) {
+    if (brcRender.lastDel !== undefined) {
+      if (D.state === 'done') brcSay('The recording was deleted');
+      else if (D.state === 'error') brcSay('Not deleted: ' + (D.err || 'an error'), true);
+    }
+    brcRender.lastDel = D.state + D.id;
+  }
+}
+function brcFind(id) { return brcList && brcList.recs ? brcList.recs.find(r => r.id === id) : null; }
+function brcNew() {
+  if (!brcHas()) return;
+  uiPrompt({title: 'New recording', icon: 'plus', ok: 'Begin',
+            text: 'The present recording ends now and the new one begins (at the next second)',
+            fields: [{name: 'name', label: 'Name', maxlength: 60, placeholder: 'its start'}]}).then(r => {
+    if (!r) return;
+    send('BRG_REC_NEW:' + String(r.name || '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 60));
+  });
+}
+function brcRename(id) {
+  const r = brcFind(id);
+  if (!r) return;
+  uiPrompt({title: 'Rename the recording', icon: 'edit', ok: 'Rename', text: brcSpanText(r) || brcName(r),
+            fields: [{name: 'name', label: 'Name', value: r.name || '', maxlength: 60, placeholder: 'its start'}]}).then(x => {
+    if (!x || !brcFind(id)) return;
+    send('BRG_REC_NAME:' + id + ':' + String(x.name || '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 60));
+  });
+}
+// Show: the timeline on its span in PAST (the present one: its start to now), the playhead at its start
+function brcShow(id) {
+  const r = brcFind(id);
+  if (!r) return;
+  const now = bhNow(), a = (r.start || r.t0) / 1000, b = r.present ? now : r.t1 / 1000;
+  if (!(a > 0) || !(b > a)) { brcSay('Nothing of it is held'); return; }
+  bhPopClose(false);
+  if (bhRpView() || bhModeNow() === 'file') { if (lr && lrModeOf(lr) === 'file') lrClose(); bhFilesSet(false); }
+  const span = Math.max(BH_MIN_SPAN, (b - a) * 1.02 + 2);
+  bhViewSet(Math.min(now, b + (span - (b - a)) / 2), span);
+  bhSave(); bhRenderSide(); bhQuery(0); bhDraw();
+  bhClockSet({t: Math.ceil(a), play: false});
+  bhNavMarkSet(a, b);
+  bhNavSay(brcName(r) + ': ' + brcSpanText(r));
+}
+function brcSave(id) { if (brcFind(id)) send('BRG_REC_SAVE:' + id); }
+function brcDelete(id) {
+  if (!brcFind(id)) return;
+  brcDelAsk = id;
+  send('BRG_REC_DELQ:' + id);
+}
+function brcDur(s) { return s >= 3600 ? (s / 3600).toFixed(1) + ' h' : s >= 60 ? Math.round(s / 60) + ' min' : Math.round(s) + ' s'; }
+// the delete's preview arrived: the confirm says what stays (the archives' blocks across its edges, a saved file)
+function brcOnDelq(q) {
+  if (q.id !== brcDelAsk) return;
+  brcDelAsk = null;
+  const r = brcFind(q.id);
+  if (!r) return;
+  const text = ['Delete ', {b: brcName(r)}, ' (' + brcSpanText(r) + '): its bearings and its audio are deleted from the receiver.'];
+  const more = [];
+  if (q.keep_rows_s > 0) more.push(`${brcDur(q.keep_rows_s)} of its bearings stay in the archives at its edges (archived data is deleted in whole blocks of up to an hour)`);
+  if (q.keep_mins_s > 0) more.push(`the archives' per-minute overview of ${brcDur(q.keep_mins_s)} of it stays (it is stored a day at a time)`);
+  if (!q.ok) more.push('an archive file could not be read now - what of it stays there is not known');
+  if (q.saved) more.push(`its saved file ${q.saved} is NOT deleted (delete it in the receiver's files)`);
+  if (more.length) text.push(' ' + more.join('; ') + '.');
+  uiConfirm({title: 'Delete the recording', icon: 'trash', ok: 'Delete', danger: true, text}).then(yes => {
+    if (yes && brcFind(q.id)) send('BRG_REC_DELETE:' + q.id);
+  });
+}
+
 function baRecRender(force) {
   const A = baHas() ? bhStatus.audio : null;
   for (const id of ['dr-aud-l', 'dr-aud-box', 'dr-x-aud']) {
