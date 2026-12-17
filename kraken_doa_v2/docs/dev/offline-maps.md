@@ -1933,8 +1933,12 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
 - A set sent with `"counting": true` (9.4: a receiver just started; any
   set, raster too): "counting tiles…" in place of its tiles and bytes,
   "counting…" in place of its areas' x of y, no Resume offered for them
-  (this page's own run keeps its line), and `offTileBytes` ignores its
-  counts meanwhile. Tested in s8 (and its mutant: "22 of 45" + Resume).
+  (this page's own run, while it runs or is paused, keeps its line - one
+  that has ended does not: round 2 found Resume offered on the low count
+  after the reloaded page's own run had finished during the count), and
+  `offTileBytes` ignores its counts meanwhile. Tested in s8 against the
+  model (its mutant: "22 of 45" + Resume) and in s16 against the TEST
+  receiver (12.6).
 - The outline of a saved cells area on the map: the boundary of its cells
   (`ovCellsOutline`, from `GET maptiles_area` once per area and creation
   time, `offCellsAt`; a GET that fails is made again after 1, 2, 4 ... 60
@@ -2397,6 +2401,17 @@ for suites that script the receiver's refusals.
   - s_misc2 m2 (focus: the place box keeps it when the receiver answers,
     Enter there does not pause the run; mutant: no guard) and m1 (the
     reviewer's Droptown / Dropcity at zoom 16: every point on the line).
+  - s16_counting, against the REAL receiver (its counting now real, merge
+    e553b3a6), built with the counting slowed (`PD/bin/cslow`: one column
+    / one key a step, 200 ms after each - a TEST build only) so that
+    Vaduz's area lasts 9 - 17 s to count: the TEST receiver killed with
+    SIGKILL (its own pid file) at 10 of 45 saved, started again. A - a new
+    tab: "counting tiles…" / "counting…", no Resume, then "10 of 45" and
+    the set's 10 tiles exactly as a SQL count of the file, Resume offered,
+    completes. B - the saving tab reloaded: its run goes on while the
+    receiver counts and ends before the count does; no Resume meanwhile
+    (it was offered before this round's fix), 45 of 45 as the file.
+    Mutants: `counting` ignored; the ended run exempting its area.
 - The raster suites of section 8 (copied and re-pointed to this page and
   the TEST receiver): all pass but t0's "older receiver" check, which
   needs main's receiver without offline maps (not built here). s5_e2e's

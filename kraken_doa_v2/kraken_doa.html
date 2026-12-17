@@ -29827,7 +29827,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (!s.managed) return `<div class="off-set" ${dk}>${head}</div>`;
       const areas = (Array.isArray(s.areas) ? s.areas : []).filter(offAreaOk).map(a => {
         const ai = offI(a.id), da = ds + ` data-area="${ai}"`, done = offI(a.done), total = offI(a.total);
-        const mine = offRun && offRun.id === s.id && offRun.area === a.id;
+        // (mine: this page's own run of it, running or paused - one that has ended does not exempt it from
+        // the counting: its done can still be low, and Resume would be offered on a low count)
+        const mine = offRun && offRun.id === s.id && offRun.area === a.id && (offRun.st === 'run' || offRun.st === 'paused');
         const inc = done < total && !(cnt && !mine), cs = `<span title="The receiver has just started and is still counting this area's tiles">counting…</span>`;
         let st = cnt && done < total ? cs : '';
         if (inc) {
