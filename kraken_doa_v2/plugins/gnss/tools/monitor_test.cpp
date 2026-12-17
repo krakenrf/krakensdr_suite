@@ -79,12 +79,31 @@
 //  jammer:    with it noise at J/N +2..+10 dB over the antenna's floor: the signals back down by what
 //             it costs (those left over 28 dB-Hz): an interference event within ANT_BACK_S + 1 s of
 //             the return, no "came back" line;
-//  nothing:   the antenna back, no signal returns: shown within ANT_BACK_S + 1 s (a jammer on while
-//             the antenna was dead can't be told from it);
+//  nothing:   the antenna back, no signal returns: shown within BLIND_S + 1 s (60: the searches' time -
+//             a jammer on while the antenna was dead can't be told from it);
 //  pulsed:    with it a pulsed jammer at J/N +4..+10 dB costing every signal nothing but one (-10..-25):
 //             interference (the shape against the antenna's before), no "came back" line;
 //  gain:      instead of the antenna, the receiver's gain down 5..10 dB with the signals kept, then back
-//             up: no antenna line (the gain check's case: the "gain changed" line, no interference).
+//             up: no antenna line (the gain check's case: the "gain changed" line, no interference);
+// and the antenna APPEARING (BLIND_*: noise can't bring satellites):
+//  slow back: as back, but the signals return late - 3 at 12..30 s, the rest 20..45 s (the receiver
+//             searching again); every 11th case from 11 off 300 / 1800 s (its blocks 10x their samples'
+//             time), the levels 0..6 dB lower and half the satellites others: the antenna line by
+//             BLIND_S + 1 s, no interference;
+//  first use: no antenna from the start (the tuner's noise only, no signal) for 15..60 s, then the
+//             antenna; the signals appear as a cold search finds them - 3 at 5..25 s, the rest 20..50 s:
+//             the antenna line by BLIND_S + 1 s, no interference;
+//  blind jammer: the antenna all along with no signal (indoors), a noise jammer at J/N +2..+10 dB:
+//             shown within BLIND_S + 1 s;
+//  jammer + antenna: first use with a noise jammer at J/N 0..+12 coming with the antenna (the signals
+//             down by its cost, those over 28 dB-Hz): learned with the antenna when the third strongest
+//             is >= 41.5 dB-Hz, shown when it is <= 38.5 (BLIND_CN0 40 between);
+//  blind spoofer: the antenna all along with no signal, then 8..16 PRNs whose power is the step (noise at
+//             J/N -3..+6, each C/N0 FS j / (K (1 + j))), 3 found within 1..2 s, the rest 2..6 s: shown
+//             within ANT_BACK_S + 1 s (the step is signal: BLIND_SIG_DB), no antenna line;
+//  cold jammer: the antenna all along, a noise jammer at J/N 0..+4 at 3..6 s before any signal is found
+//             (they appear 1..8 s after it, down by its cost): shown 1.9..5 s after (BLIND_PRE_S: a cold
+//             start's searches haven't had their time).
 // output: one line per failure, then "PASS n" / "FAIL k of n"
 #include "monitor.hpp"
 
@@ -101,6 +120,11 @@ using cf = std::complex<float>;
 static int shape_cases(int cases);
 static int rise_cases(int cases);
 static int ant_cases(int cases);
+static std::string fmt3(const char* f, double v) {
+    char b[64];
+    snprintf(b, sizeof b, f, v);
+    return b;
+}
 
 int main(int argc, char** argv) {
     const int cases = argc > 1 ? atoi(argv[1]) : 40;
@@ -481,21 +505,36 @@ static int ant_cases(int cases) {
     std::mt19937_64 rng(13579);
     auto U = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
     std::normal_distribution<double> nd(0, 1);
-    const double FS = 2.4e6, T_OFF = 16, ANT_BACK_S = 10;
+    const double FS = 2.4e6, ANT_BACK_S = 10, BLIND_S = 60;
     int fails = 0;
     for (int c = 0; c < cases; c++) {
-        const int kind = c % 5;   // 0 back, 1 jammer, 2 nothing, 3 pulsed, 4 gain
-        const double off = U(10, 40), T_ON = T_OFF + off, secs = T_ON + 25;
+        // 0 back, 1 jammer, 2 nothing, 3 pulsed, 4 gain, 5 slow back, 6 first use, 7 blind jammer, 8 jammer with the
+        // antenna, 9 blind spoofer, 10 cold jammer; long dropouts (the mirror) every 11th case from 11 on: off 300 / 1800 s
+        const int kind = c % 11;
+        const bool fresh = kind >= 6;   // no antenna before (6, 8) / no sky before (7, 9, 10)
+        const double longoff = kind == 5 && c >= 11 ? ((c / 11) % 2 ? 300.0 : 1800.0) : 0;
+        const double T_OFF = fresh ? 0 : 16;
+        const double off = longoff > 0 ? longoff : kind == 10 ? U(3, 6) : fresh ? U(15, 60) : U(10, 40), T_ON = T_OFF + off;
+        const double secs = T_ON + (kind >= 5 || kind == 2 ? 65 : 25);
         const double lsb = std::exp(U(std::log(0.6), std::log(3.0))), ant_db = U(5, 10);
         const double brate = U(0, 5), wander_db = U(0, 1), wander_hz = U(0.5, 20), prate = U(5000, 15000);
-        const double jn = kind == 1 ? U(2, 10) : U(4, 10), cost = 10 * std::log10(1 + std::pow(10, jn / 10));
+        const double jn = kind == 1 ? U(2, 10) : kind == 7 ? U(2, 10) : kind == 8 ? U(0, 12) : kind == 9 ? U(-3, 6) : kind == 10 ? U(0, 4) : U(4, 10);
+        const double cost = 10 * std::log10(1 + std::pow(10, jn / 10));
         const double prf = U(5e3, 40e3), duty = U(0.1, 0.3), gdn = U(5, 10);
+        const int nsp = kind == 9 ? static_cast<int>(U(8, 16.99)) : 16;
+        // (a spoofer's PRNs: their sum is the step - each C/N0 FS x j / (K (1 + j)))
+        const double jl = std::pow(10, jn / 10), sp_cn0 = 10 * std::log10(FS * jl / (nsp * (1 + jl)));
         std::vector<double> cn0(16), lost(16), back(16), mv(16);
         for (int i = 0; i < 16; i++) {
-            cn0[static_cast<size_t>(i)] = U(38, 48);
+            cn0[static_cast<size_t>(i)] = kind == 9 ? sp_cn0 : U(38, 48);
             lost[static_cast<size_t>(i)] = T_OFF + U(0.5, 3);
-            back[static_cast<size_t>(i)] = T_ON + (i < 3 ? U(1, 2) : U(5, 20));
-            mv[static_cast<size_t>(i)] = U(-1, 1);
+            back[static_cast<size_t>(i)] = kind == 5   ? T_ON + (i < 3 ? U(12, 30) : U(20, 45))
+                                         : kind == 6 || kind == 8 ? T_ON + (i < 3 ? U(5, 25) : U(20, 50))
+                                         : kind == 9 ? T_ON + (i < 3 ? U(1, 2) : U(2, 6))
+                                         : kind == 10 ? T_ON + U(1, 8)
+                                                     : T_ON + (i < 3 ? U(1, 2) : U(5, 20));
+            // (minutes later the same satellites stand elsewhere: 0..6 dB lower - the levels before would read a loss)
+            mv[static_cast<size_t>(i)] = longoff > 0 ? U(-6, 0) : U(-1, 1);
         }
         gnss::Monitor mon;
         mon.set_rf(1575.42e6);
@@ -503,31 +542,37 @@ static int ant_cases(int cases) {
         std::vector<cf> x(blk);
         double burst_left = 0, burst_g = 1, t = 0, sky_t = -1, ph = 0, p_left = 0, p_g = 1;
         uint64_t abs = 0;
-        std::string first, ant_ev;
+        std::string first, ant_ev, wait_row;
         double first_t = -1, ant_t = -1;
         const double sd = lsb / 127.5, sa = sd * std::pow(10, ant_db / 20);
-        for (size_t b = 0; b < static_cast<size_t>(secs * FS / blk); b++) {
-            const bool ant = kind == 4 || t < T_OFF || t >= T_ON;
+        while (t < secs) {
+            // the antenna's noise: 0-4 always but while off; 5 off for the dropout; 6 / 8 from T_ON; 7 / 9 all along
+            const bool ant = kind == 4 || kind == 7 || kind == 9 || kind == 10 || ((kind == 6 || kind == 8) ? t >= T_ON : t < T_OFF || t >= T_ON);
             const double g4 = kind == 4 && t >= T_OFF && t < T_ON ? std::pow(10, -gdn / 20) : 1.0;
             if (t - sky_t >= 0.25) {
                 sky_t = t;
                 std::vector<std::pair<int, double>> sk;
                 for (int i = 0; i < 16; i++) {
                     const size_t k = static_cast<size_t>(i);
+                    if (kind == 9 && i >= nsp) continue;
+                    if (kind == 7) continue;   // (no sky: indoors)
                     double v = cn0[k] + 0.3 * nd(rng);
-                    if (kind != 4 && t >= lost[k] && (t < back[k] || kind == 2)) continue;
-                    if (kind != 4 && t >= T_ON) {
+                    if (fresh && t < back[k]) continue;
+                    if (!fresh && kind != 4 && t >= lost[k] && (t < back[k] || kind == 2)) continue;
+                    if (kind != 4 && kind != 9 && t >= T_ON) {
                         v += mv[k] + 0.7 * nd(rng);
-                        if (kind == 1) v -= cost;
+                        if (kind == 1 || kind == 8 || kind == 10) v -= cost;
                         if (kind == 3 && i == 5) v -= 18;
                         if (v < 28) continue;
                     }
-                    sk.push_back({i + 1, v});
+                    sk.push_back({(longoff > 0 && i >= 8 ? 100 : 0) + i + 1, v});   // (long: half the sky other satellites)
                 }
                 mon.sky(t, sk);
             }
+            // (a long dropout passes 10x faster: its blocks stand for 10x their samples' time)
+            const double tk = longoff > 0 && t > T_OFF + 5 && t < T_ON - 5 ? 10.0 : 1.0;
             for (size_t i = 0; i < blk; i++) {
-                const double tt = t + i / FS;
+                const double tt = t + tk * i / FS;
                 if (burst_left <= 0 && U(0, 1) < brate / FS) {
                     burst_left = U(1e-4, 1e-2) * FS;
                     burst_g = std::pow(10, U(3, 12) / 20);
@@ -548,9 +593,10 @@ static int ant_cases(int cases) {
                     re += sa * g * nd(rng);
                     im += sa * g * nd(rng);
                 }
-                if ((kind == 1 || kind == 3) && tt >= T_ON) {
+                if ((kind == 1 || kind == 3 || kind >= 7) && tt >= T_ON) {
+                    // (7 / 9 over the antenna's noise; 8 over the antenna's appearing; the spoofer's PRNs: noise-like)
                     const double a = sa * std::pow(10, jn / 20);
-                    if (kind == 1) {
+                    if (kind != 3) {
                         re += a * nd(rng);
                         im += a * nd(rng);
                     } else {
@@ -573,20 +619,34 @@ static int ant_cases(int cases) {
                     first = e;
                     first_t = t;
                 }
-                if (ant_ev.empty() && e.find("antenna's signal came back") != std::string::npos) {
+                if (ant_ev.empty() && (e.find("antenna's signal came back") != std::string::npos || e.find("antenna's signal appeared") != std::string::npos)) {
                     ant_ev = e;
                     ant_t = t;
                 }
             }
             mon.events.clear();
-            t += blk / FS;
+            // (the Interference row while a step waits: its text, once)
+            if (wait_row.empty())
+                for (const auto& [k, v] : mon.facts(1))
+                    if (k == "Interference" && v.find("judged when") != std::string::npos) wait_row = v;
+            t += tk * blk / FS;
             abs += blk;
         }
-        const char* kn[] = {"back", "jammer", "nothing", "pulsed", "gain"};
-        fprintf(stderr, "ANTCASE %d %s off %.0f ant %+.1f jn %+.1f: interference %.2f, antenna line %.2f s after the return\n", c, kn[kind], off, ant_db, jn, first.empty() ? -1 : first_t - T_ON, ant_ev.empty() ? -1 : ant_t - T_ON);
+        const char* kn[] = {"back", "jammer", "nothing", "pulsed", "gain", "slow back", "first use", "blind jammer", "jammer + antenna", "blind spoofer", "cold jammer"};
+        // (8: the third strongest signal after the jammer's cost against BLIND_CN0 40 - learned into the floor over it)
+        std::vector<double> after;
+        for (int i = 0; i < 16; i++) after.push_back(cn0[static_cast<size_t>(i)] + mv[static_cast<size_t>(i)] - cost);
+        std::sort(after.rbegin(), after.rend());
+        fprintf(stderr, "ANTCASE %d %s off %.0f ant %+.1f jn %+.1f%s: interference %.2f, antenna line %.2f s after the return%s%s\n", c, kn[kind], off, ant_db, jn,
+                kind == 8 ? fmt3(", third strongest %.1f", after[2]).c_str() : kind == 9 ? fmt3(", %.0f PRNs", nsp).c_str() : "",
+                first.empty() ? -1 : first_t - T_ON, ant_ev.empty() ? -1 : ant_t - T_ON, wait_row.empty() ? "" : " | ", wait_row.c_str());
         bool bad;
         if (kind == 0) bad = !first.empty() || ant_ev.empty() || ant_t > T_ON + ANT_BACK_S + 1;
         else if (kind == 4) bad = !ant_ev.empty();
+        else if (kind == 5 || kind == 6) bad = !first.empty() || ant_ev.empty() || ant_t > T_ON + BLIND_S + 1;
+        else if (kind == 2 || kind == 7) bad = !ant_ev.empty() || first.empty() || first_t < T_ON || first_t > T_ON + BLIND_S + 1;
+        else if (kind == 10) bad = !ant_ev.empty() || first.empty() || first_t < T_ON + 1.9 || first_t > T_ON + 5;
+        else if (kind == 8) bad = after[2] >= 41.5 ? (!first.empty() || ant_ev.empty()) : after[2] <= 38.5 ? (!ant_ev.empty() || first.empty()) : false;
         else bad = !ant_ev.empty() || first.empty() || first_t < T_ON || first_t > T_ON + ANT_BACK_S + 1;
         if (bad) {
             printf("antenna case %d %s (off %.0f s, antenna +%.1f dB, lsb %.1f, J/N %+.1f, bursts %.0f/s): %s at %.2f s; %s at %.2f s\n", c, kn[kind], off, ant_db,

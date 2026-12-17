@@ -165,11 +165,40 @@ constexpr size_t SHAPE_REF_N = 8;
 // as they were. Learned anew ("the antenna's signal came back") once GAIN_MIN_N of those signals are
 // tracked again with their median C/N0 less than GAIN_CONFIRM_DB under its level then and the shape
 // the antenna's (GAIN_SHAPE); interference if that loss is reached (a jammer at J/N -2.3 dB costs it)
-// or the shape moved; hidden meanwhile, ANT_BACK_S from the step at most (no satellite back: shown
-// then - a jammer switched on while the antenna was dead can't be told from the antenna; satellites
-// at their levels can). A weaker antenna in its place (C/N0 down 2+ dB) is shown as interference
+// or the shape moved. A weaker antenna in its place (C/N0 down 2+ dB) is shown as interference. The
+// levels before the fall are compared only DEAD_REF_S after it (the sky moves: after minutes the same
+// satellites stand elsewhere); fewer than GAIN_MIN_N of them back (the receiver searching again: the
+// gate's 30 s dropout on the real 200 s capture read "wideband noise, J/N +1.1 dB" for its last 67 s)
+// - the antenna appearing's rule below
 constexpr double DEAD_DB = 3;
-constexpr double ANT_BACK_S = 10;
+constexpr double DEAD_REF_S = 120;
+// The antenna APPEARING. Wideband noise added to a band can't make satellites appear that weren't
+// trackable before it. So a step up of the band's noise (wideband noise / an in-band signal; one
+// antenna) with no satellite tracked before it - none for BLIND_PRE_S while the searches ran (the bias
+// tee off from the start: a new user's first minute), or every one lost with the antenna (dead_) - waits
+// for the searches, BLIND_S from the step at most (the roof Pi's cold start: first satellites in 5-25
+// s, 8-10 in the fix by 40-60 s): BLIND_N signals at BLIND_CN0 or more since the step = the antenna's
+// signal appeared - the floor learned anew, one line, no interference; none by BLIND_S: shown as
+// interference (what a jammer switched on over a blind receiver costs: BLIND_S later). The step's own
+// shape can't be judged against the floor without the antenna (a real antenna's sky reads kurtosis
+// 2.6-3.4 against the tuner's Gaussian 2.0): only a line in the envelope (pulses, a sweep) or a band
+// not flat moves it. And the signals' power (their C/N0 over the band; their mean x at least
+// BLIND_PROJ_N of them: the first ones found speak for the rest still searched) may be at most
+// BLIND_SIG_DB of the step's: a step that IS signal - a spoofer's PRNs over a blind receiver, up to
+// 16 of them at one power - is more signal, shown (an antenna's satellites at 43-48 dB-Hz: -7 dB of
+// an +8 dB step, -3.5 of a +2 dB one; a weaker antenna's step reads as signal: shown after
+// BLIND_S, as before). A jammer arriving WITH
+// the antenna is learned into the floor when the third strongest signal still reaches BLIND_CN0 -
+// on the roof (third strongest 43.7-48 dB-Hz) one costing up to ~4-7 dB, J/N ~+3..+6 dB. Entering the
+// wait (states 4 / 5) starts the receiver's searches over (searches_again(): after a minute blind they
+// were in their slow round - the real 200 s capture, antenna off 0-60 s: 7 / 10 / 17 satellites at
+// +15 / +60 / +120 s with the verdict or without it, 15 / 17 / 16 started over; from its start 14 / 17 / 17)
+constexpr double BLIND_PRE_S = 10;
+constexpr double BLIND_S = 60;
+constexpr int BLIND_N = 3;
+constexpr double BLIND_CN0 = 40;
+constexpr double BLIND_SIG_DB = -3;
+constexpr int BLIND_PROJ_N = 8;
 
 }  // namespace monitor_impl
 }  // namespace
@@ -223,8 +252,13 @@ void Monitor::reset() {
     relearns_ = 0;
     fl_hist_.clear();
     dead_ = false;
+    dead_t_ = -1;
     dead_ref_.clear();
     dead_shape_.clear();
+    sky_t0_ = last_trk_t_ = -1;
+    run_blind_ = false;
+    wait_db_ = NAN;
+    wait_s_ = 0;
     line_bins_.clear();
     line_R_.clear();
     pending_.clear();
@@ -494,6 +528,25 @@ std::vector<std::pair<int, double>> Monitor::sky_mean(double lo, double hi) cons
     return out;
 }
 
+int Monitor::appeared(double step_lin, int* n, double* share_db) const {
+    using namespace monitor_impl;
+    *n = 0;
+    *share_db = -99;
+    if (sky_.empty() || sky_.back().first <= run_t0_) return 0;
+    double sum = 0;
+    for (const auto& [id, c] : sky_.back().second) {
+        if (c >= BLIND_CN0) (*n)++;
+        sum += std::pow(10.0, c / 10);
+    }
+    // (their power over the band's noise after the step, as a share of the step: C/N0 / FS x r / (r - 1);
+    // their mean x at least BLIND_PROJ_N of them)
+    const size_t k = sky_.back().second.size();
+    if (sum > 0 && step_lin > 1)
+        *share_db = 10 * std::log10(sum / static_cast<double>(k) * std::max<double>(static_cast<double>(k), BLIND_PROJ_N) / FS * step_lin / (step_lin - 1));
+    if (*n < BLIND_N) return 0;
+    return step_lin <= 1 || *share_db <= BLIND_SIG_DB ? 1 : -1;
+}
+
 std::vector<std::pair<int, double>> Monitor::rise_ref_at(double t1) const {
     using namespace monitor_impl;
     std::vector<std::pair<int, double>> out;
@@ -530,6 +583,8 @@ void Monitor::rise_found(double db, double band_db, int n, double bref) {
 
 void Monitor::sky(double t, const std::vector<std::pair<int, double>>& cn0) {
     sky_.push_back({t, cn0});
+    if (sky_t0_ < 0) sky_t0_ = t;
+    if (!cn0.empty()) last_trk_t_ = t;
     static const bool tr = getenv("GNSS_MON_TRACE") != nullptr;
     if (tr) {
         fprintf(stderr, "SKY t %.2f", t);
@@ -621,6 +676,7 @@ void Monitor::evaluate() {
             if (t_live >= 0 && fmax - db(std::max(floor_, 1e-30)) >= DEAD_DB) {
                 dead_ref_ = sky_mean(t_live - GAIN_REF_S, t_live);
                 dead_ = static_cast<int>(dead_ref_.size()) >= GAIN_MIN_N;
+                dead_t_ = t_live;
                 dead_shape_.clear();
                 for (const auto& w : shape_ref_)
                     if (w.t <= t_live) dead_shape_.push_back(w);
@@ -850,6 +906,8 @@ void Monitor::evaluate() {
         run_t0_ = t_now_ - EVAL_S;
         run_pm_.clear();
         run_shape_.clear();
+        // (BLIND_*: the searches ran BLIND_PRE_S before it and found nothing)
+        run_blind_ = sky_t0_ >= 0 && run_t0_ - std::max(sky_t0_, last_trk_t_) >= BLIND_PRE_S;
     }
     // (the window's shape: the run's, or the reference's - GAIN_SHAPE)
     const Shape shp{t_now_, s.kurt, s.flatness, s.power_db - rob_db, s.env_line};
@@ -885,19 +943,22 @@ void Monitor::evaluate() {
     }
     // one antenna: a power step with no C/N0 loss is the receiver's gain (GAIN_*)
     if (start_n_ == 0 && since_ < 0) step_st_ = 0;
+    wait_db_ = NAN;
     if (m < 2 && since_ < 0 && !s.kind.empty() && s.kind != "CW" && s.kind != "narrowband" && !dme && step_st_ != 2) {
         const double L_now = 10 * std::log10(1 + std::pow(10.0, (slow ? excess_rob : excess_db) / 10));
         // the run's shape against the floor's (GAIN_SHAPE): 1 moved, -1 the floor's (SHAPE_N windows), 0 not yet
+        // (BLIND_*, state 5: against the floor without the antenna only a line or a band not flat moves it)
         auto shape = [&]() {
-            if (shape_ref_.size() < SHAPE_REF_N) return 1;
+            if (shape_ref_.size() < SHAPE_REF_N && step_st_ != 5) return 1;
             std::vector<double> rk, rf, rd, k, d;
             for (const auto& w : shape_ref_) rk.push_back(w.kurt), rf.push_back(w.flat), rd.push_back(w.duty);
-            const double flat0 = median(rf);
+            const double flat0 = step_st_ == 5 || rf.empty() ? 1.0 : median(rf);
             for (const auto& w : run_shape_) {
                 if (w.line > ENV_LINE || w.flat < flat0 - FLAT_SHAPE) return 1;
                 if (w.t >= run_t0_ + 2 * EVAL_S - 1e-6) k.push_back(w.kurt), d.push_back(w.duty);
             }
             if (static_cast<int>(k.size()) < SHAPE_N) return 0;
+            if (step_st_ == 5) return -1;
             auto q = [](std::vector<double> v, int num) {
                 std::sort(v.begin(), v.end());
                 return v[static_cast<size_t>(num) * v.size() / 4];
@@ -909,7 +970,7 @@ void Monitor::evaluate() {
                 return 1;
             return -1;
         };
-        const int sh = shape();
+        int sh = shape();
         if (step_st_ == 0) {
             // the reference: each signal's mean over GAIN_REF_S before the run (the slow check's:
             // GAIN_SLOW_REF_S)
@@ -918,7 +979,10 @@ void Monitor::evaluate() {
             if (step_st_ == 2 && dead_) {
                 step_st_ = 4;   // (the antenna back? ANT_*: against the antenna's floor, levels and shape)
                 shape_ref_ = dead_shape_;
+            } else if (step_st_ == 2 && run_blind_ && slow) {
+                step_st_ = 5;   // (the antenna appearing? BLIND_*: the searches decide)
             }
+            if (step_st_ == 4 || step_st_ == 5) search_again_++;
             rise_ref_ = rise_ref_at(run_t0_);   // (the two-sided check: CN0_RISE_DB)
             {
                 // the band's power before the run (absolute): the lower of its mean over RISE_MEAN_S and
@@ -938,6 +1002,10 @@ void Monitor::evaluate() {
                 if (static_cast<int>(slow_ref_.size()) >= GAIN_SLOW_N) step_st_ = 3;
             }
             step_t_ = t_now_;
+            // (states 4 / 5 judge the shape against another reference than the one just read: the
+            // windows without the antenna - the real 200 s capture's 30 s dropout, its quantized noise at
+            // kurtosis 1.45 against the sky's 3.0, read "moved" at the step's first evaluation)
+            if (step_st_ == 4 || step_st_ == 5) sh = shape();
         }
         if (step_st_ == 4) {
             // the antenna back (ANT_*): its signals' levels against theirs before the fall
@@ -949,14 +1017,34 @@ void Monitor::evaluate() {
             double pm = 0;
             for (double v : run_pm_) pm += v;
             pm /= std::max<size_t>(1, run_pm_.size());
-            const double D = static_cast<int>(d.size()) >= GAIN_MIN_N ? median(d) : 99.0;
-            int decided = 0;   // 1 interference, -1 the antenna
+            // (the levels before the fall: only DEAD_REF_S after it)
+            const double D = static_cast<int>(d.size()) >= GAIN_MIN_N && run_t0_ - dead_t_ <= DEAD_REF_S ? median(d) : 99.0;
+            int decided = 0;   // 1 interference, -1 the antenna, -2 the antenna by the signals appeared (BLIND_*)
+            int na = 0;
+            double share = -99;
+            const int app = appeared(pm / std::max(floor_, 1e-30), &na, &share);
             if (sh == 1 || (D < 99 && D >= GAIN_CONFIRM_DB)) decided = 1;
             else if (D < 99 && sh == -1) decided = -1;
-            else if (t_now_ - run_t0_ >= ANT_BACK_S) decided = 1;   // (from the step)
+            else if (D >= 99 && app == -1) decided = 1;   // (the step is signal)
+            else if (D >= 99 && app == 1 && sh == -1) decided = -2;
+            else if (t_now_ - run_t0_ >= BLIND_S) decided = 1;   // (from the step)
             static const bool tr = getenv("GNSS_MON_TRACE") != nullptr;
-            if (tr) fprintf(stderr, "ANT t %.2f run %.2f n %zu of %zu D %+.2f shape %d -> %d\n", t_now_, run_t0_, d.size(), dead_ref_.size(), D < 99 ? D : -99.0, sh, decided);
-            if (decided == -1) {
+            if (tr) fprintf(stderr, "ANT t %.2f run %.2f n %zu of %zu D %+.2f appeared %d share %+.1f shape %d -> %d\n", t_now_, run_t0_, d.size(), dead_ref_.size(), D < 99 ? D : -99.0, na, share, sh, decided);
+            if (decided == -2) {
+                const double up = 10 * std::log10(std::max(pm, 1e-30) / std::max(floor_, 1e-30));
+                floor_ = median(std::vector<double>(run_pm_));
+                kurt_floor_ = -1;
+                relearns_++;
+                char b[300];
+                snprintf(b, sizeof b, "The antenna's signal came back: band power up %.1f dB after every satellite was lost, then %d signals at %.0f dB-Hz "
+                                      "or more (noise can't bring satellites) - its noise floor learned anew",
+                         up, na, BLIND_CN0);
+                events.push_back(b);
+                s.kind.clear();
+                start_n_ = 0;
+                step_st_ = 0;
+                dead_ = false;
+            } else if (decided == -1) {
                 const double up = 10 * std::log10(std::max(pm, 1e-30) / std::max(floor_, 1e-30));
                 floor_ = median(std::vector<double>(run_pm_));
                 kurt_floor_ = -1;
@@ -975,6 +1063,42 @@ void Monitor::evaluate() {
                 dead_ = false;
             } else {
                 s.kind.clear();
+                wait_db_ = 10 * std::log10(std::max(pm, 1e-30) / std::max(floor_, 1e-30));
+                wait_s_ = t_now_ - run_t0_;
+                wait_lost_ = true;
+            }
+        }
+        if (step_st_ == 5) {
+            // the antenna appearing (BLIND_*): satellites found since the step
+            double pm = 0;
+            for (double v : run_pm_) pm += v;
+            pm /= std::max<size_t>(1, run_pm_.size());
+            int na = 0;
+            double share = -99;
+            const int app = appeared(pm / std::max(floor_, 1e-30), &na, &share);
+            const int decided = sh == 1 || app == -1 ? 1 : app == 1 && sh == -1 ? -1 : t_now_ - run_t0_ >= BLIND_S ? 1 : 0;
+            static const bool tr = getenv("GNSS_MON_TRACE") != nullptr;
+            if (tr) fprintf(stderr, "BLIND t %.2f run %.2f appeared %d share %+.1f shape %d -> %d\n", t_now_, run_t0_, na, share, sh, decided);
+            const double up = 10 * std::log10(std::max(pm, 1e-30) / std::max(floor_, 1e-30));
+            if (decided == -1) {
+                floor_ = median(std::vector<double>(run_pm_));
+                kurt_floor_ = -1;
+                relearns_++;
+                char b[300];
+                snprintf(b, sizeof b, "The antenna's signal appeared: band power up %.1f dB with no satellite tracked before it, then %d signals at %.0f dB-Hz "
+                                      "or more (noise can't bring satellites) - its noise floor learned anew",
+                         up, na, BLIND_CN0);
+                events.push_back(b);
+                s.kind.clear();
+                start_n_ = 0;
+                step_st_ = 0;
+            } else if (decided == 1) {
+                step_st_ = 2;
+            } else {
+                s.kind.clear();
+                wait_db_ = up;
+                wait_s_ = t_now_ - run_t0_;
+                wait_lost_ = false;
             }
         }
         if (step_st_ == 3) {
@@ -1244,6 +1368,12 @@ std::vector<std::pair<std::string, std::string>> Monitor::facts(int m) const {
     std::string intf;
     if (s.kind.empty()) {
         intf = "none";
+        // (BLIND_*: a step waiting for the searches - what is known, no more)
+        if (std::isfinite(wait_db_))
+            intf = fmt("band power up %.1f dB", wait_db_) +
+                   (wait_lost_ ? " after every satellite was lost" : " with no satellite tracked before it") +
+                   ": judged when the searches have had their time" +
+                   fmt(" (%.0f", wait_s_) + fmt(" of %.0f s)", BLIND_S);
     } else {
         intf = s.kind + fmt(", J/N %+.1f dB", s.jn_db);
         if (s.dme_pairs) {

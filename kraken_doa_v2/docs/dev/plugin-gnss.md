@@ -1272,8 +1272,8 @@ to the other files in this folder (index: `README.md` here, or the table in
   2.3-2.7 at +3 dB, 0.94-0.95 at the gap's decision. 0.82 against 0.94:
   no threshold with a margin. What would: holding the gain decision while
   the median C/N0 still climbs (+0.6 dB in 0.5 s here) - not done.
-- The antenna gone and back (monitor.cpp ANT_*, DEAD_DB 3, ANT_BACK_S 10;
-  2026-12-17). The floor follows any lower power at once (`Pm < floor_`:
+- The antenna gone and back (monitor.cpp ANT_*, DEAD_DB 3, ANT_BACK_S 10 -
+  replaced by BLIND_S below; 2026-12-17). The floor follows any lower power at once (`Pm < floor_`:
   halfway per evaluation) - a rule, so the bias tee off relearned it
   silently down to the dongle's own noise (the roof Pi's c3 round, bt_off:
   band +0.0, kurtosis 1.28, 0 tracked from 3 s). Back on: band +8.1 dB, the
@@ -1317,6 +1317,55 @@ to the other files in this folder (index: `README.md` here, or the table in
   dead_ not cleared by signals back without a step (no case reaches it).
   The existing suites unchanged: `./mt 72 80 0` PASS 152, `./mt 0 0 40`
   PASS 40.
+- The antenna APPEARING (monitor.cpp BLIND_*, DEAD_REF_S; Receiver::search_again;
+  2026-12-17). Faults: (1) the gate's 30 s dropout on the real 200 s
+  capture (w_gate burst.py: receiver noise -6 dB for 100-130 s) read
+  "wideband noise, J/N +1.1 dB" from 133 s to the end: state 4's shape was
+  read BEFORE shape_ref_ became dead_shape_ - against the dropout's windows
+  (quantized noise, kurtosis 1.45, against the sky's 3.05: "kurt med
+  3.05/1.45") - the earlier surviving mutant "the shape reference left the
+  dead floor's" was this; the harness' Gaussian tuner (2.0 against 2.6)
+  never reached KURT_SHAPE. Now `sh` is read again after the switch. (2) No
+  satellite tracked before a step (the bias tee off from the start, the
+  Pi's journey on ad59290f: +7.7..+8.9 dB, "wideband noise, J/N +6.4 dB" from
+  12.4 s, never ended in 600 s) went to state 2: shown. Now state 5 when
+  the run starts with nothing tracked for BLIND_PRE_S 10 (`sky_t0_`,
+  `last_trk_t_`: the cold-start jammer cells at 4 s stay state 2) and the
+  kind is slow; state 4 without 3 reference signals back (or with them
+  older than DEAD_REF_S 120: the sky moved) falls to the same test. The
+  test (`appeared`): the latest sky sample after the run's start, BLIND_N 3
+  signals at BLIND_CN0 40+ -> learned ("appeared" / "came back ... after
+  every satellite was lost"), unless their power share of the step - mean
+  C/N0 x max(n, BLIND_PROJ_N 8) / FS x r / (r - 1) - exceeds BLIND_SIG_DB
+  -3 (the step is signal: shown at once). Shape in state 5: only a line or
+  flatness under 0.95 (the kurtosis of the floor without the antenna says
+  nothing). Shown at BLIND_S 60 with neither. The Interference row while
+  waiting: `wait_db_` / `wait_s_` ("band power up 3.9 dB with no satellite
+  tracked before it: judged when the searches have had their time (12 of
+  60 s)"). Each entry into state 4 / 5 bumps `searches_again()`; the
+  decoder calls Receiver::search_again (lists to pass 0, `empty` 0, the
+  audit passes 0, `retry_at_` cleared). The slow acquisition after the
+  antenna came was the scheduler's, not the verdict's: the real capture,
+  antenna off 0-60 s, tracked satellites (SKY, by satellite) at +15 / +60
+  / +120 s: base 7 / 10 / 17, the rule without the restart (ab1) 7 / 10 /
+  17, with it 15 / 17 / 16 (12 in the fix at +60, first fix +24 s; the
+  capture from its start 14 / 17 / 17, 10, +24 s); off 0-120: 4 / 15 ->
+  12 / 17 (first fix +71 -> +54 s); off 0-180: 3 -> 11 at +15 s, the
+  verdict at 186 s (before the restart its first signals found were 31-38
+  dB-Hz ones and it was still waiting at the capture's end). The Pi's
+  journey: 2 tracked at 8 s (44 / 42), 5 at 10 s (46 / 43 / 42 / 38 / 37):
+  3 at 40+ by ~12 s with sky()'s 2 s of tracking. monitor_test's antenna
+  cases now 11 kinds (`./mt 0 0 0 33`; its header): base FAIL 7 of 33
+  (slow back 10.2-10.3 s shown, first use 2.5 s shown, a jammer + antenna
+  at J/N +1.2 shown), new PASS 33 - back 2.39-2.49 s "came back", slow back
+  (3 signals 12-30 s after) 21-25 s, after 300 / 1800 s off with the levels
+  0-6 dB lower and half the satellites others 24.3-24.7 s, first use
+  19-25 s, jammer + antenna J/N +1.2 / +5.3 learned (third strongest
+  42.9 / 40.6), +9.1 shown at 60 s (35.9), blind spoofer (8-16 PRNs whose
+  C/N0 sum to the step) 2.35-2.50 s shown, cold jammer (at 3-6 s, before
+  any satellite) 2.38-2.46 s = base; nothing back 10.2-10.3 -> 60 s and a
+  jammer over a sky-less antenna 2.5 -> 60 s: the rule's cost. Jammer,
+  pulsed and back timings = base.
 - Check 11 ("in-band signal", spoof.cpp `inband_sign`) and the array after
   independent mode (2026-12-17; c3 round, coh: back from independent to
   coherent, frames 1-17 s "a weak signal from one direction in the band

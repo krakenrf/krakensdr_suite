@@ -333,6 +333,7 @@ private:
     uint64_t gap_seen_at_ = 0;   // the latest input gap handed to spoof_ (its receiver sample)
     bool gap_seen_told_ = false;
     double sky_t_ = -1e9;               // the monitor's last sky() (C/N0 for its power step check)
+    int search_again_n_ = 0;            // the monitor's searches_again() last acted on
     std::map<std::string, std::string> fact_last_;
     void fact(const std::string& k, const std::string& v) {
         // (the Fix row only while it has no fix: its texts then carry no coordinates)
@@ -1616,6 +1617,11 @@ private:
             mon_.sky(sky_t_, sk);
         }
         mon_.feed(xa.data(), static_cast<int>(xa.size()), n, cal, host.time(), rx_.end());
+        // (the band stepped up with no satellite tracked - an antenna appearing?: the searches start over)
+        if (mon_.searches_again() != search_again_n_) {
+            search_again_n_ = mon_.searches_again();
+            rx_.search_again();
+        }
         rx_.set_array(arr_.known() ? ants : std::vector<int>{}, arr_.prior());
         rx_.audit_array = !arr_.known() || arr_.array();
         const auto c1 = std::chrono::steady_clock::now();

@@ -119,6 +119,9 @@ public:
     // the time (Host time) the interference began, -1 = none
     double since() const { return since_; }
     bool jammed() const { return !st_.kind.empty() && st_.jn_db >= 10; }
+    // counts the band's steps up with no satellite tracked before (BLIND_*: an antenna appearing or
+    // coming back): the receiver's searches start over at each (decoder.cpp, Receiver::search_again)
+    int searches_again() const { return search_again_; }
     // the tracked signals' C/N0 now (an id per signal, dB-Hz; Host time t): one antenna's power
     // step is interference only with the C/N0 loss its J/N implies - without it the receiver's
     // gain changed (the plugin isn't told), and the floor is learned anew (GAIN_* in monitor.cpp)
@@ -235,8 +238,21 @@ private:
     };
     std::deque<FloorAt> fl_hist_;
     bool dead_ = false;
+    double dead_t_ = -1;          // the last time the signals were tracked on the antenna's floor
     std::vector<std::pair<int, double>> dead_ref_;
     std::deque<Shape> dead_shape_;
+    // the antenna appearing (BLIND_*): the first sky() and the last one with a signal (Host time);
+    // the run began with nothing tracked for BLIND_PRE_S; while a step waits for the searches its
+    // band step (dB) and seconds so far (NAN: none waiting - the Interference row's text)
+    double sky_t0_ = -1, last_trk_t_ = -1;
+    bool run_blind_ = false;
+    double wait_db_ = NAN, wait_s_ = 0;
+    bool wait_lost_ = false;
+    int search_again_ = 0;   // (the satellites were tracked, then lost with the antenna: state 4)
+    // the latest signals since the run began: n at BLIND_CN0+, and their power's share of the band's
+    // step (dB; BLIND_SIG_DB): 1 BLIND_N of them under it (the antenna's), -1 over it (the step is
+    // signal), 0 not yet
+    int appeared(double step_lin, int* n, double* share_db) const;
     bool jam_told_ = false;   // this interference's "⚠ JAMMING" event was sent
     double t_now_ = 0;
     double last_plot_ = -1e9;

@@ -288,6 +288,11 @@ public:
     // narrowband interference (Hz at baseband): notched out of every antenna
     // alike, before anything else (at most 4)
     void set_notches(const std::vector<double>& f);
+    // the searches start over as at a cold start: every list's quick passes first, at its whole share,
+    // with no satellite held back by an earlier miss - the band stepped up with nothing tracked (an
+    // antenna appearing, monitor.cpp BLIND_*): after minutes blind the lists were in their deep
+    // passes, the empty ones at a quarter share, each satellite held 20 s after every miss
+    void search_again();
     int notches() const { return static_cast<int>(notch_.size()); }
     // anti-jam: the array's power-inversion nulls on interference above the noise
     bool anti_jam = true;

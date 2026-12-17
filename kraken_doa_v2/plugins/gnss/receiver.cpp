@@ -1099,6 +1099,19 @@ double slow_ms() {
     return v;
 }
 
+void Receiver::search_again() {
+    retry_at_.clear();
+    for (auto& L : lists_) {
+        L.pass = 0;
+        L.pass0_next = 1;
+        L.active = false;
+        L.next_pass_ms = 0;
+        L.empty = 0;
+        L.audit_passes = 0;
+    }
+    acq_want_ = 0;
+}
+
 void Receiver::mass_note(double now) {
     for (auto it = loss_rec_.begin(); it != loss_rec_.end();)
         it = now - it->second.ms > 10000 ? loss_rec_.erase(it) : std::next(it);

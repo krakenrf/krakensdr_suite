@@ -1714,20 +1714,73 @@ levels (median 43.5 dB-Hz, a fix 16 s later) and "interference: wideband
 noise, J/N +6.9 dB" for 14 minutes, fading only as the floor crept up.
 Now, on one antenna, a floor that fell 3 dB or more under the one the
 satellites were tracked on, with none of them left, is no floor to judge
-by: the step that follows is held (10 s at most from the step) and judged
-against the antenna as it was - the satellites' levels in the 3 s before
-the fall and the band's shape then. When 3 or more of those satellites
+by: the step that follows is held and judged against the antenna as it
+was - the satellites' levels in the 3 s before the fall and the band's
+shape then. When 3 or more of those satellites
 are tracked again with their median C/N0 less than 2 dB under their levels
 before, and the shape is the antenna's (as for a gain change), the floor
 is learned anew: "The antenna's signal came back: band power up 8.1 dB
 with the satellites at their levels before (C/N0 down 0.4 dB, median of 3
 signals) - its noise floor learned anew". A loss of 2 dB or more (what
-noise at J/N -2.3 dB costs), a moved shape, or no satellite back within
-the 10 s shows it as interference - a jammer switched on while the antenna
-was dead can't be told from the antenna, but it gives no satellites at
-their levels. A weaker antenna put in its place (C/N0 down 2 dB or more)
-is shown as interference too. Noise rising while satellites are tracked
-is judged as before.
+noise at J/N -2.3 dB costs) or a moved shape shows it as interference. A
+weaker antenna put in its place (C/N0 down 2 dB or more) is shown as
+interference too. The levels before the fall are compared for 2 minutes
+after it (the sky moves); fewer than 3 of those satellites back - the
+receiver still searching after a long dropout - and the antenna is judged
+as appearing (below). Noise rising while satellites are tracked is judged
+as before.
+
+**Nor is the antenna appearing.** Wideband noise added to the band can't
+make satellites appear that weren't trackable before it. A new user starts
+the decoder with the bias tee off (its default): the floor is learned on
+the tuner's own noise, no satellite is found, the Fix row asks for an
+active antenna on the bias tee - and switching it on read "Interference:
+wideband noise" while the receiver went on to find 12 satellites. The same
+after the antenna was gone for 30 s and the satellites came back later
+than the step: the real 200 s capture with 30 s of receiver noise read
+"wideband noise, J/N +1.1 dB" for its last 67 s. Now, on one antenna, a
+step of the band's noise (wideband noise, an in-band signal) with no
+satellite tracked in the 10 s before it - or after every satellite was lost
+with the antenna and fewer than 3 of them are back at their levels - waits
+for the searches, 60 s from the step at most (the roof Pi's cold start:
+first satellites in 5-25 s, 8-10 in the fix by 40-60 s). Meanwhile the
+Interference row says what is known and no more: "band power up 3.9 dB
+with no satellite tracked before it: judged when the searches have had
+their time (12 of 60 s)" - no Jamming text, nothing in the Spoofing check.
+3 signals at 40 dB-Hz or more since the step: "The antenna's signal
+appeared: band power up 3.9 dB with no satellite tracked before it, then 4
+signals at 40 dB-Hz or more (noise can't bring satellites) - its noise
+floor learned anew" ("came back ... after every satellite was lost" after a
+dropout). None by then: shown as interference - which is what a noise
+jammer switched on over a receiver that tracks nothing now costs: it is
+reported 60 s later than before (a jammer while satellites are tracked,
+pulses, sweeps and lines as before). Two guards: the step's shape (a line
+in the envelope - pulses, a sweep - or a band that isn't flat: shown at
+once; the kurtosis can't be compared, a real sky reads 2.6-3.4 against the
+tuner's 2.0); and the signals' power - a step that is itself signal, a
+spoofer's PRNs over a blind receiver, gives signals whose C/N0 add up to
+the step: shown at once, never learned (the signals found so far, their
+mean x at least 8, may make at most -3 dB of the step's power; an
+antenna's satellites make -7 dB of an +8 dB step). A jammer that comes WITH
+the antenna and still lets 3 satellites reach 40 dB-Hz is learned into the
+floor with it: on the roof (third strongest satellite 44-48 dB-Hz) noise
+up to J/N ~+3..+6 dB (the test harness: +1.2 and +5.3 learned, +9.1 shown
+at 60 s).
+
+The same step also starts the searches over. After a minute or more with
+nothing tracked the receiver's searches were in their slow round - the deep
+passes, every satellite held 20 s after each miss, the systems none of
+whose satellites was found at a quarter of their share - and the Pi's
+journey found 5 satellites by 12 s, 6 at 60 s, 9 at 120 s, where a cold
+start the same hour tracked 10 at 3 s. That was the search's state, not the
+interference verdict: on the real 200 s capture with the antenna off for
+its first 60 s, the verdict removed but the searches left as they were
+tracked the same 7 / 10 / 17 satellites 15 / 60 / 120 s after the antenna
+came as with the verdict standing. Now a step up with nothing tracked
+restarts them as at a cold start (the quick passes first, every system at
+its whole share, no satellite held back): 15 / 17 / 16 tracked, 12 in the
+fix at +60 s, the first fix 24 s after the antenna came - the capture from
+its start: 14 / 17 / 17, 10 in the fix at 60 s, the first fix at 24 s.
 
 The first J/N each jammer kind is reported at is unchanged on the
 generator's scenes: noise / chirp / pulsed -4 dB, CW -12 dB, on one antenna
@@ -3143,6 +3196,19 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   +1.4 dB, band +1.7 over one floor), so no step from there can; from a
   gain ~4 dB lower, raising it 4 dB would read C/N0 +2.6 dB with the band
   +1.4 dB
+- **An antenna appearing is judged by its satellites** (*Jamming
+  detection*): a cold search that finds fewer than 3 at 40 dB-Hz within 60 s
+  of the step - an antenna whose sky is weaker, a GLONASS window with 2
+  satellites, a search that finds the weak ones first (the real 200 s capture
+  after 180 s without its antenna, before the searches started over: 5
+  signals in 20 s, one at 40 dB-Hz) - shows the step as interference after
+  the 60 s, as before. An antenna
+  whose noise raises the band less than ~2 dB over the tuner's reads like
+  signal (its satellites' power against so small a step): shown too. A
+  jammer that arrives together with the antenna and leaves 3 satellites at
+  40 dB-Hz is learned into the floor (J/N up to ~+3..+6 dB on the roof); a
+  jammer switched on over a receiver that tracks nothing is reported 60 s
+  late. One antenna only: an array's step is judged by its coherent J/N
 - **A spoofer that turns its power up slowly** (over 10-20 s) on one
   antenna can be learned as a gain change before its copies' rise
   outgrows the band's since the power began to climb ("C/N0 up 2.0 dB"
