@@ -500,7 +500,7 @@ void web_server_main(CorrelationResult& correlation_result, FFTProcessingControl
                 // reason); every page a fresh STATE. In manual mode the noise
                 // switch, Full Recalibration and Check Calibration go through
                 // here too (the step's rules and its reply).
-                //   CAL_MODE:auto|manual  CAL_STEP:lag|phase|full  CAL_APPLY  CAL_CLEAR
+                //   CAL_MODE:auto|manual  CAL_STEP:lag|phase|full  CAL_CLEAR
                 {
                     std::string why, msg;
                     bool handled = true;
@@ -514,8 +514,6 @@ void web_server_main(CorrelationResult& correlation_result, FFTProcessingControl
                                             : v == "full" ? ManualStep::FULL : ManualStep::NONE;
                         if (st == ManualStep::NONE) why = "step must be lag, phase or full";
                         else why = manual_cal_start_step(st, msg);
-                    } else if (message == "CAL_APPLY") {
-                        why = manual_cal_apply(msg);
                     } else if (message == "CAL_CLEAR") {
                         why = manual_cal_clear(msg);
                     } else if (manual_calibration_mode() &&

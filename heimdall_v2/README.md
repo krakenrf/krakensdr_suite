@@ -253,7 +253,7 @@ compensation, and the live phase and correlation graphs
 | `RTL_TCP_CHANNEL:<n>` | Select which channel the RTL-TCP server streams |
 | `ANT_BIAS_MASK:<mask>` | Antenna bias tees, bit N = channel N (saved; the control port's `set_antenna_bias_tees` does the same) |
 | `CAL_MODE:auto` / `CAL_MODE:manual` | Calibration mode (saved); the sender gets `CAL_REPLY:{"ok":..,"message":..}` |
-| `CAL_STEP:lag` / `:phase` / `:full`, `CAL_APPLY`, `CAL_CLEAR` | Manual calibration mode: run a step, apply / clear the last measurement (`CAL_REPLY` as above). In manual mode `BIAS_TEE_*`, `FORCE_RECAL` (= the full step) and `CHECK_CAL` answer with `CAL_REPLY` too |
+| `CAL_STEP:lag` / `:phase` / `:full`, `CAL_CLEAR` | Manual calibration mode: run a step, clear the phase correction (`CAL_REPLY` as above). In manual mode `BIAS_TEE_*`, `FORCE_RECAL` (= the full step) and `CHECK_CAL` answer with `CAL_REPLY` too |
 
 ### TCP control (port 8092, JSON)
 

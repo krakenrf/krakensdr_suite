@@ -568,8 +568,8 @@ and has **Check Calibration** and **Full Recalibration**.
 uncalibrated (the raw samples, noise source off) and calibrates only when
 asked, with the buttons under the calibration table: **Sync Samples**,
 **Calibrate Phase** (needs the samples in sync), **Full Calibration** (both),
-**Apply Measured** / **Clear** to switch between the last measurement and the
-raw samples, and the **Noise source** switch. A retune or gain change keeps
+**Clear** for the raw samples (the sample sync stays), and the **Noise
+source** switch. A retune or gain change keeps
 the calibration but marks it **stale**; a lost sample sync (coherence loss)
 leaves it uncalibrated until you calibrate again. Use it to study the
 array, for teaching, or with an external tool that does its own

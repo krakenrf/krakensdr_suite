@@ -126,7 +126,7 @@ client page was redesigned. It now follows the client's palette and rules:
   Compensation. **Right**: Calibration (the channel table, Check Calibration,
   Full Recalibration, the last check; in manual calibration mode the
   Manual calibration block instead of Full Recalibration: Sync Samples,
-  Calibrate Phase, Full Calibration, Apply Measured, Clear, and the state,
+  Calibrate Phase, Full Calibration, Clear, and the state,
   what is applied, the step in progress, the last result and the
   measurement per channel), Phase History, Cross-Correlation. The
   page is at most 1480 px wide, centred. The graphs follow their card's

@@ -23,7 +23,7 @@ off - and the user drives each part:
 | Sample sync (lag servo until CONVERGED) | `{"command":"calibration_step","step":"lag"}` | `CAL_STEP:lag` | Sync Samples |
 | Phase calibration (phasor + per-bin EQ, applied) | `{"command":"calibration_step","step":"phase"}` | `CAL_STEP:phase` | Calibrate Phase |
 | Both, from scratch | `{"command":"calibration_step","step":"full"}` (also `reset_lag_compensation`) | `CAL_STEP:full` (also `FORCE_RECAL`) | Full Calibration |
-| Apply the last measurement (no measuring) | `{"command":"apply_calibration"}` | `CAL_APPLY` | Apply Measured |
+| Apply the last measurement (no measuring) | `{"command":"apply_calibration"}` | - | - (control port only, see below) |
 | Clear it: the raw stream | `{"command":"clear_calibration"}` | `CAL_CLEAR` | Clear |
 | Check Calibration (measure, report only) | `{"command":"check_calibration"}` | `CHECK_CAL` | Check Calibration |
 | The FFT graphs | - | `FFT_ENABLE` / `FFT_DISABLE` | FFT graphs switch |
@@ -32,6 +32,13 @@ Every command answers at once: 8092 `{"status":"success","message":...,
 "calibration_mode":...}` or `{"status":"error","message":<the reason>}`; the
 8070 sender gets `CAL_REPLY:{"ok":bool,"message":...}` and every page a
 fresh STATE. A step's progress and outcome are in the status (below).
+
+Apply the last measurement has no page button or 8070 command (removed
+2026-12-17, Carl: it looked useless). After Calibrate Phase the measurement
+is already applied, so the button only undid a Clear, and Calibrate Phase
+does that in a few seconds with a fresh measurement. `apply_calibration`
+stays on 8092 for scripted with / without comparisons (instant, no noise
+source in between).
 
 The new 8092 names were checked against the substring matching (commands
 match by substring, in dispatch order): none contains, or is contained in,
