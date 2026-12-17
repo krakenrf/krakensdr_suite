@@ -502,6 +502,17 @@ segmented form, 3 (2026-12-16) its answers carry `avg` (the RMS level) and `pk`.
 - `err`: empty, or why audio is not being stored (the store cannot be
   opened or written, the disk below its 100 MiB reserve, the audio thread
   overloaded); it clears by itself when the cause goes.
+- The counters (2026-12-17; absent from an older receiver - show `bytes` of
+  `mb` only): `rate` the bytes the audio's writes took in the store per hour
+  over the last `rate_s` seconds (up to 600; the window starts again when
+  recording is switched on; `-1` = not known: not recording, or less than a
+  minute since it began); `wrote` / `wrote_s` the bytes written and the
+  seconds recording was on since the receiver started; `last_w` the epoch s
+  of the last write (0 = none since the start: a rate while `now - last_w`
+  is long describes the past); `free` the free bytes of the disk holding the
+  store (-1 unknown), `reserve` what the receiver keeps free (below it
+  nothing is written); `cut` the epoch s the size limit last deleted audio
+  (0 = never since the start).
 
 Route (same protections as `/bearing_history/export`: Host / Origin, the API
 token, header `X-Kraken-Export: 1`):
