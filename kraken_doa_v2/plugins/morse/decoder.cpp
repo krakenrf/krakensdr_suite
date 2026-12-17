@@ -48,6 +48,7 @@
 #include "kraken_dsp.hpp"
 #include "kraken_plugin.hpp"
 #include "rx.hpp"
+#include "secondlook.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -297,6 +298,7 @@ public:
 
     void reset() override {
         rx_.reset();
+        sl_.reset();
         for (auto& [k, t] : txs_) host.table_remove(k);
         for (const auto& f : facts_) host.fact(f, "");
         facts_.clear();
@@ -332,7 +334,8 @@ public:
     void process(const kp::cf* x, size_t n) override {
         base_ = host.time() - static_cast<double>(rx_.samples()) / FS;
         reports_.clear();
-        rx_.process(x, n, &reports_);
+        if (second_off()) rx_.process(x, n, &reports_);
+        else sl_.process(rx_, x, n, &reports_);   // the second look (secondlook.hpp)
         for (auto& r : reports_) handle(r);
         if (whole_)
             for (const auto& ci : rx_.channels()) carrier(ci);
@@ -346,6 +349,7 @@ public:
 private:
     const std::vector<std::string> COLS = {"ID", "Kind", "MHz", "Mode", "WPM", "S/N dB", "Fit %", "On air", "Every", "Next"};
     Receiver rx_;
+    SlRunner sl_;
     std::vector<ChanReport> reports_;
     std::map<int, ChanState> chans_;
     std::map<std::string, Transmitter> txs_;
@@ -583,13 +587,14 @@ private:
         // overlaps the last counted sighting of the same name on this channel
         // - or one the second look made overlapped by the next - is that
         // transmission's ID read twice, not a second sighting (5 WPM id, tune,
-        // id: "U0YN" 65.5 - 78.3 s and a replay's "TYNT" 71.9 - 79.9 s,
-        // its head recovered, must not confirm "U0YN" by itself)
-        if (auto it = c.seen.find(w.text); it != c.seen.end() && (w.relook || it->second.relook) && ta < it->second.te && te > it->second.ta) {
+        // id: "K1ABC" 65.5 - 78.3 s and a replay's "TABCT" 71.9 - 79.9 s, its
+        // head recovered, must not confirm "K1ABC" by itself)
+        const bool relook = sl_.relooked(r.chan, w.a);
+        if (auto it = c.seen.find(w.text); it != c.seen.end() && (relook || it->second.relook) && ta < it->second.te && te > it->second.ta) {
             if (debug_) host.log(fmt("[%8.3f] ", ta) + fmt("ch%.0f ", c.chan) + w.text + " read again in the same span: not another sighting");
             return;
         }
-        c.seen[w.text] = {ta, te, w.relook};
+        c.seen[w.text] = {ta, te, relook};
         if (c.seen.size() > 64)
             for (auto h = c.seen.begin(); h != c.seen.end();) h = ta - h->second.te > CALL_MEMORY_S ? c.seen.erase(h) : std::next(h);
         const int n = ++c.words_tx[w.text];

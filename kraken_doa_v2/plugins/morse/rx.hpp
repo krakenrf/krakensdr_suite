@@ -166,14 +166,6 @@ struct Word {
     // letter, between letters, between words (0 = none seen yet)
     double dash_u = 0, intra_u = 0, char_u = 0, word_u = 0;
     bool cut = false;                // its first mark touched the start of what could be seen
-    // the second look (a word read on the FM tone observable, 3 letters or
-    // more): decided when the word is given, applied when it is reported
-    int sl = 0;                      // 0 not looked at, 1 read the same, 2 a new reading
-    bool sl_start = false;           // ... its start seen: a word gap / carrier-up / a mark not its own before it
-    bool sl_end = false;             // ... and its end: a word gap or carrier-down after its last mark
-    std::string sl_text, sl_code;    // the new reading
-    int64_t sl_a = 0;                // ... its first mark (stream ticks)
-    bool relook = false;             // its text is the second look's (it counts as a sighting only once: decoder.cpp)
 };
 
 struct MorseEvents {
@@ -329,6 +321,21 @@ struct ChanInfo {
 
 class Channel;
 
+// what the second look (secondlook.hpp) reads of a channel: its kept samples
+// and its state now
+struct SlView {
+    int chan = 0;                    // channel serial
+    const kp::cf* kept = nullptr;    // the channel's kept samples: a ring of kept_n, sample n at n % kept_n
+    int64_t kept_n = 0;
+    int64_t n2 = 0;                  // the channel's samples so far
+    double tone = 0;                 // its tone (0 = none)
+    int src = -1;                    // its key observable
+    bool fm_read = false;            // the discriminator has read its keying
+    double ctcss = 0;                // its sub-tone (0 = none)
+    int smooth = 0;                  // the key's smoothing, ticks
+    double tick_origin = 0;          // stream tick -> input sample index
+};
+
 class Receiver {
 public:
     Receiver();
@@ -346,6 +353,8 @@ public:
     std::vector<ChanInfo> channels() const;
     // a channel's last segments (nullptr = no such channel)
     const std::vector<Segment>* segments(int chan) const;
+    // the i-th channel's view for the second look (false: no such channel)
+    bool sl_view(size_t i, SlView& v) const;
     double noise_db() const { return noise_db_; }
     double passband_hz() const { return passband_hz_; }   // the input's measured half-width (0 = not yet)
 
