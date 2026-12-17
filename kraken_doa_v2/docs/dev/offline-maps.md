@@ -388,7 +388,20 @@ allowed, with the provider's reason):
   saved; picking one shows only what the receiver holds (and the grid
   elsewhere). The choice is stored like any layer (`mapState.layer` =
   `saved:<set id>`) and survives the set list arriving late; a set that is
-  gone falls back to the provider's first layer.
+  gone falls back to the provider's first layer. Until the receiver's list
+  arrives the page asks no tile server: `mapLayerKey()` keeps the stored
+  `saved:` key and `mapLayer()` gives a layer with no tiles and no credit
+  (the page's own background and grid, as while MapLibre loads), so no
+  reader acts on the provider's first layer (tiles, credits, max zoom, the
+  Layers rows, Save this view, Google's session). When the list comes: the
+  set if it is usable, else the provider's first layer. No list within
+  `OFF_LIST_WAIT` = 5 s of the page's start (an older receiver, a socket
+  that does not open): the provider's first layer. The list came 0.4 -
+  0.7 s after the start (13 loads at load 19 - 20 on the x86 dev machine;
+  a Pi is slower), so 5 s leaves room. Until fix H2 the page drew the
+  provider's first layer during that wait: 9 - 16 tile requests at every
+  load to a source the user had not chosen, and offline "Map tiles can't
+  be loaded" for a moment (`t11_wait`).
 - Attribution: a set whose id is a built-in layer shows that layer's own
   attribution; any other the set's `attr` text, escaped.
 - The offline notice: when the source's tiles fail and the layer shown has
@@ -1773,9 +1786,22 @@ one of two pages loading at once (G5) and only postponed the review's case
   missing or errored tile is not loading) - `VEC_GUARD_OK` = 10 s later
   the record is removed (`vecRelease`). At once when the map is removed in
   order (`vecDestroy`: another layer picked and the map parked, a lost
-  context, a failure) and on `pagehide`. Not when hidden: nothing draws
-  then, and the 10 s timer still runs once started. A page whose thread is
-  frozen never gets there.
+  context, a failure), on `pagehide`, and when the page is hidden (or
+  frozen) with its view drawn (`vecHiddenDrawn` on `visibilitychange` to
+  hidden and on `freeze`: the same test without "visible" and without the
+  10 s - `vecDrawn`). That is the phone glance: the page opened, the map
+  looked at for a few seconds, the screen locked or another app opened -
+  the OS may stop the page's timers within seconds and later discard the
+  tab without `pagehide`, and until fix H1 that start stayed a strike
+  (twice = a false trip on the third open, offline, in the field). Hidden
+  while the view is still loading: the strike stays (the case the guard
+  is for); visible again: as before. A page whose thread is frozen never
+  gets there. (`freeze` in headless Chromium: `Page.setWebLifecycleState`
+  frozen fires `visibilitychange` to hidden, then `freeze`; another tab
+  brought to the front fires neither - headless pages stay visible
+  (`PV/out/p_hide.txt`). No case was found where `freeze` comes without
+  `visibilitychange`; it is listened to as well because the Page
+  Lifecycle spec lets a browser freeze a page it has not hidden.)
 - The trip (`vecTrip`): ONLY at page load, before the map for the STORED
   vector layer is made (`vec.chk`; a layer picked first sets it, so a pick
   is never judged): the record names that set, `n >= VEC_GUARD_STRIKES` =
@@ -1835,6 +1861,15 @@ output's first line):
   with n = 2: taken as now, trips; the old keys removed (`records`).
   localStorage full: drawn, no errors; refused: the guard's functions
   throw nothing (`storage`).
+- The phone glance (`phone`): the view drawn, hidden 2 s later: the record
+  gone at once (0.00 - 0.02 s); the tab then ended without `pagehide`
+  (`Page.crash` while hidden) - the next two loads draw (n = 1 each: no
+  leftover), no trip. Hidden while a tile is held back: the strike stays;
+  ended so (`Page.crash`), it counts - the third such load trips; hidden
+  while loading and visible again: survives as before (14 - 15 s). Not
+  covered: hidden while still loading and then discarded, twice in a row
+  (a phone locked during a slow first draw) - that is the crash case to
+  the guard, and the third open trips.
 - Stated costs: a crash more than 10 s after a start counts nothing by
   itself - the reloads do, so three crashes happen before the guard holds
   (the first crash, then load 2's and load 3's); two unclean ends of the
@@ -1845,7 +1880,12 @@ output's first line):
   removes the record, the other's strike with it.
 - Mutants: `strike1` (one strike trips), `nosurvive` (a start that
   survived is not cleared), `trippick` (judged at a pick too),
-  `nopagehide` (no release when the page is left), `noguard`. Not
+  `nopagehide` (no release when the page is left), `noguard`,
+  `nohidden` (no release at hidden: `phone`'s first stages fail - the
+  record stays 1 s, the next loads count n = 2 and the second trips) and
+  `hiddenall` (released at hidden whatever the state: `phone`'s held-tile
+  stages fail - the strike gone, no trip, and the hidden-then-visible
+  stage loses its strike). Not
   caught: `idleonly` (survived by MapLibre's `idle` event alone) - in
   every view tried (the edge of the saved area, round 2's drags off it, a
   load there) MapLibre fired `idle` whenever nothing was loading
@@ -2040,6 +2080,20 @@ failing on a mutant):
   `rtlreq`), `slow` and `never` (G6: base failing - the first draw 10.1 s
   after the pick; mutant `rtlwait`); `t9_crash` reloads at once after each
   crash and expects the guard to hold by the third start.
+- Fix H1 (the phone glance) and H2 (no tile server while the list is
+  awaited), on f5cc0f39 merged: `t10_guard phone` (above; mutants
+  `nohidden`, `hiddenall`); `t11_wait` (a wrapper on the page's
+  `WebSocket.onmessage` holds, drops or strips the `offline_maps`
+  message; every request to another host is failed by the rig and
+  counted): `arrive` (when the list comes), `vector` / `raster` (the set
+  stored, the list held 3 s: no request to another host until the set is
+  drawn, no notice, no console error), `never` (the provider's first
+  layer at 5.0 s, its first request at 5.1 s, `mapState.layer` kept),
+  `without` (the list without the set: the first layer at once, 0.08 s),
+  `street` (control: 9 requests before the list). Mutant `oldwait` (the
+  old `mapLayerKey`): `vector` and `raster` fail with 9 tile requests to
+  tile.openstreetmap.org and the notice "Map tiles can't be loaded" at
+  0.46 s.
 - `t8_cost` - above. Mutant: the camera set at every page frame.
 - The raster suites of section 8 (offmap-p's `P/h`: t0, s1 - s8, g_gate),
   copied and pointed at this branch's TEST receiver and page (`PV/rp`; the
