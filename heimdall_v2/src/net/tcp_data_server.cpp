@@ -314,7 +314,19 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
         ssize_t n = sock_send(c.socket, data, len, MSG_NOSIGNAL);
         if (n >= 0) return n;
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return 0;
-        std::cerr << "TCP Data: client disconnected (" << strerror(errno) << ")" << std::endl;
+        const int err = errno;
+        // the drops not reported yet go out now, before the disconnect: a client
+        // stops reading a second or two before its socket closes (a kraken_doa
+        // shutting down), and with no client left nothing reports them until the
+        // next one connects - they then read as that new client's, never told
+        if (dropped_since_warn > 0) {
+            last_drop_warn = std::chrono::steady_clock::now();
+            std::cerr << "TCP Data: slow client(s), dropped " << dropped_since_warn
+                      << " packet(s) since the last report (a client that disconnects is never told its own)"
+                      << std::endl;
+            dropped_since_warn = 0;
+        }
+        std::cerr << "TCP Data: client disconnected (" << strerror(err) << ")" << std::endl;
         c.active = false;
         return -1;
     };
@@ -351,8 +363,12 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
         ssize_t n = send_some(*client, packet.data(), packet.size());
         if (n < 0) continue;
         if (n == 0) {
-            dropped_since_warn++;  // nothing of it went out: drop it whole
-            if (client->sent_any) client->untold_sets += dropped_before + 1;
+            // nothing of it went out: drop it whole (before the client's first
+            // byte not even a drop: its stream has not begun - neither told nor counted)
+            if (client->sent_any) {
+                dropped_since_warn++;
+                client->untold_sets += dropped_before + 1;
+            }
         } else {
             client->sent_any = true;
             client->untold_sets = 0;

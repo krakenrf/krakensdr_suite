@@ -80,7 +80,9 @@ It counts:
 - sets a downstream flush emptied from L2-raw or caught mid-conversion
   (calibration steps, retunes, recoveries, sweep hops);
 - packets this connection was skipped because it was too slow to read
-  (heimdall's "TCP Data: slow client(s)" line).
+  (heimdall's "TCP Data: slow client(s)" line; that line counts every
+  client's skips - a client that disconnects is never told its own, and
+  they are reported before its "client disconnected" line).
 
 Across an L1 flush (retune, coherence recovery, lag reset, sweep hop) the
 count is a lower bound: the packets the flush empties from heimdall's
