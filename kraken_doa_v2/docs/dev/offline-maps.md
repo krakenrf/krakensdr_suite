@@ -1664,7 +1664,11 @@ set, labels unshaped) and gives MapLibre a `blob:` address of those bytes
 worker reads the blob when it first meets such a label. The page and
 `/vendor/` are served without a Content-Security-Policy, so the CSP worker's
 `importScripts` of a same-origin `blob:` address is allowed (tested: the
-plugin loads, the file asked once). A fetch or check that fails sets
+plugin loads, the file asked once). The worker's own rules come from the
+headers of its script (`/vendor/maplibre/maplibre-gl-csp-worker.js`): a
+Content-Security-Policy added there one day must allow `blob:` in
+`script-src`, else the plugin goes to 'error' and the labels are left out
+again (`t10_rtl blob` would then fail). A fetch or check that fails sets
 nothing (MapLibre allows one call per page) and is tried again when the
 vector map is next made (`vecRtl` in `vecMake`; not for the map made right
 after the failed try). Before fix round 2 the page gave MapLibre the
@@ -1939,8 +1943,10 @@ failing on a mutant):
   `guardnohb`, `guardsteal`, `noguard`), `t10_rtl` (the plugin's file gone /
   cut / an HTML page after the library load: all labels there, no 'error';
   broken already at the library load: no plugin, Latin labels there; whole
-  again and the map made again: loaded; the file asked once; mutants
-  `rtlurl`, `rtlnocheck`, `nortl`), `t10_misc` (a body cut half-way: asked
+  again and the map made again: loaded - the page as merged had no check
+  to fail there, so that stage is proven by its mutant `rtlnoretry`; the
+  file asked once; mutants `rtlurl`, `rtlnocheck`, `nortl`,
+  `rtlnoretry`), `t10_misc` (a body cut half-way: asked
   again and drawn; a broken tile and one over the limit: not asked again; no
   WebGL context once: 'err', picked again draws; the row's tip not written
   back, "loading…" on the row picked only, the 404 tip; mutants `cutquiet`,
@@ -1958,7 +1964,21 @@ failing on a mutant):
   passes, but its "3 in flight" mutant (`OFF_INFLIGHT`, section 12's) went
   uncaught in both runs of this round and in a run with the page as merged
   (3badc559) - not this round's change; in phase 1 it was caught on the
-  rerun (a timing-dependent mutant). Not
+  rerun (a timing-dependent mutant). Why (fix round 2, `PV/out/p_s2pace.txt`,
+  load 10): the mutant page does put 3 requests in flight whenever the rig
+  offers them - 3 with answers held 0.15 s and 1.5 s, the page itself at
+  most 2. The rig is what changes with the load: its scenario holds each
+  answer 0.15 s of REAL time while the pace (100 ms) runs on the virtual
+  clock, which the driver moves 20 ms a step; at load 10 a step took about
+  10 ms of real time (52 ms per 100 virtual ms), so a held answer spans
+  about 290 virtual ms and three overlap. Once the machine is loaded enough
+  that 100 virtual ms take more than 75 ms of real time (the earlier runs
+  were at load 30 and more), a held answer spans less than two paces and
+  no third request is ever started while two are open - nothing to catch.
+  On fix round 2's final page (eab3438d, load 8 - 13,
+  `PV/rp/out3`): t0 (the one check by design), s1, s2 (83/0, the "3 in
+  flight" mutant caught), s3, s8, g_gate, s6 and s5 (with and without a
+  token), s7 pass; s4 as below. Not
   the vector map's: t0 fails one check by design (it asks for a receiver
   WITHOUT offline maps); s4 fails "estimate: the set's bytes / tiles once
   it has tiles" (`offTileBytes`, section 12's; it passed before section 12
