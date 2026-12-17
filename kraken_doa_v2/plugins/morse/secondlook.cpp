@@ -212,8 +212,8 @@ constexpr double SL_END_U = 4.0;
 // waits before it gives the word
 constexpr double SL_AFTER_U = 4.0;
 // the spectra: 32768 points at 16 kHz, 0.49 Hz bins (a mark of the range,
-// <= 1.82 s, fits one; the word's span in Hann segments of it, half
-// overlapped - the prototype's one FFT of the whole span bounded in memory)
+// <= 1.82 s, fits one; the word's span: the next power of 2 over it, as the
+// prototype's)
 constexpr int SL_NFFT = 32768;
 // the history kept for it per channel with a tone: 48 s (a 6-character
 // callsign at 3 WPM takes up to ~40 s, plus the word gap before it)
@@ -394,10 +394,9 @@ void sl_fit_ub(const std::vector<std::pair<int, int>>& mk, double u0, double& u,
 }
 
 constexpr float SL_Q = 32767.0f / static_cast<float>(M_PI);
-// the histories are brought up to date at least every SL_GRID input samples
-// (from the first: the same points whatever the input's block size) - well
-// inside the channel's 9 s of kept samples they are read from
-constexpr size_t SL_GRID = 4096;
+// the receiver is handed the input in blocks of a fixed grid: 10 ms (the live
+// host's block), from the input's first sample
+constexpr size_t SL_GRID = FS / 100;
 
 // a word's second look
 struct SlRes {
@@ -811,21 +810,28 @@ SlRunner::~SlRunner() = default;
 
 void SlRunner::reset() {
     ch_.clear();
+    held_.clear();
     relooked_.clear();
 }
 
-// the receiver handed one sample at a time: a word is looked at on the
-// samples there are when it is given - whatever the input's block size, and
-// (as the receiver reports at the end of each call) before it is reported
+// the receiver handed the input on a fixed grid (SL_GRID): the words given in
+// a grid block are looked at at its end, on the samples there are then -
+// the same whatever the input's block size -, and the block's reports handed
+// on then, at most 10 ms late (an input that ends inside a block keeps that
+// block's reports)
 void SlRunner::process(Receiver& rx, const kp::cf* x, size_t n, std::vector<ChanReport>* out) {
     relooked_.clear();
-    for (size_t i = 0; i < n; i++) {
-        const size_t from = out->size();
-        rx.process(x + i, 1, out);
-        bool words = false;
-        for (size_t k = from; k < out->size(); k++) words = words || !(*out)[k].ev.words.empty();
-        if (words || rx.samples() % static_cast<int64_t>(SL_GRID) == 0) refresh(rx);
-        if (words) look(out, from);
+    size_t i = 0;
+    while (i < n) {
+        const size_t at = static_cast<size_t>(rx.samples() % static_cast<int64_t>(SL_GRID));
+        const size_t take = std::min(n - i, SL_GRID - at);
+        rx.process(x + i, take, &held_);
+        i += take;
+        if (at + take < SL_GRID) break;
+        refresh(rx);
+        look(&held_, 0);
+        for (auto& r : held_) out->push_back(std::move(r));
+        held_.clear();
     }
 }
 
