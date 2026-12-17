@@ -1698,7 +1698,18 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 return;
             }
             if (message.starts_with("BRG_REC_DELQ:")) {
-                ws->send(brec::delq_json(string(message.substr(13))), uWS::TEXT);
+                // (round 4: off the loop - it opens the archive files across the span; answered to this page if it stays)
+                BhPage& p = g_bh_pages.try_emplace(ws).first->second;
+                if (!p.serial) p.serial = ++g_bh_serial;
+                const uint64_t serial = p.serial;
+                brec::delq_async(string(message.substr(13)), [ws, serial](string msg) {
+                    if (!loop) return;
+                    loop->defer([ws, serial, msg = std::move(msg)]() {
+                        auto it = g_bh_pages.find(ws);
+                        if (it == g_bh_pages.end() || it->second.serial != serial) return;   // gone meanwhile
+                        ws->send(msg, uWS::TEXT);
+                    });
+                });
                 return;
             }
             if (message.starts_with("BRG_REC_")) {
