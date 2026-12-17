@@ -244,8 +244,18 @@ struct SVfo {
     // then they go to the gate, or nowhere (a moving stretch). Without the wait
     // a frame taken in the second before the GPS reported the speed could be in
     // a record already (t_manual: 51 of 6500 records in 60 scenes)
-    struct Held { int64_t tq; double lat, lon, R; float conf; rdf::Lobe p; };
+    // (a VFO's - the recorder's gate - every frame, has_p false: no usable
+    // heading; a talker's only its usable frames)
+    struct Held {
+        int64_t tq;
+        double lat, lon, R;
+        float conf;
+        bool has_p = true;
+        rdf::Lobe p;
+        std::vector<double> aux;
+    };
     std::deque<Held> held;
+    std::string ant;         // a VFO's array topology (its rows: "UCA" / "ULA" / "Custom")
 };
 
 // 📏 a VFO moment goes to the talker whose transmission holds its stream
@@ -267,6 +277,111 @@ int64_t late_ms(const Key& k) {
     return static_cast<int64_t>((k.tid.empty() ? GATE_LATE_VFO_S : GATE_LATE_TALKER_S) * 1000);
 }
 constexpr int64_t frame_lag_ms() { return static_cast<int64_t>(FRAME_LAG_S * 1000); }
+
+// --- the DoA recording's data points (bearing_history.hpp PT_*) ----------------
+// A VFO's gate is the recorder's (GateCfg::keep): every frame goes in, with
+// its lobe when its heading is usable, and these values per frame (averaged
+// over the window: Record::aux) - the 360 array-frame dB values as
+// capture_doa_record takes them (a point with no usable heading stores their
+// mean), the eigenvalue-ratio and passband powers, sin / cos of a usable
+// frame's heading (the row's heading = their mean), the heading's source
+// (one-hot: none, GPS course, compass, static, typed)
+constexpr int AUX_DB = 0, AUX_PW = 360, AUX_LP = 361, AUX_SIN = 362, AUX_COS = 363, AUX_KIND = 364, AUX_N = 369;
+constexpr size_t HELD_MAX = 600;   // a typed heading's frames waiting for the fix after them (60 s at 10 Hz)
+
+// capture_doa_record's 360 values (before its shift): the pseudospectrum over
+// its maximum at d * n / 360, in dB, floored at -100
+void frame_db360(const std::vector<float>& spec, double* out) {
+    const int n = static_cast<int>(spec.size());
+    double mx = 0;
+    for (float v : spec) mx = std::max(mx, static_cast<double>(std::fabs(v)));
+    for (int d = 0; d < 360; d++) {
+        int i = static_cast<int>(std::lround(static_cast<double>(d) * n / 360));
+        if (i >= n) i -= n;
+        const double v = mx > 1e-15 ? std::fabs(spec[i]) / mx : std::fabs(spec[i]);
+        out[d] = std::max(-100.0, 10.0 * std::log10(std::max(v, 1e-10)));
+    }
+}
+
+// a window of the recorder's gate -> its row (the legacy formats' fields; every
+// value a format prints rounded as it prints it: heading 0.1 deg, lat / lon
+// 1e-6, conf 0.01, the spectrum's shift 0.01 dB - rdf_engine.hpp "the row") and
+// the heat map's record READ BACK FROM THAT ROW as the store keeps it (u8 +
+// smax: doa_spectrum_u8 -> row_q_u8 -> row_to_lobe), the one a replay of the
+// recording rebuilds. rr->map false: not a bearing of the map (Record::map off -
+// no usable heading, a stretch ended early - or no position)
+void make_point(const rdf::Record& r, bool time_mode, int vfo, double freq_hz, const std::string& ant,
+                const std::string& sid, DoaRecord* row, rdf::Record* rr) {
+    const std::vector<double>& a = r.aux;
+    uint32_t kind = 0;
+    for (int i = 1; i < 5; i++)
+        if (a[AUX_KIND + i] > 0 && (kind == 0 || a[AUX_KIND + i] > a[AUX_KIND + kind])) kind = static_cast<uint32_t>(i);
+    double H = 0;
+    std::vector<double> spec(360);
+    const bool lobe = r.lobe && r.frames > 0;
+    if (lobe) {
+        H = rdf::row_round(wrap360(std::atan2(a[AUX_SIN], a[AUX_COS]) * 180.0 / M_PI), rdf::ROW_HDG_INV);
+        if (H >= 360) H -= 360;
+        rdf::lobe_to_row(r.p, H, spec.data());
+    } else {
+        // (the frames' mean in dB, over its own maximum: the stored maximum is the shift, 0.01 dB)
+        double mx = -1e300;
+        for (int d = 0; d < 360; d++) mx = std::max(mx, spec[d] = a[AUX_DB + d]);
+        for (int d = 0; d < 360; d++) spec[d] -= mx;
+        rdf::row_shift(spec.data());
+    }
+    const bool pos = std::isfinite(r.lat) && std::isfinite(r.lon);
+    const bool compass = kind == bhist::PT_KIND_COMPASS;
+    row->timestamp_ms = row->source_stamp_ms = r.t_ms;   // (dt 0: the SQLite ts_ms and the CSV time agree)
+    row->decimator_id = vfo;
+    // the bearing field: 360 - the stored values' peak (array frame, parabolic), as a frame's row
+    int m = 0;
+    for (int d = 1; d < 360; d++)
+        if (spec[d] > spec[m]) m = d;
+    const double pa = spec[(m + 359) % 360], pb = spec[m], pc = spec[(m + 1) % 360], den = pa - 2 * pb + pc;
+    const double pk = wrap360(m + (den < 0 ? std::clamp(0.5 * (pa - pc) / den, -0.5, 0.5) : 0.0));
+    float brg = static_cast<float>(360.0 - pk);
+    if (brg >= 360.0f) brg -= 360.0f;
+    if (brg < 0.0f) brg = 0.0f;
+    row->app_bearing = brg;
+    row->confidence = rdf::row_round(r.conf, rdf::ROW_CONF_INV);
+    row->power_db = a[AUX_PW];
+    row->legacy_power_db = a[AUX_LP];
+    row->freq_hz = static_cast<uint64_t>(freq_hz);
+    row->antenna = ant;
+    row->station_id_csv = sid;
+    row->lat = pos ? rdf::row_round(r.lat, rdf::ROW_POS_INV) : 0.0;
+    row->lon = pos ? rdf::row_round(r.lon, rdf::ROW_POS_INV) : 0.0;
+    row->gps_heading = compass ? 0.0 : H;
+    row->compass_heading = compass ? H : 0.0;
+    row->heading_sensor = compass ? "Compass" : "GPS";
+    row->spectrum = std::move(spec);
+    const uint32_t nl = static_cast<uint32_t>(std::min<int>(r.frames, bhist::PT_COUNT_MAX));
+    const uint32_t na = static_cast<uint32_t>(std::min<int>(r.all_frames, bhist::PT_COUNT_MAX));
+    const bool map = r.map && lobe && pos;
+    row->row_flags = bhist::PT_POINT | (compass ? bhist::PT_COMPASS : 0) | (map ? bhist::PT_MAP : 0) |
+                     (kind << bhist::PT_KIND_SHIFT) | (time_mode ? bhist::PT_TIME : 0) |
+                     (nl << bhist::PT_FRAMES_SHIFT) | (na << bhist::PT_ALL_SHIFT);
+    // the heat map's record: the row as the store keeps it, read back
+    *rr = rdf::Record{};
+    rr->t_ms = row->source_stamp_ms;
+    rr->lat = row->lat;
+    rr->lon = row->lon;
+    rr->conf = static_cast<float>(row->confidence);
+    rr->frames = static_cast<int>(nl);
+    rr->all_frames = static_cast<int>(na);
+    rr->lobe = rr->map = false;
+    if (map) {
+        std::vector<uint8_t> u;
+        double smax = 0;
+        doa_spectrum_u8(row->spectrum, &u, &smax);
+        int q[360], qm = 0;
+        if (u.size() == 360) {
+            rdf::row_q_u8(u.data(), smax, q, &qm);
+            rr->lobe = rr->map = rdf::row_to_lobe(q, qm, H, &rr->p);
+        }
+    }
+}
 
 // position / heading at time t from the track (false: no usable fix then)
 bool fix_at(const std::deque<Fix>& tr, int64_t t, Fix* out, double* yaw_dps) {
@@ -374,6 +489,55 @@ void sampler() {
         if (auto it = reset_key_ms.find(k); it != reset_key_ms.end()) r = std::max(r, it->second);
         return r;
     };
+    std::string sid_now;   // the station ID the rows name (as capture_doa_record writes it)
+    // a window a gate closed: a talker's record goes to its map; a VFO's (the
+    // recorder's gate) is a DATA POINT - its row to the recording (Record on),
+    // the record read back from that row to its map when it is a bearing of
+    // the map (Record::map: the window the heat map's gate makes from the
+    // usable frames, or a burst's - with a position) and Collect is on
+    auto out_point = [&](const Key& k, SVfo& s, const rdf::Record& r) {
+        if (!k.tid.empty() || !s.gate.cfg().keep) {
+            if (g_enabled.load()) push({Job::RECORD, k, s.freq, r});
+            return;
+        }
+        DoaRecord row;
+        rdf::Record rr;
+        make_point(r, s.gate.cfg().mode == rdf::GateMode::TIME, k.vfo, s.freq, s.ant, sid_now, &row, &rr);
+        if (g_enabled.load() && rr.map) push({Job::RECORD, k, s.freq, rr});
+        if (bhist::enabled()) bhist::point(std::move(row));
+    };
+    // a window that must end now (a Reset, a change of the station's kind /
+    // position / fixed heading, of the gate's settings, a retune, the VFO gone):
+    // the recorder's gate never drops one that holds its min_frames - it ends as
+    // a row, never a bearing of the map (Gate::flush); a talker's is dropped (as
+    // it always was)
+    auto flush_gate = [&](const Key& k, SVfo& s) {
+        rdf::Record r;
+        if (!s.gate.cfg().keep) s.gate.reset();
+        else if (s.gate.flush(&r)) out_point(k, s, r);
+    };
+    // (a frame of the recorder's gate that has no usable heading after all: a typed heading's station moved then)
+    auto strip = [](SVfo::Held& g) {
+        g.has_p = false;
+        if (g.aux.size() == static_cast<size_t>(AUX_N)) g.aux[AUX_SIN] = g.aux[AUX_COS] = 0;
+    };
+    auto gate_in = [&](const Key& k, SVfo& s, SVfo::Held&& g) {
+        rdf::Record r;
+        if (s.gate.add(g.tq, g.lat, g.lon, g.has_p ? &g.p : nullptr, g.conf, g.R, &r, g.aux.empty() ? nullptr : g.aux.data()))
+            out_point(k, s, r);
+    };
+    // a frame into a VFO's recorder's gate, in time order: a typed heading's
+    // frames wait for the GPS fix after them (SVfo::held - standing then: as
+    // they are; moving: no usable heading), and so does every frame after one that waits
+    auto to_gate = [&](const Key& k, SVfo& s, SVfo::Held&& g, bool typed) {
+        if (g.tq < reset_from(k)) return;
+        if (!s.held.empty() || (typed && !motion.known(g.tq))) {
+            if (s.held.size() < HELD_MAX) s.held.push_back(std::move(g));
+            return;
+        }
+        if (typed && motion.excluded(g.tq)) strip(g);
+        gate_in(k, s, std::move(g));
+    };
     while (!g_stop.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const int64_t t = now_ms();
@@ -387,13 +551,17 @@ void sampler() {
                 if (r.vfo < 0) reset_all_ms = std::max(reset_all_ms, r.t_ms);
                 else if (r.tid.empty()) reset_vfo_ms[r.vfo] = std::max(reset_vfo_ms[r.vfo], r.t_ms);
                 else if (reset_key_ms.size() < 10000) reset_key_ms[Key{r.vfo, r.tid}] = r.t_ms;
+                // (the recorder's open window: a row, not a bearing - the map is cleared)
                 for (auto& [k, s] : vs)
-                    if (r.vfo < 0 || (k.vfo == r.vfo && (r.tid.empty() || k.tid == r.tid))) s.gate.reset();
+                    if (r.vfo < 0 || (k.vfo == r.vfo && (r.tid.empty() || k.tid == r.tid))) flush_gate(k, s);
                 for (const auto& k : r.keys) push({Job::RESET, k, 0, {}});
             }
         }
         // the track
         StationLocation sl = station_info.resolve();
+        sid_now = sl.id;
+        for (char& c : sid_now)
+            if (c == ',' || c == '\n' || c == '\r') c = ' ';
         const bool fixed = sl.source == LocationSource::STATIC;
         const bool has = !(sl.lat == 0.0 && sl.lon == 0.0) && is_finite_value(sl.lat) && is_finite_value(sl.lon);
         if (has) {
@@ -429,7 +597,7 @@ void sampler() {
                 // to move - every open window starts over (its frames since the fix
                 // before are left out: ManualMotion::excluded)
                 if (sl.source == LocationSource::GPS && new_fix && motion.fix(f.t, sl.speed) && sl.manual_heading)
-                    for (auto& [k, s] : vs) s.gate.reset();
+                    for (auto& [k, s] : vs) flush_gate(k, s);
             }
         }
         // (60 s: a packet talker's bearing may come from samples ~30 s old - TalkerInfo::spec_t_ms)
@@ -448,12 +616,15 @@ void sampler() {
         if (fixed_station || no_pos) gcfg.mode = rdf::GateMode::TIME;
         const unsigned ever = gver * 2 + (fixed_station || no_pos ? 1 : 0);
         const bool time_gate = gcfg.mode == rdf::GateMode::TIME;
+        // the recorder's gates run while the recording or the heat map takes their points (M8)
+        const bool rec_on = bhist::enabled() || g_enabled.load();
         auto moved = [](double a, double b) { return !(a == b || (std::isnan(a) && std::isnan(b))); };
         const double typed = sl.manual_heading ? sl.heading : NAN;
         if (fixed != st_fixed || no_pos != st_nopos || moved(typed, st_typed) ||
             (fixed && (moved(sl.lat, st_lat) || moved(sl.lon, st_lon) || sl.heading_valid != st_hv ||
                        (sl.heading_valid && moved(sl.heading, st_hdg))))) {
-            for (auto& [k, s] : vs) s.gate.reset();
+            // (before any frame of the new kind: a point holds one side only)
+            for (auto& [k, s] : vs) flush_gate(k, s);
             restart_ms = t;
             st_fixed = fixed;
             st_nopos = no_pos;
@@ -527,21 +698,29 @@ void sampler() {
             const int64_t tq = samples ? stamp : stamp - static_cast<int64_t>(FRAME_LAG_S * 1000);
             return fix_ok && fix_at(track, tq, f, yaw) && f->hvalid;
         };
-        // one MUSIC frame of a VFO or talker: its live lobe + the gate of its heat map
+        // one MUSIC frame of a VFO or talker: its live lobe + its map's gate - a
+        // VFO's is the recorder's (every frame; pw / lp: the frame's powers, its row's)
         auto feed = [&](const Key& k, SVfo& s, const std::vector<float>& spec, double res, float conf, int64_t stamp,
-                        Disp* d) {
+                        Disp* d, double pw = 0, double lp = 0) {
             const int n = static_cast<int>(spec.size());
+            const int64_t tq = stamp - frame_lag_ms();
             Fix f;
             double yaw = 0;
-            if (k.tid.empty()) {
+            const bool vfo = k.tid.empty();
+            // the recorder's frame (a VFO's while Record or Collect is on; never one
+            // computed while the noise source calibrates - as the recording always was)
+            const bool rec = vfo && rec_on && !doa_is_calibrating();
+            SVfo::Held g{tq, NAN, NAN, 0, conf, false, {}, {}};
+            bool typed = false;
+            if (vfo) {
                 // every VFO frame into the bearing history, with or without a fix (bearing_history.hpp)
                 Fix bfix{};
                 double byaw = 0;
-                const bool pos = fix_ok && fix_at(track, stamp - static_cast<int64_t>(FRAME_LAG_S * 1000), &bfix, &byaw);
+                const bool pos = fix_ok && fix_at(track, tq, &bfix, &byaw);
                 bhist::Frame bf;
                 bf.vfo = k.vfo;
                 bf.freq_hz = s.freq;
-                bf.t_ms = stamp - static_cast<int64_t>(FRAME_LAG_S * 1000);
+                bf.t_ms = tq;
                 bf.spec = spec.data();
                 bf.n = n;
                 bf.res_deg = res;
@@ -566,44 +745,71 @@ void sampler() {
                 bf.fix = pos && (bfix.fixed || bfix.manual) && bfix.hvalid;
                 bf.fix_hdg = bfix.hdg;
                 bhist::frame(bf);
+                if (rec) {
+                    g.aux.assign(AUX_N, 0.0);
+                    frame_db360(spec, g.aux.data() + AUX_DB);
+                    g.aux[AUX_PW] = pw;
+                    g.aux[AUX_LP] = lp;
+                    const int kind = !(pos && bfix.hvalid) ? 0
+                                     : bfix.fixed          ? static_cast<int>(bhist::PT_KIND_STATIC)
+                                     : bfix.manual         ? static_cast<int>(bhist::PT_KIND_TYPED)
+                                     : bfix.compass        ? static_cast<int>(bhist::PT_KIND_COMPASS)
+                                                           : static_cast<int>(bhist::PT_KIND_GPS);
+                    g.aux[AUX_KIND + kind] = 1;
+                    typed = pos && bfix.manual;
+                    if (pos) {
+                        g.lat = bfix.lat;
+                        g.lon = bfix.lon;
+                        const rdf::Estimate& e = ests[k];
+                        g.R = e.valid && e.mode_mass > 0.5 ? rdf::distance_m(g.lat, g.lon, e.lat, e.lon) : 0;
+                    }
+                }
             }
             if (!fix_for(stamp, &f, &yaw)) {
                 if (state == "ok") frame_state = fix_ok ? "no_heading" : "no_fix";
+                if (rec) to_gate(k, s, std::move(g), typed);   // (no usable heading: counted, not in the lobe)
                 return;
             }
             d->frame = true;
             d->conf = conf;
             d->lobe = display_lobe(spec, res, f.hdg, &d->peak);
             const bool gps_course = !f.compass && !f.fixed && !f.manual;
-            const int64_t tq = stamp - static_cast<int64_t>(FRAME_LAG_S * 1000);
             // (a typed heading while the station moves: not current - drawn dashed)
             const bool moving = f.manual && motion.excluded(tq);
             d->held = (gps_course && f.spd < MIN_SPEED_MPS) || moving;
-            // usable for the heat map?
-            std::string why;
-            if (state != "ok") why = state;
-            else if (!g_enabled.load()) why = "off";
-            else if (moving) why = "manual_moving";
-            else if (gps_course && f.spd < MIN_SPEED_MPS) why = "slow";
-            else if (yaw > (gps_course ? YAW_LIMIT_GPS_DPS : YAW_LIMIT_COMPASS_DPS)) why = "turning";
-            if (why.empty()) {
+            // a usable heading? (hwhy: why not; why: why the heat map takes nothing now - the state)
+            std::string hwhy;
+            if (moving) hwhy = "manual_moving";
+            else if (gps_course && f.spd < MIN_SPEED_MPS) hwhy = "slow";
+            else if (yaw > (gps_course ? YAW_LIMIT_GPS_DPS : YAW_LIMIT_COMPASS_DPS)) hwhy = "turning";
+            const std::string why = state != "ok" ? state : !g_enabled.load() ? std::string("off") : hwhy;
+            if (state == "ok" && hwhy.empty() && (rec || why.empty())) {
                 // (a static location's or a GPS station's typed heading: 4 deg, as the log replay's)
                 const double hs = f.compass || f.fixed || f.manual ? 4.0 : 1.5 + 8.0 / std::max(f.spd, MIN_SPEED_MPS);
                 rdf::Lobe p;
                 if (rdf::north_lobe(spec.data(), n, res, f.hdg, std::hypot(BASE_SIGMA_DEG, hs), &p)) {
-                    const rdf::Estimate& e = ests[k];
-                    const double R = e.valid && e.mode_mass > 0.5 ? rdf::distance_m(f.lat, f.lon, e.lat, e.lon) : 0;
-                    rdf::Record r;
-                    if (tq < reset_from(k)) {
-                    } else if (f.manual && !motion.known(tq)) {
-                        if (s.held.size() < 2000) s.held.push_back({tq, f.lat, f.lon, R, conf, p});
-                    } else if (s.gate.add(tq, f.lat, f.lon, p, conf, R, &r)) {
-                        push({Job::RECORD, k, s.freq, r});
+                    if (rec) {
+                        g.has_p = true;
+                        g.p = p;
+                        g.aux[AUX_SIN] = std::sin(f.hdg * M_PI / 180.0);
+                        g.aux[AUX_COS] = std::cos(f.hdg * M_PI / 180.0);
+                    } else if (!vfo) {
+                        // a talker's map: its own gate, as it always was (not recorded)
+                        const rdf::Estimate& e = ests[k];
+                        const double R = e.valid && e.mode_mass > 0.5 ? rdf::distance_m(f.lat, f.lon, e.lat, e.lon) : 0;
+                        rdf::Record r;
+                        if (tq < reset_from(k)) {
+                        } else if (f.manual && !motion.known(tq)) {
+                            if (s.held.size() < HELD_MAX) s.held.push_back({tq, f.lat, f.lon, R, conf, true, p, {}});
+                        } else if (s.gate.add(tq, f.lat, f.lon, p, conf, R, &r)) {
+                            out_point(k, s, r);
+                        }
                     }
                 }
-            } else if (why != "off") {
+            } else if (!why.empty() && why != "off") {
                 frame_state = why;
             }
+            if (rec) to_gate(k, s, std::move(g), typed);
         };
         // a map's gate for the status: distance mode the distance (gate / moved), time
         // mode the period and the seconds until its open window's period ends (0 /
@@ -626,15 +832,21 @@ void sampler() {
         auto follow = [&](const Key& k, double freq) -> SVfo& {
             seen.insert(k);
             SVfo& s = vs[k];
-            if (s.gate_ver != ever) {   // the gate's settings or the mode in use changed: its open window starts over
-                s.gate.configure(gcfg);
+            if (s.gate_ver != ever) {   // the gate's settings or the mode in use changed: its open window ends (a point) / starts over
+                flush_gate(k, s);
+                rdf::GateCfg c = gcfg;
+                if (k.tid.empty()) {   // a VFO's: the recorder's gate
+                    c.keep = true;
+                    c.aux_n = AUX_N;
+                }
+                s.gate.configure(c);
                 s.gate_ver = ever;
                 s.held.clear();
             }
             if (s.freq == 0 || std::fabs(freq - s.freq) > RETUNE_RESET_HZ) {
                 const bool first = s.freq == 0;
+                flush_gate(k, s);   // (on its old frequency: the RESET below clears that map)
                 s.freq = freq;
-                s.gate.reset();
                 s.held.clear();
                 s.lvl = Lvl{};
                 s.lvl_wait.clear();
@@ -643,15 +855,25 @@ void sampler() {
             return s;
         };
         // a typed heading's frames that waited for the fix after them (SVfo::held):
-        // now known standing - the gate; in a moving stretch, without a fix, after
-        // a Reset / heading change or with Collect off - nowhere
+        // now known standing - the gate. A talker's in a moving stretch, without a
+        // fix, after a Reset / heading change or with Collect off - nowhere; a
+        // VFO's (the recorder's) in a moving stretch or without a fix: no usable
+        // heading, after a Reset or with Record and Collect off: nowhere
         for (auto& [k, s] : vs) {
+            const bool vrec = s.gate.cfg().keep;
             while (!s.held.empty() && (motion.known(s.held.front().tq) || !fix_ok)) {
-                const SVfo::Held hf = std::move(s.held.front());
+                SVfo::Held hf = std::move(s.held.front());
                 s.held.pop_front();
-                if (!fix_ok || !g_enabled.load() || state != "ok" || hf.tq < reset_from(k) || motion.excluded(hf.tq)) continue;
+                if (hf.tq < reset_from(k)) continue;
+                if (vrec) {
+                    if (!rec_on) continue;
+                    if (!fix_ok || motion.excluded(hf.tq)) strip(hf);
+                    gate_in(k, s, std::move(hf));
+                    continue;
+                }
+                if (!fix_ok || !g_enabled.load() || state != "ok" || motion.excluded(hf.tq)) continue;
                 rdf::Record r;
-                if (s.gate.add(hf.tq, hf.lat, hf.lon, hf.p, hf.conf, hf.R, &r)) push({Job::RECORD, k, s.freq, r});
+                if (s.gate.add(hf.tq, hf.lat, hf.lon, hf.p, hf.conf, hf.R, &r)) out_point(k, s, r);
             }
         }
         if (coherent && doa_enabled.load()) {
@@ -664,6 +886,11 @@ void sampler() {
                 const double freq = centre + dec->frequency_offset_hz;
                 const Key vk{id, ""};
                 SVfo& s = follow(vk, freq);
+                switch (mp.getArrayTopology()) {   // (its rows' antenna field, as capture_doa_record's)
+                    case ArrayTopology::UCA: s.ant = "UCA"; break;
+                    case ArrayTopology::ULA: s.ant = "ULA"; break;
+                    default: s.ant = "Custom"; break;
+                }
                 // the VFO's own (latest published) frame
                 Disp d;
                 d.k = vk;
@@ -678,7 +905,14 @@ void sampler() {
                     if (static_cast<int>(spec_d.size()) == n && n >= 8 && res > 0) {
                         std::vector<float> spec(n);
                         for (int i = 0; i < n; i++) spec[i] = static_cast<float>(std::fabs(spec_d(i)));
-                        feed(vk, s, spec, res, mp.getPeakAngleWithConfidence().second, stamp, &d);
+                        // (its row's power fields, capture_doa_record's: the eigenvalue ratio, the passband's peak)
+                        double pw = 0, lp = 0;
+                        if (rec_on) {
+                            pw = 10.0 * std::log10(std::max(mp.getEigenvalueRatio(), 0.001f));
+                            lp = vfo_power_dbfs(dec->tuner_channel.load(std::memory_order_relaxed), dec->frequency_offset_hz,
+                                                dec->bandwidth_hz.load(std::memory_order_relaxed));
+                        }
+                        feed(vk, s, spec, res, mp.getPeakAngleWithConfidence().second, stamp, &d, pw, lp);
                     }
                 }
                 gate_disp(s, &d);
@@ -780,8 +1014,7 @@ void sampler() {
                 if (!td || !td->active()) continue;
                 std::vector<tdoa::TalkerFrame> tframes;
                 td->update(mp, &tframes);
-                // (with the Digital squelch the VFO's DoA is published by update(): its DoA row, bearing_history.hpp)
-                bhist::music_frame(*dec);
+                // (with the Digital squelch the VFO's DoA is published by update(): the next tick's feed takes it)
                 disp[vfo_disp].pk = td->packet_stats();
                 // aircraft packets with their positions -> the array calibration
                 std::vector<tdoa::CalPacket> cps;
@@ -821,24 +1054,29 @@ void sampler() {
         if (cal_on) array_cal::set_state(cal_state);
         // time mode: each map's open window closes on time, frames or not (a
         // transmission that ended, a squelch that closed) - once no frame of its
-        // period can still arrive (late_ms); Collect off drops the open windows
-        if (time_gate)
-            for (auto& [k, s] : vs) {
-                if (!seen.count(k)) continue;
-                if (!g_enabled.load()) {
-                    s.gate.reset();
-                    continue;
-                }
-                rdf::Record r;
-                // (a typed heading: no window closes before the fix after its end is known -
-                // its last frames wait for it, SVfo::held)
-                int64_t until = t - frame_lag_ms() - late_ms(k);
-                if (sl.manual_heading && fix_ok) until = motion.bound(until);
-                if (s.gate.poll(until, &r)) push({Job::RECORD, k, s.freq, r});
+        // period can still arrive (late_ms); a VFO's (the recorder's) in distance
+        // mode too: a signal pause (no frame at all for the gate's max_gap - a
+        // burst that ended) ends it though no later frame comes. Collect off drops a talker's open windows; Record and Collect
+        // off a VFO's
+        for (auto& [k, s] : vs) {
+            if (!seen.count(k)) continue;
+            const bool vrec = s.gate.cfg().keep;
+            if (!vrec && !time_gate) continue;
+            if (vrec ? !rec_on : !g_enabled.load()) {
+                s.gate.reset();
+                continue;
             }
-        // VFOs / talkers gone (or DoA off for them)
+            rdf::Record r;
+            // (a typed heading: no window closes before the fix after its end is known -
+            // its last frames wait for it, SVfo::held)
+            int64_t until = t - frame_lag_ms() - late_ms(k);
+            if (sl.manual_heading && fix_ok) until = motion.bound(until);
+            if (s.gate.poll(until, &r)) out_point(k, s, r);
+        }
+        // VFOs / talkers gone (or DoA off for them): the recorder's open window ends as a point
         for (auto it = vs.begin(); it != vs.end();) {
             if (!seen.count(it->first)) {
+                flush_gate(it->first, it->second);
                 push({Job::REMOVE, it->first, 0, {}});
                 tlobes.erase(it->first);
                 it = vs.erase(it);

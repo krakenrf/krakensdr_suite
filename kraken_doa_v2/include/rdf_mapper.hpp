@@ -9,27 +9,43 @@
 // heading, speed - stamped with the local receive time minus FIX_LATENCY),
 // takes every NEW MUSIC frame of every VFO (MusicProcessor result stamp),
 // pairs it with the position + heading interpolated to the frame's time
-// (stamp - FRAME_LAG), rejects it while the heading is unusable (no fix /
-// GPS course below MIN_SPEED / turning faster than the yaw limit / noise-
-// source calibration; a typed heading while the station moves), rotates it
-// to true north (rdf::north_lobe, blurred by the bearing uncertainty of that
-// heading source) and feeds the VFO's gate - distance (driving) or time (a
-// GPS with a compass standing still). A station whose heading is FIXED - a
-// static location, or a GPS station's typed heading (GPS_HEADING:,
-// ManualMotion below) - is always gated by time with the stored period,
-// whatever LOG_GATE: says, and so is one with no position (status gate.eff /
-// gate.why); a change of the station's kind, position or fixed heading starts
-// every open window over.
-// In time mode the sampler also polls every map's
-// gate so a window closes on time without further frames: GATE_LATE_* after
-// its period ends (frame time). Engine thread: adds the gated records to the VFO's
-// rdf::Solver and prepares the grid messages. A VFO's map starts over when
+// (stamp - FRAME_LAG) and feeds the VFO's gate - the DoA RECORDING's gate
+// (GateCfg::keep): every frame, with its lobe turned to true north
+// (rdf::north_lobe, blurred by the bearing uncertainty of that heading
+// source) when its heading is usable, without one when it is not (no fix /
+// GPS course below MIN_SPEED / turning faster than the yaw limit; a typed
+// heading while the station moves); frames computed while the noise source
+// calibrates go nowhere. The gate's LOBE windows - opened, timed and closed
+// by the usable frames alone, by distance (driving: LOG_GATE_M, 0 =
+// automatic) or by time (LOG_INTERVAL: the period) - are exactly the heat
+// map's gate's windows on the usable frames; the frames without a usable
+// heading only count in them, or make windows of their own between them.
+// Every window that holds its min_frames is a DATA POINT: one row of the
+// recording (bearing_history.hpp point(), when Record is on). It is also a
+// BEARING OF THE MAP (Record::map, the row's PT_MAP) when it is a lobe window
+// that closed by its distance / period, or by a signal pause (no frame at all
+// for the gate's max_gap: a burst ended): read back from its row as the store
+// keeps it (make_point), it is a record of the VFO's heat map (when Collect is
+// on and it has a position). A heading pause (a stop, a long turn), its age, a
+// Reset, a change of the station's kind / position / fixed heading or of the
+// gate's settings, a retune, the VFO gone end a window as a row only. The gate
+// runs while Record or Collect is on.
+// A station whose heading is FIXED - a static location, or a GPS station's
+// typed heading (GPS_HEADING:, ManualMotion below) - is always gated by time
+// with the stored period, whatever LOG_GATE: says, and so is one with no
+// position (status brg_hist.gate.eff / why).
+// The sampler polls every VFO's gate (and in time mode every talker's) so a
+// window closes on time without further frames: GATE_LATE_* after its period
+// ends (frame time) / a signal pause in distance mode.
+// Engine thread: adds the records to the VFO's rdf::Solver and prepares the
+// grid messages. A VFO's map starts over when
 // its frequency changes by more than RETUNE_RESET_HZ (another signal).
 // Records are saved (rdf_session.bin, cwd) every 30 s and at shutdown and
 // picked up again by a VFO on the same frequency within SESSION_MAX_AGE_H.
 //
-// Talkers (talker_doa.hpp: a P25 unit ID...) are maps of their own: each one's
-// frames feed its own gate / solver (key VFO + talker ID; sessions saved per
+// Talkers (talker_doa.hpp: a P25 unit ID...) are maps of their own, not
+// recorded: each one's usable frames feed its own gate (the heat map's, with
+// the recording's settings) / solver (key VFO + talker ID; sessions saved per
 // frequency + talker), and the status lists every talker with the lobe of its
 // latest transmission. A talker's solver is created with its first record;
 // at most MAX_TALKER_MAPS are kept in memory (the stalest one is parked).

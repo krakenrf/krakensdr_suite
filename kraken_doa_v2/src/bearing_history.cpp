@@ -195,7 +195,7 @@ std::atomic<bool> g_on{true};
 std::atomic<double> g_mb{DEFAULT_MB};
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_running{false};
-std::atomic<int> g_interval_ms{1000};       // the legacy rows' interval (LOG_INTERVAL:)
+std::atomic<int> g_interval_ms{1000};       // the recording gate's period (LOG_INTERVAL:; status interval_ms)
 std::atomic<bool> g_mb_known{false};
 std::atomic<bool> g_restored{false};        // the settings replay ran: the tuning is known (before it the
                                             // receiver takes heimdall's data for its default 100 MHz)        // the persisted size limit is set: nothing is trimmed before
@@ -270,14 +270,6 @@ int64_t grace_ms() {
     return g;
 }
 
-// --- the legacy rows' pacing per VFO (cap_mu): the frame stamp last taken and
-// the next row's due time (a grid of the interval)
-struct Pace {
-    int64_t last = 0, due = 0;
-};
-std::mutex cap_mu;
-std::map<int, Pace> cap_last;
-
 // --- the live waterfall's rings (live_mu) -------------------------------------
 struct LiveRing {
     double freq = 0;
@@ -303,7 +295,7 @@ struct QF {
 std::mutex q_mu;
 std::condition_variable q_cv;
 std::deque<QF> qf;
-std::deque<std::pair<uint64_t, DoaRecord>> qr;   // legacy rows (music_frame), numbered in queue order
+std::deque<std::pair<uint64_t, DoaRecord>> qr;   // the data points' rows (point), numbered in queue order
 uint64_t g_rec_seq = 0;                    // (q_mu) the number of the last row queued
 std::deque<std::function<void()>> jobs;
 std::thread worker_thr, export_thr;
@@ -1122,7 +1114,7 @@ struct Worker {
         }
     }
 
-    // ---- a legacy row (music_frame) -> written with the next flush
+    // ---- a data point's row (point) -> written with the next flush
     void take_rec(uint64_t seq, DoaRecord&& r) {
         const int64_t tr = track_for(r.decimator_id, static_cast<double>(r.freq_hz));
         if (tr) ready_rec.push_back(RR{tr, seq, std::move(r)});
@@ -1341,7 +1333,7 @@ struct Worker {
             sqlite3_bind_double(st, 12, r.lat);
             sqlite3_bind_double(st, 13, r.lon);
             sqlite3_bind_double(st, 14, compass ? r.compass_heading : r.gps_heading);
-            sqlite3_bind_int(st, 15, compass ? 1 : 0);
+            sqlite3_bind_int64(st, 15, r.row_flags ? r.row_flags : (compass ? PT_COMPASS : 0));
             sqlite3_bind_double(st, 16, smax);
             sqlite3_bind_blob(st, 17, z.data(), static_cast<int>(z.size()), SQLITE_TRANSIENT);
             sqlite3_bind_int64(st, 18, cur_k_);
@@ -2808,12 +2800,14 @@ bool job_step() {
                              " are not read for a replay - choose a shorter span");
         // a replay that asked for at most max_rows: one row of each k (thin_rows)
         if (j->stream && j->sp.max_rows > 0 && n > j->sp.max_rows) {
+            // the gap that closes a group: what a group spans when the rows come at the
+            // span's mean spacing (every x that - data points come by distance or by
+            // time, an older recording's at its row interval), at least THIN_GAP_MIN_MS
+            const int64_t mean_ms = std::max<int64_t>(1, (j->sp.t1_ms - j->sp.t0_ms) / std::max<int64_t>(1, n));
             j->every = (n + j->sp.max_rows - 1) / j->sp.max_rows;
             n = (n + j->every - 1) / j->every;
             j->total = n;
-            // the gap that closes a group: what a group spans when the rows come at the
-            // row interval (every x the interval), at least THIN_GAP_MIN_MS
-            j->gap_ms = std::max<int64_t>(THIN_GAP_MIN_MS, j->every * std::max(1, g_interval_ms.load()));
+            j->gap_ms = std::max<int64_t>(THIN_GAP_MIN_MS, j->every * mean_ms);
             j->gap_left = j->sp.max_rows / 10;
         }
         if (j->stream && n > STREAM_MAX_ROWS)
@@ -3632,43 +3626,15 @@ void stop() {
     if (export_thr.joinable()) export_thr.join();
 }
 
-void music_frame(const DecimatorManager::DecimatorInstance& dec) {
+void point(DoaRecord&& r) {
     if (!g_on.load(std::memory_order_relaxed) || !g_running.load(std::memory_order_relaxed) || !g_db_ready.load() ||
         !g_restored.load(std::memory_order_relaxed))
         return;
-    if (!dec.music_processor) return;
-    const int64_t stamp = dec.music_processor->getResultStampMs();
-    if (stamp <= 0) return;
-    // what the store never keeps: another mode, DoA off, a playback, the noise source - while heimdall
-    // calibrates, and a frame computed from noise-source blocks (the Debug switch lets MUSIC run through the noise
-    // source for the page: isResultNoise marks those frames, also one published after the flag dropped)
-    if (multi_tuner_mode() || !doa_enabled.load(std::memory_order_relaxed) || playback::active() || doa_is_calibrating() ||
-        dec.music_processor->isResultNoise())
-        return;
-    {
-        // the row interval: one row per interval, as the logger wrote them - it
-        // woke at every interval and took the newest frame. A grid of due
-        // times (due += interval), the first frame at or after each: "at least
-        // one interval after the last row" let every row slip by part of a
-        // frame time (1.007 s a row at 1 s, 0.107 s at 0.1 s with ~70 frames/s).
-        // Every frame when the interval is shorter than the frame time. The grid
-        // starts again after a gap (no frame for an interval: the squelch, a
-        // retune) and when the clock went back.
-        std::lock_guard<std::mutex> lk(cap_mu);
-        Pace& p = cap_last[dec.id];
-        if (stamp == p.last) return;
-        const int64_t iv = g_interval_ms.load(std::memory_order_relaxed);
-        if (p.due > 0 && stamp < p.due && stamp >= p.due - iv) return;
-        p.due = p.due > 0 && stamp >= p.due && stamp < p.due + iv ? p.due + iv : stamp + iv;
-        p.last = stamp;
-    }
-    DoaRecord r;
-    if (!capture_doa_record(dec, now_ms(), station_info.resolve(), &r)) return;
-    {
-        std::lock_guard<std::mutex> lk(q_mu);
-        if (qr.size() >= RQUEUE_MAX) qr.pop_front();
-        qr.emplace_back(++g_rec_seq, std::move(r));
-    }
+    // (a debug playback / recording: nothing it brings is stored)
+    if (playback::active()) return;
+    std::lock_guard<std::mutex> lk(q_mu);
+    if (qr.size() >= RQUEUE_MAX) qr.pop_front();
+    qr.emplace_back(++g_rec_seq, std::move(r));
 }
 
 void settings_restored() { g_restored = true; }
@@ -3882,11 +3848,6 @@ bool session_start(DoaFormat fmt, const std::string& name, std::string* err) {
     {
         std::lock_guard<std::mutex> lk(q_mu);
         x->start_seq = g_rec_seq;   // rows queued from now on
-    }
-    {
-        // the first row of every VFO at once, not up to an interval later (the logger's start)
-        std::lock_guard<std::mutex> lk(cap_mu);
-        cap_last.clear();
     }
     {
         std::lock_guard<std::mutex> lk(e_mu);

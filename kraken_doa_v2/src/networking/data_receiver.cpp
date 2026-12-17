@@ -25,7 +25,6 @@
 #include "sigclass_service.hpp"
 #include "decimator_manager.hpp"
 #include "doa_logger.hpp"
-#include "bearing_history.hpp"
 #include "voice2text.hpp"
 #include "networking/tcp_client.hpp"
 #include "utils/system_stats.hpp"
@@ -1106,12 +1105,9 @@ void DataReceiver::decimation_processor_thread() {
                             }
 
                             inst->music_processor->setNoiseInput(noise_held);
-                            const int64_t stamp_before = inst->music_processor->getResultStampMs();
+                            // (its frames reach the DoA recording through rdf_mapper's
+                            // sampler: the recording gate's data points, bearing_history.hpp)
                             inst->music_processor->processDecimatedIQ(result.decimated_data);
-                            // a frame published: the DoA recording's row when the
-                            // row interval says so (bearing_history.hpp; a noise-source
-                            // frame - the Debug switch's - never: music_frame skips it)
-                            if (inst->music_processor->getResultStampMs() != stamp_before) bhist::music_frame(*inst);
                         }
                         // per-packet DoA (ADS-B, AIS, DME, ISM devices) / the Digital
                         // squelch: the stream the decoder's packets and confirmed frames

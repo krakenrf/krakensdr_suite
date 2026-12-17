@@ -51,6 +51,10 @@ struct DoaRecord {
     std::string heading_sensor;    // "GPS" / "Compass"
     std::vector<double> spectrum;  // doa_log[i] + shift (>= 0), one value per angle
     bool     noise = false;        // a noise-source frame (MUSICProcessor::isResultNoise; Debug only)
+    // a DATA POINT of the DoA recording (rdf_mapper's recording gate): its
+    // facts (bearing_history.hpp PT_*, the store's recs.hs); 0 = a frame's row
+    // (the live views, a legacy row of an older recording)
+    uint32_t row_flags = 0;
 };
 
 // True while the server is pulsing the noise source for a retune calibration;
@@ -86,9 +90,7 @@ float vfo_power_dbfs(int tuner_channel, float offset_hz, int bandwidth_hz);
 // One decimator's row now (timestamp = the capture time, sl = the station as
 // resolved now). false: nothing to record (MUSIC off, a stale result from
 // before a retune, no bearing, no spectrum, a noise-source frame - the Debug
-// switch's - unless noise_frames). Caller checks doa_is_calibrating(). The
-// bearing history's rows (bearing_history.cpp music_frame) never ask for
-// noise frames: what stores bearings keeps main's noise gate.
+// switch's - unless noise_frames). Caller checks doa_is_calibrating().
 bool capture_doa_record(const DecimatorManager::DecimatorInstance& dec, int64_t timestamp_ms,
                         const StationLocation& sl, DoaRecord* out, bool noise_frames = false);
 
