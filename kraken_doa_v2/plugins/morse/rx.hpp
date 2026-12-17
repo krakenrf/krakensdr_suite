@@ -165,7 +165,10 @@ struct Word {
     // transmission, the detector's lengthening taken off): dash, the gaps in a
     // letter, between letters, between words (0 = none seen yet)
     double dash_u = 0, intra_u = 0, char_u = 0, word_u = 0;
-    bool cut = false;                // its first mark touched the start of what could be seen
+    // not whole: its first mark touched the start of what could be seen, it
+    // overlaps a tune, or a tune broke it off (its end may be lost). Names no
+    // station; the second look never clears it
+    bool cut = false;
 };
 
 struct MorseEvents {
