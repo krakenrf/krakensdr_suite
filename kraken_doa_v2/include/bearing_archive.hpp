@@ -321,6 +321,9 @@ public:
     // (recordings, 2026-12-18) drop the blocks wholly inside the seconds [lo, hi) - a recording deleted: whole blocks
     // only (a block across an edge stays whole); its ID blocks too. true: something was removed. *n: blocks removed
     bool drop_span(int64_t lo, int64_t hi, int64_t* n, std::string* err);
+    // (round 5, N1) what drop_span(lo, hi) would remove (blocks), the file tried for writing first if any (a write
+    // begun and rolled back): -1 it cannot be read or written (*err), else the count - before anything is removed
+    int64_t drop_check(int64_t lo, int64_t hi, std::string* err);
     // the seconds of [lo, hi) that blocks across its edges keep (what drop_span leaves): per table the union of the
     // overlaps, in seconds (secs / recs; the minutes' blocks hold a day each: their overlap apart)
     bool span_edges(int64_t lo, int64_t hi, int64_t* keep_rows_s, int64_t* keep_mins_s);

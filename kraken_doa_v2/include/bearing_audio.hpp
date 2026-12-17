@@ -83,8 +83,12 @@ struct SpanJob {
     std::function<void(int code, const std::string& why)> done;
     std::function<void(int pct)> prog;
     int64_t longest_ms = 0;
+    bool removed = false;   // (round 5, N1) a step committed a change: something of the span was removed
 };
 bool delete_span(int64_t a_ms, int64_t b_ms, std::shared_ptr<SpanJob> job);
+// (round 5, N1) the audio store can be written (a delete's check before it removes anything): false and why if it
+// cannot - opened read-only (the file or its folder not writable). No store: true. A connection of its own (any thread)
+bool store_writable(std::string* why);
 // the newest chunk id the store has written (-1: no store open) - a recording's mark keeps it
 int64_t write_pos();
 // (recordings, round 4) where a track's audio is: the windows a_ms + n * step_ms of [a_ms, b_ms) that hold a chunk of

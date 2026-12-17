@@ -53547,12 +53547,13 @@ function brcRenderList() {
     if (r.saved) info += `<div class="m">Saved as <b>${escapeHtml(r.saved)}</b> (in the receiver's files)</div>`;
     const saving = busy && S.id === r.id;
     if (saving) { const p = Math.max(0, Math.min(100, +S.pct || 0)); info += `<div class="p"><span class="dr-bar"><i style="width:${p}%"></i></span><span>Saving ${p} %</span></div>`; }
-    // (round 4) a delete in steps: how far it is (the status' del, else the list's); one that stopped part way: why,
-    // and Delete goes on with it - the rest waits for it
+    // (round 4) a delete in steps: how far it is (the status' del, else the list's). (round 5, N1) One that stopped part
+    // way: partly deleted - why and what to do; it can be shown, saved (what is left of it) and renamed, and Delete goes on
+    // with it; it holds no other recording up
     const D = R.del || {}, dp = D.state === 'running' && D.id === r.id && D.pct !== undefined ? +D.pct : +(r.del_pct || 0);
     if (r.deleting) info += `<div class="p"><span class="dr-bar"><i style="width:${Math.max(0, Math.min(100, dp))}%"></i></span><span>Deleting… ${Math.max(0, Math.min(100, dp))} %</span></div>`;
-    else if (r.del_stopped !== undefined) info += `<div class="m w">Deleting it stopped part way${r.del_stopped ? ': ' + escapeHtml(r.del_stopped) : ''} - part of it may be gone already. Delete goes on with it.</div>`;
-    const busyDel = r.deleting ? 'It is being deleted' : r.del_stopped !== undefined ? 'Deleting it stopped part way - Delete goes on with it' : '';
+    else if (r.del_stopped !== undefined) info += `<div class="m w"><b>Partly deleted</b>${r.del_stopped ? ': ' + escapeHtml(r.del_stopped) : ''}. What is shown or saved of it is what is left; Delete goes on with it (and the receiver tries again at each start).</div>`;
+    const busyDel = r.deleting ? 'It is being deleted' : '';
     const left = r.del_at ? Math.ceil((r.del_at - now) / 1000) : 0;
     const settle = r.del_at && r.t1 ? Math.round((r.del_at - r.t1) / 1000) : (+brcList.settle_s || SETTLE_REC_S);
     const delWhy = r.present ? `This is the present recording - it is still being recorded. Begin a new recording first: this one can be deleted ${brcDur(settle)} after it ends`

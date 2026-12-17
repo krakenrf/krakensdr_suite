@@ -10249,8 +10249,10 @@ std::atomic<int64_t> g_del_longest{0};   // the longest worker step of the delet
 std::atomic<const char*> g_del_step{""}, g_del_longest_what{""};   // (the step running; the longest one's kind - the log line)
 struct DelJob {                          // (a step posted before a stop may run after the job left: shared)
     int64_t a = 0, b = 0;
-    bool first = true, changed = false;
-    std::set<int64_t> touched;           // tracks whose rows went (this run)
+    bool first = true;
+    bool changed = false;                // this run removed something (a step committed a change)
+    bool begun = false;                  // (round 5, N1) a run before this one began removing (its mark in meta)
+    bool marked = false;                 // this run wrote the mark
     int64_t ct = INT64_MIN, ctr = INT64_MIN, ck = INT64_MIN;   // the pieces' cursor (t, track, k)
     int pct = 0;
 };
@@ -10258,9 +10260,9 @@ struct DelJob {                          // (a step posted before a stop may run
 std::string db_words(sqlite3* db) {
     const int rc = db ? sqlite3_errcode(db) & 0xff : SQLITE_ERROR;
     if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) return "the bearing store is in use by another program (locked)";
-    if (rc == SQLITE_FULL) return "the disk is full";
+    if (rc == SQLITE_FULL) return "the disk is full - free some room, then Delete";
     if (rc == SQLITE_IOERR) return "the disk could not be written (an I/O error)";
-    if (rc == SQLITE_READONLY) return "the bearing store cannot be written (read-only)";
+    if (rc == SQLITE_READONLY) return "the bearing store cannot be written (read-only) - make it and its folder writable, then Delete";
     if (rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB) return "the bearing store is damaged";
     return std::string("the bearing store could not be changed (") + (db ? sqlite3_errmsg(db) : "not open") + ")";
 }
@@ -10360,7 +10362,6 @@ int del_rows_step(DelJob& j, std::string* err) {
                     ok = false;
                     break;
                 }
-                j.touched.insert(tr);
                 if (std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(DEL_STEP_MS)) {
                     cut = true;
                     break;
@@ -10384,7 +10385,10 @@ int del_rows_step(DelJob& j, std::string* err) {
 }
 // edges: the minutes across an edge made again from the seconds they keep (one with none left goes). Done again it
 // writes the same rows (the frames kept / the old row's frames is then 1). One transaction: a few rows per track
-int del_edges_step(DelJob& j, std::string* err) {
+// (round 5, N5) the seconds the archives keep of an edge minute (outside the span; a minute the rotation split - its
+// first seconds archived, the rest and its row in the store): by (track, minute)
+using EdgeSecs = std::map<std::pair<int64_t, int64_t>, std::vector<arch::SecRow>>;
+int del_edges_step(DelJob& j, const EdgeSecs& ext, std::string* err) {
     Worker* w = del_worker();
     if (!w) return 2;
     const DelBusy busy(w->db.db);
@@ -10413,11 +10417,13 @@ int del_edges_step(DelJob& j, std::string* err) {
             ok = false;
         if (q) sqlite3_finalize(q);
     }
-    // the edge minutes made again from the seconds they keep
+    // the edge minutes made again from the seconds they keep - the store's and the archives'
     for (const auto& e : edges) {
         if (!ok) break;
         const std::string T = std::to_string(e.t), TR = std::to_string(e.track);
-        int64_t left = 0;
+        const auto xi = ext.find({e.track, e.t});
+        const std::vector<arch::SecRow>* xs = xi != ext.end() ? &xi->second : nullptr;
+        int64_t left = xs ? static_cast<int64_t>(xs->size()) : 0;
         {
             sqlite3_stmt* q = nullptr;
             if (sqlite3_prepare_v2(db, ("SELECT COUNT(*) FROM secs WHERE track = " + TR + " AND t >= " + T + " AND t < " + T + " + 60").c_str(), -1, &q, nullptr) == SQLITE_OK &&
@@ -10430,23 +10436,28 @@ int del_edges_step(DelJob& j, std::string* err) {
             continue;
         }
         Min m;
+        auto add = [&m](const arch::SecRow& x) {
+            m.nsec++;
+            if (x.nf > 0) m.non++;
+            m.nfr += x.nf;
+            if (x.snr != arch::NONE) m.snr = std::max(m.snr, x.snr);
+            if (x.nf > 0 && x.lobe.size() == static_cast<size_t>(BINS)) {
+                float tot = 0;
+                for (uint8_t v : x.lobe) tot += v;
+                const double c = (x.conf == arch::NONE ? 255 : x.conf) / 255.0 * x.nf;
+                if (tot > 0)
+                    for (int k = 0; k < BINS; k++) m.hist[k] += static_cast<float>(c * x.lobe[k] / tot);
+            }
+        };
+        if (xs)
+            for (const auto& x : *xs) add(x);
         sqlite3_stmt* q = nullptr;
         const std::string sql = std::string("SELECT ") + rot::SECS_COLS + " FROM secs WHERE track = " + TR + " AND t >= " + T + " AND t < " + T + " + 60";
         if (sqlite3_prepare_v2(db, sql.c_str(), -1, &q, nullptr) == SQLITE_OK) {
             arch::SecRow x;
             while (sqlite3_step(q) == SQLITE_ROW) {
                 if (!rot::read_sec(q, &x)) x.lobe.clear();
-                m.nsec++;
-                if (x.nf > 0) m.non++;
-                m.nfr += x.nf;
-                if (x.snr != arch::NONE) m.snr = std::max(m.snr, x.snr);
-                if (x.nf > 0 && x.lobe.size() == static_cast<size_t>(BINS)) {
-                    float tot = 0;
-                    for (uint8_t v : x.lobe) tot += v;
-                    const double c = (x.conf == arch::NONE ? 255 : x.conf) / 255.0 * x.nf;
-                    if (tot > 0)
-                        for (int k = 0; k < BINS; k++) m.hist[k] += static_cast<float>(c * x.lobe[k] / tot);
-                }
+                add(x);
             }
         } else {
             ok = false;
@@ -10619,36 +10630,77 @@ int del_pieces_step(DelJob& j, std::string* err) {
         if (q) sqlite3_finalize(q);
     return del_end(db, ok, more ? 1 : 0, c0, j, err, t0);
 }
-// the directory: per track in del_ids ONE pass over the track's pieces on the job's read-only connection (the first /
-// last point the store keeps of each ID listed there), then on the worker short transactions: the points counted off,
-// an edge inside its span moved to the nearest point kept (none: the span's edge - an archive may hold it), an entry
-// with nothing left removed, its del_ids rows removed with it
+// the directory (round 5, N2: counted again from what is kept): per track in del_ids - the IDs the span's pieces
+// lost points of, in the store and in the archives' ID blocks it removed - in ONE read transaction on the job's
+// read-only connection: their entries as they are, and their points, first and last point counted again from every
+// piece the store keeps (one pass over the track's pieces) and every piece of this store's archive files the readers
+// take (the same rule: an archive's copy of pieces the store still holds is not counted twice). Then on the worker
+// short transactions: an entry set to the count kept - what the worker wrote since the read (a later point of an ID
+// heard now) is kept on top: its count grows by what the read's entry did not have, a later last point stays - an
+// entry with no point left removed, the ID's del_ids rows removed with it
 struct DirFix {
     std::string tid;
-    int64_t a = 0, b = 0, n = 0, nf = INT64_MAX, nl = INT64_MIN;
+    std::vector<std::pair<int64_t, int64_t>> keys;   // its del_ids rows (a, b)
+    bool had = false;                                // the entry, at the read
+    int64_t sf = 0, sl = 0, sn = 0;                  // ... its first, last, count then
+    int64_t n = 0, f = INT64_MAX, l = INT64_MIN;     // what is kept: count, first, last point
 };
 bool del_dir_read(sqlite3* ro, int64_t track, std::vector<DirFix>* v, std::string* err) {
     v->clear();
+    if (sqlite3_exec(ro, "BEGIN", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        *err = db_words(ro);
+        return false;
+    }
+    std::map<std::string, size_t> at;
     sqlite3_stmt* q = nullptr;
-    bool ok = sqlite3_prepare_v2(ro, "SELECT tid, a, b, n FROM del_ids WHERE track = ? ORDER BY tid, a", -1, &q, nullptr) == SQLITE_OK;
+    bool ok = sqlite3_prepare_v2(ro, "SELECT tid, a, b FROM del_ids WHERE track = ? ORDER BY tid, a", -1, &q, nullptr) == SQLITE_OK;
     if (ok) {
         sqlite3_bind_int64(q, 1, track);
         int rc;
         while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
-            DirFix f;
             const unsigned char* s = sqlite3_column_text(q, 0);
-            f.tid = s ? reinterpret_cast<const char*>(s) : "";
-            f.a = sqlite3_column_int64(q, 1);
-            f.b = sqlite3_column_int64(q, 2);
-            f.n = sqlite3_column_int64(q, 3);
-            v->push_back(std::move(f));
+            const std::string tid = s ? reinterpret_cast<const char*>(s) : "";
+            auto it = at.find(tid);
+            if (it == at.end()) {
+                it = at.emplace(tid, v->size()).first;
+                v->push_back(DirFix{});
+                v->back().tid = tid;
+            }
+            (*v)[it->second].keys.push_back({sqlite3_column_int64(q, 1), sqlite3_column_int64(q, 2)});
         }
-        ok = rc == SQLITE_DONE || del_cap(sqlite3_db_handle(q));
+        ok = rc == SQLITE_DONE || del_cap(ro);
     }
     if (q) sqlite3_finalize(q);
     q = nullptr;
-    std::map<std::string, std::vector<size_t>> at;
-    for (size_t i = 0; i < v->size(); i++) at[(*v)[i].tid].push_back(i);
+    ok = ok && sqlite3_prepare_v2(ro, "SELECT first_s, last_s, npts FROM ids WHERE track = ? AND tid = ?", -1, &q, nullptr) == SQLITE_OK;
+    for (size_t i = 0; ok && i < v->size(); i++) {
+        DirFix& x = (*v)[i];
+        sqlite3_reset(q);
+        sqlite3_bind_int64(q, 1, track);
+        sqlite3_bind_text(q, 2, x.tid.c_str(), -1, SQLITE_TRANSIENT);
+        const int rc = sqlite3_step(q);
+        if (rc == SQLITE_ROW) {
+            x.had = true;
+            x.sf = sqlite3_column_int64(q, 0);
+            x.sl = sqlite3_column_int64(q, 1);
+            x.sn = sqlite3_column_int64(q, 2);
+        } else if (rc != SQLITE_DONE) {
+            ok = del_cap(ro);
+        }
+    }
+    if (q) sqlite3_finalize(q);
+    q = nullptr;
+    auto count = [&](const bids::DPiece& d, int64_t t) {
+        for (const auto& id : d.ids) {
+            const auto it = at.find(id.tid);
+            if (it == at.end() || id.npts <= 0) continue;
+            DirFix& f = (*v)[it->second];
+            f.n += id.npts;
+            f.f = std::min(f.f, t + id.f);
+            f.l = std::max(f.l, t + id.l);
+        }
+    };
+    // the store's pieces of the track
     ok = ok && sqlite3_prepare_v2(ro, "SELECT t, hd FROM idp WHERE track = ?", -1, &q, nullptr) == SQLITE_OK;
     if (ok) {
         sqlite3_bind_int64(q, 1, track);
@@ -10657,21 +10709,49 @@ bool del_dir_read(sqlite3* ro, int64_t track, std::vector<DirFix>* v, std::strin
             bids::DPiece d;
             const void* hd = sqlite3_column_blob(q, 1);
             if (!hd || !bids::dec_head(hd, static_cast<size_t>(sqlite3_column_bytes(q, 1)), &d)) continue;
-            const int64_t t = sqlite3_column_int64(q, 0);
-            for (const auto& id : d.ids) {
-                const auto it = at.find(id.tid);
-                if (it == at.end() || id.npts <= 0) continue;
-                for (size_t i : it->second) {
-                    DirFix& f = (*v)[i];
-                    f.nf = std::min(f.nf, t + id.f);
-                    f.nl = std::max(f.nl, t + id.l);
+            count(d, sqlite3_column_int64(q, 0));
+        }
+        ok = rc == SQLITE_DONE || del_cap(ro);
+    }
+    if (q) sqlite3_finalize(q);
+    // this store's archives: the track's ID blocks as the readers take them (the store's state of this snapshot)
+    if (ok && !v->empty()) {
+        const Seen seen = seen_of(ro);
+        std::vector<arch::FileInfo> miss;
+        bool complete = true;
+        const std::vector<arch::FileInfo> files = store_files_q(seen, &miss, &complete);
+        std::string data;
+        std::vector<bids::ArchPiece> pv;
+        for (const auto& fi : files) {
+            if (!ok || g_stop.load()) break;
+            if (fi.idblks <= 0) continue;
+            arch::File af;
+            std::string e;
+            if (!af.open(arch::dir_path() + "/" + fi.name, true, &e)) {
+                *err = "the archive file " + fi.name + " could not be read (" + e + ")";
+                ok = false;
+                break;
+            }
+            af.set_skip(fi.skip);
+            std::vector<arch::File::Block> bl;
+            if (!af.id_blocks(track, INT64_MIN, INT64_MAX, &bl)) {
+                *err = "the archive file " + fi.name + " could not be read";
+                ok = false;
+                break;
+            }
+            for (const auto& b : bl) {
+                if (b.track != track || !seen.ok(fi, b)) continue;
+                if (!af.id_block_data(b.id, &data) || !bids::dec_block(data.data(), data.size(), &pv)) continue;   // (one not readable: not counted - as the readers)
+                for (const auto& a : pv) {
+                    bids::DPiece d;
+                    if (bids::dec_head(a.head.data(), a.head.size(), &d)) count(d, a.t0);
                 }
             }
         }
-        ok = rc == SQLITE_DONE || del_cap(sqlite3_db_handle(q));
     }
-    if (q) sqlite3_finalize(q);
-    if (!ok) *err = db_words(ro);
+    sqlite3_exec(ro, "COMMIT", nullptr, nullptr, nullptr);
+    if (!ok && err->empty()) *err = t_del_err.empty() ? db_words(ro) : t_del_err;
+    t_del_err.clear();
     return ok;
 }
 int del_dir_write(DelJob& j, int64_t track, const std::vector<DirFix>& v, size_t from, size_t to, std::string* err) {
@@ -10700,34 +10780,35 @@ int del_dir_write(DelJob& j, int64_t track, const std::vector<DirFix>& v, size_t
     for (size_t i = from; i < to && ok; i++) {
         const DirFix& x = v[i];
         key(get, x.tid);
-        if (sqlite3_step(get) == SQLITE_ROW) {
-            int64_t f = sqlite3_column_int64(get, 0), l = sqlite3_column_int64(get, 1);
-            const int64_t np = sqlite3_column_int64(get, 2) - x.n;
+        if (x.had && sqlite3_step(get) == SQLITE_ROW) {
+            const int64_t lf = sqlite3_column_int64(get, 0), ll = sqlite3_column_int64(get, 1), ln = sqlite3_column_int64(get, 2);
             sqlite3_reset(get);
-            const bool arch_part = f < x.nf;   // (points before the store's: in the archives)
-            if (np <= 0 || (x.nf == INT64_MAX && !arch_part)) {
+            // (written since the read: its points on top of the count kept; a later last point, an earlier first)
+            const int64_t np = x.n + std::max<int64_t>(0, ln - x.sn);
+            const int64_t f = lf < x.sf || x.f == INT64_MAX ? lf : x.f;
+            const int64_t l = ll > x.sl || x.l == INT64_MIN ? ll : x.l;
+            if (np <= 0) {
                 key(rm, x.tid);
                 ok = del_done(rm);
             } else {
-                if (f >= x.a && f < x.b) f = x.nf != INT64_MAX ? x.nf : x.b;
-                if (l >= x.a && l < x.b) l = x.nl != INT64_MIN && x.nl < x.a ? x.nl : x.a - 1;
-                if (l < f) l = f;
                 sqlite3_reset(up);
                 sqlite3_bind_int64(up, 1, f);
-                sqlite3_bind_int64(up, 2, l);
+                sqlite3_bind_int64(up, 2, std::max(f, l));
                 sqlite3_bind_int64(up, 3, np);
                 sqlite3_bind_int64(up, 4, track);
                 sqlite3_bind_text(up, 5, x.tid.c_str(), -1, SQLITE_TRANSIENT);
                 ok = del_done(up);
             }
         } else {
-            sqlite3_reset(get);
+            sqlite3_reset(get);   // (no entry at the read, or none now: nothing to count off - an entry made since is the worker's own)
         }
-        if (!ok) break;
-        key(dn, x.tid);
-        sqlite3_bind_int64(dn, 3, x.a);
-        sqlite3_bind_int64(dn, 4, x.b);
-        ok = del_done(dn);
+        for (const auto& [a, b] : x.keys) {
+            if (!ok) break;
+            key(dn, x.tid);
+            sqlite3_bind_int64(dn, 3, a);
+            sqlite3_bind_int64(dn, 4, b);
+            ok = del_done(dn);
+        }
     }
     for (sqlite3_stmt* q : {get, rm, up, dn})
         if (q) sqlite3_finalize(q);
@@ -10837,45 +10918,87 @@ sqlite3* del_ro() {
     sqlite3_progress_handler(ro, 20000, [](void*) -> int { return g_stop.load() ? 1 : 0; }, nullptr);   // (a stop: its read ends)
     return ro;
 }
-// the archives' part: the blocks wholly inside out of this store's archive files (a file left empty removed). The
-// files changed; *err: a file that could not be opened or changed (the person's words)
-int delete_arch_span(int64_t a, int64_t b, int64_t* blocks, std::string* err) {
-    int n = 0;
-    *blocks = 0;
-    for (const auto& fi : our_files()) {
-        if (fi.t1 < a || fi.t0 >= b) continue;
-        if (g_stop.load()) break;
-        arch::File af;
-        std::string e;
-        if (!af.open(arch::dir_path() + "/" + fi.name, false, &e)) {
-            if (err && err->empty()) *err = "the archive file " + fi.name + " could not be opened" + (e.empty() ? std::string() : " (" + e + ")");
-            continue;
-        }
-        int64_t k = 0;
-        if (af.drop_span(a, b, &k, &e)) {
-            n++;
-            *blocks += k;
-        } else if (!e.empty() && err && err->empty()) {
-            *err = "the archive file " + fi.name + " could not be changed (" + e + ")";
-        }
-        const bool empty = af.segments() == 0 || [&] {
-            std::vector<arch::File::Block> bl;
-            const bool ok = af.blocks(arch::T_RECS, -1, INT64_MIN, INT64_MAX, &bl) && af.blocks(arch::T_SECS, -1, INT64_MIN, INT64_MAX, &bl) &&
-                            af.blocks(arch::T_MINS, -1, INT64_MIN, INT64_MAX, &bl) && af.id_blocks(-1, INT64_MIN, INT64_MAX, &bl);
-            return ok && bl.empty();
-        }();
-        af.close();
-        std::error_code ec;
-        if (empty && arch::rec_journal(fi.name) && std::filesystem::remove(arch::dir_path() + "/" + fi.name, ec)) arch::rec_forget(fi.name);
+// (round 5, N1) the mark of a delete that began removing: meta del_begun_<a>_<b>, written once every check passed and
+// before anything is removed, removed when the delete is done (or refused by the run that wrote it). A run that finds
+// it knows an earlier run may have removed part of the span: a failure is then "stopped part way", never "refused"
+std::string del_mark_key(const DelJob& j) { return "del_begun_" + std::to_string(j.a) + "_" + std::to_string(j.b); }
+int del_mark_step(DelJob& j, bool set, std::string* err) {
+    Worker* w = del_worker();
+    if (!w) return 2;
+    const DelBusy busy(w->db.db);
+    const auto t0 = std::chrono::steady_clock::now();
+    g_del_step = "mark";
+    sqlite3* db = w->db.db;
+    if (sqlite3_db_readonly(db, "main") == 1) {
+        *err = "the bearing store (" + std::string(DB_FILE) + ") cannot be written (read-only) - make it and its folder writable, then Delete";
+        return -1;
     }
-    publish_files();
-    g_arch_changed = true;
-    return n;
+    bool ok = sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK || del_cap(db);
+    sqlite3_stmt* q = nullptr;
+    if (ok) {
+        ok = sqlite3_prepare_v2(db, set ? "INSERT OR REPLACE INTO meta(key, value) VALUES(?, '1')" : "DELETE FROM meta WHERE key = ?", -1, &q, nullptr) == SQLITE_OK || del_cap(db);
+        if (ok) {
+            const std::string k = del_mark_key(j);
+            sqlite3_bind_text(q, 1, k.c_str(), -1, SQLITE_TRANSIENT);
+            ok = del_done(q);
+        }
+        if (q) sqlite3_finalize(q);
+    }
+    if (ok) ok = sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK || del_cap(db);
+    if (!ok) {
+        *err = t_del_err.empty() ? db_words(db) : t_del_err;
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+    }
+    t_del_err.clear();
+    del_took(t0);
+    return ok ? 0 : -1;
+}
+// (round 5, N2) the IDs of an archive's ID blocks the delete removes, noted in del_ids (no points: the directory step
+// counts them again from what is kept) before the blocks go - a delete cut off between the two notes them again
+int del_note_ids(DelJob& j, const std::set<std::pair<int64_t, std::string>>& ids, std::string* err) {
+    Worker* w = del_worker();
+    if (!w) return 2;
+    const DelBusy busy(w->db.db);
+    const auto t0 = std::chrono::steady_clock::now();
+    g_del_step = "archive IDs";
+    sqlite3* db = w->db.db;
+    bool ok = sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK || del_cap(db);
+    sqlite3_stmt* q = nullptr;
+    if (ok) ok = sqlite3_prepare_v2(db, "INSERT INTO del_ids(track, tid, a, b, n) VALUES(?,?,?,?,0) ON CONFLICT(track, tid, a, b) DO NOTHING", -1, &q, nullptr) == SQLITE_OK || del_cap(db);
+    for (const auto& [tr, tid] : ids) {
+        if (!ok) break;
+        sqlite3_reset(q);
+        sqlite3_bind_int64(q, 1, tr);
+        sqlite3_bind_text(q, 2, tid.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(q, 3, j.a);
+        sqlite3_bind_int64(q, 4, j.b);
+        ok = del_done(q);
+    }
+    if (q) sqlite3_finalize(q);
+    if (ok) ok = sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK || del_cap(db);
+    if (!ok) {
+        *err = t_del_err.empty() ? db_words(db) : t_del_err;
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+    }
+    t_del_err.clear();
+    del_took(t0);
+    return ok ? 0 : -1;   // (not a removal: j.changed stays)
+}
+// an archive file's words for a person: what is wrong, what to do
+std::string arch_words(const std::string& name, const std::string& e) {
+    if (e.rfind("busy", 0) == 0) return "the archive file " + name + " is being copied by a download - Delete again when it has ended";
+    if (e == "read-only" || e.find("readonly") != std::string::npos || e.find("read-only") != std::string::npos)
+        return "the archive file " + name + " cannot be changed (read-only) - make it writable, then Delete";
+    return "the archive file " + name + " cannot be changed (" + e + ") - make it and the archive folder writable, then Delete";
 }
 
-const char* const CLOCK_WORDS = "the clock was set back over this recording: its time also holds newer data";
+const char* const CLOCK_WORDS = "the clock was set back over this recording: its time also holds newer data, which a delete would take too - it is kept";
 
-// the job (on the archive thread, never while a rotation reads these rows)
+// the job (on the archive thread, never while a rotation reads these rows).
+// (round 5, N1) Everything that can say no is asked before the first removal - the clock (newer data in the span),
+// every archive file the delete changes opened for writing and tried, the audio store and the bearing store writable
+// (the bearing store by writing the job's mark) - so a refusal removes nothing; after it a failure is "stopped part
+// way": the caller keeps the span pending and tries it again (each start, each Delete)
 void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
     const auto t_start = std::chrono::steady_clock::now();
     g_del_longest = 0;
@@ -10901,8 +11024,6 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
                       << ": " << why << std::endl;
         if (done) done(e, why);
     };
-    // a failure: refused while nothing of the recording was removed (by this run or one before it)
-    auto fail = [&](const std::string& why) { finish(J->changed || d.resumed ? SpanEnd::failed : SpanEnd::refused, why, 0); };
     auto nap = [](int64_t ms) {
         for (int64_t t = 0; t < ms; t += 100) {
             if (g_stop.load()) return false;
@@ -10933,12 +11054,37 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
             if (!nap(1000)) return 3;
         }
     };
+    // a failure: refused while nothing of the recording was removed - by this run (a step that committed a change) or
+    // by one before it (its mark) - and this run's mark taken back; else stopped part way
+    auto fail = [&](const std::string& why) {
+        const bool part = J->changed || J->begun;
+        if (!part && J->marked) {
+            std::string e;
+            step([](DelJob& j, std::string* x) { return del_mark_step(j, false, x); }, &e);
+        }
+        finish(part ? SpanEnd::failed : SpanEnd::refused, why, 0);
+    };
     std::string err;
     int r;
-    // 0. newer data in the span (the clock set back over the recording, V6): refused before anything is removed
+    const auto ext = std::make_shared<EdgeSecs>();
+    // 0. the checks - before anything is removed
     {
         while (!del_worker())
             if (!nap(500)) return finish(SpanEnd::stopped, "stopping", 0);
+        if (sqlite3* ro = del_ro()) {
+            sqlite3_stmt* q = nullptr;
+            if (sqlite3_prepare_v2(ro, "SELECT EXISTS(SELECT 1 FROM meta WHERE key = ?)", -1, &q, nullptr) == SQLITE_OK) {
+                const std::string k = del_mark_key(*J);
+                sqlite3_bind_text(q, 1, k.c_str(), -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(q) == SQLITE_ROW && sqlite3_column_int(q, 0)) J->begun = true;
+            }
+            if (q) sqlite3_finalize(q);
+            sqlite3_close(ro);
+        } else {
+            return fail("the bearing store could not be read");
+        }
+        J->begun = J->begun || d.resumed;   // (an older program's pending delete: no mark - it may have begun)
+        // newer data in the span (the clock set back over the recording, V6)
         int newer = 0;
         if (d.kpos >= 0) {
             if (sqlite3* ro = del_ro()) {
@@ -10956,6 +11102,38 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
         if (!newer && d.apos >= 0 && baud::span_newer(d.a * 1000, (d.b - d.late_s) * 1000, d.apos) == 1) newer = 2;
         if (g_stop.load()) return finish(SpanEnd::stopped, "stopping", 0);
         if (newer) return fail(CLOCK_WORDS);
+        // every archive file the delete changes: opened for writing and tried
+        for (const auto& fi : our_files()) {
+            if (fi.t1 < d.a || fi.t0 >= d.b) continue;
+            if (g_stop.load()) return finish(SpanEnd::stopped, "stopping", 0);
+            arch::File af;
+            std::string e;
+            if (!af.open(arch::dir_path() + "/" + fi.name, false, &e) || af.drop_check(d.a, d.b, &e) < 0) return fail(arch_words(fi.name, e));
+        }
+        // the audio store
+        if (!baud::store_writable(&err)) return fail(err);
+        // (N5) the seconds the archives keep of the edge minutes (read now: a block across an edge is never removed)
+        if (sqlite3* ro = del_ro()) {
+            const Seen seen = seen_of(ro);
+            sqlite3_close(ro);
+            for (const int64_t e : {d.a, d.b}) {
+                const int64_t m = floor_div(e, 60) * 60;
+                if (m == e) continue;   // (an edge on a minute's start: no minute across it)
+                const bool okr = arch_each<arch::SecRow>(arch::T_SECS, -1, m, m + 59, arch::decode_secs,
+                                                         [&](const arch::SecRow& x) {
+                                                             if (x.t < d.a || x.t >= d.b) (*ext)[{x.track, m}].push_back(x);
+                                                             return true;
+                                                         },
+                                                         seen);
+                if (!okr)   // (the minute made from the store's seconds alone, as before round 5)
+                    std::cerr << "Bearing history: deleting a recording: an archive file could not be read - the minute across its edge at " << utc_text(e)
+                              << " is made again from the store's seconds only" << std::endl;
+            }
+        }
+        // the bearing store: the mark written (a run before this one wrote it: written again - the store's test)
+        if ((r = step([](DelJob& j, std::string* e) { return del_mark_step(j, true, e); }, &err)) == 3) return finish(SpanEnd::stopped, "stopping", 0);
+        if (r < 0) return fail(err);
+        J->marked = !J->begun;
     }
     // 1. the rows
     pct(0);
@@ -10964,15 +11142,104 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
     if (r < 0) return fail(err);
     // 2. the minutes across its edges
     pct(35);
-    if ((r = step(del_edges_step, &err)) == 3) return finish(SpanEnd::stopped, "stopping", 0);
+    if ((r = step([ext](DelJob& j, std::string* e) { return del_edges_step(j, *ext, e); }, &err)) == 3) return finish(SpanEnd::stopped, "stopping", 0);
     if (r < 0) return fail(err);
     // 3. the IDs' pieces
     pct(36);
     while ((r = step(del_pieces_step, &err)) == 1) pct(J->pct);
     if (r == 3) return finish(SpanEnd::stopped, "stopping", 0);
     if (r < 0) return fail(err);
-    // 4. the directory (also what a delete cut off before left in del_ids)
+    // 4. the lanes
+    if ((r = step(del_lanes_step, &err)) == 3) return finish(SpanEnd::stopped, "stopping", 0);
+    if (r < 0) return fail(err);
+    // 5. the audio (its own store and thread, in its own steps) - done only when the audio store says so
     pct(55);
+    for (int tries = 0;; tries++) {
+        auto aj = std::make_shared<baud::SpanJob>();
+        auto st = std::make_shared<std::atomic<int>>(-1);   // (-1 running; else the code)
+        auto why = std::make_shared<std::string>();
+        auto apct = std::make_shared<std::atomic<int>>(0);
+        auto wm = std::make_shared<std::mutex>();
+        aj->done = [st, why, wm](int c, const std::string& w) {
+            {
+                std::lock_guard<std::mutex> lk(*wm);
+                *why = w;
+            }
+            st->store(c);
+        };
+        aj->prog = [apct](int p) { apct->store(p); };
+        int code = 2;
+        std::string w;
+        if (baud::delete_span(d.a * 1000, d.b * 1000, aj)) {
+            while (st->load() < 0) {
+                if (!nap(200)) return finish(SpanEnd::stopped, "stopping", 0);
+                pct(55 + apct->load() * 25 / 100);
+            }
+            code = st->load();
+            std::lock_guard<std::mutex> lk(*wm);
+            w = *why;
+        } else {
+            w = "the audio store is not running";
+        }
+        if (aj->removed) J->changed = true;
+        aud_longest = std::max(aud_longest, aj->longest_ms);
+        if (code == 0) break;
+        if (code == 1) return fail(w);
+        // (not now: a playback - waited for; the audio store not open or not running - a minute at most)
+        if (!playback::active() && tries >= 60) return fail(w);
+        if (!nap(1000)) return finish(SpanEnd::stopped, "stopping", 0);
+    }
+    // 6. the archives' blocks wholly inside (a file left empty removed); the IDs of their ID blocks noted first
+    pct(80);
+    int64_t blocks = 0;
+    for (const auto& fi : our_files()) {
+        if (fi.t1 < d.a || fi.t0 >= d.b) continue;
+        if (g_stop.load()) return finish(SpanEnd::stopped, "stopping", 0);
+        arch::File af;
+        std::string e;
+        if (!af.open(arch::dir_path() + "/" + fi.name, false, &e)) return fail(arch_words(fi.name, e));
+        std::set<std::pair<int64_t, std::string>> ids;
+        {
+            std::vector<arch::File::Block> bl;
+            std::string data;
+            std::vector<bids::ArchPiece> pv;
+            if (af.id_blocks(-1, d.a, d.b, &bl))
+                for (const auto& b : bl) {
+                    if (b.t0 < d.a || b.t1 + 59 >= d.b) continue;   // (drop_span's: wholly inside)
+                    if (!af.id_block_data(b.id, &data) || !bids::dec_block(data.data(), data.size(), &pv)) continue;
+                    for (const auto& a : pv) {
+                        bids::DPiece p;
+                        if (bids::dec_head(a.head.data(), a.head.size(), &p))
+                            for (const auto& x : p.ids) ids.insert({b.track, x.tid});
+                    }
+                }
+        }
+        if (!ids.empty()) {
+            const auto idp = std::make_shared<std::set<std::pair<int64_t, std::string>>>(std::move(ids));
+            if ((r = step([idp](DelJob& j, std::string* x) { return del_note_ids(j, *idp, x); }, &err)) == 3) return finish(SpanEnd::stopped, "stopping", 0);
+            if (r < 0) return fail(err);
+        }
+        int64_t k = 0;
+        if (af.drop_span(d.a, d.b, &k, &e)) {
+            J->changed = true;
+            blocks += k;
+        } else if (!e.empty()) {
+            return fail(arch_words(fi.name, e));
+        }
+        const bool empty = af.segments() == 0 || [&] {
+            std::vector<arch::File::Block> bl;
+            const bool ok = af.blocks(arch::T_RECS, -1, INT64_MIN, INT64_MAX, &bl) && af.blocks(arch::T_SECS, -1, INT64_MIN, INT64_MAX, &bl) &&
+                            af.blocks(arch::T_MINS, -1, INT64_MIN, INT64_MAX, &bl) && af.id_blocks(-1, INT64_MIN, INT64_MAX, &bl);
+            return ok && bl.empty();
+        }();
+        af.close();
+        std::error_code ec;
+        if (empty && arch::rec_journal(fi.name) && std::filesystem::remove(arch::dir_path() + "/" + fi.name, ec)) arch::rec_forget(fi.name);
+    }
+    publish_files();
+    g_arch_changed = true;
+    // 7. the directory (also what a delete cut off before left in del_ids), counted again from what is kept
+    pct(85);
     {
         sqlite3* ro = del_ro();
         if (!ro) return fail("the bearing store could not be read");
@@ -10985,6 +11252,7 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
         }
         for (size_t i = 0; i < trs.size(); i++) {
             std::vector<DirFix> v;
+            err.clear();
             if (!del_dir_read(ro, trs[i], &v, &err)) {
                 sqlite3_close(ro);
                 if (g_stop.load()) return finish(SpanEnd::stopped, "stopping", 0);
@@ -11005,92 +11273,23 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
                     return fail(err);
                 }
             }
-            pct(55 + static_cast<int>(10 * (i + 1) / trs.size()));
+            pct(85 + static_cast<int>(10 * (i + 1) / trs.size()));
         }
         sqlite3_close(ro);
     }
-    // 5. the lanes
-    if ((r = step(del_lanes_step, &err)) == 3) return finish(SpanEnd::stopped, "stopping", 0);
-    if (r < 0) return fail(err);
-    // 6. the audio (its own store and thread, in its own steps) - done only when the audio store says so
-    pct(66);
-    for (int tries = 0;; tries++) {
-        auto aj = std::make_shared<baud::SpanJob>();
-        auto st = std::make_shared<std::atomic<int>>(-1);   // (-1 running; else the code)
-        auto why = std::make_shared<std::string>();
-        auto apct = std::make_shared<std::atomic<int>>(0);
-        auto wm = std::make_shared<std::mutex>();
-        aj->done = [st, why, wm](int c, const std::string& w) {
-            {
-                std::lock_guard<std::mutex> lk(*wm);
-                *why = w;
-            }
-            st->store(c);
-        };
-        aj->prog = [apct](int p) { apct->store(p); };
-        int code = 2;
-        std::string w;
-        if (baud::delete_span(d.a * 1000, d.b * 1000, aj)) {
-            while (st->load() < 0) {
-                if (!nap(200)) return finish(SpanEnd::stopped, "stopping", 0);
-                pct(66 + apct->load() * 24 / 100);
-            }
-            code = st->load();
-            std::lock_guard<std::mutex> lk(*wm);
-            w = *why;
-        } else {
-            w = "the audio store is not running";
-        }
-        aud_longest = std::max(aud_longest, aj->longest_ms);
-        if (code == 0) break;
-        if (code == 1) return fail(w);
-        // (not now: a playback - waited for; the audio store not open or not running - a minute at most)
-        if (!playback::active() && tries >= 60) return fail(w);
-        if (!nap(1000)) return finish(SpanEnd::stopped, "stopping", 0);
-    }
-    J->changed = true;
-    // 7. the archives' blocks wholly inside
-    pct(90);
-    int64_t blocks = 0;
-    err.clear();
-    delete_arch_span(d.a, d.b, &blocks, &err);
-    if (g_stop.load()) return finish(SpanEnd::stopped, "stopping", 0);
-    if (!err.empty()) return fail(err);
-    // 8. the earlier frequencies (a track with no row left in the store leaves the list) - read off the worker
-    pct(97);
-    if (!J->touched.empty()) {
-        std::vector<int64_t> gone;
-        if (sqlite3* ro = del_ro()) {
-            for (int64_t tr : J->touched) {
-                if (g_stop.load()) break;
-                const std::string T = std::to_string(tr);
-                // (the indexed tests first; the full ones only for a track they find nothing of)
-                const std::string q1 = "SELECT EXISTS(SELECT 1 FROM idp WHERE track = " + T + ") OR EXISTS(SELECT 1 FROM mins WHERE track = " + T + " AND non > 0)";
-                const std::string q2 = "SELECT EXISTS(SELECT 1 FROM secs WHERE track=" + T + ") OR EXISTS(SELECT 1 FROM mins WHERE track=" + T +
-                                       ") OR EXISTS(SELECT 1 FROM recs WHERE track=" + T + ")";
-                auto one = [ro](const std::string& sql) {
-                    sqlite3_stmt* q = nullptr;
-                    int v = 1;   // (not read: kept)
-                    if (sqlite3_prepare_v2(ro, sql.c_str(), -1, &q, nullptr) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) v = sqlite3_column_int(q, 0);
-                    if (q) sqlite3_finalize(q);
-                    return v;
-                };
-                if (!one(q1) && !one(q2) && !g_stop.load()) gone.push_back(tr);
-            }
+    // 8. the earlier frequencies (round 5, N4: the store's tracks read again - as at a start - not this run's memory:
+    // a run cut off and done again knows every track the delete emptied)
+    pct(96);
+    {
+        sqlite3* ro = del_ro();
+        if (ro) {
+            store_scan(ro, on_worker);
             sqlite3_close(ro);
         }
-        if (!gone.empty()) {
-            std::lock_guard<std::mutex> lk(SH().mu);
-            Shared& S = SH();
-            for (int64_t tr : gone) {
-                S.st_has.erase(tr);
-                S.st_add.erase(tr);
-                if (S.st_scanning) S.st_del.insert(tr);
-            }
-            mark_changed();
-        }
     }
-    // 9. the freed pages given back (the delete is complete before: a stop here loses nothing)
+    // 9. the mark taken back (the delete is complete: a stop before it is done again and finds nothing left)
+    if ((r = step([](DelJob& j, std::string* e) { return del_mark_step(j, false, e); }, &err)) == 3) return finish(SpanEnd::stopped, "stopping", 0);
+    // 10. the freed pages given back (a stop here loses nothing)
     while ((r = step([](DelJob& j, std::string*) { return del_vacuum_step(j); }, &err)) == 1) {
     }
     finish(SpanEnd::done, "", blocks);

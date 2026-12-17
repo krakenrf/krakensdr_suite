@@ -2589,16 +2589,17 @@ struct Writer {
     static std::string db_words(sqlite3* db) {
         const int rc = db ? sqlite3_errcode(db) & 0xff : SQLITE_ERROR;
         if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) return "the audio store is in use by another program (locked)";
-        if (rc == SQLITE_FULL) return "the disk is full";
+        if (rc == SQLITE_FULL) return "the disk is full - free some room, then Delete";
         if (rc == SQLITE_IOERR) return "the disk could not be written (an I/O error)";
-        if (rc == SQLITE_READONLY) return "the audio store cannot be written (read-only)";
+        if (rc == SQLITE_READONLY) return "the audio store cannot be written (read-only) - make it and its folder writable, then Delete";
         if (rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB) return "the audio store is damaged";
         return std::string("the audio store could not be changed (") + (db ? sqlite3_errmsg(db) : "not open") + ")";
     }
-    int delete_span_step(int64_t a, int64_t b, std::string* err, int* pct, int64_t* longest) {
+    int delete_span_step(int64_t a, int64_t b, std::string* err, int* pct, int64_t* longest, bool* removed) {
         ensure_open(false);
         if (!st.db) return 2;
         commit();
+        const int64_t c0 = sqlite3_total_changes(st.db);   // (round 5, N1: did this step remove anything)
         // (another program's lock: waited for 100 ms at most - then the step fails and the writer goes on - not the
         // store's own 2 s; Store::open's wait set back after)
         struct Busy {
@@ -2667,6 +2668,7 @@ struct Writer {
                 *err = db_words(st.db);
                 st.exec("ROLLBACK");
             } else {
+                if (sqlite3_total_changes(st.db) != c0) *removed = true;
                 breathe();
             }
             took();
@@ -2770,6 +2772,7 @@ struct Writer {
             st.exec("ROLLBACK");
             std::cerr << "Bearing audio: deleting a recording's audio failed: " << *err << std::endl;
         } else {
+            if (sqlite3_total_changes(st.db) != c0) *removed = true;
             if (!tight) {
                 give_back(static_cast<int64_t>(g_mb.load() * 1e6));
             } else {
@@ -3644,7 +3647,7 @@ void delete_span_job(int64_t a_ms, int64_t b_ms, std::shared_ptr<SpanJob> j) {
             }
             std::string err;
             int pct = -1;
-            const int r = g_writer->delete_span_step(a_ms, b_ms, &err, &pct, &j->longest_ms);
+            const int r = g_writer->delete_span_step(a_ms, b_ms, &err, &pct, &j->longest_ms, &j->removed);
             if (r == 1) {
                 if (j->prog && pct >= 0) j->prog(pct);
                 delete_span_job(a_ms, b_ms, j);
@@ -3664,6 +3667,15 @@ bool delete_span(int64_t a_ms, int64_t b_ms, std::shared_ptr<SpanJob> j) {
 }
 
 int64_t write_pos() { return g_wpos.load(); }
+
+bool store_writable(std::string* why) {
+    if (!g_store_gen.load()) return true;   // (no store: nothing of it to remove)
+    sqlite3* db = nullptr;
+    bool ok = sqlite3_open_v2(DB_FILE, &db, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK && sqlite3_db_readonly(db, "main") == 0;
+    if (!ok && why) *why = std::string("the audio store (") + DB_FILE + ") cannot be written - make it and its folder writable, then Delete";
+    if (db) sqlite3_close(db);
+    return ok;
+}
 
 std::vector<int64_t> held_windows(int64_t track, int64_t a_ms, int64_t b_ms, int64_t step_ms, int64_t* first_ms) {
     std::vector<int64_t> v;

@@ -202,11 +202,14 @@ bool delete_track(int64_t track, std::string* err);
 // {"brg_hist":{on, mb, bytes, ..., vfos:[...], export:{...}}} - see the doc
 // (recordings, bearing_recs.hpp, 2026-12-18; in steps since round 4) delete the seconds [a, b) of every track: the
 // store, in steps of at most ~150 ms on the worker (its frames, flushes and the pages' questions served between
-// them); the audio (baud::delete_span, its own steps); then the archives' blocks wholly inside (whole blocks only) -
-// driven from the archive thread, in that order. Every step is complete when it commits: a delete cut off is done
-// again from its start (resumed) and goes on from what the stores hold. First, a span that holds data written after
-// its end mark (kpos / apos: the stores' write positions the mark kept, -1 none; rows before b - late_s only) is
-// refused. prog(pct) and done(end, why) on the archive thread. false: not now (not running, a playback)
+// them); the audio (baud::delete_span, its own steps); then the archives' blocks wholly inside (whole blocks only);
+// then the IDs' directory counted again from what is kept - driven from the archive thread, in that order. Every step
+// is complete when it commits: a delete cut off is done again from its start and goes on from what the stores hold.
+// (round 5) Everything that can refuse is asked before the first removal: a span that holds data written after its
+// end mark (kpos / apos: the stores' write positions the mark kept, -1 none; rows before b - late_s only), an archive
+// file it changes or a store that cannot be written. Then a mark in the store says the delete began (until it is
+// done): a failure after it - in this run or a later one - is "stopped part way", never "refused".
+// prog(pct) and done(end, why) on the archive thread. false: not now (not running, a playback)
 enum class SpanEnd {
     done,      // everything of it is gone from the store, the audio and the archives
     refused,   // nothing of it was removed (why)
@@ -217,7 +220,7 @@ struct SpanDel {
     int64_t a = 0, b = 0;            // seconds
     int64_t kpos = -1, apos = -1;    // the end mark's positions: the bearing store's chunk number, the audio's chunk id
     int64_t late_s = 0;              // data later than the mark counts only before b - late_s (what the stores write late)
-    bool resumed = false;            // a run before this one may have removed part of it
+    bool resumed = false;            // an older program's run (no mark in the store) may have removed part of it
 };
 using SpanDone = std::function<void(SpanEnd end, const std::string& why)>;
 using SpanProgress = std::function<void(int pct)>;

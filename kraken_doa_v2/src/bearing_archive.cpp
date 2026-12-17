@@ -1549,6 +1549,38 @@ bool File::drop_span(int64_t lo, int64_t hi, int64_t* nout, std::string* err) {
     if (nout) *nout = n;
     return true;
 }
+int64_t File::drop_check(int64_t lo, int64_t hi, std::string* err) {
+    if (!db_ || hi <= lo) return 0;
+    const bool ids = has_ids();
+    int64_t n = -1;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_, ("SELECT (SELECT COUNT(*) FROM blocks WHERE " + span_inside(lo, hi) + ")" +
+                                 (ids ? " + (SELECT COUNT(*) FROM idblk WHERE t0 >= " + std::to_string(lo) + " AND t1 + 59 < " + std::to_string(hi) + ")" : std::string()))
+                                    .c_str(),
+                           -1, &st, nullptr) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW)
+        n = sqlite3_column_int64(st, 0);
+    if (st) sqlite3_finalize(st);
+    if (n < 0) {
+        if (err) *err = std::string("cannot read: ") + sqlite3_errmsg(db_);
+        return -1;
+    }
+    if (!n) return 0;
+    // (a file the process may not write opens read-only without a word: asked. Then one row written over with itself
+    // and rolled back - the file's lock and its journal beside it, as drop_span will need them)
+    if (sqlite3_db_readonly(db_, "main") == 1) {
+        if (err) *err = "read-only";
+        return -1;
+    }
+    std::string e;
+    const bool ok = exec(db_, "BEGIN IMMEDIATE; UPDATE segs SET seg = seg WHERE seg = (SELECT MIN(seg) FROM segs);", &e);
+    sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+    if (!ok) {
+        if (err) *err = e.empty() ? "cannot be written" : e;
+        return -1;
+    }
+    return n;
+}
 bool File::span_edges(int64_t lo, int64_t hi, int64_t* keep_rows, int64_t* keep_mins) {
     *keep_rows = 0;
     *keep_mins = 0;

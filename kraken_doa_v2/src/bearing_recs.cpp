@@ -69,13 +69,19 @@ struct Rec {
     // bearing store's chunk number (and its renumbering count), the audio store's chunk id. -1: not known (a mark of an
     // older program, the first recording's implicit start, a store not open then)
     int64_t kb = -1, ke = -1, ka = -1;
+    // (round 5, N1) its delete stopped part way (why, in a person's words; "" not): it stays listed - its span, what
+    // is left of it, "partly deleted" - and can be saved, renamed and deleted again; it holds no other recording up.
+    // Its delete is tried again at each start (the tick) and at each Delete
+    bool part = false;
+    std::string part_why;
+    bool part_tried = false;   // (memory) tried at this start
 };
 struct Pending {           // a delete begun (persisted first: resumed at the next start)
     int64_t id = 0, a = 0, b = 0;   // seconds [a, b)
     bool run = false;      // (memory) its job runs
     bool resume = false;   // (memory) to be begun again by the tick (read at a start, or not begun yet)
-    std::string stopped;   // (memory) it stopped part way: why ("" not) - Delete goes on with it
     int pct = 0;           // (memory) how far its job is
+    bool v2 = false;       // written by a program that marks a delete's beginning in the store (round 5; "v":2)
 };
 constexpr const char* RESERVE_FILE = "bearing_recordings.reserve";   // (round 4, V2) room for a delete on a full disk
 constexpr int64_t RESERVE_SIZE = 4LL << 20;
@@ -184,7 +190,7 @@ bool persist_due = false;
 bool persist_locked() {
     std::ostringstream o;
     o << "{\"v\":1,\"store\":\"" << json_escape(store) << "\",\"next\":" << next_id;
-    if (pend.id) o << ",\"pending\":{\"op\":\"delete\",\"id\":" << pend.id << ",\"a\":" << pend.a << ",\"b\":" << pend.b << "}";
+    if (pend.id) o << ",\"pending\":{\"op\":\"delete\",\"v\":2,\"id\":" << pend.id << ",\"a\":" << pend.a << ",\"b\":" << pend.b << "}";
     o << ",\"recs\":[";
     for (size_t i = 0; i < recs.size(); i++) {
         const Rec& r = recs[i];
@@ -193,6 +199,7 @@ bool persist_locked() {
         if (r.kb >= 0) o << ",\"kb\":" << r.kb << ",\"ke\":" << r.ke;
         if (r.ka >= 0) o << ",\"ka\":" << r.ka;
         if (!r.saved.empty()) o << ",\"saved\":\"" << json_escape(r.saved) << "\"";
+        if (r.part && !r.del) o << ",\"part\":\"" << json_escape(r.part_why) << "\"";
         o << "}";
     }
     o << "]}\n";
@@ -321,6 +328,10 @@ bool ensure_locked() {
                     r.ke = as_int(e.get("ke"), 0, INT64_MAX / 2, &v) ? v : 0;
                 }
                 if (as_int(e.get("ka"), 0, INT64_MAX / 2, &v)) r.ka = v;
+                if (const geo::Json* pt = e.get("part"); pt && pt->type == geo::Json::STR && !r.del) {
+                    r.part = true;
+                    r.part_why = pt->s.substr(0, 400);
+                }
                 ids.insert(r.id);
                 recs.push_back(r);
                 next_id = std::max(next_id, r.id + 1);
@@ -336,6 +347,8 @@ bool ensure_locked() {
                 const bool bounds = ended && span_of(static_cast<size_t>(i)).first == q.a * 1000 && span_of(static_cast<size_t>(i)).second == q.b * 1000;
                 if (bounds) {
                     pend = q;
+                    int64_t pv = 0;
+                    pend.v2 = as_int(p->get("v"), 2, 2, &pv);
                     pend.resume = true;
                 } else {
                     fixed = true;
@@ -383,8 +396,9 @@ long find_locked(int64_t id) {
 
 // (round 4) a delete's job: the bearing history drives it (stores, audio, archives - in steps); the recording is
 // marked deleted only when it says everything is gone. Refused (nothing removed): the recording stays as it was,
-// the reason said. Stopped part way (a failure): the pending entry stays, the reason said, Delete goes on with it -
-// and a start does. The program stopping: it goes on at the next start
+// the reason said. Stopped part way (a failure; round 5, N1): the pending entry goes - the recording keeps its place,
+// marked partly deleted with the reason (persisted), and holds up nothing else; its Delete goes on with it, and so does
+// the next start. The program stopping: the pending entry stays, it goes on at the next start
 void begin_delete_locked(bool resumed) {
     const long i = find_locked(pend.id);
     if (i < 0 || static_cast<size_t>(i) + 1 >= recs.size()) {
@@ -395,15 +409,16 @@ void begin_delete_locked(bool resumed) {
     bhist::SpanDel d;
     d.a = pend.a;
     d.b = pend.b;
-    d.resumed = resumed;
+    // (an older program's pending entry may have begun - no mark of it in the store; a partly deleted one has)
+    d.resumed = (resumed && !pend.v2) || recs[static_cast<size_t>(i)].part;
     d.late_s = SETTLE_S;
     const Rec& m = recs[static_cast<size_t>(i) + 1];   // (its end mark)
     if (m.kb >= 0 && m.ke == bhist::write_epoch()) d.kpos = m.kb;
     d.apos = m.ka;
     pend.run = true;
     pend.resume = false;
-    pend.stopped.clear();
     pend.pct = 0;
+    recs[static_cast<size_t>(i)].part_tried = true;
     del_id = pend.id;
     del_state = "running";
     del_err.clear();
@@ -417,22 +432,37 @@ void begin_delete_locked(bool resumed) {
                 if (pend.id == pid) {
                     pend.run = false;
                     del_id = pid;
+                    Rec* rp = nullptr;
+                    for (auto& r : recs)
+                        if (r.id == pid) rp = &r;
                     if (e == bhist::SpanEnd::done) {
-                        for (auto& r : recs)
-                            if (r.id == pid) r.del = true;
+                        if (rp) {
+                            rp->del = true;
+                            rp->part = false;
+                            rp->part_why.clear();
+                        }
                         pend = Pending{};
                         persist_locked();   // (not written - a full disk: the pending entry stays, the next start finds nothing left and ends it)
                         del_state = "done";
                         del_err.clear();
                     } else if (e == bhist::SpanEnd::refused) {
+                        if (rp) {   // (nothing of it was ever removed: not partly deleted)
+                            rp->part = false;
+                            rp->part_why.clear();
+                        }
                         pend = Pending{};
                         persist_locked();
                         del_state = "error";
                         del_err = "it could not be deleted: " + why;
                     } else if (e == bhist::SpanEnd::failed) {
-                        pend.stopped = why;
+                        if (rp) {
+                            rp->part = true;
+                            rp->part_why = why;
+                        }
+                        pend = Pending{};
+                        persist_locked();
                         del_state = "error";
-                        del_err = "deleting it stopped part way: " + why + " - Delete goes on with it";
+                        del_err = "it is partly deleted: " + why;
                     } else {
                         pend.resume = true;   // (stopping: the next start goes on)
                     }
@@ -1127,6 +1157,24 @@ void tick_main() {
                     poke = true;
                 }
             }
+            // (round 5, N1) a partly deleted recording: its delete tried again once a start, one at a time, when no
+            // other delete runs or waits
+            if (loaded && !pend.id && !playback::active() && !stopping.load())
+                for (size_t i = 0; i + 1 < recs.size(); i++) {
+                    Rec& r = recs[i];
+                    if (r.del || !r.part || r.part_tried || (sv_running.load() && sv.id == r.id)) continue;
+                    const auto [a, b] = span_of(i);
+                    if (now_ms() < b + SETTLE_S * 1000) continue;
+                    pend = Pending{};
+                    pend.id = r.id;
+                    pend.a = a / 1000;
+                    pend.b = b / 1000;
+                    pend.v2 = true;
+                    persist_locked();   // (not written - a full disk: its "part" mark, or the pending entry it had, is there)
+                    begin_delete_locked(true);
+                    poke = true;
+                    break;
+                }
         }
         if (poke) bhist::poke_status();
         if (n % 30 == 0) reserve_keep();
@@ -1263,10 +1311,9 @@ std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bo
             if (std::filesystem::exists(dir + "/" + r.saved, ec)) o << ",\"saved\":\"" << json_escape(r.saved) << "\"";
         }
         // (round 4) being deleted - or waiting to go on: "deleting" (and how far); stopped part way: "del_stopped" (why)
-        if (pend.id == r.id) {
-            if (pend.run || pend.resume) o << ",\"deleting\":true,\"del_pct\":" << pend.pct;
-            else o << ",\"del_stopped\":\"" << json_escape(pend.stopped) << "\"";
-        }
+        if (pend.id == r.id) o << ",\"deleting\":true,\"del_pct\":" << pend.pct;
+        // (round 5, N1) partly deleted - its delete stopped part way, why: "del_stopped" (also "part": true)
+        else if (r.part) o << ",\"part\":true,\"del_stopped\":\"" << json_escape(r.part_why.empty() ? std::string("its delete stopped part way") : r.part_why) << "\"";
         if (sv_running.load() && sv.id == r.id) o << ",\"saving\":true";
         // what it holds, about (bytes; absent: not known yet)
         if (pend.id != r.id) {
@@ -1389,19 +1436,23 @@ std::string cmd_delete(const std::string& arg) {
                    std::to_string((b + SETTLE_S * 1000 - now_ms()) / 1000 + 1) + " s from now";
         };
         if (pend.id == id) {
-            // (stopped part way, or waiting to go on: Delete goes on with it now)
+            // (waiting to go on: Delete goes on with it now)
             if (pend.run) return "it is being deleted";
             if (const std::string w = settle(); !w.empty()) return w;
             begin_delete_locked(true);
         } else {
-            if (pend.id) return pend.stopped.empty() ? "another recording is being deleted - wait for it" : "deleting another recording stopped part way - delete that one first (Delete goes on with it)";
+            // (a partly deleted one - this or another - holds nothing up: its Delete goes on with it)
+            if (pend.id) return "another recording is being deleted - wait for it";
             if (sv_running.load() && sv.id == id) return "it is being saved - wait for it or cancel it";
             if (const std::string w = settle(); !w.empty()) return w;
             pend = Pending{};
             pend.id = id;
             pend.a = a / 1000;
             pend.b = b / 1000;
-            if (!persist_locked()) {
+            pend.v2 = true;
+            // (a partly deleted one goes on without it: the file already marks it - its "part", or the pending entry it
+            // had if that could not be written either; a full disk is when going on with it matters most)
+            if (!persist_locked() && !recs[static_cast<size_t>(i)].part) {
                 pend = Pending{};
                 return std::string("the recordings' file (") + FILE_NAME + ") could not be written (the disk is full?) - nothing was deleted";
             }
@@ -1425,7 +1476,7 @@ std::string cmd_save(const std::string& arg) {
         if (bhist::export_running()) return "an export is running - wait for it or cancel it";
         const long i = find_locked(id);
         if (i < 0) return "no such recording";
-        if (pend.id == id) return pend.stopped.empty() ? "it is being deleted" : "deleting it stopped part way - Delete goes on with it";
+        if (pend.id == id) return "it is being deleted";   // (partly deleted, not being deleted: saved - what is left of it)
         const auto sp = span_of(static_cast<size_t>(i));
         a = sp.first;
         b = std::min(sp.second, now_ms() / 1000 * 1000);   // (the present one: up to the moment the job starts)
