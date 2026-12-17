@@ -152,6 +152,24 @@ constexpr double SHAPE_IQR = 2;
 constexpr int SHAPE_N = 3;
 constexpr size_t SHAPE_REF = 40;
 constexpr size_t SHAPE_REF_N = 8;
+// The antenna gone and back. The floor follows a lower power at once (a lower power is the receiver's
+// own floor: an interference ending): so when the antenna's signal goes - its LNA's power (the bias
+// tee) off, a cable pulled - the floor falls to the tuner's own noise and every satellite is lost,
+// silently. Judged by THAT floor, the antenna coming back read as interference: the roof Pi's CH0 bias
+// tee off for 30 s (16 signals before, 0 tracked from 3 s, the floor 8 dB down), on again: the band
+// +8.1 dB with the satellites back at their levels (median 43.5 dB-Hz, a fix in 16 s) - "wideband
+// noise, J/N +6.9 dB" for 14 minutes, decaying only with the floor's creep. So a floor that fell
+// DEAD_DB (one antenna) under the one the signals were tracked on, with none of them left, is no floor
+// to judge by: the step that follows is decided against the antenna's own - the floor, the signals'
+// levels (their mean over GAIN_REF_S before the fall) and the band's shape (the windows' before it)
+// as they were. Learned anew ("the antenna's signal came back") once GAIN_MIN_N of those signals are
+// tracked again with their median C/N0 less than GAIN_CONFIRM_DB under its level then and the shape
+// the antenna's (GAIN_SHAPE); interference if that loss is reached (a jammer at J/N -2.3 dB costs it)
+// or the shape moved; hidden meanwhile, ANT_BACK_S from the step at most (no satellite back: shown
+// then - a jammer switched on while the antenna was dead can't be told from the antenna; satellites
+// at their levels can). A weaker antenna in its place (C/N0 down 2+ dB) is shown as interference
+constexpr double DEAD_DB = 3;
+constexpr double ANT_BACK_S = 10;
 
 }  // namespace monitor_impl
 }  // namespace
@@ -203,6 +221,10 @@ void Monitor::reset() {
     rise_bref_ = 0;
     rise_bref_run_ = 1e9;
     relearns_ = 0;
+    fl_hist_.clear();
+    dead_ = false;
+    dead_ref_.clear();
+    dead_shape_.clear();
     line_bins_.clear();
     line_R_.clear();
     pending_.clear();
@@ -535,6 +557,7 @@ void Monitor::evaluate() {
     else
         for (size_t i = 0; i < R.size(); i++) rcov_[i] = 0.5 * rcov_[i] + 0.5 * R[i];
     s.cov = R;
+    s.m = m;
     const double P = np_ > 0 ? p2_ / np_ : 0;
     s.kurt = P > 0 ? (p4_ / np_) / (P * P) : 2;
     s.clip = np_ > 0 ? clipn_ / np_ : 0;
@@ -584,6 +607,28 @@ void Monitor::evaluate() {
         floor_ *= std::pow(10.0, 0.002 / 10);  // 0.5 dB / min
     }
     s.power_db = db(P / std::max(floor_, 1e-30));
+    // the antenna gone (ANT_*): the floor fell DEAD_DB under the one the signals were tracked on, none left
+    {
+        const size_t sky_n = !sky_.empty() && t_now_ - sky_.back().first < 1.0 ? sky_.back().second.size() : 0;
+        fl_hist_.push_back({t_now_, db(std::max(floor_, 1e-30)), sky_n});
+        while (!fl_hist_.empty() && t_now_ - fl_hist_.front().t > RISE_HIST_S) fl_hist_.pop_front();
+        if (m < 2 && !dead_ && sky_n == 0 && !sky_.empty()) {
+            double fmax = -1e9, t_live = -1;
+            for (const auto& f : fl_hist_)
+                if (f.n >= static_cast<size_t>(GAIN_MIN_N)) fmax = std::max(fmax, f.floor_db);
+            for (const auto& f : fl_hist_)
+                if (f.n >= static_cast<size_t>(GAIN_MIN_N) && f.floor_db >= fmax - 1) t_live = f.t;
+            if (t_live >= 0 && fmax - db(std::max(floor_, 1e-30)) >= DEAD_DB) {
+                dead_ref_ = sky_mean(t_live - GAIN_REF_S, t_live);
+                dead_ = static_cast<int>(dead_ref_.size()) >= GAIN_MIN_N;
+                dead_shape_.clear();
+                for (const auto& w : shape_ref_)
+                    if (w.t <= t_live) dead_shape_.push_back(w);
+            }
+        }
+        // (the signals back with no step of the band: it was no antenna's)
+        if (dead_ && sky_n >= static_cast<size_t>(GAIN_MIN_N) && start_n_ == 0) dead_ = false;
+    }
     // spectrum: floor = median bin, lines = bins LINE_DB over it
     std::vector<double> ps = psd_;
     std::vector<double> srt(ps.begin() + NF / 16, ps.end() - NF / 16);   // the band edges roll off
@@ -870,6 +915,10 @@ void Monitor::evaluate() {
             // GAIN_SLOW_REF_S)
             step_ref_ = sky_mean(run_t0_ - GAIN_REF_S, run_t0_);
             step_st_ = static_cast<int>(step_ref_.size()) >= GAIN_MIN_N ? 1 : 2;
+            if (step_st_ == 2 && dead_) {
+                step_st_ = 4;   // (the antenna back? ANT_*: against the antenna's floor, levels and shape)
+                shape_ref_ = dead_shape_;
+            }
             rise_ref_ = rise_ref_at(run_t0_);   // (the two-sided check: CN0_RISE_DB)
             {
                 // the band's power before the run (absolute): the lower of its mean over RISE_MEAN_S and
@@ -889,6 +938,44 @@ void Monitor::evaluate() {
                 if (static_cast<int>(slow_ref_.size()) >= GAIN_SLOW_N) step_st_ = 3;
             }
             step_t_ = t_now_;
+        }
+        if (step_st_ == 4) {
+            // the antenna back (ANT_*): its signals' levels against theirs before the fall
+            std::vector<double> d;
+            if (!sky_.empty() && sky_.back().first > run_t0_)
+                for (const auto& [id, r] : dead_ref_)
+                    for (const auto& [id2, c] : sky_.back().second)
+                        if (id2 == id) d.push_back(r - c);
+            double pm = 0;
+            for (double v : run_pm_) pm += v;
+            pm /= std::max<size_t>(1, run_pm_.size());
+            const double D = static_cast<int>(d.size()) >= GAIN_MIN_N ? median(d) : 99.0;
+            int decided = 0;   // 1 interference, -1 the antenna
+            if (sh == 1 || (D < 99 && D >= GAIN_CONFIRM_DB)) decided = 1;
+            else if (D < 99 && sh == -1) decided = -1;
+            else if (t_now_ - run_t0_ >= ANT_BACK_S) decided = 1;   // (from the step)
+            static const bool tr = getenv("GNSS_MON_TRACE") != nullptr;
+            if (tr) fprintf(stderr, "ANT t %.2f run %.2f n %zu of %zu D %+.2f shape %d -> %d\n", t_now_, run_t0_, d.size(), dead_ref_.size(), D < 99 ? D : -99.0, sh, decided);
+            if (decided == -1) {
+                const double up = 10 * std::log10(std::max(pm, 1e-30) / std::max(floor_, 1e-30));
+                floor_ = median(std::vector<double>(run_pm_));
+                kurt_floor_ = -1;
+                relearns_++;
+                char b[300];
+                snprintf(b, sizeof b, "The antenna's signal came back: band power up %.1f dB with the satellites at their levels before (C/N0 %s %.1f dB, "
+                                      "median of %zu signals) - its noise floor learned anew",
+                         up, D < -0.05 ? "up" : "down", std::fabs(D), d.size());
+                events.push_back(b);
+                s.kind.clear();
+                start_n_ = 0;
+                step_st_ = 0;
+                dead_ = false;
+            } else if (decided == 1) {
+                step_st_ = 2;
+                dead_ = false;
+            } else {
+                s.kind.clear();
+            }
         }
         if (step_st_ == 3) {
             // the slow check (a step costing <= GAIN_REFUTE_DB)

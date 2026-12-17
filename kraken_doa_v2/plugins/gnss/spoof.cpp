@@ -984,6 +984,13 @@ constexpr double NOISE_SLOPE_MIN = -4;      // dB of C/N0 per dB of band power, 
 constexpr double POWER_MOVE = 0.2;          // dB rms (detrended): the band's power moves - else nothing taken out
 constexpr double TOGETHER_BOTH = 0.8;       // (selftest) a path's "together" under a weak noise still seen
 
+// check 11's sign: a weak coherent signal in the band - only from an evaluation of these m antennas
+// (in.m == m: its coherent J/N is measured at 2+ only; back from independent mode the last one was a
+// single tuner's, its unset -99 read "a weak signal from one direction (J/N -99.0 dB)")
+bool inband_sign(const Interference& in, int m, bool array_on, size_t tracked) {
+    return m >= 2 && array_on && in.valid && in.m == m && in.kind == "in-band signal" && in.coh_jn_db <= 3 && tracked >= 4;
+}
+
 void detrend(std::vector<double>& s) {
     const size_t n = s.size();
     if (n == 0) return;
@@ -1593,7 +1600,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     // (weak: a strong jammer is "in-band signal" too for the evaluations
     // before its kind is settled - a +20 dB chirp was called a spoofer's PRNs)
     const Interference& in = mon.state();
-    if (m >= 2 && array_on && in.valid && in.kind == "in-band signal" && in.coh_jn_db <= 3 && cn.size() >= 4)
+    if (spoof_impl::inband_sign(in, m, array_on, cn.size()))
         flag("inband", 1, fmt("a weak signal from one direction in the band (J/N %+.1f dB) - a spoofer's sum of PRNs looks so", in.coh_jn_db));
     // expire, score, verdict
     score_ = 0;
@@ -2016,6 +2023,26 @@ bool together_selftest(std::string* why) {
     return raised == 0 && noise_hit <= 2 * TR / 100 && path_kept >= 0.99 * path_raw && both_kept >= TOGETHER_BOTH * both_raw && gain_hit <= gain_raw + TR / 200;
 }
 const SelftestReg st_spoof_together("spoof_together", together_selftest);
+
+// check 11 from the roof Pi's frames back in coherent mode: the monitor's last evaluation a single
+// tuner's (independent mode: "in-band signal", coherent J/N unset) with 5 tuners and 16 tracked - no sign;
+// an evaluation of the 5 with a measured -3 dB - the sign
+bool inband_selftest(std::string* why) {
+    Interference one;
+    one.valid = true;
+    one.kind = "in-band signal";
+    one.m = 1;   // (coh_jn_db unset: -99)
+    Interference five = one;
+    five.m = 5;
+    five.coh_jn_db = -3;
+    const bool stale = inband_sign(one, 5, true, 16), real = inband_sign(five, 5, true, 16), off = inband_sign(five, 5, false, 16);
+    char b[200];
+    snprintf(b, sizeof b, "a single tuner's evaluation read with 5: %s; 5 antennas' at J/N -3 dB: %s; no array: %s", stale ? "sign" : "none",
+             real ? "sign" : "none", off ? "sign" : "none");
+    *why = b;
+    return !stale && real && !off;
+}
+const SelftestReg st_spoof_inband("spoof_inband", inband_selftest);
 
 }  // namespace spoof_impl
 }  // namespace

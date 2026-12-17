@@ -1189,6 +1189,96 @@ to the other files in this folder (index: `README.md` here, or the table in
   2.3-2.7 at +3 dB, 0.94-0.95 at the gap's decision. 0.82 against 0.94:
   no threshold with a margin. What would: holding the gain decision while
   the median C/N0 still climbs (+0.6 dB in 0.5 s here) - not done.
+- The antenna gone and back (monitor.cpp ANT_*, DEAD_DB 3, ANT_BACK_S 10;
+  2026-12-17). The floor follows any lower power at once (`Pm < floor_`:
+  halfway per evaluation) - a rule, so the bias tee off relearned it
+  silently down to the dongle's own noise (the roof Pi's c3 round, bt_off:
+  band +0.0, kurtosis 1.28, 0 tracked from 3 s). Back on: band +8.1 dB, the
+  gain check's reference (3 s before the run) had no signals -> step_st_ 2,
+  shown: "wideband noise, J/N +6.9 dB" for 840 s, through independent mode.
+  Now `fl_hist_` keeps each evaluation's floor and tracked count (15 s);
+  one antenna, the latest sky empty, and the highest floor any evaluation
+  with GAIN_MIN_N+ signals had is DEAD_DB over the floor now: dead_, with
+  `dead_ref_` = the signals' mean over the 3 s before the last such
+  evaluation within 1 dB of it (the fall: the floor halves in one
+  evaluation, the C/N0 decays over 1-3 s) and `dead_shape_` = the shape
+  windows up to then. The next run with no gain reference goes to state 4:
+  shape_ref_ = dead_shape_; D = the median of (level then - now) over the
+  matched signals (GAIN_MIN_N+); D >= GAIN_CONFIRM_DB 2 or the shape moved
+  -> shown; D < 2 and the shape the antenna's -> floor = the run's median,
+  "The antenna's signal came back ..."; else hidden, until ANT_BACK_S from
+  the run's start (shown). dead_ ends with a decision, or when signals are
+  tracked again with no run (no step). A jammer on while the antenna was
+  dead gives no satellites at their levels: J/N -2.3 dB costs 2 dB.
+  monitor_test's antenna cases (`./mt 0 0 0 30`, its header: the antenna
+  +5..+10 dB over the tuner with the roof's floor - short pulses at random,
+  kurtosis ~2.6 against the tuner's 2.0; 16 signals, lost within 0.5-3 s,
+  3 back 1-2 s after the return, the rest 5-20 s): 6 each of back / jammer
+  +2..+10 dB / nothing back / pulsed +4..+10 dB / the gain down and up
+  instead. The base monitor (4c7336a1): FAIL 6 of 30 - every "back" shown
+  as wideband noise 2.4-2.5 s after the return (the Pi's fault). Now PASS
+  30: back -> "came back" 2.39-2.49 s after the return, no interference;
+  jammer shown 1.8-2.3 s after (base 0.15-0.32: over the dead floor it read
+  J/N 10+ at once - held now until 3 signals are back; in the decoder a
+  signal enters sky() after 2 s of tracking, so live ~2 s more); pulsed
+  0.12-0.36 s (= base: the shape); nothing back 10.1-10.3 s (base 2.4-2.6:
+  ANT_BACK_S from the step); gain down / up: no antenna line. A floor of
+  rarer, stronger pulses (1000-3000 / s at +8..+12 dB: window kurtosis 3.5
+  to 10.7) read "shape moved" for 1 of 6 backs - the shape gate's limit, as
+  for gain steps. Mutants (`w_alarm/gs/am/mt.sh`, 15 cases): caught -
+  DEAD_DB off, DEAD_DB 10, the C/N0 cost off, the shape off, the hold
+  unbounded, the reference taken now (after the loss, not before the fall);
+  survive - the shape reference left the dead floor's (the roof-like floor's
+  kurtosis +0.6 is under KURT_SHAPE / KURT_LOW, so the tuner's own noise
+  passes for the antenna's here; kept: a floor of strong pulses would not),
+  dead_ not cleared by signals back without a step (no case reaches it).
+  The existing suites unchanged: `./mt 72 80 0` PASS 152, `./mt 0 0 40`
+  PASS 40.
+- Check 11 ("in-band signal", spoof.cpp `inband_sign`) and the array after
+  independent mode (2026-12-17; c3 round, coh: back from independent to
+  coherent, frames 1-17 s "a weak signal from one direction in the band
+  (J/N -99.0 dB)" on a station whose array is 1 of 5 tuners). Two faults:
+  ArrayRx::update for m < 2 sets known_ (one tuner, nothing to judge) and
+  m_ stays 0 (add() never runs at m < 2), so back at m = 5 nothing reset it
+  and the not-known branch (n_ < KNOWN_N: every tuner) left known_ true -
+  array() true with five tuners, so the direction checks ran before any
+  capture; and the monitor's state was still independent mode's last
+  evaluation (one tuner: kind "in-band signal", coh_jn_db unset -99). Now
+  the not-known branch clears known_ (array_rx self-test: one tuner, then
+  five - not known; the mutant without it fails), Interference carries the
+  m it was evaluated with, and check 11 needs in.m == m (spoof_inband
+  self-test: a single tuner's evaluation read with 5 - no sign; 5
+  antennas' at -3 dB - the sign; the mutant without in.m fails). Other
+  sentinels that reach a text: monitor.cpp's texts print s.jn_db only with
+  a kind (max of a measured excess and a line's J/N; a kind without a line
+  needs JN_KIND_MIN); the anti-jam label needs coh_jn_db > -10; spoof's
+  Jamming row needs a kind. No other -99 reaches a verdict.
+- The GLONASS Hamming sign (nav_glo.cpp GLO_HAM_EBN0_DB 7, 2026-12-17).
+  The roof Pi's G1 band round (one L1 patch, 0f809f26): "R16: 6..11 of its
+  last 20 strings failed" from 335 s to the end of the auto window (R16 at
+  24.1-29.2 dB-Hz then, lost at 270-280 s; 11 stayed as it recovered to
+  32-34) and "R24: 8..11" at 180-214 s of window 3 (19.7-27.2 dB-Hz, lost
+  187-200 s). The sign counted every failed string: Chase decoding failing
+  in a fade, and strings the receiver erased (weak > 4: under half the
+  epochs locked). SBAS's CRC hint already counts a failure only at Es/N0 >
+  6 dB; GPS / Galileo / BeiDou parity and CRC failures raise no spoofing
+  sign at all. Now each string's Eb/N0 comes from its 85 relative soft bits'
+  moments (soft_ebn0_db, SBAS's estimator; on the generator within 0.1 dB
+  of the truth at 3-10 dB), a failure counts only at 7 dB or more, and a
+  receiver-erased string not at all. Noise on the generator (30 runs x 50 s
+  each level, nav_glo's own stream): strings failed / failed AND counted at
+  5 / 6 / 7 / 8 / 9 / 10 dB: 35.6 / 18.3 / 5.8 / 1.8 / 0.4 / 0.1 % and 0.3 /
+  1.5 / 2.6 / 1.8 / 0.4 / 0.1 % - binomial 6 of 20 at 2.6 %: ~1e-5 per
+  string. The G1 tap capture (150 s, R05 / R13 / R15): string Eb/N0
+  medians 17.8 / 31.8 / 13.5 dB, one failure (R15 at 9.2 dB), 4 strings
+  erased. No synthetic gate scene ever raised the sign (none codes strings
+  wrongly; the gnss-glo-spoofer flags by direction / position), so the
+  scenes it was made for are nav_glo's self-test (st_ham): every other
+  string's check bits wrong at 30 dB-Hz - 12 / 24 failed, 5 hints (before:
+  5); a 21 dB-Hz stream - 16 / 24 failed, 0 hints (before: 5); a 30 dB-Hz
+  stream fading 300 ms in every other string - 7 / 24 failed, 0 (before:
+  4); clean 0 / 0. Mutants: the Eb/N0 bound off, erased strings counted,
+  the bound at 14 dB - caught.
 - The C/N0-collapse verdict (spoof.cpp jam_, 2026-12-16; README *Jamming
   detection*). The median drop needs COLL_MIN_N 4 tracked signals, and the
   remark without interference COLL_HOLD_S 4 s (the roof Pi's G1 run, 3

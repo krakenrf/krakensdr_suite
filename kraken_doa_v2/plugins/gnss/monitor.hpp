@@ -54,6 +54,7 @@ struct Interference {
     bool cal = false;          // the last block was calibration noise
     double power_db = 0;       // band power over the learned floor
     double coh_jn_db = -99;    // the strongest coherent source's J/N (antennas >= 2), dB
+    int m = 0;                 // the antennas it was evaluated with (coh_jn_db is measured only at 2+)
     int sources = 0;           // eigenvalues clearly above the noise
     double kurt = 2;           // E|x|^4 / (E|x|^2)^2
     double clip = 0;           // fraction of clipped samples
@@ -225,6 +226,17 @@ private:
     std::vector<std::pair<int, double>> sky_mean(double lo, double hi) const;
     void rise_found(double db, double band_db, int n, double bref);
     int relearns_ = 0;
+    // the antenna gone (ANT_*): each evaluation's floor (dB) and tracked signals (the last
+    // RISE_HIST_S); dead_: the floor fell DEAD_DB with every signal lost - the signals' levels and the
+    // band's shape before the fall
+    struct FloorAt {
+        double t, floor_db;
+        size_t n;
+    };
+    std::deque<FloorAt> fl_hist_;
+    bool dead_ = false;
+    std::vector<std::pair<int, double>> dead_ref_;
+    std::deque<Shape> dead_shape_;
     bool jam_told_ = false;   // this interference's "⚠ JAMMING" event was sent
     double t_now_ = 0;
     double last_plot_ = -1e9;

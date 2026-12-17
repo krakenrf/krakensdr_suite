@@ -61,7 +61,12 @@ bool ArrayRx::update(int m, double t) {
         want = {0};
         known_ = true;
     } else if (n_ < KNOWN_N || static_cast<int>(acc_.size()) != m) {
-        for (int a = 0; a < m; a++) want.push_back(a);   // not known: every tuner
+        // not known: every tuner - and not "known" (one tuner's judgement, from independent mode,
+        // left it set: back in coherent mode all five open tuners counted as an array of five, and
+        // the direction checks ran on the first frames)
+        for (int a = 0; a < m; a++) want.push_back(a);
+        known_ = false;
+        prior_ = false;   // (nor a band change's prior: retuned() while on one tuner kept "known")
     } else {
         const std::vector<double> r = rel_db();
         for (int a = 0; a < m; a++) {
@@ -126,6 +131,8 @@ bool selftest(std::string* why) {
     Rng g{0x9e3779b97f4a7c15ULL};
     constexpr double PER = 2400;   // samples per epoch
     constexpr int EP = 50;
+    ArrayRx judged;   // (the last trial's array of 2+: the band / mode change cases below)
+    int judged_m = 0;
     for (int trial = 0; trial < 120; trial++) {
         const int m = 2 + static_cast<int>(g.u() * 7);
         const int r = 1 + static_cast<int>(g.u() * std::min(4, m));
@@ -195,12 +202,46 @@ bool selftest(std::string* why) {
                 return false;
             }
         }
+        if (ar.array()) {
+            judged = ar;
+            judged_m = m;
+        }
+    }
+    // a band change keeps the judgement as a prior (retuned) ...
+    if (judged_m >= 2) {
+        ArrayRx band = judged;
+        const std::vector<int> before = band.ants();
+        band.retuned();
+        band.update(judged_m, 40);
+        if (!band.known() || !band.prior() || !band.array() || band.ants() != before) {
+            if (why) *why = "a band change lost the judgement (" + band.fact(judged_m) + ")";
+            return false;
+        }
+        // ... a mode change doesn't: independent (one tuner), a band change there, back to coherent
+        ArrayRx mode = judged;
+        mode.update(1, 41);
+        mode.retuned();
+        mode.update(judged_m, 42);
+        if (mode.array() || mode.known() || mode.prior()) {
+            if (why) *why = "back from independent mode across a band change: judged without a capture (" + mode.fact(judged_m) + ")";
+            return false;
+        }
     }
     // one tuner: no array, nothing to say
     ArrayRx one;
     one.update(1, 1);
     if (one.array() || !one.known() || !one.fact(1).empty()) {
         if (why) *why = "one tuner";
+        return false;
+    }
+    // ... and back to five (independent -> coherent mode): not judged until captures say so
+    one.update(5, 2);
+    if (one.array() || one.known()) {
+        if (why) *why = "back from one tuner to five: an array of " + std::to_string(one.ants().size()) + " without a capture";
+        return false;
+    }
+    if (judged_m < 2) {
+        if (why) *why = "no trial judged an array";
         return false;
     }
     return true;

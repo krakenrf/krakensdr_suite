@@ -66,6 +66,25 @@
 //  gain rise: a gain step of +4..+15 dB with every signal's C/N0 up more than it (+0.5..5 dB more):
 //             C/N0 up more than the band is never the gain - as "rise".
 //  the step at 16 s (the reference's RISE_REF_S of levels), 44 s a case (the slow check: 20 s).
+// antenna cases (ANT_*: the antenna gone and back - the roof Pi's CH0 bias tee off for 30 s), in turn:
+// the tuner's own noise at 0.6..3 LSB, the antenna's +5..+10 dB over it - the roof's: short pulses at
+// random (5000..15000 / s, 2..8 us, +5..+7 dB: its kurtosis ~2.6 against the tuner's Gaussian 2.0, as
+// the roof Pi's 20-minute L1 tap reads 2.6-2.8; rarer, stronger ones scatter the windows' kurtosis
+// past the shape gate's own limit, README *Limits*), bursts 0..5 / s, a wander - 16 signals at
+// 38..48 dB-Hz; at 16 s the antenna's
+// noise goes and the signals are lost one by one within 0.5..3 s; 10..40 s later it is back:
+//  back:      the signals return at their levels (+-0.7 dB, each moved -1..+1 dB): 3 within 1..2 s,
+//             the rest within 5..20 s (the Pi: 3 at 1 s, 10 at 17 s): NO interference event, the
+//             "antenna's signal came back" line by ANT_BACK_S;
+//  jammer:    with it noise at J/N +2..+10 dB over the antenna's floor: the signals back down by what
+//             it costs (those left over 28 dB-Hz): an interference event within ANT_BACK_S + 1 s of
+//             the return, no "came back" line;
+//  nothing:   the antenna back, no signal returns: shown within ANT_BACK_S + 1 s (a jammer on while
+//             the antenna was dead can't be told from it);
+//  pulsed:    with it a pulsed jammer at J/N +4..+10 dB costing every signal nothing but one (-10..-25):
+//             interference (the shape against the antenna's before), no "came back" line;
+//  gain:      instead of the antenna, the receiver's gain down 5..10 dB with the signals kept, then back
+//             up: no antenna line (the gain check's case: the "gain changed" line, no interference).
 // output: one line per failure, then "PASS n" / "FAIL k of n"
 #include "monitor.hpp"
 
@@ -81,11 +100,13 @@ using cf = std::complex<float>;
 
 static int shape_cases(int cases);
 static int rise_cases(int cases);
+static int ant_cases(int cases);
 
 int main(int argc, char** argv) {
     const int cases = argc > 1 ? atoi(argv[1]) : 40;
     const int scases = argc > 2 ? atoi(argv[2]) : 0;
     const int rcases = argc > 3 ? atoi(argv[3]) : 0;
+    const int acases = argc > 4 ? atoi(argv[4]) : 0;
     std::mt19937_64 rng(12345);
     auto U = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
     std::normal_distribution<double> nd(0, 1);
@@ -205,8 +226,9 @@ int main(int argc, char** argv) {
     }
     fails += shape_cases(scases);
     fails += rise_cases(rcases);
-    if (fails) printf("FAIL %d of %d\n", fails, cases + scases + rcases);
-    else printf("PASS %d\n", cases + scases + rcases);
+    fails += ant_cases(acases);
+    if (fails) printf("FAIL %d of %d\n", fails, cases + scases + rcases + acases);
+    else printf("PASS %d\n", cases + scases + rcases + acases);
     return fails ? 1 : 0;
 }
 
@@ -449,6 +471,126 @@ static int rise_cases(int cases) {
             printf("rise case %d %s (gain %+.1f dB, J/N %+.1f, C/N0 up %.1f, dip %.0f dB %.1f s before, lsb %.1f, bursts %.0f/s): rise at %.2f s (now %s), %s, %s at %.2f s\n", c,
                    kn[kind], gdb, jn, up, dip_db, dip_gap, lsb, brate, rise_t, mon.rise().on ? "on" : "off", gain_ev.empty() ? "no gain event" : gain_ev.c_str(),
                    first.empty() ? "no interference" : first.c_str(), first_t);
+            fails++;
+        }
+    }
+    return fails;
+}
+
+static int ant_cases(int cases) {
+    std::mt19937_64 rng(13579);
+    auto U = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
+    std::normal_distribution<double> nd(0, 1);
+    const double FS = 2.4e6, T_OFF = 16, ANT_BACK_S = 10;
+    int fails = 0;
+    for (int c = 0; c < cases; c++) {
+        const int kind = c % 5;   // 0 back, 1 jammer, 2 nothing, 3 pulsed, 4 gain
+        const double off = U(10, 40), T_ON = T_OFF + off, secs = T_ON + 25;
+        const double lsb = std::exp(U(std::log(0.6), std::log(3.0))), ant_db = U(5, 10);
+        const double brate = U(0, 5), wander_db = U(0, 1), wander_hz = U(0.5, 20), prate = U(5000, 15000);
+        const double jn = kind == 1 ? U(2, 10) : U(4, 10), cost = 10 * std::log10(1 + std::pow(10, jn / 10));
+        const double prf = U(5e3, 40e3), duty = U(0.1, 0.3), gdn = U(5, 10);
+        std::vector<double> cn0(16), lost(16), back(16), mv(16);
+        for (int i = 0; i < 16; i++) {
+            cn0[static_cast<size_t>(i)] = U(38, 48);
+            lost[static_cast<size_t>(i)] = T_OFF + U(0.5, 3);
+            back[static_cast<size_t>(i)] = T_ON + (i < 3 ? U(1, 2) : U(5, 20));
+            mv[static_cast<size_t>(i)] = U(-1, 1);
+        }
+        gnss::Monitor mon;
+        mon.set_rf(1575.42e6);
+        const size_t blk = 24000;
+        std::vector<cf> x(blk);
+        double burst_left = 0, burst_g = 1, t = 0, sky_t = -1, ph = 0, p_left = 0, p_g = 1;
+        uint64_t abs = 0;
+        std::string first, ant_ev;
+        double first_t = -1, ant_t = -1;
+        const double sd = lsb / 127.5, sa = sd * std::pow(10, ant_db / 20);
+        for (size_t b = 0; b < static_cast<size_t>(secs * FS / blk); b++) {
+            const bool ant = kind == 4 || t < T_OFF || t >= T_ON;
+            const double g4 = kind == 4 && t >= T_OFF && t < T_ON ? std::pow(10, -gdn / 20) : 1.0;
+            if (t - sky_t >= 0.25) {
+                sky_t = t;
+                std::vector<std::pair<int, double>> sk;
+                for (int i = 0; i < 16; i++) {
+                    const size_t k = static_cast<size_t>(i);
+                    double v = cn0[k] + 0.3 * nd(rng);
+                    if (kind != 4 && t >= lost[k] && (t < back[k] || kind == 2)) continue;
+                    if (kind != 4 && t >= T_ON) {
+                        v += mv[k] + 0.7 * nd(rng);
+                        if (kind == 1) v -= cost;
+                        if (kind == 3 && i == 5) v -= 18;
+                        if (v < 28) continue;
+                    }
+                    sk.push_back({i + 1, v});
+                }
+                mon.sky(t, sk);
+            }
+            for (size_t i = 0; i < blk; i++) {
+                const double tt = t + i / FS;
+                if (burst_left <= 0 && U(0, 1) < brate / FS) {
+                    burst_left = U(1e-4, 1e-2) * FS;
+                    burst_g = std::pow(10, U(3, 12) / 20);
+                }
+                double g = burst_left > 0 ? burst_g : 1.0;
+                if (burst_left > 0) burst_left--;
+                g *= std::pow(10, wander_db / 20 * std::sin(2 * M_PI * wander_hz * tt));
+                if (p_left <= 0 && U(0, 1) < prate / FS) {
+                    p_left = U(2e-6, 8e-6) * FS;
+                    p_g = std::pow(10, U(5, 7) / 20);
+                }
+                if (p_left > 0) {
+                    g *= p_g;
+                    p_left--;
+                }
+                double re = sd * nd(rng), im = sd * nd(rng);
+                if (ant) {
+                    re += sa * g * nd(rng);
+                    im += sa * g * nd(rng);
+                }
+                if ((kind == 1 || kind == 3) && tt >= T_ON) {
+                    const double a = sa * std::pow(10, jn / 20);
+                    if (kind == 1) {
+                        re += a * nd(rng);
+                        im += a * nd(rng);
+                    } else {
+                        ph += 2 * M_PI * 50e3 / FS;
+                        if (std::fmod(tt * prf, 1.0) < duty) {
+                            re += a * std::sqrt(2.0 / duty) * std::cos(ph);
+                            im += a * std::sqrt(2.0 / duty) * std::sin(ph);
+                        }
+                    }
+                }
+                re *= g4;
+                im *= g4;
+                auto q = [](double v) { return static_cast<float>((std::floor(std::clamp(v * 127.5 + 128.0, 0.0, 255.0)) - 127.5) / 127.5); };
+                x[i] = cf(q(re), q(im));
+            }
+            const cf* xs[1] = {x.data()};
+            mon.feed(xs, 1, blk, false, t, abs);
+            for (const auto& e : mon.events) {
+                if (first.empty() && t >= T_OFF && (e.find("Interference in") != std::string::npos || e.find("JAMMING") != std::string::npos)) {
+                    first = e;
+                    first_t = t;
+                }
+                if (ant_ev.empty() && e.find("antenna's signal came back") != std::string::npos) {
+                    ant_ev = e;
+                    ant_t = t;
+                }
+            }
+            mon.events.clear();
+            t += blk / FS;
+            abs += blk;
+        }
+        const char* kn[] = {"back", "jammer", "nothing", "pulsed", "gain"};
+        fprintf(stderr, "ANTCASE %d %s off %.0f ant %+.1f jn %+.1f: interference %.2f, antenna line %.2f s after the return\n", c, kn[kind], off, ant_db, jn, first.empty() ? -1 : first_t - T_ON, ant_ev.empty() ? -1 : ant_t - T_ON);
+        bool bad;
+        if (kind == 0) bad = !first.empty() || ant_ev.empty() || ant_t > T_ON + ANT_BACK_S + 1;
+        else if (kind == 4) bad = !ant_ev.empty();
+        else bad = !ant_ev.empty() || first.empty() || first_t < T_ON || first_t > T_ON + ANT_BACK_S + 1;
+        if (bad) {
+            printf("antenna case %d %s (off %.0f s, antenna +%.1f dB, lsb %.1f, J/N %+.1f, bursts %.0f/s): %s at %.2f s; %s at %.2f s\n", c, kn[kind], off, ant_db,
+                   lsb, jn, brate, first.empty() ? "no interference" : first.c_str(), first_t - T_ON, ant_ev.empty() ? "no antenna line" : ant_ev.c_str(), ant_t - T_ON);
             fails++;
         }
     }
