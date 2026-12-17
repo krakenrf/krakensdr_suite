@@ -1748,7 +1748,8 @@ The user: "Just show the waveform in the decimator timeline row. If audio is not
 strip above (*The waveform strip*, above) is gone from the live timeline: each lane row draws its own decimator's
 audio over its bar (`baRowsPrep` once a draw, `baRowWave` per row, `baRowGround`) - the strip's waveform (linear,
 mirrored, the RMS as the body, the peak as a tint), in the colour the row's column has (bearing / frequency tint /
-merged grey) on the row's ground; recorded where nothing was heard: grey (`BA_ROW_NEU`); heard but no level kept, or
+merged grey) on the strip's neutral dark (`--s0`; round 2: a clip on a track - the row's dim tint stays where the
+decimator recorded without audio); recorded where nothing was heard: grey (`BA_ROW_NEU`); heard but no level kept, or
 not known and no audio arriving: the bar; heard, not known yet while audio is arriving (the newest second or two in
 LIVE): the row's ground - not the bar, which says "no audio" (it flashed at the live edge). The question asks every
 row shown at once (`M<lane>.<lane>...`, status `env` 4, section 4) on the strip's cadence, in LIVE on the lanes' own

@@ -5916,7 +5916,7 @@ lane: the receiver's "no DoA rows in this span" in the dialog's state line), and
 merged stretch, not known); `bhLaneAud(key)` - the lanes' `aud` columns of a lane (default the selected): `{t0, t1,
 cols, val: Int16Array}` (per column 0-255, -1 not known) or null (no answer, no audio store).
 
-**The small layout when low** (under 250 px of plots - 1366 x 768 gives ~175; `bhLowFit`, `.bh-low`): the lobe stays
+**The small layout when low** (removed in TL3-ROWS round 2: with the lobe plot gone nothing read `.bh-low`; under 250 px of plots - 1366 x 768 gives ~175; `bhLowFit`, `.bh-low`): the lobe stays
 beside the timeline, the moment text is two lines under it (scrolls in its box), the chips of the IDs heard at the
 playhead one line under that (round 2, L5: the IDs tab and its popover are gone). `.bh-pane-w` clips:
 nothing runs under the transport in any size. The head with the VFO select gone: one line at 1600 x 1000 and at 1366
@@ -10668,4 +10668,52 @@ scratch in every check (AB 0); its third comparison, with the old turned drawIma
 3 pixels at 10 min / 1 h docked and for a third lane selected (99 docked, 1978 maximised, nearly all a neighbour's
 colour - sampling across a cell's edge), where 92694077's page in its own layout has none: the graph's height
 changed with the rows (no code of the graph's image changed).
+
+**Round 2 (2026-12-18, work order TL3_ROWS_R2, on 56e789da).**
+
+F1 - a row's audio reads as a clip on a track. The rows drew the waveform on the row's ground, the dim frequency tint
+(D1: a green body, a dim green peak band, the brown tint around them - three tones in 20 px, it read as speckle; with
+Bearing colours off orange on brown). `baRowWave` now puts the strip's neutral dark (`baCol.well`, the `--s0` token the
+strip's ground was) around the body and, at the strip's strength (`BA_WAVE_PK`), around the peak band, in every column
+that has audio - heard, or recorded where nothing was heard (the grey waveform). The dim tint stays the ground where
+the decimator recorded without audio (silence, squelch closed); the solid bar where it was heard without audio, also
+for the second or two after a transmission ends; a heard column whose audio is still on its way (LIVE) shows the tint.
+No frame is drawn around the audio stretches; the frequency tags are drawn over the rows as before. The draw's cost
+(`prof_rows.py`, docked 1600 x 1000, 3 rows of programme audio, LIVE, two rounds each, load 16 - 19): `bhDraw` 1.68 /
+1.68 ms (56e789da) and 1.72 / 1.80 ms (this) at 30 s, 1.97 / 2.08 and 2.05 / 2.07 ms at 10 min; `baRowWave` 0.25 -
+0.29 ms a row both. The picture test: a step = a draw from scratch (below, on the merge).
+
+F2 - the readout on the caption's line. `bhWcapFit` puts the readout (and the IDs' chips) at the right of the caption's
+line (`.bh-wcap`: the readout line out of the flow, over the caption's empty end) when the caption's words, the
+readout's whole width and at least `BH_WCAP_CH` (140) px of the chips fit; else their own line above, as before.
+Nothing is cut in either place (the readout's title holds its words, as before). Back onto the caption's line only
+with `BH_WCAP_HY` (24) px to spare: a readout's numbers changing width do not move the graph. Measured when the
+readout's or the caption's words or the chips change, and when the graph's width changes (`bhSizeSeen`). `t_wcap.py`
+(the programme scene, 3 rows, 30 s, LIVE and PAST, 9 s of sampling each: no cut, no overlap, no switch back and forth):
+
+| layout | 56e789da | this, no IDs | this, 4 IDs (stubbed) |
+|---|---|---|---|
+| docked 1920 x 1080 / 1600 x 1000 / 1366 x 768 (the window 890 / 704 / 568 px) | own line; plot 54 px, rows 21 px | caption's line; plot 68 px, rows 24 px | 1920: caption's line, chips 267 - 371 px; 1600: caption's line in LIVE (chips 202 px, scroll), own line in PAST (its readout is longer); 1366: own line |
+| docked 1100 x 800 (414 px) | own line; plot 53, rows 12 | own line (as before) | own line |
+| maximised 2560 x 1440 | own line; plot 1118 | caption's line; plot 1141 | caption's line, chips 365 - 396 px |
+| phone 390 x 844 | own line | own line | own line, the chips scroll |
+
+The ID chips stay with the readout: on the caption's line with it where it moves there (they scroll in what is left,
+at least 140 px), else on its own line after it.
+
+F3 - removed: `baLineOf`, `baLaneFeed`, `baLaneAsk` and their state (`baLane`, `baLaneW`, `baLaneWT`, the audio queue's
+`lane` kind), `baHatch`, `baWavePaint`, `baWaveMs`, `bhBcSelAt` / `bhBcSelAtA` (the strip's colours), `bhLowFit` /
+`BH_LOW_H` and its ResizeObserver (`.bh-low` had no CSS left), `baCol`'s strip colours, `bhGeom`'s `R.ay` / `R.aw` /
+`g.aw` (the tests read `R.aw` as 0: now absent). Kept: `BA_LANE_DEB` / `BA_LANE_MAXW` (the rows' debounce), `g.ax0`
+and `BA_LANE` (a replay's well). Dead before this work and left: the `tk` class of the old lobe pane, `baLaneAsked`.
+
+F4 - "a just-closed lane's previous selection can flip" (`t_flip.py`: D2 selected at 30 s LIVE, closed by its card's
+x, the selection and the graph's subject polled every 50 ms; then a zoom out to 10 min at +20 s). 92694077: at +52 ms
+the selection goes to D0 and the graph to D0's history (`bhVfoDec` keeps a closed decimator only once `bhLn.seen` has
+it, and `seen` is filled only by a lanes' answer that lists it closed - the answer had it open), while `bhUi.vfo`
+stays 2; the next lanes' answer (here the zoom out, at +20.5 s; in LIVE any new answer - a span change, a reconnect)
+lists D2 closed, `seen` takes it and the selection jumps back to D2 with no press. This work (since 7eaa8c6a:
+`bhLnClosedHas` also takes a lane the answer names) keeps D2 selected through the close and the zoom out; following
+the present it leaves with its lane (item 1) and hands the selection on once (`bhLnLeft`: `bhUi.vfo` null). Fixed by
+item 1; nothing more changed.
 
