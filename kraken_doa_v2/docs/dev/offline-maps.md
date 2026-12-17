@@ -82,7 +82,12 @@ receiver (`src/offline_maps.cpp`) and the page (`kraken_doa.html`,
   `OFFMAP_MAX_AREA_TILES` 100000 per area, `OFFMAP_MAX_TILE_BYTES` 2 MiB,
   `OFFMAP_FREE_RESERVE` 512 MiB kept free on the drive, `OFFMAP_MAX_SETS` 32,
   `OFFMAP_MAX_AREAS` 64 per set (64 x 200 made a state message of 2.15 MB,
-  past the socket's 2 MiB send limit; 32 x 64 stays under 400 kB).
+  past the socket's 2 MiB send limit, where uWS closes the socket; 32 x 64
+  with every text at its cap in 4-byte UTF-8 and every number at its widest
+  is at most 1,900,352 bytes - 59,354 a set; 55,649 measured for one set
+of 64 areas with every text `OFFMAP_ADD` takes at its cap - and a
+  `static_assert` on `STATE_MAX_BYTES` in `offline_maps.cpp` keeps a change
+  of a limit or a cap from passing 2 MiB).
 - A tile is stored once per set; areas of one set share it. Deleting an area
   deletes the tiles no other area of the set covers; deleting the last area
   deletes the file.
@@ -402,8 +407,9 @@ in this order, `X-Kraken-Offmap: 1` (403), Host / Origin (403), the token
 `loop->defer` (dropped if the client went away).
 - One writer thread owns every write connection and does, in order: the
   commands (`OFFMAP_*`, answered with the ack), queued tile posts (up to
-  256 in one transaction per set), placing an upload, the chunked
-  deletions, the folder look (every 10 s and after each change), a passive
+  256 in one transaction per set), placing an upload, the deletions'
+  collection and the counting after an unclean stop (both in slices of
+  about 20 ms, section 10), the folder look (every 10 s and after each change), a passive
   checkpoint after 3 s idle, the state broadcast. Nothing thrown leaves
   it (logged, the loop goes on).
 - Two reader threads answer `GET /maptiles` and `/maptiles_missing` from
@@ -423,8 +429,10 @@ in this order, `X-Kraken-Offmap: 1` (403), Host / Origin (403), the token
   looks at); an ack goes out at once with the full state. A page that
   connects gets the last state (without ack) in its connect sync.
 
-**`done`** is counted once, when the area is added (or the file opened):
-per level a range `COUNT(*)` over `tiles` + `kraken_none`. After that it
+**`done`** is counted once, when the area is added (or the file opened:
+from the counts row a clean stop wrote, else counted again by the writer
+in slices - section 10): per level a range `COUNT(*)` over `tiles` +
+`kraken_none`. After that it
 grows by one for each area that covers a key that a committed transaction
 made new (a tile or a mark where neither was); a tile replacing a mark,
 or the other way round, changes nothing. Tiles of an area that still
@@ -435,21 +443,23 @@ half-saved 100,000-tile area answers in about 0.1 s, a full one at once.
 **Deleting.** The last area of a set (or the whole set): the connections
 are closed, then the file is removed, then its journals (a file that can't
 be removed yet - Windows - is retried and not listed meanwhile). Another
-area: one transaction removes the area row, reads the area's keys, keeps
-the ones another area covers, writes `kraken_gc = 1` and the new extent,
-commits - the ack goes out now. The keys are then deleted 2000 per
-transaction between other work (posts and reads go on; each chunk
-re-checks against the areas of that moment, so an area added meanwhile
-keeps its tiles), then `incremental_vacuum(2000)` steps give the pages
+area: one transaction removes the area row, writes `kraken_gc = 1` and
+the new extent, commits - the ack goes out now. The area's keys are then
+read and deleted in slices between other work (at most 2000 keys or about
+20 ms of reading a slice, one transaction each; posts and reads go on),
+each key tested against the areas of that moment that can overlap the
+deleted one, so an area added meanwhile keeps its tiles (section 10), then
+`incremental_vacuum(2000)` steps give the pages
 back to the drive; they end when the free list is empty or a step freed
-nothing (a file without `auto_vacuum`). Until a chunk reaches a tile, a
-GET still serves it (harmless).
+nothing (a file without `auto_vacuum`). Until a slice reaches a tile, a
+GET still serves it (harmless; the tiles of a deleted area stay served
+until collected).
 The invariant (Fine rule 11): `kraken_gc = 1` means "this file may hold
 keys no area covers". It is set in the same transaction that removes an
-area row, and cleared only in the transaction of the last chunk of the
+area row, and cleared only in the transaction of the last slice of the
 last deletion queued for that file (several deletions share the one
-flag). Opening a file with the flag queues a deletion of every key no
-area covers. So after any stop the file either has the flag (and the next
+flag). Opening a file with the flag queues a pass over every key of the
+file, in the same slices, that deletes the keys no area covers. So after any stop the file either has the flag (and the next
 open finishes the work) or holds exactly the keys its areas cover.
 
 **Journal.** Created files: `auto_vacuum = INCREMENTAL`, written as
@@ -549,7 +559,7 @@ a 100,000-tile ADD acks in 0.07 s; posts ~900 tiles/s with 2 clients and
 on meanwhile (max 0.06 s); the 1 Hz `{"map":...}` broadcast keeps its
 cadence while the store is slow. The limits were 64 sets x 200 areas until
 that state measured 2.15 MB (past the socket's 2 MiB send limit); the
-largest state now (32 x 64, the longest names) is in the test record.
+largest state now is 1.90 MB at worst (section 2).
 
 **Tests** (scratch scripts of the job; outputs carry the commit): the
 contract, coverage against `coverage_vectors.json` plus randomized areas,
@@ -1033,7 +1043,7 @@ this (so equal areas have equal lists).
   Allowed for raster sets too.
 - `GET /vendor/<path>` - the vendored libraries (section 9.6): a file under
   the cwd-relative folder `web_vendor/`. The path: 1 - 4 segments of
-  `[A-Za-z0-9][A-Za-z0-9._@-]{0,63}` (the `@` for `icons@2x.png`), the last
+  `[A-Za-z0-9][A-Za-z0-9._@-]{0,63}` (the `@` for `base@2x.png`), the last
   ending `.js`, `.mjs`, `.css`, `.json`, `.png` or `.txt` (anything else, a
   `%`, a `..`: 404 without looking at the disk). Behind the Host check like the page itself; no token, no
   `X-Kraken-Offmap` (a `<script>` and a worker can't send them, and the
@@ -1067,7 +1077,7 @@ with the device's own fonts (MapLibre >= 5.11); the sprite comes from
 loaded from any other host, ever; the library is loaded only when a vector
 set is first shown.
 A library is added only if its licence and that of everything bundled in
-it is BSD / MIT / ISC / Apache-2.0 / 0BSD / CC0 / Unlicense, read from its
+it is BSD / MIT / ISC / Apache-2.0 / 0BSD / CC0 / Unicode, read from its
 LICENSE files (the npm field was wrong for three of MapLibre's
 dependencies) - never GPL / AGPL / LGPL / MPL, never a "non-commercial"
 or CC-BY-NC design.
@@ -1245,9 +1255,74 @@ A count or key walk over a rectangle at a level goes by column (`tile_column
 one range over the level; both use the index.
 
 **`done` at 2 M tiles.** As in section 7: counted once when the area is
-added or the file opened (0.6 s for 1.92 M held tiles here, including the
-restart), then +1 per key a commit made new. A broadcast only formats the
-model; nothing walks the file for it.
+added (one area of 1.92 M held tiles: 0.08 s here) and at a file's open,
+then +1 per key a commit made new. A broadcast only formats the model;
+nothing walks the file for it.
+
+**Counting at open (64 areas x 2 M tiles).** A set may hold 64 areas of
+2,000,000 tiles each, and counting all of them at open took 13 s here and
+failed outright on a 5x slower machine (one 30 s deadline: "can't open it
+for writing: interrupted"). So opening never counts:
+- A clean stop writes, as the file's last change, the metadata row
+  `kraken_counts` = `1 <change counter> <tiles> <id>:<done>:<total> ...`
+  for each set whose counts are complete, after the checkpoint and the
+  switch back to `journal_mode=DELETE`. The change counter is the one in
+  the file header (offset 24), which SQLite raises by one with every
+  transaction committed in that mode. The row names the value its own
+  commit leaves, and the row is taken out again if the header then says
+  otherwise.
+- The open reads the row (the header read before SQLite opens the file; a
+  `-wal` or `-journal` beside it means "changed") and takes it if the
+  counter matches, the areas are the same ids in the same order with the
+  same totals, and every `done` lies in 0 .. total. The open then deletes
+  the row in its own commit before anything else is written. The
+  invariant: **the row exists only while nothing changed after it**, so a
+  SIGKILL after an open always leads to a count, and so does a file edited
+  by another program while the receiver was stopped (its commit raised the
+  counter). A copy of the file put back while the receiver is stopped
+  brings its own row, which matches that copy.
+- Without a row that passes, the set opens at once (usable, tiles served,
+  listed with the others in folder order). Its `done` and `tiles` start
+  at 0, and the writer counts between its jobs, in slices of about 20 ms:
+  each area by level, by rectangle of `level_rects`, by 64-column chunks,
+  then the set's `tiles` in steps of 20,000 keys in key order (`LIMIT 1
+  OFFSET 20000` from the cursor, then a `COUNT(*)` of the rest). The count
+  cursor is in the model. A key a commit makes new adds to an area's
+  `done` only if the area's count has passed that key, and the same holds
+  for `tiles` and a removed tile. A part not counted yet is counted later,
+  once. So `done` never exceeds the true value and ends exactly at it.
+  Every slice does one step at least, however late it starts. A
+  slice that fails (interrupted) is tried again at the next one (warned,
+  throttled); the set is never failed for it.
+- While a set is counted the state says `"counting": true` on it (absent
+  otherwise). `done` / `tiles` in the state, and `total` / `done` in the
+  answers of `/maptiles_missing` (both forms), may be low meanwhile. The
+  missing lists and the block bits stay exact: they read the file, and
+  the `done >= total` shortcut is only taken once the count reaches the
+  total.
+- A deletion's collection (below) or the rule-11 pass after the start
+  subtracts what it removes from these counts, so the row may be written
+  while a deletion is still collecting. The open after it trusts the
+  counts, and the pass removes the rest.
+- Known limit: the row cannot see an edit that leaves the header's change
+  counter as it was (a raw byte editor, or a program that writes the
+  counter back). An edit with SQLite, in any journal mode, is seen.
+Measured here with 64 areas over the same 1,987,933 stored keys (each
+area at the limit, 106 MB file), a small vector set and a raster set
+beside it:
+- A clean restart: the first state 0.2 - 0.3 s after the start, the counts
+  exact, no counting. Before the fix: 11.6 s, every set waiting for the
+  count.
+- After a SIGKILL at full speed: the first state after 0.2 - 0.3 s, with
+  `counting`. The count is done 9.2 - 16.9 s after the start (128 M keys
+  counted), exact. Before the fix: 13.2 s until any state.
+- After a SIGKILL with the reviewer's 5x slowdown (SIGSTOP / SIGCONT, 20 ms
+  running of every 100): the first state after 0.7 s, all three sets
+  usable. 37 - 62 GETs of the big set while it was counted answered 200 in
+  0.02 s at most. The count was done 76 - 128 s after the start, exact.
+  Before the fix: the first state after 30.6 s, the big set "not usable:
+  can't open it for writing: interrupted" until the next restart at full
+  speed.
 
 **Missing by block.** A reader thread: the area's rectangles at level `L`
 cut to the block give the bits; the held keys inside them (tiles and marks,
@@ -1255,7 +1330,17 @@ by the column / range rule above) clear theirs; `n` is the population count.
 An area with `done >= total` answers at once without the file. 8192 bytes
 -> 10,924 base64 characters a block; the list form (`max`) walks a cells
 area by 256-row bands in (level, y, x) order and keeps its per-area cursor
-as before.
+as before. A rectangle area's list form goes in the same order by chunks of
+rows: the held keys of the chunk's rows (by the column / range rule) set
+bits in a bitmap of rows x the level's columns, then the rows are walked
+until `max`. The first chunk is 65,536 tiles, each next one twice the last
+up to 1,048,576 (128 kB of bits; a level wider than that: one row a chunk).
+A request costs what its `max` needs, holds one chunk's bits, and gives them
+back. One rectangle area of 1,960,000 tiles (1400 x 1400 at z 11), all
+held but its first tile: `max=1` 0.04 s (before: 0.99 - 1.03 s); 8 at once
+0.07 - 0.25 s (before: 1.07 - 4.34 s); the receiver's RSS 54 -> 59 MB
+and 46 -> 51 MB in two runs (before: 54 -> 246 MB, and it stayed).
+`max=2000` walks every row to the end: 0.78 - 0.88 s (before: 0.90 s).
 
 **Batches.** The route needs `Content-Length` (411 without, 400 not a
 number, 413 above 16 MiB before a byte of the body is read); the body is
@@ -1264,24 +1349,47 @@ collected on the loop thread into one string reserved to that length
 worst): a fourth request gets 503 + `Retry-After: 1` at once; a body that
 never completes (client gone, wrong length) gives its slot back when uWS
 aborts it, and a completed one when its answer is sent. The store's writer
-thread parses it, checks every record (in order; the first bad one answers
+thread first tests the `who` rule (409 while another page saves from the
+set), then parses it, checks every record (in order; the first bad one answers
 with its number: 400 / 409 / 413 / 415), checks the reserve (Fine rule 12:
 the sum of `post_cost` of every record, like a queue of single posts, plus
 the WAL debt and the uploads in flight; 507), then stores it in one
 `BEGIN IMMEDIATE` transaction - each record as a single post would be, a
 later copy of the same tile wins - and answers 204 only after `COMMIT`
-(else `ROLLBACK`, 507 when the drive is full, 503 otherwise). `done`, the
-tile count and `active` change after the commit. A SIGTERM / SIGKILL while
+(else `ROLLBACK`, 507 when the drive is full, 503 otherwise). The area is
+taken (`who`, `active`) only once every record passed and there is room,
+and given back as it was if the transaction fails: a refused batch changes
+nothing. A single post never takes `who` and marks the area active only
+when it is stored. `done` and the tile count change after the commit. A SIGTERM / SIGKILL while
 batches arrive leaves each batch whole or absent (tested, section 10's
 tests). A batch of 4096 small tiles takes 0.03 s here.
 
-**While a long deletion holds the writer.** Deleting an area that leaves
-others: the ack waits for the one transaction that reads its keys (0.68 s
-for 1.92 M keys here); during it other posts and batches queue (memory),
-reads and block scans go on (reader threads), the loop thread is free.
-Then the keys go 2000 per transaction between other work: a page's batches
-into another set during the 8 s of that deletion answered in 0.007 s
-(median), 0.038 s at most; the 1 Hz broadcast kept its 1.0 s gaps.
+**Deleting an area among many.** Deleting an area that leaves others:
+the ack waits only for one transaction that removes the area row, sets
+`kraken_gc = 1` and the extent. The area's keys are then collected by the
+writer in slices between other work, each slice one transaction. A slice
+reads at most 2000 keys or for about 20 ms (but always one statement: a
+slice that starts late still moves on), in key order from a cursor
+(level, rectangle, column, row; tiles first, then the marks), with `LIMIT`.
+It deletes the keys that none of the areas *that can overlap the deleted
+one* covers. Which areas can overlap is tested once per area, before any
+key, level by level on their rectangles (the boxes first, then the
+rectangles sorted by `x0`). An area added meanwhile is tested when the
+collection first sees it, so a re-added area keeps what is still there.
+So no slice grows with the number of areas, and other sets' posts and
+batches run between slices. The deleted area's tiles stay served until
+their slice removes them. The rule-11 pass after an unclean stop is the
+same, over every key of the file and against every area. The log says
+when it ends: "the deleted area's tiles removed (<n> tiles, <k> other
+areas overlap it)". Measured with one full area of 1,987,933 keys:
+- Beside 63 disjoint empty areas at the limit (the reviewer's case): the
+  ack after 0.002 - 0.007 s (before: 7.97 s). A one-tile batch into
+  another set, every 0.05 s meanwhile, answered in 0.072 s at most (before:
+  7.97 s). The tiles were gone 22.9 - 28.6 s after the ack.
+- Beside 8 areas over the same keys and 55 disjoint ones: the ack after
+  0.002 - 0.003 s (before: 7.18 s), the other set's batches 0.017 s at
+  most (before: 7.15 s). The collection read the 1,987,933 keys and
+  removed none, in 0.9 - 1.5 s.
 
 **`/vendor/`** (`vendor_get`, read per request like the page). The path is
 checked as text before the disk: 1 - 4 segments of
@@ -1305,21 +1413,28 @@ tiles. The Host / Origin check as on every route; no token, no
 `.dockerignore` and `windows/package.sh`.
 
 **`OFFMAP_MAX_VECTOR_AREA_TILES` = 2,000,000**, measured on the dev machine
-(x86-64, NVMe) with one cells area of 1,922,394 tiles (z 14, zmin 0, 7
-cells) and the smallest gzip tiles (117 MB file): `OFFMAP_ADD` 0.08 s; a
-full block scan (42 blocks) 0.12 s empty, 0.69 s with all but 1370 held;
-the fill by 470 batches of 4096 14.6 s (132,000 tiles/s, the slowest batch
-0.07 s); a restart with `done` counted 0.7 s; a second area of 1.4 M tiles
-over it 0.14 s; deleting the area 0.68 s to the ack, 8.1 s in all;
-receiver RSS 59 MB; the state message 696 bytes. A deletion holds the area's
-keys in memory (8 bytes each: 16 MB at the limit).
+(x86-64, NVMe). With ONE cells area of 1,922,394 tiles (z 14, zmin 0, 7
+cells) and the smallest gzip tiles (117 MB file), at 3c63306f:
+`OFFMAP_ADD` 0.08 s; a full block scan (42 blocks) 0.12 s empty, 0.69 s
+with all but 1370 held; the fill by 470 batches of 4096 14.6 s (132,000
+tiles/s, the slowest batch 0.07 s); a restart with `done` counted 0.7 s; a
+second area of 1.4 M tiles over it 0.14 s; receiver RSS 59 MB; the state
+message 696 bytes. Deleting that one area took 0.68 s to the ack and 8.1 s
+in all, with the keys read inside the ack's transaction; that is no longer
+how it works. With MANY areas (64, each at the limit, after this fix
+round): a restart counts nothing before the set is listed. A count after
+an unclean stop takes 9 - 17 s for 64 x 1,987,933 keys, in slices, with
+the set usable. The ack of a deletion takes 0.002 - 0.007 s whatever the
+other areas, and the collection holds one slice (at most 2000 keys) in
+memory. All of these are measured above.
 On a Pi 4 with an SD card these are **estimates, not measured**: SQLite's
 CPU work about 5x slower and random writes 10 - 20x slower, so roughly
-0.5 s for the ADD, 3 - 5 s for a full block scan, 5 - 10 s to the ack of a
-deletion and 1 - 3 minutes for the rest of it, and 10,000 - 30,000 tiles/s
-stored (far above what a download from the source delivers). Nothing of it
-runs on the loop thread. A larger limit would only make the deletion's ack
-and its key list grow in step; 2,000,000 tiles hold z 14 for about
+0.5 s for the ADD, 3 - 5 s for a full block scan, the ack of a deletion
+at once and 2 - 5 minutes for the rest of it, and 10,000 - 30,000 tiles/s
+stored (far above what a download from the source delivers); a count of
+64 areas at the limit after an unclean stop takes minutes there (the set is
+usable meanwhile). Nothing of it runs on the loop thread. A larger limit
+would make the counting and a deletion's collection longer, not the ack; 2,000,000 tiles hold z 14 for about
 1,200 x 1,200 tiles at that level (some 2,000 km square at 45 degrees of
 latitude), z 13 for four times the area.
 
@@ -1340,8 +1455,47 @@ block scans on a slow-store build; scale at the limit (above). Mutants
 (cells: shift, `>=` for `>`, a rectangle end, the ancestors dropped, their
 dedupe dropped, the sort / nesting checks; a batch in several
 transactions; links followed; `..` allowed; block scans on the loop
-thread) each fail their suite. Not run: MinGW, zig (Linux glibc), Docker,
-a Pi, TSan.
+thread) each fail their suite.
+The fix round's stages, each failing on 395c184c and passing after:
+- the slow restart above;
+- the deletion among 63 / 8 + 55 areas;
+- the rectangle list form with its RSS;
+- refused batches (outside the area, 0xff bytes, a bad record after a
+  good one, a PNG in a vector set, a single POST outside) leaving the area
+  free;
+- the direction controls.
+Further cases:
+- Changes while counting, on a test build whose count slices are slowed
+  (30 ms a slice, one column / 20 keys a step). Three random runs of about
+  270 single posts, marks over tiles, batches, an area deletion and a
+  re-add, all while the state said `counting`, on overlapping rectangle and
+  cells areas. Each run ends with every `done` and `tiles` equal to a
+  fresh count over the file, the clean stop's row equal to it, and the
+  start after it trusting the row.
+- The counts row: after a clean stop it holds the fresh counts and is gone
+  once started; a SIGKILL after changes leads to a count; a file edited
+  with SQLite while stopped (10 tiles deleted) leads to a count; an older
+  copy put back is trusted and exact; a stop during a deletion's
+  collection, then the rule-11 pass, ends exact; an area deleted and added
+  again during its collection keeps what is left, counted right; an area of
+  tiles and marks deleted leaves none of either.
+- The state's size at the caps.
+Mutants, each caught:
+- a post into a part not yet counted counted at once;
+- the count cursor a chunk ahead;
+- the row kept at open; the row's counter not checked; both together;
+- the overlap pre-test inverted, or dropped (the log line; dropped, the
+  collections took 39.8 s instead of 28.6 s and 14.8 s instead of 1.5 s);
+- the marks' pass reading the tiles table;
+- a slice that starts late reading nothing (the rule-11 suite on the
+  slow-store build: the deletion never got on);
+- the slice bound dropped (the other set's batches);
+- the rectangle list unbounded;
+- a batch taking the area before its checks.
+The row kept at open alone is caught only by "gone once started", because
+the counter check rejects the stale row after the WAL work raised the
+counter; the row and the counter are each enough for the SIGKILL case.
+Not run: MinGW, zig (Linux glibc), Docker, a Pi, TSan.
 
 ## 11. Vector maps: page notes - drawing
 
