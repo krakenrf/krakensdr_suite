@@ -1034,7 +1034,8 @@ with the vehicle, the fine one with the estimate) - no ~7 km re-centring
 jump near the edge any more (2026-10-21); `rdf_grid` carries each window's
 centre / half-width / rotation, drawn by the page's `rdfGridDraw`.
 `RDF:0|1`, `RDF_RANGE_KM:1-50`, `RDF_GATE:distance|time`, `RDF_GATE_M:0|5-1000`,
-`RDF_GATE_S:1-3600` (persisted; *mobile-df.md* *Record gate*), `RDF_RESET:<vfo|-1>[:<talker>]`, `GET_RDF`;
+`RDF_GATE_S:1-3600` (persisted; *mobile-df.md* *Record gate*; a fixed station - a static location or a typed
+GPS heading - always goes by time, status `rdf.gate.eff` / `fixed`), `RDF_RESET:<vfo|-1>[:<talker>]`, `GET_RDF`;
 pushes `{"rdf":..}` 2 Hz + `{"rdf_grid":..}` per changed VFO / talker. Right pane
 tab "⊞ Both" shows the MUSIC DoA plots and the map at once
 

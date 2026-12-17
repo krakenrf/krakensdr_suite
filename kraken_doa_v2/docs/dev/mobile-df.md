@@ -118,8 +118,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   Lobe = the lobe shapes, Lines = EVERY bearing line: the lobes' peak lines,
   a talker's earlier bearings, the driving records' lines - the peak lines
   used to come with Lobe, so Lines did nothing at a fixed station),
-  Collect (RDF:), Range (RDF_RANGE_KM:), Bearing every (RDF_GATE*: *Record
-  gate*), ◎ (centre on the estimate), Reset;
+  Collect (RDF:), Range (RDF_RANGE_KM:), ◎ (centre on the estimate), Reset,
+  then its own line Heat map bearing (RDF_GATE*: *Record gate*, also in the
+  sidebar's MUSIC DoA box);
   status per VFO (bearings, next in N m / next in N s, TX +-r95, edge / mode-mass
   warnings, measured offset when |off| >= 2 deg and > 2 sd after 20
   records) and the reason frames aren't used (`RDF_STATE`). `rdfDraw` (in
@@ -159,16 +160,40 @@ heatmap should also be plotted for stationary stations."
   distance), `RDF_GATE_M:<0 = automatic | 5-1000>` (default 0),
   `RDF_GATE_S:<1-3600>` (default 10; whole metres / seconds, a fraction
   is rounded and the applied value echoed). Status: `rdf.gate {mode, m,
-  s}`; per VFO / talker `gate_m` / `moved_m` (distance mode, 0 in time
-  mode), `gate_s` (time mode, 0 in distance mode), `wait_s` (time mode: s
-  until the open window's period ends, null without one) and `late` (only
-  when > 0: frames dropped as late). The AI view: `get_bearings` ->
-  `heat_map {collect, gate}`.
+  s, eff, fixed}` - `mode` / `m` / `s` the stored settings, `eff` the mode
+  in use (`distance` | `time`), `fixed` true while the station is a fixed
+  one (below); per VFO / talker `gate_m` / `moved_m` (the mode in use is
+  distance, else 0), `gate_s` (time, else 0), `wait_s` (time: s until the
+  open window's period ends, null without one) and `late` (only when > 0:
+  frames dropped as late). The AI view: `get_bearings` -> `heat_map
+  {collect, gate}` (its note explains eff / fixed).
+- **A fixed station records by time, whatever `RDF_GATE:` says** (job
+  438fcc9a round 3: the user, after trying the first version live: "I
+  don't see where to choose between distance based gating, or time based.
+  Also the heatmap still isn't showing for a fixed non-moving station" - a
+  static location with the default `distance` built nothing). A station
+  whose heading is FIXED - a static location, or a GPS station's typed
+  heading (`GPS_HEADING:`, below) - is gated by time with `rdf_gate_s`
+  (default 10 s); `rdf_gate` is the choice only for a station whose heading
+  comes from the GPS course or a compass. `RDF_GATE:distance` is still
+  accepted, stored, echoed and replayed at a fixed station; no new setting,
+  no migration: a saved `"rdf_gate": "distance"` gives a heat map at a
+  static location. The state `static` ("lobe only") is no longer produced
+  (`RDF_STATE.static` stays in the page for a receiver from before). A
+  typed heading while the station moves stays paused (`manual_moving`).
+  In the sampler: `fixed_station = static || manual_heading` each pass,
+  the stored `GateCfg` with its mode set to TIME while it holds, and each
+  map's gate reconfigured when the settings or `fixed_station` change
+  (`ever` = settings version * 2 + fixed). One restart rule for the station:
+  a change of its kind (static / GPS), a static location's position or
+  heading, or the typed heading (set / changed / cleared) resets every open
+  window and leaves the frames from before it out (`restart_ms`, also for a
+  talker's late frames) - no record holds frames of both sides; the records
+  taken stay. `rdf_engine.*` is unchanged.
 - Distance mode = the gate as it was. `m` 0 (automatic) gives records
   bit-identical to the old code (R * tan(3 deg), 15-60 m); a fixed `m` has
   no clamp and no range dependence; the pause > 10 s, the 90 s and the
-  2-frame rules stay. A static location gives state `static` (the tip:
-  set Bearing every to time).
+  2-frame rules stay. Used only while the station is not fixed.
 - Time mode: a window opens with its first frame (frame time t0 = stamp -
   FRAME_LAG) and covers [t0, t0 + period). A frame at or after its end
   closes it - one record when it holds >= 2 frames (normalised geometric
@@ -187,31 +212,52 @@ heatmap should also be plotted for stationary stations."
   second window inside a recorded period and no frame is in two records.
   Frames farther than the distance gate (auto or fixed) from the window's
   first frame are left out (counted as `far`). No pause / 90 s rule.
-- Time mode takes a static location (heading sigma 4 deg, like a compass)
-  and a GPS with a compass standing still or moving; a GPS course alone
+- Time mode takes a static location or a typed heading (heading sigma 4
+  deg, like a compass) and a GPS with a compass standing still or moving; a GPS course alone
   still needs >= 2 m/s (`slow`: the last course is not held). Collect off
   drops the open windows; calibrating, not coherent, DoA off, no fix: as
   before.
 - Changes while windows are open: a change of `RDF_GATE*` reconfigures
   every gate (`Gate::configure`: the open windows START OVER, the records
-  taken stay - no record is made under mixed rules); in time mode a change
-  of the static position / heading / location source does the same. Reset
+  taken stay - no record is made under mixed rules); a change of the
+  station (above: kind, static position / heading, typed heading) does the
+  same in both modes. Reset
   of one VFO / talker leaves the others alone (per-key gates).
 - Parked with a compass, distance mode: GPS jitter moves the "position" and
   closes small fixed gates (records per hour of a parked station, scratch
   t_gate, 3 / 5 / 10 m sigma + 2 % 30 m jumps): automatic 0-6, 5 m
   1700 / 3200 / 4600, 15 m 150 / 420 / 1800, 30 m 60 / 60 / 310, 60 m 0-3.
-  The distance mode's tip says so; time mode is the one for standing still.
-- Page: the DF panel's row after Range: "Bearing every" + distance / time +
-  one number field (m or s; empty distance = automatic, placeholder
-  `auto`; Enter / blur sends, an invalid value reverts to the status's).
-  Hidden when the receiver sends no `rdf.gate` (an older receiver: nothing
-  sent, and the static / slow tips keep their earlier advice). The line shows "next in N s" in time mode; an older page on a new
+  The distance mode's tip says so; by time is the one for standing still.
+- Page, two places drawn from the same status (`rdfGateRender`, one
+  `RDF_GATE_UI` entry each; no optimistic update, a field being edited is
+  left alone; both send `RDF_GATE:` / `_M:` / `_S:`): the Map's DF panel,
+  its own line under Collect / Range / Reset - "Heat map bearing [by
+  distance | by time] every [..] m | s" - and the sidebar's MUSIC DoA box,
+  a group "Heat map" (`#doa-hm`: Bearing select, Every field + unit, a `?`
+  tip: what a bearing of the heat map is, distance for a moving vehicle,
+  time for a station that stands, a fixed station always by time, Collect /
+  Range / Reset are in the DF panel). The sidebar group is there with the
+  DF panel collapsed or the Map hidden. Empty distance = automatic
+  (placeholder `auto`); Enter / blur sends, an invalid value reverts to the
+  status's. At a fixed station (`gate.fixed`) both selects show by time,
+  disabled, with a visible note "fixed station" (its tooltip says why);
+  the field sets the period; the stored mode is not touched. Hidden when
+  the receiver sends no `rdf.gate`. A receiver with `gate` but no `fixed`
+  (063009aa): the selects enabled on the stored mode, the `static` text
+  with its tip (set Heat map bearing to by time), and the slow /
+  no_heading tips of that version (`RDF_STATE_NO_FIXED`; older receivers:
+  `RDF_STATE_NO_TYPED`, `RDF_STATE_NO_GATE`). The texts for a new receiver
+  say that a static location or a typed heading builds its heat map by
+  time with nothing else to set (slow / no_heading, Collect, the DF
+  button's title, the Station Information and Heading tips); a compass
+  standing still still needs by time. The line shows "next in N s" in time mode; an older page on a new
   receiver shows no "next in N m" (gate_m 0). The time tip names the
   bound frames are kept within (the distance setting: its value, or
   "15-60 m (automatic distance)"), which the field does not show then. The
   JS port (`RdfGate` in lrWorkerMain) has the same config and code paths;
-  the log replay keeps the defaults.
+  the log replay keeps the defaults - a limit: a fixed station's DoA log
+  (Android app or this receiver's recording) replays with the distance
+  gate, so standing still it builds no heat map.
 - One place: a map whose every record lies within `ONE_PLACE_M` 15 m of
   its first one has no position - the grid's estimate is only the far end
   of the wedge, at the grid's edge. The receiver decides it over ALL the
@@ -264,8 +310,8 @@ heatmap should also be plotted for stationary stations."
   - End to end (TEST build on its own ports, a fake heimdall whose MUSIC
     azimuth follows a scripted world, a fake gpsd with TPV / ATT): static +
     time 5 s (records every 5 s exactly at the station, bearings within 1.5
-    deg, the wedge within 3 deg, the countdown), static + distance
-    (`static`), GPS drives (automatic: 18 / 18 / 18 records in three runs
+    deg, the wedge within 3 deg, the countdown), static + distance (by
+    time now: the fixed-station tests below), GPS drives (automatic: 18 / 18 / 18 records in three runs
     of a scripted 100 s drive, bf819041's build 17 / 18 / 18 - the frames'
     timing differs run to run; 100 m: median spacing 97 m), GPS parked without a compass (`slow`) and with one
     (records), intermittent 2 s on / 20 s off with the squelch (one record
@@ -293,6 +339,35 @@ heatmap should also be plotted for stationary stations."
     ignored), all caught.
   - Not tested: the heading sigma of a static location (4 deg) is set by
     code only.
+  - The fixed-station rule (same rig): static + stored distance, 5 s
+    (records at 2.4 / 7.4 / 12.4 / 17.4 / 22.4 s after a Reset, all on 75
+    deg, state ok, `gate {mode distance, eff time, fixed true}`, gate_s 5,
+    one place; `RDF_GATE:distance` echoed and saved); a typed heading on a
+    parked GPS with a compass, stored distance (by time on the typed
+    heading; cleared: eff distance, the open window started over, no record
+    in 14 s standing; set again: records only on the new heading); static
+    -> GPS driving (100 m) -> static with frames flowing (each switch
+    restarts the window; 13 records, each at the static location or on the
+    drive track, none between; driving spaced >= 60 m, static every 5 s);
+    GPS drives (eff distance, not fixed). Page, the user's path on a fresh
+    settings file and browser profile, clicks only: Static + lat / lon /
+    heading, then the Map: "1 bearing · next in 10 s · one place: a
+    direction only" 8.8 s after opening it; the sidebar group by time / 10
+    s, disabled, the note; 5 there -> the DF panel's field 5, the receiver
+    5 s, records 5 s apart; KrakenPi GPS: by distance, enabled; a typed
+    heading: by time, records; cleared: distance, none; the DF panel
+    collapsed: the sidebar still sets the mode. This page on a 063009aa
+    receiver (selects enabled, "Static location: lobe only" with the by
+    time tip, the sidebar sets time, then records) and 063009aa's page on
+    the new receiver ("next in N s", no errors). Mutants: the rule dropped
+    for static / for typed, eff = mode, fixed never set, no restart on a
+    kind change (with and without the reconfigure); the page ignoring
+    fixed, the sidebar sending nothing / not following, the new page
+    disabling the select on a 063009aa receiver - all caught (the restart
+    without the reconfigure kept: one record from frames of both sides).
+  - Not done: the log replay's gate (the defaults, above); a compass
+    standing still in distance mode (still no records: by time is the
+    choice there).
 
 **Typed heading on a GPS station (2026-12-17; `GPS_HEADING:`,
 `station_info.hpp`, `rdfmap::ManualMotion` in `rdf_mapper.hpp`).** Carl,
@@ -329,7 +404,7 @@ location, and knows the heading of the array."
   | rdf_mapper `Fix::fixed`, `fix_at` (holds the last fix) | position | static only; `Fix::manual` new: the typed heading is not interpolated between fixes and has no turn rate |
   | rdf_mapper `gps_course`, `held`, `slow`, yaw limits | heading | not a GPS course: not held, never slow, the compass's yaw limit (its yaw is 0) |
   | rdf_mapper `hs` (frame heading sigma) | heading | 4 deg, as a static location's |
-  | rdf_mapper `static` (distance mode refuses) | position | static only: a typed GPS heading is used in distance mode too (GPS jitter: below) |
+  | rdf_mapper fixed station (gated by time) | heading | static or typed: time with `rdf_gate_s` whatever `rdf_gate` says (*Record gate*) |
   | rdf_mapper `cal_state` (array calibration) | heading / standing | a known heading; `moving` (> 1 m/s) stays |
   | `array_cal::add(... heading_fixed ...)` | heading | `fixed \|\| manual`: a change of the typed heading starts the collection over (call site only; `array_cal.cpp` unchanged) |
   | rdf `station.src` | heading source | `manual` (a page from before takes it as `gps`) |
@@ -386,13 +461,12 @@ location, and knows the heading of the array."
   open window dropped - fewer records, never a wrong one. A GPS that
   reports no speed never pauses (the tip says to clear the heading to
   drive).
-- GPS jitter, distance mode: a typed heading uses every standing frame,
-  like a compass, so parked jitter passes small fixed distances (t_manual,
-  records per hour, sigma 3 / 5 / 10 m + 2 % 30 m jumps): automatic 0 / 0 /
-  12, 5 m 1732 / 3090 / 5342, 15 m 177 / 382 / 1700, 30 m 43 / 66 / 348, 60
-  m 0 / 0 / 1 - as with a compass (the numbers above). The
-  distance tip says so and names time; the Heading field's tip says the
-  heat map wants Bearing every: time. With time and the jitter inside
+- GPS jitter, distance mode: no longer applies to a typed heading - a
+  fixed station goes by time. Measured before that rule (t_manual, records
+  per hour of a parked station in distance mode, sigma 3 / 5 / 10 m + 2 %
+  30 m jumps): automatic 0 / 0 / 12, 5 m 1732 / 3090 / 5342, 15 m 177 /
+  382 / 1700, 30 m 43 / 66 / 348, 60 m 0 / 0 / 1 - as with a compass (the
+  numbers above), which is why. With time and the jitter inside
   `ONE_PLACE_M` the map says "one place: a direction only".
 - Page (Station Information): a row "Heading" (number field + °,
   placeholder `GPS` = empty = from the GPS) after the static fields, shown
@@ -403,8 +477,7 @@ location, and knows the heading of the array."
   The GPS details show "Heading N° (typed)" while one is set. RDF texts:
   `manual_moving` "Moving: the typed heading is paused" + how to drive;
   `slow` / `no_heading` name the typed heading (Station Information) - only
-  for a receiver that has it (`RDF_STATE_NO_TYPED`, `rdfStateTxt`); the
-  Bearing every / distance tips name it. A page from before on a new
+  for a receiver that has it (`RDF_STATE_NO_TYPED`, `rdfStateTxt`). A page from before on a new
   receiver: `src` "manual" counts as GPS there (no text for
   `manual_moving`: the panel shows the bearings only).
 - Tests (scratch, job 438fcc9a brief 2, `w1/`): `gt/t_manual.cpp` -

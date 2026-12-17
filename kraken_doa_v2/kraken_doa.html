@@ -25108,7 +25108,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (mapCv && document.body.classList.contains('rp-map')) mapDraw();
   }
   function rdfOnGrid(g) {
-    // every record from one place (a fixed station, Bearing every: time): a direction, no
+    // every record from one place (a fixed station, by time): a direction, no
     // position - the grid's "estimate" is only the far end of the wedge (at the grid's edge):
     // not shown (map, panel, drive mode, centre button). The receiver says so (one_place: over
     // ALL the map's records, est then null); a receiver from before then: the lines, when
@@ -25421,7 +25421,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     doa_off: ['DoA is off', 'Switch it on in the MUSIC DoA box'],
     not_coherent: ['Needs coherent mode', 'Direction finding needs the tuners as one array: Mode in the top bar'],
   };
-  // (a receiver from before Bearing every - no rdf.gate: these tips without it)
+  // (a receiver from before the record gate - no rdf.gate: these tips without it)
   const RDF_STATE_NO_GATE = {
     slow: 'Below 7 km/h the GPS course is unreliable - no heading (a compass gives one)',
     static: 'The lobe is shown; drive with GPS (Station Information) to build a heat map'};

@@ -722,6 +722,16 @@ Step leave; on the phone the range and the tuners are rows of the drawer's
 Tuner & Audio box, before Gain, with their labels. A move by drag counts the
 box like any other hidden one: outside sweep mode it keeps its place.
 
+### The MUSIC DoA box's Heat map group (2026-12-17)
+
+The last group of the MUSIC DoA box (`#doa-hm`, a `.sec` with an `.sb-sub`
+"Heat map" and its `?`): Bearing (by distance / by time) and Every (m / s),
+the same controls as the Map DF panel's Heat map bearing line, drawn from
+the same status (`rdfGateRender`, *mobile-df.md* *Record gate*), so the
+choice is there with the DF panel collapsed or the Map hidden. Shown only
+when the receiver reports `rdf.gate`; at a fixed station the select is
+disabled with a "fixed station" note.
+
 ### Array diagrams (2026-11-17)
 
 The MUSIC DoA box's diagrams (`#uca-diagram`, `#wb-diagram`, `#ula-diagram`,
