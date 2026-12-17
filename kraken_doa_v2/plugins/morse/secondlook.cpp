@@ -230,7 +230,7 @@ constexpr double SL_PITCH_SEP_HZ = 300;
 constexpr double SL_AUD_LO = 300, SL_AUD_HI = 3000;
 constexpr double SL_QUIET_GUARD_U = 0.25, SL_QUIET_BEFORE_U = 0.5;
 // the word's marks must stand this far over its gaps in that band, dB (else
-// the test cannot be made: the walk stops, the start not seen)
+// the test is not made for the word)
 constexpr double SL_QUIET_MIN_DB = 6.0;
 // No evidence is not evidence against: a stretch is measured on its clean
 // ticks only - the carrier up, and not in the SL_QUIET_SETTLE ticks after a
@@ -828,14 +828,17 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     }
     // Each test of a mark: +1 the word's own, -1 not its own (measured), 0
     // cannot tell. The ticks [a, e) quiet on every pitch: their clean ticks'
-    // power no higher than the word's own body shows between its marks (+1),
-    // SL_QUIET_OVER_DB over it (-1), between: 0; no level or too few clean
-    // ticks: 0; none but the carrier's rise and the ticks after it, with
-    // rise_ok: +1
+    // power more than SL_QUIET_OVER_DB over the loudest the word's own body
+    // shows between its marks: sound beside the mark (-1), else quiet (+1);
+    // too few clean ticks: 0, but none save the carrier's rise and the ticks
+    // after it, with rise_ok: +1. No level for the word (its marks not
+    // SL_QUIET_MIN_DB over its gaps in that band, or too few gaps): the test
+    // is not made for any mark - it can tell nothing - and the walk rests on
+    // the others (+1: E6TNE, a 5 Hz deviation fox, keeps its cure)
     auto quiet = [&](int a, int e, bool rise_ok) {
-        if (!std::isfinite(quiet_db)) return 0;
+        if (!std::isfinite(quiet_db)) return 1;
         const double v = aud_db(a, e);
-        if (std::isfinite(v)) return v <= quiet_db ? 1 : v > quiet_db + SL_QUIET_OVER_DB ? -1 : 0;
+        if (std::isfinite(v)) return v > quiet_db + SL_QUIET_OVER_DB ? -1 : 1;
         if (rise_ok)
             for (int k = std::max(0, a); k < std::min(e, ntw); k++)
                 if (gated[static_cast<size_t>(k)] || near_down(k)) return 1;
@@ -844,10 +847,15 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     // a mark is the word's own: a dot or a dash long (-1 if not), at its pitch
     // (-1 off it, 0 if it could not be measured) - the prototype's mark-level
     // test changed no outcome: removed; in the walk the gap after it must fit
-    // too
+    // too. A run no longer than the level's smoothing (2 ticks at least) is
+    // below what the level resolves: noise in a gap or a mark, cannot tell
+    // (A4DEF, 5 WPM, C/N0 40: a 1-tick run inside the "4" taken as a mark not
+    // the word's - "ADEF" adopted, nothing named)
+    const int min_run = std::max(2, VC[bv] + VS[bv] - 1);
     auto own_mark = [&](int i) {
-        props(i);
         const int a = mk[static_cast<size_t>(i)].first, e = mk[static_cast<size_t>(i)].second;
+        if (e - a <= min_run) return 0;
+        props(i);
         const double m = (e - a - b) / u;
         const bool fit_m = std::fabs(m - 1) <= SL_DOT_TOL || std::fabs(m - 3) <= SL_DASH_TOL;
         const double tol = std::max(SL_PITCH_TOL_HZ, SL_PITCH_TOL_BINS / ((e - a) * TICK_S));
