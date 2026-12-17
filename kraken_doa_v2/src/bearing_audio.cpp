@@ -87,6 +87,7 @@ constexpr int64_t TRIM_BATCH = 400;          // chunks deleted per transaction b
 constexpr int TRIM_BATCHES = 25;             // ... and per pass (the writer goes on between passes)
 constexpr double TRIM_TO = 0.95;             // the limit trims down to this share of it
 constexpr int64_t STALL_MS = 400;            // a VFO without blocks: its run ends when the stream is this far past its hang
+constexpr double RING_STALE_MS = 2000;      // a VFO without blocks this far behind the stream: its pre-roll ring is let go (held `final` back)
 constexpr int64_t STALL_IDLE_MS = 3000;      // no packet this long (steady): every run ends
 constexpr int64_t SHUTDOWN_WAIT_MS = 3000;   // the last chunks wait for the bearing store's last rows this long at most
 constexpr int64_t SEG_IDLE_MS = 150000;      // a run's stretch waiting for its 11th packet with nothing new this long: ended (a backstop: > HOLD_MAX_MS)
@@ -1360,6 +1361,14 @@ void dsp_main() {
                 if (v.run.active()) end_run(v);
             }
             if (dead) clear_ring(v);
+            // (TL3-ROWS round 3, 2026-12-18) a VFO whose blocks stopped - removed, or no longer recorded - keeps its
+            // pre-roll ring, and the ring's first block holds `final` (publish_floor) until the entry goes 60 s later:
+            // every lane's audio past it was "not known yet" for a minute after a decimator was closed. A block after
+            // such a stop comes after a gap (its sequence jumped: on_iq clears the ring), so the ring can never be its
+            // pre-roll: let go once the stream is RING_STALE_MS past its end
+            else if (!v.ring.empty() && latest > -1e299 &&
+                     (latest_epoch != v.last_epoch || latest > v.ring.back().pos + v.ring.back().x.size() * 1000.0 / v.ring.back().rate + RING_STALE_MS))
+                clear_ring(v);
             if (ts - v.last_steady > 60000 && !v.run.active() && v.vq.empty()) it = g_vfos.erase(it);
             else ++it;
         }

@@ -44179,6 +44179,7 @@ function bhLnDraw(c, g, H, t1, span) {
     c.beginPath(); c.rect(x0, g.y0, r.h, mh); c.clip();
     const I = A ? bhLnImg(L, flt) : null;
     let ta = Infinity;   // (from where on the graph's rows give the selected lane's activity)
+    let wl = Infinity;   // (the selected lane: from where its heard brightness is the graph's rows - baRowWave)
     if (I) {
       c.imageSmoothingEnabled = false;
       // (the selected lane: the graph's rows from where the answer's columns stop being final - its last seconds were
@@ -44245,6 +44246,7 @@ function bhLnDraw(c, g, H, t1, span) {
         }
       }
       const O = bhLnRowsImg(H, !I, bc), lo = Math.max(ta, hc);   // (past a cut: not known - the hatch)
+      wl = lo;
       if (lo < H.t1) {
         c.save();
         c.beginPath(); c.rect(x0, yt, r.h, Math.min(g.y1, yOf(lo)) - yt); c.clip();
@@ -44262,7 +44264,7 @@ function bhLnDraw(c, g, H, t1, span) {
         c.restore();
       }
     }
-    if (WV) baRowWave(c, WV, L, x0, r.h);
+    if (WV) baRowWave(c, WV, L, x0, r.h, wl);
     c.restore();
   }
   bhRealT(c);
@@ -52430,8 +52432,10 @@ function baRowGround(L, W) {
 // what was heard there is known - heard: the bar's colour kept as the body, the peak band the bar's colour at the
 // strip's strength, around them the timeline's neutral dark (baCol.well, the strip's ground: an audio stretch reads as
 // a clip on a track - TL3-ROWS round 2 F1); nothing heard: the same dark, the waveform in BA_ROW_NEU. Heard while its
-// audio is on its way: the row's ground (baRowGround: the dim tint), not the bar
-function baRowWave(c, W, L, x0, rh) {
+// audio is on its way: the row's ground (baRowGround: the dim tint), not the bar. wl (the selected lane): from where its
+// bar is the graph's rows - heard before the lanes' tail says so: there too, while its audio is on its way, the ground
+// as on the other rows, not the rows' bright bar (TL3-ROWS round 3 D2: "heard, no audio" for audio still coming)
+function baRowWave(c, W, L, x0, rh, wl = Infinity) {
   const nm = L.key === 'E' ? 'E' : 'L' + L.vfo, R = {key: L.key, name: L.name, nm, x0, y: W.ry0 + x0, h: rh, col: null};
   W.rows.push(R);
   if (!W.S.lanes.includes(nm)) return;
@@ -52446,7 +52450,8 @@ function baRowWave(c, W, L, x0, rh) {
   let any = false;
   // (per pixel: 0 the bar, 1 heard - the mask, 2 nothing heard - the neutral waveform, 3 heard while its audio is on
   // its way - not known yet, audio arriving: the ground, not the bar's "no audio" - the newest second or two in LIVE)
-  const mode = k => lv.col[k] < 0 && W.arr && act[k] > 0 ? 3 : lv.col[k] < 2 || act[k] < 0 ? 0 : act[k] > 0 ? 1 : 2;
+  const tw = wl < Infinity ? k => { const [hi, lo] = baRowPxT(W, k); return hi + lo >= 2000 * wl; } : () => false;
+  const mode = k => lv.col[k] < 0 && W.arr && (act[k] > 0 || (act[k] < 0 && tw(k))) ? 3 : lv.col[k] < 2 || act[k] < 0 ? 0 : act[k] > 0 ? 1 : 2;
   for (let k = 0; k < n;) {
     const md = mode(k);
     if (!md) { k++; continue; }
