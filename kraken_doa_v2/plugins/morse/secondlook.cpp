@@ -245,6 +245,15 @@ constexpr int SL_QUIET_SETTLE = 3, SL_QUIET_MIN_TICKS = 2;
 // stretches at least, else no test)
 constexpr double SL_QUIET_OVER_DB = 3.0;
 constexpr int SL_QUIET_MIN_GAPS = 3;
+// No evidence is not evidence for either: a mark the stream's word does not
+// have (one the walk would add in front of it) is quiet beside it only where
+// a note would have shown - the threshold (reference + SL_QUIET_OVER_DB) this
+// far under the word's own marks in that band. A tune's note can be weaker
+// than the ID's marks (the kit's foxes: notes at 1500 Hz deviation, the ID at
+// 2673 Hz, 5 dB) - 8 dB leaves 3 dB for such a note to stand over the
+// threshold. No reference or no room: cannot tell (tune, id at 3 - 6 WPM, the
+// tune's last note at the ID's pitch a dot long: "K1ABC" -> "EK1ABC")
+constexpr double SL_QUIET_ROOM_DB = 8.0;
 // samples used after the word's last mark: fewer than the 5 dots the stream
 // waits before it gives the word
 constexpr double SL_AFTER_U = 4.0;
@@ -792,7 +801,7 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     };
     // the word's own gaps and marks in that band (the ticks off their edges,
     // 64 of each at most, spread over the word)
-    double quiet_db = std::nan("");
+    double quiet_db = std::nan(""), mark_db = std::nan("");
     {
         std::vector<int> gt, mt;
         for (int i = ib; i < ib + nb; i++) {
@@ -809,6 +818,7 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
             return v.size() >= 8 ? median_of(v) : std::nan("");
         };
         const double gdb = med_db(gt), mdb = med_db(mt);
+        mark_db = mdb;
         // the loudest the word's own body shows between its marks, measured
         // as the walk measures (the stretch before each mark, the gap after
         // the one before it): noise in a gap is not a note - only a level
@@ -833,20 +843,35 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     // too few clean ticks: 0; with rise_ok, a stretch that holds the
     // carrier's rise: +1. No level for the word (its marks not
     // SL_QUIET_MIN_DB over its gaps in that band, or too few gaps): the test
-    // is not made for any mark - it can tell nothing - and the walk rests on
-    // the others (+1: E6TNE, a 5 Hz deviation fox, keeps its cure)
-    auto quiet = [&](int a, int e, bool rise_ok) {
-        if (!std::isfinite(quiet_db)) return 1;
-        // a stretch before the mark that holds the carrier's rise: carrier-up
-        // before it, quiet - its ticks after the rise still settle (R3MVZ, 16
-        // WPM, keyed 0.05 s after carrier-up, C/N0 44: 4 clean ticks loud, the
-        // R's first dot "not own", N3MVZ read from a right R3MVZ)
-        if (rise_ok)
+    // is not made. A mark of the stream's word (added false): the stream's
+    // own reading stands in for the missing measurement - +1 (a 5 Hz
+    // deviation fox keeps its cure); a mark the walk would add: 0
+    auto quiet = [&](int a, int e, bool rise_ok, bool added) {
+        if (!std::isfinite(quiet_db)) return added ? 0 : 1;
+        if (rise_ok && !added) {
+            // a stretch before the stream's mark that holds the carrier's
+            // rise: carrier-up before it, quiet - its ticks after the rise
+            // still settle (R3MVZ, 16 WPM, keyed 0.05 s after carrier-up,
+            // C/N0 44: 4 clean ticks loud, the R's first dot "not own", N3MVZ
+            // read from a right R3MVZ)
             for (int k = std::max(0, a); k < std::min(e, ntw); k++)
                 if (gated[static_cast<size_t>(k)] || near_down(k)) return 1;
+        } else if (rise_ok) {
+            // before an added mark the rise is quiet only with no more than
+            // the settling ticks after it to the stretch's end; else its clean
+            // ticks are measured (carrier-up, 0.15 s of a buzz at another
+            // pitch, a dot at the ID's: "EK1ABC")
+            for (int k = std::min(e, ntw) - 1; k >= std::max(0, a - SL_QUIET_SETTLE); k--)
+                if (gated[static_cast<size_t>(k)]) {
+                    if (e - 1 - k <= SL_QUIET_SETTLE) return 1;
+                    break;
+                }
+        }
         const double v = aud_db(a, e);
-        if (std::isfinite(v)) return v > quiet_db + SL_QUIET_OVER_DB ? -1 : 1;
-        return 0;
+        if (!std::isfinite(v)) return 0;
+        if (v > quiet_db + SL_QUIET_OVER_DB) return -1;
+        if (added && !(mark_db - quiet_db - SL_QUIET_OVER_DB >= SL_QUIET_ROOM_DB)) return 0;
+        return 1;
     };
     // a mark is the word's own: a dot or a dash long (-1 if not), at its pitch
     // (-1 off it, 0 if it could not be measured) - the prototype's mark-level
@@ -917,19 +942,25 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
         // quiet right before it (down to the mark before it; carrier-up there
         // is quiet) and in the gap after it
         const int lo_b = first >= 2 ? mk[static_cast<size_t>(first - 2)].second + qg : 0;
-        const int q_b = quiet(std::max(lo_b, prev.first - qg - qb), prev.first - qg, true);
-        const int q_a = quiet(prev.second + qg, cur.first - qg, false);
+        const bool added = first - 1 < ib;
+        const int q_b = quiet(std::max(lo_b, prev.first - qg - qb), prev.first - qg, true, added);
+        const int q_a = quiet(prev.second + qg, cur.first - qg, false, added);
         const int o_m = own_mark(first - 1);
-        if (first - 1 >= ib && (q_b < 0 || q_a < 0)) qneg++;
+        if (!added && (q_b < 0 || q_a < 0)) qneg++;
+        // a gap no longer than the level's smoothing between the two is below
+        // what the level resolves (a dash split by a 1 - 2 tick dropout: A4DEF,
+        // 5 WPM, C/N0 38, the 4's dash read 1.65 dots and a 0.14 dot gap - "not
+        // own", EDEF adopted, nothing named): cannot tell
+        const bool split = cur.first - prev.second <= min_run;
         // not its own on any measured test; else cannot tell on any: the walk
         // stops there, the start not seen (the stream's reading stays)
-        const int own_prev = (o_m < 0 || !fit_g || q_b < 0 || q_a < 0) ? -1 : (o_m == 0 || q_b == 0 || q_a == 0) ? 0 : 1;
+        const int own_prev = split ? 0 : (o_m < 0 || !fit_g || q_b < 0 || q_a < 0) ? -1 : (o_m == 0 || q_b == 0 || q_a == 0) ? 0 : 1;
         if (fdebug() && std::getenv("MORSE_SLDEBUG"))
-            std::fprintf(stderr, "  SL walk mark %.3f..%.3f s (%.2f dots) gap %.2f dots, pitch %+.1f Hz (word %+.1f), audio before %.1f after %.1f dB (quiet < %.1f): %s\n",
+            std::fprintf(stderr, "  SL walk mark %.3f..%.3f s (%.2f dots) gap %.2f dots, pitch %+.1f Hz (word %+.1f), audio before %.1f after %.1f dB (quiet < %.1f, marks %.1f): %s\n",
                          (kw0 + prev.first) * TICK_S, (kw0 + prev.second) * TICK_S, (prev.second - prev.first - b) / u, g,
                          m_dev[static_cast<size_t>(first - 1)], p_ref,
                          aud_db(std::max(first >= 2 ? mk[static_cast<size_t>(first - 2)].second + qg : 0, prev.first - qg - std::max(1, static_cast<int>(std::lround(SL_QUIET_BEFORE_U * u)))), prev.first - qg),
-                         aud_db(prev.second + qg, cur.first - qg), quiet_db, own_prev > 0 ? "own" : own_prev < 0 ? "not own" : "cannot tell");
+                         aud_db(prev.second + qg, cur.first - qg), quiet_db, mark_db, own_prev > 0 ? "own" : own_prev < 0 ? "not own" : "cannot tell");
         if (own_prev < 0) {
             stop = "not own";
             seen = true;
