@@ -92,7 +92,7 @@ constexpr double GAIN_SLOW_CONFIRM_DB = 1.5;
 // than 10 log10(1 + q/N) up, and as much as the band only with q >= sqrt(G) N (the receiver losing
 // over 3 dB to its own noise before). The roof Pi's live switches 38.6 -> 44.5 -> 49.6 dB -> AGC
 // raised the median C/N0 +1.4 / +0.4 / -0.2 dB settled (13 of 14 signals up together at the first,
-// the band +2.7 dB: q = 0.8 N at 38.6 dB - a switch from there to the AGC can read up to ~+2.5 dB),
+// the band +1.7 dB over one floor: q = 1.2 N at 38.6 dB - a switch up from there can read up to ~+3.4 dB),
 // so "C/N0 up" alone is no proof. More SIGNAL in the band - a stronger copy of every signal, a
 // spoofer's - raises the C/N0 more than the band (the sky's signals sum to ~-6.5 dB of the noise: 17
 // copies at +3 dB add +0.9 dB, at +10 dB +4.8). So a power step with the signals' median C/N0 up
