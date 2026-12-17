@@ -9,12 +9,15 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstring>
-#include <ctime>
 #include <complex>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <memory>
+#include <new>
 #include <string>
+#include <type_traits>
 
 namespace morse {
 
@@ -236,35 +239,40 @@ void sl_hann(const float* x, int n, double m, float* in) {
     }
 }
 
+// an n-point real transform's buffers and plan, each freed by its own member
+// (a throw while the next is allocated leaks none)
 struct SlFft {
-    float* in = nullptr;
-    kfft_complex* out = nullptr;
-    kfft_plan plan = nullptr;
-    std::vector<float> han;          // Hann over n points, rebuilt per length
-    SlFft() {
-        in = kfft_alloc_real(SL_NFFT);
-        out = kfft_alloc_complex(SL_NFFT / 2 + 1);
-        plan = kfft_plan_dft_r2c_1d(SL_NFFT, in, out);
+    struct FreeBuf {
+        void operator()(void* p) const { kfft_free(p); }
+    };
+    struct FreePlan {
+        void operator()(kfft_plan p) const { kfft_destroy_plan(p); }
+    };
+    const int n;
+    std::unique_ptr<float, FreeBuf> in;
+    std::unique_ptr<kfft_complex, FreeBuf> out;
+    std::unique_ptr<std::remove_pointer_t<kfft_plan>, FreePlan> plan;
+    explicit SlFft(int n_)
+        : n(n_), in(kfft_alloc_real(static_cast<size_t>(n_))), out(kfft_alloc_complex(static_cast<size_t>(n_ / 2 + 1))),
+          plan(kfft_plan_dft_r2c_1d(n_, in.get(), out.get())) {
+        if (!in || !out || !plan) throw std::bad_alloc();
     }
-    ~SlFft() {
-        kfft_destroy_plan(plan);
-        kfft_free(in);
-        kfft_free(out);
-    }
-    // |FFT|^2 of x[0..n) (mean removed, Hann over n, zero-padded), added into P (SL_NFFT / 2 + 1 bins)
-    void power_add(const float* x, int n, std::vector<double>& P) {
-        double m = 0;
-        for (int i = 0; i < n; i++) m += x[i];
-        m /= n;
-        sl_hann(x, n, m, in);
-        for (int i = n; i < SL_NFFT; i++) in[i] = 0;
-        kfft_execute(plan);
-        for (int k = 0; k <= SL_NFFT / 2; k++)
-            P[static_cast<size_t>(k)] += static_cast<double>(out[k][0]) * out[k][0] + static_cast<double>(out[k][1]) * out[k][1];
+    // |FFT|^2 of x[0..m) (mean removed, Hann over m, zero-padded to n), added into P (n / 2 + 1 bins)
+    void power_add(const float* x, int m, std::vector<double>& P) {
+        double mean = 0;
+        for (int i = 0; i < m; i++) mean += x[i];
+        mean /= m;
+        float* a = in.get();
+        sl_hann(x, m, mean, a);
+        for (int i = m; i < n; i++) a[i] = 0;
+        kfft_execute(plan.get());
+        const kfft_complex* o = out.get();
+        for (int k = 0; k <= n / 2; k++)
+            P[static_cast<size_t>(k)] += static_cast<double>(o[k][0]) * o[k][0] + static_cast<double>(o[k][1]) * o[k][1];
     }
 };
 SlFft& sl_fft() {
-    static SlFft f;
+    static SlFft f(SL_NFFT);
     return f;
 }
 constexpr double SL_DF = static_cast<double>(FS2) / SL_NFFT;
@@ -305,23 +313,8 @@ std::vector<double> sl_lines(const float* x, int n) {
     while (nfft < n) nfft *= 2;
     const double df = static_cast<double>(FS2) / nfft;
     std::vector<double> P(static_cast<size_t>(nfft / 2 + 1), 0.0);
-    if (nfft == SL_NFFT) {
-        sl_fft().power_add(x, n, P);
-    } else {
-        float* in = kfft_alloc_real(static_cast<size_t>(nfft));
-        kfft_complex* fo = kfft_alloc_complex(static_cast<size_t>(nfft / 2 + 1));
-        kfft_plan plan = kfft_plan_dft_r2c_1d(nfft, in, fo);
-        double m = 0;
-        for (int i = 0; i < n; i++) m += x[i];
-        m /= n;
-        sl_hann(x, n, m, in);
-        for (int i = n; i < nfft; i++) in[i] = 0;
-        kfft_execute(plan);
-        for (int k = 0; k <= nfft / 2; k++) P[static_cast<size_t>(k)] = static_cast<double>(fo[k][0]) * fo[k][0] + static_cast<double>(fo[k][1]) * fo[k][1];
-        kfft_destroy_plan(plan);
-        kfft_free(in);
-        kfft_free(fo);
-    }
+    if (nfft == SL_NFFT) sl_fft().power_add(x, n, P);
+    else SlFft(nfft).power_add(x, n, P);
     auto peak = [&](int k) {
         const double a = std::log(P[static_cast<size_t>(k - 1)] + 1e-30), b = std::log(P[static_cast<size_t>(k)] + 1e-30),
                      c = std::log(P[static_cast<size_t>(k + 1)] + 1e-30);
