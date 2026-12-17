@@ -38474,9 +38474,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // against the file's length before a read; an entry's name is only compared, never used as a path; zip64 numbers
   // past a JS safe integer, an encrypted or multi-disk zip and a method other than stored / deflate are refused; the
   // directory is read up to BRC_ZIP_CD_MAX, the manifest up to BRC_ZIP_MAN_MAX; bearings.sqlite up to the page's
-  // limit for a log (1 GB) - inflated into a buffer of its declared size, the inflate stopped the moment it would pass
-  // it, its CRC-32 and the SQLite header checked. Every failure is an Error with a person's words (lrOpenFail)
+  // limit for a log (1 GB) - a declared size deflate cannot reach from its compressed size refused before a byte is
+  // inflated (round 5, N6: deflate expands 1032:1 at most); inflated into a buffer that grows with what really comes out
+  // (never its declared size up front), the inflate stopped the moment it would pass the declared size, its CRC-32 and
+  // the SQLite header checked. Every failure is an Error with a person's words (lrOpenFail)
   const BRC_ZIP_CD_MAX = 16 * 1024 * 1024, BRC_ZIP_MAN_MAX = 1024 * 1024, BRC_ZIP_LOG_MAX = 1024 * 1024 * 1024;
+  const BRC_ZIP_RATIO = 1032;   // (deflate's most: a 258-byte match from 2 bits - a declared size beyond it is not real)
   let brcCrcT = null;
   function brcCrc32(u8) {
     if (!brcCrcT) {
@@ -38570,15 +38573,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         out = new Uint8Array(await file.slice(a, a + en.cs).arrayBuffer());
         if (check) check(out, out.length);
       } else {
-        // (its first bytes checked before the buffer of its declared size is taken: a crafted zip ends there)
+        if (en.us > en.cs * BRC_ZIP_RATIO + 1024) throw bad(`${en.name} declares ${formatBytes(en.us)} from ${formatBytes(en.cs)} compressed - more than deflate can make (a damaged or crafted zip)`);
+        // (its first bytes checked before a larger buffer is taken: a crafted zip ends there; the buffer then grows with
+        // what the inflate gives - doubling, at most the declared size)
         let got = 0, checked = !check, first = [];
         const r = file.slice(a, a + en.cs).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+        const room = need => {
+          if (need <= out.length) return;
+          const nb = new Uint8Array(Math.min(en.us, Math.max(need, out.length * 2)));
+          nb.set(out.subarray(0, got), 0);
+          out = nb;
+        };
         const take = () => {
           const h = new Uint8Array(got);
           let o = 0;
           for (const c of first) { h.set(c, o); o += c.length; }
           if (!checked) { check(h, got); checked = true; }
-          out = new Uint8Array(en.us);
+          out = new Uint8Array(Math.min(en.us, Math.max(got, 1 << 20)));
           out.set(h, 0);
           first = null;
         };
@@ -38593,6 +38604,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
               got += v.value.length;
               if (got >= 100) take();
             } else {
+              room(got + v.value.length);
               out.set(v.value, got);
               got += v.value.length;
             }
