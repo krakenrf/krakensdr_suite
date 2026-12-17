@@ -6508,11 +6508,16 @@ older page ignores it; this page on an older receiver shows the old "Since" line
   (round 3: the present one and those with something held - the popover's "Recordings (n)").
 - `BRG_REC_LIST` (answered to the asking page only, websocket_server.cpp): `{"brg_rec":{"ver","now","cur",
   "oldest_b","oldest_a","recs":[newest first, at most 500: {"id","name","t0","start","t1" (null: the present one),
-  "present"?,"del_at" (ms: when it may be deleted),"bk"?,"ak"?,"saved"?,"deleting"?,"del_pct"?,"part"?,"del_stopped"?,"saving"?,
+  "present"?,"del_at" (ms: when it may be deleted),"bk"?,"ak"?,"saved"?,"saved_bytes"?,"deleting"?,"del_pct"?,"part"?,"del_stopped"?,"saving"?,
   "bb"?,"ab"?}],"more":n,"settle_s"}}` (round 4: `deleting` with `del_pct` while its delete runs or waits to go on;
   `settle_s` = `SETTLE_S`; round 5: a partly deleted recording - its delete stopped part way - `"part":true` and
   `del_stopped` (why, in a person's words: what is wrong and what to do); an older page shows `del_stopped` alone, as
-  before). The page asks when its Recordings dialog opens, when `ver` moves while it is open, and every 30 s.
+  before; `saved` only while the file exists - checked at each list, so a zip deleted by the files list, by hand or
+  before a restart is not named - and, round 5 N7, `saved_bytes` its size, -1 not known). The page asks when its
+  Recordings dialog opens, when `ver` moves while it is open, and every 30 s. The popover's "Recordings (n)" takes the
+  list's count while the list is as new as the status (`ver`), else the status' `n` - an acknowledgement's list comes
+  up to ~1.4 s before the next status, and for that moment they disagreed (measured: 4-15 of ~78 samples at 50 ms
+  after a New recording, 0.05-0.78 s; now 0).
   `bb` / `ab` (round 3): about how many bytes of bearings and of audio it holds - absent until figured:
   - figured on a thread of its own (`size_main`, niced as the save), never on the uWS loop, with the stores' own
     read-only connections: `bhist::span_bytes` (the store's `chunks` table - a row a minute or a MB of writing, its
@@ -6790,7 +6795,17 @@ then the newest: its name; from - to and how long (one way of writing times ever
 `brcSpanText`); what it holds (about N of bearings and M of audio; "bearings kept from ..., audio from ..." when the
 limits took part of it); its saved file; its actions in one line - *Show* (closes the list; the timeline on its span
 in PAST, the playhead at its start; the present one: its start to now), *Save as one file* (its progress bar and
-*Cancel saving* in its row while it runs), *Rename*, *Delete*. A disabled action says why in its title: Delete of the
+*Cancel saving* in its row while it runs), *Download* (round 5, N7: only while its saved file is in the receiver's
+files - the list's `saved`; its title names the file and its size; the zip fetched in the page and saved from a
+blob, as the files list's Download - `recFetchSave`, the self-signed certificate's reason; "Downloading..." while it
+runs, one at a time, a failure said in the note - "Could not download <file>: it is no longer in the receiver's files
+(HTTP 404)" - and the list asked again), *Rename*, *Delete*. The note that says a save ended ("Saved as <file> - in
+the receiver's files") offers the same Download for 60 s (taken away when a newer list no longer names the file).
+Tested by clicks (`t_n7.py`, headless Chromium downloading into a scratch folder): Save as one file, the row's
+Download and the note's - the bytes equal the file on the receiver's disk; the row's actions on one line at 1600 and
+1366 px, on two lines under the row's text at 390 px; the zip deleted by hand - the Download clicked before the list
+knew said the 404 in the note, then no Download offered; saved again and deleted by the files list's Delete - no
+Download offered. A disabled action says why in its title: Delete of the
 present one ("it is still being recorded - begin a new recording first"), of one that ended less than 230 s ago (the
 receiver is still writing its last minute of bearings, the IDs' pieces and its audio - the seconds left, counted
 down each second), Save while another is saved. The list is the dialog's one scroller (its head stays); at phone
