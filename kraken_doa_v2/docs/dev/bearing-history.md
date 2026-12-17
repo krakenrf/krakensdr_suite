@@ -6586,8 +6586,21 @@ The steps (round 5 order: **every check that can say no comes before the first r
    - the audio store writable (`baud::store_writable`: a read-write open, not read-only): "the audio store (...)
      cannot be written - make it and its folder writable, then Delete";
    - the seconds the archives keep of the minutes across the span's edges read (for step 4 - a block across an edge
-     is never removed); an archive that cannot be read here: the minute is made from the store's seconds only (one
-     log line), as before round 5.
+     is never removed). (round 6, F2) An archive that cannot be read here refuses ("an archive file holding the minute
+     across its edge at <utc> could not be read - make the archive folder's files readable, then Delete"): before,
+     the minute was made from the store's seconds only - N5a's split minute with 2026-12-17_2.bha unreadable fell from
+     60 to 4 seconds, and a later Delete could not bring them back; now refused, the minute unchanged (60), and after
+     `chmod 644` + Delete 55 (`r6/t/f2.sh`). A file that becomes unreadable after the checks: the step reads only
+     what was read here.
+   - (round 6, F1) **every** archive file of the store readable - not only those the span overlaps: step 7 counts the
+     IDs over all of them. The folder listed to its end, no file of this store that was readable before and is not now
+     (`store_files_q`'s `miss`), each opened read-only with its ID blocks listed: "the archive file <name> cannot be
+     read (<why>) - make it readable (or put it back), then Delete" (or "the archive folder (...) could not be read to
+     its end ..."). Before: a file not readable was simply not counted - the IDs heard only in it were removed from the
+     directory and the others' counts and times cut, the delete said "done", and nothing put it right afterwards
+     (AZ, R2 = 12-16 18:51 .. 12-17 00:00 deleted with 2026-12-17_2.bha unreadable, a file R2 does not overlap: 97
+     entries gone against the same delete with every file readable, and against a directory rebuilt from nothing;
+     now refused, the directory untouched, and after `chmod 644` + Delete 0 differences - `r6/t/f1.sh`);
 3. The store's mark `del_begun_<a>_<b>` written (one transaction - it also proves the store writable: a no is a
    refusal). From here on a failure leaves the recording **partly deleted**; the mark is taken back only by a done
    delete (or a refused run that wrote it).
