@@ -3234,7 +3234,9 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   receiver that tracks nothing is reported 60 s late (the Interference row
   shows the step and the wait meanwhile). Not done: the 40 dB-Hz raised by
   the array's gain; a floor that later falls with every C/N0 rising by as
-  much, as the proof that interference was learned. On several tuners the
+  much, as the proof that interference was learned; the wait ended once a
+  fix stands (one antenna, both arriving at 60 s: a fix of 4 satellites
+  under the jammer at 84 s, the jammer shown at 120 s). On several tuners the
   rule holds while no array is judged and nothing is tracked (the monitor
   reads the tracking tuner alone): a step on one antenna of a judged
   array - satellites tracked - is still judged by the array's coherent
