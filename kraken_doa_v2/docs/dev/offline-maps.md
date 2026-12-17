@@ -2410,8 +2410,11 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   tile indexes - every one of them wrong, the run "done"); and under (b),
   a host that tags only some answers: the untagged answers of a replaced
   file (same total) are stored before a later tagged answer pauses the
-  run - the reviewer's o5_w7c: 27 tiles under wrong coordinates, still
-  there after Resume completed. The "changed" pause does not take
+  run - the reviewer's o5_w7c (twelve untagged answers of the replaced
+  file, then a tagged one): 27 - 35 tiles under wrong coordinates, still
+  there after Resume completed. A host that tags every second answer is
+  caught (o3_wrong w7: 69 wrong before round 3, 0 now - the tag taken
+  from the first tagged answer meets the replaced file's). The "changed" pause does not take
   anything back: what was stored before it stays (the receiver has no
   record of which answer a tile came from, and deleting the area's tiles
   saved since the last tagged answer would need that record). These are
