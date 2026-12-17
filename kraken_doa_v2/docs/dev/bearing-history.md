@@ -10750,3 +10750,23 @@ the lanes' tail says so - act -1), which baRowWave left as the bar, "heard, no a
 (`t_selnew.py`: the solid share of D1's newest 3 s selected 0.78 -> 0.001, the clock in PAST with the view at the
 present 0.77 -> 0.001).
 
+D3 - how far the waveform trails the present in LIVE (`t_lag.py`: seconds from the view's end back to the newest
+waveform column of an always-open row, 4 a second). Three things bound it: the store's `final` (the stream clock's
+HOLD_MS 2 s - longer while a late episode is open -, the chunks' commit every 1 s, the decimators' delay and
+FINAL_MARGIN_MS: 3.4 - 4.5 s behind the wall clock here, up to ~6 s with every core busy), the rows' tail cadence (a
+question every 1 s at 30 s, every 5 s at 10 min; the answer's columns past its `final` stay unknown until the next
+one) and the draw step. A fourth made the long tails: while an answer's `final` did not move the next question waited a
+doubling gap (2, 4, 8 s) - and two answers a second apart can meet the same `final` (it moves in 1 s commits), so now
+and then the edge trailed by a further 2 - 4 s with the store's `final` already past it. Now the status' `final` past
+the answer's ends that wait (dbg_lag, maximised, after the Audio switch on: p95 5.57 -> 4.60 s, max 7.39 -> 5.00 s).
+Five minutes each (programme scene, D1 selected; load 4 - 18): steady LIVE median / p95 / max docked 3.74 / 4.39 /
+5.56 s (92694077's strip 4.33 / 9.50 / 16.09), maximised 3.94 / 4.92 / 8.04 (3.89 / 4.98 / 7.96); from 10 s after
+the Audio switch on, a close, a zoom in at most 5.3 s (92694077 after a close: 25 s - its receiver held `final` as in
+D1). The tail questions at 30 s after a close (`t_qrate.py`): 0.95/s, 1.6 kB/s, one t0 never twice (fa41e6cb: 0.50/s,
+3.8 kB/s, one t0 12 times); at 10 min 0.20/s, 0.1 kB/s on both.
+
+Also found: in PAST the DoA plot of the decimator selected before could keep its "Past" badge - a moment answered late
+for it drew that plot between two polls, and the badge was hidden only when the poll's decimator changed; it stayed
+on into LIVE (`t_doapast`, 1 run in the round's battery). Each past draw and each poll now hides every badge but the
+drawn plot's (4 runs of 4 pass).
+
