@@ -2027,6 +2027,24 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
   Zealand lists its main islands, the Chathams and the Kermadecs. A result
   without an outline (a point, or an outline over 200,000 points): its
   bounding box, said so.
+- **A ring that runs around a pole** (its walk does not come back to its
+  first longitude: it ends 360° away - 0, 90, 180, -90 at 70° N; an
+  Arctic sea given as one ring) is not a closed area on this map: the
+  pick is refused, nothing drawn, no Download - "<name> runs all the way
+  around a pole - an area like that can't be drawn or saved on this map:
+  use This view instead". A place of several parts says "A part ticked
+  runs ... untick it, or use This view instead": the parts are the place's
+  own rows, so one part around a pole can be unticked and the rest saved
+  (chosen over dropping that ring silently, which would save less than the
+  place named, and over refusing the whole place, which would refuse a
+  place for one odd part). Antarctica as the geocoders give it (its seam
+  drawn along ±180 down to the pole) comes back to its first longitude
+  and is kept (12.3, `outline`). So does a ring that goes once round and
+  is closed along ±180 without going to the pole (`... 150, -180` with
+  its last edge from 180 to -180: both ends on ±180, taken as given): the
+  polygon it gives in plain longitude / latitude - GeoJSON's own reading -
+  is the strip between its line and that edge, drawn and saved as such
+  (outline and cells agree; s17's control).
 - **Detail**: zoom 6 - 14, each "Zoom z · N tiles · about X MB" (`≈` for
   an estimate); the default is the deepest that fits the tile limit and
   the free space, worked out again as the sizes come in (a detail whose
@@ -2060,6 +2078,33 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
   the source no longer lists the area's file: the sentence names the newer
   map and offers **Download again** (asks first, then deletes the area and
   makes it again from its own cells with the newest file).
+- **A Resume that meets a changed file** pauses once more: Resume opens
+  the file again (its header), and the header's identity is compared with
+  the file as this tab knew it - another one is the same "changed" pause
+  (everything kept of the old file goes); the next Resume goes on from the
+  changed file. Nothing saved is taken back by a "changed" pause: the
+  tiles saved before it stay in the area (12.4 says which of them can be
+  of the changed file under a host that tags only some answers).
+- **A file changed while the tab was closed** (or in another tab): a new
+  tab knows no identity of the file the area was begun from (identities
+  are kept for the session; the receiver keeps the file's name and date,
+  not its identity), so its Resume goes on from the file as the source
+  serves it now, with no sentence, and the row still says the map date
+  the area was begun with - the date is the catalog's date of the file
+  NAME, which the source did not change. Not worked around: a dated file
+  is not expected to change (the default source never does), and storing
+  identities across sessions would only move the question to a tab that
+  never saw the file.
+- **The run's count** ("n of N tiles saved", raster and vector runs):
+  the receiver's own figure, or more - the figure last taken while none of
+  the run's posts was out (it holds every post before it) plus the tiles
+  of the posts answered since. A figure taken while a post is out may or
+  may not hold that post: it only raises the count. Before round 3 the
+  page took the receiver's figure (state message) and then added the
+  post's tiles when its answer came after that message - counted twice
+  ("574 of 1,016" with 287 in the receiver; a paused run 84 of 141 above
+  its row's 47 of 141). While a set is counting its figures are partial
+  and only raise the count.
 - A set sent with `"counting": true` (9.4: a receiver just started; any
   set, raster too): "counting tiles…" in place of its tiles and bytes,
   "counting…" in place of its areas' x of y, no Resume offered for them
@@ -2068,7 +2113,10 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
   after the reloaded page's own run had finished during the count), and
   `offTileBytes` ignores its counts meanwhile. Tested in s8 against the
   model (its mutant: "22 of 45" + Resume) and in s16 against the TEST
-  receiver (12.6).
+  receiver (12.6). "counting… · saving (above)" is that area's row while
+  this page's own run saves it: the receiver's figure for it is not known
+  yet (counting…), the run's own line in the panel above gives the run's
+  count.
 - The outline of a saved cells area on the map: the boundary of its cells
   (`ovCellsOutline`, from `GET maptiles_area` once per area and creation
   time, `offCellsAt`; a GET that fails is made again after 1, 2, 4 ... 60
@@ -2150,8 +2198,20 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   `bi`, `idx` and `tiles` wait for the decoder's import; the place
   search's ops and `cells` / `size` / `plan` do not (s11 under a load of
   45 - 50: the import took long enough that a search waiting for it was
-  not answered in 30 s). A decoder that does not load: "This browser could
-  not load the map decoder (is /vendor/ served?)" at the file's opening. A
+  not answered in 30 s). **A decoder that does not load** (the worker
+  made while the receiver was away - a place search makes one: it needs
+  the worker, not the receiver): the worker tells the page (`{dec: 0}`;
+  the import is not tried again inside a worker), and the next job that
+  needs the decoder ends that worker and makes a new one (`ovWRenew`: the
+  jobs that can be sent again go to it, a run's jobs answer "no decoder")
+  - at most once 2 s after the worker was made, doubling to 30 s while it
+  keeps failing, reset once a decoder loads: a back-off, not a loop. A
+  pick then says "This browser could not load the map decoder (is
+  /vendor/ served?)"; in a run a missing decoder is a PAUSE with that
+  sentence and "Resume tries again" - never "damaged", never in the
+  bad-file memory. Before round 3 the worker was never made again: a pick
+  said that sentence until a reload, and a run called a good file
+  damaged ("the tile index of zoom 14 can't be read") at every Resume. A
   worker that dies is made again; its jobs fail with "the worker
   stopped".
 - **A run's jobs leave the worker at once** when the run ends (Pause,
@@ -2187,9 +2247,15 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   bombs to each good tile was ground through (the reviewer's q_alt2: 675
   bombs in 298 s, then "Resume tries them again" did it again; a whole
   block would be hours). A file found damaged is remembered for the tab's
-  session by its identity (12.4): a Resume of its area stops at once with
-  the same sentence; a changed file is another identity; after a reload
-  one more try, bounded the same way. Gzip (precompression 1) through
+  session by its identity as it is then (`ovKey`: address, total, tag -
+  12.4): a Resume of its area stops at once with the same sentence; a
+  changed file is another identity; after a reload one more try, bounded
+  the same way. **The good tiles already fetched are posted before the
+  stop** (`ovDamaged`: no new range starts and nothing more goes into a
+  batch meanwhile, the batch filling is posted, then "stopped"): before
+  round 3 the batch was dropped - the reviewer's all-bombs-at-zoom-14
+  file stopped with 287 good tiles of zooms 0 - 13 fetched and "0 of
+  1,016 saved"; s19 now finds them in the receiver. Gzip (precompression 1) through
   `DecompressionStream`, counted per chunk.
 - **A tile is checked** to be a vector tile at its top level (only field 3
   - layers - length-delimited, exactly filling it) and gzip'd
@@ -2254,7 +2320,13 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   ends exactly on ±180), the closing edge too: it goes to the copy of the
   first point nearest the last one (before round 2 it went back across
   the map - a ring around a pole got a line across the world, the
-  whole-world box a line). Level z (z = 0, 2, 4 ... 18, t = 1 / 2^(z+8) of
+  whole-world box a line). For every ring a pick keeps this copy is the
+  first point itself - exactly `offCellsLib`'s closing edge: a ring whose
+  closing copy is 360° away from its first point runs around a pole, the
+  `outline` op counts it (`pole`) and the pick is refused (12.1) - so the
+  outline drawn and the cells never disagree (round 3: the reviewer's
+  rings around a pole had a closing edge drawn the short way with no
+  cells under it, `offCellsLib` closing straight back; s17). Level z (z = 0, 2, 4 ... 18, t = 1 / 2^(z+8) of
   the world: a pixel at zoom z) is each ring thinned by distance (t / 2 on
   each axis) and then by Douglas-Peucker within t (a point stays only if
   the line without it would be more than t off) - a smooth wiggle keeps
@@ -2311,23 +2383,46 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   drips a byte now and then. The body read with a reader, never more
   than asked for (a range: exactly its length, else "did not arrive
   whole").
-- **A file's identity** (`ovTag`, `ovSame`, `F.id`) is its total (the
-  `Content-Range` total) and its ETag when the page can read one (the
-  host sends it and exposes it to CORS). The rules (round 2):
+- **A file's identity** (`ovTag`, `ovSame`, `F.id`, `ovKey`) is its total
+  (the `Content-Range` total) and its ETag when the page can read one (the
+  host sends it and exposes it to CORS). The rules (rounds 2 and 3):
   (a) the weak and strong forms of a tag are the same tag (`W/"x"` =
   `"x"`; a host or a cache in between may weaken a tag of the same bytes);
-  (b) a file opened with a readable tag and a later 206 without one: the
-  total alone decides - the same total is the same file. Chosen over
-  "changed" because a host that tags only some answers (the header range
-  but not the rest, or the other way round) would otherwise pause the run
-  at every Resume and never finish; the price is (d)'s, for those answers
-  only; (c) a file opened without a readable tag (later 206s carry one):
-  the total alone (before round 2 every pick was refused "changed ... pick
-  again"); (d) no readable tag at all: the total is the only check - **a
-  replaced file of exactly the same length is then not noticed**, its
-  tiles are read with the old file's tile indexes. download.versatiles.org
-  sends a strong ETag and exposes it, so this is the fallback for other
-  hosts. Tags are compared only when both answers have one.
+  (b) a 206 without a readable tag: the total alone decides for that
+  answer - the same total is the same file. Chosen over "changed" because
+  a host that tags only some answers would otherwise pause the run at
+  every Resume and never finish; (c) **a file opened without a readable
+  tag takes the first tag an answer brings** (`F.tag`, round 3) and is
+  compared by it from then on: two different tags are a change, as for a
+  file opened with one (before round 3 it was checked by its total alone
+  for good - the reviewer's w6: header untagged, ranges "p-1", the file
+  replaced by one of the same length with ranges "q-1": the run "done",
+  69 of 139 tiles under wrong coordinates; s18 now: paused "changed", 0
+  wrong). Taking a tag is not a change: `F.id` (the keys of what is kept)
+  stays as the file was opened - everything kept was read under this F's
+  checks; `ovKey(F)` (address, total, tag now) keys the bad-file memory;
+  (d) no readable tag at all: the total is the only check.
+  **What is and is not caught** (measured with the files P / Q / Q2 of
+  the reviewer's `mkperm.py`, every tile naming its file and coordinate,
+  the receiver's store judged tile by tile; s13, s18, o3_wrong, o5_w7c):
+  caught, no wrong tile stored - another total (with or without tags,
+  the tag not exposed), two different readable tags of the same total
+  (strong or weak), a file opened untagged whose answers then carry two
+  different tags. NOT caught: a replaced file of the same total that
+  never brings a readable tag (d: its tiles are read with the old file's
+  tile indexes - every one of them wrong, the run "done"); and under (b),
+  a host that tags only some answers: the untagged answers of a replaced
+  file (same total) are stored before a later tagged answer pauses the
+  run - the reviewer's o5_w7c (twelve untagged answers of the replaced
+  file, then a tagged one): 27 - 35 tiles under wrong coordinates, still
+  there after Resume completed. A host that tags every second answer is
+  caught (o3_wrong w7: 69 wrong before round 3, 0 now - the tag taken
+  from the first tagged answer meets the replaced file's). The "changed" pause does not take
+  anything back: what was stored before it stays (the receiver has no
+  record of which answer a tile came from, and deleting the area's tiles
+  saved since the last tagged answer would need that record). These are
+  blind spots of hosts that tag only some answers or none;
+  download.versatiles.org tags and exposes every answer.
 - **Everything kept of a file is keyed by its identity**: the page's open
   files (`ovFiles`, reused only by `ovSame`), the sizes, the worker's tile
   indexes (`F.id` + block, never the address and tag alone). Before round
@@ -2376,7 +2471,8 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   metadata's `vector_layers` (at most 65,536 UTF-8 bytes as
   `{"vector_layers": ...}` - bytes, as the receiver counts: the set's
   `json`; s10 meta). Kept for the session by URL; a run asks the header
-  again and reuses the file only if its identity is the same.
+  again and reuses the file only if its identity is the same (an
+  untagged header answer is compared by its total: (b)).
 - **Errors have their sentence**: an exception that is not one of
   `ovGet`'s (a script error on a file's bytes) becomes "damaged (...)" in
   `ovSrc`; `ovFailed` never reads a missing text. A catalog entry whose
@@ -2542,6 +2638,41 @@ for suites that script the receiver's refusals.
     receiver counts and ends before the count does; no Resume meanwhile
     (it was offered before this round's fix), 45 of 45 as the file.
     Mutants: `counting` ignored; the ended run exempting its area.
+- Fix round 3 (each stage fails on bde7d7fd's page and passes on this
+  one; each with a mutant that it catches - scratch `PD/mut3`):
+  - item 1, the decoder: the reviewer's v_bad b2 (a fresh page, a search
+    while the receiver is away, the receiver back: the pick works again
+    without a reload) and b3 (Pause with a job in the worker, a search
+    while the receiver is away, Resume: the area completes - before: "the
+    tile index of zoom 14 can't be read" at every Resume); s20_nodec (the
+    decoder's address refused by the test in the browser during a run:
+    paused with the decoder sentence, nothing set aside or remembered as
+    bad; the decoder back, the first Resume completes). Mutants: no new
+    worker (b2, b3), "no decoder" read as damaged (s20).
+  - item 2, a tag taken: s18_adopt (the reviewer's files P / Q, the store
+    judged tile by tile): w6 / w6b (opened untagged, the tag taken from
+    the ranges - also when the first ranges come untagged) paused
+    "changed", no tile under a wrong coordinate (before: done, 69 wrong);
+    controls w6c / w6m (untagged header, ranges "p-1" or "p-1" / W/"p-1"
+    / none in turn, nothing changes): done without a pause. Mutants: no
+    tag taken; taking a tag counted as a change (w6c pauses).
+  - item 3, rings around a pole: s17_pole (node, the page's worker: 16
+    rings - the reviewer's, closed and unclosed, westward, with an island;
+    controls across 180, Antarctica from -180 and from mid-coast, past
+    180, the world box, a ring closed on the seam - flagged exactly when
+    around a pole, and otherwise every edge drawn on its cells) and
+    s17_pole_page (the pick refused with the sentence, nothing drawn, no
+    Download; the two-part place says "untick it" and works unticked;
+    Antarctica works). Mutant: the flag never set.
+  - item 4, the count: q_alt5 (the reviewer's: the post's answer handed
+    over 1.5 s late; the stopped and the paused vector run show the
+    receiver's count - before 574 / 287 and 84 / 47) and the raster
+    run's rh `s10_count` (the same with every tile post; while saving the
+    count never above the store counted by SQL; paused equal - before 34
+    / 32; a control at 0 ms). Mutant: every state figure taken as clean.
+  - the damaged stop: s19_dmgbatch (the all-bombs-at-zoom-14 file: the
+    287 good tiles of zooms 0 - 13 in the receiver - before 0; the
+    15-bombs file 289 - before 287). Mutant: no post before the stop.
 - The raster suites of section 8 (copied and re-pointed to this page and
   the TEST receiver): all pass but t0's "older receiver" check, which
   needs main's receiver without offline maps (not built here). s5_e2e's
