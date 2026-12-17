@@ -387,7 +387,35 @@ to the other files in this folder (index: `README.md` here, or the table in
   none, every L1C / L1S kept once found, the CPU row 5.5 -> 4.2 changes a
   minute; live starvation unchanged - 4 loops: "no L1C / L1S" 0.49 s and
   5 slots 0.99 s after the step on both, 12.0 s of input cut against
-  12.9 s); (4) the recovery (GOV_REC_*): after a starved cut one step at a
+  12.9 s). The Pi on 0f2cb56c (g1_settled) still released 6.5 per 10
+  minutes: a PRIMARY signal's search step ("E29 acquired", "CPU 99 %:
+  searches 0 %, no L1C / L1S") made a real backlog for a moment on the
+  wall clock (0.25 s of CPU in one go) - the "backlog at risk" condition -,
+  and High's ladder shed them on the smoothed load that stays over GOV_HIGH
+  for windows after a spike ("CPU 88 %" 2 s after "E04 acquired"). So the
+  second signals now go only once stopping the searches did not suffice: a
+  whole window with them stopped (stopped_win, the slots' persist window)
+  still over real time or its backlog still growing, and with no search
+  CPU in it (under GOV_ACQ_QUIET 0.05: a step running when they stopped
+  finishes in the next window - the Pi's 471.3 s, acq 0.60, backlog
+  +0.19, then falling by itself); High sheds them only with that window's
+  own load over GOV_HIGH. The traced Pi run (g1t_trace_0f2cb56c: 25 sheds,
+  every one in a fast-stop or search-step window, the load without the
+  searches 0.57-0.85; all by the backlog clause, one with no fast stop
+  after an input pause) replayed under the rule: none still shed
+  (`replay_sec`: the shed window and the next four judged; the caveat:
+  the windows after each shed were measured with the second signals off,
+  a little lighter than the rule would leave them). Cold start on the CPU
+  clock: pace 1.7 / 1.4 no ceiling, no release; pace 3 one second-signal
+  release and no ceiling in 300 s (fix minimum 9; 0f2cb56c learnt it at
+  80 s, the rule without GOV_ACQ_QUIET at 122 s - either is acceptable on a
+  machine that slow). The start-up's one told
+  gap on the Pi (36.2 s, 0.49 s of input) was two PRIMARY acquisitions in
+  one window (C06, J07: 1.05 s of CPU in 0.5 s) right after the start-up's
+  give-back took the searches from 10 % to full in one step. The
+  scaled CPU clock never shows a backlog; the decoder pinned to a core it
+  shares with one busy loop (--realtime 1, ~50 % settled) does: 0f2cb56c 6
+  second-signal releases in 10 minutes there; (4) the recovery (GOV_REC_*): after a starved cut one step at a
   time, each held 3 s (2 s with the load under 35 % and the CPUs idle),
   only where its measured cost fits under 75 % - the searches at 25 %, the
   slots (1-3 by the room for twice their cost, one while the CPUs never
@@ -400,6 +428,16 @@ to the other files in this folder (index: `README.md` here, or the table in
   next (10, 20, 40 s ... 320 s; back to 10 s a minute after a recovery ends,
   and the wait dropped at once when the CPUs idle again after a contended
   cut - the other work is gone).
+  Known limit (2026-12-17, the Pi's 120 s starvation on 0f2cb56c): 17-19 s
+  after the load ended the plugin's input dropped 0.49 s (one told gap)
+  with heimdall and kraken_doa dropping nothing, the load figure 29-47 %:
+  the give-back itself, as read - 3 slots, 3 more and the searches at 25 %
+  within 10 s, each returned slot's re-acquisition and each search a
+  0.25 s step of CPU, several stacked past the 1 s pipe on a Pi whose
+  load figure lags them. Not proven offline (the dev machine was
+  saturated by other work then: the recovery refuses "contended" and no
+  staircase forms). Candidate rule: one give-back per window without
+  acquisition work (the last step's search CPU under GOV_ACQ_QUIET).
   The re-probe and the Low rule stay out while it runs. The Fix row says
   "no satellite tracked now - the CPU can't keep up (the CPU row): locking
   again" (or "- locking again") within 30 s of a tracked channel, under the
@@ -475,7 +513,15 @@ to the other files in this folder (index: `README.md` here, or the table in
   the load in 10 % steps, 8 points past the shown one (the searches' share
   as the governor holds it: its 25 % read "at 30 %"); a new stage (full / searches
   cut / stopped, what is shed) shows at once when it sheds more, a lighter
-  one once it has held CPU_ROW_HOLD_S - a fast stop, held for the rest of
+  one once the receiver has not been at (or deeper than) the shown stage
+  for CPU_ROW_HOLD_S - then the current one, whatever steps it went through
+  (56eb2c96 restarted the hold at every step: a starvation's staircase of
+  give-backs froze the Pi's row 29 s at "5 of 12 slots"); the numbers keep
+  their own 5 s rhythm. The stage is what the governor HOLDS: each part the
+  lighter of the last two windows' closes, so a one-window stop is none
+  (the Pi's row read "searches at 0 %" 6-9 s after a band change while the
+  stage line said 100 %; replayed over the traced run's windows the row's
+  stage changes fall from 40 to 23-28 per 10 minutes) - a fast stop, held for the rest of
   one window, is none: the row keeps the scale it holds -, a change
   of the numbers alone at most every CPU_ROW_HOLD_S 5 s (371 changes in 20 minutes on the Pi
   before any hold; until 2026-12-17 a new text waited until it had held 5 s
@@ -963,7 +1009,12 @@ to the other files in this folder (index: `README.md` here, or the table in
   stops `trk_deaf()`'s round (another band's antenna on another tuner).
   The roof Pi's L1 -> L5 -> L1 (one patch on CH0): L5's round left the
   tracking on CH1, the array was reset, and L1 went round four open tuners:
-  0 tracked until 119 s, first fix 178 s. reset() also clears `fix_worth`
+  0 tracked until 119 s, first fix 178 s. reset() also clears the
+  ephemerides (`NavCtx::reset()`: eph, alm, iono / UTC): every band
+  return waits for a full broadcast frame - the Pi's three L1 returns
+  each took 39 s to the first fix with segments of 120 / 180 / 180 s (the
+  same 30 s frame phase); keeping them while valid by toe is a later
+  feature. reset() also clears `fix_worth`
   (the last band's fix: kept, a new band's satellites counted as past
   ADMIT_FIX_N in the fix - admission by CPU headroom, "found with no slot
   to track it" with every slot free, the cold start's protections off),
