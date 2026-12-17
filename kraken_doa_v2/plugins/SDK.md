@@ -345,14 +345,19 @@ antenna, not decoding.)
 
 **Gaps in the stream.** When a plugin reads slower than its samples come (a
 starved CPU), kraken_doa drops what the pipe refuses, and blocks its own queue
-couldn't keep: those samples never reach the plugin, and `host.time()` doesn't
+couldn't keep; when kraken_doa itself falls behind it drops packets before the
+decimation: those samples never reach the plugin, and `host.time()` doesn't
 count them - the next block follows the last one as if nothing were missing. A
 decoder that keeps phase or time across blocks (a GNSS code / carrier loop, a
 frame timer) can ask to be told: set `.gaps = true` and override
 `void gap(uint64_t n)`. `n` = the samples cut, per antenna, at the plugin's
 input rate (`sample_rate`, or the VFO's); it comes before the first block
 after the cut. Several cuts with no block between them may come as one count
-or as calls one after another - add them up. Samples heimdall lost before
+or as calls one after another - add them up. The count is what is known lost,
+converted to the plugin's rate (a fraction of a sample waits for the next
+loss) - never a jump of positions: a beamformed VFO (FD-DAS hands whole hops
+over, some blocks none) and a resampler at a non-integer ratio send blocks of
+varying length with nothing missing. Samples heimdall lost before
 kraken_doa had them (its conversion fell behind, a flush, a slow connection)
 are told the same way since 2026-12-16: heimdall counts them in the 8091
 header. Not covered: an older heimdall (it sends no count), the packets
@@ -423,7 +428,7 @@ Older hosts refuse such a plugin ("bad sample_rate").
 | `host.freq_error(hz)` | measured carrier offset (+ = above the VFO centre): the host slowly re-centres the input. Optional |
 | `host.verbose()` | also report the messages a control channel repeats constantly: the decoder tab's "Show all messages" tick, or its Logging at "Log All" (while logging to disk is allowed) |
 | `host.time()` | seconds of input processed so far (sample clock) - use it for timeouts, not the wall clock |
-| `host.realtime()` | true when the input arrives in real time (live, kraken_doa's debug playback, the offline host's `--realtime` / `--cpu-pace`); false for a file read as fast as the plugin takes it - work shed under CPU load (the gnss plugin's governor) stays off there, so an offline result does not depend on the machine's other load. True in an older host |
+| `host.realtime()` | true when the input arrives in real time (live, kraken_doa's debug playback, the offline host's `--realtime` / `--cpu-pace`); false for a file read as fast as the plugin takes it (the offline host without those; kraken_doa's offline engine, digi_test, says so with wire `REALTIME` 13 = 0) - work shed under CPU load (the gnss plugin's governor) stays off there, so an offline result does not depend on the machine's other load. True in an older host (and an older plugin ignores the message) |
 | `host.calibrating()` | true while the samples are heimdall's noise source (a calibration burst: the antennas are switched off) or the moments after a retune - broadband noise, no signal. A decoder that measures the band itself (the gnss plugin's jamming monitor) ignores them, a tracking loop coasts. Wire CAL (11, one byte, sent when it changes, before the samples); always false offline and in an older host |
 | `host.sample_rate()` | the rate `process()` gets (Hz): `Info::sample_rate`, or the VFO's for a plugin that declares 0 |
 | `host.log(text)` | debug output (stderr) |

@@ -39,23 +39,34 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   `Decoder::gap(n)`: wire GAP 12, uint64 samples per antenna at the plugin's rate, sent by
   `Engine::send_gap` before the next SAMPLES / SAMPLES_MC chunk the pipe takes - the chunks
   it refused (`Runner::gap_pending`, the same count as `dropped`) and, for such a plugin
-  only, the blocks `DigitalDecoder::enqueue` dropped (a jump of the VFO stream position,
-  `Runner::pos_next`, added to `dropped` too); cleared by RESET and a new process; the
-  offline host's `--gaps` cuts its input the same way; kraken_doa's own raw-packet drops -
-  `RawDataBuffer` full / stale, the decimation thread's > 1500 ms stale - count their
-  samples per channel (`take_samples_dropped`) and every active VFO's `stream_pos` advances
-  over what they would have given (`DecimatorInstance::advance_over_lost`, the remainder kept
-  per VFO), so they arrive as the same jump - a B1I run's 262 "Dropped (full)" packets reached
-  no plugin before; positions then are the input's, and talker DoA / MUSIC frame positions /
-  pos_map start over at the jump as at a queue drop; retune skips aren't drops; heimdall's
+  only, what is KNOWN lost before a block (`Block::lost` / `lost_pos`, samples of the VFO's
+  stream, converted to the plugin's rate in `Engine::run`, the fraction carried in
+  `Runner::lost_frac`; added to `dropped` too): the blocks `DigitalDecoder::enqueue` dropped
+  (a VFO block's own samples for the VFO's plugins, its span for the internal streams'), and
+  `DigitalDecoder::note_lost` from the decimation thread; cleared by RESET and a new process.
+  Until 2026-12-17 it was a jump of the block positions (`Runner::pos_next`: "a block at pos
+  holds the ny samples from pos") - false for a beamformed VFO in FD-DAS (whole 128-sample
+  hops, none until 256, held back and caught up: a false W_GAP on most blocks, `dropped`
+  growing without limit) and steady 1-sample false gaps for a resampler at a non-integer
+  ratio. The offline host's `--gaps` cuts its input the same way; kraken_doa's own raw-packet
+  drops - `RawDataBuffer` full / stale (handed back by `try_pop_packet` under the queue's
+  lock: a drop after the pop belongs after the packet), the decimation thread's > 1500 ms
+  stale - count their samples per channel and every active VFO's `stream_pos` advances over
+  what they would have given (`DecimatorInstance::advance_over_lost`, the remainder kept per
+  VFO; the advance also goes to the VFO's decoder, `note_lost`) - a B1I run's 262 "Dropped
+  (full)" packets reached no plugin before; positions then are the input's, and talker DoA /
+  MUSIC frame positions / pos_map start over at the jump as at a queue drop; a loss while
+  nothing is decimated is forgotten (no position moves then); retune skips aren't drops; heimdall's
   8091 drops are told since 2026-12-16: the header's `phase_state` bits 16-31 = whole sets
   missing before the packet (its L2-raw cap, a flush, a slow connection; a lower bound across
-  an L1 flush), read in `data_receiver.cpp` before the mask - `told x samples` rides on the
+  an L1 flush; ignored on a connection's first packet - a hole from before it), read in
+  `data_receiver.cpp` before the mask - `told x samples` rides on the
   next packet queued (`RawDataPacket::upstream_lost`, carried past a skipped retuning packet)
   and is added to `lost_raw` first, also when kraken_doa then drops that packet itself
   (`drop_front` adds it, the stale path adds it) - so it is counted once; `packet_seq` skips
   the told sets (the VFO-band recorder's gap, bin_doa's contiguity), the full-band recorder
-  notes a gap (`PacketInfo::lost`), the Signal ID snapshot restarts (`stream_gap`); counted
+  notes a gap (`PacketInfo::lost`), the AI assistant's capture counts a gap (`aicap::on_packet`
+  `lost_sets`: calibration_gaps / skipped_packets), the Signal ID snapshot restarts (`stream_gap`); counted
   apart as "dropH" / "Dropped upstream (heimdall)" with a stderr line every 10 s at most;
   ignored in sweep mode (every hop's flush is a told hole there). Checked on the fake-librtlsdr
   rig with heimdall's conversion stalled: the gnss plugin's `dropped` 35.6 M samples in 67 s

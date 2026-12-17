@@ -1024,7 +1024,7 @@ void t_capture(const Json& a, Reply r) {
         std::string out = "Captured " + full(c.path) + " (complex float32, " + num(c.seconds, 2) + " s at " + num(c.rate_hz, 1) +
                           " Hz, passband " + num(c.bandwidth_hz, 0) + " Hz, around " + num(hz / 1e6, 6) + " MHz; " + c.source +
                           "; sidecar .json).";
-        if (c.gaps) out += " " + std::to_string(c.gaps) + " calibration / retune gap(s) cut out.";
+        if (c.gaps) out += " " + std::to_string(c.gaps) + " gap(s) cut out (calibration, retune, or sets heimdall lost).";
         if (c.dropped) out += " " + std::to_string(c.dropped) + " packets dropped (the Pi was busy) - gaps.";
         if (!c.stopped.empty()) out += " Ended early: " + c.stopped + ".";
         if (!c.array_path.empty()) {

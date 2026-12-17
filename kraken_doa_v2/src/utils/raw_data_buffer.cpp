@@ -78,7 +78,7 @@ bool RawDataBuffer::push_packet(RawDataPacket&& packet) {
     return true;
 }
 
-bool RawDataBuffer::try_pop_packet(RawDataPacket& packet, milliseconds timeout) {
+bool RawDataBuffer::try_pop_packet(RawDataPacket& packet, milliseconds timeout, uint64_t* dropped_before) {
     unique_lock<mutex> lock(queue_mutex);
     
     if (!data_available.wait_for(lock, timeout, [this]() {
@@ -93,6 +93,7 @@ bool RawDataBuffer::try_pop_packet(RawDataPacket& packet, milliseconds timeout) 
 
     packet = std::move(packet_queue.front());
     packet_queue.pop_front();
+    if (dropped_before) *dropped_before = samples_dropped.exchange(0);
 
     total_memory_bytes.fetch_sub(packet.memory_usage());
     packets_consumed.fetch_add(1);

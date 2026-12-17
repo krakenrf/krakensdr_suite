@@ -200,6 +200,10 @@ void DataReceiver::data_receiver_thread() {
     // no packet has carried to the decimation yet (the packets it skips here:
     // retuning ones) - the next packet queued carries them (RawDataPacket::upstream_lost)
     uint64_t upstream_pending = 0;
+    // the connection's first packet is still to come: the count of sets heimdall told missing
+    // before it is about a hole from before we connected (a heimdall before 2026-12-17 sent it) -
+    // nothing we had, nothing to tell
+    bool conn_first = true;
 
     // Upper bound for the per-channel sample count in a packet header
     constexpr size_t MAX_SAMPLES_PER_CHANNEL = 65536;
@@ -273,6 +277,7 @@ void DataReceiver::data_receiver_thread() {
         bytes_in_buffer = 0;
         stream_gap = true;
         upstream_pending = 0;
+        conn_first = true;
 
         while (running) {
             if (playback::active() != pb) break;   // source switched
@@ -349,7 +354,7 @@ void DataReceiver::data_receiver_thread() {
                 // send right before this packet - its conversion fell behind, a
                 // flush, or this connection was too slow. 0 from an older heimdall.
                 // Acted on once the packet is complete (below)
-                const uint32_t told_sets = phase_comp_state >> 16;
+                const uint32_t told_sets = conn_first ? 0u : phase_comp_state >> 16;
                 phase_comp_state &= 0xFFu;
                 uint32_t frequency_change_counter = EndianUtils::read_be32(buffer.data(), offset + 20);
                 uint32_t current_group_index = EndianUtils::read_be32(buffer.data(), offset + 24);
@@ -484,6 +489,7 @@ void DataReceiver::data_receiver_thread() {
                 static uint64_t packet_seq = 0;
                 packet_seq += told_sets;
                 packet_seq++;
+                conn_first = false;
                 // (sweep mode: every hop's flush is a hole - nothing here decimates, the
                 // sweep engine watches the round counter instead)
                 if (told_sets && hmode != 3) {
@@ -576,7 +582,7 @@ void DataReceiver::data_receiver_thread() {
                         rg[ch] = EndianUtils::read_le_float(buffer.data(), offset + 32 + ch * 8 + 4);
                     }
                     aicap::on_packet(buffer.data() + offset + header_size, std::min<uint32_t>(channels, MAX_CHANNELS), samples,
-                                     noise_source != 0, is_retuning, rf, rg);
+                                     noise_source != 0, is_retuning, rf, rg, hmode != 3 ? told_sets : 0u);
                 }
 
                 // Signal ID (sigclass_service.hpp): one channel's bytes into
@@ -796,22 +802,24 @@ void DataReceiver::decimation_processor_thread() {
     while (running) {
         RawDataPacket raw_packet;
 
-        if (!raw_data_buffer.try_pop_packet(raw_packet, milliseconds(100))) {
+        // (the packets the buffer dropped before this one: handed back with it, under its lock - a
+        // drop after the pop belongs after this packet)
+        uint64_t dropped_before = 0;
+        if (!raw_data_buffer.try_pop_packet(raw_packet, milliseconds(100), &dropped_before)) {
             if (raw_data_buffer.is_shutdown()) {
                 break;
             }
             continue;
         }
 
-        // what heimdall told missing before this packet: lost upstream, whether
-        // or not this packet is used (a stale one below is lost on top)
-        lost_raw += raw_packet.upstream_lost;
+        // what heimdall told missing before this packet, and the packets dropped before it here:
+        // lost, whether or not this packet is used (a stale one below is lost on top)
+        lost_raw += dropped_before + raw_packet.upstream_lost;
         if (raw_packet.is_stale(milliseconds(1500))) {
             global_stats.increment_errors(thread_idx);
             lost_raw += raw_packet.samples_per_channel;
             continue;
         }
-        lost_raw += raw_data_buffer.take_samples_dropped();
 
         // Update scanner with phase calibration status from server
         // This allows scanner to avoid checking for signal loss during calibration.
@@ -930,10 +938,15 @@ void DataReceiver::decimation_processor_thread() {
             // thread may move the VFO meanwhile), so every channel mixes and
             // filters - and is labelled - with the same ones.
             const size_t num_vfos = active_decimators.size();
-            // (the packets lost before this one: positions as the input's - DigitalDecoder sees the
-            // jump and tells a kp::Info::gaps plugin; talker DoA, MUSIC's frame positions and the
-            // recorder's pos-based checks start over at a jump as at any other)
-            for (const auto& inst : active_decimators) inst->advance_over_lost(lost_raw, inst->decimator->getDecimationFactor());
+            // (the packets lost before this one: positions as the input's - the VFO's DigitalDecoder
+            // is told the count (note_lost) and tells a kp::Info::gaps plugin; talker DoA, MUSIC's
+            // frame positions and the recorder's pos-based checks start over at a jump as at any other)
+            for (const auto& inst : active_decimators) {
+                const uint64_t adv = inst->advance_over_lost(lost_raw, inst->decimator->getDecimationFactor());
+                // its digital decoder hears it with its next block (a kp::Info::gaps plugin: W_GAP)
+                if (adv && inst->digital_mode.load(std::memory_order_relaxed) != 0)
+                    if (auto dd = inst->getDigital()) dd->note_lost(adv);
+            }
             lost_raw = 0;
             vector<SharedDecimator::VfoBlock> vfo_blocks(num_vfos);
             vector<DecimatorManager::ProcessResult> results(num_vfos);
@@ -1555,6 +1568,10 @@ void DataReceiver::decimation_processor_thread() {
                 }
             }
 
+        } else {
+            // nothing decimated: no stream position moves and nobody reads one - a loss now is
+            // no gap for anyone when decimation starts again (minutes later it would be a jump)
+            lost_raw = 0;
         }
 
         // FFT Processing

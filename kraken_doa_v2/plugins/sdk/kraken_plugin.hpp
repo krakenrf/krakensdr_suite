@@ -557,9 +557,11 @@ public:
     // monitor) ignores them. Always false offline and in an older host
     virtual bool calibrating() const { return false; }
     // true when the input arrives in real time - the live host, kraken_doa's debug playback, the
-    // offline host's --realtime / --cpu-pace; false for a file read as fast as the plugin takes it:
+    // offline host's --realtime / --cpu-pace; false for a file read as fast as the plugin takes it
+    // (the offline host without those, kraken_doa's offline engine - digi_test - wire REALTIME 0):
     // there is nothing to keep up with, and a plugin that sheds work under CPU load (the gnss
-    // plugin's governor) stays off - an offline result must not depend on what else the machine runs
+    // plugin's governor) stays off - an offline result must not depend on what else the machine
+    // runs. True in an older host
     virtual bool realtime() const { return true; }
     // The rate process() / process_multi() get (Hz): Info::sample_rate, or
     // the VFO's rate for a plugin that declares 0 - known from the
@@ -756,11 +758,14 @@ public:
     // Drop all state (VFO retuned / decoder restarted)
     virtual void reset() {}
     // Info::gaps plugins: n samples (per antenna, at Info::sample_rate) were dropped between the
-    // last block and the next one - the host's pipe to the plugin was full. Called before the
-    // first block after the cut; several cuts in a row may come as one count, or as calls one
-    // after another with no block between them (add them up). host.time() doesn't count them
-    // (it is the input processed). Not covered: samples lost before the host had them (8091
-    // packets heimdall dropped for a slow client carry no sequence number)
+    // last block and the next one - the host's pipe to the plugin was full, its queue dropped a
+    // block, kraken_doa dropped packets before the decimation, or heimdall told sets missing
+    // (8091 phase_state bits 16-31: its conversion fell behind, a flush, a slow connection).
+    // Called before the first block after the cut; several cuts in a row may come as one count,
+    // or as calls one after another with no block between them (add them up). host.time()
+    // doesn't count them (it is the input processed). Not covered: a heimdall before 2026-12-16
+    // (it tells nothing), the packets kraken_doa skips while heimdall retunes, the part of a
+    // heimdall L1 flush that never became a set
     virtual void gap(uint64_t n) { (void)n; }
     // An option: "verbose" = "0"|"1", or one of Info::options ("" = default)
     virtual void option(const std::string& key, const std::string& value) { (void)key; (void)value; }
@@ -834,10 +839,14 @@ constexpr uint32_t SECRETS = 10;
 constexpr uint32_t CAL = 11;
 // uint64 n: the samples (per antenna, at the plugin's input rate) the host dropped before the
 // next SAMPLES / SAMPLES_MC block (Decoder::gap). Sent only to a plugin whose --info says
-// "gaps":true; SAMPLES_ARRAY keeps its own gap flag. Taken host -> plugin numbers: 1-12
-// (SAMPLES 1 .. RF 7, SAMPLES_MC 8, SAMPLES_ARRAY 9, SECRETS 10, CAL 11, GAP 12); 13-15 free;
-// plugin -> host from 16
+// "gaps":true; SAMPLES_ARRAY keeps its own gap flag. Taken host -> plugin numbers: 1-13
+// (SAMPLES 1 .. RF 7, SAMPLES_MC 8, SAMPLES_ARRAY 9, SECRETS 10, CAL 11, GAP 12, REALTIME 13);
+// 14-15 free; plugin -> host from 16
 constexpr uint32_t GAP = 12;
+// 1 byte 0 / 1: the samples arrive in real time (Host::realtime). A host that feeds them as fast
+// as the plugin reads (kraken_doa's offline engine, digi_test) sends 0 after the start; the live
+// host sends nothing (no message = 1). Plugins of an older SDK ignore it
+constexpr uint32_t REALTIME = 13;
 // plugin -> kraken_doa
 constexpr uint32_t FACT = 16;          // key '\0' value ("" value = remove)
 constexpr uint32_t EVENT = 17;         // float32 dedup_s, text

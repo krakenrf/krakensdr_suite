@@ -654,6 +654,7 @@ public:
     double time() const override { return array_t_ >= 0 ? array_t_ : samples_ / rate_; }
     double sample_rate() const override { return rate_; }
     bool calibrating() const override { return cal_; }
+    bool realtime() const override { return realtime_; }
     void log(const std::string& t) override { std::cerr << t << std::endl; }
     void spatial(const kp::Spatial& sp) override {
         if (sp.id.empty() || sp.m < 1 || sp.m > 8 || sp.cov.size() != static_cast<size_t>(sp.m * sp.m)) return;
@@ -971,6 +972,7 @@ public:
     bool verbose_ = false, voice_wanted_ = false, raw_wanted_ = false;
     double kept_s_ = 0;        // the stream kraken_doa keeps for the packets (OPTION stream_kept; 0 = the default)
     bool cal_ = false;         // wire CAL: calibration noise
+    bool realtime_ = true;     // wire REALTIME (an older host never sends it: live)
     int audio_channel_ = -1;   // last AUDIO_CHANNEL sent
     bool have_station_ = false;
     double st_lat_ = 0, st_lon_ = 0;
@@ -1183,6 +1185,9 @@ int serve(int argc, char** argv) {
                     break;
                 case kp::wire::CAL:
                     host.cal_ = !buf.empty() && buf[0];
+                    break;
+                case kp::wire::REALTIME:
+                    host.realtime_ = buf.empty() || buf[0];
                     break;
                 case kp::wire::GAP:
                     if (buf.size() == 8) {
@@ -3085,8 +3090,8 @@ int test_file(int argc, char** argv) {
 
     printf("\n=== %s summary ===\n", info.name);
     if (realtime > 0)
-        printf(cpu_pace ? "cpu-pace x%.2f: %.3f s of input dropped" : "realtime x%.2f: %.3f s of input dropped (the plugin behind more than the pipe's 1 s), the plugin's lag at most %.2f s\n",
-               realtime, static_cast<double>(rt_dropped) / prate, rt_max_lag);
+        printf("%s x%.2f: %.3f s of input dropped (the plugin behind more than the pipe's 1 s), the plugin's lag at most %.2f s\n",
+               cpu_pace ? "cpu-pace" : "realtime", realtime, static_cast<double>(rt_dropped) / prate, rt_max_lag);
     if (!cals.empty()) printf("cal: %zu spans flagged as calibration noise, %.3f s\n", cals.size(), static_cast<double>(cal_total) / prate);
     if (!cuts.empty())
         printf("gaps: %zu cuts, %.3f s of input cut; told the plugin (Info::gaps): %.3f s\n", cut_i, static_cast<double>(cut_total) / prate,

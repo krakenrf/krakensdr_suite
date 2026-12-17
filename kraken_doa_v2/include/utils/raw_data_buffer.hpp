@@ -91,12 +91,12 @@ public:
     // Producer interface - non-blocking with automatic cleanup
     bool push_packet(RawDataPacket&& packet);
 
-    // Consumer interface - waits up to timeout for a packet
-    bool try_pop_packet(RawDataPacket& packet, std::chrono::milliseconds timeout = std::chrono::milliseconds(100));
-    
-    // the samples per channel the dropped packets held since the last call (the decimation
-    // thread: VFO stream positions advance over them - a plugin told of gaps sees the jump)
-    uint64_t take_samples_dropped() { return samples_dropped.exchange(0); }
+    // Consumer interface - waits up to timeout for a packet. dropped_before (if given): the
+    // samples per channel the packets dropped since the last pop held - all of them before this
+    // packet (taken under the queue's lock: a drop after the pop is counted with the next one).
+    // The decimation thread: VFO stream positions advance over them, a plugin told of gaps hears it
+    bool try_pop_packet(RawDataPacket& packet, std::chrono::milliseconds timeout = std::chrono::milliseconds(100),
+                        uint64_t* dropped_before = nullptr);
     // the data receiver: heimdall told `sets` missing (counted for the stats only)
     void note_upstream_dropped(uint64_t sets) { sets_dropped_upstream.fetch_add(sets, std::memory_order_relaxed); }
 

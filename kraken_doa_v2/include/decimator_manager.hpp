@@ -86,11 +86,13 @@ public:
         // the packets dropped before the decimation (raw_data_buffer full / stale) held `raw`
         // samples per channel: the stream position advances over what they would have given, so it
         // stays the input's - a gap for whoever reads positions (a kp::Info::gaps plugin is told)
-        void advance_over_lost(uint64_t raw, int decimation) {
-            if (raw == 0 || decimation <= 0) return;
+        // (returns the advance: decimated samples)
+        uint64_t advance_over_lost(uint64_t raw, int decimation) {
+            if (raw == 0 || decimation <= 0) return 0;
             const uint64_t d = static_cast<uint64_t>(decimation), t = lost_rem + raw;
             stream_pos.fetch_add(t / d, std::memory_order_relaxed);
             lost_rem = t % d;
+            return t / d;
         }
         // DoA per talker (talker_doa.hpp): this VFO's MUSIC frames (frame tap)
         // cut by its digital decoder's talker spans. Never replaced.
