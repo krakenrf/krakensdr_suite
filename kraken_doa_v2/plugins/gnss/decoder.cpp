@@ -144,6 +144,7 @@ public:
         fix_on_map_ = false;
         rx_.reset();
         mon_.reset();
+        srch_t0_ = now();
         // (the input position starts again: so does the lateness's baseline)
         late_bins_.clear();
         late_s_ = 0;
@@ -563,6 +564,7 @@ private:
     bool gov_fast_ = false, gov_fast_second_ = false;
     double gov_fast_scale_ = 1;
     double last_trk_t_ = -1e9;   // (a channel tracked last - no_fix_why)
+    double srch_t0_ = -1;        // (the searches' start: the first pass, a band change - no_fix_why)
     static constexpr double NO_SAT_S = 30;
     double gov_l_now_ = 0, gov_l_prev_ = 0;   // (the last two windows' loads: a starved cut's measure)
     // the RECOVERY after a starved cut: given back one step at a time, each held GOV_REC_HOLD_S
@@ -766,48 +768,79 @@ private:
         for (size_t i = 0; i < r.size(); i++) s += (i ? ", " : "") + r[i];
         return s + ")";
     }
-    // the CPU row: the load and what the governor holds back, steady - the numbers move only by
-    // CPU_ROW_STEP (the load) / 10 points (the searches) or with a change of what is shed
-    // (10 % steps with hysteresis - a step shown once the load is 8 points past it -; a new STAGE -
+    // the CPU row: the load and what the governor holds back, steady - the load moves only in
+    // 10 % steps, the searches' share is the governor's own (25 %, not "30 %")
+    // (the load's 10 % steps with hysteresis - a step shown once the load is 8 points past it -; a new STAGE -
     // full / searches cut / stopped, what is shed - shown at once, the numbers within one at most
     // every CPU_ROW_HOLD_S: the Pi's row changed 371 times in 20 minutes. Until 4c7336a1 a new text
     // waited until it had held CPU_ROW_HOLD_S unchanged, and under starvation - the load 85-103 %,
     // the searches 0 / 10 / 20 % - none ever did: the row said "about 50 % - the full receiver" for
-    // 180 s of cuts to 5 slots)
-    int cpu_row_load_ = -1, cpu_row_scale_ = -1;
-    std::string cpu_row_shown_, cpu_row_stage_;
-    double cpu_row_t_ = 0;
+    // 180 s of cuts to 5 slots). A stage that comes and goes - a spike's shed every window, given
+    // back the next - would flicker so: the row changed 1-3 times a second on the Pi's L5 at 10-30 %
+    // load. A deeper stage (anything more shed) shows at once, a lighter one once it has held
+    // CPU_ROW_HOLD_S)
+    int cpu_row_load_ = -1;
+    std::string cpu_row_shown_, cpu_row_stage_, cpu_row_pend_;
+    double cpu_row_t_ = 0, cpu_row_pend_t_ = 0;
+    struct RowStage {
+        int lvl = 0, slots = 0;   // (searches: 0 full, 1 cut, 2 stopped; the slots in use)
+        bool sec = false, prot = false;
+    } cpu_row_sh_;
     static constexpr double CPU_ROW_HOLD_S = 5;
     static int step10(double v, int shown) {
         const double p = 100 * v;
         if (shown >= 0 && std::fabs(p - shown) < 8) return shown;
         return static_cast<int>(std::lround(p / 10)) * 10;
     }
+    // the band's second signals (not ranging, not SBAS: L1C / L1S on L1), by their tags - "" on a band
+    // with none (L5, G1: the Pi's L5 row said "second signals (L1C / L1S) not tracked")
+    std::string second_names() const {
+        std::string n;
+        for (gnss::Sig sg : rx_.signals()) {
+            const gnss::SigDef& d = gnss::sig_def(sg);
+            if (d.in_pvt || d.sys == gnss::Sys::SBAS) continue;
+            const std::string tg = d.tag;
+            if (("/ " + n + " /").find("/ " + tg + " /") == std::string::npos) n += (n.empty() ? "" : " / ") + tg;
+        }
+        return n;
+    }
     std::string cpu_fact() {
         if (!gov_on_ || !host.realtime() || gov_load_ < 0) return "";
         std::string rest;
         // (kept off by a ceiling - came back and were shed again -: the machine's state, said as one -
         // the Pi at cpu Normal never tracked an L1C pair in 20 minutes, it read as a side effect)
-        if (rx_.shed_second && gov_ceil_second_) rest += fmt("; second signals (L1C / L1S) off: this machine can't hold them (tried again every %.0f min)", GOV_RETRY_S / 60);
-        else if (rx_.shed_second) rest += "; second signals (L1C / L1S) not tracked";
+        const std::string sn = second_names();
+        const bool sec = rx_.shed_second && !sn.empty();
+        if (sec && gov_ceil_second_) rest += "; second signals (" + sn + fmt(") off: this machine can't hold them (tried again every %.0f min)", GOV_RETRY_S / 60);
+        else if (sec) rest += "; second signals (" + sn + ") not tracked";
         if (rx_.max_ch < gov_ch_) rest += "; " + std::to_string(rx_.max_ch) + " of " + std::to_string(gov_ch_) + " slots";
         if (rx_.prot_slow > 1) rest += "; protection checks slowed (the Spoofing check row)";
         const int ld = step10(gov_load_, cpu_row_load_);
         // (a fast stop - the searches held for the rest of one window - is no stage: the scale it keeps)
         const double scale = gov_fast_ ? gov_fast_scale_ : gov_scale_;
-        const int sc = scale >= 1 ? 100 : step10(scale, cpu_row_scale_ >= 100 ? -1 : cpu_row_scale_);
+        // (the share the governor holds, not 10 % steps: its 25 % read "at 30 %" on the Pi)
+        const int sc = scale >= 1 ? 100 : std::min(99, static_cast<int>(std::lround(100 * scale)));
         std::string s = fmt("about %.0f %% of real time", static_cast<double>(ld));
         if (sc < 100 || !rest.empty()) s += sc < 100 ? fmt("; searches for new satellites at %.0f %%", static_cast<double>(sc)) : std::string("; searches in full");
         else s += " - the full receiver";
         s += rest;
         const double t = now();
         const std::string stage = (sc >= 100 ? "full" : sc <= 0 ? "stopped" : "cut") + rest;
-        if (cpu_row_shown_.empty() || stage != cpu_row_stage_ || (s != cpu_row_shown_ && t - cpu_row_t_ >= CPU_ROW_HOLD_S)) {
+        RowStage rs;
+        rs.lvl = sc >= 100 ? 0 : sc > 0 ? 1 : 2;
+        rs.slots = std::min(rx_.max_ch, gov_ch_);
+        rs.sec = sec;
+        rs.prot = rx_.prot_slow > 1;
+        const RowStage& sh = cpu_row_sh_;
+        const bool deeper = rs.lvl > sh.lvl || rs.slots < sh.slots || (rs.sec && !sh.sec) || (rs.prot && !sh.prot);
+        if (stage != cpu_row_pend_) cpu_row_pend_ = stage, cpu_row_pend_t_ = t;
+        const bool new_stage = stage != cpu_row_stage_ && (deeper || t - cpu_row_pend_t_ >= CPU_ROW_HOLD_S);
+        if (cpu_row_shown_.empty() || new_stage || (stage == cpu_row_stage_ && s != cpu_row_shown_ && t - cpu_row_t_ >= CPU_ROW_HOLD_S)) {
             cpu_row_shown_ = s;
             cpu_row_stage_ = stage;
+            cpu_row_sh_ = rs;
             cpu_row_t_ = t;
             cpu_row_load_ = ld;
-            cpu_row_scale_ = sc;
         }
         return cpu_row_shown_;
     }
@@ -1252,10 +1285,10 @@ private:
             // ceiling - the Pi's L1C came and went every 15-75 s, a search and a pull-in each)
             auto relapse = [&](int kind) { return gov_give_kind_ == kind && t - gov_give_t_ < GOV_RELAPSE_S; };
             auto shed2 = [&]() {
-                if (relapse(GIVE_SECOND) && !gov_ceil_second_) {
+                if (relapse(GIVE_SECOND) && !gov_ceil_second_ && !second_names().empty()) {   // (none on this band: nothing came back)
                     gov_ceil_second_ = true;
                     gov_ceil_t_ = t;
-                    host.log("CPU: the second signals (L1C / L1S) came back and were shed again - kept off here (retried in 10 min)");
+                    host.log("CPU: the second signals (" + second_names() + ") came back and were shed again - kept off here (retried in 10 min)");
                 }
                 rx_.shed_second = true;
             };
@@ -1402,9 +1435,12 @@ private:
         rx_.prot_slow = rx_.shed_audit ? PROT_SLOW : 1.0;   // (shed_second: the L1C / L1S slots alone - ranging surplus)
         rx_.cpu_tight = gov_scale_ < 1 || chn < gov_ch_ || rx_.shed_second || rx_.shed_audit;
         // (said when the level changes: the debug log; the event log once shedding starts / ends)
-        const std::string lv = gov_scale_ >= 1 && !rx_.shed_second && !rx_.shed_audit && chn >= gov_ch_
+        // (the second signals named only on a band that has them)
+        const std::string sn = second_names();
+        const bool sec = rx_.shed_second && !sn.empty();
+        const std::string lv = gov_scale_ >= 1 && !sec && !rx_.shed_audit && chn >= gov_ch_
                                    ? ""
-                                   : fmt("searches %.0f %%", 100 * gov_scale_) + (rx_.shed_second ? ", no L1C / L1S" : "") +
+                                   : fmt("searches %.0f %%", 100 * gov_scale_) + (sec ? ", no " + sn : std::string()) +
                                          (rx_.shed_audit ? ", spoofing checks x1/4" : "") + (chn < gov_ch_ ? fmt(", %.0f slots", chn) : "");
         // (the searches' share moves often - ~10 times a minute at a Pi's pace: the debug log only
         // when the STAGE changes - what is shed besides the searches -; the field counted 87 lines
@@ -1538,6 +1574,7 @@ private:
         rx_.seconds.clear();
         if (now() - last_pvt_ >= 1.0) {
             last_pvt_ = now();
+            if (srch_t0_ < 0) srch_t0_ = now();
             for (const auto& c : rx_.ch)
                 if (c.st != gnss::ChState::IDLE) last_trk_t_ = now();
             const auto p0 = std::chrono::steady_clock::now();
@@ -2207,6 +2244,10 @@ private:
             else if (c.cn0 < 28) weak++;
             else use++;
         }
+        // (nothing tracked since the searches started - a cold start, a band change - and they have run
+        // under NO_SAT_S: no antenna's text yet - the Pi's L1 said "no satellite (an active GNSS antenna
+        // on the bias tee?)" 0-4 s after a band change, its first satellites at 6 s)
+        if (trk == 0 && last_trk_t_ < srch_t0_ && now() - srch_t0_ < NO_SAT_S) return "none yet: searching for satellites";
         if (trk == 0 && (now() - last_trk_t_ < NO_SAT_S || rx_.gov_trim || rx_.gap_within(NO_SAT_S))) {
             // (the antenna's text only when the INPUT shows no satellite - searches that ran for
             // NO_SAT_S and found nothing -, not with satellites a moment ago: the Pi's Fix row said
@@ -2216,7 +2257,10 @@ private:
             // growing -, never for its cuts alone: a told gap - a retune's, heimdall's, kraken_doa's - cuts
             // the searches at once, and the Pi's Fix row flapped to "the CPU can't keep up" for 30 s after a
             // band switch at "CPU 9 %")
-            const bool short_cpu = gov_load_ > GOV_HIGH || (gov_backlog_ > GOV_LAG_S && gov_slope_ > 0);
+            // (the backlog counts only overflowing GOV_OVF_N windows in a row: an offline run after a
+            // band change read 0 / 0.27 s window by window - one over GOV_LAG_S and growing, the next
+            // at 0 - and named the CPU at "CPU 6 %")
+            const bool short_cpu = gov_load_ > GOV_HIGH || gov_ovf_n_ >= GOV_OVF_N;
             if ((rx_.gov_trim || gov_scale_ < 1) && short_cpu) return "none: no satellite tracked now - the CPU can't keep up (the CPU row): locking again";
             return "none: no satellite tracked now - locking again";
         }
