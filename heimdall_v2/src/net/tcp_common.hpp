@@ -22,6 +22,10 @@ struct TcpClient {
     uint64_t untold_sets = 0;  // data server: sets this client has missed (dropped
                                // upstream or skipped while it was behind) not yet
                                // told in a header - goes out with its next packet
+    bool sent_any = false;     // data server: a packet of ours started going out to
+                               // it - before that nothing is missing for it: its
+                               // first packet tells 0 (a hole from before it
+                               // connected is no gap in ITS stream)
 
     TcpClient(int s);
     ~TcpClient();

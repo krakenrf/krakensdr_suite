@@ -67,6 +67,12 @@ number of whole sets (of this packet's `samples_per_channel`) that this
 connection did not get immediately before this packet, saturating at
 `0xFFFF`; 0 in every other packet (and always 0 from an older heimdall).
 A hole is told exactly once, in the first packet the client gets after it.
+A connection's first packet tells 0 (nothing was missing from a stream that
+had not begun; the heimdall build of 2026-12-16 could tell a hole from before
+the connection there - a client ignores the count on its first packet, as
+kraken_doa does). From a heimdall before 2026-12-16 the bits are always 0: a
+client does nothing with them, on the first packet or any other (it cannot
+know of that heimdall's drops).
 It counts:
 - sets heimdall dropped at its L2-raw cap (the conversion worker fell
   behind: the computer can't keep up - also in the 8092 status as

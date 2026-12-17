@@ -344,13 +344,17 @@ void TcpDataServer::broadcast_data(const std::vector<ComplexBuffer>& channel_dat
             }
         }
 
-        tell_gap(client->untold_sets + dropped_before);
+        // a client that has had nothing yet misses nothing: its first packet tells 0 (the
+        // hole before it - dropped_before, packets skipped before its first byte - happened
+        // before its stream began)
+        tell_gap(client->sent_any ? client->untold_sets + dropped_before : 0);
         ssize_t n = send_some(*client, packet.data(), packet.size());
         if (n < 0) continue;
         if (n == 0) {
             dropped_since_warn++;  // nothing of it went out: drop it whole
-            client->untold_sets += dropped_before + 1;
+            if (client->sent_any) client->untold_sets += dropped_before + 1;
         } else {
+            client->sent_any = true;
             client->untold_sets = 0;
         }
         if (n > 0 && static_cast<size_t>(n) < packet.size()) {
