@@ -513,6 +513,9 @@ private:
             if (!clean || !is_callsign(w.text)) return;
             auto it = c.calls.find(w.text);
             if (it == c.calls.end() || ta - it->second > CALL_MEMORY_S || c.ardf) return;
+            // (one transmission, one sighting - as below: a cut word the
+            // second look made confirms nothing its own span confirmed)
+            if (read_again(c, w.text, ta, te, sl_.relooked(r.chan, w.a))) return;
             if (c.id != w.text) set_id(c, w.text, false, c.ids_tx == 0 ? c.tx_t0 : ta);
             if (c.id != w.text) return;
             c.calls[w.text] = te;
@@ -582,21 +585,8 @@ private:
         }
         // a callsign (also "DE <call>" - the word itself)
         if (!is_callsign(w.text)) return;
-        // one transmission, one sighting: a reading the second look made (its
-        // start moved back over marks the stream read as another word) that
-        // overlaps the last counted sighting of the same name on this channel
-        // - or one the second look made overlapped by the next - is that
-        // transmission's ID read twice, not a second sighting (5 WPM id, tune,
-        // id: "K1ABC" 65.5 - 78.3 s and a replay's "TABCT" 71.9 - 79.9 s, its
-        // head recovered, must not confirm "K1ABC" by itself)
-        const bool relook = sl_.relooked(r.chan, w.a);
-        if (auto it = c.seen.find(w.text); it != c.seen.end() && (relook || it->second.relook) && ta < it->second.te && te > it->second.ta) {
-            if (debug_) host.log(fmt("[%8.3f] ", ta) + fmt("ch%.0f ", c.chan) + w.text + " read again in the same span: not another sighting");
-            return;
-        }
-        c.seen[w.text] = {ta, te, relook};
-        if (c.seen.size() > 64)
-            for (auto h = c.seen.begin(); h != c.seen.end();) h = ta - h->second.te > CALL_MEMORY_S ? c.seen.erase(h) : std::next(h);
+        // one transmission, one sighting (read_again)
+        if (read_again(c, w.text, ta, te, sl_.relooked(r.chan, w.a))) return;
         const int n = ++c.words_tx[w.text];
         c.calls[w.text] = te;
         Sighting& sg = heard_[w.text];
@@ -779,6 +769,26 @@ private:
         if (sure) return r;
         if (debug_) host.log(fmt("[%8.3f] seg_from: provisional", host.time()) + fmt(" from %.3f", std::max(r, word_a)) + fmt(" (word %.3f", word_a) + fmt(", segment %.3f)", a));
         return std::max(r, word_a);
+    }
+
+    // one transmission, one sighting: a reading the second look made (its
+    // start moved back over marks the stream read as another word) that
+    // overlaps the last counted sighting of the same name on this channel -
+    // or one the second look made overlapped by the next - is that
+    // transmission's ID read twice, not a second sighting (5 WPM id, tune,
+    // id: "K1ABC" 65.5 - 78.3 s and a replay's "TABCT" 71.9 - 79.9 s, its head
+    // recovered, must not confirm "K1ABC" by itself). True: read again, drop
+    // it; else the sighting is recorded. Cut words too (they confirm a name
+    // heard before on the channel)
+    bool read_again(ChanState& c, const std::string& id, double ta, double te, bool relook) {
+        if (auto it = c.seen.find(id); it != c.seen.end() && (relook || it->second.relook) && ta < it->second.te && te > it->second.ta) {
+            if (debug_) host.log(fmt("[%8.3f] ", ta) + fmt("ch%.0f ", c.chan) + id + " read again in the same span: not another sighting");
+            return true;
+        }
+        c.seen[id] = {ta, te, relook};
+        if (c.seen.size() > 64)
+            for (auto h = c.seen.begin(); h != c.seen.end();) h = ta - h->second.te > CALL_MEMORY_S ? c.seen.erase(h) : std::next(h);
+        return false;
     }
 
     // c's transmitter confirmed by a word [ta, te]: its marks (A1A / A2A), or
