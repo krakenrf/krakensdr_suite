@@ -219,14 +219,15 @@ function cmpCpp(recs, lab) {
   fs.rmSync(tmp, {recursive: true, force: true});
 }
 // ---- 5. the record gate: JS vs C++, every configuration, on one stream of frames + the sampler's polls
-function gateEvents(lat0 = -36.95, lon0 = 174.88, course0 = 60) {
+// (continuous: the signal never pauses, the frames in time order - the vehicle still changes speed and course)
+function gateEvents(lat0 = -36.95, lon0 = 174.88, course0 = 60, continuous = false) {
   const ev = [];
   let [lat, lon] = [lat0, lon0], course = course0, t = 1729000000000, on = true, until = t + 20000;
   let v = 12;
   for (let i = 0; i < 9000; i++) {
     t += 10 * (12 + Math.floor(23 * rnd()));   // frames 3-8 / s (on 10 ms: some at a window's end exactly)
     if (t > until) {   // the signal: on 0.3-30 s, off 1-40 s; the vehicle: stops now and then
-      on = !on;
+      on = continuous || !on;
       until = t + (on ? 300 + 29700 * rnd() : 1000 + 39000 * rnd());
       if (on) { v = rnd() < 0.3 ? 0 : 2 + 25 * rnd(); course = (course + 120 * rnd() - 60 + 360) % 360; }
       continue;
@@ -241,6 +242,7 @@ function gateEvents(lat0 = -36.95, lon0 = 174.88, course0 = 60) {
     ev.push({kind: 0, t, lat, lon, R: i > 3000 ? 300 + 4000 * rnd() : 0, conf: rnd(), p: T.rdfBearingLobe(b, 2 + 6 * rnd())});
     if (rnd() < 0.5) ev.push({kind: 1, t: t - 1300});   // (the sampler: tick - FRAME_LAG - the lateness bound)
   }
+  if (continuous) return ev;
   // a quiet spell with polls only: the open window closes on time
   for (let k = 1; k <= 600; k++) ev.push({kind: 1, t: t + 100 * k - 1300});
   // some frames come late, out of order (a talker's: up to ~10 s) - the late / closed-period rules
@@ -310,13 +312,13 @@ function cmpGate2(ev, mode, m, s, minFrames, flushes) {
   }
   fs.writeFileSync(path.join(tmp, 'ev.bin'), Buffer.concat(parts));
   const cout = execFileSync(path.resolve(cpp), ['--gate2', path.join(tmp, 'ev.bin'), tmp, mode, String(m), String(s), String(minFrames)]).toString().trim().split(' ').map(Number);
-  const cb = fs.readFileSync(path.join(tmp, 'gate.bin')), rl = 4 + 24 + 4 + 4 + 4 + 1 + 24 + 720 * 4, cr = [];
+  const cb = fs.readFileSync(path.join(tmp, 'gate.bin')), rl = 4 + 24 + 4 + 4 + 4 + 1 + 1 + 24 + 720 * 4, cr = [];
   for (let q = 0; q + rl <= cb.length; q += rl) {
     const p = new Float32Array(720);
-    for (let k = 0; k < 720; k++) p[k] = cb.readFloatLE(q + 65 + 4 * k);
+    for (let k = 0; k < 720; k++) p[k] = cb.readFloatLE(q + 66 + 4 * k);
     cr.push({i: cb.readUInt32LE(q), t: cb.readDoubleLE(q + 4), lat: cb.readDoubleLE(q + 12), lon: cb.readDoubleLE(q + 20), conf: cb.readFloatLE(q + 28),
-             frames: cb.readInt32LE(q + 32), allFrames: cb.readInt32LE(q + 36), lobe: !!cb.readUInt8(q + 40),
-             aux: [cb.readDoubleLE(q + 41), cb.readDoubleLE(q + 49), cb.readDoubleLE(q + 57)], p});
+             frames: cb.readInt32LE(q + 32), allFrames: cb.readInt32LE(q + 36), lobe: !!cb.readUInt8(q + 40), map: !!cb.readUInt8(q + 41),
+             aux: [cb.readDoubleLE(q + 42), cb.readDoubleLE(q + 50), cb.readDoubleLE(q + 58)], p});
   }
   const g = new T.RdfGate({mode, m, s, minFrames, keep: true, auxN: 3});
   const jr = [];
@@ -324,12 +326,14 @@ function cmpGate2(ev, mode, m, s, minFrames, flushes) {
     const r = e.kind === 1 ? g.poll(e.t) : e.kind === 2 ? g.flush() : g.add(e.t, e.lat, e.lon, e.p ? Float32Array.from(e.p) : null, Math.fround(e.conf), e.R, e.aux);
     if (r) jr.push(Object.assign({i}, r));
   });
-  let bad = 0, dt = 0, dpos = 0, dp = 0, dx = 0, nolobe = 0, nopos = 0;
+  let bad = 0, dt = 0, dpos = 0, dp = 0, dx = 0, nolobe = 0, nopos = 0, maps = 0, offmap = 0;
   const same = (a, c) => (Number.isNaN(a) && Number.isNaN(c)) || Math.abs(a - c) < 1e-9;
   for (let k = 0; k < Math.max(jr.length, cr.length); k++) {
     const a = jr[k], c = cr[k];
-    if (!a || !c || a.i !== c.i || a.frames !== c.frames || a.allFrames !== c.allFrames || a.lobe !== c.lobe) { bad++; continue; }
+    if (!a || !c || a.i !== c.i || a.frames !== c.frames || a.allFrames !== c.allFrames || a.lobe !== c.lobe || a.map !== c.map) { bad++; continue; }
     if (!c.lobe) nolobe++;
+    if (c.map) maps++;
+    else if (c.lobe) offmap++;
     if (Number.isNaN(c.lat)) nopos++;
     dt = Math.max(dt, Math.abs(a.t - c.t));
     if (!same(a.lat, c.lat) || !same(a.lon, c.lon)) dpos = Infinity;
@@ -337,11 +341,51 @@ function cmpGate2(ev, mode, m, s, minFrames, flushes) {
     for (let q = 0; q < 3; q++) dx = Math.max(dx, Math.abs(a.aux[q] - c.aux[q]) / Math.max(1, Math.abs(c.aux[q])));
     for (let q = 0; q < 720; q++) dp = Math.max(dp, Math.abs(a.p[q] - c.p[q]) / Math.max(c.p[q], 1e-30));
   }
-  check(!bad && jr.length > 10 && dt < 1 && dpos < 1e-9 && dp < 1e-4 && dx < 1e-12 && nolobe > 0 && (mode !== 'time' || nopos > 0) && g.late === cout[1] && g.far === cout[2],
+  check(!bad && jr.length > 10 && dt < 1 && dpos < 1e-9 && dp < 1e-4 && dx < 1e-12 && nolobe > 0 && maps > 0 && offmap > 0 && (mode !== 'time' || nopos > 0) &&
+        g.late === cout[1] && g.far === cout[2],
         `recorder's gate JS vs C++, ${mode}${m ? ' ' + m + ' m' : ' automatic'}${mode === 'time' ? ', ' + s + ' s' : ''}, min ${minFrames}: ${jr.length} / ${cr.length} records ` +
-        `(${nolobe} without a lobe, ${nopos} without a position, ${flushes} flushes), ${bad} differ, times within ${dt.toFixed(3)} ms, positions within ` +
+        `(${maps} bearings of the map, ${offmap} with a lobe off the map, ${nolobe} without a lobe, ${nopos} without a position, ${flushes} flushes), ${bad} differ, times within ${dt.toFixed(3)} ms, positions within ` +
         `${dpos.toExponential(1)} deg, aux within ${dx.toExponential(1)}, lobes within ${(dp * 100).toExponential(1)} %, late ${g.late} / ${cout[1]}`);
   fs.rmSync(tmp, {recursive: true, force: true});
+}
+// G1-G3 (the coordinator's review of A5): a continuous signal - the recorder's gate's bearings of the map are
+// EXACTLY the records of the gate without keep fed with the usable frames only (count, the frame that made each,
+// time, position, conf, frames, lobe: ===); the frames without a lobe (stops, long turns) give rows off the map
+function gateIdentity(mode, m, s, minFrames) {
+  const ev = gateEvents(-36.95, 174.88, 60, true).map(e => Object.assign({}, e));
+  for (let i = 0; i < ev.length; i++) {
+    const e = ev[i];
+    if (e.kind) continue;
+    if (rnd() < 0.3 || i % 1400 >= 1100) e.p = null;
+    e.aux = [rnd(), rnd(), rnd()];
+  }
+  const old = new T.RdfGate({mode, m, s, minFrames}), g = new T.RdfGate({mode, m, s, minFrames, keep: true, auxN: 3});
+  const ro = [], rk = [];
+  let off = 0, offLobe = 0, polls = 0;
+  ev.forEach(e => {
+    if (e.kind) {
+      polls++;
+      const a = old.poll(e.t), b = g.poll(e.t);
+      if (a) ro.push(a);
+      if (b) rk.push(b);
+      return;
+    }
+    if (e.p) { const a = old.add(e.t, e.lat, e.lon, e.p, e.conf, e.R); if (a) ro.push(a); }
+    const b = g.add(e.t, e.lat, e.lon, e.p, e.conf, e.R, e.aux);
+    if (b) rk.push(b);
+  });
+  const mp = rk.filter(r => r.map);
+  for (const r of rk) if (!r.map) { off++; if (r.lobe) offLobe++; }
+  let bad = 0;
+  for (let k = 0; k < Math.max(ro.length, mp.length); k++) {
+    const a = ro[k], b = mp[k];
+    if (!a || !b || a.t !== b.t || a.lat !== b.lat || a.lon !== b.lon || a.conf !== b.conf || a.frames !== b.frames || a.p.some((x, q) => x !== b.p[q])) bad++;
+  }
+  // (time mode, min 1: no lobe window ends short of its frames - only a flush, none here, puts one with a lobe off the map)
+  check(!bad && ro.length > 20 && off > 0 && (offLobe > 0 || mode === 'time' && minFrames < 2),
+        `continuous signal, ${mode}${m ? ' ' + m + ' m' : ' automatic'}${mode === 'time' ? ', ' + s + ' s' : ''}, min ${minFrames}: the recorder's gate's ` +
+        `bearings of the map === the gate on the usable frames: ${mp.length} / ${ro.length} records, ${bad} differ; ${off} rows off the map ` +
+        `(${offLobe} of them with a lobe: a stop / a long turn ended them), ${polls} polls`);
 }
 // the row: lobes (records of the recorder's gate) at 0.1-deg headings -> C++ and JS lobe_to_row, the store's u8, q / m,
 // the CSV's text (u / 255 * smax at 0.01 dB) read back -> the same q / m; the lobe rebuilt alike
@@ -396,7 +440,7 @@ if (cpp) {
   for (let i = 0; i < ev2.length; i++) {
     const e = ev2[i];
     if (e.kind) continue;
-    if (rnd() < 0.3) e.p = null;                               // no usable heading
+    if (rnd() < 0.3 || i % 1400 >= 1100) e.p = null;           // no usable heading (now and then; stretches of ~60 s: a stop, a long turn)
     e.aux = [rnd() * 40, -100 * rnd(), Math.floor(1000 * rnd())];
     if (rnd() < 0.004) { ev2.splice(i + 1, 0, {kind: 2, t: e.t}); flushes++; }   // a Reset / a station change
   }
@@ -406,6 +450,10 @@ if (cpp) {
   cmpGate2(ev2, 'distance', 100, 1, 2, flushes);
   cmpGate2(ev2t, 'time', 0, 1, 2, flushes);
   cmpGate2(ev2t, 'time', 25, 0.3, 1, flushes);
+  gateIdentity('distance', 0, 1, 2);
+  gateIdentity('distance', 100, 1, 2);
+  gateIdentity('time', 0, 1, 2);
+  gateIdentity('time', 25, 0.3, 1);
   cmpRowForm(ev2);
 } else console.log('(the C++ comparison: build tools/rdf_cmp.cpp and pass --cpp ./rdf_cmp)');
 console.log(fail ? `${fail} of ${n} FAILED` : `all ${n} passed`);

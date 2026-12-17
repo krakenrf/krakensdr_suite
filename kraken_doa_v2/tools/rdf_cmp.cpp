@@ -19,7 +19,7 @@
 // (NaN: none), R, f32 conf, u8 has-lobe, [f32 p[720]], f64 aux[3]), 1 = a
 // poll (f64 t), 2 = a flush (f64 t: Gate::flush). gate.bin: per record u32
 // event index, f64 t, lat, lon, f32 conf, i32 frames, i32 all_frames, u8
-// lobe, f64 aux[3], f32 p[720]
+// lobe, u8 map, f64 aux[3], f32 p[720]
 // rdf_cmp --row IN OUT: per record (f64 heading, f32 p[720]) -> f64
 // spec[360] (lobe_to_row), u8 u[360] + f64 smax (the store's quantizer),
 // i32 m, i32 q[360] (row_q_u8), f32 lobe[720] (row_to_lobe)
@@ -122,7 +122,7 @@ static int gate2_cmp(int argc, char** argv) {
         if (!got) continue;
         recs++;
         const double rt = static_cast<double>(r.t_ms);
-        const uint8_t lobe = r.lobe ? 1 : 0;
+        const uint8_t lobe = r.lobe ? 1 : 0, map = r.map ? 1 : 0;
         std::fwrite(&i, 4, 1, o);
         std::fwrite(&rt, 8, 1, o);
         std::fwrite(&r.lat, 8, 1, o);
@@ -131,6 +131,7 @@ static int gate2_cmp(int argc, char** argv) {
         std::fwrite(&r.frames, 4, 1, o);
         std::fwrite(&r.all_frames, 4, 1, o);
         std::fwrite(&lobe, 1, 1, o);
+        std::fwrite(&map, 1, 1, o);
         std::fwrite(r.aux.data(), 8, 3, o);
         std::fwrite(r.p.data(), 4, rdf::BINS, o);
     }

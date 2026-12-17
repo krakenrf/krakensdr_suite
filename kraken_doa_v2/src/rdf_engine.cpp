@@ -169,6 +169,7 @@ void Gate::reset() {
     aux_.assign(static_cast<size_t>(std::max(0, cfg_.aux_n)), 0.0);
     moved_m_ = 0;
     open_ = false;
+    lw_ = false;
 }
 
 void Gate::configure(const GateCfg& c) {
@@ -203,7 +204,8 @@ void Gate::emit(Record* out) {
     out->conf = static_cast<float>(l ? sconf_ / n_l_ : asconf_ / n_);
     out->frames = n_l_;
     out->all_frames = n_;
-    out->lobe = n_l_ >= cfg_.min_frames;
+    out->lobe = n_l_ > 0;
+    out->map = !cfg_.keep || map_;
     // the window's bearing: normalised geometric mean of its frames
     if (l) {
         const double mx = *std::max_element(sum_.begin(), sum_.end());
@@ -252,10 +254,28 @@ void Gate::take(int64_t t_ms, double lat, double lon, const Lobe* p, float conf,
     if (aux)
         for (size_t i = 0; i < aux_.size(); i++) aux_[i] += aux[i];
     n_++;
-    tlast_ = t_ms;
+}
+
+// keep: the open window ends - a record when it holds min_frames frames of any
+// kind; a bearing of the map when `map` and it is a lobe window with
+// min_frames in its lobe
+bool Gate::end(Record* out, bool map) {
+    if (n_ == 0) return false;
+    // (time mode: a lobe window's end bounds every later frame, a no-lobe window's only the frames without a
+    // lobe - the usable frames' timing is never another's)
+    if (cfg_.mode == GateMode::TIME) {
+        int64_t& u = lw_ ? closed_until_ : nl_until_;
+        u = std::max(u, tany_ + 1);
+    }
+    map_ = map && lw_ && n_l_ >= cfg_.min_frames;
+    const bool rec = n_ >= cfg_.min_frames;
+    if (rec) emit(out);
+    else reset();
+    return rec;
 }
 
 bool Gate::flush(Record* out) {
+    if (cfg_.keep) return end(out, false);
     if (n_ == 0) return false;
     if (cfg_.mode == GateMode::TIME) closed_until_ = std::max(closed_until_, tlast_ + 1);
     const bool rec = n_ >= cfg_.min_frames;
@@ -266,13 +286,12 @@ bool Gate::flush(Record* out) {
 
 bool Gate::add(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m, Record* out,
                const double* aux) {
+    if (cfg_.keep && cfg_.mode == GateMode::TIME) return add_time_keep(t_ms, lat, lon, p, conf, est_range_m, out, aux);
+    if (cfg_.keep) return add_keep(t_ms, lat, lon, p, conf, est_range_m, out, aux);
     if (cfg_.mode == GateMode::TIME) return add_time(t_ms, lat, lon, p, conf, est_range_m, out, aux);
     bool rec = false;
-    // a pause: the window's geometry is lost - dropped (keep: ended as a record)
-    if (n_ > 0 && t_ms - tlast_ > cfg_.max_gap_s * 1000) {
-        if (cfg_.keep) rec = flush(out);
-        else reset();
-    }
+    // a pause: the window's geometry is lost - dropped
+    if (n_ > 0 && t_ms - tlast_ > cfg_.max_gap_s * 1000) reset();
     if (n_ == 0) {
         t0_ = t_ms;
         gate_m_ = gate_for(est_range_m);
@@ -284,22 +303,66 @@ bool Gate::add(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, 
         has0_ = true;
     }
     take(t_ms, lat, lon, p, conf, aux, false);
+    tlast_ = t_ms;
     if (pos) moved_m_ = distance_m(lat0_, lon0_, lat, lon);
     // (a window's first frame never closes it: moved 0 - at most one record per frame)
     if (moved_m_ >= gate_m_ && n_ >= cfg_.min_frames) {
         emit(out);
         return true;
     }
-    if (t_ms - t0_ > cfg_.max_window_s * 1000) {   // crawling / circling on the spot
-        if (cfg_.keep) return flush(out) || rec;
-        reset();
+    if (t_ms - t0_ > cfg_.max_window_s * 1000) reset();   // crawling / circling on the spot
+    return rec;
+}
+
+// keep, distance mode (GateCfg::keep: lobe windows = the gate without keep on
+// the usable frames, rule for rule; no-lobe windows between them)
+bool Gate::add_keep(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m, Record* out,
+                    const double* aux) {
+    const bool use = p != nullptr;
+    const double gap = cfg_.max_gap_s * 1000;
+    bool rec = false;
+    if (n_ > 0) {
+        if (lw_ && t_ms - tlast_ > gap) {
+            // no usable frame for max_gap: the lobe window ends (the gate without keep drops it) - a
+            // bearing of the map only after a signal pause (no frame at all for max_gap: a burst ended)
+            rec = end(out, t_ms - tany_ > gap);
+        } else if (!lw_ && (use || t_ms - tlast_ > gap)) {
+            rec = end(out, false);   // a usable frame (or its own pause) ends a no-lobe window
+        } else if (lw_ && !use) {
+            // a frame without a lobe in a lobe window: it only counts
+            take(t_ms, lat, lon, nullptr, conf, aux, false);
+            tany_ = std::max(tany_, t_ms);
+            return false;
+        }
     }
+    if (n_ == 0) {
+        t0_ = t_ms;
+        gate_m_ = gate_for(est_range_m);
+        lw_ = use;
+    }
+    const bool pos = std::isfinite(lat) && std::isfinite(lon);
+    if (!has0_ && pos) {
+        lat0_ = lat;
+        lon0_ = lon;
+        has0_ = true;
+    }
+    take(t_ms, lat, lon, p, conf, aux, false);
+    tlast_ = t_ms;
+    tany_ = std::max(tany_, t_ms);
+    if (pos) moved_m_ = distance_m(lat0_, lon0_, lat, lon);
+    if (moved_m_ >= gate_m_ && (lw_ ? n_l_ : n_) >= cfg_.min_frames) {
+        map_ = lw_;
+        emit(out);
+        return true;
+    }
+    if (t_ms - t0_ > cfg_.max_window_s * 1000) return end(out, false) || rec;   // its age: a row
     return rec;
 }
 
 bool Gate::close_time(Record* out) {
     const bool rec = n_ >= cfg_.min_frames;
-    closed_until_ = end_ms();
+    (cfg_.keep && !lw_ ? nl_until_ : closed_until_) = end_ms();
+    map_ = lw_ && n_l_ >= cfg_.min_frames;   // (keep)
     if (rec) emit(out);
     else reset();
     return rec;
@@ -333,14 +396,65 @@ bool Gate::add_time(int64_t t_ms, double lat, double lon, const Lobe* p, float c
         }
     }
     take(t_ms, lat, lon, p, conf, aux, true);
+    tlast_ = t_ms;
+    return rec;
+}
+
+// keep, time mode: lobe windows = the gate without keep on the usable frames
+// (the period from the first usable frame, the far rule on usable frames). A
+// frame without a lobe past the open lobe window's end closes it as poll would
+// (the same record - the receiver polls anyway): with frames in time order, as
+// a VFO's are, the lobe windows are exactly the gate's without keep
+bool Gate::add_time_keep(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m,
+                         Record* out, const double* aux) {
+    const bool use = p != nullptr;
+    bool rec = open_ && t_ms >= end_ms() && close_time(out);
+    // late: older than a lobe window closed, a frame without a lobe older than a no-lobe window closed, older
+    // than the open window (a usable frame older than an open no-lobe window ends it: not late)
+    if (t_ms < closed_until_ || (!use && t_ms < nl_until_) || (open_ && t_ms < t0_ && (lw_ || !use))) {
+        late_++;
+        return rec;
+    }
+    if (open_ && !lw_ && use) rec = end(out, false) || rec;   // a usable frame ends a no-lobe window
+    const bool pos = std::isfinite(lat) && std::isfinite(lon);
+    if (open_ && lw_ && !use) {
+        // a frame without a lobe in a lobe window: it only counts (its position as an
+        // offset from the window's first usable position, when there is one)
+        const bool pp = pos && has0_;
+        take(t_ms, pp ? lat : NAN, pp ? lon : NAN, nullptr, conf, aux, true);
+        tany_ = std::max(tany_, t_ms);
+        return rec;
+    }
+    if (!open_) {
+        open_ = true;
+        t0_ = t_ms;
+        gate_m_ = gate_for(est_range_m);
+        lw_ = use;
+    }
+    if (!has0_ && pos) {
+        lat0_ = lat;
+        lon0_ = lon;
+        has0_ = true;
+    }
+    if (pos) {
+        moved_m_ = distance_m(lat0_, lon0_, lat, lon);
+        if (moved_m_ > gate_m_) {   // one record = one view
+            far_++;
+            return rec;
+        }
+    }
+    take(t_ms, lat, lon, p, conf, aux, true);
+    tlast_ = t_ms;
+    tany_ = std::max(tany_, t_ms);
     return rec;
 }
 
 bool Gate::poll(int64_t t_ms, Record* out) {
     if (cfg_.mode != GateMode::TIME) {
-        // keep: no later frame may come - the pause / the window limit end it now
+        // keep: a signal pause - no frame of any kind for max_gap - ends the open window
+        // (a lobe window's: a bearing of the map, the burst's)
         if (!cfg_.keep || n_ == 0) return false;
-        if (t_ms - tlast_ > cfg_.max_gap_s * 1000 || t_ms - t0_ > cfg_.max_window_s * 1000) return flush(out);
+        if (t_ms - tany_ > cfg_.max_gap_s * 1000) return end(out, true);
         return false;
     }
     if (!open_ || t_ms < end_ms()) return false;

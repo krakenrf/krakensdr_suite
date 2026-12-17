@@ -116,11 +116,14 @@ struct Record {
     int frames = 0;                        // the frames in its lobe
     Lobe p{};
     // the recorder's gate (GateCfg::keep): every frame of the window, the
-    // lobe's frames or not; lobe = frames >= min_frames (else p is flat and
-    // t / lat / lon / conf are those of all its frames - never on a map);
-    // aux = the mean of the frames' aux values (GateCfg::aux_n)
+    // lobe's frames or not; lobe = frames > 0 (else p is flat and t / lat /
+    // lon / conf are those of all its frames); map = a bearing of the map -
+    // the window the gate without keep would have made from the usable frames,
+    // or a burst's (see GateCfg::keep); aux = the mean of the frames' aux
+    // values (GateCfg::aux_n). Without keep every record is both
     int all_frames = 0;
     bool lobe = true;
+    bool map = true;
     std::vector<double> aux;
 };
 
@@ -151,13 +154,28 @@ struct GateCfg {
     double fixed_gate_m = 0;               // > 0: the distance gate (no clamp, no range); 0 = the rule above
     double period_s = 10;                  // time mode: a window lasts this long from its first frame
     // The recorder's gate (rdf_mapper: the DoA recording's data points; off =
-    // the heat map's gate as it always was - the log replay's): a window is
-    // never dropped once it holds min_frames frames - a pause (max_gap_s) and
-    // max_window_s end it as a record (add, and poll in distance mode too),
-    // flush() ends it on demand. Frames may come without a lobe (no usable
-    // heading: counted for the window, not in its lobe) and, in time mode,
-    // without a position (NaN). The record's time, position and conf are the
-    // lobe's frames' means; with no lobe frame, all frames' (Record::lobe)
+    // the heat map's gate as it always was - the log replay's). Frames may
+    // come without a lobe (p nullptr: no usable heading) and, in time mode,
+    // without a position (NaN). A window is never dropped once it holds
+    // min_frames frames of any kind: however it ends it is a record (a row).
+    //  A LOBE window is opened by a usable frame (one with a lobe), and its
+    //  geometry and timing are its usable frames' alone - the start position,
+    //  the distance moved, the far rule, the pause (max_gap_s between usable
+    //  frames), the age (max_window_s, checked on a usable frame): the gate
+    //  without keep fed with the usable frames only, rule for rule. A frame
+    //  without a lobe never opens, moves, ages or closes it - while it is
+    //  open such a frame only counts (all_frames, aux).
+    //  A frame without a lobe while no lobe window is open opens a NO-LOBE
+    //  window (same mode: its frames' distance, or the period; the pause and
+    //  age rules on its frames); a usable frame ends it and opens a lobe window.
+    //  Record::map: a lobe window with min_frames in its lobe that closed by
+    //  the distance / the period - exactly the records of the gate without
+    //  keep - or by a SIGNAL pause: no frame of any kind for max_gap_s (a
+    //  burst that ended; poll ends it then). Ended by a heading pause (frames
+    //  went on, none usable for max_gap_s), by its age or by flush(): a row,
+    //  not a bearing of the map.
+    // The record's time, position and conf are the lobe's frames' means; with
+    // no lobe frame, all frames' (Record::lobe)
     bool keep = false;
     int aux_n = 0;                         // per-frame values averaged over all the window's frames (Record::aux)
 };
@@ -174,11 +192,12 @@ public:
              const double* aux = nullptr);
     // time mode: the open window closes when t_ms (frame time: the newest
     // frame time that can no longer arrive) has reached its end. True + *out
-    // when that gave a record. Distance mode: nothing - with keep, the pause /
-    // the window limit end the open window as add would (no later frame may come)
+    // when that gave a record. Distance mode: nothing - with keep, a signal
+    // pause (no frame of any kind for max_gap_s up to t_ms) ends the open window
     bool poll(int64_t t_ms, Record* out);
     // the open window ends now: true + *out when it holds min_frames frames
-    // (else it is dropped); time mode: frames up to its last one are late after it
+    // (else it is dropped; keep: never a bearing of the map); time mode:
+    // frames up to its last one are late after it
     bool flush(Record* out);
     // the open window is dropped (its frames go nowhere); a new configuration
     // starts with the next frame
@@ -192,6 +211,7 @@ public:
     // in it (frames() >= 1: the distance gate is measured from it) - and ends
     // at end_ms()
     bool open() const { return open_; }
+    bool lobe_window() const { return lw_; }   // (keep: the open window is a lobe window)
     int64_t end_ms() const { return t0_ + static_cast<int64_t>(cfg_.period_s * 1000); }
     int64_t closed_until_ms() const { return closed_until_; }
     int late() const { return late_; }     // time mode: frames dropped as older than an open / closed window
@@ -200,7 +220,12 @@ public:
 private:
     bool add_time(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m, Record* out,
                   const double* aux);
+    bool add_keep(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m, Record* out,
+                  const double* aux);
+    bool add_time_keep(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m, Record* out,
+                       const double* aux);
     bool close_time(Record* out);
+    bool end(Record* out, bool map);
     void emit(Record* out);
     void take(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, const double* aux, bool offsets);
     double gate_for(double est_range_m) const;
@@ -211,12 +236,17 @@ private:
     bool has0_ = false;                    // lat0_ / lon0_ set (the window's first frame with a position)
     double lat0_ = 0, lon0_ = 0, slat_ = 0, slon_ = 0, sconf_ = 0;
     double aslat_ = 0, aslon_ = 0, asconf_ = 0;
-    int64_t t0_ = 0, tlast_ = 0, tsum_ = 0, atsum_ = 0;
+    // tlast_: the window's last frame that times it (keep, lobe window: the
+    // last usable one); tany_: the last frame of any kind (keep)
+    int64_t t0_ = 0, tlast_ = 0, tany_ = 0, tsum_ = 0, atsum_ = 0;
     std::array<double, BINS> sum_{};
     std::vector<double> aux_;
     double gate_m_ = 0, moved_m_ = 0;
     bool open_ = false;                    // time mode
-    int64_t closed_until_ = INT64_MIN;     // time mode: the end of the last window closed
+    bool lw_ = false;                      // keep: the open window is a lobe window
+    bool map_ = false;                     // keep: the record emit() makes is a bearing of the map
+    int64_t closed_until_ = INT64_MIN;     // time mode: the end of the last window closed (keep: lobe window)
+    int64_t nl_until_ = INT64_MIN;         // keep, time mode: the end of the last no-lobe window (frames without a lobe only)
     int late_ = 0, far_ = 0;
 };
 

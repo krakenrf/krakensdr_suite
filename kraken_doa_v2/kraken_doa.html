@@ -36651,17 +36651,19 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // GateCfg: {mode: 'distance' (a window closes after the distance gate of travel) | 'time' (s seconds
     // after its first frame; frames beyond the distance gate left out; poll(t) closes it without frames),
     // m: the distance gate (0 = R * tan 3 deg, 15-60 m), s: the period, minFrames (2), keep (the
-    // recorder's gate: a window with minFrames frames is never dropped - the pause / the 90 s limit end it
-    // as a record, also by poll in distance mode, flush() on demand; frames may come without a lobe (null)
-    // or, in time mode, without a position (NaN)), auxN (per-frame values averaged over all its frames)}.
-    // The log replay uses the defaults
+    // recorder's gate - rdf_engine.hpp GateCfg::keep, rule for rule: frames may come without a lobe (null) or,
+    // in time mode, without a position (NaN); a window with minFrames frames of any kind is never dropped; a
+    // LOBE window is the gate without keep on the usable frames (a frame without a lobe only counts in it); a
+    // NO-LOBE window collects such frames while none is open; record.map: a lobe window closed by the
+    // distance / the period, or by a signal pause (no frame for 10 s: poll) - the others are rows only),
+    // auxN (per-frame values averaged over all its frames)}. The log replay uses the defaults
     class RdfGate {
-      constructor(cfg) { this.sum = new Float64Array(RB); this.configure(cfg); this.tlast = 0; this.closedUntil = -Infinity; this.late = 0; this.far = 0; }
+      constructor(cfg) { this.sum = new Float64Array(RB); this.configure(cfg); this.tlast = this.tany = 0; this.closedUntil = this.nlUntil = -Infinity; this.late = 0; this.far = 0; }
       configure(cfg) { this.cfg = Object.assign({mode: 'distance', m: 0, s: 10, minFrames: 2, keep: false, auxN: 0}, cfg || {}); this.reset(); }
       reset() {
         this.n = this.nl = this.np = this.npl = 0; this.has0 = false;
         this.slat = this.slon = this.sconf = 0; this.aslat = this.aslon = this.asconf = 0; this.tsum = this.atsum = 0;
-        this.sum.fill(0); this.aux = new Float64Array(this.cfg.auxN); this.moved = 0; this.open = false;
+        this.sum.fill(0); this.aux = new Float64Array(this.cfg.auxN); this.moved = 0; this.open = false; this.lw = false;
       }
       gateFor(R) { return this.cfg.m > 0 ? this.cfg.m : Math.max(15, Math.min(60, (R > 0 ? R : 1000) * Math.tan(3 * D2R))); }
       endMs() { return this.t0 + this.cfg.s * 1000; }
@@ -36686,7 +36688,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           else if (time && lon < -180) lon += 360;
         }
         const out = {t: this.t0 + (l ? this.tsum / this.nl : this.atsum / this.n), lat, lon, conf: l ? this.sconf / this.nl : this.asconf / this.n,
-                     frames: this.nl, allFrames: this.n, lobe: this.nl >= this.cfg.minFrames, p: q,
+                     frames: this.nl, allFrames: this.n, lobe: this.nl > 0, map: !this.cfg.keep || !!this.mapNext, p: q,
                      aux: Array.from(this.aux, x => x / this.n)};
         this.reset();
         return out;
@@ -36710,9 +36712,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         this.asconf += conf; this.atsum += t - this.t0;
         if (aux) for (let i = 0; i < this.aux.length; i++) this.aux[i] += aux[i];
         this.n++;
-        this.tlast = t;
+      }
+      // keep: the open window ends (a record with minFrames frames; map: a lobe window with minFrames in its lobe)
+      end(map) {
+        if (this.n === 0) return null;
+        if (this.cfg.mode === 'time') { if (this.lw) this.closedUntil = Math.max(this.closedUntil, this.tany + 1); else this.nlUntil = Math.max(this.nlUntil, this.tany + 1); }
+        this.mapNext = map && this.lw && this.nl >= this.cfg.minFrames;
+        if (this.n >= this.cfg.minFrames) return this.emit();
+        this.reset();
+        return null;
       }
       flush() {
+        if (this.cfg.keep) return this.end(false);
         if (this.n === 0) return null;
         if (this.cfg.mode === 'time') this.closedUntil = Math.max(this.closedUntil, this.tlast + 1);
         if (this.n >= this.cfg.minFrames) return this.emit();
@@ -36720,26 +36731,72 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         return null;
       }
       add(t, lat, lon, p, conf, R, aux) {
+        if (this.cfg.keep) return this.cfg.mode === 'time' ? this.addTimeKeep(t, lat, lon, p, conf, R, aux) : this.addKeep(t, lat, lon, p, conf, R, aux);
         if (this.cfg.mode === 'time') return this.addTime(t, lat, lon, p, conf, R, aux);
-        let rec = null;
-        if (this.n > 0 && t - this.tlast > 10000) { if (this.cfg.keep) rec = this.flush(); else this.reset(); }
+        if (this.n > 0 && t - this.tlast > 10000) this.reset();
         if (this.n === 0) { this.t0 = t; this.gate = this.gateFor(R); }
         const pos = isFinite(lat) && isFinite(lon);
         if (!this.has0 && pos) { this.lat0 = lat; this.lon0 = lon; this.has0 = true; }
         this.take(t, lat, lon, p, conf, aux, false);
+        this.tlast = t;
         if (pos) this.moved = rdfDistM(this.lat0, this.lon0, lat, lon);
         if (this.moved >= this.gate && this.n >= this.cfg.minFrames) return this.emit();
-        if (t - this.t0 > 90000) { if (this.cfg.keep) return this.flush() || rec; this.reset(); }
+        if (t - this.t0 > 90000) this.reset();
+        return null;
+      }
+      // keep, distance mode (rdf_engine.cpp Gate::add_keep)
+      addKeep(t, lat, lon, p, conf, R, aux) {
+        const use = !!p;
+        let rec = null;
+        if (this.n > 0) {
+          if (this.lw && t - this.tlast > 10000) rec = this.end(t - this.tany > 10000);
+          else if (!this.lw && (use || t - this.tlast > 10000)) rec = this.end(false);
+          else if (this.lw && !use) { this.take(t, lat, lon, null, conf, aux, false); this.tany = Math.max(this.tany, t); return null; }
+        }
+        if (this.n === 0) { this.t0 = t; this.gate = this.gateFor(R); this.lw = use; }
+        const pos = isFinite(lat) && isFinite(lon);
+        if (!this.has0 && pos) { this.lat0 = lat; this.lon0 = lon; this.has0 = true; }
+        this.take(t, lat, lon, p, conf, aux, false);
+        this.tlast = t; this.tany = Math.max(this.tany, t);
+        if (pos) this.moved = rdfDistM(this.lat0, this.lon0, lat, lon);
+        if (this.moved >= this.gate && (this.lw ? this.nl : this.n) >= this.cfg.minFrames) { this.mapNext = this.lw; return this.emit(); }
+        if (t - this.t0 > 90000) return this.end(false) || rec;
+        return rec;
+      }
+      // keep, time mode (Gate::add_time_keep)
+      addTimeKeep(t, lat, lon, p, conf, R, aux) {
+        const use = !!p;
+        let rec = null;
+        if (this.open && t >= this.endMs()) rec = this.closeTime();
+        if (t < this.closedUntil || (!use && t < this.nlUntil) || (this.open && t < this.t0 && (this.lw || !use))) { this.late++; return rec; }
+        if (this.open && !this.lw && use) rec = this.end(false) || rec;
+        const pos = isFinite(lat) && isFinite(lon);
+        if (this.open && this.lw && !use) {
+          const pp = pos && this.has0;
+          this.take(t, pp ? lat : NaN, pp ? lon : NaN, null, conf, aux, true);
+          this.tany = Math.max(this.tany, t);
+          return rec;
+        }
+        if (!this.open) { this.open = true; this.t0 = t; this.gate = this.gateFor(R); this.lw = use; }
+        if (!this.has0 && pos) { this.lat0 = lat; this.lon0 = lon; this.has0 = true; }
+        if (pos) {
+          this.moved = rdfDistM(this.lat0, this.lon0, lat, lon);
+          if (this.moved > this.gate) { this.far++; return rec; }
+        }
+        this.take(t, lat, lon, p, conf, aux, true);
+        this.tlast = t; this.tany = Math.max(this.tany, t);
         return rec;
       }
       closeTime() {
+        if (this.cfg.keep && !this.lw) this.nlUntil = this.endMs(); else this.closedUntil = this.endMs();
+        this.mapNext = this.lw && this.nl >= this.cfg.minFrames;
         const rec = this.n >= this.cfg.minFrames ? this.emit() : null;
         if (!rec) this.reset();
         return rec;
       }
       addTime(t, lat, lon, p, conf, R, aux) {
         let rec = null;
-        if (this.open && t >= this.endMs()) { this.closedUntil = this.endMs(); rec = this.closeTime(); }
+        if (this.open && t >= this.endMs()) rec = this.closeTime();
         if (t < this.closedUntil || (this.open && t < this.t0)) { this.late++; return rec; }
         if (!this.open) { this.open = true; this.t0 = t; this.gate = this.gateFor(R); }
         const pos = isFinite(lat) && isFinite(lon);
@@ -36749,17 +36806,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           if (this.moved > this.gate) { this.far++; return rec; }
         }
         this.take(t, lat, lon, p, conf, aux, true);
+        this.tlast = t;
         return rec;
       }
       // time mode: the open window closes once t (the newest frame time that can no longer come) reached its end;
-      // distance mode with keep: the pause / the 90 s limit end it (no later frame may come)
+      // distance mode with keep: a signal pause (no frame of any kind for 10 s up to t) ends it
       poll(t) {
         if (this.cfg.mode !== 'time') {
           if (!this.cfg.keep || this.n === 0) return null;
-          return t - this.tlast > 10000 || t - this.t0 > 90000 ? this.flush() : null;
+          return t - this.tany > 10000 ? this.end(true) : null;
         }
         if (!this.open || t < this.endMs()) return null;
-        this.closedUntil = this.endMs();
         return this.closeTime();
       }
     }
