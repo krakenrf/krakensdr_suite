@@ -37208,9 +37208,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         r.tq = tsStep(tok[0]);
         if (r.s0 >= 0) {
           const sp = new Float32Array(360);
+          // a DATA POINT of a DoA recording (field 14 "P<flags>" - the receiver's bearing_history.hpp PT_*): its
+          // spectrum's text kept as q / m (0.01 dB: what the receiver rebuilds its record from - rdfRowQText)
+          const pf = f === 'new' && /^P\d+$/.test(tok[13] || '') ? Number(tok[13].slice(1)) : 0;
+          const pv = pf & 2 ? new Float64Array(360) : null;
           let ok = 0;
-          for (let i = 0; i < 360; i++) { const v = N(tok[r.s0 + i]); sp[i] = v; if (Number.isFinite(v)) ok++; }
+          for (let i = 0; i < 360; i++) { const v = N(tok[r.s0 + i]); sp[i] = v; if (pv) pv[i] = v; if (Number.isFinite(v)) ok++; }
           r.spec = ok === 360 ? sp : null;
+          if (pv && r.spec) { r.pf = pf; r.pt = rdfRowQText(pv); r.ph = N(tok[r.mode === 1 ? 11 : 10]); }
         }
         delete r.s0;
         fmt[f] = (fmt[f] || 0) + 1;
@@ -37360,10 +37365,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           }
         }
         const vfo = g(v, 'decimator_id');
-        out.push({t, rel: num(g(v, 'bearing_deg')), conf: num(g(v, 'confidence')), pow: num(g(v, 'power_db')), freq: num(g(v, 'freq_hz')),
-                  vfo: vfo === null || vfo === undefined ? null : num(vfo), ant: String(g(v, 'antenna') || ''), st: String(g(v, 'station_id') || ''),
-                  lat: num(g(v, 'lat')), lon: num(g(v, 'lon')), gh: num(g(v, 'gps_heading')), ch: num(g(v, 'compass_heading')),
-                  mode: modeOf(g(v, 'heading_sensor')), spec});
+        const r = {t, rel: num(g(v, 'bearing_deg')), conf: num(g(v, 'confidence')), pow: num(g(v, 'power_db')), freq: num(g(v, 'freq_hz')),
+                   vfo: vfo === null || vfo === undefined ? null : num(vfo), ant: String(g(v, 'antenna') || ''), st: String(g(v, 'station_id') || ''),
+                   lat: num(g(v, 'lat')), lon: num(g(v, 'lon')), gh: num(g(v, 'gps_heading')), ch: num(g(v, 'compass_heading')),
+                   mode: modeOf(g(v, 'heading_sensor')), spec};
+        // a DATA POINT of a DoA recording (row_flags with bit 1 - the receiver's bearing_history.hpp PT_*): its
+        // u8 spectrum + its maximum kept as q / m (rdfRowQU8: the same values as its CSV's text gives)
+        const pf = num(g(v, 'row_flags'));
+        if (pf > 0 && pf & 2 && spec && b.length === 360 && Number.isFinite(hi) && !lo) {
+          r.pf = pf; r.pt = rdfRowQU8(b, hi); r.ph = r.mode === 1 ? r.ch : r.gh;
+        }
+        out.push(r);
       });
       const meta = {};
       if (db.tables.meta) db.tables.meta.rows(v => { if (typeof v[0] === 'string') meta[v[0]] = String(v[1] ?? ''); });
@@ -37413,9 +37425,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // not in use (doa_logger.cpp): a 0 there is "none". KRAKEN / MANUAL rows write their heading into
       // both fields: neither a GPS course nor a compass heading ("as recorded" only)
       const given = (v, inUse) => Number.isFinite(v) && (inUse || v !== 0) ? ((v % 360) + 360) % 360 : NaN;
-      let nl = 0;
-      for (const r of rows) if (r.spec) nl++;
+      let nl = 0, np = 0;
+      for (const r of rows) { if (r.spec) nl++; if (r.pf) np++; }
       o.lobes = new Uint8Array(nl * 360);
+      // the data points (rows a receiver's recording gate made - bearing_history.hpp PT_*): their facts (pf),
+      // their spectra as q (0.01 dB, 360 per point at pq[pi * 360]) / m and their heading exactly (ph) - each
+      // one is rebuilt into its record as the receiver did (rdfRowToLobe): the replay gates nothing
+      o.pf = new Uint32Array(n); o.pi = new Int32Array(n).fill(-1); o.pm = new Uint16Array(np); o.ph = new Float64Array(np);
+      o.pq = new Uint16Array(np * 360);
+      let pn = 0;
       const stations = new Set(), ants = new Set();
       let li = 0;
       const prevSpec = [];
@@ -37466,6 +37484,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           o.lob[i] = li++;
           }
         } else o.lob[i] = -1;
+        if (r.pf && r.pt && r.pt.m <= 65535 && Number.isFinite(r.ph)) {
+          o.pf[i] = r.pf; o.pi[i] = pn; o.pm[pn] = r.pt.m; o.ph[pn] = r.ph; o.pq.set(r.pt.q, pn * 360); pn++;
+          r.pt = null;
+        }
         o.t[i] = r.t;
         o.lat[i] = pos ? r.lat : NaN;
         o.lon[i] = pos ? r.lon : NaN;
@@ -38142,7 +38164,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const T0 = o.t[idx[0]], T1 = o.t[idx[idx.length - 1]];
       // snapshots of the heat map along the timeline: ~400 at most (64 + 16 KB each)
       const snapDt = Math.max(1000, (T1 - T0) / 400);
-      const why = {used: 0, nopos: 0, nohdg: 0, dup: 0, slow: 0, turning: 0, nolobe: 0, unsel: 0, placed: 0, nosig: 0, still: 0};
+      const why = {used: 0, nopos: 0, nohdg: 0, dup: 0, slow: 0, turning: 0, nolobe: 0, unsel: 0, placed: 0, nosig: 0, still: 0, offmap: 0, points: 0};
       const lin = new Float32Array(360);
       let k = 0, lastSnap = -Infinity, unsnapped = false, recs = 0, lastTc = 0;
       // The selected timeframes (R4: m.sel, flat [t0, t1, ...] in the log's ms, sorted, apart - the
@@ -38176,7 +38198,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         // a place goes into its one record, whatever speed its position noise gives it (never to the gate too)
         const cand = [];
         for (const i of idx)
-          if (inSel(o.t[i]) && Number.isFinite(o.lat[i]) && Number.isFinite(o.hdg[i]) && (Number.isFinite(o.brg[i]) || o.lob[i] >= 0) && !o.dup[i] && !(o.nosig && o.nosig[i])) cand.push(i);
+          if (inSel(o.t[i]) && !(o.pf && o.pf[i] & 2) && Number.isFinite(o.lat[i]) && Number.isFinite(o.hdg[i]) && (Number.isFinite(o.brg[i]) || o.lob[i] >= 0) && !o.dup[i] && !(o.nosig && o.nosig[i])) cand.push(i);
         const G = lrPlaceStays(cand.map(i => o.t[i]), cand.map(i => o.lat[i]), cand.map(i => o.lon[i]), cand.map(i => o.spd[i]));
         const byG = new Map();
         cand.forEach((i, j) => {
@@ -38228,6 +38250,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           const i = idx[k++], lat = o.lat[i], lon = o.lon[i], hdg = o.hdg[i], mode = o.mode[i];
           if (sel && !inSel(o.t[i])) { why.unsel++; continue; }
           if (!Number.isFinite(lat)) { why.nopos++; continue; }
+          if (o.pf && o.pf[i] & 2) {
+            // a DATA POINT: the record the receiver made, rebuilt from the row as it is stored (rdfRowToLobe:
+            // the receiver's live map took the same) - no gate, no speed / turn / duplicate / place rule; bit 2
+            // off: not a bearing of the map (no usable heading, or a stretch a stop / a long turn / a Reset ended)
+            if (!(o.pf[i] & 4) || o.pi[i] < 0) { why.offmap++; continue; }
+            const pj = o.pi[i], p = rdfRowToLobe(o.pq.subarray(pj * 360, pj * 360 + 360), o.pm[pj], o.ph[pj]);
+            if (!p) { why.nolobe++; continue; }
+            why.used++; why.points++;
+            const r = {t: o.t[i], lat, lon, conf: Number.isFinite(o.conf[i]) ? o.conf[i] : 0, frames: (o.pf[i] >>> 8) & 1023, p};
+            solver.add(r);
+            recs++;
+            lastTc = o.t[i];
+            ests.push(Object.assign({t: lastTc, recs, rlat: r.lat, rlon: r.lon, rb: rdfLobePeak(r.p)}, lrEstJson(solver.est)));
+            if (lastTc - lastSnap >= snapDt) { snaps.push(snap(lastTc)); lastSnap = lastTc; unsnapped = false; }
+            else unsnapped = true;
+            continue;
+          }
           if (o.nosig && o.nosig[i]) { why.nosig++; continue; }
           if (!Number.isFinite(hdg) || !Number.isFinite(o.brg[i]) && o.lob[i] < 0) { why.nohdg++; continue; }
           if (o.dup[i]) { why.dup++; continue; }
@@ -39559,12 +39598,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (H) {
       const w = H.why || {}, e = lrUi.heat ? lrEstAt(lr.t) : null;
       const skipped = [[w.unsel, 'outside the selection'], [w.still, 'standing, in no place'], [w.slow, 'slower than 7 km/h'], [w.turning, 'turning'], [w.dup, 'repeated frames'], [w.nopos, 'no position'],
-                       [w.nohdg, 'no heading / bearing'], [w.nolobe, 'unusable spectrum'], [w.nosig, 'without a signal (a flat spectrum: no bearing)']].filter(([n]) => n).map(([n, s]) => `${n} ${s}`);
+                       [w.nohdg, 'no heading / bearing'], [w.offmap, 'data points not on the map (no usable heading, or a stretch a stop / a turn ended)'], [w.nolobe, 'unusable spectrum'], [w.nosig, 'without a signal (a flat spectrum: no bearing)']].filter(([n]) => n).map(([n, s]) => `${n} ${s}`);
       // the bearings known AT THIS MOMENT (of the whole log's)
       const now = e ? e.recs : 0, cnt = H.done && now < H.recs ? `${now} of ${H.recs} bearings` : !H.done && now < H.recs ? `${now} bearings so far` : `${H.recs} bearings`;
       // (no titles inside the line: on touch a press and hold must show the LINE's whole text - its
       // tip says the rest, h2tip; the third review's 3)
-      h2tip.push('The live mobile DF\'s engine on this signal\'s rows: a GPS heading only above 2 m/s and while not turning, the rows combined per 15-60 m driven into one bearing each, the bearings into a likelihood grid ±' + lrUi.range + ' km that moves with the vehicle. The whole log: ' + H.recs + ' bearings from ' + (w.used || 0) + ' rows; rows not used: ' + (skipped.join(', ') || 'none') + '.');
+      // (a receiver's DoA recording of data points - row_flags / P<flags>: each row IS a bearing as its live map took it)
+      h2tip.push((w.points || w.offmap ? 'This signal\'s rows are DATA POINTS of a receiver\'s DoA recording: each one is a bearing exactly as the receiver\'s live heat map took it (the receiver\'s gate made it - nothing is gated again here); the ones that are not bearings of the map are kept as rows only. ' +
+                   (w.used > w.points ? 'Its other rows (frames, an older recording) go through the live mobile DF\'s engine: a GPS heading only above 2 m/s and while not turning, combined per 15-60 m driven. ' : '') :
+                   'The live mobile DF\'s engine on this signal\'s rows: a GPS heading only above 2 m/s and while not turning, the rows combined per 15-60 m driven into one bearing each. ') +
+                  'The bearings go into a likelihood grid ±' + lrUi.range + ' km that moves with the vehicle. The whole log: ' + H.recs + ' bearings from ' + (w.used || 0) + ' rows; rows not used: ' + (skipped.join(', ') || 'none') + '.');
       let hh = `<span>Heat map${H.sel ? ' (selection)' : ''}: ${cnt}</span>`;
       if (H.sel && H.done && !(w.used || w.placed)) hh += ` · <span class="w">the selected timeframes hold no rows ${lr.src && lr.src.kind === 'hist' ? 'of what was fetched' : 'of this signal'}</span>`;
       if (!H.done) hh += ` <span class="g">· working it out ${H.pct} %</span>`;
