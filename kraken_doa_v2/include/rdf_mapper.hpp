@@ -17,8 +17,9 @@
 // GPS with a compass standing still). A station whose heading is FIXED - a
 // static location, or a GPS station's typed heading (GPS_HEADING:,
 // ManualMotion below) - is always gated by time with the stored period,
-// whatever RDF_GATE: says (status gate.eff / gate.fixed); a change of the
-// station's kind, position or fixed heading starts every open window over.
+// whatever LOG_GATE: says, and so is one with no position (status gate.eff /
+// gate.why); a change of the station's kind, position or fixed heading starts
+// every open window over.
 // In time mode the sampler also polls every map's
 // gate so a window closes on time without further frames: GATE_LATE_* after
 // its period ends (frame time). Engine thread: adds the gated records to the VFO's
@@ -41,11 +42,11 @@
 // tuner gain of the moment - "lvl" in the status.
 //
 // Settings (persisted): RDF:0|1 (collect, default on), RDF_RANGE_KM:1-50
-// (half-width of the coarse grid, default 10), RDF_GATE:distance|time (what
-// closes a record's window, default distance), RDF_GATE_M:0|5-1000 (the
-// distance; 0 = automatic 15-60 m, the default), RDF_GATE_S:1-3600 (the
-// period, default 10). A change of the gate starts every open window over
-// (the records taken stay). RDF_RESET:<vfo|-1>[:<talker>] (clears those
+// (half-width of the coarse grid, default 10). The gate's settings are the
+// DoA recording's: LOG_GATE:distance|time (default distance), LOG_GATE_M:
+// 0|5-1000 (the distance; 0 = automatic 15-60 m, the default), LOG_INTERVAL:
+// 0.1-3600 (the period, default 1 s; min_frames 1 below 0.5 s). A change of
+// the gate starts every open window over (the records taken stay). RDF_RESET:<vfo|-1>[:<talker>] (clears those
 // maps; their open windows start over without the frames from before it),
 // GET_RDF (the next grid push carries every VFO / talker).
 
@@ -141,11 +142,17 @@ void start();
 void stop();   // shutdown: saves the session
 
 void set_enabled(bool on);
-// the record gate: "distance" | "time"; the distance (0 = automatic, else
-// 5-1000 m); the period (1-3600 s). false = refused (nothing changed)
+// the record gate - the DoA recording's settings (LOG_GATE:, LOG_GATE_M:,
+// LOG_INTERVAL:): "distance" | "time"; the distance (0 = automatic, else
+// 5-1000 m); the period (0.1-3600 s). false = refused (nothing changed)
 bool set_gate_mode(const std::string& mode);
 bool set_gate_m(double m);
 bool set_gate_s(double s);
+// {"mode":"distance"|"time","m":<0 = automatic|m>,"s":<period>,"eff":<the mode
+// in use>,"why":"fixed"|"no_position"|null} - mode / m / s the stored settings;
+// eff is time whatever mode says while the station's heading is fixed (a static
+// location, a typed GPS heading) or it has no position (why). The brg_hist status
+std::string gate_json();
 // Debug playback: on = the session saved and rdf_session.bin left alone;
 // off = what the playback added is dropped and the saved session reloaded
 void set_sandbox(bool on);

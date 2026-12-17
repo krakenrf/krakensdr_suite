@@ -3673,8 +3673,13 @@ void music_frame(const DecimatorManager::DecimatorInstance& dec) {
 
 void settings_restored() { g_restored = true; }
 
+void gate_changed() {
+    std::lock_guard<std::mutex> lk(SH().mu);
+    mark_changed();
+}
+
 void set_interval_ms(int ms) {
-    ms = std::clamp(ms, 1, 60000);
+    ms = std::clamp(ms, 100, 3600000);
     if (g_interval_ms.exchange(ms) != ms) {
         std::lock_guard<std::mutex> lk(SH().mu);
         mark_changed();
@@ -4655,7 +4660,7 @@ std::string status_message() {
     o << "{\"brg_hist\":{\"on\":" << (g_on.load() ? "true" : "false") << ",\"mb\":" << num(g_mb.load(), 0)
       << ",\"bytes\":" << S.bytes << ",\"file\":" << S.file_bytes << ",\"oldest\":" << S.oldest_s
       << ",\"sandbox\":" << (S.sandbox ? "true" : "false") << ",\"err\":\"" << json_escape(!S.err.empty() ? S.err : S.write_err) << "\",\"now\":" << now_ms() / 1000
-      << ",\"interval_ms\":" << g_interval_ms.load() << ",\"since\":" << S.recs_since_s << ",\"trimmed\":" << std::max<int64_t>(0, std::min(S.trimmed_s, now_ms() / 1000));
+      << ",\"interval_ms\":" << g_interval_ms.load() << ",\"gate\":" << rdfmap::gate_json() << ",\"since\":" << S.recs_since_s << ",\"trimmed\":" << std::max<int64_t>(0, std::min(S.trimmed_s, now_ms() / 1000));
     if (g_exp.id) {
         const double pct = g_exp.total > 0 ? 100.0 * g_exp.rows / g_exp.total : 0.0;
         o << ",\"export\":{\"id\":" << g_exp.id << ",\"state\":\"" << g_exp.state << "\",\"name\":\"" << json_escape(g_exp.name)

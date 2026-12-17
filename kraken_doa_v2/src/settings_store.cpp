@@ -163,9 +163,6 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"rdf_range_km",             "RDF_RANGE_KM:",             VType::NUMBER, "10"},
         // ... what closes a window of bearings (one record): distance (driving)
         // or time (a fixed station); the distance (0 = automatic), the period (s)
-        {"rdf_gate",                 "RDF_GATE:",                 VType::STRING, "distance"},
-        {"rdf_gate_m",               "RDF_GATE_M:",               VType::NUMBER, "0"},
-        {"rdf_gate_s",               "RDF_GATE_S:",               VType::NUMBER, "10"},
         // Bearing history (bearing_history.sqlite): recording on, its size limit (MB)
         {"brg_hist_enabled",         "BRG_HIST:",                 VType::BOOL,   "1"},
         {"brg_hist_mb",              "BRG_HIST_MB:",              VType::NUMBER, "500"},
@@ -254,6 +251,10 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"recorder_antennas",        "RECORDER_ANTENNAS:",        VType::STRING, "all"},
         // DoA recording (config only — recording is never auto-started;
         // the target filename is transient and not persisted)
+        // the recording's gate: a data point by distance (LOG_GATE_M: m, 0 =
+        // automatic) or by time (LOG_INTERVAL: the period, 0.1-3600 s)
+        {"log_gate",                 "LOG_GATE:",                 VType::STRING, "distance"},
+        {"log_gate_m",               "LOG_GATE_M:",               VType::NUMBER, "0"},
         {"log_interval_sec",         "LOG_INTERVAL:",             VType::NUMBER, "1"},
         {"log_format",               "LOG_FORMAT:",               VType::STRING, "sqlite"},
         // Wideband board / host telemetry logs (wb_board.hpp): on/off, seconds

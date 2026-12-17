@@ -361,7 +361,8 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("TUNER_") || msg.starts_with("TUNERS:") ||
            // sweep mode: {"sweep":...} broadcasts (the handlers save their settings)
            msg.starts_with("SWEEP_") ||
-           msg.starts_with("FFT_DECIMATION:");    // removed setting, ignored
+           msg.starts_with("FFT_DECIMATION:") ||  // removed setting, ignored
+           msg.starts_with("RDF_GATE");           // removed (the recording's LOG_GATE / LOG_GATE_M / LOG_INTERVAL), ignored
 }
 
 // Commands whose latest value is replayed to newly connecting clients.
@@ -385,7 +386,7 @@ static bool is_replayed_command(string_view msg) {
         "LOG_INTERVAL:", "LOG_FORMAT:",
         "WEB_MAPPER:", "WEB_MAPPER_MODE:", "WEB_MAPPER_KEY:",
         "WEB_MAPPER_URL:", "WEB_MAPPER_WS_PORT:",
-        "RDF_GATE:", "RDF_GATE_M:", "RDF_GATE_S:",   // the heat map's record gate (also in the rdf status)
+        "LOG_GATE:", "LOG_GATE_M:",   // the DoA recording's gate (with LOG_INTERVAL: its period; the brg_hist status)
     };
     for (const char* p : prefixes) {
         if (msg.starts_with(p)) return true;
@@ -2549,26 +2550,21 @@ void ControlHandler::handle_message_impl(string_view message) {
         double km = std::stod(string(message.substr(13)));
         if (!rdfmap::set_range_km(km)) throw CommandRejected("range must be 1-50 km");
     }
-    // the heat map's record gate (rdf_engine.hpp GateCfg): what closes a window
-    // of bearings - distance (driving) or time (a fixed station) -, the
-    // distance (0 = automatic) and the period
-    else if (message.starts_with("RDF_GATE:")) {
+    // the DoA recording's gate (rdf_engine.hpp GateCfg, rdf_mapper.hpp): what
+    // makes a data point - distance (driving) or time (LOG_INTERVAL: the
+    // period) - and the distance (0 = automatic)
+    else if (message.starts_with("LOG_GATE:")) {
         const string mode(message.substr(9));
         if (!rdfmap::set_gate_mode(mode)) throw CommandRejected("gate must be distance or time");
+        bhist::gate_changed();
     }
-    else if (message.starts_with("RDF_GATE_M:")) {
+    else if (message.starts_with("LOG_GATE_M:")) {
         // whole metres (a fraction is rounded - the applied value is echoed)
         double m = NAN;
         try { m = std::round(parse_double(message, 11)); } catch (const std::exception&) {}
         if (!rdfmap::set_gate_m(m)) throw CommandRejected("distance must be 0 (automatic) or 5-1000 m");
-        set_applied("RDF_GATE_M:", m, 0);
-    }
-    else if (message.starts_with("RDF_GATE_S:")) {
-        // whole seconds
-        double sec = NAN;
-        try { sec = std::round(parse_double(message, 11)); } catch (const std::exception&) {}
-        if (!rdfmap::set_gate_s(sec)) throw CommandRejected("period must be 1-3600 s");
-        set_applied("RDF_GATE_S:", sec, 0);
+        set_applied("LOG_GATE_M:", m, 0);
+        bhist::gate_changed();
     }
     else if (message.starts_with("RDF_RESET:")) {
         // RDF_RESET:<vfo|-1>[:<talker id>]
@@ -3377,16 +3373,18 @@ void ControlHandler::handle_message_impl(string_view message) {
         broadcast(build_log_list_json());  // final size reflected
     }
     else if (message.starts_with("LOG_INTERVAL:")) {
-        // 0 or less: sent live, the fastest rate (the old receiver's clamp:
-        // every frame); from the saved settings (the replay, RESET_SETTINGS)
-        // the 1 s default - the file writes a damaged value out as 0, and the
-        // interval drives the always-on store, not only a session. A live 0 is
-        // saved as applied (0.001), so it stays the fastest after a restart.
+        // the recording gate's period (time mode; a data point every sec): 0.1-3600
+        // s, 0.1 s steps (the sampler's 10 Hz). 0 or less: sent live, the fastest
+        // (0.1); from the saved settings (the replay, RESET_SETTINGS) the 1 s
+        // default - the file writes a damaged value out as 0. A value below 0.1 (an
+        // older receiver's 0.001 in the file) is 0.1, above 3600 is 3600.
         double sec = static_cast<double>(parse_float(message, 13));
-        if (!(sec > 0)) sec = g_replaying_settings.load() ? 1.0 : 0.001;
-        sec = std::clamp(sec, 0.001, 60.0);  // the logger's clamp
+        if (!(sec > 0)) sec = g_replaying_settings.load() ? 1.0 : 0.1;
+        sec = std::clamp(std::round(sec * 10.0) / 10.0, 0.1, 3600.0);
         doa_logger.setIntervalSeconds(sec);
-        set_applied("LOG_INTERVAL:", sec, 3);
+        rdfmap::set_gate_s(sec);
+        bhist::gate_changed();
+        set_applied("LOG_INTERVAL:", sec, 1);
         cout << "DoA log interval set to " << sec << " s" << endl;
     }
     else if (message.starts_with("LOG_FORMAT:")) {

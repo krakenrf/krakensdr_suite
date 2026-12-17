@@ -185,9 +185,11 @@ void copy_release(const std::string& path);
 void copy_on_cancel(const std::string& path, std::function<void()> fn);
 // the disk short: every download copy held is stopped and its bytes given back (true: there were some)
 bool release_copies();
-// the legacy rows' interval (LOG_INTERVAL:), 1 .. 60000 ms
+// the recording gate's period (LOG_INTERVAL:), 100 .. 3600000 ms (status interval_ms)
 void set_interval_ms(int ms);
 int interval_ms();
+// the gate's settings or the gate in use changed: the status (brg_hist.gate = rdfmap::gate_json) goes out
+void gate_changed();
 // forget the history of the VFO's current frequency (-1: everything)
 void delete_history(int vfo);
 // {"brg_hist":{on, mb, bytes, ..., vfos:[...], export:{...}}} - see the doc

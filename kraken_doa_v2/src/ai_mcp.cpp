@@ -715,10 +715,9 @@ void t_get_bearings(const Json& a, Reply r) {
     std::ostringstream o;
     o << "{\"df_state\":" << q(st.str("state")) << ",\"station\":";
     const Json* sta = st.get("station");
-    // the heat map's collecting and record gate (rdf_mapper: RDF:, RDF_GATE:, RDF_GATE_M:, RDF_GATE_S:)
+    // the heat map's collecting (RDF:) and the DoA recording's gate (LOG_GATE:, LOG_GATE_M:, LOG_INTERVAL:)
     const Json* on = st.get("on");
-    const Json* gate = st.get("gate");
-    const std::string heat = std::string("{\"collect\":") + (on ? dump(*on) : "null") + ",\"gate\":" + (gate ? dump(*gate) : "null") + "}";
+    const std::string heat = std::string("{\"collect\":") + (on ? dump(*on) : "null") + ",\"gate\":" + rdfmap::gate_json() + "}";
     o << (sta ? dump(*sta) : "null") << ",\"heat_map\":" << heat << ",\"doa_on\":" << (doa_enabled.load() ? "true" : "false")
       << ",\"vfos\":[";
     bool first = true;
@@ -763,11 +762,12 @@ void t_get_bearings(const Json& a, Reply r) {
            "transmitters the "
            "decoders named (radios, aircraft, devices) with their own bearing; earlier = [age_s, compass, "
            "array, confidence, frames] of earlier transmissions. heat_map: whether bearings are collected for "
-           "the map's heat map and what closes one record - gate.eff is the mode in use: distance (every gate.m "
-           "metres driven, 0 = automatic 15-60 m; standing still adds nothing) or time (one record every gate.s "
-           "seconds). gate.mode is the stored choice for a station whose heading comes from the GPS course or a "
-           "compass; gate.fixed true = the station's heading is fixed (a static location or a typed GPS heading), "
-           "which always goes by time; df_state says why bearings are not used now")
+           "the map's heat map, and the gate that makes the DoA recording's data points (each one is a row of "
+           "the recording and a bearing of the heat map) - gate.eff is the mode in use: distance (a point every "
+           "gate.m metres driven, 0 = automatic 15-60 m) or time (a point every gate.s seconds). gate.mode is "
+           "the stored choice for a station whose heading comes from the GPS course or a compass; gate.why "
+           "\"fixed\" (a static location or a typed GPS heading) or \"no_position\" = it goes by time whatever "
+           "gate.mode says; df_state says why bearings are not used now")
       << "}";
     r(o.str(), false);
 }

@@ -577,12 +577,9 @@ uint64_t DoaFileWriter::bytes() {
 // ---------------------------------------------------------------------------
 
 void DoaLogger::setIntervalSeconds(double seconds) {
-    if (!(seconds >= 0.001)) seconds = 0.001;
-    if (seconds > 60.0)  seconds = 60.0;
-    int ms = static_cast<int>(std::lround(seconds * 1000.0));
-    if (ms < 1)     ms = 1;
-    if (ms > 60000) ms = 60000;
-    bhist::set_interval_ms(ms);
+    if (!(seconds >= 0.1)) seconds = 0.1;
+    if (seconds > 3600.0) seconds = 3600.0;
+    bhist::set_interval_ms(static_cast<int>(std::lround(seconds * 1000.0)));
 }
 
 int DoaLogger::intervalMs() const { return bhist::interval_ms(); }
