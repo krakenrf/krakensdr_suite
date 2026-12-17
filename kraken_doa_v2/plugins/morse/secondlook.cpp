@@ -202,7 +202,7 @@ constexpr double SL_CARRIER_DOWN_DB = 6.0;
 // the observable's filter) the one whose levels are clearest (d') - a CTCSS
 // line in the tone range is steady, not keyed
 constexpr int SL_PITCH_CANDS = 3;
-// the word's pitch and its candidates' clarity from its last 2^18 samples at
+// the word's pitch and its candidates' clarity from its last 2^17 samples at
 // most (8.2 s: a longer word - 5 characters under ~10 WPM - is not read whole
 // for them; a keyed oscillator over 8 s still outweighs a tune's 0.4 s note).
 // The look's worst cost: a 40 s word took 110 ms and 28 MB with the whole span
@@ -212,6 +212,19 @@ constexpr int SL_LINES_N = 1 << 17;
 // (measured: 0.05 - 0.1 Hz apart; an A2A fox's discriminator lines: >= 300 Hz)
 constexpr double SL_FM_TONE_HZ = 10.0;
 constexpr double SL_PITCH_SEP_HZ = 300;
+// A note is preceded or followed at once by sound at another pitch; a mark of
+// the code has quiet on EVERY pitch on both sides (or carrier-up). The walk
+// takes a mark only if the stretch right before it and the gap after it are
+// quiet in the discriminator's audio (SL_AUD_LO - SL_AUD_HI Hz: every pitch of
+// the tone range, the sub-tone's band left out): their power under the middle
+// (dB) of the word's own gaps and marks in that band. Edges: SL_QUIET_GUARD_U
+// dots (2 ticks at least) off each mark; the stretch before: SL_QUIET_BEFORE_U
+// dots. (3 WPM, tune, id: the tune's last note at the ID's pitch, a dot long,
+// then a pause of a letter gap - "GF4R" read "EGF4R")
+constexpr double SL_AUD_LO = 300, SL_AUD_HI = 3000;
+constexpr double SL_QUIET_GUARD_U = 0.25, SL_QUIET_BEFORE_U = 0.5;
+// the word's marks must stand this far over its gaps in that band, dB (else no test)
+constexpr double SL_QUIET_MIN_DB = 6.0;
 // samples used after the word's last mark: fewer than the 5 dots the stream
 // waits before it gives the word
 constexpr double SL_AFTER_U = 4.0;
@@ -238,6 +251,28 @@ void sl_hann(const float* x, int n, double m, float* in) {
         if ((i & 1023) == 1023) z = std::polar(1.0, 2 * M_PI * (i + 1) / (n - 1));
     }
 }
+
+// a biquad (RBJ's cookbook, Q 1/sqrt 2) at FS2, transposed direct form II
+struct SlBiquad {
+    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+    static SlBiquad make(double f, bool high) {
+        const double w = 2 * M_PI * f / FS2, cw = std::cos(w), al = std::sin(w) / (2 * M_SQRT1_2), a0 = 1 + al;
+        SlBiquad q;
+        const double g = high ? (1 + cw) / 2 : (1 - cw) / 2;
+        q.b0 = static_cast<float>(g / a0);
+        q.b1 = static_cast<float>((high ? -2 * g : 2 * g) / a0);
+        q.b2 = q.b0;
+        q.a1 = static_cast<float>(-2 * cw / a0);
+        q.a2 = static_cast<float>((1 - al) / a0);
+        return q;
+    }
+    float step(float x) {
+        const float y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
+};
 
 // an n-point real transform's buffers and plan, each freed by its own member
 // (a throw while the next is allocated leaks none)
@@ -445,7 +480,9 @@ SecondLook::SecondLook(const SlView& v) {
 }
 
 void SecondLook::sync(const SlView& v) {
-    if (v.n2 - next_ > v.kept_n) {   // (never on the grid: the history starts again)
+    // (a host block longer than the receiver's 9 s of kept samples - the host's
+    // are 0.5 s at most: the history starts again)
+    if (v.n2 - next_ > v.kept_n) {
         next_ = v.n2 - v.kept_n;
         first_ = next_ + NDT;
         acc_ = 0;
@@ -689,6 +726,64 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
         return done();
     }
     const double p_ref = median_of(devs);
+    // the discriminator's audio power per tick (every pitch, SL_AUD_LO -
+    // SL_AUD_HI Hz), computed where asked: a tick of the filters' settling
+    // first (the 300 Hz high-pass's start 46 dB down by then)
+    auto aud = [&](int i) -> double {
+        static const SlBiquad H = SlBiquad::make(SL_AUD_LO, true), Lp = SlBiquad::make(SL_AUD_HI, false);
+        SlBiquad h1 = H, h2 = H, l1 = Lp;
+        const int64_t t0 = (kw0 + i) * TICK, w0 = std::max(sa, t0 - TICK);
+        double e = 0;
+        for (int64_t n = w0; n < t0 + TICK; n++) {
+            const float y = l1.step(h2.step(h1.step(d[static_cast<size_t>(n - sa)])));
+            if (n >= t0) e += static_cast<double>(y) * y;
+        }
+        return e / TICK;
+    };
+    std::vector<float> audc(static_cast<size_t>(ntw), -1.0f);
+    auto audt = [&](int i) {
+        float& c = audc[static_cast<size_t>(i)];
+        if (c < 0) c = static_cast<float>(aud(i));
+        return static_cast<double>(c);
+    };
+    const int qg = std::max(2, static_cast<int>(std::lround(SL_QUIET_GUARD_U * u)));
+    // the mean power over the ticks [a, e) with the carrier up (16 ticks at
+    // most, spread over it), dB (NaN: none)
+    auto aud_db = [&](int a, int e) {
+        double sum = 0;
+        int n = 0;
+        a = std::max(a, 0), e = std::min(e, ntw);
+        const int step = std::max(1, (e - a) / 16);
+        for (int i = a; i < e; i += step)
+            if (!gated[static_cast<size_t>(i)]) sum += audt(i), n++;
+        return n ? 10 * std::log10(sum / n + 1e-30) : std::nan("");
+    };
+    // the word's own gaps and marks in that band (the ticks off their edges,
+    // 64 of each at most, spread over the word)
+    double quiet_db = std::nan("");
+    {
+        std::vector<int> gt, mt;
+        for (int i = ib; i < ib + nb; i++) {
+            const auto& m = mk[static_cast<size_t>(i)];
+            for (int k = m.first + qg; k < m.second - qg; k++) mt.push_back(k);
+            if (i + 1 < ib + nb)
+                for (int k = m.second + qg; k < mk[static_cast<size_t>(i + 1)].first - qg; k++) gt.push_back(k);
+        }
+        auto med_db = [&](const std::vector<int>& t) {
+            std::vector<double> v;
+            const size_t step = std::max<size_t>(1, t.size() / 64);
+            for (size_t j = 0; j < t.size(); j += step)
+                if (!gated[static_cast<size_t>(t[j])]) v.push_back(10 * std::log10(audt(t[j]) + 1e-30));
+            return v.size() >= 8 ? median_of(v) : std::nan("");
+        };
+        const double gdb = med_db(gt), mdb = med_db(mt);
+        if (std::isfinite(gdb) && std::isfinite(mdb) && mdb - gdb >= SL_QUIET_MIN_DB) quiet_db = 0.5 * (gdb + mdb);
+    }
+    // the ticks [a, e) quiet on every pitch (no test: true)
+    auto quiet = [&](int a, int e) {
+        const double v = aud_db(a, e);
+        return !std::isfinite(quiet_db) || !std::isfinite(v) || v < quiet_db;
+    };
     // a mark is the word's own: a dot or a dash long, at its pitch (the
     // prototype's mark-level test changed no outcome: removed); in the walk
     // the gap after it must fit too
@@ -745,11 +840,17 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
             break;
         }
         const bool fit_g = std::fabs(g - 1) <= SL_INTRA_TOL || std::fabs(g - 3) <= SL_CHAR_TOL;
-        const bool own_prev = own_mark(first - 1) && fit_g;
+        // quiet right before it (down to the mark before it) and in the gap after it
+        const int lo_b = first >= 2 ? mk[static_cast<size_t>(first - 2)].second + qg : 0;
+        const int qb = std::max(1, static_cast<int>(std::lround(SL_QUIET_BEFORE_U * u)));
+        const bool q_ok = quiet(std::max(lo_b, prev.first - qg - qb), prev.first - qg) && quiet(prev.second + qg, cur.first - qg);
+        const bool own_prev = own_mark(first - 1) && fit_g && q_ok;
         if (fdebug() && std::getenv("MORSE_SLDEBUG"))
-            std::fprintf(stderr, "  SL walk mark %.3f..%.3f s (%.2f dots) gap %.2f dots, pitch %+.1f Hz (word %+.1f): %s\n",
+            std::fprintf(stderr, "  SL walk mark %.3f..%.3f s (%.2f dots) gap %.2f dots, pitch %+.1f Hz (word %+.1f), audio before %.1f after %.1f dB (quiet < %.1f): %s\n",
                          (kw0 + prev.first) * TICK_S, (kw0 + prev.second) * TICK_S, (prev.second - prev.first - b) / u, g,
-                         m_dev[static_cast<size_t>(first - 1)], p_ref, own_prev ? "own" : "not own");
+                         m_dev[static_cast<size_t>(first - 1)], p_ref,
+                         aud_db(std::max(first >= 2 ? mk[static_cast<size_t>(first - 2)].second + qg : 0, prev.first - qg - std::max(1, static_cast<int>(std::lround(SL_QUIET_BEFORE_U * u)))), prev.first - qg),
+                         aud_db(prev.second + qg, cur.first - qg), quiet_db, own_prev ? "own" : "not own");
         if (!own_prev) {
             stop = "not own";
             seen = true;
