@@ -53321,21 +53321,19 @@ function brcRender() {
   }
   if (brcList.more) h += `<div class="dr-rec"><div class="m">${brcList.more} older recording(s) not listed</div></div>`;
   if (L.dataset.html !== h) { L.dataset.html = h; L.innerHTML = h; }
-  // a save that ended: said once
-  if (S.state && S.state !== 'running' && brcRender.lastSave !== S.state + S.id + S.file) {
-    if (brcRender.lastSave !== undefined) {
-      if (S.state === 'done') brcSay(`Saved as ${S.file} - in the receiver's files (… → Open a recording file)`);
-      else if (S.state === 'error') brcSay('Not saved: ' + (S.err || 'an error'), true);
-      else if (S.state === 'cancelled') brcSay('Saving was cancelled');
-    }
-    brcRender.lastSave = S.state + S.id + S.file;
+  // a save / a delete that ended: said once (one that had ended before the page came: not said)
+  const sk = S.state && S.state !== 'running' ? S.state + S.id + S.file : '', dk = D.state && D.state !== 'running' ? D.state + D.id : '';
+  if (brcRender.lastSave === undefined) { brcRender.lastSave = sk; brcRender.lastDel = dk; }
+  if (sk && brcRender.lastSave !== sk) {
+    if (S.state === 'done') brcSay(`Saved as ${S.file} - in the receiver's files (… → Open a recording file)`);
+    else if (S.state === 'error') brcSay('Not saved: ' + (S.err || 'an error'), true);
+    else if (S.state === 'cancelled') brcSay('Saving was cancelled');
+    brcRender.lastSave = sk;
   }
-  if (D.state && brcRender.lastDel !== D.state + D.id) {
-    if (brcRender.lastDel !== undefined) {
-      if (D.state === 'done') brcSay('The recording was deleted');
-      else if (D.state === 'error') brcSay('Not deleted: ' + (D.err || 'an error'), true);
-    }
-    brcRender.lastDel = D.state + D.id;
+  if (dk && brcRender.lastDel !== dk) {
+    if (D.state === 'done') brcSay('The recording was deleted');
+    else if (D.state === 'error') brcSay('Not deleted: ' + (D.err || 'an error'), true);
+    brcRender.lastDel = dk;
   }
 }
 function brcFind(id) { return brcList && brcList.recs ? brcList.recs.find(r => r.id === id) : null; }
@@ -53391,7 +53389,7 @@ function brcOnDelq(q) {
   if (q.keep_mins_s > 0) more.push(`the archives' per-minute overview of ${brcDur(q.keep_mins_s)} of it stays (it is stored a day at a time)`);
   if (!q.ok) more.push('an archive file could not be read now - what of it stays there is not known');
   if (q.saved) more.push(`its saved file ${q.saved} is NOT deleted (delete it in the receiver's files)`);
-  if (more.length) text.push(' ' + more.join('; ') + '.');
+  if (more.length) { const m = more.join('; '); text.push(' ' + m[0].toUpperCase() + m.slice(1) + '.'); }
   uiConfirm({title: 'Delete the recording', icon: 'trash', ok: 'Delete', danger: true, text}).then(yes => {
     if (yes && brcFind(q.id)) send('BRG_REC_DELETE:' + q.id);
   });
