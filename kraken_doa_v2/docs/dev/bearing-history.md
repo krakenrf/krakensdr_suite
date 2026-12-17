@@ -6473,11 +6473,24 @@ start). There is no Stop: the Recording switch only pauses (a gap inside the pre
 overlap. A deleted recording stays in the marks as a tombstone, so its neighbour's span never grows over it.
 
 **The marks file** `bearing_recordings.json` (cwd-relative; `.gitignore`d with its set-aside copies):
-`{"v":1,"store":"<the store's id>","next":N,"pending":{..}?,"recs":[{"id","name","t0" ms,"del"?,"saved"?}]}`. Written
+`{"v":1,"store":"<the store's id>","next":N,"pending":{"op":"delete","id","a","b"}?,"recs":[{"id","name","t0" ms,"del"?,
+"saved"?,"kb"?,"ke"?,"ka"?}]}` (`kb` / `ke` / `ka`, round 4: the stores' writing positions when the mark was made - the
+bearing store's chunk number and its renumbering count `meta k_renum`, the audio store's newest chunk id). Written
 as `bearing_recordings.json.tmp`, fflush + fsync, `fs_replace`, `fs_fsync_dir(".")` - **before** the command is
 acknowledged, so a mark the page was told about survives a crash. A file of another store (its id differs) is set
 aside as `bearing_recordings.<id>.json`; one that does not parse as `bearing_recordings.json.bad` (both start one
-recording again). `BRG_HIST_DELETE:-1` leaves one present recording starting at the next second (saved files stay).
+recording again). Round 4 (V5) reads it defensively - a mark is taken only if its id is a whole number 1 .. 2^53 not
+seen before and its start a whole second between 2000 and 2100 (0 only for the first), later than the mark before it;
+anything else is left out with one log line (out of order, overlapping, equal, negative, absurd, fractional,
+duplicate); positions that are not whole numbers >= 0 are "not known". More than 100,000 marks, or a file over 64 MB:
+set aside as `.bad`. A `pending` delete is honoured only when every mark was taken and it names a listed recording that
+has ended, with exactly that recording's bounds - else it is dropped with one log line. A file with marks left out or
+its pending entry dropped is kept as `.bad` (what was read) and written again with what was taken. Tested with 12
+files (`v5_marks_page.py`, a page connected after the start): before, 8 of the 11 that make no sense removed
+recording 2's seconds (all of them, or 60 s of them for bounds a minute off) and one marked the present recording
+deleted; now none removes anything, and the valid pending delete finishes at the start. A 4 MB `bearing_recordings.reserve` is kept beside it while the disk has room (8 MB + the stores' 100 MB
+reserve): when the marks cannot be written (a full disk) it is removed and the write tried again once - a delete on a
+full disk begins (V2); a change that still could not be written is tried again each second (brec's tick). `BRG_HIST_DELETE:-1` leaves one present recording starting at the next second (saved files stay).
 A recording with nothing held any more (both limits deleted past its end - the store's or its archives' oldest
 second, the audio's oldest) leaves the list by itself; one partly held says so (`bk` bearings kept from, `ak` audio
 from).
@@ -6486,14 +6499,15 @@ from).
 older page ignores it; this page on an older receiver shows the old "Since" line and nothing else):
 
 - status: `"rec":{"v":1,"ver":V,"n":count,"cur":{"id","name","t0","start"},"save":{"id","state","file","pct","bytes",
-  "err"}?,"del":{"id","state","err"}?}` - small (sent with every status, ~1.4 s). `ver` moves with every change (seeded
+  "err"}?,"del":{"id","state","err","pct"?}?}` - small (sent with every status, ~1.4 s). `ver` moves with every change (seeded
   with the start time: a restart is a new version; also when what the recordings hold has been figured again); `t0` 0
   = the first recording (from the oldest data), `start` its held start (round 3); `n` the recordings the list holds
   (round 3: the present one and those with something held - the popover's "Recordings (n)").
 - `BRG_REC_LIST` (answered to the asking page only, websocket_server.cpp): `{"brg_rec":{"ver","now","cur",
   "oldest_b","oldest_a","recs":[newest first, at most 500: {"id","name","t0","start","t1" (null: the present one),
-  "present"?,"del_at" (ms: when it may be deleted),"bk"?,"ak"?,"saved"?,"deleting"?,"saving"?,"bb"?,"ab"?}],
-  "more":n}}`. The page asks when its Recordings dialog opens, when `ver` moves while it is open, and every 30 s.
+  "present"?,"del_at" (ms: when it may be deleted),"bk"?,"ak"?,"saved"?,"deleting"?,"del_pct"?,"del_stopped"?,"saving"?,
+  "bb"?,"ab"?}],"more":n,"settle_s"}}` (round 4: `deleting` with `del_pct` while its delete runs or waits to go on;
+  `del_stopped` (why) when it stopped part way - Delete goes on with it; `settle_s` = `SETTLE_S`). The page asks when its Recordings dialog opens, when `ver` moves while it is open, and every 30 s.
   `bb` / `ab` (round 3): about how many bytes of bearings and of audio it holds - absent until figured:
   - figured on a thread of its own (`size_main`, niced as the save), never on the uWS loop, with the stores' own
     read-only connections: `bhist::span_bytes` (the store's `chunks` table - a row a minute or a MB of writing, its
@@ -6513,34 +6527,101 @@ older page ignores it; this page on an older receiver shows the old "Since" line
   its control tools, a script); `is_query_command` (not echoed, not persisted). A page's own command is answered
   on its socket with the list and `"ack":{"cmd","err"}` (the instant acknowledgement with the new list).
 - `BRG_REC_DELQ:<id>` (to the asking page): `{"brg_rec_delq":{"id","ok","keep_rows_s","keep_mins_s","arch_s",
-  "saved"?}}` - what a delete leaves in the archives (the confirm's words).
+  "saved"?}}` - what a delete leaves in the archives (the confirm's words). Round 4 (V10): answered on brec's tick
+  thread (`delq_async`), never on the uWS loop - it opens every archive file across the span. Measured on a store with
+  30 archived days (a recording over all of them; x86, load 9-11): 6-11 ms on the loop before (under the order's 20 ms
+  there, but a Pi 4 is several times slower), now the loop's longest gap around it 10-13 ms - its usual.
 - Names: at most 60 characters, control characters (C0, DEL, C1) and broken UTF-8 dropped, spaces at the ends
   trimmed; the page shows them escaped. Empty = named by its start (the page prints it in its own time format).
 - Refused in a debug playback: New and Delete. Delete refuses the present recording ("start a new recording
-  first"), one being saved, a second delete while one runs, and a recording that ended less than `SETTLE_S` = 150 s
-  ago (its last minute closes 62 s after the minute, its ID pieces 90 s after theirs, its audio's `final` follows -
-  a delete before that would race the rows still being written; the list's `del_at` says when, the page's button is
-  disabled with the time left). This is an addition to the order's rules.
+  first"), one being saved, a second delete while one runs (or while another one stopped part way: that one first),
+  and a recording that ended less than `SETTLE_S` ago - round 4 (V9): `SETTLE_S` = max(`BEARING_LATE_S` 150 s, the
+  audio's `baud::LATE_MAX_MS` 215 s) + 15 s = **230 s** (was 150 s, less than the audio's lateness): its last minute
+  closes 62 s after the minute, its ID pieces 90 s after theirs; an audio chunk is written at most 1 s (its packets) +
+  150 s (the timing's hold-back `HOLD_MAX_MS` 120 s, or a stretch's wait `SEG_IDLE_MS` 150 s, the longer) + 60 s
+  (`PEND_MAX_MS`, waiting for its track) + 3 s (the queue) + 1 s (the commit) after its start - static_asserts in
+  bearing_audio.cpp keep the sum. Tested with a TEST-only hook holding every chunk 215 s (`v9_hold.py`): the delete is
+  refused at 150 s, the span's last 65 s of audio is written between 150 s and 230 s, and after the delete at 232 s
+  nothing of the span is left. The list's `del_at` says when; the page's button is disabled with the time left.
 
-**Delete** (one write path, `bhist::delete_span` on the archive thread, never during a rotation):
-1. The marks get `pending` (persisted) first - a delete cut off by a crash is done again at the next start (each
-   part is idempotent: deleting a span twice deletes nothing more).
-2. The store, on the worker, one transaction: `secs` / `recs` of the span; `mins` wholly inside; a minute across an
-   edge **made again** from the seconds it keeps (its histogram from their lobes x confidence x frames - an
-   approximation: the per-frame weights are not stored per second; the other bearing frames' histograms and counts
-   scaled by the frames kept); an ID piece across an edge keeps the points outside (`dec_head` / `dec_pts` /
-   `summarize` / `enc_*`), one wholly inside goes; the IDs directory counts the points gone off and moves an edge
-   inside the span to the nearest point the store keeps (an entry left with none goes); the lanes' runs are cut at
-   the edges (a run across both: two rows, the part after keeps the id an open run writes under); a track with no row
-   left leaves the earlier frequencies' list. Then `PRAGMA incremental_vacuum` and the stats (used bytes fall).
-3. The audio, on its store's thread, one transaction (`Writer::delete_span`): chunks wholly inside go; a chunk across
-   the start keeps its packets before it (its `t_end` moves), one across the end its packets from it (a run start),
-   one across both becomes two rows. The envelope's triggers mark the minutes dirty (made again).
+**Delete** (one write path, `bhist::delete_span`; round 4: **in steps**). The rule: a delete either finishes, or stays
+visibly pending and is finished later, or is refused before anything is removed - and it never holds the always-on
+writers. The job runs on the archive thread (never during a rotation) and hands the worker one step at a time
+(`on_worker`): each step is one transaction of at most `DEL_STEP_MS` = 100 ms of work (rows read `DEL_BATCH` = 250 at
+a time, the time looked at after each row deleted; then it commits), and the worker serves its frames, its flushes and the pages' questions between steps;
+another program's lock is waited for 100 ms at most (`DelBusy`), not the worker's 2 s. Every step is complete when it
+commits and does nothing twice when done again, so a delete cut off anywhere (a stop, `kill -9`, a failure) is done
+again **from its start** and goes on from what the stores hold.
+1. The marks get `pending` (persisted) first. Not writable: refused, nothing removed (after the reserve, above).
+0. (V6) The span is refused - before anything is removed - when it holds data written after its end mark: a bearing
+   `chunks` row numbered after the mark's `kb` whose seconds lie in [a, b - `SETTLE_S`), or an audio chunk with an id
+   after the mark's `ka` and its start there ("the clock was set back over this recording: its time also holds newer
+   data" - a Pi without a clock chip restarting behind its last data). Late rows of the recording itself (written after
+   the mark, within `SETTLE_S` of its end) are not counted; marks without positions (older files, the first recording's
+   implicit start) and a renumbered store (`ke` differs) are not checked, as before.
+2. The store, from the span's start: `secs`, `recs`, the `mins` wholly inside, `DEL_BATCH` rows a statement (keys
+   read, then deleted by key - no `RETURNING`: SQLite 3.34 on bullseye). Then the minutes across an edge **made
+   again** from the seconds they keep (one step; done again it writes the same rows: the frames kept / the old row's
+   frames is then 1) - the histogram from their lobes x confidence x frames, an approximation (per-frame weights are
+   not stored per second; the other bearing frames' histograms scaled by the frames kept). Then the IDs' pieces of
+   [a - 59, b) by the cursor (t, track, k) on `idp_key`: one wholly inside goes, one across an edge keeps the points
+   outside; the points each (track, ID) lost are added to `del_ids(track, tid, a, b, n)` in the same transaction.
+   Then the **directory**: per track in `del_ids`, ONE pass over the track's pieces on the job's own read-only
+   connection (the first / last point the store keeps of each ID listed - before round 4 a pass per ID: IDs x pieces,
+   42-125 s on the worker), then short worker transactions (500 entries): the points counted off, an edge inside the
+   span moved to the nearest point kept (none: the span's edge - an archive may hold it), an entry with nothing left
+   removed, its `del_ids` rows removed with it. Then the lanes' runs cut at the edges (a run across both: two rows, the
+   part after keeps the id an open run writes under).
+3. The audio, on its store's thread (`Writer::delete_span_step`), steps of 100 ms / 100 chunks with the writer's own
+   work (the live chunks, their commit) between them: chunks wholly inside go from the span's start; the step that
+   finds none left cuts the chunks across the edges (a chunk across the start keeps its packets before it, one across
+   the end its packets from it - a run start -, one across both becomes two rows). A failure's cause is read before
+   the ROLLBACK. Not now (a playback's sandbox, the store not open yet, the module stopping): asked again - "done" only
+   when the audio store says it is.
 4. The archives: `File::drop_span` removes the **whole blocks** inside the span (rows, minutes, ID pieces) and fixes
    the segments' counts / spans as `drop_tracks` does; a block across an edge stays whole - so archived rows of the
    recording up to a block (an hour of seconds per track) stay at its edges, and the **minutes' blocks hold a day**:
    an archived recording's per-minute overview stays unless the day is wholly inside it. The confirm says both
-   (`span_edges`) and that a saved zip is NOT deleted with it (it is the user's file in the files list).
+   (`span_edges`) and that a saved zip is NOT deleted with it. A file that cannot be opened or changed: a failure.
+5. A track with no row left leaves the earlier frequencies' list (read off the worker); the freed pages given back
+   1,000 a step; the stats.
+
+**A disk too full to record** (less than the audio's 100 MiB reserve free, round 4 V2): both stores delete in small
+steps - one batch each (250 rows, 100 audio chunks, 50 directory entries), and after each 256 freed pages given back
+(`incremental_vacuum`) and a passive checkpoint, so the next step writes over the WAL instead of after it: the delete
+needs little more room than the WAL already has and frees room as it goes. Tested on a really full file system (a
+320 MB tmpfs in an unprivileged user + mount namespace, `unshare -Urm`, filled to 0 bytes free, the user's store copy
+in it): before - refused ("the recordings' file could not be written"), nothing freed; after - the reserve gives its
+room to the marks, the 9 h recording deleted in 0.6 s, 95 MB free afterwards. With the free-bytes test hook at 50 MB:
+deleted both before and after, the audio store 167 -> 167 MB before (nothing given back), 167 -> 75 MB after.
+
+The end (`SpanEnd`): **done** - the recording is marked deleted (the tombstone) and `pending` removed, only now;
+**refused** (nothing of it was removed - a lock at the first step, the clock check, the marks not writable) - it stays
+as it was, the reason in a person's words (`db_words`: locked, the disk is full, an I/O error, read-only, damaged);
+**failed** part way - `pending` stays, the row says "Deleting it stopped part way: <why> - Delete goes on with it",
+Delete (and a start) go on with it; **stopped** (the program stops) - `pending` stays and the next start goes on. A
+start goes on by itself: brec's tick thread (every second until `brec::stop`) reads the marks as soon as the store is
+open and begins a pending delete - no page needed (V3); a stop mid-delete returns at the next step (on_worker polls the
+stop every 200 ms; the directory's read ends through SQLite's progress handler). The page shows "Deleting... N %" (the
+status' `del.pct`) in the row meanwhile; a question about the recording's time between steps may see it partly deleted
+- never anything outside it.
+
+Measured (x86, load 14-17, `v1_measure.py` - from the reviewer's e3_stall / e6_audio_loss: a timeline question every
+0.2 s, live audio on the fake heimdall's continuous carrier): 1 day seeded (3,000 IDs, a 12 h recording, 720 pieces,
+1,397 IDs in it): 31.3 s without an answer before -> 0.8 s for the whole delete, the longest gap 0.34 s; 7 days (21,000
+IDs, a 72 h recording, 4,323 pieces): 89 s without an answer, 26 audio chunks dropped (a 25.5 s gap on the carrier)
+before -> 5.4-6.1 s for the whole delete, the longest gap 0.32-0.44 s, 0 dropped, 0 bearing seconds missing; the
+user's store copy (a 9 h recording, 32 k audio chunks): 0.94 s, the longest worker step 154 ms, the audio's 187 ms.
+The longest worker step over these runs 155-162 ms (the rows' step); over every delete of the kill runs below 191 ms
+(one resumed right at a start, before the time was looked at after each row, took 758 ms).
+
+Tested (round 4, x86, load 7-17): a stop at a random point of the delete (`v3_kill.py`, SIGTERM / SIGKILL by turns, 0.05 -
+6 s after Delete, every other run one restart with no page connected): 72 runs on the 7-day store and the user's copy -
+never marked deleted with data left, never data gone while still listed, every restarted one finished from the start
+(one run counted bad: the test's restart had not started a receiver - its port still taken -, the delete itself was
+whole); a stop returned in 2.4 - 3.4 s. Another program holding either store's lock (`e1_lock_delete.py`): the bearing
+store - refused, listed, Delete again deletes it; the audio store - stopped part way, pending kept, listed, Delete
+again finishes it. The stage-2 property test after a stepped delete (`t_spandel.py`, 300 questions): 0 fails.
 
 **Save as one file** (`BRG_REC_SAVE:<id>` - a job like the export's: one at a time with it, both refuse the other):
 `doa_recordings/recording_<id>_<start UTC yyyymmdd-hhmmss>.zip` (the export's name rules; never a name or path from
@@ -6549,13 +6630,22 @@ removed at the start (and the `-wal` / `-shm` / `-journal` of a `bhx-*.tmp` whos
 hides `.tmp` - never a half file listed. Contents:
 - `bearings.sqlite` - the DoA log of the span (the export's stream job, `Span::whole`: no replay cap), deflate level 1
   (raw deflate, zlib - already linked). An empty span: an empty DoA log of the same schema.
-- `audio/bearing_audio_<MHz>_<UTC>.opus` - one Ogg Opus per track (frequency) and at most `OGG_PART_MS` = 6 h of the
-  span each, built by the Ogg builder (`ogg_open` / `ogg_next`, `Fetch::by_start`: each packet goes with the
+- `audio/track<T>_<MHz>MHz[_D<v>[+<v>]]_<UTC of its first packet>Z.opus` (round 4, V4: unique by construction - the
+  track and its first second - and true: the track's own frequency, the decimators the lanes put it on; the writer
+  refuses a second entry of one name) - one Ogg Opus per track and at most `OGG_PART_MS` = 6 h of the span each (the
+  windows that hold its audio found through the store's `chunks_track` index - `baud::held_windows`, V7: never a walk
+  of the calendar from a stray old row), built by the Ogg builder (`ogg_open` / `ogg_next`, `Fetch::by_start`: each packet goes with the
   recording its start is in - a chunk across an end is cut at a packet, as the delete cuts it -, so two files or two
   recordings never share a packet and the manifest's runs match `BRG_AUD_Q` of the span within a packet), stored.
+- (round 4, V7) The first recording (its mark the implicit "oldest held"): a time stamp before 2020-01-01 is a clock
+  that was not set - its shown start (the list, the status), its zip's name and `held_from` come from the first data at
+  or after it (`bhist::first_s_from`, `baud::first_ms_from`: indexed MIN reads; the list's read again at most once a
+  minute and only when the oldest held is such a stamp). The stray rows stay in it (the bearings' file holds them).
+- (round 4, V8) `BRG_REC_SAVE` after `brec::stop` is refused (no thread nobody joins); the Ogg builder's busy retry
+  (300 x 100 ms) ends at a cancel or a stop.
 - `manifest.json` - format, name, id, t0 / t1, held_from, saved, `present` (the present recording: t1 is the moment
   saved, and the audio's last seconds still being written are not in it), the bearings' rows, the decimators (vfo, freq), and
-  per Ogg its track, frequency, audio_ms, bytes and its runs `[utc ms of a run's first packet, its granule at 48 kHz]`
+  per Ogg its track, frequency, decimators (round 4), audio_ms, bytes and its runs `[utc ms of a run's first packet, its granule at 48 kHz]`
   (a run starts after a pause). No token, no settings, nothing secret.
 - zip64 where a size or offset needs it (an entry from ~4 GiB - 64 MiB, an offset past 4 GiB, the directory);
   `KRAKEN_REC_ZIP64=1` (a test switch, read at each save) writes every zip64 field at any size.
