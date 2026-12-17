@@ -954,7 +954,11 @@ static int sl_dup_test() {
     return b;
 }
 
-SlRunner::SlRunner() = default;
+// the transforms' plans made here, at the plugin's start, not in the first
+// look (their set-up: ~1 ms)
+SlRunner::SlRunner() {
+    if (!second_off()) sl_fft();
+}
 SlRunner::~SlRunner() = default;
 
 void SlRunner::reset() {
