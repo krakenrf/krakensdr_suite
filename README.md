@@ -578,6 +578,15 @@ the KrakenSDR DOA page shows a "Manual calibration" banner with the state.
 The mode is remembered across restarts. A KerberosSDR without antenna
 switches (`--kerberos`) is always manual.
 
+**Restart heimdall** (at the bottom of the calibration card) stops Heimdall
+and starts it again: the dongles reopen with new, unsynchronised sample
+lags, so in manual mode you can start over from the raw samples (Clear keeps
+the sample sync; a restart removes it). It needs Heimdall started by
+`run.sh`, Docker or `krakensdr.exe`. The **Cross-Correlation** graphs have
+a **Zoom** setting: **Auto** keeps lag 0 and the correlation peak in view,
+so you can watch the peak walk to 0 while Sync Samples runs; each graph's
+title shows the peak's lag.
+
 **For MATLAB, GNU Radio and other external tools.** The same steps are
 JSON commands on port 8092 (`set_calibration_mode`, `set_noise_source`,
 `calibration_step`, `apply_calibration`, `clear_calibration`; the status

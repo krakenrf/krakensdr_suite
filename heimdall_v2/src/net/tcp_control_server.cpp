@@ -11,6 +11,7 @@
 #include "../core/version_info.hpp"
 #include "../core/station_identity.hpp"
 #include "../core/settings.hpp"
+#include "../core/restart.hpp"
 #include <iostream>
 #include <sstream>
 #include <algorithm>
@@ -738,18 +739,10 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
     // restarts it on (run.sh's supervisor / headless loop, Docker's restart
     // policy, krakensdr.exe set it). Without one nothing would start heimdall
     // again, so it is refused.
+    // (core/restart.hpp, shared with the 8070 page's Restart button)
     if (json_str.find("\"restart\"") != std::string::npos) {
-        const char* e = std::getenv("KRAKEN_RESTART_EXIT");
-        char* end = nullptr;
-        const long code = e && *e ? std::strtol(e, &end, 10) : 0;
-        if (!e || !*e || !end || *end != '\0' || code < 2 || code > 125) {
-            std::cout << "Restart request refused: no supervisor restarts heimdall (KRAKEN_RESTART_EXIT unset or not 2-125)" << std::endl;
-            return "{\"status\":\"error\",\"message\":\"not started by a supervisor that restarts it (run.sh, Docker, "
-                   "krakensdr.exe)\"}";
-        }
-        std::cout << "Restart requested via control port - shutting down, exit status " << code << std::endl;
-        restart_exit_status.store(static_cast<int>(code));
-        global_running = false;
+        if (!request_supervised_restart("control port"))
+            return std::string("{\"status\":\"error\",\"message\":\"") + RESTART_REFUSED_REASON + "\"}";
         return "{\"status\":\"success\",\"message\":\"restarting\"}";
     }
 

@@ -201,6 +201,17 @@ offset (lag servoed to a stored non-zero value), a new mode of the servo
 that the calibration decisions (calibration.md) don't cover. Not clean, so
 not done; a lag step (or a restart) re-measures.
 
+The way back to raw lags is a restart (2026-12-17, Carl: "a restart button
+that will restart heimdall and reset the sample lags"): the Calibration
+card's **Restart heimdall** (`RESTART`, `core/restart.hpp`, the same path
+as the control port's `restart`) exits with `KRAKEN_RESTART_EXIT` and the
+supervisor starts heimdall again. The dongles reopen with new USB start
+offsets (new integer lags), every sample-clock register at the device's
+default (0) and no `frac_delay`; nothing of the servo is saved in
+`heimdall_settings.conf`. `calibration_mode` is saved, so manual mode comes
+back uncalibrated - the raw stream again. Without a supervisor the button
+is disabled (`restart_available` false in STATE).
+
 ## Clients
 
 - kraken_doa: `server_manual_cal` from 0x4000; `server_manual_calibration()`

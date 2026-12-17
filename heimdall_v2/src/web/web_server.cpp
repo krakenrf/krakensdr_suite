@@ -16,6 +16,7 @@
 #include "../core/forward_comp.hpp"
 #include "../core/version_info.hpp"
 #include "../core/station_identity.hpp"
+#include "../core/restart.hpp"
 #include "App.h"  // uWebSockets main header
 #ifdef _WIN32
 #include "../net/tcp_common.hpp"  // listen_error_detail
@@ -200,6 +201,9 @@ static std::string build_state_message() {
         s += "\"";
     }
     s += manual_cal_status_fields();
+    // Whether the Restart button can work (a supervisor restarts heimdall)
+    s += ",\"restart_available\":";
+    s += supervisor_restart_code() ? "true" : "false";
 
     // Forward (S2P) phase compensation state.
     s += ",\"fwd_comp_enabled\":";
@@ -479,6 +483,18 @@ void web_server_main(CorrelationResult& correlation_result, FFTProcessingControl
                     }}
                 };
             
+                // Restart heimdall (the Calibration card's Restart button;
+                // core/restart.hpp, the same as the control port's "restart"):
+                // the dongles reopen with fresh sample lags. The sender gets
+                // "RESTART_REPLY:{ok, message}"; then the socket closes and
+                // the page reconnects to the new process.
+                if (message == "RESTART") {
+                    const bool ok = request_supervised_restart("web UI");
+                    ws->send(std::string("RESTART_REPLY:{\"ok\":") + (ok ? "true" : "false") +
+                             ",\"message\":\"" + (ok ? "restarting" : RESTART_REFUSED_REASON) + "\"}", uWS::TEXT);
+                    return;
+                }
+
                 // Manual calibration (docs/dev/manual-calibration.md). The
                 // sender gets "CAL_REPLY:{ok, message}" at once (refused: the
                 // reason); every page a fresh STATE. In manual mode the noise

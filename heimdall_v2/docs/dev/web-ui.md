@@ -25,7 +25,30 @@ how it is served, its layout and look, and how it was tested.
   `{"gain":dB|-1}`, `RTL_TCP_CHANNEL:<n>`, `NUM_ELEMENTS:<n>`,
   `PERIODIC_RECAL_ENABLE` / `_DISABLE`, `PERIODIC_RECAL_PERIOD:<min>`,
   `CHECK_CAL`, `FORCE_RECAL`, `FWD_COMP_ENABLE` / `_DISABLE`,
-  `FWD_COMP_AMP_ON` / `_OFF`, `FWD_COMP_FILE:<ch>:<file>`.
+  `FWD_COMP_AMP_ON` / `_OFF`, `FWD_COMP_FILE:<ch>:<file>`, `RESTART`
+  (answered `RESTART_REPLY:{ok,message}`; STATE `restart_available`).
+- **Restart heimdall** (2026-12-17; bottom of the Calibration card, a
+  `uiConfirm` worded for the calibration mode): `RESTART` ->
+  `request_supervised_restart()` (`core/restart.hpp`, shared with the
+  control port's `restart`); refused without a supervisor
+  (`KRAKEN_RESTART_EXIT`), and the button is then disabled with the reason
+  in its title. An older heimdall sends no `restart_available`: the row is
+  hidden. The socket closes and `connect()` reconnects to the new process
+  (`restartPending` cleared in `onopen`). Purpose: fresh sample lags
+  (*manual-calibration.md*, *Lag clear*).
+- **Cross-Correlation zoom** (2026-12-17, Carl: "autozoom into the
+  Cross-Correlation graphs so we can see the peak moving"; `#xc-zoom`,
+  `localStorage` `heimdall.xcZoom`): Auto | +-16 | +-64 | +-256 | Full.
+  Auto (`xcWindow`) shows lag 0 and the last peak with a margin of
+  max(16, |peak| / 4) samples; it widens at once and narrows by 15 % of the
+  difference per frame. The peak (`xcPeak`) is the frame's maximum when it is
+  >= 2x the frame's mean (FFT off sends zeros; uncorrelated inputs have no
+  peak that stands out) - otherwise the last peak is kept. Fixed ranges are
+  centred on lag 0. A drag zoom still wins for its graph until a
+  double-click, which goes back to the setting; `xcProg` keeps our own
+  `setScale` calls from counting as a drag. Each graph's title shows
+  "peak <lag>". The data is full resolution within +-25 samples of the
+  measured lag (`build_correlation_message`), so +-16 shows every sample.
 - `ANT_BIAS_MASK:<mask>` and the control port's `set_antenna_bias_tees`
   (2026-11-18, for the DoA client's top-bar Bias tee button) share one
   path, `request_antenna_bias_tees()` in `sdr_init.cpp`: the generic

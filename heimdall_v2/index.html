@@ -674,6 +674,11 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     <div class="kv"><span>Last result</span><span id="man-last" data-ro>-</span></div>
                     <div class="kv stack"><span>Measurement (gain / phase per channel)</span><span id="man-meas" data-ro>-</span></div>
                 </div>
+                <!-- Restart heimdall (RESTART; STATE.restart_available): fresh sample lags -->
+                <div id="restart-row" class="btns sep">
+                    <button class="btn danger" id="restart-btn"><span class="ic" data-ico="recal"></span>Restart heimdall</button>
+                    <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Stops heimdall and starts it again: the dongles reopen with new, unsynchronised sample lags (the sample sync and every correction are gone). In automatic mode heimdall then calibrates by itself; in manual mode it starts uncalibrated, so you can watch the raw lags and run Sync Samples again. The stream stops for about 10&nbsp;s.<br><br>Works when heimdall was started by run.sh, Docker or krakensdr.exe.</span></span>
+                </div>
             </div>
         </section>
 
@@ -686,8 +691,12 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         </section>
 
         <section class="card">
-            <div class="card-h"><h2>Cross-Correlation<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The reference channel correlated with each other channel, live, against the lag in samples. Drag on a graph to zoom; double-click to reset the zoom.</span></span></h2></div>
+            <div class="card-h"><h2>Cross-Correlation<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The reference channel correlated with each other channel, live, against the lag in samples. Each graph's title shows where its peak is: 0 = the channels are sample-synchronised. Drag on a graph to zoom; double-click to go back to the Zoom setting.</span></span></h2></div>
             <div class="card-b">
+                <div class="row">
+                    <span class="lbl">Zoom<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Auto</b> follows the peak: the lag axis always shows lag 0 and the peak with some room around them, so you can watch the peak move to 0 while Sync Samples runs. It widens at once and narrows slowly.<br><b>&#177;16 / &#177;64 / &#177;256</b>: a fixed range of samples around lag 0.<br><b>Full</b>: every lag.<br><br>Near the peak the graph has every sample; farther out it shows every 4th, then every 32nd.</span></span></span>
+                    <select id="xc-zoom" aria-label="Cross-correlation zoom"><option value="auto">Auto</option><option value="16">&#177;16 samples</option><option value="64">&#177;64 samples</option><option value="256">&#177;256 samples</option><option value="full">Full</option></select>
+                </div>
                 <div id="plots" class="plots"></div>
             </div>
         </section>
@@ -1589,6 +1598,62 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
             $('phase-info').textContent = `${nrp.join(', ')} · ${hl}/100${rt}`;
         };
 
+        // Cross-correlation zoom (#xc-zoom; remembered per browser): 'auto' |
+        // '16' | '64' | '256' (+-N samples around lag 0) | 'full'. A drag on a
+        // graph overrides it for that graph until a double-click.
+        let xcZoom = 'auto';
+        try { const z = localStorage.getItem('heimdall.xcZoom'); if (z) xcZoom = z; } catch (e) { /* no storage */ }
+        if (!['auto', '16', '64', '256', 'full'].includes(xcZoom)) xcZoom = 'auto';
+        let xcProg = false;   // a setScale of ours, not the user's drag
+        // The peak of one frame: its lag, or null when nothing stands out
+        // (FFT off: all zero; uncorrelated inputs: the maximum is not >= 2x
+        // the mean, so a random maximum does not move the window)
+        const xcPeak = (idx, val) => {
+            let bi = -1, bv = 0, sum = 0;
+            for (let j = 0; j < val.length; j++) {
+                sum += val[j];
+                if (val[j] > bv) { bv = val[j]; bi = j; }
+            }
+            return bi >= 0 && val.length && bv >= 2 * sum / val.length ? idx[bi] : null;
+        };
+        // The lag window to show for one graph ([min, max]), or null = every lag.
+        // Auto: lag 0 and the last peak plus a margin (16 samples or a quarter
+        // of the peak's distance); it widens at once and narrows by 15 % of
+        // the difference per frame (no jitter while the servo walks the peak).
+        const xcWindow = (zs, idx) => {
+            if (xcZoom === 'full' || !idx.length) return null;
+            const lo0 = idx[0], hi0 = idx[idx.length - 1];
+            const fit = (a, b) => [Math.max(lo0, a), Math.min(hi0, b)];
+            if (xcZoom !== 'auto') { const h = +xcZoom; return fit(-h, h); }
+            if (zs.peak === null) return null;   // no peak seen yet: everything
+            const p = zs.peak, m = Math.max(16, 0.25 * Math.abs(p));
+            const tLo = Math.min(p, 0) - m, tHi = Math.max(p, 0) + m;
+            if (zs.lo === null) { zs.lo = tLo; zs.hi = tHi; }
+            else {
+                zs.lo = tLo < zs.lo ? tLo : zs.lo + (tLo - zs.lo) * 0.15;
+                zs.hi = tHi > zs.hi ? tHi : zs.hi + (tHi - zs.hi) * 0.15;
+            }
+            return fit(zs.lo, zs.hi);
+        };
+        // Apply the zoom to one graph: the user's drag zoom, else the setting
+        const xcApply = (pi) => {
+            const zs = plotZoomStates[pi], u = cPlots[pi], idx = u && u.data[0];
+            if (!u || !idx || !idx.length) return;
+            const w = zs.isZoomed && zs.xMin !== null ? [zs.xMin, zs.xMax] : xcWindow(zs, idx);
+            xcProg = true;
+            try { u.setScale('x', w ? { min: w[0], max: w[1] } : { min: idx[0], max: idx[idx.length - 1] }); }
+            finally { xcProg = false; }
+        };
+        $('xc-zoom').value = xcZoom;
+        $('xc-zoom').addEventListener('change', e => {
+            xcZoom = e.target.value;
+            try { localStorage.setItem('heimdall.xcZoom', xcZoom); } catch (err) { /* no storage */ }
+            plotZoomStates.forEach((zs, pi) => {
+                zs.isZoomed = false; zs.xMin = zs.xMax = null; zs.lo = zs.hi = null;
+                xcApply(pi);
+            });
+        });
+
         const initCorr = () => {
             // Clear existing plots
             $('plots').innerHTML = '';
@@ -1600,18 +1665,21 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 if (ch === RC) continue;
                 const div = document.createElement('div');
                 div.className = 'plot';
-                div.innerHTML = `<div class="plot-title">Ch${RC} → Ch${ch}</div><div></div>`;
+                div.innerHTML = `<div class="plot-title">Ch${RC} → Ch${ch}<span class="xc-peak"></span></div><div></div>`;
                 $('plots').appendChild(div);
 
                 // Create initial empty data
                 const data = [[], []];
                 pData2.push(data);
 
-                // Initialize zoom state for this plot
+                // This graph's zoom: the user's drag (isZoomed, xMin, xMax),
+                // the peak's lag and Auto's current window (lo, hi)
                 plotZoomStates.push({
                     isZoomed: false,
                     xMin: null,
-                    xMax: null
+                    xMax: null,
+                    peak: null, lo: null, hi: null,
+                    peakEl: div.querySelector('.xc-peak')
                 });
                 const plotIdx = plotZoomStates.length - 1;
 
@@ -1640,26 +1708,19 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     hooks: {
                         ready: [
                             u => {
-                                // Add double-click to reset zoom
+                                // Double-click: back to the Zoom setting
                                 u.over.addEventListener('dblclick', e => {
                                     plotZoomStates[plotIdx].isZoomed = false;
                                     plotZoomStates[plotIdx].xMin = null;
                                     plotZoomStates[plotIdx].xMax = null;
-
-                                    const xData = u.data[0];
-                                    if (xData && xData.length > 0) {
-                                        u.setScale('x', {
-                                            min: Math.min(...xData),
-                                            max: Math.max(...xData)
-                                        });
-                                    }
+                                    xcApply(plotIdx);
                                 });
                             }
                         ],
                         setScale: [
                             (u, key) => {
-                                // Track zoom state when scale changes
-                                if (key === 'x') {
+                                // Track the user's drag zoom (our own setScale calls are not one)
+                                if (key === 'x' && !xcProg) {
                                     const scale = u.scales.x;
                                     const xData = u.data[0];
                                     if (xData && xData.length > 0) {
@@ -1728,6 +1789,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 pending = pTO = null;
                 biasPending = biasTO = null;
                 initialStateReceived = false;  // Reset on new connection
+                restartPending = false;        // (a restarted heimdall answers here)
             };
             ws.onclose = () => {
                 setConn('Disconnected', 'bad');
@@ -1924,6 +1986,28 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
             banner.className = 'banner ' + cls;
             banner.style.display = 'block';
         };
+        // Restart heimdall (STATE.restart_available: a supervisor restarts it).
+        // An older heimdall sends no restart_available: the button stays hidden.
+        let restartAvailable = false, restartPending = false;
+        const applyRestartState = st => {
+            const known = typeof st.restart_available === 'boolean';
+            $('restart-row').style.display = known ? '' : 'none';
+            restartAvailable = st.restart_available === true;
+            const b = $('restart-btn');
+            b.disabled = !restartAvailable || restartPending;
+            b.title = restartAvailable ? 'Restart heimdall: the dongles reopen with new sample lags'
+                                       : 'Not available: heimdall was not started by run.sh, Docker or krakensdr.exe';
+        };
+        const handleRestartReply = r => {
+            if (r.ok) {
+                log('heimdall is restarting');
+                setConn('Restarting…', 'bad');
+                return;
+            }
+            restartPending = false;
+            $('restart-btn').disabled = !restartAvailable;
+            uiAlert({ title: 'Restart heimdall', kind: 'warn', text: `Refused: ${r.message}.` });
+        };
         // A manual calibration command's answer to this page (CAL_REPLY:{ok, message})
         const handleCalReply = r => {
             if (r.ok) { log(`Manual calibration: ${r.message}`); return; }
@@ -2085,6 +2169,10 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         };
 
         const handleTextMessage = msg => {
+            if (msg.startsWith('RESTART_REPLY:')) {
+                try { handleRestartReply(JSON.parse(msg.slice(14))); } catch (err) { console.error('Bad RESTART_REPLY', err); }
+                return;
+            }
             if (msg.startsWith('CAL_REPLY:')) {
                 try { handleCalReply(JSON.parse(msg.slice(10))); } catch (err) { console.error('Bad CAL_REPLY', err); }
                 return;
@@ -2097,6 +2185,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     applyElementsState(st);
                     applyKerberosState(st);
                     applyManualState(st);
+                    applyRestartState(st);
                     applyModeState(st);
                     applyWidebandState(st);
                     applyVersionState(st);
@@ -2336,22 +2425,19 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 }
 
                 if (pi < cPlots.length) {
-                    // Save current zoom state before updating
-                    const zoomState = plotZoomStates[pi];
-
+                    const zs = plotZoomStates[pi];
                     pData2[pi][0] = indices;
                     pData2[pi][1] = corrData;
 
-                    // Update data
-                    cPlots[pi].setData(pData2[pi]);
+                    // The peak (kept from the last frame that had one) and its readout
+                    const pk = xcPeak(indices, corrData);
+                    if (pk !== null) zs.peak = pk;
+                    zs.peakEl.textContent = pk !== null ? ` · peak ${pk > 0 ? '+' : ''}${pk}` : '';
 
-                    // Restore zoom if it was zoomed
-                    if (zoomState.isZoomed && zoomState.xMin !== null && zoomState.xMax !== null) {
-                        cPlots[pi].setScale('x', {
-                            min: zoomState.xMin,
-                            max: zoomState.xMax
-                        });
-                    }
+                    // New data (its own full-range scale), then the zoom
+                    xcProg = true;
+                    try { cPlots[pi].setData(pData2[pi]); } finally { xcProg = false; }
+                    xcApply(pi);
                 }
                 pi++;
             }
@@ -2680,6 +2766,26 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         $('man-full-btn').addEventListener('click', () => calSend('CAL_STEP:full'));
         $('man-apply-btn').addEventListener('click', () => calSend('CAL_APPLY'));
         $('man-clear-btn').addEventListener('click', () => calSend('CAL_CLEAR'));
+
+        // Restart heimdall: fresh sample lags (RESTART -> RESTART_REPLY, then
+        // the socket closes and connect() retries until the new process answers)
+        $('restart-btn').addEventListener('click', async () => {
+            if (!restartAvailable || ws?.readyState !== 1) return;
+            const manual = calMode === 'manual';
+            const ok = await uiConfirm({
+                title: 'Restart heimdall', icon: 'warn', ok: 'Restart', danger: true,
+                text: 'Stop heimdall and start it again? The dongles reopen with new sample lags and the stream ' +
+                      'stops for about 10\u00a0s. ' + (manual
+                        ? 'Manual calibration: the array then starts uncalibrated - run Sync Samples to align it.'
+                        : 'heimdall then calibrates by itself (~30\u00a0s); DoA output is invalid meanwhile.'),
+                help: 'Clear removes the phase correction but keeps the sample sync; a restart removes both.'
+            });
+            if (!ok || ws?.readyState !== 1) return;
+            restartPending = true;
+            $('restart-btn').disabled = true;
+            ws.send('RESTART');
+            log('Restart requested');
+        });
 
         // "Check Calibration": the periodic check, now (recalibrates only if drifted)
         $('check-cal-btn').addEventListener('click', () => {
