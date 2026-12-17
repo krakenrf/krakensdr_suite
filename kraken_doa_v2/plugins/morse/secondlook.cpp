@@ -1113,11 +1113,12 @@ void SlRunner::look(std::vector<ChanReport>* out, size_t from) {
             SlRes s;
             it->second->look(w, v, s);
             if (s.sl == 2) {
+                const Word stream = w;
                 w.text = s.text;
                 w.code = s.code;
                 w.a = s.a;
                 w.unknown = 0;
-                relooked_.insert({r.chan, w.a});
+                relooked_[{r.chan, w.a}] = stream;
             }
         }
         // (test hook: every word the second look read anew reported twice -

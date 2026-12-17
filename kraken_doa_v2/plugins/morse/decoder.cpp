@@ -458,7 +458,28 @@ private:
         }
     }
 
+    // A cut word the second look read anew counts as that reading only where
+    // it is a name counted on this channel (it confirms, as a cut word may);
+    // else the word is the stream's (a fragment of an ID, 28.6 WPM, re-read as
+    // four letters that are not the ID: taken for another transmitter's
+    // keying, the named ID's packets began after it - 79 -> 9)
     void on_word(const ChanReport& r, ChanState& c, const Word& w) {
+        const Word* sw = w.cut ? sl_.stream_word(r.chan, w.a) : nullptr;
+        if (sw) {
+            auto it = c.calls.find(w.text);
+            if (it == c.calls.end() || t_tick(r, w.a) - it->second > CALL_MEMORY_S) {
+                as_stream_ = true;
+                on_word_(r, c, *sw);
+                as_stream_ = false;
+                return;
+            }
+        }
+        on_word_(r, c, w);
+    }
+    bool as_stream_ = false;   // on_word_ given the stream's word in place of the look's
+    bool relooked(const ChanReport& r, const Word& w) const { return !as_stream_ && sl_.relooked(r.chan, w.a); }
+
+    void on_word_(const ChanReport& r, ChanState& c, const Word& w) {
         const double ta = t_tick(r, w.a), te = t_tick(r, w.e);
         const double wpm = w.unit_ticks > 0 ? 1.2 / (w.unit_ticks * TICK_S) : 0;
         if (w.text.size() >= KEYED_LETTERS && w.quality >= KEYED_QUALITY && w.text != "DE") {
@@ -517,7 +538,7 @@ private:
             if (it == c.calls.end() || ta - it->second > CALL_MEMORY_S || c.ardf) return;
             // (one transmission, one sighting - as below: a cut word the
             // second look made confirms nothing its own span confirmed)
-            if (read_again(c, w.text, ta, te, sl_.relooked(r.chan, w.a))) return;
+            if (read_again(c, w.text, ta, te, relooked(r, w))) return;
             if (c.id != w.text) set_id(c, w.text, false, c.ids_tx == 0 ? c.tx_t0 : ta);
             if (c.id != w.text) return;
             c.calls[w.text] = te;
@@ -588,7 +609,7 @@ private:
         // a callsign (also "DE <call>" - the word itself)
         if (!is_callsign(w.text)) return;
         // one transmission, one sighting (read_again)
-        if (read_again(c, w.text, ta, te, sl_.relooked(r.chan, w.a))) return;
+        if (read_again(c, w.text, ta, te, relooked(r, w))) return;
         const int n = ++c.words_tx[w.text];
         c.calls[w.text] = te;
         Sighting& sg = heard_[w.text];
@@ -738,6 +759,10 @@ private:
     // seen as FM - main took most for A2A and sent their marks - a fox heard
     // once got 4 - 9 packets where main gave it 20 - 50; the kit's held-out
     // pairs, 96 named transmissions with fewer packets than main, 1,681 lost)
+    bool relook_seen(const ChanState& c) const {
+        auto it = c.seen.find(c.id);
+        return it != c.seen.end() && std::any_of(it->second.begin(), it->second.end(), [](const ChanState::Seen& x) { return x.relook; });
+    }
     double seg_from(const ChanState& c, const Segment& sg, double a, double word_a, bool sure) const {
         const double recent = std::max(a + SEG_EDGE_S, host.time() - kp::STREAM_DEFAULT_REACH_S);
         if (sg.cause != SEG_UP || !sg.up_seen) {
@@ -747,8 +772,14 @@ private:
             // only the last 1.25 s: in the receiver's morse-piccon playback a
             // tone change just before K1ABC's name began a step segment, and
             // its first sighting had 6 packets, not 18)
-            if (sure) return recent;
             const double from = std::max(a + SEG_EDGE_S, word_a);
+            // a name the second look's reading made sure (a sighting of it
+            // read anew on this channel) gets no less than a provisional one
+            // would: the stream's own reading left it provisional - from its
+            // word's first mark (an ID, tune, ID fox whose first ID the
+            // stream read short by a letter: the third transmission's second
+            // ID 50 -> 35 packets)
+            if (sure) return relook_seen(c) ? std::min(recent, from) : recent;
             if (debug_) host.log(fmt("[%8.3f] seg_from: provisional, a step began the segment - from", host.time()) + fmt(" %.3f (word)", from));
             return from;
         }

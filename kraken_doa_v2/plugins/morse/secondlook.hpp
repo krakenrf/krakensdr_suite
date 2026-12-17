@@ -42,12 +42,17 @@ public:
     void process(Receiver& rx, const kp::cf* x, size_t n, std::vector<ChanReport>* out);
     // a word of the last process() the second look read anew (channel, its first mark)
     bool relooked(int chan, int64_t a) const { return relooked_.count({chan, a}) > 0; }
+    // ... and that word as the stream gave it (nullptr: not read anew)
+    const Word* stream_word(int chan, int64_t a) const {
+        auto it = relooked_.find({chan, a});
+        return it == relooked_.end() ? nullptr : &it->second;
+    }
     void reset();
 
 private:
     std::map<int, std::unique_ptr<SecondLook>> ch_;
     std::map<int, SlView> views_;
-    std::set<std::pair<int, int64_t>> relooked_;
+    std::map<std::pair<int, int64_t>, Word> relooked_;
     void refresh(const Receiver& rx);
     void look(std::vector<ChanReport>* out, size_t from);
 };
