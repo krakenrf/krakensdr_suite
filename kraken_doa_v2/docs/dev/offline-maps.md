@@ -396,8 +396,8 @@ allowed, with the provider's reason):
   Layers rows, Save this view, Google's session). When the list comes: the
   set if it is usable, else the provider's first layer. No list within
   `OFF_LIST_WAIT` = 5 s of the page's start (an older receiver, a socket
-  that does not open): the provider's first layer. The list came 0.4 -
-  0.7 s after the start (13 loads at load 19 - 20 on the x86 dev machine;
+  that does not open): the provider's first layer. The list came 0.40 -
+  0.72 s after the start (21 loads at load 18 - 20 on the x86 dev machine;
   a Pi is slower), so 5 s leaves room. Until fix H2 the page drew the
   provider's first layer during that wait: 9 - 16 tile requests at every
   load to a source the user had not chosen, and offline "Map tiles can't
@@ -2088,7 +2088,7 @@ failing on a mutant):
   counted): `arrive` (when the list comes), `vector` / `raster` (the set
   stored, the list held 3 s: no request to another host until the set is
   drawn, no notice, no console error), `never` (the provider's first
-  layer at 5.0 s, its first request at 5.1 s, `mapState.layer` kept),
+  layer at 5.0 - 5.2 s, its first request at 5.1 s, `mapState.layer` kept),
   `without` (the list without the set: the first layer at once, 0.08 s),
   `street` (control: 9 requests before the list). Mutant `oldwait` (the
   old `mapLayerKey`): `vector` and `raster` fail with 9 tile requests to
