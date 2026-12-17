@@ -208,7 +208,7 @@ No automated suite in the repo; write tests in the job's scratch directory
 | One file per plugin: acars, vdl2, adsb, ais, ism, lora, pagers, rds, dab, radiosonde, flarm, dtv, cells (LTE / 5G), radar, ssr1030, uat, dme, ils, analog-id, beacon406, beacon121, wildlife, inmarsat-c, inmarsat-aero, morse, m17, gnss (every constellation; jamming / spoofing monitor), analogtv, tempest (+ `tempest-deep-plan.md`) | `plugin-<id>.md` |
 | Plugin video frames | `plugins/SDK.md` *Video frames* |
 | Map pane, decoder map points; station on the map; map search | `map.md`, `station-on-map.md`, `map-search.md` |
-| Offline maps (saved map areas, MBTiles files, `/maptiles`, `OFFMAP_*`) | `offline-maps.md` |
+| Offline maps (saved map areas, MBTiles files, `/maptiles`, `OFFMAP_*`; vector maps: Download a map, MapLibre GL, `web_vendor/` + `/vendor`) | `offline-maps.md` |
 | Saved frequencies; saved-frequency scan | `saved-frequencies.md`, `saved-frequency-scan.md` |
 | Trunk following (grants -> voice VFOs, control-channel search, `TRUNK_*`) | `trunk-following.md` |
 | OSM masts; viewshed; path loss | `osm-masts.md`, `viewshed.md`, `path-loss.md` |
