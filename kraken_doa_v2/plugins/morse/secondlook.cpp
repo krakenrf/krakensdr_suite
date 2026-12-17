@@ -830,18 +830,22 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     // cannot tell. The ticks [a, e) quiet on every pitch: their clean ticks'
     // power more than SL_QUIET_OVER_DB over the loudest the word's own body
     // shows between its marks: sound beside the mark (-1), else quiet (+1);
-    // too few clean ticks: 0, but none save the carrier's rise and the ticks
-    // after it, with rise_ok: +1. No level for the word (its marks not
+    // too few clean ticks: 0; with rise_ok, a stretch that holds the
+    // carrier's rise: +1. No level for the word (its marks not
     // SL_QUIET_MIN_DB over its gaps in that band, or too few gaps): the test
     // is not made for any mark - it can tell nothing - and the walk rests on
     // the others (+1: E6TNE, a 5 Hz deviation fox, keeps its cure)
     auto quiet = [&](int a, int e, bool rise_ok) {
         if (!std::isfinite(quiet_db)) return 1;
-        const double v = aud_db(a, e);
-        if (std::isfinite(v)) return v > quiet_db + SL_QUIET_OVER_DB ? -1 : 1;
+        // a stretch before the mark that holds the carrier's rise: carrier-up
+        // before it, quiet - its ticks after the rise still settle (R3MVZ, 16
+        // WPM, keyed 0.05 s after carrier-up, C/N0 44: 4 clean ticks loud, the
+        // R's first dot "not own", N3MVZ read from a right R3MVZ)
         if (rise_ok)
             for (int k = std::max(0, a); k < std::min(e, ntw); k++)
                 if (gated[static_cast<size_t>(k)] || near_down(k)) return 1;
+        const double v = aud_db(a, e);
+        if (std::isfinite(v)) return v > quiet_db + SL_QUIET_OVER_DB ? -1 : 1;
         return 0;
     };
     // a mark is the word's own: a dot or a dash long (-1 if not), at its pitch
