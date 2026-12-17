@@ -577,6 +577,9 @@ private:
     void mass_note(double now);
     uint64_t acq_credit_end_ = 0;
     std::map<int, double> retry_at_;  // per signal + satellite: no search before this (ms)
+    // a second signal's turn given: the newcomer -> (the one that gave it, when); lost within
+    // SEC_TURN_PROVE_MS, the turn goes back (no SEC_AGAIN_MS wait for the one that gave it)
+    std::map<int, std::pair<int, double>> turn_from_;
     struct Reacq {
         Target t;
         double fc = 0;              // its carrier when it was lost

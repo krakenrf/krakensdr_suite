@@ -80,7 +80,10 @@ constexpr int KEEP_MIN = 4;            // ... and no system is taken below this 
 constexpr uint64_t ON_WAY_MS = 60000;  // ... nor a satellite with bit / frame sync and no ephemeris yet, tracked under this
 constexpr double STRONG_DB = 6;        // ... nor one this much stronger than the one found
 constexpr uint64_t SEC_ROTATE_MS = 60000;   // a second signal in its SEC_SLOTS: tracked this long, it gives its turn ...
-constexpr double SEC_AGAIN_MS = 300000;     // ... and waits this long for the next (receiver.hpp)
+constexpr double SEC_AGAIN_MS = 300000;     // ... and waits this long for the next (receiver.hpp) ...
+constexpr double SEC_TURN_PROVE_MS = 20000; // ... unless the newcomer ends within this: the turn back (9b11a460 on the Pi:
+                                            // J03-L1S gave its turn to G08-L1C at 25 dB-Hz, lost 2 s later; J03-L1S
+                                            // then sat out the whole run)
 constexpr double EMPTY_SHARE = 0.25;   // ... a list none of whose satellites two passes found: this part of its share
 constexpr uint64_t FALSE_LOCK_MS = 3000;     // a sign of a false lock this long: the carrier refined (false_lock) ...
 constexpr uint64_t FALSE_LOCK_AGAIN_MS = 2000;   // ... and again every this long while it stays
@@ -272,6 +275,7 @@ void Receiver::reset() {
     loss_ms_.clear();
     acq_credit_end_ = end_;
     retry_at_.clear();
+    turn_from_.clear();
     geo_lost_.clear();
     nopage_.clear();
     second_on_ = false;
@@ -1065,6 +1069,13 @@ void Receiver::end_ch(Channel& c, const std::string& why, bool quiet) {
         c.acq_note.clear();
     }
     (c.acq_note.empty() && !quiet ? ctx.notes : ctx.log).push_back(why);
+    if (second_sig(*c.def)) {
+        auto it = turn_from_.find(tkey(c.sig, c.prn));
+        if (it != turn_from_.end()) {
+            if (now_ms() - it->second.second < SEC_TURN_PROVE_MS) retry_at_.erase(it->second.first);
+            turn_from_.erase(it);
+        }
+    }
     c.st = ChState::IDLE;
     const size_t i = static_cast<size_t>(&c - ch.data());
     if (i < ch.size()) {
@@ -2097,6 +2108,7 @@ Channel* Receiver::slot_for(const AcqResult& r, const Target& t) {
         Channel* v = i >= 0 ? &ch[static_cast<size_t>(i)] : nullptr;
         if (v) {
             retry_at_[tkey(v->sig, v->prn)] = now_ms() + SEC_AGAIN_MS;
+            turn_from_[tkey(t.sig, t.prn)] = {tkey(v->sig, v->prn), now_ms()};
             end_ch(*v, sig_name(v->key, *v->def) + " gives its turn to " + sig_name(t.key, sig_def(t.sig)));
         }
         return v;

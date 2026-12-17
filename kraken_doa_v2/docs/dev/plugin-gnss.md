@@ -333,7 +333,8 @@ to the other files in this folder (index: `README.md` here, or the table in
   signal, or a ranging one with ADMIT_FIX_N 8 in the fix, starts only if
   max(sig_cost, sig_cost0 - its first second, the pull-in) fits
   `admit_room` = (GOV_HIGH - load) / (GNSS_CPU_SCALE x contention), 0 while
-  the backlog grows; kept out a minute it says so once ("GPS L1C: not
+  the backlog grows (load: the 20 s peak of the window load without the
+  searches' share); kept out a minute it says so once ("GPS L1C: not
   tracked - no CPU room at this cpu setting ...", again only after a minute
   admitted). A lost channel's C/N0 under 10 reads "under 10 dB-Hz".
   Measured (this desktop, shared with other jobs - only runs side by side
@@ -415,7 +416,42 @@ to the other files in this folder (index: `README.md` here, or the table in
   give-back took the searches from 10 % to full in one step. The
   scaled CPU clock never shows a backlog; the decoder pinned to a core it
   shares with one busy loop (--realtime 1, ~50 % settled) does: 0f2cb56c 6
-  second-signal releases in 10 minutes there; (4) the recovery (GOV_REC_*): after a starved cut one step at a
+  second-signal releases in 10 minutes there.
+  9b11a460 on the Pi (i1_settled): 0.7 releases per 10 minutes - of a
+  receiver that mostly had nothing to release: a second signal in 4 of 16
+  settled minutes. The churn had opened the admission by accident (each
+  shed stopped the searches for seconds, the 20 s peak fell); without it
+  the admission's peak counted the searches' own steps against the second
+  signals - at a 50-60 % base no 20 s without a step over 0.69. Since
+  2026-12-17 (a) a second signal is admitted against the 20 s peak of the
+  window load WITHOUT the searches' share (`GovWin`: l and the searches'
+  CPU per window; the first second's cost included, as before) - replayed
+  over the Pi's 0f2cb56c GOVW lines (settled 180-789 s) the room for one
+  L1C opens in 58 % of the windows (26 % with the searches counted), L1S
+  in 80 % (43 %); at that load the admission's answer is one L1C (58 %),
+  two in 35 %, three in 15 %; (b) High's ladder takes the searches to
+  Normal's and to their floor first, then - with second signals tracked -
+  stops them, and sheds the second signals only when a window with them
+  stopped and no search CPU in it is still over GOV_HIGH (until then the
+  second signals went before the searches' floor); (c) the CPU row says
+  what the admission keeps out ("; second signals (L1C) waiting for CPU
+  room", "; no CPU room for more second signals (L1C / L1S)" with some
+  tracked) - shown once it has held 5 s, gone once gone 20 s (the
+  admission's peak crosses often), never "the full receiver" meanwhile;
+  (d) a second signal's turn given to a newcomer lost within
+  SEC_TURN_PROVE_MS 20 s goes back (`turn_from_`: no SEC_AGAIN_MS wait for
+  the one that gave it - the Pi's J03-L1S gave its turn to G08-L1C at 25
+  dB-Hz, lost 2 s later, and sat out the run). The 20-minute tap on the
+  CPU clock (a second signal tracked >= 30 s of the minute; the
+  ungoverned run tracks one at a time too: SEC_SLOTS 1, the turns): pace
+  1.7 - 9b11a460 3 of 13 minutes from minute 3 (and a ceiling), now 17 of
+  17 (14 of 14 in a second run), no release, no ceiling, the searches in
+  full (median), fix 11 / 13, the row's text 1.9 changes a minute (0.9;
+  with the clause in the stage 2.4); pace 1.4 - 14 of 15, now 12 of 13
+  and 16 of 17; pace 3 - a ceiling learnt as
+  before, L1S (11 ms) in 5 of 7 minutes, the searches at 27 % (median),
+  fix 8 / 11 (the 20-minute tap's own jamming burst at 901 s took the
+  fix to 5 for 4 s at pace 1.7); (4) the recovery (GOV_REC_*): after a starved cut one step at a
   time, each held 3 s (2 s with the load under 35 % and the CPUs idle),
   only where its measured cost fits under 75 % - the searches at 25 %, the
   slots (1-3 by the room for twice their cost, one while the CPUs never
@@ -504,6 +540,7 @@ to the other files in this folder (index: `README.md` here, or the table in
   self-test and the 200 s list unchanged.
   Pi follow-ups to bdbddfec (u1_coldhour, same commit): a second signal is
   admitted against the highest WINDOW load of the last 20 s (`admit_room`;
+  since 2026-12-17 without the searches' share - the fast stop's notes, "9b11a460 on the Pi");
   the Pi's L1C pairs were admitted by the smoothed load and shed 0-2 s later
   in the window of a search job), a ranging satellite past ADMIT_FIX_N 8 in
   the fix against what the tracking leaves (`admit_room_rng` - the searches
