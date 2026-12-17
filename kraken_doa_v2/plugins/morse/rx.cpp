@@ -365,9 +365,9 @@ void MorseStream::add_run(const Run& r, MorseEvents& ev) {
                 // with no speed yet, is no steady note) that is "long" only at
                 // the transmission's unit is not decided at that unit: the
                 // speed came from other marks (a tune's notes read as Morse at
-                // 25 WPM, "S5D"), and the first two dashes of a 3.4 WPM O
-                // after them ended it and started nothing - TL5PW named over
-                // OL5PW. It is the first mark of a new transmission, read at
+                // 25 WPM, "L5R"), and the first two dashes of a 3.4 WPM G
+                // after them ended it and started nothing - ZS5HV named over
+                // GS5HV. It is the first mark of a new transmission, read at
                 // its own speed
                 // (at the next tick: the ended transmission's events go out first)
                 if (!long_note(r.len) && longnew_on()) {
@@ -674,8 +674,8 @@ void MorseStream::flush_word(MorseEvents& ev) {
     word_cut_ = false;
     // (A replay's first word, seen from less than a word gap at its own
     // speed after an unknown stretch, was cut - at 3 WPM a replay 0.9 s
-    // before KK4DQ's second letter once gave "K4DQ", named. Its mutant,
-    // removing it, named that 3 WPM KK4DQ in 4 of 4 transmissions instead
+    // before KA4RJ's second letter once gave "A4RJ", named. Its mutant,
+    // removing it, named that 3 WPM KA4RJ in 4 of 4 transmissions instead
     // of 2, no wrong ID in the kit's quick set or a scene - deleted)
     if (fdebug())
         std::fprintf(stderr, "WORD %s [%s] %.2f..%.2f unit %.1f bias %.1f q %.2f cut %d%s\n", w.text.c_str(), w.code.c_str(), w.a * TICK_S,
@@ -1373,7 +1373,7 @@ private:
             // are decided again (stats). Its first tone a tune note 393 Hz off
             // the ID's (it keyed with the ID through its filter), the judge saw
             // the ID's marks as "another pitch", and at the change to the ID's
-            // tone nothing was replayed: T4IFL at 5 WPM read VIFL, not named
+            // tone nothing was replayed: Z4OYS at 5 WPM read COYS, not named
             was_ok_ = false;
         }
         // (when the new tone's levels were not valid yet, the old tone's
@@ -1393,7 +1393,7 @@ private:
         // (all the frames kept - 8 s, as far as a replay reaches back for a
         // slow ID's first marks. Over 3 s of frames, as kept before, a
         // replay of 8 s read a tune's notes before a 5 WPM ID as its first
-        // letter, "SV6HN"; seen, the tune cuts that first ID by the tune /
+        // letter, "SC6IF"; seen, the tune cuts that first ID by the tune /
         // ID boundary rule, as at 10 - 15 WPM)
         int64_t f0 = t_;
         for (const auto& fr : dfr_)
@@ -1424,7 +1424,7 @@ private:
     // exponential samples spreads by ~0.9 / sqrt(n * 0.2) of itself: over 16
     // frames, 1 s of a new burst, the noise was read low, a frame inside a 3
     // WPM ID's first dash held "another pitch" and the dash became tune -
-    // QM0BK read "?M0BK" after an earlier transmission, 11 of 12 such runs)
+    // JD0WA read "?D0WA" after an earlier transmission, 11 of 12 such runs)
     std::vector<float> run_noise() {
         std::vector<const DFrame*> use;
         for (const auto& fr : dfr_)
@@ -1509,7 +1509,7 @@ private:
         // the discriminator only with the carrier held (without it, noise).
         // (Not only once it read the keying, as live_tune: at a fresh fox's
         // tone change the FM levels were not valid yet, the judge saw nothing
-        // of the tune, and a 3 WPM T4IFL's tune left "A" in front - A4IFL)
+        // of the tune, and a 3 WPM Z4OYS's tune left "A" in front - Q4OYS)
         // Clear of carrier-up and -down by EDGE_TICKS, as the FM observable (the
         // discriminator's click at carrier-up is a frame of lines at every pitch).
         // Not on a carrier keyed with its marks (A1A / A2A keyed): no tune
@@ -1673,7 +1673,7 @@ private:
         // per check: on every candidate it made the decoder 2.5 x slower. Not
         // while the tone in use keys: a line keyed with it (its product with a
         // weak sub-tone, 200 Hz up) passed in 8 s and took a 5 WPM ID over
-        // halfway, "?UN" for CQ8UN; a new pitch then shows in 3 s. The tone in
+        // halfway, "?XF" for EJ8XF; a new pitch then shows in 3 s. The tone in
         // use itself always may: judged on 3 s, a 4 WPM ID's tone had d' 0
         // ("vs tone 788 d' 0.0 same 0") and a tune note at 1873 Hz (d' 5.0)
         // replaced it mid-ID - A1ABC read for K1ABC
@@ -1846,7 +1846,7 @@ private:
     // comb skipped too - the carrier's own lines are no other note. Past
     // COMB_MAX_HZ only a sub-tone over 130 Hz has its 2nd line: 413 Hz of a
     // weak 206.5 Hz one, 9 dB over the gaps' median in one gap, was "a tune"
-    // touching a 5 WPM ID's first letter - "I4HAJ" for H4HAJ. And a channel
+    // touching a 5 WPM ID's first letter - "O4IQP" for I4IQP. And a channel
     // that moved onto a second fox 300 Hz from the first (the first one's
     // comb memory held it 6 s on the old centre) saw lines at +-297 Hz - 3 x
     // the new fox's 100 Hz sub-tone, its comb's third order - ~30 dB over the
@@ -2002,7 +2002,7 @@ private:
             // reads the keying (an FM tone: an AM tone's dips make broadband
             // discriminator noise, no note). (Kept beside the sound runs: they
             // do not run where the envelope keys too - an FM fox's weak
-            // sub-tone can make it - and a 31 WPM T4IFL's tune then read
+            // sub-tone can make it - and a 31 WPM Z4OYS's tune then read
             // "T" in front without this view)
             if (v == 0 && (!carrier_held(fr.t0, fr.t0 + 16) || !fm_seen())) continue;
             if (v == 1 && !frame_centred(fr)) continue;
@@ -2018,10 +2018,10 @@ private:
             // P2: the gap is the view's own too - a whole gap by the key's
             // levels with the tone's line in the same frame at its marks'
             // level (its marks' mean or over) is a mark the levels did not see (just after a change of
-            // the key observable, CF8BQD's 3.6 WPM first dash read "off"
+            // the key observable, EY8WJR's 3.6 WPM first dash read "off"
             // through 0.6 s). The lines next to it are the tone's FM products
             // with its strong sub-tone (n x tone + 3 x sub-tone), no other
-            // note: the dash went into a tune, "RF8BQD" named over CF8BQD
+            // note: the dash went into a tune, "KY8WJR" named over EY8WJR
             if (off && own_gap_on() && own >= mark_db_[v]) continue;
             // a tune plays on: two such frames in a row (one alone may be a click)
             const bool run = pend_e_ >= a - 4;
@@ -2095,8 +2095,8 @@ public:
     }
     // a word (stream ticks) with a tune's notes (at this tone) inside it (no
     // margin: a word cut next to a span ends its transmission, and the rest
-    // of the ID a letter gap later came out as a new, clean word - KB4LMN
-    // read B4LMN; a word near a span is the word-gap rule's)
+    // of the ID a letter gap later came out as a new, clean word - KW4SDF
+    // read W4SDF; a word near a span is the word-gap rule's)
     bool overlaps_tune(int64_t a, int64_t e) const {
         const int64_t off = G_ - 1;    // stream ticks -> level ticks
         for (const auto& t : tune_)
@@ -2575,8 +2575,8 @@ private:
         // Inside a transmission only when it can be read again from its start
         // (the replay reaches back as far as the ticks kept): a slow sender's
         // ID is one word that takes up to 25 s at 3 WPM - a switch late in it
-        // replayed from the middle and lost its first letters ("E5WHV" for
-        // S5WHV at 4 WPM)
+        // replayed from the middle and lost its first letters ("T5VIC" for
+        // L5VIC at 4 WPM)
         const bool mid = cur_ok && ms_.in_tx();
         // (or as far back as the observable in use sees: a switch at the
         // channel's start, MOE at 10 WPM, is no loss)
@@ -2658,10 +2658,10 @@ private:
             // while they were not valid). A 4 WPM ID after its tune on the last
             // transmission's tone: no tone change, the levels valid only 0.7 s
             // into the ID, and the tune's last note at the pitch, a letter gap
-            // before the ID, read as its first letter - "EI0HLW" in 3 of 6
+            // before the ID, read as its first letter - "EO0ISV" in 3 of 6
             // transmissions. (Over only the frames it had passed over, adding to
             // the tunes found before: a 3 WPM ID's first K went into a tune,
-            // KK4DQ named in none of 4 transmissions instead of 2)
+            // KA4RJ named in none of 4 transmissions instead of 2)
             if (!was_ok_) find_tunes();
             replay(tstart_[src_], back, mute, floor);
         }
@@ -2675,7 +2675,7 @@ private:
     // first tick a replay may decide - after a tune, and after a mark that
     // touches the tune's end (within a spectrum frame: a note at the pitch
     // right after the tune's others is the tune's last note - P2; replayed,
-    // it was read into the ID, "TS1TP" at 9 WPM, "ES1TP" at 5)
+    // it was read into the ID, "TL1ZH" at 9 WPM, "EL1ZH" at 5)
     int64_t keying_start(int64_t* floor = nullptr) const {
         if (floor) *floor = -1;
         if (src_ < 0 || var_ < 0 || last_d_ < 0) return -1;
@@ -2844,13 +2844,13 @@ private:
     // discriminator turns to noise where the carrier goes, and the carrier's
     // detector calls it down some ticks later: a 3 WPM ID's tone level rose
     // 12 ticks before the detector's drop, a 6-tick mark read as a dot -
-    // "H9DPZE" for H9DPZ, and that name, sighted once, kept the four right
+    // "I9RHME" for I9RHM, and that name, sighted once, kept the four right
     // readings after it from naming. A carrier keyed with the marks (each
     // burst shorter than HELD_S): a few ticks, its click
     // (Looked at only as far as the carrier is decided: a tick the drop is not
     // known for yet is not held back - live_tune's frames and the levels'
     // newest ticks waited 18 ticks more, a tune went unseen and its notes read
-    // as an ID's first letters, "ITI I T A4XDO" for WQ4XDO)
+    // as an ID's first letters, "ITI I T Q4BRG" for VJ4BRG)
     bool fm_valid(int64_t k, int v) const {
         const int64_t e = k + 6;
         if (e > decided_ || state_ == UNKNOWN) return state_ == UNKNOWN && decided_ < 0;
