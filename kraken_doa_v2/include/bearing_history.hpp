@@ -200,11 +200,32 @@ void delete_history(int vfo);
 // forget one track's history (BRG_HIST_DELETE:T<track> - an earlier frequency's, or any); false + *err: no such track
 bool delete_track(int64_t track, std::string* err);
 // {"brg_hist":{on, mb, bytes, ..., vfos:[...], export:{...}}} - see the doc
-// (recordings, bearing_recs.hpp, 2026-12-18) delete the seconds [a, b) of every track: the store (one transaction, on
-// the worker), the audio (baud::delete_span), then the archives' blocks wholly inside (whole blocks only) - on the
-// archive thread, in that order. done(ok, why, archive blocks removed) there. false: not now (not running, a playback)
-using SpanDone = std::function<void(bool ok, const std::string& why, int64_t arch_blocks)>;
-bool delete_span(int64_t a, int64_t b, SpanDone done);
+// (recordings, bearing_recs.hpp, 2026-12-18; in steps since round 4) delete the seconds [a, b) of every track: the
+// store, in steps of at most ~150 ms on the worker (its frames, flushes and the pages' questions served between
+// them); the audio (baud::delete_span, its own steps); then the archives' blocks wholly inside (whole blocks only) -
+// driven from the archive thread, in that order. Every step is complete when it commits: a delete cut off is done
+// again from its start (resumed) and goes on from what the stores hold. First, a span that holds data written after
+// its end mark (kpos / apos: the stores' write positions the mark kept, -1 none; rows before b - late_s only) is
+// refused. prog(pct) and done(end, why) on the archive thread. false: not now (not running, a playback)
+enum class SpanEnd {
+    done,      // everything of it is gone from the store, the audio and the archives
+    refused,   // nothing of it was removed (why)
+    failed,    // stopped part way (why): done again, it goes on
+    stopped    // the program stops: it goes on at the next start
+};
+struct SpanDel {
+    int64_t a = 0, b = 0;            // seconds
+    int64_t kpos = -1, apos = -1;    // the end mark's positions: the bearing store's chunk number, the audio's chunk id
+    int64_t late_s = 0;              // data later than the mark counts only before b - late_s (what the stores write late)
+    bool resumed = false;            // a run before this one may have removed part of it
+};
+using SpanDone = std::function<void(SpanEnd end, const std::string& why)>;
+using SpanProgress = std::function<void(int pct)>;
+bool delete_span(const SpanDel& d, SpanDone done, SpanProgress prog);
+// the bearing store's newest chunk number (-1: not open) and the count of its renumberings (a position of another
+// count says nothing) - a recording's mark keeps both
+int64_t write_pos();
+int64_t write_epoch();
 // what of [a, b) the archives keep after delete_span: seconds of rows in blocks across its edges, seconds of the
 // minutes' blocks (a day each) across them, and the seconds of the span the archive files cover. false: a file
 // could not be read
@@ -215,6 +236,11 @@ bool span_edges(int64_t a, int64_t b, int64_t* keep_rows_s, int64_t* keep_mins_s
 bool span_bytes(const std::vector<std::pair<int64_t, int64_t>>& spans, std::vector<int64_t>* bytes);
 void poke_status();                                      // the status sent again soon (another module's part changed)
 std::vector<std::pair<int64_t, double>> track_freqs();   // every track: id, frequency (Hz)
+// (recordings, round 4) the decimators (VFOs) a track was on in [a_s, b_s) - the lanes' runs (a read-only connection)
+std::vector<int> track_lanes(int64_t track, int64_t a_s, int64_t b_s);
+// the oldest second held at or after floor_s (the store and this store's archive files; 0: none) - a recording's start
+// read past rows stamped before the clock was set
+int64_t first_s_from(int64_t floor_s);
 int64_t oldest_s();                                      // the oldest second held: the store's or this store's archives' (0: none)
 bool export_running();                                   // a file export (BRG_HIST_EXPORT) runs
 std::string status_message();

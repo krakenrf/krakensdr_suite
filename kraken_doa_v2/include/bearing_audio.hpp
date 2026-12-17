@@ -45,6 +45,10 @@ constexpr int64_t PREROLL_MS = 300;        // audio kept from before the squelch
 constexpr int64_t HANG_MS = 500;           // ... and after it closed
 constexpr int FRAME_MS = 20;               // one Opus packet
 constexpr int CHUNK_PACKETS = 50;          // a stored chunk holds at most this many (1 s)
+// (recordings, round 4) the latest a chunk is written after its start: its packets (1 s), the timing's hold-back
+// (HOLD_MAX_MS 120 s - or a run's stretch waiting at most SEG_IDLE_MS 150 s), waiting for its track (PEND_MAX_MS
+// 60 s), the queue to the writer (QUEUE_S 3 s) and the commit (COMMIT_MS 1 s); bearing_audio.cpp checks the sum
+constexpr int64_t LATE_MAX_MS = 1000 + 150000 + 60000 + 3000 + 1000;
 constexpr int64_t PROTECT_MS = 60000;      // the newest audio the size limit never deletes
 constexpr int64_t RESPONSE_MS = 60000;     // audio in one /bearing_audio answer at most
 constexpr int64_t OGG_MAX_MS = 6LL * 3600 * 1000;   // a fmt=ogg file at most (413 beyond)
@@ -68,9 +72,26 @@ bool delete_all();
 // track in `kept` (the tracks that existed then and stay); job_ms: when the
 // deletion ran (a deleted track's id may be used again after it)
 void delete_tracks(int vfo, const std::vector<int64_t>& tracks, const std::vector<int64_t>& kept, int64_t cut_ms, int64_t job_ms);
-// (recordings, 2026-12-18) a recording deleted: the audio of [a_ms, b_ms) of every track, on the store's thread (one
-// transaction); done(ok) there. false: not now (a playback's sandbox, not running) - done not called
-bool delete_span(int64_t a_ms, int64_t b_ms, std::function<void(bool)> done);
+// (recordings, 2026-12-18; in steps since round 4) a recording deleted: the audio of [a_ms, b_ms) of every track, on
+// the store's thread, a transaction of at most ~150 ms a step with the writer's own work between steps. On that thread:
+// prog(pct) after a step, then done(0 done | 1 failed, why | 2 not now: stopping, a playback, no store yet - ask
+// again). false: not running - done not called. longest_ms: the longest step
+struct SpanJob {
+    std::function<void(int code, const std::string& why)> done;
+    std::function<void(int pct)> prog;
+    int64_t longest_ms = 0;
+};
+bool delete_span(int64_t a_ms, int64_t b_ms, std::shared_ptr<SpanJob> job);
+// the newest chunk id the store has written (-1: no store open) - a recording's mark keeps it
+int64_t write_pos();
+// (recordings, round 4) where a track's audio is: the windows a_ms + n * step_ms of [a_ms, b_ms) that hold a chunk of
+// it, found through the store's index (a jump a window, never a walk of the calendar); *first_ms: its first chunk's
+// start (0 none). And the oldest chunk start at or after floor_ms (0: none). Read-only connections of their own
+std::vector<int64_t> held_windows(int64_t track, int64_t a_ms, int64_t b_ms, int64_t step_ms, int64_t* first_ms);
+int64_t first_ms_from(int64_t floor_ms);
+// 1: [a_ms, b_ms) holds a chunk written after position pos (a mark's write_pos: the clock was set back over it),
+// 0: none, -1: not known (the store could not be read). A read-only connection of its own (any thread)
+int span_newer(int64_t a_ms, int64_t b_ms, int64_t pos);
 // the settings replay is done (the contract's gate; before it nothing is recorded).
 // After a debug playback it also ends the sandbox (section 7: from the playback's
 // start until this call the store is not touched)

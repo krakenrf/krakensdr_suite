@@ -16,6 +16,7 @@
 #include "playback.hpp"
 #include "utils/fs_compat.hpp"
 #include "utils/json_escape.hpp"
+#include "utils/parse_num.hpp"
 
 #include <sqlite3.h>
 #include <zlib.h>
@@ -23,16 +24,19 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -61,10 +65,26 @@ struct Rec {
     int64_t t0 = 0;        // ms, a whole second (0: the first recording - from the oldest data held)
     bool del = false;      // deleted: kept as a tombstone, so its neighbour's span stays what it was
     std::string saved;     // its saved file in doa_recordings ("" none)
+    // (round 4, V6) the stores' writing positions when this mark was made - the end of the recording before it: the
+    // bearing store's chunk number (and its renumbering count), the audio store's chunk id. -1: not known (a mark of an
+    // older program, the first recording's implicit start, a store not open then)
+    int64_t kb = -1, ke = -1, ka = -1;
 };
 struct Pending {           // a delete begun (persisted first: resumed at the next start)
     int64_t id = 0, a = 0, b = 0;   // seconds [a, b)
+    bool run = false;      // (memory) its job runs
+    bool resume = false;   // (memory) to be begun again by the tick (read at a start, or not begun yet)
+    std::string stopped;   // (memory) it stopped part way: why ("" not) - Delete goes on with it
+    int pct = 0;           // (memory) how far its job is
 };
+constexpr const char* RESERVE_FILE = "bearing_recordings.reserve";   // (round 4, V2) room for a delete on a full disk
+constexpr int64_t RESERVE_SIZE = 4LL << 20;
+constexpr size_t MARKS_MAX = 100000;   // a marks file with more is not taken (set aside)
+std::atomic<bool> stopping{false};     // (round 4, V8) brec::stop() has run: no new job
+std::thread tk_thr;                    // the tick: the marks read once the store is open, a delete resumed
+std::mutex tk_mu;
+std::condition_variable tk_cv;
+std::deque<std::pair<std::string, std::function<void(std::string)>>> tk_delq;   // (tk_mu; round 4, V10) the previews asked
 
 std::mutex mu;
 bool loaded = false;
@@ -151,7 +171,16 @@ std::string utc_compact(int64_t ms) {
     return b;
 }
 
+int64_t free_bytes(const std::string& dir) {
+    std::error_code ec;
+    const auto sp = std::filesystem::space(dir, ec);
+    if (ec) return INT64_MAX;
+    return static_cast<int64_t>(sp.available);
+}
+
 // the marks file, durably: a temporary file synced, renamed over it, the folder synced. false: not written
+// (round 4: a change the file could not take - a full disk - is written again by the tick each second until it can)
+bool persist_due = false;
 bool persist_locked() {
     std::ostringstream o;
     o << "{\"v\":1,\"store\":\"" << json_escape(store) << "\",\"next\":" << next_id;
@@ -161,31 +190,82 @@ bool persist_locked() {
         const Rec& r = recs[i];
         o << (i ? "," : "") << "\n{\"id\":" << r.id << ",\"name\":\"" << json_escape(r.name) << "\",\"t0\":" << r.t0;
         if (r.del) o << ",\"del\":true";
+        if (r.kb >= 0) o << ",\"kb\":" << r.kb << ",\"ke\":" << r.ke;
+        if (r.ka >= 0) o << ",\"ka\":" << r.ka;
         if (!r.saved.empty()) o << ",\"saved\":\"" << json_escape(r.saved) << "\"";
         o << "}";
     }
     o << "]}\n";
     const std::string s = o.str(), tmp = std::string(FILE_NAME) + ".tmp";
-    FILE* f = std::fopen(tmp.c_str(), "wb");
-    if (!f) return false;
-    bool ok = std::fwrite(s.data(), 1, s.size(), f) == s.size() && std::fflush(f) == 0 && ::fsync(::fileno(f)) == 0;
-    ok = std::fclose(f) == 0 && ok;
-    if (ok) ok = fs_replace(tmp, FILE_NAME) == 0;
+    auto write = [&] {
+        FILE* f = std::fopen(tmp.c_str(), "wb");
+        if (!f) return false;
+        bool ok = std::fwrite(s.data(), 1, s.size(), f) == s.size() && std::fflush(f) == 0 && ::fsync(::fileno(f)) == 0;
+        ok = std::fclose(f) == 0 && ok;
+        if (ok) ok = fs_replace(tmp, FILE_NAME) == 0;
+        if (!ok) std::remove(tmp.c_str());
+        return ok;
+    };
+    bool ok = write();
     if (!ok) {
-        std::remove(tmp.c_str());
-        std::cerr << "Recordings: " << FILE_NAME << " could not be written" << std::endl;
+        // (round 4, V2: a disk too full for the temporary file - the reserve kept for this gives its room, once)
+        std::error_code ec;
+        if (std::filesystem::remove(RESERVE_FILE, ec)) {
+            std::cerr << "Recordings: the disk is full - the reserve " << RESERVE_FILE << " was given up for " << FILE_NAME << std::endl;
+            ok = write();
+        }
+    }
+    if (!ok) {
+        if (!persist_due) std::cerr << "Recordings: " << FILE_NAME << " could not be written - tried again each second" << std::endl;
+        persist_due = true;
         return false;
     }
     fs_fsync_dir(".");
+    if (persist_due) std::cout << "Recordings: " << FILE_NAME << " written again" << std::endl;
+    persist_due = false;
     return true;
+}
+
+// (round 4, V2) the reserve: a file of RESERVE_SIZE kept beside the marks while the disk has room (twice its size and
+// the stores' reserve), given up when a marks file cannot be written - a delete on a full disk then still begins
+void reserve_keep() {
+    std::error_code ec;
+    if (std::filesystem::exists(RESERVE_FILE, ec)) return;
+    if (free_bytes(".") < RESERVE_SIZE * 2 + FREE_RESERVE) return;
+    const std::string tmp = std::string(RESERVE_FILE) + ".tmp";
+    FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) return;
+    std::vector<char> z(1 << 16, 0);
+    bool ok = true;
+    for (int64_t n = 0; ok && n < RESERVE_SIZE; n += static_cast<int64_t>(z.size())) ok = std::fwrite(z.data(), 1, z.size(), f) == z.size();
+    ok = std::fflush(f) == 0 && ::fsync(::fileno(f)) == 0 && ok;
+    ok = std::fclose(f) == 0 && ok;
+    if (!ok || fs_replace(tmp, RESERVE_FILE) != 0) std::remove(tmp.c_str());
 }
 
 void changed_locked() { ver++; }
 
-void begin_delete_locked();
+void begin_delete_locked(bool resumed);
+long find_locked(int64_t id);
+std::pair<int64_t, int64_t> span_of(size_t i);
+
+// a whole number in [lo, hi] (a JSON number the file holds; anything else: false)
+bool as_int(const geo::Json* x, int64_t lo, int64_t hi, int64_t* out) {
+    if (!x || x->type != geo::Json::NUM || !is_finite_value(x->n) || x->n != std::floor(x->n) || x->n < static_cast<double>(lo) || x->n > static_cast<double>(hi)) return false;
+    *out = static_cast<int64_t>(x->n);
+    return true;
+}
 
 // the marks of this store: read once its id is known (caller holds mu). A file of another store is set aside; a
-// missing one starts with one recording - everything held so far
+// missing one starts with one recording - everything held so far.
+// (round 4, V5) Read defensively - a mark is taken only if it makes sense, and a delete is never begun from a file that
+// does not: its id a whole number 1 .. 2^53 not seen before; its start a whole second between 2000 and 2100 (0 - "from
+// the oldest data held" - only for the first); later than the mark before it (one out of order, overlapping or equal
+// is left out); its positions whole numbers >= 0 (else not known). A file of more than MARKS_MAX marks, or one that
+// does not parse, is set aside (.bad) and the recordings start again with one present recording. A pending delete is
+// honoured only if every mark of the file was taken and it names a listed recording that has ended, with exactly that
+// recording's bounds (one that ended less than SETTLE_S ago - the clock set back - waits until it has settled);
+// anything else is dropped with one log line. The tick (not a page) begins it
 bool ensure_locked() {
     if (loaded) return true;
     const std::string id = bhist::store_id();
@@ -197,53 +277,76 @@ bool ensure_locked() {
     if (FILE* f = std::fopen(FILE_NAME, "rb")) {
         char buf[65536];
         size_t n;
-        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0 && text.size() <= (64u << 20)) text.append(buf, n);
         std::fclose(f);
     }
-    bool ok = false;
+    bool ok = false, fixed = false;   // (fixed: marks left out or a pending entry dropped - the file is written again)
+    auto set_aside = [](const char* why) {
+        std::cerr << "Recordings: " << FILE_NAME << " " << why << " - set aside as " << FILE_NAME << ".bad" << std::endl;
+        fs_replace(FILE_NAME, (std::string(FILE_NAME) + ".bad").c_str());
+    };
     if (!text.empty()) {
         geo::Json j;
-        if (geo::json_parse(text, &j) && j.type == geo::Json::OBJ) {
-            if (j.str("store") != store) {
-                const std::string aside = std::string("bearing_recordings.") + (j.str("store").empty() ? "old" : j.str("store")) + ".json";
-                fs_replace(FILE_NAME, aside.c_str());
-                std::cout << "Recordings: " << FILE_NAME << " belongs to another store - set aside as " << aside << std::endl;
-            } else {
-                const geo::Json* n = j.get("next");
-                next_id = n && n->type == geo::Json::NUM ? static_cast<int64_t>(n->n) : 1;
-                if (const geo::Json* a = j.get("recs"); a && a->type == geo::Json::ARR)
-                    for (const auto& e : a->a) {
-                        if (e.type != geo::Json::OBJ) continue;
-                        Rec r;
-                        const geo::Json* x = e.get("id");
-                        const geo::Json* t = e.get("t0");
-                        if (!x || x->type != geo::Json::NUM || !t || t->type != geo::Json::NUM) continue;
-                        r.id = static_cast<int64_t>(x->n);
-                        r.t0 = static_cast<int64_t>(t->n);
-                        r.name = clean_name(e.str("name"));
-                        const geo::Json* d = e.get("del");
-                        r.del = d && d->type == geo::Json::BOOL && d->b;
-                        r.saved = doa_sanitize_filename(e.str("saved"));
-                        if (!recs.empty() && r.t0 <= recs.back().t0) continue;   // (out of order: not a mark)
-                        recs.push_back(r);
-                        next_id = std::max(next_id, r.id + 1);
-                    }
-                if (const geo::Json* p = j.get("pending"); p && p->type == geo::Json::OBJ) {
-                    const geo::Json* x = p->get("id");
-                    const geo::Json* a = p->get("a");
-                    const geo::Json* b = p->get("b");
-                    if (x && a && b && x->type == geo::Json::NUM && a->type == geo::Json::NUM && b->type == geo::Json::NUM) {
-                        pend.id = static_cast<int64_t>(x->n);
-                        pend.a = static_cast<int64_t>(a->n);
-                        pend.b = static_cast<int64_t>(b->n);
-                    }
-                }
-                ok = !recs.empty() && !recs.back().del;
-                if (!ok) std::cerr << "Recordings: " << FILE_NAME << " holds no present recording - started again" << std::endl;
-            }
+        const geo::Json* a = nullptr;
+        if (text.size() > (64u << 20) || !geo::json_parse(text, &j) || j.type != geo::Json::OBJ) {
+            set_aside("could not be read");
+        } else if (j.str("store") != store) {
+            const std::string aside = std::string("bearing_recordings.") + (j.str("store").empty() ? "old" : doa_sanitize_filename(j.str("store"))) + ".json";
+            fs_replace(FILE_NAME, aside.c_str());
+            std::cout << "Recordings: " << FILE_NAME << " belongs to another store - set aside as " << aside << std::endl;
+        } else if (a = j.get("recs"); !a || a->type != geo::Json::ARR || a->a.size() > MARKS_MAX) {
+            set_aside(a && a->type == geo::Json::ARR ? "holds too many marks" : "holds no marks");
         } else {
-            std::cerr << "Recordings: " << FILE_NAME << " could not be read - set aside as " << FILE_NAME << ".bad" << std::endl;
-            fs_replace(FILE_NAME, (std::string(FILE_NAME) + ".bad").c_str());
+            constexpr int64_t ID_MAX = int64_t{1} << 53, T_MIN = 946684800000LL, T_MAX = 4102444800000LL;   // (2000 .. 2100)
+            int64_t nx = 1;
+            as_int(j.get("next"), 1, ID_MAX, &nx);
+            next_id = nx;
+            size_t left_out = 0;
+            std::set<int64_t> ids;
+            for (const auto& e : a->a) {
+                Rec r;
+                int64_t v;
+                const bool first = recs.empty();
+                if (e.type != geo::Json::OBJ || !as_int(e.get("id"), 1, ID_MAX - 1, &r.id) || ids.count(r.id) || !as_int(e.get("t0"), first ? 0 : T_MIN, T_MAX, &r.t0) ||
+                    (r.t0 != 0 && r.t0 < T_MIN) || r.t0 % 1000 != 0 || (!first && r.t0 <= recs.back().t0)) {
+                    left_out++;
+                    continue;
+                }
+                r.name = clean_name(e.str("name"));
+                const geo::Json* d = e.get("del");
+                r.del = d && d->type == geo::Json::BOOL && d->b;
+                r.saved = doa_sanitize_filename(e.str("saved"));
+                if (as_int(e.get("kb"), 0, INT64_MAX / 2, &v)) {
+                    r.kb = v;
+                    r.ke = as_int(e.get("ke"), 0, INT64_MAX / 2, &v) ? v : 0;
+                }
+                if (as_int(e.get("ka"), 0, INT64_MAX / 2, &v)) r.ka = v;
+                ids.insert(r.id);
+                recs.push_back(r);
+                next_id = std::max(next_id, r.id + 1);
+            }
+            if (left_out) std::cerr << "Recordings: " << left_out << " mark(s) of " << FILE_NAME << " did not make sense - left out" << std::endl;
+            fixed = left_out > 0;
+            if (const geo::Json* p = j.get("pending"); p && p->type == geo::Json::OBJ) {
+                Pending q;
+                const bool shape = p->str("op") == "delete" && as_int(p->get("id"), 1, ID_MAX, &q.id) && as_int(p->get("a"), 0, T_MAX / 1000, &q.a) &&
+                                   as_int(p->get("b"), 0, T_MAX / 1000, &q.b);
+                const long i = shape && !left_out ? find_locked(q.id) : -1;
+                const bool ended = i >= 0 && static_cast<size_t>(i) + 1 < recs.size();
+                const bool bounds = ended && span_of(static_cast<size_t>(i)).first == q.a * 1000 && span_of(static_cast<size_t>(i)).second == q.b * 1000;
+                if (bounds) {
+                    pend = q;
+                    pend.resume = true;
+                } else {
+                    fixed = true;
+                    std::cerr << "Recordings: the pending delete in " << FILE_NAME << " was dropped - "
+                              << (!shape ? "it does not make sense" : left_out ? "the file's marks do not all make sense" : i < 0 ? "it names no listed recording"
+                                                                                  : !ended ? "it names the present recording" : "its bounds are not its recording's")
+                              << std::endl;
+                }
+            }
+            ok = !recs.empty() && !recs.back().del;
+            if (!ok) std::cerr << "Recordings: " << FILE_NAME << " holds no present recording - started again" << std::endl;
         }
     }
     if (!ok) {
@@ -254,11 +357,15 @@ bool ensure_locked() {
         r.t0 = 0;
         recs.push_back(r);
         persist_locked();
+    } else if (fixed) {
+        // (what was read, kept as it was for a look - the marks file written again with what was taken)
+        if (FILE* f = std::fopen((std::string(FILE_NAME) + ".bad").c_str(), "wb")) {
+            std::fwrite(text.data(), 1, text.size(), f);
+            std::fclose(f);
+        }
+        persist_locked();
     }
-    if (pend.id) {
-        std::cout << "Recordings: a delete was cut off - done again" << std::endl;
-        begin_delete_locked();
-    }
+    if (pend.id) std::cout << "Recordings: a delete was cut off - it goes on" << std::endl;
     return true;
 }
 
@@ -274,32 +381,80 @@ long find_locked(int64_t id) {
     return -1;
 }
 
-void begin_delete_locked() {
-    const Pending p = pend;
-    del_id = p.id;
+// (round 4) a delete's job: the bearing history drives it (stores, audio, archives - in steps); the recording is
+// marked deleted only when it says everything is gone. Refused (nothing removed): the recording stays as it was,
+// the reason said. Stopped part way (a failure): the pending entry stays, the reason said, Delete goes on with it -
+// and a start does. The program stopping: it goes on at the next start
+void begin_delete_locked(bool resumed) {
+    const long i = find_locked(pend.id);
+    if (i < 0 || static_cast<size_t>(i) + 1 >= recs.size()) {
+        pend = Pending{};
+        persist_locked();
+        return;
+    }
+    bhist::SpanDel d;
+    d.a = pend.a;
+    d.b = pend.b;
+    d.resumed = resumed;
+    d.late_s = SETTLE_S;
+    const Rec& m = recs[static_cast<size_t>(i) + 1];   // (its end mark)
+    if (m.kb >= 0 && m.ke == bhist::write_epoch()) d.kpos = m.kb;
+    d.apos = m.ka;
+    pend.run = true;
+    pend.resume = false;
+    pend.stopped.clear();
+    pend.pct = 0;
+    del_id = pend.id;
     del_state = "running";
     del_err.clear();
     changed_locked();
-    const bool ok = bhist::delete_span(p.a, p.b, [p](bool good, const std::string& why, int64_t) {
-        {
-            std::lock_guard<std::mutex> lk(mu);
-            if (pend.id == p.id) {
-                for (auto& r : recs)
-                    if (r.id == p.id) r.del = true;
-                pend = Pending{};
-                persist_locked();
+    const int64_t pid = pend.id;
+    const bool ok = bhist::delete_span(
+        d,
+        [pid](bhist::SpanEnd e, const std::string& why) {
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                if (pend.id == pid) {
+                    pend.run = false;
+                    del_id = pid;
+                    if (e == bhist::SpanEnd::done) {
+                        for (auto& r : recs)
+                            if (r.id == pid) r.del = true;
+                        pend = Pending{};
+                        persist_locked();   // (not written - a full disk: the pending entry stays, the next start finds nothing left and ends it)
+                        del_state = "done";
+                        del_err.clear();
+                    } else if (e == bhist::SpanEnd::refused) {
+                        pend = Pending{};
+                        persist_locked();
+                        del_state = "error";
+                        del_err = "it could not be deleted: " + why;
+                    } else if (e == bhist::SpanEnd::failed) {
+                        pend.stopped = why;
+                        del_state = "error";
+                        del_err = "deleting it stopped part way: " + why + " - Delete goes on with it";
+                    } else {
+                        pend.resume = true;   // (stopping: the next start goes on)
+                    }
+                }
+                sz_epoch = now_ms();   // (the archives' blocks at its edges went too: every figure again)
+                changed_locked();
             }
-            del_state = good ? "done" : "error";
-            del_err = why;
-            sz_epoch = now_ms();   // (the archives' blocks at its edges went too: every figure again)
-            changed_locked();
-        }
-        bhist::poke_status();
-    });
+            tk_cv.notify_all();
+            bhist::poke_status();
+        },
+        [pid](int p) {
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                if (pend.id != pid || pend.pct == p) return;
+                pend.pct = p;
+            }
+            bhist::poke_status();
+        });
     if (!ok) {
-        // (not now: a playback, or the history is off - the pending delete stays, done at the next start)
-        del_state = "error";
-        del_err = "the bearing history is not running - the recording will be deleted at the next start";
+        // (not now: a playback, or the history is off - the tick begins it again)
+        pend.run = false;
+        pend.resume = true;
     }
 }
 
@@ -525,12 +680,6 @@ struct Zip {
     }
 };
 
-int64_t free_bytes(const std::string& dir) {
-    std::error_code ec;
-    const auto sp = std::filesystem::space(dir, ec);
-    if (ec) return INT64_MAX;
-    return static_cast<int64_t>(sp.available);
-}
 
 std::string mb_text(int64_t b) {
     char t[32];
@@ -575,9 +724,30 @@ struct Hand {
     }
 };
 
+// (round 4, V7) a time stamp before this is a clock that was not set (a Pi without a clock chip, booted with none):
+// the implicit first recording's shown start and its file's name come from the first data at or after it
+constexpr int64_t REAL_FROM_MS = 1577836800000LL;   // 2020-01-01
+int64_t real_start_ms() {
+    const int64_t b = bhist::first_s_from(REAL_FROM_MS / 1000) * 1000, a = baud::first_ms_from(REAL_FROM_MS);
+    return a && b ? std::min(a, b) : std::max(a, b);
+}
+
+// (round 4, V4) an audio file's name in the zip: unique by construction - its track and its first second - and true:
+// the track's own frequency and the decimators it was on ("audio/track12_415.6348MHz_D0_20261216T050331Z.opus")
+std::string part_name(int64_t track, double freq, const std::vector<int>& decs, int64_t first_ms) {
+    char f[48];
+    std::snprintf(f, sizeof f, "%.4fMHz", freq / 1e6);
+    std::string d;
+    for (size_t i = 0; i < decs.size(); i++) d += (i ? "+" : "_D") + std::to_string(decs[i]);
+    std::string t = utc_compact(first_ms);   // (YYYYmmdd-HHMMSS)
+    if (t.size() > 8) t[8] = 'T';
+    return "audio/track" + std::to_string(track) + "_" + f + d + "_" + t + "Z.opus";
+}
+
 struct Part {   // one Ogg file of the zip
     int64_t track = 0;
     double freq = 0;
+    std::vector<int> decs;   // (the decimators it was on in the span)
     std::string name;
     uint64_t total = 0;
     int64_t audio_ms = 0;
@@ -610,12 +780,15 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
         if (!cancelled) std::cerr << "Recordings: saving " << file << " failed: " << why << std::endl;
         sv_running = false;
     };
-    // 1. the audio's files planned: each track, each OGG_PART_MS of the span
+    // 1. the audio's files planned: each track, each OGG_PART_MS of the span that holds its audio (round 4, V7: found
+    // through the audio store's index - never a walk of the calendar from a stray old row)
     const int64_t a0 = std::max<int64_t>(a_ms, [] {
         const int64_t o1 = bhist::oldest_s(), o2 = baud::oldest_s();
         const int64_t o = o1 && o2 ? std::min(o1, o2) : std::max(o1, o2);
         return o * 1000;
     }());
+    // (the implicit first recording: shown from its first real data - held_from in the manifest)
+    const int64_t shown0 = a_ms > 0 || a0 >= REAL_FROM_MS ? a0 : std::max(a0, real_start_ms());
     struct Opened {
         int code = 0;   // (0: busy / no answer - *why says)
         std::string msg, name;
@@ -625,7 +798,7 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
     auto open_ogg = [](const baud::Fetch& f, Opened* r) {
         auto h = std::make_shared<Hand<Opened>>();
         bool asked = false;
-        for (int i = 0; i < 300 && !asked; i++) {
+        for (int i = 0; i < 300 && !asked && !sv_cancel.load(); i++) {   // (round 4, V8: a cancel, a stop end the wait)
             asked = baud::ogg_open(f, [h](int code, std::string msg, std::string fn, uint64_t total, std::shared_ptr<baud::OggStream> s) {
                 h->give(Opened{code, std::move(msg), std::move(fn), total, std::move(s)});
             });
@@ -642,7 +815,10 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
     };
     uint64_t audio_total = 0;
     for (const auto& [tr, fq] : bhist::track_freqs()) {
-        for (int64_t w = a0 - a0 % 1000; w < b_ms; w += OGG_PART_MS) {
+        if (sv_cancel.load()) return fail("", true);
+        const std::vector<int64_t> wins = baud::held_windows(tr, a0 - a0 % 1000, b_ms, OGG_PART_MS, nullptr);
+        const std::vector<int> decs = wins.empty() ? std::vector<int>() : bhist::track_lanes(tr, a_ms / 1000, (b_ms + 999) / 1000);
+        for (const int64_t w : wins) {
             if (sv_cancel.load()) return fail("", true);
             baud::Fetch f;
             f.track = tr;
@@ -659,10 +835,11 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
             Part p;
             p.track = tr;
             p.freq = fq;
-            p.name = "audio/" + r.name;
+            p.decs = decs;
             p.total = r.total;
             p.f = f;
             p.runs = baud::ogg_runs(r.s, &p.audio_ms);
+            p.name = part_name(tr, fq, decs, p.runs.empty() ? w : p.runs.front().first);
             baud::ogg_cancel(r.s);   // (its size and runs known: the plan let go)
             audio_total += r.total;
             parts.push_back(std::move(p));
@@ -764,6 +941,7 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
         bhx.clear();
     }
     std::vector<Part> kept;   // (the files written: the manifest lists these)
+    std::set<std::string> names;   // (round 4, V4: never two entries of one name - an unzip would keep one)
     for (auto& p : parts) {
         {
             // (planned again: what is stored now - the present recording's last file has the seconds stored since;
@@ -775,10 +953,11 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
             if (r.code == 404) continue;
             if (r.code != 200 || !r.s) return fail("the audio could not be read: " + r.msg, false);
             p.s = r.s;
-            p.name = "audio/" + r.name;
             p.total = r.total;
             p.runs = baud::ogg_runs(r.s, &p.audio_ms);
+            p.name = part_name(p.track, p.freq, p.decs, p.runs.empty() ? p.f.t0 : p.runs.front().first);
         }
+        if (!names.insert(p.name).second) return fail("two audio files would have the same name (" + p.name + ") - not saved", false);
         if (!z.begin(p.name, 0, p.total)) return fail("writing " + file + " failed (disk full?)", false);
         uint64_t got = 0;
         while (got < p.total) {
@@ -789,7 +968,7 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
             };
             auto h = std::make_shared<Hand<R>>();
             bool asked = false;
-            for (int i = 0; i < 300 && !asked; i++) {
+            for (int i = 0; i < 300 && !asked && !sv_cancel.load(); i++) {
                 asked = baud::ogg_next(p.s, [h](std::string piece, bool ok) { h->give(R{std::move(piece), ok}); });
                 if (!asked) std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
@@ -810,7 +989,7 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
     {
         std::ostringstream m;
         m << "{\"format\":\"kraken_doa recording\",\"version\":1,\"name\":\"" << json_escape(rec_name) << "\",\"id\":" << id << ",\"t0\":" << a_ms
-          << ",\"t1\":" << b_ms << ",\"held_from\":" << a0 << ",\"saved\":" << now_ms()
+          << ",\"t1\":" << b_ms << ",\"held_from\":" << shown0 << ",\"saved\":" << now_ms()
           << (present ? ",\"present\":true" : "")   // (t1 = the moment saved: the audio up to what was stored then, the last seconds still being written not in it)
           << ",\"bearings\":{\"file\":\"bearings.sqlite\",\"rows\":" << rows
           << ",\"schema\":\"the DoA log (DoaFileWriter SQLite: table entries)\"},\"decimators\":[";
@@ -819,6 +998,9 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
         for (size_t i = 0; i < parts.size(); i++) {
             const Part& p = parts[i];
             m << (i ? "," : "") << "\n{\"file\":\"" << json_escape(p.name) << "\",\"track\":" << p.track << ",\"freq_hz\":" << static_cast<int64_t>(std::llround(p.freq))
+              << ",\"decimators\":[";
+            for (size_t k = 0; k < p.decs.size(); k++) m << (k ? "," : "") << p.decs[k];
+            m << "]"
               << ",\"audio_ms\":" << p.audio_ms << ",\"bytes\":" << p.total << ",\"rate\":48000,\"runs\":[";
             for (size_t k = 0; k < p.runs.size(); k++) m << (k ? "," : "") << "[" << p.runs[k].first << "," << p.runs[k].second << "]";
             m << "]}";
@@ -916,6 +1098,42 @@ void size_want_locked(std::vector<SizeAsk>& due, int64_t id, int64_t a, int64_t 
 
 }  // namespace
 
+namespace {
+// (round 4, V3) the tick, every second until stop: the marks read as soon as the store is open, a pending delete begun
+// (at a start - no page needed - and after a playback or a store not open yet); the reserve kept (V2)
+void tick_main() {
+    for (int n = 0;; n++) {
+        std::deque<std::pair<std::string, std::function<void(std::string)>>> qs;
+        {
+            std::unique_lock<std::mutex> tl(tk_mu);
+            tk_cv.wait_for(tl, std::chrono::seconds(1), [] { return stopping.load() || !tk_delq.empty(); });
+            qs.swap(tk_delq);
+        }
+        if (stopping.load()) return;
+        // (a delete's preview reads every archive file across the span: answered here, never on the uWS loop)
+        for (auto& [arg, reply] : qs) reply(delq_json(arg));
+        if (!qs.empty()) {
+            n--;
+            continue;
+        }
+        bool poke = false;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            if (persist_due && ensure_locked()) persist_locked();
+            if (ensure_locked() && pend.id && !pend.run && pend.resume && !playback::active()) {
+                const long i = find_locked(pend.id);
+                if (i >= 0 && now_ms() >= span_of(static_cast<size_t>(i)).second + SETTLE_S * 1000) {
+                    begin_delete_locked(true);
+                    poke = true;
+                }
+            }
+        }
+        if (poke) bhist::poke_status();
+        if (n % 30 == 0) reserve_keep();
+    }
+}
+}  // namespace
+
 void start() {
     // a save cut off (a crash, power loss): its temporary files never listed, removed now - also the SQLite sidecars
     // of the bearings' temporary file (bhx-*.tmp-wal / -shm / -journal) whose file the export's sweep has removed
@@ -943,13 +1161,20 @@ void start() {
         std::error_code e2;
         std::filesystem::remove(g, e2);
     }
-    std::lock_guard<std::mutex> lk(mu);
-    ensure_locked();
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        ensure_locked();
+    }
+    stopping = false;
+    tk_thr = std::thread(tick_main);
 }
 
 void stop() {
+    stopping = true;
     sv_cancel = true;
     sz_stop = true;
+    tk_cv.notify_all();
+    if (tk_thr.joinable()) tk_thr.join();
     if (sv_thr.joinable()) sv_thr.join();
     if (sz_thr.joinable()) sz_thr.join();
 }
@@ -957,6 +1182,18 @@ void stop() {
 bool saving() { return sv_running.load(); }
 
 namespace {
+// (round 4, V7; mu held) the first recording's shown start: the oldest held - or, when that is a stamp from before the
+// clock was set, the first data after REAL_FROM_MS (read again at most once a minute, only then)
+int64_t real_ms = 0, real_at = -1;
+int64_t shown_held_locked(int64_t held) {
+    if (held >= REAL_FROM_MS) return held;
+    const int64_t now = now_ms();
+    if (real_at < 0 || now - real_at > 60000) {
+        real_ms = real_start_ms();
+        real_at = now;
+    }
+    return real_ms ? std::max(held, real_ms) : held;
+}
 // (list_json's rule, mu held) a recording is listed while it is the present one or something of it is held
 bool listed(size_t k, int64_t ob, int64_t oa) {
     if (recs[k].del) return false;
@@ -976,13 +1213,15 @@ std::string status_member() {
     std::ostringstream o;
     // (start: the list's - the first recording begins with the oldest data held)
     const int64_t held = std::min(ob > 0 ? ob * 1000 : INT64_MAX, oa > 0 ? oa * 1000 : INT64_MAX);
-    const int64_t start = c.t0 > 0 ? c.t0 : held != INT64_MAX ? held : 0;
+    const int64_t start = c.t0 > 0 ? c.t0 : held != INT64_MAX ? shown_held_locked(held) : 0;
     o << ",\"rec\":{\"v\":1,\"ver\":" << ver << ",\"n\":" << n << ",\"cur\":{\"id\":" << c.id << ",\"name\":\"" << json_escape(c.name) << "\",\"t0\":" << c.t0
       << ",\"start\":" << start << "}";
     if (!sv.state.empty())
         o << ",\"save\":{\"id\":" << sv.id << ",\"state\":\"" << sv.state << "\",\"file\":\"" << json_escape(sv.file) << "\",\"pct\":" << static_cast<int>(sv.pct)
           << ",\"bytes\":" << sv.bytes << ",\"err\":\"" << json_escape(sv.err) << "\"}";
-    if (!del_state.empty()) o << ",\"del\":{\"id\":" << del_id << ",\"state\":\"" << del_state << "\",\"err\":\"" << json_escape(del_err) << "\"}";
+    if (!del_state.empty())
+        o << ",\"del\":{\"id\":" << del_id << ",\"state\":\"" << del_state << "\",\"err\":\"" << json_escape(del_err) << "\""
+          << (pend.id == del_id && pend.run ? ",\"pct\":" + std::to_string(pend.pct) : std::string()) << "}";
     o << "}";
     return o.str();
 }
@@ -997,7 +1236,7 @@ std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bo
         o << ",\"ready\":false}}";
         return o.str();
     }
-    o << ",\"ver\":" << ver << ",\"now\":" << now << ",\"cur\":" << recs.back().id << ",\"oldest_b\":" << ob * 1000 << ",\"oldest_a\":" << oa * 1000 << ",\"recs\":[";
+    o << ",\"ver\":" << ver << ",\"now\":" << now << ",\"settle_s\":" << SETTLE_S << ",\"cur\":" << recs.back().id << ",\"oldest_b\":" << ob * 1000 << ",\"oldest_a\":" << oa * 1000 << ",\"recs\":[";
     int shown = 0, more = 0;
     const std::string dir = doa_recordings_dir();
     std::vector<SizeAsk> due;
@@ -1013,7 +1252,7 @@ std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bo
             continue;
         }
         const int64_t held = std::min(hb ? ob * 1000 : INT64_MAX, ha ? oa * 1000 : INT64_MAX);
-        const int64_t start = a > 0 ? a : (held != INT64_MAX ? held : a);
+        const int64_t start = a > 0 ? a : (held != INT64_MAX ? shown_held_locked(held) : a);
         o << (shown ? "," : "") << "{\"id\":" << r.id << ",\"name\":\"" << json_escape(r.name) << "\",\"t0\":" << a << ",\"start\":" << start;
         if (present) o << ",\"t1\":null,\"present\":true";
         else o << ",\"t1\":" << b << ",\"del_at\":" << b + SETTLE_S * 1000;
@@ -1023,7 +1262,11 @@ std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bo
             std::error_code ec;
             if (std::filesystem::exists(dir + "/" + r.saved, ec)) o << ",\"saved\":\"" << json_escape(r.saved) << "\"";
         }
-        if (pend.id == r.id) o << ",\"deleting\":true";
+        // (round 4) being deleted - or waiting to go on: "deleting" (and how far); stopped part way: "del_stopped" (why)
+        if (pend.id == r.id) {
+            if (pend.run || pend.resume) o << ",\"deleting\":true,\"del_pct\":" << pend.pct;
+            else o << ",\"del_stopped\":\"" << json_escape(pend.stopped) << "\"";
+        }
         if (sv_running.load() && sv.id == r.id) o << ",\"saving\":true";
         // what it holds, about (bytes; absent: not known yet)
         if (pend.id != r.id) {
@@ -1073,6 +1316,15 @@ std::string delq_json(const std::string& arg) {
     return o.str();
 }
 
+void delq_async(const std::string& arg, std::function<void(std::string)> reply) {
+    {
+        std::lock_guard<std::mutex> tl(tk_mu);
+        if (tk_delq.size() >= 16) tk_delq.pop_front();   // (a page asking over and over: the oldest question dropped)
+        tk_delq.push_back({arg, std::move(reply)});
+    }
+    tk_cv.notify_all();
+}
+
 std::string cmd_new(const std::string& name) {
     if (playback::active()) return "not while a playback runs";
     {
@@ -1083,6 +1335,11 @@ std::string cmd_new(const std::string& name) {
         r.name = clean_name(name);
         const int64_t now = now_ms();
         r.t0 = std::max((now / 1000 + 1) * 1000, recs.back().t0 + 1000);   // (the next whole second)
+        // (round 4, V6) where the stores are writing now: a delete of the recording this mark ends refuses a span that
+        // holds data written after it (the clock set back over it)
+        r.kb = bhist::write_pos();
+        r.ke = r.kb >= 0 ? bhist::write_epoch() : -1;
+        r.ka = baud::write_pos();
         recs.push_back(r);
         if (!persist_locked()) {
             recs.pop_back();
@@ -1117,6 +1374,7 @@ std::string cmd_name(const std::string& arg) {
 
 std::string cmd_delete(const std::string& arg) {
     if (playback::active()) return "not while a playback runs";
+    if (stopping.load()) return "the program is stopping";
     const int64_t id = parse_id(arg);
     {
         std::lock_guard<std::mutex> lk(mu);
@@ -1124,26 +1382,38 @@ std::string cmd_delete(const std::string& arg) {
         const long i = find_locked(id);
         if (i < 0) return "no such recording";
         if (static_cast<size_t>(i) + 1 == recs.size()) return "the present recording cannot be deleted - start a new recording first";
-        if (pend.id) return "another recording is being deleted - wait for it";
-        if (sv_running.load() && sv.id == id) return "it is being saved - wait for it or cancel it";
         const auto [a, b] = span_of(static_cast<size_t>(i));
-        if (now_ms() < b + SETTLE_S * 1000)
+        auto settle = [&]() -> std::string {
+            if (now_ms() >= b + SETTLE_S * 1000) return "";
             return "it ended less than " + std::to_string(SETTLE_S) + " s ago (what it recorded last is still being written) - it can be deleted " +
                    std::to_string((b + SETTLE_S * 1000 - now_ms()) / 1000 + 1) + " s from now";
-        pend.id = id;
-        pend.a = a / 1000;
-        pend.b = b / 1000;
-        if (!persist_locked()) {
+        };
+        if (pend.id == id) {
+            // (stopped part way, or waiting to go on: Delete goes on with it now)
+            if (pend.run) return "it is being deleted";
+            if (const std::string w = settle(); !w.empty()) return w;
+            begin_delete_locked(true);
+        } else {
+            if (pend.id) return pend.stopped.empty() ? "another recording is being deleted - wait for it" : "deleting another recording stopped part way - delete that one first (Delete goes on with it)";
+            if (sv_running.load() && sv.id == id) return "it is being saved - wait for it or cancel it";
+            if (const std::string w = settle(); !w.empty()) return w;
             pend = Pending{};
-            return std::string("the recordings' file (") + FILE_NAME + ") could not be written";
+            pend.id = id;
+            pend.a = a / 1000;
+            pend.b = b / 1000;
+            if (!persist_locked()) {
+                pend = Pending{};
+                return std::string("the recordings' file (") + FILE_NAME + ") could not be written (the disk is full?) - nothing was deleted";
+            }
+            begin_delete_locked(false);
         }
-        begin_delete_locked();
     }
     bhist::poke_status();
     return "";
 }
 
 std::string cmd_save(const std::string& arg) {
+    if (stopping.load()) return "the program is stopping";   // (round 4, V8: no thread after stop())
     const int64_t id = parse_id(arg);
     std::string name, file;
     int64_t a = 0, b = 0;
@@ -1155,7 +1425,7 @@ std::string cmd_save(const std::string& arg) {
         if (bhist::export_running()) return "an export is running - wait for it or cancel it";
         const long i = find_locked(id);
         if (i < 0) return "no such recording";
-        if (pend.id == id) return "it is being deleted";
+        if (pend.id == id) return pend.stopped.empty() ? "it is being deleted" : "deleting it stopped part way - Delete goes on with it";
         const auto sp = span_of(static_cast<size_t>(i));
         a = sp.first;
         b = std::min(sp.second, now_ms() / 1000 * 1000);   // (the present one: up to the moment the job starts)
@@ -1165,7 +1435,8 @@ std::string cmd_save(const std::string& arg) {
         const std::string dir = doa_recordings_dir();
         if (free_bytes(dir) < FREE_RESERVE) return "not enough free disk space: " + mb_text(FREE_RESERVE - free_bytes(dir)) + " missing for the reserve alone";
         // its file: recording_<id>_<its start UTC>.zip (the export's name rules; never a name from the page)
-        const int64_t st = a > 0 ? a : std::max<int64_t>(bhist::oldest_s() * 1000, 0);
+        int64_t st = a > 0 ? a : std::max<int64_t>(bhist::oldest_s() * 1000, 0);
+        if (a == 0 && st < REAL_FROM_MS) st = std::max(st, real_start_ms());   // (round 4, V7: past rows stamped before the clock was set)
         const std::string base = "recording_" + std::to_string(id) + "_" + utc_compact(st);
         std::error_code ec;
         for (int k = 1; k < 1000; k++) {

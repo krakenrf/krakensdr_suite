@@ -97,6 +97,7 @@ constexpr int64_t ENV_PASS_MAX = 400;        // ... and minutes
 constexpr int64_t ENV_LIVE_MAX = 240;        // a reader makes at most this many dirty minutes itself an answer (the rest "--")
 constexpr int64_t ENV_RIPE_MS = 120000;      // the writer makes a dirty minute once `final` is past its end - or the wall clock this much
 constexpr int64_t ENV_SEG_MAX = 256;         // (a segmented time axis) segments a BRG_AUD_ENV question may have
+static_assert(LATE_MAX_MS >= CHUNK_PACKETS * 20 + SEG_IDLE_MS + PEND_MAX_MS + static_cast<int64_t>(QUEUE_S * 1000) + COMMIT_MS, "a chunk's lateness (bearing_audio.hpp)");
 
 #ifdef BAUD_TEST
 int64_t wall_ms() { return test::now ? test::now() : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
@@ -188,6 +189,7 @@ constexpr double FLAT_TOL_MS = 10;        // ... whose least lateness grew no mo
 constexpr double FLAT_RATE = 0.9;         // ... each with packets at >= this share of the nominal rate
 constexpr double JUMP_MS = 5;             // the final anchor moving more between packets: a new piece
 constexpr double WALL_STEP_MS = 50;       // the wall - steady offset stepping more: a new piece
+static_assert(HOLD_MAX_MS <= SEG_IDLE_MS, "LATE_MAX_MS counts the longer of the hold-back and a stretch's wait");
 constexpr double GAP_FAR_MS = 1000;       // a packet number jump whose arrival is this far off: a new epoch
 constexpr double MARK_SPAN_MS = 1000;     // drops placed within this much stream ...
 constexpr double MARK_MAX_MS = 300;       // ... up to this much loss in all: one restart
@@ -1250,6 +1252,7 @@ constexpr int64_t DSP_WAKE_MS = 20;   // the dsp thread takes its input in batch
 // it). Handed to the writer with the chunks released before it (st_mu): every
 // chunk released after it starts at or after it
 double g_dsp_floor = -1e300;          // st_mu
+std::atomic<int64_t> g_wpos{-1};         // (recordings, round 4) the newest chunk id written (-1: no store open) - a mark keeps it
 std::atomic<int64_t> g_final{0};        // `final`: the store is complete up to this wall ms (0: nothing yet)
 void publish_floor() {
     struct P {
@@ -1976,6 +1979,7 @@ struct Writer {
         st.why.clear();
         if (st.open(id)) {
             g_store_gen.fetch_add(1);
+            g_wpos.store(Store::scalar(st.db, "SELECT IFNULL(MAX(id), 0) FROM chunks"));
             up_read = false;   // (the format-1 rows' cursors: read from this store's meta at the next pass)
             stats(true);
             limit_dirty = true;
@@ -2240,6 +2244,7 @@ struct Writer {
         }
         if (ok) ok = st.exec("COMMIT");
         if (ok) {
+            g_wpos.store(std::max(g_wpos.load(), static_cast<int64_t>(sqlite3_last_insert_rowid(st.db))));
             const int64_t w = st.used_bytes() - u0;
             std::lock_guard<std::mutex> lk(s_mu);
             g_st.wrote += std::max<int64_t>(0, w);
@@ -2573,13 +2578,102 @@ struct Writer {
 
     // (recordings, 2026-12-18) a recording deleted: the audio of [a, b) ms goes, of every track - a packet belongs to the
     // recording its start is in. A chunk across a keeps its packets before a (its end moves), one across b its packets
-    // from b on (a run start then, as delete_before's), one across both becomes the two. One transaction: all or none
-    bool delete_span(int64_t a, int64_t b) {
+    // from b on (a run start then, as delete_before's), one across both becomes the two.
+    // (round 4, 2026-12-18) In steps, each one transaction of at most DEL_STEP_MS of work: the chunks wholly inside go
+    // DEL_BATCH at a time from the span's start, the writer's own work (the live chunks, their commit) between steps;
+    // the step that finds none left cuts the chunks across the edges. Every step is complete when it commits and the
+    // next one goes on from what the store holds: a delete cut off (a stop, a crash) is done again from its start.
+    // 1: more to do, 0: done, -1: failed (*err: the cause, read before the ROLLBACK), 2: not now (no store open)
+    static constexpr int64_t DEL_STEP_MS = 100;
+    static constexpr int DEL_BATCH = 100;
+    static std::string db_words(sqlite3* db) {
+        const int rc = db ? sqlite3_errcode(db) & 0xff : SQLITE_ERROR;
+        if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) return "the audio store is in use by another program (locked)";
+        if (rc == SQLITE_FULL) return "the disk is full";
+        if (rc == SQLITE_IOERR) return "the disk could not be written (an I/O error)";
+        if (rc == SQLITE_READONLY) return "the audio store cannot be written (read-only)";
+        if (rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB) return "the audio store is damaged";
+        return std::string("the audio store could not be changed (") + (db ? sqlite3_errmsg(db) : "not open") + ")";
+    }
+    int delete_span_step(int64_t a, int64_t b, std::string* err, int* pct, int64_t* longest) {
         ensure_open(false);
-        if (!st.db) return false;
+        if (!st.db) return 2;
         commit();
+        // (another program's lock: waited for 100 ms at most - then the step fails and the writer goes on - not the
+        // store's own 2 s; Store::open's wait set back after)
+        struct Busy {
+            sqlite3* db;
+            explicit Busy(sqlite3* d) : db(d) { sqlite3_busy_timeout(db, 100); }
+            ~Busy() { sqlite3_busy_timeout(db, 2000); }
+        } busy(st.db);
+        const auto t0 = std::chrono::steady_clock::now();
+        auto took = [&] {
+            const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            if (longest) *longest = std::max(*longest, ms);
+        };
+        // (round 4, V2: a disk too full to record - less than RESERVE_BYTES free - one batch a step, then some freed
+        // pages given back and the WAL checkpointed, so the delete needs little more room than the WAL has and frees
+        // room as it goes)
+        const bool tight = free_bytes() < RESERVE_BYTES;
+        auto breathe = [&] {
+            if (!tight) return;
+            st.exec("PRAGMA incremental_vacuum(256)");
+            sqlite3_wal_checkpoint_v2(st.db, nullptr, SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
+        };
+        if (!st.exec("BEGIN IMMEDIATE")) {
+            *err = db_words(st.db);
+            took();
+            return -1;
+        }
+        bool ok = true, more = false;
+        std::string why;   // (a failure's words, taken when it happens: a later finalize sets them back)
+        {
+            sqlite3_stmt *sel = nullptr, *del = nullptr;
+            ok = sqlite3_prepare_v2(st.db, "SELECT id, t FROM chunks WHERE t >= ?1 AND t < ?2 AND t_end <= ?2 ORDER BY t LIMIT ?3", -1, &sel, nullptr) == SQLITE_OK &&
+                 sqlite3_prepare_v2(st.db, "DELETE FROM chunks WHERE id = ?", -1, &del, nullptr) == SQLITE_OK;
+            while (ok) {
+                std::vector<std::pair<int64_t, int64_t>> ids;
+                sqlite3_bind_int64(sel, 1, a);
+                sqlite3_bind_int64(sel, 2, b);
+                sqlite3_bind_int(sel, 3, DEL_BATCH);
+                int rc;
+                while ((rc = sqlite3_step(sel)) == SQLITE_ROW) ids.push_back({sqlite3_column_int64(sel, 0), sqlite3_column_int64(sel, 1)});
+                sqlite3_reset(sel);
+                ok = rc == SQLITE_DONE;
+                if (!ok) why = db_words(st.db);
+                if (!ok || ids.empty()) break;
+                for (const auto& [id, t] : ids) {
+                    sqlite3_reset(del);
+                    sqlite3_bind_int64(del, 1, id);
+                    if (sqlite3_step(del) != SQLITE_DONE) {
+                        why = db_words(st.db);
+                        ok = false;
+                        break;
+                    }
+                    if (std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(DEL_STEP_MS)) break;   // (the rest: next step)
+                }
+                if (pct && b > a) *pct = static_cast<int>(std::clamp<int64_t>((ids.back().second - a) * 100 / (b - a), 0, 99));
+                if (tight || std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(DEL_STEP_MS)) {
+                    more = true;
+                    break;
+                }
+            }
+            if (sel) sqlite3_finalize(sel);
+            if (del) sqlite3_finalize(del);
+        }
+        if (more && ok) {
+            ok = st.exec("COMMIT");
+            if (!ok) {
+                *err = db_words(st.db);
+                st.exec("ROLLBACK");
+            } else {
+                breathe();
+            }
+            took();
+            return ok ? 1 : -1;
+        }
+        // (none wholly inside left: the chunks across the edges, in this step's transaction)
         const std::string A = std::to_string(a), B = std::to_string(b);
-        bool ok = st.exec("BEGIN IMMEDIATE") && st.exec(("DELETE FROM chunks WHERE t >= " + A + " AND t_end <= " + B + " AND t < " + B).c_str());
         struct Across {
             int64_t id, track, t, t_end, run, hz;
             int n, flags;
@@ -2672,15 +2766,29 @@ struct Writer {
         }
         if (ok) ok = st.exec("COMMIT");
         if (!ok) {
+            *err = !why.empty() ? why : db_words(st.db);   // (before the ROLLBACK: its cause, not the rollback's)
             st.exec("ROLLBACK");
-            std::cerr << "Bearing audio: deleting a recording's audio failed: " << sqlite3_errmsg(st.db) << std::endl;
+            std::cerr << "Bearing audio: deleting a recording's audio failed: " << *err << std::endl;
         } else {
-            give_back(static_cast<int64_t>(g_mb.load() * 1e6));
+            if (!tight) {
+                give_back(static_cast<int64_t>(g_mb.load() * 1e6));
+            } else {
+                // (a tight disk: given back 256 pages a transaction, each checkpointed, for DEL_STEP_MS - what stays on
+                // the free list is used again by the chunks written next)
+                const auto tb = std::chrono::steady_clock::now();
+                while (Store::scalar(st.db, "PRAGMA freelist_count") > 0 && std::chrono::steady_clock::now() - tb < std::chrono::milliseconds(DEL_STEP_MS)) {
+                    const int64_t f0 = Store::scalar(st.db, "PRAGMA freelist_count");
+                    breathe();
+                    if (Store::scalar(st.db, "PRAGMA freelist_count") >= f0) break;
+                }
+            }
+            if (pct) *pct = 100;
         }
         stats(true);
+        took();
         std::lock_guard<std::mutex> lk(s_mu);
         st_changed();
-        return ok;
+        return ok ? 0 : -1;
     }
 
     // `final` (section 7): the dsp thread's floor when the queue was taken, and
@@ -3520,21 +3628,115 @@ std::vector<std::pair<int64_t, int64_t>> ogg_runs(const std::shared_ptr<OggStrea
     return v;
 }
 
-bool delete_span(int64_t a_ms, int64_t b_ms, std::function<void(bool)> done) {
-    if (sandboxed() || !g_running.load()) return false;
+namespace {
+// one step of a recording's delete on the store's thread; the next one queued behind the writer's own work
+void delete_span_job(int64_t a_ms, int64_t b_ms, std::shared_ptr<SpanJob> j) {
     {
         std::lock_guard<std::mutex> lk(st_mu);
-        st_jobs.push_back([a_ms, b_ms, done](Store&) {
-            if (!g_writer) {
-                if (done) done(false);
+        st_jobs.push_back([a_ms, b_ms, j](Store&) {
+            if (!g_writer || !g_running.load()) {
+                if (j->done) j->done(2, "stopping");
                 return;
             }
-            const bool ok = g_writer->delete_span(a_ms, b_ms);
-            if (done) done(ok);
+            if (sandboxed()) {   // (a playback: the audio part waits for its end - the caller asks again)
+                if (j->done) j->done(2, "a playback runs");
+                return;
+            }
+            std::string err;
+            int pct = -1;
+            const int r = g_writer->delete_span_step(a_ms, b_ms, &err, &pct, &j->longest_ms);
+            if (r == 1) {
+                if (j->prog && pct >= 0) j->prog(pct);
+                delete_span_job(a_ms, b_ms, j);
+                return;
+            }
+            if (j->done) j->done(r == 0 ? 0 : r == 2 ? 2 : 1, r == 2 ? std::string("the audio store is not open yet") : err);
         });
     }
     st_cv.notify_one();
+}
+}  // namespace
+
+bool delete_span(int64_t a_ms, int64_t b_ms, std::shared_ptr<SpanJob> j) {
+    if (!g_running.load()) return false;
+    delete_span_job(a_ms, b_ms, std::move(j));
     return true;
+}
+
+int64_t write_pos() { return g_wpos.load(); }
+
+std::vector<int64_t> held_windows(int64_t track, int64_t a_ms, int64_t b_ms, int64_t step_ms, int64_t* first_ms) {
+    std::vector<int64_t> v;
+    if (first_ms) *first_ms = 0;
+    if (!g_store_gen.load() || step_ms <= 0 || b_ms <= a_ms) return v;
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(DB_FILE, &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return v;
+    }
+    sqlite3_busy_timeout(db, 2000);
+    sqlite3_stmt* q = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT MIN(t) FROM chunks WHERE track = ?1 AND t >= ?2 AND t < ?3", -1, &q, nullptr) == SQLITE_OK) {
+        for (int64_t cur = a_ms; cur < b_ms && v.size() < 100000;) {
+            sqlite3_reset(q);
+            sqlite3_bind_int64(q, 1, track);
+            sqlite3_bind_int64(q, 2, cur);
+            sqlite3_bind_int64(q, 3, b_ms);
+            if (sqlite3_step(q) != SQLITE_ROW || sqlite3_column_type(q, 0) == SQLITE_NULL) break;
+            const int64_t t = sqlite3_column_int64(q, 0);
+            if (first_ms && !*first_ms) *first_ms = t;
+            const int64_t w = a_ms + (t - a_ms) / step_ms * step_ms;
+            v.push_back(w);
+            cur = w + step_ms;
+        }
+    }
+    if (q) sqlite3_finalize(q);
+    sqlite3_close(db);
+    return v;
+}
+
+int64_t first_ms_from(int64_t floor_ms) {
+    if (!g_store_gen.load()) return 0;
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(DB_FILE, &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return 0;
+    }
+    sqlite3_busy_timeout(db, 2000);
+    const int64_t v = [&] {
+        sqlite3_stmt* q = nullptr;
+        int64_t r = 0;
+        if (sqlite3_prepare_v2(db, "SELECT MIN(t) FROM chunks WHERE t >= ?", -1, &q, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(q, 1, floor_ms);
+            if (sqlite3_step(q) == SQLITE_ROW && sqlite3_column_type(q, 0) != SQLITE_NULL) r = sqlite3_column_int64(q, 0);
+        }
+        if (q) sqlite3_finalize(q);
+        return r;
+    }();
+    sqlite3_close(db);
+    return v;
+}
+
+int span_newer(int64_t a_ms, int64_t b_ms, int64_t pos) {
+    if (pos < 0 || b_ms <= a_ms) return 0;
+    if (!g_store_gen.load()) return 0;   // (no store: nothing held)
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(DB_FILE, &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return -1;
+    }
+    sqlite3_busy_timeout(db, 2000);
+    sqlite3_stmt* q = nullptr;
+    int r = -1;
+    if (sqlite3_prepare_v2(db, "SELECT EXISTS(SELECT 1 FROM chunks WHERE id > ?1 AND t >= ?2 AND t < ?3)", -1, &q, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(q, 1, pos);
+        sqlite3_bind_int64(q, 2, a_ms);
+        sqlite3_bind_int64(q, 3, b_ms);
+        if (sqlite3_step(q) == SQLITE_ROW) r = sqlite3_column_int(q, 0) ? 1 : 0;
+    }
+    if (q) sqlite3_finalize(q);
+    sqlite3_close(db);
+    return r;
 }
 
 void delete_tracks(int vfo, const std::vector<int64_t>& tracks, const std::vector<int64_t>& kept, int64_t cut_ms, int64_t job_ms) {

@@ -7,15 +7,21 @@
 // command is acknowledged). A recording can be shown (the page), renamed, saved as one zip file (bearings.sqlite,
 // audio/*.opus, manifest.json - a job like the export's) and deleted (not the present one: the store and the audio
 // exactly, the archives by whole blocks).
+#include "bearing_audio.hpp"
+
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace brec {
 
 constexpr int NAME_MAX_CHARS = 60;      // a recording's name at most (UTF-8 characters; control characters dropped)
 constexpr int LIST_MAX = 500;           // the list answers the newest this many
-constexpr int64_t SETTLE_S = 150;       // a recording can be deleted this long after it ended (its open minutes, ID
-                                        // pieces and audio all written)
+// a recording can be deleted this long after it ended: what the stores write late of it is written by then - the
+// bearings' open minutes and ID pieces (BEARING_LATE_S) and the audio (baud::LATE_MAX_MS), and a margin (round 4: was
+// 150 s - less than the audio's lateness)
+constexpr int64_t BEARING_LATE_S = 150;
+constexpr int64_t SETTLE_S = (BEARING_LATE_S > baud::LATE_MAX_MS / 1000 ? BEARING_LATE_S : (baud::LATE_MAX_MS + 999) / 1000) + 15;
 constexpr int64_t OGG_PART_MS = 6LL * 3600 * 1000;   // a saved recording's Ogg files hold at most this span each
 
 void start();   // after bhist::start / baud::start: stale save files removed; the marks read once the store is open
@@ -29,6 +35,8 @@ std::string list_json(const std::string& ack_cmd = "", const std::string& ack_er
 // {"brg_rec_delq":{"id":..,"ok":..,"keep_rows_s":..,"keep_mins_s":..,"arch_s":..,"saved":"<file>"}} - what a delete
 // of that recording leaves in the archives (whole blocks only)
 std::string delq_json(const std::string& arg);
+// (round 4) the same, answered on brec's own thread (it reads the archive files across the span): reply(json) there
+void delq_async(const std::string& arg, std::function<void(std::string)> reply);
 
 // the commands (control_handler.cpp): "" done, else why not
 std::string cmd_new(const std::string& name);          // BRG_REC_NEW:<name>   (empty: named by its start)

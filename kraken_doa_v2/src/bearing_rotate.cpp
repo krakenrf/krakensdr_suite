@@ -1351,7 +1351,10 @@ int recover(sqlite3* db, const std::string& dir, std::string* err, std::string* 
                          // (the conversion's chunk moves with them: its seconds stay rebuildable)
                          "; UPDATE meta SET value = CAST(CAST(value AS INTEGER) + " + d + " AS TEXT) WHERE key = 'rebuild_k' AND CAST(value AS INTEGER) >= " + S(from) +
                          " AND CAST(value AS INTEGER) > 0; INSERT OR REPLACE INTO meta(key, value) VALUES('k_next', CAST(" + S(base) + " + (SELECT IFNULL(MAX(k), 0) FROM chunks) - " +
-                         S(base) + " + 1 AS TEXT)); " + rec_sql() + " COMMIT;"))
+                         S(base) + " + 1 AS TEXT)); " +
+                         // (recordings, round 4: a mark's chunk number is void after a renumbering - its count)
+                         "INSERT OR REPLACE INTO meta(key, value) VALUES('k_renum', CAST(IFNULL((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'k_renum'), 0) + 1 AS TEXT)); " +
+                         rec_sql() + " COMMIT;"))
                 return -1;
             arch::rec_put(rec, false);
             renumbered++;

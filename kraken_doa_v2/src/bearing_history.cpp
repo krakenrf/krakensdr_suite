@@ -333,6 +333,10 @@ std::atomic<bool> g_restored{false};        // the settings replay ran: the tuni
 std::atomic<uint64_t> g_delivered{0};       // legacy rows numbered up to this are written (or dropped) by the worker
 std::atomic<bool> g_sess_any{false};        // a session wants the rows the worker writes
 std::atomic<bool> g_files_changed{false};
+// (recordings, round 4) the newest chunk number issued (k_next - 1): a mark keeps it - rows of a later chunk inside an
+// older recording's span were written after its mark (the clock set back over it)
+std::atomic<int64_t> g_kpos{0};
+std::atomic<int64_t> g_krenum{0};   // (meta k_renum: the recovery's renumberings - a mark of another count has no position)
 std::atomic<bool> g_db_ready{false};
 std::atomic<double> g_arch_mb{ARCH_DEFAULT_MB};
 std::atomic<int> g_arch_days{0};
@@ -601,6 +605,10 @@ struct Db {
             "CREATE UNIQUE INDEX IF NOT EXISTS idp_key ON idp(t, track, k);"
             "CREATE INDEX IF NOT EXISTS idp_tr ON idp(track, t);"
             "CREATE INDEX IF NOT EXISTS idp_k ON idp(k);"
+            // (recordings, round 4) the points a recording's delete took from each (track, ID) and its span, until the
+            // directory step has counted them off (a delete cut off goes on from here; additive)
+            "CREATE TABLE IF NOT EXISTS del_ids(track INTEGER NOT NULL, tid TEXT NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL, n INTEGER NOT NULL,"
+            " PRIMARY KEY(track, tid, a, b)) WITHOUT ROWID;"
             "CREATE TABLE IF NOT EXISTS ids(track INTEGER NOT NULL, tid TEXT NOT NULL, label TEXT, plugin TEXT, packet INTEGER, first_s INTEGER,"
             " last_s INTEGER, npts INTEGER, PRIMARY KEY(track, tid)) WITHOUT ROWID;"
             "CREATE INDEX IF NOT EXISTS ids_last ON ids(last_s);";
@@ -1711,7 +1719,10 @@ struct Worker {
                 continue;
             }
             auto it = knew.find(k);
-            if (it == knew.end()) it = knew.emplace(k, k_next_++).first;
+            if (it == knew.end()) {
+                it = knew.emplace(k, k_next_++).first;
+                g_kpos.store(k_next_ - 1);
+            }
             sql += "UPDATE idp SET k = " + std::to_string(it->second) + w;
             C& c = cs[it->second];
             c.lo = std::min(c.lo, t);
@@ -1968,6 +1979,7 @@ struct Worker {
         const int64_t ts = steady_ms();
         if (cur_k_ == 0 || ts - k_start_ms_ >= rot::CHUNK_MS || floor_div(thi, 86400) > cur_day_ || k_bytes_ >= CHUNK_MAX_BYTES) {
             cur_k_ = k_next_++;
+            g_kpos.store(k_next_ - 1);
             k_start_ms_ = ts;
             cur_day_ = floor_div(thi, 86400);
             k_secs_.clear();
@@ -3119,6 +3131,8 @@ struct Worker {
             // (2026-11-28: never a number the store's own chunks hold - a k_next read that failed is no 1)
             k_next_ = std::max<int64_t>(k_next_, std::atoll(db.text("SELECT IFNULL(MAX(k), 0) + 1 FROM chunks").c_str()));
             k_next_ = std::max<int64_t>(k_next_, std::atoll(db.text("SELECT IFNULL(MAX(k), 0) + 1 FROM idp").c_str()));
+            g_kpos.store(k_next_ - 1);
+            g_krenum.store(std::atoll(db.text("SELECT value FROM meta WHERE key='k_renum'").c_str()));
             if (rec >= 0) ids_stranded();
             if (!notice.empty()) {
                 std::cout << "Bearing history: " << notice << std::endl;
@@ -8834,6 +8848,8 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
             for (auto it = g_worker->pieces.begin(); it != g_worker->pieces.end();) it = it->second.dirty ? std::next(it) : g_worker->ids_erase(it);
             if (rec >= 0) {
                 g_worker->k_next_ = std::max<int64_t>(g_worker->k_next_, std::atoll(g_worker->db.text("SELECT value FROM meta WHERE key='k_next'").c_str()));
+                g_kpos.store(g_worker->k_next_ - 1);
+                g_krenum.store(std::atoll(g_worker->db.text("SELECT value FROM meta WHERE key='k_renum'").c_str()));
                 g_worker->cur_k_ = 0;   // (a new chunk at the next write)
             }
         });
@@ -10202,57 +10218,196 @@ bool delete_store_part(int vfo, int64_t track, std::vector<int64_t>* trsp) {
     w->stats();
     return true;
 }
-// ---- a recording deleted (bearing_recs.hpp, 2026-12-18): the seconds [a, b) of every track ------------------------
-// On the worker, one transaction. A second belongs to the recording its start is in (recordings begin on a whole
+// ---- a recording deleted (bearing_recs.hpp; 2026-12-18, in steps since round 4) ------------------------------------
+// The seconds [a, b) of every track. A second belongs to the recording its start is in (recordings begin on a whole
 // second): its secs / recs rows go; a minute wholly inside goes, a minute across an edge is made again from the
 // seconds it keeps (its histogram from their lobes - an approximation of the frames' sum: the per-frame weights are
 // not stored per second; the other bearing frames' histograms scaled by the frames kept); an ID piece across an edge
-// keeps the points outside; lanes' runs are cut at the edges; the IDs directory follows (its points counted again
-// from the pieces the store holds; one also in the archives keeps its claim there). The caller makes sure the
-// recording ended long enough ago (SPAN_SETTLE_S) that nothing of it is still open in memory
-bool delete_span_store(int64_t a, int64_t b, std::string* err) {
-    Worker* w = g_worker;
-    if (!w || !w->db.db || playback::active()) {
-        if (err) *err = "the bearing history is not running";
-        return false;
+// keeps the points outside; lanes' runs are cut at the edges; the IDs directory follows. The caller makes sure the
+// recording ended long enough ago (brec's settle time) that nothing of it is still open in memory.
+// In STEPS (round 4, the review's V1): the job runs on the archive thread and hands the worker one step at a time -
+// one transaction of at most about DEL_STEP_MS of work - so the worker serves its frames, flushes and the pages'
+// questions between steps, and the audio writer (which waits for the worker's tracks) never waits on a delete. The
+// directory's reads (one pass over each track's pieces) are on a read-only connection of the job's own. Every step is
+// complete when it commits, and a step done again does nothing twice (the points an ID lost are counted into del_ids
+// in the step that takes them; the directory step consumes them): a delete cut off anywhere (a stop, a crash, a
+// failure) is done again from its start and goes on from what the store holds.
+constexpr int64_t DEL_STEP_MS = 100;
+constexpr int DEL_BATCH = 250;
+// (round 4, V2) A disk too full to record (less than the audio's 100 MiB reserve free): the delete goes in small
+// steps - one batch each, and after each some freed pages given back and the WAL checkpointed (the next step writes
+// over it, not after it) - so it needs little more room than the WAL already has (+ the marks' reserve) and frees room
+// as it goes
+constexpr int64_t DEL_TIGHT_BYTES = 100LL << 20;
+std::atomic<bool> g_del_tight{false};
+std::atomic<int64_t> g_del_longest{0};   // the longest worker step of the delete running (ms)
+std::atomic<const char*> g_del_step{""}, g_del_longest_what{""};   // (the step running; the longest one's kind - the log line)
+struct DelJob {                          // (a step posted before a stop may run after the job left: shared)
+    int64_t a = 0, b = 0;
+    bool first = true, changed = false;
+    std::set<int64_t> touched;           // tracks whose rows went (this run)
+    int64_t ct = INT64_MIN, ctr = INT64_MIN, ck = INT64_MIN;   // the pieces' cursor (t, track, k)
+    int pct = 0;
+};
+// a failure in a person's words: the cause SQLite gives (read before any ROLLBACK)
+std::string db_words(sqlite3* db) {
+    const int rc = db ? sqlite3_errcode(db) & 0xff : SQLITE_ERROR;
+    if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) return "the bearing store is in use by another program (locked)";
+    if (rc == SQLITE_FULL) return "the disk is full";
+    if (rc == SQLITE_IOERR) return "the disk could not be written (an I/O error)";
+    if (rc == SQLITE_READONLY) return "the bearing store cannot be written (read-only)";
+    if (rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB) return "the bearing store is damaged";
+    return std::string("the bearing store could not be changed (") + (db ? sqlite3_errmsg(db) : "not open") + ")";
+}
+// A failure's words are taken when it happens: a later reset / finalize of a statement that ran sets the
+// connection's error back to "not an error". The first failure of a step is kept (this thread's), del_end reports it
+thread_local std::string t_del_err;
+bool del_cap(sqlite3* db) {
+    if (t_del_err.empty()) t_del_err = db_words(db);
+    return false;
+}
+// a statement stepped to its end; false (its words kept) if it failed
+bool del_done(sqlite3_stmt* q) { return sqlite3_step(q) == SQLITE_DONE || del_cap(sqlite3_db_handle(q)); }
+void del_took(std::chrono::steady_clock::time_point t0) {
+    const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    int64_t m = g_del_longest.load();
+    while (ms > m && !g_del_longest.compare_exchange_weak(m, ms)) {
     }
-    // (defensive: an open second of the span - none once settled)
-    for (auto it = w->secs.begin(); it != w->secs.end();)
-        it = it->first.second >= a && it->first.second < b ? w->secs.erase(it) : std::next(it);
-    w->flush();
+    if (ms > m) g_del_longest_what = g_del_step.load();
+}
+// (a step waits for another program's lock DEL_BUSY_MS at most - then it fails, the worker goes on - not the worker's
+// own wait of seconds)
+constexpr int DEL_BUSY_MS = 100, WORKER_BUSY_MS = 2000;   // (WORKER_BUSY_MS: Db::open's)
+struct DelBusy {
+    sqlite3* db;
+    explicit DelBusy(sqlite3* d) : db(d) { sqlite3_busy_timeout(db, DEL_BUSY_MS); }
+    ~DelBusy() { sqlite3_busy_timeout(db, WORKER_BUSY_MS); }
+};
+bool del_late(std::chrono::steady_clock::time_point t0) {
+    return g_del_tight.load() || std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(DEL_STEP_MS);
+}
+// the worker if a step may run now (nullptr: not now - not open yet, a playback: the job waits)
+Worker* del_worker() {
+    Worker* w = g_worker;
+    return w && w->db.db && g_db_ready.load() && !playback::active() ? w : nullptr;
+}
+// a step's end: COMMIT, or the cause and a ROLLBACK. The step's code (r) or -1
+int del_end(sqlite3* db, bool ok, int r, int64_t c0, DelJob& j, std::string* err, std::chrono::steady_clock::time_point t0) {
+    if (ok) ok = sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK || del_cap(db);
+    if (!ok) {
+        *err = t_del_err.empty() ? db_words(db) : t_del_err;
+        sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+    } else if (sqlite3_total_changes(db) != c0) {
+        j.changed = true;
+    }
+    t_del_err.clear();
+    del_took(t0);
+    return ok ? r : -1;
+}
+// The step's codes: 1 more to do, 0 done, -1 failed (*err), 2 not now.
+// rows: the secs, recs and the minutes wholly inside, from the span's start, DEL_BATCH at a time
+int del_rows_step(DelJob& j, std::string* err) {
+    Worker* w = del_worker();
+    if (!w) return 2;
+    const DelBusy busy(w->db.db);
+    const auto t0 = std::chrono::steady_clock::now();
+    g_del_step = "rows";
+    if (j.first) {
+        j.first = false;
+        // (defensive: an open second of the span - none once settled; the worker writes the rest itself, as always)
+        for (auto it = w->secs.begin(); it != w->secs.end();)
+            it = it->first.second >= j.a && it->first.second < j.b ? w->secs.erase(it) : std::next(it);
+    }
+    sqlite3* db = w->db.db;
+    const int64_t c0 = sqlite3_total_changes(db);
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        *err = db_words(db);
+        del_took(t0);
+        return -1;
+    }
+    struct T {
+        const char *sel, *del;
+        int64_t lo, hi;
+    };
+    const T ts[3] = {{"SELECT t, track FROM secs WHERE t >= ?1 AND t < ?2 ORDER BY t, track LIMIT ?3", "DELETE FROM secs WHERE t = ?1 AND track = ?2", j.a, j.b},
+                     {"SELECT t, track FROM recs WHERE t >= ?1 AND t < ?2 ORDER BY t, track LIMIT ?3", "DELETE FROM recs WHERE t = ?1 AND track = ?2", j.a * 1000, j.b * 1000},
+                     {"SELECT t, track FROM mins WHERE t >= ?1 AND t < ?2 ORDER BY t, track LIMIT ?3", "DELETE FROM mins WHERE t = ?1 AND track = ?2", j.a, j.b - 59}};
+    bool ok = true, more = false;
+    for (int i = 0; i < 3 && ok && !more; i++) {
+        sqlite3_stmt *sel = nullptr, *del = nullptr;
+        ok = sqlite3_prepare_v2(db, ts[i].sel, -1, &sel, nullptr) == SQLITE_OK && sqlite3_prepare_v2(db, ts[i].del, -1, &del, nullptr) == SQLITE_OK;
+        while (ok) {
+            std::vector<std::pair<int64_t, int64_t>> keys;
+            sqlite3_bind_int64(sel, 1, ts[i].lo);
+            sqlite3_bind_int64(sel, 2, ts[i].hi);
+            sqlite3_bind_int(sel, 3, DEL_BATCH);
+            int rc;
+            while ((rc = sqlite3_step(sel)) == SQLITE_ROW) keys.push_back({sqlite3_column_int64(sel, 0), sqlite3_column_int64(sel, 1)});
+            sqlite3_reset(sel);
+            ok = rc == SQLITE_DONE || del_cap(sqlite3_db_handle(sel));
+            if (!ok || keys.empty()) break;
+            bool cut = false;   // (the time looked at after each row too: a slow disk or a busy CPU ends the step mid-batch)
+            for (const auto& [t, tr] : keys) {
+                sqlite3_reset(del);
+                sqlite3_bind_int64(del, 1, t);
+                sqlite3_bind_int64(del, 2, tr);
+                if (!del_done(del)) {
+                    ok = false;
+                    break;
+                }
+                j.touched.insert(tr);
+                if (std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(DEL_STEP_MS)) {
+                    cut = true;
+                    break;
+                }
+            }
+            if (cut && ok) {
+                more = true;
+                break;
+            }
+            // (the rows' share of the job: 0 - 35 %, the seconds' time through the span)
+            if (i == 0 && j.b > j.a) j.pct = static_cast<int>(std::clamp<int64_t>((keys.back().first - j.a) * 33 / (j.b - j.a), 0, 33));
+            if (del_late(t0)) {
+                more = true;
+                break;
+            }
+        }
+        if (sel) sqlite3_finalize(sel);
+        if (del) sqlite3_finalize(del);
+    }
+    return del_end(db, ok, more ? 1 : 0, c0, j, err, t0);
+}
+// edges: the minutes across an edge made again from the seconds they keep (one with none left goes). Done again it
+// writes the same rows (the frames kept / the old row's frames is then 1). One transaction: a few rows per track
+int del_edges_step(DelJob& j, std::string* err) {
+    Worker* w = del_worker();
+    if (!w) return 2;
+    const DelBusy busy(w->db.db);
+    const auto t0 = std::chrono::steady_clock::now();
+    g_del_step = "edges";
     sqlite3* db = w->db.db;
     auto X = [db](const char* sql) { return sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK; };
-    auto col_blob = [](sqlite3_stmt* q, int c) {
-        const void* d = sqlite3_column_blob(q, c);
-        return d ? std::string(static_cast<const char*>(d), static_cast<size_t>(sqlite3_column_bytes(q, c))) : std::string();
-    };
-    const std::string A = std::to_string(a), B = std::to_string(b), Am = std::to_string(a * 1000), Bm = std::to_string(b * 1000);
-    std::set<int64_t> touched;
-    auto col_tracks = [&](const std::string& sql) {
-        sqlite3_stmt* q = nullptr;
-        if (sqlite3_prepare_v2(db, sql.c_str(), -1, &q, nullptr) == SQLITE_OK)
-            while (sqlite3_step(q) == SQLITE_ROW) touched.insert(sqlite3_column_int64(q, 0));
-        if (q) sqlite3_finalize(q);
-    };
-    col_tracks("SELECT DISTINCT track FROM mins WHERE t + 59 >= " + A + " AND t < " + B);
-    col_tracks("SELECT DISTINCT track FROM recs WHERE t >= " + Am + " AND t < " + Bm);
-    col_tracks("SELECT DISTINCT track FROM idp WHERE t + 59 >= " + A + " AND t < " + B);
-    bool ok = X("BEGIN IMMEDIATE");
-    // the minutes across an edge, before their seconds go: (track, minute) -> its old row's frame count
+    const int64_t c0 = sqlite3_total_changes(db);
+    if (!X("BEGIN IMMEDIATE")) {
+        *err = db_words(db);
+        del_took(t0);
+        return -1;
+    }
+    bool ok = true;
     struct EdgeMin {
         int64_t track, t;
     };
     std::vector<EdgeMin> edges;
-    if (ok) {
+    {
         sqlite3_stmt* q = nullptr;
-        const std::string sql = "SELECT track, t FROM mins WHERE (t < " + A + " AND t + 59 >= " + A + ") OR (t < " + B + " AND t + 59 >= " + B + ")";
+        const std::string sql = "SELECT track, t FROM mins WHERE (t >= " + std::to_string(j.a - 59) + " AND t < " + std::to_string(j.a) + ") OR (t >= " +
+                                std::to_string(j.b - 59) + " AND t < " + std::to_string(j.b) + ")";
         if (sqlite3_prepare_v2(db, sql.c_str(), -1, &q, nullptr) == SQLITE_OK)
             while (sqlite3_step(q) == SQLITE_ROW) edges.push_back({sqlite3_column_int64(q, 0), sqlite3_column_int64(q, 1)});
+        else
+            ok = false;
         if (q) sqlite3_finalize(q);
     }
-    ok = ok && X(("DELETE FROM secs WHERE t >= " + A + " AND t < " + B).c_str()) &&
-         X(("DELETE FROM recs WHERE t >= " + Am + " AND t < " + Bm).c_str()) &&
-         X(("DELETE FROM mins WHERE t >= " + A + " AND t + 59 < " + B).c_str());
     // the edge minutes made again from the seconds they keep
     for (const auto& e : edges) {
         if (!ok) break;
@@ -10344,139 +10499,255 @@ bool delete_span_store(int64_t a, int64_t b, std::string* err) {
             sqlite3_bind_int64(q, 13, k);
             sqlite3_bind_int64(q, 14, e.track);
             sqlite3_bind_int64(q, 15, e.t);
-            ok = sqlite3_step(q) == SQLITE_DONE;
+            ok = del_done(q);
         } else {
             ok = false;
         }
         if (q) sqlite3_finalize(q);
     }
-    // the IDs' pieces: wholly inside go, across an edge keep the points outside. removed: (track, ID) -> points gone
-    std::map<std::pair<int64_t, std::string>, int64_t> removed;
-    if (ok) {
-        struct P {
-            int64_t rowid, t, track;
-            std::string hd, pts;
-        };
+    return del_end(db, ok, 0, c0, j, err, t0);
+}
+// pieces: the IDs' pieces of the span from the cursor (t, track, k): one wholly inside goes, one across an edge keeps
+// the points outside; the points each (track, ID) lost are added to del_ids in the same transaction
+int del_pieces_step(DelJob& j, std::string* err) {
+    Worker* w = del_worker();
+    if (!w) return 2;
+    const DelBusy busy(w->db.db);
+    const auto t0 = std::chrono::steady_clock::now();
+    g_del_step = "pieces";
+    sqlite3* db = w->db.db;
+    auto col_blob = [](sqlite3_stmt* q, int c) {
+        const void* d = sqlite3_column_blob(q, c);
+        return d ? std::string(static_cast<const char*>(d), static_cast<size_t>(sqlite3_column_bytes(q, c))) : std::string();
+    };
+    const int64_t c0 = sqlite3_total_changes(db);
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        *err = db_words(db);
+        del_took(t0);
+        return -1;
+    }
+    sqlite3_stmt *sel = nullptr, *del = nullptr, *upd = nullptr, *cnt = nullptr;
+    bool ok = sqlite3_prepare_v2(db, "SELECT rowid, t, track, k, hd, pts FROM idp WHERE (t, track, k) > (?1, ?2, ?3) AND t < ?4 ORDER BY t, track, k LIMIT 64", -1, &sel, nullptr) ==
+                  SQLITE_OK &&
+              sqlite3_prepare_v2(db, "DELETE FROM idp WHERE rowid = ?", -1, &del, nullptr) == SQLITE_OK &&
+              sqlite3_prepare_v2(db, "UPDATE idp SET n = ?, hd = ?, pts = ? WHERE rowid = ?", -1, &upd, nullptr) == SQLITE_OK &&
+              sqlite3_prepare_v2(db, "INSERT INTO del_ids(track, tid, a, b, n) VALUES(?,?,?,?,?) ON CONFLICT(track, tid, a, b) DO UPDATE SET n = n + excluded.n", -1, &cnt,
+                                 nullptr) == SQLITE_OK;
+    if (j.ct == INT64_MIN) j.ct = j.a - 60;   // (a piece's minute [t, t + 60) - one starting from a - 59 may hold points of the span)
+    bool more = false;
+    struct P {
+        int64_t rowid, t, track, k;
+        std::string hd, pts;
+    };
+    while (ok) {
         std::vector<P> ps;
-        sqlite3_stmt* q = nullptr;
-        if (sqlite3_prepare_v2(db, ("SELECT rowid, t, track, hd, pts FROM idp WHERE t + 59 >= " + A + " AND t < " + B).c_str(), -1, &q, nullptr) == SQLITE_OK) {
-            while (sqlite3_step(q) == SQLITE_ROW) {
-                P x;
-                x.rowid = sqlite3_column_int64(q, 0);
-                x.t = sqlite3_column_int64(q, 1);
-                x.track = sqlite3_column_int64(q, 2);
-                x.hd = col_blob(q, 3);
-                x.pts = col_blob(q, 4);
-                ps.push_back(std::move(x));
-            }
-        } else {
-            ok = false;
-        }
-        if (q) sqlite3_finalize(q);
+        sqlite3_bind_int64(sel, 1, j.ct);
+        sqlite3_bind_int64(sel, 2, j.ctr);
+        sqlite3_bind_int64(sel, 3, j.ck);
+        sqlite3_bind_int64(sel, 4, j.b);
+        int rc;
+        while ((rc = sqlite3_step(sel)) == SQLITE_ROW)
+            ps.push_back({sqlite3_column_int64(sel, 0), sqlite3_column_int64(sel, 1), sqlite3_column_int64(sel, 2), sqlite3_column_int64(sel, 3), col_blob(sel, 4), col_blob(sel, 5)});
+        sqlite3_reset(sel);
+        ok = rc == SQLITE_DONE || del_cap(sqlite3_db_handle(sel));
+        if (!ok || ps.empty()) break;
         for (auto& x : ps) {
             if (!ok) break;
+            j.ct = x.t;
+            j.ctr = x.track;
+            j.ck = x.k;
             bids::DPiece d;
             if (!bids::dec_head(x.hd.data(), x.hd.size(), &d) || !bids::dec_pts(x.pts.data(), x.pts.size(), &d)) {
                 // (a piece that does not decode: wholly inside goes, across an edge stays)
-                if (x.t >= a && x.t + 59 < b) ok = X(("DELETE FROM idp WHERE rowid = " + std::to_string(x.rowid)).c_str());
+                if (x.t >= j.a && x.t + 59 < j.b) {
+                    sqlite3_reset(del);
+                    sqlite3_bind_int64(del, 1, x.rowid);
+                    ok = del_done(del);
+                }
                 continue;
             }
             int np = 0;
+            bool cut = false;
             std::vector<bids::DId> keep;
             for (auto& id : d.ids) {
                 const size_t n0 = id.pts.size();
-                id.pts.erase(std::remove_if(id.pts.begin(), id.pts.end(), [&](const bids::DPt& p) { return x.t + p.sec >= a && x.t + p.sec < b; }), id.pts.end());
-                if (n0 != id.pts.size()) removed[{x.track, id.tid}] += static_cast<int64_t>(n0 - id.pts.size());
+                id.pts.erase(std::remove_if(id.pts.begin(), id.pts.end(), [&](const bids::DPt& p) { return x.t + p.sec >= j.a && x.t + p.sec < j.b; }), id.pts.end());
+                if (n0 != id.pts.size() && ok) {
+                    cut = true;
+                    sqlite3_reset(cnt);
+                    sqlite3_bind_int64(cnt, 1, x.track);
+                    sqlite3_bind_text(cnt, 2, id.tid.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_int64(cnt, 3, j.a);
+                    sqlite3_bind_int64(cnt, 4, j.b);
+                    sqlite3_bind_int64(cnt, 5, static_cast<int64_t>(n0 - id.pts.size()));
+                    ok = del_done(cnt);
+                }
                 if (!id.pts.empty()) {
                     np += static_cast<int>(id.pts.size());
                     keep.push_back(std::move(id));
                 }
             }
+            if (!ok || !cut) continue;   // (nothing of the span in it: as it was)
             if (keep.empty()) {
-                ok = X(("DELETE FROM idp WHERE rowid = " + std::to_string(x.rowid)).c_str());
+                sqlite3_reset(del);
+                sqlite3_bind_int64(del, 1, x.rowid);
+                ok = del_done(del);
                 continue;
             }
             d.ids = std::move(keep);
             bids::summarize(&d);
             const std::string zh = bids::enc_head(d), zp = bids::enc_pts(d);
-            sqlite3_stmt* u = nullptr;
-            if (sqlite3_prepare_v2(db, "UPDATE idp SET n = ?, hd = ?, pts = ? WHERE rowid = ?", -1, &u, nullptr) == SQLITE_OK) {
-                sqlite3_bind_int(u, 1, np);
-                sqlite3_bind_blob(u, 2, zh.data(), static_cast<int>(zh.size()), SQLITE_TRANSIENT);
-                sqlite3_bind_blob(u, 3, zp.data(), static_cast<int>(zp.size()), SQLITE_TRANSIENT);
-                sqlite3_bind_int64(u, 4, x.rowid);
-                ok = sqlite3_step(u) == SQLITE_DONE;
+            sqlite3_reset(upd);
+            sqlite3_bind_int(upd, 1, np);
+            sqlite3_bind_blob(upd, 2, zh.data(), static_cast<int>(zh.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_blob(upd, 3, zp.data(), static_cast<int>(zp.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_int64(upd, 4, x.rowid);
+            ok = del_done(upd);
+        }
+        if (j.b > j.a) j.pct = 36 + static_cast<int>(std::clamp<int64_t>((j.ct - j.a) * 18 / (j.b - j.a), 0, 18));
+        if (ok && del_late(t0)) {
+            more = true;
+            break;
+        }
+    }
+    for (sqlite3_stmt* q : {sel, del, upd, cnt})
+        if (q) sqlite3_finalize(q);
+    return del_end(db, ok, more ? 1 : 0, c0, j, err, t0);
+}
+// the directory: per track in del_ids ONE pass over the track's pieces on the job's read-only connection (the first /
+// last point the store keeps of each ID listed there), then on the worker short transactions: the points counted off,
+// an edge inside its span moved to the nearest point kept (none: the span's edge - an archive may hold it), an entry
+// with nothing left removed, its del_ids rows removed with it
+struct DirFix {
+    std::string tid;
+    int64_t a = 0, b = 0, n = 0, nf = INT64_MAX, nl = INT64_MIN;
+};
+bool del_dir_read(sqlite3* ro, int64_t track, std::vector<DirFix>* v, std::string* err) {
+    v->clear();
+    sqlite3_stmt* q = nullptr;
+    bool ok = sqlite3_prepare_v2(ro, "SELECT tid, a, b, n FROM del_ids WHERE track = ? ORDER BY tid, a", -1, &q, nullptr) == SQLITE_OK;
+    if (ok) {
+        sqlite3_bind_int64(q, 1, track);
+        int rc;
+        while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
+            DirFix f;
+            const unsigned char* s = sqlite3_column_text(q, 0);
+            f.tid = s ? reinterpret_cast<const char*>(s) : "";
+            f.a = sqlite3_column_int64(q, 1);
+            f.b = sqlite3_column_int64(q, 2);
+            f.n = sqlite3_column_int64(q, 3);
+            v->push_back(std::move(f));
+        }
+        ok = rc == SQLITE_DONE || del_cap(sqlite3_db_handle(q));
+    }
+    if (q) sqlite3_finalize(q);
+    q = nullptr;
+    std::map<std::string, std::vector<size_t>> at;
+    for (size_t i = 0; i < v->size(); i++) at[(*v)[i].tid].push_back(i);
+    ok = ok && sqlite3_prepare_v2(ro, "SELECT t, hd FROM idp WHERE track = ?", -1, &q, nullptr) == SQLITE_OK;
+    if (ok) {
+        sqlite3_bind_int64(q, 1, track);
+        int rc;
+        while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
+            bids::DPiece d;
+            const void* hd = sqlite3_column_blob(q, 1);
+            if (!hd || !bids::dec_head(hd, static_cast<size_t>(sqlite3_column_bytes(q, 1)), &d)) continue;
+            const int64_t t = sqlite3_column_int64(q, 0);
+            for (const auto& id : d.ids) {
+                const auto it = at.find(id.tid);
+                if (it == at.end() || id.npts <= 0) continue;
+                for (size_t i : it->second) {
+                    DirFix& f = (*v)[i];
+                    f.nf = std::min(f.nf, t + id.f);
+                    f.nl = std::max(f.nl, t + id.l);
+                }
+            }
+        }
+        ok = rc == SQLITE_DONE || del_cap(sqlite3_db_handle(q));
+    }
+    if (q) sqlite3_finalize(q);
+    if (!ok) *err = db_words(ro);
+    return ok;
+}
+int del_dir_write(DelJob& j, int64_t track, const std::vector<DirFix>& v, size_t from, size_t to, std::string* err) {
+    Worker* w = del_worker();
+    if (!w) return 2;
+    const DelBusy busy(w->db.db);
+    const auto t0 = std::chrono::steady_clock::now();
+    g_del_step = "directory";
+    sqlite3* db = w->db.db;
+    const int64_t c0 = sqlite3_total_changes(db);
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        *err = db_words(db);
+        del_took(t0);
+        return -1;
+    }
+    sqlite3_stmt *get = nullptr, *rm = nullptr, *up = nullptr, *dn = nullptr;
+    bool ok = sqlite3_prepare_v2(db, "SELECT first_s, last_s, npts FROM ids WHERE track = ? AND tid = ?", -1, &get, nullptr) == SQLITE_OK &&
+              sqlite3_prepare_v2(db, "DELETE FROM ids WHERE track = ? AND tid = ?", -1, &rm, nullptr) == SQLITE_OK &&
+              sqlite3_prepare_v2(db, "UPDATE ids SET first_s = ?, last_s = ?, npts = ? WHERE track = ? AND tid = ?", -1, &up, nullptr) == SQLITE_OK &&
+              sqlite3_prepare_v2(db, "DELETE FROM del_ids WHERE track = ? AND tid = ? AND a = ? AND b = ?", -1, &dn, nullptr) == SQLITE_OK;
+    auto key = [&](sqlite3_stmt* q, const std::string& tid) {
+        sqlite3_reset(q);
+        sqlite3_bind_int64(q, 1, track);
+        sqlite3_bind_text(q, 2, tid.c_str(), -1, SQLITE_TRANSIENT);
+    };
+    for (size_t i = from; i < to && ok; i++) {
+        const DirFix& x = v[i];
+        key(get, x.tid);
+        if (sqlite3_step(get) == SQLITE_ROW) {
+            int64_t f = sqlite3_column_int64(get, 0), l = sqlite3_column_int64(get, 1);
+            const int64_t np = sqlite3_column_int64(get, 2) - x.n;
+            sqlite3_reset(get);
+            const bool arch_part = f < x.nf;   // (points before the store's: in the archives)
+            if (np <= 0 || (x.nf == INT64_MAX && !arch_part)) {
+                key(rm, x.tid);
+                ok = del_done(rm);
             } else {
-                ok = false;
+                if (f >= x.a && f < x.b) f = x.nf != INT64_MAX ? x.nf : x.b;
+                if (l >= x.a && l < x.b) l = x.nl != INT64_MIN && x.nl < x.a ? x.nl : x.a - 1;
+                if (l < f) l = f;
+                sqlite3_reset(up);
+                sqlite3_bind_int64(up, 1, f);
+                sqlite3_bind_int64(up, 2, l);
+                sqlite3_bind_int64(up, 3, np);
+                sqlite3_bind_int64(up, 4, track);
+                sqlite3_bind_text(up, 5, x.tid.c_str(), -1, SQLITE_TRANSIENT);
+                ok = del_done(up);
             }
-            if (u) sqlite3_finalize(u);
+        } else {
+            sqlite3_reset(get);
         }
-    }
-    // the directory: the points gone counted off; an edge inside the span moved to the nearest point the store keeps
-    // (none: to the span's edge - an archive may hold it); nothing left: the entry goes
-    for (const auto& [key, n] : removed) {
         if (!ok) break;
-        sqlite3_stmt* q = nullptr;
-        int64_t f = 0, l = 0, np = 0;
-        bool have = false;
-        if (sqlite3_prepare_v2(db, "SELECT first_s, last_s, npts FROM ids WHERE track = ? AND tid = ?", -1, &q, nullptr) == SQLITE_OK) {
-            sqlite3_bind_int64(q, 1, key.first);
-            sqlite3_bind_text(q, 2, key.second.c_str(), -1, SQLITE_TRANSIENT);
-            if (sqlite3_step(q) == SQLITE_ROW) {
-                f = sqlite3_column_int64(q, 0);
-                l = sqlite3_column_int64(q, 1);
-                np = sqlite3_column_int64(q, 2);
-                have = true;
-            }
-        }
-        if (q) sqlite3_finalize(q);
-        if (!have) continue;
-        np -= n;
-        // the store's pieces of the track holding the ID: its first / last point outside the span
-        int64_t nf = INT64_MAX, nl = INT64_MIN;
-        q = nullptr;
-        if (sqlite3_prepare_v2(db, "SELECT t, hd FROM idp WHERE track = ?", -1, &q, nullptr) == SQLITE_OK) {
-            sqlite3_bind_int64(q, 1, key.first);
-            while (sqlite3_step(q) == SQLITE_ROW) {
-                bids::DPiece d;
-                const std::string hd = col_blob(q, 1);
-                if (!bids::dec_head(hd.data(), hd.size(), &d)) continue;
-                const int64_t t = sqlite3_column_int64(q, 0);
-                for (const auto& id : d.ids)
-                    if (id.tid == key.second && id.npts > 0) {
-                        nf = std::min(nf, t + id.f);
-                        nl = std::max(nl, t + id.l);
-                    }
-            }
-        }
-        if (q) sqlite3_finalize(q);
-        const bool arch_part = f < nf;   // (points before the store's: in the archives)
-        if (np <= 0 || (nf == INT64_MAX && !arch_part)) {
-            q = nullptr;
-            if (sqlite3_prepare_v2(db, "DELETE FROM ids WHERE track = ? AND tid = ?", -1, &q, nullptr) == SQLITE_OK) {
-                sqlite3_bind_int64(q, 1, key.first);
-                sqlite3_bind_text(q, 2, key.second.c_str(), -1, SQLITE_TRANSIENT);
-                ok = sqlite3_step(q) == SQLITE_DONE;
-            }
-            if (q) sqlite3_finalize(q);
-            continue;
-        }
-        if (f >= a && f < b) f = nf != INT64_MAX ? nf : b;
-        if (l >= a && l < b) l = nl != INT64_MIN && nl < a ? nl : a - 1;
-        if (l < f) l = f;
-        q = nullptr;
-        if (sqlite3_prepare_v2(db, "UPDATE ids SET first_s = ?, last_s = ?, npts = ? WHERE track = ? AND tid = ?", -1, &q, nullptr) == SQLITE_OK) {
-            sqlite3_bind_int64(q, 1, f);
-            sqlite3_bind_int64(q, 2, l);
-            sqlite3_bind_int64(q, 3, np);
-            sqlite3_bind_int64(q, 4, key.first);
-            sqlite3_bind_text(q, 5, key.second.c_str(), -1, SQLITE_TRANSIENT);
-            ok = sqlite3_step(q) == SQLITE_DONE;
-        }
-        if (q) sqlite3_finalize(q);
+        key(dn, x.tid);
+        sqlite3_bind_int64(dn, 3, x.a);
+        sqlite3_bind_int64(dn, 4, x.b);
+        ok = del_done(dn);
     }
+    for (sqlite3_stmt* q : {get, rm, up, dn})
+        if (q) sqlite3_finalize(q);
+    return del_end(db, ok, 0, c0, j, err, t0);
+}
+// lanes: the runs inside go, one across an edge is cut there (across both: two). One transaction - a few rows a track
+int del_lanes_step(DelJob& j, std::string* err) {
+    Worker* w = del_worker();
+    if (!w) return 2;
+    if (!w->db.lanes_ok) return 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    g_del_step = "lanes";
+    sqlite3* db = w->db.db;
+    auto X = [db](const char* sql) { return sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK; };
+    const int64_t a = j.a, b = j.b;
+    const std::string A = std::to_string(a), B = std::to_string(b);
+    const int64_t c0 = sqlite3_total_changes(db);
+    if (!X("BEGIN IMMEDIATE")) {
+        *err = db_words(db);
+        del_took(t0);
+        return -1;
+    }
+    bool ok = true;
     // the lanes' runs: inside go, across an edge cut there (one across both: two)
-    if (ok && w->db.lanes_ok) {
+    if (ok) {
         struct LR {
             int64_t id, vfo, track, t0, t1, src;
         };
@@ -10521,45 +10792,66 @@ bool delete_span_store(int64_t a, int64_t b, std::string* err) {
                 ++it;
             }
     }
-    if (ok) ok = X("COMMIT");
-    if (!ok) {
-        if (err) *err = std::string("the store could not be changed: ") + sqlite3_errmsg(db);
-        X("ROLLBACK");
-        return false;
-    }
-    // the earlier frequencies: a track with no row left in the store leaves the list
-    {
-        std::vector<int64_t> gone;
-        for (int64_t tr : touched) {
-            const std::string T = std::to_string(tr);
-            if (w->db.scalar(("SELECT EXISTS(SELECT 1 FROM secs WHERE track=" + T + ") OR EXISTS(SELECT 1 FROM mins WHERE track=" + T + ") OR EXISTS(SELECT 1 FROM recs WHERE track=" + T + ")").c_str()) == 0)
-                gone.push_back(tr);
-        }
-        std::lock_guard<std::mutex> lk(SH().mu);
-        Shared& S = SH();
-        for (int64_t tr : gone) {
-            S.st_has.erase(tr);
-            S.st_add.erase(tr);
-            if (S.st_scanning) S.st_del.insert(tr);
-        }
-        mark_changed();
-    }
-    X("PRAGMA incremental_vacuum;");
-    w->stats();
-    return true;
+    return del_end(db, ok, 0, c0, j, err, t0);
 }
-int delete_arch_span(int64_t a, int64_t b, int64_t* blocks) {
+// a tight disk, after a step: some freed pages given back (the file shrinks at the checkpoint) and the WAL
+// checkpointed - passive: a page's reader is not waited for (the next step then grows the WAL a little)
+void del_breathe() {
+    Worker* w = del_worker();
+    if (!w) return;
+    const DelBusy busy(w->db.db);
+    sqlite3_exec(w->db.db, "PRAGMA incremental_vacuum(256);", nullptr, nullptr, nullptr);
+    sqlite3_wal_checkpoint_v2(w->db.db, nullptr, SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
+}
+// tidy: the freed pages given back, a few thousand a step (1 more, 0 done)
+int del_vacuum_step(DelJob& j) {
+    Worker* w = del_worker();
+    if (!w) return 2;
+    const DelBusy busy(w->db.db);
+    const auto t0 = std::chrono::steady_clock::now();
+    g_del_step = "vacuum";
+    const int64_t fl = w->db.scalar("PRAGMA freelist_count");
+    bool more = false;
+    const int64_t n = g_del_tight.load() ? 256 : 1000;   // (a tight disk: the WAL's growth kept small)
+    if (fl > 0) {
+        sqlite3_exec(w->db.db, ("PRAGMA incremental_vacuum(" + std::to_string(n) + ");").c_str(), nullptr, nullptr, nullptr);
+        more = fl > n && w->db.scalar("PRAGMA freelist_count") < fl;
+    }
+    if (!more) w->stats();
+    del_took(t0);
+    (void)j;
+    return more ? 1 : 0;
+}
+sqlite3* del_ro() {
+    sqlite3* ro = nullptr;
+    if (sqlite3_open_v2(DB_FILE, &ro, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (ro) sqlite3_close(ro);
+        return nullptr;
+    }
+    sqlite3_busy_timeout(ro, 5000);
+    sqlite3_progress_handler(ro, 20000, [](void*) -> int { return g_stop.load() ? 1 : 0; }, nullptr);   // (a stop: its read ends)
+    return ro;
+}
+// the archives' part: the blocks wholly inside out of this store's archive files (a file left empty removed). The
+// files changed; *err: a file that could not be opened or changed (the person's words)
+int delete_arch_span(int64_t a, int64_t b, int64_t* blocks, std::string* err) {
     int n = 0;
     *blocks = 0;
     for (const auto& fi : our_files()) {
         if (fi.t1 < a || fi.t0 >= b) continue;
+        if (g_stop.load()) break;
         arch::File af;
         std::string e;
-        if (!af.open(arch::dir_path() + "/" + fi.name, false, &e)) continue;
+        if (!af.open(arch::dir_path() + "/" + fi.name, false, &e)) {
+            if (err && err->empty()) *err = "the archive file " + fi.name + " could not be opened" + (e.empty() ? std::string() : " (" + e + ")");
+            continue;
+        }
         int64_t k = 0;
         if (af.drop_span(a, b, &k, &e)) {
             n++;
             *blocks += k;
+        } else if (!e.empty() && err && err->empty()) {
+            *err = "the archive file " + fi.name + " could not be changed (" + e + ")";
         }
         const bool empty = af.segments() == 0 || [&] {
             std::vector<arch::File::Block> bl;
@@ -10574,6 +10866,229 @@ int delete_arch_span(int64_t a, int64_t b, int64_t* blocks) {
     publish_files();
     g_arch_changed = true;
     return n;
+}
+
+const char* const CLOCK_WORDS = "the clock was set back over this recording: its time also holds newer data";
+
+// the job (on the archive thread, never while a rotation reads these rows)
+void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
+    const auto t_start = std::chrono::steady_clock::now();
+    g_del_longest = 0;
+    g_del_longest_what = "";
+    auto J = std::make_shared<DelJob>();
+    J->a = d.a;
+    J->b = d.b;
+    int shown = -1;
+    auto pct = [&](int p) {
+        p = std::clamp(p, 0, 99);
+        if (p != shown && prog) prog(p);
+        shown = p;
+    };
+    int64_t aud_longest = 0;
+    auto finish = [&](SpanEnd e, const std::string& why, int64_t blocks) {
+        const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_start).count();
+        if (e == SpanEnd::done)
+            std::cout << "Bearing history: a recording deleted (" << utc_text(d.a) << " .. " << utc_text(d.b) << ") in " << ms / 1000.0 << " s, its longest step "
+                      << g_del_longest.load() << " ms (" << g_del_longest_what.load() << "; the audio's " << aud_longest << " ms)" << (blocks ? " - " + std::to_string(blocks) + " archive block(s)" : std::string())
+                      << std::endl;
+        else if (e != SpanEnd::stopped)
+            std::cerr << "Bearing history: deleting a recording (" << utc_text(d.a) << " .. " << utc_text(d.b) << ") " << (e == SpanEnd::refused ? "refused" : "stopped part way")
+                      << ": " << why << std::endl;
+        if (done) done(e, why);
+    };
+    // a failure: refused while nothing of the recording was removed (by this run or one before it)
+    auto fail = [&](const std::string& why) { finish(J->changed || d.resumed ? SpanEnd::failed : SpanEnd::refused, why, 0); };
+    auto nap = [](int64_t ms) {
+        for (int64_t t = 0; t < ms; t += 100) {
+            if (g_stop.load()) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return !g_stop.load();
+    };
+    // one worker step: its code; 3 = stopping. Not now (2): asked again each second (a playback, the store opening)
+    auto step = [&](std::function<int(DelJob&, std::string*)> f, std::string* err) -> int {
+        for (;;) {
+            auto res = std::make_shared<std::pair<int, std::string>>(2, std::string());
+            std::error_code ec;
+            const auto sp = std::filesystem::space(".", ec);
+            const bool tight = !ec && static_cast<int64_t>(sp.available) < DEL_TIGHT_BYTES;
+            if (tight != g_del_tight.load()) {
+                g_del_tight = tight;
+                std::cout << "Bearing history: " << (tight ? "the disk is nearly full - the delete goes on in small steps" : "the delete goes on in its usual steps") << std::endl;
+            }
+            if (!on_worker([J, f, res, tight] {
+                    res->first = f(*J, &res->second);
+                    if (tight && res->first >= 0 && res->first != 2) del_breathe();
+                }))
+                return 3;
+            if (res->first != 2) {
+                *err = res->second;
+                return res->first;
+            }
+            if (!nap(1000)) return 3;
+        }
+    };
+    std::string err;
+    int r;
+    // 0. newer data in the span (the clock set back over the recording, V6): refused before anything is removed
+    {
+        while (!del_worker())
+            if (!nap(500)) return finish(SpanEnd::stopped, "stopping", 0);
+        int newer = 0;
+        if (d.kpos >= 0) {
+            if (sqlite3* ro = del_ro()) {
+                sqlite3_stmt* q = nullptr;
+                if (sqlite3_prepare_v2(ro, "SELECT EXISTS(SELECT 1 FROM chunks WHERE k > ?1 AND t_lo < ?2 AND t_hi >= ?3)", -1, &q, nullptr) == SQLITE_OK) {
+                    sqlite3_bind_int64(q, 1, d.kpos);
+                    sqlite3_bind_int64(q, 2, d.b - d.late_s);
+                    sqlite3_bind_int64(q, 3, d.a);
+                    if (sqlite3_step(q) == SQLITE_ROW && sqlite3_column_int(q, 0)) newer = 1;
+                }
+                if (q) sqlite3_finalize(q);
+                sqlite3_close(ro);
+            }
+        }
+        if (!newer && d.apos >= 0 && baud::span_newer(d.a * 1000, (d.b - d.late_s) * 1000, d.apos) == 1) newer = 2;
+        if (g_stop.load()) return finish(SpanEnd::stopped, "stopping", 0);
+        if (newer) return fail(CLOCK_WORDS);
+    }
+    // 1. the rows
+    pct(0);
+    while ((r = step(del_rows_step, &err)) == 1) pct(J->pct);
+    if (r == 3) return finish(SpanEnd::stopped, "stopping", 0);
+    if (r < 0) return fail(err);
+    // 2. the minutes across its edges
+    pct(35);
+    if ((r = step(del_edges_step, &err)) == 3) return finish(SpanEnd::stopped, "stopping", 0);
+    if (r < 0) return fail(err);
+    // 3. the IDs' pieces
+    pct(36);
+    while ((r = step(del_pieces_step, &err)) == 1) pct(J->pct);
+    if (r == 3) return finish(SpanEnd::stopped, "stopping", 0);
+    if (r < 0) return fail(err);
+    // 4. the directory (also what a delete cut off before left in del_ids)
+    pct(55);
+    {
+        sqlite3* ro = del_ro();
+        if (!ro) return fail("the bearing store could not be read");
+        std::vector<int64_t> trs;
+        {
+            sqlite3_stmt* q = nullptr;
+            if (sqlite3_prepare_v2(ro, "SELECT DISTINCT track FROM del_ids", -1, &q, nullptr) == SQLITE_OK)
+                while (sqlite3_step(q) == SQLITE_ROW) trs.push_back(sqlite3_column_int64(q, 0));
+            if (q) sqlite3_finalize(q);
+        }
+        for (size_t i = 0; i < trs.size(); i++) {
+            std::vector<DirFix> v;
+            if (!del_dir_read(ro, trs[i], &v, &err)) {
+                sqlite3_close(ro);
+                if (g_stop.load()) return finish(SpanEnd::stopped, "stopping", 0);
+                return fail(err);
+            }
+            const auto v2 = std::make_shared<std::vector<DirFix>>(std::move(v));
+            const int64_t tr = trs[i];
+            for (size_t from = 0, n = 500; from < v2->size(); from += n) {
+                n = g_del_tight.load() ? 50 : 500;
+                const size_t to = std::min(v2->size(), from + n);
+                r = step([v2, tr, from, to](DelJob& j, std::string* e) { return del_dir_write(j, tr, *v2, from, to, e); }, &err);
+                if (r == 3) {
+                    sqlite3_close(ro);
+                    return finish(SpanEnd::stopped, "stopping", 0);
+                }
+                if (r < 0) {
+                    sqlite3_close(ro);
+                    return fail(err);
+                }
+            }
+            pct(55 + static_cast<int>(10 * (i + 1) / trs.size()));
+        }
+        sqlite3_close(ro);
+    }
+    // 5. the lanes
+    if ((r = step(del_lanes_step, &err)) == 3) return finish(SpanEnd::stopped, "stopping", 0);
+    if (r < 0) return fail(err);
+    // 6. the audio (its own store and thread, in its own steps) - done only when the audio store says so
+    pct(66);
+    for (int tries = 0;; tries++) {
+        auto aj = std::make_shared<baud::SpanJob>();
+        auto st = std::make_shared<std::atomic<int>>(-1);   // (-1 running; else the code)
+        auto why = std::make_shared<std::string>();
+        auto apct = std::make_shared<std::atomic<int>>(0);
+        auto wm = std::make_shared<std::mutex>();
+        aj->done = [st, why, wm](int c, const std::string& w) {
+            {
+                std::lock_guard<std::mutex> lk(*wm);
+                *why = w;
+            }
+            st->store(c);
+        };
+        aj->prog = [apct](int p) { apct->store(p); };
+        int code = 2;
+        std::string w;
+        if (baud::delete_span(d.a * 1000, d.b * 1000, aj)) {
+            while (st->load() < 0) {
+                if (!nap(200)) return finish(SpanEnd::stopped, "stopping", 0);
+                pct(66 + apct->load() * 24 / 100);
+            }
+            code = st->load();
+            std::lock_guard<std::mutex> lk(*wm);
+            w = *why;
+        } else {
+            w = "the audio store is not running";
+        }
+        aud_longest = std::max(aud_longest, aj->longest_ms);
+        if (code == 0) break;
+        if (code == 1) return fail(w);
+        // (not now: a playback - waited for; the audio store not open or not running - a minute at most)
+        if (!playback::active() && tries >= 60) return fail(w);
+        if (!nap(1000)) return finish(SpanEnd::stopped, "stopping", 0);
+    }
+    J->changed = true;
+    // 7. the archives' blocks wholly inside
+    pct(90);
+    int64_t blocks = 0;
+    err.clear();
+    delete_arch_span(d.a, d.b, &blocks, &err);
+    if (g_stop.load()) return finish(SpanEnd::stopped, "stopping", 0);
+    if (!err.empty()) return fail(err);
+    // 8. the earlier frequencies (a track with no row left in the store leaves the list) - read off the worker
+    pct(97);
+    if (!J->touched.empty()) {
+        std::vector<int64_t> gone;
+        if (sqlite3* ro = del_ro()) {
+            for (int64_t tr : J->touched) {
+                if (g_stop.load()) break;
+                const std::string T = std::to_string(tr);
+                // (the indexed tests first; the full ones only for a track they find nothing of)
+                const std::string q1 = "SELECT EXISTS(SELECT 1 FROM idp WHERE track = " + T + ") OR EXISTS(SELECT 1 FROM mins WHERE track = " + T + " AND non > 0)";
+                const std::string q2 = "SELECT EXISTS(SELECT 1 FROM secs WHERE track=" + T + ") OR EXISTS(SELECT 1 FROM mins WHERE track=" + T +
+                                       ") OR EXISTS(SELECT 1 FROM recs WHERE track=" + T + ")";
+                auto one = [ro](const std::string& sql) {
+                    sqlite3_stmt* q = nullptr;
+                    int v = 1;   // (not read: kept)
+                    if (sqlite3_prepare_v2(ro, sql.c_str(), -1, &q, nullptr) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) v = sqlite3_column_int(q, 0);
+                    if (q) sqlite3_finalize(q);
+                    return v;
+                };
+                if (!one(q1) && !one(q2) && !g_stop.load()) gone.push_back(tr);
+            }
+            sqlite3_close(ro);
+        }
+        if (!gone.empty()) {
+            std::lock_guard<std::mutex> lk(SH().mu);
+            Shared& S = SH();
+            for (int64_t tr : gone) {
+                S.st_has.erase(tr);
+                S.st_add.erase(tr);
+                if (S.st_scanning) S.st_del.insert(tr);
+            }
+            mark_changed();
+        }
+    }
+    // 9. the freed pages given back (the delete is complete before: a stop here loses nothing)
+    while ((r = step([](DelJob& j, std::string*) { return del_vacuum_step(j); }, &err)) == 1) {
+    }
+    finish(SpanEnd::done, "", blocks);
 }
 
 // the audio's part (on the worker, after the store's): audio still on its way - held, queued - finds no row of a
@@ -10639,35 +11154,14 @@ void delete_job(int vfo, int64_t track) {
 
 void delete_history(int vfo) { delete_job(vfo, 0); }
 
-bool delete_span(int64_t a, int64_t b, SpanDone done) {
-    if (!g_running.load() || playback::active()) return false;
-    arch_post([a, b, done] {
-        auto res = std::make_shared<std::pair<bool, std::string>>(false, "");
-        if (!on_worker([a, b, res] { res->first = delete_span_store(a, b, &res->second); })) {
-            if (done) done(false, "stopping", 0);
-            return;
-        }
-        if (!res->first) {
-            if (done) done(false, res->second, 0);
-            return;
-        }
-        // the audio's part (its own store, its own thread): waited for here, so the archives' part comes after both
-        auto pr = std::make_shared<std::promise<bool>>();
-        std::future<bool> fu = pr->get_future();
-        bool aud = true;
-        if (baud::delete_span(a * 1000, b * 1000, [pr](bool ok) { pr->set_value(ok); })) {
-            if (fu.wait_for(std::chrono::seconds(120)) == std::future_status::ready) aud = fu.get();
-            else aud = false;
-        }
-        int64_t blocks = 0;
-        const int n = delete_arch_span(a, b, &blocks);
-        std::cout << "Bearing history: a recording deleted (" << utc_text(a) << " .. " << utc_text(b) << ")"
-                  << (n ? " - " + std::to_string(blocks) + " archive block(s) in " + std::to_string(n) + " file(s)" : std::string())
-                  << (aud ? "" : " - its audio could not be deleted") << std::endl;
-        if (done) done(aud, aud ? std::string() : std::string("its audio could not be deleted"), blocks);
-    });
+bool delete_span(const SpanDel& d, SpanDone done, SpanProgress prog) {
+    if (!g_running.load() || playback::active() || d.b <= d.a) return false;
+    arch_post([d, done, prog] { span_job(d, done, prog); });
     return true;
 }
+
+int64_t write_pos() { return g_db_ready.load() ? g_kpos.load() : -1; }
+int64_t write_epoch() { return g_krenum.load(); }
 
 bool span_edges(int64_t a, int64_t b, int64_t* keep_rows_s, int64_t* keep_mins_s, int64_t* arch_rows_s) {
     *keep_rows_s = 0;
@@ -10740,6 +11234,50 @@ std::vector<std::pair<int64_t, double>> track_freqs() {
     std::lock_guard<std::mutex> lk(SH().mu);
     for (const auto& [id, t] : SH().tracks) v.push_back({id, t.freq});
     return v;
+}
+
+std::vector<int> track_lanes(int64_t track, int64_t a_s, int64_t b_s) {
+    std::vector<int> v;
+    sqlite3* ro = nullptr;
+    if (sqlite3_open_v2(DB_FILE, &ro, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
+        sqlite3_busy_timeout(ro, 2000);
+        sqlite3_stmt* q = nullptr;
+        if (sqlite3_prepare_v2(ro, "SELECT DISTINCT vfo FROM lanes WHERE track = ?1 AND t0 < ?3 AND t1 > ?2 AND vfo >= 0 ORDER BY vfo LIMIT 16", -1, &q, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(q, 1, track);
+            sqlite3_bind_int64(q, 2, a_s);
+            sqlite3_bind_int64(q, 3, b_s);
+            while (sqlite3_step(q) == SQLITE_ROW) v.push_back(sqlite3_column_int(q, 0));
+        }
+        if (q) sqlite3_finalize(q);
+    }
+    if (ro) sqlite3_close(ro);
+    return v;
+}
+
+int64_t first_s_from(int64_t floor_s) {
+    int64_t o = 0;
+    {
+        std::lock_guard<std::mutex> lk(SH().mu);
+        for (const auto& f : SH().files)
+            if (f.store == SH().store && f.ok && !f.missing && f.recs + f.secs + f.mins > 0 && f.t0 >= floor_s) o = o ? std::min(o, f.t0) : f.t0;
+    }
+    sqlite3* ro = nullptr;
+    if (sqlite3_open_v2(DB_FILE, &ro, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
+        sqlite3_busy_timeout(ro, 2000);
+        for (const char* sql : {"SELECT MIN(t) FROM secs WHERE t >= ?", "SELECT MIN(t) FROM mins WHERE t >= ?"}) {
+            sqlite3_stmt* q = nullptr;
+            if (sqlite3_prepare_v2(ro, sql, -1, &q, nullptr) == SQLITE_OK) {
+                sqlite3_bind_int64(q, 1, floor_s);
+                if (sqlite3_step(q) == SQLITE_ROW && sqlite3_column_type(q, 0) != SQLITE_NULL) {
+                    const int64_t t = sqlite3_column_int64(q, 0);
+                    o = o ? std::min(o, t) : t;
+                }
+            }
+            if (q) sqlite3_finalize(q);
+        }
+    }
+    if (ro) sqlite3_close(ro);
+    return o;
 }
 
 int64_t oldest_s() {
