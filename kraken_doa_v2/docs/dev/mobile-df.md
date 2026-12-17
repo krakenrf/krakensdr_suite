@@ -36,7 +36,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   tan(3 deg) of travel, 15-60 m (R = distance to the estimate, 1 km before
   one); a pause > 10 s drops the window, > 90 s without closing too.
   Stopped = no records (no double counting). Since 2026-12-16 the distance
-  can be fixed, or the window closed by time instead (*Record gate* below)
+  can be fixed, or the window closed by time instead; since 2026-12-17 the
+  windows are the DoA recording's data points (*Data points* below)
 - `rdf::Grid`: cells in METRES (azimuthal equidistant around an origin,
   n x n), cell bearing = planar angle in that frame + the meridian
   convergence at the record (exact to << 0.1 deg over 50 km; the Android
@@ -119,8 +120,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   a talker's earlier bearings, the driving records' lines - the peak lines
   used to come with Lobe, so Lines did nothing at a fixed station),
   Collect (RDF:), Range (RDF_RANGE_KM:), ◎ (centre on the estimate), Reset,
-  then its own line Heat map bearing (RDF_GATE*: *Record gate*, also in the
-  sidebar's MUSIC DoA box);
+  then one line saying how the heat map's bearings are made - the DoA
+  recording's data points; a click opens the Recording settings (*Data
+  points*);
   status per VFO (bearings, next in N m / next in N s, TX +-r95, edge / mode-mass
   warnings, measured offset when |off| >= 2 deg and > 2 sd after 20
   records) and the reason frames aren't used (`RDF_STATE`). `rdfDraw` (in
@@ -148,8 +150,179 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   Reset
 
 
-**Record gate: distance or time (2026-12-16; `rdf::Gate` / `GateCfg` in
-`rdf_engine`, the sampler in `rdf_mapper.cpp`).** Carl: "Make the heatmap
+**Data points: ONE gate, at recording (job 438fcc9a round 4, 2026-12-17;
+`rdf::Gate` with `GateCfg::keep` in `rdf_engine`, the sampler in
+`rdf_mapper.cpp`, the rows in `bearing_history`).** Carl, after round 3:
+"The gating should be in reference to the logged data points, and the
+heatmap... The gating/time settings should be reconciled into the bearing
+recording tab." and "Gating is only for RECORDING data. When replaying it,
+we don't need to gate anything".
+- **What a data point is.** Each VFO with DoA has ONE gate, the recorder's.
+  Its windows are the DoA recording's rows: one row per window - the
+  frames of a stretch (by distance) or a period (by time) combined, with
+  the bearing, the lobe, the powers, the position and the heading. The
+  heat map takes the rows that are **bearings of the map** (`hs` bit 2,
+  `PT_MAP`), each one read back from its row as the store keeps it
+  (`make_point`: the row form, *bearing-history.md* *Data points*), so a
+  replay of the recording gives the same records as the live map. The
+  replay gates nothing for such rows (`lrHeat`: one row = one record);
+  older rows (frames, no `P` flags) replay as before.
+- **Settings** (the DoA recording's, in the Bearings window's Recording
+  settings, `#bh-recpop`; persisted next to `log_interval_sec`, replayed to
+  new pages; an invalid value is refused - not saved, not echoed):
+  `LOG_GATE:distance|time` (default distance), `LOG_GATE_M:<0 = automatic
+  | 5-1000>` (default 0), `LOG_INTERVAL:<s>` = the period, 0.1-3600 s
+  (default 1; a saved value below 0.1 loads as 0.1). `RDF_GATE*` are gone
+  (a settings file holding `rdf_gate*` loads; the keys are dropped at the
+  next save; the commands are ignored).
+- **The gate in use:** time when the station's heading is FIXED (a static
+  location, or a GPS station's typed heading) or it has NO POSITION, else
+  the stored mode. No position is a kind of station only after the
+  position has been missing for the gate's max_gap (10 s) without a break,
+  or when there never was one (G4, below). min_frames 2, or 1 when the
+  period is under 0.5 s. Distance: `LOG_GATE_M`, 0 = automatic: R *
+  tan(3 deg) clamped to 15-60 m, R = the distance to the VFO's LIVE
+  estimate - so the cadence follows the live map: after a Reset, with
+  Collect off, or before an estimate it is the default range's, about 52 m
+  (the `?` tip says so). A change of the station's kind (static / GPS /
+  typed heading / no position) or of the settings ends every open window
+  as a row (off the map) and restarts them; frames from before it are left
+  out (`restart_ms`).
+- **The windows (G1-G3, the coordinator's decision after A5).** A LOBE
+  window is opened by a usable frame (one with a usable heading) and its
+  geometry and timing are its usable frames' alone - the start position,
+  the moved distance, the far rule (time mode), the pause (max_gap 10 s
+  between usable frames), the age (90 s): the old heat-map gate fed with
+  the usable frames, rule for rule. A frame without a usable heading never
+  opens, moves, ages or closes a lobe window; while one is open it only
+  counts (all frames, the powers). Frames without a usable heading while
+  no lobe window is open make their own window (same mode), which gives a
+  row without a lobe; a usable frame ends it. **For a continuous signal
+  the bearings of the map are exactly the old gate's records** (asserted
+  bit for bit: replay_validate section 6, C++ and JS, and the A5
+  simulation below).
+- **Which rows are NOT bearings of the map (`hs` bit 2 off):** a row with
+  no usable heading at all (no lobe frames: standing with a GPS course,
+  turning, no fix), and a stretch that ended before it covered its
+  distance because the station **stopped or turned** (frames went on, none
+  usable for 10 s - a heading pause), or by its 90 s age, a Reset, a change
+  of the station's kind / position / fixed heading or of the settings, a
+  retune, the VFO removed. Such a row may still hold a heading and the
+  lobe (bits 8-17 > 0). A lobe window that ends by a **signal pause** (no
+  frame of any kind for 10 s: a burst ended) IS a bearing of the map. In
+  short: **a burst gives a point on the map; a station that stands or
+  crawls logs a row at most every 90 s, off the map (also with a
+  compass).** Nothing heard is dropped: every window with min_frames
+  frames is a row.
+- **GPS dropouts (G4).** A dropout shorter than 10 s (a gpsd reconnect, a
+  tunnel mouth, a GPS that reports every 4-5 s) changes nothing for the
+  gates: its frames go in with no usable heading and no position - they
+  count, they never open, move, time or end a lobe window, they add no
+  distance to a no-lobe window - and the fix back restarts nothing. The
+  status `state` is `no_fix` meanwhile; `brg_hist.gate` stays `distance`,
+  why null. After 10 s without a position the lobe window has ended by its
+  heading pause (the old gate dropped it), the station becomes "no
+  position": by time, rows without a position (lat / lon 0, kind 0) until
+  the fix is back, then distance again (two restarts).
+- **Talkers** (a decoder's per-transmitter maps) are not recorded: each
+  keeps its own heat-map gate as before (distance or time, from the same
+  settings), its records go to its map only.
+- **Record / Collect (M8).** Record off: the points are still made and the
+  heat map takes them; nothing is stored. Collect off: the rows are stored,
+  the map takes nothing. The gate runs while either is on.
+- **Status:** `brg_hist.gate {mode, m, s, eff, why}` - the stored settings,
+  the mode in use, why = `"fixed"` / `"no_position"` / null; a new key, so
+  a page tells a new receiver by it (`brg_hist.interval_ms` stays; `rdf`
+  has no `gate` any more). Per map `gate_m` / `moved_m` / `gate_s` /
+  `wait_s` follow the mode in use. AI `get_bearings.heat_map.gate` = the
+  same object.
+- **Page:** the Recording settings' "A data point every [by distance | by
+  time] [value] [m | s]" with a `?` tip (what a point is, automatic
+  distance, fixed station / no position by time, the A3 sentence above,
+  the space); at a fixed / no-position station the select shows by time,
+  disabled, with a note why. The Map's DF panel has one line ("A data
+  point every 15-60 m driven (automatic)", "... every 1 s (a fixed
+  station)", "· not recorded (Record off)") that opens the Recording
+  settings. The sidebar's Heat map group and the DF panel's select line of
+  round 3 are gone. A receiver without `brg_hist.gate` (before
+  2026-12-17): the old "Rows every" (1 ms - 60 s), no line, nothing new
+  sent; an old page on a new receiver: its "Rows every" sets the period
+  (0.1 s floor), its Heat map bearing controls are hidden (no `rdf.gate`).
+- **Replay** (`lrParse` / `lrHeat`): a data point is recognised from the
+  row - CSV field 14 `P<flags>`, SQLite `row_flags` with bit 1 - and
+  rebuilt from its stored spectrum (CSV text: q / m; SQLite: u8 +
+  `spec_max_db`) exactly as the receiver did; bit 2 off: counted ("data
+  points not on the map"), left out. No gate, no speed / turn / duplicate
+  rule. **Cut C2:** point rows make no places - the per-place texts of a
+  selection ("combined bearing X ±Y° scatter", "N directions: ...", "the
+  rows' bearing moved from ... to ...", "the rows' bearings spread over
+  ...", "N places"), the warning "the estimate assumes one transmitter -
+  select the timeframes of one", the tip "Where the selected rows stood
+  still ... each place counts once ..." and the map's place fan are not
+  shown for them (the live map's `one_place` text stays). Equality with
+  live holds for a span replayed from its first row after a Reset, Collect
+  on throughout, not thinned, with the live Range.
+- **Space** per VFO and day: by time 1 s about 25 MB, 0.1 s about 165 MB
+  (as the old row interval); by distance one row per 15-60 m driven plus
+  at most one row per 90 s standing.
+- **Not shown / unknown:** the Android app with `P<n>` / `row_flags`.
+- Tests (job 438fcc9a round 4; scratch `w1/`, TEST builds on ports
+  29405-29499, a fake heimdall + fake gpsd):
+  - Identity (replay_validate section 6, C++ and JS, bit for bit, with
+    stops / turns of ~60 s without a usable heading and GPS dropouts of
+    3-8 s inside stretches): distance automatic 294, 100 m 158, time 1 s
+    1284, time 0.3 s min 1 3048 records, 0 differ. t_gate: the default
+    gate bit for bit with bf819041 (50749 records).
+  - A5 simulation (60 drives of 15 min per case, `a5_sim3`; error = the
+    estimate's distance to the transmitter):
+    - continuous signal, turns (seed 11): identity 12817 records, 0
+      differ; error median old 5 m / new + row 6 m; per drive the row
+      round trip's share median +0.0 m (p10 -0.7, p90 +1.2); drives worse
+      by > 10 % + 10 m 1/60, better 1/60;
+    - continuous, stops (seeds 12 / 22): identity 7671 / 7686, 0 differ;
+      error median 38 / 37 m and 28 / 29 m; row share +0.1 m (p10 -3.2,
+      p90 +3.3) and +0.0 m (-1.5, +3.0); worse 1/60 and 2/60, better 3/60
+      and 0/60;
+    - bursts 2 s on / 30 s off with stops: the old gate 0 records in every
+      drive; new 17.7 bearings per drive, error median 42 m, p75 138 m,
+      p90 401 m, truth inside r95 60/60;
+    - bursts 0.5 s on / 30 s off with stops: old 0; new 16.0 per drive,
+      error median 112 m, p75 253 m, p90 483 m, r95 median 2145 m, truth
+      inside r95 57/60 (min_frames kept: the r95 says how wide it is).
+  - Rig scenes (`t_points.py`): static by time with a Reset boundary
+    (the Reset's row off the map, its lobe kept), 0.3 s (min 1), a drive
+    with turns and a stop (a stop's stretch off the map with its lobe,
+    the standing frames a row without a lobe, map spacings 15-90 m), no
+    position (by time, lat / lon 0), bursts while driving (each burst a
+    bearing of the map), a settings change and a station-kind change
+    mid-window (one row each, off the map), Record off / Collect off, the
+    status, CSV == SQLite == store, a 5 s GPS dropout (the stretch across
+    it a bearing of the map with 43 frames without a lobe, gate distance /
+    why null throughout), a 20 s dropout (no_fix from +2.9 s, why
+    no_position from +12.4 s, 8 rows by time without a position, the
+    stretch open at it a row off the map holding its lobe, distance again
+    after the fix), a GPS every 4 s while driving (18 bearings of the map
+    in 150 s; bf819041's receiver on the same scene 19); live map == the
+    rows. A mutant with the old kind (`no_pos = !fix_ok`) fails the 5 s
+    dropout and the 4 s GPS (job report).
+  - Late rows (A4, rig scene p11, by time 40 s): see *bearing-history.md*
+    *Data points*.
+  - The page (headless Chromium, real clicks from a fresh profile): live
+    == replay through the page's own export + `lrLoadBuffer`, CSV and
+    SQLite (a static station with a Reset, a drive with a stop: the
+    estimate 0.04 m apart); the Map tab -> DF -> the line -> the
+    Recording settings, 100 m / a refused 3 / by time 5 s / automatic,
+    the fixed-station and no-position notes, Record off on the line; the
+    bf819041 page on a new receiver (Rows every sets the period, 0.02 ->
+    0.1 s), the new page on bf819041's and on bfe77782's receivers (Rows
+    every, no line, nothing new sent). The first screenshots showed the
+    old Rows every row still on screen (`.ctrl-row` display beat
+    `hidden`): the journeys now check what is seen.
+
+**Record gate: distance or time (2026-12-16; REPLACED on 2026-12-17 by
+*Data points* above - `RDF_GATE*`, `rdf.gate`, the DF panel's select line
+and the sidebar's Heat map group are gone; kept as the history of rounds 2
+and 3).** Carl: "Make the heatmap
 recording distances a user setting. We should be able to switch between
 distance based gating, and time based gating. Time based gating is useful
 for fixed stations, and distance based, useful for moving platforms. The
@@ -404,7 +577,7 @@ location, and knows the heading of the array."
   | rdf_mapper `Fix::fixed`, `fix_at` (holds the last fix) | position | static only; `Fix::manual` new: the typed heading is not interpolated between fixes and has no turn rate |
   | rdf_mapper `gps_course`, `held`, `slow`, yaw limits | heading | not a GPS course: not held, never slow, the compass's yaw limit (its yaw is 0) |
   | rdf_mapper `hs` (frame heading sigma) | heading | 4 deg, as a static location's |
-  | rdf_mapper fixed station (gated by time) | heading | static or typed: time with `rdf_gate_s` whatever `rdf_gate` says (*Record gate*) |
+  | rdf_mapper fixed station (gated by time) | heading | static or typed: time with the recording's period (`LOG_INTERVAL`) whatever `LOG_GATE` says (*Data points*; until 2026-12-17 `rdf_gate_s`, *Record gate*) |
   | rdf_mapper `cal_state` (array calibration) | heading / standing | a known heading; `moving` (> 1 m/s) stays |
   | `array_cal::add(... heading_fixed ...)` | heading | `fixed \|\| manual`: a change of the typed heading starts the collection over (call site only; `array_cal.cpp` unchanged) |
   | rdf `station.src` | heading source | `manual` (a page from before takes it as `gps`) |

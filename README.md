@@ -571,16 +571,20 @@ Direction finding needs Coherent mode.
   15-60 m of driving and builds a heat map with the most likely position
   and its 95 % ellipse. It needs the station's position and heading
   (Station Information → GPS, through gpsd), and the array's ANT0 must face
-  the front of the vehicle. **Heat map bearing** sets what makes one
-  bearing: **by distance** (every so many metres driven; empty = automatic,
-  15-60 m, or 5-1000 m) for driving, or **by time** (every 1-3600 s) for a
-  station that stands, such as a GPS with a compass. It is in the map's
-  **DF** panel and in the sidebar's **MUSIC DoA** box (**Heat map**).
+  the front of the vehicle. The heat map's bearings are the DoA
+  recording's **data points**: the Bearings window's Recording settings
+  (the gear; the map's **DF** panel has a line that opens them) set **A
+  data point every** - **by distance** (every so many metres driven; empty
+  = automatic, 15-60 m, or 5-1000 m) for driving, or **by time** (every
+  0.1-3600 s) for a station that stands, such as a GPS with a compass. A
+  replay of the recording gives the same heat map. A burst heard while
+  driving gives a point on the map; a station that stands or crawls logs a
+  row at most every 90 s, off the map (also with a compass).
 - **A fixed station** - a **Static** location with its heading, or a GPS
   standing still with the array's heading typed in (Station Information →
   **Heading**, shown for KrakenPi GPS; empty = from the GPS) - builds its
-  heat map by time on its own, a bearing every 10 s (the **Every** field
-  changes it); nothing else to set. Its heat map shows the direction (a
+  heat map by time on its own, a data point every second (**A data point
+  every** changes it); nothing else to set. Its heat map shows the direction (a
   wedge), not a position. A typed heading is only true while the array
   stands: while the GPS says the station moves, no bearings are collected
   - clear it to drive.

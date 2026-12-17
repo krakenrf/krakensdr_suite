@@ -207,7 +207,9 @@ absence as "not available".
 |---|---|
 | `BRG_HIST:<0\|1>` | Record (default 1, persisted). `0` is refused while a `LOG_START` session runs. |
 | `BRG_HIST_MB:<MB>` | Size limit of the store, 20-100000 (default 500, persisted): past it the oldest data, in recording order (not by timestamp), moves into the archives (protocol 3, below; with archives off it is deleted); never the last 600 seconds recorded (the store can exceed the limit by what those add), whatever the wall clock does. A lowered limit that deletes (archives off) does so 10 min after the last change. |
-| `LOG_INTERVAL:<s>` | The row interval of the stored DoA rows, 0.001-60 s (default 1, persisted; 0 or less or below 0.001 = 0.001, the fastest - saved as 0.001; only a damaged or non-positive value in the settings file means 1 s): one row per VFO and interval (the first MUSIC frame at or after each interval's due time, as the old logger wrote them) - shorter than the frame time = every frame. (The per-second history is not affected.) |
+| `LOG_INTERVAL:<s>` | The period of the stored DoA rows' time mode, 0.1-3600 s (default 1, persisted; a value outside is clamped into it, a saved value below 0.1 loads as 0.1). Since 2026-12-17 a row is a DATA POINT: one window of the VFO's recording gate - by distance (`LOG_GATE:distance`, the default, while the station has a GPS course or a compass) or by time (`LOG_GATE:time`, and always at a static location, with a typed heading or with no position). Before: one row per VFO and interval, 0.001-60 s (a receiver without `brg_hist.gate`). (The per-second history is not affected.) |
+| `LOG_GATE:<distance\|time>` | What makes a data point (default `distance`, persisted; anything else is refused - not saved, not echoed). The mode in use is `brg_hist.gate.eff`. |
+| `LOG_GATE_M:<m>` | By distance: a point every `m` metres driven, 5-1000, or `0` = automatic (15-60 m from the distance to the estimated transmitter, about 52 m before there is one). Default 0, persisted; anything else is refused. |
 | `BRG_HIST_EXPORT:<t0>:<t1>:<track\|-1>:<csv\|sqlite>:<name>` | Write the stored rows of `[t0, t1)` (epoch s, decimals allowed) of one track (`vfos[].track` of the status) or of every VFO (`-1`) into `doa_recordings/<name>` in a legacy format (below). A new file only (an existing name is refused), one export at a time; progress and the result in the status' `export`, the recordings list (`log_list`) is sent again when it is there. |
 | `BRG_HIST_EXPORT_CANCEL` | Stop the running file export (its partial file is removed; `export.state` = `cancelled`). |
 | `BRG_HIST_DELETE:<vfo\|-1>` | Delete the history of the VFO's frequency (-1: everything), its rows too. Refused during a playback. |
@@ -243,7 +245,14 @@ Closing the request stops the export.
 The legacy formats (the KrakenSDR Android app's; `docs/dev/log-replay.md`):
 CSV = one `DOA_value.html` line per row, SQLite = `entries` + `meta`
 (`format_version` 1, `app` kraken_doa_v2). Rows in time order, every VFO's
-interleaved (SQLite `decimator_id` = the VFO). Spans from before 2026-11-22's
+interleaved (SQLite `decimator_id` = the VFO). A data point (rows since
+2026-12-17) carries its facts: CSV field 14 is `P<flags>` (decimal; a frame's
+row from before keeps `R`), SQLite `entries.row_flags` (NULL for a frame's row):
+bit 1 a data point, bit 2 a bearing of the heat map (off: no usable heading,
+or a stretch a stop / a turn / a Reset / a settings change ended), bits 3-5 the
+heading's source (1 GPS course, 2 compass, 3 static, 4 typed), bit 6 by time,
+bits 8-17 the frames in its lobe, 18-27 all its frames, bit 0 compass. How the
+Android app takes `P<n>` / `row_flags` is not known (not tested). Spans from before 2026-11-22's
 store format (the bearing history before it kept the DoA rows: the status'
 `since`) are rebuilt from the per-second history: one row per second with
 frames, the spectrum from the second's mean lobe (its dynamic range ~27 dB),
@@ -556,7 +565,9 @@ Delivered on the always-on control channel:
   its FFT size, `coverage` = % of the samples used (below 100 when its CPU
   limit is reached). Sent on every change and in answer to `BIN_DOA_VIEW`.
 - `{"brg_hist":{on, mb, bytes, file, oldest, sandbox, err, now, interval_ms,
-  since, trimmed, export, log, vfos:[{vfo, track, mhz, first, last, live}]}}` —
+  gate, since, trimmed, export, log, vfos:[{vfo, track, mhz, first, last, live}]}}` —
+  (`gate` since 2026-12-17: `{mode, m, s, eff, why}` - `LOG_GATE` / `LOG_GATE_M` /
+  the period, the mode in use, why = `"fixed"` / `"no_position"` / null) —
   the bearing history (when it changed, at least every 5 s; `now` = the
   receiver's clock): `mb` the limit, `bytes` used, `file` the file's size,
   `oldest` its first second, `interval_ms` the row interval, `since` the first
