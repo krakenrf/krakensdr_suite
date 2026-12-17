@@ -941,18 +941,35 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .dr-used {color:var(--t1);font-size:12px;white-space:nowrap}
 .dr-sub {margin-top:8px;border-top:1px solid var(--l1);padding-top:2px}
 .dr-note {font-size:11.5px;color:var(--t3);line-height:1.45;margin:3px 0}
-/* Recordings (recRender; a receiver with brg_hist.rec): the present one beside New recording, the list under it */
-.dr-rec-cur {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 4px}
-.dr-rec-cur .n {color:var(--t1);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px}
+/* Recordings (brcRender; a receiver with brg_hist.rec): in the Recording popover the present one, New recording and
+   Recordings (n); the list is the Recordings dialog (.brc-dlg) */
+.dr-rec-cur {display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;margin:2px 0 4px;min-width:0}
+.dr-rec-cur .n {color:var(--t1);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
 .dr-rec-cur .s {color:var(--t3);font-size:11.5px}
-.dr-rec-list {max-height:230px;overflow-y:auto;border:1px solid var(--l1);border-radius:5px;background:var(--s2);margin:2px 0 6px}
-.dr-rec-list:empty {display:none}
-.dr-rec {padding:4px 6px;border-bottom:1px solid var(--l1);line-height:1.4}
-.dr-rec:last-child {border-bottom:0}
-.dr-rec .n {color:var(--t1);font-weight:600;word-break:break-word}
-.dr-rec .m {color:var(--t3);font-size:11.5px}
-.dr-rec .m .w {color:var(--warn-t)}
-.dr-rec .b {display:flex;gap:4px;flex-wrap:wrap;margin-top:3px}
+.dr-rec-btns {display:flex;gap:5px;flex-wrap:wrap;margin:0 0 4px}
+.sf-dlg.brc-dlg {width:860px;max-height:min(720px,100%);display:flex;flex-direction:column;overflow:hidden;padding-bottom:6px}
+.brc-dlg > .sf-dlg-h {flex:none}
+.brc-dlg .ic {vertical-align:-2px}
+.brc-top {flex:none;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 4px}
+.brc-cnt {color:var(--t3);font-size:11.5px}
+.brc-dlg > .dr-note {flex:none}
+.brc-list {flex:0 1 auto;min-height:0;overflow-y:auto;border-top:1px solid var(--l2)}
+.brc-row {display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:7px 6px;border-bottom:1px solid var(--l1);line-height:1.45}
+.brc-row.cur {background:var(--s2);box-shadow:inset 3px 0 0 var(--ac)}
+.brc-row .i {flex:1 1 320px;min-width:0}
+.brc-row .n {color:var(--t1);font-weight:600;font-size:12.5px;overflow-wrap:anywhere}
+.brc-row .n .k {display:inline-block;margin-left:6px;padding:0 6px;border-radius:8px;background:var(--ac-d2);border:1px solid var(--ac-d);color:var(--ac-t3);font-size:10.5px;font-weight:600;vertical-align:1px}
+.brc-row .m {color:var(--t3);font-size:11.5px;overflow-wrap:anywhere}
+.brc-row .m b {color:var(--t2);font-weight:600}
+.brc-row .m .w {color:var(--warn-t)}
+.brc-row .p {display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--t2);margin-top:2px;max-width:340px}
+.brc-row .a {flex:0 1 auto;min-width:0;max-width:100%;display:flex;gap:4px;flex-wrap:wrap;margin-left:auto}
+.brc-more {color:var(--t3);font-size:11.5px;padding:7px 6px}
+@media (max-width:639px) {
+  .sf-dlg.brc-dlg {width:100%;height:100%;max-height:100%}
+  .brc-row .i {flex-basis:100%}
+  .brc-row .a {margin-left:0}
+}
 .dr-note:empty {display:none}
 .dr-note b {color:var(--t1);font-weight:600}
 .dr-note .e {color:var(--bad-t)}
@@ -4692,12 +4709,14 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>DoA results</b> of every VFO with DoA - bearing, confidence, the lobe, power, frequency, the station's position and heading - <b>all the time</b>, on <b>this device's disk</b> (<span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>), up to the size limit: past it the oldest go. It is the history the <b>Bearings</b> window shows in <b>Live</b>. For IQ samples or audio use the <b>IQ &amp; Audio Recorder</b>.<br><br><b>Rows every</b>: how often a row is kept per VFO (1 ms - 60 s; shorter than a MUSIC frame = every frame). Space per VFO and day: <b>1 s</b> ~25 MB, <b>0.1 s</b> ~165 MB, <b>every frame</b> (~70 a second) ~1.1 GB - the limit then holds hours, not weeks. The Bearings graph is the same at any interval.</span></span></div>
             <div id="dr-new" style="display:none">
               <div class="kv" id="dr-since-row"><span>Since</span><span id="dr-since">&mdash;</span></div>
-              <!-- recordings (a receiver with brg_hist.rec - recRender): the present one and New recording, then the
-                   list of recordings (newest first): Show, Rename, Save as one file, Delete -->
+              <!-- recordings (a receiver with brg_hist.rec - brcRender): the present one, New recording and the list's
+                   button (the list itself: the Recordings dialog, #brc-dlg-bg) -->
               <div id="dr-recs" hidden>
-                <div class="dr-rec-cur"><span class="s">Recording</span><span class="n" id="dr-rec-name">&mdash;</span><span class="s" id="dr-rec-since"></span>
-                  <button type="button" class="btn sm" id="dr-rec-new" onclick="brcNew()" title="End the present recording now and begin a new one (its name: you choose, or its start)"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>New recording</span></button></div>
-                <div class="dr-rec-list" id="dr-rec-list" role="list" aria-label="Recordings"></div>
+                <div class="dr-rec-cur"><span class="s">Recording</span><span class="n" id="dr-rec-name">&mdash;</span><span class="s" id="dr-rec-since"></span></div>
+                <div class="dr-rec-btns">
+                  <button type="button" class="btn sm" id="dr-rec-new" onclick="brcNew()" title="End the present recording now and begin a new one (its name: you choose, or its start)"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>New recording</span></button>
+                  <button type="button" class="btn sm" id="dr-rec-all" onclick="brcOpen(this)" aria-haspopup="dialog" title="The list of recordings: each one's span and what it holds - show it in the timeline, save it as one file, rename or delete it"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg><span id="dr-rec-all-t">Recordings</span></button>
+                </div>
                 <div class="dr-note" id="dr-rec-note" aria-live="polite"></div>
               </div>
               <div class="ctrl-row">
@@ -4843,6 +4862,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <div class="bh-zooms">
               <button class="btn sm" type="button" id="bh-heat" onclick="bhPopClose(false); bhRangeHeat(true)" title="The view on the map, from the DoA recording (the selected lane's, the filter's frequency's or the pick's): the station's track, the bearings and the heat map - the window's clock and graph stay as they are; the line over the map's heat map removes it. With a range selected, the range's bar does this for the range"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg><span>Heat map of the view</span></button>
               <button class="btn sm" type="button" id="bh-openf" onclick="bhPopClose(false); bhFilesSet(true)" title="Open a recording file: this receiver's files (exports, archived days) and a file from this computer (the Android app's .csv / .sqlite, a DoA Recording) - it opens in the timeline; Back to live closes it. A file dropped on this window or the map opens the same way"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open a recording file…</span></button>
+              <button class="btn sm" type="button" id="bh-recs" hidden onclick="bhPopClose(false); brcOpen($id('bh-morebtn'))" aria-haspopup="dialog" title="The list of recordings: each one's span and what it holds - show it in the timeline, save it as one file, rename or delete it"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg><span>Recordings…</span></button>
             </div>
           </div>
           <!-- the time the graph shows: presets (bhSetSpan) -->
@@ -5588,6 +5608,19 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
   </div>
 </div>
 <!-- Send IQ to KrakenRF (see SEND IQ TO KRAKENRF in the script; docs/dev/send-iq.md) -->
+<!-- the recordings (brcOpen / brcRender; a receiver with brg_hist.rec): one row per recording, the present one first -
+     its span, what it holds, its saved file, Show / Save as one file / Rename / Delete. The list scrolls, the head stays -->
+<div class="sf-dlg-bg" id="brc-dlg-bg" style="display:none" onpointerdown="if(event.target===this)brcClose()">
+  <div class="sf-dlg brc-dlg" id="brc-dlg" role="dialog" aria-modal="true" aria-labelledby="brc-dlg-title">
+    <div class="sf-dlg-h"><span id="brc-dlg-title"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg> Recordings</span><span class="x" onclick="brcClose()" title="Close (Esc)" role="button" tabindex="0" aria-label="Close" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();brcClose()}"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></span></div>
+    <div class="brc-top">
+      <button type="button" class="btn sm" id="brc-new" onclick="brcNew()" title="End the present recording now and begin a new one (its name: you choose, or its start)"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>New recording</span></button>
+      <span class="brc-cnt" id="brc-cnt"></span>
+    </div>
+    <div class="dr-note" id="brc-note" aria-live="polite"></div>
+    <div class="brc-list" id="brc-list" role="list" aria-label="Recordings"></div>
+  </div>
+</div>
 <div class="sf-dlg-bg" id="sub-dlg-bg" style="display:none" onpointerdown="if(event.target===this)subClose()">
   <div class="sf-dlg sub-dlg" id="sub-dlg" role="dialog" aria-modal="true" aria-labelledby="sub-dlg-title">
     <div class="sf-dlg-h"><span id="sub-dlg-title">Upload IQ to KrakenRF</span><span class="x" onclick="subClose()" title="Cancel (Esc)"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></span></div>
@@ -53336,13 +53369,16 @@ function baArmedLine(A, ids) {
 }
 // === RECORDINGS (a receiver with brg_hist.rec - bearing_recs.hpp; docs/dev/bearing-history.md "Recordings") ===
 // Every moment belongs to one recording: New recording ends the present one and begins the next; what came before
-// the first press is the first recording. The status carries the present one and a version; the list is asked for
-// (BRG_REC_LIST, answered to this page) when the version moves while the Recording popover is open. An older
-// receiver: no rec member - nothing of this is shown
-let brcList = null, brcAskedVer = null, brcDelAsk = null, brcNoteT = 0;
+// the first press is the first recording. The status carries the present one, the count and a version; the Recording
+// popover shows the present one, New recording and Recordings (n). The list is the Recordings dialog (brcOpen): asked
+// for (BRG_REC_LIST, answered to this page) when it opens, when the version moves while it is open and every 30 s
+// (what the present recording holds grows). An older receiver: no rec member - nothing of this is shown
+let brcList = null, brcAskedVer = null, brcDelAsk = null, brcNoteT = 0, brcTickT = 0, brcTicks = 0, brcOpener = null;
 function brcHas() { return !!(bhStatus && bhStatus.rec && +bhStatus.rec.v >= 1); }
 // a recording's words: its name, else its start as the page prints times
 function brcName(r) { return r && r.name ? r.name : r && (r.start || r.t0) ? bhTime((r.start || r.t0) / 1000, true, true) : 'the first recording'; }
+// its span, written one way everywhere (the popover, the list, the prompts, the timeline's line): the start with its
+// day and seconds, the end (its day when another), the present one "since" its start
 function brcSpanText(r) {
   const a = (r.start || r.t0) / 1000;
   if (!a) return '';
@@ -53350,15 +53386,28 @@ function brcSpanText(r) {
   const b = r.t1 / 1000;
   return bhTime(a, true, true) + ' - ' + bhTime(b, true, !bhSameDay(a, b));
 }
-function brcSay(t, warn) {
-  const e = $id('dr-rec-note');
-  if (!e) return;
-  e.textContent = t || '';
-  e.classList.toggle('w', !!warn);
-  clearTimeout(brcNoteT);
-  if (t) brcNoteT = setTimeout(() => { if (e.textContent === t) e.textContent = ''; }, 12000);
+function brcNowMs() { return brcList && brcList.now ? brcList.now + (Date.now() - (brcList.got || Date.now())) : Date.now(); }
+function brcDur(s) {
+  s = Math.max(0, Math.round(s));
+  if (s >= 86400) { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600); return d + ' d' + (h ? ' ' + h + ' h' : ''); }
+  if (s >= 3600) { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h + ' h' + (m ? ' ' + m + ' min' : ''); }
+  return s >= 60 ? Math.floor(s / 60) + ' min' : s + ' s';
 }
-function brcPopOpen() { return bhPopOn === 'rec'; }
+function brcBytes(b) {
+  return b >= 1e9 ? (b / 1e9).toFixed(b >= 1e11 ? 0 : 1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(b >= 1e8 ? 0 : 1) + ' MB' :
+         b >= 1e3 ? Math.round(b / 1e3) + ' kB' : b + ' bytes';
+}
+function brcSay(t, warn) {
+  for (const id of ['dr-rec-note', 'brc-note']) {
+    const e = $id(id);
+    if (!e) continue;
+    e.textContent = t || '';
+    e.classList.toggle('w', !!warn);
+  }
+  clearTimeout(brcNoteT);
+  if (t) brcNoteT = setTimeout(() => { for (const id of ['dr-rec-note', 'brc-note']) { const e = $id(id); if (e && e.textContent === t) e.textContent = ''; } }, 12000);
+}
+function brcDlgOn() { const b = $id('brc-dlg-bg'); return !!(b && b.style.display !== 'none'); }
 function brcAsk() {
   if (!brcHas()) return;
   brcAskedVer = bhStatus.rec.ver;
@@ -53367,11 +53416,12 @@ function brcAsk() {
 // (bhOnStatus -> drRender -> here) the present recording drawn; the list asked again when it changed
 function brcOnStatus() {
   const R = brcHas() ? bhStatus.rec : null;
-  const box = $id('dr-recs'), since = $id('dr-since-row');
+  const box = $id('dr-recs'), since = $id('dr-since-row'), mi = $id('bh-recs');
   if (box) box.hidden = !R;
+  if (mi) mi.hidden = !R;
   if (since) { const d = R ? 'none' : ''; if (since.style.display !== d) since.style.display = d; }   // (the present recording says since when)
-  if (!R) { brcList = null; return; }
-  if (brcPopOpen() && (!brcList || brcList.ver !== R.ver) && brcAskedVer !== R.ver) brcAsk();
+  if (!R) { brcList = null; if (brcDlgOn()) brcClose(); return; }
+  if (brcDlgOn() && (!brcList || brcList.ver !== R.ver) && brcAskedVer !== R.ver) brcAsk();
   brcRender();
 }
 function brcOnList(m) {
@@ -53385,48 +53435,52 @@ function brcOnList(m) {
   brcList = m;
   brcRender();
 }
+// the list (the dialog), opened from the popover's Recordings (n) or the window's "..." menu
+function brcOpen(from) {
+  if (!brcHas()) return;
+  bhPopClose(false);
+  brcOpener = from || document.activeElement;
+  $id('brc-dlg-bg').style.display = 'flex';
+  brcAsk();
+  brcRender();
+  clearInterval(brcTickT);
+  brcTicks = 0;
+  // every second: the delete's countdown; every 30 s: the list again (what the present recording holds)
+  brcTickT = setInterval(() => {
+    if (!brcDlgOn()) { clearInterval(brcTickT); return; }
+    if (++brcTicks % 30 === 0) brcAsk();
+    brcRenderList();
+  }, 1000);
+  setTimeout(() => { const b = $id('brc-new'); if (b && brcDlgOn()) b.focus(); }, 0);
+}
+function brcClose(keepFocus) {
+  const bg = $id('brc-dlg-bg');
+  if (!bg || bg.style.display === 'none') return;
+  bg.style.display = 'none';
+  clearInterval(brcTickT);
+  const o = brcOpener;
+  brcOpener = null;
+  if (!keepFocus && o && o.isConnected && o.offsetParent) try { o.focus(); } catch (_) {}
+}
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !brcDlgOn()) return;
+  const u = $id('ui-dlg-bg');
+  if (u && u.style.display !== 'none') return;   // (a prompt over the list: Esc is the prompt's)
+  e.preventDefault();
+  brcClose();
+});
 function brcRender() {
   const R = brcHas() ? bhStatus.rec : null;
   if (!R) return;
   const cur = brcList && brcList.recs ? brcList.recs.find(r => r.present) : null;
-  const c = cur || {id: R.cur.id, name: R.cur.name, t0: R.cur.t0, start: R.cur.t0, present: true};
-  const nm = $id('dr-rec-name'), sn = $id('dr-rec-since');
+  const c = cur || {id: R.cur.id, name: R.cur.name, t0: R.cur.t0, start: R.cur.start || R.cur.t0, present: true};
+  const nm = $id('dr-rec-name'), sn = $id('dr-rec-since'), all = $id('dr-rec-all-t');
   if (nm) { const t = brcName(c); if (nm.textContent !== t) { nm.textContent = t; nm.title = t; } }
-  if (sn) { const t = c.start ? 'since ' + bhTime(c.start / 1000, false, true) : ''; if (sn.textContent !== t) sn.textContent = t; }
-  const L = $id('dr-rec-list');
-  if (!L) return;
-  if (!brcList || !brcList.recs) { if (L.dataset.html !== '') { L.dataset.html = ''; L.innerHTML = ''; } return; }
-  const S = R.save || {}, D = R.del || {}, now = brcList.now ? brcList.now + (Date.now() - (brcList.got || Date.now())) : Date.now();
-  let h = '';
-  for (const r of brcList.recs) {
-    const parts = [];
-    const st = brcSpanText(r);
-    if (st) parts.push(escapeHtml(st));
-    if (r.bk || r.ak) {
-      const kept = [];
-      if (r.bk) kept.push('bearings kept from ' + bhTime(r.bk / 1000, false, true));
-      if (r.ak) kept.push('audio from ' + bhTime(r.ak / 1000, false, true));
-      parts.push(`<span class="w" title="The size limits deleted what was recorded before">${escapeHtml(kept.join(', '))}</span>`);
-    }
-    if (r.saved) parts.push(`saved as ${escapeHtml(r.saved)}`);
-    const saving = S.state === 'running' && S.id === r.id;
-    if (saving) parts.push(`<b>saving ${+S.pct || 0} %</b>`);
-    if (r.deleting) parts.push('<b>being deleted…</b>');
-    const delWhy = r.present ? 'The present recording: start a new recording first' : r.deleting ? 'Being deleted' :
-                   r.del_at && now < r.del_at ? `It ended less than ${Math.round(150 / 60 * 10) / 10} min ago: it can be deleted ${Math.max(1, Math.ceil((r.del_at - now) / 1000))} s from now (what it recorded last is still being written)` : '';
-    const busy = S.state === 'running';
-    h += `<div class="dr-rec" role="listitem" data-id="${r.id}"><div class="n">${escapeHtml(brcName(r))}${r.present ? ' <span class="m">(the present recording)</span>' : ''}</div>` +
-         `<div class="m">${parts.join(' · ')}</div><div class="b">` +
-         `<button type="button" class="btn sm" onclick="brcShow(${r.id})" title="The timeline on this recording: from its start to its end${r.present ? ' (now)' : ''}, the playhead at its start - its audio plays as any stored audio">${icon('eye')}<span>Show</span></button>` +
-         `<button type="button" class="btn sm" onclick="brcRename(${r.id})" title="Name it">${icon('edit')}<span>Rename</span></button>` +
-         (saving ? `<button type="button" class="btn sm" onclick="send('BRG_REC_SAVE_CANCEL')" title="Stop saving it (nothing is kept of the file)">${icon('close')}<span>Cancel</span></button>`
-                 : `<button type="button" class="btn sm" onclick="brcSave(${r.id})"${busy ? ' disabled' : ''} title="${busy ? 'Another recording is being saved - wait for it' : 'Save it as one file on the receiver (a .zip: its bearings as a DoA log, its audio as Ogg Opus files, a manifest) - it appears in the receiver\'s files' + (r.present ? ' (up to now)' : '')}">${icon('download')}<span>Save as one file</span></button>`) +
-         `<button type="button" class="btn sm" onclick="brcDelete(${r.id})"${delWhy ? ' disabled' : ''} title="${escapeHtml(delWhy || 'Delete its bearings and its audio from the receiver')}">${icon('trash')}<span>Delete</span></button>` +
-         `</div></div>`;
-  }
-  if (brcList.more) h += `<div class="dr-rec"><div class="m">${brcList.more} older recording(s) not listed</div></div>`;
-  if (L.dataset.html !== h) { L.dataset.html = h; L.innerHTML = h; }
+  if (sn) { const t = c.name ? brcSpanText(c) : ''; if (sn.textContent !== t) sn.textContent = t; }   // (unnamed: its name is its start)
+  if (all) { const t = `Recordings (${+R.n || 1})`; if (all.textContent !== t) all.textContent = t; }
+  brcRenderList();
   // a save / a delete that ended: said once (one that had ended before the page came: not said)
+  const S = R.save || {}, D = R.del || {};
   const sk = S.state && S.state !== 'running' ? S.state + S.id + S.file : '', dk = D.state && D.state !== 'running' ? D.state + D.id : '';
   if (brcRender.lastSave === undefined) { brcRender.lastSave = sk; brcRender.lastDel = dk; }
   if (sk && brcRender.lastSave !== sk) {
@@ -53441,6 +53495,64 @@ function brcRender() {
     brcRender.lastDel = dk;
   }
 }
+// what a recording holds, about: its bearings' and its audio's bytes (the receiver figures them a moment after the
+// list is first asked for)
+function brcHolds(r) {
+  if (r.bb === undefined && r.ab === undefined) return 'What it holds: being worked out…';
+  if (!(r.bb > 0) && !(r.ab > 0)) return r.present ? 'Nothing recorded yet' : 'Nothing of it is held';
+  const p = [];
+  if (r.bb !== undefined) p.push(r.bb > 0 ? `about <b>${brcBytes(r.bb)}</b> of bearings` : 'no bearings');
+  if (r.ab !== undefined) p.push(r.ab > 0 ? `about <b>${brcBytes(r.ab)}</b> of audio` : 'no audio');
+  const t = p.join(' and ');
+  return t[0].toUpperCase() + t.slice(1);
+}
+function brcRenderList() {
+  const L = $id('brc-list');
+  if (!L || !brcDlgOn()) return;
+  const R = brcHas() ? bhStatus.rec : null;
+  if (!R || !brcList || !brcList.recs) { const h = '<div class="brc-more">Asking the receiver…</div>'; if (L.dataset.html !== h) { L.dataset.html = h; L.innerHTML = h; } return; }
+  const S = R.save || {}, now = brcNowMs(), busy = S.state === 'running';
+  const recs = brcList.recs.filter(r => r.present).concat(brcList.recs.filter(r => !r.present));
+  const cnt = $id('brc-cnt');
+  if (cnt) {
+    const t = `${recs.length + (brcList.more || 0)} recording${recs.length + (brcList.more || 0) === 1 ? '' : 's'} - the present one first, then the newest`;
+    if (cnt.textContent !== t) cnt.textContent = t;
+  }
+  let h = '';
+  for (const r of recs) {
+    const st = brcSpanText(r), a = (r.start || r.t0) / 1000, b = r.present ? now / 1000 : r.t1 / 1000;
+    const len = a > 0 && b > a ? brcDur(b - a) : '';
+    let info = `<div class="n">${escapeHtml(brcName(r))}${r.present ? '<span class="k">recording now</span>' : ''}</div>` +
+               `<div class="m">${escapeHtml(st)}${len ? ' · ' + (r.present ? 'so far ' : '') + escapeHtml(len) : ''}</div>`;
+    let holds = brcHolds(r);
+    if (r.bk || r.ak) {
+      const kept = [];
+      if (r.bk) kept.push('bearings kept from ' + bhTime(r.bk / 1000, true, true));
+      if (r.ak) kept.push('audio from ' + bhTime(r.ak / 1000, true, true));
+      holds += ` - <span class="w" title="The size limits deleted the oldest part of it">${escapeHtml(kept.join(', '))}</span>`;
+    }
+    info += `<div class="m">${holds}</div>`;
+    if (r.saved) info += `<div class="m">Saved as <b>${escapeHtml(r.saved)}</b> (in the receiver's files)</div>`;
+    const saving = busy && S.id === r.id;
+    if (saving) { const p = Math.max(0, Math.min(100, +S.pct || 0)); info += `<div class="p"><span class="dr-bar"><i style="width:${p}%"></i></span><span>Saving ${p} %</span></div>`; }
+    if (r.deleting) info += '<div class="m"><b>Being deleted…</b></div>';
+    const left = r.del_at ? Math.ceil((r.del_at - now) / 1000) : 0;
+    const delWhy = r.present ? 'This is the present recording - it is still being recorded. Begin a new recording first: this one can be deleted 2.5 minutes after it ends'
+                 : r.deleting ? 'It is being deleted'
+                 : left > 0 ? `It ended ${SETTLE_REC_S - left < 60 ? 'less than a minute' : brcDur(SETTLE_REC_S - left)} ago. For 2.5 minutes after a recording ends the receiver is still writing what it recorded last - the last minute of its bearings, the IDs' pieces and its audio. It can be deleted in ${left} s`
+                 : '';
+    const saveWhy = r.deleting ? 'It is being deleted' : busy ? 'Another recording is being saved - wait for it (or cancel it in its row)' : '';
+    const act = `<button type="button" class="btn sm" onclick="brcShow(${r.id})"${r.deleting ? ' disabled' : ''} title="${r.deleting ? 'It is being deleted' : 'Close the list and put the timeline on this recording: from its start to its end' + (r.present ? ' (now)' : '') + ', the playhead at its start - its audio plays as any stored audio'}">${icon('eye')}<span>Show</span></button>` +
+      (saving ? `<button type="button" class="btn sm" onclick="send('BRG_REC_SAVE_CANCEL')" title="Stop saving it (nothing is kept of the file)">${icon('close')}<span>Cancel saving</span></button>`
+              : `<button type="button" class="btn sm" onclick="brcSave(${r.id})"${saveWhy ? ' disabled' : ''} title="${escapeHtml(saveWhy || 'Save it as one file on the receiver (a .zip: its bearings as a DoA log, its audio as Ogg Opus files, a manifest) - it appears in the receiver\'s files' + (r.present ? ' (up to now)' : ''))}">${icon('download')}<span>Save as one file</span></button>`) +
+      `<button type="button" class="btn sm" onclick="brcRename(${r.id})"${r.deleting ? ' disabled' : ''} title="${r.deleting ? 'It is being deleted' : 'Give it a name'}">${icon('edit')}<span>Rename</span></button>` +
+      `<button type="button" class="btn sm" onclick="brcDelete(${r.id})"${delWhy ? ' disabled' : ''} title="${escapeHtml(delWhy || 'Delete its bearings and its audio from the receiver (it asks first)')}">${icon('trash')}<span>Delete</span></button>`;
+    h += `<div class="brc-row${r.present ? ' cur' : ''}" role="listitem" data-id="${r.id}"><div class="i">${info}</div><div class="a">${act}</div></div>`;
+  }
+  if (brcList.more) h += `<div class="brc-more">${brcList.more} older recording${brcList.more === 1 ? '' : 's'} not listed (the list holds the newest ${recs.length})</div>`;
+  if (L.dataset.html !== h) { L.dataset.html = h; L.innerHTML = h; }
+}
+const SETTLE_REC_S = 150;   // (bearing_recs.hpp SETTLE_S: a recording can be deleted this long after it ended)
 function brcFind(id) { return brcList && brcList.recs ? brcList.recs.find(r => r.id === id) : null; }
 function brcNew() {
   if (!brcHas()) return;
@@ -53460,12 +53572,13 @@ function brcRename(id) {
     send('BRG_REC_NAME:' + id + ':' + String(x.name || '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 60));
   });
 }
-// Show: the timeline on its span in PAST (the present one: its start to now), the playhead at its start
+// Show: the list closes, the timeline on its span in PAST (the present one: its start to now), the playhead at its start
 function brcShow(id) {
   const r = brcFind(id);
   if (!r) return;
   const now = bhNow(), a = (r.start || r.t0) / 1000, b = r.present ? now : r.t1 / 1000;
   if (!(a > 0) || !(b > a)) { brcSay('Nothing of it is held'); return; }
+  brcClose(true);
   bhPopClose(false);
   if (bhRpView() || bhModeNow() === 'file') { if (lr && lrModeOf(lr) === 'file') lrClose(); bhFilesSet(false); }
   const span = Math.max(BH_MIN_SPAN, (b - a) * 1.02 + 2);
@@ -53481,7 +53594,6 @@ function brcDelete(id) {
   brcDelAsk = id;
   send('BRG_REC_DELQ:' + id);
 }
-function brcDur(s) { return s >= 3600 ? (s / 3600).toFixed(1) + ' h' : s >= 60 ? Math.round(s / 60) + ' min' : Math.round(s) + ' s'; }
 // the delete's preview arrived: the confirm says what stays (the archives' blocks across its edges, a saved file)
 function brcOnDelq(q) {
   if (q.id !== brcDelAsk) return;
