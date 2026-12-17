@@ -644,9 +644,12 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 /* the line too short even for the state's word whole (bhHeadFit): its dot only, as on a phone - never cut mid-word;
    the switch and the dot keep their room (the selects give way) */
 .bh-head.tighter .bh-rec {flex:none;overflow:visible}
-.bh-head.tighter .bh-rec .dr-state {font-size:0;gap:0}
-.bh-head.tighter .bh-rec .dr-state::before {content:'';width:8px;height:8px;border-radius:50%;background:var(--t5)}
-.bh-head.tighter .bh-rec .dr-state.on::before {background:var(--bad)}
+.bh-head.tighter .bh-rec .dr-state, .bh-head.noword .bh-rec .dr-state {font-size:0;gap:0}
+.bh-head.tighter .bh-rec .dr-state::before, .bh-head.noword .bh-rec .dr-state::before {content:'';width:8px;height:8px;border-radius:50%;background:var(--t5)}
+.bh-head.tighter .bh-rec .dr-state.on::before, .bh-head.noword .bh-rec .dr-state.on::before {background:var(--bad)}
+/* (2026-12-18) the labels give way before the recording's counter does (bhHeadFit's ladder): Export's word (.tight),
+   View's (.noview), then the state's word (.noword: its dot, the word in the chip's tip) */
+.bh-head.noview .bh-viewb > span {display:none}
 /* the line still too long with the IDs' control beside the VFO (its widest - "<name> · every frequency (N)" - at 1366
    in the small layout: Recording and Export ran under the maximise and close buttons): that control on a line of its
    own under the VFO, as on a phone (bhHeadFit, measured) */
@@ -42775,7 +42778,7 @@ function bhRecLine() {
   const t = $id('bh-rec-t'), on = $id('dr-on'), st = $id('dr-state');
   if (!t) return;
   let h = '', tip = '';
-  let parts = [];
+  let parts = [], plan = null;
   if (drMode === 'new' && bhStatus) {
     const S = bhStatus;
     // (in the order they give way when the line is short - since first, then the interval, then the
@@ -42798,7 +42801,8 @@ function bhRecLine() {
     // (the audio's counters while it is recorded - baCount: its size, its writes an hour, the room left - beside its
     // switch, before the bearings' figures, which then say what they are; the disk's warning before them)
     const AC = typeof baCount === 'function' ? baCount(S) : null, aud = AC ? AC.top : [];
-    if (AC && AC.warn) parts.push(`disk: ${drMb(+S.audio.free)} free`);
+    if (AC && AC.warn) parts.push(`disk: ${AC.freeTxt} free`);
+    if (aud.length) plan = {pre: parts.slice().concat(AC.pre), full: AC.top.slice(AC.pre.length), mid: AC.mid, short: AC.short};
     parts.push(...aud);
     parts.push(`${aud.length ? 'bearings ' : ''}${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`);
     if (A && A.mb && (A.files > 0 || (A.missing && +A.missing.files > 0))) {
@@ -42822,13 +42826,15 @@ function bhRecLine() {
   }
   if (on && drMode === 'new') on.closest('label').style.display = '';
   bhHeadParts = parts.length ? parts : [h];
+  bhHeadPlan = plan;
   const AA = drMode === 'new' && bhStatus && bhP3() && bhStatus.arch ? bhStatus.arch : null, BB = AA && !AA.err ? bhArchBad() : [];
   const loss = !!(AA && (bhArchLoss(AA.err) || BB.some(x => x.damaged && !bhArchNewer(x) && !x.missing)));
   const AW = drMode === 'new' && typeof baCount === 'function' ? baCount(bhStatus) : null;
   const wait = !loss && (!!(AA && (bhArchErrWait(AA.err) || BB.some(x => !bhArchNewer(x)))) || !!(AW && (AW.warn || (bhStatus.audio.on && bhStatus.audio.err))));
   if (t.classList.contains('loss') !== loss) t.classList.toggle('loss', loss);
   if (t.classList.contains('wait') !== wait) t.classList.toggle('wait', wait);
-  if (t.dataset.html !== h) { t.dataset.html = h; bhHeadFit(); }
+  const key = h + (plan ? '\u0001' + plan.mid.join('|') + '\u0001' + plan.short.join('|') : '');
+  if (t.dataset.html !== key) { t.dataset.html = key; bhHeadFit(); }
   const box = $id('bh-rec');
   if (box && tipText(box) !== tip) box.title = tip;
   // the export's progress on its button
@@ -42840,6 +42846,10 @@ function bhRecLine() {
 // switch and never shortened); where even the first does not, Export's word goes (.tight) and the first
 // part is shortened - the whole in the chip's tip either way. Again on every change of the line's width
 let bhHeadParts = [];
+// (2026-12-18) while audio is recorded: {pre (what stands before the audio's figures - an archive's error, the disk's
+// warning, the audio's error), full / mid / short (the audio's figures: "7/500 MB · 22 MB/h · 22 h left", "7/500 MB ·
+// 22 h left", "7 MB · 22 h")} - bhHeadFit's ladder; null: the parts give way from the end, as before
+let bhHeadPlan = null;
 // an archive error that means recorded data is being lost (round 4's texts: the oldest recording deleted, not
 // archived; the store that can't be read; archives that can't be repaired; an older receiver's "an archive could not
 // be read"; round 5: a file that can't be read for good - "<name> cannot be read (<why>): delete or replace it")
@@ -42898,17 +42908,41 @@ function bhHeadFit() {
   const lastBtn = () => { const L = rec && rec.parentElement ? [...rec.parentElement.children].filter(e => e !== rec && e.offsetParent) : []; return L[L.length - 1] || null; };
   const wrapped = () => { if (!head.classList.contains('two') || !rec) return false; const e = lastBtn(); return !!e && Math.abs(mid(rec) - mid(e)) > 6; };
   const over = () => t.scrollWidth > t.clientWidth + 1 || (!!rec && rec.scrollWidth > rec.clientWidth + 1) || wrapped();
+  // the labels given up, in order (2026-12-18): 0 none, 1 Export's word, 2 + View's, 3 + the state's word (its dot)
+  const LV = [[], ['tight'], ['tight', 'noview'], ['tight', 'noview', 'noword']];
+  const labels = lv => { for (const c of ['tight', 'noview', 'noword']) head.classList.toggle(c, LV[lv].includes(c)); };
+  // the candidates, the most wanted first: [parts, labels given up]
+  const C = [];
+  const P = bhHeadParts, PL = bhHeadPlan;
+  if (PL) {
+    // (audio recorded: what follows its figures - the bearings', the archives', "every 1 s", "since" - gives way first,
+    // then the labels (Export's word, View's, the state's word - its dot stays), then the shorter forms of its figures,
+    // each with every label first; its size and the time left are the last to go)
+    const base = PL.pre.length + PL.full.length;
+    for (let k = P.length; k >= base; k--) C.push([P.slice(0, k), 0]);
+    for (const lv of [1, 2, 3]) C.push([P.slice(0, base), lv]);
+    for (const f of [PL.mid, PL.short]) for (const lv of [0, 1, 2, 3]) C.push([PL.pre.concat(f), lv]);
+    for (let k = PL.short.length - 1; k >= 1; k--) C.push([PL.pre.concat(PL.short.slice(0, k)), 3]);
+    for (let k = PL.pre.length; k >= 1; k--) C.push([PL.pre.slice(0, k), 3]);
+  } else {
+    // (as before: the parts from the end, then Export's word; 2026-12-18: then View's and the state's word for the first)
+    for (const lv of [0, 1]) for (let k = P.length; k >= 1; k--) C.push([P.slice(0, k), lv]);
+    if (P.length) C.push([P.slice(0, 1), 2], [P.slice(0, 1), 3]);
+  }
   const fit = () => {
-    head.classList.remove('tight', 'tighter');
-    for (const tight of [false, true]) {
-      head.classList.toggle('tight', tight);
-      for (let k = bhHeadParts.length; k >= 1; k--) {
-        t.textContent = bhHeadParts.slice(0, k).join(' · ');
-        if (!over()) return;
-      }
+    head.classList.remove('tighter');
+    let prev = '';
+    for (const [parts, lv] of C) {
+      const txt = parts.join(' · ');
+      if (txt === prev && lv === 0) continue;
+      prev = txt;
+      labels(lv);
+      t.textContent = txt;
+      if (!over()) return;
     }
     // (not even the first part whole: dropped, never cut mid-word; the state's word too when the switch's room is
     // short - its dot, the word in the chip's tip)
+    labels(2);
     t.textContent = '';
     if (over()) head.classList.add('tighter');
   };
@@ -53027,7 +53061,7 @@ function baCount(S) {
   const limit = (+A.mb || 0) * 1e6, used = +A.bytes || 0, room = Math.max(0, limit - used);
   const has = Number.isFinite(+A.rate) && Number.isFinite(+A.free);
   const now = +S.now || Date.now() / 1000;
-  const out = {has, top: [], lines: [], warn: ''};
+  const out = {has, top: [], pre: [], mid: [], short: [], lines: [], warn: ''};
   if (!has) return out;
   const rate = +A.rate, idle = +A.last_w > 0 ? Math.max(0, now - A.last_w) : Infinity;
   // (full: the limit has deleted audio and the store is at it - it trims to about 95 % (measured: down to 93 % on a
@@ -53035,7 +53069,7 @@ function baCount(S) {
   const full = +A.cut > 0 && used >= 0.85 * limit;
   const span = +A.oldest > 0 && +A.newest > A.oldest ? A.newest - A.oldest : 0;
   const quiet = A.on && rate >= 0 && idle > BA_IDLE_S;
-  let rTxt, rTop, lTxt, lTop;
+  let rTxt, rTop, lTxt, lTop, lShort;
   if (!A.on) { rTxt = 'Not recording audio: nothing written'; rTop = ''; }
   else if (rate < 0) { rTxt = 'Writes: measuring - known after the first minute of recording'; rTop = 'measuring'; }
   else if (quiet) { rTxt = A.last_w > 0 ? `Nothing written for ${dur(idle)} (no squelch open)` : 'Nothing written yet (no squelch open)'; rTop = 'nothing written'; }
@@ -53047,13 +53081,15 @@ function baCount(S) {
   if (full) {
     lTxt = `Full: keeps the newest <b>${span ? dur(span) : '-'}</b> of audio - the oldest goes as new audio comes`;
     lTop = span ? `full, keeps ${durS(span)}` : 'full';
+    lShort = 'full';
   } else if (A.on && rate > 0 && !quiet) {
     const t = room / rate * 3600;
     lTxt = `${mb(room)} left: <b>full in about ${dur(t)}</b> - then the oldest audio goes`;
     lTop = `${durS(t)} left`;
+    lShort = durS(t);
   } else {
     lTxt = `${mb(room)} left before the limit`;
-    lTop = `${mb(room)} left`;
+    lTop = lShort = `${mb(room)} left`;
   }
   // the disk: its free bytes; a warning when it holds less than the recordings may still grow within their limits
   // (the audio's and the bearings' room while each records, the archives' while they are on - all in the receiver's
@@ -53065,6 +53101,7 @@ function baCount(S) {
                   [!!ar, ar ? Math.max(0, ar.mb * 1e6 - al) : 0, 'the archives']].filter(g => g[0] && g[1] > 0);
     const g = grow.reduce((a, x) => a + x[1], 0), usable = Math.max(0, A.free - (+A.reserve || 0));
     dTxt = `Disk: ${mb(+A.free)} free`;
+    out.freeTxt = mb(+A.free);
     if (g > usable) {
       out.warn = `The disk has ${mb(+A.free)} free, but the recordings may still grow by ${mb(g)} within their size limits (` +
                  grow.map(x => `${x[2]} ${mb(x[1])}`).join(', ') + `; ${mb(+A.reserve || 0)} are always kept free): lower a limit or free some space - when the disk is full, recording stops`;
@@ -53078,10 +53115,15 @@ function baCount(S) {
     // (right after the audio switch's speaker the figure needs no word - the top line is short: at 1600 px with the DoA
     // pane open the chip has ~150 px; "audio" only when that switch is not shown there - P7)
     const big = limit >= 1e9, sw = $id('dr-aud-l'), bare = !!(sw && sw.style.display !== 'none' && sw.offsetParent);
-    out.top = [`${bare ? '' : 'audio '}${big ? (used / 1e9).toFixed(2) : used >= 1e7 ? Math.round(used / 1e6) : (used / 1e6).toFixed(1)}/${big ? (limit / 1e9).toFixed(1) + ' GB' : Math.round(limit / 1e6) + ' MB'}`];
-    if (A.err) out.top.unshift('audio error');   // (its words in the chip's tip and the popover)
+    const w = bare ? '' : 'audio ', u = big ? (used / 1e9).toFixed(2) : used >= 1e7 ? Math.round(used / 1e6) : (used / 1e6).toFixed(1);
+    const size = `${w}${u}/${big ? (limit / 1e9).toFixed(1) + ' GB' : Math.round(limit / 1e6) + ' MB'}`;
+    if (A.err) out.pre = ['audio error'];   // (its words in the chip's tip and the popover)
+    out.top = out.pre.concat([size]);
     if (rTop) out.top.push(rTop);
     out.top.push(lTop);
+    // (the shorter forms, when the line is short - bhHeadFit's ladder: the size and the time left; then "7 MB · 22 h")
+    out.mid = [size, lTop];
+    out.short = [`${w}${u} ${big ? 'GB' : 'MB'}`, lShort];
   }
   return out;
 }
