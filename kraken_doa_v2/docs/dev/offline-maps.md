@@ -504,7 +504,10 @@ bigger blob fails with "too big" and is a 404 for that tile only), SQL
 ATTACH, 64 variables; a progress handler stops a query after 2 s (a
 tile), 10 s (a scan), and the first look after 5 s in all; an authorizer
 allows only SELECT / READ / FUNCTION / RECURSIVE. Metadata is read as
-`substr(value, 1, 1024)` of the known names only, at most 100 rows. A
+`substr(value, 1, 1024)` of the known names only, at most 100 rows, as
+text: SQLite hands it over in UTF-8 whatever the file's encoding (UTF-16
+files exist: section 10), and every text shown is cleaned (invalid UTF-8,
+control and direction characters dropped). A
 file that fails is listed `usable: false` with the reason (tested: a
 recursive view as `tiles`, a slow view, 100 MB metadata, a trigger, wrong
 column types, 100,000 metadata rows, a 100 MB tile); a file that is not
@@ -1216,14 +1219,37 @@ look, the reserve).
 (its file's `format` row says `pbf`); a file set is `pbf` when its
 `format` is `pbf`, `mvt`, `application/x-protobuf` or
 `application/vnd.mapbox-vector-tile`. A vector file set is usable only with
-the Shortbread schema: the `json` row is read (at most 1 MiB, as a blob, so
-a NUL or bad UTF-8 is just text) and scanned without building a tree (no
+the Shortbread schema: the `json` row is read (at most 1 MiB of UTF-8; a
+TEXT value as text, so SQLite converts a UTF-16 file's row to UTF-8 - its
+size in the file is bounded first, at 2 MiB, then its UTF-8 length; a BLOB
+value as its bytes, taken as UTF-8; a NUL or bad UTF-8 is just text) and
+scanned without building a tree (no
 recursion, depth at most 64, `\uXXXX` decoded); the schema is Shortbread
 when the top-level `vector_layers` holds objects whose `id`s include
 `streets`, `ocean` and `place_labels`. No json row, a row that is not JSON
 or nests deeper, another layer list: listed, `usable: false`, the reason
 naming Shortbread. A file without `format` whose first tile is gzip is not
 taken for a raster set (not usable).
+A file set whose `name` is empty or only says its schema or its format
+(case folded: "Shortbread" in every Geofabrik file, "png", "pbf") is named
+by its file name without `.mbtiles`, so two regional files are told apart.
+Tested with a real file: Geofabrik's Liechtenstein Shortbread download
+(`liechtenstein-shortbread-1.0.mbtiles`, 6,557,696 bytes, downloaded
+2026-12-18; text encoding UTF-16le; format `pbf`, zoom 0 - 14, 196 gzip
+tiles, a `json` row of 4,209 characters, name "Shortbread"). Uploaded and
+placed by hand it is listed usable, `schema` `shortbread`, named
+"liechtenstein-shortbread-1.0", and all 196 tiles are served byte for
+byte; the placed file stays unchanged. Before this the `json` row was read
+as a blob, i.e. as UTF-16 bytes, and the file was refused ("not valid
+JSON"). Synthetic UTF-16le and UTF-16be files (a raster and a vector set,
+a name with accents, CJK and a character outside the BMP, a `json` row
+over the bound, a BLOB `json` row) are listed right or refused with the
+reason. An unpaired surrogate is not dropped by SQLite: its UTF-16 to
+UTF-8 conversion joins a lone high surrogate with the next code unit into
+one (valid) character, so such a name shows a character its writer did
+not mean, and a `json` row loses the quote after it and is refused as not
+valid JSON; the state message stays valid UTF-8 and JSON (checked with
+`JSON.parse`).
 
 **Tiles.** A `pbf` set takes a tile only if it starts `1f 8b 08` (single
 posts and batches; else 415), a raster set only PNG / JPEG / WebP (a gzip

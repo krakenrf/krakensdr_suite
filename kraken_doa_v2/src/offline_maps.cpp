@@ -1317,19 +1317,27 @@ bool fmt_is_pbf(const std::string& f0) {
     const std::string f = lower_ascii(clean_text(f0, 40));
     return f == "pbf" || f == "mvt" || f == "application/x-protobuf" || f == "application/vnd.mapbox-vector-tile";
 }
-// the `json` metadata row, at most JSON_READ_MAX bytes (false: none, or longer)
+// the `json` metadata row, at most JSON_READ_MAX bytes of UTF-8 (false: none, or longer).
+// A TEXT value is read as text, so SQLite hands it over in UTF-8 whatever the file's
+// encoding (a UTF-16 file - Geofabrik's - stores it in two bytes a character); its size
+// in the file is bounded first (at most 2 x JSON_READ_MAX bytes: a UTF-16 text of that
+// size is at most 1.5 x as long in UTF-8), the UTF-8 length after. A BLOB value is taken
+// as its bytes (UTF-8 expected; anything else fails as JSON with the reason).
 bool read_json_meta(Db& d, std::string* out) {
     out->clear();
     d.limit(READ_LIMIT_MS);
     sqlite3_stmt* s = nullptr;
     bool ok = false;
-    if (sqlite3_prepare_v2(d.db, "SELECT length(CAST(value AS BLOB)), substr(CAST(value AS BLOB), 1, ?1) FROM metadata WHERE name='json' LIMIT 1",
+    if (sqlite3_prepare_v2(d.db, "SELECT typeof(value), CASE WHEN length(CAST(value AS BLOB)) <= ?1 THEN value END "
+                                 "FROM metadata WHERE name='json' LIMIT 1",
                            -1, &s, nullptr) == SQLITE_OK) {
-        sqlite3_bind_int64(s, 1, JSON_READ_MAX);
-        if (sqlite3_step(s) == SQLITE_ROW && sqlite3_column_int64(s, 0) <= JSON_READ_MAX) {
-            const void* b = sqlite3_column_blob(s, 1);
-            const int n = sqlite3_column_bytes(s, 1);
-            if (b && n > 0) { out->assign(static_cast<const char*>(b), static_cast<size_t>(n)); ok = true; }
+        sqlite3_bind_int64(s, 1, 2 * JSON_READ_MAX);
+        if (sqlite3_step(s) == SQLITE_ROW) {
+            const unsigned char* ty = sqlite3_column_text(s, 0);
+            const bool text = ty && !std::strcmp(reinterpret_cast<const char*>(ty), "text");
+            const void* b = text ? static_cast<const void*>(sqlite3_column_text(s, 1)) : sqlite3_column_blob(s, 1);
+            const int n = sqlite3_column_bytes(s, 1);   // (after the text call: the UTF-8 length)
+            if (b && n > 0 && n <= JSON_READ_MAX) { out->assign(static_cast<const char*>(b), static_cast<size_t>(n)); ok = true; }
         }
     }
     sqlite3_finalize(s);
@@ -1682,6 +1690,11 @@ void read_file_set(const std::string& path, Set* s, int64_t cap, const std::stri
         f = sn;
     }
     s->fmt = f;
+    // a name that only says the schema or the format ("Shortbread" in every Geofabrik
+    // file): the file's name tells two of them apart
+    if (const std::string ln = lower_ascii(s->name);
+        ln.empty() || ln == s->schema || ln == f || ln == lower_ascii(clean_text(m["format"], 40)))
+        s->name = clean_text(stem, 200);
     int zmin = -1, zmax = -1;
     if (!parse_zoom(m["minzoom"], &zmin) || !parse_zoom(m["maxzoom"], &zmax) || zmin > zmax) {
         d->limit(SCAN_LIMIT_MS);
