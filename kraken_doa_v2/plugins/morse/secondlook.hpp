@@ -37,9 +37,8 @@ class SlRunner {
 public:
     SlRunner();
     ~SlRunner();
-    // the receiver run over the input on a fixed 10 ms grid, the words given
-    // in a grid block looked at at its end; the reports appended to out then,
-    // the second look's readings in them
+    // the receiver run over the host's block, the words it gave looked at;
+    // the reports appended to out, the second look's readings in them
     void process(Receiver& rx, const kp::cf* x, size_t n, std::vector<ChanReport>* out);
     // a word of the last process() the second look read anew (channel, its first mark)
     bool relooked(int chan, int64_t a) const { return relooked_.count({chan, a}) > 0; }
@@ -48,7 +47,6 @@ public:
 private:
     std::map<int, std::unique_ptr<SecondLook>> ch_;
     std::map<int, SlView> views_;
-    std::vector<ChanReport> held_;   // the reports of the grid block not ended yet
     std::set<std::pair<int, int64_t>> relooked_;
     void refresh(const Receiver& rx);
     void look(std::vector<ChanReport>* out, size_t from);

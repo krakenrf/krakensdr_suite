@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
+#include <ctime>
 #include <complex>
 #include <cstdio>
 #include <cstdlib>
@@ -59,7 +61,7 @@ public:
     int64_t t() const { return t_; }
     bool push(float d, float* lvl) {
         wr_[static_cast<size_t>(wp_)] = wr_[static_cast<size_t>(wp_ + NW)] = d * ru_;
-        wp_ = (wp_ + 1) % NW;
+        if (++wp_ == NW) wp_ = 0;
         ru_ *= stu_;
         if (++tn_ < TICK) return false;
         tn_ = 0;
@@ -167,10 +169,12 @@ Levels levels_of(const float* v, int n) {
 constexpr double SL_WCUT = 5.0;
 // the gap in a letter / between letters, dots: between 1 and 3
 constexpr double SL_LETTER_CUT = 2.0;
-// a mark is a dot when |m/u - 1| <= 0.5, a dash when |m/u - 3| <= 1.2 - the
-// stream's own fit tolerances (decode_run): marks +-5 % and jitter, the
-// detector's edges
-constexpr double SL_DOT_TOL = 0.5, SL_DASH_TOL = 1.2;
+// a mark is a dot when |m/u - 1| <= 0.5, a dash when |m/u - 3| <= 1.2; a gap
+// fits 1 dot +-0.6 or 3 dots +-1.5 - the stream's own fit tolerances
+// (decode_run): marks +-5 % and jitter, the detector's edges. A gap of 4.5 -
+// 5 dots is no gap of a letter or between letters (3.8 WPM id, tune, id: a
+// mark at the ID's pitch 4.9 dots before the second ID read "EPJ1S")
+constexpr double SL_DOT_TOL = 0.5, SL_DASH_TOL = 1.2, SL_INTRA_TOL = 0.6, SL_CHAR_TOL = 1.5;
 // how far back the look may reach, dots (a word gap stops it first; more
 // than 3 letters of the heaviest kind)
 constexpr double SL_LOOKBACK_U = 40;
@@ -195,12 +199,16 @@ constexpr double SL_CARRIER_DOWN_DB = 6.0;
 // the observable's filter) the one whose levels are clearest (d') - a CTCSS
 // line in the tone range is steady, not keyed
 constexpr int SL_PITCH_CANDS = 3;
+// the word's pitch and its candidates' clarity from its last 2^18 samples at
+// most (8.2 s: a longer word - 5 characters under ~10 WPM - is not read whole
+// for them; a keyed oscillator over 8 s still outweighs a tune's 0.4 s note).
+// The look's worst cost: a 40 s word took 110 ms and 28 MB with the whole span
+constexpr int SL_LINES_N = 1 << 17;
+// a word read on the AM tone / sideband observable is an FM transmitter's
+// when the discriminator's pitch is its tone or half of it within this
+// (measured: 0.05 - 0.1 Hz apart; an A2A fox's discriminator lines: >= 300 Hz)
+constexpr double SL_FM_TONE_HZ = 10.0;
 constexpr double SL_PITCH_SEP_HZ = 300;
-// a word's end is seen after this much quiet (dots): over a letter gap (3,
-// +5 %), and the stream's own shortest word cut (estimate: 4) - it gave the
-// word after its own cut, which at book timing is sqrt(3 x 7) = 4.6, under
-// SL_WCUT: with 5 no word's end was ever seen when it was given
-constexpr double SL_END_U = 4.0;
 // samples used after the word's last mark: fewer than the 5 dots the stream
 // waits before it gives the word
 constexpr double SL_AFTER_U = 4.0;
@@ -215,6 +223,18 @@ constexpr int64_t SL_HIST_TICKS = 12000;
 // ticks, behind the observable's 1.5-tick low-pass) is centred (s + 1) / 2
 // ticks back
 constexpr int sl_shift(int span) { return (span + 1) / 2; }
+
+// in[i] = (x[i] - m) * numpy's hanning(n)[i] = 0.5 - 0.5 cos(2 pi i / (n - 1)):
+// the cosine by a rotation, renormalised every 1024 points (not a cos() per point)
+void sl_hann(const float* x, int n, double m, float* in) {
+    const std::complex<double> st = std::polar(1.0, 2 * M_PI / (n - 1));
+    std::complex<double> z(1, 0);
+    for (int i = 0; i < n; i++) {
+        in[i] = static_cast<float>((x[i] - m) * (0.5 - 0.5 * z.real()));
+        z *= st;
+        if ((i & 1023) == 1023) z = std::polar(1.0, 2 * M_PI * (i + 1) / (n - 1));
+    }
+}
 
 struct SlFft {
     float* in = nullptr;
@@ -236,11 +256,7 @@ struct SlFft {
         double m = 0;
         for (int i = 0; i < n; i++) m += x[i];
         m /= n;
-        for (int i = 0; i < n; i++) {
-            // numpy's hanning: 0.5 - 0.5 cos(2 pi i / (n - 1))
-            const double w = 0.5 - 0.5 * std::cos(2 * M_PI * i / (n - 1));
-            in[i] = static_cast<float>((x[i] - m) * w);
-        }
+        sl_hann(x, n, m, in);
         for (int i = n; i < SL_NFFT; i++) in[i] = 0;
         kfft_execute(plan);
         for (int k = 0; k <= SL_NFFT / 2; k++)
@@ -280,8 +296,8 @@ double sl_pitch_of(const float* x, int n, double lo, double hi) {
 // range, strongest first: ONE transform over the whole span (a keyed
 // oscillator adds up coherently over all its marks, a tune's 0.4 s note does
 // not - in Hann segments of 2 s, power-averaged, a note became a candidate
-// keyed clearer than the ID, "EQ4BON" stayed). Its buffers live for this call
-// only: up to 2^20 points (a 6-character callsign at 3 WPM, ~40 s), 16 MB
+// keyed clearer than the ID, "EQ4BON" stayed). At most SL_LINES_N points (the
+// caller's): its buffers, for this call only, 1.5 MB
 std::vector<double> sl_lines(const float* x, int n) {
     std::vector<double> out;
     if (n < 256) return out;
@@ -298,7 +314,7 @@ std::vector<double> sl_lines(const float* x, int n) {
         double m = 0;
         for (int i = 0; i < n; i++) m += x[i];
         m /= n;
-        for (int i = 0; i < n; i++) in[i] = static_cast<float>((x[i] - m) * (0.5 - 0.5 * std::cos(2 * M_PI * i / (n - 1))));
+        sl_hann(x, n, m, in);
         for (int i = n; i < nfft; i++) in[i] = 0;
         kfft_execute(plan);
         for (int k = 0; k <= nfft / 2; k++) P[static_cast<size_t>(k)] = static_cast<double>(fo[k][0]) * fo[k][0] + static_cast<double>(fo[k][1]) * fo[k][1];
@@ -373,15 +389,16 @@ void sl_fit_ub(const std::vector<std::pair<int, int>>& mk, double u0, double& u,
 }
 
 constexpr float SL_Q = 32767.0f / static_cast<float>(M_PI);
-// the receiver is handed the input in blocks of a fixed grid: 10 ms (the live
-// host's block), from the input's first sample
-constexpr size_t SL_GRID = FS / 100;
+// the history is kept this much longer than the look may use (ticks: 1 s) -
+// the look's window is counted from the word, not from the end of the input
+// block it came in (a live block is up to 16384 samples, 0.5 s), so what it
+// sees does not depend on where the host's blocks end
+constexpr int64_t SL_HIST_SLACK = 250;
 
 // a word's second look
 struct SlRes {
     int sl = 0;                      // 0 not looked at, 1 read the same, 2 a new reading
     bool start = false;              // its start seen: a word gap / carrier-up / a mark not its own before it
-    bool end = false;                // its end seen: a word gap or carrier-down after its last mark
     std::string text, code;          // the new reading
     int64_t a = 0;                   // ... its first mark (stream ticks)
 };
@@ -407,6 +424,17 @@ private:
     void keep(int64_t n, kp::cf z);
 };
 
+// the calling thread's CPU time, ms (MORSE_FDEBUG's figure only - never a decision)
+static double sl_cpu_ms() {
+#if defined(CLOCK_THREAD_CPUTIME_ID)
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+#else
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
+}
+
 bool second_off() {
     static const bool b = std::getenv("MORSE_NOSECOND") != nullptr;
     return b;
@@ -415,8 +443,8 @@ bool second_off() {
 // the history from the channel's kept samples on (a fresh discriminator:
 // valid after its filter's length)
 SecondLook::SecondLook(const SlView& v) {
-    d_.assign(static_cast<size_t>(SL_HIST_TICKS) * TICK, 0);
-    p_.assign(static_cast<size_t>(SL_HIST_TICKS), 0.0f);
+    d_.assign(static_cast<size_t>(SL_HIST_TICKS + SL_HIST_SLACK) * TICK, 0);
+    p_.assign(static_cast<size_t>(SL_HIST_TICKS + SL_HIST_SLACK), 0.0f);
     dh_.assign(2 * NDT, kp::cf(0, 0));
     next_ = std::max<int64_t>(0, v.n2 - v.kept_n);
     first_ = next_ + NDT;
@@ -453,7 +481,7 @@ void SecondLook::keep(int64_t n, kp::cf z) {
     d_[static_cast<size_t>(n % N)] = static_cast<int16_t>(std::lround(std::clamp(d * SL_Q, -32767.0f, 32767.0f)));
     acc_ += std::norm(zf);
     if ((n + 1) % TICK == 0) {
-        p_[static_cast<size_t>((n / TICK) % SL_HIST_TICKS)] = static_cast<float>(acc_);
+        p_[static_cast<size_t>((n / TICK) % static_cast<int64_t>(p_.size()))] = static_cast<float>(acc_);
         acc_ = 0;
     }
 }
@@ -479,84 +507,117 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
         }
     }
     if (static_cast<int>(Dl.size()) < SL_MIN_LETTERS) return;
-    const auto clk0 = std::chrono::steady_clock::now();
+    const double clk0 = sl_cpu_ms();
     const char* why = "";
     const char* stop = "";
     double pitch = 0, hist_s = 0;
     std::string own;
     auto done = [&]() {
         if (!fdebug()) return;
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - clk0).count();
+        const double ms = sl_cpu_ms() - clk0;
         // (times: input seconds, as the decoder's own log shows them)
         const double ta = (c.tick_origin + static_cast<double>(w.a) * TICK * DEC) / FS, te = (c.tick_origin + static_cast<double>(w.e) * TICK * DEC) / FS;
-        std::fprintf(stderr, "SECOND ch%d %.3f..%.3f %s -> %s why %s stop %s pitch %.1f hist %.2f s start %d end %d ms %.1f\n", c.chan,
+        std::fprintf(stderr, "SECOND ch%d %.3f..%.3f %s -> %s why %s stop %s pitch %.1f hist %.2f s start %d src %d tone %.1f%s%s ms %.1f\n", c.chan,
                      ta, te, w.text.c_str(), r.sl == 2 ? r.text.c_str() : own.empty() ? "-" : own.c_str(), why, stop, pitch,
-                     hist_s, r.start, r.end, ms);
+                     hist_s, r.start, c.src, c.tone, c.fm_read ? " fm-read" : "", c.ctcss > 0 ? " sub-tone" : "", ms);
     };
     const double u0 = w.unit_ticks;
     const int shw = sl_shift(c.smooth);
-    const int SHMAX = sl_shift(VC[NVAR - 1] + VS[NVAR - 1] - 1);
-    // raw ticks (tick r: samples [r TICK, (r + 1) TICK)); the word [k0, k1)
+    // the widest level used: the candidates' (variant 1) and those under half a dot
+    int shu = sl_shift(VC[1] + VS[1] - 1);
+    for (int v = 0; v < NVAR; v++)
+        if (VC[v] + VS[v] - 1 <= std::max(3.0, 0.5 * u0) || v == 0) shu = std::max(shu, sl_shift(VC[v] + VS[v] - 1));
+    // raw ticks (tick r: samples [r TICK, (r + 1) TICK)); the word [k0, k1),
+    // the window [kw0, kw1] - counted from the word, the same whatever the
+    // input's blocks: from SL_LOOKBACK before it (within the history's last
+    // SL_HIST_TICKS) to SL_AFTER_U dots after it, or the carrier's drop if
+    // sooner (a word given at a transmission's end comes before 4 dots more)
     const int64_t k0 = w.a - shw, k1 = w.e - shw;
-    const int64_t n_old = std::max(first_, c.n2 - static_cast<int64_t>(d_.size()));
+    const int64_t kwmax = k1 + static_cast<int64_t>(std::ceil(SL_AFTER_U * u0));
+    const int64_t n_old = std::max({first_, c.n2 - static_cast<int64_t>(d_.size()), (kwmax + shu + 1 - SL_HIST_TICKS) * TICK});
     const int64_t r_old = (n_old + TICK - 1) / TICK;
-    const int64_t r_end = c.n2 / TICK - 1 - SHMAX;     // the last tick every variant's level covers
     const int64_t h0 = std::max(r_old, k0 - static_cast<int64_t>(std::ceil(SL_LOOKBACK_U * u0 + SL_LOOKBACK_S / TICK_S)) - WARM);
     const int64_t kw0 = h0 + WARM;
-    const int64_t kw1 = std::min(r_end, k1 + static_cast<int64_t>(std::ceil(SL_AFTER_U * u0)));
-    if (kw0 >= k0 || kw1 < k1 || r_end < kw1) {
+    if (kw0 >= k0 || (k1 + shu + 1) * TICK > c.n2) {
         why = "no history";
         return done();
     }
-    const int nt = static_cast<int>(r_end - kw0 + 1);  // the levels: to r_end (the end's check), the marks to kw1
-    const int ntw = static_cast<int>(kw1 - kw0 + 1);
-    // the discriminator over [h0, r_end + SHMAX] ticks
-    const int64_t sa = h0 * TICK, se = (r_end + SHMAX + 1) * TICK;
-    std::vector<float> d(static_cast<size_t>(se - sa));
+    // the carrier: a tick SL_CARRIER_DOWN_DB under the word's own level (its
+    // median over the word) has none
+    auto pdb = [&](int64_t r) { return static_cast<float>(db(p_[static_cast<size_t>(r % static_cast<int64_t>(p_.size()))] / TICK)); };
+    double ref;
+    {
+        std::vector<double> span;
+        for (int64_t r = k0; r < k1; r++) span.push_back(pdb(r));
+        ref = median_of(span);
+    }
+    int64_t kw1 = k1;
+    while (kw1 < kwmax && !(pdb(kw1) < ref - SL_CARRIER_DOWN_DB)) {
+        if ((kw1 + 1 + shu + 1) * TICK > c.n2) {
+            why = "no history";
+            return done();
+        }
+        kw1++;
+    }
+    const int nt = static_cast<int>(kw1 - kw0 + 1);
+    const int ntw = nt;
+    const int64_t r_end = kw1;
+    // the discriminator over [h0, kw1 + shu] ticks
+    const int64_t sa = h0 * TICK, se = (kw1 + shu + 1) * TICK;
+    // (one buffer for every look, kept: no fresh pages per look)
+    static std::vector<float> d;
+    if (d.size() < static_cast<size_t>(se - sa)) d.resize(static_cast<size_t>(se - sa));
     {
         const int64_t N = static_cast<int64_t>(d_.size());
-        for (int64_t n = sa; n < se; n++) d[static_cast<size_t>(n - sa)] = d_[static_cast<size_t>(n % N)] / SL_Q;
+        // (the ring in at most two runs: no division per sample)
+        for (int64_t n = sa; n < se;) {
+            const int64_t q = n % N, run = std::min(se - n, N - q);
+            const int16_t* src = &d_[static_cast<size_t>(q)];
+            float* dst = &d[static_cast<size_t>(n - sa)];
+            for (int64_t i = 0; i < run; i++) dst[i] = src[i] / SL_Q;
+            n += run;
+        }
     }
     auto dat = [&](int64_t n) { return d.data() + (n - sa); };
-    // the carrier: a tick SL_CARRIER_DOWN_DB under the word's own level has none
     std::vector<uint8_t> gated(static_cast<size_t>(nt), 0);
-    {
-        std::vector<float> pc(static_cast<size_t>(nt));
-        for (int i = 0; i < nt; i++)
-            pc[static_cast<size_t>(i)] = static_cast<float>(db(p_[static_cast<size_t>((kw0 + i) % SL_HIST_TICKS)] / TICK));
-        std::vector<double> span(pc.begin() + (k0 - kw0), pc.begin() + (k1 - kw0));
-        const double ref = median_of(span);
-        for (int i = 0; i < nt; i++) gated[static_cast<size_t>(i)] = pc[static_cast<size_t>(i)] < ref - SL_CARRIER_DOWN_DB;
-    }
+    for (int i = 0; i < nt; i++) gated[static_cast<size_t>(i)] = pdb(kw0 + i) < ref - SL_CARRIER_DOWN_DB;
     auto gat = [&](int64_t r) { return gated[static_cast<size_t>(r - kw0)] != 0; };
     // the FM observable at pitch f, every variant, centred on raw ticks [kw0, r_end]
-    auto observe = [&](double f, std::vector<float> (&V)[NVAR]) {
+    // ... from tick t0 (its levels valid WARM ticks later), stored for [ra, rb]
+    auto observe_from = [&](double f, std::vector<float> (&V)[NVAR], int64_t t0, int64_t ra, int64_t rb) {
         for (auto& x : V) x.assign(static_cast<size_t>(nt), 0.0f);
-        FmObs o(f, h0);
+        FmObs o(f, t0);
         float out[NVAR];
-        for (int64_t n = sa; n < se; n++) {
+        const int64_t ne = std::min(se, (rb + shu + 1) * TICK);
+        for (int64_t n = t0 * TICK; n < ne; n++) {
             if (!o.push(d[static_cast<size_t>(n - sa)], out)) continue;
             const int64_t j = o.t() - 1;
             for (int v = 0; v < NVAR; v++) {
                 const int64_t r = j - sl_shift(VC[v] + VS[v] - 1);
-                if (r >= kw0 && r <= r_end) V[v][static_cast<size_t>(r - kw0)] = out[v];
+                if (r >= ra && r <= rb) V[v][static_cast<size_t>(r - kw0)] = out[v];
             }
         }
     };
-    // the two levels of V over the word's span where the carrier is up
-    auto levels_span = [&](const std::vector<float>& V) {
+    auto observe = [&](double f, std::vector<float> (&V)[NVAR]) { observe_from(f, V, h0, kw0, r_end); };
+    // the two levels of V over [ra, rb) (the word's span) where the carrier is up
+    auto levels_in = [&](const std::vector<float>& V, int64_t ra, int64_t rb) {
         std::vector<float> b;
-        for (int64_t r = k0; r < k1; r++)
+        for (int64_t r = ra; r < rb; r++)
             if (!gat(r)) b.push_back(V[static_cast<size_t>(r - kw0)]);
         return levels_of(b.data(), static_cast<int>(b.size()));
     };
-    // the pitch: of the strongest lines in the word's span, the one that keys clearest
-    const int64_t i0 = k0 * TICK + TICK / 2, i1 = k1 * TICK + TICK / 2;
+    auto levels_span = [&](const std::vector<float>& V) { return levels_in(V, k0, k1); };
+    // the pitch: of the strongest lines in the word's span (its last
+    // SL_LINES_N samples at most: from tick g0 on), the one that keys clearest
+    const int64_t g0 = std::max(k0, k1 - (SL_LINES_N - TICK / 2) / TICK);
+    const bool part = g0 > k0;
+    const int64_t i0 = g0 * TICK + TICK / 2, i1 = k1 * TICK + TICK / 2;
     std::vector<float> V[NVAR], Vc[NVAR];
     double bestd = 0;
     for (double f : sl_lines(dat(i0), static_cast<int>(i1 - i0))) {
-        observe(f, Vc);
-        const Levels L = levels_span(Vc[1]);
+        if (part) observe_from(f, Vc, std::max(h0, g0 - WARM), g0, k1 - 1);
+        else observe(f, Vc);
+        const Levels L = levels_in(Vc[1], g0, k1);
         if (fdebug() && std::getenv("MORSE_SLDEBUG"))
             std::fprintf(stderr, "  SL cand %.1f d' %.2f lo %.1f hi %.1f (window %.2f..%.2f, word %.2f..%.2f)\n", f, L.dprime, L.lo, L.hi, kw0 * TICK_S,
                          kw1 * TICK_S, k0 * TICK_S, k1 * TICK_S);
@@ -568,6 +629,16 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     }
     if (bestd <= 0) {
         why = "no pitch";
+        return done();
+    }
+    if (part) observe(pitch, V);
+    // a word not read on the discriminator: an FM transmitter's only if the
+    // discriminator keys at its tone (an FM tone through the AM / sideband
+    // detector shows at twice its pitch: 3 WPM, 721.3 Hz read at 1442.7) -
+    // the receiver's own "the discriminator read the keying" flag stays on
+    // for an A2A fox after an FM one (its lines: 1333 - 2270 Hz, its tone 1000)
+    if (c.src != SRC_FM && std::fabs(pitch - c.tone) > SL_FM_TONE_HZ && std::fabs(2 * pitch - c.tone) > SL_FM_TONE_HZ) {
+        why = "not FM";
         return done();
     }
     // the variant: the clearest whose span keeps within half a dot
@@ -626,7 +697,8 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     }
     const double p_ref = median_of(devs);
     // a mark is the word's own: a dot or a dash long, at its pitch (the
-    // prototype's gap fit and mark-level test changed no outcome: removed)
+    // prototype's mark-level test changed no outcome: removed); in the walk
+    // the gap after it must fit too
     auto own_mark = [&](int i) {
         props(i);
         const int a = mk[static_cast<size_t>(i)].first, e = mk[static_cast<size_t>(i)].second;
@@ -640,6 +712,13 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     int last = -1;
     for (int i = 0; i < static_cast<int>(mk.size()); i++)
         if (mk[static_cast<size_t>(i)].first < a1 + 1) last = i;
+    // a mark whose first tick follows a tick with no carrier started with
+    // the carrier (its run trimmed by the gate, or keyed at carrier-up): it
+    // has no length of its own
+    auto touches_rise = [&](int i) {
+        const int a = mk[static_cast<size_t>(i)].first;
+        return a > 0 && gated[static_cast<size_t>(a - 1)] != 0;
+    };
     int first = last;
     bool seen = false;
     while (first > 0) {
@@ -651,11 +730,20 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
             seen = true;
             break;
         }
-        bool gap_down = prev.first > 0 && gated[static_cast<size_t>(prev.first - 1)];
-        for (int k = prev.first; k < cur.first && !gap_down; k++) gap_down = gated[static_cast<size_t>(k)];
+        // carrier-down between the two: the word starts at cur - seen if cur
+        // has its own length (it does not touch the carrier's rise)
+        bool gap_down = false;
+        for (int k = prev.second; k < cur.first && !gap_down; k++) gap_down = gated[static_cast<size_t>(k)];
         if (gap_down) {
             stop = "carrier";
-            seen = true;
+            seen = !touches_rise(first);
+            break;
+        }
+        if (touches_rise(first - 1)) {
+            // prev starts at the carrier's rise: its length (dot or dash) is
+            // not its own - the start is not seen (10 WPM keyed from
+            // carrier-up: "K1ABC" -> "A1ABC", the K's dash cut to a dot)
+            stop = "carrier touch";
             break;
         }
         if (prev.first == 0) {
@@ -663,7 +751,13 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
             stop = "samples start";
             break;
         }
-        if (!own_mark(first - 1)) {
+        const bool fit_g = std::fabs(g - 1) <= SL_INTRA_TOL || std::fabs(g - 3) <= SL_CHAR_TOL;
+        const bool own_prev = own_mark(first - 1) && fit_g;
+        if (fdebug() && std::getenv("MORSE_SLDEBUG"))
+            std::fprintf(stderr, "  SL walk mark %.3f..%.3f s (%.2f dots) gap %.2f dots, pitch %+.1f Hz (word %+.1f): %s\n",
+                         (kw0 + prev.first) * TICK_S, (kw0 + prev.second) * TICK_S, (prev.second - prev.first - b) / u, g,
+                         m_dev[static_cast<size_t>(first - 1)], p_ref, own_prev ? "own" : "not own");
+        if (!own_prev) {
             stop = "not own";
             seen = true;
             break;
@@ -679,22 +773,13 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
         for (int k = 0; k < a && !down; k++) down = gated[static_cast<size_t>(k)];
         if (down) {
             stop = "carrier";
-            seen = true;
+            seen = !touches_rise(0);
         } else if ((a + b) / u >= SL_WCUT) {
             stop = "word gap";
             seen = true;
         } else {
             stop = "reach";
         }
-    }
-    // its end: a word gap of quiet (carrier up) or carrier-down after its
-    // last mark, in what the stream had seen when it gave the word
-    bool end_seen = false;
-    {
-        const int e = mk[static_cast<size_t>(last)].second;
-        int k = e;
-        while (k < nt && !gated[static_cast<size_t>(k)] && !(lv[static_cast<size_t>(k)] > thr)) k++;
-        end_seen = (k < nt && gated[static_cast<size_t>(k)]) || (k - e + b) / u >= SL_END_U;
     }
     // its letters
     std::vector<std::string> letters;
@@ -719,7 +804,6 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     }
     hist_s = static_cast<double>(k1 - mk[static_cast<size_t>(first)].first - kw0) * TICK_S + SL_AFTER_U * u0 * TICK_S;
     r.start = seen;
-    r.end = end_seen;
     if (letters == Dl) {
         r.sl = 1;
         why = "same";
@@ -759,8 +843,13 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     return done();
 }
 
-static bool sl_dup_test() {
-    static const bool b = std::getenv("MORSE_SLDUP") != nullptr;
+// MORSE_SLDUP=1: every word the second look read anew reported twice;
+// MORSE_SLDUP=cut: the copy marked cut (decoder.cpp's cut branch)
+static int sl_dup_test() {
+    static const int b = [] {
+        const char* e = std::getenv("MORSE_SLDUP");
+        return !e ? 0 : std::strcmp(e, "cut") == 0 ? 2 : 1;
+    }();
     return b;
 }
 
@@ -769,33 +858,25 @@ SlRunner::~SlRunner() = default;
 
 void SlRunner::reset() {
     ch_.clear();
-    held_.clear();
     relooked_.clear();
 }
 
-// the receiver handed the input on a fixed grid (SL_GRID): the words given in
-// a grid block are looked at at its end, on the samples there are then -
-// the same whatever the input's block size -, and the block's reports handed
-// on then, at most 10 ms late (an input that ends inside a block keeps that
-// block's reports)
+// the receiver run over the host's block as it comes (as without the second
+// look: the receiver's own reading depends a little on where its input blocks
+// end - a fixed grid of its own changed what it read: CA6YX's ID read
+// "CA6YXT" in every transmission at 10 ms blocks, the build without the look
+// too); then the words it gave looked at
 void SlRunner::process(Receiver& rx, const kp::cf* x, size_t n, std::vector<ChanReport>* out) {
     relooked_.clear();
-    size_t i = 0;
-    while (i < n) {
-        const size_t at = static_cast<size_t>(rx.samples() % static_cast<int64_t>(SL_GRID));
-        const size_t take = std::min(n - i, SL_GRID - at);
-        rx.process(x + i, take, &held_);
-        i += take;
-        if (at + take < SL_GRID) break;
-        refresh(rx);
-        look(&held_, 0);
-        for (auto& r : held_) out->push_back(std::move(r));
-        held_.clear();
-    }
+    const size_t from = out->size();
+    rx.process(x, n, out);
+    refresh(rx);
+    look(out, from);
 }
 
-// every channel's history brought up to now: a channel with a tone gets one
-// (from its kept samples on), a channel gone loses its
+// every channel's history brought up to now: a new channel gets one (from
+// its kept samples on - its first, while they reach its start: the same
+// whatever the input's blocks), a channel gone loses its
 void SlRunner::refresh(const Receiver& rx) {
     views_.clear();
     for (size_t i = 0;; i++) {
@@ -804,7 +885,7 @@ void SlRunner::refresh(const Receiver& rx) {
         views_[v.chan] = v;
         auto it = ch_.find(v.chan);
         if (it != ch_.end()) it->second->sync(v);
-        else if (v.tone > 0) ch_.emplace(v.chan, std::make_unique<SecondLook>(v));
+        else ch_.emplace(v.chan, std::make_unique<SecondLook>(v));
     }
     for (auto it = ch_.begin(); it != ch_.end();) it = views_.count(it->first) ? std::next(it) : ch_.erase(it);
 }
@@ -826,19 +907,17 @@ void SlRunner::look(std::vector<ChanReport>* out, size_t from) {
                 w.unknown = 0;
                 relooked_.insert({r.chan, w.a});
             }
-            // a cut word (its first mark touched the start of what the stream
-            // could see) whose start and end the look saw is whole: named as
-            // any word (sets 1 + 3: 1,692 -> 1,699 transmissions named, no
-            // wrong ID either way, none lost)
-            if (w.cut && s.sl > 0 && s.start && s.end) w.cut = false;
         }
         // (test hook: every word the second look read anew reported twice -
         // one transmission's ID read twice must give what it gives once:
         // decoder.cpp's sighting rule)
         if (sl_dup_test())
             for (size_t j = r.ev.words.size(); j-- > 0;)
-                if (relooked(r.chan, r.ev.words[j].a))
-                    r.ev.words.insert(r.ev.words.begin() + static_cast<long>(j) + 1, r.ev.words[j]);
+                if (relooked(r.chan, r.ev.words[j].a)) {
+                    Word copy = r.ev.words[j];
+                    if (sl_dup_test() == 2) copy.cut = true;
+                    r.ev.words.insert(r.ev.words.begin() + static_cast<long>(j) + 1, copy);
+                }
     }
 }
 
