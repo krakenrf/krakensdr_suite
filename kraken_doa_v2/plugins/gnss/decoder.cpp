@@ -1569,12 +1569,14 @@ private:
         // only when a window with them stopped is still over); with the searches' steps counted the
         // Pi at a 50-60 % base kept every L1C / L1S out for 12 minutes: 9b11a460, a second signal in
         // 4 of 16 settled minutes)
+        double room_plain = 1e9;   // (the load's room alone: the CPU row and the "no CPU room" event)
         {
             const double track = std::max(0.0, gov_load_ - gov_k_ * acq * cost);
             double peak = track;
             for (const auto& w : gov_wins_) peak = std::max(peak, w.l - w.a * cost);
             const bool growing = gov_slope_ > 0 && gov_backlog_ > GOV_LAG_S;
             rx_.admit_room = growing ? 0.0 : std::max(0.0, (GOV_HIGH - peak) / (gov_k_ * cost));
+            room_plain = rx_.admit_room;
             // (and only into a calm moment: the searches running, this window and the last under
             // GOV_HIGH with them, no backlog, no newcomer's hold - not on top of a search spike)
             if (gov_scale_ <= 0 || gov_fast_ || l > GOV_HIGH || gov_l_prev_ > GOV_HIGH || gov_backlog_ > GOV_LAG_S || t < gov_sec_hold_until_)
@@ -1583,17 +1585,28 @@ private:
         }
         // a second signal admission keeps out for a minute: said once (the Pi acquired an L1C and
         // shed it in the same second 13 times in 20 minutes), again only after it was admitted
+        // (kept out in the plain sense - the load leaves no room - with a candidate: a satellite of its
+        // system tracked; not the admission's own care - the calm-moment wait, the 60 s after a
+        // newcomer went, the youth - the Pi's blind row said "second signals (L1C / L1S) waiting for CPU
+        // room" with nothing tracked, and at 40 % load in the hold after a newcomer's release)
         std::string adm_wn;
         for (gnss::Sig sg : rx_.signals()) {
             const gnss::SigDef& d = gnss::sig_def(sg);
             if (d.in_pvt || d.sys == gnss::Sys::SBAS) continue;
             const size_t i = static_cast<size_t>(gnss::sig_index(sg));
             const double c = std::max(rx_.sig_cost[i], rx_.sig_cost0[i]);
-            if ((c > 0) && c > rx_.admit_room) {
+            bool cand = false;
+            for (const auto& q : rx_.ch)
+                if (q.st != gnss::ChState::IDLE && q.def->in_pvt && q.def->sys == d.sys) cand = true;
+            if (!cand) {
+                adm_out_t_[i] = -1;
+                continue;
+            }
+            if ((c > 0) && c > room_plain) {
                 const std::string tg = d.tag;
                 if (("/ " + adm_wn + " /").find("/ " + tg + " /") == std::string::npos) adm_wn += (adm_wn.empty() ? "" : " / ") + tg;
             }
-            if (!(c > 0) || c <= rx_.admit_room) {
+            if (!(c > 0) || c <= room_plain) {
                 if (adm_in_t_[i] < 0) adm_in_t_[i] = t;
                 if (t - adm_in_t_[i] >= 60) adm_said_[i] = false;
                 adm_out_t_[i] = -1;
@@ -2501,12 +2514,11 @@ private:
         int ng = 0;
         for (bool g : grp) ng += g;
         const int need = 3 + std::max(1, ng);
-        const std::string n = fmt("%.0f", ok) +
-                              (unh.empty() ? fmt(" of %.0f satellites have an ephemeris, ", trk)
-                                           : fmt(" of %.0f satellites usable (", trk) + unh + " flagged unhealthy by " +
-                                                 (unh.find(',') == std::string::npos ? "its" : "their") + " own message), ") +
-                              fmt("%.0f needed", need) +
-                              (ng > 1 ? " (3 + a clock per system)" : "");
+        // (it goes inside the row's brackets: none of its own - "2 of 3 usable, 4 needed; R17 flagged
+        // unhealthy by its own message")
+        const std::string n = fmt("%.0f", ok) + fmt(unh.empty() ? " of %.0f satellites have an ephemeris, " : " of %.0f usable, ", trk) +
+                              fmt("%.0f needed", need) + (ng > 1 ? ": 3 + a clock per system" : "") +
+                              (unh.empty() ? std::string() : "; " + unh + " flagged unhealthy by " + (unh.find(',') == std::string::npos ? "its" : "their") + " own message");
         // (the field's "no solution (8 of 9 satellites have an ephemeris)" after input gaps: they had,
         // but the fix takes only those locked, with their time, at 28 dB-Hz or more)
         if (ok >= need && use < need) {
