@@ -1521,7 +1521,12 @@ to the other files in this folder (index: `README.md` here, or the table in
   satellites "from ONE direction", SPOOFING LIKELY), two signals of one PRN (a
   peak beside the tracked one, no cross-correlation, found again by the next
   search; not for such a jammer-born satellite), the fix
-  vs the station (`pos_tol`), below the horizon (only by a healthy, fresh
+  vs the station (`pos_tol`; `spoof_impl::pos_tolerance`: max(pos_tol, 6 x
+  HDOP x the range budget - 5 m CDMA, 50 m with GLONASS in the fix, its FDMA
+  channels' code biases through this front end measured on the roof Pi: k
+  +1 45-65 m above k 0, k -1 / -2 10-45 m below -, none beyond HDOP 10: a 4-satellite GLONASS-only fix
+  at HDOP 18-45 read SPOOFING LIKELY 650 m - 2.4 km off for 225 s; self-test
+  `spoof_position`), below the horizon (only by a healthy, fresh
   ephemeris), Doppler / RAIM (the finding skips a satellite whose channel
   is re-converging - `Channel::reconverging()`, COAST_GRACE_MS 3 s after a
   coast - and the residual rms leaves its residual out; the fix still leaves
