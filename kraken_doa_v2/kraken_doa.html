@@ -42795,7 +42795,12 @@ function bhRecLine() {
       else if (nn) parts.push(nn === 1 ? B[0].text : `${nn} archives written by a newer version of this program: kept, not read`);
     }
     if (A && A.busy) parts.push(`${A.busy === 'rotating' ? 'archiving' : 'deleting'} ${Math.round(+A.pct || 0)} %`);
-    parts.push(`${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`);
+    // (the audio's counters while it is recorded - baCount: its size, its writes an hour, the room left - beside its
+    // switch, before the bearings' figures, which then say what they are; the disk's warning before them)
+    const AC = typeof baCount === 'function' ? baCount(S) : null, aud = AC ? AC.top : [];
+    if (AC && AC.warn) parts.push(`disk: ${drMb(+S.audio.free)} free`);
+    parts.push(...aud);
+    parts.push(`${aud.length ? 'bearings ' : ''}${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`);
     if (A && A.mb && (A.files > 0 || (A.missing && +A.missing.files > 0))) {
       // (round 8: what the limit counts against it; files kept by hand, copies, other stores', unreadable ones after it)
       const [lb, rest] = bhArchTotals(A);
@@ -42807,7 +42812,9 @@ function bhRecLine() {
     const AT = drArchText(A);
     tip = (S.on ? 'Recording' : 'Not recording') + ': a row every ' + (S.interval_ms / 1000) + ' s per VFO; ' + drMb(S.bytes || 0) + ' stored of the ' + S.mb + ' MB limit' +
           (S.oldest ? '; the first row kept ' + bhTime(S.oldest, false, true) : '') +
-          (A ? '. Archives: ' + AT.held + (AT.notes.length ? ' - ' + AT.notes.map(n => n[1]).join(' ') : '') : '') + '. The gear: the recording\'s settings';
+          (A ? '. Archives: ' + AT.held + (AT.notes.length ? ' - ' + AT.notes.map(n => n[1]).join(' ') : '') : '') +
+          (AC && AC.has ? '. Audio: ' + AC.lines.filter(l => !l[0]).map(l => l[1].replace(/<[^>]*>/g, '')).join('; ') : '') +
+          (AC && AC.warn ? '. ' + AC.warn : '') + '. The gear: the recording\'s settings';
   } else if (drMode === 'legacy') {
     if (on) on.closest('label').style.display = 'none';
     h = recordingRunning ? 'Recording (Start / Stop)' : 'Not recording';
@@ -42817,7 +42824,8 @@ function bhRecLine() {
   bhHeadParts = parts.length ? parts : [h];
   const AA = drMode === 'new' && bhStatus && bhP3() && bhStatus.arch ? bhStatus.arch : null, BB = AA && !AA.err ? bhArchBad() : [];
   const loss = !!(AA && (bhArchLoss(AA.err) || BB.some(x => x.damaged && !bhArchNewer(x) && !x.missing)));
-  const wait = !loss && !!(AA && (bhArchErrWait(AA.err) || BB.some(x => !bhArchNewer(x))));
+  const AW = drMode === 'new' && typeof baCount === 'function' ? baCount(bhStatus) : null;
+  const wait = !loss && (!!(AA && (bhArchErrWait(AA.err) || BB.some(x => !bhArchNewer(x)))) || !!(AW && (AW.warn || (bhStatus.audio.on && bhStatus.audio.err))));
   if (t.classList.contains('loss') !== loss) t.classList.toggle('loss', loss);
   if (t.classList.contains('wait') !== wait) t.classList.toggle('wait', wait);
   if (t.dataset.html !== h) { t.dataset.html = h; bhHeadFit(); }
@@ -52993,6 +53001,88 @@ function baMark() {
 }
 
 // --- the recording controls (drRender) --------------------------------------------
+// The counters (2026-12-17; bearing-audio.md section 4): the audio's size of its limit, what its writes take an hour, the
+// room left and the disk's free bytes - from the status members rate / rate_s / wrote / wrote_s / last_w / free /
+// reserve / cut (a receiver without them: the size only, as before). -> null (no audio member) or {has (the receiver
+// sends the counters), top: [the top line's short parts - only while audio is recorded], lines: [[class, html]] (the
+// Recording popover's Audio row), warn (the disk's warning, plain text, or '')}
+const BA_IDLE_S = 120;   // nothing written for this long: "nothing written", never a stale rate
+function baCount(S) {
+  const A = S && S.audio;
+  if (!A) return null;
+  const mb = b => b >= 1e9 ? (b / 1e9).toFixed(b >= 1e10 ? 1 : 2) + ' GB' : b >= 1e7 ? Math.round(b / 1e6) + ' MB' : (b / 1e6).toFixed(1) + ' MB';
+  // (a duration in words: "5 h 30 min", "45 min", "2 d 4 h"; short: "5.5 h")
+  const dur = s => {
+    s = Math.max(0, Math.round(s));
+    if (s < 90) return s + ' s';
+    const m = Math.round(s / 60);
+    if (m < 60) return m + ' min';
+    if (m < 48 * 60) return Math.floor(m / 60) + ' h' + (m % 60 && m < 10 * 60 ? ' ' + (m % 60) + ' min' : '');
+    const h = Math.round(m / 60);
+    return Math.floor(h / 24) + ' d' + (h % 24 ? ' ' + (h % 24) + ' h' : '');
+  };
+  // (the top line's: "45 min", "5.5 h", "22 h", "3.2 d")
+  const durS = s => s < 5400 ? Math.max(1, Math.round(s / 60)) + ' min' : s < 36000 ? (s / 3600).toFixed(1) + ' h' : s < 172800 ? Math.round(s / 3600) + ' h' : (s / 86400).toFixed(1) + ' d';
+  const limit = (+A.mb || 0) * 1e6, used = +A.bytes || 0, room = Math.max(0, limit - used);
+  const has = Number.isFinite(+A.rate) && Number.isFinite(+A.free);
+  const now = +S.now || Date.now() / 1000;
+  const out = {has, top: [], lines: [], warn: ''};
+  if (!has) return out;
+  const rate = +A.rate, idle = +A.last_w > 0 ? Math.max(0, now - A.last_w) : Infinity;
+  // (full: the limit has deleted audio and the store is at it - it trims to 95 % and grows back to the limit)
+  const full = +A.cut > 0 && used >= 0.94 * limit;
+  const span = +A.oldest > 0 && +A.newest > A.oldest ? A.newest - A.oldest : 0;
+  const quiet = A.on && rate >= 0 && idle > BA_IDLE_S;
+  let rTxt, rTop, lTxt, lTop;
+  if (!A.on) { rTxt = 'Not recording audio: nothing written'; rTop = ''; }
+  else if (rate < 0) { rTxt = 'Writes: measuring - known after the first minute of recording'; rTop = 'measuring'; }
+  else if (quiet) { rTxt = A.last_w > 0 ? `Nothing written for ${dur(idle)} (no squelch open)` : 'Nothing written yet (no squelch open)'; rTop = 'nothing written'; }
+  else {
+    const avg = +A.wrote_s >= 600 ? +A.wrote / A.wrote_s * 3600 : NaN;
+    rTxt = `Writes <b>${mb(rate)} an hour</b> (the last ${dur(+A.rate_s || 0)}` + (Number.isFinite(avg) ? `; since the receiver started ${mb(avg)}/h, over ${dur(A.wrote_s)} of recording)` : ')');
+    rTop = `${mb(rate)}/h`;
+  }
+  if (full) {
+    lTxt = `Full: keeps the newest <b>${span ? dur(span) : '-'}</b> of audio - the oldest goes as new audio comes`;
+    lTop = span ? `full, keeps ${durS(span)}` : 'full';
+  } else if (A.on && rate > 0 && !quiet) {
+    const t = room / rate * 3600;
+    lTxt = `${mb(room)} left: <b>full in about ${dur(t)}</b> - then the oldest audio goes`;
+    lTop = `${durS(t)} left`;
+  } else {
+    lTxt = `${mb(room)} left before the limit`;
+    lTop = `${mb(room)} left`;
+  }
+  // the disk: its free bytes; a warning when it holds less than the recordings may still grow within their limits
+  // (the audio's and the bearings' room while each records, the archives' while they are on - all in the receiver's
+  // folder) beyond the reserve the receiver keeps free
+  let dTxt = '';
+  if (+A.free >= 0) {
+    const ar = S.arch && +S.arch.mb > 0 ? S.arch : null, al = ar ? (ar.limited ? +ar.limited.bytes || 0 : +ar.bytes || 0) : 0;
+    const grow = [[A.on, room, 'the audio'], [S.on, Math.max(0, (+S.mb || 0) * 1e6 - (+S.bytes || 0)), 'the bearings'],
+                  [!!ar, ar ? Math.max(0, ar.mb * 1e6 - al) : 0, 'the archives']].filter(g => g[0] && g[1] > 0);
+    const g = grow.reduce((a, x) => a + x[1], 0), usable = Math.max(0, A.free - (+A.reserve || 0));
+    dTxt = `Disk: ${mb(+A.free)} free`;
+    if (g > usable) {
+      out.warn = `The disk has ${mb(+A.free)} free, but the recordings may still grow by ${mb(g)} within their size limits (` +
+                 grow.map(x => `${x[2]} ${mb(x[1])}`).join(', ') + `; ${mb(+A.reserve || 0)} are always kept free): lower a limit or free some space - when the disk is full, recording stops`;
+    }
+  }
+  out.lines = [['', rTxt], ['', lTxt]];
+  if (dTxt) out.lines.push(['', escapeHtml(dTxt)]);
+  if (out.warn) out.lines.push(['w', icon('warn') + ' ' + escapeHtml(out.warn)]);
+  if (A.on) {
+    // (both in the limit's unit: "167/500 MB", "0.42/2.0 GB")
+    // (right after the audio switch's speaker the figure needs no word - the top line is short: at 1600 px with the DoA
+    // pane open the chip has ~150 px; "audio" only when that switch is not shown there - P7)
+    const big = limit >= 1e9, sw = $id('dr-aud-l'), bare = !!(sw && sw.style.display !== 'none' && sw.offsetParent);
+    out.top = [`${bare ? '' : 'audio '}${big ? (used / 1e9).toFixed(2) : used >= 1e7 ? Math.round(used / 1e6) : (used / 1e6).toFixed(1)}/${big ? (limit / 1e9).toFixed(1) + ' GB' : Math.round(limit / 1e6) + ' MB'}`];
+    if (A.err) out.top.unshift('audio: ' + String(A.err));
+    if (rTop) out.top.push(rTop);
+    out.top.push(lTop);
+  }
+  return out;
+}
 function baRecRender(force) {
   const A = baHas() ? bhStatus.audio : null;
   for (const id of ['dr-aud-l', 'dr-aud-box', 'dr-x-aud']) {
@@ -53025,7 +53115,10 @@ function baRecRender(force) {
   if (mb && (force || document.activeElement !== mb) && +mb.value !== +A.mb) mb.value = +A.mb;
   const ids = Array.isArray(A.rec) ? A.rec.filter(Number.isFinite) : [];
   const day = s => s > 0 ? bhTime(s, false, true) : '';
+  // (the counters: what the writes take an hour, the room left, the disk - baCount)
+  const C = baCount(bhStatus);
   const h = (A.err ? `<div class="e">${icon('warn')} ${escapeHtml(String(A.err))}</div>` : '') +
+    (C && C.has ? C.lines.map(([c, x]) => `<div${c ? ` class="${c}"` : ''}>${x}</div>`).join('') : '') +
     (A.on && ids.length ? `<div>Recording the audio of ${ids.map(v => 'D' + (v | 0)).join(', ')}</div>` : '') +
     (A.oldest > 0 ? `<div>Audio kept from ${escapeHtml(day(+A.oldest))}${A.newest > 0 ? ' to ' + escapeHtml(day(+A.newest)) : ''}</div>` : '') +
     (A.dropped > 0 ? `<div class="w" title="Audio the receiver could not write in time (a slow disk): those moments have no audio">${(+A.dropped).toLocaleString()} chunks dropped</div>` : '');
