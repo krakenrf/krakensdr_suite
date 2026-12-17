@@ -81,16 +81,50 @@ bool north_lobe(const float* spec, int n, double res_deg, double heading_deg, do
 // The peak of a lobe (deg, parabolic between bins)
 double lobe_peak_deg(const Lobe& p);
 
+// The DoA recording's row <-> a record (rdf_mapper: a data point is both; the
+// log replay rebuilds the record from the row the same way). The row's
+// spectrum is the legacy formats' (doa_logger.hpp): 360 values, dB >= 0 (the
+// minimum 0, the maximum smax), index d = d deg counter-clockwise from the
+// array's forward axis, turned with the row's heading.
+//   lobe_to_row: the lobe sampled at the 360 array angles (compass bearing
+//     heading - d, linear between bins), 10 log10 of it over its max (floor
+//     -100 dB), then row_shift. The caller rounds the heading to 0.1 deg first.
+//   row_shift: dB over the max (<= 0) + smax, smax = -(the minimum) rounded to
+//     0.01 dB: the maximum is smax exactly (a CSV prints it as it is).
+//   The row is then stored as u8 over [0, smax] (doa_spectrum_u8) and written
+//   to a CSV as u / 255 * smax at 0.01 dB. Its canonical form, the same from
+//   every format: q = the values in 0.01 dB (integers 0..m), m = smax * 100 -
+//   row_q_u8: q = round(u * m / 255) (never a tie: u * m / 255 is a multiple
+//     of 1/255 - and what the CSV prints), from the store / an SQLite file;
+//   row_q_text: q = round(100 v), from a CSV's values.
+//   row_to_lobe: linear 10^((q - m) / 1000) sampled at the 720 bins (array
+//     angle heading - k * 0.5, linear between degrees), normalised - NOT
+//     blurred (its frames were).
+constexpr double ROW_HDG_INV = 10, ROW_POS_INV = 1e6, ROW_DB_INV = 100, ROW_CONF_INV = 100;
+double row_round(double v, double inv);            // round(v * inv) / inv: the double a printed value reads back as
+void lobe_to_row(const Lobe& p, double heading_deg, double* spec360);
+void row_shift(double* db360);
+void row_q_u8(const uint8_t* u360, double smax, int* q360, int* m);
+void row_q_text(const double* v360, int* q360, int* m);
+bool row_to_lobe(const int* q360, int m, double heading_deg, Lobe* out);
+
 // One distance-gated window of frames
 struct Record {
     int64_t t_ms = 0;
     double lat = 0, lon = 0;
     float conf = 0;
-    int frames = 0;
+    int frames = 0;                        // the frames in its lobe
     Lobe p{};
+    // the recorder's gate (GateCfg::keep): every frame of the window, the
+    // lobe's frames or not; lobe = frames >= min_frames (else p is flat and
+    // t / lat / lon / conf are those of all its frames - never on a map);
+    // aux = the mean of the frames' aux values (GateCfg::aux_n)
+    int all_frames = 0;
+    bool lobe = true;
+    std::vector<double> aux;
 };
 
-// What closes a window (the user's setting, RDF_GATE: in rdf_mapper):
+// What closes a window (the user's setting, LOG_GATE: in rdf_mapper):
 //  DISTANCE - the vehicle moved the distance gate from the window's first
 //    frame (a moving platform; standing still adds nothing).
 //  TIME - period_s after the window's first frame (a fixed station). The
@@ -116,23 +150,42 @@ struct GateCfg {
     GateMode mode = GateMode::DISTANCE;
     double fixed_gate_m = 0;               // > 0: the distance gate (no clamp, no range); 0 = the rule above
     double period_s = 10;                  // time mode: a window lasts this long from its first frame
+    // The recorder's gate (rdf_mapper: the DoA recording's data points; off =
+    // the heat map's gate as it always was - the log replay's): a window is
+    // never dropped once it holds min_frames frames - a pause (max_gap_s) and
+    // max_window_s end it as a record (add, and poll in distance mode too),
+    // flush() ends it on demand. Frames may come without a lobe (no usable
+    // heading: counted for the window, not in its lobe) and, in time mode,
+    // without a position (NaN). The record's time, position and conf are the
+    // lobe's frames' means; with no lobe frame, all frames' (Record::lobe)
+    bool keep = false;
+    int aux_n = 0;                         // per-frame values averaged over all the window's frames (Record::aux)
 };
 
 class Gate {
 public:
-    explicit Gate(GateCfg c = {}) : cfg_(c) {}
+    explicit Gate(GateCfg c = {}) : cfg_(c) { reset(); }
     // a frame at (lat, lon, t); est_range_m <= 0 = unknown. True + *out when a window closed
-    bool add(int64_t t_ms, double lat, double lon, const Lobe& p, float conf, double est_range_m, Record* out);
+    bool add(int64_t t_ms, double lat, double lon, const Lobe& p, float conf, double est_range_m, Record* out) {
+        return add(t_ms, lat, lon, &p, conf, est_range_m, out);
+    }
+    // (keep: p may be nullptr - no usable heading; aux: aux_n values or nullptr = 0s)
+    bool add(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m, Record* out,
+             const double* aux = nullptr);
     // time mode: the open window closes when t_ms (frame time: the newest
     // frame time that can no longer arrive) has reached its end. True + *out
-    // when that gave a record. Distance mode: nothing
+    // when that gave a record. Distance mode: nothing - with keep, the pause /
+    // the window limit end the open window as add would (no later frame may come)
     bool poll(int64_t t_ms, Record* out);
+    // the open window ends now: true + *out when it holds min_frames frames
+    // (else it is dropped); time mode: frames up to its last one are late after it
+    bool flush(Record* out);
     // the open window is dropped (its frames go nowhere); a new configuration
     // starts with the next frame
     void reset();
     void configure(const GateCfg& c);
     const GateCfg& cfg() const { return cfg_; }
-    int frames() const { return n_; }
+    int frames() const { return n_; }     // (keep: every frame of the open window)
     double gate_m() const { return gate_m_; }
     double moved_m() const { return moved_m_; }
     // time mode: a window is open since t0 - its first frame, which is always
@@ -145,15 +198,22 @@ public:
     int far() const { return far_; }       // time mode: frames left out beyond the distance gate
 
 private:
-    bool add_time(int64_t t_ms, double lat, double lon, const Lobe& p, float conf, double est_range_m, Record* out);
+    bool add_time(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m, Record* out,
+                  const double* aux);
     bool close_time(Record* out);
     void emit(Record* out);
+    void take(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, const double* aux, bool offsets);
     double gate_for(double est_range_m) const;
     GateCfg cfg_;
-    int n_ = 0;
+    // the lobe's frames: n_l_ (with a position: np_l_), their sums; every
+    // frame: n_ (with a position: np_), their sums (keep: the fallback)
+    int n_ = 0, n_l_ = 0, np_ = 0, np_l_ = 0;
+    bool has0_ = false;                    // lat0_ / lon0_ set (the window's first frame with a position)
     double lat0_ = 0, lon0_ = 0, slat_ = 0, slon_ = 0, sconf_ = 0;
-    int64_t t0_ = 0, tlast_ = 0, tsum_ = 0;
+    double aslat_ = 0, aslon_ = 0, asconf_ = 0;
+    int64_t t0_ = 0, tlast_ = 0, tsum_ = 0, atsum_ = 0;
     std::array<double, BINS> sum_{};
+    std::vector<double> aux_;
     double gate_m_ = 0, moved_m_ = 0;
     bool open_ = false;                    // time mode
     int64_t closed_until_ = INT64_MIN;     // time mode: the end of the last window closed
