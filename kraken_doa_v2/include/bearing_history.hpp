@@ -218,6 +218,7 @@ bool status_changed();   // since the last status_message() (+ every 5 s)
 // a file in doa_recordings/ was written or finished since the last call (the
 // pages' recordings list is sent again)
 bool take_files_changed();
+void mark_files_changed();   // (another writer of doa_recordings/: a saved recording, 2026-12-18)
 
 // Per-page queries: parse cmd (BRG_HIST_Q:... / BRG_HIST_AT:...), run it on
 // the history's thread, the answer to reply() from there. false: malformed.

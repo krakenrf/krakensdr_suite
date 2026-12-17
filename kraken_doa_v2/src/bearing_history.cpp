@@ -9131,6 +9131,7 @@ void set_interval_ms(int ms) {
 int interval_ms() { return g_interval_ms.load(); }
 
 bool take_files_changed() { return g_files_changed.exchange(false); }
+void mark_files_changed() { g_files_changed = true; }
 
 bool parse_span(const std::string& s, Span* out, std::string* err) {
     // <t0>:<t1>:<track|-1|L<vfo>>:<csv|sqlite>

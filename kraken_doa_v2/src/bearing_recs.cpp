@@ -811,6 +811,7 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
         changed_locked();
     }
     bhist::poke_status();
+    bhist::mark_files_changed();   // (the pages' files list sent again: the zip is in it)
     std::cout << "Recordings: saved " << file << " (" << rows << " rows, " << parts.size() << " audio file(s), " << mb_text(static_cast<int64_t>(z.off)) << ")" << std::endl;
     sv_running = false;
 }
