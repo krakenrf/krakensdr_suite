@@ -518,6 +518,19 @@ segmented form, 3 (2026-12-16) its answers carry `avg` (the RMS level) and `pk`.
   2 s - DoA on, recording on); `rec` stays what it was, those being
   recorded now (squelch open).
 
+Recordings (2026-12-18; `brg_hist.rec` - absent from an older receiver; the
+whole contract in docs/dev/bearing-history.md "Recordings"): every moment
+belongs to one recording; `rec` = `{"v":1,"ver","n","cur":{"id","name",
+"t0" ms (0: the first - from the oldest data)},"save"?,"del"?}`. Commands
+`BRG_REC_NEW:<name>`, `BRG_REC_NAME:<id>:<name>`, `BRG_REC_DELETE:<id>` (not
+the present one; 150 s after its end), `BRG_REC_SAVE:<id>` (a zip into the
+recordings folder: bearings.sqlite, audio/*.opus, manifest.json),
+`BRG_REC_SAVE_CANCEL`; questions answered to the asking socket:
+`BRG_REC_LIST` -> `{"brg_rec":{..,"recs":[..]}}` (newest first, at most 500),
+`BRG_REC_DELQ:<id>` -> `{"brg_rec_delq":{..}}` (what a delete leaves in the
+archives). A page's own BRG_REC_ command is answered with the list and
+`"ack":{"cmd","err"}`.
+
 Route (same protections as `/bearing_history/export`: Host / Origin, the API
 token, header `X-Kraken-Export: 1`):
 `GET /bearing_audio?track=<id>&t0=<ms>&t1=<ms>` - the stored Opus packets

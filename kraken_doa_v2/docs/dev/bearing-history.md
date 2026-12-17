@@ -6462,6 +6462,102 @@ the lanes' answer and the graph's live tail, its strip plain there.
   cadence stays 5 s (accepted): with Hide silence on and off, LIVE with recording on and keyed asks 1.22 / 1.57
   questions a second in total.
 
+## Recordings (2026-12-18, bearing_recs.cpp; work order TL3_REC stage 2)
+
+The bearing history and its audio cut into **recordings** a person names, shows, saves as one file and deletes.
+
+**The model.** Every moment belongs to exactly one recording. *New recording* ends the present one and begins the
+next at the **next whole second** (a second belongs to the recording its start is in; an audio packet likewise by its
+start). What was recorded before the first press is the **first recording** (from the oldest data held; named by its
+start). There is no Stop: the Recording switch only pauses (a gap inside the present recording). Recordings never
+overlap. A deleted recording stays in the marks as a tombstone, so its neighbour's span never grows over it.
+
+**The marks file** `bearing_recordings.json` (cwd-relative; `.gitignore`d with its set-aside copies):
+`{"v":1,"store":"<the store's id>","next":N,"pending":{..}?,"recs":[{"id","name","t0" ms,"del"?,"saved"?}]}`. Written
+as `bearing_recordings.json.tmp`, fflush + fsync, `fs_replace`, `fs_fsync_dir(".")` - **before** the command is
+acknowledged, so a mark the page was told about survives a crash. A file of another store (its id differs) is set
+aside as `bearing_recordings.<id>.json`; one that does not parse as `bearing_recordings.json.bad` (both start one
+recording again). `BRG_HIST_DELETE:-1` leaves one present recording starting at the next second (saved files stay).
+A recording with nothing held any more (both limits deleted past its end - the store's or its archives' oldest
+second, the audio's oldest) leaves the list by itself; one partly held says so (`bk` bearings kept from, `ak` audio
+from).
+
+**The wire** (additive; behind the status key `brg_hist.rec` - a page offers recordings only when it is there; an
+older page ignores it; this page on an older receiver shows the old "Since" line and nothing else):
+
+- status: `"rec":{"v":1,"ver":V,"n":count,"cur":{"id","name","t0"},"save":{"id","state","file","pct","bytes","err"}?,
+  "del":{"id","state","err"}?}` - small (sent with every status, ~1.4 s). `ver` moves with every change (seeded with
+  the start time: a restart is a new version); `t0` 0 = the first recording (from the oldest data).
+- `BRG_REC_LIST` (answered to the asking page only, websocket_server.cpp): `{"brg_rec":{"ver","now","cur",
+  "oldest_b","oldest_a","recs":[newest first, at most 500: {"id","name","t0","start","t1" (null: the present one),
+  "present"?,"del_at" (ms: when it may be deleted),"bk"?,"ak"?,"saved"?,"deleting"?,"saving"?}],"more":n}}`. The
+  page asks when `ver` moves while the Recording popover is open.
+- `BRG_REC_NEW:<name>` (or bare), `BRG_REC_NAME:<id>:<name>`, `BRG_REC_DELETE:<id>`, `BRG_REC_SAVE:<id>`,
+  `BRG_REC_SAVE_CANCEL`: through `ControlHandler::apply_command` (the page, the assistant - refused in Read only by
+  its control tools, a script); `is_query_command` (not echoed, not persisted). A page's own command is answered
+  on its socket with the list and `"ack":{"cmd","err"}` (the instant acknowledgement with the new list).
+- `BRG_REC_DELQ:<id>` (to the asking page): `{"brg_rec_delq":{"id","ok","keep_rows_s","keep_mins_s","arch_s",
+  "saved"?}}` - what a delete leaves in the archives (the confirm's words).
+- Names: at most 60 characters, control characters (C0, DEL, C1) and broken UTF-8 dropped, spaces at the ends
+  trimmed; the page shows them escaped. Empty = named by its start (the page prints it in its own time format).
+- Refused in a debug playback: New and Delete. Delete refuses the present recording ("start a new recording
+  first"), one being saved, a second delete while one runs, and a recording that ended less than `SETTLE_S` = 150 s
+  ago (its last minute closes 62 s after the minute, its ID pieces 90 s after theirs, its audio's `final` follows -
+  a delete before that would race the rows still being written; the list's `del_at` says when, the page's button is
+  disabled with the time left). This is an addition to the order's rules.
+
+**Delete** (one write path, `bhist::delete_span` on the archive thread, never during a rotation):
+1. The marks get `pending` (persisted) first - a delete cut off by a crash is done again at the next start (each
+   part is idempotent: deleting a span twice deletes nothing more).
+2. The store, on the worker, one transaction: `secs` / `recs` of the span; `mins` wholly inside; a minute across an
+   edge **made again** from the seconds it keeps (its histogram from their lobes x confidence x frames - an
+   approximation: the per-frame weights are not stored per second; the other bearing frames' histograms and counts
+   scaled by the frames kept); an ID piece across an edge keeps the points outside (`dec_head` / `dec_pts` /
+   `summarize` / `enc_*`), one wholly inside goes; the IDs directory counts the points gone off and moves an edge
+   inside the span to the nearest point the store keeps (an entry left with none goes); the lanes' runs are cut at
+   the edges (a run across both: two rows, the part after keeps the id an open run writes under); a track with no row
+   left leaves the earlier frequencies' list. Then `PRAGMA incremental_vacuum` and the stats (used bytes fall).
+3. The audio, on its store's thread, one transaction (`Writer::delete_span`): chunks wholly inside go; a chunk across
+   the start keeps its packets before it (its `t_end` moves), one across the end its packets from it (a run start),
+   one across both becomes two rows. The envelope's triggers mark the minutes dirty (made again).
+4. The archives: `File::drop_span` removes the **whole blocks** inside the span (rows, minutes, ID pieces) and fixes
+   the segments' counts / spans as `drop_tracks` does; a block across an edge stays whole - so archived rows of the
+   recording up to a block (an hour of seconds per track) stay at its edges, and the **minutes' blocks hold a day**:
+   an archived recording's per-minute overview stays unless the day is wholly inside it. The confirm says both
+   (`span_edges`) and that a saved zip is NOT deleted with it (it is the user's file in the files list).
+
+**Save as one file** (`BRG_REC_SAVE:<id>` - a job like the export's: one at a time with it, both refuse the other):
+`doa_recordings/recording_<id>_<start UTC yyyymmdd-hhmmss>.zip` (the export's name rules; never a name or path from
+the page; `_2`.. when taken). Written as `<name>.brec.tmp`, fsync, `fs_replace`; a stale `.brec.tmp` / `bhr-*.tmp` is
+removed at the start; the files' list hides `.tmp` - never a half file listed. Contents:
+- `bearings.sqlite` - the DoA log of the span (the export's stream job, `Span::whole`: no replay cap), deflate level 1
+  (raw deflate, zlib - already linked). An empty span: an empty DoA log of the same schema.
+- `audio/bearing_audio_<MHz>_<UTC>.opus` - one Ogg Opus per track (frequency) and at most `OGG_PART_MS` = 6 h of the
+  span each, built by the Ogg builder (`ogg_open` / `ogg_next`, `Fetch::by_start`: a chunk goes by its start, so two
+  files never share one), stored.
+- `manifest.json` - format, name, id, t0 / t1, held_from, saved, the bearings' rows, the decimators (vfo, freq), and
+  per Ogg its track, frequency, audio_ms, bytes and its runs `[utc ms of a run's first packet, its granule at 48 kHz]`
+  (a run starts after a pause). No token, no settings, nothing secret.
+- zip64 where a size or offset needs it (an entry from ~4 GiB - 64 MiB, an offset past 4 GiB, the directory);
+  `KRAKEN_REC_ZIP64=1` (a test switch, read at each save) writes every zip64 field at any size.
+The thread is niced (Linux: `setpriority` on its own thread id, nice 10; the archive thread is NOT niced - the order
+assumed it was; elsewhere it runs at normal priority). Progress, Cancel and the result in `rec.save`. Free space:
+the audio's planned bytes + the reserve (100 MB) before the bearings are read, then + the bearings' file, else
+"not enough free disk space: N MB missing" (the command itself refuses only when even the reserve is missing - the
+sizes are known after planning, a second or two into the job). The present recording can be saved: up to the
+second the command arrives.
+
+**Open again**: the page's *Open a recording file* (and a drop) takes a `.zip`: its central directory (zip64 too) read
+with `File.slice`, `bearings.sqlite` inflated with `DecompressionStream('deflate-raw')` and opened as a `.sqlite` is
+(silent); one line under the timeline (30 s) says how much audio the zip holds and where (`audio/`). Playing it in
+step with the file's clock is stage 3.
+
+**The page** (Recording popover - the gear): the old "Since" row becomes *Recording <name> since <start>* with **New
+recording** beside it; under it the list (newest first, the present one on top, scrolls at 230 px): each row its
+name, its span, what is kept, a saved file, and *Show* (the timeline on its span in PAST, the playhead at its start;
+the present one: its start to now), *Rename*, *Save as one file* (Cancel while it runs), *Delete* (disabled for the
+present one - "start a new recording first" - and until `del_at`). Words: "recording", never store / span / mark.
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite

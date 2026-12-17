@@ -1677,11 +1677,25 @@ status:
   audio stands before it) and the rest as before; the disk's warning first as
   "disk: 300.0 MB free", an audio `err` as "audio error", and the chip in the
   caution colour (`.wait`) while either holds; the chip's tip carries the full
-  sentences (and the error's words). The fit is unchanged: at 1600 x 900 with
-  the DoA pane beside the window the chip has room for two parts ("7.1/500 MB
-  · 22 MB/h" - where it held "0.7/500 MB · every 1 s" before), at 1920 for all
-  three and the bearings' figure, at 1366 and less for none (as before: the
-  popover has them). On a phone the chip is not shown (as before).
+  sentences (and the error's words). The fit (stage 2, 2026-12-18, A1:
+  `bhHeadPlan`, `bhHeadFit`'s ladder): the bearings' figure and "every 1 s"
+  give way first; then the button labels (View's word - `.noview`; the word
+  "Recording" - `.noword`; the dot and the switch stay) before any audio
+  figure; then the audio's shorter forms, each tried with the labels there
+  and gone: "7/500 MB · 22 MB/h · 22 h left" -> "7/500 MB · 22 h left" ->
+  "7 MB · 22 h"; size and time left go last. Measured (t_topline, load ~27):
+  1920 every part; 1600 with the DoA pane open, docked and maximised, all
+  three ("1.1/500 MB · 20 MB/h · 25 h left", Export's word gone); 1366 with
+  the pane open "7.1/500 MB · 22 h left" (labels gone), closed every part;
+  at the limit "482 MB · full", the disk's warning "disk: 300 MB free".
+  1100 with the pane open: the chip empty and #bh-morebtn / #bh-maxbtn
+  overlap by 24 px - 92694077's page overlaps there too (#bh-viewbtn /
+  #bh-maxbtn 24 px, #bh-morebtn / .info-close 20 px): not this change's,
+  left; 390: the chip is not shown (CSS), the more button and the close
+  overlap by 14 px in both pages. Pictures: um/shots/a2_*, o92_*.
+- `armed` (A2): the popover's line says both - "Records the audio of D0, D1,
+  D2 while their squelch is open - open now: D1" (or "- none open now");
+  an older receiver: the old line.
 - An older receiver (no `rate` / `free`): the size only, as before.
 
 What the rate counts: the store's pages each commit takes (`used_bytes()`
