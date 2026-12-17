@@ -30,6 +30,7 @@
 #include "array_cal.hpp"
 #include "voice2text.hpp"
 #include "bearing_history.hpp"
+#include "bearing_recs.hpp"
 #include "bearing_audio.hpp"
 #include "networking/data_receiver.hpp"
 #include "networking/web_mapper.hpp"
@@ -345,6 +346,8 @@ static bool is_query_command(string_view msg) {
            // BRG_HIST_SEL: (a command of the first bearing-history pages) is ignored
            msg.starts_with("BRG_HIST_SEL:") || msg.starts_with("BRG_HIST_DELETE:") ||
            msg.starts_with("BRG_HIST_EXPORT") ||
+           // recordings: answered by the status' rec member / the asking page's list
+           msg.starts_with("BRG_REC_") ||
            // bearing audio: the deletion answers with the status (not persisted, not echoed)
            msg == "BRG_AUD_DELETE" || msg.starts_with("BRG_AUD_Q:") || msg.starts_with("BRG_AUD_ENV:") ||
            // the archives' list / deletion / export: {"brg_arch":..} and the status' arch.last
@@ -2609,11 +2612,38 @@ void ControlHandler::handle_message_impl(string_view message) {
             string err;
             if (!bhist::delete_track(tr, &err)) throw CommandRejected(err);
         } else {
-            bhist::delete_history(std::stoi(a));
+            const int v = std::stoi(a);
+            bhist::delete_history(v);
+            if (v < 0) brec::all_deleted();   // (every recording's data: one present recording from now)
         }
     }
     else if (message == "GET_BRG_HIST") {
         broadcast(bhist::status_message());
+    }
+    // Recordings (bearing_recs.hpp, docs/dev/bearing-history.md "Recordings"): a new one (the present one ends), a
+    // name, a delete (not the present one; the store, the audio, the archives' whole blocks), a save as one zip.
+    // Not persisted, not echoed: the answer is the status' rec member (and a page's own list, websocket_server.cpp)
+    else if (message.starts_with("BRG_REC_NEW:") || message == "BRG_REC_NEW") {
+        const string why = brec::cmd_new(message.size() > 12 ? string(message.substr(12)) : string());
+        if (!why.empty()) throw CommandRejected(why);
+    }
+    else if (message.starts_with("BRG_REC_NAME:")) {
+        const string why = brec::cmd_name(string(message.substr(13)));
+        if (!why.empty()) throw CommandRejected(why);
+    }
+    else if (message.starts_with("BRG_REC_DELETE:")) {
+        const string why = brec::cmd_delete(string(message.substr(15)));
+        if (!why.empty()) throw CommandRejected(why);
+    }
+    else if (message.starts_with("BRG_REC_SAVE:")) {
+        const string why = brec::cmd_save(string(message.substr(13)));
+        if (!why.empty()) throw CommandRejected(why);
+    }
+    else if (message == "BRG_REC_SAVE_CANCEL") {
+        brec::cmd_save_cancel();
+    }
+    else if (message == "BRG_REC_LIST" || message.starts_with("BRG_REC_DELQ:")) {
+        // (a page's own question, answered on its socket - websocket_server.cpp; from elsewhere: nothing)
     }
     // Bearing audio (bearing_audio.hpp): recording the VFOs' audio with the
     // bearing history (persisted, off by default), its size limit (persisted),
@@ -3415,10 +3445,11 @@ void ControlHandler::handle_websocket_message(string_view message) {
 // dispatch on another thread (a rule break, but) can't see the loop's flag.
 static thread_local bool g_from_page = false;
 
-void ControlHandler::handle_page_message(string_view message) {
+string ControlHandler::handle_page_message(string_view message) {
     g_from_page = true;
-    apply_command(message);
+    string why = apply_command(message);
     g_from_page = false;
+    return why;
 }
 
 string ControlHandler::apply_command(string_view message) {

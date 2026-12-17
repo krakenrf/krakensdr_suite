@@ -17,6 +17,7 @@
 #include "rdf_mapper.hpp"
 #include "bearing_history.hpp"
 #include "bearing_audio.hpp"
+#include "bearing_recs.hpp"
 #include "array_cal.hpp"
 #include "voice2text.hpp"
 #include "scanner_manager.hpp"
@@ -1687,6 +1688,23 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             // ... and how loud it was (BRG_AUD_ENV:<req>:<track | L<vfo>>:<t0 ms>:<t1 ms>:<cols>)
             if (message.starts_with("BRG_AUD_ENV:")) {
                 bh_audio_env(ws, message);
+                return;
+            }
+
+            // Recordings (bearing_recs.hpp): the list and a delete's preview answered to the asking page; its own
+            // command answered with the list and what became of the command (the status tells every page)
+            if (message == "BRG_REC_LIST") {
+                ws->send(brec::list_json(), uWS::TEXT);
+                return;
+            }
+            if (message.starts_with("BRG_REC_DELQ:")) {
+                ws->send(brec::delq_json(string(message.substr(13))), uWS::TEXT);
+                return;
+            }
+            if (message.starts_with("BRG_REC_")) {
+                const string why = ControlHandler::handle_page_message(message);
+                const size_t c = message.find(':');
+                ws->send(brec::list_json(string(message.substr(0, c)), why, true), uWS::TEXT);
                 return;
             }
 

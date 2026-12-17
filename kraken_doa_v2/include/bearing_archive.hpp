@@ -318,6 +318,12 @@ public:
     void set_skip(const std::set<int64_t>& s) { skip_ = s; }
     // drop every block of these tracks (Delete a frequency's history); true: something was removed
     bool drop_tracks(const std::vector<int64_t>& tracks, std::string* err);
+    // (recordings, 2026-12-18) drop the blocks wholly inside the seconds [lo, hi) - a recording deleted: whole blocks
+    // only (a block across an edge stays whole); its ID blocks too. true: something was removed. *n: blocks removed
+    bool drop_span(int64_t lo, int64_t hi, int64_t* n, std::string* err);
+    // the seconds of [lo, hi) that blocks across its edges keep (what drop_span leaves): per table the union of the
+    // overlaps, in seconds (secs / recs; the minutes' blocks hold a day each: their overlap apart)
+    bool span_edges(int64_t lo, int64_t hi, int64_t* keep_rows_s, int64_t* keep_mins_s);
     int64_t segments();   // -1: could not be read
     int last_rc() const { return rc_; }   // the last failure's kind (permanent_rc); 0: none / the row was not there
 

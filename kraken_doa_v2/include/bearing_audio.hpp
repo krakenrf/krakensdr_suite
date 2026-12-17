@@ -67,6 +67,9 @@ bool delete_all();
 // track in `kept` (the tracks that existed then and stay); job_ms: when the
 // deletion ran (a deleted track's id may be used again after it)
 void delete_tracks(int vfo, const std::vector<int64_t>& tracks, const std::vector<int64_t>& kept, int64_t cut_ms, int64_t job_ms);
+// (recordings, 2026-12-18) a recording deleted: the audio of [a_ms, b_ms) of every track, on the store's thread (one
+// transaction); done(ok) there. false: not now (a playback's sandbox, not running) - done not called
+bool delete_span(int64_t a_ms, int64_t b_ms, std::function<void(bool)> done);
 // the settings replay is done (the contract's gate; before it nothing is recorded).
 // After a debug playback it also ends the sandbox (section 7: from the playback's
 // start until this call the store is not touched)
@@ -163,6 +166,7 @@ std::string env_refused(const EnvAsk& a, const std::string& why);
 struct Fetch {
     int64_t track = 0, t0 = 0, t1 = 0;
     bool ogg = false;
+    bool by_start = false;   // (recordings, 2026-12-18) only the chunks starting in [t0, t1) - one across t0 is the span's before
 };
 bool parse_fetch(const std::string& track, const std::string& t0, const std::string& t1, const std::string& fmt, Fetch* f,
                  std::string* err);
@@ -183,5 +187,9 @@ using OggStart = std::function<void(int code, std::string msg, std::string filen
 bool ogg_open(const Fetch& f, OggStart start);
 bool ogg_next(const std::shared_ptr<OggStream>& s, std::function<void(std::string piece, bool ok)> piece);
 void ogg_cancel(const std::shared_ptr<OggStream>& s);   // (the client went away)
+// (recordings, 2026-12-18) a planned file's runs: [utc ms of the run's first packet, its granule] - a new run where a
+// chunk does not follow the last one's end (a pause); *audio_ms: the audio it holds. Read after start() gave the stream
+std::vector<std::pair<int64_t, int64_t>> ogg_runs(const std::shared_ptr<OggStream>& s, int64_t* audio_ms);
+int64_t oldest_s();   // the oldest second of audio stored (0: none)
 
 }  // namespace baud

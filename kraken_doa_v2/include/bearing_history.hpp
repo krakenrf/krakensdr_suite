@@ -200,6 +200,19 @@ void delete_history(int vfo);
 // forget one track's history (BRG_HIST_DELETE:T<track> - an earlier frequency's, or any); false + *err: no such track
 bool delete_track(int64_t track, std::string* err);
 // {"brg_hist":{on, mb, bytes, ..., vfos:[...], export:{...}}} - see the doc
+// (recordings, bearing_recs.hpp, 2026-12-18) delete the seconds [a, b) of every track: the store (one transaction, on
+// the worker), the audio (baud::delete_span), then the archives' blocks wholly inside (whole blocks only) - on the
+// archive thread, in that order. done(ok, why, archive blocks removed) there. false: not now (not running, a playback)
+using SpanDone = std::function<void(bool ok, const std::string& why, int64_t arch_blocks)>;
+bool delete_span(int64_t a, int64_t b, SpanDone done);
+// what of [a, b) the archives keep after delete_span: seconds of rows in blocks across its edges, seconds of the
+// minutes' blocks (a day each) across them, and the seconds of the span the archive files cover. false: a file
+// could not be read
+bool span_edges(int64_t a, int64_t b, int64_t* keep_rows_s, int64_t* keep_mins_s, int64_t* arch_rows_s);
+void poke_status();                                      // the status sent again soon (another module's part changed)
+std::vector<std::pair<int64_t, double>> track_freqs();   // every track: id, frequency (Hz)
+int64_t oldest_s();                                      // the oldest second held: the store's or this store's archives' (0: none)
+bool export_running();                                   // a file export (BRG_HIST_EXPORT) runs
 std::string status_message();
 bool status_changed();   // since the last status_message() (+ every 5 s)
 // a file in doa_recordings/ was written or finished since the last call (the
@@ -231,6 +244,7 @@ struct Span {
     std::string arch;                      // only this archive file's rows, or a day's ("<day>@<store>": every part, rows once in
                                            // recording order) ("" = the store and this store's archives)
     std::vector<std::pair<int64_t, int64_t>> spans;   // only rows inside these [a, b) ms (empty: all of [t0, t1))
+    bool whole = false;                    // (a recording saved, bearing_recs.hpp) a stream without STREAM_MAX_ROWS
 };
 // parse "<a>-<b>,<a>-<b>" (epoch s, decimals allowed; <= 64) into sp->spans; false + *err
 bool parse_spans(const std::string& s, Span* sp, std::string* err);

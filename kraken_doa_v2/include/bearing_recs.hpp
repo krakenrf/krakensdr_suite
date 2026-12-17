@@ -1,0 +1,42 @@
+#pragma once
+// Recordings (2026-12-18, docs/dev/bearing-history.md "Recordings"): the bearing history and its audio cut into
+// named recordings by marks. Every moment belongs to exactly one recording: "New recording" ends the present one
+// and begins the next at the next whole second; what came before the first mark is the first recording (from the
+// oldest data held). There is no stop: the Recording switch only pauses (a gap in the present recording).
+// The marks live in bearing_recordings.json (cwd-relative, tied to the store's id, written durably before a
+// command is acknowledged). A recording can be shown (the page), renamed, saved as one zip file (bearings.sqlite,
+// audio/*.opus, manifest.json - a job like the export's) and deleted (not the present one: the store and the audio
+// exactly, the archives by whole blocks).
+#include <cstdint>
+#include <string>
+
+namespace brec {
+
+constexpr int NAME_MAX_CHARS = 60;      // a recording's name at most (UTF-8 characters; control characters dropped)
+constexpr int LIST_MAX = 500;           // the list answers the newest this many
+constexpr int64_t SETTLE_S = 150;       // a recording can be deleted this long after it ended (its open minutes, ID
+                                        // pieces and audio all written)
+constexpr int64_t OGG_PART_MS = 6LL * 3600 * 1000;   // a saved recording's Ogg files hold at most this span each
+
+void start();   // after bhist::start / baud::start: stale save files removed; the marks read once the store is open
+void stop();    // a save running is cancelled (its temporary file removed)
+
+// the status' member: ,"rec":{"v":1,"ver":..,"n":..,"cur":{"id":..,"name":"..","t0":ms},"save":{..}} - "" before the
+// marks are known (an older page ignores it; the page offers recordings only when it is there)
+std::string status_member();
+// {"brg_rec":{"ver":..,"cur":id,"now":ms,"recs":[...newest first, at most LIST_MAX],"more":n}} (+ "ack" when given)
+std::string list_json(const std::string& ack_cmd = "", const std::string& ack_err = "", bool ack = false);
+// {"brg_rec_delq":{"id":..,"ok":..,"keep_rows_s":..,"keep_mins_s":..,"arch_s":..,"saved":"<file>"}} - what a delete
+// of that recording leaves in the archives (whole blocks only)
+std::string delq_json(const std::string& arg);
+
+// the commands (control_handler.cpp): "" done, else why not
+std::string cmd_new(const std::string& name);          // BRG_REC_NEW:<name>   (empty: named by its start)
+std::string cmd_name(const std::string& arg);          // BRG_REC_NAME:<id>:<name>
+std::string cmd_delete(const std::string& arg);        // BRG_REC_DELETE:<id>
+std::string cmd_save(const std::string& arg);          // BRG_REC_SAVE:<id>
+void cmd_save_cancel();                                // BRG_REC_SAVE_CANCEL
+void all_deleted();                                    // BRG_HIST_DELETE:-1 - one present recording from now
+bool saving();                                         // a save job runs (the export waits for it, and it for the export)
+
+}  // namespace brec

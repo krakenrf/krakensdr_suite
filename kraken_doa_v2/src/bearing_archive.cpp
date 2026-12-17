@@ -1506,6 +1506,90 @@ bool File::drop_tracks(const std::vector<int64_t>& trs, std::string* err) {
     return true;
 }
 
+// a block of table tbl inside [lo, hi) seconds: secs / ID pieces by their seconds (a piece's minute: t1 + 59), recs by ms,
+// minutes by their minute (t1 + 59)
+static std::string span_inside(int64_t lo, int64_t hi) {
+    const std::string l = std::to_string(lo), h = std::to_string(hi), lm = std::to_string(lo * 1000), hm = std::to_string(hi * 1000);
+    return "((tbl = 1 AND t0 >= " + l + " AND t1 < " + h + ") OR (tbl = 2 AND t0 >= " + lm + " AND t1 < " + hm + ") OR (tbl = 3 AND t0 >= " + l +
+           " AND t1 + 59 < " + h + "))";
+}
+bool File::drop_span(int64_t lo, int64_t hi, int64_t* nout, std::string* err) {
+    if (nout) *nout = 0;
+    if (!db_ || hi <= lo) return false;
+    const bool ids = has_ids();
+    const std::string in = span_inside(lo, hi);
+    const std::string idin = "(t0 >= " + std::to_string(lo) + " AND t1 + 59 < " + std::to_string(hi) + ")";
+    int64_t n = 0;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_, ("SELECT (SELECT COUNT(*) FROM blocks WHERE " + in + ")" + (ids ? " + (SELECT COUNT(*) FROM idblk WHERE " + idin + ")" : std::string())).c_str(), -1,
+                           &st, nullptr) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW)
+        n = sqlite3_column_int64(st, 0);
+    if (st) sqlite3_finalize(st);
+    if (!n) return false;
+    // (the segments' counts and spans follow, as drop_tracks')
+    const std::string sql = "BEGIN IMMEDIATE; DELETE FROM blocks WHERE " + in + ";" + (ids ? "DELETE FROM idblk WHERE " + idin + ";" : std::string()) +
+                            " UPDATE segs SET recs = (SELECT IFNULL(SUM(n), 0) FROM blocks b WHERE b.seg = segs.seg AND b.tbl = 2),"
+                            " secs = (SELECT IFNULL(SUM(n), 0) FROM blocks b WHERE b.seg = segs.seg AND b.tbl = 1),"
+                            " mins = (SELECT IFNULL(SUM(n), 0) FROM blocks b WHERE b.seg = segs.seg AND b.tbl = 3)," +
+                            (ids ? std::string(" t0 = IFNULL(MIN((SELECT MIN(CASE tbl WHEN 2 THEN t0 / 1000 ELSE t0 END) FROM blocks b WHERE b.seg = segs.seg),"
+                                               " (SELECT MIN(t0) FROM idblk i WHERE i.seg = segs.seg)), IFNULL((SELECT MIN(CASE tbl WHEN 2 THEN t0 / 1000 ELSE t0 END)"
+                                               " FROM blocks b WHERE b.seg = segs.seg), IFNULL((SELECT MIN(t0) FROM idblk i WHERE i.seg = segs.seg), 0))),"
+                                               " t1 = IFNULL(MAX((SELECT MAX(CASE tbl WHEN 2 THEN t1 / 1000 ELSE t1 END) FROM blocks b WHERE b.seg = segs.seg),"
+                                               " (SELECT MAX(t1) FROM idblk i WHERE i.seg = segs.seg)), IFNULL((SELECT MAX(CASE tbl WHEN 2 THEN t1 / 1000 ELSE t1 END)"
+                                               " FROM blocks b WHERE b.seg = segs.seg), IFNULL((SELECT MAX(t1) FROM idblk i WHERE i.seg = segs.seg), 0)));")
+                                 : std::string(" t0 = IFNULL((SELECT MIN(CASE tbl WHEN 2 THEN t0 / 1000 ELSE t0 END) FROM blocks b WHERE b.seg = segs.seg), 0),"
+                                               " t1 = IFNULL((SELECT MAX(CASE tbl WHEN 2 THEN t1 / 1000 ELSE t1 END) FROM blocks b WHERE b.seg = segs.seg), 0);")) +
+                            " COMMIT;";
+    if (!exec(db_, sql.c_str(), err)) {
+        sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+        return false;
+    }
+    sqlite3_exec(db_, "PRAGMA incremental_vacuum;", nullptr, nullptr, nullptr);
+    if (nout) *nout = n;
+    return true;
+}
+bool File::span_edges(int64_t lo, int64_t hi, int64_t* keep_rows, int64_t* keep_mins) {
+    *keep_rows = 0;
+    *keep_mins = 0;
+    if (!db_ || hi <= lo) return false;
+    // the blocks across an edge, as second spans [a, b) clipped to [lo, hi); their union per kind
+    std::vector<std::pair<int64_t, int64_t>> rows, mins;
+    sqlite3_stmt* st = nullptr;
+    const std::string l = std::to_string(lo), h = std::to_string(hi);
+    const std::string sql = "SELECT tbl, CASE tbl WHEN 2 THEN t0 / 1000 ELSE t0 END, CASE tbl WHEN 2 THEN t1 / 1000 + 1 WHEN 3 THEN t1 + 60 ELSE t1 + 1 END"
+                            " FROM blocks WHERE NOT " + span_inside(lo, hi) + " AND (CASE tbl WHEN 2 THEN t1 / 1000 + 1 WHEN 3 THEN t1 + 60 ELSE t1 + 1 END) > " + l +
+                            " AND (CASE tbl WHEN 2 THEN t0 / 1000 ELSE t0 END) < " + h;
+    if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) {
+        if (st) sqlite3_finalize(st);
+        return false;
+    }
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        const int tbl = sqlite3_column_int(st, 0);
+        const int64_t a = std::max<int64_t>(lo, sqlite3_column_int64(st, 1)), b = std::min<int64_t>(hi, sqlite3_column_int64(st, 2));
+        if (b > a) (tbl == 3 ? mins : rows).push_back({a, b});
+    }
+    sqlite3_finalize(st);
+    auto uni = [](std::vector<std::pair<int64_t, int64_t>>& v) {
+        std::sort(v.begin(), v.end());
+        int64_t s = 0, ca = INT64_MIN, cb = INT64_MIN;
+        for (auto [a, b] : v) {
+            if (a > cb) {
+                if (cb > ca) s += cb - ca;
+                ca = a;
+                cb = b;
+            } else {
+                cb = std::max(cb, b);
+            }
+        }
+        if (cb > ca) s += cb - ca;
+        return s;
+    };
+    *keep_rows = uni(rows);
+    *keep_mins = uni(mins);
+    return true;
+}
+
 // ---- the listing (cached by name, size and time) ------------------------------
 namespace {
 // the listing's state (lf_mu): the readable files by path (the cache), by name the files a reader met damage

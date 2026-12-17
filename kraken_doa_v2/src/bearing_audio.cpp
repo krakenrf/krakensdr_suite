@@ -2571,6 +2571,118 @@ struct Writer {
         st_changed();
     }
 
+    // (recordings, 2026-12-18) a recording deleted: the audio of [a, b) ms goes, of every track - a packet belongs to the
+    // recording its start is in. A chunk across a keeps its packets before a (its end moves), one across b its packets
+    // from b on (a run start then, as delete_before's), one across both becomes the two. One transaction: all or none
+    bool delete_span(int64_t a, int64_t b) {
+        ensure_open(false);
+        if (!st.db) return false;
+        commit();
+        const std::string A = std::to_string(a), B = std::to_string(b);
+        bool ok = st.exec("BEGIN IMMEDIATE") && st.exec(("DELETE FROM chunks WHERE t >= " + A + " AND t_end <= " + B + " AND t < " + B).c_str());
+        struct Across {
+            int64_t id, track, t, t_end, run, hz;
+            int n, flags;
+            std::string data, env, rms;
+        };
+        std::vector<Across> ac;
+        if (ok) {
+            sqlite3_stmt* q = nullptr;
+            // (a chunk starting in the span and ending after it; one starting before it and ending in or after it)
+            const std::string sql = "SELECT id, track, t, t_end, run, hz, n, flags, data, env, rms FROM chunks WHERE t < " + B + " AND t_end > " + A +
+                                    " AND NOT (t >= " + A + " AND t_end <= " + B + ")";
+            if (sqlite3_prepare_v2(st.db, sql.c_str(), -1, &q, nullptr) == SQLITE_OK) {
+                while (sqlite3_step(q) == SQLITE_ROW) {
+                    Across x;
+                    x.id = sqlite3_column_int64(q, 0);
+                    x.track = sqlite3_column_int64(q, 1);
+                    x.t = sqlite3_column_int64(q, 2);
+                    x.t_end = sqlite3_column_int64(q, 3);
+                    x.run = sqlite3_column_int64(q, 4);
+                    x.hz = sqlite3_column_int64(q, 5);
+                    x.n = sqlite3_column_int(q, 6);
+                    x.flags = sqlite3_column_int(q, 7);
+                    const void* d = sqlite3_column_blob(q, 8);
+                    x.data.assign(static_cast<const char*>(d), static_cast<size_t>(sqlite3_column_bytes(q, 8)));
+                    x.env = Store::col_blob(q, 9);
+                    x.rms = Store::col_blob(q, 10);
+                    ac.push_back(std::move(x));
+                }
+            } else {
+                ok = false;
+            }
+            if (q) sqlite3_finalize(q);
+        }
+        for (auto& x : ac) {
+            if (!ok) break;
+            const std::vector<size_t> at = packet_offsets(x.data, x.n);
+            const int n = static_cast<int>(at.size()) - 1;
+            if (n <= 0) continue;
+            // packets [0, ka) start before a; [kb, n) at or after b
+            const int ka = static_cast<int>(std::clamp<int64_t>((a - x.t + FRAME_MS - 1) / FRAME_MS, 0, n));
+            const int kb = static_cast<int>(std::clamp<int64_t>((b - x.t + FRAME_MS - 1) / FRAME_MS, 0, n));
+            const bool head = ka > 0, tail = kb < n;
+            if (!head && !tail) {
+                ok = st.exec(("DELETE FROM chunks WHERE id = " + std::to_string(x.id)).c_str());
+                continue;
+            }
+            if (head) {
+                // the row keeps its packets before a (its end moves to the last one's end)
+                const std::string part = x.data.substr(0, at[static_cast<size_t>(ka)]);
+                sqlite3_reset(st.upd);
+                sqlite3_bind_int64(st.upd, 1, x.t);
+                sqlite3_bind_int64(st.upd, 2, x.flags);
+                sqlite3_bind_int64(st.upd, 3, ka);
+                sqlite3_bind_blob(st.upd, 4, part.data(), static_cast<int>(part.size()), SQLITE_TRANSIENT);
+                Store::bind_env(st.upd, 5, env_slice(x.env, x.n, 0, ka));
+                Store::bind_env(st.upd, 6, env_slice(x.rms, x.n, 0, ka));
+                sqlite3_bind_int64(st.upd, 7, x.id);
+                ok = sqlite3_step(st.upd) == SQLITE_DONE &&
+                     st.exec(("UPDATE chunks SET t_end = " + std::to_string(std::min(x.t_end, x.t + static_cast<int64_t>(ka) * FRAME_MS)) + " WHERE id = " + std::to_string(x.id)).c_str());
+            }
+            if (tail && ok) {
+                const std::string rest = x.data.substr(at[static_cast<size_t>(kb)]);
+                const int64_t t2 = x.t + static_cast<int64_t>(kb) * FRAME_MS;
+                if (!head) {
+                    sqlite3_reset(st.upd);
+                    sqlite3_bind_int64(st.upd, 1, t2);
+                    sqlite3_bind_int64(st.upd, 2, x.flags | FLAG_RUN_START);
+                    sqlite3_bind_int64(st.upd, 3, n - kb);
+                    sqlite3_bind_blob(st.upd, 4, rest.data(), static_cast<int>(rest.size()), SQLITE_TRANSIENT);
+                    Store::bind_env(st.upd, 5, env_slice(x.env, x.n, kb, n));
+                    Store::bind_env(st.upd, 6, env_slice(x.rms, x.n, kb, n));
+                    sqlite3_bind_int64(st.upd, 7, x.id);
+                    ok = sqlite3_step(st.upd) == SQLITE_DONE;
+                } else {
+                    sqlite3_stmt* ins = st.ins;
+                    sqlite3_reset(ins);
+                    sqlite3_bind_int64(ins, 1, x.track);
+                    sqlite3_bind_int64(ins, 2, t2);
+                    sqlite3_bind_int64(ins, 3, x.t_end);
+                    sqlite3_bind_int64(ins, 4, x.run);
+                    sqlite3_bind_int64(ins, 5, x.flags | FLAG_RUN_START);
+                    sqlite3_bind_int64(ins, 6, n - kb);
+                    sqlite3_bind_int64(ins, 7, x.hz);
+                    sqlite3_bind_blob(ins, 8, rest.data(), static_cast<int>(rest.size()), SQLITE_TRANSIENT);
+                    Store::bind_env(ins, 9, env_slice(x.env, x.n, kb, n));
+                    Store::bind_env(ins, 10, env_slice(x.rms, x.n, kb, n));
+                    ok = sqlite3_step(ins) == SQLITE_DONE;
+                }
+            }
+        }
+        if (ok) ok = st.exec("COMMIT");
+        if (!ok) {
+            st.exec("ROLLBACK");
+            std::cerr << "Bearing audio: deleting a recording's audio failed: " << sqlite3_errmsg(st.db) << std::endl;
+        } else {
+            give_back(static_cast<int64_t>(g_mb.load() * 1e6));
+        }
+        stats(true);
+        std::lock_guard<std::mutex> lk(s_mu);
+        st_changed();
+        return ok;
+    }
+
     // `final` (section 7): the dsp thread's floor when the queue was taken, and
     // what waits here (for its track, for the commit) - every chunk below it is
     // committed, so a reader that loads it before it reads sees all of them
@@ -3078,6 +3190,7 @@ bool ogg_plan_step(sqlite3* db, OggStream& s, bool* more) {
         s.from = t;
         const int n = sqlite3_column_int(q, 2);
         if (te <= s.f.t0 || n <= 0 || n > CHUNK_PACKETS) continue;   // (as read_chunks)
+        if (s.f.by_start && t < s.f.t0) continue;                      // (a recording saved: a chunk by its start)
         if (s.audio_ms + static_cast<int64_t>(n) * FRAME_MS > OGG_MAX_MS) {
             s.audio_ms = OGG_MAX_MS + 1;   // (413)
             break;
@@ -3332,6 +3445,43 @@ bool delete_all() {
                 g_writer->delete_before("", cut);
                 std::cout << "Bearing audio: every recording deleted" << std::endl;
             });
+        });
+    }
+    st_cv.notify_one();
+    return true;
+}
+
+int64_t oldest_s() {
+    std::lock_guard<std::mutex> lk(s_mu);
+    return g_st.oldest_s;
+}
+
+std::vector<std::pair<int64_t, int64_t>> ogg_runs(const std::shared_ptr<OggStream>& s, int64_t* audio_ms) {
+    std::vector<std::pair<int64_t, int64_t>> v;
+    if (audio_ms) *audio_ms = 0;
+    if (!s) return v;
+    int64_t g = 0, end = INT64_MIN, n = 0;
+    for (const auto& k : s->keys) {
+        if (k.t != end) v.push_back({k.t, g});
+        g += static_cast<int64_t>(k.n) * 960;
+        n += k.n;
+        end = k.t + static_cast<int64_t>(k.n) * FRAME_MS;
+    }
+    if (audio_ms) *audio_ms = n * FRAME_MS;
+    return v;
+}
+
+bool delete_span(int64_t a_ms, int64_t b_ms, std::function<void(bool)> done) {
+    if (sandboxed() || !g_running.load()) return false;
+    {
+        std::lock_guard<std::mutex> lk(st_mu);
+        st_jobs.push_back([a_ms, b_ms, done](Store&) {
+            if (!g_writer) {
+                if (done) done(false);
+                return;
+            }
+            const bool ok = g_writer->delete_span(a_ms, b_ms);
+            if (done) done(ok);
         });
     }
     st_cv.notify_one();

@@ -36,6 +36,7 @@
 #include "rdf_mapper.hpp"
 #include "bearing_history.hpp"
 #include "bearing_audio.hpp"
+#include "bearing_recs.hpp"
 #include "vfo_level.hpp"
 #include "array_cal.hpp"
 #include "recorder.hpp"
@@ -418,6 +419,8 @@ int main(int argc, char* argv[]) {
     bhist::start();
     // its audio (bearing_audio.hpp): the store opens once the bearing store's id is known
     baud::start();
+    // its recordings (bearing_recs.hpp): the marks of the store's recordings, a save's leftovers removed
+    brec::start();
 
     // ✈ Array calibration from ADS-B aircraft (array_cal.json + the fit worker)
     array_cal::start();
@@ -568,6 +571,7 @@ int main(int argc, char* argv[]) {
     nfloor::save_now();
     v2t::stop();       // before the decoder log's last write
     declog::stop();
+    brec::stop();      // a recording being saved: cancelled (its temporary file removed)
     baud::stop();      // its last chunks written (before the bearing history: its tracks pair them)
     bhist::stop();     // its last rows written (frame() ignores what rdfmap still sends)
     rdfmap::stop();
