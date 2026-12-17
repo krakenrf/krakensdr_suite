@@ -1593,6 +1593,179 @@ words, the first burst:**
     7 of 8 runs and once at its second ID only (49 s, 20 packets, the kit
     decoding beside that run; round 2: 6 of 6).
 
+**The second look: an FM word's start read again (2026-12-17, round 4):**
+- Why: every wrong ID left after round 3 on the FM foxes was the ID's
+  START. The stream's levels turn valid ~3 marks into the ID and the start
+  is replayed with what it knew then, so a tune's last note at the ID's
+  pitch joins the word (EQ4BON, TF5UZN, ET7MRD), its first mark is lost
+  (V0EV, G0JO, TX8P) or read as another (3V9BB, MF0FQI, EO7DU, EM0ARX,
+  TM6TED). An offline prototype (job e4d82b8e, `proto/secondlook.py`)
+  decided a whole word's start again with the word's own values frozen and
+  cured 17 of the 19 known cases with no harm on 250 controls; this is its
+  port (`secondlook.cpp` / `.hpp`, the same tests and constants).
+- What it does, once per word of 3 letters or more read on an FM
+  transmitter (`SRC_FM`, or the tone / sideband observable on a carrier
+  whose keying the discriminator has read or that has a sub-tone - a 3 WPM
+  ID can be read on the AM tone while the discriminator is vetoed for
+  minutes); keyed carriers (A1A) and AM tones (A2A) are never looked at:
+  - The window: 40 dots + 0.3 s before the word's first mark to 4 dots
+    after its last (`SL_LOOKBACK_U`, `SL_AFTER_U`: fewer than the 5 dots the
+    stream waits before it gives a word). No carrier: the channel's power
+    per tick 6 dB under the word's own (median over its span) - noise alone
+    is >= 10 dB under it at the envelope's lowest C/N0, 50 dBHz.
+  - The pitch: of the 3 strongest discriminator lines 300 Hz apart in the
+    tone range (ONE transform over the word's span - a keyed oscillator adds
+    up coherently over all its marks, a tune's 0.4 s note does not; in
+    Welch segments a note became the clearest candidate and EQ4BON stayed),
+    the one whose levels are clearest (d', the plugin's `levels_of`). The
+    variant: the clearest whose smoothing is under half a dot. Threshold:
+    the levels' middle.
+  - The marks after the 2nd give the word's u / b again (least squares,
+    dot = u + b, dash = 3u + b, gap = u - b); each mark's pitch (its own
+    spectrum, +-300 Hz, 0.49 Hz bins).
+  - The walk back from the last mark: a gap of 5 dots or more (`SL_WCUT`)
+    ends it - start seen; so does the carrier's start, and a mark that is
+    not the word's: wrong length (dot +-0.5, dash +-1.2 dots) or more than
+    3 Hz (or a quarter of its own resolution) off the word's pitch. A walk
+    that ends for lack of history, or at its own reach (40 dots), has NOT
+    seen the start: no new reading. (The prototype's debounce, gap fit,
+    mark-level test and "unsure" stop are removed: no test caught their
+    removal, see the mutants below.)
+  - A new reading is taken only if (1) its start was seen, (2) every mark of
+    it is the word's own - the same tests on its LAST mark too (a tune note
+    after the ID), (3) the stream's letters after those holding its first 3
+    marks equal the new reading's last letters (the head is what is in
+    question, not the body). Otherwise the word stays as the stream read
+    it. A new reading replaces the word's text, code and first mark (so the
+    provisional name's packets start at the ID's real first mark).
+- The two held-out faults of the first build and their rules: KV6VTX at 3.4
+  WPM read "UTX" -> "AV6VTX": the walk ran out of history ("samples
+  start") - now no reading unless the start was seen. U0YN, 5 WPM, id,
+  tune, id: "TYNT" (the tune's last note after a replay of the ID's tail)
+  -> "U0YNT": the new reading's last mark was the tune's (18 Hz off) - now
+  every mark is tested, the last too. Both foxes read as the floor reads
+  them.
+- Cut words: a word the stream marked cut (its first mark touched the
+  start of what it could see) whose start AND end the look saw (end: 4
+  dots quiet or the carrier's end after its last mark, `SL_END_U` - the
+  stream's own word cut at book timing is 4.6 dots, so 5 never saw an
+  end) is whole and named as any word. Measured both ways on sets 1 + 3:
+  no wrong ID either way, transmissions named 1,692 (still cut) -> 1,699
+  (whole), none lost, no burst with fewer packets, packets per first
+  naming 53.0 -> 56.6.
+- A fragment already given: the stream sometimes gives the ID's first
+  letter as a word of its own ("C" 3.7 s before "V0EV": a gap it cut as a
+  word gap). That word stays as given (one letter, it names nothing); the
+  look re-reads "V0EV" as "CV0EV" from the "C"'s first mark, and the
+  provisional name's packets start there (set 1: 0 -> 33 and 0 -> 35
+  packets in that fox's 2nd and 3rd transmissions).
+- One transmission, one sighting (`decoder.cpp`): a callsign word adds to
+  the transmission's count (2 confirm) and to the name's sightings across
+  transmissions (one per word whose start is past the last one's end). A
+  word the second look read anew that overlaps the last counted word of
+  the same name on the channel - or a word overlapping a counted second-look
+  reading - is that transmission's ID read twice and counts nothing.
+  Tested with `MORSE_SLDUP=1` (every second-look reading reported twice):
+  the output must equal the run without it.
+- Outside the receiver: built into `rx.cpp` (first builds), the look's code
+  changed which of the receiver's functions the compiler inlined, and with
+  that how it contracted their floating-point sums into FMAs (the plugins'
+  flags leave GCC's contraction on): with the look switched off 4 of 300
+  foxes read otherwise than the build without it (with
+  `-ffp-contract=off` both builds agreed on those 4, and differed from
+  the default build). Now `rx.cpp` only gains `Receiver::sl_view` (read
+  only); every other function of it compiles to the same instructions
+  (`objdump`, addresses normalized). `decoder.cpp` runs the receiver
+  through `SlRunner`, which hands it the input on a fixed 10 ms grid (the
+  live host's block, counted from the input's first sample): the words
+  given in a grid block are looked at at its end and the block's reports
+  handed on then (at most 10 ms late; a file's last partial block is not
+  reported) - the receiver sees the same blocks for any input block size
+  (see Block size below). (One sample at a time, the first runner, the receiver
+  itself reads a few scenes otherwise than at the host's blocks - its
+  phase step is renormalized per call: a side word on a second carrier in
+  two pair scenes, as the build without the look does at
+  `KRAKEN_FILE_BLOCK=1`.) The history (per
+  channel with a tone, from its first tone on, seeded from the 9 s of kept
+  samples): the discriminator through the receiver's own +-5 kHz filter,
+  int16 per sample, 48 s (1.54 MB) and the power per tick (48 kB) - 1.58
+  MB per channel, 12.7 MB at the 8 channels' limit; a look's transient
+  buffers up to 16 MB (a 40 s span's transform, 2^20 points), freed after.
+- Debug: `MORSE_FDEBUG=1` prints one `SECOND` line per look (the stream's
+  text -> the new one or "-", why, where the walk stopped, pitch, history
+  used, start / end seen, ms); `MORSE_SLDEBUG=1` the pitch candidates;
+  `MORSE_NOSECOND=1` switches it off (the receiver called as before).
+- Measured (x86 dev machine, against the round-3 final code c5d6b4c7, the
+  kit's random blocks):
+  - `MORSE_NOSECOND=1`: sets 1 and 3 (300 + 300 foxes) and the quick kit
+    (516 runs) equal to c5d6b4c7 run for run in every outcome column.
+  - The 19 known wrong-ID runs (`proto/cases.tsv`): the wrong ID gone in
+    17, none worse; left: Z6BYD read Z6GYD (a mark in the word's body,
+    which the look does not decide again) and RK7SU read NK7OO (its body
+    differs from the new reading's: no reading taken) - the prototype
+    did not cure them either.
+  - Sets 1 and 3: foxes with a wrong ID at any time 6 / 7 -> 0 / 0 (at
+    the end 2 / 4 -> 0 / 0), transmissions named 825 / 820 -> 855 / 844
+    (849 / 843 with cut words left cut). Lost: three transmissions of set
+    3 (ZU0DW 30.2 WPM, NL3B 27.2 WPM, LL7OHS 4.8 WPM) - the build without
+    the look loses the same three at 10 ms blocks (`KRAKEN_FILE_BLOCK=320`)
+    and so does the runner alone (the look's step removed): the
+    receiver's own block dependence, which the grid fixes at the live
+    host's block. Two bursts with fewer packets (29 -> 15, 24 -> 20): the
+    runner alone gives the same. KV6VTX and U0YN read as the floor.
+  - The 150 foxes: no wrong ID (as the floor), named 420 -> 425, none
+    lost; packets off the carrier 41 -> 9. Two bursts with fewer packets:
+    113 -> 55 (the runner alone gives the same) and 40 -> 20 (O2CEX, its
+    carrier read on four channels in turn: the look re-reads "2CEX" as
+    O2CEX on one of them; its next burst gets 9 -> 46).
+  - The quick kit: H1 / H2 pass (seq 1 wrong ID -> 0; pairs 345 -> 347,
+    seq 37 -> 38, env 19 -> 20 transmissions; none lost); the real
+    recordings 8 of 8 paths as before; mycheck as the floor but mix_real
+    7 of 8 (floor 6). Side text in two pair scenes (a word on a second
+    carrier 1.6 kHz off): the runner alone gives it too (the receiver at
+    10 ms blocks).
+  - Live (the playback rig, 2 runs per entry): every row PASS; K1ABC's
+    first sighting 18 packets in both runs, W2XYZ 107 in both, K7QRS's
+    three IDs (243 / 244 packets), MO A2A keyed carrier.
+  - Mutants (each rule moved or removed, one build each; the 33-run set:
+    the 19 cases and 14 set-1 / set-3 foxes, KV6VTX and U0YN among them):
+    a wrong ID back - no pitch test (3), the head rule on 1 mark (6), 10
+    dots of reach (4), 1 pitch candidate (1), FM-read carriers left out
+    (1), no seed from the receiver's kept samples (5), 20 s of history (8),
+    no look (23); a reading lost - word gap 7.5 dots (LL7OHS); fewer
+    packets in a first burst (141 -> 61 and the like) - no carrier gate,
+    0 dots after the word, end at 5 dots; set 3 - no mark-length test
+    (a transmission lost), no unit refit (147 -> 67 packets); one
+    sighting per transmission - the duplicate-report hook
+    (`MORSE_SLDUP=1`) changes nothing, without the rule it changes the
+    packets of 10 runs. Not caught, and removed: the debounce, the gap fit,
+    the mark-level test, the "unsure" stop. Not caught, kept: the last
+    mark's test (the U0YN fault: none of the sets reaches it now - kept
+    because the brief asks for it), 3 letters at least, the word gap at
+    3.5 dots, the letter cut at 1.4, 10 Hz of pitch tolerance (the values
+    are not pinned; their rules are). Caught the other way (the mutant
+    names more on the 33 runs, no wrong ID): a reading at the end of
+    history (+1), no head rule (+2: Z6BYD and RK7SU right), the smoothest
+    variant always (+4), the end at 3 dots (+1) - candidates for the next
+    round, each to be measured on the sets first.
+  - Block size (`KRAKEN_FILE_BLOCK` 1 / 4093 / random): the 33 runs read
+    the same text, names and rows; a row's pitch moves 1 Hz in one or two
+    runs; packet counts and latencies move by a packet / 0.1 s - the host's
+    report timing, which differs between 1 and 4093 the same way.
+  - Cost: history 1.58 MB per channel with a tone (12.7 MB at 8
+    channels), a look's work up to ~16 MB, freed after it; peak RSS on a
+    one-carrier 3.4 WPM run 31.9 MB (c5d6b4c7: 14.9 MB). A look takes
+    31 ms on average on the x86 dev machine (124 looks), the longest 83 ms
+    (a 27 s word at 3 WPM: a 2^20-point transform; 170 ms once with the
+    machine's load at 12), all in the decoder's thread. CPU on the kit's
+    timing group, back to back with c5d6b4c7: 1.03 (least of 3, the kit's
+    H3); a second pair under a load of 13 from other jobs gave 0.80 / 1.37.
+  - Open: the kit's H4 - 17 packets off the carrier in one seq scene (the
+    runner without the look gives the same 17: the receiver at 10 ms
+    blocks); one 150-fox burst 40 -> 20 packets that the look causes
+    (O2CEX on four channels, its next burst 9 -> 46); Z6BYD / RK7SU still
+    wrong in the 19 cases.
+
 **The plugin README's results, round by round (moved here 2026-12-16; the README
 keeps the current numbers only):**
 
