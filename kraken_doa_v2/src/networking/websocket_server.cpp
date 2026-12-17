@@ -262,7 +262,7 @@ void bh_audio_env(ClientWS* ws, string_view message) {
             ws->send(msg, uWS::TEXT);
         });
     };
-    if (a.vfo >= 0) {
+    if (a.vfo >= 0 || !a.many.empty()) {   // (a lane, or several - M<lane>.<lane>..., 2026-12-17)
         if (!bhist::lane_env(a, reply, serial)) reply(baud::env_refused(a, "the bearing history is not running"));
         return;
     }

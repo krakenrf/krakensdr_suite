@@ -6460,18 +6460,23 @@ struct Worker {
     void lane_env_q(const baud::EnvAsk& a, std::function<void(std::string)> reply, uint64_t page) {
         flush();
         const int64_t now = now_ms() / 1000;
-        int64_t feed = 0;
-        if (db.db && db.lanes_ok) {
+        // the track decimator v records NOW (0: none) - its run reaches the present
+        auto feed_of = [&](int v) -> int64_t {
+            if (v < 0 || !db.db || !db.lanes_ok) return 0;
             std::lock_guard<std::mutex> lk(SH().mu);
             const bool rec = g_on.load(std::memory_order_relaxed) && !SH().sandbox;
-            auto vt = SH().vfo_track.find(a.vfo);
-            auto sn = SH().vfo_seen_ms.find(a.vfo);
+            auto vt = SH().vfo_track.find(v);
+            auto sn = SH().vfo_seen_ms.find(v);
             if (rec && vt != SH().vfo_track.end() && sn != SH().vfo_seen_ms.end() && steady_ms() - sn->second <= GONE_MS) {
                 auto it = SH().tracks.find(vt->second);
-                if (it != SH().tracks.end() && it->second.vfo == a.vfo) feed = vt->second;
+                if (it != SH().tracks.end() && it->second.vfo == v) return vt->second;
             }
-        }
-        // the pieces of [t0, t1) ms (a uniform question's, or one segment's - a segmented time axis, 2026-12-15)
+            return 0;
+        };
+        int lane = a.vfo;
+        int64_t feed = feed_of(a.vfo);
+        // the pieces of [t0, t1) ms (a uniform question's, or one segment's - a segmented time axis, 2026-12-15) of
+        // decimator `lane` (-1: the Earlier lane - its runs' decimator not known; 2026-12-17, several lanes)
         auto part = [&](int64_t t0, int64_t t1, baud::EnvPart* out) {
             const int64_t lo = floor_div(t0, 1000), hi = floor_div(t1 - 1, 1000) + 1;
             if (!db.db || !db.lanes_ok) {
@@ -6479,7 +6484,7 @@ struct Worker {
                 out->ok = false;
                 return;
             }
-            std::vector<LaneIv> runs = lane_runs(a.vfo, lo, hi);
+            std::vector<LaneIv> runs = lane_runs(lane, lo, hi);
             for (auto& r : runs)
                 if (feed && r.track == feed && r.b >= now - RUN_GAP_S && r.b <= now + 1) r.b = std::max(r.b, now + 1);
             for (const auto& [tr, iv] : lane_by_track(runs, lo, hi))
@@ -6489,6 +6494,23 @@ struct Worker {
                 out->ok = false;
             });
         };
+        if (!a.many.empty()) {
+            // (2026-12-17) several lanes in one question: each lane's parts as its own question's, one answer
+            std::vector<std::vector<baud::EnvPart>> all(a.many.size());
+            for (size_t li = 0; li < a.many.size(); li++) {
+                lane = a.many[li];
+                feed = feed_of(lane);
+                if (a.segs.empty()) {
+                    all[li].resize(1);
+                    part(a.t0, a.t1, &all[li][0]);
+                } else {
+                    all[li].resize(a.segs.size());
+                    for (size_t k = 0; k < a.segs.size(); k++) part(a.segs[k][0], a.segs[k][1], &all[li][k]);
+                }
+            }
+            if (!baud::envelope_many(a, std::move(all), reply, page)) reply(baud::env_refused(a, "the receiver keeps no audio"));
+            return;
+        }
         if (!a.segs.empty()) {
             std::vector<baud::EnvPart> parts(a.segs.size());
             for (size_t k = 0; k < a.segs.size(); k++) part(a.segs[k][0], a.segs[k][1], &parts[k]);
@@ -10446,7 +10468,7 @@ bool post_question(uint64_t page, int kind, int slot, std::function<void()> f) {
 }
 
 bool lane_env(const baud::EnvAsk& a, std::function<void(std::string)> reply, uint64_t page) {
-    if (a.vfo < 0) return false;
+    if (a.vfo < 0 && a.many.empty()) return false;   // (several lanes, 2026-12-17: decimators 0..15 and E - parse_env)
     if (a.vfo >= Q_VFOS) {   // (as the lanes' other questions: a decimator number the receiver has no slot for)
         reply(baud::env_refused(a, "no such VFO: " + a.h));
         return true;
