@@ -555,7 +555,7 @@ decoders `kraken_doa_v2/plugins/`
   packet channels <= 10 kHz in a wide VFO are decimated before the
   filter - `narrow_cov`) and rds (FM broadcast: RDS / RBDS on 57 kHz,
   RDS2 streams, the pilot and every SCA subcarrier - FM audio, FSK data,
-  DARC; Listen plays an SCA or the main programme; every antenna combined
+  DARC; Demod Digital plays an SCA or the main programme; every antenna combined
   before the FM discriminator; a DoA per station by its PI - see *📻 RDS /
   RBDS + SCA plugin* below) and gnss (was gps: GPS, Galileo, BeiDou, GLONASS,
   QZSS, SBAS, NavIC - one band per tuning at 2.4 MHz, L1 1575.42 MHz by
@@ -585,7 +585,7 @@ decoders `kraken_doa_v2/plugins/`
   `DIGITAL_OPT:id:verbose|log|pos_s|map|<plugin>.<key>:value` (plugin-declared
   options, e.g. `dmr.slot`, `p25.nac`); persisted in the VFO snapshot. See
   `kraken_doa_v2/CLAUDE.md` for the design
-- Voice: Demod "Digital" (or the panel's Listen button) on a VFO heard (🔊)
+- Voice: Demod "Digital" on a VFO (picking it makes the VFO heard 🔊)
   plays the decoded voice. P25 Phase 1 IMBE is built in (port of mbelib,
   ISC), also used for Yaesu Fusion VW; P25 Phase 2 / DMR / D-STAR / NXDN /
   Fusion DN and V/D mode 1 AMBE use a user-installed mbelib (dlopen,
@@ -1128,8 +1128,9 @@ PTYN, RadioText, RT+, eRT, Long PS, clock time, AF, TP / TA, DI, PIN, EON,
 the ODA directory, TMC / DAB / EWS groups; RDS2 streams (66.5 / 71.25 / 76
 kHz, block-synced); the pilot and every MPX subcarrier 20-99 kHz probed - SCA
 FM audio (tones told apart from FSK), FSK data with its bit rate, DARC-like,
-AM; Listen = an SCA's audio (150 us) or the main programme in mono,
-"🔊 Listening" again = back to the VFO's own WBFM (the bandwidth kept); a talker
+AM; Demod Digital = an SCA's audio (150 us) or the main programme in mono,
+WBFM again in the card's Demod list = back to the VFO's own WBFM (the
+bandwidth kept, muted again if it was); a talker
 packet "PI xxxx" per RDS group (UI kind `broadcast` 🎙). Generator
 `plugins/rds/tools/rds_gen.py`, playback `rds-two-stations`. Checked on a
 real US station's recording (pysdr.org: PI, RT, dynamic PS, a real 67 kHz

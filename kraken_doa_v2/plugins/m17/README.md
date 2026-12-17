@@ -74,6 +74,14 @@ An encrypted stream's voice state says "encrypted
 not installed (libcodec2)" (in red on the page, as the Voice codec fact
 "Codec 2: not installed (libcodec2)").
 
+The level is the transmitter's: the plugin hands on the library's decode
+at unit gain (speech encoded at -20 dBFS comes out at -19.5), and the
+receiver's voice AGC is the same for every voice mode. A radio that feeds
+Codec 2 too little microphone level sounds quiet even after the AGC: a
+user's DM32 (Lyra firmware, 2026-12-07) sent M17 ~30 dB under that in the
+speech band, half its frames at Codec 2's lowest energy step, and played
+~6 dB under its own D-STAR (docs/dev/plugin-m17.md, *A user's DM32*).
+
 ## ID separation (DoA per station)
 
 Each transmission is a talker (`host.talker`) named by its SOURCE callsign -

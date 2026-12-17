@@ -161,6 +161,7 @@ void PluginRegistry::scan() {
                     if (json_find(js, "tunes", v)) pi.tunes = v == "true";
                     if (json_find(js, "trunking", v)) pi.trunking = v == "true";
                     if (json_find(js, "gaps", v)) pi.gaps = v == "true";
+                    if (json_find(js, "presence_only", v)) pi.presence_only = v == "true";
                     if (json_find(js, "squelch_hold_s", v)) pi.squelch_hold_s = std::clamp(atof(v.c_str()), 0.0, 10.0);
                     // options: one per line, tab-separated key/label/default/choices/help
                     // [/hidden "1" - kp::Option::hidden; plugins from before have five]

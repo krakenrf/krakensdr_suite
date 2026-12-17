@@ -135,6 +135,10 @@ void DstarReceiver::reset() {
     pk_ = Peak();
     jobs_.clear();
     frame_sync_end_ = -1;
+    sync_ok_.clear();   // positions restart with the buffer
+    sync_unpaired_.clear();
+    voice_ok_.clear();
+    last_peak_ = -1;
     for (auto& m : msg_) m.clear();
     header_desc_.clear();
     my_.clear();
@@ -265,7 +269,9 @@ void DstarReceiver::correlate() {
             jobs_.push_back({0, src, 660 + 1});
         } else if (pk_.which == 1) {
             tx_sync(pk_.idx);
-            jobs_.push_back({1, src, 20 * 96});
+            data_sync_check(pk_.idx, src.center);
+            const int v = voice_check(pk_.idx);
+            jobs_.push_back({1, src, 20 * 96, v});
         } else {
             tx_end_pattern(pk_.idx);
             end_sync_end_ = pk_.idx;
@@ -281,6 +287,10 @@ void DstarReceiver::correlate() {
             }
             header_desc_.clear();
             frame_sync_end_ = -1;
+            sync_ok_.clear();   // nothing pairs across an end pattern
+            sync_unpaired_.clear();
+            last_peak_ = -1;
+            voice_ok_.clear();   // nothing more until a new header / chain
         }
     } else if (std::fabs(best) >= THRESHOLD) {
         pk_.active = true;
@@ -355,7 +365,100 @@ void DstarReceiver::decode_header_bytes(const uint8_t* h, bool from_slow_data, i
         if (ctx_.valid) ctx_.valid(Mode::DSTAR);   // inside voice frames: their superframe is reported
     } else {
         report_valid(ctx_, Mode::DSTAR, hdr_sync - 24 * SPS, hdr_sync + 661 * SPS);
+        header_pair(hdr_sync);
     }
+}
+
+// A data sync confirms D-STAR when it comes in the 420 ms superframe cadence
+// (+-3 bits) of the previous data-sync peak at any distance (as before
+// 2026-12-17), or of a CONFIRMED sync of the last two superframes - so one
+// false correlation peak between two real syncs (seen inside DM32 and
+// ID-5100 voice, and in the noise before a key-up) no longer hides the pair.
+// Not of any peak: DMR's 60 ms frames put its sync-like peaks 7 frames =
+// 420 ms apart (a library DMR recording gave a valid frame). The
+// span since the reference sync (at most two superframes) is reported, as
+// before; it is checked when the sync is seen, not 400 ms later when its
+// superframe's bits are in, so a transmission's last superframe before the
+// end pattern counts too. A sync with no reference waits for the header
+// (header_pair()).
+void DstarReceiver::data_sync_check(int64_t se, float center) {
+    const int64_t sf = static_cast<int64_t>(SUPERFRAME_BITS) * SPS;
+    auto cadence = [&](int64_t dt) {
+        if (dt <= 0) return false;
+        const int64_t rem = dt % sf;
+        return rem < 3 * SPS || sf - rem < 3 * SPS;
+    };
+    while (!sync_ok_.empty() && se - sync_ok_.front() > 2 * sf + 3 * SPS) sync_ok_.pop_front();
+    while (!sync_unpaired_.empty() && se - sync_unpaired_.front().first > 2 * sf) sync_unpaired_.pop_front();
+    int64_t ref = -1;
+    for (auto it = sync_ok_.rbegin(); it != sync_ok_.rend() && ref < 0; ++it)
+        if (cadence(se - *it)) ref = *it;
+    if (ref < 0 && last_peak_ >= 0 && cadence(se - last_peak_)) ref = last_peak_;
+    last_peak_ = se;
+    if (ref < 0) {
+        // a header (CRC passed) 756 bits before: paired now, or when its CRC is checked
+        if (hdr_ok_sync_ >= 0 && std::llabs(se - hdr_ok_sync_ - 756 * SPS) < 3 * SPS) {
+            sync_confirmed(hdr_ok_sync_ + 661 * SPS, se, center);
+            sync_ok_.push_back(se);
+        } else {
+            sync_unpaired_.push_back({se, center});
+        }
+        return;
+    }
+    sync_confirmed(std::max(ref, se - 2 * sf), se, center);
+    sync_ok_.push_back(se);
+}
+
+// Voice and slow data: once per superframe on the air. A data-sync peak
+// starts its superframe only when confirmed: (a) 756 bits after a header
+// whose CRC passed (here, or in header_pair() when the CRC comes later),
+// (b) in the cadence of a sync confirmed so within the last two
+// superframes, (c) with no reference yet: held, and handed out when the
+// next peak one superframe later (+-3 bits) confirms it - dropped when that
+// does not come. A peak that fits none while a chain runs starts nothing
+// (false peaks inside DM32 / ID-5100 voice handed out 21 frames each before
+// 2026-12-17). valid() has its own, older checks (data_sync_check()).
+int DstarReceiver::voice_check(int64_t se) {
+    const int64_t sf = static_cast<int64_t>(SUPERFRAME_BITS) * SPS;
+    auto near = [&](int64_t dt, int64_t want) { return std::llabs(dt - want) < 3 * SPS; };
+    while (!voice_ok_.empty() && se - voice_ok_.front() > 2 * sf + 3 * SPS) voice_ok_.pop_front();
+    bool ok = hdr_ok_sync_ >= 0 && near(se - hdr_ok_sync_, 756 * SPS);   // (a)
+    for (const int64_t c : voice_ok_)
+        if (near(se - c, sf) || near(se - c, 2 * sf)) ok = true;   // (b)
+    for (auto& j : jobs_)   // (c): a held sync one period back
+        if (j.which == 1 && j.voice == 0 && near(se - j.src.sync_end, sf)) {
+            j.voice = 1;
+            voice_ok_.push_back(j.src.sync_end);
+            ok = true;
+        }
+    if (ok) {
+        voice_ok_.push_back(se);
+        return 1;
+    }
+    return voice_ok_.empty() ? 0 : -1;
+}
+
+void DstarReceiver::header_pair(int64_t hdr_sync) {
+    // (a) for a sync seen before the header's CRC was known
+    for (auto& j : jobs_)
+        if (j.which == 1 && j.voice != 1 && std::llabs(j.src.sync_end - hdr_sync - 756 * SPS) < 3 * SPS) {
+            j.voice = 1;
+            voice_ok_.push_back(j.src.sync_end);
+        }
+    for (auto it = sync_unpaired_.begin(); it != sync_unpaired_.end(); ++it)
+        if (std::llabs(it->first - hdr_sync - 756 * SPS) < 3 * SPS) {
+            const auto [se, center] = *it;
+            sync_unpaired_.erase(it);
+            sync_confirmed(hdr_sync + 661 * SPS, se, center);
+            sync_ok_.push_back(se);
+            return;
+        }
+}
+
+void DstarReceiver::sync_confirmed(int64_t from, int64_t se, float center) {
+    report_valid(ctx_, Mode::DSTAR, from, se);
+    if (ctx_.freq_error) ctx_.freq_error(Mode::DSTAR, center);
+    ctx_.report->set(Mode::DSTAR, "Voice", "receiving");
 }
 
 void DstarReceiver::decode_header(const SymSrc& s) {
@@ -499,23 +602,22 @@ void DstarReceiver::process(const float* d, size_t n) {
         b_.push(sum_ / SPS);
         correlate();
     }
+    bool held = false;   // data jobs stay in order behind a held one
     for (auto it = jobs_.begin(); it != jobs_.end();) {
-        if (!it->src.has(it->need_k)) { ++it; continue; }
+        if (!it->src.has(it->need_k) || (held && it->which == 1)) { ++it; continue; }
+        if (it->which == 1 && it->voice == 0) {
+            // held: until the peak one period later could have been seen
+            if (b_.end() - it->src.sync_end <= static_cast<int64_t>(SUPERFRAME_BITS + 6) * SPS) {
+                held = true;
+                ++it;
+                continue;
+            }
+            it->voice = -1;   // not confirmed: dropped
+        }
         if (it->which == 0) {
             decode_header(it->src);
-        } else {
-            // a data sync 420 ms after the previous one confirms D-STAR
-            if (frame_sync_end_ >= 0) {
-                int64_t dt = it->src.sync_end - frame_sync_end_;
-                int64_t sf = static_cast<int64_t>(SUPERFRAME_BITS) * SPS;
-                int64_t rem = dt % sf;
-                if (dt > 0 && (rem < 3 * SPS || sf - rem < 3 * SPS)) {
-                    // everything since the previous data sync is D-STAR (at most 2 superframes back)
-                    report_valid(ctx_, Mode::DSTAR, std::max(frame_sync_end_, it->src.sync_end - 2 * sf), it->src.sync_end);
-                    if (ctx_.freq_error) ctx_.freq_error(Mode::DSTAR, it->src.center);
-                    ctx_.report->set(Mode::DSTAR, "Voice", "receiving");
-                }
-            }
+        } else if (it->voice == 1) {
+            // (its valid(): data_sync_check(), when the sync was seen)
             frame_sync_end_ = it->src.sync_end;
             decode_superframe(it->src);
             voice_superframe(it->src);
