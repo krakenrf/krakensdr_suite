@@ -849,6 +849,19 @@ private:
         gov_give_from_ = from;
         gov_give_scale_ = gov_scale_;
         gov_give_t_ = t;
+        if (kind == GIVE_SECOND) gov_sec_give_t_ = t, gov_sec_back_t_ = -1;
+    }
+    // the second signals given back (gov_sec_give_t_) are BACK once one is tracked again
+    // (gov_sec_back_t_: when); a shed within GOV_RELAPSE_S of that give-back counts as their relapse -
+    // a ceiling - only once they were held GOV_SEC_HELD_S from then, whatever was given back between
+    // (the searches): the cold start's own give-back and shed 3 s apart (High's cold order sheds them
+    // first, its searches spiking) learnt a 10-minute ceiling at 11 s offline, none tracked between
+    double gov_sec_give_t_ = -1e9, gov_sec_back_t_ = -1;
+    static constexpr double GOV_SEC_HELD_S = 10;
+    bool second_tracked() const {
+        for (const auto& c : rx_.ch)
+            if (c.st != gnss::ChState::IDLE && !c.def->in_pvt && c.def->sys != gnss::Sys::SBAS) return true;
+        return false;
     }
     void govern(double cpu, double wall, double in) {
         if (!gov_kw_read_) {
@@ -863,10 +876,15 @@ private:
         gov_wall_ += wall;
         gov_in_ += in;
         // a STEP's first sign, inside the window: its first GOV_FAST_IN_S of input over GOV_FAST x real
-        // time - the searches stop at once (the second signals with them), before the backlog's level
-        // shows it: four busy loops on a hot Pi overflowed the 1 s pipe in the first 10-20 s of the step
-        // on both f68d3719 and bdbddfec. At the window's end they come back unless it is behind (a
-        // stall - a page client connecting - costs them half a second)
+        // time - the searches stop at once, before the backlog's level shows it: four busy loops on a
+        // hot Pi overflowed the 1 s pipe in the first 10-20 s of the step on both f68d3719 and
+        // bdbddfec. At the window's end they come back unless it is behind (a stall - a page client
+        // connecting - costs them half a second). The second signals stay: a search's own last step
+        // trips it (an L1C search: 0.4-0.55 s of CPU per input s in its window), and shed here they
+        // released the L1C channel that search had just found - the Pi's G13-L1C was acquired and
+        // released in the same second, searched again 22 s later, and again, 50 times in 21 minutes:
+        // the governor's own cycle. A step's window closes behind and sheds them then (the spike path),
+        // before its next window - the cut's timing (stopped_win) is the same)
         if (!gov_fast_ && gov_load_ >= 0 && gov_in_ >= GOV_FAST_IN_S && gov_scale_ > 0 && gov_on_ && host.realtime()) {
             const double lf = gov_k_ * (gov_wallclk_ ? std::max(gov_cpu_, gov_wall_) : gov_cpu_) / gov_in_;
             if (lf > GOV_FAST) {
@@ -875,7 +893,6 @@ private:
                 gov_fast_second_ = rx_.shed_second;
                 gov_scale_ = 0;
                 rx_.acq_budget = 0;
-                rx_.shed_second = true;
                 if (gov_stop_in_ < 0) gov_stop_in_ = static_cast<double>(rx_.end()) / gnss::FS;
                 if (fact_trace_) fprintf(stderr, "GOVFAST %.2f lf %.2f\n", now(), lf);
             }
@@ -1040,8 +1057,9 @@ private:
                              ((!burst && gov_backlog_ > GOV_LAG_S && gov_backlog_ + grow * GOV_HORIZON_S > GOV_BUF_S) || (gap_new && gov_gap_ts_.size() >= 2));
         (void)overflow;
         if (fact_trace_)
-            fprintf(stderr, "GOVW %.2f l %.2f lc %.3f share %.2f/%.2f backlog %.2f slope %.2f/%.2f ovf %d fast %d idle %.2f\n", now(), l, lc, gov_share_now_,
-                    gov_share_, gov_backlog_, gov_slope_, gov_mslope_, gov_ovf_n_, gov_fast_ ? 1 : 0, gov_idle_);
+            fprintf(stderr, "GOVW %.2f l %.2f lc %.3f share %.2f/%.2f backlog %.2f slope %.2f/%.2f ovf %d fast %d idle %.2f acq %.3f scale %.2f sec %d\n", now(), l, lc,
+                    gov_share_now_, gov_share_, gov_backlog_, gov_slope_, gov_mslope_, gov_ovf_n_, gov_fast_ ? 1 : 0, gov_idle_, gov_k_ * acq, gov_scale_,
+                    rx_.shed_second ? 1 : 0);
         const bool behind = persist || gap_new || (gov_load_ > 1.0 && l > 1.0) || gov_lag_ > GOV_LAG_S || (gov_backlog_ > GOV_LAG_S && gov_slope_ > 0);
         if (gov_fast_) {   // (the fast stop's window closed: not behind - a stall - gives it back)
             gov_fast_ = false;
@@ -1076,6 +1094,7 @@ private:
             gov_held_ = used;
             gov_held_t_ = t;
         }
+        if (gov_sec_give_t_ > -1e8 && gov_sec_back_t_ < 0 && !rx_.shed_second && second_tracked()) gov_sec_back_t_ = t;
         if (behind && !persist) {
             // (a spike: what costs no fix - the second signals and the audit -, and the searches in
             // proportion to the overload, not to the floor: every signal keeps its turn, slower - the
@@ -1089,7 +1108,10 @@ private:
             // (the protection checks keep their rate through a spike: the shed order is what is not
             // in the fix, the fix's surplus, protection, the fix's own - the Pi's row said "spoofing
             // checks x1/4" with 12-13 satellites in the fix, every spike setting it again)
-            rx_.shed_second = true;
+            // (the second signals only for a spike that is not the searches' own - the window over real
+            // time without them, input lost, the backlog at risk: a search's spike cut the searches and
+            // released the second signal it had just found, every 20-30 s on the Pi)
+            if (gap_new || l - gov_k_ * acq > 1.0 || (gov_backlog_ > GOV_LAG_S && grow > GOV_GROW)) rx_.shed_second = true;
         } else if (behind) {
             gov_up_t_ = t;
             if (t - gov_cut_t_ >= 2) {
@@ -1283,7 +1305,10 @@ private:
             const bool cold = rx_.fix_worth.empty();
             // (the second signals / the checks shed again within GOV_RELAPSE_S of their give-back: a
             // ceiling - the Pi's L1C came and went every 15-75 s, a search and a pull-in each)
-            auto relapse = [&](int kind) { return gov_give_kind_ == kind && t - gov_give_t_ < GOV_RELAPSE_S; };
+            auto relapse = [&](int kind) {
+                if (kind == GIVE_SECOND) return t - gov_sec_give_t_ < GOV_RELAPSE_S && gov_sec_back_t_ >= 0 && t - gov_sec_back_t_ >= GOV_SEC_HELD_S;
+                return gov_give_kind_ == kind && t - gov_give_t_ < GOV_RELAPSE_S;
+            };
             auto shed2 = [&]() {
                 if (relapse(GIVE_SECOND) && !gov_ceil_second_ && !second_names().empty()) {   // (none on this band: nothing came back)
                     gov_ceil_second_ = true;

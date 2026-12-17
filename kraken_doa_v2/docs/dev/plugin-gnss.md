@@ -372,10 +372,22 @@ to the other files in this folder (index: `README.md` here, or the table in
   the scheduler's latency): a backlog grew 0.4 s per s while it read -0.05;
   GOV_STEP's partial cut is gone; the slope uses this window's share when
   lower than the smoothed one; (3) a fast stop inside the window
-  (GOV_FAST_IN_S 0.15 s of input over GOV_FAST 1.3): the searches and the
-  second signals stop at once, and that window still over real time with
-  the backlog growing cuts then (a stall gets them back at the window's
-  end); (4) the recovery (GOV_REC_*): after a starved cut one step at a
+  (GOV_FAST_IN_S 0.15 s of input over GOV_FAST 1.3): the searches stop at
+  once, and that window still over real time with the backlog growing cuts
+  then (a stall gets them back at the window's end). The second signals go
+  only with a window over real time without its searches (l minus the
+  searches' share over 1), a told gap or the backlog at risk - since
+  2026-12-17: a search's own last step trips the fast stop (an L1C search,
+  0.4-0.55 s of CPU per input s in its window), and the fast stop's shed
+  released the second signal that search had just found. On the Pi
+  (e1_settled_4c7336a1) G13-L1C was acquired and released in the same
+  second, searched again ~22 s later, 50 such releases in 21 minutes:
+  the governor's own cycle (offline at `--cpu-pace 1.7`, ~53 % settled
+  like the Pi: the same pattern, 11 releases in 20 minutes; with the rule
+  none, every L1C / L1S kept once found, the CPU row 5.5 -> 4.2 changes a
+  minute; live starvation unchanged - 4 loops: "no L1C / L1S" 0.49 s and
+  5 slots 0.99 s after the step on both, 12.0 s of input cut against
+  12.9 s); (4) the recovery (GOV_REC_*): after a starved cut one step at a
   time, each held 3 s (2 s with the load under 35 % and the CPUs idle),
   only where its measured cost fits under 75 % - the searches at 25 %, the
   slots (1-3 by the room for twice their cost, one while the CPUs never
@@ -678,7 +690,12 @@ to the other files in this folder (index: `README.md` here, or the table in
   while SEC_BORROW_FREE 1 more stays free (slot_for and room_for alike -
   the Pi's G11-L1C was acquired and "released: fewer channels" 15 times in
   20 minutes), and a shed of the second signals within GOV_RELAPSE_S of
-  their give-back sets their ceiling (retried after GOV_RETRY_S).
+  their give-back sets their ceiling (retried after GOV_RETRY_S) - since
+  2026-12-17 only once they were back (one tracked again after the
+  give-back) and held GOV_SEC_HELD_S 10 s: with the fast stop no longer
+  shedding them, High's cold-start order gave them back and shed them 3 s
+  apart with none tracked between, and learnt a 10-minute ceiling at 11 s
+  (offline, `--cpu-pace 1.7`).
   Backlog (E): live (wall clock, input at its rate), the wall time since the
   start minus the input's position (told gaps count as input), over its
   least, is the backlog; its slope = the window's CPU per input second over
