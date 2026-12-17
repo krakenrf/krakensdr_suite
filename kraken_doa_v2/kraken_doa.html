@@ -49440,8 +49440,10 @@ function bhDoaPastDraw(p) {
   bhDoaPastShown = {vfo, t_ms: o ? o.t_ms : null, st, az: pk, shown: pk === null ? null : p.displayAngle(pk)};
   bhDoaBadge(vfo, true);   // (its words with the drawing - a live frame redraws the plot between the polls)
   // (another decimator selected: the plot drawn before it was its badge's - hidden now, not at the next poll; the poll
-  // draws that plot live again)
-  if (bhDoaPastV !== vfo) for (const k of Object.keys(doaPlots)) if (+k !== vfo) bhDoaBadge(+k, false);
+  // draws that plot live again. At every draw, not only when the poll's decimator differs: a moment answered late for
+  // the decimator selected before draws that one's plot between two polls, and its badge stayed - over a plot drawn live
+  // and on into LIVE: TL3-ROWS round 3, t_doapast)
+  for (const k of Object.keys(doaPlots)) if (+k !== vfo) bhDoaBadge(+k, false);
   return true;
 }
 // the badge over the plot (made once a display; hidden in LIVE)
@@ -49473,7 +49475,8 @@ setInterval(() => {
   const was = bhDoaPastV;
   bhDoaPastV = v;
   if (!on) bhDoaPastShown = null;
-  if (was !== null && was !== v && doaPlots[was]) { doaPlots[was].draw(); bhDoaBadge(was, false); }
+  if (was !== null && was !== v && doaPlots[was]) doaPlots[was].draw();
+  for (const k of Object.keys(doaPlots)) if (+k !== v) bhDoaBadge(+k, false);   // (every badge but the drawn plot's)
   if (v !== null && doaPlots[v]) doaPlots[v].draw();
 }, 250);
 
