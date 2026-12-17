@@ -25,6 +25,7 @@
 // i32 m, i32 q[360] (row_q_u8), f32 lobe[720] (row_to_lobe)
 #include "rdf_engine.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -93,6 +94,13 @@ static int gate2_cmp(int argc, char** argv) {
     c.keep = true;
     c.aux_n = 3;
     rdf::Gate g(c);
+    // (the identity: the gate without keep on the usable frames - its records against the keep gate's bearings
+    // of the map, in order, bit for bit; meaningful for events without flushes)
+    rdf::GateCfg c0 = c;
+    c0.keep = false;
+    c0.aux_n = 0;
+    rdf::Gate g0(c0);
+    std::vector<rdf::Record> r0, rm;
     FILE* o = std::fopen((std::string(argv[3]) + "/gate.bin").c_str(), "wb");
     if (!o) return 1;
     uint32_t n = 0, recs = 0;
@@ -114,12 +122,17 @@ static int gate2_cmp(int argc, char** argv) {
             if (has && std::fread(p.data(), 4, rdf::BINS, f) != static_cast<size_t>(rdf::BINS)) return 1;
             if (std::fread(aux, 8, 3, f) != 3) return 1;
             got = g.add(static_cast<int64_t>(t), lat, lon, has ? &p : nullptr, conf, R, &r, aux);
+            rdf::Record a;
+            if (has && g0.add(static_cast<int64_t>(t), lat, lon, p, conf, R, &a)) r0.push_back(a);
         } else if (kind == 1) {
             got = g.poll(static_cast<int64_t>(t), &r);
+            rdf::Record a;
+            if (g0.poll(static_cast<int64_t>(t), &a)) r0.push_back(a);
         } else {
             got = g.flush(&r);
         }
         if (!got) continue;
+        if (r.map) rm.push_back(r);
         recs++;
         const double rt = static_cast<double>(r.t_ms);
         const uint8_t lobe = r.lobe ? 1 : 0, map = r.map ? 1 : 0;
@@ -137,7 +150,15 @@ static int gate2_cmp(int argc, char** argv) {
     }
     std::fclose(o);
     std::fclose(f);
-    std::printf("%u %d %d\n", recs, g.late(), g.far());
+    int differ = 0;
+    for (size_t k = 0; k < std::max(r0.size(), rm.size()); k++) {
+        if (k >= r0.size() || k >= rm.size()) { differ++; continue; }
+        const rdf::Record &a = r0[k], &b = rm[k];
+        if (a.t_ms != b.t_ms || std::memcmp(&a.lat, &b.lat, 8) || std::memcmp(&a.lon, &b.lon, 8) || std::memcmp(&a.conf, &b.conf, 4) ||
+            a.frames != b.frames || std::memcmp(a.p.data(), b.p.data(), sizeof(float) * rdf::BINS))
+            differ++;
+    }
+    std::printf("%u %d %d %zu %d\n", recs, g.late(), g.far(), r0.size(), differ);
     return 0;
 }
 

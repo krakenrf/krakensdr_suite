@@ -155,8 +155,10 @@ struct GateCfg {
     double period_s = 10;                  // time mode: a window lasts this long from its first frame
     // The recorder's gate (rdf_mapper: the DoA recording's data points; off =
     // the heat map's gate as it always was - the log replay's). Frames may
-    // come without a lobe (p nullptr: no usable heading) and, in time mode,
-    // without a position (NaN). A window is never dropped once it holds
+    // come without a lobe (p nullptr: no usable heading) and without a position
+    // (NaN): in time mode any frame, in distance mode a frame without a lobe (a
+    // short GPS dropout's; it counts, moves nothing - a usable frame always has a
+    // position). A window is never dropped once it holds
     // min_frames frames of any kind: however it ends it is a record (a row).
     //  A LOBE window is opened by a usable frame (one with a lobe), and its
     //  geometry and timing are its usable frames' alone - the start position,

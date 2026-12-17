@@ -33,7 +33,9 @@
 // A station whose heading is FIXED - a static location, or a GPS station's
 // typed heading (GPS_HEADING:, ManualMotion below) - is always gated by time
 // with the stored period, whatever LOG_GATE: says, and so is one with no
-// position (status brg_hist.gate.eff / why).
+// position (status brg_hist.gate.eff / why) - no position for the gate's max_gap
+// (10 s) without a break, or never one: a shorter GPS dropout changes nothing
+// for the gates (its frames count without a heading or a position).
 // The sampler polls every VFO's gate (and in time mode every talker's) so a
 // window closes on time without further frames: GATE_LATE_* after its period
 // ends (frame time) / a signal pause in distance mode.

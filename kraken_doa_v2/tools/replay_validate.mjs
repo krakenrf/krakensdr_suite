@@ -294,7 +294,9 @@ function cmpGate(ev, mode, m, s, what = '') {
         `lobes within ${(dp * 100).toExponential(1)} %, late ${g.late} / ${cout[1]}, beyond the distance ${g.far} / ${cout[2]}`);
   fs.rmSync(tmp, {recursive: true, force: true});
 }
-function cmpGate2(ev, mode, m, s, minFrames, flushes) {
+// the C++ recorder's gate on the events (rdf_cmp --gate2): its records, and [records, late, far, the gate without keep's
+// records on the usable frames, how many of them differ from the keep gate's bearings of the map]
+function runGate2(ev, mode, m, s, minFrames) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rdfgate2-'));
   const parts = [Buffer.alloc(4)];
   parts[0].writeUInt32LE(ev.length, 0);
@@ -320,6 +322,11 @@ function cmpGate2(ev, mode, m, s, minFrames, flushes) {
              frames: cb.readInt32LE(q + 32), allFrames: cb.readInt32LE(q + 36), lobe: !!cb.readUInt8(q + 40), map: !!cb.readUInt8(q + 41),
              aux: [cb.readDoubleLE(q + 42), cb.readDoubleLE(q + 50), cb.readDoubleLE(q + 58)], p});
   }
+  fs.rmSync(tmp, {recursive: true, force: true});
+  return {cout, cr};
+}
+function cmpGate2(ev, mode, m, s, minFrames, flushes) {
+  const {cout, cr} = runGate2(ev, mode, m, s, minFrames);
   const g = new T.RdfGate({mode, m, s, minFrames, keep: true, auxN: 3});
   const jr = [];
   ev.forEach((e, i) => {
@@ -346,17 +353,19 @@ function cmpGate2(ev, mode, m, s, minFrames, flushes) {
         `recorder's gate JS vs C++, ${mode}${m ? ' ' + m + ' m' : ' automatic'}${mode === 'time' ? ', ' + s + ' s' : ''}, min ${minFrames}: ${jr.length} / ${cr.length} records ` +
         `(${maps} bearings of the map, ${offmap} with a lobe off the map, ${nolobe} without a lobe, ${nopos} without a position, ${flushes} flushes), ${bad} differ, times within ${dt.toFixed(3)} ms, positions within ` +
         `${dpos.toExponential(1)} deg, aux within ${dx.toExponential(1)}, lobes within ${(dp * 100).toExponential(1)} %, late ${g.late} / ${cout[1]}`);
-  fs.rmSync(tmp, {recursive: true, force: true});
 }
 // G1-G3 (the coordinator's review of A5): a continuous signal - the recorder's gate's bearings of the map are
 // EXACTLY the records of the gate without keep fed with the usable frames only (count, the frame that made each,
 // time, position, conf, frames, lobe: ===); the frames without a lobe (stops, long turns) give rows off the map
 function gateIdentity(mode, m, s, minFrames) {
   const ev = gateEvents(-36.95, 174.88, 60, true).map(e => Object.assign({}, e));
+  let drop = 0;
   for (let i = 0; i < ev.length; i++) {
     const e = ev[i];
     if (e.kind) continue;
     if (rnd() < 0.3 || i % 1400 >= 1100) e.p = null;
+    // a short GPS dropout (~3-8 s; the sampler's frames then: no usable heading, no position) inside stretches
+    if (i % 700 >= 430 && i % 700 < 455) { e.p = null; e.lat = e.lon = NaN; drop++; }
     e.aux = [rnd(), rnd(), rnd()];
   }
   const old = new T.RdfGate({mode, m, s, minFrames}), g = new T.RdfGate({mode, m, s, minFrames, keep: true, auxN: 3});
@@ -381,11 +390,13 @@ function gateIdentity(mode, m, s, minFrames) {
     const a = ro[k], b = mp[k];
     if (!a || !b || a.t !== b.t || a.lat !== b.lat || a.lon !== b.lon || a.conf !== b.conf || a.frames !== b.frames || a.p.some((x, q) => x !== b.p[q])) bad++;
   }
+  // the C++ gate on the same events: its bearings of the map against its gate without keep, bit for bit
+  const {cout} = runGate2(ev, mode, m, s, minFrames);
   // (time mode, min 1: no lobe window ends short of its frames - only a flush, none here, puts one with a lobe off the map)
-  check(!bad && ro.length > 20 && off > 0 && (offLobe > 0 || mode === 'time' && minFrames < 2),
+  check(!bad && ro.length > 20 && off > 0 && (offLobe > 0 || mode === 'time' && minFrames < 2) && drop > 0 && cout[3] > 20 && cout[4] === 0,
         `continuous signal, ${mode}${m ? ' ' + m + ' m' : ' automatic'}${mode === 'time' ? ', ' + s + ' s' : ''}, min ${minFrames}: the recorder's gate's ` +
-        `bearings of the map === the gate on the usable frames: ${mp.length} / ${ro.length} records, ${bad} differ; ${off} rows off the map ` +
-        `(${offLobe} of them with a lobe: a stop / a long turn ended them), ${polls} polls`);
+        `bearings of the map === the gate on the usable frames: JS ${mp.length} / ${ro.length} records, ${bad} differ; C++ ${cout[3]} records, ${cout[4]} differ; ` +
+        `${off} rows off the map (${offLobe} of them with a lobe: a stop / a long turn ended them), ${polls} polls, ${drop} frames of GPS dropouts (no lobe, no position)`);
 }
 // the row: lobes (records of the recorder's gate) at 0.1-deg headings -> C++ and JS lobe_to_row, the store's u8, q / m,
 // the CSV's text (u / 255 * smax at 0.01 dB) read back -> the same q / m; the lobe rebuilt alike
@@ -441,6 +452,7 @@ if (cpp) {
     const e = ev2[i];
     if (e.kind) continue;
     if (rnd() < 0.3 || i % 1400 >= 1100) e.p = null;           // no usable heading (now and then; stretches of ~60 s: a stop, a long turn)
+    if (i % 700 >= 430 && i % 700 < 455) { e.p = null; e.lat = e.lon = NaN; }   // a short GPS dropout: no lobe, no position
     e.aux = [rnd() * 40, -100 * rnd(), Math.floor(1000 * rnd())];
     if (rnd() < 0.004) { ev2.splice(i + 1, 0, {kind: 2, t: e.t}); flushes++; }   // a Reset / a station change
   }

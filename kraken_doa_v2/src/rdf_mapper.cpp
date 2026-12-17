@@ -472,6 +472,9 @@ void sampler() {
     // view). A change of the kind also changes the mode in use (a fixed
     // station's is time): each gate is reconfigured then (follow, ever)
     bool st_fixed = false, st_hv = false, st_nopos = true;
+    // the last pass with a position (fix_ok); the kind "no position" only once it
+    // has been missing for the gate's max_gap without a break, or there never was one
+    int64_t pos_ok_ms = INT64_MIN;
     double st_lat = NAN, st_lon = NAN, st_hdg = NAN;
     double st_typed = NAN;
     int64_t restart_ms = INT64_MIN;
@@ -607,12 +610,22 @@ void sampler() {
         // period) while the station's heading is fixed - a static location or a
         // GPS station's typed heading - or it has no position; min_frames 1 for a
         // period under 0.5 s (a change: each map's gate is reconfigured in follow - ever)
-        const bool fixed_station = fixed || sl.manual_heading;
-        const bool no_pos = !fix_ok;
-        if (g_gate_why.exchange(fixed_station ? WHY_FIXED : no_pos ? WHY_NOPOS : WHY_NONE) != (fixed_station ? WHY_FIXED : no_pos ? WHY_NOPOS : WHY_NONE))
-            bhist::gate_changed();   // (the brg_hist status' gate.eff / why)
         unsigned gver = 0;
         rdf::GateCfg gcfg = gate_cfg(&gver);
+        const bool fixed_station = fixed || sl.manual_heading;
+        // NO POSITION is a kind of station only after the position has been missing
+        // for max_gap (10 s) without a break, or when there never was one. A shorter
+        // dropout (a gpsd reconnect, a tunnel mouth, a GPS that reports every 4-5 s)
+        // changes nothing for the gates: its frames go in with no usable heading and
+        // no position - they never open, move, time or end a lobe window (G1), and
+        // the fix back within max_gap restarts nothing. A longer one: the lobe window
+        // has ended by its heading pause by then (the old gate's drop), and the
+        // station goes by time until the fix is back (as the old sampler built nothing)
+        if (fix_ok) pos_ok_ms = t;
+        const bool no_pos =
+            !fix_ok && (pos_ok_ms == INT64_MIN || t - pos_ok_ms >= static_cast<int64_t>(gcfg.max_gap_s * 1000));
+        if (g_gate_why.exchange(fixed_station ? WHY_FIXED : no_pos ? WHY_NOPOS : WHY_NONE) != (fixed_station ? WHY_FIXED : no_pos ? WHY_NOPOS : WHY_NONE))
+            bhist::gate_changed();   // (the brg_hist status' gate.eff / why)
         if (fixed_station || no_pos) gcfg.mode = rdf::GateMode::TIME;
         const unsigned ever = gver * 2 + (fixed_station || no_pos ? 1 : 0);
         const bool time_gate = gcfg.mode == rdf::GateMode::TIME;
