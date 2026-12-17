@@ -93,18 +93,20 @@ a letter at 3 - 5 WPM.
 **A second look at each FM word.** The start of an ID is read while the
 decoder is still learning the signal (its levels turn valid about three
 marks in), so a slow ID's first letter could come out lost, cut or with a
-tune note in front of it (K1ABC read A1ABC, 1ABC or EK1ABC). Once a
-word of three letters or more from an FM transmitter is complete, the
-decoder reads its start again from the last 48 s of the
-channel's discriminator, with the word's own pitch, levels and speed: a
-mark counts as the word's only at its pitch (within 3 Hz), a dot or a
-dash long, with the carrier up. The new
-reading replaces the first one only when the rest of the word reads the
-same, the look reached a word gap, carrier-up or another sound before it,
-and every mark of it is the word's own; otherwise the word stays as read.
-Keyed carriers (A1A) and AM tones (A2A) are not looked at again. On 600
-test foxes it took the foxes ever shown with a wrong ID from 13 to 0 and
-the transmissions named from 1,645 to 1,699 of 1,800.
+tune note in front of it (K1ABC read A1ABC, 1ABC or EK1ABC). Once a word of
+three letters or more from an FM transmitter is complete, the decoder reads
+its start again from the last 48 s of the channel's discriminator, with the
+word's own pitch, levels and speed: a mark counts as the word's only at its
+pitch (within 3 Hz), a dot or a dash long, with the carrier up, and with
+quiet on every pitch right before it and after it (a tune's note at the ID's
+pitch has another note next to it). The new reading replaces the first one
+only when the rest of the word reads the same, the look reached a word gap,
+the carrier's start or another sound before it, and every mark of it is the
+word's own; otherwise the word stays as read. Words on a keyed carrier (A1A)
+or an AM tone (A2A) are left as read. On 600 test foxes it took the foxes
+ever shown with a wrong ID from 13 to 0 and the transmissions named from
+1,645 to 1,692 of 1,800, and changed none of the more than 4,800 words the
+decoder had read right on them and on the test kit.
 
 ## ARDF
 

@@ -206,6 +206,8 @@ constexpr int SL_PITCH_CANDS = 3;
 // most (8.2 s: a longer word - 5 characters under ~10 WPM - is not read whole
 // for them; a keyed oscillator over 8 s still outweighs a tune's 0.4 s note).
 // The look's worst cost: a 40 s word took 110 ms and 28 MB with the whole span
+// in one transform (with the cap and the other cost work: 18 ms, least of 5,
+// machine loaded). Without the cap set 3's LL7OHS was re-read "ETLL7OHS".
 constexpr int SL_LINES_N = 1 << 17;
 // a word read on the AM tone / sideband observable is an FM transmitter's
 // when the discriminator's pitch is its tone or half of it within
