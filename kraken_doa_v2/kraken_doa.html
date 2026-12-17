@@ -43630,7 +43630,8 @@ function bhLnLay(h, au) {
   // small layout), then the other lanes, then more sub-lanes (BH_SUB_MAX); a row BH_SUB_H px - more room: up to
   // BH_SUB_BIG -, and a last row for "N more" and what the rows do not show (a cap, a cut, over span_max)
   const SI = L.length ? bhIdSubIds() : null, ph = bhLnPhone();
-  const room = Math.min(free, Math.floor((SI ? 0.55 : 0.4) * h));
+  // (rows with their waveforms - au 2: 50 %, the strip's room they took over - TL3-ROWS 2)
+  const room = Math.min(free, Math.floor((SI ? 0.55 : au === 2 ? 0.5 : 0.4) * h));
   let N, ns = 0, sh = BH_SUB_H, fh = 0;
   if (SI) {
     fh = BH_SUB_MORE;   // (reserved while sizing: kept only when it has something to say)

@@ -5555,7 +5555,8 @@ sets the canvas transform (a clockwise quarter turn), `bhRealT` restores it; tex
 not to be rebuilt: the LOBE AT THE PLAYHEAD replaced it (in LIVE the newest frame, the history graph beside it holds
 the time): `#bh-wf` is the lobe plot (`bhDrawWf`) - in LIVE the VFO's newest MUSIC frame in
 blue (`BH_LIVE_COL`), else the moment shown in amber (`BH_MOMENT_COL`); its caption "Live ·" / "Past ·" / "Moment ·"
-(pointing) / "Replay ·".
+(pointing) / "Replay ·". (2026-12-17, TL3-ROWS: the lobe plot is gone - the MUSIC DoA window shows the stored lobe
+in the past; *Closed lanes leave the view, each row its own waveform, the lobe in the DoA window* below.)
 
 **The layout (round 2, L1).** The side column of controls is gone (TL_SPEC 2.1): the timeline (the graph, its lane
 row, the ruler, the transport under them) takes the window's width beside a narrow lobe pane (`.bh-pane-w`, 170 px;
@@ -10566,3 +10567,71 @@ three VFOs recording, a copy of the user's store; headless Chromium, `--mute-aud
   (the status, the transport's line and the Download say the browser refused the connection and to install the
   certificate; 4 requests at 0, 5, 15, 35 s). The status line read with the output's own fault (`baCk`: a muted
   headless output stalls, and that is said first) set aside.
+
+### Closed lanes leave the view, each row its own waveform, the lobe in the DoA window (2026-12-17; work order TL3-ROWS, from 92694077)
+
+The user: "If a decimator closes, once its data is outside of the current timeline zoom, that timeline should
+disappear from the view. But then if we zoom out and it's in view, it should reappear"; "Just show the waveform in the
+decimator timeline row. If audio is not recorded, show a solid bar"; "I think we don't need the DoA plot within the
+bearings window. We can just view it in the DoA and Map window."
+
+**1. A closed decimator's lane is listed exactly while the view holds something recorded of it.** "The view" is
+`bhLnHull()`: the view's [t0, t1], with Hide silence the hull of the stretches it shows (`bhSil.lay`, null when it
+shows none). `bhLnInView(v | 'E')` asks the lanes' answer's and the LIVE tail's blocks (`bhLnBlocksMeet`, the end
+cached on the list); the Earlier lane also counts its columns not known yet. `bhLnBuild` lists an open decimator's lane
+always, a closed one (`bhLn.seen`, or named in the answer) and the Earlier lane only while in view; its signature holds
+the in-view list and `bhLive()`, so the list is built again when a lane enters or leaves - nothing else changes: the
+rows under it move up, the hit tests (`bhLnRowAt`) follow the same list. Following the present a lane leaves when its
+last recorded second passes the view's start (checked on each LIVE step, the tail every 1 s at 30 s); a zoom out lists
+it with that view's first answer. The selected one: in LIVE it leaves as the others and the selection passes to what
+a fresh page selects (`bhLnLeft`: `bhUi.vfo` null - the spectrum's active decimator -, the Earlier lane's `bhUi.tk`
+cleared); in a stopped view (PAST) it stays while selected (as before: a lane picked and looked at is not taken away).
+A tail's merge (`bhLnOnTail`) now ends the old tail's blocks at the new tail's start: while the receiver still held
+the closed decimator's track (GONE_MS, 3 s) it drew its run on to the present; the new tails say where it really ended,
+so the lane leaves by its true last second (before: 1-2 s late, never once the old tail had the run up to the
+present). A receiver without the lanes' wire (before 29a372d0): as before.
+
+**2. Each row shows its own decimator's audio.** The strip above the rows (`baWaveDraw`, `baWaveH`, `R.ay` / `R.aw`)
+is gone; `bhLnDraw` asks `baRowsPrep` once a draw (the grid, the question, `baWaveG`) and, after each row's bar,
+`baRowWave` draws that row's waveform over it: the mirrored linear waveform of the strip (the RMS `avg` as the body,
+the peak as a tint at `BA_WAVE_PK`), in the colour that column of the row has (the bar's: the bearing's with Bearing
+colours, the frequency's tint without, merged grey), on the row's ground (`baRowGround`: what the lane shows where
+nothing was heard - its run's tint at 0.3, outside a run the lanes' dark), drawn as masks: where heard, the ground
+put back outside the peak and at 0.55 between the body and the peak, so the bar's own colour (with its strength and
+the selected lane's graph rows) stays the body; recorded where nothing was heard: the ground, the waveform in
+`BA_ROW_NEU` (grey); heard but no level (recording off, trimmed, not known yet): the bar as before; nothing heard
+and no audio: as before. The rows may be taller (up to `BA_ROW_BIG` 24 px, 28 maximised; the lanes up to 50 % of the
+canvas where they were 40 % - the strip's room), the plot keeps `BH_LN_PLOT`. The wire: ONE question for every row
+shown (`BRG_AUD_ENV ... M<lane>.<lane>...`, status `audio.env` 4; `bearing-audio.md` section 4), on the strip's cadence.
+Older receivers: env 3 (92694077) and env 2 (06ad8efa) - the selected row asks `L<vfo>` as the strip did and shows
+its waveform (env 2: drawn from the peaks), the other rows their bars; no envelope (29a372d0) - every row its bar.
+Where the strip's parts went: the level tooltip (`baWaveTip`: "Audio D1 · time · audio recorded a – b · MHz · RMS ...
+dBFS · peak ..." or "from the peaks", "nothing heard") is the row's under the pointer; the amber Mark frame
+(`baRowsMark`) is drawn on the selected row; presses, drags and hover were the row's already; "not known yet" shows
+the bar (the hatch was the strip's); the test handles: `baWaveG` (now `{.., rows: [{key, name, nm, x0, y, h, col, am,
+pk, act}]}`), `R.au` (2 = rows with audio), `R.ay` = `R.la0`, `R.aw` 0. The replay / file well (`au` 1) is as before.
+
+**3. No lobe plot in the window.** `#bh-wf`, its caption and `bhDrawWf` / `bhWfSigOf` / `bhDrawWfIf` are gone; the
+readout `#bh-view` and the chips keep one line over the graph (`.bh-pane-w` 20 px: the moment's time, subject,
+bearing, confidence, the waiting / gap words - `bhLiveLine` for LIVE; the full text as its title when cut), a chip
+press picks as before. The graph takes the pane's width. `BRG_HIST_LIVE` is still asked: the graph's live tail
+(`bhLtGet`), Hide silence's live runs and the clock's bound use its frames - only the plot's drawing went. In the past
+(the window open, its clock not LIVE, not a file) the MUSIC DoA window's plot of the selected decimator
+(`bhDoaPastDraw`, asked first by `PolarPlot.draw`) shows the playhead's stored lobe (`bhPin`, the graph's frame turned
+back: a bearing b from north at the moment's heading h is the MUSIC azimuth h - b) in the moment's amber with its peak
+line and the IDs' marks, and a badge "Past · time · bearing · LIVE" (`bhDoaBadge`, the map's style); "nothing heard
+then", "waiting for the receiver…" when so. LIVE, the window closed or a file shown: the plot draws as before, pixel
+for pixel (tested). The MUSIC readout under the plot stays live. The elevation plot (3-D arrays) stays live: no
+elevation is stored. A 250 ms poll redraws the plot and the badge when what they show changes.
+
+How it was tested (the TEST receiver on 29800, the kit's FM scene: three NBFM transmitters at 60 / 210 / 300 degrees,
+audio recorded; the load 23 - 41 on 16 cores; the base = 92694077's page on the same receiver unless said):
+
+| test | base | this |
+|---|---|---|
+| `t_close.py` 30 s LIVE: D2 closed by its card's x, leaves after its last second passed the view's start, 10 min back with its blocks, 30 s gone | never left | left 0.0 s after its last second passed, back in 0.01 - 0.46 s, gone (plain, Hide silence, selected) |
+| `t_earlier.py` the Earlier lane (an Earlier run added to the page's answers - no store has one, the clock cannot be moved): leaves, back at 10 min, PAST + selected stays | never left | 0.08 - 0.23 s, back 0.4 s, stays in PAST while selected |
+| `t_rows2.py` every row's waveform (middle line vs edge in the heard columns), no strip, recording off by its switch: bars after it | strip (aw 40), 0 % | aw 0, 100 % in each row; bars after the switch, waveform before |
+| `t_doapast.py` no `#bh-wf`, graph = pane width, readouts LIVE / PAST / gap, DoA plot in PAST at 60 / 210 / 300 deg, badge and time, LIVE again, LIVE pixels | fails (#bh-wf, no stored lobe) | peaks 60.0 / 210.0 / 300.0, badges, hashes equal to the base's |
+| `t_compat2.py` this page on 92694077 / 06ad8efa / 29a372d0 | - | env 3: the selected row's waveform; env 2: the same from the peaks; none: bars |
+
