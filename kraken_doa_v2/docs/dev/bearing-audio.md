@@ -1748,9 +1748,11 @@ The user: "Just show the waveform in the decimator timeline row. If audio is not
 strip above (*The waveform strip*, above) is gone from the live timeline: each lane row draws its own decimator's
 audio over its bar (`baRowsPrep` once a draw, `baRowWave` per row, `baRowGround`) - the strip's waveform (linear,
 mirrored, the RMS as the body, the peak as a tint), in the colour the row's column has (bearing / frequency tint /
-merged grey) on the row's ground; recorded where nothing was heard: grey (`BA_ROW_NEU`); heard but no level kept or
-not known yet: the bar. The question asks every row shown at once (`M<lane>.<lane>...`, status `env` 4, section 4) on
-the strip's cadence: one question where the strip had one; older receivers (env 2 / 3) give the selected row its
+merged grey) on the row's ground; recorded where nothing was heard: grey (`BA_ROW_NEU`); heard but no level kept, or
+not known and no audio arriving: the bar; heard, not known yet while audio is arriving (the newest second or two in
+LIVE): the row's ground - not the bar, which says "no audio" (it flashed at the live edge). The question asks every
+row shown at once (`M<lane>.<lane>...`, status `env` 4, section 4) on the strip's cadence, in LIVE on the lanes' own
+tail cadence (`baRowsEvery`): one question where the strip had one; older receivers (env 2 / 3) give the selected row its
 waveform as the strip did, the other rows their bars; without the envelope, bars. The details, where each of the
 strip's parts went (the title, the Mark frame, presses, the hatch, the test handles) and the tests: bearing-history.md,
 *Closed lanes leave the view, each row its own waveform, the lobe in the DoA window*. The replay / file well is as

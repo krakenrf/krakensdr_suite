@@ -43467,7 +43467,9 @@ function bhLnClosedHas(v) {
 // bhLnHull: [a, b] s, or null (Hide silence, nothing shown)
 function bhLnHull() {
   const [t0, t1, span] = bhRange(), C = bhSil.axC, L = bhSil.lay;
-  if (bhUi.sil && bhSilOn() && bhSilAns() && C && C.span === span && L) {
+  // (the layout drawn last - not bhSilAns: it asks the subject, and the subject - bhVfoDec - asks this for a closed
+  // decimator selected: a loop)
+  if (bhUi.sil && bhSilOn() && bhSil.ans && C && C.span === span && L) {
     if (L.empty) return null;
     let a = Infinity, b = -Infinity;
     for (const p of L.P || []) if (p.k !== 'b') { if (p.a < a) a = p.a; if (p.b > b) b = p.b; }
@@ -52372,8 +52374,13 @@ function baRowsSubj(g) {
 }
 // the pixel grid of the rows' waveforms (the strip's: a device pixel along time, k = 0 the newest - fixed in time on the
 // uniform axis, through the axis with Hide silence) and the question for the view (baWaveFeed / baWaveFeedS); W or null
+// (LIVE: the rows' tail asked as often as the lanes' own tail - bhLnTailEvery: 1 s at 30 s, 5 s at 10 min -, at least
+// BA_LANE_LIVE: a row shows its audio where its lane says it was heard, so a finer cadence draws nothing sooner;
+// TL3-ROWS budget - several lanes' answers at the strip's 1 s cost +20 % bytes at 10 min)
+let baRowsEvery = BA_LANE_LIVE;
 function baRowsPrep(g, Ax, t1, span) {
   baWaveG = null;
+  baRowsEvery = Math.max(BA_LANE_LIVE, bhLnOn() && bhLn.ans ? bhLnTailEvery() : 0);
   const S = baRowsSubj(g), d = window.devicePixelRatio || 1, mh = g.y1 - g.y0;
   if (!S || !(mh > 0) || !(span > 0)) return null;
   const t0 = t1 - span, ta0 = t0 * 1000, tv = t1 * 1000, m = Math.max(1, Math.round(mh * d)), live = bhLive();
@@ -52475,6 +52482,7 @@ function bhLnActPx(L, W) {
 function baRowGround(L, W) {
   const n = W.n, gi = new Uint8Array(n), cols = ['#0b0f14'], ix = new Map([['#0b0f14', 0]]);
   const T = bhLnTailOf(L), B = T && T.blocks && T.blocks.length ? [...L.blocks, ...T.blocks].sort((a, b) => a.t0 - b.t0) : L.blocks;
+  const bm = new Map();
   let j = B.length - 1;   // (the pixels' times fall with k: one pass down the blocks)
   for (let k = 0; k < n; k++) {
     if (W.brk && W.brk[k]) continue;
@@ -52482,10 +52490,14 @@ function baRowGround(L, W) {
     while (j > 0 && B[j].t0 > t) j--;
     const b = j >= 0 && B[j].t0 <= t && t < B[j].t1 ? B[j] : j > 0 && B[j - 1].t0 <= t && t < B[j - 1].t1 ? B[j - 1] : null;
     if (!b) continue;
-    const h = b.k || b.mhz === null || b.mhz === undefined ? BH_LN_MERGED : bhLnTint(b.mhz), c3 = bhLnRgb(h).map(v => Math.round(v * 0.3));
-    const key = '#' + c3.map(v => v.toString(16).padStart(2, '0')).join('');
-    let i = ix.get(key);
-    if (i === undefined) { i = cols.length; cols.push(key); ix.set(key, i); }
+    let i = bm.get(b);   // (a block's colour once: a pixel's lookup, not its string)
+    if (i === undefined) {
+      const h = b.k || b.mhz === null || b.mhz === undefined ? BH_LN_MERGED : bhLnTint(b.mhz), c3 = bhLnRgb(h).map(v => Math.round(v * 0.3));
+      const key = '#' + c3.map(v => v.toString(16).padStart(2, '0')).join('');
+      i = ix.get(key);
+      if (i === undefined) { i = cols.length; cols.push(key); ix.set(key, i); }
+      bm.set(b, i);
+    }
     gi[k] = i;
   }
   return {gi, cols};
@@ -52505,8 +52517,9 @@ function baRowWave(c, W, L, x0, rh) {
   const GR = baRowGround(L, W), gi = GR.gi, G = GR.cols.map(() => new Path2D()), Gb = GR.cols.map(() => new Path2D());
   const N = new Path2D(), Nb = new Path2D();
   let any = false;
-  // (per pixel: 0 the bar, 1 heard - the mask, 2 nothing heard - the neutral waveform)
-  const mode = k => lv.col[k] < 2 || act[k] < 0 ? 0 : act[k] > 0 ? 1 : 2;
+  // (per pixel: 0 the bar, 1 heard - the mask, 2 nothing heard - the neutral waveform, 3 heard while its audio is on
+  // its way - not known yet, audio arriving: the ground, not the bar's "no audio" - the newest second or two in LIVE)
+  const mode = k => lv.col[k] < 0 && W.arr && act[k] > 0 ? 3 : lv.col[k] < 2 || act[k] < 0 ? 0 : act[k] > 0 ? 1 : 2;
   for (let k = 0; k < n;) {
     const md = mode(k);
     if (!md) { k++; continue; }
@@ -52515,7 +52528,8 @@ function baRowWave(c, W, L, x0, rh) {
     while (e < n && mode(e) === md && gi[e] === gi[k] && half(baAmp(lv.col[e])) === pa && (lv.am[e] > 0 ? Math.min(pa, half(lv.am[e])) : 1) === ba) e++;
     const y0 = py(k), yh = py(e) - y0, g = gi[k];
     any = true;
-    if (md === 1) {
+    if (md === 3) G[g].rect(x0, y0, rh, yh);
+    else if (md === 1) {
       G[g].rect(x0, y0, xc - pa - x0, yh); G[g].rect(xc + pa, y0, x1 - xc - pa, yh);
       if (pa > ba) { Gb[g].rect(xc - pa, y0, pa - ba, yh); Gb[g].rect(xc + ba, y0, pa - ba, yh); }
     } else {
@@ -52566,7 +52580,9 @@ function baWaveFeed(h, ta, tb, live, px, arr = true) {
   const A = baWave && baWave.h === h ? baWave : null, w = tb - ta, now = performance.now();
   if (!(w > 0)) return;
   const need = Math.max(20, w / Math.max(4, px));   // ms a device pixel (the store's slot at the finest)
-  let r0 = ta - w / 4, r1 = tb + (live ? 5 * BA_LANE_LIVE : w / 4);
+  // (LIVE: past the present by two of the rows' tail periods, at most 5 s - the columns past the present come back '--'
+  // and are asked again by the next tail: every row's of them cost bytes - TL3-ROWS)
+  let r0 = ta - w / 4, r1 = tb + (live ? Math.min(5 * BA_LANE_LIVE, 2 * baRowsEvery) : w / 4);
   // (the receiver answers at most 2000 columns over at most 400 days - parse_env; anything else gets NO answer: the
   // margins shrink to fit the hull less two columns of aligning - the older first -, a view longer than that its newest
   // part; the columns widen when aligning made one more than 2000)
@@ -52585,7 +52601,7 @@ function baWaveFeed(h, ta, tb, live, px, arr = true) {
   // (past the final: LIVE every BA_LANE_LIVE; a view standing still in PAST with its end past the final - the present
   // in it - every BA_WAVE_PAST, as the history's own refresh)
   // (only while audio can be arriving for the subject - baAudArrives; else nothing is coming: not asked again)
-  const past = !full && arr && tb > A.fin && now - A.at >= Math.max(live ? BA_LANE_LIVE : BA_WAVE_PAST, A.gap || 0);
+  const past = !full && arr && tb > A.fin && now - A.at >= Math.max(live ? baRowsEvery : BA_WAVE_PAST, A.gap || 0);
   const out = !full && tb > A.t1 && (arr || !live);
   if (!full && !past && !out) return;
   let q;
@@ -52723,7 +52739,7 @@ function baWaveFeedS(h, Ax, live, d, arr = true) {
   if (!sq) return;
   const key = h + ':' + sq.s, B = baWaveS && baWaveS.h === h ? baWaveS : null, now = performance.now(), lb = sq.segs[sq.segs.length - 1].b;
   // (past the final: only while audio can be arriving - baAudArrives; LIVE every BA_LANE_LIVE, PAST every BA_WAVE_PAST)
-  const tail = arr && B && B.fin < lb && now - B.at >= Math.max(live ? BA_LANE_LIVE : BA_WAVE_PAST, B.gap || 0);
+  const tail = arr && B && B.fin < lb && now - B.at >= Math.max(live ? baRowsEvery : BA_WAVE_PAST, B.gap || 0);
   const again = B && (((!B.ok || B.err) && now - B.at >= (B.gap || BA_WAVE_RE)) || tail);
   if (B && B.key === key && !again) return;
   // (LIVE with nothing arriving: the view moving on changes the list's first stretch only - what is kept still covers

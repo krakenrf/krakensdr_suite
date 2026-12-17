@@ -10602,7 +10602,11 @@ the selected lane's graph rows) stays the body; recorded where nothing was heard
 `BA_ROW_NEU` (grey); heard but no level (recording off, trimmed, not known yet): the bar as before; nothing heard
 and no audio: as before. The rows may be taller (up to `BA_ROW_BIG` 24 px, 28 maximised; the lanes up to 50 % of the
 canvas where they were 40 % - the strip's room), the plot keeps `BH_LN_PLOT`. The wire: ONE question for every row
-shown (`BRG_AUD_ENV ... M<lane>.<lane>...`, status `audio.env` 4; `bearing-audio.md` section 4), on the strip's cadence.
+shown (`BRG_AUD_ENV ... M<lane>.<lane>...`, status `audio.env` 4; `bearing-audio.md` section 4), on the strip's cadence
+except in LIVE: its tail as often as the lanes' own tail (`baRowsEvery` = `bhLnTailEvery()`, at least 1 s: 1 s at 30 s,
+5 s at 10 min - a row shows audio where its lane says it was heard, so a finer cadence drew nothing sooner) and past the
+present by two of those periods, at most 5 s (the columns past the present come back `--`; every row's cost bytes).
+Measured with the strip's 1 s / 5 s: +20 % bytes at 10 min docked (the budget's limit 15 %); with this: below.
 Older receivers: env 3 (92694077) and env 2 (06ad8efa) - the selected row asks `L<vfo>` as the strip did and shows
 its waveform (env 2: drawn from the peaks), the other rows their bars; no envelope (29a372d0) - every row its bar.
 Where the strip's parts went: the level tooltip (`baWaveTip`: "Audio D1 · time · audio recorded a – b · MHz · RMS ...
@@ -10634,4 +10638,34 @@ audio recorded; the load 23 - 41 on 16 cores; the base = 92694077's page on the 
 | `t_rows2.py` every row's waveform (middle line vs edge in the heard columns), no strip, recording off by its switch: bars after it | strip (aw 40), 0 % | aw 0, 100 % in each row; bars after the switch, waveform before |
 | `t_doapast.py` no `#bh-wf`, graph = pane width, readouts LIVE / PAST / gap, DoA plot in PAST at 60 / 210 / 300 deg, badge and time, LIVE again, LIVE pixels | fails (#bh-wf, no stored lobe) | peaks 60.0 / 210.0 / 300.0, badges, hashes equal to the base's |
 | `t_compat2.py` this page on 92694077 / 06ad8efa / 29a372d0 | - | env 3: the selected row's waveform; env 2: the same from the peaks; none: bars |
+| `t_journey3.py` the order's three journeys, clicks and the wheel only, a fresh profile | - | 21 / 21, twice |
+| `t_close.py` at 10 min, the real 10 minutes | - | left 0.11 s after its last second passed, 600.5 s after the close |
+| `t_close.py` Hide silence and the closed lane selected together (`bhLnHull` read the runs through `bhSilAns`, whose subject asks `bhVfoDec`, which asks the hull: a loop - it reads `bhSil.ans` now) | - | before the fix: "Maximum call stack" at the first draw; after: PASS |
+
+The ResizeObserver message "loop completed with undelivered notifications" comes on opening Bearings on the base page
+as on this one (a window error event; the journeys set it aside).
+
+**The budget** (`budget2.sh`, `bud.py`: 92694077's page and this one alternating on this receiver, 3 rounds of 30 s a
+state, LIVE, three decimators recording audio; medians; the load average beside each pair):
+
+| measure | 92694077 | this | load |
+|---|---|---|---|
+| timeline questions /s, 10 min (docked / maximised) | 1.16 / 1.13 | 0.80 / 0.76 (limit 1.5) | 13 - 35 |
+| timeline questions /s, 30 s | 2.16 / 1.99 | 2.29 / 2.13 (limit 3) | 13 - 34 |
+| `BRG_AUD_ENV` /s, 10 min / 30 s docked | 0.56 / 0.73 | 0.20 / 0.86 | |
+| bytes /s of the history's answers, 10 min, 3 rows (docked / maximised) | 1294 / 1368 | 1021 / 1150 (-21 / -16 %; limit +15 %) | 13 - 35 |
+| bytes /s, 30 s (docked / maximised; not in the budget) | 2644 / 3209 | 3856 / 5438 | |
+| docked 1600 x 1000: main thread busy, 30 s / 10 min | 40.1 / 38.6 % | 40.8 / 37.6 % (limit +3 points) | 15 - 35 |
+| docked: frames /s, 30 s / 10 min | 59.5 / 58.9 | 59.0 / 59.5 | |
+| maximised 2560 x 1440 ratio 2: long tasks / 30 s, 30 s / 10 min | 7 / 7 | 7 / 10 (1.0 / 1.43 x; limit 1.5 x) | 12 - 31 |
+
+Two changes came from the budget: the rows' LIVE tail on the lanes' tail cadence (above; before it +20 % bytes at 10
+min docked), and `baRowGround` colouring a block once, not every pixel (it built a colour string a pixel: 1.23 ms a
+row a draw, bhDraw 6.4 ms against the base's 1.7 at 30 s docked; after: 0.09 ms a row, bhDraw 2.5 ms; before it the
+docked main thread was +7 / +8 points). The governor (`t_gov2.py`): all pass. The picture test (`t_pic.py`, docked
+and maximised, 30 s - 1 h, Hide silence off / on, lanes, a resize, colours): a step draws exactly as a draw from
+scratch in every check (AB 0); its third comparison, with the old turned drawImage (`bhGlBlit` off), differs in 1 -
+3 pixels at 10 min / 1 h docked and for a third lane selected (99 docked, 1978 maximised, nearly all a neighbour's
+colour - sampling across a cell's edge), where 92694077's page in its own layout has none: the graph's height
+changed with the rows (no code of the graph's image changed).
 
