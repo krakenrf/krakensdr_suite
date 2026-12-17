@@ -1403,6 +1403,62 @@ to the other files in this folder (index: `README.md` here, or the table in
   any satellite) 2.38-2.46 s = base; nothing back 10.2-10.3 -> 60 s and a
   jammer over a sky-less antenna 2.5 -> 60 s: the rule's cost. Jammer,
   pulsed and back timings = base.
+- The antenna appearing on one tuner of five (Receiver::cov_update /
+  acquisition, decoder mon_one_ / MON_ONE_S, Monitor::step_waits, the
+  floor held in states 4 / 5; 2026-12-18). The Pi's journey on eeab5648
+  (one antenna on CH0, four open tuners, bias tee on after 120 s blind):
+  - no line at all and no interference;
+  - first satellite 90 s after the switch, first fix 171 s;
+  - band power over the floor +8.6 dB at 5 s, falling to 0 by 72 s.
+  There were two causes:
+  - The tuner hunt (trk_deaf: the next tuner after a deep pass that found
+    nothing) sat on CH2 for its whole pass, and search_again() restarted
+    the passes there.
+  - The monitor got all five tuners while no array was judged. Its power,
+    kurtosis and spectrum are antenna 0's (CH0's: so it showed the +8.6),
+    but its excess is the covariance's coherent J/N, normalized by each
+    tuner's own power. An amplifier's noise on one tuner is no coherent
+    source (-25 dB), so no kind started, no step was judged (BLIND_* is one
+    antenna's), and the floor rose 0.2 dB/s "while it is noise" -
+    swallowing the step in 45-60 s, as the Pi's row decayed.
+  The harness is one antenna, so it never saw either cause.
+  Now:
+  - The receiver watches every tuner's power. While nothing is tracked and
+    no array is judged, a tuner 3 dB over the tracking one takes the
+    tracking at once and search_again() runs there (once per 5 s: the
+    monitor's restart on the same step is skipped).
+  - The round robin goes only among tuners within 3 dB of the strongest.
+  - The decoder feeds the monitor the tracking tuner alone while no array
+    is judged and nothing has been tracked for 10 s, until the array is
+    judged and no wait is pending, so the one-antenna rule judges the
+    step.
+  - The floor no longer creeps while a step waits for the searches.
+  Offline (tools/ch5.py: the real 200 s tap on CH0 after P s of noise
+  8 dB under it, CH1-4 open tuners alike; the step reads +4.4..+4.5 dB):
+  - The hunt left CH0 at 55.6 s.
+  - P = 70 (the hunt on CH1):
+    - base: no satellite in 200 s (the round robin never came back to
+      CH0);
+    - new: CH0 taken at 70.5 s, first satellite +2.8 s, first fix +24 s,
+      tracked / in the fix 14 / 0, 17 / 11, 17 / 13 at +15 / +60 /
+      +120 s, "The antenna's signal appeared" at 74 s.
+  - P = 40 (the mirror: the hunt on CH0):
+    - base: first fix +44 s, 4 tracked at +15 s, and "Interference:
+      wideband noise, J/N +0.5 dB" at 49 s (the array's floor, then one
+      antenna's once judged);
+    - new: first fix +24 s, 12 / 17 / 17 tracked, 11 in the fix at
+      +60 s, the line at 45 s.
+  - P = 120 (the Pi's blind time; the hunt on CH2): base first satellite
+    +95 s, first fix +152 s, no line - the Pi's +90 / +171 s; new +2.8 /
+    +24 s, 13 / 16 / 17 tracked, 11 in the fix at +60 s, the line at
+    124 s.
+  - P = 300 (the hunt went round all five): base first satellite +69 s,
+    first fix +102 s, no line; new +2.8 s / +24 s, the line at 304 s.
+  - The capture from its start: first fix +24 s, 14 / 17 / 17 tracked,
+    10 in the fix at +60 s - identical before and after.
+  - A blind jammer (tools/ch5j.py: no sky, CH0 +6 dB at 70 s): base
+    never; new "Interference: wideband noise, J/N +4.6 dB" at 131 s.
+    Without the floor held it read +3.9.
 - Check 11 ("in-band signal", spoof.cpp `inband_sign`) and the array after
   independent mode (2026-12-17; c3 round, coh: back from independent to
   coherent, frames 1-17 s "a weak signal from one direction in the band

@@ -1782,6 +1782,25 @@ its whole share, no satellite held back): 15 / 17 / 16 tracked, 12 in the
 fix at +60 s, the first fix 24 s after the antenna came - the capture from
 its start: 14 / 17 / 17, 10 in the fix at 60 s, the first fix at 24 s.
 
+On a KrakenSDR with one antenna (CH0) and four open tuners the step must
+also reach the searches' tuner and the monitor. With nothing tracked the
+tracking tries the tuners in turn, a deep pass on each; the Pi's journey
+switched CH0's bias tee on while it sat on CH2, and the first satellite
+came 90 s later (88 s for CH2's pass to end) instead of 6 s. And the
+monitor read the five tuners as an array: an antenna appearing on one of
+them is no coherent source, so no step was judged, and the array's floor
+followed the +8.6 dB up within 60 s - neither line came. Now:
+- every tuner's power is watched (the receiver's covariance, every
+  0.25 s); a tuner 3 dB over the tracking one with nothing tracked takes
+  the tracking at once, and the searches start over there;
+- the round robin goes only among tuners within 3 dB of the strongest
+  (an open tuner beside an antenna's is never worth a deep pass);
+- with no array judged and nothing tracked for 10 s, the monitor reads
+  the tracking tuner alone, as one antenna, so the step is judged as
+  above. It does so until the array is judged and its wait has ended.
+The floor is held while a step waits for the searches, so a jammer over
+a blind receiver reads its whole step at the end of the wait.
+
 The first J/N each jammer kind is reported at is unchanged on the
 generator's scenes: noise / chirp / pulsed -4 dB, CW -12 dB, on one antenna
 and on five. The pulsed jammer at -4 dB is now named "pulsed" (it was "in-band
@@ -3208,7 +3227,12 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   jammer that arrives together with the antenna and leaves 3 satellites at
   40 dB-Hz is learned into the floor (J/N up to ~+3..+6 dB on the roof); a
   jammer switched on over a receiver that tracks nothing is reported 60 s
-  late. One antenna only: an array's step is judged by its coherent J/N
+  late. On several tuners the rule holds while no array is judged and
+  nothing is tracked (the monitor reads the tracking tuner alone): a step
+  on one antenna of a judged array - satellites tracked - is still judged
+  by the array's coherent J/N, and a tuner whose power steps less than
+  3 dB over the tracking one's is not moved to (the round robin of the
+  tuners reaches it)
 - **A spoofer that turns its power up slowly** (over 10-20 s) on one
   antenna can be learned as a gain change before its copies' rise
   outgrows the band's since the power began to climb ("C/N0 up 2.0 dB"

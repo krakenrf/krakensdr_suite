@@ -122,6 +122,8 @@ public:
     // counts the band's steps up with no satellite tracked before (BLIND_*: an antenna appearing or
     // coming back): the receiver's searches start over at each (decoder.cpp, Receiver::search_again)
     int searches_again() const { return search_again_; }
+    // ... and waiting for the searches on such a step now (states 4 / 5)
+    bool step_waits() const { return step_st_ == 4 || step_st_ == 5; }
     // the tracked signals' C/N0 now (an id per signal, dB-Hz; Host time t): one antenna's power
     // step is interference only with the C/N0 loss its J/N implies - without it the receiver's
     // gain changed (the plugin isn't told), and the floor is learned anew (GAIN_* in monitor.cpp)

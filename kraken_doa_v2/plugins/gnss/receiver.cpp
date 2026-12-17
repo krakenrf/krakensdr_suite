@@ -775,8 +775,26 @@ void Receiver::cov_update() {
         const int b = trk_order().front();
         if (R[static_cast<size_t>(b * m + b)].real() > 2 * R[0].real()) trk_move(b, false);
     }
-    else
+    else {
         for (size_t i = 0; i < R.size(); i++) rcov_[i] = 0.5 * rcov_[i] + 0.5 * R[i];
+        // nothing tracked and no array judged: a tuner 3 dB over the tracking one takes the tracking at
+        // once and the searches start over there, as at a cold start - an antenna's amplifier appearing
+        // (the bias tee switched on: +8.6 dB on the roof Pi's CH0 while the round robin below sat on CH2
+        // for its whole deep pass - the first satellite 90 s after the switch instead of 6 s)
+        bool idle = true;
+        for (const auto& c : ch) idle = idle && c.st == ChState::IDLE;
+        const int b = trk_order().front();
+        if (idle && m >= 2 && (arr_.empty() || arr_prior_) && b != trk_ant_ &&
+            rcov_[static_cast<size_t>(b * m + b)].real() > 2 * rcov_[static_cast<size_t>(trk_ant_ * m + trk_ant_)].real()) {
+            char t[160];
+            snprintf(t, sizeof t, "tracking: CH%d's band power %.1f dB over CH%d's with nothing tracked (an antenna there?) - on to it, the searches start over", b,
+                     10 * std::log10(rcov_[static_cast<size_t>(b * m + b)].real() / std::max(rcov_[static_cast<size_t>(trk_ant_ * m + trk_ant_)].real(), 1e-30)),
+                     trk_ant_);
+            ctx.log.push_back(t);
+            trk_move(b, false);
+            search_again();
+        }
+    }
     // the array's antennas (set_array): a tuner that receives no sky carries only its own noise -
     // its lower floor (an open tuner's is 8-9 dB under an amplified antenna's) read as a coherent
     // source of +1.7 dB J/N and turned the nulling on (the roof Pi: one antenna on CH0 of five)
@@ -1111,6 +1129,9 @@ double slow_ms() {
 }
 
 void Receiver::search_again() {
+    // (one restart per step: the tuner's power step here, the monitor's verdict on it seconds later)
+    if (now_ms() - again_ms_ < 5000) return;
+    again_ms_ = now_ms();
     retry_at_.clear();
     for (auto& L : lists_) {
         L.pass = 0;
@@ -3422,8 +3443,18 @@ void Receiver::acquisition() {
     const double now = now_ms();
     // nothing found on the tracking tuner - a deep pass, nothing near (trk_deaf) - and no
     // array judged: the next tuner by power, round robin - at the passes' own pace, said once
+    // (among the tuners within 3 dB of the strongest: one 3 dB+ under it has no antenna's amplifier - an
+    // open tuner beside an antenna's, never worth a deep pass; cov_update moves to the strongest)
+    std::vector<int> o;
     if (m_ >= 2 && (arr_.empty() || arr_prior_) && trk_deaf()) {
-        const std::vector<int> o = trk_order();
+        o = trk_order();
+        const int m = rcov_.size() == static_cast<size_t>(m_ * m_) ? m_ : 1;
+        if (m == m_) {
+            const double top = rcov_[static_cast<size_t>(o.front() * m + o.front())].real();
+            o.erase(std::remove_if(o.begin(), o.end(), [&](int a) { return a != trk_ant_ && rcov_[static_cast<size_t>(a * m + a)].real() * 2 < top; }), o.end());
+        }
+    }
+    if (o.size() >= 2) {
         const size_t i = static_cast<size_t>(std::find(o.begin(), o.end(), trk_ant_) - o.begin());
         if (!trk_said_) ctx.notes.push_back("No satellite found on CH" + std::to_string(trk_ant_) + ": tracking tries the other tuners in turn");
         trk_said_ = true;
