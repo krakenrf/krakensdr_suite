@@ -1994,12 +1994,17 @@ words, the first burst:**
     regress): not run this pass (the time box).
   - Block sizes (`w4/c/bleq.sh` / `bleq.py`: the reviewer's six scenes, the
     24 tune scenes and the 33 runs at 1, 109, 320, 4093, random:7,
-    random:11 samples and the runner's default): 1,878 word pairs looked at at both sizes,
-    none with another outcome (name, start, stop, why, pitch, d'); 416
-    differ in the shown tone only (the view's at the block's end, not used
-    by the look's decisions); 121 words "no history" at one size and looked
-    at at another (fmam 22, fox4 22, six tune scenes 6 - 21: IDs with a tune
-    right after, whose look waits for the window at the block's end).
+    random:11 samples and the runner's default; 1f725443): 4,989 word
+    pairs looked at at both sizes, none with another name, start, stop,
+    why, pitch or d'; 903 differ in the shown tone only (the view's at the
+    block's end, shown, not decided on) and 20 (one of the 33 runs,
+    random:11 against every other size) in the keying source only (the
+    view's at the block's end: FM against sideband, an input of the FM
+    test; the outcome the same); 235 words
+    "no history" at one size and looked at at another (14 scenes: fmam,
+    fox4, nine tune scenes, three of the 33 runs - IDs with a tune or the
+    next ID right after, whose look waits for the window at the block's
+    end).
   - The quiet test's invariant (the stream read the word right - the look
     finds no stretch loud): of the grid's 1,619 looks at a word read right,
     one broke it at 1f725443 (R3MVZ above, fixed in 41fabf91; at 41fabf91
