@@ -178,6 +178,7 @@ struct Channel {
     // a coast keeps that lag, so the first epochs after it read it again; coast_step counted it as
     // the input's step (-0.13..-0.26 after every exact cut, 48 ms to 0.7 s alike)
     double err_ss = 0;
+    int64_t ss_ms = 0;   // ... ms averaged into it (coast_step uses a channel past COAST_STEP_SS_MS)
     // per-signal counts (epochs) - for a 1 ms signal the GPS numbers
     int cn0_ep = 100;              // epochs per C/N0 estimate (100 ms)
     double cn0_off = 30;           // 10 log10 (1 / period) (+ the loops' component's power share)
@@ -294,7 +295,9 @@ public:
     // the antennas that receive the sky (array.hpp; indices < m, ascending): the coherent J/N and
     // the power inversion work on them alone, none with fewer than 2 or without antenna 0 (the
     // tracking stream's); empty = every antenna. The captures stay on every antenna (the judgement)
-    void set_array(const std::vector<int>& a);
+    // prior: judged before a retune and not yet on this band - the nulling and the monitor use it, the
+    // tracking may still go round the tuners (trk_deaf: another band's antenna on another tuner)
+    void set_array(const std::vector<int>& a, bool prior = false);
     // the tuners form an array (2+ receive): the audit's searches for signatures (none without)
     bool audit_array = true;
     // the (notched) antennas' covariance per sample, the noise per antenna and
@@ -473,6 +476,11 @@ private:
     // the tracking stream's tuner (cov_update, set_array, acquisition: trk_order / trk_move)
     int trk_ant_ = 0;
     bool trk_said_ = false;
+    bool arr_prior_ = false;   // (set_array's)
+    // the tuner the last locked channel was tracked on: a reset (a retune) starts there - which tuner
+    // receives is the antennas' and cables', not the band's (the roof Pi's L1 -> L5 -> L1: the L5
+    // round left the tracking on CH1, and L1 went round four open tuners for 119 s)
+    int trk_home_ = -1;
     // the evidence that the tracking tuner is deaf: counted from trk_epoch_ - bumped by a move, a
     // channel started, a pass's near-miss (sky on this tuner); trk_deaf() - every list's deep pass
     // since, with nothing found or near
@@ -779,6 +787,8 @@ private:
     uint64_t cs_end_ = 0;   // the burst / gap the step is for (its end)
     int cs_n_ = 0;          // steps taken for it (-1: done)
     double cs_sum_ = 0;     // samples moved for it
+    uint64_t cs_b0_ = 0;    // its start (spans merged: the first one's)
+    bool cs_cal_ = false;   // a calibration burst (flagged samples) in it - else a told gap
     // the tracked satellite whose second-signal check is due (acquisition_multi; nullptr: none)
     const Channel* second_pick(double now) const;
     // the aid for target t (SigDef::acq_aid): 2 = the same satellite on another

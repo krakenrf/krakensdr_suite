@@ -41,6 +41,11 @@ public:
     static constexpr double TAU_S = 60;        // the sums' memory (an antenna plugged in later joins)
 
     void reset();
+    // a retune (another band): the judgement kept - which tuners receive is the antennas' and
+    // cables', learnt over minutes - as a PRIOR until a capture on the new band (a band with no
+    // satellites erased it: the roof Pi's L5, then L1 went round four open tuners)
+    void retuned() { prior_ = known_; }
+    bool prior() const { return prior_; }
     // a capture of a tracked satellite at cn0 dB-Hz (its per-antenna prompts, cp.m == m) and the
     // antennas' covariance per sample Rin (m x m)
     void add(const SpatialCap& cp, const std::vector<std::complex<double>>& Rin, int m, double cn0, double t);
@@ -62,6 +67,7 @@ private:
     double n_ = 0;              // captures in the sums (decaying)
     double t_ = -1;             // the last capture's time
     bool known_ = false;
+    bool prior_ = false;
     std::vector<int> ants_;
 };
 

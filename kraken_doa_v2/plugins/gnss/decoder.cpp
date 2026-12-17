@@ -54,7 +54,9 @@
 #include <deque>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 #ifdef __linux__
 #include <sched.h>
@@ -149,7 +151,7 @@ public:
         pc_prev_t_ = -1;
         sky_t_ = -1e9;
         spoof_.reset();
-        arr_.reset();
+        arr_.retuned();
         xc_.reset();
         have_fix_ = false;
         fixes_ = 0;
@@ -255,6 +257,32 @@ private:
     std::vector<gnss::SpoofHint> xh_;
     std::map<std::string, Row> rows_;
     bool started_ = false;
+    // GNSS_TEST_RETUNE=T:BAND:RF_HZ,... (offline tests - a recording can't be retuned): at input second
+    // T what the page's band choice does live - the option, the host's retune (reset()), the new RF
+    double rf_test_ = NAN;
+    std::vector<std::tuple<double, std::string, double>> retunes_;
+    bool retunes_read_ = false;
+    void test_retune() {
+        if (!retunes_read_) {
+            retunes_read_ = true;
+            if (const char* e = getenv("GNSS_TEST_RETUNE")) {
+                std::stringstream ss(e);
+                std::string it;
+                while (std::getline(ss, it, ',')) {
+                    double t = 0, f = 0;
+                    char b[16] = {0};
+                    if (sscanf(it.c_str(), "%lf:%15[^:]:%lf", &t, b, &f) == 3) retunes_.emplace_back(t, b, f);
+                }
+            }
+        }
+        if (retunes_.empty() || static_cast<double>(rx_.end()) / gnss::FS < std::get<0>(retunes_.front())) return;
+        const auto [t, b, f] = retunes_.front();
+        retunes_.erase(retunes_.begin());
+        fprintf(stderr, "RETUNE %.1f %s %.0f\n", static_cast<double>(rx_.end()) / gnss::FS, b.c_str(), f);
+        option("band", b);
+        reset();
+        rf_test_ = f;
+    }
     bool anti_jam_ = true, pc_clock_ = true, sats_map_ = true, osnma_cold_ = false;
     // no DoA talker for a satellite above the zenith limit (zen_limit): kraken_doa's MUSIC on a
     // horizontal array would show a wrong bearing there (zenith option: -1 = auto)
@@ -1432,8 +1460,9 @@ private:
             rx_.t0_host = host.time() - static_cast<double>(rx_.end()) / gnss::FS;
             started_ = true;
         }
+        test_retune();
         // RF: every signal's place in the input; a mirrored input is turned upright
-        const double rf = host.rf_hz();
+        const double rf = std::isfinite(rf_test_) ? rf_test_ : host.rf_hz();
         rx_.set_band(rf, sys_on_);
         band_tune(rf);
         mon_.set_rf(rf);   // (the band its texts name; DME pulses only within 962-1213 MHz)
@@ -1468,7 +1497,7 @@ private:
             mon_.sky(sky_t_, sk);
         }
         mon_.feed(xa.data(), static_cast<int>(xa.size()), n, cal, host.time(), rx_.end());
-        rx_.set_array(arr_.known() ? ants : std::vector<int>{});
+        rx_.set_array(arr_.known() ? ants : std::vector<int>{}, arr_.prior());
         rx_.audit_array = !arr_.known() || arr_.array();
         const auto c1 = std::chrono::steady_clock::now();
         rx_.anti_jam = anti_jam_;

@@ -43,12 +43,17 @@ constexpr int SIDE_RUN_MIN = 10;
 // COAST_STEP_CN0, three channels at least, within COAST_STEP_MS of its end), their median moved
 // every channel when over COAST_STEP_MIN samples and the channels agree within COAST_STEP_MAD; at
 // most COAST_STEP_N times (the discriminator reads short past half a chip: the rest the next time);
-// bursts / gaps up to COAST_STEP_SPAN_S (a long coast's errors are each satellite's own)
+// bursts / gaps up to COAST_STEP_SPAN_S (a long coast's errors are each satellite's own). Only
+// channels whose steady lag is known (COAST_STEP_SS_MS of settled tracking: err_ss), a move only
+// past what the median resolves (3 x its spread / sqrt n; the Pi's channels under 90 s old moved
+// -0.13 / +0.15 / -0.05 after a plain gap - noise), a span within COAST_STEP_MERGE_S of the last
+// one's end counted with it (one line per event)
 constexpr double COAST_STEP_MS = 400;
 constexpr int COAST_STEP_EP = 3;
 constexpr double COAST_STEP_CN0 = 33;
 constexpr double COAST_STEP_MIN = 0.12, COAST_STEP_MAD = 0.3;
 constexpr int COAST_STEP_N = 3;
+constexpr double COAST_STEP_SS_MS = 5000, COAST_STEP_MERGE_S = 1.0;
 constexpr double COAST_STEP_SPAN_S = 2.5;
 bool side_sum_on() {
     static const bool on = !(getenv("GNSS_SIDE_SUM") && std::string(getenv("GNSS_SIDE_SUM")) == "0");
@@ -282,6 +287,17 @@ void Receiver::reset() {
     near_.clear();
     below_n_.clear();
     aid_miss_.clear();
+    // (the fix's satellites are the last band's: kept, the admission took a new band's satellites as
+    // past ADMIT_FIX_N in the fix - "found with no slot to track it" with every slot free - and the
+    // cold start's protections were off)
+    fix_worth.clear();
+    // the tracking tuner: where the last locked channel was (trk_home_), the deaf evidence anew
+    if (trk_home_ >= 0 && trk_home_ < m_ && trk_home_ != trk_ant_) {
+        trk_ant_ = trk_home_;
+        acq_buf_.clear();
+    }
+    trk_epoch_++;
+    trk_said_ = false;
     job_ = Job{};
     aid = Aid{};
     acq_stats = AcqStats{};
@@ -648,6 +664,7 @@ void Receiver::push(const cf* const* x, int m, size_t n, bool cal) {
         racc_.clear();
         rcov_.clear();
         trk_ant_ = 0;
+        trk_home_ = -1;   // (other tuners: what tracked before is no evidence)
         rcnt_ = 0;
         excess_ = 0;
         coh_jn_db_ = -99;
@@ -847,9 +864,16 @@ void Receiver::cov_update() {
     }
 }
 
-void Receiver::set_array(const std::vector<int>& a) {
+void Receiver::set_array(const std::vector<int>& a, bool prior) {
+    if (a == arr_ && prior == arr_prior_) return;
+    const bool was_prior = arr_prior_;
+    arr_prior_ = prior;
     if (a == arr_) return;
     arr_ = a;
+    if (prior || was_prior) {   // (a prior's tuners: the tracking stays where trk_home_ / the round put it)
+        pi_on_ = 0;
+        return;
+    }
     // (the array judged: the tracking tuner stays while it receives; off one that doesn't, to the
     // strongest that does - its satellites re-acquired)
     if (!a.empty() && std::find(a.begin(), a.end(), trk_ant_) == a.end())
@@ -1129,24 +1153,33 @@ void Receiver::coast_step() {
     const uint64_t b0 = bad_.back().first, b1 = bad_.back().second;
     if (b1 >= end_) return;   // (inside it still)
     if (b1 != cs_end_) {
+        const bool near = cs_end_ > 0 && static_cast<double>(b0) < static_cast<double>(cs_end_) + COAST_STEP_MERGE_S * FS;
         cs_end_ = b1;
-        cs_sum_ = 0;
-        cs_n_ = static_cast<double>(b1 - b0) / FS <= COAST_STEP_SPAN_S ? 0 : -1;
+        const bool cal = cal_end_ > b0 && cal_end_ <= b1;
+        if (near) {   // (the same event: measured on with the last span - or, that one done, not again)
+            cs_cal_ = cs_cal_ || cal;
+            if (cs_n_ >= 0 && static_cast<double>(b1 - cs_b0_) / FS > COAST_STEP_SPAN_S) cs_n_ = -1;
+        } else {
+            cs_b0_ = b0;
+            cs_cal_ = cal;
+            cs_sum_ = 0;
+            cs_n_ = static_cast<double>(b1 - b0) / FS <= COAST_STEP_SPAN_S ? 0 : -1;
+        }
     }
     if (cs_n_ < 0) return;
     const bool late = static_cast<double>(end_ - b1) / FS * 1e3 > COAST_STEP_MS;
     std::vector<double> v;
     int waiting = 0;
     for (const auto& c : ch) {
-        if (c.st != ChState::TRACK || !c.hard || c.cn0 < COAST_STEP_CN0 || c.since_coast_ms >= COAST_STEP_MS) continue;
+        if (c.st != ChState::TRACK || !c.hard || c.cn0 < COAST_STEP_CN0 || c.since_coast_ms >= COAST_STEP_MS || c.ss_ms < COAST_STEP_SS_MS) continue;
         if (c.step_n >= COAST_STEP_EP) v.push_back(c.step_err / c.step_n);
         else waiting++;
     }
     auto done = [&] {
-        if (cs_sum_ != 0) {
+        if (std::fabs(cs_sum_) >= COAST_STEP_MIN) {
             char b[160];
-            snprintf(b, sizeof b, "the input's timing stepped %+.2f samples across the calibration burst / gap of %.1f s (every channel moved with it)",
-                     cs_sum_, static_cast<double>(b1 - b0) / FS);
+            snprintf(b, sizeof b, "the input's timing stepped %+.2f samples across the %s of %.*f s (every channel moved with it)", cs_sum_,
+                     cs_cal_ ? "calibration burst" : "input gap", cs_cal_ ? 1 : 2, static_cast<double>(b1 - cs_b0_) / FS);
             ctx.log.push_back(b);
         }
         cs_n_ = -1;
@@ -1162,7 +1195,7 @@ void Receiver::coast_step() {
     for (double x : v) dev.push_back(std::fabs(x - med));
     std::sort(dev.begin(), dev.end());
     const double mad = dev[dev.size() / 2];
-    if (std::fabs(med) < COAST_STEP_MIN || mad > COAST_STEP_MAD) {
+    if (std::fabs(med) < std::max(COAST_STEP_MIN, 3 * 1.4826 * mad / std::sqrt(static_cast<double>(v.size()))) || mad > COAST_STEP_MAD) {
         done();
         return;
     }
@@ -1986,8 +2019,10 @@ void Receiver::loops(Channel& c, double T) {
     if (c.since_coast_ms < COAST_STEP_MS && c.step_n < COAST_STEP_EP) {   // (coast_step's: the change from the steady lag)
         c.step_err += err * FS / c.code_rate - c.err_ss;
         c.step_n++;
-    } else if (c.st == ChState::TRACK && !c.reconverging())
+    } else if (c.st == ChState::TRACK && !c.reconverging() && ms_track >= 3000) {   // (at the settled bandwidth)
         c.err_ss += (err * FS / c.code_rate - c.err_ss) * std::min(1.0, c.pms / 1000.0);
+        c.ss_ms += c.pms;
+    }
     const double bd = c.st == ChState::PULL_IN ? 3.0 : (ms_track < 3000 ? 1.0 : 0.5);
     const double aided = c.chip_hz * (1 + c.doppler() / c.carrier_hz);
     c.code_rate = aided - 4 * bd * err;
@@ -1996,7 +2031,10 @@ void Receiver::loops(Channel& c, double T) {
         rate_bias_ += (-4 * bd * err / aided - rate_bias_) * std::min(1.0, c.pms / RATE_BIAS_MS);
     // phase lock (for the symbols)
     c.since_coast_ms += c.pms;
-    if (c.st == ChState::TRACK && c.pli > c.pli_lock && c.cn0 >= CN0_LOCK + 2) c.locked_ms += c.pms;
+    if (c.st == ChState::TRACK && c.pli > c.pli_lock && c.cn0 >= CN0_LOCK + 2) {
+        c.locked_ms += c.pms;
+        if (c.locked_ms >= 1000) trk_home_ = trk_ant_;
+    }
     else c.locked_ms = 0;
     // the navigation decoder: the data component's prompt of every phase-tracked epoch
     if (!c.nav || c.st != ChState::TRACK) return;
@@ -2326,6 +2364,7 @@ void Receiver::audit_hit(const Target& t, const AcqResult& r) {
     if (!audit_mem_.count(k) && audit_mem_.size() >= AUDIT_MAX) return;
     AuditMem& e = audit_mem_[k];
     const SigDef& d = sig_def(t.sig);
+    trk_epoch_++;   // (sky on this tuner: trk_deaf counts again - the roof Pi left CH0 in the second its audit found G28 there)
     if (d.bandlimit && !e.rep) {
         const double f_off = t.carrier_hz - rf_;
         e.rep = get_replica(t.sig, t.prn, d.pilot, std::fabs(f_off) >= 1000 ? -f_off : 0.0);
@@ -2990,6 +3029,7 @@ bool Receiver::admitted(const Target& t) const {
     // ADMIT_FIX_N in the fix: under what the TRACKING leaves (the searches give way to it - the Pi's
     // cold start held 8 / 10 / 10 in the fix in its first minutes at a 50-60 % steady load)
     if (admit_room >= 1e8 && admit_room_rng >= 1e8) return true;
+    if (std::all_of(ch.begin(), ch.end(), [](const Channel& c) { return c.st == ChState::IDLE; })) return true;   // (nothing tracked: room_for)
     const SigDef& d = sig_def(t.sig);
     const bool sec = second_sig(d);
     const bool optional = sec || (d.in_pvt && static_cast<int>(fix_worth.size()) >= ADMIT_FIX_N);
@@ -3020,6 +3060,9 @@ bool Receiver::room_for(const Target& t) const {
     // (a second signal while the governor sheds them: not searched - it would be released at once;
     // the search decision is the keep decision)
     if (is_sec && shed_second) return false;
+    // nothing tracked: any satellite found is tracked (the admission's CPU rules are for one more
+    // channel beside others - with none, the searches are the whole load)
+    if (!is_sec && used + geos + secs + datas == 0 && idle) return !is_geo || geos < GEO_SLOTS;
     // (an unhealthy satellite whose data is wanted: a data slot - its C/N0 unknown before the search)
     if (idle && sig_def(t.sig).in_pvt && (unhealthy(t.key) || osnma_need >= 2) && data_keep(t.key, 99) && datas < data_slots()) return true;
     if (idle && ((!is_geo && used < max_ch - (is_sec ? SEC_BORROW_FREE : 0)) || (is_geo && geos < GEO_SLOTS) || (is_sec && secs < sec_slots())))
@@ -3354,7 +3397,7 @@ void Receiver::acquisition() {
     const double now = now_ms();
     // nothing found on the tracking tuner - a deep pass, nothing near (trk_deaf) - and no
     // array judged: the next tuner by power, round robin - at the passes' own pace, said once
-    if (m_ >= 2 && arr_.empty() && trk_deaf()) {
+    if (m_ >= 2 && (arr_.empty() || arr_prior_) && trk_deaf()) {
         const std::vector<int> o = trk_order();
         const size_t i = static_cast<size_t>(std::find(o.begin(), o.end(), trk_ant_) - o.begin());
         if (!trk_said_) ctx.notes.push_back("No satellite found on CH" + std::to_string(trk_ant_) + ": tracking tries the other tuners in turn");

@@ -1518,6 +1518,17 @@ array leaves it out, it moves to the strongest tuner that receives
   and the first fix came at 110 s. Now it stays and the fix comes at 52 s.
   With the re-search on: 46 s, as before.
 
+Which tuners receive is a property of the antennas and cables, so a band
+change keeps it: the tracking starts on the tuner where a satellite was
+last tracked, and the Array row keeps its judgement (marked "as judged
+before the band changed") until a satellite is tracked on the new band.
+If that tuner hears nothing on the new band, the round over the other
+tuners starts as above. On the roof Pi (one patch on CH0), L1 -> L5 -> L1
+used to go round four open tuners first: nothing tracked for 119 s, the
+first fix at 178 s. Offline, the same round trip: the first satellite 1 s
+after the return, the first fix at 32 s, 10 tracked at 11 s - a cold
+start's 1 / 35 / 11.
+
 What follows from it:
 
 - **Fewer than two receiving tuners = no array.** No one-direction or

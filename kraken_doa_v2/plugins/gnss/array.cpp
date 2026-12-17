@@ -16,6 +16,7 @@ void ArrayRx::reset() {
     n_ = 0;
     t_ = -1;
     known_ = false;
+    prior_ = false;
     ants_.clear();
 }
 
@@ -38,6 +39,7 @@ void ArrayRx::add(const SpatialCap& cp, const std::vector<std::complex<double>>&
     }
     n_ = k * n_ + 1;
     t_ = t;
+    prior_ = false;
 }
 
 std::vector<double> ArrayRx::rel_db() const {
@@ -85,10 +87,12 @@ std::string ArrayRx::fact(int m) const {
         if (std::find(ants_.begin(), ants_.end(), a) == ants_.end())
             rest += (rest.empty() ? "" : ", ") + std::string("CH") + std::to_string(a) +
                     (r[static_cast<size_t>(a)] > -99 ? fmt(" %.0f dB", r[static_cast<size_t>(a)]) : std::string(" none"));
-    if (ants_.size() == static_cast<size_t>(m)) return fmt("%.0f antennas, every tuner receives the satellites", m);
+    if (ants_.size() == static_cast<size_t>(m))
+        return fmt("%.0f antennas, every tuner receives the satellites", m) + (prior_ ? " (as judged before the band changed)" : "");
     std::string s = fmt("%.0f of ", ants_.size()) + fmt("%.0f tuners receive the satellites (", m) + list + ")";
     if (ants_.size() < 2) s += " - the direction checks and bearings need 2+ antennas: one-antenna checks only";
     if (!rest.empty()) s += "; the satellites on " + rest + " under the best antenna's";
+    if (prior_) s += " (as judged before the band changed: no satellite on this band yet)";
     return s;
 }
 

@@ -756,7 +756,17 @@ to the other files in this folder (index: `README.md` here, or the table in
   -0.13..-0.26 after 29-30 of 30. coast_step now measures each channel's
   error against its `err_ss` (its ~1 s mean before the coast, held through
   the re-convergence), so an exact cut reads ~0 and only a real step moves
-  the channels. Told gaps of 2 / 5 / 10
+  the channels. Later the same day (the Pi: three lines -0.13 / +0.15 /
+  -0.05 after one plain 0.04 s gap, its channels under 90 s old; the gate's
+  48 ms cuts two lines of +0.00 / +0.02): err_ss averages only at the
+  settled bandwidth (ms_track >= 3000) and a channel counts only past
+  COAST_STEP_SS_MS 5 s of it (`ss_ms`); a move needs |median| >= max(0.12,
+  3 x 1.4826 MAD / sqrt n); a span within COAST_STEP_MERGE_S 1 s of the
+  last one's end is the same event (measured on, or none if that one is
+  done); a line only for a net move >= 0.12, naming "the calibration burst"
+  (flagged samples in it, `cs_cal_`) or "the input gap" (2 decimals). Gate
+  trains 48 ms / 0.2 / 0.7 s: step lines 2 / 0 / 0 -> 0, the rest the same.
+  Told gaps of 2 / 5 / 10
   / 30 / 60 s (200 s capture, cut at 100 s): satellites lost 3 / 9 / 20 /
   19 / 17 -> 0 / 0 / 0 / 3 / 0, the fix 14 / 14 / 13-14 / 11-14 / 12-14
   through and after them (before: 6-7 for 9 s after 5 s; none for 2-4 s,
@@ -901,6 +911,30 @@ to the other files in this folder (index: `README.md` here, or the table in
   (L1-spoof-all, CH0 + CH4 replaced by noise -8.5 dB) tracked nothing
   before. The roof capture with CH0 and CH2 swapped tracked nothing before.
   With CH0 alive the output is identical (decode time aside).
+  A retune (2026-12-17; the page's Band option: the host retunes and calls
+  reset()) keeps which tuners receive: `trk_home_` is the tuner of the
+  last channel locked >= 1 s, and `Receiver::reset()` starts the tracking
+  there (`trk_epoch_` anew, the note again); `ArrayRx::retuned()` keeps the
+  judgement as a PRIOR until a capture on the new band (the Array row adds
+  "as judged before the band changed"); `set_array(a, prior)` - a prior's
+  set feeds the nulling and the monitor but neither moves the tracking nor
+  stops `trk_deaf()`'s round (another band's antenna on another tuner).
+  The roof Pi's L1 -> L5 -> L1 (one patch on CH0): L5's round left the
+  tracking on CH1, the array was reset, and L1 went round four open tuners:
+  0 tracked until 119 s, first fix 178 s. reset() also clears `fix_worth`
+  (the last band's fix: kept, a new band's satellites counted as past
+  ADMIT_FIX_N in the fix - admission by CPU headroom, "found with no slot
+  to track it" with every slot free, the cold start's protections off),
+  `admitted()` / `room_for()` take any satellite while no channel is in
+  use, and an audit find bumps `trk_epoch_` (the Pi left CH0 in the second
+  its audit found G28 there). Offline (`GNSS_TEST_RETUNE=T:BAND:RF,...`: at
+  input second T the option, reset() and the RF, as live; the 20-minute
+  tap's CH0 as CH0 of five, CH1-CH4 open at -8.5 dB, L1 -> L5 at 150 s ->
+  L1 at 327 s, the round then on CH1), seconds from the return to the first
+  tracked / first fix / 10 tracked: 60 / 92 / 64 -> 1 / 32 / 11 (a cold
+  start on that sky: 1 / 35 / 11); at --cpu-pace 2.5, governed: 155 / 188 /
+  183 -> 1 / 32 / 13. Cold start, the D1 5-tuner / CH0 lists, the gate's
+  trains and the burst scene unchanged.
 - The array = the tuners that receive the satellites (`array.cpp`, 2026-12-16;
   README *Which tuners receive*). The roof Pi had one L-band patch on CH0 of
   a 5-tuner KrakenSDR in coherent mode, and that gave SPOOFING LIKELY
