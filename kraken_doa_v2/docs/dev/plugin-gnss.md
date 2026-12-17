@@ -1550,6 +1550,74 @@ to the other files in this folder (index: `README.md` here, or the table in
   - A blind jammer (tools/ch5j.py: no sky, CH0 +6 dB at 70 s): base
     never; new "Interference: wideband noise, J/N +4.6 dB" at 131 s.
     Without the floor held it read +3.9.
+- RAIM and a BOC side peak (spoof.cpp SIDE_*, RAIM_OK_M / RAIM_CLEAR_S;
+  Channel::side_jump_ms / main_ok_ms; 2026-12-18). Four recorded cases,
+  extracted second by second from the page logs (Spoofing row, the
+  satellite's table row, its "off a BOC side peak" lines, 1 s frames):
+  - the roof (9b11a460): E28, 11 s tracked at 31 dB-Hz, out of ONE fix at
+    +126 m, off a side peak within 2 s - "suspicious ... (RAIM)" 15 frames;
+  - the hour (2bb65121): E32 +75 m at 28-30 dB-Hz out of one fix, then
+    lost 4 s later with no jump (a fading track whose code drifted, not a
+    proven side peak); E32 +74 m out of one fix, off within 2 s - 16 + 15
+    frames;
+  - another hour (44ca6702): E29 at 31 dB-Hz, +61 / +68 m two fixes, off
+    a side peak 4-5 s after the first; 10 s later +56 m, off in the same
+    second - 26 frames;
+  - the Pi's journey (eeab5648): E06, acquired 28 s before at ~34 dB-Hz,
+    fading to 29: out at +60 / +91 / +69 m at 0 / 1 / 4 s, off a side peak
+    1.9 s before and 2 / 6 s after the first, with PLL slips each time,
+    back in the fix at 2-3 s; secondary code lost 14 s later - 19 frames.
+  The residual is the full fit's, so the fix absorbs part of 146.5 m
+  (56-126 m seen). The rule: a BOC outlier within side peak +
+  SIDE_FIT_M 30 m on a channel tracked under SIDE_YOUNG_S 60 or under
+  SIDE_CN0 35 dB-Hz raises no sign for SIDE_WAIT_S 5 from the outlier or
+  from the guard's last jump, whichever is later. It is signed when the
+  guard proves its main peak (the sums: sp_p over 1.6 x each side,
+  main_ok_ms) after that jump and after this run of left-out fixes began
+  while it is still out, or after the 5 s with no jump. A jump from
+  SIDE_PRE_S 2 s before the outlier on gives a "Side peak" detail row for
+  120 s. The run start matters for E06: back on its main peak between
+  slips, the guard may prove it there, and that says nothing of the next
+  slip. The first version (a settle of 1.5 s after the jump, the main peak
+  counted from the episode's start) left E06's third outlier signed.
+  The RAIM finding alone ends when its satellite is gone or in the fix at
+  |residual| <= 30 m for 3 s ("not left out" alone flickered: a
+  satellite 146 m off read 41-42 m in a fix of 3 Galileo satellites -
+  left out, kept, left out again). With another finding the 15 s hold
+  stays, so findings seen apart still add up.
+  E32's lost track is held, not explained: it was gone inside the wait.
+  A code lift-off on a young or weak BOC satellite that makes its guard
+  jump would be held too; a spoofer's copies come stronger than the sky,
+  and the other signs stand.
+  Proof:
+  - `spoof_side` self-test: the five recorded episodes replayed through
+    side_fits / side_held at their fixes (E06 with its main peak taken as
+    proven at 3 s, the worst case) - no sign; an established strong
+    satellite pulled off: at once; a young weak one for good: 5 s; main
+    peak proven while out at 0.8 s: 1 s; still out after the guard with
+    the main peak proven at 2.4 s / never: 3 / 6 s; 300 m off and BPSK:
+    at once.
+  - spoof.cpp mutants, 7 of 8 caught by the self-test (fit 300 m, any
+    satellite fits, no main-peak proof, the main peak from the episode's
+    start, the jump not restarting the wait, wait 60 s, no wait); the
+    young limit at 0 s passes it (every episode is also weak) and is
+    caught by the generated case A below.
+  - GNSS_SIDE_SLIP=<sat>:<s>[:<ms>][,...] (receiver.cpp: a channel put on
+    its side peak at a time, the guard held off) on a generated L1 sky,
+    base (2d9b213f's spoof + that hook) / new:
+    - A, E12 (37 dB-Hz, 43 s tracked) held 2 s: suspicious 60-78 s / none;
+    - E, E12 slipped three times (60 / 63 / 66.5 s, each held 1.5 s; the
+      E06 pattern): 60-84 s / none;
+    - B, held for good: signed at 60 / 65 s;
+    - C, E11 (43 dB-Hz, 104 s, held for good, +41 m): identical, 120 s;
+    - D, E24 (42 dB-Hz, 72 s) held 2 s: signed at 100 s both, the row
+      ends at 118 / 106 s;
+    - no slip: identical.
+- The Noise floor row's coherent clause follows the antennas the monitor
+  measured on (Interference::m), not the tuner count: on the Pi's blind
+  journey it read "coherent source -99.0 dB J/N" in 107 of 120 blind frames
+  (the one-tuner feed leaves coh_jn_db at its default). Under -60 dB it now
+  reads ", no coherent source".
 - Check 11 ("in-band signal", spoof.cpp `inband_sign`) and the array after
   independent mode (2026-12-17; c3 round, coh: back from independent to
   coherent, frames 1-17 s "a weak signal from one direction in the band

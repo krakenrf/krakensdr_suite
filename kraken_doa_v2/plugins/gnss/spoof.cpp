@@ -22,6 +22,43 @@ constexpr double SIG_TAU_S = 30;       // a signature's memory
 constexpr double ALIKE_RHO = 0.9;      // |u_i^H u_j|^2 at least this = the same direction
 constexpr double SEP_DEG = 25;         // ... while their predicted directions are this far apart
 constexpr double CHECK_HOLD_S = 15;    // a finding stays this long after it was last seen
+// ... but the RAIM finding alone ends when its satellite is gone, or in the fix again with a residual
+// under RAIM_OK_M for RAIM_CLEAR_S (the hold lets findings seen seconds apart add up; with no other
+// finding it has nothing to add to: E28 on the roof was out of one fix and "suspicious" stood 15 s.
+// Not merely "not left out": a satellite 146 m off read 41-42 m in a fix of 3 Galileo satellites -
+// left out, kept, left out again - and the row went and came every few seconds)
+constexpr double RAIM_OK_M = 30, RAIM_CLEAR_S = 3;
+// RAIM and a BOC side peak (E1, B1C, L1C): a channel locked on a side peak of its own signal ranges
+// its side peak's distance off (BOC(1,1): 0.5 chip, 146.5 m; the fix absorbs part of it - its
+// residual is what's left). The tracker's guard (receiver.cpp SIDE_*) takes it off, at ~30 dB-Hz
+// seconds later: the roof's E28 (acquired 12 s before, 31.8 dB-Hz) out of the fix at +126 m, off a side
+// peak 0.9 s after; E32 (fading, 104 s tracked) +74 m, off 0.2 s after; E06 (28 s tracked, ~34 dB-Hz)
+// +60 / +91 / +69 m over 4 s, taken off a side peak three times in 8 s (with PLL slips), its secondary
+// code lost 16 s later - a channel that keeps landing on side peaks. So a BOC satellite out of the fix
+// by up to its side peak + SIDE_FIT_M, young (tracked < SIDE_YOUNG_S) or weak (< SIDE_CN0), is no
+// spoofing sign while its guard is at work: SIDE_WAIT_S from the outlier's start or from the guard's
+// last jump off a side peak, whichever is later (a jump from SIDE_PRE_S before the outlier on names it
+// a tracking fault in the satellite's details); still out once the guard proves its main peak after
+// that and after this run of fixes that leave it out began (E06 was back in the fix between its
+// jumps: a main peak proven there says nothing of its next slip), or SIDE_WAIT_S with no jump -> the
+// RAIM sign as before. Gone before: nothing (no longer there).
+// An established strong satellite pulled off is signed at once as before. (A code lift-off over a
+// young or weak BOC satellite that makes its guard jump would be held so too: a spoofer's copies come
+// stronger than the sky's, and the other signs stand)
+constexpr double SIDE_FIT_M = 30, SIDE_YOUNG_S = 60, SIDE_CN0 = 35;
+constexpr double SIDE_PRE_S = 2, SIDE_WAIT_S = 5;
+constexpr double SIDE_SHOW_S = 120;    // the details name it this long
+// a RAIM outlier that may be a side peak of its own BOC signal: side_m its side peak's distance (0: not
+// BOC), the residual, young / its C/N0
+bool side_fits(double side_m, double resid, bool young, double cn0) {
+    return side_m > 0 && std::fabs(resid) <= side_m + SIDE_FIT_M && (young || cn0 < SIDE_CN0);
+}
+// ... held (no sign) now? Its channel's ms() now, at the episode's first outlier, at this run of
+// outliers' first, at the guard's last jump off a side peak, at its main peak last proven
+bool side_held(double ms, double ms0, double run0, double jump_ms, double main_ms) {
+    const double ref = std::max(ms0, jump_ms);   // (the outlier's start or the guard's last jump)
+    return main_ms < std::max(ref, run0) && ms - ref < SIDE_WAIT_S * 1000;
+}
 // a time jump counts (the score, an event, the facts) once this old: the jumps decoded right after an
 // untold cut come before the gap is inferred (three satellites lost - LOSS_MS after the cut):
 // SBAS's message timing re-synced 0.4 s after a 0.8 s cut and the third loss came 1.3 s later
@@ -1410,13 +1447,71 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
         // it out all the same, but a range off for that reason says nothing of a spoofer)
         auto rl = live.find(f->excluded);
         const bool reconv = rl != live.end() && rl->second->reconverging();
-        if (f->excluded && !reconv) {
+        // (a side peak of its own BOC signal? SIDE_*: the episode's start and last outlier, its
+        // channel's ms())
+        for (auto& [p, v] : sats_) {
+            if (v.side_ms0 < 0) continue;
+            auto l = live.find(p);
+            if (l == live.end()) {
+                v.side_ms0 = -1;   // (gone)
+                continue;
+            }
+            const Channel& ch = *l->second;
+            const double ms = static_cast<double>(ch.ms());
+            if (ms < v.side_ms0) {
+                v.side_ms0 = -1;   // (a new channel)
+                continue;
+            }
+            if (ch.side_jump_ms >= v.side_ms0 - SIDE_PRE_S * 1000 && v.side_t < 0) {
+                v.side_t = t;   // (the guard took it off: the details say so)
+                v.side_resid = v.side_resid0;
+            }
+            if (p != f->excluded) v.side_out = false;
+            if (ms - v.side_last_ms > SIDE_WAIT_S * 1000 && p != f->excluded) v.side_ms0 = -1;   // (consistent since)
+        }
+        bool side = false;
+        if (f->excluded && !reconv && rl != live.end()) {
+            const Channel& ch = *rl->second;
+            SatInfo& v = sats_[f->excluded];
+            const double ms = static_cast<double>(ch.ms());
+            const double side_m = ch.def->mod == Mod::BOC11 && ch.rep_loop && ch.rep_loop->side_peak() > 0
+                                       ? ch.rep_loop->side_peak() * C / ch.def->chip_hz
+                                       : 0;
+            if (side_fits(side_m, f->excluded_resid, ms - ch.t_start < SIDE_YOUNG_S * 1000, ch.cn0)) {
+                if (v.side_ms0 < 0) {
+                    v.side_ms0 = ms;
+                    v.side_t = -1;
+                    v.side_resid0 = f->excluded_resid;
+                    v.side_out = false;
+                }
+                if (!v.side_out) v.side_run0 = ms;
+                v.side_out = true;
+                v.side_last_ms = ms;
+                side = side_held(ms, v.side_ms0, v.side_run0, ch.side_jump_ms, ch.main_ok_ms);
+            }
+        }
+        if (f->excluded && !reconv && !side) {
             auto it = sats_.find(f->excluded);
             if (it != sats_.end()) it->second.raim = true;
             names = sat_name(f->excluded) + fmt(" (%+.0f m)", f->excluded_resid);
             n = 1;
+            raim_key_ = f->excluded;
+            raim_ok_t_ = -1;
         }
         if (n) flag("raim", 1, "a satellite inconsistent with the others (RAIM): " + names);
+        // (the RAIM finding alone: ends once its satellite is gone or consistent again)
+        else if (checks_.count("raim") && checks_.size() == 1 && !f->excluded) {
+            const bool gone = !live.count(raim_key_);
+            bool ok = false;
+            if (meas)
+                for (const auto& q : *meas) ok = ok || (q.key == raim_key_ && q.used && std::fabs(q.resid) <= RAIM_OK_M);
+            if (!ok) raim_ok_t_ = -1;
+            else if (raim_ok_t_ < 0) raim_ok_t_ = t;
+            if (gone || (ok && t - raim_ok_t_ >= RAIM_CLEAR_S - 1e-6)) {
+                checks_.erase("raim");
+                raim_ok_t_ = -1;
+            }
+        }
         // (the residuals without the re-converging satellites' - only when one is in the fix)
         double rms = f->rms, s2 = 0;
         int nr = 0;
@@ -1792,6 +1887,9 @@ std::vector<std::pair<std::string, std::string>> Spoof::sat_detail(int key) cons
                                             fmt(", %+.0f Hz", v.second.dfreq) + fmt(", %.1f dB-Hz", v.second.cn0) +
                                             fmt(" (the tracked one %.1f)", v.second.cn0_main)});
     if (v.below) d.push_back({"⚠ Below the horizon", fmt("elevation %.1f° from the station", v.el)});
+    if (v.side_t >= 0 && t_ - v.side_t < SIDE_SHOW_S)
+        d.push_back({"Side peak", fmt("left out of the fix at %+.0f m ", v.side_resid) + fmt("%.0f s ago: tracking on a side peak", t_ - v.side_t) +
+                                      " of its own BOC signal, taken off by the tracker - a tracking fault, no spoofing sign"});
     return d;
 }
 
@@ -2113,6 +2211,58 @@ bool position_selftest(std::string* why) {
     return pi == 0 && !glo8 && spoofed && !near && same == tried && l1 && !cdma20 && !held && none;
 }
 const SelftestReg st_spoof_position("spoof_position", position_selftest);
+
+// the RAIM side-peak rule (SIDE_*), episodes replayed at their fixes (ms after the first outlier; the
+// page logs' 1 s frames: a jump logged in the frame at k s came after (k - 1) s): the roof's E28 (+126 m,
+// 11 s tracked, 31 dB-Hz, out of one fix, off a side peak by 2 s), E32 (+74 m, 28 dB-Hz, out of one fix,
+// off by 2 s; +75 m, 30 dB-Hz, out of one fix, lost 4 s later with no jump), E29 (+61 / +68 m at 0 /
+// 1 s, 31 dB-Hz, off by 5 s; then +56 m alone, off in the same second), the Pi's E06 (28 s tracked,
+// 29 dB-Hz: +60 / +91 / +69 m at 0 / 1 / 4 s, off by -1.9 / 2 / 6 s, back in the fix at 2 and 3 s -
+// its main peak taken as proven at 3 s, the worst case) - no sign; an established strong satellite
+// pulled off: signed in its first second; a young weak one pulled off for good: after SIDE_WAIT_S; one
+// whose main peak the guard proves at 0.8 s: at 1 s; still out after the guard took it off at 0.9 s:
+// once its main peak is proven (2.4 s: at 3 s), else SIDE_WAIT_S after the jump; past the side peak,
+// BPSK: at once
+bool side_selftest(std::string* why) {
+    // -> the outlier's index the RAIM sign is raised at, -1 none (a fix a second: a gap over 1.5 s
+    // between outliers starts a new run)
+    auto first = [](double side_m, double resid, bool young, double cn0, const std::vector<double>& out, const std::vector<double>& jumps,
+                    const std::vector<double>& mains) {
+        double run0 = 0;
+        for (size_t k = 0; k < out.size(); k++) {
+            if (k == 0 || out[k] - out[k - 1] > 1500) run0 = out[k];
+            double j = -1e9, mn = -1e9;
+            for (double v : jumps)
+                if (v <= out[k]) j = std::max(j, v);
+            for (double v : mains)
+                if (v <= out[k]) mn = std::max(mn, v);
+            if (!side_fits(side_m, resid, young, cn0) || !side_held(out[k], out[0], run0, j, mn)) return static_cast<int>(k);
+        }
+        return -1;
+    };
+    std::vector<double> every;
+    for (int k = 0; k < 30; k++) every.push_back(1000.0 * k);
+    const double S = 146.5;
+    const int e28 = first(S, 126, true, 31.0, {0}, {1500}, {}), e32 = first(S, 74, false, 28.1, {0}, {1500}, {});
+    const int e32_lost = first(S, 75, false, 30.1, {0}, {}, {});
+    const int e29 = first(S, 68, false, 30.7, {0, 1000}, {4500}, {}), e29b = first(S, 56, false, 33.3, {0}, {-500}, {});
+    const int e06 = first(S, 91, true, 29.5, {0, 1000, 4000}, {-1900, 2000, 6000}, {3000});
+    const int strong = first(S, 126, false, 45, every, {}, {});
+    const int held = first(S, 126, true, 31.8, every, {}, {});
+    const int proven = first(S, 140, true, 40, every, {}, {800});
+    const int stays = first(S, 126, true, 31.8, every, {900}, {2400}), stays2 = first(S, 126, true, 31.8, every, {900}, {});
+    const int far = first(S, 300, true, 31.8, every, {}, {}), bpsk = first(0, 126, true, 31.8, every, {}, {});
+    char b[600];
+    snprintf(b, sizeof b,
+             "E28 / E32 / E32 lost / E29 / E29 again / E06: %d / %d / %d / %d / %d / %d (-1 = no sign); an established strong "
+             "satellite pulled off: %d s; a young weak one for good: %d s; its main peak proven at 0.8 s: %d s; still out after the "
+             "guard, its main peak proven at 2.4 s / never: %d / %d s; 300 m off: %d s; BPSK: %d s",
+             e28, e32, e32_lost, e29, e29b, e06, strong, held, proven, stays, stays2, far, bpsk);
+    *why = b;
+    return e28 < 0 && e32 < 0 && e32_lost < 0 && e29 < 0 && e29b < 0 && e06 < 0 && strong == 0 && held == static_cast<int>(SIDE_WAIT_S) &&
+           proven == 1 && stays == 3 && stays2 == 6 && far == 0 && bpsk == 0;
+}
+const SelftestReg st_spoof_side("spoof_side", side_selftest);
 
 }  // namespace spoof_impl
 }  // namespace

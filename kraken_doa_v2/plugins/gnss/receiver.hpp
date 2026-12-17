@@ -173,6 +173,9 @@ struct Channel {
     // (the run of consecutive wins never came at 1 ms epochs - QZSS L1C/B)
     double sp_p = 0, sp_e = 0, sp_l = 0;
     int sp_n = 0;
+    // ... what it last found (its ms()): taken off a side peak; on its main peak (the sums:
+    // the prompt over SIDE_SUM_RATIO x each side) - the spoofing check's RAIM sign asks (spoof.cpp SIDE_*)
+    double side_jump_ms = -1e18, main_ok_ms = -1e18;
     // the DLL's error (samples) summed over the first epochs after a coast or a common step
     // (Receiver::coast_step: the input's timing stepped across a told burst)
     double step_err = 0;
