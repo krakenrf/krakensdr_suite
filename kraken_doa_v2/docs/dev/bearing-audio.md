@@ -355,6 +355,56 @@ one question (`M<lane>.<lane>...`, below). Absent: an older receiver - a page dr
 audio was recorded (from `BRG_AUD_Q`). The members before it are unchanged,
 byte for byte (shown in section 8, *The waveform: how it was tested*).
 
+The counters (2026-12-17, work order TL3-REC item 3; after `env`, the
+members before them unchanged byte for byte - an older page ignores them, a
+newer page on a receiver without them shows `bytes` of `mb` only):
+
+```
+"rate": <bytes / h | -1>, "rate_s": <s>, "wrote": <bytes>, "wrote_s": <s>,
+"last_w": <epoch s | 0>, "free": <bytes | -1>, "reserve": 104857600,
+"cut": <epoch s | 0>
+```
+
+- `rate`: what the audio's WRITES take in the store an hour - the store's
+  used bytes ((page_count - freelist) x page_size) after each commit less
+  before it, SQLite's own pages included (a chunk of a WBFM decimator's Opus
+  fills overflow pages: its payload alone is less - measured below), summed
+  over every recorded VFO; not the file's net growth (at the limit the file
+  stops growing while the oldest audio goes: the rate is the same). Averaged
+  over the last `rate_s` seconds: a sample of the sum every 5 s, the window
+  up to 600 s; it starts again when recording is switched on (or a playback's
+  sandbox ends), so the time it was off is not averaged in. `-1` while it is
+  off and for the first minute after (too little to say).
+- `wrote` / `wrote_s`: the same sum since the receiver started, and the
+  seconds recording was on since then (an average "since the start" =
+  `wrote / wrote_s`).
+- `last_w`: the last commit that wrote audio. The page says "nothing written
+  for N min" instead of the rate once it is 120 s old (squelch closed on
+  every recorded VFO), and gives no time to full then.
+- `free`: the free bytes (for this user) of the file system the store's
+  folder is on - the reserve check's own figure (every 5 s while the store
+  is open, every 1 s below the reserve; every 5 s while it is not open);
+  `reserve`: below it nothing is written (`err` says so).
+- `cut`: the last time the size limit deleted audio - the page's "full"
+  (with `bytes` at 85 % of the limit or more: it trims to about 95 % - down
+  to 93 % measured on a 20 MB limit - and grows back to the limit; a limit
+  raised since is not full).
+- `armed` (2026-12-18, after `cut`): the VFOs fed to the recorder within the
+  last 2 s (`ARMED_MS`; `publish_rec` on the dsp thread, with `rec`) -
+  their audio is recorded when their squelch opens. The popover's line:
+  "Records the audio of D0, D1, D2 while their squelch is open - open now:
+  D1" ("none open now" in a silence; before, the line listed `rec` only and
+  vanished in a silence).
+
+What the page makes of them (`baCount`, section 8 *The counters*): the
+size; the rate; the room to the limit and, at the present rate, the time
+until it is full ("full in about 5 h 30 min - then the oldest audio goes"),
+or at the limit how much time the store keeps (`newest - oldest`); the
+disk's free bytes and a warning when they, less the reserve, are less than
+what the recordings may still grow within their limits (the audio's room
+while it records, the bearings' while they record, the archives' while they
+are on).
+
 `final`: the store is complete up to this moment - audio stamped before it
 is never added later (audio is held back until its stamp is final: about
 3 s normally, longer while a late stretch of the stream is being judged). It
@@ -1610,6 +1660,82 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
   Bearings window's help explains it (a canvas has no tip of its own).
 - A receiver without `audio` in its status: none of it - no control, no
   `BRG_AUD_Q`, no fetch; the timeline is as before.
+
+### The counters (2026-12-17, work order TL3-REC item 3)
+
+The user: "We need to show a counter of the audio filesize, and how much
+data it's using over time, and how much space is left." `baCount(status)`
+makes three figures from the status (section 4's `rate` ... `cut`), on every
+status:
+- **Size**: the used bytes of the limit.
+- **Use over time**: "Writes 61 MB an hour (the last 10 min; 58 MB/h over the
+  3 h recorded since the receiver started)". Never a stale figure: not
+  recording - "Not recording audio: nothing written"; the first minute -
+  "measuring"; nothing written for 120 s (`BA_IDLE_S`; every recorded VFO's
+  squelch closed) - "Nothing written for 12 min".
+- **Space left**: "333 MB left: full in about 5 h 30 min - then the oldest
+  audio goes" (the room to the limit at the present rate; with no rate, the
+  room alone); at the limit (`cut` set, `bytes` at 85 % of it or more):
+  "Full: keeps the newest 8 h of audio - the oldest goes as new audio comes"
+  (`newest - oldest`). And "Disk: 41.2 GB free"; a warning when the disk
+  less the reserve holds less than the recordings may still grow within their
+  limits (the audio's room while it records, the bearings' while they record,
+  the archives' while they are on), naming each and saying that recording
+  stops when the disk is full.
+- **Where**: all of it in the Recording popover's Audio row (the note under
+  it, `#dr-aud-note`, before the kept-from line). In the top line, while
+  audio is recorded, short, as the first parts of the recording's chip
+  (`bhRecLine` -> `bhHeadParts`, fitted by `bhHeadFit`: parts give way from
+  the end): "167/500 MB · 61 MB/h · 5.5 h left" right after the audio
+  switch's speaker ("audio 167/500 MB" where that switch is not shown - P7),
+  then "bearings 12.3/500 MB" (the bearings' figure says what it is once the
+  audio stands before it) and the rest as before; the disk's warning first as
+  "disk: 300.0 MB free", an audio `err` as "audio error", and the chip in the
+  caution colour (`.wait`) while either holds; the chip's tip carries the full
+  sentences (and the error's words). The fit is unchanged: at 1600 x 900 with
+  the DoA pane beside the window the chip has room for two parts ("7.1/500 MB
+  · 22 MB/h" - where it held "0.7/500 MB · every 1 s" before), at 1920 for all
+  three and the bearings' figure, at 1366 and less for none (as before: the
+  popover has them). On a phone the chip is not shown (as before).
+- An older receiver (no `rate` / `free`): the size only, as before.
+
+What the rate counts: the store's pages each commit takes (`used_bytes()`
+after it less before it), not the Opus payload - the figure the limit and
+the disk see. A ~2 KB chunk takes nearly a page of its own: on the fake
+WBFM scene below the pages are 1.82 x the payload (22.3 MB/h of store for
+12.2 MB/h of Opus, three tracks); the user's store holds 114 MB of Opus in
+167 MB (1.46 x). A later change that packs chunks closer would lower both.
+
+Tests (x86 dev machine, the TEST receiver on 29850 with the fake heimdall,
+`tmp/um/e2e/t_cnt.py` polling the status every 5 - 10 s against the store
+file read-only, `statvfs` and the load; three WBFM decimators with
+programme audio, two keyed at random and one always on):
+- Size: the status' `bytes` against the file's used pages at the same poll:
+  0 B median, 12 KB max (198 polls; the commit in between), load 16 - 28.
+- Rate: against the store's growth over the rate's own window (`rate_s`
+  >= 540 s): 0.4 % median, 1.0 % max (40 windows, ~22.3 MB/h), load 20 - 24.
+  Off: -1 within 5 s; on again: "measuring" for 60 s, then 22.1 MB/h. One
+  decimator keyed in 31 bursts (169 s on in 600 s), then 300 s of silence,
+  then on: 0.5 % median, 4.5 % max (108 windows, 4.4 -> 2.3 MB/h as the
+  silence entered the window; load 26 - 34); "nothing written" from 123 s
+  to 303 s of silence in every poll (37), "0.8/500 MB · nothing written ·
+  499 MB left" in the top line (`quiet_top_1920`).
+- 20 MB limit: the predicted time to full against the first `cut` (3 260 s
+  after the start): 1.8 % median of the time left, every prediction within
+  10 % from 160 s on; the first ones (60 - 150 s: the first minutes' rate
+  reads low - 19.4 MB/h against 22 - while the decimators start) up to
+  18 % (290 predictions while 5 min or more were left; load 18 - 37). The
+  limit trimmed the store from 19.99 to 18.63 MB (93 %); the page then said
+  "Full: keeps the newest 51 min of audio" (the newest - oldest span: 50.3 -
+  51.6 min against the limit / rate's 53 min) and "19/20 MB · 22 MB/h ·
+  full, keeps 51 min" at 1920. (The page's first "full" test, at 94 % of the
+  limit, missed the trimmed store: now 85 %.)
+- Disk: `free` against `statvfs` at the same poll: 30 MB median, 950 MB max
+  of 523 GB (a shared, busy disk; `free` up to 5 s old). The test hook (a
+  file that fakes the free bytes, in the TEST build only): 300 MB -> the
+  warning in the top line and the popover within 5 s (pictures
+  `w_top_1920`, `w_pop_1600`); 50 MB -> `err` "the disk is full: audio is
+  not recorded", writes stop, and back within 5 s once the file went.
 
 ### The waveform strip (2026-12-15)
 

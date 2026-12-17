@@ -137,8 +137,14 @@ std::mutex s_mu;
 struct Status {
     int64_t bytes = 0, oldest_s = 0, newest_s = 0;
     std::set<int> rec;
+    std::set<int> armed;   // (2026-12-18) the VFOs whose audio is recorded when their squelch opens (fed now)
     std::string err;
     uint64_t ver = 1, sent = 0;
+    // (the counters, 2026-12-17: section 4's "rate" ... "cut") what the writes take in the store (bytes) since the start
+    // and the seconds recording was on; the rate over the recent window (bytes / h, -1 not known: off, or under a
+    // minute since it began) and the seconds it covers; the last write (epoch s); the disk's free bytes (-1 unknown);
+    // the last deletion by the limit (epoch s)
+    int64_t wrote = 0, wrote_s = 0, rate = -1, rate_s = 0, last_w_s = 0, free = -1, cut_s = 0;
 } g_st;
 void st_changed() {   // s_mu held
     g_st.ver++;
@@ -1195,18 +1201,24 @@ void on_voice(Vfo& v, In& in) {
 std::map<int, Vfo> g_vfos;   // the dsp thread's
 std::thread dsp_thr, store_thr, read_thr;
 
+constexpr int64_t ARMED_MS = 2000;   // a VFO fed within this long is armed: its audio is recorded when its squelch opens
 void publish_rec() {
-    // (the dsp thread only: the status lock is taken when the set changed)
-    static std::vector<int> last;
-    std::vector<int> now;
-    for (auto& [id, v] : g_vfos)
+    // (the dsp thread only: the status lock is taken when a set changed)
+    static std::vector<int> last, last_armed;
+    std::vector<int> now, armed;
+    const int64_t ts = steady_ms();
+    for (auto& [id, v] : g_vfos) {
         if (v.run.active() || !v.vq.empty()) now.push_back(id);
-    if (now == last) return;
+        if (ts - v.last_steady <= ARMED_MS) armed.push_back(id);
+    }
+    if (now == last && armed == last_armed) return;
     last = now;
-    std::set<int> rec(now.begin(), now.end());
+    last_armed = armed;
+    std::set<int> rec(now.begin(), now.end()), arm(armed.begin(), armed.end());
     std::lock_guard<std::mutex> lk(s_mu);
-    if (rec != g_st.rec) {
+    if (rec != g_st.rec || arm != g_st.armed) {
         g_st.rec = std::move(rec);
+        g_st.armed = std::move(arm);
         st_changed();
     }
 }
@@ -1930,6 +1942,13 @@ struct Writer {
         if (!diskutil::disk_space(".", &fr, &tot)) return INT64_MAX;
         return static_cast<int64_t>(std::min<uint64_t>(fr, static_cast<uint64_t>(INT64_MAX)));
     }
+    // free_bytes(), also into the status' "free" (-1: not known)
+    int64_t look_free() {
+        const int64_t f = free_bytes();
+        std::lock_guard<std::mutex> lk(s_mu);
+        g_st.free = f == INT64_MAX ? -1 : f;
+        return f;
+    }
     // the track of the bearing rows of vfo at wall ms t (bhist::audio_track: -1 not watched yet)
     int64_t resolve(int vfo, int64_t t, int64_t now, bool wait = true) {
 #ifdef BAUD_TEST
@@ -1981,6 +2000,41 @@ struct Writer {
             g_st.newest_s = ns;
             if (big) st_changed();
         }
+    }
+
+    // (the counters, 2026-12-17) the write rate over the recent recording: every RATE_STEP_MS a sample of what the
+    // writes took (g_st.wrote); the rate is the newest less the oldest within RATE_WIN_MS, once that spans RATE_MIN_MS.
+    // The window starts again when recording begins (switched on, a playback's sandbox over): the time it was off is
+    // not averaged in. Off: no rate (-1). And the disk's free bytes while the store is not open (check_reserve's otherwise)
+    static constexpr int64_t RATE_STEP_MS = 5000, RATE_WIN_MS = 600000, RATE_MIN_MS = 60000;
+    std::deque<std::pair<int64_t, int64_t>> rate_q;   // (steady ms, wrote)
+    bool rate_on = false;
+    int64_t rate_last = 0, on_ms = 0;
+    void rate_tick() {
+        const int64_t ts = steady_ms();
+        if (!st.db && ts - last_free_check >= 5000) {
+            last_free_check = ts;
+            look_free();
+        }
+        if (rate_last && ts - rate_last < RATE_STEP_MS) return;
+        const int64_t dt = rate_last ? ts - rate_last : 0;
+        rate_last = ts;
+        const bool on = g_on.load() && !sb;
+        std::lock_guard<std::mutex> lk(s_mu);
+        if (on && rate_on) on_ms += dt;
+        g_st.wrote_s = on_ms / 1000;
+        if (on != rate_on) rate_q.clear();
+        rate_on = on;
+        if (!on) {
+            g_st.rate = -1;
+            g_st.rate_s = 0;
+            return;
+        }
+        rate_q.push_back({ts, g_st.wrote});
+        while (rate_q.size() > 1 && ts - rate_q[1].first >= RATE_WIN_MS) rate_q.pop_front();
+        const int64_t span = ts - rate_q.front().first;
+        g_st.rate_s = span / 1000;
+        g_st.rate = span >= RATE_MIN_MS ? std::llround(static_cast<double>(g_st.wrote - rate_q.front().second) * 3600000.0 / static_cast<double>(span)) : -1;
     }
 
     struct Pend {
@@ -2157,7 +2211,7 @@ struct Writer {
         const int64_t ts = steady_ms();
         if (!now && ts - last_free_check < (disk_low ? 1000 : 5000)) return;
         last_free_check = ts;
-        const bool low = free_bytes() < RESERVE_BYTES;
+        const bool low = look_free() < RESERVE_BYTES;
         if (low != disk_low) {
             disk_low = low;
             werr.clear();   // (a write that failed before is the same cause; the next commit tells)
@@ -2177,12 +2231,20 @@ struct Writer {
             batch.clear();
             return false;
         }
+        // (the counters: what this commit takes in the store - its pages, SQLite's own included -, the rate's source)
+        const int64_t u0 = st.used_bytes();
         bool ok = st.exec("BEGIN IMMEDIATE");
         for (auto& [tr, c] : batch) {
             if (!ok) break;
             ok = st.insert(tr, std::move(c));
         }
         if (ok) ok = st.exec("COMMIT");
+        if (ok) {
+            const int64_t w = st.used_bytes() - u0;
+            std::lock_guard<std::mutex> lk(s_mu);
+            g_st.wrote += std::max<int64_t>(0, w);
+            g_st.last_w_s = wall_ms() / 1000;
+        }
         if (!ok) {
             const std::string e = st.db ? sqlite3_errmsg(st.db) : "?";
             st.exec("ROLLBACK");
@@ -2426,6 +2488,10 @@ struct Writer {
             used = st.used_bytes();
         }
         if (used > target) limit_dirty = true;   // (more next pass)
+        if (deleted) {
+            std::lock_guard<std::mutex> lk(s_mu);
+            g_st.cut_s = wall_ms() / 1000;
+        }
         if (deleted) give_back(limit);
         stats(true);
     }
@@ -2586,6 +2652,7 @@ struct Writer {
             }
             bound();
             stats(false);
+            rate_tick();
             segs_idle(false);
             publish_final(wm);
             if (forced) {   // (the test hook's pass is done)
@@ -3316,7 +3383,19 @@ std::string status_json() {
     // (the envelope, 2026-12-15: BRG_AUD_ENV - its presence tells a page; the members before it are as they were.
     // 2: BRG_AUD_ENV also with a segment list - a segmented time axis; 3 (2026-12-16): its answers carry "avg", the
     // columns' mean level, beside "lvl"; 4 (2026-12-17): it takes several lanes in one question - M<lane>.<lane>...)
-    o << "],\"dropped\":" << dropped << ",\"err\":\"" << json_escape(err) << "\",\"final\":" << g_final.load() << ",\"env\":4}";
+    o << "],\"dropped\":" << dropped << ",\"err\":\"" << json_escape(err) << "\",\"final\":" << g_final.load() << ",\"env\":4";
+    // (the counters, 2026-12-17 - section 4: what the writes take an hour, the disk's free bytes, the limit's last
+    // deletion; added after the members before, which are unchanged)
+    o << ",\"rate\":" << g_st.rate << ",\"rate_s\":" << g_st.rate_s << ",\"wrote\":" << g_st.wrote << ",\"wrote_s\":" << g_st.wrote_s
+      << ",\"last_w\":" << g_st.last_w_s << ",\"free\":" << g_st.free << ",\"reserve\":" << RESERVE_BYTES << ",\"cut\":" << g_st.cut_s;
+    // (2026-12-18) armed: the VFOs whose audio is recorded when their squelch opens (rec: those recorded now)
+    o << ",\"armed\":[";
+    first = true;
+    for (int v : g_st.armed) {
+        o << (first ? "" : ",") << v;
+        first = false;
+    }
+    o << "]}";
     return o.str();
 }
 
