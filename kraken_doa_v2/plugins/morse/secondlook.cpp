@@ -867,7 +867,11 @@ void SlRunner::look(std::vector<ChanReport>* out, size_t from) {
                 w.unknown = 0;
                 relooked_.insert({r.chan, w.a});
             }
-            if (w.cut && s.sl > 0 && s.start && s.end && std::getenv("MORSE_SLCUT")) w.cut = false;
+            // a cut word (its first mark touched the start of what the stream
+            // could see) whose start and end the look saw is whole: named as
+            // any word (sets 1 + 3: 1,692 -> 1,699 transmissions named, no
+            // wrong ID either way, none lost)
+            if (w.cut && s.sl > 0 && s.start && s.end) w.cut = false;
         }
         // (test hook: every word the second look read anew reported twice -
         // one transmission's ID read twice must give what it gives once:
