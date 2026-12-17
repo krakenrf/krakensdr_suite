@@ -10717,3 +10717,14 @@ lists D2 closed, `seen` takes it and the selection jumps back to D2 with no pres
 the present it leaves with its lane (item 1) and hands the selection on once (`bhLnLeft`: `bhUi.vfo` null). Fixed by
 item 1; nothing more changed.
 
+Found on the merge with tl3-rec-a (2026-12-18), both on 56e789da's page too, both fixed on this branch:
+- The hand-over could be lost with Hide silence on (`t_close.py silsel`: 1 run in 3 on 56e789da's page, the closed
+  lane selected again by the zoom out's answer - the flip above by another way). `bhLnLeft` runs from a timeout after
+  the build that dropped the lane and asked `bhLnHull` again; a new runs answer between the two builds Hide silence's
+  layout again and the hull can be a moment wider, so the lane still met it, nothing was handed on and nothing
+  retried. The build's hull is passed to `bhLnLeft` now (6 runs of sel / silsel / sil after it: no flip).
+- In PAST, another decimator selected left the old plot's "Past" badge until the 250 ms poll (`t_doapast.py`: "a
+  badge on another plot", 1 run in 4 on either page). `bhDoaPastDraw` hides the others' badges when it shows its own.
+- Seen, not changed: with Hide silence a closed lane can come back for a moment without a zoom when a new runs answer
+  widens the hull of the shown stretches back over its last second (the hull is the rule: item 1); 1 run in 6.
+
