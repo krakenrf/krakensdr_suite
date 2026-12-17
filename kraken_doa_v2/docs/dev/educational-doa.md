@@ -15,17 +15,17 @@ plot - `src/signal_processing/edu_doa.cpp` (`include/signal_processing/edu_doa.h
   GUI that shows all of them at once so users can compare them - a
   kraken_doa setting like Bearing colours (*bearing-spectrum.md*), not a
   heimdall operating mode; heimdall is untouched
-- MUSIC DoA > **Educational**, the row under Bearing colours: a switch
-  (`.sw`) with a `?` tip and a state line (`.sb-note`, hidden while empty:
-  "Needs DoA on", "Waiting for a DoA frame", "This receiver has no
-  Educational mode (an older kraken_doa)"). In the box `data-sb="doa"`, which
-  is coherent-only (`.coh-only`) - so is the mode: outside coherent mode
-  there is no MUSIC and no DoA plot. `EDU_DOA:0|1` is the receiver's setting:
+- **An operating mode in the page** (Carl, 2026-12-17: "it should be an
+  operational mode, like Coherent/Sweep/Wideband/Independent. It would hide
+  unnecessary things, and just show things of educational value, like the
+  multiple simultaneous DoAs"). It replaced the first form, a switch in the
+  MUSIC DoA box. See *The mode* below
+- `EDU_DOA:0|1` is the receiver's setting:
   persisted (schema `edu_doa`, off by default), echoed, replayed to new
   pages (`is_replayed_command`), and in `system_status` as `edu_doa` (the
   key itself tells the page the receiver has the mode). Every page follows
   it; the shared state lives in the receiver (no optimistic update: the
-  switch sends, the echo sets it). Allowed during a playback (nothing
+  Mode selector sends, the echo sets it). Allowed during a playback (nothing
   reaches heimdall; not in `playback::refuse`)
 - Each VFO's DoA plot draws the four methods in dB, each below its own peak
   (0 dB on the rim, -40 dB at the centre, the rings every 10 dB, labelled),
@@ -53,6 +53,50 @@ plot - `src/signal_processing/edu_doa.cpp` (`include/signal_processing/edu_doa.h
   assistant / MCP (`ai_mcp.cpp`), the status dashboard read MUSIC;
   bearing colours (`bin_doa.cpp`) has its own estimator on
   `azimuthSteering`; bearing history takes the rows of `capture_doa_record`
+
+## The mode (EDUCATIONAL MODE in the script)
+
+- **Not a heimdall mode.** heimdall runs Coherent; the page shows
+  "Educational" when `opMode === 'coherent' && eduOn` (`opSelValue`), so
+  the ~40 `opMode === 'coherent'` paths need no change and an older page
+  just sees Coherent with the extras. `eduModeSync` (from `applyOpModeUI`
+  and `eduApply`) sets `body.mode-edu` and the selector
+- **Choosing it** (`setOpMode('educational')`): `EDU_DOA:1` (the echo
+  switches every page - a teacher's choice moves the students' pages too),
+  DoA on (`tdo`) if it was off, the right-hand pane opened if it was closed,
+  and `OPERATING_MODE:coherent` if the receiver was in another mode.
+  **Choosing any other mode** sends `EDU_DOA:0` first. A mode change made
+  elsewhere (heimdall's page, the assistant) leaves `EDU_DOA` as it was:
+  the page shows that mode, and back in Coherent it is Educational again
+  (outside coherent the setting costs nothing: there is no MUSIC)
+- **The option is greyed** with the reason on generic RTL-SDRs ("needs a
+  KrakenSDR") and when the receiver's `system_status` has no `edu_doa` key
+  ("needs a newer kraken_doa"); allowed on the Wideband variant (its array
+  has DoA)
+- **What goes** (`.edu-hide`, one CSS rule `body.mode-edu ...`): the boxes
+  Station, Web Mapper, Saved Frequencies, Trunk Following, Signal ID,
+  Continuous Scanner, Experimental, Debug Playback; the rail's Decoders,
+  Transcription and Drive mode; the VFO card's trunk line, Digital decoder
+  (tick, list, state) and Transcribe; the right-hand pane's Map and Both
+  tabs and the map (`rpApply` shows MUSIC DoA whatever tab is stored), the
+  bottom panel unless it shows Bearings; the rail button's "& Map" (it says
+  "DoA"). Only hidden: a decoder that runs keeps running
+- **What stays**: the top bar, the spectrum and waterfall, the VFOs
+  (frequency, bandwidth, demod, audio, squelch - it holds the DoA),
+  MUSIC DoA with the array settings, Beamforming, the IQ recorder (IQ for
+  MATLAB and the like), Display, Bearings, the assistant, the footer
+  (Open Heimdall: the calibration and the cross-correlation). MUSIC DoA has
+  an "Educational" row there (its `?` explains the four methods) and the
+  state line (`.sb-note`, hidden while empty: "Needs DoA on", "Waiting for a
+  DoA frame")
+- **The right-hand pane** is 55 % wide by default in the mode (42 %
+  otherwise; a dragged width is kept in both): the methods' panel needs the
+  room
+- Test (job 9b1c532d, scratch `em/t_em.py`, 31 checks): from fresh
+  settings, DoA off, choose Educational -> DoA on, saved, the list above
+  hidden / kept, the pane, a second page (phone) follows, a reload keeps it,
+  back to Coherent restores everything, Educational -> Wideband turns it
+  off, an older receiver greys the option; no page errors
 
 ## The estimators (one covariance, one eigendecomposition)
 
@@ -143,10 +187,10 @@ as an option.
   1, 3, 4, 6, 7, 8, 9, 10, 11, 12 are taken)
 - Older page on a newer receiver: ignores the trailer, ignores the
   `EDU_DOA` sync_cmd and the `edu_doa` key. Newer page on an older
-  receiver: no `edu_doa` key in `system_status` - "This receiver has no
-  Educational mode (an older kraken_doa)" under the switch; a switch sent
-  anyway is echoed (as any unknown command) but no trailer comes, so the
-  plots stay MUSIC-only
+  receiver: no `edu_doa` key in `system_status` - the Mode selector's
+  Educational is greyed ("needs a newer kraken_doa") and choosing it does
+  nothing (a stale `EDU_DOA:1` would be echoed as any unknown command, but
+  no trailer comes, so the plots would stay MUSIC-only)
 - Page: `eduScan` skips the frame's VFO blocks and reads the trailer before
   the blocks are applied, so `PolarPlot.updateData(spectrum, res, edu)`
   gets the extras of the same frame (the bearing history's replay calls
@@ -155,7 +199,8 @@ as an option.
 
 ## Page rules followed
 
-- No explanations on the controls: the switch's `?` tip says what each
+- No explanations on the controls: the "Educational" row's `?` tip (MUSIC
+  DoA box, in the mode only; until 2026-12-17 the switch's) says what each
   method is and what to look for; the legend chips, the plots and the table
   headers have `title`s. No emoji; no browser dialogs
 - Colours: the panel's CSS uses tokens only (`theme_palette.py --check`

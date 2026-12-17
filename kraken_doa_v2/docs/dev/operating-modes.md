@@ -7,6 +7,10 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
 "above" / "below" meant elsewhere in the old file.
 
 **Operating modes (top-bar Mode selector):**
+- **Educational** (2026-12-17) is in the selector but is not a heimdall
+  mode: Coherent with the receiver's `EDU_DOA` on (`opSelValue`), so every
+  `opMode === 'coherent'` path is unchanged. What it shows and hides, and the
+  selector's rules: *Educational mode* (`educational-doa.md`).
 - The fourth mode, **sweep** (`OPERATING_MODE:sweep`, mode index 3, 2026-11-20:
   the chosen tuners step through a range, one wide spectrum + waterfall, no
   VFO processing), has its own topic: *Sweep mode* (`sweep-mode.md` - the wire

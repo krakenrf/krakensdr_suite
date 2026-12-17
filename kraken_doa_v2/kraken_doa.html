@@ -1097,7 +1097,13 @@ body.mode-independent #fp, body.mode-independent #wf-container, body.mode-indepe
    tuning step, the decoders' and transcripts' panel); the sweep's own display and controls (.sweep-only) */
 body.mode-sweep .coh-only, body.mode-sweep .not-sweep {display:none !important}
 body:not(.mode-sweep) .sweep-only {display:none !important}
+body:not(.mode-edu) .edu-only {display:none !important}
 body.mode-sweep .doa-panel {display:none !important}
+/* Educational mode (EDUCATIONAL MODE in the script, docs/dev/educational-doa.md): coherent underneath
+   (body.mode-coherent stays set) with the receiver's EDU_DOA on. What does not teach array processing
+   goes (.edu-hide: decoders, scanners, map, station, ...); the right-hand pane is MUSIC DoA only */
+body.mode-edu .edu-hide, body.mode-edu #rp-tab-map, body.mode-edu #rp-tab-both, body.mode-edu .map-pane,
+body.mode-edu .rp-vsplit, body.mode-edu #info-panel:not(.brg) {display:none !important}
 body.mode-sweep #fp, body.mode-sweep #wf-container, body.mode-sweep #indep-grid,
 body.mode-sweep #rail-dec, body.mode-sweep #rail-voice, body.mode-sweep #info-panel:not(.brg) {display:none !important}
 /* (the panel on the Bearings stays: the window is in every mode - a replay plays and is controlled there;
@@ -3360,10 +3366,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         </div>
         <div class="sb-note" id="bin-doa-status"></div>
         <!-- EDUCATIONAL DOA: Bartlett, Capon, MEM and MUSIC side by side on every VFO's DoA plot (see the
-             EDUCATIONAL DOA script block); the receiver's setting EDU_DOA:0|1 -->
-        <div class="ctrl-row">
-          <label for="edu-doa-cb">Educational<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Shows four direction-finding methods at once on every VFO's DoA plot, all computed from the same antenna covariance as MUSIC, so they can be compared: Bartlett (delay-and-sum beamforming: the array simply steered around - broad lobes, close signals merge), Capon / MVDR (minimum-variance beamforming: narrower, suppresses the other signals), MEM (Burg's maximum entropy, referenced to ANT0: sharp peaks) and MUSIC (the noise subspace: the sharpest, needs the number of sources right). Each curve is in dB below its own peak; click a name in the legend to hide or show it. Under each plot: the same curves over angle, each method's peak, its -3 dB width and the next peak, and the covariance's eigenvalues (the bars above the noise are the sources; Sources below sets how many MUSIC assumes). The array settings, Sources and Averaging apply to all four. Display only: logging, the map and everything else use MUSIC. Needs DoA on; coherent mode only.</span></span></label>
-          <input type="checkbox" class="sw" id="edu-doa-cb" onchange="eduSet(this.checked)">
+             EDUCATIONAL DOA script block); switched by the top bar's Mode (Educational = Coherent + the
+             receiver's EDU_DOA:1). This row only in that mode: what the plots show, and the state -->
+        <div class="ctrl-row edu-only">
+          <label>Educational<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Shows four direction-finding methods at once on every VFO's DoA plot, all computed from the same antenna covariance as MUSIC, so they can be compared: Bartlett (delay-and-sum beamforming: the array simply steered around - broad lobes, close signals merge), Capon / MVDR (minimum-variance beamforming: narrower, suppresses the other signals), MEM (Burg's maximum entropy, referenced to ANT0: sharp peaks) and MUSIC (the noise subspace: the sharpest, needs the number of sources right). Each curve is in dB below its own peak; click a name in the legend to hide or show it. Under each plot: the same curves over angle, each method's peak, its -3 dB width and the next peak, and the covariance's eigenvalues (the bars above the noise are the sources; Sources below sets how many MUSIC assumes). The array settings, Sources and Averaging apply to all four. Display only: logging, the map and everything else use MUSIC. The top bar's Mode switches it: choosing another mode turns it off.</span></span></label>
         </div>
         <div class="sb-note" id="edu-doa-status"></div>
         <div class="ctrl-row">
@@ -3595,7 +3601,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Wideband Mode -->
 
     <!-- Station Information -->
-    <div class="sb-section" data-sb="station">
+    <div class="sb-section edu-hide" data-sb="station">
       <div class="sb-header" onclick="toggleSection(this)">
         <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign &amp; location are published to DOA_value.html and the API. <b>Mobile App</b> takes location from a phone app (pending — reports 0's for now); <b>Static</b> uses the values above; <span class="os-lin"><b>KrakenPi GPS</b> uses the gpsd-connected receiver.</span><span class="os-win"><b>Receiver GPS</b> uses gpsd - Windows has none of its own: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
         <span class="sb-toggle"></span>
@@ -3675,7 +3681,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     </div>
 
     <!-- Web Mapper -->
-    <div class="sb-section coh-only" data-sb="web-mapper">
+    <div class="sb-section coh-only edu-hide" data-sb="web-mapper">
       <div class="sb-header" onclick="toggleSection(this)">
         <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-globe"/></svg><span>Web Mapper</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Streams DoA bearings to the KrakenSDR web mapper (built in — no separate middleware needed). <b>KrakenPro Cloud</b> relays to map.krakenrf.com and needs your KrakenPro API key; <b>Local Network</b> broadcasts the records to LAN map clients over WebSocket. Each VFO's squelch is respected: with squelch off its bearings always transmit; with squelch on, only while the squelch is open. Callsign &amp; location come from the Station Information panel above.</span></span></h3>
         <span class="sb-toggle"></span>
@@ -3919,7 +3925,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     </div>
 
     <!-- 📻 Saved frequencies (saved_freqs.cpp) + the map markers - all modes -->
-    <div class="sb-section not-sweep" data-sb="saved-frequencies" id="sf-section">
+    <div class="sb-section not-sweep edu-hide" data-sb="saved-frequencies" id="sf-section">
       <div class="sb-header" onclick="toggleSection(this)">
         <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-star"/></svg><span>Saved Frequencies</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Your list of frequencies, kept on the receiver (every browser sees the same list). <b>Click one to tune</b> the selected VFO to it (also its demod, bandwidth and decoder, when the entry has them); the receiver retunes when it is outside the band shown. Each needs a name and a frequency; a category, a location, demod, bandwidth, decoder, tone / code and notes are optional. Group them in categories (<b>Categories</b>: add your own, rename, recolour). A frequency with a <b>location</b> appears on the map: the marker there lists every frequency saved at that place. Saved frequencies are marked on the spectrum (the eye on a category hides its marks); click a mark to tune. <b>Save</b> on a VFO card saves that VFO's frequency.<br><br><b>Scan:</b> tick the frequencies to scan - or a whole category with the box in its heading (also the frequencies added to it later; untick single ones to leave them out) - and press <b>Scan</b>. The selected VFO is tuned to each one that is active, received the way the entry says, and heard while it is (plus the Delay). Coherent mode watches one tuner band at a time (the array recalibrates after each retune); independent mode watches a band on every tuner no other VFO is on.</span></span></h3>
         <span class="sf-count" id="sf-count"></span>
@@ -3961,7 +3967,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 
     <!-- 📡 Trunk following (trunk_follow.cpp; see 📡 TRUNK FOLLOWING) - all modes. Hidden until the
          receiver answers GET_TRUNK with its status: an older receiver has none -->
-    <div class="sb-section not-sweep" data-sb="trunk" id="tk-section" style="display:none">
+    <div class="sb-section not-sweep edu-hide" data-sb="trunk" id="tk-section" style="display:none">
       <div class="sb-header" onclick="toggleSection(this)">
         <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-trunk"/></svg><span>Trunk Following</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Follows the calls of a <b>trunked radio system</b> (P25, DMR Tier III, NXDN, TETRA, MPT1327): its control channel hands out a traffic channel for each call, and the receiver puts a <b>voice VFO</b> with the right decoder on it for as long as the call lasts - inside the band shown, without retuning.<br><br><b>To start:</b> tune a VFO to the system's <b>control channel</b> and pick its decoder (the decoders marked "Trunk following" in Setup Settings → Decoders). The system appears here; switch <b>Follow calls</b> on. Several control VFOs (two systems, or two sites of one) work at once.<br><br>DMR Tier III, NXDN and MPT1327 systems usually send only channel <b>numbers</b>: enter the frequencies (one rule like "channel n = base + (n - 1) x 12.5 kHz" is often enough) with the system's <b>Edit</b> - the box says when it is needed. P25 and TETRA announce their frequencies.<br><br>Voice VFOs are the receiver's own: they are marked on their cards and on the spectrum, set up for each call, and never saved. Following pauses while a scanner runs.</span></span></h3>
         <span class="tk-badge" id="tk-badge"></span>
@@ -4041,7 +4047,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     </div>
 
     <!-- Signal ID: every signal in the band labelled with its type (see SIGNAL ID) -->
-    <div class="sb-section" data-sb="signal-id" id="sig-section">
+    <div class="sb-section edu-hide" data-sb="signal-id" id="sig-section">
       <div class="sb-header" onclick="toggleSection(this)">
         <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-tag"/></svg><span>Signal ID</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Labels every signal the receiver finds in the band with its type - DMR, POCSAG, NFM voice, LoRa, ADS-B, DAB and some 50 more - on the spectrum and in the list here. <b>Click a label</b> (or a row) to tune the selected VFO to that signal with its decoder, demod and bandwidth. A label with a <b>?</b> is a less certain guess; a grey one is a signal of an unknown kind or one not seen for a while (bursts keep their label between transmissions). Hover a label for the next likely types, the bandwidth and the SNR.<br><br>The receiver looks at half a second of one tuner's samples at a time (coherent mode: the selected antenna; independent and wideband scan modes: each band in turn - tuners on the same frequency share a look, and a band just tuned gets its first look ahead of the others, once a round), every one to ten seconds - a few percent of one core. It never retunes anything. Paused while heimdall calibrates.<br><br>In <b>sweep mode</b> a look needs the tuners to stand still: the receiver holds one round of the sweep for about half a second per look, so the sweep runs <span id="sig-share">a little</span> slower. Labels appear on the sweep's plot step by step, the busy parts of the range first, and a click on a label or a row zooms the plot in on the signal - nothing is tuned. Needs the model file sigclass.model on the receiver.<br><br><b>Bands</b> draws a thin bar over every spectrum naming the radio bands in view - only bands the ITU Radio Regulations agree for the whole world (all three Regions): broadcasting, aeronautical, maritime, amateur, satellite, navigation and radar, ISM, science. The one exception: the two ISM bands the Regulations give a single Region, marked with it - 433.92 MHz (R1) and 915 MHz (R2). National and regional plans (868 MHz devices, PMR446, cellular bands) are left out: a gap in the bar means no worldwide band there. Hover a band for its full name, range and the services that share it. It works with Signal ID off. <b>Confidence</b> (the least certainty shown) and <b>Bands</b> are for this browser only.</span></span></h3>
         <span class="sf-count" id="sig-count"></span>
@@ -4071,7 +4077,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     </div>
 
     <!-- Continuous Scanner -->
-    <div class="sb-section coh-only" data-sb="continuous-scanner">
+    <div class="sb-section coh-only edu-hide" data-sb="continuous-scanner">
       <div class="sb-header" onclick="toggleSection(this)">
         <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-sweep"/></svg><span>Continuous Scanner</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Scans for active signals within the current bandwidth, dwelling on each one in turn.</span></span></h3>
         <span class="sb-toggle"></span>
@@ -4130,7 +4136,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- (Decoder Logging, data-sb "decoder-logging", stood here until 2026-11-19: it is a
          section of Setup Settings now - the key is retired, never reuse it) -->
     <!-- 🧪 Experimental: features still being developed (coherent mode for now - its only one is) -->
-    <div class="sb-section coh-only collapsed" data-sb="experimental" id="exp-section">
+    <div class="sb-section coh-only collapsed edu-hide" data-sb="experimental" id="exp-section">
       <div class="sb-header" onclick="toggleSection(this)">
         <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-flask"/></svg><span>Experimental</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Features that are still being developed and tested: they may change, and may not work well at every site yet.</span></span></h3>
         <span class="acal-badge" id="acal-badge" title="Array calibration"></span>
@@ -4156,7 +4162,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     </div>
 
     <!-- 🧪 Debug Playback: decoders' test transmissions through the real pipeline (playback.cpp) -->
-    <div class="sb-section collapsed not-sweep" data-sb="debug-playback" id="pb-section">
+    <div class="sb-section collapsed not-sweep edu-hide" data-sb="debug-playback" id="pb-section">
       <div class="sb-header" onclick="toggleSection(this)">
         <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-bug"/></svg><span>Debug Playback</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Plays a decoder's <b>synthetic test transmission</b> (several transmitters with known IDs at known bearings on a 5-element UCA) through the real receiver as if the antennas had picked it up: spectrum, waterfall, VFO, decoder, DoA and the map's <b>DF</b> panel - to see and check a decoder without the real signal.<br><br>While it plays: heimdall's data is disconnected and <b>nothing is sent to heimdall</b>; the frequency / gain can't be changed; <b>your settings are not saved</b> - the VFO, decoder and array set up for the playback are a sandbox, and Stop puts your own settings back (also after a restart). Nothing goes out either: web mapper, decoder log, Voice to Text, DoA recording, incidents are paused.<br><br><b>Generate</b> builds a test transmission once (the plugins' own generators, a few seconds of CPU; kept in testsignal_cache/). <b>Check</b> compares the bearings in the DF panel with the ones the test transmission was made with.</span></span></h3>
         <span class="acal-badge" id="pb-badge"></span>
@@ -4325,8 +4331,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
            one stitched spectrum) / Independent (every tuner its own receiver) -->
       <div class="tb-group fld" id="tb-mode">
         <span class="tb-ic" aria-hidden="true" title="Operating mode"><svg class="ic" aria-hidden="true"><use href="#i-array"/></svg></span>
-        <select id="opmode" onchange="setOpMode(this.value)" aria-label="Operating mode" title="Operating mode - Coherent: the tuners work as one phase-calibrated array (DoA, beamforming). Wideband: the tuners sit side by side for one wide stitched spectrum (no DoA). Independent: every tuner is its own receiver with its own frequency and gain, one spectrum + waterfall each (no DoA).">
+        <select id="opmode" onchange="setOpMode(this.value)" aria-label="Operating mode" title="Operating mode - Coherent: the tuners work as one phase-calibrated array (DoA, beamforming). Wideband: the tuners sit side by side for one wide stitched spectrum (no DoA). Independent: every tuner is its own receiver with its own frequency and gain, one spectrum + waterfall each (no DoA). Educational: Coherent for teaching - Bartlett, Capon, MEM and MUSIC side by side on every VFO's DoA plot, and the page shows only what is about the array and direction finding (no decoders, scanners or map).">
           <option value="coherent">Coherent</option>
+          <!-- EDUCATIONAL MODE: coherent + the receiver's EDU_DOA (opSelValue) -->
+          <option value="educational">Educational</option>
           <option value="wideband">Wideband</option>
           <option value="independent">Independent</option>
           <!-- only once the receiver has said it knows sweep mode (its "sweep" message; opModeOptionsSync) -->
@@ -4874,15 +4882,15 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
        (applyMobileRelocation), the assistant keeps its floating button. -->
   <nav class="rail" id="rail" aria-label="Panels">
     <span class="rail-panels" id="rail-panels">
-      <button type="button" class="rail-btn" id="map-btn" onclick="mapToggle()" title="The right-hand pane: MUSIC DoA and the street / satellite map (positions the decoders report, e.g. ADS-B aircraft)"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg></span><span class="v"><span class="coh-only">DoA &amp; </span>Map</span></button>
-      <button type="button" class="rail-btn" id="rail-dec" onclick="railPanel('dec')" title="Digital decoders: one tab per decoder, in the panel under the waterfall"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-decoder"/></svg></span><span class="v">Decoders</span></button>
-      <button type="button" class="rail-btn" id="rail-voice" onclick="railPanel('voice')" title="Transcription (Voice to Text): what was said on the VFOs with Transcribe ticked"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg></span><span class="v">Transcription</span><span class="n" id="rail-voice-n"></span></button>
+      <button type="button" class="rail-btn" id="map-btn" onclick="mapToggle()" title="The right-hand pane: MUSIC DoA and the street / satellite map (positions the decoders report, e.g. ADS-B aircraft)"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg></span><span class="v"><span class="coh-only">DoA</span><span class="coh-only edu-hide"> &amp; </span><span class="edu-hide">Map</span></span></button>
+      <button type="button" class="rail-btn edu-hide" id="rail-dec" onclick="railPanel('dec')" title="Digital decoders: one tab per decoder, in the panel under the waterfall"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-decoder"/></svg></span><span class="v">Decoders</span></button>
+      <button type="button" class="rail-btn edu-hide" id="rail-voice" onclick="railPanel('voice')" title="Transcription (Voice to Text): what was said on the VFOs with Transcribe ticked"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg></span><span class="v">Transcription</span><span class="n" id="rail-voice-n"></span></button>
       <button type="button" class="rail-btn" id="rail-brg" onclick="railPanel('brg')" title="Bearings: each VFO's bearings live and over hours to days (kept on the receiver) - when an intermittent signal was there and from where - and the replay of a DoA log or of a span of the recording, in the panel under the waterfall"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-bhist"/></svg></span><span class="v">Bearings</span><span class="n lr-n" id="rail-brg-n"></span></button>
     </span>
     <button type="button" class="rail-btn rail-ai" id="rail-ai" onclick="aiDockToggle()" title="AI assistant"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-bot"/></svg></span><span class="ai-dot" id="ai-strip-dot">&#9679;</span><span class="v">Assistant</span></button>
     <!-- 🚗 Drive mode (🚗 DRIVE MODE): at the rail's foot - a face of the page, not a panel; in the
          phone's drawer under the panel buttons (applyMobileRelocation) -->
-    <button type="button" class="rail-btn rail-drive" id="rail-drive" onclick="driveEnter()" title="Drive mode: the map full-window with one big bearing and a few big buttons - for direction finding from a vehicle (also the address #drive). Esc or Exit leaves it"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-wheel"/></svg></span><span class="v">Drive</span></button>
+    <button type="button" class="rail-btn rail-drive edu-hide" id="rail-drive" onclick="driveEnter()" title="Drive mode: the map full-window with one big bearing and a few big buttons - for direction finding from a vehicle (also the address #drive). Esc or Exit leaves it"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-wheel"/></svg></span><span class="v">Drive</span></button>
   </nav>
 </div>
 <button type="button" class="ai-fab" id="ai-fab" onclick="aiDockCollapse(false)" title="AI assistant"><svg class="ic" aria-hidden="true"><use href="#i-bot"/></svg></button>
@@ -5625,6 +5633,7 @@ let binDoaOn = false, binDoaFrame = null, binDoaState = null;
 // hidden by a click on the legend (per browser, localStorage kraken_edu_hide). Up here: the DoA
 // plots read them
 let eduOn = false, eduHidden = {};
+let eduRxHas = null;   // the receiver has the mode (its system_status carries edu_doa); null: not heard yet (the Mode selector reads it)
 // Signal ID (see SIGNAL ID below): the receiver's {"sigclass"} state (null =
 // none yet) and when it came, whether one came on this connection; per
 // browser (localStorage kraken_sigclass): the least confidence shown, the
@@ -12878,7 +12887,7 @@ function updateDecimatorList(info) {
           <button onclick="removeDecimator(${dec.id})" class="btn sm dec-x" title="Remove this VFO">${icon('close')}</button>
         </span>
       </div>
-      <div class="dec-row dec-tk" id="dec-tk-${dec.id}"></div>
+      <div class="dec-row dec-tk edu-hide" id="dec-tk-${dec.id}"></div>
       <div class="dec-row dec-freq" id="dec-freq-row-${dec.id}">
         <span class="vfd-box" id="dec-freq-${dec.id}" title="${VFD_TIP}">${vfdDigitsHtml()}<span class="vfd-unit">MHz</span></span>
         <input type="text" class="vfd-in" id="dec-actual-freq-${dec.id}" value="${actualFreqMhz.toFixed(6)}"
@@ -12931,18 +12940,18 @@ function updateDecimatorList(info) {
                onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="send('CW_WIDTH:' + this.value)">
         <span class="dec-bw-unit">Hz</span>
       </div>` : ''}
-      <div class="dec-row dec-sep">
+      <div class="dec-row dec-sep edu-hide">
         <label class="dec-chk" title="Decode the digital signal in this VFO (P25, DMR, TETRA, D-STAR, NXDN, MPT1327, POCSAG / FLEX pagers, APRS, ... - any decoder plugin). Several VFOs can decode at once; each gets a tab in the panel under the waterfall.">
           <input type="checkbox" id="dec-dig-en-${dec.id}" onchange="digToggle(${dec.id}, this.checked)">
           <span>Digital decoder</span>
         </label>
         <button class="btn sm" type="button" id="dec-dig-open-${dec.id}" style="margin-left:auto;display:none" onclick="infoPanelOpen('dec:${dec.id}')" title="Show this VFO's decoder (data and settings) in the panel under the waterfall">${icon('decoder')}</button>
       </div>
-      <div class="dec-row">
+      <div class="dec-row edu-hide">
         <select id="dec-dig-mode-${dec.id}" onchange="digSetModeFor(${dec.id}, this.value)" style="flex:1" title="Auto detect, or one decoder (type in the open list to filter it). Picking one switches the decoder on."></select>
       </div>
-      <div class="dec-row dec-dig-state" id="dec-dig-state-${dec.id}"></div>
-      <div class="dec-row">
+      <div class="dec-row dec-dig-state edu-hide" id="dec-dig-state-${dec.id}"></div>
+      <div class="dec-row edu-hide">
         <label class="dec-chk" title="Voice to Text: write down what is said on this VFO (its analog demod, or its digital decoder's voice). Transcripts: Transcription on the right-hand rail.">
           <input type="checkbox" id="dec-v2t-${dec.id}" ${dec.transcribe ? 'checked' : ''} onchange="v2tToggle(${dec.id}, this.checked)">
           <span>Transcribe</span>
@@ -14047,14 +14056,16 @@ function opModeOptionsSync() {
   sel.querySelectorAll('option').forEach(o => {
     const v = o.value;
     let why = '';
-    if (wbVariant.enabled) { if (v !== 'coherent') why = 'not on the KrakenSDR Wideband variant'; }
-    else if (genericRtl && v === 'coherent') why = 'needs a KrakenSDR';
+    if (wbVariant.enabled) { if (v !== 'coherent' && v !== 'educational') why = 'not on the KrakenSDR Wideband variant'; }
+    else if (genericRtl && (v === 'coherent' || v === 'educational')) why = 'needs a KrakenSDR';
+    else if (v === 'educational' && eduRxHas === false) why = 'needs a newer kraken_doa';
     else if (genericRtl && v === 'wideband' && oneTuner) why = 'needs two or more tuners';
     // Sweep: only from a receiver that knows it (its "sweep" message) - an older one never shows it
     if (v === 'sweep') o.hidden = !swpKnown;
     o.disabled = !!why || (v === 'sweep' && !swpKnown);
-    o.textContent = (v === 'coherent' ? 'Coherent' : v === 'wideband' ? 'Wideband' : v === 'sweep' ? 'Sweep' : 'Independent') +
-                    (why && (genericRtl || v === 'sweep') ? ' (' + why + ')' : '');
+    o.textContent = (v === 'coherent' ? 'Coherent' : v === 'educational' ? 'Educational' : v === 'wideband' ? 'Wideband' :
+                     v === 'sweep' ? 'Sweep' : 'Independent') +
+                    (why && (genericRtl || v === 'sweep' || v === 'educational') ? ' (' + why + ')' : '');
   });
   sel.title = (genericRtl
     ? 'Generic RTL-SDR dongles (no KrakenSDR): they run as independent receivers - coherent mode (DoA, ' +
@@ -14064,7 +14075,33 @@ function opModeOptionsSync() {
       'nothing demodulated (no audio, decoders or DoA)' + (wbVariant.enabled ? '; not on the KrakenSDR Wideband variant.' : '.') : '');
 }
 
+// EDUCATIONAL MODE (docs/dev/educational-doa.md): not a heimdall mode - Coherent with the receiver's
+// EDU_DOA on (every page follows it). Choosing it turns DoA on and opens the MUSIC DoA pane; choosing
+// any other mode turns EDU_DOA off. The page then hides what is not about the array (body.mode-edu)
+function opSelValue() { return opMode === 'coherent' && eduOn ? 'educational' : opMode; }
+function opSelSync() { const sel = $id('opmode'); if (sel && sel.value !== opSelValue()) sel.value = opSelValue(); }
+function eduModeSync() {
+  const on = opMode === 'coherent' && eduOn;
+  opSelSync();
+  if (document.body.classList.contains('mode-edu') === on) return;
+  document.body.classList.toggle('mode-edu', on);
+  if (typeof rpApply === 'function') rpApply();
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 0);
+}
+
 function setOpMode(m) {
+  const edu = m === 'educational';
+  if (edu && (genericRtl || eduRxHas === false)) { opSelSync(); return; }   // (the option is disabled; a stale selector)
+  if (edu) {
+    m = 'coherent';
+    if (!eduOn) send('EDU_DOA:1');   // the echo sets it (eduApply -> eduModeSync)
+    if (!doaEnabled) tdo();
+    if (typeof mapState === 'object' && mapState.pane === false) {
+      mapState.pane = true;
+      if (typeof mapSave === 'function') mapSave();
+      if (typeof rpApply === 'function') rpApply();
+    }
+  } else if (eduOn) send('EDU_DOA:0');
   if (m === opMode) return;
   if (m === 'sweep' && (!swpKnown || wbVariant.enabled)) {
     // (the option is hidden / disabled; a stale selector) - the receiver would refuse it
@@ -14107,8 +14144,7 @@ function applyOpModeUI(m) {
   b.classList.toggle('mode-wideband', m === 'wideband');
   b.classList.toggle('mode-independent', m === 'independent');
   b.classList.toggle('mode-sweep', m === 'sweep');
-  const sel = $id('opmode');
-  if (sel && sel.value !== m) sel.value = m;
+  eduModeSync();   // (also the selector: Educational is coherent + EDU_DOA)
   const dot = $id('dot');
   if (dot) dot.disabled = m !== 'coherent';
   if (!changed) return;
@@ -17700,23 +17736,19 @@ const EDU_ALGOS = [
   {k: 'mem', name: 'MEM', col: '#25a07a', dash: [2, 3], w: 1.9},
   {k: 'music', name: 'MUSIC', col: '#c55553', dash: [], w: 2.2},
 ];
-let eduRxHas = null;   // the receiver has the mode (its system_status carries edu_doa); null: not heard yet
 let eduLastAt = 0;     // when a frame with the trailer last came
 try { eduHidden = JSON.parse(localStorage.getItem('kraken_edu_hide') || '{}') || {}; } catch (e) { eduHidden = {}; }
 
-// the user's switch: the receiver's setting - its echo (sync_cmd) applies it
-function eduSet(on) { send('EDU_DOA:' + (on ? 1 : 0)); }
 function eduApply(on) {
   eduOn = !!on;
-  const cb = $id('edu-doa-cb');
-  if (cb && cb.checked !== eduOn) cb.checked = eduOn;
   document.body.classList.toggle('edu-on', eduOn);
+  eduModeSync();
   eduShowState();
   for (const id in doaPlots) { const p = doaPlots[id]; if (p) p.draw(); eduDrawPanel(id); }
 }
 function eduOnStatus(s) {
   const has = !!s && 'edu_doa' in s;
-  eduRxHas = has;
+  if (eduRxHas !== has) { eduRxHas = has; opModeOptionsSync(); }
   if (has && !!s.edu_doa !== eduOn) eduApply(!!s.edu_doa); else eduShowState();
 }
 function eduStateText() {
@@ -24006,9 +24038,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function rpApply() {
     const b = document.body;
     const coh = opMode === 'coherent';
+    const edu = coh && eduOn;   // Educational mode: MUSIC DoA only (the tab kept for Coherent)
     const open = rpOpen();
-    const both = open && coh && !driveOn && mapState.tab === 'both';
-    const showMap = open && (driveOn || !coh || mapState.tab === 'map' || both);
+    const both = open && coh && !edu && !driveOn && mapState.tab === 'both';
+    const showMap = open && (driveOn || !coh || (!edu && mapState.tab === 'map') || both);
     const off = coh && !open;
     const changed = b.classList.contains('map-on') !== open || b.classList.contains('rp-map') !== showMap ||
                     b.classList.contains('rp-both') !== both || b.classList.contains('rp-off') !== off;
@@ -24069,7 +24102,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function rpApplyWidth() {
     const w = mapState.w ? Math.min(rpMaxW(), Math.max(260, mapState.w)) : 0;
-    document.documentElement.style.setProperty('--map-w', w ? w + 'px' : '42%');
+    // (Educational mode: 55 % until dragged - the methods' panel under each plot needs the room)
+    document.documentElement.style.setProperty('--map-w', w ? w + 'px' : opMode === 'coherent' && eduOn ? '55%' : '42%');
   }
   function initMapResize() {
     const h = $id('rp-resizer');

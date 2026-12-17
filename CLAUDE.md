@@ -128,7 +128,9 @@ low byte.
   looks by 0.5 s holds of one round, `set_sweep_look`;
   `kraken_doa_v2/docs/dev/sweep-mode.md` holds the wire contract). The
   client follows heimdall's mode from the header flags and parks DoA outside
-  coherent mode.
+  coherent mode. kraken_doa's **Educational** mode is not a heimdall mode:
+  Coherent with the receiver's `EDU_DOA` on, the page reduced to the array
+  and DoA (`kraken_doa_v2/docs/dev/educational-doa.md`).
 - **`--wideband` / `-w`** (Wideband downconverter): tuners stay at the
   1268 MHz IF, a retune reprograms the shared moRFeus LO
   (`wideband_retune_rf()`); user-facing frequency is always the true RF,

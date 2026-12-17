@@ -603,7 +603,12 @@ Direction finding needs Coherent mode.
 
 - **Live bearing.** MUSIC DoA for every VFO, as a plot and as a lobe and
   bearing line on the map.
-- **Educational mode** (MUSIC DoA box → **Educational**): every VFO's DoA
+- **Educational mode** (top bar → Mode → **Educational**): Coherent mode
+  for teaching. The page keeps what is about the array and direction
+  finding - the spectrum, the VFOs, MUSIC DoA and its array settings,
+  Beamforming, the IQ recorder, Display, Bearings - and hides the rest
+  (decoders, transcription, scanners, saved frequencies, Signal ID, the
+  map, Station, drive mode). DoA is switched on, and every VFO's DoA
   plot shows four direction-finding methods at once, all computed from the
   same antenna covariance, so they can be compared side by side - with
   the curves over angle, each method's peak and -3 dB width, and the
