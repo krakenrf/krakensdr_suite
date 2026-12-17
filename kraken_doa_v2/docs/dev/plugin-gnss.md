@@ -391,7 +391,11 @@ to the other files in this folder (index: `README.md` here, or the table in
   The re-probe and the Low rule stay out while it runs. The Fix row says
   "no satellite tracked now - the CPU can't keep up (the CPU row): locking
   again" (or "- locking again") within 30 s of a tracked channel, under the
-  governor's trim or after a gap - the antenna's text only when the input
+  governor's trim or after a gap; the CPU named only with a measured
+  shortfall - the load over GOV_HIGH or the backlog growing - never for the
+  cuts alone (2026-12-17: a retune's told gap and the fast stop's cut put
+  "the CPU can't keep up" on the Pi's Fix row for 30 s after a band switch
+  at "CPU 9 %", 10 frames, flapping) - the antenna's text only when the input
   shows nothing for 30 s. `--cpu-pace` now counts the plugin's CPU only (the
   host's reading and converting, ~20 %, is kraken_doa's live).
   Measured (starve.sh, 180 s of N loops from 300 s, the decoder alone on its
@@ -450,9 +454,15 @@ to the other files in this folder (index: `README.md` here, or the table in
   give way to it: the cold start's 8 / 10 / 10); a channel released or
   giving its turn in its pull-in gets its acquisition told with its end
   (the rows that vanished with no event at 749 / 933 s); the CPU row moves
-  in 10 % steps, 8 points past the shown one, and its text changes only
-  when the new one held CPU_ROW_HOLD_S 5 s (371 changes in 20 minutes on the
-  Pi). The governor acts only where the input comes in real time:
+  in 10 % steps, 8 points past the shown one; a new stage (full / searches
+  cut / stopped, what is shed) shows at once - a fast stop, held for the
+  rest of one window, is none: the row keeps the scale it holds -, a change
+  of the numbers alone at most every CPU_ROW_HOLD_S 5 s (371 changes in 20 minutes on the Pi
+  before any hold; until 2026-12-17 a new text waited until it had held 5 s
+  unchanged, and under the Pi's 180 s starvation on 4c7336a1 - the load
+  85-103 %, the searches 0 / 10 / 20 % - none did: 361 frames of "about
+  50 % - the full receiver" beside "CPU 85-103 %: searches 0 %, 5 slots").
+  The governor acts only where the input comes in real time:
   `Host::realtime()` (SDK; kraken_doa's host and its debug playback: true,
   the offline host: `--realtime` / `--cpu-pace`) - an offline file run is
   ungoverned and its CPU row empty. L1C's spike (the Pi: "CPU 136 %" in the

@@ -334,7 +334,9 @@ private:
     double sky_t_ = -1e9;               // the monitor's last sky() (C/N0 for its power step check)
     std::map<std::string, std::string> fact_last_;
     void fact(const std::string& k, const std::string& v) {
-        if (fact_trace_ && (k == "Jamming" || k == "Spoofing check" || k == "Interference" || k == "Anti-jam" || k == "CPU")) {
+        // (the Fix row only while it has no fix: its texts then carry no coordinates)
+        if (fact_trace_ && (k == "Jamming" || k == "Spoofing check" || k == "Interference" || k == "Anti-jam" || k == "CPU" ||
+                            (k == "Fix" && v.rfind("none", 0) == 0))) {
             std::string& o = fact_last_[k];
             if (o != v) fprintf(stderr, "FACT %.1f %s: %s\n", now(), k.c_str(), v.c_str());
             o = v;
@@ -766,11 +768,15 @@ private:
     }
     // the CPU row: the load and what the governor holds back, steady - the numbers move only by
     // CPU_ROW_STEP (the load) / 10 points (the searches) or with a change of what is shed
-    // (10 % steps with hysteresis - a step shown once the load is 8 points past it -, and a new text
-    // shown only once it has held CPU_ROW_HOLD_S: the Pi's row changed 371 times in 20 minutes)
+    // (10 % steps with hysteresis - a step shown once the load is 8 points past it -; a new STAGE -
+    // full / searches cut / stopped, what is shed - shown at once, the numbers within one at most
+    // every CPU_ROW_HOLD_S: the Pi's row changed 371 times in 20 minutes. Until 4c7336a1 a new text
+    // waited until it had held CPU_ROW_HOLD_S unchanged, and under starvation - the load 85-103 %,
+    // the searches 0 / 10 / 20 % - none ever did: the row said "about 50 % - the full receiver" for
+    // 180 s of cuts to 5 slots)
     int cpu_row_load_ = -1, cpu_row_scale_ = -1;
-    std::string cpu_row_shown_, cpu_row_pend_;
-    double cpu_row_pend_t_ = 0;
+    std::string cpu_row_shown_, cpu_row_stage_;
+    double cpu_row_t_ = 0;
     static constexpr double CPU_ROW_HOLD_S = 5;
     static int step10(double v, int shown) {
         const double p = 100 * v;
@@ -787,15 +793,19 @@ private:
         if (rx_.max_ch < gov_ch_) rest += "; " + std::to_string(rx_.max_ch) + " of " + std::to_string(gov_ch_) + " slots";
         if (rx_.prot_slow > 1) rest += "; protection checks slowed (the Spoofing check row)";
         const int ld = step10(gov_load_, cpu_row_load_);
-        const int sc = gov_scale_ >= 1 ? 100 : step10(gov_scale_, cpu_row_scale_ >= 100 ? -1 : cpu_row_scale_);
+        // (a fast stop - the searches held for the rest of one window - is no stage: the scale it keeps)
+        const double scale = gov_fast_ ? gov_fast_scale_ : gov_scale_;
+        const int sc = scale >= 1 ? 100 : step10(scale, cpu_row_scale_ >= 100 ? -1 : cpu_row_scale_);
         std::string s = fmt("about %.0f %% of real time", static_cast<double>(ld));
         if (sc < 100 || !rest.empty()) s += sc < 100 ? fmt("; searches for new satellites at %.0f %%", static_cast<double>(sc)) : std::string("; searches in full");
         else s += " - the full receiver";
         s += rest;
         const double t = now();
-        if (s != cpu_row_pend_) cpu_row_pend_ = s, cpu_row_pend_t_ = t;
-        if (cpu_row_shown_.empty() || (s != cpu_row_shown_ && t - cpu_row_pend_t_ >= CPU_ROW_HOLD_S)) {
+        const std::string stage = (sc >= 100 ? "full" : sc <= 0 ? "stopped" : "cut") + rest;
+        if (cpu_row_shown_.empty() || stage != cpu_row_stage_ || (s != cpu_row_shown_ && t - cpu_row_t_ >= CPU_ROW_HOLD_S)) {
             cpu_row_shown_ = s;
+            cpu_row_stage_ = stage;
+            cpu_row_t_ = t;
             cpu_row_load_ = ld;
             cpu_row_scale_ = sc;
         }
@@ -2202,7 +2212,12 @@ private:
             // NO_SAT_S and found nothing -, not with satellites a moment ago: the Pi's Fix row said
             // "no satellite (an active GNSS antenna on the bias tee?)" for 11 frames of a CPU
             // starvation, its channels released by the governor and locking again)
-            if (rx_.gov_trim || gov_scale_ < 1) return "none: no satellite tracked now - the CPU can't keep up (the CPU row): locking again";
+            // (the CPU named only for a shortfall the governor measured - over GOV_HIGH, or the backlog
+            // growing -, never for its cuts alone: a told gap - a retune's, heimdall's, kraken_doa's - cuts
+            // the searches at once, and the Pi's Fix row flapped to "the CPU can't keep up" for 30 s after a
+            // band switch at "CPU 9 %")
+            const bool short_cpu = gov_load_ > GOV_HIGH || (gov_backlog_ > GOV_LAG_S && gov_slope_ > 0);
+            if ((rx_.gov_trim || gov_scale_ < 1) && short_cpu) return "none: no satellite tracked now - the CPU can't keep up (the CPU row): locking again";
             return "none: no satellite tracked now - locking again";
         }
         if (trk == 0) {
