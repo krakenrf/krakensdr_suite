@@ -156,6 +156,20 @@ private:
     int64_t seq_last_k_ = 0;
     void seg_close();
     void seq_eval(bool all);
+    // a steady tone's event waits until the audio after it is in: a tone
+    // that runs straight into symbols at twice its frequency is a digital
+    // radio's preamble (alternating symbols: M17 / D-STAR at 4800 symbols/s
+    // = 2400 Hz), not a tone burst - dropped (preamble_follows)
+    struct PendTone {
+        bool on = false;
+        SigEvent ev;
+        double f = 0;
+        int64_t k1 = 0, k1_seg = 0, k_dec = 0;   // where the look-ahead starts (moves on while the tone does)
+    };
+    PendTone pend_;
+    void pend_eval();
+    enum After { AFTER_OTHER, AFTER_SYMBOLS, AFTER_TONE };
+    After preamble_follows(double f, int64_t k1, int* skip) const;
     // DTMF digits -> strings
     int dt_cur_ = -1, dt_run_ = 0, dt_off_ = 0, dt_acc_ = -1;
     float dt_lo0_ = 0, dt_hi0_ = 0;           // the run's first frame's tones (a DTMF tone holds still)

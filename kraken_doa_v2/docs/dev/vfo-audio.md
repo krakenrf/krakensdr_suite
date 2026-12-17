@@ -56,13 +56,16 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   on too. The page's volume is the top bar's Volume value bar beside that
   button (this page only: `uv` -> `audioEngine.setVolume`; drag in the box,
   or the mouse wheel, 5 % a notch; dimmed while the audio is off but still
-  adjustable - *sidebar.md*, "Top bar and rail", 2026-11-18). The decoder tab's 🔊 Listen adds the VFO (Digital demod); "🔊
-  Listening" goes back to the demod it had before Digital, heard or muted
-  as it was then, the bandwidth kept (`digDemodBefore` in the globals
-  block, set by `setDecimatorDemodMode` on entering Digital, localStorage
-  `kraken_dig_demod_before`; nothing remembered - Digital set by another
-  page - = WBFM on a VFO >= 150 kHz, else muted as before:
-  `digListenBack`). It only muted it until 2026-10-22: the RDS plugin's SCA
+  adjustable - *sidebar.md*, "Top bar and rail", 2026-11-18). Demod
+  Digital = listen (2026-12-16, below): entering Digital makes the VFO
+  heard; the card's Demod list back to the demod it had before Digital
+  mutes it again if it was muted then, the bandwidth kept (`digDemodBefore`
+  in the globals block, set by `setDecimatorDemodMode` on entering Digital,
+  localStorage `kraken_dig_demod_before`). Until 2026-12-16 the decoder
+  tab's 🔊 Listen did this (Digital + heard; "🔊 Listening" clicked = back
+  to the demod before, heard or muted as it was then; nothing remembered =
+  WBFM on a VFO >= 150 kHz, else only muted). It only muted it until
+  2026-10-22: the RDS plugin's SCA
   audio had no way back to the station's WBFM but the card's Demod list,
   which also reset 400 kHz to 240 kHz (the 92 kHz SCA gone). That list
   (`decDemodPicked`) now keeps the bandwidth too when it goes back to the
@@ -207,4 +210,27 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   to the title, no radio buttons, title, another client's change followed,
   audio-off dimming + click-to-hear, Listen, an older receiver's
   is_fm_source - 22 / 22
+- **Demod Digital = listen** (2026-12-16, the user: "If we're in Digital
+  Demod mode, digital voice listen should be activated by default", "do we
+  even need the 'Listen' button? If we want to listen to the digital audio,
+  we just select the demod mode as 'Digital'"). `vfoMakeHeard(id)` (the
+  VFO's 🔊 on - `setVfoAudio`, which switches the top bar's Audio on too -
+  or only the top bar's Audio when the VFO is heard already) is the one
+  place: `setDecimatorDemodMode` calls it when it puts a VFO into DIGITAL
+  from another demod, and a decoder table's choice row (a DAB programme,
+  RDS) calls it for a VFO in Digital already. Every caller of
+  `setDecimatorDemodMode` is a user's action - the card's Demod list
+  (`decDemodPicked`), `sfTune` (a saved frequency, the saved-frequency tags
+  and rows, a Signal ID label or row, the editor's Tune) and the choice
+  row; no timer or message handler calls it. A VFO already in Digital and
+  muted (its speaker, another page, the receiver) stays muted - "by
+  default", not forced - and a reload un-mutes nothing. Receiver-driven
+  entries (saved-frequency scan, trunk following, the assistant) set the
+  demod in the receiver and are unchanged. `decDemodPicked`: back to the
+  remembered demod = the bandwidth kept and, if the VFO was muted before
+  Digital, `AUDIO_VFO:<id>:0`; any other demod = audio as it is, the mode's
+  bandwidth. The decoder tab's Listen button went; its row's voice text
+  says why the voice is not heard (*digital-decoders.md*, *The tab row
+  without Listen and Mode*). Page only: `SET_DECIMATOR_DEMOD:` /
+  `AUDIO_VFO:` as before (tests: there)
 

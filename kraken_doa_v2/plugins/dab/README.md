@@ -209,7 +209,7 @@ then in the row's tooltip).
 | `service` | "" | the programme to decode: "" = the first audio service (lowest SId); a SId in hex (`C221`) or a case-insensitive part of the label. Hidden (`kp::Option::hidden`): no control in the panel - click a service's row |
 
 A programme is picked by clicking its row in the services table: that sets
-`service` to its SId and turns Listen on (a data service's row only opens as
+`service` to its SId and makes the VFO heard with Demod Digital (a data service's row only opens as
 before). The SId, not the name or a position, because it stays the same
 while labels and the line-up change. The option has no control of its own
 (the table is the list); a saved setting, a test catalogue's `"service":

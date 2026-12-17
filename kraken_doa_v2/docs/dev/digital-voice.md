@@ -218,7 +218,14 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (libcodec2)"; the Voice codec fact "Codec 2: <file>" / "Codec 2: not
   installed (libcodec2)" (red, like the others). Checked against the
   library's own decode of the same frames: identical but for int16 rounding
-  (`plugin-m17.md`)
+  (`plugin-m17.md`). Level (2026-12-15, a user's DM32 that sounded quiet in
+  M17): our chain keeps it (round trip -20 dBFS in, -19.5 out); that radio
+  encodes M17 speech ~30 dB under that in the speech band, half its frames
+  at Codec 2's lowest energy step, 69-79 % of the energy below 300 Hz. The
+  Voice FIFO's AGC above (target 0.18 rms, gain 0.5-30, frozen below 0.002
+  rms per AUDIO message, the same for every voice plugin) lifts it ~28 dB,
+  leaving it ~6 dB under the same radio's D-STAR; no change made - the
+  measurements and options are in `plugin-m17.md` *A user's DM32*
 - Codec availability: ⚙ Setup Settings → Decoders (above), and each voice plugin sets a "Voice codec" fact (e.g.
   "AMBE+2: libmbe.so.1 (mbelib 1.3.0)" / "not installed"), and its voice
   state says "... codec not installed" while someone listens. The page

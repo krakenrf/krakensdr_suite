@@ -350,7 +350,7 @@ struct Info {
     // to this frequency with the narrowest bandwidth >= min_vfo_rate; the VFO
     // is then drawn as a single line and can't be dragged (e.g. ADS-B 1090 MHz)
     double fixed_freq_hz = 0;
-    bool voice = false;             // decodes voice (Host::audio): the panel offers "Listen"
+    bool voice = false;             // decodes voice (Host::audio): played with Demod "Digital"
     bool messages = false;          // sends free-text messages (Host::message): addresses in them become incidents
     bool talkers = false;           // reports who transmits (Host::talker): the DoA can be split per radio
     // true: like fixed_freq_hz, but the tuner stays where the user put it -
@@ -398,6 +398,13 @@ struct Info {
     // decoder on each granted channel for the length of the call. Shown in
     // the plugin list; set it when the plugin sends grants or calls
     bool trunking = false;
+    // true: valid() marks that a signal is there - a tone, a carrier with an
+    // ID, a pattern - not frames that passed a check code (CRC / FEC). In
+    // Auto detect such a plugin yields to a checked one with two frames in
+    // the window (or one, if that one already leads): a false claim can't
+    // hold the VFO. Nothing else changes (squelch, DoA spans, talkers, the
+    // plugin chosen by hand). An older host ignores it (analog_id)
+    bool presence_only = false;
 };
 
 // --- Trunked systems ------------------------------------------------------
