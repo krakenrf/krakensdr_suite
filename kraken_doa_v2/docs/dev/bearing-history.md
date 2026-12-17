@@ -6542,6 +6542,12 @@ removed at the start; the files' list hides `.tmp` - never a half file listed. C
   (a run starts after a pause). No token, no settings, nothing secret.
 - zip64 where a size or offset needs it (an entry from ~4 GiB - 64 MiB, an offset past 4 GiB, the directory);
   `KRAKEN_REC_ZIP64=1` (a test switch, read at each save) writes every zip64 field at any size.
+Each Ogg is planned once for its size and runs (the free-space check, the manifest) and let go, then planned again
+when its turn comes (a size that differs: "the audio changed" - the size limit took some): one plan in memory at a
+time (~40 bytes a stored second; all of them at once held ~100 MB more for 700 h of audio). Measured 2026-12-18 (x86
+dev machine, load 13-20, recording on): the user's store copy (40 MB + 167 MB) 5.6 s, a 119 MB zip; a synthetic
+468 MB + 503 MB store 18 s, 428 MB; a synthetic 40 MB + 7 GB store 65 s, a 4.7 GB zip (zip64 for real) - RSS +18 MB,
+the temp space about the zip's size (the bearings' temporary file is there too only while it is copied in).
 The thread is niced (Linux: `setpriority` on its own thread id, nice 10; the archive thread is NOT niced - the order
 assumed it was; elsewhere it runs at normal priority). Progress, Cancel and the result in `rec.save`. Free space:
 the audio's planned bytes + the reserve (100 MB) before the bearings are read, then + the bearings' file, else

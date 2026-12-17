@@ -551,7 +551,8 @@ struct Part {   // one Ogg file of the zip
     uint64_t total = 0;
     int64_t audio_ms = 0;
     std::vector<std::pair<int64_t, int64_t>> runs;
-    std::shared_ptr<baud::OggStream> s;
+    baud::Fetch f;                        // (planned for its size and runs, then let go: opened again when written -
+    std::shared_ptr<baud::OggStream> s;   //  one plan in memory at a time, ~40 bytes a stored second of audio)
 };
 
 void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, bool present, std::string file) {
@@ -584,6 +585,30 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
         const int64_t o = o1 && o2 ? std::min(o1, o2) : std::max(o1, o2);
         return o * 1000;
     }());
+    struct Opened {
+        int code = 0;   // (0: busy / no answer - *why says)
+        std::string msg, name;
+        uint64_t total = 0;
+        std::shared_ptr<baud::OggStream> s;
+    };
+    auto open_ogg = [](const baud::Fetch& f, Opened* r) {
+        auto h = std::make_shared<Hand<Opened>>();
+        bool asked = false;
+        for (int i = 0; i < 300 && !asked; i++) {
+            asked = baud::ogg_open(f, [h](int code, std::string msg, std::string fn, uint64_t total, std::shared_ptr<baud::OggStream> s) {
+                h->give(Opened{code, std::move(msg), std::move(fn), total, std::move(s)});
+            });
+            if (!asked) std::this_thread::sleep_for(std::chrono::milliseconds(100));   // (503: busy)
+        }
+        if (!asked) {
+            r->msg = "the audio store is busy - try again";
+            return;
+        }
+        if (!h->take(r, 600000)) {
+            r->code = 0;
+            r->msg = "the audio store did not answer";
+        }
+    };
     uint64_t audio_total = 0;
     for (const auto& [tr, fq] : bhist::track_freqs()) {
         for (int64_t w = a0 - a0 % 1000; w < b_ms; w += OGG_PART_MS) {
@@ -594,23 +619,10 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
             f.t1 = std::min(b_ms, w + OGG_PART_MS);
             f.ogg = true;
             f.by_start = true;
-            struct R {
-                int code = 0;
-                std::string msg, name;
-                uint64_t total = 0;
-                std::shared_ptr<baud::OggStream> s;
-            };
-            auto h = std::make_shared<Hand<R>>();
-            bool asked = false;
-            for (int i = 0; i < 300 && !asked; i++) {
-                asked = baud::ogg_open(f, [h](int code, std::string msg, std::string fn, uint64_t total, std::shared_ptr<baud::OggStream> s) {
-                    h->give(R{code, std::move(msg), std::move(fn), total, std::move(s)});
-                });
-                if (!asked) std::this_thread::sleep_for(std::chrono::milliseconds(100));   // (503: busy)
-            }
-            if (!asked) return fail("the audio store is busy - try again", false);
-            R r;
-            if (!h->take(&r, 600000)) return fail(sv_cancel.load() ? "" : "the audio store did not answer", sv_cancel.load());
+            Opened r;
+            open_ogg(f, &r);
+            if (sv_cancel.load()) return fail("", true);
+            if (r.code == 0) return fail(r.msg, false);
             if (r.code == 404) continue;
             if (r.code != 200 || !r.s) return fail("the audio could not be read: " + r.msg, false);
             Part p;
@@ -618,8 +630,9 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
             p.freq = fq;
             p.name = "audio/" + r.name;
             p.total = r.total;
-            p.s = r.s;
+            p.f = f;
             p.runs = baud::ogg_runs(r.s, &p.audio_ms);
+            baud::ogg_cancel(r.s);   // (its size and runs known: the plan let go)
             audio_total += r.total;
             parts.push_back(std::move(p));
         }
@@ -720,6 +733,14 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
         bhx.clear();
     }
     for (auto& p : parts) {
+        {
+            Opened r;
+            open_ogg(p.f, &r);
+            if (sv_cancel.load()) return fail("", true);
+            if (r.code == 0) return fail(r.msg, false);
+            if (r.code != 200 || !r.s || r.total != p.total) return fail("the audio changed while it was being saved (the size limit deleted some of it?) - save it again", false);
+            p.s = r.s;
+        }
         if (!z.begin(p.name, 0, p.total)) return fail("writing " + file + " failed (disk full?)", false);
         uint64_t got = 0;
         while (got < p.total) {
