@@ -1424,6 +1424,15 @@ unchanged (their rows keep "R").
   heading's source (0 none, 1 GPS course, 2 compass, 3 static location, 4
   typed), bit 6 by time, bits 8-17 the frames in its lobe (> 0: the
   spectrum holds the lobe; capped 1023), bits 18-27 all its frames.
+- **A point with no frame in its lobe** (bits 8-17 = 0: a parked
+  GPS-course station, a typed heading's station moving, a no-lobe stretch
+  between two lobes) has NO usable heading: its heading fields are 0 (not
+  north) and its spectrum is in the array frame. Read the flags before the
+  heading: the kind bits then name the station's heading source, not a
+  heading. The page's replay reads such a row as one without a heading
+  (heading and bearing from north NaN, as a legacy row with none; its
+  array-frame bearing kept); it is never on the map (bit 2 off: "data
+  points not on the map").
 - **Exports:** CSV field 14 is `P<row_flags>` for a data point (decimal),
   "R" for a frame's row as before; SQLite `entries.row_flags INTEGER` (NULL
   for a frame's row; an older file gets the column by `ALTER TABLE`;

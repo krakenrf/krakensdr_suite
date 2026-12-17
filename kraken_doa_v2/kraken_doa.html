@@ -37236,6 +37236,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           for (let i = 0; i < 360; i++) { const v = N(tok[r.s0 + i]); sp[i] = v; if (pv) pv[i] = v; if (Number.isFinite(v)) ok++; }
           r.spec = ok === 360 ? sp : null;
           if (pv && r.spec) { r.pf = pf; r.pt = rdfRowQText(pv); r.ph = N(tok[r.mode === 1 ? 11 : 10]); }
+          // (a data point with no frame in its lobe has no usable heading: its heading fields are 0 and its
+          // spectrum is in the array's frame - read as a row without a heading, not as one heading north)
+          if (pf & 2 && !((pf >>> 8) & 1023)) r.nohdg = 1;
         }
         delete r.s0;
         fmt[f] = (fmt[f] || 0) + 1;
@@ -37395,6 +37398,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (pf > 0 && pf & 2 && spec && b.length === 360 && Number.isFinite(hi) && !lo) {
           r.pf = pf; r.pt = rdfRowQU8(b, hi); r.ph = r.mode === 1 ? r.ch : r.gh;
         }
+        // (no frame in its lobe: no usable heading - its heading fields are 0; lrParseCsv)
+        if (pf > 0 && pf & 2 && !((pf >>> 8) & 1023)) r.nohdg = 1;
         out.push(r);
       });
       const meta = {};
@@ -37471,7 +37476,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (r.st) stations.add(r.st);
         if (r.ant) ants.add(r.ant);
         const pos = Number.isFinite(r.lat) && Number.isFinite(r.lon) && Math.abs(r.lat) <= 90 && Math.abs(r.lon) <= 180 && !(r.lat === 0 && r.lon === 0);
-        const hdg = r.mode === 1 ? r.ch : r.gh;
+        // (a data point without a frame in its lobe - r.nohdg - has no heading: its 0s are not north)
+        const hdg = r.nohdg ? NaN : r.mode === 1 ? r.ch : r.gh;
         // the bearing: as logged, else from the spectrum's peak
         let rel = r.rel;
         if (r.spec) {
@@ -37515,8 +37521,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         o.rel[i] = rel;
         o.brg[i] = Number.isFinite(hdg) && Number.isFinite(rel) ? (((hdg + rel) % 360) + 360) % 360 : NaN;
         o.conf[i] = r.conf; o.pow[i] = r.pow; o.mode[i] = r.mode; o.sig[i] = s;
-        o.gh[i] = r.mode === 0 || r.mode === 1 ? given(r.gh, r.mode === 0) : NaN;
-        o.ch[i] = r.mode === 0 || r.mode === 1 ? given(r.ch, r.mode === 1) : NaN;
+        o.gh[i] = !r.nohdg && (r.mode === 0 || r.mode === 1) ? given(r.gh, r.mode === 0) : NaN;
+        o.ch[i] = !r.nohdg && (r.mode === 0 || r.mode === 1) ? given(r.ch, r.mode === 1) : NaN;
       });
       // speed: the track over +-3 s (the vehicle's - every signal's rows);
       // sparse logs (distance-gated rows): the neighbours within 30 s

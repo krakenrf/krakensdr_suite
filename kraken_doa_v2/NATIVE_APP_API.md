@@ -251,7 +251,11 @@ row from before keeps `R`), SQLite `entries.row_flags` (NULL for a frame's row):
 bit 1 a data point, bit 2 a bearing of the heat map (off: no usable heading,
 or a stretch a stop / a turn / a Reset / a settings change ended), bits 3-5 the
 heading's source (1 GPS course, 2 compass, 3 static, 4 typed), bit 6 by time,
-bits 8-17 the frames in its lobe, 18-27 all its frames, bit 0 compass. How the
+bits 8-17 the frames in its lobe, 18-27 all its frames, bit 0 compass. A data
+point with no frame in its lobe (bits 8-17 = 0) has no usable heading: its
+heading fields are 0 (not north) and its spectrum / bearing are in the array
+frame - read the flags before the heading; its kind bits then name the
+station's heading source, not a usable heading. How the
 Android app takes `P<n>` / `row_flags` is not known (not tested). Spans from before 2026-11-22's
 store format (the bearing history before it kept the DoA rows: the status'
 `since`) are rebuilt from the per-second history: one row per second with

@@ -205,6 +205,11 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     (`rdfRowToLobe` at the row's heading) and added 1:1 - no `RdfGate`, no
     speed / turn / duplicate / place rule: the replay gives the live map's
     records. Bit 2 off: counted ("data points not on the map"), left out.
+    A point with no frame in its lobe (bits 8-17 = 0) has heading fields 0
+    and an array-frame spectrum: `lrParse` reads it as a row without a
+    heading (`o.hdg` / `o.brg` / `o.gh` / `o.ch` NaN; `o.rel` kept), so no
+    north-referenced view (its lobe on the map, the bearing plot, "As
+    recorded") turns it to north
     They make no places (cut C2). Rows without the flags go the way above,
     unchanged; a mixed log runs both in time order
   - a heat job (`lrHeat`, op 'heat' {job, sig, rangeKm}) runs in 80 ms
