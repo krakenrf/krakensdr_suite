@@ -254,10 +254,12 @@ struct ChanState {
     bool lvl_init = false;
     std::map<std::string, int> words_tx;   // ARDF codes / callsigns in this transmission
     std::map<std::string, double> calls;   // callsign -> last heard (host time)
-    // callsign -> the span of its last counted sighting, and whether the
-    // second look read it (one transmission, one sighting: below)
+    // callsign -> the spans of its counted sightings (CALL_MEMORY_S), and
+    // whether the second look read each (one transmission, one sighting:
+    // below; every span kept - a cut word after a re-read one must not take
+    // its place)
     struct Seen { double ta = 0, te = 0; bool relook = false; };
-    std::map<std::string, Seen> seen;
+    std::map<std::string, std::vector<Seen>> seen;
     std::string line, text;
     int good_words_tx = 0, clean_words_tx = 0, words_n_tx = 0, n_tx = 0;
     double fit_tx = 0;
@@ -781,13 +783,17 @@ private:
     // it; else the sighting is recorded. Cut words too (they confirm a name
     // heard before on the channel)
     bool read_again(ChanState& c, const std::string& id, double ta, double te, bool relook) {
-        if (auto it = c.seen.find(id); it != c.seen.end() && (relook || it->second.relook) && ta < it->second.te && te > it->second.ta) {
-            if (debug_) host.log(fmt("[%8.3f] ", ta) + fmt("ch%.0f ", c.chan) + id + " read again in the same span: not another sighting");
-            return true;
-        }
-        c.seen[id] = {ta, te, relook};
+        auto& v = c.seen[id];
+        for (const ChanState::Seen& x : v)
+            if ((relook || x.relook) && ta < x.te && te > x.ta) {
+                if (debug_) host.log(fmt("[%8.3f] ", ta) + fmt("ch%.0f ", c.chan) + id + " read again in the same span: not another sighting");
+                return true;
+            }
+        v.erase(std::remove_if(v.begin(), v.end(), [&](const ChanState::Seen& x) { return ta - x.te > CALL_MEMORY_S; }), v.end());
+        v.push_back({ta, te, relook});
         if (c.seen.size() > 64)
-            for (auto h = c.seen.begin(); h != c.seen.end();) h = ta - h->second.te > CALL_MEMORY_S ? c.seen.erase(h) : std::next(h);
+            for (auto h = c.seen.begin(); h != c.seen.end();)
+                h = std::all_of(h->second.begin(), h->second.end(), [&](const ChanState::Seen& x) { return ta - x.te > CALL_MEMORY_S; }) ? c.seen.erase(h) : std::next(h);
         return false;
     }
 
