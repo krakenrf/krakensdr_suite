@@ -360,7 +360,7 @@ private:
     // its ID once per transmission is heard again only on the next. A
     // sighting counts when it began after the last one ended (not the same
     // word read on a second channel)
-    struct Sighting { double e = -1e18; int n = 0; };
+    struct Sighting { double e = -1e18; int n = 0; bool relook = false; };   // relook: a sighting the second look read anew
     std::map<std::string, Sighting> heard_;
     std::vector<std::string> facts_;
     double base_ = 0, facts_t_ = -1e9;
@@ -615,6 +615,7 @@ private:
         Sighting& sg = heard_[w.text];
         const bool before = sg.n > 0 && sg.e < ta && ta - sg.e <= CALL_MEMORY_S;
         if (sg.e < ta) sg.n = before ? sg.n + 1 : 1;
+        if (relooked(r, w)) sg.relook = true;
         sg.e = std::max(sg.e, te);
         if (heard_.size() > 256)
             for (auto h = heard_.begin(); h != heard_.end();) h = ta - h->second.e > CALL_MEMORY_S ? heard_.erase(h) : std::next(h);
@@ -759,9 +760,14 @@ private:
     // seen as FM - main took most for A2A and sent their marks - a fox heard
     // once got 4 - 9 packets where main gave it 20 - 50; the kit's held-out
     // pairs, 96 named transmissions with fewer packets than main, 1,681 lost)
+    // c's name has a sighting the second look read anew (on any channel: one
+    // transmitter may be heard on three in turn - a 31 WPM fox's third
+    // transmission 19 -> 9 packets, made sure by its first one read anew)
     bool relook_seen(const ChanState& c) const {
         auto it = c.seen.find(c.id);
-        return it != c.seen.end() && std::any_of(it->second.begin(), it->second.end(), [](const ChanState::Seen& x) { return x.relook; });
+        if (it != c.seen.end() && std::any_of(it->second.begin(), it->second.end(), [](const ChanState::Seen& x) { return x.relook; })) return true;
+        auto h = heard_.find(c.id);
+        return h != heard_.end() && h->second.relook;
     }
     double seg_from(const ChanState& c, const Segment& sg, double a, double word_a, bool sure) const {
         const double recent = std::max(a + SEG_EDGE_S, host.time() - kp::STREAM_DEFAULT_REACH_S);
