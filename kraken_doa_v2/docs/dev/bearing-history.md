@@ -6473,9 +6473,12 @@ start). There is no Stop: the Recording switch only pauses (a gap inside the pre
 overlap. A deleted recording stays in the marks as a tombstone, so its neighbour's span never grows over it.
 
 **The marks file** `bearing_recordings.json` (cwd-relative; `.gitignore`d with its set-aside copies):
-`{"v":1,"store":"<the store's id>","next":N,"pending":{"op":"delete","id","a","b"}?,"recs":[{"id","name","t0" ms,"del"?,
-"saved"?,"kb"?,"ke"?,"ka"?}]}` (`kb` / `ke` / `ka`, round 4: the stores' writing positions when the mark was made - the
-bearing store's chunk number and its renumbering count `meta k_renum`, the audio store's newest chunk id). Written
+`{"v":1,"store":"<the store's id>","next":N,"pending":{"op":"delete","v":2?,"id","a","b"}?,"recs":[{"id","name","t0" ms,"del"?,
+"saved"?,"kb"?,"ke"?,"ka"?,"part"?}]}` (`kb` / `ke` / `ka`, round 4: the stores' writing positions when the mark was made - the
+bearing store's chunk number and its renumbering count `meta k_renum`, the audio store's newest chunk id; round 5:
+`"part":"<why>"` on a recording whose delete stopped part way, the pending entry's `"v":2` - written by this program,
+whose delete leaves a mark in the store when it begins removing; a pending entry without it, an older program's, is
+taken as begun). Written
 as `bearing_recordings.json.tmp`, fflush + fsync, `fs_replace`, `fs_fsync_dir(".")` - **before** the command is
 acknowledged, so a mark the page was told about survives a crash. A file of another store (its id differs) is set
 aside as `bearing_recordings.<id>.json`; one that does not parse as `bearing_recordings.json.bad` (both start one
@@ -6505,9 +6508,11 @@ older page ignores it; this page on an older receiver shows the old "Since" line
   (round 3: the present one and those with something held - the popover's "Recordings (n)").
 - `BRG_REC_LIST` (answered to the asking page only, websocket_server.cpp): `{"brg_rec":{"ver","now","cur",
   "oldest_b","oldest_a","recs":[newest first, at most 500: {"id","name","t0","start","t1" (null: the present one),
-  "present"?,"del_at" (ms: when it may be deleted),"bk"?,"ak"?,"saved"?,"deleting"?,"del_pct"?,"del_stopped"?,"saving"?,
+  "present"?,"del_at" (ms: when it may be deleted),"bk"?,"ak"?,"saved"?,"deleting"?,"del_pct"?,"part"?,"del_stopped"?,"saving"?,
   "bb"?,"ab"?}],"more":n,"settle_s"}}` (round 4: `deleting` with `del_pct` while its delete runs or waits to go on;
-  `del_stopped` (why) when it stopped part way - Delete goes on with it; `settle_s` = `SETTLE_S`). The page asks when its Recordings dialog opens, when `ver` moves while it is open, and every 30 s.
+  `settle_s` = `SETTLE_S`; round 5: a partly deleted recording - its delete stopped part way - `"part":true` and
+  `del_stopped` (why, in a person's words: what is wrong and what to do); an older page shows `del_stopped` alone, as
+  before). The page asks when its Recordings dialog opens, when `ver` moves while it is open, and every 30 s.
   `bb` / `ab` (round 3): about how many bytes of bearings and of audio it holds - absent until figured:
   - figured on a thread of its own (`size_main`, niced as the save), never on the uWS loop, with the stores' own
     read-only connections: `bhist::span_bytes` (the store's `chunks` table - a row a minute or a MB of writing, its
@@ -6534,8 +6539,8 @@ older page ignores it; this page on an older receiver shows the old "Since" line
 - Names: at most 60 characters, control characters (C0, DEL, C1) and broken UTF-8 dropped, spaces at the ends
   trimmed; the page shows them escaped. Empty = named by its start (the page prints it in its own time format).
 - Refused in a debug playback: New and Delete. Delete refuses the present recording ("start a new recording
-  first"), one being saved, a second delete while one runs (or while another one stopped part way: that one first),
-  and a recording that ended less than `SETTLE_S` ago - round 4 (V9): `SETTLE_S` = max(`BEARING_LATE_S` 150 s, the
+  first"), one being saved, a second delete while one runs or waits to go on ("another recording is being deleted -
+  wait for it"; a partly deleted one holds nothing up, round 5), and a recording that ended less than `SETTLE_S` ago - round 4 (V9): `SETTLE_S` = max(`BEARING_LATE_S` 150 s, the
   audio's `baud::LATE_MAX_MS` 215 s) + 15 s = **230 s** (was 150 s, less than the audio's lateness): its last minute
   closes 62 s after the minute, its ID pieces 90 s after theirs; an audio chunk is written at most 1 s (its packets) +
   150 s (the timing's hold-back `HOLD_MAX_MS` 120 s, or a stretch's wait `SEG_IDLE_MS` 150 s, the longer) + 60 s
@@ -6552,39 +6557,70 @@ a time, the time looked at after each row deleted; then it commits), and the wor
 another program's lock is waited for 100 ms at most (`DelBusy`), not the worker's 2 s. Every step is complete when it
 commits and does nothing twice when done again, so a delete cut off anywhere (a stop, `kill -9`, a failure) is done
 again **from its start** and goes on from what the stores hold.
-1. The marks get `pending` (persisted) first. Not writable: refused, nothing removed (after the reserve, above).
-0. (V6) The span is refused - before anything is removed - when it holds data written after its end mark: a bearing
-   `chunks` row numbered after the mark's `kb` whose seconds lie in [a, b - `SETTLE_S`), or an audio chunk with an id
-   after the mark's `ka` and its start there ("the clock was set back over this recording: its time also holds newer
-   data" - a Pi without a clock chip restarting behind its last data). Late rows of the recording itself (written after
-   the mark, within `SETTLE_S` of its end) are not counted; marks without positions (older files, the first recording's
-   implicit start) and a renumbered store (`ke` differs) are not checked, as before.
-2. The store, from the span's start: `secs`, `recs`, the `mins` wholly inside, `DEL_BATCH` rows a statement (keys
+The steps (round 5 order: **every check that can say no comes before the first removal**):
+1. The marks get `pending` (persisted, `"v":2`) first. Not writable: refused, nothing removed (after the reserve,
+   above) - except for a partly deleted recording, whose `"part"` (or the pending entry it had) already marks it: it
+   goes on (a full disk is when that matters most).
+2. The checks - nothing removed yet, so a no here is **refused** on any run:
+   - the store's own mark of a begun delete (`meta del_begun_<a>_<b>`, written in step 3) read: a run that finds it
+     (or a recording marked partly deleted, or an older program's pending entry) is a run that goes on - it can no
+     longer be refused;
+   - (V6) the clock: the span is refused when it holds data written after its end mark: a bearing `chunks` row
+     numbered after the mark's `kb` whose seconds lie in [a, b - `SETTLE_S`), or an audio chunk with an id after the
+     mark's `ka` and its start there (CLOCK_WORDS: "the clock was set back over this recording: its time also holds
+     newer data, which a delete would take too - it is kept" - a Pi without a clock chip restarting behind its last
+     data). Late rows of the recording itself (written after the mark, within `SETTLE_S` of its end) are not counted;
+     marks without positions (older files, the first recording's implicit start) and a renumbered store (`ke`
+     differs) are not checked. Old data at new positions is never taken for newer (round 5, N3, below);
+   - every archive file the span overlaps opened for writing and tried (`File::drop_check`: what `drop_span` would
+     remove counted; a read-only file, or one whose write lock cannot be had - `BEGIN IMMEDIATE` and a no-op write,
+     rolled back): "the archive file <name> cannot be changed (read-only) - make it writable, then Delete", "... is
+     being copied by a download - Delete again when it has ended", "... cannot be changed (<why>) - make it and the
+     archive folder writable, then Delete";
+   - the audio store writable (`baud::store_writable`: a read-write open, not read-only): "the audio store (...)
+     cannot be written - make it and its folder writable, then Delete";
+   - the seconds the archives keep of the minutes across the span's edges read (for step 4 - a block across an edge
+     is never removed); an archive that cannot be read here: the minute is made from the store's seconds only (one
+     log line), as before round 5.
+3. The store's mark `del_begun_<a>_<b>` written (one transaction - it also proves the store writable: a no is a
+   refusal). From here on a failure leaves the recording **partly deleted**; the mark is taken back only by a done
+   delete (or a refused run that wrote it).
+4. The store, from the span's start: `secs`, `recs`, the `mins` wholly inside, `DEL_BATCH` rows a statement (keys
    read, then deleted by key - no `RETURNING`: SQLite 3.34 on bullseye). Then the minutes across an edge **made
-   again** from the seconds they keep (one step; done again it writes the same rows: the frames kept / the old row's
-   frames is then 1) - the histogram from their lobes x confidence x frames, an approximation (per-frame weights are
-   not stored per second; the other bearing frames' histograms scaled by the frames kept). Then the IDs' pieces of
-   [a - 59, b) by the cursor (t, track, k) on `idp_key`: one wholly inside goes, one across an edge keeps the points
-   outside; the points each (track, ID) lost are added to `del_ids(track, tid, a, b, n)` in the same transaction.
-   Then the **directory**: per track in `del_ids`, ONE pass over the track's pieces on the job's own read-only
-   connection (the first / last point the store keeps of each ID listed - before round 4 a pass per ID: IDs x pieces,
-   42-125 s on the worker), then short worker transactions (500 entries): the points counted off, an edge inside the
-   span moved to the nearest point kept (none: the span's edge - an archive may hold it), an entry with nothing left
-   removed, its `del_ids` rows removed with it. Then the lanes' runs cut at the edges (a run across both: two rows, the
-   part after keeps the id an open run writes under).
-3. The audio, on its store's thread (`Writer::delete_span_step`), steps of 100 ms / 100 chunks with the writer's own
+   again** from the seconds they keep - the store's and (round 5, N5) the archives' (a minute the rotation split:
+   its first seconds archived, the rest and its row in the store) - in one step; done again it writes the same rows:
+   the frames kept / the old row's frames is then 1 - the histogram from their lobes x confidence x frames, an
+   approximation (per-frame weights are not stored per second; the other bearing frames' histograms scaled by the
+   frames kept). Then the IDs' pieces of [a - 59, b) by the cursor (t, track, k) on `idp_key`: one wholly inside goes,
+   one across an edge keeps the points outside; the points each (track, ID) lost are added to
+   `del_ids(track, tid, a, b, n)` in the same transaction. Then the lanes' runs cut at the edges (a run across both:
+   two rows, the part after keeps the id an open run writes under).
+5. The audio, on its store's thread (`Writer::delete_span_step`), steps of 100 ms / 100 chunks with the writer's own
    work (the live chunks, their commit) between them: chunks wholly inside go from the span's start; the step that
    finds none left cuts the chunks across the edges (a chunk across the start keeps its packets before it, one across
-   the end its packets from it - a run start -, one across both becomes two rows). A failure's cause is read before
-   the ROLLBACK. Not now (a playback's sandbox, the store not open yet, the module stopping): asked again - "done" only
-   when the audio store says it is.
-4. The archives: `File::drop_span` removes the **whole blocks** inside the span (rows, minutes, ID pieces) and fixes
-   the segments' counts / spans as `drop_tracks` does; a block across an edge stays whole - so archived rows of the
-   recording up to a block (an hour of seconds per track) stay at its edges, and the **minutes' blocks hold a day**:
-   an archived recording's per-minute overview stays unless the day is wholly inside it. The confirm says both
-   (`span_edges`) and that a saved zip is NOT deleted with it. A file that cannot be opened or changed: a failure.
-5. A track with no row left leaves the earlier frequencies' list (read off the worker); the freed pages given back
-   1,000 a step; the stats.
+   the end its packets from it - a run start, `FLAG_MOVED` -, one across both becomes two rows). A failure's cause is
+   read before the ROLLBACK. Not now (a playback's sandbox, the store not open yet, the module stopping): asked again
+   - "done" only when the audio store says it is.
+6. The archives, a file at a time: the IDs of the ID blocks it will drop noted into `del_ids` first (their points
+   counted per ID - `del_note_ids`; done again after a cut it finds the blocks gone and notes nothing twice), then
+   `File::drop_span` removes the **whole blocks** inside the span (rows, minutes, ID pieces) and fixes the segments'
+   counts / spans as `drop_tracks` does; a file left empty is removed. A block across an edge stays whole - so archived
+   rows of the recording up to a block (an hour of seconds per track) stay at its edges, and the **minutes' blocks
+   hold a day**: an archived recording's per-minute overview stays unless the day is wholly inside it. The confirm
+   says both (`span_edges`) and that a saved zip is NOT deleted with it.
+7. The **IDs' directory** (round 5, N2), per track in `del_ids`: ONE read on the job's own read-only connection, in
+   one read transaction - the `del_ids` rows grouped per ID, those IDs' `ids` rows, one pass over the track's pieces
+   in the store and over its ID blocks in the archives (the reader's rule `Seen::ok`: a block the store still holds is
+   counted once) - then short worker transactions (500 entries): an ID with nothing left anywhere removed; otherwise
+   its count = what it had - the points noted + what was written since the read (`max(0, live - snapshot)`), its
+   first / last = the first / last point kept (those it had when nothing earlier / later is kept outside the span
+   it lost); its `del_ids` rows removed with it. The directory then equals one rebuilt from nothing over what is kept.
+   Before round 5 the archives' pieces were not counted: an ID heard only in the archived part of a recording stayed
+   listed with its old count and times.
+8. The earlier frequencies' list (`tracks`) figured again from what the store and the archives hold
+   (`store_scan`, read off the worker) - not from the run's memory of the tracks it touched, so a run that goes on
+   after a stop drops a track the stopped run emptied (round 5, N4).
+9. The mark `del_begun_<a>_<b>` taken back; the freed pages given back 1,000 a step; the stats.
 
 **A disk too full to record** (less than the audio's 100 MiB reserve free, round 4 V2): both stores delete in small
 steps - one batch each (250 rows, 100 audio chunks, 50 directory entries), and after each 256 freed pages given back
@@ -6594,17 +6630,40 @@ needs little more room than the WAL already has and frees room as it goes. Teste
 in it): before - refused ("the recordings' file could not be written"), nothing freed; after - the reserve gives its
 room to the marks, the 9 h recording deleted in 0.6 s, 95 MB free afterwards. With the free-bytes test hook at 50 MB:
 deleted both before and after, the audio store 167 -> 167 MB before (nothing given back), 167 -> 75 MB after.
+Round 5 (N5, `fullfs_rd.sh`): the same, with a page replaying the recording's audio meanwhile (`/bearing_audio`
+windows one after another, ~19-21 k answers, 1.0-2.2 GB read, a timeline question every 0.2 s, all answered): done in
+1.0 s, 95 MB free afterwards (the WALs grew from 1.1 + 0.4 MB to 11.9 + 2.2 MB). A reader that holds one snapshot of
+both stores for 30 s meanwhile (a long read, as a slow export's) pins the WAL: the delete stops part way ("the disk
+is full - free some room, then Delete"), 0 bytes free; once the reader has let go, Delete - also on a disk filled to
+its last block again (the marks file then not writable: a partly deleted recording goes on without it) - finishes
+it in 1.0 s and 100 MB are free. The round-4 tip ended both the same way (it kept the pending entry).
 
 The end (`SpanEnd`): **done** - the recording is marked deleted (the tombstone) and `pending` removed, only now;
-**refused** (nothing of it was removed - a lock at the first step, the clock check, the marks not writable) - it stays
-as it was, the reason in a person's words (`db_words`: locked, the disk is full, an I/O error, read-only, damaged);
-**failed** part way - `pending` stays, the row says "Deleting it stopped part way: <why> - Delete goes on with it",
-Delete (and a start) go on with it; **stopped** (the program stops) - `pending` stays and the next start goes on. A
-start goes on by itself: brec's tick thread (every second until `brec::stop`) reads the marks as soon as the store is
-open and begins a pending delete - no page needed (V3); a stop mid-delete returns at the next step (on_worker polls the
-stop every 200 ms; the directory's read ends through SQLite's progress handler). The page shows "Deleting... N %" (the
-status' `del.pct`) in the row meanwhile; a question about the recording's time between steps may see it partly deleted
-- never anything outside it.
+**refused** (nothing of it was removed, on any run: a lock at the first step, a check of step 2, the marks not
+writable) - it stays as it was, `pending` removed, the reason in a person's words (`db_words`: locked, "the disk is
+full - free some room, then Delete", an I/O error, read-only with what to do, damaged); **failed** part way - the
+recording is marked **partly deleted** (`"part":"<why>"` in the marks, `pending` removed) and **holds nothing up**
+(round 5, N1: before, a stopped delete was the only pending one and refused every other delete and its own Save until it
+finished): the other recordings are shown, saved, renamed and deleted as usual, New
+recording works. Its row says "**Partly deleted**: <why>. What is shown or saved of it is what is left; Delete goes
+on with it (and the receiver tries again at each start)." - Show, Save and Rename stay on (its Save writes what is
+left); Delete (and once each start, when no other delete runs or waits and the recording is not being saved) go on
+with it; a run that goes on from the start can no longer be refused; **stopped** (the program stops) - `pending`
+stays and the next start goes on. A start goes on by itself: brec's tick thread (every second until `brec::stop`)
+reads the marks as soon as the store is open and begins a pending delete - no page needed (V3); a stop mid-delete
+returns at the next step (on_worker polls the stop every 200 ms; the directory's read ends through SQLite's progress
+handler). The page shows "Deleting... N %" (the status' `del.pct`) in the row meanwhile; a question about the
+recording's time between steps may see it partly deleted - never anything outside it.
+
+**Old data at new positions** (round 5, N3): the clock check takes data stored after a mark for data written after
+it, so every writer that puts OLD time at a NEW position must say so. Audited: `recover()` (a damaged store's rows
+copied into a new one) bumps `k_renum`; `ids_stranded` (the ID pieces an older program left, moved into new chunks
+at a start) now bumps `k_renum` too, in the same transaction (before: a recording's delete was refused as "the clock
+was set back"); the store's format conversion runs once before any mark has positions; the worker's joined pieces
+and late rewrites stay within `SETTLE_S` of their time (not counted); the audio store's cuts - the part of an older
+chunk a newer one overlaps, the tail a recording's delete leaves of a chunk across its end - are inserted under new
+ids with `FLAG_MOVED` (2), which `span_newer` leaves out (the flag never reaches the wire: the readers set the run
+start themselves); there is no import into either store.
 
 Measured (x86, load 14-17, `v1_measure.py` - from the reviewer's e3_stall / e6_audio_loss: a timeline question every
 0.2 s, live audio on the fake heimdall's continuous carrier): 1 day seeded (3,000 IDs, a 12 h recording, 720 pieces,
@@ -6614,6 +6673,35 @@ before -> 5.4-6.1 s for the whole delete, the longest gap 0.32-0.44 s, 0 dropped
 user's store copy (a 9 h recording, 32 k audio chunks): 0.94 s, the longest worker step 154 ms, the audio's 187 ms.
 The longest worker step over these runs 155-162 ms (the rows' step); over every delete of the kill runs below 191 ms
 (one resumed right at a start, before the time was looked at after each row, took 758 ms).
+
+Tested (round 5, x86, load 1.2-2.0; each with the round-4 tip fc23f8eb first - `r5/t/`):
+- (N1) Wedged before: a pending delete whose resumed run met the clock check; an archive file read-only (chmod 444) -
+  each stopped part way, then refused every other Delete ("deleting another recording stopped part way - delete that
+  one first") and its own Save, and a read-only archive half-removed another file's blocks first (13 -> 7 blocks).
+  Now: refused with nothing removed (the span's bytes hashed equal), the other recordings deleted and saved. A real
+  half delete (a TEST hook ending the program after the second archive file, the next file made read-only, a restart):
+  partly deleted, its row says which file and what to do; meanwhile 3 other recordings deleted (0.5 s each), 2 saved,
+  it renamed and saved, New recording; a restart tries it again (still partly deleted); the file made writable, Delete
+  finishes it and the IDs' directory equals the rebuilt one (0 differences; the round-4 tip: 1,442).
+- (N2) Deleting an archived recording (AZ: 1 day of ADS-B, 3,000 IDs, the recording wholly in 2 of 3 archive
+  files): the directory against one rebuilt from nothing over what is kept - 1,442 differences before (1,253 IDs
+  listed with nothing left, 189 counts, 93 first, 96 last; 249 IDs heard only in the recording still answered), 0
+  after; the delete 0.34 -> 0.39 s. The stage-2 property test on AZ (`t_spandel.py`, 300 questions, IDQ's
+  directory, every form across the archives' edges compared with before): 0 fails (before: 3 - answers at the
+  archived edges, an accepted block-wise keep, reclassified as `edge_arch`).
+- (N3) 100 ID pieces stranded in recording 4 for the next start, then Delete 4: refused ("the clock was set back")
+  before, done after (`k_renum` 1).
+- (N4) The program ended right after the rows step of a recording that empties a track, then a restart: the track
+  stayed in the earlier frequencies' list before; now gone, the list equal to a fresh start's.
+- (N5 a) A recording beginning 55 s into a minute the rotation split (51 of its seconds archived, 9 in the store):
+  that minute kept 4 seconds before (its archived 51 lost from the per-minute overview), 55 now; the seconds' answer
+  55 of 55 both.
+- Stops at random points (`k5_kill.py`, SIGTERM / SIGKILL by turns, every other run a restart with no page, the
+  directory rebuilt from nothing and compared after each restart): 30 runs (15 on AZ 0.05 - 0.6 s after Delete, 15 on
+  the 7-day store 0.05 - 6 s) - 0 bad: 18 deleted before the stop, 12 stopped with the delete pending, none partly
+  deleted; all 16 restarts finished it, the directory 0 differences each time; a SIGTERM stop 2.5 - 3.3 s. Then the
+  property test on AZ and on the user's copy (300 questions each) 0 fails, and the journey from nothing (the
+  dialog, Show, Save, the zip opened again, the saved file deleted, Delete) passes.
 
 Tested (round 4, x86, load 7-17): a stop at a random point of the delete (`v3_kill.py`, SIGTERM / SIGKILL by turns, 0.05 -
 6 s after Delete, every other run one restart with no page connected): 72 runs on the 7-day store and the user's copy -
@@ -6681,7 +6769,12 @@ and a method other than stored / deflate are refused; an entry's local header mu
 the same method, and its data before the directory. `bearings.sqlite` is taken up to the page's limit for a log
 (1 GB): its first 100 bytes are inflated and checked (the SQLite magic; page size x page count = the declared size
 when the header vouches for its count) before a buffer of the declared size is taken, the inflate is stopped the
-moment it would pass that size, a short one is refused, then its CRC-32 is checked. The manifest is read up to 1 MB.
+moment it would pass that size, a short one is refused, then its CRC-32 is checked. Round 5 (N6): a declared size
+deflate cannot reach from its compressed size (more than 1032:1 + 1 kB) is refused before a byte is inflated, and
+the buffer grows with what really comes out (1 MiB, doubling, at most the declared size) - never the declared size
+up front: a 1 kB zip declaring 1 GB made the page ask for a 1,000 MB buffer before, 0.1 MB now (refused at once); a
+1 MB zip declaring 1 GB that inflates to 1,000 bytes 1,000 MB before, 1 MB now (`t_zipheap.py`, the largest typed
+array the page asked for; resident growth 2-5 MB in all four - Linux maps a fresh buffer lazily). The manifest is read up to 1 MB.
 Every failure ends in the page's error line ("Could not read <file>: <why>"), the timeline usable. Tested with 23
 malformed zips made by `mkbad.py` (lying sizes, an offset past the end, a 1 GB-of-zeros bomb honest and lying, a
 truncated file, a directory entry without its local header, zip64 past a safe integer, encrypted, bzip2, multi-disk,
