@@ -1687,7 +1687,8 @@ unshaped for the page's life; `t10_rtl again`, mutant `rtlreq`). The map
 does not wait for the plugin: the library's start waits for its fetch at
 most `VEC_RTL_WAIT` = 2 s (in time, the plugin is set before the first
 tile); later bytes are given when they come (`t10_rtl slow`: the file held
-8 s, load 20: the map drawn 3.5 s after the pick with the labels
+8 s, load 20: the map drawn 3.5 s after the pick (5.6 s at load 29 in
+the final run - the library's own start) with the labels
 unshaped, the plugin loaded at 8.7 s and the labels already drawn shaped in
 place - Hebrew's lamed moved to the right end, Arabic joined into one run
 of ink - with no reload by the page; mutant `rtlwait`, round 2's: the first draw
@@ -1815,7 +1816,14 @@ output's first line):
 - A pick with a record n = 5 of that set (and round 2's dead mark of it):
   drawn, shown and stored, no jump to the record's layer, the strike
   counted (`pick`, the review's G4).
-- A tab closed while loading leaves nothing (`pagehide`). A tab closed
+- A tab closed while loading leaves nothing (`pagehide`) - when the
+  browser lets the page run `pagehide`: it ends a tab whose thread does
+  not answer in time without it, and the strike stays. Seen in the final
+  run at load 34 (the first close of a loading tab left its strike, the
+  (d) tab added the second, and the page opened next tripped - a false
+  trip); at load 20 - 23 every such close released. So two tabs closed
+  in a row while starting the map on a heavily loaded machine count like
+  two crashes. A tab closed
   while loading with its thread stalled leaves one strike, which the next
   page's survival clears: the review's (d) - the page opened at once draws,
   survives, and its reload 43 s after the close draws too (`stall`; as
