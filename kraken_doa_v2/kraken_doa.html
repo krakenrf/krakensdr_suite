@@ -784,6 +784,11 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-pane-w #bh-view br + span::before {content:' · '}
 .bh-pane-w #bh-view:empty {display:none}
 .bh-pane-w .bh-chips {flex:1 1 0;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;max-height:none;margin-top:0;scrollbar-width:none}
+/* (TL3-ROWS round 2 F2: on the caption's line where both fit whole - the caption left, the readout and the chips right,
+   bhWcapFit; the graph gets the readout's line back. Their own line above where they do not) */
+.bh-top.bh-wcap {position:relative}
+.bh-top.bh-wcap > .bh-pane-w {position:absolute;top:0;right:0;height:15px;z-index:1;justify-content:flex-end}
+.bh-top.bh-wcap > .bh-pane-w #bh-view {height:15px;line-height:13px}
 .bh-cap {font-size:11px;color:var(--t3);margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
 /* the IDs (bearing-history.md, "IDs as sub-lanes"): the chips of the IDs heard at the playhead in the readout line, the IDs
    button and the picked ID's chip in the transport, the IDs list in a popover (a grid row each: colour | name | bearing
@@ -47520,7 +47525,7 @@ function bhSizeSeen(els) {
     bhSizes.set(t, m);
   }
   if (ch) bhDrawSoon();
-  if (rows && bhShown()) bhQuery(150);
+  if (rows && bhShown()) { bhQuery(150); bhWcapFit(); }
 }
 function bhSize(el) {
   if (!el) return {w: 0, h: 0};
@@ -47779,7 +47784,7 @@ const BH_CAP_TIP_ID = 'One ID\'s own bearings (down) over time (across, newest a
 function bhCap(html, rp, tip) {
   const cap = $id('bh-h-cap');
   if (!cap) return;
-  if (cap.dataset.html !== html) { cap.dataset.html = html; cap.innerHTML = html; }
+  if (cap.dataset.html !== html) { cap.dataset.html = html; cap.innerHTML = html; bhWcapFit(); }
   cap.classList.toggle('rp', !!rp);
   const t = tip || (rp ? BH_CAP_TIP_RP : BH_CAP_TIP);
   if (tipText(cap) !== t) cap.title = t;
@@ -48630,6 +48635,40 @@ function bhViewSetHtml(vw, h) {
   d.innerHTML = h.replace(/<br>|<\/div>/g, ' · ');
   const t = d.textContent.replace(/\s+/g, ' ').replace(/( · )+$/, '').trim();
   if (tipText(vw) !== t) vw.title = t;
+  bhWcapFit();
+}
+// (TL3-ROWS round 2 F2) the readout - and the IDs' chips - on the caption's line where both fit whole: the caption at
+// the left, they at the right (.bh-wcap: out of the flow, over the caption's empty end); else their own line above
+// (a phone, a long caption). Nothing is cut there: shared only when the caption's words and the readout's whole width
+// fit, the chips at least BH_WCAP_CH of theirs (they scroll). Hysteresis: back on the caption's line only with
+// BH_WCAP_HY to spare (a readout's number changing width does not move the graph up and down). Measured when the
+// readout's or the caption's words, or the chips, change, and when the graph's width changes (bhSizeSeen)
+const BH_WCAP_CH = 140, BH_WCAP_HY = 24;
+let bhWcap = false;
+function bhWcapFit() {
+  const vw = $id('bh-view'), cap = $id('bh-h-cap'), ch = $id('bh-chips'), pw = vw && vw.parentElement, top = pw && pw.parentElement;
+  if (!top || !cap || !top.classList.contains('bh-top') || !top.offsetParent) return;
+  // (the caption's words' own width: its text span stretches over the line - flex 1 - so its contents are measured, the
+  // icon and the gaps beside them)
+  const r = document.createRange();
+  let cw = 0, nc = 0;
+  for (const c of cap.childNodes) {
+    if (c.nodeType === 1 && !c.classList.contains('t')) { cw += c.getBoundingClientRect().width; nc++; continue; }
+    r.selectNodeContents(c.nodeType === 1 ? c : cap); if (c.nodeType !== 1) r.selectNode(c);
+    cw += r.getBoundingClientRect().width; nc++;
+  }
+  cw = Math.ceil(cw + 4 * Math.max(0, nc - 1));
+  // (the readout's box: its words' width, its borders; the chips' box after the pane's gap when it is laid out)
+  const W = top.clientWidth, vww = vw.textContent ? vw.scrollWidth + (vw.offsetWidth - vw.clientWidth) : 0;
+  const chOn = !!ch && ch.offsetParent !== null, gap = chOn ? parseFloat(getComputedStyle(pw).columnGap) || 0 : 0;
+  const cn = chOn && ch.childElementCount ? ch.scrollWidth : 0, need = vww + gap + Math.min(cn, BH_WCAP_CH) + 2, avail = W - cw - 16;
+  const on = vww + cn > 0 && W > 0 && need + (bhWcap ? 0 : BH_WCAP_HY) <= avail;
+  const w = on ? Math.min(avail, vww + gap + cn + 2) + 'px' : '';
+  if (pw.style.width !== w) pw.style.width = w;
+  if (on === bhWcap) return;
+  bhWcap = on;
+  top.classList.toggle('bh-wcap', on);
+  bhSizeDirty();
 }
 // PAST with the playhead's moment not shown yet: the readout shows no live frame then (R-live: a live frame is never
 // taken for the past)
@@ -51153,7 +51192,7 @@ function bhIdChips() {
     }).join('') + (M.length > BH_CHIPS ? `<button type="button" class="bh-chip" data-more="1" title="${M.length - BH_CHIPS} more IDs heard then - press: the IDs list">+${M.length - BH_CHIPS}</button>` : '');
   }
   h += coarse ? '<span class="u" title="The IDs drawn at this zoom are of a whole column, not of the playhead\'s second">IDs of this second: zoom in</span>' : bhIdChipPart(o, M);
-  if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
+  if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; bhWcapFit(); }
 }
 function bhIdChipClick(ev) {
   const b = ev.target.closest && ev.target.closest('.bh-chip');
