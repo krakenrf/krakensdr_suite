@@ -167,23 +167,16 @@ Levels levels_of(const float* v, int n) {
 constexpr double SL_WCUT = 5.0;
 // the gap in a letter / between letters, dots: between 1 and 3
 constexpr double SL_LETTER_CUT = 2.0;
-// a mark is a dot when |m/u - 1| <= 0.5, a dash when |m/u - 3| <= 1.2; a gap
-// fits 1 dot +-0.6 or 3 dots +-1.5 - the stream's own fit tolerances
-// (decode_run): marks +-5 % and jitter, the detector's edges
-constexpr double SL_DOT_TOL = 0.5, SL_DASH_TOL = 1.2, SL_INTRA_TOL = 0.6, SL_CHAR_TOL = 1.5;
+// a mark is a dot when |m/u - 1| <= 0.5, a dash when |m/u - 3| <= 1.2 - the
+// stream's own fit tolerances (decode_run): marks +-5 % and jitter, the
+// detector's edges
+constexpr double SL_DOT_TOL = 0.5, SL_DASH_TOL = 1.2;
 // how far back the look may reach, dots (a word gap stops it first; more
 // than 3 letters of the heaviest kind)
 constexpr double SL_LOOKBACK_U = 40;
 constexpr double SL_LOOKBACK_S = 0.3;
-// runs shorter than this many dots are flipped (the stream's key debounce)
-constexpr double SL_DEBOUNCE_U = 0.2;
 // a word shorter than a callsign (3 letters) is not looked at again
 constexpr int SL_MIN_LETTERS = 3;
-// a mark reaches the word's mark level: its mean over its middle half >= hi -
-// a quarter of the contrast (one transmitter at one deviation: its marks share
-// one level; a note leaking in from another pitch through the +-125 Hz filter,
-// or a mark half in noise, does not)
-constexpr double SL_LEVEL_FRAC = 0.25;
 // a mark's pitch is looked for within +-300 Hz of the word's (past the
 // observable's filter) and must be the word's own: within 3 Hz or a quarter of
 // its own resolution (1 / its length). One oscillator keys the ID; a tune's
@@ -346,20 +339,6 @@ std::vector<SlRun> sl_runs(const std::vector<uint8_t>& on) {
         }
     return r;
 }
-// the shortest inner run under mn flipped, again, up to 20 times (the stream's debounce, offline)
-void sl_debounce(std::vector<uint8_t>& on, int mn) {
-    if (mn <= 1) return;
-    for (int it = 0; it < 20; it++) {
-        const auto rs = sl_runs(on);
-        int best = -1;
-        for (int i = 1; i + 1 < static_cast<int>(rs.size()); i++)
-            if (rs[static_cast<size_t>(i)].n < mn && (best < 0 || rs[static_cast<size_t>(i)].n < rs[static_cast<size_t>(best)].n)) best = i;
-        if (best < 0) break;
-        const SlRun& r = rs[static_cast<size_t>(best)];
-        for (int k = r.a; k < r.a + r.n; k++) on[static_cast<size_t>(k)] = r.on ? 0 : 1;
-    }
-}
-
 // the dot length u and the lengthening b (ticks) of marks [a, e): dot = u + b,
 // dash = 3u + b, gap in a letter u - b, between letters 3u - b (least squares,
 // the classes at the running u, b; from the stream's unit u0)
@@ -607,8 +586,6 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     const double thr = 0.5 * (L.lo + L.hi);
     std::vector<uint8_t> on(static_cast<size_t>(ntw));
     for (int i = 0; i < ntw; i++) on[static_cast<size_t>(i)] = lv[static_cast<size_t>(i)] > thr && !gated[static_cast<size_t>(i)];
-    sl_debounce(on, std::max(1, static_cast<int>(std::lround(SL_DEBOUNCE_U * u0))));
-    for (int i = 0; i < ntw; i++) on[static_cast<size_t>(i)] = on[static_cast<size_t>(i)] && !gated[static_cast<size_t>(i)];
     std::vector<std::pair<int, int>> mk;           // raw ticks [a, e) - kw0
     for (const auto& r : sl_runs(on))
         if (r.on) mk.emplace_back(r.a, r.a + r.n);
@@ -627,18 +604,13 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     const std::vector<std::pair<int, int>> body1(mk.begin() + ib + 1, mk.begin() + ib + nb);
     double u = u0, b = 0;
     sl_fit_ub(body1, u0, u, b);
-    // a mark's mean level (its middle half) and its pitch's distance from the word's (NaN: none)
-    std::vector<double> m_lvl(mk.size(), std::nan("")), m_dev(mk.size(), std::nan(""));
+    // a mark's pitch: its distance from the word's (NaN: none)
+    std::vector<double> m_dev(mk.size(), std::nan(""));
     std::vector<uint8_t> m_done(mk.size(), 0);
     auto props = [&](int i) {
         if (m_done[static_cast<size_t>(i)]) return;
         m_done[static_cast<size_t>(i)] = 1;
         const int a = mk[static_cast<size_t>(i)].first, e = mk[static_cast<size_t>(i)].second;
-        const int q = e - a > 2 ? std::max(1, (e - a) / 4) : 0;
-        double s = 0;
-        int n = 0;
-        for (int k = a + q; k < e - q; k++) s += lv[static_cast<size_t>(k)], n++;
-        m_lvl[static_cast<size_t>(i)] = n ? s / n : -1e9;
         const int64_t xa = (kw0 + a) * TICK + TICK / 2, xe = (kw0 + e) * TICK + TICK / 2;
         m_dev[static_cast<size_t>(i)] = sl_pitch_of(dat(xa), static_cast<int>(xe - xa), pitch - SL_PITCH_LOOK, pitch + SL_PITCH_LOOK) - pitch;
     };
@@ -653,15 +625,15 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
         return done();
     }
     const double p_ref = median_of(devs);
-    // a mark is the word's own: a dot or a dash long, at its mark level and pitch
-    auto own_mark = [&](int i, bool& fit_m, bool& fit_l, bool& fit_p) {
+    // a mark is the word's own: a dot or a dash long, at its pitch (the
+    // prototype's gap fit and mark-level test changed no outcome: removed)
+    auto own_mark = [&](int i) {
         props(i);
         const int a = mk[static_cast<size_t>(i)].first, e = mk[static_cast<size_t>(i)].second;
         const double m = (e - a - b) / u;
-        fit_m = std::fabs(m - 1) <= SL_DOT_TOL || std::fabs(m - 3) <= SL_DASH_TOL;
-        fit_l = m_lvl[static_cast<size_t>(i)] >= L.hi - SL_LEVEL_FRAC * (L.hi - L.lo);
+        const bool fit_m = std::fabs(m - 1) <= SL_DOT_TOL || std::fabs(m - 3) <= SL_DASH_TOL;
         const double tol = std::max(SL_PITCH_TOL_HZ, SL_PITCH_TOL_BINS / ((e - a) * TICK_S));
-        fit_p = std::isfinite(m_dev[static_cast<size_t>(i)]) && std::fabs(m_dev[static_cast<size_t>(i)] - p_ref) <= tol;
+        return fit_m && std::isfinite(m_dev[static_cast<size_t>(i)]) && std::fabs(m_dev[static_cast<size_t>(i)] - p_ref) <= tol;
     };
     // the last mark of the word, then back while the gaps are no word gap
     // and every mark is the word's, with the carrier up all the way
@@ -691,19 +663,8 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
             stop = "samples start";
             break;
         }
-        bool fit_m, fit_l, fit_p;
-        own_mark(first - 1, fit_m, fit_l, fit_p);
-        const bool fit_g = std::fabs(g - 1) <= SL_INTRA_TOL || std::fabs(g - 3) <= SL_CHAR_TOL;
-        if (!(fit_m && fit_g && fit_l && fit_p)) {
-            static char sbuf[32];
-            std::snprintf(sbuf, sizeof sbuf, "m%d g%d l%d p%d", fit_m, fit_g, fit_l, fit_p);
-            stop = sbuf;
-            if (fit_l && fit_p && prev.second > a0) {
-                // a mark the decoder read, at the word's level and pitch, misfit
-                // only in its timing: no evidence that it is not the word's
-                why = "unsure";
-                return done();
-            }
+        if (!own_mark(first - 1)) {
+            stop = "not own";
             seen = true;
             break;
         }
@@ -772,9 +733,7 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     {
         // every mark of the new word is the word's own - its last one too
         // (5 WPM: a tune's first note on the end of a recovered "U0YN", "U0YNT")
-        bool fit_m, fit_l, fit_p;
-        own_mark(last, fit_m, fit_l, fit_p);
-        if (!(fit_m && fit_l && fit_p)) {
+        if (!own_mark(last)) {
             why = "tail not own";
             return done();
         }
