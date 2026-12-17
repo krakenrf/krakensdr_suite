@@ -946,8 +946,12 @@ sections 1 - 6 holds unless this section says otherwise.
   `json` metadata names the Shortbread layers (`vector_layers` ids contain
   `streets`, `ocean` and `place_labels`) is usable (`schema` =
   `shortbread`); any other vector file stays "not usable" with a `why`
-  that names the schema this page can draw. (Geofabrik's per-region
-  "shortbread" MBTiles are such files.)
+  that names the schema this page can draw. Geofabrik's per-region
+  "shortbread" MBTiles are such files (tested with the real Liechtenstein
+  file, whose database is UTF-16le: section 10); the file's text is read
+  as UTF-8 whatever the database's encoding. A file set whose own `name`
+  is empty or only its schema's or format's name (every Geofabrik file
+  says "Shortbread") is listed under its file name without `.mbtiles`.
 - Not in this version: terrain / hillshade, updating a saved area to a
   newer source file (delete it, download again), PMTiles / .versatiles
   files as file sets, a font shipped with the software (labels use the
@@ -1000,9 +1004,17 @@ this (so equal areas have equal lists).
 - A set: `"fmt":"pbf"`, `"schema":"shortbread"` (`""` for a raster set and
   for a vector file this page can't draw, which is `usable: false`).
   `"counting": true` while the set's `done` / `tiles` are still being
-  counted after a start (absent otherwise): the numbers are then too low,
-  never too high, and the page shows "counting" in place of a percentage;
-  tiles are served and the missing answers are exact meanwhile.
+  counted (absent otherwise): only for a file opened without a counts row
+  that passes - after an unclean stop, an edit by another program, an
+  upload - never for a set just made. The numbers are then too low, never
+  too high (for files with whole-number keys: section 10), and the page
+  shows "counting" in place of a percentage; tiles are served and the
+  missing answers are exact meanwhile. A set whose count or whose
+  collection after a deletion cannot finish is listed `usable: false` with
+  `why` = "damaged: ..." and can still be deleted; a managed file whose
+  tables are not as this receiver makes them is `usable: false` with "it
+  is not a saved-areas file as this receiver makes them: ...", and an
+  upload of one is refused (415).
 - An area: `"cells": n` (0 = a rectangle area), `"src"` and `"date"` (text,
   at most 100 / 10 characters: the source file the area is downloaded from,
   e.g. `osm-vector.20261027.versatiles`, and its data date `2026-10-27`;
