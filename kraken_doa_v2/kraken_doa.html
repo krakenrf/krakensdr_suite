@@ -42813,7 +42813,7 @@ function bhRecLine() {
     tip = (S.on ? 'Recording' : 'Not recording') + ': a row every ' + (S.interval_ms / 1000) + ' s per VFO; ' + drMb(S.bytes || 0) + ' stored of the ' + S.mb + ' MB limit' +
           (S.oldest ? '; the first row kept ' + bhTime(S.oldest, false, true) : '') +
           (A ? '. Archives: ' + AT.held + (AT.notes.length ? ' - ' + AT.notes.map(n => n[1]).join(' ') : '') : '') +
-          (AC && AC.has ? '. Audio: ' + AC.lines.filter(l => !l[0]).map(l => l[1].replace(/<[^>]*>/g, '')).join('; ') : '') +
+          (AC && AC.has ? '. Audio: ' + (S.audio.err ? S.audio.err + '; ' : '') + AC.lines.filter(l => !l[0]).map(l => l[1].replace(/<[^>]*>/g, '')).join('; ') : '') +
           (AC && AC.warn ? '. ' + AC.warn : '') + '. The gear: the recording\'s settings';
   } else if (drMode === 'legacy') {
     if (on) on.closest('label').style.display = 'none';
@@ -53017,7 +53017,8 @@ function baCount(S) {
     if (s < 90) return s + ' s';
     const m = Math.round(s / 60);
     if (m < 60) return m + ' min';
-    if (m < 48 * 60) return Math.floor(m / 60) + ' h' + (m % 60 && m < 10 * 60 ? ' ' + (m % 60) + ' min' : '');
+    if (m < 10 * 60) return Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
+    if (m < 48 * 60) return Math.round(m / 60) + ' h';
     const h = Math.round(m / 60);
     return Math.floor(h / 24) + ' d' + (h % 24 ? ' ' + (h % 24) + ' h' : '');
   };
@@ -53077,7 +53078,7 @@ function baCount(S) {
     // pane open the chip has ~150 px; "audio" only when that switch is not shown there - P7)
     const big = limit >= 1e9, sw = $id('dr-aud-l'), bare = !!(sw && sw.style.display !== 'none' && sw.offsetParent);
     out.top = [`${bare ? '' : 'audio '}${big ? (used / 1e9).toFixed(2) : used >= 1e7 ? Math.round(used / 1e6) : (used / 1e6).toFixed(1)}/${big ? (limit / 1e9).toFixed(1) + ' GB' : Math.round(limit / 1e6) + ' MB'}`];
-    if (A.err) out.top.unshift('audio: ' + String(A.err));
+    if (A.err) out.top.unshift('audio error');   // (its words in the chip's tip and the popover)
     if (rTop) out.top.push(rTop);
     out.top.push(lTop);
   }
