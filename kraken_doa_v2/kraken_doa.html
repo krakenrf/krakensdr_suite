@@ -53535,24 +53535,30 @@ function brcRenderList() {
     if (r.saved) info += `<div class="m">Saved as <b>${escapeHtml(r.saved)}</b> (in the receiver's files)</div>`;
     const saving = busy && S.id === r.id;
     if (saving) { const p = Math.max(0, Math.min(100, +S.pct || 0)); info += `<div class="p"><span class="dr-bar"><i style="width:${p}%"></i></span><span>Saving ${p} %</span></div>`; }
-    if (r.deleting) info += '<div class="m"><b>Being deleted…</b></div>';
+    // (round 4) a delete in steps: how far it is (the status' del, else the list's); one that stopped part way: why,
+    // and Delete goes on with it - the rest waits for it
+    const D = R.del || {}, dp = D.state === 'running' && D.id === r.id && D.pct !== undefined ? +D.pct : +(r.del_pct || 0);
+    if (r.deleting) info += `<div class="p"><span class="dr-bar"><i style="width:${Math.max(0, Math.min(100, dp))}%"></i></span><span>Deleting… ${Math.max(0, Math.min(100, dp))} %</span></div>`;
+    else if (r.del_stopped !== undefined) info += `<div class="m w">Deleting it stopped part way${r.del_stopped ? ': ' + escapeHtml(r.del_stopped) : ''} - part of it may be gone already. Delete goes on with it.</div>`;
+    const busyDel = r.deleting ? 'It is being deleted' : r.del_stopped !== undefined ? 'Deleting it stopped part way - Delete goes on with it' : '';
     const left = r.del_at ? Math.ceil((r.del_at - now) / 1000) : 0;
-    const delWhy = r.present ? 'This is the present recording - it is still being recorded. Begin a new recording first: this one can be deleted 2.5 minutes after it ends'
+    const settle = r.del_at && r.t1 ? Math.round((r.del_at - r.t1) / 1000) : (+brcList.settle_s || SETTLE_REC_S);
+    const delWhy = r.present ? `This is the present recording - it is still being recorded. Begin a new recording first: this one can be deleted ${brcDur(settle)} after it ends`
                  : r.deleting ? 'It is being deleted'
-                 : left > 0 ? `It ended ${SETTLE_REC_S - left < 60 ? 'less than a minute' : brcDur(SETTLE_REC_S - left)} ago. For 2.5 minutes after a recording ends the receiver is still writing what it recorded last - the last minute of its bearings, the IDs' pieces and its audio. It can be deleted in ${left} s`
+                 : left > 0 ? `It ended ${settle - left < 60 ? 'less than a minute' : brcDur(settle - left)} ago. For ${brcDur(settle)} after a recording ends the receiver is still writing what it recorded last - the last minute of its bearings, the IDs' pieces and its audio (held back while the stream catches up). It can be deleted in ${left} s`
                  : '';
-    const saveWhy = r.deleting ? 'It is being deleted' : busy ? 'Another recording is being saved - wait for it (or cancel it in its row)' : '';
-    const act = `<button type="button" class="btn sm" onclick="brcShow(${r.id})"${r.deleting ? ' disabled' : ''} title="${r.deleting ? 'It is being deleted' : 'Close the list and put the timeline on this recording: from its start to its end' + (r.present ? ' (now)' : '') + ', the playhead at its start - its audio plays as any stored audio'}">${icon('eye')}<span>Show</span></button>` +
+    const saveWhy = busyDel || (busy ? 'Another recording is being saved - wait for it (or cancel it in its row)' : '');
+    const act = `<button type="button" class="btn sm" onclick="brcShow(${r.id})"${busyDel ? ' disabled' : ''} title="${busyDel ? escapeHtml(busyDel) : 'Close the list and put the timeline on this recording: from its start to its end' + (r.present ? ' (now)' : '') + ', the playhead at its start - its audio plays as any stored audio'}">${icon('eye')}<span>Show</span></button>` +
       (saving ? `<button type="button" class="btn sm" onclick="send('BRG_REC_SAVE_CANCEL')" title="Stop saving it (nothing is kept of the file)">${icon('close')}<span>Cancel saving</span></button>`
               : `<button type="button" class="btn sm" onclick="brcSave(${r.id})"${saveWhy ? ' disabled' : ''} title="${escapeHtml(saveWhy || 'Save it as one file on the receiver (a .zip: its bearings as a DoA log, its audio as Ogg Opus files, a manifest) - it appears in the receiver\'s files' + (r.present ? ' (up to now)' : ''))}">${icon('download')}<span>Save as one file</span></button>`) +
-      `<button type="button" class="btn sm" onclick="brcRename(${r.id})"${r.deleting ? ' disabled' : ''} title="${r.deleting ? 'It is being deleted' : 'Give it a name'}">${icon('edit')}<span>Rename</span></button>` +
-      `<button type="button" class="btn sm" onclick="brcDelete(${r.id})"${delWhy ? ' disabled' : ''} title="${escapeHtml(delWhy || 'Delete its bearings and its audio from the receiver (it asks first)')}">${icon('trash')}<span>Delete</span></button>`;
+      `<button type="button" class="btn sm" onclick="brcRename(${r.id})"${busyDel ? ' disabled' : ''} title="${busyDel ? escapeHtml(busyDel) : 'Give it a name'}">${icon('edit')}<span>Rename</span></button>` +
+      `<button type="button" class="btn sm" onclick="brcDelete(${r.id})"${delWhy ? ' disabled' : ''} title="${escapeHtml(delWhy || (r.del_stopped !== undefined ? 'Go on deleting it: what is left of its bearings and its audio' : 'Delete its bearings and its audio from the receiver (it asks first)'))}">${icon('trash')}<span>Delete</span></button>`;
     h += `<div class="brc-row${r.present ? ' cur' : ''}" role="listitem" data-id="${r.id}"><div class="i">${info}</div><div class="a">${act}</div></div>`;
   }
   if (brcList.more) h += `<div class="brc-more">${brcList.more} older recording${brcList.more === 1 ? '' : 's'} not listed (the list holds the newest ${recs.length})</div>`;
   if (L.dataset.html !== h) { L.dataset.html = h; L.innerHTML = h; }
 }
-const SETTLE_REC_S = 150;   // (bearing_recs.hpp SETTLE_S: a recording can be deleted this long after it ended)
+const SETTLE_REC_S = 230;   // (bearing_recs.hpp SETTLE_S - the list's settle_s / del_at say it: a recording can be deleted this long after it ended)
 function brcFind(id) { return brcList && brcList.recs ? brcList.recs.find(r => r.id === id) : null; }
 function brcNew() {
   if (!brcHas()) return;
