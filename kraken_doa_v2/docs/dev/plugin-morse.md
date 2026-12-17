@@ -1721,12 +1721,14 @@ words, the first burst:**
   - The quick kit: H1 / H2 pass (seq 1 wrong ID -> 0; pairs 345 -> 347,
     seq 37 -> 38, env 19 -> 20 transmissions; none lost); the real
     recordings 8 of 8 paths as before; mycheck as the floor but mix_real
-    7 of 8 (floor 6). Side text in two pair scenes (a word on a second
+    8 of 8 (floor 6). Side text in two pair scenes (a word on a second
     carrier 1.6 kHz off): the runner alone gives it too (the receiver at
     10 ms blocks).
   - Live (the playback rig, 2 runs per entry): every row PASS; K1ABC's
-    first sighting 18 packets in both runs, W2XYZ 107 in both, K7QRS's
-    three IDs (243 / 244 packets), MO A2A keyed carrier.
+    first sighting 18 packets in every run, W2XYZ 107 in 4 of 5 runs (20
+    in one: its first ID missed under load - c5d6b4c7's own final rig
+    runs show the same 107 / 20), K7QRS's three IDs (243 packets in
+    both), MO A2A keyed carrier.
   - Mutants (each rule moved or removed, one build each; the 33-run set:
     the 19 cases and 14 set-1 / set-3 foxes, KV6VTX and U0YN among them):
     a wrong ID back - no pitch test (3), the head rule on 1 mark (6), 10
