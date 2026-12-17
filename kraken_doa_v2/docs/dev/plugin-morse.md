@@ -1615,7 +1615,10 @@ words, the first burst:**
   from its tone, at d' 2.5 - 3.4 (noise); FM IDs give 10 - 31, and the tone
   relation alone kept out FM foxes whose stream tone on the sideband
   observable was 43 - 450 Hz off (P7PKY, RV0GR: a transmission each). Keyed
-  carriers (A1A) and AM tones (A2A) get no new reading:
+  carriers (A1A) and AM tones (A2A) get no new reading - unless the
+  discriminator keys the AM tone too (an A2A transmitter with incidental FM,
+  the reviewer's `fmamifm`: d' 5.6 - 6.1; the receiver labels that carrier
+  FM itself):
   - The window: 40 dots + 0.3 s before the word's first mark to 4 dots
     after its last or the carrier's drop, whichever first (`SL_LOOKBACK_U`,
     `SL_AFTER_U`: fewer than the 5 dots the stream waits before it gives a
@@ -1633,23 +1636,58 @@ words, the first burst:**
   - The marks after the 2nd give the word's u / b again (least squares,
     dot = u + b, dash = 3u + b, gap = u - b); each mark's pitch (its own
     spectrum, +-300 Hz, 0.49 Hz bins).
-  - The walk back from the last mark: a gap of 5 dots or more (`SL_WCUT`)
-    ends it - start seen; so does the carrier's drop, and a mark that is
-    not the word's: wrong length (dot +-0.5, dash +-1.2 dots), a gap after
-    it that is no gap of a letter or between letters (1 dot +-0.6, 3 +-1.5),
-    more than 3 Hz (or a quarter of its own resolution) off the word's
-    pitch, or sound on another pitch right before it or in its gap (below).
-    A walk that ends for lack of history, at its own reach (40 dots), or at
-    a mark that starts with the carrier's rise (its length is not its own)
-    has NOT seen the start: no new reading.
+  - The walk back from the last mark. No evidence is not evidence against:
+    each test of the mark before gives "the word's own", "not its own"
+    (measured) or "cannot tell". The carrier's drop between it and the
+    mark after it ends the walk - start seen unless that mark starts at the
+    carrier's rise; then a gap of 5 dots or more (`SL_WCUT`) - start seen;
+    then a mark not the word's on any measured test - start seen: wrong
+    length (dot +-0.5, dash +-1.2 dots), a gap after it that is no gap of a
+    letter or between letters (1 dot +-0.6, 3 +-1.5), more than 3 Hz (or a
+    quarter of its own resolution) off the word's pitch, or sound beside it
+    (below); else "cannot tell" on any test - the walk stops, the start NOT
+    seen. A walk that ends for lack of history, at its own reach (40 dots),
+    or at a mark that starts with the carrier's rise (its length is not its
+    own) has not seen the start either: no new reading.
   - Quiet on every pitch (`SL_AUD_LO` / `_HI`, `SL_QUIET_*`): a note is
     preceded or followed at once by sound at another pitch; a mark of the
-    code has quiet on every pitch on both sides. The walk takes a mark only
-    if the half dot before it (a quarter dot off its edge, down to the mark
-    before it) and the gap after it are quiet in the discriminator's audio,
-    300 - 3000 Hz (the sub-tone's band left out): their mean power under the
-    middle (dB) of the word's own gaps and marks in that band (no test when
-    the marks are not 6 dB over the gaps).
+    code has quiet on every pitch on both sides (or carrier-up before it).
+    Measured in the discriminator's audio, 300 - 3000 Hz (the sub-tone's
+    band left out): the mean power of the half dot before the mark (a
+    quarter dot off its edge, down to the mark before it) and of the gap
+    after it, over their clean ticks only - the carrier up and not in the 3
+    ticks after a tick without it (the audio filters' settling) - 2 at
+    least, else cannot tell. The reference: the loudest the word's own body
+    shows, measured alike - the stretch before each mark after the head's 3
+    and the gap before it. More than 3 dB over it: sound beside the mark
+    (not its own); else quiet. Noise in a gap is not a note: only a level
+    the word's own gaps never reach is. A stretch before the mark that holds
+    the carrier's rise: quiet (carrier-up before it - nothing can have
+    sounded there; its ticks after the rise settle longer than 3 ticks at
+    times: R3MVZ, 16 WPM, keyed 0.05 s after carrier-up, C/N0 44, read
+    N3MVZ from a right R3MVZ with 4 clean ticks counted). A word whose
+    marks are not 6 dB over its gaps in that band (or with fewer than 3 body
+    stretches) gets no quiet test at all: it can tell nothing about any
+    mark, and the walk rests on length, pitch and gap (E6TNE, a 5 Hz
+    deviation fox, kept its cure; a "between: cannot tell" zone and "no
+    reference: cannot tell" cost three of the 19 cures - XX8P and G1IS 0.2
+    dB over the body's loudest, E6TNE - and cured no harm the grid shows).
+  - A run no longer than the level's smoothing (2 ticks at least) is below
+    what the level resolves - noise in a gap or in a mark: cannot tell.
+  - The tests, their evidence, and what each gives without it:
+
+    | Test | Evidence | Without it, c375f250 | Without it, now |
+    |---|---|---|---|
+    | quiet before the mark | clean ticks' audio vs the body's gaps | settling ticks after the rise counted; no tick: own; over the gaps' and marks' midpoint: not own | a stretch holding the rise: quiet; settling left out; too few clean ticks: cannot tell; not own only 3 dB over the body's loudest |
+    | quiet in the gap after | the same | no tick: own; over the midpoint: not own | too few clean ticks: cannot tell; not own only 3 dB over the body's loudest |
+    | quiet, the word's reference | marks 6 dB over gaps, 3 body stretches | no reference: no test | no reference: no test (it tells nothing about any mark) |
+    | pitch | the mark's own spectrum, +-300 Hz | not measured: not own | cannot tell |
+    | length | the mark's run (FM observable, carrier up) | a 1-tick run in a gap: not own (start seen); a mark at the rise or at the window's start: start not seen | a run no longer than the level's smoothing: cannot tell; otherwise unchanged |
+    | gap fit | the gap's length | always measured; a long gap with the carrier down in it: word gap, start seen | carrier-down tested first: start seen only if the mark after it does not start at the rise |
+    | the last mark (tail) | pitch and length | pitch not measured: no reading | unchanged (no reading) |
+    | the rest reads the same | the stream's letters after its first 3 marks | (a letter not Morse: no reading) | unchanged |
+    | FM test | pitch = tone (or half), or d' >= 5 | no tone: d' alone; no pitch: no look | unchanged (the tone and source at the block's end: below) |
+
   - A new reading is taken only if (1) its start was seen, (2) every mark of
     it is the word's own - the same tests on its LAST mark too (a tune note
     after the ID), (3) the stream's letters after those holding its first 3
@@ -1668,6 +1706,26 @@ words, the first burst:**
     K's first dash, cut by the carrier gate to a dot, read "A1ABC" and was
     published - a mark that starts with the carrier's rise has no length
     of its own (the start is not seen).
+  - K1ABC keyed 0.05 s after carrier-up (10 WPM, the reviewer's `lead10`;
+    the coordinator's grid: 8 files of 576 at leads 0.03 - 0.12 s, K1ABC ->
+    A1ABC, A4DEF -> T4DEF, N7QRS -> E7QRS): the half dot before the K's dash
+    reached the first tick after the rise, -6.6 dB against a quiet level of
+    -9.8 - the dash "not own", the start "seen", A1ABC published. The
+    settling ticks are left out now, and carrier-up there is quiet.
+  - A4DEF (5 WPM, C/N0 40, the coordinator's seed): a noisy gap inside the
+    "4" was over the midpoint of the word's gap and mark medians - "ADEF"
+    adopted (D E F read the same), nothing named. The reference is the
+    loudest of the word's own body gaps now (above); with that the walk
+    stopped at a 1-tick run in the same gap, "not own" by its length - now
+    below the level's resolution: cannot tell. Invariant, checked on
+    every run (`qneg` in the `SECOND` line): a quiet test inside the
+    stream's own word never says "not quiet" for a word the stream read
+    right.
+  - An ID that starts within 5 dots of carrier-up: the FM observable shows a
+    short spurious mark at the rise, and the walk ends at it ("carrier
+    touch": leads 0 - 0.2 s at 4 - 25 WPM; only a lead of 5 dots or more
+    escapes). There the look can only confirm the stream's reading, never
+    cure it.
   - PJ1S (3.8 WPM, id, tune, id): a mark at the ID's pitch (+0.8 Hz) 4.9
     dots before the second ID read "EPJ1S" (218 -> 75 packets) - the
     prototype's gap fit, removed in the first build because the fox sets
@@ -1677,7 +1735,7 @@ words, the first burst:**
     of a letter gap: read "EGF4R" in all three transmissions (named 111 ->
     000; the prototype does the same in 2 of 3) - the quiet test. The
     stream read it right because it knows the tune.
-  - All five read as c5d6b4c7 reads them.
+  - All read as c5d6b4c7 reads them.
 - Cut words stay cut: a first build cleared a word's cut when the look saw
   its start and end (sets 1 + 3: 1,692 -> 1,699 transmissions named). The
   case that seemed to speak against it - CA6YX read "CA6YXT" in every
@@ -1693,10 +1751,12 @@ words, the first burst:**
 - One transmission, one sighting (`decoder.cpp` `read_again`): a callsign
   word adds to the transmission's count (2 confirm) and to the name's
   sightings across transmissions (one per word whose start is past the
-  last one's end). A word the second look read anew that overlaps the last
+  last one's end). A word the second look read anew that overlaps a
   counted word of the same name on the channel - or a word overlapping a
   counted second-look reading - is that transmission's ID read twice and
-  counts nothing; in the cut branch too (a re-read word that stays cut
+  counts nothing (every counted span of the last `CALL_MEMORY_S` kept: a
+  cut word after a re-read one once took its place, and a later reading of
+  the earlier span went uncaught); in the cut branch too (a re-read word that stays cut
   confirmed a name heard before by itself). Tested with `MORSE_SLDUP=1`
   (every second-look reading reported twice) and `MORSE_SLDUP=cut` (the
   copy cut): the output must equal the run without them.
@@ -1722,21 +1782,37 @@ words, the first burst:**
   30 Hz off the carrier at 10 ms where random blocks give 0, one piccon
   scene loses a transmission (111 -> 011), one pairs scene improves (57 ->
   3 off-carrier). That dependence is the receiver's, older than the look,
-  and not cured here. Now `SlRunner` hands the receiver the host's blocks
-  as they come (as without the look) and looks at the words of a block at
-  its end; the look's window is counted from the word and every channel
-  gets its history at once, so the look reads the same for any partition:
-  the receiver gets the same partition whatever the host's blocks, and the
-  only thing the partition alone still moves is what the receiver itself
-  reads.
+  and not cured here. `SlRunner` hands the receiver the host's blocks as
+  they come (as without the look) and looks at a block's words at the
+  block's end. The look's window is counted from the word, but three things
+  still follow where the block ends: (1) a word the stream gives before its
+  window is in - less than 4 dots (`SL_AFTER_U`) and the levels' filter
+  after its last mark, as for an ID with a tune right after it - is "no
+  history" unless the block happens to run on past the window: at live
+  block sizes (a few ms) it is not looked at, in the kit's long random
+  blocks (1.4 s on average) it mostly is (the reviewer's `fox4`: the first
+  ID of every transmission); (2) the channel's tone, source, smoothing and
+  FM flags the look uses are those at the end of the block; (3) the ring's
+  oldest sample is counted from the block's end (1 s of slack: a word
+  longer than about 45 s). Live is the cautious side: shorter blocks mean
+  fewer looks, never more. Holding a word until its window is in was
+  weighed and not built: on 300 foxes not seen in the tuning, c375f250
+  against c5d6b4c7 at the same blocks gave the same gains at the kit's
+  random blocks and at 10 ms (wrong-ID foxes 5 -> 2 at both, named 828 ->
+  840 and 829 -> 841, nothing lost, no burst with fewer packets - the
+  coordinator's measurement): the words missed at short blocks cost
+  nothing measurable, and a hold would be a new mechanism in the report
+  path. A word looked at at two block sizes reads the same (the block test,
+  below).
 - The history (every channel from its creation, seeded from the receiver's
   9 s of kept samples): the discriminator through the receiver's own +-5
   kHz filter, int16 per sample, 49 s (1.57 MB) and the power per tick
   (49 kB) - 1.6 MB per channel, 12.9 MB at the 8 channels' limit.
 - Debug: `MORSE_FDEBUG=1` prints one `SECOND` line per look (the stream's
   text -> the new one or "-", why, where the walk stopped, pitch and its
-  d', history used, start seen, the stream's source and tone, the thread's
-  CPU ms);
+  d', history used, start seen, the stream's source and tone, `qneg` - the
+  quiet tests inside the stream's own word that said "not quiet" - and
+  the thread's CPU ms);
   `MORSE_SLDEBUG=1` the pitch candidates and every mark of the walk (its
   length, gap, pitch, the audio before / after it);
   `MORSE_NOSECOND=1` switches it off (the receiver called as before).
@@ -1838,9 +1914,13 @@ words, the first burst:**
     window's, 3.7 MB for the 40 s word); per look, freed after, the pitch
     spectrum and the observables (~1.2 MB for the 40 s word). Peak RSS on
     the 40 s scene 19.2 MB (c5d6b4c7 7.7 MB). CPU on the kit's timing group,
-    back to back with c5d6b4c7: least of 3, 1.14 (the 2.4 MS/s recording:
-    the history's discriminator and filter per sample per channel) and 1.09
-    (the kit's bound 1.15; loaded machine).
+    back to back with c5d6b4c7: least of 3, 1.14 on the 2.4 MS/s recording
+    - over the first brief's bound of 1.10 - and 1.09. What costs it: every
+    channel keeps a history, tone or not - the receiver's 31-tap +-5 kHz
+    filter and a phase step per sample. A channel cannot go without until
+    it shows an FM tone: the look's window reaches 40 dots before the word,
+    before a tone is known, and the outcomes would change. (The third pass's
+    same measure, a loaded machine: 0.98 and 1.08.)
   - Open: one burst of the kit's dev runs with fewer packets (19 -> 9, a 31
     WPM fox on three channels in turn: the look re-reads "JJL" as UW1JJL on
     the first, so the third transmission's word confirms a name heard before
@@ -1848,6 +1928,93 @@ words, the first burst:**
     into the ID, where c5d6b4c7's first sighting took the provisional path
     from the word's first mark - decoder.cpp's, not the look's); Z6BYD /
     RK7SU still wrong in the 19 cases; the receiver's own block dependence.
+- Third pass (2026-12-18; item A of the review: no evidence is not
+  evidence against; measured against c5d6b4c7 on 1f725443 - sets 1 and 3
+  at the kit's blocks and the 33 runs also on 41fabf91, run for run the
+  same):
+  - Lead grid (`w4/c/leadgrid2.sh`; FM IDs K1ABC / R3MVZ / T4QRS - dash
+    first, dot first, one mark - keyed 0, 0.01, 0.02, 0.03, 0.05, 0.08,
+    0.12, 0.2, 0.35 s after carrier-up, 5 / 10 / 16 / 22 WPM, C/N0 50 / 44 /
+    40, noise seeds 1 - 20; harm: c5d6b4c7 names the sent ID and the build
+    names another or none): 5,074 of the 6,480 files at
+    41fabf91 (seeds 1 - 5, 8 - 12, 15 - 19 whole, 6, 13, 20 in part; the
+    time box):
+
+    | lead s | files | c5d6b4c7 right | 41fabf91 right | harm | cures |
+    |---|---|---|---|---|---|
+    | 0 | 565 | 150 | 152 | 1 | 2 |
+    | 0.01 | 565 | 183 | 192 | 0 | 9 |
+    | 0.02 | 565 | 216 | 222 | 0 | 6 |
+    | 0.03 | 565 | 243 | 245 | 0 | 2 |
+    | 0.05 | 564 | 297 | 298 | 0 | 1 |
+    | 0.08 | 564 | 328 | 328 | 0 | 0 |
+    | 0.12 | 562 | 339 | 339 | 0 | 0 |
+    | 0.2 | 562 | 361 | 361 | 0 | 0 |
+    | 0.35 | 562 | 359 | 358 | 1 | 0 |
+    | all | 5,074 | 2,476 | 2,495 | 2 | 20 |
+
+    Neither harm is the walk's: K1ABC at 16 WPM, lead 0, C/N0 44 - c5d6b4c7,
+    c375f250 and 41fabf91 all publish K1ABC and U1ABC; T4QRS at 16 WPM, lead
+    0.35 s - the look reads it right, but c5d6b4c7 names it from a second
+    reading of the same transmission, which one transmission, one sighting
+    (c375f250 too) does not count. c375f250 on the grid's first 411 files
+    (seeds 1 and 11): harm 7 (K1ABC -> A1ABC, R3MVZ -> N3MVZ at 10 WPM, C/N0
+    44, leads 0.03 - 0.08; T4QRS none at 0.08), cures 2; 1f725443 on 2,224
+    files: harm 0, cures 8.
+  - Mutants: the settling ticks counted again (`SL_QUIET_SETTLE` 0) - the
+    six c375f250 harms of the grid's first files back (K1ABC -> A1ABC,
+    R3MVZ -> N3MVZ, 10 WPM, C/N0 44, leads 0.03 - 0.08) and `lead10`; a
+    1-tick run judged by its length again, or "cannot tell" taken as "own"
+    - the coordinator's A4DEF file names nothing (ADEF / UDEF); the
+    stretch holding the rise judged by its ticks again (41fabf91 undone) -
+    the R3MVZ file reads N3MVZ with a loud stretch (the invariant; nothing
+    is named there, by c5d6b4c7 either); the old midpoint reference -
+    caught by none of these files.
+  - Sets 1 + 3 at the kit's blocks: wrong-ID foxes 13 -> 0; named 1,645 ->
+    1,690 (c375f250 1,692): none lost against c5d6b4c7, no burst with fewer
+    packets; 1,917 right readings, none changed. Against c375f250: MT5OCS
+    tx2 (3.4 WPM: a 1-tick run 2 dots before the M - now "cannot tell", was
+    "not own", start seen, a cure) and TF8A tx3 (17 WPM: the half dot
+    before the T holds 1 clean tick, a mark ending 0.5 dots before it -
+    "cannot tell"; c375f250 measured the half dot with its unclean ticks). Both are cures of
+    c375f250 the floor does not have, not harms.
+  - At the file runner's default 10 ms blocks, against c5d6b4c7 at 10 ms:
+    set 3 wrong-ID foxes 7 -> 0, named 817 -> 839, none lost, no burst with
+    fewer packets, 936 right readings unchanged; set 1 6 -> 0, named
+    826 -> 849, none lost, no burst with fewer packets, 981 right readings
+    unchanged (sets 1 + 3: 1,643 -> 1,688 at 10 ms, 1,645 -> 1,690 at the
+    kit's blocks).
+  - The 150 foxes: 0 wrong, named 420 -> 423, none lost, 471 right readings
+    unchanged. The 19 cases: 17 cured, none worse (Z6BYD, RK7SU left). The
+    set-4 four, the GF4R kit case, the 24 tune scenes (none fewer, 2 more,
+    0 wrong) and the reviewer's seven scenes (`fmam`, `brk`, `lead`,
+    `lead10`, `fox4`, `slow`, `fmamifm`): names as c5d6b4c7's or more.
+  - Quick kit, dev seeds: H1, H2, H3 (least of 3: 1.02, 0.88), H4, Y5 pass;
+    492 right readings unchanged. The full kit's dev groups (subtone, seq, env,
+    regress): not run this pass (the time box).
+  - Block sizes (`w4/c/bleq.sh` / `bleq.py`: the reviewer's six scenes, the
+    24 tune scenes and the 33 runs at 1, 109, 320, 4093, random:7,
+    random:11 samples and the runner's default): 1,878 word pairs looked at at both sizes,
+    none with another outcome (name, start, stop, why, pitch, d'); 416
+    differ in the shown tone only (the view's at the block's end, not used
+    by the look's decisions); 121 words "no history" at one size and looked
+    at at another (fmam 22, fox4 22, six tune scenes 6 - 21: IDs with a tune
+    right after, whose look waits for the window at the block's end).
+  - The quiet test's invariant (the stream read the word right - the look
+    finds no stretch loud): of the grid's 1,619 looks at a word read right,
+    one broke it at 1f725443 (R3MVZ above, fixed in 41fabf91; at 41fabf91
+    none of 3,576); in the block test's
+    1,310 looks, the 21 with a loud stretch are all of words read wrong
+    (EZK2MV, EQ4BON, S3ECY, EI3ECY, ETEUIT).
+  - `MORSE_NOSECOND=1`: set 1 equal to c5d6b4c7 run for run. `MORSE_SLDUP=1`
+    / `=cut` on the 33 runs: equal to the run without them. ASan / UBSan
+    (`lead10` at blocks of 1, 320 and 65536, `fox4` at random:7 and 1,
+    `fmam`, `brk`, `slow` at 65536, `fmamifm`, with `MORSE_SLDUP=cut` and
+    the walk's debug; on 41fabf91 also the A4DEF and R3MVZ files): nothing.
+    mycheck: as the second pass's. Live (the playback rig, 2 runs per entry): every line PASS (32); W2XYZ 107 packets, K7QRS 3 "on the air"
+    events.
+  - Cost: the 40 s word's look 22 - 31 ms under load 20 - 23 (least of 5:
+    22; c375f250 18 at load 22), peak RSS 19.2 MB as before.
 
 **The plugin README's results, round by round (moved here 2026-12-16; the README
 keeps the current numbers only):**

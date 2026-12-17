@@ -103,10 +103,11 @@ pitch has another note next to it). The new reading replaces the first one
 only when the rest of the word reads the same, the look reached a word gap,
 the carrier's start or another sound before it, and every mark of it is the
 word's own; otherwise the word stays as read. Words on a keyed carrier (A1A)
-or an AM tone (A2A) are left as read. On 600 test foxes it took the foxes
-ever shown with a wrong ID from 13 to 0 and the transmissions named from
-1,645 to 1,692 of 1,800, and changed none of the more than 4,800 words the
-decoder had read right on them and on the test kit.
+or an AM tone (A2A) are left as read, unless the discriminator keys the tone
+too. On 600 test foxes it took the foxes ever shown with a wrong ID from 13
+to 0 and the transmissions named from 1,645 to 1,692 of 1,800, and changed
+none of the more than 4,800 words the decoder had read right on them and on
+the test kit.
 
 ## ARDF
 
