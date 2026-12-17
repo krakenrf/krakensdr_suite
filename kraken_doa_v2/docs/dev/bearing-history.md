@@ -6529,7 +6529,8 @@ older page ignores it; this page on an older receiver shows the old "Since" line
 **Save as one file** (`BRG_REC_SAVE:<id>` - a job like the export's: one at a time with it, both refuse the other):
 `doa_recordings/recording_<id>_<start UTC yyyymmdd-hhmmss>.zip` (the export's name rules; never a name or path from
 the page; `_2`.. when taken). Written as `<name>.brec.tmp`, fsync, `fs_replace`; a stale `.brec.tmp` / `bhr-*.tmp` is
-removed at the start; the files' list hides `.tmp` - never a half file listed. Contents:
+removed at the start (and the `-wal` / `-shm` / `-journal` of a `bhx-*.tmp` whose file is gone); the files' list
+hides `.tmp` - never a half file listed. Contents:
 - `bearings.sqlite` - the DoA log of the span (the export's stream job, `Span::whole`: no replay cap), deflate level 1
   (raw deflate, zlib - already linked). An empty span: an empty DoA log of the same schema.
 - `audio/bearing_audio_<MHz>_<UTC>.opus` - one Ogg Opus per track (frequency) and at most `OGG_PART_MS` = 6 h of the
@@ -6543,8 +6544,8 @@ removed at the start; the files' list hides `.tmp` - never a half file listed. C
 - zip64 where a size or offset needs it (an entry from ~4 GiB - 64 MiB, an offset past 4 GiB, the directory);
   `KRAKEN_REC_ZIP64=1` (a test switch, read at each save) writes every zip64 field at any size.
 Each Ogg is planned once for its size and runs (the free-space check, the manifest) and let go, then planned again
-when its turn comes (a size that differs: "the audio changed" - the size limit took some): one plan in memory at a
-time (~40 bytes a stored second; all of them at once held ~100 MB more for 700 h of audio). Measured 2026-12-18 (x86
+when its turn comes - that plan is the file's (the present recording's last file has the seconds stored since; a
+file the size limit took meanwhile is left out of the zip and the manifest): one plan in memory at a time (~40 bytes a stored second; all of them at once held ~100 MB more for 700 h of audio). Measured 2026-12-18 (x86
 dev machine, load 13-20, recording on): the user's store copy (40 MB + 167 MB) 5.6 s, a 119 MB zip; a synthetic
 468 MB + 503 MB store 18 s, 428 MB; a synthetic 40 MB + 7 GB store 65 s, a 4.7 GB zip (zip64 for real) - RSS +18 MB,
 the temp space about the zip's size (the bearings' temporary file is there too only while it is copied in).
