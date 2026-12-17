@@ -53030,8 +53030,9 @@ function baCount(S) {
   const out = {has, top: [], lines: [], warn: ''};
   if (!has) return out;
   const rate = +A.rate, idle = +A.last_w > 0 ? Math.max(0, now - A.last_w) : Infinity;
-  // (full: the limit has deleted audio and the store is at it - it trims to 95 % and grows back to the limit)
-  const full = +A.cut > 0 && used >= 0.94 * limit;
+  // (full: the limit has deleted audio and the store is at it - it trims to about 95 % (measured: down to 93 % on a
+  // 20 MB limit - whole chunks, the batch's estimate) and grows back to the limit; a limit raised since: not full)
+  const full = +A.cut > 0 && used >= 0.85 * limit;
   const span = +A.oldest > 0 && +A.newest > A.oldest ? A.newest - A.oldest : 0;
   const quiet = A.on && rate >= 0 && idle > BA_IDLE_S;
   let rTxt, rTop, lTxt, lTop;
