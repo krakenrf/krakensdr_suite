@@ -1325,7 +1325,8 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-df-body {margin-top:4px;line-height:1.45}
 .map-df-row {display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:3px}
 .map-df-row label {display:flex;align-items:center;gap:3px}
-.map-df-gate {display:flex;align-items:center;gap:4px}
+.map-df-gate {gap:4px}
+.map-df-gfix {color:var(--t4);font-style:italic}
 .map-df.closed .map-df-body, .map-df.closed #map-df-vfo, .map-df.closed #map-df-tid {display:none}
 #map-df-txt .w {color:var(--warn-t2)}
 #map-df-txt .g {color:#a2d7aa}
@@ -3482,6 +3483,20 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <span class="u">°</span>
           </div>
         </div>
+        <!-- the heat map's record gate (RDF_GATE / _M / _S; also the Map's DF panel): shown when the receiver reports rdf.gate - rdfGateRender() -->
+        <div class="sec" id="doa-hm" style="display:none">
+          <div class="sb-sub" style="margin-top:0">Heat map<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The Map's heat map of where a transmitter is collects bearings; one bearing is the DoA frames of a stretch. <b>By distance</b>: every so many metres driven (empty = automatic, 15-60 m) - for a moving vehicle; standing still adds nothing. <b>By time</b>: every so many seconds - for a station that stands (GPS with a compass). A fixed station - a static location, or a typed GPS heading (Station Information) - always goes by time. Collect, Range and Reset are in the Map's DF panel.</span></span></div>
+          <div class="ctrl-row">
+            <label>Bearing</label>
+            <select id="doa-hm-mode" onchange="rdfSetGate(this.value)"><option value="distance">by distance</option><option value="time">by time</option></select>
+          </div>
+          <div class="ctrl-row">
+            <label>Every</label>
+            <input type="number" id="doa-hm-v" min="0" step="1" style="width:70px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetGateVal(this)">
+            <span class="u" id="doa-hm-u">m</span>
+            <span class="sb-note" id="doa-hm-fix" style="display:none;margin-left:6px" title="A static location or a typed GPS heading does not move: its bearings go by time, a bearing every so many seconds (the field). Driving with GPS - its course or a compass, no typed heading - the choice is here">fixed station</span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -3573,7 +3588,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Station Information -->
     <div class="sb-section" data-sb="station">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign &amp; location are published to DOA_value.html and the API. <b>Mobile App</b> takes location from a phone app (pending — reports 0's for now); <b>Static</b> uses the values above; <span class="os-lin"><b>KrakenPi GPS</b> uses the gpsd-connected receiver (its heading, or one typed in Heading).</span><span class="os-win"><b>Receiver GPS</b> uses gpsd - Windows has none of its own: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign &amp; location are published to DOA_value.html and the API. <b>Mobile App</b> takes location from a phone app (pending — reports 0's for now); <b>Static</b> uses the values above; <span class="os-lin"><b>KrakenPi GPS</b> uses the gpsd-connected receiver (its heading, or one typed in Heading).</span> A static location, or a GPS with a typed Heading, is a fixed station: the Map's heat map takes a bearing every few seconds on its own (MUSIC DoA → Heat map).<span class="os-win"><b>Receiver GPS</b> uses gpsd - Windows has none of its own: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
@@ -3608,6 +3623,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <label>Heading</label>
             <input type="number" id="static-heading" value="0" min="0" max="360" step="any" style="width:80px" onchange="setStaticLocation()">
             <span class="u">°</span>
+            <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The direction ANT0 (the array's front) faces, degrees from true north, clockwise. With it the Map's heat map takes a bearing every few seconds on its own (MUSIC DoA → Heat map: Every).</span></span>
           </div>
           <div class="ctrl-row">
             <button class="btn sm" onclick="getGpsForStatic()"><svg class="ic" aria-hidden="true"><use href="#i-pin"/></svg><span>From GPS</span></button>
@@ -3620,7 +3636,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <label>Heading</label>
           <input type="number" id="gps-heading" min="0" max="360" step="any" placeholder="GPS" style="width:80px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="setGpsHeading(this)">
           <span class="u">°</span>
-          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">For a GPS station that stands still and whose array heading you know: the direction ANT0 (the array's front) faces, degrees from true north, clockwise. The position stays the GPS's; the bearings, the map's lobes and the heat map then use this heading (the heat map with Bearing every: time). Empty = from the GPS (a compass, else the course while moving). Only true while the array stands: while the GPS says it moves, no bearings go into the heat map - clear it to drive.</span></span>
+          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">For a GPS station that stands still and whose array heading you know: the direction ANT0 (the array's front) faces, degrees from true north, clockwise. The position stays the GPS's; the bearings, the map's lobes and the heat map then use this heading (it takes a bearing every few seconds on its own - MUSIC DoA → Heat map). Empty = from the GPS (a compass, else the course while moving). Only true while the array stands: while the GPS says it moves, no bearings go into the heat map - clear it to drive.</span></span>
         </div>
         <!-- GPS (gpsd): the fix and what the receiver reports - updateGpsStatus() -->
         <div class="sec" id="gps-sec">
@@ -4768,7 +4784,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <!-- mobile DF (coherent mode): DoA lobes + transmitter heat map (rdf_mapper.cpp) -->
           <div class="map-df coh-only" id="map-df" style="display:none">
             <div class="map-df-h">
-              <button type="button" class="map-btn" id="map-df-tog" onclick="mapSet('rdfOpen', !mapState.rdfOpen)" title="Direction finding on the map: DoA lobes and, while driving, a heat map of where the transmitter is"><svg class="ic" aria-hidden="true"><use href="#i-doa"/></svg><span>DF</span></button>
+              <button type="button" class="map-btn" id="map-df-tog" onclick="mapSet('rdfOpen', !mapState.rdfOpen)" title="Direction finding on the map: each VFO's DoA lobe and a heat map of where the transmitter is - with Collect, Range, Reset and how often a bearing of the heat map is taken (Heat map bearing)"><svg class="ic" aria-hidden="true"><use href="#i-doa"/></svg><span>DF</span></button>
               <select id="map-df-vfo" onchange="mapSet('rdfVfo', this.value)" title="Which VFO's DoA to show"></select>
               <select id="map-df-tid" onchange="mapSet('rdfTid', this.value)" style="display:none" title="Which radio / aircraft / ship / SFN transmitter: a digital decoder that names who transmits (P25 / DMR / NXDN unit ID, D-STAR callsign, ADS-B aircraft, AIS ship) or the Digital TV decoder with Path separation on (every path a TV signal arrives on - reflections, other transmitters of a single frequency network - told apart by delay) or the LTE / 5G NR Cell Decoder (the cells on one carrier, told apart by their cell ID) splits the VFO's signal - each one's DoA comes only from its own transmissions / packets / delay / reference signals"></select>
               <!-- (Lobe, Lines, Heat and Range are in the Layers popover since 2026-11-18) -->
@@ -4783,12 +4799,16 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               </div>
               <div class="map-df-tl" id="map-df-tl" onpointerdown="rdfTlDown(event)" onpointerup="rdfTlUp(event)" onpointercancel="rdfTlPress = null"></div>
               <div class="map-df-row">
-                <label title="Collect bearings for the heat map: driving with GPS, or at a fixed station with Bearing every set to time (Station Information: the location and heading)"><input type="checkbox" id="map-df-on" onchange="send('RDF:' + (this.checked ? 1 : 0))"> Collect</label>
+                <label title="Collect bearings for the heat map: driving with GPS, or at a fixed station - a static location or a typed GPS heading (Station Information) - which takes a bearing every few seconds on its own"><input type="checkbox" id="map-df-on" onchange="send('RDF:' + (this.checked ? 1 : 0))"> Collect</label>
                 <label title="Half-width of the heat map's grid - the grid moves with the vehicle (and keeps a confident estimate of the transmitter inside)">Range <input type="number" id="map-df-range" min="1" max="50" step="1" style="width:44px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetRange(this.value)"> km</label>
-                <span class="map-df-gate" id="map-df-gate" style="display:none"><label title="What makes one bearing of the heat map. Distance: the frames over so many metres driven (a moving vehicle - standing still adds nothing). Time: the frames of so many seconds (a fixed station: a static location, or GPS with a compass or a typed heading); while the signal is off, none">Bearing every <select id="map-df-gmode" onchange="rdfSetGate(this.value)"><option value="distance">distance</option><option value="time">time</option></select></label>
-                <label id="map-df-gvl"><input type="number" id="map-df-gv" min="0" step="1" style="width:52px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetGateVal(this)"> <span id="map-df-gu">m</span></label></span>
                 <button type="button" class="map-btn" onclick="rdfCentreEst()" title="Centre the map on the estimated transmitter"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg></button>
                 <button type="button" class="map-btn" onclick="rdfReset()" title="Forget the bearings collected (the shown VFO / radio, or all)">Reset</button>
+              </div>
+              <!-- the heat map's record gate (RDF_GATE / _M / _S; also the sidebar's MUSIC DoA box, #doa-hm): drawn from rdf.gate - rdfGateRender() -->
+              <div class="map-df-row map-df-gate" id="map-df-gate" style="display:none">
+                <label title="What makes one bearing of the heat map. By distance: the frames over so many metres driven (a moving vehicle - standing still adds nothing). By time: the frames of so many seconds (a station that stands); while the signal is off, none. A fixed station - a static location or a typed GPS heading - always goes by time">Heat map bearing <select id="map-df-gmode" onchange="rdfSetGate(this.value)"><option value="distance">by distance</option><option value="time">by time</option></select></label>
+                <label id="map-df-gvl">every <input type="number" id="map-df-gv" min="0" step="1" style="width:52px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetGateVal(this)"> <span id="map-df-gu">m</span></label>
+                <span class="map-df-gfix" id="map-df-gfix" style="display:none" title="A static location or a typed GPS heading does not move: its bearings go by time, a bearing every so many seconds (the field). Driving with GPS - its course or a compass, no typed heading - the choice is here">fixed station</span>
               </div>
             </div>
           </div>
@@ -25391,11 +25411,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // [what the panel says, the tooltip]
   const RDF_STATE = {
     no_fix: ['No station position', 'The map needs the station location: Station Information in the sidebar (a static location or GPS)'],
-    no_heading: ['No heading yet - drive a little', 'The GPS course is only known while moving. Standing still: type the array\'s heading (Station Information), fit a compass, or use a static location'],
-    slow: ['Too slow: bearings paused', 'Below 7 km/h the GPS course is unreliable - no heading. Standing still: type the array\'s heading (Station Information) or fit a compass, and set Bearing every to time'],
+    no_heading: ['No heading yet - drive a little', 'The GPS course is only known while moving. Standing still: type the array\'s heading or use a static location (Station Information) - its heat map then takes a bearing every few seconds with nothing else to set; or fit a compass and set Heat map bearing to by time'],
+    slow: ['Too slow: bearings paused', 'Below 7 km/h the GPS course is unreliable - no heading. Standing still: type the array\'s heading or use a static location (Station Information) - its heat map then takes a bearing every few seconds with nothing else to set; or fit a compass and set Heat map bearing to by time'],
     manual_moving: ['Moving: the typed heading is paused', 'The GPS says the station moves: a typed heading is only true while the array stands, so no bearings go into the heat map. To drive, clear the Heading in Station Information (the GPS course or a compass gives it then)'],
     turning: ['Turning: bearings paused', 'The heading lags in turns'],
-    static: ['Static location: lobe only', 'For a heat map at a fixed station set Bearing every to time - or drive with GPS (Station Information)'],
+    // (only from a receiver before the fixed-station rule - a new one gates a static location by time)
+    static: ['Static location: lobe only', 'For a heat map at a fixed station set Heat map bearing to by time - or drive with GPS (Station Information)'],
     calibrating: ['Calibrating: bearings paused', ''],
     doa_off: ['DoA is off', 'Switch it on in the MUSIC DoA box'],
     not_coherent: ['Needs coherent mode', 'Direction finding needs the tuners as one array: Mode in the top bar'],
@@ -25404,15 +25425,22 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   const RDF_STATE_NO_GATE = {
     slow: 'Below 7 km/h the GPS course is unreliable - no heading (a compass gives one)',
     static: 'The lobe is shown; drive with GPS (Station Information) to build a heat map'};
+  // (a receiver with a typed GPS heading but before the fixed-station rule - no rdf.gate.fixed:
+  // a fixed station there still needs by time)
+  const RDF_STATE_NO_FIXED = {
+    no_heading: 'The GPS course is only known while moving. Standing still: type the array\'s heading (Station Information), fit a compass, or use a static location - and set Heat map bearing to by time',
+    slow: 'Below 7 km/h the GPS course is unreliable - no heading. Standing still: type the array\'s heading (Station Information) or fit a compass, and set Heat map bearing to by time'};
   // (a receiver without a typed GPS heading - no station.gps_heading: these tips without it)
   const RDF_STATE_NO_TYPED = {
     no_heading: 'The GPS course is only known while moving. Standing still: fit a compass, or use a static location with a heading (Station Information)',
-    slow: 'Below 7 km/h the GPS course is unreliable - no heading. Standing still: a compass, or a static location with a heading, and Bearing every: time'};
+    slow: 'Below 7 km/h the GPS course is unreliable - no heading. Standing still: a compass, or a static location with a heading, and Heat map bearing: by time'};
   // [what the panel says, the tooltip] of state k for the receiver this page talks to (null: none)
   function rdfStateTxt(k) {
     const st = RDF_STATE[k];
     if (!st) return null;
-    return [st[0], rdfStatus && !rdfStatus.gate && RDF_STATE_NO_GATE[k] || stnGpsHdg === undefined && RDF_STATE_NO_TYPED[k] || st[1]];
+    const g = rdfStatus && rdfStatus.gate;
+    return [st[0], rdfStatus && !g && RDF_STATE_NO_GATE[k] || stnGpsHdg === undefined && RDF_STATE_NO_TYPED[k] ||
+                   g && g.fixed === undefined && RDF_STATE_NO_FIXED[k] || st[1]];
   }
   // one map's heat-map status (records, next gate, estimate)
   function rdfMapLine(name, col, key, live) {
@@ -25832,42 +25860,62 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     mapSet('rdfTid', p.k === rdfTidSel() ? '' : p.k);
     rdfRenderPanel();
   }
-  // Bearing every (the record gate: RDF_GATE / _M / _S): drawn from the status' gate - a receiver
-  // from before has none: hidden, nothing sent
+  // Heat map bearing (the record gate: RDF_GATE / _M / _S) - the Map's DF panel and the sidebar's
+  // MUSIC DoA box (Heat map), both drawn from the status' gate (no optimistic update; a field being
+  // edited is left alone); a receiver from before has none: hidden, nothing sent.
+  // gate.fixed (a static location or a typed GPS heading): the mode in use is time whatever
+  // gate.mode says - the select shows by time, disabled, and a note says why; the stored mode is
+  // not touched. A receiver before that rule (no gate.fixed): the select as it was
   // (time: the bound is the distance setting, not shown while the select is on time - named)
   const RDF_GATE_TIP = {
     distance: () => 'Metres driven between bearings - empty = automatic (15-60 m, from the distance to the transmitter). ' +
-                    'With a compass or a typed heading a parked vehicle\'s GPS jitter can pass a small distance (a few metres) and add bearings - standing still, use time',
+                    'With a compass a parked vehicle\'s GPS jitter can pass a small distance (a few metres) and add bearings - standing still, use by time',
     time: g => 'Seconds between bearings (1-3600): the frames of each period make one bearing; driving, frames more than ' +
                (g.m > 0 ? g.m + ' m' : '15-60 m (automatic distance)') + ' from its first are left out'};
+  // the mode in use ('distance' | 'time')
+  function rdfGateMode(g) {
+    return g.fixed === true ? 'time' : g.mode === 'time' ? 'time' : 'distance';
+  }
+  const RDF_GATE_UI = [
+    {box: 'map-df-gate', sel: 'map-df-gmode', f: 'map-df-gv', u: 'map-df-gu', tipEl: 'map-df-gvl', fix: 'map-df-gfix'},
+    {box: 'doa-hm', sel: 'doa-hm-mode', f: 'doa-hm-v', u: 'doa-hm-u', tipEl: 'doa-hm-v', fix: 'doa-hm-fix'}];
   function rdfGateRender() {
-    const g = rdfStatus && rdfStatus.gate, box = $id('map-df-gate');
-    box.style.display = g ? '' : 'none';
-    if (!g) return;
-    const time = g.mode === 'time', sel = $id('map-df-gmode'), f = $id('map-df-gv');
-    if (document.activeElement !== sel) sel.value = time ? 'time' : 'distance';
-    $id('map-df-gu').textContent = time ? 's' : 'm';
-    // (the page's tooltips move a title to data-tip on first use)
-    const l = $id('map-df-gvl'), tip = RDF_GATE_TIP[time ? 'time' : 'distance'](g);
-    if ('tip' in l.dataset) { if (l.dataset.tip !== tip) l.dataset.tip = tip; if (l.title) l.title = ''; }
-    else if (l.title !== tip) l.title = tip;
-    f.placeholder = time ? '' : 'auto';
-    f.min = time ? 1 : 0;
-    f.max = time ? 3600 : 1000;
-    if (document.activeElement !== f) f.value = time ? g.s : g.m > 0 ? g.m : '';
+    const g = rdfStatus && rdfStatus.gate;
+    for (const ui of RDF_GATE_UI) {
+      const box = $id(ui.box);
+      if (!box) continue;
+      box.style.display = g ? '' : 'none';
+      if (!g) continue;
+      const mode = rdfGateMode(g), time = mode === 'time', fixed = g.fixed === true;
+      const sel = $id(ui.sel), f = $id(ui.f);
+      if (document.activeElement !== sel) sel.value = mode;
+      sel.disabled = fixed;
+      $id(ui.fix).style.display = fixed ? '' : 'none';
+      $id(ui.u).textContent = time ? 's' : 'm';
+      // (the page's tooltips move a title to data-tip on first use)
+      const l = $id(ui.tipEl), tip = RDF_GATE_TIP[mode](g);
+      if ('tip' in l.dataset) { if (l.dataset.tip !== tip) l.dataset.tip = tip; if (l.title) l.title = ''; }
+      else if (l.title !== tip) l.title = tip;
+      f.placeholder = time ? '' : 'auto';
+      f.min = time ? 1 : 0;
+      f.max = time ? 3600 : 1000;
+      if (document.activeElement !== f) f.value = time ? g.s : g.m > 0 ? g.m : '';
+    }
   }
   function rdfSetGate(v) {
+    const g = rdfStatus && rdfStatus.gate;
+    if (g && g.fixed === true) { rdfGateRender(); return; }   // (fixed: the select is disabled - the stored mode stays)
     if (v === 'distance' || v === 'time') send('RDF_GATE:' + v);
   }
   function rdfSetGateVal(f) {
     const g = rdfStatus && rdfStatus.gate;
     if (!g) return;
     const t = f.validity.badInput ? 'x' : String(f.value).trim(), x = Math.round(parseFloat(t));
-    if (g.mode === 'time') {
+    if (rdfGateMode(g) === 'time') {
       if (x >= 1 && x <= 3600) { send('RDF_GATE_S:' + x); return; }
     } else if (t === '' || t.toLowerCase() === 'auto') { send('RDF_GATE_M:0'); return; }
     else if (x === 0 || (x >= 5 && x <= 1000)) { send('RDF_GATE_M:' + x); return; }
-    $id('map-df-gv').value = g.mode === 'time' ? g.s : g.m > 0 ? g.m : '';   // not a value it takes: back to the receiver's
+    f.value = rdfGateMode(g) === 'time' ? g.s : g.m > 0 ? g.m : '';   // not a value it takes: back to the receiver's
   }
   function rdfSetRange(v) {
     const km = Math.round(parseFloat(v));
