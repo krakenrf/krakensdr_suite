@@ -1170,7 +1170,9 @@ does not depend on the base map shown):
   total in its `Content-Range` must be those of the file as it was opened,
   else the file was replaced: the body is dropped unread, the run pauses
   and says so, and Resume carries on from the changed file (a 412 means
-  the same). Without a readable `ETag` the total is the only check. The same gate as section 6 on every request
+  the same). Two tags are compared without a `W/`; a tag readable on one
+  side only does not count, so the total decides then, as it does when no
+  tag is readable at all (section 12.4). The same gate as section 6 on every request
   (the parsed host, `redirect: 'manual'`); one run per set (`who`).
 - **Which file**: the catalog's `latest` gives the newest map's date and
   an undated address that is overwritten when a new map comes out; the
