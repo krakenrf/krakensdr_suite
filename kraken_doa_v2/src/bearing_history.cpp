@@ -11170,12 +11170,10 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
         // the audio store
         if (!baud::store_writable(&err)) return fail(err);
         // (N5) the seconds the archives keep of the edge minutes (read now: a block across an edge is never removed);
-        // (round 6, F1) every archive file of the store readable first - the directory's recount reads them all
+        // (round 6, F1) then every archive file of the store readable - the directory's recount reads them all
         if (sqlite3* ro = del_ro()) {
             const Seen seen = seen_of(ro);
             sqlite3_close(ro);
-            if (const std::string w = arch_unreadable(seen); !w.empty()) return fail(w);
-            if (g_stop.load()) return finish(SpanEnd::stopped, "stopping", 0);
             for (const int64_t e : {d.a, d.b}) {
                 const int64_t m = floor_div(e, 60) * 60;
                 if (m == e) continue;   // (an edge on a minute's start: no minute across it)
@@ -11185,10 +11183,13 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
                                                              return true;
                                                          },
                                                          seen);
-                if (!okr)   // (the minute made from the store's seconds alone, as before round 5)
-                    std::cerr << "Bearing history: deleting a recording: an archive file could not be read - the minute across its edge at " << utc_text(e)
-                              << " is made again from the store's seconds only" << std::endl;
+                // (round 6, F2) not read: never a minute outside the recording made again from the store's seconds alone
+                if (!okr) return fail("an archive file holding the minute across its edge at " + utc_text(e) + " could not be read - make the archive folder's files readable, then Delete");
             }
+            if (const std::string w = arch_unreadable(seen); !w.empty()) return fail(w);
+            if (g_stop.load()) return finish(SpanEnd::stopped, "stopping", 0);
+        } else {
+            return fail("the bearing store could not be read");
         }
         // the bearing store: the mark written (a run before this one wrote it: written again - the store's test)
         if ((r = step([](DelJob& j, std::string* e) { return del_mark_step(j, true, e); }, &err)) == 3) return finish(SpanEnd::stopped, "stopping", 0);
