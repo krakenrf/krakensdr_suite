@@ -5980,6 +5980,11 @@ const gmSess = (() => { try { return JSON.parse(localStorage.getItem('kraken_map
 // Up here: mapDrawNow / mapLayer / mapLayHtml read them before the section is evaluated
 let offState = null, offRun = null, offTileOkAt = 0, offReady = false;   // offReady: set at the end of the section
 const offSets = new Map(), offCid = {t: null, id: ''};
+// a saved set stored as the base map: how long after the page's start it waits for the receiver's list
+// before it shows the provider's first layer (the list came 0.4 - 0.7 s after the start at load 20 on a
+// PC; a Pi is slower) - meanwhile no tile server is asked (mapLayerKey); offWaitT: the redraw at its end
+const OFF_LIST_WAIT = 5000;
+let offWaitT = 0;
 const offColR = {r: 0, b: 0};   // the top-left column's right / bottom edge over the map (offColMeasure): offDraw keeps names clear of it
 // 🗺 Download a map (vector maps, OFFLINE MAPS): the place or view picked (its outline: offDraw), and
 // the outlines of saved cells areas (set:area:created -> Float64Array of segments; null = asked)
@@ -23704,18 +23709,30 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // the layer shown: the one picked if this provider has it, else its first. 🗺 A saved set picked
   // in Layers (saved:<set id>, OFFLINE MAPS) while the receiver lists it as usable; until its list
-  // arrives (and once the set is gone) the provider's first layer - mapState.layer is kept
+  // arrives that set too (mapLayer: no tiles, no source asked - the page's background and grid), but
+  // only for OFF_LIST_WAIT after the page's start (an older receiver never sends one, a socket that
+  // does not open); then, and once the set is gone, the provider's first layer - mapState.layer is kept
   function mapLayerKey() {
     const ls = mapProv().layers, k = mapState.layer;
     if (typeof k === 'string' && k.startsWith('saved:')) {
+      if (mapListWait()) return k;
       const S = offSets.get(k.slice(6));
       return S && S.L && !(S.L.vec && (vec.lib === 'fail' || vec.lib === 'err')) ? k : Object.keys(ls)[0];   // (🗺 a vector set this browser can't draw: VECTOR BASE MAP)
     }
     return mapHas(ls, k) ? k : Object.keys(ls)[0];
   }
+  // 🗺 the receiver's list of saved sets not here yet, OFF_LIST_WAIT not over (a redraw at its end)
+  function mapListWait() {
+    if (offState) return false;
+    const left = OFF_LIST_WAIT - performance.now();
+    if (left <= 0) return false;
+    if (!offWaitT) offWaitT = setTimeout(() => { if (!offState) { mapUpdateControls(); mapDraw(); } }, left + 50);
+    return true;
+  }
   function mapLayer() {
     const lk = mapLayerKey();
-    if (lk.startsWith('saved:')) return offSets.get(lk.slice(6)).L;   // (🗺 a saved set: only the receiver's tiles)
+    // (🗺 a saved set: only the receiver's tiles; its list not here yet: nothing - no tiles, no credit)
+    if (lk.startsWith('saved:')) { const S = offSets.get(lk.slice(6)); return S ? S.L : {name: '', max: 22, saved: lk.slice(6), wait: true, attr: ''}; }
     const P = mapProv(), L = P.layers[lk];
     if (!P.custom) return L;
     const cu = mapProvCfg.cu;   // the custom layer takes its settings
@@ -26885,8 +26902,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   //  - survived (vecGuardPoll, a timer on the page's thread, polling STATE): once the map has drawn its
   //    view - drawn at least once, nothing loading (vecLoading: a refused, missing or errored tile is
   //    not loading), the page visible - VEC_GUARD_OK later the record goes (n 0). At once when the map
-  //    is removed in order (vecDestroy) and on pagehide; not when hidden (nothing draws then; the timer
-  //    still runs). A page whose thread is frozen never gets there - that is the point;
+  //    is removed in order (vecDestroy) and on pagehide; when the page is hidden or frozen with its view
+  //    drawn (vecHiddenDrawn: a phone locked a few seconds after the map drew); hidden while loading: the
+  //    strike stays. A page whose thread is frozen never gets there - that is the point;
   //  - the trip (vecTrip): ONLY at page load, before the map for the STORED vector layer is made: the
   //    record names that set, n >= VEC_GUARD_STRIKES, t within VEC_GUARD_KEEP -> the layer prev (the
   //    provider's first if it is gone or a vector set) is shown and stored, the notice says why
@@ -26911,9 +26929,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     return {sid: g.sid, n, t, prev: typeof g.prev === 'string' ? g.prev : null};
   }
   function vecStrike(sid) {
-    if (!vec.guardOn) {   // (once per page: the release when the page is left)
+    if (!vec.guardOn) {   // (once per page: the release when the page is left, or hidden after it drew)
       vec.guardOn = true;
       window.addEventListener('pagehide', vecRelease);
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') vecHiddenDrawn(); });
+      document.addEventListener('freeze', vecHiddenDrawn);
     }
     vecRelease();
     const r = vecStrikeRec();
@@ -26938,11 +26958,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     try { return !!m && (vec.inflight > 0 || !m.loaded() || !m.areTilesLoaded()); } catch (e) { return false; }
   }
   // every VEC_GUARD_POLL while the page holds a strike: drawn its view -> VEC_GUARD_OK later, survived
+  // the map has drawn its view since the strike: made, its style ready, rendered, nothing loading
+  function vecDrawn() { return !!vec.map && vec.ready && vec.rend > 0 && !vecLoading(); }
   function vecGuardPoll() {
     if (!vec.strike) { clearInterval(vec.pollT); vec.pollT = 0; return; }
-    if (vec.okT || !vec.map || !vec.ready || !vec.rend || !vec.shown || document.visibilityState !== 'visible' || vecLoading()) return;
+    if (vec.okT || !vec.shown || document.visibilityState !== 'visible' || !vecDrawn()) return;
     vec.okT = setTimeout(vecRelease, VEC_GUARD_OK);
   }
+  // hidden (or frozen) after the view was drawn - a phone locked, another app: survived at once (the OS
+  // may stop the page's timers and later discard it without pagehide); still loading: the strike stays
+  function vecHiddenDrawn() { if (vec.strike && vecDrawn()) vecRelease(); }
   // at page load, before the map for the stored vector set sid is made: true = a trip (the layer of
   // before is put back, mapSave, the notice for a minute or until a layer is picked)
   function vecTrip(sid) {
