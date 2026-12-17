@@ -6,12 +6,6 @@ this folder (index: `README.md` here, or the table in
 follows, the current test numbers and the sources: `plugins/morse/README.md`;
 the earlier rounds' numbers are at the end of this file.
 
-Callsigns in this file are made up. Those the test sets' generators drew
-are shown through a fixed letter substitution (2026-12-18), so a
-misreading keeps its relation to the name (a letter added in front, one
-changed). A remark on a letter's dots and dashes in an older entry was
-written for the drawn letter and may not fit the shown one.
-
 **Morse code / ARDF foxes (`plugins/morse/`, 2026-11-27):**
 - Asked for as "a Morse decoder we can use for ARDF". Facts from the IARU
   Region 1 ARDF Rules Part B 2025 and the USA ARDF Rules 2024 (the PDFs were
@@ -224,7 +218,7 @@ written for the drawn letter and may not fit the shown one.
   word-gap rule below covers a word near a span. A margin of one spectrum
   frame was tried and reverted: a word cut next to a span ends its
   transmission, and the rest of the ID a letter gap later came out as a
-  new, clean word - W4SDF for KW4SDF, D6EFG, TE3FOX: 5 new wrong names in
+  new, clean word - B4LMN for KB4LMN, D6EFG, TE3FOX: 5 new wrong names in
   the first 1,004 runs of the reduced matrix. The h2 scene it was for,
   turns_3_d0_same, names every fox with the replay limit below). The channel's spectrum (view 1, sideband pairs
   around the channel's centre) counts only from where the frame's carrier
@@ -590,7 +584,7 @@ words, the first burst:**
   1.25 s, as before the 30 s stream; what the whole segment would have
   reached is kept (`Transmitter::prov`, 8 at most) and sent when a sighting
   confirms the name, as far as the host still keeps it (`send_prov`, cut by
-  `unsent` - nothing twice). Why: a misread callsign (K1ABCE, U4DTZ, EK1ABC)
+  `unsent` - nothing twice). Why: a misread callsign (K1ABCE, G4MET, EK1ABC)
   took the right transmitter's whole burst under the wrong name: e7 wrong
   108 -> 213 packets in round 1. The rival check: EK1ABC (the tune's last
   note at the ID's pitch joined in front) is read every cycle, as often as
@@ -735,7 +729,7 @@ words, the first burst:**
   the comb memory (8 channels), the remembered centre (17 channels on the
   recording), the mirror sideband rule (21 tracker ups on one fox),
   FM_SIDE_HZ 7 kHz (channels 7.8 / 8.0 kHz out read junk), the J0 clause
-  (a 546 Hz tone read I6TSTUEE for VJ4BRG), the steady gate (above; the
+  (a 546 Hz tone read I6TSTUEE for WQ4XDO), the steady gate (above; the
   recording's carrier split, 0:10 on air for 0:13), the FM Mode on a
   sub-tone carrier keyed by SB ("A2A" for "FM" in `subtone`), the Mode at
   naming (an empty Mode). Deleted, no test caught them: the occupancy mask
@@ -775,7 +769,7 @@ words, the first burst:**
 - *The last transmission's speed decided the next one's* (`prior_`, the
   speed of the last clean word). 20 -> 6 WPM: `long_note` took every 6 WPM
   dash for a steady note (6.5 x the prior dot = 96 ticks = the dash) and
-  ended the transmission at each - "LX" for Q2WX. A slow prior made the
+  ended the transmission at each - "SU" for A2BU. A slow prior made the
   debounce 10 ticks (a fifth of its dot), longer than a 31 WPM dot (9.7
   ticks): 4 / 5 / 6 -> 31 WPM read 67 / 33 / 33 %. `SHORT_END_S` (1 s with a
   prior) and `12 x prior` / `3.5 x prior letter` in `ongoing_gap` ended a
@@ -795,45 +789,45 @@ words, the first burst:**
   `LONG_S`, a gap up to 0.6 s, and a candidate counts a failed check only
   once 8 s of it are kept (`CAND_LONG_S`; the spectrum frames are kept 8 s
   too, the background `frame_bg` still from the last 3.2 s). A call of
-  dash-heavy letters at 3 WPM ("D1R..." - a dash 1.2 s, the gap in a
+  dash-heavy letters at 3 WPM ("M1D..." - a dash 1.2 s, the gap in a
   letter 0.4 s) holds 3 marks at most in any 3 s: "keyed 1442 ... ok 1 d'
   19.7 marks 3", never taken. When the 3 s window holds valid levels with
   fewer than `CAND_MARKS` marks and the pitch's line came and went that
   often in the spectrum frames (`frame_runs`), the last 8 s are judged
   (four dashes at 2.5 WPM: 7.2 s). Not while the tone in use keys: a
   sub-tone product 200 Hz up passed in 8 s and took a 5 WPM ID over
-  halfway ("?UN" for EJ8XF). Only valid levels' marks count for the gate:
+  halfway ("?UN" for CQ8UN). Only valid levels' marks count for the gate:
   the first version counted noise's (41 "marks" at d' 2.3), the long
   window never ran, and its mutant (removing it) changed nothing. Fresh
-  "id" seeds 1 - 6: 3 WPM named 6 of 6 (5 without; D1RMV never read),
+  "id" seeds 1 - 6: 3 WPM named 6 of 6 (5 without; M1DMV never read),
   2.5 WPM read 6, named 5 (3 / 3 without).
 - *Replays that reach the start*: observables kept 10 s (`WIN_TICKS`),
   samples 9 s (`HIST_TICKS`); the levels window stays 6 s (`STAT_TICKS`).
-  A variant switch at 4 WPM replayed only 6 s and read "T5VIC" for L5VIC.
+  A variant switch at 4 WPM replayed only 6 s and read "E5WHV" for S5WHV.
   A replay when an observable turns valid goes back to `END_S` before where
   its keying began (`keying_start`, not into a tune) - not further: 3.6 s
   before, a 15 s tune's notes at the ID's pitch were read into the ID. A
   switch inside a transmission only when the replay reaches its start (or
   the observable in use saw no further back). A tone change looks for the
   tune over all kept frames (`find_tunes`, 8 s; 3 s missed it before a slow
-  ID: "SC6IF" read with the tune's notes). The observable in use stays
+  ID: "SV6HN" read with the tune's notes). The observable in use stays
   valid with one mark fewer (a Z's two dashes alone in the 6 s window cut
-  the second: "DO2CSQ"). The margin `END_S` before the keying start is
+  the second: "MI2VLA"). The margin `END_S` before the keying start is
   not pinned by a test (7 x `UMAX` changed none). No replay starts before
   the end of a tune, nor before the end of a mark that began within a
   spectrum frame of it (P2: a note right after the tune's others, at the
   ID's pitch, is the tune's last note); what came before that start is
   known. The longer replay had read that note into the ID in a falling
-  31..3 sequence - "TL1ZH" at 9 WPM, "EL1ZH" at 5 - where the P1-only build
-  read L1ZH; without "known" a 4 WPM sequence (C9FEJ) named 0 of 6, every
+  31..3 sequence - "TS1TP" at 9 WPM, "ES1TP" at 5 - where the P1-only build
+  read S1TP; without "known" a 4 WPM sequence (V9NCQ) named 0 of 6, every
   first word cut as unseen.
 - *What a replay cannot reach is cut*: the transmission's first word is cut
   when the observable saw less than min(6 dots, `END_S`) before it, judged
   when the word ends (at its own speed - when the replay began it had
-  none). "A4RJ" (KA4RJ's
+  none). "K4DQ" (KK4DQ's
   first K lost behind the kept samples after a tone flip to a sub-tone
   product) was named before. A replay gives no word of a transmission that
-  ended before (`given_until_`: "SXF", "RXF" after EJ8XF).
+  ended before (`given_until_`: "LUN", "DUN" after CQ8UN).
 - *A short ID at 31 WPM on a fresh decoder* (carrier up 2.5 - 4 s, one
   word; named 1 of 6 before, while the same samples after an earlier
   transmission were named 15 of 22): the candidate check (`quiet_gaps`)
@@ -859,7 +853,7 @@ words, the first burst:**
   no first-word cut and a 6-dot one without the `END_S` cap, the tune
   search over 3 s, the old row fields, the long window removed or gated
   on all marks (2.5 / 3 WPM: 4 IDs lost), allowed while the tone keys
-  (EJ8XF pairs: 3 lost, "KJ8XF" published), without its frame gate (the
+  (CQ8UN pairs: 3 lost, "RQ8UN" published), without its frame gate (the
   long window evaluated 42 and 15 times in the kit's timing files, 0
   with it), the replay floor and its "known" start (above). Removed, as
   no test changed without them: the tune search again when the levels
@@ -878,8 +872,8 @@ words, the first burst:**
   sub-tone cells, the envelope and the recordings publish more wrong IDs
   (7 / 10 / 6 / 2 against 5 / 2 / 4 / 0). The losses are mostly at the
   tune / ID boundary: (1) the tune's last note at the ID's own pitch,
-  with the controller's pause after it, read into the ID - "TVV9HWO" for
-  VV9HWO at 10 WPM, "I1ZH" for L1ZH at 4 WPM. Main ended a transmission 1
+  with the controller's pause after it, read into the ID - "TWW9PBI" for
+  WW9PBI at 10 WPM, "H1TP" for S1TP at 4 WPM. Main ended a transmission 1
   s after its last mark when a speed was known from an earlier one (P1
   removes that) and so lost the note on its own; by P2 as written ("a
   note is followed at once by another pitch, a mark by a gap quiet on
@@ -887,15 +881,15 @@ words, the first burst:**
   it follows another pitch at once. Ending a transmission at a mark
   that begins within a frame of a tune's end would do it where no
   replay is involved (only replays do it now); a 2026-12-06 attempt with
-  a margin on the tune's span cut a real first letter (KW4SDF read
-  W4SDF). (2) A smoothing variant chosen with the unit of tune notes
+  a margin on the tune's span cut a real first letter (KB4LMN read
+  B4LMN). (2) A smoothing variant chosen with the unit of tune notes
   read as Morse ("O", "T" at 26 WPM before a 13 WPM ID): its span is too
-  long for the ID's dots - "GZH" for L1ZH. Main's prior (the last ID's
+  long for the ID's dots - "OTP" for S1TP. Main's prior (the last ID's
   speed) kept that variant out. (3) A fresh ID after its tune, read
   whole and right, not named: the replay now reaches the tune (main's
   started after it and never saw one), so the 2026-12-06 rule - a word
   near a tune is cut unless its pitch is known - cuts it (a 20 WPM
-  C6IF: "EDGE word C6IF 4.48..6.95 tune 3.10..4.05 pitch 0"; main: no
+  V6HN: "EDGE word V6HN 4.48..6.95 tune 3.10..4.05 pitch 0"; main: no
   EDGE line, named). A replay that starts past the tune's last note
   (keying_start's floor) knows where the ID begins; letting such a word
   through is the proposal, not tried. Fresh IDs with a weak sub-tone stay at
@@ -931,23 +925,23 @@ words, the first burst:**
   of 30 named, no wrong ID (before the rule: 2 of 20 runs had one, seeds
   1 - 20).
 - *A fresh ID after its tune cut by the edge rule* (the merge's class 1:
-  a 20 WPM C6IF, "EDGE word C6IF 4.48..6.95 tune 3.10..4.05 pitch 0"). The
+  a 20 WPM V6HN, "EDGE word V6HN 4.48..6.95 tune 3.10..4.05 pitch 0"). The
   replay now reaches the tune, and its floor (`keying_start`) already
   starts it after the tune's last note and after a mark touching it: a
   word a word gap from a tune but not touching it has no uncertain edge
   any more. Rule (P2): a word is cut for a tune only when the tune touches
   it (within one spectrum frame); a word with the tune's notes inside it
   is cut as before.
-- *The tune's last note joined in front of the ID* (class 2: "TVV9HWO"
-  for VV9HWO at 10 WPM, "I1ZH" for L1ZH at 4 WPM) and *a unit taken from
-  tune notes* (class 3: "GZH" for L1ZH at 13 WPM). Only replays left that
+- *The tune's last note joined in front of the ID* (class 2: "TWW9PBI"
+  for WW9PBI at 10 WPM, "H1TP" for S1TP at 4 WPM) and *a unit taken from
+  tune notes* (class 3: "OTP" for S1TP at 13 WPM). Only replays left that
   note out; live, it was read into the ID after the controller's pause,
   and its 0.5 s length made the unit a slow sender's, whose long smoothing
   smeared the ID's dots. Rule (P2, live too): a mark that begins within a
   spectrum frame of a tune's end (a tune found at this tone) is the tune's
   last note - no keying until the key has stayed off two spectrum frames
   (128 ms). One frame let a note at the edge of the tone's filter through
-  ("EL1ZH" at 6 WPM: an 884 Hz note 232 Hz under a 1116 Hz tone rose
+  ("ES1TP" at 6 WPM: an 884 Hz note 232 Hz under a 1116 Hz tone rose
   three times in 100 ms; at 5 WPM an 88 ms gap).
 - *A slow ID's tone lost to a weak candidate* (4 WPM: "vs tone 788 d'
   0.0 same 0", a 1873 Hz candidate at d' 5.0 took the tone mid-ID, A1ABC
@@ -1012,7 +1006,7 @@ words, the first burst:**
   "U" in the mixed sequence) and 12 (as without it), the old edge rule
   (the first ID lost at 3 and 4 WPM, rising sequence and slow scenes), the
   tail rule (stray "T", "T K" in the mixed sequence and the playback
-  entry, one ID fewer), its hold at one frame ("EL1ZH" at 5 WPM), the tone
+  entry, one ID fewer), its hold at one frame ("ES1TP" at 5 WPM), the tone
   in use on 3 s only ("A1ABC" at 4 WPM in three sequences, "1ABC" at 5),
   the FM veto on sub-tone carriers (67 Hz / 800 Hz: junk "TINEEENTVIE",
   nothing named; one 254.1 Hz ID lost), B1 (the second fox's row "A2A
@@ -1045,14 +1039,14 @@ words, the first burst:**
     seen on development keys: (a) an "E" read where the carrier drops
     after a 3 - 5 WPM ID - the word ends 50 ms before the carrier detector
     sees the drop, the discriminator the source (`dev|seq|kind=rise|...|s=1`:
-    "WORD I9RHME 5.02..31.60", "CSTATE 2->1 t 31.65"); `piece_of` then
+    "WORD H9DPZE 5.02..31.60", "CSTATE 2->1 t 31.65"); `piece_of` then
     keeps the four right readings after it from naming. (b) A tune note in
     front of a 4 WPM ID after a short pause, with no tune found at the ID's
     pitch in that transmission (`dev|seq|kind=const|sub=real|wpm=4|s=1`:
-    "EO0ISV", no TUNE line between carrier up and the word). (c) A span at
+    "EI0HLW", no TUNE line between carrier up and the word). (c) A span at
     twice the CTCSS (406 Hz, 206.5 Hz CTCSS, view 1, 4.04 - 4.48 s)
     taken for a tune touching a 5 WPM ID's first letter: the tail rule
-    drops the dots after it ("O4IQP" for I4IQP,
+    drops the dots after it ("I4HAJ" for H4HAJ,
     `dev|pairs|...|sub=weak|prev=5|next=8|s=2`). Not fixed: each needs a
     rule of its own and a kit rerun past this round's time.
   - H2 (each group loses <= 1 %, fewer than it gains): lost / gained,
@@ -1096,42 +1090,42 @@ words, the first burst:**
   from frames mixed at the judged frame's centre, cured it too; with (c) in,
   its mutant changed no run of the quick set, no seed of the randomized
   test and no scene, so it went. The comb memory itself stays (C2 below).
-- *(a) A letter added where the carrier drops* ("I9RHME" for I9RHM, 3 WPM,
+- *(a) A letter added where the carrier drops* ("H9DPZE" for H9DPZ, 3 WPM,
   the discriminator the source). Tick by tick: the tone level rose 12 ticks
   before the carrier detector called the drop; `fm_valid` held back only 6
   ticks before it (the click), so a 6-tick mark passed and read as a dot.
   Fix: before the drop of a held carrier (up `HELD_S`) `fm_valid` holds back
   `EDGE_TICKS`, as after carrier-up, looking only as far as the carrier is
   decided (a first version that waited for 24 decided ticks everywhere held
-  back `live_tune`'s newest frames: a tune unseen, "ITI I T Q4BRG" for
-  VJ4BRG). Mutant: "I9RHME" back.
+  back `live_tune`'s newest frames: a tune unseen, "ITI I T A4XDO" for
+  WQ4XDO). Mutant: "H9DPZE" back.
 - *(a') A name sighted once blocking the right one* (`decoder.cpp`
-  `piece_of`): I9RHM is a piece of I9RHME, so each later reading was a cut
+  `piece_of`): H9DPZ is a piece of H9DPZE, so each later reading was a cut
   word, uncounted, and named nothing - four right readings lost. Now a
   piece's sightings count; once they are two or more and outnumber the
   name's, it is read as a callsign and `reconcile` forgets the name one
   letter away (the one sighted more often is the name). Mutant (with the
-  carrier-drop rule off too): I9RHM never named after I9RHME; with it, named
+  carrier-drop rule off too): H9DPZ never named after H9DPZE; with it, named
   from the third transmission on.
-- *(b) A tune note in front of a slow ID* ("EO0ISV" for O0ISV, 4 WPM, a
+- *(b) A tune note in front of a slow ID* ("EI0HLW" for I0HLW, 4 WPM, a
   strong sub-tone). No tune was found in that transmission: the levels
   turned valid 0.7 s into the ID, and `live_tune` judges nothing while they
   are not valid; with no tone change, `find_tunes` (run at a tone change)
   never looked again. T had removed the search at valid levels as caught by
-  no test; it is back, before the replay. Scene: O0ISV named in 6 of 6
-  transmissions (3 read EO0ISV before); mutant: EO0ISV back. A variant that
+  no test; it is back, before the replay. Scene: I0HLW named in 6 of 6
+  transmissions (3 read EI0HLW before); mutant: EI0HLW back. A variant that
   looked only at the frames passed over (keeping the tunes found before)
-  lost the first K of a 3 WPM KA4RJ: not taken.
-- *(c) A comb line taken for a tune* ("O4IQP" for I4IQP: 413 Hz, the 2nd line
+  lost the first K of a 3 WPM KK4DQ: not taken.
+- *(c) A comb line taken for a tune* ("I4HAJ" for H4HAJ: 413 Hz, the 2nd line
   of a weak 206.5 Hz sub-tone, 9 dB over the gaps' median in one gap,
   touching the ID's first letter). The A1 rule judged the comb against the
   gaps; it does not keep a line that varies out. Now `frame_skip` skips, in
   the channel view, every order of the comb (a bin within one bin's width
   of n x the sub-tone): the carrier's own lines are no other note, at any
-  order. Mutant: "O4IQP" back.
+  order. Mutant: "I4HAJ" back.
 - The kit's `--quick` set (dev seeds, 256 runs), round 1's build -> this:
   258 runs, 18 changed: 13 more
-  transmissions named, 2 wrong IDs fewer (C6IFE, VJ4BRGE), 5 packets
+  transmissions named, 2 wrong IDs fewer (V6HNE, WQ4XDOE), 5 packets
   outside their span fewer; 3 runs lost one transmission each (a 254.1 Hz
   sub-tone's tune then a 20 / 5 WPM ID, one random scene with tune notes
   taken for tones) - all three to the tune search at valid levels (its
@@ -1142,11 +1136,11 @@ words, the first burst:**
   (K7QRS 3 of 3, "FM 790 Hz"; before: "D" from the tune, "FM 960 Hz",
   U7QRS).
 - *The regression set's other losses* (dev keys; held-out keys not looked
-  into): the first VB6TB of a PicCon cell at
+  into): the first WX6EX of a PicCon cell at
   50 dBHz is read whole but not named: the first sighting names only when
   clear, and the keying observable's d' was 5.3, under `CALL_DPRIME` 6
-  (main named it); PD7KK's first ID loses its J at the tune's end; TC8JM
-  and K4TIS at a tune deviation of 3 kHz read a transmission in pieces.
+  (main named it); JM7RR's first ID loses its J at the tune's end; EV8QZ
+  and R4EHL at a tune deviation of 3 kHz read a transmission in pieces.
   Not fixed (the tune / ID boundary at 3 kHz deviation).
 - *H4, the packets* (held-out seeds, round 1's build against main): every
   packet the kit counts outside its carrier span or to another ID (632)
@@ -1184,10 +1178,10 @@ words, the first burst:**
   for FM), `f_v_centre10` (seq fall: 4 more packets, none out of span - a change,
   not a loss), `f_m_combmem` (above).
   The first-word cut itself (`t_no_firstword_cut`) changed runs the other
-  way: without it the 3 WPM KA4RJ sequence (seq const, sub-tone real) is
+  way: without it the 3 WPM KK4DQ sequence (seq const, sub-tone real) is
   named in 4 of 4 transmissions instead of 2, the sprint playback gets 28
   packets more, and no run or scene publishes a wrong ID - its own case
-  ("A4RJ", round 1) no longer arises; deleted.
+  ("K4DQ", round 1) no longer arises; deleted.
 
 
 - *Round 2's final run* (8c09bf52, the full kit; held-out seeds, main ->
@@ -1196,12 +1190,12 @@ words, the first burst:**
   3 -> 2), CTCSS cells 0.75 -> 2.39 -> 1.26 (1 -> 7 -> 4), random scenes
   0.65 -> 0.79 -> 0 (1 -> 2 -> 0), regression set 1.28 -> 0.68 -> 0.90 (5
   -> 3 -> 4; two of them main's too, the mixed-emissions playback's
-  PG0CCC). Not at main in the pairs, sequences and CTCSS cells. The
+  JO0VVV). Not at main in the pairs, sequences and CTCSS cells. The
   wrong IDs left (seq, CTCSS, regression set) are all the start of a slow
-  ID after its tune: a tune note read as a first letter (OJ0XFI, ZJ8YYR,
-  TG4AU, OU5NPV, TO9CAN - 3 - 10 WPM, three of five under a 162.2 / 67 Hz
-  sub-tone at 3 WPM) or a first letter changed or lost (T2SDK, Z9WDQ,
-  D2KU). A cure would need the tune's end found when the tune's last note
+  ID after its tune: a tune note read as a first letter (IQ0UNH, TQ8FFD,
+  EO4KG, IG5YJW, EI9VKY - 3 - 10 WPM, three of five under a 162.2 / 67 Hz
+  sub-tone at 3 WPM) or a first letter changed or lost (E2LMR, T9BMA,
+  M2RG). A cure would need the tune's end found when the tune's last note
   is at the ID's pitch and no other note is near it - (b) covers it only
   when the levels turn valid during the ID. Transmissions main named and
   this did not: pairs 43 -> 22, sequences 26 -> 22, CTCSS cells 12 -> 9,
@@ -1221,7 +1215,7 @@ words, the first burst:**
   unchanged run for run (527f5e10). Its held-out half of the kit against
   8c09bf52: 6 runs changed, all CTCSS cells - 2 transmissions fewer named
   (317 -> 315; 31 WPM cells lose a third transmission), one wrong ID more
-  (L3TEN, 254.1 Hz at 800 Hz deviation, 3 WPM), 15 packets more outside
+  (S3ECY, 254.1 Hz at 800 Hz deviation, 3 WPM), 15 packets more outside
   their span, 9 -> 0 packets off the carrier. A trade between two held-out
   costs and a scene's extra carriers, left for the next round to settle
   (cause not looked into: held-out seeds). The two-fox randomized test (`twofoxtest.py`,
@@ -1236,17 +1230,17 @@ words, the first burst:**
 (2026-12-16, round 3):**
 
 - *Causes.* Of round 2's 68 kit runs with a wrong ID (18 foxes), class A
-  (marks added in front of the ID: "TVV9HWO", "TO9CAN") was the tune's last
+  (marks added in front of the ID: "TWW9PBI", "EI9VKY") was the tune's last
   note at the ID's own pitch, keyed with no other note near it: every older
   rule looked for another pitch next to a mark (`live_tune`, gap frames
   only) or a tune's end within a frame (the tail rule), and a note at the
   pitch followed by the ID's pause passed both. Class B (the ID's first
-  marks lost, the rest named as a callsign: "Q4OYS" for Z4OYS, "T2SDK" for
-  M2SDK) was the reverse: a tune span reaching into the ID (the edge rule
+  marks lost, the rest named as a callsign: "A4IFL" for T4IFL, "E2LMR" for
+  Z2LMR) was the reverse: a tune span reaching into the ID (the edge rule
   cutting a word a tune touched, a 3 s noise estimate read low on a new
   burst), or no replay at a tone change from a tune note to the ID's tone
   (`acquire`: the levels at the new tone not valid yet, nothing re-read -
-  Z4OYS at 5 WPM read "VIFL").
+  T4IFL at 5 WPM read "VIFL").
 - *The judge* (`run_frame`, `run_class`, `run_noise` in rx.cpp; one
   function live and in replays, prototyped in numpy first, P2): each
   discriminator frame is quiet, sound at the ID's pitch (its harmonics and
@@ -1275,11 +1269,11 @@ words, the first burst:**
   frame of a tune's end held off; removing it named 2 more transmissions
   on the 68 runs, lost none) and the uncertain word edge (`edge_uncertain`,
   `tunes_any_`, `Word::edge`: no run changed). Kept, each with a mutant
-  that changes runs: the keying_start floor's frame margin (Z9WDQ came back
+  that changes runs: the keying_start floor's frame margin (T9BMA came back
   without it), `find_tunes` at valid levels (+2 / -1), the `acquire`
-  replay at a tone change (Z4OYS at 5 WPM), live_tune's discriminator
+  replay at a tone change (T4IFL at 5 WPM), live_tune's discriminator
   view - deleted in 3cfa5752 and back in 869460a7: where the judge does
-  not run (a weak sub-tone can make the envelope key too), a 31 WPM Z4OYS
+  not run (a weak sub-tone can make the envelope key too), a 31 WPM T4IFL
   read "T" in front without it.
 - *Neighbour's tone on a keyed carrier (live):* in the receiver's own
   playback the mixed-emissions beacon MO flipped between "A2A keyed
@@ -1304,7 +1298,7 @@ words, the first burst:**
   transmissions named 4,587 / 7,881 / 7,963; runs publishing a wrong ID 49
   / 68 / 21; the right ID's packets within its carrier span 153,723 /
   307,791 / 410,955; packets outside a span or to an ID not sent 867 / 946
-  / 529 (two 3 WPM wrong IDs, NJ4BRG and A4RJ, get 200 of the held-out
+  / 529 (two 3 WPM wrong IDs, YQ4XDO and K4DQ, get 200 of the held-out
   quick set's). Held-out per group: README. A per-fox set of 150 foxes
   (foxset.py, a seed nobody tuned on): wrong-ID foxes 4 / 4 / 1,
   transmissions named 35.1 / 85.6 / 90.9 %, no named transmission without
@@ -1429,21 +1423,21 @@ words, the first burst:**
     one are read again from the transmission's first mark; no mark or word
     goes out twice. Mutant: the PicCon row back to "? [----]" + "6UZB" in
     both later transmissions (named 100; with the rule 111).
-  - *A mark long only at the transmission's unit starts one (P1).* GS5HV
-    at 3.4 WPM (the 150-fox set; ZS5HV named): after its tune, tune notes
-    were read as Morse at 25 WPM ("L5R", "E", "I"), and at that unit the
+  - *A mark long only at the transmission's unit starts one (P1).* OL5PW
+    at 3.4 WPM (the 150-fox set; TL5PW named): after its tune, tune notes
+    were read as Morse at 25 WPM ("S5D", "E", "I"), and at that unit the
     O's first two dashes (1.05 s) were steady notes - they ended the
-    transmission and started nothing; its third dash began "ZS5HV". A mark
+    transmission and started nothing; its third dash began "TL5PW". A mark
     of the range (shorter than LONG_S, which no transmission without a
     speed calls steady) that is long only at the transmission's unit now
     ends it and starts the next one at the following tick, read at its own
-    speed. Mutant: ZS5HV back. With it the 2nd transmission reads
-    "QS5HV" (cut, not named): the G's first dashes are chopped by the key
+    speed. Mutant: TL5PW back. With it the 2nd transmission reads
+    "AL5PW" (cut, not named): the O's first dashes are chopped by the key
     in the tune's last second - not traced further.
-  - *A gap is the spectrum's own too (P2, live_tune).* EY8WJR at 3.6 WPM
-    (orchestrator's 300-fox set: named right first, KY8WJR on the 2nd and
-    3rd, confirmed over the right name) and C7TAC at 4.4 WPM (150-fox set:
-    Z7TAC): the ID's first dash, just after the key observable changed
+  - *A gap is the spectrum's own too (P2, live_tune).* CF8BQD at 3.6 WPM
+    (orchestrator's 300-fox set: named right first, RF8BQD on the 2nd and
+    3rd, confirmed over the right name) and V7EKV at 4.4 WPM (150-fox set:
+    T7EKV): the ID's first dash, just after the key observable changed
     (SRC 0/3 -> 1/2 -> 1/1 within 0.3 s), was "off" by the new levels for
     0.6 s; live_tune took its frames for a gap and found "another note" in
     the channel's spectrum - lines at n x tone + 3 x sub-tone (1328, 2234 Hz:
@@ -1451,24 +1445,24 @@ words, the first burst:**
     so the dash went into a tune. In those frames the tone's own line
     stood at 31 dB (its marks' mean 12.5). A frame whose own line is at its
     marks' mean or over is a mark the levels missed: no tune from it.
-    Mutant: KY8WJR and Z7TAC back. (715d34a1 had it at 6 dB under the
+    Mutant: RF8BQD and T7EKV back. (715d34a1 had it at 6 dB under the
     mean: in the 2026-12-04 recording at a 12 kHz VFO a wideband FM tune
     note covers the tone's bins at 23 - 34 dB against a mean of 30.1, a
     tune began half a second late and one note was read as a letter in
     front of the ID - a wrong ID on both block sizes; at the mean that
-    path is clean, EY8WJR and C7TAC stay right.)
+    path is clean, CF8BQD and V7EKV stay right.)
 - *Third pass: where each wrong ID's first mark went* (fd3785a0, then
   final):
-  - C7TAC -> Z7TAC (4.4 WPM): its first marks into a live_tune span from
+  - V7EKV -> T7EKV (4.4 WPM): its first marks into a live_tune span from
     the tone's FM products while the new levels read them off; not cut
     because no frame of the word itself was tune. Cured (own gap).
-  - GS5HV -> ZS5HV (3.4 WPM): the G's first two dashes ended the
+  - OL5PW -> TL5PW (3.4 WPM): the O's first two dashes ended the
     transmission as steady notes at a tune-learnt unit. Cured (a mark
     long only at the unit). To flag it cut, the stream would have had to
     know its transmission's unit came from notes the judge had not
     called tune.
-  - EY8WJR -> KY8WJR (3.6 WPM, 2nd / 3rd transmission): as C7TAC. Cured.
-  - CC0TC -> C0TC (16.7 WPM, 2nd / 3rd): the word split at the C -> C
+  - CF8BQD -> RF8BQD (3.6 WPM, 2nd / 3rd transmission): as V7EKV. Cured.
+  - CV0EV -> V0EV (16.7 WPM, 2nd / 3rd): the word split at the C -> V
     letter gap by a live_tune frame in the channel's spectrum: a pair at
     +-531 Hz, 10 dB over its frames' median, in a true gap (the tone's
     own line 22 dB under its mean). The sub-tone is 85.4 Hz at 665 Hz
@@ -1476,18 +1470,18 @@ words, the first burst:**
     away, so frame_skip passes it; not proven to be the comb. Not cured;
     to flag the word cut the naming would have had to know the split came
     from a single tune detection between two letters at the ID's speed.
-  - XB8H -> TB8H (5.3 WPM): three transmissions, three readings (TB8H;
-    EXB8H - a tune note in front; X + B8H - split). Not cured.
-  - TP7RX -> TG7RX (6 WPM, first transmission; right on the 2nd and 3rd):
-    the P's first dot lost (". ---" for ". .---") in the word after "TT"
+  - XX8P -> TX8P (5.3 WPM): three transmissions, three readings (TX8P;
+    EXX8P - a tune note in front; X + X8P - split). Not cured.
+  - EJ7DU -> EO7DU (6 WPM, first transmission; right on the 2nd and 3rd):
+    the J's first dot lost (". ---" for ". .---") in the word after "TT"
     and "E" read from the tune; not traced further, still on the final
     build (named right on the 2nd and 3rd, the wrong name forgotten).
-  - J4WGF -> EJ4WGF (3.6 WPM, class A: a tune note read in front, twice):
+  - Q4BON -> EQ4BON (3.6 WPM, class A: a tune note read in front, twice):
     not traced; still on the final build.
-  - FA7GG (regression, C/N0 50): the tone locks late (740 / 680 / 900 ->
+  - NK7OO (regression, C/N0 50): the tone locks late (740 / 680 / 900 ->
     1000 Hz), the ID's first marks read while the tone is a tune note's.
     Not cured.
-  - TT6ZFT (regression, C/N0 50): "ET6ZFT" - the tune's last weak note
+  - TE6TNE (regression, C/N0 50): "EE6TNE" - the tune's last weak note
     read as an E in front in the first transmission. Gone on 715d34a1
     (own gap at 6 dB under the mean), back on the final build (at the
     mean): the note's frames have the tone's line between the two.
@@ -1497,7 +1491,7 @@ words, the first burst:**
 - *Third pass, measured* (fd3785a0 -> c5d6b4c7; the machine at a load of
   50 - 70 on 16 cores through it, one decoder at a time while the
   orchestrator's full kit ran - the full kit did not fit the time box):
-  - The 150-fox set: wrong-ID foxes 2 -> 0 (C7TAC, GS5HV gone),
+  - The 150-fox set: wrong-ID foxes 2 -> 0 (V7EKV, OL5PW gone),
     transmissions named 92.9 -> 93.3 %, foxes never named 0, all three
     named 125 -> 126, packets to an ID not sent or outside a span 142 ->
     0, named transmissions with no packet 0; at <= 6 WPM 91.9 -> 93.3 %, at
@@ -1508,11 +1502,11 @@ words, the first burst:**
     sent 200 -> 200; against fd3785a0 two transmissions gained, none
     lost; Y5 16 of 16 (both seed sets); Y6 371 of 371.
   - The 33 regression rows that differ between round 2 and fd3785a0:
-    named 77 -> 81 (none lost), wrong-ID runs 3 -> 3 (FA7GG, TT6ZFT, EA1ABC;
-    TT6ZFT forgotten by the end), packets outside a span or to an ID not sent 38 ->
+    named 77 -> 81 (none lost), wrong-ID runs 3 -> 3 (NK7OO, TE6TNE, EA1ABC;
+    TE6TNE forgotten by the end), packets outside a span or to an ID not sent 38 ->
     38. The orchestrator's five wrong-ID foxes of fd3785a0 and the
-    150-fox set's two: EY8WJR, C7TAC and GS5HV right (no wrong name),
-    CC0TC, XB8H, TP7RX and J4WGF as before.
+    150-fox set's two: CF8BQD, V7EKV and OL5PW right (no wrong name),
+    CV0EV, XX8P, EJ7DU and Q4BON as before.
   - mycheck: every scene as on fd3785a0 - both real recordings named on
     every path (FM, their speeds, no side text), every sequence scene 8 of
     8 except mix_real: 6 of 8 (its 5 and 6 WPM transmissions, as on
@@ -1521,14 +1515,14 @@ words, the first burst:**
     MO "A2A keyed carrier 1020 Hz" in both runs; K1ABC's first sighting 18
     packets in both runs (fd3785a0: 6); K7QRS's three IDs (20 / 6 / 3 WPM)
     in both runs, 243 packets each (fd3785a0: 231, and 121 with the 3 WPM
-    one missed). The mixed-emissions entry lists a talker "PG0CCC" (26
+    one missed). The mixed-emissions entry lists a talker "JO0VVV" (26
     packets, the beacon's bearing) as on fd3785a0 and 869460a7: the
     playback's 30 s loop splices the beacon's "JO0" to its "VVV".
   - ASan / UBSan on the 43 runs: nothing (0 bytes). Block size (KRAKEN_FILE_BLOCK
     1 / 4093 / random:7) on 12 runs: names and wrong IDs identical,
     packets 1,125 - 1,142. Mutants on the final build: own gap off -
-    EY8WJR named 100 with KY8WJR, C7TAC 011 with Z7TAC; the new-transmission
-    rule off - ZS5HV; the re-read off - the PicCon row 100 (on: 111).
+    CF8BQD named 100 with RF8BQD, V7EKV 011 with T7EKV; the new-transmission
+    rule off - TL5PW; the re-read off - the PicCon row 100 (on: 111).
 - *Not met (final).* (1) mix_real's 5 and 6 WPM transmissions (round 2
   names them). 5 WPM: the levels turn valid after the tone moved off a
   tune note (1873 -> 788 Hz at 14.88 s) and the replay's first mark is
@@ -1543,15 +1537,15 @@ words, the first burst:**
   regression group (424 runs) and the full kit were not run on the final
   code in this pass; the regression rows that differ between round 2 and
   fd3785a0 were (the kit's held-out half followed: the final check below).
-  (3) Wrong IDs left in the traced sets: CC0TC, XB8H, TP7RX, J4WGF,
-  FA7GG, TT6ZFT, EA1ABC (above). A right name confirmed on the first transmission can
+  (3) Wrong IDs left in the traced sets: CV0EV, XX8P, EJ7DU, Q4BON,
+  NK7OO, TE6TNE, EA1ABC (above). A right name confirmed on the first transmission can
   still be replaced by a reading that differs from it only at the word's
-  start right after a tune (CC0TC -> C0TC twice): the naming would have to
+  start right after a tune (CV0EV -> V0EV twice): the naming would have to
   know which reading saw its start whole - here, that the later reading's
   first word began a letter gap after the transmission a single tune
   detection ended, i.e. it continues that transmission and is cut. Not
   done: the same test would flag an ID that starts within a word gap of
-  junk read from a tune (GS5HV's), and it was not measured. (4) mix_real
+  junk read from a tune (OL5PW's), and it was not measured. (4) mix_real
   aside, Y1 - Y4 and H1 / H3 / H4 fail against round 2 on the quick kit as
   on fd3785a0 (H3: the load).
 - *The final check* (the orchestrator's own runs on c5d6b4c7, 2026-12-17,
@@ -1603,9 +1597,9 @@ words, the first burst:**
 - Why: every wrong ID left after round 3 on the FM foxes was the ID's
   START. The stream's levels turn valid ~3 marks into the ID and the start
   is replayed with what it knew then, so a tune's last note at the ID's
-  pitch joins the word (EJ4WGF, ZY5XMF, TZ7DKR), its first mark is lost
-  (C0TC, U0PG, TB8H) or read as another (3V9BB, DY0YJO, TG7RX, TD0QKB,
-  ZD6ZTR). An offline prototype (job e4d82b8e, `proto/secondlook.py`)
+  pitch joins the word (EQ4BON, TF5UZN, ET7MRD), its first mark is lost
+  (V0EV, G0JO, TX8P) or read as another (3V9BB, MF0FQI, EO7DU, EM0ARX,
+  TM6TED). An offline prototype (job e4d82b8e, `proto/secondlook.py`)
   decided a whole word's start again with the word's own values frozen and
   cured 17 of the 19 known cases with no harm on 250 controls; this is its
   port (`secondlook.cpp` / `.hpp`), with the review's corrections below.
@@ -1620,7 +1614,7 @@ words, the first burst:**
   and its words were looked at: its discriminator lines lie 300 Hz and more
   from its tone, at d' 2.5 - 3.4 (noise); FM IDs give 10 - 31, and the tone
   relation alone kept out FM foxes whose stream tone on the sideband
-  observable was 43 - 450 Hz off (H7HAN, KC0UK: a transmission each). Keyed
+  observable was 43 - 450 Hz off (P7PKY, RV0GR: a transmission each). Keyed
   carriers (A1A) and AM tones (A2A) get no new reading - unless the
   discriminator keys the AM tone too (an A2A transmitter with incidental FM,
   the reviewer's `fmamifm`: d' 5.6 - 6.1; the receiver labels that carrier
@@ -1635,7 +1629,7 @@ words, the first burst:**
     tone range (ONE transform over the word's span, its last 2^17 samples
     (8.2 s) at most - a keyed oscillator adds up coherently over all its
     marks, a tune's 0.4 s note does not; in Welch segments a note became the
-    clearest candidate and EJ4WGF stayed), the one whose levels are clearest
+    clearest candidate and EQ4BON stayed), the one whose levels are clearest
     over that part (d', the plugin's `levels_of`). The variant: the
     clearest whose smoothing is under half a dot. Threshold: the levels'
     middle.
@@ -1678,7 +1672,7 @@ words, the first burst:**
     longer than 3 ticks at times: R3MVZ, 16 WPM, keyed 0.05 s after
     carrier-up, C/N0 44, read N3MVZ from a right R3MVZ with 4 clean ticks
     counted), and with no reference the test is not made (the stream's
-    reading stands: T6ZFT, a 5 Hz deviation fox, keeps its cure). For a
+    reading stands: E6TNE, a 5 Hz deviation fox, keeps its cure). For a
     mark the walk would add: no reference is cannot tell; quiet needs room
     too - the threshold (reference + 3 dB) at least 8 dB
     (`SL_QUIET_ROOM_DB`) under the word's own marks in that band, so that a
@@ -1740,9 +1734,9 @@ words, the first burst:**
     provisional - had its third transmission's second ID 50 -> 35 packets
     once the look restored the letter, and a 31 WPM fox 19 -> 9.
 - Faults found and their rules:
-  - AC6CZB at 3.4 WPM read "XZB" -> "QC6CZB": the walk ran out of history
+  - KV6VTX at 3.4 WPM read "UTX" -> "AV6VTX": the walk ran out of history
     - no reading unless the start was seen.
-  - X0NF, 5 WPM, id, tune, id: "TNFT" -> "X0NFT": the new reading's last
+  - U0YN, 5 WPM, id, tune, id: "TYNT" -> "U0YNT": the new reading's last
     mark was the tune's (18 Hz off) - every mark is tested, the last too.
   - K1ABC (FM, keyed 0 - 0.02 s after carrier-up, 4 / 10 / 20 WPM): the
     K's first dash, cut by the carrier gate to a dot, read "A1ABC" and was
@@ -1768,27 +1762,27 @@ words, the first burst:**
     touch": leads 0 - 0.2 s at 4 - 25 WPM; only a lead of 5 dots or more
     escapes). There the look can only confirm the stream's reading, never
     cure it.
-  - HP1L (3.8 WPM, id, tune, id): a mark at the ID's pitch (+0.8 Hz) 4.9
-    dots before the second ID read "EHP1L" (218 -> 75 packets) - the
+  - PJ1S (3.8 WPM, id, tune, id): a mark at the ID's pitch (+0.8 Hz) 4.9
+    dots before the second ID read "EPJ1S" (218 -> 75 packets) - the
     prototype's gap fit, removed in the first build because the fox sets
     did not catch it, is back.
-  - UY4K (kit, subtone tune3, 3 WPM, tune, id): the tune's second note at
+  - GF4R (kit, subtone tune3, 3 WPM, tune, id): the tune's second note at
     the ID's pitch, a dot long, then the tune's last two notes and a pause
-    of a letter gap: read "EUY4K" in all three transmissions (named 111 ->
+    of a letter gap: read "EGF4R" in all three transmissions (named 111 ->
     000; the prototype does the same in 2 of 3) - the quiet test. The
     stream read it right because it knows the tune.
   - All read as c5d6b4c7 reads them.
 - Cut words stay cut: a first build cleared a word's cut when the look saw
   its start and end (sets 1 + 3: 1,692 -> 1,699 transmissions named). The
-  case that seemed to speak against it - EQ6NB read "EQ6NBT" in every
+  case that seemed to speak against it - CA6YX read "CA6YXT" in every
   transmission, the T the tune's first note after the ID - was the 10 ms
   grid's (below), not the clearance's; the review decided against
   clearing all the same (a cut word's end may be lost) and the code does
   not clear it.
 - A fragment already given: the stream sometimes gives the ID's first
-  letter as a word of its own ("C" 3.7 s before "C0TC": a gap it cut as a
+  letter as a word of its own ("C" 3.7 s before "V0EV": a gap it cut as a
   word gap). That word stays as given (one letter, it names nothing); the
-  look re-reads "C0TC" as "CC0TC" from the "C"'s first mark, and the
+  look re-reads "V0EV" as "CV0EV" from the "C"'s first mark, and the
   provisional name's packets start there.
 - One transmission, one sighting (`decoder.cpp` `read_again`): a callsign
   word adds to the transmission's count (2 confirm) and to the name's
@@ -1815,9 +1809,9 @@ words, the first burst:**
   runner 10 ms blocks by default; the kit random ones (`KRAKEN_FILE_BLOCK
   =random:SEED`). A first build ran the receiver on a fixed 10 ms grid of
   its own: that is close to live, not equal to it, and it moved readings
-  the look had nothing to do with - EQ6NB "EQ6NBT" in all three
-  transmissions, YC4DP 79 -> 10 and Z9RAL 31 -> 13 packets in a burst, and
-  in set 3 MX0RV, FS3W and SS7GIL each lost a transmission; c5d6b4c7 at
+  the look had nothing to do with - CA6YX "CA6YXT" in all three
+  transmissions, FV4MJ 79 -> 10 and T9DKS 31 -> 13 packets in a burst, and
+  in set 3 ZU0DW, NL3B and LL7OHS each lost a transmission; c5d6b4c7 at
   `KRAKEN_FILE_BLOCK=320` (10 ms) does the same in every one of them. The
   coordinator's own check (c5d6b4c7 at 10 ms against the kit's random
   blocks, seven kit runs): four env scenes get 21 - 55 packets more than
@@ -1871,18 +1865,18 @@ words, the first burst:**
     none lost, no burst with fewer packets; 1,917 right readings, none
     changed; 75 other words changed, 72 of them to the sent ID (three
     fragments: TAM -> MAM, TNT -> TTT, ATTT -> TTT). Against 7da2d6b0
-    (1,699): 10 lost, 3 gained - 7 by cut words left cut (E0KCI; B9UB twice,
-    E8JDW, II4L, QV3TT twice), 2 by the carrier-touch rule (XU6CI and UD1TD
+    (1,699): 10 lost, 3 gained - 7 by cut words left cut (C0RVH; X9GX twice,
+    C8QMB, HH4S, AW3EE twice), 2 by the carrier-touch rule (UG6VH and GM1EM
     keyed at carrier-up, their first mark a dot at the rise: 7da2d6b0
     re-read them right, the rule cannot tell a cut dash from a dot), 1 by
-    the partition (G1HW, named by 7da2d6b0's 10 ms grid and by c5d6b4c7 at
-    10 ms blocks, not at the kit's random blocks); gained: MX0RV, FS3W,
-    SS7GIL, the grid's losses.
+    the partition (O1PB, named by 7da2d6b0's 10 ms grid and by c5d6b4c7 at
+    10 ms blocks, not at the kit's random blocks); gained: ZU0DW, NL3B,
+    LL7OHS, the grid's losses.
   - The 150 foxes: no wrong ID (as the floor), named 420 -> 423, none lost,
     no burst with fewer packets; 471 right readings, none changed.
-  - The four foxes of set 4: EQ6NB, YC4DP, Z9RAL, HP1L named and their
-    packets as c5d6b4c7's, burst for burst (the first build read EQ6NBT in
-    all three transmissions and cut YC4DP 79 -> 10, Z9RAL 31 -> 13 and HP1L
+  - The four foxes of set 4: CA6YX, FV4MJ, T9DKS, PJ1S named and their
+    packets as c5d6b4c7's, burst for burst (the first build read CA6YXT in
+    all three transmissions and cut FV4MJ 79 -> 10, T9DKS 31 -> 13 and PJ1S
     218 -> 75 packets in a burst).
   - The kit's dev seeds (quick: 258 runs): wrong IDs pairs 1 -> 0, seq 1 ->
     0, regress 1 -> 1 (a 25 WPM fox the look does not reach); none lost, 4
@@ -1894,14 +1888,14 @@ words, the first burst:**
     reached); none lost, 24 gained; 2,416 right readings, none changed; one
     burst with fewer packets (below, Open).
   - The 19 known wrong-ID runs (`proto/cases.tsv`): the wrong ID gone in 17,
-    none worse; left: M6WNR read M6UNR (a mark in the word's body, which the
-    look does not decide again) and KA7LX read FA7GG (its body differs from
+    none worse; left: Z6BYD read Z6GYD (a mark in the word's body, which the
+    look does not decide again) and RK7SU read NK7OO (its body differs from
     the new reading's: no reading taken).
   - Scenes of this pass (each fails on 7da2d6b0 and passes now): K1ABC keyed
     0 - 0.1 s after carrier-up at 4 / 10 / 20 WPM (18 files; names as
     c5d6b4c7 in every one - 7da2d6b0 published A1ABC in 9); the reviewer's
     FM fox then A2A fox (the A2A words: 10 "not FM", 2 no history - 7da2d6b0
-    looked at all 12); the four set-4 foxes; the UY4K kit case; 24 tune
+    looked at all 12); the four set-4 foxes; the GF4R kit case; 24 tune
     scenes of my own (`w4/b/tune7`: 3 - 5 WPM, a tune note at the ID's pitch
     second or last, carrier lead 0.12 or 1.5 s, tune before the ID or
     between two: names as c5d6b4c7 or more; 7da2d6b0 loses names in 11 and
@@ -1910,24 +1904,24 @@ words, the first burst:**
   - Mutants (one rule removed or moved, one build each): no touch rule - the
     lead scan's A1ABC back (9 files); no quiet test - 7 of the 24 tune
     scenes lose names, one reads 2D5WA; on the kit's 619 dev runs (subtone,
-    seq, env, regress in full) it changes 2 right readings (Y3OTT -> IEE,
-    SE2FK -> ONR), loses a transmission and cuts a burst 27 -> 10 packets
+    seq, env, regress in full) it changes 2 right readings (F3IEE -> IEE,
+    LC2NR -> ONR), loses a transmission and cuts a burst 27 -> 10 packets
     (on the tune scenes the test before the mark alone gives the full test's
     results, the gap after it alone the mutant's: the gap test is caught by
     nothing yet, kept because the invariant asks for both sides); no gap fit
-    - HP1L 218 -> 75 packets; the FM test's tone relation alone (d' ignored)
-    - H7HAN and KC0UK lose a transmission each; no FM test - the A2A words
+    - PJ1S 218 -> 75 packets; the FM test's tone relation alone (d' ignored)
+    - P7PKY and RV0GR lose a transmission each; no FM test - the A2A words
     reach the walk; the cost cap's pitch spectrum over the whole word
-    (`SL_LINES_N` 2^20) - SS7GIL (set 3) re-read "ETLL7OHS" (not published),
+    (`SL_LINES_N` 2^20) - LL7OHS (set 3) re-read "ETLL7OHS" (not published),
     nothing else on sets 1 + 3 or the 33 runs; no `read_again` in the cut
     branch - with the cut copies, 12 of the 33 runs get more packets and one
     a transmission more (a transmission's ID confirming itself).
   - The prototype's steps removed in 7da2d6b0, each put back on the final
-    code: the debounce breaks a right reading (a tune scene's MA2DC re-read
-    RA2DC - a name lost): stays out; the mark-level test changes no word of
+    code: the debounce breaks a right reading (a tune scene's ZK2MV re-read
+    DK2MV - a name lost): stays out; the mark-level test changes no word of
     the kit's 619 dev runs: stays out; the "unsure" stop: changes no word of
     the kit's 619 dev runs or of the tune scenes: stays out; the gap fit:
-    back (HP1L above).
+    back (PJ1S above).
   - Block size (`KRAKEN_FILE_BLOCK` 1 / 4093 / random:7, the 33 runs): at
     every size the look names what it names at the kit's random blocks or
     within one transmission (85 - 87; 2 wrong, the two of the 19 cases),
@@ -1939,10 +1933,10 @@ words, the first burst:**
     first sighting 18 packets, W2XYZ 107, K7QRS 3 "on the air" events.
   - mycheck: as 7da2d6b0's but mix_real 7 of 8 (7da2d6b0 8, c5d6b4c7 6: its
     5 WPM event)
-  - ASan / UBSan: the 8 sanitizer runs of the first pass, the UY4K case, 6
+  - ASan / UBSan: the 8 sanitizer runs of the first pass, the GF4R case, 6
     tune scenes, the lead / reviewer / 40 s scenes and `MORSE_SLDUP=cut`
     (a6e3573e's look; the plan cache's build on the 40 s word, the
-    reviewer's scene, two lead scenes and UY4K): nothing.
+    reviewer's scene, two lead scenes and GF4R): nothing.
   - Cost: the look runs in the decoder's thread; its CPU time (thread clock,
     `MORSE_FDEBUG`) with the machine's load at 20 - 30 from other jobs (no
     idle machine and no `perf` here): a 40 s word (3 WPM, Q0QJYQ) 67 ms
@@ -1964,12 +1958,12 @@ words, the first burst:**
     before a tone is known, and the outcomes would change. (The third pass's
     same measure, a loaded machine: 0.98 and 1.08.)
   - Open: one burst of the kit's dev runs with fewer packets (19 -> 9, a 31
-    WPM fox on three channels in turn: the look re-reads "PPS" as XV1PPS on
+    WPM fox on three channels in turn: the look re-reads "JJL" as UW1JJL on
     the first, so the third transmission's word confirms a name heard before
     and its packets follow the carrier segment, which a step began 2.4 s
     into the ID, where c5d6b4c7's first sighting took the provisional path
-    from the word's first mark - decoder.cpp's, not the look's); M6WNR /
-    KA7LX still wrong in the 19 cases; the receiver's own block dependence.
+    from the word's first mark - decoder.cpp's, not the look's); Z6BYD /
+    RK7SU still wrong in the 19 cases; the receiver's own block dependence.
 - Third pass (2026-12-18; item A of the review: no evidence is not
   evidence against; measured against c5d6b4c7 on 1f725443 - sets 1 and 3
   at the kit's blocks and the 33 runs also on 41fabf91, run for run the
@@ -2014,10 +2008,10 @@ words, the first burst:**
     caught by none of these files.
   - Sets 1 + 3 at the kit's blocks: wrong-ID foxes 13 -> 0; named 1,645 ->
     1,690 (c375f250 1,692): none lost against c5d6b4c7, no burst with fewer
-    packets; 1,917 right readings, none changed. Against c375f250: DZ5GEL
-    tx2 (3.4 WPM: a 1-tick run 2 dots before the D - now "cannot tell", was
-    "not own", start seen, a cure) and ZY8Q tx3 (17 WPM: the half dot
-    before the Z holds 1 clean tick, a mark ending 0.5 dots before it -
+    packets; 1,917 right readings, none changed. Against c375f250: MT5OCS
+    tx2 (3.4 WPM: a 1-tick run 2 dots before the M - now "cannot tell", was
+    "not own", start seen, a cure) and TF8A tx3 (17 WPM: the half dot
+    before the T holds 1 clean tick, a mark ending 0.5 dots before it -
     "cannot tell"; c375f250 measured the half dot with its unclean ticks). Both are cures of
     c375f250 the floor does not have, not harms.
   - At the file runner's default 10 ms blocks, against c5d6b4c7 at 10 ms:
@@ -2027,8 +2021,8 @@ words, the first burst:**
     unchanged (sets 1 + 3: 1,643 -> 1,688 at 10 ms, 1,645 -> 1,690 at the
     kit's blocks).
   - The 150 foxes: 0 wrong, named 420 -> 423, none lost, 471 right readings
-    unchanged. The 19 cases: 17 cured, none worse (M6WNR, KA7LX left). The
-    set-4 four, the UY4K kit case, the 24 tune scenes (none fewer, 2 more,
+    unchanged. The 19 cases: 17 cured, none worse (Z6BYD, RK7SU left). The
+    set-4 four, the GF4R kit case, the 24 tune scenes (none fewer, 2 more,
     0 wrong) and the reviewer's seven scenes (`fmam`, `brk`, `lead`,
     `lead10`, `fox4`, `slow`, `fmamifm`): names as c5d6b4c7's or more.
   - Quick kit, dev seeds: H1, H2, H3 (least of 3: 1.02, 0.88), H4, Y5 pass;
@@ -2052,7 +2046,7 @@ words, the first burst:**
     one broke it at 1f725443 (R3MVZ above, fixed in 41fabf91; at 41fabf91
     none of 3,576); in the block test's
     1,310 looks, the 21 with a loud stretch are all of words read wrong
-    (EMA2DC, EJ4WGF, L3TEN, TO3TEN, ETEUIT).
+    (EZK2MV, EQ4BON, S3ECY, EI3ECY, ETEUIT).
   - `MORSE_NOSECOND=1`: set 1 equal to c5d6b4c7 run for run. `MORSE_SLDUP=1`
     / `=cut` on the 33 runs: equal to the run without them. ASan / UBSan
     (`lead10` at blocks of 1, 320 and 65536, `fox4` at random:7 and 1,
@@ -2118,7 +2112,7 @@ words, the first burst:**
     unchanged (H3 under load from other runs, not back to back: 0.76,
     0.77).
   - The 19 cases: 17 cured, none named less. The set-4 four, the
-    kit's UY4K case (named 3 times), the 24 tune scenes (none fewer, 2
+    kit's GF4R case (named 3 times), the 24 tune scenes (none fewer, 2
     more, 0 wrong) and the reviewer's seven earlier scenes: as before.
     `MORSE_NOSECOND=1`: set 1 equal to c5d6b4c7 run for run.
     `MORSE_SLDUP=1` / `=cut` on the 33 runs: equal to the run without
@@ -2199,7 +2193,7 @@ generator). An ID after its tune is named from the second burst on in
 named before - 4 - 8 % of them (the recordings 2 of 16), gains
 outnumbering them in every group: mostly an ID right after its tune with
 a letter in front or its first letter changed - the tune's last note, at
-the ID's own pitch, read into the ID ("TVV9HWO" for VV9HWO at 10 WPM) -,
+the ID's own pitch, read into the ID ("TWW9PBI" for WW9PBI at 10 WPM) -,
 and a variant chosen with a speed taken from tune notes that smears a 13
 WPM ID's dots ("OTP"). Some were named wrong: the new wrong IDs are one
 letter off, most often in front. The CTCSS cases (a sub-tone's product
@@ -2279,7 +2273,7 @@ fox on its sub-tone, 0 or 300 Hz away (+0.4 dB of level, no step); the
 other 15 (5 a scene, 40 / 100 / 2000 Hz away) come before the mix step
 is seen. e6's 2 are at a 0.2 s overlap. e7's wrong names are single
 garbled readings with no right one on the carrier to set them right
-(SL1XX for DL1XX, EK1ABC, L1ER, ...): naming only after two sightings
+(SL1XX for DL1XX, EK1ABC, S1CD, ...): naming only after two sightings
 would remove most (3 of 160 left, measured on an earlier build) but name
 180 instead of 232 bursts of 480 and never a repeater that IDs once - not
 built. e1's 4 misses are the second burst of each 162.2 Hz scene: the

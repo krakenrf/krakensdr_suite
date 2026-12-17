@@ -503,8 +503,8 @@ private:
         for (const auto& [id, x] : txs_)
             if (!cut && x.fox < 0 && id != w.text && !ardf_code(w.text) && piece_of(w.code, id)) cut = true, whole_of = id;
         // ... unless the piece is sighted more often than that name: the name
-        // was the misreading (a letter added - "I9RHME" named once from a
-        // mark at the carrier's drop, then I9RHM read four times and never
+        // was the misreading (a letter added - "H9DPZE" named once from a
+        // mark at the carrier's drop, then H9DPZ read four times and never
         // named). Its sightings count while it is a piece; once they outnumber
         // the name's (twice at least), it is read as a callsign, and the name
         // one letter away is forgotten (reconcile: the one sighted more often)

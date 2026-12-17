@@ -176,7 +176,7 @@ constexpr double SL_LETTER_CUT = 2.0;
 // fits 1 dot +-0.6 or 3 dots +-1.5 - the stream's own fit tolerances
 // (decode_run): marks +-5 % and jitter, the detector's edges. A gap of 4.5 -
 // 5 dots is no gap of a letter or between letters (3.8 WPM id, tune, id: a
-// mark at the ID's pitch 4.9 dots before the second ID read "EHP1L")
+// mark at the ID's pitch 4.9 dots before the second ID read "EPJ1S")
 constexpr double SL_DOT_TOL = 0.5, SL_DASH_TOL = 1.2, SL_INTRA_TOL = 0.6, SL_CHAR_TOL = 1.5;
 // how far back the look may reach, dots (a word gap stops it first; more
 // than 3 letters of the heaviest kind)
@@ -207,7 +207,7 @@ constexpr int SL_PITCH_CANDS = 3;
 // for them; a keyed oscillator over 8 s still outweighs a tune's 0.4 s note).
 // The look's worst cost: a 40 s word took 110 ms and 28 MB with the whole span
 // in one transform (with the cap and the other cost work: 18 ms, least of 5,
-// machine loaded). Without the cap set 3's SS7GIL was re-read "ETLL7OHS".
+// machine loaded). Without the cap set 3's LL7OHS was re-read "ETLL7OHS".
 constexpr int SL_LINES_N = 1 << 17;
 // a word read on the AM tone / sideband observable is an FM transmitter's
 // when the discriminator's pitch is its tone or half of it within
@@ -215,7 +215,7 @@ constexpr int SL_LINES_N = 1 << 17;
 // lines: >= 300 Hz), or when the discriminator keys it: its clearest line's
 // d' at least SL_FM_DPRIME (an A2A fox's lines: 2.5 - 3.4, noise; FM foxes
 // read on the sideband observable with its tone 43 - 450 Hz from the pitch or
-// its double: H7HAN, KC0UK, ON8JK - an FM ID through the discriminator: 10)
+// its double: P7PKY, RV0GR, IY8QR - an FM ID through the discriminator: 10)
 constexpr double SL_FM_TONE_HZ = 10.0, SL_FM_DPRIME = 5.0;
 constexpr double SL_PITCH_SEP_HZ = 300;
 // A note is preceded or followed at once by sound at another pitch; a mark of
@@ -226,7 +226,7 @@ constexpr double SL_PITCH_SEP_HZ = 300;
 // (dB) of the word's own gaps and marks in that band. Edges: SL_QUIET_GUARD_U
 // dots (2 ticks at least) off each mark; the stretch before: SL_QUIET_BEFORE_U
 // dots. (3 WPM, tune, id: the tune's last note at the ID's pitch, a dot long,
-// then a pause of a letter gap - "UY4K" read "EUY4K")
+// then a pause of a letter gap - "GF4R" read "EGF4R")
 constexpr double SL_AUD_LO = 300, SL_AUD_HI = 3000;
 constexpr double SL_QUIET_GUARD_U = 0.25, SL_QUIET_BEFORE_U = 0.5;
 // the word's marks must stand this far over its gaps in that band, dB (else
@@ -371,7 +371,7 @@ double sl_pitch_of(const float* x, int n, double lo, double hi) {
 // range, strongest first: ONE transform over the whole span (a keyed
 // oscillator adds up coherently over all its marks, a tune's 0.4 s note does
 // not - in Hann segments of 2 s, power-averaged, a note became a candidate
-// keyed clearer than the ID, "EJ4WGF" stayed). At most SL_LINES_N points (the
+// keyed clearer than the ID, "EQ4BON" stayed). At most SL_LINES_N points (the
 // caller's): its buffers, for this call only, 1.5 MB
 std::vector<double> sl_lines(const float* x, int n) {
     std::vector<double> out;
@@ -844,8 +844,8 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     // carrier's rise: +1. No level for the word (its marks not
     // SL_QUIET_MIN_DB over its gaps in that band, or too few gaps): the test
     // is not made. A mark of the stream's word (added false): the stream's
-    // own reading stands in for the missing measurement - +1 (a 5 Hz
-    // deviation fox keeps its cure); a mark the walk would add: 0
+    // own reading stands in for the missing measurement - +1 (E6TNE, a 5 Hz
+    // deviation fox, keeps its cure); a mark the walk would add: 0
     auto quiet = [&](int a, int e, bool rise_ok, bool added) {
         if (!std::isfinite(quiet_db)) return added ? 0 : 1;
         if (rise_ok && !added) {
@@ -1018,13 +1018,13 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
         return done();
     }
     if (!seen) {
-        // the walk ran out of history (or reach) before the word's start (3.4 WPM, "XZB" -> "QC6CZB")
+        // the walk ran out of history (or reach) before the word's start (3.4 WPM, "UTX" -> "AV6VTX")
         why = "start not seen";
         return done();
     }
     {
         // every mark of the new word is the word's own - its last one too
-        // (5 WPM: a tune's first note on the end of a recovered "X0NF", "X0NFT")
+        // (5 WPM: a tune's first note on the end of a recovered "U0YN", "U0YNT")
         if (own_mark(last) <= 0) {
             why = "tail not own";
             return done();
@@ -1075,8 +1075,8 @@ void SlRunner::reset() {
 
 // the receiver run over the host's block as it comes (as without the second
 // look: the receiver's own reading depends a little on where its input blocks
-// end - a fixed grid of its own changed what it read: EQ6NB's ID read
-// "EQ6NBT" in every transmission at 10 ms blocks, the build without the look
+// end - a fixed grid of its own changed what it read: CA6YX's ID read
+// "CA6YXT" in every transmission at 10 ms blocks, the build without the look
 // too); then the words it gave looked at
 void SlRunner::process(Receiver& rx, const kp::cf* x, size_t n, std::vector<ChanReport>* out) {
     relooked_.clear();

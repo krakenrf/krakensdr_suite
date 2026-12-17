@@ -104,7 +104,7 @@ constexpr double SBIN_HZ = static_cast<double>(FS2) / NS;
 // the ticks kept (levels, carrier state) 10 s: a slow sender's transmission
 // is read again from its start when its tone or observable changes (at 3 WPM
 // the four marks a tone needs take 5 - 7 s; the 6 s kept lost the ID's first
-// letter - "T5VIC" for L5VIC at 4 WPM)
+// letter - "E5WHV" for S5WHV at 4 WPM)
 constexpr int STAT_TICKS = 1500;
 constexpr int WIN_TICKS = 2500;
 constexpr int STATS_TICKS = 62;      // levels re-evaluated every 0.25 s
