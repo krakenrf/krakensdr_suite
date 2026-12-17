@@ -10728,3 +10728,25 @@ Found on the merge with tl3-rec-a (2026-12-18), both on 56e789da's page too, bot
 - Seen, not changed: with Hide silence a closed lane can come back for a moment without a zoom when a new runs answer
   widens the hull of the shown stretches back over its last second (the hull is the rule: item 1); 1 run in 6.
 
+**Round 3 (2026-12-18, work order TL3_ROWS_R3, the orchestrator's acceptance on fa41e6cb).**
+
+D1 - after a decimator was closed the other rows drew their new seconds as the ground only, for a minute. The cause
+was the receiver, not the page: the closed VFO's pre-roll ring stayed in the audio thread's VFO list, and `final`
+(publish_floor counts each ring's first block) stood still at the close until the entry went 60 s later. Past
+`final` every lane's levels are "not known yet" (`baRowLvl`), so the rows showed the ground, and the page's tail
+questions began at the answer's last column before `final` - the same t0 every time, the question growing with the
+view (677 columns x 3 lanes every 2 s). Now the ring is let go once the stream is 2 s past its newest block
+(`RING_STALE_MS`, bearing-audio.md section 7); the status' `final` stays 4.3 - 4.6 s behind the wall clock through a
+close (it fell 1 s a second before). The same held for any way a VFO's blocks stop while its entry stays: a
+decimator's DoA off, the tap's decision. `t_wavehold.py` (uk/e2e): D1's row's newest 25 s less the newest 4 s (10 s
+at 10 min - the rows' tail every 5 s there) >= 90 % waveform columns from 6 s after each event, and never one t0 in
+more than 3 consecutive LIVE questions, through closes (unselected while its audio arrives, selected, Hide silence
+on, a squelch never open, set to Digital, a second close), the rows leaving, zoom out and in, the Audio switch off
+and on.
+
+D2 - the selected row's newest seconds showed a bright solid block: its bar there is the graph's rows (heard before
+the lanes' tail says so - act -1), which baRowWave left as the bar, "heard, no audio" for audio on its way.
+`bhLnDraw` passes where the rows begin and baRowWave draws the ground there too while audio arrives
+(`t_selnew.py`: the solid share of D1's newest 3 s selected 0.78 -> 0.001, the clock in PAST with the view at the
+present 0.77 -> 0.001).
+
