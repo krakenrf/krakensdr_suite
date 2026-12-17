@@ -948,7 +948,11 @@ sections 1 - 6 holds unless this section says otherwise.
   `shortbread`); any other vector file stays "not usable" with a `why`
   that names the schema this page can draw. Geofabrik's per-region
   "shortbread" MBTiles are such files (tested with the real Liechtenstein
-  file, whose database is UTF-16le: section 10); the file's text is read
+  file, whose database is UTF-16le: section 10; and on 2026-12-18 the
+  Berlin file, 49 MB, 1,207 tiles, its largest tile 365 kB as stored and
+  707 kB inflated, added through the page's Add file in 2.3 s and drawn
+  with no tile refused; that day California's was 854 MB, New Zealand's
+  6.6 GB, and Germany as a whole had none); the file's text is read
   as UTF-8 whatever the database's encoding. A file set whose own `name`
   is empty or only its schema's or format's name (every Geofabrik file
   says "Shortbread") is listed under its file name without `.mbtiles`.

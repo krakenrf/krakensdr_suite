@@ -668,9 +668,14 @@ map - and the tools: Viewshed and Range (a panel of their own) and Replay
   tile server, Esri, Mapbox, Google, Azure and HERE don't allow it; MapTiler,
   Thunderforest and Stadia Maps allow it only on paid plans or contracts,
   with conditions a receiver that shows the maps to other browsers doesn't
-  clearly meet - so it isn't offered for them either. Or **Add file**: an MBTiles file of raster tiles
-  you made yourself (QGIS, GDAL), also by copying it into the receiver's
-  `offline_maps` folder. Saved maps show up in Layers → Base map. All of it
+  clearly meet - so it isn't offered for them either. Or **Add file**: an MBTiles file - raster tiles
+  you made yourself (QGIS, GDAL), or a ready-made OpenStreetMap vector map
+  of a whole region: Geofabrik's download pages (download.geofabrik.de)
+  offer one for many countries, states and cities as
+  `<region>-shortbread-1.0.mbtiles` (Berlin 49 MB, California 850 MB). A
+  large file is quicker copied straight into the receiver's `offline_maps`
+  folder, which works for every MBTiles file. Saved maps show up in Layers →
+  Base map. All of it
   lives in that folder on the receiver, one file per map, so the maps
   travel with the receiver and can be copied to another one.
 
