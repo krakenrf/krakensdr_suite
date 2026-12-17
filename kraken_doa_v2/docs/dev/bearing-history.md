@@ -6541,8 +6541,8 @@ older page ignores it; this page on an older receiver shows the old "Since" line
   150 s (the timing's hold-back `HOLD_MAX_MS` 120 s, or a stretch's wait `SEG_IDLE_MS` 150 s, the longer) + 60 s
   (`PEND_MAX_MS`, waiting for its track) + 3 s (the queue) + 1 s (the commit) after its start - static_asserts in
   bearing_audio.cpp keep the sum. Tested with a TEST-only hook holding every chunk 215 s (`v9_hold.py`): the delete is
-  refused at 150 s, the span's last 65 s of audio is written between 150 s and 230 s, and after the delete at 232 s
-  nothing of the span is left. The list's `del_at` says when; the page's button is disabled with the time left.
+  refused at 150 s, the span's last 65 s of audio (195 chunks) is written between 150 s and 230 s, and after the
+  delete at 232 s nothing of the span is left; the round-3 tip deleted it at 150 s and those 195 chunks stayed. The list's `del_at` says when; the page's button is disabled with the time left.
 
 **Delete** (one write path, `bhist::delete_span`; round 4: **in steps**). The rule: a delete either finishes, or stays
 visibly pending and is finished later, or is refused before anything is removed - and it never holds the always-on
@@ -6698,7 +6698,7 @@ then the newest: its name; from - to and how long (one way of writing times ever
 limits took part of it); its saved file; its actions in one line - *Show* (closes the list; the timeline on its span
 in PAST, the playhead at its start; the present one: its start to now), *Save as one file* (its progress bar and
 *Cancel saving* in its row while it runs), *Rename*, *Delete*. A disabled action says why in its title: Delete of the
-present one ("it is still being recorded - begin a new recording first"), of one that ended less than 150 s ago (the
+present one ("it is still being recorded - begin a new recording first"), of one that ended less than 230 s ago (the
 receiver is still writing its last minute of bearings, the IDs' pieces and its audio - the seconds left, counted
 down each second), Save while another is saved. The list is the dialog's one scroller (its head stays); at phone
 width the dialog fills the screen and a row's actions wrap under it. Esc or the x closes it (Esc of a prompt over it
