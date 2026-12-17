@@ -98,7 +98,8 @@ of 64 areas with every text `OFFMAP_ADD` takes at its cap - and a
   stays what other MBTiles readers expect.
 - A managed file is an ordinary MBTiles file (QGIS opens it): tables
   `metadata` and `tiles` (+ the unique index) as in the spec, metadata
-  `name`, `format` (the first stored tile's; `png` until then - a source
+  `name`, `format` (the first stored tile's - "first" asked of the file
+  itself while the set's count is not known; `png` until then - a source
   that mixes kinds, as USGS Topo does (PNG at the lowest zooms, JPEG
   below), keeps the first one's name there; every tile is served with the
   type of its own bytes, so only an outside reader that trusts `format`
@@ -431,7 +432,8 @@ in this order, `X-Kraken-Offmap: 1` (403), Host / Origin (403), the token
 
 **`done`** is counted once, when the area is added (or the file opened:
 from the counts row a clean stop wrote, else counted again by the writer
-in slices - section 10): per level a range `COUNT(*)` over `tiles` +
+in slices - section 10, where a count that cannot finish sets the set
+aside): per level a range `COUNT(*)` over `tiles` +
 `kraken_none`. After that it
 grows by one for each area that covers a key that a committed transaction
 made new (a tile or a mark where neither was); a tile replacing a mark,
@@ -480,11 +482,14 @@ a stale journal never meets a new file, also not at a crash.
 **The first look at a file (Fine rule 10).** Every file is first opened
 read only and hardened (below), with one time budget of 5 s for all its
 queries. It is a managed set only with `kraken_offmap = 1`, the four
-tables as real tables (not views, not virtual tables) and every
+tables as real tables (not views, not virtual tables) with the keys the
+receiver gives them (whole-number unique key columns, ids never re-used:
+section 10) and every
 `kraken_areas` row valid by the `OFFMAP_ADD` checks (a name of 1 - 60
 characters, a valid rectangle, at most `OFFMAP_MAX_AREA_TILES` tiles, at
 most `OFFMAP_MAX_AREAS` rows); then, and only then, it is opened for
-writing. The marker with a damaged list: not usable, with the reason.
+writing. The marker with a damaged list or other tables: not usable,
+with the reason.
 Anything else: a file set, never opened for writing. A managed file
 copied from another receiver is a managed set here too. An upload is
 looked at once (the folder look takes that result).
@@ -1254,10 +1259,12 @@ A count or key walk over a rectangle at a level goes by column (`tile_column
 4096 columns wide and its height at least a quarter of the level, else by
 one range over the level; both use the index.
 
-**`done` at 2 M tiles.** As in section 7: counted once when the area is
-added (one area of 1.92 M held tiles: 0.08 s here) and at a file's open,
+**`done` at 2 M tiles.** Counted once when the area is added (one area of
+1.92 M held tiles: 0.08 s here); at a file's open taken from its counts row,
+or counted in slices after the open when there is no row that passes (below);
 then +1 per key a commit made new. A broadcast only formats the model;
-nothing walks the file for it.
+nothing walks the file for it. A set the receiver has just made is known to
+be empty: it is never counted and never says `counting`.
 
 **Counting at open (64 areas x 2 M tiles).** A set may hold 64 areas of
 2,000,000 tiles each, and counting all of them at open took 13 s here and
@@ -1283,7 +1290,10 @@ for writing: interrupted"). So opening never counts:
   brings its own row, which matches that copy.
 - Without a row that passes, the set opens at once (usable, tiles served,
   listed with the others in folder order). Its `done` and `tiles` start
-  at 0, and the writer counts between its jobs, in slices of about 20 ms:
+  at 0, and the writer counts between its jobs, in slices of about 20 ms,
+  each slice for the set with the smallest file among those still counting
+  (the least left first: a small set waits at most one slice behind a big
+  one, and a set is counted only once, so none waits for ever):
   each area by level, by rectangle of `level_rects`, by 64-column chunks,
   then the set's `tiles` in steps of 20,000 keys in key order (`LIMIT 1
   OFFSET 20000` from the cursor, then a `COUNT(*)` of the rest). The count
@@ -1291,9 +1301,37 @@ for writing: interrupted"). So opening never counts:
   `done` only if the area's count has passed that key, and the same holds
   for `tiles` and a removed tile. A part not counted yet is counted later,
   once. So `done` never exceeds the true value and ends exactly at it.
-  Every slice does one step at least, however late it starts. A
-  slice that fails (interrupted) is tried again at the next one (warned,
-  throttled); the set is never failed for it.
+  Every slice does one step at least, however late it starts.
+- Every walk ends, whatever the file holds. The tiles walk's cursor must
+  strictly increase and be three whole numbers (`sqlite3_column_type`), and
+  the running `tiles` may not pass the file's size in bytes (with its
+  `-wal`: no row takes less than a byte); the deletion's walks (below) check
+  every key they read the same way against their own cursor and rectangle.
+  A walk that breaks one of these sets the set aside at once.
+- A slice that fails (a SQLite error, interrupted) is tried again after
+  0.5 s, then 1, 2 and 4 s (warned, throttled); the set's other work and the
+  other sets go on meanwhile, and the writer sleeps when nothing else is to
+  be done. The fifth failure in a row sets the set aside: its connection is
+  closed, its queued collections dropped, and it is listed `usable: false`
+  with `why` = "damaged: counting the tiles failed 5 times (<SQLite's
+  message>)" (a collection: "damaged: removing a deleted area's tiles
+  failed ..."), as a damaged file was before. It can be deleted from the
+  page; the next start opens it and tries again. Measured with one random
+  page written into a 90,000-tile set's index (the reviewer's case): set
+  aside 4.5 s after the start, the healthy set beside it counted, the
+  receiver at 1 % of a core during the waits and after (before: 76 % of a
+  core for ever, the set behind it never counted).
+- The open and the first look refuse a file whose tables are not what the
+  receiver makes (every receiver since the first made them so): `tiles` and
+  `kraken_none` need `zoom_level`, `tile_column`, `tile_row` declared with
+  INTEGER affinity and a UNIQUE, not partial index on exactly those three
+  in that order; `metadata` a unique index on `name`; `kraken_areas` an
+  `id INTEGER PRIMARY KEY AUTOINCREMENT` (ids never re-used). Listed
+  `usable: false`, `why` = "it is not a saved-areas file as this receiver
+  makes them: <which table>"; an upload of such a file gets 415 with that
+  text. (The look uses `pragma_index_list` / `_info` / `table_info`; a
+  read-only connection's authorizer refuses those, so it is lifted for the
+  look and put back.)
 - While a set is counted the state says `"counting": true` on it (absent
   otherwise). `done` / `tiles` in the state, and `total` / `done` in the
   answers of `/maptiles_missing` (both forms), may be low meanwhile. The
@@ -1304,9 +1342,44 @@ for writing: interrupted"). So opening never counts:
   subtracts what it removes from these counts, so the row may be written
   while a deletion is still collecting. The open after it trusts the
   counts, and the pass removes the rest.
-- Known limit: the row cannot see an edit that leaves the header's change
-  counter as it was (a raw byte editor, or a program that writes the
-  counter back). An edit with SQLite, in any journal mode, is seen.
+- While the receiver runs, another program's commit cannot raise the
+  counter the row is checked against (the file is in WAL mode). So the
+  clean stop writes the row only if the write connection's `PRAGMA
+  data_version`, read after the checkpoint, still has the value read at
+  the open, and again (from a new base: the switch to DELETE mode moves it)
+  with the write lock of the row's own transaction held. Tested with
+  SQLite 3.37: `data_version` moves when another connection commits or
+  checkpoints (WAL and DELETE mode), not for the connection's own commits
+  or checkpoints, nor another's reads or close. The receiver's own readers
+  never write (read-only, no checkpoint on close), so only another program
+  moves it. Another program only reading: the row is written and
+  believed; deleting 5 tiles while the receiver runs: no row, the next
+  start counts and lists the 5 missing (the reviewer's case: before, the
+  area showed 64 of 64 for good); another program's checkpoint alone: no
+  row either (one count too many).
+- Known limits: not seen is an edit made without SQLite (a byte editor, or
+  a program that writes the counter back), a file replaced by a rename while
+  the receiver has it open, and a commit by another program that falls
+  between the check after the checkpoint and the switch to DELETE mode and
+  closes the file again in that moment. An edit with SQLite while the
+  receiver is stopped raises the counter or leaves a journal beside the
+  file; one while it runs moves `data_version`.
+- A forged row is believed: whoever can write the receiver's folder can
+  put a managed file there whose row matches its header, and the counts
+  it claims are shown (an area complete that is not: `/maptiles_missing`
+  then answers "nothing missing" from `done >= total`). The row's numbers
+  are bounded, so no arithmetic can overflow: `tiles` at most the file's
+  size in bytes, each `done` at most its area's `total`; a row outside
+  them is refused like a malformed one (counted). A file that comes through
+  the page's upload route never brings a row: one in its metadata is
+  deleted before the file is put in place, whatever kind of set it becomes
+  (a failure refuses the upload, 500). Before this, an uploaded managed
+  file's row was believed when its counter matched.
+- "Too low, never too high" (9.4) holds for a file whose keys are whole
+  numbers and whose row is the receiver's own. A hand-made file with
+  real-number keys is set aside when a walk reads one, but a count over a
+  range (`tile_column BETWEEN ..`) can take such a key for a tile before
+  that: there `done` may be high (at most `total`).
 Measured here with 64 areas over the same 1,987,933 stored keys (each
 area at the limit, 106 MB file), a small vector set and a raster set
 beside it:
@@ -1376,6 +1449,9 @@ one* covers. Which areas can overlap is tested once per area, before any
 key, level by level on their rectangles (the boxes first, then the
 rectangles sorted by `x0`). An area added meanwhile is tested when the
 collection first sees it, so a re-added area keeps what is still there.
+The answers are kept per area id and dropped when an area of that id is
+added or deleted, so none outlives its area (ids are not re-used anyway:
+`AUTOINCREMENT`, checked at open).
 So no slice grows with the number of areas, and other sets' posts and
 batches run between slices. The deleted area's tiles stay served until
 their slice removes them. The rule-11 pass after an unclean stop is the
@@ -1495,6 +1571,46 @@ Mutants, each caught:
 The row kept at open alone is caught only by "gone once started", because
 the counter check rejects the stale row after the WAL work raised the
 counter; the row and the counter are each enough for the SIGKILL case.
+Fix round 2's stages, each failing on e553b3a6 and passing after (hooks
+for a test build, read from the environment: no count ever runs; the first
+n count / collection slices fail):
+- a damaged page in a set's index (above): set aside, the set behind it
+  counted, the writer idle; deleting it from the page; set aside again
+  after a restart;
+- a `tiles` table without its unique index, one key 20,001 times (by
+  hand and through the upload route), and one whose `tile_row` is declared
+  TEXT: refused at the open / 415, the reason shown (before: 86 % of a core
+  for ever, the upload taken);
+- 25,000 keys with a text column, and 25,000 with a real-number column, in
+  a file of the right shape: set aside (before: 88 % of a core for ever);
+- a deletion meeting real-number keys in its range walk, its column walk
+  and the whole-file pass after a crash: set aside with the reason;
+- three failing count slices and three failing collection slices: done
+  after waits of 0.5 s and 1 s; every collection slice failing: set aside
+  after five, the writer idle meanwhile (before: retried at once, 650,000
+  times in 11 s);
+- a 2-tile set behind a 360,000-tile set (named to come first), the
+  receiver slowed 4x: the small one counted first;
+- 5 tiles deleted with SQLite while the receiver runs: no row, the next
+  start counts and lists them; another program only reading: the row
+  written and believed; another program's checkpoint: no row;
+- a set just made: not `counting`; a JPEG as the first tile of a raster set
+  not yet counted: `format` jpg in the state and the file;
+- forged rows with `tiles` 2^63-1, 2^62 and the file's size + 1: refused
+  and counted (before: believed, 2^63-1 + 1 wrapped to 0); an upload with a
+  row claiming every area complete, and a plain file with a row: the row
+  gone, the set counted (before: believed, nothing listed missing);
+- an area given a deleted area's id (a test build without the
+  `AUTOINCREMENT` check, the reviewer's file): its tiles kept.
+Mutants, each caught by its stage: no back-off; no set aside; the cursor
+check (by the text-key stage); each of the three collection walk checks;
+first in the list for the smallest file; no `data_version` check; the
+format's "first tile" from the old guess; a new set born `counting`; no
+bound on the row's `tiles`; no strip at upload; the overlap answers kept;
+no structure check. The size bound is caught only with the structure
+check and the cursor check both dropped: with a unique whole-number key
+it cannot be reached; with the structure check alone dropped, the cursor
+check sets the file aside, and with both dropped the size bound does.
 Not run: MinGW, zig (Linux glibc), Docker, a Pi, TSan.
 
 ## 11. Vector maps: page notes - drawing

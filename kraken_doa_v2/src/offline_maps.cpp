@@ -80,6 +80,8 @@ constexpr int64_t GC_SLICE_MS = 20;           // a deletion slice's reading, at 
 constexpr int64_t COUNT_SLICE_MS = 20;        // a counting slice (section 10), at most about
 constexpr int64_t COUNT_COLS = 64;            // columns of an area's rectangle per count statement
 constexpr int64_t COUNT_STEP = 20000;         // tiles-table keys per count statement
+constexpr int SLICE_TRIES = 5;                // failed count / deletion slices of one set before it is set aside
+constexpr int64_t SLICE_BACKOFF_MS = 500;     // the wait after a failed slice, doubled with each further one
 // The state message's worst case (section 2): OFFMAP_MAX_SETS managed sets of
 // OFFMAP_MAX_AREAS areas, every text at its cap (a set's name / attr 200 characters,
 // an area's name 60, src 100, date 10) in 4-byte UTF-8, every number at its widest
@@ -617,6 +619,8 @@ struct Db {
     sqlite3* db = nullptr;
     int64_t deadline = 0;   // steady ms; 0 = none (the progress handler interrupts past it)
     int64_t cap = 0;        // steady ms: no deadline past this (a total budget), 0 = none
+    int64_t dv = -1;        // PRAGMA data_version after the open (a managed file's write connection)
+    bool reader = false;    // opened read-only (read_auth checks its statements)
     std::vector<std::pair<const char*, sqlite3_stmt*>> st;
     ~Db() { close(); }
     void close() {
@@ -695,6 +699,7 @@ std::unique_ptr<Db> open_db(const std::string& path, Mode m, std::string* err) {
         d->exec("PRAGMA cache_size=-2048");
         d->exec("PRAGMA cell_size_check=1");
         sqlite3_set_authorizer(db, read_auth, nullptr);
+        d->reader = true;
     } else {
         d->exec("PRAGMA cache_size=-8192");
     }
@@ -951,7 +956,11 @@ struct Gc {
     int64_t last_free = -1;   // the free-list size after the last vacuum step (no progress: done)
 };
 std::deque<Gc> g_gc;
-bool g_counting = false;   // (writer) a set still counted: the writer does not wait for jobs
+// (writer) a set whose count ("c" + id) or collection ("g" + id) failed: tried again after
+// a wait that doubles, set aside after SLICE_TRIES failures (section 10)
+struct Trouble { int fails = 0; int64_t until = 0; };
+std::map<std::string, Trouble> g_trouble;
+int64_t g_rest_ms = 200;   // (writer) how long it may wait for a job: 0 while a count / collection slice is due
 std::vector<std::string> g_pending_remove;          // files that could not be removed yet (Windows: still open)
 int64_t g_free = 0, g_free_ms = -100000;
 int64_t g_seq = 0;
@@ -1410,6 +1419,74 @@ bool managed_tables(Db& d) {
            table_is(d, "kraken_none", "table");
 }
 
+// A managed file's tables as the receiver makes them, in what the code relies on
+// (section 10): a unique key on (zoom_level, tile_column, tile_row) in tiles and
+// kraken_none (the walks step from key to key), whole-number key columns, a unique
+// metadata name (INSERT OR REPLACE), kraken_areas ids never used twice (AUTOINCREMENT:
+// an id names one area for good). "" = as made here, else what is not.
+std::string managed_structure(Db& d) {
+    auto lower = [](const unsigned char* t) { return t ? lower_ascii(std::string(reinterpret_cast<const char*>(t))) : std::string(); };
+    // a unique, non-partial index on exactly these columns, in this order
+    auto unique_on = [&](const char* table, std::initializer_list<const char*> cols) {
+        std::vector<std::string> names;
+        {
+            Q q(d.prep("SELECT name FROM pragma_index_list(?1) WHERE \"unique\" = 1 AND partial = 0"));
+            if (!q) return false;
+            sqlite3_bind_text(q.s, 1, table, -1, SQLITE_STATIC);
+            while (sqlite3_step(q.s) == SQLITE_ROW) names.push_back(lower(sqlite3_column_text(q.s, 0)));
+        }
+        for (const std::string& n : names) {
+            std::vector<std::string> got;
+            Q q(d.prep("SELECT name FROM pragma_index_info(?1) ORDER BY seqno"));
+            if (!q) return false;
+            sqlite3_bind_text(q.s, 1, n.c_str(), -1, SQLITE_TRANSIENT);
+            while (sqlite3_step(q.s) == SQLITE_ROW) got.push_back(lower(sqlite3_column_text(q.s, 0)));
+            if (got.size() == cols.size() && std::equal(got.begin(), got.end(), cols.begin())) return true;
+        }
+        return false;
+    };
+    // the columns' declared types have INTEGER affinity
+    auto int_cols = [&](const char* table, std::initializer_list<const char*> cols) {
+        std::map<std::string, std::string> ty;
+        Q q(d.prep("SELECT name, type FROM pragma_table_info(?1)"));
+        if (!q) return false;
+        sqlite3_bind_text(q.s, 1, table, -1, SQLITE_STATIC);
+        while (sqlite3_step(q.s) == SQLITE_ROW) ty[lower(sqlite3_column_text(q.s, 0))] = lower(sqlite3_column_text(q.s, 1));
+        for (const char* c : cols)
+            if (!ty.count(c) || ty[c].find("int") == std::string::npos) return false;
+        return true;
+    };
+    d.limit(READ_LIMIT_MS);
+    // (the table-valued pragmas below only describe tables, but their virtual tables'
+    // set-up is refused by a reader's authorizer: off for this look, on again after it)
+    if (d.reader) sqlite3_set_authorizer(d.db, nullptr, nullptr);
+    std::string why;
+    if (!int_cols("tiles", {"zoom_level", "tile_column", "tile_row"}) || !unique_on("tiles", {"zoom_level", "tile_column", "tile_row"}))
+        why = "its tiles table has no unique whole-number key (zoom_level, tile_column, tile_row)";
+    else if (!int_cols("kraken_none", {"zoom_level", "tile_column", "tile_row"}) ||
+             !unique_on("kraken_none", {"zoom_level", "tile_column", "tile_row"}))
+        why = "its kraken_none table has no unique whole-number key (zoom_level, tile_column, tile_row)";
+    else if (!unique_on("metadata", {"name"}))
+        why = "its metadata table has no unique name";
+    else {
+        // kraken_areas: id INTEGER PRIMARY KEY AUTOINCREMENT
+        bool pk = false, autoinc = false;
+        {
+            Q q(d.prep("SELECT type, pk FROM pragma_table_info('kraken_areas') WHERE name = 'id'"));
+            pk = q && sqlite3_step(q.s) == SQLITE_ROW && lower(sqlite3_column_text(q.s, 0)) == "integer" && sqlite3_column_int(q.s, 1) == 1;
+        }
+        {
+            Q q(d.prep("SELECT upper(sql) FROM sqlite_master WHERE type = 'table' AND name = 'kraken_areas'"));
+            autoinc = q && sqlite3_step(q.s) == SQLITE_ROW && sqlite3_column_text(q.s, 0) &&
+                      std::strstr(reinterpret_cast<const char*>(sqlite3_column_text(q.s, 0)), "AUTOINCREMENT");
+        }
+        if (!pk || !autoinc) why = "its kraken_areas table does not keep each area's id for good (id INTEGER PRIMARY KEY AUTOINCREMENT)";
+    }
+    if (d.reader) sqlite3_set_authorizer(d.db, read_auth, nullptr);
+    d.limit(0);
+    return why;
+}
+
 // The counts row (metadata kraken_counts): "1 <change counter> <tiles> <id>:<done>:<total> ...".
 // The change counter is the file header's (offset 24), which SQLite raises by one with
 // every transaction committed in journal_mode=DELETE (the mode a clean stop leaves the
@@ -1426,13 +1503,21 @@ std::string counts_text(const Set& s, int64_t counter) {
     for (const Area& a : s.areas) o += " " + std::to_string(a.id) + ":" + std::to_string(a.done) + ":" + std::to_string(a.total);
     return o;
 }
+// PRAGMA data_version of the connection (-1: failed): it moves when ANOTHER connection
+// commits to the file or checkpoints it, not for this connection's own commits
+int64_t data_version(Db& d) {
+    Q q(d.prep("PRAGMA data_version"));
+    return q && sqlite3_step(q.s) == SQLITE_ROW ? sqlite3_column_int64(q.s, 0) : -1;
+}
 // true: the row fits the file's areas (the same ids, in order, and totals) and its
 // counts are taken; false: nothing taken
-bool counts_parse(const std::string& t, int64_t counter, Set* s) {
+// (max_tiles: the most rows the file can hold - its size in bytes: a row takes more;
+// a value past it is refused like a malformed one, so no count can overflow)
+bool counts_parse(const std::string& t, int64_t counter, int64_t max_tiles, Set* s) {
     std::istringstream in(t);
     std::string v;
     long long tiles = -1, ctr = -1;
-    if (!(in >> v) || v != "1" || !(in >> ctr) || ctr < 0 || ctr != counter || !(in >> tiles) || tiles < 0) return false;
+    if (!(in >> v) || v != "1" || !(in >> ctr) || ctr < 0 || ctr != counter || !(in >> tiles) || tiles < 0 || tiles > max_tiles) return false;
     std::vector<int64_t> done;
     for (const Area& a : s->areas) {
         std::string f;
@@ -1461,6 +1546,8 @@ bool open_managed(const std::string& path, Set* s, std::unique_ptr<Db>* out, boo
     if (!d) return false;
     d->limit(WRITE_LIMIT_MS);
     if (!managed_tables(*d)) { *err = "not a saved-areas file"; return false; }
+    if (std::string e = managed_structure(*d); !e.empty()) { *err = e; return false; }
+    d->limit(WRITE_LIMIT_MS);
     std::map<std::string, std::string> m;
     if (std::string e = meta_get_all(*d, &m); !e.empty()) { *err = e; return false; }
     if (m["kraken_offmap"] != "1") { *err = "not a saved-areas file"; return false; }
@@ -1524,12 +1611,14 @@ bool open_managed(const std::string& path, Set* s, std::unique_ptr<Db>* out, boo
         d->exec("ROLLBACK");
         return false;
     }
-    if (!counts_parse(counts, counter, s)) {
+    if (!counts_parse(counts, counter, file_size(path), s)) {
         for (auto& a : s->areas) { a.done = 0; a.count_l = a.r.zmin; a.count_ri = 0; a.count_x = 0; }
         s->tiles = 0;
         s->tiles_known = false;
         s->tcur = TileCur{};
     }
+    // (another connection's commit or checkpoint moves it from here on: then no counts row at the stop)
+    d->dv = data_version(*d);
     d->limit(0);
     zooms_locked(*s);
     *out = std::move(d);
@@ -1685,8 +1774,10 @@ void classify(const std::string& path, Set* s, const std::string& stem) {
                 std::map<std::string, std::string> m;
                 if (meta_get_all(*d, &m).empty() && m["kraken_offmap"] == "1") {
                     std::vector<Area> areas;
+                    std::string why = managed_structure(*d);
+                    if (!why.empty()) why = "it is not a saved-areas file as this receiver makes them: " + why;
                     d->limit(SCAN_LIMIT_MS);
-                    const std::string why = read_areas(*d, path, &areas, fmt_is_pbf(m["format"]));
+                    if (why.empty()) why = read_areas(*d, path, &areas, fmt_is_pbf(m["format"]));
                     s->name = clean_text(m["name"], 200);
                     if (s->name.empty()) s->name = clean_text(stem, 200);
                     s->attr = clean_text(m["attribution"], 200);
@@ -1756,6 +1847,8 @@ void drop_set(const SetP& s) {
     auto it = g_wdb.find(s->id);
     if (it != g_wdb.end() && s->managed) g_wdb.erase(it);
     g_gc.erase(std::remove_if(g_gc.begin(), g_gc.end(), [&](const Gc& g) { return g.id == s->id && g.gen == s->gen; }), g_gc.end());
+    g_trouble.erase("c" + s->id);
+    g_trouble.erase("g" + s->id);
 }
 
 std::map<std::string, std::pair<int64_t, int64_t>> g_over;   // files past the set limit: (size, mtime) when last seen
@@ -2043,6 +2136,16 @@ bool store_one(Db& d, int z, uint32_t x, uint32_t y, bool none, std::string_view
     return sqlite3_step(q.s) == SQLITE_DONE;
 }
 
+// Is the tiles table empty (1), not (0), or failed (-1)? Asked of the file, inside the
+// writer's transaction, while a set's `tiles` is still being counted: a raster set's
+// format is its first tile's.
+int tiles_empty(Db& d) {
+    Q q(d.prep("SELECT 1 FROM tiles LIMIT 1"));
+    if (!q) return -1;
+    const int rc = sqlite3_step(q.s);
+    return rc == SQLITE_DONE ? 1 : rc == SQLITE_ROW ? 0 : -1;
+}
+
 void process_posts(std::vector<Job>& batch) {
     struct Item { PostReq* p; int code = 0; std::string err; };
     std::vector<Item> items;
@@ -2091,10 +2194,15 @@ void process_posts(std::vector<Job>& batch) {
         bool ok = d.exec("BEGIN IMMEDIATE");
         std::string first_fmt;
         int64_t tiles_before = 0;
-        bool vector = false;
+        bool vector = false, known = true;
         {
             std::lock_guard<std::mutex> lk(g_mu);
-            if (SetP s = find_locked(id)) { tiles_before = s->tiles_known ? s->tiles : 1; vector = s->fmt == "pbf"; }
+            if (SetP s = find_locked(id)) { known = s->tiles_known; tiles_before = s->tiles; vector = s->fmt == "pbf"; }
+        }
+        if (ok && !known && !vector) {
+            const int e = tiles_empty(d);
+            ok = e >= 0;
+            tiles_before = e == 1 ? 0 : 1;
         }
         for (Item* it : list) {
             if (!ok) break;
@@ -2266,11 +2374,18 @@ void process_batch(const std::string& set, int64_t area_id, const std::string& w
     std::vector<KeyChange> changes;
     std::string first_fmt;
     int64_t tiles_before;
+    bool known;
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        tiles_before = s->tiles_known ? s->tiles : 1;
+        known = s->tiles_known;
+        tiles_before = s->tiles;
     }
     bool ok = d.exec("BEGIN IMMEDIATE");
+    if (ok && !known && !vector) {
+        const int e = tiles_empty(d);
+        ok = e >= 0;
+        tiles_before = e == 1 ? 0 : 1;
+    }
     for (const Rec& r : recs) {
         if (!ok) break;
         bool had_tile = false, had_none = false;
@@ -2320,9 +2435,69 @@ void process_batch(const std::string& set, int64_t area_id, const std::string& w
     done(std::move(r));
 }
 
+// --- a count / collection slice that failed (writer; section 10) ----------------------------
+// A set set aside: listed, not usable, the reason shown; its connections closed, its
+// collections dropped. Its file is looked at again only when its size or time changes
+// (scan_folder), so nothing is tried again in a loop. Deleting the set from the page works.
+void set_aside(const SetP& s, const std::string& why) {
+    pool_purge(s->id);
+    if (auto it = g_wdb.find(s->id); it != g_wdb.end()) g_wdb.erase(it);   // (closed: its -wal checkpointed if it can be)
+    g_gc.erase(std::remove_if(g_gc.begin(), g_gc.end(), [&](const Gc& g) { return g.id == s->id; }), g_gc.end());
+    g_trouble.erase("c" + s->id);
+    g_trouble.erase("g" + s->id);
+    const int64_t sz = file_size(s->path), mt = fs_mtime_ms(s->path);
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        s->managed = false;
+        s->usable = false;
+        s->areas.clear();
+        s->fmt = "";
+        s->why = why;
+        s->fsize = sz;
+        s->fmtime = mt;
+    }
+    g_dirty.store(true);
+    std::cerr << "Offline maps: " << L(s->id) << " set aside - " << L(why) << std::endl;
+}
+// a slice of `what` ("c" count, "g" collection) failed: tried again after a wait (500 ms,
+// doubled each time); the SLICE_TRIES-th failure, or one that can never pass (permanent:
+// the file's keys break the walk), sets the set aside
+void slice_failed(const SetP& s, const char* what, const std::string& err, bool permanent) {
+    Trouble& t = g_trouble[what + s->id];
+    t.fails++;
+    const std::string doing = what[0] == 'c' ? "counting the tiles" : "removing a deleted area's tiles";
+    if (permanent || t.fails >= SLICE_TRIES) {
+        set_aside(s, "damaged: " + doing + " failed" + (permanent ? "" : " " + std::to_string(t.fails) + " times") + " (" +
+                         clean_text(err, 160) + ")");
+        return;
+    }
+    t.until = steady_ms() + (SLICE_BACKOFF_MS << (t.fails - 1));
+    warn_throttled(doing + " of " + s->id + " failed: " + err + " - tried again in " +
+                   std::to_string(SLICE_BACKOFF_MS << (t.fails - 1)) + " ms");
+}
+// a slice of `what` passed: its failures forgotten
+void slice_ok(const std::string& id, const char* what) {
+    if (!g_trouble.empty()) g_trouble.erase(what + id);
+}
+// how long `what` of a set still waits after a failure (0: it may go now)
+int64_t slice_wait(const std::string& id, const char* what, int64_t now) {
+    auto it = g_trouble.find(what + id);
+    return it == g_trouble.end() ? 0 : std::max<int64_t>(0, it->second.until - now);
+}
+// the key columns of a row: all three whole numbers (a hand-made file may hold text
+// or real numbers there - the walks then stop: a cursor must strictly increase)
+bool int_key(sqlite3_stmt* q, int first, int n) {
+    for (int i = first; i < first + n; i++)
+        if (sqlite3_column_type(q, i) != SQLITE_INTEGER) return false;
+    return true;
+}
+const char* const BAD_KEYS = "its key table holds a key that is not three whole numbers in order";
+
 // --- deletion in slices (writer) --------------------------------------------------------
 // Up to `want` keys of table t from the job's read position (advanced past them);
-// false: a statement failed (the position is where it was before it)
+// false: a statement failed (the position is where it was before it), or (*bad set)
+// the file's keys would not let the position strictly increase - every step
+// below moves the position past the last key read, so each walk ends
 // (Db::prep caches a statement by the text's address: string literals only)
 #define GC_WHOLE_SQL(T) "SELECT zoom_level, tile_column, tile_row FROM " T \
     " WHERE (zoom_level, tile_column, tile_row) > (?1, ?2, ?3) ORDER BY zoom_level, tile_column, tile_row LIMIT ?4"
@@ -2337,7 +2512,7 @@ const char* const GC_RANGE[2] = {GC_RANGE_SQL("tiles"), GC_RANGE_SQL("kraken_non
 #undef GC_WHOLE_SQL
 #undef GC_COL_SQL
 #undef GC_RANGE_SQL
-bool gc_read(Db& d, Gc& g, size_t want, int64_t until, std::vector<uint64_t>* out) {
+bool gc_read(Db& d, Gc& g, size_t want, int64_t until, std::vector<uint64_t>* out, bool* bad) {
     if (g.whole) {
         Q q(d.prep(GC_WHOLE[g.tbl]));
         if (!q) return false;
@@ -2348,6 +2523,7 @@ bool gc_read(Db& d, Gc& g, size_t want, int64_t until, std::vector<uint64_t>* ou
         while ((rc = sqlite3_step(q.s)) == SQLITE_ROW) {
             n++;
             const int64_t z = sqlite3_column_int64(q.s, 0), x = sqlite3_column_int64(q.s, 1), row = sqlite3_column_int64(q.s, 2);
+            if (!int_key(q.s, 0, 3) || std::make_tuple(z, x, row) <= std::make_tuple(g.wz, g.cx, g.crow)) { *bad = true; return false; }
             g.wz = z; g.cx = x; g.crow = row;
             if (z < 0 || z > MAXZ) continue;
             const int64_t m = int64_t(1) << z;
@@ -2381,7 +2557,9 @@ bool gc_read(Db& d, Gc& g, size_t want, int64_t until, std::vector<uint64_t>* ou
             sqlite3_bind_int64(q.s, 4, r1); sqlite3_bind_int64(q.s, 5, lim);
             while ((rc = sqlite3_step(q.s)) == SQLITE_ROW) {
                 n++;
+                const int64_t prev = lr;
                 lr = sqlite3_column_int64(q.s, 1);
+                if (!int_key(q.s, 0, 2) || lr <= prev || lr > r1) { *bad = true; return false; }
                 out->push_back(key_of(L, uint32_t(g.cx), tms(L, uint32_t(lr))));
             }
             if (rc != SQLITE_DONE) return false;
@@ -2393,10 +2571,16 @@ bool gc_read(Db& d, Gc& g, size_t want, int64_t until, std::vector<uint64_t>* ou
             sqlite3_bind_int(q.s, 1, L); sqlite3_bind_int64(q.s, 2, g.cx); sqlite3_bind_int64(q.s, 3, g.crow);
             sqlite3_bind_int64(q.s, 4, r.x1); sqlite3_bind_int64(q.s, 5, r0); sqlite3_bind_int64(q.s, 6, r1);
             sqlite3_bind_int64(q.s, 7, lim);
+            int64_t pc = g.cx, pr = g.crow - 1;
             while ((rc = sqlite3_step(q.s)) == SQLITE_ROW) {
                 n++;
                 lc = sqlite3_column_int64(q.s, 0);
                 lr = sqlite3_column_int64(q.s, 1);
+                if (!int_key(q.s, 0, 2) || std::make_pair(lc, lr) <= std::make_pair(pc, pr) || lc > int64_t(r.x1) || lr < r0 || lr > r1) {
+                    *bad = true;
+                    return false;
+                }
+                pc = lc; pr = lr;
                 out->push_back(key_of(L, uint32_t(lc), tms(L, uint32_t(lr))));
             }
             if (rc != SQLITE_DONE) return false;
@@ -2407,21 +2591,33 @@ bool gc_read(Db& d, Gc& g, size_t want, int64_t until, std::vector<uint64_t>* ou
     return true;
 }
 
-void gc_step() {
-    if (g_gc.empty()) return;
-    Gc& g = g_gc.front();
+// One slice of the first collection whose set is not waiting after a failure.
+// Returns how long the writer may rest: 0 (more now), the ms until a waiting one may
+// go again, or -1 (no collection queued).
+int64_t gc_step() {
+    if (g_gc.empty()) return -1;
+    const int64_t now0 = steady_ms();
+    int64_t rest = -1;
+    auto git = g_gc.begin();
+    for (; git != g_gc.end(); ++git) {
+        const int64_t w = slice_wait(git->id, "g", now0);
+        if (w == 0) break;
+        rest = rest < 0 ? w : std::min(rest, w);
+    }
+    if (git == g_gc.end()) return rest;
+    Gc& g = *git;
     std::vector<std::pair<int64_t, Shape>> cur;
-    bool alive = false;
+    SetP set;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         SetP s = find_locked(g.id);
         if (s && s->gen == g.gen && s->managed) {
-            alive = true;
+            set = s;
             for (auto& a : s->areas) cur.push_back({a.id, a.shape()});
         }
     }
     auto wit = g_wdb.find(g.id);
-    if (!alive || wit == g_wdb.end()) { g_gc.pop_front(); return; }
+    if (!set || wit == g_wdb.end()) { g_gc.erase(git); return 0; }
     Db& d = *wit->second;
     const int64_t until = steady_ms() + GC_SLICE_MS;
     if (g.vacuum) {
@@ -2437,9 +2633,9 @@ void gc_step() {
         d.limit(0);
         const bool progress = g.last_free < 0 || fl < g.last_free;
         g.last_free = fl;
-        if (fl == 0 || !progress) g_gc.pop_front();
+        if (fl == 0 || !progress) g_gc.erase(git);
         else g_dirty.store(true);
-        return;
+        return 0;
     }
     // the areas that can share a tile with the deleted one: each tested once (an
     // area added meanwhile when first seen), a slice's time at most; only these
@@ -2450,7 +2646,7 @@ void gc_step() {
         if (g.whole) { test.push_back(sh); continue; }
         auto it = g.ovl.find(id);
         if (it == g.ovl.end()) {
-            if (tested && steady_ms() >= until) { g_dirty.store(true); return; }   // (the rest next slice; one at least)
+            if (tested && steady_ms() >= until) { g_dirty.store(true); return 0; }   // (the rest next slice; one at least)
             tested = true;
             it = g.ovl.emplace(id, shapes_overlap(g.del, sh)).first;
         }
@@ -2460,7 +2656,8 @@ void gc_step() {
     bool ok = d.exec("BEGIN IMMEDIATE");
     const Gc saved = g;   // (the read position goes back if the slice fails)
     std::vector<uint64_t> keys, gone_tiles;
-    if (ok) ok = gc_read(d, g, GC_CHUNK, until, &keys);
+    bool bad = false;
+    if (ok) ok = gc_read(d, g, GC_CHUNK, until, &keys, &bad);
     int64_t gone = 0;
     for (size_t i = 0; ok && i < keys.size(); i++) {
         const uint64_t k = keys[i];
@@ -2493,13 +2690,15 @@ void gc_step() {
     if (ok && last && !others) ok = meta_del(d, "kraken_gc");
     if (ok) ok = d.exec("COMMIT");
     if (!ok) {
-        warn_throttled("deleting tiles of " + g.id + " failed: " + d.err() + " - tried again");
+        const std::string e = bad ? std::string(BAD_KEYS) : d.err();
         d.exec("ROLLBACK");
         d.limit(0);
         g = saved;
-        return;
+        slice_failed(set, "g", e, bad);   // (tried again after a wait, or the set is set aside)
+        return 0;
     }
     d.limit(0);
+    slice_ok(g.id, "g");
     g.gone += gone;
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -2521,14 +2720,18 @@ void gc_step() {
                   << " removed (" << g.gone << " tiles" << (g.whole ? "" : ", " + std::to_string(n_ovl) + " other areas overlap it") << ")"
                   << std::endl;
     }
+    return 0;
 }
 
 // --- counting in slices (writer; section 10) ---------------------------------------------------
-// The first set (in list order) with something not counted: its areas' `done` by
-// 64-column chunks, then its `tiles` by COUNT_STEP keys in key order, a slice's time
-// at most. A failed statement is tried again at the next slice (warned, throttled);
-// the set stays usable throughout. false: nothing to count.
-bool count_step() {
+// The set with the least to count (the smallest file) among those with something not
+// counted and not waiting after a failure: its areas' `done` by 64-column chunks,
+// then its `tiles` by COUNT_STEP keys in key order, a slice's time at most. The tiles
+// walk's cursor strictly increases (a key read must be three whole numbers past it),
+// and `tiles` never exceeds the rows the file's bytes can hold - or the set is set
+// aside. A failed statement is tried again after a wait (slice_failed). Returns how
+// long the writer may rest: 0 (more now), the ms until a waiting set may go, -1 (none).
+int64_t count_step() {
     SetP s;
     int64_t aid = -1;
     Shape sh;
@@ -2536,22 +2739,27 @@ bool count_step() {
     size_t ri = 0;
     uint32_t x = 0;
     TileCur tc;
+    int64_t rest = -1;
     {
+        const int64_t now = steady_ms();
         std::lock_guard<std::mutex> lk(g_mu);
         for (auto& c : g_sets) {
             if (!set_counting(*c) || !g_wdb.count(c->id)) continue;
-            s = c;
-            for (auto& a : c->areas)
+            if (const int64_t w = slice_wait(c->id, "c", now); w > 0) { rest = rest < 0 ? w : std::min(rest, w); continue; }
+            if (!s || c->fsize < s->fsize) s = c;
+        }
+        if (s) {
+            for (auto& a : s->areas)
                 if (!a.counted()) { aid = a.id; sh = a.shape(); l = a.count_l; ri = a.count_ri; x = a.count_x; break; }
-            tc = c->tcur;
-            break;
+            tc = s->tcur;
         }
     }
-    if (!s) return false;
+    if (!s) return rest;
     Db& d = *g_wdb[s->id];
     const int64_t until = steady_ms() + COUNT_SLICE_MS;
     std::vector<RectL> rs;
-    bool failed = false;
+    bool failed = false, bad = false;
+    std::string why;
     for (bool first = true; (first || steady_ms() < until) && !failed; first = false) {   // (one step at least)
         if (aid >= 0) {
             int64_t n = 0;
@@ -2571,9 +2779,9 @@ bool count_step() {
                 if (ri >= rs.size()) { l++; ri = 0; x = 0; }   // (the level done: the cursor at the next one)
             }
             std::lock_guard<std::mutex> lk(g_mu);
-            if (find_locked(s->id) != s) return true;
+            if (find_locked(s->id) != s) return 0;
             Area* a = area_locked(*s, aid);
-            if (!a) return true;   // deleted meanwhile
+            if (!a) return 0;   // deleted meanwhile
             a->done = std::min(a->done + n, a->total);
             a->count_l = l > sh.r.z ? MAXZ + 1 : l;
             a->count_ri = ri;
@@ -2597,6 +2805,12 @@ bool count_step() {
                 if (rc == SQLITE_ROW) {
                     n = COUNT_STEP;
                     next = TileCur{sqlite3_column_int64(q.s, 0), sqlite3_column_int64(q.s, 1), sqlite3_column_int64(q.s, 2)};
+                    // (the walk's progress: the next cursor past this one, whole numbers)
+                    if (!int_key(q.s, 0, 3) || std::make_tuple(next.z, next.x, next.row) <= std::make_tuple(tc.z, tc.x, tc.row)) {
+                        n = -1;
+                        bad = true;
+                        why = BAD_KEYS;
+                    }
                 } else if (rc == SQLITE_DONE) end = true;
             }
         }
@@ -2610,19 +2824,29 @@ bool count_step() {
         d.limit(0);
         if (n < 0) { failed = true; break; }
         std::lock_guard<std::mutex> lk(g_mu);
-        if (find_locked(s->id) != s) return true;
+        if (find_locked(s->id) != s) return 0;
+        // (no row is smaller than a byte: more rows than the file's bytes = a walk gone wrong)
+        if (s->tiles + n > file_size(s->path) + file_size(s->path + "-wal")) {
+            failed = bad = true;
+            why = "its tiles table counts more rows than its size can hold";
+            break;
+        }
         s->tiles += n;
         g_dirty.store(true);
         if (end) { s->tiles_known = true; break; }
         s->tcur = tc = next;
     }
-    if (failed) warn_throttled("counting the tiles of " + s->id + " failed: " + d.err() + " - tried again");
-    else {
+    if (failed) {
+        slice_failed(s, "c", bad ? why : d.err(), bad);   // (tried again after a wait, or the set is set aside)
+        return 0;
+    }
+    slice_ok(s->id, "c");
+    {
         std::lock_guard<std::mutex> lk(g_mu);
         if (find_locked(s->id) == s && !set_counting(*s))
             std::cout << "Offline maps: " << L(s->id) << " counted (" << s->tiles << " tiles)" << std::endl;
     }
-    return true;
+    return 0;
 }
 
 // --- commands (writer) --------------------------------------------------------------------
@@ -2736,6 +2960,9 @@ void cmd_add(AddCmd c) {
         ns->fmtime = fs_mtime_ms(path);
         ns->gen = g_gen.fetch_add(1);
         ns->usable = true;
+        ns->tiles = 0;            // (made just now: empty, nothing to count)
+        ns->tiles_known = true;
+        ns->tcur = TileCur{};
         g_wdb[c.id] = std::move(w);
         std::cout << "Offline maps: new map " << L(c.id) << " (" << L(c.name) << ")" << std::endl;
         std::lock_guard<std::mutex> lk(g_mu);
@@ -2792,6 +3019,9 @@ void cmd_add(AddCmd c) {
         s->areas.push_back(c.area);
         zooms_locked(*s);
     }
+    // a collection's overlap answers are per area id: none may outlive the area it was for
+    for (Gc& g : g_gc)
+        if (g.id == c.id) g.ovl.erase(c.area.id);
     answer(ack);
 }
 
@@ -2857,6 +3087,8 @@ void cmd_del(Ack ack, bool whole) {
         zooms_locked(*s);
     }
     std::cout << "Offline maps: " << L(s->id) << ": area " << area.id << " deleted (its tiles are removed in the background)" << std::endl;
+    for (Gc& o : g_gc)
+        if (o.id == s->id) o.ovl.erase(area.id);   // (an answer for an id no area has any more)
     Gc g;
     g.id = s->id;
     g.gen = s->gen;
@@ -2945,7 +3177,7 @@ void writer_main() {
         {
             std::unique_lock<std::mutex> lk(g_qmu);
             if (g_q.empty() && !g_stop)
-                g_qcv.wait_for(lk, std::chrono::milliseconds(g_gc.empty() && !g_counting ? 200 : 0), [] { return !g_q.empty() || g_stop; });
+                g_qcv.wait_for(lk, std::chrono::milliseconds(g_rest_ms), [] { return !g_q.empty() || g_stop; });
             if (g_q.empty() && g_stop) break;
             if (!g_q.empty()) {
                 if (g_q.front().post) {
@@ -2968,8 +3200,12 @@ void writer_main() {
                 if (batch[0].post) process_posts(batch);
                 else batch[0].fn();
             }
-            gc_step();
-            g_counting = count_step();
+            const int64_t gw = gc_step(), cw = count_step();
+            // (the next wait: none while a slice is due; else until a set waiting after a failure may go, 200 ms at most)
+            int64_t rest = 200;
+            for (const int64_t w : {gw, cw})
+                if (w >= 0) rest = std::min(rest, w);
+            g_rest_ms = rest;
             const int64_t now = steady_ms();
             if (now - last_hk >= 100) { housekeeping(); last_hk = now; }
         } catch (const std::exception& e) {
@@ -2985,12 +3221,17 @@ void writer_main() {
         if (!d || !d->db) continue;
         d->limit(WRITE_LIMIT_MS);
         sqlite3_wal_checkpoint_v2(d->db, nullptr, SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr);
+        // another connection committed to the file (or checkpointed it) since the open: the
+        // counts may not be the file's - no row, the next start counts (section 10)
+        const bool foreign = data_version(*d) != d->dv || d->dv < 0;
+        if (foreign) std::cout << "Offline maps: " << L(id) << " was changed by another program while open: counted at the next start" << std::endl;
         bool del_mode = false;
         {
             Q q(d->prep("PRAGMA journal_mode=DELETE"));
             del_mode = q && sqlite3_step(q.s) == SQLITE_ROW && sqlite3_column_text(q.s, 0) &&
                        std::string(reinterpret_cast<const char*>(sqlite3_column_text(q.s, 0))) == "delete";
         }
+        const int64_t dv_del = data_version(*d);   // (the switch itself moves it: the new base)
         Set tmp;
         bool eligible = false;
         {
@@ -3003,11 +3244,13 @@ void writer_main() {
                 tmp.path = s->path; tmp.tiles = s->tiles; tmp.areas = s->areas;
             }
         }
-        const int64_t c0 = eligible && del_mode ? header_counter(tmp.path) : -1;
+        const int64_t c0 = eligible && del_mode && !foreign ? header_counter(tmp.path) : -1;
         if (c0 >= 0) {
             const std::string path = tmp.path;
             const std::string row = counts_text(tmp, (c0 + 1) & 0xFFFFFFFF);
-            if (d->exec("BEGIN IMMEDIATE") && meta_put(*d, "kraken_counts", row) && d->exec("COMMIT")) {
+            // (with the write lock held: nobody committed since the switch either)
+            if (d->exec("BEGIN IMMEDIATE") && dv_del >= 0 && data_version(*d) == dv_del && meta_put(*d, "kraken_counts", row) &&
+                d->exec("COMMIT")) {
                 // (the counter as SQLite left it: else the row is taken out again)
                 if (header_counter(path) != ((c0 + 1) & 0xFFFFFFFF)) meta_del(*d, "kraken_counts");
             } else d->exec("ROLLBACK");
@@ -3813,6 +4056,25 @@ void upload_release(int64_t unwritten) {
     g_up_count = std::max(0, g_up_count - 1);
 }
 
+// An uploaded file never brings a counts row with it (section 10): one in its metadata
+// is deleted before the file is put in place (a file without one is not touched).
+// false: it is there and could not be deleted (err says why).
+bool strip_counts(const std::string& path, std::string* err) {
+    auto d = open_db(path, Mode::Write, err);
+    if (!d) return false;
+    d->limit(WRITE_LIMIT_MS);
+    bool has = false;
+    {
+        Q q(d->prep("SELECT 1 FROM metadata WHERE name='kraken_counts' LIMIT 1"));
+        has = q && sqlite3_step(q.s) == SQLITE_ROW;
+    }
+    if (!has) return true;
+    if (d->exec("BEGIN IMMEDIATE") && meta_del(*d, "kraken_counts") && d->exec("COMMIT")) return true;
+    *err = d->err();
+    d->exec("ROLLBACK");
+    return false;
+}
+
 void upload_place(const std::string& part, const std::string& final_path, const std::string& id, const std::string& name,
                   const Done& done) {
     std::error_code ec;
@@ -3835,8 +4097,11 @@ void upload_place(const std::string& part, const std::string& final_path, const 
     const std::string file = fs::path(final_path).filename().string();
     auto probe = std::make_shared<Set>();
     classify(part, probe.get(), fs::path(file).stem().string());
+    std::string serr;
+    const bool stripped = !probe->cls_usable || strip_counts(part, &serr);
     for (const char* suf : {"-wal", "-shm", "-journal"}) fs::remove(part + suf, ec);   // (a WAL-mode file's reader made them)
     if (!probe->cls_usable) return refuse(415, probe->cls_why);
+    if (!stripped) return refuse(500, "can't prepare the file: " + clean_text(serr, 120));
     if (!remove_journals(final_path)) return refuse(409, "an old journal of a file of that name can't be removed");
     fs_fsync_dir(dir_path());
     if (fs_replace(part, final_path) != 0) return refuse(500, std::string("can't move the file into place: ") + std::strerror(errno));
