@@ -2226,6 +2226,9 @@ body.edu-on .doa-display .edu {display:block}
 .edu-chip:hover {background:var(--s5)}
 .edu-chip[aria-pressed="false"] {color:var(--t6);border-style:dashed}
 .edu-chip[aria-pressed="false"] svg {opacity:.3}
+.edu-sep {width:1px;align-self:stretch;background:var(--l2);margin:0 4px}
+.edu-chip.edu-sc[aria-pressed="false"] {border-style:solid}
+.edu-chip.edu-sc[aria-pressed="true"] {background:var(--l4);border-color:var(--ac-t)}
 .edu-tab {width:100%;border-collapse:collapse;font-size:11px;margin:4px 0;font-variant-numeric:tabular-nums}
 .edu-tab th {color:var(--t4);font-weight:normal;text-align:right;padding:1px 4px;white-space:nowrap}
 .edu-tab td {color:var(--t1);text-align:right;padding:1px 4px;white-space:nowrap}
@@ -5633,6 +5636,9 @@ let binDoaOn = false, binDoaFrame = null, binDoaState = null;
 // hidden by a click on the legend (per browser, localStorage kraken_edu_hide). Up here: the DoA
 // plots read them
 let eduOn = false, eduHidden = {};
+// the polar plot's scale (per browser): 'lin' - each method from its own minimum (centre) to its peak
+// (rim), as Coherent mode draws MUSIC; 'db' - dB below each peak, down to the lowest level shown
+let eduScale = (() => { try { return localStorage.getItem('kraken_edu_scale') === 'db' ? 'db' : 'lin'; } catch (e) { return 'lin'; } })();
 let eduRxHas = null;   // the receiver has the mode (its system_status carries edu_doa); null: not heard yet (the Mode selector reads it)
 // Signal ID (see SIGNAL ID below): the receiver's {"sigclass"} state (null =
 // none yet) and when it came, whether one came on this connection; per
@@ -8373,7 +8379,8 @@ class PolarPlot {
     for(let i=0;i<=4;i++) {
       const v=this.min+(i*range/4);
       let txt=v<0.001?v.toExponential(1):v<1?v.toFixed(3):v<100?v.toFixed(2):v.toFixed(0);
-      if(this.eduShown()) txt=(i*EDU_RANGE_DB/4-EDU_RANGE_DB)+' dB';   // Educational mode: dB below each peak
+      // Educational mode (eduDrawPolar): dB below each peak down to the floor shown, or each method's own minimum .. peak
+      if(this.eduShown()) txt=eduScale==='db' ? (v=>(Number.isInteger(v)?v:v.toFixed(1))+' dB')((this.eduFloor||-EDU_RANGE_DB)*(1-i/4)) : i===0 ? 'min' : i===4 ? 'peak' : '';
       ctx.fillText(txt,cx+5,cy-r*i/4);
     }
   }
@@ -17721,12 +17728,13 @@ stnRender();
 // 2 custom) | u8 half-plane (0 both, 1 forward, 2 backward) | u8 flags (1 3D: max over elevation) |
 // i8 signal dimension | i8 auto estimate (-1 manual) | u16 0 | f32 offset deg | f32 eig[M] (largest
 // first) | f32 Bartlett[n] | f32 Capon[n] | f32 MEM[n] (linear, the array offset baked in like MUSIC's).
-// The DoA plot then draws the four in dB, each below its own peak (EDU_RANGE_DB at the centre), and the
+// The DoA plot then draws the four - Linear (each from its own minimum to its peak, as Coherent draws
+// MUSIC; the default) or dB below each peak (eduScale, eduFloor) - with a line to each peak, and the
 // panel under it (eduPanelHtml) the same curves over angle, each method's peak / -3 dB width / next
 // peak, and the eigenvalues. A click on a legend entry hides / shows that method everywhere (per
 // browser). Display only: nothing else on the page reads these curves.
 const EDU_MAGIC = 0x31554445;   // "EDU1"
-const EDU_RANGE_DB = 40;        // the polar plot: 0 dB at the rim, -40 dB at the centre
+const EDU_RANGE_DB = 40;        // the dB polar plot's ring labels before its first floor (eduFloor)
 const EDU_FLOOR_DB = -60;       // the linear plot's and the eigenvalue chart's floor
 // drawing order, MUSIC last (on top). Data colours (docs/dev/theme.md: not the palette): >= 3.9:1 on the
 // plot well, >= 3:1 on white; the dash patterns tell them apart without colour
@@ -17854,29 +17862,52 @@ function eduAnalyse(db, sp, res) {
           second: k2 >= 0 && isFinite(b2) ? {az: ((sp.s + k2) * res) % 360, db: b2} : null};
 }
 
-// the polar plot: the four curves, a dot on the rim at each one's peak
+// The dB floor of a plot / chart: the lowest level of the curves shown (inside the span), down to the
+// next 10 dB, between -10 and EDU_FLOOR_DB. A fixed 40 dB scale drew a method that varies by a few dB
+// round the circle (Bartlett on a small array, Capon at low SNR) as a circle on the rim
+function eduFloor(dbs, sp) {
+  let lo = 0;
+  for (const db of dbs) {
+    const n = db.length;
+    for (let k = 0; k < sp.len; k++) { const y = db[(sp.s + k) % n]; if (isFinite(y) && y < lo) lo = y; }
+  }
+  return Math.max(EDU_FLOOR_DB, Math.min(-10, Math.floor(lo / 10) * 10));
+}
+
+// the polar plot: the curves shown (eduScale: Linear - each from its own minimum at the centre to its
+// peak on the rim, as Coherent mode draws MUSIC; dB - below its peak, the floor at the centre), then a
+// line from the centre to each one's peak and a dot there (MUSIC last, on top)
 function eduDrawPolar(p) {
-  const ctx = p.ctx, r = p.r, n = p.numAngles, res = p.resolution, sp = eduSpan(p.edu, n, res);
-  for (const a of EDU_ALGOS) {
-    if (eduHidden[a.k]) continue;
-    const db = eduDb(eduCurve(p, a.k));
+  const ctx = p.ctx, cx = p.cx, cy = p.cy, r = p.r, n = p.numAngles, res = p.resolution, sp = eduSpan(p.edu, n, res);
+  const cs = EDU_ALGOS.filter(a => !eduHidden[a.k]).map(a => { const lin = eduCurve(p, a.k); return {a, lin, db: eduDb(lin)}; });
+  const db = eduScale === 'db';
+  const floor = db ? eduFloor(cs.map(c => c.db), sp) : 0;
+  p.eduFloor = floor;   // (the ring labels: drawBg runs before this on the next draw - draw() redraws both)
+  for (const c of cs) {
+    let mn = Infinity, mx = -Infinity;
+    if (!db) for (let i = 0; i < n; i++) { const v = c.lin[i]; if (isFinite(v)) { if (v < mn) mn = v; if (v > mx) mx = v; } }
+    const rng = mx > mn ? mx - mn : 1;
     ctx.save();
-    ctx.strokeStyle = a.col; ctx.lineWidth = a.w; ctx.setLineDash(a.dash);
+    ctx.strokeStyle = c.a.col; ctx.lineWidth = c.a.w; ctx.setLineDash(c.a.dash);
     ctx.beginPath();
     for (let i = 0; i <= n; i++) {
-      const j = i % n, y = db[j];
-      const f = isFinite(y) ? Math.max(0, Math.min(1, (y + EDU_RANGE_DB) / EDU_RANGE_DB)) : 0;
-      const [x, yy] = p.azPos(j * res, r * f);
-      if (i) ctx.lineTo(x, yy); else ctx.moveTo(x, yy);
+      const j = i % n;
+      const f = db ? (isFinite(c.db[j]) ? (c.db[j] - floor) / -floor : 0) : (isFinite(c.lin[j]) ? (c.lin[j] - mn) / rng : 0);
+      const [x, y] = p.azPos(j * res, r * Math.max(0, Math.min(1, f)));
+      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
     }
     ctx.stroke();
-    const an = eduAnalyse(db, sp, res);
-    if (an) {
-      const [x, y] = p.azPos(an.az, r);
-      ctx.setLineDash([]);
-      ctx.fillStyle = a.col;
-      ctx.beginPath(); ctx.arc(x, y, 4, 0, 2 * Math.PI); ctx.fill();
-    }
+    ctx.restore();
+  }
+  for (const c of cs) {
+    const an = eduAnalyse(c.db, sp, res);
+    if (!an) continue;
+    const [x, y] = p.azPos(an.az, r);
+    ctx.save();
+    ctx.strokeStyle = c.a.col; ctx.fillStyle = c.a.col; ctx.lineWidth = c.a.k === 'music' ? 2.5 : 1.6; ctx.setLineDash(c.a.dash);
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath(); ctx.arc(x, y, c.a.k === 'music' ? 5 : 4, 0, 2 * Math.PI); ctx.fill();
     ctx.restore();
   }
 }
@@ -17885,11 +17916,20 @@ function eduPanelHtml(id) {
   const chips = EDU_ALGOS.map(a => `<button type="button" class="edu-chip" data-k="${a.k}" aria-pressed="${eduHidden[a.k] ? 'false' : 'true'}" ` +
     `onclick="eduToggle('${a.k}')" title="Show or hide ${a.name} on every DoA plot"><svg width="18" height="8" aria-hidden="true">` +
     `<line x1="1" y1="4" x2="17" y2="4" stroke="${a.col}" stroke-width="2.2" stroke-dasharray="${a.dash.join(' ')}"/></svg>${a.name}</button>`).join('');
-  return `<div class="edu-leg">${chips}</div>` +
+  const sc = [['lin', 'Linear'], ['db', 'dB']].map(([v, t]) => `<button type="button" class="edu-chip edu-sc" data-sc="${v}" aria-pressed="${eduScale === v}" ` +
+    `onclick="eduSetScale('${v}')" title="The polar plot's scale - Linear: each method from its own minimum (centre) to its peak (rim), as in Coherent mode. ` +
+    `dB: each method in dB below its own peak, the centre at the lowest level shown (sidelobes and dynamic range)">${t}</button>`).join('');
+  return `<div class="edu-leg">${chips}<span class="edu-sep" aria-hidden="true"></span>${sc}</div>` +
     `<canvas class="edu-lin" id="edu-lin-${id}" title="Each method in dB below its own peak, over the bearing"></canvas>` +
     `<table class="edu-tab" id="edu-tab-${id}"></table>` +
     `<div class="edu-cap" id="edu-cap-${id}"></div>` +
     `<canvas class="edu-eig" id="edu-eig-${id}" title="The covariance's eigenvalues, largest first, in dB below the largest: the ones standing above the flat noise floor are the sources"></canvas>`;
+}
+function eduSetScale(v) {
+  eduScale = v === 'db' ? 'db' : 'lin';
+  try { localStorage.setItem('kraken_edu_scale', eduScale); } catch (e) {}
+  document.querySelectorAll('.edu-sc').forEach(b => b.setAttribute('aria-pressed', b.dataset.sc === eduScale ? 'true' : 'false'));
+  for (const id in doaPlots) { const p = doaPlots[id]; if (p) p.draw(); }
 }
 function eduToggle(k) {
   if (eduHidden[k]) delete eduHidden[k]; else eduHidden[k] = 1;
@@ -17921,11 +17961,13 @@ function eduDrawPanel(id) {
   const lin = $id(`edu-lin-${id}`), C = lin && eduCanvas(lin);
   if (C) {
     const {ctx, w, h} = C, L = 30, R = 6, T = 6, B = 16, pw = w - L - R, ph = h - T - B;
+    // the floor follows the curves shown (eduFloor): a few dB of Bartlett is visible, not a flat line on top
+    const FL = eduFloor(EDU_ALGOS.filter(a => !eduHidden[a.k]).map(a => eduDb(eduCurve(p, a.k))), sp), gs = FL >= -20 ? 5 : 10;
     ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = '#333b46'; ctx.lineWidth = 1; ctx.fillStyle = '#707883'; ctx.font = '9px Arial';
     ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-    for (let d = 0; d >= EDU_FLOOR_DB; d -= 10) {
-      const y = T + ph * (-d / -EDU_FLOOR_DB);
+    for (let d = 0; d >= FL; d -= gs) {
+      const y = T + ph * (-d / -FL);
       ctx.beginPath(); ctx.moveTo(L, y + 0.5); ctx.lineTo(L + pw, y + 0.5); ctx.stroke();
       ctx.fillText(d + '', L - 3, y);
     }
@@ -17948,7 +17990,7 @@ function eduDrawPanel(id) {
       ctx.strokeStyle = a.col; ctx.lineWidth = a.w; ctx.setLineDash(a.dash);
       ctx.beginPath();
       pts.forEach(([x, y], i) => {
-        const yy = T + ph * Math.min(1, -(isFinite(y) ? y : EDU_FLOOR_DB) / -EDU_FLOOR_DB);
+        const yy = T + ph * Math.min(1, -(isFinite(y) ? y : FL) / -FL);
         const xx = L + pw * x / span;
         if (i) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy);
       });

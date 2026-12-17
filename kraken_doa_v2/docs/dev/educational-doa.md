@@ -27,12 +27,26 @@ plot - `src/signal_processing/edu_doa.cpp` (`include/signal_processing/edu_doa.h
   it; the shared state lives in the receiver (no optimistic update: the
   Mode selector sends, the echo sets it). Allowed during a playback (nothing
   reaches heimdall; not in `playback::refuse`)
-- Each VFO's DoA plot draws the four methods in dB, each below its own peak
-  (0 dB on the rim, -40 dB at the centre, the rings every 10 dB, labelled),
-  with a dot on the rim at each method's peak. Under the plot (`.edu`, shown
+- Each VFO's DoA plot draws the four methods, with a line from the centre
+  to each method's peak and a dot there (MUSIC on top). The scale is the
+  panel's **Linear | dB** (`eduScale`, per browser, localStorage
+  `kraken_edu_scale`): **Linear** (the default) draws each method from its
+  own minimum (centre) to its peak (rim) - what Coherent mode does for
+  MUSIC; **dB** draws each below its own peak down to the floor
+  `eduFloor` (the lowest level of the methods shown, to the next 10 dB,
+  -10 .. -60 dB; the rings labelled in dB). Until 2026-12-17 the plot was
+  dB with a fixed 40 dB range: Carl found "all the DoA graphs look almost
+  like circles, with no definitive direction unlike in normal coherent
+  mode" - a method that varies by a few dB round the circle (Bartlett on a
+  small array, Capon / MUSIC at low SNR or with multipath) stayed on the
+  rim. Reproduced on the rig (433.9 MHz, UCA 0.294 m): one weak signal
+  plus a weaker second gave Bartlett 9 dB, Capon 9, MUSIC 13 from peak to
+  minimum; Linear shows all four lobes on the bearing. Under the plot (`.edu`, shown
   only with `body.edu-on`): the legend (a chip per method: its line and
   name; a click hides / shows that method on every plot - per browser,
-  localStorage `kraken_edu_hide`), the same curves over the bearing (the
+  localStorage `kraken_edu_hide`), the Linear | dB chips, the same curves
+  over the bearing in dB (its floor `eduFloor` as above, the grid every 5 dB
+  down to -20, else 10 dB; the
   whole circle for a UCA / custom array; a ULA's half-plane - the one its
   Direction keeps, the front for Both - centred on its axis; labelled in
   the DoA Angles convention, Compass or Unit circle), a table (each
