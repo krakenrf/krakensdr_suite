@@ -1653,8 +1653,8 @@ still read JAMMING at once.
 **More signal is neither.** The C/N0 check works both ways. A gain change
 leaves the C/N0 where it was, except for what the receiver's own noise
 (the tuner's, the ADC's) took from it: the roof Pi's switch from 38.6 to
-44.5 dB raised the band +2.7 dB and every satellite's C/N0 with it, +1.4
-dB (13 of 14 up). That can't exceed the band's own step unless the
+44.5 dB raised the band +1.7 dB (over one floor) and every satellite's
+C/N0 with it, +1.4 dB (13 of 14 up). That can't exceed the band's own step unless the
 receiver was losing over 3 dB to its own noise before. A spoofer's copies
 do just that: GNSS signals sum to ~-6.5 dB of the noise, so 17 copies 3
 dB stronger than the sky raise the band +0.9 dB and every C/N0 +2.2..+2.7
@@ -3094,15 +3094,28 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   as a spoofer's stronger copies do: "more signal" (suspicious, weight 1),
   and the floor isn't learned anew - the step shows as interference until
   the floor creeps up to it (0.5 dB/min). At the roof Pi's 38.6 dB the
-  tuner's own noise was ~0.8 of the antenna's (its switch to 44.5 dB: C/N0
-  +1.4 dB, band +2.7), so no step from there can; from a gain ~4 dB lower,
-  raising it 4 dB would read C/N0 +2.3 dB with the band +1.8 dB
+  tuner's own noise was ~1.2 x the antenna's (its switch to 44.5 dB: C/N0
+  +1.4 dB, band +1.7 over one floor), so no step from there can; from a
+  gain ~4 dB lower, raising it 4 dB would read C/N0 +2.6 dB with the band
+  +1.4 dB
 - **A spoofer that turns its power up slowly** (over 10-20 s) on one
   antenna can be learned as a gain change before its copies' rise
   outgrows the band's since the power began to climb ("C/N0 up 2.0 dB"
   against the band's +3.1 dB, a ramp over 20 s): the floor is learned anew,
   as it was for every such step before the rise check; the copies' levels
   are still flagged when they rise together or stand equal
+- **A takeover that starts inside a long told gap** on one antenna (+10
+  dB copies, a 30 s gap): the gain check decides 2.5 s after the gap, while
+  the satellites are still settling onto the copies - their C/N0 +4.2..+4.3
+  dB against the band's +4.5 - and learns a gain change ("Band power up 4.5
+  dB, C/N0 up 4.4 dB ... the receiver's gain changed"); 0.25-0.5 s later
+  the rise is +4.6..+4.9 dB, but the floor is learned already and the gap
+  cancels the sign. A lower bound (a fraction of the band's step) would
+  catch it but not with a margin: the roof Pi's own switch from 38.6 to
+  44.5 dB raised its C/N0 by 0.8 of the band's step (+1.4 against +1.7
+  dB), the takeover at that moment 0.94-0.95. Gaps of 2-10 s, a
+  calibration burst and no gap read the takeover as interference with the
+  floor kept, and SPOOFING LIKELY.
 - A satellite inside the array's beam around a strong **swept** jammer reads
   a few degrees towards it: with the 0.08 m test array (beam ~70° wide) and a
   +20 dB chirp, the satellites 30° either side came out 2-8° off (a noise

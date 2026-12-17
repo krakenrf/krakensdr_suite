@@ -1084,9 +1084,10 @@ to the other files in this folder (index: `README.md` here, or the table in
   G - B (B the band's step), at most 10 log10(1 + q/N) up, and >= B only
   with q >= sqrt(G) N. Measured on the field run's live switches
   (`w_alarm/tools/d3sw2.py` on d3_gain_58dee9e4, the sessions' files joined):
-  38.6 -> 44.5 dB: band +2.7, the median C/N0 +1.4 settled (13 of 14 up;
+  38.6 -> 44.5 dB: band +1.7 over one floor (+0.8 -> +2.5 over it; read
+  as +2.7 before 2026-12-17), the median C/N0 +1.4 settled (13 of 14 up;
   +1.8..+2.0 on the 3 signals that stayed through the switch's stall) - q
-  = 0.8 N; 44.5 -> 49.6: +0.4; 49.6 -> AGC: -0.2. "C/N0 up" alone is no
+  = 1.2 N; 44.5 -> 49.6: +0.4; 49.6 -> AGC: -0.2. "C/N0 up" alone is no
   proof, so the rule is the band: the median rise >= max(CN0_RISE_DB 2.0,
   B). Spoofer copies add their own power: the sky sums to ~-6.5 dB of the
   noise, so copies +3 dB give B +0.9 with every C/N0 +2.2..+2.7 (tko-a03-p3,
@@ -1129,6 +1130,21 @@ to the other files in this folder (index: `README.md` here, or the table in
   sliding detector finds first: kept for a run whose reference the
   detector's window has passed). A ramp over 10-20 s
   can be learned as the gain first (README *Limits*).
+  The gate's one-antenna takeover inside a 30 s told gap (a03 / c05,
+  +10 dB; `w_gate/out/tk_0f809f26`, traced `w_alarm/gs/runs/g30h`): the
+  fast check at 32.50 s read R +4.28 / +4.23 against B +4.54 and learned
+  the gain (its text's "C/N0 up 4.4 / 4.6" is D, against the 3 s mean;
+  R's reference is the larger of that and the 15 s median); the sliding
+  detector found the rise at 33.00 / 32.75 s (+4.85 / +4.57) - after the
+  relearn, and the gap cancels the sign. Not fixed by a ratio, measured
+  2026-12-17 (R / B): real gain steps on the roof Pi 38.6 -> 44.5 dB 0.82
+  settled (+1.4 / +1.7 over one floor, 14 signals; 3 signals right after
+  the switch 1.0-1.1, 8 signals 0.6), 44.5 -> 49.6 0.1-0.2 (+0.2..+0.3 /
+  +1.5), 49.6 -> AGC ~0 (B +10.2), the generator's table <= 0, the page
+  logs with B >= 1 dB <= 0.35; spoofers 1.04-1.13 settled (nogap / burst),
+  2.3-2.7 at +3 dB, 0.94-0.95 at the gap's decision. 0.82 against 0.94:
+  no threshold with a margin. What would: holding the gain decision while
+  the median C/N0 still climbs (+0.6 dB in 0.5 s here) - not done.
 - The C/N0-collapse verdict (spoof.cpp jam_, 2026-12-16; README *Jamming
   detection*). The median drop needs COLL_MIN_N 4 tracked signals, and the
   remark without interference COLL_HOLD_S 4 s (the roof Pi's G1 run, 3
