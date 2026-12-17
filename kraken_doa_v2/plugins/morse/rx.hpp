@@ -166,6 +166,14 @@ struct Word {
     // letter, between letters, between words (0 = none seen yet)
     double dash_u = 0, intra_u = 0, char_u = 0, word_u = 0;
     bool cut = false;                // its first mark touched the start of what could be seen
+    // the second look (a word read on the FM tone observable, 3 letters or
+    // more): decided when the word is given, applied when it is reported
+    int sl = 0;                      // 0 not looked at, 1 read the same, 2 a new reading
+    bool sl_start = false;           // ... its start seen: a word gap / carrier-up / a mark not its own before it
+    bool sl_end = false;             // ... and its end: a word gap or carrier-down after its last mark
+    std::string sl_text, sl_code;    // the new reading
+    int64_t sl_a = 0;                // ... its first mark (stream ticks)
+    bool relook = false;             // its text is the second look's (it counts as a sighting only once: decoder.cpp)
 };
 
 struct MorseEvents {

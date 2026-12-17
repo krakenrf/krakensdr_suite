@@ -253,6 +253,10 @@ struct ChanState {
     bool lvl_init = false;
     std::map<std::string, int> words_tx;   // ARDF codes / callsigns in this transmission
     std::map<std::string, double> calls;   // callsign -> last heard (host time)
+    // callsign -> the span of its last counted sighting, and whether the
+    // second look read it (one transmission, one sighting: below)
+    struct Seen { double ta = 0, te = 0; bool relook = false; };
+    std::map<std::string, Seen> seen;
     std::string line, text;
     int good_words_tx = 0, clean_words_tx = 0, words_n_tx = 0, n_tx = 0;
     double fit_tx = 0;
@@ -574,6 +578,20 @@ private:
         }
         // a callsign (also "DE <call>" - the word itself)
         if (!is_callsign(w.text)) return;
+        // one transmission, one sighting: a reading the second look made (its
+        // start moved back over marks the stream read as another word) that
+        // overlaps the last counted sighting of the same name on this channel
+        // - or one the second look made overlapped by the next - is that
+        // transmission's ID read twice, not a second sighting (5 WPM id, tune,
+        // id: "U0YN" 65.5 - 78.3 s and a replay's "TYNT" 71.9 - 79.9 s,
+        // its head recovered, must not confirm "U0YN" by itself)
+        if (auto it = c.seen.find(w.text); it != c.seen.end() && (w.relook || it->second.relook) && ta < it->second.te && te > it->second.ta) {
+            if (debug_) host.log(fmt("[%8.3f] ", ta) + fmt("ch%.0f ", c.chan) + w.text + " read again in the same span: not another sighting");
+            return;
+        }
+        c.seen[w.text] = {ta, te, w.relook};
+        if (c.seen.size() > 64)
+            for (auto h = c.seen.begin(); h != c.seen.end();) h = ta - h->second.te > CALL_MEMORY_S ? c.seen.erase(h) : std::next(h);
         const int n = ++c.words_tx[w.text];
         c.calls[w.text] = te;
         Sighting& sg = heard_[w.text];
