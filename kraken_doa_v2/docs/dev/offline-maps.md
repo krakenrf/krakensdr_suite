@@ -1155,6 +1155,9 @@ does not depend on the base map shown):
   column is taken modulo the level's width; cells are absolute). A ring
   already split at the antimeridian (Nominatim's answers) is unchanged by
   this.
+  A ring whose walk ends 360 degrees of longitude from where it began (it
+  runs around a pole and has no edge along +-180) is not a closed area on
+  this map: the page does not make cells from it and says so.
 - **The engine**: the source file's header and block index once (cached for
   the session with the file's `ETag`); per block the receiver's missing
   bits, then the block's tile index, then the wanted tiles' byte ranges
