@@ -49435,6 +49435,9 @@ function bhDoaPastDraw(p) {
   ctx.restore();
   bhDoaPastShown = {vfo, t_ms: o ? o.t_ms : null, st, az: pk, shown: pk === null ? null : p.displayAngle(pk)};
   bhDoaBadge(vfo, true);   // (its words with the drawing - a live frame redraws the plot between the polls)
+  // (another decimator selected: the plot drawn before it was its badge's - hidden now, not at the next poll; the poll
+  // draws that plot live again)
+  if (bhDoaPastV !== vfo) for (const k of Object.keys(doaPlots)) if (+k !== vfo) bhDoaBadge(+k, false);
   return true;
 }
 // the badge over the plot (made once a display; hidden in LIVE)
