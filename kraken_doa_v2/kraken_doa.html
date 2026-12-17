@@ -22957,30 +22957,37 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     pick(Math.max(0, k));
   }
   function recNoneSelected() { uiAlert({title: 'No recording selected', icon: 'doc', text: 'Select a recording first.'}); }
-  async function downloadSelected() {
-    if (!recSelected) { recNoneSelected(); return; }
-    const name = recSelected;
-    // Fetch in the page context (which already trusts the self-signed cert, the
-    // same way the WebSocket does) and save from a blob: URL. A plain
-    // <a download> hands the URL to Chrome's download manager, a separate
-    // network context that does NOT inherit the page's cert exception, so it
-    // fails with a "network error" on self-signed HTTPS (with a dead Resume).
-    const btn = $id('rec-download-btn');
-    const label = btn ? btn.innerHTML : null;
-    if (btn) { btn.disabled = true; btn.innerHTML = '&#8987; Downloading…'; }
+  // a file of the receiver's files (doa_recordings/) saved on this computer: '' or why not. Fetched in the page
+  // context (which already trusts the self-signed cert, the same way the WebSocket does) and saved from a blob: URL.
+  // A plain <a download> hands the URL to Chrome's download manager, a separate network context that does NOT
+  // inherit the page's cert exception, so it fails with a "network error" on self-signed HTTPS (with a dead Resume).
+  // (The files list's Download and a saved recording's Download - the Recordings dialog, round 5 N7)
+  async function recFetchSave(name) {
     try {
       const token = storedToken();
       const resp = await fetch('recordings/' + encodeURIComponent(name),
                                { cache: 'no-store', headers: token ? { 'X-Kraken-Token': token } : {} });
-      if (!resp.ok) { uiAlert({title: 'Download failed', kind: 'error', text: [{b: name}, ': HTTP ' + resp.status]}); return; }
+      if (!resp.ok) return resp.status === 404 ? 'it is no longer in the receiver\'s files (HTTP 404)' : 'HTTP ' + resp.status;
       const blob = await resp.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url; a.download = name;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
+      return '';
     } catch (e) {
-      uiAlert({title: 'Download failed', kind: 'error', text: [{b: name}, ': ' + (e && e.message ? e.message : e)]});
+      return String(e && e.message ? e.message : e);
+    }
+  }
+  async function downloadSelected() {
+    if (!recSelected) { recNoneSelected(); return; }
+    const name = recSelected;
+    const btn = $id('rec-download-btn');
+    const label = btn ? btn.innerHTML : null;
+    if (btn) { btn.disabled = true; btn.innerHTML = '&#8987; Downloading…'; }
+    try {
+      const why = await recFetchSave(name);
+      if (why) uiAlert({title: 'Download failed', kind: 'error', text: [{b: name}, ': ' + why]});
     } finally {
       if (btn) { btn.disabled = false; btn.innerHTML = label; }
     }
@@ -53368,15 +53375,54 @@ function brcBytes(b) {
   return b >= 1e9 ? (b / 1e9).toFixed(b >= 1e11 ? 0 : 1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(b >= 1e8 ? 0 : 1) + ' MB' :
          b >= 1e3 ? Math.round(b / 1e3) + ' kB' : b + ' bytes';
 }
-function brcSay(t, warn) {
+// the note (the popover's and the dialog's); dl: a saved file's name - the note offers its Download (round 5, N7)
+function brcSay(t, warn, dl) {
   for (const id of ['dr-rec-note', 'brc-note']) {
     const e = $id(id);
     if (!e) continue;
     e.textContent = t || '';
+    e.dataset.say = t || '';
     e.classList.toggle('w', !!warn);
+    if (t && dl) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn sm brc-dl-n';
+      b.dataset.dl = dl;
+      b.dataset.v = brcHas() ? String(bhStatus.rec.ver) : '0';
+      b.onclick = () => brcDownload(dl);
+      e.append(' ', b);
+    }
   }
+  brcDlPaint();
   clearTimeout(brcNoteT);
-  if (t) brcNoteT = setTimeout(() => { for (const id of ['dr-rec-note', 'brc-note']) { const e = $id(id); if (e && e.textContent === t) e.textContent = ''; } }, 12000);
+  if (t) brcNoteT = setTimeout(() => { for (const id of ['dr-rec-note', 'brc-note']) { const e = $id(id); if (e && e.dataset.say === t) { e.textContent = ''; e.dataset.say = ''; } } }, dl ? 60000 : 12000);
+}
+// (round 5, N7) a saved recording's file brought to this computer: the receiver's files' Download (recFetchSave) - one
+// at a time; its buttons (the row's, the note's) say "Downloading…" meanwhile; a failure is said in the note
+let brcDl = '';
+function brcDlLabel(name) { return brcDl === name ? `${icon('hourglass')}<span>Downloading…</span>` : `${icon('download')}<span>Download</span>`; }
+function brcDlPaint() {
+  for (const b of document.querySelectorAll('button.brc-dl-n')) {
+    // (a list newer than the note that no longer names the file: it was deleted - not offered)
+    if (brcDl !== b.dataset.dl && brcList && brcList.recs && +brcList.ver > +b.dataset.v && !brcList.recs.some(r => r.saved === b.dataset.dl)) { b.remove(); continue; }
+    const h = brcDlLabel(b.dataset.dl);
+    if (b.innerHTML !== h) b.innerHTML = h;
+    b.disabled = !!brcDl;
+    b.title = brcDl ? (brcDl === b.dataset.dl ? 'Downloading it…' : 'Another file is being downloaded') : `Download ${b.dataset.dl} to this computer`;
+  }
+}
+async function brcDownload(name) {
+  if (!name || brcDl) return;
+  brcDl = name;
+  brcDlPaint();
+  brcRender();
+  let why = '';
+  try { why = await recFetchSave(name); } finally {
+    brcDl = '';
+    brcDlPaint();
+    brcRender();
+  }
+  if (why) { brcSay(`Could not download ${name}: ${why}`, true); if (brcDlgOn()) brcAsk(); }
 }
 function brcDlgOn() { const b = $id('brc-dlg-bg'); return !!(b && b.style.display !== 'none'); }
 function brcAsk() {
@@ -53448,14 +53494,18 @@ function brcRender() {
   const nm = $id('dr-rec-name'), sn = $id('dr-rec-since'), all = $id('dr-rec-all-t');
   if (nm) { const t = brcName(c); if (nm.textContent !== t) { nm.textContent = t; nm.title = t; } }
   if (sn) { const t = c.name ? brcSpanText(c) : ''; if (sn.textContent !== t) sn.textContent = t; }   // (unnamed: its name is its start)
-  if (all) { const t = `Recordings (${+R.n || 1})`; if (all.textContent !== t) all.textContent = t; }
+  // (the count: the list's while it is as new as the status - an acknowledgement's list comes before the next status;
+  // else the status' - so the popover and the dialog never disagree)
+  const nL = brcList && brcList.recs && +brcList.ver >= +R.ver ? brcList.recs.length + (+brcList.more || 0) : 0;
+  if (all) { const t = `Recordings (${nL || +R.n || 1})`; if (all.textContent !== t) all.textContent = t; }
   brcRenderList();
+  brcDlPaint();
   // a save / a delete that ended: said once (one that had ended before the page came: not said)
   const S = R.save || {}, D = R.del || {};
   const sk = S.state && S.state !== 'running' ? S.state + S.id + S.file : '', dk = D.state && D.state !== 'running' ? D.state + D.id : '';
   if (brcRender.lastSave === undefined) { brcRender.lastSave = sk; brcRender.lastDel = dk; }
   if (sk && brcRender.lastSave !== sk) {
-    if (S.state === 'done') brcSay(`Saved as ${S.file} - in the receiver's files (… → Open a recording file)`);
+    if (S.state === 'done') brcSay(`Saved as ${S.file} - in the receiver's files (… → Open a recording file)`, false, S.file);
     else if (S.state === 'error') brcSay('Not saved: ' + (S.err || 'an error'), true);
     else if (S.state === 'cancelled') brcSay('Saving was cancelled');
     brcRender.lastSave = sk;
@@ -53522,7 +53572,9 @@ function brcRenderList() {
     const saveWhy = busyDel || (busy ? 'Another recording is being saved - wait for it (or cancel it in its row)' : '');
     const act = `<button type="button" class="btn sm" onclick="brcShow(${r.id})"${busyDel ? ' disabled' : ''} title="${busyDel ? escapeHtml(busyDel) : 'Close the list and put the timeline on this recording: from its start to its end' + (r.present ? ' (now)' : '') + ', the playhead at its start - its audio plays as any stored audio'}">${icon('eye')}<span>Show</span></button>` +
       (saving ? `<button type="button" class="btn sm" onclick="send('BRG_REC_SAVE_CANCEL')" title="Stop saving it (nothing is kept of the file)">${icon('close')}<span>Cancel saving</span></button>`
-              : `<button type="button" class="btn sm" onclick="brcSave(${r.id})"${saveWhy ? ' disabled' : ''} title="${escapeHtml(saveWhy || 'Save it as one file on the receiver (a .zip: its bearings as a DoA log, its audio as Ogg Opus files, a manifest) - it appears in the receiver\'s files' + (r.present ? ' (up to now)' : ''))}">${icon('download')}<span>Save as one file</span></button>`) +
+              : `<button type="button" class="btn sm" onclick="brcSave(${r.id})"${saveWhy ? ' disabled' : ''} title="${escapeHtml(saveWhy || 'Save it as one file on the receiver (a .zip: its bearings as a DoA log, its audio as Ogg Opus files, a manifest) - it appears in the receiver\'s files' + (r.present ? ' (up to now)' : ''))}">${icon('package')}<span>Save as one file</span></button>`) +
+      // (round 5, N7) its saved file - while the receiver still has it - brought to this computer
+      (r.saved ? `<button type="button" class="btn sm" data-dl="${escapeHtml(r.saved)}" onclick="brcDownload(this.dataset.dl)"${brcDl ? ' disabled' : ''} title="${escapeHtml(brcDl ? (brcDl === r.saved ? 'Downloading it…' : 'Another file is being downloaded') : `Download ${r.saved}${+r.saved_bytes >= 0 && r.saved_bytes !== undefined ? ' (' + formatBytes(+r.saved_bytes) + ')' : ''} to this computer - its bearings and its audio in one file`)}">${brcDlLabel(r.saved)}</button>` : '') +
       `<button type="button" class="btn sm" onclick="brcRename(${r.id})"${busyDel ? ' disabled' : ''} title="${busyDel ? escapeHtml(busyDel) : 'Give it a name'}">${icon('edit')}<span>Rename</span></button>` +
       `<button type="button" class="btn sm" onclick="brcDelete(${r.id})"${delWhy ? ' disabled' : ''} title="${escapeHtml(delWhy || (r.del_stopped !== undefined ? 'Go on deleting it: what is left of its bearings and its audio' : 'Delete its bearings and its audio from the receiver (it asks first)'))}">${icon('trash')}<span>Delete</span></button>`;
     h += `<div class="brc-row${r.present ? ' cur' : ''}" role="listitem" data-id="${r.id}"><div class="i">${info}</div><div class="a">${act}</div></div>`;
