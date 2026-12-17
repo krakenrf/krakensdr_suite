@@ -55,6 +55,9 @@ constexpr int64_t OGG_MAX_MS = 6LL * 3600 * 1000;   // a fmt=ogg file at most (4
 constexpr int MAX_RUNS = 2000;             // BRG_AUD_Q entries at most
 constexpr int64_t DRIFT_MS = 250;          // a decoder's voice this far ahead of its run's count starts a new run
 constexpr uint16_t FLAG_RUN_START = 1;
+// (round 5, N3) a part of an older chunk written again under a new id (a cut: a newer chunk over it, a recording's
+// delete across it) - old audio at a new position: never taken for audio written after a recording's mark (span_newer)
+constexpr uint16_t FLAG_MOVED = 2;
 
 // startup (main.cpp): the persisted settings first (set_enabled, set_max_mb),
 // then start(); stop() at shutdown writes what is queued and closes the store

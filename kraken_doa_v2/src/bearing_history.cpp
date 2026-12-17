@@ -1733,12 +1733,17 @@ struct Worker {
         for (const auto& [k, c] : cs)
             sql += "INSERT INTO chunks(k, t_lo, t_hi, nsec, bytes, day) VALUES(" + std::to_string(k) + ", " + std::to_string(c.lo) + ", " + std::to_string(c.hi) + ", 0, " +
                    std::to_string(c.bytes) + ", " + std::to_string(floor_div(c.lo, 86400)) + "); ";
-        sql += "INSERT OR REPLACE INTO meta(key, value) VALUES('k_next', '" + std::to_string(k_next_) + "'); COMMIT;";
+        sql += "INSERT OR REPLACE INTO meta(key, value) VALUES('k_next', '" + std::to_string(k_next_) + "'); ";
+        // (round 5, N3: old pieces under new chunk numbers - a renumbering, as recover()'s: a recording's mark of the
+        // count before has no position, so its delete does not take them for data written after the mark)
+        if (moved) sql += "INSERT OR REPLACE INTO meta(key, value) VALUES('k_renum', CAST(IFNULL((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'k_renum'), 0) + 1 AS TEXT)); ";
+        sql += "COMMIT;";
         if (sqlite3_exec(db.db, sql.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) {
             sqlite3_exec(db.db, "ROLLBACK", nullptr, nullptr, nullptr);
             std::cerr << "Bearing history: cannot settle the ID pieces an older program left: " << sqlite3_errmsg(db.db) << std::endl;
             return;
         }
+        g_krenum.store(std::atoll(db.text("SELECT value FROM meta WHERE key='k_renum'").c_str()));
         std::cout << "Bearing history: ID pieces an older program left: " << copies << " archived copies removed, " << moved << " kept in " << cs.size()
                   << " new chunk(s)" << std::endl;
     }

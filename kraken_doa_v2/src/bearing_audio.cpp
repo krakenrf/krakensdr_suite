@@ -1815,7 +1815,7 @@ struct Store {
                 sqlite3_bind_int64(ins, 2, o.t + static_cast<int64_t>(from) * FRAME_MS);
                 sqlite3_bind_int64(ins, 3, o.t + static_cast<int64_t>(to) * FRAME_MS);
                 sqlite3_bind_int64(ins, 4, o.run);
-                sqlite3_bind_int64(ins, 5, flags);
+                sqlite3_bind_int64(ins, 5, flags | FLAG_MOVED);
                 sqlite3_bind_int64(ins, 6, to - from);
                 sqlite3_bind_int64(ins, 7, o.hz);
                 sqlite3_bind_blob(ins, 8, part.data(), static_cast<int>(part.size()), SQLITE_TRANSIENT);
@@ -2754,7 +2754,7 @@ struct Writer {
                     sqlite3_bind_int64(ins, 2, t2);
                     sqlite3_bind_int64(ins, 3, x.t_end);
                     sqlite3_bind_int64(ins, 4, x.run);
-                    sqlite3_bind_int64(ins, 5, x.flags | FLAG_RUN_START);
+                    sqlite3_bind_int64(ins, 5, x.flags | FLAG_RUN_START | FLAG_MOVED);
                     sqlite3_bind_int64(ins, 6, n - kb);
                     sqlite3_bind_int64(ins, 7, x.hz);
                     sqlite3_bind_blob(ins, 8, rest.data(), static_cast<int>(rest.size()), SQLITE_TRANSIENT);
@@ -3728,7 +3728,7 @@ int span_newer(int64_t a_ms, int64_t b_ms, int64_t pos) {
     sqlite3_busy_timeout(db, 2000);
     sqlite3_stmt* q = nullptr;
     int r = -1;
-    if (sqlite3_prepare_v2(db, "SELECT EXISTS(SELECT 1 FROM chunks WHERE id > ?1 AND t >= ?2 AND t < ?3)", -1, &q, nullptr) == SQLITE_OK) {
+    if (sqlite3_prepare_v2(db, ("SELECT EXISTS(SELECT 1 FROM chunks WHERE id > ?1 AND t >= ?2 AND t < ?3 AND (flags & " + std::to_string(FLAG_MOVED) + ") = 0)").c_str(), -1, &q, nullptr) == SQLITE_OK) {
         sqlite3_bind_int64(q, 1, pos);
         sqlite3_bind_int64(q, 2, a_ms);
         sqlite3_bind_int64(q, 3, b_ms);
