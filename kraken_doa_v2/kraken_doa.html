@@ -38421,7 +38421,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!files.length) return;
     const main = files.find(f => !/-wal$/i.test(f.name)) || files[0];
     const wal = files.find(f => f !== main && f.name.toLowerCase() === main.name.toLowerCase() + '-wal');
-    if (main.size > 1024 * 1024 * 1024) { lrOpenFail(`${main.name} is ${formatBytes(main.size)} - logs up to 1 GB can be replayed here`); return; }
+    if (main.size > 1024 * 1024 * 1024 && !/\.zip$/i.test(main.name)) { lrOpenFail(`${main.name} is ${formatBytes(main.size)} - logs up to 1 GB can be replayed here`); return; }   // (a saved recording's zip: its bearings' size is what counts - brcZipRead)
     if (/-wal$/i.test(main.name)) { lrOpenFail('That is only the -wal part of an SQLite log: open the database file itself (pick both at once)'); return; }
     try {
       // a saved recording (RECORDINGS: a .zip of bearings.sqlite, audio/*.opus, manifest.json): its bearings open as a
