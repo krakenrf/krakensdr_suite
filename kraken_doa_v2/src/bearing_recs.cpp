@@ -554,7 +554,7 @@ struct Part {   // one Ogg file of the zip
     std::shared_ptr<baud::OggStream> s;
 };
 
-void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, std::string file) {
+void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, bool present, std::string file) {
 #ifdef __linux__
     setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);   // (this thread only: the receiver comes first)
 #endif
@@ -749,7 +749,9 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, std
     {
         std::ostringstream m;
         m << "{\"format\":\"kraken_doa recording\",\"version\":1,\"name\":\"" << json_escape(rec_name) << "\",\"id\":" << id << ",\"t0\":" << a_ms
-          << ",\"t1\":" << b_ms << ",\"held_from\":" << a0 << ",\"saved\":" << now_ms() << ",\"bearings\":{\"file\":\"bearings.sqlite\",\"rows\":" << rows
+          << ",\"t1\":" << b_ms << ",\"held_from\":" << a0 << ",\"saved\":" << now_ms()
+          << (present ? ",\"present\":true" : "")   // (t1 = the moment saved: the audio up to what was stored then, the last seconds still being written not in it)
+          << ",\"bearings\":{\"file\":\"bearings.sqlite\",\"rows\":" << rows
           << ",\"schema\":\"the DoA log (DoaFileWriter SQLite: table entries)\"},\"decimators\":[";
         for (size_t i = 0; i < decs.size(); i++) m << (i ? "," : "") << "{\"vfo\":" << decs[i].first << ",\"freq_hz\":" << decs[i].second << "}";
         m << "],\"audio\":[";
@@ -967,6 +969,7 @@ std::string cmd_save(const std::string& arg) {
     const int64_t id = parse_id(arg);
     std::string name, file;
     int64_t a = 0, b = 0;
+    bool present = false;
     {
         std::lock_guard<std::mutex> lk(mu);
         if (!ensure_locked()) return "the bearing history is not open yet";
@@ -978,6 +981,7 @@ std::string cmd_save(const std::string& arg) {
         const auto sp = span_of(static_cast<size_t>(i));
         a = sp.first;
         b = std::min(sp.second, now_ms() / 1000 * 1000);   // (the present one: up to the moment the job starts)
+        present = static_cast<size_t>(i) + 1 == recs.size();
         if (b <= a) return "nothing recorded in it yet";
         name = recs[static_cast<size_t>(i)].name;
         const std::string dir = doa_recordings_dir();
@@ -1005,7 +1009,7 @@ std::string cmd_save(const std::string& arg) {
         changed_locked();
     }
     if (sv_thr.joinable()) sv_thr.join();   // (the last one has ended: sv_running was false)
-    sv_thr = std::thread(save_main, id, name, a, b, file);
+    sv_thr = std::thread(save_main, id, name, a, b, present, file);
     bhist::poke_status();
     return "";
 }

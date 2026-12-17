@@ -6533,9 +6533,11 @@ removed at the start; the files' list hides `.tmp` - never a half file listed. C
 - `bearings.sqlite` - the DoA log of the span (the export's stream job, `Span::whole`: no replay cap), deflate level 1
   (raw deflate, zlib - already linked). An empty span: an empty DoA log of the same schema.
 - `audio/bearing_audio_<MHz>_<UTC>.opus` - one Ogg Opus per track (frequency) and at most `OGG_PART_MS` = 6 h of the
-  span each, built by the Ogg builder (`ogg_open` / `ogg_next`, `Fetch::by_start`: a chunk goes by its start, so two
-  files never share one), stored.
-- `manifest.json` - format, name, id, t0 / t1, held_from, saved, the bearings' rows, the decimators (vfo, freq), and
+  span each, built by the Ogg builder (`ogg_open` / `ogg_next`, `Fetch::by_start`: each packet goes with the
+  recording its start is in - a chunk across an end is cut at a packet, as the delete cuts it -, so two files or two
+  recordings never share a packet and the manifest's runs match `BRG_AUD_Q` of the span within a packet), stored.
+- `manifest.json` - format, name, id, t0 / t1, held_from, saved, `present` (the present recording: t1 is the moment
+  saved, and the audio's last seconds still being written are not in it), the bearings' rows, the decimators (vfo, freq), and
   per Ogg its track, frequency, audio_ms, bytes and its runs `[utc ms of a run's first packet, its granule at 48 kHz]`
   (a run starts after a pause). No token, no settings, nothing secret.
 - zip64 where a size or offset needs it (an entry from ~4 GiB - 64 MiB, an offset past 4 GiB, the directory);

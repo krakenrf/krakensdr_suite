@@ -166,7 +166,7 @@ std::string env_refused(const EnvAsk& a, const std::string& why);
 struct Fetch {
     int64_t track = 0, t0 = 0, t1 = 0;
     bool ogg = false;
-    bool by_start = false;   // (recordings, 2026-12-18) only the chunks starting in [t0, t1) - one across t0 is the span's before
+    bool by_start = false;   // (recordings, 2026-12-18) only the packets starting in [t0, t1): a chunk across an end cut as delete_span cuts it
 };
 bool parse_fetch(const std::string& track, const std::string& t0, const std::string& t1, const std::string& fmt, Fetch* f,
                  std::string* err);
