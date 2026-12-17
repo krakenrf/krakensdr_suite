@@ -297,6 +297,7 @@ public:
     // antenna appearing, monitor.cpp BLIND_*): after minutes blind the lists were in their deep
     // passes, the empty ones at a quarter share, each satellite held 20 s after every miss
     void search_again();
+    int trk_ant() const { return trk_ant_; }   // the tracking stream's tuner
     int notches() const { return static_cast<int>(notch_.size()); }
     // anti-jam: the array's power-inversion nulls on interference above the noise
     bool anti_jam = true;
@@ -493,6 +494,7 @@ private:
     // the tracking stream's tuner (cov_update, set_array, acquisition: trk_order / trk_move)
     int trk_ant_ = 0;
     bool trk_said_ = false;
+    double again_ms_ = -1e18;   // (search_again's last: one restart per step)
     bool arr_prior_ = false;   // (set_array's)
     // the tuner the last locked channel was tracked on: a reset (a retune) starts there - which tuner
     // receives is the antennas' and cables', not the band's (the roof Pi's L1 -> L5 -> L1: the L5

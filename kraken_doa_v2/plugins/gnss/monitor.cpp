@@ -658,8 +658,10 @@ void Monitor::evaluate() {
         have_floor_ = true;
     } else if (m >= 2 && s.coh_jn_db < -12) {
         floor_ *= std::pow(10.0, 0.05 / 10);   // 0.2 dB / s while it is noise
-    } else if (m < 2) {
-        floor_ *= std::pow(10.0, 0.002 / 10);  // 0.5 dB / min
+    } else if (m < 2 && step_st_ != 4 && step_st_ != 5) {
+        floor_ *= std::pow(10.0, 0.002 / 10);  // 0.5 dB / min (not while a step waits for the searches:
+                                               // its verdict is the step's - a jammer over a blind
+                                               // receiver read J/N +3.9 for a +5.8 dB step after 60 s)
     }
     s.power_db = db(P / std::max(floor_, 1e-30));
     // the antenna gone (ANT_*): the floor fell DEAD_DB under the one the signals were tracked on, none left

@@ -334,6 +334,7 @@ private:
     bool gap_seen_told_ = false;
     double sky_t_ = -1e9;               // the monitor's last sky() (C/N0 for its power step check)
     int search_again_n_ = 0;            // the monitor's searches_again() last acted on
+    bool mon_one_ = false;              // the monitor fed the tracking tuner alone (MON_ONE_S)
     std::map<std::string, std::string> fact_last_;
     void fact(const std::string& k, const std::string& v) {
         // (the Fix row only while it has no fix: its texts then carry no coordinates)
@@ -567,6 +568,7 @@ private:
     double last_trk_t_ = -1e9;   // (a channel tracked last - no_fix_why)
     double srch_t0_ = -1;        // (the searches' start: the first pass, a band change - no_fix_why)
     static constexpr double NO_SAT_S = 30;
+    static constexpr double MON_ONE_S = 10;   // (the monitor's BLIND_PRE_S: nothing tracked this long - mon_one_)
     double gov_l_now_ = 0, gov_l_prev_ = 0;   // (the last two windows' loads: a starved cut's measure)
     // the RECOVERY after a starved cut: given back one step at a time, each held GOV_REC_HOLD_S
     // (GOV_REC_FREE_S with the load under GOV_FREE) and only where its measured cost fits under
@@ -1735,6 +1737,15 @@ private:
             if (a < m) xa.push_back(x[a]);
         if (xa.empty())
             for (int a = 0; a < m; a++) xa.push_back(x[a]);
+        // (no array judged and nothing tracked for BLIND_PRE_S: the monitor reads the tracking tuner alone,
+        // as one antenna, until the array is judged - the antennas' covariance knows no antenna appearing
+        // on one tuner (the bias tee switched on: CH0's amplifier +8.6 dB beside four open tuners is no
+        // coherent source) and its floor followed the step up in 60 s, unjudged; the receiver moves the
+        // tracking to a tuner whose power stepped (Receiver::cov_update), so this one sees the step; a
+        // wait on such a step ends on this tuner)
+        if (m < 2 || (arr_.known() && !arr_.prior() && !mon_.step_waits())) mon_one_ = false;
+        else if (!mon_one_ && srch_t0_ >= 0 && now() - std::max(srch_t0_, last_trk_t_) >= MON_ONE_S) mon_one_ = true;
+        if (mon_one_) xa.assign(1, x[std::clamp(rx_.trk_ant(), 0, m - 1)]);
         if (host.time() - sky_t_ >= 0.25) {
             // (the tracked signals' C/N0: the monitor's power step check - a gain change or interference)
             sky_t_ = host.time();
