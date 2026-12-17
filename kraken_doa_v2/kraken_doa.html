@@ -5910,13 +5910,13 @@ let mapLayOn = false, mapLayRO = null;
 // taken away 3 times: picking the row again tries again) | 'fail' (no WebGL: not in this page) - why:
 // the sentence for the Layers row; map: the MapLibre
 // map or null; el: its container; the rest is what was last applied to it and the tiles' bookkeeping;
-// pid ... crash: the crash guard (vecGuard*); rtl: the right-to-left plugin ('' | 'busy' | 'just' | 'set': vecRtl).
+// strike ... crash: the crash guard (vecStrike); rtl, rtlB: the right-to-left plugin ('' | 'busy' | 'just' | 'have' | 'set': vecRtl).
 // Up here: mapDrawNow, mapLayerKey and mapLayHtml read it, and they can run before that section is evaluated
 const vec = {lib: '', why: '', map: null, el: null, ready: false, lost: 0, lostAt: [], sid: '', gen: '', theme: '', w: 0, h: 0, dpr: 0, max: -1,
              shown: false, cam: '', prev: null, parkT: 0, missing: new Set(), retry: new Map(), retryT: 0, refreshT: 0, refreshAt: 0, done: -1,
              okAt: 0, errAt: 0, errWhy: '', errs: 0, lastErr: '', cells: new Map(), tiles: 0, big: 0, frames: 0, frameMs: 0, made: 0, inflight: 0,
-             pid: Math.random().toString(36).slice(2), guard: false, guardT: 0, guardAct: 0, guardSeen: false, guardChk: false, crash: null,
-             rtl: ''};
+             strike: false, okT: 0, pollT: 0, rend: 0, chk: false, guardOn: false, swept: false, crash: null,
+             rtl: '', rtlB: null};
 const VEC_NONE = 'not in the saved map';   // a tile none of the set's areas holds (vecTileLoad's refusal)
 // 🚗 drive mode (see 🚗 DRIVE MODE): on; what entering changed in memory and leaving puts back -
 // the map's view and DF selection (mapSave keeps the stored ones while it is on); Follow. Up here:
@@ -26521,9 +26521,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // else nothing there (a 404 would be an empty tile to it, hiding the ancestor). A tile that was not
   // saved yet (404) and is in view is asked again when the state says the set's done count grew; one
   // larger than VEC_TILE_MAX inflated is refused the same way. The style names no other host
-  // (vecStyleFor; tested); right-to-left labels use the vendored plugin, checked (vecRtlBytes). A page
-  // that crashes or freezes while drawing (one hostile tile can still exhaust memory or the thread) is
-  // caught at the next load: the crash guard (vecGuardCheck).
+  // (vecStyleFor; tested); right-to-left labels use the vendored plugin, checked (vecRtlFetch). Starts
+  // of the map that end in a crash or freeze (one hostile tile can still exhaust memory or the thread)
+  // are counted: the crash guard (vecStrike) - the second in a row makes the next load start elsewhere.
   // Everything here is a function declaration that uses only globals (vec: the globals block) - the
   // map can be drawn before this section is evaluated.
   // ============================================================================
@@ -26605,6 +26605,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // this browser can't draw the vector map)
   function vecPicked(lk) {
     vec.crash = null;   // (a layer picked: the notice of the last time has been read)
+    vec.chk = true;     // (the crash guard trips only at load: a pick is the user's own act)
     if (typeof lk !== 'string' || !lk.startsWith('saved:')) return;
     const S = offSets.get(lk.slice(6));
     if (!S || !S.L || !S.L.vec) return;
@@ -26637,16 +26638,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     });
     // (the worker is fetched once here to know it is there: it then comes from the browser's cache)
     const wk = fetch(base + W, {cache: 'no-cache'}).then(r => { if (!r.ok) throw W; }, () => { throw W; });
-    // the right-to-left plugin's bytes, checked (vecRtl), with the library: set before the first tile
-    const rtl = vecRtlBytes();
+    // the right-to-left plugin's bytes, checked, with the library (set before the first tile when they
+    // come in time); the map waits for them at most VEC_RTL_WAIT - later bytes are set when they come
+    const rtl = Promise.race([vecRtlFetch(), new Promise(res => setTimeout(res, VEC_RTL_WAIT))]);
     Promise.all([js('vendor/maplibre/maplibre-gl-csp.js', () => !!window.maplibregl),
-                 js('vendor/versatiles-style/versatiles-style.js', () => !!window.VersaTilesStyle), wk, rtl]).then(([, , , rtlB]) => {
+                 js('vendor/versatiles-style/versatiles-style.js', () => !!window.VersaTilesStyle), wk, rtl]).then(() => {
       const ml = window.maplibregl, vs = window.VersaTilesStyle;
       if (!ml || typeof ml.Map !== 'function' || typeof ml.addProtocol !== 'function' || !vs || typeof vs.osm !== 'function') throw 'the files did not start';
       ml.setWorkerUrl(base + W);
       ml.addProtocol('kmapv', vecTileLoad);
-      if (rtlB) vecRtlSet(rtlB); else if (!vec.rtl) vec.rtl = 'just';   // (just tried: not again for the first map)
       vec.lib = 'ok';
+      vecRtlGive();   // (after setWorkerUrl: the plugin's state goes to MapLibre's workers)
       mapLaySync();
       mapDraw();
     }).catch(f => {
@@ -26667,36 +26669,51 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // the first such label is met) can neither fail nor get other content: a plugin that fails to load
   // there ('error') makes MapLibre leave out every label after the first right-to-left one of a tile's
   // layer, Latin ones too, for the page's life - without a plugin ('unavailable') it draws them
-  // unshaped. Once per page (MapLibre refuses a second call); a fetch or check that fails sets nothing
-  // and is tried again when the vector map is next made (vecMake -> vecRtl)
+  // unshaped. Once per page (MapLibre refuses a second address): given while MapLibre's state is
+  // 'unavailable' or 'requested' (a tile met such a label and found no address: MapLibre then loads it
+  // at once and reloads its vector tiles - the labels already drawn are shaped). A fetch or check that
+  // fails sets nothing and is tried again when the vector map is next made (vecMake -> vecRtl); a fetch
+  // that has not ended after VEC_RTL_GIVEUP is given up (and tried again the same way)
   const VEC_RTL = 'vendor/rtl-text/mapbox-gl-rtl-text.js', VEC_RTL_LEN = 147947,   // mapbox-gl-rtl-text 0.3.0
-        VEC_RTL_SHA = 'd1c69035295613baaf83fe23fd9266b0eaed7e5e472e9632b0b5438afc3f589e';
-  // -> a promise of the checked bytes, or null (never rejects)
-  function vecRtlBytes() {
-    if (vec.rtl) return Promise.resolve(null);
+        VEC_RTL_SHA = 'd1c69035295613baaf83fe23fd9266b0eaed7e5e472e9632b0b5438afc3f589e',
+        VEC_RTL_WAIT = 2000, VEC_RTL_GIVEUP = 60000;
+  // -> a promise that settles when the fetch has (never rejects); the checked bytes go to vec.rtlB
+  function vecRtlFetch() {
+    if (vec.rtl) return Promise.resolve();
     const cs = window.crypto && window.crypto.subtle;
-    if (!cs || typeof cs.digest !== 'function') return Promise.resolve(null);
+    if (!cs || typeof cs.digest !== 'function') return Promise.resolve();
     vec.rtl = 'busy';
-    return fetch(vecBase() + VEC_RTL, {cache: 'no-cache'}).then(r => {
+    const ac = typeof AbortController === 'function' ? new AbortController() : null;
+    const to = setTimeout(() => { if (ac) ac.abort(); }, VEC_RTL_GIVEUP);
+    return fetch(vecBase() + VEC_RTL, {cache: 'no-cache', signal: ac ? ac.signal : undefined}).then(r => {
       if (!r.ok) { try { if (r.body) r.body.cancel().catch(() => {}); } catch (e) {} return null; }
       return r.arrayBuffer().then(b => b.byteLength !== VEC_RTL_LEN ? null : cs.digest('SHA-256', b).then(h =>
         Array.from(new Uint8Array(h), v => v.toString(16).padStart(2, '0')).join('') === VEC_RTL_SHA ? b : null));
-    }).catch(() => null).then(b => { if (!b && vec.rtl === 'busy') vec.rtl = ''; return b; });
+    }).catch(() => null).then(b => {
+      clearTimeout(to);
+      // (failed: tried again at the next map made - not the one made right after a try during the library's load)
+      if (!b) { vec.rtl = vec.map ? '' : 'just'; return; }
+      vec.rtl = 'have'; vec.rtlB = b;
+      vecRtlGive();
+    });
   }
-  function vecRtlSet(b) {
-    const ml = window.maplibregl;
-    if (!b || !ml || typeof ml.setRTLTextPlugin !== 'function') return;
+  // the checked bytes to MapLibre, once it runs (vec.lib 'ok': its workers' address is set)
+  function vecRtlGive() {
+    const ml = window.maplibregl, b = vec.rtlB;
+    if (vec.rtl !== 'have' || !b || vec.lib !== 'ok' || !ml || typeof ml.setRTLTextPlugin !== 'function') return;
+    vec.rtlB = null;
+    vec.rtl = 'set';
     try {
-      if (typeof ml.getRTLTextPluginStatus === 'function' && ml.getRTLTextPluginStatus() !== 'unavailable') { vec.rtl = 'set'; return; }
+      const st = typeof ml.getRTLTextPluginStatus === 'function' ? ml.getRTLTextPluginStatus() : 'unavailable';
+      if (st !== 'unavailable' && st !== 'requested') return;   // (an address given already)
       const u = URL.createObjectURL(new Blob([b], {type: 'text/javascript'}));
-      vec.rtl = 'set';
       Promise.resolve(ml.setRTLTextPlugin(u, true)).catch(() => {});
     } catch (e) { vec.rtl = ''; }
   }
   // a map made: the plugin tried again if it was not set (not for the first map after a failed try)
   function vecRtl() {
     if (vec.rtl === 'just') { vec.rtl = ''; return; }
-    if (!vec.rtl && window.maplibregl) vecRtlBytes().then(vecRtlSet);
+    if (!vec.rtl) vecRtlFetch(); else vecRtlGive();
   }
   // the vector map can't be drawn ('fail': in this page; 'err': a later pick tries again): the row says
   // why, and the map goes back to the layer it had (picked in this page) - else mapLayerKey shows the
@@ -26762,9 +26779,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // the map is made again; the third time within VEC_LOST_MS the row says so (picked again, it tries again)
     m.on('webglcontextlost', () => { if (vec.map !== m) return; vec.lost = Date.now(); mapDraw(); setTimeout(vecLostCheck, 5000); });
     m.on('webglcontextrestored', () => { if (vec.map !== m) return; vec.lost = 0; vec.cam = ''; mapDraw(); });
-    // the crash guard: marked while MapLibre loads (cleared by vecGuardTick when all is quiet)
-    m.on('dataloading', () => { if (vec.map === m) vecBusy(); });
-    vecBusy();
+    // the crash guard: this start is a strike until the map has drawn its view and stayed up (vecStrike)
+    m.on('render', () => { if (vec.map === m) vec.rend++; });
+    vecStrike(L.saved);
     vecRtl();   // (the right-to-left plugin, if not set yet: tried again whenever the map is made)
     return true;
   }
@@ -26782,107 +26799,110 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     vecDestroy();
     mapDraw();   // (made again by the next frame)
   }
-  // --- the crash guard: one stored tile (a hostile file) can still make MapLibre take all the memory, or
-  // the page's thread for minutes (a tile under VEC_TILE_MAX - offline-maps.md section 11), and a
-  // reload would draw the same view again. Each page has a mark of its own in localStorage (key
-  // VEC_GUARD + its pid: {sid, prev, hb}) while its vector map loads or draws, and only it writes or
-  // removes it - but for a page that judges a DEAD mark at load:
-  //  - a heartbeat: while the mark is set, a timer on the page's thread (vecGuardTick, every
-  //    VEC_GUARD_BEAT) writes the time into it - a frozen or crashed page stops writing;
-  //  - cleared by state, polled by that timer: gone once nothing has been loading or drawing for
-  //    VEC_GUARD_QUIET (MapLibre's loaded() and areTilesLoaded() - a refused, missing or errored tile
-  //    counts as loaded - and no tile of vecTileLoad in flight); gone at once when the page is hidden,
-  //    frozen or left (visibilitychange, freeze, pagehide); set again (vecBusy) when a tile is asked,
-  //    MapLibre starts loading or the camera moves, the page visible;
-  //  - judged at load (vecGuardCheck, before this page first draws a vector set): a mark of another
-  //    page whose heartbeat is older than VEC_GUARD_DEAD is a page that died - removed; if it names the
-  //    set about to be drawn (the stored layer) and is not older than VEC_GUARD_KEEP, the layer of
-  //    before is shown instead and stored, and the notice says why (vecCrashNotice); the row picked
-  //    again draws it. A younger mark is another page at work (or one that died a moment ago: a tab
-  //    reloaded sooner than VEC_GUARD_DEAD after its crash draws again, and the page after a second
-  //    crash is guarded) - left alone. VEC_GUARD_DEAD: offline-maps.md section 11 (the stalls measured).
-  //  localStorage missing, throwing or full: no guard, the map works (every access caught).
-  const VEC_GUARD = 'kraken_vec_guard.', VEC_GUARD_BEAT = 1000, VEC_GUARD_QUIET = 3000,
-        VEC_GUARD_DEAD = 30000, VEC_GUARD_KEEP = 7 * 86400000;   // (DEAD: 5x the longest heartbeat gap measured in ordinary use)
-  function vecGuardKey() { return VEC_GUARD + vec.pid; }
-  // the mark written now (the heartbeat; it also puts back a mark another page took for dead)
-  function vecGuardWrite() {
-    vec.guard = true;
-    try { localStorage.setItem(vecGuardKey(), JSON.stringify({pid: vec.pid, sid: vec.sid, prev: typeof vec.prev === 'string' ? vec.prev : null, hb: Date.now()})); } catch (e) {}
+  // --- the crash guard, by strikes: one stored tile (a hostile file) can still make MapLibre take all the
+  // memory, or the page's thread for minutes (a tile under VEC_TILE_MAX - offline-maps.md section 11),
+  // and a reload would draw the same view again. One record in localStorage, VEC_STRIKES = {sid, n, t,
+  // prev}: the starts of the vector map for set sid that have not survived yet.
+  //  - a strike (vecStrike): this page makes the map for a set (at load for the stored layer, after a
+  //    pick, another set in the same map): n + 1 (from 0 for another set, an unreadable record, one
+  //    older than VEC_GUARD_KEEP; a t in the future is taken as now), t now, prev the layer shown before
+  //    (the record's while n > 0); the page holds a strike;
+  //  - survived (vecGuardPoll, a timer on the page's thread, polling STATE): once the map has drawn its
+  //    view - drawn at least once, nothing loading (vecLoading: a refused, missing or errored tile is
+  //    not loading), the page visible - VEC_GUARD_OK later the record goes (n 0). At once when the map
+  //    is removed in order (vecDestroy) and on pagehide; not when hidden (nothing draws then; the timer
+  //    still runs). A page whose thread is frozen never gets there - that is the point;
+  //  - the trip (vecTrip): ONLY at page load, before the map for the STORED vector layer is made: the
+  //    record names that set, n >= VEC_GUARD_STRIKES, t within VEC_GUARD_KEEP -> the layer prev (the
+  //    provider's first if it is gone or a vector set) is shown and stored, the notice says why
+  //    (vecCrashNotice), the record goes. A pick never trips: it counts a strike like any start.
+  // So a crash or freeze at load on a remembered view trips the third load; one unclean end of the
+  // whole browser never does (Chromium writes localStorage to disk up to a minute late: what it finds
+  // is a strike at most). Old per-page marks (kraken_vec_guard*) are removed at the first frame.
+  // localStorage missing, throwing or full: no guard, the map works (every access caught).
+  const VEC_STRIKES = 'kraken_vec_strikes', VEC_GUARD_STRIKES = 2, VEC_GUARD_OK = 10000,
+        VEC_GUARD_POLL = 500, VEC_GUARD_KEEP = 7 * 86400000;
+  // the record as it counts: {sid, n, t, prev}, or null when localStorage can't be read
+  function vecStrikeRec() {
+    let raw;
+    try { raw = localStorage.getItem(VEC_STRIKES); } catch (e) { return null; }
+    let g = null;
+    try { g = raw ? JSON.parse(raw) : null; } catch (e) { g = null; }
+    const now = Date.now();
+    if (!g || typeof g !== 'object' || typeof g.sid !== 'string') return {sid: '', n: 0, t: now, prev: null};
+    const t = Number.isFinite(g.t) ? Math.min(g.t, now) : NaN;   // (a clock set back: the strike counts as made now)
+    let n = Number.isFinite(g.n) ? Math.floor(g.n) : 0;
+    if (!(n > 0) || !(now - t < VEC_GUARD_KEEP)) n = 0;
+    return {sid: g.sid, n, t, prev: typeof g.prev === 'string' ? g.prev : null};
   }
-  function vecGuardDrop() {
-    vec.guard = false;
-    try { localStorage.removeItem(vecGuardKey()); } catch (e) {}
-  }
-  // loading or drawing now (a tile asked, MapLibre's dataloading, the camera moved): the mark set
-  function vecBusy() {
-    vec.guardAct = Date.now();
-    if (!vec.guardSeen) {   // (once per page: the timer and the page's lifecycle)
-      vec.guardSeen = true;
-      const off = () => vecGuardDrop();
-      window.addEventListener('pagehide', off);
-      document.addEventListener('freeze', off);
-      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') vecGuardDrop(); });
-      vec.guardT = setInterval(vecGuardTick, VEC_GUARD_BEAT);
+  function vecStrike(sid) {
+    if (!vec.guardOn) {   // (once per page: the release when the page is left)
+      vec.guardOn = true;
+      window.addEventListener('pagehide', vecRelease);
     }
-    if (!vec.guard && document.visibilityState !== 'hidden' && vec.map) vecGuardWrite();
+    vecRelease();
+    const r = vecStrikeRec();
+    if (!r) return;
+    const same = r.sid === sid && r.n > 0;
+    const rec = {sid, n: (same ? r.n : 0) + 1, t: Date.now(), prev: same ? r.prev : (typeof vec.prev === 'string' ? vec.prev : null)};
+    try { localStorage.setItem(VEC_STRIKES, JSON.stringify(rec)); } catch (e) { return; }
+    vec.strike = true;
+    vec.rend = 0;
+    if (!vec.pollT) vec.pollT = setInterval(vecGuardPoll, VEC_GUARD_POLL);
+  }
+  // survived: the strike goes (the record removed - n 0)
+  function vecRelease() {
+    clearTimeout(vec.okT);
+    vec.okT = 0;
+    if (!vec.strike) return;
+    vec.strike = false;
+    try { localStorage.removeItem(VEC_STRIKES); } catch (e) {}
   }
   function vecLoading() {
     const m = vec.map;
     try { return !!m && (vec.inflight > 0 || !m.loaded() || !m.areTilesLoaded()); } catch (e) { return false; }
   }
-  // every VEC_GUARD_BEAT: the state decides
-  function vecGuardTick() {
-    if (!vec.map || !vec.shown || document.visibilityState === 'hidden') { if (vec.guard) vecGuardDrop(); return; }
-    const now = Date.now();
-    if (vecLoading()) vec.guardAct = now;
-    if (now - vec.guardAct >= VEC_GUARD_QUIET) { if (vec.guard) vecGuardDrop(); return; }
-    vecGuardWrite();
+  // every VEC_GUARD_POLL while the page holds a strike: drawn its view -> VEC_GUARD_OK later, survived
+  function vecGuardPoll() {
+    if (!vec.strike) { clearInterval(vec.pollT); vec.pollT = 0; return; }
+    if (vec.okT || !vec.map || !vec.ready || !vec.rend || !vec.shown || document.visibilityState !== 'visible' || vecLoading()) return;
+    vec.okT = setTimeout(vecRelease, VEC_GUARD_OK);
   }
-  // the marks of other pages, before this page first draws vector set sid: true = a trip (the layer of
+  // at page load, before the map for the stored vector set sid is made: true = a trip (the layer of
   // before is put back, mapSave, the notice for a minute or until a layer is picked)
-  function vecGuardCheck(sid) {
-    if (vec.guardChk) return false;
-    vec.guardChk = true;
-    const now = Date.now();
-    let trip = null;
-    try {
-      const ks = [];
-      for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith(VEC_GUARD) && k !== vecGuardKey()) ks.push(k); }
-      for (const k of ks) {
-        let g = null;
-        try { g = JSON.parse(localStorage.getItem(k)); } catch (e) { g = null; }
-        const hb = g && Number.isFinite(g.hb) ? g.hb : NaN, age = now - hb;
-        if (!(age >= 0 && age < VEC_GUARD_KEEP)) { localStorage.removeItem(k); continue; }   // (unreadable, ancient, or from the future)
-        if (age >= VEC_GUARD_DEAD) {   // a page that stopped: its mark goes
-          localStorage.removeItem(k);
-          if (g.sid === sid && (!trip || hb > trip.hb)) trip = g;
-        }
-      }
-      localStorage.removeItem('kraken_vec_guard');   // (the single mark of the version before: no heartbeat to judge it by)
-    } catch (e) { trip = null; }
-    if (!trip) return false;
-    const ls = mapProv().layers, p = trip.prev;
+  function vecTrip(sid) {
+    const r = vecStrikeRec();
+    if (!r || r.sid !== sid || r.n < VEC_GUARD_STRIKES) return false;
+    try { localStorage.removeItem(VEC_STRIKES); } catch (e) {}
+    const ls = mapProv().layers, p = r.prev;
     const back = typeof p === 'string' && (mapHas(ls, p) || (p.startsWith('saved:') && offSets.get(p.slice(6)) && !(offSets.get(p.slice(6)).L || {}).vec)) ? p : Object.keys(ls)[0];
     mapState.layer = back;
     vec.prev = back;
     mapSave();
-    vec.crash = {until: Date.now() + 60000, layer: back};
+    vec.crash = {until: Date.now() + 60000, layer: back, n: r.n};
     setTimeout(() => { mapUpdateControls(); mapDraw(); }, 0);
     setTimeout(mapDraw, 60500);   // (the notice goes)
     return true;
+  }
+  // the per-page marks of the version before (kraken_vec_guard.<pid>, kraken_vec_guard): removed, judged by nothing
+  function vecGuardSweep() {
+    try {
+      const ks = [];
+      for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith('kraken_vec_guard')) ks.push(k); }
+      for (const k of ks) localStorage.removeItem(k);
+    } catch (e) {}
   }
   function vecCrashNotice() {
     const c = vec.crash;
     if (!c) return null;
     if (Date.now() > c.until || mapState.layer !== c.layer) { vec.crash = null; return null; }
-    return ['The vector map did not finish drawing last time (the page stopped - a damaged or hostile tile in the saved map?) - this map is shown instead; pick the vector map again in Layers to retry',
-            'A page of this receiver stopped while it was drawing the saved vector map (it crashed, or froze and was closed): the mark each page keeps while it draws was no longer renewed'];
+    return ['The vector map did not finish drawing the last ' + c.n + ' times it was started (the page stopped - a damaged or hostile tile in the saved map?) - this map is shown instead; pick the vector map again in Layers to retry',
+            'Each start of the saved vector map counts until it has drawn its view and stayed up ' + VEC_GUARD_OK / 1000 + ' s; ' + VEC_GUARD_STRIKES + ' starts in a row that did not (the page crashed, froze, or the browser ended while it drew) make the next load start on this map instead'];
   }
   function vecDestroy() {
     clearTimeout(vec.parkT); clearTimeout(vec.retryT);
     vec.parkT = vec.retryT = 0;
-    vecGuardDrop();
+    vecRelease();   // (removed in order: this start counts no more)
     if (vec.map) { const m = vec.map; vec.map = null; try { m.remove(); } catch (e) {} }
     vec.ready = false; vec.lost = 0; vec.sid = ''; vec.gen = ''; vec.theme = ''; vec.w = vec.h = vec.dpr = 0; vec.max = -1; vec.done = -1; vec.cam = '';
     vec.missing.clear(); vec.retry.clear();
@@ -26931,8 +26951,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // then paints none); false = the page draws its own background and grid (not a vector set, the
   // library loading, the map's style loading, a lost context)
   function vecFrame(L) {
+    if (!vec.swept) { vec.swept = true; vecGuardSweep(); }
     if (!L.vec) { vecHide(); return false; }
-    if (vecGuardCheck(L.saved)) return false;   // (a page died drawing it: the layer of before)
+    // the crash guard's trip: once, at load, for the stored layer - a pick before it is never judged
+    if (!vec.chk) { vec.chk = true; if (vecTrip(L.saved)) return false; }
     const was = vec.shown;
     vec.shown = true;
     if (vec.lib !== 'ok') { if (!vec.lib) vecLoad(); return false; }
@@ -26945,9 +26967,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // changed: the tiles' new address (they reload in place)
     const th = vecTheme(), gen = vecGenOf(offSets.get(L.saved));
     if (vec.sid !== L.saved || vec.theme !== th || vec.max !== L.max) {
+      const other = vec.sid !== L.saved;
       vec.sid = L.saved; vec.theme = th; vec.max = L.max; vec.gen = gen; vec.done = vecDoneOf(offSets.get(L.saved));
       vec.missing.clear(); vec.retry.clear();
       m.setStyle(vecStyleFor(L, th), {diff: true});
+      if (other) vecStrike(L.saved);   // (another set in the same map: a start of its own)
     } else if (vec.gen !== gen) {
       vec.gen = gen;
       vec.missing.clear(); vec.retry.clear();
@@ -26969,7 +26993,6 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const cam = mapState.z + ' ' + mapState.mx + ' ' + mapState.my + ' ' + mapW + ' ' + mapH + ' ' + mapDpr;
     if (cam !== vec.cam || !vec.ready) {
       const ll = mapUnproj(mapState.mx, mapState.my);
-      vecBusy();   // (drawing a new view: the crash guard's mark)
       m.jumpTo({center: [ll[1], ll[0]], zoom: mapState.z - 1});
       m.redraw();   // (now, in this task: drawn with the page's canvas, not a frame later)
       vec.cam = cam;
@@ -27008,7 +27031,6 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!vecCovers(id, z, x, y)) return Promise.reject(vecNone());
     vec.tiles++;
     vec.inflight++;
-    vecBusy();   // (the crash guard: loading)
     const lost = e => {   // (no connection, or the body broke off: asked again later - not when MapLibre let it go)
       if (!(ac && ac.signal && ac.signal.aborted)) vecRetryLater(key, 'no connection');
       throw e;

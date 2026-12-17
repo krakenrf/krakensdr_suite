@@ -1105,9 +1105,11 @@ or CC-BY-NC design.
 - No WebGL (or the library fails to start): the row says so and the map
   stays on the layer it had; picked again, it tries again (no WebGL: not in
   this page). The library loads when the layer is first shown, not with the
-  page. A page that crashed or froze while drawing the vector map (it
-  stopped renewing its mark for 30 s) makes the next page start with the
-  layer of before and say so; other pages at work do not.
+  page. Starts of the vector map count until the map has drawn its view
+  and stayed up 10 s: when the two starts before a page load both ended
+  without that (the page crashed or froze, or the browser ended while it
+  drew), that load does not draw the stored vector set - it shows and
+  stores the layer of before and says so. A layer picked is always drawn.
 - Credit: `© OpenStreetMap contributors` linking to
   `https://www.openstreetmap.org/copyright`, with the data date; offline
   the link can't open, so its tip names the licence (ODbL) and the address.
@@ -1517,7 +1519,12 @@ the vendored files cut to what the page loads. Fix round 2 (2026-12-17,
 the review's second pass): the crash guard rebuilt (a mark per page, a
 heartbeat, cleared by state), the right-to-left plugin given as checked
 bytes, a tile body that breaks off asked again, a failed start 'err', the
-rows' tip through `tipText`, "loading…" on the row picked only.
+rows' tip through `tipText`, "loading…" on the row picked only. Fix round
+3 (the review's third pass): the crash guard counts starts that did not
+survive instead of marking busy pages (Chromium writes localStorage to disk
+up to a minute late, so after an unclean end of the whole browser a mark is
+the state of up to a minute before: a false alarm); the plugin given also
+in MapLibre's 'requested' state; the map no longer waits for the plugin.
 
 **Code map.**
 - Globals block: `vec` (the library's state `lib` '' / 'load' / 'ok' /
@@ -1525,9 +1532,12 @@ rows' tip through `tipText`, "loading…" on the row picked only.
   and `why`; `map` / `el` the MapLibre map and `#map-vec`; what was last
   applied to it: `sid`, `gen`, `theme`, `w`, `h`, `dpr`, `max`, `cam`; the
   tiles' bookkeeping `missing`, `retry`, `cells`, `done`; `lostAt` (the
-  losses of the graphics context); the crash guard's `pid`, `guard`,
-  `guardT`, `guardAct`, `guardChk`, `crash`; `inflight` (tiles being
-  fetched); `rtl` (the plugin: '' / 'busy' / 'just' / 'set'); counters for
+  losses of the graphics context); the crash guard's `strike` (this page
+  holds one), `okT`, `pollT`, `rend` (MapLibre's renders since the strike),
+  `chk` (judged at load, or a layer picked), `guardOn`, `swept`, `crash`
+  (the notice); `inflight` (tiles being fetched); `rtl` (the plugin: '' /
+  'busy' / 'just' / 'have' / 'set') and `rtlB` (checked bytes not given
+  yet); counters for
   the tests, `big` among them), `VEC_NONE`.
   `mapState.vecTheme` ('auto' / 'light' / 'dark').
 - Hooks outside the section (one line each): `offOnState` makes a `pbf`
@@ -1661,12 +1671,28 @@ layer - Latin ones too, for the page's life (`symbol_bucket.ts`: text is
 shaped only when the plugin is 'unavailable' or parsed) - while without a
 plugin ('unavailable') it draws them unshaped. So the worker's load must
 not be able to fail: the page fetches the file itself with the library's
-files (`vecRtlBytes`), checks its length and SHA-256 against
+files (`vecRtlFetch`), checks its length and SHA-256 against
 `VEC_RTL_LEN` / `VEC_RTL_SHA` (`crypto.subtle`: the page is HTTPS or
 localhost; where it is missing - plain HTTP to another host - no plugin is
 set, labels unshaped) and gives MapLibre a `blob:` address of those bytes
-(`setRTLTextPlugin(blob, true)`, kept for the page's life). Lazy: the
-worker reads the blob when it first meets such a label. The page and
+(`vecRtlGive`: `setRTLTextPlugin(blob, true)`, kept for the page's life,
+once MapLibre runs - after `setWorkerUrl`). Lazy: the worker reads the blob
+when it first meets such a label. It is given while MapLibre's state is
+'unavailable' or 'requested' - 'requested' is where a tile met such a
+label and found no address; MapLibre then loads the plugin at once and
+reloads its vector tiles, so the labels already drawn are shaped (round 2
+gave it only in 'unavailable': after a failed fetch and a right-to-left
+label met, the retry fetched the file and set nothing - the labels stayed
+unshaped for the page's life; `t10_rtl again`, mutant `rtlreq`). The map
+does not wait for the plugin: the library's start waits for its fetch at
+most `VEC_RTL_WAIT` = 2 s (in time, the plugin is set before the first
+tile); later bytes are given when they come (`t10_rtl slow`: the file held
+8 s, load 20: the map drawn 3.5 s after the pick with the labels
+unshaped, the plugin loaded at 8.7 s and the labels already drawn shaped in
+place - Hebrew's lamed moved to the right end, Arabic joined into one run
+of ink - with no reload by the page; mutant `rtlwait`, round 2's: the first draw
+after 9.5 s). A fetch that has not ended after `VEC_RTL_GIVEUP` = 60 s is
+aborted and tried again at the next map made (`t10_rtl never`). The page and
 `/vendor/` are served without a Content-Security-Policy, so the CSP worker's
 `importScripts` of a same-origin `blob:` address is allowed (tested: the
 plugin loads, the file asked once). The worker's own rules come from the
@@ -1676,7 +1702,8 @@ Content-Security-Policy added there one day must allow `blob:` in
 again (`t10_rtl blob` would then fail). A fetch or check that fails sets
 nothing (MapLibre allows one call per page) and is tried again when the
 vector map is next made (`vecRtl` in `vecMake`; not for the map made right
-after the failed try). Before fix round 2 the page gave MapLibre the
+after a try that failed during the library's load). Checked bytes that
+came while the library failed are kept (`rtlB`) and given when it runs. Before fix round 2 the page gave MapLibre the
 file's address after a GET that only checked HTTP 200: the file removed,
 cut to 60 % or replaced by an HTML page between that check and the first
 right-to-left label left every label after it out - Latin too - for the
@@ -1713,75 +1740,110 @@ restores it; not restored within 5 s: the map is made again; the third loss
 within 10 minutes (`VEC_LOST_N` 3, `VEC_LOST_MS`; older ones do not count)
 turns it to 'err' (the row says so; picked again, it tries again).
 
-**The crash guard** (rebuilt in fix round 2 - the review found the first
-one, one shared mark cleared on MapLibre's `idle` event, stuck on a healthy
-map and defeated by a second tab). One stored tile can still take the tab's
-memory, or its thread for minutes (below), and a reload would draw the same
-view again. How each property is met:
-- A mark belongs to one page: its own key, `kraken_vec_guard.<pid>` (`pid`
-  random per page load) holding `{pid, sid, prev, hb}`; only that page
-  writes or removes it (`vecGuardWrite`, `vecGuardDrop`). The one exception:
-  a page at load removes another page's DEAD mark.
-- Alive or dead by a heartbeat: while the mark is set, `vecGuardTick` - a
-  `setInterval` of `VEC_GUARD_BEAT` = 1 s on the page's thread - writes the
-  time into it (`hb`); a frozen or crashed page stops writing. Each write is
-  the whole mark, so a mark another page removed comes back at the next beat.
-- Cleared by state, polled by that timer: the mark goes once nothing has
-  been loading or drawing for `VEC_GUARD_QUIET` = 3 s (`vecLoading`: a tile
-  of `vecTileLoad` in flight, or MapLibre's `loaded()` / `areTilesLoaded()`
-  false - a refused, missing or errored tile counts as loaded); at once when
-  the page is hidden, frozen or left (`visibilitychange` to hidden, `freeze`,
-  `pagehide`), and when the map is removed. It is set again (`vecBusy`) when
-  a tile is asked, MapLibre fires `dataloading`, the map is made or its
-  camera moves - only while the page is visible.
-- Judged at load (`vecGuardCheck`, once per page, before it first draws a
-  vector set): every mark of another page whose heartbeat is older than
-  `VEC_GUARD_DEAD` = 30 s is a page that stopped - removed; if it names the
-  set about to be drawn (the stored layer) and is younger than
-  `VEC_GUARD_KEEP` = 7 days, the page trips. Marks older than 7 days,
-  unreadable ones and the single mark of the version before (no heartbeat)
-  are removed without a trip. A younger mark is another page at work: left
-  alone, means nothing.
-- `VEC_GUARD_DEAD` from measurements (`PV/out/m10_stall.txt`, the page's
-  thread and the gaps between heartbeat writes, software WebGL, load 50 -
-  68): ordinary use of the real fixture (drags, wheel zooms) - longest stall
-  5.2 s, longest gap between beats 5.8 s; 30 s is five times that. The
-  hostile `flood300k` stalls the thread up to 58 s (beat gaps up to 59 s):
-  a page opened during such a stall takes that page for dead and starts on
-  the layer of before (the notice; the row picked draws). `poly370k`
-  freezes it for minutes (below).
-- A trip: the layer of before (the mark's `prev`, else the provider's
-  first) is shown and stored (`mapSave`), `vecCrashNotice` says "The vector
-  map did not finish drawing last time (the page stopped - a damaged or
-  hostile tile in the saved map?) - this map is shown instead; pick the
-  vector map again in Layers to retry" for a minute or until a layer is
-  picked; the row stays pickable, picked it draws and marks again.
+**The crash guard** (by strikes since fix round 3). One stored tile can
+still take the tab's memory, or its thread for minutes (below), and a
+reload would draw the same view again. Round 2's guard - a mark per page
+while it loads or draws, kept alive by a heartbeat, judged dead after 30 s
+- could not be made right: Chromium writes localStorage to disk in batches
+(the review measured 5 - 57 s late), so after an unclean end of the WHOLE
+browser (power cut, kill, OS crash) the mark on disk is the state of up to
+a minute before - the review's G1: the map dragged, idle 40 s with no mark,
+the browser killed, started again: "did not finish drawing", the raster
+layer shown and stored, a false alarm in the field case this is for (a
+kiosk or tablet that loses power). It also held only 30 s after a crash
+(G2: four crashes in a row before it tripped), refused a pick (G4), guarded
+one of two pages loading at once (G5) and only postponed the review's case
+(d). Now the guard counts starts of the map that did not survive:
+- One record, `kraken_vec_strikes` = `{sid, n, t, prev}`. No heartbeat, no
+  per-page marks, no judging of other pages; the old `kraken_vec_guard*`
+  keys are removed at the page's first map frame (`vecGuardSweep`).
+- A strike (`vecStrike`): when the page makes the MapLibre map for a set -
+  at load for the stored layer, after a pick, or another vector set in the
+  same map - it writes `n + 1`, `t` now, the set, and `prev` = the layer
+  shown before (the record's own while its `n > 0`). A record for another
+  set, unreadable, or with `t` older than `VEC_GUARD_KEEP` = 7 days counts
+  as `n` 0; `n` below 1 or not a number counts as 0; a `t` in the future
+  (a clock set back) is taken as now, so the record counts.
+- Survived (`vecGuardPoll`, every `VEC_GUARD_POLL` = 0.5 s while the page
+  holds a strike): once the map has drawn its view - MapLibre has rendered
+  since the strike, the style is loaded, the map is shown, the page is
+  visible and nothing is loading (`vecLoading`: a tile of `vecTileLoad` in
+  flight, or MapLibre's `loaded()` / `areTilesLoaded()` false; a refused,
+  missing or errored tile is not loading) - `VEC_GUARD_OK` = 10 s later
+  the record is removed (`vecRelease`). At once when the map is removed in
+  order (`vecDestroy`: another layer picked and the map parked, a lost
+  context, a failure) and on `pagehide`. Not when hidden: nothing draws
+  then, and the 10 s timer still runs once started. A page whose thread is
+  frozen never gets there.
+- The trip (`vecTrip`): ONLY at page load, before the map for the STORED
+  vector layer is made (`vec.chk`; a layer picked first sets it, so a pick
+  is never judged): the record names that set, `n >= VEC_GUARD_STRIKES` =
+  2, `t` within 7 days -> the page shows and stores `prev` (the provider's
+  first layer if `prev` is missing, gone or a vector set), removes the
+  record and shows the notice "The vector map did not finish drawing the
+  last <n> times it was started ... pick the vector map again in Layers to
+  retry" for a minute or until a layer is picked. A pick counts a strike
+  like any start and is never refused.
 - localStorage missing, throwing or full: every access is caught - no
-  guard, the map works, no errors (`t10_guard storage`).
-- Limits: a tab closed while its thread is stalled leaves a mark exactly
-  like a crash (no `pagehide` runs): a page opened within 30 s draws (the
-  review's case (d)), one opened later starts on the layer of before. A
-  tab that crashed and is reloaded within 30 s draws the same view again;
-  the load after a second crash is guarded. A freeze or crash while only
-  drawing loaded tiles is guarded only while the mark is set (the camera
-  moved within 3 s).
-- Proven (`t10_guard`, each seen failing on the page as merged at
-  2905bfce = a3e57bf9's section): (a) the view moved off the saved area -
-  the mark gone (as merged it stayed 42 s and more), (b) a second page then
-  draws the vector map and the stored layer stays, (c) hidden while a tile
-  is on its way - the mark gone, set again when visible and loading,
-  (d) a tab closed during a 4 s stall - the next page draws, (e) marks 30
-  days old - removed, no trip, N2 - a second page removes no mark of the
-  first (storage events) and, after the first dies, the page opened 33 s
-  later trips; a page killed while loading (`Page.crash`) trips the next
-  load; `poly370k` frozen and closed - the next page on the layer of
-  before (the next page in the same browser did not answer either - software
-  WebGL: the browser's GPU process still busy with the frozen tab's work,
-  as the review saw - so the browser was started again on the same
-  profile, what a user does when nothing answers: that page came up on the
-  raster layer with the notice, stored). Mutants: `guardevent` (cleared by MapLibre's
-  `idle` only), `guardnohb` (no heartbeat check), `guardsteal` (a page at
-  load removes fresh marks).
+  guard, the map works, no errors.
+
+What follows, each with its stage in `t10_guard` (the commit is in each
+output's first line):
+- A crash at load on a remembered view: load 1 strike 1, load 2 strike 2,
+  load 3 trips - at once, no waiting (`loop`: `Page.crash` and the tab
+  reloaded at once, three times; then the row picked draws, counts a
+  strike and survives; a reload draws). The page as merged in round 2
+  tripped only a page opened 30 s after a crash.
+- One crash, then a healthy start: never trips; that start's survival
+  clears the strike the crash left (`healthy`).
+- A freeze the same: frozen, the tab closed (or the browser ended), opened
+  again: the second freeze, then the third start is guarded (`freeze`,
+  poly370k in a browser held to 4 GiB, the stored layer and view on its
+  tile, load 13 - 39: load 1 froze 5.2 s after its start (strike 1), the
+  tab closed; a page opened again in the same browser did not answer
+  (software WebGL: the browser's GPU process still busy with the frozen
+  tab, as in round 2), so the close-and-reopen pattern could not be shown
+  here and the browser was ended in order (SIGTERM) and started again on
+  the same profile; load 2 froze 5.1 s after its start (strike 2), the
+  same; load 3 came up on the raster layer with the notice, stored).
+- ONE unclean end of the browser never trips, whatever the view was doing:
+  the review's G1 - the map picked, dragged, idle 40 s, the browser
+  SIGKILLed and started again on the same profile: the vector map, no
+  notice, and the strike that start left goes when it survives; SIGTERM
+  while dragging: the same (`kill`). (At most one strike can be on disk:
+  the one of a start that had not survived yet.)
+- A pick with a record n = 5 of that set (and round 2's dead mark of it):
+  drawn, shown and stored, no jump to the record's layer, the strike
+  counted (`pick`, the review's G4).
+- A tab closed while loading leaves nothing (`pagehide`). A tab closed
+  while loading with its thread stalled leaves one strike, which the next
+  page's survival clears: the review's (d) - the page opened at once draws,
+  survives, and its reload 43 s after the close draws too (`stall`; as
+  merged in round 2 that reload tripped).
+- The view at the edge of the saved area, dragged off it while loading
+  (tiles refused): the start survives (`edge`).
+- Records: another set with n = 99, 8 days old, unreadable, n = -3: no
+  trip, counted from 0; n = 99 of the set: trips; `t` a day in the future
+  with n = 2: taken as now, trips; the old keys removed (`records`).
+  localStorage full: drawn, no errors; refused: the guard's functions
+  throw nothing (`storage`).
+- Stated costs: a crash more than 10 s after a start counts nothing by
+  itself - the reloads do, so three crashes happen before the guard holds
+  (the first crash, then load 2's and load 3's); two unclean ends of the
+  browser in a row, each within about a minute of a page start (the disk
+  lag keeps that start's strike), give one false trip; three pages made
+  at the same moment (none survived yet): the third trips (`two`; two
+  pages at once: neither trips). With two pages, the first to survive
+  removes the record, the other's strike with it.
+- Mutants: `strike1` (one strike trips), `nosurvive` (a start that
+  survived is not cleared), `trippick` (judged at a pick too),
+  `nopagehide` (no release when the page is left), `noguard`. Not
+  caught: `idleonly` (survived by MapLibre's `idle` event alone) - in
+  every view tried (the edge of the saved area, round 2's drags off it, a
+  load there) MapLibre fired `idle` whenever nothing was loading
+  (`PV/out/p_edge3.txt`: 56 `idle` to 16 `dataloading` over the drags),
+  so with this build the event and the polled state agree; the state is
+  kept because it does not depend on an event coming.
 
 **What a hostile file can still do** (an MBTiles file put into
 `offline_maps` by someone; measured with the review's sets, one zoom-14
@@ -1815,9 +1877,9 @@ Chromium, software WebGL, a 16-core x86 desktop at load about 16 - 38):
   already needs a ratio above 4, and a tile far under 8 MiB can hold
   enough polygons. `VEC_TILE_MAX` stays 8 MiB; a limit on features or
   labels would need MapLibre's worker (no hook for it in 5.24.2) - not
-  done. What brings the page back is the crash guard: the frozen page
-  stops renewing its mark, and once the tab is closed the next page starts
-  on the layer of before and says so.
+  done. What brings the page back is the crash guard: the frozen start
+  never survives, so after two of them the next load starts on the layer
+  of before and says so.
 
 **Other readers of the base map.** None: nothing in the page reads the map
 canvas' pixels or tiles (the `toDataURL` / `toBlob` / `getImageData` uses are
@@ -1942,10 +2004,9 @@ failing on a mutant):
 - Fix round 2 (`t10_*`; each stage seen FAILING on the page as merged at
   2905bfce - a3e57bf9's section - with `--page base`, and passing after; a
   mutant per rule; the load average printed in every output):
-  `t10_guard` (the review's (a) - (e) and N2 sequences, a page killed
-  while loading, localStorage full / refused - see "The crash guard";
-  `freeze`: poly370k in a browser held to 4 GiB; mutants `guardevent`,
-  `guardnohb`, `guardsteal`, `noguard`), `t10_rtl` (the plugin's file gone /
+  `t10_guard` as it was then (`PV/t/t10_guard_r2.py`: the review's (a) -
+  (e) and N2 sequences for the heartbeat guard; mutants `guardevent`,
+  `guardnohb`, `guardsteal` - gone with that guard), `t10_rtl` (the plugin's file gone /
   cut / an HTML page after the library load: all labels there, no 'error';
   broken already at the library load: no plugin, Latin labels there; whole
   again and the map made again: loaded - the page as merged had no check
@@ -1956,8 +2017,21 @@ failing on a mutant):
   WebGL context once: 'err', picked again draws; the row's tip not written
   back, "loading…" on the row picked only, the 404 tip; mutants `cutquiet`,
   `makefail`, `titlewrite`, `loadall`); `m10_stall` (the measurements
-  behind `VEC_GUARD_DEAD`). `t9_crash` now reloads after `VEC_GUARD_DEAD`;
-  `t9_rtl_nocheck` gave way to `t10_rtl_rtlnocheck`.
+  behind round 2's `VEC_GUARD_DEAD`). `t9_rtl_nocheck` gave way to
+  `t10_rtl_rtlnocheck`.
+- Fix round 3 (each stage seen FAILING on the page as merged at ec29fe3b -
+  round 2's section - with `--page base`, and passing after; the load in
+  every output): `t10_guard` rebuilt for the strikes guard (`loop`,
+  `healthy`, `edge`, `kill`, `pick`, `stall`, `two`, `records`, `storage`,
+  `freeze` - see "The crash guard"; base failing: `loop` (G2), `kill` (G1:
+  the browser killed after the panning was written to disk, a false trip;
+  SIGTERM while dragging, the same), `pick` (G4), `stall` ((d): the reload
+  43 s after the close tripped); mutants `strike1`, `nosurvive`,
+  `trippick`, `nopagehide`, `noguard`); `t10_rtl again` now meets a
+  right-to-left label before the retry (G3, base failing; mutant
+  `rtlreq`), `slow` and `never` (G6: base failing - the first draw 10.1 s
+  after the pick; mutant `rtlwait`); `t9_crash` reloads at once after each
+  crash and expects the guard to hold by the third start.
 - `t8_cost` - above. Mutant: the camera set at every page frame.
 - The raster suites of section 8 (offmap-p's `P/h`: t0, s1 - s8, g_gate),
   copied and pointed at this branch's TEST receiver and page (`PV/rp`; the
