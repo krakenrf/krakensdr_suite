@@ -52491,7 +52491,9 @@ function baWaveFeed(h, ta, tb, live, px, arr = true) {
   // (past the final: LIVE every BA_LANE_LIVE; a view standing still in PAST with its end past the final - the present
   // in it - every BA_WAVE_PAST, as the history's own refresh)
   // (only while audio can be arriving for the subject - baAudArrives; else nothing is coming: not asked again)
-  const past = !full && arr && tb > A.fin && now - A.at >= Math.max(live ? baRowsEvery : BA_WAVE_PAST, A.gap || 0);
+  // (the doubling - A.gap - waits while the store's final stands still; the status saying it moved on past the answer's
+  // ends the wait - not an answer's error's: TL3-ROWS round 3 D3 - after a stall of the final the edge trailed by the doubled gap, up to 8 s more)
+  const past = !full && arr && tb > A.fin && now - A.at >= Math.max(live ? baRowsEvery : BA_WAVE_PAST, A.ok && !A.err && baStFinal() > A.fin ? 0 : A.gap || 0);
   const out = !full && tb > A.t1 && (arr || !live);
   if (!full && !past && !out) return;
   let q;
@@ -52629,7 +52631,7 @@ function baWaveFeedS(h, Ax, live, d, arr = true) {
   if (!sq) return;
   const key = h + ':' + sq.s, B = baWaveS && baWaveS.h === h ? baWaveS : null, now = performance.now(), lb = sq.segs[sq.segs.length - 1].b;
   // (past the final: only while audio can be arriving - baAudArrives; LIVE every BA_LANE_LIVE, PAST every BA_WAVE_PAST)
-  const tail = arr && B && B.fin < lb && now - B.at >= Math.max(live ? baRowsEvery : BA_WAVE_PAST, B.gap || 0);
+  const tail = arr && B && B.fin < lb && now - B.at >= Math.max(live ? baRowsEvery : BA_WAVE_PAST, B.ok && !B.err && baStFinal() > B.fin ? 0 : B.gap || 0);
   const again = B && (((!B.ok || B.err) && now - B.at >= (B.gap || BA_WAVE_RE)) || tail);
   if (B && B.key === key && !again) return;
   // (LIVE with nothing arriving: the view moving on changes the list's first stretch only - what is kept still covers
