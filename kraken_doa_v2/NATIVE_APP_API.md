@@ -578,6 +578,12 @@ Delivered on the always-on control channel:
   file export: `{id, state: running|done|error|cancelled, name, fmt, t0, t1,
   track, rows, total, pct, bytes, first, err}`), `log` (the LOG_START
   session: `{running, finishing, file, fmt, t0, t1, entries, bytes, err}`).
+- `{"rdf":{on, range_km, state, station, vfos:[...], talkers:[...]}}` — the
+  heat map's status, 2 Hz (`docs/dev/mobile-df.md`). Per map (VFO or
+  talker) `frames` = the open window's frames in its lobe, the ones that go
+  toward the map's next bearing (0 while the window has none: a parked
+  GPS-course station, a typed heading's station moving); `frames_all`
+  (since 2026-12-17) = every frame of the open window, lobe or not.
 
 ---
 

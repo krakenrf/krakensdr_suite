@@ -113,7 +113,8 @@ struct Shared {
         float conf = 0;
         int64_t lobe_t = 0;
         bool held = false;                 // the lobe's heading is not current (stopped, GPS course)
-        int frames = 0;                    // in the open window
+        int frames = 0;                    // in the open window's lobe: toward the next bearing of the map
+        int frames_all = 0;                // every frame of the open window (the recorder's: with or without a usable heading)
         double gate_m = 0, moved_m = 0;    // distance mode (0 in time mode)
         double gate_s = 0, wait_s = NAN;   // time mode: the period, until the open window's period ends (NAN: none)
         int late = 0;                      // time mode: frames that came after their period was closed
@@ -687,7 +688,7 @@ void sampler() {
             double peak = NAN;
             float conf = 0;
             bool held = false;
-            int frames = 0;
+            int frames = 0, frames_all = 0;
             double gate = 0, moved = 0;
             double gate_s = 0, wait_s = NAN;   // time mode: the period, until the open window's period ends
             int late = 0;
@@ -830,7 +831,10 @@ void sampler() {
         // record comes then with the next frame, or GATE_LATE_* later by the poll
         // when no frame comes
         auto gate_disp = [&](const SVfo& s, Disp* d) {
-            d->frames = s.gate.frames();
+            // (frames: the lobe's - 0 while the open window has none, as before the recorder's gate;
+            // frames_all: every frame of it)
+            d->frames = s.gate.lobe_frames();
+            d->frames_all = s.gate.frames();
             if (!time_gate) {
                 d->gate = s.gate.gate_m();
                 d->moved = s.gate.moved_m();
@@ -1116,6 +1120,7 @@ void sampler() {
                 v.lobe_t = t;
             }
             v.frames = d.frames;
+            v.frames_all = d.frames_all;
             v.gate_m = d.gate;
             v.moved_m = d.moved;
             v.gate_s = d.gate_s;
@@ -1598,7 +1603,7 @@ std::string status_message(bool peek, bool withhold_private) {
     auto common = [&](const Shared::V& v) {
         o << ",\"mhz\":" << num(v.mhz, 4) << ",\"lobe\":" << (v.lobe.empty() ? "null" : "\"" + v.lobe + "\"")
           << ",\"peak\":" << (v.lobe.empty() ? "null" : num(v.peak, 1)) << ",\"conf\":" << num(v.conf, 2)
-          << ",\"held\":" << (v.held ? "true" : "false") << ",\"frames\":" << v.frames << ",\"gate_m\":"
+          << ",\"held\":" << (v.held ? "true" : "false") << ",\"frames\":" << v.frames << ",\"frames_all\":" << v.frames_all << ",\"gate_m\":"
           << num(v.gate_m, 0) << ",\"moved_m\":" << num(v.moved_m, 0) << ",\"records\":" << v.records
           << ",\"gate_s\":" << num(v.gate_s, 0) << ",\"wait_s\":" << num(v.wait_s, 1);
         if (v.late) o << ",\"late\":" << v.late;

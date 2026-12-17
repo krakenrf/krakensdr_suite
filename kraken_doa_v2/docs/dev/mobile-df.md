@@ -15,7 +15,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   pseudospectrum LINEAR, min..max, the MUSIC DoA plot's (PolarPlot) scale; a
   dB scale drew a far fatter lobe than the plot - + the sub-bin peak in `{"rdf":{on, range_km, gate:{mode,
   m, s}, state, station {lat, lon, hdg, spd, src}, vfos:[{id, mhz, lobe, peak, conf, held, frames,
-  gate_m, moved_m, records, gate_s, wait_s[, late]}]}}` (websocket_server rdf_timer, 2 Hz; *Record
+  frames_all, gate_m, moved_m, records, gate_s, wait_s[, late]}]}}` (websocket_server rdf_timer, 2 Hz; *Record
   gate* below).
   `held` = GPS course while slower than MIN_SPEED (drawn dashed)
 - Time alignment (the Android app pairs a frame with the latest fix): the
@@ -234,7 +234,12 @@ we don't need to gate anything".
   the mode in use, why = `"fixed"` / `"no_position"` / null; a new key, so
   a page tells a new receiver by it (`brg_hist.interval_ms` stays; `rdf`
   has no `gate` any more). Per map `gate_m` / `moved_m` / `gate_s` /
-  `wait_s` follow the mode in use. AI `get_bearings.heat_map.gate` = the
+  `wait_s` follow the mode in use. Per map `frames` keeps its meaning: the
+  open window's frames in its lobe, the ones that go toward the next bearing
+  of the map (0 while the open window has none: a parked GPS-course
+  station, a typed heading's station moving); `frames_all` (new) counts
+  every frame of the open window, lobe or not (the recorder's: a row
+  without a lobe still carries them). AI `get_bearings.heat_map.gate` = the
   same object.
 - **Page:** the Recording settings' "A data point every [by distance | by
   time] [value] [m | s]" with a `?` tip (what a point is, automatic

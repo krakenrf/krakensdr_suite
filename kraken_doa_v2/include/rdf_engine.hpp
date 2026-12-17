@@ -207,6 +207,7 @@ public:
     void configure(const GateCfg& c);
     const GateCfg& cfg() const { return cfg_; }
     int frames() const { return n_; }     // (keep: every frame of the open window)
+    int lobe_frames() const { return n_l_; }   // the open window's frames in its lobe (toward the next bearing of the map)
     double gate_m() const { return gate_m_; }
     double moved_m() const { return moved_m_; }
     // time mode: a window is open since t0 - its first frame, which is always
