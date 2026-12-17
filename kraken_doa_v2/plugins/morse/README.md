@@ -111,7 +111,13 @@ no packets from the transmission around it. Words on a keyed carrier (A1A)
 or an AM tone (A2A) are left as read, unless the discriminator keys the tone
 too.
 
-<!-- results: the held-out numbers go here -->
+Measured against the build before it on 1,500 FM foxes drawn for the check
+(three transmissions each, 3 - 31 WPM, with a tune or not): foxes that get
+a wrong ID at some time 22 -> 3, transmissions named 4,145 -> 4,216 of
+4,500, none lost, no named transmission with fewer bearing packets, packets
+sent to an ID not sent or outside its transmission 1,750 -> 93. It costs
+the decoder 7 - 9 % more CPU time and 1.6 MB per carrier followed. The
+tables and what is not met: *Results* below.
 
 ## ARDF
 
@@ -376,6 +382,7 @@ plugins/morse/build/decoder --file fox.cf32
 # several foxes at known bearings: plugins/sdk/tools/uca_scene.py SCENE.json scene.cf32, then
 plugins/morse/build/decoder --file scene.cf32 --channels 5 --uca 0.12
 MORSE_DEBUG=1 plugins/morse/build/decoder --file fox.cf32   # per channel: levels, words, transmissions
+MORSE_FDEBUG=1 plugins/morse/build/decoder --file fox.cf32  # one SECOND line per FM word read again (MORSE_NOSECOND=1: the second look off)
 ```
 
 `tools/morse_gen.py` writes one transmitter per file: A1A, A2A (continuous or
@@ -406,36 +413,39 @@ ARDF codes, the PicCon matrix, two foxes taking turns), false alarms;
 development seeds and held-out seeds no rule was tuned on. The table: the
 held-out half (2,105 runs). Before = main (2ff11dea), merged = the strong
 sub-tone and the slow-speed work put together, round 1 = 6a3bd470, round 2
-= 8c09bf52, round 3 = the final code (c5d6b4c7; its first build's column:
-the dev doc); transmissions named, runs that published an ID not sent:
+= 8c09bf52, round 3 = c5d6b4c7 (its first build's column: the dev doc),
+round 4 = the final code (round 3 with the second look, b1317091);
+transmissions named, runs that published an ID not sent:
 
-| Held-out seeds | Before | Merged | Round 1 | Round 2 | Round 3 |
-|---|---|---|---|---|---|
-| pairs (2,552 transmissions) | 53.5 %, 21 wrong | 67.0 %, 24 wrong | 89.3 %, 44 wrong | 93.8 %, 42 wrong | 96.3 %, 3 wrong |
-| sequences (574) | 51.9 %, 0 wrong | 59.9 %, 2 wrong | 85.4 %, 3 wrong | 89.9 %, 2 wrong | 94.3 %, 2 wrong |
-| CTCSS cells (384) | 34.6 %, 1 wrong | 49.0 %, 7 wrong | 76.3 %, 7 wrong | 82.6 %, 4 wrong | 90.9 %, 1 wrong |
-| random scenes (288) | 53.8 %, 1 wrong | 73.6 %, 1 wrong | 87.8 %, 2 wrong | 91.7 %, 0 wrong | 95.5 %, 1 wrong |
-| real recordings (8 paths) | 5 | 6 | 8 | 8, every one "FM <tone>", its speed, on its carrier, no side text | 8, as round 2 |
-| regression set (472) | 82.8 %, 5 wrong | 86.0 %, 2 wrong | 94.1 %, 3 wrong | 94.1 %, 4 wrong | 95.3 %, 5 wrong |
-| false alarms (63) | 0 | 0 | 0 | 0 | 0 |
-| a fresh ID, 3 / 4 / 5 / 6 / 8 WPM | 0 / 25 / 50 / 56 / 75 % | | 81 / 75 / 81 / 88 / 88 % | 88 / 88 / 94 / 88 / 94 % | 88 / 88 / 94 / 88 / 94 % |
-| ... 10 / 13 / 16 / 20 / 25 / 31 WPM | 81 / 81 / 81 / 81 / 88 / 44 % | | 94 % each | 94 % each | 94 % each |
-| tune then ID at one speed, 2nd transmission on, 3 / 4 / 5 / 6 / 8 WPM | 0 / 32 / 35 / 64 / 64 % | | 56 / 60 / 84 / 64 / 96 % | 60 / 80 / 86 / 80 / 80 % | 86 / 100 / 95 / 100 / 100 % |
-| ... 10 / 13 / 16 / 20 / 25 / 31 WPM | 68 / 53 / 72 / 67 / 80 / 51 % | | 96 / 86 / 88 / 74 / 84 / 65 % | 96 / 86 / 100 / 77 / 72 / 81 % | 84 / 98 / 100 / 95 / 80 / 89 % |
-| the table's WPM is the speed just read, <= 8 / > 8 WPM | 83.9 / 99.5 % | | 99.4 / 100 % | 99.4 / 100 % | 100 / 100 % |
-| talker packets more than 30 Hz off the carrier | 1,736 | | 30 | 19 | 57 (one run) |
-| talker packets outside their carrier span or to an ID not sent | 510 | | 632 | 546 | 632 (in 9 runs; round 2 in 50, before in 27) |
-| CPU time, the kit's timing files (least of 3) | 1 | | 0.49 - 0.67 | 0.67 - 1.08 (the machine at a load of 17 on 16 cores during the run; median over all runs 0.94) | 0.46 - 0.58 (median over all runs 0.85) |
+| Held-out seeds | Before | Merged | Round 1 | Round 2 | Round 3 | Round 4 |
+|---|---|---|---|---|---|---|
+| pairs (2,552 transmissions) | 53.5 %, 21 wrong | 67.0 %, 24 wrong | 89.3 %, 44 wrong | 93.8 %, 42 wrong | 96.3 %, 3 wrong | 96.4 %, 1 wrong |
+| sequences (574) | 51.9 %, 0 wrong | 59.9 %, 2 wrong | 85.4 %, 3 wrong | 89.9 %, 2 wrong | 94.3 %, 2 wrong | 96.2 %, 0 wrong |
+| CTCSS cells (384) | 34.6 %, 1 wrong | 49.0 %, 7 wrong | 76.3 %, 7 wrong | 82.6 %, 4 wrong | 90.9 %, 1 wrong | 93.2 %, 0 wrong |
+| random scenes (288) | 53.8 %, 1 wrong | 73.6 %, 1 wrong | 87.8 %, 2 wrong | 91.7 %, 0 wrong | 95.5 %, 1 wrong | 96.2 %, 0 wrong |
+| real recordings (8 paths) | 5 | 6 | 8 | 8, every one "FM <tone>", its speed, on its carrier, no side text | 8, as round 2 | 8, as round 2 |
+| regression set (472) | 82.8 %, 5 wrong | 86.0 %, 2 wrong | 94.1 %, 3 wrong | 94.1 %, 4 wrong | 95.3 %, 5 wrong | 96.0 %, 3 wrong |
+| false alarms (63) | 0 | 0 | 0 | 0 | 0 | 0 |
+| a fresh ID, 3 / 4 / 5 / 6 / 8 WPM | 0 / 25 / 50 / 56 / 75 % | | 81 / 75 / 81 / 88 / 88 % | 88 / 88 / 94 / 88 / 94 % | 88 / 88 / 94 / 88 / 94 % | 88 / 88 / 94 / 88 / 94 % |
+| ... 10 / 13 / 16 / 20 / 25 / 31 WPM | 81 / 81 / 81 / 81 / 88 / 44 % | | 94 % each | 94 % each | 94 % each | 94 % each |
+| tune then ID at one speed, 2nd transmission on, 3 / 4 / 5 / 6 / 8 WPM | 0 / 32 / 35 / 64 / 64 % | | 56 / 60 / 84 / 64 / 96 % | 60 / 80 / 86 / 80 / 80 % | 86 / 100 / 95 / 100 / 100 % | 93 / 100 / 96 / 100 / 100 % |
+| ... 10 / 13 / 16 / 20 / 25 / 31 WPM | 68 / 53 / 72 / 67 / 80 / 51 % | | 96 / 86 / 88 / 74 / 84 / 65 % | 96 / 86 / 100 / 77 / 72 / 81 % | 84 / 98 / 100 / 95 / 80 / 89 % | 100 / 100 / 100 / 98 / 80 / 89 % |
+| the table's WPM is the speed just read, <= 8 / > 8 WPM | 83.9 / 99.5 % | | 99.4 / 100 % | 99.4 / 100 % | 100 / 100 % | 100 / 100 % |
+| talker packets more than 30 Hz off the carrier | 1,736 | | 30 | 19 | 57 (one run) | 57 (the same run) |
+| talker packets outside their carrier span or to an ID not sent | 510 | | 632 | 546 | 632 (in 9 runs; round 2 in 50, before in 27) | 31 |
+| CPU time, the kit's timing files (least of 3) | 1 | | 0.49 - 0.67 | 0.67 - 1.08 (the machine at a load of 17 on 16 cores during the run; median over all runs 0.94) | 0.46 - 0.58 (median over all runs 0.85) | 1.07 - 1.09 x round 3 (two kit scenes back to back on an idle machine, least of 5) |
 
 The held-out half as a whole (4,270 transmissions in these five groups):
-named main 2,343, round 2 3,934, round 3 4,072; runs that published a wrong
-ID 28 / 52 / 12; talker packets 81,129 / 159,011 / 217,885, of them outside
-their carrier span or to an ID not sent 0.63 / 0.34 / 0.29 %. (The
-development half was run on round 3's first build only: the dev doc.)
+named main 2,343, round 2 3,934, round 3 4,072, round 4 4,100; runs that
+published a wrong ID 28 / 52 / 12 / 4; talker packets 81,129 / 159,011 /
+217,885 / 219,552, of them outside their carrier span or to an ID not sent
+0.63 / 0.34 / 0.29 / 0.01 %. Round 4 against round 3: no transmission lost
+(28 gained), no named burst with fewer packets. (The development half was
+run on round 3's first build only: the dev doc.)
 
 Per fox - how often a transmitter gets a wrong ID - on two sets of 300
 foxes each (three transmissions each, 3 - 31 WPM, tune or not), drawn for
-the final check; no rule was tuned on them (five foxes of the first set
+round 3's final check; no rule was tuned on them (five foxes of the first set
 were traced while the last rules were written, the second set was decoded
 by no build before). First set / second set:
 
@@ -455,7 +465,7 @@ The same on the set of 150 foxes the rules were developed against (two of
 its foxes were traced and their causes cured in the last pass: its 0 is not
 what an unseen fox gets - the table above is):
 
-| Per fox | Main | Round 2 | Round 3 (final code, c5d6b4c7) |
+| Per fox | Main | Round 2 | Round 3 (c5d6b4c7) |
 |---|---|---|---|
 | foxes with a wrong ID, all / <= 6 WPM (70) / > 6 WPM (80) | 4 / 4 / 0 | 4 / 3 / 1 | 0 / 0 / 0 |
 | ... with a tune before the ID at <= 6 WPM (62) / no tune (21) | 4 / 0 | 3 / 0 | 0 / 0 |
@@ -487,7 +497,7 @@ in every run; the morse-mixed-emissions beacon MO named in every run at 13
 - 18 s as "A2A keyed carrier 1020 Hz" (round 2: once of five by 20 s,
 its row flipping to the FM fox's 800 Hz next to it).
 
-**Round 3, final code (c5d6b4c7).** After the first build: another pitch
+**Round 3 (c5d6b4c7).** After the first build: another pitch
 counts for the sound runs only once it holds through two frames (a
 mark's edge splatters the tone into a line at another pitch for one frame,
 and a run turned tune on it - the real recording's loss and the Farnsworth
@@ -497,7 +507,7 @@ transmission has both, and a mark long only at a unit taken from a tune's
 notes starts a new transmission instead of ending one); a frame with the
 tone's own line at its marks' level is no gap for the tune detector; and a
 provisional name's packets start at its word's first mark on every path.
-Measured on the final code: the tables above (the kit's held-out half,
+Measured on that code: the tables above (the kit's held-out half,
 the per-fox sets); both real recordings named on every path with their
 mode, speed and carrier and no side text; the first namings whose packets
 cover under 80 % of their word 8 of 134 on the 150-fox set (round 2 109 of
@@ -508,27 +518,61 @@ sighting 18 packets in 10 of 10 runs (round 2: 6 in 8 of 8), and once in
 those 10 the entry's second fox was named at its second ID only (20
 packets, not 107; round 2: never in 8).
 
-**Not met (final code).** Wrong IDs are fewer, not gone: of the 600
-unseen foxes 10 get a wrong ID at some time and 6 keep it to the end (main
-19 and 18, round 2 15 and 11). What is left is nearly all one kind: the
-first mark or letter of a slow ID after its tune, lost or added the same
-way in every transmission and so confirmed (one 3.2 WPM fox whose ID's
-first dot is lost each time takes 264 of the second set's 441 packets to
-an ID not sent); the traced ones each have their own cause, no rule
-covering two of them, and a right name confirmed once can still be
-replaced by a reading that differs only at the word's start. A wrong
-first reading now gets its whole word's packets, so the packets to an ID
-not sent are more than main's in number (their share of all talker
-packets about the same). Against main the held-out half loses 35
-transmissions main named (pairs 11, sequences 11, CTCSS cells 2, random
-scenes 3, the regression set 8; 1,764 gained), 72 named bursts get fewer
-packets than from main (round 2: 155), and the sequences have 2 runs with
-a wrong ID (main 0). The orchestrator's mix_real sequence: its 5 and 6 WPM
-transmissions are not named (round 2 names them): the 5 WPM one's first
-mark is cut by a replay after a tone change, the 6 WPM one reads "6" from
-frames with no sound at the pitch and loses the K's first dash. Fresh IDs
-are named 88 - 94 % per speed, not 95 %. The kit's development half was
-not run on the final code. The details and the causes:
+**Round 4, final code (b1317091): the second look.** Round 3 with the
+second look at each FM word (*What it decodes*). Checked against round 3 on
+data the look was not developed on - five sets of 300 FM foxes (three
+transmissions each, 3 - 31 WPM, tune or not; no fox of sets 5 and 7 was
+shown to anyone working on the code, of sets 2, 4 and 6 a few, four and one
+were traced as cases):
+
+| Set | Foxes with a wrong ID, ever / at the end | Transmissions named (900) | Packets to an ID not sent or outside its span |
+|---|---|---|---|
+| 7 | 6 / 3 -> 1 / 1 | 833 -> 842 | 260 -> 18 |
+| 5 | 5 / 4 -> 2 / 1 | 828 -> 840 | 345 -> 75 |
+| 6 | 3 / 1 -> 0 / 0 | 828 -> 848 | 408 -> 0 |
+| 4 | 4 / 3 -> 0 / 0 | 829 -> 840 | 296 -> 0 |
+| 2 | 4 / 4 -> 0 / 0 | 827 -> 846 | 441 -> 0 |
+| all, 1,500 foxes | 22 / 15 -> 3 / 2 | 4,145 -> 4,216 (92.1 -> 93.7 %) | 1,750 -> 93 |
+
+No transmission round 3 names is lost and no named transmission gets fewer
+packets, in any set; the same gains with the input in 10 ms blocks (sets 5,
+6, 7), close to what the receiver hands a plugin live. With the look
+switched off (`MORSE_NOSECOND=1`) set 7 reads as round 3 in every run. FM
+IDs keyed 0 - 0.35 s after carrier-up (1,296 files, 5 - 22 WPM, 40 - 50
+dBHz): none worse, 16 better. A tune whose last note is at the ID's pitch,
+a dot long, 0.45 - 1.2 s before a 3 - 6 WPM ID (432 scenes): none worse, 17
+better (right namings 553 -> 576, wrong ones 99 -> 86). The kit's held-out
+half: the table above. Live in the receiver's own playback (2 runs per
+entry): every row PASS, the PicCon fox's first sighting 18 packets, the
+slow sub-tone fox's three IDs in both runs. The two real recordings: named
+on every path as before.
+
+**Not met (final code).** Wrong IDs are fewer, not gone: of the 1,500
+foxes of the round-4 check 3 get a wrong ID at some time and 2 keep it to
+the end (round 3: 22 and 15). Two of the three are misread inside the word
+(22 and 25 WPM) and one is a 5.7 WPM ID keyed at carrier-up; in all three
+the second look read the sent ID and did not take it - it decides a word's
+start only (a reading that differs in the word's body is left alone), and
+within 5 dots of the carrier's rise it can only confirm the first
+reading. It also only confirms where it cannot measure quiet around a
+mark: a signal whose marks are not 6 dB over its gaps in the audio band,
+or with under 8 dB between them (the 20 WPM real recording is one: named
+as before, by the first reading alone). In the scenes with a tune's last
+note at the ID's pitch 86 of 662 namings are still wrong (EK1ABC, A1ABC:
+the first reading's, round 3 99 of 652). At the receiver's live block
+sizes fewer words get a second look than in the test files' long blocks
+(never more); the gains above were the same at 10 ms blocks. Against main
+the held-out half loses 29 transmissions main named (pairs 10, sequences
+8, CTCSS cells 2, random scenes 2, the regression set 7; 1,786 gained) and
+69 named bursts get fewer packets than from main (round 3: 35 and 72). The
+orchestrator's mix_real sequence: its 5 WPM transmission is not named
+(round 3: nor its 6 WPM one; the cause found in round 3: its first mark
+cut by a replay after a tone change). Fresh IDs are named 88 - 94 % per speed, not 95 %; tune then
+ID at 25 and 31 WPM 80 and 89 %. Not run: a Pi (the look's cost and the
+decoder's timing there), the MinGW and zig compile checks (neither tool on
+the dev machine; the look's code is standard C++), the kit's development
+half in full on the final code (its sub-tone, sequence, random-scene and
+regression groups were: the dev doc). The details and the causes:
 `docs/dev/plugin-morse.md`.
 
 ## Sources

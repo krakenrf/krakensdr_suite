@@ -2134,6 +2134,119 @@ words, the first burst:**
     there and reads its ID "same" (after a word gap or the carrier's
     rise); the 9 WPM one has a reference (-43.9 dB, marks -8.3 dB: 32 dB
     of room) and reads "same". Both named as by c5d6b4c7 at every path.
+- The final check (2026-12-18, the coordinator's own runs; the build of
+  9807d0a0 - 7990c971 after it changes comments and docs only, its .text,
+  .rodata and .data are equal - against c5d6b4c7, the floor, at the same
+  blocks; the author had none of these foxes, scenes or seeds, except as
+  said):
+  - Per fox, five sets of 300 FM foxes (three transmissions each, 3 - 31
+    WPM, tune or not) at the kit's random blocks. No fox of sets 5 and 7
+    was ever shown to a worker; of sets 2, 4 and 6 a few, four and one were
+    traced as cases during the work:
+
+    | Set | Foxes with a wrong ID, ever / at the end | Transmissions named (900) | Packets to an ID not sent or outside its span | Named bursts with fewer packets |
+    |---|---|---|---|---|
+    | 7 | 6 / 3 -> 1 / 1 | 833 -> 842 | 260 -> 18 | 0 |
+    | 5 | 5 / 4 -> 2 / 1 | 828 -> 840 | 345 -> 75 | 0 |
+    | 6 | 3 / 1 -> 0 / 0 | 828 -> 848 | 408 -> 0 | 0 |
+    | 4 | 4 / 3 -> 0 / 0 | 829 -> 840 | 296 -> 0 | 0 |
+    | 2 | 4 / 4 -> 0 / 0 | 827 -> 846 | 441 -> 0 | 0 |
+    | all, 1,500 foxes | 22 / 15 -> 3 / 2 | 4,145 -> 4,216 (92.1 -> 93.7 %) | 1,750 -> 93 | 0 |
+
+    No transmission the floor names is lost in any set; 42 named bursts
+    get more packets; foxes with all three named 1,248 -> 1,295, never
+    named 27 -> 22; packets per first / later naming and the packets more
+    than 30 Hz off the carrier (set 6: 89) as the floor's.
+  - The same at the file runner's 10 ms blocks (the floor at 10 ms too):
+    set 7 6 / 2 -> 1 / 1, named 832 -> 841; set 6 3 / 1 -> 0 / 0, 829 ->
+    849; set 5 5 / 4 -> 2 / 1, 829 -> 841; none lost, no burst with fewer
+    packets.
+  - The three foxes left with a wrong ID are the floor's own, and in each
+    the look itself read the sent ID and its rules did not take it: GP8IB
+    read GP8IK (25 WPM, first transmission) and D1CZU read M1GZU (21.7
+    WPM, third transmission) - "body differs", the look decides a word's
+    start only; KZ3MA read AZ3MA (5.7 WPM, no tune, second and third
+    transmission) - in the third the look read KZ3MA, but the ID starts at
+    the carrier's rise ("carrier touch": start not seen); in the second its
+    walk stopped at a "cannot tell".
+  - `MORSE_NOSECOND=1` on set 7: all 300 runs equal to the floor's in every
+    field.
+  - The kit's held-out half (2,105 runs): H1, H2, H4 pass. Named 4,072 ->
+    4,100 of 4,270 (pairs 96.3 -> 96.4 %, sequences 94.3 -> 96.2, CTCSS
+    cells 90.9 -> 93.2, random scenes 95.5 -> 96.2, the regression set 95.3
+    -> 96.0), none lost, 28 gained; runs that published a wrong ID 12 -> 4
+    (pairs 3 -> 1, sequences 2 -> 0, cells 1 -> 0, random scenes 1 -> 0,
+    regression 5 -> 3); no named burst with fewer packets; packets outside
+    their span or to an ID not sent 632 -> 31, off the carrier 57 -> 57 (one
+    run); the real recordings 8 of 8 paths; false alarms 0. A fresh ID per
+    speed: unchanged (88 - 94 %). Tune then ID, second transmission on: 3
+    WPM 86 -> 93 %, 5 WPM 95 -> 96, 10 WPM 84 -> 100, 13 WPM 98 -> 100, 20
+    WPM 95 -> 98, the rest as before (25 WPM 80, 31 WPM 89). Second
+    transmissions not named after another speed: 29 -> 27 of 968.
+  - Carrier-up (`leadgrid3.sh`: FM IDs K1ABC / A4DEF / N7QRS keyed 0, 0.01,
+    0.02, 0.03, 0.05, 0.08, 0.12, 0.2, 0.35 s after carrier-up, 5 / 10 / 16
+    / 22 WPM, C/N0 50 / 44 / 40, seeds 211 - 214; 1,296 files): harm 0, 16
+    cured (16 and 22 WPM, 0.01 - 0.03 s, C/N0 50: U1ABC, T4DEF, I7QRS read
+    as sent).
+  - A tune's last note at the ID's pitch (the reviewer's generator, seeds
+    301 / 302: K1ABC at 3 - 6 WPM, the note a dot long, 0.45 / 0.8 / 1.2 s
+    before the ID, C/N0 50 / 46 / 43, deviations 2673 / 1500 and 850 / 850
+    Hz, no sub-tone, 254.1 Hz at 300 Hz or 162.2 Hz at 500 Hz; 432 scenes):
+    none worse, 17 better; right namings 553 -> 576, wrong ones 99 -> 86
+    (5d702fb1 on the same scenes: 83 worse, 20 better, 466 right, 199
+    wrong - the reason for the fourth pass). The 86 are the floor's own
+    readings of this scene (EK1ABC, A1ABC).
+  - Cost, back to back on an idle machine (two kit scenes, interleaved,
+    least of 5, at 10 ms and at random blocks): a 3.5 WPM tune, ID fox 2.12
+    -> 2.29 - 2.31 s of CPU for 140 s of signal (1.08 - 1.09), a 21.7 WPM
+    ID, tune, ID fox 1.22 -> 1.31 - 1.32 s for 74 s (1.07 - 1.08); with
+    `MORSE_NOSECOND=1` 0.99 - 1.02. The figures taken under load (above)
+    do not hold: under a load of 20 the switched-off build measured 4 - 35 %
+    slower than the floor.
+  - Live (the playback rig, 2 runs per entry): every line PASS (32);
+    K1ABC's first sighting 18 packets, W2XYZ 107, K7QRS's three IDs in both
+    runs. mycheck: mix_real 7 of 8 (the floor 6; its 5 WPM transmission is
+    still not named).
+  - The fourth review (independent, on 9807d0a0): its earlier scenes read as
+    the floor reads them, 404 files of new probes (the note in front at new
+    seeds, a letter gap near the 2-dot cut, a 5 dB carrier fade inside a
+    head mark, the rise) harm 0; ASan / UBSan clean; nothing to hold the
+    merge for.
+- Limits (known, not cured):
+  - Where quiet cannot be measured the look only confirms: a word whose
+    marks are not 6 dB over its gaps in the audio band has no reference
+    (the 20 WPM real recording), one with under 8 dB between its gaps and
+    its marks no room. How many words that is was not counted over whole
+    sets (1 of 55 traced).
+  - An ID that starts within 5 dots of the carrier's rise can only be
+    confirmed (KZ3MA above: read right by the look and not taken).
+  - The look decides a word's start: a reading that differs in the body is
+    not taken (GP8IB, D1CZU above; Z6BYD, RK7SU of the 19 cases).
+  - Inside the stream's own word a missing measurement counts for the
+    stream. Without a reference the look can still split a letter the
+    stream read as "?" into two (reasoned; the review's 48-file probe
+    found no such reading taken), and at a weak signal a dropout just
+    longer than the level's smoothing is measured as a gap and can take a
+    mark of the stream's off (reasoned; its fade probe found none).
+  - The stretch right after the carrier's rise (the quiet test's guard and
+    the 3 settling ticks: about 72 ms at 5 WPM, 116 ms at 3 WPM) is never
+    measured: sound that fits inside it is not seen. The rise rule for an
+    added mark is caught by no test file (its mutant passes every file at
+    hand: where there is room to add a mark the stream reads the dot
+    itself).
+  - `relook_seen` lasts: once a name has one sighting read anew, on any
+    channel, every later sure naming of it in a segment a step began gets
+    its packets from the word's first mark (the floor: the last 1.25 s)
+    for as long as the name is remembered. That is the span the floor
+    gives a provisional name, no wider. Direction, if it is ever wanted:
+    key it to the sighting that made the name sure in this transmission.
+  - The block's end (above): at live block sizes fewer words are looked at
+    than in the kit's long blocks, never more.
+  - Not measured: a Pi (the look's cost and the decoder's timing there);
+    the MinGW and zig compile checks (neither tool is on the dev machine;
+    `secondlook.cpp` uses the standard library only, its one POSIX call,
+    `clock_gettime` for the debug line's CPU figure, under `#if
+    defined(CLOCK_THREAD_CPUTIME_ID)`).
 
 **The plugin README's results, round by round (moved here 2026-12-16; the README
 keeps the current numbers only):**
