@@ -816,4 +816,7 @@ KRAKEN_PLUGIN(AnalogIdDecoder,
                            {"nonstd", "Non-standard tones", "1", "0=Off|1=On (measured frequency)",
                             "Also report tones off the standard lists, named by their measured frequency"}},
                .talkers = true,
-               .squelch_hold_s = 0.35})
+               .squelch_hold_s = 0.35,
+               // its valid() marks a carrier with a tone / ID: in Auto detect it
+               // yields to a decoder with checked frames (SDK.md *Auto detect*)
+               .presence_only = true})

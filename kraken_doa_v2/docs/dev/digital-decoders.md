@@ -68,7 +68,76 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   inmarsat_c 0 "Signal lost" in 100 s in both modes and "Signal lost" 9.3 -
   9.5 s after its last frame; aprs, no long hold, lost 4.0 s after its last
   packet on the old and the new engine; another plugin taking over from a
-  held one was not exercised). Only the "lead"
+  held one was not exercised). **Who leads** (`include/digital/
+  auto_lead.hpp`, a pure function; 2026-12-17): the count is of `valid()`
+  calls, not air time - analog_id marks a carrier ~100 times a second,
+  M17 ~25, D-STAR ~2.5 - so until then one false analog_id claim at
+  key-up held the VFO for the whole transmission (a DM32's 0.33 s M17 /
+  0.26 s D-STAR preamble read as a 2400 Hz burst: no voice; fixed in the
+  plugin too, `plugin-analog-id.md`). A plugin with `kp::Info::
+  presence_only` (analog_id: its `valid()` marks a tone / ID carrier, not
+  checked frames) yields: a checked plugin has *standing* with 2+ frames in
+  the window, or 1+ while it leads; while one has, the presence-only
+  plugins are no candidates. A presence claim that *coexisted* with
+  checked frames - it began (its oldest `valid()` since its count was last
+  0) at or before the newest frame of a checked plugin with standing - is
+  set aside: a false claim on the digital signal runs alongside its frames,
+  a new transmission's claim begins after the last of them. A set-aside
+  claim is a candidate again once its count has been 0 (it ended), or
+  `PRESENCE_HOLDOFF_MS` (12 s) after the last moment with standing (t_std:
+  the same claim, it heals). A claim that began after the last checked
+  frame (an FM over right after a D-STAR over on a mixed-mode repeater) is
+  not set aside: it only waits while the old lead's standing lasts - its
+  last frame + the 4 s window - and leads at the first step after. Until
+  2026-12-17 (2f24abfc) every presence claim with frames at a step with
+  standing was set aside, so an FM reply keyed within those 4 s got no
+  lead for up to 16 s (paced digi_test, a made-up D-STAR or M17 over at
+  1-7 s, then a 10 s FM over with CTCSS: no lead at all with the reply
+  keyed 0.2-2 s after the over, 12 s late at 3 s); now the FM lead comes
+  at the end of the digital's standing (its last frame + 4 s, within the
+  0.5 s of a window line), for a reply keyed 2 s before to 6 s after the
+  over's end; the host before 2026-12-17 gave it to FM inside the
+  digital's tail. Frame times are arrival times, each plugin with its own
+  report delay, so a claim beginning within that delay of the last
+  checked frame would count as coexisting; not seen: analog_id's first
+  `valid()` of a real FM over comes 0.5-1 s after the digital carrier
+  stops, also when the FM carrier was keyed up to 2 s before (no margin
+  constant). Among the candidates the old rule
+  (keep the lead while it has frames and half the best's, else the best
+  with 2+, else nobody unless held). Mixed carriers are decided, not a
+  fault: packets with standing lead; after the last one the tone's plugin
+  leads again once the holdoff has passed - no lead in between. The
+  holdoff: a false claim lasts to carrier off + analog_id's end lag (its
+  last `valid()` 0.6-0.8 s after carrier off) and standing to the
+  decoder's last frame + 4 s, so it must exceed the window (4 s) + that
+  lag + the longest `valid()` gap inside a transmission of the checked
+  voice decoders (measured: m17 0.04 s on the DM32 recordings, 0.6 s on
+  the catalogue; dstar 0.42 s since its valid() follows the sync cadence
+  (dstar README; 0.84 s before); dmr 1.17; nxdn 0.80; p25 0.93; ysf 1.91 on
+  the library sample; tetra 1.52 - some of those between two overs) =
+  6.7 s; 12 s leaves room, and bounds how long two stray checked frames
+  can hide a real analog claim (16 s with the 4 s of standing). Tests:
+  `tools/auto_lead_test.cpp` (build line in its header; a few seconds,
+  exit status 0 = pass) runs the function against a verbatim copy of the
+  old rule over 60 000 random steps of frames with arrival times (2-6
+  plugins, random held / presence sets, heal scenes, FM replies 0-5 s after
+  a checked over): equal with no presence plugin, with only presence
+  plugins and wherever no coexisted claim waits; never a presence lead
+  while a checked plugin has standing, nor a coexisted claim's lead before
+  the holdoff; a continuing claim leads one step after it; a claim that
+  began after the checked frames is never set aside and leads when the
+  old rule picks it - and ten mutants (thresholds, no lead arm, presence in
+  the best, no holdoff, a set-aside claim kept after a 0 count, holdoff
+  from the yield, set aside by step overlap = 2f24abfc, ...) must each fail
+  a property. Timelines: `tools/digi_test.cpp --realtime --window` (the
+  input paced at its own rate, so the 4 s window means what it does live;
+  the input position on each event line and the per-plugin window counts
+  every 0.5 s).
+  analog_id with the old claim (its preamble check off) on the DM32 and
+  ID-5100 recordings + 15 s of noise, three VFO widths: Auto detect is on
+  M17 / D-STAR at the decoder's second frame, plays, and never gives the
+  VFO back to analog_id, through kraken_doa too (old host: analog_id takes
+  it 0.2-0.6 s after the decoder, 0-0.6 s of voice). Only the "lead"
   plugin (the fixed one, or the detected one) gets VOICE_WANTED and has its
   audio / voice state / carrier offset used. AFC: plugin offset reports are
   averaged and applied at most every 300 ms, ignoring reports from the 300 ms
@@ -625,9 +694,10 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   run-time choices of one of the plugin's options (below; 2026-11-17, dab:
   an audio service's SId) selects that choice (`digRowChoice` /
   `digPickChoice`: the dropdown's `DIGITAL_OPT:<vfo>:<id>.<key>:<value>`,
-  not sent when it is the value set; for a `voice` plugin also the tab's
-  Listen - `digListenFor` - when the VFO isn't heard, so a listener just
-  hears the new choice). The first that applies counts: map point, talker,
+  not sent when it is the value set; for a `voice` plugin the VFO is also
+  made heard when it isn't - into Demod Digital, which makes it heard, or in
+  Digital already its audio on (`vfoMakeHeard`, 2026-12-16; the tab's Listen
+  button until then) - so a listener just hears the new choice). The first that applies counts: map point, talker,
   choice (the map / talker rules as before; a plugin wanting a selectable
   row keeps that key out of its map points and talkers). A choice row:
   `tr.choice` (pointer, green VFO cell, tooltip "Listen to this
@@ -827,7 +897,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   adsb ...) silently stopped) and a mode list
   (`digSetModeFor`: picking a decoder also switches it on) plus a state line
   (`digRenderCards`, also run at the end of updateDecimatorList, which
-  rebuilds the cards). The mode lists (VFO card + the tab's Mode) are
+  rebuilds the cards). The card's list is the only mode list since
+  2026-12-16 (the tab row's Mode list went - *The tab row without Listen and
+  Mode*, below). The mode lists (VFO card + the tab's Mode) were
   two-line dropdowns: a native `<select>` draws options on one line, and
   the then "SFN Separation (DVB-T/T2, ISDB-T, ATSC 1.0/3.0, DTMB, DAB)" ran past the
   card. The `<select>` stays as the hidden model (value, options from
@@ -879,8 +951,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (`infoPanelOpen('dec:<vfo>')` still works: the tab that VFO is in,
   `digTabOfVfo`). A VFO is in tab P while it runs P fixed or Auto detect
   locked onto P (`digVfoPlugin`, `digTabVfos`). There is NO Auto detect tab:
-  a VFO in AUTO appears in the tab of the decoder it detected (its mode list
-  there says Auto detect), and in none while it is still searching (its VFO
+  a VFO in AUTO appears in the tab of the decoder it detected (its row there
+  says Auto detect), and in none while it is still searching (its VFO
   card shows "Searching…"). Tabs only for the decoders in use, a list
   for the rest (2026-11-18; the user accepted the recommendation to
   "tame the decoder tabs" - the strip had a tab for every installed
@@ -892,6 +964,49 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     VFOs' `digArchive`) or incident rows. Those a VFO runs first, then the
     rest, each group by name; the tabs' look, state dot and "· D0 D2" are
     as before.
+  - **A close X on a tab no VFO runs** (2026-12-17, the user: "At the
+    moment there is no way to close inactive decoder tabs. Each decoder tab
+    should have a little X next to it for closing. Active decoders won't
+    have the X"). An idle tab (and an idle tab picked in All decoders) is
+    `.info-tab-g` = the tab's button + `.info-tab-x`, a button of its own
+    over the tab's right end (`icon('close')`, 24 px wide and as tall as the
+    tab; 34 px wide with `pointer:coarse` - the tab's height is the page's
+    small-button height, ~22 px; `aria-label` "Close <name>", the tip says
+    nothing is cleared and how it comes back). `digCloseTab` takes it out of
+    the strip and does nothing else - nothing cleared or stopped, no command
+    to the receiver; the shown tab: the panel goes to the first decoder in
+    use, else "No decoder is running" (`infoPanelOpen('dec')`, as when its
+    VFO stops); the focus goes to the tab that took its place, else to All
+    decoders; a tab a VFO runs since the strip was drawn is left alone.
+    `digClosed` (localStorage `kraken_dig_closed`, per browser, one entry
+    per decoder: `{e, i}` = the newest event - the receiver's time - and
+    incident - this page's time - the tab had then). `digTabsInUse` takes
+    the "something to show" sources through `digShowable` and counts a
+    closed decoder only with something newer: (1) a VFO running it (fixed
+    or Auto detect locked onto it) - forgets the close, the tab is back for
+    good; (2) events not hidden by Clear of live VFOs and of VFOs since
+    switched (`digEvents`) and (3) of removed VFOs (`digArchive`): an event
+    newer than `e` (a reload's DIGITAL_HISTORY brings the old ones back with
+    their times: still closed); (4) incident rows: one whose time (its age
+    counted back from the message, a second early) is more than 2 s after
+    `i` (the ages are whole seconds); (5) the shown tab (`digTabList`): a
+    pick in All decoders forgets the close, the tab is back with its log and
+    tables (closing is not Clear; `kraken_dig_cleared` unchanged). All
+    decoders lists a closed decoder under "Not running". Test (job a777883c
+    scratch wc/t_tabs.py, a TEST receiver with the m17-three-stations
+    playback, headless Chromium, real clicks / keys / touch): 38 / 38 - an
+    idle tab with lines and a picked idle tab have the X, the running one
+    none; a close sends nothing, keeps the shown tab, survives a reload
+    (its lines kept); the shown tab's X moves the panel to P25 in use, the
+    last one to "No decoder is running" with the focus on All decoders; a
+    pick brings it back with its lines, Clear clears, a close again; run
+    again = back without X, new lines then switched away = idle with X; a
+    closed tab with nothing new stays closed over 32 s of status messages;
+    Auto detect's found tab has no X; Tab reaches the X, Enter and Space
+    close, the focus on the next tab; an X whose decoder a VFO runs since
+    the draw does nothing; 400 px touch: X 34 x 20 px, a tap closes, a tap
+    on a tab selects. The page before: the X's checks fail at once (none
+    there)
   - **All decoders** (`#dec-all-btn`, "All decoders (28)" - the count of
     installed plugins) after the tabs opens a popover in the View
     popover's pattern (`decAllOpen` / `decAllClose` / `decAllPlace`): under
@@ -943,9 +1058,10 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   The panel follows a VFO whose mode is picked
   (`digSetModeFor` / `digToggle` -> `infoPanelOpen('dec:<id>')`). A tab
   (`infoRenderDecoder`) shows: a settings row per VFO in it
-  (`digVfoRowHtml`: coloured VFO + MHz + state, mode, Listen - only for
-  voice decoders, `kp::Info::voice` (p25 dmr dstar nxdn ysf tetra; `digHasVoice`:
-  in AUTO the detected plugin, else any ticked one) -, the plugin's options -
+  (`digVfoRowHtml`: coloured VFO + MHz + state, "Auto detect" for a VFO in
+  AUTO, the voice text - only for voice decoders, `kp::Info::voice` (p25
+  dmr dstar nxdn ysf tetra m17 dab rds ...; `digHasVoice`: in AUTO the
+  detected plugin, else any ticked one) -, the plugin's options -
   in AUTO those of the detected plugin -, then `digLogCtlHtml`: **Logging**
   (a select: Off / Log / Log All - the user's words, 2026-11-19, in place
   of the "Log all" tick; greyed while logging to disk is not allowed: Log /
@@ -1017,6 +1133,37 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   src/geo_address.cpp liquid-dsp/build-kraken/libliquid.a` (liquid built by `make` first - see
   *liquid-dsp*; the plugin processes are kproc's, `utils/process.hpp`; the
   Windows command line is in the file's header)
+- **The tab row without Listen and Mode** (2026-12-16, the user: "do we
+  even need the 'Listen' button? If we want to listen to the digital audio,
+  we just select the demod mode as 'Digital'" and "We also don't need the
+  'Mode' selector in the bottom decoder info pane"). Demod Digital on the
+  VFO card is the way to hear a VFO's decoded voice: entering it makes the
+  VFO heard (`vfoMakeHeard`, *vfo-audio.md* "Demod Digital = listen"). The
+  row (`digVfoRowHtml`) lost the Listen / Listening button (`digListenFor`,
+  `digListenBack` gone) and the Mode list (`.dig-mode-sel`). Its voice text
+  (a speaker icon + text) is the plugin's voice state while heard ("no
+  voice call" without one; a missing codec red exactly as before: only
+  while heard), else why it is not heard (`digNotHeard`: "Demod not
+  Digital" / "Muted" / "Audio off", what to do in the tip - set the Demod
+  to Digital on the card / the VFO's speaker / the top bar's speaker). A
+  VFO in AUTO says "Auto detect" (tip: what it found, the card's list
+  changes it). Nothing was reachable only through the removed controls:
+  the card has the same Mode list (Off never was in the tab's; the tab's
+  "Start on Dn" buttons stay), the phone drawer is the same sidebar, sweep
+  mode hides the panel, the card's speaker mutes / un-mutes; the one
+  difference is a trunk following voice VFO, whose card disables its Demod
+  and Mode (the receiver sets them for each call and takes a change back) -
+  the tab's list and Listen were a way around that, now closed. Test (job
+  a777883c scratch wc/t_listen.py, a TEST receiver with the
+  m17-three-stations and dab-single-offset debug playbacks, headless
+  Chromium, real clicks, the Demod list driven by type-ahead keys, the
+  page's Opus stream decoded): new page 43 / 43, the page before 29 / 43 -
+  every new check failed there (Digital on a muted VFO heard: audio rms
+  0.24 vs no audio; back to NBFM muted again; the row's Muted / Audio off /
+  Demod not Digital texts; no Listen / Mode; Auto detect said; a saved
+  frequency with mode DIGITAL heard; a second page sees the VFO heard). The
+  top bar's Audio is receiver-wide (`FM:` is a sync command): switching it
+  on for a muted VFO switches it on on every page, as Listen did
 - Validated on live P25 (VFO on a trunked control channel + its voice
   channel) and DMR Tier III here, and on recordings for TETRA, D-STAR, DMR,
   NXDN, MPT1327 and P25 (regression of 33 checks incl. voice passes through

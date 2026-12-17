@@ -414,7 +414,10 @@ Tick **Digital decoder** on a VFO and pick a decoder, or **Auto detect**.
 Each decoder in use has a tab in the panel under the waterfall (the
 **Decoders** button) with its settings, the decoded data and an event log;
 **All decoders** at the end of the tabs lists every installed decoder (type
-to filter) and shows the one you pick. Any number of VFOs can decode at once.
+to filter) and shows the one you pick. A tab whose decoder no VFO is running
+has an **X** that closes it (nothing is cleared); it comes back when a VFO
+runs that decoder, when it has something new, or from **All decoders**. Any
+number of VFOs can decode at once.
 
 | Decoder | What you get |
 |---|---|
@@ -738,8 +741,9 @@ it up: [AI assistant setup](#ai-assistant-setup).
 
 ### Digital voice codecs
 
-A decoder can play the voice of a call: click **Listen** in its tab, or
-set the VFO's demod to **Digital**. Encrypted calls can't be decoded.
+A decoder can play the voice of a call: set the VFO's **Demod** to
+**Digital** on its card - the VFO is then heard (its speaker and the top
+bar's audio go on). Encrypted calls can't be decoded.
 
 | System | Voice codec | Needs |
 |---|---|---|
