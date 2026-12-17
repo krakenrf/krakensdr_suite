@@ -712,6 +712,13 @@ almanac included).
 - No ionosphere model is broadcast: a GLONASS-only fix's height carries the
   ionosphere (tens of m by day). GLONASS and GPS can't be in one tuning (22.6
   MHz apart), so no inter-system fix either
+- Inter-channel code bias: each FDMA channel's code delay through the
+  KrakenSDR's tuner differs - on the roof Pi k +1 ~45-65 m above k 0, k -1
+  and k -2 ~10-45 m below it, on two days -, not corrected. With 4
+  satellites in a 2.4 MHz window the geometry is often poor (HDOP 18-45 on the
+  Pi), and the fix lands hundreds of metres to km away with residuals of 0.0 m
+  (no redundancy). The spoofing position check allows for it (*Spoofing*:
+  position)
 - Time: GLONASS = UTC(SU) + 3 h; GPS time from it with the leap seconds
   (assumed 18 s when no UTC message was decoded: "leap seconds assumed")
 - Second-signal search (FDMA): every other search covers the channel's whole
@@ -1824,7 +1831,7 @@ satellite); the modules add their own findings (`NavCtx::hints`).
 |---|---|---|
 | **one direction** | 3-4 | each satellite's spatial signature u (main eigenvector of its de-spread covariance, ~30 s): a terrestrial spoofer sends every PRN from one antenna, so its PRNs share one u - \|u_i^H u_j\|² >= 0.9 for 3 satellites whose ephemeris directions are >= 25° apart (4 when the sky isn't known yet; SBAS GEOs with their MT9 / MT17 directions). **Needs neither the array's geometry nor its calibration**: a per-antenna phase / gain error multiplies every u alike and cancels. Satellites whose signature a jammer's leak would dominate are left out, and so are satellites first tracked (or found by the audit) while a jammer of J/N >= +6 dB was on, until their data decodes (`SatInfo::jam_acq`: a spoofer's PRNs carry data, a jammer's false acquisitions don't - a pulsed jammer with anti-jam off came out as G16, S128, S130, S149, J05 ... "from ONE direction", SPOOFING LIKELY at 45-58 s; nothing now). Members whose orbits put them within 25° of each other count as one direction (co-located geostationary satellites - Tokyo's QZS-3 / MSAS and NVS-01, 3° apart - are no group of their own; each member without a known direction counts as one). A fix of several systems leaves the one-direction satellites out when the others still give a fix. Satellites found with no slot to track them take part with their acquisition's signature (the audit, below: 0.97 alike while no orbit gives their direction) |
 | two signals of one PRN | 2-3 | (not of a satellite tracked since a jammer came on and decoding nothing yet: both "signals" can be the jammer's) now and then a search of a tracked PRN with its code phase masked out (+-4 samples, +-1.5 kHz; GLONASS every other time its channel's whole Doppler range): another peak within 18 dB (its own correlation sidelobes are -24 dB) that is no cross-correlation of the far stronger PRNs, found again by the search right after = the genuine and a counterfeit signal at once - below. A fix of several systems leaves out a system two or more of whose satellites show one, when the others still give a fix |
-| position | 3 | the fix more than the "Position check" option (300 m; at least 30 HDOP-metres) from the station's location (Station Information) for 3 s |
+| position | 3 | the fix more than the "Position check" option (300 m) or 6 x HDOP x the range budget, whichever is more, from the station's location (Station Information) for 3 s. The range budget is 5 m for the CDMA systems (30 HDOP-metres: L1 / B1I as sharp as before) and 50 m with a GLONASS satellite in the fix - its FDMA channels pass the front end with a code bias of their own (the roof Pi, one clock at the true position: k +1 +38..+72 m, k 0 -29..+4, k -1 -39..-10, k -2 -30..-7 m; another day, other satellites: k +1 / 0 / -2 +44 / -1 / -44 m; the synthetic four-channel sky lands 2 m from its station, so not the decoder): a GLONASS fix is judged beyond 300 m per HDOP (900 m at HDOP 3). A fix beyond HDOP 10 judges nothing about where it is - no position sign and no distance on the Spoofing row: the Pi's 4-satellite GLONASS-only fix (no redundancy: residuals 0.0 m, no RAIM) at HDOP 18-45 sat 650 m - 2.4 km from the station and read "SPOOFING LIKELY: the fix is 1704 m from the station's location" for 225 s. A 4-satellite fix at good geometry is still judged: a spoofed position 3 km off at HDOP 2.5 is caught |
 | below the horizon | 3 | a satellite received at > 30 dB-Hz although its ephemeris - healthy and inside its fit interval - puts it under -5° elevation (a stale or unhealthy ephemeris is no evidence: real B1I's C58 sent a 21.7 h old one with SatH1 = 1 and came out at -43°, SPOOFING LIKELY) |
 | Doppler | 1-2 | Doppler residuals > 25 Hz after the velocity + clock-drift fit |
 | RAIM / residuals | 1-2 | a satellite left out by RAIM; pseudorange residuals > 60 m rms. Neither counts a satellite re-converging in the 3 s after a coast through a gap or a calibration burst the host told of (the fix still leaves it out) |
@@ -2081,7 +2088,7 @@ In the order `decoder --info` lists them (the decoder tab shows its labels):
 | `osnma_cold_start` | OSNMA without a PC clock | 0 | seed the OSNMA time from the receiver's own GNSS time (no PC clock / NTP; for recordings - needs `pc_clock` off) |
 | `sats_map` | Satellites on the map | 1 | the sub-satellite points on the map (with Plot on map) |
 | `zenith` | No bearing above | auto | no DoA talker for a satellite too near the zenith: auto = where this array's azimuth-only bearing would be > 10° off (from the geometry fitted on the satellites; above 70° until then), 40 / 50 / 60 / 70 / 80 = above that elevation, 90 = off (*Near the zenith*) |
-| `pos_tol` | Position check | 300 | the position check's distance: 100 / 300 / 1000 / 10000 m |
+| `pos_tol` | Position check | 300 | the position check's distance: 100 / 300 / 1000 / 10000 m (at least 6 x HDOP x the range budget - 5 m, 50 m with GLONASS; no check beyond HDOP 10: *Spoofing*, position) |
 | `cpu` | CPU use | 1 | 0 = Low: 8 channels, 700 FFT/s of search; 1 = Normal: 12, 1500; 2 = High: 16, 5000 (x6 for a cold start); up to 3 SBAS GEOs and one second-signal slot beside them |
 
 ## Files

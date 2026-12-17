@@ -984,6 +984,35 @@ constexpr double NOISE_SLOPE_MIN = -4;      // dB of C/N0 per dB of band power, 
 constexpr double POWER_MOVE = 0.2;          // dB rms (detrended): the band's power moves - else nothing taken out
 constexpr double TOGETHER_BOTH = 0.8;       // (selftest) a path's "together" under a weak noise still seen
 
+// check 3, the fix against the station's location: what the fix can know. A position error is the
+// ranges' errors times HDOP, so the tolerance is the Position check option (pos_tol_m) or POS_SIGMA x
+// HDOP x the used systems' range budget, whichever is more: POS_RANGE_M for the CDMA systems (the
+// sharp check on L1 / B1I: 30 m x HDOP), POS_RANGE_GLO_M where a GLONASS satellite is in the fix.
+// GLONASS's FDMA channels pass this front end with a code bias of their own: the roof Pi's G1 window
+// (k -2..+1, 1601.7 MHz) read, at the position the L1 fix gives, one clock: k +1 +38..+72 m against
+// k 0's -29..+4 (R01 and R11 at the same azimuth / elevation: no geometry, no atmosphere between
+// them), k -1 -39..-10, k -2 -30..-7 (5 deg); the 12-15 G1 tap (R05 k +1, R15 k 0, R13 k -2, the
+// position held): +44 / -1 / -44 m. A GLONASS-only fix of 4 satellites (no redundancy: its residuals
+// 0.0 m, no RAIM) at HDOP 18-45 put that 34-56 m per HDOP from the station - 650 m to 2.4 km - and read
+// "SPOOFING LIKELY: the fix is 1704 m from the station's location" for 225 s. And beyond
+// POS_HDOP_MAX a fix judges nothing about where it is: no position sign at all
+constexpr double POS_SIGMA = 6;
+constexpr double POS_RANGE_M = 5;
+constexpr double POS_RANGE_GLO_M = 50;
+constexpr double POS_HDOP_MAX = 10;
+double pos_tolerance(const Fix& f, double pos_tol_m) {
+    if (!(f.hdop > 0) || f.hdop > POS_HDOP_MAX) return -1;
+    const double range = f.used_sys[static_cast<int>(Sys::GLO)] > 0 ? POS_RANGE_GLO_M : POS_RANGE_M;
+    return std::max(pos_tol_m, POS_SIGMA * f.hdop * range);
+}
+// one second of the check: the seconds in a row beyond the tolerance (a fix that judges nothing ends
+// the run); the sign from the 3rd
+bool pos_second(double tol, double dist_m, double* bad_s) {
+    if (tol >= 0 && dist_m > tol) *bad_s += 1;
+    else *bad_s = 0;
+    return *bad_s >= 3;
+}
+
 // check 11's sign: a weak coherent signal in the band - only from an evaluation of these m antennas
 // (in.m == m: its coherent J/N is measured at 2+ only; back from independent mode the last one was a
 // single tuner's, its unset -99 read "a weak signal from one direction (J/N -99.0 dB)")
@@ -1344,10 +1373,7 @@ void Spoof::evaluate(const Receiver& rx, const Fix* f, const std::vector<Meas>* 
     // 3. the fix against the station's location
     if (f && station) {
         dist_m_ = ground_dist_m(station[0], station[1], f->lat, f->lon);
-        const double tol = std::max(pos_tol_m, 6 * f->hdop * 5);
-        if (dist_m_ > tol) pos_bad_s_ += 1;
-        else pos_bad_s_ = 0;
-        if (pos_bad_s_ >= 3)
+        if (spoof_impl::pos_second(spoof_impl::pos_tolerance(*f, pos_tol_m), dist_m_, &pos_bad_s_))
             flag("position", 3, (dist_m_ >= 2000 ? fmt("the fix is %.1f km", dist_m_ / 1000) : fmt("the fix is %.0f m", dist_m_)) +
                                     " from the station's location (Station Information)");
     }
@@ -2043,6 +2069,50 @@ bool inband_selftest(std::string* why) {
     return !stale && real && !off;
 }
 const SelftestReg st_spoof_inband("spoof_inband", inband_selftest);
+
+// check 3 against what a fix can know: the roof Pi's GLONASS-only fix (4 satellites, k -2..+1, HDOP
+// 18-45, 650 m - 2.4 km off) judges nothing; a GLONASS fix at HDOP 8 off by 80 m per HDOP (the Pi's:
+// 34-56) is no sign; a spoofed GLONASS fix at good geometry is; the CDMA tolerance below HDOP 10 is the
+// old one, to the metre; a CDMA fix beyond it judges nothing; the run of seconds ends with such a fix
+bool position_selftest(std::string* why) {
+    auto fix = [](Sys s, int n, double hdop) {
+        Fix f;
+        f.used = n;
+        f.hdop = hdop;
+        f.used_sys[static_cast<int>(s)] = n;
+        return f;
+    };
+    auto run = [](const Fix& f, double dist, int secs) {
+        double bad = 0;
+        bool sign = false;
+        for (int i = 0; i < secs; i++) sign = pos_second(pos_tolerance(f, 300), dist, &bad);
+        return sign;
+    };
+    int pi = 0;
+    for (double h : {18.1, 21.7, 28.2, 38.5, 45.3})
+        for (double d : {650.0, 880.0, 1704.0, 2400.0}) pi += run(fix(Sys::GLO, 4, h), d, 10);
+    const bool glo8 = run(fix(Sys::GLO, 4, 8), 640, 10);
+    const bool spoofed = run(fix(Sys::GLO, 4, 2.5), 3000, 10), near = run(fix(Sys::GLO, 4, 2.5), 700, 10);
+    int same = 0, tried = 0;
+    for (double h = 0.5; h <= 10.0; h += 0.25, tried++) same += pos_tolerance(fix(Sys::GPS, 12, h), 300) == std::max(300.0, 6 * h * 5);
+    const bool l1 = run(fix(Sys::GPS, 12, 1.0), 3000, 10) && !run(fix(Sys::GPS, 12, 1.0), 250, 10);
+    const bool cdma20 = run(fix(Sys::GPS, 4, 20), 1000, 10);
+    double bad = 0;
+    bool held = false;
+    for (int i = 0; i < 3; i++) pos_second(pos_tolerance(fix(Sys::GPS, 6, 1.5), 300), 3000, &bad);
+    for (int i = 0; i < 5; i++) held |= pos_second(pos_tolerance(fix(Sys::GPS, 6, 40), 300), 3000, &bad);
+    const bool none = pos_tolerance(fix(Sys::GPS, 4, 0), 300) < 0 && pos_tolerance(fix(Sys::GPS, 4, NAN), 300) < 0;
+    char b[400];
+    snprintf(b, sizeof b,
+             "the Pi's GLONASS fix (HDOP 18-45, 650 m - 2.4 km): %d signs of 20; GLONASS HDOP 8 at 640 m: %s; spoofed GLONASS HDOP 2.5 "
+             "at 3 km: %s, at 700 m: %s; CDMA tolerance as before at HDOP 0.5-10: %d of %d; L1 HDOP 1 at 3 km / 250 m: %s; CDMA HDOP 20 "
+             "at 1 km: %s; 3 s far then HDOP 40: %s; no HDOP: %s",
+             pi, glo8 ? "sign" : "none", spoofed ? "sign" : "none", near ? "sign" : "none", same, tried, l1 ? "sign / none" : "WRONG",
+             cdma20 ? "sign" : "none", held ? "sign" : "none", none ? "judges nothing" : "judged");
+    *why = b;
+    return pi == 0 && !glo8 && spoofed && !near && same == tried && l1 && !cdma20 && !held && none;
+}
+const SelftestReg st_spoof_position("spoof_position", position_selftest);
 
 }  // namespace spoof_impl
 }  // namespace
