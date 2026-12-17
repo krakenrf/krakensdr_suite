@@ -1695,6 +1695,33 @@ replaced at 45 s, the copies 0.3 chip off) now reads SPOOFING LIKELY: at
 moving together), at +10 dB at 47-53 s; before, "suspicious" at most, and
 at +10 dB "the receiver's gain changed".
 
+**The antenna coming back is no interference either.** The floor follows a
+lower power at once - by rule: a lower power is taken as the receiver's
+own floor, an interference ending. So when the antenna's signal goes (its
+LNA's power - the bias tee - off, a cable pulled), the floor silently
+falls to the tuner's own noise and every satellite is lost. Judged by that
+floor, the antenna coming back was interference: on the roof Pi, CH0's
+bias tee off for 30 s (16 satellites before, none tracked from 3 s, the
+band 8 dB down), then on - the band +8.1 dB, the satellites back at their
+levels (median 43.5 dB-Hz, a fix 16 s later) and "interference: wideband
+noise, J/N +6.9 dB" for 14 minutes, fading only as the floor crept up.
+Now, on one antenna, a floor that fell 3 dB or more under the one the
+satellites were tracked on, with none of them left, is no floor to judge
+by: the step that follows is held (10 s at most from the step) and judged
+against the antenna as it was - the satellites' levels in the 3 s before
+the fall and the band's shape then. When 3 or more of those satellites
+are tracked again with their median C/N0 less than 2 dB under their levels
+before, and the shape is the antenna's (as for a gain change), the floor
+is learned anew: "The antenna's signal came back: band power up 8.1 dB
+with the satellites at their levels before (C/N0 down 0.4 dB, median of 3
+signals) - its noise floor learned anew". A loss of 2 dB or more (what
+noise at J/N -2.3 dB costs), a moved shape, or no satellite back within
+the 10 s shows it as interference - a jammer switched on while the antenna
+was dead can't be told from the antenna, but it gives no satellites at
+their levels. A weaker antenna put in its place (C/N0 down 2 dB or more)
+is shown as interference too. Noise rising while satellites are tracked
+is judged as before.
+
 The first J/N each jammer kind is reported at is unchanged on the
 generator's scenes: noise / chirp / pulsed -4 dB, CW -12 dB, on one antenna
 and on five. The pulsed jammer at -4 dB is now named "pulsed" (it was "in-band
@@ -1807,10 +1834,10 @@ satellite); the modules add their own findings (`NavCtx::hints`).
 | more signal | 1 | the band's power stepped up (>= 0.5 dB) and every satellite's C/N0 rose with it, by 2 dB or more and at least as much as the band (the median of 4+ satellites; *More signal is neither* under *Jamming detection*): a stronger copy of every signal. Held while the band stays up; not across a gap in the input |
 | levels together | 1 | the satellites' C/N0 rising and falling together (r > 0.7 over 40 s, detrended, clipped to +-3 dB), only over the seconds every one of them was tracked steadily - 5 s after its acquisition, not the last 6 s before a loss - and not within -4..+8 s of a second where most satellites were lost or 3 dB down at once (a gap of the whole signal - a looping recording, a blockage - drops every level together: the C/N0-drop check reports that; it made the clean looped open sky of the debug playback "SPOOFING LIKELY"), nor of a second the monitor saw interference (a jammer's noise moves every level together too: it fired after every jamming scene, and on real B1I after an 8 s in-band signal, r 0.75). And only what the band's noise doesn't explain counts: C/N0 is signal over noise, so a noise moves every level together as surely as one path does - on one antenna the roof's band power wanders by 1-2 dB for minutes (the front end, weak emitters too faint to be named) and every satellite's C/N0 follows it (-0.8 dB per dB over a logged hour, r -0.88): r 0.70-0.86 for 16 % of that hour. Each level is fitted on the band's power over the receiver's floor (the "Noise floor" row; slope 0 to -4, only while that power moves > 0.2 dB rms over the 40 s) and that part taken out - never raising r. Replayed over the roof's logged hours (one antenna, ~25 h): 0 % of the seconds left over 0.7 (the most 0.46). A spoofer's levels stay evidence: one whose own power raises the band with them is never taken out (the slope is never positive), and the noise out never raises r |
 | ephemeris | 2 | an ephemeris changed without a new issue of data (like with like: *One satellite, two messages*) |
-| in-band signal | 1 | a weak coherent source in the band (coherent J/N <= +3 dB) while 4+ satellites are tracked |
+| in-band signal | 1 | a weak coherent source in the band (coherent J/N <= +3 dB) while 4+ satellites are tracked - measured on the antennas judged now (back in coherent mode from independent, the first frames read the last single tuner's evaluation: "J/N -99.0 dB", a value never measured; and the array counted as known with all five tuners, so the direction checks ran there - neither any more) |
 | channel vs almanac (GLONASS) | 2 | a satellite on an FDMA channel its almanac (strings 6-15, with its k) gives another: "R03 on channel k +0, its almanac gives it k +5" |
 | ephemeris time (GLONASS) | 1 per satellite | the frame's time (string 1's tk) outside its ephemeris' tb interval (+-15 min, longer by P1): "R01: frame time 03:00:00 is -135 min from its ephemeris' tb 05:15:00" - data from another time |
-| Hamming (GLONASS) | 1 | 6+ of a satellite's last 20 strings failing the Hamming check (noise fails < 1 in 30 above ~27 dB-Hz: a transmitter coding strings wrongly) |
+| Hamming (GLONASS) | 1 | 6+ of a satellite's last 20 strings failing the Hamming check where noise can't fail them: a string counts as failed only at an Eb/N0 of its own soft bits of 7 dB or more (C/N0 ~24 dB-Hz: Eb/N0 is the C/N0 - 17 dB for the 20 ms relative bit; on the plugin's generator noise fails 5.8 % of strings at 7 dB, 1.8 % at 8, 0.4 % at 9, and at most 2.6 % of all strings fail AND read 7 dB or more - 6 of 20 that way about once in 10^5 strings), and strings the receiver erased (lock lost, a fade) not at all - a transmitter coding strings wrongly. On the roof Pi's G1 band round three weak satellites fading in and out (20-29 dB-Hz while they failed) read "R16: 6..11 of its last 20 strings failed" for 25 s and R24's for 35 s |
 | L1C vs LNAV (GPS III, QZSS) | 3 | a satellite's L1C (CNAV-2) orbit more than 100 m from its C/A's LNAV: "one of the two signals is not the satellite's" |
 | QZSS alert | - | the alert flag (HOW bit 18) takes the satellite out of the fix (UNHEALTHY), not a finding |
 | B1C data / pilot (BeiDou) | 2 | `b1c_quad`: the data's absolute sign (known once the secondary code is synced) the wrong way round in two frames in a row |
