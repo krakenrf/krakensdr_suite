@@ -757,7 +757,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .lr-strip.inl.compact .lr-t > span, .lr-strip.rng.compact .lr-t > span, .lr-strip.inl.compact #lr-close > span {display:inline}   /* ("File: <name> · Close" in the compact form too) */
 .lr-strip.inl .lr-tp > .map-btn, .lr-strip.inl #lr-speed, .lr-strip.inl .lr-time, .lr-strip.inl .lr-pos, .lr-strip.inl .lr-tl, .lr-strip.inl .lr-end {display:none}
 .bh-pane {flex:1 1 0;min-width:120px;display:flex;flex-direction:column;min-height:0}
-/* (the graph turned - time across: it takes the width; the lobe plot beside it a square's room, the IDs list a list's) */
+/* (the graph turned - time across: it takes the width - the whole width since TL3-ROWS 4, the readout line over it) */
 .bh-pane-h {flex:1 1 0;min-width:200px;position:relative}
 /* the range bar (bhSelRender): its own line between the overview strip and the graph - it covers neither the caption, the strip nor the plot */
 .bh-rbar {flex:none;align-self:flex-end;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px;max-width:100%;margin:0 0 3px;
@@ -775,17 +775,25 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-tr #bh-selbtn.on {border-color:#7ab8f7;color:#fff;background:rgba(122,184,247,.25)}
 .bh-tr #bh-silbtn.on {border-color:#7ab8f7;color:#fff;background:rgba(122,184,247,.25)}
 .bh-tr #bh-silbtn:disabled {opacity:.45}
-/* (TL_SPEC 2.1: the timeline the window's whole width beside a narrow lobe pane - the lobe, the moment text) */
-.bh-pane-w {flex:0 0 170px;min-width:0;overflow:hidden}   /* (what does not fit scrolls in its own box - never under the transport) */
-/* the small layout this low (bhLowFit): the lobe stays, the moment text two lines under it, the chips of the IDs heard at
-   the playhead one line that scrolls */
-#info-body-brg.bh-low .bh-top {position:relative}
-#info-body-brg.bh-low .bh-pane-w #bh-view {max-height:32px;line-height:1.3;padding:1px 5px;scrollbar-width:thin}
-#info-body-brg.bh-low .bh-chips {flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;max-height:none;padding-bottom:1px}
-.bh-pane-w #bh-view {flex:none;max-height:40%;overflow-y:auto;margin-top:3px;font-size:11px}
+/* (TL3-ROWS 4, 2026-12-17: the lobe plot is gone - the DoA window shows the lobe. The readout and the chips of the IDs
+   heard at the playhead: ONE slim line over the graph, the graph the window's whole width; the readout's words on one
+   line - what does not fit is in its title, set with it - the chips one line that scrolls) */
+.bh-top {flex-direction:column;gap:3px}
+.bh-pane.bh-pane-w {flex:none;flex-direction:row;align-items:center;gap:6px;min-width:0;height:20px;overflow:hidden}
+.bh-pane-w #bh-view {flex:0 1 auto;min-width:0;height:18px;line-height:16px;padding:0 6px;margin:0;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bh-pane-w #bh-view .bh-reg {display:inline}
+.bh-pane-w #bh-view .bh-reg::after {content:' · '}
+.bh-pane-w #bh-view br {display:none}
+.bh-pane-w #bh-view br + span::before {content:' · '}
 .bh-pane-w #bh-view:empty {display:none}
+.bh-pane-w .bh-chips {flex:1 1 0;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;max-height:none;margin-top:0;scrollbar-width:none}
+/* (TL3-ROWS round 2 F2: on the caption's line where both fit whole - the caption left, the readout and the chips right,
+   bhWcapFit; the graph gets the readout's line back. Their own line above where they do not) */
+.bh-top.bh-wcap {position:relative}
+.bh-top.bh-wcap > .bh-pane-w {position:absolute;top:0;right:0;height:15px;z-index:1;justify-content:flex-end}
+.bh-top.bh-wcap > .bh-pane-w #bh-view {height:15px;line-height:13px}
 .bh-cap {font-size:11px;color:var(--t3);margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0}
-/* the IDs (bearing-history.md, "IDs as sub-lanes"): the chips of the IDs heard at the playhead under the lobe, the IDs
+/* the IDs (bearing-history.md, "IDs as sub-lanes"): the chips of the IDs heard at the playhead in the readout line, the IDs
    button and the picked ID's chip in the transport, the IDs list in a popover (a grid row each: colour | name | bearing
    | last heard | frequencies) - the sub-lanes are drawn on the graph */
 .bh-ptop {display:flex;align-items:center;gap:6px;min-width:0;flex-shrink:0}
@@ -921,14 +929,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .spectrum-panel.bh-max > :not(#info-panel) {display:none !important}
 .spectrum-panel.bh-max > #info-panel {flex:1 1 auto;height:auto !important;min-height:0;border-top:0}
 .spectrum-panel.bh-max .info-resize {display:none}
-/* (the big layout: the controls and under them the live plot / the IDs list in one column - the list wide enough for
-   every column -, the graph the whole height and the rest of the width) */
-@media (min-width:769px) {
-  .spectrum-panel.bh-max .bh-top {display:grid;grid-template-columns:clamp(220px, 18%, 300px) minmax(0, 1fr);grid-template-rows:minmax(0, 1fr)}
-  .spectrum-panel.bh-max .bh-pane-w {grid-column:1;grid-row:1;min-width:0}
-  .spectrum-panel.bh-max .bh-pane-h {grid-column:2;grid-row:1;min-width:0}
-  .spectrum-panel.bh-max #info-body-brg.bh-file .bh-pane-h {grid-column:1 / 3}
-}
+/* (the big layout: as the small one since TL3-ROWS 4 - the readout line over the graph, the graph the whole width) */
 .bh-head .bh-maxb {margin-left:auto}
 /* the DoA recording's controls (the Bearings window's top line and its Recording / Export popovers since 2026-11-25;
    until then the sidebar's DoA Recording box; script "DoA Recording controls"): its state,
@@ -1119,19 +1120,13 @@ body.ai-dk-off .ai-dk-hist,body.ai-dk-off .ai-dk-head .ai-on {display:none !impo
   .bh-top {flex-direction:column;flex:none}
   /* (the moment's note keeps its room: it appears under a finger's first touch, and the plots under
      it moved down 49 px between the touch and the lift - a tap's pin missed) */
-  #bh-view, #bh-view:empty {display:block;min-height:64px}
-  #bh-view:empty {visibility:hidden}
   .bh-pane {flex:none;height:170px}
+  .bh-pane.bh-pane-w {height:20px}
   .bh-pane.bh-pane-h {height:300px}
   /* (maximised on a phone: the window at least as tall as the content area under the top bar - --bh-max-h,
      bhMaxApply - and the graph itself nearly that tall: scrolled to, it fills the screen; the page scrolls as before) */
   .spectrum-panel.bh-max > #info-panel.brg {height:auto !important;min-height:var(--bh-max-h, 100vh)}
   .spectrum-panel.bh-max .bh-pane.bh-pane-h {flex:none;height:calc(var(--bh-max-h, 100vh) - 40px)}
-  /* (and the moment's note over the screen's foot, not in the column: no empty room for it above the IDs list, and
-     still nothing under a finger moves when it appears - fix round 1, F12) */
-  .spectrum-panel.bh-max #bh-view {position:fixed;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom, 0px));z-index:40;
-    min-height:0;max-height:35vh;overflow-y:auto;box-shadow:0 2px 10px rgba(0,0,0,.6)}
-  .spectrum-panel.bh-max #bh-view:empty {display:none}
 }
 .slider {flex:1;height:5px;-webkit-appearance:none;background:var(--l1);outline:none;border-radius:2px;max-width:120px}
 .slider::-webkit-slider-thumb {-webkit-appearance:none;width:14px;height:14px;background:var(--ac);cursor:pointer;border-radius:50%}
@@ -1565,13 +1560,17 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
    the map shows that is not live, its words, and LIVE / Remove; amber like the rail's PAST mark */
 .map-past {position:absolute;left:50%;top:6px;transform:translateX(-50%);max-width:calc(100% - 150px);z-index:3;display:flex;flex-direction:column;gap:3px;align-items:stretch}
 .map-past[hidden] {display:none}
-.map-past .mp-r {display:flex;align-items:center;gap:6px;min-width:0;background:var(--warn-d);border:1px solid var(--warn-m);color:var(--warn-t2);border-radius:4px;padding:2px 3px 2px 7px;font-size:12px;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+.doa-display {position:relative}
+.doa-past {position:absolute;left:4px;right:4px;top:28px;z-index:2;display:flex;justify-content:center;pointer-events:none}
+.doa-past[hidden] {display:none}
+.doa-past .mp-r {pointer-events:auto;max-width:100%}
+.map-past .mp-r, .doa-past .mp-r {display:flex;align-items:center;gap:6px;min-width:0;background:var(--warn-d);border:1px solid var(--warn-m);color:var(--warn-t2);border-radius:4px;padding:2px 3px 2px 7px;font-size:12px;box-shadow:0 1px 4px rgba(0,0,0,.4)}
 .map-past .mp-r.hm {background:var(--s3);border-color:var(--l4);border-left:3px solid #7ab8f7;color:var(--t1)}
-.map-past .mp-t {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.map-past .mp-t b {font-variant-numeric:tabular-nums;color:var(--t0)}
+.map-past .mp-t, .doa-past .mp-t {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.map-past .mp-t b, .doa-past .mp-t b {font-variant-numeric:tabular-nums;color:var(--t0)}
 .map-past .mp-w {color:var(--t2)}
 .map-past .mp-r.hm .mp-w {color:var(--t3)}
-.map-past button {flex:none;height:22px;font-size:11px;padding:0 7px;border-radius:3px;cursor:pointer;background:var(--ac);border:1px solid var(--ac-h);color:#fff;font-weight:bold}
+.map-past button, .doa-past button {flex:none;height:22px;font-size:11px;padding:0 7px;border-radius:3px;cursor:pointer;background:var(--ac);border:1px solid var(--ac-h);color:#fff;font-weight:bold}
 .map-past button.x {background:var(--s4);border-color:var(--l4);color:var(--t1);font-weight:normal}
 .map-offline {position:absolute;left:50%;top:40px;transform:translateX(-50%);max-width:85%;background:rgba(115,73,0,.9);color:var(--warn-t2);font-size:12px;padding:5px 10px;border-radius:4px;z-index:2;pointer-events:none;text-align:center}
 .map-attr {position:absolute;right:0;bottom:0;background:rgba(255,255,255,.7);color:var(--l1);font-size:10px;padding:1px 5px;z-index:2}
@@ -4690,7 +4689,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <button class="btn sm" type="button" id="bh-open" onclick="lrOpenDialog()" aria-label="Open a DoA log" title="Open a DoA log file from this computer and analyse it here and on the map: the KrakenSDR Android app's (.csv, or .sqlite / .db - pick its -wal file too if there is one) or a file of this receiver's DoA Recording. It is read in this browser - nothing is uploaded. Or drop the file on this window or on the map"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open</span></button>
               </span>
               <!-- the window over the whole spectrum + waterfall pane and back (bhMaxSet; remembered with the window's state) -->
-              <button type="button" class="btn sm bh-maxb" id="bh-maxbtn" onclick="bhMaxSet(!bhUi.max)" aria-pressed="false" aria-label="Maximise" title="Maximise: the Bearings window over the spectrum and the waterfall - a bigger graph and lobe plot (Esc in the window: back)"><svg class="ic" aria-hidden="true"><use href="#i-max"/></svg></button>
+              <button type="button" class="btn sm bh-maxb" id="bh-maxbtn" onclick="bhMaxSet(!bhUi.max)" aria-pressed="false" aria-label="Maximise" title="Maximise: the Bearings window over the spectrum and the waterfall - a bigger graph (Esc in the window: back)"><svg class="ic" aria-hidden="true"><use href="#i-max"/></svg></button>
             </span>
             <!-- every installed decoder, filterable (decAllOpen); the tabs are only those in use -->
             <button type="button" class="info-all" id="dec-all-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="dec-all-pop"
@@ -4851,7 +4850,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <!-- Bearing colours: the timeline's own switch (bhBcSet; the spectrum's ring as its legend) -->
               <div class="bh-row sws bh-bcrow">
                 <label id="bh-bcl" title="Colours the timeline by the bearing heard"><input type="checkbox" class="sw" id="bh-bc" checked onchange="bhBcSet(this.checked)"><span>Bearing colours</span></label>
-                <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Bearing colours</b> colour the timeline by the direction a signal came from, with the spectrum's colour ring: <b>each lane</b> (every decimator's) - each column in the colour of the strongest bearing heard there, brighter where more was heard, plain where nothing was heard, hatched where not known -, the <b>audio waveform</b> above the selected lane - each moment in the colour of that lane's bearing -, and the <b>graph</b> - each cell its bearing's colour (its place on the bearing axis), brighter where more was heard; the strip beside the graph is the key. A transmission from an unusual direction shows in another colour on any lane, without selecting it. The colours are the spectrum's Bearing colours: a transmitter has the same colour here as in the spectrum while the graph shows <b>relative</b> bearings (the spectrum's frame); <b>from north</b> the colour is that of the bearing as the graph shows it (the line under the ring says which). The deepest blues are drawn a little lighter here, to stay readable on the dark lanes. Only the timeline: nothing is sent to the receiver, the spectrum's switch is its own.</span></span>
+                <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Bearing colours</b> colour the timeline by the direction a signal came from, with the spectrum's colour ring: <b>each lane</b> (every decimator's) - each column in the colour of the strongest bearing heard there, brighter where more was heard, plain where nothing was heard, hatched where not known -, the <b>audio waveform</b> in each lane - each moment in the colour of that lane's bearing -, and the <b>graph</b> - each cell its bearing's colour (its place on the bearing axis), brighter where more was heard; the strip beside the graph is the key. A transmission from an unusual direction shows in another colour on any lane, without selecting it. The colours are the spectrum's Bearing colours: a transmitter has the same colour here as in the spectrum while the graph shows <b>relative</b> bearings (the spectrum's frame); <b>from north</b> the colour is that of the bearing as the graph shows it (the line under the ring says which). The deepest blues are drawn a little lighter here, to stay readable on the dark lanes. Only the timeline: nothing is sent to the receiver, the spectrum's switch is its own.</span></span>
                 <canvas id="bh-bc-legend" width="40" height="40" style="width:40px;height:40px;margin-left:auto"></canvas>
               </div>
               <div class="bh-bcnote" id="bh-bc-frame"></div>
@@ -4954,7 +4953,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <div class="scroll v2t-list" id="v2t-list"><div id="v2t-live-rows"></div><div id="v2t-rows"></div></div>
           </div>
           <!-- Bearing history (bearing_history.cpp; script block "BEARING HISTORY"; the rail's
-               Bearings): the lobe at the playhead (in place of the old live bearing waterfall) + the long-term bearing histogram -->
+               Bearings): the moment's readout line (its lobe: the DoA window - TL3-ROWS 4) + the long-term bearing histogram -->
           <div class="info-body" id="info-body-brg" style="display:none">
             <!-- the receiver's notice (arch.notice, round 5: an older copy of the recording was found ...), once, until dismissed -->
             <div class="bh-notice" id="bh-notice" role="status" hidden></div>
@@ -5004,11 +5003,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               </div>
             </div>
             <div class="bh-top">
+            <!-- the readout line (TL3-ROWS 4: the lobe plot is gone - the DoA window shows the lobe): the moment shown, the
+                 IDs heard at the playhead -->
             <div class="bh-pane bh-pane-w">
-              <div class="bh-ptop">
-                <div class="bh-cap" id="bh-wf-cap" title="The lobe at the moment shown: in LIVE the VFO's newest MUSIC frame (blue); pointing at the graph, or the playhead in the past: that moment's (amber)">Live</div>
-              </div>
-              <canvas id="bh-wf" tabindex="-1" aria-label="The lobe at the moment shown"></canvas>
               <div class="bh-box" id="bh-view"></div>
               <!-- the IDs heard at the playhead (bhIdChips): a press picks one -->
               <div class="bh-chips" id="bh-chips" role="group" aria-label="The IDs heard at the playhead: a press picks one" onclick="bhIdChipClick(event)"></div>
@@ -5049,7 +5046,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <button class="btn sm" type="button" id="bh-selbtn" aria-pressed="false" onclick="bhSelModeSet(!bhSelMode)" aria-label="Select a range" title="Select a range: press, then drag on the graph or a lane - one range, then it goes off again (a tap on a range removes it; a tap elsewhere moves the playhead). Without it: Shift + drag (or Ctrl / Cmd + drag); the keys [ and ] mark a range's start and end at the playhead. More ranges add; selecting does not move the playhead. The bar over the graph then offers the heat map on the map, Export, Zoom to it, Clear"><svg class="ic" aria-hidden="true"><use href="#i-selr"/></svg></button>
               <!-- the lanes (bhLnRender; bearing-history.md "The window as a timeline", "Lanes"): the selected lane and its
                    menu (another lane, export, delete), the frequencies of the view (the filter), the filter's chip -->
-              <button class="btn sm bh-laneb" type="button" id="bh-lanebtn" onclick="bhPopToggle('lane')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-lanepop" title="The selected lane - whose bearings the graph, the lobe and the playing show. Its menu: another lane, export, delete (keys in the graph: Up / Down another lane)"><svg class="ic" aria-hidden="true"><use href="#i-vfo"/></svg><span id="bh-lane-t">D0</span><svg class="ic" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
+              <button class="btn sm bh-laneb" type="button" id="bh-lanebtn" onclick="bhPopToggle('lane')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-lanepop" title="The selected lane - whose bearings the graph, the DoA window in the past and the playing show. Its menu: another lane, export, delete (keys in the graph: Up / Down another lane)"><svg class="ic" aria-hidden="true"><use href="#i-vfo"/></svg><span id="bh-lane-t">D0</span><svg class="ic" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
               <button class="btn sm" type="button" id="bh-frqbtn" onclick="bhPopToggle('frq')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-frqpop" aria-label="Frequencies" title="Frequencies: every frequency recorded in the view - press one to filter (its blocks lit on every lane, its history in the graph)" hidden><svg class="ic" aria-hidden="true"><use href="#i-tag"/></svg></button>
               <button class="btn sm bh-fchip" type="button" id="bh-fchip" onclick="bhLnFilterOff()" title="The frequency filter: the graph shows this frequency's history on every decimator, its blocks lit on every lane - press to remove it" hidden><span id="bh-fchip-t"></span><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button>
               <!-- the IDs (bhIdRender; bearing-history.md "IDs as sub-lanes"): the selected lane's IDs in the view (a list), the
@@ -5057,7 +5054,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <button class="btn sm bh-idbtn" type="button" id="bh-idbtn" onclick="bhPopToggle('ids')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-idpop" aria-label="IDs" title="The IDs heard on the selected lane in the view: a list to search and pick from (latest bearing, last heard, on how many frequencies)" hidden><svg class="ic" aria-hidden="true"><use href="#i-id"/></svg><span id="bh-idbtn-n"></span></button>
               <span class="bh-pchip" id="bh-pchip" role="group" aria-label="The picked ID" hidden><button type="button" id="bh-pchip-b" onclick="bhPopToggle('ids')" title=""><span id="bh-pchip-t"></span></button><button type="button" onclick="bhIdUnpick()" aria-label="Let go of the picked ID" title="Let go of the ID: the lane's graph again"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></button></span>
               <div class="bh-navmsg" id="bh-navmsg" role="status" aria-live="polite"></div>
-              <button class="btn sm bh-livebtn" type="button" id="bh-live" onclick="bhGoLive()" aria-pressed="true" title="LIVE: the present - the view follows it, the lobe plot shows the newest frame (End or L)">LIVE</button>
+              <button class="btn sm bh-livebtn" type="button" id="bh-live" onclick="bhGoLive()" aria-pressed="true" title="LIVE: the present - the view follows it, the DoA window and the map the live DoA (End or L)">LIVE</button>
             </div>
             <!-- ⏯ a DoA log or a span of the recording played back (⏯ LOG REPLAY): what is loaded, the
                  signal, transport, the map's layers, the timeline, the moment's row + heat map -->
@@ -6146,7 +6143,7 @@ let bhLn = {ans: null, list: [], sig: '', req: 0, fly: null, again: false, t: nu
             img: new Map(), seen: new Set(), builds: 0, shown: [], tail: null, tfly: null, tat: -1e9, tsent: 0, timg: new Map(), pc: null, pfly: null, psent: 0};
 // the Export dialog prefilled by a lane's menu ({val: 'L<vfo>' | a track, label, fresh}: bhLnExport, drRender)
 let bhXPre = null;
-let bhClkW = null;   // (the question the playhead's moment waits for {key, q, at, n}: the lobe plot says "waiting" after 300 ms - bhClkWait)
+let bhClkW = null;   // (the question the playhead's moment waits for {key, q, at, n}: the readout says "waiting" after 300 ms - bhClkWait)
 // (the playhead's second that could not be asked - the socket down, the subject not settled, a reconnect: the moment
 // shown is not the playhead's - said "waiting" / "not connected"; asked by itself when it can be: bhClkNeedAsk)
 let bhClkNeed = null;
@@ -6453,8 +6450,7 @@ const lrUi = (() => {
 // its controls are in the Bearings window (#lr-strip) while a replay is loaded, being read or asked for
 let lr = null, lrOpen = false, lrReady = false;
 // 🔊 the bearing audio (see 🔊 BEARING AUDIO): per browser the recorded audio with the clock and Skip silence
-// (localStorage kraken_ba); baLane: the newest answer for the Bearings graph's audio lane {track, t0, t1,
-// res, runs} (bhDrawHist draws it)
+// (localStorage kraken_ba)
 // (clk: the recorded audio follows the window's clock - heard while playing in PAST at 1x; on by default. on: the
 // replay's Audio toggle of the page before the timeline - no replay plays audio any more; read and written back as it
 // was so that page finds its own choice)
@@ -6468,30 +6464,27 @@ const baUi = (() => {
   } catch (e) {}
   return d;
 })();
-let baLane = null;
 // (the rest of its state here too: bhOnReplay, bhGeom and bhDrawHist reach it before that section is evaluated)
 // baS: the sound session - one generation of the clock's sound; baSt: its fetched audio (its store); the questions
 // (baQ*); the lane's asked range
 const BA_LANE = 4;
-// the waveform strip above the selected lane's row (baWaveDraw; BRG_AUD_ENV): its height by layout (px: the small
-// layout, maximised, the low layout / the phone); baWave: the answer drawn ({h, t0, t1, cols, w, res, fin, ok, v,
-// at, gap}); baWaveW: the view waiting to be asked (debounced); baWaveFly: the question out; baWaveG: where the last
-// draw put it (the hover's title reads it, no layout per pointer move); baWaveSent: questions sent (tests)
-const BA_WAVE_H = {small: 26, max: 40, low: 16};
-let baWave = null, baWaveW = null, baWaveWT = 0, baWaveFly = null, baWaveReq = 0, baWaveSent = 0, baWaveG = null, baWaveMs = 0;
+// the rows' waveforms (TL3-ROWS 2: each lane's row its decimator's audio - baRowsPrep, baRowWave; BRG_AUD_ENV): baWave:
+// the answer drawn ({h, t0, t1, cols, w, res, fin, ok, ln: lane -> {v, a, p}, at, gap}); baWaveW: the view waiting to be
+// asked (debounced); baWaveFly: the question out; baWaveG: what the last draw drew - the grid and its rows (the hover's
+// title reads it, no layout per pointer move; tests); baWaveSent: questions sent (tests)
+let baWave = null, baWaveW = null, baWaveWT = 0, baWaveFly = null, baWaveReq = 0, baWaveSent = 0, baWaveG = null;
 let baS = null, baSt = null, baGen = 0, baDec = null, baDecBusy = false, baLiveMuted = false;
 let baReq = 0, baQFly = null, baQLast = 0, baQT = 0, baQSent = 0, baLaneAsked = null, baSkips = 0, baFault = '';
 // baFin: the newest `final` the receiver gave (status, answers - P6); baAudPrev: the last status' audio (a deletion
 // seen by `oldest` / `bytes`); baCk: a speaker clock that stood still (P4)
 let baFin = -Infinity, baAudPrev = null, baCk = null, baQLostT = 0;
-const baQWant = {mk: null, ck: null, lane: null};
+const baQWant = {mk: null, ck: null};
 // The audio's ONE driver (🔊 BEARING AUDIO, "The window's clock as the driver"): the window's clock, BA_CK - a session
 // (baS.id) and the fetched audio (baSt.id) carry it (a loaded replay drove them before the timeline: no replay plays
 // audio now - bearing-audio.md, "One sound"). baCr: the clock's runs around the playhead (BRG_AUD_Q - Skip silence);
-// baLaneW: the old receiver's strip's wanted BRG_AUD_Q (debounced); baLoaded: the section is evaluated (hooks called from earlier
-// code wait for it)
+// baLoaded: the section is evaluated (hooks called from earlier code wait for it)
 const BA_CK = {k: 'clk'};
-let baCr = null, baLaneW = null, baLaneWT = 0, baLoaded = false;
+let baCr = null, baLoaded = false;
 // Mark's state (select by ear on the clock - the BEARING AUDIO section's "Mark")
 const baMk = {R: null, in: null, last: null, lastTr: null, endPlay: -Infinity, play: 0, pn: 0, marks: [], rows: new Map(), rowQ: null, rowT: 0};
 // What the Bearings window shows (stage 4 - the Live | File switch and its remembered kraken_bh_mode are gone): 'file'
@@ -6527,8 +6520,8 @@ let bhTick = {t: 0, sec: -1, px: -1, n: 0, dirty: false}, bhLt = null, bhLtId = 
 // the present a LIVE draw uses (bhNow() during bhDraw: on whole device pixels of the plot - null outside a draw); bhGl the
 // graph's image composed once at device pixels (bhGlBlit: {img, geo, sc, fa, cv, cy0, made, used}); bhGov the governor (the measured
 // cost of a step and of a frame without one, the gap it allows between steps, the counters the tests read); the
-// overview's and the lobe plot's last drawn inputs (drawn again only when they change: bhOvDrawIf, bhDrawWfIf)
-let bhNowQ = null, bhGl = null, bhOvSig = '', bhWfSig = '';
+// overview's last drawn inputs (drawn again only when they change: bhOvDrawIf)
+let bhNowQ = null, bhGl = null, bhOvSig = '';
 let bhGov = {heavy: false, sp: [], med: 0, drawAt: -1e9, drawSz: '', cost: 0, base: 0, nw: 0, nb: 0, gap: 0, last: -1e9, ltEnd: -1e9, skipL: 0, skipG: 0, skipR: 0, steps: 0, js: 0, late: 0, pend: false, ext: false, probeAt: 0};
 // a file a Live replay closed {name, src, sel, at, bytes, rows, t0, t1} - File says so and opens it again (bhGoneRender);
 // forgotten when it is stale: the Live replay that closed it is closed, another file is opened in File, the
@@ -8866,6 +8859,8 @@ class PolarPlot {
   }
 
   draw() {
+    // (the Bearings window's clock in the past: the selected decimator's plot shows that moment's stored lobe - TL3-ROWS 4)
+    if (typeof bhDoaPastDraw === 'function' && bhDoaPastDraw(this)) return;
     this.drawBg();
     const ctx=this.ctx,cx=this.cx,cy=this.cy,r=this.r,range=this.max-this.min;
 
@@ -42918,7 +42913,8 @@ function pbTick() { if (pbState && pbState.active) pbRender(); }
 const BH_MIN_SPAN = 30, BH_MAX_SPAN = 400 * 86400 - 2;
 const BH_WF_MAX = 1200;     // frames the waterfall keeps (the receiver's ring)
 // the graph (turned, bhGeom): bearing labels BH_BL | the view's bearing histogram BH_MARG | the plot; under the plot the
-// lane row BH_ACT, the waveform strip above the selected one (baWaveH), the time ruler BH_AX
+// lane rows BH_ACT (each with its decimator's audio waveform when the receiver records audio - TL3-ROWS 2), the time
+// ruler BH_AX
 const BH_BL = 30, BH_ACT = 12, BH_MARG = 22, BH_AX = 14;
 // per browser (localStorage kraken_bh), each field checked on load: a damaged or
 // hand-edited value is dropped, never used (it went into the span select's HTML)
@@ -43276,7 +43272,7 @@ function bhMaxApply() {
   const on = bhMaxOn();
   if (b) {
     const t = on ? 'Restore: the Bearings window back under the spectrum and the waterfall (Esc in the window)'
-                 : 'Maximise: the Bearings window over the spectrum and the waterfall - a bigger graph and lobe plot (Esc in the window: back)';
+                 : 'Maximise: the Bearings window over the spectrum and the waterfall - a bigger graph (Esc in the window: back)';
     if (tipText(b) !== t) b.title = t;
     if (b.getAttribute('aria-pressed') !== String(on)) b.setAttribute('aria-pressed', String(on));
     const ic = on ? 'unmax' : 'max';
@@ -43397,45 +43393,6 @@ function bhBcPattern(c, cols, x0, bw) {
   }
   P.p.setTransform(new DOMMatrix([bw, 0, 0, 1, x0 - 0.5 * bw, 0]));
   return P.p;
-}
-// The selected lane's bearing at a time, for one draw (the lane's row past the lanes' answer, the waveform strip): the
-// lanes' answer's pk of that lane where the answer reaches and holds it (the receiver's lanes' bearings), else the
-// graph's own rows' peaks (bhHist.pk - an older receiver, the newest part the answer does not reach yet). The function
-// returns the bearing (whole degrees in the timeline's frame) at t, or -1 (nothing heard / not known). null: colours off
-function bhBcSelAt() {
-  if (!bhBcOn() || bhRpView() || bhModeNow() !== 'live') return null;
-  const A = bhLnOn() ? bhLn.ans : null, L = bhUi.flt ? null : bhLnSel(), P = A && L && L.pk && bhLnPkOk() ? L.pk : null;
-  const H = bhHist && bhHist.vfo === bhGSubj() && bhHist.pk && bhHist.rows > 0 ? bhHist : null;
-  const aw = A ? (A.t1 - A.t0) / A.cols : 0, hw = H ? (H.t1 - H.t0) / H.rows : 0, lo = H && H.cutT !== null ? H.cutT : -Infinity;
-  // (LIVE: the graph's live tail - bhLtGet - its rows from T.rs on, as the graph and the lane draw them; Hide silence: a
-  // segmented histogram's newest segment's)
-  const H0 = H && H.sg ? H.segs[0] : H;
-  const T = H0 && bhLt && bhLt.H === H0 && bhLtGet(H0) === bhLt ? bhLt : null;
-  // (Hide silence: a segmented lanes' answer - the column of the segment holding t; a segmented histogram - the row of the
-  // segment holding t, each its own rows)
-  // (the answer's columns only where final - A.fin: its last seconds were not in the store when asked; the live tail's
-  // and the graph's rows from there - the strip had its plain colour there)
-  const pkA = !P ? null : A.fin !== undefined && A.fin < A.t1 ? (f => t => t >= A.fin ? null : f(t))(bhBcSelAtA(A, P, aw)) : bhBcSelAtA(A, P, aw);
-  return t => {
-    if (pkA) { const b = pkA(t); if (b !== null) return b; }
-    if (T && t >= T.rs && t < T.e1) { const r = Math.floor((T.e1 - t) / T.bin); return r >= 0 && r < T.rows && T.pk[r] >= 0 ? Math.round(T.pk[r] * 360 / T.cols) % 360 : -1; }
-    if (!H || t < H.t0 || t >= H.t1 || t < lo) return -1;
-    if (H.sg) {
-      const Hk = bhSegAt(H, t);
-      if (!Hk || !Hk.pk || (Hk.cutT !== null && t < Hk.cutT)) return -1;
-      const r = Math.floor((Hk.t1 - t) / ((Hk.t1 - Hk.t0) / Hk.rows));
-      return r >= 0 && r < Hk.rows && Hk.pk[r] >= 0 ? Math.round(Hk.pk[r] * 360 / Hk.cols) % 360 : -1;
-    }
-    const r = Math.floor((H.t1 - t) / hw);
-    return r >= 0 && r < H.rows && H.pk[r] >= 0 ? Math.round(H.pk[r] * 360 / H.cols) % 360 : -1;
-  };
-}
-// the lanes' answer's bearing at t (its column's; null outside the answer)
-function bhBcSelAtA(A, P, aw) {
-  return A.sg ? t => { const S = A.sg.segs; let lo2 = 0, hi = S.length - 1;
-    while (lo2 < hi) { const m = (lo2 + hi + 1) >> 1; if (S[m].a <= t) lo2 = m; else hi = m - 1; }
-    const s = S[lo2]; if (t < s.a || t >= s.b) return null; const i = s.c0 + Math.floor((t - s.a) / s.w); return i >= s.c0 && i < s.c0 + s.n ? P[i] : -1; }
-    : t => { if (t < A.t0 || t >= A.t1) return null; const i = Math.floor((t - A.t0) / aw); return i >= 0 && i < P.length ? P[i] : -1; };
 }
 // the lanes' answer's bearings are in the frame shown (asked with P<frame> of the graph's frame; another frame's are not
 // drawn - R-shown)
@@ -43744,8 +43701,68 @@ function bhLnOn() { return bhLnCap() && opMode === 'coherent'; }
 // the graph's subject is a lane and this connection's status has not said yet that the receiver answers it (R-cap)
 function bhLnPend() { return bhLnOn() && !bhTkOn() && !bhIdCapKnown(); }
 function bhLnPhone() { if (!bhLnMq) bhLnMq = window.matchMedia('(max-width:768px)'); return bhLnMq.matches; }
-// a closed decimator chosen: a lane of the lanes' answers (seen on this page), not a VFO now
-function bhLnClosedHas(v) { return bhLnOn() && bhLn.seen.has(v); }
+// a closed decimator chosen: a lane of the lanes' answers (seen on this page, or in the answer drawn - one closed since),
+// not a VFO now; following the present only while the view holds something recorded of it (TL3-ROWS 1: bhLnInView)
+function bhLnClosedHas(v) {
+  if (!bhLnOn() || !(bhLn.seen.has(v) || (bhLn.ans && bhLn.ans.lanes.some(l => l.vfo === v)))) return false;
+  return !bhLive() || bhLnInView(v);
+}
+// (TL3-ROWS 1, 2026-12-17) A closed decimator's lane - and the Earlier lane - is listed exactly while the view holds
+// something recorded of it: a block of the lanes' answer or of the tail meeting the view (Hide silence: the hull of its
+// shown stretches - the last layout drawn). Following the present it leaves at the first draw after its last second
+// passed the view's start, and comes back with a wider view's first answer; an open decimator's lane always stays.
+// bhLnHull: [a, b] s, or null (Hide silence, nothing shown)
+function bhLnHull() {
+  const [t0, t1, span] = bhRange(), C = bhSil.axC, L = bhSil.lay;
+  // (the layout drawn last - not bhSilAns: it asks the subject, and the subject - bhVfoDec - asks this for a closed
+  // decimator selected: a loop)
+  if (bhUi.sil && bhSilOn() && bhSil.ans && C && C.span === span && L) {
+    if (L.empty) return null;
+    let a = Infinity, b = -Infinity;
+    for (const p of L.P || []) if (p.k !== 'b') { if (p.a < a) a = p.a; if (p.b > b) b = p.b; }
+    // (the layout's own view may be a step behind the present: its end is the view's end)
+    if (b > a) return [Math.max(t0, a), b >= C.t1 - 1e-6 ? Math.max(b, t1) : b];
+  }
+  return [t0, t1];
+}
+// blocks (sorted by t0) meeting [a, b] - their span kept on the array (an answer's / a tail's blocks never change)
+function bhLnBlocksMeet(B, a, b) {
+  if (!B || !B.length) return false;
+  if (B._t1 === undefined) { let m = -Infinity; for (const x of B) if (x.t1 > m) m = x.t1; B._t1 = m; }
+  if (B._t1 <= a || B[0].t0 >= b) return false;
+  for (const x of B) { if (x.t0 >= b) break; if (x.t1 > a) return true; }
+  return false;
+}
+// v: a decimator, or 'E' (the Earlier lane - also its columns not known yet, '--', in the view)
+function bhLnInView(v, h) {
+  if (h === undefined) h = bhLnHull();
+  if (!h) return false;
+  const A = bhLn.ans, T = bhLn.tail, E = v === 'E';
+  const l = A ? (E ? A.earlier : A.lanes.find(x => x.vfo === v)) : null, tl = T ? (E ? T.earlier : T.lanes.get(v)) : null;
+  if ((l && bhLnBlocksMeet(l.blocks, h[0], h[1])) || (tl && bhLnBlocksMeet(tl.blocks, h[0], h[1]))) return true;
+  if (E && l && l.act && !l.blocks.length) {
+    const w = (A.t1 - A.t0) / A.cols;
+    for (let i = 0; i < A.cols; i++) if (l.act[i] < 0) { const m = A.sg ? bhLnColMid(A, i) : A.t0 + (i + 0.5) * w; if (m >= h[0] && m <= h[1]) return true; }
+  }
+  return false;
+}
+// following the present, the selected closed lane (or the Earlier lane) left the view: the selection passes to what a
+// fresh page selects - the spectrum's active decimator (bhUi.vfo null) - so a wider view shows it again unselected.
+// h: the hull the build that dropped it saw (bhLnHull: asked again here it can be a moment wider - Hide silence's
+// layout built again after a new runs answer - and the hand-over was lost: the lane selected again by a later answer)
+let bhLnLeftT = 0;
+function bhLnLeft(h) {
+  bhLnLeftT = 0;
+  if (!bhLnOn() || !bhLive()) return;
+  const ids = bhVfoIds(), uv = bhUi.vfo === null ? null : +bhUi.vfo;
+  let gone = false;
+  if (bhTkOn() && !bhUi.flt) { if (!bhLnInView('E', h)) { bhUi.tk = null; gone = true; } }
+  else if (uv !== null && !ids.includes(uv) && (bhLn.seen.has(uv) || (bhLn.ans && bhLn.ans.lanes.some(l => l.vfo === uv))) && !bhLnInView(uv, h)) { bhUi.vfo = null; gone = true; }
+  if (!gone) return;
+  bhLn.sig = '';
+  bhSave();
+  bhReconcile();
+}
 // ('E': the lanes' wire's one Earlier lane; 'E<track>': without it, an earlier frequency's own lane - TL_SPEC 6)
 function bhLnSelKey() { return bhTkOn() && !bhUi.flt ? (bhLnOn() ? 'E' : 'E' + bhUi.tk.id) : 'v' + bhVfoDec(); }
 function bhLnMhzTxt(m) { return (+m).toFixed(4).replace(/0+$/, '').replace(/\.$/, ''); }
@@ -43774,18 +43791,32 @@ function bhLnBlocks(B) {
 // status' VFOs (a receiver without the lanes' wire: their recordings), the earlier frequencies' list, the selection
 function bhLnBuild() {
   const on = bhLnOn(), A = on ? bhLn.ans : null, ids = bhVfoIds(), sel = bhLnSelKey(), S = bhStatus;
+  // (TL3-ROWS 1: which closed lanes - and whether the Earlier lane - the view holds now; a stopped view keeps the
+  // selected one; following the present, a selected one that left hands the selection on - bhLnLeft)
+  let inv = '';
+  if (on && A) {
+    const h = bhLnHull(), live = bhLive();
+    for (const l of A.lanes) if (!ids.includes(l.vfo) && bhLnInView(l.vfo, h)) inv += l.vfo + ',';
+    if (A.earlier && bhLnInView('E', h)) inv += 'E';
+    // (only a lane that LEAVES - listed until now: a pick of an earlier frequency elsewhere is not taken back)
+    const uv = bhUi.vfo === null ? null : +bhUi.vfo, was = k => bhLn.list.some(l => l.key === k);
+    if (live && !bhLnLeftT && ((bhTkOn() && !bhUi.flt && !inv.endsWith('E') && was('E')) || (uv !== null && !bhTkOn() && !ids.includes(uv) && was('v' + uv) && !bhLnInView(uv, h))))
+      bhLnLeftT = setTimeout(bhLnLeft, 0, h);
+  }
   const sig = [on, A ? A.req : 0, ids.join(','), sel, on ? bhLnVfoSig() : (S && S.vfos || []).map(x => x.vfo + ':' + x.track + ':' + x.mhz + ':' + x.first + ':' + x.last).join(','),
-               on ? '' : bhTk.n + ':' + bhTk.ready, opMode].join('|');
+               on ? '' : bhTk.n + ':' + bhTk.ready, opMode, inv, bhLive() ? 1 : 0].join('|');
   if (sig === bhLn.sig) return bhLn.list;
   bhLn.sig = sig;
   bhLn.builds++;
   const out = [];
   if (opMode !== 'coherent') { bhLn.list = out; return out; }
   if (on) {
-    const by = new Map((A ? A.lanes : []).map(l => [l.vfo, l])), vs = new Set(ids);
-    for (const l of A ? A.lanes : []) vs.add(l.vfo);
+    const by = new Map((A ? A.lanes : []).map(l => [l.vfo, l])), vs = new Set(ids), iv = new Set(inv.split(',').filter(x => x !== '' && x !== 'E').map(Number));
+    // (a closed one: listed while the view holds something recorded of it - TL3-ROWS 1)
+    for (const l of A ? A.lanes : []) if (ids.includes(l.vfo) || iv.has(l.vfo)) vs.add(l.vfo);
     const sv = +sel.slice(1);
-    if (sel[0] === 'v' && Number.isInteger(sv) && bhLn.seen.has(sv)) vs.add(sv);   // (the selected closed one stays in sight)
+    // (the selected closed one stays in sight in a stopped view; following the present it leaves as the others do)
+    if (sel[0] === 'v' && Number.isInteger(sv) && !ids.includes(sv) && bhLnClosedHas(sv)) vs.add(sv);
     const now = [...vs].filter(v => ids.includes(v)).sort((a, b) => a - b), closed = [...vs].filter(v => !ids.includes(v)).sort((a, b) => a - b);
     for (const v of [...now, ...closed]) {
       const l = by.get(v), live = ids.includes(v);
@@ -43797,7 +43828,7 @@ function bhLnBuild() {
     }
     const E = A && A.earlier;
     // (present when the answer has it - with no blocks too: a span whose lanes are not known yet, its columns '--')
-    if (E || sel === 'E')
+    if ((E && inv.endsWith('E')) || (sel === 'E' && !bhLive()))
       out.push({key: 'E', vfo: null, earlier: true, now: false, name: 'Earlier', blocks: E ? E.blocks : [], act: E ? E.act : null, aud: E ? E.aud : null, pk: E ? E.pk : null, track: 0, mhz: null, known: !!E});
   } else {
     // (a receiver without the lanes' wire: a VFO's lane is its current frequency's recording, one block)
@@ -43834,29 +43865,24 @@ function bhLnSel() { const k = bhLnSelKey(); return bhLnBuild().find(l => l.key 
 function bhLnOf(v) { return bhLnBuild().find(l => l.vfo === v) || null; }
 // The lanes' rows (bhGeom): how many are shown (the room under the plot; the phone: the selected one), which (from
 // bhLn.off, the selected one kept in sight), each row's place from the lanes' top (px). A receiver that records audio
-// (au): the waveform strip at the lanes' top, right under the graph and above all the rows (wy 0, wh: baWaveH px - au
-// 2; it shows the selected lane's audio, its label says whose); a replay / a file shown (au 1): the 4 px audio well
-// under its row as before (BA_LANE - a DoA log carries no receiver audio)
-// (the strip's height: maximised BA_WAVE_H.max; the phone, a low window (1366 x 768: under 900 px) or a canvas under
-// 120 px: .low; else .small)
-function baWaveH(h) {
-  if (bhLnPhone()) return BA_WAVE_H.low;
-  if (bhMaxOn()) return BA_WAVE_H.max;
-  return window.innerHeight < 900 || h < 120 ? BA_WAVE_H.low : BA_WAVE_H.small;
-}
+// (au 2): each row shows its own decimator's audio as a waveform (TL3-ROWS 2, 2026-12-17: the strip above the rows is
+// gone - its room went to the rows and the graph; the rows grow up to BA_ROW_BIG where room allows); a replay / a file
+// shown (au 1): the 4 px audio well under its row as before (BA_LANE - a DoA log carries no receiver audio)
+const BA_ROW_BIG = {small: 24, max: 28};
 function bhLnLay(h, au) {
   const L = bhRpView() || bhModeNow() !== 'live' ? [] : bhLnBuild(), n = Math.max(1, L.length), sk = bhLnSelKey();   // (a replay: its one row)
   let si = L.findIndex(l => l.key === sk);
   if (si < 0) si = 0;
-  const wh = au === 2 ? baWaveH(h) : au ? BA_LANE : 0;
+  const wh = au === 1 ? BA_LANE : 0;
   // (as many as leave the plot BH_LN_PLOT and take at most 40 % of the canvas - the graph stays the window's subject)
-  const free = h - BH_AX - 1 - (au ? wh + 1 : 0) - BH_LN_PLOT;
+  const free = h - BH_AX - 1 - (wh ? wh + 1 : 0) - BH_LN_PLOT;
   // the selected lane's sub-lanes (its IDs - bhIdSubIds, TL_SPEC 4.1): with them the lanes and sub-lanes take at most
   // 55 % of the canvas (the plot keeps BH_LN_PLOT): two lanes first, then up to BH_SUB_FIRST sub-lanes (about 6 in the
   // small layout), then the other lanes, then more sub-lanes (BH_SUB_MAX); a row BH_SUB_H px - more room: up to
   // BH_SUB_BIG -, and a last row for "N more" and what the rows do not show (a cap, a cut, over span_max)
   const SI = L.length ? bhIdSubIds() : null, ph = bhLnPhone();
-  const room = Math.min(free, Math.floor((SI ? 0.55 : 0.4) * h));
+  // (rows with their waveforms - au 2: 50 %, the strip's room they took over - TL3-ROWS 2)
+  const room = Math.min(free, Math.floor((SI ? 0.55 : au === 2 ? 0.5 : 0.4) * h));
   let N, ns = 0, sh = BH_SUB_H, fh = 0;
   if (SI) {
     fh = BH_SUB_MORE;   // (reserved while sizing: kept only when it has something to say)
@@ -43870,16 +43896,15 @@ function bhLnLay(h, au) {
   const subH = ns * (sh + 1) + (fh ? fh + 1 : 0);
   // (rows grow up to BH_ACT_BIG where their share holds more - maximised, or fewer lanes than it holds: the rows and
   // their names readable; a replay's one row as before)
-  const rh = !L.length ? BH_ACT : Math.max(BH_ACT, Math.min(BH_ACT_BIG, Math.floor(Math.min(SI ? room - subH : room, free - subH) / N) - 1));
+  // (rows with their waveforms - au 2: up to BA_ROW_BIG)
+  const big = au === 2 ? (bhMaxOn() ? BA_ROW_BIG.max : BA_ROW_BIG.small) : BH_ACT_BIG;
+  const rh = !L.length ? BH_ACT : Math.max(BH_ACT, Math.min(big, Math.floor(Math.min(SI ? room - subH : room, free - subH) / N) - 1));
   let off = Math.max(0, Math.min(bhLn.off, n - N));
   if (si < off) off = si;
   if (si >= off + N) off = si - N + 1;
   bhLn.off = off;
   const rows = [], subs = [];
   let y = 0, sy = 0, wy = 0;
-  // (the strip: right under the graph, above ALL the rows - the same place whichever row is selected, however many rows
-  // and sub-rows there are; 2026-12-16, the user: "keep the audio bar in the same spot always")
-  if (au === 2) { wy = 0; y = wh + 1; }
   for (let k = 0; k < N; k++) {
     const i = off + k;
     rows.push({i, y0: y, y1: y + rh, h: rh});
@@ -43892,13 +43917,11 @@ function bhLnLay(h, au) {
       if (fh) { subs.push({sub: -1, y0: y, y1: y + fh, h: fh}); y += fh + 1; }
     }
   }
-  return {rows, subs, SI, hgt: y, sy, si, n: L.length, off, N, rh, wy, wh: au ? wh : 0};
+  return {rows, subs, SI, hgt: y, sy, si, n: L.length, off, N, rh, wy, wh};
 }
-// the row of the lanes at a real y in the canvas (bhPos): the list index, or null - the waveform strip (above all the
-// rows, the selected one's audio) and the audio well under a replay's row are the selected row's: a press, a drag, a
-// hover there act as on the row
+// the row of the lanes at a real y in the canvas (bhPos): the list index, or null - the audio well under a replay's row
+// is the selected row's: a press, a drag, a hover there act as on the row (each row's waveform is the row's own)
 function bhLnRowAt(g, Y) {
-  if (g.R.au === 2 && g.L.rows.length && Y >= g.R.ay - 0.5 && Y < g.R.ay + g.L.wh + 1) return g.L.si;
   for (const r of g.L.rows) {
     const s = r.i === g.L.si ? g.R.au : 0, bot = r.y0 + r.h + (s === 1 ? g.L.wh + 1 : 0) + 1;
     if (Y >= r.y0 - 0.5 && Y < bot) return r.i;
@@ -44211,7 +44234,10 @@ function bhLnOnTail(m) {
     const act = new Int16Array(N).fill(-1), pk = pkf >= 0 ? new Int16Array(N).fill(-1) : null;
     if (o && o.act) for (let i = 0; i < keep; i++) { act[i] = o.act[k0 + i]; if (pk && o.pk) pk[i] = o.pk[k0 + i]; }
     if (x && x.act) for (let i = 0; i < n; i++) { act[keep + i] = x.act[i]; if (pk && x.pk) pk[keep + i] = x.pk[i]; }
-    const B = [...(o ? o.blocks.filter(b => b.t1 > t0 && b.t0 < f.t0) : []), ...(x ? x.blocks : [])].sort((a, b) => a.t0 - b.t0);
+    // (the old tail's blocks end at f.t0 - from there on the new answer's are the receiver's word: a run it drew on to
+    // the present while it still held the decimator's track ends where it really ended once the decimator closed -
+    // TL3-ROWS 1, a closed lane leaves by its true last second)
+    const B = [...(o ? o.blocks.filter(b => b.t1 > t0 && b.t0 < f.t0).map(b => b.t1 > f.t0 ? Object.assign({}, b, {t1: f.t0}) : b) : []), ...(x ? x.blocks : [])].sort((a, b) => a.t0 - b.t0);
     return {act, pk, blocks: B};
   };
   const lanes = new Map();
@@ -44384,6 +44410,8 @@ function bhLnDraw(c, g, H, t1, span) {
   bhLn.lab = [];
   bhLn.shown = [];
   const hatch = bhLnHatch(c);
+  // (a receiver that records audio: each row's waveform over its bar - TL3-ROWS 2, baRowWave; the grid and the question once)
+  const WV = R.au === 2 ? baRowsPrep(g, Ax, t1, span) : null;
   for (const r of g.L.rows) {
     const L = list[r.i], x0 = r.y0 - R.y0;
     c.fillStyle = hatch; c.fillRect(x0, g.y0, r.h, mh);
@@ -44393,6 +44421,7 @@ function bhLnDraw(c, g, H, t1, span) {
     c.beginPath(); c.rect(x0, g.y0, r.h, mh); c.clip();
     const I = A ? bhLnImg(L, flt) : null;
     let ta = Infinity;   // (from where on the graph's rows give the selected lane's activity)
+    let wl = Infinity;   // (the selected lane: from where its heard brightness is the graph's rows - baRowWave)
     if (I) {
       c.imageSmoothingEnabled = false;
       // (the selected lane: the graph's rows from where the answer's columns stop being final - its last seconds were
@@ -44459,6 +44488,7 @@ function bhLnDraw(c, g, H, t1, span) {
         }
       }
       const O = bhLnRowsImg(H, !I, bc), lo = Math.max(ta, hc);   // (past a cut: not known - the hatch)
+      wl = lo;
       if (lo < H.t1) {
         c.save();
         c.beginPath(); c.rect(x0, yt, r.h, Math.min(g.y1, yOf(lo)) - yt); c.clip();
@@ -44476,6 +44506,7 @@ function bhLnDraw(c, g, H, t1, span) {
         c.restore();
       }
     }
+    if (WV) baRowWave(c, WV, L, x0, r.h, wl);
     c.restore();
   }
   bhRealT(c);
@@ -44681,8 +44712,7 @@ function bhLaneTrackAt(t) {
   return 0;
 }
 // A lane's audio columns (the lanes' answer's aud: per column the share of seconds with stored audio, -1 not known):
-// {t0, t1, cols, val: Int16Array} or null (no answer, no audio store) - for the waveform strip of a receiver without the
-// envelope (baLineOf)
+// {t0, t1, cols, val: Int16Array} or null (no answer, no audio store) - baLaneUnread reads it
 function bhLaneAud(key) {
   const A = bhLnOn() ? bhLn.ans : null, L = bhLnBuild().find(l => l.key === (key === undefined ? bhLnSelKey() : key));
   return A && L && L.aud ? {t0: A.t0, t1: A.t1, cols: A.cols, val: L.aud, sg: A.sg} : null;
@@ -44865,13 +44895,14 @@ function bhSameDay(a, b) { return new Date((a - bhClockOff) * 1000).toDateString
 function bhDeg(b) { return (Math.round(b * 10) / 10).toFixed(1) + '°'; }
 // the panel title's ? (infoRenderTabs): how the two plots are read and used
 function bhHelp() {
-  return helpTip('<b>The lobe</b> (left): in LIVE the VFO\'s newest MUSIC frame (blue); in the past the moment at the playhead, or the one pointed at (amber).<br>' +
+  return helpTip('<b>The line over the graph</b>: in LIVE the selected decimator\'s newest MUSIC frame (its frequency, bearing, confidence); the moment pointed at, or in the past the one at the playhead - its time, bearing, confidence - and the chips of the IDs heard then. ' +
+    'Its <b>lobe</b> is the DoA window\'s: in the past the selected decimator\'s plot there shows the playhead\'s stored lobe (amber, "Past · time · LIVE"), live again with LIVE or when this window closes.<br>' +
     '<b>History</b>: the bearing (down) over time (across, newest at the right), weighted by the DoA confidence, ' +
     'kept on the receiver up to the size limit. The row under it: green = the signal was there, dark = not ' +
     '(squelch closed), hatched = not recorded; the strip at its left: the bearings of the time shown. ' +
     'The magenta line (Peak line): the strongest bearing of each column.<br>' +
     '<b>Point</b> at the graph: that moment\'s lobe. <b>Click or drag</b> on the graph or the row under it: the playhead goes there - the past. ' +
-    'The map then shows that moment instead of the live DoA: its bearing (amber, dashed) from where the station was then, and a line "Past · time · <b>LIVE</b>" (LIVE returns). The MUSIC DoA display stays live.<br>' +
+    'The map then shows that moment instead of the live DoA: its bearing (amber, dashed) from where the station was then, and a line "Past · time · <b>LIVE</b>" (LIVE returns); the MUSIC DoA display the selected decimator\'s stored lobe of that moment (its MUSIC readout under the plot stays live).<br>' +
     '<b>The transport</b> under the graph: previous heard, play / pause, next heard, the speed, the playhead\'s time (press it to type a date and time), <b>LIVE</b> back to the present. ' +
     'Previous / next heard search from the playhead (in LIVE from now): the latest stretch heard before it, the earliest after it - the playhead to its start; the view moves only when that is out of it. ' +
     'Keys: Space play / pause, Left / Right one column (Shift: previous / next heard), Home the start of the view, End or L: LIVE, M: Mark. A file in the window: its own speeds (0.5x-500x), Left / Right its previous / next row, Home / End its start / end, L back to live; a file has no audio.<br>' +
@@ -44882,11 +44913,11 @@ function bhHelp() {
     '<b>Hide silence</b> (the squiggle button beside the time button, key <b>H</b>; off by default): only the stretches in which the graph\'s subject (the selected lane, the frequency filter or the picked ID) was heard, side by side at one scale; a squiggle marks each hidden stretch - point at it for how long, press it to go to the next heard. The View menu\'s <b>Join bursts closer than</b> (2 s ... 1 min) keeps close bursts together. The other lanes show what falls in the shown stretches. The clock stays real time: scrubbing, ranges, next / previous heard and Mark all work as before; playing skips each hidden stretch in half a second and says so. Not known parts of the recording are shown hatched, never hidden. It needs the receiver update; it is hidden while a file is open. ' +
     '<b>Bearing colours</b> (the View menu; on by default): the colour of a lane\'s column, of the audio waveform and of the graph\'s cells is the bearing heard there, on the spectrum\'s colour ring (the ring in the View menu, the strip beside the graph): brighter where more was heard, a lane plain where nothing was heard - a transmission from an unusual direction shows in another colour on any lane. ' +
     'Relative bearings have the spectrum\'s colours; from north the colour is that of the bearing as the graph shows it. ' +
-    '<b>IDs</b>: the thin rows under the selected lane, one per ID heard on it (the IDs button: all of them, searchable). Press a row, a chip beside the lobe or an entry of the list to <b>pick</b> the ID: ' +
-    'the graph, the lobe, the map and previous / next heard then follow it on every frequency; the x of its chip in the transport lets go.<br>' +
-    '<b>Audio</b>, the strip right above the selected lane (when the receiver records audio with the bearings): the recorded audio\'s waveform - its loudness mirrored about the middle line, a thin line wherever audio was recorded even when quiet, a flat outlined band where audio was recorded before the receiver kept its level, nothing where none was recorded, hatched where not known yet; hovering says the time, when that audio ran and its frequency; press or drag it to move the playhead as on the lane, Shift + drag selects a range. ' +
+    '<b>IDs</b>: the thin rows under the selected lane, one per ID heard on it (the IDs button: all of them, searchable). Press a row, a chip in the line over the graph or an entry of the list to <b>pick</b> the ID: ' +
+    'the graph, the readout, the map and previous / next heard then follow it on every frequency; the x of its chip in the transport lets go.<br>' +
+    '<b>Audio</b>, in every lane (when the receiver records audio with the bearings): the lane\'s recorded audio as a waveform - its loudness (the RMS, the peaks fainter) mirrored about the lane\'s middle line, in the colour the lane has there (its bearing\'s, its frequency\'s), grey where audio was recorded but nothing was heard; the plain bar where no audio level was kept (recording off, audio trimmed, recorded before the receiver kept levels) or it is not known yet; hovering says the time, when that audio ran, its frequency and level. ' +
     '<b>Playing</b> at 1x plays it in step with the playhead - a picked ID: the audio of the frequency it is heard on; the live audio is silent meanwhile (the speaker beside the speed: the recorded audio on / off; the next button: Skip silence). ' +
-    '<b>Mark</b> (the flag after them, or M) selects by ear: in the past it adds the transmission heard last to the ranges (the run under the playhead once it has sounded 1.5 s, else the one before it; outlined amber in the Audio strip) - pressed on one it marked, it takes it out again; it never changes a range you made; a transmission without a bearing of its own cannot be marked. ' +
+    '<b>Mark</b> (the flag after them, or M) selects by ear: in the past it adds the transmission heard last to the ranges (the run under the playhead once it has sounded 1.5 s, else the one before it; outlined amber in the selected lane) - pressed on one it marked, it takes it out again; it never changes a range you made; a transmission without a bearing of its own cannot be marked. ' +
     'Paused, faster than 1x, LIVE, a file or a range\'s heat map: no recorded audio - one sound at a time.<br>' +
     '<b>A recording file</b> (the ... menu: Open a recording file…; or a log dropped here or on the map): the timeline shows ' +
     'the file - its signal, on its own timeline (long pauses shortened, marked with their length), "File: name" over it; the transport plays it, point or click to go there. ' +
@@ -46656,26 +46687,25 @@ function bhLocT(ms, withS, withDay) {   // a replay's time (its own clock: shown
 // --- the histogram: asked for the span shown, one row per pixel row at most --
 // The graph turned (TL_SPEC 2.1; bearing-history.md "The window as a timeline"): time runs left to right, the newest
 // at the right; the bearing runs down the plot (0 at the top). Left to right: the bearing labels (BH_BL), the bearing
-// histogram of the view (BH_MARG), the plot; top to bottom: the plot, the lane row (BH_ACT: the subject's heard
-// seconds), the waveform strip (baWaveH, a receiver that records audio), the time ruler (BH_AX).
+// histogram of the view (BH_MARG), the plot; top to bottom: the plot, the lanes' rows (BH_ACT at least: the heard
+// seconds - with a receiver that records audio each row its waveform), the time ruler (BH_AX).
 // The plot's own drawing (the heat, the traces, the peak line, selections, moments, marks) is done in the TURNED
 // frame (bhPlotT): x = the bearing (g.x0..g.x1), y = the time back from the view's end (g.y0..g.y1, the newest at
 // g.y0) - the frame the graph had before it was turned, so each drawing and each pointer reading (bhPos) keeps one
 // formula. Real place of a turned point: X = R.x1 - y, Y = R.y0 + x (bhRealOf). The turned x past g.x1 reaches the
-// lane row (g.lx0..g.lx1) and the waveform strip (g.ax0, g.aw wide); the turned y past g.y1 the histogram strip (g.my0..g.my1).
+// lane row (g.lx0..g.lx1) and a replay's audio well (g.ax0, BA_LANE wide); the turned y past g.y1 the histogram strip (g.my0..g.my1).
 // Text is always drawn in the real frame (bhRealT)
 function bhGeom() {
   const cv = $id('bh-hist'), sz = bhSize(cv), w = sz.w, h = sz.h;
-  // (a receiver that records audio: the waveform strip (2) - a replay / a file shown: the audio well as before (1))
+  // (a receiver that records audio: the rows' waveforms (2) - a replay / a file shown: the audio well as before (1))
   const au = !baHas() ? 0 : bhRpView() || bhModeNow() !== 'live' ? 1 : 2;
   const X0 = BH_BL + BH_MARG + 2, X1 = Math.max(X0 + 1, w - 4), Y0 = 2;
-  // (the lanes under the plot - bhLnLay: their rows from la0 down; the selected lane's row ly0..ly1; the waveform strip
-  // at la0, above all the rows (a replay's well under its row) from ay, aw px - the lane row and the strip of the
-  // drawing code; one lane: the layout before the lanes)
-  const L = bhLnLay(h, au), ry = h - BH_AX, la0 = ry - L.hgt, ly0 = la0 + L.sy, ly1 = ly0 + L.rh, ay = la0 + L.wy, aw = L.wh, Y1 = Math.max(Y0 + 1, la0 - 2);
+  // (the lanes under the plot - bhLnLay: their rows from la0 down; the selected lane's row ly0..ly1; a replay's well
+  // under its row from ay, BA_LANE px - none when the rows carry their own waveforms; one lane: the layout before the lanes)
+  const L = bhLnLay(h, au), ry = h - BH_AX, la0 = ry - L.hgt, ly0 = la0 + L.sy, ly1 = ly0 + L.rh, ay = la0 + L.wy, Y1 = Math.max(Y0 + 1, la0 - 2);
   for (const r of L.rows.concat(L.subs)) { r.y0 += la0; r.y1 += la0; }
-  return {cv, w, h, x0: 0, x1: Y1 - Y0, y0: 0, y1: X1 - X0, lx0: ly0 - Y0, lx1: ly1 - Y0, ax0: ay - Y0, aw,
-          my0: X1 - (BH_BL + BH_MARG), my1: X1 - BH_BL, L, lz: ry - 1 - Y0, R: {x0: X0, x1: X1, y0: Y0, y1: Y1, ly0, ly1, ay, aw, ry, au, la0}};
+  return {cv, w, h, x0: 0, x1: Y1 - Y0, y0: 0, y1: X1 - X0, lx0: ly0 - Y0, lx1: ly1 - Y0, ax0: ay - Y0,
+          my0: X1 - (BH_BL + BH_MARG), my1: X1 - BH_BL, L, lz: ry - 1 - Y0, R: {x0: X0, x1: X1, y0: Y0, y1: Y1, ly0, ly1, ry, au, la0}};
 }
 function bhPlotT(c, g) { const d = window.devicePixelRatio || 1; c.setTransform(0, d, -d, 0, d * g.R.x1, d * g.R.y0); }
 function bhRealT(c) { const d = window.devicePixelRatio || 1; c.setTransform(d, 0, 0, d, 0, 0); }
@@ -47711,7 +47741,7 @@ function bhLtCan() {
   return !!(H && bhLtGet(H.sg ? (Array.isArray(H.segs) ? H.segs[0] : null) : H));
 }
 let bhWfDirty = false;
-setInterval(() => { if (bhWfDirty && bhReady && bhShown()) bhDrawWfIf(true); }, 100);
+setInterval(() => { if (bhWfDirty && bhReady && bhShown()) bhLiveLineIf(); }, 100);
 
 // --- drawing -------------------------------------------------------------------
 // The sizes of the window's canvases (client width / height), measured once per layout change and kept (fix round
@@ -47740,7 +47770,7 @@ function bhSizeSeen(els) {
     bhSizes.set(t, m);
   }
   if (ch) bhDrawSoon();
-  if (rows && bhShown()) bhQuery(150);
+  if (rows && bhShown()) { bhQuery(150); bhWcapFit(); }
 }
 function bhSize(el) {
   if (!el) return {w: 0, h: 0};
@@ -47774,7 +47804,7 @@ function bhDraw() {
   try {
     bhDrawHist();
     bhOvDrawIf();   // (the overview: its bracket follows the view whatever the graph draws - drawn when it moved)
-    bhDrawWfIf();   // (the lobe plot: when what it shows changed)
+    bhLiveLineIf();   // (the readout line when no moment is shown: its words' clock)
   } finally { bhGov.tq = bhNowQ; bhNowQ = null; }
   bhGov.js = performance.now() - T0;
   const cv = $id('bh-hist');
@@ -47885,23 +47915,6 @@ function bhOvDrawIf() {
   }
   bhOvSig = sig;
   bhOvDraw();
-}
-// The lobe plot drawn again only when what it shows changed (TL2-PERF): a new live frame (bhWfDirty), the moment, the
-// clock, the subject, the size - and at least once a second (its words' clock)
-function bhWfSigOf() {
-  const cv = $id('bh-wf');
-  if (!cv) return '';
-  const sz = bhSize(cv), last = bhRows.length ? bhRows[bhRows.length - 1] : null, v = bhView;
-  return [sz.w, sz.h, window.devicePixelRatio || 1, opMode, bhVfo(), bhMaxOn(), bhOid(v), v ? v.t_ms : '', bhOid(bhPin), bhClk.live,
-          Math.floor(bhClk.t || 0), bhClkNeed, typeof ws !== 'undefined' && ws ? ws.readyState : -1, bhClkW ? performance.now() - bhClkW.at > 300 : '',
-          bhOid(last), bhRows.length, bhLiveSub, bhLiveFrame(), bhOid(bhStatus), typeof doaEnabled !== 'undefined' ? doaEnabled : '',
-          typeof noiseLive !== 'undefined' ? noiseLive : '', Math.floor(Date.now() / 1000)].join(':');
-}
-function bhDrawWfIf(force) {
-  const sig = bhWfSigOf();
-  if (!force && !bhWfDirty && sig === bhWfSig) return;
-  bhWfDirty = false; bhWfSig = sig;
-  bhDrawWf();
 }
 // LIVE: ONE cadence for the whole timeline. While the window is shown in a visible tab and the view follows the
 // present (bhLive) or the clock is LIVE, one timer steps on whole fractions of the receiver's second: the timeline -
@@ -48016,7 +48029,7 @@ const BH_CAP_TIP_ID = 'One ID\'s own bearings (down) over time (across, newest a
 function bhCap(html, rp, tip) {
   const cap = $id('bh-h-cap');
   if (!cap) return;
-  if (cap.dataset.html !== html) { cap.dataset.html = html; cap.innerHTML = html; }
+  if (cap.dataset.html !== html) { cap.dataset.html = html; cap.innerHTML = html; bhWcapFit(); }
   cap.classList.toggle('rp', !!rp);
   const t = tip || (rp ? BH_CAP_TIP_RP : BH_CAP_TIP);
   if (tipText(cap) !== t) cap.title = t;
@@ -48197,7 +48210,7 @@ function bhDrawHist() {
       c.fillRect(g.lx0, y, BH_ACT, hh + 0.5);
     }
   } else { bhLnDraw(c, g, H, t1, span); bhIdSubDraw(c, g, t1, span); bhLnGrpDraw(c, g); }
-  baLaneDraw(c, g, rp, t0, t1, span);   // (BEARING AUDIO: the waveform strip above the lane row - baWaveDraw)
+  baLaneDraw(c, g, rp, t0, t1, span);   // (BEARING AUDIO: Mark's target on the selected row - the rows' waveforms: bhLnDraw)
   bhGridB(c, g.x0, g.x1, g.y0, g.y1);
   c.strokeStyle = '#333b46'; c.lineWidth = 1; c.strokeRect(g.x0 + 0.5, g.y0 + 0.5, mw - 1, mh - 1);
   bhRealT(c);
@@ -48492,7 +48505,7 @@ function bhRpCutTip(e) {
   else if (bhRpView() && bhRpCutTicks.length) {
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, g = bhGeom();
     if (y >= g.R.ly0 - 2) for (const k of bhRpCutTicks) if (Math.abs(k.x - x) <= 5) { t = k.tip; break; }
-  } else if (baWaveG) {   // (the waveform strip's title - baWaveTip)
+  } else if (baWaveG) {   // (a row's waveform's title - baWaveTip)
     const r = bhScrub && bhScrub.r ? bhScrub.r : cv.getBoundingClientRect();
     t = baWaveTip(e.clientX - r.left, e.clientY - r.top);
   }
@@ -48549,7 +48562,6 @@ let bhRpHead = null;   // where the replay's playhead was drawn on the graph (te
 // of the scale, not the moment's amber), 1.2 px on a thin dark
 // edge (readable on the yellow / red of a strong ridge too), dashed 3 / 3:
 // the ridge under it shows between the dashes. bhPeakPts: the points (tests).
-// The live waterfall has the same line (bhDrawWf), a frame a row.
 const BH_PEAK_JUMP = 12, BH_PEAK_COL = '#ff4dff';
 let bhPeakPts = [], bhPeakImgW = 360;
 function bhPeakCol(k, cols, w) {   // the image column bin k is max-pooled into
@@ -48825,118 +48837,85 @@ function bhLtNewest() {
   for (let r = 0; r < T.rows; r++) { if (on === null && T.on[r]) on = Math.min(T.e1 - r * T.bin, bhNow()); if (mon === null && T.mon[r]) mon = Math.min(T.e1 - r * T.bin, bhNow()); }
   return {on, mon};
 }
-// The lobe plot (TL_SPEC 1.3; the live pane's Live tab, where the live waterfall was): ONE lobe, polar, north up
-// (bearings from north) or the array's front up (relative). What it shows: the moment shown in the window - pointed at,
-// kept (the playhead's in PAST), a replay's row - in amber, the moment's colour; else, in LIVE, the VFO's newest live
-// frame (BRG_HIST_LIVE, bhRows) in blue - at most a frame old (a new frame redraws it: bhWfDirty, every 100 ms). An
-// earlier frequency has no live frame: it says so. bhLobeShown: what was drawn last (tests)
+// (TL3-ROWS 4, 2026-12-17: the lobe plot is gone from the Bearings window - the DoA window shows the lobe, in PAST the
+// playhead's stored one: bhDoaPast) The readout line (#bh-view, bhRenderSide): the moment shown - pointed at, or the
+// playhead's in PAST; else, following the present, the selected decimator's newest live frame (BRG_HIST_LIVE, bhRows):
+// its frequency, bearing, confidence - or why there is none. Refreshed when a frame comes (bhWfDirty, every 100 ms at
+// most) and with the draw (its words' clock)
 const BH_LIVE_COL = '#7ab8f7';
-const BH_WF_CAP_TIP = 'The lobe at the moment shown: in LIVE the VFO\'s newest MUSIC frame (blue); pointing at the graph, or the playhead in the past: that moment\'s (amber)';
-const BH_TK_CAP_TIP = 'No VFO is on this frequency now, so it has no live bearings. Point at the graph or click it: that moment\'s lobe is drawn here. ' +
+const BH_TK_CAP_TIP = 'No VFO is on this frequency now, so it has no live bearings. Point at the graph or click it: that moment is shown here and in the DoA window. ' +
                       'Tune a VFO to it to record it again (its history continues)';
-let bhLobeShown = null;
-function bhDrawWf() {
-  const cv = $id('bh-wf');
-  if (!cv) return;
-  // (an earlier frequency's plot over its list, the window not maximised: one line until a moment of it is kept (a
-  // click) - then its lobe gets the room. Not on a hover: the list under it would jump with the pointer. Set before
-  // the size is read; changes only with the kept moment)
-  const pn = cv.parentElement, sv = bhVfo();
-  const tq = !!pn && pn.classList.contains('tk') && !bhMaxOn() && !(bhPin && bhPin.vfo === sv && !bhPin.gap);
-  if (pn && pn.classList.contains('tkq') !== tq) { pn.classList.toggle('tkq', tq); bhSizeDirty(); }
-  const c = bhFit(cv), sz = bhSize(cv), w = sz.w, h = sz.h, x0 = 2, x1 = w - 2, y0 = 2, y1 = h - 2;
-  c.clearRect(0, 0, w, h);
-  const cap = $id('bh-wf-cap'), tk = opMode === 'coherent' && bhIsTk(sv);
-  const tip = tk ? BH_TK_CAP_TIP : BH_WF_CAP_TIP;
-  if (cap && tipText(cap) !== tip) cap.title = tip;
-  const setCap = t => { if (cap && cap.textContent !== t) cap.textContent = t; };
-  // the moment shown (of the window's subject), else the newest live frame
-  const o = bhView && (bhView.vfo === sv || bhView.src === 'live') ? bhView : null;
-  const rows = bhRows, last = rows.length ? rows[rows.length - 1] : null;
-  const lf = bhLiveFrame();
-  let m = o, col = BH_MOMENT_COL, words = '';
-  if (o) {
-    words = (bhClk.live || o !== bhPin ? 'Moment · ' : 'Past · ') + bhTime(o.t_ms / 1000, true, !bhSameDay(o.t_ms / 1000, bhNow()));
-    if (o === bhPin && bhClkNeed !== null) words += ws && ws.readyState === 1 ? ' · waiting…' : ' · not connected';
-    else if (o === bhPin && bhClkW && performance.now() - bhClkW.at > 300) words += ' · waiting…';
-  } else if (!tk && last && !bhClkPastShown()) {
-    m = bhWfMoment(last); col = BH_LIVE_COL;
-    const north = !!(last.flags & 2), miss = !!last.miss;
-    words = `Live · D${bhLiveSub} ${(last.freq / 1e6).toFixed(4)} MHz` + (lf === 'rel' || !north ? ' · relative' : '') +
-            (miss ? ` · no ${lf === 'gps' ? 'GPS course' : lf === 'cmp' ? 'compass heading' : 'fixed heading'}: as recorded` : '') +
-            ((last.flags & 32) ? ' · playback, not stored' : '');
+function bhLiveLine() {
+  const sv = bhVfo(), tk = opMode === 'coherent' && bhIsTk(sv), last = bhRows.length ? bhRows[bhRows.length - 1] : null, lf = bhLiveFrame();
+  const pt = bhClk.live ? 'Live' : 'Past · ' + bhTime(bhClk.t, true, !bhSameDay(bhClk.t, bhNow()));
+  if (tk) return `<div class="bh-reg"><b>${pt}</b></div>${escapeHtml(bhSubjName(sv))} · <span class="w" title="${escapeHtml(BH_TK_CAP_TIP)}">not recorded now</span>`;
+  if (last && !bhClkPastShown()) {
+    const m = bhWfMoment(last), north = !!(last.flags & 2), miss = !!last.miss;
+    return `<div class="bh-reg"><b title="Following the present: the selected decimator's newest MUSIC frame">Live</b></div>D${bhLiveSub} ${(last.freq / 1e6).toFixed(4)} MHz` +
+           ` · ${!Number.isFinite(m.peak) ? 'no bearing' : m.north ? bhDeg(m.peak) : bhDeg(m.peak) + ' (relative)'}` + (Number.isFinite(+m.conf) ? ` · conf ${(+m.conf).toFixed(2)}` : '') +
+           (miss ? ` · <span class="w">no ${lf === 'gps' ? 'GPS course' : lf === 'cmp' ? 'compass heading' : 'fixed heading'}: as recorded</span>` : '') +
+           ((last.flags & 32) ? ' · <span class="w">playback, not stored</span>' : '');
   }
-  if (!m) {
-    bhLobeShown = null;
-    bhTkPolarAt = null;
-    // (PAST: the playhead's time - never "Live" while the clock is in the past; H3e)
-    const pt = bhClk.live ? 'Live' : 'Past · ' + bhTime(bhClk.t, true, !bhSameDay(bhClk.t, bhNow()));
-    setCap(tk ? pt + ' · ' + bhSubjName(sv) + ' · not recorded now' : pt);
-    if (pn && pn.classList.contains('tkq')) {   // (one line: the frequency is in the top line)
-      let t = 'Not recorded now · no VFO on it';
-      c.font = '11px sans-serif'; c.fillStyle = '#707883'; c.textAlign = 'center'; c.textBaseline = 'middle';
-      while (t.length > 4 && c.measureText(t).width > w - 6) t = t.slice(0, -2) + '…';
-      c.fillText(t, w / 2, h / 2);
-      return;
-    }
-    const why = tk ? 'No VFO on it: nothing live' : opMode !== 'coherent' ? (genericRtl ? 'No live bearings: generic RTL-SDRs have no coherent mode' : 'Live bearings need the coherent mode')
-              : !bhStatus ? 'No live bearings (older kraken_doa?)' : sv === null ? 'No VFO'
-              : !bhClk.live ? (bhClkW && performance.now() - bhClkW.at > 300 ? 'Past: waiting for the receiver…' : 'Past: nothing shown yet')
-              : typeof doaEnabled !== 'undefined' && doaEnabled === false ? 'DoA is off (MUSIC DoA box)'
-              : noiseLive ? 'Calibrating: no DoA frames meanwhile'
-              : bhStatus && !bhStatus.on ? 'Recording is off' : 'Waiting for DoA frames…';
-    bhCanvasMsg(c, [[why, '#707883', 11]], x0 + 3, x1 - 3, (y0 + y1) / 2);
-    return;
-  }
-  setCap(words);
-  if (pn && pn.classList.contains('tkq')) {
-    let t = m.gap ? 'Nothing heard then' : words;
-    c.font = '11px sans-serif'; c.fillStyle = '#707883'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    while (t.length > 4 && c.measureText(t).width > w - 6) t = t.slice(0, -2) + '…';
-    c.fillText(t, w / 2, h / 2);
-    bhTkPolarAt = null;
-    return;
-  }
-  if (m.gap) {
-    bhLobeShown = {gap: true, t_ms: m.t_ms};
-    bhTkPolarAt = null;
-    bhCanvasMsg(c, [[m.idh ? 'Not heard then' : 'Nothing heard then', '#707883', 11]], x0 + 3, x1 - 3, (y0 + y1) / 2);
-    return;
-  }
-  // the polar: north up (bearings from north), else the array's front up (relative)
-  const L = bhMomentLobe(m);
-  const cx = (x0 + x1) / 2, cy = (y0 + y1 - 14) / 2, R = Math.max(10, Math.min((x1 - x0) / 2 - 14, (y1 - y0 - 14) / 2 - 12));
-  bhLobeShown = {t_ms: m.t_ms, live: m === o ? false : true, peak: m.peak, north: !!m.north, cx, cy, R};
-  bhTkPolarAt = tk ? {cx, cy, R, vfo: sv, t_ms: m.t_ms} : null;
-  c.save();
-  c.strokeStyle = '#333b46'; c.lineWidth = 1;
-  for (const f of [0.5, 1]) { c.beginPath(); c.arc(cx, cy, R * f, 0, 2 * Math.PI); c.stroke(); }
-  c.beginPath(); c.moveTo(cx - R, cy); c.lineTo(cx + R, cy); c.moveTo(cx, cy - R); c.lineTo(cx, cy + R); c.stroke();
-  c.fillStyle = '#8d98a6'; c.font = '10px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-  const lab = m.north ? ['N', 'E', 'S', 'W'] : ['F', 'R', 'B', 'L'];
-  for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2; c.fillText(lab[i], cx + (R + 8) * Math.sin(a), cy - (R + 8) * Math.cos(a)); }
-  const M = m === o ? bhMomentMarks(o) : null;
-  if (L && !(M && M.noLobe)) {
-    c.beginPath();
-    for (let b = 0; b <= 360; b++) {
-      const k = b % 360, r = R * Math.max(0.02, L(k) / 255), a = k * Math.PI / 180;
-      if (!b) c.moveTo(cx + r * Math.sin(a), cy - r * Math.cos(a)); else c.lineTo(cx + r * Math.sin(a), cy - r * Math.cos(a));
-    }
-    c.closePath();
-    c.globalAlpha = 0.2; c.fillStyle = col; c.fill();
-    c.globalAlpha = 1; c.strokeStyle = col; c.lineWidth = 1.5; c.stroke();
-  }
-  if (Number.isFinite(m.peak)) {
-    const a = m.peak * Math.PI / 180;
-    c.setLineDash([3, 3]); c.strokeStyle = col; c.lineWidth = 1;
-    c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx + R * Math.sin(a), cy - R * Math.cos(a)); c.stroke(); c.setLineDash([]);
-  }
-  if (M) bhMarksDraw(c, (b, r) => [cx + r * Math.sin(b * Math.PI / 180), cy - r * Math.cos(b * Math.PI / 180)], R, M.list);
-  c.fillStyle = '#cdd5df'; c.font = '11px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'bottom';
-  c.fillText(Number.isFinite(m.peak) ? bhDeg(m.peak) + (m.north ? '' : ' (relative)') : 'no bearing', cx, y1 - 1);
-  c.restore();
+  const why = opMode !== 'coherent' ? (genericRtl ? 'No live bearings: generic RTL-SDRs have no coherent mode' : 'Live bearings need the coherent mode')
+            : !bhStatus ? 'No live bearings (older kraken_doa?)' : sv === null ? 'No VFO'
+            : !bhClk.live ? (bhClkW && performance.now() - bhClkW.at > 300 ? 'waiting for the receiver…' : 'nothing shown yet')
+            : typeof doaEnabled !== 'undefined' && doaEnabled === false ? 'DoA is off (MUSIC DoA box)'
+            : noiseLive ? 'Calibrating: no DoA frames meanwhile'
+            : bhStatus && !bhStatus.on ? 'Recording is off' : 'Waiting for DoA frames…';
+  return `<div class="bh-reg"><b>${pt}</b></div><span class="u">${why}</span>`;
 }
-// PAST with the playhead's moment not drawn yet: the lobe plot shows no live frame then (R-live: a live frame is never
+// the readout line again when no moment is shown and its words changed (a live frame, the clock's second)
+function bhLiveLineIf() {
+  bhWfDirty = false;
+  if (bhView) return;
+  const vw = $id('bh-view');
+  if (!vw) return;
+  bhViewSetHtml(vw, bhLiveLine());
+}
+// the readout's words (one line: all of them in its title too - what the line cannot hold)
+function bhViewSetHtml(vw, h) {
+  if (vw.dataset.html === h) return;
+  vw.dataset.html = h; vw.innerHTML = h;
+  const d = document.createElement('div');
+  d.innerHTML = h.replace(/<br>|<\/div>/g, ' · ');
+  const t = d.textContent.replace(/\s+/g, ' ').replace(/( · )+$/, '').trim();
+  if (tipText(vw) !== t) vw.title = t;
+  bhWcapFit();
+}
+// (TL3-ROWS round 2 F2) the readout - and the IDs' chips - on the caption's line where both fit whole: the caption at
+// the left, they at the right (.bh-wcap: out of the flow, over the caption's empty end); else their own line above
+// (a phone, a long caption). Nothing is cut there: shared only when the caption's words and the readout's whole width
+// fit, the chips at least BH_WCAP_CH of theirs (they scroll). Hysteresis: back on the caption's line only with
+// BH_WCAP_HY to spare (a readout's number changing width does not move the graph up and down). Measured when the
+// readout's or the caption's words, or the chips, change, and when the graph's width changes (bhSizeSeen)
+const BH_WCAP_CH = 140, BH_WCAP_HY = 24;
+let bhWcap = false;
+function bhWcapFit() {
+  const vw = $id('bh-view'), cap = $id('bh-h-cap'), ch = $id('bh-chips'), pw = vw && vw.parentElement, top = pw && pw.parentElement;
+  if (!top || !cap || !top.classList.contains('bh-top') || !top.offsetParent) return;
+  // (the caption's words' own width: its text span stretches over the line - flex 1 - so its contents are measured, the
+  // icon and the gaps beside them)
+  const r = document.createRange();
+  let cw = 0, nc = 0;
+  for (const c of cap.childNodes) {
+    if (c.nodeType === 1 && !c.classList.contains('t')) { cw += c.getBoundingClientRect().width; nc++; continue; }
+    r.selectNodeContents(c.nodeType === 1 ? c : cap); if (c.nodeType !== 1) r.selectNode(c);
+    cw += r.getBoundingClientRect().width; nc++;
+  }
+  cw = Math.ceil(cw + 4 * Math.max(0, nc - 1));
+  // (the readout's box: its words' width, its borders; the chips' box after the pane's gap when it is laid out)
+  const W = top.clientWidth, vww = vw.textContent ? vw.scrollWidth + (vw.offsetWidth - vw.clientWidth) : 0;
+  const chOn = !!ch && ch.offsetParent !== null, gap = chOn ? parseFloat(getComputedStyle(pw).columnGap) || 0 : 0;
+  const cn = chOn && ch.childElementCount ? ch.scrollWidth : 0, need = vww + gap + Math.min(cn, BH_WCAP_CH) + 2, avail = W - cw - 16;
+  const on = vww + cn > 0 && W > 0 && need + (bhWcap ? 0 : BH_WCAP_HY) <= avail;
+  const w = on ? Math.min(avail, vww + gap + cn + 2) + 'px' : '';
+  if (pw.style.width !== w) pw.style.width = w;
+  if (on === bhWcap) return;
+  bhWcap = on;
+  top.classList.toggle('bh-wcap', on);
+  bhSizeDirty();
+}
+// PAST with the playhead's moment not shown yet: the readout shows no live frame then (R-live: a live frame is never
 // taken for the past)
 function bhClkPastShown() { return !bhClk.live; }
 // A moment's lobe in the graph's frame - the frame its peak is in: L(b) for the bearing b (0..359), 0..255; null
@@ -48972,7 +48951,7 @@ function bhRenderSide() {
   let h = '';
   if (bhView) {
     const o = bhView, pin = o === bhPin;
-    const lead = `<b title="${pin && !bhClk.live ? 'The moment at the playhead (PAST): the lobe plot shows it' : 'The moment pointed at'}">${bhTime(o.t_ms / 1000, true, true)}</b>`;
+    const lead = `<b title="${pin && !bhClk.live ? 'The moment at the playhead (PAST): the DoA window shows its lobe' : 'The moment pointed at'}">${bhTime(o.t_ms / 1000, true, true)}</b>`;
     // (the playhead's second not asked yet - the socket down, a reconnect: this is an earlier answer, said - G1)
     const need = pin && !bhClk.live && bhClkNeed !== null ? `<div class="bh-reg"><span class="w" title="The playhead is at ${bhTime(bhClk.t, true, true)}: its moment is asked when the receiver answers">${ws && ws.readyState === 1 ? 'Waiting for the playhead\'s moment…' : 'Not connected: the playhead\'s moment is asked again on reconnect'}</span></div>` : '';
     h = need + `<div class="bh-reg">${lead}</div>` +
@@ -48991,8 +48970,8 @@ function bhRenderSide() {
         // (the chosen frame's heading missing at that second: shown as recorded - a BRG_HIST_AT moment's and a live row's alike)
         (o.frameMiss && BH_FRAMES[o.frameMiss] ? (o.idh ? `<br><span class="w bh-fmiss" title="That second has no heading for the frame chosen (${escapeHtml(BH_FRAMES[o.frameMiss][1])})">${escapeHtml(BH_FRAMES[o.frameMiss][0])}: no such heading then</span>`
           : `<br><span class="w bh-fmiss" title="That second has no heading for the frame chosen (${escapeHtml(BH_FRAMES[o.frameMiss][1])}): its lobe and bearing are shown as recorded">${escapeHtml(BH_FRAMES[o.frameMiss][0])}: no such heading then - shown as recorded</span>`) : ''));
-  }
-  if (vw.dataset.html !== h) { vw.dataset.html = h; vw.innerHTML = h; }
+  } else h = bhLiveLine();   // (no moment: following the present, the newest live frame - TL3-ROWS 4)
+  bhViewSetHtml(vw, h);
   // the store
   const vs = bhSubjStatus(v);
   h = '';
@@ -49696,6 +49675,94 @@ function bhClockMap(was) {
 }
 // (a moment's state can change with no new moment - lost, refused: looked at twice a second while the map shows the past)
 setInterval(() => { if (bhReady && !bhClk.live && bhMapSeen() && bhMapKey(bhMapMoment()) !== bhMapSt.k) mapDraw(); }, 500);
+// --- the DoA window in the past (TL3-ROWS 4, 2026-12-17) ------------------------------------------------------------
+// The Bearings window has no lobe plot: with it open and its clock in the past (PAST; not a file) the selected
+// decimator's plot in the MUSIC DoA display shows the playhead's STORED lobe (bhPin: BRG_HIST_AT, in the graph's frame -
+// turned back to the array's here: a bearing b from north at the moment's heading h is the MUSIC azimuth h - b, a
+// relative one -b) in the moment's amber, the IDs heard then marked as the lobe plot marked them, and a badge "Past ·
+// time · bearing · LIVE" as the map's. Every other plot - and this one in LIVE, with the window closed or a file shown -
+// draws as before (PolarPlot.draw asks bhDoaPastDraw first: false, its own drawing untouched). The MUSIC readout under
+// the plot stays live. A poll (every 250 ms, a few numbers compared) redraws the plot and the badge when what they show
+// changes - a new moment, the clock to LIVE, the window closed. The elevation plot (3-D arrays) stays live: no stored
+// elevation. bhDoaPastShown: what was drawn last (tests)
+function bhDoaPastOn() { return bhReady && bhShown() && !bhClk.live && !bhRpView() && bhModeNow() === 'live' && opMode === 'coherent'; }
+function bhDoaPastVfo() {
+  const o = bhPin, v = o && Number.isInteger(o.vfo) ? o.vfo : bhVfoDec();
+  return Number.isInteger(v) ? v : null;
+}
+let bhDoaPastShown = null, bhDoaPastSig = '', bhDoaPastV = null;
+function bhDoaPastDraw(p) {
+  if (!bhDoaPastOn()) return false;
+  const vfo = bhDoaPastVfo();
+  if (vfo === null || doaPlots[vfo] !== p) return false;
+  const o = bhPin && bhPin.vfo === vfo ? bhPin : null, ctx = p.ctx, r = p.r;
+  const mn = p.min, mx = p.max;
+  p.min = 0; p.max = 1;   // (the rings' scale: the stored lobe's, 0..1 of its strongest)
+  try { p.drawBg(); } finally { p.min = mn; p.max = mx; }
+  const hdg = o && o.north ? +o.hdg : 0, az = b => ((hdg - b) % 360 + 360) % 360;
+  const st = !o ? 'wait' : o.gap ? 'gap' : o.north && !Number.isFinite(hdg) ? 'nohdg' : 'ok';
+  const L = st === 'ok' ? bhMomentLobe(o) : null, M = st === 'ok' ? bhMomentMarks(o) : null;
+  ctx.save();
+  if (L && !(M && M.noLobe)) {
+    ctx.beginPath();
+    for (let b = 0; b <= 360; b++) {
+      const k = b % 360, [x, y] = p.azPos(az(k), r * Math.max(0.02, L(k) / 255));
+      if (!b) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.globalAlpha = 0.2; ctx.fillStyle = BH_MOMENT_COL; ctx.fill();
+    ctx.globalAlpha = 1; ctx.strokeStyle = BH_MOMENT_COL; ctx.lineWidth = 2; ctx.stroke();
+  }
+  const pk = st === 'ok' && Number.isFinite(o.peak) ? az(o.peak) : null;
+  if (pk !== null) {
+    const [x, y] = p.azPos(pk, r);
+    ctx.setLineDash([4, 3]); ctx.strokeStyle = BH_MOMENT_COL; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(p.cx, p.cy); ctx.lineTo(x, y); ctx.stroke(); ctx.setLineDash([]);
+  }
+  if (M) bhMarksDraw(ctx, (b, rr) => p.azPos(az(b), rr), r, M.list);
+  ctx.restore();
+  bhDoaPastShown = {vfo, t_ms: o ? o.t_ms : null, st, az: pk, shown: pk === null ? null : p.displayAngle(pk)};
+  bhDoaBadge(vfo, true);   // (its words with the drawing - a live frame redraws the plot between the polls)
+  // (another decimator selected: the plot drawn before it was its badge's - hidden now, not at the next poll; the poll
+  // draws that plot live again. At every draw, not only when the poll's decimator differs: a moment answered late for
+  // the decimator selected before draws that one's plot between two polls, and its badge stayed - over a plot drawn live
+  // and on into LIVE: TL3-ROWS round 3, t_doapast)
+  for (const k of Object.keys(doaPlots)) if (+k !== vfo) bhDoaBadge(+k, false);
+  return true;
+}
+// the badge over the plot (made once a display; hidden in LIVE)
+function bhDoaBadge(vfo, on) {
+  const box = $id('doa-container-' + vfo);
+  if (!box) return;
+  let el = box.querySelector('.doa-past');
+  if (!on) { if (el && !el.hidden) el.hidden = true; return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'doa-past';
+    el.innerHTML = `<div class="mp-r" title="The MUSIC DoA plot shows the Bearings window's moment in the past (PAST): its stored lobe, amber - not live">${icon('clock')}<span class="mp-t"></span>` +
+                   `<button type="button" onclick="bhGoLive()" title="LIVE: the Bearings window's clock back to the present - this plot draws the live DoA again">LIVE</button></div>`;
+    box.appendChild(el);
+  }
+  const o = bhPin && bhPin.vfo === vfo ? bhPin : null, t = o ? o.t_ms / 1000 : bhClk.t, S = bhDoaPastShown;
+  const w = !o ? (bhClkW && performance.now() - bhClkW.at > 300 ? 'waiting for the receiver…' : '') : o.gap ? 'nothing heard then'
+          : S && S.st === 'nohdg' ? 'no heading then' : S && S.shown !== null ? S.shown.toFixed(1) + '°' : 'no bearing';
+  const h = `Past · <b>${escapeHtml(bhTime(t, true, !bhSameDay(t, bhNow())))}</b>${w ? ' · ' + escapeHtml(w) : ''}`, s = el.querySelector('.mp-t');
+  if (s.innerHTML !== h) s.innerHTML = h;
+  if (el.hidden) el.hidden = false;
+}
+setInterval(() => {
+  if (typeof doaPlots === 'undefined' || !bhReady) return;
+  const on = bhDoaPastOn(), v = on ? bhDoaPastVfo() : null, o = bhPin;
+  const sig = on ? [v, bhOid(o), o ? o.t_ms : '', bhLiveFrame(), doaConvention, Math.floor(bhClk.t), bhClkW ? Math.round((performance.now() - bhClkW.at) / 300) : ''].join(':') : '';
+  if (sig === bhDoaPastSig) return;
+  bhDoaPastSig = sig;
+  const was = bhDoaPastV;
+  bhDoaPastV = v;
+  if (!on) bhDoaPastShown = null;
+  if (was !== null && was !== v && doaPlots[was]) doaPlots[was].draw();
+  for (const k of Object.keys(doaPlots)) if (+k !== v) bhDoaBadge(+k, false);   // (every badge but the drawn plot's)
+  if (v !== null && doaPlots[v]) doaPlots[v].draw();
+}, 250);
 
 // --- a range and its actions (TL_SPEC 5.2, 2.3; bearing-history.md "The map, ranges, files (stage 4)") ---------------
 // Ranges are selected by Shift (or Ctrl / Cmd) + drag on the graph or a lane, a drag with the transport's range toggle on
@@ -50274,7 +50341,7 @@ function bhWheel(e) {
   bhQuery(150);
   if (bhHover) bhHistScrub(bhPos(e, p.r));   // (the moment under the pointer of the new span - the place read at the step's start)
 }
-// a live frame as a moment (the lobe plot's in LIVE: bhDrawWf) - in the chosen frame, as the frame was turned
+// a live frame as a moment (the readout's in LIVE: bhLiveLine) - in the chosen frame, as the frame was turned
 function bhWfMoment(row) {
   if (!row._m) {
     // (a row without the chosen frame's heading - drawn empty in the waterfall: the moment shows it as
@@ -51019,19 +51086,6 @@ function bhIdEndOfPick(P, heard) {
   if (!bhIsTk(bhVfo()) && heard && P.last >= bhNow() - BH_ID_HEARD) return;
   if (P.last > 0) bhViewSet(Math.min(P.last + 1, bhNow()));
 }
-// The small layout this low (the plots under BH_LOW_H px: 1366 x 768 gives ~175): the lobe stays beside the timeline,
-// the moment text two lines under it, the chips one line that scrolls - nothing runs under the transport (.bh-pane-w
-// clips)
-const BH_LOW_H = 250;
-function bhLowFit() {
-  const b = $id('info-body-brg'), top = b && b.querySelector('.bh-top');
-  if (!top) return;
-  const sp = b.closest('.spectrum-panel'), low = !(sp && sp.classList.contains('bh-max')) && !bhLnPhone() && top.clientHeight > 0 && top.clientHeight < BH_LOW_H;
-  if (b.classList.contains('bh-low') === low) return;
-  b.classList.toggle('bh-low', low);
-  bhSizeDirty(); bhIdRender(); bhSync(); bhDrawWf();
-}
-try { new ResizeObserver(() => bhLowFit()).observe(document.querySelector('#info-body-brg .bh-top')); } catch (e) {}
 // the filter / search text: the list filtered at once (here), then asked again with it, the whole recording searched
 function bhIdSetQ(s) {
   const q = String(s || '').trim().slice(0, 100);
@@ -51185,7 +51239,7 @@ function bhIdRender() {
     const tip = `Picked: ${pname}` + (pOn ? '' : ' (being checked with the receiver…)') +
                 (bhIdX() ? (W ? ` - heard on ${W.total} frequenc${W.total === 1 ? 'y' : 'ies'}` : '') + '. The graph shows its history on every frequency'
                          : `. The graph shows its history on ${(+Ph.mhz).toFixed(4)} MHz`) +
-                ', the lobe its bearing at the playhead; previous / next heard and playing follow it (the lane it is on selected). Press: the IDs list with its frequencies';
+                ', the readout its bearing at the playhead; previous / next heard and playing follow it (the lane it is on selected). Press: the IDs list with its frequencies';
     const pb = $id('bh-pchip-b');
     if (tipText(pb) !== tip) pb.title = tip;
   }
@@ -51376,7 +51430,7 @@ function bhIdChips() {
     }).join('') + (M.length > BH_CHIPS ? `<button type="button" class="bh-chip" data-more="1" title="${M.length - BH_CHIPS} more IDs heard then - press: the IDs list">+${M.length - BH_CHIPS}</button>` : '');
   }
   h += coarse ? '<span class="u" title="The IDs drawn at this zoom are of a whole column, not of the playhead\'s second">IDs of this second: zoom in</span>' : bhIdChipPart(o, M);
-  if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; }
+  if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; bhWcapFit(); }
 }
 function bhIdChipClick(ev) {
   const b = ev.target.closest && ev.target.closest('.bh-chip');
@@ -51571,8 +51625,8 @@ function bhIdSubDraw(c, g, t1, span) {
 }
 
 (function bhInit() {
-  const h = $id('bh-hist'), w = $id('bh-wf');
-  if (!h || !w) return;
+  const h = $id('bh-hist');
+  if (!h) return;
   h.addEventListener('pointerdown', bhDown);
   h.addEventListener('pointermove', bhMove);
   h.addEventListener('pointerup', bhUp);
@@ -51584,12 +51638,11 @@ function bhIdSubDraw(c, g, t1, span) {
   h.addEventListener('pointerdown', bhRpCutTip);   // (a finger: press and hold shows it)
   // the replay's keys on the graph (the review's finding 3: a press on the graph took no focus -
   // its pointerdown is prevented - so Space went to a button focused before): a press focuses it
-  // (the live plot the same: it moves a history replay of its VFO - and its press is prevented too)
-  for (const cv of [h, w]) {
+  for (const cv of [h]) {
     cv.addEventListener('pointerdown', () => { if (bhRpView() && document.activeElement !== cv) cv.focus({preventScroll: true}); });
     cv.addEventListener('keydown', e => { if (bhRpView()) lrKey(e); });
   }
-  for (const cv of [h, w]) {
+  for (const cv of [h]) {
     // no context menu (the right button drags), no middle-click autoscroll / paste
     cv.addEventListener('contextmenu', e => e.preventDefault());
     cv.addEventListener('mousedown', e => { if (e.button === 1 || e.button === 2) e.preventDefault(); });
@@ -51606,7 +51659,6 @@ function bhIdSubDraw(c, g, t1, span) {
       const g = bhGeom(), n = Math.round(g.y1 - g.y0);
       if (Math.abs(n - rows) > 8) { rows = n; bhQuery(250); }
     }).observe(h);
-    new ResizeObserver(() => { if (bhShown()) bhDrawWf(); }).observe(w);
   }
   bhReady = true;
   if (bhShown()) bhSync();
@@ -51619,7 +51671,7 @@ function bhIdSubDraw(c, g, t1, span) {
 // BRG_AUD_MB, BRG_AUD_DELETE), the waveform strip in the Bearings graph (BRG_AUD_ENV; BRG_AUD_Q), listening in step
 // with the window's clock (PAST, playing at 1x - "The window's clock as the driver"; GET bearing_audio,
 // KBA1), Skip silence and the Download (fmt=ogg). A receiver without `audio` in its status: none of it -
-// no control, no question, no fetch. The state is in the globals block (baUi, baLane, baS, baSt, baCr ...).
+// no control, no question, no fetch. The state is in the globals block (baUi, baS, baSt, baCr ...).
 // ONE driver, the clock (BA_CK): no replay plays audio since the timeline (a file carries none, a range's
 // heat map never plays - bearing-audio.md, "One sound").
 const BA_HOLD = 1500;        // after a start / seek while playing: the playhead waits this long at most for the audio under it
@@ -51970,7 +52022,6 @@ function baGone() {
   baGones++;
   baCr = null;
   baMk.R = null;
-  if (baLane) baLane.stale = true;
   if (baWave) baWave.stale = true;
   const St = baSt;
   if (St) {
@@ -52292,7 +52343,7 @@ function baQPump() {
   const now = performance.now();
   if (baQFly && now - baQFly.at < BA_Q_LOST) return;
   if (baQFly) baQLost(baQFly);
-  const k = baQWant.mk ? 'mk' : baQWant.ck ? 'ck' : baQWant.lane ? 'lane' : null;   // (Mark's own first)
+  const k = baQWant.mk ? 'mk' : baQWant.ck ? 'ck' : null;   // (Mark's own first)
   if (!k) return;
   if (now - baQLast < BA_Q_GAP) { if (!baQT) baQT = setTimeout(() => { baQT = 0; baQPump(); }, BA_Q_GAP - (now - baQLast) + 1); return; }
   const q = baQWant[k];
@@ -52330,8 +52381,7 @@ function baOnAnswer(m) {
   // (P6: the runs are the store's up to the answer's final - a receiver without it: now less BA_EDGE)
   const fin = Number.isFinite(m.final) && m.final > 0 ? m.final : bhNow() * 1000 - BA_EDGE;
   const A = {track: q.track, t0: q.t0, t1: q.t1, res: Number.isFinite(m.res) && m.res > 0 ? m.res : 1000, runs, at: performance.now(), fin};
-  if (q.kind === 'lane') { A.gap = baReGap(baLane && baLane.track === A.track ? baLane : null, A); A.key = q.key; baLane = A; bhDrawSoon(); }
-  else if (q.kind === 'ck') { A.gap = baReGap(baCr && baCr.track === A.track ? baCr : null, A); baCr = A; }
+  if (q.kind === 'ck') { A.gap = baReGap(baCr && baCr.track === A.track ? baCr : null, A); baCr = A; }
   else if (q.kind === 'mk') { A.w = q.w; A.gap = baReGap(baMk.R && baMk.R.track === A.track ? baMk.R : null, A); baMk.R = A; baMkTrack(); baClkRender(); bhDrawSoon(); }
   baQPump();
 }
@@ -52347,86 +52397,9 @@ function baCrAsk() {
       !(R.fin < R.t1 && t + BA_SKIP_LOOK + 5000 > R.fin && performance.now() - R.at >= Math.max(2 * BA_RE_GAP, R.gap))) return;
   baAsk('ck', S.track, t - 2000, t + BA_CR_W);
 }
-// --- where audio was recorded (baLineOf: the waveform strip of a receiver without the envelope) -------------------
-// (Before the waveform strip: the lane row's thin audio line under it.) Where the subject's track has
-// audio (--spec), on the graph's axis; what is not known (no answer yet, outside what
-// was answered, past its final, audio that went away - baGone) hatched as the lane row's "not recorded" and the
-// overview's "not known". Its data comes through ONE function, baLineOf: a lane the graph's subject (L<vfo>) - the
-// lanes' answer's aud columns (bhLaneAud: every frequency of the lane, across retunes; asked by the lanes, nothing
-// asked here); otherwise - a frequency (the filter, an earlier frequency's block), an ID, a receiver without the
-// lanes' aud - BRG_AUD_Q for the track, its questions following the view (baLaneFeed). A file in the graph (rp): a DoA
-// log carries no receiver audio - the line's well only.
-const BA_LANE_DEB = 300, BA_LANE_MAXW = 1000;   // ms: the line's question once the view stood still this long - at the latest this long after it began to move
-let baHatch = null;
-// what is known of where the audio is in [ta, tb) (ms, the recording's clock): {runs: [[a, b], ...] in time order,
-// known: [[a, b], ...] the parts they are known for - the rest is not known}; null: nothing known. lane: the
-// selected lane's aud columns (bhLaneAud) when there are; else `track`'s BRG_AUD_Q answer
-function baLineOf(track, ta, tb, live, lane, arr = true) {
-  const A = lane ? bhLaneAud() : null;
-  if (A && A.cols > 0 && A.t1 > A.t0) {
-    const w = (A.t1 - A.t0) * 1000 / A.cols, runs = [], known = [];
-    const add = (o, a, b) => { const l = o[o.length - 1]; if (l && l[1] === a) l[1] = b; else o.push([a, b]); };
-    let ke = -Infinity;   // (where the columns' known part ends)
-    for (let i = 0; i < A.cols; i++) {
-      const v = A.val[i];
-      let a = A.t0 * 1000 + i * w, b = a + w;
-      if (A.sg) { const s = bhLnColSeg(A, i); a = (s.a + (i - s.c0) * s.w) * 1000; b = a + s.w * 1000; }   // (Hide silence: the segment's columns)
-      if (!(v >= 0)) continue;
-      ke = Math.max(ke, b);
-      if (b < ta || a > tb) continue;
-      add(known, a, b);
-      if (v > 0) add(runs, a, b);
-    }
-    // (LIVE - the view following the present: the lanes' answer is asked once a minute, its newest audio up to a minute
-    // old. Past its known end the lane's current track's own answer (BRG_AUD_Q, asked every BA_LANE_LIVE from there on:
-    // baLaneFeed) - bearing-history.md "LIVE: one cadence")
-    if (live && arr && Number.isFinite(track) && track > 0 && ke < tb) {
-      const k0 = Math.max(ta, ke, bhNow() * 1000 - 120000);
-      baLaneFeed(track, k0, tb, live, arr);
-      const B = baLane && baLane.track === track && !baLane.stale ? baLane : null;
-      const kb = B ? Math.min(tb, B.t1, B.fin) : 0, ka = B ? Math.max(k0, B.t0) : 0;
-      if (B && kb > ka) {
-        add(known, ka, kb);
-        for (const r of B.runs) if (r[1] > ka && r[0] < kb) add(runs, Math.max(ka, r[0]), Math.min(kb, r[1]));
-      }
-    }
-    return {runs, known};
-  }
-  if (track === null || !Number.isFinite(track)) return null;
-  baLaneFeed(track, ta, tb, live, arr);
-  const L = baLane && baLane.track === track && !baLane.stale ? baLane : null;
-  return L ? {runs: L.runs, known: [[Math.max(ta, L.t0), Math.min(tb, L.t1, L.fin)]]} : null;
-}
-// The line's question (BRG_AUD_Q) follows the view - asked for the view and a quarter more on each side; again when
-// the view leaves that, when it is much narrower than what was asked, and past the answer's final every BA_LANE_LIVE
-// (slower while final stands still: L.gap; following the present the question reaches 10 s into the future so that
-// only this rule asks again). Debounced: nothing per pointer move, wheel step or drag step - asked once the view stood
-// still BA_LANE_DEB (at the latest BA_LANE_MAXW after it began to move), the newest view wins (and the queue's newest)
-// arr: audio can be arriving for it (baAudArrives) - else past the final is not asked again (nothing is coming), and
-// in LIVE the view's newest part (past what was asked) is not asked either
-function baLaneFeed(track, ta, tb, live, arr = true) {
-  const L = baLane && baLane.track === track ? baLane : null, w = tb - ta;
-  if (!(w > 0)) return;
-  const want = !L || L.stale || ta < L.t0 || (tb > L.t1 && (arr || !live)) || (L.t1 - L.t0 > 4 * 1.5 * w && L.res > 1000) ||
-               (arr && tb > L.fin && performance.now() - L.at >= Math.max(live ? BA_LANE_LIVE : BA_WAVE_PAST, L.gap || 0));
-  if (!want) return;
-  const key = track + ':' + Math.round(ta / 1000) + ':' + Math.round(tb / 1000), W = baLaneW;
-  // (asked already: waiting for the view to stand still, queued, or out - following the present, any of the line's
-  // questions out: its answer moves the final first)
-  if ((W && !W.done && W.key === key) || (baQWant.lane && baQWant.lane.key === key) ||
-      (baQFly && baQFly.kind === 'lane' && (baQFly.key === key || live))) return;
-  const now = performance.now(), since = W && !W.done ? W.since : now;
-  baLaneW = {track, t0: ta - w / 4, t1: tb + (live ? 5 * BA_LANE_LIVE : w / 4), key, since, done: false};
-  clearTimeout(baLaneWT);
-  baLaneWT = setTimeout(baLaneAsk, Math.max(0, Math.min(BA_LANE_DEB, since + BA_LANE_MAXW - now)));
-}
-function baLaneAsk() {
-  baLaneWT = 0;
-  const W = baLaneW;
-  if (!W || W.done) return;
-  W.done = true;
-  baAsk('lane', W.track, W.t0, W.t1, {key: W.key});
-}
+// the rows' question's debounce (baWaveFeed, baWaveFeedS): asked once the view stood still BA_LANE_DEB ms - at the
+// latest BA_LANE_MAXW ms after it began to move
+const BA_LANE_DEB = 300, BA_LANE_MAXW = 1000;
 function baLaneDraw(c, g, rp, t0, t1, span) {
   if (!baHas()) return;
   // (a lanes' answer that cannot read the audio store, or one that can again: said now - the audio's timer may be
@@ -52434,7 +52407,7 @@ function baLaneDraw(c, g, rp, t0, t1, span) {
   const un = baLaneUnread();
   if (un !== baUnread) { baUnread = un; baClkRendered = ''; baClkRender(); }
   baColsGet();
-  if (g.R.au === 2) { baWaveDraw(c, g, t0, t1, span); return; }
+  if (g.R.au === 2) { baRowsMark(c, g, t1, span); return; }   // (the rows' waveforms: bhLnDraw - baRowWave)
   // (a replay / a file: the 4 px well under its row as before - a DoA log carries no receiver audio)
   baWaveG = null;
   c.fillStyle = baCol.well;
@@ -52443,26 +52416,16 @@ function baLaneDraw(c, g, rp, t0, t1, span) {
 function baColsGet() {
   if (baCol) return baCol;
   const cs = getComputedStyle(document.documentElement), v = (n, d) => cs.getPropertyValue(n).trim() || d;
-  baCol = {well: v('--s0', '#05080c'), run: v('--spec', '#9a76d4'), base: v('--spec-m', '#6a499b'), nk: v('--spec-d', '#352151'),
-           h0: v('--s2', '#11151b'), h1: v('--s4', '#1f252d'), mk: v('--warn-t', '#f4c170'), lab: v('--t4', '#8d98a6')};
+  baCol = {well: v('--s0', '#05080c'), mk: v('--warn-t', '#f4c170')};
   return baCol;
 }
-// --- the waveform strip (bearing-audio.md "The waveform strip"; BRG_AUD_ENV) ---------------------------------------
-// Right above the selected lane's row (bhLnLay: baWaveH px), on the graph's time axis: the subject's recorded audio -
-// the peak of every 20 ms the receiver kept (brg_hist.audio.env), drawn mirrored about the strip's centre line on a
-// dB scale (-60 .. 0 dBFS over the half height) one column a device pixel, a thin base line wherever audio was
-// recorded (also when it is quiet), "recorded, level not kept" (audio from before the receiver kept levels) a flat
-// band of half height, outlined; nothing where no audio was recorded; hatched where not known (no answer yet, past
-// the answer's final, minutes the receiver has not indexed yet). Mark's target: amber around its run.
-// WHICH audio (the audio line's before it): a lane (L<vfo>) - each second the track the lane was on (the receiver
-// joins them: lane_env); the frequency filter / an Earlier block - its track; a picked ID - the track of the frequency
-// it is on at the playhead (the present in LIVE; bhAudTrackAt, the audio the clock plays): the store keeps audio per
-// frequency, not per ID - the strip shows that frequency's audio, the ID's own sub-lane under the lane row says which
-// of it is the ID's.
-// A receiver without brg_hist.audio.env: where audio was recorded as the line had it (baLineOf: the lanes' aud
-// columns or BRG_AUD_Q), drawn as "level not kept"; its title says the waveform comes with an updated receiver.
-// One function draws it for the view given from the cached answer (the timeline's draw - its LIVE cadence - moves it);
-// the only timer is the question's (baWaveFeed's debounce)
+// --- the rows' waveforms (bearing-audio.md "The rows' waveforms"; BRG_AUD_ENV) ---------------------------------------
+// (TL3-ROWS 2, 2026-12-17: the strip above the rows - the selected lane's audio - is gone; each row shows its own: a lane
+// (L<vfo>) each second the track the lane was on (the receiver joins them: lane_env), the Earlier lane its runs'.) On the
+// graph's time axis, a column a device pixel, from the peak and the mean level of every 20 ms the receiver kept
+// (brg_hist.audio.env). One function a row draws it for the view given from the cached answer (the timeline's draw - its
+// LIVE cadence - moves it); the only timer is the question's (baWaveFeed's debounce). Mark's target: amber around its
+// run on the selected row (baRowsMark)
 const BA_WAVE_LOST = 5000, BA_WAVE_RE = 1000, BA_WAVE_RE_MAX = 8000, BA_WAVE_PAST = 5000, BA_WAVE_TAIL = 12000, BA_ENV_HULL = 400 * 864e5;
 // a question that got no answer (lost, or one the receiver could not take): the strip asks again by itself once it is
 // lost - one question per BA_WAVE_LOST at most, not left "not known" until the next draw (a question waiting behind the
@@ -52476,7 +52439,7 @@ function baWaveLostT(req, seg) {
     bhDrawSoon();
   }, BA_WAVE_LOST + 20);
 }
-// Audio can be arriving for a subject (its tail worth asking: baWaveFeed, baLaneFeed) only while the receiver records
+// Audio can be arriving for a subject (its tail worth asking: baWaveFeed, baWaveFeedS) only while the receiver records
 // (status audio.on, or within BA_WAVE_TAIL after it went off) and a VFO of the subject - the lane's, or one on the
 // subject's track - is being recorded (the status' rec: a run open) or was within BA_WAVE_TAIL (its last packets
 // reach the store's final a few seconds after the run closes). Otherwise the store's final in the status is how far
@@ -52490,10 +52453,11 @@ function baAudArrives(S) {
   if (A.on) baOnSeen = now;
   for (const v of Array.isArray(A.rec) ? A.rec : []) baRecSeen.set(+v, now);
   if (now - baOnSeen > BA_WAVE_TAIL) return false;
-  const lv = S.lane ? +String(S.h).slice(1) : null;
+  // (the rows' subject: any of its decimators - S.vfos; the Earlier lane's runs are closed)
+  const lv = S.vfos ? null : S.lane ? +String(S.h).slice(1) : null;
   for (const [v, t] of baRecSeen) {
     if (now - t > BA_WAVE_TAIL) { baRecSeen.delete(v); continue; }
-    if (lv !== null ? v === lv : (st => !!st && +st.track === S.track)(bhVfoStatus(v))) return true;
+    if (S.vfos ? S.vfos.includes(v) : lv !== null ? v === lv : (st => !!st && +st.track === S.track)(bhVfoStatus(v))) return true;
   }
   return false;
 }
@@ -52502,19 +52466,6 @@ function baStFinal() { const f = baHas() ? +bhStatus.audio.final : 0; return Num
 // (asked: this connection's status says so - bhIdCapKnown; shown: the last status')
 function baEnvShown() { return baHas() && +bhStatus.audio.env >= 1; }
 function baEnvCap() { return baEnvShown() && bhIdCapKnown(); }
-// the strip's subject: {h: the wire's subject ('L<vfo>' or the track), track (the old receiver's line), lane} or null
-function baWaveSubj(t1) {
-  const gs = bhGSubj(), lane = bhIsLn(gs) && bhPickSubj() === null;
-  let track = bhAudTrackAt(bhClk.live ? t1 : bhClk.t);
-  // (a lane at the present, past what its blocks know yet: the track its VFO is on now - the old receiver's line asks
-  // that track's BRG_AUD_Q; baAudArrives matches the lane's VFO)
-  if (lane && !(Number.isFinite(track) && track > 0)) {
-    const st = bhVfoStatus(+String(gs).slice(1)), L = st && +st.track > 0 ? null : bhLnSel();
-    track = st && +st.track > 0 ? +st.track : L && +L.track > 0 ? +L.track : null;
-  }
-  if (lane) return {h: gs, track, lane: true};
-  return track !== null && Number.isFinite(track) ? {h: String(track), track, lane: false} : null;
-}
 // (the mean, 2026-12-16; bearing-audio.md "The waveform strip") a level code's amplitude, linear: 10^(dBFS / 20) - 2 =
 // -60 dBFS = 0.001, 255 = 0 dBFS = 1 (the receiver's env_amp); 0 / 1 (none / level not kept): 0
 let baAmpT = null;
@@ -52561,159 +52512,238 @@ function baMeanOf(V, Aa, i0, i1, v, Pp) {
   baMeanPk = Pp && c > 0 && !rm ? 1 : 0;
   return !c ? -1 : rm && Pp ? Math.sqrt(q2 / c) : s / c;
 }
-// The waveform's paint (both drawings, uniform and on the Hide-silence axis): per pixel k with a level (col >= 2) the
-// PEAK as a faint tint (BA_WAVE_PK of the body's strength) behind the MEAN LEVEL (am, linear: the RMS - 2026-12-16; audio
-// recorded before the receiver kept it, the mean of the peaks) as the body - mirrored about the
-// centre xc on a LINEAR amplitude scale, full scale = the half height hh; never under 1 px each side (2 px of body where
-// audio is: a quiet channel's activity stays visible); edges on whole device pixels. Runs of equal pixels one
-// rectangle; a path per colour (hu: the bearing's hue, -1 / none the strip's own colour, the plain purple)
+// the waveform's peak band: BA_WAVE_PK of the body's strength (the strip's, before the rows - baRowWave)
 const BA_WAVE_PK = 0.45;
-function baWavePaint(c, n, col, am, hu, xc, hh, d, py) {
+// (TL3-ROWS 2, 2026-12-17; bearing-audio.md "The rows' waveforms") Every lane's row shows its own decimator's recorded
+// audio - the Earlier lane its runs' - as the waveform the strip above the rows showed before (the strip's shape:
+// mirrored about the row's centre line, linear, the RMS the body, the peak a faint tint), in the colour that column of
+// the row has (its bearing's with Bearing colours, its frequency's tint without, the merged grey), on the strip's
+// neutral dark (round 2 F1: a clip on a track): the row's bar is drawn as before (bhLnDraw), then the dark put back
+// outside the waveform and, at 1 - BA_WAVE_PK, between the body and the peak. Audio where nothing was heard: the
+// waveform in BA_ROW_NEU on the dark. Heard without a level (no audio recorded: recording off, a receiver without the
+// audio store, audio trimmed; level not kept), or not known and no audio arriving: the bar as before; recorded without
+// audio where nothing was heard: the lane's ground (the dim tint) as before. ONE question for all the rows shown (status audio.env 4: M<lane>.<lane>...), on the
+// strip's cadence - eight rows ask as often as one; an older receiver (audio.env 1..3): the selected row's decimator
+// alone (L<vfo>), the other rows their bars; without the envelope: bars. baRowsPrep: once a draw (the pixel grid, the
+// question); baRowWave: a row (bhLnDraw, after its bar, before the frequencies' labels)
+const BA_ROW_NEU = '#8d98a6';   // (--t4: audio where nothing was heard)
+// the rows' subject: {h: the wire's ('M0.1.E' or 'L<vfo>'), lanes: the answer's names ('L<vfo>' / 'E'), vfos, lane} or null
+function baRowsSubj(g) {
+  if (!baEnvShown() || !bhLnOn() || bhRpView() || bhModeNow() !== 'live') return null;
+  const list = bhLn.list, names = [], vfos = [];
+  for (const r of g.L.rows) {
+    const L = list[r.i];
+    if (!L) continue;
+    if (L.key === 'E') names.push('E');
+    else if (L.vfo !== null && !L.earlier) { names.push(String(L.vfo)); vfos.push(L.vfo); }
+  }
+  if (!names.length) return null;
+  if (+bhStatus.audio.env >= 4) return {h: 'M' + names.join('.'), lanes: names.map(x => x === 'E' ? 'E' : 'L' + x), vfos, lane: true};
+  const S = bhLnSel();
+  if (!S || S.vfo === null || S.earlier || !g.L.rows.some(r => list[r.i] === S)) return null;
+  return {h: 'L' + S.vfo, lanes: ['L' + S.vfo], vfos: [S.vfo], lane: true};
+}
+// the pixel grid of the rows' waveforms (the strip's: a device pixel along time, k = 0 the newest - fixed in time on the
+// uniform axis, through the axis with Hide silence) and the question for the view (baWaveFeed / baWaveFeedS); W or null
+// (LIVE: the rows' tail asked as often as the lanes' own tail - bhLnTailEvery: 1 s at 30 s, 5 s at 10 min -, at least
+// BA_LANE_LIVE: a row shows its audio where its lane says it was heard, so a finer cadence draws nothing sooner;
+// TL3-ROWS budget - several lanes' answers at the strip's 1 s cost +20 % bytes at 10 min)
+let baRowsEvery = BA_LANE_LIVE;
+function baRowsPrep(g, Ax, t1, span) {
+  baWaveG = null;
+  baRowsEvery = Math.max(BA_LANE_LIVE, bhLnOn() && bhLn.ans ? bhLnTailEvery() : 0);
+  const S = baRowsSubj(g), d = window.devicePixelRatio || 1, mh = g.y1 - g.y0;
+  if (!S || !(mh > 0) || !(span > 0)) return null;
+  const t0 = t1 - span, ta0 = t0 * 1000, tv = t1 * 1000, m = Math.max(1, Math.round(mh * d)), live = bhLive();
+  // (audio can be arriving for a row's decimator: the tail is asked; else the store's final in the status says how far
+  // the rows are known to have none - nothing asked: baAudArrives)
+  const arr = baAudArrives(S), F = arr ? 0 : baStFinal();
+  const W = {S, d, m, Ax, arr, F, t1, span, x0: g.R.x0, x1: g.R.x1, y0: g.y0, ry0: g.R.y0, env: true, rows: []};
+  if (Ax) {
+    const n = m, pt = new Float64Array(n + 1), brk = new Uint8Array(n);   // (each pixel's edges in ms: k's newer edge pt[k])
+    for (let k = 0; k <= n; k++) pt[k] = Ax.t(g.y0 + Math.min(mh, k / d)) * 1000;
+    for (let k = 0; k < n; k++) { const p = Ax.P[Ax.idx((pt[k] + pt[k + 1]) / 2000)]; if (p.k === 'b') brk[k] = 1; }
+    const seg = +bhStatus.audio.env >= 2;   // (the form drawn; asked only with this connection's status: baEnvCap)
+    if (seg) baWaveFeedS(S.h, Ax, live, d, arr);
+    else baWaveFeed(S.h, ta0, tv, live, m, arr);
+    Object.assign(W, {n, pt: {t: pt, ax: Ax, y0: g.y0, d}, brk, seg, py: k => g.y0 + k / d});
+  } else {
+    // (tb: the newest grid line at or past the view's end - fr: how far past it, in pixels; n + 1 columns cover it)
+    const msPx = (tv - ta0) / m, tb = (Math.floor(tv / msPx) + 1) * msPx, n = m + 1;
+    baWaveFeed(S.h, ta0, tv, live, m, arr);
+    Object.assign(W, {n, msPx, tb, ta: tb - n * msPx, fr: (tb - tv) / msPx, py: k => Math.round((g.y0 + (tv - (tb - k * msPx)) / (tv - ta0) * mh) * d) / d});
+  }
+  baWaveG = W;
+  return W;
+}
+// a pixel's times (ms): its newer and older edges
+function baRowPxT(W, k) { return W.pt ? [W.pt.t[k], W.pt.t[k + 1]] : [W.tb - k * W.msPx, W.tb - (k + 1) * W.msPx]; }
+// the levels of lane nm ('L<vfo>' / 'E') per pixel - the strip's reading: -1 not known, 0 none, 1 level not kept, 2..255
+// the peak's code (-3 a break); am the mean amplitude (baMeanOf), pk from the peaks. The answer kept for any subject
+// holding the lane (a row that stays while the subject changes keeps its waveform until the new answer)
+function baRowLvl(W, nm) {
+  const n = W.n, col = new Int16Array(n).fill(-1), am = new Float32Array(n), pk = new Uint8Array(n), F = W.F;
+  const has = A => A && !A.err && A.ln && A.ln.has(nm);
+  const U0 = baWave && !baWave.stale && has(baWave) ? baWave : null, X = U0 ? U0.ln.get(nm) : null;
+  const U = U0 ? {t0: U0.t0, t1: U0.t1, w: U0.w, cols: U0.cols, fin: U0.fin, v: X.v, a: X.a, p: X.p} : null;
+  const B0 = W.pt && W.seg && has(baWaveS) ? baWaveS : null, Y = B0 ? B0.ln.get(nm) : null;
+  const B = B0 ? {segs: B0.segs, fin: B0.fin, v: Y.v, a: Y.a, p: Y.p} : null;
+  if (!U && !B) return null;
+  const o = {m: 0, p: 0};
+  for (let k = 0; k < n; k++) {
+    if (W.brk && W.brk[k]) { col[k] = -3; continue; }
+    const [hi, lo] = baRowPxT(W, k);
+    let v = B ? baWaveSAt(B, lo, hi, o) : -1;
+    if (v === -1 && U) {
+      // (not known: outside the answer, or wholly past the store's final - a column reaching past the final holds the
+      // level of its part before it only)
+      if (lo < U.t0 || hi > U.t1 + 0.5 * U.w || lo >= U.fin) v = W.pt ? -1 : lo >= U.fin && hi <= F ? 0 : -1;
+      else {
+        let i0 = Math.floor((lo - U.t0) / U.w), i1 = Math.ceil((hi - U.t0) / U.w) - 1;
+        if (i1 < i0) i1 = i0;
+        i0 = Math.max(0, i0); i1 = Math.min(U.cols - 1, i1);
+        let w = -2, unk = false;
+        for (let i = i0; i <= i1; i++) { const u = U.v[i]; if (u < 0) unk = true; else if (u > w) w = u; }
+        v = w >= 1 ? w : unk || w < 0 ? -1 : 0;
+        o.m = baMeanOf(U.v, U.a, i0, i1, v, U.p); o.p = baMeanPk;
+      }
+    }
+    if (W.pt && v === -1 && F > 0 && hi <= F && lo >= Math.max(B ? B.fin : 0, U ? U.fin : 0)) v = 0;   // (past what was asked, before the store's final: none)
+    col[k] = v;
+    am[k] = v >= 2 ? o.m : 0;
+    pk[k] = v >= 2 ? o.p : 0;
+  }
+  return {col, am, pk};
+}
+// lane L's heard share per pixel from what its bar is drawn from - the lanes' answer, the tail: -1 not known (or not
+// final yet), 0 nothing heard, > 0 heard
+function bhLnActPx(L, W) {
+  // (T the lane's part of the tail - its columns on the tail's grid TT)
+  const A = bhLn.ans, l = bhLnTailOf(L), TT = bhLn.tail, T = l && l.act ? {act: l.act, t0: TT.t0, t1: TT.t1, w: TT.w, n: TT.n, fin: TT.fin} : null;
+  const n = W.n, out = new Int16Array(n).fill(-1);
+  if (!A || !L.act) return out;
+  const w = (A.t1 - A.t0) / A.cols, S = A.sg ? A.sg.segs : null;
+  const fh = S ? 0.5 * S[S.length - 1].w : 0.5 * w, fin = L.now && A.fin !== undefined && A.fin < A.t1 ? A.fin - fh : Infinity;
+  const tfin = T && L.now && T.fin < T.t1 ? T.fin - 0.5 * T.w : Infinity;
+  let j = 0;
+  for (let k = 0; k < n; k++) {
+    if (W.brk && W.brk[k]) continue;
+    const [hi, lo] = baRowPxT(W, k), t = (hi + lo) / 2000;
+    let a = -1;
+    if (T && T.act && t >= T.t0 && t < T.t1) {
+      a = T.act[Math.min(T.n - 1, Math.floor((t - T.t0) / T.w))];
+      if (t > tfin && !(a > 0)) a = -1;
+    } else if (t >= A.t0 && t < A.t1) {
+      let i;
+      if (S) {
+        while (j > 0 && S[j].a > t) j--;
+        while (j < S.length - 1 && S[j].b <= t) j++;
+        const s = S[j];
+        i = t >= s.a && t < s.b ? s.c0 + Math.min(s.n - 1, Math.floor((t - s.a) / s.w)) : -1;
+      } else i = Math.min(A.cols - 1, Math.floor((t - A.t0) / w));
+      a = i >= 0 ? L.act[i] : -1;
+      if (t > fin && !(a > 0)) a = -1;
+    }
+    out[k] = a;
+  }
+  return out;
+}
+// the row's ground per pixel - what the lane shows where nothing was heard (bhLnPaint): in a run of its decimator its
+// tint at 0.3 (merged grey for a merged run), outside one the lanes' dark; ground index per pixel into the colours list
+function baRowGround(L, W) {
+  const n = W.n, gi = new Uint8Array(n), cols = ['#0b0f14'], ix = new Map([['#0b0f14', 0]]);
+  const T = bhLnTailOf(L), B = T && T.blocks && T.blocks.length ? [...L.blocks, ...T.blocks].sort((a, b) => a.t0 - b.t0) : L.blocks;
+  const bm = new Map();
+  let j = B.length - 1;   // (the pixels' times fall with k: one pass down the blocks)
+  for (let k = 0; k < n; k++) {
+    if (W.brk && W.brk[k]) continue;
+    const [hi, lo] = baRowPxT(W, k), t = (hi + lo) / 2000;
+    while (j > 0 && B[j].t0 > t) j--;
+    const b = j >= 0 && B[j].t0 <= t && t < B[j].t1 ? B[j] : j > 0 && B[j - 1].t0 <= t && t < B[j - 1].t1 ? B[j - 1] : null;
+    if (!b) continue;
+    let i = bm.get(b);   // (a block's colour once: a pixel's lookup, not its string)
+    if (i === undefined) {
+      const h = b.k || b.mhz === null || b.mhz === undefined ? BH_LN_MERGED : bhLnTint(b.mhz), c3 = bhLnRgb(h).map(v => Math.round(v * 0.3));
+      const key = '#' + c3.map(v => v.toString(16).padStart(2, '0')).join('');
+      i = ix.get(key);
+      if (i === undefined) { i = cols.length; cols.push(key); ix.set(key, i); }
+      bm.set(b, i);
+    }
+    gi[k] = i;
+  }
+  return {gi, cols};
+}
+// one row's waveform (the turned frame, the row clipped: x0 its left, rh its height): where its level is known and
+// what was heard there is known - heard: the bar's colour kept as the body, the peak band the bar's colour at the
+// strip's strength, around them the timeline's neutral dark (baCol.well, the strip's ground: an audio stretch reads as
+// a clip on a track - TL3-ROWS round 2 F1); nothing heard: the same dark, the waveform in BA_ROW_NEU. Heard while its
+// audio is on its way: the row's ground (baRowGround: the dim tint), not the bar. wl (the selected lane): from where its
+// bar is the graph's rows - heard before the lanes' tail says so: there too, while its audio is on its way, the ground
+// as on the other rows, not the rows' bright bar (TL3-ROWS round 3 D2: "heard, no audio" for audio still coming)
+function baRowWave(c, W, L, x0, rh, wl = Infinity) {
+  const nm = L.key === 'E' ? 'E' : 'L' + L.vfo, R = {key: L.key, name: L.name, nm, x0, y: W.ry0 + x0, h: rh, col: null};
+  W.rows.push(R);
+  if (!W.S.lanes.includes(nm)) return;
+  const lv = baRowLvl(W, nm);
+  if (!lv) return;
+  const act = bhLnActPx(L, W), n = W.n, d = W.d, py = W.py, xc = x0 + rh / 2, hh = rh / 2 - 0.5, x1 = x0 + rh;
+  R.col = lv.col; R.am = lv.am; R.pk = lv.pk; R.act = act;
   const half = a => Math.max(1, Math.min(hh, Math.round(a * hh * d) / d));
-  const pk = k => half(baAmp(col[k])), bd = (k, p) => am[k] > 0 ? Math.min(p, half(am[k])) : 1;
-  const tint = new Map(), body = new Map();
-  const add = (M, h, a, y0, y1) => { let p = M.get(h); if (!p) M.set(h, p = new Path2D()); p.rect(xc - a, y0, 2 * a, y1 - y0); };
+  const GR = baRowGround(L, W), gi = GR.gi, G = GR.cols.map(() => new Path2D()), Gb = GR.cols.map(() => new Path2D());
+  const N = new Path2D(), Nb = new Path2D(), wi = G.length;   // (wi: the neutral dark's paths, after the grounds')
+  G.push(new Path2D()); Gb.push(new Path2D());
+  let any = false;
+  // (per pixel: 0 the bar, 1 heard - the mask, 2 nothing heard - the neutral waveform, 3 heard while its audio is on
+  // its way - not known yet, audio arriving: the ground, not the bar's "no audio" - the newest second or two in LIVE)
+  const tw = wl < Infinity ? k => { const [hi, lo] = baRowPxT(W, k); return hi + lo >= 2000 * wl; } : () => false;
+  const mode = k => lv.col[k] < 0 && W.arr && (act[k] > 0 || (act[k] < 0 && tw(k))) ? 3 : lv.col[k] < 2 || act[k] < 0 ? 0 : act[k] > 0 ? 1 : 2;
   for (let k = 0; k < n;) {
-    if (col[k] < 2) { k++; continue; }
-    const h = hu ? hu[k] : -1, pa = pk(k), ba = bd(k, pa);
+    const md = mode(k);
+    if (!md) { k++; continue; }
+    const pa = half(baAmp(lv.col[k])), ba = lv.am[k] > 0 ? Math.min(pa, half(lv.am[k])) : 1;
     let e = k + 1;
-    while (e < n && col[e] >= 2 && (hu ? hu[e] : -1) === h && pk(e) === pa && bd(e, pa) === ba) e++;
-    const y0 = py(k), y1 = py(e);
-    if (pa > ba) add(tint, h, pa, y0, y1);
-    add(body, h, ba, y0, y1);
+    while (e < n && mode(e) === md && (md !== 3 || gi[e] === gi[k]) && (md === 3 || (half(baAmp(lv.col[e])) === pa && (lv.am[e] > 0 ? Math.min(pa, half(lv.am[e])) : 1) === ba))) e++;
+    const y0 = py(k), yh = py(e) - y0, g = md === 3 ? gi[k] : wi;
+    any = true;
+    if (md === 3) G[g].rect(x0, y0, rh, yh);
+    else if (md === 1) {
+      G[g].rect(x0, y0, xc - pa - x0, yh); G[g].rect(xc + pa, y0, x1 - xc - pa, yh);
+      if (pa > ba) { Gb[g].rect(xc - pa, y0, pa - ba, yh); Gb[g].rect(xc + ba, y0, pa - ba, yh); }
+    } else {
+      G[g].rect(x0, y0, rh, yh);
+      if (pa > ba) N.rect(xc - pa, y0, 2 * pa, yh);
+      Nb.rect(xc - ba, y0, 2 * ba, yh);
+    }
     k = e;
   }
-  if (hu) bhBcRgb();
-  const css = h => h < 0 ? baCol.run : bhBc.css[h];
-  c.globalAlpha = BA_WAVE_PK;
-  for (const [h, p] of tint) { c.fillStyle = css(h); c.fill(p); }
-  c.globalAlpha = 1;
-  for (const [h, p] of body) { c.fillStyle = css(h); c.fill(p); }
-}
-function baWaveDraw(c, g, t0, t1, span) {
-  const T0 = performance.now(), mh = g.y1 - g.y0, aw = g.aw, x = g.ax0, xc = x + aw / 2, d = window.devicePixelRatio || 1;
-  baWaveG = null;
-  if (!(aw > 0) || !(mh > 0) || !(span > 0)) return;
-  c.fillStyle = baCol.well;
-  c.fillRect(x, g.y0, aw, mh);
-  const S = baWaveSubj(t1), env = baEnvShown(), ta0 = t0 * 1000, tv = t1 * 1000, m = Math.max(1, Math.round(mh * d));
-  baWaveG = {ay: g.R.ay, aw, x0: g.R.x0, x1: g.R.x1, t1, span, S, env, lab: ''};
-  // the label at its left, in the gutter: whose audio it is - "Audio" and the selected lane's name (the strip stays in
-  // one place above all the rows: 2026-12-16), on one line where it fits, else on two where the strip is tall enough,
-  // else the name alone (the strip's tip says the rest)
-  bhRealT(c);
-  c.font = (aw >= 20 ? '11px' : '10px') + ' sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'right'; c.fillStyle = baCol.lab;
-  const sl = bhLnSel(), nm = sl && bhLnBuild().length > 1 ? sl.name : '', W = g.R.x0 - 6, X = g.R.x0 - 4, ym = g.R.ay + aw / 2 + 0.5;
-  let lab = nm ? 'Audio ' + nm : 'Audio';
-  if (nm && c.measureText(lab).width > W) {
-    if (aw >= 22) { c.fillText('Audio', X, ym - 6, W); c.fillText(nm, X, ym + 6, W); lab = 'Audio\n' + nm; }
-    else { lab = nm; c.fillText(nm, X, ym, W); }
-  } else c.fillText(lab, X, ym, W);
-  baWaveG.lab = lab;   // (tests: the label drawn)
-  bhPlotT(c, g);
-  if (!S) { baWaveMs = performance.now() - T0; return; }
-  // (Hide silence: the strip on the axis - its own drawing, baWaveDrawAx)
-  const Ax = bhAxOf(g, t1, span);
-  if (Ax) { baWaveDrawAx(c, g, Ax, S, env, t0, t1, span, m, d); baWaveMs = performance.now() - T0; return; }
-  // per device pixel along time (k = 0 the newest): -1 not known, 0 none, 1 level not kept, 2..255 the peak's code.
-  // The pixels' grid is fixed in time (multiples of msPx from the epoch), drawn where the graph puts its times: the
-  // strip moves with the graph's present by fractions of a pixel (LIVE: bhLiveTick), its columns' content stays
-  // put. tb: the newest grid line at or past the view's end (fr: how far past it, in pixels); n + 1 columns cover it
-  const msPx = (tv - ta0) / m, jHi = Math.floor(tv / msPx), tb = (jHi + 1) * msPx, n = m + 1, ta = tb - n * msPx;
-  const col = new Int16Array(n), am = new Float32Array(n), pk = new Uint8Array(n);   // (am: each pixel's mean amplitude - baMeanOf; pk: from peaks)
-  let A = null;
-  // (audio can be arriving for the subject: its tail is asked; else the store's final in the status says how far
-  // the subject is known to have none - nothing asked: baAudArrives)
-  const arr = baAudArrives(S), F = arr ? 0 : baStFinal();
-  if (env) {
-    baWaveFeed(S.h, ta0, tv, bhLive(), m, arr);
-    A = baWave && baWave.h === S.h && !baWave.stale ? baWave : null;
-    if (A && A.err) A = null;
-    for (let k = 0; k < n; k++) {
-      const hi = tb - k * msPx, lo = hi - msPx;
-      // (not known: outside the answer, or wholly past the store's final - an answer's column reaching past the final
-      // holds the level of its part before it only: never drawn where the store has not confirmed it)
-      if (!A || lo < A.t0) { col[k] = -1; continue; }
-      if (hi > A.t1 + 0.5 * A.w || lo >= A.fin) { col[k] = lo >= A.fin && hi <= F ? 0 : -1; continue; }
-      let i0 = Math.floor((lo - A.t0) / A.w), i1 = Math.ceil((hi - A.t0) / A.w) - 1;
-      if (i1 < i0) i1 = i0;
-      i0 = Math.max(0, i0); i1 = Math.min(A.cols - 1, i1);
-      let v = -2, unk = false;
-      for (let i = i0; i <= i1; i++) { const u = A.v[i]; if (u < 0) unk = true; else if (u > v) v = u; }
-      col[k] = v >= 1 ? v : unk || v < 0 ? -1 : 0;
-      am[k] = baMeanOf(A.v, A.a, i0, i1, col[k], A.p);
-      pk[k] = baMeanPk;
-    }
-  } else {
-    // (an older receiver: where audio was recorded, from the line's source - "level not kept")
-    const D = baLineOf(S.track, ta0, tv, bhLive(), S.lane, arr);
-    col.fill(-1);
-    if (D) {
-      const put = (r, val) => {
-        const k0 = Math.max(0, Math.floor((tb - Math.min(r[1], tb)) / msPx)), k1 = Math.min(n - 1, Math.ceil((tb - Math.max(r[0], ta)) / msPx) - 1);
-        for (let k = k0; k <= k1; k++) col[k] = val;
-      };
-      for (const r of D.known) if (r[1] > r[0] && r[1] >= ta && r[0] <= tb) put(r, 0);
-      for (const r of D.runs) if (r[1] >= r[0] && r[1] >= ta && r[0] <= tb) put([r[0], Math.max(r[1], r[0] + msPx)], 1);
-      // (nothing arriving: from the known end up to the store's final, none - as the envelope's)
-      const ke = D.known.reduce((x, r) => Math.max(x, r[1]), -Infinity);
-      if (F > ke) for (let k = 0; k < n; k++) { const hi = tb - k * msPx; if (col[k] < 0 && hi - msPx >= ke && hi <= F) col[k] = 0; }
-    }
+  if (!any) return;
+  for (let i = 0; i < G.length; i++) {
+    c.fillStyle = i === wi ? baColsGet().well : GR.cols[i];
+    c.globalAlpha = 1; c.fill(G[i]);
+    c.globalAlpha = 1 - BA_WAVE_PK; c.fill(Gb[i]);
   }
-  baWaveG.col = col; baWaveG.am = am; baWaveG.pk = pk; baWaveG.msPx = msPx; baWaveG.tb = tb; baWaveG.fr = (tb - tv) / msPx;
-  // the drawing: runs of equal kinds as one rectangle each, one fill a kind; column k's newer edge at the graph's y of
-  // its time (the turned frame: y = g.y0 at the view's end), on the nearest device pixel - as the graph's image is
-  // placed (exact, no smoothing): no blur, and each column's edge where the graph shows the same time
-  const py = k => Math.round((g.y0 + (tv - (tb - k * msPx)) / (tv - ta0) * mh) * d) / d, hh = aw / 2 - 0.5, nkh = Math.max(1, Math.round(aw / 4));
+  c.fillStyle = BA_ROW_NEU;
+  c.globalAlpha = BA_WAVE_PK; c.fill(N);
+  c.globalAlpha = 1; c.fill(Nb);
+}
+// (the selected row: the run a press on Mark would take - amber around it, dim when it cannot be marked; from the same
+// function a press uses, so what is shown is what a press takes; the strip had it before)
+function baRowsMark(c, g, t1, span) {
+  const T = baMkTarget(), sm = bhLn.selMk;
+  if (!T || !sm) return;
+  const r = g.L.rows.find(x => x.i === sm.i);
+  if (!r) return;
+  const Ax = bhAxOf(g, t1, span), mh = g.y1 - g.y0, yOf = Ax ? t => Ax.y(t) : t => g.y0 + (t1 - t) / span * mh;
+  const ya = Math.max(g.y0, yOf(T.r[1] / 1000)), yb = Math.min(g.y1, yOf(T.r[0] / 1000)), M = baMkAction(T), x0 = r.y0 - g.R.y0;
+  if (!(yb >= ya - 1)) return;
   c.save();
-  c.beginPath(); c.rect(x, g.y0, aw, mh); c.clip();
-  if (!baHatch || baHatch.col !== baCol) {
-    const p = document.createElement('canvas');
-    p.width = 1; p.height = 6;
-    const pc = p.getContext('2d');
-    pc.fillStyle = baCol.h0; pc.fillRect(0, 0, 1, 3);
-    pc.fillStyle = baCol.h1; pc.fillRect(0, 3, 1, 3);
-    baHatch = {col: baCol, p: c.createPattern(p, 'repeat')};
-  }
-  const span_ = (pred, f) => {
-    for (let k = 0; k < n;) {
-      if (!pred(col[k])) { k++; continue; }
-      let e = k + 1;
-      while (e < n && pred(col[e])) e++;
-      f(py(k), py(e) - py(k));
-      k = e;
-    }
-  };
-  c.fillStyle = baHatch.p || baCol.h1;   // not known
-  c.beginPath(); span_(v => v < 0, (y, h) => c.rect(x, y, aw, h)); c.fill();
-  c.fillStyle = baCol.nk;   // recorded, level not kept: the flat band
-  c.beginPath(); span_(v => v === 1, (y, h) => c.rect(xc - nkh, y, 2 * nkh, h)); c.fill();
-  c.fillStyle = baCol.base;   // ... its outline, and the base line wherever audio was recorded
-  c.beginPath();
-  span_(v => v === 1, (y, h) => { c.rect(xc - nkh, y, 1, h); c.rect(xc + nkh - 1, y, 1, h); });
-  span_(v => v >= 1, (y, h) => c.rect(xc - 0.5, y, 1, h));
-  c.fill();
-  // the waveform: mirrored about the centre on a LINEAR amplitude scale (baWavePaint). Bearing colours (bhBcSelAt): each
-  // column in the colour of the selected lane's bearing there (bhBrgCss - the lanes' and the graph's function), the
-  // strip's own colour where no bearing is known
-  const at = bhBcSelAt(), hu = at ? new Int16Array(n) : null;
-  if (hu) for (let k = 0; k < n; k++) { if (col[k] < 2) continue; const b = at((tb - (k + 0.5) * msPx) / 1000); hu[k] = b >= 0 ? bhBrgHue(b) : -1; }
-  baWavePaint(c, n, col, am, hu, xc, hh, d, py);
-  if (baWaveG) baWaveG.hu = hu;   // (tests: each column's hue row, -1 none)
-  // (the run a press on Mark would take: amber around it - dim when it cannot be marked; from the same function a
-  // press uses, so what is shown is what a press takes)
-  const T = baMkTarget();
-  if (T && T.r[1] >= ta && T.r[0] <= tb) {
-    const yOf = ms => g.y0 + (t1 - ms / 1000) / span * mh, ya = yOf(T.r[1]), yb = yOf(T.r[0]), M = baMkAction(T);
-    c.globalAlpha = M && M.no === 'norow' ? 0.4 : 1;
-    c.strokeStyle = baCol.mk; c.lineWidth = 1.5;
-    c.strokeRect(x + 0.75, ya - 1, aw - 1.5, Math.max(1, yb - ya) + 2);
-    c.globalAlpha = 1;
-  }
+  bhPlotT(c, g);
+  c.globalAlpha = M && M.no === 'norow' ? 0.4 : 1;
+  c.strokeStyle = baCol.mk; c.lineWidth = 1.5;
+  c.strokeRect(x0 + 0.75, ya - 1, r.h - 1.5, Math.max(1, yb - ya) + 2);
   c.restore();
-  baWaveMs = performance.now() - T0;
 }
-// The strip's question (BRG_AUD_ENV) follows the view: asked for the view and a quarter more on each side, about a
+// The rows' question (BRG_AUD_ENV) follows the view: asked for the view and a quarter more on each side, about a
 // column a device pixel (<= 2000 - the receiver's cap; a whole number of ms a column, the columns on multiples of it
 // from the epoch); again when the view leaves that, when its columns are much coarser than the view's pixels, and
 // while the answer has parts not known yet (minutes the receiver is still indexing: after 1 s, doubling to 8 s).
@@ -52727,7 +52757,9 @@ function baWaveFeed(h, ta, tb, live, px, arr = true) {
   const A = baWave && baWave.h === h ? baWave : null, w = tb - ta, now = performance.now();
   if (!(w > 0)) return;
   const need = Math.max(20, w / Math.max(4, px));   // ms a device pixel (the store's slot at the finest)
-  let r0 = ta - w / 4, r1 = tb + (live ? 5 * BA_LANE_LIVE : w / 4);
+  // (LIVE: past the present by two of the rows' tail periods, at most 5 s - the columns past the present come back '--'
+  // and are asked again by the next tail: every row's of them cost bytes - TL3-ROWS)
+  let r0 = ta - w / 4, r1 = tb + (live ? Math.min(5 * BA_LANE_LIVE, 2 * baRowsEvery) : w / 4);
   // (the receiver answers at most 2000 columns over at most 400 days - parse_env; anything else gets NO answer: the
   // margins shrink to fit the hull less two columns of aligning - the older first -, a view longer than that its newest
   // part; the columns widen when aligning made one more than 2000)
@@ -52746,7 +52778,9 @@ function baWaveFeed(h, ta, tb, live, px, arr = true) {
   // (past the final: LIVE every BA_LANE_LIVE; a view standing still in PAST with its end past the final - the present
   // in it - every BA_WAVE_PAST, as the history's own refresh)
   // (only while audio can be arriving for the subject - baAudArrives; else nothing is coming: not asked again)
-  const past = !full && arr && tb > A.fin && now - A.at >= Math.max(live ? BA_LANE_LIVE : BA_WAVE_PAST, A.gap || 0);
+  // (the doubling - A.gap - waits while the store's final stands still; the status saying it moved on past the answer's
+  // ends the wait - not an answer's error's: TL3-ROWS round 3 D3 - after a stall of the final the edge trailed by the doubled gap, up to 8 s more)
+  const past = !full && arr && tb > A.fin && now - A.at >= Math.max(live ? baRowsEvery : BA_WAVE_PAST, A.ok && !A.err && baStFinal() > A.fin ? 0 : A.gap || 0);
   const out = !full && tb > A.t1 && (arr || !live);
   if (!full && !past && !out) return;
   let q;
@@ -52779,6 +52813,38 @@ function baWaveAsk() {
   ws.send(`BRG_AUD_ENV:${baWaveFly.req}:${W.h}:${W.t0}:${W.t1}:${W.cols}`);   // (transport level, as BRG_AUD_Q)
   baWaveLostT(baWaveFly.req, false);
 }
+// (TL3-ROWS 2) an answer's lanes -> Map(name -> {v, a, p}): a one-subject answer's own lvl / avg / pk under its subject
+// (h); a several-lanes answer's (status audio.env 4: M<lane>...) per lane, "L<vfo>" or "E". null: malformed. v: per column
+// -1 not known ('--'), else the code; a: the mean levels (audio.env 3; null from an older receiver); p: from the peaks
+function baEnvLanes(m, h, n) {
+  const one = o => {
+    const L = typeof o.lvl === 'string' ? o.lvl : '';
+    if (L.length !== 2 * n) return null;
+    const v = new Int16Array(n).fill(-1);
+    for (let i = 0; i < n; i++) {
+      if (L.charCodeAt(2 * i) === 45) continue;   // '--' not known
+      const x = parseInt(L.substr(2 * i, 2), 16);
+      v[i] = Number.isFinite(x) ? x : -1;
+    }
+    const a = baEnvAvg(o.avg, n);
+    return {v, a, p: a ? baEnvPk(o.pk, n) : null};
+  };
+  const M = new Map();
+  if (String(h)[0] === 'M') {
+    if (!Array.isArray(m.lanes)) return null;
+    for (const o of m.lanes.slice(0, 17)) {
+      if (!o || typeof o.l !== 'string' || !/^(L\d{1,2}|E)$/.test(o.l)) continue;
+      const x = one(o);
+      if (!x) return null;
+      M.set(o.l, x);
+    }
+    return M;
+  }
+  const x = one(m);
+  if (!x) return null;
+  M.set(String(h), x);
+  return M;
+}
 function baWaveOnAnswer(m) {
   if (baWaveSF && m && m.req === baWaveSF.req) { baWaveOnSeg(m); return; }   // (Hide silence: the segmented question's)
   const q = baWaveFly;
@@ -52789,28 +52855,27 @@ function baWaveOnAnswer(m) {
              res: Number.isFinite(m.res) && m.res > 0 ? m.res : 20, ok: m.ok !== false, err: typeof m.err === 'string' ? m.err : ''};
   A.fin = Number.isFinite(m.final) && m.final > 0 ? m.final : bhNow() * 1000 - BA_EDGE;
   baFinSeen(m.final);
-  A.v = new Int16Array(q.cols).fill(-1);
-  const L = typeof m.lvl === 'string' ? m.lvl : '';
-  if (!A.err && L.length === 2 * q.cols) for (let i = 0; i < q.cols; i++) {
-    if (L.charCodeAt(2 * i) === 45) continue;   // '--' not known
-    const v = parseInt(L.substr(2 * i, 2), 16);
-    A.v[i] = Number.isFinite(v) ? v : -1;
-  } else if (!A.err) A.err = 'malformed';
-  A.a = A.err ? null : baEnvAvg(m.avg, q.cols);   // (the columns' mean level: audio.env 3 - null from an older receiver)
-  A.p = A.a ? baEnvPk(m.pk, q.cols) : null;       // (the columns whose mean level is the peaks')
+  // (each lane's columns - the subject's own, or a several-lanes answer's per lane: baEnvLanes)
+  A.ln = A.err ? null : baEnvLanes(m, q.h, q.cols);
+  if (!A.err && !A.ln) A.err = 'malformed';
   // (asked again after 1 s while final stands still / the answer is not all known: doubling to 8 s)
   A.gap = P && !(A.fin > P.fin) || !A.ok || A.err ? Math.min(BA_WAVE_RE_MAX, Math.max(BA_WAVE_RE, 2 * ((P && P.gap) || BA_WAVE_RE / 2))) : BA_WAVE_RE;
   // a LIVE tail: into the answer it continues (the same columns), its oldest columns before the view's quarter dropped
-  if (q.tail && P && !P.stale && !A.err && Math.abs(P.w - A.w) < 1e-9 && A.t0 >= P.t0 && A.t0 <= P.t1) {
+  if (q.tail && P && !P.stale && !A.err && P.ln && [...A.ln.keys()].every(k => P.ln.has(k)) && Math.abs(P.w - A.w) < 1e-9 && A.t0 >= P.t0 && A.t0 <= P.t1) {
     const i0 = Math.round((A.t0 - P.t0) / P.w), keep = Math.max(0, Math.min(i0, Math.floor(((bhLive() ? bhNow() * 1000 - 1.25 * bhGV().span * 1000 : P.t0) - P.t0) / P.w)));
-    const n = i0 - keep + A.cols, v = new Int16Array(n);
-    v.set(P.v.subarray(keep, i0), 0);
-    v.set(A.v, i0 - keep);
-    // (the means with it - both answers having them; else none: drawn from the peaks, as an older receiver's)
-    let a = null, p = null;
-    if (P.a && A.a) { a = new Int16Array(n); a.set(P.a.subarray(keep, i0), 0); a.set(A.a, i0 - keep); }
-    if (a && P.p && A.p) { p = new Uint8Array(n); p.set(P.p.subarray(keep, i0), 0); p.set(A.p, i0 - keep); }
-    const M = {h: P.h, t0: P.t0 + keep * P.w, cols: n, w: P.w, at: now, key: P.key, res: A.res, ok: P.ok && A.ok, err: '', fin: A.fin, gap: A.gap, v, a, p};
+    const n = i0 - keep + A.cols, ln = new Map();
+    // (each lane: its columns put after the kept ones; the means with them - both answers having them; else none:
+    // drawn from the peaks, as an older receiver's)
+    for (const [k, X] of A.ln) {
+      const Y = P.ln.get(k), v = new Int16Array(n);
+      v.set(Y.v.subarray(keep, i0), 0);
+      v.set(X.v, i0 - keep);
+      let a = null, p = null;
+      if (Y.a && X.a) { a = new Int16Array(n); a.set(Y.a.subarray(keep, i0), 0); a.set(X.a, i0 - keep); }
+      if (a && Y.p && X.p) { p = new Uint8Array(n); p.set(Y.p.subarray(keep, i0), 0); p.set(X.p, i0 - keep); }
+      ln.set(k, {v, a, p});
+    }
+    const M = {h: P.h, t0: P.t0 + keep * P.w, cols: n, w: P.w, at: now, key: P.key, res: A.res, ok: P.ok && A.ok, err: '', fin: A.fin, gap: A.gap, ln};
     M.t1 = M.t0 + n * M.w;
     baWave = M;
   } else if (q.tail && P && !P.stale) {
@@ -52825,110 +52890,8 @@ function baWaveOnAnswer(m) {
 // segmented answer (BRG_AUD_ENV with the axis' segment list in ms - each segment's columns exactly the uniform
 // question's) or, where that does not reach, the uniform answer had; a pixel in a break -3 (left blank: the break is
 // drawn over it). A receiver without the segmented envelope (audio.env < 2): the uniform question of the view, read
-// through the axis; without the envelope: where audio was recorded (baLineOf), as before
+// through the axis; without the envelope: the rows' bars
 let baWaveS = null, baWaveSF = null, baWaveST = 0, baWaveSW = null;   // the segmented answer kept, its question out, its debounce, the one waiting
-function baWaveDrawAx(c, g, Ax, S, env, t0, t1, span, m, d) {
-  const aw = g.aw, x = g.ax0, xc = x + aw / 2, n = m, mh = g.y1 - g.y0;
-  const pt = new Float64Array(n + 1);   // (each pixel's edges in ms: k's newer edge pt[k], older pt[k + 1])
-  for (let k = 0; k <= n; k++) pt[k] = Ax.t(g.y0 + Math.min(mh, k / d)) * 1000;
-  const col = new Int16Array(n).fill(-1), am = new Float32Array(n), pk = new Uint8Array(n);
-  const brk = new Uint8Array(n);
-  for (let k = 0; k < n; k++) { const p = Ax.P[Ax.idx((pt[k] + pt[k + 1]) / 2000)]; if (p.k === 'b') { brk[k] = 1; col[k] = -3; } }
-  // (audio can be arriving for the subject - baAudArrives: its tail asked; else the store's final in the status says how
-  // far it is known to have none - nothing asked, drawn as none up to there)
-  const arr = baAudArrives(S), F = arr ? 0 : baStFinal();
-  if (env) {
-    const seg = +bhStatus.audio.env >= 2;   // (the form drawn; asked only with this connection's status: baEnvCap)
-    if (seg) baWaveFeedS(S.h, Ax, bhLive(), d, arr);
-    else baWaveFeed(S.h, t0 * 1000, t1 * 1000, bhLive(), m, arr);
-    const B = seg && baWaveS && baWaveS.h === S.h && !baWaveS.err ? baWaveS : null;
-    const U = baWave && baWave.h === S.h && !baWave.stale && !baWave.err ? baWave : null;
-    for (let k = 0; k < n; k++) {
-      if (brk[k]) continue;
-      const hi = pt[k], lo = pt[k + 1];
-      const o = {m: 0, p: 0};
-      let v = B ? baWaveSAt(B, lo, hi, o) : -1;
-      if (v === -1 && U && !(lo < U.t0 || hi > U.t1 + 0.5 * U.w || lo >= U.fin)) {
-        let i0 = Math.floor((lo - U.t0) / U.w), i1 = Math.ceil((hi - U.t0) / U.w) - 1;
-        if (i1 < i0) i1 = i0;
-        i0 = Math.max(0, i0); i1 = Math.min(U.cols - 1, i1);
-        let w = -2, unk = false;
-        for (let i = i0; i <= i1; i++) { const u = U.v[i]; if (u < 0) unk = true; else if (u > w) w = u; }
-        v = w >= 1 ? w : unk || w < 0 ? -1 : 0;
-        o.m = baMeanOf(U.v, U.a, i0, i1, v, U.p);
-        o.p = baMeanPk;
-      }
-      if (v === -1 && F > 0 && hi <= F && (B || U) && lo >= Math.max(B ? B.fin : 0, U ? U.fin : 0)) v = 0;   // (past what was asked, before the store's final: none)
-      col[k] = v;
-      am[k] = v >= 2 ? o.m : 0;
-      pk[k] = v >= 2 ? o.p : 0;
-    }
-  } else {
-    const D = baLineOf(S.track, t0 * 1000, t1 * 1000, bhLive(), S.lane, arr);
-    if (D) {
-      // (sorted ranges against the pixels, oldest pixel first: one pass each)
-      const mark = (R, val) => {
-        let j = 0;
-        for (let k = n - 1; k >= 0; k--) {
-          if (brk[k]) continue;
-          const lo = pt[k + 1], hi = pt[k];
-          while (j < R.length && R[j][1] <= lo) j++;
-          if (j < R.length && R[j][0] < hi) col[k] = val;
-        }
-      };
-      mark(D.known.filter(r => r[1] > r[0]), 0);
-      mark(D.runs.map(r => [r[0], Math.max(r[1], r[0] + 1)]), 1);
-      // (nothing arriving: from the known end up to the store's final, none - as the envelope's)
-      const ke = D.known.reduce((x, r) => Math.max(x, r[1]), -Infinity);
-      if (F > ke) for (let k = 0; k < n; k++) if (col[k] === -1 && pt[k + 1] >= ke && pt[k] <= F) col[k] = 0;
-    }
-  }
-  baWaveG.col = col; baWaveG.am = am; baWaveG.pk = pk; baWaveG.pt = {t: pt, ax: Ax, y0: g.y0, d};
-  const py = k => g.y0 + k / d, hh = aw / 2 - 0.5, nkh = Math.max(1, Math.round(aw / 4));
-  c.save();
-  c.beginPath(); c.rect(x, g.y0, aw, mh); c.clip();
-  if (!baHatch || baHatch.col !== baCol) {
-    const p = document.createElement('canvas');
-    p.width = 1; p.height = 6;
-    const pc = p.getContext('2d');
-    pc.fillStyle = baCol.h0; pc.fillRect(0, 0, 1, 3);
-    pc.fillStyle = baCol.h1; pc.fillRect(0, 3, 1, 3);
-    baHatch = {col: baCol, p: c.createPattern(p, 'repeat')};
-  }
-  const span_ = (pred, f) => {
-    for (let k = 0; k < n;) {
-      if (!pred(col[k])) { k++; continue; }
-      let e = k + 1;
-      while (e < n && pred(col[e])) e++;
-      f(py(k), py(e) - py(k));
-      k = e;
-    }
-  };
-  c.fillStyle = baHatch.p || baCol.h1;
-  c.beginPath(); span_(v => v < 0 && v !== -3, (y, h) => c.rect(x, y, aw, h)); c.fill();
-  c.fillStyle = baCol.nk;
-  c.beginPath(); span_(v => v === 1, (y, h) => c.rect(xc - nkh, y, 2 * nkh, h)); c.fill();
-  c.fillStyle = baCol.base;
-  c.beginPath();
-  span_(v => v === 1, (y, h) => { c.rect(xc - nkh, y, 1, h); c.rect(xc + nkh - 1, y, 1, h); });
-  span_(v => v >= 1, (y, h) => c.rect(xc - 0.5, y, 1, h));
-  c.fill();
-  // (Bearing colours - bhBcSelAt, by time: each pixel in the colour of the selected lane's bearing at its time through
-  // the axis; a path a colour, the strip's own where no bearing is known)
-  const at = bhBcSelAt(), hu = at ? new Int16Array(n) : null;
-  if (hu) for (let k = 0; k < n; k++) { if (col[k] < 2) continue; const b = at((pt[k] + pt[k + 1]) / 2000); hu[k] = b >= 0 ? bhBrgHue(b) : -1; }
-  baWavePaint(c, n, col, am, hu, xc, hh, d, py);
-  baWaveG.hu = hu;   // (tests: each pixel's hue row, -1 none)
-  const T = baMkTarget();
-  if (T && T.r[1] >= pt[n] && T.r[0] <= pt[0]) {
-    const ya = Ax.y(T.r[1] / 1000), yb = Ax.y(T.r[0] / 1000), M = baMkAction(T);
-    c.globalAlpha = M && M.no === 'norow' ? 0.4 : 1;
-    c.strokeStyle = baCol.mk; c.lineWidth = 1.5;
-    c.strokeRect(x + 0.75, ya - 1, aw - 1.5, Math.max(1, yb - ya) + 2);
-    c.globalAlpha = 1;
-  }
-  c.restore();
-}
 // the level of [lo, hi) (ms) in a segmented answer: -1 not known (outside its segments, past its final, '--'), 0 none,
 // else the most of its columns there
 function baWaveSAt(B, lo, hi, o) {
@@ -52955,7 +52918,7 @@ function baWaveFeedS(h, Ax, live, d, arr = true) {
   if (!sq) return;
   const key = h + ':' + sq.s, B = baWaveS && baWaveS.h === h ? baWaveS : null, now = performance.now(), lb = sq.segs[sq.segs.length - 1].b;
   // (past the final: only while audio can be arriving - baAudArrives; LIVE every BA_LANE_LIVE, PAST every BA_WAVE_PAST)
-  const tail = arr && B && B.fin < lb && now - B.at >= Math.max(live ? BA_LANE_LIVE : BA_WAVE_PAST, B.gap || 0);
+  const tail = arr && B && B.fin < lb && now - B.at >= Math.max(live ? baRowsEvery : BA_WAVE_PAST, B.ok && !B.err && baStFinal() > B.fin ? 0 : B.gap || 0);
   const again = B && (((!B.ok || B.err) && now - B.at >= (B.gap || BA_WAVE_RE)) || tail);
   if (B && B.key === key && !again) return;
   // (LIVE with nothing arriving: the view moving on changes the list's first stretch only - what is kept still covers
@@ -53007,47 +52970,43 @@ function baWaveOnSeg(m) {
   if (!err && (S.length !== q.sq.segs.length || +m.cols !== q.sq.n || S.some((x, i) => !Array.isArray(x) || +x[0] !== q.sq.segs[i].a || +x[1] !== q.sq.segs[i].b || +x[2] !== q.sq.segs[i].n))) err = 'not the question\'s';
   let c0 = 0;
   const segs = q.sq.segs.map(x => { const o = {a: x.a, b: x.b, n: x.n, c0, w: (x.b - x.a) / x.n}; c0 += x.n; return o; });
-  const B = {h: q.h, key: q.key, segs, at: now, ok: m.ok !== false, err, v: new Int16Array(q.sq.n).fill(-1)};
+  const B = {h: q.h, key: q.key, segs, at: now, ok: m.ok !== false, err};
   B.fin = Number.isFinite(m.final) && m.final > 0 ? m.final : bhNow() * 1000 - BA_EDGE;
   baFinSeen(m.final);
-  const L = typeof m.lvl === 'string' ? m.lvl : '';
-  if (!B.err && L.length === 2 * q.sq.n) for (let i = 0; i < q.sq.n; i++) {
-    if (L.charCodeAt(2 * i) === 45) continue;
-    const v = parseInt(L.substr(2 * i, 2), 16);
-    B.v[i] = Number.isFinite(v) ? v : -1;
-  } else if (!B.err) B.err = 'malformed';
-  B.a = B.err ? null : baEnvAvg(m.avg, q.sq.n);
-  B.p = B.a ? baEnvPk(m.pk, q.sq.n) : null;
+  B.ln = B.err ? null : baEnvLanes(m, q.h, q.sq.n);   // (each lane's columns, the segments' concatenated)
+  if (!B.err && !B.ln) B.err = 'malformed';
   B.gap = P && P.key === B.key && !(B.fin > P.fin) || !B.ok || B.err ? Math.min(BA_WAVE_RE_MAX, Math.max(BA_WAVE_RE, 2 * ((P && P.gap) || BA_WAVE_RE / 2))) : BA_WAVE_RE;
   if (!B.err || !P) baWaveS = B;   // (an answer that is not the question's: the one had kept, asked again later)
   else P.at = now;
   bhDrawSoon();
   if (baWaveSW && !baWaveST) baWaveAskS();
 }
-// the strip's title (the hover; bhRpCutTip calls it): the time there, the run of recorded audio around it and its
-// frequency, its peak - from what the last draw drew (baWaveG): no layout, no question per pointer move
+// a row's title (the hover; bhRpCutTip calls it): the row's name, the time there, the run of recorded audio around it and
+// its frequency, its RMS and peak - from what the last draw drew (baWaveG: its rows): no layout, no question per pointer
+// move. '' off a row with a waveform (its bar's own words stay)
 function baWaveTip(X, Y) {
   const G = baWaveG;
-  if (!G || !(G.aw > 0) || Y < G.ay - 0.5 || Y >= G.ay + G.aw + 0.5 || X < G.x0 || X > G.x1) return '';
-  const old = G.env ? '' : '\nThe waveform shows once the receiver is updated (this one keeps no audio level): the bands are where audio was recorded';
-  const t = G.pt ? G.pt.ax.t(G.pt.y0 + G.x1 - X) : G.t1 - (G.x1 - X) / (G.x1 - G.x0) * G.span, ts = bhTime(t, true, G.span >= 86400);
-  if (!G.S || !G.col) return `Audio · ${ts} · no audio for this subject here` + old;
-  const n = G.col.length, k = G.pt ? Math.max(0, Math.min(n - 1, Math.floor((G.x1 - X) * G.pt.d))) : Math.max(0, Math.min(n - 1, Math.floor((G.tb - t * 1000) / G.msPx))), v = G.col[k];   // (G.tb: the grid's newest line)
-  if (v === -3) return `Audio · ${ts} · not heard (hidden: Hide silence)`;
-  if (v < 0) return `Audio · ${ts} · not known yet` + old;
-  if (v === 0) return `Audio · ${ts} · no audio recorded` + old;
+  if (!G || X < G.x0 || X > G.x1) return '';
+  const R = G.rows.find(x => Y >= x.y - 0.5 && Y < x.y + x.h + 0.5);
+  if (!R || !R.col) return '';
+  const t = G.pt ? G.pt.ax.t(G.pt.y0 + G.x1 - X) : G.t1 - (G.x1 - X) / (G.x1 - G.x0) * G.span, ts = bhTime(t, true, G.span >= 86400), who = `Audio ${R.name}`;
+  const n = R.col.length, k = G.pt ? Math.max(0, Math.min(n - 1, Math.floor((G.x1 - X) * G.pt.d))) : Math.max(0, Math.min(n - 1, Math.floor((G.tb - t * 1000) / G.msPx))), v = R.col[k];   // (G.tb: the grid's newest line)
+  if (v === -3) return `${who} · ${ts} · not heard (hidden: Hide silence)`;
+  if (v < 0) return `${who} · ${ts} · not known yet`;
+  if (v === 0) return `${who} · ${ts} · no audio recorded`;
   let a = k, b = k;
-  while (b + 1 < n && G.col[b + 1] >= 1) b++;
-  while (a > 0 && G.col[a - 1] >= 1) a--;
+  while (b + 1 < n && R.col[b + 1] >= 1) b++;
+  while (a > 0 && R.col[a - 1] >= 1) a--;
   const t0 = G.pt ? G.pt.t[b + 1] / 1000 : (G.tb - (b + 1) * G.msPx) / 1000, t1 = G.pt ? G.pt.t[a] / 1000 : (G.tb - a * G.msPx) / 1000;
-  const tr = G.S.lane ? bhLaneTrackAt(t) : G.S.track, e = tr > 0 && bhTk.list ? bhTk.list.find(x => x.track === tr) : null;
-  const mhz = e ? ` · ${bhLnMhzTxt(e.mhz)} MHz` : '';
-  const fp = G.pk ? G.pk[k] : 2, mn = G.am && G.am[k] > 0 && fp !== 2 ? Math.round(20 * Math.log10(G.am[k])) : null;
+  const L = bhLnBuild().find(l => l.key === R.key), bk = L ? L.blocks.find(x => x.t0 <= t && t < x.t1 && !x.k) : null;
+  const mhz = bk && bk.mhz !== null ? ` · ${bhLnMhzTxt(bk.mhz)} MHz` : '';
+  const fp = R.pk ? R.pk[k] : 2, mn = R.am && R.am[k] > 0 && fp !== 2 ? Math.round(20 * Math.log10(R.am[k])) : null;
   // (2026-12-16: the body is the RMS; audio recorded before the receiver kept it: the mean of the peaks - drawn fuller;
   // an answer without mean levels - an older receiver: the peak alone)
   const mt = mn === null ? '' : fp === 1 ? ` · level ${mn} dBFS from the peaks (recorded before the receiver kept the RMS: drawn fuller)` : ` · RMS ${mn} dBFS`;
-  const lv = v >= 2 ? `${mt} · peak ${Math.round((v - 2) * 60 / 253 - 60)} dBFS` : G.env ? ' · level not kept (recorded before the receiver kept levels)' : '';
-  return `Audio · ${ts} · audio recorded ${bhTime(t0, true, false)} – ${bhTime(t1, true, false)}${mhz}${lv}` + old;
+  const lv = v >= 2 ? `${mt} · peak ${Math.round((v - 2) * 60 / 253 - 60)} dBFS` : ' · level not kept (recorded before the receiver kept levels)';
+  const hd = R.act && R.act[k] === 0 && v >= 2 ? ' · nothing heard' : '';
+  return `${who} · ${ts} · audio recorded ${bhTime(t0, true, false)} – ${bhTime(t1, true, false)}${mhz}${lv}${hd}`;
 }
 
 // a help text set the way the page's tooltip keeps it (it moves `title` to data-tip on first use: never both)

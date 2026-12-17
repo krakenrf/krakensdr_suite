@@ -172,6 +172,10 @@ struct EnvAsk {
     // (a, b ms, n columns) answered as the uniform question of [a, b) with n columns; empty: the uniform form. With
     // segments t0 / t1 are the first a and the last b, cols the sum of the n
     std::vector<std::array<int64_t, 3>> segs;
+    // (2026-12-17, status audio.env 4) M<lane>.<lane>... - several lanes in ONE question (the timeline's rows): each a
+    // decimator 0..15, or E (-1: the Earlier lane, the runs whose decimator is not known); 1..17 of them, no one twice.
+    // The answer carries "lanes":[{"l":"L<vfo>" | "E", "lvl", "avg", "pk", "ok"(, "sok")}] in the order asked
+    std::vector<int> many;
 };
 bool parse_env(const std::string& cmd, EnvAsk* a);
 // the answer built on the reader thread (one question a page waits: a newer replaces it - that one gets no answer):
@@ -188,6 +192,9 @@ struct EnvPart {
     bool ok = true;
 };
 bool envelope_seg(const EnvAsk& a, std::vector<EnvPart> parts, std::function<void(std::string)> reply, uint64_t page);
+// (2026-12-17) a question of several lanes (a.many): per lane, in a.many's order, its parts - one (the uniform form) or
+// one a segment. One answer, the dirty minutes made by the reader bounded over the whole question
+bool envelope_many(const EnvAsk& a, std::vector<std::vector<EnvPart>> lanes, std::function<void(std::string)> reply, uint64_t page);
 // the answer that says the question was refused (a lane without a question slot; a receiver whose audio store is not running)
 std::string env_refused(const EnvAsk& a, const std::string& why);
 

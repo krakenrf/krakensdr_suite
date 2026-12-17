@@ -5555,7 +5555,8 @@ sets the canvas transform (a clockwise quarter turn), `bhRealT` restores it; tex
 not to be rebuilt: the LOBE AT THE PLAYHEAD replaced it (in LIVE the newest frame, the history graph beside it holds
 the time): `#bh-wf` is the lobe plot (`bhDrawWf`) - in LIVE the VFO's newest MUSIC frame in
 blue (`BH_LIVE_COL`), else the moment shown in amber (`BH_MOMENT_COL`); its caption "Live ·" / "Past ·" / "Moment ·"
-(pointing) / "Replay ·".
+(pointing) / "Replay ·". (2026-12-17, TL3-ROWS: the lobe plot is gone - the MUSIC DoA window shows the stored lobe
+in the past; *Closed lanes leave the view, each row its own waveform, the lobe in the DoA window* below.)
 
 **The layout (round 2, L1).** The side column of controls is gone (TL_SPEC 2.1): the timeline (the graph, its lane
 row, the ruler, the transport under them) takes the window's width beside a narrow lobe pane (`.bh-pane-w`, 170 px;
@@ -5915,7 +5916,7 @@ lane: the receiver's "no DoA rows in this span" in the dialog's state line), and
 merged stretch, not known); `bhLaneAud(key)` - the lanes' `aud` columns of a lane (default the selected): `{t0, t1,
 cols, val: Int16Array}` (per column 0-255, -1 not known) or null (no answer, no audio store).
 
-**The small layout when low** (under 250 px of plots - 1366 x 768 gives ~175; `bhLowFit`, `.bh-low`): the lobe stays
+**The small layout when low** (removed in TL3-ROWS round 2: with the lobe plot gone nothing read `.bh-low`; under 250 px of plots - 1366 x 768 gives ~175; `bhLowFit`, `.bh-low`): the lobe stays
 beside the timeline, the moment text is two lines under it (scrolls in its box), the chips of the IDs heard at the
 playhead one line under that (round 2, L5: the IDs tab and its popover are gone). `.bh-pane-w` clips:
 nothing runs under the transport in any size. The head with the VFO select gone: one line at 1600 x 1000 and at 1366
@@ -10901,3 +10902,206 @@ three VFOs recording, a copy of the user's store; headless Chromium, `--mute-aud
   (the status, the transport's line and the Download say the browser refused the connection and to install the
   certificate; 4 requests at 0, 5, 15, 35 s). The status line read with the output's own fault (`baCk`: a muted
   headless output stalls, and that is said first) set aside.
+
+### Closed lanes leave the view, each row its own waveform, the lobe in the DoA window (2026-12-17; work order TL3-ROWS, from 92694077)
+
+The user: "If a decimator closes, once its data is outside of the current timeline zoom, that timeline should
+disappear from the view. But then if we zoom out and it's in view, it should reappear"; "Just show the waveform in the
+decimator timeline row. If audio is not recorded, show a solid bar"; "I think we don't need the DoA plot within the
+bearings window. We can just view it in the DoA and Map window."
+
+**1. A closed decimator's lane is listed exactly while the view holds something recorded of it.** "The view" is
+`bhLnHull()`: the view's [t0, t1], with Hide silence the hull of the stretches it shows (`bhSil.lay`, null when it
+shows none). `bhLnInView(v | 'E')` asks the lanes' answer's and the LIVE tail's blocks (`bhLnBlocksMeet`, the end
+cached on the list); the Earlier lane also counts its columns not known yet. `bhLnBuild` lists an open decimator's lane
+always, a closed one (`bhLn.seen`, or named in the answer) and the Earlier lane only while in view; its signature holds
+the in-view list and `bhLive()`, so the list is built again when a lane enters or leaves - nothing else changes: the
+rows under it move up, the hit tests (`bhLnRowAt`) follow the same list. Following the present a lane leaves when its
+last recorded second passes the view's start (checked on each LIVE step, the tail every 1 s at 30 s); a zoom out lists
+it with that view's first answer. The selected one: in LIVE it leaves as the others and the selection passes to what
+a fresh page selects (`bhLnLeft`: `bhUi.vfo` null - the spectrum's active decimator -, the Earlier lane's `bhUi.tk`
+cleared); in a stopped view (PAST) it stays while selected (as before: a lane picked and looked at is not taken away).
+A tail's merge (`bhLnOnTail`) now ends the old tail's blocks at the new tail's start: while the receiver still held
+the closed decimator's track (GONE_MS, 3 s) it drew its run on to the present; the new tails say where it really ended,
+so the lane leaves by its true last second (before: 1-2 s late, never once the old tail had the run up to the
+present). A receiver without the lanes' wire (before 29a372d0): as before.
+
+**2. Each row shows its own decimator's audio.** The strip above the rows (`baWaveDraw`, `baWaveH`, `R.ay` / `R.aw`)
+is gone; `bhLnDraw` asks `baRowsPrep` once a draw (the grid, the question, `baWaveG`) and, after each row's bar,
+`baRowWave` draws that row's waveform over it: the mirrored linear waveform of the strip (the RMS `avg` as the body,
+the peak as a tint at `BA_WAVE_PK`), in the colour that column of the row has (the bar's: the bearing's with Bearing
+colours, the frequency's tint without, merged grey), on the row's ground (`baRowGround`: what the lane shows where
+nothing was heard - its run's tint at 0.3, outside a run the lanes' dark), drawn as masks: where heard, the ground
+put back outside the peak and at 0.55 between the body and the peak, so the bar's own colour (with its strength and
+the selected lane's graph rows) stays the body; recorded where nothing was heard: the ground, the waveform in
+`BA_ROW_NEU` (grey); heard but no level (recording off, trimmed, not known yet): the bar as before; nothing heard
+and no audio: as before. The rows may be taller (up to `BA_ROW_BIG` 24 px, 28 maximised; the lanes up to 50 % of the
+canvas where they were 40 % - the strip's room), the plot keeps `BH_LN_PLOT`. The wire: ONE question for every row
+shown (`BRG_AUD_ENV ... M<lane>.<lane>...`, status `audio.env` 4; `bearing-audio.md` section 4), on the strip's cadence
+except in LIVE: its tail as often as the lanes' own tail (`baRowsEvery` = `bhLnTailEvery()`, at least 1 s: 1 s at 30 s,
+5 s at 10 min - a row shows audio where its lane says it was heard, so a finer cadence drew nothing sooner) and past the
+present by two of those periods, at most 5 s (the columns past the present come back `--`; every row's cost bytes).
+Measured with the strip's 1 s / 5 s: +20 % bytes at 10 min docked (the budget's limit 15 %); with this: below.
+Older receivers: env 3 (92694077) and env 2 (06ad8efa) - the selected row asks `L<vfo>` as the strip did and shows
+its waveform (env 2: drawn from the peaks), the other rows their bars; no envelope (29a372d0) - every row its bar.
+Where the strip's parts went: the level tooltip (`baWaveTip`: "Audio D1 · time · audio recorded a – b · MHz · RMS ...
+dBFS · peak ..." or "from the peaks", "nothing heard") is the row's under the pointer; the amber Mark frame
+(`baRowsMark`) is drawn on the selected row; presses, drags and hover were the row's already; "not known yet" shows
+the bar (the hatch was the strip's); the test handles: `baWaveG` (now `{.., rows: [{key, name, nm, x0, y, h, col, am,
+pk, act}]}`), `R.au` (2 = rows with audio), `R.ay` = `R.la0`, `R.aw` 0. The replay / file well (`au` 1) is as before.
+
+**3. No lobe plot in the window.** `#bh-wf`, its caption and `bhDrawWf` / `bhWfSigOf` / `bhDrawWfIf` are gone; the
+readout `#bh-view` and the chips keep one line over the graph (`.bh-pane-w` 20 px: the moment's time, subject,
+bearing, confidence, the waiting / gap words - `bhLiveLine` for LIVE; the full text as its title when cut), a chip
+press picks as before. The graph takes the pane's width. `BRG_HIST_LIVE` is still asked: the graph's live tail
+(`bhLtGet`), Hide silence's live runs and the clock's bound use its frames - only the plot's drawing went. In the past
+(the window open, its clock not LIVE, not a file) the MUSIC DoA window's plot of the selected decimator
+(`bhDoaPastDraw`, asked first by `PolarPlot.draw`) shows the playhead's stored lobe (`bhPin`, the graph's frame turned
+back: a bearing b from north at the moment's heading h is the MUSIC azimuth h - b) in the moment's amber with its peak
+line and the IDs' marks, and a badge "Past · time · bearing · LIVE" (`bhDoaBadge`, the map's style); "nothing heard
+then", "waiting for the receiver…" when so. LIVE, the window closed or a file shown: the plot draws as before, pixel
+for pixel (tested). The MUSIC readout under the plot stays live. The elevation plot (3-D arrays) stays live: no
+elevation is stored. A 250 ms poll redraws the plot and the badge when what they show changes.
+
+How it was tested (the TEST receiver on 29800, the kit's FM scene: three NBFM transmitters at 60 / 210 / 300 degrees,
+audio recorded; the load 23 - 41 on 16 cores; the base = 92694077's page on the same receiver unless said):
+
+| test | base | this |
+|---|---|---|
+| `t_close.py` 30 s LIVE: D2 closed by its card's x, leaves after its last second passed the view's start, 10 min back with its blocks, 30 s gone | never left | left 0.0 s after its last second passed, back in 0.01 - 0.46 s, gone (plain, Hide silence, selected) |
+| `t_earlier.py` the Earlier lane (an Earlier run added to the page's answers - no store has one, the clock cannot be moved): leaves, back at 10 min, PAST + selected stays | never left | 0.08 - 0.23 s, back 0.4 s, stays in PAST while selected |
+| `t_rows2.py` every row's waveform (middle line vs edge in the heard columns), no strip, recording off by its switch: bars after it | strip (aw 40), 0 % | aw 0, 100 % in each row; bars after the switch, waveform before |
+| `t_doapast.py` no `#bh-wf`, graph = pane width, readouts LIVE / PAST / gap, DoA plot in PAST at 60 / 210 / 300 deg, badge and time, LIVE again, LIVE pixels | fails (#bh-wf, no stored lobe) | peaks 60.0 / 210.0 / 300.0, badges, hashes equal to the base's |
+| `t_compat2.py` this page on 92694077 / 06ad8efa / 29a372d0 | - | env 3: the selected row's waveform; env 2: the same from the peaks; none: bars |
+| `t_journey3.py` the order's three journeys, clicks and the wheel only, a fresh profile | - | 21 / 21, twice |
+| `t_close.py` at 10 min, the real 10 minutes | - | left 0.11 s after its last second passed, 600.5 s after the close |
+| `t_close.py` Hide silence and the closed lane selected together (`bhLnHull` read the runs through `bhSilAns`, whose subject asks `bhVfoDec`, which asks the hull: a loop - it reads `bhSil.ans` now) | - | before the fix: "Maximum call stack" at the first draw; after: PASS |
+
+The ResizeObserver message "loop completed with undelivered notifications" comes on opening Bearings on the base page
+as on this one (a window error event; the journeys set it aside).
+
+**The budget** (`budget2.sh`, `bud.py`: 92694077's page and this one alternating on this receiver, 3 rounds of 30 s a
+state, LIVE, three decimators recording audio; medians; the load average beside each pair):
+
+| measure | 92694077 | this | load |
+|---|---|---|---|
+| timeline questions /s, 10 min (docked / maximised) | 1.16 / 1.13 | 0.80 / 0.76 (limit 1.5) | 13 - 35 |
+| timeline questions /s, 30 s | 2.16 / 1.99 | 2.29 / 2.13 (limit 3) | 13 - 34 |
+| `BRG_AUD_ENV` /s, 10 min / 30 s docked | 0.56 / 0.73 | 0.20 / 0.86 | |
+| bytes /s of the history's answers, 10 min, 3 rows (docked / maximised) | 1294 / 1368 | 1021 / 1150 (-21 / -16 %; limit +15 %) | 13 - 35 |
+| bytes /s, 30 s (docked / maximised; not in the budget) | 2644 / 3209 | 3856 / 5438 | |
+| docked 1600 x 1000: main thread busy, 30 s / 10 min | 40.1 / 38.6 % | 40.8 / 37.6 % (limit +3 points) | 15 - 35 |
+| docked: frames /s, 30 s / 10 min | 59.5 / 58.9 | 59.0 / 59.5 | |
+| maximised 2560 x 1440 ratio 2: long tasks / 30 s, 30 s / 10 min | 7 / 7 | 7 / 10 (1.0 / 1.43 x; limit 1.5 x) | 12 - 31 |
+
+Two changes came from the budget: the rows' LIVE tail on the lanes' tail cadence (above; before it +20 % bytes at 10
+min docked), and `baRowGround` colouring a block once, not every pixel (it built a colour string a pixel: 1.23 ms a
+row a draw, bhDraw 6.4 ms against the base's 1.7 at 30 s docked; after: 0.09 ms a row, bhDraw 2.5 ms; before it the
+docked main thread was +7 / +8 points). The governor (`t_gov2.py`): all pass. The picture test (`t_pic.py`, docked
+and maximised, 30 s - 1 h, Hide silence off / on, lanes, a resize, colours): a step draws exactly as a draw from
+scratch in every check (AB 0); its third comparison, with the old turned drawImage (`bhGlBlit` off), differs in 1 -
+3 pixels at 10 min / 1 h docked and for a third lane selected (99 docked, 1978 maximised, nearly all a neighbour's
+colour - sampling across a cell's edge), where 92694077's page in its own layout has none: the graph's height
+changed with the rows (no code of the graph's image changed).
+
+**Round 2 (2026-12-18, work order TL3_ROWS_R2, on 56e789da).**
+
+F1 - a row's audio reads as a clip on a track. The rows drew the waveform on the row's ground, the dim frequency tint
+(D1: a green body, a dim green peak band, the brown tint around them - three tones in 20 px, it read as speckle; with
+Bearing colours off orange on brown). `baRowWave` now puts the strip's neutral dark (`baCol.well`, the `--s0` token the
+strip's ground was) around the body and, at the strip's strength (`BA_WAVE_PK`), around the peak band, in every column
+that has audio - heard, or recorded where nothing was heard (the grey waveform). The dim tint stays the ground where
+the decimator recorded without audio (silence, squelch closed); the solid bar where it was heard without audio, also
+for the second or two after a transmission ends; a heard column whose audio is still on its way (LIVE) shows the tint.
+No frame is drawn around the audio stretches; the frequency tags are drawn over the rows as before. The draw's cost
+(`prof_rows.py`, docked 1600 x 1000, 3 rows of programme audio, LIVE, two rounds each, load 16 - 19): `bhDraw` 1.68 /
+1.68 ms (56e789da) and 1.72 / 1.80 ms (this) at 30 s, 1.97 / 2.08 and 2.05 / 2.07 ms at 10 min; `baRowWave` 0.25 -
+0.29 ms a row both. The picture test: a step = a draw from scratch (below, on the merge).
+
+F2 - the readout on the caption's line. `bhWcapFit` puts the readout (and the IDs' chips) at the right of the caption's
+line (`.bh-wcap`: the readout line out of the flow, over the caption's empty end) when the caption's words, the
+readout's whole width and at least `BH_WCAP_CH` (140) px of the chips fit; else their own line above, as before.
+Nothing is cut in either place (the readout's title holds its words, as before). Back onto the caption's line only
+with `BH_WCAP_HY` (24) px to spare: a readout's numbers changing width do not move the graph. Measured when the
+readout's or the caption's words or the chips change, and when the graph's width changes (`bhSizeSeen`). `t_wcap.py`
+(the programme scene, 3 rows, 30 s, LIVE and PAST, 9 s of sampling each: no cut, no overlap, no switch back and forth):
+
+| layout | 56e789da | this, no IDs | this, 4 IDs (stubbed) |
+|---|---|---|---|
+| docked 1920 x 1080 / 1600 x 1000 / 1366 x 768 (the window 890 / 704 / 568 px) | own line; plot 54 px, rows 21 px | caption's line; plot 68 px, rows 24 px | 1920: caption's line, chips 267 - 371 px; 1600: caption's line in LIVE (chips 202 px, scroll), own line in PAST (its readout is longer); 1366: own line |
+| docked 1100 x 800 (414 px) | own line; plot 53, rows 12 | own line (as before) | own line |
+| maximised 2560 x 1440 | own line; plot 1118 | caption's line; plot 1141 | caption's line, chips 365 - 396 px |
+| phone 390 x 844 | own line | own line | own line, the chips scroll |
+
+The ID chips stay with the readout: on the caption's line with it where it moves there (they scroll in what is left,
+at least 140 px), else on its own line after it.
+
+F3 - removed: `baLineOf`, `baLaneFeed`, `baLaneAsk` and their state (`baLane`, `baLaneW`, `baLaneWT`, the audio queue's
+`lane` kind), `baHatch`, `baWavePaint`, `baWaveMs`, `bhBcSelAt` / `bhBcSelAtA` (the strip's colours), `bhLowFit` /
+`BH_LOW_H` and its ResizeObserver (`.bh-low` had no CSS left), `baCol`'s strip colours, `bhGeom`'s `R.ay` / `R.aw` /
+`g.aw` (the tests read `R.aw` as 0: now absent). Kept: `BA_LANE_DEB` / `BA_LANE_MAXW` (the rows' debounce), `g.ax0`
+and `BA_LANE` (a replay's well). Dead before this work and left: the `tk` class of the old lobe pane, `baLaneAsked`.
+
+F4 - "a just-closed lane's previous selection can flip" (`t_flip.py`: D2 selected at 30 s LIVE, closed by its card's
+x, the selection and the graph's subject polled every 50 ms; then a zoom out to 10 min at +20 s). 92694077: at +52 ms
+the selection goes to D0 and the graph to D0's history (`bhVfoDec` keeps a closed decimator only once `bhLn.seen` has
+it, and `seen` is filled only by a lanes' answer that lists it closed - the answer had it open), while `bhUi.vfo`
+stays 2; the next lanes' answer (here the zoom out, at +20.5 s; in LIVE any new answer - a span change, a reconnect)
+lists D2 closed, `seen` takes it and the selection jumps back to D2 with no press. This work (since 7eaa8c6a:
+`bhLnClosedHas` also takes a lane the answer names) keeps D2 selected through the close and the zoom out; following
+the present it leaves with its lane (item 1) and hands the selection on once (`bhLnLeft`: `bhUi.vfo` null). Fixed by
+item 1; nothing more changed.
+
+Found on the merge with tl3-rec-a (2026-12-18), both on 56e789da's page too, both fixed on this branch:
+- The hand-over could be lost with Hide silence on (`t_close.py silsel`: 1 run in 3 on 56e789da's page, the closed
+  lane selected again by the zoom out's answer - the flip above by another way). `bhLnLeft` runs from a timeout after
+  the build that dropped the lane and asked `bhLnHull` again; a new runs answer between the two builds Hide silence's
+  layout again and the hull can be a moment wider, so the lane still met it, nothing was handed on and nothing
+  retried. The build's hull is passed to `bhLnLeft` now (6 runs of sel / silsel / sil after it: no flip).
+- In PAST, another decimator selected left the old plot's "Past" badge until the 250 ms poll (`t_doapast.py`: "a
+  badge on another plot", 1 run in 4 on either page). `bhDoaPastDraw` hides the others' badges when it shows its own.
+- Seen, not changed: with Hide silence a closed lane can come back for a moment without a zoom when a new runs answer
+  widens the hull of the shown stretches back over its last second (the hull is the rule: item 1); 1 run in 6.
+
+**Round 3 (2026-12-18, work order TL3_ROWS_R3, the orchestrator's acceptance on fa41e6cb).**
+
+D1 - after a decimator was closed the other rows drew their new seconds as the ground only, for a minute. The cause
+was the receiver, not the page: the closed VFO's pre-roll ring stayed in the audio thread's VFO list, and `final`
+(publish_floor counts each ring's first block) stood still at the close until the entry went 60 s later. Past
+`final` every lane's levels are "not known yet" (`baRowLvl`), so the rows showed the ground, and the page's tail
+questions began at the answer's last column before `final` - the same t0 every time, the question growing with the
+view (677 columns x 3 lanes every 2 s). Now the ring is let go once the stream is 2 s past its newest block
+(`RING_STALE_MS`, bearing-audio.md section 7); the status' `final` stays 4.3 - 4.6 s behind the wall clock through a
+close (it fell 1 s a second before). The same held for any way a VFO's blocks stop while its entry stays: a
+decimator's DoA off, the tap's decision. `t_wavehold.py` (uk/e2e): D1's row's newest 25 s less the newest 4 s (10 s
+at 10 min - the rows' tail every 5 s there) >= 90 % waveform columns from 6 s after each event, and never one t0 in
+more than 3 consecutive LIVE questions, through closes (unselected while its audio arrives, selected, Hide silence
+on, a squelch never open, set to Digital, a second close), the rows leaving, zoom out and in, the Audio switch off
+and on.
+
+D2 - the selected row's newest seconds showed a bright solid block: its bar there is the graph's rows (heard before
+the lanes' tail says so - act -1), which baRowWave left as the bar, "heard, no audio" for audio on its way.
+`bhLnDraw` passes where the rows begin and baRowWave draws the ground there too while audio arrives
+(`t_selnew.py`: the solid share of D1's newest 3 s selected 0.78 -> 0.001, the clock in PAST with the view at the
+present 0.77 -> 0.001).
+
+D3 - how far the waveform trails the present in LIVE (`t_lag.py`: seconds from the view's end back to the newest
+waveform column of an always-open row, 4 a second). Three things bound it: the store's `final` (the stream clock's
+HOLD_MS 2 s - longer while a late episode is open -, the chunks' commit every 1 s, the decimators' delay and
+FINAL_MARGIN_MS: 3.4 - 4.5 s behind the wall clock here, up to ~6 s with every core busy), the rows' tail cadence (a
+question every 1 s at 30 s, every 5 s at 10 min; the answer's columns past its `final` stay unknown until the next
+one) and the draw step. A fourth made the long tails: while an answer's `final` did not move the next question waited a
+doubling gap (2, 4, 8 s) - and two answers a second apart can meet the same `final` (it moves in 1 s commits), so now
+and then the edge trailed by a further 2 - 4 s with the store's `final` already past it. Now the status' `final` past
+the answer's ends that wait (dbg_lag, maximised, after the Audio switch on: p95 5.57 -> 4.60 s, max 7.39 -> 5.00 s).
+Five minutes each (programme scene, D1 selected; load 4 - 18): steady LIVE median / p95 / max docked 3.74 / 4.39 /
+5.56 s (92694077's strip 4.33 / 9.50 / 16.09), maximised 3.94 / 4.92 / 8.04 (3.89 / 4.98 / 7.96); from 10 s after
+the Audio switch on, a close, a zoom in at most 5.3 s (92694077 after a close: 25 s - its receiver held `final` as in
+D1). The tail questions at 30 s after a close (`t_qrate.py`): 0.95/s, 1.6 kB/s, one t0 never twice (fa41e6cb: 0.50/s,
+3.8 kB/s, one t0 12 times); at 10 min 0.20/s, 0.1 kB/s on both.
+
+Also found: in PAST the DoA plot of the decimator selected before could keep its "Past" badge - a moment answered late
+for it drew that plot between two polls, and the badge was hidden only when the poll's decimator changed; it stayed
+on into LIVE (`t_doapast`, 1 run in the round's battery). Each past draw and each poll now hides every badge but the
+drawn plot's (4 runs of 4 pass).
+

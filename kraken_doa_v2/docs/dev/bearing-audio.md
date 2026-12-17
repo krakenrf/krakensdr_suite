@@ -343,14 +343,15 @@ receiver has this feature (a page hides every audio control without it):
            "newest": <epoch s of the newest audio, 0 = none>,
            "rec": [<vfo ids being recorded right now>],
            "dropped": <chunks dropped since start>, "err": "",
-           "final": <epoch ms>, "env": 3 }
+           "final": <epoch ms>, "env": 4 }
 ```
 
 `env` (2026-12-15): the receiver keeps the envelope and answers
 `BRG_AUD_ENV` (below); `2` (the segmented time axis): it also takes the
 segment list; `3` (2026-12-16): its answers carry `avg`, the columns' mean
 level (the RMS; from the peaks for audio recorded before the RMS was kept:
-`pk` says where), beside `lvl`. Absent: an older receiver - a page draws only where
+`pk` says where), beside `lvl`; `4` (2026-12-17): it takes several lanes in
+one question (`M<lane>.<lane>...`, below). Absent: an older receiver - a page draws only where
 audio was recorded (from `BRG_AUD_Q`). The members before it are unchanged,
 byte for byte (shown in section 8, *The waveform: how it was tested*).
 
@@ -523,6 +524,20 @@ else gets no answer. One exception to "as the uniform question": the 240
 dirty minutes a question may make are counted over the whole question, the
 newest segment first (an older segment may show `--`, `sok` false, while the
 minutes are still being indexed). Same queue as the uniform form (one a page).
+
+`BRG_AUD_ENV:<req>:M<lane>.<lane>...:<t0_ms>:<t1_ms>:<cols>` and
+`...:M<lane>...:S<a>_<b>_<n>,...:S:<cols>` (2026-12-17, TL3-ROWS; status
+`audio.env` 4) -> several lanes in one question, for the timeline's rows (each
+row its own waveform: section 8, *The rows' waveforms*). A lane is a VFO id
+0 - 15 (one or two digits, as `L<vfo>`) or `E` (the Earlier lane), 1 - 17 of
+them, dot-separated, none twice, no trailing dot; anything else gets no
+answer. Each lane is answered exactly as the one-lane question of it (`L<vfo>`
+/ `E`: its pieces from the lanes' runs, uniform or segmented), in one answer:
+`{"brg_aud_env":{req, h, (seg,) cols, res, final, "lanes":[{"l":"L<vfo>"|"E",
+lvl, avg, pk(, sok), ok}..], ok (all), ms}}` - no top-level `lvl` / `avg`.
+The dirty minutes are counted over the whole question (the lanes in the order
+asked). Same queue as the other forms (one question a page). A receiver at
+`env` < 4 refuses `M` (no answer): the page asks it only at `env` >= 4.
 A refusal has the segmented head (`seg`, no `t0` / `t1`) and `err`.
 
 HTTP (same protections as `/bearing_history/export`: Host / Origin check,
@@ -888,7 +903,12 @@ before F appears either); F does not go back unless the wall clock does.
   their start, and by their end less their length, for a correction inside
   one gives the packets after it the newer, earlier anchor - (and a
   short run's released chunks waiting for its 10th packet), each
-  run's chunk being filled, the pre-roll rings, held voice blocks, what
+  run's chunk being filled, the pre-roll rings (a VFO's ring let go once
+  the stream is 2 s past its newest block, `RING_STALE_MS`: before
+  2026-12-18 a closed decimator's ring held F at the close for the minute
+  until its entry went - every lane's audio after it "not known yet"; a
+  block after such a stop comes after a sequence gap, which clears the ring
+  anyway), held voice blocks, what
   waits in its input queue, and what is still to come (the clock's newest
   position less one packet and the largest decimator delay seen). A position
   that is not final yet is taken at the anchor it would get now (the newest
@@ -1866,6 +1886,23 @@ audio line under the selected lane (one place for the audio on the timeline).
   `aud` columns, else `BRG_AUD_Q` for the track) drawn as "level not kept";
   its title adds "The waveform shows once the receiver is updated (this one
   keeps no audio level)". Nothing is asked with `BRG_AUD_ENV`.
+
+### The rows' waveforms (2026-12-17; work order TL3-ROWS)
+
+The user: "Just show the waveform in the decimator timeline row. If audio is not recorded, show a solid bar." The
+strip above (*The waveform strip*, above) is gone from the live timeline: each lane row draws its own decimator's
+audio over its bar (`baRowsPrep` once a draw, `baRowWave` per row, `baRowGround`) - the strip's waveform (linear,
+mirrored, the RMS as the body, the peak as a tint), in the colour the row's column has (bearing / frequency tint /
+merged grey) on the strip's neutral dark (`--s0`; round 2: a clip on a track - the row's dim tint stays where the
+decimator recorded without audio); recorded where nothing was heard: grey (`BA_ROW_NEU`); heard but no level kept, or
+not known and no audio arriving: the bar; heard, not known yet while audio is arriving (the newest second or two in
+LIVE): the row's ground - not the bar, which says "no audio" (it flashed at the live edge). The question asks every
+row shown at once (`M<lane>.<lane>...`, status `env` 4, section 4) on the strip's cadence, in LIVE on the lanes' own
+tail cadence (`baRowsEvery`): one question where the strip had one; older receivers (env 2 / 3) give the selected row its
+waveform as the strip did, the other rows their bars; without the envelope, bars. The details, where each of the
+strip's parts went (the title, the Mark frame, presses, the hatch, the test handles) and the tests: bearing-history.md,
+*Closed lanes leave the view, each row its own waveform, the lobe in the DoA window*. The replay / file well is as
+before.
 
 ### The window's clock as the driver (2026-12-15)
 

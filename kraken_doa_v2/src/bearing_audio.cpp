@@ -87,6 +87,7 @@ constexpr int64_t TRIM_BATCH = 400;          // chunks deleted per transaction b
 constexpr int TRIM_BATCHES = 25;             // ... and per pass (the writer goes on between passes)
 constexpr double TRIM_TO = 0.95;             // the limit trims down to this share of it
 constexpr int64_t STALL_MS = 400;            // a VFO without blocks: its run ends when the stream is this far past its hang
+constexpr double RING_STALE_MS = 2000;      // a VFO without blocks this far behind the stream: its pre-roll ring is let go (held `final` back)
 constexpr int64_t STALL_IDLE_MS = 3000;      // no packet this long (steady): every run ends
 constexpr int64_t SHUTDOWN_WAIT_MS = 3000;   // the last chunks wait for the bearing store's last rows this long at most
 constexpr int64_t SEG_IDLE_MS = 150000;      // a run's stretch waiting for its 11th packet with nothing new this long: ended (a backstop: > HOLD_MAX_MS)
@@ -1363,6 +1364,14 @@ void dsp_main() {
                 if (v.run.active()) end_run(v);
             }
             if (dead) clear_ring(v);
+            // (TL3-ROWS round 3, 2026-12-18) a VFO whose blocks stopped - removed, or no longer recorded - keeps its
+            // pre-roll ring, and the ring's first block holds `final` (publish_floor) until the entry goes 60 s later:
+            // every lane's audio past it was "not known yet" for a minute after a decimator was closed. A block after
+            // such a stop comes after a gap (its sequence jumped: on_iq clears the ring), so the ring can never be its
+            // pre-roll: let go once the stream is RING_STALE_MS past its end
+            else if (!v.ring.empty() && latest > -1e299 &&
+                     (latest_epoch != v.last_epoch || latest > v.ring.back().pos + v.ring.back().x.size() * 1000.0 / v.ring.back().rate + RING_STALE_MS))
+                clear_ring(v);
             if (ts - v.last_steady > 60000 && !v.run.active() && v.vq.empty()) it = g_vfos.erase(it);
             else ++it;
         }
@@ -3795,8 +3804,8 @@ std::string status_json() {
     }
     // (the envelope, 2026-12-15: BRG_AUD_ENV - its presence tells a page; the members before it are as they were.
     // 2: BRG_AUD_ENV also with a segment list - a segmented time axis; 3 (2026-12-16): its answers carry "avg", the
-    // columns' mean level, beside "lvl")
-    o << "],\"dropped\":" << dropped << ",\"err\":\"" << json_escape(err) << "\",\"final\":" << g_final.load() << ",\"env\":3";
+    // columns' mean level, beside "lvl"; 4 (2026-12-17): it takes several lanes in one question - M<lane>.<lane>...)
+    o << "],\"dropped\":" << dropped << ",\"err\":\"" << json_escape(err) << "\",\"final\":" << g_final.load() << ",\"env\":4";
     // (the counters, 2026-12-17 - section 4: what the writes take an hour, the disk's free bytes, the limit's last
     // deletion; added after the members before, which are unchanged)
     o << ",\"rate\":" << g_st.rate << ",\"rate_s\":" << g_st.rate_s << ",\"wrote\":" << g_st.wrote << ",\"wrote_s\":" << g_st.wrote_s
@@ -4057,7 +4066,27 @@ bool parse_env(const std::string& cmd, EnvAsk* a) {
     }
     a->vfo = -1;
     a->track = 0;
-    if (!f[1].empty() && f[1][0] == 'L') {
+    a->many.clear();
+    if (!f[1].empty() && f[1][0] == 'M') {
+        // (2026-12-17) M<lane>.<lane>...: each 0..15 or E, 1..17 of them, none twice
+        const std::string& v = f[1];
+        if (v.size() < 2 || v.size() > 64) return false;
+        size_t p2 = 1;
+        std::vector<int> ls;
+        for (;;) {
+            const size_t e = std::min(v.find('.', p2), v.size());
+            const std::string it = v.substr(p2, e - p2);
+            int64_t x = 0;
+            if (it == "E") x = -1;
+            else if (it.empty() || it.size() > 2 || !num(it, 0, 15, &x)) return false;
+            if (std::find(ls.begin(), ls.end(), static_cast<int>(x)) != ls.end() || ls.size() >= 17) return false;
+            ls.push_back(static_cast<int>(x));
+            if (e >= v.size()) break;
+            p2 = e + 1;
+            if (p2 >= v.size()) return false;   // (a trailing dot)
+        }
+        a->many = std::move(ls);
+    } else if (!f[1].empty() && f[1][0] == 'L') {
         if (f[1].size() < 2 || f[1].size() > 4 || !num(f[1].substr(1), 0, 999, &subj)) return false;
         a->vfo = static_cast<int>(subj);
     } else {
@@ -4412,6 +4441,99 @@ std::string env_answer_seg(sqlite3* db, const EnvAsk& a, const std::vector<EnvPa
     }
     o << "],\"ok\":" << (all ? "true" : "false") << ",\"ms\":" << steady_ms() - st0 << "}}";
     return o.str();
+}
+
+// (2026-12-17) a question of several lanes (M<lane>.<lane>...): each lane's columns as the one-lane question's - the
+// uniform form, or segment by segment (the newest first) -, one dirty-minute bound over the whole question (the lanes
+// in the order asked). The head and res / final as the one-lane answer's; per lane {"l", "lvl", "avg", "pk", "ok"(,
+// "sok")}; ok: all of them
+std::string env_answer_many(sqlite3* db, const EnvAsk& a, const std::vector<std::vector<EnvPart>>& lanes, bool unreadable, int64_t fin) {
+    const int64_t st0 = steady_ms();
+    const bool sg = !a.segs.empty();
+    const size_t ns = sg ? a.segs.size() : 1;
+    std::vector<int> res(ns, 0);
+    int64_t live = 0;
+    bool all = true;
+    std::ostringstream body;
+    static const auto lane_name = [](int v) { return v < 0 ? std::string("E") : "L" + std::to_string(v); };
+    for (size_t li = 0; li < a.many.size() && li < lanes.size(); li++) {
+        const auto& parts = lanes[li];
+        std::vector<std::string> h(ns), av(ns);
+        std::vector<std::vector<uint8_t>> pk(ns);
+        std::vector<char> okv(ns, 0);
+        for (size_t k = ns; k-- > 0;) {
+            EnvAsk s = a;
+            s.segs.clear();
+            s.many.clear();
+            if (sg) {
+                s.t0 = a.segs[k][0];
+                s.t1 = a.segs[k][1];
+                s.cols = static_cast<int>(a.segs[k][2]);
+            }
+            const EnvPart& P = k < parts.size() ? parts[k] : EnvPart{{}, {{s.t0 / 1000, (s.t1 - 1) / 1000 + 1}}, false};
+            bool ok = P.ok;
+            h[k] = env_cols(db, s, P.pieces, P.unknown_s, &ok, unreadable, &live, &res[k], &av[k], &pk[k]);
+            okv[k] = ok ? 1 : 0;
+        }
+        bool lok = true;
+        body << (li ? "," : "") << "{\"l\":\"" << lane_name(a.many[li]) << "\",\"lvl\":\"";
+        for (size_t k = 0; k < ns; k++) body << h[k];
+        body << "\",\"avg\":\"";
+        for (size_t k = 0; k < ns; k++) body << av[k];
+        body << "\",\"pk\":[";
+        {
+            int c0 = 0;
+            bool first = true;
+            for (size_t k = 0; k < ns; k++) {
+                first = env_pk_runs(body, pk[k], c0, first);
+                c0 += sg ? static_cast<int>(a.segs[k][2]) : a.cols;
+            }
+        }
+        body << "]";
+        if (sg) {
+            body << ",\"sok\":[";
+            for (size_t k = 0; k < ns; k++) body << (k ? "," : "") << (okv[k] ? "true" : "false");
+            body << "]";
+        }
+        for (size_t k = 0; k < ns; k++) lok = lok && okv[k];
+        body << ",\"ok\":" << (lok ? "true" : "false") << "}";
+        all = all && lok;
+    }
+    std::ostringstream o;
+    o << env_head(a) << ",\"res\":";
+    if (sg) {
+        o << "[";
+        for (size_t k = 0; k < ns; k++) o << (k ? "," : "") << res[k];
+        o << "]";
+    } else {
+        o << res[0];
+    }
+    o << ",\"final\":" << fin << ",\"lanes\":[" << body.str() << "],\"ok\":" << (all ? "true" : "false") << ",\"ms\":" << steady_ms() - st0 << "}}";
+    return o.str();
+}
+
+bool envelope_many(const EnvAsk& a, std::vector<std::vector<EnvPart>> lanes, std::function<void(std::string)> reply, uint64_t page) {
+    if (lanes.size() != a.many.size()) return false;
+    {
+        std::lock_guard<std::mutex> lk(rd_mu);
+        if (!g_running.load()) return false;
+        // (the same queue as the one-lane forms': one envelope question a page - a newer replaces the one waiting)
+        if (!rd_envs.count(page)) rd_env_order.push_back(page);
+        rd_envs[page] = [a, lanes = std::move(lanes), reply = std::move(reply)](sqlite3* db) {
+            const int64_t fin = g_final.load();
+            bool unreadable = false;
+            if (!db) {
+                unreadable = g_running.load() && g_store_gen.load() != 0;
+                if (!unreadable && g_running.load()) {
+                    std::lock_guard<std::mutex> lk2(s_mu);
+                    unreadable = !g_st.err.empty();
+                }
+            }
+            reply(env_answer_many(db, a, lanes, unreadable, fin));
+        };
+    }
+    rd_cv.notify_one();
+    return true;
 }
 
 bool envelope(const EnvAsk& a, std::vector<LanePiece> pieces, std::vector<std::pair<int64_t, int64_t>> unknown_s, bool ok,
