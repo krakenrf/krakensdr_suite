@@ -539,8 +539,8 @@ to the other files in this folder (index: `README.md` here, or the table in
   minute at pace 1.7 (50 / 60 / 70 % with the searches' steps), 0.9 with
   12 (pace 1.4 2.6 -> 1.2, pace 2.2 3.5 -> 2.0; replayed over the GOVW
   windows). The Fix
-  row counts an ephemeris and health apart: "3 of 4 satellites usable
-  (R17 flagged unhealthy by its own message), 4 needed" (the Pi's G1
+  row counts an ephemeris and health apart: "3 of 4 usable, 4 needed;
+  R17 flagged unhealthy by its own message" (the Pi's G1
   window 3 said "3 of 4 satellites have an ephemeris" with all 4 having
   one); (4) the recovery (GOV_REC_*): after a starved cut one step at a
   time, each held 3 s (2 s with the load under 35 % and the CPUs idle),
