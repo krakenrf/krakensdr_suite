@@ -306,9 +306,12 @@ struct SlFft {
             P[static_cast<size_t>(k)] += static_cast<double>(o[k][0]) * o[k][0] + static_cast<double>(o[k][1]) * o[k][1];
     }
 };
-SlFft& sl_fft() {
-    static SlFft f(SL_NFFT);
-    return f;
+// the transforms, one per length, made once (not a plan's set-up - its
+// twiddles - per look; a 40 s word's look 24 -> 18 ms, least of 5 under load):
+// 32768 points (a mark's), 65536 and 131072 (a word's span), 3.4 MB together
+SlFft& sl_fft(int n = SL_NFFT) {
+    static SlFft f15(SL_NFFT), f16(2 * SL_NFFT), f17(4 * SL_NFFT);
+    return n <= SL_NFFT ? f15 : n <= 2 * SL_NFFT ? f16 : f17;
 }
 constexpr double SL_DF = static_cast<double>(FS2) / SL_NFFT;
 
@@ -348,7 +351,7 @@ std::vector<double> sl_lines(const float* x, int n) {
     while (nfft < n) nfft *= 2;
     const double df = static_cast<double>(FS2) / nfft;
     std::vector<double> P(static_cast<size_t>(nfft / 2 + 1), 0.0);
-    if (nfft == SL_NFFT) sl_fft().power_add(x, n, P);
+    if (nfft <= 4 * SL_NFFT) sl_fft(nfft).power_add(x, n, P);
     else SlFft(nfft).power_add(x, n, P);
     auto peak = [&](int k) {
         const double a = std::log(P[static_cast<size_t>(k - 1)] + 1e-30), b = std::log(P[static_cast<size_t>(k)] + 1e-30),
