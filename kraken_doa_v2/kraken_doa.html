@@ -28015,7 +28015,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   let ovT = {stall: 30000, catAge: 600000, rate: 16384};   // (tests shorten them)
   // a tiles job's pieces (bytes of gzip'd tiles handed over at once); tiles the decoder refuses in a
   // row before the file counts as damaged
-  const OV_PIECE = 4194304, OV_BAD_ROW = 16;
+  // (OV_BAD_RUN: tiles a run may find that do not unpack or are not vector tiles - the real file has
+  // none (s9: 0 of 18; the stand-ins' fixtures: 0) - then it is damaged; ovBadFiles: a file found
+  // damaged, by its identity, for this tab's session - a Resume stops at once, not after grinding again)
+  const OV_PIECE = 4194304, OV_BAD_ROW = 16, OV_BAD_RUN = 32;
+  const ovBadFiles = new Map();
   // the two addresses (Setup Settings -> Map, per browser): empty = the default
   function offVecCfg() {
     let s = null;
@@ -28349,6 +28353,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     function entry(T, e) { return [T.getUint32(e) * 4294967296 + T.getUint32(e + 4), T.getUint32(e + 8)]; }
     const ops = {
       async br(m) { const o = await unpack(m.pre, new Uint8Array(m.buf), m.max); return {out: o.slice().buffer}; },
+      // a changed file: its tile indexes dropped (keys start with its address; '' = all)
+      async forget(m) { for (const k of [...idx.keys()]) if (k.startsWith(m.pre)) { idxBytes -= idx.get(k).byteLength; idx.delete(k); } return {}; },
       async idx(m) {
         const want = m.n * 12, o = br(new Uint8Array(m.buf), want);
         if (o.length !== want) throw new Error('size');
@@ -28414,7 +28420,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // file of Brotli bombs is not ground through); all of the range unpacked: at most m.rawMax
       async tiles(m) {
         const buf = new Uint8Array(m.buf);
-        let recs = [], bad = [], tr = [], held = 0, row = m.row || 0, raw0 = 0;
+        let recs = [], bad = [], tr = [], held = 0, row = m.row || 0, raw0 = 0, nbad = m.nbad || 0;
+        const refused = what => ++row >= m.rowMax ? row + ' tiles in a row ' + what : ++nbad >= m.badMax ? nbad + ' of its tiles ' + what : '';
         const hand = async () => {
           self.postMessage({id: m.id, part: true, recs, bad}, tr);
           recs = []; bad = []; tr = []; held = 0;
@@ -28425,14 +28432,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           try { raw = await unpack(m.pre, buf.subarray(it.o - m.a, it.o - m.a + it.l), m.raw); }
           catch (e) {
             bad.push({keys: it.keys, code: String(e && e.message) === 'ovlimit' ? 'unpacks past ' + Math.round(m.raw / 1048576) + ' MB' : 'a broken stream'});
-            if (++row >= m.rowMax) return {recs, bad, row, damaged: row + ' tiles in a row could not be unpacked', _tr: tr};
+            const dm = refused('could not be unpacked');
+            if (dm) return {recs, bad, row, nbad, damaged: dm, _tr: tr};
             continue;
           }
           raw0 += raw.length;
-          if (raw0 > m.rawMax) return {recs, bad, row, damaged: 'a part of it unpacks to more than ' + Math.round(m.rawMax / 1048576) + ' MB', _tr: tr};
+          if (raw0 > m.rawMax) return {recs, bad, row, nbad, damaged: 'a part of it unpacks to more than ' + Math.round(m.rawMax / 1048576) + ' MB', _tr: tr};
           if (!mvtOk(raw)) {
             bad.push({keys: it.keys, code: 'not a vector tile'});
-            if (++row >= m.rowMax) return {recs, bad, row, damaged: row + ' tiles in a row are not vector tiles', _tr: tr};
+            const dm = refused('are not vector tiles');
+            if (dm) return {recs, bad, row, nbad, damaged: dm, _tr: tr};
             continue;
           }
           row = 0;
@@ -28444,7 +28453,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           tr.push(g.buffer);
           held += g.length;
         }
-        return {recs, bad, row, _tr: tr};
+        return {recs, bad, row, nbad, _tr: tr};
       },
       // a file's block index: unpacked, every entry checked, sorted by (level, row, column) ->
       // keys (Float64Array) and the entries (10 numbers each); or why it is damaged
@@ -28549,50 +28558,55 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // the outline drawn on the map: per ring each next longitude the nearest (no copies), in
       // levels of detail - level z keeps a point more than a pixel at zoom z (1 / 2^(z+8)) from the
       // last one kept; the last level (z 99) is every point. And the outline's extent (span)
+      // the outline drawn, as levels of detail. Rings walked as offCellsLib walks them (each next
+      // longitude the one nearest the previous, +-360, except an edge with both ends exactly on +-180:
+      // as given) - the closing edge too (the first point in the copy of the world nearest the last).
+      // Level z (z = 0, 2 ... 18): each ring thinned by distance (t / 2 per axis, t = 1 / 2^(z+8) of
+      // the world: a pixel at zoom z), then Douglas-Peucker within t - every point of the ring is then
+      // within (1 + 1 / sqrt 2) t of the line drawn, under 1.71 px at the zooms the level is drawn
+      // for (z - 2 .. z). DP's work is capped (BUDGET point visits a level; past it the distance
+      // thinning alone, within t / sqrt 2). The last level (z 99) is always the whole ring, every point:
+      // drawn past the levels' zooms. The levels end once one keeps half the points, or they hold
+      // 3 x the ring's together (memory at most ~4 x the whole ring), or at z 18
       async outline(m) {
-        const lib = offCellsLib(), P = [];
+        const lib = offCellsLib(), P = [], C = [];
         let tot = 0;
+        const near = (g, pl, pg) => {
+          let l = g;
+          if (pl !== null && !(Math.abs(g) === 180 && Math.abs(pg) === 180)) { while (l - pl > 180) l -= 360; while (pl - l > 180) l += 360; }
+          return l;
+        };
         for (const ring of m.rings) {
           const n = ring.length >> 1, Q = new Float64Array(2 * n);
-          let prev = null, k = 0;
+          let prev = null, prevG = null, g0 = null, k = 0;
           for (let q = 0; q < n; q++) {
-            let l = lib.nm(ring[2 * q]);
-            const la = ring[2 * q + 1];
-            if (!Number.isFinite(l) || !Number.isFinite(la)) continue;
-            if (prev !== null) { while (l - prev > 180) l -= 360; while (prev - l > 180) l += 360; }
-            prev = l;
+            const g = lib.nm(ring[2 * q]), la = ring[2 * q + 1];
+            if (!Number.isFinite(g) || !Number.isFinite(la)) continue;
+            const l = near(g, prev, prevG);
+            if (g0 === null) g0 = g;
+            prev = l; prevG = g;
             Q[k++] = (l + 180) / 360; Q[k++] = lib.my(la);
           }
-          if (k >= 4) { P.push(Q.subarray(0, k)); tot += k >> 1; }
+          if (k >= 4) { P.push(Q.subarray(0, k)); C.push((near(g0, prev, prevG) + 180) / 360); tot += k >> 1; }
         }
-        // a level: each ring's points first thinned by distance (t / 2), then Douglas-Peucker within t (a
-        // point kept only if the line drawn without it would be more than t off) - a smooth wiggle keeps
-        // few points; DP's work is bounded (BUDGET point visits a level; past it the distance thinning
-        // alone - a crafted ring can't tie the worker up)
-        const BUDGET = 3e7;
-        const lods = [], tr = [];
+        const BUDGET = 3e7, lods = [], tr = [];
         let cum = 0;
-        for (let z = 0; ; z += 2) {
-          const t = 1 / Math.pow(2, z + 8), last = z >= 20, S = [];
-          let kept = 0, work = 0;   // (cum: the points of the levels so far)
-          for (const Q of P) {
-            const n = Q.length >> 1;
-            let R = Q, m = n;
-            if (!last) {
-              const h = t / 2, T = new Float64Array(2 * n);
-              let lx = Q[0], ly = Q[1];
-              T[0] = lx; T[1] = ly; m = 1;
-              for (let q = 1; q < n; q++) {
-                const x = Q[2 * q], y = Q[2 * q + 1];
-                if (q === n - 1 || Math.abs(x - lx) > h || Math.abs(y - ly) > h) { T[2 * m] = x; T[2 * m + 1] = y; m++; lx = x; ly = y; }
-              }
-              R = T;
+        for (let z = 0; z <= 18; z += 2) {
+          const t = 1 / Math.pow(2, z + 8), S = [];
+          let kept = 0, work = 0;
+          for (let ri = 0; ri < P.length; ri++) {
+            const Q = P[ri], n = Q.length >> 1, h = t / 2, R = new Float64Array(2 * n);
+            let lx = Q[0], ly = Q[1], m2 = 1;
+            R[0] = lx; R[1] = ly;
+            for (let q = 1; q < n; q++) {
+              const x = Q[2 * q], y = Q[2 * q + 1];
+              if (q === n - 1 || Math.abs(x - lx) > h || Math.abs(y - ly) > h) { R[2 * m2] = x; R[2 * m2 + 1] = y; m2++; lx = x; ly = y; }
             }
-            const keep = new Uint8Array(m);
-            keep[0] = 1; keep[m - 1] = 1;
-            if (last || work > BUDGET) keep.fill(1);
+            const keep = new Uint8Array(m2);
+            keep[0] = 1; keep[m2 - 1] = 1;
+            if (work > BUDGET) keep.fill(1);
             else {
-              const st = [0, m - 1], t2 = t * t;
+              const st = [0, m2 - 1], t2 = t * t;
               while (st.length) {
                 const b = st.pop(), a = st.pop();
                 if (b <= a + 1) continue;
@@ -28609,26 +28623,31 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
                 if (mi >= 0) { keep[mi] = 1; st.push(a, mi, mi, b); }
               }
             }
-            const fx = R[0], fy = R[1];
-            let lx = fx, ly = fy;
+            let px = R[0], py = R[1];
             kept++;
-            for (let q = 1; q < m; q++) {
+            for (let q = 1; q < m2; q++) {
               if (!keep[q]) continue;
               const x = R[2 * q], y = R[2 * q + 1];
-              S.push(lx, ly, x, y); lx = x; ly = y; kept++;
+              S.push(px, py, x, y); px = x; py = y; kept++;
             }
-            S.push(lx, ly, fx, fy);
+            S.push(px, py, C[ri], Q[1]);
           }
+          if (kept >= 0.9 * tot) break;   // (as good as the whole ring: that one follows)
           const f = Float64Array.from(S);
-          tr.push(f.buffer);
-          // (the levels end - the next is every point - once one keeps half the points, or all of them
-          // hold 3 x the outline's: memory at most ~4 x the full outline)
-          if (last || kept >= 0.9 * tot) { lods.push({z: 99, S: f}); break; }
-          lods.push({z, S: f});
+          tr.push(f.buffer); lods.push({z, S: f});
           cum += kept;
-          if (kept >= 0.5 * tot || cum > 3 * tot) { const A = []; for (const Q of P) { const n = Q.length >> 1; for (let q = 0; q < n; q++) { const r = (q + 1) % n; A.push(Q[2 * q], Q[2 * q + 1], Q[2 * r], Q[2 * r + 1]); } } const g = Float64Array.from(A); tr.push(g.buffer); lods.push({z: 99, S: g}); break; }
+          if (kept >= 0.5 * tot || cum > 3 * tot) break;
         }
-        return {lods, ext: lib.span(lods[lods.length - 1].S), _tr: tr};
+        // the whole ring, every point and edge
+        const A = [];
+        for (let ri = 0; ri < P.length; ri++) {
+          const Q = P[ri], n = Q.length >> 1;
+          for (let q = 0; q + 1 < n; q++) A.push(Q[2 * q], Q[2 * q + 1], Q[2 * q + 2], Q[2 * q + 3]);
+          A.push(Q[2 * n - 2], Q[2 * n - 1], C[ri], Q[1]);
+        }
+        const g = Float64Array.from(A);
+        tr.push(g.buffer); lods.push({z: 99, S: g});
+        return {lods, ext: lib.span(g), _tr: tr};
       },
       async cells(m) {
         const lib = offCellsLib(), pr = lib.prep(m.rings), out = [];
@@ -28707,20 +28726,34 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // k 'glob' (the source asks for less, or no answer: every start waits), 'part' (this request
   // again later: other 5xx, 408, a body cut short), 'now' (an answer that will not change: another
   // 4xx), 'stop' (412 / replaced, a redirect, a Range answered with the whole file, the gate), 'abort'
+  // a file's identity (docs 12.4): its total (Content-Range) and its ETag when the source lets the
+  // page read one. The weak and strong forms of a tag are the same tag (W/"x" = "x"). Tags are
+  // compared only when both answers have a readable one: a file opened without a readable tag, or a
+  // 206 that comes without one, is checked by its total alone - a replaced file of exactly the same
+  // length is then not noticed (the default source exposes its ETag: this is the fallback). F.id
+  // (address, total, tag) keys everything kept of a file, in the page and in the worker
+  function ovTag(t) { t = String(t || '').trim(); if (/^W\//i.test(t)) t = t.slice(2); return t || null; }
+  function ovSame(F, len, etag) { const t = ovTag(etag); return len === F.len && (F.tag === null || t === null || t === F.tag); }
+  // the file changed: everything kept of it goes (the page's files, the worker's tile indexes)
+  // (url unknown - changed while being opened: all of them)
+  function ovForget(url) { ovFiles.clear(); ovWork({op: 'forget', pre: url ? url + '|' : ''}).catch(() => {}); }
   async function ovGet(url, a, b, F, r, cap) {
     const g = offGateUrl(url);
     if (!g.ok || mapMixedBlocked(url)) throw {k: 'stop', why: g.no ? 'The map file is on a server whose terms do not allow saving its maps (' + OFF_NO[g.no][0] + ')' : 'The map source\'s address is not one this page can ask - see Setup Settings → Map'};
     const h = {};
     if (a !== null) h.Range = 'bytes=' + a + '-' + b;
     const ac = new AbortController(), t0 = performance.now(), lim = ovT.stall + 1000 * (a !== null ? b - a + 1 : cap || 0) / ovT.rate;
-    let late = false, slow = false, tm = 0;
+    // (why a request ran out of time, by what came: no answer at all; an answer, then nothing for at least
+    // half the stall time - it stopped answering; else bytes kept coming, too slowly for the total limit)
+    let late = false, tm = 0, got = false, last = t0, idle = 0;
     const arm = () => {
       clearTimeout(tm);
       const left = t0 + lim - performance.now();
-      slow = left < ovT.stall;
-      tm = setTimeout(() => { late = true; ac.abort(); }, Math.max(0, Math.min(ovT.stall, left)));
+      tm = setTimeout(() => { late = true; idle = performance.now() - last; ac.abort(); }, Math.max(0, Math.min(ovT.stall, left)));
     };
-    const lateWhy = () => slow ? 'the map source sends too slowly (less than ' + Math.round(ovT.rate / 1024) + ' kB/s)' : 'the map source did not answer within ' + Math.round(ovT.stall / 1000) + ' s';
+    const lateWhy = () => !got ? 'the map source did not answer within ' + Math.round(ovT.stall / 1000) + ' s'
+      : idle >= ovT.stall / 2 ? 'the map source stopped answering (nothing for ' + Math.max(1, Math.round(idle / 1000)) + ' s)'
+      : 'the map source sends too slowly (less than ' + Math.round(ovT.rate / 1024) + ' kB/s)';
     if (r) r.acs.add(ac);
     const host = g.host;
     try {
@@ -28732,6 +28765,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         throw {k: 'glob', net: true, why: late ? lateWhy() : 'can\'t reach ' + host + ' (no internet?), or it does not let a page read its files (CORS)'};
       }
       if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) throw {k: 'stop', why: 'The map source sends the requests on to another address (a redirect), which this page does not follow - put the final address in Setup Settings → Map'};
+      got = true; last = performance.now();
       const st = res.status;
       if (st === 412) throw {k: 'stop', repl: true, why: OV_REPLACED};
       if (a !== null && st === 200) throw {k: 'stop', why: 'The map source sends the whole file instead of the part asked for (it does not answer Range requests) - nothing more is asked of it'};
@@ -28745,7 +28779,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         const cr = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(res.headers.get('Content-Range') || '').trim());
         if (!cr) throw {k: 'stop', why: 'The map source does not let a page read which part of the file it sent (Content-Range)'};
         len = +cr[3];
-        if (F && (len !== F.len || (F.etag || '') !== (etag || ''))) { try { res.body.cancel(); } catch (e) {} throw {k: 'stop', repl: true, why: OV_REPLACED}; }
+        if (F && !ovSame(F, len, etag)) { try { res.body.cancel(); } catch (e) {} throw {k: 'stop', repl: true, why: OV_REPLACED}; }
         if (+cr[1] !== a || +cr[2] !== Math.min(b, len - 1)) throw {k: 'part', why: 'the map source sent another part than the one asked for'};
         want = +cr[2] - +cr[1] + 1;
       }
@@ -28763,6 +28797,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           throw {k: 'part', why: 'a part of the map file did not arrive whole'};
         }
         if (x.done) break;
+        last = performance.now();
         if (n + x.value.length > want) { try { rd.cancel(); } catch (e) {} throw a !== null ? {k: 'part', why: 'the map source sent more than the part asked for'} : {k: 'now', why: 'the answer is larger than ' + offB(cap)}; }
         if (out) out.set(x.value, n); else parts.push(x.value);
         n += x.value.length;
@@ -28837,8 +28872,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const len = h.len, mo = u64(34), ml = u64(42), bo = u64(50), bl = u64(58);
     if (!(len > 66) || zmin > zmax || zmax > 30 || mo < 0 || ml < 0 || bo < 0 || bl < 1 || mo + ml > len || bo + bl > len || ml > 1048576 || bl > 33554432)
       throw {k: 'stop', why: OV_DAMAGED + ' (its header)'};
-    if (F && F.len === len && F.etag === h.etag) return F;
-    F = {url: f.url, name: f.name, date: f.date, etag: h.etag, len, pre, zmin, zmax, blocks: new Map(), json: '', idx: new Set()};
+    if (F && ovSame(F, len, h.etag)) return F;
+    const tag = ovTag(h.etag);
+    F = {url: f.url, id: f.url + '|' + len + '|' + (tag || ''), name: f.name, date: f.date, etag: h.etag, tag, len, pre, zmin, zmax, blocks: new Map(), json: '', idx: new Set()};
     const bi = await ovGet(f.url, bo, bo + bl - 1, F, r);
     // (read in the worker: up to 262,144 entries - a long task on the page's thread)
     const d = await ovWork({op: 'bi', max: 33 * 65536 * 4, len, buf: bi.buf.buffer});
@@ -28880,7 +28916,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // a block's tile index into the worker (once per file and block while the worker keeps it)
   async function ovIdx(F, blk, r) {
-    const k = F.url + '|' + F.etag + '|' + blk.L + '/' + blk.bx + '/' + blk.by, a = blk.off + blk.blen;
+    const k = F.id + '|' + blk.L + '/' + blk.bx + '/' + blk.by, a = blk.off + blk.blen;
     const x = await ovGet(F.url, a, a + blk.ilen - 1, F, r);
     const d = await ovWork({op: 'idx', key: k, n: (blk.c1 - blk.c0 + 1) * (blk.r1 - blk.r0 + 1), buf: x.buf.buffer}, [x.buf.buffer], {run: r});
     if (!d.ok && d.err === 'cancelled') throw {k: 'abort'};
@@ -29095,7 +29131,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       p.st = '';
     } catch (e) {
       if (p !== offVec || gen !== p.gen) return;
-      if (e && e.repl) ovFiles.clear();
+      if (e && e.repl) ovForget(p.file ? p.file.url : '');
       p.st = ''; p.err = e && e.repl ? 'The map file at the source changed while this page read it - pick again to read the new one'
                        : e && typeof e.why === 'string' && e.why ? e.why.charAt(0).toUpperCase() + e.why.slice(1) : 'The map source could not be read';
     }
@@ -29125,8 +29161,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       for (let L = 0; L <= z; L++) for (const b of ovBlocks(e.a, L)) {
         const B = F.blocks.get(L + '/' + b.bx + '/' + b.by);
         if (!B) continue;
-        let d = await ovWork({op: 'size', key: F.url + '|' + F.etag + '|' + L + '/' + b.bx + '/' + b.by, blk: B, rects: b.rects});
-        if (d.need) { await ovIdx(F, B, null); d = await ovWork({op: 'size', key: F.url + '|' + F.etag + '|' + L + '/' + b.bx + '/' + b.by, blk: B, rects: b.rects}); }
+        let d = await ovWork({op: 'size', key: F.id + '|' + L + '/' + b.bx + '/' + b.by, blk: B, rects: b.rects});
+        if (d.need) { await ovIdx(F, B, null); d = await ovWork({op: 'size', key: F.id + '|' + L + '/' + b.bx + '/' + b.by, blk: B, rects: b.rects}); }
         if (!d.ok) throw {why: OV_DAMAGED};
         n += d.n; bytes += d.bytes;
       }
@@ -29157,7 +29193,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // the detail shown and downloaded: the user's choice (ovZ, kept until another pick), else the default
   function ovPickZ(p) { return ovZ && p.per[ovZ] ? ovZ : ovFit(p); }
   // the focus onto a control of the panel after its row was re-made (offRefocus' means)
-  function ovFocus(sel) { setTimeout(() => { const n = document.querySelector(sel); if (n && !n.disabled) n.focus({preventScroll: true}); }, 0); }
+  // - only if the focus is still where the click left it (that control, or <body> once its row was
+  // re-made): a user who moved on (typing in the place box) keeps the focus
+  function ovFocus(sel, was) {
+    const at = was === undefined ? document.activeElement : was;
+    setTimeout(() => {
+      const a = document.activeElement;
+      if (a && a !== document.body && a !== at) return;
+      const n = document.querySelector(sel);
+      if (n && !n.disabled) n.focus({preventScroll: true});
+    }, 0);
+  }
   // Download: the area made (OFFMAP_ADD with the set's metadata the first time), then filled
   let ovAdding = false;
   function ovDownload() {
@@ -29165,7 +29211,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!p || ovAdding || (offRun && offRun.st === 'run') || !p.file) return;
     const z = ovPickZ(p), e = p.per[z];
     if (!e || ovWhyNot(p, e)) return;
-    const F = p.file, inp = $id('ov-name');
+    const F = p.file, inp = $id('ov-name'), was = document.activeElement;
     let name = (p.nm || (inp && inp.value) || p.name).replace(/[\u0000-\u001f\u007f‎‏‪-‮⁦-⁩]/g, '').trim().slice(0, 60) || 'Map area';
     const set = {id: OV_SET, name: OV_SET_NAME, attr: OV_ATTR, max: 14, light: true, bg: '', fmt: 'pbf', schema: 'shortbread'};
     if (F.json) set.json = F.json;
@@ -29178,8 +29224,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       offVec = null; ovZ = 0; mapDraw();
       ovStart(OV_SET, ack.area, name);
       offRender();
-      ovFocus('#off-run [data-act=pause]');
-    }, () => { ovAdding = false; offRenderSoon(); if (offVec) ovFocus('#off-dl [data-act=ovgo]'); });
+      ovFocus('#off-run [data-act=pause]', was);
+    }, () => { ovAdding = false; offRenderSoon(); if (offVec) ovFocus('#off-dl [data-act=ovgo]', was); });
   }
   // why a detail can't be downloaded ('' = it can)
   function ovWhyNot(p, e) {
@@ -29205,7 +29251,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!offLive(r, g) || e.k === 'abort') return false;
     const why = typeof e.why === 'string' && e.why ? e.why : 'a request to the map source failed';
     // (the file replaced: paused - Resume opens the file again and goes on from it, OV_REPLACED says so)
-    if (e.k === 'stop') { if (e.repl) { ovFiles.clear(); offEnd(r, 'paused', OV_REPLACED); } else offEnd(r, 'stopped', why); return false; }
+    if (e.k === 'stop') { if (e.repl) { ovForget(r.F ? r.F.url : ''); offEnd(r, 'paused', OV_REPLACED); } else offEnd(r, 'stopped', why); return false; }
     const say = d => { r.why = why.charAt(0).toUpperCase() + why.slice(1) + ' - trying again in ' + Math.ceil(d / 1000) + ' s'; offRenderSoon(); };
     // the source asks for less (429 / 503) or does not answer: every request waits (Retry-After, else
     // 2 s doubling); 5 in a row pause the run. Not the tile's fault: no strike against it
@@ -29380,7 +29426,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // and "Saved" never with one out)
     if (r.post) { r.why = 'Waiting for the receiver…'; offRenderSoon(); await r.post; r.why = ''; }
     if (!offLive(r, g)) return;
-    r.batch = ovBatchNew(); r.newer = null; r.probing = false; r.busy = 0; r.badRow = 0;
+    r.batch = ovBatchNew(); r.newer = null; r.probing = false; r.busy = 0; r.badRow = 0; r.nbad = 0; r.F = null;
     const ar = offArea(r.id, r.area);
     const a = await ovArea(r, g);
     if (!a) return;
@@ -29395,6 +29441,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     const F = await ovSrc(r, g, 'file', () => ovOpen(f, r, true));
     if (!F) return;
+    r.F = F;
+    // (a file this tab found damaged: stopped again at once - a changed file is another identity)
+    if (ovBadFiles.has(F.id)) { offEnd(r, 'stopped', ovBadFiles.get(F.id)); return; }
     for (let L = a.zmin; L <= a.z; L++) {
       for (const b of ovBlocks(a, L)) {
         if (!(await ovBlock(r, g, F, a, L, b))) return;
@@ -29412,7 +29461,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!m) return false;
     if (!m.n) return true;
     const B = F.blocks.get(L + '/' + b.bx + '/' + b.by) || null;
-    const key = F.url + '|' + F.etag + '|' + L + '/' + b.bx + '/' + b.by;
+    const key = F.id + '|' + L + '/' + b.bx + '/' + b.by;
     // tiles set aside in this run are not asked again: their bits off
     for (const k of r.aside.keys()) {
       const [z, x, y] = k.split('/').map(Number);
@@ -29423,7 +29472,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const bits = m.bits.buffer.slice(0);
       const d = await ovWork({op: 'plan', key, blk: B, bx: b.bx, by: b.by, join: OV_JOIN, cut: OV_CUT, bits}, [bits], {run: r});
       if (!offLive(r, g)) return false;
-      if (d.damaged) { offEnd(r, 'stopped', OV_DAMAGED + ' (' + d.damaged + ')'); return false; }
+      if (d.damaged) { ovBadFiles.set(F.id, OV_DAMAGED + ' (' + d.damaged + ')'); offEnd(r, 'stopped', OV_DAMAGED + ' (' + d.damaged + ')'); return false; }
       if (d.need) { if (!(await ovSrc(r, g, 'idx ' + key, () => ovIdx(F, B, r)))) return false; continue; }
       if (!d.ok) { offEnd(r, 'paused', 'The map decoder failed (' + d.err + ') - Resume tries again'); return false; }
       pl = d;
@@ -29471,14 +29520,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         }
       }
     };
+    const nb0 = r.nbad || 0;   // (two ranges at a time: each adds its own refused tiles to the run's count)
     const d = await ovWork({op: 'tiles', buf: x.buf.buffer, a: rg.a, pre: F.pre, items: rg.items, raw: OV_RAW_MAX, max, piece: OV_PIECE,
-                            row: r.badRow || 0, rowMax: OV_BAD_ROW, rawMax: 67108864 + 16 * (rg.b - rg.a + 1)}, [x.buf.buffer],
+                            row: r.badRow || 0, rowMax: OV_BAD_ROW, nbad: nb0, badMax: OV_BAD_RUN, rawMax: 67108864 + 16 * (rg.b - rg.a + 1)}, [x.buf.buffer],
                            {run: r, part: p => offLive(r, g) ? take(p) : null});
     if (!offLive(r, g)) return;
     if (!d.ok) { ovAside(r, L, all(), 'the decoder failed'); return; }
-    r.badRow = d.row || 0;
+    r.badRow = d.row || 0; r.nbad = (r.nbad || 0) + Math.max(0, (d.nbad || 0) - nb0);
     await take(d);
-    if (d.damaged && offLive(r, g)) offEnd(r, 'stopped', OV_DAMAGED + ': ' + d.damaged);
+    if (d.damaged && offLive(r, g)) { ovBadFiles.set(F.id, OV_DAMAGED + ': ' + d.damaged); offEnd(r, 'stopped', OV_DAMAGED + ': ' + d.damaged); }
   }
   // a vector area that can't be resumed from the source's files any more: deleted and made again
   // from its own cells with the newest file (the user is asked first)
@@ -29864,7 +29914,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (!s.managed) return `<div class="off-set" ${dk}>${head}</div>`;
       const areas = (Array.isArray(s.areas) ? s.areas : []).filter(offAreaOk).map(a => {
         const ai = offI(a.id), da = ds + ` data-area="${ai}"`, done = offI(a.done), total = offI(a.total);
-        const mine = offRun && offRun.id === s.id && offRun.area === a.id;
+        // (mine: this page's own run of it, running or paused - one that has ended does not exempt it from
+        // the counting: its done can still be low, and Resume would be offered on a low count)
+        const mine = offRun && offRun.id === s.id && offRun.area === a.id && (offRun.st === 'run' || offRun.st === 'paused');
         const inc = done < total && !(cnt && !mine), cs = `<span title="The receiver has just started and is still counting this area's tiles">counting…</span>`;
         let st = cnt && done < total ? cs : '';
         if (inc) {
