@@ -2611,10 +2611,12 @@ void ControlHandler::handle_message_impl(string_view message) {
             if (n + 1 != a.size()) throw CommandRejected("BRG_HIST_DELETE:T<track>");
             string err;
             if (!bhist::delete_track(tr, &err)) throw CommandRejected(err);
+            brec::data_changed();
         } else {
             const int v = std::stoi(a);
             bhist::delete_history(v);
             if (v < 0) brec::all_deleted();   // (every recording's data: one present recording from now)
+            else brec::data_changed();
         }
     }
     else if (message == "GET_BRG_HIST") {
@@ -2662,6 +2664,7 @@ void ControlHandler::handle_message_impl(string_view message) {
     }
     else if (message == "BRG_AUD_DELETE") {
         if (!baud::delete_all()) throw CommandRejected("not while a playback runs");
+        brec::data_changed();
     }
     else if (message.starts_with("BRG_AUD_Q:") || message.starts_with("BRG_AUD_ENV:")) {
         // (a page's own question, answered on its socket - websocket_server.cpp; from elsewhere: nothing)
@@ -3419,6 +3422,7 @@ void ControlHandler::handle_message_impl(string_view message) {
         doa_logger.setFilename(string(message.substr(9)));  // bare name only
     }
     else if (message.starts_with("LOG_LIST")) {
+        brec::files_changed();   // (a saved recording's file deleted by hand: its recording stops naming it)
         broadcast(build_log_list_json());
     }
     else if (message.starts_with("LOG_DELETE:")) {
@@ -3430,6 +3434,7 @@ void ControlHandler::handle_message_impl(string_view message) {
         } else {
             bool ok = doa_delete_recording(name);
             cout << "DoA log delete '" << name << "': " << (ok ? "OK" : "not found") << endl;
+            if (ok) brec::files_changed();   // (a saved recording's file: its recording stops naming it)
         }
         broadcast(build_log_list_json());
     }

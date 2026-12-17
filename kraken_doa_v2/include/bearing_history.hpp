@@ -209,6 +209,10 @@ bool delete_span(int64_t a, int64_t b, SpanDone done);
 // minutes' blocks (a day each) across them, and the seconds of the span the archive files cover. false: a file
 // could not be read
 bool span_edges(int64_t a, int64_t b, int64_t* keep_rows_s, int64_t* keep_mins_s, int64_t* arch_rows_s);
+// (recordings' list, 2026-12-18) about how many bytes the store and this store's archives hold of each span [a, b)
+// (seconds): the store's chunks and the archive files, each in proportion to its overlap. Its own read-only
+// connection - any thread, not the uWS loop's (a read of the chunks table). false: the store could not be read
+bool span_bytes(const std::vector<std::pair<int64_t, int64_t>>& spans, std::vector<int64_t>* bytes);
 void poke_status();                                      // the status sent again soon (another module's part changed)
 std::vector<std::pair<int64_t, double>> track_freqs();   // every track: id, frequency (Hz)
 int64_t oldest_s();                                      // the oldest second held: the store's or this store's archives' (0: none)

@@ -3465,6 +3465,46 @@ int64_t oldest_s() {
     return g_st.oldest_s;
 }
 
+bool span_bytes(const std::vector<std::pair<int64_t, int64_t>>& spans, std::vector<int64_t>* bytes, const std::atomic<bool>* stop) {
+    bytes->assign(spans.size(), 0);
+    if (!g_store_gen.load()) return true;   // (no store: nothing held)
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(DB_FILE, &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return false;
+    }
+    sqlite3_busy_timeout(db, 2000);
+    if (stop)
+        sqlite3_progress_handler(db, 20000, [](void* p) -> int { return static_cast<const std::atomic<bool>*>(p)->load() ? 1 : 0; },
+                                 const_cast<void*>(static_cast<const void*>(stop)));
+    bool ok = true;
+    auto one = [&](const char* sql, int64_t a, int64_t b, bool bind) -> int64_t {
+        sqlite3_stmt* q = nullptr;
+        int64_t v = 0;
+        if (sqlite3_prepare_v2(db, sql, -1, &q, nullptr) != SQLITE_OK) {
+            ok = false;
+            return 0;
+        }
+        if (bind) {
+            sqlite3_bind_int64(q, 1, a);
+            sqlite3_bind_int64(q, 2, b);
+        }
+        if (sqlite3_step(q) == SQLITE_ROW) v = sqlite3_column_int64(q, 0);
+        else ok = false;
+        sqlite3_finalize(q);
+        return v;
+    };
+    // the store's bytes in use (its pages less the free ones) over its chunks: the bytes a chunk takes, about
+    const int64_t used = (one("PRAGMA page_count", 0, 0, false) - one("PRAGMA freelist_count", 0, 0, false)) * one("PRAGMA page_size", 0, 0, false);
+    const int64_t all = one("SELECT count(*) FROM chunks", 0, 0, false);
+    std::vector<int64_t> n(spans.size(), 0);
+    for (size_t i = 0; ok && i < spans.size() && all > 0; i++) n[i] = one("SELECT count(*) FROM chunks WHERE t >= ?1 AND t < ?2", spans[i].first, spans[i].second, true);
+    sqlite3_close(db);
+    if (!ok) return false;
+    for (size_t i = 0; i < spans.size() && all > 0; i++) (*bytes)[i] = static_cast<int64_t>(static_cast<double>(used) * static_cast<double>(n[i]) / static_cast<double>(all) + 0.5);
+    return true;
+}
+
 std::vector<std::pair<int64_t, int64_t>> ogg_runs(const std::shared_ptr<OggStream>& s, int64_t* audio_ms) {
     std::vector<std::pair<int64_t, int64_t>> v;
     if (audio_ms) *audio_ms = 0;

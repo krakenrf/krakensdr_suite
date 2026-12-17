@@ -37,6 +37,9 @@ std::string cmd_delete(const std::string& arg);        // BRG_REC_DELETE:<id>
 std::string cmd_save(const std::string& arg);          // BRG_REC_SAVE:<id>
 void cmd_save_cancel();                                // BRG_REC_SAVE_CANCEL
 void all_deleted();                                    // BRG_HIST_DELETE:-1 - one present recording from now
+void data_changed();                                   // a frequency's history or the audio deleted: what the
+                                                       // recordings hold is figured again
+void files_changed();                                  // LOG_DELETE / LOG_LIST: a saved file gone is no longer named
 bool saving();                                         // a save job runs (the export waits for it, and it for the export)
 
 }  // namespace brec

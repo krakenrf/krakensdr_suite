@@ -30,6 +30,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -87,6 +88,25 @@ SaveState sv;
 std::atomic<bool> sv_cancel{false};
 std::atomic<bool> sv_running{false};
 std::thread sv_thr;
+
+// what each recording holds, about (the list's "bb" / "ab": bytes of bearings and of audio) - figured on a thread of
+// its own (size_main) with the stores' own read-only connections, never on the uWS loop: list_json asks for the
+// recordings whose figures are missing or stale and sends what it has meanwhile. A figure is for a key - the span's
+// held starts (the limits trim the oldest) and its end - and is stale when the key moved, when it was figured before
+// sz_epoch (a delete of data since), or for the present recording when it is older than SIZE_EVERY_MS and twenty
+// times the last job's time (a large store is not read over and over). A job's result moves the version: the pages
+// with the list open ask again
+struct Size {
+    int64_t kb = 0, ka = 0, kend = 0;   // the key: held start of the bearings, of the audio (ms), its end (-1 present)
+    int64_t bb = -1, ab = -1;           // bytes (-1: not known)
+    int64_t t_ms = 0;                   // when figured
+};
+constexpr int64_t SIZE_EVERY_MS = 60000;
+std::map<int64_t, Size> sz;             // by recording id (mu)
+int64_t sz_epoch = 0, sz_took_ms = 0, sz_end_ms = 0;   // (mu; sz_end_ms: when the last job ended - a job takes at most 1/20 of the time)
+std::atomic<bool> sz_running{false};
+std::atomic<bool> sz_stop{false};
+std::thread sz_thr;
 
 std::string clean_name(const std::string& in) {
     std::string o;
@@ -271,6 +291,7 @@ void begin_delete_locked() {
             }
             del_state = good ? "done" : "error";
             del_err = why;
+            sz_epoch = now_ms();   // (the archives' blocks at its edges went too: every figure again)
             changed_locked();
         }
         bhist::poke_status();
@@ -826,6 +847,71 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
     sv_running = false;
 }
 
+// one recording's figures to make: its id, key and span (ms; a present one ends now)
+struct SizeAsk {
+    int64_t id = 0;
+    Size key;
+    int64_t a = 0, b = 0;
+};
+void size_main(std::vector<SizeAsk> asks) {
+#ifdef __linux__
+    setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);   // (this thread only: the receiver comes first)
+#endif
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<std::pair<int64_t, int64_t>> s_sec, s_ms;
+    for (const auto& q : asks) {
+        s_ms.push_back({q.a, q.b});
+        s_sec.push_back({q.a / 1000, (q.b + 999) / 1000});
+    }
+    std::vector<int64_t> bb, ab;
+    const bool okb = bhist::span_bytes(s_sec, &bb);
+    const bool oka = !sz_stop.load() && baud::span_bytes(s_ms, &ab, &sz_stop);
+    const int64_t took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        const int64_t now = now_ms();
+        for (size_t i = 0; i < asks.size(); i++) {
+            Size& z = sz[asks[i].id];
+            const bool same = z.kb == asks[i].key.kb && z.ka == asks[i].key.ka && z.kend == asks[i].key.kend;
+            if (!same) z.bb = z.ab = -1;   // (a figure of another key is not this one's)
+            z.kb = asks[i].key.kb;
+            z.ka = asks[i].key.ka;
+            z.kend = asks[i].key.kend;
+            if (okb) z.bb = bb[i];
+            if (oka) z.ab = ab[i];
+            z.t_ms = now;   // (a store that could not be read: tried again when stale - not at once)
+        }
+        sz_took_ms = took;
+        sz_end_ms = now;
+        changed_locked();
+    }
+    if (!okb || !oka) {
+        static int64_t said = 0;
+        const int64_t n = now_ms();
+        if (!sz_stop.load() && n - said > 600000) {
+            said = n;
+            std::cerr << "Recordings: what the recordings hold could not be read (" << (okb ? "" : "bearings") << (okb || oka ? "" : ", ")
+                      << (oka ? "" : "audio") << ") - tried again later" << std::endl;
+        }
+    }
+    sz_running = false;
+    bhist::poke_status();
+}
+
+// (list_json, mu held) a recording's figures asked for when missing or stale; a job started when one is due
+void size_want_locked(std::vector<SizeAsk>& due, int64_t id, int64_t a, int64_t b, int64_t ob_ms, int64_t oa_ms, bool present, int64_t now) {
+    Size k;
+    k.kb = std::max(a, ob_ms);
+    k.ka = std::max(a, oa_ms);
+    k.kend = present ? -1 : b;
+    const auto it = sz.find(id);
+    bool stale = it == sz.end() || it->second.kb != k.kb || it->second.ka != k.ka || it->second.kend != k.kend || it->second.t_ms < sz_epoch;
+    if (!stale && present) stale = now - it->second.t_ms >= std::max<int64_t>(SIZE_EVERY_MS, 20 * sz_took_ms);
+    if (!stale && it->second.t_ms + std::max<int64_t>(SIZE_EVERY_MS, 20 * sz_took_ms) <= now && (it->second.bb < 0 || it->second.ab < 0))
+        stale = true;   // (a store that could not be read: again after a while)
+    if (stale) due.push_back({id, k, a, present ? now : b});
+}
+
 }  // namespace
 
 void start() {
@@ -861,19 +947,36 @@ void start() {
 
 void stop() {
     sv_cancel = true;
+    sz_stop = true;
     if (sv_thr.joinable()) sv_thr.join();
+    if (sz_thr.joinable()) sz_thr.join();
 }
 
 bool saving() { return sv_running.load(); }
 
+namespace {
+// (list_json's rule, mu held) a recording is listed while it is the present one or something of it is held
+bool listed(size_t k, int64_t ob, int64_t oa) {
+    if (recs[k].del) return false;
+    if (k + 1 == recs.size()) return true;
+    const int64_t b = span_of(k).second;
+    return (ob > 0 && ob * 1000 < b) || (oa > 0 && oa * 1000 < b);
+}
+}  // namespace
+
 std::string status_member() {
+    const int64_t ob = bhist::oldest_s(), oa = baud::oldest_s();
     std::lock_guard<std::mutex> lk(mu);
     if (!ensure_locked() || recs.empty()) return "";
     const Rec& c = recs.back();
-    int n = 0;
-    for (const auto& r : recs) n += !r.del;
+    int n = 0;   // (the recordings the list holds - "Recordings (n)")
+    for (size_t k = 0; k < recs.size(); k++) n += listed(k, ob, oa);
     std::ostringstream o;
-    o << ",\"rec\":{\"v\":1,\"ver\":" << ver << ",\"n\":" << n << ",\"cur\":{\"id\":" << c.id << ",\"name\":\"" << json_escape(c.name) << "\",\"t0\":" << c.t0 << "}";
+    // (start: the list's - the first recording begins with the oldest data held)
+    const int64_t held = std::min(ob > 0 ? ob * 1000 : INT64_MAX, oa > 0 ? oa * 1000 : INT64_MAX);
+    const int64_t start = c.t0 > 0 ? c.t0 : held != INT64_MAX ? held : 0;
+    o << ",\"rec\":{\"v\":1,\"ver\":" << ver << ",\"n\":" << n << ",\"cur\":{\"id\":" << c.id << ",\"name\":\"" << json_escape(c.name) << "\",\"t0\":" << c.t0
+      << ",\"start\":" << start << "}";
     if (!sv.state.empty())
         o << ",\"save\":{\"id\":" << sv.id << ",\"state\":\"" << sv.state << "\",\"file\":\"" << json_escape(sv.file) << "\",\"pct\":" << static_cast<int>(sv.pct)
           << ",\"bytes\":" << sv.bytes << ",\"err\":\"" << json_escape(sv.err) << "\"}";
@@ -884,7 +987,7 @@ std::string status_member() {
 
 std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bool ack) {
     const int64_t ob = bhist::oldest_s(), oa = baud::oldest_s(), now = now_ms();
-    std::lock_guard<std::mutex> lk(mu);
+    std::unique_lock<std::mutex> lk(mu);
     std::ostringstream o;
     o << "{\"brg_rec\":{\"v\":1";
     if (ack) o << ",\"ack\":{\"cmd\":\"" << json_escape(ack_cmd) << "\",\"err\":\"" << json_escape(ack_err) << "\"}";
@@ -895,14 +998,14 @@ std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bo
     o << ",\"ver\":" << ver << ",\"now\":" << now << ",\"cur\":" << recs.back().id << ",\"oldest_b\":" << ob * 1000 << ",\"oldest_a\":" << oa * 1000 << ",\"recs\":[";
     int shown = 0, more = 0;
     const std::string dir = doa_recordings_dir();
+    std::vector<SizeAsk> due;
     for (size_t k = recs.size(); k-- > 0;) {
         const Rec& r = recs[k];
-        if (r.del) continue;
+        // what is held: the bearings from ob, the audio from oa - a recording that ended before both: gone (not listed)
+        if (!listed(k, ob, oa)) continue;
         const auto [a, b] = span_of(k);
         const bool present = k + 1 == recs.size();
-        // what is held: the bearings from ob, the audio from oa - a recording that ended before both: gone (not listed)
         const bool hb = ob > 0 && ob * 1000 < b, ha = oa > 0 && oa * 1000 < b;
-        if (!present && !hb && !ha) continue;
         if (shown >= LIST_MAX) {
             more++;
             continue;
@@ -920,10 +1023,28 @@ std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bo
         }
         if (pend.id == r.id) o << ",\"deleting\":true";
         if (sv_running.load() && sv.id == r.id) o << ",\"saving\":true";
+        // what it holds, about (bytes; absent: not known yet)
+        if (pend.id != r.id) {
+            size_want_locked(due, r.id, a, b, ob * 1000, oa * 1000, present, now);
+            const auto it = sz.find(r.id);
+            if (it != sz.end()) {
+                if (it->second.bb >= 0) o << ",\"bb\":" << (hb || present ? it->second.bb : 0);
+                if (it->second.ab >= 0) o << ",\"ab\":" << (ha || present ? it->second.ab : 0);
+            }
+        }
         o << "}";
         shown++;
     }
     o << "],\"more\":" << more << "}}";
+    // the figures due: a job when none runs and the last one ended twenty times its time ago
+    // (sz_thr: this thread's - the uWS loop's - and stop()'s, after the loop)
+    const bool go = !due.empty() && !sz_running.load() && !sz_stop.load() && now - sz_end_ms >= 20 * sz_took_ms;
+    if (go) sz_running = true;
+    lk.unlock();
+    if (go) {
+        if (sz_thr.joinable()) sz_thr.join();   // (it has ended: sz_running was false)
+        sz_thr = std::thread(size_main, std::move(due));
+    }
     return o.str();
 }
 
@@ -1085,9 +1206,41 @@ void all_deleted() {
         r.t0 = (now_ms() / 1000 + 1) * 1000;
         recs.push_back(r);
         persist_locked();
+        sz.clear();
         changed_locked();
     }
     bhist::poke_status();
+}
+
+void data_changed() {
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        // (the delete runs on the stores' own threads: figures made in the next half minute may still count it)
+        sz_epoch = now_ms() + 30000;
+        changed_locked();
+    }
+    bhist::poke_status();
+}
+
+void files_changed() {
+    bool any = false;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        if (!loaded) return;
+        const std::string dir = doa_recordings_dir();
+        for (auto& r : recs) {
+            std::error_code ec;
+            if (!r.saved.empty() && !std::filesystem::exists(dir + "/" + r.saved, ec) && !ec) {
+                r.saved.clear();   // (its saved file was deleted: the list stops naming it)
+                any = true;
+            }
+        }
+        if (any) {
+            persist_locked();
+            changed_locked();
+        }
+    }
+    if (any) bhist::poke_status();
 }
 
 }  // namespace brec

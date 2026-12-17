@@ -28,6 +28,7 @@
 #include "signal_processing/fm_demodulator.hpp"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <complex>
 #include <cstdint>
@@ -191,5 +192,9 @@ void ogg_cancel(const std::shared_ptr<OggStream>& s);   // (the client went away
 // chunk does not follow the last one's end (a pause); *audio_ms: the audio it holds. Read after start() gave the stream
 std::vector<std::pair<int64_t, int64_t>> ogg_runs(const std::shared_ptr<OggStream>& s, int64_t* audio_ms);
 int64_t oldest_s();   // the oldest second of audio stored (0: none)
+// (recordings' list, 2026-12-18) about how many bytes the store holds of each span [a, b) (ms): its chunks starting
+// in the span (counted on the t index) times the store's bytes per chunk. Its own read-only connection - any thread,
+// not the uWS loop's (index scans); *stop set: it ends soon. false: the store could not be read (or stopped)
+bool span_bytes(const std::vector<std::pair<int64_t, int64_t>>& spans, std::vector<int64_t>* bytes, const std::atomic<bool>* stop = nullptr);
 
 }  // namespace baud

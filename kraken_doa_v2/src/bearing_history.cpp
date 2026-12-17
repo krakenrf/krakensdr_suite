@@ -10694,6 +10694,42 @@ bool span_edges(int64_t a, int64_t b, int64_t* keep_rows_s, int64_t* keep_mins_s
     return ok;
 }
 
+bool span_bytes(const std::vector<std::pair<int64_t, int64_t>>& spans, std::vector<int64_t>* bytes) {
+    std::vector<double> acc(spans.size(), 0.0);
+    // a piece [lo, hi] (seconds, both held) of n bytes: to each span its share
+    auto add = [&](int64_t lo, int64_t hi, int64_t n) {
+        if (n <= 0 || hi < lo) return;
+        const double per = static_cast<double>(n) / static_cast<double>(hi - lo + 1);
+        for (size_t i = 0; i < spans.size(); i++) {
+            const int64_t o = std::min(spans[i].second, hi + 1) - std::max(spans[i].first, lo);
+            if (o > 0) acc[i] += per * static_cast<double>(o);
+        }
+    };
+    // the archives: the status' copy of the listing (this store's files that are read)
+    std::vector<std::tuple<int64_t, int64_t, int64_t>> af;
+    {
+        std::lock_guard<std::mutex> lk(SH().mu);
+        for (const auto& f : SH().files)
+            if (f.store == SH().store && f.ok && !f.missing && f.t0 > 0) af.emplace_back(f.t0, f.t1, f.bytes);
+    }
+    for (const auto& [lo, hi, n] : af) add(lo, hi, n);
+    sqlite3* db = nullptr;
+    bool ok = sqlite3_open_v2(DB_FILE, &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK;
+    sqlite3_stmt* q = nullptr;
+    if (ok) {
+        sqlite3_busy_timeout(db, 2000);
+        ok = sqlite3_prepare_v2(db, "SELECT t_lo, t_hi, bytes FROM chunks", -1, &q, nullptr) == SQLITE_OK;
+    }
+    int rc = SQLITE_DONE;
+    while (ok && (rc = sqlite3_step(q)) == SQLITE_ROW) add(sqlite3_column_int64(q, 0), sqlite3_column_int64(q, 1), sqlite3_column_int64(q, 2));
+    ok = ok && rc == SQLITE_DONE;
+    if (q) sqlite3_finalize(q);
+    if (db) sqlite3_close(db);
+    bytes->assign(spans.size(), 0);
+    for (size_t i = 0; i < spans.size(); i++) (*bytes)[i] = static_cast<int64_t>(acc[i] + 0.5);
+    return ok;
+}
+
 void poke_status() {
     std::lock_guard<std::mutex> lk(SH().mu);
     mark_changed();
