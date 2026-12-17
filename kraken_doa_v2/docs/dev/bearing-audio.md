@@ -388,6 +388,12 @@ newer page on a receiver without them shows `bytes` of `mb` only):
   (with `bytes` at 85 % of the limit or more: it trims to about 95 % - down
   to 93 % measured on a 20 MB limit - and grows back to the limit; a limit
   raised since is not full).
+- `armed` (2026-12-18, after `cut`): the VFOs fed to the recorder within the
+  last 2 s (`ARMED_MS`; `publish_rec` on the dsp thread, with `rec`) -
+  their audio is recorded when their squelch opens. The popover's line:
+  "Records the audio of D0, D1, D2 while their squelch is open - open now:
+  D1" ("none open now" in a silence; before, the line listed `rec` only and
+  vanished in a silence).
 
 What the page makes of them (`baCount`, section 8 *The counters*): the
 size; the rate; the room to the limit and, at the present rate, the time

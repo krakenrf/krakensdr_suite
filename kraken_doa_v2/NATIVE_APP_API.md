@@ -513,6 +513,10 @@ segmented form, 3 (2026-12-16) its answers carry `avg` (the RMS level) and `pk`.
   store (-1 unknown), `reserve` what the receiver keeps free (below it
   nothing is written); `cut` the epoch s the size limit last deleted audio
   (0 = never since the start).
+- `armed` (2026-12-18; absent from an older receiver): the VFOs whose audio
+  is recorded when their squelch opens (fed to the recorder within the last
+  2 s - DoA on, recording on); `rec` stays what it was, those being
+  recorded now (squelch open).
 
 Route (same protections as `/bearing_history/export`: Host / Origin, the API
 token, header `X-Kraken-Export: 1`):

@@ -53127,6 +53127,16 @@ function baCount(S) {
   }
   return out;
 }
+// (2026-12-18) which VFOs are recorded when their squelch opens (armed - a receiver with it) and which are open now (rec);
+// an older receiver: those recorded now only, as before
+function baArmedLine(A, ids) {
+  const D = a => a.map(v => 'D' + (v | 0)).join(', ');
+  if (!Array.isArray(A.armed)) return ids.length ? `<div>Recording the audio of ${D(ids)}</div>` : '';
+  const arm = A.armed.filter(Number.isFinite);
+  if (!arm.length) return '<div>No VFO with DoA on: nothing to record the audio of</div>';
+  const open = ids.filter(v => arm.includes(v)).concat(ids.filter(v => !arm.includes(v)));
+  return `<div>Records the audio of ${D(arm)} while ${arm.length === 1 ? 'its' : 'their'} squelch is open - ${open.length ? 'open now: ' + D(open) : 'none open now'}</div>`;
+}
 function baRecRender(force) {
   const A = baHas() ? bhStatus.audio : null;
   for (const id of ['dr-aud-l', 'dr-aud-box', 'dr-x-aud']) {
@@ -53163,7 +53173,7 @@ function baRecRender(force) {
   const C = baCount(bhStatus);
   const h = (A.err ? `<div class="e">${icon('warn')} ${escapeHtml(String(A.err))}</div>` : '') +
     (C && C.has ? C.lines.map(([c, x]) => `<div${c ? ` class="${c}"` : ''}>${x}</div>`).join('') : '') +
-    (A.on && ids.length ? `<div>Recording the audio of ${ids.map(v => 'D' + (v | 0)).join(', ')}</div>` : '') +
+    (A.on ? baArmedLine(A, ids) : '') +
     (A.oldest > 0 ? `<div>Audio kept from ${escapeHtml(day(+A.oldest))}${A.newest > 0 ? ' to ' + escapeHtml(day(+A.newest)) : ''}</div>` : '') +
     (A.dropped > 0 ? `<div class="w" title="Audio the receiver could not write in time (a slow disk): those moments have no audio">${(+A.dropped).toLocaleString()} chunks dropped</div>` : '');
   const n = $id('dr-aud-note');

@@ -137,6 +137,7 @@ std::mutex s_mu;
 struct Status {
     int64_t bytes = 0, oldest_s = 0, newest_s = 0;
     std::set<int> rec;
+    std::set<int> armed;   // (2026-12-18) the VFOs whose audio is recorded when their squelch opens (fed now)
     std::string err;
     uint64_t ver = 1, sent = 0;
     // (the counters, 2026-12-17: section 4's "rate" ... "cut") what the writes take in the store (bytes) since the start
@@ -1200,18 +1201,24 @@ void on_voice(Vfo& v, In& in) {
 std::map<int, Vfo> g_vfos;   // the dsp thread's
 std::thread dsp_thr, store_thr, read_thr;
 
+constexpr int64_t ARMED_MS = 2000;   // a VFO fed within this long is armed: its audio is recorded when its squelch opens
 void publish_rec() {
-    // (the dsp thread only: the status lock is taken when the set changed)
-    static std::vector<int> last;
-    std::vector<int> now;
-    for (auto& [id, v] : g_vfos)
+    // (the dsp thread only: the status lock is taken when a set changed)
+    static std::vector<int> last, last_armed;
+    std::vector<int> now, armed;
+    const int64_t ts = steady_ms();
+    for (auto& [id, v] : g_vfos) {
         if (v.run.active() || !v.vq.empty()) now.push_back(id);
-    if (now == last) return;
+        if (ts - v.last_steady <= ARMED_MS) armed.push_back(id);
+    }
+    if (now == last && armed == last_armed) return;
     last = now;
-    std::set<int> rec(now.begin(), now.end());
+    last_armed = armed;
+    std::set<int> rec(now.begin(), now.end()), arm(armed.begin(), armed.end());
     std::lock_guard<std::mutex> lk(s_mu);
-    if (rec != g_st.rec) {
+    if (rec != g_st.rec || arm != g_st.armed) {
         g_st.rec = std::move(rec);
+        g_st.armed = std::move(arm);
         st_changed();
     }
 }
@@ -3380,7 +3387,15 @@ std::string status_json() {
     // (the counters, 2026-12-17 - section 4: what the writes take an hour, the disk's free bytes, the limit's last
     // deletion; added after the members before, which are unchanged)
     o << ",\"rate\":" << g_st.rate << ",\"rate_s\":" << g_st.rate_s << ",\"wrote\":" << g_st.wrote << ",\"wrote_s\":" << g_st.wrote_s
-      << ",\"last_w\":" << g_st.last_w_s << ",\"free\":" << g_st.free << ",\"reserve\":" << RESERVE_BYTES << ",\"cut\":" << g_st.cut_s << "}";
+      << ",\"last_w\":" << g_st.last_w_s << ",\"free\":" << g_st.free << ",\"reserve\":" << RESERVE_BYTES << ",\"cut\":" << g_st.cut_s;
+    // (2026-12-18) armed: the VFOs whose audio is recorded when their squelch opens (rec: those recorded now)
+    o << ",\"armed\":[";
+    first = true;
+    for (int v : g_st.armed) {
+        o << (first ? "" : ",") << v;
+        first = false;
+    }
+    o << "]}";
     return o.str();
 }
 
