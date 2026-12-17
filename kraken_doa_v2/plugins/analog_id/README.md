@@ -171,6 +171,47 @@ Not decoded: 2-tone sequential paging (Motorola Quick Call), GPS positions
 of FleetSync / MDC data packets, DTMF faster than ~35 ms per digit (Genave
 "superfast"). Nothing here is encrypted: these are plain identifiers.
 
+### Digital preambles
+
+A digital FM radio's preamble - alternating extreme symbols - is a steady
+tone at half its symbol rate in the discriminator: 2400 Hz for M17 (+3 -3 at
+4800 symbols/s) and D-STAR (1010 at 4800 bit/s), on the burst list. Most
+radios send ~40 ms of it; a user's DM32 (Lyra firmware, recordings
+2026-12-07) sends 0.33 s (M17) and 0.26 s (D-STAR). Until 2026-12-16 that was
+a `Burst 2400`: it opened a transmission until carrier off, with ~100 valid
+frames a second against M17's ~25 and D-STAR's ~2.5, so Auto detect showed
+Analog FM IDs and played no voice. (An Icom ID-5100's 0.13 s is too short to
+be a burst.)
+
+So a steady tone is reported only once the 0.33 s after it is in
+(`preamble_follows`, `sig.cpp`). A preamble runs into data symbols on its
+own clock; an analog tone runs into voice, silence or the carrier's end. On
+the audio band-passed to 0.5-1.5 times the tone's frequency f, over eight
+40 ms windows, the tone is dropped when all of these hold:
+- the squared audio's line at 2 f, in the phase the tone predicts from its
+  last 200 ms, has a mean q >= 0.06 (q = that line over the window's power:
+  0.5 for a pure tone, around 0 for audio not keyed by the tone);
+- the power is steady (std / mean <= 0.35: FM symbols keep one level, voice
+  and music do not);
+- the level is at least 0.3 of the tone's, and the tone does not come back.
+
+A carrier dropout (a fade of 5-30 ms) fills one or two windows with FM
+clicks: windows over twice the median power are left out (at most two, at
+least five kept). A tone that runs on past its steady segment (noise or voice over it) is
+judged from where it ends. The same tone again within 0.2 s joins it.
+Bursts are reported ~0.33 s after they end, or up to 2 s later while the
+tone runs on. The transmission still starts at the carrier's rise.
+Tests: *Digital preambles* under Tests.
+
+A second line of defence is in the host (2026-12-17): analog_id sets
+`kp::Info::presence_only`, so in Auto detect it yields to a decoder whose
+frames pass a check (2 in the 4 s window, or 1 while it leads) and takes the
+VFO back only with a new claim or 12 s later. A false claim on a digital
+signal no longer holds the VFO: the YSF sample of the known limits is YSF's
+from its second frame. Still "Analog FM IDs" where no checked decoder has
+standing: POCSAG 512 at x0.7 deviation (one batch decoded), the iMet
+radiosonde. `docs/dev/plugin-analog-id.md`.
+
 ## How (`rx.cpp`, `sig.cpp`)
 
 - Front end (24 kHz complex in): 41-tap channel filter (±7.5 kHz), FM
@@ -400,6 +441,30 @@ Real CTCSS / DCS recordings: sigidwiki "CTCSS" IQ (482.768 MHz): CTCSS 173.8,
 2026-10-15): no CTCSS / DCS user caught; two false alarms (256 Hz at 5.7 kHz
 deviation, a 33.33 Hz-line data carrier) fixed by the deviation limit and the
 periodic-family rule.
+
+### Digital preambles
+
+Results (2026-12-16, e1420a35, job scratch, this PC; not in the repo). Old =
+the code before (2ff11dea), new = e1420a35. Valid = analog_id's valid frames.
+
+| test | result |
+|---|---|
+| a user's DM32 (Lyra firmware) recordings, 2026-12-07: m17_3c69, m17_ca69, dstar_30ca, dstar_710e; and dstar_7305 (Icom ID-5100) | valid old 767 / 1038 / 626 / 771 / 0, new 0 / 0 / 0 / 0 / 0 (deciding mean q 0.13-0.15, level 0.54-0.71, spread 0.07-0.11) |
+| the same through kraken_doa (TEST instance, recording playback, Auto detect, VFO 12.5 / 16 / 25 kHz, offset 0 / +-300 Hz) | old: Analog FM IDs from 2.4-3.3 s, never moves, no voice. New: M17 / D-STAR every run, voice after key-up m17_3c69 1.16-1.24 s, m17_ca69 0.50 s, dstar_30ca 1.62 s - as with the decoder chosen by hand (1.24 / 0.50 / 1.64 s); dstar_710e 1.84 s (by hand 0.82 s: Auto detect waits for D-STAR's second frame, no analog_id frames); dstar_7305 1.56-1.58 s old and new |
+| synthetic M17 / D-STAR (the m17 / dstar plugins' `tools/m17_gen.py`, `tools/dstar_gen.py`, preamble lengthened), preamble 0.1-1.0 s, deviation x0.7 / 1.0 / 1.3, offset 0 / +-1.5 kHz, CNR none / 12 / 8 / 6 dB, key-up without transient / with a gap / PLL settling / ramp: 720 cases | valid new 0 in all (old > 0 in 493); the M17 / D-STAR decoder still decodes (D-STAR CNR 6: 87 of 90). Deciding mean q min 0.151 (D-STAR CNR 6), M17 0.206 |
+| a carrier dropout after the preamble (5 / 10 / 20 / 30 / 80 / 200 ms, to 0 / 0.3 / 0.5 amplitude, at -20 / 0 / 40 / 120 ms from its end): 288 cases | 5-30 ms: valid 0 (9e941c38, before the dropout windows were left out: D-STAR 5-30 ms 42 of 48 cases claimed, up to 84 valid each; M17 20-30 ms 15 of 24). 80 ms to 0: 6 of 24 cases 1 valid frame; 200 ms to 0 (or to 0.3, D-STAR): 1 valid frame - the carrier watch ends the transmission there; one frame does not win Auto detect (2 needed) |
+| generic 2- / 4-level FSK preambles at 3200-5000 symbols/s (tone 1600-2500 Hz, on the burst list): Gaussian, root-raised-cosine alpha 0.5 and alpha 0.2 shaping | Gaussian and alpha 0.5: valid 0 (q 0.13-0.34). Alpha 0.2 (P25 / DMR style 4FSK with a long alternating preamble; no such radio known): 36 of 60 still claimed - q 0.06 near the floor |
+| debug playback catalogue, antenna 0: 26 digital entries | valid 0 old and new, except `tetra-two-cells` "CTCSS 70.6" 94 old = new (tetra 839: tetra stays the lead) |
+| IQ library (100 recordings, 164 runs: deviation x0.7 / 1.0 / 1.3 where FM) | no new claim, none fewer; old = new where analog_id claims: DSDcc's YSF sample CTCSS 74.4 (before YSF's first frame), POCSAG 512 at x0.7 CTCSS 254.1 (its 256 Hz preamble), iMet radiosonde CTCSS 241.8, an HF RTTY recording DTMF "444" |
+| null: random positions in voice (real, synthetic, wide, narrow, no TX high-pass, CNR 8), music, noise, carrier only, real NFM recordings, after a tone at 300 / 600 / 1500 / 3000 Hz deviation: 266 000 tone ends | analog bursts dropped (taken for a preamble) 0.017-0.044 % overall; worst kind music at low level 0.146 %, voice CNR 8 0.125 %. Mean q of the windows passing the other gates: p99 0.046, p99.9 0.064, max 0.115 |
+| analog bursts through `ana_case3`: 1600 / 1750 / 2000 / 2400 / 2550 Hz, 300-1000 ms, burst deviation 600 / 1500 / 2500 Hz, followed by voice / carrier only / carrier off / noise / music, CTCSS under or not, CNR none / 12 / 8; a burst whose tone runs on under voice; analog_gen scenes (CTCSS, DCS, MDC, FleetSync, selcall, DTMF): 662 cases | Burst talkers old 923, new 931: one lost (1750 Hz, carrier off into noise at CNR 12: mean q 0.080 there), 9 more found (all with CTCSS under the burst: 8 with the carrier off right after it, 1 music); by what follows, old / new: voice 99 / 99, carrier 110 / 110, music 100 / 101, noise 97 / 96, carrier off 99 / 107, tone running on under voice 197 / 197; analog_gen scenes 221 / 221, every other talker the same. First valid frame later by 0-0.33 s (median 0; 0.35 s, max 0.84 s, when the tone runs on under voice; max 0.93 s at carrier off). Analog tones past the level / spread gates: mean q p99 0.047, max 0.080 |
+| scenes `ctcss-four-tones`, `analog-ids-six` | the same talkers; valid 496 = 496, 902 -> 869 (bursts reported 0.33 s later) |
+| kraken_doa, Auto detect, analog FM scenes (1750 / 2400 Hz burst then speech, CTCSS 88.5), VFO 12.5 / 16 kHz | Analog FM IDs every run; 1.96-2.3 s after the start (old 1.73-1.97 s: +0.20-0.29 s); CTCSS 1.44-1.5 s as before |
+| mutants (each must fail a test above) | the old burst minimum 0.25 -> 0.35 s (the cause): Auto detect plays M17 / D-STAR on all four DM32 recordings; the check never dropping: recordings 594-1005 valid; no run-on handling: a burst whose voice starts 0.3-0.5 s before its end lost (2 or 0 of 3); no spread gate: 2 of 3 in two such cases; no waiting for a weak tone's end: 3 of 24 CNR 6 preambles claimed (95-122 valid) |
+
+Signals at the recording's exact centre (0 Hz) lose a carrier without
+modulation in kraken_doa (DC removal): "carrier off" ~0.8 s into each
+transmission, old and new alike; the scenes above sit 150 kHz off centre.
 
 ## Sources
 

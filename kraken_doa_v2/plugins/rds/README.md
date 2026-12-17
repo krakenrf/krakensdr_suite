@@ -6,7 +6,7 @@ data streams on 66.5 / 71.25 / 76 kHz, the 19 kHz stereo pilot and the
 **SCA** subcarriers ("subsidiary communications": FM audio channels for
 reading services and background music, FSK data, DARC). It decodes the
 RDS groups, finds and classifies every subcarrier, plays an SCA's audio
-(or the main programme in mono) on Listen, and gives **every station its
+(or the main programme in mono) with Demod Digital, and gives **every station its
 own DoA** by its programme identification code (PI).
 
 Pick "RDS / RBDS + SCA (FM broadcast)" as the digital decoder of a VFO on
@@ -78,16 +78,15 @@ changes); a stream that synchronises is listed with its group count and
 block errors. Their groups are not decoded (RDS2 group type C: logos,
 files).
 
-**Audio** (Listen = Demod Digital, 8 kHz): option "Audio" - auto (the
+**Audio** (heard with Demod Digital, 8 kHz): option "Audio" - auto (the
 strongest SCA carrying FM audio, else the main programme), main programme
 (mono L+R, 75 us de-emphasis), strongest SCA only, 67 / 92 kHz, or any
 frequency ("SCA kHz"). SCA audio: FM demodulated, de-emphasis 150 us (the
 SCA standard; option), 3.6 kHz. Muted ("no carrier") once its subcarrier
 is gone. Voice to Text transcribes that audio (an SCA reading service, or
-talk radio). "🔊 Listening" clicked again goes back to the VFO's own WBFM
-audio (the demod it had before, heard or muted as then, the bandwidth
-kept - a 400 kHz VFO keeps its 92 kHz SCA); so does picking WBFM again in
-the VFO card's Demod list. Note: kraken_doa's WBFM demodulator is mono -
+talk radio). Picking WBFM again in the VFO card's Demod list goes back to
+the VFO's own WBFM audio (the demod it had before Digital: heard or muted
+as then, the bandwidth kept - a 400 kHz VFO keeps its 92 kHz SCA). Note: kraken_doa's WBFM demodulator is mono -
 there is no stereo decoding of the main programme.
 
 ## Signal processing
@@ -143,7 +142,7 @@ station").
 
 | key | | |
 |---|---|---|
-| `audio` | auto | auto / main / sca / 67 / 92 / other: what Listen plays |
+| `audio` | auto | auto / main / sca / 67 / 92 / other: what Demod Digital plays |
 | `sca_khz` | | the SCA frequency (kHz, 20-99) for `other` |
 | `deemph` | 150 | SCA de-emphasis: 150 / 75 / 50 us, 0 = off |
 | `pty` | auto | auto / rds / rbds: which PTY name list |

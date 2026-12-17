@@ -4,7 +4,7 @@
 // KRAKEN_PLUGIN_DIR.
 //   digi_test MODE FORMAT FILE [--fs HZ] [--offset HZ] [--vfo-rate HZ] [--conj] [--verbose] [--seconds S]
 //                              [--opt plugin.key=value] [--voice out.wav] [--station LAT,LON]
-//                              [--rf HZ] [--retune S:HZ] [--stop S]
+//                              [--rf HZ] [--retune S:HZ] [--stop S] [--realtime] [--window]
 // MODE: AUTO, PLUGIN:<id>, or an old protocol name (P25 DMR TETRA DSTAR NXDN MPT1327)
 // FORMAT: u8 (rtl_sdr interleaved uint8 IQ, --fs required), wav (PCM IQ, 16/24 bit),
 //         u8mc (every antenna of an array, uint8 IQ sample by sample, --channels M
@@ -20,6 +20,14 @@
 // RF at S seconds (the engine resets the plugins: a RESET follows), --stop S
 // turns the decoder off at S seconds (RESET too); --rf HZ = the RF of the
 // input (default 100 MHz)
+// --realtime: the input is fed at its own rate (wall clock: the engine's
+// detection window, squelch holds and Auto detect's holdoff run on it, so only
+// a paced run shows who leads when). --window: every 0.5 s of input a line
+// "@12.50 FRAMES {"dstar":[n,total],...}" - per plugin the valid frames in
+// the detection window and in all. With either option every event line starts
+// with the input position instead of two spaces ("@12.34 [dstar] ..."); with
+// neither the output is as before. include/digital/auto_lead.hpp's tests:
+// tools/auto_lead_test.cpp.
 // Memory: u8, wav, cf32 and u8mc are read as a stream (chunks of 64 k
 // samples, mixed and resampled with the state carried on - the same samples
 // as one pass over the whole file), and --voice is written as it comes: a
@@ -51,6 +59,9 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <chrono>
+#include <iomanip>
+#include <thread>
 using cf = std::complex<float>;
 
 // a delivered trunk event as one line
@@ -196,7 +207,7 @@ int main(int argc, char** argv) {
     int channels = 0;
     double rf_hz = 100e6;
     std::string voice_out;
-    bool conj = false;
+    bool conj = false, realtime = false, window = false;
     double retune_at = -1, retune_hz = 0, stop_at = -1;
     dig::Options opt;
     for (int i = 4; i < argc; i++) {
@@ -210,6 +221,8 @@ int main(int argc, char** argv) {
         else if (a == "--channels") channels = atoi(argv[++i]);
         else if (a == "--rf") rf_hz = atof(argv[++i]);
         else if (a == "--voice") voice_out = argv[++i];
+        else if (a == "--realtime") realtime = true;
+        else if (a == "--window") window = true;
         else if (a == "--retune") {
             if (sscanf(argv[++i], "%lf:%lf", &retune_at, &retune_hz) != 2) { fprintf(stderr, "--retune S:HZ\n"); return 2; }
         }
@@ -278,6 +291,28 @@ int main(int argc, char** argv) {
         voice_n += n;
     };
     if (!voice_out.empty()) { float z[8]; dec.pull_voice(z, 0); }
+    // --realtime / --window: the input position (s) of the block being fed
+    double pos_s = 0, next_window = 0;
+    const auto t_start = std::chrono::steady_clock::now();
+    auto stamp = [&]() {
+        if (!realtime && !window) return std::string("  ");
+        char b[32];
+        snprintf(b, sizeof b, "@%.2f ", pos_s);
+        return std::string(b);
+    };
+    auto pace = [&](double at_s) {
+        pos_s = at_s;
+        if (realtime) std::this_thread::sleep_until(t_start + std::chrono::microseconds(static_cast<long long>(at_s * 1e6)));
+    };
+    auto window_counts = [&]() {
+        if (!window || pos_s < next_window) return;
+        next_window += 0.5;
+        const std::string st = dec.status_json(seq, 0);
+        const size_t a = st.find("\"frames\":{");
+        if (a == std::string::npos) return;
+        const size_t b = st.find('}', a);
+        std::cout << stamp() << "FRAMES " << st.substr(a + 9, b - a - 8) << "\n";
+    };
     auto flush_events = [&]() {
         std::string s = dec.status_json(seq, 1000);
         // print events crudely
@@ -286,7 +321,7 @@ int main(int argc, char** argv) {
         while ((p = s.find("\"m\":\"", p)) != std::string::npos) {
             size_t q = s.find("\"}", p);
             size_t pp = s.rfind("\"p\":\"", p);
-            std::cout << "  [" << s.substr(pp + 5, s.find('"', pp + 5) - pp - 5) << "] " << s.substr(p + 5, q - p - 5) << "\n";
+            std::cout << stamp() << "[" << s.substr(pp + 5, s.find('"', pp + 5) - pp - 5) << "] " << s.substr(p + 5, q - p - 5) << "\n";
             p = q;
         }
         seq = dec.last_event_seq();
@@ -313,9 +348,11 @@ int main(int argc, char** argv) {
             x[i] = std::polar(1.0f, float(ph));
         }
         for (size_t i = 0; i < x.size() && i < seconds * 48000; i += 480) {
+            pace(i / 48000.0);
             dec.process(x.data() + i, std::min<size_t>(480, x.size() - i), 48000, rf_at(i / 48000.0));
             pull(0.01);
             flush_events();
+            window_counts();
         }
     } else if (fmt == "u8mc") {
         // every antenna, 10 ms blocks at the VFO rate (= fs), streamed
@@ -335,9 +372,11 @@ int main(int argc, char** argv) {
                     mc[i * m + k] = {static_cast<int16_t>(std::lround(re * dig::DigitalDecoder::MC_SCALE)),
                                      static_cast<int16_t>(std::lround(im * dig::DigitalDecoder::MC_SCALE))};
                 }
+            pace(done / fs);
             dec.process(x0.data(), got, fs, rf_at(done / fs), dig::DigitalDecoder::NO_POS, mc.data(), channels);
             pull(0.01);
             flush_events();
+            window_counts();
         }
         fclose(f);
         fprintf(stderr, "%zu samples x %d antennas at %.0f Hz\n", done, channels, fs);
@@ -372,9 +411,11 @@ int main(int argc, char** argv) {
         std::vector<cf> x(CH), yo(static_cast<size_t>(CH * (vfo_rate / fs)) + 1000), y;
         size_t i = 0, y0 = 0;   // the next block's first sample; y[0]'s index
         auto block = [&](size_t n) {
+            pace(i / vfo_rate);
             dec.process(y.data() + (i - y0), n, vfo_rate, rf_at(i / vfo_rate));
             pull(0.01);
             flush_events();
+            window_counts();
             i += blk;
         };
         for (size_t done = 0; done < nx && i < seconds * vfo_rate;) {

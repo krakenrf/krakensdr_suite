@@ -197,7 +197,7 @@ KRAKEN_PLUGIN(MyDecoder, {.id = "mydec",
                           .map = false,                   // true: sends map points (below)
                           .manual_only = false,           // true: never runs in Auto detect
                           .fixed_freq_hz = 0,             // > 0: the frequency the VFO is tuned to
-                          .voice = false,                 // true: decodes voice - the panel offers Listen
+                          .voice = false,                 // true: decodes voice - played with Demod Digital
                           .messages = false,              // true: sends text messages (host.message)
                           .talkers = false,               // true: reports who transmits (host.talker)
                           .lock_vfo = false,              // true: the VFO stays on its tuner's centre (below)
@@ -205,7 +205,8 @@ KRAKEN_PLUGIN(MyDecoder, {.id = "mydec",
                           .multichannel = false,          // true: takes every antenna (process_multi, below)
                           .video = false,                 // true: rebuilds a picture (host.video_frame, below)
                           .squelch_hold_s = 0,            // > 0: the Digital squelch's hold (below)
-                          .trunking = false})             // true: reports a trunked system (host.grant, below)
+                          .trunking = false,              // true: reports a trunked system (host.grant, below)
+                          .presence_only = false})        // true: valid() marks presence, not checked frames (Auto detect)
 ```
 
 The fields of `kp::Info` must be given **in this order** (C++20 designated
@@ -286,7 +287,33 @@ the plugin: the same `process()` / `process_multi()`, `host.time()`,
 stream), carrier offset; a plugin at `.sample_rate = 0` gets that stream's
 rate. The one whose `valid()` frames dominate is shown, and only its voice /
 carrier offset is used. So a plugin must never call `valid()` on noise or
-on other protocols - it would steal the detection. (`Info::auto_detect` is
+on other protocols - it would steal the detection. Frames are counted, not
+time: a plugin that calls `valid()` every 10 ms outvotes one that calls it
+once per 40 ms frame. Other protocols can look like your own signal: a
+digital radio's preamble is a steady tone in an FM discriminator (M17 /
+D-STAR: 2400 Hz, up to 0.33 s), so `analog_id` checks what follows a tone
+before it reports one.
+
+**`.presence_only = true`** says your `valid()` marks that a signal is
+there (a tone, a carrier with an ID, a pattern), not frames that passed a
+check code (CRC, FEC, a checked sync with its parity). Set it when a false claim
+is possible and your calls are dense (analog_id: every ~10 ms from one tone
+or ID to carrier off). In Auto detect a plugin without it is "checked"; a
+checked plugin has *standing* with 2+ frames in the 4 s window, or 1+ while
+it leads. While one has standing the presence-only plugins are no
+candidates (one that leads yields at once). A claim that coexisted with
+checked frames (it began at or before the newest of them) is set aside
+until its count is 0 or 12 s after the last moment with standing
+(`PRESENCE_HOLDOFF_MS`); a claim that began after them (an FM over right
+after a digital one) waits only for the old lead's standing to end - up
+to 4 s after its last frame; otherwise every plugin counts as before.
+So a presence-only plugin still leads an analog channel, a false claim
+neither holds the VFO nor takes it back when the decoder's frames pause or
+end, and packets under a CTCSS tone are the packet decoder's while it has
+standing - the tone's again 12 s after (no lead in between). Nothing else
+changes: the squelch, DoA spans, talkers and a plugin chosen by hand. An
+older host ignores the key.
+(`Info::auto_detect` is
 deprecated and ignored; it is only kept so older plugins compile.) Hosts
 from before 2026-11 left out the plugins whose `min_vfo_rate` was more than
 twice the VFO's rate; the offline test harness (`tools/digi_test.cpp`, which
@@ -387,7 +414,7 @@ Older hosts refuse such a plugin ("bad sample_rate").
 | `host.valid(start_s, end_s)` | the same, with the frame's samples (`host.time()` of its first sample and of its end) - **prefer it**: the VFO's **Digital squelch** opens only on these frames and takes the DoA from exactly these samples (see below) |
 | `host.audio(pcm, n)` | decoded audio, 8 kHz mono float (+-1). Only played when the user listens (Demod "Digital") or the VFO's "🗣 Transcribe" is on (Voice to Text writes it down); skip the work when `!host.voice_wanted()` |
 | `host.audio_channel(ch)` | optional: the talker channel (`kp::Talker::channel`, e.g. the DMR timeslot) the following `audio()` is from, when several transmissions run at once and you play one - Voice to Text then names the radio on that channel. Call it when it changes; -1 = unknown |
-| `host.voice_state(s)` | short call status shown next to the Listen button |
+| `host.voice_state(s)` | short call status shown in the VFO's row of its panel tab (while the VFO's decoded audio is heard) |
 | `host.freq_error(hz)` | measured carrier offset (+ = above the VFO centre): the host slowly re-centres the input. Optional |
 | `host.verbose()` | also report the messages a control channel repeats constantly: the decoder tab's "Show all messages" tick, or its Logging at "Log All" (while logging to disk is allowed) |
 | `host.time()` | seconds of input processed so far (sample clock) - use it for timeouts, not the wall clock |
@@ -417,7 +444,8 @@ Older hosts refuse such a plugin ("bad sample_rate").
 | `host.call(c)` | on a traffic channel: the call it carries now (`kp::Call`: ACTIVE / ENDED / RELEASED, target, source, slot, flags; wire 48) |
 
 **Voice.** Set `.voice = true` if the decoder sends audio (`host.audio`):
-only then does its panel tab offer the Listen button.
+it is heard with the VFO's Demod "Digital" (picking it makes the VFO heard),
+and only then does the VFO's row in its panel tab show the voice state.
 
 **Text messages → incidents.** A decoder of text messages (pagers...) can
 pass each one to `host.message(from, text)` and set `.messages = true`.
@@ -646,8 +674,8 @@ at most every second or so per row; the page sorts by any column and adds a
 entry's map point: clicking the row then shows it on the map (as the key of
 a talker: selects it in the DF panel). A row whose key is one of the values
 you sent with `option_choices` selects that choice when clicked - the same
-as picking it in the option's list - and, for a `voice` plugin, turns
-Listen on (dab: a programme's row, key = its SId); the page marks the row
+as picking it in the option's list - and, for a `voice` plugin, makes the
+VFO heard with Demod Digital (dab: a programme's row, key = its SId); the page marks the row
 whose key is the option's current value. The first that applies counts:
 map point, talker, choice. kraken_doa
 empties the rows when the VFO is retuned or the decoder switched. The

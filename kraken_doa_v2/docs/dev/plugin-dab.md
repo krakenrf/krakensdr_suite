@@ -125,8 +125,9 @@ generator's scene format are in `plugins/dab/README.md`.
   SId as `update_choices` writes it (`hex(sid, 4)`, 8 digits for a data
   service), so an audio service's row key is one of the Programme list's
   values and the page's general rule (*Digital decoders*, tables: a row
-  whose key is a run-time choice) makes a click select it and turn Listen
-  on - no dab code in the page, no plugin change. Data services aren't in
+  whose key is a run-time choice) makes a click select it and make the VFO
+  heard with Demod Digital (the tab's Listen until 2026-12-16) - no dab
+  code in the page, no plugin change. Data services aren't in
   the list, so their rows stay plain. The page highlights (`tr.sel`) the
   row whose SId is the setting; "" and a part of a name highlight none
   (the page would have to redo `select_service`'s matching). For those the

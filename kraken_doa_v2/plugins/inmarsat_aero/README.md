@@ -210,7 +210,7 @@ type list):
 Table: one row per aircraft (AES ID): registration, flight, last label,
 messages, last text; the 🗺 Map and the 📡 DF panel use the same key.
 
-Voice (C channel; Listen, demod Digital): the 25 frames of every 500 ms
+Voice (C channel; heard with Demod Digital): the 25 frames of every 500 ms
 frame through the codec, 8 kHz, the output limiter of
 `plugins/lib/dig_vocoder` - see *Digital voice codec* below. Dialled
 numbers in the call information SUs are not shown.
