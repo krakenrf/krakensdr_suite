@@ -52347,11 +52347,12 @@ function baWavePaint(c, n, col, am, hu, xc, hh, d, py) {
 // (TL3-ROWS 2, 2026-12-17; bearing-audio.md "The rows' waveforms") Every lane's row shows its own decimator's recorded
 // audio - the Earlier lane its runs' - as the waveform the strip above the rows showed before (baWavePaint's shape:
 // mirrored about the row's centre line, linear, the RMS the body, the peak a faint tint), in the colour that column of
-// the row has (its bearing's with Bearing colours, its frequency's tint without, the merged grey), on the row's ground:
-// the row's bar is drawn as before (bhLnDraw), then the ground put back outside the waveform and, at 1 - BA_WAVE_PK,
-// between the body and the peak. Audio where nothing was heard: the waveform in BA_ROW_NEU on the ground. Heard without a
-// level (no audio recorded: recording off, a receiver without the audio store, audio trimmed; level not kept) and not
-// known yet: the bar as before. ONE question for all the rows shown (status audio.env 4: M<lane>.<lane>...), on the
+// the row has (its bearing's with Bearing colours, its frequency's tint without, the merged grey), on the strip's
+// neutral dark (round 2 F1: a clip on a track): the row's bar is drawn as before (bhLnDraw), then the dark put back
+// outside the waveform and, at 1 - BA_WAVE_PK, between the body and the peak. Audio where nothing was heard: the
+// waveform in BA_ROW_NEU on the dark. Heard without a level (no audio recorded: recording off, a receiver without the
+// audio store, audio trimmed; level not kept), or not known and no audio arriving: the bar as before; recorded without
+// audio where nothing was heard: the lane's ground (the dim tint) as before. ONE question for all the rows shown (status audio.env 4: M<lane>.<lane>...), on the
 // strip's cadence - eight rows ask as often as one; an older receiver (audio.env 1..3): the selected row's decimator
 // alone (L<vfo>), the other rows their bars; without the envelope: bars. baRowsPrep: once a draw (the pixel grid, the
 // question); baRowWave: a row (bhLnDraw, after its bar, before the frequencies' labels)
@@ -52503,8 +52504,10 @@ function baRowGround(L, W) {
   return {gi, cols};
 }
 // one row's waveform (the turned frame, the row clipped: x0 its left, rh its height): where its level is known and
-// what was heard there is known - heard: the bar's colour kept as the body, the row's ground (baRowGround) put back
-// around it; nothing heard: the ground, the waveform in BA_ROW_NEU
+// what was heard there is known - heard: the bar's colour kept as the body, the peak band the bar's colour at the
+// strip's strength, around them the timeline's neutral dark (baCol.well, the strip's ground: an audio stretch reads as
+// a clip on a track - TL3-ROWS round 2 F1); nothing heard: the same dark, the waveform in BA_ROW_NEU. Heard while its
+// audio is on its way: the row's ground (baRowGround: the dim tint), not the bar
 function baRowWave(c, W, L, x0, rh) {
   const nm = L.key === 'E' ? 'E' : 'L' + L.vfo, R = {key: L.key, name: L.name, nm, x0, y: W.ry0 + x0, h: rh, col: null};
   W.rows.push(R);
@@ -52515,7 +52518,8 @@ function baRowWave(c, W, L, x0, rh) {
   R.col = lv.col; R.am = lv.am; R.pk = lv.pk; R.act = act;
   const half = a => Math.max(1, Math.min(hh, Math.round(a * hh * d) / d));
   const GR = baRowGround(L, W), gi = GR.gi, G = GR.cols.map(() => new Path2D()), Gb = GR.cols.map(() => new Path2D());
-  const N = new Path2D(), Nb = new Path2D();
+  const N = new Path2D(), Nb = new Path2D(), wi = G.length;   // (wi: the neutral dark's paths, after the grounds')
+  G.push(new Path2D()); Gb.push(new Path2D());
   let any = false;
   // (per pixel: 0 the bar, 1 heard - the mask, 2 nothing heard - the neutral waveform, 3 heard while its audio is on
   // its way - not known yet, audio arriving: the ground, not the bar's "no audio" - the newest second or two in LIVE)
@@ -52525,8 +52529,8 @@ function baRowWave(c, W, L, x0, rh) {
     if (!md) { k++; continue; }
     const pa = half(baAmp(lv.col[k])), ba = lv.am[k] > 0 ? Math.min(pa, half(lv.am[k])) : 1;
     let e = k + 1;
-    while (e < n && mode(e) === md && gi[e] === gi[k] && half(baAmp(lv.col[e])) === pa && (lv.am[e] > 0 ? Math.min(pa, half(lv.am[e])) : 1) === ba) e++;
-    const y0 = py(k), yh = py(e) - y0, g = gi[k];
+    while (e < n && mode(e) === md && (md !== 3 || gi[e] === gi[k]) && (md === 3 || (half(baAmp(lv.col[e])) === pa && (lv.am[e] > 0 ? Math.min(pa, half(lv.am[e])) : 1) === ba))) e++;
+    const y0 = py(k), yh = py(e) - y0, g = md === 3 ? gi[k] : wi;
     any = true;
     if (md === 3) G[g].rect(x0, y0, rh, yh);
     else if (md === 1) {
@@ -52541,7 +52545,7 @@ function baRowWave(c, W, L, x0, rh) {
   }
   if (!any) return;
   for (let i = 0; i < G.length; i++) {
-    c.fillStyle = GR.cols[i];
+    c.fillStyle = i === wi ? baColsGet().well : GR.cols[i];
     c.globalAlpha = 1; c.fill(G[i]);
     c.globalAlpha = 1 - BA_WAVE_PK; c.fill(Gb[i]);
   }
