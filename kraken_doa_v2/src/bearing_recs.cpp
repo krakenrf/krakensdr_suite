@@ -1,4 +1,12 @@
 // Recordings (bearing_recs.hpp; docs/dev/bearing-history.md "Recordings")
+//
+// (2026-12-18) The large-file interface for this file alone, before any header: a saved zip and the bearings' export
+// it copies may pass 2 GiB, and a 32-bit Linux build (off_t of 32 bits) would fail there - fopen / fseeko / ftello
+// become their 64-bit forms. Nothing of this file's interface to the others carries an off_t. Windows: _fseeki64
+// (seek64); macOS and 64-bit Linux: off_t is 64 bits already. The static_assert below makes it certain
+#if defined(__linux__) && !defined(_FILE_OFFSET_BITS)
+#define _FILE_OFFSET_BITS 64
+#endif
 #include "bearing_recs.hpp"
 
 #include "bearing_audio.hpp"
@@ -31,7 +39,9 @@
 #ifdef __linux__
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <sys/types.h>
 #include <unistd.h>
+static_assert(sizeof(off_t) >= 8, "bearing_recs.cpp needs a 64-bit off_t (a saved recording can pass 2 GiB)");
 #endif
 
 namespace brec {
