@@ -81,6 +81,14 @@ constexpr uint64_t ON_WAY_MS = 60000;  // ... nor a satellite with bit / frame s
 constexpr double STRONG_DB = 6;        // ... nor one this much stronger than the one found
 constexpr uint64_t SEC_ROTATE_MS = 60000;   // a second signal in its SEC_SLOTS: tracked this long, it gives its turn ...
 constexpr double SEC_AGAIN_MS = 300000;     // ... and waits this long for the next (receiver.hpp) ...
+constexpr double SEC_PULL_MS = 1000;        // a new second signal's first second: no searches beside it (governed)
+// a second signal's search, governed: at most SEC_ACQ_K_GOV blocks - the aided deep pass's 16 x 10 ms
+// of L1C was ONE call of 163 ms CPU on the x86 at --cpu-pace 1.7 (0.28 s paced: its window at 1.1-1.3 x
+// real time in 10 of 19 acquisitions over 20 minutes, at pace 3 2.1-2.3 x with a 0.6 s backlog) - the
+// Pi's three overflows came within 0-2 s of one. 40 ms coherent: ~16 dB after correlation at 30 dB-Hz
+// (the Pi's L1C / L1S were 35-46 dB-Hz; a weaker one isn't worth the CPU on a governed machine)
+constexpr int SEC_ACQ_K_GOV = 4;
+constexpr double SEC_WARM_MS = 500;   // (sec_warm: one replica built at most this often)
 constexpr double SEC_TURN_PROVE_MS = 20000; // ... unless the newcomer ends within this: the turn back (9b11a460 on the Pi:
                                             // J03-L1S gave its turn to G08-L1C at 25 dB-Hz, lost 2 s later; J03-L1S
                                             // then sat out the whole run)
@@ -276,6 +284,7 @@ void Receiver::reset() {
     acq_credit_end_ = end_;
     retry_at_.clear();
     turn_from_.clear();
+    sec_pull_until_ms = sec_warm_next_ms_ = -1;
     geo_lost_.clear();
     nopage_.clear();
     second_on_ = false;
@@ -2351,6 +2360,7 @@ bool Receiver::start_channel(const AcqResult& r, const Target& t) {
              r.freq - c.f_off, r.cn0, r.metric, c.prob ? " - on probation" : "");
     c.acq_note = b;   // told once the pull-in succeeded (a false alarm leaves no trace in the event log)
     ctx.log.push_back(b);
+    if (second_sig(sig_def(t.sig)) && admit_room < 1e8) sec_pull_until_ms = now_ms() + SEC_PULL_MS;
     return true;
 }
 
@@ -3059,6 +3069,10 @@ bool Receiver::admitted(const Target& t) const {
     const bool sec = second_sig(d);
     const bool optional = sec || (d.in_pvt && static_cast<int>(fix_worth.size()) >= ADMIT_FIX_N);
     if (!optional) return true;
+    if (sec && second_young(SEC_YOUNG_MS) > 0) return false;   // (one newcomer at a time: governed only)
+    // (closed - not a calm moment, a newcomer released -: even an unmeasured one waits; QZSS L1C,
+    // never tracked before, came back 1.3 s after its release while "none admitted for 60 s")
+    if (sec && !(admit_room > 0)) return false;
     const size_t i = static_cast<size_t>(sig_index(t.sig));
     const double k = std::max(sig_cost[i], sig_cost0[i]);
     return !(k > 0) || k <= (sec ? admit_room : admit_room_rng);
@@ -3418,8 +3432,51 @@ bool Receiver::trk_deaf() const {
     return true;
 }
 
+int Receiver::second_young(double max_ms) const {
+    int n = 0;
+    for (const auto& c : ch) n += c.st != ChState::IDLE && second_sig(*c.def) && static_cast<double>(c.ms()) < max_ms;
+    return n;
+}
+
+int Receiver::release_young_second(double max_ms) {
+    int n = 0;
+    for (auto& c : ch)
+        if (c.st != ChState::IDLE && second_sig(*c.def) && static_cast<double>(c.ms()) < max_ms) {
+            end_ch(c, sig_name(c.key, *c.def) + " released: the CPU can't keep up (just started - the second signals wait)");
+            n++;
+        }
+    return n;
+}
+
+// a second signal's channel replicas (band-limited: L1C's pilot, data and noise tables - each two
+// Bluestein FFTs of 10230 x 16 points, 55 ms on the x86) built ahead, governed, ONE per acquisition
+// call, before its search: start_channel then finds them in the cache (pinned: replica.cpp) and the
+// start is no 110 ms block in one window. false = one missing (built now with `build`: the searches'
+// time, this call's)
+bool Receiver::sec_warm(const Target& t, bool build) {
+    const SigDef& d = sig_def(t.sig);
+    if (!d.bandlimit) return true;
+    const double f_off = t.carrier_hz - rf_;
+    const double centre = std::fabs(f_off) >= 1000 ? -f_off : 0.0;
+    struct W {
+        Sig s;
+        int prn;
+        bool pilot;
+        double c;
+    };
+    const W w[3] = {{t.sig, t.prn, d.pilot, centre}, {t.sig, t.prn, false, centre}, {d.noise_sig, d.noise_prn, false, 0.0}};
+    for (int i = 0; i < 3; i++) {
+        if (i == 1 && !(d.pilot && d.data)) continue;
+        if (replica_cached(w[i].s, w[i].prn, w[i].pilot, w[i].c)) continue;
+        if (build) get_replica(w[i].s, w[i].prn, w[i].pilot, w[i].c);
+        return false;
+    }
+    return true;
+}
+
 void Receiver::acquisition() {
     const double now = now_ms();
+    if (now < sec_pull_until_ms) return;   // (a new second signal's pull-in: the searches wait)
     // nothing found on the tracking tuner - a deep pass, nothing near (trk_deaf) - and no
     // array judged: the next tuner by power, round robin - at the passes' own pace, said once
     if (m_ >= 2 && (arr_.empty() || arr_prior_) && trk_deaf()) {
@@ -4051,11 +4108,24 @@ void Receiver::acquisition_multi(double now) {
                 A.i++;
                 continue;
             }
+            // (governed: a second signal about to be searched - past every skip - its replicas first, at
+            // most one every SEC_WARM_MS, the searches waiting meanwhile; a blind receiver's L1C list -
+            // aided only, never searched - warmed every PRN's at first: 3-6 s of CPU in one window)
+            if (!no_room && second_sig(d) && admit_room < 1e8 && d.bandlimit) {
+                if (!sec_warm(t, false)) {
+                    if (now >= sec_warm_next_ms_) {
+                        sec_warm(t, true);
+                        sec_warm_next_ms_ = now + SEC_WARM_MS;
+                    }
+                    return;
+                }
+            }
             // aided: narrow, so the deepest pass's integration costs little (a 10 ms code:
             // twice its blocks - B1C's 8 x 10 ms found nothing under 31 dB-Hz, 16-24 found 28-30)
             int K, Kc;
             pass_params(aided ? 2 : no_room ? 0 : A.pass, d, &K, &Kc);
             if (aided && d.period_ms >= 10) K *= 2;
+            if (second_sig(d) && admit_room < 1e8) K = std::min(K, std::max(1, SEC_ACQ_K_GOV * 10 / d.period_ms / Kc));
             // (the audit's blind search: half pass 0's blocks - a spoofer outshines the satellites it
             // replaces, and the sweep over a system's PRNs is twice as fast: Galileo's at cpu 0)
             if (no_room && !aided) K = std::max(1, K / 2);

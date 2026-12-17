@@ -435,8 +435,8 @@ to the other files in this folder (index: `README.md` here, or the table in
   stopped and no search CPU in it is still over GOV_HIGH (until then the
   second signals went before the searches' floor); (c) the CPU row says
   what the admission keeps out ("; second signals (L1C) waiting for CPU
-  room", "; no CPU room for more second signals (L1C / L1S)" with some
-  tracked) - shown once it has held 5 s, gone once gone 20 s (the
+  room"; "; no CPU room for more second signals (L1C / L1S)" with some
+  tracked - dropped since: below) - shown once it has held 5 s, gone once gone 20 s (the
   admission's peak crosses often), never "the full receiver" meanwhile;
   (d) a second signal's turn given to a newcomer lost within
   SEC_TURN_PROVE_MS 20 s goes back (`turn_from_`: no SEC_AGAIN_MS wait for
@@ -451,7 +451,98 @@ to the other files in this folder (index: `README.md` here, or the table in
   and 16 of 17; pace 3 - a ceiling learnt as
   before, L1S (11 ms) in 5 of 7 minutes, the searches at 27 % (median),
   fix 8 / 11 (the 20-minute tap's own jamming burst at 901 s took the
-  fix to 5 for 4 s at pace 1.7); (4) the recovery (GOV_REC_*): after a starved cut one step at a
+  fix to 5 for 4 s at pace 1.7).
+  0e8ea094 on the Pi (k2_bias, eeab5648, no outside load) overflowed the
+  plugin's input three times, each within 0-2 s of a second signal's
+  start: settled at "CPU 90 %: searches 0 %" G04-L1C gave its turn to
+  J02-L1C (16 packets lost, told; the starved cut - its window began with
+  the searches stopped and had two told gaps - took 7 of the fix's 13 and
+  the L1C in one go); later three turns in 2 s (J04-L1S, G14-L1C,
+  J04-L1C) on top of the searches' restart (74 packets); after a
+  starvation one L1C at "about 110 %" (7 packets). What a start cost, on
+  the x86 at --cpu-pace 1.7 (thread CPU): the aided deep pass's L1C
+  search, 16 x 10 ms, one call of 163 ms; then start_channel's replicas -
+  the data and the noise tables, two Bluestein FFTs of 10230 x 16 points
+  each, 55 + 55 ms (the searches' PRN sweeps had pushed them out of the
+  replica cache) - so the start's window read 1.1-1.4 x real time in 10 of
+  19 starts of a 20-minute run, 2.1-2.3 x at pace 3 with a 0.6 s backlog,
+  however calm the window before. A second signal never costs a ranging
+  satellite since then, and its start no window over real time:
+  (a) admitted only into a calm moment - the searches running, this window
+  and the last under GOV_HIGH, no backlog - and one at a time: none while
+  another is younger than SEC_YOUNG_MS 3 s, so the admission sees the load
+  with the last newcomer in it before it judges room for the next; closed
+  is closed for a signal not measured yet too (the first GPS L1C, the
+  first QZSS L1C started into windows at 0.83-0.91 - "an unmeasured signal
+  is admitted" - and a released QZSS L1C came back 1.3 s later); a turn
+  is given only to one admitted now (start_channel asks admitted() before
+  slot_for); (b) its search, governed, at most SEC_ACQ_K_GOV 4 x 10 ms
+  (~16 dB after correlation at 30 dB-Hz; the Pi's were 35-46 dB-Hz), and
+  counted as search CPU as before; (c) its replicas built ahead, one per
+  acquisition call at most every SEC_WARM_MS 0.5 s, the searches waiting
+  meanwhile (`sec_warm`), and kept: a noise correlator's and a second
+  signal's replicas stay in a pinned list of their own (replica.cpp, 16
+  entries, ~1.3 MB each) - start_channel then costs ~2 ms; (d) its first
+  SEC_PULL_MS 1 s holds the searches (`sec_pull_until_ms`); (e) a window
+  over real time WITHOUT its searches (or a told gap, or the backlog
+  growing) with a young second signal releases it first ("released: the
+  CPU can't keep up (just started - the second signals wait)"), nothing
+  else in that window, and holds the admission GOV_SEC_NEW_HOLD_S 60 s;
+  the other second signals go after it (a stopped-search window with no
+  search CPU and no young one still over); the slots only once no second
+  signal is left (`persist` needs !second_tracked()) - in a real
+  starvation one window (0.5 s) later than before, when the second
+  signals' shed came with the first cut; (f) the cold start's shed of the
+  second signals judges the window without its searches (a search step
+  at 1.35 x real time, 0.75 of it the searches', learnt the ceiling at 31
+  s at pace 1.7). Forced on the CPU clock at pace 1.7 (scratch-only
+  GNSS_FORCE_SEC_SPIKE: the window in which a second signal has just
+  started gets a load step x3 for 1.5 s and two told gaps 1 s apart - a
+  starvation by construction): 0e8ea094 shed the L1C and cut 6 ranging
+  satellites in the next window; now the newcomer goes first, the others
+  next, the slots a window later, as a starvation must. With the step
+  tied to the newcomer's own life neither cut a slot unless a second told
+  gap fell within GOV_GAPS_S of the forced one. The spoofing row's "(2
+  gaps, 1 told by the host)" / "(4 gaps, 2 told)" on the Pi are right:
+  the count runs from the decoder's start, the told ones are kraken_doa's
+  drops of the plugin's input (one in the first overload, one more in
+  the second), the others inferred from the antenna-off stretches' mass
+  losses before them (>= 3 satellites lost within 2 s, no told gap just
+  before: one in "off", one in "off5"). One second signal tracked and the
+  others taking turns is the design's normal state (SEC_SLOTS 1): the CPU
+  row says "second signals (...) waiting for CPU room" only while none is
+  tracked and one is kept out for CPU, no "no CPU room for more". On the
+  Pi's 18 settled minutes the turn stayed with the L1C candidates (G04 ->
+  G14 -> J02 -> J04, 15 turns) and L1S was tracked only in minute 0-1:
+  the one turn goes to whichever second signal a search finds next once a
+  turn is due, by the slot design - not a refusal (no release or
+  "waiting" for L1S).
+  Known limit (eeab5648, the Pi settled): the searches trip their own
+  spike every 25-30 s and ramp back (0 -> 10 -> 16 -> 20 -> 31 -> 48 ->
+  75 -> 93 % -> full -> stopped again; 19.4 "searches 0 %" stage lines per
+  10 minutes, 5.3 on 9b11a460), some right on a turn change: the ramp has
+  no memory of where it last tripped (the candidate: hold one step under
+  the last trip, probe higher every few minutes). The CPU row is honest
+  about it: a governor that stops its searches and gives them back again
+  (2 stops within 60 s) is shown by the share the searches GOT over the
+  last 30 s - "searches for new satellites at about 50 %" -, the load
+  that window's mean, 10 % steps with 15 (load 12) points of hysteresis,
+  the numbers at most every 15 s, "the full receiver" from 95 % (kept down
+  to 80 %); not while slots, the second signals or the checks are shed,
+  nor once the searches stayed stopped 10 s (a held stop shows at once).
+  Replayed over the Pi's frames (every text change counted; the share
+  per window rebuilt from the stage lines and the row): settled 10.4 ->
+  1.8 changes a minute; blind (k1, a stop every 2-4 s) 10.5 -> 1.5 and
+  "about 60 %" (113 of 121 frames had read "searches at 0 %"). The load's
+  10 % steps everywhere with 12 points of hysteresis (was 8): on the CPU
+  clock the full receiver's load number alone changed the row 2.5 times a
+  minute at pace 1.7 (50 / 60 / 70 % with the searches' steps), 0.9 with
+  12 (pace 1.4 2.6 -> 1.2, pace 2.2 3.5 -> 2.0; replayed over the GOVW
+  windows). The Fix
+  row counts an ephemeris and health apart: "3 of 4 satellites usable
+  (R17 flagged unhealthy by its own message), 4 needed" (the Pi's G1
+  window 3 said "3 of 4 satellites have an ephemeris" with all 4 having
+  one); (4) the recovery (GOV_REC_*): after a starved cut one step at a
   time, each held 3 s (2 s with the load under 35 % and the CPUs idle),
   only where its measured cost fits under 75 % - the searches at 25 %, the
   slots (1-3 by the room for twice their cost, one while the CPUs never

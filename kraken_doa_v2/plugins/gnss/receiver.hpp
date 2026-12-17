@@ -73,6 +73,10 @@ constexpr int GEO_SLOTS = 3;
 // taking turns (SEC_ROTATE_MS each): with every slot ranging - any rich L1 sky - none was ever
 // tracked, and the C/A-vs-L1C check never ran
 constexpr int SEC_SLOTS = 1;
+// a second signal's first seconds (its search, its pull-in): governed, no other is admitted meanwhile
+// (the Pi's three turns in 2 s - J04-L1S, G14-L1C, J04-L1C - on top of the searches' restart: 74
+// packets lost), and it is the first to go if a window then runs over real time
+constexpr double SEC_YOUNG_MS = 3000;
 // a find whose slot would cost a PROVEN channel its own (the share rule, a stronger one of its system,
 // a 6 dB weaker GEO) waits in one of these beside the others until it is proven too (Channel::proven):
 // on the roof's 45 s capture false finds took the slots of G07 / G14 in the fix and were dropped
@@ -318,6 +322,14 @@ public:
     // cost (sig_cost) over it: not searched, not started. 1e9: any (not governed)
     double admit_room = 1e9;       // (a second signal's: under the highest window load of ADMIT_PEAK_S)
     double admit_room_rng = 1e9;   // (a ranging satellite's beyond ADMIT_FIX_N: under the tracking's load alone)
+    // the governor's: a second signal's first SEC_PULL_MS (governed only - admit_room set) holds the
+    // searches (its pull-in is their work, not on top of a search step: the Pi's J02-L1C, acquired
+    // into a search spike, overflowed the pipe and cost 7 ranging satellites); the young ones counted /
+    // released (the first to go when a window after one is over real time)
+    double sec_pull_until_ms = -1;
+    double sec_warm_next_ms_ = -1;
+    int second_young(double max_ms) const;
+    int release_young_second(double max_ms);
     static constexpr int ADMIT_FIX_N = 8;
     // channels that ended inside step() with no reason given (end_ch's invariant; 0 always)
     int silent_ends = 0;
@@ -523,6 +535,7 @@ private:
         double carrier_hz = L1_HZ;
     };
     bool admitted(const Target& t) const;   // (admit_room's test)
+    bool sec_warm(const Target& t, bool build);   // (a second signal's replicas built one per acquisition call before its search)
     // one acquisition list: its signals' satellites, its passes, its credit
     struct AcqList {
         Sig lead = Sig::GPS_CA;     // SigDef::acq_with of its signals

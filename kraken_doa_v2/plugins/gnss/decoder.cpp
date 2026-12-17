@@ -777,7 +777,7 @@ private:
     }
     // the CPU row: the load and what the governor holds back, steady - the load moves only in
     // 10 % steps, the searches' share is the governor's own (25 %, not "30 %")
-    // (the load's 10 % steps with hysteresis - a step shown once the load is 8 points past it -; a new STAGE -
+    // (the load's 10 % steps with hysteresis - a step shown once the load is 12 points past it -; a new STAGE -
     // full / searches cut / stopped, what is shed - shown at once, the numbers within one at most
     // every CPU_ROW_HOLD_S: the Pi's row changed 371 times in 20 minutes. Until 4c7336a1 a new text
     // waited until it had held CPU_ROW_HOLD_S unchanged, and under starvation - the load 85-103 %,
@@ -809,9 +809,32 @@ private:
     std::string adm_wait_names_;   // (the second signals the admission keeps out now, by tag)
     bool gov_win_any_ = false;
     static constexpr double CPU_ROW_HOLD_S = 5;
+    // a governor that alternates faster than the row's hold - its searches stopped and given back
+    // again and again (CPU_ROW_DROPS of them within CPU_ROW_DROPS_S) - is shown by what the searches
+    // GOT over the last CPU_ROW_MIX_S: "searches for new satellites at about 30 %", the load the
+    // same window's mean, in 10 % steps with CPU_ROW_MIX_HYST (the load CPU_ROW_MIX_LHYST) points of
+    // hysteresis, the numbers at most every CPU_ROW_MIX_HOLD_S; "the full receiver" from
+    // CPU_ROW_MIX_FULL (kept down to CPU_ROW_MIX_FULL - CPU_ROW_MIX_HYST); it stays while one stop
+    // is left in CPU_ROW_DROPS_S. The Pi (k2, eeab5648): settled, the searches tripped their own spike
+    // every 25-30 s and ramped back (19.4 stop lines per 10 min); blind, a stop every 2-4 s read
+    // "searches at 0 %" in 113 of 121 frames at 18-25 % load. Replayed over those frames (every text
+    // change counted): settled 10.4 -> 1.8 changes a minute, blind 10.5 -> 1.5 and "about 60 %" (the
+    // stage lines' 1 s grid). Not while anything else is shed (slots, the second signals, the checks:
+    // a starvation's own stage) nor once the searches have stayed stopped CPU_ROW_MIX_STOP_S (a held
+    // stop shows)
+    struct RowWin {
+        double t, sc, l;
+        bool drop;
+    };
+    std::deque<RowWin> row_win_;
+    int row_win_lvl_ = 0, cpu_row_mix_sc_ = -1, cpu_row_mix_l_ = -1;
+    static constexpr double CPU_ROW_DROPS_S = 60, CPU_ROW_MIX_S = 30, CPU_ROW_MIX_STOP_S = 10, CPU_ROW_MIX_HOLD_S = 15;
+    static constexpr int CPU_ROW_DROPS = 2, CPU_ROW_MIX_HYST = 15, CPU_ROW_MIX_LHYST = 12, CPU_ROW_MIX_FULL = 95;
+    // (12 points of hysteresis: with 8 a settled receiver's load number alone changed the row 2.5
+    // times a minute at --cpu-pace 1.7 - 50 / 60 / 70 % with the searches' steps -, 0.9 with 12)
     static int step10(double v, int shown) {
         const double p = 100 * v;
-        if (shown >= 0 && std::fabs(p - shown) < 8) return shown;
+        if (shown >= 0 && std::fabs(p - shown) < 12) return shown;
         return static_cast<int>(std::lround(p / 10)) * 10;
     }
     // the band's second signals (not ranging, not SBAS: L1C / L1S on L1), by their tags - "" on a band
@@ -842,9 +865,10 @@ private:
         const double t = now();
         {
             std::string wc;
-            if (!sec && row_held_.wait && !adm_wait_names_.empty() && !sn.empty())
-                wc = second_tracked() ? "; no CPU room for more second signals (" + adm_wait_names_ + ")"
-                                      : "; second signals (" + adm_wait_names_ + ") waiting for CPU room";
+            // (only while NONE is tracked: one tracked and the others taking turns is the design's
+            // normal state - the Pi's row carried "no CPU room for more second signals" in every frame)
+            if (!sec && row_held_.wait && !adm_wait_names_.empty() && !sn.empty() && !second_tracked())
+                wc = "; second signals (" + adm_wait_names_ + ") waiting for CPU room";
             if (sec) cpu_row_wait_ = "", cpu_row_wait_t_ = -1;
             else if (wc == cpu_row_wait_) cpu_row_wait_t_ = -1;
             else if (cpu_row_wait_t_ < 0) cpu_row_wait_t_ = t;
@@ -852,12 +876,43 @@ private:
         }
         if (row_held_.slots < gov_ch_) rest += "; " + std::to_string(row_held_.slots) + " of " + std::to_string(gov_ch_) + " slots";
         if (row_held_.prot) rest += "; protection checks slowed (the Spoofing check row)";
-        const int ld = step10(gov_load_, cpu_row_load_);
+        int ld = step10(gov_load_, cpu_row_load_);
         // (the share the governor holds, not 10 % steps: its 25 % read "at 30 %" on the Pi)
-        const int sc = row_held_.sc;
-        const std::string stage = (sc >= 100 ? "full" : sc <= 0 ? "stopped" : "cut") + rest;
+        int sc = row_held_.sc;
+        bool mix = false;
+        {
+            int drops = 0, stop_n = 0, n = 0;
+            double ssum = 0, lsum = 0;
+            bool held_stop = true;
+            for (auto it = row_win_.rbegin(); it != row_win_.rend(); ++it) {
+                drops += it->drop;
+                if (t - it->t <= CPU_ROW_MIX_STOP_S) {
+                    stop_n++;
+                    if (it->sc > 0) held_stop = false;
+                }
+                if (t - it->t <= CPU_ROW_MIX_S) ssum += it->sc, lsum += it->l, n++;
+            }
+            mix = (drops >= CPU_ROW_DROPS || (cpu_row_mix_sc_ >= 0 && drops >= 1)) && n > 0 && !(held_stop && stop_n > 0) &&
+                  row_held_.slots >= gov_ch_ && !sec && !row_held_.prot;
+            if (mix) {
+                const double a = ssum / n;
+                int m = cpu_row_mix_sc_;
+                if (a >= CPU_ROW_MIX_FULL || (m >= 100 && a >= CPU_ROW_MIX_FULL - CPU_ROW_MIX_HYST)) m = 100;
+                else if (m < 0 || m >= 100 || std::fabs(a - m) >= CPU_ROW_MIX_HYST) m = std::clamp(static_cast<int>(std::lround(a / 10)) * 10, 10, 90);
+                cpu_row_mix_sc_ = m;
+                sc = m;
+                const double v = 100 * lsum / n;
+                const int ref = cpu_row_mix_l_ >= 0 ? cpu_row_mix_l_ : cpu_row_load_;
+                if (ref < 0 || std::fabs(v - ref) >= CPU_ROW_MIX_LHYST) cpu_row_mix_l_ = static_cast<int>(std::lround(v / 10)) * 10;
+                else cpu_row_mix_l_ = ref;
+                ld = cpu_row_mix_l_;
+            } else {
+                cpu_row_mix_sc_ = cpu_row_mix_l_ = -1;
+            }
+        }
+        const std::string stage = (sc >= 100 ? "full" : mix ? "mixed" : sc <= 0 ? "stopped" : "cut") + rest;
         RowStage rs;
-        rs.lvl = sc >= 100 ? 0 : sc > 0 ? 1 : 2;
+        rs.lvl = sc >= 100 ? 0 : sc > 0 || mix ? 1 : 2;
         rs.slots = row_held_.slots;
         rs.sec = sec;
         rs.prot = row_held_.prot;
@@ -875,7 +930,7 @@ private:
             cpu_row_sc_ = sc;
             cpu_row_load_ = ld;
             cpu_row_at_t_ = cpu_row_num_t_ = t;
-        } else if (t - cpu_row_num_t_ >= CPU_ROW_HOLD_S) {
+        } else if (t - cpu_row_num_t_ >= (cpu_row_stage_.rfind("mixed", 0) == 0 ? CPU_ROW_MIX_HOLD_S : CPU_ROW_HOLD_S)) {
             cpu_row_load_ = ld;
             if (stage == cpu_row_stage_) cpu_row_sc_ = sc;
             cpu_row_num_t_ = t;
@@ -883,7 +938,9 @@ private:
         std::string s = fmt("about %.0f %% of real time", static_cast<double>(cpu_row_load_));
         const std::string rest_all = cpu_row_wait_ + cpu_row_rest_;
         if (cpu_row_sc_ < 100 || !rest_all.empty())
-            s += cpu_row_sc_ < 100 ? fmt("; searches for new satellites at %.0f %%", static_cast<double>(cpu_row_sc_)) : std::string("; searches in full");
+            s += cpu_row_sc_ < 100 ? fmt(cpu_row_stage_.rfind("mixed", 0) == 0 ? "; searches for new satellites at about %.0f %%" : "; searches for new satellites at %.0f %%",
+                                         static_cast<double>(cpu_row_sc_))
+                                   : std::string("; searches in full");
         else s += " - the full receiver";
         cpu_row_shown_ = s + rest_all;
         return cpu_row_shown_;
@@ -901,6 +958,10 @@ private:
     // (the searches): the cold start's own give-back and shed 3 s apart (High's cold order sheds them
     // first, its searches spiking) learnt a 10-minute ceiling at 11 s offline, none tracked between
     double gov_sec_give_t_ = -1e9, gov_sec_back_t_ = -1;
+    // a second signal started into a window over real time: released first, the admission held
+    // GOV_SEC_NEW_HOLD_S; one is young for GOV_SEC_YOUNG_MS (its search, its pull-in)
+    double gov_sec_hold_until_ = -1e9;
+    static constexpr double GOV_SEC_NEW_HOLD_S = 60, GOV_SEC_YOUNG_MS = gnss::SEC_YOUNG_MS;
     static constexpr double GOV_SEC_HELD_S = 10;
     bool second_tracked() const {
         for (const auto& c : rx_.ch)
@@ -1097,7 +1158,11 @@ private:
         // floor ~2 s after each of its 5-minute bursts. Only input lost - the pipe overflowing twice -
         // costs slots then)
         const bool burst = rx_.cal_within(GOV_BURST_S) && !gap_new;
-        const bool persist = stopped_win && grow > GOV_GROW &&
+        // (the slots only with no second signal left - they go first, a newcomer before them: the Pi's
+        // J02-L1C acquired into a search spike, the pipe overflowed, the cut took 7 of the fix's 13 in
+        // one go and kept the L1C's turn; a second signal never costs a ranging satellite)
+        const bool sec_left = second_tracked();
+        const bool persist = stopped_win && !sec_left && grow > GOV_GROW &&
                              ((!burst && gov_backlog_ > GOV_LAG_S && gov_backlog_ + grow * GOV_HORIZON_S > GOV_BUF_S) || (gap_new && gov_gap_ts_.size() >= 2));
         (void)overflow;
         if (fact_trace_)
@@ -1139,6 +1204,17 @@ private:
             gov_held_t_ = t;
         }
         if (gov_sec_give_t_ > -1e8 && gov_sec_back_t_ < 0 && !rx_.shed_second && second_tracked()) gov_sec_back_t_ = t;
+        // (over real time with a second signal just started: that one goes first, and no other is
+        // admitted for GOV_SEC_NEW_HOLD_S)
+        bool released_new = false;
+        // (over real time without the window's searches - its own search was one of them, and the searches'
+        // own spike is theirs to stop -, a told gap, or the backlog growing)
+        if ((l - gov_k_ * acq > 1.0 || gap_new || (gov_backlog_ > GOV_LAG_S && grow > GOV_GROW)) && rx_.second_young(GOV_SEC_YOUNG_MS) > 0) {
+            rx_.release_young_second(GOV_SEC_YOUNG_MS);
+            released_new = true;
+            gov_sec_hold_until_ = t + GOV_SEC_NEW_HOLD_S;
+            host.log(fmt("CPU: a second signal just started was released - none admitted for %.0f s", GOV_SEC_NEW_HOLD_S));
+        }
         if (behind && !persist) {
             // (a spike: what costs no fix - the second signals and the audit -, and the searches in
             // proportion to the overload, not to the floor: every signal keeps its turn, slower - the
@@ -1159,7 +1235,8 @@ private:
             // running when they stopped finishes in the next window - its CPU is still the searches':
             // that window is not yet one without them - the Pi's 471.3 s: acq 0.60, the backlog +0.19,
             // then falling by itself)
-            if (stopped_win && gov_k_ * acq < GOV_ACQ_QUIET && (l > 1.0 || (gov_backlog_ > GOV_LAG_S && grow > GOV_GROW)))
+            if (stopped_win && !released_new && gov_k_ * acq < GOV_ACQ_QUIET && rx_.second_young(GOV_SEC_YOUNG_MS) == 0 &&
+                (l > 1.0 || (gov_backlog_ > GOV_LAG_S && grow > GOV_GROW)))
                 rx_.shed_second = true;
         } else if (behind) {
             gov_up_t_ = t;
@@ -1380,7 +1457,9 @@ private:
             // over it for windows after a search step's spike - the Pi's "CPU 88 %: searches 0 %, no
             // L1C / L1S" 2 s after "E04 acquired", G01-L1C released)
             if (cold && !rx_.shed_second) {
-                if (l > GOV_HIGH) shed2();
+                // (judged without the window's searches: a cold start's search step at 1.35 x real
+                // time, 0.75 of it the searches', learnt the ceiling at 31 s at --cpu-pace 1.7)
+                if (l - gov_k_ * acq > GOV_HIGH) shed2();
             }
             else if (cold && !rx_.shed_audit) shed_a();
             else if (gov_scale_ > first + 1e-9) gov_scale_ = std::max(first, gov_scale_ * 0.6);
@@ -1389,7 +1468,7 @@ private:
                 // (the second signals paid by the searches: stopped first; the second signals only when a
                 // window with the searches stopped - no search CPU in it - is still over GOV_HIGH)
                 if (gov_scale_ > 0) gov_scale_ = 0;
-                else if (stopped_win && gov_k_ * acq < GOV_ACQ_QUIET && l > GOV_HIGH) shed2();
+                else if (stopped_win && gov_k_ * acq < GOV_ACQ_QUIET && rx_.second_young(GOV_SEC_YOUNG_MS) == 0 && l > GOV_HIGH) shed2();
             }
             else if (gov_load_ > GOV_TOP && l > GOV_TOP && t - gov_cut_t_ >= 2) {   // (this window too: not a spike's tail)
                 gov_cut_t_ = t;
@@ -1494,6 +1573,10 @@ private:
             for (const auto& w : gov_wins_) peak = std::max(peak, w.l - w.a * cost);
             const bool growing = gov_slope_ > 0 && gov_backlog_ > GOV_LAG_S;
             rx_.admit_room = growing ? 0.0 : std::max(0.0, (GOV_HIGH - peak) / (gov_k_ * cost));
+            // (and only into a calm moment: the searches running, this window and the last under
+            // GOV_HIGH with them, no backlog, no newcomer's hold - not on top of a search spike)
+            if (gov_scale_ <= 0 || gov_fast_ || l > GOV_HIGH || gov_l_prev_ > GOV_HIGH || gov_backlog_ > GOV_LAG_S || t < gov_sec_hold_until_)
+                rx_.admit_room = 0;
             rx_.admit_room_rng = growing ? 0.0 : std::max(0.0, (GOV_HIGH - track) / (gov_k_ * cost));
         }
         // a second signal admission keeps out for a minute: said once (the Pi acquired an L1C and
@@ -1546,6 +1629,10 @@ private:
             row_held_.wait = p.wait && w.wait;
             gov_win_prev_ = w;
             gov_win_any_ = true;
+            const int lvl = w.sc >= 100 ? 0 : w.sc > 0 ? 1 : 2;
+            row_win_.push_back({t, static_cast<double>(w.sc), l, lvl > row_win_lvl_});
+            row_win_lvl_ = lvl;
+            while (!row_win_.empty() && t - row_win_.front().t > CPU_ROW_DROPS_S) row_win_.pop_front();
         }
         rx_.cpu_tight = gov_scale_ < 1 || chn < gov_ch_ || rx_.shed_second || rx_.shed_audit;
         // (said when the level changes: the debug log; the event log once shedding starts / ends)
@@ -2347,6 +2434,8 @@ private:
     std::string no_fix_why(bool gps_only) const {
         int trk = 0, ok = 0, noeph = 0;
         int use = 0, relock = 0, notime = 0, weak = 0;   // (of ok: the fix's admission - measure())
+        std::string unh;   // (with an ephemeris that flags them unhealthy: named - the Pi's G1 window 3 said
+                           // "3 of 4 satellites have an ephemeris" with all 4 having one, R17 unhealthy)
         std::array<bool, gnss::NUM_CLK> grp{};
         bool glo = false;
         for (const auto& c : rx_.ch) {
@@ -2355,6 +2444,7 @@ private:
             glo = glo || c.sys() == gnss::Sys::GLO;
             const gnss::Eph* e = rx_.eph_of(c);
             noeph += !e;
+            if (e && e->health != 0) unh += (unh.empty() ? "" : ", ") + gnss::sat_name(c.key);
             if (!e || e->health != 0) continue;
             ok++;
             grp[static_cast<size_t>(gnss::clock_group(c.sys()))] = true;
@@ -2400,7 +2490,11 @@ private:
         int ng = 0;
         for (bool g : grp) ng += g;
         const int need = 3 + std::max(1, ng);
-        const std::string n = fmt("%.0f", ok) + fmt(" of %.0f satellites have an ephemeris, ", trk) + fmt("%.0f needed", need) +
+        const std::string n = fmt("%.0f", ok) +
+                              (unh.empty() ? fmt(" of %.0f satellites have an ephemeris, ", trk)
+                                           : fmt(" of %.0f satellites usable (", trk) + unh + " flagged unhealthy by " +
+                                                 (unh.find(',') == std::string::npos ? "its" : "their") + " own message), ") +
+                              fmt("%.0f needed", need) +
                               (ng > 1 ? " (3 + a clock per system)" : "");
         // (the field's "no solution (8 of 9 satellites have an ephemeris)" after input gaps: they had,
         // but the fix takes only those locked, with their time, at 28 dB-Hz or more)
