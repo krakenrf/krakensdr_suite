@@ -43505,15 +43505,17 @@ function bhLnInView(v, h) {
   return false;
 }
 // following the present, the selected closed lane (or the Earlier lane) left the view: the selection passes to what a
-// fresh page selects - the spectrum's active decimator (bhUi.vfo null) - so a wider view shows it again unselected
+// fresh page selects - the spectrum's active decimator (bhUi.vfo null) - so a wider view shows it again unselected.
+// h: the hull the build that dropped it saw (bhLnHull: asked again here it can be a moment wider - Hide silence's
+// layout built again after a new runs answer - and the hand-over was lost: the lane selected again by a later answer)
 let bhLnLeftT = 0;
-function bhLnLeft() {
+function bhLnLeft(h) {
   bhLnLeftT = 0;
   if (!bhLnOn() || !bhLive()) return;
   const ids = bhVfoIds(), uv = bhUi.vfo === null ? null : +bhUi.vfo;
   let gone = false;
-  if (bhTkOn() && !bhUi.flt) { if (!bhLnInView('E')) { bhUi.tk = null; gone = true; } }
-  else if (uv !== null && !ids.includes(uv) && (bhLn.seen.has(uv) || (bhLn.ans && bhLn.ans.lanes.some(l => l.vfo === uv))) && !bhLnInView(uv)) { bhUi.vfo = null; gone = true; }
+  if (bhTkOn() && !bhUi.flt) { if (!bhLnInView('E', h)) { bhUi.tk = null; gone = true; } }
+  else if (uv !== null && !ids.includes(uv) && (bhLn.seen.has(uv) || (bhLn.ans && bhLn.ans.lanes.some(l => l.vfo === uv))) && !bhLnInView(uv, h)) { bhUi.vfo = null; gone = true; }
   if (!gone) return;
   bhLn.sig = '';
   bhSave();
@@ -43557,7 +43559,7 @@ function bhLnBuild() {
     // (only a lane that LEAVES - listed until now: a pick of an earlier frequency elsewhere is not taken back)
     const uv = bhUi.vfo === null ? null : +bhUi.vfo, was = k => bhLn.list.some(l => l.key === k);
     if (live && !bhLnLeftT && ((bhTkOn() && !bhUi.flt && !inv.endsWith('E') && was('E')) || (uv !== null && !bhTkOn() && !ids.includes(uv) && was('v' + uv) && !bhLnInView(uv, h))))
-      bhLnLeftT = setTimeout(bhLnLeft, 0);
+      bhLnLeftT = setTimeout(bhLnLeft, 0, h);
   }
   const sig = [on, A ? A.req : 0, ids.join(','), sel, on ? bhLnVfoSig() : (S && S.vfos || []).map(x => x.vfo + ':' + x.track + ':' + x.mhz + ':' + x.first + ':' + x.last).join(','),
                on ? '' : bhTk.n + ':' + bhTk.ready, opMode, inv, bhLive() ? 1 : 0].join('|');
