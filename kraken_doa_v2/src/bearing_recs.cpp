@@ -711,7 +711,7 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
         if (t - last_poke < 1000) return;
         last_poke = t;
         save_set([&](SaveState& s) {
-            s.pct = work ? 100.0 * static_cast<double>(done) / static_cast<double>(work) : 100.0;
+            s.pct = work ? std::min(100.0, 100.0 * static_cast<double>(done) / static_cast<double>(work)) : 100.0;
             s.bytes = static_cast<int64_t>(z.off);
         });
     };
@@ -732,14 +732,21 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
         for (const char* x : {"", "-wal", "-shm", "-journal"}) std::filesystem::remove(bhx + x, ec);
         bhx.clear();
     }
+    std::vector<Part> kept;   // (the files written: the manifest lists these)
     for (auto& p : parts) {
         {
+            // (planned again: what is stored now - the present recording's last file has the seconds stored since;
+            // a file the size limit took meanwhile is left out, one it shortened written as it is now)
             Opened r;
             open_ogg(p.f, &r);
             if (sv_cancel.load()) return fail("", true);
             if (r.code == 0) return fail(r.msg, false);
-            if (r.code != 200 || !r.s || r.total != p.total) return fail("the audio changed while it was being saved (the size limit deleted some of it?) - save it again", false);
+            if (r.code == 404) continue;
+            if (r.code != 200 || !r.s) return fail("the audio could not be read: " + r.msg, false);
             p.s = r.s;
+            p.name = "audio/" + r.name;
+            p.total = r.total;
+            p.runs = baud::ogg_runs(r.s, &p.audio_ms);
         }
         if (!z.begin(p.name, 0, p.total)) return fail("writing " + file + " failed (disk full?)", false);
         uint64_t got = 0;
@@ -766,7 +773,9 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
         if (got != p.total) return fail("the audio changed while it was being saved - save it again", false);
         if (!z.end()) return fail("writing " + file + " failed (disk full?)", false);
         p.s.reset();
+        kept.push_back(std::move(p));
     }
+    parts.swap(kept);
     {
         std::ostringstream m;
         m << "{\"format\":\"kraken_doa recording\",\"version\":1,\"name\":\"" << json_escape(rec_name) << "\",\"id\":" << id << ",\"t0\":" << a_ms
@@ -809,17 +818,31 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
 }  // namespace
 
 void start() {
-    // a save cut off (a crash, power loss): its temporary files never listed, removed now
+    // a save cut off (a crash, power loss): its temporary files never listed, removed now - also the SQLite sidecars
+    // of the bearings' temporary file (bhx-*.tmp-wal / -shm / -journal) whose file the export's sweep has removed
     std::error_code ec;
     const std::string dir = doa_recordings_dir();
+    std::vector<std::filesystem::path> gone;
+    auto ends = [](const std::string& n, const char* x) {
+        const size_t k = std::strlen(x);
+        return n.size() > k && n.compare(n.size() - k, k, x) == 0;
+    };
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string n = it->path().filename().string();
-        const bool brec_tmp = n.size() > 9 && n.compare(n.size() - 9, 9, ".brec.tmp") == 0;
+        const bool brec_tmp = ends(n, ".brec.tmp");
         const bool bhr_tmp = n.rfind("bhr-", 0) == 0 && n.find(".tmp") != std::string::npos;
-        if (brec_tmp || bhr_tmp) {
-            std::error_code e2;
-            std::filesystem::remove(it->path(), e2);
-        }
+        bool bhx_side = false;
+        if (n.rfind("bhx-", 0) == 0)
+            for (const char* x : {".tmp-wal", ".tmp-shm", ".tmp-journal"})
+                if (ends(n, x)) {
+                    std::error_code e2;
+                    bhx_side = !std::filesystem::exists(dir + "/" + n.substr(0, n.size() - std::strlen(x) + 4), e2);
+                }
+        if (brec_tmp || bhr_tmp || bhx_side) gone.push_back(it->path());
+    }
+    for (const auto& g : gone) {
+        std::error_code e2;
+        std::filesystem::remove(g, e2);
     }
     std::lock_guard<std::mutex> lk(mu);
     ensure_locked();
