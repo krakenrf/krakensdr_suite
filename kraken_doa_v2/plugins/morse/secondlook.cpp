@@ -208,9 +208,13 @@ constexpr int SL_PITCH_CANDS = 3;
 // The look's worst cost: a 40 s word took 110 ms and 28 MB with the whole span
 constexpr int SL_LINES_N = 1 << 17;
 // a word read on the AM tone / sideband observable is an FM transmitter's
-// when the discriminator's pitch is its tone or half of it within this
-// (measured: 0.05 - 0.1 Hz apart; an A2A fox's discriminator lines: >= 300 Hz)
-constexpr double SL_FM_TONE_HZ = 10.0;
+// when the discriminator's pitch is its tone or half of it within
+// SL_FM_TONE_HZ (measured: 0.05 - 0.1 Hz apart; an A2A fox's discriminator
+// lines: >= 300 Hz), or when the discriminator keys it: its clearest line's
+// d' at least SL_FM_DPRIME (an A2A fox's lines: 2.5 - 3.4, noise; FM foxes
+// read on the sideband observable with its tone 43 - 450 Hz from the pitch or
+// its double: P7PKY, RV0GR, IY8QR - an FM ID through the discriminator: 10)
+constexpr double SL_FM_TONE_HZ = 10.0, SL_FM_DPRIME = 5.0;
 constexpr double SL_PITCH_SEP_HZ = 300;
 // A note is preceded or followed at once by sound at another pitch; a mark of
 // the code has quiet on EVERY pitch on both sides (or carrier-up). The walk
@@ -543,15 +547,15 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     const double clk0 = sl_cpu_ms();
     const char* why = "";
     const char* stop = "";
-    double pitch = 0, hist_s = 0;
+    double pitch = 0, hist_s = 0, bestd = 0;
     std::string own;
     auto done = [&]() {
         if (!fdebug()) return;
         const double ms = sl_cpu_ms() - clk0;
         // (times: input seconds, as the decoder's own log shows them)
         const double ta = (c.tick_origin + static_cast<double>(w.a) * TICK * DEC) / FS, te = (c.tick_origin + static_cast<double>(w.e) * TICK * DEC) / FS;
-        std::fprintf(stderr, "SECOND ch%d %.3f..%.3f %s -> %s why %s stop %s pitch %.1f hist %.2f s start %d src %d tone %.1f%s%s ms %.1f\n", c.chan,
-                     ta, te, w.text.c_str(), r.sl == 2 ? r.text.c_str() : own.empty() ? "-" : own.c_str(), why, stop, pitch,
+        std::fprintf(stderr, "SECOND ch%d %.3f..%.3f %s -> %s why %s stop %s pitch %.1f d' %.2f hist %.2f s start %d src %d tone %.1f%s%s ms %.1f\n", c.chan,
+                     ta, te, w.text.c_str(), r.sl == 2 ? r.text.c_str() : own.empty() ? "-" : own.c_str(), why, stop, pitch, bestd,
                      hist_s, r.start, c.src, c.tone, c.fm_read ? " fm-read" : "", c.ctcss > 0 ? " sub-tone" : "", ms);
     };
     const double u0 = w.unit_ticks;
@@ -646,7 +650,6 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     const bool part = g0 > k0;
     const int64_t i0 = g0 * TICK + TICK / 2, i1 = k1 * TICK + TICK / 2;
     std::vector<float> V[NVAR], Vc[NVAR];
-    double bestd = 0;
     for (double f : sl_lines(dat(i0), static_cast<int>(i1 - i0))) {
         if (part) observe_from(f, Vc, std::max(h0, g0 - WARM), g0, k1 - 1);
         else observe(f, Vc);
@@ -667,10 +670,11 @@ void SecondLook::look(const Word& w, const SlView& c, SlRes& r) const {
     if (part) observe(pitch, V);
     // a word not read on the discriminator: an FM transmitter's only if the
     // discriminator keys at its tone (an FM tone through the AM / sideband
-    // detector shows at twice its pitch: 3 WPM, 721.3 Hz read at 1442.7) -
+    // detector shows at twice its pitch: 3 WPM, 721.3 Hz read at 1442.7) or
+    // keys it clearly (SL_FM_DPRIME) -
     // the receiver's own "the discriminator read the keying" flag stays on
     // for an A2A fox after an FM one (its lines: 1333 - 2270 Hz, its tone 1000)
-    if (c.src != SRC_FM && std::fabs(pitch - c.tone) > SL_FM_TONE_HZ && std::fabs(2 * pitch - c.tone) > SL_FM_TONE_HZ) {
+    if (c.src != SRC_FM && std::fabs(pitch - c.tone) > SL_FM_TONE_HZ && std::fabs(2 * pitch - c.tone) > SL_FM_TONE_HZ && bestd < SL_FM_DPRIME) {
         why = "not FM";
         return done();
     }
