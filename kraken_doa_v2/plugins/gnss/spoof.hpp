@@ -72,6 +72,11 @@ struct SatInfo {
     double second_t = -1;
     Receiver::Second second;
     bool below = false, alike = false, dop_bad = false, raim = false;
+    // RAIM's outlier on a BOC side peak (spoof.cpp SIDE_*): the episode's first and last outlier (its
+    // channel's ms(); -1 none), the start of its run of fixes that leave it out, when the tracker's guard
+    // took it off (s; -1 not), the residual; out of the last fix
+    double side_ms0 = -1, side_last_ms = -1, side_run0 = -1, side_t = -1, side_resid0 = 0, side_resid = 0;
+    bool side_out = false;
     int time_jumps = 0;
     int geo_dop_n = 0;                     // SBAS: evaluations in a row its Doppler was off its orbit's
     double geo_dop = 0, geo_dop_tol = 0;   // ... by this much (Hz), and what its orbit's grade allows
@@ -208,6 +213,8 @@ private:
     std::deque<double> jam_t_;   // seconds the monitor saw interference (the last minute)
     std::deque<std::pair<double, double>> pw_;   // the band's power over the receiver's floor, dB (Monitor), a second each
     std::map<std::string, Check> checks_;   // active findings
+    int raim_key_ = 0;                      // the satellite the RAIM finding names
+    double raim_ok_t_ = -1;                 // ... consistent again since (s; -1 not)
     int score_ = 0;
     std::string verdict_ = "no data yet", jam_ = "", levels_ = "", drops_ = "";
     double pc_diff_ = 0, pc_t_ = -1, pc_late_ = 0;

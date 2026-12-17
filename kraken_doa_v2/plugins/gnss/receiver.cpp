@@ -6,6 +6,7 @@
 #include "sbas.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -2036,6 +2037,50 @@ void Receiver::loops(Channel& c, double T) {
             int jump = 0;
             if (std::abs(c.side_n) * c.pms >= SIDE_GUARD_MS && std::abs(c.side_n) >= SIDE_RUN_MIN && c.cn0 >= SIDE_MIN_CN0)
                 jump = c.side_n > 0 ? 1 : -1;
+            // (GNSS_SIDE_SLIP=<sat>:<s>[:<ms>][,<sat>:<s>[:<ms>]...] (up to 4), a test: that satellite's
+            // channel put on its early side peak at <s> s of the stream and the guard held off for <ms>
+            // (2000) - a side-peak lock the fix sees, as the roof's E28 at ~31 dB-Hz, or several in a row
+            // as the Pi's E06; spoof.cpp SIDE_*)
+            struct Slip {
+                std::string sat;
+                double s = 0, ms = 2000;
+            };
+            static const std::vector<Slip> slips = [] {
+                std::vector<Slip> r;
+                const char* e = getenv("GNSS_SIDE_SLIP");
+                if (!e) return r;
+                std::string all = e;
+                while (!all.empty() && r.size() < 4) {
+                    const size_t k = all.find(',');
+                    const std::string v = all.substr(0, k);
+                    all = k == std::string::npos ? "" : all.substr(k + 1);
+                    Slip x;
+                    const size_t a = v.find(':'), b = a == std::string::npos ? a : v.find(':', a + 1);
+                    x.sat = v.substr(0, a);
+                    if (a != std::string::npos) x.s = atof(v.c_str() + a + 1);
+                    if (b != std::string::npos) x.ms = atof(v.c_str() + b + 1);
+                    r.push_back(x);
+                }
+                return r;
+            }();
+            static std::atomic<bool> slip_done[4] = {false, false, false, false};
+            for (size_t k = 0; k < slips.size(); k++) {
+                const Slip& slip = slips[k];
+                const double t_ms = now_ms();
+                if (sat_name(c.key) == slip.sat && t_ms >= slip.s * 1000 && t_ms < slip.s * 1000 + slip.ms) {
+                    if (!slip_done[k].exchange(true)) {
+                        c.t_epoch += c.rep_loop->side_peak() * FS / c.code_rate;
+                        c.side_n = 0;
+                        c.sp_p = c.sp_e = c.sp_l = 0;
+                        c.sp_n = 0;
+                        ctx.log.push_back(sig_name(c.key, *c.def) + std::string(": put on a side peak (GNSS_SIDE_SLIP)"));
+                    }
+                    jump = 0;
+                    c.side_n = 0;
+                    c.sp_p = c.sp_e = c.sp_l = 0;
+                    c.sp_n = 0;
+                }
+            }
             if (c.reconverging()) {   // (after a coast: the loops' own to pull back - no decision)
                 jump = 0;
                 c.side_n = 0;
@@ -2056,6 +2101,7 @@ void Receiver::loops(Channel& c, double T) {
                         // jumped there and back twice)
                         if (c.sp_e > SIDE_SUM_RATIO * c.sp_p && c.sp_e > SIDE_SUM_RATIO * c.sp_l) jump = 1;
                         else if (c.sp_l > SIDE_SUM_RATIO * c.sp_p && c.sp_l > SIDE_SUM_RATIO * c.sp_e) jump = -1;
+                        else if (c.sp_p > SIDE_SUM_RATIO * c.sp_e && c.sp_p > SIDE_SUM_RATIO * c.sp_l) c.main_ok_ms = static_cast<double>(c.ms());
                     }
                     c.sp_p = c.sp_e = c.sp_l = 0;
                     c.sp_n = 0;
@@ -2066,6 +2112,7 @@ void Receiver::loops(Channel& c, double T) {
                 c.side_n = 0;
                 c.sp_p = c.sp_e = c.sp_l = 0;
                 c.sp_n = 0;
+                c.side_jump_ms = static_cast<double>(c.ms());
                 ctx.log.push_back(sig_name(c.key, *c.def) + std::string(": off a BOC side peak"));
             }
         }

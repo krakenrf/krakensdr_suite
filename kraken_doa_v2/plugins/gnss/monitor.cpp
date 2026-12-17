@@ -1399,7 +1399,9 @@ std::vector<std::pair<std::string, std::string>> Monitor::facts(int m) const {
     }
     f.push_back({"Interference", intf});
     std::string fl = fmt("band power %+.1f dB over the receiver's floor", s.power_db);
-    if (m >= 2) fl += fmt(", coherent source %+.1f dB J/N", s.coh_jn_db);
+    // (the antennas it was measured on - the tracking tuner alone while blind on several tuners - and
+    // none measurable said in words: "-99.0 dB J/N" read as a measurement in the Pi's blind frames)
+    if (s.m >= 2) fl += s.coh_jn_db > -60 ? fmt(", coherent source %+.1f dB J/N", s.coh_jn_db) : std::string(", no coherent source");
     fl += fmt(", kurtosis %.2f", s.kurt);
     if (s.clip > 0.001) fl += fmt(", %.1f %% clipped", 100 * s.clip);
     f.push_back({"Noise floor", fl});
