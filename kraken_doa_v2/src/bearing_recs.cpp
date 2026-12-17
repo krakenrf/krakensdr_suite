@@ -786,7 +786,7 @@ struct Part {   // one Ogg file of the zip
     std::shared_ptr<baud::OggStream> s;   //  one plan in memory at a time, ~40 bytes a stored second of audio)
 };
 
-void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, bool present, std::string file) {
+void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, bool present, std::string file, std::string partial) {
 #ifdef __linux__
     setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);   // (this thread only: the receiver comes first)
 #endif
@@ -1021,6 +1021,8 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
         m << "{\"format\":\"kraken_doa recording\",\"version\":1,\"name\":\"" << json_escape(rec_name) << "\",\"id\":" << id << ",\"t0\":" << a_ms
           << ",\"t1\":" << b_ms << ",\"held_from\":" << shown0 << ",\"saved\":" << now_ms()
           << (present ? ",\"present\":true" : "")   // (t1 = the moment saved: the audio up to what was stored then, the last seconds still being written not in it)
+          // (round 6, F3) saved from a partly deleted recording: what is in it is what was left, and why
+          << (partial.empty() ? std::string() : ",\"partly_deleted\":true,\"partly_deleted_why\":\"" + json_escape(partial) + "\"")
           << ",\"bearings\":{\"file\":\"bearings.sqlite\",\"rows\":" << rows
           << ",\"schema\":\"the DoA log (DoaFileWriter SQLite: table entries)\"},\"decimators\":[";
         for (size_t i = 0; i < decs.size(); i++) m << (i ? "," : "") << "{\"vfo\":" << decs[i].first << ",\"freq_hz\":" << decs[i].second << "}";
@@ -1470,7 +1472,7 @@ std::string cmd_delete(const std::string& arg) {
 std::string cmd_save(const std::string& arg) {
     if (stopping.load()) return "the program is stopping";   // (round 4, V8: no thread after stop())
     const int64_t id = parse_id(arg);
-    std::string name, file;
+    std::string name, file, partial;
     int64_t a = 0, b = 0;
     bool present = false;
     {
@@ -1487,6 +1489,7 @@ std::string cmd_save(const std::string& arg) {
         present = static_cast<size_t>(i) + 1 == recs.size();
         if (b <= a) return "nothing recorded in it yet";
         name = recs[static_cast<size_t>(i)].name;
+        if (recs[static_cast<size_t>(i)].part) partial = recs[static_cast<size_t>(i)].part_why.empty() ? "its delete stopped part way" : recs[static_cast<size_t>(i)].part_why;
         const std::string dir = doa_recordings_dir();
         if (free_bytes(dir) < FREE_RESERVE) return "not enough free disk space: " + mb_text(FREE_RESERVE - free_bytes(dir)) + " missing for the reserve alone";
         // its file: recording_<id>_<its start UTC>.zip (the export's name rules; never a name from the page)
@@ -1513,7 +1516,7 @@ std::string cmd_save(const std::string& arg) {
         changed_locked();
     }
     if (sv_thr.joinable()) sv_thr.join();   // (the last one has ended: sv_running was false)
-    sv_thr = std::thread(save_main, id, name, a, b, present, file);
+    sv_thr = std::thread(save_main, id, name, a, b, present, file, partial);
     bhist::poke_status();
     return "";
 }

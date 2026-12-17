@@ -6745,7 +6745,10 @@ hides `.tmp` - never a half file listed. Contents:
 - `manifest.json` - format, name, id, t0 / t1, held_from, saved, `present` (the present recording: t1 is the moment
   saved, and the audio's last seconds still being written are not in it), the bearings' rows, the decimators (vfo, freq), and
   per Ogg its track, frequency, decimators (round 4), audio_ms, bytes and its runs `[utc ms of a run's first packet, its granule at 48 kHz]`
-  (a run starts after a pause). No token, no settings, nothing secret.
+  (a run starts after a pause). No token, no settings, nothing secret. (round 6, F3) Saved from a partly deleted
+  recording: `"partly_deleted":true,"partly_deleted_why":"<the reason it stopped>"` (additive - a reader that does
+  not know them ignores them); the page's note on opening such a zip says "<file> was saved from a partly deleted
+  recording (<why>): it holds what was left of it." (the manifest is now read with or without audio).
 - zip64 where a size or offset needs it (an entry from ~4 GiB - 64 MiB, an offset past 4 GiB, the directory);
   `KRAKEN_REC_ZIP64=1` (a test switch, read at each save) writes every zip64 field at any size.
 Each Ogg is planned once for its size and runs (the free-space check, the manifest) and let go, then planned again

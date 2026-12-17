@@ -38633,18 +38633,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     };
     const buf = await data(b, BRC_ZIP_LOG_MAX, sq);
     const aud = ents.filter(x => /^audio\/[^/]+\.opus$/i.test(x.name));
-    let note = '';
-    if (aud.length) {
-      let ms = 0;
-      const m = ents.find(x => x.name === 'manifest.json');
-      if (m && m.us <= BRC_ZIP_MAN_MAX) {
-        try {
-          const j = JSON.parse(new TextDecoder().decode(await data(m, BRC_ZIP_MAN_MAX)));
-          for (const x of Array.isArray(j && j.audio) ? j.audio : []) { const v = +(x && x.audio_ms); if (Number.isFinite(v) && v > 0 && v < 1e13) ms += v; }
-        } catch (e) { /* (the audio is counted without it) */ }
-      }
-      note = `${file.name} also holds ${ms ? brcDur(ms / 1000) + ' of ' : ''}audio in ${aud.length} Ogg Opus file${aud.length > 1 ? 's' : ''} (its audio/ folder) - unzip it to play them; playing them here in step with the bearings is not there yet`;
+    let note = '', ms = 0, part = null;
+    // the manifest: the audio's length; (round 6, F3) saved from a partly deleted recording - said
+    const m = ents.find(x => x.name === 'manifest.json');
+    if (m && m.us <= BRC_ZIP_MAN_MAX) {
+      try {
+        const j = JSON.parse(new TextDecoder().decode(await data(m, BRC_ZIP_MAN_MAX)));
+        for (const x of Array.isArray(j && j.audio) ? j.audio : []) { const v = +(x && x.audio_ms); if (Number.isFinite(v) && v > 0 && v < 1e13) ms += v; }
+        if (j && j.partly_deleted === true) part = typeof j.partly_deleted_why === 'string' ? j.partly_deleted_why.slice(0, 400) : '';
+      } catch (e) { /* (the audio is counted without it) */ }
     }
+    if (part !== null) note = `${file.name} was saved from a partly deleted recording${part ? ' (' + part + ')' : ''}: it holds what was left of it.`;
+    if (aud.length) note += `${note ? ' ' : ''}${file.name} also holds ${ms ? brcDur(ms / 1000) + ' of ' : ''}audio in ${aud.length} Ogg Opus file${aud.length > 1 ? 's' : ''} (its audio/ folder) - unzip it to play them; playing them here in step with the bearings is not there yet`;
     return {buf, note};
   }
   // Every way of opening a log ends here (Layers -> Replay's Open, the window's Open, a drop on
