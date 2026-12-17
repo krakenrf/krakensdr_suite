@@ -648,7 +648,16 @@ map - and the tools: Viewshed and Range (a panel of their own) and Replay
   only, and **Test** checks the key before you save it.
 - **Offline maps** (Layers → Tools): keep parts of the map in the receiver,
   so it works in the field without internet - in every browser that opens
-  the receiver. **Save this view** stores the base map shown, for the area
+  the receiver. **Download a map** stores OpenStreetMap as a vector map
+  (sharp at every zoom, a light and a dark style): take the view on screen
+  or find a place by name - a city, a state, a country -, pick the detail,
+  and your browser reads the parts it needs of the VersaTiles map file
+  (download.versatiles.org, free) and hands them to the receiver. Do it
+  while the browser reaches both the internet and the receiver, and keep
+  the page open until it is done; **Resume** carries on after a break. The
+  map then shows up in Layers → Base map as "OpenStreetMap (vector)" and is
+  drawn in the browser by MapLibre GL, which the receiver serves itself.
+  **Save this view** stores the base map shown, for the area
   on screen, down to the detail you pick; your browser fetches the tiles,
   so keep the page open until it is done. It is offered only where the map
   source allows it: USGS, Sentinel-2 cloudless 2016, LINZ, and a custom tile
@@ -658,7 +667,9 @@ map - and the tools: Viewshed and Range (a panel of their own) and Replay
   with conditions a receiver that shows the maps to other browsers doesn't
   clearly meet - so it isn't offered for them either. Or **Add file**: an MBTiles file of raster tiles
   you made yourself (QGIS, GDAL), also by copying it into the receiver's
-  `offline_maps` folder. Saved maps show up in Layers → Base map.
+  `offline_maps` folder. Saved maps show up in Layers → Base map. All of it
+  lives in that folder on the receiver, one file per map, so the maps
+  travel with the receiver and can be copied to another one.
 
 Map tiles, terrain, masts and address lookups come from the internet,
 loaded by your browser. Without a connection the map shows what Offline
