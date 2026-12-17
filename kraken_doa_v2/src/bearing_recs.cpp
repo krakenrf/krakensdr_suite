@@ -1308,7 +1308,11 @@ std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bo
         if (a > 0 && ha && oa * 1000 > a) o << ",\"ak\":" << oa * 1000;   // (audio kept from)
         if (!r.saved.empty()) {
             std::error_code ec;
-            if (std::filesystem::exists(dir + "/" + r.saved, ec)) o << ",\"saved\":\"" << json_escape(r.saved) << "\"";
+            // (round 5, N7: its size - the row's Download says it; -1 not known)
+            if (std::filesystem::exists(dir + "/" + r.saved, ec)) {
+                const auto sz = std::filesystem::file_size(dir + "/" + r.saved, ec);
+                o << ",\"saved\":\"" << json_escape(r.saved) << "\",\"saved_bytes\":" << (ec ? static_cast<int64_t>(-1) : static_cast<int64_t>(sz));
+            }
         }
         // (round 4) being deleted - or waiting to go on: "deleting" (and how far); stopped part way: "del_stopped" (why)
         if (pend.id == r.id) o << ",\"deleting\":true,\"del_pct\":" << pend.pct;
