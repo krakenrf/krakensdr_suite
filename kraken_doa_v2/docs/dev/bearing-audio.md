@@ -903,7 +903,12 @@ before F appears either); F does not go back unless the wall clock does.
   their start, and by their end less their length, for a correction inside
   one gives the packets after it the newer, earlier anchor - (and a
   short run's released chunks waiting for its 10th packet), each
-  run's chunk being filled, the pre-roll rings, held voice blocks, what
+  run's chunk being filled, the pre-roll rings (a VFO's ring let go once
+  the stream is 2 s past its newest block, `RING_STALE_MS`: before
+  2026-12-18 a closed decimator's ring held F at the close for the minute
+  until its entry went - every lane's audio after it "not known yet"; a
+  block after such a stop comes after a sequence gap, which clears the ring
+  anyway), held voice blocks, what
   waits in its input queue, and what is still to come (the clock's newest
   position less one packet and the largest decimator delay seen). A position
   that is not final yet is taken at the anchor it would get now (the newest
