@@ -763,9 +763,11 @@ void t_get_bearings(const Json& a, Reply r) {
            "transmitters the "
            "decoders named (radios, aircraft, devices) with their own bearing; earlier = [age_s, compass, "
            "array, confidence, frames] of earlier transmissions. heat_map: whether bearings are collected for "
-           "the map's heat map and what closes one record - gate.mode distance (every gate.m metres driven, 0 = "
-           "automatic 15-60 m; standing still adds nothing) or time (one record every gate.s seconds: a fixed "
-           "station); df_state says why bearings are not used now (static = a static location in distance mode)")
+           "the map's heat map and what closes one record - gate.eff is the mode in use: distance (every gate.m "
+           "metres driven, 0 = automatic 15-60 m; standing still adds nothing) or time (one record every gate.s "
+           "seconds). gate.mode is the stored choice for a station whose heading comes from the GPS course or a "
+           "compass; gate.fixed true = the station's heading is fixed (a static location or a typed GPS heading), "
+           "which always goes by time; df_state says why bearings are not used now")
       << "}";
     r(o.str(), false);
 }

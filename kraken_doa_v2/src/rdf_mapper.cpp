@@ -175,6 +175,12 @@ rdf::GateCfg gate_cfg(unsigned* ver = nullptr) {
     if (ver) *ver = g_gate_ver;
     return c;
 }
+// the station's heading is FIXED now - a static location's or a GPS station's
+// typed one (the sampler's, each pass): its frames are gated by TIME with
+// g_gate_s whatever g_gate_time says (the stored mode is the choice of a
+// station whose heading comes from the GPS course or a compass) - the
+// status' gate.eff / gate.fixed
+std::atomic<bool> g_fixed_station{false};
 std::atomic<bool> g_stop{false};
 
 // talker IDs of plugins' spatial talkers (TalkerInfo::spatial) seen in this
@@ -225,7 +231,7 @@ std::vector<ResetReq> g_resets;
 // --- sampler -------------------------------------------------------------------
 struct SVfo {
     rdf::Gate gate{rdf::GateCfg{}};
-    unsigned gate_ver = 0;   // g_gate_ver its gate was configured at
+    unsigned gate_ver = 0;   // the gate settings + mode in use its gate was configured at (sampler: ever)
     int64_t last_stamp = 0;
     double freq = 0;
     Lvl lvl;                 // a talker's (a VFO's comes from vfo_level)
@@ -339,18 +345,17 @@ void sampler() {
     std::map<Key, TLobe> tlobes;
     int64_t last_fix_stamp = -1;
     double last_lat = 0, last_lon = 0, last_hdg = -1, last_gps_h = -1, last_cmp_h = -1;
-    // a static location as the gates last saw it: when it moves or turns (typed,
-    // dragged on the map, "Set station here", another page) or the source
-    // changes, every open time-mode window starts over - a window never mixes
-    // two positions / headings (the records taken stay: a second view). Not in
-    // distance mode: it takes no frames at a static location, and it stays as
-    // it was (a switch to time mode reconfigures every gate anyway)
+    // the station as the gates last saw it - its kind (static location / GPS
+    // with a typed heading / GPS with the course or a compass), a static
+    // location's position and heading, a typed heading's value. One rule: any
+    // change (typed, dragged on the map, "Set station here", another page, a
+    // source switch, a typed heading set / changed / cleared) starts every open
+    // window over and leaves the frames from before it out (restart_ms) - no
+    // record holds frames of both sides (the records taken stay: a second
+    // view). A change of the kind also changes the mode in use (a fixed
+    // station's is time): each gate is reconfigured then (follow, ever)
     bool st_fixed = false, st_hv = false;
     double st_lat = NAN, st_lon = NAN, st_hdg = NAN;
-    // a GPS station's typed heading as the gates last saw it (NaN: auto): a
-    // change of it, or auto <-> typed, starts every open window over in BOTH
-    // gate modes and leaves the frames from before out (restart_ms) - no
-    // record mixes two headings
     double st_typed = NAN;
     int64_t restart_ms = INT64_MIN;
     // the GPS's speed: when a typed heading's station moves (rdf_mapper.hpp
@@ -385,29 +390,33 @@ void sampler() {
                 for (const auto& k : r.keys) push({Job::RESET, k, 0, {}});
             }
         }
-        // the record gate's settings now (a change: each map's gate is reconfigured in follow)
-        unsigned gver = 0;
-        const rdf::GateCfg gcfg = gate_cfg(&gver);
-        const bool time_gate = gcfg.mode == rdf::GateMode::TIME;
         // the track
         StationLocation sl = station_info.resolve();
         const bool fixed = sl.source == LocationSource::STATIC;
+        // the record gate in use: the stored settings, but TIME (with the stored
+        // period) while the station's heading is fixed - a static location or a
+        // GPS station's typed heading (a change of either: each map's gate is
+        // reconfigured in follow - ever)
+        const bool fixed_station = fixed || sl.manual_heading;
+        g_fixed_station = fixed_station;
+        unsigned gver = 0;
+        rdf::GateCfg gcfg = gate_cfg(&gver);
+        if (fixed_station) gcfg.mode = rdf::GateMode::TIME;
+        const unsigned ever = gver * 2 + (fixed_station ? 1 : 0);
+        const bool time_gate = gcfg.mode == rdf::GateMode::TIME;
         const bool has = !(sl.lat == 0.0 && sl.lon == 0.0) && is_finite_value(sl.lat) && is_finite_value(sl.lon);
         auto moved = [](double a, double b) { return !(a == b || (std::isnan(a) && std::isnan(b))); };
-        if (fixed != st_fixed || (fixed && (moved(sl.lat, st_lat) || moved(sl.lon, st_lon) || sl.heading_valid != st_hv ||
-                                            (sl.heading_valid && moved(sl.heading, st_hdg))))) {
-            if (time_gate)
-                for (auto& [k, s] : vs) s.gate.reset();
+        const double typed = sl.manual_heading ? sl.heading : NAN;
+        if (fixed != st_fixed || moved(typed, st_typed) ||
+            (fixed && (moved(sl.lat, st_lat) || moved(sl.lon, st_lon) || sl.heading_valid != st_hv ||
+                       (sl.heading_valid && moved(sl.heading, st_hdg))))) {
+            for (auto& [k, s] : vs) s.gate.reset();
+            restart_ms = t;
             st_fixed = fixed;
             st_lat = sl.lat;
             st_lon = sl.lon;
             st_hdg = sl.heading;
             st_hv = sl.heading_valid;
-        }
-        const double typed = sl.manual_heading ? sl.heading : NAN;
-        if (moved(typed, st_typed)) {
-            for (auto& [k, s] : vs) s.gate.reset();
-            restart_ms = t;
             st_typed = typed;
         }
         if (has) {
@@ -569,7 +578,6 @@ void sampler() {
             std::string why;
             if (state != "ok") why = state;
             else if (!g_enabled.load()) why = "off";
-            else if (f.fixed && !time_gate) why = "static";
             else if (moving) why = "manual_moving";
             else if (gps_course && f.spd < MIN_SPEED_MPS) why = "slow";
             else if (yaw > (gps_course ? YAW_LIMIT_GPS_DPS : YAW_LIMIT_COMPASS_DPS)) why = "turning";
@@ -613,9 +621,9 @@ void sampler() {
         auto follow = [&](const Key& k, double freq) -> SVfo& {
             seen.insert(k);
             SVfo& s = vs[k];
-            if (s.gate_ver != gver) {   // the gate's settings changed: its open window starts over
+            if (s.gate_ver != ever) {   // the gate's settings or the mode in use changed: its open window starts over
                 s.gate.configure(gcfg);
-                s.gate_ver = gver;
+                s.gate_ver = ever;
                 s.held.clear();
             }
             if (s.freq == 0 || std::fabs(freq - s.freq) > RETUNE_RESET_HZ) {
@@ -1297,11 +1305,15 @@ void request_full() {
     SH().talkers_full = true;
 }
 
-// {"mode":"distance"|"time","m":<0 = automatic|m>,"s":<period>}
+// {"mode":"distance"|"time","m":<0 = automatic|m>,"s":<period>,"eff":<the mode in
+// use>,"fixed":<in use because the station's heading is fixed>} - mode / m / s are
+// the stored settings (RDF_GATE:...), eff is time at a fixed station whatever mode says
 static std::string gate_json() {
+    const bool fx = g_fixed_station.load();
     std::lock_guard<std::mutex> lk(g_gate_mu);
     return std::string("{\"mode\":\"") + (g_gate_time ? "time" : "distance") + "\",\"m\":" + num(g_gate_m, 0) +
-           ",\"s\":" + num(g_gate_s, 0) + "}";
+           ",\"s\":" + num(g_gate_s, 0) + ",\"eff\":\"" + (g_gate_time || fx ? "time" : "distance") +
+           "\",\"fixed\":" + (fx ? "true" : "false") + "}";
 }
 
 std::string status_message(bool peek, bool withhold_private) {

@@ -11,12 +11,15 @@
 // pairs it with the position + heading interpolated to the frame's time
 // (stamp - FRAME_LAG), rejects it while the heading is unusable (no fix /
 // GPS course below MIN_SPEED / turning faster than the yaw limit / noise-
-// source calibration; a static location in distance mode), rotates it to
-// true north (rdf::north_lobe, blurred by the bearing uncertainty of that
+// source calibration; a typed heading while the station moves), rotates it
+// to true north (rdf::north_lobe, blurred by the bearing uncertainty of that
 // heading source) and feeds the VFO's gate - distance (driving) or time (a
-// fixed station: the static location and its heading, or a GPS with a
-// compass or a typed heading - GPS_HEADING:, ManualMotion below - standing
-// still). In time mode the sampler also polls every map's
+// GPS with a compass standing still). A station whose heading is FIXED - a
+// static location, or a GPS station's typed heading (GPS_HEADING:,
+// ManualMotion below) - is always gated by time with the stored period,
+// whatever RDF_GATE: says (status gate.eff / gate.fixed); a change of the
+// station's kind, position or fixed heading starts every open window over.
+// In time mode the sampler also polls every map's
 // gate so a window closes on time without further frames: GATE_LATE_* after
 // its period ends (frame time). Engine thread: adds the gated records to the VFO's
 // rdf::Solver and prepares the grid messages. A VFO's map starts over when
