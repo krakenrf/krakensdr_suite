@@ -10742,6 +10742,16 @@ bool del_dir_read(sqlite3* ro, int64_t track, std::vector<DirFix>* v, std::strin
         std::vector<arch::FileInfo> miss;
         bool complete = true;
         const std::vector<arch::FileInfo> files = store_files_q(seen, &miss, &complete);
+        // (round 6, F1) a file of the store not readable, or the folder not listed to its end: the count would be short -
+        // the directory is not written (an entry whose points are all in that file would be removed, its label lost)
+        if (!complete) {
+            *err = "the archive folder could not be read to its end - make it readable, then Delete";
+            ok = false;
+        } else if (!miss.empty()) {
+            *err = "the archive file " + miss.front().name + " cannot be read" + (miss.front().err.empty() ? std::string() : " (" + miss.front().err + ")") +
+                   " - make it readable (or put it back), then Delete";
+            ok = false;
+        }
         std::string data;
         std::vector<bids::ArchPiece> pv;
         for (const auto& fi : files) {
@@ -10763,7 +10773,12 @@ bool del_dir_read(sqlite3* ro, int64_t track, std::vector<DirFix>* v, std::strin
             }
             for (const auto& b : bl) {
                 if (b.track != track || !seen.ok(fi, b)) continue;
-                if (!af.id_block_data(b.id, &data) || !bids::dec_block(data.data(), data.size(), &pv)) continue;   // (one not readable: not counted - as the readers)
+                // (round 6, F1: a block not readable - the count would be short: not written)
+                if (!af.id_block_data(b.id, &data) || !bids::dec_block(data.data(), data.size(), &pv)) {
+                    *err = "the archive file " + fi.name + " could not be read (a block of IDs) - delete it or put a good copy back, then Delete";
+                    ok = false;
+                    break;
+                }
                 for (const auto& a : pv) {
                     bids::DPiece d;
                     if (bids::dec_head(a.head.data(), a.head.size(), &d)) count(d, a.t0);
@@ -11007,6 +11022,26 @@ int del_note_ids(DelJob& j, const std::set<std::pair<int64_t, std::string>>& ids
     return ok ? 0 : -1;   // (not a removal: j.changed stays)
 }
 // an archive file's words for a person: what is wrong, what to do
+// (round 6, F1) every archive file of the store can be read - the IDs' directory is counted again over all of them,
+// not only those the span overlaps: "" or what to say (the file, what to do)
+std::string arch_unreadable(const Seen& seen) {
+    std::vector<arch::FileInfo> miss;
+    bool complete = true;
+    const std::vector<arch::FileInfo> files = store_files_q(seen, &miss, &complete);
+    if (!complete) return "the archive folder (" + arch::dir_path() + ") could not be read to its end - make it readable, then Delete";
+    if (!miss.empty())
+        return "the archive file " + miss.front().name + " cannot be read" + (miss.front().err.empty() ? std::string() : " (" + miss.front().err + ")") +
+               " - make it readable (or put it back), then Delete";
+    for (const auto& fi : files) {
+        if (g_stop.load()) return "";
+        arch::File af;
+        std::string e;
+        std::vector<arch::File::Block> bl;
+        if (!af.open(arch::dir_path() + "/" + fi.name, true, &e) || (fi.idblks > 0 && !af.id_blocks(-1, INT64_MIN, INT64_MAX, &bl)))
+            return "the archive file " + fi.name + " cannot be read" + (e.empty() ? std::string() : " (" + e + ")") + " - make it readable (or put it back), then Delete";
+    }
+    return "";
+}
 std::string arch_words(const std::string& name, const std::string& e) {
     if (e.rfind("busy", 0) == 0) return "the archive file " + name + " is being copied by a download - Delete again when it has ended";
     if (e == "read-only" || e.find("readonly") != std::string::npos || e.find("read-only") != std::string::npos)
@@ -11134,10 +11169,13 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
         }
         // the audio store
         if (!baud::store_writable(&err)) return fail(err);
-        // (N5) the seconds the archives keep of the edge minutes (read now: a block across an edge is never removed)
+        // (N5) the seconds the archives keep of the edge minutes (read now: a block across an edge is never removed);
+        // (round 6, F1) every archive file of the store readable first - the directory's recount reads them all
         if (sqlite3* ro = del_ro()) {
             const Seen seen = seen_of(ro);
             sqlite3_close(ro);
+            if (const std::string w = arch_unreadable(seen); !w.empty()) return fail(w);
+            if (g_stop.load()) return finish(SpanEnd::stopped, "stopping", 0);
             for (const int64_t e : {d.a, d.b}) {
                 const int64_t m = floor_div(e, 60) * 60;
                 if (m == e) continue;   // (an edge on a minute's start: no minute across it)

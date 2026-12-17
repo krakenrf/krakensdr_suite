@@ -6621,6 +6621,11 @@ The steps (round 5 order: **every check that can say no comes before the first r
    its count = what it had - the points noted + what was written since the read (`max(0, live - snapshot)`), its
    first / last = the first / last point kept (those it had when nothing earlier / later is kept outside the span
    it lost); its `del_ids` rows removed with it. The directory then equals one rebuilt from nothing over what is kept.
+   (round 6, F1) The read is whole or nothing: the folder not listed to its end, a file of the store not readable now
+   (`miss`), or an ID block that cannot be read or decoded - the track's directory is **not** written, the step fails
+   with what to do, the recording is partly deleted and retried as the others (a file made unreadable by a TEST hook
+   right after the first "archive IDs" step: partly deleted, the directory as before the delete; readable again +
+   Delete: done, 0 differences against a rebuild - before: "done" with 97 entries gone for good).
    Before round 5 the archives' pieces were not counted: an ID heard only in the archived part of a recording stayed
    listed with its old count and times.
 8. The earlier frequencies' list (`tracks`) figured again from what the store and the archives hold
