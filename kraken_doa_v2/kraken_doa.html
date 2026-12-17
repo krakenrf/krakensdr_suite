@@ -38436,60 +38436,165 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     } catch (e) { lrOpenFail('Could not read ' + main.name + ': ' + (e.message || e)); }
   }
   // a saved recording's zip: its central directory (zip64 too), bearings.sqlite inflated (deflate-raw) or stored, the
-  // manifest's audio counted - only the parts it needs are read from the file
+  // manifest's audio counted - only the parts it needs are read from the file.
+  // A zip from a person's computer is untrusted input (2026-12-18): every size and offset of the directory is checked
+  // against the file's length before a read; an entry's name is only compared, never used as a path; zip64 numbers
+  // past a JS safe integer, an encrypted or multi-disk zip and a method other than stored / deflate are refused; the
+  // directory is read up to BRC_ZIP_CD_MAX, the manifest up to BRC_ZIP_MAN_MAX; bearings.sqlite up to the page's
+  // limit for a log (1 GB) - inflated into a buffer of its declared size, the inflate stopped the moment it would pass
+  // it, its CRC-32 and the SQLite header checked. Every failure is an Error with a person's words (lrOpenFail)
+  const BRC_ZIP_CD_MAX = 16 * 1024 * 1024, BRC_ZIP_MAN_MAX = 1024 * 1024, BRC_ZIP_LOG_MAX = 1024 * 1024 * 1024;
+  let brcCrcT = null;
+  function brcCrc32(u8) {
+    if (!brcCrcT) {
+      brcCrcT = new Int32Array(256);
+      for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; brcCrcT[i] = c; }
+    }
+    let c = -1;
+    for (let i = 0; i < u8.length; i++) c = brcCrcT[(c ^ u8[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ -1) >>> 0;
+  }
   async function brcZipRead(file) {
-    const rd = async (a, n) => new DataView(await file.slice(a, a + n).arrayBuffer());
-    const tailN = Math.min(file.size, 65557);
-    const tail = await rd(file.size - tailN, tailN);
+    const bad = why => new Error(why);   // (lrOpenFiles: "Could not read <file>: <why>")
+    const len = file.size;
+    // a read of [a, a + n): inside the file, else refused (never a short read taken as data)
+    const rd = async (a, n) => {
+      if (!(Number.isSafeInteger(a) && Number.isSafeInteger(n)) || a < 0 || n < 0 || a + n > len) throw bad('a part it names lies outside the file (cut short or damaged)');
+      return new DataView(await file.slice(a, a + n).arrayBuffer());
+    };
+    const big = (dv, at) => {   // a zip64 number: a safe integer or refused
+      const v = dv.getBigUint64(at, true);
+      if (v > BigInt(Number.MAX_SAFE_INTEGER)) throw bad('a zip64 size or offset too large to be real');
+      return Number(v);
+    };
+    if (len < 22) throw bad('too short to be a zip file');
+    const tailN = Math.min(len, 65557);
+    const tail = await rd(len - tailN, tailN);
     let e = -1;
     for (let i = tailN - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { e = i; break; }
-    if (e < 0) throw new Error('not a zip file');
-    let n = tail.getUint16(e + 10, true), cdSize = tail.getUint32(e + 12, true), cdOff = tail.getUint32(e + 16, true);
+    if (e < 0) throw bad('no zip directory at its end (not a zip file, or cut short)');
+    const eocdAt = len - tailN + e;
+    if (tail.getUint16(e + 4, true) !== 0 || tail.getUint16(e + 6, true) !== 0 || tail.getUint16(e + 8, true) !== tail.getUint16(e + 10, true))
+      throw bad('a zip split over several files (multi-disk) - not supported');
+    let n = tail.getUint16(e + 10, true), cdSize = tail.getUint32(e + 12, true), cdOff = tail.getUint32(e + 16, true), cdEnd = eocdAt;
     if (n === 0xffff || cdSize === 0xffffffff || cdOff === 0xffffffff) {
-      if (e < 20 || tail.getUint32(e - 20, true) !== 0x07064b50) throw new Error('a zip64 file without its locator');
-      const z = await rd(Number(tail.getBigUint64(e - 20 + 8, true)), 56);
-      if (z.getUint32(0, true) !== 0x06064b50) throw new Error('a damaged zip64 directory');
-      n = Number(z.getBigUint64(32, true)); cdSize = Number(z.getBigUint64(40, true)); cdOff = Number(z.getBigUint64(48, true));
+      if (e < 20 || tail.getUint32(e - 20, true) !== 0x07064b50) throw bad('a zip64 file without its locator');
+      if (tail.getUint32(e - 20 + 4, true) !== 0 || tail.getUint32(e - 20 + 16, true) > 1) throw bad('a zip split over several files (multi-disk) - not supported');
+      const zAt = big(tail, e - 20 + 8);
+      if (zAt + 56 > eocdAt - 20) throw bad('its zip64 directory lies outside the file');
+      const z = await rd(zAt, 56);
+      if (z.getUint32(0, true) !== 0x06064b50) throw bad('a damaged zip64 directory');
+      if (z.getUint32(16, true) !== 0 || z.getUint32(20, true) !== 0) throw bad('a zip split over several files (multi-disk) - not supported');
+      n = big(z, 32); cdSize = big(z, 40); cdOff = big(z, 48); cdEnd = zAt;
     }
-    const cd = await rd(cdOff, cdSize), ents = [];
-    for (let p = 0, k = 0; k < n && p + 46 <= cdSize; k++) {
-      if (cd.getUint32(p, true) !== 0x02014b50) throw new Error('a damaged zip directory');
-      const method = cd.getUint16(p + 10, true), nl = cd.getUint16(p + 28, true), xl = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true);
-      let cs = cd.getUint32(p + 20, true), us = cd.getUint32(p + 24, true), off = cd.getUint32(p + 42, true);
-      const name = new TextDecoder().decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nl));
+    if (cdOff + cdSize > cdEnd) throw bad('its directory lies outside the file (cut short or damaged)');
+    if (cdSize > BRC_ZIP_CD_MAX) throw bad(`a directory of ${formatBytes(cdSize)} - a saved recording's is far smaller`);
+    if (n * 46 > cdSize) throw bad('its directory is shorter than the entries it counts');
+    const cd = await rd(cdOff, cdSize), ents = [], dec = new TextDecoder();
+    let p = 0;
+    for (let k = 0; k < n; k++) {
+      if (p + 46 > cdSize || cd.getUint32(p, true) !== 0x02014b50) throw bad('a damaged zip directory');
+      const flags = cd.getUint16(p + 8, true), method = cd.getUint16(p + 10, true), crc = cd.getUint32(p + 16, true);
+      const nl = cd.getUint16(p + 28, true), xl = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true), disk = cd.getUint16(p + 34, true);
+      if (p + 46 + nl + xl + cl > cdSize) throw bad('a damaged zip directory');
+      let cs = cd.getUint32(p + 20, true), us = cd.getUint32(p + 24, true), off = cd.getUint32(p + 42, true), dsk = disk;
+      // (the name: compared with the few this page reads - never a path)
+      const name = dec.decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nl));
       for (let x = p + 46 + nl, xe = x + xl; x + 4 <= xe;) {
         const id = cd.getUint16(x, true), sz = cd.getUint16(x + 2, true);
+        if (x + 4 + sz > xe) throw bad('a damaged zip directory');
         if (id === 1) {
           let q = x + 4;
-          if (us === 0xffffffff) { us = Number(cd.getBigUint64(q, true)); q += 8; }
-          if (cs === 0xffffffff) { cs = Number(cd.getBigUint64(q, true)); q += 8; }
-          if (off === 0xffffffff) { off = Number(cd.getBigUint64(q, true)); }
+          const need = (us === 0xffffffff) + (cs === 0xffffffff) + (off === 0xffffffff);
+          if (sz < need * 8) throw bad('a damaged zip64 entry');
+          if (us === 0xffffffff) { us = big(cd, q); q += 8; }
+          if (cs === 0xffffffff) { cs = big(cd, q); q += 8; }
+          if (off === 0xffffffff) { off = big(cd, q); q += 8; }
+          if (dsk === 0xffff && q + 4 <= x + 4 + sz) dsk = cd.getUint32(q, true);
         }
         x += 4 + sz;
       }
-      ents.push({name, method, cs, us, off});
+      if (dsk !== 0) throw bad('a zip split over several files (multi-disk) - not supported');
+      ents.push({name, flags, method, crc, cs, us, off});
       p += 46 + nl + xl + cl;
     }
-    const data = async en => {
+    // an entry's data: its local header checked, its bytes inside the file and before the directory; inflated into a
+    // buffer of its declared size (cap: what this page reads of it) - stopped at once past it; CRC-32 checked
+    const data = async (en, cap, check) => {
+      if (en.flags & 1) throw bad(`${en.name} is encrypted - not supported`);
+      if (en.method !== 0 && en.method !== 8) throw bad(`${en.name} uses a compression this page cannot read (method ${en.method})`);
+      if (en.us > cap) throw bad(`${en.name} is ${formatBytes(en.us)}: ${cap >= BRC_ZIP_LOG_MAX ? 'more than this page replays (a log of 1 GB at most)' : 'more than a saved recording\'s'}`);
+      if (en.off + 30 > cdOff) throw bad(`${en.name}'s data lies outside the file`);
       const h = await rd(en.off, 30);
-      if (h.getUint32(0, true) !== 0x04034b50) throw new Error('a damaged zip entry');
+      if (h.getUint32(0, true) !== 0x04034b50) throw bad(`${en.name} has no local header where the directory says (a damaged zip)`);
+      if (h.getUint16(6, true) & 1) throw bad(`${en.name} is encrypted - not supported`);
+      if (h.getUint16(8, true) !== en.method) throw bad(`${en.name}: its local header and the directory disagree`);
       const a = en.off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
-      const blob = file.slice(a, a + en.cs);
-      if (en.method === 0) return await blob.arrayBuffer();
-      if (en.method !== 8) throw new Error(en.name + ': a compression this page cannot read');
-      return await new Response(blob.stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+      if (a + en.cs > cdOff) throw bad(`${en.name}'s data lies outside the file (cut short or damaged)`);
+      let out;
+      if (en.method === 0) {
+        if (en.cs !== en.us) throw bad(`${en.name}: its stored size and its size disagree`);
+        out = new Uint8Array(await file.slice(a, a + en.cs).arrayBuffer());
+        if (check) check(out, out.length);
+      } else {
+        // (its first bytes checked before the buffer of its declared size is taken: a crafted zip ends there)
+        let got = 0, checked = !check, first = [];
+        const r = file.slice(a, a + en.cs).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+        const take = () => {
+          const h = new Uint8Array(got);
+          let o = 0;
+          for (const c of first) { h.set(c, o); o += c.length; }
+          if (!checked) { check(h, got); checked = true; }
+          out = new Uint8Array(en.us);
+          out.set(h, 0);
+          first = null;
+        };
+        try {
+          for (;;) {
+            let v;
+            try { v = await r.read(); } catch (x) { throw bad(`${en.name}'s compressed data is damaged`); }
+            if (v.done) break;
+            if (got + v.value.length > en.us) throw bad(`${en.name} inflates to more than its declared ${formatBytes(en.us)} (a damaged or crafted zip)`);
+            if (first) {
+              first.push(v.value);
+              got += v.value.length;
+              if (got >= 100) take();
+            } else {
+              out.set(v.value, got);
+              got += v.value.length;
+            }
+          }
+        } catch (x) { r.cancel().catch(() => {}); throw x; }
+        if (first) take();
+        if (got !== en.us) throw bad(`${en.name} is shorter than its declared ${formatBytes(en.us)} (cut short or damaged)`);
+      }
+      if (brcCrc32(out) !== en.crc) throw bad(`${en.name} is damaged (its checksum does not match)`);
+      return out.buffer;
     };
     const b = ents.find(x => x.name === 'bearings.sqlite');
-    if (!b) throw new Error('this zip holds no bearings.sqlite (not a saved recording)');
-    if (b.us > 1024 * 1024 * 1024) throw new Error(`its bearings are ${formatBytes(b.us)} - logs up to 1 GB can be replayed here`);
-    const buf = await data(b);
-    const aud = ents.filter(x => /^audio\/.+\.opus$/i.test(x.name));
+    if (!b) throw bad('it holds no bearings.sqlite');
+    // (the SQLite header: its magic; its page size times its page count - when the header vouches for it - is the size)
+    const sq = (u, got) => {
+      const m = 'SQLite format 3\0';
+      for (let i = 0; i < 16; i++) if (got < 16 || u[i] !== m.charCodeAt(i)) throw bad('its bearings.sqlite is not an SQLite database');
+      if (got < 100) return;
+      const dv = new DataView(u.buffer, u.byteOffset, 100);
+      let ps = dv.getUint16(16);
+      if (ps === 1) ps = 65536;
+      const pc = dv.getUint32(28);
+      if (pc > 0 && dv.getUint32(24) === dv.getUint32(92) && ps * pc !== b.us) throw bad(`its bearings.sqlite says it is ${formatBytes(ps * pc)}, the zip ${formatBytes(b.us)} (a damaged or crafted zip)`);
+    };
+    const buf = await data(b, BRC_ZIP_LOG_MAX, sq);
+    const aud = ents.filter(x => /^audio\/[^/]+\.opus$/i.test(x.name));
     let note = '';
     if (aud.length) {
       let ms = 0;
       const m = ents.find(x => x.name === 'manifest.json');
-      if (m && m.us < 16 * 1024 * 1024) {
-        try { const j = JSON.parse(new TextDecoder().decode(await data(m))); for (const x of j.audio || []) ms += +x.audio_ms || 0; } catch (e) { /* (the audio is counted without it) */ }
+      if (m && m.us <= BRC_ZIP_MAN_MAX) {
+        try {
+          const j = JSON.parse(new TextDecoder().decode(await data(m, BRC_ZIP_MAN_MAX)));
+          for (const x of Array.isArray(j && j.audio) ? j.audio : []) { const v = +(x && x.audio_ms); if (Number.isFinite(v) && v > 0 && v < 1e13) ms += v; }
+        } catch (e) { /* (the audio is counted without it) */ }
       }
       note = `${file.name} also holds ${ms ? brcDur(ms / 1000) + ' of ' : ''}audio in ${aud.length} Ogg Opus file${aud.length > 1 ? 's' : ''} (its audio/ folder) - unzip it to play them; playing them here in step with the bearings is not there yet`;
     }
