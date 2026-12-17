@@ -894,8 +894,8 @@ void size_main(std::vector<SizeAsk> asks) {
                       << (oka ? "" : "audio") << ") - tried again later" << std::endl;
         }
     }
-    sz_running = false;
     bhist::poke_status();
+    sz_running = false;   // (last: list_json joins this thread once it reads false)
 }
 
 // (list_json, mu held) a recording's figures asked for when missing or stale; a job started when one is due
@@ -906,7 +906,9 @@ void size_want_locked(std::vector<SizeAsk>& due, int64_t id, int64_t a, int64_t 
     k.kend = present ? -1 : b;
     const auto it = sz.find(id);
     bool stale = it == sz.end() || it->second.kb != k.kb || it->second.ka != k.ka || it->second.kend != k.kend || it->second.t_ms < sz_epoch;
-    if (!stale && present) stale = now - it->second.t_ms >= std::max<int64_t>(SIZE_EVERY_MS, 20 * sz_took_ms);
+    // (the present one: again after a minute - after 10 s while it held nothing yet, as just after New recording)
+    if (!stale && present)
+        stale = now - it->second.t_ms >= std::max<int64_t>(it->second.bb > 0 || it->second.ab > 0 ? SIZE_EVERY_MS : SIZE_EVERY_MS / 6, 20 * sz_took_ms);
     if (!stale && it->second.t_ms + std::max<int64_t>(SIZE_EVERY_MS, 20 * sz_took_ms) <= now && (it->second.bb < 0 || it->second.ab < 0))
         stale = true;   // (a store that could not be read: again after a while)
     if (stale) due.push_back({id, k, a, present ? now : b});

@@ -6485,13 +6485,29 @@ from).
 **The wire** (additive; behind the status key `brg_hist.rec` - a page offers recordings only when it is there; an
 older page ignores it; this page on an older receiver shows the old "Since" line and nothing else):
 
-- status: `"rec":{"v":1,"ver":V,"n":count,"cur":{"id","name","t0"},"save":{"id","state","file","pct","bytes","err"}?,
-  "del":{"id","state","err"}?}` - small (sent with every status, ~1.4 s). `ver` moves with every change (seeded with
-  the start time: a restart is a new version); `t0` 0 = the first recording (from the oldest data).
+- status: `"rec":{"v":1,"ver":V,"n":count,"cur":{"id","name","t0","start"},"save":{"id","state","file","pct","bytes",
+  "err"}?,"del":{"id","state","err"}?}` - small (sent with every status, ~1.4 s). `ver` moves with every change (seeded
+  with the start time: a restart is a new version; also when what the recordings hold has been figured again); `t0` 0
+  = the first recording (from the oldest data), `start` its held start (round 3); `n` the recordings the list holds
+  (round 3: the present one and those with something held - the popover's "Recordings (n)").
 - `BRG_REC_LIST` (answered to the asking page only, websocket_server.cpp): `{"brg_rec":{"ver","now","cur",
   "oldest_b","oldest_a","recs":[newest first, at most 500: {"id","name","t0","start","t1" (null: the present one),
-  "present"?,"del_at" (ms: when it may be deleted),"bk"?,"ak"?,"saved"?,"deleting"?,"saving"?}],"more":n}}`. The
-  page asks when `ver` moves while the Recording popover is open.
+  "present"?,"del_at" (ms: when it may be deleted),"bk"?,"ak"?,"saved"?,"deleting"?,"saving"?,"bb"?,"ab"?}],
+  "more":n}}`. The page asks when its Recordings dialog opens, when `ver` moves while it is open, and every 30 s.
+  `bb` / `ab` (round 3): about how many bytes of bearings and of audio it holds - absent until figured:
+  - figured on a thread of its own (`size_main`, niced as the save), never on the uWS loop, with the stores' own
+    read-only connections: `bhist::span_bytes` (the store's `chunks` table - a row a minute or a MB of writing, its
+    bytes - and this store's archive files from the status' listing, each in proportion to its overlap with the
+    span) and `baud::span_bytes` (the chunks whose start is in the span, counted on the `chunks_t` index, times the
+    store's used bytes per chunk; a stop flag ends it through SQLite's progress handler);
+  - cached per recording for its key (the held starts of bearings and audio, its end): an ended recording is figured
+    once, again only when its key moves (the limits trimmed it) or after a delete of data (`data_changed`: a
+    frequency's history, the audio, a recording - figures made before then and for 30 s are made again); the present
+    one again after `SIZE_EVERY_MS` = 60 s (10 s while it held nothing yet, as just after New recording) and 20 times
+    the last job's time; a job starts only when the last one
+    ended twenty times its own time ago (it reads at most 1/20 of the time). Measured on the user's store copy (40 MB
+    + 167 MB, 60 k audio chunks): the count over all chunks ~8 ms (x86, warm).
+  - an approximation: the audio's bytes are its share of chunks, not of bytes (chunks of one store differ little).
 - `BRG_REC_NEW:<name>` (or bare), `BRG_REC_NAME:<id>:<name>`, `BRG_REC_DELETE:<id>`, `BRG_REC_SAVE:<id>`,
   `BRG_REC_SAVE_CANCEL`: through `ControlHandler::apply_command` (the page, the assistant - refused in Read only by
   its control tools, a script); `is_query_command` (not echoed, not persisted). A page's own command is answered
@@ -6556,16 +6572,47 @@ the audio's planned bytes + the reserve (100 MB) before the bearings are read, t
 sizes are known after planning, a second or two into the job). The present recording can be saved: up to the
 second the command arrives.
 
+A saved file deleted from the receiver's files (`LOG_DELETE`) or by hand (seen at the next `LOG_LIST`): its
+recording stops naming it (`brec::files_changed` clears `saved`, persists, moves `ver`). Large files (round 3):
+`bearing_recs.cpp` defines `_FILE_OFFSET_BITS 64` before its first include on Linux and static_asserts a 64-bit
+`off_t` - a 32-bit Linux build writes and copies past 2 GiB (fopen / fseeko become the 64-bit forms) without a
+Makefile flag change; Windows uses `_fseeki64`. Not compiled for 32-bit here (no multilib on the dev machine). The IQ
+recorder's files and the HTTP file serving are outside this file (not changed).
+
 **Open again**: the page's *Open a recording file* (and a drop) takes a `.zip`: its central directory (zip64 too) read
 with `File.slice`, `bearings.sqlite` inflated with `DecompressionStream('deflate-raw')` and opened as a `.sqlite` is
 (silent); one line under the timeline (30 s) says how much audio the zip holds and where (`audio/`). Playing it in
-step with the file's clock is stage 3.
+step with the file's clock is stage 3. **A zip from a person's computer is untrusted** (round 3, `brcZipRead`): every
+size and offset of the directory is checked against the file's length before a read (a read outside it is refused,
+never a short read taken as data); the directory is read up to 16 MB, at most as many entries as it can hold; names
+are only compared with `bearings.sqlite` / `manifest.json` / `audio/*.opus`, never used as a path; zip64 numbers past
+`Number.MAX_SAFE_INTEGER`, an encrypted entry (flag bit 0, in the directory or the local header), a multi-disk zip
+and a method other than stored / deflate are refused; an entry's local header must be where the directory says, with
+the same method, and its data before the directory. `bearings.sqlite` is taken up to the page's limit for a log
+(1 GB): its first 100 bytes are inflated and checked (the SQLite magic; page size x page count = the declared size
+when the header vouches for its count) before a buffer of the declared size is taken, the inflate is stopped the
+moment it would pass that size, a short one is refused, then its CRC-32 is checked. The manifest is read up to 1 MB.
+Every failure ends in the page's error line ("Could not read <file>: <why>"), the timeline usable. Tested with 23
+malformed zips made by `mkbad.py` (lying sizes, an offset past the end, a 1 GB-of-zeros bomb honest and lying, a
+truncated file, a directory entry without its local header, zip64 past a safe integer, encrypted, bzip2, multi-disk,
+no bearings, path-like names): each ended within 0.2 s, no exception - except the worst case the limit lets in (1 GB
+declared, an SQLite header vouching for 1 GB, zeros): inflated in full, 5.7 s, the JS heap ~2.2 GB until collected,
+then "damaged (its checksum does not match)".
 
-**The page** (Recording popover - the gear): the old "Since" row becomes *Recording <name> since <start>* with **New
-recording** beside it; under it the list (newest first, the present one on top, scrolls at 230 px): each row its
-name, its span, what is kept, a saved file, and *Show* (the timeline on its span in PAST, the playhead at its start;
-the present one: its start to now), *Rename*, *Save as one file* (Cancel while it runs), *Delete* (disabled for the
-present one - "start a new recording first" - and until `del_at`). Words: "recording", never store / span / mark.
+**The page** (round 3): the Recording popover (the gear) keeps the present recording - its name, and its start when
+it has a name (unnamed, its name is its start) -, **New recording** and **Recordings (n)**. The list is the
+**Recordings dialog** (`#brc-dlg`, the page's own dialog kind; also the window's "..." menu → *Recordings...*): New
+recording and the count at its head, then one row per recording, the present one first and marked *recording now*,
+then the newest: its name; from - to and how long (one way of writing times everywhere: the day and seconds -
+`brcSpanText`); what it holds (about N of bearings and M of audio; "bearings kept from ..., audio from ..." when the
+limits took part of it); its saved file; its actions in one line - *Show* (closes the list; the timeline on its span
+in PAST, the playhead at its start; the present one: its start to now), *Save as one file* (its progress bar and
+*Cancel saving* in its row while it runs), *Rename*, *Delete*. A disabled action says why in its title: Delete of the
+present one ("it is still being recorded - begin a new recording first"), of one that ended less than 150 s ago (the
+receiver is still writing its last minute of bearings, the IDs' pieces and its audio - the seconds left, counted
+down each second), Save while another is saved. The list is the dialog's one scroller (its head stays); at phone
+width the dialog fills the screen and a row's actions wrap under it. Esc or the x closes it (Esc of a prompt over it
+is the prompt's). Words: "recording", never store / span / mark.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
