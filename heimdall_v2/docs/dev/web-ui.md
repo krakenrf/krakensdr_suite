@@ -45,8 +45,12 @@ how it is served, its layout and look, and how it was tested.
   >= 2x the frame's mean (FFT off sends zeros; uncorrelated inputs have no
   peak that stands out) - otherwise the last peak is kept. Fixed ranges are
   centred on lag 0. A drag zoom still wins for its graph until a
-  double-click, which goes back to the setting; `xcProg` keeps our own
-  `setScale` calls from counting as a drag. Each graph's title shows
+  double-click, which goes back to the setting. A drag is told from our
+  own zoom by VALUE: each graph keeps the window `xcApply` gave it
+  (`applied`) and the `setScale` hook counts only a different, non-full
+  range as a drag. (A flag set around our `setScale` call did not work:
+  uPlot commits the scale later, after the flag was cleared, so every Auto
+  window was taken for a drag and froze - caught by the rig test.) Each graph's title shows
   "peak <lag>". The data is full resolution within +-25 samples of the
   measured lag (`build_correlation_message`), so +-16 shows every sample.
 - `ANT_BIAS_MASK:<mask>` and the control port's `set_antenna_bias_tees`

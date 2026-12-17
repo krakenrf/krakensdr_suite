@@ -1604,7 +1604,10 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         let xcZoom = 'auto';
         try { const z = localStorage.getItem('heimdall.xcZoom'); if (z) xcZoom = z; } catch (e) { /* no storage */ }
         if (!['auto', '16', '64', '256', 'full'].includes(xcZoom)) xcZoom = 'auto';
-        let xcProg = false;   // a setScale of ours, not the user's drag
+        // A user's drag zoom is told from ours by value, not by a flag: uPlot
+        // commits setScale later (its hooks run after the caller returned), so
+        // each graph remembers the window it was given (zs.applied) and the
+        // setScale hook takes only a different, non-full range as a drag.
         // The peak of one frame: its lag, or null when nothing stands out
         // (FFT off: all zero; uncorrelated inputs: the maximum is not >= 2x
         // the mean, so a random maximum does not move the window)
@@ -1639,10 +1642,10 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         const xcApply = (pi) => {
             const zs = plotZoomStates[pi], u = cPlots[pi], idx = u && u.data[0];
             if (!u || !idx || !idx.length) return;
-            const w = zs.isZoomed && zs.xMin !== null ? [zs.xMin, zs.xMax] : xcWindow(zs, idx);
-            xcProg = true;
-            try { u.setScale('x', w ? { min: w[0], max: w[1] } : { min: idx[0], max: idx[idx.length - 1] }); }
-            finally { xcProg = false; }
+            const w = (zs.isZoomed && zs.xMin !== null ? [zs.xMin, zs.xMax] : xcWindow(zs, idx))
+                      || [idx[0], idx[idx.length - 1]];
+            zs.applied = w;
+            u.setScale('x', { min: w[0], max: w[1] });
         };
         $('xc-zoom').value = xcZoom;
         $('xc-zoom').addEventListener('change', e => {
@@ -1678,7 +1681,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     isZoomed: false,
                     xMin: null,
                     xMax: null,
-                    peak: null, lo: null, hi: null,
+                    peak: null, lo: null, hi: null, applied: null,
                     peakEl: div.querySelector('.xc-peak')
                 });
                 const plotIdx = plotZoomStates.length - 1;
@@ -1719,8 +1722,11 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                         ],
                         setScale: [
                             (u, key) => {
-                                // Track the user's drag zoom (our own setScale calls are not one)
-                                if (key === 'x' && !xcProg) {
+                                // Track the user's drag zoom: a range that is neither the
+                                // window xcApply gave (zs.applied) nor the full lag axis
+                                const ap = plotZoomStates[plotIdx].applied;
+                                if (key === 'x' && !(ap && Math.abs(u.scales.x.min - ap[0]) < 1e-3 &&
+                                                     Math.abs(u.scales.x.max - ap[1]) < 1e-3)) {
                                     const scale = u.scales.x;
                                     const xData = u.data[0];
                                     if (xData && xData.length > 0) {
@@ -2435,8 +2441,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     zs.peakEl.textContent = pk !== null ? ` · peak ${pk > 0 ? '+' : ''}${pk}` : '';
 
                     // New data (its own full-range scale), then the zoom
-                    xcProg = true;
-                    try { cPlots[pi].setData(pData2[pi]); } finally { xcProg = false; }
+                    cPlots[pi].setData(pData2[pi]);
                     xcApply(pi);
                 }
                 pi++;
