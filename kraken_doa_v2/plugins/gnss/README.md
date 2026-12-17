@@ -3228,22 +3228,23 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   signal (its satellites' power against so small a step): shown too. A
   jammer that arrives together with the antenna and leaves 3 satellites at
   40 dB-Hz is learned into the floor (J/N up to ~+3..+6 dB on the roof's
-  one antenna; about +10 dB with five antennas, whose combining raises
-  every C/N0: the 45 s five-antenna capture with its antennas and a +10 dB
-  jammer both arriving at 15 s printed "appeared: band power up 15.6 dB"
-  and no jamming line, where the rule before called it jamming at 23 s -
-  as it called every antenna that appeared); a jammer switched on over a
-  receiver that tracks nothing is reported 60 s late (the Interference row
-  shows the step and the wait meanwhile). Not done: the 40 dB-Hz raised by
-  the array's gain; a floor that later falls with every C/N0 rising by as
-  much, as the proof that interference was learned; the wait ended once a
-  fix stands (one antenna, both arriving at 60 s: a fix of 4 satellites
-  under the jammer at 84 s, the jammer shown at 120 s). On several tuners the
-  rule holds while no array is judged and nothing is tracked (the monitor
-  reads the tracking tuner alone): a step on one antenna of a judged
-  array - satellites tracked - is still judged by the array's coherent
-  J/N, and a tuner whose power steps less than 3 dB over the tracking
-  one's is not moved to (the round robin of the tuners reaches it)
+  one antenna; +10 dB on the 45 s five-antenna capture, why it passes
+  there not measured: with its antennas and a +10 dB jammer both arriving
+  at 15 s it printed "appeared: band power up 15.6 dB" and no jamming
+  line, where the rule before called it jamming at 23 s - as it called
+  every antenna that appeared); a jammer switched on over a receiver that
+  tracks nothing is reported 60 s late (the Interference row shows the
+  step and the wait meanwhile). Not done: a higher C/N0 bound where
+  several antennas receive; a floor that later falls with every C/N0
+  rising by as much, as the proof that interference was learned; the wait
+  ended once a fix stands (one antenna, both arriving at 60 s: a fix of 4
+  satellites under the jammer at 84 s, the jammer shown at 120 s). On
+  several tuners the rule holds while no array is judged and nothing is
+  tracked (the monitor reads the tracking tuner alone): a step on one
+  antenna of a judged array - satellites tracked - is still judged by the
+  array's coherent J/N, and a tuner whose power steps less than 3 dB over
+  the tracking one's is not moved to (the round robin of the tuners
+  reaches it)
 - **A spoofer that turns its power up slowly** (over 10-20 s) on one
   antenna can be learned as a gain change before its copies' rise
   outgrows the band's since the power began to climb ("C/N0 up 2.0 dB"
