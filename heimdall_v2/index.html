@@ -1608,16 +1608,19 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         // commits setScale later (its hooks run after the caller returned), so
         // each graph remembers the window it was given (zs.applied) and the
         // setScale hook takes only a different, non-full range as a drag.
-        // The peak of one frame: its lag, or null when nothing stands out
-        // (FFT off: all zero; uncorrelated inputs: the maximum is not >= 2x
-        // the mean, so a random maximum does not move the window)
+        // The peak of one frame: its lag, or null when nothing stands out.
+        // FFT off sends zeros; uncorrelated inputs give a maximum of only
+        // 2.0-2.6x the frame's mean (measured on the fake rig, noise source
+        // off), the noise source ~108x: XC_PEAK_RATIO 6 keeps a random maximum
+        // from moving the window and the readout.
+        const XC_PEAK_RATIO = 6;
         const xcPeak = (idx, val) => {
             let bi = -1, bv = 0, sum = 0;
             for (let j = 0; j < val.length; j++) {
                 sum += val[j];
                 if (val[j] > bv) { bv = val[j]; bi = j; }
             }
-            return bi >= 0 && val.length && bv >= 2 * sum / val.length ? idx[bi] : null;
+            return bi >= 0 && val.length && bv >= XC_PEAK_RATIO * sum / val.length ? idx[bi] : null;
         };
         // The lag window to show for one graph ([min, max]), or null = every lag.
         // Auto: lag 0 and the last peak plus a margin (16 samples or a quarter

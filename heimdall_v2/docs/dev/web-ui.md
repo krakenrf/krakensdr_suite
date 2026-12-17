@@ -42,8 +42,11 @@ how it is served, its layout and look, and how it was tested.
   Auto (`xcWindow`) shows lag 0 and the last peak with a margin of
   max(16, |peak| / 4) samples; it widens at once and narrows by 15 % of the
   difference per frame. The peak (`xcPeak`) is the frame's maximum when it is
-  >= 2x the frame's mean (FFT off sends zeros; uncorrelated inputs have no
-  peak that stands out) - otherwise the last peak is kept. Fixed ranges are
+  >= `XC_PEAK_RATIO` (6) x the frame's mean - otherwise the last peak is
+  kept and the readout is blank. Measured on the fake rig (32 frames each):
+  noise source off, uncorrelated inputs 2.0-2.6x (a first rule of 2x took
+  random maxima such as +9947 for peaks); noise source on ~108x. FFT off
+  sends zeros (no peak). Fixed ranges are
   centred on lag 0. A drag zoom still wins for its graph until a
   double-click, which goes back to the setting. A drag is told from our
   own zoom by VALUE: each graph keeps the window `xcApply` gave it
