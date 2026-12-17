@@ -2457,6 +2457,8 @@ struct Reader {
         r->lat = x.lat;
         r->lon = x.lon;
         const bool compass = x.hs & 1;
+        // (a data point: its facts in the exports - the CSV's P<flags>, the SQLite row_flags)
+        r->row_flags = (x.hs & PT_POINT) ? static_cast<uint32_t>(x.hs) : 0;
         r->gps_heading = compass ? 0.0 : x.hdg;
         r->compass_heading = compass ? x.hdg : 0.0;
         r->heading_sensor = compass ? "Compass" : "GPS";
