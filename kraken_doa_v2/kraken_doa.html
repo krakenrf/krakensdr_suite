@@ -685,6 +685,9 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-pop {width:280px;overflow-y:auto}
 .bh-pop .ctrl-row {display:flex;align-items:center;gap:6px;margin:5px 0}
 .bh-pop .ctrl-row label {color:var(--t3);min-width:64px}
+.bh-pop [hidden] {display:none !important}
+.bh-pop .dr-gl {display:flex;align-items:center;gap:6px;margin:6px 0 2px;color:var(--t3)}
+.bh-pop .dr-gate .ctrl-row {margin-top:2px}
 .bh-pop .kv {display:flex;justify-content:space-between;gap:8px;margin:5px 0}
 .bh-pop #bh-store {margin-top:6px;border-top:1px solid var(--l1);padding-top:6px}
 /* File mode with no file shown: this receiver's files | this computer */
@@ -4494,12 +4497,13 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               </div>
               <!-- the data points (LOG_GATE / LOG_GATE_M / LOG_INTERVAL, brg_hist.gate) - drRender / drSetGate*;
                    a receiver without brg_hist.gate: the old "Rows every" below -->
-              <div class="ctrl-row dr-gate" id="dr-gate" hidden>
-                <label for="dr-gmode">A data point every</label>
-                <select id="dr-gmode" aria-label="By distance or by time" onchange="drSetGate(this.value)"><option value="distance">by distance</option><option value="time">by time</option></select>
-                <input type="number" id="dr-gv" min="0" max="1000" step="1" style="width:62px" aria-label="Every" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetGateVal(this)">
-                <span class="u" id="dr-gu">m</span>
-                <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">A <b>data point</b> is one row of the recording: the frames of a stretch combined - bearing, the lobe, power, position, heading. The Map's <b>heat map</b> takes its bearings from these points, and a <b>replay</b> of the recording gives the same heat map.<br><br><b>By distance</b> (driving): a point every so many metres - empty = <b>automatic</b>, 15-60 m from the distance to the estimated transmitter (about 52 m before there is an estimate: after a Reset or with Collect off). <b>By time</b>: a point every so many seconds (0.1 - 3600).<br><br>A <b>static location</b>, a <b>typed heading</b> and a station with <b>no position</b> always go by time (the select shows why). A <b>burst</b> heard while driving gives a point on the map; a station that <b>stands or crawls</b> logs a row at most every 90 s, off the map (also with a compass). Rows without a usable heading are kept, not mapped.<br><br>Space per VFO and day: by time <b>1 s</b> ~25 MB, <b>0.1 s</b> ~165 MB; by distance one row per 15-60 m driven. The Bearings graph keeps every second whatever this is.</span></span>
+              <div class="dr-gate" id="dr-gate" hidden>
+                <div class="dr-gl"><label for="dr-gmode">A data point every</label><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">A <b>data point</b> is one row of the recording: the frames of a stretch combined - bearing, the lobe, power, position, heading. The Map's <b>heat map</b> takes its bearings from these points, and a <b>replay</b> of the recording gives the same heat map.<br><br><b>By distance</b> (driving): a point every so many metres - empty = <b>automatic</b>, 15-60 m from the distance to the estimated transmitter (about 52 m before there is an estimate: after a Reset or with Collect off). <b>By time</b>: a point every so many seconds (0.1 - 3600).<br><br>A <b>static location</b>, a <b>typed heading</b> and a station with <b>no position</b> always go by time (the select shows why). A <b>burst</b> heard while driving gives a point on the map; a station that <b>stands or crawls</b> logs a row at most every 90 s, off the map (also with a compass). Rows without a usable heading are kept, not mapped.<br><br>Space per VFO and day: by time <b>1 s</b> ~25 MB, <b>0.1 s</b> ~165 MB; by distance one row per 15-60 m driven. The Bearings graph keeps every second whatever this is.</span></span></div>
+                <div class="ctrl-row">
+                  <select id="dr-gmode" aria-label="A data point every: by distance or by time" style="width:118px" onchange="drSetGate(this.value)"><option value="distance">by distance</option><option value="time">by time</option></select>
+                  <input type="number" id="dr-gv" min="0" max="1000" step="1" style="width:66px" aria-label="Every" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetGateVal(this)">
+                  <span class="u" id="dr-gu">m</span>
+                </div>
               </div>
               <div class="dr-note" id="dr-gnote" hidden></div>
               <div class="ctrl-row" id="dr-int-row">
