@@ -1535,9 +1535,10 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                ->writeHeader("Expires", "0")
                ->end(html_content);
         }).ws<PerSocketData>("/*", {
-        // permessage-deflate, used for the spectrum frames only (send(.., true)):
-        // ~2x smaller there, ~0.1 ms each; audio (Opus) and the small JSON
-        // messages go uncompressed. Shared compressor = no context per socket
+        // permessage-deflate, used for the spectrum frames (send(.., true): ~2x
+        // smaller, ~0.1 ms each) and the heat maps' rasters (rdf_grid: 10x - 160x
+        // smaller); audio (Opus) and the small JSON messages go uncompressed.
+        // Shared compressor = no context per socket
         .compression = uWS::CompressOptions(uWS::SHARED_COMPRESSOR | uWS::SHARED_DECOMPRESSOR),
         // The largest real message is a scanner config (SCANNER_LOAD_CONFIG,
         // ~100 bytes per channel). uWS buffers a whole message before the
@@ -2005,7 +2006,9 @@ void WebSocketServer::web_server_main() {
                 us_timer_set(rdf_timer, [](struct us_timer_t* /*timer*/) {
                     if (!global_ssl_app || global_ssl_app->numSubscribers(TOPIC_CTL) == 0) return;
                     global_ssl_app->publish(TOPIC_CTL, rdfmap::status_message(), uWS::TEXT, false);
-                    for (const auto& m : rdfmap::grid_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, false);
+                    // (a heat map's message is two rasters as text, 87 - 109 KB: compressed it is 0.7 - 8.5 KB -
+                    // docs/dev/mobile-df.md "The rasters on the wire"; the 2 Hz status stays as it is)
+                    for (const auto& m : rdfmap::grid_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, true);
                 }, 500, 500);
 
                 // Bearing history: the live waterfall's frames to the pages

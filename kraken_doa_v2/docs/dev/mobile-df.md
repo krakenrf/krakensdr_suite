@@ -107,6 +107,26 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   gate*), est:{lat, lon, r50, r95, a, b, ang, mass, edge, off, off_sd}, lines:[[lat,
   lon, bearing, t]] (last 150 records)}}`; `GET_RDF` (page opening the map)
   makes the next push carry every VFO
+- **The rasters on the wire (2026-12-18).** A grid message is its two
+  rasters as base64 text: 87 KB (coarse only) to 109 KB (coarse + fine), at
+  most every 2 s per changed map, to every page. It went out uncompressed
+  (the socket's permessage-deflate was used for the spectrum frames only).
+  It is now published compressed (`publish(.., true)` in
+  websocket_server.cpp; the 2 Hz `rdf` status stays as it is). Measured on
+  the wire with a raw client that offers permessage-deflate, the TEST
+  receiver, three fixed-station maps (wedges, the broadest kind): 87.7 -
+  87.8 KB -> 4.3 - 8.1 KB a message; a client that does not offer the
+  extension gets the same text uncompressed; Chromium agrees the extension
+  and `rdfOnGrid` receives the 256 x 256 raster whole. For a drive, the
+  engine's own rasters from one run of `tools/rdf_sim.cpp` (15 min, at 1 /
+  3 / 8 / 15 min), deflated as the socket does: 8.5 / 4.8 / 2.2 / 0.7 KB
+  against 87 - 109 KB - a map narrows as it converges. The alternatives
+  measured on the same rasters, not taken: a PNG picture (256 levels 3.8 ->
+  0.65 KB, 16 levels 1.7 -> 0.4 KB: a new message and a decoder path for
+  1 - 5 KB less) and five contour lines as vectors (0.6 -> 0.2 KB: the
+  smallest, but stepped bands instead of the gradient, and new drawing).
+  Not measured: the deflate's CPU on a Pi (the spectrum frames' is ~0.1 ms
+  for a few kB; this is ~100 KB of mostly repeated text every 2 s a map).
 - Right-hand pane tabs (coherent mode, map on): MUSIC DoA | 🗺 Map | ⊞ Both
   (`mapState.tab` 'both' -> body class `rp-both`: the DoA displays on top -
   side by side - and the map below, `#rp-vsplit` divider dragging
