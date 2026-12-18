@@ -11409,3 +11409,46 @@ back within 1 s), an old page on the new receiver and the reverse (no error, no 
 pass as on the base (t_rec 44 / 44, t_journey_m1 41 / 41 and 39 / 39, t_acc_fm 46 / 46, t_wavegap 0.32 / 0.36 s against
 the base's 0.31 / 0.31 s). WBFM band and signal decided by measurement (log-spectral distance, segmental SNR, band
 coherence; no listening test was possible). Not run: a Pi, a real KrakenSDR.
+
+### The text short and succinct (2026-12-18; work order W7-TEXT, from 5dd0d04c)
+
+What: every word a user reads in the Bearings window (head, captions, overview, graph, lanes, transport, its menus and
+file lists, the replay shown in it), the Recording and Export popovers, the Recordings dialog, the Past badges, the
+replayed-audio bar, their dialogs, and the receiver's refusals / errs the page shows (`bearing_recs.cpp`,
+`bearing_history.cpp`, `bearing_audio.cpp`) - rewritten to `sidebar.md` *Text length*. Why: the user, "way too wordy
+... short and succinct".
+
+How: the strings were extracted as units, rewritten in a map (old exact text -> new; 1757 entries, 544 changed) and
+applied by a script that finds every place first and reports a string it no longer finds, so a moved tree can be
+rewritten again. Text only: with every text blanked the old and new page and the three .cpp files are identical, but
+for 12 clauses dropped with their `${...}` / `+ x +` pieces (each reviewed). A second check ran every regex literal and
+compared literal of the page against every old and new text: it found the archive errs' ends `: the rotation waits` /
+`: the rotation goes on without it`, which `bhArchWait` / `bhArchLoss` read - kept (rule 9 there).
+
+Figures (visible characters, per kind as extracted; before -> after): all in scope 74,080 -> 41,783 (56 %);
+tooltips 208 (168 changed) 19,614 -> 8,751, median 76 -> 42; the long `?` tips 9,010 -> 1,080, median 346 -> 135;
+messages 1,887 -> 1,323, median 31 -> 23; dialogs 2,964 -> 2,258; refusals / faults 11,167 -> 10,199; notes,
+captions and other text 28,056 -> 17,035. The walk over every control (title || data-tip, ? tips) at 1600 and 390 px:
+the longest tooltip 744 -> 201 (`#bh-rec`, the head's composed status; every other one <= 88), the longest `?` tip
+1,074 -> 242; no title, aria-label or text newly empty.
+
+Tests: a clean build of the tip; the page loads with no console error but the usual ResizeObserver note. Raised once
+on the test receiver: the five span limits (lanes, runs, moments, a moment's IDs, ID traces), the current recording's
+Delete, a just-ended recording's Delete. The orchestrator's journeys on the programme scene: `t_rec` 39 of 44 (base
+43 of 44) - three assertions hold the old words ('present recording' in the Delete's reason, the dialog titles
+'Delete the recording' / 'Rename the recording'; the rename's and Esc's checks follow the last); both runs saw audio
+chunks dropped (3 / 1, load 6 - 7). `t_journey_m1` 40 of 41: the size check compares the top line's MB with MiB (3.2
+against 3.04; that code is unchanged). `t_banner` 19 of 19, after its tooltip got "the spectrum stays live" back.
+`t_wavegap` longest gap 0.24 s (base 0.32 s). `t_acc_fm` stops on both pages at `#bh-zooms button[data-s]` (the
+zoom buttons are in the Time shown popover now).
+
+Round 2 (on 0e6e4de9 - W7-DEL, W7-SCOPE, W7-AUDQ and the heat map's compression merged): the map applied again by
+script, not merged by git - 563 places; not found 3, all strings W7-DEL had rewritten (the list's reason for the
+current recording, the receiver's settle refusal, now gone), left as merged. A second, small map: "current recording"
+in W7-SCOPE's strings too ("Showing the current recording.", "Current only"); one name for the list, "Files on this
+receiver", and one for the way there, "… → Open a recording file"; "new recording" capitalised only as the button's
+name. The checker: identical outside text but the same 12 clauses. A second commit by hand removed what the
+shortening left in the code - empty literals, `(x ? '' : '')`, a trailing `+ ''`, `"" + why`, and `settle` /
+`SETTLE_REC_S` that nothing read any more. Clean build of the tip; the walk at 1600 / 390 px on the merged page against
+0e6e4de9's: no title or text newly empty, every tooltip <= 88 but the head's composed status (201).
+

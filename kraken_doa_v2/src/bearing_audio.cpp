@@ -1649,7 +1649,7 @@ struct Store {
             }
             if (d) sqlite3_close(d);
             if (fmt > FORMAT) {
-                why = std::string(DB_FILE) + " is of a newer format (a newer kraken_doa made it): not used - move it away to record audio";
+                why = std::string(DB_FILE) + " is from a newer kraken_doa: move it away to record audio";
                 return false;
             }
             if (!theirs.empty() && theirs != store && !set_aside(theirs)) {
@@ -1952,7 +1952,7 @@ struct Writer {
     // the status' `err` names the store's fault while it lasts; the log gets it once per cause
     // (the open is retried every 10 s, a write every commit) and one line when it went
     void set_err() {
-        std::string e = !st.why.empty() && !st.db ? st.why : disk_low ? std::string("the disk is full: audio is not recorded (100 MiB are kept free)") : werr;
+        std::string e = !st.why.empty() && !st.db ? st.why : disk_low ? std::string("the disk is full: audio is not recorded - free some room") : werr;
         if (e != logged) {
             if (!e.empty())
                 std::cerr << "Bearing audio: " << e << std::endl;
@@ -3831,7 +3831,7 @@ std::string status_json() {
     // (a fault of the store first: it loses everything; an overload loses stretches)
     std::string err = g_st.err;
     if (err.empty() && over && steady_ms() - over < OVER_SHOW_MS)
-        err = "the audio thread cannot keep up: audio is dropped (D" + std::to_string(over_vfo) + " and others)";
+        err = "the receiver cannot keep up: audio is dropped (D" + std::to_string(over_vfo) + " and others)";
     g_st.sent = g_st.ver;
     std::ostringstream o;
     o << "{\"on\":" << (g_on.load() ? "true" : "false") << ",\"mb\":" << std::llround(g_mb.load()) << ",\"bytes\":" << g_st.bytes

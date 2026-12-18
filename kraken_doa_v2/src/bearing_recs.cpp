@@ -479,7 +479,7 @@ void begin_delete_locked(bool resumed) {
                         pend = Pending{};
                         persist_locked();
                         del_state = "error";
-                        del_err = "it could not be deleted: " + why;
+                        del_err = why;
                     } else if (e == bhist::SpanEnd::failed) {
                         if (rp) {
                             rp->part = true;
@@ -488,7 +488,7 @@ void begin_delete_locked(bool resumed) {
                         pend = Pending{};
                         persist_locked();
                         del_state = "error";
-                        del_err = "it is partly deleted: " + why;
+                        del_err = "partly deleted: " + why;
                     } else {
                         pend.resume = true;   // (stopping: the next start goes on)
                     }
@@ -537,7 +537,7 @@ std::string begin_now_locked(size_t i) {
     // that could not be written either; a full disk is when going on with it matters most)
     if (!persist_locked() && !r.part) {
         pend = Pending{};
-        r.del_why = std::string("the recordings' file (") + FILE_NAME + ") could not be written (the disk is full?) - nothing was deleted";
+        r.del_why = std::string("the recordings' file (") + FILE_NAME + ") could not be written (disk full?) - nothing was deleted";
         changed_locked();
         return r.del_why;
     }
@@ -935,7 +935,7 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
     // 2. the free space for the audio first (the bearings' export checks its own)
     {
         const int64_t fr = free_bytes(dir), need = static_cast<int64_t>(audio_total) + FREE_RESERVE;
-        if (fr < need) return fail("not enough free disk space: " + mb_text(need - fr) + " missing (" + mb_text(static_cast<int64_t>(audio_total)) + " of audio and the reserve of " + mb_text(FREE_RESERVE) + ")", false);
+        if (fr < need) return fail("not enough disk space: free " + mb_text(need - fr) + " more", false);
     }
     // 3. the bearings: the DoA log of the span (the export's own job; every row - no replay's cap)
     int64_t rows = 0;
@@ -979,7 +979,7 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
     if (ec) return fail("the bearings' file is gone", false);
     {
         const int64_t fr = free_bytes(dir), need = static_cast<int64_t>(audio_total) + bsz + FREE_RESERVE;
-        if (fr < need) return fail("not enough free disk space: " + mb_text(need - fr) + " missing", false);
+        if (fr < need) return fail("not enough disk space: free " + mb_text(need - fr) + " more", false);
     }
     // the decimators of the span, from the bearings (the DoA log's decimator / frequency)
     std::vector<std::pair<int, int64_t>> decs;
@@ -1061,13 +1061,13 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
             }
             R r;
             if (!asked || !h->take(&r, 600000)) return fail(sv_cancel.load() ? "" : "the audio store did not answer", sv_cancel.load());
-            if (!r.ok) return fail("the audio changed while it was being saved (the size limit deleted some of it?) - save it again", false);
+            if (!r.ok) return fail("the audio changed while saving - save it again", false);
             if (r.piece.empty()) break;
             if (!z.data(r.piece.data(), r.piece.size())) return fail("writing " + file + " failed (disk full?)", false);
             got += r.piece.size();
             progress(r.piece.size());
         }
-        if (got != p.total) return fail("the audio changed while it was being saved - save it again", false);
+        if (got != p.total) return fail("the audio changed while saving - save it again", false);
         if (!z.end()) return fail("writing " + file + " failed (disk full?)", false);
         p.s.reset();
         kept.push_back(std::move(p));
@@ -1517,7 +1517,7 @@ std::string cmd_delete(const std::string& arg) {
         if (!ensure_locked()) return "the bearing history is not open yet";
         const long i = find_locked(id);
         if (i < 0) return "no such recording";
-        if (static_cast<size_t>(i) + 1 == recs.size()) return "the present recording cannot be deleted - start a new recording first";
+        if (static_cast<size_t>(i) + 1 == recs.size()) return "the current recording cannot be deleted - start a new recording first";
         const size_t k = static_cast<size_t>(i);
         Rec& r = recs[k];
         r.del_why.clear();
@@ -1538,7 +1538,7 @@ std::string cmd_delete(const std::string& arg) {
                     r.delw = now_ms();
                     if (!persist_locked()) {
                         r.delw = 0;
-                        return std::string("the recordings' file (") + FILE_NAME + ") could not be written (the disk is full?) - nothing was deleted";
+                        return std::string("the recordings' file (") + FILE_NAME + ") could not be written (disk full?) - nothing was deleted";
                     }
                 }
                 changed_locked();
@@ -1596,7 +1596,7 @@ std::string cmd_save(const std::string& arg) {
         name = recs[static_cast<size_t>(i)].name;
         if (recs[static_cast<size_t>(i)].part) partial = recs[static_cast<size_t>(i)].part_why.empty() ? "its delete stopped part way" : recs[static_cast<size_t>(i)].part_why;
         const std::string dir = doa_recordings_dir();
-        if (free_bytes(dir) < FREE_RESERVE) return "not enough free disk space: " + mb_text(FREE_RESERVE - free_bytes(dir)) + " missing for the reserve alone";
+        if (free_bytes(dir) < FREE_RESERVE) return "not enough disk space: free " + mb_text(FREE_RESERVE - free_bytes(dir)) + " more";
         // its file: recording_<id>_<its start UTC>.zip (the export's name rules; never a name from the page)
         int64_t st = a > 0 ? a : std::max<int64_t>(bhist::oldest_s() * 1000, 0);
         if (a == 0 && st < REAL_FROM_MS) st = std::max(st, real_start_ms());   // (round 4, V7: past rows stamped before the clock was set)

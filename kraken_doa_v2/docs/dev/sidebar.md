@@ -243,6 +243,35 @@ page got the same treatment on 2026-11-16.
   option that is on / off is a button lit while on (its name only -
   `digOnOffText` adds ": state" for anything that isn't On / Off).
 
+### Text length (2026-12-18)
+
+The user: "way too wordy ... short and succinct" (the Bearings window, the
+Recording popover and the Recordings dialog were rewritten to this):
+
+1. **Tooltip**: one sentence, what the control does or what the value is;
+   aim <= 60 characters, never over 90; a key may follow: "Play (Space)".
+2. **`?` tip**: what a user needs to use the thing; at most three short
+   sentences, aim <= 200 characters, never over 280.
+3. **Note, caption, status line**: a few words, the number first; exact
+   numbers and units stay.
+4. **Message after an action**: one short sentence, <= 80 characters.
+5. **Confirm**: the title names the action ("Delete recording?"), the text at
+   most two short lines (what happens, what stays or is lost), the verb on
+   the button. A fact that prevents data loss is shortened, never dropped.
+6. **Refusal / fault** (the receiver's too): what is wrong and what to do,
+   one sentence, <= 100 characters.
+7. **Out**: how it works inside, why, history, internal names, lists of edge
+   cases, asides in brackets, doubled statements - they belong in `docs/dev/`.
+8. **Kept**: the established names (LIVE, Recordings, New recording,
+   decimator / D0, timeline, playhead), the limits needed to type a value
+   ("20 - 100000 MB"), units, keys. One word for one thing; sentence case; no
+   full stop after a one-sentence tooltip or a fragment.
+9. **Text the code reads stays**: a string a regex, `===` or `startsWith`
+   tests keeps its words, in the page and in the receiver's errs (the
+   archive errs' ends `: the rotation waits` that `bhArchWait` reads, the
+   navigation line's `/^The receiver (did not answer|could not give)/`,
+   'End of this recording', 'Back to live', the 'Mark (M): ' prefix).
+
 ### How help is shown (2026-11-18)
 
 The user asked to make help reachable on touch: much of the explanation
