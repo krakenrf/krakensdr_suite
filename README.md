@@ -640,6 +640,8 @@ Direction finding needs Coherent mode.
     with the playhead (the speaker beside the speed turns it on / off, the
     next button skips silence). **Mark** (or M) adds the transmission you
     just heard to the ranges - select by ear; pressed again it takes it out.
+    **Audio quality** (Recording settings, the gear) trades sound for disk
+    space; it applies to audio recorded from then on.
   - **A file**: **…** → **Open a recording file…** lists this receiver's
     exports and archived days, or opens a file from your computer - a drive
     logged by the KrakenSDR Android app (CSV or SQLite) or a DoA Recording
