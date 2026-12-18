@@ -547,8 +547,9 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 /* a decoder that lays its options out (kp::Option group / advanced / when; digVfoRowHtml): a
    group = its name and one strip of chips (its on / off options, pressed = on), the Settings
    button after the plugin's controls, the host's controls (Logging ...) on a line of their own;
-   a live state (opt_state) dims a control or puts a badge after its label */
-.dig-laid > .dig-host {flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}
+   a live state (opt_state) dims a control or puts a badge after its label. The groups and
+   Settings start a line of their own too: counts that come and go never move them between lines */
+.dig-laid > .dig-host,.dig-laid > .dig-grps {flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}
 .dig-grp {display:flex;align-items:center;gap:5px;white-space:nowrap}
 .dig-chips {display:flex}
 .btn.sm.dig-chip {position:relative;padding:2px 7px;margin-left:-1px;border-radius:0}
@@ -21232,7 +21233,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const vals = o.plugin || {};
     // laid out: groups, advanced options in Settings, `when`
     const laid = digOptsLaid(p);
-    let opts = '', adv = false;
+    let opts = '', grps = '', adv = false;
     const groups = new Set();
     if (p && p.options) for (const op of p.options) {
       // an option without a control of its own (kp::Option::hidden - dab's Programme: a click
@@ -21242,8 +21243,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (op.hidden || op.secret) continue;
       if (laid && op.advanced) { adv = true; continue; }
       if (laid && op.group) {
-        // the group's unit where its first option is
-        if (!groups.has(op.group)) { groups.add(op.group); opts += digOptGroupHtml(id, p, op.group, vals, st); }
+        // the group's unit (in the order of the groups' first options), on the groups' line
+        if (!groups.has(op.group)) { groups.add(op.group); grps += digOptGroupHtml(id, p, op.group, vals, st); }
         continue;
       }
       if (laid && !digOptWhen(p, op, vals)) continue;
@@ -21251,7 +21252,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (os && os.state === 'hidden') continue;
       opts += digOptCtlHtml(id, p, op, digOptVal(p, op, vals), st, os);
     }
-    if (adv) opts += digOptsBtnHtml(id, p, vals);
+    if (adv) grps += digOptsBtnHtml(id, p, vals);
+    // (laid out: the groups and Settings on a line of their own, after the ungrouped controls)
+    if (grps) opts += `<div class="dig-grps">${grps}</div>`;
     const needK = digMinRateK(mode, id);
     const haveK = d ? decBwHz(d) / 1000 : 0;
     let warn = '';
@@ -21515,6 +21518,80 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // A decoder mode's tab: a settings row per VFO running it, the incident
   // row (messages plugins), merged tables, per-VFO status + facts, and the
   // merged (filterable) event log
+  // --- The rows while something in them has the focus or a list of them is open: brought to the new
+  // HTML in place (digMorph) instead of rebuilt, so every broadcast shows at once - a chip's state,
+  // badge and tip, a control that `when` or a live "hidden" adds or takes away, the counts - while
+  // the focused list or text field itself (its open popup, a pick not yet echoed, typed text and
+  // caret) and an open two-line list are left alone. Elements are matched by kind and option key
+  // (digMorphId), so the focused one is never replaced because something appeared before it.
+  // Returns whether such an element was left out (then the rows are morphed again at the next
+  // render, and rebuilt once the focus has gone).
+  function digMorphId(n) {
+    if (n.nodeType !== 1) return n.nodeType === 3 ? '#t' : '#' + n.nodeType;
+    const k = n.getAttribute('data-key') || (n.tagName === 'LABEL' && (n.querySelector('[data-key]') || {}).dataset?.key) || '';
+    const c = n.tagName === 'LABEL' ? '' : ([...n.classList].find(x => x !== 'primary' && x !== 'dig-inact') || '');
+    return n.tagName + '|' + k + '|' + n.id + '|' + (n.getAttribute('data-vfo') || '') + '|' + c;
+  }
+  // an element of the page's own making in the rows (a two-line list's button): kept as it is
+  function digMorphOwn(n) { return n.nodeType === 1 && n.classList.contains('dd-btn'); }
+  function digMorphHold(n) {
+    const ae = document.activeElement;
+    return n === ae && /^(INPUT|SELECT|TEXTAREA)$/.test(n.tagName) || (ddOpenSel && n === ddOpenSel) || (n.nodeType === 1 && !!n.__dd);
+  }
+  function digMorphAttrs(o, n) {
+    // the page tip's own attributes (tipAdopt: title moved to data-tip, aria-*) stay; a changed title is set again
+    const adopted = o.hasAttribute('data-tip') && !o.hasAttribute('title');
+    for (const a of [...o.attributes]) {
+      if (n.hasAttribute(a.name)) continue;
+      if (a.name === 'data-tip' || a.name === 'data-tip-al' || a.name === 'aria-description' ||
+          (a.name === 'aria-label' && o.hasAttribute('data-tip-al'))) continue;
+      if (a.name === 'title' && n.hasAttribute('title')) continue;
+      o.removeAttribute(a.name);
+    }
+    for (const a of [...n.attributes]) {
+      if (a.name === 'title' && adopted) {
+        if (o.getAttribute('data-tip') !== a.value) { o.removeAttribute('data-tip'); o.setAttribute('title', a.value); }
+        continue;
+      }
+      if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+    }
+    if (!n.hasAttribute('title') && adopted) o.removeAttribute('data-tip');
+  }
+  function digMorph(op, np) {
+    let held = false;
+    const ae = document.activeElement;
+    const keep = x => digMorphOwn(x) || (x.nodeType === 1 && (x.contains(ae) && /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName) || (ddOpenSel && x.contains(ddOpenSel))));
+    let o = op.firstChild;
+    for (const n of [...np.childNodes]) {
+      while (o && digMorphOwn(o)) o = o.nextSibling;
+      const id = digMorphId(n);
+      let m = o;
+      while (m && (digMorphOwn(m) || digMorphId(m) !== id)) m = m.nextSibling;
+      // (what lies before the match goes - unless it holds the focus: then the new node goes in before it)
+      let blocked = false;
+      for (let x = o; m && x && x !== m; x = x.nextSibling) if (keep(x) && !digMorphOwn(x)) { blocked = true; break; }
+      if (!m || blocked) { op.insertBefore(n.cloneNode(true), o); continue; }
+      while (o !== m) { const nx = o.nextSibling; if (!digMorphOwn(o)) o.remove(); o = nx; }
+      o = m.nextSibling;
+      if (m.nodeType !== 1) { if (m.nodeValue !== n.nodeValue) m.nodeValue = n.nodeValue; continue; }
+      if (digMorphHold(m)) { held = true; continue; }
+      digMorphAttrs(m, n);
+      held = digMorph(m, n) || held;
+      // a field's shown value is a property, not the attribute
+      if (m.tagName === 'SELECT') { const s = [...n.options].find(x => x.hasAttribute('selected')) || n.options[0]; if (s && m.value !== s.value) m.value = s.value; }
+      else if (m.tagName === 'INPUT') {
+        if (m.type === 'checkbox' || m.type === 'radio') m.checked = n.hasAttribute('checked');
+        else if (m.value !== (n.getAttribute('value') ?? '')) m.value = n.getAttribute('value') ?? '';
+      }
+    }
+    while (o) {
+      const nx = o.nextSibling;
+      if (keep(o)) held = held || !digMorphOwn(o); else o.remove();
+      o = nx;
+    }
+    return held;
+  }
+
   function infoRenderDecoder(force) {
     if (!infoOpen('dec')) { digOptsPopClose(false); videoUpdateSub(); return; }
     const tab = infoTab.slice(4);
@@ -21559,43 +21636,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const top = idle + ids.map((id, i) => digVfoRowHtml(id, tab, i ? '' : about)).join('') + digLogWarnHtml(ids) +
       (plugin && plugin.messages ? digIncidentsRow(tab) : '');
     const topEl = $id('info-dec-top');
-    // only an input / list being edited (or an open two-line list) holds the
-    // rebuild back: a clicked button keeps the focus, and an on / off option
-    // button showed its new state only after a click elsewhere. The focused
-    // button gets the focus back (the same one by position)
-    const ae = document.activeElement, inTop = ae && topEl.contains(ae);
-    // (a clicked link - the incidents' OpenStreetMap attribution - keeps the focus too).
-    // An open two-line list (ddEnhance; none in the rows since their Mode list went, 2026-12-16)
-    // holds it wherever the focus is (its filter is in body)
-    const editing = (ddOpenSel && topEl.contains(ddOpenSel)) || (inTop && ae.tagName !== 'BUTTON' && ae.tagName !== 'A');
-    // ... except a list of the rows that was changed (its popup is closed: a change comes with
-    // the pick) once the receiver's state shows the value picked: the rows are redrawn - a
-    // control shown by that value (an option's `when`) appears at once - and the list keeps the
-    // focus. [row, key] of that list, null = none
-    let selBack = null;
-    if (editing && inTop && ae.tagName === 'SELECT' && ae.dataset.key && !(ddOpenSel && topEl.contains(ddOpenSel))) {
-      const def = [...ae.options].find(x => x.defaultSelected);
-      if (def && ae.value !== def.value) {
-        const ri = [...topEl.querySelectorAll('.dig-vfo-row')].findIndex(r => r.contains(ae));
+    // rebuilt when something changed; while the focus is in the rows (a clicked chip or link
+    // keeps it, a list after a pick, a text field being typed in) or a two-line list of theirs
+    // is open (ddEnhance; its filter is in body), brought to the new state in place instead
+    // (digMorph): what is live follows every broadcast and the focused control is left alone
+    const ae = document.activeElement, inTop = ae && ae !== document.body && topEl.contains(ae);
+    if (force || topEl.dataset.html !== top) {
+      if (inTop || (ddOpenSel && topEl.contains(ddOpenSel))) {
         const t = document.createElement('template');
         t.innerHTML = top;
-        const nr = t.content.querySelectorAll('.dig-vfo-row')[ri];
-        const ns = nr && [...nr.querySelectorAll('select[data-key]')].find(x => x.dataset.key === ae.dataset.key);
-        if (ns && ns.value === ae.value) selBack = [ri, ae.dataset.key];
+        // (a control left out: morphed again at the next render, rebuilt once the focus is gone)
+        topEl.dataset.html = digMorph(topEl, t.content) ? '' : top;
+      } else {
+        topEl.dataset.html = top;
+        topEl.innerHTML = top;
       }
-    }
-    if (force || (topEl.dataset.html !== top && (!editing || selBack))) {
-      const btns = inTop ? [...topEl.querySelectorAll('button')] : [];
-      const bi = btns.indexOf(ae);
-      topEl.dataset.html = top;
-      topEl.innerHTML = top;
-      if (bi >= 0) {
-        const nb = topEl.querySelectorAll('button')[bi];
-        if (nb) nb.focus({preventScroll: true});
-      }
-      const nr = selBack && topEl.querySelectorAll('.dig-vfo-row')[selBack[0]];
-      const ns = nr && [...nr.querySelectorAll('select[data-key]')].find(x => x.dataset.key === selBack[1]);
-      if (ns) ns.focus({preventScroll: true});
     }
     digOptsPopSync();   // (closes the Settings panel when its button went)
     digSecretsRender(tab);
