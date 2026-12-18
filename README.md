@@ -675,7 +675,10 @@ map - and the tools: Viewshed and Range (a panel of their own) and Replay
   `<region>-shortbread-1.0.mbtiles` (Berlin 49 MB, California 850 MB). A
   large file is quicker copied straight into the receiver's `offline_maps`
   folder, which works for every MBTiles file. Saved maps show up in Layers →
-  Base map. All of it
+  Base map. A badge beside the Layers button says where the map in view
+  comes from: **Offline map** (this receiver - it works without internet),
+  **Online map** (the internet), **Online + saved** (partly a saved area)
+  or **No internet**. All of it
   lives in that folder on the receiver, one file per map, so the maps
   travel with the receiver and can be copied to another one.
 
