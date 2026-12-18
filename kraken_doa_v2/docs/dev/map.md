@@ -191,6 +191,14 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
   badge says where the base map in view comes from - "Offline map",
   "Online map", "Online + saved" or "No internet" (`mapSrcBadge`; rules in
   `offline-maps.md` section 6).
+- **Saved maps used by themselves** (A1, 2026-12-18): with an online
+  street map chosen (Street / Dark), a saved vector OpenStreetMap map
+  that holds the whole view is drawn in its place without asking the
+  internet; when the chosen source does not answer (any layer), the best
+  saved map of the view replaces the grid. The chosen layer stays chosen
+  (`mapLayer`); what is drawn is `mapDrawnL`. Switch: Layers → Base map
+  → Use saved maps (on by default). Rules, readers, tests:
+  `offline-maps.md` section 6.
 - **Phone**: the button 32 px tall, the popover `min(320px, 100vw - 16px)`
   wide (inside the map pane), rows 42 px, 20 px radios, the switches at
   their touch size.

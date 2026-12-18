@@ -295,7 +295,11 @@ top-left column (the Viewshed panel's pattern: fold, close cross). It holds:
    source's sentence, the quote from its terms, then what works instead
    (the sources that allow it, a Custom source, an MBTiles file, Download
    a map) (fix P1, the user: the refusal sentence and its `?` go). A saved
-   map shown keeps "The map shown is a saved one." with its `?`.
+   map shown keeps "The map shown is a saved one." with its `?` - a saved
+  map the user picked in Layers; a saved map the page draws by itself
+  (below, *Saved maps used by themselves*) does not change this box: it
+  stays on the CHOSEN online layer (its save form, or the Map source…
+  button for a source that does not allow saving).
 2. **Progress** of the area this page is saving: "1,234 of 5,000 tiles",
    Pause / Resume, Cancel (stops; the area stays as it is and can be resumed
    or deleted). The page must stay open: say so where it is seen. The
@@ -424,7 +428,11 @@ to the top bar's Connected badge would read as "the receiver is offline".
   tiles the set lacks do not change that; tip: its name, its data date if
   it has one, "works without internet"), or an online layer whose view
   lies wholly in its managed set's areas, so that no tile of the view was
-  asked from the source.
+  asked from the source. A saved map the page draws by itself (below) adds
+  why to the tip: "shown by itself: it covers this view, in place of
+  <provider · layer> (Layers → Base map → Use saved maps)", or "shown by
+  itself: <provider> does not answer (no internet connection?)" (no switch
+  named there: the switch does not govern that case).
 - **Online map** (`globe`): the view's tiles come from the source and none
   from the receiver (tip: provider and layer).
 - **Online + saved** (`globe`): both; the tip says how many of the view's
@@ -449,7 +457,10 @@ to the top bar's Connected badge would read as "the receiver is offline".
   would be wrong.
 - Damping: a frame with any tile still to come changes nothing; a state is
   kept only for the layer (provider and layer key) it was found on -
-  another layer shows no badge until its tiles settle. No timer, no
+  another layer shows no badge until its tiles settle. The layer CHOSEN:
+  a saved map drawn by itself in its place shows "Offline map" at once,
+  and on the way back "Offline map" stays until the online tiles have
+  settled - one change, never a blank badge in between. No timer, no
   request of its own; called from `mapRenderStatus` (every frame); the DOM
   is written only when the label, the icon or the tip changes.
 - No badge while the receiver's list is awaited (`mapListWait`, H2's wait,
@@ -465,7 +476,9 @@ to the top bar's Connected badge would read as "the receiver is offline".
   the notice says the saved areas are shown) - the badge shows nothing
   then and "Offline map" after. Waiting for the list before every online
   layer would cost each page load 0.4 - 0.7 s of map (5 s with an older
-  receiver).
+  receiver). Since A1 a page whose last view was drawn from a saved map
+  by itself waits (the load mark, below); only a browser's first view, or
+  one after a view drawn online, still asks.
 - Tests (scratch, on 28d8fefd): `t12_src` (the Custom source on the local
   tile server as the online source, a managed set saved from it; the
   badge sampled every 100 ms and at every change): Online map (16
@@ -484,6 +497,165 @@ to the top bar's Connected badge would read as "the receiver is offline".
   opened-in-the-area stages fail - "Online map" while the receiver's
   tiles come; the 100 ms pan alone does not show it on this machine), the
   DOM written every frame (66 mutations).
+
+**Saved maps used by themselves** (A1, 2026-12-18; `mapAutoDecide`,
+`mapDrawnL`, the "🗺 SAVED MAPS USED BY THEMSELVES" block). The user: a
+downloaded vector map and the default online Street layer - "If an
+offline map is available for the region we're viewing, it should
+automatically use that offline map." The base map chosen in Layers
+(`mapState.layer`, `mapLayer()` / `mapLayerKey()`) stays the user's and
+is never changed by this; what is DRAWN (`mapDrawnL()`) can be a saved
+map instead, decided at every frame from the view as it is:
+- (a) as before: an online layer's own managed set, tile by tile
+  (`mapDrawTile`), whatever the switch.
+- (b) the chosen layer is a street-type online layer - key `street` or
+  `dark`, any provider but Custom - "Use saved maps" is on, and a saved
+  vector OpenStreetMap set (schema shortbread) holds EVERY tile the view
+  needs at the vector map's zoom: that set is drawn, no tile of the
+  source is asked. The vector map's tile zoom is `floor(z - 1)` (MapLibre's
+  camera is the page's zoom - 1, 512 px tiles); past the set's deepest
+  level the view counts as held only when that level is the schema's full
+  detail (`VEC_FULL_Z` = 14): an area saved to detail 10 does not take a
+  zoom-13 view while the source answers. Held = inside an area's
+  rectangle (`offIn`) and, for an area made of cells, in its cells; cells
+  not yet fetched hold nothing (`vecViewCover` / `vecHolds`). More than 600
+  tiles in the view: not held.
+- (c) the chosen source does not answer (`mapAutoDn`, below) - ANY chosen
+  online layer, imagery, topo and Custom too: the layer's own set, when
+  it holds part of the view, stays as in (a); else the vector set holding
+  most of the view (past its detail too: a tile deeper than an area's
+  detail counts by its ancestor at that detail), else the raster set
+  holding most of the view's tiles - drawn in place of the grid.
+- Order: (b) the first vector set holding the whole view - managed sets
+  first (Download a map), then file sets by name (then id); (c) the
+  vector set holding most of the view's tiles, a tie by that order, then
+  the raster set holding most of the view's tiles, a tie by name. A set
+  the crash guard took out of automatic use is skipped.
+- Imagery (`satellite`, hybrid), topo / terrain / outdoors / cycle /
+  transport / landscape and Custom are not replaced while their source
+  answers: the user chose a different kind of map. A view only partly
+  held while the source answers: the online map.
+- `dark` chosen and the vector map's Style on Auto: the vector map's dark
+  style (`vecTheme`); Light / Dark picked in Style win.
+- Damping (`mapAutoVec`): the set drawn by (b) is kept while it holds
+  the view (another set first by order does not take over), and once it
+  does not, for `MAP_AUTO_LEAVE` = 400 ms more while it still holds part
+  of the view. Why: the vector map's tiles halve in size at every integer
+  zoom, so a view can need a few more of them at z 13.0 than at 13.2 or
+  12.8 - zooming out over a set saved to zoom 14 (stage `zoom`) the
+  Vaduz view was held at every step but 13.0 and from 11.8 on; without
+  the delay a zoom through 13.0 switched to the online map and back. A
+  view left wholly (nothing held) switches at once. A pan over an area's
+  edge switches once there (one switch each way, sampled every 100 ms and
+  at every change of the badge). The vector map put away is kept hidden
+  for a minute (`vecHide`), so a pan back draws at once.
+- **The switch**: Layers → Base map → **Use saved maps** (`autoSaved` in
+  `kraken_map`, per browser like the other Layers rows; on by default;
+  shown once the receiver keeps offline maps). Off: (b) is off; (a) and
+  (c) stay - a grid is never better than a saved map.
+- **The source does not answer** (`mapAutoDn`): latched when `mapSrcDown()`
+  says so (tiles failing, none loaded for 30 s). Under a saved map drawn
+  by (c) no tile of the source is asked; the probe (`mapAutoProbe`) is the
+  only request: ONE tile of the chosen layer at the view's centre (`fetch`
+  no-cors, no-store - an answer from the network, not the browser's
+  cache - no credentials), 15 s after the latch, then 30 s, 60 s ... up to
+  5 min (the tiles' own back-off pace), the doubling kept until the
+  source's tiles really load. Any answer ends the latch (the source's
+  failed tiles of the view are asked again at once, its old errors
+  forgotten - so a source still failing latches again at its first
+  failed tile); the source's own tiles loading end it too. Measured
+  (stage `sat`): the source cut, the view's 16 tiles failed and were
+  asked once more at their own 15 s back-off (32 requests), the latch
+  came 27 s after the cut (30 s without a loaded tile), the saved map
+  was drawn, then the probe alone: requests at +13, +43, +103 s (15, 30,
+  60 s apart); the source back at +50 s, the probe at +103 s got its
+  answer and the view's tiles were asked at once - Satellite again 53 s
+  after the source came back; from the latch until then 19 requests (3
+  probes and the view's 16 tiles).
+  At the view's pace instead (mutant): 3,006 requests in 50 s.
+- **Page load** (`mapAutoMark`, localStorage `kraken_map_auto` =
+  `<set id>|cover` or `|down`): kept while a saved map is drawn by
+  itself, removed when the receiver's list says the view is drawn online.
+  At load with the mark and an online layer chosen, the page draws its
+  grid (`MAP_WAIT_L`) until the list arrives (`mapListWait`, at most
+  `OFF_LIST_WAIT`), then by the rules: no request to another host before
+  the saved map is drawn. A `|down` mark latches "does not answer" at
+  load and probes at once. A vector set's cells still on their way: the
+  grid up to 3 s more instead of the source (with the mark, or while no
+  online tile has loaded yet). Without the mark: as before (the list's
+  0.4 - 0.7 s of source requests).
+- **The crash guard** covers a set the page draws by itself: strikes as
+  for a picked set (`vecMake`); at load a record with `n >=
+  VEC_GUARD_STRIKES` for the set the page is about to draw by (b) / (c)
+  trips too (`vecTrip(sid, true)`): the set goes into `kraken_vec_noauto`
+  (`{<set id>: <gen>}`), the chosen layer stays chosen and stored and is
+  drawn, and the notice names the set ("The saved map "<name>" did not
+  finish drawing the last n times ... it is no longer used by itself in
+  this browser; pick it in Layers to try it again"). The mark goes when
+  the set is picked and survives (`vecSurvived`: the guard's survival,
+  also the hidden-and-drawn path), or when its content changes (its gen
+  differs from the one kept).
+- **Layers**: the chosen row stays checked; the row of the map drawn in
+  its place is marked - its "saved" tag reads "saved · shown" (a
+  provider's own managed set has no saved: row: its own row gets a
+  "shown" tag).
+- **Who reads what.** DRAWN (`mapDrawnL()`): the tile loader and
+  `vecFrame` (`mapDrawNow`), the tile zoom (`mapLayerMax(L)`; Google's
+  dynamic limit `mapDynZ` only while its own layer is drawn), the credit
+  line (`mapAttrUpdate`; `mapAttrDyn` asks the provider only while its
+  layer is drawn), the overlays' light / dark (`light`), the badge, the
+  offline notice (no "can't be loaded" notice while a saved map is drawn
+  because the source does not answer - the badge says it), the panel's
+  "shown" marks and outline colours (`offRender`), Google's session
+  check, the Layers "shown" mark, the vector style (`vecTheme`). CHOSEN
+  (`mapLayer()` / `mapLayerKey()`): the stored layer, the Layers radio,
+  Save this view (`offRenderSave`, `offSave`), the crash guard's
+  stored-layer trip and `vec.prev`, the H2 wait (a stored `saved:` key),
+  the probe's tile, the badge's "in place of". Drive mode reads no layer
+  (the badge row is hidden there; Style Auto follows Day / Night). The
+  zoom limits are `MAP_MIN_Z` / `MAP_MAX_Z` for every layer. The map has
+  no PNG export.
+- Tests (scratch `PV/t/t13_auto.py`, on 23d15435, 37 checks; the page as
+  shipped with default settings, a fresh browser profile per stage, the
+  osm provider's own sources - `tile.openstreetmap.org` and
+  `*.arcgisonline.com` - answered by the rig with a generated PNG or
+  failed, and counted; every other request to another host failed and
+  counted; fixtures: the Vaduz vector file set, a managed copy of it
+  named after it, a managed vector area saved to detail 10, the managed
+  two-cell set): `cover` - the saved map drawn, Street stays checked and
+  stored, the badge and its tip, the credit, the Vaduz row "saved ·
+  shown", Use saved maps on, Save this view on Street (Map source…), 0
+  source requests after the list (16 before it: no mark yet); `pan` - out
+  over the edge and back in 0.1-tile steps: one switch each way, the
+  badge Offline map → Online map → Offline map with nothing between, half
+  the view on the area: online; `zoom` - out 15.4 → 10.6 and in: one
+  switch each way (at 11.6), stopped at 13.0 (not held): online, at
+  12.8: the saved map; `d10` - detail-10 area at zoom 13: online; the
+  source cut: the saved map past its detail (26 s after the cut), the
+  badge's reason, no "can't be loaded" notice; `sat` - Satellite with the
+  set covering: satellite; cut: the saved map, Satellite stays chosen;
+  the probe's pace (above); back: satellite; `switch` - off: online over
+  the area (kept), on: the saved map; `two` - the managed set before the
+  file set; `phone` - 390 px; `dark` - Mapbox Dark chosen, Style Auto: the
+  dark style; `load` - the mark kept; stored Street, the mark, the list
+  held 3 s: 0 requests to another host until the saved map is drawn
+  (4.3 s); a stale mark outside every area: nothing before the list,
+  then online, the mark gone; `crash` - three crashed loads: the third
+  makes no vector map, the notice names the set, the mark; a later load
+  stays off it; picked and survived: used by itself again; `trippick` -
+  a PICKED set trips with the internet off: Street, the tripped set not
+  drawn by itself in its place, the notice; picked and survived: back in
+  automatic use. Mutants (each caught): rule (b) for every layer kind
+  (`sat` 4 fail), no whole-view test (`pan` 2), no load mark (`load` 2:
+  16 requests), the guard not covering a set drawn by itself (`crash` 4),
+  a picked set's trip not taking it out of automatic use (`trippick` 2),
+  the probe at the view's pace (`sat`: 3,006 requests in 50 s).
+  `t10_guard` (the picked set's guard) runs with Use saved maps off and
+  the osm sources answered: with the default on and every outside
+  request failed, A1 draws a saved map by itself in place of the layer a
+  trip falls back to (its 6 checks of the trip's aftermath then differ -
+  the interplay is `trippick`); `t11_wait`'s control removes the load
+  mark an earlier part of its browser left.
 
 ## 7. Receiver: design notes and tests
 
@@ -2045,6 +2217,13 @@ one of two pages loading at once (G5) and only postponed the review's case
   last <n> times it was started ... pick the vector map again in Layers to
   retry" for a minute or until a layer is picked. A pick counts a strike
   like any start and is never refused.
+- A set the page draws BY ITSELF in place of the chosen online layer
+  (section 6, *Saved maps used by themselves*): strikes the same; the trip
+  at load does not change the stored layer - the set is taken out of
+  automatic use in this browser (`kraken_vec_noauto`, `{sid: gen}`), the
+  notice names it, the chosen layer is drawn; picked in Layers and
+  survived (`vecSurvived`), or its content changed (gen), it is used by
+  itself again. Stage `t13_auto crash`.
 - localStorage missing, throwing or full: every access is caught - no
   guard, the map works, no errors.
 
@@ -2163,7 +2342,9 @@ Chromium, software WebGL, a 16-core x86 desktop at load about 16 - 38):
   never survives, so after two of them the next load starts on the layer
   of before and says so.
 
-**Other readers of the base map.** None: nothing in the page reads the map
+**Other readers of the base map.** Which code reads the map DRAWN and which
+the layer CHOSEN (they differ when a saved map is drawn by itself): section
+6, *Saved maps used by themselves*. Nothing in the page reads the map
 canvas' pixels or tiles (the `toDataURL` / `toBlob` / `getImageData` uses are
 the station favicon, the spectrum picture and the path-loss work canvas;
 `array_calculator.html` has no map). The map's own canvas holds only the
