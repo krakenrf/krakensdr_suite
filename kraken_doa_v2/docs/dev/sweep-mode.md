@@ -477,6 +477,17 @@ back to coherent).
   running; sends `set_sweep` (the plan) and then `set_operating_mode`.
   Sweep -> independent re-sends the saved per-tuner tuning (tuners without
   one start at the coherent frequency, not at a hop).
+- Signal ID (2026-12-06; *signal-classifier.md*, *Sweep mode: looks on a held
+  round*) sends heimdall `{"command":"set_sweep_look","round":r,"packets":76}`
+  in this mode only - heimdall holds round r for one 0.5 s snapshot per
+  tuner, at most 15 % of the time - and `"packets":0` to cancel: on
+  `SIGCLASS:0`, on `SWEEP_RUN:0` (before `set_sweep run:false`) and on
+  `OPERATING_MODE:` away from sweep (before `set_operating_mode`). Nothing
+  with one round or while paused (the tuners stand), nothing to a heimdall
+  without the command (its status has no `look`). The engine adds, for it,
+  the busy map (each hop's three Gamma tests at its commit), the plan and the
+  pages' windows as read-only accessors, and measures a held hop from its
+  plan's packets only (the picture does not show which rounds were held).
 - Refused in sweep mode with a reason (`CommandRejected`): `FREQ:`,
   `TUNER_FREQ:` / `TUNER_GAIN:`, `WIDEBAND_FREQ:`, `WIDEBAND_BASE_FREQ:`,
   `SCANNER_START`, `CONTINUOUS_SCANNER_START` (needs coherent),
@@ -1807,7 +1818,10 @@ bin grid.
   spectrum's header (amber while paused), the progress in % and the time of
   the last complete sweep beside it - fixed widths (the frames come 20 a
   second); "No data yet" / "Paused" / "Waiting for the receiver" in the plot.
-- Nothing of the VFOs: a click on it sends nothing.
+- Nothing of the VFOs: a click on it sends nothing. (2026-12-06: Signal ID's
+  labels are drawn on this plot; a click on a label's box zooms the plot in
+  on its signal - still nothing is tuned and nothing sent but the view;
+  *signal-classifier.md*, Page, *Sweep mode (2026-12-06)*.)
 
 **Full resolution in the browser** (2026-11-21, round 5; the user: "we can
 actually have a much better resolution sent to the browser. Perhaps even
@@ -3415,12 +3429,19 @@ empty).
   `paneHidden`; `specOnFrame` builds main's frame with its view `seq`, then
   drops it in sweep mode as before), `CLAUDE.md` and `README.md` (both
   sides' sentences).
-- Decided: **Signal ID is parked in sweep mode** (`sigclass_service.cpp`,
+- Decided (superseded 2026-12-06: Signal ID now looks in sweep mode - heimdall
+  holds one round for a snapshot, `set_sweep_look`; *signal-classifier.md*,
+  *Sweep mode: looks on a held round*): **Signal ID is parked in sweep mode** (`sigclass_service.cpp`,
   mode index 3 - never independent's 2, although heimdall sends 0x2000 with
   0x800): no capture, no look, no tracks, "Paused" / "Sweep mode (the tuners
   hop)" in its box; the mode change clears the labels at once (main's rule)
   and leaving the mode brings it back by itself (*signal-classifier.md*,
-  Runtime, Sweep mode). **The Bands bar** is drawn over the sweep's plot
+  Runtime, Sweep mode). (Superseded 2026-12-06 for the page: with a
+  receiver that looks in sweep mode the box says Running, its labels are on
+  the sweep's plot, a click zooms in on the signal, and a note says what a
+  look costs the sweep - *signal-classifier.md*, *Sweep mode: looks on a
+  held round* and Page, *Sweep mode (2026-12-06)*; with an older receiver
+  the page is as written here.) **The Bands bar** is drawn over the sweep's plot
   (`bandStripSweep` from `swpDraw`, main's `bandStripDraw` with the sweep's
   window; `bandStripMain` skips sweep mode) - the strip sits above the plot,
   the lane stays between the plot and the waterfall. **The tuner buttons**

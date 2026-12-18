@@ -141,7 +141,13 @@ Hardware and replies
   frequency / gain stored only once the tuner took it; flag cleared only
   after the gate (`sweep_gate_l1`) and the downstream flush. Hop flushes are
   never coherence losses; tuners are finished (`rtlsdr_finish_tune`) and
-  back at the common gain before calibration or leaving the mode. Details:
+  back at the common gain before calibration or leaving the mode. The
+  guarantee does NOT promise contiguity across packets: a hop's flush and
+  gate drop samples of every channel, also of a tuner that stays, and a
+  hop shorter than a packet sends no flagged packet - a client that needs
+  contiguous samples also watches `frequency_change_counter`. A client's
+  look (`set_sweep_look`: Signal ID's 0.5 s snapshot) only lengthens ONE
+  dwell of one round, one request at a time, never saved. Details:
   `docs/dev/operating-modes.md`.
 - Don't add a USB control read of 3, 7, 11 ... bytes while streaming (it
   made the RTL2832U drop 2 samples; `RTLSDR_NO_STREAM_SLIP`).

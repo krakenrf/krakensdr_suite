@@ -1931,21 +1931,20 @@ commit 8b7c707 on the SAME (new) evaluation path and library state.
   "no data from the receiver". Calibration state (phase states, KerberosSDR
   stale) doesn't matter otherwise: one antenna's samples need no array
   calibration
-- **Sweep mode** (`operating_mode_index()` 3, *sweep-mode.md*; merged
-  2026-11-24): parked - "sweep mode (the tuners hop)": no capture, no look,
-  no tracks, nothing sent anywhere, until the mode is left. The tuners hop
-  every few ms and only the sweep engine reads the samples (the data
-  receiver's sweep branch comes after the tap, which stays first and costs
-  its one atomic load), so no 0.5 s snapshot could hold one band, and
-  nothing is demodulated for a label to tune. Entering it is a mode change
-  like any (the tracks cleared and the empty list sent at once); leaving it
-  ends the park's rest at once (`rest()` watches the mode), clears the
-  parked text (else "Paused" through the first period) and makes every
-  band's next look a first look. heimdall sends 0x2000 together with 0x800,
-  but the mode index is the receiver's own (3, never independent's 2), so
-  the tuners-in-turn branch never sees a sweep. The page's box says
-  "Paused" / "Sweep mode (the tuners hop)"; no label is drawn (the main
-  display is hidden there and the list is empty)
+- **Sweep mode** (`operating_mode_index()` 3, *sweep-mode.md*): since
+  2026-12-06 heimdall holds one round of the sweep for one snapshot per
+  tuner of it, and the labels go in the state's `sweep` key (`tracks` []) -
+  *Sweep mode: looks on a held round* (the contract) and its *The receiver
+  (sweep mode)*. Its CPU budget is its own (15 %, no floor per snapshot, its
+  own debt; one clock with the other modes, whose 4 % rule above is
+  unchanged - *The pace and the confirming look*). Superseded (2026-12-06): the park "sweep mode (the tuners
+  hop)" of 2026-11-24 (no capture, no look, no tracks until the mode was
+  left). What still holds: entering and leaving the mode is a mode change
+  like any (the tracks cleared and the empty list sent at once; leaving
+  clears the parked text and makes every band's next look a first look);
+  heimdall sends 0x2000 together with 0x800, but the mode index is the
+  receiver's own (3, never independent's 2), so the tuners-in-turn branch
+  never sees a sweep
 - **Tuners in turn** (wideband scan, independent mode, generic RTL-SDRs;
   2026-11-24, the user's report "in wideband and independent mode the
   classifier ... is not classifying on some signals ... those work in
@@ -2196,7 +2195,8 @@ commit 8b7c707 on the SAME (new) evaluation path and library state.
   "on spectrum" button. We will always display on the spectrum"): with
   Signal ID on, the labels are drawn on every spectrum - the main display
   (zoomed views and the wideband-scan stitch included) and each
-  independent pane. The box's "On spectrum" switch (`sig-spec`,
+  independent pane - and, since 2026-12-06, the sweep's plot (*Sweep mode
+  (2026-12-06)*, below). The box's "On spectrum" switch (`sig-spec`,
   `sigSetSpec`, `sigUi.spec`) is gone; a `spec` key an older page stored in
   `kraken_sigclass` is ignored (the rest of the object - Confidence - still
   read) and dropped at the next save
@@ -2225,7 +2225,9 @@ commit 8b7c707 on the SAME (new) evaluation path and library state.
   track carries one - above 1 = never sure -, else the model's `min_confidence`; 0.7
   from a model without one) with a trailing "?", and the unknown families. A track not seen for 5 s (`age`) fades to 45 % by 40 s. Names over 18
   characters cut. Not drawn on the main spectrum in independent mode (each
-  pane shows the tracks inside its own span); the waterfall gets nothing
+  pane shows the tracks inside its own span) or in sweep mode (hidden there;
+  `sigDrawSpectrum` returns - the sweep's plot has that mode's labels,
+  below); the waterfall gets nothing
 - **Hover** (`sigMarkerHover`, after the AI badges' and the tags' in
   `handleMove`; panes in `paneMove`): the canvas `title` = `sigTip`: name, p,
   family, "Or:" the next two with their p, MHz, bandwidth, SNR, bursts, last
@@ -2264,10 +2266,221 @@ commit 8b7c707 on the SAME (new) evaluation path and library state.
   both per browser), the list
   (`#sig-list`: name, MHz to the kHz, p - sorted by frequency, the same
   filter as the labels, subdued / old rows greyed; a click tunes like a
-  label; rows are patched in place keyed by track id - rebuilding them with
+  label - in sweep mode it zooms like one, below; rows are patched in place keyed by track id - rebuilding them with
   `innerHTML` on every state lost a click whose press and release
   straddled a message), the count in the header, a `?` tip
 - New icon `tag` (*icons.md*)
+
+### Sweep mode (2026-12-06)
+
+The page's part of *Sweep mode: looks on a held round* (C4, P1 - P5). It
+replaces the page sentences of 2026-11-24 that said nothing is drawn in
+sweep mode.
+
+- **Which tracks** (`sigTracks()`): in sweep mode `sweep.tracks`, elsewhere
+  `tracks` - chosen by the PAGE's mode. The labels, the list and the count
+  read only that list, so one mode's tracks never show in the other, also
+  while the page's mode lags the receiver's by a message (the receiver sends
+  `tracks` [] in sweep mode, and no `sweep` key elsewhere). A message from a
+  receiver without sweep looks has no `sweep` key: sweep mode then shows no
+  label, an empty list and the receiver's park ("Paused" / "Sweep mode (the
+  tuners hop)") exactly as before. `sigDy` (each label's row) keeps the ids
+  of both lists: pruned by `tracks` alone, it would have dropped every sweep
+  label's row at each message (`tracks` is empty there) and the labels would
+  have shuffled. The list shows up to 400 rows (the receiver's cap in this
+  mode; elsewhere it sends at most 200).
+- **Where** (`sigDrawSweep`, from `swpDraw` after the trace): on the plot's
+  own canvas `#swp-spec`, not on the overlay `#swp-spec-ov` - the overlay is
+  cleared and redrawn at every pointer move (the hover line and readout), so
+  labels there would have to be laid out again 60 times a second; on the
+  plot they stay put and are laid out once per sweep draw (a frame, a zoom,
+  a pan, a resize, a state message). Inside the plot only: x from `SWP_L` to
+  the right margin, y from under the progress bar (`top` + 2) to the axis
+  (`bot`), the canvas clipped to that rectangle, so a wide track's bracket
+  ends at the plot's edges; nothing on the waterfall or the lane. The
+  "Paused" mark (top right of the plot) is passed to `sigLayout` as a box to
+  avoid. The rules are the main spectrum's (the same order, rows, look,
+  fade, `?` guesses, the Confidence setting) with one addition, the sweep's
+  only (`sigShown`'s `overlap`, `sigLayout`'s `edge`; the main spectrum and
+  the panes pass neither): a track whose band reaches into the window while
+  its centre lies outside is labelled over the middle of the visible part of
+  its bracket - zoomed into a 7.6 MHz OFDM away from its centre, the plot
+  would otherwise show the signal's raised floor with no name (the
+  main spectrum's 2.4 MHz rarely sits inside one signal; the sweep's zoom
+  goes to one bin a point). And a second: the height a label stands on is
+  the band's peak HELD per track (`sigSwpPk`): it rises at once and falls at
+  most `SIG_SWP_PK_FALL` 2 dB a second, afresh for every window (a zoom or a
+  pan) and on leaving the mode. Zoomed onto the rig's 9600 Bd FSK, a sweep
+  frame's highest point in its band changed by ~5 dB from frame to frame
+  and the label jumped over 22 px (13 px a box) - a press aimed at it
+  missed and panned; held: 8 - 11 px over 3 s, at most one or two steps of
+  5 px or more (3 dB/s: 3; 1 dB/s: 1, but 20 s to come down 20 dB). The
+  main spectrum's labels are unchanged (not measured there).
+  `sigLayout` works in MHz, the sweep's trace (`swp.tr`) in Hz, so
+  `sigDrawSweep`'s `xOf` takes MHz and maps with the trace's own `L + (f -
+  w0) / span * W`, and the peak is looked up in Hz (`sigPeak(tr.freqs,
+  tr.mags, lo x 1e6, hi x 1e6)`; its other callers pass MHz, unchanged).
+- **The hover readout** (the box with frequency and level, drawn on the
+  overlay over everything) never hides behind a label. It steps aside from
+  the label boxes where there is room (`swpReadoutAt`): right of the
+  pointer's line at the top as before, else left of it, else a row lower, and
+  so on; with no free place it sits where it always did.
+- **Hover and press**: the tooltip (`sigTip`, its last line "Click to zoom in
+  on it" in this mode - the VFO line and `sigEntry` are left out) is the
+  overlay canvas's `title` (the top element under the pointer), with the
+  hand cursor over a box only (`sigSwpHover`, mouse only; cleared on leaving
+  the plot and when a pan starts). A press on a BOX (`sigSwpHit` in the plot's
+  `pointerdown`, before the pan: so also at 1x, touch included - pointer
+  events) shows the signal and starts no pan; a press beside a label pans as
+  before; a bracket is tooltip only, as on the main spectrum. The waterfall
+  and the lane have their own elements and never see that press.
+- **The zoom** (`sigSwpShow`, from a box and from a row): the window centred
+  on `hz`, its span 8 x the track's band (the bracket's lo..hi) and at least
+  200 kHz (`SIG_SWP_SPAN_MIN`), never wider than the window shown (a click
+  never zooms out; at 1x with a band whose 8 x covers the range nothing
+  changes), up to the zoom's own limit (`swpZoomMax`) - through `swp.zoom`
+  and `swpZoomed()`, so the Zoom slider, the waterfall's rows and
+  `SWEEP_VIEW` follow as after a wheel notch. Nothing is tuned and nothing
+  is sent but the view (`SWEEP_VIEW` / `SWEEP_OVERVIEW`). Outside sweep mode
+  a row and a label tune as before.
+- **The box**: the note the user asked for, `#sig-swp-note` (an `.sb-note`
+  of its own under the state's note, `.sweep-only`, empty - and so hidden -
+  unless the page is in sweep mode and the message has `sweep` with
+  `hold_ms` > 0, whatever the switch says): "Slows the sweep: 0.5 s hold per
+  look" (`hold_ms` / 1000 to one decimal; under 100 ms in ms). `#sig-note`
+  keeps showing the park's reason. "Running" has in its tooltip "· n of H
+  steps looked at" and the busy steps still to come (`looked`, `steps`,
+  `busy`). The `?` tip: "Paused while heimdall calibrates", then a
+  paragraph on sweep mode - one round of the sweep held about half a second
+  per look, the sweep "up to 15 % slower" (`share` from the message, in the
+  span `#sig-share`; "a little" before one came), labels step by step, busy
+  parts first, a click zooms in and tunes nothing. A mode change renders the
+  box again (`applyOpModeUI` calls `sigRender` / `sigRedraw`).
+- **The picture** (PNG, `snapWhat`): the labels are on `#swp-spec`, one of
+  the sweep picture's layers - in the picture as the main spectrum's are
+  (theirs are on `#fo`, a layer of the main picture).
+- **Tests** (2026-12-06, job scratch 18dfafea `wP/`; headless Chromium over
+  DevTools, real mouse / wheel / touch events; a TEST receiver of this tree
+  on 283xx, `ksidC1`; the real heimdall on the fake librtlsdr of the job's
+  rig, `scene_basic`, sweeping 430 - 440 MHz with 5 tuners at 146 Hz bins).
+  Until the receiver's looks were merged the state was injected on the
+  real page in real sweep mode: the page's `sigOnState` wrapped, the
+  receiver's own `sigclass` messages (every few seconds) kept aside while
+  an injected state is set, the injected state applied again at each of
+  them. 15 tracks on the scene's 12 signals plus stress tracks (a 9 MHz
+  track across the window, tracks 500 Hz inside each end, guesses, an
+  unknown kind, ages 20 and 60 s). Every suite was shown to fail by in-page
+  mutants (each one listed failed it):
+  - `t_sweep` (G1 / G3) 57 / 57 desktop 1600 x 900 at device pixel ratio 1
+    and 2 (58 / 58 with the picture check added), 51 / 51 phone 412 x 860
+    (touch) at ratio 1, 52 / 52 at 2: every label's x within 1 px of
+    the trace's pixel for `hz` (measured 0.000; a track whose centre is
+    outside the window: the middle of its visible bracket), every box above its peak by
+    the main spectrum's rule (a peak at the top: the top row, downward), every
+    box and bracket inside the plot, the 9 MHz track's bracket exactly
+    `SWP_L` .. the right margin, the pixels outside the plot, the lane and
+    the waterfall identical with the labels on and off - at 1x, after 5
+    wheel notches, after a pan, after a resize, at 1x again. Hover: the
+    tooltip ending "Click to zoom in on it" and the hand over a box, a
+    bracket tooltip only, nothing beside; the readout never on a label's
+    box. A press on a box: no pan, the window 200 kHz centred on the signal
+    (13 kHz x 8 < 200 kHz), the Zoom slider following, only `SWEEP_VIEW`
+    sent; zoomed in further by the wheel, a press again: no zoom out, no
+    pan; a drag beside a label pans; a row click zooms (the drawer opened on
+    the phone); the wheel, the Bands strip and the lane as before; the PNG
+    picture (`snapRender`) differs with the labels on and off (3424 pixels
+    of the plot on the desktop). Mutants
+    (all caught): x 3 px off, the peak looked up in MHz, no clip, the press
+    ignored, the press also starting a pan, the press also tuning
+    (`SET_DECIMATOR_*` sent), zooming out, the readout ignoring the labels.
+  - `t_box` (G2 / G4) 55 / 55: all 12 mode changes (coherent, wideband scan,
+    independent, sweep, each way), the state message before and after the
+    mode message: in sweep mode only `sweep.tracks` on the plot, the list
+    and the count, elsewhere only `tracks`; an older receiver's message in
+    sweep mode (no `sweep`): Paused / "Sweep mode (the tuners hop)", no
+    note, no label, an empty list; `tracks` sent in sweep mode never drawn
+    there. The note: "0.5 s" for 519 ms, "40 ms", "1.3 s", none for 0 and in
+    the other three modes, shown with the switch off when the key comes;
+    Running's tooltip with the steps; the `?` tip; the three parks; the
+    note's own line only (the next row down by the note and its 5 px
+    margin, the box's and the sidebar's width unchanged); the Running tip in
+    the page's tooltip by hover and in help mode. Mutants caught: the
+    accessor by `sweep` instead of the mode (33 / 55 and 37 / 55 in two
+    runs), the note without the mode check (47 / 55, 52 / 55), the old `sigDy` prune (by `tracks` alone: 0 of 60
+    rows kept after a message).
+  - `t_coh` (G3, outside sweep mode): coherent mode at 433 MHz, three labels
+    and two rows clicked on this page and on the integration branch's start:
+    the commands sent identical (`SET_DECIMATOR_DEMOD` / `_BW_HZ` /
+    `_FREQ`, `FREQ:433.920` for the ISM label), the VFO reset before each.
+  - `t_old` (G5): the receiver of this tree's C++ (= main's, no sweep looks)
+    with its own messages: sweep mode "Paused" / "Sweep mode (the tuners
+    hop)", no note, no label, no row, on this page and the old one; coherent
+    labels before and after (3 / 3 on both pages). A mutant showing the note
+    without the message's key fails it.
+  - `t_cost` (G6), ms per `swpDraw` (median of 7 x 40 draws; load 6 - 8 on
+    the shared 16-core machine; two runs each): 0 tracks 0.11 / 0.10 ms at
+    1x, 0.13 / 0.11 zoomed 20x (the old page: 0.09 / 0.10 and 0.10 / 0.12);
+    50 tracks (45 labels) 0.36 / 0.35 ms at 1x, 0.11 / 0.12 zoomed; 400
+    tracks (104 - 109 labels placed) 3.1 / 3.2 ms at 1x, 0.20 / 0.20 zoomed
+    (20 labels) - the 1x cost is `sigLayout`'s overlap search over 400
+    candidates; a draw happens at most once a screen refresh.
+  - `t_soak` (G6) 6 / 6: 10 minutes of real sweeping, a state message every
+    second (150 tracks, a third of them new ids each time), the pointer
+    moving over the plot, a wheel notch now and then: `sigDy` 150 - 379
+    entries (the prune at 2 x 150 + 50), 150 rows, 49 - 62 labels, the
+    listeners on the plot constant, the heap's median 5.2 MB in the first
+    half and 5.3 MB in the second, no console error. Without the prune
+    (mutant) `sigDy` reached 6567 in 3 minutes and the suite failed.
+  - On the receiver's REAL messages (G8, after the merge of heimdall's
+    `set_sweep_look` and the receiver's looks; nothing injected unless
+    said): `t_real` 78 / 78 - the note from the real `hold_ms` (519 ms:
+    "0.5 s"), none while paused (`hold_ms` 0) and back on Run; 12 mode
+    changes sampled every 0.25 s for 3 s each: only the mode's own tracks
+    drawn and listed, the list by frequency, the count right (the last
+    message before the receiver's first sweep one still carries the
+    coherent `tracks`: ignored); a range change: no label outside the
+    window. The rig's 7.61 MHz OFDM swept at 452 - 464 MHz: ONE track
+    ("LTE", lo / hi 454.21 - 461.80 MHz), its label on 458.0 MHz and its
+    bracket exactly over 454.21 - 461.80 at 1x; zoomed to a 1 MHz window on
+    its centre (both edges outside), inside it away from the centre (454.41
+    - 455.41, the centre outside too) and on its low edge (453.71 - 454.71):
+    the label over the middle of the visible bracket, the bracket clipped to
+    the plot, nothing outside it; a press on that label centres the window on
+    458 MHz without zooming out. Zoomed 40x onto the FSK at 433.92 MHz (the
+    message held, only the trace moving), its label over the last 3 s of 9:
+    0 steps of 5 px or more, the largest 4 px. Mutants: without the edge
+    rule the two off-centre zooms fail (75 / 77); without the hold the
+    label makes 26 steps of 5 px or more, the largest 18 px (77 / 78).
+    `t_sweep` with the receiver's tracks (`REALSIG=1`, its latest message
+    held during the geometry and press checks - ids and brackets change
+    between looks): 57 / 57 desktop ratio 1 and 2, 52 / 52 phone ratio 1
+    and 2 (before the hold, a press zoomed in at ratio 2 landed beside the
+    jumping box and panned). `t_session` 13 / 13,
+    one continuous first-user session by real clicks: coherent, Signal ID
+    on, sweep mode chosen in the top bar, the note at 0.1 - 0.2 s, the first
+    label 0.5 s after entering, every step looked at by 3.7 s (5 - 7
+    labels), a label click zooms (200 kHz, or 750 kHz when the zoom's limit
+    at the resolution then set comes first; only `SWEEP_VIEW` sent), a pan, a range change by the wheel on Stop's digit
+    (labels back at once), pause (labels stay, the note goes), back to
+    coherent (labels on the main spectrum, no note), no console error - a
+    screenshot per step.
+  - What the real messages showed that the injected ones did not (sent to
+    the receiver's workers): one-hit "Carrier" tracks 110 - 120 kHz wide
+    over narrow signals (430.25, 433.0) and 2 - 4 "V.23 telemetry" tracks
+    3 - 8 kHz apart at 439.4, all published (a second label with a wide
+    bracket); ids changing between looks (~1000 in half an hour; the `sigDy`
+    prune keeps up); the first labels of a fresh session calling FM
+    signals "Carrier" for under a minute; `wide` false on the OFDM. The same
+    scene's carrier at 430.25 MHz is a 103 kHz track in sweep mode and a
+    0.1 kHz one in independent mode on hop 0's centre (`raw_sigclass_*.jsonl`
+    in the scratch: every state message with its time).
+  - `g7`: no emoji, no `.title` read, no native dialog, no `?.` / `??` in
+    the added lines (each rule shown to fail on a bad line);
+    `theme_palette.py --check` OK. The page itself no longer parses in node
+    12 (`??` elsewhere, before this change): parsed by Chromium, no console
+    error in any run.
+- Not run: a real phone (touch in Chromium's emulation only), Safari,
+  Firefox, the KrakenSDR.
 
 ### Bands: a bar naming the worldwide bands in view (2026-11-24)
 
@@ -3401,3 +3614,1355 @@ both sides changed merged cleanly), then combined.
   `~/.claude` cannot generate debug-playback signals - main's sandbox
   (`ai_sandbox.cpp`, `HOME_SECRETS`) hides that folder from the generator;
   job harnesses start their test receivers with a scratch `HOME`
+
+## Sweep mode: looks on a held round (2026-12-06)
+
+The user, 2026-12-06: "Would it be possible to make the Signal ID
+classifier work in sweep mode too?" and, on the answer (the classifier needs
+0.5 s of one band, a hop delivers 7 ms - so the sweep has to stand still on
+a round for each look): "ok add this, making a note in the classifier menu
+box that it will slow down sweep mode to a minimum hold time (only shown in
+sweep mode)". This replaces *Runtime*, **Sweep mode** (the park) and
+*sweep-mode.md*'s "Decided: Signal ID is parked in sweep mode".
+
+The idea: the sweep's own spectrum says where something is, heimdall holds
+ONE round of the sweep (every sweeping tuner on its hop of that round) for
+one snapshot, the service takes a snapshot from every tuner of the round at
+once and classifies them one after another while the sweep runs on. The
+model, the core and the labels are those of the other modes.
+
+### The contract (fixed before the parts were written)
+
+**C1. heimdall, 8092: `set_sweep_look`** (heimdall's side:
+`heimdall_v2/docs/dev/operating-modes.md`)
+
+`{"command":"set_sweep_look","round":r,"packets":P}`
+
+- Only in sweep mode (an error otherwise). `r`: whole, 0 ... rounds - 1 of
+  the plan in force. `P`: whole, 1 ... `SWEEP_LOOK_PACKETS_MAX` (the packets
+  of `SWEEP_DWELL_MAX_MS`). `"packets":0` (the round then ignored, may be
+  left out) cancels. Anything else: an error, nothing changed.
+- One request stands at a time; a new one replaces it. If the replaced or
+  cancelled one's hold was running, that dwell ends at once as an ordinary
+  one (the plan's `hop_packets` are long out).
+- What it does: ONE dwell on round r - the one running now if the sweep is
+  on r and that dwell has not ended, else the next time the sweep comes to
+  r - goes on until P valid sets have gone out since that hop's flag was
+  cleared (never fewer than the plan's `hop_packets`), with no retune, no
+  flush and no flag in between: every tuner's samples run on without a gap
+  from the hop's first valid packet. Then the sweep goes on as before and
+  the request is gone (`done` + 1). If the flag goes on inside the held
+  dwell (a gain change), the P sets are counted again from where it clears.
+- Accepted while the sweep is paused (`run` false): it stands until the
+  sweep runs. With one round only (K' = H: no tuner ever moves) it is
+  accepted and done after P sets, the stream being continuous anyway.
+- Ends short (`short` + 1, the request gone): the dwell's own stall rules
+  (a silent dongle, the grace). Dropped without a count: a plan or tuner
+  change (the sweep restarts), leaving sweep mode, an element-count change.
+- Reply `{"status":"success","look":{"round":r,"packets":P}}` (packets 0
+  for a cancel) or `{"status":"error","message":"..."}`.
+- Status, in the `sweep` object, always (its presence is how a client knows
+  heimdall has the command; an older heimdall answers "Unknown command"):
+  `"look":{"round":r,"packets":P,"holding":true|false,"done":n,"short":m}` -
+  round -1 and packets 0 while none stands; `done` / `short` count since
+  heimdall started. Two more keys since the review (R2b: the receiver ends
+  most holds by a cancel, which is neither `done` nor `short`): `"held":n`
+  (the dwells that took a request, counted when they took it) and
+  `"held_ms":t` (the time those dwells lasted, however they ended) - the
+  hold share measured at the side that pays for it.
+- Not saved. A held round is left out of the `timing` averages and of
+  `round_ms`. Counter, round index, flag and frequencies on 8091 exactly as
+  without it: a held round is one round, its packets are valid packets of
+  its hops.
+
+**C2. The receiver's rules** (the numbers are the first choice; a number
+changed by a measurement is changed here, with the measurement)
+
+- R1 **When**: sweep mode (`operating_mode_index()` 3), Signal ID on, the
+  sweep's plan known, not a playback (sweep mode is refused there anyway).
+  Nothing is sent to heimdall in any other mode: "read-only" (*Runtime*)
+  holds everywhere else, and in sweep mode the ONE command the service sends
+  is `set_sweep_look`. It sends it itself (`DataReceiver::
+  send_control_command_on`, thread-safe; nothing during a playback).
+- R2 **The snapshot**: `LOOK_PACKETS` = the packets that hold
+  `NOMINAL_SNAPSHOT_SAMPLES` + 2 spare (76 of 16384 samples = 519 ms). The
+  tap copies EVERY tuner of the round that has a hop in it (round r, the
+  k-th tuner: hop `blo[k] + r` if below `bhi[k]`), each into its own buffer,
+  while that channel's header frequency is its hop's centre (the sweep
+  engine's own tolerance) and the packet is valid; a flagged packet, another
+  frequency or a stream gap restarts that channel's buffer; the look is
+  complete when every such tuner has its 1.2 M samples in one run. No trail
+  packets (no noise source in this mode; a noise packet still ends the look
+  and parks as elsewhere). Idle cost unchanged: one relaxed atomic load a
+  packet while nothing is armed, and the tap stays in front of the sweep
+  branch.
+- R3 **No hold where none is needed**: with one round (every tuner stays on
+  its hop) or while the sweep is paused (`SWEEP_RUN:0`: the tuners stand),
+  the service captures what the tuners stand on, without the command, at the
+  budget's pace. `hold_ms` is then 0.
+- R4 **Which round** (a pure function in `sigclass_rules.hpp`, with its
+  randomized test and mutants in `tools/sigclass_rules_test.cpp`). Per hop:
+  *busy* (R5) or holding a track; looked at before or not, when; *in view*
+  (its band meets a window some page shows zoomed in; with every page at 1x
+  or no page, no hop is preferred). Three holds of four go to the busy
+  queue while it is not empty, one to the *round robin* over ALL rounds
+  that have a hop. Busy queue, a round's rank: (1) it has a busy hop never
+  looked at, in view; (2) one never looked at - in both, more such hops first, then
+  the lower round; (3) its busy hop looked at longest ago, "in view" only
+  breaking a tie of that age (as a class of its own it would let two rounds
+  in view take turns for ever and break the bound below).
+  Round robin: the round whose hops were looked at longest ago (never =
+  first). Properties to prove: every round with a hop is looked at within
+  4 x R holds whatever the busy map does; a busy hop never looked at waits
+  for no hop that was looked at before, the round-robin slot apart; no busy
+  hop waits more than (4 / 3) x (rounds with a busy hop) + 2 holds for its
+  next look; the choice depends only on the state given (no clock read, no
+  hidden state), so a restart of the service changes nothing.
+- R5 **Busy** is a hint, never a gate (the round robin reaches everything):
+  a hop is busy when the sweep's stored spectrum of its band holds a level
+  that noise alone gives in fewer than 1 hop of 20, the threshold derived
+  from the engine's own statistics for the frames a hop averages (not a
+  constant fitted to a test scene) - a new read-only accessor of the sweep
+  engine. Yields to measure and state: noise-only hops flagged (< 10 %), a
+  carrier 15 dB over the per-bin noise and a 12.5 kHz FM channel at 12 dB
+  SNR flagged (> 90 % of the sweeps).
+- R6 **Pace**: the CPU budget (`rules::Budget`; INV-G's form: toggling and
+  mode changes buy no analysis beyond the share + the debt cap, and what
+  was spent in this mode is not owed by, nor credited to, the other modes'
+  4 %) with `SWEEP_CPU_SHARE` 15 % of one core in this mode - nothing is
+  demodulated or decoded here, and at 4 % a slower machine (a Pi 5: 3 - 4 x
+  the analysis time) would take a hold every 12 s and half an hour for a
+  full range - AND holds take at most `HOLD_SHARE` 15 % of the time: the
+  next hold starts no earlier than hold time / 0.15 after the last one
+  started (3.5 s). The sweep therefore keeps at least 85 % of its speed.
+  In this mode the budget has NO floor per snapshot (the other modes' 1 s:
+  a hold's five snapshots are captured already, and five floors would make
+  a hold cost 5 s whatever the share - the per-hold floor is the 3.5 s
+  above); its 10 s ceiling stays. Across a mode change: ONE clock (a look
+  always waits out the period the look before it planned, whichever mode
+  planned it; no first-look skip across a change between sweep mode and
+  the others) and TWO debts (sweep mode's and the others'), each run up and
+  paid only by its own mode's looks - so the other modes' periods are
+  exactly their old 4 % rule, and the analysis over any window W is at
+  most 15 % x W + both debt caps.
+- R4b **The confirming look** (2026-12-06, from the first wide run: 6 of 18
+  signals labelled in 300 s, most tracks waiting a whole pass for the
+  second look that publishes a label that is not yet sure): a hop whose
+  latest look left a track seen once and not published is looked at again
+  before the busy queue's other rounds - once per ordinary look of that hop
+  (a hop that makes a new one-hit track in every look gets no second
+  confirming look in a row), and it does not take the round-robin slot.
+  Its price, accepted: where every ordinary look makes a one-hit track the
+  busy slots go confirm, confirm, ordinary, so R4's bound for a busy hop's
+  wait becomes about three times as long (~4 x the rounds with a busy
+  hop) - a confirming look is a look that publishes a label.
+- R7 **The sweep's picture does not show which rounds were held**: a held
+  hop is measured from the same number of samples as any other hop of the
+  plan (its first ones), so its noise looks like its neighbours'. The sweep
+  time the page shows includes the holds (it is the truth).
+- R8 **Trackers**: one per hop (made on its first look, dropped when empty),
+  its band = the hop's own bins: centre +- `SWEEP_STEP_HZ` / 2, inside the
+  sweep's range (this replaces the edge clip of the other modes; `lo` / `hi`
+  limited to it). Absolute Hz as ever. One label per signal across
+  neighbouring hops (INV-K's rule, "another tuner" read as "another hop").
+  Ids as INV-I. A range change clears them (a change of tuners, dwell or
+  resolution keeps them: the hops are the same); the mode change, a
+  disable and the noise park clear them as elsewhere.
+- R9 **Expiry** (replaces the 45 s / 6 looks / 180 s rules in this mode
+  only; INV-F's ceiling does not apply - a hop's next look can be minutes
+  away): a track goes when `SWEEP_MISSED_LOOKS` (3) looks at its hop in a
+  row did not have it. A hop that holds a track counts as busy (R4), so it
+  is looked at again until its tracks are gone. `age`: 0 while the hop's
+  latest look had the track, else the time since it was seen (the page's
+  fade).
+- R10 **One label for a wide signal**: band-filling tracks of the same
+  class in neighbouring hops whose bands touch are sent as one track (the
+  lowest id of them, `lo` / `hi` the union, `hz` its middle, `p` the
+  smallest, `snr` the largest, `age` the smallest) - a DVB-T multiplex is
+  one label, not four. Its id stays while its lowest-id member lives.
+  **Its edge pieces** (2026-12-06, the rig's 7.61 MHz OFDM: hops 1 - 4 one
+  "lte" track, the top 242 kHz in hop 5 a second track "unk_psk" 0.26): a
+  track that reaches its hop's edge, covers less than a quarter of the
+  hop's band, and whose neighbour across that edge is a band-filling track
+  reaching the same edge is part of that track whatever its class (a
+  sliver of a wide signal has no class of its own): the union takes its
+  `lo` / `hi`, nothing else of it. A band-filling track's `lo` / `hi` are
+  limited to its hop's band (so neighbours touch); any other track's only
+  to what its snapshot saw and the sweep's range (a 1.5 MHz signal whose
+  top lies past its hop's edge keeps its whole bracket).
+  **Whatever the grid** (2026-12-06, the orchestrator's run of the merged
+  tree: the same 7.61 MHz OFDM in a sweep of 430 - 464 MHz, whose grid cuts
+  it elsewhere, came out as "LTE" 0.28 over 454.86 - 461.79 - hidden at the
+  default 50 % - plus a second track "Unknown OFDM" 0.44 over its lowest
+  822 kHz: its top piece, 70 % of a hop, was a member and gave the group
+  its own weak `p`, its bottom piece, 43 % of a hop and of another class,
+  was neither a member nor a sliver). A wide signal's label must not depend
+  on where the hops cut it, so the three rules above become:
+  (1) **Members**: band-filling tracks of neighbouring hops whose bands
+  touch are one group whatever their classes (one unbroken occupied band
+  is one signal; a slab of it read as another class is a misreading, not
+  a second signal). The group's class is the one with the largest sum of
+  `p` over the members, its `p` that sum divided by the number of members
+  (all agreeing: their mean; a disagreement lowers it); id the lowest of
+  the members, the rest as before.
+  (2) **Pieces**: a track that is not band-filling and reaches an edge of
+  its hop's band where the neighbour across that edge is a band-filling
+  track reaching it is part of that track's group whatever its class and
+  width (replaces the quarter limit): the union takes its `lo` / `hi`,
+  nothing else of it - not its `p`.
+  (3) **Straddlers** (a 0.5 - 1.9 MHz signal over a hop edge - DAB at most
+  grids: neither hop's snapshot sees it whole, and each sent its own
+  overlapping track): two tracks of neighbouring hops, neither
+  band-filling, whose brackets both cross the shared edge by at least
+  `SWEEP_STRADDLE_HZ` (50 kHz; a cut-off piece reaches ~170 kHz past it,
+  two different narrow signals beside an edge never cross it by that) are
+  one track: `lo` / `hi` the union, the lowest id, everything else from
+  the one whose bracket is wider (it saw more of the signal).
+- R11 **The cap**: at most `SWEEP_MAX_TRACKS_SENT` (400) tracks AND a state message under 100 KB, whichever is reached first
+  (400 tracks of ~330 bytes would be 130 KB); those in view first, then as
+  elsewhere (the most recently seen).
+- R12 **Parked** in this mode (`parked`, lower case as the others):
+  "waiting for the sweep" (no plan / no valid packet yet), "needs a newer
+  heimdall (sweep mode)" (no `look` in its status, or "Unknown command"),
+  "no data from the receiver", the noise park. A look that does not come
+  (timeout: two sweeps + 2 s) is asked again; after 3 in a row the service
+  parks "no data from the receiver" and goes on trying. A standing request
+  is cancelled (`"packets":0`) when Signal ID is switched off, on
+  `SWEEP_RUN:0`, and on the way out of the mode - there from the
+  `OPERATING_MODE:` path just BEFORE `set_operating_mode` goes out (after
+  it, R1 forbids it; heimdall drops the look itself when its mode changes,
+  C1).
+- **From the independent review (2026-12-06; its tests in the job's
+  `rev1/out/`)** - four sentences the rules above lacked:
+  - R2b **A hold that lands on a running dwell** (B1: at a 100 ms dwell 5
+    of 25 looks timed out - heimdall counts its P packets from the dwell's
+    start, the tap from its arming): the request asks for `LOOK_PACKETS` +
+    one dwell's packets (so the hold always holds a whole snapshot after
+    the arming), and the receiver cancels (`"packets":0`) as soon as every
+    snapshot it waits for is full - a hold is never longer than the
+    snapshot needs. R6's hold time is the time really held.
+  - R12b **A look ends with what came** (A1: one tuner that could not tune
+    its hop - header frequency 0, e.g. the E4000's gap - stopped Signal ID
+    for good, asked for the same round every 2.6 s, 21 % of the sweep's
+    time, and parked "no data from the receiver" with data flowing): when
+    the hold is over (every waited snapshot full, heimdall's `look` done,
+    or the timeout) the tuners with a full snapshot are analysed, the
+    others' hops count as looked at with nothing learned, and the NEXT
+    request is R4's choice at R6's pace like any other - no path asks
+    heimdall for a hold outside R4 + R6. A look counts as missed (R12's 3
+    in a row) only when no tuner's snapshot came.
+  - R1b **Nothing is left standing**: whenever the receiver stops waiting
+    for a look it asked for (noise, a layout change, a timeout, a refusal
+    it cannot read), it cancels it.
+  - R5b **The busy test's price** (A2: computed at every hop's commit it
+    doubled the sweep engine's CPU - 15 -> 30 % of a core at the default
+    resolution, 26 -> 48 % at 65536 / 30 ms with packets dropped - with
+    Signal ID off too): nothing of R5 runs while Signal ID is off, parked,
+    or takes no holds (one round, paused); while it runs it costs the
+    sweep engine's thread at most `SWEEP_BUSY_SHARE` 2 % of one core (the
+    map is a hint: hops are tested in turn, as many per second as the
+    share buys, and a hop's bit may be seconds old), and the thresholds
+    are never built on that thread.
+
+**C3. The state message** (additive; *Protocol*)
+
+In sweep mode `tracks` is ALWAYS `[]` (an older page, whose row click would
+tune a VFO, sees none - as before) and the object has one more key:
+
+`"sweep":{"hold_ms":519,"share":0.15,"steps":H,"looked":n,"busy":b,
+"tracks":[...]}` - `hold_ms` the hold one look asks for (0: R3), `share` =
+`HOLD_SHARE`, `steps` the plan's hops, `looked` the hops looked at at least
+once, `busy` the busy hops not looked at yet, `tracks` as `tracks`
+elsewhere (the same keys; `tuner` = the tuner that looked). The key is
+there only in sweep mode and only from a receiver that looks; outside sweep
+mode the message is unchanged. `snapshots`, `analyze_ms`, `period_ms`,
+`duty`, `looks` as before (a hold with n snapshots counts n).
+
+Compatibility, to be tested both ways: an older page with this receiver
+(sweep mode: no labels, no rows, its box says Running - nothing it can send
+disturbs the sweep); this page with an older receiver (sweep mode: "Paused"
+/ "Sweep mode (the tuners hop)", no note); this receiver with an older
+heimdall (R12's park, the sweep untouched).
+
+**C4. The page** (its part is under *Page*, **Sweep mode**)
+
+- P1 Labels on the sweep's plot from `sweep.tracks`, by the rules of the
+  main spectrum (`sigLayout`: the same order, rows, look, fade, `?`
+  guesses, the Confidence setting; the peak from the sweep's trace as
+  drawn), inside the plot's area, redrawn with every sweep draw, zoom and
+  pan; nothing on the waterfall or the lane. Outside sweep mode nothing of
+  `sweep.tracks` is drawn, in sweep mode nothing of `tracks`.
+- P2 Only a label's box takes a press (a bracket is tooltip only); a press
+  on a box does not start a pan. Hover: the tooltip of the other modes, its
+  last line for this mode.
+- P3 A click on a box or on a row of the box's list sends NOTHING (nothing
+  is tuned in this mode): it shows the signal - the sweep's window centred
+  on it, zoomed in to its width x 8 (at least 200 kHz), never zoomed out.
+- P4 The box in sweep mode: the list and the count from `sweep.tracks`; the
+  note the user asked for, shown only in sweep mode and only when the
+  message has `sweep` with `hold_ms` > 0, its figure from the message:
+  "Slows the sweep: 0.5 s hold per look". The `?` tip's sentence on sweep
+  mode says the rest (one round held per look, at most `share` of the
+  time, a click zooms). No other new control.
+- P5 The page rules as everywhere (*sidebar.md*, `kraken_doa_v2/CLAUDE.md`):
+  palette tokens, `tipText`, no optimistic state, drawing state in the
+  globals block.
+- P6, P7 (added from the page's run on the receiver's real messages): a
+  track whose band reaches into the window while its centre lies outside
+  it is labelled over the middle of the visible part of its bracket (zoomed
+  into a DVB-T multiplex away from its centre the label used to vanish);
+  and the height a label stands on is its band's peak HELD per track - up
+  at once, down at most 2 dB a second - because the sweep's trace changes
+  with every sweep and a label that jumps cannot be pressed. Sweep mode
+  only; the other plots draw as before.
+
+### The receiver (sweep mode)
+
+Worker R, 2026-12-06 (`sigclass_service.cpp`, `sigclass_rules.hpp`,
+`sweep.cpp`; the hooks in `control_handler.cpp`, `data_receiver.cpp`,
+`websocket_server.cpp`). Its own branch of the worker (`sweep_step`): the
+other modes' paths are unchanged, and their rules test runs unchanged.
+
+**What goes to heimdall.** Only `set_sweep_look`, under one mutex
+(`g_cmd_mu`) and only while `operating_mode_index()` is 3 and no
+`OPERATING_MODE:` away from sweep has been issued (`before_mode_command`,
+called by the `OPERATING_MODE:` handler before `apply_operating_mode_state`
+and so before `set_operating_mode` goes out: a standing request is
+cancelled there while heimdall still sweeps; `apply_operating_mode_state`
+calls it too, without the cancel, for a mode heimdall took on its own - it
+dropped the request itself). `SWEEP_RUN:0` cancels (`on_sweep_run`, before
+the `set_sweep run:false`), `SIGCLASS:0` cancels (`set_enabled`). A cancel is
+sent only when a request of ours may stand (`g_look_standing`), so an older
+heimdall never gets one. `KRAKEN_SIGCLASS_SWEEP_LOG=1` writes one stdout line
+(`SWLOG <ms> ...`) per command, hold, look and abandon - the tests read it.
+
+**heimdall's command known?** `ingest_control_reply` (the control socket's
+drain, as the other ingesters) reads heimdall's status lines: a `"sweep":{`
+with `"look":{` = it has the command, without = an older heimdall (R12's park
+"needs a newer heimdall (sweep mode)", `hold_ms` 0, nothing sent - not even a
+probe). Not known yet (no status line read): the branch waits 3 s after
+entering the mode / switching on, then asks once; an "Unknown command"
+within 2 s of asking also parks. A heimdall restarted with another build
+changes the answer (one line to stdout each time it changes).
+
+**One pass of the branch** (`sweep_step`, the worker's loop body in mode 3):
+1. The plan (`sweep::look_plan`: range, H, R, K', each tuner's hop block,
+   whether a hop has been measured, the last sweep's duration) and the busy
+   map (`sweep::busy_map`). A new range (`range_key`): the trackers, the
+   hops' look history and a held round's snapshots not analysed yet go
+   (R8), and the emptied list is published - checked BEFORE "no plan", so
+   it holds while the new range's store is not there yet (the review's C5:
+   the old range's tracks stayed on the page through that window). The
+   window is short on a working machine - `apply_plan` allocates the new
+   store in the same call, paused or not - and long only when the
+   allocation fails (out of memory); a test build stretches it with
+   `KRAKEN_DOA_TEST_STORE_DELAY_MS` (no plan for that long after a grid
+   change) for `c5.py` on the rig. Tuners, dwell and resolution keep the
+   tracks. No plan: "waiting for the sweep". The noise source: tracks
+   cleared, the noise park, as elsewhere.
+2. A held round's snapshots are analysed one look at a time, the budget's
+   rest before each (INV-G: a hold with n snapshots is n looks, each paying
+   its own analysis at sweep mode's 15 % - no floor per snapshot since worker
+   R2, *The pace and the confirming look* below; a hop's first look since the
+   restart may take the first-look debt as elsewhere). Each updates its hop's tracker (made on its first look,
+   dropped when empty); the tracker's clock is the hop's look count, R9's
+   expiry runs right after the update (`rules::sweep_track_gone`: three
+   looks in a row without it), the core's own expiry set beyond it (3.5
+   looks). Then the list is made and published.
+3. Otherwise the next hold: R3 (one round, or the sweep paused) takes every
+   tuner where it stands, without the command (paused: any hop of the
+   tuner's block - a tuner that moves to another hop restarts its buffer);
+   else R4 (`rules::choose_round` on the busy map, the hops holding a track,
+   the pages' zoomed windows, each hop's last hold number and R4b's one-hit /
+   confirmed marks; three holds of four to the busy queue - a confirming look
+   first -, the fourth to the round robin), the budget's pace and
+   R6 (`rules::next_hold_ms`: the last hold's start + the time it really
+   held / 0.15 - 3.46 s after a 519 ms hold) decide when. The tap is armed
+   for every tuner of the round (`arm_multi`), then `set_sweep_look` goes out
+   with R2b's packets (`rules::look_request_packets`: LOOK_PACKETS 76 + one
+   dwell's packets, at most heimdall's 733 - 77 at dwell 5, 91 at dwell 100).
+   A paused (R3) capture is a first look (the first-look debt) only when the
+   hop its tuner stands on (`tuner_frequencies`) had no look since the
+   restart (C3 of the review).
+4. The wait (R12b, worker R4 after the independent review): it ends at the
+   first of `rules::look_end`'s reasons, checked every 100 ms and at the
+   tap's end - never with a second ask:
+   - ABANDON: Signal ID off, a stop, the mode changes, the plan changes
+     (gen, range, tuners, rounds: heimdall drops the request too), the sweep
+     pauses during a held look (R3 from then on; a snapshot that completed
+     while the pause came is dropped too, so nothing that straddles the
+     pause is analysed), or it resumes during a paused capture (C2);
+   - NOISE (a noise packet: parked as elsewhere), LAYOUT (the stream's
+     channel count changed); a tuner of the plan the stream does not carry
+     delivers nothing instead (C1: it used to end the look on every packet);
+   - OLD: heimdall has no `set_sweep_look`;
+   - FULL: every tuner of the round has its 1.2 M samples in one run;
+   - GONE: heimdall's status shows our request stands no more (done, short,
+     dropped) - counted `rules::LOOK_GONE_GRACE_MS` (300 ms) after the status
+     said it: heimdall's 2 Hz status leaves at the hold's last packet, which
+     still has the conversion, 8091 and the receiver's queue ahead of it (the
+     rules test's model found a snapshot lost that way). 300 ms is 44
+     packets. On the rig the stream's worst delay was under 60 ms: the tap
+     had a held round's first packet at most 8 ms after the 20 Hz poll saw
+     heimdall attach the request, and the poll is at most 50 ms late (222
+     holds, the box at load 20 - 640 from other jobs). Of 207 full looks, none came after
+     heimdall's "over" (*Tests*). Only a status after heimdall's reply
+     to our ask counts. That reply is `{"status":"success","look":{"round":r,
+     "packets":P}}` for our round and packets (`rules::look_reply_taken`).
+     A set_sweep's reply carries the sweep status, `"look":{"round":-1,...}`
+     included. When it counted as taken, the next status's "none" ended the
+     look while heimdall still held it;
+   - REFUSED: heimdall refused it (every refusal starts `set_sweep_look: `,
+     C4; the reply's line is counted and logged, stderr throttled to 10 s);
+   - TIMEOUT: two sweeps + 2 s + the request's longest hold (R12).
+
+   After it (`rules::look_after`): the tap is disarmed and a request of ours
+   that may still stand is cancelled - every end but GONE and OLD, also NOISE
+   and LAYOUT (R1b, C1: nothing left standing). FULL, GONE, REFUSED and
+   TIMEOUT count: the full snapshots are analysed (R12b: a look ends with
+   what came - a tuner that cannot tune its hop no longer stops the rest),
+   the round's hops count as looked at (R4's ages: the next hold is R4's
+   choice again, never the same round asked again at once - A1 of the review:
+   that asked one round every timeout, heimdall held 21 % of the time and
+   the service parked "no data" with data flowing), and a miss only when no
+   tuner's snapshot came (`rules::look_missed`); 3 misses in a row park "no
+   data from the receiver", trying on at R6's pace.
+5. R6's hold (`rules::hold_span`), after every ask, an abandoned one too: when
+   the tap saw the hold, from the latest full tuner's run start to the end
+   of the wait; when it did not, from max(the ask, the end - the request's
+   longest hold) - every hold heimdall could have made in the wait is paced
+   at least as long. The time held is kept within [519 ms, the longest hold].
+   The cancel when FULL ends heimdall's hold at once, so a long dwell's hold
+   costs what the snapshot needs (B1: at long dwells a hold that landed on a
+   running dwell came up short - `"packets":76` counted from the flag's
+   clear, the dwell's own packets inside them).
+
+**The tap** (R2; `on_packet`, the data receiver thread, before the sweep
+branch): in sweep mode the armed capture is the multi-channel one - per
+tuner its hop (or block), its buffer (`NOMINAL_SNAPSHOT_SAMPLES` x 2 bytes,
+allocated on first use and kept: 2.4 MB a tuner), its run. A packet: a
+retuning flag, a header frequency off the hop's centre by more than 1500 Hz
+(the engine's `HOP_TOL_HZ`) or a stream gap restarts that tuner's run. So
+does a move of the 8091 `frequency_change_counter` in a plan of more than
+one round: heimdall's hop drops samples of every channel, also of a tuner
+that stays on its hop, unflagged when the hop takes less than a packet
+(*Tests (sweep mode)*, the snapshot trace). A noise packet ends the look
+(`CAP_NOISE`, parked); a change of the channel count ends it
+(`CAP_LAYOUT`); a tuner the stream does not carry delivers nothing. Idle
+cost unchanged (one relaxed load).
+
+**The engine's part** (`sweep.cpp`): R5 at a hop's commit from the
+spectrum it already made (no extra FFT) - only while R5b's gate is open and
+the hop is due (below, *R5b*): the hop's RAW bins (scaled by the
+engine's noise estimate `p10 + spread_db - median_db`; NOT the shape-corrected
+ones - the shape, 256 points learned from data, carries fine structure of
+its own that the tests took for signals) through `rules::hop_busy`; test (3)
+(the hop's noise over the line) in `store()` against the sweep's reference. The
+thresholds per (frames, overlap, bins) are built by a thread of their own
+(`sweep-busy`) and cached in the worker. R7: while a look
+stands (`set_look_standing`), a hop is committed once it has
+`hop_samples(dwell)` samples and the rest of the held dwell is skipped
+(`Acc::full`), so a held hop averages as many frames as its neighbours.
+Read-only accessors: `look_plan`, `busy_map`, `busy_stats`, `page_views`
+(the windows of every page with a sweep view, published by
+`websocket_server.cpp` on each `SWEEP_VIEW:` and close), `plan_hops`,
+`plan_rounds`.
+
+**R5's thresholds** (`busy_thresholds`, `hop_busy`): a bin averaged over m
+Hann frames is Gamma(m, 1/m) in units of the noise mean, m = m_eff for 50 %
+overlapped frames (K / (1 + 2 (K - 1) / (36 K))). Three tests at 1/60 each
+(union 1/20): (1) the hop's highest bin over `t_bin` (Bonferroni over its U
+bins); (2) the highest mean of w = round(12.5 kHz / bin) neighbouring bins,
+windows at a stride of w / 2, over `t_win` - the window sum's distribution
+is the weighted sum of exponentials over the eigenvalues of the Hann bins'
+covariance (toeplitz(1, -2/3, 1/6)), its tail by the Lugannani-Rice
+saddlepoint (a moment-matched Gamma's tail was too light: 2 - 3x the false
+alarms); no window test where w < 2 (N 128: a bin is 18.75 kHz, test (1)
+covers a channel) or 2w > U; (3) the hop's noise median over the sweep's
+line by more than `t_floor_db` (= `t_bin` over the noise median, dB: a band
+that fills the hop). The noise mean of tests (1) and (2) is LOCAL
+(`local_mean`): the 10th percentile of windows of `wb` = U / 8 bins (~240
+kHz; at least 8) at a stride of wb / 2, taken to the mean by Gamma(m_eff)'s
+10th percentile, linear between the windows' centres - a hop's response is
+not flat (one mean per hop flagged 90 - 100 % of the rig's noise-only hops),
+and a signal narrower than ~0.9 wb leaves a window's 10th percentile on the
+noise. The estimate's own error (the 10th percentile of wb correlated bins:
+relative sd `sigma_mean`) is averaged into each test's rate (7-point
+Gauss-Hermite; without it, and with Gamma(K) for Gamma(m_eff), the simulated
+noise-only hops fired up to 9 % at overlapped frames, the window test 3x its
+share). The simulation gives every hop a tilt of +-1.5 dB and a 0.5 dB
+ripple; the mutant "one noise mean per hop" fails there.
+
+R5 measured on the rig (heimdall on the fake librtlsdr, scene_basic; 2026-12-06,
+`r5_rig3`): the share of noise-only hops flagged (452 - 480 MHz, 15 hops,
+~5000 - 10000 hop measurements a row) and of the hops holding a scene signal
+(430 - 452 MHz):
+
+| FFT size | dwell | frames a hop | noise-only flagged | hops with a narrow signal flagged |
+|---|---|---|---|---|
+| 128 | 5 ms | 128 (no window test) | 0.1 % | 100 % |
+| 128 | 20 ms | 384 | 0.2 % | 100 % |
+| 4096 | 5 ms | 7 (one packet) | 2.8 % | 100 % |
+| 4096 | 20 ms | 23 | 8.0 % | 100 % |
+| 16384 | 5 ms | 1 | 0.3 % | 100 % |
+| 16384 | 20 ms | 5 | 6.8 % | 100 % |
+| 65536 | 25 ms | 1 | 3.8 % | 100 % |
+
+The hops filled by the 8 MHz band (444 - 448 MHz) are mostly NOT flagged:
+tests (1) / (2) see a flat band as the local noise, and test (3)'s margin
+is `t_floor_db` (1 - 13 dB, from the bin threshold); the band's hops are
+reached by the round robin and then hold a track (R4's "holding a track").
+Why the multi-packet dwells sit above the single-packet ones: the
+simulation shows the same step (1 packet 0 - 2.5 %, 3 packets 5 - 7.5 %),
+so it is in the model - at one frame the thresholds sit far out on a heavy
+tail where the Bonferroni split and the averaged estimate error are
+conservative; with more frames the bins are near Gaussian and the three
+tests' union comes close to its 1/20. Why the rig at 20 ms is 1 - 3 points
+over the simulation is NOT known (candidates: ripple shorter than the
+local mean's windows, m_eff for the fake's frame overlap). Measured on the
+rig's noise only: real noise floors carry spurs and tilts, so the number on
+hardware is open. R5 is a hint (R4 reaches every round anyway), so a
+false alarm costs only an earlier look.
+
+Limit of test (3): the sweep's line carries a per-tuner offset learned from
+that tuner's own hops, so a tuner whose whole block lies inside a band
+learns the band as its offset and test (3) does not flag those hops (the
+rig: tuner 3's hops 7 - 8, inside the 8 MHz band, unflagged; hop 9 of
+tuner 4, which also has a quiet hop, flagged). The round robin reaches
+those hops; once looked at, a hop holding a track counts as busy (R4).
+
+**R5b, the busy test's price** (worker R3, 2026-12-06; the review's A2:
+computed at every hop's commit, R5 doubled the engine's CPU - 15 -> 30 % of
+a core at 16384 / 5 ms, 26 -> 48 % at 65536 / 30 ms with packets dropped -
+with Signal ID off too). The gate (`sweep::set_busy_gate`): the service
+opens it where R4 chooses (sweep mode, more than one round, running, at a
+held look's choice) and leaves it open through a look's end and the "no
+data" park; Signal ID off, the other parks, one round or paused (R3), and
+any other mode close it. Closed, a hop's commit reads one relaxed atomic.
+Open, `rules::busy_pace_due` decides per commit (pure; tested in
+`run_busy_pace`): a CPU credit of `SWEEP_BUSY_SHARE` (2 %) x the time,
+capped at 50 ms (no burst after a stall), a test only while it is
+positive, and hops in turn - a hop is due again `gap` = 1.25 x H x (a
+test's cost, averaged) / 2 % after its last test (25 % spare: at exactly
+the share the demand equals the supply and a hop can starve). An untested
+hop keeps its last bit; the gate's opening or a new grid clears them (R4
+sees "not busy" until the hop's first test). The thresholds (28 - 90 ms
+at N >= 16384) are built on a thread of their own (`sweep-busy`); the
+engine asks with `try_lock` and skips the test until they are there. The
+worst bit age is about gap + T (T: one sweep), at most 2 x gap + 2 T after
+a stall or the gate's opening (every hop due at once).
+Measured on the rig (merged build 99e3499f, scene_basic 430 - 450 MHz, 5
+tuners, 3 alternating runs of 45 s; `wR3/out/ab4_*`): with Signal ID off
+the engine thread is the compiled-out build's within the spread (16384 /
+5 ms 13.5 - 15.8 % against 13.0 - 15.7 %; 65536 / 30 ms 22.8 - 25.2 %
+against 20.9 - 25.7 %); on, the tests take 1.29 - 1.34 % of a core at
+16384 (23 - 42 tests a second, ~0.4 ms each) and 1.45 - 1.47 % at 65536
+(7 - 10 a second, ~1.7 ms each), the engine thread stays inside the off
+spread, 0 packets dropped in every run; the busy map flagged every signal
+hop (hops 0 - 4) 1.3 - 3.5 s after Signal ID's first step.
+The bit's age on a 911-hop plan (24 - 1766 MHz, 5 tuners, 120 s each;
+`wR3/out/r5b_911_*`, 0 drops): at the DEFAULT resolution (auto: N 512,
+5 ms) a test costs ~16 us - 220 tests a second, 0.36 % of a core - so the
+gap (0.93 s) is shorter than a sweep and every hop is tested at every
+commit: its bit is one sweep old, ~4.2 s. At 65536 / 30 ms (N 16384) a
+test costs ~0.33 ms - 29.7 a second, 0.99 % of a core - and a hop is
+tested every ~31 s on average (911 / 29.7); the worst, gap + T with T ~9 s
+here, is about 35 s, up to ~70 s (2 gap + 2 T) after a stall or the gate's
+opening. (The share used, 0.99 %, is half the 2 %, more than the 1.25
+turn explains - not examined further; the age above is from the measured
+rate.)
+
+**The list** (`sweep_publish`): per hop the tracks whose centre lies in the
+hop's band (centre +- `SWEEP_STEP_HZ` / 2, inside the range -
+`rules::sweep_hop_bounds`, `sweep_hop_owns`, `sweep_hop_band`, shared with
+the rules test). A track whose centre lies PAST the range belongs to the end
+hop it reaches into when it is band-filling (the last hop's centre can lie
+past `stop`, H = ceil(span / step), and a band-filling track's centre is its
+capture's) or when more than `SWEEP_STRADDLE_HZ` (50 kHz) of it lies in the
+range (R3, 2026-12-06: the random test lost a signal 800.36 - 806.81 MHz in
+a sweep to 801.21 MHz - the end hop saw 800.36 - 802.23, centroid past the
+range, 846 kHz of it inside - whole); a narrow signal just past the range or
+a skirt (50 kHz or less inside) stays out. `lo` / `hi` (D2): a band-filling
+track's (the core's `fills_band`, or its part inside the hop's band covers
+90 % of it) limited to the hop's band, any other's only to what its snapshot
+saw and the range (the rig's 1.536 MHz OFDM: 481.2355 - 482.746 MHz, not cut
+at the hop edge 482.6). Then the other modes' filters (hidden classes, a
+one-hit track only when sure); then R10 (`rules::merge_wide`, below); then
+`sent` (the ids of the previous list) and `wide` (`fills_band` or the joined
+band >= 90 % of the sample rate); then INV-K's overlap rule with the hop for
+the tuner (`drop_overlap_duplicates`).
+
+**R10, whatever the grid** (worker R3, 2026-12-06; `merge_wide`, replacing
+"same class, one of the two band-filling" and D1's quarter limit). Hops h
+and h + 1 share the edge E (h's `band_hi`); a track reaches E when its `hi`
+>= E - 1 kHz (from below) or its `lo` <= E + 1 kHz (from above).
+(1) Members: band-filling tracks of neighbouring hops that both reach their
+shared edge are linked, whatever their classes; a group is a connected
+component. Sent as one track: the lowest id of the members; the class with
+the largest sum of `p`; `p` = that sum / the number of members; `snr` the
+largest, `age` the smallest, fresh if any member is, `seen_real` the latest;
+the class's own fields (name, family, plugin, demod, vbw, min_p, unknown,
+alternatives, hits, hop - so `tuner`) from the lowest-id member OF THE
+WINNING CLASS (else "lte" could carry "Unknown OFDM"); `lo` / `hi` the
+union, `hz` its middle. A tie of the vote: a class before "" (an unclassed
+member, p 0), then the class of the lowest-id member among the tied.
+(2) Pieces: a track that is not band-filling and reaches an edge of its
+hop's band where a band-filling track of the neighbour across it reaches
+the same edge is part of that track's group, whatever its class and width:
+the union takes its `lo` / `hi`, nothing else. Several such neighbours: the
+lowest id's group; both edges: the lower one's (cannot happen in the
+service: a track reaching both edges of a band of 20 kHz or more covers 90 %
+of it - band-filling). A band-filling track alone with pieces is sent as
+itself with the union's band.
+(3) Straddlers: two tracks of neighbouring hops, neither band-filling nor a
+piece, whose brackets both CROSS the shared edge by `SWEEP_STRADDLE_HZ`
+(50 kHz: the lower one's `hi` >= E + 50 kHz, the upper one's `lo` <= E - 50
+kHz) are linked; a component is sent as one track: the union, the lowest
+id, everything else from the widest bracket (a tie: the lower id).
+Pieces come before straddlers: a track that is a piece is not a straddler.
+In the service it cannot be both: a piece at one edge crossing the other by
+50 kHz covers its whole band (band-filling).
+
+Why 50 kHz and what joins: a cut-off piece of a signal that goes on past
+the edge reaches to its capture's end, 0.47 fs - step / 2 = 172 kHz past
+it (minus the detector's 1 % trim); and a hop publishes such a piece only
+when its centroid is on its side of the edge, so the piece reaches more than
+172 kHz into its own hop and the neighbour (which sees down to E - 172 kHz)
+crosses by as much - both cross by ~170 kHz, three times the threshold.
+Straddlers overlap by >= 2 x 50 kHz; a track centred in its own hop with a
+half-width under 50 kHz never straddles, so two narrow signals either side
+of an edge are never joined (two signals with a gap between them never
+overlap: their tracks never straddle). Joining reads only hop, band-filling,
+`lo` / `hi` and the bands - never class, `p`, `snr`, `age` -, so a piece's or
+a member's class or `p` changing from one publish to the next never turns
+one label into two or back.
+
+Why merge before the dedupe (it was the other way round): a straddler pair
+is often `same_signal()` too (a DAB 0.3 MHz above an edge: views of 0.64
+and 1.24 MHz, centres 0.6 MHz apart), and the dedupe dropped one view - the
+union was never made; the rules test's mutant "INV-K's dedupe before the
+merge" fails on that case (439.094 - 439.732 MHz sent for 439.0945 -
+440.6305). What the dedupe still catches in this mode: a signal narrower
+than 2 x 50 kHz on a hop edge that both hops own (its centre estimate on
+either side of the edge).
+
+What the user sees as the list grows (the group is made anew every
+publish): a piece whose neighbour hop has not been looked at yet, or whose
+neighbour track expired (R9), is sent on its own, with its own class and
+`p`, until a band-filling neighbour reaching the edge is there again; a wide
+signal's label then grows hop by hop under one id (the rig, 430 - 464 MHz:
+the 7.61 MHz OFDM one track from its first look at 16.9 s, 454.862 -
+456.775, then 458.688, 460.600, 461.791 as hops were looked at, p 0.90 ->
+0.81 - never two tracks).
+
+**Limits** (as decided 2026-12-06): the filters stay BEFORE the merge, so a
+band-filling hop whose track is a hidden class ("none") or is seen once and
+not sure is not a member and the group breaks there: the user sees TWO
+labels (each side its own group) until that hop's confirming look (R4b)
+gives the track its second hit; a hidden member cannot vote without hiding
+the whole group (the rig's 8 MHz flat band: its edge tracks would go). A
+signal that is noise to the classifier (the rig's flat "band") gives no
+track in the hops it fills, only its edges - two tracks, not merged (no
+rule infers a signal across unlabelled hops).
+Measured in the grid table (*Tests (sweep mode)*), no rule change for them
+now:
+- A signal joined only as straddlers takes `p` from the wider of its
+  partial views, not from a whole look: the 3 MHz OFDM on the grids where
+  no hop is band-filling got lte 0.49 and 0.38 (5 tuners, k 1 and 2) and
+  0.42 (1 tuner, k 2), against 0.73 - 0.97 on the other grids and 0.89 in
+  the independent-mode reference. Under the default 50 % it is HIDDEN on
+  those three runs (the list has it; the page shows no label).
+- A DAB-width signal (1.536 MHz, inside one hop or across one edge) is
+  under 50 % on most grids: lte / unk_ofdm 0.34 - 0.52 on k 0 - 6 with 5
+  tuners (5 of 8 grids below 0.5) and 0.40 - 0.57 with 1 tuner (6 of 8
+  below 0.5); 0.77 / 0.87 on k 7; the independent-mode reference gives
+  unk_ofdm 0.31 - the classifier's own confidence for this signal, not
+  R10's.
+- Outward edge error up to 10 % of a hop: a hop >= 90 % covered is
+  band-filling and limited to its hop's band, so its edge is the hop's
+  edge (the 7.61 MHz signal on k 0 / 1: 158 / 122 kHz past the truth).
+  Inward up to the 172 kHz margin: a signal's last < 172 kHz in a hop
+  whose track is not there (filtered, not seen yet, expired) is missing
+  from the union (the 5 MHz signal on k 5: 170 kHz short).
+- An FM carrying a tone comes as several labels whose ids change - the
+  core's, in every mode, not sweep's (worker R3, 2026-12-06, build
+  99e3499f, scene_basic, 120 s each; `wR3/out/churn_*`). In independent
+  mode with the five tuners on sweep 430 - 440's hop centres exactly (the
+  same captures as the sweep's hops) the FM at 439.4 MHz published 12 ids
+  over the run, up to 6 at once (sweep 430 - 440, 5 tuners: 15, up to 6);
+  433.0 MHz 7 (sweep 13), 430.8 MHz 3 (sweep 10); the carriers and FSKs one
+  id each in both. The mechanism: the detector reports 6 - 10 pieces of
+  such a signal a look (the carrier and tone lines 80 Hz wide, a 1 - 3.6
+  kHz body), not the same ones each look; a track's band widens to a
+  detection's edges at once and narrows by 0.2 of the difference a look,
+  so a body seen at two offsets widens over the lines next to it, and
+  merge_overlap folds a line's track into it - when the line is seen again
+  it starts a new track with a new id. The ids themselves follow the
+  tracks (`follow_ids`), so the churn is the tracker's. The same
+  snapshots replayed offline through the analyzer and the tracker along
+  the sweep look path: the sweep's and the independent mode's captures
+  give the same picture (439.4 MHz 5 / 8 published ids over 7 / 8 looks,
+  433.0 MHz 5 / 5, 430.8 MHz 5 / 2), and R9 at 6 missed looks instead of 3
+  changes none of them - the rest of the run-to-run difference is in the
+  detections. A fix belongs in the core's detector or tracker (the band's
+  update, the merge), for every mode.
+
+What "touch" needs from the core: the core's band of a band-filling track
+is the capture centre +- 0.47 fs (+-1.128 MHz: the edge guards), 172 kHz
+past the hop's band on each side, so limited to the hop's band it ends
+EXACTLY on the hop's edges; a partial piece of a wide signal (the
+detector's 98 %-power bracket of the part in its capture) reaches into the
+capture's margin past the edge too, and is kept that far (D2) - either way
+it reaches the shared edge. Measured on the rig (2026-12-06): the 8 MHz
+flat band's edge tracks were 442.017 - 443.3875 (hop 6's top edge
+443.3875) and 449.125 (hop 10's bottom edge) - 450.076; the 7.61 MHz OFDM
+gave hop 1 454.213 - 455.979 (partial), hops 2 - 4 band-filling lte
+0.77 - 0.94, hop 5 the top 242 kHz (461.394 - 461.800, centroid 461.597 in
+hop 5's band) as "unk_psk" 0.26 / "unk_ofdm" 0.41 - before D1 a second
+track.
+
+`tuner` = the tuner that looked last; R11's cap
+(`rules::cap_tracks`: in view first, then the most recently seen, then by
+frequency; at most 400 and the message within 100 KB, each track's bytes
+counted as rendered + 3, 1500 bytes for the rest of the message); sorted by
+frequency. `looked` = hops looked at at least once since the range was set,
+`busy` = busy hops never looked at. In sweep mode the message always has the
+`sweep` key (also with Signal ID off: `tracks` [] there), `tracks` is
+always [], and `hold_ms` is 0 under R3 and for an older heimdall.
+
+**Kept over a restart** (a disable, a mode change): each hop's last hold
+number (R4's ages - the choice depends only on that state) and its
+`confirmed` mark (R4b) - every hop's next look counts as a first look for
+the budget; cleared on a range change. The one-hit marks go with the
+tracks (nothing left to confirm).
+
+**Invariants proved by the rules test** (`tools/sigclass_rules_test.cpp`,
+`run_sweep`; each with mutants that must fail):
+- R4 `choose_round`: P1 every round with a hop within 4 R holds, P2 a busy
+  hop never looked at waits for none looked at before (the round-robin slot
+  apart), P3 no busy hop waits more than 4/3 B + 2 holds, P4 deterministic
+  (`run_choose`, no hop wanting a confirming look). With R4b (`run_confirm`):
+  see *The pace and the confirming look*.
+- R6 + the budget: the sweep loop's model (holds, n looks a hold, the
+  first-look debt): holds never closer than 519 / 0.15 ms from start to
+  start, analysis within 15 % + the debt cap, and (since worker R2) no hold
+  later than R6 or the snapshots' analysis at 15 % allow + a sweep (the
+  mutant "1 s floor per snapshot" fails it). The budgets across modes:
+  `run_mode_budget` (below).
+- R9: a track goes exactly at the third look in a row without it, counted
+  after the update (a track re-found in that look stays).
+- R10 `merge_wide` (`run_merge`, R3 2026-12-06): compared field by field
+  with a brute-force reference of the three sentences (label propagation
+  over all pairs), and checked without it: (b) the input order changes
+  nothing; (c) who is joined does not change when every class, `p`, `snr`,
+  `age` and freshness is redrawn (no flicker between one label and two);
+  (f) a joined band covers no hop without a member, piece or straddler;
+  (g) joined straddlers overlap by >= 2 x 50 kHz. Directed: the
+  orchestrator's 430 - 464 MHz case (one track, lte, p 0.813), two classes
+  voting, ties (lowest id; a class before ""), a DAB straddler pair, two
+  narrow signals at an edge crossing by 38 kHz (two) and by 57 kHz (one),
+  one crossing and one only touching (two), pieces not at the edge, beside
+  a non-band-filling track, of 60 % at a lower edge, between two
+  band-filling hops, with two neighbours, a piece that would also straddle
+  (pieces first), a three-hop straddler chain, worker R's rig case, a gap
+  in a group, a piece alone. 21 mutants, each caught by the directed inputs:
+  members of one class only (the rule before), hops two apart, the first
+  member's id, `p` the smallest (before), the lowest id's class, `p` over
+  the winning class only, ties by the highest id, "" not after a class, the
+  class fields of the lowest id, a piece voting as a member, the quarter
+  limit (before), a piece not reaching the edge, a piece beside a
+  non-band-filling track, several neighbours by the highest id, both edges
+  the upper one, no straddlers, 50 kHz -> 0, one crossing enough,
+  straddlers of one class only, the rest from the lowest id, straddlers
+  before pieces. Random: 1 - 14 tracks on 8 hops, band-filling, pieces,
+  straddlers (crossing 0 - 0.1 band) and free tracks; p from four values in
+  30 % of the inputs (ties).
+  `run_merge_tracker`: the publish order (ownership, bands, `merge_wide`,
+  INV-K's dedupe) on a real `sigclass::Tracker` per hop fed the detector's
+  reports (a band-filling detection where the signal covers the capture's
+  detection band, else the part in it, 1 % trim, edges jittered by
+  min(10 kHz, 5 %)), classes and `p` drawn at random (a member 70 % dvbt,
+  20 % lte, 10 % unk): every signal with >= 100 kHz in the range is ONE
+  track, lo / hi within 15 kHz outside / 210 kHz inside the truth (172 kHz:
+  an unowned piece beside a band-filling hop clipped at the edge), on random
+  grids, widths 100 kHz - 16 MHz log-uniform; two signals 60 kHz - 1 MHz
+  apart are two tracks; directed: the rig's cases, a band 500 kHz into the
+  range with its end piece centred past it, a DAB 0.3 MHz above an edge
+  (25 kHz), two 80 kHz signals either side of an edge (two), and the grid
+  table's 1.536 / 5 / 7.61 / 10 MHz signals under 8 sweep starts 239 kHz
+  apart. Mutants: band-filling from the core only, the range limit, the hop
+  limit of band-filling tracks, ownership by the centre alone, past the
+  range only band-filling ones (before), every track limited to its hop
+  (not D2), pieces not absorbed, no straddlers, the dedupe before the merge.
+- R11 `cap_tracks`: a prefix of the order (in view, seen, hz), within both
+  limits, and maximal - it stops only at the cap, at the end, or where the
+  next track would break the byte limit (the review's C7; mutants "nothing
+  sent" and "one track short").
+- R5b `busy_pace_due` / `busy_pace_spent` (`run_busy_pace`): simulated
+  sweeps (1 - 1000 hops, 1 - 5 tuners, dwells 2 - 52 ms with jitter, test
+  costs 0.1 - 3.1 ms with jitter and 2 - 12x spikes, a stall of up to 30 s
+  with the gate open, a reset) against P1 the tests started from any commit
+  up to a test cost at most 2 % of the time + 50 ms + that test, P2 no hop
+  twice within the gap, P3 no hop waits more than 2 x gap + 2 T (+ a
+  stall) after its last test or a reset - the longest measured: 1.8 - 2.0 x
+  (gap + T), right after a stall or a reset when every hop is due at once -,
+  P4 the same inputs give the same decisions. Directed: a stall and a
+  reset, a 911-hop plan at 1.5 ms a test, a short plan with 10x spikes, a
+  slow sweep (T > gap). Mutants: no credit (the turn alone), no turn (the
+  credit alone), no cap, the cost not spent.
+- R5: the busy rates on simulated hops through the engine's steps (Hann,
+  overlap, DC bins, the local mean, a tilt + ripple): noise below the contract's 10 % (the design rate 1/20),
+  every signal kind above 90 %, per FFT size and dwell (the table under
+  *Tests (sweep mode)*). The rates come from a fixed count of hops per
+  dwell whatever the rounds - 2000 noise, 1000 of each signal; on threads -
+  so the check cannot flake (it did at 60: seed 777, 6 of 60 noise hops,
+  and 27 of 30 carriers at N 65536): measured over 6000 / 3000 hops, noise
+  0.8 - 6.7 % (N 128 / 3 packets the highest), the signals 98.1 - 100 %
+  but the spread one at N 16384 / 1 packet, 95.0 %; at the test's counts
+  the nearest rate is ~6 sd inside its bound, and the test prints each
+  dwell's rates and the nearest margin. Mutant "the thresholds one step
+  lower" (every threshold 0.1 dB lower): N 128 / 3 and N 4096 / 3 go to ~14
+  % of noise hops, ~5 sd over the 10 % (0.05 dB: 9 %, still under; 0.5 dB:
+  99 %).
+
+**The pace and the confirming look** (worker R2, 2026-12-06; R6 as amended
+and R4b of the contract).
+
+*Why.* R's first wide run (`scene_wide`, 471 hops, 95 rounds, 5 tuners, 300
+s): 72 holds, start to start ~4.2 s = R6's 3.46 s + the wait for the round
+(heimdall serves a request at the round's next visit: 0.7 - 1.3 s; the
+"took" of the log, ask to snapshot, 1.2 - 1.8 s). The CPU did not rule there
+only because nearly every hop was a first look (the debt's skip): with the
+other modes' 1 s floor per snapshot a five-snapshot hold costs 5 s of looks
+once its hops have been seen, whatever the share. And only 6 of 18 signals
+were labelled: a track seen once and not sure waits for its hop's next look
+- a pass of the round robin, 95 x 4 holds x 4.2 s, about 27 minutes.
+
+*The budgets* (`rules::ModeBudgets`, `SWEEP_CPU_SHARE` 0.15): two
+`rules::Budget`s - the other modes' (4 %, 1 .. 10 s, exactly as before) and
+sweep mode's (15 %, `min_s` 0, the 10 s ceiling). ONE clock: `last_start_ms`
+and the period the latest look planned (`last` names the budget that
+planned it); the next look, whichever mode, waits that period out. A first
+look may skip it only when the latest look was of its own mode: never
+across a change between sweep mode and the others. TWO debts: each budget's
+debt is run up only by its own mode's first looks and paid only by the
+periods its own looks planned (at a change the period waited out is the
+latest look's, so it pays that look's mode). So the other modes' periods
+are their old rule exactly, from their own debt; what sweep mode spent is
+neither owed by nor credited to them; and the analysis over any window W is
+at most 0.15 W + both debt caps + one look. A sweep look's period is planned
+from max(EWMA, its own analysis): the snapshots' analysis varies 20 - 110
+ms with the hop (the log), and the EWMA alone let a dear look pay less than
+it used (the model's directed case: 15.0 s of sweep analysis in 85.7 s at
+15 % + the cap = 13.9 s). The other modes keep the EWMA (their old rule; the
+model states their slack: the EWMA's under-reads). The per-hold floor is
+R6's hold / 0.15 = 3.46 s; R3's looks (one round, or paused: nothing held,
+so no R6) are paced by the capture itself (0.52 s) and the share (the
+measurement under *Tests (sweep mode)*). `KRAKEN_SIGCLASS_ANALYSIS_X=<x>`
+(a test knob, read once at the worker's start, 1 - 20): each analysis is
+counted x times its time by the budget and the thread sleeps the rest - a
+slower machine (a Pi: x 3 - 4).
+
+*The confirming look* (R4b, `rules::choose_round` with `confirm`). Per hop
+two marks, set after each of its looks: `one_hit` - the look left a track
+of the hop's band (`sweep_hop_owns`) with one hit that the one-hit rule
+held back (a class, not hidden, p under its class's sure level - the
+list's filter); `confirmed` - the look was part of a confirming hold. A hop
+wants a confirming look when it has `one_hit` and not `confirmed`
+(`sweep_wants_confirm`). In a busy slot a round with such a hop goes first
+(tier 0, ahead of R4's tiers 1 - 3: the wanting hop looked at longest ago
+first, then the lower round); never in the round-robin slot. EVERY hop of a
+confirming hold is marked `confirmed` - with only the wanting hop marked,
+two hops of one round making one-hit tracks in turn would take every busy
+slot (the mutant "round-mates not marked confirmed" in the test). Bounds
+(`run_confirm`; the harness plays the service's marks, with one-hit
+outcomes never / at random / after EVERY ordinary look): P1 unchanged
+(every round within 4 R holds); P2 in its R4b form (a busy pick that is not
+a confirming look holds a busy hop never looked at while one exists); P3 a
+hot hop waits at most 4 B + 2 holds with the hot map fixed (B = rounds with
+a busy hop) - a confirming hold needs an ordinary hold of its round since
+its last one, so of 4 holds (1 round robin, 3 busy) at least one is an
+ordinary busy pick; the adversary makes the busy slots confirm, confirm,
+ordinary, three times R4's 4/3 B + 2 (the contract accepts it: a confirming
+look is a look that publishes a label); P4 a function of its arguments
+only; P5 a wanted confirming look takes the busy slot, holding the
+earliest-looked wanting hop; P6 no hop gets two confirming looks in a row.
+So a hop that makes a new one-hit track in every look cannot starve the
+others. The longest wait over the random runs: 4 B - 2 holds.
+
+### Tests (sweep mode)
+
+(the workers and the orchestrator write this part)
+
+**Worker R2: the pace and the confirming look (2026-12-06).** The rig:
+heimdall on the fake librtlsdr (`scene_basic`: 430 - 452 MHz; `scene_wide`:
+100 - 1000 MHz, 471 hops, 95 rounds, 18 signals), five tuners, dwell 5 ms,
+`KRAKEN_SIGCLASS_SWEEP_LOG=1`; the test scripts and outputs are the job's
+scratch (`wR2/`), not in the tree. The machine was shared with three other
+workers: load 12 - 30 on 16 threads in every run (each output's first line
+has it), so times are an x86 PC under load, not a Pi.
+
+*The rules test* (`tools/sigclass_rules_test.cpp`, seeds 12345 and 777 at
+200000 rounds, and the review's seed 4242 at 20000: all passed, 68 mutants
+caught each). New: `run_confirm` (R4b's P1 - P6 above; mutants: no
+confirming look, one in the round-robin slot too, `confirmed` ignored,
+round-mates not marked, the newest one-hit first, the tier below the busy
+hops never looked at - each fails); `run_mode_budget`
+(the two budgets over random mode sequences, analysis times drawn per look
+with a lagging EWMA: (a) without sweep mode the old rule's looks exactly,
+(b) a mode's debt run up and paid only by its own looks, (c) no first look
+inside the latest period across a change, (d) each budget's analysis <= its
+share x its own time + its cap + the 10 s ceiling's excess + two looks;
+mutants: one shared debt, a skip across a change, no floor in every mode,
+sweep mode planned from the EWMA alone); `sweep_sim` at 15 % with no floor
+per snapshot, and a liveness check: no hold later than R6 or the
+snapshots' analysis allow + a sweep (the mutant "1 s floor per snapshot"
+fails it). The first random run of `run_mode_budget` failed (seed 12345, 3
+of 100 runs): the other modes' estimates over 0.4 s, whose period the 10 s
+ceiling cuts - the old rule's own excess, missing from the bound (d); the
+bound was corrected, not the rule.
+
+*R3: looks without a hold* (one round, or paused; 60 s each, `scene_basic`):
+
+| case | looks / s | sigclass thread, % of a core |
+|---|---|---|
+| one round (H 6, five tuners) | 1.95 | 12.6 |
+| two rounds, paused | 1.98 | 12.3 |
+| one tuner, one hop | 1.74 | 10.8 |
+
+No hold, so no R6: the capture paces them (1.2 M samples at 2.4 MS/s =
+0.5 s a snapshot, all tuners at once) and the share - a look per
+analysis / 0.15 at the least; never the 100 looks a second a missing floor
+could have allowed.
+
+*A2: labels on the wide scene* (`scene_wide`, 100 - 1000 MHz, all five
+tuners; the reference = the same receiver in independent mode, a tuner 300
+kHz off each signal; a signal counts as labelled when a sweep track lies at
+its frequency, whatever the number of tracks - R10's count is another
+worker's; 3ed06f6d):
+
+| run | reference labels | labelled in sweep mode | all of them after | same class at the end | holds, start to start | pace ruled by R6 / CPU |
+|---|---|---|---|---|---|---|
+| R's run before R2 (300 s, 4 % with the 1 s floor) | 13 | 5 | not all | 5 | ~4.2 s | - |
+| 1 (600 s) | 12 | 12 | 349 s | 9 | 4.26 s | 139 / 2 |
+| 2 (600 s) | 13 | 13 | 296 s | 11 | ~4.2 s | 141 / 1 |
+| analysis x 4 (900 s) | 12 (run 1's) | 12 | 327 s | 9 | 4.74 s | 112 / 79 |
+
+Any label at 16 of 18 scene signals in each run (the two flat "bands" at
+935 / 947 MHz are noise to the classifier in every mode). Every hop was
+looked at by the end (`looked` 471, `busy` 0). Strays: none in run 1 and
+x 4; run 2 ended with one "lte" at 464.33 MHz (p 0.83, no scene signal
+there - not a pace question). The classes that differ from the reference
+are the classifier's (100.3 MHz wfm vs carrier, 446.006 MHz v23 vs carrier,
+one pocsag as carrier): the same snapshot classified twice, not the pace.
+Before R2 the run was ruled by the 1 s floor per snapshot once the first
+looks were spent, and a one-hit track waited for its hop's next round-robin
+visit (~27 min); now a one-hit track gets its confirming look in the next
+busy slot (R4b) and a hold costs 5 x the analysis / 0.15, under R6's 3.46 s
+on this PC.
+
+The pass time (every round reached by the round robin alone: 4 R holds; a
+hold every 3.46 s + the wait for the round - half a sweep on average - or
+the snapshots' analysis / 0.15 if more):
+
+| range | hops / rounds | sweep | hold, PC | round-robin pass, PC | hold, analysis x 4 | pass, x 4 |
+|---|---|---|---|---|---|---|
+| 100 - 1000 MHz (`scene_wide`) | 471 / 95 | 1.8 s (measured) | 4.3 s (measured) | 380 holds, 27 min | ~6.3 s + 0.9 s (first looks skip: 4.7 s measured over 900 s) | ~46 min |
+| 24 - 1765 MHz | 911 / 183 | ~3.5 s (scaled) | 3.46 + 1.75 = 5.2 s | 732 holds, 63 min | 5 x 47 ms x 4 / 0.15 = 6.3 s + 1.75 = 8.0 s | ~98 min |
+
+(analysis per snapshot here 47 ms median at x 1 - 189 ms counted at x 4 -
+so 5 snapshots at x 1 need 1.6 s at 15 %: R6 rules on the PC; at x 4 the
+CPU does.) The busy queue reaches the busy rounds much sooner: three holds
+of four, each busy round within 4/3 B + 2 holds (4 B + 2 with confirming
+looks), which is why every scene signal had a label after 5 - 6 minutes
+although a round-robin pass takes 27.
+
+*A3: the hold's price* (Signal ID off / on in turn inside one rig run, 5
+pairs at x 1, 3 at x 4; 60 s a phase on `scene_basic` 430 - 440 MHz, 90 s
+on `scene_wide`; held share = holds x 0.519 s / the phase, from heimdall's
+`look.done` and from the log - the two agreed in every phase; 3ed06f6d,
+before R4's held time):
+
+| scene | sweeps / min off | on | held share | pace ruled by R6 / CPU | holds start to start (median) | sigclass thread, % of a core |
+|---|---|---|---|---|---|---|
+| basic (H 6, R 2) | 1984 (1754 - 2143) | 1675 (1550 - 1833) | 14.7 - 15.6 % | 69 / 13 | 3.48 s | 5.9 - 8.2 |
+| wide (H 471, R 95) | 34.8 (32.0 - 44.0) | 28.7 (27.3 - 30.0) | 11.5 - 12.1 % | 104 / 0 | 4.33 s | 4.2 - 5.1 |
+| basic, analysis x 4 | 1693 | 1733 | 3.5 - 5.2 % | 3 / 13 | 12.2 s | 2.1 - 2.7 (+ the sleep) |
+| wide, analysis x 4 | 35.5 | 33.1 | 5.8 - 9.2 % | 9 / 29 | 4.9 s | 2.5 - 3.3 (+ the sleep) |
+
+The held share's bound is 15 % of the window + one hold: 18 holds in a
+60 s phase (15.6 %) is the most R6 allows there (0.15 x 60 + 0.519 = 9.5
+s). Sweeps lost: the held share and the wait for the round (wide: 0.84 s
+median from the ask to the hold's start, the round's next visit). The
+analysis per snapshot, wall time: 69 ms median on the basic scene, 56 ms on
+the wide (load 12 - 45); five snapshots at 15 % = 2.3 s, under R6's 3.46 s,
+so R6 rules at x 1; at x 4 the CPU (counted 4 x: 333 ms basic, 189 ms
+wide) rules, and on the wide scene the first looks' debt skips keep the
+gap under the share's 6.3 s. The thread's CPU stays under 15 % in every
+case; at x 4 the counted analysis is 64 looks x 368 ms / 180 s = 13 %
+(basic) and 188 x 208 ms / 270 s = 14.5 % (wide). R7 (held hops measured
+like their neighbours): per hop the zoomed view's noise median in sweeps
+with a hold vs without - equal on the basic scene's hops 3 - 5, within
+0.23 dB (median difference 0.0) over the wide scene's 53 hops. The sweep
+time readout: median unchanged on the basic scene (27 - 34 ms), a sweep
+with a hold up to 0.57 s; on the wide scene the median 1.84 -> 2.08 s.
+
+*A5: the order* (`scene_basic` 430 - 452 MHz, R 12, 240 s + 120 s with a
+zoomed page window): every round reached by hold 19 (P1's bound 4 R = 48);
+the round-robin slot every 4th hold exactly; busy picks: 48 + 25 in R4's
+order by the log's busy list, and 4 picks of round 11, whose hop is not in
+that list but holds tracks (three below the classifier's labels, 451.9 -
+452.9 MHz) - R4's "holding a track", which the log's list does not show;
+with a page window the
+never-looked busy rounds in view went first (holds 0 - 1), then the rest;
+R4b: 16 confirming holds, each right after a one-hit look of the
+earliest-looked wanting hop, after 1 - 2 holds, 0 violations of P5 / P6
+(the check fails on a copy of the log with one confirming hold logged as
+ordinary).
+
+*R2's checks of R's A6 steps* (`a6check.py`: the range change clears the
+tracks and looks again; tuners / dwell / resolution / gain keep them; a
+pause cancels the request and asks nothing while paused (R3, `hold_ms` 0);
+Signal ID off cancels; another client's pause; each mode change cancels on
+the way out, leaves no `sweep` key and no sweep tracks, and the way back
+looks again; heimdall stopped parks "no data from the receiver" and
+recovers; the settings replay holds within 30 s; a dongle losing packets
+still completes holds): 38 checks PASS on R's outputs (`wR/out/a6_*_d12`),
+and FAIL on a copy with two states changed. Not run on an ASan build, and
+the 20-minute soak (A9) not run on 3ed06f6d: the orchestrator runs both on
+the merged tree (R3's busy gate and R4's look state machine change what
+they would test).
+
+Not run: the MinGW and zig syntax checks (not on this machine), hardware,
+a Pi, Windows, macOS.
+
+**The look's end and pace** (worker R4, 2026-12-06, after the independent
+review; job scratch `18dfafea/tmp/wR4/out/`).
+
+*The rules test's model* (`run_look_end`, `look_sim`;
+`SIGCLASS_ONLY_SWEEP=1 SIGCLASS_ONLY_LOOK=1` runs only it). The sweep
+branch's look against a model heimdall, one step per 8091 packet:
+- heimdall: R rounds of K tuners, a settling packet, then the dwell's
+  packets. A request attaches in a dwell's valid part, ends after
+  max(P, the dwell) packets, and a cancel or a replace ends it at once.
+  Its 2 Hz status carries the request's state.
+- the stream: Lp packets from heimdall to the tap; the control line: Lc.
+- events: Signal ID off / on, pause / resume, a mode away and back, a plan
+  change, a heimdall restart (2 s down, the settings replayed), noise
+  packets, a layout change, a refusal, and one tuner failing one round.
+- checks:
+  - I1: nothing stands at heimdall 20 ms after the receiver stopped
+    waiting.
+  - I2: holds at least the time held / 0.15 apart, measured at heimdall,
+    less the stream's delay.
+  - I3: every round held within 4 R counted holds.
+  - I4: no miss while a waited tuner could deliver - held: a tuner of the
+    round that does not fail; R3: data made after the ask, while heimdall
+    stood, not across a restart, a mode or a plan change.
+  - B1: an undisturbed hold ends with every snapshot.
+  - C3: a first look only for a hop with no look since the restart.
+- size: 30 directed runs (A1: the reviewer's `t2_fail`; B1: `t1_d100`; two
+  slow streams of 137 / 205 ms) x 3 seeds, 100 random runs of 10 - 20
+  minutes; about 10 700 heimdall holds per seed.
+- mutants, each caught:
+  - A1, the same round asked again on a timeout;
+  - a miss when any snapshot is missing;
+  - C1, no cancel on noise / layout;
+  - R6 from 519 ms;
+  - an unseen hold paced from the ask;
+  - B1, P without the dwell's packets;
+  - C2, a paused capture kept after the resume;
+  - C3, every paused capture a first look;
+  - heimdall's "over" ending the look at once.
+
+The last mutant is why GONE waits 300 ms: in the model a status sent at the
+hold's last packet overtook up to Lp packets of it.
+
+*The rig* (the real heimdall on the fake librtlsdr, scene_basic, 430 - 450
+MHz, 5 tuners, 120 s each; before = the base d6a0003b, after = the fix):
+
+| Test | Before | After |
+|---|---|---|
+| A1 (tuner 1 fails 434.7 - 434.9 MHz, dwell 5) | 46 asks, 45 timeouts, 0 looks, parked "no data" from 11 s; heimdall held 19.6 % | 35 asks, 0 misses, never parked, 126 looks (every hop but the failing one); heimdall held 14.9 % |
+| B1 (dwell 100, nothing failing) | 35 asks, 28 held, 6 timeouts | 35 asks, 34 held, 0 timeouts (91 packets asked, cancelled when full) |
+
+The same on the merge with R3's work (8121307f): A1 35 asks, 0 misses, 129
+looks, 14.85 %; B1 34 asks, 34 held, 0 timeouts.
+
+C4 (heimdall alone, bad `set_sweep_look` commands on its control port,
+`t_c4.py`): base d6a0003b - 8 refusals, none with the prefix; fix - 6
+refusals, all starting `set_sweep_look: `, a good ask and a cancel
+answered.
+
+*The random rig runs* (`t_rand.py`; the real heimdall on the fake
+librtlsdr, scene_basic, tuner 1 failing at 434.7 - 434.9 MHz, 630 s each).
+Events every 4 - 25 s, drawn from the seed:
+- Signal ID off / on;
+- pause / resume;
+- the dwell (5 - 1000 ms);
+- the range (3 - 35 MHz, plans of 1 - 19 rounds);
+- the tuners (all, three, one);
+- a mode away and back;
+- a heimdall restart (at most every 150 s).
+
+A 20 Hz poll of heimdall's status runs beside it. The checks, from that
+poll and the receiver's SWLOG:
+- I1: no request stands at heimdall outside a wait of the receiver (+-400
+  ms), and none after Signal ID goes off at the end.
+- I2: heimdall's holds at least their time / 0.15 apart (- 300 ms).
+- I3: every round of a plan that stood long enough held.
+- I4: no miss while a waited tuner delivered.
+- I5: every analysed snapshot is 74 packets of its hop's frequency, and in
+  plans of more than one round the 8091 counter is the same at both ends.
+- The poll's held / held_ms against its own holding intervals.
+
+Final runs, bdd489bc:
+
+| Seed | Asks | Holds (counter / poll) | held_ms (counter / poll) | Hold share | Snapshots (R = 1) | Misses | heimdall restarts | I1 - I5 |
+|---|---|---|---|---|---|---|---|---|
+| 202 | 113 | 111 / 111 | 56 497 / 56 553 | 8.9 % | 518 (260) | 7 | 3 | 0 |
+| 101 | 128 | 127 / 127 | 63 475 / 63 388 | 10.0 % | 408 (126) | 6 | 2 | 0 |
+
+The misses are the failing tuner's looks (GONE, nothing came) and the
+holds a restart dropped.
+
+The runs found:
+- A receiver defect, fixed in bdd489bc. Any success reply with a "look"
+  object counted as heimdall taking our ask - a set_sweep's reply too
+  (`"look":{"round":-1,"packets":0,...}`). The next status's "none" then
+  ended the look GONE, and GONE cancels nothing. Heimdall held the request
+  414 ms later for 553 ms, and the receiver had paced from the ask. Seed
+  202 before the fix: I2 3266 ms apart (R6 3687), I1 round 8 standing 400
+  ms after the wait ended. `rules::look_reply_taken` now takes only
+  set_sweep_look's own reply for our round and packets, with the old match
+  as a mutant.
+- Two defects of the tool:
+  - I1 matched asks to ends by the exact ms (the end line's "ask" is the
+    pass's start, a few ms earlier), so one open ask blinded it for the
+    whole run.
+  - The poll thread died on a reset when heimdall restarted under it.
+  t_rand now fails a run whose poll does not cover it.
+
+The pipeline's delay, from the final runs' poll (222 holds, the box at
+load 20 - 640 from other jobs' builds):
+- The tap had the held round's first packet at most 8 ms after the poll
+  saw heimdall attach the request. The median was 12 - 20 ms before it,
+  because the poll is up to 50 ms late. So the delay is under 60 ms.
+- Of 207 full looks none ended after heimdall's "over" (SWLOG
+  `after_over`).
+- The grace of 300 ms is five times that.
+
+The rules test, final (bdd489bc; 20 000 rounds): seeds 12345 and 4242,
+plain -O2 and ASan + UBSan, each 124 PASS, 101 mutants caught, no
+sanitizer report. Seed 777 fails R3's "R5 busy" case: 6 of 60 noise hops,
+against a bound of < 10 % - a binomial flake of 60 trials. R3 owns it.
+
+**The snapshot trace** (2026-12-06). The question: why does sweep mode
+publish one-look wide "Carrier" duplicates around strong narrow signals (a
+103 kHz wide 430.25 MHz CW in the page worker's capture, 0.1 kHz in
+independent mode)? Method: `KRAKEN_SIGCLASS_SNAP_DUMP` dumped every
+analysed snapshot with its hop, its packet numbers and the 8091 frequency
+change counter at both ends. `snap_check.py` mixed each CW of the scene to
+0 Hz and measured its phase per 8091 packet.
+
+Results:
+- Every snapshot is 74 contiguous packets of its hop's frequency (I5 holds).
+- 12 of 60 had the round counter change inside. All of them belong to tuners
+  0 - 3, whose one-hop blocks keep them on their hop in both rounds.
+  Tuner 4 has two hops: 0 of 15.
+- Those snapshots' first packet stands one packet of time away from the
+  rest. The 430.25 MHz CW (706.25 kHz below hop 0's centre) steps by
+  exactly 2.094 rad at that border: its rotation over 16384 samples. The
+  CWs of hops 1 and 2 turn by whole cycles per packet, so they can't show
+  it.
+- The analysis of those snapshots, and only of those, found an 82 kHz
+  carrier around the 430.25 MHz CW, a 342 kHz one at hop 0's centre and a
+  501 kHz one at 434.62 MHz: the 189 kHz and 441 kHz "Carrier" tracks of
+  the trace.
+
+The cause is heimdall's hop: it flushes its queue and gates every dongle's
+packets from before the settle's end - every channel's samples, also those
+of a tuner that does not move. When the hop takes less than a packet, no
+flagged packet is sent. The tap then glued the two sides together. The tap
+(R2) now starts a tuner's run over when the counter moves, in plans of
+more than one round; with one round the counter moves every dwell but
+nothing is flushed.
+
+The same 120 s, before the fix (8121307f) and after it (09a2e17c):
+
+| | Before | After |
+|---|---|---|
+| Snapshots with the counter moving inside | 12 / 60 | 0 / 60 |
+| CW phase steps over 0.2 rad | 3 | 0 |
+| Wide "Carrier" tracks | 2 (189 kHz, 441 kHz) | 0 |
+| Other one-look wide labels ("radar" 312 kHz, "lte" 2.26 MHz) | 2 | 0 |
+| Ids published | 43 | 35 |
+
+The rig test that fails before and passes after is t_rand.py's I5: the
+counter is the same at both ends of every analysed snapshot (in plans of
+more than one round).
+
+The other modes' single capture, checked the same way:
+- Independent mode: tuner 0 at 430.956 MHz, tuner 1 retuned 600 <-> 601
+  MHz every 100 - 300 ms (393 times in 90 s), then tuner 1's gain
+  switched 20 <-> 30 dB as often. Results: 0 phase steps in 20 analysed
+  snapshots of tuner 0 (5 more with nothing retuned: 0). No wide
+  detection, the same labels. There is no gap there: `set_independent_tuner`
+  touches only its own dongle - no flush, no flag, no counter - and that
+  tuner's own capture ends at its header frequency's change.
+- Coherent mode: a retune changes every channel's frequency, which ends
+  the capture (RETUNE). A gain change or a calibration flush brings the
+  noise source, which ends it too (NOISE).
+- The discrete scanner (coherent / wideband scan): its hop flushes every
+  channel and bumps the counter. The flag spans the settle (150 ms by
+  default - many packets), so flagged packets go out and end the capture.
+  Not covered, from code reading only: a list whose consecutive groups
+  share one frequency, scanned with a settle shorter than a packet - the
+  same unflagged gap, which the counter would mark.
+- Sweep mode with one round: the counter moves every dwell but nothing
+  moves, so nothing is flushed - the run goes on.
+
+The other modes unchanged: since the base (d6a0003b) their path differs
+only by `sweep::set_busy_gate(false)` (R3) and the snapshot dump, which is
+off unless `KRAKEN_SIGCLASS_SNAP_DUMP` is set. `on_packet` also gained two
+arguments, which only the sweep capture reads. Coherent mode on the rig
+(430.956 MHz, 90 s, two pairs; base receiver + heimdall against bdd489bc
++ its heimdall) gave:
+- Snapshots: 54 / 41 against 42 / 44. The period follows the analysis
+  time, 85 / 78 ms at a 4 % duty.
+- The same signals: the 430.25 MHz carrier, the 430.80 MHz FM's tone
+  lines and V.23, and the 431.3 MHz FSK. Its label varies between POCSAG
+  and unk_fsk in both.
+
+Not a snapshot defect: the V.23 id churn at 439.4 MHz (tuner 4, which never
+stands). Its FM's tone lines (1.2 kHz apart) are separate narrow tracks
+in the hop's tracker, which stays steady at about 8 tracks over 12 looks.
+The ids churn after it, in the list.
+
+**R10's grid table** (worker R3, 2026-12-06, commit fa1c1d30; the job's
+`wR3/out/grid_table_fa1c1d30.txt`). The rig (heimdall on the fake
+librtlsdr) with five OFDM signals - 1.536 MHz at 431.5, 3 at 436, 5 at
+443, 7.61 at 453 and 10 MHz at 466 MHz, -32 to -24 dBFS -, swept from 428 +
+k x 0.239 MHz (k 0 - 7: every signal edge at another place in its hop) to
+474 MHz, 5 tuners for 90 s and 1 tuner for 200 s, Signal ID on; a fresh
+heimdall and receiver per run. "One label" = ONE track over the signal,
+`p` >= 0.5, covering >= 80 % of it; the time from Signal ID on.
+
+| tuners | signal | one track at the end | worst edge error (kHz, lo / hi) | class, `p` over the 8 grids | one label after (s, k 0 - 7) | most tracks at once |
+|---|---|---|---|---|---|---|
+| 5 | 1.536 MHz | 8 of 8 | +15 / -15 | lte / unk_ofdm 0.34 - 0.77 | 61, 62, 53 (k 2, 5, 7); else p < 0.5 | 1 |
+| 5 | 3 MHz | 8 of 8 | -46 / +62 | lte 0.38 - 0.97 | 30 - 55 (k 1, 2: p < 0.5) | 1 |
+| 5 | 5 MHz | 8 of 8 | +170 / -48 | lte 0.91 - 0.96 | 47 - 78 | 1 |
+| 5 | 7.61 MHz | 8 of 8 | -158 / +122 | lte 0.90 - 0.95 | 22 - 68 | 2 |
+| 5 | 10 MHz | 8 of 8 | +19 / +31 | lte 0.88 - 0.93 | 17 - 43 | 3 |
+| 1 | 1.536 MHz | 8 of 8 | +15 / -16 | lte / unk_ofdm 0.40 - 0.87 | 88, 85 (k 4, 7); else p < 0.5 | 1 |
+| 1 | 3 MHz | 8 of 8 | -46 / +62 | lte 0.42 - 0.97 | 88 - 104 (k 2: p < 0.5) | 1 |
+| 1 | 5 MHz | 8 of 8 | +170 / -48 | lte 0.91 - 0.95 | 102 - 117 | 1 |
+| 1 | 7.61 MHz | 8 of 8 | -158 / +122 | lte 0.92 - 0.95 | 52 - 137 | 1 |
+| 1 | 10 MHz | 8 of 8 | +19 / +31 | lte 0.86 - 0.94 | 74 - 150 | 1 |
+
+The independent-mode reference (a tuner on each signal's centre): unk_ofdm
+0.31, lte 0.89, 0.95, 0.97, 0.97. Edge errors are within +-20 kHz except
+the three cases under *Limits* (R10): a hop >= 90 % covered limited to
+its hop edge (outward), a last piece under 172 kHz missing (inward), and
+the 3 MHz signal's straddler bracket. How a 7.61 MHz signal becomes one
+label (5 tuners, k 0): 1.1 s one hop (450.950 - 452.862, lte 0.95), 4.7 s
+449.038 - 452.862, 10.2 s to 454.775, 22.0 s to 456.688 (the whole
+signal, one label, lte 0.92) - one track throughout; k 1: 1.1 s one hop,
+11.3 s TWO tracks (451.189 - 453.102 and 455.014 - 456.926: hop 453.1 -
+455.0 not looked at yet), 16.9 s still two, 29.5 s one (449.276 -
+456.926). The count only ever went down: two or three labels appear only
+while a hop between them has not been looked at (5 tuners, up to 29 s),
+never after; with 1 tuner the list never held two. Every run's sequence
+of list states is in the file. Shown to fail on the build before R3's
+rule (fefbd926, k 1, 5 tuners): `wR3/out/gridfail_F0_k1.txt`.
+Also on the rig: scene_basic 430 - 464 MHz, 60 s, 5 tuners - the 7.61
+MHz OFDM one track (lte 0.81, 454.2028 - 461.7908 for 454.195 - 461.805)
+from its first look at 16.9 s, grown hop by hop under one id, never two.
+
+**The orchestrator's own checks of the merged tree** (2026-12-07, commit
+5d287198 = heimdall's command + the receiver of four workers + the page +
+main's b3c00fd2; clean copies on moved ports, the rig's heimdall on the
+fake librtlsdr; no hardware - the KrakenSDR was in use). What they found
+on the way is in the contract above: the wide signal that depended on the
+grid (R10 "whatever the grid") came from the first of these runs.
+- The rules test, 20000 rounds: seeds 12345 and 777, 125 PASS, 0 FAIL each.
+- A first user's session through the real page (headless Chromium;
+  scene_basic, 430 - 464 MHz, 5 tuners): the first label 1.1 - 2.4 s after
+  the mode command, every narrow signal labelled, the 7.61 MHz OFDM ONE
+  "LTE" 0.81 - 0.85 over 454.203 - 461.791 (true 454.195 - 461.805); the
+  box's note "Slows the sweep: 0.5 s hold per look" shown; paused:
+  `hold_ms` 0, heimdall asked for nothing, the note gone, looks go on
+  without a hold; a one-round range (430 - 439.5): the same; coherent:
+  no `sweep` key, no hold, the note gone; sweep again: the looks resume.
+- The hold's price, counted at heimdall (`sweeps`, `look.held_ms`), four
+  off / on pairs of 100 s, load 4 - 9:
+
+  | range | sweeps a minute off -> on | slower | held |
+  |---|---|---|---|
+  | 100 - 1000 MHz (471 steps, 95 rounds) | 46.2 -> 40.5 | 12.4 % | 12.2 % |
+  | 430 - 440 MHz (6 steps, 2 rounds) | 2186 -> 1873 | 14.3 % | 14.5 % |
+
+  The sweep loses the time held and nothing beside it (40.5 and 1870 a
+  minute expected from the holds alone). Worker R2's 16 - 18 % above was
+  measured at load 12 - 45.
+- A soak: 20.5 min of sweep mode on scene_wide (100 - 1000 MHz) with a
+  zoomed view now and then: held 12.15 % (295 holds), the `sigclass` thread
+  3.37 % of a core, RSS 126.8 -> 128.0 (half) -> 128.3 MB, never parked,
+  every one of the 471 steps looked at after 553 s, 20 tracks, the largest
+  message 7.3 KB. Then 3 min in each other mode: the thread 3.96 %
+  (coherent), 3.96 % (independent), 3.84 % (wideband scan), no hold and no
+  `sweep` key there; Signal ID off: nothing standing at heimdall; a clean
+  exit of both.
+- The page worker's suites again on this tree (main's page commit came
+  after its runs): `t_sweep` 58 / 58 (desktop), 52 / 52 (phone, DPR 2),
+  57 / 57 on real messages; `t_box` 55 / 55 and its `note` mutant caught;
+  `t_coh` 6 / 6; `t_session` 13 / 13; `t_real` 77 / 78, 78 / 78, 78 / 78 -
+  the one miss "its label stands still" (5 steps of 5 - 8 px in the 3 s
+  after the zoom, where the held peak is still finding its level; 0 and 1
+  in the other two runs): timing, not a rule. Not repeated: the new page
+  on the OLD receiver (`t_old` needs the base build; it passed before
+  main's commit, which does not touch the Signal ID code).
+- Again after the merge of main (66ea018f: the decoder secrets, licence
+  1.1, the compacted CLAUDE files; the tree d5d2ad60, clean rebuilds): the
+  rules test 125 PASS; the first-user session as above (the OFDM one "LTE"
+  0.89 over 454.205 - 461.792); `t_sweep` 58 / 58 and 52 / 52 (phone),
+  `t_box` 55 / 55, `t_coh` 6 / 6, `t_session` 13 / 13, `t_real` 77 / 78 -
+  the miss this time "zoomed on its edge": the bracket's left end 0.507 px
+  from where the test expected it against a limit of 0.5, the track's `lo`
+  having moved by some hundred Hz between the test's reading it and the
+  draw (a 1 MHz window): the test's timing again; a 6 min soak (held
+  11.96 %, the thread 2.80 %, RSS 126.7 -> 126.9 MB, never parked) and a
+  minute in each other mode (4.00 / 4.02 / 3.77 % of a core, no hold).
+- **On the KrakenSDR** (dev bench, x86, 5 tuners, 2026-12-07 02:45 NZDT,
+  the tree d5d2ad60; a test heimdall on the real librtlsdr, moved ports;
+  9 min of dongle time, heimdall's log without a fault):
+
+  | range, gain | first label | held | sweeps a minute off -> on | short / stalled |
+  |---|---|---|---|---|
+  | 410 - 422 MHz (7 steps, 2 rounds), 29.7 dB | 1.1 s | 14.5 % (30 holds in 101 s) | 1464 -> 1262 (13.8 % slower) | 0 / none |
+  | 450 - 503 MHz (28 steps, 6 rounds), 33.8 dB | 2.2 s | 14.5 % (43 holds in 150 s) | 487 -> 415 (14.9 % slower) | 0 / none |
+
+  The known local systems carry their labels: the Tait DMR control channel
+  415.6381 MHz "DMR" 1.00 (also 413.729, 414.888, 418.275, 418.513), MPT1327
+  416.587 / 417.762 / 417.812 MHz "MPT1327" 0.98 - 0.99, the DMR Tier III
+  control channels 455.757 / 456.507 / 457.682 / 457.882 MHz "DMR" 1.00,
+  the P25 control channels 498.764 / 498.926 / 499.188 / 499.764 / 500.589
+  MHz "P25 Phase 1" 1.00, FLEX on 489.592; every step looked at
+  (`looked` = `steps`), back in coherent mode with Signal ID off nothing
+  standing at heimdall. Seen there and NOT sweep mode's own: around the
+  very strong 415.64 MHz carrier (it saturates the band above it) wide
+  low-confidence tracks ("Unknown PSK / QAM" 265 - 340 kHz at 0.29 - 0.35,
+  "DMR" 150 kHz) and second tracks beside strong channels come and go from
+  look to look - the classifier core on an overdriven band, hidden by the
+  50 % limit where the confidence is low; not compared with independent
+  mode on the same band.
+- Again before the merge into main (2026-12-15; main had moved 215
+  commits - the gnss plugin, `kp::Host::calibrating`, page changes
+  elsewhere - and merged without a conflict; the tree 484d8cc0, clean
+  rebuilds, the rig): the rules test 125 PASS; the first-user session
+  (the OFDM one "LTE" 0.81 - 0.82 over 454.203 - 461.82); `t_sweep`
+  58 / 58 and 52 / 52 (phone), `t_box` 55 / 55, `t_coh` 6 / 6, `t_real`
+  78 / 78, `t_session` 13 / 13; a 6 min soak (held 12.08 %, the thread
+  2.35 %, never parked) and a minute in each other mode. No hardware: the
+  KrakenSDR was in use.

@@ -25,7 +25,6 @@
 #include "sigclass_service.hpp"
 #include "decimator_manager.hpp"
 #include "doa_logger.hpp"
-#include "bearing_history.hpp"
 #include "bearing_audio.hpp"
 #include "voice2text.hpp"
 #include "networking/tcp_client.hpp"
@@ -550,10 +549,11 @@ void DataReceiver::data_receiver_thread() {
                 // the classifier's snapshot while a capture is armed (one
                 // atomic load per packet otherwise). Here every packet passes,
                 // heimdall's and a playback's, retuning and noise ones included (in
-                // sweep mode the worker is parked: never armed - sigclass_service.cpp)
+                // sweep mode: every tuner of a held round, each into its own buffer -
+                // in front of the sweep branch below)
                 if (sigsvc::armed())
                     sigsvc::on_packet(buffer.data() + offset + header_size, channels, samples, ch_freq_hz.data(),
-                                      noise_source != 0, is_retuning, stream_gap);
+                                      noise_source != 0, is_retuning, stream_gap, packet_seq, frequency_change_counter);
                 stream_gap = false;
 
                 // Sync active_num_elements from the wire header BEFORE the
@@ -1109,12 +1109,9 @@ void DataReceiver::decimation_processor_thread() {
                             }
 
                             inst->music_processor->setNoiseInput(noise_held);
-                            const int64_t stamp_before = inst->music_processor->getResultStampMs();
+                            // (its frames reach the DoA recording through rdf_mapper's
+                            // sampler: the recording gate's data points, bearing_history.hpp)
                             inst->music_processor->processDecimatedIQ(result.decimated_data);
-                            // a frame published: the DoA recording's row when the
-                            // row interval says so (bearing_history.hpp; a noise-source
-                            // frame - the Debug switch's - never: music_frame skips it)
-                            if (inst->music_processor->getResultStampMs() != stamp_before) bhist::music_frame(*inst);
                         }
                         // per-packet DoA (ADS-B, AIS, DME, ISM devices) / the Digital
                         // squelch: the stream the decoder's packets and confirmed frames
@@ -1894,6 +1891,7 @@ static void drain_control_socket_locked() {
             stnident::ingest(scratch, static_cast<size_t>(n));                    // an older heimdall's "Unknown command"
             ControlHandler::ingest_sweep_reply(scratch, static_cast<size_t>(n));   // an older heimdall's refusal
             sweep::ingest_control_reply(scratch, static_cast<size_t>(n));          // the gain curve in its status
+            sigsvc::ingest_control_reply(scratch, static_cast<size_t>(n));         // Signal ID: set_sweep_look in its status
             if (static_cast<size_t>(n) < sizeof(scratch)) break;  // drained
             continue;                                             // more waiting
         }

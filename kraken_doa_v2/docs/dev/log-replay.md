@@ -211,6 +211,21 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     record's time); estimates / marginals cached per grid version.
     Measured: ~10-16 ms per record in Chrome / node (0.7-2.6 s for the
     sample drives, 20-26 s for a 2 h 2-VFO log of 1404 records)
+  - DATA POINTS (rows of this receiver's recording since 2026-12-17,
+    *mobile-df.md* / *bearing-history.md* *Data points*): recognised from
+    the row (CSV field 14 `P<flags>`, SQLite `row_flags` with bit 1), their
+    spectrum kept as the receiver keeps it (`rdfRowQText` / `rdfRowQU8`),
+    and in `lrHeat` each bearing of the map (bit 2) is rebuilt
+    (`rdfRowToLobe` at the row's heading) and added 1:1 - no `RdfGate`, no
+    speed / turn / duplicate / place rule: the replay gives the live map's
+    records. Bit 2 off: counted ("data points not on the map"), left out.
+    A point with no frame in its lobe (bits 8-17 = 0) has heading fields 0
+    and an array-frame spectrum: `lrParse` reads it as a row without a
+    heading (`o.hdg` / `o.brg` / `o.gh` / `o.ch` NaN; `o.rel` kept), so no
+    north-referenced view (its lobe on the map, the bearing plot, "As
+    recorded") turns it to north
+    They make no places (cut C2). Rows without the flags go the way above,
+    unchanged; a mixed log runs both in time order
   - a heat job (`lrHeat`, op 'heat' {job, sig, rangeKm}) runs in 80 ms
     slices (a newer job / cancel / load gets in between): per record its
     estimate (`ests`, keyed by the time the window CLOSED - when it was

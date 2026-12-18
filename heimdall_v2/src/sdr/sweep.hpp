@@ -53,6 +53,19 @@ constexpr uint32_t sweep_hop_packets(uint32_t dwell_ms) {
     return n < 1 ? 1u : static_cast<uint32_t>(n);
 }
 
+static_assert(SWEEP_LOOK_PACKETS_MAX == sweep_hop_packets(SWEEP_DWELL_MAX_MS),
+              "SWEEP_LOOK_PACKETS_MAX = the packets of SWEEP_DWELL_MAX_MS");
+
+// 8092 set_sweep_look (kraken_doa_v2/docs/dev/signal-classifier.md, "Sweep
+// mode: looks on a held round", C1; docs/dev/operating-modes.md, "Looks on a
+// held round"): ONE dwell on round `round` lasts until `packets` valid sets
+// have gone out since its flag cleared (never fewer than the plan's
+// hop_packets). packets 0 cancels (the round then ignored). Only in sweep
+// mode; round 0 .. rounds - 1 of the plan in force, packets 0 ..
+// SWEEP_LOOK_PACKETS_MAX. "" = done (replaces a standing request), else the
+// reason (nothing changed). Not saved.
+std::string apply_sweep_look(int64_t round, uint32_t packets);
+
 // set_operating_mode() entering SWEEP (settings_mutex held), BEFORE the mode
 // is stored: round 0, running, the 8091 retuning flag on until the first
 // hop has settled (the tuners are wherever the previous mode left them)

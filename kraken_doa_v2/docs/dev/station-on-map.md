@@ -37,4 +37,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   fixed + the confirm switch, a viewshed point and a marker's viewshed
   dragged, Esc, a panel edit followed), t_vs_touch.py (tap select, touch
   drag, touch heading)
-
+- A GPS station's typed heading (Station Information → Heading,
+  `GPS_HEADING:`, 2026-12-17 - *mobile-df.md* "Typed heading on a GPS
+  station") is not turned on the map: the station stays a GPS one here
+  (selectable, not draggable, "Set station here" asks first); the heading
+  tick and the lobes follow the typed heading

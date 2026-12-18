@@ -9,6 +9,7 @@
 #include "networking/data_receiver.hpp"
 #include "networking/gpsd_client.hpp"
 #include "utils/json_escape.hpp"
+#include "utils/parse_num.hpp"
 
 void StationInfo::setId(const std::string& id) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -155,6 +156,16 @@ void StationInfo::getStatic(double& lat, double& lon, double& heading) const {
     heading = static_heading_;
 }
 
+void StationInfo::setGpsHeading(double deg) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    gps_heading_ = deg;
+}
+
+double StationInfo::getGpsHeading() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return gps_heading_;
+}
+
 void StationInfo::setPlaybackOverride(double lat, double lon, double heading, bool moving, double speed) {
     std::lock_guard<std::mutex> lock(mutex_);
     ov_on_ = true;
@@ -172,6 +183,7 @@ void StationInfo::clearPlaybackOverride() {
 
 StationLocation StationInfo::resolve() const {
     StationLocation out;
+    double typed = NAN;   // the GPS station's typed heading (NaN: auto)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         out.id = id_;
@@ -190,6 +202,7 @@ StationLocation StationInfo::resolve() const {
             return out;
         }
         out.source = source_;
+        typed = gps_heading_;
         if (source_ == LocationSource::STATIC) {
             out.lat = static_lat_;
             out.lon = static_lon_;
@@ -208,9 +221,15 @@ StationLocation StationInfo::resolve() const {
             out.speed = f.speed;
             out.timestamp_ms = f.timestamp_ms;
         }
-        // A compass heading can be valid even without a position fix; otherwise
-        // fall back to the movement-derived track. Mirrors GpsFix::heading().
-        if (f.has_compass) {
+        // A typed heading (GPS_HEADING:<deg>) wins over a compass and the
+        // course; a compass heading can be valid even without a position fix;
+        // otherwise fall back to the movement-derived track. Mirrors GpsFix::heading().
+        if (is_finite_value(typed)) {
+            out.heading = typed;
+            out.heading_valid = true;
+            out.from_compass = false;
+            out.manual_heading = true;
+        } else if (f.has_compass) {
             out.heading = f.compass_heading;
             out.heading_valid = true;
             out.from_compass = true;

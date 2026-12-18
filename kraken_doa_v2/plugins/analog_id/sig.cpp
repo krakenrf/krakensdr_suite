@@ -44,6 +44,15 @@ namespace asig {
 namespace {
 constexpr double PI = 3.14159265358979323846;
 constexpr int AMASK = 32767;
+// a steady tone followed by a digital radio's symbols (Sig::preamble_follows):
+// the tone's phase from PRE_REF samples ending PRE_GAP before its last
+// window's end, the symbols looked for in PRE_NSUB x PRE_SUB samples from
+// PRE_D after it, through a PRE_TAPS band-pass; the thresholds from the
+// measured envelope (README *Digital preambles*)
+constexpr int PRE_REF = 2400, PRE_GAP = 120, PRE_D = 60, PRE_SUB = 480, PRE_NSUB = 8, PRE_TAPS = 63;
+constexpr int PRE_LOOK = PRE_D + PRE_NSUB * PRE_SUB + PRE_TAPS / 2 + 1;   // audio needed after the tone
+constexpr int PRE_WAIT = 24000;   // a tone going on (unsteady) after its segment: looked at again for 2 s
+constexpr float PRE_LVL = 0.3f, PRE_QMEAN = 0.06f, PRE_SPREAD = 0.35f, PRE_TONE = 0.4f, PRE_HIT = 2.0f;
 const float DTMF_LO[4] = {697, 770, 852, 941};
 const float DTMF_HI[4] = {1209, 1336, 1477, 1633};
 const char DTMF_KEYS[17] = "123A456B789C*0#D";
@@ -156,6 +165,7 @@ void Sig::reset() {
     dt_in_ = false;
     dt_acc_ = -1;
     dt_str_.clear();
+    pend_ = PendTone{};
     events.clear();
     // 2nd-order Butterworth high-pass, 300 Hz at 12 kHz (bilinear) for the FFSK path
     const double K = std::tan(PI * 300.0 / FS_AU), nm = 1.0 / (1.0 + std::sqrt(2.0) * K + K * K);
@@ -183,6 +193,7 @@ void Sig::process(const float* x, size_t n) {
         }
         k_++;
         if (k_ % HOP == 0 && k_ >= WIN) frame(k_ - 1);
+        if (pend_.on && k_ >= pend_.k_dec) pend_eval();
     }
     for (auto it = jobs_.begin(); it != jobs_.end();) {
         bool done;
@@ -862,7 +873,24 @@ void Sig::seg_close() {
             ev.kb = static_cast<double>(seg_.k1) - 0.25 * WIN;
             ev.dev_hz = seg_.amp;
             if (dump) fprintf(stderr, "SIG tone %.1f Hz %.0f ms\n", seg_.f, ev.tone_ms);
-            events.push_back(ev);
+            // reported once what follows it is known (pend_eval). The same
+            // tone again right after the one waiting (a break in it: noise,
+            // a fade - a weak preamble splits so): one tone, its end decides.
+            // Another steady tone after it: no symbols followed - reported
+            if (pend_.on && std::abs(seg_.f - pend_.f) <= 0.01 * pend_.f &&
+                seg_.k0 - pend_.k1 <= static_cast<int64_t>(0.2 * FS_AU)) {
+                ev.ka = pend_.ev.ka;
+                ev.tone_ms = static_cast<float>((seg_.k1 - (pend_.ev.ka + 0.75 * WIN)) / FS_AU * 1000) + 0.5f * WIN / FS_AU * 1000;
+                ev.dev_hz = std::max(ev.dev_hz, pend_.ev.dev_hz);
+                if (dump) fprintf(stderr, "SIG tone joins the one waiting: %.0f ms\n", ev.tone_ms);
+            } else if (pend_.on) {
+                events.push_back(pend_.ev);
+            }
+            pend_.on = true;
+            pend_.ev = ev;
+            pend_.f = seg_.f;
+            pend_.k1 = pend_.k1_seg = seg_.k1;
+            pend_.k_dec = seg_.k1 + PRE_LOOK;
         }
         if (b > 0) {
             seq_eval(true);   // what came before it is complete
@@ -874,6 +902,151 @@ void Sig::seg_close() {
     seq_last_k_ = seg_.k1;
     seq_eval(false);
     if (seq_.size() > 48) seq_.erase(seq_.begin(), seq_.begin() + 16);   // voice going on: the oldest go
+}
+
+// The steady tone waiting in pend_: reported, unless a digital radio's
+// symbols follow it (then it was that radio's preamble: nothing reported)
+void Sig::pend_eval() {
+    int skip = 0;
+    const After a = preamble_follows(pend_.f, pend_.k1, &skip);
+    if (a == AFTER_TONE && pend_.k1 - pend_.k1_seg < PRE_WAIT) {
+        // the tone itself goes on (unsteady: noise, voice over it): what
+        // follows its real end decides - looked at again further on
+        pend_.k1 += static_cast<int64_t>(skip) * PRE_SUB;
+        pend_.k_dec += static_cast<int64_t>(skip) * PRE_SUB;
+        return;
+    }
+    pend_.on = false;
+    if (a == AFTER_SYMBOLS) return;
+    events.push_back(pend_.ev);
+}
+
+// A digital FM radio's preamble - alternating extreme symbols, M17's +3 -3
+// (4FSK), D-STAR's 1010 (GMSK) - is a steady tone at half the symbol rate in
+// the discriminator (2400 Hz at 4800 symbols/s), and some radios send it for
+// 0.25 s and more (a user's DM32 with Lyra firmware: M17 0.33 s, D-STAR 0.26
+// s; an Icom ID-5100 0.13 s): as long as a tone burst. What follows tells
+// them apart: the preamble runs straight into data symbols on the same clock
+// and at the same deviation, an analog tone into silence, voice, music or the
+// end of the carrier. So, on the audio band-passed to 0.5-1.5 times the
+// tone's frequency f: the tone's frequency and phase from its last 200 ms,
+// then in eight 40 ms windows from 5 ms after it the line of the squared
+// signal at 2 f (the symbol rate: symbols peak at the instants the
+// preamble's peaks set) projected on the phase the tone predicts, over the
+// window's power - q = 0.5 for the tone itself, ~0 (+-) for anything not
+// keyed by its clock -, the tone's own line t and the power. Windows where t
+// stays >= PRE_TONE: the tone runs on (noise or voice broke its steady
+// segment) - looked at again from where it ends. Symbols follow when, from
+// the first window without the tone, the mean q >= PRE_QMEAN, the level >=
+// PRE_LVL of the tone's, the power steady (std / mean <= PRE_SPREAD: FM
+// symbols have a constant level, voice and music do not) and no tone again,
+// over those windows less up to two of a carrier dropout's clicks (measured,
+// README *Digital preambles*)
+Sig::After Sig::preamble_follows(double f, int64_t k1, int* skip) const {
+    if (!(f > 0) || f * 1.5 >= 0.5 * FS_AU) return AFTER_OTHER;
+    // band-pass 0.5 f .. 1.5 f (windowed sinc, Hamming)
+    double h[PRE_TAPS];
+    const double f1 = 0.5 * f / FS_AU, f2 = 1.5 * f / FS_AU;
+    for (int t = 0; t < PRE_TAPS; t++) {
+        const double m = t - (PRE_TAPS - 1) / 2.0;
+        const double lp2 = m == 0 ? 2 * f2 : std::sin(2 * PI * f2 * m) / (PI * m);
+        const double lp1 = m == 0 ? 2 * f1 : std::sin(2 * PI * f1 * m) / (PI * m);
+        h[t] = (lp2 - lp1) * (0.54 - 0.46 * std::cos(2 * PI * t / (PRE_TAPS - 1)));
+    }
+    // y(i) = the band-passed audio at sample k1 + i (centred: no delay)
+    auto y = [&](int i) {
+        const int64_t c = k1 + i + (PRE_TAPS - 1) / 2;
+        double s = 0;
+        for (int t = 0; t < PRE_TAPS; t++) s += h[t] * au_[(c - t) & AMASK];
+        return s;
+    };
+    // the tone: two halves of the reference, frequency from their phase step
+    const int half = PRE_REF / 2, r0 = -PRE_GAP - PRE_REF;
+    const double w0 = 2 * PI * f / FS_AU;
+    std::complex<double> z1 = 0, z2 = 0;
+    for (int i = 0; i < PRE_REF; i++) {
+        const std::complex<double> v = y(r0 + i) * std::polar(1.0, -w0 * (r0 + i));
+        (i < half ? z1 : z2) += v;
+    }
+    const double amp = (std::abs(z1) + std::abs(z2)) / half;   // the tone's amplitude after the band-pass
+    if (!(amp > 0)) return AFTER_OTHER;
+    const double w = w0 + std::arg(z2 * std::conj(z1)) / half;   // its frequency (rad / sample)
+    const double ic = r0 + half + (half - 1) / 2.0;                 // z2's centre
+    const double ph_c = std::arg(z2) + w0 * ic;                      // the tone's phase there
+    // per window: the squared signal's line at 2 w (q), the tone's own line
+    // (t, of its amplitude), the power (of the tone's)
+    float qs[PRE_NSUB], ts[PRE_NSUB], ps[PRE_NSUB];
+    for (int s = 0; s < PRE_NSUB; s++) {
+        double e[PRE_SUB], m = 0;
+        const int i0 = PRE_D + s * PRE_SUB;
+        std::complex<double> zt = 0;
+        for (int i = 0; i < PRE_SUB; i++) {
+            const double v = y(i0 + i);
+            e[i] = v * v;
+            m += e[i];
+            zt += v * std::polar(1.0, -(ph_c + w * (i0 + i - ic)));
+        }
+        const double mean = m / PRE_SUB;
+        double re = 0;
+        for (int i = 0; i < PRE_SUB; i++) re += (e[i] - mean) * std::cos(2 * (ph_c + w * (i0 + i - ic)));
+        qs[s] = static_cast<float>(m > 0 ? re / m : 0);
+        ts[s] = static_cast<float>(2 * std::abs(zt) / PRE_SUB / amp);
+        ps[s] = static_cast<float>(2 * mean / (amp * amp));
+    }
+    // the windows from the first without the tone (it may run on past its
+    // steady segment: noise or voice over it broke the segment)
+    int j = 0;
+    while (j < PRE_NSUB && ts[j] >= PRE_TONE) j++;
+    After a = AFTER_OTHER;
+    double qm = 0, pm = 0, pv = 0, tmax = 0;
+    if (j > 1) {
+        // it runs on: from where it ends, the reference again from its last
+        // 200 ms (the phase predicted far ahead drifts on a weak signal)
+        a = AFTER_TONE;
+        *skip = j - 1;
+    } else {
+        // a carrier dropout (a fade, 5-30 ms) fills one or two windows with
+        // FM clicks: windows over PRE_HIT x the median power are left out,
+        // at most two, at least five kept
+        bool use[PRE_NSUB];
+        float sorted[PRE_NSUB];
+        int n = 0;
+        for (int s = j; s < PRE_NSUB; s++) sorted[n++] = ps[s];
+        std::sort(sorted, sorted + n);
+        const float med = n % 2 ? sorted[n / 2] : 0.5f * (sorted[n / 2 - 1] + sorted[n / 2]);
+        int hit = 0;
+        for (int s = j; s < PRE_NSUB; s++) hit += ps[s] > PRE_HIT * med;
+        for (int s = 0; s < PRE_NSUB; s++) use[s] = s >= j && (hit > 2 || n - hit < 5 || ps[s] <= PRE_HIT * med);
+        n = 0;
+        for (int s = 0; s < PRE_NSUB; s++) {
+            if (!use[s]) continue;
+            n++;
+            qm += qs[s];
+            pm += ps[s];
+            tmax = std::max(tmax, static_cast<double>(ts[s]));
+        }
+        qm /= n;
+        pm /= n;
+        for (int s = 0; s < PRE_NSUB; s++)
+            if (use[s]) pv += (ps[s] - pm) * (ps[s] - pm);
+        const double spread = pm > 0 ? std::sqrt(pv / n) / pm : 1e9;
+        if (std::sqrt(pm) >= PRE_LVL && qm >= PRE_QMEAN && spread <= PRE_SPREAD && tmax < PRE_TONE) a = AFTER_SYMBOLS;
+        if (dump)
+            fprintf(stderr, "PREAMBLE? from window %d (%d left out): level %.2f q %.3f spread %.2f\n", j,
+                    PRE_NSUB - j - n, std::sqrt(pm), qm, spread);
+    }
+    if (dump) {
+        fprintf(stderr, "PREAMBLE? k1=%lld f=%.2f %.2f Hz q", static_cast<long long>(k1), f, w * FS_AU / (2 * PI));
+        for (int s = 0; s < PRE_NSUB; s++) fprintf(stderr, " %.3f", qs[s]);
+        fprintf(stderr, " tone");
+        for (int s = 0; s < PRE_NSUB; s++) fprintf(stderr, " %.2f", ts[s]);
+        fprintf(stderr, " power");
+        for (int s = 0; s < PRE_NSUB; s++) fprintf(stderr, " %.2f", ps[s]);
+        fprintf(stderr, " -> %s\n", a == AFTER_SYMBOLS ? "symbols follow: a digital preamble, dropped"
+                                    : a == AFTER_TONE  ? "the tone goes on: later"
+                                                       : "tone");
+    }
+    return a;
 }
 
 // selcall: the best run of 4+ segments one standard reads - every tone of it

@@ -326,7 +326,7 @@ std::atomic<bool> g_on{true};
 std::atomic<double> g_mb{DEFAULT_MB};
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_running{false};
-std::atomic<int> g_interval_ms{1000};       // the legacy rows' interval (LOG_INTERVAL:)
+std::atomic<int> g_interval_ms{1000};       // the recording gate's period (LOG_INTERVAL:; status interval_ms)
 std::atomic<bool> g_mb_known{false};
 std::atomic<bool> g_restored{false};        // the settings replay ran: the tuning is known (before it the
                                             // receiver takes heimdall's data for its default 100 MHz)        // the persisted size limit is set: nothing is trimmed before
@@ -405,14 +405,6 @@ int64_t grace_ms() {
     return g;
 }
 
-// --- the legacy rows' pacing per VFO (cap_mu): the frame stamp last taken and
-// the next row's due time (a grid of the interval)
-struct Pace {
-    int64_t last = 0, due = 0;
-};
-std::mutex cap_mu;
-std::map<int, Pace> cap_last;
-
 // --- the live waterfall's rings (live_mu) -------------------------------------
 struct LiveRing {
     double freq = 0;
@@ -454,7 +446,7 @@ std::condition_variable q_cv;
 std::deque<QF> qf;
 std::deque<QI> qi;                         // ID results (q_mu)
 std::atomic<uint64_t> g_qi_lost{0};        // dropped from a full queue (the status's ids.dropped)
-std::deque<std::pair<uint64_t, DoaRecord>> qr;   // legacy rows (music_frame), numbered in queue order
+std::deque<std::pair<uint64_t, DoaRecord>> qr;   // the data points' rows (point), numbered in queue order
 uint64_t g_rec_seq = 0;                    // (q_mu) the number of the last row queued
 std::deque<std::function<void()>> jobs;
 std::thread worker_thr, export_thr;
@@ -1360,7 +1352,7 @@ bool arch_each(int tbl, int64_t track, int64_t lo, int64_t hi, Dec dec, F f, con
 int used_hdg_kind(const arch::SecRow& x) {   // 0 none, 2 gps, 3 compass, 4 fixed
     const int fl = x.flags == arch::NONE ? 0 : x.flags;
     if (!(fl & F_NORTH) || x.hdg == arch::NONE) return 0;
-    return (fl & F_STATIC) ? 4 : (fl & F_COMPASS) ? 3 : 2;
+    return (fl & (F_STATIC | F_MANUAL)) ? 4 : (fl & F_COMPASS) ? 3 : 2;
 }
 // the heading of source kind (2-4) of a second, centideg; NONE: unknown
 int src_hdg(const arch::SecRow& x, int kind) {
@@ -1774,7 +1766,7 @@ struct Worker {
         db.exec(("DELETE FROM ids WHERE last_s < " + std::to_string(lo)).c_str());
     }
 
-    // ---- a legacy row (music_frame) -> written with the next flush
+    // ---- a data point's row (point) -> written with the next flush
     void take_rec(uint64_t seq, DoaRecord&& r) {
         const int64_t tr = track_for(r.decimator_id, static_cast<double>(r.freq_hz));
         if (tr) ready_rec.push_back(RR{tr, seq, std::move(r)});
@@ -2020,7 +2012,7 @@ struct Worker {
             sqlite3_bind_double(st, 12, r.lat);
             sqlite3_bind_double(st, 13, r.lon);
             sqlite3_bind_double(st, 14, compass ? r.compass_heading : r.gps_heading);
-            sqlite3_bind_int(st, 15, compass ? 1 : 0);
+            sqlite3_bind_int64(st, 15, r.row_flags ? r.row_flags : (compass ? PT_COMPASS : 0));
             sqlite3_bind_double(st, 16, smax);
             sqlite3_bind_blob(st, 17, z.data(), static_cast<int>(z.size()), SQLITE_TRANSIENT);
             sqlite3_bind_int64(st, 18, cur_k_);
@@ -2050,7 +2042,7 @@ struct Worker {
                 std::array<uint8_t, BINS> u{};
                 for (int i = 0; i < BINS; i++)
                     u[i] = static_cast<uint8_t>(std::lround(mx > mn ? 255.0 * (v[i] - mn) / (mx - mn) : 0.0));
-                const uint32_t flags = (x.fand & (F_POS | F_NORTH | F_HDG_OK)) | (x.flast & (F_STATIC | F_COMPASS));
+                const uint32_t flags = (x.fand & (F_POS | F_NORTH | F_HDG_OK)) | (x.flast & (F_STATIC | F_COMPASS | F_MANUAL));
                 sqlite3_bind_int(st, 6, static_cast<int>(std::lround(255.0 * std::clamp(x.csum / x.nf, 0.0, 1.0))));
                 sqlite3_bind_int(st, 7, static_cast<int>(std::lround(lobe_peak(v.data()) * 100)) % 36000);
                 sqlite3_bind_int(st, 8, static_cast<int>(flags));
@@ -7864,6 +7856,8 @@ struct Reader {
         r->lat = x.lat;
         r->lon = x.lon;
         const bool compass = x.hs & 1;
+        // (a data point: its facts in the exports - the CSV's P<flags>, the SQLite row_flags)
+        r->row_flags = (x.hs & PT_POINT) ? static_cast<uint32_t>(x.hs) : 0;
         r->gps_heading = compass ? 0.0 : x.hdg;
         r->compass_heading = compass ? x.hdg : 0.0;
         r->heading_sensor = compass ? "Compass" : "GPS";
@@ -8211,12 +8205,14 @@ bool job_step() {
                              " are not read for a replay - choose a shorter span");
         // a replay that asked for at most max_rows: one row of each k (thin_rows)
         if (j->stream && j->sp.max_rows > 0 && n > j->sp.max_rows) {
+            // the gap that closes a group: what a group spans when the rows come at the
+            // span's mean spacing (every x that - data points come by distance or by
+            // time, an older recording's at its row interval), at least THIN_GAP_MIN_MS
+            const int64_t mean_ms = std::max<int64_t>(1, (j->sp.t1_ms - j->sp.t0_ms) / std::max<int64_t>(1, n));
             j->every = (n + j->sp.max_rows - 1) / j->sp.max_rows;
             n = (n + j->every - 1) / j->every;
             j->total = n;
-            // the gap that closes a group: what a group spans when the rows come at the
-            // row interval (every x the interval), at least THIN_GAP_MIN_MS
-            j->gap_ms = std::max<int64_t>(THIN_GAP_MIN_MS, j->every * std::max(1, g_interval_ms.load()));
+            j->gap_ms = std::max<int64_t>(THIN_GAP_MIN_MS, j->every * mean_ms);
             j->gap_left = j->sp.max_rows / 10;
         }
         if (j->stream && !j->sp.whole && n > STREAM_MAX_ROWS)
@@ -9123,49 +9119,26 @@ void stop() {
     if (export_thr.joinable()) export_thr.join();
 }
 
-void music_frame(const DecimatorManager::DecimatorInstance& dec) {
+void point(DoaRecord&& r) {
     if (!g_on.load(std::memory_order_relaxed) || !g_running.load(std::memory_order_relaxed) || !g_db_ready.load() ||
         !g_restored.load(std::memory_order_relaxed))
         return;
-    if (!dec.music_processor) return;
-    const int64_t stamp = dec.music_processor->getResultStampMs();
-    if (stamp <= 0) return;
-    // what the store never keeps: another mode, DoA off, a playback, the noise source - while heimdall
-    // calibrates, and a frame computed from noise-source blocks (the Debug switch lets MUSIC run through the noise
-    // source for the page: isResultNoise marks those frames, also one published after the flag dropped)
-    if (multi_tuner_mode() || !doa_enabled.load(std::memory_order_relaxed) || playback::active() || doa_is_calibrating() ||
-        dec.music_processor->isResultNoise())
-        return;
-    {
-        // the row interval: one row per interval, as the logger wrote them - it
-        // woke at every interval and took the newest frame. A grid of due
-        // times (due += interval), the first frame at or after each: "at least
-        // one interval after the last row" let every row slip by part of a
-        // frame time (1.007 s a row at 1 s, 0.107 s at 0.1 s with ~70 frames/s).
-        // Every frame when the interval is shorter than the frame time. The grid
-        // starts again after a gap (no frame for an interval: the squelch, a
-        // retune) and when the clock went back.
-        std::lock_guard<std::mutex> lk(cap_mu);
-        Pace& p = cap_last[dec.id];
-        if (stamp == p.last) return;
-        const int64_t iv = g_interval_ms.load(std::memory_order_relaxed);
-        if (p.due > 0 && stamp < p.due && stamp >= p.due - iv) return;
-        p.due = p.due > 0 && stamp >= p.due && stamp < p.due + iv ? p.due + iv : stamp + iv;
-        p.last = stamp;
-    }
-    DoaRecord r;
-    if (!capture_doa_record(dec, now_ms(), station_info.resolve(), &r)) return;
-    {
-        std::lock_guard<std::mutex> lk(q_mu);
-        if (qr.size() >= RQUEUE_MAX) qr.pop_front();
-        qr.emplace_back(++g_rec_seq, std::move(r));
-    }
+    // (a debug playback / recording: nothing it brings is stored)
+    if (playback::active()) return;
+    std::lock_guard<std::mutex> lk(q_mu);
+    if (qr.size() >= RQUEUE_MAX) qr.pop_front();
+    qr.emplace_back(++g_rec_seq, std::move(r));
 }
 
 void settings_restored() { g_restored = true; }
 
+void gate_changed() {
+    std::lock_guard<std::mutex> lk(SH().mu);
+    mark_changed();
+}
+
 void set_interval_ms(int ms) {
-    ms = std::clamp(ms, 1, 60000);
+    ms = std::clamp(ms, 100, 3600000);
     if (g_interval_ms.exchange(ms) != ms) {
         std::lock_guard<std::mutex> lk(SH().mu);
         mark_changed();
@@ -9392,11 +9365,6 @@ bool session_start(DoaFormat fmt, const std::string& name, std::string* err) {
         x->start_seq = g_rec_seq;   // rows queued from now on
     }
     {
-        // the first row of every VFO at once, not up to an interval later (the logger's start)
-        std::lock_guard<std::mutex> lk(cap_mu);
-        cap_last.clear();
-    }
-    {
         std::lock_guard<std::mutex> lk(e_mu);
         for (const auto& o : g_sessions)
             if (o->stop_seq == UINT64_MAX) return true;   // one runs already
@@ -9554,11 +9522,13 @@ void frame_heads(const Frame& f, bool north, int* hb, double* hg, double* hc, do
     if (north) *flags |= F_NORTH;
     if (f.fixed) *flags |= F_STATIC;
     if (f.compass) *flags |= F_COMPASS;
-    // rdf_mapper's gates: a static location, a compass not turning fast, a GPS
-    // course while moving and not turning
-    const bool gps_course = !f.compass && !f.fixed;
+    if (f.manual) *flags |= F_MANUAL;
+    // rdf_mapper's gates: a static location, a GPS station's typed heading
+    // while it stands, a compass not turning fast, a GPS course while moving
+    // and not turning
+    const bool gps_course = !f.compass && !f.fixed && !f.manual;
     if (north && pos &&
-        (f.fixed || (f.compass && f.yaw_dps <= rdfmap::YAW_LIMIT_COMPASS_DPS) ||
+        (f.fixed || (f.manual && f.manual_ok) || (f.compass && f.yaw_dps <= rdfmap::YAW_LIMIT_COMPASS_DPS) ||
          (gps_course && f.spd >= rdfmap::MIN_SPEED_MPS && f.yaw_dps <= rdfmap::YAW_LIMIT_GPS_DPS)))
         *flags |= F_HDG_OK;
 }
@@ -9661,7 +9631,7 @@ void frame(const Frame& f) {
     const bool pos = (q.flags & F_POS) != 0;
     if (playback::active()) q.flags |= F_SANDBOX;
     // the frame's bearing sigma (as rdf_mapper's heat map): MUSIC / site + the heading source
-    const double hs = f.fixed ? 1.0 : f.compass ? 4.0 : 1.5 + 8.0 / std::max(f.spd, rdfmap::MIN_SPEED_MPS);
+    const double hs = f.fixed || f.manual ? 1.0 : f.compass ? 4.0 : 1.5 + 8.0 / std::max(f.spd, rdfmap::MIN_SPEED_MPS);
     q.sig = static_cast<float>(std::hypot(BASE_SIGMA_DEG, hs));
     q.lat = pos ? f.lat : NAN;
     q.lon = pos ? f.lon : NAN;
@@ -11580,12 +11550,12 @@ bool status_changed() {
 static std::string hdg_now_json() {
     const StationLocation sl = station_info.resolve();
     const bool fixed = sl.source == LocationSource::STATIC;
-    const char* used = !sl.heading_valid ? "none" : fixed ? "fixed" : sl.from_compass ? "compass" : "gps";
+    // (a GPS station's typed heading: the fixed one, the GPS's own beside it)
+    const char* used = !sl.heading_valid ? "none" : fixed || sl.manual_heading ? "fixed" : sl.from_compass ? "compass" : "gps";
     double gps = NAN, cmp = NAN, fix = NAN;
     bool gps_ok = false;
-    if (fixed && sl.heading_valid) {
-        fix = sl.heading;
-    } else if (sl.source == LocationSource::GPS) {
+    if ((fixed || sl.manual_heading) && sl.heading_valid) fix = sl.heading;
+    if (!fixed && sl.source == LocationSource::GPS) {
         const GpsFix f = gps_client.get();
         if (f.track_valid) {
             gps = f.track;
@@ -11608,7 +11578,7 @@ std::string status_message() {
     o << "{\"brg_hist\":{\"on\":" << (g_on.load() ? "true" : "false") << ",\"mb\":" << num(g_mb.load(), 0)
       << ",\"bytes\":" << S.bytes << ",\"file\":" << S.file_bytes << ",\"oldest\":" << S.oldest_s
       << ",\"sandbox\":" << (S.sandbox ? "true" : "false") << ",\"err\":\"" << json_escape(!S.err.empty() ? S.err : S.write_err) << "\",\"now\":" << now_ms() / 1000
-      << ",\"interval_ms\":" << g_interval_ms.load() << ",\"since\":" << S.recs_since_s << ",\"trimmed\":" << std::max<int64_t>(0, std::min(S.trimmed_s, now_ms() / 1000));
+      << ",\"interval_ms\":" << g_interval_ms.load() << ",\"gate\":" << rdfmap::gate_json() << ",\"since\":" << S.recs_since_s << ",\"trimmed\":" << std::max<int64_t>(0, std::min(S.trimmed_s, now_ms() / 1000));
     if (g_exp.id) {
         const double pct = g_exp.total > 0 ? 100.0 * g_exp.rows / g_exp.total : 0.0;
         o << ",\"export\":{\"id\":" << g_exp.id << ",\"state\":\"" << g_exp.state << "\",\"name\":\"" << json_escape(g_exp.name)

@@ -569,6 +569,78 @@ It does not decode, and what it shows is limited:
 A recording of a current transmitter, when someone takes one, goes into
 the IQ library (`~/krakensdr_iq_library`) and its result here.
 
+### A user's DM32 (Lyra firmware) recordings, 2026-12-07
+
+Submissions kept in the IQ library's `m17/` and `dstar/` folders (private
+content, not catalogued; short names = the four characters after the date
+in the submission's id): 2.4 MS/s cu8, one antenna, 146.55 MHz, the
+signal ~-0.1 kHz off the centre (`--offset -100`). `m17_3c69` (decoder =
+M17, reported "audio OK but extremely low level compared to other digital
+modes from same radio") and `m17_ca69`, one stream each; `dstar_30ca` is
+the same radio in D-STAR, `dstar_7305` an Icom ID-5100 in D-STAR.
+
+Frames (`KRAKEN_M17_DUMP=1`, `--raw`): LSF CRC good, 189 and 257 stream
+frames, frame numbers continuous to the end-of-stream frame, LICH counter
+0-5 throughout, nothing lost or suspect, every frame played; re-encode
+disagreements per stream frame mean 0.03 / max 1 and 0.33 / max 12. TYPE
+0005: Codec 2 3200, not encrypted. A current transmitter's payload
+(convolutional code, P2, interleaver, randomizer) therefore decodes
+cleanly - what the SigIDWiki sample above could not settle. Bit order:
+decoded as sent the audio has speech-like pitch tracks (59 % / 52 % of 20
+ms frames voiced, median step 0.037 / 0.034 octave; the round trip below
+0.032); with the bytes reversed, the bits reversed in each byte or every
+bit inverted it comes out 15-32 dB louder with 22-97 % of its energy above
+2 kHz (speech through the codec: 2 %).
+
+Voice level, stage by stage (2026-12-15, plugin unchanged since the user's
+r1235 / 66ea018; host voice path unchanged since it was written). Active
+level = rms over the 20 ms frames within 30 dB of the loudest; speech band
+= the same after a 300-3400 Hz band-pass; dBFS, full scale = 1.0. Round
+trip = a public-domain speech recording scaled to -20 / -40 dBFS active ->
+`m17_gen.py --audio` (the system libcodec2 1.0.1's encoder) -> `decoder
+--file --audio`. Host output = `tools/digi_test.cpp --voice` (the real
+`DigitalDecoder`: AGC, x6 interpolation, FIFO; 48 kHz).
+
+| stage | m17_3c69 | m17_ca69 | dstar_30ca (same radio) | dstar_7305 (ID-5100) | round trip -20 | round trip -40 |
+|---|---|---|---|---|---|---|
+| Codec 2 frame energy (`codec2_get_energy`; 32 levels -10.0..38.4 dB): median / p90 | -10.0 (the floor: 52 % of frames) / 7.2 dB | -10.0 (53 %) / 7.2 dB | - | - | 19.7 / 36.9 dB | -0.6 / 16.6 dB |
+| plugin output: active / speech band / peak | -44.1 / -49.6 / -23.8 | -44.7 / -49.6 / -18.8 | -33.7 / -35.8 / -10.0 | -18.9 / -23.1 / -1.0 | -19.5 / -19.4 / -4.6 | -39.8 / -39.3 / -22.2 |
+| share of the energy below 300 Hz | 79 % | 69 % | 44 % (most below 50 Hz) | 61 % (most below 50 Hz) | 3 % | 3 % |
+| host output: active / speech band | -17.5 / -22.5 | -17.5 / -22.8 | -14.3 / -16.4 | -10.0 / -13.9 | -8.5 / -8.7 | -16.3 / -15.5 |
+
+Other voice plugins on the library's recordings, plugin output speech band
+-> host output speech band: DMR -29.7 / -20.7 -> -13.0 / -14.9, NXDN -26.1
+-> -14.8, P25 Phase 1 -39.3 / -37.9 -> -17.6 / -17.2, P25 Phase 2 -20.3 ->
+-11.0, YSF VW -34.5 / -33.4 -> -14.0 / -14.5 (host figures partly from a
+port of `push_voice`, which matches `digi_test` within 1 dB).
+
+What this shows:
+- Our chain keeps the level: the round trip comes out within 0.7 dB of
+  what went in, the plugin's audio equals the library's own decode of the
+  same frames (correlation 0.9995 / 0.997; the rest is Codec 2's rand()),
+  and every voice plugin goes through the same host path (one AGC for all,
+  no per-mode gain; the page's volume is one gain).
+- The radio encodes quiet, bass-heavy speech in M17: half its frames sit at
+  Codec 2's lowest energy level, its speech band is ~30 dB below speech
+  encoded at -20 dBFS (10 dB below speech at -40 dBFS) and 14 dB below the
+  same radio's own D-STAR; 69-79 % of the energy is below 300 Hz (speech
+  through the same codec: 3 %).
+- The host's AGC (target 0.18 rms, gain 0.5-30, frozen below 0.002 rms)
+  lifts it by ~28 dB, but 32-38 % of its 40 ms blocks are under the gate
+  and 33-45 % would need more than the cap, and the level it measures is
+  mostly sub-300 Hz energy: at the speaker this M17 is ~6 dB under the same
+  radio's D-STAR, 5-12 dB under the other modes' recordings and 14 dB under
+  the -20 dBFS round trip.
+
+No code change: the cause is the transmitter. The options, measured with
+the `push_voice` port (speech band at the host output, M17 DM32 /
+the others): an AGC cap of 100 -20.6 / +0-2 dB; a 300 Hz high-passed AGC
+detector -21.6 / +0-3 dB; both -18 / +1-5 dB, pauses and the codec floor
+lifted by up to 10 dB; a fixed +20 dB gain on M17 -16 (= the radio's
+D-STAR), but speech encoded at -20 dBFS then has 15 % of its samples over
+full scale for the limiter. The radio's M17 microphone level (Lyra
+firmware) is the place to fix it.
+
 ## A second encoder, written independently (2026-12-04)
 
 `tools/m17_gen.py` and the decoder have one author, so their agreeing

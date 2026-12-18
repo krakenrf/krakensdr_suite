@@ -28,7 +28,9 @@ then:
   thread (a user-started second data path into a named file) is gone. The
   store keeps, besides the per-second history the graph draws, every VFO's
   rows of the legacy DoA formats (the DOA_value.html row) at the row interval
-  - what `LOG_INTERVAL:` set for the logger, default 1 s.
+  - what `LOG_INTERVAL:` set for the logger, default 1 s. (Since 2026-12-17
+  the rows are DATA POINTS - the recorder's gate's windows, by distance or
+  by time: *Data points* below.)
 - EXPORT: any span of one track or of every VFO, in exactly the logger's
   formats, by its code (`format_doa_csv_line`, `DoaFileWriter`): as a named
   file in `doa_recordings/` (listed, downloaded, deleted, replayed as before)
@@ -92,9 +94,14 @@ then:
 - Flags per frame / second: F_POS, F_NORTH (heading known), F_STATIC,
   F_COMPASS, F_HDG_OK (the heading is good enough for the heat map:
   rdf_mapper's gates - a static location, a compass turning <= 30 deg/s, a
-  GPS course at >= 2 m/s turning <= 8 deg/s), F_SANDBOX (a playback's).
+  GPS course at >= 2 m/s turning <= 8 deg/s), F_SANDBOX (a playback's),
+  F_MANUAL (64, 2026-12-17: the heading was a GPS station's typed one -
+  `GPS_HEADING:`, *mobile-df.md* "Typed heading on a GPS station": a FIXED
+  heading in the bearing frames' terms - the used heading kind 4, `hf` -
+  on a row whose position is the GPS's; F_HDG_OK only while it stands. A
+  receiver from before reads such a row's heading as a GPS course).
   The bearing sigma as the heat map's: hypot(2, compass 4 | GPS course 1.5
-  + 8 / speed | static 1).
+  + 8 / speed | static or typed 1).
 - `bearing_history.sqlite` (cwd, gitignored - `*.sqlite` already was; WAL;
   `meta` format 3 since 2026-11-25 - 2 before; every table's rows carry `k`,
   the chunk they were written in: "Rotation and archives" below):
@@ -1328,7 +1335,7 @@ impossible.
 
 - **What is kept now** (format 3), per second (`secs`): the lobe as before
   (as recorded: from north by the heading used, relative without one), the
-  heading used (`hdg`, flags F_NORTH / F_COMPASS / F_STATIC), and what every
+  heading used (`hdg`, flags F_NORTH / F_COMPASS / F_STATIC / F_MANUAL), and what every
   source said at the second's last frame: `hg` the GPS course, `hc` the
   compass heading, `hf` the fixed heading (centideg, NULL = that source had
   nothing), `hb` their bits (1 GPS course present, 2 it passes the heat
@@ -1391,7 +1398,77 @@ impossible.
   the exports stay as the old logger wrote them, to the bit (the reference
   comparison). The other sources of a row's second are in `secs`.
 
+## Data points (job 438fcc9a round 4, 2026-12-17)
+
+Since 2026-12-17 the DoA recording's rows are DATA POINTS: the windows of
+each VFO's recorder's gate (*mobile-df.md* *Data points*), not frames at an
+interval. The per-frame feed (`bhist::music_frame` and its pacing grid,
+Feed 2 above) is gone; rdf_mapper's sampler calls `bhist::point()` with
+each window's row (Record on; nothing in a debug playback). The 8081
+DOA_value.html line, the web mapper and `capture_doa_records()` are
+unchanged (their rows keep "R").
+- **The row** is the legacy row, rounded at creation as every format prints
+  it (heading 0.1 deg, lat / lon 1e-6, conf 0.01, the spectrum's shift
+  `smax` 0.01 dB, dt 0), so the store, the CSV and the SQLite export hold
+  the same values. Its spectrum: the mean of the window's frames in dB
+  (array frame, every frame of the window), u8 + `smax` in the store. The
+  heat map's record is READ BACK from it (`row_q_u8` / `row_q_text` -> `q`
+  integer 0.01 dB -> `row_to_lobe` at the row's heading), live and in a
+  replay alike.
+- **Its facts, `recs.hs`** (= `DoaRecord::row_flags`; `PT_*` in
+  `bearing_history.hpp`): bit 0 compass (as an older row's hs), bit 1
+  `PT_POINT` (every data point; without it a row is a frame's, from an older
+  recording, and replays as it always did), bit 2 `PT_MAP` "a bearing of
+  the map" (off: no usable heading, or a stretch that ended before it
+  covered its distance because the station stopped or turned, its age, a
+  Reset, a station / settings change, a retune, the VFO gone), bits 3-5 the
+  heading's source (0 none, 1 GPS course, 2 compass, 3 static location, 4
+  typed), bit 6 by time, bits 8-17 the frames in its lobe (> 0: the
+  spectrum holds the lobe; capped 1023), bits 18-27 all its frames.
+- **A point with no frame in its lobe** (bits 8-17 = 0: a parked
+  GPS-course station, a typed heading's station moving, a no-lobe stretch
+  between two lobes) has NO usable heading: its heading fields are 0 (not
+  north) and its spectrum is in the array frame. Read the flags before the
+  heading: the kind bits then name the station's heading source, not a
+  heading. The page's replay reads such a row as one without a heading
+  (heading and bearing from north NaN, as a legacy row with none; its
+  array-frame bearing kept); it is never on the map (bit 2 off: "data
+  points not on the map").
+- **Exports:** CSV field 14 is `P<row_flags>` for a data point (decimal),
+  "R" for a frame's row as before; SQLite `entries.row_flags INTEGER` (NULL
+  for a frame's row; an older file gets the column by `ALTER TABLE`;
+  `format_version` stays 1). `tools/bh_archive.py` reads both (`point(hs)`
+  -> map, kind, mode, frames, all_frames) and writes them back alike.
+- **`LOG_INTERVAL:`** is the period of the gate's time mode, 0.1-3600 s
+  (default 1; live values are clamped into it, a saved value below 0.1
+  loads as 0.1); status `interval_ms` stays. With it `LOG_GATE:` and
+  `LOG_GATE_M:` (*mobile-df.md*). Under the old row interval (0.001-60 s)
+  what follows in *The DoA recording* about the pacing grid is history.
+- **Thinning** (a span streamed with `every` > 1): the gap is `every` x the
+  span's mean row spacing ((t1 - t0) / rows), not x the interval. A thinned
+  replay drops points, so it is not equal to live (the page says
+  "thinned").
+- **Rows that arrive late (A4).** A data point's time is the mean of its
+  frames, so it is stored up to its window's length after that time (90 s
+  at most by distance, the period by time). What depends on time order:
+  - the store's readers, rotation and trim go by chunk (recording order),
+    not by row time: a late row is read, rotated and trimmed with its
+    chunk; `trimmed` = the oldest row time left (MIN(t)) - nothing to fix;
+  - the archives' day files are named by the chunk's day: a row up to 90 s
+    late across midnight lands in the next day's file (its time is right);
+  - an export or a replay "up to now" does not hold the window still open
+    (it is a row only when it closes);
+  - a legacy `LOG_START` / `LOG_STOP` session takes the rows stored while
+    it runs (by sequence): its file can hold a row with a time before its
+    start, and the window open at `LOG_STOP` goes into no session file
+    (the store has it).
+- **The Android app** with `P<n>` in field 14 / `row_flags`: not known
+  (not tested).
+
 ## The DoA recording: rows, exports, the legacy session
+
+(Until 2026-12-17; the rows are data points since - *Data points* above.
+The exports, the legacy session and the status below still hold.)
 
 - The row interval (`LOG_INTERVAL:`, 0.001-60 s, default 1, persisted -
   the logger's setting and clamp; `bhist::set_interval_ms`): applies to the
@@ -1579,7 +1656,8 @@ before 2026-11-22 has none of it (no `interval_ms` in `brg_hist`: show the
 old DoA Recording box, or nothing).
 
 - (a) Recording status: `brg_hist.on` (recording; `BRG_HIST:0|1`),
-  `interval_ms` (`LOG_INTERVAL:<s>`, 0.001-60; a live 0 or less: 0.001), `bytes` used of `mb` MB
+  `interval_ms` (`LOG_INTERVAL:<s>`, 0.001-60; a live 0 or less: 0.001 - since 2026-12-17 the data points'
+  period, 0.1-3600, with `gate` = `{mode, m, s, eff, why}`: *Data points*), `bytes` used of `mb` MB
   (`BRG_HIST_MB:<MB>`, 20-100000), `file` the file's size, `oldest` the
   first stored second, `since` (rows before it are rebuilt, see above),
   `trimmed` (0, or nothing before it is stored: the oldest second left after

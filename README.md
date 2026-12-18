@@ -414,7 +414,10 @@ Tick **Digital decoder** on a VFO and pick a decoder, or **Auto detect**.
 Each decoder in use has a tab in the panel under the waterfall (the
 **Decoders** button) with its settings, the decoded data and an event log;
 **All decoders** at the end of the tabs lists every installed decoder (type
-to filter) and shows the one you pick. Any number of VFOs can decode at once.
+to filter) and shows the one you pick. A tab whose decoder no VFO is running
+has an **X** that closes it (nothing is cleared); it comes back when a VFO
+runs that decoder, when it has something new, or from **All decoders**. Any
+number of VFOs can decode at once.
 
 | Decoder | What you get |
 |---|---|
@@ -571,7 +574,23 @@ Direction finding needs Coherent mode.
   15-60 m of driving and builds a heat map with the most likely position
   and its 95 % ellipse. It needs the station's position and heading
   (Station Information → GPS, through gpsd), and the array's ANT0 must face
-  the front of the vehicle.
+  the front of the vehicle. The heat map's bearings are the DoA
+  recording's **data points**: the Bearings window's Recording settings
+  (the gear; the map's **DF** panel has a line that opens them) set **A
+  data point every** - **by distance** (every so many metres driven; empty
+  = automatic, 15-60 m, or 5-1000 m) for driving, or **by time** (every
+  0.1-3600 s) for a station that stands, such as a GPS with a compass. A
+  replay of the recording gives the same heat map. A burst heard while
+  driving gives a point on the map; a station that stands or crawls logs a
+  row at most every 90 s, off the map (also with a compass).
+- **A fixed station** - a **Static** location with its heading, or a GPS
+  standing still with the array's heading typed in (Station Information →
+  **Heading**, shown for KrakenPi GPS; empty = from the GPS) - builds its
+  heat map by time on its own, a data point every second (**A data point
+  every** changes it); nothing else to set. Its heat map shows the direction (a
+  wedge), not a position. A typed heading is only true while the array
+  stands: while the GPS says the station moves, no bearings are collected
+  - clear it to drive.
 - **Drive mode.** For direction finding from a vehicle: the **Drive**
   button at the foot of the rail (on a phone: in the sidebar's Panels box),
   or the page's address with `#drive` at the end - bookmark it on the
@@ -699,8 +718,13 @@ ADS-B, DAB and more - right above the signal on the spectrum, and lists them
 in the box. Click a label to tune the selected VFO to that signal with the
 right decoder, demod and bandwidth. It looks at half a second of one tuner
 every few seconds, a few percent of one core, and needs the model file
-`kraken_doa_v2/sigclass.model`. It pauses in Sweep mode, where the tuners
-hop too fast to look at one band.
+`kraken_doa_v2/sigclass.model`. In Sweep mode the tuners hop too fast to
+look at one band, so for each look the sweep waits half a second on one
+step (the box says so; at most 15 % of the sweep's time, busy steps first).
+The labels appear on the sweep's spectrum; a click on one zooms in on the
+signal - nothing is tuned in that mode. This needs heimdall and the
+receiver from the same version; with an older heimdall Signal ID stays
+paused in Sweep mode.
 
 ### Recording and logging
 
@@ -759,8 +783,9 @@ it up: [AI assistant setup](#ai-assistant-setup).
 
 ### Digital voice codecs
 
-A decoder can play the voice of a call: click **Listen** in its tab, or
-set the VFO's demod to **Digital**. Encrypted calls can't be decoded.
+A decoder can play the voice of a call: set the VFO's **Demod** to
+**Digital** on its card - the VFO is then heard (its speaker and the top
+bar's audio go on). Encrypted calls can't be decoded.
 
 | System | Voice codec | Needs |
 |---|---|---|

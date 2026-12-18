@@ -409,7 +409,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .dig-info td:first-child {color:var(--t5);white-space:nowrap;width:40%}
 .dig-info tr.stale td:last-child {color:var(--t5)}
 /* a voice codec that is missing: a voice plugin's "Voice codec" fact, its voice state
-   next to Listen (digCodecFactBad / digVoiceStateBad) and Setup Settings' codec list */
+   in the VFO's row (digCodecFactBad / digVoiceStateBad) and Setup Settings' codec list */
 .dig-info td.dig-bad,.dig-info tr.stale td.dig-bad,.info-dec-settings .v.dig-bad,.dig-codec.missing .s {color:var(--bad-t)}
 .dig-log {max-height:240px;overflow-y:auto;font-family:monospace;font-size:10.5px;background:var(--s1);border:1px solid var(--l1);border-radius:3px;padding:3px 4px;line-height:1.35}
 .dig-log div {white-space:pre-wrap;word-break:break-word;border-bottom:1px solid var(--s4)}
@@ -526,7 +526,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .dig-table tr.dig-det td td {border:none;padding:1px 0;white-space:normal;color:var(--t0);font-family:monospace}
 .dig-table tr.talker {cursor:pointer}
 .dig-table tr.talker td:first-child {color:var(--warn-t2)}
-/* a row that is one of an option's run-time choices (dab: a programme): click = select it (+ Listen) */
+/* a row that is one of an option's run-time choices (dab: a programme): click = select it (+ heard) */
 .dig-table tr.choice {cursor:pointer}
 .dig-table tr.choice td:first-child {color:var(--ok-t)}
 .dig-table-wrap > .cap {color:var(--ac-t);font-size:11px;padding:3px 7px;position:sticky;left:0}
@@ -690,6 +690,9 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-pop {width:280px;overflow-y:auto}
 .bh-pop .ctrl-row {display:flex;align-items:center;gap:6px;margin:5px 0}
 .bh-pop .ctrl-row label {color:var(--t3);min-width:64px}
+.bh-pop [hidden] {display:none !important}
+.bh-pop .dr-gl {display:flex;align-items:center;gap:6px;margin:6px 0 2px;color:var(--t3)}
+.bh-pop .dr-gate .ctrl-row {margin-top:2px}
 .bh-pop .kv {display:flex;justify-content:space-between;gap:8px;margin:5px 0}
 .bh-pop #bh-store {margin-top:6px;border-top:1px solid var(--l1);padding-top:6px}
 /* File mode with no file shown: this receiver's files | this computer */
@@ -1528,6 +1531,9 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-df-body {margin-top:4px;line-height:1.45}
 .map-df-row {display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:3px}
 .map-df-row label {display:flex;align-items:center;gap:3px}
+.map-df-gline {background:none;border:0;padding:0;margin:0;font:inherit;color:inherit;cursor:pointer;text-align:left;text-decoration:underline dotted;text-underline-offset:3px}
+.map-df-gline:hover, .map-df-gline:focus-visible {text-decoration-style:solid}
+.map-df-gline .w {color:var(--warn-t2)}
 .map-df.closed .map-df-body, .map-df.closed #map-df-vfo, .map-df.closed #map-df-tid {display:none}
 #map-df-txt .w {color:var(--warn-t2)}
 #map-df-txt .g {color:#a2d7aa}
@@ -2751,6 +2757,17 @@ body.map-on .doa-header .rp-tab.sel {color:var(--t2);font-weight:600;border-bott
 .info-tab.sel {background:var(--ac);border-color:var(--ac-h);color:#fff}
 .info-close {color:var(--t4);border-radius:4px;padding:1px 6px}
 .info-close:hover {background:var(--l3);color:var(--t0)}
+/* a decoder tab no VFO runs: its X, a button of its own over the tab's right end (digCloseTab) */
+.info-tab-g {position:relative;display:inline-flex;flex:none}
+.info-tab.has-x {padding-right:28px}
+.info-tab-x {position:absolute;top:1px;right:1px;bottom:1px;width:24px;display:flex;align-items:center;justify-content:center;
+  padding:0;margin:0;background:transparent;border:none;border-left:1px solid var(--l2);border-radius:0 4px 4px 0;color:var(--t3);cursor:pointer}
+.info-tab-x .ic {font-size:12px}
+.info-tab-x:hover {background:var(--l3);color:var(--t0)}
+.info-tab-x:focus-visible {outline:2px solid var(--ac-h);outline-offset:-2px}
+.info-tab-x.sel {color:#fff;border-left-color:var(--ac-h)}
+.info-tab-x.sel:hover {background:var(--ac-h)}
+@media (pointer:coarse) { .info-tab.has-x {padding-right:38px} .info-tab-x {width:34px} }
 /* the panel's name while it shows the transcripts (no tabs then) */
 .info-title {font-size:12.5px;font-weight:600;color:var(--t1);padding:3px 2px;white-space:nowrap}
 /* "All decoders" after the decoders' tabs and its list (decAllOpen): the View popover's look, a
@@ -3804,7 +3821,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Station Information -->
     <div class="sb-section" data-sb="station">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign &amp; location are published to DOA_value.html and the API. <b>Mobile App</b> takes location from a phone app (pending — reports 0's for now); <b>Static</b> uses the values above; <span class="os-lin"><b>KrakenPi GPS</b> uses the gpsd-connected receiver.</span><span class="os-win"><b>Receiver GPS</b> uses gpsd - Windows has none of its own: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign &amp; location are published to DOA_value.html and the API. <b>Mobile App</b> takes location from a phone app (pending — reports 0's for now); <b>Static</b> uses the values above; <span class="os-lin"><b>KrakenPi GPS</b> uses the gpsd-connected receiver (its heading, or one typed in Heading).</span> A static location, or a GPS with a typed Heading, is a fixed station: the Map's heat map takes a bearing every few seconds on its own (MUSIC DoA → Heat map).<span class="os-win"><b>Receiver GPS</b> uses gpsd - Windows has none of its own: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
@@ -3839,6 +3856,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <label>Heading</label>
             <input type="number" id="static-heading" value="0" min="0" max="360" step="any" style="width:80px" onchange="setStaticLocation()">
             <span class="u">°</span>
+            <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The direction ANT0 (the array's front) faces, degrees from true north, clockwise. With it the Map's heat map takes a bearing every few seconds on its own (MUSIC DoA → Heat map: Every).</span></span>
           </div>
           <div class="ctrl-row">
             <button class="btn sm" onclick="getGpsForStatic()"><svg class="ic" aria-hidden="true"><use href="#i-pin"/></svg><span>From GPS</span></button>
@@ -3846,10 +3864,17 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <span id="get-gps-status" class="sb-note"></span>
           </div>
         </div>
+        <!-- a GPS station's typed array heading (GPS_HEADING:): only for KrakenPi GPS, when the receiver has it - gpsHdgRender() -->
+        <div class="ctrl-row" id="gps-heading-row" style="display:none">
+          <label>Heading</label>
+          <input type="number" id="gps-heading" min="0" max="360" step="any" placeholder="GPS" style="width:80px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="setGpsHeading(this)">
+          <span class="u">°</span>
+          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">For a GPS station that stands still and whose array heading you know: the direction ANT0 (the array's front) faces, degrees from true north, clockwise. The position stays the GPS's; the bearings, the map's lobes and the heat map then use this heading (it takes a bearing every few seconds on its own - MUSIC DoA → Heat map). Empty = from the GPS (a compass, else the course while moving). Only true while the array stands: while the GPS says it moves, no bearings go into the heat map - clear it to drive.</span></span>
+        </div>
         <!-- GPS (gpsd): the fix and what the receiver reports - updateGpsStatus() -->
         <div class="sec" id="gps-sec">
           <div class="ctrl-row">
-            <label>GPS<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Location &amp; heading come from gpsd. A compass heading is used when the receiver provides one; otherwise heading is inferred from movement (course over ground). With no GPS, all values are 0.<span class="os-win"> Windows has no gpsd of its own: set KRAKEN_GPSD_HOST (and KRAKEN_GPSD_PORT) to one on the network, or use a Static location.</span></span></span></label>
+            <label>GPS<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Location &amp; heading come from gpsd. A heading typed in Heading above wins; else a compass heading is used when the receiver provides one; otherwise heading is inferred from movement (course over ground). With no GPS, all values are 0.<span class="os-win"> Windows has no gpsd of its own: set KRAKEN_GPSD_HOST (and KRAKEN_GPSD_PORT) to one on the network, or use a Static location.</span></span></span></label>
             <span class="cv" id="gps-status-cv">
               <span id="gps-dot" style="color:#707883">&#9679;</span>
               <span id="gps-status-text">No GPS</span>
@@ -4250,7 +4275,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Signal ID: every signal in the band labelled with its type (see SIGNAL ID) -->
     <div class="sb-section" data-sb="signal-id" id="sig-section">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-tag"/></svg><span>Signal ID</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Labels every signal the receiver finds in the band with its type - DMR, POCSAG, NFM voice, LoRa, ADS-B, DAB and some 50 more - on the spectrum and in the list here. <b>Click a label</b> (or a row) to tune the selected VFO to that signal with its decoder, demod and bandwidth. A label with a <b>?</b> is a less certain guess; a grey one is a signal of an unknown kind or one not seen for a while (bursts keep their label between transmissions). Hover a label for the next likely types, the bandwidth and the SNR.<br><br>The receiver looks at half a second of one tuner's samples at a time (coherent mode: the selected antenna; independent and wideband scan modes: each band in turn - tuners on the same frequency share a look, and a band just tuned gets its first look ahead of the others, once a round), every one to ten seconds - a few percent of one core. It never retunes anything. Paused while heimdall calibrates, and in sweep mode (the tuners hop). Needs the model file sigclass.model on the receiver.<br><br><b>Bands</b> draws a thin bar over every spectrum naming the radio bands in view - only bands the ITU Radio Regulations agree for the whole world (all three Regions): broadcasting, aeronautical, maritime, amateur, satellite, navigation and radar, ISM, science. The one exception: the two ISM bands the Regulations give a single Region, marked with it - 433.92 MHz (R1) and 915 MHz (R2). National and regional plans (868 MHz devices, PMR446, cellular bands) are left out: a gap in the bar means no worldwide band there. Hover a band for its full name, range and the services that share it. It works with Signal ID off. <b>Confidence</b> (the least certainty shown) and <b>Bands</b> are for this browser only.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-tag"/></svg><span>Signal ID</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Labels every signal the receiver finds in the band with its type - DMR, POCSAG, NFM voice, LoRa, ADS-B, DAB and some 50 more - on the spectrum and in the list here. <b>Click a label</b> (or a row) to tune the selected VFO to that signal with its decoder, demod and bandwidth. A label with a <b>?</b> is a less certain guess; a grey one is a signal of an unknown kind or one not seen for a while (bursts keep their label between transmissions). Hover a label for the next likely types, the bandwidth and the SNR.<br><br>The receiver looks at half a second of one tuner's samples at a time (coherent mode: the selected antenna; independent and wideband scan modes: each band in turn - tuners on the same frequency share a look, and a band just tuned gets its first look ahead of the others, once a round), every one to ten seconds - a few percent of one core. It never retunes anything. Paused while heimdall calibrates.<br><br>In <b>sweep mode</b> a look needs the tuners to stand still: the receiver holds one round of the sweep for about half a second per look, so the sweep runs <span id="sig-share">a little</span> slower. Labels appear on the sweep's plot step by step, the busy parts of the range first, and a click on a label or a row zooms the plot in on the signal - nothing is tuned. Needs the model file sigclass.model on the receiver.<br><br><b>Bands</b> draws a thin bar over every spectrum naming the radio bands in view - only bands the ITU Radio Regulations agree for the whole world (all three Regions): broadcasting, aeronautical, maritime, amateur, satellite, navigation and radar, ISM, science. The one exception: the two ISM bands the Regulations give a single Region, marked with it - 433.92 MHz (R1) and 915 MHz (R2). National and regional plans (868 MHz devices, PMR446, cellular bands) are left out: a gap in the bar means no worldwide band there. Hover a band for its full name, range and the services that share it. It works with Signal ID off. <b>Confidence</b> (the least certainty shown) and <b>Bands</b> are for this browser only.</span></span></h3>
         <span class="sf-count" id="sig-count"></span>
         <span class="sb-toggle"></span>
       </div>
@@ -4261,6 +4286,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <span class="cv" id="sig-state"></span>
         </div>
         <div class="sb-note" id="sig-note"></div>
+        <div class="sb-note sweep-only" id="sig-swp-note"></div>
         <div class="ctrl-row">
           <label for="sig-min">Confidence</label>
           <select id="sig-min" onchange="sigSetMin(this.value)" title="The least certainty a label needs to be shown (this browser); Auto = the model's own level">
@@ -4705,7 +4731,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <!-- the recording's settings (the top line's Recording; bhPopToggle): what the DoA Recording box of
                the sidebar held - an older receiver (no brg_hist interval_ms): its Start / Stop logger (#dr-legacy) -->
           <div class="view-pop bh-pop" id="bh-recpop" role="dialog" aria-label="Recording" hidden>
-            <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>DoA results</b> of every VFO with DoA - bearing, confidence, the lobe, power, frequency, the station's position and heading - <b>all the time</b>, on <b>this device's disk</b> (<span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>), up to the size limit: past it the oldest go. It is the history the <b>Bearings</b> window shows in <b>Live</b>. For IQ samples or audio use the <b>IQ &amp; Audio Recorder</b>.<br><br><b>Rows every</b>: how often a row is kept per VFO (1 ms - 60 s; shorter than a MUSIC frame = every frame). Space per VFO and day: <b>1 s</b> ~25 MB, <b>0.1 s</b> ~165 MB, <b>every frame</b> (~70 a second) ~1.1 GB - the limit then holds hours, not weeks. The Bearings graph is the same at any interval.</span></span></div>
+            <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>DoA results</b> of every VFO with DoA - bearing, confidence, the lobe, power, frequency, the station's position and heading - <b>all the time</b>, on <b>this device's disk</b> (<span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>), up to the size limit: past it the oldest go. It is the history the <b>Bearings</b> window shows in <b>Live</b>. For IQ samples or audio use the <b>IQ &amp; Audio Recorder</b>.<br><br><b>A data point every</b>: what makes a row - a stretch driven or a period (its own <b>?</b>); the Map's heat map is built from the same points. (An older receiver: <b>Rows every</b>, how often a row is kept per VFO, 1 ms - 60 s - <b>1 s</b> ~25 MB per VFO and day, <b>0.1 s</b> ~165 MB, <b>every frame</b> ~1.1 GB.) The Bearings graph is the same at any setting.</span></span></div>
             <div id="dr-new" style="display:none">
               <div class="kv" id="dr-since-row"><span>Since</span><span id="dr-since">&mdash;</span></div>
               <!-- recordings (a receiver with brg_hist.rec - brcRender): the present one, New recording and the list's
@@ -4724,7 +4750,18 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <input type="number" id="dr-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Size limit" title="Size limit (MB, 20 - 100000): past it the oldest rows go" onkeydown="if(event.key==='Enter')this.blur()" onchange="send('BRG_HIST_MB:' + this.value)">
                 <span class="u">MB</span>
               </div>
-              <div class="ctrl-row">
+              <!-- the data points (LOG_GATE / LOG_GATE_M / LOG_INTERVAL, brg_hist.gate) - drRender / drSetGate*;
+                   a receiver without brg_hist.gate: the old "Rows every" below -->
+              <div class="dr-gate" id="dr-gate" hidden>
+                <div class="dr-gl"><label for="dr-gmode">A data point every</label><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">A <b>data point</b> is one row of the recording: the frames of a stretch combined - bearing, the lobe, power, position, heading. The Map's <b>heat map</b> takes its bearings from these points, and a <b>replay</b> of the recording gives the same heat map.<br><br><b>By distance</b> (driving): a point every so many metres - empty = <b>automatic</b>, 15-60 m from the distance to the estimated transmitter (about 52 m before there is an estimate: after a Reset or with Collect off). <b>By time</b>: a point every so many seconds (0.1 - 3600).<br><br>A <b>static location</b>, a <b>typed heading</b> and a station with <b>no position</b> always go by time (the select shows why). A <b>burst</b> heard while driving gives a point on the map; a station that <b>stands or crawls</b> logs a row at most every 90 s, off the map (also with a compass). Rows without a usable heading are kept, not mapped.<br><br>Space per VFO and day: by time <b>1 s</b> ~25 MB, <b>0.1 s</b> ~165 MB; by distance one row per 15-60 m driven. The Bearings graph keeps every second whatever this is.</span></span></div>
+                <div class="ctrl-row">
+                  <select id="dr-gmode" aria-label="A data point every: by distance or by time" style="width:118px" onchange="drSetGate(this.value)"><option value="distance">by distance</option><option value="time">by time</option></select>
+                  <input type="number" id="dr-gv" min="0" max="1000" step="1" style="width:66px" aria-label="Every" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetGateVal(this)">
+                  <span class="u" id="dr-gu">m</span>
+                </div>
+              </div>
+              <div class="dr-note" id="dr-gnote" hidden></div>
+              <div class="ctrl-row" id="dr-int-row">
                 <label title="How often a row is kept per VFO (1 ms - 60 s; shorter than a MUSIC frame: every frame)">Rows every</label>
                 <input type="number" id="dr-int" min="0.001" max="60" step="0.001" style="width:62px" aria-label="Row interval" title="1 ms - 60 s" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetInterval(this.value)">
                 <span class="u">s</span>
@@ -4777,7 +4814,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               </div>
               <div class="ctrl-row">
                 <label title="How often a record is written: 1 ms - 60 s">Every</label>
-                <input type="number" id="log-interval" value="1" min="0.001" max="60" step="0.001" title="1 ms - 60 s" onchange="setLogInterval()">
+                <input type="number" id="log-interval" value="1" min="0.001" max="60" step="0.001" title="1 ms - 60 s (a newer receiver: 0.1 s - 3600 s)" onchange="setLogInterval()">
                 <span class="u">s</span>
               </div>
               <div class="ctrl-row">
@@ -5123,7 +5160,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <!-- mobile DF (coherent mode): DoA lobes + transmitter heat map (rdf_mapper.cpp) -->
           <div class="map-df coh-only" id="map-df" style="display:none">
             <div class="map-df-h">
-              <button type="button" class="map-btn" id="map-df-tog" onclick="mapSet('rdfOpen', !mapState.rdfOpen)" title="Direction finding on the map: DoA lobes and, while driving, a heat map of where the transmitter is"><svg class="ic" aria-hidden="true"><use href="#i-doa"/></svg><span>DF</span></button>
+              <button type="button" class="map-btn" id="map-df-tog" onclick="mapSet('rdfOpen', !mapState.rdfOpen)" title="Direction finding on the map: each VFO's DoA lobe and a heat map of where the transmitter is - with Collect, Range, Reset and the line that says how its bearings are made (the DoA recording's data points)"><svg class="ic" aria-hidden="true"><use href="#i-doa"/></svg><span>DF</span></button>
               <select id="map-df-vfo" onchange="mapSet('rdfVfo', this.value)" title="Which VFO's DoA to show"></select>
               <select id="map-df-tid" onchange="mapSet('rdfTid', this.value)" style="display:none" title="Which radio / aircraft / ship / SFN transmitter: a digital decoder that names who transmits (P25 / DMR / NXDN unit ID, D-STAR callsign, ADS-B aircraft, AIS ship) or the Digital TV decoder with Path separation on (every path a TV signal arrives on - reflections, other transmitters of a single frequency network - told apart by delay) or the LTE / 5G NR Cell Decoder (the cells on one carrier, told apart by their cell ID) splits the VFO's signal - each one's DoA comes only from its own transmissions / packets / delay / reference signals"></select>
               <!-- (Lobe, Lines, Heat and Range are in the Layers popover since 2026-11-18) -->
@@ -5138,11 +5175,15 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               </div>
               <div class="map-df-tl" id="map-df-tl" onpointerdown="rdfTlDown(event)" onpointerup="rdfTlUp(event)" onpointercancel="rdfTlPress = null"></div>
               <div class="map-df-row">
-                <label title="Collect bearings for the heat map while driving (needs GPS: Station Information)"><input type="checkbox" id="map-df-on" onchange="send('RDF:' + (this.checked ? 1 : 0))"> Collect</label>
+                <label title="Collect bearings for the heat map: driving with GPS, or at a fixed station - a static location or a typed GPS heading (Station Information) - which takes a bearing every few seconds on its own"><input type="checkbox" id="map-df-on" onchange="send('RDF:' + (this.checked ? 1 : 0))"> Collect</label>
                 <label title="Half-width of the heat map's grid - the grid moves with the vehicle (and keeps a confident estimate of the transmitter inside)">Range <input type="number" id="map-df-range" min="1" max="50" step="1" style="width:44px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetRange(this.value)"> km</label>
                 <button type="button" class="map-btn" onclick="rdfCentreEst()" title="Centre the map on the estimated transmitter"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg></button>
                 <button type="button" class="map-btn" onclick="rdfReset()" title="Forget the bearings collected (the shown VFO / radio, or all)">Reset</button>
               </div>
+              <!-- the heat map's bearings are the DoA recording's data points (LOG_GATE / LOG_GATE_M / LOG_INTERVAL,
+                   brg_hist.gate): what makes one - a click opens the Recording settings (rdfGateLine; a receiver without
+                   brg_hist.gate: hidden) -->
+              <div class="map-df-row" id="map-df-gl" style="display:none"><button type="button" class="map-df-gline" id="map-df-gline" onclick="rdfOpenRecSettings()"></button></div>
             </div>
           </div>
           <!-- 📶 the path loss link: terrain profile + the models + the budget -->
@@ -5316,7 +5357,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <div class="sec"><span>Voice codecs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The voice codecs the digital decoders can use. The AMBE and TETRA codecs are not shipped (licensing): you build them yourself, for personal use - whether that is allowed where you live is your responsibility. Codec 2 (M17) is free software that install.sh installs with the system's packages; on Windows you add its DLL yourself.</span></span></span>
         <button class="btn sm" type="button" onclick="send('PLUGIN_CODECS')" title="Look for the voice codecs again after installing one - then switch the decoder off and on"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span>Check</span></button></div>
       <div id="dig-codecs-box"><div class="dig-help">Checking the voice codecs…</div></div>
-      <div class="sec"><span>Decoder plugins <span id="dig-plug-count"></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Auto detect</b> on a plugin = it runs when a VFO's decoder is on Auto detect (untick the ones you never need: each costs CPU). Plugins are plain source folders (plugins/&lt;id&gt;/): to add one, <span class="os-win os-win-pkg">build it in the KrakenSDR source folder (build_windows.bat - this package has no sources or compiler), copy its kraken_doa_v2\plugins\&lt;id&gt;\build\decoder.exe into the same place in this folder</span><span class="os-win-src">copy its folder into kraken_doa_v2/plugins/, run </span><span class="os-lin">make in kraken_doa_v2</span><span class="os-win os-win-src">build_windows.bat (or make in kraken_doa_v2 in the MSYS2 UCRT64 shell)</span> and press <b>Rescan</b>. To decode a VFO, tick <b>Digital decoder</b> on it in the Decimators box and pick <b>Auto detect</b> or a decoder; any number of VFOs can decode at once, each with its own tab in the panel under the waterfall. Voice plays with Demod "Digital" (or Listen in the VFO's tab).</span></span></span>
+      <div class="sec"><span>Decoder plugins <span id="dig-plug-count"></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Auto detect</b> on a plugin = it runs when a VFO's decoder is on Auto detect (untick the ones you never need: each costs CPU). Plugins are plain source folders (plugins/&lt;id&gt;/): to add one, <span class="os-win os-win-pkg">build it in the KrakenSDR source folder (build_windows.bat - this package has no sources or compiler), copy its kraken_doa_v2\plugins\&lt;id&gt;\build\decoder.exe into the same place in this folder</span><span class="os-win-src">copy its folder into kraken_doa_v2/plugins/, run </span><span class="os-lin">make in kraken_doa_v2</span><span class="os-win os-win-src">build_windows.bat (or make in kraken_doa_v2 in the MSYS2 UCRT64 shell)</span> and press <b>Rescan</b>. To decode a VFO, tick <b>Digital decoder</b> on it in the Decimators box and pick <b>Auto detect</b> or a decoder; any number of VFOs can decode at once, each with its own tab in the panel under the waterfall. Voice plays with Demod "Digital" on the VFO card.</span></span></span>
         <button class="btn sm" type="button" onclick="send('PLUGINS_RESCAN')" title="Re-read the plugins folder (after copying a plugin in and running make)"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span>Rescan</span></button></div>
       <div id="ai-plugins"><div class="dig-help">No plugins yet.</div></div>
     </div>
@@ -5697,6 +5738,10 @@ const stnNow = (function () {
   const c = stnCacheLoad('kdoa.station') || {};
   return {callsign: typeof c.callsign === 'string' ? c.callsign : '', color: stnValidId(c.color) ? c.color : STN_NONE};
 })();
+// A GPS station's typed array heading (GPS_HEADING:, Station Information): system_status.station's
+// gps_heading - 'auto' or degrees; undefined = the receiver has no such setting (from before
+// 2026-12-17: the row hidden, nothing sent, the DF texts don't name it)
+let stnGpsHdg;
 // ============================================================================
 // DIALOGS: the page's own confirm / alert / prompt - never the browser's (docs/dev/sidebar.md,
 // "Dialogs: confirm, alert, prompt"). Each returns a promise; requests wait in a queue and are
@@ -5979,9 +6024,14 @@ let binDoaOn = false, binDoaFrame = null, binDoaState = null;
 // Up here: drawBox and the panes read them
 let sigSt = null, sigStAt = 0, sigHelloOk = false, sigHelloTimer = null, sigRects = [], sigConsumed = false;
 let sigNoRx = false;             // no state 8 s after the socket opened: an older receiver
+let sigSwpRects = [];            // sweep mode: the labels on the sweep's plot (swpDraw -> sigDrawSweep), its press / tooltip targets
 const sigDy = new Map();         // track id -> the row its label took last (sigLayout)
 const SIG_FADE_S = [5, 40];      // not seen for: from the first, fading to SIG_FADE_MIN at the second
 const SIG_FADE_MIN = 0.45;
+const SIG_SWP_SPAN_MIN = 200000; // sweep mode: a click on a label zooms to no less than this (Hz; sigSwpShow)
+let sigSwpPk = new Map();        // sweep mode: track id -> {db, t} the peak its label stands on, held (sigDrawSweep)
+let sigSwpPkWin = '';            // ... for this window (w0:w1); another window starts afresh
+const SIG_SWP_PK_FALL = 2;   // ... falling at most this many dB a second (rising at once)
 // (the labels are always on the spectrum: a 'spec' key an older page stored
 // is ignored, and dropped at the next save)
 const sigUi = (() => {
@@ -6341,8 +6391,8 @@ const DIG_VERBOSE_TIP = 'Also show the messages a control channel repeats consta
 let decAllOn = false, decAllAct = '', decAllPtr = '', decAllDismiss = null;
 // The demod a VFO had before it was switched to Digital and whether it was
 // heard (🔊): VFO id -> {demod, audio}. setDecimatorDemodMode keeps it, the
-// decoder tab's "🔊 Listening" and the card's Demod list go back to it. Per
-// browser (localStorage kraken_dig_demod_before)
+// card's Demod list goes back to it (the bandwidth kept, muted again if it
+// was muted). Per browser (localStorage kraken_dig_demod_before)
 const DEMOD_ANALOG = ['WBFM', 'NBFM', 'AM', 'USB', 'LSB', 'CW'];
 // The CW demod's BFO pitch and filter width (Hz) - one setting for every CW
 // VFO (CW_PITCH / CW_WIDTH, persisted and replayed by the receiver); the VFO
@@ -9485,6 +9535,7 @@ function applySyncCmdInner(cmd) {
     if (el && el.value !== v) el.value = v;
     const sf = $id('static-location-fields');
     if (sf) sf.style.display = (v === 'static') ? '' : 'none';
+    if (typeof gpsHdgRender === 'function') gpsHdgRender();
   }
   else if ((v = arg('STATIC_LOCATION:')) !== null) {
     const parts = v.split(',');
@@ -12961,13 +13012,28 @@ function toggleVfoAudio(id) {
   if (dec) setVfoAudio(id, !decAudioOn(dec));
 }
 
+// Make a VFO heard: its audio (🔊) on and the top bar's Audio on. The one
+// place for "Digital = listen" (the user's wish 2026-12-16): the page putting
+// a VFO into Digital by a user's action (setDecimatorDemodMode - the card's
+// Demod list, a saved frequency, a Signal ID tune) and a click on a decoder
+// table's choice row (a DAB programme). Nothing else calls it: a VFO already
+// in Digital and muted (its speaker, another page, the receiver) stays muted
+function vfoMakeHeard(id) {
+  const dec = decimatorInfo.find(d => d.id === id);
+  if (!dec) return;
+  if (!decAudioOn(dec)) setVfoAudio(id, true);   // (switches the top bar's Audio on too)
+  else if (!fmEnabled) tfm();
+}
+
 // keepBw: leave the bandwidth as it is (going back from Digital to the demod
-// the VFO had before it - entering Digital kept the bandwidth)
+// the VFO had before it - entering Digital kept the bandwidth). Every caller
+// is a user's action: entering Digital makes the VFO heard (vfoMakeHeard)
 function setDecimatorDemodMode(id, mode, keepBw) {
   send('SET_DECIMATOR_DEMOD:' + id + ':' + mode);
 
   // Update local state
   const dec = decimatorInfo.find(d => d.id === id);
+  const enterDigital = !!dec && mode === 'DIGITAL' && dec.demod_mode !== 'DIGITAL';
   if (dec) {
     if (mode === 'DIGITAL' && DEMOD_ANALOG.includes(dec.demod_mode)) {
       digDemodBefore[id] = {demod: dec.demod_mode, audio: decAudioOn(dec)};
@@ -12983,6 +13049,8 @@ function setDecimatorDemodMode(id, mode, keepBw) {
       updateDecimatorList(decimatorInfo.map(d => d.id === id ? {...d, demod_mode: mode} : d));
     else dec.demod_mode = mode;
   }
+  // (after the demod: digDemodBefore remembered whether it was heard)
+  if (enterDigital) vfoMakeHeard(id);
   updatePlotTitle();
 
   // Clear frequency change lock so tuning bar updates immediately
@@ -13011,11 +13079,15 @@ function setDecimatorDemodMode(id, mode, keepBw) {
 }
 
 // The card's Demod list: back to the demod the VFO had before Digital keeps
-// the bandwidth (a 400 kHz RDS VFO stays wide enough for its 92 kHz SCA)
+// the bandwidth (a 400 kHz RDS VFO stays wide enough for its 92 kHz SCA) and
+// mutes the VFO again if it was muted before Digital (entering Digital made
+// it heard); any other demod: audio as it is, the mode's usual bandwidth
 function decDemodPicked(id, mode) {
   const dec = decimatorInfo.find(d => d.id === id);
   const before = digDemodBefore[id];
-  setDecimatorDemodMode(id, mode, !!(dec && dec.demod_mode === 'DIGITAL' && before && before.demod === mode));
+  const back = !!(dec && dec.demod_mode === 'DIGITAL' && before && before.demod === mode);
+  setDecimatorDemodMode(id, mode, back);
+  if (back && !before.audio && decAudioOn(decimatorInfo.find(d => d.id === id))) setVfoAudio(id, false);
 }
 
 function requestDecimatorInfo() {
@@ -14568,6 +14640,7 @@ function applyOpModeUI(m) {
   viewBtnTitle();
   if (m === 'independent') panesBuild(); else panesTeardown();
   if (m === 'sweep') swpEnter(); else if (prev === 'sweep') swpLeave();
+  sigRender(); sigRedraw();   // (Signal ID: the list, the count, the note and the labels follow the mode - sigTracks)
   if (typeof rpApply === 'function') rpApply();   // the right-hand pane: its tabs in coherent mode, the map alone outside
   zoomSyncSlider();
   updatePlotTitle();
@@ -16660,6 +16733,8 @@ function swpLeave() {
   swp.view = null;
   clearTimeout(swp.wfTimer); swp.wfPend = null;
   swp.hover = null; swp.drag = null; swp.readout = '';
+  sigSwpRects = []; sigSwpHover(null);   // (Signal ID's labels on the plot: no targets, no tooltip left)
+  sigSwpPk = new Map(); sigSwpPkWin = '';
   swp.reg.drag = null; swp.reg.press = null;
   swpRegRender();   // (the Gain bar back to the common gain's range and tip)
   swpFullDrop();   // (the full sets' memory given back; the rows keep their window / overview levels)
@@ -16781,17 +16856,23 @@ function swpPtrInit() {
     const el = $id(id);
     if (!el) continue;
     const xOf = e => e.clientX - el.getBoundingClientRect().left;
+    const yOf = e => e.clientY - el.getBoundingClientRect().top;
+    const spec = id === 'swp-spec-box';   // (Signal ID's labels are on the spectrum only)
     el.addEventListener('wheel', e => {
       if (opMode !== 'sweep') return;
       e.preventDefault();
       if (!e.deltaY) return;
       const f = swpFreqAt(xOf(e));
-      if (Number.isFinite(f) && swpZoomWheel(e.deltaY < 0, f)) { swp.hover = {x: xOf(e), box: id}; swpZoomed(); }
+      if (Number.isFinite(f) && swpZoomWheel(e.deltaY < 0, f)) { swp.hover = {x: xOf(e), box: id}; swpZoomed(); if (spec) sigSwpHover(xOf(e), yOf(e)); }
     }, {passive: false});
     el.addEventListener('pointerdown', e => {
-      if (opMode !== 'sweep' || e.button !== 0 || swp.zoom.level <= 1) return;
+      if (opMode !== 'sweep' || e.button !== 0) return;
+      // a label's box: the signal shown (zoomed in on it), and no pan
+      if (spec && sigSwpHit(xOf(e), yOf(e))) { e.preventDefault(); return; }
+      if (swp.zoom.level <= 1) return;
       const win = swpWindow();
       if (!win) return;
+      if (spec) sigSwpHover(null);   // (no label's hand or tooltip while panning)
       swp.drag = {x0: e.clientX, off0: swp.zoom.off, span: win[1] - win[0], id: e.pointerId, el};
       try { el.setPointerCapture(e.pointerId); } catch (err) {}
       document.body.classList.add('swp-panning');
@@ -16808,13 +16889,14 @@ function swpPtrInit() {
       }
       swp.hover = {x: xOf(e), box: id};
       swpDrawOverlay();
+      if (spec && e.pointerType === 'mouse') sigSwpHover(xOf(e), yOf(e));
     });
     const end = e => {
       if (swp.drag && swp.drag.id === e.pointerId) { swp.drag = null; document.body.classList.remove('swp-panning'); }
     };
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
-    el.addEventListener('pointerleave', () => { if (!swp.drag) { swp.hover = null; swpDrawOverlay(); } });
+    el.addEventListener('pointerleave', () => { if (!swp.drag) { swp.hover = null; swpDrawOverlay(); } if (spec) sigSwpHover(null); });
   }
 }
 
@@ -17381,9 +17463,12 @@ function swpDraw() {
   }
   bandStripSweep(win);   // the Bands bar over the plot (BANDS: only when the window changed)
   const tr = swp.tr;
+  const paused = swpPaused();
+  const msg = !swp.st && !fr ? 'Waiting for the receiver' : !fr || (fr.flags & 8) ? 'No data yet' : paused ? 'Paused' : '';
+  const yOf = v => bot - Math.max(0, Math.min(1, v / ymax)) * (bot - top);
   if (tr && tr.freqs.length > 1 && tr.w1 > tr.w0) {
     const n = tr.freqs.length, sp = tr.w1 - tr.w0;
-    const xOf = f => L + (f - tr.w0) / sp * W, yOf = v => bot - Math.max(0, Math.min(1, v / ymax)) * (bot - top);
+    const xOf = f => L + (f - tr.w0) / sp * W;
     ctx.save();
     ctx.beginPath(); ctx.rect(L, top - 1, W, bot - top + 1); ctx.clip();
     ctx.beginPath();
@@ -17399,10 +17484,12 @@ function swpDraw() {
     ctx.stroke();
     ctx.restore();
   }
+  // Signal ID's labels on the trace (SIGNAL ID, sigDrawSweep): inside the plot, clear of the "Paused" mark
+  let avoid = null;
+  if (msg && fr && !(fr.flags & 8)) { ctx.font = '12px sans-serif'; const mw = ctx.measureText(msg).width; avoid = [{x0: R - 6 - mw, x1: R - 6, y0: top + 4, y1: top + 18}]; }
+  sigDrawSweep(ctx, tr, L, R, top, bot, yOf, avoid);
   // the sweep under way: a bar along the top of the plot (amber while paused)
-  const paused = swpPaused();
   if (fr && !(fr.flags & 8)) { ctx.fillStyle = paused ? '#e3a842' : '#48a0f4'; ctx.fillRect(L, 1, W * fr.prog, 3); }
-  const msg = !swp.st && !fr ? 'Waiting for the receiver' : !fr || (fr.flags & 8) ? 'No data yet' : paused ? 'Paused' : '';
   if (msg) {
     ctx.font = '12px sans-serif';
     ctx.textBaseline = 'top';
@@ -17444,16 +17531,24 @@ function swpDrawOverlay() {
   swp.readout = t;
   ctx.font = '12px sans-serif';
   const tw = Math.ceil(ctx.measureText(t).width) + 12, th = 20;
-  let bx = x + 8;
-  if (bx + tw > R) bx = x - 8 - tw;
-  bx = Math.max(L, bx);
+  const [bx, by] = swpReadoutAt(x, tw, th, L, R, swp.sh - 16);
   ctx.fillStyle = 'rgba(11,15,20,0.85)';
-  ctx.fillRect(bx, 10, tw, th);
+  ctx.fillRect(bx, by, tw, th);
   ctx.strokeStyle = '#4f5a69';
-  ctx.strokeRect(bx + 0.5, 10.5, tw - 1, th - 1);
+  ctx.strokeRect(bx + 0.5, by + 0.5, tw - 1, th - 1);
   ctx.fillStyle = '#dde4ec';
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-  ctx.fillText(t, bx + 6, 10 + th / 2);
+  ctx.fillText(t, bx + 6, by + th / 2);
+}
+// where the readout box goes: beside the pointer's line at the top (right of it, left where it
+// doesn't fit); where that would cover one of Signal ID's labels (sigSwpRects) the other side,
+// then lower, a row at a time - the first place free of them; none free: the first place
+function swpReadoutAt(x, tw, th, L, R, bot) {
+  const side = [x + 8 + tw <= R ? x + 8 : x - 8 - tw, x + 8 + tw <= R ? x - 8 - tw : x + 8].map(v => Math.max(L, Math.min(R - tw, v)));
+  if (!sigSwpRects.length) return [side[0], 10];
+  const free = (bx, by) => !sigSwpRects.some(g => g.hit && bx < g.hit.x1 + 2 && bx + tw > g.hit.x0 - 2 && by < g.hit.y1 + 2 && by + th > g.hit.y0 - 2);
+  for (let by = 10; by + th <= bot; by += th + 2) for (const bx of side) if (free(bx, by)) return [bx, by];
+  return [side[0], 10];
 }
 swpRangeInit();
 swpResRender();
@@ -18127,6 +18222,14 @@ stnRender();
 // width), so lock_vfo decoders and independent mode behave as for a saved
 // frequency; the bracket only gives the tooltip. The state's drawing
 // variables are in the globals block.
+// Sweep mode (2026-12-06): the receiver holds one round of the sweep per look
+// and sends that mode's tracks as sweep.tracks ({..., sweep:{hold_ms, share,
+// steps, looked, busy, tracks}}; `tracks` is [] there). sigTracks() picks the
+// list by the page's mode - the labels, the list and the count read only it,
+// so one mode's tracks never show in another. The labels go on the sweep's
+// plot (sigDrawSweep from swpDraw), and a press on a box or a row zooms the
+// plot in on the signal (sigSwpShow) - nothing is tuned, nothing sent but the
+// view. The box's note says what a look costs the sweep (#sig-swp-note).
 // ============================================================================
 function sigSave() { try { localStorage.setItem('kraken_sigclass', JSON.stringify(sigUi)); } catch (e) {} }
 // the user's switch: the receiver's setting - its state broadcast moves the
@@ -18151,8 +18254,18 @@ function sigSure(t) {
 // the least confidence a label needs (the box's Confidence; Auto = the model's)
 function sigMin() { return sigUi.min === 'auto' ? sigSure() : +sigUi.min || 0; }
 function sigRedraw() {
+  if (opMode === 'sweep') { swpDrawSoon(); return; }   // (the main display and the panes are hidden there)
   if (fftPlot) drawBox();
   if (opMode === 'independent') paneDrawAllOverlays();
+}
+// the tracks this page's mode shows: sweep mode's own list there (none from a
+// receiver without sweep looks), the other modes' list elsewhere - by the
+// PAGE's mode, so also while it lags the receiver's by a message nothing of
+// one mode is drawn in the other (the receiver sends `tracks` [] in sweep mode)
+function sigTracks() {
+  if (!sigSt) return [];
+  if (opMode === 'sweep') return sigSt.sweep && Array.isArray(sigSt.sweep.tracks) ? sigSt.sweep.tracks : [];
+  return Array.isArray(sigSt.tracks) ? sigSt.tracks : [];
 }
 // once per connection: a receiver with Signal ID sends its state with the
 // connect sync; none within 8 s of an open socket = an older receiver
@@ -18176,8 +18289,10 @@ function sigOnState(s) {
   sigSt = s;
   sigStAt = Date.now();
   if (!Array.isArray(s.tracks)) s.tracks = [];
-  if (sigDy.size > 2 * s.tracks.length + 50) {   // (gone tracks' rows)
-    const ids = new Set(s.tracks.map(t => t.id));
+  if (s.sweep && (typeof s.sweep !== 'object' || !Array.isArray(s.sweep.tracks))) s.sweep = typeof s.sweep === 'object' ? Object.assign({}, s.sweep, {tracks: []}) : null;
+  const swt = s.sweep ? s.sweep.tracks : [];
+  if (sigDy.size > 2 * (s.tracks.length + swt.length) + 50) {   // (gone tracks' rows; both lists' ids kept)
+    const ids = new Set(s.tracks.concat(swt).map(t => t.id));
     for (const id of [...sigDy.keys()]) if (!ids.has(id)) sigDy.delete(id);
   }
   sigRender();
@@ -18186,12 +18301,15 @@ function sigOnState(s) {
 // seconds since the track was last seen (the state's age + its own age here;
 // a track its tuner's latest snapshot had stays at 0)
 function sigAge(t) { return +t.age > 0 ? +t.age + (Date.now() - sigStAt) / 1000 : 0; }
-// the tracks to label / list: a class (not a hidden one), certain enough, in lo..hi MHz
-function sigShown(lo, hi) {
-  if (!sigSt || !sigSt.enabled || !sigSt.tracks) return [];
+// the tracks to label / list (of this mode: sigTracks): a class (not a hidden one), certain enough, in lo..hi MHz
+// (lo..hi MHz: the centre inside; overlap: the band reaching into it - the
+// sweep's plot, where a zoom can sit inside a wide signal away from its centre)
+function sigShown(lo, hi, overlap) {
+  if (!sigSt || !sigSt.enabled) return [];
   const mn = sigMin();
-  return sigSt.tracks.filter(t => t.cls && t.name && !t.hidden && (+t.p || 0) >= mn && Number.isFinite(t.hz) &&
-                                  (lo === undefined || (t.hz / 1e6 >= lo && t.hz / 1e6 <= hi)));
+  const inside = t => { if (t.hz / 1e6 >= lo && t.hz / 1e6 <= hi) return true; if (!overlap) return false; const [a, b] = sigBand(t); return a < hi && b > lo; };
+  return sigTracks().filter(t => t.cls && t.name && !t.hidden && (+t.p || 0) >= mn && Number.isFinite(t.hz) &&
+                                  (lo === undefined || inside(t)));
 }
 function sigSub(t) { return !!t.unknown || (+t.p || 0) < sigSure(t); }
 function sigLabelText(t) {
@@ -18233,7 +18351,9 @@ function sigPeak(freqs, mags, lo, hi) {
 // moves up a row, at most 3 (down only when it is at ytop already: a peak at
 // the top) - the row it had last time first (sigDy) - else it is left out.
 // Returns [{t, label, x0, x1, y0, y1, xc, xl, xr, yb, sub}]
-function sigLayout(ctx, items, xOf, yPeak, xmin, xmax, ytop, ybot, th, avoid) {
+// (edge: a band reaching into xmin..xmax with its centre outside is labelled
+// over the visible part of its bracket - the sweep's plot only)
+function sigLayout(ctx, items, xOf, yPeak, xmin, xmax, ytop, ybot, th, avoid, edge) {
   const q = t => Math.floor((+t.p || 0) * 10);
   const order = items.slice().sort((a, b) => (q(b) - q(a)) || (a.id - b.id));
   const placed = [];
@@ -18241,10 +18361,12 @@ function sigLayout(ctx, items, xOf, yPeak, xmin, xmax, ytop, ybot, th, avoid) {
   const hit = (g, x0, x1, y0, y1) => x0 < g.x1 + 2 && x1 > g.x0 - 2 && y0 < g.y1 + 2 && y1 > g.y0 - 2;
   const free = (x0, x1, y0, y1) => !placed.some(g => hit(g, x0, x1, y0, y1)) && !(avoid || []).some(g => g && hit(g, x0, x1, y0, y1));
   for (const t of order) {
-    const xc = xOf(t.hz / 1e6);
-    if (xc == null || !Number.isFinite(xc) || xc < xmin - 2 || xc > xmax + 2) continue;
+    let xc = xOf(t.hz / 1e6);
     const [blo, bhi] = sigBand(t);
     let xl = xOf(blo), xr = xOf(bhi);
+    if (edge && Number.isFinite(xc) && (xc < xmin - 2 || xc > xmax + 2) && xl < xmax && xr > xmin)
+      xc = (Math.max(xmin, xl) + Math.min(xmax, xr)) / 2;
+    if (xc == null || !Number.isFinite(xc) || xc < xmin - 2 || xc > xmax + 2) continue;
     if (!(xr - xl >= 6)) { xl = xc - 3; xr = xc + 3; }
     xl = Math.max(xmin, xl); xr = Math.min(xmax, xr);
     const label = sigLabelText(t);
@@ -18301,10 +18423,11 @@ function sigDrawLabel(ctx, g) {
   g.hitB = {x0: g.xl, x1: g.xr, y0: g.yb - 2, y1: g.yb + 4};         // the bracket (tooltip only)
 }
 // the main spectrum (drawBoxTags, after the saved-frequency tags): not in
-// independent mode (the panes have their own)
+// independent mode (the panes have their own), not in sweep mode (hidden
+// there; its labels are on the sweep's plot)
 function sigDrawSpectrum(ctx, w, h) {
   sigRects = [];
-  if (!sigSt || !sigSt.enabled || opMode === 'independent' || !fftPlot || !currentFrequencies.length) return;
+  if (!sigSt || !sigSt.enabled || opMode === 'independent' || opMode === 'sweep' || !fftPlot || !currentFrequencies.length) return;
   const items = sigShown(currentFrequencies[0], currentFrequencies[currentFrequencies.length - 1]);
   if (!items.length) return;
   // below the VFO labels and AI badges (y < 20) and the saved-frequency tags
@@ -18339,6 +18462,40 @@ function sigPaneTags(ctx, p, span) {
   for (const g of placed) sigDrawLabel(ctx, g);
   ctx.restore();
   return placed;
+}
+// sweep mode (swpDraw, after the trace; on the plot's own canvas, so a label
+// stays put while the pointer moves - the hover readout is drawn over it on
+// #swp-spec-ov and steps aside, swpReadoutAt): the tracks inside the window
+// shown, between the plot's margins (L..R) and from under the progress bar
+// (top) to the axis (bot), clipped there; the peak from the trace as drawn.
+// tr.freqs are Hz - sigBand / sigLayout work in MHz, so the peak is looked up
+// in Hz here. avoid: the plot's own text (the "Paused" mark)
+function sigDrawSweep(ctx, tr, L, R, top, bot, yOf, avoid) {
+  sigSwpRects = [];
+  if (!sigSt || !sigSt.enabled || opMode !== 'sweep' || !tr || tr.freqs.length < 2 || !(tr.w1 > tr.w0) || !(R > L)) return;
+  const items = sigShown(tr.w0 / 1e6, tr.w1 / 1e6, true);
+  if (!items.length) return;
+  const sp = tr.w1 - tr.w0, W = R - L;
+  ctx.save();
+  ctx.beginPath(); ctx.rect(L, top, W, bot - top); ctx.clip();
+  ctx.font = '10px sans-serif';
+  // the peak held per label: zoomed in, a frame's highest point of an FSK or
+  // a wide signal changes by 5 dB and more from sweep to sweep, and a label on
+  // it would jump 20 px at each frame (hard to read, hard to press)
+  const now = performance.now(), win = tr.w0 + ':' + tr.w1, same = win === sigSwpPkWin, next = new Map();
+  const placed = sigLayout(ctx, items, f => L + (f * 1e6 - tr.w0) / sp * W, t => {
+    const [lo, hi] = sigBand(t);
+    let pk = sigPeak(tr.freqs, tr.mags, lo * 1e6, hi * 1e6);
+    if (pk == null) return null;
+    const o = same ? sigSwpPk.get(t.id) : null;
+    if (o) pk = Math.max(pk, o.db - SIG_SWP_PK_FALL * Math.max(0, now - o.t) / 1000);
+    next.set(t.id, {db: pk, t: now});
+    return yOf(pk);
+  }, L, R, top + 2, bot, 13, avoid, true);
+  sigSwpPk = next; sigSwpPkWin = win;
+  for (const g of placed) sigDrawLabel(ctx, g);
+  ctx.restore();
+  sigSwpRects = placed;
 }
 // the label under (x, y): its box; for the tooltip (not press) also the
 // narrowest bracket there (a wide signal's bracket spans the narrow ones' -
@@ -18378,18 +18535,26 @@ function sigEntry(t) {
   return {id: '', name: t.name || 'Signal', hz: Math.round(t.hz), dec, mode: ['NBFM', 'WBFM', 'AM', 'USB', 'LSB', 'CW', 'DIGITAL'].includes(t.demod) ? t.demod : '', bw};
 }
 function sigTune(t, opts) { if (t) sfTune(sigEntry(t), opts || {}); }
-function sigTuneId(id) { const t = sigSt && sigSt.tracks.find(k => k.id === id); if (t) sigTune(t); }
+// a row of the list: tunes - in sweep mode it shows the signal on the sweep's plot instead
+function sigTuneId(id) {
+  const t = sigTracks().find(k => k.id === id);
+  if (!t) return;
+  if (opMode === 'sweep') sigSwpShow(t); else sigTune(t);
+}
 function sigFmtAge(s) { return s < 90 ? Math.round(s) + ' s' : Math.round(s / 60) + ' min'; }
 function sigTip(t, noAge) {
   const pc = v => Math.round((+v || 0) * 100) + ' %';
   const alt = (t.alt || []).filter(a => Array.isArray(a) && a.length >= 2).map(a => (a[2] || a[0]) + ' ' + pc(a[1]));
-  const e = sigEntry(t), how = [e.dec && e.dec !== 'OFF' && sfDecName(e.dec), e.mode && (SF_MODES[e.mode] || e.mode), e.bw > 0 && sfFmtBw(e.bw)].filter(Boolean);
   const age = sigAge(t);
+  let last = '\nClick to zoom in on it';   // (sweep mode: nothing is tuned)
+  if (opMode !== 'sweep') {
+    const e = sigEntry(t), how = [e.dec && e.dec !== 'OFF' && sfDecName(e.dec), e.mode && (SF_MODES[e.mode] || e.mode), e.bw > 0 && sfFmtBw(e.bw)].filter(Boolean);
+    last = `\nClick the label to tune the selected VFO` + (how.length ? ` (${how.join(', ')})` : '');
+  }
   return `${t.name} - ${pc(t.p)}` + (t.family ? ` (${t.family})` : '') +
          (alt.length ? `\nOr: ${alt.join(', ')}` : '') +
          `\n${mkFmtMhz(t.hz)} MHz · ${sfFmtBw(+t.bw || 0)} wide · SNR ${(+t.snr || 0).toFixed(0)} dB` +
-         (t.burst ? ' · bursts' : '') + (!noAge && age >= 3 ? ` · last seen ${sigFmtAge(age)} ago` : '') +
-         `\nClick the label to tune the selected VFO` + (how.length ? ` (${how.join(', ')})` : '');
+         (t.burst ? ' · bursts' : '') + (!noAge && age >= 3 ? ` · last seen ${sigFmtAge(age)} ago` : '') + last;
 }
 function sigMarkerHover(e) {
   const c = $id('fo');
@@ -18413,6 +18578,47 @@ function sigMarkerHit(e) {
   sigConsumed = true;
   setTimeout(() => { sigConsumed = false; }, 400);
   sigTune(g.t);
+  return true;
+}
+// sweep mode, a label's box or a row: shows the signal - the sweep's window
+// centred on it, zoomed in to 8 x its width (the bracket's, lo..hi), at least
+// SIG_SWP_SPAN_MIN, never wider than the window shown now (never zooms out),
+// up to the zoom's own limit; through the sweep's zoom state (swpZoomed: the
+// slider, the waterfall and SWEEP_VIEW follow as for a wheel notch). Nothing
+// is tuned and nothing else is sent
+function sigSwpShow(t) {
+  if (!t || opMode !== 'sweep' || !Number.isFinite(+t.hz)) return false;
+  const s = swpSpan(), win = swpWindow();
+  if (!s || !win) return false;
+  const [lo, hi] = sigBand(t);
+  const span = Math.min(win[1] - win[0], Math.max(8 * (hi - lo) * 1e6, SIG_SWP_SPAN_MIN));
+  const z = swp.zoom;
+  if (!(span > 0)) return false;
+  z.level = Math.max(z.level, Math.min(swpZoomMax(), (s[1] - s[0]) / span));
+  z.off = +t.hz - (s[0] + s[1]) / 2;   // (swpWindow keeps the window inside the range)
+  swpZoomed();
+  return true;
+}
+// sweep mode, the pointer over the sweep's plot (swpPtrInit; x, y in CSS px of
+// the plot, x null = gone): the label's tooltip on the top canvas
+// (#swp-spec-ov), the hand over a box only (the box takes the press)
+function sigSwpHover(x, y) {
+  const c = $id('swp-spec-ov');
+  if (!c) return false;
+  const g = x != null && sigSwpRects.length ? sigAt(sigSwpRects, x, y, 2) : null;
+  const tip = g ? sigTip(g.t) : '';
+  if (tipText(c) !== tip) c.title = tip;
+  const cur = g && sigAt(sigSwpRects, x, y, 2, true) ? 'pointer' : '';
+  if (c.style.cursor !== cur) c.style.cursor = cur;
+  return !!g;
+}
+// sweep mode, a press on the sweep's plot: on a label's box it shows the
+// signal and the press is taken (no pan starts); true = taken
+function sigSwpHit(x, y) {
+  const g = sigSwpRects.length ? sigAt(sigSwpRects, x, y, 2, true) : null;
+  if (!g) return false;
+  sigSwpShow(g.t);
+  sigSwpHover(x, y);   // (the label under the pointer after the zoom, if any)
   return true;
 }
 // the box: the switch (from the state), the state and its reason, the list
@@ -18441,6 +18647,8 @@ function sigRender() {
     text = 'Running';
     tip = `${(+s.analyze_ms || 0).toFixed(0)} ms per snapshot, one every ${((+s.period_ms || 0) / 1000).toFixed(1)} s` +
           ` (${((+s.duty || 0) * 100).toFixed(1)} % of a core) · ${s.snapshots} snapshots`;
+    const sw = opMode === 'sweep' && s.sweep;
+    if (sw && +sw.steps > 0) tip += ` · ${+sw.looked || 0} of ${+sw.steps} steps looked at` + (+sw.busy > 0 ? `, ${+sw.busy} busy ones still to come` : '');
   }
   cb.disabled = !s;
   if (cb.checked !== !!(s && s.enabled)) cb.checked = !!(s && s.enabled);
@@ -18448,7 +18656,16 @@ function sigRender() {
   if (tipText(st) !== tip) st.title = tip;
   const w = why ? why.charAt(0).toUpperCase() + why.slice(1) : '';
   if (note.textContent !== w) note.textContent = w;   // (.sb-note: hidden while empty)
-  const rows = sigShown().sort((a, b) => a.hz - b.hz).slice(0, 200);
+  // sweep mode: what a look costs the sweep (the user's wish: shown only in this mode) - only from a
+  // receiver that looks there (`sweep`) and only when a look holds the sweep (hold_ms 0: the tuners stand);
+  // whatever the switch says - the receiver decides when it sends the key (C3)
+  const swn = $id('sig-swp-note'), hold = s && s.sweep && opMode === 'sweep' ? +s.sweep.hold_ms : 0;
+  const swt = hold > 0 ? 'Slows the sweep: ' + (hold < 100 ? Math.round(hold) + ' ms' : hold < 9950 ? (hold / 1000).toFixed(1) + ' s' : Math.round(hold / 1000) + ' s') + ' hold per look' : '';
+  if (swn && swn.textContent !== swt) swn.textContent = swt;
+  const shr = $id('sig-share'), sh = s && s.sweep ? +s.sweep.share : 0;
+  const sht = sh > 0 && sh < 1 ? 'up to ' + Math.round(sh * 100) + ' %' : 'a little';
+  if (shr && shr.textContent !== sht) shr.textContent = sht;
+  const rows = sigShown().sort((a, b) => a.hz - b.hz).slice(0, 400);   // (the receiver's caps: 200, sweep mode 400)
   const n = rows.length ? String(rows.length) : '';
   if (cnt.textContent !== n) cnt.textContent = n;
   // the rows patched in place, keyed by track id (a row rebuilt between a
@@ -18930,6 +19147,29 @@ function addTouchHandlers(el, down, move, up) {
     send('LOCATION_SOURCE:' + v);
     const sf = $id('static-location-fields');
     if (sf) sf.style.display = (v === 'static') ? '' : 'none';
+    gpsHdgRender();
+  }
+  // A GPS station's typed heading (GPS_HEADING:<auto|deg>): the row only while Location is KrakenPi
+  // GPS and the receiver has the setting; the field drawn from the status (no optimistic update);
+  // empty = from the GPS. st: system_status.station (undefined: keep the last one)
+  function gpsHdgRender(st) {
+    if (st !== undefined) stnGpsHdg = st && 'gps_heading' in st ? st.gps_heading : undefined;
+    const row = $id('gps-heading-row'), f = $id('gps-heading');
+    if (!row || !f) return;
+    const has = stnGpsHdg !== undefined;
+    row.style.display = has && ($id('location-source') || {}).value === 'gps' ? '' : 'none';
+    if (has && document.activeElement !== f) f.value = typeof stnGpsHdg === 'number' ? String(stnGpsHdg) : '';
+  }
+  // the typed heading is the one used (Location KrakenPi GPS and a number set)
+  function gpsHdgTyped() {
+    return typeof stnGpsHdg === 'number' && ($id('location-source') || {}).value === 'gps';
+  }
+  function setGpsHeading(f) {
+    if (stnGpsHdg === undefined) return;
+    const t = f.validity.badInput ? 'x' : String(f.value).trim(), x = Number(t);
+    if (t === '' || t.toLowerCase() === 'auto') send('GPS_HEADING:auto');
+    else if (Number.isFinite(x) && x >= 0 && x <= 360) send('GPS_HEADING:' + x);
+    else f.value = typeof stnGpsHdg === 'number' ? String(stnGpsHdg) : '';   // not a heading: back to the receiver's
   }
   function setStaticLocation() {
     const lat = parseFloat(($id('static-lat') || {}).value) || 0;
@@ -18943,8 +19183,7 @@ function addTouchHandlers(el, down, move, up) {
   // Decimators box has a "Digital decoder" tick + a mode list (Auto detect or
   // a plugin). The panel under the waterfall has one tab per decoder MODE
   // (plugin) - persistent: it stays when its VFOs are retuned to another mode
-  // or removed (closable with ✕ once idle) - plus "Auto detect" while a VFO is
-  // searching. A tab shows every VFO running that mode: a settings row each,
+  // or removed (closable with its X once idle: digCloseTab). A tab shows every VFO running that mode: a settings row each,
   // their status + facts, the plugin's tables merged with VFO / MHz columns,
   // the incidents its messages produced, and one event log of all of them
   // (events carry their plugin id, so a VFO switched from Pagers to DMR keeps
@@ -18978,6 +19217,25 @@ function addTouchHandlers(el, down, move, up) {
   function digSaveCleared() {
     try { localStorage.setItem('kraken_dig_cleared', JSON.stringify(digCleared)); } catch (e) {}
   }
+  // Tabs closed with their X (2026-12-17, the user: "Each decoder tab should have a little X
+  // next to it for closing. Active decoders won't have the X"): plugin id -> {e, i} = the
+  // newest event (the receiver's time) / incident (this page's time) the tab had to show when
+  // it was closed. Out of the strip until a VFO runs it, it gets something newer, or it is
+  // picked in All decoders; nothing is cleared, nothing goes to the receiver. Per browser
+  // (localStorage kraken_dig_closed), one entry per decoder
+  const digClosed = (() => {
+    const d = {};
+    try {
+      const o = JSON.parse(localStorage.getItem('kraken_dig_closed') || '{}');
+      for (const k in (o && typeof o === 'object') ? o : {})
+        if (o[k] && typeof o[k] === 'object') d[k] = {e: +o[k].e || 0, i: +o[k].i || 0};
+    } catch (e) {}
+    return d;
+  })();
+  function digSaveClosed() {
+    try { localStorage.setItem('kraken_dig_closed', JSON.stringify(digClosed)); } catch (e) {}
+  }
+  let incAt = 0;   // when the last incidents message came (its rows' ages count from then)
 
   function digEsc(t) {
     return String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -18994,7 +19252,7 @@ function addTouchHandlers(el, down, move, up) {
     return digName(digModePlugin(mode));
   }
   function digAutoPlugins() { return digPlugins.filter(p => p.built && p.auto && !p.manual_only); }
-  // Does the decoder play voice (kp::Info::voice)? Only then the tab offers Listen
+  // Does the decoder play voice (kp::Info::voice)? Only then the tab's row has the voice text
   function digHasVoice(mode, st) {
     if (mode === 'AUTO') {
       if (st && st.detected) return !!(digPlugin(st.detected) || {}).voice;
@@ -19002,8 +19260,15 @@ function addTouchHandlers(el, down, move, up) {
     }
     return !!(digPlugin(digModePlugin(mode)) || {}).voice;
   }
-  // Is this VFO's decoded audio heard (the tab's "🔊 Listening")?
+  // Is this VFO's decoded audio heard (Demod Digital, its 🔊 on, the top bar's Audio on)?
   function digListening(d) { return !!(d && decAudioOn(d) && d.demod_mode === 'DIGITAL' && fmEnabled); }
+  // Why it is not: [state, what to do] ('' = it is heard) - the tab's row
+  function digNotHeard(d) {
+    if (!d || digListening(d)) return ['', ''];
+    if (d.demod_mode !== 'DIGITAL') return ['Demod not Digital', `Its decoded audio plays through the Digital demod: set this VFO's Demod to Digital (D${d.id}'s card) to hear it`];
+    if (!decAudioOn(d)) return ['Muted', `D${d.id} is muted: click its speaker (next to D${d.id} on its card) to hear it`];
+    return ['Audio off', 'The audio is off in the top bar: click its speaker to hear it'];
+  }
   // A voice plugin's codec is missing (docs/dev/digital-voice.md) - shown in red. Its
   // "Voice codec" fact: "not installed (libfdk-aac2)", "AMBE+2: not installed (see README...)",
   // "disabled (KRAKEN_AAC_LIB=none)", "... lacks the AMBE functions", "... - too old, not used)"
@@ -19063,6 +19328,7 @@ function addTouchHandlers(el, down, move, up) {
   }
   function incOnMessage(m) {
     incData = m;
+    incAt = Date.now();
     if (m.geo) geoStatus = m.geo;
     infoRenderTabs();
     infoRenderDecoder();
@@ -19179,11 +19445,16 @@ function addTouchHandlers(el, down, move, up) {
     return null;
   }
   // click on a choice's row: the same command as picking it in the option's list (not sent
-  // again when it is the value set); a voice plugin's Listen goes on if it is off - the
-  // tab's Listen button, so a listener hears the new choice
+  // again when it is the value set); a voice plugin's VFO is made heard if it is not, so a
+  // listener hears the new choice: into Digital (which makes it heard), or - in Digital
+  // already - its audio on (vfoMakeHeard)
   function digPickChoice(ch) {
     if (!ch.cur) digSetOptFor(ch.vfo, ch.key, ch.val);
-    if (ch.voice && !digListening(digDec(ch.vfo))) digListenFor(ch.vfo);
+    const d = digDec(ch.vfo);
+    if (!ch.voice || !d || digListening(d)) return;
+    if (d.demod_mode !== 'DIGITAL') setDecimatorDemodMode(d.id, 'DIGITAL');
+    else vfoMakeHeard(d.id);
+    setTimeout(digRenderAll, 300);
   }
   function digTableRowClick(tr) {
     const k = tr.dataset.k, p = mapPts.get(k);
@@ -19612,16 +19883,56 @@ function addTouchHandlers(el, down, move, up) {
   // list for the rest): a VFO runs it now (fixed, or Auto detect locked onto
   // it), or it has something to show - events not cleared (live VFOs, VFOs
   // since switched, removed VFOs), incident rows. Those a VFO runs first, then
-  // the rest, each group by name
+  // the rest, each group by name. A tab closed with its X (digClosed) counts
+  // only with something newer than it had then; a VFO running it again
+  // forgets the close
   function digTabsInUse() {
     const active = new Set(digActiveIds().map(digVfoPlugin).filter(Boolean));
+    let forgot = false;
+    for (const t of active) if (digClosed[t]) { delete digClosed[t]; forgot = true; }
+    if (forgot) digSaveClosed();
     const ids = new Set(active);
-    const fresh = e => e.src && e.t > (digCleared[e.src] || 0);
-    for (const k of Object.keys(digEvents)) for (const e of digEvents[k]) if (fresh(e)) ids.add(e.src);
-    for (const a of digArchive) for (const e of a.ev) if (fresh(e)) ids.add(e.src);
-    for (const r of (incData && incData.rows) || []) ids.add(r[2]);
+    for (const [src, n] of digShowable()) {
+      const c = digClosed[src];
+      if (!c || n.e > c.e || n.i > c.i + 2000) ids.add(src);
+    }
     ids.delete('incidents');
     return [...ids].sort((a, b) => (active.has(b) - active.has(a)) || digName(a).localeCompare(digName(b)));
+  }
+  // Every decoder with something to show and its newest item: plugin id -> {e = the newest
+  // event not hidden by Clear (live VFOs, VFOs since switched, removed VFOs' digArchive), the
+  // receiver's time; i = the newest incident row, this page's time (the row's age counted
+  // back from the message's arrival, a second early - the ages are whole seconds)}
+  function digShowable() {
+    const m = new Map();
+    const get = s => m.get(s) || (m.set(s, {e: 0, i: 0}), m.get(s));
+    const ev = e => { if (e.src && e.t > (digCleared[e.src] || 0)) { const n = get(e.src); if (e.t > n.e) n.e = e.t; } };
+    for (const k of Object.keys(digEvents)) for (const e of digEvents[k]) ev(e);
+    for (const a of digArchive) for (const e of a.ev) ev(e);
+    for (const r of (incData && incData.rows) || []) {
+      const n = get(r[2]), t = incAt - ((+r[1] || 0) + 1) * 1000;
+      if (t > n.i) n.i = t;
+    }
+    return m;
+  }
+  // The X of a tab no VFO runs: out of the strip (digClosed), nothing else. The shown tab:
+  // the panel goes to the first decoder in use, else says none is (as when its VFO stops).
+  // A tab a VFO runs since the strip was drawn is left alone. The focus goes to the tab
+  // that took its place, else to All decoders
+  function digCloseTab(t, ev) {
+    if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+    if (!t || digTabVfos(t).length) return;
+    const el = $id('info-tab-list');
+    const at = el ? [...el.querySelectorAll('.info-tab')].findIndex(b => b.dataset.tab === t) : -1;
+    const n = digShowable().get(t) || {e: 0, i: 0};
+    // (nothing to show yet - a tab picked in All decoders: its events from now on are new)
+    digClosed[t] = {e: n.e || Date.now(), i: Math.max(n.i, Date.now())};
+    digSaveClosed();
+    if (infoTab === 'dig:' + t) { digTabShown = null; infoPanelOpen('dec'); }
+    else infoRenderTabs();
+    const tabs = el ? [...el.querySelectorAll('.info-tab')] : [];
+    const f = (at >= 0 && tabs[at]) || $id('dec-all-btn');
+    if (f && !f.hidden) f.focus({preventScroll: true});
   }
   // the tabs: the decoders in use, plus the shown one when it is not (picked
   // from All decoders, or its VFO stopped meanwhile) - at the end, until
@@ -19685,7 +19996,7 @@ function addTouchHandlers(el, down, move, up) {
     digRenderAll();
   }
 
-  // Mode list (card or tab): picking a decoder also switches it on
+  // The card's Mode list (and a tab's "Start on" buttons): picking a decoder also switches it on
   function digSetModeFor(id, mode) {
     digWanted[id] = mode;
     try { localStorage.setItem('kraken_dig_wanted', JSON.stringify(digWanted)); } catch (e) {}
@@ -19737,39 +20048,6 @@ function addTouchHandlers(el, down, move, up) {
     const tk = id + ':' + el.dataset.key;
     if (digSliderTimers[tk]) { clearTimeout(digSliderTimers[tk]); delete digSliderTimers[tk]; }
     digSetOptFor(id, el.dataset.key, el.value);
-  }
-
-  // The demod "🔊 Listening" goes back to: the one the VFO had before
-  // Digital, else WBFM on a VFO as wide as an FM broadcast channel (Digital
-  // set by another page), else none (it is only muted, as before)
-  function digListenBack(d) {
-    const p = digDemodBefore[d.id];
-    if (p) return p.demod;
-    return decBwMhz(d) >= 0.15 ? 'WBFM' : '';
-  }
-
-  // Listen: hear this VFO (🔊, with any others heard) with the Digital
-  // demodulator, audio on; while listening: back to the demod it had before
-  // (heard or muted as it was then, the bandwidth kept) - the RDS plugin's
-  // SCA audio back to the station's WBFM
-  function digListenFor(id) {
-    const d = digDec(id);
-    if (!d) return;
-    if (digListening(d)) {
-      const p = digDemodBefore[d.id], back = digListenBack(d);
-      if (back) {
-        setDecimatorDemodMode(d.id, back, true);
-        if (p && !p.audio) setVfoAudio(d.id, false);
-      } else {
-        setVfoAudio(d.id, false);
-      }
-    } else {
-      // the demod first: it remembers whether the VFO was heard
-      if (d.demod_mode !== 'DIGITAL') setDecimatorDemodMode(d.id, 'DIGITAL');
-      if (!decAudioOn(d)) setVfoAudio(d.id, true);
-      if (!fmEnabled) tfm();
-    }
-    setTimeout(digRenderAll, 300);
   }
 
   // Clear in a tab: hides its log lines up to now (the decoders keep theirs -
@@ -20884,8 +21162,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const name = digName(t);
       const sel = infoTab === 'dig:' + t ? ' sel' : '';
       const vfos = ids.length ? ' · ' + ids.map(i => 'D' + i).join(' ') : '';
-      return `<button type="button" class="info-tab${sel}${ids.length ? '' : ' idle'}" onclick="infoPanelOpen('dig:${digEsc(t)}')" title="${digEsc(name)}: ${what}">` +
+      const tab = `<button type="button" class="info-tab${sel}${ids.length ? '' : ' idle has-x'}" data-tab="${digEsc(t)}" onclick="infoPanelOpen('dig:${digEsc(t)}')" title="${digEsc(name)}: ${what}">` +
              `<span style="color:${col}">&#9679;</span> ${digEsc(digShort(name))}${vfos}</button>`;
+      if (ids.length) return tab;
+      // no VFO runs it: its X (a button of its own over the tab's right end - digCloseTab)
+      const xt = `Close ${name}: out of this strip, nothing is cleared. It comes back when a VFO runs it, when it has something new, or from All decoders`;
+      return `<span class="info-tab-g">${tab}<button type="button" class="info-tab-x${sel}" data-tab="${digEsc(t)}" onclick="digCloseTab(this.dataset.tab, event)"` +
+             ` aria-label="${digEsc('Close ' + name)}" title="${digEsc(xt)}">${icon('close')}</button></span>`;
     }).join('');
     if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; }
     const bh = $id('bh-head');
@@ -21035,6 +21318,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function decAllPick(id, byKey) {
     if (!id) return;
+    // (a tab closed with its X is back, with everything it had)
+    if (digClosed[id]) { delete digClosed[id]; digSaveClosed(); }
     decAllClose(!!byKey);
     infoPanelOpen('dig:' + id);
   }
@@ -21148,7 +21433,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const p = digPlugin(tab);
     return p ? !!p.map : !!(st && st.map_capable);
   }
-  // One VFO's settings row in a tab: VFO + state, mode, Listen, the plugin's
+  // One VFO's settings row in a tab: VFO + state, mode, the voice state, the plugin's
   // options, Logging, Positions every, Show all messages, Plot on map, bandwidth / plugin problems
   function digVfoRowHtml(id, tab, about = '') {
     const d = digDec(id);
@@ -21234,21 +21519,19 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (bad.length) warn += `<div class="dig-warn" style="display:block">D${id}: ${bad.map(x => digEsc(x.error || (x.name + ': ' + x.state))).join('<br>')}</div>`;
     const vs = st && st.voice && st.voice.state;
     const hasVoice = digHasVoice(mode, st);
-    const back = d && listening ? digListenBack(d) : '';
-    const listenTip = !listening
-      ? 'Play this VFO\'s decoded audio (digital voice; RDS: an SCA or the main programme): hears it (with any other VFOs heard) with the Digital demodulator. Click again to go back'
-      : back ? `Hearing this VFO's decoded audio - click to go back to ${back}` + (digDemodBefore[id] && !digDemodBefore[id].audio ? ' (muted, as it was)' : '')
-      : 'Hearing this VFO\'s decoded audio - click to mute it';
     const hasMessages = digHasMessages(mode, st);
+    // the decoded voice: the plugin's state while heard, else why it is not (what to do in the tip)
+    const [nh, nhTip] = hasVoice ? digNotHeard(d) : ['', ''];
     const voice = st && st.detected === 'mpt1327' ? 'MPT1327 voice is analogue: tune a VFO to the granted channel with NBFM'
-      : !hasVoice ? '' : (listening ? (vs || 'no voice call') : 'voice not played');
+      : !hasVoice ? '' : (listening ? (vs || 'no voice call') : nh);
     const [col, txt] = digStateOf(id);
     return `<div class="info-dec-settings dig-vfo-row">` +
         `<span class="dig-vfo" style="border-color:${getDecimatorColor(id)}" title="${digEsc(txt)}"><span style="color:${col}">●</span> D${id} · ${digMhzOf(id)} MHz</span>` +
         about +
-        `<label>Mode <select class="dig-mode-sel" data-vfo="${id}" onchange="digSetModeFor(${id}, this.value)">${digModeOptions(mode)}</select></label>` +
-        (hasVoice ? `<button class="btn sm${listening ? ' primary' : ''}" type="button" onclick="digListenFor(${id})" title="${digEsc(listenTip)}">${icon('speaker')}<span>${listening ? 'Listening' : 'Listen'}</span></button>` : '') +
-        (voice ? `<span class="v${listening && vs && digVoiceStateBad(vs) ? ' dig-bad' : ''}">${digEsc(voice)}</span>` : '') +
+        // (the decoder is chosen in the VFO card's list only; Auto detect is said here - the tab
+        // is the plugin it found)
+        (mode === 'AUTO' ? `<span class="v" title="${digEsc(`D${id}'s decoder is on Auto detect${st && st.detected ? ': it found ' + digName(st.detected) : ''}. The decoder list on D${id}'s card changes it`)}">Auto detect</span>` : '') +
+        (voice ? `<span class="v${listening && vs && digVoiceStateBad(vs) ? ' dig-bad' : ''}"${!listening && nhTip && voice === nh ? ` title="${digEsc(nhTip)}"` : ''}>${hasVoice ? icon('speaker', 't') : ''}<span>${digEsc(voice)}</span></span>` : '') +
         opts + digLogCtlHtml(id, o, digReportsPositions(tab, st)) +
         (st && (st.map_capable || st.map_points > 0 || hasMessages)
           ? `<label title="Show this VFO's positions (e.g. aircraft) / incidents on the Map in the right-hand pane"><input type="checkbox" ${o.map === true ? 'checked' : ''} onchange="digSetOptFor(${id}, 'map', this.checked ? 1 : 0); if (this.checked) mapToggle(true)"> ${icon('map', 't')}<span>Plot on map${st.map_points ? ' (' + st.map_points + ')' : ''}</span></label>` +
@@ -21516,20 +21799,20 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const top = idle + ids.map((id, i) => digVfoRowHtml(id, tab, i ? '' : about)).join('') + digLogWarnHtml(ids) +
       (plugin && plugin.messages ? digIncidentsRow(tab) : '');
     const topEl = $id('info-dec-top');
-    // only an input / list being edited (or an open mode list) holds the
+    // only an input / list being edited (or an open two-line list) holds the
     // rebuild back: a clicked button keeps the focus, and an on / off option
     // button showed its new state only after a click elsewhere. The focused
     // button gets the focus back (the same one by position)
     const ae = document.activeElement, inTop = ae && topEl.contains(ae);
     // (a clicked link - the incidents' OpenStreetMap attribution - keeps the focus too).
-    // An open mode list holds it wherever the focus is (its filter is in body)
+    // An open two-line list (ddEnhance; none in the rows since their Mode list went, 2026-12-16)
+    // holds it wherever the focus is (its filter is in body)
     const editing = (ddOpenSel && topEl.contains(ddOpenSel)) || (inTop && ae.tagName !== 'BUTTON' && ae.tagName !== 'A');
     if (force || (topEl.dataset.html !== top && !editing)) {
       const btns = inTop ? [...topEl.querySelectorAll('button')] : [];
       const bi = btns.indexOf(ae);
       topEl.dataset.html = top;
       topEl.innerHTML = top;
-      topEl.querySelectorAll('select.dig-mode-sel').forEach(sl => { sl.value = digModeOf(+sl.dataset.vfo); ddEnhance(sl); });
       if (bi >= 0) {
         const nb = topEl.querySelectorAll('button')[bi];
         if (nb) nb.focus({preventScroll: true});
@@ -23374,6 +23657,49 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     send('LOG_INTERVAL:' + Math.max(0.001, Math.min(60, s)));
   }
+  // A data point every [by distance | by time] [value] [m | s] - from brg_hist.gate {mode, m, s, eff, why}: the
+  // select shows the mode IN USE (eff); a fixed station / no position: by time, disabled, a note says why (the
+  // stored mode is kept). The field: metres (empty = automatic) or seconds. Nothing optimistic - the status draws
+  // it; a field being edited is left alone. Without gate (an older receiver): the old "Rows every"
+  function drGateRender(force) {
+    const g = bhStatus && bhStatus.gate, row = $id('dr-gate'), old = $id('dr-int-row'), note = $id('dr-gnote');
+    if (!row) return;
+    row.hidden = !g;
+    if (old) old.hidden = !!g;
+    if (!g) { if (note) note.hidden = true; return; }
+    const time = g.eff === 'time', sel = $id('dr-gmode'), f = $id('dr-gv');
+    if (force || document.activeElement !== sel) sel.value = time ? 'time' : 'distance';
+    sel.disabled = !!g.why;
+    $id('dr-gu').textContent = time ? 's' : 'm';
+    f.placeholder = time ? '' : 'auto';
+    f.min = time ? 0.1 : 0;
+    f.max = time ? 3600 : 1000;
+    f.step = time ? 0.1 : 1;
+    f.title = time ? 'Seconds: 0.1 - 3600' : 'Metres driven: 5 - 1000, empty = automatic (15-60 m)';
+    if (force || document.activeElement !== f) { const v = time ? String(+(+g.s).toFixed(1)) : g.m > 0 ? String(g.m) : ''; if (f.value !== v) f.value = v; }
+    if (note) {
+      const t = g.why === 'fixed' ? 'A fixed station (a static location or a typed heading): by time - by distance comes back when it drives with the GPS course' :
+                g.why === 'no_position' ? 'No position: by time until there is one' : '';
+      note.hidden = !t;
+      if (note.textContent !== t) note.textContent = t;
+    }
+  }
+  function drSetGate(v) {
+    const g = bhStatus && bhStatus.gate;
+    if (!g || g.why) { drGateRender(true); return; }   // (fixed / no position: disabled - the stored mode stays)
+    if (v === 'distance' || v === 'time') send('LOG_GATE:' + v);
+  }
+  function drSetGateVal(f) {
+    const g = bhStatus && bhStatus.gate;
+    if (!g) return;
+    const t = f.validity.badInput ? 'x' : String(f.value).trim(), x = parseFloat(t);
+    if (g.eff === 'time') {
+      if (x >= 0.1 && x <= 3600) { send('LOG_INTERVAL:' + Math.round(x * 10) / 10); return; }
+    } else if (t === '' || t.toLowerCase() === 'auto') { send('LOG_GATE_M:0'); return; }
+    else if (Number.isInteger(x) && (x === 0 || (x >= 5 && x <= 1000))) { send('LOG_GATE_M:' + x); return; }
+    drGateRender(true);   // not a value it takes: back to the receiver's, said
+    bhToast(g.eff === 'time' ? 'A data point every 0.1 - 3600 s' : 'A data point every 5 - 1000 m (empty: automatic)');
+  }
   function drMb(b) { return b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB'; }
   // from the brg_hist status (bhOnStatus) - every page shows the same
   function drRender(force) {
@@ -23406,6 +23732,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const idr = $id('dr-ids-row'), idc = $id('dr-ids'), idOk = !!(S.ids && +S.ids.v >= 1);
     if (idr && idr.hidden === idOk) idr.hidden = !idOk;
     if (idOk && idc && (force || document.activeElement !== idc) && idc.checked !== !!S.ids.on) idc.checked = !!S.ids.on;
+    drGateRender(force);
     // a Start / Stop session (LOG_START from an older page or a script) writing into its file
     const L = S.log;
     set('dr-log', L && (L.running || L.finishing) ?
@@ -23654,8 +23981,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const kmh = (g.speed || 0) * 3.6;
       row('Speed', kmh.toFixed(1) + ' km/h');
 
-      // Heading: show the value plus which sensor produced it.
-      if (g.has_compass || g.track_valid) {
+      // Heading: show the value plus which sensor produced it - a typed one (GPS_HEADING:) wins
+      // over both (the receiver uses it; the GPS's own is not)
+      if (gpsHdgTyped()) {
+        row('Heading', stnGpsHdg.toFixed(1) + '° <span style="color:#e3a842;font-size:10px" title="Typed in the Heading field above - the GPS\'s own course / compass is not used">(typed)</span>');
+      } else if (g.has_compass || g.track_valid) {
         const badge = g.heading_source === 'Compass' ? 'compass' : 'movement';
         const bc = g.heading_source === 'Compass' ? '#26c6da' : '#7ccd93';
         row('Heading', g.heading.toFixed(1) + '° <span style="color:' + bc +
@@ -23670,7 +24000,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     } else if (g.connected && g.device) {
       row('Satellites', (g.sats_used || 0) + ' used / ' + (g.sats_visible || 0) + ' in view');
       // A compass can report a heading even before a position fix.
-      if (g.has_compass) row('Heading', g.heading.toFixed(1) + '° <span style="color:#26c6da;font-size:10px">(compass)</span>');
+      if (gpsHdgTyped()) row('Heading', stnGpsHdg.toFixed(1) + '° <span style="color:#e3a842;font-size:10px">(typed)</span>');
+      else if (g.has_compass) row('Heading', g.heading.toFixed(1) + '° <span style="color:#26c6da;font-size:10px">(compass)</span>');
     }
 
     details.innerHTML = rows.join('');
@@ -25428,6 +25759,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (mapCv && document.body.classList.contains('rp-map')) mapDraw();
   }
   function rdfOnGrid(g) {
+    // every record from one place (a fixed station, by time): a direction, no
+    // position - the grid's "estimate" is only the far end of the wedge (at the grid's edge):
+    // not shown (map, panel, drive mode, centre button). The receiver says so (one_place: over
+    // ALL the map's records, est then null); a receiver from before then: the lines, when
+    // they are all of its records
+    if ('one_place' in g) g.onePlace = !!g.one_place;
+    else {
+      const L = g.lines;
+      g.onePlace = !!L && L.length > 0 && L.length >= g.records && L.every(l => l[0] === L[0][0] && l[1] === L[0][1]);
+    }
+    if (g.onePlace) g.est = null;
     rdfGrids[rdfGk(g.vfo, g.tid)] = {m: g, coarse: rdfHeatCanvas(g.coarse), fine: rdfHeatCanvas(g.fine)};
     rdfRenderPanel();
     if (mapCv && document.body.classList.contains('rp-map')) mapDraw();
@@ -25727,27 +26069,54 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // [what the panel says, the tooltip]
   const RDF_STATE = {
     no_fix: ['No station position', 'The map needs the station location: Station Information in the sidebar (a static location or GPS)'],
-    no_heading: ['No heading yet - drive a little', 'The GPS course is only known while moving (or fit a compass)'],
-    slow: ['Too slow: bearings paused', 'Bearings are only collected above 7 km/h - the GPS course is unreliable below'],
+    no_heading: ['No heading yet - drive a little', 'The GPS course is only known while moving. Standing still: type the array\'s heading or use a static location (Station Information) - its heat map then takes a bearing every few seconds with nothing else to set; or fit a compass and set the recording\'s data points to by time (the DF panel\'s line)'],
+    slow: ['Too slow: bearings paused', 'Below 7 km/h the GPS course is unreliable - no heading. Standing still: type the array\'s heading or use a static location (Station Information) - its heat map then takes a bearing every few seconds with nothing else to set; or fit a compass and set the recording\'s data points to by time (the DF panel\'s line)'],
+    manual_moving: ['Moving: the typed heading is paused', 'The GPS says the station moves: a typed heading is only true while the array stands, so no bearings go into the heat map. To drive, clear the Heading in Station Information (the GPS course or a compass gives it then)'],
     turning: ['Turning: bearings paused', 'The heading lags in turns'],
-    static: ['Static location: lobe only', 'The lobe is shown; drive with GPS (Station Information) to build a heat map'],
+    // (only from a receiver before the fixed-station rule - a new one gates a static location by time)
+    static: ['Static location: lobe only', 'This receiver builds no heat map at a static location (a newer one does, by time) - drive with GPS (Station Information)'],
     calibrating: ['Calibrating: bearings paused', ''],
     doa_off: ['DoA is off', 'Switch it on in the MUSIC DoA box'],
     not_coherent: ['Needs coherent mode', 'Direction finding needs the tuners as one array: Mode in the top bar'],
   };
+  // (a receiver from before the record gate - no rdf.gate: these tips without it)
+  const RDF_STATE_NO_GATE = {
+    slow: 'Below 7 km/h the GPS course is unreliable - no heading (a compass gives one)',
+    static: 'The lobe is shown; drive with GPS (Station Information) to build a heat map'};
+  // (a receiver with a typed GPS heading but before the fixed-station rule - no rdf.gate.fixed:
+  // a fixed station there still needs by time)
+  const RDF_STATE_NO_FIXED = {
+    no_heading: 'The GPS course is only known while moving. Standing still this receiver builds no heat map (a newer one does, by time, with a typed heading or a static location)',
+    slow: 'Below 7 km/h the GPS course is unreliable - no heading. Standing still this receiver builds no heat map (a newer one does, by time, with a typed heading or a static location)'};
+  // (a receiver without a typed GPS heading - no station.gps_heading: these tips without it)
+  const RDF_STATE_NO_TYPED = {
+    no_heading: 'The GPS course is only known while moving. Standing still: fit a compass, or use a static location with a heading (Station Information)',
+    slow: 'Below 7 km/h the GPS course is unreliable - no heading. Standing still: a compass, or a static location with a heading'};
+  // [what the panel says, the tooltip] of state k for the receiver this page talks to (null: none)
+  function rdfStateTxt(k) {
+    const st = RDF_STATE[k];
+    if (!st) return null;
+    // (a receiver with the recording's gate - brg_hist.gate - has every rule the plain tips name)
+    if (typeof bhStatus !== 'undefined' && bhStatus && bhStatus.gate) return [st[0], st[1]];
+    const g = rdfStatus && rdfStatus.gate;
+    return [st[0], rdfStatus && !g && RDF_STATE_NO_GATE[k] || stnGpsHdg === undefined && RDF_STATE_NO_TYPED[k] ||
+                   g && g.fixed === undefined && RDF_STATE_NO_FIXED[k] || st[1]];
+  }
   // one map's heat-map status (records, next gate, estimate)
   function rdfMapLine(name, col, key, live) {
     const G = rdfGrids[key], e = G && G.m.est;
     const n = G ? G.m.records : (live ? live.records : 0);
     let line = `<b style="color:${col}">${digEsc(name)}</b> ${n} bearing${n === 1 ? '' : 's'}`;
     if (live && rdfStatus.on && rdfStatus.state === 'ok' && live.gate_m) line += ` · next in ${Math.max(0, Math.round(live.gate_m - live.moved_m))} m`;
+    // (time mode: until the open window's period ends - none open: no countdown)
+    else if (live && rdfStatus.on && rdfStatus.state === 'ok' && live.gate_s && Number.isFinite(live.wait_s)) line += ` · next in ${Math.ceil(live.wait_s)} s`;
     if (e) {
       line += ` · <span class="g">TX ±${rdfDist(e.r95)} (95 %)</span>`;
       if (e.edge) line += ' <span class="w">at the grid edge - it may be outside: raise the range</span>';
       else if (e.mass < 0.6) line += ` <span class="w">(${Math.round(100 * (1 - e.mass))} % elsewhere - drive around it)</span>`;
       if (n >= 20 && Math.abs(e.off) >= 2 && Math.abs(e.off) > 2 * e.off_sd)
         line += ` · bearings read ${Math.abs(e.off).toFixed(1)}° ${e.off > 0 ? 'anticlockwise' : 'clockwise'} of true (array mounting?)`;
-    } else if (n) line += ' · not enough geometry yet - keep driving';
+    } else if (n) line += (G ? G.m.onePlace : rdfStatus.station && rdfStatus.station.src === 'static') ? ' · one place: a direction only' : ' · not enough geometry yet - keep driving';
     return line;
   }
   // A VFO's decoded packets (aircraft, ships, beacons, ISM devices): how many
@@ -25778,10 +26147,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // A talker whose lobe is gone (a packet talker 60 s after its last packet -
   // ISM devices stay listed for hours): its bearing from north from the station
-  // heading, when the station doesn't move (static location) - null otherwise
+  // heading, when the heading doesn't change (a static location's, a GPS
+  // station's typed one) - null otherwise
   function rdfStaticCompass(t) {
     const st = rdfStatus && rdfStatus.station;
-    if (!st || st.src !== 'static' || st.hdg === null || st.hdg === undefined || t.doa === null || t.doa === undefined) return null;
+    if (!st || (st.src !== 'static' && st.src !== 'manual') || st.hdg === null || st.hdg === undefined || t.doa === null || t.doa === undefined) return null;
     return doaToCompass(t.doa, st.hdg);
   }
   // the bearing the list sorts by: compass, else the DoA plot's angle
@@ -25956,10 +26326,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (document.activeElement !== on) on.checked = !!rdfStatus.on;
     const rg = $id('map-df-range');
     if (document.activeElement !== rg) rg.value = rdfStatus.range_km;
+    rdfGateLine();
     let h = '';
     if (!vs.length) h = '<span class="w" title="It needs DoA on, the coherent mode and a signal in the VFO">No DoA results yet</span>';
     else if (!rdfStatus.on) h = '<span class="w" title="The lobes are shown; no heat map is built until Collect is ticked">Not collecting</span>';
-    else if (RDF_STATE[rdfStatus.state]) h = `<span class="w" title="${digEsc(RDF_STATE[rdfStatus.state][1])}">${digEsc(RDF_STATE[rdfStatus.state][0])}</span>`;
+    else if (RDF_STATE[rdfStatus.state]) {
+      const [txt, tip] = rdfStateTxt(rdfStatus.state);
+      h = `<span class="w" title="${digEsc(tip)}">${digEsc(txt)}</span>`;
+    }
     if (tsel === '') {
       for (const id of rdfSelIds()) h += (h ? '<br>' : '') + rdfMapLine('D' + id, getDecimatorColor(id), rdfGk(id, ''), vs.find(x => x.id === id));
     } else if (tsel !== '*') {
@@ -26145,6 +26519,38 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (p.sort) { rdfSetSort(p.sort); return; }
     mapSet('rdfTid', p.k === rdfTidSel() ? '' : p.k);
     rdfRenderPanel();
+  }
+  // The DF panel's line: the heat map's bearings are the DoA recording's DATA POINTS (brg_hist.gate:
+  // {mode, m, s, eff, why} - LOG_GATE / LOG_GATE_M / LOG_INTERVAL); a click opens the Bearings window's
+  // Recording settings, where they are set. A receiver without brg_hist.gate (before 2026-12-17): no line
+  function rdfGateText(g) {
+    if (!g) return null;
+    const why = g.why === 'fixed' ? ' (a fixed station)' : g.why === 'no_position' ? ' (no position)' : '';
+    return g.eff === 'time' ? `A data point every ${+(+g.s).toFixed(1)} s${why}` : g.m > 0 ? `A data point every ${g.m} m driven` : 'A data point every 15-60 m driven (automatic)';
+  }
+  function rdfGateLine() {
+    const box = $id('map-df-gl'), b = $id('map-df-gline');
+    if (!box || !b) return;
+    const g = typeof bhStatus !== 'undefined' && bhStatus ? bhStatus.gate : null, t = rdfGateText(g);
+    box.style.display = t ? '' : 'none';
+    if (!t) return;
+    // (Record off: the points still make the heat map, they are not kept)
+    const h = escapeHtml(t) + (bhStatus.on ? '' : ' <span class="w">· not recorded (Record off)</span>');
+    if (b.dataset.html !== h) { b.dataset.html = h; b.innerHTML = h; }
+    const tip = 'The heat map\'s bearings are the DoA recording\'s data points: one per stretch - ' +
+      (g.eff === 'time' ? 'every ' + (+(+g.s).toFixed(1)) + ' s' + (g.why === 'fixed' ? ' (a static location or a typed heading: always by time)' : g.why === 'no_position' ? ' (no position: by time)' : '')
+                        : (g.m > 0 ? 'every ' + g.m + ' m driven' : 'every 15-60 m driven, from the distance to the estimate (about 52 m before there is one)')) +
+      '. The replay of the recording gives the same heat map. Click: the Recording settings (Bearings window)';
+    if ('tip' in b.dataset) { if (b.dataset.tip !== tip) b.dataset.tip = tip; if (b.title) b.title = ''; }
+    else if (b.title !== tip) b.title = tip;
+  }
+  function rdfOpenRecSettings() {
+    if (!bhShown()) infoPanelOpen('brg');
+    setTimeout(() => {
+      if (bhPopOn !== 'rec') bhPopToggle('rec');
+      const f = $id('dr-gmode');
+      if (f && !f.disabled) f.focus(); else if ($id('dr-gv')) $id('dr-gv').focus();
+    }, 60);
   }
   function rdfSetRange(v) {
     const km = Math.round(parseFloat(v));
@@ -35041,11 +35447,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function rgSigma(f, g) { const s = rgState; return Math.hypot(rgSigmaL(f), s.sigM, s.sigE, rgCalSd(g, f)); }
   // the bearing's uncertainty (deg): the setting, else as mobile DF's frames
-  // (2 deg + the heading's: compass 4, else 1.5 + 8 / speed - a static
-  // location counts as a slow GPS course, 5.5)
+  // (2 deg + the heading's: compass or a GPS station's typed heading 4, else
+  // 1.5 + 8 / speed - a static location counts as a slow GPS course, 5.5)
   function rgBsd(sn) {
     if (rgState.bsd !== null) return rgState.bsd;
-    return Math.hypot(RG_BASE_SD, sn.src === 'compass' ? 4 : 1.5 + 8 / Math.max(sn.spd || 0, 2));
+    return Math.hypot(RG_BASE_SD, sn.src === 'compass' || sn.src === 'manual' ? 4 : 1.5 + 8 / Math.max(sn.spd || 0, 2));
   }
 
   // ---- the source: the DF panel's selection ----
@@ -36824,34 +37230,229 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const d = den < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / den)) : 0;
       return wrap360((m + d) * RBD);
     }
-    // distance gate: frames -> records (the window's normalised geometric mean)
+    // the DoA recording's row <-> a record (rdf_engine.hpp: lobe_to_row, row_shift, row_q_u8, row_q_text,
+    // row_to_lobe - the same maths): a data point's row is rebuilt into its record from q (its values in
+    // 0.01 dB, 0..m) and m (smax in 0.01 dB), which every format keeps exactly
+    const rdfRowRound = (v, inv) => Math.round(v * inv) / inv;
+    function rdfRowShift(db) {
+      let mn = 0;
+      for (let d = 0; d < 360; d++) mn = Math.min(mn, db[d]);
+      const smax = rdfRowRound(-mn, 100);
+      for (let d = 0; d < 360; d++) db[d] = Math.max(0, db[d] + smax);
+      return db;
+    }
+    function rdfLobeToRow(p, hdg) {
+      const sp = new Float64Array(360);
+      let mx = 0;
+      for (let d = 0; d < 360; d++) {
+        const x = wrap360(hdg - d) / RBD;
+        let k0 = Math.floor(x);
+        const f = x - k0;
+        k0 %= RB;
+        sp[d] = p[k0] * (1 - f) + p[(k0 + 1) % RB] * f;
+        mx = Math.max(mx, sp[d]);
+      }
+      for (let d = 0; d < 360; d++) sp[d] = mx > 0 && sp[d] > 0 ? Math.max(-100, 10 * Math.log10(sp[d] / mx)) : -100;
+      return rdfRowShift(sp);
+    }
+    function rdfRowQU8(u, smax) {
+      const m = Math.round(smax * 100), q = new Int32Array(360);
+      for (let d = 0; d < 360; d++) q[d] = Math.floor((2 * u[d] * m + 255) / 510);
+      return {q, m};
+    }
+    function rdfRowQText(v) {
+      const q = new Int32Array(360);
+      let m = 0;
+      for (let d = 0; d < 360; d++) { q[d] = Math.round(v[d] * 100); m = Math.max(m, q[d]); }
+      return {q, m};
+    }
+    function rdfRowToLobe(q, m, hdg) {
+      const lin = new Float64Array(360), v = new Float64Array(RB);
+      for (let d = 0; d < 360; d++) lin[d] = Math.pow(10, (q[d] - m) / 1000);
+      let tot = 0;
+      for (let k = 0; k < RB; k++) {
+        const a = wrap360(hdg - k * RBD);
+        let i0 = Math.floor(a);
+        const f = a - i0;
+        i0 %= 360;
+        tot += v[k] = lin[i0] * (1 - f) + lin[(i0 + 1) % 360] * f;
+      }
+      if (!(tot > 0) || !isFinite(tot)) return null;
+      const out = new Float32Array(RB);
+      for (let k = 0; k < RB; k++) out[k] = v[k] / tot;
+      return out;
+    }
+    // the record gate: frames -> records (the window's normalised geometric mean). cfg = rdf_engine.hpp's
+    // GateCfg: {mode: 'distance' (a window closes after the distance gate of travel) | 'time' (s seconds
+    // after its first frame; frames beyond the distance gate left out; poll(t) closes it without frames),
+    // m: the distance gate (0 = R * tan 3 deg, 15-60 m), s: the period, minFrames (2), keep (the
+    // recorder's gate - rdf_engine.hpp GateCfg::keep, rule for rule: frames may come without a lobe (null) or,
+    // in time mode, without a position (NaN); a window with minFrames frames of any kind is never dropped; a
+    // LOBE window is the gate without keep on the usable frames (a frame without a lobe only counts in it); a
+    // NO-LOBE window collects such frames while none is open; record.map: a lobe window closed by the
+    // distance / the period, or by a signal pause (no frame for 10 s: poll) - the others are rows only),
+    // auxN (per-frame values averaged over all its frames)}. The log replay uses the defaults
     class RdfGate {
-      constructor() { this.sum = new Float64Array(RB); this.reset(); this.tlast = 0; }
-      reset() { this.n = 0; this.slat = this.slon = this.sconf = 0; this.tsum = 0; this.sum.fill(0); this.moved = 0; }
-      add(t, lat, lon, p, conf, R) {
-        if (this.n > 0 && t - this.tlast > 10000) this.reset();
-        if (this.n === 0) {
-          this.lat0 = lat; this.lon0 = lon; this.t0 = t;
-          this.gate = Math.max(15, Math.min(60, (R > 0 ? R : 1000) * Math.tan(3 * D2R)));
-        }
-        const s = this.sum;
-        for (let k = 0; k < RB; k++) s[k] += Math.log(0.95 * p[k] + 0.05 / RB);
-        this.slat += lat; this.slon += lon; this.sconf += conf; this.tsum += t - this.t0;
-        this.n++;
-        this.tlast = t;
-        this.moved = rdfDistM(this.lat0, this.lon0, lat, lon);
-        let out = null;
-        if (this.moved >= this.gate && this.n >= 2) {
+      constructor(cfg) { this.sum = new Float64Array(RB); this.configure(cfg); this.tlast = this.tany = 0; this.closedUntil = this.nlUntil = -Infinity; this.late = 0; this.far = 0; }
+      configure(cfg) { this.cfg = Object.assign({mode: 'distance', m: 0, s: 10, minFrames: 2, keep: false, auxN: 0}, cfg || {}); this.reset(); }
+      reset() {
+        this.n = this.nl = this.np = this.npl = 0; this.has0 = false;
+        this.slat = this.slon = this.sconf = 0; this.aslat = this.aslon = this.asconf = 0; this.tsum = this.atsum = 0;
+        this.sum.fill(0); this.aux = new Float64Array(this.cfg.auxN); this.moved = 0; this.open = false; this.lw = false;
+      }
+      gateFor(R) { return this.cfg.m > 0 ? this.cfg.m : Math.max(15, Math.min(60, (R > 0 ? R : 1000) * Math.tan(3 * D2R))); }
+      endMs() { return this.t0 + this.cfg.s * 1000; }
+      // the window's record, then reset (time mode: the mean of the offsets from its first frame; time, position,
+      // conf: the lobe's frames', all frames' without one)
+      emit() {
+        const s = this.sum, time = this.cfg.mode === 'time', l = this.nl > 0;
+        const q = new Float32Array(RB);
+        if (l) {
           let mx = -Infinity;
           for (let k = 0; k < RB; k++) if (s[k] > mx) mx = s[k];
-          const q = new Float32Array(RB);
           let tot = 0;
-          for (let k = 0; k < RB; k++) tot += q[k] = Math.exp((s[k] - mx) / this.n);
+          for (let k = 0; k < RB; k++) tot += q[k] = Math.exp((s[k] - mx) / this.nl);
           for (let k = 0; k < RB; k++) q[k] /= tot;
-          out = {t: this.t0 + this.tsum / this.n, lat: this.slat / this.n, lon: this.slon / this.n, conf: this.sconf / this.n, frames: this.n, p: q};
-          this.reset();
-        } else if (t - this.t0 > 90000) this.reset();
+        } else q.fill(1 / RB);
+        const lp = l && this.npl > 0, np = lp ? this.npl : this.np, sla = lp ? this.slat : this.aslat, slo = lp ? this.slon : this.aslon;
+        let lat = NaN, lon = NaN;
+        if (np > 0) {
+          lat = time ? this.lat0 + sla / np : sla / np;
+          lon = time ? this.lon0 + slo / np : slo / np;
+          if (time && lon > 180) lon -= 360;
+          else if (time && lon < -180) lon += 360;
+        }
+        const out = {t: this.t0 + (l ? this.tsum / this.nl : this.atsum / this.n), lat, lon, conf: l ? this.sconf / this.nl : this.asconf / this.n,
+                     frames: this.nl, allFrames: this.n, lobe: this.nl > 0, map: !this.cfg.keep || !!this.mapNext, p: q,
+                     aux: Array.from(this.aux, x => x / this.n)};
+        this.reset();
         return out;
+      }
+      take(t, lat, lon, p, conf, aux, offsets) {
+        const pos = isFinite(lat) && isFinite(lon);
+        let la = lat, lo = lon;
+        if (pos && offsets) {
+          let dlon = lon - this.lon0;
+          if (dlon > 180) dlon -= 360;
+          else if (dlon < -180) dlon += 360;
+          la = lat - this.lat0; lo = dlon;
+        }
+        if (p) {
+          const s = this.sum;
+          for (let k = 0; k < RB; k++) s[k] += Math.log(0.95 * p[k] + 0.05 / RB);
+          if (pos) { this.slat += la; this.slon += lo; this.npl++; }
+          this.sconf += conf; this.tsum += t - this.t0; this.nl++;
+        }
+        if (pos) { this.aslat += la; this.aslon += lo; this.np++; }
+        this.asconf += conf; this.atsum += t - this.t0;
+        if (aux) for (let i = 0; i < this.aux.length; i++) this.aux[i] += aux[i];
+        this.n++;
+      }
+      // keep: the open window ends (a record with minFrames frames; map: a lobe window with minFrames in its lobe)
+      end(map) {
+        if (this.n === 0) return null;
+        if (this.cfg.mode === 'time') { if (this.lw) this.closedUntil = Math.max(this.closedUntil, this.tany + 1); else this.nlUntil = Math.max(this.nlUntil, this.tany + 1); }
+        this.mapNext = map && this.lw && this.nl >= this.cfg.minFrames;
+        if (this.n >= this.cfg.minFrames) return this.emit();
+        this.reset();
+        return null;
+      }
+      flush() {
+        if (this.cfg.keep) return this.end(false);
+        if (this.n === 0) return null;
+        if (this.cfg.mode === 'time') this.closedUntil = Math.max(this.closedUntil, this.tlast + 1);
+        if (this.n >= this.cfg.minFrames) return this.emit();
+        this.reset();
+        return null;
+      }
+      add(t, lat, lon, p, conf, R, aux) {
+        if (this.cfg.keep) return this.cfg.mode === 'time' ? this.addTimeKeep(t, lat, lon, p, conf, R, aux) : this.addKeep(t, lat, lon, p, conf, R, aux);
+        if (this.cfg.mode === 'time') return this.addTime(t, lat, lon, p, conf, R, aux);
+        if (this.n > 0 && t - this.tlast > 10000) this.reset();
+        if (this.n === 0) { this.t0 = t; this.gate = this.gateFor(R); }
+        const pos = isFinite(lat) && isFinite(lon);
+        if (!this.has0 && pos) { this.lat0 = lat; this.lon0 = lon; this.has0 = true; }
+        this.take(t, lat, lon, p, conf, aux, false);
+        this.tlast = t;
+        if (pos) this.moved = rdfDistM(this.lat0, this.lon0, lat, lon);
+        if (this.moved >= this.gate && this.n >= this.cfg.minFrames) return this.emit();
+        if (t - this.t0 > 90000) this.reset();
+        return null;
+      }
+      // keep, distance mode (rdf_engine.cpp Gate::add_keep)
+      addKeep(t, lat, lon, p, conf, R, aux) {
+        const use = !!p;
+        let rec = null;
+        if (this.n > 0) {
+          if (this.lw && t - this.tlast > 10000) rec = this.end(t - this.tany > 10000);
+          else if (!this.lw && (use || t - this.tlast > 10000)) rec = this.end(false);
+          else if (this.lw && !use) { this.take(t, lat, lon, null, conf, aux, false); this.tany = Math.max(this.tany, t); return null; }
+        }
+        if (this.n === 0) { this.t0 = t; this.gate = this.gateFor(R); this.lw = use; }
+        const pos = isFinite(lat) && isFinite(lon);
+        if (!this.has0 && pos) { this.lat0 = lat; this.lon0 = lon; this.has0 = true; }
+        this.take(t, lat, lon, p, conf, aux, false);
+        this.tlast = t; this.tany = Math.max(this.tany, t);
+        if (pos) this.moved = rdfDistM(this.lat0, this.lon0, lat, lon);
+        if (this.moved >= this.gate && (this.lw ? this.nl : this.n) >= this.cfg.minFrames) { this.mapNext = this.lw; return this.emit(); }
+        if (t - this.t0 > 90000) return this.end(false) || rec;
+        return rec;
+      }
+      // keep, time mode (Gate::add_time_keep)
+      addTimeKeep(t, lat, lon, p, conf, R, aux) {
+        const use = !!p;
+        let rec = null;
+        if (this.open && t >= this.endMs()) rec = this.closeTime();
+        if (t < this.closedUntil || (!use && t < this.nlUntil) || (this.open && t < this.t0 && (this.lw || !use))) { this.late++; return rec; }
+        if (this.open && !this.lw && use) rec = this.end(false) || rec;
+        const pos = isFinite(lat) && isFinite(lon);
+        if (this.open && this.lw && !use) {
+          const pp = pos && this.has0;
+          this.take(t, pp ? lat : NaN, pp ? lon : NaN, null, conf, aux, true);
+          this.tany = Math.max(this.tany, t);
+          return rec;
+        }
+        if (!this.open) { this.open = true; this.t0 = t; this.gate = this.gateFor(R); this.lw = use; }
+        if (!this.has0 && pos) { this.lat0 = lat; this.lon0 = lon; this.has0 = true; }
+        if (pos) {
+          this.moved = rdfDistM(this.lat0, this.lon0, lat, lon);
+          if (this.moved > this.gate) { this.far++; return rec; }
+        }
+        this.take(t, lat, lon, p, conf, aux, true);
+        this.tlast = t; this.tany = Math.max(this.tany, t);
+        return rec;
+      }
+      closeTime() {
+        if (this.cfg.keep && !this.lw) this.nlUntil = this.endMs(); else this.closedUntil = this.endMs();
+        this.mapNext = this.lw && this.nl >= this.cfg.minFrames;
+        const rec = this.n >= this.cfg.minFrames ? this.emit() : null;
+        if (!rec) this.reset();
+        return rec;
+      }
+      addTime(t, lat, lon, p, conf, R, aux) {
+        let rec = null;
+        if (this.open && t >= this.endMs()) rec = this.closeTime();
+        if (t < this.closedUntil || (this.open && t < this.t0)) { this.late++; return rec; }
+        if (!this.open) { this.open = true; this.t0 = t; this.gate = this.gateFor(R); }
+        const pos = isFinite(lat) && isFinite(lon);
+        if (!this.has0 && pos) { this.lat0 = lat; this.lon0 = lon; this.has0 = true; }
+        if (pos) {
+          this.moved = rdfDistM(this.lat0, this.lon0, lat, lon);
+          if (this.moved > this.gate) { this.far++; return rec; }
+        }
+        this.take(t, lat, lon, p, conf, aux, true);
+        this.tlast = t;
+        return rec;
+      }
+      // time mode: the open window closes once t (the newest frame time that can no longer come) reached its end;
+      // distance mode with keep: a signal pause (no frame of any kind for 10 s up to t) ends it
+      poll(t) {
+        if (this.cfg.mode !== 'time') {
+          if (!this.cfg.keep || this.n === 0) return null;
+          return t - this.tany > 10000 ? this.end(true) : null;
+        }
+        if (!this.open || t < this.endMs()) return null;
+        return this.closeTime();
       }
     }
     // n x n cells of a WINDOW (half-width `half`) onto a metric frame around
@@ -37242,9 +37843,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         r.tq = tsStep(tok[0]);
         if (r.s0 >= 0) {
           const sp = new Float32Array(360);
+          // a DATA POINT of a DoA recording (field 14 "P<flags>" - the receiver's bearing_history.hpp PT_*): its
+          // spectrum's text kept as q / m (0.01 dB: what the receiver rebuilds its record from - rdfRowQText)
+          const pf = f === 'new' && /^P\d+$/.test(tok[13] || '') ? Number(tok[13].slice(1)) : 0;
+          const pv = pf & 2 ? new Float64Array(360) : null;
           let ok = 0;
-          for (let i = 0; i < 360; i++) { const v = N(tok[r.s0 + i]); sp[i] = v; if (Number.isFinite(v)) ok++; }
+          for (let i = 0; i < 360; i++) { const v = N(tok[r.s0 + i]); sp[i] = v; if (pv) pv[i] = v; if (Number.isFinite(v)) ok++; }
           r.spec = ok === 360 ? sp : null;
+          if (pv && r.spec) { r.pf = pf; r.pt = rdfRowQText(pv); r.ph = N(tok[r.mode === 1 ? 11 : 10]); }
+          // (a data point with no frame in its lobe has no usable heading: its heading fields are 0 and its
+          // spectrum is in the array's frame - read as a row without a heading, not as one heading north)
+          if (pf & 2 && !((pf >>> 8) & 1023)) r.nohdg = 1;
         }
         delete r.s0;
         fmt[f] = (fmt[f] || 0) + 1;
@@ -37394,10 +38003,19 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           }
         }
         const vfo = g(v, 'decimator_id');
-        out.push({t, rel: num(g(v, 'bearing_deg')), conf: num(g(v, 'confidence')), pow: num(g(v, 'power_db')), freq: num(g(v, 'freq_hz')),
-                  vfo: vfo === null || vfo === undefined ? null : num(vfo), ant: String(g(v, 'antenna') || ''), st: String(g(v, 'station_id') || ''),
-                  lat: num(g(v, 'lat')), lon: num(g(v, 'lon')), gh: num(g(v, 'gps_heading')), ch: num(g(v, 'compass_heading')),
-                  mode: modeOf(g(v, 'heading_sensor')), spec});
+        const r = {t, rel: num(g(v, 'bearing_deg')), conf: num(g(v, 'confidence')), pow: num(g(v, 'power_db')), freq: num(g(v, 'freq_hz')),
+                   vfo: vfo === null || vfo === undefined ? null : num(vfo), ant: String(g(v, 'antenna') || ''), st: String(g(v, 'station_id') || ''),
+                   lat: num(g(v, 'lat')), lon: num(g(v, 'lon')), gh: num(g(v, 'gps_heading')), ch: num(g(v, 'compass_heading')),
+                   mode: modeOf(g(v, 'heading_sensor')), spec};
+        // a DATA POINT of a DoA recording (row_flags with bit 1 - the receiver's bearing_history.hpp PT_*): its
+        // u8 spectrum + its maximum kept as q / m (rdfRowQU8: the same values as its CSV's text gives)
+        const pf = num(g(v, 'row_flags'));
+        if (pf > 0 && pf & 2 && spec && b.length === 360 && Number.isFinite(hi) && !lo) {
+          r.pf = pf; r.pt = rdfRowQU8(b, hi); r.ph = r.mode === 1 ? r.ch : r.gh;
+        }
+        // (no frame in its lobe: no usable heading - its heading fields are 0; lrParseCsv)
+        if (pf > 0 && pf & 2 && !((pf >>> 8) & 1023)) r.nohdg = 1;
+        out.push(r);
       });
       const meta = {};
       if (db.tables.meta) db.tables.meta.rows(v => { if (typeof v[0] === 'string') meta[v[0]] = String(v[1] ?? ''); });
@@ -37447,9 +38065,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // not in use (doa_logger.cpp): a 0 there is "none". KRAKEN / MANUAL rows write their heading into
       // both fields: neither a GPS course nor a compass heading ("as recorded" only)
       const given = (v, inUse) => Number.isFinite(v) && (inUse || v !== 0) ? ((v % 360) + 360) % 360 : NaN;
-      let nl = 0;
-      for (const r of rows) if (r.spec) nl++;
+      let nl = 0, np = 0;
+      for (const r of rows) { if (r.spec) nl++; if (r.pf) np++; }
       o.lobes = new Uint8Array(nl * 360);
+      // the data points (rows a receiver's recording gate made - bearing_history.hpp PT_*): their facts (pf),
+      // their spectra as q (0.01 dB, 360 per point at pq[pi * 360]) / m and their heading exactly (ph) - each
+      // one is rebuilt into its record as the receiver did (rdfRowToLobe): the replay gates nothing
+      o.pf = new Uint32Array(n); o.pi = new Int32Array(n).fill(-1); o.pm = new Uint16Array(np); o.ph = new Float64Array(np);
+      o.pq = new Uint16Array(np * 360);
+      let pn = 0;
       const stations = new Set(), ants = new Set();
       let li = 0;
       const prevSpec = [];
@@ -37467,7 +38091,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (r.st) stations.add(r.st);
         if (r.ant) ants.add(r.ant);
         const pos = Number.isFinite(r.lat) && Number.isFinite(r.lon) && Math.abs(r.lat) <= 90 && Math.abs(r.lon) <= 180 && !(r.lat === 0 && r.lon === 0);
-        const hdg = r.mode === 1 ? r.ch : r.gh;
+        // (a data point without a frame in its lobe - r.nohdg - has no heading: its 0s are not north)
+        const hdg = r.nohdg ? NaN : r.mode === 1 ? r.ch : r.gh;
         // the bearing: as logged, else from the spectrum's peak
         let rel = r.rel;
         if (r.spec) {
@@ -37500,6 +38125,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           o.lob[i] = li++;
           }
         } else o.lob[i] = -1;
+        if (r.pf && r.pt && r.pt.m <= 65535 && Number.isFinite(r.ph)) {
+          o.pf[i] = r.pf; o.pi[i] = pn; o.pm[pn] = r.pt.m; o.ph[pn] = r.ph; o.pq.set(r.pt.q, pn * 360); pn++;
+          r.pt = null;
+        }
         o.t[i] = r.t;
         o.lat[i] = pos ? r.lat : NaN;
         o.lon[i] = pos ? r.lon : NaN;
@@ -37507,8 +38136,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         o.rel[i] = rel;
         o.brg[i] = Number.isFinite(hdg) && Number.isFinite(rel) ? (((hdg + rel) % 360) + 360) % 360 : NaN;
         o.conf[i] = r.conf; o.pow[i] = r.pow; o.mode[i] = r.mode; o.sig[i] = s;
-        o.gh[i] = r.mode === 0 || r.mode === 1 ? given(r.gh, r.mode === 0) : NaN;
-        o.ch[i] = r.mode === 0 || r.mode === 1 ? given(r.ch, r.mode === 1) : NaN;
+        o.gh[i] = !r.nohdg && (r.mode === 0 || r.mode === 1) ? given(r.gh, r.mode === 0) : NaN;
+        o.ch[i] = !r.nohdg && (r.mode === 0 || r.mode === 1) ? given(r.ch, r.mode === 1) : NaN;
       });
       // speed: the track over +-3 s (the vehicle's - every signal's rows);
       // sparse logs (distance-gated rows): the neighbours within 30 s
@@ -38176,7 +38805,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const T0 = o.t[idx[0]], T1 = o.t[idx[idx.length - 1]];
       // snapshots of the heat map along the timeline: ~400 at most (64 + 16 KB each)
       const snapDt = Math.max(1000, (T1 - T0) / 400);
-      const why = {used: 0, nopos: 0, nohdg: 0, dup: 0, slow: 0, turning: 0, nolobe: 0, unsel: 0, placed: 0, nosig: 0, still: 0};
+      const why = {used: 0, nopos: 0, nohdg: 0, dup: 0, slow: 0, turning: 0, nolobe: 0, unsel: 0, placed: 0, nosig: 0, still: 0, offmap: 0, points: 0};
       const lin = new Float32Array(360);
       let k = 0, lastSnap = -Infinity, unsnapped = false, recs = 0, lastTc = 0;
       // The selected timeframes (R4: m.sel, flat [t0, t1, ...] in the log's ms, sorted, apart - the
@@ -38210,7 +38839,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         // a place goes into its one record, whatever speed its position noise gives it (never to the gate too)
         const cand = [];
         for (const i of idx)
-          if (inSel(o.t[i]) && Number.isFinite(o.lat[i]) && Number.isFinite(o.hdg[i]) && (Number.isFinite(o.brg[i]) || o.lob[i] >= 0) && !o.dup[i] && !(o.nosig && o.nosig[i])) cand.push(i);
+          if (inSel(o.t[i]) && !(o.pf && o.pf[i] & 2) && Number.isFinite(o.lat[i]) && Number.isFinite(o.hdg[i]) && (Number.isFinite(o.brg[i]) || o.lob[i] >= 0) && !o.dup[i] && !(o.nosig && o.nosig[i])) cand.push(i);
         const G = lrPlaceStays(cand.map(i => o.t[i]), cand.map(i => o.lat[i]), cand.map(i => o.lon[i]), cand.map(i => o.spd[i]));
         const byG = new Map();
         cand.forEach((i, j) => {
@@ -38262,6 +38891,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           const i = idx[k++], lat = o.lat[i], lon = o.lon[i], hdg = o.hdg[i], mode = o.mode[i];
           if (sel && !inSel(o.t[i])) { why.unsel++; continue; }
           if (!Number.isFinite(lat)) { why.nopos++; continue; }
+          if (o.pf && o.pf[i] & 2) {
+            // a DATA POINT: the record the receiver made, rebuilt from the row as it is stored (rdfRowToLobe:
+            // the receiver's live map took the same) - no gate, no speed / turn / duplicate / place rule; bit 2
+            // off: not a bearing of the map (no usable heading, or a stretch a stop / a long turn / a Reset ended)
+            if (!(o.pf[i] & 4) || o.pi[i] < 0) { why.offmap++; continue; }
+            const pj = o.pi[i], p = rdfRowToLobe(o.pq.subarray(pj * 360, pj * 360 + 360), o.pm[pj], o.ph[pj]);
+            if (!p) { why.nolobe++; continue; }
+            why.used++; why.points++;
+            const r = {t: o.t[i], lat, lon, conf: Number.isFinite(o.conf[i]) ? o.conf[i] : 0, frames: (o.pf[i] >>> 8) & 1023, p};
+            solver.add(r);
+            recs++;
+            lastTc = o.t[i];
+            ests.push(Object.assign({t: lastTc, recs, rlat: r.lat, rlon: r.lon, rb: rdfLobePeak(r.p)}, lrEstJson(solver.est)));
+            if (lastTc - lastSnap >= snapDt) { snaps.push(snap(lastTc)); lastSnap = lastTc; unsnapped = false; }
+            else unsnapped = true;
+            continue;
+          }
           if (o.nosig && o.nosig[i]) { why.nosig++; continue; }
           if (!Number.isFinite(hdg) || !Number.isFinite(o.brg[i]) && o.lob[i] < 0) { why.nohdg++; continue; }
           if (o.dup[i]) { why.dup++; continue; }
@@ -38339,7 +38985,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     };
     // offline tests (node)
     self.lrTest = {sqlOpen, sqlParseCreate, lrParse, lrParseCsv, lrRetime, lrHeat, L, RdfGate, RdfGrid, RdfSolver, rdfNorthLobe, rdfBearingLobe,
-                   rdfLobePeak, rdfDistM, rdfBrg, rdfToEnu, rdfFromEnu, rdfOpt};
+                   rdfLobePeak, rdfDistM, rdfBrg, rdfToEnu, rdfFromEnu, rdfOpt, rdfRowRound, rdfRowShift, rdfLobeToRow, rdfRowQU8, rdfRowQText,
+                   rdfRowToLobe};
   }
   // (end of lrWorkerMain)
 
@@ -39793,12 +40440,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (H) {
       const w = H.why || {}, e = lrUi.heat ? lrEstAt(lr.t) : null;
       const skipped = [[w.unsel, 'outside the selection'], [w.still, 'standing, in no place'], [w.slow, 'slower than 7 km/h'], [w.turning, 'turning'], [w.dup, 'repeated frames'], [w.nopos, 'no position'],
-                       [w.nohdg, 'no heading / bearing'], [w.nolobe, 'unusable spectrum'], [w.nosig, 'without a signal (a flat spectrum: no bearing)']].filter(([n]) => n).map(([n, s]) => `${n} ${s}`);
+                       [w.nohdg, 'no heading / bearing'], [w.offmap, 'data points not on the map (no usable heading, or a stretch a stop / a turn ended)'], [w.nolobe, 'unusable spectrum'], [w.nosig, 'without a signal (a flat spectrum: no bearing)']].filter(([n]) => n).map(([n, s]) => `${n} ${s}`);
       // the bearings known AT THIS MOMENT (of the whole log's)
       const now = e ? e.recs : 0, cnt = H.done && now < H.recs ? `${now} of ${H.recs} bearings` : !H.done && now < H.recs ? `${now} bearings so far` : `${H.recs} bearings`;
       // (no titles inside the line: on touch a press and hold must show the LINE's whole text - its
       // tip says the rest, h2tip; the third review's 3)
-      h2tip.push('The live mobile DF\'s engine on this signal\'s rows: a GPS heading only above 2 m/s and while not turning, the rows combined per 15-60 m driven into one bearing each, the bearings into a likelihood grid ±' + lrUi.range + ' km that moves with the vehicle. The whole log: ' + H.recs + ' bearings from ' + (w.used || 0) + ' rows; rows not used: ' + (skipped.join(', ') || 'none') + '.');
+      // (a receiver's DoA recording of data points - row_flags / P<flags>: each row IS a bearing as its live map took it)
+      h2tip.push((w.points || w.offmap ? 'This signal\'s rows are DATA POINTS of a receiver\'s DoA recording: each one is a bearing exactly as the receiver\'s live heat map took it (the receiver\'s gate made it - nothing is gated again here); the ones that are not bearings of the map are kept as rows only. ' +
+                   (w.used > w.points ? 'Its other rows (frames, an older recording) go through the live mobile DF\'s engine: a GPS heading only above 2 m/s and while not turning, combined per 15-60 m driven. ' : '') :
+                   'The live mobile DF\'s engine on this signal\'s rows: a GPS heading only above 2 m/s and while not turning, the rows combined per 15-60 m driven into one bearing each. ') +
+                  'The bearings go into a likelihood grid ±' + lrUi.range + ' km that moves with the vehicle. The whole log: ' + H.recs + ' bearings from ' + (w.used || 0) + ' rows; rows not used: ' + (skipped.join(', ') || 'none') + '.');
       let hh = `<span>Heat map${H.sel ? ' (selection)' : ''}: ${cnt}</span>`;
       if (H.sel && H.done && !(w.used || w.placed)) hh += ` · <span class="w">the selected timeframes hold no rows ${lr.src && lr.src.kind === 'hist' ? 'of what was fetched' : 'of this signal'}</span>`;
       if (!H.done) hh += ` <span class="g">· working it out ${H.pct} %</span>`;
@@ -40938,7 +41589,8 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     // Wideband board telemetry (absent unless heimdall runs --wideband)
     updateWbTelemetry(status.wb_telemetry);
 
-    // Update GPS status panel
+    // Update GPS status panel (+ a GPS station's typed heading: Station Information's row)
+    gpsHdgRender(status.station || null);
     if (status.gps) updateGpsStatus(status.gps);
 
     // Update the DoA Recording panel (file size / entries / state)
@@ -42371,14 +43023,18 @@ function driveBearing(id) {
   if (dec.squelch_enabled && !dec.squelch_open) return {why: ['Squelch closed', 'The VFO\'s squelch is closed: MUSIC runs only while it is open']};
   const hdg = st && Number.isFinite(st.hdg) ? st.hdg : null;
   const v = S && rdfVfos().find(x => x.id === id);
+  // a typed heading while the station moves: no bearing from north (the heading is not current) -
+  // the relative one stands
+  if (v && v.lobe && Number.isFinite(v.peak) && S.state === 'manual_moving' && hdg !== null)
+    return {deg: null, rel: (v.peak - hdg + 360) % 360, conf: Number.isFinite(v.conf) ? v.conf : null, why: rdfStateTxt('manual_moving')};
   if (v && v.lobe && Number.isFinite(v.peak))
     return {deg: v.peak, rel: hdg !== null ? (v.peak - hdg + 360) % 360 : null, conf: Number.isFinite(v.conf) ? v.conf : null};
   // the receiver has no bearing for it: why, and the DoA plot's own angle if it has one
   let why = null;
   if (!S) why = ['Waiting for DoA data…', 'The receiver\'s direction-finding status has not come yet'];
-  else if (S.state === 'no_fix' || S.state === 'no_heading') why = RDF_STATE[S.state];
+  else if (S.state === 'no_fix' || S.state === 'no_heading') why = rdfStateTxt(S.state);
   else if (!v) why = ['No DoA results yet', 'It needs DoA on, the coherent mode and a signal in the VFO'];
-  else if (hdg === null) why = RDF_STATE.no_heading;
+  else if (hdg === null) why = rdfStateTxt('no_heading');
   else why = ['No DoA results yet', 'No MUSIC frame for a few seconds: no signal in the VFO?'];
   const p = doaPlots[id];
   const fresh = p && p.at && performance.now() - p.at < 3000 && p.peakIdx >= 0;
@@ -42398,8 +43054,21 @@ function driveModel(id = driveVfo()) {
           vfo: dec ? `D${id} · ${(vfoCenterMhz(dec) + dec.freq_offset_hz / 1e6).toFixed(4)} MHz` : '', col: dec ? getDecimatorColor(id) : ''};
 }
 // the readout, at most every DRIVE_TICK_MS (force: now); the DOM only where something changed
+// the digits' tip: which heading turns the bearing to north (a GPS station's typed one: says so)
+const DRIVE_DEG_TIP = 'The signal\'s bearing from north, degrees clockwise: the relative bearing (from the vehicle\'s front) turned by the heading - ';
+function driveDegTip() {
+  const st = rdfStatus && rdfStatus.station;
+  return DRIVE_DEG_TIP + (st && st.src === 'manual' ? 'the heading typed in Station Information (true north): true while the vehicle stands - clear it to drive'
+                                                    : 'true north by the GPS course, magnetic north by a compass');
+}
 function driveRender(force) {
   if (!driveOn) return null;
+  {
+    // (the page's tooltips move a title to data-tip on first use)
+    const d = $id('dv-deg'), tip = driveDegTip();
+    if ('tip' in d.dataset) { if (d.dataset.tip !== tip) d.dataset.tip = tip; if (d.title) d.title = ''; }
+    else if (d.title !== tip) d.title = tip;
+  }
   const m = driveModel();
   const key = JSON.stringify(m);
   if (key !== driveShown || force) {
@@ -44952,6 +45621,7 @@ function bhOnStatus(m) {
   if (Number.isFinite(m.now)) bhClkBound(m.now, m.now + 1.25);
   baOnStatus(m);   // (the audio's final, a deletion - 🔊 BEARING AUDIO)
   drRender();   // (the DoA Recording box)
+  if (typeof rdfGateLine === 'function') rdfGateLine();   // (the DF panel's data-point line)
   bhTkWaitMark();
   bhTkAsk();
   bhReconcile();

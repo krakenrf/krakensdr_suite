@@ -99,51 +99,366 @@ double lobe_peak_deg(const Lobe& p) {
     return wrap360((m + d) * BIN_DEG);
 }
 
+// ---------------------------------------------------------------- the row
+
+double row_round(double v, double inv) { return std::round(v * inv) / inv; }
+
+void row_shift(double* db) {
+    double mn = 0;
+    for (int d = 0; d < 360; d++) mn = std::min(mn, db[d]);
+    const double smax = row_round(-mn, ROW_DB_INV);
+    for (int d = 0; d < 360; d++) db[d] = std::max(0.0, db[d] + smax);
+}
+
+void lobe_to_row(const Lobe& p, double heading_deg, double* spec) {
+    double mx = 0;
+    for (int d = 0; d < 360; d++) {
+        const double x = wrap360(heading_deg - d) / BIN_DEG;
+        int k0 = static_cast<int>(x);
+        const double f = x - k0;
+        k0 %= BINS;
+        spec[d] = p[k0] * (1 - f) + p[(k0 + 1) % BINS] * f;
+        mx = std::max(mx, spec[d]);
+    }
+    for (int d = 0; d < 360; d++) spec[d] = mx > 0 && spec[d] > 0 ? std::max(-100.0, 10.0 * std::log10(spec[d] / mx)) : -100.0;
+    row_shift(spec);
+}
+
+void row_q_u8(const uint8_t* u, double smax, int* q, int* m) {
+    const long long mm = std::llround(smax * ROW_DB_INV);
+    *m = static_cast<int>(mm);
+    for (int d = 0; d < 360; d++) q[d] = static_cast<int>((2LL * u[d] * mm + 255) / 510);
+}
+
+void row_q_text(const double* v, int* q, int* m) {
+    int mx = 0;
+    for (int d = 0; d < 360; d++) {
+        q[d] = static_cast<int>(std::llround(v[d] * ROW_DB_INV));
+        mx = std::max(mx, q[d]);
+    }
+    *m = mx;
+}
+
+bool row_to_lobe(const int* q, int m, double heading_deg, Lobe* out) {
+    std::array<double, 360> lin;
+    for (int d = 0; d < 360; d++) lin[d] = std::pow(10.0, (q[d] - m) / 1000.0);
+    double tot = 0;
+    std::array<double, BINS> v;
+    for (int k = 0; k < BINS; k++) {
+        const double a = wrap360(heading_deg - k * BIN_DEG);
+        int i0 = static_cast<int>(a);
+        const double f = a - i0;
+        i0 %= 360;
+        v[k] = lin[i0] * (1 - f) + lin[(i0 + 1) % 360] * f;
+        tot += v[k];
+    }
+    if (!(tot > 0) || !std::isfinite(tot)) return false;
+    for (int k = 0; k < BINS; k++) (*out)[k] = static_cast<float>(v[k] / tot);
+    return true;
+}
+
 // ---------------------------------------------------------------- gate
 
 void Gate::reset() {
-    n_ = 0;
+    n_ = n_l_ = np_ = np_l_ = 0;
+    has0_ = false;
     slat_ = slon_ = sconf_ = 0;
-    tsum_ = 0;
+    aslat_ = aslon_ = asconf_ = 0;
+    tsum_ = atsum_ = 0;
     sum_.fill(0);
+    aux_.assign(static_cast<size_t>(std::max(0, cfg_.aux_n)), 0.0);
     moved_m_ = 0;
+    open_ = false;
+    lw_ = false;
 }
 
-bool Gate::add(int64_t t_ms, double lat, double lon, const Lobe& p, float conf, double est_range_m, Record* out) {
-    if (n_ > 0 && t_ms - tlast_ > cfg_.max_gap_s * 1000) reset();   // a pause: the window's geometry is lost
-    if (n_ == 0) {
-        lat0_ = lat;
-        lon0_ = lon;
-        t0_ = t_ms;
-        const double R = est_range_m > 0 ? est_range_m : cfg_.default_range_m;
-        gate_m_ = std::clamp(R * std::tan(cfg_.gate_sigma_deg * D2R), cfg_.min_gate_m, cfg_.max_gate_m);
+void Gate::configure(const GateCfg& c) {
+    cfg_ = c;
+    reset();   // a window is never made under two rules
+}
+
+double Gate::gate_for(double est_range_m) const {
+    if (cfg_.fixed_gate_m > 0) return cfg_.fixed_gate_m;
+    const double R = est_range_m > 0 ? est_range_m : cfg_.default_range_m;
+    return std::clamp(R * std::tan(cfg_.gate_sigma_deg * D2R), cfg_.min_gate_m, cfg_.max_gate_m);
+}
+
+// the window's record (then reset). Distance mode: the position is the plain
+// mean (as it always was); time mode: the mean of the offsets from the first
+// frame - a static location's records are exactly its position. Time, position
+// and conf: the lobe's frames' (all frames' when it has none - keep)
+void Gate::emit(Record* out) {
+    const bool time = cfg_.mode == GateMode::TIME;
+    const bool l = n_l_ > 0;
+    out->t_ms = t0_ + (l ? tsum_ / n_l_ : atsum_ / n_);
+    const int np = l && np_l_ > 0 ? np_l_ : np_;
+    const double sla = l && np_l_ > 0 ? slat_ : aslat_, slo = l && np_l_ > 0 ? slon_ : aslon_;
+    if (np > 0) {
+        out->lat = time ? lat0_ + sla / np : sla / np;
+        out->lon = time ? lon0_ + slo / np : slo / np;
+        if (time && out->lon > 180) out->lon -= 360;   // (the offsets are taken across the antimeridian)
+        else if (time && out->lon < -180) out->lon += 360;
+    } else {
+        out->lat = out->lon = NAN;
     }
-    // repeated views of one bearing multiply: sum the per-frame log
-    // probabilities (with an outlier floor, so one bad frame can't veto)
-    for (int k = 0; k < BINS; k++) sum_[k] += std::log(0.95 * p[k] + 0.05 / BINS);
-    slat_ += lat;
-    slon_ += lon;
-    sconf_ += conf;
-    tsum_ += t_ms - t0_;
-    n_++;
-    tlast_ = t_ms;
-    moved_m_ = distance_m(lat0_, lon0_, lat, lon);
-    if (moved_m_ >= gate_m_ && n_ >= cfg_.min_frames) {
-        out->t_ms = t0_ + tsum_ / n_;
-        out->lat = slat_ / n_;
-        out->lon = slon_ / n_;
-        out->conf = static_cast<float>(sconf_ / n_);
-        out->frames = n_;
-        // the window's bearing: normalised geometric mean of its frames
+    out->conf = static_cast<float>(l ? sconf_ / n_l_ : asconf_ / n_);
+    out->frames = n_l_;
+    out->all_frames = n_;
+    out->lobe = n_l_ > 0;
+    out->map = !cfg_.keep || map_;
+    // the window's bearing: normalised geometric mean of its frames
+    if (l) {
         const double mx = *std::max_element(sum_.begin(), sum_.end());
         double tot = 0;
-        for (int k = 0; k < BINS; k++) tot += std::exp((sum_[k] - mx) / n_);
-        for (int k = 0; k < BINS; k++) out->p[k] = static_cast<float>(std::exp((sum_[k] - mx) / n_) / tot);
-        reset();
+        for (int k = 0; k < BINS; k++) tot += std::exp((sum_[k] - mx) / n_l_);
+        for (int k = 0; k < BINS; k++) out->p[k] = static_cast<float>(std::exp((sum_[k] - mx) / n_l_) / tot);
+    } else {
+        out->p.fill(1.0f / BINS);
+    }
+    out->aux.assign(aux_.size(), 0.0);
+    for (size_t i = 0; i < aux_.size(); i++) out->aux[i] = aux_[i] / n_;
+    reset();
+}
+
+// one frame into the open window's sums (offsets: time mode's, from the first frame with a position)
+void Gate::take(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, const double* aux, bool offsets) {
+    const bool pos = std::isfinite(lat) && std::isfinite(lon);
+    double la = lat, lo = lon;
+    if (pos && offsets) {
+        double dlon = lon - lon0_;
+        if (dlon > 180) dlon -= 360;
+        else if (dlon < -180) dlon += 360;
+        la = lat - lat0_;
+        lo = dlon;
+    }
+    if (p) {
+        // repeated views of one bearing multiply: sum the per-frame log
+        // probabilities (with an outlier floor, so one bad frame can't veto)
+        for (int k = 0; k < BINS; k++) sum_[k] += std::log(0.95 * (*p)[k] + 0.05 / BINS);
+        if (pos) {
+            slat_ += la;
+            slon_ += lo;
+            np_l_++;
+        }
+        sconf_ += conf;
+        tsum_ += t_ms - t0_;
+        n_l_++;
+    }
+    if (pos) {
+        aslat_ += la;
+        aslon_ += lo;
+        np_++;
+    }
+    asconf_ += conf;
+    atsum_ += t_ms - t0_;
+    if (aux)
+        for (size_t i = 0; i < aux_.size(); i++) aux_[i] += aux[i];
+    n_++;
+}
+
+// keep: the open window ends - a record when it holds min_frames frames of any
+// kind; a bearing of the map when `map` and it is a lobe window with
+// min_frames in its lobe
+bool Gate::end(Record* out, bool map) {
+    if (n_ == 0) return false;
+    // (time mode: a lobe window's end bounds every later frame, a no-lobe window's only the frames without a
+    // lobe - the usable frames' timing is never another's)
+    if (cfg_.mode == GateMode::TIME) {
+        int64_t& u = lw_ ? closed_until_ : nl_until_;
+        u = std::max(u, tany_ + 1);
+    }
+    map_ = map && lw_ && n_l_ >= cfg_.min_frames;
+    const bool rec = n_ >= cfg_.min_frames;
+    if (rec) emit(out);
+    else reset();
+    return rec;
+}
+
+bool Gate::flush(Record* out) {
+    if (cfg_.keep) return end(out, false);
+    if (n_ == 0) return false;
+    if (cfg_.mode == GateMode::TIME) closed_until_ = std::max(closed_until_, tlast_ + 1);
+    const bool rec = n_ >= cfg_.min_frames;
+    if (rec) emit(out);
+    else reset();
+    return rec;
+}
+
+bool Gate::add(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m, Record* out,
+               const double* aux) {
+    if (cfg_.keep && cfg_.mode == GateMode::TIME) return add_time_keep(t_ms, lat, lon, p, conf, est_range_m, out, aux);
+    if (cfg_.keep) return add_keep(t_ms, lat, lon, p, conf, est_range_m, out, aux);
+    if (cfg_.mode == GateMode::TIME) return add_time(t_ms, lat, lon, p, conf, est_range_m, out, aux);
+    bool rec = false;
+    // a pause: the window's geometry is lost - dropped
+    if (n_ > 0 && t_ms - tlast_ > cfg_.max_gap_s * 1000) reset();
+    if (n_ == 0) {
+        t0_ = t_ms;
+        gate_m_ = gate_for(est_range_m);
+    }
+    const bool pos = std::isfinite(lat) && std::isfinite(lon);
+    if (!has0_ && pos) {
+        lat0_ = lat;
+        lon0_ = lon;
+        has0_ = true;
+    }
+    take(t_ms, lat, lon, p, conf, aux, false);
+    tlast_ = t_ms;
+    if (pos) moved_m_ = distance_m(lat0_, lon0_, lat, lon);
+    // (a window's first frame never closes it: moved 0 - at most one record per frame)
+    if (moved_m_ >= gate_m_ && n_ >= cfg_.min_frames) {
+        emit(out);
         return true;
     }
     if (t_ms - t0_ > cfg_.max_window_s * 1000) reset();   // crawling / circling on the spot
-    return false;
+    return rec;
+}
+
+// keep, distance mode (GateCfg::keep: lobe windows = the gate without keep on
+// the usable frames, rule for rule; no-lobe windows between them)
+bool Gate::add_keep(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m, Record* out,
+                    const double* aux) {
+    const bool use = p != nullptr;
+    const double gap = cfg_.max_gap_s * 1000;
+    bool rec = false;
+    if (n_ > 0) {
+        if (lw_ && t_ms - tlast_ > gap) {
+            // no usable frame for max_gap: the lobe window ends (the gate without keep drops it) - a
+            // bearing of the map only after a signal pause (no frame at all for max_gap: a burst ended)
+            rec = end(out, t_ms - tany_ > gap);
+        } else if (!lw_ && (use || t_ms - tlast_ > gap)) {
+            rec = end(out, false);   // a usable frame (or its own pause) ends a no-lobe window
+        } else if (lw_ && !use) {
+            // a frame without a lobe in a lobe window: it only counts
+            take(t_ms, lat, lon, nullptr, conf, aux, false);
+            tany_ = std::max(tany_, t_ms);
+            return false;
+        }
+    }
+    if (n_ == 0) {
+        t0_ = t_ms;
+        gate_m_ = gate_for(est_range_m);
+        lw_ = use;
+    }
+    const bool pos = std::isfinite(lat) && std::isfinite(lon);
+    if (!has0_ && pos) {
+        lat0_ = lat;
+        lon0_ = lon;
+        has0_ = true;
+    }
+    take(t_ms, lat, lon, p, conf, aux, false);
+    tlast_ = t_ms;
+    tany_ = std::max(tany_, t_ms);
+    if (pos) moved_m_ = distance_m(lat0_, lon0_, lat, lon);
+    if (moved_m_ >= gate_m_ && (lw_ ? n_l_ : n_) >= cfg_.min_frames) {
+        map_ = lw_;
+        emit(out);
+        return true;
+    }
+    if (t_ms - t0_ > cfg_.max_window_s * 1000) return end(out, false) || rec;   // its age: a row
+    return rec;
+}
+
+bool Gate::close_time(Record* out) {
+    const bool rec = n_ >= cfg_.min_frames;
+    (cfg_.keep && !lw_ ? nl_until_ : closed_until_) = end_ms();
+    map_ = lw_ && n_l_ >= cfg_.min_frames;   // (keep)
+    if (rec) emit(out);
+    else reset();
+    return rec;
+}
+
+bool Gate::add_time(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m, Record* out,
+                    const double* aux) {
+    // a frame of a later period closes the open window first
+    const bool rec = open_ && t_ms >= end_ms() && close_time(out);
+    // older than the open window, or inside a period already closed: dropped
+    if (t_ms < closed_until_ || (open_ && t_ms < t0_)) {
+        late_++;
+        return rec;
+    }
+    if (!open_) {
+        open_ = true;
+        t0_ = t_ms;
+        gate_m_ = gate_for(est_range_m);
+    }
+    const bool pos = std::isfinite(lat) && std::isfinite(lon);
+    if (!has0_ && pos) {
+        lat0_ = lat;
+        lon0_ = lon;
+        has0_ = true;
+    }
+    if (pos) {
+        moved_m_ = distance_m(lat0_, lon0_, lat, lon);
+        if (moved_m_ > gate_m_) {   // one record = one view
+            far_++;
+            return rec;
+        }
+    }
+    take(t_ms, lat, lon, p, conf, aux, true);
+    tlast_ = t_ms;
+    return rec;
+}
+
+// keep, time mode: lobe windows = the gate without keep on the usable frames
+// (the period from the first usable frame, the far rule on usable frames). A
+// frame without a lobe past the open lobe window's end closes it as poll would
+// (the same record - the receiver polls anyway): with frames in time order, as
+// a VFO's are, the lobe windows are exactly the gate's without keep
+bool Gate::add_time_keep(int64_t t_ms, double lat, double lon, const Lobe* p, float conf, double est_range_m,
+                         Record* out, const double* aux) {
+    const bool use = p != nullptr;
+    bool rec = open_ && t_ms >= end_ms() && close_time(out);
+    // late: older than a lobe window closed, a frame without a lobe older than a no-lobe window closed, older
+    // than the open window (a usable frame older than an open no-lobe window ends it: not late)
+    if (t_ms < closed_until_ || (!use && t_ms < nl_until_) || (open_ && t_ms < t0_ && (lw_ || !use))) {
+        late_++;
+        return rec;
+    }
+    if (open_ && !lw_ && use) rec = end(out, false) || rec;   // a usable frame ends a no-lobe window
+    const bool pos = std::isfinite(lat) && std::isfinite(lon);
+    if (open_ && lw_ && !use) {
+        // a frame without a lobe in a lobe window: it only counts (its position as an
+        // offset from the window's first usable position, when there is one)
+        const bool pp = pos && has0_;
+        take(t_ms, pp ? lat : NAN, pp ? lon : NAN, nullptr, conf, aux, true);
+        tany_ = std::max(tany_, t_ms);
+        return rec;
+    }
+    if (!open_) {
+        open_ = true;
+        t0_ = t_ms;
+        gate_m_ = gate_for(est_range_m);
+        lw_ = use;
+    }
+    if (!has0_ && pos) {
+        lat0_ = lat;
+        lon0_ = lon;
+        has0_ = true;
+    }
+    if (pos) {
+        moved_m_ = distance_m(lat0_, lon0_, lat, lon);
+        if (moved_m_ > gate_m_) {   // one record = one view
+            far_++;
+            return rec;
+        }
+    }
+    take(t_ms, lat, lon, p, conf, aux, true);
+    tlast_ = t_ms;
+    tany_ = std::max(tany_, t_ms);
+    return rec;
+}
+
+bool Gate::poll(int64_t t_ms, Record* out) {
+    if (cfg_.mode != GateMode::TIME) {
+        // keep: a signal pause - no frame of any kind for max_gap - ends the open window
+        // (a lobe window's: a bearing of the map, the burst's)
+        if (!cfg_.keep || n_ == 0) return false;
+        if (t_ms - tany_ > cfg_.max_gap_s * 1000) return end(out, true);
+        return false;
+    }
+    if (!open_ || t_ms < end_ms()) return false;
+    return close_time(out);
 }
 
 // ---------------------------------------------------------------- grid

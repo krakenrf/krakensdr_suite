@@ -390,7 +390,8 @@ std::string station_json() {
     o << "{\"callsign\":" << q(s.id) << ",\"source\":" << q(s.source_str());
     if (s.lat != 0 || s.lon != 0) o << ",\"lat\":" << num(s.lat, 6) << ",\"lon\":" << num(s.lon, 6);
     else o << ",\"lat\":null,\"lon\":null";
-    o << ",\"heading_deg\":" << (s.heading_valid ? num(s.heading, 1) : "null") << ",\"speed_mps\":" << num(s.speed, 1) << "}";
+    o << ",\"heading_deg\":" << (s.heading_valid ? num(s.heading, 1) : "null")
+      << ",\"heading_source\":" << q(s.heading_source_str()) << ",\"speed_mps\":" << num(s.speed, 1) << "}";
     return o.str();
 }
 
@@ -714,7 +715,11 @@ void t_get_bearings(const Json& a, Reply r) {
     std::ostringstream o;
     o << "{\"df_state\":" << q(st.str("state")) << ",\"station\":";
     const Json* sta = st.get("station");
-    o << (sta ? dump(*sta) : "null") << ",\"doa_on\":" << (doa_enabled.load() ? "true" : "false") << ",\"vfos\":[";
+    // the heat map's collecting (RDF:) and the DoA recording's gate (LOG_GATE:, LOG_GATE_M:, LOG_INTERVAL:)
+    const Json* on = st.get("on");
+    const std::string heat = std::string("{\"collect\":") + (on ? dump(*on) : "null") + ",\"gate\":" + rdfmap::gate_json() + "}";
+    o << (sta ? dump(*sta) : "null") << ",\"heat_map\":" << heat << ",\"doa_on\":" << (doa_enabled.load() ? "true" : "false")
+      << ",\"vfos\":[";
     bool first = true;
     for (const auto& v : vfos()) {
         if (only >= 0 && v.d.id != only) continue;
@@ -756,7 +761,13 @@ void t_get_bearings(const Json& a, Reply r) {
            "else clockwise from the array's front; array_deg = MUSIC's counter-clockwise angle; talkers = "
            "transmitters the "
            "decoders named (radios, aircraft, devices) with their own bearing; earlier = [age_s, compass, "
-           "array, confidence, frames] of earlier transmissions")
+           "array, confidence, frames] of earlier transmissions. heat_map: whether bearings are collected for "
+           "the map's heat map, and the gate that makes the DoA recording's data points (each one is a row of "
+           "the recording and a bearing of the heat map) - gate.eff is the mode in use: distance (a point every "
+           "gate.m metres driven, 0 = automatic 15-60 m) or time (a point every gate.s seconds). gate.mode is "
+           "the stored choice for a station whose heading comes from the GPS course or a compass; gate.why "
+           "\"fixed\" (a static location or a typed GPS heading) or \"no_position\" = it goes by time whatever "
+           "gate.mode says; df_state says why bearings are not used now")
       << "}";
     r(o.str(), false);
 }

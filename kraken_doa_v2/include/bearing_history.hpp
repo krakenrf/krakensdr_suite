@@ -15,10 +15,11 @@
 //   min..max -> 0..255, turned to the north frame by the heading; the array
 //   frame in compass sense when there is no heading), kept in a ring for the
 //   live waterfall and summed into the second's row.
-// - data_receiver calls music_frame() when a VFO's MUSIC publishes a frame:
-//   at the row interval (LOG_INTERVAL:, 1 ms .. 60 s, default 1 s - every
-//   frame when it is shorter than the frame rate) the frame's legacy row
-//   (capture_doa_record, the DOA_value.html row) is stored.
+// - rdf_mapper's sampler hands every DATA POINT to point(): its recording
+//   gate (LOG_GATE:, LOG_GATE_M:, LOG_INTERVAL: - a point every N m driven or
+//   every N s, rdf_mapper.hpp) closes a window of the VFO's frames into one
+//   row of the legacy formats (the DOA_value.html row's fields; PT_* below
+//   say what it is). The same row, read back, is the heat map's bearing.
 // Frames while the noise source calibrates are dropped; while a debug playback
 // / recording plays (playback::active()) nothing is stored.
 //
@@ -30,9 +31,11 @@
 //         the signal was off (squelch closed); no row = nobody watched.
 //   mins  one row per VFO and minute: the confidence-weighted bearing
 //         histogram of its frames + watched / on seconds (the long spans).
-//   recs  the legacy rows (one per VFO and row interval while it has frames):
-//         every field of the DOA_value.html / SQLite row, the spectrum as the
-//         SQLite format's u8 blob + its max (deflated).
+//   recs  the rows of the legacy formats: the data points (one per VFO and
+//         gate window), and an older recording's rows (one per VFO and row
+//         interval): every field of the DOA_value.html / SQLite row, the
+//         spectrum as the SQLite format's u8 blob + its max (deflated); hs =
+//         bit 0 compass, the PT_* bits for a point.
 //   strs  the station IDs the rows name.
 //   tracks  a frequency's history (key: frequency + talker ID, "" = the VFO's
 //         whole signal; a VFO moved by more than RETUNE_HZ continues the track
@@ -101,6 +104,11 @@ constexpr uint32_t F_STATIC = 4;           // a static location (Station Informa
 constexpr uint32_t F_COMPASS = 8;          // the heading came from a compass
 constexpr uint32_t F_HDG_OK = 16;          // the heading is good enough for the heat map (rdf_mapper's gates)
 constexpr uint32_t F_SANDBOX = 32;         // a debug playback's frame (live rows only, never stored)
+// the heading was a GPS station's typed one (GPS_HEADING:): a FIXED heading in
+// the bearing frames' terms (as F_STATIC's), on a row whose position is the
+// GPS's, not a static location's (since 2026-12-16; a receiver from before
+// reads such a row's heading as a GPS course)
+constexpr uint32_t F_MANUAL = 64;
 
 struct Frame {
     int vfo = -1;
@@ -115,9 +123,12 @@ struct Frame {
     bool heading = false;                  // heading then known (hdg, compass deg)
     double hdg = 0, spd = 0, yaw_dps = 0;
     bool compass = false, fixed = false;   // heading from a compass / a static location
+    // the heading typed for a GPS station (manual_ok: not while it moves -
+    // rdf_mapper's ManualMotion: the heat map takes it)
+    bool manual = false, manual_ok = false;
     // every heading source of that moment (the bearing frames, protocol 3): the
     // GPS course (gps_ok: it passes the heat map's gate - moving, not turning),
-    // the compass, a static location's fixed heading
+    // the compass, a static location's or a GPS station's typed (fixed) heading
     bool gps = false, gps_ok = false, cmp = false, fix = false;
     double gps_hdg = 0, cmp_hdg = 0, fix_hdg = 0;
 };
@@ -126,10 +137,30 @@ void start();
 void stop();
 // rdf_mapper's sampler: every new frame of a VFO with DoA (cheap: a lobe + a queue)
 void frame(const Frame& f);
-// data_receiver, on the VFO's pipeline thread right after its MUSIC published
-// a frame: its legacy row when the row interval says so (cheap otherwise: a
-// lock + a compare)
-void music_frame(const DecimatorManager::DecimatorInstance& dec);
+
+// A data point's facts (DoaRecord::row_flags = the store's recs.hs, the
+// exports' P<flags> / row_flags): bit 0 compass (as an older row's hs), PT_POINT
+// set on every point. A row without PT_POINT is a frame's row (an older
+// recording): its replay gates it as it always did
+constexpr uint32_t PT_COMPASS = 1;
+constexpr uint32_t PT_POINT = 2;
+// a BEARING OF THE MAP: the heat map took it (and a replay takes it) - the window
+// the heat map's gate makes from the usable frames, or a burst's (rdf_engine.hpp
+// GateCfg::keep). Off: no usable heading at all, or a stretch that ended before
+// it covered its distance / period because the station stopped or turned (the
+// frames went on without a usable heading), its age, a Reset, a change of the
+// station or the settings. A row with frames in its lobe (bits 8-17) holds the
+// lobe in its spectrum (array frame, at its heading) with the bit on or off
+constexpr uint32_t PT_MAP = 4;
+constexpr int PT_KIND_SHIFT = 3;           // 3 bits: the heading's source
+constexpr uint32_t PT_KIND_GPS = 1, PT_KIND_COMPASS = 2, PT_KIND_STATIC = 3, PT_KIND_TYPED = 4;
+constexpr uint32_t PT_TIME = 64;           // made by time (else by distance)
+constexpr int PT_FRAMES_SHIFT = 8;         // 10 bits: the frames in its lobe (capped 1023)
+constexpr int PT_ALL_SHIFT = 18;           // 10 bits: all its frames (capped 1023)
+constexpr uint32_t PT_COUNT_MAX = 1023;
+// rdf_mapper's sampler: a data point's row (row_flags set) - stored with the
+// next flush unless the store is off, not ready or a debug playback runs
+void point(DoaRecord&& r);
 
 // the startup settings replay ran (control_handler): before it nothing is
 // stored - the receiver doesn't know its frequency yet (it takes heimdall's
@@ -192,9 +223,11 @@ void copy_release(const std::string& path);
 void copy_on_cancel(const std::string& path, std::function<void()> fn);
 // the disk short: every download copy held is stopped and its bytes given back (true: there were some)
 bool release_copies();
-// the legacy rows' interval (LOG_INTERVAL:), 1 .. 60000 ms
+// the recording gate's period (LOG_INTERVAL:), 100 .. 3600000 ms (status interval_ms)
 void set_interval_ms(int ms);
 int interval_ms();
+// the gate's settings or the gate in use changed: the status (brg_hist.gate = rdfmap::gate_json) goes out
+void gate_changed();
 // forget the history of the VFO's current frequency (-1: everything)
 void delete_history(int vfo);
 // forget one track's history (BRG_HIST_DELETE:T<track> - an earlier frequency's, or any); false + *err: no such track

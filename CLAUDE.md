@@ -123,7 +123,8 @@ Every consumer masks the low byte.
 - **Operating modes**: coherent (calibration, DoA, beamforming), wideband
   scan (tuners side by side, one stitched spectrum), independent (each tuner
   its own frequency / gain / pane, no calibration), sweep (tuners hop a
-  range: one wide spectrum, nothing demodulated; gain by region;
+  range: one wide spectrum, nothing demodulated; gain by region; Signal ID
+  looks by 0.5 s holds of one round, `set_sweep_look`;
   `kraken_doa_v2/docs/dev/sweep-mode.md` holds the wire contract). The
   client follows heimdall's mode from the header flags and parks DoA outside
   coherent mode.

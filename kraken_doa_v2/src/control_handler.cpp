@@ -367,7 +367,8 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("TUNER_") || msg.starts_with("TUNERS:") ||
            // sweep mode: {"sweep":...} broadcasts (the handlers save their settings)
            msg.starts_with("SWEEP_") ||
-           msg.starts_with("FFT_DECIMATION:");    // removed setting, ignored
+           msg.starts_with("FFT_DECIMATION:") ||  // removed setting, ignored
+           msg.starts_with("RDF_GATE");           // removed (the recording's LOG_GATE / LOG_GATE_M / LOG_INTERVAL), ignored
 }
 
 // Commands whose latest value is replayed to newly connecting clients.
@@ -387,10 +388,11 @@ static bool is_replayed_command(string_view msg) {
         "BIN_DOA:",   // 🎨 bearing spectrum
         "CW_PITCH:", "CW_WIDTH:",   // the CW demod's BFO pitch and filter
         "SIGCLASS:",  // Signal ID (the pages draw the {"sigclass"} state)
-        "STATION_ID:", "STATION_COLOR:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
+        "STATION_ID:", "STATION_COLOR:", "LOCATION_SOURCE:", "STATIC_LOCATION:", "GPS_HEADING:",
         "LOG_INTERVAL:", "LOG_FORMAT:",
         "WEB_MAPPER:", "WEB_MAPPER_MODE:", "WEB_MAPPER_KEY:",
         "WEB_MAPPER_URL:", "WEB_MAPPER_WS_PORT:",
+        "LOG_GATE:", "LOG_GATE_M:",   // the DoA recording's gate (with LOG_INTERVAL: its period; the brg_hist status)
     };
     for (const char* p : prefixes) {
         if (msg.starts_with(p)) return true;
@@ -850,6 +852,9 @@ bool ControlHandler::apply_operating_mode_state(int mode) {
                     cout << "DoA processing disabled for " << mode_name(mode) << " mode (restored in coherent mode)" << endl;
                 }
             }
+            // Signal ID: the mode its set_sweep_look may go in (a mode heimdall took on its own: no cancel,
+            // heimdall dropped the request; OPERATING_MODE cancelled it before its mode command)
+            sigsvc::before_mode_command(mode, false);
             wideband_mode_enabled = (mode == 1);
             independent_mode_enabled = (mode == 2);
             sweep_mode_enabled = (mode == 3);
@@ -2015,6 +2020,31 @@ void ControlHandler::handle_message_impl(string_view message) {
         cout << "Static location set to " << lat << ", " << lon
              << ", heading " << heading << endl;
     }
+    // A GPS station's typed array heading (station_info.hpp): auto (from the
+    // GPS: a compass, else the course) or 0 <= deg < 360 (360 = 0; rounded
+    // to 0.1 deg, the applied value echoed). Applies while the source is GPS
+    else if (message.starts_with("GPS_HEADING:")) {
+        const string v(message.substr(12));
+        if (v == "auto") {
+            station_info.setGpsHeading(NAN);
+            cout << "GPS station heading: auto (from the GPS)" << endl;
+        } else {
+            double d = NAN;
+            size_t used = 0;
+            // (plain decimal degrees only: no sign, exponent, space, nan / inf)
+            if (v.find_first_not_of("0123456789.") == string::npos)
+                try { d = std::stod(v, &used); } catch (const std::exception&) {}
+            if (v.empty() || used != v.size() || !is_finite_value(d) || d < 0 || d > 360)
+                throw CommandRejected("heading must be auto or 0-360");
+            d = std::round(d * 10) / 10 + 0.0;   // (+ 0.0: no -0)
+            if (d >= 360) d = 0;
+            station_info.setGpsHeading(d);
+            ostringstream os;
+            os << "GPS_HEADING:" << setprecision(10) << d;
+            g_applied_cmd = os.str();
+            cout << "GPS station heading: typed " << d << " deg" << endl;
+        }
+    }
     // --- Web mapper output (built-in replacement for web_mapper_middleware) ---
     // Applied commands are echoed as {"sync_cmd":...}, replayed to new clients
     // and persisted via the settings schema, like the station settings above.
@@ -2526,6 +2556,22 @@ void ControlHandler::handle_message_impl(string_view message) {
         double km = std::stod(string(message.substr(13)));
         if (!rdfmap::set_range_km(km)) throw CommandRejected("range must be 1-50 km");
     }
+    // the DoA recording's gate (rdf_engine.hpp GateCfg, rdf_mapper.hpp): what
+    // makes a data point - distance (driving) or time (LOG_INTERVAL: the
+    // period) - and the distance (0 = automatic)
+    else if (message.starts_with("LOG_GATE:")) {
+        const string mode(message.substr(9));
+        if (!rdfmap::set_gate_mode(mode)) throw CommandRejected("gate must be distance or time");
+        bhist::gate_changed();
+    }
+    else if (message.starts_with("LOG_GATE_M:")) {
+        // whole metres (a fraction is rounded - the applied value is echoed)
+        double m = NAN;
+        try { m = std::round(parse_double(message, 11)); } catch (const std::exception&) {}
+        if (!rdfmap::set_gate_m(m)) throw CommandRejected("distance must be 0 (automatic) or 5-1000 m");
+        set_applied("LOG_GATE_M:", m, 0);
+        bhist::gate_changed();
+    }
     else if (message.starts_with("RDF_RESET:")) {
         // RDF_RESET:<vfo|-1>[:<talker id>]
         const string arg(message.substr(10));
@@ -2933,6 +2979,7 @@ void ControlHandler::handle_message_impl(string_view message) {
                     throw std::invalid_argument("SWEEP_RUN takes 1 or 0");
                 const bool on = parse_bool(val);
                 sweep::set_running(on);
+                if (sweep_mode_enabled.load()) sigsvc::on_sweep_run(on);   // (a pause: Signal ID's hold request goes first)
                 if (sweep_mode_enabled.load())
                     send_control_command(string("{\"command\":\"set_sweep\",\"run\":") + (on ? "true" : "false") + "}");
             }
@@ -3007,6 +3054,9 @@ void ControlHandler::handle_message_impl(string_view message) {
         } else {
             g_sweep_asked_ms.store(0, std::memory_order_relaxed);
         }
+        // Signal ID in sweep mode: a standing set_sweep_look is cancelled while heimdall still sweeps,
+        // and nothing more is asked once the mode command is on its way (R1)
+        sigsvc::before_mode_command(mode);
         ControlHandler::apply_operating_mode_state(mode);   // parks / restores DoA, tells browsers
         send_control_command(string("{\"set_operating_mode\":{\"mode\":\"") + mode_name(mode) + "\"}}");
         if (mode == 3) sweep::take_plan_changed();   // (sent just above)
@@ -3400,16 +3450,18 @@ void ControlHandler::handle_message_impl(string_view message) {
         broadcast(build_log_list_json());  // final size reflected
     }
     else if (message.starts_with("LOG_INTERVAL:")) {
-        // 0 or less: sent live, the fastest rate (the old receiver's clamp:
-        // every frame); from the saved settings (the replay, RESET_SETTINGS)
-        // the 1 s default - the file writes a damaged value out as 0, and the
-        // interval drives the always-on store, not only a session. A live 0 is
-        // saved as applied (0.001), so it stays the fastest after a restart.
+        // the recording gate's period (time mode; a data point every sec): 0.1-3600
+        // s, 0.1 s steps (the sampler's 10 Hz). 0 or less: sent live, the fastest
+        // (0.1); from the saved settings (the replay, RESET_SETTINGS) the 1 s
+        // default - the file writes a damaged value out as 0. A value below 0.1 (an
+        // older receiver's 0.001 in the file) is 0.1, above 3600 is 3600.
         double sec = static_cast<double>(parse_float(message, 13));
-        if (!(sec > 0)) sec = g_replaying_settings.load() ? 1.0 : 0.001;
-        sec = std::clamp(sec, 0.001, 60.0);  // the logger's clamp
+        if (!(sec > 0)) sec = g_replaying_settings.load() ? 1.0 : 0.1;
+        sec = std::clamp(std::round(sec * 10.0) / 10.0, 0.1, 3600.0);
         doa_logger.setIntervalSeconds(sec);
-        set_applied("LOG_INTERVAL:", sec, 3);
+        rdfmap::set_gate_s(sec);
+        bhist::gate_changed();
+        set_applied("LOG_INTERVAL:", sec, 1);
         cout << "DoA log interval set to " << sec << " s" << endl;
     }
     else if (message.starts_with("LOG_FORMAT:")) {

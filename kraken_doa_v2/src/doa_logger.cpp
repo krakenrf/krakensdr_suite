@@ -195,6 +195,12 @@ std::string format_doa_csv_line(const DoaRecord& rec) {
     const int64_t legacy_timestamp =
         rec.source_stamp_ms > 0 ? rec.source_stamp_ms : rec.timestamp_ms;
 
+    // Field 14 (the first of four literal "R" placeholders): a DATA POINT of
+    // the recording says P<row_flags> there (bearing_history.hpp PT_*) - the
+    // page's replay takes such a row as the record it is; a frame's row (the
+    // live DOA_value.html line, an older recording's) keeps the "R"
+    const std::string f14 = rec.row_flags ? "P" + std::to_string(rec.row_flags) : std::string("R");
+
     std::ostringstream line;
     line << std::fixed;
     line << legacy_timestamp << ", "
@@ -203,7 +209,7 @@ std::string format_doa_csv_line(const DoaRecord& rec) {
          << std::setprecision(1) << rec.legacy_power_db << ", "
          << rec.freq_hz << ", "
          << rec.antenna << ", 0, " << rec.station_id_csv << ", "
-         << gps_ss.str() << ", R, R, R, R";
+         << gps_ss.str() << ", " << f14 << ", R, R, R";
 
     for (double v : rec.spectrum) {
         line << ", " << std::setprecision(2) << v;
@@ -382,7 +388,8 @@ bool DoaFileWriter::open(DoaFormat fmt, const std::string& path, std::string* er
           "station_id TEXT,"
           "lat REAL, lon REAL,"
           "gps_heading REAL, compass_heading REAL, heading_sensor TEXT,"
-          "spectrum BLOB, spectrum_len INTEGER, spec_min_db REAL, spec_max_db REAL);"
+          "spectrum BLOB, spectrum_len INTEGER, spec_min_db REAL, spec_max_db REAL,"
+          "row_flags INTEGER);"
         "CREATE INDEX IF NOT EXISTS idx_entries_ts ON entries(ts_ms);";
 
     char* e = nullptr;
@@ -405,6 +412,10 @@ bool DoaFileWriter::open(DoaFormat fmt, const std::string& path, std::string* er
             sqlite3_finalize(st);
         }
     };
+    // row_flags (the last column): a data point's facts (bearing_history.hpp
+    // PT_*), NULL for a frame's row. A file of an older receiver appended to
+    // gets the column (the first 17 stay as they were: format_version 1)
+    sqlite3_exec(db_, "ALTER TABLE entries ADD COLUMN row_flags INTEGER", nullptr, nullptr, nullptr);
     set_meta("format_version", "1");
     set_meta("app", "kraken_doa_v2");
     set_meta("created_utc", iso8601_utc_now());
@@ -412,8 +423,8 @@ bool DoaFileWriter::open(DoaFormat fmt, const std::string& path, std::string* er
     const char* ins =
         "INSERT INTO entries(ts_ms,decimator_id,bearing_deg,confidence,power_db,freq_hz,"
         "antenna,station_id,lat,lon,gps_heading,compass_heading,heading_sensor,"
-        "spectrum,spectrum_len,spec_min_db,spec_max_db) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);";
+        "spectrum,spectrum_len,spec_min_db,spec_max_db,row_flags) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);";
     if (sqlite3_prepare_v2(db_, ins, -1, &ins_, nullptr) != SQLITE_OK) {
         std::string m = std::string("SQLite prepare error: ") + sqlite3_errmsg(db_);
         sqlite3_close(db_);
@@ -495,6 +506,8 @@ bool DoaFileWriter::sqlite_row(const DoaRecord& rec, std::string* err) {
     sqlite3_bind_int   (st, 15, n);
     sqlite3_bind_double(st, 16, 0.0);
     sqlite3_bind_double(st, 17, maxv);
+    if (rec.row_flags) sqlite3_bind_int64(st, 18, rec.row_flags);
+    else sqlite3_bind_null(st, 18);
 
     int rc = sqlite3_step(st);
     sqlite3_reset(st);
@@ -577,12 +590,9 @@ uint64_t DoaFileWriter::bytes() {
 // ---------------------------------------------------------------------------
 
 void DoaLogger::setIntervalSeconds(double seconds) {
-    if (!(seconds >= 0.001)) seconds = 0.001;
-    if (seconds > 60.0)  seconds = 60.0;
-    int ms = static_cast<int>(std::lround(seconds * 1000.0));
-    if (ms < 1)     ms = 1;
-    if (ms > 60000) ms = 60000;
-    bhist::set_interval_ms(ms);
+    if (!(seconds >= 0.1)) seconds = 0.1;
+    if (seconds > 3600.0) seconds = 3600.0;
+    bhist::set_interval_ms(static_cast<int>(std::lround(seconds * 1000.0)));
 }
 
 int DoaLogger::intervalMs() const { return bhist::interval_ms(); }

@@ -214,22 +214,40 @@ def rows(db, track=None, held=None):
 ANT = {0: 'UCA', 1: 'ULA'}
 
 
+# hs: bit 0 compass; a DATA POINT of the recording (bit 1, the receiver's
+# bearing_history.hpp PT_*): bit 2 a bearing of the map (the heat map took
+# it), bits 3-5 the heading's source (1 GPS course, 2 compass, 3 static,
+# 4 typed), bit 6 made by time (else by distance), bits 8-17 the frames in
+# its lobe (> 0: the spectrum is that lobe at its heading), bits 18-27 all
+# its frames (both capped at 1023)
+KIND = {0: 'none', 1: 'gps', 2: 'compass', 3: 'static', 4: 'typed'}
+
+
+def point(hs):
+    """a data point's facts from its hs (None: a frame's row, an older recording)"""
+    if not hs & 2:
+        return None
+    return dict(map=bool(hs & 4), kind=KIND.get((hs >> 3) & 7, str((hs >> 3) & 7)), mode='time' if hs & 64 else 'distance',
+                frames=(hs >> 8) & 1023, all_frames=(hs >> 18) & 1023)
+
+
 def legacy(x):
-    """the legacy row's fields (the receiver's DoaRecord)"""
+    """the legacy row's fields (the receiver's DoaRecord; row_flags: a data point's hs, else 0)"""
     compass = x['hs'] & 1
     return dict(ts=x['t'], ts_ms=x['t'] + x['dt'], vfo=x['vfo'], bearing=x['brg'], conf=x['conf'], power_db=x['pw'], lp=x['lp'],
                 freq=x['freq'], antenna=ANT.get(x['ant'], 'Custom'), station=x['station'], lat=x['lat'], lon=x['lon'],
                 gps_heading=0.0 if compass else x['hdg'], compass_heading=x['hdg'] if compass else 0.0,
-                sensor='Compass' if compass else 'GPS', spec=x['spec'], smax=x['smax'])
+                sensor='Compass' if compass else 'GPS', spec=x['spec'], smax=x['smax'], row_flags=x['hs'] if x['hs'] & 2 else 0)
 
 
 def csv_line(L):
     b = int(L['bearing'] + 0.5) % 360   # (lround of a non-negative value)
     sm = L['smax']
     spec = ', '.join('%.2f' % (sm if u == 255 else u / 255.0 * sm) for u in L['spec'])
-    return ('%d, %d, %.2f, %.1f, %d, %s, 0, %s, %.6f, %.6f, %.1f, %.1f, %s, R, R, R, R, %s \n'
+    f14 = 'P%d' % L['row_flags'] if L['row_flags'] else 'R'   # (a data point: P<flags>, as the receiver's export)
+    return ('%d, %d, %.2f, %.1f, %d, %s, 0, %s, %.6f, %.6f, %.1f, %.1f, %s, %s, R, R, R, %s \n'
             % (L['ts'], b, L['conf'], L['lp'], L['freq'], L['antenna'], L['station'], L['lat'], L['lon'], L['gps_heading'],
-               L['compass_heading'], L['sensor'], spec))
+               L['compass_heading'], L['sensor'], f14, spec))
 
 
 def opt(a, name, has_value=True):
@@ -364,18 +382,20 @@ def write(kind, path, it, meta):
             'CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);'
             'CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY, ts_ms INTEGER NOT NULL, decimator_id INTEGER, bearing_deg REAL,'
             ' confidence REAL, power_db REAL, freq_hz INTEGER, antenna TEXT, station_id TEXT, lat REAL, lon REAL, gps_heading REAL,'
-            ' compass_heading REAL, heading_sensor TEXT, spectrum BLOB, spectrum_len INTEGER, spec_min_db REAL, spec_max_db REAL);'
+            ' compass_heading REAL, heading_sensor TEXT, spectrum BLOB, spectrum_len INTEGER, spec_min_db REAL, spec_max_db REAL,'
+            ' row_flags INTEGER);'
             'CREATE INDEX IF NOT EXISTS idx_entries_ts ON entries(ts_ms);')
         for k, v in (('format_version', '1'), ('app', 'kraken_doa_v2'), ('created_utc', meta.get('created', ''))):
             out.execute('INSERT OR IGNORE INTO meta VALUES(?, ?)', (k, v))
         ins = ('INSERT INTO entries(ts_ms, decimator_id, bearing_deg, confidence, power_db, freq_hz, antenna, station_id, lat, lon,'
-               ' gps_heading, compass_heading, heading_sensor, spectrum, spectrum_len, spec_min_db, spec_max_db)'
-               ' VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+               ' gps_heading, compass_heading, heading_sensor, spectrum, spectrum_len, spec_min_db, spec_max_db, row_flags)'
+               ' VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
         batch = []
         for x in it:
             L = legacy(x)
             batch.append((L['ts_ms'], L['vfo'], L['bearing'], L['conf'], L['power_db'], L['freq'], L['antenna'], L['station'], L['lat'],
-                          L['lon'], L['gps_heading'], L['compass_heading'], L['sensor'], L['spec'], NB, 0.0, L['smax']))
+                          L['lon'], L['gps_heading'], L['compass_heading'], L['sensor'], L['spec'], NB, 0.0, L['smax'],
+                          L['row_flags'] or None))
             if len(batch) >= 5000:
                 out.executemany(ins, batch)
                 n += len(batch)
