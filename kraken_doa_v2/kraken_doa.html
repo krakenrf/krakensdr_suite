@@ -29948,12 +29948,24 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     ovCat.v = v; ovCat.key = c.cat; ovCat.at = Date.now();
     return v;
   }
-  // a file: header (66 bytes), block index, metadata - kept for the session with its ETag; the
+  // a file: header (66 bytes), metadata (its schema checked), block index - kept for the session with its ETag; the
   // header asked again when a run starts (its 206 checked against the file as opened). Every offset / length is checked against
   // the file's length before it is asked for
   const ovFiles = new Map();
   const OV_DAMAGED = 'The map source sent damaged data - try again later';
   const OV_NODEC = 'The map decoder didn\'t load';
+  // the map's tile schema (docs 12.8): saved maps are drawn with the vendored VersaTiles style (Shortbread 1.x).
+  // A file whose metadata names another schema, or names none and lacks a layer the style can't do without,
+  // is refused before its block index or any tile is read (a pick, a run's Resume, Download again)
+  const OV_SCHEMA = 'This map needs a newer receiver - update the receiver';
+  const OV_SCHEMA_OK = /^shortbread@1\.\d{1,4}$/, OV_NEED = ['ocean', 'water_polygons', 'streets', 'place_labels'];
+  // the metadata (parsed JSON, or null when missing / unreadable): '' = the vendored style can draw it
+  function ovSchemaWhy(j) {
+    if (!j || typeof j !== 'object' || Array.isArray(j)) return '';   // (unreadable or missing: as before round 5)
+    const ts = j.tile_schema, vl = Array.isArray(j.vector_layers) ? j.vector_layers : [];
+    if (ts !== undefined && ts !== null) return typeof ts === 'string' && OV_SCHEMA_OK.test(ts) ? '' : OV_SCHEMA;
+    return OV_NEED.every(n => vl.some(x => x && x.id === n)) ? '' : OV_SCHEMA;
+  }
   async function ovOpen(f, r, again) {
     let F = ovFiles.get(f.url);
     if (F && !again) return F;
@@ -29971,21 +29983,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (F && ovSame(F, len, h.etag)) return F;
     const tag = ovTag(h.etag);
     F = {url: f.url, id: f.url + '|' + len + '|' + (tag || ''), name: f.name, date: f.date, etag: h.etag, tag, len, pre, zmin, zmax, blocks: new Map(), json: '', idx: new Set()};
-    const bi = await ovGet(f.url, bo, bo + bl - 1, F, r);
-    // (read in the worker: up to 262,144 entries - a long task on the page's thread)
-    const d = await ovWork({op: 'bi', max: 33 * 65536 * 4, len, buf: bi.buf.buffer});
-    if (!d.ok) throw d.err === 'no decoder' ? {k: 'nodec', why: OV_NODEC} : {k: 'stop', why: OV_DAMAGED};
-    if (d.bad) throw {k: 'stop', why: OV_DAMAGED};
-    F.blocks = ovBlockTab(d.keys, d.ents);
+    // the metadata first: a schema the style can't draw is refused before the block index is asked for
     if (ml > 0) {
       const mt = await ovGet(f.url, mo, mo + ml - 1, F, r);
       const md = await ovWork({op: 'br', pre, max: 4194304, buf: mt.buf.buffer});
       if (!md.ok && md.err === 'no decoder') throw {k: 'nodec', why: OV_NODEC};
       let j = null;
       try { j = md.ok ? JSON.parse(new TextDecoder().decode(new Uint8Array(md.out))) : null; } catch (e) {}
+      if (ovSchemaWhy(j)) throw {k: 'stop', schema: true, why: ovSchemaWhy(j)};
       const vl = j && Array.isArray(j.vector_layers) ? j.vector_layers : null;
       if (vl) { const s = JSON.stringify({vector_layers: vl}); if (new TextEncoder().encode(s).length <= 65536) F.json = s; }   // (bytes, as the receiver counts)
     }
+    const bi = await ovGet(f.url, bo, bo + bl - 1, F, r);
+    // (read in the worker: up to 262,144 entries - a long task on the page's thread)
+    const d = await ovWork({op: 'bi', max: 33 * 65536 * 4, len, buf: bi.buf.buffer});
+    if (!d.ok) throw d.err === 'no decoder' ? {k: 'nodec', why: OV_NODEC} : {k: 'stop', why: OV_DAMAGED};
+    if (d.bad) throw {k: 'stop', why: OV_DAMAGED};
+    F.blocks = ovBlockTab(d.keys, d.ents);
     ovFiles.set(f.url, F);
     return F;
   }
@@ -30237,6 +30251,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     } catch (e) {
       if (p !== offVec || gen !== p.gen) return;
       if (e && e.repl) ovForget(p.file ? p.file.url : '');
+      if (e && e.schema) p.per = [];   // (a map that can't be drawn: no detail, no tile count offered)
       p.st = ''; p.err = e && e.repl ? 'The map source changed - pick the area again'
                        : e && typeof e.why === 'string' && e.why ? e.why.charAt(0).toUpperCase() + e.why.slice(1) : 'Can\'t read the map source - try again later';
     }
