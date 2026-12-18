@@ -7014,6 +7014,71 @@ before (59a8edfc) -> after.
   the end) - now the Delete is taken at once (the present row's `aria-disabled` with its reason, test g); its delete
   ended 210.8 s after the confirm (20 s after the end: at the settle), the row gone, the stores without it.
 
+## One recording at a time (2026-12-18, page only; work order W7-SCOPE)
+
+**What.** Carl: "When I start a new recording, it should clear the displayed bearing history." The Bearings window
+shows ONE recording: the present one from its start (after *New recording* an empty timeline that fills from the
+start), an earlier one picked by *Recordings → Show* (its start to its end), or - the dialog's **Show all** - every
+recording held as one timeline, as before recordings. Nothing is deleted; the receiver, the stores, the wire, the Map
+(heat map, data points), the DoA windows and a file's replay are unchanged. The first recording (`t0` 0: from the
+oldest data) and an older receiver (no status `rec`) show everything - every caller's old formula.
+
+**One function.** `bhScope()` → `[a, b]` s (`-Infinity` / `Infinity` where open): `bhUi.sc === 'all'` (persisted with
+`scId`, the present recording's id when chosen) or no `rec` → open; `bhScp.rec` (Show, not persisted) → its span;
+else `[cur.t0, ∞)` when `cur.t0 > 0`. `bhScopeKey()` is `''` for the open span, so caches and questions keyed by it
+stay as before there. Consumers: the view (`bhViewSet` via `bhScopeEnd`: never wholly before the start or after the
+end; an earlier recording's view never follows the present), the clock (`bhClockSet` floors at the start;
+`bhClkEnd` ends at an earlier recording's end - "End of this recording"), the subject's bounds (`bhNavBounds` →
+`bhScopeBounds`: All, playing's end, Go), the grid (`bhGrid`: rows from the start / to the end - the histogram, its
+side strip, the IDs' list and traces), Hide silence (`bhAxOf` lays out only the scope's part of the view - cache key
+`sk`), the lanes (`bhLnHull` clipped, `bhLnBuild` blocks cut by `bhScopeBlocks`, its signature keyed; a closed
+decimator's row only while it recorded something in the scope - `bhLnClosedHas`; an older receiver's earlier
+frequencies likewise), the overview (`bhActKey` keyed, `bhActSync` asks `BRG_HIST_ACT` with the scope's `t0:t1` -
+the receiver's explicit-span form; its left label the start's time), previous / next heard (`bhScopeNavOut`, a run
+found across the edge clipped in `bhNavLand`), Go to a time (before / after: said, the playhead to the edge), the
+pointer (`bhPos` clamps `p.t`, `p.out`: no moment asked, a press puts the playhead at the edge), ranges
+(`bhSelAddMs` cut; `bhScopeSel` cuts Live's ranges on a change), the view's heat map / Replay / Export "Bearings
+graph" / the audio download (`bhViewSpan()`), the IDs search (`find` results heard outside dropped), the audio
+tooltip (`baWaveTip`), the caption and side text (from the start), and the draw (`bhScopeMask`: the plot, the rows
+and their waveforms cleared - plain, not hatched - outside the scope after everything data-like is drawn and before
+the pointer / pin / playhead; the start, and an earlier recording's end, a dashed line named once: "Recording began
+19:23:38").
+
+**Switching.** `bhScopeOnStatus` (from `bhOnStatus`) and `bhScopeOnList` (from `brcOnList`: a list after an
+acknowledgement can name the new present recording before the next status): a new present id → the present
+recording, LIVE, Show all off ("New recording began 19:23:38."); a reload after a new recording ends a kept Show all;
+a recording shown no longer in a full list → the present one ("Recording X deleted: showing the present one.").
+`bhScopeChanged` drops what belonged to the other span (histogram, IDs' list / traces, lanes' signature, Hide
+silence's axis, a pin outside it), puts the view and clock inside, cuts the ranges and lets go a subject heard only
+outside (a picked ID by its first / last, the filter or an earlier frequency, a closed decimator's selection - each
+said in a few words), then asks again. The sign (`#bh-scp`, over the overview) shows while an earlier recording or
+Show all is shown: "Showing: Test A · 18 Dec 19:22:00 - 19:23:38" with LIVE, "Showing: all recordings" with "Present
+only". LIVE (`bhGoLive`) from an earlier recording returns to the present one.
+
+**Limits.** A per-minute history (wide zooms read the minute table) can hold up to one minute that straddles the
+start in its first row; the ruler keeps its labels in the empty part before the start; the view may hold empty time
+before the start at a wide zoom (the playhead, a pointed moment and a selection cannot go there).
+
+**Tests** (scratch, test ports 29700-29704, headless Chromium, the FM programme scene; before = 59a8edfc's page on the
+same clean receiver build): New recording from a filled history (D2 closed 20 s before) - ink left of the start in
+the graph + rows 89,176 px of 90,432 (still at 2.98 s) → 0 within 0.24 s; the closed row stays → gone; overview's left
+label "18 Dec" → the start; at 30 s / 2 min / 1 h / 1 day zoom 68,870 / 78,242 / 55,019 / 53,592 px → 0 each docked
+(maximised: 0 each), at 390 px 49,288 / 64,660 / 14,344 / 10,790 → 0; Hide silence on: 68,190 → 0 (the axis begins
+at the start), the range, the filter of a frequency heard only before kept → let go, said; the walk (a click left of the start, arrows, previous heard, Home, wheel, Shift + wheel, a ruler drag, the
+overview's left edge, Go to 10 min before): the playhead before the start → never; the view's heat map and Export
+"Bearings graph" from 1 h before → from the start. Show (the earliest recording): only its span, its start and end
+named, Play stops at its end, the walk stays in it; LIVE: cleared in < 0.01 s; Show all: kept over a reload; a new
+recording from Show all, from a second page in PAST, from a plain WebSocket client: LIVE and cleared in 0.3 - 1.1 s;
+the recording shown deleted by another client: back to the present one, said. Pixel-equal to 59a8edfc's graph (0 px
+differ, 2 min and 1 h stopped views, the clock offset pinned): a store that never had New recording, Show all
+(the sign kept out of the layout for the capture), an older receiver (6caff33d, no `rec`). Cost (a recording begun a
+minute before, three decimators, load 7-8, three rounds alternating): `bhDrawHist` median per draw 59a8edfc → this
+0.85 → 0.71 ms at LIVE 30 s, 0.62 → 0.83 ms at 2 min, 0.69 → 0.71 ms at 1 h, a zoom / pan step 1.17 → 1.13 ms - the
+spread between rounds (0.49 - 0.98 ms) is larger than any difference; `bhScopeMask` 0.0045 ms, `bhScope` + key +
+`bhGrid` 0.002 - 0.004 ms; frames in LIVE and during a wheel series all at 16.7 ms (p99 16.8), no long task either
+page. `t_scope.py`,
+`t_show.py`, `t_pix.py`, `perf_scope.py` in the job's scratch.
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite

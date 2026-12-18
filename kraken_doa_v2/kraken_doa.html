@@ -766,6 +766,14 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-rbar {flex:none;align-self:flex-end;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:4px;max-width:100%;margin:0 0 3px;
           background:var(--s1);border:1px solid var(--l3);border-left:3px solid #7ab8f7;border-radius:4px;padding:2px 4px}
 .bh-rbar[hidden] {display:none}
+/* the recording shown, when not the present one (bhScopeRender): its own line over the overview strip, like the range bar */
+.bh-scp {flex:none;display:flex;align-items:center;gap:6px;min-width:0;margin:0 0 3px;background:var(--s1);border:1px solid var(--l3);
+         border-left:3px solid var(--warn-t);border-radius:4px;padding:2px 4px 2px 8px}
+.bh-scp[hidden] {display:none}
+.bh-scp-t {flex:1 1 auto;min-width:0;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bh-scp .btn {height:24px;flex:none;white-space:nowrap;padding:0 8px}
+.brc-all {margin-left:auto}
+.brc-all.on {border-color:var(--ac-t);background:var(--ac-d)}
 /* a range's heat map (lrRng): its line - what it is of, Remove, its layers - no transport or timeline of its own */
 .lr-strip.rng .lr-tp, .lr-strip.rng .lr-tl, .lr-strip.rng .lr-end {display:none}
 .lr-strip.rng.compact .lr-tp, .lr-strip.rng.compact .lr-tl, .lr-strip.rng.compact .lr-end {display:none}   /* (the compact form shows .lr-tp as contents) */
@@ -5063,6 +5071,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             </div>
             <div class="bh-pane bh-pane-h">
               <div class="bh-cap fx" id="bh-h-cap" title="Bearing (down) over time (across, newest at the right), weighted by the DoA confidence. Point: that moment; click or drag: the playhead there; a drag on the time ruler or Shift + wheel: earlier / later; wheel: zoom. Select on, or Ctrl + drag: select timeframes"><span class="t">History</span></div>
+              <!-- the recording shown when it is not the present one (bhScopeRender; bearing-history.md "One recording at a
+                   time"): an earlier one (Recordings -> Show) or every one (Show all) - its name, its span, the way back -->
+              <div class="bh-scp" id="bh-scp" role="status" hidden><span class="bh-scp-t" id="bh-scp-t"></span><button type="button" class="btn sm" id="bh-scp-b" onclick="bhScopeBack()"></button></div>
               <!-- the whole recording of the graph's subject (brg_hist.nav; bhOvDraw): heard as density, the view a bracket -->
               <canvas id="bh-ov" class="bh-ov" tabindex="0" role="slider" aria-label="The whole recording: where the view is" title="The whole recording of what the graph shows, oldest at the left: green where it was heard (brighter: more of the time), hatched where the receiver's answer does not reach (not known); the bracket is the graph's view. Click: the view there; drag the bracket: move it; keys: Left / Right, Home / End" hidden onpointerdown="bhOvDown(event)" onpointermove="bhOvMove(event)" onpointerup="bhOvUp()" onpointercancel="bhOvUp()" onkeydown="bhOvKey(event)"></canvas>
               <!-- the selected range(s) and what can be done with them (bhSelRender; bearing-history.md "The map, ranges, files
@@ -5668,6 +5679,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <div class="brc-top">
       <button type="button" class="btn sm" id="brc-new" onclick="brcNew()" title="End the present recording now and begin a new one (its name: you choose, or its start)"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>New recording</span></button>
       <span class="brc-cnt" id="brc-cnt"></span>
+      <button type="button" class="btn sm brc-all" id="brc-all" onclick="bhScopeAllSet(bhUi.sc !== 'all')" aria-pressed="false" title="Show every recording on one timeline."><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg><span>Show all</span></button>
     </div>
     <div class="dr-note" id="brc-note" aria-live="polite"></div>
     <div class="brc-list" id="brc-list" role="list" aria-label="Recordings"></div>
@@ -23902,7 +23914,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const xv = $id('dr-x-vfo').value, sp = $id('dr-x-span').value, track = /^L\d+$/.test(xv) ? xv : +xv, fmt = $id('dr-x-fmt').value === 'csv' ? 'csv' : 'sqlite';
     let t0, t1;
     if (sp === 'graph') {
-      [t0, t1] = bhRange();
+      [t0, t1] = bhViewSpan();   // (its part in the recording the window shows - bhScope)
       // (a DoA log's replay shown: the graph is not the recording - not silently the span it showed before)
       if (bhRpView()) {
         uiAlert({title: 'Export', icon: 'download', text: 'The Bearings graph shows a DoA log file, not the recording: choose another span, or close the replay (Close, under the graph) to export the span the graph shows.'});
@@ -43609,7 +43621,7 @@ const BH_BL = 30, BH_ACT = 12, BH_MARG = 22, BH_AX = 14;
 // per browser (localStorage kraken_bh), each field checked on load: a damaged or
 // hand-edited value is dropped, never used (it went into the span select's HTML)
 const bhUi = (() => {
-  const d = {vfo: null, tk: null, flt: false, span: 3600, live: true, t1: 0, norm: 'span', peak: true, frame: 'rec', id: null, max: false, idx: null, sil: false, silg: 5, bc: true};
+  const d = {vfo: null, tk: null, flt: false, span: 3600, live: true, t1: 0, norm: 'span', peak: true, frame: 'rec', id: null, max: false, idx: null, sil: false, silg: 5, bc: true, sc: '', scId: null};
   try {
     const s = JSON.parse(localStorage.getItem('kraken_bh') || '{}') || {};
     if (Number.isInteger(s.vfo) && s.vfo >= 0 && s.vfo < 64) d.vfo = s.vfo;
@@ -43643,6 +43655,9 @@ const bhUi = (() => {
     // (Hide silence and its join gap: off / 5 s by default; the page before ignores both)
     if (s.sil === true) d.sil = true;
     if ([2, 5, 15, 60].includes(s.silg)) d.silg = s.silg;
+    // (the recordings shown - bhScope: 'all' = Show all, kept with the present recording's id it was chosen in - a new
+    // recording since returns the window to the present one; anything else: the present recording)
+    if (s.sc === 'all' && Number.isSafeInteger(s.scId)) { d.sc = 'all'; d.scId = s.scId; }
     // (the pick on every frequency - the page before reads it as its every-frequency view: its ID text and plugin -
     // the pick's own, else dropped)
     const x = s.idx;
@@ -43658,6 +43673,12 @@ const bhUi = (() => {
   d.v = 2;
   return d;
 })();
+// the recording the Bearings window shows (bhScope, "One recording at a time" in bearing-history.md): rec - an earlier
+// recording shown by Recordings -> Show {id, name, t0, t1, start} (ms), null: the present one; curId - the present
+// recording's id last seen (a new one: the window goes to it); lc - the present recording of the newest list (an
+// acknowledgement's list comes before the next status); key - the span the state was set up for; ver - the recordings'
+// version the shown one was last checked against
+const bhScp = {rec: null, curId: null, lc: null, key: '', ver: null, drawn: null};
 // (the view mirrored into the per-subject ends the page before the timeline reads: an earlier frequency's end - its
 // End while the view follows: that page never follows one -, a pick's - 0 following)
 function bhSave() {
@@ -44395,14 +44416,21 @@ function bhLnPhone() { if (!bhLnMq) bhLnMq = window.matchMedia('(max-width:768px
 // not a VFO now; following the present only while the view holds something recorded of it (TL3-ROWS 1: bhLnInView)
 function bhLnClosedHas(v) {
   if (!bhLnOn() || !(bhLn.seen.has(v) || (bhLn.ans && bhLn.ans.lanes.some(l => l.vfo === v)))) return false;
-  return !bhLive() || bhLnInView(v);
+  return (!bhLive() && !bhScopeKey()) || bhLnInView(v);   // (the recording shown - bhScope: only with something in it)
 }
 // (TL3-ROWS 1, 2026-12-17) A closed decimator's lane - and the Earlier lane - is listed exactly while the view holds
 // something recorded of it: a block of the lanes' answer or of the tail meeting the view (Hide silence: the hull of its
 // shown stretches - the last layout drawn). Following the present it leaves at the first draw after its last second
 // passed the view's start, and comes back with a wider view's first answer; an open decimator's lane always stays.
 // bhLnHull: [a, b] s, or null (Hide silence, nothing shown)
+// (the recording shown - bhScope: the hull within it - a closed decimator that recorded only outside it has no row)
 function bhLnHull() {
+  const h = bhLnHull0();
+  if (!h || !bhScopeKey()) return h;
+  const c = bhScopeClip(h[0], h[1]);
+  return c[1] > c[0] ? c : null;
+}
+function bhLnHull0() {
   const [t0, t1, span] = bhRange(), C = bhSil.axC, L = bhSil.lay;
   // (the layout drawn last - not bhSilAns: it asks the subject, and the subject - bhVfoDec - asks this for a closed
   // decimator selected: a loop)
@@ -44494,7 +44522,7 @@ function bhLnBuild() {
       bhLnLeftT = setTimeout(bhLnLeft, 0, h);
   }
   const sig = [on, A ? A.req : 0, ids.join(','), sel, on ? bhLnVfoSig() : (S && S.vfos || []).map(x => x.vfo + ':' + x.track + ':' + x.mhz + ':' + x.first + ':' + x.last).join(','),
-               on ? '' : bhTk.n + ':' + bhTk.ready, opMode, inv, bhLive() ? 1 : 0].join('|');
+               on ? '' : bhTk.n + ':' + bhTk.ready, opMode, inv, bhLive() ? 1 : 0, bhScopeKey()].join('|');
   if (sig === bhLn.sig) return bhLn.list;
   bhLn.sig = sig;
   bhLn.builds++;
@@ -44513,13 +44541,13 @@ function bhLnBuild() {
       // (a VFO's frequency now from the status - a retune or a VFO added since the answer: the lane's frequency and the
       // block recorded now are the one it is on now until the next answer, never the old one; bhLnOnStatus asks)
       const s = live ? bhVfoStatus(v) : null, st = s && +s.track > 0 && Number.isFinite(+s.mhz) ? s : null;
-      out.push({key: 'v' + v, vfo: v, now: live, name: 'D' + v + (live ? '' : ' closed'), blocks: l ? l.blocks : [], act: l ? l.act : null, aud: l ? l.aud : null, pk: l ? l.pk : null,
+      out.push({key: 'v' + v, vfo: v, now: live, name: 'D' + v + (live ? '' : ' closed'), blocks: l ? bhScopeBlocks(l.blocks) : [], act: l ? l.act : null, aud: l ? l.aud : null, pk: l ? l.pk : null,
                 track: live ? (st ? +st.track : l ? l.track : 0) : 0, mhz: live ? (st ? +st.mhz : l ? l.mhz : null) : null, known: !!l});
     }
     const E = A && A.earlier;
     // (present when the answer has it - with no blocks too: a span whose lanes are not known yet, its columns '--')
     if ((E && inv.endsWith('E')) || (sel === 'E' && !bhLive()))
-      out.push({key: 'E', vfo: null, earlier: true, now: false, name: 'Earlier', blocks: E ? E.blocks : [], act: E ? E.act : null, aud: E ? E.aud : null, pk: E ? E.pk : null, track: 0, mhz: null, known: !!E});
+      out.push({key: 'E', vfo: null, earlier: true, now: false, name: 'Earlier', blocks: E ? bhScopeBlocks(E.blocks) : [], act: E ? E.act : null, aud: E ? E.aud : null, pk: E ? E.pk : null, track: 0, mhz: null, known: !!E});
   } else {
     // (a receiver without the lanes' wire: a VFO's lane is its current frequency's recording, one block)
     const now = bhNow();
@@ -44539,13 +44567,14 @@ function bhLnBuild() {
     // frequency from its first to its last second: they overlapped as a rule, a press took the oldest-starting one and
     // a follow of a picked ID selected another frequency than the ID's - the lane menu offered to delete it (H3e))
     const E = bhTkCap() && bhTk.ready ? bhTk.list.filter(e => !isNow(e) && bhTkOwner(e.track, e.mhz) === null && e.first > 0)
-                                          .map(e => ({t0: e.first, t1: Math.max(e.first + 1, e.last + 1), track: e.track, mhz: e.mhz, k: 0})).sort((a, b) => b.t1 - a.t1 || a.track - b.track) : [];
+                                          .map(e => ({t0: e.first, t1: Math.max(e.first + 1, e.last + 1), track: e.track, mhz: e.mhz, k: 0}))
+                                          .filter(b => bhScopeBlocks([b]).length).sort((a, b) => b.t1 - a.t1 || a.track - b.track) : [];   // (the recording shown - bhScope: those recorded in it)
     const st = sel[0] === 'E' ? +sel.slice(1) : 0;
     if (st > 0 && !E.some(b => b.track === st) && bhUi.tk) {   // (the selected one stays in sight - its list not here yet, or owned again)
       const e = bhTkEntry(st);
       E.push(e && e.first > 0 ? {t0: e.first, t1: Math.max(e.first + 1, e.last + 1), track: st, mhz: e.mhz, k: 0} : {t0: 0, t1: 0, track: st, mhz: bhUi.tk.mhz, k: 0, none: true});
     }
-    E.forEach((b, i) => out.push({key: 'E' + b.track, vfo: null, earlier: true, grp: i === 0, now: false, name: bhLnMhzTxt(b.mhz), blocks: b.none ? [] : [b], act: null, aud: null,
+    E.forEach((b, i) => out.push({key: 'E' + b.track, vfo: null, earlier: true, grp: i === 0, now: false, name: bhLnMhzTxt(b.mhz), blocks: b.none ? [] : bhScopeBlocks([b]), act: null, aud: null,
                                   track: b.track, mhz: b.mhz, known: false}));
   }
   bhLn.list = out;
@@ -45532,7 +45561,7 @@ function bhLnDelete(track, mhz) {
 // the lanes' bounds of a lane as the graph's subject (bhNavBounds): its first to last recorded second - the overview's
 // answer (BRG_HIST_ACT 0:0: the lane's runs' whole span), else its blocks in the view, else its VFO's frequency's
 function bhLnBounds(v, s) {
-  const A = bhAct.ans.get('L' + v + '@0'), L = bhLnOf(v), live = bhVfoIds().includes(v);
+  const A = bhAct.ans.get(bhActKey('L' + v)), L = bhLnOf(v), live = bhVfoIds().includes(v);
   let first = A && !A.empty && !A.unknown && A.t0 > 0 ? A.t0 : 0, last = A && !A.empty && !A.unknown && A.t1 > 0 ? A.t1 : 0;
   if (L && L.blocks.length) {
     if (!first) first = L.blocks[0].t0;
@@ -45558,6 +45587,10 @@ function bhLive() { return !!bhUi.live || !(bhUi.t1 > 0); }
 function bhViewSet(t1, span) {
   const was = bhLive(), sp = bhUi.span, k0 = bhUi.live + ':' + bhUi.t1 + ':' + bhUi.span;
   if (span !== undefined && Number.isFinite(span)) bhUi.span = Math.round(Math.max(BH_MIN_SPAN, Math.min(BH_MAX_SPAN, span)));
+  // (the recording shown - bhScope: the view never wholly before its start nor after its end; an earlier recording's
+  // never the present)
+  const ks = bhScopeKey();
+  if (ks) t1 = bhScopeEnd(t1 === undefined ? (bhLive() ? 'live' : bhUi.t1) : t1, bhUi.span);
   if (t1 === 'live') { bhUi.live = true; bhUi.t1 = 0; }
   else if (typeof t1 === 'number' && Number.isFinite(t1)) {
     if (t1 >= bhNow() - Math.max(BH_END_NOW, bhUi.span / 500)) { bhUi.live = true; bhUi.t1 = 0; }
@@ -45569,6 +45602,267 @@ function bhViewSet(t1, span) {
   bhTick.px = -1; bhLiveKick();   // (LIVE's cadence: following again, another zoom - its step)
 }
 const BH_END_NOW = 1.5;   // s
+// --- one recording at a time (bearing-history.md "One recording at a time", 2026-12-18) -------------------------------
+// The window shows ONE recording: the present one (from its start - "New recording" begins an empty timeline), an
+// earlier one picked by Recordings -> Show (its start to its end), or, with Show all, every recording held (the
+// timeline as before recordings). bhScope() is THE span shown, [a, b] in s (-Infinity / Infinity where open): every part
+// of the timeline goes through it - the view (bhViewSet), the clock (bhClockSet, bhClkEnd), the graph's and the IDs'
+// questions (bhGrid), Hide silence's axis (bhAxOf), the lanes' rows and blocks (bhLnHull, bhLnBuild), the overview
+// (bhActKey, bhActSync), the subject's bounds (bhNavBounds: All, playing's end, go to), previous / next heard, the
+// pointer (bhPos), the ranges (bhSelAddMs, bhScopeSel), what acts on the graph's span (bhViewSpan: the view's heat map,
+// Export's "Bearings graph", the audio's download), the captions, and what is drawn (bhScopeMask). Nothing is deleted:
+// the recordings stay what they are on the receiver. The first recording (t0 0: from the oldest data) and an older
+// receiver (no status rec) show everything: the open span, every caller's formula as before
+const BH_SC_ALL = [-Infinity, Infinity];
+// the present recording: the status', or the newest list's when that one is newer (its id higher)
+function bhScopeCur() {
+  const c = brcHas() && bhStatus.rec.cur ? bhStatus.rec.cur : null, L = bhScp.lc;
+  return L && (!c || +L.id > +c.id) ? L : c;
+}
+function bhScope() {
+  if (!brcHas() || bhUi.sc === 'all') return BH_SC_ALL;
+  const r = bhScp.rec;
+  if (r) return [+r.t0 > 0 ? r.t0 / 1000 : +r.start > 0 ? r.start / 1000 : -Infinity, r.t1 / 1000];
+  const c = bhScopeCur();
+  return c && +c.t0 > 0 ? [c.t0 / 1000, Infinity] : BH_SC_ALL;
+}
+// '' for the open span (every caller as before), else the span's key (the caches' and the questions')
+function bhScopeKey() { const [a, b] = bhScope(); return a === -Infinity && b === Infinity ? '' : '#' + a + '-' + b; }
+function bhScopeIn(t) { const [a, b] = bhScope(); return t >= a && t < b; }
+// [t0, t1] clipped to the span shown (t1 <= t0: nothing of it)
+function bhScopeClip(t0, t1) { const [a, b] = bhScope(); return [Math.max(t0, a), Math.min(t1, b)]; }
+// the view's part in the span shown, up to the present: what acts on "the graph's span" takes this
+function bhViewSpan() { const [t0, t1] = bhRange(); return bhScopeClip(t0, Math.min(t1, bhNow())); }
+// the view's end within the span shown (e: 'live' or s; span: the view's): the view holds the recording's start or its
+// end - never wholly before the start, never wholly after the end; wider than the recording: anywhere it shows the
+// whole. An earlier recording's view never follows the present
+function bhScopeEnd(e, span) {
+  const [a, b] = bhScope();
+  if (a === -Infinity && b === Infinity) return e;
+  const now = bhNow(), be = Math.min(b, now);
+  let lo = Math.min(be, a + span), hi = Math.max(be, a + span);
+  if (b < Infinity) { hi = Math.min(hi, now - Math.max(BH_END_NOW, span / 500) - 1); lo = Math.min(lo, hi); }
+  if (e === 'live') return b < Infinity ? hi : e;
+  if (typeof e !== 'number' || !Number.isFinite(e)) return e;
+  return Math.max(lo, Math.min(hi, e));
+}
+// a subject's bounds ({first, last, now}, bhNavBounds) within the span shown
+function bhScopeBounds(B) {
+  if (!B) return B;
+  const [a, b] = bhScope();
+  if (a === -Infinity && b === Infinity) return B;
+  const first = Math.max(+B.first, a), last = Math.min(+B.last, b - 1);
+  return Object.assign({}, B, {first, last: Math.max(first, last), now: !!B.now && b === Infinity, scoped: true});
+}
+// the lanes' blocks within the span shown (cut at its edges; the same array when nothing is cut)
+function bhScopeBlocks(B) {
+  const [a, b] = bhScope();
+  if ((a === -Infinity && b === Infinity) || !B || !B.length) return B;
+  let cut = false;
+  for (const x of B) if (x.t0 < a || x.t1 > b) { cut = true; break; }
+  if (!cut) return B;
+  const out = [];
+  for (const x of B) {
+    if (x.t1 <= a || x.t0 >= b) continue;
+    out.push(x.t0 >= a && x.t1 <= b ? x : Object.assign({}, x, {t0: Math.max(x.t0, a), t1: Math.min(x.t1, b)}));
+  }
+  return out;
+}
+// the words for a recording's start / end ("19:23:38", with the day when not today's)
+function bhScopeT(t) { return bhTime(t, true, !bhSameDay(t, bhNow())); }
+// The span shown changed (a new recording, Show, LIVE back from an earlier one, Show all on / off, a recording shown
+// gone, the first status): what was asked or kept for the other span goes - the histogram (its side strip is of the
+// span asked), the IDs' list and traces, the lanes' list, Hide silence's axis, a pinned moment outside it -, the view
+// and the clock are put inside it, the ranges cut to it, a subject heard only outside it let go (said); then asked again.
+// why: 'new' a new recording, 'show' an earlier one, 'cur' the present one again, 'all', 'gone', 'load'
+function bhScopeChanged(why) {
+  bhScp.key = bhScopeKey();
+  bhHist = null; bhHistReq = bhReq; bhQFly = null; bhQWait = false;
+  bhId.list = null; bhId.tr = null; bhId.found = null;
+  for (const k of ['q', 't']) { bhId.k[k].done = null; }
+  bhLn.sig = ''; bhLnFrqK = '';
+  bhSil.axC = null;
+  bhAtWant = null; bhHover = null; bhHoverView = null;
+  if (bhPin && Number.isFinite(bhPin.t_ms) && !bhScopeIn(bhPin.t_ms / 1000)) { bhPin = null; bhPinKey = null; }
+  // (the view and the clock: put inside the span - a new recording, LIVE back, a recording gone: LIVE)
+  if (why === 'new' || why === 'cur' || why === 'gone') { bhClockSet({live: true}); bhViewSet('live'); }
+  else { bhViewSet(bhLive() ? 'live' : bhUi.t1); if (!bhClk.live) bhClockSet({t: bhClk.t}); }
+  const said = [];
+  const n = bhScopeSel();
+  if (n) said.push(n === 1 ? 'Range cleared.' : n + ' ranges cleared.');
+  said.push(...bhScopeSubj(why));
+  bhSave();
+  bhSizeDirty();
+  if (!bhReady) return said;
+  bhReconcile();
+  bhRenderSide(); bhScopeRender();
+  bhQuery(0); bhLnWant(0, true); if (bhUi.sil) bhSilWant(0);
+  bhActSync();
+  bhDrawSoon();
+  return said;
+}
+// the ranges (Live's selection, ms) cut to the span shown: how many were let go or cut
+function bhScopeSel() {
+  const [a, b] = bhScope();
+  if ((a === -Infinity && b === Infinity) || !bhSelLive.length) return 0;
+  const A = a * 1000, B = b * 1000;
+  let n = 0;
+  const S = [];
+  for (const q of bhSelLive) {
+    if (q.t1 <= A || q.t0 >= B) { n++; continue; }
+    if (q.t0 < A || q.t1 > B) { n++; S.push(Object.assign({}, q, {t0: Math.max(q.t0, A), t1: Math.min(q.t1, B)})); } else S.push(q);
+  }
+  if (n) { bhSelLive = S; bhSelRender(); }
+  return n;
+}
+// the graph's subject heard only outside the span shown: let go - a picked ID (its first / last heard known), the
+// frequency filter or an earlier frequency (the list's first / last), a closed decimator's lane (a new recording: it
+// records nothing in it). Returns what was said
+function bhScopeSubj(why) {
+  const [a, b] = bhScope(), out = [];
+  if (a === -Infinity && b === Infinity) return out;
+  const off = (f, l) => (+l > 0 && +l < a) || (+f > 0 && +f >= b);
+  const P = bhUi.id;
+  if (P && off(P.first, P.last)) {
+    const nm = bhIdPickName();
+    bhIdUnpick();
+    out.push(`${nm}: not in this recording.`);
+  }
+  if (bhUi.tk) {
+    const e = bhTkEntry(bhUi.tk.id), f = e ? e.first : 0, l = e ? e.last : bhUi.tk.last;
+    if (off(f, l)) {
+      const m = (+bhUi.tk.mhz).toFixed(4) + ' MHz', flt = bhUi.flt;
+      bhUi.tk = null; bhUi.flt = false;
+      out.push(flt ? `Filter ${m} removed: not in this recording.` : `${m}: not in this recording.`);
+    }
+  }
+  // (a closed decimator selected: its row is there while it recorded something in the span - bhLnClosedHas)
+  if (bhUi.vfo !== null && !bhTkOn() && !bhVfoIds().includes(+bhUi.vfo) && bhVfoIds().length && bhVfoDec() !== +bhUi.vfo) {
+    out.push(`D${bhUi.vfo}: not in this recording.`);
+    bhUi.vfo = null;
+  }
+  return out;
+}
+// the status (bhOnStatus) / a list (brcOnList): a new present recording - from this page, another, a script - takes the
+// window to it, empty and LIVE; Show all chosen in an earlier recording ends with it; the span's key moved (the first
+// status, a receiver without recordings after a reconnect): set up again
+function bhScopeOnStatus() {
+  const c = bhScopeCur(), id = c ? +c.id : null;
+  let said = null;
+  if (id !== null && bhScp.curId !== null && id !== bhScp.curId) {
+    bhScp.rec = null;
+    if (bhUi.sc === 'all') { bhUi.sc = ''; bhUi.scId = null; }
+    said = ['New recording began' + (+c.t0 > 0 ? ' ' + bhScopeT(c.t0 / 1000) : '') + '.'];
+    bhScp.curId = id;
+    said.push(...bhScopeChanged('new'));
+  } else if (id !== null && bhScp.curId === null) {
+    bhScp.curId = id;
+    // (a reload: Show all chosen in a recording that has ended since - the present one)
+    if (bhUi.sc === 'all' && bhUi.scId !== id) { bhUi.sc = ''; bhUi.scId = null; said = ['New recording: showing it.']; }
+  }
+  if (bhScopeKey() !== bhScp.key) bhScopeChanged('load');
+  // (the recording shown: still held? asked again when the recordings changed - brcOnList answers)
+  if (bhScp.rec && brcHas() && bhStatus.rec.ver !== bhScp.ver) { bhScp.ver = bhStatus.rec.ver; brcAsk(); }
+  if (said && said.length) bhNavSay(said.join(' '), 12000);
+  bhScopeRender();
+}
+// a list of the recordings came (brcOnList): its present one (newer than the status' for a moment after New recording),
+// the recording shown still held - gone (deleted here or elsewhere, or by the limits): the present one again, said
+function bhScopeOnList(m) {
+  const p = m && Array.isArray(m.recs) ? m.recs.find(r => r && r.present) : null;
+  if (p && Number.isSafeInteger(+p.id)) bhScp.lc = {id: +p.id, name: p.name || '', t0: +p.t0 || 0, start: +p.start || 0};
+  const R = bhScp.rec;
+  if (R && m && Array.isArray(m.recs) && !m.recs.some(r => r && r.id === R.id) && (!(+m.more > 0) || m.recs.some(r => r && r.id < R.id))) {
+    bhScp.rec = null;
+    const said = ['Recording ' + brcName(R) + ' deleted: showing the present one.'];
+    said.push(...bhScopeChanged('gone'));
+    bhNavSay(said.join(' '), 12000);
+  }
+  bhScopeOnStatus();
+}
+// Recordings -> Show: r an earlier recording (its span shown), null the present one
+function bhScopeShow(r) {
+  bhScp.rec = r && !r.present ? {id: r.id, name: r.name || '', t0: +r.t0 || 0, t1: +r.t1, start: +r.start || 0} : null;
+  bhScp.ver = brcHas() ? bhStatus.rec.ver : null;
+  if (bhUi.sc === 'all') { bhUi.sc = ''; bhUi.scId = null; }
+  return bhScopeChanged(bhScp.rec ? 'show' : 'shown');
+}
+// Show all (the Recordings dialog): every recording held, the timeline as before recordings - kept over a reload until
+// a new recording begins
+function bhScopeAllSet(on) {
+  if (!brcHas()) return;
+  const c = bhScopeCur();
+  bhScp.rec = null;
+  bhUi.sc = on ? 'all' : ''; bhUi.scId = on && c ? +c.id : null;
+  brcClose(true);
+  bhPopClose(false);
+  if (bhRpView() || bhModeNow() === 'file') { if (lr && lrModeOf(lr) === 'file') lrClose(); bhFilesSet(false); }
+  const said = bhScopeChanged(on ? 'all' : 'shown');
+  bhNavSay([on ? 'Showing all recordings.' : 'Showing the present recording.'].concat(said).join(' '), 10000);
+}
+// the sign's button: an earlier recording - LIVE (the present one); Show all - the present recording only
+function bhScopeBack() { if (bhScp.rec) bhGoLive(); else if (bhUi.sc === 'all') bhScopeAllSet(false); }
+// The sign over the graph while the window shows something else than the present recording: which (its name, its span)
+// and the way back (LIVE / the present recording only); the dialog's Show all pressed or not
+function bhScopeRender() {
+  const el = $id('bh-scp'), t = $id('bh-scp-t'), btn = $id('bh-scp-b'), all = $id('brc-all');
+  const has = brcHas(), on = has && bhUi.sc === 'all', R = has ? bhScp.rec : null;
+  if (all) {
+    if (all.hidden !== !has) all.hidden = !has;
+    if (all.getAttribute('aria-pressed') !== String(on)) all.setAttribute('aria-pressed', String(on));
+    all.classList.toggle('on', on);
+    const tt = on ? 'Show the present recording only.' : 'Show every recording on one timeline.';
+    if (tipText(all) !== tt) all.title = tt;
+  }
+  if (!el) return;
+  const show = !!(R || on) && bhModeNow() === 'live' && !bhRpView();
+  if (el.hidden !== !show) { el.hidden = !show; bhSizeDirty(); bhDrawSoon(); }
+  if (!show) return;
+  el.classList.toggle('all', !R);
+  const sp = R ? brcSpanText(Object.assign({}, R, {present: false})) : '';
+  const tx = R ? `Showing: ${R.name ? R.name + ' · ' : ''}${sp}` : 'Showing: all recordings';
+  if (t.textContent !== tx) t.textContent = tx;
+  const tip = R ? 'Only this recording is shown.' : 'All recordings are shown.';
+  if (tipText(el) !== tip) el.title = tip;
+  const bt = R ? 'LIVE' : 'Present only', bl = R ? 'Back to the present recording.' : 'Show the present recording only.';
+  if (btn.textContent !== bt) { btn.textContent = bt; btn.setAttribute('aria-label', bl); btn.title = bl; }
+}
+// What is drawn outside the span shown: nothing - the plot, the lanes and their waveforms, the sub-lanes cleared there
+// (plain, not hatched: "before this recording"); its start (an earlier recording's end too) marked across them and named
+// once. In the real frame; g, A (Hide silence's axis or null), t1, span: the draw's. bhScp.drawn: what was drawn (tests)
+function bhScopeMask(c, g, A, t1, span) {
+  bhScp.drawn = null;
+  const [a, b] = bhScope();
+  if (a === -Infinity && b === Infinity) return;
+  const R = g.R, X = t => R.x1 - (A ? A.y(t) : g.y0 + (t1 - t) / span * (g.y1 - g.y0));   // (bhRealOf)
+  const xa = a > -Infinity ? X(a) : -Infinity, xb = b < Infinity ? X(b) : Infinity, bot = R.ry;
+  bhRealT(c);
+  if (xa > R.x0) c.clearRect(R.x0, 0, Math.min(xa, g.w) - R.x0, bot);
+  if (xb < R.x1) { const x = Math.max(R.x0, xb); c.clearRect(x, 0, g.w - x, bot); }
+  const D = {xa, xb, lab: []};
+  c.save();
+  c.strokeStyle = '#7ab8f7'; c.lineWidth = 1; c.setLineDash([4, 3]);   // (--ac-t)
+  c.font = '10px sans-serif'; c.textBaseline = 'top';
+  const mark = (x, txt, before) => {
+    if (!(x >= R.x0 - 0.5 && x <= R.x1 + 0.5)) return;
+    const X0 = Math.round(Math.max(R.x0, Math.min(R.x1, x))) + 0.5;
+    c.beginPath(); c.moveTo(X0, R.y0); c.lineTo(X0, bot); c.stroke();
+    const tw = c.measureText(txt).width;
+    // (in the empty part when it fits, else on the recording's side with a backing)
+    const inEmpty = before ? X0 - R.x0 >= tw + 8 : R.x1 - X0 >= tw + 8;
+    const tx = inEmpty ? (before ? X0 - 4 - tw : X0 + 4) : (before ? Math.min(X0 + 4, R.x1 - tw - 2) : Math.max(R.x0 + 2, X0 - 4 - tw));
+    if (!inEmpty) { c.fillStyle = 'rgba(11,15,20,0.8)'; c.fillRect(tx - 2, R.y0 + 2, tw + 4, 13); }
+    c.fillStyle = '#a3cffd';   // (--ac-t2)
+    c.textAlign = 'left';
+    c.fillText(txt, tx, R.y0 + 4);
+    D.lab.push({x: X0, txt, tx, tw});
+  };
+  mark(xa, 'Recording began ' + bhScopeT(a), true);
+  if (b < Infinity) mark(xb, 'Recording ended ' + bhScopeT(b), false);
+  c.restore();
+  bhScp.drawn = D;
+  bhPlotT(c, g);
+}
 // (the day's words kept per local day: toLocaleDateString costs ~80 us - the IDs list writes four a row)
 const bhDayWords = new Map();
 function bhTime(t, withS, withDay) {
@@ -45635,6 +45929,7 @@ function bhOnStatus(m) {
   if (Number.isFinite(m.now)) bhClkBound(m.now, m.now + 1.25);
   baOnStatus(m);   // (the audio's final, a deletion - 🔊 BEARING AUDIO)
   drRender();   // (the DoA Recording box)
+  bhScopeOnStatus();   // (the recording the Bearings window shows: a new one - bhScope)
   if (typeof rdfGateLine === 'function') rdfGateLine();   // (the DF panel's data-point line)
   bhTkWaitMark();
   bhTkAsk();
@@ -45659,6 +45954,7 @@ function bhOnStatus(m) {
 // this connection's status: nothing about the IDs is asked before it - bhIdCapKnown; the pick is checked again then,
 // and let go only when the check says it is gone)
 function bhReconnect() {
+  bhScp.lc = null;   // (the present recording: this connection's status says - bhScope)
   bhStatusNew = false;   // (perhaps another receiver: what it can do is not known until its status)
   bhClkHave = false;   // (its clock: its own bounds - bhClkBound; the offset kept until its first)
   bhLiveSub = null;
@@ -45886,6 +46182,12 @@ function bhSelAddMs(a, b) {
   if (bhRpView()) { bhSelPut(lrSelAdd(lrSelStored(), a, b, lrSelRows(), lr.idx.length)); return; }
   if (bhModeNow() !== 'live') return;
   if (Math.abs(b - a) < 1000) { const m = (a + b) / 2; a = m - 500; b = m + 500; }   // (a press: the second around it - the store's row)
+  // (the recording shown - bhScope: a range within it; one wholly outside it is not made)
+  if (bhScopeKey()) {
+    const [sa, sb] = bhScope(), lo = Math.min(a, b), hi = Math.max(a, b);
+    a = Math.max(lo, sa * 1000); b = Math.min(hi, sb * 1000);
+    if (!(b > a)) return;
+  }
   bhSelLive = lrSelAdd(bhSelLive, a, b, null, 0);
   bhSelRender();
   bhDrawSoon();
@@ -46074,6 +46376,8 @@ function bhSetSpan(s) {
 function bhGoLive() {
   // (a file - or its lists - in the window: Back to live closes it; the recording's clock LIVE)
   if (bhRpView() || bhModeNow() === 'file') { if (lr && lrModeOf(lr) === 'file') lrClose(); bhFilesSet(false); }
+  // (an earlier recording shown - Recordings -> Show: LIVE is the present recording again - bhScope)
+  if (bhScp.rec) { bhScp.rec = null; const w = bhScopeChanged('cur'); bhNavSay(['Showing the present recording.'].concat(w).join(' ')); }
   bhClockSet({live: true});
   bhViewSet('live');
   bhSave(); bhRenderSide(); bhQuery(0); bhDraw();
@@ -46089,14 +46393,18 @@ function bhGoLive() {
 // second of an earlier frequency or of an ID not heard now (bhClkEnd: paused there, "End of this recording").
 const BH_PLAY_MS = 100;   // the play tick
 let bhPlayT = null, bhPlayAt = 0, bhClkMsg = '';
-function bhClkEnd() { const B = bhNavBounds(); return B && !B.now ? B.last + 1 : null; }
+function bhClkEnd() {
+  const B = bhNavBounds(), e = B && !B.now ? B.last + 1 : null, b = bhScope()[1];   // (an earlier recording shown: its end)
+  return b < Infinity ? (e === null ? b : Math.min(e, b)) : e;
+}
 function bhClockSet(o) {
   const was = {live: bhClk.live, t: bhClk.t, play: bhClk.play, speed: bhClk.speed};
   let msg = null;
   if (o.live) { bhClk.live = true; bhClk.play = false; bhClk.t = 0; msg = ''; }
   else if (typeof o.t === 'number' && Number.isFinite(o.t)) {
-    const now = bhNow(), E = bhClkEnd();
+    const now = bhNow(), E = bhClkEnd(), sa = bhScope()[0];
     let t = o.t;
+    if (t < sa) t = sa;   // (never before the recording shown - bhScope)
     if (E !== null && t >= E) { t = E - 1; if (o.play !== false && (o.play || bhClk.play)) msg = 'End of this recording'; o = Object.assign({}, o, {play: false}); }
     if (E === null && t >= now - 0.5) {   // (the present: LIVE)
       bhClk.live = true; bhClk.play = false; bhClk.t = 0; msg = '';
@@ -46372,7 +46680,8 @@ function bhNavCan() { return bhModeNow() === 'live' && !bhRpView() && opMode ===
 // the graph's subject's recorded time {first, last, now (recorded now: its end is the present), name} - a VFO's / an
 // earlier frequency's from the status / the list, a picked ID's from its directory entry (first / last heard; the
 // frequency's first while its own is not known). null: not known
-function bhNavBounds() {
+function bhNavBounds() { return bhScopeBounds(bhNavBounds0()); }   // (within the recording shown - bhScope)
+function bhNavBounds0() {
   const v = bhVfo(), s = bhSubjStatus(v);
   if (bhIdPickOn()) {
     const P = bhUi.id, nm = bhIdName({id: P.tid, label: P.label, plugin: P.pl, packet: P.pk});
@@ -46443,6 +46752,15 @@ function bhGoDo() {
   const B = bhNavBounds(), span = bhRange()[2], now = bhNow();
   const old = bhStatus && +bhStatus.oldest > 0 ? +bhStatus.oldest : null;
   let end = t + span / 2, say = '', to = t;
+  // (outside the recording shown - bhScope: said, with where it is - the playhead to its edge)
+  const [sa, sb] = bhScope();
+  if (t < sa || (sb < Infinity && t >= sb)) {
+    const bef = t < sa, e = bef ? sa : sb - 1;
+    bhNavSay(`${bef ? 'Before this recording (began' : 'After this recording (ended'} ${bhScopeT(bef ? sa : sb)}).`, 12000);
+    bhNavEnd(Math.min(e + span / 2, now));
+    bhClockSet({t: e});
+    return;
+  }
   if (t >= now) { bhGoLive(); bhNavSay(t > now + 1 ? 'That is in the future: LIVE' : ''); return; }
   if (old !== null && t < old) { end = old + span; to = old; say = 'The receiver\'s recording starts ' + bhTime(old, false, true); }
   else if (B && t < B.first) say = (B.id ? `${B.name}: first heard ` : `${bhLnSayName()}: nothing recorded then - its recording starts `) + bhTime(B.first, false, true);
@@ -46490,7 +46808,8 @@ function bhActTrack(gs) {
   return s && +s.track > 0 ? +s.track : null;
 }
 // the overview's / a jump's key: the subject AND the track (a VFO's number alone outlives a retune)
-function bhActKey(gs) { const t = bhActTrack(gs); return t === null ? null : String(gs) + '@' + t; }
+// (and the recording shown - bhScope: its overview is of its span)
+function bhActKey(gs) { const t = bhActTrack(gs); return t === null ? null : String(gs) + '@' + t + bhScopeKey(); }
 function bhActDrop() { bhAct.ans.clear(); bhAct.asked.clear(); bhAct.fly = null; bhAct.imgKey = ''; bhAct.img = null; bhDrawSoon(); }
 // What the store held moved under the overviews: the archives (arch.ver), or the earlier frequencies' list lost an
 // entry or one's first second / frequency (a delete, the rotation). NOT tracks_ver itself: it also moves when a VFO
@@ -46566,6 +46885,8 @@ function bhNavGo(dir) {
   if (dir > 0 && bhClk.live) { bhNav.resume = null; bhNavSay('Nothing later: LIVE is now'); return; }
   if (key === null) return;
   const live = bhClk.live, p = Math.floor(live ? bhNow() : bhClk.t), gap = Math.max(10, Math.round(bhGrid().bin)), L = bhNav.last, Q = bhNav.resume;
+  // (the recording shown - bhScope: at its start nothing earlier, at its end nothing later - said, nothing asked)
+  { const [sa, sb] = bhScope(), w = bhScopeNavOut(dir, sa, sb, p, p + 1); if (w) { bhNav.resume = null; bhNavSay(w); return; } }
   bhNav.resume = null;
   // (from where a walk stopped: the same button, subject and playhead; else the playhead on the stretch found last:
   // from its far edge in the press's direction; else from the playhead, checked)
@@ -46627,6 +46948,8 @@ function bhNavOnNext(m) {
   }
   if (!m.found) {
     if (m.cut && onTo) {
+      // (the walk past the recording shown's edge - bhScope: nothing in it that way)
+      { const [sa, sb] = bhScope(), w = bhScopeNavOut(f.dir, sa, sb, to, to + 1); if (w) { bhNavSay(w); return; } }
       // (the walk: asked again from "to" by itself while within its limit, else said - the same button goes on)
       if (f.walk.n < BH_WALK_N && performance.now() - f.walk.at < BH_WALK_MS) {
         bhNavSay('Searching… ' + bhNavFar(f, to));
@@ -46647,6 +46970,8 @@ function bhNavOnNext(m) {
   }
   const a = +m.t0, b = +m.t1;
   if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return;
+  // (a run wholly outside the recording shown - bhScope: nothing that way in it; one across its edge: from the edge)
+  { const [sa, sb] = bhScope(), w = bhScopeNavOut(f.dir, sa, sb, a, b + 1); if (w) { bhNavSay(w); return; } }
   // (the run found, its edges to go on from: "to" when the receiver read only so far)
   const R = {t0: a, t1: b, lo: f.dir < 0 && onTo ? to : a, hi: f.dir > 0 && onTo ? to : b, cut: !!m.cut, ok: m.ok, cut_cap: m.cut_cap};
   // (from the playhead, not from the stretch found last: a stretch within gap of the playhead may be the one it is in)
@@ -46659,7 +46984,8 @@ function bhNavOnNext(m) {
 // a stretch found: the playhead to its start (PAST, playing on if it played); the view moved only when the stretch is
 // not in it (the zoom kept: centred; a stretch longer than the view - its end nearest where the press came from)
 function bhNavLand(f, R) {
-  const a = R.t0, b = R.t1 + 1, [v0, v1, span] = bhRange();
+  const [sa, sb] = bhScope();   // (the recording shown: the run within it)
+  const a = Math.max(R.t0, Math.ceil(sa)), b = Math.min(R.t1 + 1, sb), [v0, v1, span] = bhRange();
   if (!(a >= v0 && b <= v1)) {
     const end = b - a <= span * 0.9 ? (a + b) / 2 + span / 2 : f.dir < 0 ? b + span * 0.05 : a + span * 0.95;
     bhNavEnd(Math.min(end, bhNow()));
@@ -46673,6 +46999,12 @@ function bhNavLand(f, R) {
   const far = f.dir < 0 ? R.lo : R.hi;
   bhNavSay([R.cut ? 'A long stretch: searched as far as ' + bhTime(far, false, true) + ' (the receiver\'s read limit)' : '', R.cut_cap === true ? 'Searched on the 64 frequencies heard most recently' : '',
     R.ok === false ? 'Next to it the recording is not known: it may have been heard there too' : ''].filter(Boolean).join('; '));
+}
+// a press / a run [a, b) in direction dir outside the recording shown [sa, sb): what to say, else ''
+function bhScopeNavOut(dir, sa, sb, a, b) {
+  if (dir < 0 && sa > -Infinity && b <= sa) return 'Start of this recording.';
+  if (dir > 0 && sb < Infinity && a >= sb - 1) return 'End of this recording.';
+  return '';
 }
 // the overview's question: when the graph's subject or its track changes (at once), then at most once a
 // BH_ACT_EVERY for it whatever the answer was; the rest is drawn from the answer kept
@@ -46692,10 +47024,14 @@ function bhActSync() {
   // (one out still waiting for another subject: the receiver may replace it by this one - same kind, same slot - and
   // never answer it: asked again at once when that subject is shown again)
   if (f) bhAct.asked.delete(f.key);
-  bhAct.fly = {req: ++bhAct.req, at: now, gs, key, track: bhActTrack(gs), vfo: typeof gs === 'number' ? gs : -1};
+  // (the recording shown - bhScope: its span, from its start to its end or the present; the open span: 0:0, the
+  // subject's whole recording)
+  const [sa, sb] = bhScope(), sc = Number.isFinite(sa) ? Math.floor(sa) : 0;
+  const se = sc ? Math.max(sc + 1, sb < Infinity ? Math.ceil(sb) : Math.ceil(bhNow()) + 1) : 0;
+  bhAct.fly = {req: ++bhAct.req, at: now, gs, key, track: bhActTrack(gs), vfo: typeof gs === 'number' ? gs : -1, sc: !!sc};
   bhAct.asked.set(key, now);
   bhAct.sent++;
-  send(`BRG_HIST_ACT:${bhAct.req}:${gs}:0:0:${rows}`);
+  send(`BRG_HIST_ACT:${bhAct.req}:${gs}:${sc}:${se}:${rows}`);
 }
 setInterval(() => { if (bhReady && bhShown()) bhActSync(); }, 1000);
 // an overview unanswered for BH_Q_LOST: given up (nothing stays busy) - shown as not known unless an earlier answer is
@@ -46728,7 +47064,7 @@ function bhActOnBinary(v, buf) {
   const cnt = new Uint16Array(rows);
   for (let r = 0; r < rows; r++) cnt[r] = v.getUint16(64 + 2 * r, true);
   const A = {key: f.key, gs: f.gs, at: performance.now(), t0: v.getFloat64(24, true), t1: v.getFloat64(32, true), rows, flags: v.getUint32(44, true),
-             c0: v.getFloat64(48, true), c1: v.getFloat64(56, true), cnt};
+             c0: v.getFloat64(48, true), c1: v.getFloat64(56, true), cnt, sc: !!f.sc};
   // (nothing recorded of it - t0 = t1 = 0: an unknown track or ID, a VFO that does not exist; said as such)
   if (A.t0 === 0 && A.t1 === 0) { A.empty = true; A.ck = 'empty'; }
   else if (!(A.t1 > A.t0)) { bhActUnknown(f, 'the receiver\'s answer was unusable'); bhActSync(); return; }
@@ -46755,7 +47091,9 @@ function bhOvGeom() {
 // its end labels: the first recorded day, "now" (or its last day)
 function bhOvLabels(A) {
   if (A.lab && A.lab[4] === bhClockOff) return A.lab;
-  const now = bhNavRecNow() && bhNow() - A.t1 < 120, l = bhTime(A.t0, false, true).replace(/ \d\d:\d\d$/, ''), r = now ? 'now' : bhTime(A.t1, false, true).replace(/ \d\d:\d\d$/, '');
+  // (a recording's overview - bhScope: its start's time, with the day when not today's; its end's likewise)
+  const day = t => A.sc ? bhTime(t, false, !bhSameDay(t, bhNow())) : bhTime(t, false, true).replace(/ \d\d:\d\d$/, '');
+  const now = bhNavRecNow() && bhScope()[1] === Infinity && bhNow() - A.t1 < 120, l = day(A.t0), r = now ? 'now' : day(A.t1);
   if (!bhTextCv) bhTextCv = document.createElement('canvas').getContext('2d');
   bhTextCv.font = '10px sans-serif';
   A.lab = [l, r, bhTextCv.measureText(l).width, bhTextCv.measureText(r).width, bhClockOff];
@@ -47432,11 +47770,13 @@ function bhSilAns() {
 }
 function bhAxOf(g, t1, span) {
   if (!bhUi.sil || !bhSilAns() || !bhSilOn()) { bhSil.empty = false; return null; }
-  const mh = g.y1 - g.y0, C = bhSil.axC, lv = bhSilLiveSig();
-  if (C && C.t1 === t1 && C.span === span && C.mh === mh && C.y0 === g.y0 && C.v === bhSil.ver && C.lv === lv && C.j === bhUi.silg) return C.ax;
-  const T0 = performance.now(), lay = bhSilLay(t1 - span, t1, mh);
-  const ax = lay && !lay.empty ? bhAxMake(lay, g.y0, t1 - span, t1) : null;
-  bhSil.axC = {t1, span, mh, y0: g.y0, v: bhSil.ver, lv, j: bhUi.silg, ax};
+  const mh = g.y1 - g.y0, C = bhSil.axC, lv = bhSilLiveSig(), sk = bhScopeKey();
+  if (C && C.t1 === t1 && C.span === span && C.mh === mh && C.y0 === g.y0 && C.v === bhSil.ver && C.lv === lv && C.j === bhUi.silg && C.sk === sk) return C.ax;
+  // (the recording shown - bhScope: only its part of the view is laid out - before its start / after its end nothing)
+  const [la, lb] = sk ? bhScopeClip(t1 - span, t1) : [t1 - span, t1];
+  const T0 = performance.now(), lay = lb > la ? bhSilLay(la, lb, mh, la > t1 - span || lb < t1) : null;
+  const ax = lay && !lay.empty ? bhAxMake(lay, g.y0, la, lb) : null;
+  bhSil.axC = {t1, span, mh, y0: g.y0, v: bhSil.ver, lv, j: bhUi.silg, ax, sk};
   bhSil.lay = lay; bhSil.empty = !!(lay && lay.empty);
   bhSil.layMs = performance.now() - T0; bhSil.lays++;
   return ax;
@@ -47473,7 +47813,7 @@ function bhAxMake(lay, y0, t0, t1) {
   return {seg: true, P, kt, ky, n, t0, t1, W: lay.W, y0, lay, idx, y, t: tOf, sPx, brk};
 }
 // The layout of [t0, t1] over W px (null: the uniform one - nothing hidden; {empty: true}: nothing heard in the view)
-function bhSilLay(t0, t1, W) {
+function bhSilLay(t0, t1, W, cut) {   // (cut: the view cut at the recording's edges - laid out even with nothing hidden)
   const S = bhSil.ans, J = bhUi.silg;
   if (!S || !(t1 > t0) || !(W > 24)) return null;
   const live = bhLive(), now = bhNow();
@@ -47569,7 +47909,7 @@ function bhSilLay(t0, t1, W) {
   for (const p of P) { p.w = wide(p.k) ? wOf(p, k) : BW; tot += p.w; }
   for (const p of P) p.w *= W / tot;
   // nothing hidden and one scale: the uniform axis (a view with one long heard stretch looks as without the button)
-  if (!nb) {
+  if (!nb && !cut) {
     const u = W / (t1 - t0);
     if (P.every(p => Math.abs(p.w - u * (p.b - p.a)) < 1e-6)) return null;
   }
@@ -48803,8 +49143,11 @@ function bhDrawHist() {
     const P = bhIdPickOn() ? bhUi.id : null, pn = P ? bhIdPickName() : '';
     const idw = P && bhIdIsH(gs) ? `${escapeHtml(pn)} on ` : '';
     const xc = typeof gs === 'string' && gs[0] === 'X';
+    // (the recording shown - bhScope: the caption's span is its part of the view)
+    let [c0, c1] = bhScopeClip(t0, t1);
+    if (!(c1 > c0)) { c0 = t0; c1 = t1; }
     const over = P && !bhIdIsH(gs) ? ` <span class="w" title="The receiver gives an ID's own history for spans up to ${bhSpanName(bhIdSpanMax())}: zoom in for ${escapeHtml(pn)}'s">${escapeHtml(pn)}: zoom in</span>` : '';
-    bhCap(`<span class="t">History · ${idw}${xc ? 'every frequency' : escapeHtml(bhSubjName(vfo))} ${H ? '· ' + bhHistWords(H) : ''} · ${bhTime(t0, span < 3600, span >= 86400)} – ${bhLive() ? 'now' : bhTime(t1, span < 3600, span >= 86400)}` +
+    bhCap(`<span class="t">History · ${idw}${xc ? 'every frequency' : escapeHtml(bhSubjName(vfo))} ${H ? '· ' + bhHistWords(H) : ''} · ${bhTime(c0, span < 3600, span >= 86400)} – ${bhLive() && c1 >= t1 ? 'now' : bhTime(c1, span < 3600, span >= 86400)}` +
           (H && H.src_s === 60 ? ' · per minute' : '') + '</span>' +
           (bhIsTk(vfo) ? ' <span class="w" title="No VFO is on this frequency: nothing is recorded for it now. Tune a VFO to it to record it again (its history continues)">not recorded now</span>' : '') + over,
           false, bhIdIsH(gs) ? BH_CAP_TIP_ID : null);
@@ -48958,6 +49301,8 @@ function bhDrawHist() {
   bhSilBrk = [];
   if (A) { bhRealT(c); bhSilBreaksDraw(c, g, A); bhPlotT(c, g); }
   if (bhSil.empty && !A && bhSilOn()) { bhRealT(c); bhSilEmptyDraw(c, g); bhPlotT(c, g); }
+  // (the recording shown - bhScope: nothing drawn before its start / after its end, its start marked and named)
+  if (!rp) bhScopeMask(c, g, A, t1, span); else bhScp.drawn = null;
   // the pointer (at once, before the receiver's answer), the pinned moment, the moment shown - across the plot and
   // the lane row
   const yOf = A ? ms => A.y(ms / 1000) : ms => g.y0 + (t1 - ms / 1000) / span * mh, inM = y => y >= g.y0 && y <= g.y1;
@@ -49670,9 +50015,11 @@ function bhRenderSide() {
     // (the recording's on / off is in the window's top line; the size limit, the row interval in its Recording popover - here too)
     const lines = [];
     if (!bhStatus.on) lines.push('<span class="w" title="Nothing is kept now: switch it on at the top of this window">Recording is off</span>');
-    if (vs && bhIsTk(v)) lines.push(`${(+vs.mhz).toFixed(4)} MHz: ${bhTime(vs.first, false, true)} – ${bhTime(vs.last, false, !bhSameDay(vs.first, vs.last))} · <span class="w" title="No VFO is on it: nothing is recorded for it now">not recorded now</span>`);
-    else if (vs) lines.push(`D${v} ${(+vs.mhz).toFixed(4)} MHz since ${bhTime(vs.first, false, true)}`);
-    else if (bhStatus.oldest) lines.push(`Recorded since ${bhTime(bhStatus.oldest, false, true)}`);
+    // (the recording shown - bhScope: its part - from its start, to its end)
+    const [sa, sb] = bhScope(), sf = x => Math.max(+x, sa), sl = x => Math.min(+x, sb);
+    if (vs && bhIsTk(v)) lines.push(`${(+vs.mhz).toFixed(4)} MHz: ${bhTime(sf(vs.first), false, true)} – ${bhTime(sl(vs.last), false, !bhSameDay(sf(vs.first), sl(vs.last)))} · <span class="w" title="No VFO is on it: nothing is recorded for it now">not recorded now</span>`);
+    else if (vs) lines.push(`D${v} ${(+vs.mhz).toFixed(4)} MHz since ${bhTime(sf(vs.first), false, true)}`);
+    else if (bhStatus.oldest) lines.push(`Recorded since ${bhTime(sf(bhStatus.oldest), false, true)}`);
     if (bhStatus.sandbox) lines.push('<span class="w" title="A debug playback or a recording plays: its bearings are shown live but nothing is stored">Playback: not stored</span>');
     if (bhStatus.err) lines.push(`<span class="w">${digEsc(bhStatus.err)}</span>`);
     const drop = bhStatus.ids && +bhStatus.ids.dropped > 0 ? +bhStatus.ids.dropped : 0;
@@ -49747,8 +50094,12 @@ function bhPos(e, rect) {
   const sub = (zone === 'act' || zone === 'lname') && !V.rp ? bhLnSubAt(g, Y) : null;   // (a sub-lane: bhIdSubPress)
   // (Hide silence: the time through the axis; brk: the break under the pointer - its hover and press)
   const A = V.rp ? null : bhAxOf(g, t1, span), yc = Math.min(Math.max(y, g.y0), g.y1);
-  return {x, y, X, Y, zone, lane, sub, g, r, rp: V.rp, t: A ? A.t(yc) : t1 - (yc - g.y0) / (g.y1 - g.y0) * span,
-          b: Math.min(359.99, Math.max(0, (x - g.x0) / (g.x1 - g.x0) * 360)), brk: A && zone && zone !== 'marg' && zone !== 'lname' ? bhSilBrkAt(X, 'b') : null};
+  const p = {x, y, X, Y, zone, lane, sub, g, r, rp: V.rp, t: A ? A.t(yc) : t1 - (yc - g.y0) / (g.y1 - g.y0) * span,
+             b: Math.min(359.99, Math.max(0, (x - g.x0) / (g.x1 - g.x0) * 360)), brk: A && zone && zone !== 'marg' && zone !== 'lname' ? bhSilBrkAt(X, 'b') : null};
+  // (the recording shown - bhScope: outside it the time is its edge and no moment is pointed at - out; a press there
+  // puts the playhead at its edge)
+  if (!V.rp) { const [sa, sb] = bhScope(); if (p.t < sa) { p.t = sa; p.out = true; } else if (p.t > sb - 1) { p.t = Math.max(sa, sb - 1); p.out = true; } }
+  return p;
 }
 function bhInside(cv, e) { const r = cv.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom; }
 // the question for the moment under p: the stored seconds of the histogram's
@@ -49762,7 +50113,7 @@ function bhInside(cv, e) { const r = cv.getBoundingClientRect(); return e.client
 // hour around the moment found - bhPinTo)
 function bhAtOf(p, withIds) {
   const v = bhVfo();
-  if (v === null || !bhStatus || bhPending() || (p.zone !== 'm' && p.zone !== 'act')) return null;   // (no status: a receiver without the history)
+  if (v === null || !bhStatus || bhPending() || (p.zone !== 'm' && p.zone !== 'act') || p.out) return null;   // (no status: a receiver without the history; out: outside the recording shown - bhPos)
   const gs = bhGSubj(), idh = bhIdIsH(gs) ? gs : null;
   let ids = !!withIds && !idh && bhIdShown();
   const H0 = bhHist && bhHist.vfo === gs && bhHist.rows ? bhHist : null, H = H0 && H0.sg ? bhSegAt(H0, p.t) : H0;   // (Hide silence: the segment there)
@@ -50122,6 +50473,7 @@ function bhOnAts(m) {
 // A press on the graph or the lane row (the left button, one finger; Select off, no Ctrl / Cmd): the playhead follows
 // the pointer (PAST; playing goes on from there after the release - held meanwhile)
 function bhScrubTo(p) {
+  if (p.out) p = Object.assign({}, p, {out: false});   // (outside the recording shown: its edge's moment - bhPos)
   bhClkByPtr = true;
   try { bhClockSet({t: Math.min(p.t, bhNow() - 1)}); } finally { bhClkByPtr = false; }
   if (!bhClk.live) bhHistPin(p);
@@ -50500,7 +50852,7 @@ function bhRangeHeat(view) {
   if (!subj || !bhStatus || bhStatus.interval_ms === undefined) { bhReplay(null); return; }   // (it says why there is nothing)
   const E = view ? null : bhRangeEnds();
   if (!view && !E) return;
-  const [t0, t1] = view ? [bhRange()[0], Math.min(bhRange()[1], bhNow())] : E;
+  const [t0, t1] = view ? bhViewSpan() : E;   // (the view: its part in the recording shown - bhScope)
   const S = view ? [] : bhSelShown().map(q => ({t0: q.t0, t1: q.t1}));
   const sp = S.map(q => [q.t0 / 1000, q.t1 / 1000]);
   const what = view ? 'the view' : S.length === 1 ? 'a range' : S.length + ' ranges';
@@ -50588,7 +50940,7 @@ async function bhReplay(rng) {
       : bhIsTk(v) ? 'This frequency\'s history is not known (yet): pick it again.' : 'This VFO has no recorded history yet.'});
     return;
   }
-  let [t0, t1] = rng ? [rng.t0, rng.t1] : bhRange();
+  let [t0, t1] = rng ? [rng.t0, rng.t1] : bhViewSpan();   // (the view: its part in the recording shown - bhScope)
   const src = {kind: 'hist', vfo: v, track: vs.track, mhz: +vs.mhz};
   if (rng && rng.subj) { src.sel = rng.sel || []; src.label = rng.label; src.what = rng.what; src.subj = rng.subj; }   // (a range's heat map: its ranges, its words)
   t0 = Math.floor(t0); t1 = Math.max(t0 + 1, Math.ceil(t1));
@@ -51245,9 +51597,19 @@ function bhIdPump() {
 // rows - and, for a span up to span_max, at most span_max long: the rows are whole minutes and the end is rounded up
 // to a row, so "7 days" would ask 7 days and up to two rows more (the receiver: the whole recording's directory, an
 // ID's history refused) - the oldest row or two are cut instead (the graph's bottom pixels)
+// (the recording shown - bhScope: the rows from its start and to its end only - the graph's side strip, the IDs' list and
+// traces of its seconds alone; rows of the same length, the first from its start, the last cut at its end)
 function bhGrid() {
   const g = bhGeom(), [t0, t1, span] = bhRange(), cap = bhIdCap();
-  return bhBins(t0, t1, Math.max(20, Math.min(cap ? 999 : 1000, Math.round(g.y1 - g.y0))), cap && span <= bhIdSpanMax() ? bhIdSpanMax() : 0);
+  const G = bhBins(t0, t1, Math.max(20, Math.min(cap ? 999 : 1000, Math.round(g.y1 - g.y0))), cap && span <= bhIdSpanMax() ? bhIdSpanMax() : 0);
+  const [a, b] = bhScope();
+  if (!(a > G.t0) && !(b < G.t1)) return G;
+  const lo = Math.max(G.t0, Math.ceil(a));
+  let hi = Math.min(G.t1, Math.floor(b));
+  if (!(hi > lo)) return {bin: G.bin, rows: 1, t0: lo, t1: lo + Math.max(1, G.bin), sc: true};   // (nothing of it in the view)
+  let rows = Math.max(1, Math.ceil((hi - lo) / G.bin));
+  if (b >= G.t1) hi = lo + rows * G.bin;   // (open at the end: whole rows of the grid's length from the start)
+  return {bin: (hi - lo) / rows, rows, t0: lo, t1: hi, sc: true};
 }
 function bhIdCmd(what, S) {
   if (!S) return null;
@@ -51406,7 +51768,9 @@ function bhIdOnIds(m) {
       const tf = bhId.k.t.fly;
       if (!bhIdOver() && !same(bhId.tr) && !(tf && same(tf.g))) bhIdWant('t', 't');
     } else if (f.what === 'find') {
-      bhId.found = {q: f.q, total: +m.total || 0, n: ids.length, ids};
+      // (the recording shown - bhScope: only the IDs heard in it - the search covers the whole store)
+      const [sa, sb] = bhScope(), fi = sa === -Infinity && sb === Infinity ? ids : ids.filter(e => !(+e.last < sa) && !(+e.first >= sb));
+      bhId.found = {q: f.q, total: Math.max(fi.length, (+m.total || 0) - (ids.length - fi.length)), n: fi.length, ids: fi};
     }
     // (a probe that found none changes nothing shown: a page without IDs does no more than one did before)
     if (f.what !== 'probe' || bhIdShown() !== was) bhRenderSide();
@@ -53709,6 +54073,7 @@ function baWaveTip(X, Y) {
   const R = G.rows.find(x => Y >= x.y - 0.5 && Y < x.y + x.h + 0.5);
   if (!R || !R.col) return '';
   const t = G.pt ? G.pt.ax.t(G.pt.y0 + G.x1 - X) : G.t1 - (G.x1 - X) / (G.x1 - G.x0) * G.span, ts = bhTime(t, true, G.span >= 86400), who = `Audio ${R.name}`;
+  if (!G.rp && !bhScopeIn(t)) return '';   // (outside the recording shown - bhScope: nothing drawn, nothing said)
   const n = R.col.length, k = G.pt ? Math.max(0, Math.min(n - 1, Math.floor((G.x1 - X) * G.pt.d))) : Math.max(0, Math.min(n - 1, Math.floor((G.tb - t * 1000) / G.msPx))), v = R.col[k];   // (G.tb: the grid's newest line)
   if (v === -3) return `${who} · ${ts} · not heard (hidden: Hide silence)`;
   if (v < 0) return `${who} · ${ts} · not known yet`;
@@ -54169,6 +54534,7 @@ function brcOnList(m) {
   if (m.ready === false) return;
   brcList = m;
   brcRender();
+  bhScopeOnList(m);   // (the Bearings window: a new present recording, the one shown still held - bhScope)
 }
 // the list (the dialog), opened from the popover's Recordings (n) or the window's "..." menu
 function brcOpen(from) {
@@ -54373,6 +54739,8 @@ function brcRename(id) {
   });
 }
 // Show: the list closes, the timeline on its span in PAST (the present one: its start to now), the playhead at its start
+// (the Bearings window shows that recording only - bhScope: its start to its end, the sign over the graph naming it,
+// LIVE the way back; the present one: the present recording from its start)
 function brcShow(id) {
   const r = brcFind(id);
   if (!r) return;
@@ -54381,12 +54749,13 @@ function brcShow(id) {
   brcClose(true);
   bhPopClose(false);
   if (bhRpView() || bhModeNow() === 'file') { if (lr && lrModeOf(lr) === 'file') lrClose(); bhFilesSet(false); }
+  const said = bhScopeShow(r);
   const span = Math.max(BH_MIN_SPAN, (b - a) * 1.02 + 2);
   bhViewSet(Math.min(now, b + (span - (b - a)) / 2), span);
   bhSave(); bhRenderSide(); bhQuery(0); bhDraw();
   bhClockSet({t: Math.ceil(a), play: false});
   bhNavMarkSet(a, b);
-  bhNavSay(brcName(r) + ': ' + brcSpanText(r));
+  bhNavSay([brcName(r) + ': ' + brcSpanText(r)].concat(said).join(' '));
 }
 function brcSave(id) { if (brcFind(id)) send('BRG_REC_SAVE:' + id); }
 function brcDelete(id) {
@@ -54498,7 +54867,7 @@ function baDlSay(tr, why) {
 // fetched), of the VFO chosen there (All VFOs: the graph's VFO), as one Ogg Opus file
 async function baDownload() {
   if (!baHas()) return;
-  const [t0, t1] = bhRange();
+  const [t0, t1] = bhViewSpan();   // (the graph's span in the recording the window shows - bhScope)
   if (bhRpView()) {
     uiAlert({title: 'Download audio', icon: 'download', text: 'The Bearings graph shows a DoA log file, not the recording: Back to live (or Close in the file\'s line) to download the audio of the span the graph shows.'});
     return;
