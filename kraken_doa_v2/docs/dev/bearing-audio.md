@@ -1840,8 +1840,12 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
   clamped value once its status echoes it) and Delete (`BRG_AUD_DELETE`,
   after a `uiConfirm`); Audio quality (`#dr-aud-kbps`, `baQualRender`,
   since 2026-12-18: a select of 8 / 12 / 16 / 24 / 32 / 64 kbit/s, each with
-  its use and measured MB an hour; it shows the receiver's value, never
-  ahead of it; a value set elsewhere is its own entry, "custom"; hidden on a
+  its use and measured MB an hour; a setting just chosen stays shown while
+  the command is on its way - the status has the last word: once it says it,
+  or after 3 s without it, the select shows the receiver's value (the status
+  goes out at most once a second: snapping back until then showed the old
+  setting for up to a second and lost quick arrow-key steps); a value set
+  elsewhere is its own entry, "custom"; hidden on a
   receiver without `kbps`); the oldest / newest kept, chunks dropped and a
   fault (`err`, escaped) as notes. The switch is also in the popover's
   top line, beside the recording's own, where it fits whole (principle 9;

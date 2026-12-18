@@ -54837,12 +54837,21 @@ function baQualRender(A) {
     }
     sel.dataset.k = key;
   }
-  if (sel.value !== String(k)) sel.value = String(k);
+  // (a setting just chosen stays shown while it is on its way - the status still has the last word: once it
+  // says it, or after 3 s without it, the select shows the receiver's value again)
+  const w = sel._want;
+  if (w && (w.v === k || performance.now() - w.at > 3000)) sel._want = null;
+  const show = String(sel._want ? sel._want.v : k);
+  if (sel.value !== show) sel.value = show;
 }
 function baSetKbps(sel) {
   const A = baHas() ? bhStatus.audio : null, v = +sel.value;
-  if (A && Number.isInteger(A.kbps) && Number.isInteger(v) && v !== A.kbps) send('BRG_AUD_KBPS:' + v);
-  if (A && Number.isInteger(A.kbps)) sel.value = String(A.kbps);   // (the status says when it is: never ahead of the receiver)
+  if (!A || !Number.isInteger(A.kbps) || !Number.isInteger(v)) return;
+  const cur = sel._want ? sel._want.v : A.kbps;   // (what the receiver holds, or is about to)
+  if (v === cur) return;
+  send('BRG_AUD_KBPS:' + v);
+  const w = sel._want = {v, at: performance.now()};
+  setTimeout(() => { if (sel._want === w) baQualRender(baHas() ? bhStatus.audio : null); }, 3100);
 }
 async function baDelete() {
   const A = baHas() ? bhStatus.audio : null;
