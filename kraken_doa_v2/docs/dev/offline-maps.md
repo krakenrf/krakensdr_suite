@@ -1395,6 +1395,32 @@ or CC-BY-NC design.
   without that (the page crashed or froze, or the browser ended while it
   drew), that load does not draw the stored vector set - it shows and
   stores the layer of before and says so. A layer picked is always drawn.
+- Used without being picked (the user's outcome, 2026-12-18: "If an
+  offline map is available for the region we're viewing, it should
+  automatically use that offline map"; it holds with default settings). The
+  layer chosen in Layers stays the user's choice and is never changed by
+  this; what is drawn can be a saved map:
+  - the chosen layer is an online street map (layer key `street` or `dark`,
+    not the Custom source) and a usable Shortbread vector set holds every
+    tile of the view: that set is drawn and the source is not asked for
+    this view. Zoomed in past the area's own detail this holds only when
+    that detail is 14 (the schema's full detail). Layers -> Base map ->
+    "Use saved maps" (per browser, on by default) turns this rule off.
+  - the chosen online layer's source does not answer - any layer, imagery
+    and Custom too: the saved map that holds most of the view is drawn in
+    place of the grid (the layer's own saved areas first, then vector sets,
+    then raster file sets), and the source is asked one tile at a slow,
+    doubling pace until it answers. The switch does not turn this off.
+  - imagery, topo and Custom layers are not replaced while their source
+    answers: they are a different kind of map.
+  A view partly outside the saved area gets the online map while the source
+  answers; the change at the area's edge is one switch. The badge says
+  "Offline map" with the reason; the credit is the drawn map's; Save this
+  view keeps acting on the chosen layer. A view last drawn this way asks
+  the source nothing at the next page load (a per-browser mark, the list
+  wait). A set the crash guard tripped on is not used this way in that
+  browser until the user picks it once and it survives, or its content
+  changes. The page side: section 11.
 - Credit: `© OpenStreetMap contributors` linking to
   `https://www.openstreetmap.org/copyright`, with the data date; offline
   the link can't open, so its tip names the licence (ODbL) and the address.
