@@ -135,6 +135,7 @@ bearing_audio*.sqlite-shm
 bearing_recordings*.json
 bearing_recordings.json.tmp
 bearing_recordings.json.bad
+bearing_recordings.reserve
 # its archives (bearing_archive.cpp: the oldest data, compressed, one file per day)
 bearing_archive/
 # this receiver's own noise floors per tuner and gain (noise_floor.cpp)
