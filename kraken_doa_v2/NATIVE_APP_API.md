@@ -495,12 +495,14 @@ went under at each moment.
 |---|---|
 | `BRG_AUD:<0\|1>` | Record audio with the bearing history (default 0, persisted). |
 | `BRG_AUD_MB:<MB>` | Size limit of the audio store, 20-100000 (default 500, persisted, clamped): past it the oldest audio is deleted, never the last 60 s. |
+| `BRG_AUD_KBPS:<kbit/s>` | Audio quality (2026-12-18): the Opus bitrate of what is recorded from now on - a whole number 6-64 (default 16, persisted; anything else refused with a reason, not clamped). Applies at once, also to a VFO whose squelch is open (from its next 20 ms packet); audio already stored keeps its bitrate - a stretch may change bitrate from one packet to the next (every Opus packet is self-describing: a decoder needs nothing). The page offers 8, 12, 16, 24, 32, 64. |
 | `BRG_AUD_DELETE` | Delete all audio recorded before the command (also what is still on its way to the store). Refused during a playback. `BRG_HIST_DELETE` also deletes the audio of the tracks it deletes. |
 | `BRG_AUD_Q:<req>:<track>:<t0_ms>:<t1_ms>` | `{"brg_aud":{req, track, t0, t1, res, final, runs:[[a_ms, b_ms], ...]}}` to this connection: where audio of the track exists in `[t0, t1)` (<= 2000 entries, stretches closer than `res` ms merged). One question per connection waits; a newer one replaces it. A malformed question gets no answer. |
 
 The `brg_hist` status gains `audio`: `{on, mb, bytes, oldest, newest (epoch
 s), rec: [VFO ids being recorded], dropped, err, final, env}`; a receiver without
-it has no bearing audio. `env`: 1 the receiver answers `BRG_AUD_ENV`, 2 also its
+it has no bearing audio. `kbps` (2026-12-18, last member): the Audio quality in force (`BRG_AUD_KBPS`) - absent: a receiver
+without the setting (16 kbit/s, fixed). `env`: 1 the receiver answers `BRG_AUD_ENV`, 2 also its
 segmented form, 3 (2026-12-16) its answers carry `avg` (the RMS level) and `pk`,
 4 (2026-12-17) it takes several lanes in one question (`M<lane>.<lane>...`).
 - `final` (epoch ms, also in every `brg_aud` answer): the store is complete

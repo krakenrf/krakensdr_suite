@@ -21,8 +21,8 @@
 // the track the bearing rows of that VFO and moment were stored under) and
 // t_ms. Size limit BRG_AUD_MB; the newest 60 s are never trimmed.
 //
-// Commands (control_handler.cpp): BRG_AUD:0|1, BRG_AUD_MB:<MB> (both
-// persisted), BRG_AUD_DELETE. Per page (websocket_server.cpp): BRG_AUD_Q.
+// Commands (control_handler.cpp): BRG_AUD:0|1, BRG_AUD_MB:<MB>,
+// BRG_AUD_KBPS:<kbit/s> (all three persisted), BRG_AUD_DELETE. Per page (websocket_server.cpp): BRG_AUD_Q.
 // Route: GET /bearing_audio?track=&t0=&t1=[&fmt=ogg] (websocket_server.cpp).
 
 #include "signal_processing/fm_demodulator.hpp"
@@ -67,6 +67,11 @@ void set_enabled(bool on);
 bool enabled();
 bool set_max_mb(double mb);                // false: outside MIN_MB .. MAX_MB (nothing changed)
 double max_mb();
+// ("Audio quality", 2026-12-18) the Opus bitrate (kbit/s) of what is recorded from now on - also a run's encoder that
+// runs now, from its next packet (on the dsp thread); what is stored stays. false: outside BRG_AUD_KBPS_MIN ..
+// BRG_AUD_KBPS_MAX (config.hpp; nothing changed)
+bool set_kbps(int kbps);
+int kbps();
 // BRG_AUD_DELETE: every chunk (false: not now - a playback runs)
 bool delete_all();
 // BRG_HIST_DELETE:<vfo|-1> (bearing_history.cpp, on its worker when it ran):

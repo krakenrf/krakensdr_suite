@@ -174,6 +174,8 @@ bool write_file_atomic(const char* path, const std::string& data) {
         // its audio (bearing_audio.sqlite): recording on (off by default), its size limit (MB)
         {"brg_aud_enabled",          "BRG_AUD:",                  VType::BOOL,   "0"},
         {"brg_aud_mb",               "BRG_AUD_MB:",               VType::NUMBER, "500"},
+        // ... and its Opus bitrate, kbit/s ("Audio quality"; BRG_AUD_KBPS in config.hpp is the default)
+        {"brg_aud_kbps",             "BRG_AUD_KBPS:",             VType::NUMBER, "16"},
         // 📻 Saved-frequency scan (sf_scanner.hpp): squelch (dB over the
         // noise floor), dwell per band, delay after a transmission, longest
         // stay on one frequency (0 = no limit) - ms. What it scans is kept

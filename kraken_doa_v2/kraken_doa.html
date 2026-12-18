@@ -4782,6 +4782,12 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                   <span class="u">MB</span>
                   <button type="button" class="btn sm" id="dr-aud-del" onclick="baDelete()" aria-label="Delete audio" title="Delete all recorded audio (the bearings stay)"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg></button></span>
                 </div>
+                <!-- ("Audio quality", 2026-12-18) the Opus bitrate of what is recorded from now on (BRG_AUD_KBPS; a receiver
+                     with audio.kbps - baQualRender) -->
+                <div class="ctrl-row" id="dr-aud-q-row" hidden>
+                  <label for="dr-aud-kbps">Audio quality</label>
+                  <select id="dr-aud-kbps" style="flex:1;min-width:0" title="Higher quality uses more disk. Applies to new audio." onchange="baSetKbps(this)"></select>
+                </div>
                 <div class="dr-note" id="dr-aud-note"></div>
               </div>
               <!-- protocol 3: the archives - what they hold, their limits (BRG_ARCH_MB / BRG_ARCH_DAYS), a rotation,
@@ -54342,6 +54348,7 @@ function baRecRender(force) {
   if (used) used.textContent = mbf(+A.bytes || 0);
   const mb = $id('dr-aud-mb');
   if (mb && (force || document.activeElement !== mb) && +mb.value !== +A.mb) mb.value = +A.mb;
+  baQualRender(A);   // ("Audio quality": the bitrate in force - a receiver without it: no control)
   const ids = Array.isArray(A.rec) ? A.rec.filter(Number.isFinite) : [];
   const day = s => s > 0 ? bhTime(s, false, true) : '';
   // (the counters: what the writes take an hour, the room left, the disk - baCount)
@@ -54363,6 +54370,35 @@ function baSetMb(inp) {
   const A = baHas() ? bhStatus.audio : null, v = Math.round(+inp.value);
   if (A && Number.isFinite(v) && v > 0) send('BRG_AUD_MB:' + v);
   if (A) inp.value = +A.mb;   // (the receiver's value until its status echoes the new one - it clamps)
+}
+// ("Audio quality", 2026-12-18; bearing-audio.md "Audio quality") the Opus bitrate of what is recorded from now on
+// (BRG_AUD_KBPS): kbit/s, what it is good for, and the measured store growth of one decimator's open squelch (MB an
+// hour: a WBFM programme on the test receiver, store pages included). A receiver without audio.kbps: no control
+const BA_KBPS = [[8, 'speech only', 4.4], [12, 'speech', 6.3], [16, 'standard', 8.4], [24, 'speech + music', 12], [32, 'music', 16], [64, 'best', 31]];
+function baQualRender(A) {
+  const row = $id('dr-aud-q-row'), sel = $id('dr-aud-kbps');
+  const k = A && Number.isInteger(A.kbps) ? A.kbps : null;
+  if (row && row.hidden !== (k === null)) row.hidden = k === null;
+  if (!sel || k === null) return;
+  // (a value in force that is not one of the list - set through the API: shown as its own entry)
+  const L = BA_KBPS.some(e => e[0] === k) ? BA_KBPS : BA_KBPS.concat([[k, 'custom', null]]).sort((a, b) => a[0] - b[0]);
+  const key = L.map(e => e[0]).join(',');
+  if (sel.dataset.k !== key) {
+    sel.textContent = '';
+    for (const [v, w, mb] of L) {
+      const o = document.createElement('option');
+      o.value = String(v);
+      o.textContent = `${v} kbit/s · ${w}` + (mb ? ` · ${mb >= 10 ? Math.round(mb) : mb} MB/h` : '');
+      sel.appendChild(o);
+    }
+    sel.dataset.k = key;
+  }
+  if (sel.value !== String(k)) sel.value = String(k);
+}
+function baSetKbps(sel) {
+  const A = baHas() ? bhStatus.audio : null, v = +sel.value;
+  if (A && Number.isInteger(A.kbps) && Number.isInteger(v) && v !== A.kbps) send('BRG_AUD_KBPS:' + v);
+  if (A && Number.isInteger(A.kbps)) sel.value = String(A.kbps);   // (the status says when it is: never ahead of the receiver)
 }
 async function baDelete() {
   const A = baHas() ? bhStatus.audio : null;
