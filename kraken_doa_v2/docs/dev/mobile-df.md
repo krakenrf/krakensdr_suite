@@ -141,10 +141,11 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   `RDF_PNG_BITS` deep (config.hpp: 4 = 16 levels, `level = (u * 15 + 127) /
   255`; 8 gives the cells unchanged). The writer (`utils/png_gray.hpp`) is
   written from the PNG specification over zlib: IHDR, one IDAT, IEND, the
-  row filter the smallest of none / sub / up for the picture, zlib level 6:
-  the smallest setting under ~1 ms an update (coarse + fine) on the dev PC,
-  measured on the seven saved rasters (bytes summed over them, ms the
-  worst update): none 5499 / 4394 / 4335 B at levels 1 / 6 / 9 (0.20 /
+  rows unfiltered, zlib level 6 (0.31 ms an update, coarse + fine, on the
+  dev PC): the best of none / sub / up per picture is 6 % smaller for three
+  times the time - not taken, the receiver is a Pi (`PNG_FILTER` in
+  rdf_mapper.cpp). Measured on the seven saved rasters (bytes summed over
+  them, ms the worst update): none 5499 / 4394 / 4335 B at levels 1 / 6 / 9 (0.20 /
   0.31 / 0.87 ms), sub 5656 / 4815 / 4669 (0.22 / 0.42 / 1.5), up 5578 /
   4647 / 4469 (0.21 / 0.40 / 2.4), best of three 5334 / 4154 / 4057 (0.51
   / 1.0 / 4.6). Which form a page gets is topic-separated
@@ -174,7 +175,14 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   (identical but for `data` / `png`, the picture = the cells quantised),
   the page's heat canvas = the cells at 16 levels pixel for pixel, the
   order / removal / fallback cases, the new page on 804a3c4a and
-  23c6d842's page on this receiver.
+  23c6d842's page on this receiver. The setting taken, on the drive's rasters
+  (`rdf_sim`, coarse + fine an update): 1.65 / 1.48 / 0.83 / 0.43 KB of
+  pictures at 1 / 3 / 8 / 15 min, 0.26 - 0.31 ms each on the dev PC (8 bits
+  deep it would be 6.6 / 4.6 / 2.3 / 0.7 KB). The orchestrator's acceptance
+  on the merged build (two raw clients at once, one of each kind; Chromium
+  with and without `DecompressionStream`): 31 of 31 messages paired, the
+  pictures equal to the cells at 16 levels, 1.07 - 1.95 KB a message on the
+  wire against 4.16 - 8.37 KB for the same messages as cells.
 - Right-hand pane tabs (coherent mode, map on): MUSIC DoA | 🗺 Map | ⊞ Both
   (`mapState.tab` 'both' -> body class `rp-both`: the DoA displays on top -
   side by side - and the map below, `#rp-vsplit` divider dragging

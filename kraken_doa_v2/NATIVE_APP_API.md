@@ -859,6 +859,16 @@ Delivered on the always-on control channel:
   toward the map's next bearing (0 while the window has none: a parked
   GPS-course station, a typed heading's station moving); `frames_all`
   (since 2026-12-17) = every frame of the open window, lobe or not.
+- `{"rdf_grid":{vfo, tid, mhz, records, range_km, nats, coarse, fine,
+  one_place, est, lines}}` — a heat map when it changed (at most every 2 s
+  a map; every map after `GET_RDF`). `coarse` / `fine` (or `null`) hold `n`,
+  the window (`nw`, `se`, `c`, `half`, `rot`) and `data`: base64 of n x n
+  bytes, row 0 north, 255 = the peak. After `RDF_GRID_VIEW:png` on this
+  connection (since 2026-12-19; per connection, not echoed or saved;
+  `RDF_GRID_VIEW:raw` goes back) they hold `png` in place of `data`: base64
+  of an n x n greyscale PNG, 16 levels. An older receiver ignores the
+  command (it echoes it as a `sync_cmd`) and keeps sending `data`: read
+  whichever key is there.
 
 ---
 

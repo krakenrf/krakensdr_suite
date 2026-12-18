@@ -41,11 +41,11 @@ const char* const SESSION_FILE = "rdf_session.bin";
 constexpr double BASE_SIGMA_DEG = 2.0;     // MUSIC / site multipath spread of one frame
 constexpr int LOBE_BINS = 720;             // display lobe: 0.5 deg bins (a MUSIC peak is a few degrees wide)
 constexpr size_t MAX_LINES = 150;
-// the rasters as PNG pictures (config.hpp RDF_PNG_BITS deep): every row's filter
-// the best of none / sub / up for the picture, zlib level 6 - the smallest of
-// the settings measured on the engine's own rasters that takes ~1 ms an update
-// (coarse + fine) on the dev PC (docs/dev/mobile-df.md "The rasters on the wire")
-constexpr pnggray::Filter PNG_FILTER = pnggray::Filter::Best;
+// the rasters as PNG pictures (config.hpp RDF_PNG_BITS deep): no row filter,
+// zlib level 6. The best of none / sub / up is 6 % smaller for three times
+// the time (measured on the engine's own rasters, docs/dev/mobile-df.md "The
+// rasters as pictures") - not taken: the receiver is a Pi
+constexpr pnggray::Filter PNG_FILTER = pnggray::Filter::None;
 constexpr int PNG_ZLEVEL = 6;
 
 int64_t now_ms() {
