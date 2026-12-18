@@ -6553,7 +6553,7 @@ overlap. A deleted recording stays in the marks as a tombstone, so its neighbour
 
 **The marks file** `bearing_recordings.json` (cwd-relative; `.gitignore`d with its set-aside copies):
 `{"v":1,"store":"<the store's id>","next":N,"pending":{"op":"delete","v":2?,"id","a","b"}?,"recs":[{"id","name","t0" ms,"del"?,
-"saved"?,"kb"?,"ke"?,"ka"?,"part"?}]}` (`kb` / `ke` / `ka`, round 4: the stores' writing positions when the mark was made - the
+"saved"?,"kb"?,"ke"?,"ka"?,"part"?,"delw"?}]}` (W7: `delw`, see "A Delete taken at any time" below; `kb` / `ke` / `ka`, round 4: the stores' writing positions when the mark was made - the
 bearing store's chunk number and its renumbering count `meta k_renum`, the audio store's newest chunk id; round 5:
 `"part":"<why>"` on a recording whose delete stopped part way, the pending entry's `"v":2` - written by this program,
 whose delete leaves a mark in the store when it begins removing; a pending entry without it, an older program's, is
@@ -6623,15 +6623,17 @@ older page ignores it; this page on an older receiver shows the old "Since" line
 - Names: at most 60 characters, control characters (C0, DEL, C1) and broken UTF-8 dropped, spaces at the ends
   trimmed; the page shows them escaped. Empty = named by its start (the page prints it in its own time format).
 - Refused in a debug playback: New and Delete. Delete refuses the present recording ("start a new recording
-  first"), one being saved, a second delete while one runs or waits to go on ("another recording is being deleted -
-  wait for it"; a partly deleted one holds nothing up, round 5), and a recording that ended less than `SETTLE_S` ago - round 4 (V9): `SETTLE_S` = max(`BEARING_LATE_S` 150 s, the
+  first"). Until W7 (below) it also refused one being saved, a second delete while one runs or waits to go on
+  ("another recording is being deleted - wait for it"; a partly deleted one holds nothing up, round 5), and a
+  recording that ended less than `SETTLE_S` ago - since W7 such a Delete is taken and the recording waits to be
+  deleted; the delete itself still begins only under these conditions. Round 4 (V9): `SETTLE_S` = max(`BEARING_LATE_S` 150 s, the
   audio's `baud::LATE_MAX_MS` 215 s) + 15 s = **230 s** (was 150 s, less than the audio's lateness): its last minute
   closes 62 s after the minute, its ID pieces 90 s after theirs; an audio chunk is written at most 1 s (its packets) +
   150 s (the timing's hold-back `HOLD_MAX_MS` 120 s, or a stretch's wait `SEG_IDLE_MS` 150 s, the longer) + 60 s
   (`PEND_MAX_MS`, waiting for its track) + 3 s (the queue) + 1 s (the commit) after its start - static_asserts in
   bearing_audio.cpp keep the sum. Tested with a TEST-only hook holding every chunk 215 s (`v9_hold.py`): the delete is
   refused at 150 s, the span's last 65 s of audio (195 chunks) is written between 150 s and 230 s, and after the
-  delete at 232 s nothing of the span is left; the round-3 tip deleted it at 150 s and those 195 chunks stayed. The list's `del_at` says when; the page's button is disabled with the time left.
+  delete at 232 s nothing of the span is left; the round-3 tip deleted it at 150 s and those 195 chunks stayed. The list's `del_at` says when (W7: when a waiting delete can begin; before W7 the page's button was disabled with the time left).
 
 **Delete** (one write path, `bhist::delete_span`; round 4: **in steps**). The rule: a delete either finishes, or stays
 visibly pending and is finished later, or is refused before anything is removed - and it never holds the always-on
@@ -6911,6 +6913,106 @@ receiver is still writing its last minute of bearings, the IDs' pieces and its a
 down each second), Save while another is saved. The list is the dialog's one scroller (its head stays); at phone
 width the dialog fills the screen and a row's actions wrap under it. Esc or the x closes it (Esc of a prompt over it
 is the prompt's). Words: "recording", never store / span / mark.
+
+### A Delete taken at any time (W7, 2026-12-18)
+
+**What the user met** (live, 19:23): New recording twice, then Recordings to delete the earlier ones - "I cannot
+delete any previous recordings, it's all greyed out. Why?" Both were inside the 230 s after their end in which the page
+disabled Delete and the receiver refused it; the present one's Delete is always disabled; the reason was only in the
+disabled button's tooltip. The wait is right (the stores write late, above); making the user wait and come back was not.
+
+**The receiver** (`bearing_recs.cpp`). `BRG_REC_DELETE:<id>` of an ended recording is taken at any time. When it cannot
+begin now - not settled (`SETTLE_S`), its save runs, another delete runs or waits to go on, or an earlier marked one
+is due first - the recording is marked **to be deleted**: `"delw":<ms asked>` on its mark, written durably before the
+answer (a stop or a kill finds it). brec's tick (each second) begins a marked one once it is **due** (settled, not
+being saved; no delete running or waiting, no playback): one at a time, the oldest first, with no page open, also
+after a restart. It begins through the door a Delete pressed then takes - `begin_now_locked`, cmd_delete's former
+body unchanged (the pending entry written first, in the same write that takes the mark off; a partly deleted one goes
+on without it), then `begin_delete_locked(false)`; nothing in `begin_delete_locked` or behind it changed. The one
+addition in the delete's callback: a refused delete (the begin's checks) leaves its reason in the row (`del_why`,
+memory only, until the next Delete / Keep it of that recording or the program's end). A marks file that cannot be
+written at the due moment: nothing deleted, the mark off (the file written again each second), `del_why` says so.
+`BRG_REC_DELETE_CANCEL:<id>` takes the mark back ("Keep it"); refused once the delete has begun ("It is already being deleted."); on a full disk the mark is off in memory at once
+(this run never deletes it; the file is written again each second) and the answer says so ("Kept, but the recordings
+file could not be written - is the disk full?"). The present recording stays refused; a debug playback still refuses
+Delete. A partly deleted recording that is marked is begun by the marked path (the start's retry skips it).
+Reading the file: `delw` is taken on an ended, not deleted mark; as the pending entry, every mark is taken off when
+the file's marks do not all make sense (a mark left out widens its neighbour's span), and on the present recording or
+the one a pending entry names.
+
+**The wire** (additive): the status' `rec` and the list carry `"dw":n` (how many wait; its presence: this receiver
+takes a Delete at any time - the page offers the new behaviour only then); a waiting row `"del_wait":<ms asked>`,
+`"del_after":<id>` (behind that recording's delete - running or waiting to go on), `"del_hold":"save" | "playback"`
+(what else it waits for), and `del_at` as before (when it can begin); a refused one `"del_why"`. `ver` moves with
+every mark and Keep it. An older page ignores them (and keeps its own wait); an **older program** (59a8edfc) reading a
+file with `delw` ignores the member - not set aside, every recording listed, nothing deleted (test h).
+
+**The page.** Delete on every ended recording. The confirm (the existing preview, `BRG_REC_DELQ` - answered at any
+time) adds, when it will not begin at once, "Deletes itself in about 4 min." (", after <name>" behind a running
+delete or "its save"); the acknowledgement says the same in the message line ("C: Deletes itself in about 3 min.";
+Keep it: "Kept."). A waiting row: "Deletes in 3:42" (counting each second, written into its span after the rows so the
+row's HTML - and a focused or hovered button - stays put; ", after <name>" / "Deletes after its save" / "Deletes in a
+moment") and **Keep it** (tooltip "Cancel the delete.") in Delete's place. A refused one: "Not deleted: <why>" (the
+receiver's reason). **No dead grey buttons in the dialog**: a row's button that cannot act (the present recording's
+Delete - "Being recorded now. Start a new recording to delete it."; Save while another save runs; Show / Save / Rename
+of a row being deleted; Download while another file downloads) is `aria-disabled="true"` with the disabled look and
+takes the pointer: its tooltip on hover, and a click or Enter says the reason in the dialog's message line (`brcNo` ->
+`brcSay`) and sends nothing. A focused row button keeps the focus when the rows are written again (the present row's
+length changes each second in its first minute - before, a focused button was replaced and Enter did nothing). On an
+older receiver (no `dw`) the settle wait stays as before, shown the same aria-disabled way. The words follow the
+user's rule of 2026-12-18 (UI text short: a tooltip one sentence, a row note a few words with the number first, no
+mechanism in UI text); the dialog's older strings are left to their own rewrite. The receiver's two new answers:
+"It is already being deleted." (Keep it after the delete began) and "Kept, but the recordings file could not be
+written - is the disk full?".
+
+**Tests** (va's scratch `t/`, `e2e/`, `i/`; a - f on a clean build of the tip; ports 29600-29604; the fake heimdall's
+programme scene for a - c and g, copies of the user's store `um/ustore` and round 6's `AZ` snapshot for d - f, h, i):
+before (59a8edfc) -> after.
+- a (`t_abc.py`): Delete 5 s after New recording - before refused ("it ended less than 230 s ago ... 225 s from now"),
+  the page's button disabled; now accepted (`ack.err` ""), the row `del_wait` with `del_at` = end + 230 s, `dw` 2, the
+  marks file holding `delw` when the answer came; the socket closed, the stores read read-only: deleted 230.9 s and
+  230.6 s after each end with no page or socket, their seconds / ID rows / audio chunks 0, the first recording's
+  seconds, ID rows and wholly-inside audio chunks equal (count + hash; the one chunk across its end is cut by the
+  next recording's delete - `delete_span_step`, by design), every second and chunk the present recording held before
+  still there and equal (564 seconds, 339 chunks). Raw: 18 of 19 - the one "fail" is the present recording's first
+  30 s holding 3 audio chunks MORE after than at the snapshot (47 -> 50: audio written late, up to 215 s, after it was
+  taken; nothing of it missing). (My first version hashed the edge chunk and snapped too early: 3 "fails", the test's.)
+- b: two waiting at once (the user's case), both deleted, the older first (its log line 30 s before the other's).
+- c: Keep it while waiting -> the mark off the file, the row as before, nothing deleted (hashes equal); Delete again
+  waits again; Keep it again. Keep it of one not waiting: "" (nothing to do).
+- d (`t_d.py`, the user store's copy, X = 44,017 seconds / 42,012 chunks; raw 6 of 7 each, the 7th the R edge chunk): SIGTERM while waiting -> after the start
+  with no page, deleted 68-73 s later (231-232 s after its end); SIGKILL while waiting -> the same (232 s); R before it
+  equal but for the one chunk across its end, which the delete cuts (9,963 others: equal hash with the untouched
+  source store). kill -9 just after the delete began (`um/e2e/t_kill_del.py`, 10 runs): 10 done, 9 of them resumed
+  from the pending entry, 0 half, both stores `integrity_check` ok - as before.
+- e (`t_e.py`, round 6's F1 setup: `AZ`, 2026-12-17_2.bha chmod 000 while R4 waits): at its due moment refused
+  ("an archive file holding the minute across its edge ... could not be read - make the archive folder's files
+  readable, then Delete"), the row `del_why`, the mark off, no pending entry, the stores and every archive file's
+  blocks equal; readable again, Delete -> begun at once (settled), done in 0.6 s, R4's rows and audio gone.
+- f (`t_f.py`): Delete and Save of R (the user store, a 104 MB zip in ~1.5 s) 0.7 s before its due moment -> the row
+  said `del_hold: save` while the save ran past it, the delete began 0.35 s after the save ended, done; the zip whole
+  (CRCs, 51,917 bearing rows = the manifest's, 15 audio files).
+- g (`t_g.py`, headless Chromium from nothing, 19 of 19): New recording twice, Delete on both earlier ones confirmed
+  2.7 s after opening the list ("Deletes itself in about 4 min." / "3 min."), the rows "Deletes in 3:44" -> 3:42
+  (counting), Keep it in Delete's place, every row button inside the screen at 390 px; the present row's Delete
+  `aria-disabled`, clicked and by Enter: "Being recorded now. Start a new recording to delete it." in the message line,
+  0 sends; Save while another save runs: its reason, 0 sends; reloaded: both still wait; both gone after the settle
+  time with no BRG_REC_DELETE from the page; no page error. Before: every Delete of the two greyed out (`disabled`).
+- h (`t_h.py`): the new program on the user's kind of file (first recording `t0` 0 with a `saved` name, two more) - all
+  listed, nothing set aside, a Delete waits and the file keeps the saved name; the older program (59a8edfc built with
+  the test ports) on that file: no `.bad`, no "set aside" / "did not make sense" line, all three listed, past the due
+  time nothing deleted, the file left as it was; the new program again: deleted 1 s after its start.
+- i: round 6's `f1.sh` ("check") and `f2.sh` unchanged but for the run folder and the port: refused with nothing
+  removed (the IDs' directory equal to before, the minute answer and the seconds unchanged), then deleted (the directory
+  equal to the reference and to one rebuilt from nothing; the split minute keeps its 55 seconds) - as round 6 had it.
+  Not run: `f1.sh step` (it needs the round-6 TEST hook build).
+- The orchestrator's journeys on the programme / FM scenes (fresh stacks, real clicks): `t_journey_m1` 41 of 41,
+  `t_acc_fm` 46 of 46, `t_wavegap` longest 0.01 s (the reference 0.32 s; one earlier run of the tip 2.61 s once, at
+  "close D2" - not again in the next run, nothing of it near the Recordings code); `t_rec` 44 of 44 on 59a8edfc -> 38
+  of 44 on the tip, 41 of 44 with its delete-end wait raised from 60 s to 300 s: the 3 left are its old expectations
+  (the present row's and the just-ended row's Delete `disabled`, Delete "becomes available by itself" 150-300 s after
+  the end) - now the Delete is taken at once (the present row's `aria-disabled` with its reason, test g); its delete
+  ended 210.8 s after the confirm (20 s after the end: at the settle), the row gone, the stores without it.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
