@@ -23460,7 +23460,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     $id('bh-a-open').disabled = !d || allBad || (someBad && !(bhArchPart && d.parts.some(f => f.name === bhArchPart && f.ok !== false)));
     const dl = $id('bh-a-dl'), pf = d && bhArchPart && d.parts.find(f => f.name === bhArchPart);
     dl.disabled = !d || (!one && !pf);
-    const dlt = !d || one || pf ? 'Download the archive file (.bha)' + (pf ? ' - part ' + pf.name : '') + ''
+    const dlt = !d || one || pf ? 'Download the archive file (.bha)' + (pf ? ' - part ' + pf.name : '')
                 : `This day has ${d.parts.length} files: download each part from its row`;
     if (tipText(dl) !== dlt) dl.title = dlt;
     $id('bh-a-csv').disabled = !d || allBad || !!(bhStatus.export && bhStatus.export.state === 'running');
@@ -43773,7 +43773,7 @@ function bhRecLine() {
           (S.oldest ? '; since ' + bhTime(S.oldest, false, true) : '') +
           (A ? '. Archives: ' + AT.held + (AT.notes.length ? ' - ' + AT.notes.map(n => n[1]).join(' ') : '') : '') +
           (AC && AC.has ? '. Audio: ' + (S.audio.err ? S.audio.err + '; ' : '') + AC.lines.filter(l => !l[0]).map(l => l[1].replace(/<[^>]*>/g, '')).join('; ') : '') +
-          (AC && AC.warn ? '. ' + AC.warn : '') + '';
+          (AC && AC.warn ? '. ' + AC.warn : '');
   } else if (drMode === 'legacy') {
     if (on) on.closest('label').style.display = 'none';
     h = recordingRunning ? 'Recording (Start / Stop)' : 'Not recording';
@@ -44160,7 +44160,6 @@ function bhBcRender() {
   if (nt && nt.textContent !== nx) nt.textContent = nx;
   const lb = $id('bh-bcl');
   const tip = 'Colour the timeline by the bearing heard' +
-              '' +
               (bhIdCapKnown() && !bhAxCapKnown() ? ' (other lanes need a receiver update)' : '');
   if (lb && tipText(lb) !== tip) lb.title = tip;
 }
@@ -46216,8 +46215,7 @@ function bhSelRender() {
     h = `${n2 ? S.length : S.length === 1 ? '1 range' : S.length + ' ranges'} · ${bhDurShort(ms)}` + (loaded && !n2 ? ` · ${rows.toLocaleString()} rows` : '');
     if (loaded && !rows) h += ` · <span class="w">${lrModeOf(lr) === 'live' ? 'none of what was fetched' : 'none of this signal'}</span>`;
     tip = `Selected: ${S.length === 1 ? 'one range' : S.length + ' ranges'}, ${bhDurName(ms)} in all` + (loaded ? `, ${rows.toLocaleString()} rows` : '') +
-          (loaded && !rows ? ' - none of this signal' : '') +
-          (loaded ? '' : '') + '; right-click one to remove it';
+          (loaded && !rows ? ' - none of this signal' : '') + '; right-click one to remove it';
   }
   if (t.dataset.html !== h) { t.dataset.html = h; t.innerHTML = h; }
   if (tipText(t) !== tip) t.title = tip;
@@ -47498,10 +47496,8 @@ function bhFrameRender() {
   if (sel.value !== f) sel.value = f;
   sel.disabled = av.length < 2;
   const tip = 'Bearings relative to the array, or from north. ' +
-              '' +
               (av.length < 2 ? (bhRpView() ? 'This log has no other heading.' : 'Older receiver: as recorded only.')
-                             : 'Points without that heading are left out' + (!bhRpView() ? '' : '') + '.') +
-              '';
+                             : 'Points without that heading are left out.');
   if (tipText(sel) !== tip) sel.title = tip;
 }
 function bhRpGx() {
@@ -48140,8 +48136,7 @@ function bhSilRender() {
   if (!cap) t = 'Hide silence needs a receiver update';
   else {
     t = (on ? 'Hide silence is on (H): only' : 'Hide silence (H): show only') + ' the times it was heard; ' +
-        'bursts closer than ' + g + ' stay joined' +
-        '';
+        'bursts closer than ' + g + ' stay joined';
     const A = bhSilAns(), L = A ? bhSil.lay : null;
     if (on && A && A.gapU > A.gap) t += `. Bursts up to ${bhSilDur(A.gapU)} apart joined (too many)`;
     if (on && L && L.joined > 0) t += `. Silences up to ${bhSilDur(L.joined)} shown to fit`;
@@ -49035,8 +49030,7 @@ function bhMomentLine(c, o, xa, xb, x0, mw, y, pinned) {
 const BH_CAP_TIP = 'Bearing over time: click to move the playhead, wheel to zoom, Shift + wheel to scroll';
 const BH_CAP_TIP_RP = 'The file\'s bearings over time: click or drag to move, wheel to zoom';
 const BH_CAP_TIP_ID = 'This ID\'s bearings over time; ' +
-                      'row below: green heard, dark not heard, hatched not recorded' +
-                      '';
+                      'row below: green heard, dark not heard, hatched not recorded';
 function bhCap(html, rp, tip) {
   const cap = $id('bh-h-cap');
   if (!cap) return;
@@ -54637,7 +54631,6 @@ function brcRenderList() {
     const busyDel = r.deleting ? 'Being deleted' : '';
     const canWait = brcList.dw !== undefined;
     const left = r.del_at ? Math.ceil((r.del_at - now) / 1000) : 0;
-    const settle = r.del_at && r.t1 ? Math.round((r.del_at - r.t1) / 1000) : (+brcList.settle_s || SETTLE_REC_S);
     // (an older receiver refuses a Delete before the recording has settled: there it waits here, as before)
     const delWhy = r.present ? 'Being recorded now. Start a new recording to delete it.'
                  : r.deleting ? 'Being deleted'
@@ -54645,7 +54638,7 @@ function brcRenderList() {
                  : '';
     const saveWhy = busyDel || (busy ? 'Another recording is being saved: wait or cancel it' : '');
     const dlWhy = brcDl ? (brcDl === r.saved ? 'Downloading…' : 'Another file is being downloaded') : '';
-    const act = brcBtn(`${icon('eye')}<span>Show</span>`, `brcShow(${r.id})`, 'Show it in the timeline' + (r.present ? ' (up to now)' : '') + '', busyDel) +
+    const act = brcBtn(`${icon('eye')}<span>Show</span>`, `brcShow(${r.id})`, 'Show it in the timeline' + (r.present ? ' (up to now)' : ''), busyDel) +
       (saving ? `<button type="button" class="btn sm" onclick="send('BRG_REC_SAVE_CANCEL')" title="Stop saving (no file is kept)">${icon('close')}<span>Cancel saving</span></button>`
               : brcBtn(`${icon('package')}<span>Save as one file</span>`, `brcSave(${r.id})`, 'Save it on the receiver as one .zip (bearings and audio)' + (r.present ? ' (up to now)' : ''), saveWhy)) +
       // (round 5, N7) its saved file - while the receiver still has it - brought to this computer
@@ -54698,7 +54691,6 @@ function brcWhenText(r, now) {
   if (left > 0) return `Deletes itself in about ${left >= 90 ? Math.round(left / 60) + ' min' : Math.max(1, left) + ' s'}${after ? ', after ' + after : ''}.`;
   return after ? `Deletes itself after ${after}.` : '';
 }
-const SETTLE_REC_S = 230;   // (bearing_recs.hpp SETTLE_S - the list's settle_s / del_at say it: a recording can be deleted this long after it ended)
 function brcFind(id) { return brcList && brcList.recs ? brcList.recs.find(r => r.id === id) : null; }
 function brcNew() {
   if (!brcHas()) return;

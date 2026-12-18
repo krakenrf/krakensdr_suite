@@ -479,7 +479,7 @@ void begin_delete_locked(bool resumed) {
                         pend = Pending{};
                         persist_locked();
                         del_state = "error";
-                        del_err = "" + why;
+                        del_err = why;
                     } else if (e == bhist::SpanEnd::failed) {
                         if (rp) {
                             rp->part = true;
