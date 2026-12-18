@@ -54273,7 +54273,15 @@ function brcRenderList() {
     h += `<div class="brc-row${r.present ? ' cur' : ''}" role="listitem" data-id="${r.id}"><div class="i">${info}</div><div class="a">${act}</div></div>`;
   }
   if (brcList.more) h += `<div class="brc-more">${brcList.more} older recording${brcList.more === 1 ? '' : 's'} not listed (the list holds the newest ${recs.length})</div>`;
-  if (L.dataset.html !== h) { L.dataset.html = h; L.innerHTML = h; }
+  if (L.dataset.html !== h) {
+    // (W7: a row button with the keyboard's focus keeps it - the same row's button of the same place - when the rows are
+    // written again: the present row's length changes each second in its first minute)
+    const f = document.activeElement, fr = f && L.contains(f) ? f.closest('.brc-row') : null;
+    const fk = fr ? [fr.dataset.id, Array.prototype.indexOf.call(fr.querySelectorAll('.a button'), f)] : null;
+    L.dataset.html = h;
+    L.innerHTML = h;
+    if (fk && fk[1] >= 0) { const b = L.querySelectorAll(`.brc-row[data-id="${fk[0]}"] .a button`)[fk[1]]; if (b) b.focus({preventScroll: true}); }
+  }
   for (const e of L.querySelectorAll('[data-wait]')) { const t = waitT[e.dataset.wait] || ''; if (e.textContent !== t) e.textContent = t; }
 }
 // (W7) a row's button. One that cannot act now (why): it looks disabled (aria-disabled) but takes the pointer - the reason
