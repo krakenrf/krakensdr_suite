@@ -557,9 +557,15 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .btn.sm.dig-chip:only-child {border-radius:5px}
 .btn.sm.dig-chip.primary {z-index:1}
 .btn.sm.dig-chip:hover,.btn.sm.dig-chip:focus-visible {z-index:2}
+/* told apart without colour: on = filled, off = an outline (no fill, muted text); inactive (on or
+   off) = a dashed border and dimmed */
+.btn.sm.dig-chip:not(.primary) {background:transparent;color:var(--t3)}
+.btn.sm.dig-chip:not(.primary):hover {background:var(--l3);color:var(--t0)}
 .dig-badge {margin-left:4px;font-size:10.5px;color:var(--t5);font-variant-numeric:tabular-nums}
 .btn.primary .dig-badge {color:var(--ac-t3)}
 .dig-inact {opacity:.5}
+.btn.dig-inact {opacity:.6;border-style:dashed;border-color:var(--t3)}
+.btn.sm.dig-chip.dig-inact {z-index:1}
 .btn.sm.dig-opts-btn {display:inline-flex;align-items:center}
 .btn.sm.dig-opts-btn[aria-expanded="true"] {background:var(--l3);border-color:var(--ac-l)}
 .dig-opts-n {margin-left:4px;color:var(--ac-t);font-variant-numeric:tabular-nums}
@@ -569,8 +575,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .dop-row {display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:28px}
 .dop-l {color:var(--t3);white-space:nowrap}
 .dop-row select {width:170px;height:24px;padding:1px 4px;font-size:12px;text-overflow:ellipsis}
-.dop-row input[type="text"] {width:170px;height:24px;box-sizing:border-box;padding:2px 6px;font-size:12px;background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px}
-.dop-row input[type="text"]:focus {border-color:var(--ac-l);outline:none;box-shadow:0 0 0 2px rgba(72,160,244,.22)}
+.dop-row input[type="text"] {width:170px;height:24px;box-sizing:border-box;padding:2px 6px;font-size:12px}
 .dop-rng {display:flex;align-items:center;gap:6px}
 .dop-rng .dig-slider-val {min-width:2.4em;text-align:right;color:var(--ac-t);font-variant-numeric:tabular-nums}
 .dop-foot {display:flex;justify-content:flex-end;margin-top:8px;padding-top:7px;border-top:1px solid var(--l1)}
@@ -2505,11 +2510,11 @@ input[type="checkbox"],input[type="radio"] {accent-color:var(--ac-h)}
 .top-bar select,.top-bar input[type="number"],.view-pop select,.info-row input[type="text"],.info-row select,
 .tpane-head select,.tpane-head input[type="number"],.sf-dlg input,.sf-dlg select,.sf-dlg textarea,.wb-sheet select,.wb-sheet input[type="number"],
 .ai-dk-set select,.ai-dk-in textarea,.map-vs select,.map-vs input[type="number"],.map-vs input[type="text"],.lr-strip select,.lr-strip input[type="number"],
-.map-df select,.map-df input[type="number"],.map-mk input,.map-mk textarea,.map-srch-row input,.dig-set select,.dig-set input[type="number"],.dig-set input[type="text"] {
+.map-df select,.map-df input[type="number"],.map-mk input,.map-mk textarea,.map-srch-row input,.dig-set select,.dig-set input[type="number"],.dig-set input[type="text"],.dop-row input[type="text"] {
   background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px}
 .top-bar select:focus,.top-bar input[type="number"]:focus,.view-pop select:focus,.info-row input:focus,.info-row select:focus,.tpane-head select:focus,
 .sf-dlg input:focus,.sf-dlg select:focus,.sf-dlg textarea:focus,.wb-sheet select:focus,.ai-dk-set select:focus,.ai-dk-in textarea:focus,.map-vs select:focus,
-.map-vs input:focus,.lr-strip select:focus,.lr-strip input:focus,.map-df select:focus,.map-df input:focus,.map-mk input:focus,.map-mk textarea:focus,.map-srch-row input:focus {
+.map-vs input:focus,.lr-strip select:focus,.lr-strip input:focus,.map-df select:focus,.map-df input:focus,.map-mk input:focus,.map-mk textarea:focus,.map-srch-row input:focus,.dop-row input:focus {
   border-color:var(--ac-l);outline:none;box-shadow:0 0 0 2px rgba(72,160,244,.22)}
 .top-bar select,.top-bar input[type="number"] {height:28px;padding:3px 7px;font-size:12.5px}
 .info-row input[type="text"],.info-row select {height:26px;padding:3px 7px}
