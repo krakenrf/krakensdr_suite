@@ -3681,11 +3681,17 @@ run) was not kept - its size matches the same JSON (1,330 bytes Brotli'd
 here) but its keys are not verified.
 
 Tests (scratch `PD/v4/t/s21_schema.py`, fixtures by `mkschema.py`): k1
-`shortbread@2.0` refused (head + metadata only asked, no set), k2
-`shortbread@1.4` and k3 no key with the 27 layers downloaded (control),
-k4 no key with OpenMapTiles layer names refused, k5 a 5 kB string with
-HTML refused and not shown, d2 the Resume above. 18 / 18; the page of
-b30f37d7 fails 10 (k1, k4, k5, d2). Mutants (`PD/mut5`), each caught:
-any `shortbread@` accepted (k1), the layer rule skipped (k4), a run
-skips the check (d2), the metadata read after the block index again
-(k1: the block index asked).
+`shortbread@2.0` "newer receiver" (head + metadata only asked, no set),
+k2 `shortbread@1.4` and k3 no key with the 27 layers downloaded
+(control), k4 no key with OpenMapTiles layer names, k5 a 5 kB string with
+HTML (refused, not shown) and k6 `openmaptiles@3.15` "not Shortbread",
+k7 metadata `{}` and k8 `" Shortbread@1.1.0 "` accepted and downloaded,
+f 27 metadata forms through `ovSchemaWhy` (the review's 18 and nine
+more: no exception, each its answer) and the label, d2 the Resume above.
+27 / 27; the first version (ca5ce3ff) fails 7 (k4 - k8, f twice), the
+page before the check (b30f37d7) fails k1, k4, k5, d2. Mutants
+(`PD/mut5`), each caught: any Shortbread major accepted (k1), the layer
+rule skipped (k4), a run skips the check (d2), the metadata read after
+the block index again (k1: the block index asked), one text for both
+refusals (k4, f), the name compared as written (k8), metadata telling
+nothing refused (k7).
