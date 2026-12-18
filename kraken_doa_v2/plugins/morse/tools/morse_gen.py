@@ -52,7 +52,8 @@ that is followed by another part, the tune (30 notes of 0.5 s, 680 - 3080
 Hz at 350 - 1840 Hz deviation, some notes a weak two-tone buzz) then
 --tune-gap s (default 0.45) -, 0.7 s of carrier after the last part, carrier down. --ctcss HZ adds a
 continuous sub-tone at --ctcss-dev Hz deviation under every on-air period
-(also for --mode fm / fm-keyed). Transmissions: --cycles N of them, --off s
+(also for --mode fm / fm-keyed). --wpm-each 20,9,3 gives each transmission
+its own speed (the list repeated). Transmissions: --cycles N of them, --off s
 apart (carrier down), the first at --at (default 0.6 s); or one every
 --period s from --phase. --seconds defaults to the end of the last
 transmission + --off. The sidecar lists each transmission ("bursts") and
@@ -97,14 +98,19 @@ def piccon(a, rng):
         if p not in ('id', 'tune'):
             raise SystemExit('--piccon: parts are "id" and "tune"')
     text = a.text or 'K1ABC'
-    unit = 1.2 / a.wpm
-    cunit = unit
-    if a.farnsworth and a.farnsworth < a.wpm:
-        cunit = (60 * a.wpm - 37.2 * a.farnsworth) / (a.farnsworth * a.wpm) / 19
+    # --wpm-each: each transmission its own speed (a controller set anew
+    # between transmissions), the list repeated
+    speeds = [float(w) for w in a.wpm_each.split(',') if w.strip()] if a.wpm_each else [a.wpm]
+    def units(wpm):
+        cu = 1.2 / wpm
+        if a.farnsworth and a.farnsworth < wpm:
+            cu = (60 * wpm - 37.2 * a.farnsworth) / (a.farnsworth * wpm) / 19
+        return 1.2 / wpm, cu
     tdev = a.tone_dev if a.tone_dev is not None else a.dev
     lead = a.lead if a.lead_set else 0.36
     # one transmission: [(seconds, kind, f, dev)] kind: 'c' carrier, 'k' ID key on, 'n' note
-    def burst():
+    def burst(wpm):
+        unit, cunit = units(wpm)
         s = [(lead, 'c', 0, 0)]
         ids = []
         for i, p in enumerate(parts):
@@ -140,7 +146,7 @@ def piccon(a, rng):
     t = starts[0]
     k = 0
     while True:
-        s, ids = burst()
+        s, ids = burst(speeds[k % len(speeds)])
         dur = sum(x[0] for x in s)
         plans.append((t, s))
         bursts.append((t, t + dur))
@@ -193,6 +199,7 @@ def piccon(a, rng):
     x.astype(np.complex64).tofile(a.out)
     side = a.out.rsplit('.', 1)[0] + '.json'
     info = {'text': text, 'wpm': a.wpm, 'farnsworth': a.farnsworth, 'mode': 'fm', 'piccon': ','.join(parts),
+            'wpm_each': [speeds[i % len(speeds)] for i in range(len(bursts))],
             'tone_hz': a.tone, 'tone_dev_hz': tdev, 'ctcss_hz': a.ctcss, 'ctcss_dev_hz': a.ctcss_dev,
             'offset_hz': a.offset, 'jitter': a.jitter,
             'bursts': [[round(s, 3), round(e, 3)] for (s, e) in bursts],
@@ -257,6 +264,7 @@ def main():
     p.add_argument('--ctcss', type=float, default=0, help='CTCSS sub-tone, Hz (FM)')
     p.add_argument('--ctcss-dev', type=float, default=300, help='its deviation, Hz')
     p.add_argument('--cycles', type=int, default=1, help='--piccon: transmissions')
+    p.add_argument('--wpm-each', default='', help='--piccon: each transmission its speed, e.g. 20,9,3 (repeated)')
     p.add_argument('--off', type=float, default=6.0, help='--piccon: carrier down between them, s')
     p.add_argument('--tune-gap', type=float, default=0.45, help='--piccon: carrier after the tune, s')
     a = p.parse_args()
