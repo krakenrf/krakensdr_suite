@@ -4483,9 +4483,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <!-- 📡 Trunk following: the receiver is away for a call outside the span (an excursion): the centre
            shown is not the user's tuning (see 📡 TRUNK FOLLOWING, tkRenderExc) -->
       <div id="tk-exc-banner" role="status"><span class="k"><svg class="ic" aria-hidden="true"><use href="#i-trunk" id="tk-exc-bki"/></svg><span id="tk-exc-bk">AWAY FOR A CALL</span></span><span class="t" id="tk-exc-bt"></span><button type="button" id="tk-exc-bb" onclick="tkBannerAct()" title="Back to your frequency now (the call is not followed further)"><svg class="ic" aria-hidden="true"><use href="#i-home" id="tk-exc-bbi"/></svg><span id="tk-exc-bbt">Return</span></button></div>
-      <!-- 🔊 Recorded audio: the Bearings timeline plays the past - its audio is heard, the live audio is muted
-           meanwhile (baSync / baBanner). The spectrum and the waterfall stay live -->
-      <div id="ba-banner" role="status" title="Recorded audio playing, live audio muted; the spectrum stays live"><span class="k"><svg class="ic" aria-hidden="true"><use href="#i-speaker"/></svg><span>REPLAYED AUDIO - not live</span></span><span class="t" id="ba-banner-t"></span><button type="button" onclick="bhGoLive()" title="Back to live audio"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg><span>LIVE</span></button></div>
+      <!-- 🔊 The Bearings timeline plays the past: with its audio heard (the live audio muted meanwhile) "REPLAYED
+           AUDIO", without it "REPLAYED BEARINGS" (baSync / baBanner writes which). The spectrum and the waterfall
+           stay live -->
+      <div id="ba-banner" role="status" title="Recorded audio playing, live audio muted; the spectrum stays live"><span class="k"><svg class="ic" aria-hidden="true"><use href="#i-speaker"/></svg><span id="ba-banner-k">REPLAYED AUDIO - not live</span></span><span class="t" id="ba-banner-t"></span><button type="button" onclick="bhGoLive()" title="Back to live audio"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg><span>LIVE</span></button></div>
       <!-- Center Frequency (SDR#-style) - FIRST. Hidden in independent mode
            (every tuner pane has its own frequency digits and gain) -->
       <div class="tb-group not-indep not-sweep" id="tb-freq">
@@ -52994,28 +52995,57 @@ function baSync() {
   baMkTrack();
   baClkRender();
 }
-// the top bar's warning while the recorded audio is what the speakers play (#ba-banner; the live audio is muted
-// then - baLiveMute): which decimator's and from when. Not with the page's audio switched off (nothing is heard).
-// Taken away BA_BN_OFF ms after the session ended: a seek or a scrub while playing does not make the top bar jump
+// the top bar's warning while the Bearings timeline plays the past (#ba-banner): which decimator's and from when.
+// "REPLAYED AUDIO" while the recorded audio is what the speakers play (the live audio is muted then - baLiveMute);
+// "REPLAYED BEARINGS" while the past plays without it (the page's audio off, 2x, Recorded audio off, none kept
+// there, the window closed: what is heard is live). The audio's bar comes at once; every other change BA_BN_OFF ms
+// late - a seek, a scrub or Play's first moment does not make the top bar jump
 const BA_BN_OFF = 700;
-const baBn = {on: false, timer: 0, key: ''};
-function baBannerOn() { return !!(baS && baS.id === BA_CK) && !!fmEnabled; }
-function baBanner() {
-  if (!baBannerOn()) {
-    if (baBn.on && !baBn.timer) baBn.timer = setTimeout(() => {
-      baBn.timer = 0;
-      if (baBannerOn()) return;
-      baBn.on = false; baBn.key = '';
-      document.body.classList.remove('ba-play');
-    }, BA_BN_OFF);
-    return;
-  }
+const BA_BN = [null,
+  {k: 'REPLAYED BEARINGS - not live', ic: 'clock', tip: 'The timeline is playing the past; audio and spectrum stay live', live: 'Back to live'},
+  {k: 'REPLAYED AUDIO - not live', ic: 'speaker', tip: 'Recorded audio playing, live audio muted; the spectrum stays live', live: 'Back to live audio'}];
+const baBn = {st: 0, timer: 0, poll: 0, key: ''};
+// 2: the recorded audio is heard; 1: the recording's clock plays the past without it; 0: neither
+function baBannerWant() {
+  if (baS && baS.id === BA_CK && fmEnabled) return 2;
+  return bhReady && bhClk.play && !bhClk.live && !bhRpView() && bhModeNow() === 'live' && opMode === 'coherent' ? 1 : 0;
+}
+function baBannerTip(el, tip) {
+  if (!el) return;
+  if ('tip' in el.dataset) { if (el.dataset.tip !== tip) el.dataset.tip = tip; if (el.title) el.title = ''; }
+  else if (el.title !== tip) el.title = tip;
+}
+function baBannerSet(st) {
   if (baBn.timer) { clearTimeout(baBn.timer); baBn.timer = 0; }
-  if (!baBn.on) { baBn.on = true; document.body.classList.add('ba-play'); }
-  const key = baS.gen + ':' + Math.floor(bhClk.t);
+  baBn.st = st; baBn.key = '';
+  document.body.classList.toggle('ba-play', st > 0);
+  // (while it shows, looked at twice a second too: a change no clock write tells of - the mode, a file opened)
+  if (st && !baBn.poll) baBn.poll = setInterval(() => { try { baBanner(); } catch (e) {} }, 500);
+  if (!st && baBn.poll) { clearInterval(baBn.poll); baBn.poll = 0; }
+  const el = $id('ba-banner'), B = BA_BN[st];
+  if (!el || !B) return;
+  const u = el.querySelector('.k use'), k = $id('ba-banner-k');
+  if (u) u.setAttribute('href', '#i-' + B.ic);
+  if (k) k.textContent = B.k;
+  baBannerTip(el, B.tip); baBannerTip(el.querySelector('button'), B.live);
+}
+function baBanner() {
+  const want = baBannerWant();
+  if (want === baBn.st) { if (baBn.timer) { clearTimeout(baBn.timer); baBn.timer = 0; } }
+  else if (want === 2) baBannerSet(2);
+  else if (!baBn.timer) baBn.timer = setTimeout(() => {
+    baBn.timer = 0;
+    const w = baBannerWant();
+    if (w !== baBn.st) { baBannerSet(w); baBannerText(); }
+  }, BA_BN_OFF);
+  if (want) baBannerText();   // (on its way out it keeps its last words: in LIVE the playhead is no moment)
+}
+function baBannerText() {
+  if (!baBn.st) return;
+  const key = baBn.st + ':' + bhLnSelKey() + ':' + Math.floor(bhClk.t);
   if (key === baBn.key) return;
   baBn.key = key;
-  // (the lane whose audio it is and the frequency it was on then: a decimator's lane names only the decimator)
+  // (the lane played and the frequency it was on then: a decimator's lane names only the decimator)
   const L = bhLnSel(), el = $id('ba-banner-t'), b = L && !L.earlier ? L.blocks.find(b => b.t0 <= bhClk.t && bhClk.t < b.t1) : null;
   const txt = (L && L.name ? L.name + (b && b.mhz !== null && !b.k ? ' ' + bhLnMhzTxt(b.mhz) + ' MHz' : '') + ' · ' : '') +
               bhTime(bhClk.t, true, new Date((bhClk.t - bhClockOff) * 1000).toDateString() !== new Date().toDateString());   // (the day only when it is not today's)

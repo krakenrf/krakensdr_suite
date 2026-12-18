@@ -2307,11 +2307,44 @@ overlay on the spectrum for the same reason.
 
 `baBanner()` is called from `baSync` right after `baLiveMute`, so the bar
 and the muting cannot disagree: shown while `baS` is the clock's session
-and the page's audio switch is on (switched off, nothing is heard: no bar);
-paused in the past, the live audio is back and the bar goes. It is taken
-away 700 ms after the session ended (`BA_BN_OFF`), so a seek or a scrub
-while playing does not make the top bar's controls jump; its text is
-written once a second at most.
+and the page's audio switch is on (switched off there was no bar - changed
+the day after, below); paused in the past, the live audio is back and the
+bar goes. It is taken away 700 ms after the session ended (`BA_BN_OFF`), so
+a seek or a scrub while playing does not make the top bar's controls jump;
+its text is written once a second at most.
+
+**Whenever the past plays (2026-12-19).** The user played the past with
+the top bar's audio switched off and reported no warning: the bar was the
+audio's alone. `baBannerWant()` now has three states. 2: a session of the
+clock with the page's audio on - "REPLAYED AUDIO - not live", the speaker,
+as above. 1: the recording's clock playing the past without it - "REPLAYED
+BEARINGS - not live", the clock pictogram (the page's audio off, a speed
+other than 1x, Recorded audio off, no audio kept there, the Bearings window
+closed: the map still shows the playhead's moment); what is heard then is
+live, and the tooltip says so. 0: no bar - LIVE, paused, a file in the
+window, not coherent mode. State 2 is taken at once; every other change
+once it held `BA_BN_OFF`, so a seek while the audio plays and Play's first
+moment (the session starts a moment after the clock) never show the
+bearings' words. On its way out the bar keeps its last words (in LIVE the
+playhead is no moment). While it shows it is also looked at twice a second:
+a change of mode writes no clock. Paused in the past stays without a bar:
+nothing plays, and the map's and the DoA plot's own "Past" badges mark what
+is drawn.
+
+Tested by a second click journey on the programme scene (24 checks, 24
+pass; on the page from before 12 of 22, every miss a missing bar): the
+page's audio off - paused in the past no bar, Play the bearings' bar in
+0.7 s with the decimator and the moment, its time moving; the audio
+switched on - the audio's words, the live audio muted; a seek - 30 looks,
+always the audio's words; the audio off again, 2x by the select's arrow
+key, Recorded audio off - the bearings' words with the live audio not
+muted, and back each time; Pause - gone in 0.7 s; Play with the audio on -
+40 looks, never the bearings' words first; the window closed while
+playing - the bearings' bar; its LIVE button - LIVE, the bar keeping its
+words on the way out (a first try wrote the LIVE clock's "1 Jan" there:
+the check caught it); at 390 px inside the screen. The first journey (19
+checks, its audio-off check now expecting the bearings' bar) and the
+timeline's (41) pass.
 
 Tested by clicks in headless Chromium on the programme scene (one journey,
 19 checks, 19 pass): no bar in LIVE nor paused in the past; Play - the bar
