@@ -294,9 +294,10 @@ with every provider (Custom too); Street stays the default.
   style at a switch. The one being made ready lies under the drawn one
   (`vtoOrder`). Cost: a second WebGL context and canvas (the pane's
   device pixels × 4 bytes, ×2 for the drawing buffer: 0.58 M px = 4.6 MB
-  on the 1600 × 1000 test window) plus its tile cache; the JS heap was
-  the same with one and with two maps (29.4 MB). An online map not shown for 60 s
-  is removed (its context and tiles freed; made again when needed).
+  on the 1600 × 1000 test window) plus its tiles (MapLibre's cache, GPU
+  buffers; not measured - the JS heap, 29 - 37 MB, did not show it). An
+  online map not shown for 60 s is removed (its context and tiles freed;
+  made again when needed).
 - **Save this view**: not offered with a Vector layer - "The Vector
   server doesn't allow saving - use Download a map." in the panel.
 - **Crash guard** (`vtoStrike` / `vtoTrip`, `kraken_vto_strikes`, the
