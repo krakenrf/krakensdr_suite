@@ -5068,9 +5068,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     </div>
     <div class="info" id="set-mp-msg"></div>
     <!-- 🗺 Download a map (OFFLINE MAPS): the vector map source and the place search, per browser -->
-    <div class="lbl">Vector map source<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Where Offline maps → Download a map reads OpenStreetMap vector maps: a catalog (.json) like the default, or one .versatiles file. Empty = the default, https://download.versatiles.org/catalog.json (free, run by one person - downloads are only ever started by you). Another address is your own choice: its terms apply. Kept in this browser only.</span></span></div>
+    <div class="lbl">Vector map source<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Where Download a map gets its maps. Empty = download.versatiles.org. Saved in this browser only.</span></span></div>
     <input type="text" id="set-ov-cat" style="width:100%" spellcheck="false" autocapitalize="off" placeholder="https://download.versatiles.org/catalog.json" oninput="setDlgEdit()">
-    <div class="lbl">Place search<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The search address used by the map's search and by Download a map: a Nominatim-compatible /search address. Empty = OpenStreetMap's Nominatim (https://nominatim.openstreetmap.org/search; its usage policy: searches only when you press Enter, at most one a second). Kept in this browser only.</span></span></div>
+    <div class="lbl">Place search<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The search the map uses for place names. Empty = OpenStreetMap's Nominatim. Saved in this browser only.</span></span></div>
     <input type="text" id="set-ov-geo" style="width:100%" spellcheck="false" autocapitalize="off" placeholder="https://nominatim.openstreetmap.org/search" oninput="setDlgEdit()">
     <div class="b">
       <button type="button" class="btn sm" onclick="setDlgTest()" title="Load a tile with these settings to check the key">Test</button>
@@ -28861,7 +28861,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // the batch's records; the gzip size against the source's Brotli (measured +6 to +12 %)
   const OV_JOIN = 262144, OV_CUT = 8388608, OV_RAW_MAX = 16777216, OV_IDX_BUDGET = 16777216, OV_IDX_REQS = 48, OV_BATCH_N = 4096, OV_BATCH_B = 4194304;
   const OV_GZ = 1.09, OV_GZ_HI = 1.12, OV_ZLO = 6, OV_ZHI = 14, OV_INFLIGHT = 2;
-  const OV_REPLACED = 'The map file at the source changed while this page read it - Resume downloads the rest from the changed file (the tiles saved so far stay)';
+  const OV_REPLACED = 'The map source changed - Resume downloads the rest';
   // stall: no byte for this long = no answer; rate: a request may take at most stall + its size at
   // this rate (bytes / s) in all - a source that drips a byte now and then does not hold a slot for hours
   let ovT = {stall: 30000, catAge: 600000, rate: 16384};   // (tests shorten them)
@@ -28887,8 +28887,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     try { p = new URL(v); } catch (e) { return 'is not a web address'; }
     if (p.protocol !== 'https:' && p.protocol !== 'http:') return 'must start with https://';
     if (p.username || p.password) return 'must not hold a user name or password';
-    if (mapMixedBlocked(p.href)) return 'is http:// - this https page can only ask https:// addresses (or http://localhost)';
-    if (!geo) { const g = offGateUrl(p.href); if (!g.ok) return g.no ? 'is on a server whose terms do not allow saving its maps' : 'is not an address this page can ask'; }
+    if (mapMixedBlocked(p.href)) return 'must start with https://, like this page';
+    if (!geo) { const g = offGateUrl(p.href); if (!g.ok) return g.no ? 'is on a server that doesn\'t allow saving its maps' : 'can\'t be used'; }
     return '';
   }
   // the geocoder's address (the place search and the map search's): the setting, else Nominatim's
@@ -28919,10 +28919,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const ca = a ? a.value.trim() : '', ge = b ? b.value.trim() : '';
     let w = ca ? offVecAddrWhy(ca, false) : '';
     if (w) return 'The vector map source ' + w + '.';
-    if (ca && !/\.(json|versatiles)$/i.test(new URL(ca).pathname)) return 'The vector map source must be a catalog (.json) or a .versatiles file.';
-    if (ca.includes('#')) return 'The vector map source must not hold a # (a fragment).';
+    if (ca && !/\.(json|versatiles)$/i.test(new URL(ca).pathname)) return 'The vector map source must end in .json or .versatiles.';
+    if (ca.includes('#')) return 'The vector map source must not contain #.';
     w = ge ? offVecAddrWhy(ge, true) : '';
-    if (!w && ge.includes('#')) w = 'must not hold a # (a fragment): the query goes after it';
+    if (!w && ge.includes('#')) w = 'must not contain #';
     return w ? 'The place search address ' + w + '.' : '';
   }
   function offVecDlgSave() {
@@ -29628,7 +29628,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function ovForget(url) { ovFiles.clear(); ovWork({op: 'forget', pre: url ? url + '|' : ''}).catch(() => {}); }
   async function ovGet(url, a, b, F, r, cap) {
     const g = offGateUrl(url);
-    if (!g.ok || mapMixedBlocked(url)) throw {k: 'stop', why: g.no ? 'The map file is on a server whose terms do not allow saving its maps (' + OFF_NO[g.no][0] + ')' : 'The map source\'s address is not one this page can ask - see Setup Settings → Map'};
+    if (!g.ok || mapMixedBlocked(url)) throw {k: 'stop', why: g.no ? 'The map source doesn\'t allow saving its maps - pick another in Setup Settings → Map' : 'The map source\'s address can\'t be used - fix it in Setup Settings → Map'};
     const h = {};
     if (a !== null) h.Range = 'bytes=' + a + '-' + b;
     const ac = new AbortController(), t0 = performance.now(), lim = ovT.stall + 1000 * (a !== null ? b - a + 1 : cap || 0) / ovT.rate;
@@ -29640,9 +29640,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const left = t0 + lim - performance.now();
       tm = setTimeout(() => { late = true; idle = performance.now() - last; ac.abort(); }, Math.max(0, Math.min(ovT.stall, left)));
     };
-    const lateWhy = () => !got ? 'the map source did not answer within ' + Math.round(ovT.stall / 1000) + ' s'
-      : idle >= ovT.stall / 2 ? 'the map source stopped answering (nothing for ' + Math.max(1, Math.round(idle / 1000)) + ' s)'
-      : 'the map source sends too slowly (less than ' + Math.round(ovT.rate / 1024) + ' kB/s)';
+    const lateWhy = () => !got ? 'no answer from the map source in ' + Math.round(ovT.stall / 1000) + ' s'
+      : idle >= ovT.stall / 2 ? 'the map source stopped answering for ' + Math.max(1, Math.round(idle / 1000)) + ' s'
+      : 'the map source is too slow, under ' + Math.round(ovT.rate / 1024) + ' kB/s';
     if (r) r.acs.add(ac);
     const host = g.host;
     try {
@@ -29651,13 +29651,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       try { res = await fetch(url, {mode: 'cors', credentials: 'omit', redirect: 'manual', cache: 'no-store', headers: h, signal: ac.signal}); }
       catch (e) {
         if (ac.signal.aborted && !late) throw {k: 'abort'};
-        throw {k: 'glob', net: true, why: late ? lateWhy() : 'can\'t reach ' + host + ' (no internet?), or it does not let a page read its files (CORS)'};
+        throw {k: 'glob', net: true, why: late ? lateWhy() : 'no internet, or ' + host + ' blocks this page'};
       }
-      if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) throw {k: 'stop', why: 'The map source sends the requests on to another address (a redirect), which this page does not follow - put the final address in Setup Settings → Map'};
+      if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) throw {k: 'stop', why: 'The map source redirects to another address - enter that address in Setup Settings → Map'};
       got = true; last = performance.now();
       const st = res.status;
       if (st === 412) throw {k: 'stop', repl: true, why: OV_REPLACED};
-      if (a !== null && st === 200) throw {k: 'stop', why: 'The map source sends the whole file instead of the part asked for (it does not answer Range requests) - nothing more is asked of it'};
+      if (a !== null && st === 200) throw {k: 'stop', why: 'The map source can\'t send parts of a file - pick another in Setup Settings → Map'};
       if (st === 429 || st === 503) throw {k: 'glob', ra: offRetryAfter(res), why: 'the map source answered HTTP ' + st};
       if (st >= 500 || st === 408) throw {k: 'part', why: 'the map source answered HTTP ' + st};
       if (st !== 200 && st !== 206) throw {k: 'now', st, why: 'the map source answered HTTP ' + st};
@@ -29666,11 +29666,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (a !== null) {
         if (st !== 206) throw {k: 'now', st, why: 'the map source answered HTTP ' + st};
         const cr = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(res.headers.get('Content-Range') || '').trim());
-        if (!cr) throw {k: 'stop', why: 'The map source does not let a page read which part of the file it sent (Content-Range)'};
+        if (!cr) throw {k: 'stop', why: 'The map source doesn\'t say which part it sent - pick another in Setup Settings → Map'};
         len = +cr[3];
         if (F && !ovSame(F, len, etag)) { try { res.body.cancel(); } catch (e) {} throw {k: 'stop', repl: true, why: OV_REPLACED}; }
         if (F && F.tag === null && ovTag(etag)) { F.tag = ovTag(etag); F.etag = etag; }   // (the first readable tag: the file's from now on)
-        if (+cr[1] !== a || +cr[2] !== Math.min(b, len - 1)) throw {k: 'part', why: 'the map source sent another part than the one asked for'};
+        if (+cr[1] !== a || +cr[2] !== Math.min(b, len - 1)) throw {k: 'part', why: 'the map source sent the wrong part'};
         want = +cr[2] - +cr[1] + 1;
       }
       // the body as it comes: 30 s without a byte = no answer; never more than asked for
@@ -29684,15 +29684,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         catch (e) {
           if (ac.signal.aborted && !late) throw {k: 'abort'};
           if (late) throw {k: 'glob', why: lateWhy()};
-          throw {k: 'part', why: 'a part of the map file did not arrive whole'};
+          throw {k: 'part', why: 'a download from the map source was cut short'};
         }
         if (x.done) break;
         last = performance.now();
-        if (n + x.value.length > want) { try { rd.cancel(); } catch (e) {} throw a !== null ? {k: 'part', why: 'the map source sent more than the part asked for'} : {k: 'now', why: 'the answer is larger than ' + offB(cap)}; }
+        if (n + x.value.length > want) { try { rd.cancel(); } catch (e) {} throw a !== null ? {k: 'part', why: 'the map source sent more than asked'} : {k: 'now', why: 'the map source\'s answer is over ' + offB(cap)}; }
         if (out) out.set(x.value, n); else parts.push(x.value);
         n += x.value.length;
       }
-      if (a !== null && n !== want) throw {k: 'part', why: 'a part of the map file did not arrive whole'};
+      if (a !== null && n !== want) throw {k: 'part', why: 'a download from the map source was cut short'};
       let buf = out;
       if (!buf) { buf = new Uint8Array(n); let p = 0; for (const v of parts) { buf.set(v, p); p += v.length; } }
       return {buf, etag, len};
@@ -29718,24 +29718,24 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   async function ovCatalog(r, force) {
     const c = offVecCfg(), why = offVecAddrWhy(c.cat, false);
-    if (why) throw {k: 'stop', why: 'The vector map source ' + why + ' - see Setup Settings → Map'};
+    if (why) throw {k: 'stop', why: 'The vector map source ' + why + ' - fix it in Setup Settings → Map'};
     if (!force && ovCat.v && ovCat.key === c.cat && Date.now() - ovCat.at < ovT.catAge) return ovCat.v;
     let v;
     if (/\.versatiles$/i.test(new URL(c.cat).pathname)) {
       const f = ovFileOf(c.cat);
-      if (!f) throw {k: 'stop', why: 'The vector map source\'s address is not a .versatiles file this page can read'};
+      if (!f) throw {k: 'stop', why: 'The vector map source\'s file can\'t be used - fix it in Setup Settings → Map'};
       v = {files: [f], latest: f, index: f.url + '.index.json'};
     } else {
       const res = await ovGet(c.cat, null, null, null, r, 2097152);
       let j = null;
       try { j = JSON.parse(new TextDecoder().decode(res.buf)); } catch (e) {}
       const ds = j && Array.isArray(j.datasets) ? j.datasets.find(d => d && d.slug === 'osm-vector') : null;
-      if (!ds) throw {k: 'stop', why: 'The vector map source\'s catalog is not one this page can read (no "osm-vector" map in it)'};
+      if (!ds) throw {k: 'stop', why: 'The vector map source\'s catalog can\'t be read - fix it in Setup Settings → Map'};
       const files = (Array.isArray(ds.versions) ? ds.versions : []).slice(0, 50).map(x => x && typeof x.url === 'string' ? ovFileOf(x.url, x.date) : null).filter(Boolean);
       const ld = ds.latest && typeof ds.latest.date === 'string' ? ds.latest.date : '';
       // the dated file of latest.date (latest.url is the undated address, overwritten by the next map)
       const latest = files.find(f => ld && f.date === ld) || files[0] || null;
-      if (!latest) throw {k: 'stop', why: 'The vector map source\'s catalog names no map file this page can read'};
+      if (!latest) throw {k: 'stop', why: 'The vector map source\'s catalog lists no usable map - fix it in Setup Settings → Map'};
       const ix = ds.latest && typeof ds.latest.index === 'string' && latest.date === ld ? ovFileOf(ds.latest.index.replace(/\.index\.json$/, '')) : null;
       v = {files, latest, index: ix ? ix.url + '.index.json' : ''};
     }
@@ -29746,30 +29746,30 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // header asked again when a run starts (its 206 checked against the file as opened). Every offset / length is checked against
   // the file's length before it is asked for
   const ovFiles = new Map();
-  const OV_DAMAGED = 'The map file at the source is damaged or not one this page can read';
-  const OV_NODEC = 'This browser could not load the map decoder (is /vendor/ served?)';
+  const OV_DAMAGED = 'The map source sent damaged data - try again later';
+  const OV_NODEC = 'The map decoder didn\'t load';
   async function ovOpen(f, r, again) {
     let F = ovFiles.get(f.url);
     if (F && !again) return F;
     const h = await ovGet(f.url, 0, 65, F || null, r);
-    if (h.buf.length < 66 || !(h.len >= 66)) throw {k: 'stop', why: OV_DAMAGED + ' (shorter than its header)'};
+    if (h.buf.length < 66 || !(h.len >= 66)) throw {k: 'stop', why: OV_DAMAGED};
     const u = h.buf, dv = new DataView(u.buffer, u.byteOffset, 66);
     const u64 = o => { const v = dv.getUint32(o) * 4294967296 + dv.getUint32(o + 4); return v <= Number.MAX_SAFE_INTEGER ? v : -1; };
-    if (String.fromCharCode(...u.subarray(0, 14)) !== 'versatiles_v02') throw {k: 'stop', why: OV_DAMAGED + ' (not a VersaTiles v02 file)'};
+    if (String.fromCharCode(...u.subarray(0, 14)) !== 'versatiles_v02') throw {k: 'stop', why: OV_DAMAGED};
     const fmt = u[14], pre = u[15], zmin = u[16], zmax = u[17];
-    if (fmt !== 0x20) throw {k: 'stop', why: 'The map file at the source does not hold vector tiles (MVT)'};
-    if (pre > 2) throw {k: 'stop', why: 'The map file at the source is compressed in a way this page can\'t read (' + (pre === 3 ? 'Zstandard' : 'code ' + pre) + ')'};
+    if (fmt !== 0x20) throw {k: 'stop', why: 'The map source\'s file is not a vector map - pick another in Setup Settings → Map'};
+    if (pre > 2) throw {k: 'stop', why: 'The map source\'s file uses ' + (pre === 3 ? 'Zstandard' : 'compression ' + pre) + ', which the map can\'t read - pick another in Setup Settings → Map'};
     const len = h.len, mo = u64(34), ml = u64(42), bo = u64(50), bl = u64(58);
     if (!(len > 66) || zmin > zmax || zmax > 30 || mo < 0 || ml < 0 || bo < 0 || bl < 1 || mo + ml > len || bo + bl > len || ml > 1048576 || bl > 33554432)
-      throw {k: 'stop', why: OV_DAMAGED + ' (its header)'};
+      throw {k: 'stop', why: OV_DAMAGED};
     if (F && ovSame(F, len, h.etag)) return F;
     const tag = ovTag(h.etag);
     F = {url: f.url, id: f.url + '|' + len + '|' + (tag || ''), name: f.name, date: f.date, etag: h.etag, tag, len, pre, zmin, zmax, blocks: new Map(), json: '', idx: new Set()};
     const bi = await ovGet(f.url, bo, bo + bl - 1, F, r);
     // (read in the worker: up to 262,144 entries - a long task on the page's thread)
     const d = await ovWork({op: 'bi', max: 33 * 65536 * 4, len, buf: bi.buf.buffer});
-    if (!d.ok) throw d.err === 'no decoder' ? {k: 'nodec', why: OV_NODEC} : {k: 'stop', why: OV_DAMAGED + ' (its block index can\'t be read)'};
-    if (d.bad) throw {k: 'stop', why: OV_DAMAGED + ' (' + d.bad + ')'};
+    if (!d.ok) throw d.err === 'no decoder' ? {k: 'nodec', why: OV_NODEC} : {k: 'stop', why: OV_DAMAGED};
+    if (d.bad) throw {k: 'stop', why: OV_DAMAGED};
     F.blocks = ovBlockTab(d.keys, d.ents);
     if (ml > 0) {
       const mt = await ovGet(f.url, mo, mo + ml - 1, F, r);
@@ -29812,7 +29812,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const d = await ovWork({op: 'idx', key: k, n: (blk.c1 - blk.c0 + 1) * (blk.r1 - blk.r0 + 1), buf: x.buf.buffer}, [x.buf.buffer], {run: r});
     if (!d.ok && d.err === 'cancelled') throw {k: 'abort'};
     if (!d.ok && d.err === 'no decoder') throw {k: 'nodec', why: OV_NODEC};
-    if (!d.ok) throw {k: 'stop', why: OV_DAMAGED + ' (the tile index of zoom ' + blk.L + ' can\'t be read)'};
+    if (!d.ok) throw {k: 'stop', why: OV_DAMAGED};
     return k;
   }
   // the source's own size index (its address in the catalog): estimates where the exact sizes
@@ -29858,9 +29858,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     try {
       const x = await ovGetGeo(u);
       const d = await ovWork({op: 'geo', buf: x.buffer});   // (JSON.parse of up to 8 MB: in the worker)
-      if (!d.ok || !Array.isArray(d.rows)) why = 'The place search sent an answer this page can\'t read';
+      if (!d.ok || !Array.isArray(d.rows)) why = 'The place search\'s answer can\'t be read - try again later';
       else rows = d.rows.map(ovGeoRow).filter(Boolean);
-    } catch (e) { why = e && typeof e.why === 'string' ? e.why : 'The place search failed'; }
+    } catch (e) { why = e && typeof e.why === 'string' ? e.why : 'The place search failed - try again'; }
     ovBusy = false;
     if (seq !== ovSeq) return;
     if (rows) {
@@ -29873,23 +29873,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // a geocoder request: the address parsed (http(s), not mixed content), no redirect followed, no
   // credentials, 20 s, at most 8 MB
   async function ovGetGeo(u) {
-    if (offVecAddrWhy(u, true)) throw {why: 'The place search address can\'t be asked - see Setup Settings → Map'};
+    if (offVecAddrWhy(u, true)) throw {why: 'The place search address can\'t be used - fix it in Setup Settings → Map'};
     const ac = new AbortController(), tm = setTimeout(() => ac.abort(), 20000);
     try {
       let res;
       try { res = await fetch(u, {mode: 'cors', credentials: 'omit', redirect: 'manual', signal: ac.signal}); }
-      catch (e) { throw {why: 'Can\'t reach the place search (no internet?)'}; }
-      if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) throw {why: 'The place search sends the request on to another address (a redirect), which this page does not follow'};
+      catch (e) { throw {why: 'Can\'t reach the place search - no internet?'}; }
+      if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) throw {why: 'The place search redirects to another address - enter that one in Setup Settings → Map'};
       if (res.status === 429 || res.status === 503) throw {why: 'The place search is busy - try again in a minute'};
       if (!res.ok) throw {why: 'The place search answered HTTP ' + res.status};
       const rd = res.body.getReader(), parts = [];
       let n = 0;
       for (;;) {
         let x;
-        try { x = await rd.read(); } catch (e) { throw {why: 'The place search\'s answer did not arrive whole'}; }
+        try { x = await rd.read(); } catch (e) { throw {why: 'The place search\'s answer was cut short - try again'}; }
         if (x.done) break;
         n += x.value.length;
-        if (n > 8388608) { try { rd.cancel(); } catch (e) {} throw {why: 'The place search\'s answer is too large'}; }
+        if (n > 8388608) { try { rd.cancel(); } catch (e) {} throw {why: 'The place search\'s answer is too large - try a narrower name'}; }
         parts.push(x.value);
       }
       const b = new Uint8Array(n);
@@ -29937,7 +29937,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (row.rings.length > 1) {
       const gen = p.gen, d = await ovWork({op: 'parts', rings: row.rings});
       if (p !== offVec || gen !== p.gen) return;
-      if (!d.ok) { p.st = ''; p.err = 'The outline could not be worked out'; offRender(); return; }
+      if (!d.ok) { p.st = ''; p.err = 'This place\'s outline can\'t be used - pick another result'; offRender(); return; }
       const big = d.parts ? d.parts[0].km2 : 0;
       p.parts = d.parts; p.tick = d.parts ? d.parts.map(q => !q.small && q.km2 >= big / 100) : null;
     }
@@ -29995,8 +29995,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // (a ring around a pole: refused - nothing drawn, no cells; a place of several parts: that part can be unticked)
       if (o.ok && o.pole) {
         p.seg = null; p.lods = null; p.st = '';
-        p.err = (p.parts ? 'A part ticked runs' : offPlain(p.name) + ' runs') + ' all the way around a pole - an area like that can\'t be drawn or saved on this map: '
-              + (p.parts ? 'untick it, or ' : '') + 'use This view instead';
+        p.err = (p.parts ? 'A ticked part' : offPlain(p.name)) + ' can\'t be downloaded by outline - '
+              + (p.parts ? 'untick it or ' : '') + 'use This view';
         offRender(); mapDraw(); return;
       }
       if (o.ok) {
@@ -30006,7 +30006,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       }
       const d = await ovWork({op: 'cells', rings, z: OV_ZHI, max: maxc});
       if (p !== offVec || gen !== p.gen) return;
-      if (!d.ok) { p.st = ''; p.err = d.err === 'the worker stopped' ? 'This browser could not run the map decoder (is /vendor/ served?)' : 'The outline could not be worked out'; offRender(); return; }
+      if (!d.ok) { p.st = ''; p.err = d.err === 'the worker stopped' ? 'The map decoder stopped - pick the area again' : 'This place\'s outline can\'t be used - pick another result'; offRender(); return; }
       for (let z = OV_ZLO; z <= OV_ZHI; z++) {
         let c = z;
         while (c >= 0 && !d.byC[c]) c--;
@@ -30017,8 +30017,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const v = p.v;
       for (let z = OV_ZLO; z <= OV_ZHI; z++) { const a = Object.assign({z, zmin: 0}, offViewRect(v.mx, v.my, v.z, v.w, v.h, z)); p.per[z] = {a, n: ovTotal(a), b: null, est: false}; }
     }
-    if (!p.per.some(Boolean)) { p.st = ''; p.err = 'The outline covers no map tile'; offRender(); return; }
-    p.st = 'Reading the map\'s index…';
+    if (!p.per.some(Boolean)) { p.st = ''; p.err = 'Nothing to download inside this outline'; offRender(); return; }
+    p.st = 'Reading the map source…';
     offRender();
     try {
       const cat = await ovCatalog(null, false);
@@ -30031,8 +30031,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     } catch (e) {
       if (p !== offVec || gen !== p.gen) return;
       if (e && e.repl) ovForget(p.file ? p.file.url : '');
-      p.st = ''; p.err = e && e.repl ? 'The map file at the source changed while this page read it - pick again to read the new one'
-                       : e && typeof e.why === 'string' && e.why ? e.why.charAt(0).toUpperCase() + e.why.slice(1) : 'The map source could not be read';
+      p.st = ''; p.err = e && e.repl ? 'The map source changed - pick the area again'
+                       : e && typeof e.why === 'string' && e.why ? e.why.charAt(0).toUpperCase() + e.why.slice(1) : 'Can\'t read the map source - try again later';
     }
     offRender();
   }
@@ -30049,7 +30049,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       for (let L = 0; L <= z; L++) for (const b of ovBlocks(e.a, L)) { const B = F.blocks.get(L + '/' + b.bx + '/' + b.by); if (B && !F.idx.has(L + '/' + b.bx + '/' + b.by) && !need.includes(B)) need.push(B); }
       if (spent + need.reduce((t, B) => t + B.ilen, 0) > OV_IDX_BUDGET || reqs + need.length > OV_IDX_REQS) break;
       for (const B of need) {
-        p.st = 'Reading the map\'s index… (' + offB(spent) + ')';
+        p.st = 'Reading the map source… ' + offB(spent);
         offRenderSoon();
         await ovIdx(F, B, null);
         F.idx.add(B.L + '/' + B.bx + '/' + B.by);
@@ -30129,8 +30129,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // why a detail can't be downloaded ('' = it can)
   function ovWhyNot(p, e) {
     const lim = offI(offState && offState.max_vector_area_tiles) || 2000000, fr = offFree();
-    if (e.n > lim) return 'Too many tiles: ' + offN(e.n) + ' - at most ' + offN(lim) + ' an area: pick less detail' + (p.kind === 'place' ? ', or fewer parts' : '');
-    if (fr !== null && e.b !== null && e.b * OV_GZ_HI > fr) return 'About ' + offB(e.b * OV_GZ) + ' - more than the ' + offB(fr) + ' the receiver has free for maps';
+    if (e.n > lim) return offN(e.n) + ' tiles - over the ' + offN(lim) + ' limit: pick less detail' + (p.kind === 'place' ? ' or fewer parts' : '');
+    if (fr !== null && e.b !== null && e.b * OV_GZ_HI > fr) return 'About ' + offB(e.b * OV_GZ) + ' - the receiver has ' + offB(fr) + ' free: pick less detail';
     return '';
   }
 
@@ -30160,7 +30160,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // 2 s doubling); 5 in a row pause the run. Not the tile's fault: no strike against it
     if (e.k === 'glob') {
       r.fails++;
-      if (r.fails >= OFF_FAILS) { offEnd(r, 'paused', 'Paused after ' + OFF_FAILS + ' failures in a row: ' + why); return false; }
+      if (r.fails >= OFF_FAILS) { offEnd(r, 'paused', OFF_FAILS + ' failures in a row: ' + why + ' - Resume tries again'); return false; }
       const d = e.ra !== null && e.ra !== undefined ? e.ra : Math.min(60000, 2000 * Math.pow(2, r.fails - 1));
       r.notBefore = Math.max(r.notBefore, offT.now() + d);
       say(d);
@@ -30173,10 +30173,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     r.strikes.set(key, n);
     if (n === 1) {
       r.fails++;
-      if (r.fails >= OFF_FAILS) { offEnd(r, 'paused', 'Paused after ' + OFF_FAILS + ' failures in a row: ' + why); return false; }
+      if (r.fails >= OFF_FAILS) { offEnd(r, 'paused', OFF_FAILS + ' failures in a row: ' + why + ' - Resume tries again'); return false; }
     }
     if (e.k === 'now' || n >= OFF_STRIKES) {
-      if (!aside) { offEnd(r, 'paused', 'The map source would not give its index (' + why + ') - Resume tries again'); return false; }
+      if (!aside) { offEnd(r, 'paused', 'The map source didn\'t send its index - Resume tries again'); return false; }
       aside(e.k === 'now' ? 'HTTP ' + (e.st || '') : why);
       return false;
     }
@@ -30201,7 +30201,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         return v;
       } catch (e) {
         if (probe) r.probing = false;
-        const er = e && typeof e.k === 'string' ? e : {k: 'stop', why: OV_DAMAGED + ' (' + String(e && e.message || e).slice(0, 80) + ')'};
+        const er = e && typeof e.k === 'string' ? e : {k: 'stop', why: OV_DAMAGED};
         if (!(await ovFailed(r, g, er, key, aside))) return null;
       } finally { if (probe) r.probing = false; }
     }
@@ -30217,7 +30217,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           const cells = j.cells.filter(c => Array.isArray(c) && c.length === 3 && c.every(Number.isInteger) && c[0] >= j.zmin && c[0] <= j.z && c[1] >= 0 && c[2] >= 0 && c[1] < Math.pow(2, c[0]) && c[2] < Math.pow(2, c[0]));
           if (cells.length === j.cells.length) return {z: j.z, zmin: j.zmin, cells};
         } else if (offAreaOk(j)) return {z: j.z, zmin: j.zmin, x0: j.x0, y0: j.y0, x1: j.x1, y1: j.y1};
-        offEnd(r, 'stopped', 'The receiver sent an area this page can\'t read'); return null;
+        offEnd(r, 'stopped', 'The receiver sent an area the map can\'t read - delete it and download again'); return null;
       }
       const st = res ? res.status : 0;
       const f = await ovRxFail(r, g, st, res, k);
@@ -30235,13 +30235,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       await offSleep(r, Math.min(30000, Math.max(250, ra !== null ? ra : 1000)));
       return offLive(r, g) ? 2 : false;
     }
-    if (st === 409) { offEnd(r, 'paused', 'Another page is saving this map right now (one page at a time) - Resume once it is done'); return false; }
-    if (st === 404) { offEnd(r, 'stopped', 'This saved area is gone (deleted?)'); return false; }
+    if (st === 409) { offEnd(r, 'paused', 'Another page is saving this map - Resume when it is done'); return false; }
+    if (st === 404) { offEnd(r, 'stopped', 'This saved area was deleted'); return false; }
     if (st === 401) { offEnd(r, 'paused', OFF_TOKEN_WHY); askForToken(); return false; }
-    if (st === 507) { offEnd(r, 'stopped', 'The receiver has no space left for it'); return false; }
+    if (st === 507) { offEnd(r, 'stopped', 'The receiver is full - delete saved maps to make room'); return false; }
     if (st === 403 || st === 400 || st === 413 || st === 415) { const tx = res ? await offRxText(res) : ''; offEnd(r, 'stopped', 'The receiver refuses: ' + (tx || 'HTTP ' + st)); return false; }
-    if (k >= 4) { offEnd(r, 'paused', st ? 'The receiver answered HTTP ' + st : 'The receiver does not answer'); return false; }
-    r.why = (st ? 'The receiver answered HTTP ' + st : 'The receiver does not answer') + ' - trying again';
+    if (k >= 4) { offEnd(r, 'paused', st ? 'The receiver answered HTTP ' + st + ' - Resume tries again' : 'The receiver doesn\'t answer - Resume tries again'); return false; }
+    r.why = (st ? 'The receiver answered HTTP ' + st : 'The receiver doesn\'t answer') + ' - trying again';
     offRenderSoon();
     const ra = res ? offRetryAfter(res) : null;
     await offSleep(r, ra !== null ? Math.max(500, ra) : 1000 * (k + 1));
@@ -30324,7 +30324,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // the run (from offGo); a fault in it pauses the run with what went wrong
   function ovRun(r, g) {
-    ovPump(r, g).catch(e => { if (offLive(r, g)) offEnd(r, 'paused', 'The download stopped on an error (' + String(e && e.message || e).slice(0, 120) + ') - Resume tries again'); });
+    ovPump(r, g).catch(e => { if (offLive(r, g)) offEnd(r, 'paused', 'The download hit an error: ' + String(e && e.message || e).slice(0, 120) + ' - Resume tries again'); });
   }
   // the run: the area from the receiver, the source file (the area's own while the catalog lists it),
   // then every block of every level, low zooms first
@@ -30345,7 +30345,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const f = want ? cat.files.find(x => x.name === want) : cat.latest;
     if (!f) {
       r.newer = cat.latest;
-      offEnd(r, 'stopped', 'The source no longer has the map file this area was downloaded from (' + want + ')' + (cat.latest && cat.latest.date ? ' - it has a newer map (' + cat.latest.date + ')' : ''));
+      offEnd(r, 'stopped', 'The map source no longer has this area\'s map' + (cat.latest && cat.latest.date ? ' - Download again uses its map of ' + cat.latest.date : ''));
       return;
     }
     const F = await ovSrc(r, g, 'file', () => ovOpen(f, r, true));
@@ -30381,12 +30381,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const bits = m.bits.buffer.slice(0);
       const d = await ovWork({op: 'plan', key, blk: B, bx: b.bx, by: b.by, join: OV_JOIN, cut: OV_CUT, bits}, [bits], {run: r});
       if (!offLive(r, g)) return false;
-      if (d.damaged) { await ovDamaged(r, g, F, OV_DAMAGED + ' (' + d.damaged + ')'); return false; }
+      if (d.damaged) { await ovDamaged(r, g, F, OV_DAMAGED); return false; }
       if (d.need) { if (!(await ovSrc(r, g, 'idx ' + key, () => ovIdx(F, B, r)))) return false; continue; }
-      if (!d.ok) { offEnd(r, 'paused', 'The map decoder failed (' + d.err + ') - Resume tries again'); return false; }
+      if (!d.ok) { offEnd(r, 'paused', 'The map decoder failed - Resume tries again'); return false; }
       pl = d;
     }
-    if (!pl) { offEnd(r, 'paused', 'The map\'s tile index could not be read - Resume tries again'); return false; }
+    if (!pl) { offEnd(r, 'paused', 'The map source\'s tile index can\'t be read - Resume tries again'); return false; }
     for (const x of pl.bad) ovAside(r, L, x.keys, x.code);
     for (let i = 0; i < pl.marks.length; i += 2) {
       if ((i & 2047) === 2046) await offT.wait(0);   // (a task of its own now and then: the page stays live)
@@ -30406,7 +30406,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function ovAside(r, L, keys, code) {
     for (let i = 0; i < keys.length; i += 2) r.aside.set(L + '/' + keys[i] + '/' + keys[i + 1], code);
-    r.why = 'A tile the source would not give (' + code + ') - ' + offN(r.aside.size) + (r.aside.size === 1 ? ' tile' : ' tiles') + ' set aside for now';
+    r.why = offN(r.aside.size) + (r.aside.size === 1 ? ' tile' : ' tiles') + ' the map source didn\'t send - skipped for now';
     if (r.aside.size > 100000) offEnd(r, 'paused', offAsideWhy(r));
     offRenderSoon();
   }
@@ -30438,7 +30438,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!d.ok) { ovAside(r, L, all(), 'the decoder failed'); return; }
     r.badRow = d.row || 0; r.nbad = (r.nbad || 0) + Math.max(0, (d.nbad || 0) - nb0);
     await take(d);
-    if (d.damaged && offLive(r, g)) await ovDamaged(r, g, F, OV_DAMAGED + ': ' + d.damaged);
+    if (d.damaged && offLive(r, g)) await ovDamaged(r, g, F, OV_DAMAGED);
   }
   // the file found damaged: remembered for the session (by its identity now), the good tiles already in
   // the batch posted (they were fetched and checked: not thrown away), then the run stops. r.halt: no more
@@ -30447,7 +30447,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     ovBadFiles.set(ovKey(F), why);
     if (r.halt) return;
     r.halt = true;
-    r.why = 'Saving the tiles fetched so far…'; offRenderSoon();
+    r.why = 'Saving the tiles so far…'; offRenderSoon();
     if ((await ovFlush(r, g)) && r.post) await r.post;
     if (offLive(r, g)) offEnd(r, 'stopped', why);
   }
@@ -30457,13 +30457,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const ar = offArea(id, area);
     if (!ar) return;
     uiThen(uiConfirm({title: 'Download again', icon: 'download', ok: 'Delete and download',
-      text: ['The source has a newer map. Delete ', {b: offPlain(ar.name)}, ' and download it again from the newer map?']}), async () => {
+      text: ['Delete ', {b: offPlain(ar.name)}, ' and download it again from the newer map?']}), async () => {
       let j = null;
       try { const res = await fetch('maptiles_area/' + encodeURIComponent(id) + '?area=' + area, {headers: offHdr(), cache: 'no-store'}); if (res.ok) j = await res.json(); } catch (e) {}
-      if (!j) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', text: 'The receiver did not send the area'}); return; }
+      if (!j) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', text: 'The receiver didn\'t send the area - try again'}); return; }
       let cat = null, F = null;
       try { cat = await ovCatalog(null, true); F = await ovOpen(cat.latest, null, true); }
-      catch (e) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', text: e && e.why || 'The map source could not be read'}); return; }
+      catch (e) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', text: e && e.why || 'Can\'t read the map source - try again later'}); return; }
       const a = Array.isArray(j.cells) && j.cells.length ? {z: j.z, zmin: j.zmin, cells: j.cells} : {z: j.z, zmin: j.zmin, x0: j.x0, y0: j.y0, x1: j.x1, y1: j.y1};
       const name = String(ar.name || 'Map area');
       if (offRun && offRun.id === id && offRun.area === area) offCancel();
@@ -30546,12 +30546,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function ovHtml() {
     if (!offState || !(offI(offState.max_cells) > 0)) return '';
     const p = offVec, c = offVecCfg(), def = c.geo === OV_GEO_DEF || offVecAddrWhy(c.geo, true);
-    let h = `<div class="off-sh">${icon('globe')}<span>Download a map</span>` + helpTip('<b>Download a map</b>: OpenStreetMap as a vector map (sharp at every zoom), stored in this receiver for use without internet - ' +
-      'the view, or a place found by name: a city, a state, a country.<br><br>This browser reads the parts it needs of the VersaTiles map file (download.versatiles.org, free; data © OpenStreetMap contributors, ODbL) and hands the tiles to the receiver: keep the page open until it is done. ' +
-      'The map file is renewed every few months; an area keeps the date of its file.<br><br>The source and the place search can be changed in Setup Settings → Map.', true) + `</div>` +
-      `<div class="map-vs-row"><button type="button" class="map-btn" data-act="ovview" title="Download the area shown now">${icon('fit')}<span>This view</span></button>` +
-      `<input type="text" id="ov-q" data-k="ovq" maxlength="200" placeholder="Find a place…" autocomplete="off" spellcheck="false" enterkeyhint="search" title="A city, a state, a country… - Enter searches (OpenStreetMap's search, online)" onkeydown="if(event.key==='Enter'){event.preventDefault();ovFind()}">` +
-      `<button type="button" class="map-btn i" data-act="ovfind" aria-label="Find" title="Find the place (OpenStreetMap's search, online)"${ovBusy ? ' disabled' : ''}>${icon('search')}</button></div>`;
+    let h = `<div class="off-sh">${icon('globe')}<span>Download a map</span>` + helpTip('<b>Download a map</b> stores OpenStreetMap for the view or a place, for use without internet. Keep this page open until it is done. Map data © OpenStreetMap contributors.', true) + `</div>` +
+      `<div class="map-vs-row"><button type="button" class="map-btn" data-act="ovview" title="Download the area shown.">${icon('fit')}<span>This view</span></button>` +
+      `<input type="text" id="ov-q" data-k="ovq" maxlength="200" placeholder="Find a place…" autocomplete="off" spellcheck="false" enterkeyhint="search" title="Type a place name and press Enter." onkeydown="if(event.key==='Enter'){event.preventDefault();ovFind()}">` +
+      `<button type="button" class="map-btn i" data-act="ovfind" aria-label="Find" title="Find a place by name."${ovBusy ? ' disabled' : ''}>${icon('search')}</button></div>`;
     if (ovMsg) h += `<div class="off-note${ovMsgW ? ' w' : ''}">${escapeHtml(ovMsg)}</div>`;
     if (ovRes && ovRes.length && !p) {
       h += `<div class="ov-res" data-k="ovres">` + ovRes.map((x, i) => `<button type="button" class="ov-it" data-act="ovpick" data-area="${i}" data-k="ovr${i}"><span class="nm">${offTx(x.name)}</span>` +
@@ -30560,8 +30558,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     if (!p) return h;
     h += `<div class="ov-pick" data-k="ovpick"><div class="l1">${icon('pin', 't')}<span class="nm" title="${offTx(p.name)}">${offTx(p.name)}</span>` + (p.typ ? `<span class="off-tag">${offTx(p.typ)}</span>` : '') +
-      `<button type="button" class="map-btn i" data-act="ovclear" aria-label="Clear" title="Clear: pick another place">${icon('close')}</button></div>`;
-    if (p.box) h += `<div class="off-note w">No outline for this place: its bounding box is used</div>`;
+      `<button type="button" class="map-btn i" data-act="ovclear" aria-label="Clear" title="Clear this place.">${icon('close')}</button></div>`;
+    if (p.box) h += `<div class="off-note w">No outline - the box around it is used</div>`;
     if (p.parts) {
       h += `<div class="ov-parts">` + p.parts.map((g, i) => `<label class="ck" data-k="ovp${i}"><input type="checkbox" data-act="ovpart" data-area="${i}"${p.tick[i] ? ' checked' : ''}>` +
         `<span>${g.small ? offN(g.n) + ' small parts' : i === 0 ? 'The largest part' : 'Part near ' + ovLL(g.la, g.lo)} · ${ovKm2(g.km2)}</span></label>`).join('') + `</div>`;
@@ -30573,11 +30571,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       p.zShown = pick;
       const opt = z => { const x = p.per[z]; return `<option value="${z}">Zoom ${z}${z === 14 ? ' (all)' : ''} · ${offN(x.n)} tiles` + (x.b === null ? '' : ' · ' + (x.est ? '≈ ' : 'about ') + offB(x.b * OV_GZ)) + `</option>`; };
       const busy = !!(offRun && offRun.st === 'run'), why = ovWhyNot(p, e), dis = busy || ovAdding || !p.file || !!why || !!p.st;
-      h += `<div class="map-vs-row"><input type="text" id="ov-name" data-k="ovname" maxlength="60" placeholder="${offTx(p.name)}" value="${offTx(p.nm || '')}" oninput="if(offVec)offVec.nm=this.value" title="The area's name (1 - 60 characters)">` +
-        `<select id="ov-z" data-k="ovz" title="Detail: the deepest zoom (14 = everything; less = smaller) - each with its tiles and size" onchange="ovZ=+this.value;offRender()">${zs.map(opt).join('')}</select>` +
-        `<button type="button" class="map-btn on" data-act="ovgo"${dis ? ' disabled' : ''} title="${escapeHtml(ovAdding ? 'Waiting for the receiver…' : busy ? 'This page is saving an area: wait until it is done, or Cancel it' : why || 'Download zoom 0 to ' + pick)}">${icon('download')}<span>Download</span></button></div>`;
+      h += `<div class="map-vs-row"><input type="text" id="ov-name" data-k="ovname" maxlength="60" placeholder="${offTx(p.name)}" value="${offTx(p.nm || '')}" oninput="if(offVec)offVec.nm=this.value" title="The saved area's name.">` +
+        `<select id="ov-z" data-k="ovz" title="The deepest zoom to save." onchange="ovZ=+this.value;offRender()">${zs.map(opt).join('')}</select>` +
+        `<button type="button" class="map-btn on" data-act="ovgo"${dis ? ' disabled' : ''} title="${escapeHtml(ovAdding ? 'Waiting for the receiver…' : busy ? 'Another download is running.' : why || 'Download zoom 0 to ' + pick + '.')}">${icon('download')}<span>Download</span></button></div>`;
       const fr = offFree();
-      const note = p.err || p.st || why || (e.b === null ? '' : (e.est ? 'An estimate from the source\'s size index' : 'Exact from the map\'s index') + ' · map of ' + escapeHtml(p.file ? p.file.date || '?' : '?') + (fr !== null ? ' · ' + offB(fr) + ' free' : ''));
+      const note = p.err || p.st || why || (ovAdding ? 'Waiting for the receiver…' : busy ? 'Another download is running - wait or Cancel it' : '') || (e.b === null ? '' : (e.est ? 'Estimated size' : 'Exact size') + ' · map of ' + escapeHtml(p.file ? p.file.date || '?' : '?') + (fr !== null ? ' · ' + offB(fr) + ' free' : ''));
       h += `<div class="off-note${p.err || why ? ' w' : ''}">${p.err ? escapeHtml(p.err) : note}</div>`;
     } else h += `<div class="off-note${p.err ? ' w' : ''}">${escapeHtml(p.err || p.st || '')}</div>`;
     return h + `</div>`;
@@ -30799,7 +30797,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       return `<div class="l1">${icon('ok', 't')}<span class="nm">Saved: ${nm}</span>${x}</div><div class="l2">${offN(total)} tiles` + (S ? ' · ' + offB(S.s.bytes) + ' in this map' : '') + '</div>';
     if (r.st === 'stopped')
       return `<div class="l1">${icon('no', 't')}<span class="nm">Stopped: ${nm}</span>${x}</div><div class="off-note e">${offTx(r.why)}</div>` +
-             `<div class="l2">${offN(done)} of ${offN(total)} tiles saved` + (r.vec && r.newer && ar ? ` <button type="button" class="map-btn" data-act="ovagain" data-set="${escapeHtml(r.id)}" data-area="${offI(r.area)}" title="Delete this area and download it again from the newer map">${icon('download')}<span>Download again</span></button>` : '') + `</div>`;
+             `<div class="l2">${offN(done)} of ${offN(total)} tiles saved` + (r.vec && r.newer && ar ? ` <button type="button" class="map-btn" data-act="ovagain" data-set="${escapeHtml(r.id)}" data-area="${offI(r.area)}" title="Replace this area with the newer map.">${icon('download')}<span>Download again</span></button>` : '') + `</div>`;
     const run = r.st === 'run';
     return `<div class="l1">${icon(run ? 'download' : 'pause', 't')}<span class="nm">${run ? (r.vec ? 'Downloading' : 'Saving') : 'Paused'}: ${nm}</span></div>` +
       `<div class="off-bar${run ? '' : ' p'}"><i style="width:${(pct * 100).toFixed(1)}%"></i></div>` +
@@ -30847,7 +30845,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           if (mine && (offRun.st === 'run' || offRun.st === 'paused')) st += ' · ' + (offRun.st === 'run' ? 'saving (above)' : 'paused (above)');
           else if (a.active && !offOurs(s.id)) st += ` · <span title="Another page is saving it right now">${icon('hourglass', 't')}<span>being saved</span></span>`;
           else if (s.fmt === 'pbf')   // (a vector area: Download a map's run; the source is the map file)
-            st += offRun && offRun.st === 'run' ? ` · <span title="This page is saving another area">not complete</span>` : ' ' + btn('ovresume', 'play', 'Go on downloading this area', da, 'Resume');
+            st += offRun && offRun.st === 'run' ? ` · <span>Resume after the current download</span>` : ' ' + btn('ovresume', 'play', 'Download the rest of this area.', da, 'Resume');
           else {
             const src = offSrcForSet(s.id), big = src.ok ? offOverLimit(a, MAP_PROVIDERS[src.pid]) : '';
             st += src.ok && !big && !(offRun && offRun.st === 'run') ? ' ' + btn('resume-area', 'play', 'Go on saving this area', da, 'Resume')

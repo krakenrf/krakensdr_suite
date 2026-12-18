@@ -2581,10 +2581,10 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
 - **A ring that runs around a pole** (its walk does not come back to its
   first longitude: it ends 360° away - 0, 90, 180, -90 at 70° N; an
   Arctic sea given as one ring) is not a closed area on this map: the
-  pick is refused, nothing drawn, no Download - "<name> runs all the way
-  around a pole - an area like that can't be drawn or saved on this map:
-  use This view instead". A place of several parts says "A part ticked
-  runs ... untick it, or use This view instead": the parts are the place's
+  pick is refused, nothing drawn, no Download - "<name> can't be
+  downloaded by outline - use This view". A place of several parts says
+  "A ticked part can't be downloaded by outline - untick it or use This
+  view": the parts are the place's
   own rows, so one part around a pole can be unticked and the rest saved
   (chosen over dropping that ring silently, which would save less than the
   place named, and over refusing the whole place, which would refuse a
@@ -2603,8 +2603,9 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
   reports its free space); a detail the user picked stays picked, also
   when parts are ticked, until another place or view is picked. The name
   typed for the area is kept through a recount (ticking a part). Under
-  it: "Exact from the map's index" or "An estimate from the source's
-  size index", the map's date, the free space. Download
+  it: "Exact size" (summed from the blocks' tile indexes, 12.5) or
+  "Estimated size" (the source's size index), the map's date, the free
+  space. Download
   is disabled with the reason when the area has more than
   `max_vector_area_tiles` tiles or more than the free space (the size ×
   1.12: stored gzip is 6 - 12 % more than the file's Brotli; shown
@@ -2613,9 +2614,8 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
   Pause / Resume / Cancel, Resume after a reload). A saved vector area's
   row says "map of <date>"; an unfinished one has Resume. The file at the
   source changed during the run (a 206 with another file identity - 12.4 -
-  or a 412): paused, "The map file at the source changed while this page
-  read it - Resume downloads the rest from the changed file (the tiles saved
-  so far stay)". Everything the page and its worker kept of the old file
+  or a 412): paused, "The map source changed - Resume downloads the rest"
+  (the tiles saved so far stay). Everything the page and its worker kept of the old file
   goes at that moment; Resume opens the file again and plans from the
   changed file's own tile indexes, also without a reload. (One area can then hold tiles
   of two versions of a dated file; a dated file is not expected to change,
@@ -2757,8 +2757,8 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   jobs that can be sent again go to it, a run's jobs answer "no decoder")
   - at most once 2 s after the worker was made, doubling to 30 s while it
   keeps failing, reset once a decoder loads: a back-off, not a loop. A
-  pick then says "This browser could not load the map decoder (is
-  /vendor/ served?)"; in a run a missing decoder is a PAUSE with that
+  pick then says "The map decoder didn't load" (the decoder is
+  `/vendor/brotli/decode.js`, served by the receiver); in a run a missing decoder is a PAUSE with that
   sentence and "Resume tries again" - never "damaged", never in the
   bad-file memory. Before round 3 the worker was never made again: a pick
   said that sentence until a reload, and a run called a good file
@@ -2789,10 +2789,10 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   the page's thread). One 100 MiB bomb of the reviewer's: 0.5 s. **Tiles
   refused**: 16 tiles the decoder refuses (they do not unpack within the
   limit, or are not vector tiles) with no good tile between, or 32 in one
-  run (`OV_BAD_RUN`) however they are spread, stop the run "The map file
-  at the source is damaged or not one this page can read: 16 tiles in a
-  row could not be unpacked" / "... 32 of its tiles could not be
-  unpacked". The cap is small on purpose: the real file gives none (s9's
+  run (`OV_BAD_RUN`) however they are spread, stop the run "The map
+  source sent damaged data - try again later" (until round 4 with the
+  worker's reason after it: "16 tiles in a row could not be unpacked" /
+  "32 of its tiles could not be unpacked"; 12.7). The cap is small on purpose: the real file gives none (s9's
   real run: 18 tiles, none set aside; the stand-ins' fixtures none), and a
   writer that makes a broken tile makes many. Before round 2 a file of 15
   bombs to each good tile was ground through (the reviewer's q_alt2: 675
@@ -2926,14 +2926,16 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   OPTIONS for 34 ranges); a stall timer (30 s without a byte) and a total
   limit: 30 s + the size asked at 16 kB/s (`ovT.rate`) - a glob failure
   (the wait, 5 in a row pause) whose sentence says what came: no answer
-  at all, "did not answer within 30 s"; an answer and then nothing for at
-  least half the stall time, "stopped answering (nothing for N s)" (said
-  "sends too slowly" before round 2: for a small range the total limit is
-  about the stall time, and which timer was nearer chose the words); bytes
-  that kept coming, "sends too slowly (less than 16 kB/s)" - a source that
-  drips a byte now and then. The body read with a reader, never more
-  than asked for (a range: exactly its length, else "did not arrive
-  whole").
+  at all, "no answer from the map source in 30 s"; an answer and then
+  nothing for at least half the stall time, "the map source stopped
+  answering for N s" (said "sends too slowly" before round 2: for a small
+  range the total limit is about the stall time, and which timer was
+  nearer chose the words); bytes that kept coming, "the map source is too
+  slow, under 16 kB/s" - a source that drips a byte now and then (round
+  4's words; before: "did not answer within 30 s", "stopped answering
+  (nothing for N s)", "sends too slowly (less than 16 kB/s)"). The body
+  read with a reader, never more than asked for (a range: exactly its
+  length, else "a download from the map source was cut short").
 - **A file's identity** (`ovTag`, `ovSame`, `F.id`, `ovKey`) is its total
   (the `Content-Range` total) and its ETag when the page can read one (the
   host sends it and exposes it to CORS). The rules (rounds 2 and 3):
@@ -3014,9 +3016,9 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   `latest.url` is never used); the size index = `latest.index` when that
   version is the latest. A `.versatiles` setting is the file itself.
 - **The file** (`ovOpen`): the 66-byte header (magic, MVT, precompression
-  0 / 1 / 2 - Zstandard and others: "compressed in a way this page can't
-  read"; a file shorter than its 66 bytes: "damaged (shorter than its
-  header)"), offsets and lengths within the file's length (from
+  0 / 1 / 2 - Zstandard and others: "The map source's file uses
+  Zstandard, which the map can't read - pick another in Setup Settings →
+  Map"; a file shorter than its 66 bytes: damaged), offsets and lengths within the file's length (from
   Content-Range), the block index (in the worker: Brotli, a multiple of 33
   bytes, each entry inside the file and its level, no block twice), the
   metadata's `vector_layers` (at most 65,536 UTF-8 bytes as
@@ -3025,13 +3027,12 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   again and reuses the file only if its identity is the same (an
   untagged header answer is compared by its total: (b)).
 - **Errors have their sentence**: an exception that is not one of
-  `ovGet`'s (a script error on a file's bytes) becomes "damaged (...)" in
+  `ovGet`'s (a script error on a file's bytes) becomes "damaged" in
   `ovSrc`; `ovFailed` never reads a missing text. A catalog entry whose
   file name has a broken %-escape is skipped (the others still read).
 - **A resume** uses the area's own file (`src`) while the catalog lists
-  it; else it stops "The source no longer has the map file this area was
-  downloaded from (...) - it has a newer map (<date>)" with Download
-  again.
+  it; else it stops "The map source no longer has this area's map -
+  Download again uses its map of <date>" with Download again.
 - **The catalog** is read again at the start of every run (cached 10
   minutes for the pick only): a run notices a newer map.
 - **Requests seen by the source**: GETs only. Before round 1 each range
@@ -3248,3 +3249,68 @@ for suites that script the receiver's refusals.
   and download); the receiver holds 18 gzip'd
   vector tiles; the request log is `PD/out/s9_real.log` (scratch). A dry
   run of the same script against the stand-in came first.
+
+### 12.7 The page's words (round 4, 2026-12-18)
+
+Every text of Download a map was cut down (the user: "way too wordy ...
+short and succinct"): a tooltip is one sentence saying what the control
+does; a `?` tip two or three sentences; a note a few words, the number
+first; a refusal or failure what happened and what to do. No mechanism,
+history or "(...)" asides on the page: they live here. The whole list,
+before and after, was handed to the coordinator (scratch
+`PD/out/texts.tsv`). What the page no longer says, and where it is now:
+
+- **The source** (the old `?` tips): the VersaTiles file of
+  download.versatiles.org, free, run by one person, a new file every few
+  months, downloads only ever started by the user, another address the
+  user's own choice under its own terms (9.8); an area keeps the date of
+  its file (12.1). A catalog `.json` or one `.versatiles` file; a `#` is
+  refused because a geocoder's query would go after it (12.1, Settings).
+  Nominatim's usage policy - a search only on Enter / Find, at most one a
+  second for the whole page (`offGeoSlot`, shared with the map search),
+  the address changeable without a new version (9.8). The data's licence
+  is ODbL; the page keeps the credit "© OpenStreetMap contributors" (the
+  `?` tip, the results' credit line, the map's attribution).
+- **How a run works** ("this browser reads the parts it needs ... and
+  hands the tiles to the receiver"): 12.3. The page says only "Keep this
+  page open until it is done".
+- **Why a request failed**: CORS (a host that does not let a page read
+  its files looks like no internet: "no internet, or <host> blocks this
+  page"), a redirect (never followed: the address to enter is the final
+  one), a Range answered with the whole file, no readable
+  `Content-Range`, the stall and rate limits (12.4).
+- **Why a file is damaged**: the worker's reasons (the header, "not a
+  VersaTiles v02 file", the block index, a tile index of zoom z, "its
+  tile index has entries that overlap", "16 tiles in a row could not be
+  unpacked", "32 of its tiles are not vector tiles", "a part of it unpacks
+  to more than N MB", a script error on the file's bytes) are still
+  worked out but no longer shown: every one is "The map source sent
+  damaged data - try again later" (the bad-file memory, 12.3, keys the
+  sentence by the file's identity). To see which, run the stages of 12.6
+  or break in `ovDamaged` / `ovOpen`.
+- **Tiles skipped**: "n tiles the map source didn't send - skipped for
+  now"; the per-tile reason (HTTP status, too large, not a vector tile,
+  a broken stream) is still kept in `r.aside` and shown only by the
+  raster run's `offAsideWhy` at the end of the run.
+- **The size note**: "Exact size" is summed from the blocks' tile
+  indexes (within `OV_IDX_BUDGET` / `OV_IDX_REQS`), "Estimated size" from
+  the source's size index (12.5); "about" shows the stored gzip (× 1.09),
+  the free-space check uses × 1.12.
+- **The detail** ("14 = everything; less = smaller"; "Download zoom 0 to
+  z"): an area holds every zoom from 0 to the detail picked; zoom 14 is
+  the file's deepest (12.1).
+- **A ring around a pole**: why it is refused (12.1); the page says
+  "<name> can't be downloaded by outline - use This view".
+
+**Disabled controls show their reason in words** (T2): Download's
+reasons were in its note already (working out / reading, the error, too
+many tiles, no room) except two that were only in its tooltip - another
+download running ("Another download is running - wait or Cancel it")
+and the receiver not yet answering the Download ("Waiting for the
+receiver…"): both now in the note. Find is disabled while a search runs
+("Searching…" beside it). An unfinished vector area in the Saved list
+shows "Resume after the current download" where its Resume would be
+while another area downloads (before: "not complete" with the reason in
+a tooltip). This view, the place box, the results, Clear, the parts'
+ticks, the detail, the name and Download again are never disabled; no
+part ticked is said under them ("Tick at least one part").
