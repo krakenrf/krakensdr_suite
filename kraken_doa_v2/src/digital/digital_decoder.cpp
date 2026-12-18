@@ -56,7 +56,8 @@ constexpr uint32_t W_SAMPLES = 1, W_OPTION = 2, W_RESET = 3, W_VOICE_WANTED = 4,
                    W_SAMPLES_ARRAY = 9, W_CAL = 11, W_SPATIAL = 35, W_PLOT = 36, W_TUNE = 37, W_TABLE_DETAIL = 38,
                    W_SPATIAL_REMOVE = 39, W_VIDEO = 40, W_PLOT_EX = 41, W_OPTION_CHOICES = 42, W_TRUNK_SYSTEM = 43,
                    W_TRUNK_CHANNEL = 44, W_CONTROL_CHANNEL = 45, W_GRANT = 46, W_GRANT_END = 47, W_CALL = 48,
-                   W_SECRETS = 10, W_PRIVATE = 49, W_STREAM_KEEP = 50, W_GAP = 12, W_REALTIME = 13;
+                   W_SECRETS = 10, W_PRIVATE = 49, W_STREAM_KEEP = 50, W_GAP = 12, W_REALTIME = 13,
+                   W_OPTION_STATE = 51;
 // kp::wire::TRUNK_* limits (trunked systems; a plugin is untrusted input:
 // everything is checked again here)
 constexpr size_t TRUNK_KEY_MAX = 48, TRUNK_TEXT_MAX = 64, TRUNK_NAME_MAX = 32, TRUNK_ID_MAX = 32, TRUNK_DEMOD_MAX = 16,
@@ -519,6 +520,8 @@ public:
     // on): the plugins get a RESET, detection starts over
     void reset_all() {
         for (auto& r : runners_) {
+            // (the SDK forgets the states it sent at a RESET and sends them again: so does this)
+            report_.opt_state_clear(r->id);
             if (r->proc && r->proc->running()) {
                 r->proc->send(W_RESET, nullptr, 0, 0);
                 r->gap_pending = 0;   // (a cold start: what was cut before it is no gap after it)
@@ -692,7 +695,10 @@ private:
     }
 
     void rebuild_runners() {
-        for (const auto& r : runners_) report_.choices_clear(r->id);   // their processes stop
+        for (const auto& r : runners_) {   // their processes stop
+            report_.choices_clear(r->id);
+            report_.opt_state_clear(r->id);
+        }
         stop_all();
         {
             std::lock_guard<std::mutex> lk(st_mu_);
@@ -1058,6 +1064,7 @@ private:
         close_talker(r);
         withdraw_keep(r);   // (a leftover of an earlier process; this one asks itself)
         report_.choices_clear(r.id);   // a new process: what the old one listed is gone
+        report_.opt_state_clear(r.id);
         r.audio_channel = -1;
         r.written = 0;
         r.pos_map.clear();
@@ -1309,6 +1316,7 @@ private:
             withdraw_keep(r);
             trunk_reset_if(r);
             report_.choices_clear(r.id);   // (the restarted process sends its own)
+            report_.opt_state_clear(r.id);
             r.crashes++;
             int64_t delay = std::min<int64_t>(30000, 1000LL << std::min(r.crashes, 5));
             r.note.clear();
@@ -1528,6 +1536,9 @@ private:
                 break;
             case W_OPTION_CHOICES:
                 on_option_choices(r, p, len);
+                break;
+            case W_OPTION_STATE:
+                on_option_state(r, p, len);
                 break;
             case W_TRUNK_SYSTEM:
             case W_TRUNK_CHANNEL:
@@ -1752,6 +1763,21 @@ private:
             list.emplace_back(std::move(v), std::move(l));
         }
         report_.choices_set(r.id, f[0], std::move(list));
+    }
+
+    // kp::wire::OPTION_STATE: key, state, badge, note (kp::Host::option_state; fields
+    // after them ignored). Only for an option the plugin declares that is not secret;
+    // from a child process, so cleaned here again (kp::wire::option_state_clean: an
+    // unknown state "", badge / note without control characters, cut at their limits)
+    void on_option_state(Runner& r, const char* p, size_t len) {
+        auto f = split0(p, len, 4);
+        if (f.empty() || !r.known) return;
+        bool declared = false;
+        for (const auto& o : r.info.options) declared = declared || (!o.secret && o.key == f[0]);
+        if (!declared) return;
+        f.resize(4);
+        const kp::OptionState s = kp::wire::option_state_clean({f[1], f[2], f[3]});
+        report_.opt_state_set(r.id, f[0], s.state, s.badge, s.note);
     }
 
     // kp::wire::SPATIAL: id, label, start_s, end_s, delay_us, power_db, snr_db,
@@ -2339,6 +2365,7 @@ void DigitalDecoder::set_mode(Mode m, const std::string& plugin) {
         }
         q_cv_.notify_all();   // the worker reconfigures (starts / stops plugins) even without data
         report_.clear_all();
+        report_.opt_state_clear_all();   // (the processes stop or restart: their states end with them)
         report_.map_clear();
         report_.table_clear();
         report_.plot_clear();
@@ -2753,6 +2780,8 @@ std::string DigitalDecoder::status_json(uint64_t events_after, size_t max_events
     // the options' run-time choices (kp::Host::option_choices), keyed as opts.plugin;
     // {} = none: the page draws the declared list / text field
     o << ",\"choices\":" << report_.choices_json();
+    // the options' live states (kp::Host::option_state), keyed as opts.plugin; {} = none
+    o << ",\"opt_state\":" << report_.opt_state_json();
     // always when asked ({} = none): pages keep the last tables between pushes without them
     if (tables) {
         o << ",\"tables\":" << report_.tables_json(withhold_private) << ",\"plots\":" << report_.plots_json();

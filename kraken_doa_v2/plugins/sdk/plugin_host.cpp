@@ -94,6 +94,7 @@
 #include <iostream>
 #include <map>
 #include <array>
+#include <set>
 #include <sstream>
 #include <vector>
 
@@ -150,12 +151,7 @@ std::string jesc(const std::string& s) {
 // characters made spaces and cut to CHOICE_LABEL_MAX at a character
 // boundary ("" = the value), at most CHOICES_MAX
 using Choices = std::vector<std::pair<std::string, std::string>>;
-bool option_key_ok(const std::string& k) {   // kp::Option::key: [a-z0-9_], 1..32
-    if (k.empty() || k.size() > 32) return false;
-    for (char c : k)
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
-    return true;
-}
+using kp::wire::option_key_ok;   // kp::Option::key: [a-z0-9_], 1..32
 Choices clean_choices(const Choices& in) {
     Choices out;
     for (const auto& [v0, l0] : in) {
@@ -205,27 +201,63 @@ int print_info() {
     // option is written hidden too (sixth field "1": a kraken_doa from before
     // draws no control for it, so nobody types a key into a field that would
     // be echoed and saved) plus a seventh field "1"; a kraken_doa that knows
-    // it draws the secret control instead
+    // it draws the secret control instead. The panel's layout (kp::Option group /
+    // advanced / when) only on an option that sets one: JSON "group", "advanced",
+    // "when"; tsv fields 8, 9, 10 = group, advanced "1" / "0", when - such a line
+    // writes 6 (hidden) and 7 (secret) as "1" / "0" (a kraken_doa from before
+    // reads five, or seven, and ignores the rest)
     std::string tsv;
     std::cout << ",\"options\":[";
     for (size_t k = 0; k < i.options.size(); k++) {
         const kp::Option& o = i.options[k];
         const bool hidden = o.hidden || o.secret;
+        const std::string group = kp::wire::clean_text(o.group ? o.group : "", kp::wire::OPTION_GROUP_MAX);
+        const std::string when = kp::wire::option_when_clean(o.when ? o.when : "");   // (malformed: "", as kraken_doa takes it)
+        const bool layout = !group.empty() || o.advanced || !when.empty();
         std::cout << (k ? "," : "") << "{\"key\":\"" << jesc(o.key) << "\",\"label\":\"" << jesc(o.label)
                   << "\",\"default\":\"" << jesc(o.secret ? "" : o.def) << "\",\"choices\":\"" << jesc(o.secret ? "" : o.choices)
                   << "\",\"help\":\"" << jesc(o.help) << "\"" << (hidden ? ",\"hidden\":true" : "")
-                  << (o.secret ? ",\"secret\":true" : "") << "}";
+                  << (o.secret ? ",\"secret\":true" : "");
+        if (!group.empty()) std::cout << ",\"group\":\"" << jesc(group) << "\"";
+        if (o.advanced) std::cout << ",\"advanced\":true";
+        if (!when.empty()) std::cout << ",\"when\":\"" << jesc(when) << "\"";
+        std::cout << "}";
         // (by position: two fields may be the same "" literal)
         const char* fields[5] = {o.key, o.label, o.secret ? "" : o.def, o.secret ? "" : o.choices, o.help};
         for (int f = 0; f < 5; f++) {
             for (const char* c = fields[f]; *c; c++) tsv += (*c == '\t' || *c == '\n') ? ' ' : *c;
-            tsv += f < 4 ? '\t' : hidden ? '\t' : '\n';
+            tsv += f < 4 ? '\t' : (hidden || layout) ? '\t' : '\n';
         }
-        if (o.secret) tsv += "1\t1\n";
+        if (layout) {
+            // (clean_text / option_when_clean left no tab or newline in group / when)
+            tsv += std::string(hidden ? "1" : "0") + "\t" + (o.secret ? "1" : "0") + "\t" + group + "\t" +
+                   (o.advanced ? "1" : "0") + "\t" + when + "\n";
+        } else if (o.secret) tsv += "1\t1\n";
         else if (hidden) tsv += "1\n";
     }
     std::cout << "],\"options_tsv\":\"" << jesc(tsv) << "\"}" << std::endl;
     return 0;
+}
+
+// Host::option_state's key: one of the plugin's declared options that is not
+// secret (kraken_doa checks the same)
+bool plain_declared_option(const std::string& key) {
+    static const std::set<std::string> keys = [] {
+        std::set<std::string> s;
+        for (const auto& o : kp_plugin_info().options)
+            if (!o.secret && o.key) s.insert(o.key);
+        return s;
+    }();
+    return keys.count(key) > 0;
+}
+// an OptionState as the wire carries it (key '\0' state '\0' badge '\0' note)
+std::string option_state_payload(const std::string& key, const kp::OptionState& s) {
+    std::string p = key;
+    for (const std::string* f : {&s.state, &s.badge, &s.note}) {
+        p.push_back('\0');
+        p += *f;
+    }
+    return p;
 }
 
 bool is_secret_option(const kp::Info& info, const std::string& key) {
@@ -783,6 +815,18 @@ public:
         }
         send(kp::wire::OPTION_CHOICES, p.data(), p.size());
     }
+    // OPTION_STATE: a declared, non-secret option's state within the limits, sent
+    // only when it differs from the last one sent for that option (forgotten at
+    // a RESET: kraken_doa forgets its copy then too)
+    void option_state(const std::string& key, const kp::OptionState& s) override {
+        if (!option_key_ok(key) || !plain_declared_option(key)) return;
+        const std::string p = option_state_payload(key, kp::wire::option_state_clean(s));
+        std::string& last = opt_state_sent_[key];
+        if (last == p) return;
+        last = p;
+        send(kp::wire::OPTION_STATE, p.data(), p.size());
+    }
+    void forget_option_states() { opt_state_sent_.clear(); }
     bool tune(double rf_hz) override {
         if (!std::isfinite(rf_hz) || rf_hz <= 0) return false;
         char b[32];
@@ -985,6 +1029,7 @@ private:
     int fd_;
     double rate_;
     std::string scope_;   // the last PRIVATE sent ("" = none)
+    std::map<std::string, std::string> opt_state_sent_;   // option key -> the last OPTION_STATE payload sent
     // video_frame change detection (the JPEG encoder feeds the GRAY8 / RGB24
     // buffer directly - no scratch buffer needed)
     uint64_t video_hash_ = 0;
@@ -1179,6 +1224,7 @@ int serve(int argc, char** argv) {
                     break;
                 }
                 case kp::wire::RESET:
+                    host.forget_option_states();   // (states set again after it go out, also unchanged ones)
                     dec->reset();
                     break;
                 case kp::wire::VOICE_WANTED:
@@ -1444,12 +1490,45 @@ public:
         c.list = std::move(l);
         if (!quiet_) printf("%s[%9.3f s] (choices) %s: %zu\n", pfx().c_str(), time(), key.c_str(), c.list.size());
     }
+    // Host::option_state: kept per option as kraken_doa keeps it (cleaned, an
+    // undeclared or secret key dropped); with --verbose each change prints one
+    // line "(option state) KEY state="S" badge="B" note="N"" (a dropped one
+    // "(option state dropped) KEY: ..."), a plain run prints nothing of them
+    std::map<std::string, kp::OptionState> opt_states_;
+    uint64_t opt_state_calls_ = 0, opt_state_changes_ = 0, opt_state_dropped_ = 0;
+    void option_state(const std::string& key, const kp::OptionState& s) override {
+        opt_state_calls_++;
+        if (!option_key_ok(key) || !plain_declared_option(key)) {
+            opt_state_dropped_++;
+            if (verbose_ && !quiet_)
+                printf("[%9.3f s] (option state dropped) %s: not a declared, non-secret option\n", time(),
+                       kp::wire::clean_text(key, 64).c_str());
+            return;
+        }
+        const kp::OptionState c = kp::wire::option_state_clean(s);
+        auto it = opt_states_.find(key);
+        if (it != opt_states_.end() && it->second.state == c.state && it->second.badge == c.badge && it->second.note == c.note) return;
+        if (it == opt_states_.end() && c.state.empty() && c.badge.empty() && c.note.empty()) return;   // (normal, as unset)
+        opt_states_[key] = c;
+        opt_state_changes_++;
+        if (verbose_ && !quiet_)
+            printf("[%9.3f s] (option state) %s state=\"%s\" badge=\"%s\" note=\"%s\"\n", time(), key.c_str(), c.state.c_str(),
+                   c.badge.c_str(), c.note.c_str());
+    }
     void print_choices() const {
         for (const auto& [k, c] : choices_) {
             printf("option choices \"%s\": %zu (sent %llu times, %llu changes)%s\n", k.c_str(), c.list.size(),
                    static_cast<unsigned long long>(c.sent), static_cast<unsigned long long>(c.changed),
                    c.declared ? "" : " - not one of the plugin's options: kraken_doa ignores it");
             for (const auto& [v, l] : c.list) printf("  %-10s %s\n", v.empty() ? "\"\"" : v.c_str(), l.c_str());
+        }
+        // (--verbose only: the final option states)
+        if (verbose_ && opt_state_calls_) {
+            printf("option states: %llu calls, %llu changes, %llu dropped\n", static_cast<unsigned long long>(opt_state_calls_),
+                   static_cast<unsigned long long>(opt_state_changes_), static_cast<unsigned long long>(opt_state_dropped_));
+            for (const auto& [k, s] : opt_states_)
+                printf("option state \"%s\": state=\"%s\" badge=\"%s\" note=\"%s\"\n", k.c_str(), s.state.c_str(), s.badge.c_str(),
+                       s.note.c_str());
         }
     }
     // a recording can't be retuned: shown, refused

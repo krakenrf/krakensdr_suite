@@ -30,6 +30,11 @@ struct PluginOption {
     // kp::Option::secret: entries in the receiver's secret store
     // (decoder_secrets.hpp), never a value in the VFO's options
     bool secret = false;
+    // kp::Option group / advanced / when (the panel's layout; "" / false = none):
+    // passed to the page in the registry, nothing else in kraken_doa uses them
+    std::string group;
+    bool advanced = false;
+    std::string when;
 };
 // The plugin's option key is a secret option (the registry's word; false for
 // an unknown plugin or key)

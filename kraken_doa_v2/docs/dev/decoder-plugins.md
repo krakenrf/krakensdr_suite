@@ -27,7 +27,23 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   `--rf HZ` or the sidecar's `rf_hz`) / option_choices (an option's list
   known only at run time - dab's programmes - as value / label pairs, wire
   OPTION_CHOICES 42; *Digital decoders* has the host side; the offline test
-  prints the final lists) / keep_stream + stream_reach_s (a longer stream
+  prints the final lists) / option_state (2026-12-18: what an option's control
+  shows now - `kp::OptionState` state "" / "inactive" / "hidden", badge <= 12
+  bytes, note <= 160 bytes, both through `kp::wire::clean_text`; wire
+  OPTION_STATE 51 = key, state, badge, note '\0'-separated, later fields
+  ignored; `kp::wire::option_state_clean` is the one rule of both ends; only a
+  declared non-secret key - the SDK checks `kp_plugin_info()`, kraken_doa the
+  runner's `PluginInfo`; `WireHost` sends a state only when it differs from
+  the last one sent for the key and forgets them at a RESET;
+  `Engine::on_option_state` -> `Report::opt_state_set` ("<plugin>.<key>",
+  all empty = removed), cleared per plugin where option_choices' lists are
+  (process start / stop / crash, `rebuild_runners`) and in `reset_all` (the
+  RESET), all of them in `DigitalDecoder::set_mode`, but NOT by `clear_all`
+  (DIGITAL_CLEAR clears the log; the plugin wouldn't send an unchanged state
+  again); the status JSON's `"opt_state":{"gnss.glo":{"state":"inactive",
+  "note":".."},..}` beside `"choices"`, empty fields and all-empty entries
+  left out, `{}` = none; the offline host prints each change and a dropped
+  key with `--verbose` only - a plain run's output is unchanged) / keep_stream + stream_reach_s (a longer stream
   for the plugin's packets, up to 30 s: wire STREAM_KEEP 50 ->
   `DigitalDecoder::deliver_keep` -> `TalkerDoa::keep_stream`, answered by the
   OPTION `stream_kept=S` - a host-only key in `kp::wire::HOST_OPTIONS`;
@@ -121,7 +137,20 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   keys) is written hidden with a seventh field "1", no default or choices;
   its entries come from the receiver's secret store over wire SECRETS, never
   as a value, and output in a private scope (wire PRIVATE) is live only
-  unless Kept: *decoder-secrets.md*; read by
+  unless Kept: *decoder-secrets.md*; the panel's layout (`kp::Option`
+  group / advanced / when, 2026-12-18) only on an option that sets one:
+  JSON `"group"`, `"advanced":true`, `"when"`, tsv fields 8 - 10 (group,
+  advanced "1" / "0", when; such a line writes fields 6 and 7 as "0" / "1"),
+  group through `clean_text` (32 bytes), when through
+  `kp::wire::option_when_clean` (`key=v[|v...]`, 256 bytes, else "") at both
+  ends, kraken_doa also dropping a when whose key the plugin doesn't declare;
+  `PluginOption::group / advanced / when`, passed to the page in `list_json`'s
+  options only when set - nothing else in kraken_doa reads them (every other
+  plugin's `--info` and registry entry byte-identical: checked on all 38);
+  at most `kp::wire::OPTIONS_MAX` = 48 options per plugin (16 until
+  2026-12-18: gnss's 20th and tempest's 21st - 22nd options were dropped and
+  could not be set; the cap was only in `scan()` - DIGITAL_OPT, the VFO
+  snapshot's options string and the page count nothing); read by
   `PluginRegistry::scan()` at startup, on `PLUGINS_RESCAN` (worker thread,
   `scan_async`) and after builds; `generation()` bumps when the list
   changes), `--serve` (live), `--file REC [--offset HZ] [--opt k=v]
