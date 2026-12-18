@@ -544,6 +544,42 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .info-dec-settings select,.info-dec-settings input[type="text"] {background:var(--s3);border:1px solid var(--l1);color:var(--t0);padding:2px 4px;border-radius:3px;font-size:12px}
 .info-dec-settings .v {color:var(--t3);font-size:11px}
 .dig-vfo-row {padding:3px 0;border-bottom:1px solid var(--s4)}
+/* a decoder that lays its options out (kp::Option group / advanced / when; digVfoRowHtml): a
+   group = its name and one strip of chips (its on / off options, pressed = on), the Settings
+   button after the plugin's controls, the host's controls (Logging ...) on a line of their own;
+   a live state (opt_state) dims a control or puts a badge after its label. The groups and
+   Settings start a line of their own too: counts that come and go never move them between lines */
+.dig-laid > .dig-host,.dig-laid > .dig-grps {flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}
+.dig-grp {display:flex;align-items:center;gap:5px;white-space:nowrap}
+.dig-chips {display:flex}
+.btn.sm.dig-chip {position:relative;padding:2px 7px;margin-left:-1px;border-radius:0}
+.btn.sm.dig-chip:first-child {margin-left:0;border-radius:5px 0 0 5px}
+.btn.sm.dig-chip:last-child {border-radius:0 5px 5px 0}
+.btn.sm.dig-chip:only-child {border-radius:5px}
+.btn.sm.dig-chip.primary {z-index:1}
+.btn.sm.dig-chip:hover,.btn.sm.dig-chip:focus-visible {z-index:2}
+/* told apart without colour: on = filled, off = an outline (no fill, muted text); inactive (on or
+   off) = a dashed border and dimmed */
+.btn.sm.dig-chip:not(.primary) {background:transparent;color:var(--t3)}
+.btn.sm.dig-chip:not(.primary):hover {background:var(--l3);color:var(--t0)}
+.dig-badge {margin-left:4px;font-size:10.5px;color:var(--t5);font-variant-numeric:tabular-nums}
+.btn.primary .dig-badge {color:var(--ac-t3)}
+.dig-inact {opacity:.5}
+.btn.dig-inact {opacity:.6;border-style:dashed;border-color:var(--t3)}
+.btn.sm.dig-chip.dig-inact {z-index:1}
+.btn.sm.dig-opts-btn {display:inline-flex;align-items:center}
+.btn.sm.dig-opts-btn[aria-expanded="true"] {background:var(--l3);border-color:var(--ac-l)}
+.dig-opts-n {margin-left:4px;color:var(--ac-t);font-variant-numeric:tabular-nums}
+/* its Settings panel (digOptsPopOpen): the View popover's look, a row per option - label left,
+   control right - under the groups' headings, Defaults at the foot */
+.view-pop.dig-opts-pop {width:auto;min-width:260px;max-width:min(420px, calc(100vw - 16px))}
+.dop-row {display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:28px}
+.dop-l {color:var(--t3);white-space:nowrap}
+.dop-row select {width:170px;height:24px;padding:1px 4px;font-size:12px;text-overflow:ellipsis}
+.dop-row input[type="text"] {width:170px;height:24px;box-sizing:border-box;padding:2px 6px;font-size:12px}
+.dop-rng {display:flex;align-items:center;gap:6px}
+.dop-rng .dig-slider-val {min-width:2.4em;text-align:right;color:var(--ac-t);font-variant-numeric:tabular-nums}
+.dop-foot {display:flex;justify-content:flex-end;margin-top:8px;padding-top:7px;border-top:1px solid var(--l1)}
 /* a decoder's secret option (digSecretsRender): the entries, then the add row */
 #info-dec-secrets {flex-shrink:0}
 .dig-secret-t,.dig-secret-e,.dig-secret-add,.dig-secret-list {display:flex;align-items:center;gap:4px;white-space:nowrap}
@@ -2544,11 +2580,11 @@ input[type="checkbox"],input[type="radio"] {accent-color:var(--ac-h)}
 .top-bar select,.top-bar input[type="number"],.view-pop select,.info-row input[type="text"],.info-row select,
 .tpane-head select,.tpane-head input[type="number"],.sf-dlg input,.sf-dlg select,.sf-dlg textarea,.wb-sheet select,.wb-sheet input[type="number"],
 .ai-dk-set select,.ai-dk-in textarea,.map-vs select,.map-vs input[type="number"],.map-vs input[type="text"],.lr-strip select,.lr-strip input[type="number"],
-.map-df select,.map-df input[type="number"],.map-mk input,.map-mk textarea,.map-srch-row input,.dig-set select,.dig-set input[type="number"],.dig-set input[type="text"] {
+.map-df select,.map-df input[type="number"],.map-mk input,.map-mk textarea,.map-srch-row input,.dig-set select,.dig-set input[type="number"],.dig-set input[type="text"],.dop-row input[type="text"] {
   background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px}
 .top-bar select:focus,.top-bar input[type="number"]:focus,.view-pop select:focus,.info-row input:focus,.info-row select:focus,.tpane-head select:focus,
 .sf-dlg input:focus,.sf-dlg select:focus,.sf-dlg textarea:focus,.wb-sheet select:focus,.ai-dk-set select:focus,.ai-dk-in textarea:focus,.map-vs select:focus,
-.map-vs input:focus,.lr-strip select:focus,.lr-strip input:focus,.map-df select:focus,.map-df input:focus,.map-mk input:focus,.map-mk textarea:focus,.map-srch-row input:focus {
+.map-vs input:focus,.lr-strip select:focus,.lr-strip input:focus,.map-df select:focus,.map-df input:focus,.map-mk input:focus,.map-mk textarea:focus,.map-srch-row input:focus,.dop-row input:focus {
   border-color:var(--ac-l);outline:none;box-shadow:0 0 0 2px rgba(72,160,244,.22)}
 .top-bar select,.top-bar input[type="number"] {height:28px;padding:3px 7px;font-size:12.5px}
 .info-row input[type="text"],.info-row select {height:26px;padding:3px 7px}
@@ -5809,6 +5845,9 @@ const bandTextW = new Map();     // label -> its width in the strip's font (band
 let digHold = {table: null, log: null}, digTblDrawn = null, digLogDrawn = null, digHoldTab = null, digHoldInit = false;
 const digHoldEl = {table: null, log: null};
 const DIG_HOLD_PX = 8;   // scrolled further than this from the top = held
+// A decoder's Settings panel (digOptsPopOpen; its advanced options): the VFO whose panel is open,
+// null = none. One panel at a time - another VFO's Settings closes it
+let digOptsPopVfo = null, digOptsDismiss = null;
 
 // Plugin plots beside the video display (see digRenderVideo): canvas id ->
 // {vfo, tab, pl, geometry} as last drawn, the pointer over one ({id, px,
@@ -20986,6 +21025,323 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const p = digPlugin(tab);
     return p ? !!p.map : !!(st && st.map_capable);
   }
+  // --- A plugin's options. Each is a select, an on / off button, a slider or a text field
+  // (digOptCtlHtml), drawn in the row in the order the plugin declares them. A plugin that lays
+  // them out (kp::Option group / advanced / when: "group" / "advanced" / "when" in the plugin
+  // list; docs/dev/digital-decoders.md, "Option layout") gets a group's on / off options as one
+  // strip of chips under the group's name (digOptGroupHtml), its advanced options in a Settings
+  // panel (digOptsPopOpen) and the host's controls on a line of their own; a plugin that sets
+  // none of them draws as it always did. An option's live state (kp::Host::option_state, the
+  // status' "opt_state") dims, hides or badges its control in either - from the receiver's
+  // broadcast, like the values.
+
+  // an option's live state {state: '' | 'inactive' | 'hidden', badge, note}; null = none
+  function digOptState(st, key) {
+    const m = st && st.opt_state && typeof st.opt_state === 'object' ? st.opt_state[key] : null;
+    if (!m || typeof m !== 'object') return null;
+    const s = {state: m.state === 'inactive' || m.state === 'hidden' ? m.state : '',
+               badge: typeof m.badge === 'string' ? m.badge.slice(0, 12) : '',
+               note: typeof m.note === 'string' ? m.note.slice(0, 160) : ''};
+    return s.state || s.badge || s.note ? s : null;
+  }
+  // the line a live state adds to the control's tip ('' = none)
+  function digOptNote(os) {
+    if (!os || (!os.note && os.state !== 'inactive')) return '';
+    return os.state === 'inactive' ? 'No effect now' + (os.note ? ': ' + os.note : '') : os.note;
+  }
+  // an option's value: the VFO's (the receiver's broadcast), else its default
+  function digOptVal(p, op, vals) {
+    const k = p.id + '.' + op.key;
+    return vals[k] !== undefined ? vals[k] : op.default;
+  }
+  // exactly the choices 0 / 1: an on / off button (dtv's Path separation...) - not while the
+  // plugin sent a list at run time
+  function digOptIsTog(op, dyn) {
+    return !dyn && !!op.choices && op.choices.length === 2 && op.choices.every(c => c[0] === '0' || c[0] === '1') &&
+           op.choices[0][0] !== op.choices[1][0];
+  }
+  // a plugin that lays its options out (any group / advanced / when)
+  function digOptsLaid(p) {
+    return !!(p && p.options && p.options.some(op => !op.hidden && !op.secret && (op.group || op.advanced || op.when)));
+  }
+  // an option's `when` ("key=value[|value...]"): drawn only while that option of the plugin has
+  // one of the values (its default when unset); no such option = always
+  function digOptWhen(p, op, vals) {
+    const w = typeof op.when === 'string' ? op.when : '', eq = w.indexOf('=');
+    if (eq < 1) return true;
+    const ref = p.options.find(o => o.key === w.slice(0, eq));
+    if (!ref) return true;
+    return w.slice(eq + 1).split('|').includes(String(digOptVal(p, ref, vals) ?? ''));
+  }
+  // one option's control in the row (os: its live state, null = none - the control as it always was)
+  function digOptCtlHtml(id, p, op, v, st, os) {
+    const key = p.id + '.' + op.key;
+    const note = digOptNote(os), inact = !!os && os.state === 'inactive';
+    const help = [op.help, note].filter(Boolean).join('\n\n');
+    const tip = help ? ` title="${digEsc(help)}"` : '';
+    const lc = inact ? ' class="dig-inact"' : '';
+    const badge = os && os.badge ? `<span class="dig-badge">${digEsc(os.badge)}</span>` : '';
+    // choices the plugin sent at run time (kp::Host::option_choices - dab: the ensemble's
+    // programmes) replace the declared list / text field
+    const dyn = digDynChoices(st, key);
+    const tog = digOptIsTog(op, dyn);
+    // a single choice "range:MIN:MAX[:STEP]": a slider (the quality knob...)
+    const isRange = !dyn && op.choices && op.choices.length === 1 && String(op.choices[0][0]).startsWith('range:');
+    if (dyn) {
+      // the value actually set always shows: one that is none of the choices (a part of a
+      // name typed before, a catalogue entry's setting, a SId of another ensemble) gets an
+      // entry of its own instead of the list showing its first choice
+      const list = dyn.some(c => c[0] === v) ? dyn : [[v, v === '' ? 'Default' : v]].concat(dyn);
+      return `<label${lc}${tip}>${digEsc(op.label || op.key)}${badge}: <select class="dig-opt-dyn" data-key="${digEsc(key)}" style="max-width:260px" onchange="digSetOptFor(${id}, this.dataset.key, this.value)">` +
+             list.map(c => `<option value="${digEsc(c[0])}"${c[0] === v ? ' selected' : ''}>${digEsc(c[1])}</option>`).join('') + '</select></label>';
+    }
+    if (tog) {
+      const on = v === '1';
+      const cur = (op.choices.find(c => c[0] === (on ? '1' : '0')) || ['', on ? 'On' : 'Off'])[1];
+      return `<button type="button" class="btn sm dig-opt-tog${on ? ' primary' : ''}${inact ? ' dig-inact' : ''}" data-key="${digEsc(key)}" aria-pressed="${on}"` +
+             ` title="${digEsc((op.help ? op.help + '\n\n' : '') + 'Now: ' + cur + ' - click to turn ' + (on ? 'off' : 'on') + (note ? '\n' + note : ''))}"` +
+             ` onclick="digSetOptFor(${id}, this.dataset.key, '${on ? '0' : '1'}')">${on ? '●' : '○'} ${digEsc(op.label || op.key)}${digOnOffText(cur)}${badge}</button>`;
+    }
+    if (isRange) {
+      // range:MIN:MAX[:STEP] -> an <input type=range> with a live value readout
+      const parts = String(op.choices[0][0]).split(':');
+      let mn = Number(parts[1]), mx = Number(parts[2]);
+      if (!isFinite(mn)) mn = 0;
+      if (!isFinite(mx)) mx = 100;
+      const stp = parts.length > 3 && isFinite(Number(parts[3])) && Number(parts[3]) > 0 ? Number(parts[3]) : 1;
+      let cur = Number(v);
+      if (!isFinite(cur)) cur = Number(op.default);
+      if (!isFinite(cur)) cur = mn;
+      return `<label class="dig-opt-range${inact ? ' dig-inact' : ''}"${tip}>${digEsc(op.label || op.key)}${badge} ` +
+             `<input type="range" min="${mn}" max="${mx}" step="${stp}" value="${cur}" data-key="${digEsc(key)}"` +
+             ` oninput="digSliderInput(${id}, this)" onchange="digSliderChange(${id}, this)">` +
+             `<span class="dig-slider-val" style="margin-left:4px;min-width:2.4em;display:inline-block">${digEsc(String(cur))}</span></label>`;
+    }
+    if (op.choices && op.choices.length)
+      return `<label${lc}${tip}>${digEsc(op.label || op.key)}${badge} <select data-key="${digEsc(key)}" onchange="digSetOptFor(${id}, this.dataset.key, this.value)">` +
+             op.choices.map(c => `<option value="${digEsc(c[0])}"${c[0] === v ? ' selected' : ''}>${digEsc(c[1])}</option>`).join('') + '</select></label>';
+    return `<label${lc}${tip}>${digEsc(op.label || op.key)}${badge} <input type="text" data-key="${digEsc(key)}" value="${digEsc(v)}" placeholder="${digEsc(op.default || 'default')}" style="width:70px"` +
+           ` onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="digSetOptFor(${id}, this.dataset.key, this.value.trim())"></label>`;
+  }
+  // a group's unit in the row: its name, its on / off options as one strip of chips (pressed =
+  // on: the label only, the live badge after it), then its other options as labelled controls
+  function digOptGroupHtml(id, p, g, vals, st) {
+    let chips = '', more = '';
+    for (const op of p.options) {
+      if (op.group !== g || op.hidden || op.secret || op.advanced || !digOptWhen(p, op, vals)) continue;
+      const key = p.id + '.' + op.key, os = digOptState(st, key);
+      if (os && os.state === 'hidden') continue;
+      const v = digOptVal(p, op, vals);
+      if (!digOptIsTog(op, digDynChoices(st, key))) { more += digOptCtlHtml(id, p, op, v, st, os); continue; }
+      const on = v === '1', note = digOptNote(os);
+      const cur = (op.choices.find(c => c[0] === (on ? '1' : '0')) || ['', on ? 'On' : 'Off'])[1];
+      chips += `<button type="button" class="btn sm dig-chip${on ? ' primary' : ''}${os && os.state === 'inactive' ? ' dig-inact' : ''}" data-key="${digEsc(key)}" aria-pressed="${on}"` +
+               ` title="${digEsc((op.help ? op.help + '\n\n' : '') + 'Now: ' + cur + ' - click to turn ' + (on ? 'off' : 'on') + (note ? '\n' + note : ''))}"` +
+               ` onclick="digSetOptFor(${id}, this.dataset.key, '${on ? '0' : '1'}')">${digEsc(op.label || op.key)}` +
+               (os && os.badge ? `<span class="dig-badge">${digEsc(os.badge)}</span>` : '') + '</button>';
+    }
+    if (!chips && !more) return '';
+    return `<span class="dig-grp" role="group" aria-label="${digEsc(g)}"><span class="dig-grp-l">${digEsc(g)}</span>` +
+           (chips ? `<span class="dig-chips">${chips}</span>` : '') + more + '</span>';
+  }
+  // the plugin's advanced options that are off their default
+  function digOptsChanged(p, vals) {
+    return p.options.filter(op => op.advanced && !op.hidden && !op.secret && String(digOptVal(p, op, vals) ?? '') !== String(op.default ?? ''));
+  }
+  // the Settings button at the end of the plugin's controls; "· N": N advanced options off their default
+  function digOptsBtnHtml(id, p, vals) {
+    const ch = digOptsChanged(p, vals), open = digOptsPopVfo === id;
+    const tip = `More settings of ${digShort(p.name || p.id)}` + (ch.length ? '\n\nNot at their default: ' + ch.map(op => op.label || op.key).join(', ') : '');
+    return `<button type="button" class="btn sm dig-opts-btn" data-vfo="${id}" aria-haspopup="dialog" aria-expanded="${open}" aria-controls="dig-opts-pop"` +
+           ` title="${digEsc(tip)}" onclick="digOptsPopToggle(${id})" onkeydown="digOptsBtnKey(event, ${id})">${icon('gear')}<span>Settings</span>` +
+           (ch.length ? `<span class="dig-opts-n">· ${ch.length}</span>` : '') + '</button>';
+  }
+
+  // --- The Settings panel: a decoder's advanced options under their groups' headings (the
+  // options without a group first), label left, control right, and Defaults. One element
+  // (#dig-opts-pop, made at the first open, in <body> - the row is rebuilt by the broadcasts and
+  // the panel outlives that), the View popover's look, placed by its VFO's Settings button
+  // (popPlace: under it, above when there is no room below - the decoder window is at the
+  // bottom of the screen; never off-screen, it scrolls). It shows the receiver's values: its
+  // rows are redrawn from the broadcast one by one, never the one being edited (a focused text
+  // field or list); a switch flips when the receiver says so (its click is cancelled and sent).
+  // Tab goes from the button into it, and from its last control on to the row's next one.
+  // Closed by Esc (the focus back to the button), a press outside it and its button, the button
+  // again, a scroll of what holds the button, a resize (popDismiss); another VFO's Settings opens
+  // that VFO's panel instead.
+  function digOptsBtn(id) { return id === null ? null : document.querySelector(`#info-dec-top .dig-opts-btn[data-vfo="${id}"]`); }
+  function digOptsPopEl() {
+    let pop = $id('dig-opts-pop');
+    if (pop) return pop;
+    pop = document.createElement('div');
+    pop.id = 'dig-opts-pop';
+    pop.className = 'view-pop dig-opts-pop';
+    pop.setAttribute('role', 'dialog');
+    pop.hidden = true;
+    pop.innerHTML = '<div class="vp-head"></div><div class="dop-body"></div>' +
+      '<div class="dop-foot"><button type="button" class="btn sm dop-def" onclick="digOptsDefaults()">Defaults</button></div>';
+    pop.addEventListener('keydown', digOptsPopKey);
+    document.body.appendChild(pop);
+    digOptsDismiss = popDismiss({pop: () => $id('dig-opts-pop'), btn: () => digOptsBtn(digOptsPopVfo), close: digOptsPopClose, place: digOptsPopPlace});
+    return pop;
+  }
+  function digOptsPopToggle(id) {
+    if (digOptsPopVfo === id) digOptsPopClose(false);
+    else digOptsPopOpen(id);
+  }
+  function digOptsPopOpen(id) {
+    if (digOptsPopVfo !== null) digOptsPopClose(false);
+    const pop = digOptsPopEl();
+    digOptsPopVfo = id;
+    digOptsDismiss.opened();
+    const b = digOptsBtn(id);
+    if (b) b.setAttribute('aria-expanded', 'true');
+    pop.hidden = false;
+    digOptsPopSync();
+  }
+  function digOptsPopClose(focusBtn) {
+    const id = digOptsPopVfo;
+    if (id === null) return;
+    digOptsPopVfo = null;
+    const pop = $id('dig-opts-pop');
+    if (pop) {
+      pop.hidden = true;
+      const body = pop.querySelector('.dop-body');
+      body.innerHTML = '';
+      body.dataset.sig = '';
+    }
+    // (the row is not redrawn here: a press outside that closes the panel may be the start of a
+    // click on a control of the row - a chip, another VFO's Settings - which must stay where it is)
+    const b = digOptsBtn(id);
+    if (b) b.setAttribute('aria-expanded', 'false');
+    if (focusBtn && b) b.focus();
+  }
+  function digOptsPopPlace() {
+    const pop = $id('dig-opts-pop'), b = digOptsBtn(digOptsPopVfo);
+    if (!pop || pop.hidden || !b) return;
+    const r = b.getBoundingClientRect();
+    if (!r.width && !r.height) { digOptsPopClose(false); return; }
+    popPlace(pop, r, {align: 'left'});
+  }
+  // one advanced option's row: its label (+ the live badge), its control
+  function digOptsRowHtml(id, p, op, vals, st, os) {
+    const key = p.id + '.' + op.key, k = digEsc(key), v = digOptVal(p, op, vals);
+    const tip = [op.help, digOptNote(os)].filter(Boolean).join('\n\n');
+    const dyn = digDynChoices(st, key);
+    let ctl;
+    if (digOptIsTog(op, dyn)) {
+      const on = v === '1';
+      ctl = `<input type="checkbox" class="sw" data-key="${k}"${on ? ' checked' : ''} onclick="event.preventDefault(); digSetOptFor(${id}, this.dataset.key, '${on ? '0' : '1'}')">`;
+    } else if (!dyn && op.choices && op.choices.length === 1 && String(op.choices[0][0]).startsWith('range:')) {
+      const parts = String(op.choices[0][0]).split(':');
+      let mn = Number(parts[1]), mx = Number(parts[2]);
+      if (!isFinite(mn)) mn = 0;
+      if (!isFinite(mx)) mx = 100;
+      const stp = parts.length > 3 && isFinite(Number(parts[3])) && Number(parts[3]) > 0 ? Number(parts[3]) : 1;
+      let cur = Number(v);
+      if (!isFinite(cur)) cur = Number(op.default);
+      if (!isFinite(cur)) cur = mn;
+      ctl = `<span class="dop-rng"><input type="range" min="${mn}" max="${mx}" step="${stp}" value="${cur}" data-key="${k}"` +
+            ` oninput="digSliderInput(${id}, this)" onchange="digSliderChange(${id}, this)"><span class="dig-slider-val">${digEsc(String(cur))}</span></span>`;
+    } else if (dyn || (op.choices && op.choices.length)) {
+      const list = dyn ? (dyn.some(c => c[0] === v) ? dyn : [[v, v === '' ? 'Default' : v]].concat(dyn)) : op.choices;
+      ctl = `<select data-key="${k}" onchange="digSetOptFor(${id}, this.dataset.key, this.value)">` +
+            list.map(c => `<option value="${digEsc(c[0])}"${c[0] === v ? ' selected' : ''}>${digEsc(c[1])}</option>`).join('') + '</select>';
+    } else
+      // (Enter sends and keeps the focus; leaving the field sends what was typed)
+      ctl = `<input type="text" data-key="${k}" data-v="${digEsc(v)}" value="${digEsc(v)}" placeholder="${digEsc(op.default || 'Default')}" spellcheck="false" autocomplete="off"` +
+            ` onkeydown="if(event.key==='Enter'){event.preventDefault();digOptsText(${id}, this)}" onchange="digOptsText(${id}, this)">`;
+    return `<label class="dop-row${os && os.state === 'inactive' ? ' dig-inact' : ''}"${tip ? ` title="${digEsc(tip)}"` : ''}>` +
+           `<span class="dop-l">${digEsc(op.label || op.key)}${os && os.badge ? `<span class="dig-badge">${digEsc(os.badge)}</span>` : ''}</span>${ctl}</label>`;
+  }
+  // a text field's value to the receiver, once (Enter, then leaving the field, send it once)
+  function digOptsText(id, el) {
+    const v = el.value.trim();
+    if (v === el.dataset.v) return;
+    el.dataset.v = v;
+    digSetOptFor(id, el.dataset.key, v);
+  }
+  // Defaults: every advanced option off its default back to it (a command each)
+  function digOptsDefaults() {
+    const id = digOptsPopVfo, d = digDec(id);
+    const p = d ? digOptionsPlugin(d.digital_mode || 'OFF', digStatus[id]) : null;
+    if (!p || !p.options) return;
+    for (const op of digOptsChanged(p, (d.digital_opts || {}).plugin || {})) digSetOptFor(id, p.id + '.' + op.key, op.default ?? '');
+  }
+  // what Tab moves through
+  function digOptsTabbable(root) {
+    return root ? [...root.querySelectorAll('button,select,input,a[href],[tabindex]:not([tabindex="-1"])')].filter(e => !e.disabled && e.getClientRects().length) : [];
+  }
+  // Tab on the open panel's button: into the panel
+  function digOptsBtnKey(e, id) {
+    if (e.key !== 'Tab' || e.shiftKey || digOptsPopVfo !== id) return;
+    const f = digOptsTabbable($id('dig-opts-pop'));
+    if (f.length) { e.preventDefault(); f[0].focus(); }
+  }
+  // Tab in the panel: Shift+Tab from its first control to its button, Tab from its last to the
+  // row's control after the button
+  function digOptsPopKey(e) {
+    if (e.key !== 'Tab') return;
+    const f = digOptsTabbable($id('dig-opts-pop')), b = digOptsBtn(digOptsPopVfo);
+    if (!b || !f.length) return;
+    if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); b.focus(); }
+    else if (!e.shiftKey && document.activeElement === f[f.length - 1]) {
+      const all = digOptsTabbable($id('info-dec-top')), nx = all[all.indexOf(b) + 1];
+      e.preventDefault();
+      (nx || b).focus();
+    }
+  }
+  // the open panel from the receiver's state (infoRenderDecoder); closed when its VFO's button is gone
+  function digOptsPopSync() {
+    const id = digOptsPopVfo;
+    if (id === null) return;
+    const pop = digOptsPopEl(), b = digOptsBtn(id), d = digDec(id), st = digStatus[id];
+    const p = d ? digOptionsPlugin(d.digital_mode || 'OFF', st) : null;
+    if (!b || !p || !digOptsLaid(p)) { digOptsPopClose(false); return; }
+    const vals = (d.digital_opts || {}).plugin || {};
+    const adv = p.options.filter(op => op.advanced && !op.hidden && !op.secret);
+    const groups = [];
+    for (const op of adv) if (!groups.includes(op.group || '')) groups.push(op.group || '');
+    if (groups.includes('')) groups.unshift(groups.splice(groups.indexOf(''), 1)[0]);
+    const rows = [];   // [key, html]
+    for (const g of groups) {
+      const vis = adv.filter(op => (op.group || '') === g && digOptWhen(p, op, vals))
+                     .map(op => [op, digOptState(st, p.id + '.' + op.key)]).filter(([, os]) => !(os && os.state === 'hidden'));
+      if (!vis.length) continue;
+      if (g) rows.push(['#' + g, `<div class="vp-sec">${digEsc(g)}</div>`]);
+      for (const [op, os] of vis) rows.push([p.id + '.' + op.key, digOptsRowHtml(id, p, op, vals, st, os)]);
+    }
+    const head = `${digShort(p.name || p.id)} · D${id}`;
+    const hd = pop.querySelector('.vp-head');
+    if (hd.textContent !== head) { hd.textContent = head; pop.setAttribute('aria-label', head + ' settings'); }
+    const body = pop.querySelector('.dop-body');
+    const ae = document.activeElement, inPop = !!ae && pop.contains(ae);
+    const editing = el => inPop && el.contains(ae) && (ae.tagName === 'SELECT' || (ae.tagName === 'INPUT' && ae.type !== 'checkbox'));
+    const sig = rows.map(r => r[0]).join('\n');
+    if (body.dataset.sig !== sig) {
+      // other rows (a `when`, a hidden one): all anew; the control in use keeps the focus, a field what was typed
+      const ak = inPop && ae.dataset ? ae.dataset.key : '', typed = inPop && ae.tagName === 'INPUT' && ae.type === 'text' ? ae.value : null;
+      body.dataset.sig = sig;
+      body.innerHTML = rows.map(r => `<div class="dop-r">${r[1]}</div>`).join('');
+      [...body.children].forEach((el, i) => { el.dataset.html = rows[i][1]; });
+      const n = ak ? [...body.querySelectorAll('[data-key]')].find(x => x.dataset.key === ak) : null;
+      if (n) { if (typed !== null) n.value = typed; n.focus({preventScroll: true}); }
+    } else [...body.children].forEach((el, i) => {
+      const h = rows[i][1];
+      if (el.dataset.html === h || editing(el)) return;
+      const refocus = inPop && el.contains(ae);
+      el.dataset.html = h;
+      el.innerHTML = h;
+      const n = refocus && el.querySelector('[data-key]');
+      if (n) n.focus({preventScroll: true});
+    });
+    const ch = digOptsChanged(p, vals), def = pop.querySelector('.dop-def');
+    def.disabled = !ch.length;
+    const dt = ch.length ? 'Set these back to their default: ' + ch.map(op => op.label || op.key).join(', ') : 'Every setting here is at its default';
+    if (tipText(def) !== dt) def.setAttribute('title', dt);
+    digOptsPopPlace();
+  }
+
   // One VFO's settings row in a tab: VFO + state, mode, the voice state, the plugin's
   // options, Logging, Positions every, Show all messages, Plot on map, bandwidth / plugin problems
   function digVfoRowHtml(id, tab, about = '') {
@@ -20996,58 +21352,30 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const listening = digListening(d);
     const p = digOptionsPlugin(mode, st);
     const vals = o.plugin || {};
-    let opts = '';
+    // laid out: groups, advanced options in Settings, `when`
+    const laid = digOptsLaid(p);
+    let opts = '', grps = '', adv = false;
+    const groups = new Set();
     if (p && p.options) for (const op of p.options) {
       // an option without a control of its own (kp::Option::hidden - dab's Programme: a click
       // on a programme's row in the table sets it, digRowChoice); a receiver from before the
       // flag sends none, and the control shows as it used to
       // (a secret option - private-channel keys - has a block of its own: digSecretsRender)
       if (op.hidden || op.secret) continue;
-      const key = p.id + '.' + op.key;
-      const v = vals[key] !== undefined ? vals[key] : op.default;
-      const tip = op.help ? ` title="${digEsc(op.help)}"` : '';
-      // choices the plugin sent at run time (kp::Host::option_choices - dab: the ensemble's
-      // programmes) replace the declared list / text field
-      const dyn = digDynChoices(st, key);
-      // exactly the choices 0 / 1: an on / off button (dtv's Path separation...)
-      const tog = !dyn && op.choices && op.choices.length === 2 && op.choices.every(c => c[0] === '0' || c[0] === '1') &&
-                  op.choices[0][0] !== op.choices[1][0];
-      // a single choice "range:MIN:MAX[:STEP]": a slider (the quality knob...)
-      const isRange = !dyn && op.choices && op.choices.length === 1 && String(op.choices[0][0]).startsWith('range:');
-      if (dyn) {
-        // the value actually set always shows: one that is none of the choices (a part of a
-        // name typed before, a catalogue entry's setting, a SId of another ensemble) gets an
-        // entry of its own instead of the list showing its first choice
-        const list = dyn.some(c => c[0] === v) ? dyn : [[v, v === '' ? 'Default' : v]].concat(dyn);
-        opts += `<label${tip}>${digEsc(op.label || op.key)}: <select class="dig-opt-dyn" data-key="${digEsc(key)}" style="max-width:260px" onchange="digSetOptFor(${id}, this.dataset.key, this.value)">` +
-                list.map(c => `<option value="${digEsc(c[0])}"${c[0] === v ? ' selected' : ''}>${digEsc(c[1])}</option>`).join('') + '</select></label>';
-      } else if (tog) {
-        const on = v === '1';
-        const cur = (op.choices.find(c => c[0] === (on ? '1' : '0')) || ['', on ? 'On' : 'Off'])[1];
-        opts += `<button type="button" class="btn sm dig-opt-tog${on ? ' primary' : ''}" data-key="${digEsc(key)}" aria-pressed="${on}"` +
-                ` title="${digEsc((op.help ? op.help + '\n\n' : '') + 'Now: ' + cur + ' - click to turn ' + (on ? 'off' : 'on'))}"` +
-                ` onclick="digSetOptFor(${id}, this.dataset.key, '${on ? '0' : '1'}')">${on ? '●' : '○'} ${digEsc(op.label || op.key)}${digOnOffText(cur)}</button>`;
-      } else if (isRange) {
-        // range:MIN:MAX[:STEP] -> an <input type=range> with a live value readout
-        const parts = String(op.choices[0][0]).split(':');
-        let mn = Number(parts[1]), mx = Number(parts[2]);
-        if (!isFinite(mn)) mn = 0;
-        if (!isFinite(mx)) mx = 100;
-        const stp = parts.length > 3 && isFinite(Number(parts[3])) && Number(parts[3]) > 0 ? Number(parts[3]) : 1;
-        let cur = Number(v);
-        if (!isFinite(cur)) cur = Number(op.default);
-        if (!isFinite(cur)) cur = mn;
-        opts += `<label class="dig-opt-range"${tip}>${digEsc(op.label || op.key)} ` +
-                `<input type="range" min="${mn}" max="${mx}" step="${stp}" value="${cur}" data-key="${digEsc(key)}"` +
-                ` oninput="digSliderInput(${id}, this)" onchange="digSliderChange(${id}, this)">` +
-                `<span class="dig-slider-val" style="margin-left:4px;min-width:2.4em;display:inline-block">${digEsc(String(cur))}</span></label>`;
-      } else if (op.choices && op.choices.length)
-        opts += `<label${tip}>${digEsc(op.label || op.key)} <select data-key="${digEsc(key)}" onchange="digSetOptFor(${id}, this.dataset.key, this.value)">` +
-                op.choices.map(c => `<option value="${digEsc(c[0])}"${c[0] === v ? ' selected' : ''}>${digEsc(c[1])}</option>`).join('') + '</select></label>';
-      else
-        opts += `<label${tip}>${digEsc(op.label || op.key)} <input type="text" data-key="${digEsc(key)}" value="${digEsc(v)}" placeholder="${digEsc(op.default || 'default')}" style="width:70px"` +
-                ` onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="digSetOptFor(${id}, this.dataset.key, this.value.trim())"></label>`;
+      if (laid && op.advanced) { adv = true; continue; }
+      if (laid && op.group) {
+        // the group's unit (in the order of the groups' first options), on the groups' line
+        if (!groups.has(op.group)) { groups.add(op.group); grps += digOptGroupHtml(id, p, op.group, vals, st); }
+        continue;
+      }
+      if (laid && !digOptWhen(p, op, vals)) continue;
+      const os = digOptState(st, p.id + '.' + op.key);
+      if (os && os.state === 'hidden') continue;
+      opts += digOptCtlHtml(id, p, op, digOptVal(p, op, vals), st, os);
     }
+    if (adv) grps += digOptsBtnHtml(id, p, vals);
+    // (laid out: the groups and Settings on a line of their own, after the ungrouped controls)
+    if (grps) opts += `<div class="dig-grps">${grps}</div>`;
     const needK = digMinRateK(mode, id);
     const haveK = d ? decBwHz(d) / 1000 : 0;
     let warn = '';
@@ -21078,18 +21406,20 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const voice = st && st.detected === 'mpt1327' ? 'MPT1327 voice is analogue: tune a VFO to the granted channel with NBFM'
       : !hasVoice ? '' : (listening ? (vs || 'no voice call') : nh);
     const [col, txt] = digStateOf(id);
-    return `<div class="info-dec-settings dig-vfo-row">` +
+    // the host's controls (laid out: on a line of their own, after the plugin's)
+    const host = digLogCtlHtml(id, o, digReportsPositions(tab, st)) +
+        (st && (st.map_capable || st.map_points > 0 || hasMessages)
+          ? `<label title="Show this VFO's positions (e.g. aircraft) / incidents on the Map in the right-hand pane"><input type="checkbox" ${o.map === true ? 'checked' : ''} onchange="digSetOptFor(${id}, 'map', this.checked ? 1 : 0); if (this.checked) mapToggle(true)"> ${icon('map', 't')}<span>Plot on map${st.map_points ? ' (' + st.map_points + ')' : ''}</span></label>` +
+            (o.map === true && !mapIsOn() ? `<button class="btn sm" type="button" onclick="mapToggle(true)" title="Open the map in the right-hand pane">Show map</button>` : '')
+          : '');
+    return `<div class="info-dec-settings dig-vfo-row${laid ? ' dig-laid' : ''}">` +
         `<span class="dig-vfo" style="border-color:${getDecimatorColor(id)}" title="${digEsc(txt)}"><span style="color:${col}">●</span> D${id} · ${digMhzOf(id)} MHz</span>` +
         about +
         // (the decoder is chosen in the VFO card's list only; Auto detect is said here - the tab
         // is the plugin it found)
         (mode === 'AUTO' ? `<span class="v" title="${digEsc(`D${id}'s decoder is on Auto detect${st && st.detected ? ': it found ' + digName(st.detected) : ''}. The decoder list on D${id}'s card changes it`)}">Auto detect</span>` : '') +
         (voice ? `<span class="v${listening && vs && digVoiceStateBad(vs) ? ' dig-bad' : ''}"${!listening && nhTip && voice === nh ? ` title="${digEsc(nhTip)}"` : ''}>${hasVoice ? icon('speaker', 't') : ''}<span>${digEsc(voice)}</span></span>` : '') +
-        opts + digLogCtlHtml(id, o, digReportsPositions(tab, st)) +
-        (st && (st.map_capable || st.map_points > 0 || hasMessages)
-          ? `<label title="Show this VFO's positions (e.g. aircraft) / incidents on the Map in the right-hand pane"><input type="checkbox" ${o.map === true ? 'checked' : ''} onchange="digSetOptFor(${id}, 'map', this.checked ? 1 : 0); if (this.checked) mapToggle(true)"> ${icon('map', 't')}<span>Plot on map${st.map_points ? ' (' + st.map_points + ')' : ''}</span></label>` +
-            (o.map === true && !mapIsOn() ? `<button class="btn sm" type="button" onclick="mapToggle(true)" title="Open the map in the right-hand pane">Show map</button>` : '')
-          : '') +
+        opts + (laid ? `<div class="dig-host">${host}</div>` : host) +
       `</div>` + warn;
   }
 
@@ -21309,8 +21639,82 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // A decoder mode's tab: a settings row per VFO running it, the incident
   // row (messages plugins), merged tables, per-VFO status + facts, and the
   // merged (filterable) event log
+  // --- The rows while something in them has the focus or a list of them is open: brought to the new
+  // HTML in place (digMorph) instead of rebuilt, so every broadcast shows at once - a chip's state,
+  // badge and tip, a control that `when` or a live "hidden" adds or takes away, the counts - while
+  // the focused list or text field itself (its open popup, a pick not yet echoed, typed text and
+  // caret) and an open two-line list are left alone. Elements are matched by kind and option key
+  // (digMorphId), so the focused one is never replaced because something appeared before it.
+  // Returns whether such an element was left out (then the rows are morphed again at the next
+  // render, and rebuilt once the focus has gone).
+  function digMorphId(n) {
+    if (n.nodeType !== 1) return n.nodeType === 3 ? '#t' : '#' + n.nodeType;
+    const k = n.getAttribute('data-key') || (n.tagName === 'LABEL' && (n.querySelector('[data-key]') || {}).dataset?.key) || '';
+    const c = n.tagName === 'LABEL' ? '' : ([...n.classList].find(x => x !== 'primary' && x !== 'dig-inact') || '');
+    return n.tagName + '|' + k + '|' + n.id + '|' + (n.getAttribute('data-vfo') || '') + '|' + c;
+  }
+  // an element of the page's own making in the rows (a two-line list's button): kept as it is
+  function digMorphOwn(n) { return n.nodeType === 1 && n.classList.contains('dd-btn'); }
+  function digMorphHold(n) {
+    const ae = document.activeElement;
+    return n === ae && /^(INPUT|SELECT|TEXTAREA)$/.test(n.tagName) || (ddOpenSel && n === ddOpenSel) || (n.nodeType === 1 && !!n.__dd);
+  }
+  function digMorphAttrs(o, n) {
+    // the page tip's own attributes (tipAdopt: title moved to data-tip, aria-*) stay; a changed title is set again
+    const adopted = o.hasAttribute('data-tip') && !o.hasAttribute('title');
+    for (const a of [...o.attributes]) {
+      if (n.hasAttribute(a.name)) continue;
+      if (a.name === 'data-tip' || a.name === 'data-tip-al' || a.name === 'aria-description' ||
+          (a.name === 'aria-label' && o.hasAttribute('data-tip-al'))) continue;
+      if (a.name === 'title' && n.hasAttribute('title')) continue;
+      o.removeAttribute(a.name);
+    }
+    for (const a of [...n.attributes]) {
+      if (a.name === 'title' && adopted) {
+        if (o.getAttribute('data-tip') !== a.value) { o.removeAttribute('data-tip'); o.setAttribute('title', a.value); }
+        continue;
+      }
+      if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+    }
+    if (!n.hasAttribute('title') && adopted) o.removeAttribute('data-tip');
+  }
+  function digMorph(op, np) {
+    let held = false;
+    const ae = document.activeElement;
+    const keep = x => digMorphOwn(x) || (x.nodeType === 1 && (x.contains(ae) && /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName) || (ddOpenSel && x.contains(ddOpenSel))));
+    let o = op.firstChild;
+    for (const n of [...np.childNodes]) {
+      while (o && digMorphOwn(o)) o = o.nextSibling;
+      const id = digMorphId(n);
+      let m = o;
+      while (m && (digMorphOwn(m) || digMorphId(m) !== id)) m = m.nextSibling;
+      // (what lies before the match goes - unless it holds the focus: then the new node goes in before it)
+      let blocked = false;
+      for (let x = o; m && x && x !== m; x = x.nextSibling) if (keep(x) && !digMorphOwn(x)) { blocked = true; break; }
+      if (!m || blocked) { op.insertBefore(n.cloneNode(true), o); continue; }
+      while (o !== m) { const nx = o.nextSibling; if (!digMorphOwn(o)) o.remove(); o = nx; }
+      o = m.nextSibling;
+      if (m.nodeType !== 1) { if (m.nodeValue !== n.nodeValue) m.nodeValue = n.nodeValue; continue; }
+      if (digMorphHold(m)) { held = true; continue; }
+      digMorphAttrs(m, n);
+      held = digMorph(m, n) || held;
+      // a field's shown value is a property, not the attribute
+      if (m.tagName === 'SELECT') { const s = [...n.options].find(x => x.hasAttribute('selected')) || n.options[0]; if (s && m.value !== s.value) m.value = s.value; }
+      else if (m.tagName === 'INPUT') {
+        if (m.type === 'checkbox' || m.type === 'radio') m.checked = n.hasAttribute('checked');
+        else if (m.value !== (n.getAttribute('value') ?? '')) m.value = n.getAttribute('value') ?? '';
+      }
+    }
+    while (o) {
+      const nx = o.nextSibling;
+      if (keep(o)) held = held || !digMorphOwn(o); else o.remove();
+      o = nx;
+    }
+    return held;
+  }
+
   function infoRenderDecoder(force) {
-    if (!infoOpen('dec')) { videoUpdateSub(); return; }
+    if (!infoOpen('dec')) { digOptsPopClose(false); videoUpdateSub(); return; }
     const tab = infoTab.slice(4);
     if (!digHoldInit) {
       digHoldInit = true;
@@ -21331,6 +21735,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if ($id('info-dec-top').innerHTML !== t) $id('info-dec-top').innerHTML = t;
       $id('info-dec-cols').style.display = 'none';
       $id('info-dec-table').style.display = 'none';
+      digOptsPopSync();
       digSecretsRender('');
       videoUpdateSub();
       return;
@@ -21352,25 +21757,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const top = idle + ids.map((id, i) => digVfoRowHtml(id, tab, i ? '' : about)).join('') + digLogWarnHtml(ids) +
       (plugin && plugin.messages ? digIncidentsRow(tab) : '');
     const topEl = $id('info-dec-top');
-    // only an input / list being edited (or an open two-line list) holds the
-    // rebuild back: a clicked button keeps the focus, and an on / off option
-    // button showed its new state only after a click elsewhere. The focused
-    // button gets the focus back (the same one by position)
-    const ae = document.activeElement, inTop = ae && topEl.contains(ae);
-    // (a clicked link - the incidents' OpenStreetMap attribution - keeps the focus too).
-    // An open two-line list (ddEnhance; none in the rows since their Mode list went, 2026-12-16)
-    // holds it wherever the focus is (its filter is in body)
-    const editing = (ddOpenSel && topEl.contains(ddOpenSel)) || (inTop && ae.tagName !== 'BUTTON' && ae.tagName !== 'A');
-    if (force || (topEl.dataset.html !== top && !editing)) {
-      const btns = inTop ? [...topEl.querySelectorAll('button')] : [];
-      const bi = btns.indexOf(ae);
-      topEl.dataset.html = top;
-      topEl.innerHTML = top;
-      if (bi >= 0) {
-        const nb = topEl.querySelectorAll('button')[bi];
-        if (nb) nb.focus({preventScroll: true});
+    // rebuilt when something changed; while the focus is in the rows (a clicked chip or link
+    // keeps it, a list after a pick, a text field being typed in) or a two-line list of theirs
+    // is open (ddEnhance; its filter is in body), brought to the new state in place instead
+    // (digMorph): what is live follows every broadcast and the focused control is left alone
+    const ae = document.activeElement, inTop = ae && ae !== document.body && topEl.contains(ae);
+    if (force || topEl.dataset.html !== top) {
+      if (inTop || (ddOpenSel && topEl.contains(ddOpenSel))) {
+        const t = document.createElement('template');
+        t.innerHTML = top;
+        // (a control left out: morphed again at the next render, rebuilt once the focus is gone)
+        topEl.dataset.html = digMorph(topEl, t.content) ? '' : top;
+      } else {
+        topEl.dataset.html = top;
+        topEl.innerHTML = top;
       }
     }
+    digOptsPopSync();   // (closes the Settings panel when its button went)
     digSecretsRender(tab);
     $id('info-dec-status').innerHTML = '';
     // tables (plugin tables of every VFO + incidents)

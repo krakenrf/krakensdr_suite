@@ -8,6 +8,7 @@
 // ICD (Issue 2.1 / 2.2), (c) European Union - used under its Annex H authorisation.
 
 #include "fec.hpp"
+#include "signals.hpp"
 
 #include <algorithm>
 #include <array>
@@ -624,6 +625,21 @@ MlResult short_decode(ShortCode c, const float* soft, int lo, int count) {
     return r;
 }
 
+float word_clear(const uint8_t* word, const float* soft, int n, float amp) {
+    if (!(amp > 0) || n <= 0) return 0.0f;
+    double c = 0;
+    for (int i = 0; i < n; ++i) c += std::clamp(soft[i], -amp, amp) * (word[i] ? -1.0 : 1.0);
+    return static_cast<float>(c / (n * static_cast<double>(amp)));
+}
+
+float typical_amp(const float* soft, int n) {
+    if (n <= 0) return 0.0f;
+    std::vector<float> a(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) a[static_cast<size_t>(i)] = std::fabs(soft[i]);
+    std::nth_element(a.begin(), a.begin() + n / 2, a.end());
+    return a[static_cast<size_t>(n / 2)];
+}
+
 void l1c_toi_encode(int toi, uint8_t* sym52) {
     const uint8_t b9 = static_cast<uint8_t>((toi >> 8) & 1);
     sym52[0] = b9;
@@ -982,5 +998,103 @@ ViterbiResult irn_l5_decode(const float* soft584, uint8_t* sf292) {
 bool irn_l5_crc_ok(const uint8_t* sf292) { return bits_any(sf292, 262) && crc24q_ok(sf292, 262); }
 
 void irn_l5_put_crc(uint8_t* sf292) { crc24q_put(sf292, 262); }
+
+// ---- word_clear: the subframe-1 words' reliability (B-CNAV1 SOH, L1C TOI, NavIC L1 TOI) ----
+namespace {
+namespace fec_wc_impl {
+// randomized (fixed seed): a word decoded by maximum likelihood (as the decoders do) from
+//  - clean symbols (SNR 3..14 dB, the frame's other symbols alike): the right value reads clear
+//    (>= 0.6) in >= 99 % from 4 dB on (the key-window capture's decoded frames: CLEAR_MEAS);
+//  - 21 or more of its symbols erased (0; the rest the word's, or noise): never clear - the 2 of 72
+//    left of C30's subframe 1 read MlResult::corr 1.000;
+//  - inverted from a symbol on (a half-cycle slip inside the word; the whole word too): a wrong
+//    value never clear (but L1C's whole word: TOI ^ 256, below);
+//  - noise only: never clear.
+// (WC_THRESH = the decoders' 0.6)
+constexpr float WC_THRESH = 0.6f;
+bool selftest(std::string* why) {
+    uint64_t z = 0x2545F4914F6CDD1Dull;
+    auto u = [&z]() {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        return static_cast<double>(z >> 11) / 9007199254740992.0;
+    };
+    auto gauss = [&u]() { return std::sqrt(-2 * std::log(u() + 1e-300)) * std::cos(2 * M_PI * u()); };
+    struct Code {
+        const char* name;
+        int n, lo, count;
+    };
+    const Code codes[3] = {{"B-CNAV1 SOH", 51, 0, 200}, {"L1C TOI", 52, 0, 400}, {"NavIC L1 TOI", 52, 1, 400}};
+    auto encode = [](int c, int v, uint8_t* w) {
+        if (c == 0) short_encode(BDS_SF1_SOH, static_cast<uint32_t>(v), w);
+        else if (c == 1) l1c_toi_encode(v, w);
+        else short_encode(IRN_L1_TOI, static_cast<uint32_t>(v), w);
+    };
+    auto decode = [&codes](int c, const float* y) {
+        if (c == 0) return short_decode(BDS_SF1_SOH, y, codes[0].lo, codes[0].count);
+        if (c == 1) return l1c_toi_decode(y, codes[1].lo, codes[1].count);
+        return short_decode(IRN_L1_TOI, y, codes[2].lo, codes[2].count);
+    };
+    int clean_n = 0, clean_ok = 0, bad = 0;
+    std::string what;
+    for (int it = 0; it < 30000; it++) {
+        const int c = it % 3, kind = (it / 3) % 4;
+        const Code& cd = codes[c];
+        const int v = cd.lo + static_cast<int>(u() * cd.count);
+        uint8_t w[52];
+        encode(c, v, w);
+        const double snr_db = kind == 0 ? 3 + 11 * u() : 4 + 16 * u(), sg = std::pow(10, -snr_db / 20);
+        // the frame: 400 symbols of the same level (its median |symbol|), the word at its start
+        float y[400];
+        for (int i = 0; i < 400; i++) y[i] = static_cast<float>((u() < 0.5 ? 1 : -1) + sg * gauss());
+        for (int i = 0; i < cd.n; i++) y[i] = static_cast<float>((w[i] ? -1 : 1) + sg * gauss());
+        if (kind == 1) {   // erased: 21..n of the word's symbols, in a run or anywhere; the rest the word's or noise
+            const int ne = 21 + static_cast<int>(u() * (cd.n - 20));
+            const bool run = u() < 0.5, noise = u() < 0.3;
+            const int at = static_cast<int>(u() * (cd.n - ne + 1));
+            int left = ne;
+            for (int i = 0; i < cd.n; i++) {
+                if (noise) y[i] = static_cast<float>(sg * gauss());
+                if (run ? (i >= at && i < at + ne) : (left > 0 && u() < static_cast<double>(left) / (cd.n - i))) {
+                    y[i] = 0;
+                    if (!run) left--;
+                }
+            }
+        } else if (kind == 2) {   // inverted from symbol j on (j = 0: the whole word)
+            const int j = u() < 0.2 ? 0 : 1 + static_cast<int>(u() * (cd.n - 1));
+            for (int i = j; i < cd.n; i++) y[i] = -y[i];
+        } else if (kind == 3) {   // noise only, its level the frame's
+            for (int i = 0; i < cd.n; i++) y[i] = static_cast<float>(std::hypot(1.0, sg) * gauss());
+        }
+        const MlResult r = decode(c, y);
+        if (r.value < 0) continue;
+        uint8_t wd[52];
+        encode(c, r.value, wd);
+        const float cl = word_clear(wd, y, cd.n, typical_amp(y, 400));
+        if (kind == 0) {
+            if (snr_db >= 4) {
+                clean_n++;
+                clean_ok += r.value == v && cl >= WC_THRESH;
+            }
+        } else if (cl >= WC_THRESH && (kind != 2 || r.value != v) && !(kind == 2 && c == 1 && r.value == (v ^ 256))) {
+            // (L1C's TOI word inverted whole IS another TOI's - its 9th bit inverts the rest: the
+            // CNAV-2 decoder takes a TOI 256 off the predicted one as the inverted read, nav_cnav2.cpp)
+            if (!bad++) what = std::string(cd.name) + (kind == 1 ? ": an erased word" : kind == 2 ? ": an inverted word" : ": noise") +
+                               fmt(" read clear (%.3f)", cl);
+        }
+    }
+    if (bad || clean_ok < 0.99 * clean_n) {
+        *why = bad ? what + " - " + std::to_string(bad) + " times"
+                   : "clean words clear only " + std::to_string(clean_ok) + " of " + std::to_string(clean_n);
+        return false;
+    }
+    *why = "subframe-1 words: clean ones clear " + std::to_string(clean_ok) + " of " + std::to_string(clean_n) +
+           " (SNR >= 4 dB); erased / inverted / noise ones never";
+    return true;
+}
+const SelftestReg st_fec_word_clear("fec_word_clear", selftest);
+}  // namespace fec_wc_impl
+}  // namespace
 
 }  // namespace gnss

@@ -27,14 +27,70 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   `--rf HZ` or the sidecar's `rf_hz`) / option_choices (an option's list
   known only at run time - dab's programmes - as value / label pairs, wire
   OPTION_CHOICES 42; *Digital decoders* has the host side; the offline test
-  prints the final lists) / keep_stream + stream_reach_s (a longer stream
+  prints the final lists) / option_state (2026-12-18: what an option's control
+  shows now - `kp::OptionState` state "" / "inactive" / "hidden", badge <= 12
+  bytes, note <= 160 bytes, both through `kp::wire::clean_text`; wire
+  OPTION_STATE 51 = key, state, badge, note '\0'-separated, later fields
+  ignored; `kp::wire::option_state_clean` is the one rule of both ends; only a
+  declared non-secret key that is no `kp::wire::HOST_OPTIONS` key - the SDK checks `kp_plugin_info()`, kraken_doa the
+  runner's `PluginInfo`; `WireHost` sends a state only when it differs from
+  the last one sent for the key and forgets them at a RESET (its first call
+  after one is sent again: with a host that keeps them a repeat, with commit
+  b3fad8f9's host, which cleared at a RESET, the refill);
+  `Engine::on_option_state` -> `Report::opt_state_set` ("<plugin>.<key>",
+  all empty = removed), cleared per plugin where option_choices' lists are
+  (process start / stop / crash, `rebuild_runners`), all of them in
+  `DigitalDecoder::set_mode`, but NOT in `reset_all` (the RESET of a retune:
+  2026-12-18, wiping them there blanked the chips and flashed GNSS's
+  Channels list at every retune until the plugin's next pass) nor by `clear_all`
+  (DIGITAL_CLEAR clears the log; the plugin wouldn't send an unchanged state
+  again); the status JSON's `"opt_state":{"gnss.glo":{"state":"inactive",
+  "note":".."},..}` beside `"choices"`, empty fields and all-empty entries
+  left out, `{}` = none; the offline host prints each change and a dropped
+  key with `--verbose` only - a plain run's output is unchanged) / keep_stream + stream_reach_s (a longer stream
   for the plugin's packets, up to 30 s: wire STREAM_KEEP 50 ->
   `DigitalDecoder::deliver_keep` -> `TalkerDoa::keep_stream`, answered by the
   OPTION `stream_kept=S` - a host-only key in `kp::wire::HOST_OPTIONS`;
   withdrawn when the process ends; the grant rule `kp::stream_grant` is
   shared with the offline host, which also drops packets older than its
   stream less the receiver's lead (1.75 s) and the channel filter's run-in;
-  a plugin that never asks keeps exactly its old behaviour; doa-per-talker.md *Late packets*) / trunked systems, for trunk following
+  a plugin that never asks keeps exactly its old behaviour; doa-per-talker.md *Late packets*) / gaps
+  (2026-12-16; `Info::gaps`, `--info` `"gaps":true` only when set, `PluginInfo::gaps`;
+  `Decoder::gap(n)`: wire GAP 12, uint64 samples per antenna at the plugin's rate, sent by
+  `Engine::send_gap` before the next SAMPLES / SAMPLES_MC chunk the pipe takes - the chunks
+  it refused (`Runner::gap_pending`, the same count as `dropped`) and, for such a plugin
+  only, what is KNOWN lost before a block (`Block::lost` / `lost_pos`, samples of the VFO's
+  stream, converted to the plugin's rate in `Engine::run`, the fraction carried in
+  `Runner::lost_frac`; added to `dropped` too): the blocks `DigitalDecoder::enqueue` dropped
+  (a VFO block's own samples for the VFO's plugins, its span for the internal streams'), and
+  `DigitalDecoder::note_lost` from the decimation thread; cleared by RESET and a new process.
+  Until 2026-12-17 it was a jump of the block positions (`Runner::pos_next`: "a block at pos
+  holds the ny samples from pos") - false for a beamformed VFO in FD-DAS (whole 128-sample
+  hops, none until 256, held back and caught up: a false W_GAP on most blocks, `dropped`
+  growing without limit) and steady 1-sample false gaps for a resampler at a non-integer
+  ratio. The offline host's `--gaps` cuts its input the same way; kraken_doa's own raw-packet
+  drops - `RawDataBuffer` full / stale (handed back by `try_pop_packet` under the queue's
+  lock: a drop after the pop belongs after the packet), the decimation thread's > 1500 ms
+  stale - count their samples per channel and every active VFO's `stream_pos` advances over
+  what they would have given (`DecimatorInstance::advance_over_lost`, the remainder kept per
+  VFO; the advance also goes to the VFO's decoder, `note_lost`) - a B1I run's 262 "Dropped
+  (full)" packets reached no plugin before; positions then are the input's, and talker DoA /
+  MUSIC frame positions / pos_map start over at the jump as at a queue drop; a loss while
+  nothing is decimated is forgotten (no position moves then); retune skips aren't drops; heimdall's
+  8091 drops are told since 2026-12-16: the header's `phase_state` bits 16-31 = whole sets
+  missing before the packet (its L2-raw cap, a flush, a slow connection; a lower bound across
+  an L1 flush; ignored on a connection's first packet - a hole from before it), read in
+  `data_receiver.cpp` before the mask - `told x samples` rides on the
+  next packet queued (`RawDataPacket::upstream_lost`, carried past a skipped retuning packet)
+  and is added to `lost_raw` first, also when kraken_doa then drops that packet itself
+  (`drop_front` adds it, the stale path adds it) - so it is counted once; `packet_seq` skips
+  the told sets (the VFO-band recorder's gap, bin_doa's contiguity), the full-band recorder
+  notes a gap (`PacketInfo::lost`), the AI assistant's capture counts a gap (`aicap::on_packet`
+  `lost_sets`: calibration_gaps / skipped_packets), the Signal ID snapshot restarts (`stream_gap`); counted
+  apart as "dropH" / "Dropped upstream (heimdall)" with a stderr line every 10 s at most;
+  ignored in sweep mode (every hop's flush is a told hole there). Checked on the fake-librtlsdr
+  rig with heimdall's conversion stalled: the gnss plugin's `dropped` 35.6 M samples in 67 s
+  against 15 k (pipe refusals only) with the previous kraken_doa) / trunked systems, for trunk following
   (2026-11-20; `Info::trunking`, `--info` "trunking", `list_json`
   "trunking"): trunk_system (`kp::TrunkSystem` key / name / site / control,
   wire TRUNK_SYSTEM 43), trunk_channel / control_channel / grant_end
@@ -85,7 +141,20 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   keys) is written hidden with a seventh field "1", no default or choices;
   its entries come from the receiver's secret store over wire SECRETS, never
   as a value, and output in a private scope (wire PRIVATE) is live only
-  unless Kept: *decoder-secrets.md*; read by
+  unless Kept: *decoder-secrets.md*; the panel's layout (`kp::Option`
+  group / advanced / when, 2026-12-18) only on an option that sets one:
+  JSON `"group"`, `"advanced":true`, `"when"`, tsv fields 8 - 10 (group,
+  advanced "1" / "0", when; such a line writes fields 6 and 7 as "0" / "1"),
+  group through `clean_text` (32 bytes), when through
+  `kp::wire::option_when_clean` (`key=v[|v...]`, 256 bytes, else "") at both
+  ends, kraken_doa also dropping a when whose key the plugin doesn't declare;
+  `PluginOption::group / advanced / when`, passed to the page in `list_json`'s
+  options only when set - nothing else in kraken_doa reads them (every other
+  plugin's `--info` and registry entry byte-identical: checked on all 38);
+  at most `kp::wire::OPTIONS_MAX` = 48 options per plugin (16 until
+  2026-12-18: gnss's 20th and tempest's 21st - 22nd options were dropped and
+  could not be set; the cap was only in `scan()` - DIGITAL_OPT, the VFO
+  snapshot's options string and the page count nothing); read by
   `PluginRegistry::scan()` at startup, on `PLUGINS_RESCAN` (worker thread,
   `scan_async`) and after builds; `generation()` bumps when the list
   changes), `--serve` (live), `--file REC [--offset HZ] [--opt k=v]

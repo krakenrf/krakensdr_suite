@@ -30,6 +30,11 @@ struct PluginOption {
     // kp::Option::secret: entries in the receiver's secret store
     // (decoder_secrets.hpp), never a value in the VFO's options
     bool secret = false;
+    // kp::Option group / advanced / when (the panel's layout; "" / false = none):
+    // passed to the page in the registry, nothing else in kraken_doa uses them
+    std::string group;
+    bool advanced = false;
+    std::string when;
 };
 // The plugin's option key is a secret option (the registry's word; false for
 // an unknown plugin or key)
@@ -64,6 +69,7 @@ struct PluginInfo {
     bool tunes = false;           // kp::Info::tunes: may ask for retunes (kp::Host::tune)
     double squelch_hold_s = 0;    // kp::Info::squelch_hold_s: the Digital squelch's hold (0 = the host's)
     bool trunking = false;        // kp::Info::trunking: reports a trunked system (grants / calls); older plugins: false
+    bool gaps = false;            // kp::Info::gaps: told of the samples the pipe dropped (W_GAP); older plugins: false
     // kp::Info::presence_only: valid() marks a signal's presence, not checked
     // frames - in Auto detect it yields to a checked plugin (auto_lead.hpp);
     // older plugins: false

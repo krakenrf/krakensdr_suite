@@ -211,6 +211,10 @@ public:
     // turns between that frame and the fix). Follow the week's turn at TOW 0 (LNAV:
     // subframe 1 says it only 6 s later)
     virtual int gps_week() const { return -1; }
+    // Host time of the last frame that carried its time (checked the running time, or set it):
+    // a channel that coasted through a cut has its time again only then (Spoof). Every good frame
+    // does in most messages; I/NAV's pages only in words 0 / 5 / 6
+    virtual double time_seen_t() const { return last_frame_t; }
     virtual const char* state() const = 0;     // "tracking", "bit sync", "frame sync", "ephemeris" ...
     // extra table details of this satellite (label, value)
     virtual std::vector<std::pair<std::string, std::string>> details() const { return {}; }

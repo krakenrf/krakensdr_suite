@@ -115,8 +115,9 @@ loop thread only; from other threads post with `loop->defer`.
 
 **8091 phase-state field**: low byte = calibration state; flags above it
 (0x100 KerberosSDR manual, 0x200 calibration stale, 0x400 wideband scan,
-0x800 independent, 0x1000 generic RTL-SDRs, 0x2000 sweep - sent with 0x800).
-Every consumer masks the low byte.
+0x800 independent, 0x1000 generic RTL-SDRs, 0x2000 sweep - sent with 0x800);
+bits 16-31 = whole sets missing right before this packet (L2-raw drops,
+flushes, a slow client; told once). Every consumer masks the low byte.
 
 ## Modes and hardware variants
 

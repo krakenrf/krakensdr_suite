@@ -18,7 +18,11 @@ struct RawDataPacket {
     uint32_t samples_per_channel;                       // Samples per channel
     uint32_t phase_compensation_state;                  // Phase calibration state from server
     uint32_t noise_source_active;                       // Bias tee / noise source status
-    uint64_t seq = 0;                                   // packet number (every parsed packet, skipped ones too)
+    uint64_t seq = 0;                                   // packet number (every parsed packet, skipped ones too,
+                                                        // and the sets heimdall told missing)
+    // samples per channel heimdall told missing before this packet (8091 phase_state
+    // bits 16-31 x samples): lost before it reached us, counted like our own drops
+    uint64_t upstream_lost = 0;
     float freq_hz[MAX_CHANNELS] = {};                   // each channel's frequency in this packet's header
     std::chrono::steady_clock::time_point timestamp;
 
@@ -66,6 +70,12 @@ private:
     std::atomic<size_t> packets_dropped_full{0};
     std::atomic<size_t> packets_dropped_stale{0};
     std::atomic<size_t> total_memory_bytes{0};
+    // samples per channel in the packets dropped (stale / full) since the decimation thread last
+    // took them: the VFO stream positions advance over them (take_samples_dropped)
+    std::atomic<uint64_t> samples_dropped{0};
+    // whole sets heimdall told missing in the 8091 stream (its own drops: the
+    // computer couldn't keep up there, or a flush) - kept apart from ours
+    std::atomic<uint64_t> sets_dropped_upstream{0};
     
     // Private methods
     void cleanup_stale_packets();
@@ -81,9 +91,15 @@ public:
     // Producer interface - non-blocking with automatic cleanup
     bool push_packet(RawDataPacket&& packet);
 
-    // Consumer interface - waits up to timeout for a packet
-    bool try_pop_packet(RawDataPacket& packet, std::chrono::milliseconds timeout = std::chrono::milliseconds(100));
-    
+    // Consumer interface - waits up to timeout for a packet. dropped_before (if given): the
+    // samples per channel the packets dropped since the last pop held - all of them before this
+    // packet (taken under the queue's lock: a drop after the pop is counted with the next one).
+    // The decimation thread: VFO stream positions advance over them, a plugin told of gaps hears it
+    bool try_pop_packet(RawDataPacket& packet, std::chrono::milliseconds timeout = std::chrono::milliseconds(100),
+                        uint64_t* dropped_before = nullptr);
+    // the data receiver: heimdall told `sets` missing (counted for the stats only)
+    void note_upstream_dropped(uint64_t sets) { sets_dropped_upstream.fetch_add(sets, std::memory_order_relaxed); }
+
     // Queue management
     void clear();
     void shutdown();
@@ -104,6 +120,7 @@ public:
         size_t packets_consumed;
         size_t packets_dropped_full;
         size_t packets_dropped_stale;
+        uint64_t sets_dropped_upstream;   // told by heimdall (not ours)
         size_t current_queue_size;
         size_t memory_usage_bytes;
         float fill_percentage;

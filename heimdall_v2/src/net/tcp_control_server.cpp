@@ -460,7 +460,10 @@ std::string TcpControlServer::build_status_json(bool as_reply) {
                << ",\"recovering\":" << (recovery_in_progress.load() ? "true" : "false")
                // channels whose lag calibration finds no correlation peak
                // (stream skew beyond +-NUM_SAMPLES; config.h LAG_NO_PEAK_*)
-               << ",\"lag_no_peak\":" << lag_no_peak_json();
+               << ",\"lag_no_peak\":" << lag_no_peak_json()
+               // whole sets dropped at L2-raw since the start (the conversion
+               // couldn't keep up; each told to the 8091 clients in the stream)
+               << ",\"raw_sets_dropped\":" << l2_raw_dropped_sets.load(std::memory_order_relaxed);
 
     // Sweep mode's plan and progress (always present; sweep.hpp)
     status_json << ",\"sweep\":" << sweep_status_json();

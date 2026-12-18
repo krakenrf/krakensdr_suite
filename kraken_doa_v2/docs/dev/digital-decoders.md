@@ -885,6 +885,95 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   dropped by `on_message`'s `default:` - only a payload > 1 MB is a
   protocol error); an older plugin sends none. The AI assistant's
   `get_decoder` returns the status, `choices` included (its note says so)
+- Option layout and live option state on the page (2026-12-18; the user
+  called the GNSS decoder's 20 options in one flat row "scattered amongst
+  the decoder window"). The fields (`kp::Option` group / advanced / when,
+  the plugin list's `"group"` / `"advanced"` / `"when"`, only when set) and
+  the status' `"opt_state":{"<id>.<key>":{state, badge, note}}`
+  (`kp::Host::option_state`) are in *decoder-plugins.md*. The page
+  (`digVfoRowHtml` and the functions before it):
+  - A plugin that sets none of the three fields is drawn as before, option
+    by option in declaration order (`digOptCtlHtml`: the same HTML as
+    before). One that sets any (`digOptsLaid`) is "laid out" (`.dig-laid`):
+    the options without a group come first (in declaration order); a
+    group that is not advanced is one unit (`digOptGroupHtml`, `.dig-grp`:
+    the group's name in the row's label style, its on / off options as one
+    joined strip of chips - `.dig-chip`, `btn sm`, `primary` +
+    `aria-pressed` = on, the label only, no ● / ○, the tip as the on / off
+    button's - then its other options as labelled controls); an option
+    whose `when` (`key=value|value`, the other option's value or its
+    default) is false is not drawn (`digOptWhen`; an unknown key = always);
+    the advanced ones are behind one Settings button (gear,
+    `.dig-opts-btn`), "Settings · N" = N advanced options off their
+    default (the tip names them). The groups and Settings start a line of
+    their own (`.dig-grps`): without it a strip that fits after the
+    ungrouped controls while it has no counts jumped to the next line when
+    its counts came (seen at 1900 px). The host's controls (Logging,
+    Positions every, Show all messages, Plot on map, Show map) start a
+    line of their own too (`.dig-host`). A chip: on = filled, off = an
+    outline (no fill, muted text), inactive (on or off) = dashed border and
+    dimmed - the four told apart without colour.
+  - opt_state (`digOptState`, from each broadcast - nothing kept: the
+    receiver forgets a decoder's states at its start / stop / crash, a
+    reset and a mode change): `hidden` = not drawn, `inactive` = the
+    control at half opacity, still clickable, its tip + "No effect now:
+    <note>"; a note without a state is a line of the tip; `badge` = after
+    the label, smaller (`.dig-badge`: `--t5`, on a pressed chip
+    `--ac-t3`). Also on a plugin that is not laid out (its flat row);
+    without opt_state (an older receiver) or with `{}` nothing changes.
+  - The Settings panel (`digOptsPopOpen` / `digOptsPopSync`): one element
+    `#dig-opts-pop` in `<body>` (the row is rebuilt by the 4 Hz pushes; the
+    panel outlives that), the View popover's look (`.view-pop`, `.vp-head`
+    "GNSS · D0", `.vp-sec` headings), placed by `popPlace` under its
+    button or above it when there is no room below (the decoder window is
+    at the bottom of the screen), never off-screen (it scrolls), closed by
+    `popDismiss` (Esc - focus back on the button -, a press outside, a
+    scroll of what holds the button, a resize) or the button again; the
+    decoder window closing or the VFO's row going closes it too. Rows:
+    the options without a group first, then each group under its heading
+    in the order of its first option; label left, control right - a
+    switch (`input.sw`) for 0 / 1 whose click is cancelled and sent (it
+    flips with the broadcast), a list, a slider, a text field (Enter sends
+    and keeps the focus, leaving the field sends; `digOptsText` sends a
+    value once). Defaults sends a `DIGITAL_OPT` per advanced option off its
+    default (disabled when there is none). Redrawn row by row from the
+    receiver's state, never the row being edited (a focused list or text
+    field: typing survives the pushes); a row set that changed (`when`,
+    `hidden`) is drawn anew with the focused control and its typed text
+    kept. One panel at a time: another VFO's Settings closes it and opens
+    that VFO's. Tab: from the open panel's button into it, Shift+Tab from
+    its first control back to the button, Tab from its last control to the
+    row's control after the button (`digOptsBtnKey`, `digOptsPopKey`).
+    Closing it does not redraw the row at once: the press outside that
+    closes it may be the start of a click on a chip or another VFO's
+    Settings, and a rebuild under the pointer lost that click.
+  - The rows while the focus is in them (a list after a pick, a text
+    field being typed in, a clicked chip) or a two-line list of theirs is
+    open: until 2026-12-18 such a focus held the rebuild back, so after a
+    pick in Band the strip's counts, its dimming and GNSS's Channels list
+    stood still until a click elsewhere (38 s in one test). Now the rows
+    are brought to the new HTML in place (`digMorph` in
+    `infoRenderDecoder`): elements matched by kind and option key
+    (`digMorphId`), attributes, text and the values of the fields that are
+    not focused set as the rebuild would; the focused list / text field
+    itself (its open popup, a pick not yet echoed, the typed text and
+    caret) and an open two-line list are left alone, and nothing that holds
+    the focus is removed because something appeared before it. While a
+    control is left out the rows are morphed again at each render, and
+    rebuilt once the focus is gone. The page tip's own attributes
+    (`data-tip`, `aria-description`) stay. With no focus in the rows they
+    are rebuilt as before (`innerHTML`).
+  - Test (headless Chromium, real input, the real gnss plugin on a
+    recorded L1 and G1 capture through a fake heimdall; the job's scratch
+    `w_uipg/`): the GNSS row is 3 lines (81 px) at 1900 px and in a 666 px
+    decoder window with Band Auto, L1 and G1 and with seven two-digit
+    counts, where the flat row was 7 lines (225 px on the roof Pi); with
+    the focus left on Band after a pick by mouse or arrow keys, on Logging,
+    on Channels, in Positions every and with Band's list held open, the
+    strip and Channels matched every status frame within 1 s for 10 - 20 s
+    (`probe.py`); morphed rows equal rebuilt ones (`morphcheck.py`);
+    dtv, tempest, lora and dab draw byte- and pixel-identical to the page
+    before (`same.py`).
 - UI (kraken_doa.html, "Digital decoders" block): any number of VFOs decode
   at once. Each VFO card (Decimators box, `updateDecimatorList`) has a
   "Digital decoder" tick (`digToggle` -> `digOnMode`: DIGITAL_MODE with the

@@ -128,7 +128,8 @@ struct OsnmaState {
     bool authenticated = false;           // a satellite's navigation data in use is authenticated now
     int sv_auth = 0;                      // ... how many (the decoders' verdicts, a fact)
     int64_t last_sf = -1;                 // the engine's newest processed sub-frame (GST)
-    // the decoders' verdicts: PRN -> (auth +1 / 0 / -1, the Host time it was given)
+    // the decoders' verdicts: PRN -> (auth +1 / 0 / -1, or 2 = re-verifying a new data set after an
+    // authenticated one - not authenticated; the Host time it was given)
     std::map<int, std::pair<int, double>> sat_auth;
     // osnma_tick's bookkeeping for the "absent" sign and the held findings
     int64_t sf_prev = -1;
@@ -168,6 +169,15 @@ struct OsnmaState {
 OsnmaState& osnma_state(NavCtx& ctx);
 const OsnmaState* find_osnma(const NavCtx& ctx);
 bool osnma_off(const NavCtx& ctx);   // the osnma option is 0
+// For the receiver's slot choice (a Galileo satellite's worth = ranging + the OSNMA data it sends):
+// sends_osnma: Galileo PRN prn sends OSNMA - 1 yes, 0 no, -1 not known yet (its first page with a
+// non-zero OSNMA field says yes, 8 nominal pages without say no: give a newly acquired Galileo
+// satellite ~20 s of pages before judging it useless for data; known across a loss of its signal).
+// osnma_needs_data: 0 = none (osnma=0), 1 = the TESLA chain is in force and keys keep coming (one or
+// two senders suffice), 2 = every sender helps (no public key, no chain, stale status, keys stopped;
+// also before the engine is built). Both cheap and const.
+int sends_osnma(const NavCtx& ctx, int prn);
+int osnma_needs_data(const NavCtx& ctx);
 // the osnma_root option changed (ctx.opt holds the new value): the engine is rebuilt with the new
 // roots at the next page, the PKID in force kept as its root's floor ([RG] 4.2.2)
 void osnma_root_changed(NavCtx& ctx);

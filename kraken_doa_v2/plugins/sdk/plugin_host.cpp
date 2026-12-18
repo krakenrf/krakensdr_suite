@@ -40,7 +40,28 @@
 //   --raw            raw frames on (Host::raw_wanted) and printed
 //   --plots OUT      write the last plot of each id (Host::plot) as JSON lines
 //   --quiet          only the summary
-//   --uca R          with --channels M: the antennas form kraken_doa's UCA of
+//   --gaps SPEC      cut samples out of the plugin's input, as the live host drops what a full
+//                    pipe refuses: comma-separated g:T:LEN (a cut at second T of the input,
+//                    LEN s long) and b:T0:T1:PER_S:L0:L1 (cuts at random times between T0 and
+//                    T1, PER_S a second on average, each L0..L1 s long; seed:N picks the draw).
+//                    Info::gaps plugins get Decoder::gap(n) before the next block; the
+//                    summary prints every cut. Not for array plugins (their bursts flag gaps)
+//   --cal SPEC       flag spans of the input as calibration noise (Host::calibrating(), wire
+//                    CAL), as heimdall's noise-source bursts are flagged live: comma-separated
+//                    T0:T1 (seconds of the input); a tap capture's bursts are unflagged
+//   --realtime X     feed the input X times as fast as real time (1 = live pace) through a pipe
+//                    of 1 s, as kraken_doa does: a plugin slower than that loses what doesn't
+//                    fit (counted as gaps - Decoder::gap for Info::gaps plugins - and printed as
+//                    "dropped"); X = 2 gives the plugin half the CPU (a slower machine)
+//   --cpu-pace X     the same on a clock of the plugin's own CPU time x X instead of the wall
+//                    clock (time spent waiting for input is skipped; the host's reading and
+//                    converting not counted - kraken_doa's, live): a machine X times slower
+//                    than this one, whatever else this one is running - repeatable on a busy host.
+//                    With --gaps both cut: the given cuts and the pipe's overflow, merged
+//   --pace-window N@T0:T1  with --cpu-pace: from input second T0 to T1 the machine N times slower
+//                    still (a step overload and its end - busy loops on the plugin's core; the
+//                    plugin's own CPU reading is its business: the gnss plugin's GNSS_CPU_WINDOW)
+//   --uca R         with --channels M: the antennas form kraken_doa's UCA of
 //                    radius R metres (clockwise, ANT0 on +x); antenna 0 is
 //                    decoded (multichannel plugins: every antenna) and the
 //                    summary gives each TALKER's bearing from its own samples
@@ -62,6 +83,8 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <thread>
+#include <ctime>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -70,6 +93,8 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <array>
+#include <set>
 #include <sstream>
 #include <vector>
 
@@ -126,12 +151,7 @@ std::string jesc(const std::string& s) {
 // characters made spaces and cut to CHOICE_LABEL_MAX at a character
 // boundary ("" = the value), at most CHOICES_MAX
 using Choices = std::vector<std::pair<std::string, std::string>>;
-bool option_key_ok(const std::string& k) {   // kp::Option::key: [a-z0-9_], 1..32
-    if (k.empty() || k.size() > 32) return false;
-    for (char c : k)
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
-    return true;
-}
+using kp::wire::option_key_ok;   // kp::Option::key: [a-z0-9_], 1..32
 Choices clean_choices(const Choices& in) {
     Choices out;
     for (const auto& [v0, l0] : in) {
@@ -172,6 +192,7 @@ int print_info() {
               << ",\"trunking\":" << (i.trunking ? "true" : "false");
     // (only when set: every other plugin's --info as it was)
     if (i.lock_vfo_opt && *i.lock_vfo_opt) std::cout << ",\"lock_vfo_opt\":\"" << jesc(i.lock_vfo_opt) << "\"";
+    if (i.gaps) std::cout << ",\"gaps\":true";
     if (i.presence_only) std::cout << ",\"presence_only\":true";
     // options twice: as JSON for people, and tab-separated for kraken_doa's
     // flat reader (key, label, default, choices, help per line; a hidden option
@@ -180,27 +201,65 @@ int print_info() {
     // option is written hidden too (sixth field "1": a kraken_doa from before
     // draws no control for it, so nobody types a key into a field that would
     // be echoed and saved) plus a seventh field "1"; a kraken_doa that knows
-    // it draws the secret control instead
+    // it draws the secret control instead. The panel's layout (kp::Option group /
+    // advanced / when) only on an option that sets one: JSON "group", "advanced",
+    // "when"; tsv fields 8, 9, 10 = group, advanced "1" / "0", when - such a line
+    // writes 6 (hidden) and 7 (secret) as "1" / "0" (a kraken_doa from before
+    // reads five, or seven, and ignores the rest)
     std::string tsv;
     std::cout << ",\"options\":[";
     for (size_t k = 0; k < i.options.size(); k++) {
         const kp::Option& o = i.options[k];
         const bool hidden = o.hidden || o.secret;
+        const std::string group = kp::wire::clean_text(o.group ? o.group : "", kp::wire::OPTION_GROUP_MAX);
+        const std::string when = kp::wire::option_when_clean(o.when ? o.when : "");   // (malformed: "", as kraken_doa takes it)
+        const bool layout = !group.empty() || o.advanced || !when.empty();
         std::cout << (k ? "," : "") << "{\"key\":\"" << jesc(o.key) << "\",\"label\":\"" << jesc(o.label)
                   << "\",\"default\":\"" << jesc(o.secret ? "" : o.def) << "\",\"choices\":\"" << jesc(o.secret ? "" : o.choices)
                   << "\",\"help\":\"" << jesc(o.help) << "\"" << (hidden ? ",\"hidden\":true" : "")
-                  << (o.secret ? ",\"secret\":true" : "") << "}";
+                  << (o.secret ? ",\"secret\":true" : "");
+        if (!group.empty()) std::cout << ",\"group\":\"" << jesc(group) << "\"";
+        if (o.advanced) std::cout << ",\"advanced\":true";
+        if (!when.empty()) std::cout << ",\"when\":\"" << jesc(when) << "\"";
+        std::cout << "}";
         // (by position: two fields may be the same "" literal)
         const char* fields[5] = {o.key, o.label, o.secret ? "" : o.def, o.secret ? "" : o.choices, o.help};
         for (int f = 0; f < 5; f++) {
             for (const char* c = fields[f]; *c; c++) tsv += (*c == '\t' || *c == '\n') ? ' ' : *c;
-            tsv += f < 4 ? '\t' : hidden ? '\t' : '\n';
+            tsv += f < 4 ? '\t' : (hidden || layout) ? '\t' : '\n';
         }
-        if (o.secret) tsv += "1\t1\n";
+        if (layout) {
+            // (clean_text / option_when_clean left no tab or newline in group / when)
+            tsv += std::string(hidden ? "1" : "0") + "\t" + (o.secret ? "1" : "0") + "\t" + group + "\t" +
+                   (o.advanced ? "1" : "0") + "\t" + when + "\n";
+        } else if (o.secret) tsv += "1\t1\n";
         else if (hidden) tsv += "1\n";
     }
     std::cout << "],\"options_tsv\":\"" << jesc(tsv) << "\"}" << std::endl;
     return 0;
+}
+
+// Host::option_state's key: one of the plugin's declared options that is not
+// secret nor one of the host's own keys (kp::wire::HOST_OPTIONS - kraken_doa
+// checks the same)
+bool plain_declared_option(const std::string& key) {
+    if (kp::wire::host_option(key)) return false;
+    static const std::set<std::string> keys = [] {
+        std::set<std::string> s;
+        for (const auto& o : kp_plugin_info().options)
+            if (!o.secret && o.key) s.insert(o.key);
+        return s;
+    }();
+    return keys.count(key) > 0;
+}
+// an OptionState as the wire carries it (key '\0' state '\0' badge '\0' note)
+std::string option_state_payload(const std::string& key, const kp::OptionState& s) {
+    std::string p = key;
+    for (const std::string* f : {&s.state, &s.badge, &s.note}) {
+        p.push_back('\0');
+        p += *f;
+    }
+    return p;
 }
 
 bool is_secret_option(const kp::Info& info, const std::string& key) {
@@ -630,6 +689,7 @@ public:
     double time() const override { return array_t_ >= 0 ? array_t_ : samples_ / rate_; }
     double sample_rate() const override { return rate_; }
     bool calibrating() const override { return cal_; }
+    bool realtime() const override { return realtime_; }
     void log(const std::string& t) override { std::cerr << t << std::endl; }
     void spatial(const kp::Spatial& sp) override {
         if (sp.id.empty() || sp.m < 1 || sp.m > 8 || sp.cov.size() != static_cast<size_t>(sp.m * sp.m)) return;
@@ -757,6 +817,18 @@ public:
         }
         send(kp::wire::OPTION_CHOICES, p.data(), p.size());
     }
+    // OPTION_STATE: a declared, non-secret option's state within the limits, sent
+    // only when it differs from the last one sent for that option (forgotten at
+    // a RESET: kraken_doa forgets its copy then too)
+    void option_state(const std::string& key, const kp::OptionState& s) override {
+        if (!option_key_ok(key) || !plain_declared_option(key)) return;
+        const std::string p = option_state_payload(key, kp::wire::option_state_clean(s));
+        std::string& last = opt_state_sent_[key];
+        if (last == p) return;
+        last = p;
+        send(kp::wire::OPTION_STATE, p.data(), p.size());
+    }
+    void forget_option_states() { opt_state_sent_.clear(); }
     bool tune(double rf_hz) override {
         if (!std::isfinite(rf_hz) || rf_hz <= 0) return false;
         char b[32];
@@ -947,6 +1019,7 @@ public:
     bool verbose_ = false, voice_wanted_ = false, raw_wanted_ = false;
     double kept_s_ = 0;        // the stream kraken_doa keeps for the packets (OPTION stream_kept; 0 = the default)
     bool cal_ = false;         // wire CAL: calibration noise
+    bool realtime_ = true;     // wire REALTIME (an older host never sends it: live)
     int audio_channel_ = -1;   // last AUDIO_CHANNEL sent
     bool have_station_ = false;
     double st_lat_ = 0, st_lon_ = 0;
@@ -958,6 +1031,7 @@ private:
     int fd_;
     double rate_;
     std::string scope_;   // the last PRIVATE sent ("" = none)
+    std::map<std::string, std::string> opt_state_sent_;   // option key -> the last OPTION_STATE payload sent
     // video_frame change detection (the JPEG encoder feeds the GRAY8 / RGB24
     // buffer directly - no scratch buffer needed)
     uint64_t video_hash_ = 0;
@@ -1152,6 +1226,7 @@ int serve(int argc, char** argv) {
                     break;
                 }
                 case kp::wire::RESET:
+                    host.forget_option_states();   // (states set again after it go out, also unchanged ones)
                     dec->reset();
                     break;
                 case kp::wire::VOICE_WANTED:
@@ -1159,6 +1234,16 @@ int serve(int argc, char** argv) {
                     break;
                 case kp::wire::CAL:
                     host.cal_ = !buf.empty() && buf[0];
+                    break;
+                case kp::wire::REALTIME:
+                    host.realtime_ = buf.empty() || buf[0];
+                    break;
+                case kp::wire::GAP:
+                    if (buf.size() == 8) {
+                        uint64_t n;
+                        memcpy(&n, buf.data(), 8);
+                        dec->gap(n);
+                    }
                     break;
                 case kp::wire::SYNC:
                     host.sync_done(buf.data(), buf.size());
@@ -1276,6 +1361,10 @@ public:
     bool voice_wanted() const override { return want_audio_; }
     double time() const override { return array_t_ >= 0 ? array_t_ : samples_ / rate_; }
     double sample_rate() const override { return rate_; }
+    bool calibrating() const override { return cal_; }
+    bool cal_ = false;   // --cal: the block is calibration noise
+    bool realtime_ = false;   // --realtime / --cpu-pace (Host::realtime)
+    bool realtime() const override { return realtime_; }
     double array_t_ = -1;
     void log(const std::string& t) override {
         if (!quiet_) fprintf(stderr, "[%9.3f s] log: %s\n", time(), t.c_str());
@@ -1403,12 +1492,45 @@ public:
         c.list = std::move(l);
         if (!quiet_) printf("%s[%9.3f s] (choices) %s: %zu\n", pfx().c_str(), time(), key.c_str(), c.list.size());
     }
+    // Host::option_state: kept per option as kraken_doa keeps it (cleaned, an
+    // undeclared or secret key dropped); with --verbose each change prints one
+    // line "(option state) KEY state="S" badge="B" note="N"" (a dropped one
+    // "(option state dropped) KEY: ..."), a plain run prints nothing of them
+    std::map<std::string, kp::OptionState> opt_states_;
+    uint64_t opt_state_calls_ = 0, opt_state_changes_ = 0, opt_state_dropped_ = 0;
+    void option_state(const std::string& key, const kp::OptionState& s) override {
+        opt_state_calls_++;
+        if (!option_key_ok(key) || !plain_declared_option(key)) {
+            opt_state_dropped_++;
+            if (verbose_ && !quiet_)
+                printf("[%9.3f s] (option state dropped) %s: not a declared, non-secret option\n", time(),
+                       kp::wire::clean_text(key, 64).c_str());
+            return;
+        }
+        const kp::OptionState c = kp::wire::option_state_clean(s);
+        auto it = opt_states_.find(key);
+        if (it != opt_states_.end() && it->second.state == c.state && it->second.badge == c.badge && it->second.note == c.note) return;
+        if (it == opt_states_.end() && c.state.empty() && c.badge.empty() && c.note.empty()) return;   // (normal, as unset)
+        opt_states_[key] = c;
+        opt_state_changes_++;
+        if (verbose_ && !quiet_)
+            printf("[%9.3f s] (option state) %s state=\"%s\" badge=\"%s\" note=\"%s\"\n", time(), key.c_str(), c.state.c_str(),
+                   c.badge.c_str(), c.note.c_str());
+    }
     void print_choices() const {
         for (const auto& [k, c] : choices_) {
             printf("option choices \"%s\": %zu (sent %llu times, %llu changes)%s\n", k.c_str(), c.list.size(),
                    static_cast<unsigned long long>(c.sent), static_cast<unsigned long long>(c.changed),
                    c.declared ? "" : " - not one of the plugin's options: kraken_doa ignores it");
             for (const auto& [v, l] : c.list) printf("  %-10s %s\n", v.empty() ? "\"\"" : v.c_str(), l.c_str());
+        }
+        // (--verbose only: the final option states)
+        if (verbose_ && opt_state_calls_) {
+            printf("option states: %llu calls, %llu changes, %llu dropped\n", static_cast<unsigned long long>(opt_state_calls_),
+                   static_cast<unsigned long long>(opt_state_changes_), static_cast<unsigned long long>(opt_state_dropped_));
+            for (const auto& [k, s] : opt_states_)
+                printf("option state \"%s\": state=\"%s\" badge=\"%s\" note=\"%s\"\n", k.c_str(), s.state.c_str(), s.badge.c_str(),
+                       s.note.c_str());
         }
     }
     // a recording can't be retuned: shown, refused
@@ -1927,13 +2049,22 @@ struct ByteSource {
     FILE* f = nullptr;
     std::vector<char> mem;
     bool in_mem = false;
+    // a pipe of raw samples (may_stream: not a WAV, whose header is read out of order) is read
+    // in order as it comes, never held whole - a 20-minute capture decoded through
+    // `zstd -dc x.cu8.zst |` is 5.8 GB. Its size shows at its end (size: until then UINT64_MAX)
+    bool stream = false;
     uint64_t size = 0, pos = 0;
-    bool open(const std::string& path) {
+    bool open(const std::string& path, bool may_stream = false) {
         f = fopen(path.c_str(), "rb");
         if (!f) return false;
         struct stat st;
         if (fstat(fileno(f), &st) == 0 && S_ISREG(st.st_mode)) {
             size = static_cast<uint64_t>(st.st_size);
+            return true;
+        }
+        if (may_stream) {
+            stream = true;
+            size = UINT64_MAX;
             return true;
         }
         in_mem = true;
@@ -1951,6 +2082,22 @@ struct ByteSource {
         if (in_mem) {
             memcpy(dst, mem.data() + off, n);
             return n;
+        }
+        if (stream) {   // (in order only: forward over what isn't wanted - --start)
+            char skip[1 << 14];
+            while (pos < off) {
+                const size_t k = fread(skip, 1, static_cast<size_t>(std::min<uint64_t>(sizeof skip, off - pos)), f);
+                if (!k) {
+                    size = pos;
+                    return 0;
+                }
+                pos += k;
+            }
+            if (off < pos) return 0;
+            const size_t got = fread(dst, 1, n, f);
+            pos += got;
+            if (got < n) size = pos;
+            return got;
         }
         if (off != pos && fseeko(f, static_cast<off_t>(off), SEEK_SET) != 0) {
             pos = UINT64_MAX;
@@ -1984,7 +2131,7 @@ struct IqFile {
             else if (ext == "wav") fmt = "wav";
             else fmt = "cf32";
         }
-        if (!src.open(path)) { err = "cannot open " + path; return false; }
+        if (!src.open(path, fmt != "wav")) { err = "cannot open " + path; return false; }
         if (fmt == "wav") {
             // minimal RIFF parser: 2 channels (I, Q), int16 or float32; the
             // data runs from its chunk to the end of the file
@@ -2359,6 +2506,51 @@ void talker_bearings(const BearingIn& in, const TestHost& host) {
     }
 }
 
+// --gaps SPEC -> cuts (start, length) in samples at rate, sorted, not overlapping: g:T:LEN one cut;
+// b:T0:T1:PER_S:L0:L1 cuts at Poisson times between T0 and T1 (PER_S a second), L0..L1 s long;
+// seed:N the draw (default 1)
+static bool parse_gaps(const std::string& spec, double rate, std::vector<std::pair<uint64_t, uint64_t>>* cuts) {
+    std::vector<std::pair<double, double>> g;
+    std::vector<std::array<double, 5>> bursts;
+    uint64_t seed = 1;
+    std::stringstream ss(spec);
+    std::string it;
+    while (std::getline(ss, it, ',')) {
+        double a, b, c, d, e;
+        unsigned long long s;
+        if (sscanf(it.c_str(), "g:%lf:%lf", &a, &b) == 2 && a >= 0 && b > 0) g.push_back({a, b});
+        else if (sscanf(it.c_str(), "b:%lf:%lf:%lf:%lf:%lf", &a, &b, &c, &d, &e) == 5 && a >= 0 && b > a && c > 0 && d > 0 && e >= d)
+            bursts.push_back({a, b, c, d, e});
+        else if (sscanf(it.c_str(), "seed:%llu", &s) == 1) seed = s;
+        else return false;
+    }
+    uint64_t x = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+    auto u = [&]() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        return static_cast<double>(x >> 11) / 9007199254740992.0;
+    };
+    for (const auto& br : bursts)
+        for (double t = br[0];;) {
+            t += -std::log(1 - u()) / br[2];
+            if (t >= br[1]) break;
+            const double len = br[3] + (br[4] - br[3]) * u();
+            g.push_back({t, len});
+            t += len;
+        }
+    std::sort(g.begin(), g.end());
+    uint64_t end = 0;
+    for (const auto& [t, len] : g) {
+        uint64_t s0 = static_cast<uint64_t>(std::llround(t * rate)), n = static_cast<uint64_t>(std::llround(len * rate));
+        if (s0 < end) s0 = end;   // (overlapping: after the one before)
+        if (n == 0) continue;
+        cuts->push_back({s0, n});
+        end = s0 + n;
+    }
+    return true;
+}
+
 // Array plugins: a multichannel recording through process_array()
 int test_array(const std::string& path, std::string fmt, double rate, int channels, double offset, double start,
                double seconds, bool all, double uca_r, TestHost& host, kp::Decoder& dec, const kp::Info& info,
@@ -2519,6 +2711,11 @@ int test_file(int argc, char** argv) {
     bool all = false;              // array plugins: every sample, not bursts
     bool quiet = false, verbose = false, have_station = false, raw = false;
     double st_lat = 0, st_lon = 0;
+    std::string gaps_spec;   // --gaps
+    std::string cal_spec;    // --cal
+    double realtime = 0;     // --realtime / --cpu-pace
+    bool cpu_pace = false;
+    double pw_n = 1, pw_t0 = 0, pw_t1 = 0;   // --pace-window N@T0:T1
     std::vector<std::pair<std::string, std::string>> opts;
     std::vector<std::pair<std::string, kp::Secret>> secrets;   // --secret, per option key
     for (int i = 1; i < argc; i++) {
@@ -2543,6 +2740,17 @@ int test_file(int argc, char** argv) {
         else if (a == "--channel") pick = atoi(next().c_str());
         else if (a == "--all") all = true;
         else if (a == "--uca") uca_r = atof(next().c_str());
+        else if (a == "--gaps") gaps_spec = next();
+        else if (a == "--cal") cal_spec = next();
+        else if (a == "--realtime") realtime = atof(next().c_str());
+        else if (a == "--cpu-pace") {
+            realtime = atof(next().c_str());
+            cpu_pace = true;
+        }
+        else if (a == "--pace-window") {
+            std::string v = next();
+            if (sscanf(v.c_str(), "%lf@%lf:%lf", &pw_n, &pw_t0, &pw_t1) != 3 || pw_n <= 0) { fprintf(stderr, "--pace-window needs N@T0:T1\n"); return 2; }
+        }
         else if (a == "--station") {
             std::string v = next();
             if (sscanf(v.c_str(), "%lf,%lf", &st_lat, &st_lon) != 2) { fprintf(stderr, "--station needs LAT,LON\n"); return 2; }
@@ -2703,6 +2911,7 @@ int test_file(int argc, char** argv) {
         return 1;
     }
     TestHost host(prate, quiet);
+    host.realtime_ = realtime > 0;
     host.verbose_ = verbose;
     host.want_audio_ = !audio_path.empty();
     host.have_station_ = have_station;
@@ -2722,11 +2931,14 @@ int test_file(int argc, char** argv) {
 
     if (!quiet && mc_all)
         printf("%s %s: %d antennas of %s at %.0f Hz (process_multi)\n", info.name, info.version, channels, path.c_str(), rate);
-    else if (!quiet)
-        printf("%s %s: %.2f s of %s at %.0f Hz -> %.0f Hz%s%s\n", info.name, info.version,
-               nin / rate, path.c_str(), rate, prate,
+    else if (!quiet) {
+        char len[48];   // (a pipe's length shows at its end)
+        if (channels <= 1 && iq.src.stream && seconds <= 0) snprintf(len, sizeof len, "a pipe (to its end)");
+        else snprintf(len, sizeof len, "%.2f s", nin / rate);
+        printf("%s %s: %s of %s at %.0f Hz -> %.0f Hz%s%s\n", info.name, info.version, len, path.c_str(), rate, prate,
                offset != 0 ? (" (offset " + std::to_string(static_cast<long long>(offset)) + " Hz)").c_str() : "",
                std::isfinite(host.rf_hz_) ? (", RF " + std::to_string(host.rf_hz_ / 1e6).substr(0, 11) + " MHz").c_str() : "");
+    }
     // mix + resample to the plugin's rate, in 10 ms blocks like live
     kp::Nco nco(static_cast<float>(offset), static_cast<float>(rate));
     msresamp_crcf rs = msresamp_crcf_create(static_cast<float>(prate / rate), 60.0f);
@@ -2758,6 +2970,163 @@ int test_file(int argc, char** argv) {
         host.audio_f_ = fopen(audio_path.c_str(), "wb");
         if (host.audio_f_) wav8k_header(host.audio_f_, 0);
     }
+    // --gaps: the cuts in the plugin's input stream (its rate, positions of the uncut stream)
+    std::vector<std::pair<uint64_t, uint64_t>> cuts;   // (start, length) in samples, in order
+    if (!gaps_spec.empty() && !parse_gaps(gaps_spec, prate, &cuts)) {
+        fprintf(stderr, "error: --gaps %s: g:T:LEN, b:T0:T1:PER_S:L0:L1, seed:N (comma-separated)\n", gaps_spec.c_str());
+        return 2;
+    }
+    // --cal: spans of the input (positions of the uncut stream) flagged as calibration noise
+    std::vector<std::pair<uint64_t, uint64_t>> cals;   // (start, end) in samples, in order
+    {
+        std::stringstream ss(cal_spec);
+        std::string it;
+        while (std::getline(ss, it, ',')) {
+            double a0, a1;
+            if (sscanf(it.c_str(), "%lf:%lf", &a0, &a1) != 2 || a0 < 0 || a1 <= a0) {
+                fprintf(stderr, "error: --cal %s: T0:T1 (seconds, comma-separated)\n", cal_spec.c_str());
+                return 2;
+            }
+            cals.push_back({static_cast<uint64_t>(std::llround(a0 * prate)), static_cast<uint64_t>(std::llround(a1 * prate))});
+        }
+        std::sort(cals.begin(), cals.end());
+    }
+    size_t cut_i = 0, cal_i = 0;
+    uint64_t stream_pos = 0, cut_pending = 0, cut_told = 0, cut_total = 0, cal_total = 0;
+    // --realtime: the input arrives at realtime x the plugin's rate from the first block on; the
+    // pipe holds 1 s - what arrives while it is full is dropped (a cut appended here), as
+    // kraken_doa's Engine drops a chunk the pipe refuses
+    const uint64_t pipe_n = static_cast<uint64_t>(prate);
+    uint64_t rt_dropped = 0, rt_cut_end = 0;
+    double rt_max_lag = 0;
+    std::chrono::steady_clock::time_point rt0;
+    bool rt_started = false;
+    double vclock = 0, cpu_last = 0;   // --cpu-pace: the input's clock (s)
+    // (--cpu-pace's clock: the process's CPU less the host's own part of this thread - reading,
+    // converting, cutting -: the plugin's CPU, all its threads. Live, kraken_doa does the host's
+    // part in its own process; counted here it was ~20 % more load than the plugin's own)
+    double plug_main = 0;   // this thread's CPU inside the plugin's calls
+    auto thr_cpu = []() {
+        timespec ts;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        return static_cast<double>(ts.tv_sec) + ts.tv_nsec * 1e-9;
+    };
+    auto proc_cpu = [&]() {
+        timespec ts;
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+        return static_cast<double>(ts.tv_sec) + ts.tv_nsec * 1e-9 - (thr_cpu() - plug_main);
+    };
+    // a cut [a, b) of the uncut stream (a >= stream_pos: not delivered yet) into `cuts` from cut_i on,
+    // sorted, merged with the --gaps cuts it overlaps or touches; returns the samples it newly cuts
+    // (--gaps with --realtime / --cpu-pace: a told gap train on a paced input)
+    auto add_cut = [&](uint64_t a, uint64_t b) -> uint64_t {
+        uint64_t covered = 0;
+        size_t j = cut_i;
+        while (j < cuts.size() && cuts[j].first + cuts[j].second < a) j++;
+        uint64_t lo = a, hi = b;
+        size_t k = j;
+        for (; k < cuts.size() && cuts[k].first <= hi; k++) {
+            const uint64_t c0 = cuts[k].first, c1 = c0 + cuts[k].second;
+            covered += std::min(c1, b) > std::max(c0, a) ? std::min(c1, b) - std::max(c0, a) : 0;
+            lo = std::min(lo, c0);
+            hi = std::max(hi, c1);
+        }
+        cuts.erase(cuts.begin() + static_cast<long>(j), cuts.begin() + static_cast<long>(k));
+        cuts.insert(cuts.begin() + static_cast<long>(j), {lo, hi - lo});
+        return (b - a) - covered;
+    };
+    auto pace = [&]() {
+        if (realtime <= 0) return;
+        const auto t = std::chrono::steady_clock::now();
+        if (!rt_started) {
+            rt_started = true;
+            rt0 = t;
+            cpu_last = proc_cpu();
+        }
+        double el;
+        if (cpu_pace) {
+            const double c = proc_cpu();
+            const double ts = static_cast<double>(stream_pos) / prate;
+            vclock += (c - cpu_last) * (ts >= pw_t0 && ts < pw_t1 ? pw_n : 1.0);   // (realtime x below: the input comes X x faster against it)
+            cpu_last = c;
+            el = vclock;
+        } else {
+            el = std::chrono::duration<double>(t - rt0).count();
+        }
+        const uint64_t arrived = static_cast<uint64_t>(el * realtime * prate);
+        rt_max_lag = std::max(rt_max_lag, (static_cast<double>(arrived) - static_cast<double>(stream_pos)) / prate);
+        const uint64_t s0 = std::max(stream_pos + pipe_n, rt_cut_end);
+        if (arrived > s0) {
+            rt_dropped += add_cut(s0, arrived);
+            rt_cut_end = arrived;
+        }
+    };
+    auto wait_for = [&](uint64_t upto) {   // the plugin is ahead of the input: it waits
+        if (realtime <= 0 || !rt_started) return;
+        if (cpu_pace) {   // (idle: the clock moves on to the input's arrival)
+            vclock = std::max(vclock, static_cast<double>(upto) / (realtime * prate));   // (the window: the same - idle is idle)
+            cpu_last = proc_cpu();
+            return;
+        }
+        for (;;) {
+            const double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - rt0).count();
+            const double need = static_cast<double>(upto) / (realtime * prate) - el;
+            if (need <= 0) return;
+            std::this_thread::sleep_for(std::chrono::duration<double>(std::min(need, 0.01)));
+        }
+    };
+    // a block for the plugin through the cuts: the samples inside one are never delivered, and an
+    // Info::gaps plugin hears of them (Decoder::gap) before the next block, as live
+    auto deliver = [&](const kp::cf* const* x, int m, size_t n) {
+        std::vector<const kp::cf*> p(static_cast<size_t>(m));
+        for (size_t i = 0; i < n;) {
+            if (cut_i < cuts.size() && stream_pos >= cuts[cut_i].first) {
+                const uint64_t end = cuts[cut_i].first + cuts[cut_i].second;
+                const size_t k = static_cast<size_t>(std::min<uint64_t>(n - i, end > stream_pos ? end - stream_pos : 0));
+                if (k == 0 || stream_pos + k >= end) {
+                    if (!quiet) printf("gap: %.4f s cut at input %.4f s (plugin time %.4f s)\n", static_cast<double>(cuts[cut_i].second) / prate,
+                                       static_cast<double>(cuts[cut_i].first) / prate, host.samples_ / prate);
+                    cut_i++;
+                }
+                i += k;
+                stream_pos += k;
+                cut_pending += k;
+                cut_total += k;
+                continue;
+            }
+            pace();
+            if (cut_i < cuts.size() && stream_pos >= cuts[cut_i].first) continue;   // (a cut pace() just made)
+            size_t k = n - i;
+            if (cut_i < cuts.size()) k = static_cast<size_t>(std::min<uint64_t>(k, cuts[cut_i].first - stream_pos));
+            // (a block ends at a --cal span's edge: the flag holds for the whole block, as live)
+            while (cal_i < cals.size() && cals[cal_i].second <= stream_pos) cal_i++;
+            if (cal_i < cals.size()) {
+                const bool in = stream_pos >= cals[cal_i].first;
+                k = static_cast<size_t>(std::min<uint64_t>(k, (in ? cals[cal_i].second : cals[cal_i].first) - stream_pos));
+                host.cal_ = in;
+                if (in) cal_total += k;
+            } else {
+                host.cal_ = false;
+            }
+            wait_for(stream_pos + k);
+            if (cut_pending) {
+                if (info.gaps) {
+                    dec->gap(cut_pending);
+                    cut_told += cut_pending;
+                }
+                cut_pending = 0;
+            }
+            for (int a = 0; a < m; a++) p[static_cast<size_t>(a)] = x[a] + i;
+            host.block_end_s_ = (host.samples_ + static_cast<double>(k)) / prate;
+            const double pc0 = cpu_pace ? thr_cpu() : 0;
+            if (m > 1) dec->process_multi(p.data(), m, k);
+            else dec->process(p[0], k);
+            if (cpu_pace) plug_main += thr_cpu() - pc0;
+            host.samples_ += k;
+            i += k;
+            stream_pos += k;
+        }
+    };
     auto t0 = std::chrono::steady_clock::now();
     if (mc_all) {   // every antenna, 10 ms blocks like live
         std::vector<std::vector<kp::cf>> b;
@@ -2766,9 +3135,13 @@ int test_file(int argc, char** argv) {
         size_t done = 0;
         for (size_t got; done < want && (got = mcr.read(std::min(blk, want - done), b)) > 0; done += got) {
             for (int k = 0; k < channels; k++) ptrs[static_cast<size_t>(k)] = b[static_cast<size_t>(k)].data();
-            host.block_end_s_ = (host.samples_ + static_cast<double>(got)) / prate;
-            dec->process_multi(ptrs.data(), channels, got);
-            host.samples_ += got;
+            if (cuts.empty() && cals.empty() && realtime <= 0) {   // (as it always was)
+                host.block_end_s_ = (host.samples_ + static_cast<double>(got)) / prate;
+                dec->process_multi(ptrs.data(), channels, got);
+                host.samples_ += got;
+            } else {
+                deliver(ptrs.data(), channels, got);
+            }
         }
     }
     // the one antenna, read block by block: the NCO and the resampler keep
@@ -2784,10 +3157,13 @@ int test_file(int argc, char** argv) {
         } else {
             msresamp_crcf_execute(rs, in.data(), static_cast<unsigned int>(n), outb.data(), &ny);
         }
-        if (ny) {
+        if (ny && cuts.empty() && cals.empty() && realtime <= 0) {   // (as it always was)
             host.block_end_s_ = (host.samples_ + ny) / prate;
             dec->process(outb.data(), ny);
             host.samples_ += ny;
+        } else if (ny) {
+            const kp::cf* p1[1] = {outb.data()};
+            deliver(p1, 1, ny);
         }
         if (n < want) break;
     }
@@ -2795,6 +3171,13 @@ int test_file(int argc, char** argv) {
     double cpu = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
     printf("\n=== %s summary ===\n", info.name);
+    if (realtime > 0)
+        printf("%s x%.2f: %.3f s of input dropped (the plugin behind more than the pipe's 1 s), the plugin's lag at most %.2f s\n",
+               cpu_pace ? "cpu-pace" : "realtime", realtime, static_cast<double>(rt_dropped) / prate, rt_max_lag);
+    if (!cals.empty()) printf("cal: %zu spans flagged as calibration noise, %.3f s\n", cals.size(), static_cast<double>(cal_total) / prate);
+    if (!cuts.empty())
+        printf("gaps: %zu cuts, %.3f s of input cut; told the plugin (Info::gaps): %.3f s\n", cut_i, static_cast<double>(cut_total) / prate,
+               static_cast<double>(cut_told) / prate);
     printf("input: %.2f s, decode time %.2f s (%.1f%% of real time)\n", host.time(), cpu,
            host.time() > 0 ? 100.0 * cpu / host.time() : 0.0);
     printf("VALID FRAMES: %llu", static_cast<unsigned long long>(host.valid_));
@@ -2903,7 +3286,7 @@ int main(int argc, char** argv) {
             "usage: %s --info | --serve | --file REC [--rate HZ] [--format cf32|cu8|cs16|wav]\n"
             "          [--offset HZ] [--start S] [--seconds S] [--verbose]\n"
             "          [--opt key=value] [--secret key:label=value] [--audio out.wav] [--plots out.jsonl] [--station LAT,LON]\n"
-            "          [--rf HZ] [--raw] [--quiet]\n"
+            "          [--rf HZ] [--raw] [--quiet] [--gaps g:T:LEN,b:T0:T1:PER_S:L0:L1,seed:N] [--cal T0:T1,...] [--realtime X | --cpu-pace X]\n"
             "          [--channels M (every antenna, interleaved) [--channel K (only that one)] [--uca RADIUS_M]]\n"
             "          array plugins: [--channels M] [--all] [--uca RADIUS_M]\n",
             info.name, info.description, argv[0]);

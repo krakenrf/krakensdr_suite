@@ -41,8 +41,8 @@ Fixed 32-byte header, then per-channel metadata, then payload:
 | +0 | magic | `read_be32` | **Big-endian** `TCP_MAGIC = 0x4D434851` = ASCII `"MCHQ"` in wire order (`config.hpp:11`) |
 | +4 | num_channels | `read_be32` | Big-endian |
 | +8 | samples_per_channel | `read_be32` | Big-endian |
-| +12 | phase_comp_state | `read_be32` | Big-endian |
-| +16 | noise_source (0/1) | `read_be32` | Big-endian |
+| +12 | phase_comp_state | `read_be32` | Big-endian (low byte state, flags 0x100-0x2000, bits 16-31 sets missing before this packet) |
+| +16 | noise_source (0/1): 1 = the noise source may have been on while this packet's samples were taken (below) | `read_be32` | Big-endian |
 | +20 | frequency_change_counter | `read_be32` | Big-endian |
 | +24 | current_group_index | `read_be32` | Big-endian |
 | +28 | retuning_in_progress | `read_be32` | Big-endian |
@@ -61,6 +61,56 @@ or `0x400`), `0x2000` sweep mode (always together with `0x800`, so a client
 that doesn't know sweep mode takes the stream for independent tuners; one
 that does tests `0x2000` first). (The trial gain bits of round 10's Auto
 gain, `0x4000` and `0x10000 << ch`, were never released and are gone.)
+
+**Bits 16-31: sets missing before this packet** (added 2026-12-16): the
+number of whole sets (of this packet's `samples_per_channel`) that this
+connection did not get immediately before this packet, saturating at
+`0xFFFF`; 0 in every other packet (and always 0 from an older heimdall).
+A hole is told exactly once, in the first packet the client gets after it.
+A connection's first packet tells 0 (nothing was missing from a stream that
+had not begun; the heimdall build of 2026-12-16 could tell a hole from before
+the connection there - a client ignores the count on its first packet, as
+kraken_doa does). From a heimdall before 2026-12-16 the bits are always 0: a
+client does nothing with them, on the first packet or any other (it cannot
+know of that heimdall's drops).
+It counts:
+- sets heimdall dropped at its L2-raw cap (the conversion worker fell
+  behind: the computer can't keep up - also in the 8092 status as
+  `raw_sets_dropped` and on heimdall's stderr);
+- sets a downstream flush emptied from L2-raw or caught mid-conversion
+  (calibration steps, retunes, recoveries, sweep hops);
+- packets this connection was skipped because it was too slow to read
+  (heimdall's "TCP Data: slow client(s)" line; that line counts every
+  client's skips - a client that disconnects is never told its own, and
+  they are reported before its "client disconnected" line).
+
+Across an L1 flush (retune, coherence recovery, lag reset, sweep hop) the
+count is a lower bound: the packets the flush empties from heimdall's
+per-dongle queues never became sets. Those events show in the header by
+themselves (frequency, `frequency_change_counter`, the state, the noise
+flag). Every set is coherence-safe - all channels lose the same set - so a
+client only has to advance its sample clock: positions after the packet are
+`told x samples_per_channel` later than a plain count of the packets says.
+A client that doesn't know the field and masks the low byte / tests single
+flag bits (every consumer in the suite does) keeps working; one that
+compares the whole word must mask it now. The RTL-TCP tap (1234) has no
+framing and cannot tell a hole; heimdall's own web page uses the converted
+sets for its graphs only.
+
+**noise_source travels with the samples** (2026-12-16): heimdall's drain
+stamps each set when it collects it (before its conversion), and the flag
+is 1 for every set whose samples the noise source can have touched. It
+rises before the first noise sample can be taken (set before the GPIO
+writes, so a set or two of antenna signal before the noise may be flagged
+too) and falls only once a set is proven to start after the switch-off:
+its first sample later than the switch-off by four packet periods by the
+stream's earliest-arrival line, else after the deepest L1 queue + the
+USB transfers in flight (`RTL_USB_BUF_COUNT`) + 3 sets. It never falls
+early; it falls ~4-7 packets after the last noise sample. Before, heimdall
+read its switch state when it SENT a set, so the first 0-2 packets after a
+burst (up to the pipeline's depth on a busy computer) went out flagged 0
+with noise-source samples in them; clients that hold on the flag by a few
+packets kept working, and still do.
 
 **Sweep mode** (`0x2000`, added 2026-11-20; the contract:
 `kraken_doa_v2/docs/dev/sweep-mode.md`): the chosen tuners hop through the

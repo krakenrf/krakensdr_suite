@@ -479,6 +479,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 <div class="kv"><span>Config</span><span id="config-info">Loading…</span></div>
                 <div class="kv"><span>Data</span><span id="stats">-</span></div>
                 <div class="kv" title="Comp: compensation running. Phase: phase history recording. FFT off: graphs off. Noise: noise source on"><span>Active</span><span id="stats-flags">-</span></div>
+                <div class="kv" title="Whole sample sets dropped because the computer could not convert them in time (every channel loses the same set, so coherence holds); clients are told of each gap in the stream"><span>Dropped sets</span><span id="raw-dropped">0</span></div>
             </div>
         </section>
 
@@ -1730,6 +1731,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 Number.isFinite(st.periodic_recal_minutes) && st.periodic_recal_minutes > 0)
                 min.value = st.periodic_recal_minutes;
             if (Number.isFinite(st.recal_lag_fails)) $('recal-lag-fails').textContent = st.recal_lag_fails;
+            if (Number.isFinite(st.raw_sets_dropped)) $('raw-dropped').textContent = st.raw_sets_dropped;
             if (st.cal_check && typeof st.cal_check.result === 'string') {
                 const c = st.cal_check, el = $('cal-check-result');
                 const worst = ` · |lag| ${Number(c.lag).toFixed(3)} · |phase| ${Number(c.phase).toFixed(2)}°`;

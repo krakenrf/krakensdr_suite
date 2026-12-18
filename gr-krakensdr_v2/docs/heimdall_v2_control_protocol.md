@@ -457,6 +457,7 @@ One line per broadcast, terminated `"}\n"`:
   "coherence_events": 0,             // running count of detected desync events
   "recovering": false,               // true while a coherence recovery (flush + full recal) is in flight
   "lag_no_peak": [],                 // channels whose lag calibration finds no correlation peak (below)
+  "raw_sets_dropped": 0,             // whole sets dropped at L2-raw since the start (below)
   "version": {                       // the suite's version (below)
     "text": "r294 · 63a4917",
     "count": 294, "hash": "63a4917", "date": "2026-11-16T00:23:16+13:00",
@@ -495,6 +496,15 @@ calibration starts (Full Recalibration / `reset_lag_compensation`, an
 element-count change). Always `[]` outside coherent mode. The remedy is a Full
 Recalibration (its buffer flush re-pairs the streams), else a heimdall restart.
 The web STATE message carries the same field.
+
+`raw_sets_dropped` (added 2026-12-16): whole aligned sets (16384 samples per
+channel each) heimdall dropped at its L2-raw cap since it started - its
+conversion worker fell behind, i.e. the computer can't keep up. Every
+channel loses the same set (coherence holds); each hole is told to the 8091
+clients in the next packet's `phase_state` bits 16-31 (data protocol §1.4),
+and heimdall logs "Sample pipeline: conversion fell behind, dropped N
+set(s)" on stderr at most every 5 s. Normally 0 after start-up. The web
+STATE message carries the same field (the page's Status card: Dropped sets).
 
 **Important — what is NOT in this JSON:** the numeric `phase_state` and per-channel lag state are **not** broadcast on port 8092. They travel in the **data-port packet header (port 8091)**, big-endian uint32s (`tcp_data_server.cpp:88–166`):
 

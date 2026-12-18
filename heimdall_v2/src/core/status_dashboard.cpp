@@ -591,6 +591,8 @@ void render() {
         o << label("BUFFERS")
           << col::DIM << "L2 " << col::RST << l2
           << col::DIM << "  L2-raw " << col::RST << l2raw << "/" << l2cap
+          << col::DIM << " dropped " << col::RST
+          << (l2_raw_dropped_sets.load() ? col::YEL : col::DIM) << l2_raw_dropped_sets.load() << col::RST
           << col::DIM << "  corr-frames " << col::RST << data_seq
           << col::DIM << " (" << col::RST << (long)llround(fps) << col::DIM << "/s)" << col::RST;
         add(o.str());

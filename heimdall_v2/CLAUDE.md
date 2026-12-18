@@ -61,7 +61,9 @@ servers; the uWS loop on the main thread.
 
 Coherence
 - The N-th sample set from every dongle is the same instant. Drop only
-  whole aligned sets (at L2-raw), never one device's buffer. When the
+  whole aligned sets (at L2-raw), never one device's buffer. Every set
+  handed to the worker keeps its `RawSet::seq`: a hole in it is what the
+  8091 header tells clients (`phase_state` bits 16-31). When the
   callback or drain can't keep up, call `signal_coherence_lost()` and let
   the watchdog recover. Exception: sweep mode's gate drops per dongle;
   leaving sweep re-pairs with `clear_l1_buffer_paired()`.

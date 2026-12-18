@@ -21,10 +21,25 @@ extern BufferPool<std::vector<ComplexBuffer>> l2_buffer_pool;
 
 // L2-raw staging queue (#4): aligned raw sample sets handed from the drain to
 // the conversion worker. Inner SampleBuffers are owned by per-device sample_pools.
-extern moodycamel::BlockingConcurrentQueue<std::vector<SampleBuffer>> l2_raw_buffer;
+// `seq` numbers every set the drain hands off (+1 per set, never reused): a
+// hole in it at the worker is sets that never went out (dropped at the L2-raw
+// cap, or emptied by a downstream flush), which the 8091 header tells
+// (conversion_worker, TcpDataServer::broadcast_data).
+struct RawSet {
+    std::vector<SampleBuffer> ch;   // element i = devices[i]'s buffer
+    uint64_t seq = 0;
+    // the noise source may have been on while these samples were taken: the
+    // 8091 header's noise flag for this set (stamped by the drain, see
+    // NoiseStamp in sdr_pipeline.cpp) - never 0 on a set holding noise samples
+    bool noise = true;
+};
+extern moodycamel::BlockingConcurrentQueue<RawSet> l2_raw_buffer;
 extern std::atomic<size_t> l2_raw_buffer_size;
 extern BufferPool<std::vector<SampleBuffer>> l2_raw_buffer_pool;
 extern std::atomic<size_t> l2_raw_cap;  // C5: runtime L2-raw depth cap (tighter during calibration)
+// Whole aligned sets dropped at the L2-raw cap since startup (the conversion
+// worker fell behind): 8092 status / web STATE `raw_sets_dropped`
+extern std::atomic<uint64_t> l2_raw_dropped_sets;
 
 // Settings the conversion reads ONCE per aligned set (conversion_worker), so
 // every channel of a set is converted the same way: read per channel, a set

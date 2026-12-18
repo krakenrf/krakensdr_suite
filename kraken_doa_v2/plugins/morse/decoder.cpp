@@ -7,7 +7,7 @@
 // tone - ARDF 2 m, IARU Region 1 ARDF Rules Part B T2.8, 70 - 80 % depth),
 // FM with a keyed AF tone (the "MCW" ID of FM fox transmitters). rx.cpp finds
 // the carriers in the 32 kHz VFO, keys each on its carrier or on its tone,
-// and reads the Morse at any speed from 4 to 50 WPM.
+// and reads the Morse at any speed from 3 to 50 WPM.
 //
 // ARDF (Rules Part B 28.2, S6.3 - S6.4): the finish beacon sends "MO"
 // continuously; transmitters 1 - 5 send MOE, MOI, MOS, MOH, MO5 in turn on one
@@ -48,6 +48,7 @@
 #include "kraken_dsp.hpp"
 #include "kraken_plugin.hpp"
 #include "rx.hpp"
+#include "secondlook.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -253,6 +254,12 @@ struct ChanState {
     bool lvl_init = false;
     std::map<std::string, int> words_tx;   // ARDF codes / callsigns in this transmission
     std::map<std::string, double> calls;   // callsign -> last heard (host time)
+    // callsign -> the spans of its counted sightings (CALL_MEMORY_S), and
+    // whether the second look read each (one transmission, one sighting:
+    // below; every span kept - a cut word after a re-read one must not take
+    // its place)
+    struct Seen { double ta = 0, te = 0; bool relook = false; };
+    std::map<std::string, std::vector<Seen>> seen;
     std::string line, text;
     int good_words_tx = 0, clean_words_tx = 0, words_n_tx = 0, n_tx = 0;
     double fit_tx = 0;
@@ -293,6 +300,7 @@ public:
 
     void reset() override {
         rx_.reset();
+        sl_.reset();
         for (auto& [k, t] : txs_) host.table_remove(k);
         for (const auto& f : facts_) host.fact(f, "");
         facts_.clear();
@@ -328,7 +336,8 @@ public:
     void process(const kp::cf* x, size_t n) override {
         base_ = host.time() - static_cast<double>(rx_.samples()) / FS;
         reports_.clear();
-        rx_.process(x, n, &reports_);
+        if (second_off()) rx_.process(x, n, &reports_);
+        else sl_.process(rx_, x, n, &reports_);   // the second look (secondlook.hpp)
         for (auto& r : reports_) handle(r);
         if (whole_)
             for (const auto& ci : rx_.channels()) carrier(ci);
@@ -342,6 +351,7 @@ public:
 private:
     const std::vector<std::string> COLS = {"ID", "Kind", "MHz", "Mode", "WPM", "S/N dB", "Fit %", "On air", "Every", "Next"};
     Receiver rx_;
+    SlRunner sl_;
     std::vector<ChanReport> reports_;
     std::map<int, ChanState> chans_;
     std::map<std::string, Transmitter> txs_;
@@ -350,7 +360,7 @@ private:
     // its ID once per transmission is heard again only on the next. A
     // sighting counts when it began after the last one ended (not the same
     // word read on a second channel)
-    struct Sighting { double e = -1e18; int n = 0; };
+    struct Sighting { double e = -1e18; int n = 0; bool relook = false; };   // relook: a sighting the second look read anew
     std::map<std::string, Sighting> heard_;
     std::vector<std::string> facts_;
     double base_ = 0, facts_t_ = -1e9;
@@ -377,6 +387,9 @@ private:
     static bool fm_signal(const ChanInfo& c) {
         if (c.fm_tone_hz <= 0) return false;
         if (c.src == SRC_FM) return true;
+        // a sub-tone on its carrier: FM, whichever observable keys it (below
+        // FM's threshold the sidebands' level, SB)
+        if (c.src != SRC_CARRIER && !c.segs.empty() && c.segs.back().ctcss_hz > 0) return true;
         if (c.tone_hz <= 0) return c.src != SRC_CARRIER;
         const double k = c.tone_hz / c.fm_tone_hz;
         return std::fabs(k - std::round(k)) < 0.05 && c.lv[SRC_FM].ok;
@@ -445,7 +458,28 @@ private:
         }
     }
 
+    // A cut word the second look read anew counts as that reading only where
+    // it is a name counted on this channel (it confirms, as a cut word may);
+    // else the word is the stream's (a fragment of an ID, 28.6 WPM, re-read as
+    // four letters that are not the ID: taken for another transmitter's
+    // keying, the named ID's packets began after it - 79 -> 9)
     void on_word(const ChanReport& r, ChanState& c, const Word& w) {
+        const Word* sw = w.cut ? sl_.stream_word(r.chan, w.a) : nullptr;
+        if (sw) {
+            auto it = c.calls.find(w.text);
+            if (it == c.calls.end() || t_tick(r, w.a) - it->second > CALL_MEMORY_S) {
+                as_stream_ = true;
+                on_word_(r, c, *sw);
+                as_stream_ = false;
+                return;
+            }
+        }
+        on_word_(r, c, w);
+    }
+    bool as_stream_ = false;   // on_word_ given the stream's word in place of the look's
+    bool relooked(const ChanReport& r, const Word& w) const { return !as_stream_ && sl_.relooked(r.chan, w.a); }
+
+    void on_word_(const ChanReport& r, ChanState& c, const Word& w) {
         const double ta = t_tick(r, w.a), te = t_tick(r, w.e);
         const double wpm = w.unit_ticks > 0 ? 1.2 / (w.unit_ticks * TICK_S) : 0;
         if (w.text.size() >= KEYED_LETTERS && w.quality >= KEYED_QUALITY && w.text != "DE") {
@@ -465,8 +499,27 @@ private:
         // a known callsign with its first or last marks lost: a cut word (ARDF
         // codes are each other's prefixes - MO, MOE - and have their own rule)
         bool cut = w.cut;
+        std::string whole_of;
         for (const auto& [id, x] : txs_)
-            if (!cut && x.fox < 0 && id != w.text && !ardf_code(w.text) && piece_of(w.code, id)) cut = true;
+            if (!cut && x.fox < 0 && id != w.text && !ardf_code(w.text) && piece_of(w.code, id)) cut = true, whole_of = id;
+        // ... unless the piece is sighted more often than that name: the name
+        // was the misreading (a letter added - "H9DPZE" named once from a
+        // mark at the carrier's drop, then H9DPZ read four times and never
+        // named). Its sightings count while it is a piece; once they outnumber
+        // the name's (twice at least), it is read as a callsign, and the name
+        // one letter away is forgotten (reconcile: the one sighted more often)
+        if (cut && !w.cut && !whole_of.empty() && clean && is_callsign(w.text)) {
+            Sighting& sg = heard_[w.text];
+            const bool before = sg.n > 0 && sg.e < ta && ta - sg.e <= CALL_MEMORY_S;
+            const int n_would = sg.e < ta ? (before ? sg.n + 1 : 1) : sg.n;
+            const int n_whole = heard_.count(whole_of) ? heard_[whole_of].n : 0;
+            if (n_would >= 2 && n_would > n_whole) {
+                cut = false;              // (the callsign path below counts this sighting)
+            } else {
+                sg.n = n_would;
+                sg.e = std::max(sg.e, te);
+            }
+        }
         // a presumed transmitter, and the burst sends another's ID: the presumption ends now
         if (c.presumed && clean && !cut && !c.id.empty() && w.text != c.id && (ardf_code(w.text) || is_callsign(w.text))) {
             if (debug_) host.log(fmt("[%8.3f] ", ta) + fmt("ch%.0f presumption refuted: ", c.chan) + c.id + " / " + w.text);
@@ -483,10 +536,16 @@ private:
             if (!clean || !is_callsign(w.text)) return;
             auto it = c.calls.find(w.text);
             if (it == c.calls.end() || ta - it->second > CALL_MEMORY_S || c.ardf) return;
+            // (one transmission, one sighting - as below: a cut word the
+            // second look made confirms nothing its own span confirmed)
+            if (read_again(c, w.text, ta, te, relooked(r, w))) return;
             if (c.id != w.text) set_id(c, w.text, false, c.ids_tx == 0 ? c.tx_t0 : ta);
             if (c.id != w.text) return;
             c.calls[w.text] = te;
             confirmed(c, ta, te, true);   // (heard before on this channel)
+            // its row's speed and Mode too (review B4: a name given by a cut
+            // word left the row's WPM at the last clean word's)
+            named_word(c, w.text, wpm);
             return;
         }
         if (clean && w.text.size() >= 3) c.good_words_tx++;
@@ -541,18 +600,22 @@ private:
                 c.suspended = false;
             }
             if (c.id != w.text) return;  // another channel has it
+            const std::string id = c.id;
             confirmed(c, ta, te, n >= 2);
             c.pos = 0;                   // the next mark starts the code again
-            txs_[c.id].wpm = wpm;
+            named_word(c, id, wpm);
             return;
         }
         // a callsign (also "DE <call>" - the word itself)
         if (!is_callsign(w.text)) return;
+        // one transmission, one sighting (read_again)
+        if (read_again(c, w.text, ta, te, relooked(r, w))) return;
         const int n = ++c.words_tx[w.text];
         c.calls[w.text] = te;
         Sighting& sg = heard_[w.text];
         const bool before = sg.n > 0 && sg.e < ta && ta - sg.e <= CALL_MEMORY_S;
         if (sg.e < ta) sg.n = before ? sg.n + 1 : 1;
+        if (relooked(r, w)) sg.relook = true;
         sg.e = std::max(sg.e, te);
         if (heard_.size() > 256)
             for (auto h = heard_.begin(); h != heard_.end();) h = ta - h->second.e > CALL_MEMORY_S ? heard_.erase(h) : std::next(h);
@@ -581,12 +644,34 @@ private:
         // misreading that recurs every cycle - EK1ABC: the tune's last note
         // joined to the ID - is sighted as often as the right one)
         confirmed(c, ta, te, (n >= 2 || before || name != w.text) && !rival(c, name));
-        txs_[c.id].wpm = wpm;
+        named_word(c, name, wpm);
         if (name == w.text) {
-            txs_[c.id].word_a = ta;
-            txs_[c.id].word_e = te;
+            txs_[name].word_a = ta;
+            txs_[name].word_e = te;
         }
         c.suspended = false;
+    }
+
+    // a transmitter's word read on channel c: its speed (this word's - a fox
+    // heard again at another speed shows the new one) and the channel's
+    // emission. By name, not c.id: confirmed() takes a transmitter off the
+    // air (c.id cleared) when its ID came out after carrier-down - a slow
+    // ID's last word always does (the word ends a word gap after its last
+    // mark), and its row kept no Mode and no WPM (the speed went to a
+    // transmitter with no name)
+    void named_word(const ChanState& c, const std::string& id, double wpm) {
+        auto it = txs_.find(id);
+        if (it == txs_.end()) return;
+        Transmitter& x = it->second;
+        if (wpm > 0) x.wpm = wpm;
+        for (const auto& ci : rx_.channels())
+            if (ci.chan == c.chan) {
+                const std::string m = mode_of(ci);
+                if (!m.empty()) x.mode = m;
+                if (ci.tone_hz > 0) x.tone = ci.tone_hz;
+                if (ci.src >= 0 && ci.lv[ci.src].ok) x.snr = ci.lv[ci.src].contrast;
+            }
+        x.table_t = -1e9;
     }
 
     // the carrier's sub-tone now (Hz, 0 = none, -1 = not measured)
@@ -631,8 +716,9 @@ private:
             if (one_edit(call, name) && host.time() - sg.e <= CALL_MEMORY_S) return true;
         return false;
     }
-    // a name that was the wrong reading of another: gone
-    void forget(const std::string& id, const std::string& right) {
+    // a name that was the wrong reading of another: gone (the name by value:
+    // reconcile passes txs_'s own key, freed by the erase - ASan, main too)
+    void forget(const std::string id, const std::string& right) {
         auto it = txs_.find(id);
         if (it == txs_.end()) return;
         for (auto& [k, o] : chans_)
@@ -665,10 +751,46 @@ private:
     // garbled or another's is taken for another transmitter's ID - foxes
     // taking turns with no gap in one segment: the second one's ID took 6.7 s
     // of the first one's carrier); an ID, tune, ID fox keeps its whole burst
+    // A provisional name gets the carrier over the span of the word that named
+    // it - from its first mark on, never before it (the tune and the carrier
+    // before the word wait for the confirmation: keep_prov / send_prov). The
+    // carrier that carried the word is the transmitter that sent it, whichever
+    // letters were read; the marks-only path always sent a provisional name's
+    // marks. (It was the last STREAM_DEFAULT_REACH_S, 1.25 s: once FM foxes were
+    // seen as FM - main took most for A2A and sent their marks - a fox heard
+    // once got 4 - 9 packets where main gave it 20 - 50; the kit's held-out
+    // pairs, 96 named transmissions with fewer packets than main, 1,681 lost)
+    // c's name has a sighting the second look read anew (on any channel: one
+    // transmitter may be heard on three in turn - a 31 WPM fox's third
+    // transmission 19 -> 9 packets, made sure by its first one read anew)
+    bool relook_seen(const ChanState& c) const {
+        auto it = c.seen.find(c.id);
+        if (it != c.seen.end() && std::any_of(it->second.begin(), it->second.end(), [](const ChanState::Seen& x) { return x.relook; })) return true;
+        auto h = heard_.find(c.id);
+        return h != heard_.end() && h->second.relook;
+    }
     double seg_from(const ChanState& c, const Segment& sg, double a, double word_a, bool sure) const {
         const double recent = std::max(a + SEG_EDGE_S, host.time() - kp::STREAM_DEFAULT_REACH_S);
-        if (!sure || sg.cause != SEG_UP || !sg.up_seen) return recent;
+        if (sg.cause != SEG_UP || !sg.up_seen) {
+            // a provisional name: from its word's first mark here too (D1).
+            // (It was the later of that and the last 1.25 s - "recent" - so a
+            // word that ended more than 1.25 s before its name went out got
+            // only the last 1.25 s: in the receiver's morse-piccon playback a
+            // tone change just before K1ABC's name began a step segment, and
+            // its first sighting had 6 packets, not 18)
+            const double from = std::max(a + SEG_EDGE_S, word_a);
+            // a name the second look's reading made sure (a sighting of it
+            // read anew on this channel) gets no less than a provisional one
+            // would: the stream's own reading left it provisional - from its
+            // word's first mark (an ID, tune, ID fox whose first ID the
+            // stream read short by a letter: the third transmission's second
+            // ID 50 -> 35 packets)
+            if (sure) return relook_seen(c) ? std::min(recent, from) : recent;
+            if (debug_) host.log(fmt("[%8.3f] seg_from: provisional, a step began the segment - from", host.time()) + fmt(" %.3f (word)", from));
+            return from;
+        }
         double from = a + SEG_EDGE_S;
+        if (!sure) from = std::max(from, word_a);
         for (const auto& k : c.keyed)
             if (k.ta < word_a - 1e-6 && k.te > a && k.text != c.id) from = std::max(from, k.te + SEG_EDGE_S);
         const double half = clear_bw(c, sg.bw_hz > 0 ? sg.bw_hz : 12000) / 2 + CLEAR_HZ;
@@ -682,7 +804,34 @@ private:
                 if (xe > from) from = std::max(from, std::min(xe + SEG_EDGE_S, host.time()));
             }
         }
-        return std::max(std::min(from, recent), a + SEG_EDGE_S);
+        const double r = std::max(std::min(from, recent), a + SEG_EDGE_S);
+        if (sure) return r;
+        if (debug_) host.log(fmt("[%8.3f] seg_from: provisional", host.time()) + fmt(" from %.3f", std::max(r, word_a)) + fmt(" (word %.3f", word_a) + fmt(", segment %.3f)", a));
+        return std::max(r, word_a);
+    }
+
+    // one transmission, one sighting: a reading the second look made (its
+    // start moved back over marks the stream read as another word) that
+    // overlaps the last counted sighting of the same name on this channel -
+    // or one the second look made overlapped by the next - is that
+    // transmission's ID read twice, not a second sighting (5 WPM id, tune,
+    // id: "K1ABC" 65.5 - 78.3 s and a replay's "TABCT" 71.9 - 79.9 s, its head
+    // recovered, must not confirm "K1ABC" by itself). True: read again, drop
+    // it; else the sighting is recorded. Cut words too (they confirm a name
+    // heard before on the channel)
+    bool read_again(ChanState& c, const std::string& id, double ta, double te, bool relook) {
+        auto& v = c.seen[id];
+        for (const ChanState::Seen& x : v)
+            if ((relook || x.relook) && ta < x.te && te > x.ta) {
+                if (debug_) host.log(fmt("[%8.3f] ", ta) + fmt("ch%.0f ", c.chan) + id + " read again in the same span: not another sighting");
+                return true;
+            }
+        v.erase(std::remove_if(v.begin(), v.end(), [&](const ChanState::Seen& x) { return ta - x.te > CALL_MEMORY_S; }), v.end());
+        v.push_back({ta, te, relook});
+        if (c.seen.size() > 64)
+            for (auto h = c.seen.begin(); h != c.seen.end();)
+                h = std::all_of(h->second.begin(), h->second.end(), [&](const ChanState::Seen& x) { return ta - x.te > CALL_MEMORY_S; }) ? c.seen.erase(h) : std::next(h);
+        return false;
     }
 
     // c's transmitter confirmed by a word [ta, te]: its marks (A1A / A2A), or
@@ -1070,6 +1219,11 @@ private:
         Transmitter& x = txs_[id];
         x.id = id;
         x.freq = c.freq;
+        // its level as the channel keys it now (its emission was taken here
+        // too: that mutant, removing it, changed no run of the kit's quick set
+        // and no scene - deleted; the once-a-second facts give it)
+        for (const auto& ci : rx_.channels())
+            if (ci.chan == c.chan && ci.src >= 0 && ci.lv[ci.src].ok) x.snr = ci.lv[ci.src].contrast;
         if (const ArdfCode* a = ardf ? ardf_code(id) : nullptr) {
             x.fox = a->fox;
             x.label = a->label;
@@ -1430,12 +1584,12 @@ KRAKEN_PLUGIN(MorseDecoder, {.id = "morse",
                              .name = "Morse code / ARDF foxes (CW, MCW)",
                              .category = "Amateur radio",
                              .description = "Morse code from every keyed carrier (A1A) or keyed AF tone (A2A / MCW on AM "
-                                            "or FM) in the VFO, 4 - 50 WPM, the speed found by itself. ARDF transmitters "
+                                            "or FM) in the VFO, 3 - 50 WPM, the speed found by itself. ARDF transmitters "
                                             "are named by their IARU codes - MOE, MOI, MOS, MOH, MO5 (foxes 1 - 5), MO (finish "
                                             "beacon), S (spectator) - with their on-air times, cycle (classic 5 x 60 s, "
                                             "sprint 5 x 12 s) and when each is due next; other transmitters by the callsign "
-                                            "they send. A DoA per transmitter from its own marks, an FM transmitter's from its "
-                                            "whole carrier",
+                                            "they send. A DoA per transmitter from its own marks, an FM transmitter's (one "
+                                            "carrier, also under a strong CTCSS sub-tone) from its whole carrier",
                              .version = "1.0",
                              .sample_rate = FS,
                              .min_vfo_rate = 1000,
