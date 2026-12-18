@@ -125,8 +125,14 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   0.65 KB, 16 levels 1.7 -> 0.4 KB: a new message and a decoder path for
   1 - 5 KB less) and five contour lines as vectors (0.6 -> 0.2 KB: the
   smallest, but stepped bands instead of the gradient, and new drawing).
-  Not measured: the deflate's CPU on a Pi (the spectrum frames' is ~0.1 ms
-  for a few kB; this is ~100 KB of mostly repeated text every 2 s a map).
+  CPU of the three ways, timed on the same rasters (coarse + fine, one
+  update, one thread of the dev PC, an i7-11800H; a Pi not measured - expect
+  a few times more): today's base64 text + the socket's deflate 0.37 - 0.48
+  ms (per page); a PNG 0.39 - 0.61 ms at zlib level 6, 0.10 - 0.15 ms at
+  level 1 (a PNG is a deflate of the same cells); the five contour lines
+  (marching squares, joined, simplified, written as text) 0.58 - 0.71 ms.
+  All under a millisecond at most every 2 s, against ~17 ms a record for the
+  map itself: the encoding is no reason for either choice.
 - Right-hand pane tabs (coherent mode, map on): MUSIC DoA | 🗺 Map | ⊞ Both
   (`mapState.tab` 'both' -> body class `rp-both`: the DoA displays on top -
   side by side - and the map below, `#rp-vsplit` divider dragging
