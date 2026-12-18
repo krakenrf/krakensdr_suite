@@ -3282,7 +3282,8 @@ also run in the worker), node-testable: `offCellsPick` -> `{c, cells}`,
   0 / 1 / 2 - Zstandard and others: "The map source's file uses
   Zstandard, which the map can't read - pick another in Setup Settings →
   Map"; a file shorter than its 66 bytes: damaged), offsets and lengths within the file's length (from
-  Content-Range), the block index (in the worker: Brotli, a multiple of 33
+  Content-Range), the metadata (its tile schema checked: 12.8; read
+  before the block index since round 5), the block index (in the worker: Brotli, a multiple of 33
   bytes, each entry inside the file and its level, no block twice), the
   metadata's `vector_layers` (at most 65,536 UTF-8 bytes as
   `{"vector_layers": ...}` - bytes, as the receiver counts: the set's
@@ -3577,3 +3578,61 @@ area downloads, the raster row's words (before: "not complete" with the
 reason only in a tooltip). This view, the place box, the results, Clear, the parts'
 ticks, the detail, the name and Download again are never disabled; no
 part ticked is said under them ("Tick at least one part").
+
+### 12.8 The tile schema (round 5, 2026-12-19)
+
+Saved vector maps are drawn with the vendored VersaTiles style (9.1.3,
+Shortbread 1.x layer names). VersaTiles may change its tiles in breaking
+ways without notice, so a map file whose tiles that style can't draw is
+refused rather than saved and drawn wrong. `ovOpen` reads the file's
+metadata (the Brotli'd JSON block the header points to) before its block
+index and checks it with `ovSchemaWhy`:
+
+- **`tile_schema` present** (not undefined / null): it must be a string
+  `shortbread@1.<n>` (`/^shortbread@1\.\d{1,4}$/`); anything else - another
+  major version, a number, a 5 kB string - is refused.
+- **No `tile_schema`**: the `vector_layers` ids must hold the four layers
+  the style can't do without (`OV_NEED`): `ocean`, `water_polygons`,
+  `streets`, `place_labels` - sea and lakes, the roads, the place names:
+  without them the map is a blank land colour. (The receiver's own check
+  of an MBTiles upload, `schema_of` in `offline_maps.cpp`, asks for
+  `streets`, `ocean`, `place_labels`.)
+- **Metadata missing** (length 0), **unreadable** (Brotli or JSON fails)
+  or not a JSON object: as before - no check; the set gets no `json`.
+  A missing decoder is the decoder pause (12.3), not this.
+
+A refusal is `{k: 'stop', schema: true, why: OV_SCHEMA}`, "This map
+needs a newer receiver - update the receiver" (the schema string from the
+file is never shown). Where it lands:
+
+- **The pick**: the note says it; the details and their tile counts are
+  dropped (`p.per = []`), no Download - only the header and the metadata
+  were asked of the host (no block index, no tile), nothing posted.
+- **A Resume** (D2): the run's `ovOpen` meets the replaced file. Its new
+  identity first pauses "The map source changed - Resume downloads the
+  rest" (12.1); the next Resume stops with the sentence - the area as it
+  was, nothing more asked than headers and the metadata. The run's row
+  ("Stopped: <name>") says why; the Saved list's row still offers Resume,
+  which stops the same way.
+- **Download again** (`ovAgain`) opens the newest file before it deletes
+  anything: a refusal is its alert, the area stays.
+- A refused file is not kept in `ovFiles`: the next pick reads its
+  header and metadata again (a source fixed meanwhile is used).
+
+What the file holds: the stand-in fixtures' metadata is the public
+server's `tiles.json` of 2026-10-27 (`tile_schema: "shortbread@1.1"`,
+`version: "1.1"`, 27 `vector_layers`, `tile_format`, the planetiler
+keys); the real file's metadata block (bytes 66 - 1,326 of
+osm-vector.20261027.versatiles, 1,261 Brotli bytes, read in s9's real
+run) was not kept - its size matches the same JSON (1,330 bytes Brotli'd
+here) but its keys are not verified.
+
+Tests (scratch `PD/v4/t/s21_schema.py`, fixtures by `mkschema.py`): k1
+`shortbread@2.0` refused (head + metadata only asked, no set), k2
+`shortbread@1.4` and k3 no key with the 27 layers downloaded (control),
+k4 no key with OpenMapTiles layer names refused, k5 a 5 kB string with
+HTML refused and not shown, d2 the Resume above. 18 / 18; the page of
+b30f37d7 fails 10 (k1, k4, k5, d2). Mutants (`PD/mut5`), each caught:
+any `shortbread@` accepted (k1), the layer rule skipped (k4), a run
+skips the check (d2), the metadata read after the block index again
+(k1: the block index asked).
