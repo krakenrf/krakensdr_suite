@@ -26,6 +26,12 @@ constexpr int SUBMIT_MIN_S = 30;
 constexpr int SUBMIT_MAX_S = 60;
 constexpr uint32_t TCP_MAGIC = 0x4D434851; // 'MCHQ'
 
+// The heat map's rasters to a page that asks for pictures (RDF_GRID_VIEW:png):
+// greyscale PNGs this many bits deep (1, 2, 4 or 8; 8 = the cells unchanged).
+// 4 = 16 levels - the user's choice, 2026-12-18 ("go with the compressed
+// raster, png 16 levels"; docs/dev/mobile-df.md "The rasters on the wire")
+constexpr int RDF_PNG_BITS = 4;
+
 // GPS / gpsd Configuration
 // kraken_doa reads location/heading from gpsd (the standard Linux GPS daemon)
 // over its JSON socket. When gpsd is down or no receiver is attached, the GPS

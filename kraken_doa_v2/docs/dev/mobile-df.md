@@ -102,7 +102,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   nw, se, c: [lat, lon] (the window's centre), half (m), rot (deg: the
   true bearing of its "up" - the page's `rdfGridDraw` draws the raster
   there turned by it; a page from before stretches it between nw and se),
-  data (b64 u8, row 0 north, 255 * (1 + s (M - Mmax) / 12 nats))},
+  data (b64 u8, row 0 north, 255 * (1 + s (M - Mmax) / 12 nats)) - or png
+  in its place after `RDF_GRID_VIEW:png`, below},
   one_place (every record within 15 m of the first: est null; *Record
   gate*), est:{lat, lon, r50, r95, a, b, ang, mass, edge, off, off_sd}, lines:[[lat,
   lon, bearing, t]] (last 150 records)}}`; `GET_RDF` (page opening the map)
@@ -121,18 +122,59 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   engine's own rasters from one run of `tools/rdf_sim.cpp` (15 min, at 1 /
   3 / 8 / 15 min), deflated as the socket does: 8.5 / 4.8 / 2.2 / 0.7 KB
   against 87 - 109 KB - a map narrows as it converges. The alternatives
-  measured on the same rasters, not taken: a PNG picture (256 levels 3.8 ->
-  0.65 KB, 16 levels 1.7 -> 0.4 KB: a new message and a decoder path for
-  1 - 5 KB less) and five contour lines as vectors (0.6 -> 0.2 KB: the
-  smallest, but stepped bands instead of the gradient, and new drawing).
-  CPU of the three ways, timed on the same rasters (coarse + fine, one
-  update, one thread of the dev PC, an i7-11800H; a Pi not measured - expect
-  a few times more): today's base64 text + the socket's deflate 0.37 - 0.48
-  ms (per page); a PNG 0.39 - 0.61 ms at zlib level 6, 0.10 - 0.15 ms at
-  level 1 (a PNG is a deflate of the same cells); the five contour lines
+  measured on the same rasters: a PNG picture (256 levels 3.8 -> 0.65 KB,
+  16 levels 1.7 -> 0.4 KB) and five contour lines as vectors (0.6 -> 0.2
+  KB: the smallest, but stepped bands instead of the gradient, and new
+  drawing). CPU of the three ways, timed on the same rasters (coarse + fine,
+  one update, one thread of the dev PC, an i7-11800H; a Pi not measured -
+  expect a few times more): today's base64 text + the socket's deflate
+  0.37 - 0.48 ms (per page); a PNG 0.39 - 0.61 ms at zlib level 6, 0.10 -
+  0.15 ms at level 1 (a PNG is a deflate of the same cells); the five contour lines
   (marching squares, joined, simplified, written as text) 0.58 - 0.71 ms.
   All under a millisecond at most every 2 s, against ~17 ms a record for the
-  map itself: the encoding is no reason for either choice.
+  map itself: the encoding is no reason for either choice. The user
+  (2026-12-18): "go with the compressed raster, png 16 levels" - below.
+- **The rasters as pictures (2026-12-18).** Each map's message is built in
+  two forms from one `Grid::raster()` (rdf_mapper.cpp `grid_json`,
+  `GridMsg`): today's (`data`, unchanged byte for byte) and the same object
+  with `png` in place of `data` - base64 of an n x n greyscale PNG,
+  `RDF_PNG_BITS` deep (config.hpp: 4 = 16 levels, `level = (u * 15 + 127) /
+  255`; 8 gives the cells unchanged). The writer (`utils/png_gray.hpp`) is
+  written from the PNG specification over zlib: IHDR, one IDAT, IEND, the
+  row filter the smallest of none / sub / up for the picture, zlib level 6:
+  the smallest setting under ~1 ms an update (coarse + fine) on the dev PC,
+  measured on the seven saved rasters (bytes summed over them, ms the
+  worst update): none 5499 / 4394 / 4335 B at levels 1 / 6 / 9 (0.20 /
+  0.31 / 0.87 ms), sub 5656 / 4815 / 4669 (0.22 / 0.42 / 1.5), up 5578 /
+  4647 / 4469 (0.21 / 0.40 / 2.4), best of three 5334 / 4154 / 4057 (0.51
+  / 1.0 / 4.6). Which form a page gets is topic-separated
+  (websocket_server.cpp): every page on the control topic is also on
+  `rdf_raw`; `RDF_GRID_VIEW:png` (per connection: not persisted, echoed or
+  replayed; `:raw` back, anything else ignored; kept through SUBSCRIBE /
+  FFT_VIEW / the AUTH gate) moves it to `rdf_png`; each form is published
+  only to a topic with subscribers, both compressed (the picture's base64
+  and the 150 lines deflate 8.3 -> 2.1 KB). The page sends it after AUTH on
+  every connection where `DecompressionStream` exists and decodes the PNG
+  itself (`rdfPngCells`: chunks with their CRCs, IDATs joined, inflate, all
+  five filters, 1 / 2 / 4 / 8 bits -> level * 255 / top), never through a
+  canvas (privacy browsers randomise `getImageData`); then the same
+  `RDF_LUT` drawing. Decoding is asynchronous: a message is applied only
+  while it is its map's latest (`rdfGridSeq`), and a map the status removed
+  meanwhile stays removed. A picture that fails: one console warning, the
+  previous picture kept, `RDF_GRID_VIEW:raw` + `GET_RDF` for this
+  connection. An older receiver ignores the command (it echoes it as a
+  `sync_cmd`, like `BIN_DOA_VIEW`; nothing in its log) and keeps sending
+  `data`; an older page never asks. On the wire (TEST receiver, three
+  fixed-station wedges, 150 lines each): 5.5 -> 2.1 KB a message
+  compressed, 93.8 -> 8.3 KB uncompressed; the picture alone 1.6 - 2.0 KB
+  of base64 against 87 KB. Tests: the writer against Python's and PIL's
+  decoders (10 rasters, 1 / 2 / 4 / 8 bits), the page's decoder in
+  Chromium (62 cases incl. filters 3 / 4, odd widths, split IDAT and six
+  broken pictures refused), the two forms side by side on one receiver
+  (identical but for `data` / `png`, the picture = the cells quantised),
+  the page's heat canvas = the cells at 16 levels pixel for pixel, the
+  order / removal / fallback cases, the new page on 804a3c4a and
+  23c6d842's page on this receiver.
 - Right-hand pane tabs (coherent mode, map on): MUSIC DoA | 🗺 Map | ⊞ Both
   (`mapState.tab` 'both' -> body class `rp-both`: the DoA displays on top -
   side by side - and the map below, `#rp-vsplit` divider dragging

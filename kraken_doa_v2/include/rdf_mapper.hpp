@@ -190,7 +190,13 @@ void request_full();
 std::string status_message(bool peek = false, bool withhold_private = false);
 // {"rdf_grid":{...}} per VFO whose map changed since the last call (at most
 // every 2 s each; every VFO after request_full()); one_place: every record
-// within ONE_PLACE_M of the first (est then null)
-std::vector<std::string> grid_messages();
+// within ONE_PLACE_M of the first (est then null). Each in two forms, every
+// other key the same: raw - coarse / fine "data" (base64 of the u8 cells) -
+// and png - "png" in its place (base64 of a greyscale PNG of the cells,
+// config.hpp RDF_PNG_BITS deep; the pages that ask, RDF_GRID_VIEW:png)
+struct GridMsg {
+    std::string raw, png;
+};
+std::vector<GridMsg> grid_messages();
 
 }  // namespace rdfmap

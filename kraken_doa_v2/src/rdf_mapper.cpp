@@ -14,6 +14,7 @@
 #include "utils/fs_compat.hpp"
 #include "utils/json_escape.hpp"
 #include "utils/parse_num.hpp"
+#include "utils/png_gray.hpp"
 #include "vfo_level.hpp"
 
 #include <algorithm>
@@ -40,6 +41,12 @@ const char* const SESSION_FILE = "rdf_session.bin";
 constexpr double BASE_SIGMA_DEG = 2.0;     // MUSIC / site multipath spread of one frame
 constexpr int LOBE_BINS = 720;             // display lobe: 0.5 deg bins (a MUSIC peak is a few degrees wide)
 constexpr size_t MAX_LINES = 150;
+// the rasters as PNG pictures (config.hpp RDF_PNG_BITS deep): every row's filter
+// the best of none / sub / up for the picture, zlib level 6 - the smallest of
+// the settings measured on the engine's own rasters that takes ~1 ms an update
+// (coarse + fine) on the dev PC (docs/dev/mobile-df.md "The rasters on the wire")
+constexpr pnggray::Filter PNG_FILTER = pnggray::Filter::Best;
+constexpr int PNG_ZLEVEL = 6;
 
 int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -120,7 +127,8 @@ struct Shared {
         int late = 0;                      // time mode: frames that came after their period was closed
         int records = 0;
         rdf::Estimate est;
-        std::string grid;                  // the last {"rdf_grid":..}
+        std::string grid;                  // the last {"rdf_grid":..} (coarse / fine "data": the u8 cells)
+        std::string grid_png;              // the same with "png" pictures in their place (GridMsg)
         uint64_t grid_ver = 0, sent_ver = 0;
         // talkers (tid != ""): talker_doa.hpp's view; lobe / peak = its latest
         // transmission (held = rotated with an old heading, not current)
@@ -1312,28 +1320,40 @@ void load_session(std::map<PendKey, Pending>* pending) {
 // a grid's window: nw / se corners (pages from before draw the raster
 // between them), its centre + half-width + rot = the true bearing of its
 // "up" (the frame's north there: a window that slid away from its frame's
-// origin is turned a little - the page draws it so)
-std::string grid_json(const char* name, const rdf::Grid* g) {
-    if (!g || !g->records()) return std::string("\"") + name + "\":null";
+// origin is turned a little - the page draws it so). Both forms from one
+// raster: *raw with "data" (base64 of the u8 cells), *png with "png" (base64
+// of a greyscale PNG of them, RDF_PNG_BITS deep) in its place - "data" again
+// should the picture fail
+void grid_json(const char* name, const rdf::Grid* g, std::string* raw, std::string* png) {
+    if (!g || !g->records()) {
+        *raw = *png = std::string("\"") + name + "\":null";
+        return;
+    }
     double nlat, nlon, slat, slon, clat, clon;
     g->corners(&nlat, &nlon, &slat, &slon);
     g->centre(&clat, &clon);
     const auto r = g->raster(NATS_RANGE);
-    return std::string("\"") + name + "\":{\"n\":" + std::to_string(g->n()) + ",\"cell_m\":" + num(g->cell_m(), 1) +
+    const std::string head = std::string("\"") + name + "\":{\"n\":" + std::to_string(g->n()) + ",\"cell_m\":" + num(g->cell_m(), 1) +
            ",\"nw\":[" + num(nlat, 6) + "," + num(nlon, 6) + "],\"se\":[" + num(slat, 6) + "," + num(slon, 6) +
-           "],\"c\":[" + num(clat, 7) + "," + num(clon, 7) + "],\"half\":" + num(g->half_m(), 1) + ",\"rot\":" + num(g->north_deg(), 4) +
-           ",\"data\":\"" + b64(r.data(), r.size()) + "\"}";
+           "],\"c\":[" + num(clat, 7) + "," + num(clon, 7) + "],\"half\":" + num(g->half_m(), 1) + ",\"rot\":" + num(g->north_deg(), 4);
+    *raw = head + ",\"data\":\"" + b64(r.data(), r.size()) + "\"}";
+    const std::string p = r.size() == static_cast<size_t>(g->n()) * g->n()
+                              ? pnggray::encode(r.data(), g->n(), g->n(), RDF_PNG_BITS, PNG_FILTER, PNG_ZLEVEL) : std::string();
+    *png = p.empty() ? *raw : head + ",\"png\":\"" + b64(reinterpret_cast<const uint8_t*>(p.data()), p.size()) + "\"}";
 }
 
-std::string build_grid(const Key& k, const EVfo& e) {
+GridMsg build_grid(const Key& k, const EVfo& e) {
     const rdf::Solver& s = e.solver;
     const rdf::Estimate& est = s.estimate();
     const bool one = e.place.yes();   // a direction only: no estimate (its "position" is the wedge's far end)
+    std::string coarse, coarse_png, fine, fine_png;
+    grid_json("coarse", s.coarse(), &coarse, &coarse_png);
+    grid_json("fine", s.fine(), &fine, &fine_png);
+    std::ostringstream h;
+    h << "{\"rdf_grid\":{\"vfo\":" << k.vfo << ",\"tid\":\"" << json_escape(k.tid) << "\",\"mhz\":" << num(e.freq / 1e6, 4) << ",\"records\":"
+      << s.records().size() << ",\"range_km\":" << num(s.range_km(), 1) << ",\"nats\":" << num(NATS_RANGE, 0) << ",";
     std::ostringstream o;
-    o << "{\"rdf_grid\":{\"vfo\":" << k.vfo << ",\"tid\":\"" << json_escape(k.tid) << "\",\"mhz\":" << num(e.freq / 1e6, 4) << ",\"records\":"
-      << s.records().size() << ",\"range_km\":" << num(s.range_km(), 1) << ",\"nats\":" << num(NATS_RANGE, 0) << ","
-      << grid_json("coarse", s.coarse()) << "," << grid_json("fine", s.fine())
-      << ",\"one_place\":" << (one ? "true" : "false") << ",\"est\":";
+    o << ",\"one_place\":" << (one ? "true" : "false") << ",\"est\":";
     if (est.valid && !one)
         o << "{\"lat\":" << num(est.lat, 6) << ",\"lon\":" << num(est.lon, 6) << ",\"r50\":" << num(est.r50_m, 0)
           << ",\"r95\":" << num(est.r95_m, 0) << ",\"a\":" << num(est.ell_a_m, 0) << ",\"b\":" << num(est.ell_b_m, 0)
@@ -1349,7 +1369,8 @@ std::string build_grid(const Key& k, const EVfo& e) {
         o << (first ? "" : ",") << "[" << num(rs[i].lat, 6) << "," << num(rs[i].lon, 6) << ","
           << num(rdf::lobe_peak_deg(rs[i].p), 1) << "," << (rs[i].t_ms / 1000) << "]";
     o << "]}}";
-    return o.str();
+    const std::string head = h.str(), tail = o.str();
+    return {head + coarse + "," + fine + tail, head + coarse_png + "," + fine_png + tail};
 }
 
 void engine() {
@@ -1383,6 +1404,7 @@ void engine() {
         auto it = SH().v.find(k);
         if (it == SH().v.end()) return;
         it->second.grid.clear();
+        it->second.grid_png.clear();
         it->second.records = 0;
         it->second.est = rdf::Estimate{};
     };
@@ -1413,6 +1435,7 @@ void engine() {
                         it = it->first.tid.empty() ? std::next(it) : SH().v.erase(it);
                     for (auto& [k, v] : SH().v) {
                         v.grid.clear();
+                        v.grid_png.clear();
                         v.records = 0;
                         v.est = rdf::Estimate{};
                     }
@@ -1499,12 +1522,13 @@ void engine() {
             if (!e || !e->dirty || t - e->built_ms < 2000) continue;
             e->dirty = false;
             e->built_ms = t;
-            std::string msg = build_grid(k, *e);
+            GridMsg msg = build_grid(k, *e);
             std::lock_guard<std::mutex> lk(SH().mu);
             auto vit = SH().v.find(k);
             if (vit == SH().v.end()) continue;   // gone meanwhile (its REMOVE is queued)
             auto& v = vit->second;
-            v.grid = std::move(msg);
+            v.grid = std::move(msg.raw);
+            v.grid_png = std::move(msg.png);
             v.grid_ver++;
             v.est = e->place.yes() ? rdf::Estimate{} : e->solver.estimate();
             v.records = static_cast<int>(e->solver.records().size());
@@ -1697,14 +1721,14 @@ std::string status_message(bool peek, bool withhold_private) {
     return o.str();
 }
 
-std::vector<std::string> grid_messages() {
+std::vector<GridMsg> grid_messages() {
     Shared& S = SH();
     std::lock_guard<std::mutex> lk(S.mu);
-    std::vector<std::string> out;
+    std::vector<GridMsg> out;
     for (auto& [k, v] : S.v) {
         if (v.grid.empty()) continue;
         if (S.full || v.sent_ver != v.grid_ver) {
-            out.push_back(v.grid);
+            out.push_back({v.grid, v.grid_png});
             v.sent_ver = v.grid_ver;
         }
     }
