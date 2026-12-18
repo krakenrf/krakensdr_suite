@@ -509,7 +509,10 @@ map instead, decided at every frame from the view as it is:
 - (a) as before: an online layer's own managed set, tile by tile
   (`mapDrawTile`), whatever the switch.
 - (b) the chosen layer is a street-type online layer - key `street` or
-  `dark`, any provider but Custom - "Use saved maps" is on, and a saved
+  `dark`, any provider but Custom, or the online vector map's Vector /
+  Vector dark (`vt:light` / `vt:dark`, with any provider; map.md "Online
+  vector map"; Vector dark: the saved map in its dark colours, `vecTheme`)
+  - "Use saved maps" is on, and a saved
   vector OpenStreetMap set (schema shortbread) holds EVERY tile the view
   needs at the vector map's zoom in its COMPLETE areas: that set is drawn,
   no tile of the source is asked. An area that is not complete (done <
@@ -532,6 +535,14 @@ map instead, decided at every frame from the view as it is:
   in `MAP_AUTO_PREP` = 10 s: the online map stays, tried again
   `MAP_AUTO_PREP_AGAIN` = 30 s later or at the next view that holds. (c),
   the load mark and a picked row switch at once, as before.
+  With the online VECTOR map chosen the way back is quiet as well (Order 9,
+  2026-12-19): when the saved map drawn by (b) or (c) gives way - the view
+  left the area, or the latch ended - it stays while the online vector map
+  is made ready under it (`mapAuto.vprep`, `vtoFrame(L, true)`, the two
+  MapLibre maps ordered by `vtoOrder`), and the page switches at the first
+  frame that map has drawn the view (`vtoDrawn()`), `MAP_AUTO_PREP` at
+  most. Between the two vector maps no frame of the grid or of an empty
+  map, both ways (tested: map.md "Online vector map").
 - (c) the chosen source does not answer (`mapAutoDn`, below) - ANY chosen
   online layer, imagery, topo and Custom too: the layer's own set, when
   it holds part of the view, stays as in (a); else the vector set holding
@@ -2802,6 +2813,23 @@ failing on a mutant):
     --check` OK. s2 75/8: the same 8 on f9d5bf5f - its expected wording of
     the raster download's messages, changed by the texts round, not by
     this one.
+- Order 9, the online vector map (2026-12-19; design and rules in map.md
+  "Online vector map"). Its own MapLibre map (`vto`, `#map-vto`, protocol
+  `kvto`) beside the saved one, so a switch between the two in either
+  direction never waits for a style. Scratch `PV/r8/t/r9.py` (stand-in
+  `PV/r8/lib/vts.py` on real HTTP with the real VersaTiles style, fonts
+  and sprite; rig `vt9.py`; batch `batch9.py`; mutants `lib/mut9.py`).
+  On this page every stage passes (journey 14, credit 3, host lock 9,
+  429 6, bad styles 10, cut 5, enter 2, leave 2, saved maps 2, hidden 5,
+  guard 3, server field 3, zoom 1, no WebGL 1); on b30f37d7 every one
+  fails (its only pass: a stored `vt:dark` falls back to Street); the
+  mutants (no host lock, no lock in the style check, no 429 stop,
+  `cache: 'no-store'`, no limits, no fallback, no trip, no quiet way back)
+  each fail their stage. Suites after: t13_auto 37/0, t10_guard 48/0,
+  t11_wait 6/0, t12_badge 6/0, t12_src 20/0, s1 15/0, s3 33/0, s2 75/8
+  (the same 8 as before), s4 96/1 - "estimate: the set's bytes / tiles"
+  fails on b30f37d7 too (the check reads the state 0.2 - 0.3 s before
+  its broadcast arrives); `theme_palette.py --check` OK.
 
 ## 12. Vector maps: page notes - downloading
 
