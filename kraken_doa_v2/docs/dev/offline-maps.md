@@ -289,9 +289,13 @@ top-left column (the Viewshed panel's pattern: fold, close cross). It holds:
    rows clamped; columns wrapped; a view at least a world wide, or one
    across the antimeridian wider than half the world, is every column.
    More than the limit: Save is off and the count says why.
-   If the source does not allow it: one sentence saying so, and in its `?`
-   tip why and what works instead (the sources that allow it, an MBTiles
-   file).
+   If the source does not allow it (any of them, the default OSM too): no
+   sentence and no `?` - only the heading and the **Map source…** button
+   (Setup Settings → Map), whose tip carries the reason as plain text: the
+   source's sentence, the quote from its terms, then what works instead
+   (the sources that allow it, a Custom source, an MBTiles file, Download
+   a map) (fix P1, the user: the refusal sentence and its `?` go). A saved
+   map shown keeps "The map shown is a saved one." with its `?`.
 2. **Progress** of the area this page is saving: "1,234 of 5,000 tiles",
    Pause / Resume, Cancel (stops; the area stays as it is and can be resumed
    or deleted). The page must stay open: say so where it is seen. The
@@ -408,6 +412,60 @@ allowed, with the provider's reason):
 - The offline notice: when the source's tiles fail and the layer shown has
   saved tiles, it says that the saved areas are shown (not "a plain grid").
 - Saved tiles are loaded with `fetch` + `X-Kraken-Token`, never `<img>`.
+
+**Where the map in view comes from** (fix P2; `mapSrcBadge`, `#map-src`): a
+badge right of the Layers button (the same row, the map's small-control
+look in palette tokens, an icon and a short label; the rest in its tip; a
+click opens the Offline maps panel when the receiver keeps offline maps,
+nothing else). The word "map" stays in every label: a bare "Offline" next
+to the top bar's Connected badge would read as "the receiver is offline".
+- **Offline map** (icon `map`): everything of the view's base map comes
+  from this receiver - a saved set is the base map (raster or vector;
+  tiles the set lacks do not change that; tip: its name, its data date if
+  it has one, "works without internet"), or an online layer whose view
+  lies wholly in its managed set's areas, so that no tile of the view was
+  asked from the source.
+- **Online map** (`globe`): the view's tiles come from the source and none
+  from the receiver (tip: provider and layer).
+- **Online + saved** (`globe`): both; the tip says how many of the view's
+  tiles come from the receiver ("8 of 16 tiles of this view from the map
+  kept in this receiver").
+- **No internet** (`no`, warning colour): an online layer, the source does
+  not answer - `mapSrcDown()`, the same test that raises the "Map tiles
+  can't be loaded" notice (tiles failing and none loaded for 30 s, or a
+  blocked Custom http:// URL) - and a tile of the view it failed; with
+  saved areas covering part of the view the tip gives the count. Covered
+  wholly while the source is down: "Offline map".
+- How it is judged: `mapDrawTile` returns for each tile of the frame where
+  it came from - `r` the receiver (the tile, or a saved ancestor drawn for
+  a tile inside an area's footprint: in it or under it, `offCovers`), `s`
+  the source, `w` still to come (the receiver's first answer, the source's
+  tile loading, Google's session), `e` the source failed (nothing, or an
+  old ancestor of its, drawn) - and `mapDrawNow` counts them (`mapSrcC`);
+  the labels pass of a layer with labels counts too. A saved ancestor
+  drawn for a tile OUTSIDE every footprint counts as the source's failure,
+  not as the receiver's: with areas saved from zoom 2, the enlarged zoom-2
+  tile reaches far past the area, and calling that blur "Offline map"
+  would be wrong.
+- Damping: a frame with any tile still to come changes nothing; a state is
+  kept only for the layer (provider and layer key) it was found on -
+  another layer shows no badge until its tiles settle. No timer, no
+  request of its own; called from `mapRenderStatus` (every frame); the DOM
+  is written only when the label, the icon or the tip changes.
+- No badge while the receiver's list is awaited (`mapListWait`, H2's wait,
+  `OFF_LIST_WAIT` at most): before it the page can't tell which tiles the
+  receiver holds. An older receiver (no offline state ever): the badge
+  comes 5 s after the start, "Online map" / "No internet"; the click does
+  nothing.
+- Not shown in drive mode: drive mode hides the top-left row (its notice
+  stays). The page has no other full-screen map mode.
+- Not covered (seen in the stages, not changed): an online layer opened on
+  a view inside its saved area asks the source for the view's tiles until
+  the list arrives (16 requests in 0.4 - 0.7 s; offline they fail, and
+  the notice says the saved areas are shown) - the badge shows nothing
+  then and "Offline map" after. Waiting for the list before every online
+  layer would cost each page load 0.4 - 0.7 s of map (5 s with an older
+  receiver).
 
 ## 7. Receiver: design notes and tests
 

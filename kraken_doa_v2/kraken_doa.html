@@ -1304,6 +1304,14 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
    popover (mapLayOpen, 2026-11-18): the View popover's look, one row per layer / tool, switches on
    the right; the base map's radio is centred in the switches' column (.ml-c) */
 .map-ctl .view-btn {height:26px;box-shadow:0 1px 4px rgba(0,0,0,.35)}
+/* 🗺 the base map's source, right of Layers (mapSrcBadge): a label, the rest in its tip */
+.map-ctl .map-src {display:inline-flex;align-items:center;height:26px;padding:0 7px;background:var(--s2);border:1px solid var(--l4);border-radius:3px;color:var(--t1);font-size:12px;white-space:nowrap;cursor:pointer}
+.map-ctl .map-src[hidden] {display:none}
+.map-ctl .map-src .ic {font-size:13px}
+.map-ctl .map-src .ic + span {margin-left:5px}
+.map-ctl .map-src.down {color:var(--warn-t)}
+.map-ctl .map-src.nc {cursor:default}
+.map-ctl .map-src:focus-visible {outline:2px solid var(--ac-l);outline-offset:1px}
 .view-pop.map-lay-pop {width:220px;touch-action:pan-y;user-select:none;--ml-c:36px}
 .map-lay-pop .vp-head {margin-bottom:1px}
 .ml-row {display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:28px;color:var(--t2);cursor:pointer}
@@ -2972,6 +2980,7 @@ body.sb-hidden .sidebar,body.sb-hidden .sidebar-resizer {display:none}
   .da-row {min-height:42px;padding:2px 10px;font-size:13px}
   /* the map's Layers: a finger-sized button and rows, the popover as wide as the screen allows */
   .map-ctl .view-btn {height:32px}
+  .map-ctl .map-src {height:32px}
   .view-pop.map-lay-pop {width:min(320px, calc(100vw - 16px));padding:10px 14px 8px;--ml-c:47px}
   .ml-row {min-height:42px;font-size:13px}
   .ml-row input[type="radio"] {width:20px;height:20px}
@@ -4799,6 +4808,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <div class="map-ctl map-ctl-tl">
             <button type="button" class="view-btn" id="map-lay-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="map-lay-pop"
                     title="Layers: the base map, what is drawn on it, and the map's tools" onclick="mapLayToggle()"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg><span>Layers</span></button>
+            <!-- 🗺 where the base map in view comes from (mapSrcBadge, docs/dev/offline-maps.md section 6) -->
+            <button type="button" class="map-src" id="map-src" hidden onclick="mapSrcClick()"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg><span></span></button>
           </div>
           <div class="view-pop map-lay-pop" id="map-lay-pop" role="dialog" aria-label="Layers" title="" hidden>
             <div class="vp-head">Layers</div>
@@ -5985,6 +5996,11 @@ const offSets = new Map(), offCid = {t: null, id: ''};
 // PC; a Pi is slower) - meanwhile no tile server is asked (mapLayerKey); offWaitT: the redraw at its end
 const OFF_LIST_WAIT = 5000;
 let offWaitT = 0;
+// the base map's source badge (mapSrcBadge): the view's tiles of the last frame by where they came from
+// (r: this receiver, s: the source, w: still to come, e: the source failed, n: all); mapSrcSt: the state
+// shown [key of the layer, label key, title] - changed only by a frame whose tiles are all settled
+const mapSrcC = {r: 0, s: 0, w: 0, e: 0, n: 0};
+let mapSrcSt = null;
 const offColR = {r: 0, b: 0};   // the top-left column's right / bottom edge over the map (offColMeasure): offDraw keeps names clear of it
 // 🗺 Download a map (vector maps, OFFLINE MAPS): the place or view picked (its outline: offDraw), and
 // the outlines of saved cells areas (set:area:created -> Float64Array of segments; null = asked)
@@ -24482,7 +24498,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // areas is asked from the receiver first (the source only once the receiver has none: 404 / an
   // error); while a tile is missing, the nearest ancestor a saved area covers is asked from the
   // receiver and drawn enlarged - further-up ones only if already loaded, or past a missing one.
-  // urlf null: a saved set alone (Layers' saved: rows) - the receiver's tiles only
+  // urlf null: a saved set alone (Layers' saved: rows) - the receiver's tiles only.
+  // Returns where the tile came from, for the source badge (mapSrcBadge): 'r' this receiver (the tile, or
+  // a saved ancestor drawn for a tile inside a saved area's footprint - offCovers), 's' the source, 'w' still to come (the receiver's first answer, the
+  // source's tile loading, Google's session), 'e' the source failed (nothing, or an old ancestor of
+  // its, drawn), '0' nothing (a saved set alone, the tile not in it)
   function mapDrawTile(urlf, tz, x, y, sx, sy, size, fallback, S) {
     const n = 1 << tz;
     const xx = ((x % n) + n) % n;
@@ -24490,26 +24510,30 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     let wait = false;
     if (S && offHas(S, tz, xx, y)) {
       const rt = mapTile(offTileUrl(S.s.id, tz, xx, y));
-      if (rt.st === 'ok') { c.drawImage(rt.img, sx, sy, size + 0.5, size + 0.5); offTileOkAt = Date.now(); return; }
+      if (rt.st === 'ok') { c.drawImage(rt.img, sx, sy, size + 0.5, size + 0.5); offTileOkAt = Date.now(); return 'r'; }
       wait = rt.st === 'loading' && !rt.fails;   // its first answer is still to come: the source waits for it
     }
+    let busy = wait;
     if (urlf && !wait) {
       const url = urlf(tz, xx, y);
-      if (!url) { if (!S) return; }   // not ready (Google's session): drawn once it is
+      if (!url) { busy = true; if (!S) return 'w'; }   // not ready (Google's session): drawn once it is
       else {
         const t = mapTile(url);
-        if (t.st === 'ok') { c.drawImage(t.img, sx, sy, size + 0.5, size + 0.5); return; }
+        if (t.st === 'ok') { c.drawImage(t.img, sx, sy, size + 0.5, size + 0.5); return 's'; }
+        if (t.st === 'loading') busy = true;
       }
     }
-    if (!fallback) return;
+    const miss = busy ? 'w' : urlf ? 'e' : '0';
+    if (!fallback) return miss;
     let asked = false;
     for (let up = 1; tz - up >= 0 && (up <= 6 || S); up++) {
       const pz = tz - up, f = 1 << up;
       const px = Math.floor(xx / f), py = Math.floor(y / f);
-      let pt = urlf && up <= 6 ? mapTiles.get(urlf(pz, px, py)) : null;
+      let pt = urlf && up <= 6 ? mapTiles.get(urlf(pz, px, py)) : null, rx = false;
       if (!(pt && pt.st === 'ok') && S && offHas(S, pz, px, py)) {
         const ru = offTileUrl(S.s.id, pz, px, py);
         pt = asked ? mapTiles.get(ru) : mapTile(ru);
+        rx = true;
         // the nearest saved ancestor is asked for; past one the receiver has none of (a no-tile
         // mark, 404), the next one up
         if (!(pt && pt.st === 'err' && pt.nf)) asked = true;
@@ -24518,9 +24542,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         const sub = (pt.img.naturalWidth || pt.img.width || 256) / f;   // (an ImageBitmap has width)
         c.drawImage(pt.img, (xx % f) * sub, (y % f) * sub, sub, sub, sx, sy, size + 0.5, size + 0.5);
         pt.used = Date.now();
-        return;
+        return busy ? 'w' : rx && offCovers(S, tz, xx, y) ? 'r' : miss;   // (a far ancestor's blur outside the areas: not the receiver's map of it)
       }
     }
+    return miss;
   }
 
   // --- drawing ----------------------------------------------------------------
@@ -25115,12 +25140,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const x0 = Math.floor(left), y0 = Math.max(0, Math.floor(top));
     const x1 = Math.floor(left + mapW / size), y1 = Math.min(n - 1, Math.floor(top + mapH / size));
     const S = L.vec ? null : offSetShown(L);   // 🗺 the receiver's saved set of this layer (OFFLINE MAPS), or null (a vector set: no tiles here)
+    const sc = mapSrcC;   // (🗺 the source badge: where this frame's tiles came from - mapSrcBadge)
+    sc.r = sc.s = sc.w = sc.e = sc.n = 0;
     for (const [uf, fb] of [[L.url, true], [L.labels, false]]) {
       if (!uf && !(fb && S)) continue;
       const urlf = uf ? (z, x, y) => uf(z, x, y, ctx) : null;
       for (let y = y0; y <= y1; y++)
-        for (let x = x0; x <= x1; x++)
-          mapDrawTile(urlf, tz, x, y, (x - left) * size, (y - top) * size, size, fb, fb ? S : null);
+        for (let x = x0; x <= x1; x++) {
+          const k = mapDrawTile(urlf, tz, x, y, (x - left) * size, (y - top) * size, size, fb, fb ? S : null);
+          if (k !== '0') { sc[k]++; sc.n++; }
+        }
     }
     offDraw(c);   // 🗺 the saved areas' outlines while the Offline maps panel is open
     vsDraw(c);
@@ -26569,7 +26598,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // (🗺 a vector set asks no source: its own notice; the vector map that did not finish last time:
     // its notice over the layer shown instead - VECTOR BASE MAP)
     const vt = mapLayer().vec ? vecNotice() : vecCrashNotice();
-    const off = vt !== null ? !!vt : blk || mapTileErrAt && Date.now() - mapTileErrAt < 60000 && Date.now() - mapTileOk > 30000;
+    const off = vt !== null ? !!vt : mapSrcDown(blk);
+    mapSrcBadge();   // 🗺 where the base map in view comes from (next to Layers)
     const ob = $id('map-offline');
     if (vt !== null) {
       if (ob.style.display !== (off ? 'block' : 'none')) ob.style.display = off ? 'block' : 'none';
@@ -26594,6 +26624,60 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
                     : 'The map tiles can\'t be loaded (no internet connection?) - positions are still shown, on a plain grid';
       if (tipText(ob) !== tt) ob.title = tt;
     }
+  }
+
+  // the map source does not answer (the state of the "Map tiles can't be loaded" notice): tiles failing
+  // and none loaded for a while; a blocked custom http:// URL requests nothing: at once
+  function mapSrcDown(blk) {
+    if (blk === undefined) blk = mapProv().custom && mapMixedBlocked(mapProvCfg.cu.url);
+    return !!(blk || mapTileErrAt && Date.now() - mapTileErrAt < 60000 && Date.now() - mapTileOk > 30000);
+  }
+  // 🗺 the badge right of Layers: where the base map IN VIEW comes from (docs/dev/offline-maps.md
+  // section 6), judged from the tiles of the last frame (mapSrcC, counted by mapDrawTile - no timer, no
+  // request of its own). A saved set as the base map (raster or vector): "Offline map". A provider
+  // layer: every tile from this receiver - "Offline map"; none - "Online map"; both - "Online + saved";
+  // the source down (mapSrcDown) and a tile it failed - "No internet" (all from the receiver: "Offline
+  // map"). Damped: a frame with a tile still to come changes nothing; a state is kept only for the
+  // layer it was found on (another layer: no badge until its tiles settle). While the receiver's list is
+  // awaited (H2's wait, OFF_LIST_WAIT at most): none.
+  // DOM written only when the label, the icon or the tip changes
+  const MAP_SRC_LAB = {off: ['Offline map', 'map'], on: ['Online map', 'globe'], mix: ['Online + saved', 'globe'], down: ['No internet', 'no']};
+  function mapSrcBadge() {
+    const b = $id('map-src');
+    if (!b) return;
+    const L = mapLayer(), lk = mapProvId() + '|' + mapLayerKey(), c = mapSrcC;
+    let st = mapSrcSt && mapSrcSt[0] === lk ? mapSrcSt : null;
+    // (the receiver's list awaited - whatever the layer: until it is here the page can't tell which tiles
+    // the receiver holds; mapListWait redraws at the wait's end, for an older receiver)
+    if (L.wait || mapListWait()) st = null;
+    else if (L.saved) {
+      const S = offSets.get(L.saved), d = S ? offDataDate(S.ar) : '';
+      st = [lk, 'off', '"' + (L.name || L.saved) + '": a map kept in this receiver' + (d ? ', data of ' + d : '') + ' - works without internet'];
+    } else if (!c.w && c.n) {
+      const P = mapProv(), src = P.name + (L.name && L.name !== P.name ? ' · ' + L.name : ''), S = offSetShown(L);
+      const kept = S ? 'the map kept in this receiver ("' + offPlain(S.s.name || S.s.id) + '"' + (offDataDate(S.ar) ? ', data of ' + offDataDate(S.ar) : '') + ')' : 'this receiver';
+      const part = c.r + ' of ' + c.n + ' tiles of this view from ' + kept;
+      st = c.r === c.n ? [lk, 'off', src + ': every tile of this view comes from ' + kept + ' - works without internet'] :
+           c.e && mapSrcDown() ? [lk, 'down', src + ' does not answer (no internet connection?) - ' + (c.r ? part : 'nothing saved covers this view')] :
+           !c.r ? [lk, 'on', src + ', from the internet'] : [lk, 'mix', src + ': ' + part + ', the rest from the internet'];
+    }
+    mapSrcSt = st;
+    const v = st ? MAP_SRC_LAB[st[1]] : null, hid = !v;
+    if (b.hidden !== hid) b.hidden = hid;
+    if (!v) return;
+    const sp = b.lastElementChild, u = b.querySelector('use'), t = st[2] + (offState ? ' - click: Offline maps' : '');
+    if (sp.textContent !== v[0]) sp.textContent = v[0];
+    if (u.getAttribute('href') !== '#i-' + v[1]) u.setAttribute('href', '#i-' + v[1]);
+    if (b.classList.contains('down') !== (st[1] === 'down')) b.classList.toggle('down', st[1] === 'down');
+    if (b.classList.contains('nc') !== !offState) b.classList.toggle('nc', !offState);
+    if (tipText(b) !== t) b.title = t;
+  }
+  // a click: the Offline maps panel, when the receiver keeps offline maps (nothing else)
+  function mapSrcClick() { if (offState && !mapState.off) offToggle(); }
+  // the data date of a set's areas (a range when they differ), or ''
+  function offDataDate(areas) {
+    const ds = (areas || []).map(r => String(r.date || '')).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+    return !ds.length ? '' : ds[0] === ds[ds.length - 1] ? ds[0] : ds[0] + ' – ' + ds[ds.length - 1];
   }
 
   // ============================================================================
@@ -26634,8 +26718,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // one short line (CSS .vec-own), the whole of it in its tip - a long one would push OpenStreetMap's
   // under the panels of a narrow pane or a phone
   function vecAttr(s, areas) {
-    const ds = areas.map(r => String(r.date || '')).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
-    const d = !ds.length ? '' : ds[0] === ds[ds.length - 1] ? ds[0] : ds[0] + ' – ' + ds[ds.length - 1];
+    const d = offDataDate(areas);
     const tip = 'Map data © OpenStreetMap contributors, under the Open Database License (ODbL): https://www.openstreetmap.org/copyright' +
                 (d ? ' - this saved map holds the data of ' + d : '');
     let h = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" title="' + escapeHtml(tip) +
@@ -27391,6 +27474,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     for (let i = 0; i < a.length; i += 6) if (offIn(a, i, L, x, y)) return true;
     return false;
   }
+  // the tile lies in a saved area's footprint: in it (offIn), or under it (deeper than its z, its ancestor
+  // at z in it) - for the source badge: an ancestor drawn for a tile outside every footprint is only the
+  // enlarged overview of a lower zoom, not this receiver's map of the place
+  function offCovers(S, L, x, y) {
+    const a = S.a;
+    for (let i = 0; i < a.length; i += 6) {
+      const k = L - a[i];
+      if (k <= 0 ? offIn(a, i, L, x, y) : offIn(a, i, a[i], x >> k, y >> k)) return true;
+    }
+    return false;
+  }
   // a tile of a saved set on the receiver (the cache key too: never a source's URL)
   function offTileUrl(id, z, x, y) { return 'maptiles/' + encodeURIComponent(id) + '/' + z + '/' + x + '/' + y; }
   // the saved set that goes with the layer shown (a saved: row's, or the provider layer's own - a
@@ -27541,9 +27635,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function offOkNames() {
     return Object.entries(MAP_PROVIDERS).filter(([k, P]) => P.offline && !P.custom && !mapHas(OFF_NO, k)).map(([, P]) => P.name);
   }
-  function offWhatWorks() {
+  // (plain: text for a title - the names not escaped)
+  function offWhatWorks(plain) {
     const n = offOkNames();
-    return 'Saving works with ' + (n.length ? n.map(escapeHtml).join(', ') + ' - pick one in Setup Settings → Map - and with ' : '') +
+    return 'Saving works with ' + (n.length ? n.map(plain ? x => x : escapeHtml).join(', ') + ' - pick one in Setup Settings → Map - and with ' : '') +
       'a Custom source: your own tile server, or one whose terms allow saving its tiles. Or add an MBTiles file you made yourself (QGIS, GDAL): Add file, below.' +
       (offVecOk() ? ' Or Download a map, below: OpenStreetMap as a vector map, whatever map is shown.' : '');
   }
@@ -29982,13 +30077,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     } else {
       pid = mapProvId(); lk = mapLayerKey();
       const a = offAllowed(pid, lk);
-      if (!a.ok) no = {t: a.t, tip: (a.tip ? escapeHtml(a.tip) + '<br><br>' : '') + offWhatWorks()};
+      // (a source that does not allow saving: no sentence, no "?" - the button's tip says why, plain text)
+      if (!a.ok) no = {go: a.t + (a.tip ? ' ' + a.tip : '') + ' ' + offWhatWorks(true)};
     }
     if (no) {
-      // the next step as a control: Setup Settings on its Map tab (the "?" keeps the reasons)
+      // the next step as a control: Setup Settings on its Map tab
       offSetHtml(box, `<div class="off-sh">${icon('download')}<span>Save this view</span></div>` +
-        `<div class="off-no"><span class="off-no-t">${escapeHtml(no.t)}</span>${helpTip(no.tip, true)}</div>` +
-        (L.saved ? '' : `<div class="off-no-go"><button type="button" class="map-btn" data-act="settings" title="Setup Settings → Map: pick a map source that allows saving">${icon('gear')}<span>Map source…</span></button></div>`));
+        (no.go ? '' : `<div class="off-no"><span class="off-no-t">${escapeHtml(no.t)}</span>${helpTip(no.tip, true)}</div>`) +
+        (L.saved ? '' : `<div class="off-no-go"><button type="button" class="map-btn" data-act="settings" title="${escapeHtml(no.go)}">${icon('gear')}<span>Map source…</span></button></div>`));
       box.dataset.mode = 'no';
       return;
     }

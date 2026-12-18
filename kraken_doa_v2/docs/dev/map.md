@@ -187,6 +187,10 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
   replay's heat-map layer (`lrDraw`, shown up to the playhead like the
   rest). The map's drawings keep each row's own heading whatever frame
   the Bearings graph shows.
+- **Where the map comes from** (2026-12-18): right of the Layers button a
+  badge says where the base map in view comes from - "Offline map",
+  "Online map", "Online + saved" or "No internet" (`mapSrcBadge`; rules in
+  `offline-maps.md` section 6).
 - **Phone**: the button 32 px tall, the popover `min(320px, 100vw - 16px)`
   wide (inside the map pane), rows 42 px, 20 px radios, the switches at
   their touch size.

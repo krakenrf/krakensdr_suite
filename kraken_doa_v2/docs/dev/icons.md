@@ -111,7 +111,7 @@ the pane tab and the "Pick on map" button is the same symbol).
 | `mixer` | the Wideband variant's mixer field in the top bar (a circle with a cross, the RF mixer symbol; 2026-11-18) |
 | `span` | sweep mode: the Sweep box (a spectrum trace between two marks - a frequency span; 2026-11-20, *sweep-mode.md*) |
 | `tuners` | sweep mode: the top bar's tuner selector (three dongles with their antennas; 2026-11-20) |
-| `globe` | Web Mapper, the online search, web tools |
+| `globe` | Web Mapper, the online search, web tools, the map badge's "Online map" |
 | `doc` | DoA Recording |
 | `log` | Decoder Logging (its Setup Settings section, the decoder tabs' button to it) |
 | `tape` | IQ & Audio Recorder, playback of a recording |
