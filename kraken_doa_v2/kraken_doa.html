@@ -5075,7 +5075,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <div class="lbl">Place search<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The search the map uses for place names. Empty = OpenStreetMap's Nominatim. Saved in this browser only.</span></span></div>
     <input type="text" id="set-ov-geo" style="width:100%" spellcheck="false" autocapitalize="off" placeholder="https://nominatim.openstreetmap.org/search" oninput="setDlgEdit()">
     <!-- 🌐 the online vector map's server (Layers -> Vector, Vector dark), per browser -->
-    <div class="lbl">Vector map server<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The server for the Vector layers. Empty = tiles.versatiles.org. Saved in this browser only.</span></span></div>
+    <div class="lbl">Vector layers server<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The server for the Vector layers. Empty = tiles.versatiles.org. Saved in this browser only.</span></span></div>
     <input type="text" id="set-ov-vt" style="width:100%" spellcheck="false" autocapitalize="off" placeholder="https://tiles.versatiles.org" oninput="setDlgEdit()">
     <div class="b">
       <button type="button" class="btn sm" onclick="setDlgTest()" title="Load a tile with these settings to check the key">Test</button>
@@ -6000,14 +6000,25 @@ const VTO_KEYS = {'vt:light': 'light', 'vt:dark': 'dark'};
 const VTO_DEF = 'https://tiles.versatiles.org';
 const VTO_STYLE = {light: '/assets/styles/colorful/style.json', dark: '/assets/styles/colorful-dark/style.json'};
 const VTO_PAR = 8, VTO_STYLE_MAX = 2 * 1048576, VTO_LAYERS_MAX = 1000, VTO_SRC_MAX = 8, VTO_FILE_MAX = 4 * 1048576, VTO_IMG_MAX = 4096;
-const VTO_NONE = 'not from the vector map server', VTO_STRIKES = 'kraken_vto_strikes';
+// time limits of a request (style, tile, font or sprite file); a pause longer than VTO_DOWN_HOLD, or a style /
+// tile request that ran into its limit (no answer since): the server does not answer (vtoDownNow); VTO_NF
+// requests in a row without a readable answer: a pause as for a 429; the "nothing drawn" verdict needs
+// features in VTO_JUDGE_N layers of the loaded tiles
+const VTO_TO_STYLE = 15000, VTO_TO_TILE = 20000, VTO_TO_FILE = 8000, VTO_DOWN_HOLD = 15000, VTO_NF = 4, VTO_JUDGE_N = 3;
+const VTO_NONE = 'not from the vector map server', VTO_STRIKES = 'kraken_vto_strikes', VTO_OUT = 'kraken_vto_out', VTO_HOLD = 'kraken_vto_hold';
 const VTO_ROW_TIP = 'OpenStreetMap as a vector map, from the internet.';
+// 🗺 the crash guards' owner of a strike: this page (one id per page load); its Web Lock is held while the page
+// lives (the browser lets it go when the page ends or crashes); held: the set of the locks held, as last asked
+// (undefined: not asked, null: being asked, false: no Web Locks - then each page's heartbeat in its strike)
+const GUARD_DOC = Math.random().toString(36).slice(2, 10) + Date.now().toString(36), GUARD_LOCK = 'kraken_guard_', GUARD_DEAD = 3000;
+const guardLk = {asked: false, held: undefined, at: 0, beat: {}, seen: new Map()};   // (seen: a page's heartbeat as last looked at)
 const VTO_SAVE_NO = 'The Vector server doesn\'t allow saving - use Download a map.';
 const vto = {map: null, el: null, ready: false, theme: '', gen: 0, tab: null, w: 0, h: 0, dpr: 0, shown: false, cam: '', parkT: 0,
              made: 0, rend: 0, lost: 0, lostAt: [], errs: 0, lastErr: '', st: {light: null, dark: null}, L: {}, srv: null,
              ts: new Map(), q: [], act: 0, inflight: 0, parked: 0, hold: 0, holdN: 0, holdT: 0, n: 0, held: 0, bytes: 0, judged: -1,
              retry: new Map(), retryT: 0, strike: false, okT: 0, pollT: 0, chk: false, big: 0, rec: null, applyAt: 0, preErr: '', refT: 0,
-             guardOn: false};
+             guardOn: false, okAt: 0, errAt: 0, toAt: 0, nf: 0, gate: false, holdRead: false, fix: new Map(), fixT: 0, fixDoneT: {}, ph: new Set(),
+             lyr: [], out: null, tryTh: '', leaveOn: false, leaving: false};   // (okAt / errAt: the server's last answer / failure - its own, not the raster tiles'; fix: font / sprite files asked again)
 // 🚗 drive mode (see 🚗 DRIVE MODE): on; what entering changed in memory and leaving puts back -
 // the map's view and DF selection (mapSave keeps the stored ones while it is on); Follow. Up here:
 // rpOpen / rpApply / mapSave read them, and they can run before that section is evaluated
@@ -6078,11 +6089,12 @@ let mapSrcSt = null;
 // vecNoAuto - sets the crash guard took out of automatic use
 const MAP_AUTO_KEY = 'kraken_map_auto', VEC_NOAUTO = 'kraken_vec_noauto', VEC_FULL_Z = 14;
 const MAP_WAIT_L = Object.freeze({name: '', max: 22, wait: true, attr: ''});
-const mapAuto = {S: null, L: null, why: '', key: '', cells: false, t0: 0, out: 0, outT: 0, sid: '', gen: '', prep: null, prepNo: null, onl: false, vprep: null};   // (vprep: 🌐 the online vector map made ready under the saved one)
+const mapAuto = {S: null, L: null, why: '', key: '', cells: false, t0: 0, out: 0, outT: 0, sid: '', gen: '', prep: null, prepNo: null, onl: false, vprep: null,
+                 fk: '', drew: false};   // (vprep: 🌐 the online vector map made ready under the map drawn in its place; fk: 🌐 the provider's layer drawn in place of a Vector layer whose server does not answer; drew: the last frame drew an online map with something in it)
 const MAP_AUTO_LEAVE = 400;   // ms a view must be not wholly held before rule (b)'s map gives way (mapAutoDecide)
 let mapAutoMark = (() => { try { return String(localStorage.getItem(MAP_AUTO_KEY) || ''); } catch (e) { return ''; } })();
 const mapAutoDn = {on: mapAutoMark.endsWith('|down'), t: 0, fails: 0, at: mapAutoMark.endsWith('|down') ? 1 : 0, busy: false, tm: 0, n: 0,   // (drawn so at the last load: probed at once)
-                   key: null, gen: 0, chk: 0, cbusy: false, nc: 0, wt: 0, vt: 0, v: null};   // (key null: the first frame's source is the latch's)
+                   key: null, gen: 0, chk: 0, cbusy: false, nc: 0, wt: 0, vt: 0, v: null, quiet: new Map()};   // (quiet: a tile address -> no check for it before then)   // (key null: the first frame's source is the latch's)
 const vecNoAuto = (() => { try { const o = JSON.parse(localStorage.getItem(VEC_NOAUTO) || '{}'); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; } })();
 const offColR = {r: 0, b: 0};   // the top-left column's right / bottom edge over the map (offColMeasure): offDraw keeps names clear of it
 // 🗺 Download a map (vector maps, OFFLINE MAPS): the place or view picked (its outline: offDraw), and
@@ -24200,6 +24212,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // (🗺 a saved set: only the receiver's tiles; its list not here yet: nothing - no tiles, no credit)
     if (lk.startsWith('saved:')) { const S = offSets.get(lk.slice(6)); return S ? S.L : {name: '', max: 22, saved: lk.slice(6), wait: true, attr: ''}; }
     if (vtoKey(lk)) return vtoLayer(VTO_KEYS[lk]);   // 🌐
+    return mapLayerOf(lk);
+  }
+  // a provider layer's object by its key (the custom one with its settings)
+  function mapLayerOf(lk) {
     const P = mapProv(), L = P.layers[lk];
     if (!P.custom) return L;
     const cu = mapProvCfg.cu;   // the custom layer takes its settings
@@ -24828,7 +24844,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const v = e.dataset.mlLayer === ck; if (e.checked !== v) e.checked = v;
       const k = e.dataset.mlLayer, r = e.closest('label');
       // (a provider's own saved layer has no saved: row - its own row is the one marked)
-      const d = dk ? k === dk || (!k.startsWith('saved:') && mapAuto.S.s.managed && offSetIdFor(mapProvId(), k) === mapAuto.S.s.id) : ck !== lk && k === lk;
+      const d = dk ? k === dk || (!k.startsWith('saved:') && mapAuto.S.s.managed && offSetIdFor(mapProvId(), k) === mapAuto.S.s.id) : mapAuto.fk ? k === mapAuto.fk : ck !== lk && k === lk;
       if (r && r.classList.contains('drawn') !== d) r.classList.toggle('drawn', d);
     }
     vecLaySync();   // 🗺 the vector map's style buttons (VECTOR BASE MAP)
@@ -25055,7 +25071,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     let st = steps[steps.length - 1];
     for (const s of steps) if (s / kmPerPx >= 70) { st = s; break; }
     // darker on the light street map, light on the satellite / plain grid
-    const light = mapDrawnL().light && Date.now() - Math.max(mapTileOk, offTileOkAt) < 120000;   // (🗺 or saved tiles drawn)
+    const light = mapDrawnL().light && Date.now() - Math.max(mapTileOk, offTileOkAt, vto.okAt) < 120000;   // (🗺 or saved tiles drawn; 🌐 the online vector map's)
     c.strokeStyle = light ? 'rgba(0,79,139,0.45)' : 'rgba(122,184,247,0.4)';
     c.fillStyle = light ? 'rgba(0,79,139,0.85)' : 'rgba(163,207,253,0.8)';
     c.lineWidth = 1;
@@ -25596,16 +25612,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // to this view under it; drawn from the first frame it has drawn the view (its tiles loaded)
     const prep = !L.vec && mapAuto.prep;
     if (prep && vecFrame(prep.S.L, true) && vecDrawn()) { mapAutoSwitch(); L = mapDrawnL(); }
-    // 🌐 the online vector map (ONLINE VECTOR MAP) - drawn like a vector set; made ready under the saved
-    // map drawn by rule (b) when the view leaves it (mapAuto.vprep): drawn from the first frame it has
-    // drawn the view. Of the two MapLibre maps the one drawn is on top (vtoOrder)
-    const vp = L.saved && mapAuto.vprep ? mapLayer() : null;
+    // 🌐 the online vector map (ONLINE VECTOR MAP) - drawn like a vector set; made ready under the map
+    // drawn in its place (a saved map, or the provider's Street while its server did not answer) when that
+    // gives way (mapAuto.vprep): drawn from the first frame it has drawn the view. Of the two MapLibre maps
+    // the one drawn is on top (vtoOrder)
+    const vp = mapAuto.vprep && (L.saved || mapAuto.fk) ? mapLayer() : null;
     if (vp && vp.ovt && vtoFrame(vp, true) && vtoDrawn()) { mapAutoBack(); L = mapDrawnL(); }
     let base;
     if (L.ovt) { base = vtoFrame(L); if (!mapAuto.prep) vecFrame(L); else vtoOrder(true); }
     else {
       base = L.vec ? vecFrame(L) : !mapAuto.prep && vecFrame(L);
-      if (L.saved && mapAuto.vprep) { if (L.vec) vtoOrder(false); } else vtoFrame(L);
+      if (mapAuto.vprep) { if (L.vec) vtoOrder(false); } else vtoFrame(L);
     }
     if (base) vecClear(c);
     else {
@@ -25624,7 +25641,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const S = L.vec ? null : offSetShown(L);   // 🗺 the receiver's saved set of this layer (OFFLINE MAPS), or null (a vector set: no tiles here)
     const sc = mapSrcC;   // (🗺 the source badge: where this frame's tiles came from - mapSrcBadge; the latch: mapAutoDown)
     sc.r = sc.s = sc.w = sc.e = sc.n = 0;
-    sc.k = !L.saved && !L.wait && !L.vec ? mapSrcKey() : ''; sc.at = Date.now();
+    sc.k = !L.saved && !L.wait && !L.vec && !mapAuto.fk ? mapSrcKey() : ''; sc.at = Date.now();   // (🌐 Street in place of a Vector layer: not that server's count)
     if (L.ovt) vtoCount(sc);   // 🌐 the online vector map's tiles of the view (its own loader's states)
     for (const [uf, fb] of [[L.url, true], [L.labels, false]]) {
       if (!uf && !(fb && S)) continue;
@@ -25635,6 +25652,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           if (k !== '0') { sc[k]++; sc.n++; }
         }
     }
+    // (🗺 rule (c)'s switch: an online map with something in it was drawn - kept until the saved one has drawn)
+    mapAuto.drew = !L.saved && !L.wait && (L.ovt ? !!vto.map && vto.ready && vto.bytes > 0 : sc.s > 0);
     offDraw(c);   // 🗺 the saved areas' outlines while the Offline maps panel is open
     vsDraw(c);
     rgDraw(c);   // (📏 the range estimate: under the DF lobes)
@@ -27082,7 +27101,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // (🗺 a vector set asks no source: its own notice; the vector map that did not finish last time:
     // its notice over the layer shown instead - VECTOR BASE MAP)
     const vt = vecCrashNotice() || (mapDrawnL().vec ? vecNotice() : null);   // (🗺 the trip's notice also over a saved map drawn by itself)
-    const off = vt !== null ? !!vt : mapSrcDown(blk) && mapAuto.why !== 'down';   // (🗺 a saved map drawn because of it: the badge says so)
+    const off = vt !== null ? !!vt : mapAuto.fk ? mapRasterDown() : mapSrcDown(blk) && mapAuto.why !== 'down';   // (🗺 a saved map drawn because of it: the badge says so; 🌐 Street in place of Vector: Street's own)
     mapSrcBadge();   // 🗺 where the base map in view comes from (next to Layers)
     const ob = $id('map-offline');
     if (vt !== null) {
@@ -27092,7 +27111,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     if (ob.style.display !== (off ? 'block' : 'none')) ob.style.display = off ? 'block' : 'none';
     if (off) {
-      const P = mapLayer().ovt ? {name: vtoName()} : mapProv(), sv = !!offSetShown(mapDrawnL());   // 🗺 the layer shown has saved areas (OFFLINE MAPS); 🌐 the online vector map: no key
+      const P = mapLayer().ovt && !mapAuto.fk ? {name: vtoName()} : mapProv(), sv = !!offSetShown(mapDrawnL());   // 🗺 the layer shown has saved areas (OFFLINE MAPS); 🌐 the online vector map: no key
       // 🗺 saved maps of other layers: the next step is one press away
       let other = false;
       if (!sv) for (const S of offSets.values()) if (S.L) { other = true; break; }
@@ -27113,9 +27132,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // the map source does not answer (the state of the "Map tiles can't be loaded" notice): tiles failing
   // and none loaded for a while; a blocked custom http:// URL requests nothing: at once
   function mapSrcDown(blk) {
-    if (blk === undefined) blk = mapProv().custom && !mapLayer().ovt && mapMixedBlocked(mapProvCfg.cu.url);
-    return !!(blk || mapTileErrAt && Date.now() - mapTileErrAt < 60000 && Date.now() - mapTileOk > 30000);
+    if (mapLayer().ovt) {   // (🌐 the online vector map: its server's own answers - and a long pause or a time-out)
+      const now = Date.now();
+      return vtoDownNow() || !!(vto.errAt && now - vto.errAt < 60000 && now - vto.okAt > 30000);
+    }
+    if (blk === undefined) blk = mapProv().custom && mapMixedBlocked(mapProvCfg.cu.url);
+    return !!(blk || mapRasterDown());
   }
+  function mapRasterDown() { return !!(mapTileErrAt && Date.now() - mapTileErrAt < 60000 && Date.now() - mapTileOk > 30000); }
+  // the chosen source's last tile loaded / failed (🌐 the online vector map: its server's, not the raster tiles')
+  function mapSrcOkAt() { return mapLayer().ovt ? vto.okAt : mapTileOk; }
+  function mapSrcErrAt() { return mapLayer().ovt ? vto.errAt : mapTileErrAt; }
   // 🗺 the badge right of Layers: where the base map IN VIEW comes from (docs/dev/offline-maps.md
   // section 6), judged from the tiles of the last frame (mapSrcC, counted by mapDrawTile - no timer, no
   // request of its own). A saved set as the base map (raster or vector): "Offline map". A provider
@@ -27152,8 +27179,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       st = c.r === c.n ? [lk, 'off', src + ' - saved in this receiver'] :
            c.e && (mapAutoDn.on || !c.s && mapSrcDown()) ? [lk, 'down', who + ' doesn\'t answer; ' + (c.r ? part : mapNoAutoHolds() || 'nothing saved here')] :
            !c.r ? [lk, 'on', src + ', from the internet'] : [lk, 'mix', part];
-      // (🌐 a Vector layer chosen that can't be used: what is drawn in its place)
-      if (vtoKey(mapState.layer) && !L.ovt) st[2] = vtoLayer(VTO_KEYS[mapState.layer]).name + ' can\'t be used; ' + st[2];
+      // (🌐 a Vector layer chosen and another drawn: its server does not answer, or it can't be used)
+      if (vtoKey(mapState.layer) && !L.ovt) st[2] = (mapAuto.fk ? vtoName() + ' doesn\'t answer; ' : vtoLayer(VTO_KEYS[mapState.layer]).name + ' can\'t be used; ') + st[2];
     }
     mapSrcSt = st;
     const v = st ? MAP_SRC_LAB[st[1]] : null, hid = !v;
@@ -27187,13 +27214,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // (the set drawn so far by rule (b): known by its id and content, never by the object - a state
     // broadcast makes new offSets entries)
     const was = mapAuto.key, prevId = mapAuto.why === 'cover' ? mapAuto.sid : '', prevGen = mapAuto.gen, onl = mapAuto.onl;
-    const prevAny = mapAuto.why === 'cover' || mapAuto.why === 'down' ? mapAuto.sid : '';   // (🌐 vprep)
-    mapAuto.S = null; mapAuto.L = null; mapAuto.why = ''; mapAuto.key = ''; mapAuto.cells = false; mapAuto.sid = ''; mapAuto.gen = '';
+    // (🌐 vprep: the map drawn in place of the online VECTOR map until this frame - a saved one, or the
+    // provider's Street while its server did not answer: 'fall')
+    const prevAny = mapAuto.why === 'cover' || mapAuto.why === 'down' ? mapAuto.sid || (mapAuto.fk ? 'fall' : '') : '';
+    const drew = mapAuto.drew, prep0 = mapAuto.prep;
+    mapAuto.S = null; mapAuto.L = null; mapAuto.why = ''; mapAuto.key = ''; mapAuto.cells = false; mapAuto.sid = ''; mapAuto.gen = ''; mapAuto.fk = '';
     let prep = null, vprep = null;
     const Lc = mapLayer(), lk = mapLayerKey();
     if (!Lc.saved && !Lc.wait && mapW > 0 && mapH > 0) {   // (an online layer chosen; the map laid out)
       if (mapAutoMark && mapListWait()) { mapAuto.L = MAP_WAIT_L; mapAuto.why = 'wait'; mapAuto.key = 'wait'; }
-      else if (offSets.size) {
+      else if (offSets.size || Lc.ovt) {   // (🌐 the online vector map: its server's latch also with nothing saved - Street in its place)
         const down = mapAutoDown();
         let S = null, why = 'cover';
         // (🌐 the online vector map is a street map too)
@@ -27221,17 +27251,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
             S = null;
           }
         }
-        // 🌐 the online VECTOR map chosen, and a saved map drawn in its place until this frame - the view
-        // left the area of (b), or the way back of (c) ended: the saved map stays while the online map is
-        // made ready under it (mapDrawNow switches at its first frame of the view), MAP_AUTO_PREP at most -
-        // no frame of the grid or of an empty map in between
+        // 🌐 the online VECTOR map chosen, and another map drawn in its place until this frame - the view
+        // left the area of (b), or the way back of (c) ended: that map stays while the online map is made
+        // ready under it (mapDrawNow switches at its first frame of the view), MAP_AUTO_PREP at most - no
+        // frame of the grid or of an empty map in between. A saved map only while it still holds part of the
+        // view (it holds none - Home, a search result, a long drag: the online map at once, as it loads)
+        let fall = false;
         if (!S && !prep && !down && Lc.ovt && prevAny) {
-          const P0 = offSets.get(prevAny), now = Date.now();
-          if (P0 && P0.L && (P0.L.vec ? vecGenOf(P0) === prevGen && !vecOut(P0) : true)) {
+          const P0 = prevAny === 'fall' ? null : offSets.get(prevAny), now = Date.now();
+          const keep = prevAny === 'fall' ? true : !!(P0 && P0.L && (P0.L.vec ? vecGenOf(P0) === prevGen && !vecOut(P0) && vecViewCover(P0, true, true).k > 0
+                                                                       : mapRasterCover(P0, true) > 0));
+          if (keep) {
             const v0 = mapAuto.vprep;
             vprep = v0 && v0.id === prevAny ? v0 : {id: prevAny, t0: now};
             if (vprep !== v0) setTimeout(mapDraw, MAP_AUTO_PREP + 50);
-            if (now - vprep.t0 < MAP_AUTO_PREP) S = P0; else vprep = null;
+            if (now - vprep.t0 < MAP_AUTO_PREP) { if (P0) S = P0; else fall = true; } else vprep = null;
           }
         }
         if (!S && !prep && down) {
@@ -27243,14 +27277,32 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
             if (!S && !(own && mapRasterCover(own, true) > 0)) S = mapAutoVec(true, '', '', true) || mapAutoRaster(own, true);
             why = 'down';
           }
+          // 🌐 the online vector map's server does not answer and no saved map holds part of the view: the
+          // provider's Street in its place (Vector dark: its dark layer where it has one), from its own source
+          if (!S && Lc.ovt) fall = true;
+        }
+        // the source does not answer and a saved VECTOR map is to be drawn while the online map drew
+        // something (holes and all) in the last frame: that map stays until the saved one has drawn the view
+        // (made ready under it, as (b)), MAP_AUTO_PREP at most; a page load with nothing drawn: at once
+        if (S && down && S.L.vec && !vprep) {
+          const now = Date.now(), same = prep0 && prep0.down && prep0.id === S.s.id;
+          if (same || drew) {
+            const cp = same ? prep0 : {id: S.s.id, t0: now, down: true};
+            if (!same) setTimeout(mapDraw, MAP_AUTO_PREP + 50);
+            if (now - cp.t0 < MAP_AUTO_PREP) { cp.S = S; prep = cp; S = null; fall = false; }
+          }
         }
         if (S) mapAutoSet(S, why);
-        else if (!prep && mapAuto.cells && (mapAutoMark || !mapTileOk) && performance.now() - (mapAuto.t0 || (mapAuto.t0 = performance.now())) < 3000) {
+        else if (fall) {
+          const fk = vtoFallKey(mapState.layer, mapProv().layers);
+          mapAuto.L = mapLayerOf(fk); mapAuto.fk = fk; mapAuto.why = 'down'; mapAuto.key = 'fall|' + fk;
+        }
+        else if (!prep && mapAuto.cells && (mapAutoMark || !mapSrcOkAt()) && performance.now() - (mapAuto.t0 || (mapAuto.t0 = performance.now())) < 3000) {
           // (a vector set's cells still on their way, the last view drawn from a saved map or no online tile
           // loaded yet: the grid a moment longer - not the source asked for a view the set may hold)
           mapAuto.L = MAP_WAIT_L; mapAuto.why = 'wait'; mapAuto.key = 'wait';
         }
-        if (S && why === 'down') mapAutoProbe();   // (no tile of the source asked under it: the probe)
+        if (down && (S && why === 'down' || fall || prep && prep.down)) mapAutoProbe();   // (no tile of the source asked under it: the probe)
       }
       if (offState && mapAuto.why !== 'wait') mapAutoKeep(mapAuto.S ? mapAuto.key : '');
       else if (!offState && mapAutoMark && !mapListWait()) mapAutoKeep('');   // (no list in OFF_LIST_WAIT: an older receiver - not awaited again)
@@ -27269,7 +27321,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function mapAutoSwitch() {
     const p = mapAuto.prep;
     mapAuto.prep = null;
-    mapAutoSet(p.S, 'cover');
+    mapAutoSet(p.S, p.down ? 'down' : 'cover');
     mapAuto.onl = false;
     if (offState) mapAutoKeep(mapAuto.key);
     setTimeout(() => { mapLaySync(); if (offReady && mapState.off) offRender(); }, 0);
@@ -27277,7 +27329,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // 🌐 mapDrawNow: the online vector map made ready under the saved one has drawn this view - drawn from now on
   function mapAutoBack() {
     mapAuto.vprep = null;
-    mapAuto.S = null; mapAuto.L = null; mapAuto.why = ''; mapAuto.key = ''; mapAuto.sid = ''; mapAuto.gen = '';
+    mapAuto.S = null; mapAuto.L = null; mapAuto.why = ''; mapAuto.key = ''; mapAuto.sid = ''; mapAuto.gen = ''; mapAuto.fk = '';
     mapAuto.onl = true;
     if (offState) mapAutoKeep('');
     setTimeout(() => { mapLaySync(); if (offReady && mapState.off) offRender(); }, 0);
@@ -27403,7 +27455,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // -> the online map; none loaded -> still latched; some of each -> the check request decides. No
   // request to a source carries no-cache headers (OpenStreetMap's tile usage policy): the browser's
   // default cache mode - a failed tile is not in its cache, so asking one tests the network
-  const MAP_AUTO_CHECK_MS = 10000, MAP_AUTO_QUIET = 300000, MAP_AUTO_SETTLE = 20000;
+  const MAP_AUTO_CHECK_MS = 10000, MAP_AUTO_QUIET = 300000, MAP_AUTO_SETTLE = 20000, MAP_AUTO_CHECK_GAP = 60000;
   function mapSrcKey() {
     const id = mapProvId(), P = MAP_PROVIDERS[id], lk = mapLayerKey();
     if (vtoKey(lk)) return 'vt|' + vtoSrv().base + '|' + lk;   // (🌐 the online vector map: its server and style)
@@ -27413,7 +27465,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const d = mapAutoDn;
     clearTimeout(d.tm); clearTimeout(d.wt); clearTimeout(d.vt);
     d.tm = d.wt = d.vt = 0; d.on = false; d.fails = 0; d.at = 0; d.chk = 0; d.busy = false; d.cbusy = false; d.v = null; d.gen++;   // (gen: a late answer for the source of before is ignored)
-    mapTileErrAt = 0;
+    d.quiet.clear();
+    mapTileErrAt = 0; vto.errAt = 0;
     for (const [u, t] of mapTiles) if (t.st === 'err' && !u.startsWith('maptiles/')) t.retry = 0;   // (a fresh start: failed tiles asked at once)
     vtoRetryNow();   // (🌐 the online vector map's too)
   }
@@ -27421,7 +27474,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const d = mapAutoDn;
     clearTimeout(d.tm); clearTimeout(d.vt);
     d.tm = d.vt = 0; d.on = false; d.fails = 0; d.at = 0; d.chk = 0; d.busy = false; d.cbusy = false; d.v = null; d.gen++;
-    mapTileErrAt = 0;
+    mapTileErrAt = 0; vto.errAt = 0;
     vtoRetryNow();   // (🌐 the online vector map's failed tiles asked again at once)
   }
   // still latched after a try: the probe's pace doubles (15 s, 30 s, ... 5 min)
@@ -27434,19 +27487,32 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (d.key !== k) { if (d.key !== null) mapAutoDnDrop(); d.key = k; }
     if (d.on) {
       if (d.v) mapAutoVerify();
-      else if (mapTileOk > d.t && !d.cbusy) mapAutoVerify(true);   // (the probe's tile or one of the source's own loaded)
+      else if (mapSrcOkAt() > d.t && !d.cbusy) mapAutoVerify(true);   // (the probe's tile or one of the source's own loaded)
       return d.on;
     }
     const c = mapSrcC;
     if (c.k !== k || !c.e) return false;
     if (!mapSrcDown()) {
       // (not yet 30 s without a loaded tile: a frame then, to judge again - nothing else may draw one)
-      if (mapTileErrAt && !d.wt) { const w = mapTileOk + 30000 - Date.now(); if (w > 0) d.wt = setTimeout(() => { d.wt = 0; mapDraw(); }, w + 50); }
+      if (mapSrcErrAt() && !d.wt) { const w = mapSrcOkAt() + 30000 - Date.now(); if (w > 0) d.wt = setTimeout(() => { d.wt = 0; mapDraw(); }, w + 50); }
       return false;
     }
-    if (!c.s) { d.on = true; d.t = Date.now(); d.at = 0; return true; }
-    const u = mapViewUrls().find(x => { const t = mapSrcTile(x); return t && t.st === 'err'; });
-    if (u && !d.cbusy && Date.now() >= d.chk) mapAutoCheck(u, ok => { if (ok) d.chk = Date.now() + MAP_AUTO_QUIET; else { d.on = true; d.t = Date.now(); d.at = 0; } });
+    // (🌐 the vector server pausing us long, or a request of it that ran out of time: no check - it would wait too)
+    if (!c.s || mapLayer().ovt && vtoDownNow()) { d.on = true; d.t = Date.now(); d.at = 0; return true; }
+    // a check: for a failed tile not in a quiet (a tile failing while the source answered), at most one a
+    // minute; answered -> the tiles failing then are quiet for MAP_AUTO_QUIET
+    const now = Date.now();
+    for (const [x, t] of d.quiet) if (t <= now) d.quiet.delete(x);
+    const u = mapViewUrls().find(x => { const t = mapSrcTile(x); return t && t.st === 'err' && !d.quiet.has(x); });
+    if (u && !d.cbusy && now >= d.chk) {
+      d.chk = now + MAP_AUTO_CHECK_GAP;
+      mapAutoCheck(u, ok => {
+        if (!ok) { d.on = true; d.t = Date.now(); d.at = 0; return; }
+        const until = Date.now() + MAP_AUTO_QUIET;
+        for (const x of mapViewUrls()) { const t = mapSrcTile(x); if (t && t.st === 'err' && d.quiet.size < 2000) d.quiet.set(x, until); }
+        d.quiet.set(u, until);
+      });
+    }
     return false;
   }
   // the view's source tiles of the chosen layer (not those its own saved set holds), nearest the centre first
@@ -27479,7 +27545,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const g = d.gen, ac = typeof AbortController === 'function' ? new AbortController() : null;
     const to = setTimeout(() => { if (ac) ac.abort(); }, MAP_AUTO_CHECK_MS);
     // (🌐 one of the online vector map's server: through its loader - its 429 pause and its limit hold)
-    (vtoOwn(url) ? vtoQ(url, ac ? ac.signal : null, true) : fetch(url, {mode: 'no-cors', credentials: 'omit', signal: ac ? ac.signal : undefined}))
+    // (its request: cors, no redirect followed - a redirect is no answer; any status answers)
+    (vtoOwn(url) ? vtoQ(url, ac ? ac.signal : null, true, false, 0, MAP_AUTO_CHECK_MS) : fetch(url, {mode: 'no-cors', credentials: 'omit', signal: ac ? ac.signal : undefined}))
       .then(() => true, () => false).then(ok => {
       clearTimeout(to);
       if (g !== d.gen) return;
@@ -27898,18 +27965,96 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // localStorage missing, throwing or full: no guard, the map works (every access caught).
   const VEC_STRIKES = 'kraken_vec_strikes', VEC_GUARD_STRIKES = 2, VEC_GUARD_OK = 10000,
         VEC_GUARD_POLL = 500, VEC_GUARD_KEEP = 7 * 86400000;
-  // the record as it counts: {sid, n, t, prev}, or null when localStorage can't be read
+  // the record as it counts: {sid, n, t, prev, s, u}, or null when localStorage can't be read. s: the strikes
+  // of the pages that made them ({k: the page's id, b: its last heartbeat}); u: strikes of no known page (a
+  // record of a page before fix round 9, which writes n only) - n = u + s.length, so such a page reads it too
   function vecStrikeRec(key) {
     let raw;
     try { raw = localStorage.getItem(key || VEC_STRIKES); } catch (e) { return null; }
     let g = null;
     try { g = raw ? JSON.parse(raw) : null; } catch (e) { g = null; }
     const now = Date.now();
-    if (!g || typeof g !== 'object' || typeof g.sid !== 'string') return {sid: '', n: 0, t: now, prev: null};
+    if (!g || typeof g !== 'object' || typeof g.sid !== 'string') return {sid: '', n: 0, t: now, prev: null, s: [], u: 0};
     const t = Number.isFinite(g.t) ? Math.min(g.t, now) : NaN;   // (a clock set back: the strike counts as made now)
     let n = Number.isFinite(g.n) ? Math.floor(g.n) : 0;
     if (!(n > 0) || !(now - t < VEC_GUARD_KEEP)) n = 0;
-    return {sid: g.sid, n, t, prev: typeof g.prev === 'string' ? g.prev : null};
+    const s = !n || !Array.isArray(g.s) ? [] : g.s.filter(e => e && typeof e.k === 'string' && /^[a-z0-9]{1,40}$/.test(e.k) && Number.isFinite(e.b))
+      .slice(-16).map(e => ({k: e.k, b: Math.min(e.b, now)})).slice(0, n);
+    return {sid: g.sid, n, t, prev: typeof g.prev === 'string' ? g.prev : null, s, u: n - s.length};
+  }
+  function guardSave(key, r) {
+    const n = r.u + r.s.length;
+    try {
+      if (n <= 0) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(Object.assign({sid: r.sid, n, t: r.t, s: r.s}, r.prev != null ? {prev: r.prev} : {})));
+    } catch (e) {}
+  }
+  // this page's strike: added (its own earlier one replaced); its Web Lock asked for once
+  function guardStrike(key, sid, prev) {
+    guardInit();
+    const r = vecStrikeRec(key);
+    if (!r) return false;
+    const same = r.sid === sid && r.n > 0, now = Date.now();
+    const o = same ? r : {sid, n: 0, t: now, prev, s: [], u: 0};
+    o.s = o.s.filter(e => e.k !== GUARD_DOC).concat([{k: GUARD_DOC, b: now}]);
+    o.t = now;
+    guardSave(key, o);
+    try { return JSON.parse(localStorage.getItem(key)).n > 0; } catch (e) { return false; }
+  }
+  // this page's strike goes (all: the record - the map survived here)
+  function guardDrop(key, all) {
+    if (all) { try { localStorage.removeItem(key); } catch (e) {} return; }
+    const r = vecStrikeRec(key);
+    if (!r || !r.s.some(e => e.k === GUARD_DOC)) return;
+    r.s = r.s.filter(e => e.k !== GUARD_DOC);
+    guardSave(key, r);
+  }
+  // the heartbeat of this page's strike (for a browser without Web Locks), at most once a second
+  function guardBeat(key) {
+    const now = Date.now();
+    if (now - (guardLk.beat[key] || 0) < 1000) return;
+    guardLk.beat[key] = now;
+    const r = vecStrikeRec(key), e = r && r.s.find(x => x.k === GUARD_DOC);
+    if (!e) return;
+    e.b = now;
+    guardSave(key, r);
+  }
+  function guardInit() {
+    if (guardLk.asked) return;
+    guardLk.asked = true;
+    try {
+      if (navigator.locks && navigator.locks.request && navigator.locks.query) navigator.locks.request(GUARD_LOCK + GUARD_DOC, () => new Promise(() => {})).catch(() => {});
+      else guardLk.held = false;
+    } catch (e) { guardLk.held = false; }
+  }
+  // the strikes of the record whose page has ENDED (a strike of a page still open - another tab waiting for
+  // its tiles - is no crash): its Web Lock not held, or (no Web Locks) its heartbeat GUARD_DEAD old;
+  // strikes of no known page count. null: not known yet (the locks being asked, or a heartbeat too
+  // recent to tell) - mapDraw asks again. (No Web Locks - a page not on https: a hidden tab's timers can
+  // be slowed to one a minute, so its strike may count as ended)
+  function guardDead(r) {
+    guardInit();
+    const now = Date.now(), other = r.s.filter(e => e.k !== GUARD_DOC);
+    let dead = r.u, wait = 0;
+    if (other.length && guardLk.held !== false && !(guardLk.held && now - guardLk.at < 1000)) {
+      if (guardLk.held !== null) {
+        guardLk.held = null;
+        navigator.locks.query().then(q => { guardLk.held = new Set((q.held || []).map(l => l.name)); guardLk.at = Date.now(); mapDraw(); },
+                                     () => { guardLk.held = false; mapDraw(); });
+      }
+      return null;
+    }
+    for (const e of other) {
+      if (guardLk.held) { if (!guardLk.held.has(GUARD_LOCK + e.k)) dead++; continue; }
+      // (no Web Locks: a heartbeat that moved since the last look = alive; one GUARD_DEAD old = ended)
+      const sv = guardLk.seen.get(e.k);
+      if (sv !== undefined && sv !== e.b) continue;
+      guardLk.seen.set(e.k, e.b);
+      if (now - e.b >= GUARD_DEAD) dead++;
+      else wait = Math.max(wait, e.b + GUARD_DEAD - now);
+    }
+    if (wait) { setTimeout(mapDraw, wait + 50); return null; }
+    return dead;
   }
   function vecStrike(sid) {
     if (!vec.guardOn) {   // (once per page: the release when the page is left, or hidden after it drew)
@@ -27919,22 +28064,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       document.addEventListener('freeze', vecHiddenDrawn);
     }
     vecRelease();
-    const r = vecStrikeRec();
-    if (!r) return;
-    const same = r.sid === sid && r.n > 0;
-    const rec = {sid, n: (same ? r.n : 0) + 1, t: Date.now(), prev: same ? r.prev : (typeof vec.prev === 'string' ? vec.prev : null)};
-    try { localStorage.setItem(VEC_STRIKES, JSON.stringify(rec)); } catch (e) { return; }
+    if (!guardStrike(VEC_STRIKES, sid, typeof vec.prev === 'string' ? vec.prev : null)) return;
     vec.strike = true;
     vec.rend = 0;
     if (!vec.pollT) vec.pollT = setInterval(vecGuardPoll, VEC_GUARD_POLL);
   }
-  // survived: the strike goes (the record removed - n 0)
-  function vecRelease() {
+  // this page's strike goes (left, removed in order, a new start); all: survived - the record goes (n 0)
+  function vecRelease(all) {
     clearTimeout(vec.okT);
     vec.okT = 0;
     if (!vec.strike) return;
     vec.strike = false;
-    try { localStorage.removeItem(VEC_STRIKES); } catch (e) {}
+    guardDrop(VEC_STRIKES, all === true);
   }
   function vecLoading() {
     const m = vec.map;
@@ -27945,13 +28086,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function vecDrawn() { return !!vec.map && vec.ready && vec.rend > 0 && !vecLoading(); }
   function vecGuardPoll() {
     if (!vec.strike) { clearInterval(vec.pollT); vec.pollT = 0; return; }
+    guardBeat(VEC_STRIKES);
     if (vec.okT || !vec.shown || document.visibilityState !== 'visible' || !vecDrawn()) return;
     vec.okT = setTimeout(vecSurvived, VEC_GUARD_OK);
   }
   // survived: the strike goes, and a set taken out of automatic use is used by itself again
   function vecSurvived() {
     if (vec.sid && mapHas(vecNoAuto, vec.sid)) { delete vecNoAuto[vec.sid]; try { localStorage.setItem(VEC_NOAUTO, JSON.stringify(vecNoAuto)); } catch (e) {} mapLaySync(); }
-    vecRelease();
+    vecRelease(true);
   }
   // hidden (or frozen) after the view was drawn - a phone locked, another app: survived at once (the OS
   // may stop the page's timers and later discard it without pagehide); still loading: the strike stays
@@ -27960,9 +28102,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // before is put back, mapSave, the notice for a minute or until a layer is picked)
   // auto: the page put the set there by itself (mapAutoDecide) - not used by itself in this browser any
   // more (vecNoAuto, until it is picked and survives, or its content changes); the chosen layer stays
+  // (null: not known yet whether the pages of the strikes have ended - asked again at the next frame)
   function vecTrip(sid, auto) {
     const r = vecStrikeRec();
     if (!r || r.sid !== sid || r.n < VEC_GUARD_STRIKES) return false;
+    const dead = guardDead(r);
+    if (dead === null) return null;
+    if (dead < VEC_GUARD_STRIKES) return false;
     try { localStorage.removeItem(VEC_STRIKES); } catch (e) {}
     // (either way the set is not drawn BY ITSELF any more in this browser - in place of the layer shown
     // now - until it is picked and survives, or its content changes)
@@ -28058,7 +28204,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!vec.swept) { vec.swept = true; vecGuardSweep(); }
     if (!L.vec) { vecHide(); return false; }
     // the crash guard's trip: once, at load, for the stored layer - a pick before it is never judged
-    if (!vec.chk) { vec.chk = true; if (vecTrip(L.saved, !!prep || mapAuto.L === L)) return false; }
+    if (!vec.chk) {
+      const tr = vecTrip(L.saved, !!prep || mapAuto.L === L);
+      if (tr === null) { if (!vec.lib) vecLoad(); return false; }   // (another tab's strike: is its page still open?)
+      vec.chk = true;
+      if (tr) return false;
+    }
     const was = vec.shown;
     vec.shown = true;
     if (vec.lib !== 'ok') { if (!vec.lib) vecLoad(); return false; }
@@ -28353,7 +28504,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     try { return !!o && new URL(u).origin === o; } catch (e) { return false; }
   }
   // can the style th be drawn now (else mapLayerKey shows vtoFallKey's layer)
-  function vtoUsable(th) { return vec.lib !== 'fail' && vec.lib !== 'err' && !(vto.st[th] && vto.st[th].s === 'bad'); }
+  function vtoUsable(th) { vtoOutInit(); return vec.lib !== 'fail' && vec.lib !== 'err' && !(vto.st[th] && vto.st[th].s === 'bad'); }
+  // the crash guard's trip, kept in this browser (VTO_OUT) until the row is picked and the layer survives:
+  // at the first use the style counts as "failed to draw"
+  function vtoOutInit() {
+    if (vto.out) return;
+    vto.out = {};
+    try { const o = JSON.parse(localStorage.getItem(VTO_OUT) || '{}'); if (o && typeof o === 'object') for (const th of ['light', 'dark']) if (o[th] === 1) vto.out[th] = 1; } catch (e) {}
+    for (const th in vto.out) if (!vto.st[th]) vto.st[th] = {s: 'bad', det: 'crash', why: 'crash', base: ''};
+  }
+  function vtoOutSave() { try { if (Object.keys(vto.out || {}).length) localStorage.setItem(VTO_OUT, JSON.stringify(vto.out)); else localStorage.removeItem(VTO_OUT); } catch (e) {} }
   function vtoFallKey(k, ls) {
     return VTO_KEYS[k] === 'dark' && mapHas(ls, 'dark') ? 'dark' : mapHas(ls, 'street') ? 'street' : Object.keys(ls)[0];
   }
@@ -28368,38 +28528,60 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     return (st && st.s === 'ok' && st.rec.attr ? st.rec.attr : OSM_ATTR) + ' · ' + who;
   }
   // third-party HTML (a source's attribution) -> the page's HTML: its text and its http(s) links only,
-  // escaped; parts split at · or |, the same part once (OpenStreetMap's in both sources)
+  // escaped; parts split at · or |, the same part once (OpenStreetMap's in both sources). Limited before the
+  // HTML is built - a part's text VTO_ATTR_TXT characters, a link's address VTO_ATTR_URL (longer: the text
+  // without the link), at most 8 parts and VTO_ATTR_ALL characters of text - never cut afterwards
+  const VTO_ATTR_TXT = 120, VTO_ATTR_URL = 300, VTO_ATTR_ALL = 400;
   function vtoAttrOf(srcs) {
     const out = [], seen = new Set();
+    let all = 0;
+    const cut = t => t.length > VTO_ATTR_TXT ? t.slice(0, VTO_ATTR_TXT - 1) + '…' : t;
     for (const a of srcs) {
       if (typeof a !== 'string' || !a.trim()) continue;
       let doc = null;
-      try { doc = new DOMParser().parseFromString('<!DOCTYPE html><body>' + a.slice(0, 4000), 'text/html'); } catch (e) { continue; }
+      try { doc = new DOMParser().parseFromString('<!DOCTYPE html><body>' + a.slice(0, 16384), 'text/html'); } catch (e) { continue; }
       let cur = [];
       const flush = () => {
         const t = cur.map(x => x.t).join('').replace(/\s+/g, ' ').trim().replace(/^[(,;:\s]+|[,;:\s]+$/g, '');
-        const h = cur.map(x => x.h).join('').replace(/\s+/g, ' ').trim();
+        const parts = cur;
         cur = [];
-        if (t && !seen.has(t) && out.length < 8) { seen.add(t); out.push(h); }
+        if (!t || seen.has(t) || out.length >= 8) return;
+        // (each piece of the part limited: its text, its link's address)
+        let left = VTO_ATTR_TXT, h = '';
+        for (const x of parts) {
+          if (left <= 0) break;
+          let tx = x.t.replace(/\s+/g, ' ');
+          if (tx.length > left) tx = tx.slice(0, Math.max(0, left - 1)) + '…';
+          left -= tx.length;
+          h += x.href ? '<a href="' + escapeHtml(x.href) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(tx) + '</a>' : escapeHtml(tx);
+        }
+        const tl = cut(t).length;
+        if (all + tl > VTO_ATTR_ALL) return;
+        all += tl;
+        seen.add(t);
+        out.push(h.replace(/^\s+|\s+$/g, ''));
       };
       const walk = n => {
         for (const c of n.childNodes) {
-          if (c.nodeType === 3) c.nodeValue.split(/[·|]/).forEach((p, i) => { if (i) flush(); if (p) cur.push({t: p, h: escapeHtml(p)}); });
+          if (c.nodeType === 3) c.nodeValue.split(/[·|]/).forEach((p, i) => { if (i) flush(); if (p) cur.push({t: p, href: ''}); });
           else if (c.nodeType === 1) {
             const tag = c.tagName.toLowerCase();
             if (tag === 'script' || tag === 'style' || tag === 'template') continue;
             if (tag !== 'a') { walk(c); continue; }
             const t = c.textContent.replace(/\s+/g, ' ');
             let href = '';
-            try { const u = new URL(c.getAttribute('href') || ''); if (u.protocol === 'https:' || u.protocol === 'http:') href = u.href; } catch (e) {}
-            if (t.trim()) cur.push({t, h: href ? '<a href="' + escapeHtml(href) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(t) + '</a>' : escapeHtml(t)});
+            try {
+              const raw = c.getAttribute('href') || '';
+              if (raw.length <= VTO_ATTR_URL) { const u = new URL(raw); if ((u.protocol === 'https:' || u.protocol === 'http:') && u.href.length <= VTO_ATTR_URL) href = u.href; }
+            } catch (e) {}
+            if (t.trim()) cur.push({t, href});
           }
         }
       };
       walk(doc.body);
       flush();
     }
-    return out.join(' · ').slice(0, 3000);
+    return out.join(' · ');
   }
 
   // --- Layers -> Base map: the two rows (after the provider's own; their state set in place) ---
@@ -28414,6 +28596,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (vec.lib === 'err') return ['not loaded', vec.why];
     if (st && st.s === 'bad') return st.det === 'crash' ? ['failed to draw', VEC_OUT_TIP] :
       ['can\'t be used', (st.det === 'address' ? 'The server address can\'t be used; ' : 'The server\'s map style can\'t be used; ') + fall + ' is shown.'];
+    // (the server does not answer - the latch: the map drawn in its place named)
+    if (mapState.layer === k && mapAutoDn.on && mapAutoDn.key === mapSrcKey() && !mapDrawnL().ovt)
+      return ['no answer', 'The server doesn\'t answer; ' + (offPlain(mapDrawnL().name) || fall) + ' is shown.'];
     if (mapState.layer === k && (vec.lib === 'load' || st && st.s === 'load' || !!vto.map && vto.theme === th && !vto.ready)) return ['loading…', VTO_ROW_TIP];
     return ['', VTO_ROW_TIP];
   }
@@ -28435,6 +28620,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     vto.chk = true;   // (a pick is the user's own act: the crash guard does not trip)
     const th = VTO_KEYS[k], st = vto.st[th];
     if (st && (st.s === 'bad' || st.s === 'down')) vto.st[th] = null;
+    if (vto.out && vto.out[th]) vto.tryTh = th;   // (a tripped layer: one try - out until it survives)
     if (vec.lib === 'err') { vec.lib = ''; vec.why = ''; }
   }
   // a click on the Vector row already checked while its layer can't be drawn (Street in its place):
@@ -28448,8 +28634,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // another server (Setup Settings): everything of the old one goes
   function vtoReset() {
-    vto.srv = null; vto.st = {light: null, dark: null}; vto.ts.clear(); vto.retry.clear();
-    vto.hold = 0; vto.holdN = 0;
+    vto.srv = null; vto.st = {light: null, dark: null}; vto.ts.clear(); vto.retry.clear(); vto.out = null;
+    vto.hold = 0; vto.holdN = 0; vto.gate = false; vto.nf = 0; vto.okAt = vto.errAt = vto.toAt = 0;
+    try { localStorage.removeItem(VTO_HOLD); } catch (e) {}
     clearTimeout(vto.holdT); vto.holdT = 0;
     for (const j of vto.q.splice(0)) j.rej(new Error(VTO_NONE));
     vtoDestroy();
@@ -28482,26 +28669,43 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function vtoDrop(r) { try { if (r && r.body) r.body.cancel().catch(() => {}); } catch (e) {} }
   function vtoAbort() { return new DOMException('aborted', 'AbortError'); }
-  // -> a promise of {r, b}: the response and its body (null unless r.ok; nc: no-cors, the latch's check);
-  // ml: one of the map's own requests - asked only while the map is shown (vtoMay)
-  function vtoQ(url, sig, nc, ml, max) {
+  // -> a promise of {r, b}: the response and its body (null unless r.ok); nc: the latch's check (any answer
+  // counts, a 429 / 503 too); ml: one of the map's own requests - asked only while the map is shown (vtoMay);
+  // to: its time limit (VTO_TO_*: also how it counts - a style's or a tile's time-out means the server
+  // does not answer, a font's or sprite's does not)
+  function vtoQ(url, sig, nc, ml, max, to) {
     return new Promise((res, rej) => {
       if (!vtoOwn(url)) { rej(new Error(VTO_NONE)); return; }   // (the host lock: never another origin)
       if (sig && sig.aborted) { rej(vtoAbort()); return; }
-      const j = {url, sig, nc: !!nc, ml: !!ml, max: max || VTO_FILE_MAX, res, rej};
+      const j = {url, sig, nc: !!nc, ml: !!ml, max: max || VTO_FILE_MAX, to: to || VTO_TO_FILE, res, rej};
       if (sig) sig.addEventListener('abort', () => { const i = vto.q.indexOf(j); if (i >= 0) { vto.q.splice(i, 1); rej(vtoAbort()); } }, {once: true});
       vto.q.push(j);
       vtoPump();
     });
   }
   function vtoMay() { return vto.shown && document.visibilityState === 'visible' && document.body.classList.contains('rp-map'); }
+  // a pause of this server kept over a reload (the operator's Retry-After holds for the next page too)
+  function vtoHoldRead() {
+    if (vto.holdRead) return;
+    vto.holdRead = true;
+    try {
+      const h = JSON.parse(localStorage.getItem(VTO_HOLD) || 'null'), now = Date.now();
+      if (h && h.base === vtoSrv().base && Number.isFinite(h.until) && h.until > now && h.until - now <= 86400000) {
+        vto.hold = h.until; vto.gate = true; vto.holdN = Math.max(0, Math.min(8, Math.floor(+h.n) || 0));
+      }
+    } catch (e) {}
+  }
+  // the queue: nothing during a pause; after it ONE request (vto.gate) until one is answered without a
+  // 429 / 503; at most VTO_PAR
   function vtoPump() {
+    vtoHoldRead();
     const now = Date.now();
     if (vto.hold > now) {
       if (!vto.holdT) vto.holdT = setTimeout(() => { vto.holdT = 0; vtoPump(); mapDraw(); }, vto.hold - now + 20);
       return;
     }
-    for (let i = 0; i < vto.q.length && vto.act < VTO_PAR; ) {
+    const lim = vto.gate ? 1 : VTO_PAR;
+    for (let i = 0; i < vto.q.length && vto.act < lim; ) {
       const j = vto.q[i];
       if (j.ml && !vtoMay()) { i++; continue; }
       vto.q.splice(i, 1);
@@ -28510,35 +28714,80 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // one request: an ordinary GET - no credentials, the browser's default cache mode, no header of the
   // page's own (no preflight), the referrer as for every outside request of the page (the browser's
-  // default). 429 / 503: everything waits (vtoHoldFrom) and this one is asked again first
+  // default), no redirect followed (one = no answer: the host lock holds past it), given up after its time
+  // limit. 429 / 503: everything waits (vtoHoldFrom) and this one is asked again first
   function vtoRun(j) {
+    if (!vto.leaveOn) {   // (the page leaving - a reload, a close: its requests cut by the browser are no failure of the server)
+      vto.leaveOn = true;
+      window.addEventListener('pagehide', () => { vto.leaving = true; });
+      window.addEventListener('pageshow', () => { vto.leaving = false; });
+    }
     vto.act++; vto.n++;
-    const o = {mode: j.nc ? 'no-cors' : 'cors', credentials: 'omit'};
-    if (j.sig) o.signal = j.sig;
-    fetch(j.url, o).then(r => {
-      if (r.status === 429 || r.status === 503) { vtoHoldFrom(r); vtoDrop(r); return null; }
-      if (r.type !== 'opaque') vto.holdN = 0;
+    const ac = new AbortController();
+    let late = false;
+    const tm = setTimeout(() => { late = true; ac.abort(); }, j.to);
+    const fwd = () => ac.abort();
+    if (j.sig) { if (j.sig.aborted) ac.abort(); else j.sig.addEventListener('abort', fwd, {once: true}); }
+    const done = () => { clearTimeout(tm); if (j.sig) j.sig.removeEventListener('abort', fwd); vto.act--; };
+    fetch(j.url, {mode: 'cors', credentials: 'omit', redirect: 'manual', signal: ac.signal}).then(r => {
+      if (r.type === 'opaqueredirect' || r.status >= 300 && r.status < 400) { vtoDrop(r); throw Object.assign(new Error('redirect'), {noans: true}); }
+      if (r.status === 429 || r.status === 503) {
+        vtoHoldFrom(r); vtoDrop(r);
+        return j.nc ? {r, b: null} : null;   // (the check: answered)
+      }
+      vtoAnswered();
       if (!r.ok || j.nc) { vtoDrop(r); return {r, b: null}; }
       return vtoTake(r, j.max).then(b => ({r, b}));
     }).then(x => {
-      vto.act--;
+      done();
       if (x) j.res(x);
       else if (j.sig && j.sig.aborted) j.rej(vtoAbort());
       else vto.q.unshift(j);
       vtoPump();
-    }, e => { vto.act--; j.rej(e); vtoPump(); });
+    }, e => {
+      done();
+      if (late) e = Object.assign(new Error('time-out'), {noans: true, late: true});
+      else if (j.sig && j.sig.aborted) e = vtoAbort();   // (not wanted any more: no failure)
+      if (!(e && e.name === 'AbortError') && !(e && e.big) && !vto.leaving) vtoNoAnswer(j, e);
+      j.rej(e);
+      vtoPump();
+    });
   }
-  // the pause: Retry-After (seconds or a date), else 30 s doubling to 10 min while the answers repeat
+  // a readable answer (not 429 / 503): the pauses' doubling and the one-at-a-time end
+  function vtoAnswered() {
+    vto.holdN = 0; vto.nf = 0;
+    if (vto.gate) { vto.gate = false; setTimeout(vtoPump, 0); }
+  }
+  // no readable answer (cut, time-out, redirect, an error answer without CORS) for the style, a tile or the
+  // check: VTO_NF in a row - a pause as after a 429 without Retry-After; a time-out of one: the server does
+  // not answer. (A font or sprite file: re-asked on its own - no pause, no latch for it alone)
+  function vtoNoAnswer(j, e) {
+    if (j.to === VTO_TO_FILE) return;
+    if (e && e.late) { vto.toAt = Date.now(); setTimeout(mapDraw, 0); }
+    if (++vto.nf >= VTO_NF) { vto.nf = 0; vtoHoldFrom(null); }
+  }
+  // the pause: Retry-After (seconds or a date), else 30 s doubling to 10 min over pauses that follow each
+  // other - one step per pause, however many answers come in it; kept over a reload
   function vtoHoldFrom(r) {
-    const ra = (r.headers.get('Retry-After') || '').trim();
+    const now = Date.now(), ra = r ? (r.headers.get('Retry-After') || '').trim() : '';
     let ms = NaN;
     if (/^\d{1,9}$/.test(ra)) ms = +ra * 1000;
-    else if (ra) { const t = Date.parse(ra); if (Number.isFinite(t)) ms = t - Date.now(); }
-    if (!Number.isFinite(ms)) { ms = Math.min(600000, 30000 * Math.pow(2, vto.holdN)); vto.holdN++; }
-    ms = Math.max(1000, Math.min(ms, 86400000));
-    vto.hold = Math.max(vto.hold, Date.now() + ms);
+    else if (ra) { const t = Date.parse(ra); if (Number.isFinite(t)) ms = t - now; }
+    if (!(ms > 0)) ms = NaN;   // (0, or a date already gone: as none - never asked again at once)
+    if (!Number.isFinite(ms)) {
+      if (vto.hold > now) ms = 0;   // (in a pause already: no step)
+      else { ms = Math.min(600000, 30000 * Math.pow(2, vto.holdN)); vto.holdN++; }
+    }
+    if (ms > 0) ms = Math.max(1000, Math.min(ms, 86400000));   // (0: in a pause already - it holds)
+    vto.hold = Math.max(vto.hold, now + ms);
+    vto.gate = true;
     vto.held++;
+    try { localStorage.setItem(VTO_HOLD, JSON.stringify({base: vtoSrv().base, until: vto.hold, n: vto.holdN})); } catch (e) {}
+    setTimeout(mapDraw, 0);
   }
+  // the server does not answer now: a pause of more than VTO_DOWN_HOLD to run, or a style or tile request
+  // that ran into its time limit with no answer since
+  function vtoDownNow() { return vto.hold - Date.now() > VTO_DOWN_HOLD || vto.toAt > vto.okAt; }
   function vtoTs(u) {
     let t = vto.ts.get(u);
     if (!t) {
@@ -28575,12 +28824,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const t = vtoTs(url);
     t.st = 'loading';
     setTimeout(mapLaySync, 0);
-    vtoQ(url, null, false, false, VTO_STYLE_MAX).then(x => {
+    vtoQ(url, null, false, false, VTO_STYLE_MAX, VTO_TO_STYLE).then(x => {
       if (!x.r.ok) throw Object.assign(new Error('HTTP ' + x.r.status), {http: x.r.status});
       return x.b;
     }).then(b => {
       if (vto.st[th] !== st) return;
-      mapTileOk = Date.now(); t.st = 'ok';
+      vto.okAt = Date.now(); t.st = 'ok';
       let txt = '';
       try { txt = new TextDecoder('utf-8', {fatal: true}).decode(b); } catch (e) { vtoBad(th, 'style', 'not text'); return; }
       const v = vtoVet(txt, url, srv.origin);
@@ -28591,8 +28840,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (vto.st[th] !== st) return;
       if (e && e.big) { t.st = 'ok'; vtoBad(th, 'style', 'over ' + VTO_STYLE_MAX + ' bytes'); return; }
       // (an answer that is not the style - 404, 403: the address is wrong; no answer, 5xx: not answering)
-      if (e && e.http && e.http < 500 && e.http !== 408) { t.st = 'ok'; vtoBad(th, 'style', 'HTTP ' + e.http); return; }
-      t.st = 'err'; mapTileErrAt = Date.now();
+      if (e && e.http && e.http < 500 && e.http !== 408) { vto.okAt = Date.now(); t.st = 'ok'; vtoBad(th, 'style', 'HTTP ' + e.http); return; }
+      t.st = 'err'; vto.errAt = Date.now();   // (no answer, a redirect, its time limit, 5xx: the server does not answer)
       st.s = 'down'; st.n = n + 1; st.at = Date.now() + Math.min(300000, 5000 * Math.pow(2, n));
       vtoSyncSoon();
     });
@@ -28618,7 +28867,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (typeof u !== 'string' || !u || u.length > 2000) return '';
       let p = null;
       try { p = new URL(u, url); } catch (e) { return ''; }
-      if (p.origin !== origin || p.username || p.password || p.hash) return '';
+      if (p.protocol !== 'https:' && p.protocol !== 'http:' || p.origin !== origin || p.username || p.password || p.hash) return '';
       const h = p.href.replace(/%7B/gi, '{').replace(/%7D/gi, '}'), has = h.match(/\{[^{}]*\}/g) || [];
       return has.slice().sort().join() === toks.slice().sort().join() ? h : '';
     };
@@ -28647,11 +28896,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         tab.sprite.push({id: typeof e.id === 'string' ? e.id.slice(0, 64) : 'default', url: a});
       }
     }
+    // (the glyphs' path up to {fontstack}: a font file asked stays under it - vtoReq)
+    if (tab.glyphs) { try { tab.gp = new URL(tab.glyphs.slice(0, tab.glyphs.indexOf('{fontstack}'))).pathname; } catch (e) { return 'host lock: glyphs'; } }
+    const sl = ids.map(() => new Set());   // (each source's layers the style draws from: the "nothing drawn" check)
     for (const L of ls) {
       if (!L || typeof L !== 'object' || typeof L.id !== 'string' || !VTO_LAYER_TYPES.includes(L.type)) return 'layer type';
       if (L.type !== 'background' && !ids.includes(L.source)) return 'layer source';
+      if (L.type !== 'background' && typeof L['source-layer'] === 'string') sl[ids.indexOf(L.source)].add(L['source-layer']);
     }
-    return {json: j, tab, mz, attr: vtoAttrOf(at)};
+    return {json: j, tab, mz, sl, attr: vtoAttrOf(at)};
   }
   // the style for MapLibre: every address kvto://h/<gen>/... (vtoReq), no globe, sky, terrain or transitions
   function vtoStyleFor(rec, gen) {
@@ -28662,7 +28915,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const a = rec.tab.sprite.map((e, i) => ({id: e.id, url: p + 's' + i + '/sprite'}));
       s.sprite = rec.tab.one ? a[0].url : a;
     }
-    delete s.sky; delete s.terrain;
+    delete s.sky; delete s.terrain; delete s.imports;
     s.projection = {type: 'mercator'};
     s.transition = {duration: 0, delay: 0};
     return s;
@@ -28681,9 +28934,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       url = tpl.replace('{z}', c[1]).replace('{x}', c[2]).replace('{y}', c[3]);
       tile = {i, z: +c[1], x: +c[2], y: +c[3]};
     } else if (k === 'g') {
-      const c = /^([^\/?#\\]{1,300})\/(\d{1,6}-\d{1,6})$/.exec(rest);
+      // (a font name and range that stay a file name: no %, /, \ or "..", the address under the glyphs' path)
+      const c = /^([^\/?#\\%\x00-\x1f]{1,300})\/(\d{1,6}-\d{1,6})$/.exec(rest);
       if (!c || !tab.glyphs || c[1].includes('..')) return Promise.reject(new Error(VTO_NONE));
       url = tab.glyphs.replace('{fontstack}', c[1]).replace('{range}', c[2]);
+      try { if (!tab.gp || !new URL(url).pathname.startsWith(tab.gp)) return Promise.reject(new Error(VTO_NONE)); } catch (x) { return Promise.reject(new Error(VTO_NONE)); }
     } else {
       const c = /^sprite(@2x)?\.(json|png)$/.exec(rest), e = tab.sprite && tab.sprite[i];
       if (!c || !e) return Promise.reject(new Error(VTO_NONE));
@@ -28692,56 +28947,154 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     if (!vtoOwn(url)) return Promise.reject(new Error(VTO_NONE));   // (the host lock, at the request)
     const sig = ac && ac.signal, gen = vto.gen, T = tile ? vtoTs(url) : null;
+    const rk = tile ? tile.i + '|' + tile.z + '/' + tile.x + '/' + tile.y : '';
     if (T) T.st = 'loading';
     vto.inflight++;
     let live = true;
     const end = () => { if (live) { live = false; vto.inflight = Math.max(0, vto.inflight - 1); } };
-    // a glyph or sprite file that failed (no answer, 5xx): asked again after 2 s doubling to 60 s while
-    // the map is shown (MapLibre does not ask again) - not counted as loading meanwhile
-    const again = n => new Promise((res, rej) => {
-      end();
-      vto.parked++;
-      const go = () => {
-        if (sig && sig.aborted || gen !== vto.gen) { vto.parked--; rej(vtoAbort()); return; }
-        if (!vtoMay()) { setTimeout(go, 2000); return; }
-        vto.parked--; live = true; vto.inflight++;
-        res(ask(n));
-      };
-      setTimeout(go, Math.min(60000, 2000 * Math.pow(2, n)));
-    });
-    const ask = n => vtoQ(url, sig, false, true, tile ? VEC_TILE_MAX : VTO_FILE_MAX).then(x => {
+    return vtoQ(url, sig, false, true, tile ? VEC_TILE_MAX : VTO_FILE_MAX, tile ? VTO_TO_TILE : VTO_TO_FILE).then(x => {
       const st = x.r.status;
       if (st === 204 || st === 404 && tile) return new ArrayBuffer(0);   // (no data there: an empty tile)
       if (!x.r.ok) throw Object.assign(new Error('HTTP ' + st), {http: st});
       return x.b;
     }).then(b => tile ? vecUnzip(b) : b).then(b => {
-      if (png && b.byteLength >= 24) {   // (an image's size, before it is decoded: a small file can be a huge picture)
+      if (png) {   // (a PNG - its signature and header - of a size, before it is decoded: a small file can be a huge picture)
+        const u = new Uint8Array(b);
+        if (u.length < 24 || u[0] !== 0x89 || u[1] !== 0x50 || u[2] !== 0x4e || u[3] !== 0x47 || u[4] !== 0x0d || u[5] !== 0x0a || u[6] !== 0x1a || u[7] !== 0x0a ||
+            String.fromCharCode(u[12], u[13], u[14], u[15]) !== 'IHDR') throw Object.assign(new Error('not a PNG'), {big: true});
         const d = new DataView(b), w = d.getUint32(16), h = d.getUint32(20);
         if (w > VTO_IMG_MAX || h > VTO_IMG_MAX) throw Object.assign(new Error('image too large'), {big: true});
       }
       return b;
-    }).catch(e => {
-      if (e && e.name === 'AbortError' || String(e && e.message) === VTO_NONE) throw e;
-      if (e && e.big) { vto.big++; throw e; }
-      const soft = !(e && e.http) || e.http >= 500 || e.http === 408;
-      if (T) { T.st = 'err'; mapTileErrAt = Date.now(); vtoRetryLater(tile); }
-      else if (soft) return again(n + 1);
-      throw e;
-    });
-    return ask(0).then(b => {
+    }).then(b => {
       end();
       if (gen !== vto.gen) throw new Error(VTO_NONE);
-      if (T) { T.st = 'ok'; mapTileOk = Date.now(); vto.bytes += b.byteLength; vto.retry.delete(tile.i + '|' + tile.z + '/' + tile.x + '/' + tile.y); }
+      if (T) { vto.okAt = Date.now(); T.st = 'ok'; vto.bytes += b.byteLength; vto.retry.delete(rk); vtoMvtNames(tile.i, b); }   // (the source's health: its tiles and style only)
       if (params.type === 'json') return {data: JSON.parse(new TextDecoder().decode(b))};
       return {data: b};
-    }, e => { end(); throw e; });
+    }, e => {
+      end();
+      if (e && e.name === 'AbortError') { if (rk) vto.retry.delete(rk); throw e; }   // (not wanted any more)
+      if (String(e && e.message) === VTO_NONE) throw e;
+      if (e && e.big) { vto.big++; throw e; }
+      const soft = !(e && e.http) || e.http >= 500 || e.http === 408;
+      // a tile: the server does not answer it (the latch counts it), asked again by refreshTiles; a font or
+      // sprite file: handed to MapLibre as failed (the tiles are drawn without it), asked again in the
+      // background and the map refreshed when it comes (vtoFixLater) - no latch for this alone
+      if (T) { T.st = 'err'; vto.errAt = Date.now(); vtoRetryLater(tile); }
+      else if (soft) vtoFixLater(k, url);
+      throw e;
+    });
+  }
+  // the names of a tile's layers with a feature (Mapbox Vector Tile: field 3 a layer, in it 1 the name and
+  // 2 a feature) -> vto.lyr[source index] (the "nothing drawn" check, vtoJudge)
+  function vtoMvtNames(si, buf) {
+    const set = vto.lyr[si] || (vto.lyr[si] = new Set());
+    if (set.size >= 64 || !buf || !buf.byteLength) return;
+    const u = new Uint8Array(buf);
+    let p = 0;
+    const vi = () => { let r = 0, f = 1, b; do { if (p >= u.length) throw 0; b = u[p++]; r += (b & 0x7f) * f; f *= 128; } while (b & 0x80 && f < 2 ** 63); return r; };
+    // (a length read first, then added: in "p += vi()" p would be read before vi() moves it)
+    const skip = w => { if (w === 0) vi(); else if (w === 1) p += 8; else if (w === 5) p += 4; else if (w === 2) { const n = vi(); p += n; } else throw 0; };
+    try {
+      while (p < u.length) {
+        const key = vi(), f = Math.floor(key / 8), w = key & 7;
+        if (f !== 3 || w !== 2) { skip(w); continue; }
+        const len = vi(), e = p + len;
+        if (e > u.length) return;
+        let name = '', feats = 0;
+        while (p < e) {
+          const k2 = vi(), f2 = Math.floor(k2 / 8), w2 = k2 & 7;
+          if (w2 === 2 && f2 === 1) { const n = vi(); name = new TextDecoder().decode(u.subarray(p, Math.min(e, p + Math.min(n, 64)))); p += n; }
+          else if (w2 === 2 && f2 === 2) { feats++; const n = vi(); p += n; }
+          else skip(w2);
+        }
+        p = e;
+        if (name && feats && set.size < 64) set.add(name);
+      }
+    } catch (x) {}
+  }
+  // a style whose layers draw from none of the source layers the loaded tiles hold features in: it can't be
+  // used. Judged from the tiles, not the view (an empty corner zoomed in is no verdict): only once the
+  // tiles hold features in VTO_JUDGE_N layers; a match: judged good for this style
+  function vtoJudge() {
+    const rec = vto.rec;
+    if (!rec || !rec.sl || vto.judged === vto.gen) return;
+    let seen = 0, hit = false;
+    rec.tab.ids.forEach((id, i) => {
+      const got = vto.lyr[i];
+      if (!got || !got.size) return;
+      seen += got.size;
+      for (const n of rec.sl[i]) if (got.has(n)) { hit = true; break; }
+    });
+    if (hit) { vto.judged = vto.gen; return; }
+    if (seen >= VTO_JUDGE_N) { vto.judged = vto.gen; vtoBad(vto.theme, 'style', 'nothing drawn'); }
+  }
+  // a font or sprite file that failed: asked again after 2 s doubling to 60 s while the map is shown; when it
+  // comes the map asks for it again (setGlyphs / setSprite: the tiles' labels or icons laid out again)
+  function vtoFixLater(k, url) {
+    const f = vto.fix.get(url) || {k, n: 0, at: 0, busy: false, gen: vto.gen};
+    f.n++; f.gen = vto.gen;
+    f.at = Date.now() + Math.min(60000, 2000 * Math.pow(2, f.n - 1));
+    vto.fix.set(url, f);
+    if (vto.fix.size > 64) vto.fix.delete(vto.fix.keys().next().value);
+    vtoFixArm();
+  }
+  function vtoFixArm() {
+    clearTimeout(vto.fixT);
+    vto.fixT = 0;
+    let at = Infinity;
+    for (const f of vto.fix.values()) if (!f.busy) at = Math.min(at, f.at);
+    if (!Number.isFinite(at)) return;
+    vto.fixT = setTimeout(vtoFixRun, Math.max(50, at - Date.now()));
+  }
+  function vtoFixRun() {
+    vto.fixT = 0;
+    if (!vto.map || !vtoMay()) { vto.fixT = setTimeout(vtoFixRun, 2000); return; }
+    const now = Date.now();
+    for (const [url, f] of vto.fix) {
+      if (f.busy || f.at > now) continue;
+      if (f.gen !== vto.gen) { vto.fix.delete(url); continue; }
+      f.busy = true;
+      vtoQ(url, null, false, true, VTO_FILE_MAX, VTO_TO_FILE).then(x => {
+        f.busy = false;
+        if (x.r.ok) { vto.fix.delete(url); vtoFixed(f.k, f.gen); }
+        else if (x.r.status >= 500 || x.r.status === 408) vtoFixLater(f.k, url);
+        else vto.fix.delete(url);
+      }, () => { f.busy = false; vtoFixLater(f.k, url); });
+    }
+    vtoFixArm();
+  }
+  function vtoFixed(k, gen) {
+    if (vto.fixDoneT[k]) return;
+    vto.fixDoneT[k] = setTimeout(() => {
+      vto.fixDoneT[k] = 0;
+      const m = vto.map, rec = vto.rec;
+      if (!m || !rec || gen !== vto.gen || !vto.ready) return;
+      const p = 'kvto://h/' + vto.gen + '/';
+      try {
+        if (k === 'g') m.setGlyphs(p + 'g/{fontstack}/{range}');
+        else {
+          for (const id of vto.ph) { try { if (m.hasImage(id)) m.removeImage(id); } catch (x) {} }   // (the stand-ins for missing icons)
+          vto.ph.clear();
+          const a = rec.tab.sprite.map((e, i) => ({id: e.id, url: p + 's' + i + '/sprite'}));
+          m.setSprite(rec.tab.one ? a[0].url : a);
+        }
+        // (setGlyphs / setSprite alone do not lay the tiles out again - their labels stay as MapLibre drew
+        // them without the file: the tiles reloaded, the browser's cache answering)
+        for (const id of rec.tab.ids) { try { m.refreshTiles(id); } catch (x) {} }
+      } catch (e) {}
+      mapDraw();
+    }, 300);
   }
   // a tile that failed: asked again after 2 s doubling to 60 s - one timer for all; due while the map is
-  // not shown: when it is shown again (vtoFrame)
+  // not shown: when it is shown again (vtoFrame). Asked (refreshTiles) and not requested by MapLibre within
+  // 30 s - a tile it does not want any more: dropped
   function vtoRetryLater(t) {
-    const key = t.i + '|' + t.z + '/' + t.x + '/' + t.y, r = vto.retry.get(key) || {n: 0, at: 0};
+    const key = t.i + '|' + t.z + '/' + t.x + '/' + t.y, r = vto.retry.get(key) || {n: 0, at: 0, ref: 0};
     r.n++;
     r.at = Date.now() + Math.min(60000, 2000 * Math.pow(2, r.n - 1));
+    r.ref = 0;
     vto.retry.set(key, r);
     vtoRetryArm();
   }
@@ -28749,15 +29102,20 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     clearTimeout(vto.retryT);
     vto.retryT = 0;
     if (!vto.retry.size || !vto.map) return;
+    const now = Date.now();
     let at = Infinity;
-    for (const r of vto.retry.values()) at = Math.min(at, r.at);
+    for (const [k, r] of vto.retry) {
+      if (r.ref && now - r.ref > 30000) { vto.retry.delete(k); continue; }
+      at = Math.min(at, r.ref ? r.ref + 30050 : r.at);
+    }
+    if (!Number.isFinite(at)) return;   // (never a timer without a time)
     vto.retryT = setTimeout(() => {
       vto.retryT = 0;
       if (!vto.map || !vto.shown || !vto.tab) return;   // (re-armed when shown again)
       const now = Date.now(), due = new Map();
       for (const [k, r] of vto.retry) {
-        if (r.at > now) continue;
-        r.at = Infinity;
+        if (r.ref || r.at > now) continue;
+        r.ref = now;   // (asked: MapLibre requests it, or it is dropped)
         const [i, zxy] = k.split('|'), [z, x, y] = zxy.split('/').map(Number), id = vto.tab.ids[+i];
         if (!id) continue;
         if (!due.has(id)) due.set(id, []);
@@ -28765,11 +29123,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       }
       for (const [id, ts] of due) { try { vto.map.refreshTiles(id, ts); } catch (e) {} }
       vtoRetryArm();
-    }, Math.max(50, at - Date.now()));
+    }, Math.max(50, at - now));
   }
   // the latch's fresh start: failed tiles asked at once
   function vtoRetryNow() {
-    for (const r of vto.retry.values()) if (r.at === Infinity || r.at > Date.now()) r.at = Date.now();
+    for (const r of vto.retry.values()) { r.ref = 0; if (r.at > Date.now()) r.at = Date.now(); }
     for (const th of ['light', 'dark']) { const st = vto.st[th]; if (st && st.s === 'down') st.at = 0; }
     vtoRetryArm();
   }
@@ -28796,17 +29154,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
                   tpl.replace('{z}', vz).replace('{x}', ((x % n2) + n2) % n2).replace('{y}', y)]);
     return out.sort((a, b) => a[0] - b[0]).map(a => a[1]);
   }
-  // this frame's count for mapSrcC: the view's tiles asked so far (none yet: one still to come)
+  // this frame's count for mapSrcC: the view's tiles asked so far (none yet: one still to come); the server
+  // not answering now (vtoDownNow: a long pause, a time-out): those not loaded count as failed
   function vtoCount(sc) {
-    const us = vtoViewUrls();
+    const us = vtoViewUrls(), dn = vtoDownNow();
     let known = 0;
     for (const u of us) {
       const t = vto.ts.get(u);
       if (!t) continue;
       known++;
-      sc[t.st === 'ok' ? 's' : t.st === 'err' ? 'e' : 'w']++; sc.n++;
+      sc[t.st === 'ok' ? 's' : t.st === 'err' || dn ? 'e' : 'w']++; sc.n++;
     }
-    if (!known && us.length) { sc.w++; sc.n++; }
+    if (!known && us.length) { sc[dn ? 'e' : 'w']++; sc.n++; }
   }
   // the probe's and the way back's request: the style again, or a tile -> its state
   function vtoAsk(u) {
@@ -28820,11 +29179,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const t = vtoTs(u);
     if (t.busy) return t;
     t.st = 'loading'; t.busy = true;
-    vtoQ(u, null, false, false, VEC_TILE_MAX).then(x => {
+    vtoQ(u, null, false, false, VEC_TILE_MAX, VTO_TO_TILE).then(x => {
       const ok = x.r.ok || x.r.status === 404 || x.r.status === 204;
       t.st = ok ? 'ok' : 'err';
-      if (ok) mapTileOk = Date.now(); else mapTileErrAt = Date.now();
-    }, () => { t.st = 'err'; mapTileErrAt = Date.now(); }).then(() => { t.busy = false; mapDraw(); });
+      if (ok) vto.okAt = Date.now(); else vto.errAt = Date.now();
+    }, () => { t.st = 'err'; vto.errAt = Date.now(); }).then(() => { t.busy = false; mapDraw(); });
     return t;
   }
 
@@ -28841,6 +29200,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     vto.el.style.display = '';
     const ll = mapUnproj(mapState.mx, mapState.my);
     vto.gen++; vto.tab = rec.tab; vto.rec = rec; vto.theme = L.ovt; vto.applyAt = Date.now(); vto.bytes = 0; vto.preErr = '';
+    vto.lyr = []; vto.fix.clear(); vto.ph.clear();
     let m = null;
     try {
       m = new maplibregl.Map({container: vto.el, style: vtoStyleFor(rec, vto.gen), center: [ll[1], ll[0]], zoom: mapState.z - 1,
@@ -28864,20 +29224,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       vto.lastErr = t.slice(0, 200);
       if (vto.map === m && !vto.ready && !(e && (e.tile || e.sourceId))) vto.preErr = vto.lastErr || 'error';
     });
-    m.on('styleimagemissing', e => { try { if (e && e.id && !m.hasImage(e.id)) m.addImage(e.id, {width: 1, height: 1, data: new Uint8Array(4)}); } catch (x) {} });
+    m.on('styleimagemissing', e => { try { if (e && e.id && !m.hasImage(e.id)) { m.addImage(e.id, {width: 1, height: 1, data: new Uint8Array(4)}); if (vto.map === m && vto.ph.size < 2000) vto.ph.add(e.id); } } catch (x) {} });
     m.on('webglcontextlost', () => { if (vto.map !== m) return; vto.lost = Date.now(); mapDraw(); setTimeout(vtoLostCheck, 5000); });
     m.on('webglcontextrestored', () => { if (vto.map !== m) return; vto.lost = 0; vto.cam = ''; mapDraw(); });
     m.on('render', () => { if (vto.map === m) vto.rend++; });
     m.on('idle', () => {
       if (vto.map !== m) return;
-      if (mapAuto.vprep) mapDraw();   // (made ready under the saved map: its tiles are in - mapDrawNow switches)
-      // a style that leaves nothing drawn where its tiles have data: it can't be used
-      if (vto.ready && vto.judged !== vto.gen && vto.bytes > 0 && vto.shown && !vto.inflight) {
-        vto.judged = vto.gen;
-        let n = 1;
-        try { n = m.queryRenderedFeatures().length; } catch (x) {}
-        if (!n) vtoBad(vto.theme, 'style', 'nothing drawn');
-      }
+      if (mapAuto.vprep) mapDraw();   // (made ready under the map drawn in its place: its tiles are in - mapDrawNow switches)
+      if (vto.ready) vtoJudge();   // (a style that draws from none of the tiles' layers: it can't be used)
     });
     vtoStrike(L.ovt);
     vecRtl();
@@ -28886,7 +29240,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // another style in the same map
   function vtoApply(m, rec, th) {
     vto.gen++; vto.tab = rec.tab; vto.rec = rec; vto.theme = th; vto.ready = false; vto.applyAt = Date.now(); vto.bytes = 0; vto.preErr = '';
-    vto.retry.clear();
+    vto.retry.clear(); vto.lyr = []; vto.fix.clear(); vto.ph.clear();
     try { m.setStyle(vtoStyleFor(rec, vto.gen), {diff: false}); } catch (e) { vtoBad(th, 'style', 'refused: ' + String(e && e.message || e).slice(0, 80)); return false; }
     vtoStrike(th);
     return true;
@@ -28917,7 +29271,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (vto.map) { const m = vto.map; vto.map = null; try { m.remove(); } catch (e) {} }
     vto.ready = false; vto.lost = 0; vto.theme = ''; vto.tab = null; vto.rec = null; vto.w = vto.h = vto.dpr = 0; vto.cam = '';
     vto.gen++;   // (a late request of the map of before: refused)
-    vto.retry.clear();
+    vto.retry.clear(); vto.lyr = []; vto.fix.clear(); vto.ph.clear();
+    clearTimeout(vto.fixT); vto.fixT = 0;
     if (vto.el) vto.el.style.display = 'none';
   }
   function vtoHide() {
@@ -28952,7 +29307,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!L || !L.ovt) { vtoHide(); return false; }
     const th = L.ovt;
     // the crash guard's trip: once, before the first map of this page
-    if (!vto.chk) { vto.chk = true; if (vtoTrip(th)) return false; }
+    if (!vto.chk) {
+      const tr = vtoTrip(th);
+      if (tr === null) { if (vec.lib !== 'ok' && !vec.lib) vecLoad(); return false; }   // (another tab's strike: is its page still open?)
+      vto.chk = true;
+      if (tr) return false;
+    }
     const was = vto.shown;
     vto.shown = true;
     if (vec.lib !== 'ok') { if (!vec.lib) vecLoad(); return false; }
@@ -28997,35 +29357,43 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       document.addEventListener('freeze', vtoHiddenDrawn);
     }
     vtoRelease();
-    const r = vecStrikeRec(VTO_STRIKES);
-    if (!r) return;
-    const sid = 'online:' + th, same = r.sid === sid && r.n > 0;
-    try { localStorage.setItem(VTO_STRIKES, JSON.stringify({sid, n: (same ? r.n : 0) + 1, t: Date.now()})); } catch (e) { return; }
+    if (!guardStrike(VTO_STRIKES, 'online:' + th, null)) return;
     vto.strike = true;
     vto.rend = 0;
     if (!vto.pollT) vto.pollT = setInterval(vtoGuardPoll, VEC_GUARD_POLL);
   }
-  function vtoRelease() {
+  function vtoRelease(all) {
     clearTimeout(vto.okT);
     vto.okT = 0;
     if (!vto.strike) return;
     vto.strike = false;
-    try { localStorage.removeItem(VTO_STRIKES); } catch (e) {}
+    guardDrop(VTO_STRIKES, all === true);
   }
   // survived: drawn (rendered, nothing being asked of the server) and VEC_GUARD_OK later still up
   function vtoSettled() { return !!vto.map && vto.ready && vto.rend > 0 && vto.inflight === 0; }
   function vtoGuardPoll() {
     if (!vto.strike) { clearInterval(vto.pollT); vto.pollT = 0; return; }
+    guardBeat(VTO_STRIKES);
     if (vto.okT || !vto.shown || document.visibilityState !== 'visible' || !vtoSettled()) return;
-    vto.okT = setTimeout(vtoRelease, VEC_GUARD_OK);
+    vto.okT = setTimeout(vtoSurvived, VEC_GUARD_OK);
   }
-  function vtoHiddenDrawn() { if (vto.strike && vtoSettled()) vtoRelease(); }
+  // survived: the strike goes, and a layer the guard took out is used again
+  function vtoSurvived() {
+    if (vto.out && vto.out[vto.theme]) { delete vto.out[vto.theme]; vtoOutSave(); vto.tryTh = ''; setTimeout(mapLaySync, 0); }
+    vtoRelease(true);
+  }
+  function vtoHiddenDrawn() { if (vto.strike && vtoSettled()) vtoSurvived(); }
   // at the first frame of this page that would draw style th: two starts that did not survive -> it
   // can't be used this time (vtoBad 'crash': Street in its place, the row says so; picked: tried again)
   function vtoTrip(th) {
     const r = vecStrikeRec(VTO_STRIKES);
     if (!r || r.sid !== 'online:' + th || r.n < VEC_GUARD_STRIKES) return false;
+    const dead = guardDead(r);
+    if (dead === null) return null;   // (asked again at the next frame)
+    if (dead < VEC_GUARD_STRIKES) return false;
     try { localStorage.removeItem(VTO_STRIKES); } catch (e) {}
+    vtoOutInit();
+    vto.out[th] = 1; vtoOutSave();   // (out in this browser until picked and survived)
     vtoBad(th, 'crash');
     return true;
   }
@@ -29933,7 +30301,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     w = vt ? offVecAddrWhy(vt, true) : '';
     if (!w && /[?#]/.test(vt)) w = 'must not contain ? or #';
     if (!w && vt && new URL(vt).origin === location.origin) w = 'must not be this receiver';
-    return w ? 'The vector map server ' + w + '.' : '';
+    return w ? 'The Vector layers server ' + w + '.' : '';
   }
   function offVecDlgSave() {
     const a = $id('set-ov-cat'), b = $id('set-ov-geo'), v = $id('set-ov-vt');

@@ -235,17 +235,23 @@ with every provider (Custom too); Street stays the default.
   b30f37d7 reading a stored `vt:*` key: `mapLayerKey()` =
   `mapHas(ls, k) ? k : Object.keys(ls)[0]`, the provider's first layer
   (Street) - tested (`oldkey` below).
-- **Server** (Setup Settings → Map → "Vector map server", stored as `vt`
+- **Server** (Setup Settings → Map → "Vector layers server" - "Vector map
+  server" until fix round 9 -, stored as `vt`
   in `kraken_offmap_src` beside "Vector map source" and "Place search",
   same checks; empty = `https://tiles.versatiles.org`; this receiver's own
   origin refused). Styles `/assets/styles/colorful/style.json` and
   `colorful-dark/style.json`, the server's own: style, fonts, sprite and
   tiles always match.
 - **Host lock**: every address the style names - its sources' `tiles`,
-  `glyphs`, `sprite` (resolved against the style's address) - must be on
-  the server's origin, without user name or fragment, else the style is
-  refused; `vtoReq` checks each request again (`vtoOwn`) before it goes
-  out. The style is rewritten to `kvto://h/<gen>/t<i>/{z}/{x}/{y}`,
+  `glyphs`, `sprite` (resolved against the style's address) - must be
+  http(s) on the server's origin, without user name or fragment, else the
+  style is refused (a `blob:` address carries the server's origin inside:
+  refused by its scheme); `vtoReq` checks each request again (`vtoOwn`)
+  before it goes out. No request of this layer follows a redirect (style,
+  tiles, fonts, sprite, the latch's check and probe: `redirect: 'manual'`);
+  a redirect answer = the server does not answer. A font name or range
+  that could leave the glyphs path (`%`, `/`, `\`, `..`) is refused, and
+  the built address must stay under the glyph template's path (`tab.gp`). The style is rewritten to `kvto://h/<gen>/t<i>/{z}/{x}/{y}`,
   `.../g/{fontstack}/{range}`, `.../s<i>/sprite` (`vtoStyleFor`), so every
   request goes through the page's loader (`vtoReq`, MapLibre's
   `addProtocol`); sky and terrain dropped, mercator.
@@ -253,8 +259,11 @@ with every provider (Custom too); Street stays the default.
   known types, 8 sources, each `type: vector` with inline `tiles` (a
   TileJSON `url` refused), scheme xyz, one template with {z}{x}{y}; tiles
   the saved map's inflated limit (`VEC_TILE_MAX`); sprite and glyph files
-  4 MiB, a sprite picture at most 4096 px a side (PNG header read before
-  decoding). Bodies are read in a stream and stopped at the limit.
+  4 MiB, a sprite picture a PNG (signature and IHDR, else refused) of at
+  most 4096 px a side (header read before decoding). Bodies are read in a
+  stream and stopped at the limit. Time limits (fix round 9): style 15 s
+  (`VTO_TO_STYLE`), tiles 20 s (`VTO_TO_TILE`), fonts and sprite 8 s
+  (`VTO_TO_FILE`), the check 10 s.
 - **Requests** (`vtoQ` / `vtoPump` / `vtoRun`): plain GETs, `mode: cors`,
   `credentials: omit`, the default cache mode, no header of the page's
   own; the referrer as for the page's other outside requests (terrain,
@@ -262,24 +271,61 @@ with every provider (Custom too); Street stays the default.
   map requests only while the map is shown (pane on screen, tab visible,
   this layer drawn or being made ready); MapLibre's `prefetchZoomDelta` 0.
   A 429 or 503 stops all of them until its Retry-After (seconds or a
-  date; none: 30 s, doubling to 10 min; reset by an answer); the request
-  waits at the head of the queue. A failed tile is asked again after 2 s,
-  doubling to 60 s (`vtoRetryLater`, `refreshTiles`); a font or sprite
-  file inside its handler. The style: 4xx (not 408) = can't be used;
-  no answer / 5xx = the server does not answer (below).
+  date; none, 0 or a date already gone: 30 s, doubling to 10 min over
+  pauses that follow each other
+  - ONE step per pause however many 429 / 503 come in it; reset by a
+  readable answer); kept over a reload (`kraken_vto_hold`, per server).
+  After any pause ONE request goes first (`vto.gate`); the rest when it is
+  answered without 429 / 503. `VTO_NF` = 4 style / tile / check requests
+  in a row with no readable answer (cut, time-out, redirect, an error
+  answer without CORS) start a pause as a 429 without Retry-After does;
+  requests the browser cuts because the page is leaving (a reload, a
+  close: after `pagehide`) do not count - else a few reloads in a row
+  started a pause, kept over the reload.
+  A failed tile is asked again after 2 s, doubling to 60 s
+  (`vtoRetryLater`, `refreshTiles`; one timer, only with a finite time; an
+  entry asked and not requested by MapLibre within 30 s, or aborted, is
+  dropped). The style: 4xx (not 408) = can't be used; no answer / 5xx =
+  the server does not answer (below).
+- **Fonts or sprite failing** (5xx, cut, 8 s): handed to MapLibre as
+  failed, so the tiles draw without those labels / icons; asked again in
+  the background after 2 s doubling to 60 s while the map is shown
+  (`vtoFixLater`), and when one comes the map asks again (`setGlyphs` /
+  `setSprite`, the 1 × 1 stand-ins of missing icons removed first, then
+  `refreshTiles` for each source: `setGlyphs` alone does not lay the tiles
+  out again). While a font range fails MapLibre draws those labels itself
+  with a local font ("Rendering codepoint ... locally"), so labels never
+  vanish - they come back in the style's font. No pause and no latch for
+  these alone.
 - **Credit** (`vtoAttr`): the style's sources' `attribution` reduced to
   text and escaped http(s) links (an inert document's DOMParser; parts
   split at · and |, repeats dropped), then "VersaTiles" linked (another
-  server: its host). The landcover source brings "ESA WorldCover 2021
+  server: its host). Limited before any HTML is built, never cut after:
+  a part's text 120 characters (`VTO_ATTR_TXT`), a link's address 300
+  (`VTO_ATTR_URL`; longer: the text without the link), 8 parts, 400
+  characters in all; the input 16 KiB per source. The landcover source brings "ESA WorldCover 2021
   (CC BY 4.0)".
 - **The server does not answer** = `offline-maps.md` 9.7 / section 6 rule
-  (c), keyed `vt|<server>|<key>` (`mapSrcKey`): the saved map holding the
-  view, else the grid; latch, check, probe and the quiet way back as for a
-  provider (`vtoViewUrls`, `vtoAsk`).
+  (c), keyed `vt|<server>|<key>` (`mapSrcKey`), on the layer's own health
+  (`vto.okAt` / `vto.errAt`, not the raster tiles'): also while a pause
+  has more than 15 s to run (`VTO_DOWN_HOLD`) or a style / tile request
+  ran into its time limit with no answer since (`vtoDownNow`). Then a
+  saved map holding part of the view, else the provider's Street (Vector
+  dark: its Dark where it has one) from its own source under its own
+  rules (`mapAuto.fk`), never the grid; the row says "no answer" (title
+  "The server doesn't answer; <layer drawn> is shown."), the badge tip
+  "<server> doesn't answer; ...". The chosen layer stays; the probe goes
+  on (held by a pause like every request); the way back is quiet
+  (`mapAuto.vprep` also from Street: id `fall`).
 - **Can't be used** (not JSON, over a limit, host lock, 4xx, MapLibre
   refuses it - an error before it loads, an exception from it, or not
   loaded 15 s after while nothing was asked - nothing drawn though tiles
-  came, no WebGL, the crash guard): `vto.st[th] = {s: 'bad'}`; the row
+  came, no WebGL, the crash guard): `vto.st[th] = {s: 'bad'}`. "Nothing
+  drawn" is judged from the tiles, not the view (`vtoJudge`, fix round 9):
+  the names of the layers with a feature in each loaded tile are read
+  (`vtoMvtNames`); a match with one of the style's `source-layer`s = good;
+  `VTO_JUDGE_N` (3) layer names with data and no match = can't be used;
+  fewer = no verdict (a sparse tile: one layer of data is not refused); the row
   says "can't be used" (title: "The server's map style can't be used;
   Street is shown."), the provider's Street (Vector dark: its Dark) is
   drawn, the chosen layer stays, the badge tip starts "Vector can't be
@@ -287,7 +333,10 @@ with every provider (Custom too); Street stays the default.
   the checked row) and at the next load.
 - **Saved maps** (rule (b)): both Vector layers count as an online street
   map; Vector dark → the saved map in its dark colours. The way back is
-  quiet both ways (`mapAuto.vprep`; `offline-maps.md` section 6).
+  quiet both ways (`mapAuto.vprep`; `offline-maps.md` section 6) while the
+  saved map still holds part of the view; when it holds none (Home, a
+  search result, a long drag) the online map is shown at once, as it
+  loads.
 - **Two maps**: the online vector map has its own MapLibre map
   (`#map-vto`, the `vto` object) beside the saved one (`#map-vec`): each
   keeps its own style and tile cache, so neither waits for the other's
@@ -302,7 +351,12 @@ with every provider (Custom too); Street stays the default.
   server doesn't allow saving - use Download a map." in the panel.
 - **Crash guard** (`vtoStrike` / `vtoTrip`, `kraken_vto_strikes`, the
   saved map's rule: two loads that ended while it was drawing, tripped =
-  "failed to draw" and Street).
+  "failed to draw" and Street). A tripped layer stays out across page
+  loads (`kraken_vto_out`) until its row is picked - then one try; it is
+  in again when that try survives (`vtoSurvived`). Only strikes of pages
+  that have ended count (fix round 9, R9-14: each page's Web Lock, a
+  heartbeat without one - `offline-maps.md` section 11, *The crash
+  guard*): tabs waiting for a slow or silent server never trip it.
 - Tests (scratch `PV/r8/t/r9.py`, a local VersaTiles stand-in on real
   HTTP that logs each request's headers - the rig sends
   `tiles.versatiles.org` there - and serves the real style, fonts and
@@ -316,7 +370,11 @@ with every provider (Custom too); Street stays the default.
   probe 30 s apart, back quietly), entering / leaving Vaduz (one switch,
   no grid frame), Use saved maps, hidden pane / tab / another layer, the
   crash guard, no WebGL, the old page's fallback, the server field, zoom
-  22. Numbers: `offline-maps.md` section 11, Order 9.
+  22. Numbers: `offline-maps.md` section 11, Order 9. Fix round 9 (scratch
+  `PV/r9v/t/r9.py`; the stand-in sends `no-store` and each case has a
+  fresh browser profile - the real tiles' `max-age=21600` would answer a
+  later case from an earlier one's cache - and checks its requests
+  arrived): section 11, "Fix round 9".
 
 **🗺 Offline maps (2026-12-16):** parts of the map kept in the receiver -
 saved views of the sources that allow it and MBTiles files; the saved tiles
