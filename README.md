@@ -653,9 +653,10 @@ map - and the tools: Viewshed and Range (a panel of their own) and Replay
   dark** - OpenStreetMap as a vector map from the internet (VersaTiles'
   free tile server, tiles.versatiles.org; no key): sharp at every zoom and
   lighter on data than picture tiles. Street stays the default. If the
-  server's map can't be used, Street is shown in its place. Another server
-  of the same kind can be set in the **Map** tab of **Setup Settings**
-  ("Vector map server").
+  server doesn't answer or its map can't be used, a saved map that covers
+  the view or else Street is shown in its place; when the server answers
+  again, Vector comes back by itself. Another server of the same kind can
+  be set in the **Map** tab of **Setup Settings** ("Vector layers server").
 - **Offline maps** (Layers → Tools): keep parts of the map in the receiver,
   so it works in the field without internet - in every browser that opens
   the receiver. **Download a map** stores OpenStreetMap as a vector map

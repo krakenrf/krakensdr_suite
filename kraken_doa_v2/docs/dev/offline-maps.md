@@ -1588,7 +1588,14 @@ or CC-BY-NC design.
   - the chosen online layer's source does not answer - any layer, imagery
     and Custom too: the saved map that holds most of the view is drawn in
     place of the grid (the layer's own saved areas first, then vector sets,
-    then raster file sets). The switch does not turn this off.
+    then raster file sets). The switch does not turn this off. When this
+    happens while the online map has something drawn, that map, holes and
+    all, stays until the saved map has drawn the view (10 s at most): no
+    frame of the grid or of an empty map. The online vector map (Vector /
+    Vector dark) with no saved map holding part of the view: the provider's
+    Street (its Dark for Vector dark) is drawn instead of the grid, from its
+    own source under its own rules; the chosen layer stays Vector and the
+    way back is by itself.
     "Does not answer" belongs to the chosen source (provider, layer, key or
     Custom URL - another one picked is asked afresh) and means: no tile of
     the view drawn from it and at least one failed, nothing loaded for
@@ -1601,7 +1608,10 @@ or CC-BY-NC design.
     tile loads, the saved map stays while the view's own tiles are asked
     once: none fails - the online map is drawn; none loads - still not
     answering; some of each - the check request decides (answered: the
-    online map, and no further check for 5 min). No request to a map
+    online map, and the tiles failing then are not checked again for
+    5 min; a tile that starts failing later may be - at most one check a
+    minute per source, so an outage right after an answered check shows
+    up to a minute later). No request to a map
     source carries no-cache headers (the check and the one tile are
     ordinary requests in the default cache mode: the OSM tile policy).
   - imagery, topo and Custom layers are not replaced while their source
@@ -1614,7 +1624,9 @@ or CC-BY-NC design.
   answers; the change at the area's edge is one switch, made when the saved
   map has drawn the view (the online map stays until then). With the online
   vector map chosen the way back is the same: the saved map stays until the
-  online one has drawn the view. That map's own rules - its server, what of
+  online one has drawn the view - but only while it still holds part of
+  the view; when it holds none (Home, a search result, a long drag) the
+  online map is shown at once, as it loads. That map's own rules - its server, what of
   a style is accepted, 429 and Retry-After, no saving from its server - are
   in map.md "Online vector map". The badge says
   "Offline map" with the reason; the credit is the drawn map's; Save this
@@ -1622,7 +1634,11 @@ or CC-BY-NC design.
   the source nothing at the next page load (a per-browser mark, the list
   wait). A set the crash guard tripped on is not used this way in that
   browser until the user picks it once and it survives, or its content
-  changes; its row in Layers says so meanwhile. A map library that failed
+  changes; its row in Layers says so meanwhile. Only a load that ended
+  without notice counts for the guard: a start still pending in another
+  open tab (a slow receiver, a server that does not answer), a reload or
+  a closed tab never does. The online vector map has the same guard, and
+  its trip also lasts until its row is picked. A map library that failed
   to load is asked for again by itself. The page side: section 11.
 - Credit: `© OpenStreetMap contributors` linking to
   `https://www.openstreetmap.org/copyright`, with the data date; offline
