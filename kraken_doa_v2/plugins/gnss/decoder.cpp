@@ -383,7 +383,8 @@ private:
     }
 
     // band: auto = stay on the band the VFO is in (L1 when it is in none; on
-    // GLONASS a chosen glo_window); else that band - asked for once per setting
+    // GLONASS the window the VFO is on - glo_window is the G1 band's, the page
+    // shows it only while Band is G1); else that band - asked for once per setting
     // (flarm / cells do the same), "Tuned" only once the samples come at that RF
     void band_tune(double rf) {
         if (!std::isfinite(rf) || (tune_asked_ && !std::isfinite(tune_to_))) return;
@@ -391,9 +392,6 @@ private:
         if (band_ == "auto") {
             const std::vector<gnss::Sig> in = gnss::sigs_in_band(rf);
             if (in.empty()) want = gnss::band_by_key("L1");
-            else if (glo_window_ != "auto" && std::find(in.begin(), in.end(), gnss::Sig::GLO_G1) != in.end() &&
-                     std::fabs(rf - glo_band()->centre_hz) > 1e3)
-                want = glo_band();
         } else if (const gnss::Band* b = band_ == "G1" ? glo_band() : gnss::band_by_key(band_)) {
             if (std::fabs(rf - b->centre_hz) > 1e3) want = b;
         }
@@ -430,7 +428,13 @@ private:
     // The panel's live state of the Systems chips and the GLONASS channels (kp::Host::option_state,
     // once per outputs() pass - the SDK sends only a change): a system the band in use carries no
     // signal of is "inactive" with a note naming its bands; a system switched on shows its tracked
-    // satellites as the badge (the Satellites row's count; none at 0); glo_window is hidden off G1
+    // satellites as the badge (the Satellites row's count; none at 0). Nothing while the RF carries no
+    // supported signal and the plugin's own retune to its band is under way (picked on 1090 MHz with
+    // Band = Auto: the first second's "every system inactive" would flash before the L1 states); an RF
+    // that stays foreign (no retune pending: the one asked for is spent, refused or impossible) is
+    // reported as it is - every system inactive. The states stay at kraken_doa across a RESET: a retune
+    // shows the old band's until the new band's first pass. (glo_window has no run-time state: the
+    // page shows it exactly while Band is G1 - its `when`)
     static constexpr std::pair<const char*, gnss::Sys> SYS_OPTS[] = {
         {"gps", gnss::Sys::GPS},   {"gal", gnss::Sys::GAL}, {"bds", gnss::Sys::BDS}, {"qzss", gnss::Sys::QZSS},
         {"sbas", gnss::Sys::SBAS}, {"irn", gnss::Sys::IRN}, {"glo", gnss::Sys::GLO}};
@@ -455,6 +459,7 @@ private:
         const double rf = rx_.rf_hz();
         if (!std::isfinite(rf)) return;
         const std::array<bool, gnss::NUM_SYS> here = systems_at(rf);
+        if (std::isfinite(tune_to_) && std::none_of(here.begin(), here.end(), [](bool b) { return b; })) return;
         for (const auto& [key, sys] : SYS_OPTS) {
             const size_t s = static_cast<size_t>(sys);
             kp::OptionState st;
@@ -466,7 +471,6 @@ private:
             }
             host.option_state(key, st);
         }
-        host.option_state("glo_window", here[static_cast<size_t>(gnss::Sys::GLO)] ? kp::OptionState{} : kp::OptionState{"hidden", "", ""});
     }
 
     void run(const kp::cf* const* x0, int m, size_t n) {
@@ -3208,7 +3212,7 @@ KRAKEN_PLUGIN(GnssDecoder,
                .sample_rate = gnss::FS,
                .min_vfo_rate = 2.0e6,
                .author = "KrakenSDR",
-               // the row: Band, GLONASS channels (on G1), the Systems chips; the rest in the Settings panel (advanced)
+               // the row: Band, GLONASS channels (while Band is G1), the Systems chips; the rest in the Settings panel (advanced)
                .options = {{"band", "Band", "auto",
                             "auto=Auto (the VFO's band)|L1=L1 · 1575.42 MHz|B1I=B1I · 1561.098 MHz (BeiDou)|"
                             "G1=G1 · 1601.719 MHz (GLONASS)|L5=L5 · 1176.45 MHz (NavIC)",
@@ -3219,8 +3223,9 @@ KRAKEN_PLUGIN(GnssDecoder,
                            {"glo_window", "Channels", "auto", "auto=Auto (k -2..+1)|1=k -7..-4|2=k -3..0|3=k +1..+4|4=k +4..+7",
                             "GLONASS sends each satellite on its own frequency channel k (-7..+7); the VFO's 2.4 MHz "
                             "hold 4 of them (~2 satellites in view on average): k -2..+1 at 1601.719 MHz (Auto), "
-                            "-7..-4 at 1598.906, -3..0 at 1601.156, +1..+4 at 1603.406, +4..+7 at 1605.094 MHz. On the "
-                            "G1 band, picking a window retunes there once", false, false, "", false, "band=G1|auto"},
+                            "-7..-4 at 1598.906, -3..0 at 1601.156, +1..+4 at 1603.406, +4..+7 at 1605.094 MHz. Shown "
+                            "while Band is G1: picking a window retunes there once (with Band = Auto on a GLONASS "
+                            "frequency the window is the one the VFO is on)", false, false, "", false, "band=G1"},
                            {"gps", "GPS", "1", "0=Off|1=On", "Search for the GPS satellites (PRN 1-32)", false, false, "Systems"},
                            {"gal", "Galileo", "1", "0=Off|1=On", "Search for the Galileo satellites (E1, L1 band)", false, false, "Systems"},
                            {"bds", "BeiDou", "1", "0=Off|1=On", "Search for the BeiDou satellites (B1C on L1, B1I on its own band)", false, false, "Systems"},

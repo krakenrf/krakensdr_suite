@@ -672,9 +672,10 @@ the centre, <= 0.33 dB of each one's main lobe lost):
 | 3 | 1603.40625 MHz | k +1..+4 |
 | 4 | 1605.09375 MHz | k +4..+7 |
 
-Four windows cover every channel. On band G1 (or band auto while the VFO is
-on GLONASS) a window other than the VFO's is tuned to once, like the band
-option. Antipodal satellites share a k (never both in view from one place),
+Four windows cover every channel. On band G1 a window other than the VFO's
+is tuned to once, like the band option; band auto stays on the window the
+VFO is on (2026-12-18: the page shows `glo_window` only while Band is G1, so
+it no longer steers band auto unseen). Antipodal satellites share a k (never both in view from one place),
 so a channel is a satellite. How many are in one window (BRD400DLR, 2026-10-20,
 Auckland, healthy, above 10°): mostly 2-3, 4 for about an hour at a time a few
 times a day (k -2..+1: 13:40-15:30 UTC; k -3..0: 00:10-01:00 and 22:20-23:30;
@@ -2141,8 +2142,8 @@ either `cpu` setting.
 ## Options
 
 In the order `decoder --info` lists them (the decoder tab shows its labels).
-The decoder row holds Band, Channels (only while Band is G1 or Auto, and only
-while the G1 band is received) and the Systems chips - one pressed chip per
+The decoder row holds Band, Channels (exactly while Band is G1) and the
+Systems chips - one pressed chip per
 system searched; the rest are in the row's Settings panel, under their group
 headings (`kp::Option` group / advanced; keys and values are as they always
 were, so saved settings keep working).
@@ -2152,16 +2153,21 @@ Row:
 | key | label | default | |
 |---|---|---|---|
 | `band` | Band | auto | auto (the band the VFO is on, else L1), L1 (1575.42 MHz: GPS, Galileo, BeiDou B1C, QZSS, SBAS, NavIC L1), B1I (1561.098 MHz, BeiDou), G1 (1601.719 MHz, GLONASS - `glo_window`'s channels), L5 (1176.45 MHz, NavIC); the list shows "L1 · 1575.42 MHz" etc. - picking one retunes the receiver there once (`Host::tune`) |
-| `glo_window` | Channels | auto | which 4 FDMA channels the VFO takes on the G1 band: auto = k -2..+1 (1601.719 MHz), 1 = k -7..-4 (1598.906 MHz), 2 = k -3..0 (1601.156), 3 = k +1..+4 (1603.406), 4 = k +4..+7 (1605.094) (*GLONASS L1OF*) |
+| `glo_window` | Channels | auto | which 4 FDMA channels the VFO takes on the G1 band: auto = k -2..+1 (1601.719 MHz), 1 = k -7..-4 (1598.906 MHz), 2 = k -3..0 (1601.156), 3 = k +1..+4 (1603.406), 4 = k +4..+7 (1605.094) (*GLONASS L1OF*); shown while Band is G1 - with Band = Auto on a GLONASS frequency the window is the one the VFO is on |
 
 Group Systems (chips). At run time each chip shows that system's tracked
 satellites as a badge - the number the Satellites row gives it; none at 0 or
 while the system is off - and is dimmed ("inactive") while the band received
 carries no signal of it, its tip saying where it is ("on the G1 band", "on
 the L1 and B1I bands"; the bands each system has a supported signal on, from
-the Band option's list). Channels is hidden while the band received is not
-G1. These states are sent once per output pass (1 s), the SDK passing on
-only a change (`option_states` in decoder.cpp; `kp::Host::option_state`):
+the Band option's list). These states are sent once per output pass (1 s),
+the SDK passing on only a change (`option_states` in decoder.cpp;
+`kp::Host::option_state`), and stay through a retune: a band change shows
+the old band's chips until the new band's first pass. Nothing is sent while
+the plugin's own retune to a GNSS band is under way (picked on a VFO at
+1090 MHz with Band = Auto); a VFO the user moves off every band after that
+retune stays there (the retune is asked once per setting) and shows every
+chip inactive:
 
 | key | label | default | |
 |---|---|---|---|

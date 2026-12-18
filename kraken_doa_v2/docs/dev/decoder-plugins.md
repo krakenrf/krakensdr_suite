@@ -34,11 +34,15 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   ignored; `kp::wire::option_state_clean` is the one rule of both ends; only a
   declared non-secret key that is no `kp::wire::HOST_OPTIONS` key - the SDK checks `kp_plugin_info()`, kraken_doa the
   runner's `PluginInfo`; `WireHost` sends a state only when it differs from
-  the last one sent for the key and forgets them at a RESET;
+  the last one sent for the key and forgets them at a RESET (its first call
+  after one is sent again: with a host that keeps them a repeat, with commit
+  b3fad8f9's host, which cleared at a RESET, the refill);
   `Engine::on_option_state` -> `Report::opt_state_set` ("<plugin>.<key>",
   all empty = removed), cleared per plugin where option_choices' lists are
-  (process start / stop / crash, `rebuild_runners`) and in `reset_all` (the
-  RESET), all of them in `DigitalDecoder::set_mode`, but NOT by `clear_all`
+  (process start / stop / crash, `rebuild_runners`), all of them in
+  `DigitalDecoder::set_mode`, but NOT in `reset_all` (the RESET of a retune:
+  2026-12-18, wiping them there blanked the chips and flashed GNSS's
+  Channels list at every retune until the plugin's next pass) nor by `clear_all`
   (DIGITAL_CLEAR clears the log; the plugin wouldn't send an unchanged state
   again); the status JSON's `"opt_state":{"gnss.glo":{"state":"inactive",
   "note":".."},..}` beside `"choices"`, empty fields and all-empty entries

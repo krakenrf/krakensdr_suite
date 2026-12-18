@@ -520,8 +520,8 @@ public:
     // on): the plugins get a RESET, detection starts over
     void reset_all() {
         for (auto& r : runners_) {
-            // (the SDK forgets the states it sent at a RESET and sends them again: so does this)
-            report_.opt_state_clear(r->id);
+            // (the option states stay: the plugin replaces them - a cleared strip until its next pass
+            // flickered at every retune; they end with the process and at a mode change)
             if (r->proc && r->proc->running()) {
                 r->proc->send(W_RESET, nullptr, 0, 0);
                 r->gap_pending = 0;   // (a cold start: what was cut before it is no gap after it)

@@ -315,10 +315,13 @@ the host's own keys `verbose`, `log_raw` ... - are dropped, by the SDK and
 again by kraken_doa); an all-empty state = back to
 normal. Call it as often as you like - the SDK sends a state only when it
 differs from the last one sent for that option - but let it change at most
-about once a second per option. The host forgets every state when the
-plugin restarts and on `reset()` (a retune): set them again then (the SDK
-forgets its copy at a RESET too, so an unchanged state set after it is sent
-again). Nothing of it is saved. kraken_doa adds them to the decoder's status
+about once a second per option. A state stays until you change it -
+nothing to set again after `reset()` (a retune: the controls keep the old
+band's look until your next pass, no blank in between); the host forgets
+them when the plugin process ends or restarts and when the VFO's decoder
+mode changes. (The SDK forgets its own copy at a RESET, so your first call
+after it is sent even when unchanged - one repeat, and an older host that
+cleared at a RESET gets it back.) Nothing of it is saved. kraken_doa adds them to the decoder's status
 (`"opt_state":{"<plugin>.<key>":{"state":..,"badge":..,"note":..}}`, empty
 fields left out); the offline test prints each change with `--verbose`
 (`(option state) KEY state="..." badge="..." note="..."`, a dropped one
@@ -539,7 +542,7 @@ Older hosts refuse such a plugin ("bad sample_rate").
 | `host.keep_stream(seconds)` / `host.stream_reach_s()` | a longer stream for your packets (up to 30 s - a long signal named at its end) / how far before `host.time()` a packet may start now (1.25 s until a grant; see *A longer stream for late packets* below; wire STREAM_KEEP 50 + OPTION `stream_kept`, ignored by older hosts) |
 | `host.talker_forget(id)` | drops a talker now - its bearing, history and row in the 📡 DF list (wire TALKER_FORGET 33; ism: its unknown devices when "Unknown signals" is set to Ignore) |
 | `host.option_choices(key, choices)` | the choices of one of your options known only at run time (`{{value, label}, ...}`; dab: the ensemble's programmes): the panel shows the option as that list; `{}` = none (see Options above; wire OPTION_CHOICES 42, ignored by older hosts) |
-| `host.option_state(key, {state, badge, note})` | what one of your options' controls shows now: `"inactive"` (dimmed, + a note why) / `"hidden"` / `""`, a badge (a live count); sent on change only, at most ~1 per option per second; forgotten at a restart / `reset()` (see *Option groups* above; wire OPTION_STATE 51, ignored by older hosts) |
+| `host.option_state(key, {state, badge, note})` | what one of your options' controls shows now: `"inactive"` (dimmed, + a note why) / `"hidden"` / `""`, a badge (a live count); sent on change only, at most ~1 per option per second; kept across `reset()`, forgotten when the process ends (see *Option groups* above; wire OPTION_STATE 51, ignored by older hosts) |
 | `host.video_frame(f)` | a reconstructed picture (`kp::VideoFrame`: width, height, format, pixels, label) drawn on a canvas in the decoder's tab - analog TV, screen-leakage (TEMPEST); set `.video = true` (see below) |
 | `host.plot(p)` | a line plot (`kp::Plot`) in the decoder's tab, or several, beside the video display, and one a click on sets an option (see *Array plugins: ... plots* below) |
 | `host.trunk_system(s)` | the trunked system this VFO hears (`kp::TrunkSystem`: network key, name, site, control channel or not) - see *Trunked systems* below (wire TRUNK_SYSTEM 43) |

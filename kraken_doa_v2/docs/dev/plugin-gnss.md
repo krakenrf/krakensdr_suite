@@ -28,7 +28,8 @@ to the other files in this folder (index: `README.md` here, or the table in
 - The panel's layout (2026-12-18, Carl: the controls were "scattered amongst
   the decoder window"; the generic `kp::Option` group / advanced / when and
   `Host::option_state`, *decoder-plugins.md*): the row is `band`, `glo_window`
-  ("Channels", `when = "band=G1|auto"`) and the group "Systems" - chips GPS,
+  ("Channels", `when = "band=G1"`: drawn exactly while the user's Band is
+  G1; band auto no longer applies a chosen window - it stays on the VFO's) and the group "Systems" - chips GPS,
   Galileo, BeiDou, QZSS, SBAS, NavIC, GLONASS (`gps gal bds qzss sbas irn
   glo`); everything else is advanced, in the Settings panel: Signals (`l1c`,
   `sbas_corr`), Galileo OSNMA (`osnma`, `osnma_root` "More Merkle roots
@@ -51,9 +52,16 @@ to the other files in this folder (index: `README.md` here, or the table in
   G1 band" / "on the L1 and B1I bands" (the `bands()` whose centre carries a
   supported signal of it: `sigs_in_band` + `code_available`) while the RF
   received (`rx_.rf_hz()`) carries none; else the badge = the Satellites
-  row's own `nsys` count while the system is on and > 0; `glo_window`
-  `hidden` while the RF carries no GLONASS channel. Nothing is sent before
-  the RF is known
+  row's own `nsys` count while the system is on and > 0. Nothing is sent
+  before the RF is known, nor while the RF carries no supported signal and
+  the plugin's own retune is pending (`tune_to_` set: picked at 1090 MHz with
+  Band = Auto - the first pass's "all inactive" flashed before the L1
+  states); an RF that stays foreign (the once-per-setting retune spent -
+  the user moved the VFO off every band after it - refused 3 times, or an
+  offline run) is reported: every chip inactive. kraken_doa keeps the states
+  across a RESET (2026-12-18, the coordinator's click journey: the page
+  blanked and refilled the strip at every retune); no run-time `hidden` (a
+  control must not appear and disappear by itself)
 - Structure - a system is new files only: `signals.cpp` the signal table +
   registries (`CodeReg`, `SigTuneReg`, `NavReg`, `LnavPageReg`, `MeasCorrReg`;
   two of one signal fail the self-test), `codes_<sys>.cpp`, the message
