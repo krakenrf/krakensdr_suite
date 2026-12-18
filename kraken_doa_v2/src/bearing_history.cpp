@@ -557,7 +557,7 @@ struct Db {
         {
             const std::string f0 = text("SELECT value FROM meta WHERE key='format'");
             if (!f0.empty() && std::atoi(f0.c_str()) > 3) {
-                why = std::string(DB_FILE) + " is of format " + f0 + " (a newer kraken_doa made it): not used - move it away to record";
+                why = std::string(DB_FILE) + " is from a newer kraken_doa (format " + f0 + "): move it away to record";
                 std::cerr << "Bearing history: " << why << std::endl;
                 sqlite3_close(db);
                 db = nullptr;
@@ -7936,7 +7936,7 @@ void finish_job(Job& j, int code0, const std::string& msg0) {
         // created meanwhile (a LOG_START session of that name, a copy): not replaced
         if (std::filesystem::exists(j.path, ec) || name_in_session(j.name)) {
             code = 409;
-            msg = "'" + j.name + "' was created meanwhile - not replaced";
+            msg = "'" + j.name + "' already exists - not replaced";
         }
     }
     const bool ok = code == 200;
@@ -8051,7 +8051,7 @@ bool job_step() {
             std::vector<arch::FileInfo> miss;
             const rot::State pst = state_of(seen);
             files = rot::store_files(seen.store, &miss, &complete, nullptr, &pst);
-            if (!complete) return done(500, "read error: the archive folder could not be listed now: try again");
+            if (!complete) return done(500, "the archive folder could not be listed - try again");
             for (const auto& m : miss)
                 if (!(m.t1 * 1000 + 999 < j->sp.t0_ms || m.t0 * 1000 > j->sp.t1_ms - 1)) return done(500, "read error: " + bad_text(m));
             // (only the files the span touches are read - one outside it that fails now fails nothing; rows that
@@ -8197,12 +8197,12 @@ bool job_step() {
         j->total = n;
         if (!n) {
             if (store && trimmed_s && j->sp.t1_ms <= trimmed_s * 1000)
-                return done(410, "this span is no longer stored: the limits deleted the history before " + utc_text(trimmed_s));
+                return done(410, "no longer stored: the size limits deleted everything before " + utc_text(trimmed_s));
             return done(404, "no DoA rows in this span");
         }
         if (j->stream && j->sp.max_rows > 0 && n > STREAM_MAX_READ)
-            return done(413, std::to_string(n) + " rows in this span: more than " + std::to_string(STREAM_MAX_READ) +
-                             " are not read for a replay - choose a shorter span");
+            return done(413, std::to_string(n) + " rows: more than " + std::to_string(STREAM_MAX_READ) +
+                             " - choose a shorter span");
         // a replay that asked for at most max_rows: one row of each k (thin_rows)
         if (j->stream && j->sp.max_rows > 0 && n > j->sp.max_rows) {
             // the gap that closes a group: what a group spans when the rows come at the
@@ -8221,7 +8221,7 @@ bool job_step() {
         const auto sp = std::filesystem::space(doa_recordings_dir(), ec);
         const double need = n * (j->sp.fmt == DoaFormat::CSV ? CSV_ROW_BYTES : SQL_ROW_BYTES);
         if (!ec && need + FREE_RESERVE > static_cast<double>(sp.available))
-            return done(507, "not enough free disk space (" + std::to_string(static_cast<int64_t>(need / 1e6)) + " MB needed)");
+            return done(507, "not enough disk space: " + std::to_string(static_cast<int64_t>(need / 1e6)) + " MB needed");
         std::string err;
         if (j->stream) sweep_streams(j->tmp, false);
         // a temp file left by an export that was cut off (a crash, power loss):
@@ -8343,7 +8343,7 @@ bool job_step() {
                     for (size_t i = 0; i < planned.size(); i++)
                         if (!planned[i])
                             for (const auto& g : jj->finfo[i].segs) jj->finfo[i].skip.insert(g.seg);
-                if (!complete) *why = "the archive folder could not be listed now: try again";
+                if (!complete) *why = "the archive folder could not be listed - try again";
                 for (const auto& m : miss)
                     if (why->empty() && !(m.t1 * 1000 + 999 < jj->sp.t0_ms || m.t0 * 1000 > jj->sp.t1_ms - 1)) *why = bad_text(m);
                 return why->empty();
@@ -8922,8 +8922,8 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
     rot::Result r = waits ? rot::Result{} : rot::pass(ro, dir, p);
     if (g_need_recover) {
         std::lock_guard<std::mutex> lk(SH().mu);
-        const std::string why = waits ? "the recovery is incomplete (" + g_recover_why + "): the rotation waits"
-                                      : "the recovery is incomplete (" + g_recover_why + "): the rotation goes on without it";
+        const std::string why = waits ? "recovery incomplete (" + g_recover_why + "): the rotation waits"
+                                      : "recovery incomplete (" + g_recover_why + "): the rotation goes on without it";
         if (waits || r.err.empty()) r.err = why;
     }
     if (r.needs_recover) g_need_recover = true;
@@ -9306,7 +9306,7 @@ bool export_stream(const Span& sp, StreamDoneNote done, std::string* err, std::s
         int n = 0;
         for (const auto& q : e_jobs) n += q->stream && !(q->gone && q->gone->load());   // (a gone one ends at its next step)
         if (n >= 4) {
-            if (err) *err = "busy: other replays are being prepared";
+            if (err) *err = "busy preparing other replays - try again";
             return false;
         }
         j->id = ++g_job_seq;
@@ -9350,7 +9350,7 @@ bool session_start(DoaFormat fmt, const std::string& name, std::string* err) {
             const size_t got = std::fread(hdr, 1, sizeof(hdr), probe);
             std::fclose(probe);
             if (got == sizeof(hdr) && std::memcmp(hdr, "SQLite format 3", sizeof(hdr)) == 0) {
-                if (err) *err = "'" + base + "' is an SQLite recording - pick another name, or the SQLite format, to add to it";
+                if (err) *err = "'" + base + "' is an SQLite file - pick another name, or SQLite to add to it";
                 return false;
             }
         }
@@ -9471,7 +9471,7 @@ SessionInfo session_info() {
     i.t1_ms = x->t1;
     i.bytes = x->bytes;
     i.entries = x->entries;
-    i.err = x->dropped ? std::to_string(x->dropped) + " rows dropped: the file can't keep up (its medium is too slow)" + (x->err.empty() ? "" : "; " + x->err)
+    i.err = x->dropped ? std::to_string(x->dropped) + " rows dropped: the disk is too slow" + (x->err.empty() ? "" : "; " + x->err)
                        : x->err;
     return i;
 }
@@ -9818,7 +9818,7 @@ bool day_files_now(const std::string& day, const std::string& store, std::vector
     }
     if (!complete) {
         *code = 500;
-        *err = "the archive folder could not be listed now: try again";
+        *err = "the archive folder could not be listed - try again";
         return false;
     }
     if (out->empty() && !(missing && !missing->empty())) {
@@ -9872,7 +9872,7 @@ bool arch_snapshot(const std::string& name, SnapDone done) {
             if (g_test_avail) avail = static_cast<double>(g_test_avail());
 #endif
             if (ec || avail < static_cast<double>(sz) + static_cast<double>(rot::RESERVE) + unit)
-                return done(507, "not enough free disk space for a copy of the archive");
+                return done(507, "not enough disk space to copy the archive");
             {
                 std::lock_guard<std::mutex> lk2(c_mu);
                 c_held[tmp] = static_cast<int64_t>(sz);
@@ -10034,12 +10034,12 @@ void arch_command(const std::string& cmd) {
                 // on Windows such a part could not be removed; another program's handle can still stop it there)
                 for (const auto& f : files)
                     if (exp_using(f.name) || arch::copying(f.name))
-                        return set_last("BRG_ARCH_DELETE", false, f.name + " is being read by an export or a download - try again when it has finished (nothing deleted)");
+                        return set_last("BRG_ARCH_DELETE", false, f.name + " is in use by an export or download - nothing deleted, try again later");
                 size_t n = 0;
                 std::string fail;
                 for (const auto& f : files) {   // (the oldest part first: a failure leaves the newest ones)
                     if (!arch::rec_journal(f.name)) {
-                        fail = "cannot delete " + f.name + ": the archive folder's journal (.record_forgotten) cannot be written";
+                        fail = "cannot delete " + f.name + ": the archive folder cannot be written";
                         break;
                     }
                     if (!std::filesystem::remove(arch::dir_path() + "/" + f.name, ec)) {
@@ -10081,18 +10081,18 @@ void arch_command(const std::string& cmd) {
                 for (const auto& f : arch::list_files())
                     if (f.name == name && f.missing) missing = true;
                 if (missing && !arch::rec_journal(name))
-                    return set_last("BRG_ARCH_DELETE", false, "cannot forget " + name + ": the archive folder's journal (.record_forgotten) cannot be written");
+                    return set_last("BRG_ARCH_DELETE", false, "cannot remove " + name + ": the archive folder cannot be written");
                 if (missing && arch::rec_forget(name)) {
                     std::cout << "Bearing history: archive " << name << " (missing from the folder) forgotten (from a page)" << std::endl;
                     on_worker([] { if (g_worker) g_worker->set_lost(); });
                     publish_files();
                     g_arch_changed = true;
-                    return set_last("BRG_ARCH_DELETE", true, name + " (missing from the folder) forgotten");
+                    return set_last("BRG_ARCH_DELETE", true, name + " (missing from the folder) removed from the list");
                 }
                 return set_last("BRG_ARCH_DELETE", false, "no such archive: " + name);
             }
             if (!arch::rec_journal(name))   // (round 9: before the removal)
-                return set_last("BRG_ARCH_DELETE", false, "cannot delete " + name + ": the archive folder's journal (.record_forgotten) cannot be written");
+                return set_last("BRG_ARCH_DELETE", false, "cannot delete " + name + ": the archive folder cannot be written");
             if (!std::filesystem::remove(path, ec)) return set_last("BRG_ARCH_DELETE", false, "cannot delete " + name + ": " + ec.message());
             arch::rec_forget(name);
             std::cout << "Bearing history: archive " << name << " deleted (from a page)" << std::endl;
@@ -10715,11 +10715,11 @@ bool del_dir_read(sqlite3* ro, int64_t track, std::vector<DirFix>* v, std::strin
         // (round 6, F1) a file of the store not readable, or the folder not listed to its end: the count would be short -
         // the directory is not written (an entry whose points are all in that file would be removed, its label lost)
         if (!complete) {
-            *err = "the archive folder could not be read to its end - make it readable, then Delete";
+            *err = "the archive folder could not be read - make it readable, then Delete";
             ok = false;
         } else if (!miss.empty()) {
             *err = "the archive file " + miss.front().name + " cannot be read" + (miss.front().err.empty() ? std::string() : " (" + miss.front().err + ")") +
-                   " - make it readable (or put it back), then Delete";
+                   " - make it readable or put it back, then Delete";
             ok = false;
         }
         std::string data;
@@ -10745,7 +10745,7 @@ bool del_dir_read(sqlite3* ro, int64_t track, std::vector<DirFix>* v, std::strin
                 if (b.track != track || !seen.ok(fi, b)) continue;
                 // (round 6, F1: a block not readable - the count would be short: not written)
                 if (!af.id_block_data(b.id, &data) || !bids::dec_block(data.data(), data.size(), &pv)) {
-                    *err = "the archive file " + fi.name + " could not be read (a block of IDs) - delete it or put a good copy back, then Delete";
+                    *err = "the archive file " + fi.name + " is damaged - delete it or put a good copy back, then Delete";
                     ok = false;
                     break;
                 }
@@ -10998,28 +10998,28 @@ std::string arch_unreadable(const Seen& seen) {
     std::vector<arch::FileInfo> miss;
     bool complete = true;
     const std::vector<arch::FileInfo> files = store_files_q(seen, &miss, &complete);
-    if (!complete) return "the archive folder (" + arch::dir_path() + ") could not be read to its end - make it readable, then Delete";
+    if (!complete) return "the archive folder (" + arch::dir_path() + ") could not be read - make it readable, then Delete";
     if (!miss.empty())
         return "the archive file " + miss.front().name + " cannot be read" + (miss.front().err.empty() ? std::string() : " (" + miss.front().err + ")") +
-               " - make it readable (or put it back), then Delete";
+               " - make it readable or put it back, then Delete";
     for (const auto& fi : files) {
         if (g_stop.load()) return "";
         arch::File af;
         std::string e;
         std::vector<arch::File::Block> bl;
         if (!af.open(arch::dir_path() + "/" + fi.name, true, &e) || (fi.idblks > 0 && !af.id_blocks(-1, INT64_MIN, INT64_MAX, &bl)))
-            return "the archive file " + fi.name + " cannot be read" + (e.empty() ? std::string() : " (" + e + ")") + " - make it readable (or put it back), then Delete";
+            return "the archive file " + fi.name + " cannot be read" + (e.empty() ? std::string() : " (" + e + ")") + " - make it readable or put it back, then Delete";
     }
     return "";
 }
 std::string arch_words(const std::string& name, const std::string& e) {
-    if (e.rfind("busy", 0) == 0) return "the archive file " + name + " is being copied by a download - Delete again when it has ended";
+    if (e.rfind("busy", 0) == 0) return "the archive file " + name + " is being downloaded - Delete again when that has ended";
     if (e == "read-only" || e.find("readonly") != std::string::npos || e.find("read-only") != std::string::npos)
         return "the archive file " + name + " cannot be changed (read-only) - make it writable, then Delete";
     return "the archive file " + name + " cannot be changed (" + e + ") - make it and the archive folder writable, then Delete";
 }
 
-const char* const CLOCK_WORDS = "the clock was set back over this recording: its time also holds newer data, which a delete would take too - it is kept";
+const char* const CLOCK_WORDS = "the clock was set back during this recording: deleting it would delete newer data too - kept";
 
 // the job (on the archive thread, never while a rotation reads these rows).
 // (round 5, N1) Everything that can say no is asked before the first removal - the clock (newer data in the span),
@@ -11154,7 +11154,7 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
                                                          },
                                                          seen);
                 // (round 6, F2) not read: never a minute outside the recording made again from the store's seconds alone
-                if (!okr) return fail("an archive file holding the minute across its edge at " + utc_text(e) + " could not be read - make the archive folder's files readable, then Delete");
+                if (!okr) return fail("an archive file at " + utc_text(e) + " could not be read - make the archive folder's files readable, then Delete");
             }
             if (const std::string w = arch_unreadable(seen); !w.empty()) return fail(w);
             if (g_stop.load()) return finish(SpanEnd::stopped, "stopping", 0);
@@ -11860,7 +11860,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                         std::string tid, plugin;
                         const bool x = sj[0] == 'X';
                         if (!(x ? bids::parse_xhandle(sj, &plugin, &tid) : bids::parse_handle(sj, &tr, &tid))) return false;
-                        if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_Q", "an ID's history: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+                        if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_Q", "an ID's history: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days at a time");
                         return post_question(page, 0, Q_ID, [=] {
                             if (!g_worker) return;
                             reply(g_worker->seg_bin(req, 1, segs, ID_READ_MAX, [&](int64_t sa, int64_t sb, int n) {
@@ -11891,7 +11891,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                 if (!sj.empty() && sj[0] == 'X') {
                     std::string plugin, tid;
                     if (a.size() != 7 || !bids::parse_xhandle(sj, &plugin, &tid)) return false;
-                    if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+                    if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days at a time");
                     return post_question(page, 3, Q_ID, [=] {
                         if (g_worker)
                             reply(g_worker->seg_bin(req, 3, segs, ID_READ_MAX, [&](int64_t sa, int64_t sb, int n) { return g_worker->ids_traces_x(req, plugin, tid, sa, sb, n, frame, mx); }), true);
@@ -11913,7 +11913,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                     }
                     if (hs.size() > 64) return false;
                 }
-                if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+                if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days at a time");
                 if (ln == -3) return refuse(req, "BRG_HIST_IDT", "no such VFO: " + sj);
                 if (ln >= 0)
                     return post_question(page, 3, Q_LANE, [=] {
@@ -11946,14 +11946,14 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                     if (!digits(a[4], false)) return false;
                     const int rows = std::stoi(a[4]);
                     if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0) return false;
-                    if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_Q", "an ID's history: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+                    if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_Q", "an ID's history: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days at a time");
                     return post_question(page, 0, Q_ID, [=] { if (g_worker) reply(g_worker->x_hist(req, plugin, tid, t0, t1, rows, frame), true); });
                 }
                 if (a[4].empty() || a[4].size() > 24 || a[4].find_first_not_of("0123456789.-+eE") != std::string::npos) return false;
                 size_t bn = 0;
                 const double b = std::stod(a[4], &bn);
                 if (bn != a[4].size() || t1 < t0 || t0 < 0 || !is_finite_value(b)) return false;
-                if (t1 - t0 > ID_MOMENT_MAX_S) return refuse(req, "BRG_HIST_AT", "an ID's moment: at most " + std::to_string(ID_MOMENT_MAX_S) + " s a question");
+                if (t1 - t0 > ID_MOMENT_MAX_S) return refuse(req, "BRG_HIST_AT", "an ID's moment: at most " + std::to_string(ID_MOMENT_MAX_S) + " s at a time");
                 return post_question(page, 1, Q_ID, [=] { if (g_worker) reply(g_worker->x_at(req, plugin, tid, t0, t1, b < 0 ? -1.0 : wrap360(b), frame), false); });
             }
             const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
@@ -11964,7 +11964,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                 if (!digits(a[4], false)) return false;
                 const int rows = std::stoi(a[4]);
                 if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0) return false;
-                if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_Q", "an ID's history: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+                if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_Q", "an ID's history: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days at a time");
                 return post_question(page, 0, Q_ID, [=] { if (g_worker) reply(g_worker->id_hist(req, tr, tid, t0, t1, rows, frame), true); });
             }
             // (the bearing: a decimal number, nothing before or after it)
@@ -11972,7 +11972,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             size_t bn = 0;
             const double b = std::stod(a[4], &bn);
             if (bn != a[4].size() || t1 < t0 || t0 < 0 || !is_finite_value(b)) return false;
-            if (t1 - t0 > ID_MOMENT_MAX_S) return refuse(req, "BRG_HIST_AT", "an ID's moment: at most " + std::to_string(ID_MOMENT_MAX_S) + " s a question");
+            if (t1 - t0 > ID_MOMENT_MAX_S) return refuse(req, "BRG_HIST_AT", "an ID's moment: at most " + std::to_string(ID_MOMENT_MAX_S) + " s at a time");
             return post_question(page, 1, Q_ID, [=] { if (g_worker) reply(g_worker->id_at(req, tr, tid, t0, t1, b < 0 ? -1.0 : wrap360(b), frame), false); });
         }
         if (cmd.rfind("BRG_HIST_IDQ:", 0) == 0) {
@@ -12017,7 +12017,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                 const int64_t t0 = std::stoll(a[2]), t1 = std::stoll(a[3]);
                 const int rows = std::stoi(a[4]), frame = std::stoi(a[5]), mx = std::stoi(a[6]);
                 if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || !sane(t0, t1) || frame < 0 || frame > 4 || mx < 1 || mx > 64) return false;
-                if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+                if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days at a time");
                 return post_question(page, 3, Q_ID, [=] { if (g_worker) reply(g_worker->ids_traces_x(req, plugin, tid, t0, t1, rows, frame, mx), true); });
             }
             const int ln = lane_of(a[1]);
@@ -12040,7 +12040,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                 if (hs.size() > 64) return false;
             }
             if (rows < 1 || rows > 2000 || t1 <= t0 || t0 < 0 || !sane(t0, t1) || frame < 0 || frame > 4 || mx < 1 || mx > 64) return false;
-            if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days a question");
+            if (t1 - t0 > ID_SPAN_MAX_S) return refuse(req, "BRG_HIST_IDT", "ID traces: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days at a time");
             if (ln == -3) return refuse(req, "BRG_HIST_IDT", "no such VFO: " + a[1]);
             if (ln >= 0) return post_question(page, 3, Q_LANE, [=] { if (g_worker) reply(g_worker->lane_ids(req, ln, t0, t1, frame, true, rows, mx, "", hs), true); });
             return post_question(page, 3, track ? Q_VFOS : vfo, [=] { if (g_worker) reply(g_worker->ids_traces(req, vfo, track, t0, t1, rows, frame, mx, hs), true); });
@@ -12101,7 +12101,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
                 const uint32_t req = static_cast<uint32_t>(std::stoul(a[0]));
                 const int cols = std::stoi(a[3]);
                 if (cols != total || cols < 1 || cols > 2000) return false;
-                if (segs.back().b - segs.front().a > 400LL * 86400) return refuse(req, "BRG_HIST_LANES", "lanes: at most 400 days a question");
+                if (segs.back().b - segs.front().a > 400LL * 86400) return refuse(req, "BRG_HIST_LANES", "lanes: at most 400 days at a time");
                 return post_question(page, 7, Q_LANE, [=] { if (g_worker) g_worker->lanes_qs(req, segs, true, pkf, pkl, reply, page); });
             }
             int64_t tt[2];
@@ -12118,7 +12118,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const int cols = std::stoi(a[3]);
             const int64_t t0 = tt[0], t1 = tt[1];
             if (cols < 16 || cols > 2000 || t1 <= t0) return false;
-            if (t1 - t0 > 400LL * 86400) return refuse(req, "BRG_HIST_LANES", "lanes: at most 400 days a question");
+            if (t1 - t0 > 400LL * 86400) return refuse(req, "BRG_HIST_LANES", "lanes: at most 400 days at a time");
             return post_question(page, 7, Q_LANE, [=] { if (g_worker) g_worker->lanes_q(req, t0, t1, cols, reply, page, pkf, pkl); });
         }
         if (cmd.rfind("BRG_HIST_ATS:", 0) == 0) {
@@ -12134,7 +12134,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const int frame = a.size() > 4 ? std::stoi(a[4]) : 0;
             if (sk == 0 || t1 <= t0 || frame < 0 || frame > 4) return false;
             if (sk == 2) return refuse(req, "BRG_HIST_ATS", "no such VFO: " + a[1]);
-            if (t1 - t0 > ATS_MAX_S) return refuse(req, "BRG_HIST_ATS", "moments: at most " + std::to_string(ATS_MAX_S) + " s a question");
+            if (t1 - t0 > ATS_MAX_S) return refuse(req, "BRG_HIST_ATS", "moments: at most " + std::to_string(ATS_MAX_S) + " s at a time");
             return post_question(page, 8, slot_of(s), [=] { if (g_worker) reply(g_worker->moments(req, s, t0, t1, frame), false); });
         }
         if (cmd.rfind("BRG_HIST_IDW:", 0) == 0) {
@@ -12196,7 +12196,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const int mx = std::stoi(a[5]);
             if (sk == 0 || t1 <= t0 || gap < 1 || gap > 86400 || mx < 1 || mx > RUNS_MAX) return false;
             if (sk == 2) return refuse(req, "BRG_HIST_RUNS", "no such VFO: " + a[1]);
-            if (t1 - t0 > 400LL * 86400) return refuse(req, "BRG_HIST_RUNS", "runs: at most 400 days a question");
+            if (t1 - t0 > 400LL * 86400) return refuse(req, "BRG_HIST_RUNS", "runs: at most 400 days at a time");
             return post_question(page, 10, slot_of(s), [=] { if (g_worker) reply(g_worker->runs_q(req, s, t0, t1, gap, mx), false); });
         }
         if (cmd.rfind("BRG_HIST_Q:", 0) == 0) {
@@ -12233,7 +12233,7 @@ bool query(const std::string& cmd, Reply reply, uint64_t page) {
             const bool with_ids = c2 != std::string::npos && f[4].substr(c2 + 1) == "1";
             if (t1 < t0 || t0 < 0 || !sane(t0, t1) || t1 - t0 > 40LL * 86400 || !is_finite_value(b) || frame < 0 || frame > 4) return false;
             // (the moment's IDs: one graph row - at most ID_MOMENT_MAX_S)
-            if (with_ids && t1 - t0 > ID_MOMENT_MAX_S) return refuse(req, "BRG_HIST_AT", "a moment's IDs: at most " + std::to_string(ID_MOMENT_MAX_S) + " s a question");
+            if (with_ids && t1 - t0 > ID_MOMENT_MAX_S) return refuse(req, "BRG_HIST_AT", "a moment's IDs: at most " + std::to_string(ID_MOMENT_MAX_S) + " s at a time");
             if (ln >= 0)
                 return post_question(page, 1, Q_LANE, [=] { if (g_worker) reply(g_worker->lobe_at(req, -1, t0, t1, b < 0 ? -1.0 : wrap360(b), frame, 0, with_ids, ln), false); });
             return post_question(page, 1, track ? Q_VFOS : vfo,
