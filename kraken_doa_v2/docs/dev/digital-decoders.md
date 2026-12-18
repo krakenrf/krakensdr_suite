@@ -895,19 +895,24 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   - A plugin that sets none of the three fields is drawn as before, option
     by option in declaration order (`digOptCtlHtml`: the same HTML as
     before). One that sets any (`digOptsLaid`) is "laid out" (`.dig-laid`):
-    a group that is not advanced is one unit where its first option is
-    (`digOptGroupHtml`, `.dig-grp`: the group's name in the row's label
-    style, its on / off options as one joined strip of chips - `.dig-chip`,
-    `btn sm`, `primary` + `aria-pressed` = on, the label only, no ● / ○,
-    the tip as the on / off button's - then its other options as labelled
-    controls); options without a group keep their place; an option whose
-    `when` (`key=value|value`, the other option's value or its default) is
-    false is not drawn (`digOptWhen`; an unknown key = always); the
-    advanced ones are behind one Settings button (gear, `.dig-opts-btn`)
-    after the plugin's controls, "Settings · N" = N advanced options off
-    their default (the tip names them); the host's controls (Logging,
+    the options without a group come first (in declaration order); a
+    group that is not advanced is one unit (`digOptGroupHtml`, `.dig-grp`:
+    the group's name in the row's label style, its on / off options as one
+    joined strip of chips - `.dig-chip`, `btn sm`, `primary` +
+    `aria-pressed` = on, the label only, no ● / ○, the tip as the on / off
+    button's - then its other options as labelled controls); an option
+    whose `when` (`key=value|value`, the other option's value or its
+    default) is false is not drawn (`digOptWhen`; an unknown key = always);
+    the advanced ones are behind one Settings button (gear,
+    `.dig-opts-btn`), "Settings · N" = N advanced options off their
+    default (the tip names them). The groups and Settings start a line of
+    their own (`.dig-grps`): without it a strip that fits after the
+    ungrouped controls while it has no counts jumped to the next line when
+    its counts came (seen at 1900 px). The host's controls (Logging,
     Positions every, Show all messages, Plot on map, Show map) start a
-    line of their own (`.dig-host`).
+    line of their own too (`.dig-host`). A chip: on = filled, off = an
+    outline (no fill, muted text), inactive (on or off) = dashed border and
+    dimmed - the four told apart without colour.
   - opt_state (`digOptState`, from each broadcast - nothing kept: the
     receiver forgets a decoder's states at its start / stop / crash, a
     reset and a mode change): `hidden` = not drawn, `inactive` = the
@@ -942,17 +947,33 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     Closing it does not redraw the row at once: the press outside that
     closes it may be the start of a click on a chip or another VFO's
     Settings, and a rebuild under the pointer lost that click.
-  - The focus rule above got one exception the same day: a list of the
-    rows that was changed (its value differs from the one it was drawn
-    with - its popup has closed) no longer holds the rebuild once the
-    receiver's state shows the value picked; the rows are redrawn and the
-    list gets the focus back (`selBack` in `infoRenderDecoder`). Without
-    it a `when` control (GNSS's GLONASS channels after Band = G1) appeared
-    only after a click elsewhere.
-  - Test (headless Chromium, real input; the job's scratch
-    `w_uipg/journey.py`): the GNSS row is 3 lines (81 px) at 1900 px and in
-    a 666 px decoder window, where the flat row was 7 lines (225 px on the
-    roof Pi).
+  - The rows while the focus is in them (a list after a pick, a text
+    field being typed in, a clicked chip) or a two-line list of theirs is
+    open: until 2026-12-18 such a focus held the rebuild back, so after a
+    pick in Band the strip's counts, its dimming and GNSS's Channels list
+    stood still until a click elsewhere (38 s in one test). Now the rows
+    are brought to the new HTML in place (`digMorph` in
+    `infoRenderDecoder`): elements matched by kind and option key
+    (`digMorphId`), attributes, text and the values of the fields that are
+    not focused set as the rebuild would; the focused list / text field
+    itself (its open popup, a pick not yet echoed, the typed text and
+    caret) and an open two-line list are left alone, and nothing that holds
+    the focus is removed because something appeared before it. While a
+    control is left out the rows are morphed again at each render, and
+    rebuilt once the focus is gone. The page tip's own attributes
+    (`data-tip`, `aria-description`) stay. With no focus in the rows they
+    are rebuilt as before (`innerHTML`).
+  - Test (headless Chromium, real input, the real gnss plugin on a
+    recorded L1 and G1 capture through a fake heimdall; the job's scratch
+    `w_uipg/`): the GNSS row is 3 lines (81 px) at 1900 px and in a 666 px
+    decoder window with Band Auto, L1 and G1 and with seven two-digit
+    counts, where the flat row was 7 lines (225 px on the roof Pi); with
+    the focus left on Band after a pick by mouse or arrow keys, on Logging,
+    on Channels, in Positions every and with Band's list held open, the
+    strip and Channels matched every status frame within 1 s for 10 - 20 s
+    (`probe.py`); morphed rows equal rebuilt ones (`morphcheck.py`);
+    dtv, tempest, lora and dab draw byte- and pixel-identical to the page
+    before (`same.py`).
 - UI (kraken_doa.html, "Digital decoders" block): any number of VFOs decode
   at once. Each VFO card (Decimators box, `updateDecimatorList`) has a
   "Digital decoder" tick (`digToggle` -> `digOnMode`: DIGITAL_MODE with the
