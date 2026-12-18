@@ -466,6 +466,24 @@ to the top bar's Connected badge would read as "the receiver is offline".
   then and "Offline map" after. Waiting for the list before every online
   layer would cost each page load 0.4 - 0.7 s of map (5 s with an older
   receiver).
+- Tests (scratch, on 28d8fefd): `t12_src` (the Custom source on the local
+  tile server as the online source, a managed set saved from it; the
+  badge sampled every 100 ms and at every change): Online map (16
+  requests); a page opened in the area - nothing, then Offline map; the
+  view moved inside - Offline map with 0 requests to the source; half
+  inside - Online + saved "8 of 16"; the source cut outside / inside /
+  half - No internet / Offline map / No internet "8 of 16"; a pan out and
+  back; the receiver's tiles held 0.8 s - no other word while they come;
+  30 frames of a settled view - 0 DOM mutations; the click; desktop,
+  390 px phone, Both, drive mode (pictures, the rectangles of the panel,
+  the notice, the search box and the buttons); an older receiver - Online
+  map at 5.1 s, No internet. `t12_badge`: P1 for every source that does
+  not allow saving (and a Custom URL on a forbidden host); the vector,
+  raster and hostile-name sets; the H2 wait. Mutants: the label from the
+  layer alone (6 stages fail), no damping (the slow-receiver and the
+  opened-in-the-area stages fail - "Online map" while the receiver's
+  tiles come; the 100 ms pan alone does not show it on this machine), the
+  DOM written every frame (66 mutations).
 
 ## 7. Receiver: design notes and tests
 
