@@ -86,6 +86,7 @@ struct PerSocketData {
     std::array<SpecView, 1 + MAX_CHANNELS> views{};  // 0 = main, 1 + ch = tuner ch
     double main_step_hz = 0;   // point spacing of its last main frame (beamformed overlays follow it)
     bool bin_doa = false;      // 🎨 BIN_DOA_VIEW:1 - it takes type 9 frames (bin_doa.hpp)
+    bool rdf_png = false;      // 🗺 RDF_GRID_VIEW:png - its heat maps' rasters as PNG pictures (TOPIC_RDF_PNG)
     // Sweep mode (SWEEP_VIEW:, type 10 - sweep.hpp): the window this page
     // shows; a frame goes when the sweep's data, its pause or the view changed
     bool sweep_view = false;
@@ -127,6 +128,11 @@ constexpr string_view TOPIC_FFT   = "fft";     // shared spectrum (types 0 / 6 /
 constexpr string_view TOPIC_AUDIO = "audio";
 constexpr string_view TOPIC_DOA   = "doa";
 constexpr string_view TOPIC_VIDEO = "video";   // reconstructed decoder pictures (type 8), opt-in
+// 🗺 the heat maps' messages (rdf_grid) in their two forms: every page on the
+// control topic gets one of them - the u8 cells as base64 text (a page from
+// before), or PNG pictures once it sends RDF_GRID_VIEW:png
+constexpr string_view TOPIC_RDF_RAW = "rdf_raw";
+constexpr string_view TOPIC_RDF_PNG = "rdf_png";
 
 // Shared API token, loaded once. Empty => auth disabled (fail-open).
 const string& auth_token() {
@@ -346,10 +352,19 @@ uint32_t parse_sub_mask(string_view list) {
     return mask;
 }
 
+// the heat maps' form this page takes (RDF_GRID_VIEW:png|raw): one of the two topics
+template<typename WS>
+void apply_grid_view(WS* ws) {
+    const bool png = ws->getUserData()->rdf_png;
+    ws->unsubscribe(png ? TOPIC_RDF_RAW : TOPIC_RDF_PNG);
+    ws->subscribe(png ? TOPIC_RDF_PNG : TOPIC_RDF_RAW);
+}
+
 template<typename WS>
 void apply_subscriptions(WS* ws, uint32_t mask) {
     ws->getUserData()->sub_mask = mask;
     ws->subscribe(TOPIC_CTL);  // always on; idempotent
+    apply_grid_view(ws);       // ... and one of the heat maps' two forms
     // a page with spectrum views is sent its own spectra (send_spectrum_views)
     if ((mask & SUB_FFT) && !ws->getUserData()->spec_views) ws->subscribe(TOPIC_FFT);
     else ws->unsubscribe(TOPIC_FFT);
@@ -1682,6 +1697,17 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 ws->send(bin_doa::state_json(), uWS::TEXT);
                 return;
             }
+            // 🗺 RDF_GRID_VIEW:png|raw (transport-level, this connection only: not
+            // persisted, echoed or replayed): the heat maps' rasters as PNG pictures
+            // or as the u8 cells (the default); anything else is ignored
+            if (message.starts_with("RDF_GRID_VIEW:")) {
+                const string_view v = message.substr(14);
+                if (v == "png" || v == "raw") {
+                    ud->rdf_png = v == "png";
+                    apply_grid_view(ws);
+                }
+                return;
+            }
 
             // --- Bearing history (transport-level, this connection only):
             // a histogram, the lobe at a time, a VFO's live waterfall
@@ -2007,8 +2033,15 @@ void WebSocketServer::web_server_main() {
                     if (!global_ssl_app || global_ssl_app->numSubscribers(TOPIC_CTL) == 0) return;
                     global_ssl_app->publish(TOPIC_CTL, rdfmap::status_message(), uWS::TEXT, false);
                     // (a heat map's message is two rasters as text, 87 - 109 KB: compressed it is 0.7 - 8.5 KB -
-                    // docs/dev/mobile-df.md "The rasters on the wire"; the 2 Hz status stays as it is)
-                    for (const auto& m : rdfmap::grid_messages()) global_ssl_app->publish(TOPIC_CTL, m, uWS::TEXT, true);
+                    // docs/dev/mobile-df.md "The rasters on the wire"; the 2 Hz status stays as it is). The
+                    // pages that asked for pictures (RDF_GRID_VIEW:png) get them: 0.4 - 1.7 KB, compressed too
+                    // (base64 text deflates back to about the picture's size). Each form only to its own pages
+                    const bool raw = global_ssl_app->numSubscribers(TOPIC_RDF_RAW) > 0;
+                    const bool png = global_ssl_app->numSubscribers(TOPIC_RDF_PNG) > 0;
+                    for (const auto& m : rdfmap::grid_messages()) {
+                        if (raw) global_ssl_app->publish(TOPIC_RDF_RAW, m.raw, uWS::TEXT, true);
+                        if (png) global_ssl_app->publish(TOPIC_RDF_PNG, m.png, uWS::TEXT, true);
+                    }
                 }, 500, 500);
 
                 // Bearing history: the live waterfall's frames to the pages
