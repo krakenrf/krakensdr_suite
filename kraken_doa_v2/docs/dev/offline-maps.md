@@ -1561,7 +1561,13 @@ or CC-BY-NC design.
     source at the edge of its data) is not it. It ends only when a tile of
     the source loads as an image: one tile is asked 15 s after, doubling to
     5 min - an HTTP error (a refused key, a quota, a hotspot's sign-in
-    page) keeps the saved map, without a frame of anything else.
+    page) keeps the saved map, without a frame of anything else. When that
+    tile loads, the saved map stays while the view's own tiles are asked
+    once: none fails - the online map is drawn; none loads - still not
+    answering; some of each - the check request decides (answered: the
+    online map, and no further check for 5 min). No request to a map
+    source carries no-cache headers (the check and the one tile are
+    ordinary requests in the default cache mode: the OSM tile policy).
   - imagery, topo and Custom layers are not replaced while their source
     answers: they are a different kind of map.
   - only a complete area holds a view: one still downloading, paused or
