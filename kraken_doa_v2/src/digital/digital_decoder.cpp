@@ -1766,12 +1766,13 @@ private:
     }
 
     // kp::wire::OPTION_STATE: key, state, badge, note (kp::Host::option_state; fields
-    // after them ignored). Only for an option the plugin declares that is not secret;
+    // after them ignored). Only for an option the plugin declares that is not secret
+    // (nor a host key, kp::wire::HOST_OPTIONS);
     // from a child process, so cleaned here again (kp::wire::option_state_clean: an
     // unknown state "", badge / note without control characters, cut at their limits)
     void on_option_state(Runner& r, const char* p, size_t len) {
         auto f = split0(p, len, 4);
-        if (f.empty() || !r.known) return;
+        if (f.empty() || !r.known || kp::wire::host_option(f[0])) return;   // (never a host key: verbose, log_raw ...)
         bool declared = false;
         for (const auto& o : r.info.options) declared = declared || (!o.secret && o.key == f[0]);
         if (!declared) return;

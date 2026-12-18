@@ -32,7 +32,7 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   bytes, note <= 160 bytes, both through `kp::wire::clean_text`; wire
   OPTION_STATE 51 = key, state, badge, note '\0'-separated, later fields
   ignored; `kp::wire::option_state_clean` is the one rule of both ends; only a
-  declared non-secret key - the SDK checks `kp_plugin_info()`, kraken_doa the
+  declared non-secret key that is no `kp::wire::HOST_OPTIONS` key - the SDK checks `kp_plugin_info()`, kraken_doa the
   runner's `PluginInfo`; `WireHost` sends a state only when it differs from
   the last one sent for the key and forgets them at a RESET;
   `Engine::on_option_state` -> `Report::opt_state_set` ("<plugin>.<key>",

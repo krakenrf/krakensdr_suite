@@ -240,8 +240,10 @@ int print_info() {
 }
 
 // Host::option_state's key: one of the plugin's declared options that is not
-// secret (kraken_doa checks the same)
+// secret nor one of the host's own keys (kp::wire::HOST_OPTIONS - kraken_doa
+// checks the same)
 bool plain_declared_option(const std::string& key) {
+    if (kp::wire::host_option(key)) return false;
     static const std::set<std::string> keys = [] {
         std::set<std::string> s;
         for (const auto& o : kp_plugin_info().options)

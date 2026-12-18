@@ -310,8 +310,9 @@ other text counts as `""`); `badge` (at most 12 bytes) is shown after the
 label - a live count; `note` (at most 160 bytes) is added to the control's
 tip - say why it is inactive. Text is cleaned like the trunk messages'
 (`kp::wire::clean_text`: control characters dropped, cut at a character
-boundary). Only for one of your declared, non-secret options (others are
-dropped, by the SDK and again by kraken_doa); an all-empty state = back to
+boundary). Only for one of your declared, non-secret options (others - also
+the host's own keys `verbose`, `log_raw` ... - are dropped, by the SDK and
+again by kraken_doa); an all-empty state = back to
 normal. Call it as often as you like - the SDK sends a state only when it
 differs from the last one sent for that option - but let it change at most
 about once a second per option. The host forgets every state when the
