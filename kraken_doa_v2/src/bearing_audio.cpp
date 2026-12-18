@@ -92,7 +92,13 @@ constexpr int64_t STALL_IDLE_MS = 3000;      // no packet this long (steady): ev
 constexpr int64_t SHUTDOWN_WAIT_MS = 3000;   // the last chunks wait for the bearing store's last rows this long at most
 constexpr int64_t SEG_IDLE_MS = 150000;      // a run's stretch waiting for its 11th packet with nothing new this long: ended (a backstop: > HOLD_MAX_MS)
 constexpr int64_t READ_Q_MAX = 8;            // route requests waiting for the reader
-constexpr int OPUS_COMPLEXITY = 3;           // (section 7: CPU) voice at 16 kbit/s
+// ("Audio quality", by measurement - docs "Audio quality", WBFM) a WBFM run from this bitrate on: fullband (the cap at
+// superwideband lifted: the 8 - 12 kHz band's content kept better, above 12 kHz its energy - at 64 kbit/s its content);
+// and from WBFM_MUSIC_KBPS on coded as music (CELT): better than hybrid by every measure there, worse at 24 kbit/s
+// (the 8 - 12 kHz band) and mixed at 32. Below WBFM_FB_KBPS: superwideband and voice, as before the setting
+constexpr int WBFM_FB_KBPS = 24;
+constexpr int WBFM_MUSIC_KBPS = 64;
+constexpr int OPUS_COMPLEXITY = 3;           // (section 7: CPU) voice at 16 kbit/s - at every setting ("Audio quality": its CPU)
 constexpr int64_t ENV_PASS_MS = 15;          // (the envelope) the writer's work on the dirty minutes a pass at most ...
 constexpr int64_t ENV_PASS_MAX = 400;        // ... and minutes
 constexpr int64_t ENV_LIVE_MAX = 240;        // a reader makes at most this many dirty minutes itself an answer (the rest "--")
@@ -121,6 +127,7 @@ void name_thread(const char* n) {
 
 std::atomic<bool> g_on{false};
 std::atomic<double> g_mb{DEFAULT_MB};
+std::atomic<int> g_kbps{BRG_AUD_KBPS};   // ("Audio quality", 2026-12-18) the bitrate in force: each run's encoder follows it
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_dsp_done{false};   // stop(): the dsp thread has released its last chunks (the writer may end)
@@ -853,6 +860,8 @@ void release(bool all) {
 // ============================================================================
 struct Run {
     OpusEncoder* enc = nullptr;
+    int kbps = 0;                // ("Audio quality") the bitrate its encoder was given (g_kbps when it differs: set again)
+    bool wbfm = false;           // a WBFM run (its band and signal type by the bitrate - enc_apply)
     int rate = 48000;            // the encoder's input rate
     int frame = 960;             // samples of 20 ms at it
     int64_t la_ms = 0;
@@ -882,15 +891,31 @@ void chunk_new(Run& r, int vfo) {
     r.cur.pk = r.packets;
 }
 
-bool run_begin(Run& r, int rate, uint64_t epoch, double p_first, double lk, double rf, int vfo) {
+// ("Audio quality", 2026-12-18; section 7) the encoder's bitrate, and a WBFM run's band and signal type, for the
+// bitrate in force - on the dsp thread, the encoder's owner: at a run's start and before the first frame encoded after
+// a change (OPUS_SET_* between two packets; every packet stays self-describing - its TOC byte -, so a decoder needs
+// nothing). Below WBFM_FB_KBPS exactly the settings before the setting existed: voice; WBFM capped at superwideband
+// (12 kHz - the 19 kHz stereo pilot reaches the coder). A WBFM run from WBFM_FB_KBPS on: fullband (the pilot is coded
+// then - inaudible, 0.4 - 1.7 % more bytes measured); from WBFM_MUSIC_KBPS on: music (measured: "Audio quality", WBFM). The signal
+// type left to the coder (OPUS_AUTO) measured the same bytes as voice at this complexity: not used
+void enc_apply(Run& r) {
+    r.kbps = g_kbps.load(std::memory_order_relaxed);
+    const int k = std::clamp(r.kbps, BRG_AUD_KBPS_MIN, BRG_AUD_KBPS_MAX);
+    opus_encoder_ctl(r.enc, OPUS_SET_BITRATE(k * 1000));
+    const bool music = r.wbfm && k >= WBFM_MUSIC_KBPS;
+    opus_encoder_ctl(r.enc, OPUS_SET_SIGNAL(music ? OPUS_SIGNAL_MUSIC : OPUS_SIGNAL_VOICE));
+    if (r.wbfm) opus_encoder_ctl(r.enc, OPUS_SET_MAX_BANDWIDTH(k >= WBFM_FB_KBPS ? OPUS_BANDWIDTH_FULLBAND : OPUS_BANDWIDTH_SUPERWIDEBAND));
+}
+
+bool run_begin(Run& r, int rate, uint64_t epoch, double p_first, double lk, double rf, int vfo, bool wbfm = false) {
     int err = 0;
     r.enc = opus_encoder_create(rate, 1, OPUS_APPLICATION_VOIP, &err);
     if (!r.enc || err != OPUS_OK) {
         r.enc = nullptr;
         return false;
     }
-    opus_encoder_ctl(r.enc, OPUS_SET_BITRATE(BRG_AUD_KBPS * 1000));
-    opus_encoder_ctl(r.enc, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
+    r.wbfm = wbfm;
+    enc_apply(r);
     opus_encoder_ctl(r.enc, OPUS_SET_COMPLEXITY(OPUS_COMPLEXITY));
     opus_int32 la = 0;
     opus_encoder_ctl(r.enc, OPUS_GET_LOOKAHEAD(&la));
@@ -916,6 +941,8 @@ bool run_begin(Run& r, int rate, uint64_t epoch, double p_first, double lk, doub
 }
 
 void run_frame(Run& r, const float* f) {
+    if (r.kbps != g_kbps.load(std::memory_order_relaxed)) enc_apply(r);   // ("Audio quality" changed: from this packet on)
+    // (the largest packet Opus makes is 1275 bytes (RFC 6716 3.2.1) - at any bitrate; a chunk's packet length is 16 bits)
     unsigned char out[1500];
     const int len = opus_encode_float(r.enc, f, r.frame, out, sizeof out);
     if (len <= 0) {
@@ -1112,11 +1139,11 @@ void on_iq(Vfo& v, In& in) {
             v.ring.pop_front();
         }
         const double p_first = v.ring.empty() ? in.pos : v.ring.front().pos;
-        if (!run_begin(v.run, 48000, in.epoch, p_first, 0.0, in.rf, v.vfo)) return;
         // WBFM: the 19 kHz stereo pilot reaches the encoder (the live demodulator's resampler passes
         // it, -24 dB under the audio) and at 16 kbit/s Opus codes fullband: capped at superwideband
-        // (12 kHz; it keeps nothing above ~12 kHz at this rate anyway - section 7). A run keeps its mode
-        if (in.mode == DemodulatorMode::WBFM) opus_encoder_ctl(v.run.enc, OPUS_SET_MAX_BANDWIDTH(OPUS_BANDWIDTH_SUPERWIDEBAND));
+        // (12 kHz; it keeps nothing above ~12 kHz at this rate anyway - section 7); from WBFM_FB_KBPS
+        // on fullband (enc_apply - "Audio quality"). A run keeps its mode
+        if (!run_begin(v.run, 48000, in.epoch, p_first, 0.0, in.rf, v.vfo, in.mode == DemodulatorMode::WBFM)) return;
         v.run_voice = false;
         for (auto& b : v.ring) demod_into_run(v, std::move(b.x), b.rate, in.mode);
         clear_ring(v);
@@ -3557,6 +3584,18 @@ bool set_max_mb(double mb) {
 }
 double max_mb() { return g_mb.load(); }
 
+bool set_kbps(int kbps) {
+    if (kbps < BRG_AUD_KBPS_MIN || kbps > BRG_AUD_KBPS_MAX) return false;
+    (void)sandboxed();
+    // (the dsp thread sees it before its next packet - enc_apply; the status says it at once)
+    if (g_kbps.exchange(kbps) != kbps) {
+        std::lock_guard<std::mutex> lk(s_mu);
+        st_changed();
+    }
+    return true;
+}
+int kbps() { return g_kbps.load(); }
+
 // Deletions carry a cut through every stage (section 7): the command's wall
 // time; what is recorded before it is not written however late it reaches the
 // writer, and the file's audio before it goes
@@ -3817,7 +3856,8 @@ std::string status_json() {
         o << (first ? "" : ",") << v;
         first = false;
     }
-    o << "]}";
+    // ("Audio quality", 2026-12-18) the bitrate in force (kbit/s): its presence tells a page it may be set (BRG_AUD_KBPS)
+    o << "],\"kbps\":" << g_kbps.load() << "}";
     return o.str();
 }
 

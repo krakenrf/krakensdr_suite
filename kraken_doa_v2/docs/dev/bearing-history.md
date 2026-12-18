@@ -11386,3 +11386,26 @@ for it drew that plot between two polls, and the badge was hidden only when the 
 on into LIVE (`t_doapast`, 1 run in the round's battery). Each past draw and each poll now hides every badge but the
 drawn plot's (4 runs of 4 pass).
 
+
+### Audio quality: the recorded audio's bitrate a setting (2026-12-18; work order W7-AUDQ, from 59a8edfc)
+
+What: the bearing audio's Opus bitrate, a fixed 16 kbit/s before, is a saved setting - `BRG_AUD_KBPS:<6 - 64>`
+(`brg_aud_kbps`, default 16), the status' `audio.kbps`, and "Audio quality" in the Recording popover's Audio box (8 /
+12 / 16 / 24 / 32 / 64 kbit/s, each with its use and the measured MB an hour). A running encoder follows from its next
+packet; recorded audio stays as it is. A WBFM run is coded fullband from 24 kbit/s and as music at 64; at 16 and below
+the encoder is byte for byte the one before.
+
+Why: the user asked what compresses the recorded audio and for the amount as a setting - less disk for long unattended
+recording of speech, better sound for broadcast.
+
+Tests (bearing-audio.md section 7, *Audio quality*, has the tables): on a clean build of the commit with the fake heimdall, one WBFM
+decimator always open: the store grows 5.08 / 7.61 / 13.84 / 15.15 / 17.36 / 31.93 MB an hour at 8 / 12 / 16 / 24 / 32
+/ 64 kbit/s (before: a fixed 16 kbit/s, 13.84 MB/h - a 16 kbit/s chunk fills a store page of its own, so 24 costs only
+10 % more); the encoder's CPU 2.0 - 5.8 ms per s of audio at every setting (4.8 at 16 before); a change while the
+squelch is open: the chunks stay contiguous to the packet, the page plays across it (one segment, no decoder reset), a
+saved recording's Ogg spanning three changes decodes in ffmpeg to the millisecond; the status' rate follows within its
+600 s window; restart, a missing or bad settings value (16 and one line), refusals, a debug playback (the user's value
+back within 1 s), an old page on the new receiver and the reverse (no error, no control); the orchestrator's journeys
+pass as on the base (t_rec 44 / 44, t_journey_m1 41 / 41 and 39 / 39, t_acc_fm 46 / 46, t_wavegap 0.32 / 0.36 s against
+the base's 0.31 / 0.31 s). WBFM band and signal decided by measurement (log-spectral distance, segmental SNR, band
+coherence; no listening test was possible). Not run: a Pi, a real KrakenSDR.

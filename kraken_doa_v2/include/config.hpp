@@ -273,9 +273,14 @@ constexpr int AUDIO_TRIM_WINDOW_READS = 50;                     // x 40 ms
 constexpr int AUDIO_FADE_SAMPLES = AUDIO_SAMPLE_RATE / 200;     // 5 ms
 
 // Bearing audio (bearing_audio.hpp): the Opus bitrate of the audio recorded
-// with the bearing history - voice settings, ~7 MB per hour of open squelch
-// per VFO (docs/dev/bearing-audio.md)
+// with the bearing history - its DEFAULT; the setting "Audio quality"
+// (BRG_AUD_KBPS:<n>, persisted as brg_aud_kbps) takes an integer in
+// [BRG_AUD_KBPS_MIN, BRG_AUD_KBPS_MAX] and applies at once, also to a running
+// encoder (docs/dev/bearing-audio.md, "Audio quality": the measured store
+// growth per setting)
 constexpr int BRG_AUD_KBPS = 16;
+constexpr int BRG_AUD_KBPS_MIN = 6;
+constexpr int BRG_AUD_KBPS_MAX = 64;
 
 // File Configuration
 constexpr const char* HTML_FILE = "kraken_doa.html";

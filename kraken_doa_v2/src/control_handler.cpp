@@ -54,6 +54,7 @@
 #include <iostream>
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <iomanip>
 #include <optional>
@@ -2711,6 +2712,26 @@ void ControlHandler::handle_message_impl(string_view message) {
         const double v = std::round(std::clamp(mb, baud::MIN_MB, baud::MAX_MB));
         baud::set_max_mb(v);
         set_applied("BRG_AUD_MB:", v, 0);
+    }
+    else if (message.starts_with("BRG_AUD_KBPS:")) {
+        // ("Audio quality", 2026-12-18) the Opus bitrate of what is recorded from now on: an integer in kbit/s, never
+        // clamped. A bad value in the settings file (the replay): the default and one line - the user's file is not
+        // a command anyone can be told about
+        const string_view sv = message.substr(13);
+        int v = 0;
+        const auto r = std::from_chars(sv.data(), sv.data() + sv.size(), v);
+        const bool good = !sv.empty() && r.ec == std::errc() && r.ptr == sv.data() + sv.size() && v >= BRG_AUD_KBPS_MIN && v <= BRG_AUD_KBPS_MAX;
+        if (!good) {
+            const string why = "Audio quality must be a whole number from " + to_string(BRG_AUD_KBPS_MIN) + " to " +
+                               to_string(BRG_AUD_KBPS_MAX) + " kbit/s.";
+            if (!g_replaying_settings.load()) throw CommandRejected(why);
+            string shown;
+            for (char c : sv.substr(0, 40)) shown += (c >= 0x20 && c < 0x7f) ? c : '?';
+            cerr << "Settings: brg_aud_kbps '" << shown << "' is not valid, using " << BRG_AUD_KBPS << " kbit/s. " << why << endl;
+            v = BRG_AUD_KBPS;
+        }
+        baud::set_kbps(v);
+        set_applied("BRG_AUD_KBPS:", v, 0);
     }
     else if (message == "BRG_AUD_DELETE") {
         if (!baud::delete_all()) throw CommandRejected("not while a playback runs");

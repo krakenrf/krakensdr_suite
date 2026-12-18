@@ -36,8 +36,10 @@ orchestrating session). The implementers add their own sections after it
 - Pre-roll 300 ms before the squelch opened, hang 500 ms after it closed
   (constants; the squelch decision lags the signal).
 - Opus, mono, 20 ms frames (960 samples at the 48 kHz decode rate, whatever
-  the encoder's input rate), about 16 kbit/s voice settings (a constant in
-  `config.hpp`; ~7 MB per hour of open squelch per VFO).
+  the encoder's input rate), 16 kbit/s voice settings by default (~7 MB of
+  Opus, ~14 MB of store per hour of open squelch per VFO); the bitrate is a
+  setting, 6 - 64 kbit/s (`BRG_AUD_KBPS`, the page's Audio quality: section
+  7, *Audio quality*).
 - Nothing is recorded, and nothing already recorded changes, during a
   playback (the sandbox rule of `kraken_doa_v2/CLAUDE.md`).
 
@@ -329,8 +331,9 @@ Control commands (uWS loop, `ControlHandler`):
 | `BRG_AUD:<0\|1>` | Record audio with the bearing history. Default 0. Persisted as `brg_aud_enabled`. Echoed (`sync_cmd`). |
 | `BRG_AUD_MB:<MB>` | Size limit, 20 - 100000, default 500. Persisted as `brg_aud_mb`. Values outside are clamped (`set_applied`). |
 | `BRG_AUD_DELETE` | Delete all recorded audio. Not persisted. Refused during a playback. |
+| `BRG_AUD_KBPS:<kbit/s>` | Audio quality (2026-12-18): the Opus bitrate of what is recorded from now on, a whole number 6 - 64, default 16. Persisted as `brg_aud_kbps`. Anything else is refused ("Audio quality must be a whole number from 6 to 64 kbit/s."); a bad value in the settings file gives 16 and one line on stderr. A running encoder follows from its next packet; recorded audio is not changed. Section 7, *Audio quality*. |
 
-Both settings must be known before the first chunk could be written (the
+The settings must be known before the first chunk could be written (the
 bearing history pre-reads its own the same way), and the commands follow the
 rules for `BRG_HIST` (who may send them, the assistant's read-only mode).
 
@@ -395,6 +398,10 @@ newer page on a receiver without them shows `bytes` of `mb` only):
   "Records the audio of D0, D1, D2 while their squelch is open - open now:
   D1" ("none open now" in a silence; before, the line listed `rec` only and
   vanished in a silence).
+- `kbps` (2026-12-18, the last member; the members before it unchanged
+  byte for byte): the Audio quality in force (`BRG_AUD_KBPS`). Absent: a
+  receiver without the setting (a fixed 16 kbit/s); the page then shows no
+  Audio quality control.
 
 What the page makes of them (`baCount`, section 8 *The counters*): the
 size; the rate; the room to the limit and, at the present rate, the time
@@ -578,7 +585,7 @@ browser dialogs, shared state only from the receiver's broadcasts).
 
 - **Recording controls** (where the bearing history's own switch is): an
   Audio switch (`BRG_AUD`), the limit (`BRG_AUD_MB`), used size, Delete audio
-  (`uiConfirm`, `BRG_AUD_DELETE`). Drawn from the status, hidden without
+  (`uiConfirm`, `BRG_AUD_DELETE`), Audio quality (`BRG_AUD_KBPS`). Drawn from the status, hidden without
   `audio` in it.
 - **Audio lane**: in the Bearings graph (the recording's graph and a
   replay's graph) a narrow lane on the time axis shows when audio exists for
@@ -1220,7 +1227,7 @@ While a VFO's squelch is closed the decimation thread copies its IQ block
 (about 2 kB per packet at a 25 kHz VFO) into a queue and the dsp thread keeps
 the last 300 ms in a ring - no demodulation, no encoding. While it is open,
 the dsp thread runs a second instance of the live demodulator, resamples to
-48 kHz and encodes Opus (VOIP, 16 kbit/s, complexity 3); the writer does one
+48 kHz and encodes Opus (VOIP, 16 kbit/s by default, complexity 3); the writer does one
 SQLite transaction every 1 s.
 
 Measured (`rx/test_cpu2.py`, x86 i7-11800H, the machine's load 31 - 43 from
@@ -1255,6 +1262,8 @@ baud-store 0.50 vs 0.33 ms/s (the envelope's bytes, the triggers and the
 minute rows; per VFO about 0.01 % of a core more), the process 159 vs
 163 ms/s.
 
+The encoder's share at each Audio quality: section 7, *Audio quality*.
+
 WBFM: the live demodulator's resampler passes the 19 kHz stereo pilot to
 48 kHz (-46 dBFS, 24 dB under the audio, on a synthetic multiplex; nothing
 else above 15.5 kHz over -74 dB), and Opus at 16 kbit/s codes fullband. A
@@ -1265,7 +1274,9 @@ WBFM run's encoder is capped at superwideband (`OPUS_SET_MAX_BANDWIDTH`,
 (`rx/item4c_wbfm.txt`). Other modes are not capped: their packets are
 byte-identical with and without this (harness, 30001 NBFM packets). Opus
 codes them fullband too, spending bits above 8 kHz on a voice channel's
-noise - left as it is (the contract's voice settings).
+noise - left as it is (the contract's voice settings). From 24 kbit/s a WBFM
+run is coded fullband (section 7, *Audio quality*); at 16 and below the cap
+stays.
 
 ### Overload
 
@@ -1277,10 +1288,11 @@ What bounds memory and lag, however long the overload lasts (constants in
 `bearing_audio.cpp`):
 - memory: the input queue `QUEUE_BYTES` (16 MB) plus the one batch the dsp
   thread works on (taken whole from the queue: 16 MB at most); the chunks
-  held until final (`HOLD_MAX_MS`, 120 s of Opus per VFO: ~0.3 MB), the
-  writer's queue (`STORE_Q_MAX`, 1500 chunks, ~3 MB; beyond it dropped and
-  counted), the pairing's wait (`PENDING_MAX`, 64 chunks per VFO). The
-  feature's own buffers stay under ~40 MB for eight VFOs.
+  held until final (`HOLD_MAX_MS`, 120 s of Opus per VFO: ~0.3 MB at
+  16 kbit/s, ~1 MB at 64), the writer's queue (`STORE_Q_MAX`, 1500 chunks,
+  ~3 MB at 16 kbit/s, ~12 MB at 64; beyond it dropped and counted), the
+  pairing's wait (`PENDING_MAX`, 64 chunks per VFO). The feature's own
+  buffers stay under ~40 MB for eight VFOs at 16 kbit/s, ~60 MB at 64.
 - lag (now - `final`): the input waits at most the queue (`QUEUE_S`, 3 s
   per VFO) plus the batch; a position is final `HOLD_MS` (2 s) later, at
   most `HOLD_MAX_MS` (120 s) while a late episode is open; a chunk waits
@@ -1351,6 +1363,203 @@ decoder delays 62 - 111 ms with jitter and stalls) 1 real gap of 266 came
 back 67 ms late (limit 40 ms) without the test classing it as that case;
 not investigated further - most likely the same limit with the stall's
 blocks outside the test's 300 ms window, unproven.
+
+### Audio quality (2026-12-18; work order W7-AUDQ)
+
+The user's question: what compresses the recorded audio, and can the amount
+be a setting. Before: Opus, mono, 20 ms frames, VOIP, voice signal,
+complexity 3, a fixed 16 kbit/s (`BRG_AUD_KBPS` in `config.hpp`), a WBFM
+run capped at superwideband. Now the bitrate is a setting:
+
+- `BRG_AUD_KBPS:<n>`, a whole number 6 - 64 (`BRG_AUD_KBPS_MIN` / `_MAX`),
+  default 16, persisted as `brg_aud_kbps`; the status' `audio.kbps` (section
+  4). The page offers 8 / 12 / 16 / 24 / 32 / 64 (Audio quality, the
+  Recording popover's Audio box); a value set through the API is shown as
+  its own entry.
+- It applies at once, to running encoders too: `g_kbps` is an atomic the
+  dsp thread compares with each run's own (`Run::kbps`) before every frame;
+  on a difference `enc_apply` sets the bitrate (and, for WBFM, the band and
+  signal below) between two packets. Opus packets describe themselves (the
+  TOC byte: mode, band, frame size), so a change mid-run needs nothing from
+  the store, the route, the players or the Ogg writer; the lookahead (312
+  samples at 48 kHz) does not depend on the bitrate, so the timing does not
+  move. Audio already recorded is not changed. No packet exceeds 1275
+  bytes at any bitrate (RFC 6716 3.2.1; the encode buffer is 1500, a
+  chunk's packet length 16 bits) - 248 B the largest measured at 64.
+- At 16 kbit/s and below the encoder is byte for byte that of 59a8edfc
+  (`same16`: the real encoder input of three WBFM decimators, 118 s each,
+  dumped from the receiver, coded with 59a8edfc's ctl order and with
+  `enc_apply`'s, as a WBFM run and as another mode's run, at 8 / 12 /
+  16 kbit/s: 18 x 5899 packets, 0 different).
+- Inside a debug playback a value set is in force only there (nothing is
+  recorded then); the settings replay at its end puts the user's back, like
+  `BRG_AUD_MB`.
+- The digital-voice runs (8 kHz input) follow the setting too. Measured (the
+  programme decimated to 8 kHz as a stand-in, fullband voice): 7.2 / 11.2 /
+  15.3 / 22.9 / 30.4 / 45.6 kbit/s at 8 / 12 / 16 / 24 / 32 / 64, the
+  log-spectral distance 50 - 3800 Hz 8.6 / 7.3 / 6.3 / 4.7 / 3.7 / 2.2 dB,
+  the coherence 0.31 / 0.55 / 0.72 / 0.88 / 0.94 / 0.98 - each step still
+  improves; at 64 the coder stops at ~46 kbit/s (narrowband SILK).
+
+**What it costs on disk** (test a, below: one WBFM decimator, squelch always
+open, 180 s per setting, the store file read-only; "store" = the used pages,
+what the limit and the disk see):
+
+| kbit/s | Opus payload, kbit/s | packet mean / max, B | store, MB/h | store / payload | page entry |
+|---|---|---|---|---|---|
+| 8 | 7.30 | 18 / 29 | 5.08 | 1.40 | 8 kbit/s · speech only · 5 MB/h |
+| 12 | 11.19 | 28 / 43 | 7.61 | 1.41 | 12 kbit/s · speech · 8 MB/h |
+| 16 | 15.12 | 38 / 59 | 13.84 | 1.92 | 16 kbit/s · standard · 14 MB/h |
+| 24 | 22.35 | 56 / 80 | 15.15 | 1.45 | 24 kbit/s · speech + music · 15 MB/h |
+| 32 | 29.81 | 75 / 102 | 17.36 | 1.26 | 32 kbit/s · music · 17 MB/h |
+| 64 | 64.39 | 161 / 248 | 31.93 | 1.09 | 64 kbit/s · best · 32 MB/h |
+
+The store's overhead is not even: a chunk (1 s) of 16 kbit/s is ~1.9 kB,
+too big for two in a 4 kB page, so each takes a page of its own (section 8,
+*The counters*, found the same: 1.82 x on three WBFM decimators). 24 kbit/s
+costs only ~10 % more disk than 16. Packing the chunks closer is outside this
+change (the store's layout); it would lower 16 the most. The page's
+figures are these measured ones (rounded), for a WBFM programme; another
+signal at the same setting gives nearly the same payload (the coder spends
+the bitrate it is given; less on silence).
+
+**WBFM: band and signal by measurement.** The encoder input of three WBFM
+decimators dumped from the receiver (D0 a programme with a 19 kHz pilot at
+10 %, D1 the same programme, D2 another), coded offline with libopus 1.3.1
+at the receiver's settings and decoded; compared with the input:
+log-spectral distance (LSD, 2048-point Hann frames, 50 Hz - 15 kHz and to
+12 kHz, a floor 80 dB under each frame's peak), segmental SNR (20 ms frames,
+-10 .. 35 dB), the band's magnitude-squared coherence (independent of the
+coder's delay: 1 = the content kept, 0 = noise fill) and the decoded pilot.
+`OPUS_AUTO` gave the same bytes as `OPUS_SIGNAL_VOICE` in every case
+(36 of 36 combinations of input, bitrate and band; libopus runs its own
+speech / music analysis only from complexity 7), so only voice and music
+are listed:
+
+| kbit/s | encoder | kbit/s out (D1 / D2) | LSD 50 Hz - 15 kHz, dB (D0 / D1 / D2) | LSD to 12 kHz | segSNR, dB | coherence 8 - 12 kHz | 12 - 15 kHz | pilot out (D0, in -73.8 dB) |
+|---|---|---|---|---|---|---|---|---|
+| 16 | SWB cap, voice | 15.1 / 15.8 | 6.82 / 7.48 / 11.57 | 6.63 / 6.74 / 7.52 | 4.92 / 4.83 / 1.96 | 0.24 / 0.32 / 0.13 | 0.01 / 0.01 / 0.00 | -143 dB |
+| 16 | fullband, voice | 15.1 / 16.0 | 6.23 / 6.43 / 7.54 | 6.65 / 6.75 / 7.52 | 4.87 / 4.80 / 1.95 | 0.27 / 0.36 / 0.14 | 0.01 / 0.01 / 0.00 | -88 dB |
+| 24 | SWB cap, voice | 22.1 / 23.8 | 6.30 / 6.96 / 11.13 | 5.96 / 6.02 / 6.72 | 5.79 / 5.74 / 2.20 | 0.57 / 0.64 / 0.44 | 0.01 / 0.01 / 0.00 | -143 dB |
+| 24 | **fullband, voice** | 22.3 / 24.2 | 5.61 / 5.77 / 6.87 | 5.94 / 5.99 / 6.69 | 5.74 / 5.71 / 2.19 | 0.70 / 0.74 / 0.46 | 0.01 / 0.01 / 0.00 | -87 dB |
+| 24 | fullband, music | 24.4 / 24.4 | 6.04 / 5.59 / 7.00 | 6.30 / 5.59 / 6.73 | 8.27 / 8.93 / 3.59 | 0.08 / 0.19 / 0.03 | 0.01 / 0.01 / 0.00 | -74 dB |
+| 32 | SWB cap, voice | 29.6 / 31.9 | 5.86 / 6.54 / 10.73 | 5.38 / 5.42 / 6.00 | 6.18 / 6.14 / 2.30 | 0.85 / 0.87 / 0.69 | 0.02 / 0.01 / 0.01 | -144 dB |
+| 32 | **fullband, voice** | 29.8 / 32.2 | 5.15 / 5.33 / 6.35 | 5.40 / 5.44 / 6.02 | 6.15 / 6.13 / 2.30 | 0.85 / 0.86 / 0.70 | 0.01 / 0.01 / 0.00 | -87 dB |
+| 32 | fullband, music | 32.4 / 32.4 | 5.20 / 4.85 / 6.27 | 5.35 / 4.77 / 5.79 | 9.02 / 9.37 / 3.78 | 0.62 / 0.73 / 0.44 | 0.01 / 0.05 / 0.00 | -74 dB |
+| 64 | SWB cap, voice | 58.9 / 63.7 | 4.78 / 5.54 / 9.83 | 3.91 / 3.93 / 3.99 | 6.81 / 6.79 / 2.39 | 0.96 / 0.96 / 0.96 | 0.02 / 0.01 / 0.01 | -144 dB |
+| 64 | fullband, voice | 59.0 / 64.0 | 4.10 / 3.78 / 4.25 | 4.34 / 4.09 / 4.36 | 6.81 / 6.78 / 2.39 | 0.89 / 0.94 / 0.88 | 0.93 / 0.96 / 0.85 | -74 dB |
+| 64 | **fullband, music** | 64.4 / 64.4 | 3.14 / 2.89 / 3.88 | 3.25 / 2.95 / 3.77 | 9.90 / 9.97 / 4.11 | 0.93 / 0.95 / 0.84 | 0.95 / 0.95 / 0.80 | -74 dB |
+
+Decisions (bold above; `enc_apply`, `WBFM_FB_KBPS` / `WBFM_MUSIC_KBPS` in
+`bearing_audio.cpp`):
+- 16 kbit/s and below: the superwideband cap stays. Uncapped, the 12 -
+  15 kHz band is noise fill (coherence 0.00 - 0.01: the lower LSD there is
+  noise that happens to have the right level, not the content), up to
+  12 kHz nothing changes, and the pilot comes back (-143 -> -88 dB). At 8
+  and 12 the coder is in SILK anyway (both the same).
+- 24 and 32: fullband, voice. Up to 12 kHz the same as capped, above it a
+  closer spectrum (LSD 15 kHz 0.7 - 4.3 dB lower), 8 - 12 kHz coherence a
+  little higher at 24 (0.57 -> 0.70 on D0). Music at 24 throws the 8 -
+  12 kHz content away (coherence 0.08 - 0.19) for a better segSNR in the low
+  band; at 32 it is mixed. Voice kept.
+- 64: fullband, music - the best on every measure (LSD 2.9 - 3.9 dB,
+  segSNR +3 dB over voice, 12 - 15 kHz kept: 0.80 - 0.95). The capped coder
+  keeps nothing above 12 kHz (0.01 - 0.02).
+- The 19 kHz pilot passes once uncapped (-74 dB out for -73.8 in at 64):
+  +0.4 - 1.7 % bytes against the same programme without it; not filtered
+  (a change to the demodulator's output, not the coder's).
+- No listening test was possible here: the decisions rest on these
+  measurements only.
+
+**CPU.** The encoder alone (`bench/cpu_bench.sh`: opus_encode_float's thread
+time, 60 s each, median of 5, x86 i7-11800H, the machine's load ~2.5), ms
+of CPU per s of audio, at the receiver's settings per bitrate:
+
+| kbit/s | WBFM (48 kHz) | other modes (48 kHz) | digital voice (8 kHz) |
+|---|---|---|---|
+| 8 | 2.40 | 2.34 | 1.99 |
+| 12 | 4.03 | 4.02 | 2.08 |
+| 16 | 4.83 | 4.91 | 2.21 |
+| 24 | 5.16 | 5.07 | 2.24 |
+| 32 | 5.20 | 5.20 | 2.30 |
+| 64 | 2.06 (CELT) | 5.76 | 2.43 |
+
+At most +0.9 ms/s (0.09 % of a core) against 16 kbit/s - small beside the
+whole run's ~30 ms/s (demodulation, resampling). In the receiver (test a,
+`baud-dsp`'s thread time, one WBFM decimator open) 30.3 / 29.9 / 29.8 /
+39.6 / 33.2 / 26.7 ms/s at 8 / 12 / 16 / 24 / 32 / 64 with the machine's
+load at 4.8 - 11.9: within its noise. A Pi was not measured; by the factors
+in *CPU* above a Pi 4 core would spend ~4 - 6 x these encoder figures.
+
+**Alternatives not taken.**
+- FLAC (lossless): one minute of D1 is 3,052,212 B at 16 bits (~183 MB/h;
+  24 bits 5,934,654 B) against 112,203 B of Opus at 16 kbit/s: 27 x bigger
+  (6.3 x the 64 kbit/s fullband music coder's 483,135 B). For demodulated
+  radio, noise included, lossless keeps nothing a listener needs at that
+  cost; the players and the route are Opus.
+- Codec 2: speech only, 8 kHz, 0.45 - 3.2 kbit/s; a vocoder, made for
+  speech, not for music, tones or data audio; and it is LGPL - only as a dynamic system library
+  (`docs/dev/licensing.md`, the M17 case: present on some receivers only).
+  Not measured.
+- Excluded by `docs/dev/licensing.md`: AAC (libfdk-aac, never linked or
+  shipped), AMBE / IMBE (mbelib, never committed), anything GPL in
+  kraken_doa. MP3 / Vorbis were not measured: every player, the route and
+  the saved recordings are Opus already.
+- Opus DTX (discontinuous transmission: frames of comfort noise not sent):
+  on the same minute of programme 2.4 % fewer bytes at 16 kbit/s, on an 8 kHz
+  voice run 0.4 %, on a synthetic quiet carrier (noise at -50 dBFS) 43 %.
+  Audio is only recorded while the squelch is open, so the quiet stretches
+  it saves on are few. Not taken; if a store of mostly quiet carriers makes
+  it worth it, its 1 - 2 byte packets could be stored as they are (the
+  store's and the players' one packet every 20 ms would hold) - not tried
+  with the players.
+
+**How it was tested** (2026-12-18; the scratch scripts `vc/e2e/t_q*.py`, a
+clean build of the commit, the fake heimdall `fb_prog.py` with one WBFM
+decimator always open (`scene_d1`) unless said; headless Chromium, real
+clicks and keys):
+- a (`t_qa.py`): from nothing (a settings file without the key) the select
+  says 16 = the status, six entries inside the popover (1600 x 1000); each
+  setting chosen by real input (a click on the label, then arrow keys) in
+  0.8 - 1.0 s; per setting 180 s of store growth and payload (the table
+  above) - monotonic, payload within -9 .. +1 % of nominal, 50 packets a
+  second throughout; then 64 held: the status' `rate` (window 600 s) went
+  22.4 -> 32.0 MB/h over the window and matched the store's growth (32.02)
+  from 600 s on, the popover's line "Writes 32 MB an hour". 15 / 15.
+- b (`t_qb.py`): D1 recording at 16, changed by the select to 64, 8 and 16
+  a minute apart, a named recording spanning them: D1's 216 chunks
+  contiguous to the packet, no run start; packets 37.9 B (hybrid SWB) ->
+  161.0 (CELT fullband) -> 18.0 (SILK) -> 37.1; the page played 26 s across
+  T1 and across T2 at 1x - one segment each, no decoder reset in the
+  stretch, no fault; the recording's Save as one file: ffmpeg decodes D1's
+  Ogg (246.000 s, `audio_ms` 246000, ffprobe 246.0) without an error.
+  17 / 17.
+- c (`t_qc.py`): `BRG_AUD_KBPS:` 5, 65, 16.5, abc, empty, -8, " 16", 0x10
+  each refused, the status and the file stay 16, one log line each with
+  the sentence; 20 through the API: the page shows "20 kbit/s · custom" in
+  its place; 32 survives a restart; a file without the key gives 16 (and
+  the key is written back); 99, "abc" and 12.5 in the file give 16 and one
+  stderr line each. 21 / 21, and 25 / 26 on a second run with a pid check
+  (one restart's helper printed nothing though the pid had changed - the
+  harness's output, the setting came back).
+- d (`t_qd.py`, 1600 x 1000 and a 390 x 844 touch screen, taps): 59a8edfc's
+  page on this receiver - no error, its audio box as before (8 / 8); this
+  page on 59a8edfc's receiver - no error, the Audio quality row hidden
+  (8 / 8). On a phone the closed select shows "16 kbit/s · standard" (its
+  MB/h cut by the width; the phone's own list shows the whole entries).
+- e (`t_qe.py`): the user's 24 kbit/s and 600 MB; a debug playback
+  (p25-three-units) with 64 / 40 MB sent during it: in force there, the file
+  keeps 24 / 600, after the stop 24 / 600 back within 1 s. 8 / 8.
+- The orchestrator's journeys on the clean build: `t_rec.py` 44 / 44,
+  `t_journey_m1.py` docked 41 / 41 and maximised 39 / 39, `t_acc_fm.py` with
+  Hide silence 46 / 46 (as 59a8edfc's branch). `t_wavegap.py` longest gap
+  1.80 s in one run (after a decimator's close, the machine's load ~7; the
+  page sampled a third as often), then 0.32 / 0.36 s against 59a8edfc's
+  build 0.31 / 0.31 s alternating on the same scene - the one run's gap not
+  reproduced.
+- Not done: a listening test; a Pi; a real KrakenSDR (the fake heimdall
+  only); NBFM / AM store growth (the payload follows the bitrate the same
+  way; the store's page packing is per chunk size).
 
 ## 8. The page
 
@@ -1629,7 +1838,11 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
   (`BRG_AUD:<0|1>`; it shows the receiver's state, never ahead of it), the
   space used, of the limit (`BRG_AUD_MB`; the input shows the receiver's
   clamped value once its status echoes it) and Delete (`BRG_AUD_DELETE`,
-  after a `uiConfirm`); the oldest / newest kept, chunks dropped and a
+  after a `uiConfirm`); Audio quality (`#dr-aud-kbps`, `baQualRender`,
+  since 2026-12-18: a select of 8 / 12 / 16 / 24 / 32 / 64 kbit/s, each with
+  its use and measured MB an hour; it shows the receiver's value, never
+  ahead of it; a value set elsewhere is its own entry, "custom"; hidden on a
+  receiver without `kbps`); the oldest / newest kept, chunks dropped and a
   fault (`err`, escaped) as notes. The switch is also in the popover's
   top line, beside the recording's own, where it fits whole (principle 9;
   never on a narrow screen, where the Audio row holds it).
