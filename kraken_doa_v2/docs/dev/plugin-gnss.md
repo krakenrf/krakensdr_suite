@@ -25,6 +25,35 @@ to the other files in this folder (index: `README.md` here, or the table in
   `anti_jam`, `pc_clock` (off for recordings), `sats_map`, `pos_tol` (300 m),
   `cpu` 0 / 1 / 2 = 8 / 12 / 16 slots and 700 / 1500 / 5000 FFTs per second
   of search (x6 for a cold start)
+- The panel's layout (2026-12-18, Carl: the controls were "scattered amongst
+  the decoder window"; the generic `kp::Option` group / advanced / when and
+  `Host::option_state`, *decoder-plugins.md*): the row is `band`, `glo_window`
+  ("Channels", `when = "band=G1|auto"`) and the group "Systems" - chips GPS,
+  Galileo, BeiDou, QZSS, SBAS, NavIC, GLONASS (`gps gal bds qzss sbas irn
+  glo`); everything else is advanced, in the Settings panel: Signals (`l1c`,
+  `sbas_corr`), Galileo OSNMA (`osnma`, `osnma_root` "More Merkle roots
+  (hex)", `osnma_cold_start` "Without a PC clock"), Protection (`anti_jam`,
+  `pc_clock`, `pos_tol`), Display (`sats_map`, `zenith`), Performance
+  (`cpu`). Keys, values and help texts unchanged (saved settings load as
+  before); `band`'s choice labels shortened to "L1 · 1575.42 MHz", "B1I ·
+  1561.098 MHz (BeiDou)" ... and `glo_window`'s to "k -7..-4" ..., the
+  systems of L1 and the windows' centre frequencies moved into the help
+  texts (the page's row was 450 px for Band alone). The declaration order
+  changed (the row first, then the groups): the options reach `option()`
+  at start in that order - the three L1 runs of the orchestrator's check
+  (D1 5 antennas, D1 CH0, the 200 s capture, `--verbose`) gave
+  byte-identical output before and after, the state lines and the
+  wall-clock "decode time" line left out; CPU the same (user 9.5-10.2 s
+  both, interleaved), self-test 0 failed.
+  Run-time states (`option_states()` in decoder.cpp, called from
+  `outputs()` right after the Satellites fact, once per second of input; the
+  SDK passes on only a change): per system chip, `inactive` + a note "on the
+  G1 band" / "on the L1 and B1I bands" (the `bands()` whose centre carries a
+  supported signal of it: `sigs_in_band` + `code_available`) while the RF
+  received (`rx_.rf_hz()`) carries none; else the badge = the Satellites
+  row's own `nsys` count while the system is on and > 0; `glo_window`
+  `hidden` while the RF carries no GLONASS channel. Nothing is sent before
+  the RF is known
 - Structure - a system is new files only: `signals.cpp` the signal table +
   registries (`CodeReg`, `SigTuneReg`, `NavReg`, `LnavPageReg`, `MeasCorrReg`;
   two of one signal fail the self-test), `codes_<sys>.cpp`, the message
