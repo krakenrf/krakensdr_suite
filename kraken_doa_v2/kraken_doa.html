@@ -1966,6 +1966,12 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 #tk-exc-banner .t {font-weight:normal;max-width:360px;overflow:hidden;text-overflow:ellipsis;unicode-bidi:isolate}
 #tk-exc-banner button {display:inline-flex;align-items:center;gap:4px;background:var(--warn-t2);color:var(--warn-d);border:none;border-radius:3px;font-weight:bold;cursor:pointer;padding:2px 8px}
 body.tk-away #tk-exc-banner {display:flex}
+/* 🔊 the recorded audio plays instead of the live audio (the Bearings timeline in the past: baBanner) */
+#ba-banner {display:none;align-items:center;gap:8px;background:var(--warn-d);color:var(--warn-t2);font-weight:bold;font-size:13px;padding:3px 10px;border-radius:4px;white-space:nowrap;box-shadow:0 0 0 2px var(--warn-m);min-width:0}
+#ba-banner .k {display:inline-flex;align-items:center;gap:6px;letter-spacing:.4px}
+#ba-banner .t {font-weight:normal;max-width:300px;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums;unicode-bidi:isolate}
+#ba-banner button {display:inline-flex;align-items:center;gap:4px;background:var(--warn-t2);color:var(--warn-d);border:none;border-radius:3px;font-weight:bold;cursor:pointer;padding:2px 8px}
+body.ba-play #ba-banner {display:flex}
 /* sweep mode: trunk following stands down there (its box is .not-sweep), and the range replaces the frequency */
 body.mode-sweep #tk-exc-banner {display:none}
 body.tk-away #tb-freq .freq-selector {box-shadow:0 0 0 2px var(--warn-m);border-radius:4px}
@@ -4464,6 +4470,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <!-- 📡 Trunk following: the receiver is away for a call outside the span (an excursion): the centre
            shown is not the user's tuning (see 📡 TRUNK FOLLOWING, tkRenderExc) -->
       <div id="tk-exc-banner" role="status"><span class="k"><svg class="ic" aria-hidden="true"><use href="#i-trunk" id="tk-exc-bki"/></svg><span id="tk-exc-bk">AWAY FOR A CALL</span></span><span class="t" id="tk-exc-bt"></span><button type="button" id="tk-exc-bb" onclick="tkBannerAct()" title="Back to your frequency now (the call is not followed further)"><svg class="ic" aria-hidden="true"><use href="#i-home" id="tk-exc-bbi"/></svg><span id="tk-exc-bbt">Return</span></button></div>
+      <!-- 🔊 Recorded audio: the Bearings timeline plays the past - its audio is heard, the live audio is muted
+           meanwhile (baSync / baBanner). The spectrum and the waterfall stay live -->
+      <div id="ba-banner" role="status" title="The audio you hear is the recording's, played from the Bearings timeline - not what the receiver hears now. The live audio is muted meanwhile; the spectrum and the waterfall stay live. LIVE (or pausing the timeline) brings the live audio back."><span class="k"><svg class="ic" aria-hidden="true"><use href="#i-speaker"/></svg><span>REPLAYED AUDIO - not live</span></span><span class="t" id="ba-banner-t"></span><button type="button" onclick="bhGoLive()" title="Back to the present: the live audio again (the timeline's LIVE)"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg><span>LIVE</span></button></div>
       <!-- Center Frequency (SDR#-style) - FIRST. Hidden in independent mode
            (every tuner pane has its own frequency digits and gain) -->
       <div class="tb-group not-indep not-sweep" id="tb-freq">
@@ -52531,12 +52540,40 @@ function baSync() {
   if (!baS && want) baStart();
   baLiveMute(!!baS);
   baRpMute();
+  baBanner();
   baTimerSet();
   if (id) { baStore(); baFetchPump(); }
   if (baSt && !baKeep(baSt)) { if (baSt.fly) { try { baSt.fly.ctl.abort(); } catch (e) {} } baSt = null; }
   if (baS) baCrAsk();
   baMkTrack();
   baClkRender();
+}
+// the top bar's warning while the recorded audio is what the speakers play (#ba-banner; the live audio is muted
+// then - baLiveMute): which decimator's and from when. Not with the page's audio switched off (nothing is heard).
+// Taken away BA_BN_OFF ms after the session ended: a seek or a scrub while playing does not make the top bar jump
+const BA_BN_OFF = 700;
+const baBn = {on: false, timer: 0, key: ''};
+function baBannerOn() { return !!(baS && baS.id === BA_CK) && !!fmEnabled; }
+function baBanner() {
+  if (!baBannerOn()) {
+    if (baBn.on && !baBn.timer) baBn.timer = setTimeout(() => {
+      baBn.timer = 0;
+      if (baBannerOn()) return;
+      baBn.on = false; baBn.key = '';
+      document.body.classList.remove('ba-play');
+    }, BA_BN_OFF);
+    return;
+  }
+  if (baBn.timer) { clearTimeout(baBn.timer); baBn.timer = 0; }
+  if (!baBn.on) { baBn.on = true; document.body.classList.add('ba-play'); }
+  const key = baS.gen + ':' + Math.floor(bhClk.t);
+  if (key === baBn.key) return;
+  baBn.key = key;
+  // (the lane whose audio it is and the frequency it was on then: a decimator's lane names only the decimator)
+  const L = bhLnSel(), el = $id('ba-banner-t'), b = L && !L.earlier ? L.blocks.find(b => b.t0 <= bhClk.t && bhClk.t < b.t1) : null;
+  const txt = (L && L.name ? L.name + (b && b.mhz !== null && !b.k ? ' ' + bhLnMhzTxt(b.mhz) + ' MHz' : '') + ' · ' : '') +
+              bhTime(bhClk.t, true, new Date((bhClk.t - bhClockOff) * 1000).toDateString() !== new Date().toDateString());   // (the day only when it is not today's)
+  if (el && el.textContent !== txt) el.textContent = txt;
 }
 // the page's audio switch (the top bar's, fmEnabled) applies to the recorded audio too (the volume does: one gain -
 // audioEngine.rp, the node the sessions play into)

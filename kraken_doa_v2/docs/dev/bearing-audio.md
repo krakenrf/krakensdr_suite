@@ -2074,6 +2074,37 @@ measure of the audio job: the playhead when a tone change leaves the
 speakers less the change's recorded time): see the test history below,
 *The clock as the driver*.
 
+### The top bar's warning while it plays (2026-12-18)
+
+While a session of the clock plays, the live audio is muted (`baLiveMute`)
+and what the speakers give is the recording's - with nothing on the screen
+above the Bearings window saying so. The top bar now carries a bar for it,
+in the place and the form of the Debug / IQ playback bar (`#pb-banner`) and
+the trunk excursion's (`#tk-exc-banner`): `#ba-banner`, "REPLAYED AUDIO -
+not live", the lane and the frequency it was on then, the moment played
+(the day only when it is not today's), and a LIVE button (`bhGoLive`). Its
+colour is the "Past" badges' (the map's, the DoA windows': the warn
+tokens), not the Debug bar's red: the spectrum and the waterfall stay live,
+only the audio is the past's - the bar's tooltip says so, and there is no
+overlay on the spectrum for the same reason.
+
+`baBanner()` is called from `baSync` right after `baLiveMute`, so the bar
+and the muting cannot disagree: shown while `baS` is the clock's session
+and the page's audio switch is on (switched off, nothing is heard: no bar);
+paused in the past, the live audio is back and the bar goes. It is taken
+away 700 ms after the session ended (`BA_BN_OFF`), so a seek or a scrub
+while playing does not make the top bar's controls jump; its text is
+written once a second at most.
+
+Tested by clicks in headless Chromium on the programme scene (one journey,
+19 checks, 19 pass): no bar in LIVE nor paused in the past; Play - the bar
+within 4 s with the live audio muted and audio fetched; its time moves; a
+click elsewhere on the graph while playing - 30 looks over 1.5 s, never
+hidden; Pause - gone in 0.7 s; the audio switch off - no bar, on again -
+the bar; its LIVE - the timeline LIVE, the bar gone; beside the Debug bar
+(forced) the same height and line; at 390 px inside the screen, no
+sideways scroll. The timeline's own journey (41 checks) passes unchanged.
+
 ### How it was tested (2026-12-04)
 
 A fake heimdall sending a time-coded tone (the second number as one of 20
