@@ -25736,8 +25736,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   const rdfGrids = {};   // "vfo|tid" ("vfo|" = the VFO) -> {m, coarse, fine (canvases)}
   const rdfGridSeq = {};   // "vfo|tid" -> its last grid message's number (rdfGridN; a picture decoded late is dropped)
   let rdfGridN = 0;
-  // 🗺 the rasters as PNG pictures (RDF_GRID_VIEW:png, per connection: 0.4 - 1.7 KB a message on the wire
-  // against 0.7 - 8.5 KB). Decoded here - chunks, DecompressionStream, row filters - never through a canvas
+  // 🗺 the rasters as PNG pictures (RDF_GRID_VIEW:png, per connection: 0.4 - 1.7 KB on the wire against
+  // 0.7 - 8.5 KB for the cells). Decoded here - chunks, DecompressionStream, row filters - never through a canvas
   // (privacy browsers randomise getImageData). Asked only where the browser can inflate; an older receiver
   // ignores it and keeps sending data. off: a picture failed on this connection - the cells again
   const rdfPng = {can: typeof DecompressionStream === 'function', off: false};
