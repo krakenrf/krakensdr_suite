@@ -5982,7 +5982,7 @@ const vec = {lib: '', why: '', map: null, el: null, ready: false, lost: 0, lostA
              shown: false, cam: '', prev: null, parkT: 0, missing: new Set(), retry: new Map(), retryT: 0, refreshT: 0, refreshAt: 0, done: -1,
              okAt: 0, errAt: 0, errWhy: '', errs: 0, lastErr: '', cells: new Map(), tiles: 0, big: 0, frames: 0, frameMs: 0, made: 0, inflight: 0,
              strike: false, okT: 0, pollT: 0, rend: 0, chk: false, guardOn: false, swept: false, crash: null,
-             rtl: '', rtlB: null};
+             rtl: '', rtlB: null, libN: 0, libAt: 0, libT: 0};
 const VEC_NONE = 'not in the saved map';   // a tile none of the set's areas holds (vecTileLoad's refusal)
 // 🚗 drive mode (see 🚗 DRIVE MODE): on; what entering changed in memory and leaving puts back -
 // the map's view and DF selection (mapSave keeps the stored ones while it is on); Follow. Up here:
@@ -6043,20 +6043,22 @@ let offWaitT = 0;
 // the base map's source badge (mapSrcBadge): the view's tiles of the last frame by where they came from
 // (r: this receiver, s: the source, w: still to come, e: the source failed, n: all); mapSrcSt: the state
 // shown [key of the layer, label key, title] - changed only by a frame whose tiles are all settled
-const mapSrcC = {r: 0, s: 0, w: 0, e: 0, n: 0};
+const mapSrcC = {r: 0, s: 0, w: 0, e: 0, n: 0, k: '', at: 0};   // (k: the source counted - mapSrcKey - when an online layer was drawn; at: the frame's time)
 let mapSrcSt = null;
 // 🗺 saved maps used by themselves (mapAutoDecide, docs/dev/offline-maps.md section 6): mapAuto - the saved
 // map DRAWN in place of the CHOSEN online layer this frame (S: its offSets entry, L: its layer, why:
 // 'cover' | 'down' | 'wait'), or none; mapAutoMark - kept per browser: the last view was drawn from that
 // set ('<set id>|<why>'), so the next load waits for the receiver's list before it asks a source;
-// mapAutoDn - the chosen source does not answer (a latch: set by mapSrcDown, ended by the probe or by
-// the source's tiles loading again); vecNoAuto - sets the crash guard took out of automatic use
+// mapAutoDn - the chosen source does not answer (a latch of THAT source - key: mapSrcKey; engaged by
+// mapAutoDown, ended only by a tile of it loading as an image: mapAutoProbe or its own tiles);
+// vecNoAuto - sets the crash guard took out of automatic use
 const MAP_AUTO_KEY = 'kraken_map_auto', VEC_NOAUTO = 'kraken_vec_noauto', VEC_FULL_Z = 14;
 const MAP_WAIT_L = Object.freeze({name: '', max: 22, wait: true, attr: ''});
-const mapAuto = {S: null, L: null, why: '', key: '', cells: false, t0: 0, out: 0, outT: 0};
+const mapAuto = {S: null, L: null, why: '', key: '', cells: false, t0: 0, out: 0, outT: 0, sid: '', gen: '', prep: null, prepNo: null, onl: false};
 const MAP_AUTO_LEAVE = 400;   // ms a view must be not wholly held before rule (b)'s map gives way (mapAutoDecide)
 let mapAutoMark = (() => { try { return String(localStorage.getItem(MAP_AUTO_KEY) || ''); } catch (e) { return ''; } })();
-const mapAutoDn = {on: mapAutoMark.endsWith('|down'), t: 0, fails: 0, at: mapAutoMark.endsWith('|down') ? 1 : 0, busy: false, tm: 0, n: 0};   // (drawn so at the last load: probed at once)
+const mapAutoDn = {on: mapAutoMark.endsWith('|down'), t: 0, fails: 0, at: mapAutoMark.endsWith('|down') ? 1 : 0, busy: false, tm: 0, n: 0,   // (drawn so at the last load: probed at once)
+                   key: null, gen: 0, chk: 0, cbusy: false, nc: 0, wt: 0, vt: 0, v: null};   // (key null: the first frame's source is the latch's)
 const vecNoAuto = (() => { try { const o = JSON.parse(localStorage.getItem(VEC_NOAUTO) || '{}'); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; } })();
 const offColR = {r: 0, b: 0};   // the top-left column's right / bottom edge over the map (offColMeasure): offDraw keeps names clear of it
 // 🗺 Download a map (vector maps, OFFLINE MAPS): the place or view picked (its outline: offDraw), and
@@ -25301,6 +25303,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // a fresh start for the notices and the attribution of the new tiles
     // (and of Google's sessions: a re-saved key starts with new ones)
     mapTileErrAt = 0; mapProvErr = '';
+    mapAutoDnDrop();   // (🗺 the "does not answer" latch was the source of before: dropped, the source asked again)
     clearTimeout(mapDynT); mapDynN++;   // the old provider's pending / running request applies nothing
     mapDynAttr = {k: '', h: ''}; mapDynWant = ''; mapDynZ = {k: '', z: 0}; mapDynFails = 0; mapDynRetry = 0;
     for (const k of Object.keys(gmSess)) delete gmSess[k];
@@ -25553,10 +25556,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     mapAttrUpdate();
     const c = mapCtx;
     c.setTransform(mapDpr, 0, 0, mapDpr, 0, 0);
-    const L = mapDrawnL(), ctx = mapProvCtx();
+    let L = mapDrawnL();
+    const ctx = mapProvCtx();
     // 🗺 a vector set (VECTOR BASE MAP): MapLibre has drawn the base map under this canvas, in step
-    // with this frame - the page paints no background and no tiles (only outside the world's rows)
-    if (vecFrame(L)) vecClear(c);
+    // with this frame - the page paints no background and no tiles (only outside the world's rows).
+    // A vector set made ready under the online layer (mapAuto.prep: rule (b) from the online map): set
+    // to this view under it; drawn from the first frame it has drawn the view (its tiles loaded)
+    const prep = !L.vec && mapAuto.prep;
+    if (prep && vecFrame(prep.S.L, true) && vecDrawn()) { mapAutoSwitch(); L = mapDrawnL(); }
+    if (L.vec ? vecFrame(L) : !mapAuto.prep && vecFrame(L)) vecClear(c);
     else {
       c.fillStyle = L.bg || '#1f252d';
       c.fillRect(0, 0, mapW, mapH);
@@ -25571,8 +25579,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const x0 = Math.floor(left), y0 = Math.max(0, Math.floor(top));
     const x1 = Math.floor(left + mapW / size), y1 = Math.min(n - 1, Math.floor(top + mapH / size));
     const S = L.vec ? null : offSetShown(L);   // 🗺 the receiver's saved set of this layer (OFFLINE MAPS), or null (a vector set: no tiles here)
-    const sc = mapSrcC;   // (🗺 the source badge: where this frame's tiles came from - mapSrcBadge)
+    const sc = mapSrcC;   // (🗺 the source badge: where this frame's tiles came from - mapSrcBadge; the latch: mapAutoDown)
     sc.r = sc.s = sc.w = sc.e = sc.n = 0;
+    sc.k = !L.saved && !L.wait && !L.vec ? mapSrcKey() : ''; sc.at = Date.now();
     for (const [uf, fb] of [[L.url, true], [L.labels, false]]) {
       if (!uf && !(fb && S)) continue;
       const urlf = uf ? (z, x, y) => uf(z, x, y, ctx) : null;
@@ -27093,7 +27102,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const P = mapProv(), src = P.name + (L.name && L.name !== P.name ? ' · ' + L.name : '');
       const part = c.r + ' of ' + c.n + ' tiles from this receiver';
       st = c.r === c.n ? [lk, 'off', src + ' - saved in this receiver'] :
-           c.e && mapSrcDown() ? [lk, 'down', P.name + ' doesn\'t answer; ' + (c.r ? part : 'nothing saved here')] :
+           c.e && (mapAutoDn.on || !c.s && mapSrcDown()) ? [lk, 'down', P.name + ' doesn\'t answer; ' + (c.r ? part : mapNoAutoHolds() || 'nothing saved here')] :
            !c.r ? [lk, 'on', src + ', from the internet'] : [lk, 'mix', part];
     }
     mapSrcSt = st;
@@ -27111,32 +27120,67 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // (mapState.layer, mapLayer / mapLayerKey) stays the user's; what is DRAWN (mapDrawnL) can be a saved
   // map instead, decided at every frame from the view as it is:
   //  (b) the chosen layer a street-type online layer ('street' / 'dark', not Custom), Use saved maps on,
-  //      and a saved vector OpenStreetMap map holding EVERY tile the view needs at the vector map's zoom
-  //      (past the set's deepest level only when that is the schema's full detail, 14): that map;
+  //      and a saved vector OpenStreetMap map whose COMPLETE areas hold EVERY tile the view needs at the
+  //      vector map's zoom (past the set's deepest level only when that is the schema's full detail,
+  //      14): that map - from the online map, made ready under it first (mapAuto.prep, mapDrawNow);
   //  (c) the chosen source does not answer (mapAutoDn): the layer's own set covering part of the view
   //      stays (its tiles drawn one by one, as before); else a vector set holding part of the view, else
-  //      the raster set holding most of it;
+  //      the raster set holding most of it - complete areas first; an area not complete (with a tile)
+  //      only when no complete area of any set holds part of the view;
   //  the page load after a view drawn so (mapAutoMark): the receiver's list is awaited first (no source
   //  asked - MAP_WAIT_L, at most OFF_LIST_WAIT).
   // Order among vector sets: the managed one (Download a map), then file sets by name; raster sets: the
   // most tiles of the view, then by name. A set the crash guard took out (vecNoAuto) is skipped.
   function mapDrawnL() { return mapAuto.L || mapLayer(); }
+  const MAP_AUTO_PREP = 10000, MAP_AUTO_PREP_AGAIN = 30000;   // (rule (b) from the online map: ready in 10 s, else again in 30 s)
   function mapAutoDecide() {
-    const was = mapAuto.key, prev = mapAuto.why === 'cover' ? mapAuto.S : null;
-    mapAuto.S = null; mapAuto.L = null; mapAuto.why = ''; mapAuto.key = ''; mapAuto.cells = false;
+    // (the set drawn so far by rule (b): known by its id and content, never by the object - a state
+    // broadcast makes new offSets entries)
+    const was = mapAuto.key, prevId = mapAuto.why === 'cover' ? mapAuto.sid : '', prevGen = mapAuto.gen, onl = mapAuto.onl;
+    mapAuto.S = null; mapAuto.L = null; mapAuto.why = ''; mapAuto.key = ''; mapAuto.cells = false; mapAuto.sid = ''; mapAuto.gen = '';
+    let prep = null;
     const Lc = mapLayer(), lk = mapLayerKey();
     if (!Lc.saved && !Lc.wait && mapW > 0 && mapH > 0) {   // (an online layer chosen; the map laid out)
       if (mapAutoMark && mapListWait()) { mapAuto.L = MAP_WAIT_L; mapAuto.why = 'wait'; mapAuto.key = 'wait'; }
       else if (offSets.size) {
         const down = mapAutoDown();
         let S = null, why = 'cover';
-        if (mapState.autoSaved !== false && (lk === 'street' || lk === 'dark') && !mapProv().custom) S = mapAutoVec(false, prev);
-        if (!S && down) {
-          const own = offSetShown(Lc);
-          if (!(own && mapRasterCover(own) > 0)) { S = mapAutoVec(true) || mapAutoRaster(own); why = 'down'; }
+        if (mapState.autoSaved !== false && (lk === 'street' || lk === 'dark') && !mapProv().custom) {
+          S = mapAutoVec(false, prevId, prevGen);
+          // the online layer drawn (and the source answering): the vector map is made ready UNDER it -
+          // mapDrawNow switches at the first frame the vector map has drawn the view; not ready in
+          // MAP_AUTO_PREP: the online map stays, tried again MAP_AUTO_PREP_AGAIN later or at the next
+          // view that holds
+          const no = mapAuto.prepNo, now = Date.now();
+          if (!S) { if (no) no.held = false; }
+          else if (onl && !down) {
+            if (!(no && no.id === S.s.id && no.held && now < no.until)) {
+              const p0 = mapAuto.prep;
+              prep = p0 && p0.id === S.s.id ? p0 : {id: S.s.id, t0: now};
+              if (prep !== p0) setTimeout(mapDraw, MAP_AUTO_PREP + 50);
+              prep.S = S;
+              mapAuto.prepNo = null;
+              if (now - prep.t0 > MAP_AUTO_PREP) {
+                mapAuto.prepNo = {id: S.s.id, until: now + MAP_AUTO_PREP_AGAIN, held: true};
+                setTimeout(mapDraw, MAP_AUTO_PREP_AGAIN + 50);
+                prep = null;
+              }
+            }
+            S = null;
+          }
         }
-        if (S) { mapAuto.S = S; mapAuto.L = S.L; mapAuto.why = why; mapAuto.key = S.s.id + '|' + why; }
-        else if (mapAuto.cells && (mapAutoMark || !mapTileOk) && performance.now() - (mapAuto.t0 || (mapAuto.t0 = performance.now())) < 3000) {
+        if (!S && !prep && down) {
+          const own = offSetShown(Lc);
+          if (!(own && mapRasterCover(own, false) > 0)) {
+            S = mapAutoVec(true) || mapAutoRaster(own, false);
+            // an area that is not complete: the last resort - no complete area of any set holds part of
+            // the view - and only with a tile in it
+            if (!S && !(own && mapRasterCover(own, true) > 0)) S = mapAutoVec(true, '', '', true) || mapAutoRaster(own, true);
+            why = 'down';
+          }
+        }
+        if (S) mapAutoSet(S, why);
+        else if (!prep && mapAuto.cells && (mapAutoMark || !mapTileOk) && performance.now() - (mapAuto.t0 || (mapAuto.t0 = performance.now())) < 3000) {
           // (a vector set's cells still on their way, the last view drawn from a saved map or no online tile
           // loaded yet: the grid a moment longer - not the source asked for a view the set may hold)
           mapAuto.L = MAP_WAIT_L; mapAuto.why = 'wait'; mapAuto.key = 'wait';
@@ -27146,8 +27190,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (offState && mapAuto.why !== 'wait') mapAutoKeep(mapAuto.S ? mapAuto.key : '');
       else if (!offState && mapAutoMark && !mapListWait()) mapAutoKeep('');   // (no list in OFF_LIST_WAIT: an older receiver - not awaited again)
     }
+    mapAuto.prep = prep;
+    mapAuto.onl = !mapAuto.L && !Lc.saved && !Lc.wait;
     if (mapAuto.why !== 'wait' && offState) mapAuto.t0 = 0;
     if (mapAuto.key !== was) setTimeout(() => { mapLaySync(); if (offReady && mapState.off) offRender(); }, 0);   // (the rows' "shown", the panel's)
+  }
+  function mapAutoSet(S, why) {
+    mapAuto.S = S; mapAuto.L = S.L; mapAuto.why = why; mapAuto.key = S.s.id + '|' + why;
+    mapAuto.sid = S.s.id; mapAuto.gen = S.L.vec ? vecGenOf(S) : '';
+  }
+  // mapDrawNow: the vector map made ready under the online layer has drawn this view - drawn from now on
+  function mapAutoSwitch() {
+    const p = mapAuto.prep;
+    mapAuto.prep = null;
+    mapAutoSet(p.S, 'cover');
+    mapAuto.onl = false;
+    if (offState) mapAutoKeep(mapAuto.key);
+    setTimeout(() => { mapLaySync(); if (offReady && mapState.off) offRender(); }, 0);
   }
   function mapAutoKeep(k) {
     if (mapAutoMark === k) return;
@@ -27155,15 +27214,22 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     try { if (k) localStorage.setItem(MAP_AUTO_KEY, k); else localStorage.removeItem(MAP_AUTO_KEY); } catch (e) {}
   }
   // a vector set to draw: the first by order holding the whole view (any: the one holding most of it), or
-  // null. Damping (whole view):
-  // the set drawn so far (prev) is kept while it holds the view - another set first by order does not
-  // take over - and, once it does not, for MAP_AUTO_LEAVE ms more while it still holds part of it: a
-  // view that is not held for a moment only (a zoom through an integer zoom, where the vector map's tiles
-  // halve in size and the view needs a few more of them) switches nothing
-  function mapAutoVec(any, prev) {
-    if (vec.lib === 'fail' || vec.lib === 'err') return null;
-    const ok = S => S && S.L && S.L.vec && offSets.get(S.s.id) === S && !(mapHas(vecNoAuto, S.s.id) && vecNoAuto[S.s.id] === vecGenOf(S));
-    if (!any && ok(prev)) {
+  // null; inc: areas that are not complete count too (rule (c)'s last resort). Damping (whole view):
+  // the set drawn so far (prevId, with its content prevGen) is kept while it holds the view - another
+  // set first by order does not take over - and, once it does not, for MAP_AUTO_LEAVE ms more while it
+  // still holds part of it: a view that is not held for a moment only (a zoom through an integer zoom,
+  // where the vector map's tiles halve in size and the view needs a few more of them) switches nothing.
+  // The map library that failed to load ('err'): asked again by itself (vecLibRetry) - meanwhile null
+  function mapAutoVec(any, prevId, prevGen, inc) {
+    if (vec.lib === 'fail') return null;
+    const S = mapAutoVecPick(any, prevId, prevGen, inc);
+    if (S && vec.lib === 'err') { vecLibRetry(); return null; }
+    return S;
+  }
+  function mapAutoVecPick(any, prevId, prevGen, inc) {
+    const ok = S => S && S.L && S.L.vec && !(mapHas(vecNoAuto, S.s.id) && vecNoAuto[S.s.id] === vecGenOf(S));
+    const prev = prevId ? offSets.get(prevId) : null;
+    if (!any && ok(prev) && vecGenOf(prev) === prevGen) {
       const c = vecViewCover(prev, false);
       if (c.n && c.k === c.n) { mapAuto.out = 0; return prev; }
       if (c.k > 0) {
@@ -27180,32 +27246,45 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     sets.sort((a, b) => (b.s.managed ? 1 : 0) - (a.s.managed ? 1 : 0) || String(a.s.name || a.s.id).localeCompare(String(b.s.name || b.s.id)) || (a.s.id < b.s.id ? -1 : 1));
     let best = null, bk = 0;   // (any: the set holding most of the view; a tie by the order)
     for (const S of sets) {
-      const c = vecViewCover(S, any);
+      const c = vecViewCover(S, any, inc);
       if (c.n && (any ? c.k > 0 : c.k === c.n)) { if (!any) return S; if (c.k > bk) { best = S; bk = c.k; } }
     }
     return best;
   }
-  // the raster set (not own) holding most of the view's tiles, or null
-  function mapAutoRaster(own) {
+  // the raster set (not own) holding most of the view's tiles, or null (inc: areas not complete count too)
+  function mapAutoRaster(own, inc) {
     let best = null, bk = 0;
-    const sets = [...offSets.values()].filter(S => S.L && !S.L.vec && S !== own).sort((a, b) => String(a.s.name || a.s.id).localeCompare(String(b.s.name || b.s.id)));
-    for (const S of sets) { const k = mapRasterCover(S); if (k > bk) { best = S; bk = k; } }
+    const oid = own ? own.s.id : '';
+    const sets = [...offSets.values()].filter(S => S.L && !S.L.vec && S.s.id !== oid).sort((a, b) => String(a.s.name || a.s.id).localeCompare(String(b.s.name || b.s.id)));
+    for (const S of sets) { const k = mapRasterCover(S, inc); if (k > bk) { best = S; bk = k; } }
     return best;
   }
-  // the view's tiles (at the page's tile zoom) in a raster set's areas' footprints
-  function mapRasterCover(S) {
+  // the view's tiles (at the page's tile zoom) in a raster set's areas' footprints - complete areas, or
+  // (inc) also those not complete that hold a tile
+  function mapRasterCover(S, inc) {
     const tz = Math.max(0, Math.min(22, Math.round(mapState.z))), n = 1 << tz, size = 256 * Math.pow(2, mapState.z - tz);
     const left = mapState.mx * n - mapW / 2 / size, top = mapState.my * n - mapH / 2 / size;
     const x0 = Math.floor(left), x1 = Math.floor(left + mapW / size), y0 = Math.max(0, Math.floor(top)), y1 = Math.min(n - 1, Math.floor(top + mapH / size));
     if ((x1 - x0 + 1) * (y1 - y0 + 1) > 600) return 0;
     let k = 0;
-    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (offCovers(S, tz, ((x % n) + n) % n, y)) k++;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (offCoversDone(S, tz, ((x % n) + n) % n, y, inc)) k++;
     return k;
+  }
+  // offCovers by the areas that count: complete ones (done = total), and with inc those holding a tile
+  function offCoversDone(S, L, x, y, inc) {
+    const a = S.a;
+    for (let i = 0, j = 0; i < a.length; i += 6, j++) {
+      if (S.inc[j] && !(inc && S.d[j] > 0)) continue;
+      const k = L - a[i];
+      if (k <= 0 ? offIn(a, i, L, x, y) : offIn(a, i, a[i], x >> k, y >> k)) return true;
+    }
+    return false;
   }
   // how many of the view's tiles a vector set holds at the vector map's zoom ({n, k}): MapLibre's camera
   // is the page's zoom - 1 with 512 px tiles, so its tiles are of zoom floor(z - 1). Past the set's
-  // deepest level: only a full-detail set (14) covers it - or, deep (the source down), any
-  function vecViewCover(S, deep) {
+  // deepest level: only a full-detail set (14) covers it - or, deep (the source down), any. inc: areas
+  // that are not complete count too (with a tile)
+  function vecViewCover(S, deep, inc) {
     let vz = Math.max(0, Math.floor(mapState.z - 1));
     const mz = S.L.max;
     if (vz > mz) { if (mz < VEC_FULL_Z && !deep) return {n: 1, k: 0}; vz = mz; }
@@ -27214,14 +27293,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const x0 = Math.floor(left), x1 = Math.floor(left + mapW / size), y0 = Math.max(0, Math.floor(top)), y1 = Math.min(n2 - 1, Math.floor(top + mapH / size));
     if ((x1 - x0 + 1) * (y1 - y0 + 1) > 600) return {n: 1, k: 0};
     let n = 0, k = 0;
-    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { n++; if (vecHolds(S, vz, ((x % n2) + n2) % n2, y, deep)) k++; }
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { n++; if (vecHolds(S, vz, ((x % n2) + n2) % n2, y, deep, inc)) k++; }
     return {n, k};
   }
-  // vecCovers, but a cells area whose cells are not known yet holds nothing (its rectangle is larger);
-  // deep: a tile deeper than an area's detail counts by its ancestor at that detail
-  function vecHolds(S, z, x, y, deep) {
+  // vecCovers, but a cells area whose cells are not known yet holds nothing (its rectangle is larger),
+  // and an area that is not complete (done < total: downloading, paused, broken off, still counted)
+  // holds nothing - with inc, one holding a tile does; deep: a tile deeper than an area's detail counts
+  // by its ancestor at that detail
+  function vecHolds(S, z, x, y, deep, inc) {
     const ar = S.L.areas;
     for (let i = 0, j = 0; j < ar.length; i += 6, j++) {
+      if (S.inc[j] && !(inc && S.d[j] > 0)) continue;
       const r = ar[j], az = S.a[i], k = deep && z > az ? z - az : 0, L = z - k, X = x >> k, Y = y >> k;
       if (!offIn(S.a, i, L, X, Y)) continue;   // (outside its rectangle: its cells are not asked for)
       if (offI(r.cells) > 0) {
@@ -27234,39 +27316,163 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     return false;
   }
-  // the chosen source does not answer: latched when mapSrcDown says so; it ends when the source's tiles
-  // load again (mapTileOk after the latch) or the probe gets an answer. Under a saved map no tile of the
-  // source is asked - the probe (mapAutoProbe) is the only request: ONE tile, at the tiles' back-off pace
-  function mapAutoDown() {
-    const d = mapAutoDn;
-    if (d.on && mapTileOk > d.t) { d.on = false; d.fails = 0; }
-    if (!d.on && mapSrcDown()) { d.on = true; d.t = Date.now(); d.at = 0; }
-    return d.on;
+  // --- the chosen source does not answer: a latch of THAT source (mapSrcKey: provider, layer, what makes
+  // its tile address) - another source picked (Layers) or Setup Settings saved drops it at once.
+  // Engaged (mapAutoDown), from the last frame of this source drawn (mapSrcC) and mapSrcDown's timing
+  // (a tile failed in the last 60 s, none loaded for 30 s; at a page load with every tile failing: at
+  // once): (i) no tile of the view drawn from the source - at once; (ii) some drawn - ONE check request
+  // for one of the failed tiles (mapAutoCheck): rejected (the network does not reach the source) ->
+  // latched; answered, whatever its status -> not, and no check of this source for MAP_AUTO_QUIET (a
+  // missing tile among loaded ones never brings a saved map). The way back (mapAutoVerify): a tile of the
+  // source loading as an image (the probe, mapAutoProbe, or one of its own) - the saved map stays drawn
+  // while the view's source tiles are asked once in the background; when they have settled: none failed
+  // -> the online map; none loaded -> still latched; some of each -> the check request decides. No
+  // request to a source carries no-cache headers (OpenStreetMap's tile usage policy): the browser's
+  // default cache mode - a failed tile is not in its cache, so asking one tests the network
+  const MAP_AUTO_CHECK_MS = 10000, MAP_AUTO_QUIET = 300000, MAP_AUTO_SETTLE = 20000;
+  function mapSrcKey() {
+    const id = mapProvId(), P = MAP_PROVIDERS[id];
+    return id + '|' + mapLayerKey() + '|' + (mapProvCfg.keys[id] || '').trim() + '|' + (P.custom ? JSON.stringify(mapProvCfg.cu || {}) : '');
   }
-  // one request of the chosen layer's tile at the view's centre (no-cors, no-store: an answer from the
-  // network, not the browser's cache; sent as a tile is, with the page's referrer); an answer of any kind ends the latch (and the source's errors are forgotten,
-  // so its tiles failing again latch it again at once); none: again after 15 s doubling to 5 min - the
-  // doubling kept until the source's tiles really load again
+  function mapAutoDnDrop() {
+    const d = mapAutoDn;
+    clearTimeout(d.tm); clearTimeout(d.wt); clearTimeout(d.vt);
+    d.tm = d.wt = d.vt = 0; d.on = false; d.fails = 0; d.at = 0; d.chk = 0; d.busy = false; d.cbusy = false; d.v = null; d.gen++;   // (gen: a late answer for the source of before is ignored)
+    mapTileErrAt = 0;
+    for (const [u, t] of mapTiles) if (t.st === 'err' && !u.startsWith('maptiles/')) t.retry = 0;   // (a fresh start: failed tiles asked at once)
+  }
+  function mapAutoDnEnd() {
+    const d = mapAutoDn;
+    clearTimeout(d.tm); clearTimeout(d.vt);
+    d.tm = d.vt = 0; d.on = false; d.fails = 0; d.at = 0; d.chk = 0; d.busy = false; d.cbusy = false; d.v = null; d.gen++;
+    mapTileErrAt = 0;
+  }
+  // still latched after a try: the probe's pace doubles (15 s, 30 s, ... 5 min)
+  function mapAutoDnStay() {
+    const d = mapAutoDn;
+    d.fails++; d.t = Date.now(); d.at = d.t + Math.min(300000, 15000 * Math.pow(2, d.fails)); d.v = null;
+  }
+  function mapAutoDown() {
+    const d = mapAutoDn, k = mapSrcKey();
+    if (d.key !== k) { if (d.key !== null) mapAutoDnDrop(); d.key = k; }
+    if (d.on) {
+      if (d.v) mapAutoVerify();
+      else if (mapTileOk > d.t && !d.cbusy) mapAutoVerify(true);   // (the probe's tile or one of the source's own loaded)
+      return d.on;
+    }
+    const c = mapSrcC;
+    if (c.k !== k || !c.e) return false;
+    if (!mapSrcDown()) {
+      // (not yet 30 s without a loaded tile: a frame then, to judge again - nothing else may draw one)
+      if (mapTileErrAt && !d.wt) { const w = mapTileOk + 30000 - Date.now(); if (w > 0) d.wt = setTimeout(() => { d.wt = 0; mapDraw(); }, w + 50); }
+      return false;
+    }
+    if (!c.s) { d.on = true; d.t = Date.now(); d.at = 0; return true; }
+    const u = mapViewUrls().find(x => { const t = mapTiles.get(x); return t && t.st === 'err'; });
+    if (u && !d.cbusy && Date.now() >= d.chk) mapAutoCheck(u, ok => { if (ok) d.chk = Date.now() + MAP_AUTO_QUIET; else { d.on = true; d.t = Date.now(); d.at = 0; } });
+    return false;
+  }
+  // the view's source tiles of the chosen layer (not those its own saved set holds), nearest the centre first
+  function mapViewUrls() {
+    const L = mapLayer();
+    if (!L.url || L.saved || L.wait || L.vec) return [];
+    const ctx = mapProvCtx(), S = offSetShown(L);
+    const tz = Math.max(0, Math.min(mapLayerMax(L), Math.round(mapState.z) - (L.tile === 512 ? 1 : 0)));
+    const size = 256 * Math.pow(2, mapState.z - tz), n = 1 << tz;
+    const left = mapState.mx * n - mapW / 2 / size, top = mapState.my * n - mapH / 2 / size;
+    const x0 = Math.floor(left), y0 = Math.max(0, Math.floor(top)), x1 = Math.floor(left + mapW / size), y1 = Math.min(n - 1, Math.floor(top + mapH / size));
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 600) return [];
+    const cx = mapState.mx * n, cy = mapState.my * n, out = [];
+    for (let y = y0; y <= y1; y++)
+      for (let x = x0; x <= x1; x++) {
+        const xx = ((x % n) + n) % n;
+        if (S && offHas(S, tz, xx, y)) continue;
+        const u = L.url(tz, xx, y, ctx);
+        if (u) out.push([(x + 0.5 - cx) * (x + 0.5 - cx) + (y + 0.5 - cy) * (y + 0.5 - cy), u]);
+      }
+    return out.sort((a, b) => a[0] - b[0]).map(a => a[1]);
+  }
+  // the check request: is the network reaching the source? One request for a FAILED tile (no-cors, no
+  // credentials, the default cache mode; given up after MAP_AUTO_CHECK_MS): answered, whatever its
+  // status -> done(true); rejected -> done(false)
+  function mapAutoCheck(url, done) {
+    const d = mapAutoDn;
+    d.cbusy = true; d.nc++;
+    const g = d.gen, ac = typeof AbortController === 'function' ? new AbortController() : null;
+    const to = setTimeout(() => { if (ac) ac.abort(); }, MAP_AUTO_CHECK_MS);
+    fetch(url, {mode: 'no-cors', credentials: 'omit', signal: ac ? ac.signal : undefined}).then(() => true, () => false).then(ok => {
+      clearTimeout(to);
+      if (g !== d.gen) return;
+      d.cbusy = false;
+      done(ok);
+      mapDraw();
+    });
+  }
+  // the probe: ONE tile of the chosen layer through the tile loader (an image with a size; an HTTP error,
+  // HTML or a cut connection is a failure) - a tile that FAILED if one is known (not in the browser's
+  // cache: it tests the network), else the tile at the view's centre. 15 s after the latch, doubling to
+  // 5 min; a failure keeps the latch (nothing else drawn in between); a load: mapAutoVerify
   function mapAutoProbe() {
     const d = mapAutoDn, now = Date.now();
-    if (d.busy) return;
+    if (d.busy || d.v || d.cbusy) return;
     if (!d.at) d.at = now + Math.min(300000, 15000 * Math.pow(2, d.fails));
     if (now < d.at) { if (!d.tm) d.tm = setTimeout(() => { d.tm = 0; mapDraw(); }, d.at - now + 20); return; }
-    const L = mapLayer(), tz = Math.max(0, Math.min(L.max || 19, Math.round(mapState.z))), n = 1 << tz;
-    const url = L.url ? L.url(tz, ((Math.floor(mapState.mx * n) % n) + n) % n, Math.max(0, Math.min(n - 1, Math.floor(mapState.my * n))), mapProvCtx()) : null;
+    const us = mapViewUrls();
+    const url = us.find(u => { const t = mapTiles.get(u); return t && t.st === 'err'; }) || us[0];
     if (!url) { d.at = now + 15000; return; }
     d.busy = true; d.n++;
-    const done = ok => {
+    const g = d.gen;
+    let t = mapTiles.get(url);
+    if (!t) t = mapTile(url);
+    else if (t.st !== 'loading') mapTileLoad(t, url);
+    const end = () => {
+      if (g !== d.gen || !d.busy) return;
+      if (t.st === 'loading' && Date.now() - now < MAP_AUTO_SETTLE) { setTimeout(end, 250); return; }
       d.busy = false;
-      if (ok) {   // (the view's own tiles of the source asked again at once, not at their back-off)
-        d.on = false; d.at = 0; mapTileErrAt = 0;
-        for (const [u, t] of mapTiles) if (t.st === 'err' && !u.startsWith('maptiles/')) t.retry = 0;
-      }
-      else { d.fails++; d.at = Date.now() + Math.min(300000, 15000 * Math.pow(2, d.fails)); }
-      mapDraw();
+      if (t.st !== 'ok') { mapAutoDnStay(); mapDraw(); }   // (a load: mapTileOk > d.t - mapAutoDown starts mapAutoVerify)
     };
-    fetch(url, {mode: 'no-cors', cache: 'no-store', credentials: 'omit'}).then(() => done(true), () => done(false));
+    setTimeout(end, 250);
   }
+  // the way back, made quietly: the view's source tiles asked once in the background (the saved map and
+  // the badge stay); when they have settled (or after MAP_AUTO_SETTLE) the one decision
+  function mapAutoVerify(start) {
+    const d = mapAutoDn, now = Date.now();
+    if (start) {
+      const us = mapViewUrls();
+      d.v = {t0: now, us};
+      for (const u of us) {
+        const t = mapTiles.get(u);
+        if (!t) mapTile(u);
+        else if (t.st === 'err') { t.retry = 0; mapTileLoad(t, u); }
+      }
+      clearTimeout(d.vt);
+      d.vt = setTimeout(() => { d.vt = 0; mapDraw(); }, MAP_AUTO_SETTLE + 50);
+      return;
+    }
+    const v = d.v;
+    let ok = 0, bad = '', wait = 0;
+    for (const u of v.us) {
+      const t = mapTiles.get(u);
+      if (t && t.st === 'ok') ok++;
+      else if (t && t.st === 'loading' && now - v.t0 < MAP_AUTO_SETTLE) wait++;
+      else if (!bad) bad = u;
+    }
+    if (wait) return;
+    if (!bad) { mapAutoDnEnd(); return; }   // (none failed: the online map - the one switch)
+    if (!ok) { mapAutoDnStay(); return; }    // (none loaded: still latched, the pace doubling)
+    d.v = null; d.t = now;
+    mapAutoCheck(bad, answered => { if (answered) mapAutoDnEnd(); else mapAutoDnStay(); });
+  }
+
+  // 🗺 a vector set the crash guard took out of automatic use that holds part of the view: '"<name>" failed
+  // to draw' (the badge's "No internet" tip names it), or ''
+  function mapNoAutoHolds() {
+    for (const S of offSets.values())
+      if (S.L && S.L.vec && vecOut(S) && vecViewCover(S, true, true).k > 0) return '"' + offPlain(S.s.name || S.s.id) + '" failed to draw';
+    return '';
+  }
+  // the set is out of automatic use in this browser (the crash guard's trip; until picked and survived)
+  function vecOut(S) { return !!S && mapHas(vecNoAuto, S.s.id) && vecNoAuto[S.s.id] === vecGenOf(S); }
   // a click: the Offline maps panel, when the receiver keeps offline maps (nothing else)
   function mapSrcClick() { if (offState && !mapState.off) offToggle(); }
   // the data date of a set's areas (a range when they differ), or ''
@@ -27326,7 +27532,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function vecTheme() {
     const t = mapState.vecTheme;
     if (t === 'light' || t === 'dark') return t;
-    if (mapAuto.L && mapAuto.L.vec && mapLayerKey() === 'dark') return 'dark';   // (🗺 in place of a dark online layer)
+    if ((mapAuto.L && mapAuto.L.vec || mapAuto.prep) && mapLayerKey() === 'dark') return 'dark';   // (🗺 in place of a dark online layer, or made ready for it)
     return driveOn && typeof driveDay === 'function' && !driveDay() ? 'dark' : 'light';
   }
   // the page's own address up to its folder (the vendored files, the worker and the sprite need absolute addresses)
@@ -27335,7 +27541,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // --- Layers -> Base map: the row (why it can't be drawn) and the style buttons ---
   // The rows' HTML does not change with the library's state (the menu would be rebuilt under the
   // keyboard's focus): vecLaySync sets the row's state in place - every frame of mapLaySync
-  const VEC_ROW_TIP = 'An OpenStreetMap vector map saved in this receiver.';
+  const VEC_ROW_TIP = 'An OpenStreetMap vector map saved in this receiver.', VEC_OUT_TIP = 'Failed to draw twice - pick it to retry.';
   function vecRowHtml(S, scope) {
     return `<label class="ml-row" data-ml-vrow="1" title="${escapeHtml(VEC_ROW_TIP)}"><span class="ml-n">${offTx(S.s.name)}</span><span class="ml-sv">saved</span>` +
       `<span class="ml-why"></span>` +
@@ -27358,12 +27564,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // the rows' state: 'fail' can't be picked; 'err' can (picked again, it tries again); "loading…" on
     // the row picked only. The tip through tipText (the page's tips move a title to data-tip)
     const dis = vec.lib === 'fail', st = dis ? 'needs WebGL' : vec.lib === 'err' ? 'not loaded' : '';
-    const tip = dis || vec.lib === 'err' ? vec.why : VEC_ROW_TIP;
+    // (a set the crash guard took out of automatic use: "failed to draw" until it is picked and survives)
     for (const r of document.querySelectorAll('label[data-ml-vrow]')) {
+      const w = r.querySelector('.ml-why'), i = r.querySelector('input');
+      const out = !st && !!i && vecOut(offSets.get(String(i.dataset.mlLayer || '').slice(6)));
+      const tip = st ? vec.why : out ? VEC_OUT_TIP : VEC_ROW_TIP;
       if (r.classList.contains('dis') !== dis) r.classList.toggle('dis', dis);
       if (tipText(r) !== tip) r.title = tip;
-      const w = r.querySelector('.ml-why'), i = r.querySelector('input');
-      const t = st || (vec.lib === 'load' && i && i.dataset.mlLayer === mapState.layer ? 'loading…' : '');
+      const t = st || (out ? 'failed to draw' : vec.lib === 'load' && i && i.dataset.mlLayer === mapState.layer ? 'loading…' : '');
       if (w && w.textContent !== t) w.textContent = t;
       if (i && i.disabled !== dis) i.disabled = dis;
     }
@@ -27382,6 +27590,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (vec.lib === 'err') { vec.lib = ''; vec.why = ''; }   // (tried again by the next frame: vecFrame -> vecLoad)
   }
 
+  // the library failed to load ('err') and a rule of automatic use would draw a vector set: asked again by
+  // itself after VEC_LIB_RETRY (15 s, 1 min, 5 min, then every 5 min) - no click needed
+  const VEC_LIB_RETRY = [15000, 60000, 300000];
+  function vecLibRetry() {
+    const now = Date.now();
+    if (!vec.libAt) vec.libAt = now + VEC_LIB_RETRY[Math.min(vec.libN, VEC_LIB_RETRY.length - 1)];
+    if (now >= vec.libAt) { vec.libN++; vec.libAt = 0; vec.lib = ''; vec.why = ''; vecLoad(); return; }
+    if (!vec.libT) vec.libT = setTimeout(() => { vec.libT = 0; mapDraw(); }, vec.libAt - now + 20);
+  }
   // --- the library: loaded when a vector set is first shown ---
   // A file that does not come -> 'err': the row says why - 404: the receiver has no such file (an older
   // or damaged installation); else not reached (the receiver restarting, the Wi-Fi gone) - and picked
@@ -27417,6 +27634,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       ml.setWorkerUrl(base + W);
       ml.addProtocol('kmapv', vecTileLoad);
       vec.lib = 'ok';
+      vec.libN = 0; vec.libAt = 0;
       vecRtlGive();   // (after setWorkerUrl: the plugin's state goes to MapLibre's workers)
       mapLaySync();
       mapDraw();
@@ -27490,6 +27708,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function vecFail(why, again) {
     vec.lib = again ? 'err' : 'fail';
     vec.why = why;
+    vec.libAt = 0;   // (automatic use asks again: vecLibRetry's next step from now)
     vecDestroy();
     const k = mapState.layer;
     if (typeof k === 'string' && k.startsWith('saved:') && vec.prev !== null) {
@@ -27550,6 +27769,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     m.on('webglcontextrestored', () => { if (vec.map !== m) return; vec.lost = 0; vec.cam = ''; mapDraw(); });
     // the crash guard: this start is a strike until the map has drawn its view and stayed up (vecStrike)
     m.on('render', () => { if (vec.map === m) vec.rend++; });
+    m.on('idle', () => { if (vec.map === m && mapAuto.prep) mapDraw(); });   // (🗺 made ready under the online layer: its tiles are in - mapDrawNow switches)
     vecStrike(L.saved);
     vecRtl();   // (the right-to-left plugin, if not set yet: tried again whenever the map is made)
     return true;
@@ -27644,7 +27864,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // survived: the strike goes, and a set taken out of automatic use is used by itself again
   function vecSurvived() {
-    if (vec.sid && mapHas(vecNoAuto, vec.sid)) { delete vecNoAuto[vec.sid]; try { localStorage.setItem(VEC_NOAUTO, JSON.stringify(vecNoAuto)); } catch (e) {} }
+    if (vec.sid && mapHas(vecNoAuto, vec.sid)) { delete vecNoAuto[vec.sid]; try { localStorage.setItem(VEC_NOAUTO, JSON.stringify(vecNoAuto)); } catch (e) {} mapLaySync(); }
     vecRelease();
   }
   // hidden (or frozen) after the view was drawn - a phone locked, another app: survived at once (the OS
@@ -27746,12 +27966,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // --- the frame: in step with the page's ---
   // From mapDrawNow, every frame: true = MapLibre has drawn the base map for this very view (the page
   // then paints none); false = the page draws its own background and grid (not a vector set, the
-  // library loading, the map's style loading, a lost context)
-  function vecFrame(L) {
+  // library loading, the map's style loading, a lost context). prep: made ready under the online layer
+  // (mapAuto.prep) - the page draws that layer over it
+  function vecFrame(L, prep) {
     if (!vec.swept) { vec.swept = true; vecGuardSweep(); }
     if (!L.vec) { vecHide(); return false; }
     // the crash guard's trip: once, at load, for the stored layer - a pick before it is never judged
-    if (!vec.chk) { vec.chk = true; if (vecTrip(L.saved, mapAuto.L === L)) return false; }
+    if (!vec.chk) { vec.chk = true; if (vecTrip(L.saved, !!prep || mapAuto.L === L)) return false; }
     const was = vec.shown;
     vec.shown = true;
     if (vec.lib !== 'ok') { if (!vec.lib) vecLoad(); return false; }
@@ -27797,7 +28018,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       vec.frameMs += performance.now() - t0;
     }
     if (!vec.ready) return false;
-    offTileOkAt = Date.now();   // (the rings' colour follows the map's: mapRings)
+    if (!prep) offTileOkAt = Date.now();   // (the rings' colour follows the map's: mapRings)
     return true;
   }
   // the page's canvas over a drawn vector map: clear, but outside the world's rows (a low zoom in a
