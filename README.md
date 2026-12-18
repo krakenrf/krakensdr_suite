@@ -640,6 +640,10 @@ Direction finding needs Coherent mode.
     with the playhead (the speaker beside the speed turns it on / off, the
     next button skips silence). **Mark** (or M) adds the transmission you
     just heard to the ranges - select by ear; pressed again it takes it out.
+  - **Recordings**: the timeline shows one recording at a time. **New
+    recording** (the gear beside **Recording**) starts an empty one;
+    **Recordings…** → **Show** shows an earlier one (**LIVE** returns),
+    **Show all** every recording on one timeline.
   - **A file**: **…** → **Open a recording file…** lists this receiver's
     exports and archived days, or opens a file from your computer - a drive
     logged by the KrakenSDR Android app (CSV or SQLite) or a DoA Recording
