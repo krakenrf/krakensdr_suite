@@ -1560,13 +1560,13 @@ std::string cmd_delete_cancel(const std::string& arg) {
         const long i = find_locked(id);
         if (i < 0) return "no such recording";
         Rec& r = recs[static_cast<size_t>(i)];
-        if (pend.id == id) return "its delete has begun - it can no longer be kept";
+        if (pend.id == id) return "It is already being deleted.";
         r.del_why.clear();
         if (r.delw) {
             r.delw = 0;
             // (not written - a full disk: off in memory all the same - this run never deletes it - and the file written
             // again each second; a stop before that finds the mark again)
-            if (!persist_locked()) warn = std::string("it is kept, but the recordings' file (") + FILE_NAME + ") could not be written yet (the disk is full?) - it is tried again each second";
+            if (!persist_locked()) warn = "Kept, but the recordings file could not be written - is the disk full?";
         }
         changed_locked();
     }

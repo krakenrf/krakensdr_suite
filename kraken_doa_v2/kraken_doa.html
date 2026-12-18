@@ -54124,9 +54124,9 @@ function brcOnList(m) {
     else if (m.ack.cmd === 'BRG_REC_DELETE') {
       // (W7: one that cannot begin now waits - the receiver begins it by itself)
       const w = Array.isArray(m.recs) && brcDelSent !== null ? m.recs.find(r => r.id === brcDelSent && r.del_wait !== undefined && !r.deleting) : null;
-      brcSay(w ? `${brcName(w)} will be deleted by the receiver once it can be - also with this page closed (Keep it in its row takes it back)` : 'Deleting the recording…');
+      brcSay(w ? `${brcName(w)}: ${brcWhenText(w, brcNowMs()) || 'Deletes itself soon.'}` : 'Deleting the recording…');
     }
-    else if (m.ack.cmd === 'BRG_REC_DELETE_CANCEL') brcSay('It is kept - it will not be deleted');
+    else if (m.ack.cmd === 'BRG_REC_DELETE_CANCEL') brcSay('Kept.');
     else if (m.ack.cmd === 'BRG_REC_SAVE') brcSay('Saving the recording as one file…');
   }
   if (m.ready === false) return;
@@ -54249,26 +54249,26 @@ function brcRenderList() {
     const wait = r.del_wait !== undefined && !r.deleting;
     // (the countdown is written into its span after the rows: the rows' HTML stays the same from second to second - a
     // focused or hovered button keeps its place)
-    if (wait) { waitT[r.id] = brcWaitText(r, now); info += `<div class="m">${icon('timer')} <span class="wt" data-wait="${r.id}"></span> - the receiver deletes it by itself, also with this page closed</div>`; }
-    if (r.del_why && !r.deleting) info += `<div class="m w"><b>Not deleted</b>: ${escapeHtml(r.del_why)}. Nothing of it was removed - press Delete to try again.</div>`;
+    if (wait) { waitT[r.id] = brcWaitText(r, now); info += `<div class="m">${icon('timer')} <span class="wt" data-wait="${r.id}"></span></div>`; }
+    if (r.del_why && !r.deleting) info += `<div class="m w"><b>Not deleted</b>: ${escapeHtml(r.del_why)}</div>`;
     const busyDel = r.deleting ? 'It is being deleted' : '';
     const canWait = brcList.dw !== undefined;
     const left = r.del_at ? Math.ceil((r.del_at - now) / 1000) : 0;
     const settle = r.del_at && r.t1 ? Math.round((r.del_at - r.t1) / 1000) : (+brcList.settle_s || SETTLE_REC_S);
     // (an older receiver refuses a Delete before the recording has settled: there it waits here, as before)
-    const delWhy = r.present ? 'This is the recording in progress. Start a new recording first - then this one can be deleted.'
+    const delWhy = r.present ? 'Being recorded now. Start a new recording to delete it.'
                  : r.deleting ? 'It is being deleted'
                  : !canWait && left > 0 ? `It ended ${settle - left < 60 ? 'less than a minute' : brcDur(settle - left)} ago. For ${brcDur(settle)} after a recording ends the receiver is still writing what it recorded last - the last minute of its bearings, the IDs' pieces and its audio (held back while the stream catches up). It can be deleted in ${left} s`
                  : '';
     const saveWhy = busyDel || (busy ? 'Another recording is being saved - wait for it (or cancel it in its row)' : '');
-    const dlWhy = brcDl ? (brcDl === r.saved ? 'Downloading it…' : 'Another file is being downloaded - wait for it') : '';
+    const dlWhy = brcDl ? (brcDl === r.saved ? 'Downloading it…' : 'Another file is being downloaded') : '';
     const act = brcBtn(`${icon('eye')}<span>Show</span>`, `brcShow(${r.id})`, 'Close the list and put the timeline on this recording: from its start to its end' + (r.present ? ' (now)' : '') + ', the playhead at its start - its audio plays as any stored audio', busyDel) +
       (saving ? `<button type="button" class="btn sm" onclick="send('BRG_REC_SAVE_CANCEL')" title="Stop saving it (nothing is kept of the file)">${icon('close')}<span>Cancel saving</span></button>`
-              : brcBtn(`${icon('package')}<span>Save as one file</span>`, `brcSave(${r.id})`, 'Save it as one file on the receiver (a .zip: its bearings as a DoA log, its audio as Ogg Opus files, a manifest) - it appears in the receiver\'s files' + (r.present ? ' (up to now)' : '') + (wait ? ' - its delete waits for it' : ''), saveWhy)) +
+              : brcBtn(`${icon('package')}<span>Save as one file</span>`, `brcSave(${r.id})`, 'Save it as one file on the receiver (a .zip: its bearings as a DoA log, its audio as Ogg Opus files, a manifest) - it appears in the receiver\'s files' + (r.present ? ' (up to now)' : ''), saveWhy)) +
       // (round 5, N7) its saved file - while the receiver still has it - brought to this computer
       (r.saved ? brcBtn(brcDlLabel(r.saved), 'brcDownload(this.dataset.dl)', `Download ${r.saved}${+r.saved_bytes >= 0 && r.saved_bytes !== undefined ? ' (' + formatBytes(+r.saved_bytes) + ')' : ''} to this computer - its bearings and its audio in one file`, dlWhy, ` data-dl="${escapeHtml(r.saved)}"`) : '') +
       brcBtn(`${icon('edit')}<span>Rename</span>`, `brcRename(${r.id})`, 'Give it a name', busyDel) +
-      (wait ? brcBtn(`${icon('reset')}<span>Keep it</span>`, `brcKeep(${r.id})`, 'Keep it: the Delete is taken back (its delete has not begun yet)', '')
+      (wait ? brcBtn(`${icon('reset')}<span>Keep it</span>`, `brcKeep(${r.id})`, 'Cancel the delete.', '')
             : brcBtn(`${icon('trash')}<span>Delete</span>`, `brcDelete(${r.id})`, r.del_stopped !== undefined ? 'Go on deleting it: what is left of its bearings and its audio' : 'Delete its bearings and its audio from the receiver (it asks first)', delWhy));
     h += `<div class="brc-row${r.present ? ' cur' : ''}" role="listitem" data-id="${r.id}"><div class="i">${info}</div><div class="a">${act}</div></div>`;
   }
@@ -54300,26 +54300,20 @@ function brcClock(s) {
 function brcWaitText(r, now) {
   const left = r.del_at ? Math.ceil((r.del_at - now) / 1000) : 0;
   const run = r.del_after !== undefined ? brcFind(r.del_after) : null;
-  const other = r.del_after !== undefined ? (run ? brcName(run) : 'the recording being deleted') : '';
-  const hold = r.del_hold === 'save' ? 'its saving has ended' : r.del_hold === 'playback' ? 'the playback has ended' : '';
-  if (left > 0) return `Will be deleted in ${brcClock(left)}` + (other ? ` (after ${other}, being deleted now)` : hold ? ` (once ${hold})` : '');
-  if (other) return `Will be deleted after ${other} (being deleted now)`;
-  if (hold) return `Will be deleted once ${hold}`;
-  return 'Will be deleted in a moment';
+  const after = r.del_after !== undefined ? (run ? brcName(run) : 'the other delete') : r.del_hold === 'save' ? 'its save' : r.del_hold === 'playback' ? 'the playback' : '';
+  if (left > 0) return `Deletes in ${brcClock(left)}` + (after ? `, after ${after}` : '');
+  return after ? `Deletes after ${after}` : 'Deletes in a moment';
 }
-// a delete's confirm (W7): when it will not begin at once, when it will - the receiver does it by itself
+// a delete's confirm and its acknowledgement (W7): when it will not begin at once, when it will (the receiver does it by
+// itself, also with no page open - the words stay short)
 function brcWhenText(r, now) {
   if (!brcList || brcList.dw === undefined) return '';
   const left = r.del_at ? Math.ceil((r.del_at - now) / 1000) : 0;
   const run = brcList.recs.find(x => x.deleting && x.id !== r.id);
   const S = brcHas() ? bhStatus.rec.save || {} : {};
-  const savingIt = S.state === 'running' && S.id === r.id;
-  const about = left >= 90 ? `about ${Math.round(left / 60)} min` : `about ${Math.max(1, left)} s`;
-  const p = [];
-  if (left > 0) p.push(`in ${about}, when what it recorded last is written`);
-  if (run) p.push(`after ${brcName(run)}, which is being deleted now`);
-  if (savingIt) p.push('once its saving has ended');
-  return p.length ? `The receiver deletes it ${p.join(' and ')} - also with this page closed (Keep it in its row takes the Delete back until then).` : '';
+  const after = run ? brcName(run) : S.state === 'running' && S.id === r.id ? 'its save' : '';
+  if (left > 0) return `Deletes itself in about ${left >= 90 ? Math.round(left / 60) + ' min' : Math.max(1, left) + ' s'}${after ? ', after ' + after : ''}.`;
+  return after ? `Deletes itself after ${after}.` : '';
 }
 const SETTLE_REC_S = 230;   // (bearing_recs.hpp SETTLE_S - the list's settle_s / del_at say it: a recording can be deleted this long after it ended)
 function brcFind(id) { return brcList && brcList.recs ? brcList.recs.find(r => r.id === id) : null; }
