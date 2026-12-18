@@ -2140,29 +2140,53 @@ either `cpu` setting.
 
 ## Options
 
-In the order `decoder --info` lists them (the decoder tab shows its labels):
+In the order `decoder --info` lists them (the decoder tab shows its labels).
+The decoder row holds Band, Channels (only while Band is G1 or Auto, and only
+while the G1 band is received) and the Systems chips - one pressed chip per
+system searched; the rest are in the row's Settings panel, under their group
+headings (`kp::Option` group / advanced; keys and values are as they always
+were, so saved settings keep working).
+
+Row:
 
 | key | label | default | |
 |---|---|---|---|
-| `band` | Band | auto | auto (the band the VFO is on, else L1 1575.42 MHz), L1, B1I (BeiDou 1561.098 MHz), G1 (GLONASS 1601.719 MHz, `glo_window`'s channels), L5 (NavIC 1176.45 MHz) - picking one retunes the receiver there once (`Host::tune`) |
-| `glo_window` | GLONASS channels | auto | which 4 FDMA channels the VFO takes on the G1 band: auto = k -2..+1 (1601.719 MHz), 1 = k -7..-4, 2 = k -3..0, 3 = k +1..+4, 4 = k +4..+7 (*GLONASS L1OF*) |
-| `anti_jam` | Anti-jam | 1 | notches + power inversion (*Jamming detection*) |
-| `gps` | GPS satellites | 1 | the GPS satellites (PRN 1-32) |
-| `sbas` | SBAS satellites | 1 | the SBAS GEOs (PRN 120-158): tracked and decoded, not in the fix |
-| `sbas_corr` | SBAS corrections | 0 | 1 = SBAS corrections in the fix, 2 = also from a GEO in test mode (MT0) |
-| `gal` | Galileo satellites | 1 | the Galileo satellites (E1 OS / I/NAV, L1 band; *Galileo E1*) |
-| `osnma` | Galileo OSNMA | 1 | authenticate the Galileo navigation data with OSNMA (*Galileo E1*) |
-| `osnma_root` | OSNMA Merkle roots (hex) | "" | more OSNMA trust anchors beside the compiled-in operational root: 64-hex Merkle roots, comma / space separated (the next tree's before a Merkle-tree renewal, a test chain's) |
-| `bds` | BeiDou satellites | 1 | BeiDou: B1C on L1, B1I on its own band |
-| `qzss` | QZSS satellites | 1 | QZSS: its satellites (L1C/A or L1C/B), L1S and the QZSS L1C |
+| `band` | Band | auto | auto (the band the VFO is on, else L1), L1 (1575.42 MHz: GPS, Galileo, BeiDou B1C, QZSS, SBAS, NavIC L1), B1I (1561.098 MHz, BeiDou), G1 (1601.719 MHz, GLONASS - `glo_window`'s channels), L5 (1176.45 MHz, NavIC); the list shows "L1 · 1575.42 MHz" etc. - picking one retunes the receiver there once (`Host::tune`) |
+| `glo_window` | Channels | auto | which 4 FDMA channels the VFO takes on the G1 band: auto = k -2..+1 (1601.719 MHz), 1 = k -7..-4 (1598.906 MHz), 2 = k -3..0 (1601.156), 3 = k +1..+4 (1603.406), 4 = k +4..+7 (1605.094) (*GLONASS L1OF*) |
+
+Group Systems (chips). At run time each chip shows that system's tracked
+satellites as a badge - the number the Satellites row gives it; none at 0 or
+while the system is off - and is dimmed ("inactive") while the band received
+carries no signal of it, its tip saying where it is ("on the G1 band", "on
+the L1 and B1I bands"; the bands each system has a supported signal on, from
+the Band option's list). Channels is hidden while the band received is not
+G1. These states are sent once per output pass (1 s), the SDK passing on
+only a change (`option_states` in decoder.cpp; `kp::Host::option_state`):
+
+| key | label | default | |
+|---|---|---|---|
+| `gps` | GPS | 1 | the GPS satellites (PRN 1-32) |
+| `gal` | Galileo | 1 | the Galileo satellites (E1 OS / I/NAV, L1 band; *Galileo E1*) |
+| `bds` | BeiDou | 1 | BeiDou: B1C on L1, B1I on its own band |
+| `qzss` | QZSS | 1 | QZSS: its satellites (L1C/A or L1C/B), L1S and the QZSS L1C |
+| `sbas` | SBAS | 1 | the SBAS GEOs (PRN 120-158): tracked and decoded, not in the fix |
+| `irn` | NavIC | 1 | NavIC: L5 on its band, NVS-01's L1 SPS beside GPS |
+| `glo` | GLONASS | 1 | the GLONASS channels on the G1 band |
+
+Settings panel - Signals, Galileo OSNMA, Protection, Display, Performance:
+
+| key | label | default | |
+|---|---|---|---|
 | `l1c` | L1C signals | 1 | the L1C signals (pilot + CNAV-2) of the GPS III and QZSS satellites tracked on C/A - not in the fix, their orbit checked against the C/A's |
-| `glo` | GLONASS satellites | 1 | the GLONASS channels on the G1 band |
-| `irn` | NavIC satellites | 1 | NavIC: L5 on its band, NVS-01's L1 SPS beside GPS |
+| `sbas_corr` | SBAS corrections | 0 | 1 = SBAS corrections in the fix, 2 = also from a GEO in test mode (MT0) |
+| `osnma` | OSNMA | 1 | authenticate the Galileo navigation data with OSNMA (*Galileo E1*) |
+| `osnma_root` | More Merkle roots (hex) | "" | more OSNMA trust anchors beside the compiled-in operational root: 64-hex Merkle roots, comma / space separated (the next tree's before a Merkle-tree renewal, a test chain's) |
+| `osnma_cold_start` | Without a PC clock | 0 | seed the OSNMA time from the receiver's own GNSS time (no PC clock / NTP; for recordings - needs `pc_clock` off) |
+| `anti_jam` | Anti-jam | 1 | notches + power inversion (*Jamming detection*) |
 | `pc_clock` | Compare with this PC's clock | 1 | the PC clock check (turn off for recordings / the debug playback) |
-| `osnma_cold_start` | OSNMA without a PC clock | 0 | seed the OSNMA time from the receiver's own GNSS time (no PC clock / NTP; for recordings - needs `pc_clock` off) |
+| `pos_tol` | Position check | 300 | the position check's distance: 100 / 300 / 1000 / 10000 m (at least 6 x HDOP x the range budget - 5 m, 50 m with GLONASS; no check beyond HDOP 10: *Spoofing*, position) |
 | `sats_map` | Satellites on the map | 1 | the sub-satellite points on the map (with Plot on map) |
 | `zenith` | No bearing above | auto | no DoA talker for a satellite too near the zenith: auto = where this array's azimuth-only bearing would be > 10° off (from the geometry fitted on the satellites; above 70° until then), 40 / 50 / 60 / 70 / 80 = above that elevation, 90 = off (*Near the zenith*) |
-| `pos_tol` | Position check | 300 | the position check's distance: 100 / 300 / 1000 / 10000 m (at least 6 x HDOP x the range budget - 5 m, 50 m with GLONASS; no check beyond HDOP 10: *Spoofing*, position) |
 | `cpu` | CPU use | 1 | 0 = Low: 8 channels, 700 FFT/s of search; 1 = Normal: 12, 1500; 2 = High: 16, 5000 (x6 for a cold start); up to 3 SBAS GEOs and one second-signal slot beside them |
 
 ## Files

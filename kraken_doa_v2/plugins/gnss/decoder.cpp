@@ -427,6 +427,48 @@ private:
         }
     }
 
+    // The panel's live state of the Systems chips and the GLONASS channels (kp::Host::option_state,
+    // once per outputs() pass - the SDK sends only a change): a system the band in use carries no
+    // signal of is "inactive" with a note naming its bands; a system switched on shows its tracked
+    // satellites as the badge (the Satellites row's count; none at 0); glo_window is hidden off G1
+    static constexpr std::pair<const char*, gnss::Sys> SYS_OPTS[] = {
+        {"gps", gnss::Sys::GPS},   {"gal", gnss::Sys::GAL}, {"bds", gnss::Sys::BDS}, {"qzss", gnss::Sys::QZSS},
+        {"sbas", gnss::Sys::SBAS}, {"irn", gnss::Sys::IRN}, {"glo", gnss::Sys::GLO}};
+    // the systems with a supported signal at rf_hz
+    static std::array<bool, gnss::NUM_SYS> systems_at(double rf_hz) {
+        std::array<bool, gnss::NUM_SYS> on{};
+        for (gnss::Sig s : gnss::sigs_in_band(rf_hz))
+            if (gnss::code_available(s)) on[static_cast<size_t>(gnss::sig_def(s).sys)] = true;
+        return on;
+    }
+    // "on the G1 band", "on the L1 and B1I bands": where a system can be received (the Band option's bands)
+    static std::string sys_bands_note(gnss::Sys sys) {
+        std::vector<std::string> b;
+        for (const gnss::Band& band : gnss::bands())
+            if (systems_at(band.centre_hz)[static_cast<size_t>(sys)]) b.push_back(band.key);
+        if (b.empty()) return "";
+        std::string t = b[0];
+        for (size_t i = 1; i < b.size(); i++) t += (i + 1 == b.size() ? " and " : ", ") + b[i];
+        return "on the " + t + (b.size() > 1 ? " bands" : " band");
+    }
+    void option_states(const std::array<int, gnss::NUM_SYS>& nsys) {
+        const double rf = rx_.rf_hz();
+        if (!std::isfinite(rf)) return;
+        const std::array<bool, gnss::NUM_SYS> here = systems_at(rf);
+        for (const auto& [key, sys] : SYS_OPTS) {
+            const size_t s = static_cast<size_t>(sys);
+            kp::OptionState st;
+            if (!here[s]) {
+                st.state = "inactive";
+                st.note = sys_bands_note(sys);
+            } else if (sys_on_[s] && nsys[s] > 0) {
+                st.badge = std::to_string(nsys[s]);
+            }
+            host.option_state(key, st);
+        }
+        host.option_state("glo_window", here[static_cast<size_t>(gnss::Sys::GLO)] ? kp::OptionState{} : kp::OptionState{"hidden", "", ""});
+    }
+
     void run(const kp::cf* const* x0, int m, size_t n) {
         const double g0 = thread_cpu_s();
         const auto w0 = std::chrono::steady_clock::now();
@@ -2922,6 +2964,7 @@ private:
             if (nsys[static_cast<size_t>(s)] || band_sys[static_cast<size_t>(s)])
                 per += (per.empty() ? " (" : ", ") + fmt("%.0f ", nsys[static_cast<size_t>(s)]) + gnss::sys_name(s);
         fact("Satellites", fmt("%.0f tracked", trk) + (per.empty() ? "" : per + ")") + fmt(", %.0f with an ephemeris", eph));
+        option_states(nsys);
         // the signals searched, when it is more than GPS L1 C/A + SBAS (or none:
         // why - the band's signals not supported yet, or their systems off)
         bool gps_only = true;
@@ -3165,69 +3208,71 @@ KRAKEN_PLUGIN(GnssDecoder,
                .sample_rate = gnss::FS,
                .min_vfo_rate = 2.0e6,
                .author = "KrakenSDR",
+               // the row: Band, GLONASS channels (on G1), the Systems chips; the rest in the Settings panel (advanced)
                .options = {{"band", "Band", "auto",
-                            "auto=Auto (L1, or the band the VFO is on)|L1=L1 1575.42 MHz (GPS, BeiDou B1C, QZSS, SBAS, NavIC L1)|"
-                            "B1I=BeiDou B1I 1561.098 MHz|G1=GLONASS L1OF 1601.719 MHz|L5=NavIC L5 1176.45 MHz",
-                            "The band the receiver listens on (one at a time: the VFO's 2.4 MHz). Picking a band retunes the "
-                            "receiver there once; Auto stays on the band the VFO is tuned to (L1 when it is on none)"},
-                           {"glo_window", "GLONASS channels", "auto",
-                            "auto=Auto (k -2..+1, 1601.719 MHz)|1=k -7..-4 (1598.906 MHz)|2=k -3..0 (1601.156 MHz)|"
-                            "3=k +1..+4 (1603.406 MHz)|4=k +4..+7 (1605.094 MHz)",
+                            "auto=Auto (the VFO's band)|L1=L1 · 1575.42 MHz|B1I=B1I · 1561.098 MHz (BeiDou)|"
+                            "G1=G1 · 1601.719 MHz (GLONASS)|L5=L5 · 1176.45 MHz (NavIC)",
+                            "The band the receiver listens on (one at a time: the VFO's 2.4 MHz). L1 carries GPS, "
+                            "Galileo, BeiDou B1C, QZSS, SBAS and NavIC L1; B1I BeiDou B1I; G1 GLONASS L1OF; L5 NavIC L5 "
+                            "(the Systems a band can't carry are dimmed). Picking a band retunes the receiver there "
+                            "once; Auto stays on the band the VFO is tuned to (L1 when it is on none)"},
+                           {"glo_window", "Channels", "auto", "auto=Auto (k -2..+1)|1=k -7..-4|2=k -3..0|3=k +1..+4|4=k +4..+7",
                             "GLONASS sends each satellite on its own frequency channel k (-7..+7); the VFO's 2.4 MHz "
-                            "hold 4 of them (~2 satellites in view on average). On the G1 band, picking a window retunes "
-                            "there once; Auto = channels -2..+1"},
-                           {"anti_jam", "Anti-jam", "1", "0=Off|1=On",
-                            "With every antenna: the array nulls jammers before the satellites are tracked "
-                            "(power inversion, only while a jammer is there)"},
-                           {"gps", "GPS satellites", "1", "0=Off|1=On", "Search for the GPS satellites (PRN 1-32)"},
-                           {"sbas", "SBAS satellites", "1", "0=Off|1=On",
+                            "hold 4 of them (~2 satellites in view on average): k -2..+1 at 1601.719 MHz (Auto), "
+                            "-7..-4 at 1598.906, -3..0 at 1601.156, +1..+4 at 1603.406, +4..+7 at 1605.094 MHz. On the "
+                            "G1 band, picking a window retunes there once", false, false, "", false, "band=G1|auto"},
+                           {"gps", "GPS", "1", "0=Off|1=On", "Search for the GPS satellites (PRN 1-32)", false, false, "Systems"},
+                           {"gal", "Galileo", "1", "0=Off|1=On", "Search for the Galileo satellites (E1, L1 band)", false, false, "Systems"},
+                           {"bds", "BeiDou", "1", "0=Off|1=On", "Search for the BeiDou satellites (B1C on L1, B1I on its own band)", false, false, "Systems"},
+                           {"qzss", "QZSS", "1", "0=Off|1=On", "Search for the QZSS satellites (Japan's: L1 C/A or L1C/B, L1C, L1S)", false, false, "Systems"},
+                           {"sbas", "SBAS", "1", "0=Off|1=On",
                             "Also look for the SBAS geostationary satellites (PRN 120-158: WAAS, EGNOS, "
-                            "SouthPAN, MSAS ...) - their bearings are fixed"},
-                           {"sbas_corr", "SBAS corrections", "0", "0=Off|1=On|2=On, also in test mode (MT0)",
-                            "Correct the GPS satellites with an SBAS satellite's fast / long-term corrections and its "
-                            "ionosphere grid (sbas_corr.cpp). Test mode: a GEO sending MT0 ('do not use for "
-                            "safety-of-life') - SouthPAN does so in its early open service; 2 uses its corrections anyway"},
-                           {"gal", "Galileo satellites", "1", "0=Off|1=On", "Search for the Galileo satellites (E1, L1 band)"},
-                           {"osnma", "Galileo OSNMA", "1", "0=Off|1=On",
-                            "Authenticate the Galileo navigation data with OSNMA (the open-service message "
-                            "authentication): the broadcast ephemerides / clock / time of each satellite are "
-                            "checked cryptographically against the compiled-in operational Merkle root. A failed "
-                            "tag or key is a strong spoofing sign"},
-                           {"osnma_root", "OSNMA Merkle roots (hex)", "", "",
-                            "More OSNMA trust anchors beside the compiled-in operational Galileo root: 64-hex-digit "
-                            "Merkle roots, comma-separated - the next tree's root the GSC publishes before a Merkle "
-                            "tree renewal (else OSNMA stops at the renewal), or a test chain's (the generator prints "
-                            "its test root in the scene's sidecar)"},
-                           {"bds", "BeiDou satellites", "1", "0=Off|1=On", "Search for the BeiDou satellites (B1C on L1, B1I on its own band)"},
-                           {"qzss", "QZSS satellites", "1", "0=Off|1=On", "Search for the QZSS satellites (Japan's: L1 C/A or L1C/B, L1C, L1S)"},
+                            "SouthPAN, MSAS ...) - their bearings are fixed", false, false, "Systems"},
+                           {"irn", "NavIC", "1", "0=Off|1=On", "Search for the NavIC satellites (India's: L5 band; NVS-01's L1 SPS)", false, false, "Systems"},
+                           {"glo", "GLONASS", "1", "0=Off|1=On", "Search for the GLONASS satellites (G1 band)", false, false, "Systems"},
                            {"l1c", "L1C signals", "1", "0=Off|1=On",
                             "Also track the L1C signal (pilot + CNAV-2 data) of the GPS III and QZSS satellites "
                             "tracked on C/A: a second signal of each, its orbit checked against the C/A's (spoofing) - "
-                            "more CPU"},
-                           {"glo", "GLONASS satellites", "1", "0=Off|1=On", "Search for the GLONASS satellites (G1 band)"},
-                           {"irn", "NavIC satellites", "1", "0=Off|1=On", "Search for the NavIC satellites (India's: L5 band; NVS-01's L1 SPS)"},
-                           {"pc_clock", "Compare with this PC's clock", "1", "0=Off|1=On",
-                            "Compare GPS time with this computer's clock (a spoofer's time may be off) - turn "
-                            "it off when playing recordings"},
-                           {"osnma_cold_start", "OSNMA without a PC clock", "0", "0=Off|1=On",
+                            "more CPU", false, false, "Signals", true},
+                           {"sbas_corr", "SBAS corrections", "0", "0=Off|1=On|2=On, also in test mode (MT0)",
+                            "Correct the GPS satellites with an SBAS satellite's fast / long-term corrections and its "
+                            "ionosphere grid (sbas_corr.cpp). Test mode: a GEO sending MT0 ('do not use for "
+                            "safety-of-life') - SouthPAN does so in its early open service; 2 uses its corrections anyway", false, false, "Signals", true},
+                           {"osnma", "OSNMA", "1", "0=Off|1=On",
+                            "Authenticate the Galileo navigation data with OSNMA (the open-service message "
+                            "authentication): the broadcast ephemerides / clock / time of each satellite are "
+                            "checked cryptographically against the compiled-in operational Merkle root. A failed "
+                            "tag or key is a strong spoofing sign", false, false, "Galileo OSNMA", true},
+                           {"osnma_root", "More Merkle roots (hex)", "", "",
+                            "More OSNMA trust anchors beside the compiled-in operational Galileo root: 64-hex-digit "
+                            "Merkle roots, comma-separated - the next tree's root the GSC publishes before a Merkle "
+                            "tree renewal (else OSNMA stops at the renewal), or a test chain's (the generator prints "
+                            "its test root in the scene's sidecar)", false, false, "Galileo OSNMA", true},
+                           {"osnma_cold_start", "Without a PC clock", "0", "0=Off|1=On",
                             "Seed the OSNMA time from the receiver's OWN decoded GNSS time instead of the PC clock "
                             "(a cold start with no NTP, and the only way to authenticate an offline recording whose "
                             "time is not the wall clock). A replayed signal is then not caught until a trusted clock "
-                            "is available. Needs pc_clock off"},
+                            "is available. Needs pc_clock off", false, false, "Galileo OSNMA", true},
+                           {"anti_jam", "Anti-jam", "1", "0=Off|1=On",
+                            "With every antenna: the array nulls jammers before the satellites are tracked "
+                            "(power inversion, only while a jammer is there)", false, false, "Protection", true},
+                           {"pc_clock", "Compare with this PC's clock", "1", "0=Off|1=On",
+                            "Compare GPS time with this computer's clock (a spoofer's time may be off) - turn "
+                            "it off when playing recordings", false, false, "Protection", true},
+                           {"pos_tol", "Position check", "300", "100=100 m|300=300 m|1000=1 km|10000=10 km",
+                            "A fix farther than this from the station's location (Station Information) "
+                            "counts as a spoofing sign", false, false, "Protection", true},
                            {"sats_map", "Satellites on the map", "1", "0=Off|1=On",
                             "Each satellite's sub-satellite point on the 🗺 Map (with Plot on map): the DF "
-                            "panel then compares its bearing with the direction it should come from"},
+                            "panel then compares its bearing with the direction it should come from", false, false, "Display", true},
                            {"zenith", "No bearing above", "auto", "auto=Auto (where this array's would be wrong, else 70°)|40=40°|50=50°|60=60°|70=70°|80=80°|90=Off",
                             "A satellite too near the zenith gets no DoA in the 📡 DF list: kraken_doa's MUSIC steers a "
                             "horizontal array in azimuth only, and near the zenith that puts a satellite at a wrong "
                             "(often the opposite) bearing. Auto: where this array's bearing of the satellite's direction "
                             "would be > 10° off - from the array's geometry fitted on the satellites (6+ above 10°); above "
-                            "70° until then. A number: above that elevation"},
-                           {"pos_tol", "Position check", "300", "100=100 m|300=300 m|1000=1 km|10000=10 km",
-                            "A fix farther than this from the station's location (Station Information) "
-                            "counts as a spoofing sign"},
+                            "70° until then. A number: above that elevation", false, false, "Display", true},
                            {"cpu", "CPU use", "1", "0=Low (8 satellites)|1=Normal (12)|2=High (16)",
-                            "How many satellites are tracked and how fast new ones are searched for"}},
+                            "How many satellites are tracked and how fast new ones are searched for", false, false, "Performance", true}},
                .map = true,
                .manual_only = true,
                .fixed_freq_hz = gnss::L1_HZ,
