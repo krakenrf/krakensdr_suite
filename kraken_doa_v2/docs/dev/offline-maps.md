@@ -1497,18 +1497,32 @@ or CC-BY-NC design.
   - the chosen online layer's source does not answer - any layer, imagery
     and Custom too: the saved map that holds most of the view is drawn in
     place of the grid (the layer's own saved areas first, then vector sets,
-    then raster file sets), and the source is asked one tile at a slow,
-    doubling pace until it answers. The switch does not turn this off.
+    then raster file sets). The switch does not turn this off.
+    "Does not answer" belongs to the chosen source (provider, layer, key or
+    Custom URL - another one picked is asked afresh) and means: no tile of
+    the view drawn from it and at least one failed, nothing loaded for
+    30 s; or some tiles failed and one check request for a failed tile did
+    not reach the source at all. One missing tile among loaded ones (a
+    source at the edge of its data) is not it. It ends only when a tile of
+    the source loads as an image: one tile is asked 15 s after, doubling to
+    5 min - an HTTP error (a refused key, a quota, a hotspot's sign-in
+    page) keeps the saved map, without a frame of anything else.
   - imagery, topo and Custom layers are not replaced while their source
     answers: they are a different kind of map.
+  - only a complete area holds a view: one still downloading, paused or
+    broken off holds nothing (its street-level tiles come last) - except,
+    with the source not answering, as the last resort when no complete
+    area of any set holds part of the view and it has a tile.
   A view partly outside the saved area gets the online map while the source
-  answers; the change at the area's edge is one switch. The badge says
+  answers; the change at the area's edge is one switch, made when the saved
+  map has drawn the view (the online map stays until then). The badge says
   "Offline map" with the reason; the credit is the drawn map's; Save this
   view keeps acting on the chosen layer. A view last drawn this way asks
   the source nothing at the next page load (a per-browser mark, the list
   wait). A set the crash guard tripped on is not used this way in that
   browser until the user picks it once and it survives, or its content
-  changes. The page side: section 11.
+  changes; its row in Layers says so meanwhile. A map library that failed
+  to load is asked for again by itself. The page side: section 11.
 - Credit: `© OpenStreetMap contributors` linking to
   `https://www.openstreetmap.org/copyright`, with the data date; offline
   the link can't open, so its tip names the licence (ODbL) and the address.
