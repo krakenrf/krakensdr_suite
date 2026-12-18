@@ -5069,8 +5069,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <input type="text" id="set-mp-attr" maxlength="200" style="width:100%" placeholder="© Example Maps · © OpenStreetMap contributors" oninput="setDlgEdit()">
     </div>
     <div class="info" id="set-mp-msg"></div>
-    <!-- 🗺 Download a map (OFFLINE MAPS): the vector map source and the place search, per browser -->
-    <div class="lbl">Vector map source<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Where Download a map gets its maps. Empty = download.versatiles.org. Saved in this browser only.</span></span></div>
+    <!-- 🗺 Download a map (OFFLINE MAPS): the map download source and the place search, per browser -->
+    <div class="lbl">Map download source<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Where Download a map gets its maps. Empty = download.versatiles.org. Saved in this browser only.</span></span></div>
     <input type="text" id="set-ov-cat" style="width:100%" spellcheck="false" autocapitalize="off" placeholder="https://download.versatiles.org/catalog.json" oninput="setDlgEdit()">
     <div class="lbl">Place search<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The search the map uses for place names. Empty = OpenStreetMap's Nominatim. Saved in this browser only.</span></span></div>
     <input type="text" id="set-ov-geo" style="width:100%" spellcheck="false" autocapitalize="off" placeholder="https://nominatim.openstreetmap.org/search" oninput="setDlgEdit()">
@@ -29923,9 +29923,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const a = $id('set-ov-cat'), b = $id('set-ov-geo');
     const ca = a ? a.value.trim() : '', ge = b ? b.value.trim() : '';
     let w = ca ? offVecAddrWhy(ca, false) : '';
-    if (w) return 'The vector map source ' + w + '.';
-    if (ca && !/\.(json|versatiles)$/i.test(new URL(ca).pathname)) return 'The vector map source must end in .json or .versatiles.';
-    if (ca.includes('#')) return 'The vector map source must not contain #.';
+    if (w) return 'The map download source ' + w + '.';
+    if (ca && !/\.(json|versatiles)$/i.test(new URL(ca).pathname)) return 'The map download source must end in .json or .versatiles.';
+    if (ca.includes('#')) return 'The map download source must not contain #.';
     w = ge ? offVecAddrWhy(ge, true) : '';
     if (!w && ge.includes('#')) w = 'must not contain #';
     if (w) return 'The place search address ' + w + '.';
@@ -30730,24 +30730,24 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   async function ovCatalog(r, force) {
     const c = offVecCfg(), why = offVecAddrWhy(c.cat, false);
-    if (why) throw {k: 'stop', why: 'The vector map source ' + why + ' - fix it in Setup Settings → Map'};
+    if (why) throw {k: 'stop', why: 'The map download source ' + why + ' - fix it in Setup Settings → Map'};
     if (!force && ovCat.v && ovCat.key === c.cat && Date.now() - ovCat.at < ovT.catAge) return ovCat.v;
     let v;
     if (/\.versatiles$/i.test(new URL(c.cat).pathname)) {
       const f = ovFileOf(c.cat);
-      if (!f) throw {k: 'stop', why: 'The vector map source\'s file can\'t be used - fix it in Setup Settings → Map'};
+      if (!f) throw {k: 'stop', why: 'The map download source\'s file can\'t be used - fix it in Setup Settings → Map'};
       v = {files: [f], latest: f, index: f.url + '.index.json'};
     } else {
       const res = await ovGet(c.cat, null, null, null, r, 2097152);
       let j = null;
       try { j = JSON.parse(new TextDecoder().decode(res.buf)); } catch (e) {}
       const ds = j && Array.isArray(j.datasets) ? j.datasets.find(d => d && d.slug === 'osm-vector') : null;
-      if (!ds) throw {k: 'stop', why: 'The vector map source\'s catalog can\'t be read - fix it in Setup Settings → Map'};
+      if (!ds) throw {k: 'stop', why: 'The map download source\'s catalog can\'t be read - fix it in Setup Settings → Map'};
       const files = (Array.isArray(ds.versions) ? ds.versions : []).slice(0, 50).map(x => x && typeof x.url === 'string' ? ovFileOf(x.url, x.date) : null).filter(Boolean);
       const ld = ds.latest && typeof ds.latest.date === 'string' ? ds.latest.date : '';
       // the dated file of latest.date (latest.url is the undated address, overwritten by the next map)
       const latest = files.find(f => ld && f.date === ld) || files[0] || null;
-      if (!latest) throw {k: 'stop', why: 'The vector map source\'s catalog lists no usable map - fix it in Setup Settings → Map'};
+      if (!latest) throw {k: 'stop', why: 'The map download source\'s catalog lists no usable map - fix it in Setup Settings → Map'};
       const ix = ds.latest && typeof ds.latest.index === 'string' && latest.date === ld ? ovFileOf(ds.latest.index.replace(/\.index\.json$/, '')) : null;
       v = {files, latest, index: ix ? ix.url + '.index.json' : ''};
     }
@@ -30761,16 +30761,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   const OV_DAMAGED = 'The map source sent damaged data - try again later';
   const OV_NODEC = 'The map decoder didn\'t load';
   // the map's tile schema (docs 12.8): saved maps are drawn with the vendored VersaTiles style (Shortbread 1.x).
-  // A file whose metadata names another schema, or names none and lacks a layer the style can't do without,
-  // is refused before its block index or any tile is read (a pick, a run's Resume, Download again)
+  // Refused only on evidence, before its block index or any tile is read (a pick, a run's Resume, Download
+  // again): a Shortbread major other than 1 (OV_SCHEMA: a newer receiver draws it); another schema named, or
+  // none named and a layer list without a layer the style can't do without (OV_NOT_SB: nothing helps)
   const OV_SCHEMA = 'This map needs a newer receiver - update the receiver';
-  const OV_SCHEMA_OK = /^shortbread@1\.\d{1,4}$/, OV_NEED = ['ocean', 'water_polygons', 'streets', 'place_labels'];
-  // the metadata (parsed JSON, or null when missing / unreadable): '' = the vendored style can draw it
+  const OV_NOT_SB = 'This map isn\'t in the Shortbread layout - it can\'t be used';
+  const OV_NEED = ['ocean', 'water_polygons', 'streets', 'place_labels'];
+  // the metadata (parsed JSON, or null when missing / unreadable): '' = the vendored style can draw it, or
+  // the metadata tells nothing (not an object, no schema named and no layer list)
   function ovSchemaWhy(j) {
-    if (!j || typeof j !== 'object' || Array.isArray(j)) return '';   // (unreadable or missing: as before round 5)
-    const ts = j.tile_schema, vl = Array.isArray(j.vector_layers) ? j.vector_layers : [];
-    if (ts !== undefined && ts !== null) return typeof ts === 'string' && OV_SCHEMA_OK.test(ts) ? '' : OV_SCHEMA;
-    return OV_NEED.every(n => vl.some(x => x && x.id === n)) ? '' : OV_SCHEMA;
+    if (!j || typeof j !== 'object' || Array.isArray(j)) return '';
+    const ts = typeof j.tile_schema === 'string' ? j.tile_schema.trim().toLowerCase() : '';
+    const m = /^shortbread@(\d{1,6})(\.\d{1,6})*$/.exec(ts);
+    if (m) return +m[1] === 1 ? '' : OV_SCHEMA;
+    if (ts && !/^shortbread(@|$)/.test(ts)) return OV_NOT_SB;   // (another schema; "shortbread" without a readable major: the layers decide)
+    const vl = j.vector_layers;
+    if (!Array.isArray(vl) || !vl.length) return '';
+    return OV_NEED.every(n => vl.some(x => x && x.id === n)) ? '' : OV_NOT_SB;
   }
   async function ovOpen(f, r, again) {
     let F = ovFiles.get(f.url);

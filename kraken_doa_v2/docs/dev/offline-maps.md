@@ -2972,7 +2972,8 @@ run's functions (`offGo`, `offResume`, `offOnToken`, `offRunSave`,
   rectangle. **Show** on a cells area fits the view to its cells' extent
   on the round world (its rectangle can span the whole width for a place
   across 180°); until its cells are known, to the rectangle.
-- Setup Settings -> Map: **Vector map source** (a catalog `.json` or one
+- Setup Settings -> Map: **Map download source** (named Vector map
+  source until 2026-12-19, beside the online map's server; a catalog `.json` or one
   `.versatiles` file; empty = download.versatiles.org) and **Place
   search** (a Nominatim-compatible `/search` address; empty = Nominatim's),
   per browser in localStorage `kraken_offmap_src` `{cat, geo}`. Refused
@@ -3622,21 +3623,39 @@ refused rather than saved and drawn wrong. `ovOpen` reads the file's
 metadata (the Brotli'd JSON block the header points to) before its block
 index and checks it with `ovSchemaWhy`:
 
-- **`tile_schema` present** (not undefined / null): it must be a string
-  `shortbread@1.<n>` (`/^shortbread@1\.\d{1,4}$/`); anything else - another
-  major version, a number, a 5 kB string - is refused.
-- **No `tile_schema`**: the `vector_layers` ids must hold the four layers
-  the style can't do without (`OV_NEED`): `ocean`, `water_polygons`,
-  `streets`, `place_labels` - sea and lakes, the roads, the place names:
-  without them the map is a blank land colour. (The receiver's own check
-  of an MBTiles upload, `schema_of` in `offline_maps.cpp`, asks for
-  `streets`, `ocean`, `place_labels`.)
-- **Metadata missing** (length 0), **unreadable** (Brotli or JSON fails)
-  or not a JSON object: as before - no check; the set gets no `json`.
-  A missing decoder is the decoder pause (12.3), not this.
+Refused only on evidence, with the text that fits (fix round,
+2026-12-19: the first version refused every other schema, and metadata
+that told nothing, with the "newer receiver" text):
 
-A refusal is `{k: 'stop', schema: true, why: OV_SCHEMA}`, "This map
-needs a newer receiver - update the receiver" (the schema string from the
+- **`tile_schema` names Shortbread with a major other than 1**
+  (`shortbread@2.0`, `SHORTBREAD@3`): "This map needs a newer receiver -
+  update the receiver" (`OV_SCHEMA`) - a receiver with a newer style can
+  draw it.
+- **`tile_schema` names another schema** (`openmaptiles@3.15`, any
+  other non-empty string, a 5 kB string with HTML in it), **or names none
+  and `vector_layers` is a non-empty list without one of** the four
+  layers the style can't do without (`OV_NEED`: `ocean`,
+  `water_polygons`, `streets`, `place_labels` - sea and lakes, the roads,
+  the place names; without them the map is a blank land colour): "This
+  map isn't in the Shortbread layout - it can't be used" (`OV_NOT_SB`) -
+  no update helps. (The receiver's own check of an MBTiles upload,
+  `schema_of` in `offline_maps.cpp`, asks for `streets`, `ocean`,
+  `place_labels`.)
+- **Everything else is accepted** as before the check existed:
+  - Shortbread 1 however written: the name trimmed and compared without
+    case, `shortbread@1` with any dotted minor parts or none
+    (`shortbread@1`, `shortbread@1.1`, `shortbread@1.1.0`,
+    `Shortbread@1.1`, a trailing space);
+  - `tile_schema` empty, whitespace, null or not a string = none named
+    (the layers decide); `shortbread` with no readable major = the layers
+    decide;
+  - metadata that tells nothing: `{}`, `vector_layers` not a list (an
+    object, a string) or empty, metadata that is a list or a string,
+    missing (length 0) or unreadable (Brotli or JSON fails) - the set then
+    gets no `json`. A missing decoder is the decoder pause (12.3), not
+    this.
+
+A refusal is `{k: 'stop', schema: true, why}` with one of the two texts (the schema string from the
 file is never shown). Where it lands:
 
 - **The pick**: the note says it; the details and their tile counts are
