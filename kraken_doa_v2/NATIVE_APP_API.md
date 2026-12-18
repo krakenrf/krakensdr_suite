@@ -538,13 +538,27 @@ whole contract in docs/dev/bearing-history.md "Recordings"): every moment
 belongs to one recording; `rec` = `{"v":1,"ver","n","cur":{"id","name",
 "t0" ms (0: the first - from the oldest data)},"save"?,"del"?}`. Commands
 `BRG_REC_NEW:<name>`, `BRG_REC_NAME:<id>:<name>`, `BRG_REC_DELETE:<id>` (not
-the present one; 150 s after its end), `BRG_REC_SAVE:<id>` (a zip into the
-recordings folder: bearings.sqlite, audio/*.opus, manifest.json),
-`BRG_REC_SAVE_CANCEL`; questions answered to the asking socket:
+the present one; an older receiver refuses it until 230 s after its end),
+`BRG_REC_SAVE:<id>` (a zip into the recordings folder: bearings.sqlite,
+audio/*.opus, manifest.json), `BRG_REC_SAVE_CANCEL`; questions answered to the
+asking socket:
 `BRG_REC_LIST` -> `{"brg_rec":{..,"recs":[..]}}` (newest first, at most 500),
 `BRG_REC_DELQ:<id>` -> `{"brg_rec_delq":{..}}` (what a delete leaves in the
 archives). A page's own BRG_REC_ command is answered with the list and
 `"ack":{"cmd","err"}`.
+
+A Delete taken at any time (2026-12-18, W7; a receiver whose `rec` carries
+`"dw":n` - the number waiting): `BRG_REC_DELETE:<id>` of a recording that
+cannot be deleted at once (it ended less than 230 s ago, its save runs,
+another delete runs or waits) is accepted and the recording marked "to be
+deleted" (in the marks file before the answer); the receiver begins it by
+itself once it can - one at a time, the oldest first, with no client
+connected, also after a restart. `BRG_REC_DELETE_CANCEL:<id>` takes the mark
+back (refused once the delete has begun). The list (`"dw":n` at its top) marks
+such a row `"del_wait":<ms asked>` with `"del_at"` (when it can begin),
+`"del_after":<id>` (behind that recording's delete), `"del_hold":"save" |
+"playback"` (what else it waits for); a delete that was refused or could not
+begin says why in the row's `"del_why"` (until the next Delete / cancel of it).
 
 Route (same protections as `/bearing_history/export`: Host / Origin, the API
 token, header `X-Kraken-Export: 1`):

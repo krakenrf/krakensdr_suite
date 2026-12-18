@@ -27,8 +27,9 @@ constexpr int64_t OGG_PART_MS = 6LL * 3600 * 1000;   // a saved recording's Ogg 
 void start();   // after bhist::start / baud::start: stale save files removed; the marks read once the store is open
 void stop();    // a save running is cancelled (its temporary file removed)
 
-// the status' member: ,"rec":{"v":1,"ver":..,"n":..,"cur":{"id":..,"name":"..","t0":ms},"save":{..}} - "" before the
-// marks are known (an older page ignores it; the page offers recordings only when it is there)
+// the status' member: ,"rec":{"v":1,"ver":..,"n":..,"cur":{"id":..,"name":"..","t0":ms},"dw":n,"save":{..}} - "" before
+// the marks are known (an older page ignores it; the page offers recordings only when it is there). dw (W7): how many
+// wait to be deleted (absent from an older program: it refuses a Delete before the recording has settled)
 std::string status_member();
 // {"brg_rec":{"ver":..,"cur":id,"now":ms,"recs":[...newest first, at most LIST_MAX],"more":n}} (+ "ack" when given)
 std::string list_json(const std::string& ack_cmd = "", const std::string& ack_err = "", bool ack = false);
@@ -41,7 +42,11 @@ void delq_async(const std::string& arg, std::function<void(std::string)> reply);
 // the commands (control_handler.cpp): "" done, else why not
 std::string cmd_new(const std::string& name);          // BRG_REC_NEW:<name>   (empty: named by its start)
 std::string cmd_name(const std::string& arg);          // BRG_REC_NAME:<id>:<name>
-std::string cmd_delete(const std::string& arg);        // BRG_REC_DELETE:<id>
+// BRG_REC_DELETE:<id> - (W7) taken at any time but for the present recording: one that cannot begin now (not settled,
+// being saved, another delete running or waiting) is marked to be deleted (the marks file, before the answer) and the
+// tick begins it once it is due, one at a time, the oldest first - with no page open, also after a restart
+std::string cmd_delete(const std::string& arg);
+std::string cmd_delete_cancel(const std::string& arg); // BRG_REC_DELETE_CANCEL:<id> - the mark off (refused once begun)
 std::string cmd_save(const std::string& arg);          // BRG_REC_SAVE:<id>
 void cmd_save_cancel();                                // BRG_REC_SAVE_CANCEL
 void all_deleted();                                    // BRG_HIST_DELETE:-1 - one present recording from now

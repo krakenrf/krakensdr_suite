@@ -75,6 +75,11 @@ struct Rec {
     bool part = false;
     std::string part_why;
     bool part_tried = false;   // (memory) tried at this start
+    // (W7, 2026-12-18) to be deleted: Delete was pressed while it could not begin (it had not settled, another delete
+    // ran or waited, it was being saved) - when (ms; 0 not). Persisted ("delw"): the tick begins it once it is due, with
+    // no page open, also after a restart. An older program ignores the member (it keeps the recording, never deletes it)
+    int64_t delw = 0;
+    std::string del_why;   // (memory) its delete was refused or could not begin - why (until the next Delete / Keep it)
 };
 struct Pending {           // a delete begun (persisted first: resumed at the next start)
     int64_t id = 0, a = 0, b = 0;   // seconds [a, b)
@@ -200,6 +205,7 @@ bool persist_locked() {
         if (r.ka >= 0) o << ",\"ka\":" << r.ka;
         if (!r.saved.empty()) o << ",\"saved\":\"" << json_escape(r.saved) << "\"";
         if (r.part && !r.del) o << ",\"part\":\"" << json_escape(r.part_why) << "\"";
+        if (r.delw > 0 && !r.del) o << ",\"delw\":" << r.delw;
         o << "}";
     }
     o << "]}\n";
@@ -332,6 +338,7 @@ bool ensure_locked() {
                     r.part = true;
                     r.part_why = pt->s.substr(0, 400);
                 }
+                if (!r.del && as_int(e.get("delw"), 1, T_MAX, &v)) r.delw = v;   // (W7)
                 ids.insert(r.id);
                 recs.push_back(r);
                 next_id = std::max(next_id, r.id + 1);
@@ -360,6 +367,24 @@ bool ensure_locked() {
             }
             ok = !recs.empty() && !recs.back().del;
             if (!ok) std::cerr << "Recordings: " << FILE_NAME << " holds no present recording - started again" << std::endl;
+            // (W7) the recordings marked to be deleted: as the pending entry, a delete is never begun from a file whose
+            // marks do not all make sense (a mark left out widens its neighbour's span) - every mark taken off then; the
+            // present recording's (it cannot have one) and the one a pending entry names (that delete goes on) too
+            size_t dropped = 0, waiting = 0;
+            for (size_t k = 0; ok && k < recs.size(); k++) {
+                Rec& r = recs[k];
+                if (!r.delw) continue;
+                if (left_out || k + 1 == recs.size() || r.id == pend.id) {
+                    r.delw = 0;
+                    dropped++;
+                    fixed = true;
+                } else {
+                    waiting++;
+                }
+            }
+            if (dropped && left_out)
+                std::cerr << "Recordings: " << dropped << " recording(s) marked to be deleted in " << FILE_NAME << " are no longer marked - the file's marks do not all make sense" << std::endl;
+            if (waiting) std::cout << "Recordings: " << waiting << " recording(s) wait to be deleted - each once it has settled" << std::endl;
         }
     }
     if (!ok) {
@@ -449,6 +474,7 @@ void begin_delete_locked(bool resumed) {
                         if (rp) {   // (nothing of it was ever removed: not partly deleted)
                             rp->part = false;
                             rp->part_why.clear();
+                            rp->del_why = why;   // (W7: its row says why - the delete may have begun with no one there)
                         }
                         pend = Pending{};
                         persist_locked();
@@ -486,6 +512,37 @@ void begin_delete_locked(bool resumed) {
         pend.run = false;
         pend.resume = true;
     }
+}
+
+// (W7; mu held) an ended recording's delete can begin now as far as it goes: it has settled (what the stores write late
+// of it is written) and it is not being saved. (Another delete running or waiting, a playback: the callers' own checks)
+bool due_locked(size_t i) {
+    return now_ms() >= span_of(i).second + SETTLE_S * 1000 && !(sv_running.load() && sv.id == recs[i].id);
+}
+
+// (mu held) a delete begun now - the pending entry written first (it takes the place of a "to be deleted" mark, in the
+// same write), then begin_delete_locked. The one door of a Delete pressed when it can begin and of a marked recording
+// the tick begins once it is due (W7). "" begun; else why not - nothing deleted, the mark off, the row says why
+std::string begin_now_locked(size_t i) {
+    Rec& r = recs[i];
+    const auto [a, b] = span_of(i);
+    pend = Pending{};
+    pend.id = r.id;
+    pend.a = a / 1000;
+    pend.b = b / 1000;
+    pend.v2 = true;
+    r.delw = 0;
+    r.del_why.clear();
+    // (a partly deleted one goes on without it: the file already marks it - its "part", or the pending entry it had if
+    // that could not be written either; a full disk is when going on with it matters most)
+    if (!persist_locked() && !r.part) {
+        pend = Pending{};
+        r.del_why = std::string("the recordings' file (") + FILE_NAME + ") could not be written (the disk is full?) - nothing was deleted";
+        changed_locked();
+        return r.del_why;
+    }
+    begin_delete_locked(false);
+    return "";
 }
 
 int64_t parse_id(const std::string& s, size_t* used = nullptr) {
@@ -1159,12 +1216,21 @@ void tick_main() {
                     poke = true;
                 }
             }
+            // (W7) a recording marked to be deleted: begun once it is due - settled, not being saved - when no other
+            // delete runs or waits; one at a time, the oldest first; through cmd_delete's own door (begin_now_locked)
+            if (loaded && !pend.id && !playback::active() && !stopping.load())
+                for (size_t i = 0; i + 1 < recs.size(); i++) {
+                    if (recs[i].del || !recs[i].delw || !due_locked(i)) continue;
+                    begin_now_locked(i);
+                    poke = true;
+                    break;
+                }
             // (round 5, N1) a partly deleted recording: its delete tried again once a start, one at a time, when no
             // other delete runs or waits
             if (loaded && !pend.id && !playback::active() && !stopping.load())
                 for (size_t i = 0; i + 1 < recs.size(); i++) {
                     Rec& r = recs[i];
-                    if (r.del || !r.part || r.part_tried || (sv_running.load() && sv.id == r.id)) continue;
+                    if (r.del || !r.part || r.part_tried || r.delw || (sv_running.load() && sv.id == r.id)) continue;
                     const auto [a, b] = span_of(i);
                     if (now_ms() < b + SETTLE_S * 1000) continue;
                     pend = Pending{};
@@ -1251,6 +1317,12 @@ bool listed(size_t k, int64_t ob, int64_t oa) {
     const int64_t b = span_of(k).second;
     return (ob > 0 && ob * 1000 < b) || (oa > 0 && oa * 1000 < b);
 }
+// (W7, mu held) the recordings marked to be deleted
+int waiting_locked() {
+    int n = 0;
+    for (const auto& r : recs) n += r.delw && !r.del && r.id != pend.id;
+    return n;
+}
 }  // namespace
 
 std::string status_member() {
@@ -1266,6 +1338,7 @@ std::string status_member() {
     const int64_t start = c.t0 > 0 ? c.t0 : held != INT64_MAX ? shown_held_locked(held) : 0;
     o << ",\"rec\":{\"v\":1,\"ver\":" << ver << ",\"n\":" << n << ",\"cur\":{\"id\":" << c.id << ",\"name\":\"" << json_escape(c.name) << "\",\"t0\":" << c.t0
       << ",\"start\":" << start << "}";
+    o << ",\"dw\":" << waiting_locked();   // (W7: how many wait to be deleted - its presence: a Delete is taken at any time)
     if (!sv.state.empty())
         o << ",\"save\":{\"id\":" << sv.id << ",\"state\":\"" << sv.state << "\",\"file\":\"" << json_escape(sv.file) << "\",\"pct\":" << static_cast<int>(sv.pct)
           << ",\"bytes\":" << sv.bytes << ",\"err\":\"" << json_escape(sv.err) << "\"}";
@@ -1286,7 +1359,7 @@ std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bo
         o << ",\"ready\":false}}";
         return o.str();
     }
-    o << ",\"ver\":" << ver << ",\"now\":" << now << ",\"settle_s\":" << SETTLE_S << ",\"cur\":" << recs.back().id << ",\"oldest_b\":" << ob * 1000 << ",\"oldest_a\":" << oa * 1000 << ",\"recs\":[";
+    o << ",\"ver\":" << ver << ",\"now\":" << now << ",\"settle_s\":" << SETTLE_S << ",\"dw\":" << waiting_locked() << ",\"cur\":" << recs.back().id << ",\"oldest_b\":" << ob * 1000 << ",\"oldest_a\":" << oa * 1000 << ",\"recs\":[";
     int shown = 0, more = 0;
     const std::string dir = doa_recordings_dir();
     std::vector<SizeAsk> due;
@@ -1320,6 +1393,16 @@ std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bo
         if (pend.id == r.id) o << ",\"deleting\":true,\"del_pct\":" << pend.pct;
         // (round 5, N1) partly deleted - its delete stopped part way, why: "del_stopped" (also "part": true)
         else if (r.part) o << ",\"part\":true,\"del_stopped\":\"" << json_escape(r.part_why.empty() ? std::string("its delete stopped part way") : r.part_why) << "\"";
+        // (W7) marked to be deleted: since when it was asked ("del_wait", ms), from when it can begin (its "del_at"),
+        // behind which recording's delete ("del_after": one being deleted or waiting to go on), what it waits for
+        // besides ("del_hold": its save, a playback). A delete that was refused or could not begin: why ("del_why")
+        if (r.delw && pend.id != r.id) {
+            o << ",\"del_wait\":" << r.delw;
+            if (pend.id) o << ",\"del_after\":" << pend.id;
+            if (sv_running.load() && sv.id == r.id) o << ",\"del_hold\":\"save\"";
+            else if (playback::active()) o << ",\"del_hold\":\"playback\"";
+        }
+        if (!r.del_why.empty() && pend.id != r.id) o << ",\"del_why\":\"" << json_escape(r.del_why) << "\"";
         if (sv_running.load() && sv.id == r.id) o << ",\"saving\":true";
         // what it holds, about (bytes; absent: not known yet)
         if (pend.id != r.id) {
@@ -1435,38 +1518,60 @@ std::string cmd_delete(const std::string& arg) {
         const long i = find_locked(id);
         if (i < 0) return "no such recording";
         if (static_cast<size_t>(i) + 1 == recs.size()) return "the present recording cannot be deleted - start a new recording first";
-        const auto [a, b] = span_of(static_cast<size_t>(i));
-        auto settle = [&]() -> std::string {
-            if (now_ms() >= b + SETTLE_S * 1000) return "";
-            return "it ended less than " + std::to_string(SETTLE_S) + " s ago (what it recorded last is still being written) - it can be deleted " +
-                   std::to_string((b + SETTLE_S * 1000 - now_ms()) / 1000 + 1) + " s from now";
-        };
+        const size_t k = static_cast<size_t>(i);
+        Rec& r = recs[k];
+        r.del_why.clear();
         if (pend.id == id) {
-            // (waiting to go on: Delete goes on with it now)
+            // (waiting to go on: Delete goes on with it now - once it has settled; before that (the clock set back
+            // over it) the tick begins it when it has)
             if (pend.run) return "it is being deleted";
-            if (const std::string w = settle(); !w.empty()) return w;
-            begin_delete_locked(true);
+            if (now_ms() >= span_of(k).second + SETTLE_S * 1000) begin_delete_locked(true);
+            changed_locked();
         } else {
-            // (a partly deleted one - this or another - holds nothing up: its Delete goes on with it)
-            if (pend.id) return "another recording is being deleted - wait for it";
-            if (sv_running.load() && sv.id == id) return "it is being saved - wait for it or cancel it";
-            if (const std::string w = settle(); !w.empty()) return w;
-            pend = Pending{};
-            pend.id = id;
-            pend.a = a / 1000;
-            pend.b = b / 1000;
-            pend.v2 = true;
-            // (a partly deleted one goes on without it: the file already marks it - its "part", or the pending entry it
-            // had if that could not be written either; a full disk is when going on with it matters most)
-            if (!persist_locked() && !recs[static_cast<size_t>(i)].part) {
-                pend = Pending{};
-                return std::string("the recordings' file (") + FILE_NAME + ") could not be written (the disk is full?) - nothing was deleted";
+            // (W7) it cannot begin now - it has not settled, it is being saved, another delete runs or waits (a partly
+            // deleted one - this or another - holds nothing up), one marked before it is due first: marked to be
+            // deleted, written before the answer; the tick begins it once it is due (begin_now_locked, as below)
+            bool ahead = false;
+            for (size_t q = 0; q < k && !ahead; q++) ahead = recs[q].delw && !recs[q].del && due_locked(q);
+            if (pend.id || ahead || !due_locked(k)) {
+                if (!r.delw) {
+                    r.delw = now_ms();
+                    if (!persist_locked()) {
+                        r.delw = 0;
+                        return std::string("the recordings' file (") + FILE_NAME + ") could not be written (the disk is full?) - nothing was deleted";
+                    }
+                }
+                changed_locked();
+            } else if (std::string why = begin_now_locked(k); !why.empty()) {
+                return why;
             }
-            begin_delete_locked(false);
         }
     }
     bhist::poke_status();
     return "";
+}
+
+std::string cmd_delete_cancel(const std::string& arg) {
+    const int64_t id = parse_id(arg);
+    std::string warn;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        if (!ensure_locked()) return "the bearing history is not open yet";
+        const long i = find_locked(id);
+        if (i < 0) return "no such recording";
+        Rec& r = recs[static_cast<size_t>(i)];
+        if (pend.id == id) return "its delete has begun - it can no longer be kept";
+        r.del_why.clear();
+        if (r.delw) {
+            r.delw = 0;
+            // (not written - a full disk: off in memory all the same - this run never deletes it - and the file written
+            // again each second; a stop before that finds the mark again)
+            if (!persist_locked()) warn = std::string("it is kept, but the recordings' file (") + FILE_NAME + ") could not be written yet (the disk is full?) - it is tried again each second";
+        }
+        changed_locked();
+    }
+    bhist::poke_status();
+    return warn;
 }
 
 std::string cmd_save(const std::string& arg) {

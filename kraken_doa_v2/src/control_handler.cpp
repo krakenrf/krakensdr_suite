@@ -2683,6 +2683,10 @@ void ControlHandler::handle_message_impl(string_view message) {
         const string why = brec::cmd_delete(string(message.substr(15)));
         if (!why.empty()) throw CommandRejected(why);
     }
+    else if (message.starts_with("BRG_REC_DELETE_CANCEL:")) {   // (a recording marked to be deleted: kept)
+        const string why = brec::cmd_delete_cancel(string(message.substr(22)));
+        if (!why.empty()) throw CommandRejected(why);
+    }
     else if (message.starts_with("BRG_REC_SAVE:")) {
         const string why = brec::cmd_save(string(message.substr(13)));
         if (!why.empty()) throw CommandRejected(why);
