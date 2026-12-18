@@ -6958,10 +6958,11 @@ start in its first row; the ruler keeps its labels in the empty part before the 
 before the start at a wide zoom (the playhead, a pointed moment and a selection cannot go there).
 
 **Tests** (scratch, test ports 29700-29704, headless Chromium, the FM programme scene; before = 59a8edfc's page on the
-same receiver build): New recording from a filled history (D2 closed 20 s before) - ink left of the start in the
-graph + rows 83,925 px of 90,432 → 0 within 0.84 s; the closed row stays → gone; overview's left label "18 Dec" →
-the start; at 30 s / 2 min / 1 h / 1 day zoom 68,870 / 77,534 / 54,252 / 53,651 px → 0 each (docked, maximised,
-390 px); the walk (a click left of the start, arrows, previous heard, Home, wheel, Shift + wheel, a ruler drag, the
+same clean receiver build): New recording from a filled history (D2 closed 20 s before) - ink left of the start in
+the graph + rows 89,176 px of 90,432 (still at 2.98 s) → 0 within 0.24 s; the closed row stays → gone; overview's left
+label "18 Dec" → the start; at 30 s / 2 min / 1 h / 1 day zoom 68,870 / 78,242 / 55,019 / 53,592 px → 0 each docked
+(maximised: 0 each), at 390 px 49,288 / 64,660 / 14,344 / 10,790 → 0; Hide silence on: 68,190 → 0 (the axis begins
+at the start), the range, the filter of a frequency heard only before kept → let go, said; the walk (a click left of the start, arrows, previous heard, Home, wheel, Shift + wheel, a ruler drag, the
 overview's left edge, Go to 10 min before): the playhead before the start → never; the view's heat map and Export
 "Bearings graph" from 1 h before → from the start. Show (the earliest recording): only its span, its start and end
 named, Play stops at its end, the walk stays in it; LIVE: cleared in < 0.01 s; Show all: kept over a reload; a new
