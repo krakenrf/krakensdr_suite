@@ -4723,7 +4723,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <span class="bh-head" id="bh-head" hidden>
               <span class="bh-hl">
                 <span class="bh-rec" id="bh-rec">
-                  <label class="dr-sw" title="Record the bearings of every VFO with DoA, even with no page open"><input type="checkbox" class="sw" id="dr-on" onchange="send('BRG_HIST:' + (this.checked ? 1 : 0))"><span class="dr-state" id="dr-state">Record</span></label>
+                  <label class="dr-sw" title="Record the bearings of every VFO with DoA, even with no page open"><input type="checkbox" class="sw" id="dr-on" onchange="drSetHist(this)"><span class="dr-state" id="dr-state">Record</span></label>
                   <!-- (a receiver with the bearing audio: record the audio too - 🔊 BEARING AUDIO, baRecRender) -->
                   <label class="dr-sw dr-aud" id="dr-aud-l" style="display:none"><input type="checkbox" class="sw" id="dr-aud" aria-label="Record the audio too" onchange="baSetRec(this)"><svg class="ic" aria-hidden="true"><use href="#i-speaker"/></svg></label>
                   <span class="bh-rec-t" id="bh-rec-t"></span>
@@ -4770,7 +4770,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div class="ctrl-row">
                 <label title="Space the recording uses on the receiver">Stored</label>
                 <span id="dr-used" class="dr-used">&mdash;</span><span class="u">of</span>
-                <input type="number" id="dr-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Size limit" title="Size limit (20 - 100000 MB); past it the oldest are deleted" onkeydown="if(event.key==='Enter')this.blur()" onchange="send('BRG_HIST_MB:' + this.value)">
+                <input type="number" id="dr-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Size limit" title="Size limit (20 - 100000 MB); past it the oldest are deleted" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetMb(this)">
                 <span class="u">MB</span>
               </div>
               <!-- the data points (LOG_GATE / LOG_GATE_M / LOG_INTERVAL, brg_hist.gate) - drRender / drSetGate*;
@@ -4792,7 +4792,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <!-- the IDs a decoder names (aircraft, radio units ...), each with its own bearings (a receiver with brg_hist.ids) -->
               <div class="ctrl-row" id="dr-ids-row" hidden>
                 <label title="Record each decoder ID's own bearings (aircraft, radio units)">IDs</label>
-                <input type="checkbox" class="sw" id="dr-ids" aria-label="Record IDs" title="Record the IDs' bearings" onchange="send('BRG_HIST_IDS:' + (this.checked ? 1 : 0))">
+                <input type="checkbox" class="sw" id="dr-ids" aria-label="Record IDs" title="Record the IDs' bearings" onchange="drSetIds(this)">
               </div>
               <!-- the audio recorded with the bearings (a receiver with brg_hist.audio - 🔊 BEARING AUDIO, baRecRender):
                    its space and limit (BRG_AUD_MB), Delete audio (BRG_AUD_DELETE); its switch is in the top line -->
@@ -9435,6 +9435,7 @@ function applyScannerRunning(running) {
 // sends suppressed; value-compare and focus guards keep this idempotent and
 // stop it from fighting a local user mid-interaction.
 function applySyncCmd(cmd) {
+  drPendEcho(cmd);   // (a Bearings setting on its way: the receiver took it - its status follows)
   applyingRemote = true;
   try { applySyncCmdInner(cmd); }
   catch(err) { console.warn('sync_cmd failed:', cmd, err); }
@@ -23681,6 +23682,29 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (m === 'new') drRender();
     if (typeof bhRecLine === 'function') bhRecLine();
   }
+  // --- a setting on its way (2026-12-19, bearing-history.md "The status after a command") ---
+  // What was just set here (a switch, a limit, the interval) is shown until the receiver says what became of it: the
+  // first {"brg_hist"} status after the receiver's echo (sync_cmd) of this page's last such command - the receiver took
+  // it, and that status was made after it -, or 3 s at most; then the status has the last word again. A receiver sends
+  // that status at once (one before 2026-12-19: within a second). Keyed by the command's name (BRG_AUD, BRG_HIST_MB ...):
+  // the two Audio switches share one. (The Audio quality select has its own: sel._want, baQualRender)
+  const drPend = {};
+  function drPendSet(key, v) {
+    const p = drPend[key], q = drPend[key] = {v, at: performance.now(), n: (p && !p.acked ? p.n : 0) + 1, acked: false};
+    setTimeout(() => { if (drPend[key] === q) { delete drPend[key]; if (bhStatus) drRender(); } }, 3050);
+  }
+  // (applySyncCmd: an echo - of this page's command or another's - of a key on its way)
+  function drPendEcho(cmd) { const p = drPend[String(cmd).split(':')[0]]; if (p && !p.acked && --p.n <= 0) p.acked = true; }
+  // (bhOnStatus, before it draws: the settings whose echo came are the status' again)
+  function drPendStatus() { for (const k of Object.keys(drPend)) if (drPend[k].acked) delete drPend[k]; }
+  function drPendVal(key, cur) { const p = drPend[key]; return p && performance.now() - p.at <= 3000 ? p.v : cur; }
+  function drSetHist(cb) { send('BRG_HIST:' + (cb.checked ? 1 : 0)); drPendSet('BRG_HIST', cb.checked); }
+  function drSetIds(cb) { send('BRG_HIST_IDS:' + (cb.checked ? 1 : 0)); drPendSet('BRG_HIST_IDS', cb.checked); }
+  function drSetMb(inp) {
+    const v = +inp.value;
+    send('BRG_HIST_MB:' + inp.value);
+    if (v >= 20 && v <= 100000) drPendSet('BRG_HIST_MB', v);   // (another the receiver refuses: its own again)
+  }
   function drSetInterval(v) {
     let s = parseFloat(v);
     // (0 or less typed: not sent - it is no interval; the box shows the one in force again and says so.
@@ -23690,7 +23714,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (bhStatus) bhToast(`Rows every: 1 ms - 60 s (now ${+(bhStatus.interval_ms / 1000).toFixed(3)} s)`);
       return;
     }
-    send('LOG_INTERVAL:' + Math.max(0.001, Math.min(60, s)));
+    s = Math.max(0.001, Math.min(60, s));
+    send('LOG_INTERVAL:' + s);
+    drPendSet('LOG_INTERVAL', s);
   }
   // A data point every [by distance | by time] [value] [m | s] - from brg_hist.gate {mode, m, s, eff, why}: the
   // select shows the mode IN USE (eff); a fixed station / no position: by time, disabled, a note says why (the
@@ -23702,7 +23728,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     row.hidden = !g;
     if (old) old.hidden = !!g;
     if (!g) { if (note) note.hidden = true; return; }
-    const time = g.eff === 'time', sel = $id('dr-gmode'), f = $id('dr-gv');
+    // (a mode or a value just set here: shown while it is on its way - drPend)
+    const time = (g.why ? g.eff : drPendVal('LOG_GATE', g.eff)) === 'time', sel = $id('dr-gmode'), f = $id('dr-gv');
     if (force || document.activeElement !== sel) sel.value = time ? 'time' : 'distance';
     sel.disabled = !!g.why;
     $id('dr-gu').textContent = time ? 's' : 'm';
@@ -23711,7 +23738,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     f.max = time ? 3600 : 1000;
     f.step = time ? 0.1 : 1;
     f.title = time ? 'Seconds: 0.1 - 3600' : 'Metres driven: 5 - 1000, empty = automatic (15-60 m)';
-    if (force || document.activeElement !== f) { const v = time ? String(+(+g.s).toFixed(1)) : g.m > 0 ? String(g.m) : ''; if (f.value !== v) f.value = v; }
+    if (force || document.activeElement !== f) {
+      const s = drPendVal('LOG_INTERVAL', +(+g.s).toFixed(1)), m = drPendVal('LOG_GATE_M', +g.m);
+      const v = time ? String(+(+s).toFixed(1)) : m > 0 ? String(m) : '';
+      if (f.value !== v) f.value = v;
+    }
     if (note) {
       const t = g.why === 'fixed' ? 'Fixed station (static location or typed heading): by time only' :
                 g.why === 'no_position' ? 'No position: by time until there is one' : '';
@@ -23722,16 +23753,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function drSetGate(v) {
     const g = bhStatus && bhStatus.gate;
     if (!g || g.why) { drGateRender(true); return; }   // (fixed / no position: disabled - the stored mode stays)
-    if (v === 'distance' || v === 'time') send('LOG_GATE:' + v);
+    if (v === 'distance' || v === 'time') { send('LOG_GATE:' + v); drPendSet('LOG_GATE', v); drGateRender(true); }
   }
   function drSetGateVal(f) {
     const g = bhStatus && bhStatus.gate;
     if (!g) return;
     const t = f.validity.badInput ? 'x' : String(f.value).trim(), x = parseFloat(t);
-    if (g.eff === 'time') {
-      if (x >= 0.1 && x <= 3600) { send('LOG_INTERVAL:' + Math.round(x * 10) / 10); return; }
-    } else if (t === '' || t.toLowerCase() === 'auto') { send('LOG_GATE_M:0'); return; }
-    else if (Number.isInteger(x) && (x === 0 || (x >= 5 && x <= 1000))) { send('LOG_GATE_M:' + x); return; }
+    const set = (k, v) => { send(k + ':' + v); drPendSet(k, v); };
+    if ((g.why ? g.eff : drPendVal('LOG_GATE', g.eff)) === 'time') {
+      if (x >= 0.1 && x <= 3600) { set('LOG_INTERVAL', Math.round(x * 10) / 10); return; }
+    } else if (t === '' || t.toLowerCase() === 'auto') { set('LOG_GATE_M', 0); return; }
+    else if (Number.isInteger(x) && (x === 0 || (x >= 5 && x <= 1000))) { set('LOG_GATE_M', x); return; }
     drGateRender(true);   // not a value it takes: back to the receiver's, said
     bhToast(g.eff === 'time' ? 'A data point every 0.1 - 3600 s' : 'A data point every 5 - 1000 m (empty: automatic)');
   }
@@ -23742,7 +23774,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (drMode !== 'new') return;
     const S = bhStatus, set = (id, h) => { const e = $id(id); if (e && e.dataset.html !== h) { e.dataset.html = h; e.innerHTML = h; } };
     const on = $id('dr-on');
-    if (on) on.checked = !!S.on;
+    if (on) on.checked = !!drPendVal('BRG_HIST', !!S.on);   // (a switch just set: shown while on its way - drPend)
     set('dr-state', S.err ? `<span class="e" title="${escapeHtml(S.err)}">Error</span>` :
                     S.sandbox ? '<span class="w" title="Nothing is recorded while a playback runs">Playback: paused</span>' :
                     S.on ? 'Recording' : 'Off');
@@ -23760,13 +23792,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       used.title = S.mb && S.bytes > S.mb * 1e6 ? 'Over the limit: the last 10 minutes are never deleted' : '';
     }
     const mb = $id('dr-mb');
-    if (mb && (force || document.activeElement !== mb) && +mb.value !== S.mb) mb.value = S.mb;
+    if (mb && (force || document.activeElement !== mb)) { const v = drPendVal('BRG_HIST_MB', S.mb); if (+mb.value !== +v) mb.value = v; }
     const iv = $id('dr-int');
-    if (iv && (force || document.activeElement !== iv)) { const s = +(S.interval_ms / 1000).toFixed(3); if (+iv.value !== s) iv.value = s; }
+    if (iv && (force || document.activeElement !== iv)) { const s = drPendVal('LOG_INTERVAL', +(S.interval_ms / 1000).toFixed(3)); if (+iv.value !== s) iv.value = s; }
     // the IDs' recording (a receiver with brg_hist.ids: BRG_HIST_IDS; else the row stays hidden)
     const idr = $id('dr-ids-row'), idc = $id('dr-ids'), idOk = !!(S.ids && +S.ids.v >= 1);
     if (idr && idr.hidden === idOk) idr.hidden = !idOk;
-    if (idOk && idc && (force || document.activeElement !== idc) && idc.checked !== !!S.ids.on) idc.checked = !!S.ids.on;
+    if (idOk && idc) { const v = !!drPendVal('BRG_HIST_IDS', !!S.ids.on); if (idc.checked !== v) idc.checked = v; }
     drGateRender(force);
     // a Start / Stop session (LOG_START from an older page or a script) writing into its file
     const L = S.log;
@@ -23884,7 +23916,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       ? `<div class="n">${escapeHtml(t)} <button type="button" class="bh-x" onclick="bhNoticeOk()" aria-label="Dismiss" title="Don't show again">${icon('close')}</button></div>`
       : `<div${c ? ` class="${c}"` : ''}>${c === 'e' ? icon('warn') + ' ' : ''}${escapeHtml(t)}</div>`).join(''));
     bhNoticeRender();
-    for (const [id, v] of [['dr-a-mb', A.mb], ['dr-a-days', A.days]]) {
+    for (const [id, v] of [['dr-a-mb', drPendVal('BRG_ARCH_MB', A.mb)], ['dr-a-days', drPendVal('BRG_ARCH_DAYS', A.days)]]) {
       const e = $id(id);
       if (e && (force || document.activeElement !== e) && +e.value !== +v) e.value = v;
     }
@@ -23915,6 +23947,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // (archives switched on from here: its grace worded for it - bhArchOnWatch)
     if (kind === 'MB' && v > 0 && bhStatus && bhStatus.arch && !(+bhStatus.arch.mb)) { bhArchOnAt = bhNow(); bhArchOnGrace = 0; }
     send(`BRG_ARCH_${kind}:${v}`);
+    drPendSet('BRG_ARCH_' + kind, v);
   }
   // Export: the span chosen (the Bearings graph's, or the last N s - the receiver's clock) of every
   // VFO or one track, in the format chosen, to a new file (named from the span when left empty)
@@ -46008,6 +46041,7 @@ function bhClkBound(rs, hi) {
 }
 function bhOnStatus(m) {
   bhStatus = m;
+  drPendStatus();   // (the settings the receiver took: this status says what became of them)
   bhStatusNew = true;   // (this connection's receiver has spoken: its capabilities are known)
   if (Number.isFinite(m.now)) bhClkBound(m.now, m.now + 1.25);
   baOnStatus(m);   // (the audio's final, a deletion - 🔊 BEARING AUDIO)
@@ -54902,12 +54936,13 @@ function baRecRender(force) {
   }
   if (!A) return;
   const cb = $id('dr-aud'), cb2 = $id('dr-aud2'), l = $id('dr-aud-l');
-  if (cb) cb.checked = !!A.on;
-  if (cb2) { cb2.checked = !!A.on; cb2.title = A.on ? 'Recording audio with the bearings' : 'Record the audio too'; }
+  const on = !!drPendVal('BRG_AUD', !!A.on);   // (a switch just set: shown while it is on its way - drPend)
+  if (cb) cb.checked = on;
+  if (cb2) { cb2.checked = on; cb2.title = on ? 'Recording audio with the bearings' : 'Record the audio too'; }
   if (l) {
-    l.classList.toggle('on', !!A.on);
-    baTip(l, A.on ? 'Recording audio while each VFO\'s squelch is open'
-                  : 'Record audio while a VFO\'s squelch is open');
+    l.classList.toggle('on', on);
+    baTip(l, on ? 'Recording audio while each VFO\'s squelch is open'
+                : 'Record audio while a VFO\'s squelch is open');
     // (P7: the top line's switch only where it fits whole - .bh-rec cuts what does not fit; the Recording popover has it
     // always)
     const box = $id('bh-rec');
@@ -54923,7 +54958,7 @@ function baRecRender(force) {
   const used = $id('dr-aud-used');
   if (used) used.textContent = mbf(+A.bytes || 0);
   const mb = $id('dr-aud-mb');
-  if (mb && (force || document.activeElement !== mb) && +mb.value !== +A.mb) mb.value = +A.mb;
+  if (mb && (force || document.activeElement !== mb)) { const v = +drPendVal('BRG_AUD_MB', +A.mb); if (+mb.value !== v) mb.value = v; }
   baQualRender(A);   // ("Audio quality": the bitrate in force - a receiver without it: no control)
   const ids = Array.isArray(A.rec) ? A.rec.filter(Number.isFinite) : [];
   const day = s => s > 0 ? bhTime(s, false, true) : '';
@@ -54937,15 +54972,18 @@ function baRecRender(force) {
   const n = $id('dr-aud-note');
   if (n && n.dataset.html !== h) { n.dataset.html = h; n.innerHTML = h; }
 }
+// (the switch shows what was clicked while it is on its way - drPend: the status has the last word, at once from a
+// receiver of 2026-12-19, within a second from an older one; both switches are one setting)
 function baSetRec(cb) {
   const A = baHas() ? bhStatus.audio : null;
-  if (A) send('BRG_AUD:' + (cb.checked ? 1 : 0));
-  cb.checked = !!(A && A.on);   // (the status says when it is: never ahead of the receiver)
+  if (A) { send('BRG_AUD:' + (cb.checked ? 1 : 0)); drPendSet('BRG_AUD', cb.checked); }
+  baRecRender();
 }
 function baSetMb(inp) {
   const A = baHas() ? bhStatus.audio : null, v = Math.round(+inp.value);
-  if (A && Number.isFinite(v) && v > 0) send('BRG_AUD_MB:' + v);
-  if (A) inp.value = +A.mb;   // (the receiver's value until its status echoes the new one - it clamps)
+  // (shown as the receiver will hold it - it clamps to 20 - 100000 MB)
+  if (A && Number.isFinite(v) && v > 0) { send('BRG_AUD_MB:' + v); drPendSet('BRG_AUD_MB', Math.min(100000, Math.max(20, v))); }
+  if (A) baRecRender(true);
 }
 // ("Audio quality", 2026-12-18; bearing-audio.md "Audio quality") the Opus bitrate of what is recorded from now on
 // (BRG_AUD_KBPS): kbit/s, what it is good for, and the measured store growth of one decimator's open squelch (MB an

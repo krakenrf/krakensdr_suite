@@ -16,5 +16,9 @@ public:
     // safe: it defers onto the uWS loop. A backpressured socket is skipped so a
     // slow link drops frames instead of being closed; nothing is queued.
     static void publish_video(std::string msg);
+    // A command changed what the Bearings status ({"brg_hist":..}) says: now = true when the command returns (the
+    // status goes out at once, at most one each 100 ms), else a moment later on another thread (looked for each 200 ms
+    // for 3 s). Thread safe: it defers onto the uWS loop
+    static void bh_status_after_command(bool now);
     static bool auth_enabled();   // an API token is configured
 };
