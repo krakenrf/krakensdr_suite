@@ -511,8 +511,12 @@ map instead, decided at every frame from the view as it is:
 - (b) the chosen layer is a street-type online layer - key `street` or
   `dark`, any provider but Custom - "Use saved maps" is on, and a saved
   vector OpenStreetMap set (schema shortbread) holds EVERY tile the view
-  needs at the vector map's zoom: that set is drawn, no tile of the
-  source is asked. The vector map's tile zoom is `floor(z - 1)` (MapLibre's
+  needs at the vector map's zoom in its COMPLETE areas: that set is drawn,
+  no tile of the source is asked. An area that is not complete (done <
+  total: downloading, paused, broken off, still counted - the state's
+  `inc`) holds nothing for (b): a download never brings its own empty
+  map; the switch comes at the broadcast that completes the area (fix
+  R1, 2026-12-18). The vector map's tile zoom is `floor(z - 1)` (MapLibre's
   camera is the page's zoom - 1, 512 px tiles); past the set's deepest
   level the view counts as held only when that level is the schema's full
   detail (`VEC_FULL_Z` = 14): an area saved to detail 10 does not take a
@@ -520,12 +524,24 @@ map instead, decided at every frame from the view as it is:
   rectangle (`offIn`) and, for an area made of cells, in its cells; cells
   not yet fetched hold nothing (`vecViewCover` / `vecHolds`). More than 600
   tiles in the view: not held.
+  From the online map, (b) switches quietly (fix R6): the vector map is
+  made ready UNDER the online layer (`mapAuto.prep`; `vecFrame(L, true)`),
+  which stays drawn and asked, with its badge, and the page switches at
+  the first frame the vector map has drawn the view (`vecDrawn()`: ready,
+  loaded, its tiles in; MapLibre's `idle` asks for that frame). Not ready
+  in `MAP_AUTO_PREP` = 10 s: the online map stays, tried again
+  `MAP_AUTO_PREP_AGAIN` = 30 s later or at the next view that holds. (c),
+  the load mark and a picked row switch at once, as before.
 - (c) the chosen source does not answer (`mapAutoDn`, below) - ANY chosen
   online layer, imagery, topo and Custom too: the layer's own set, when
   it holds part of the view, stays as in (a); else the vector set holding
   most of the view (past its detail too: a tile deeper than an area's
   detail counts by its ancestor at that detail), else the raster set
-  holding most of the view's tiles - drawn in place of the grid.
+  holding most of the view's tiles - drawn in place of the grid. Complete
+  areas first; an area that is not complete counts only as the last
+  resort - when no complete area of any set holds part of the view - and
+  only with at least one tile (`S.d[j] > 0`; `vecHolds(.., inc)`,
+  `mapRasterCover(S, inc)` / `offCoversDone`).
 - Order: (b) the first vector set holding the whole view - managed sets
   first (Download a map), then file sets by name (then id); (c) the
   vector set holding most of the view's tiles, a tie by that order, then
@@ -537,7 +553,9 @@ map instead, decided at every frame from the view as it is:
   held while the source answers: the online map.
 - `dark` chosen and the vector map's Style on Auto: the vector map's dark
   style (`vecTheme`); Light / Dark picked in Style win.
-- Damping (`mapAutoVec`): the set drawn by (b) is kept while it holds
+- Damping (`mapAutoVec`): the set drawn by (b) - known by its id and
+  content (`mapAuto.sid` / `gen`), never by the object: every state
+  broadcast makes new `offSets` entries (fix R7) - is kept while it holds
   the view (another set first by order does not take over), and once it
   does not, for `MAP_AUTO_LEAVE` = 400 ms more while it still holds part
   of the view. Why: the vector map's tiles halve in size at every integer
@@ -553,26 +571,58 @@ map instead, decided at every frame from the view as it is:
   `kraken_map`, per browser like the other Layers rows; on by default;
   shown once the receiver keeps offline maps). Off: (b) is off; (a) and
   (c) stay - a grid is never better than a saved map.
-- **The source does not answer** (`mapAutoDn`): latched when `mapSrcDown()`
-  says so (tiles failing, none loaded for 30 s). Under a saved map drawn
-  by (c) no tile of the source is asked; the probe (`mapAutoProbe`) is the
-  only request: ONE tile of the chosen layer at the view's centre (`fetch`
-  no-cors, no-store - an answer from the network, not the browser's
-  cache - no credentials), 15 s after the latch, then 30 s, 60 s ... up to
-  5 min (the tiles' own back-off pace), the doubling kept until the
-  source's tiles really load. Any answer ends the latch (the source's
-  failed tiles of the view are asked again at once, its old errors
-  forgotten - so a source still failing latches again at its first
-  failed tile); the source's own tiles loading end it too. Measured
-  (stage `sat`): the source cut, the view's 16 tiles failed and were
-  asked once more at their own 15 s back-off (32 requests), the latch
-  came 27 s after the cut (30 s without a loaded tile), the saved map
-  was drawn, then the probe alone: requests at +13, +43, +103 s (15, 30,
-  60 s apart); the source back at +50 s, the probe at +103 s got its
-  answer and the view's tiles were asked at once - Satellite again 53 s
-  after the source came back; from the latch until then 19 requests (3
-  probes and the view's 16 tiles).
-  At the view's pace instead (mutant): 3,006 requests in 50 s.
+- **The source does not answer** (`mapAutoDn`; fix R2 - R4 and its
+  amendment, 2026-12-18, replacing the rule of before). The latch belongs
+  to the CHOSEN SOURCE: `mapSrcKey()` = provider id, layer key, its key,
+  the Custom URL - any change of those (a Layers pick, Setup Settings'
+  Save) drops it at once (`mapAutoDnDrop`; the failed tiles are asked at
+  once), and the new source is asked like any source.
+  - It ENGAGES (`mapAutoDown`, from the last frame of this source,
+    `mapSrcC.k`, and `mapSrcDown()`'s timing - an error in the last 60 s,
+    nothing loaded for 30 s; at a page load with every tile failing: at
+    once) when (i) no tile of the view is drawn from the source and one
+    failed, or (ii) some are drawn and some failed AND one check request
+    for a failed tile (`mapAutoCheck`: `fetch` no-cors, no credentials,
+    the default cache mode, aborted after 10 s) is REJECTED - the network
+    does not reach the source. A check answered, whatever its status: no
+    latch, and no check of that source for `MAP_AUTO_QUIET` = 5 min (the
+    failed tile keeps its own retry pace). One missing tile among loaded
+    ones never brings a saved map.
+  - No request to a map source carries no-cache headers (OpenStreetMap's
+    tile usage policy): no `cache: 'no-store'` / `'reload'` /
+    `'no-cache'`. A FAILED tile is not in the browser's cache, so asking
+    one tests the network; a cached error answer counts as answered.
+  - The probe (`mapAutoProbe`): ONE tile of the chosen layer through the
+    tile loader's own image path (`mapTile` / `mapTileLoad`: an image with
+    a size; an HTTP error, HTML or a cut connection is a failure) - a tile
+    of the view that FAILED if one is known, else the one at the view's
+    centre - 15 s after the latch, doubling to 5 min. On a failure the
+    latch stays: nothing else is drawn in between.
+  - The way back is quiet (`mapAutoVerify`, the mirror of (b)'s switch): a
+    tile of the source loading (the probe's, or one of its own) - the
+    saved map and the badge stay while the view's source tiles are asked
+    once in the background; when they have settled (or after
+    `MAP_AUTO_SETTLE` = 20 s): none failed -> the online map (the one
+    switch) and the pace reset (the next outage probes from 15 s); none
+    loaded -> still latched, the pace doubling; some of each -> the check
+    request: rejected -> still latched; answered -> the online map (the
+    missing tiles are the source's own). This also covers a probe that only
+    the browser's cache answered (the centre tile at a page load with the
+    `|down` mark): the view's other tiles fail, and from there the probe is
+    a failed tile.
+  - The badge's "No internet" needs the latch, or no tile of the view
+    from the source (one 404 among loaded tiles is not "No internet").
+  - Numbers (stages `r24_*`, section 11): every tile 403 -> the saved map
+    at once at load, 2 source requests in the next 120 s (the probes at
+    15 and 45 s), not one sample of anything else; one 404 among the
+    view's tiles for 3 min -> never latched, never the saved map; the
+    connection cut -> 3 probes in 135 s.
+- **The map library** (fix R5): a load of MapLibre that failed (`vec.lib`
+  'err') is asked again by itself while a rule would draw a vector set
+  (`vecLibRetry`: 15 s, 1 min, 5 min, then every 5 min); meanwhile (b)
+  leaves the online map and (c) takes the raster set holding most of the
+  view, else the grid. No WebGL (`'fail'`) stays out for good (the row says
+  so).
 - **Page load** (`mapAutoMark`, localStorage `kraken_map_auto` =
   `<set id>|cover` or `|down`): kept while a saved map is drawn by
   itself, removed when the receiver's list says the view is drawn online.
@@ -593,7 +643,12 @@ map instead, decided at every frame from the view as it is:
   draw n times - pick it in Layers to retry."). The mark goes when
   the set is picked and survives (`vecSurvived`: the guard's survival,
   also the hidden-and-drawn path), or when its content changes (its gen
-  differs from the one kept).
+  differs from the one kept). No expiry (a set that really crashes the
+  page must not come back by itself), but a lasting sign (fix R8): its
+  row in Layers reads "failed to draw" (title "Failed to draw twice - pick
+  it to retry."), and the badge's "No internet" tip names it ("<name>"
+  failed to draw) in place of "nothing saved here" when it holds part of
+  the view (`mapNoAutoHolds`, `vecOut`).
 - **Layers**: the chosen row stays checked; the row of the map drawn in
   its place is marked - its "saved" tag reads "saved · shown" (a
   provider's own managed set has no saved: row: its own row gets a
@@ -2667,6 +2722,80 @@ failing on a mutant):
   WITHOUT offline maps); s4 fails "estimate: the set's bytes / tiles once
   it has tiles" (`offTileBytes`, section 12's; it passed before section 12
   was merged, ea5cc56f). s9 (twin tabs) was not run.
+- Fix round 8 of A1 (saved maps used by themselves; the independent
+  reviewer's eight bugs on 5a23fdb2, rules in section 6). Scratch
+  `PV/r8/t/` (`r1.py`, `r24.py`, `r58.py`; rig `PV/r8/lib/a1.py`, the
+  reviewer's ported to my ports; batch `PV/r8/batch.py`), each stage seen
+  FAILING on f9d5bf5f first, then passing. The osm provider's sources
+  (`tile.openstreetmap.org`, `*.arcgisonline.com`) are answered over REAL
+  HTTP by a local stand-in that logs each request's headers (the rig
+  continues the request there; a cut connection is failed by the rig):
+  `Cache-Control` / `Pragma` are added by the browser's network stack,
+  after DevTools' Fetch interception, so only a real hop shows them.
+  Every other host failed and counted (0 in every stage).
+  - R1 `r1 journey` (Street, Offline maps -> Download a map -> This view
+    -> Download, each map-file answer held 1.5 s; Pause at a third, a
+    reload, the area's Resume): no saved map in any sample (100 ms)
+    until the last tile, the source asked on a pan meanwhile, the saved
+    map 0.7 s after the last tile (made ready under the online map); f9d5:
+    drawn at 0.2 s with 0 of 18 tiles. `r1 place` (a place found by name:
+    a cells area) the same. `r1 second` (a fresh browser, the managed area
+    at 37 of 45): the online map; f9d5 and mutant `inc` (areas not
+    complete hold): drawn at 0.2 / 0.8 s. `r1 cut_inc` (the source cut, only an
+    incomplete area): it is drawn. `r1 cut_raster` (the source cut, an
+    incomplete vector area and a complete raster set): the raster set;
+    f9d5: the incomplete vector set.
+  - R2 - R4 and the amendment (`r24 <stage>`, the Vaduz set): `all403`
+    the saved map at once at load, 3 source requests in the next 120 s
+    (probes at 15, 45, 105 s), the saved map at all 1,170 samples; f9d5:
+    119 requests and the online map between, its probe with no-cache
+    headers. `one404` (Satellite, one tile 404, 3 min): never latched, one
+    check request (answered: quiet 5 min); f9d5 and mutant `srcdown`
+    (the latch on `mapSrcDown` alone): the saved map at 30 s (f9d5: 9
+    probes besides, with no-cache headers). `cut`: 3
+    probes in 135 s, as before. `pancut` (some tiles drawn, the
+    connection cut, a 320 px pan): the saved map in 25 s. `layer`
+    (Satellite's host cut, Street picked under the latch): Street's tiles
+    asked in 0.07 s; f9d5 and mutant `nokey`: none in 3 s. `twice`
+    (outage, recovery, second outage): back 60 s after the source
+    returned (one probe step at fails 2), the second outage's first probe
+    15.0 s after its latch; f9d5 and mutant `nopace`: due 60 s after.
+    `save` (Setup Settings' Save under the latch): dropped, 16 tile
+    requests within 1 s; f9d5: still latched, none.
+    `cachehalf` (Satellite loaded beside the set, the host cut, the view
+    moved half a screen onto the set, latched with the `|down` mark, a
+    reload - the probe's centre tile then answered by the browser's
+    cache): the saved map at every one of 1,120 samples (50 ms, 60 s), the
+    latch kept by the check request (a guard for the new probe: f9d5,
+    whose probe never loads an image, passes it). Mutants `fetchprobe` (the probe by
+    `fetch`: any answer ends the latch) and `nostore` (the probe with
+    `cache: 'no-store'`) fail `all403` (51 requests; the no-cache headers
+    logged).
+  - R5 `r58 lib` (the first request for maplibre-gl-csp.js cut): the
+    saved map drawn by itself 15.7 s after the load, no click; f9d5 and
+    mutant `nolib`: never. R6 `r58 gap` (t6 with every /vendor/ answer
+    held 3 s, entering the set's view twice): every 50 ms sample and every
+    frame the online map or the drawn saved map (the switch about 7.5 s
+    after the pan began); f9d5 and mutant `atonce`: 16 frames of the grid /
+    an undrawn vector map on the first entry. R7 `r58 state` (13.2 -> 13.0 ->
+    12.8 with a state broadcast at 13.0): no switch, no source request;
+    `r58 statedl` (a download into another set, a state a second - one of
+    two in the 13.0 window - 20 s of slow pan inside the area through z
+    13.0 every 2 s): no switch, no source request; f9d5 and mutant
+    `ident`: switches (f9d5 also to the set being downloaded); f9d5 and
+    `ident` fail `r58 state` too (a switch and 6 source requests). R8 `r58 trip` (the guard's verdict as two
+    failed loads leave it, 66 s later): the row reads "failed to draw"
+    with its title; the source cut: "No internet" names the set; picked
+    and survived: both gone; f9d5 and mutant `norow`: the plain row.
+  - The suites after (load 2 - 5): t13_auto 34/3, the 3 in two parts
+    whose checks met the new rules, adapted and rerun 7/0 (`two`: the order judged at the next load, once the
+    managed set is counted - the set drawn is now kept while it holds the
+    view; `crash`: a strike counts when the map is made ready under the
+    online map, `mapAuto.prep`), t10_guard 48/0, t11_wait 6/0, t12_badge
+    6/0, t12_src 20/0, s1 15/0, s3 33/0, s4 97/0, `theme_palette.py
+    --check` OK. s2 75/8: the same 8 on f9d5bf5f - its expected wording of
+    the raster download's messages, changed by the texts round, not by
+    this one.
 
 ## 12. Vector maps: page notes - downloading
 
