@@ -542,7 +542,12 @@ map instead, decided at every frame from the view as it is:
   MapLibre maps ordered by `vtoOrder`), and the page switches at the first
   frame that map has drawn the view (`vtoDrawn()`), `MAP_AUTO_PREP` at
   most. Between the two vector maps no frame of the grid or of an empty
-  map, both ways (tested: map.md "Online vector map").
+  map, both ways (tested: map.md "Online vector map"). Fix round 9: the
+  saved map stays only while it still holds part of the view
+  (`vecViewCover(.., true, true).k` / `mapRasterCover(.., true)`); when it
+  holds none (Home, a search result, a long drag) the online map is shown
+  at once, as it loads. The same way back from the provider's Street drawn
+  while the Vector server did not answer (`vprep` id `fall`).
 - (c) the chosen source does not answer (`mapAutoDn`, below) - ANY chosen
   online layer, imagery, topo and Custom too: the layer's own set, when
   it holds part of the view, stays as in (a); else the vector set holding
@@ -553,6 +558,18 @@ map instead, decided at every frame from the view as it is:
   resort - when no complete area of any set holds part of the view - and
   only with at least one tile (`S.d[j] > 0`; `vecHolds(.., inc)`,
   `mapRasterCover(S, inc)` / `offCoversDone`).
+  (c)'s switch (fix round 9, raster layers too): when the latch engages
+  while the online map drew something in the last frame (`mapAuto.drew`:
+  a source tile drawn, or the online vector map loaded with data) and the
+  map to draw is a vector set, the online map (holes and all) stays while
+  the vector map is made ready under it (`mapAuto.prep` with `down`), and
+  the page switches at its first frame of the view, `MAP_AUTO_PREP` = 10 s
+  at most - no grid frame, no empty frame. At a page load with nothing
+  drawn yet there is nothing to keep: at once.
+  The online VECTOR map chosen and no saved map holding part of the view:
+  the provider's Street (Vector dark: its Dark where it has one), from its
+  own source under its own rules (`mapAuto.fk`), never the grid; the probe
+  of the Vector server goes on (map.md "Online vector map").
 - Order: (b) the first vector set holding the whole view - managed sets
   first (Download a map), then file sets by name (then id); (c) the
   vector set holding most of the view's tiles, a tie by that order, then
@@ -596,9 +613,15 @@ map instead, decided at every frame from the view as it is:
     for a failed tile (`mapAutoCheck`: `fetch` no-cors, no credentials,
     the default cache mode, aborted after 10 s) is REJECTED - the network
     does not reach the source. A check answered, whatever its status: no
-    latch, and no check of that source for `MAP_AUTO_QUIET` = 5 min (the
-    failed tile keeps its own retry pace). One missing tile among loaded
-    ones never brings a saved map.
+    latch, and the tiles failing then are quiet for `MAP_AUTO_QUIET` =
+    5 min (`mapAutoDn.quiet`; each failed tile keeps its own retry pace).
+    A tile that starts failing later may be checked - at most one check a
+    minute per source (`MAP_AUTO_CHECK_GAP`, from the check's start; fix
+    round 9, before it the whole source was quiet). One missing tile among
+    loaded ones never brings a saved map. The online vector map: no check
+    while its server pauses us for more than 15 s or a request of it ran
+    out of time (`vtoDownNow`) - the latch at once; its check goes through
+    its own queue (`mode: cors`, no redirect followed).
   - No request to a map source carries no-cache headers (OpenStreetMap's
     tile usage policy): no `cache: 'no-store'` / `'reload'` /
     `'no-cache'`. A FAILED tile is not in the browser's cache, so asking
@@ -2380,9 +2403,29 @@ kiosk or tablet that loses power). It also held only 30 s after a crash
 (G2: four crashes in a row before it tripped), refused a pick (G4), guarded
 one of two pages loading at once (G5) and only postponed the review's case
 (d). Now the guard counts starts of the map that did not survive:
-- One record, `kraken_vec_strikes` = `{sid, n, t, prev}`. No heartbeat, no
-  per-page marks, no judging of other pages; the old `kraken_vec_guard*`
-  keys are removed at the page's first map frame (`vecGuardSweep`).
+- One record, `kraken_vec_strikes` = `{sid, n, t, prev, s}`; the old
+  `kraken_vec_guard*` keys are removed at the page's first map frame
+  (`vecGuardSweep`). `s` (fix round 9, R9-14): each strike's page -
+  `{k: the page's id (GUARD_DOC, one per page load), b: its heartbeat}`;
+  `n` stays the count of all strikes (`n` = strikes of no known page +
+  `s.length`), so a page of before (ca5ce3ff, b30f37d7) open in another
+  tab reads the record as before, and its record (no `s`) counts as
+  strikes of pages that ended.
+- Whose strike counts (R9-14): a strike held by a page that is still
+  alive is no crashed load - another tab waiting for its tiles (a slow
+  receiver, a server that does not answer) must never trip. Each page
+  holds a Web Lock named `kraken_guard_<its id>` from its first guard use
+  (`guardInit`; the browser lets it go when the page ends, is reloaded or
+  crashes); the trip counts only strikes whose page's lock is not held
+  (`guardDead`, `navigator.locks.query`, asked when needed - a frame
+  without the map until it answers, a few ms). Without Web Locks (a page
+  not on https): the page's heartbeat in its strike, written every second
+  while it holds the strike (`guardBeat`, from the guard's poll); a
+  heartbeat that moved since the last look = alive, one `GUARD_DEAD` = 3 s
+  old = ended (a recent one: decided when it is 3 s old). There, a hidden
+  tab's timers may be slowed to one a minute, so its strike can count as
+  ended. A page's own end (pagehide, the map removed in order, a new
+  start) removes only its own strike; survival removes the record.
 - A strike (`vecStrike`): when the page makes the MapLibre map for a set -
   at load for the stored layer, after a pick, or another vector set in the
   same map - it writes `n + 1`, `t` now, the set, and `prev` = the layer
@@ -2442,6 +2485,13 @@ output's first line):
   tripped only a page opened 30 s after a crash.
 - One crash, then a healthy start: never trips; that start's survival
   clears the strike the crash left (`healthy`).
+- Several tabs (R9-14, scratch `PV/r9v/t/r9.py tabs`): four tabs opened
+  5 s apart while their starts wait (the online layer's tiles never
+  answered, cut, redirected; the saved map's tiles held 25 s by the
+  receiver - picked, and drawn by rule (b)), then one reloaded: none
+  trips; five reloads 1 s apart, then one more: none trips. A healthy tab
+  open while another tab crashes twice: the third load trips; crash, the
+  tab closed, a new tab crashes and is closed: the next tab trips.
 - A freeze the same: frozen, the tab closed (or the browser ended), opened
   again: the second freeze, then the third start is guarded (`freeze`,
   poly370k in a browser held to 4 GiB, the stored layer and view on its
@@ -2836,6 +2886,74 @@ failing on a mutant):
   (the same 8 as before), s4 96/1 - "estimate: the set's bytes / tiles"
   fails on b30f37d7 too (the check reads the state 0.2 - 0.3 s before
   its broadcast arrives); `theme_palette.py --check` OK.
+- Fix round 9 of the online vector map (2026-12-19; rules in map.md
+  "Online vector map", section 6 above and the crash guard in this
+  section). Scratch `PV/r9v` (the reviewer's rig moved to my ports; the
+  stand-in `lib/vts.py` sends `no-store` - the real tiles' `max-age=21600`
+  would answer a later case from an earlier one's cache - and serves a
+  sparse tile and renamed layers; `t/r9.py <page> <test>`: a fresh browser
+  profile per case, and every case checks its requests arrived; mutants
+  `t/mkmut.py`). On this page 76 of 77 cases pass; on ca5ce3ff 49
+  fail - each fix's cases among them:
+  - R9-1 redirects (302 / 307 to another origin, 302 to the receiver,
+    for the style, tiles, fonts, sprite): ca5ce3ff sent 5 - 18 requests
+    on to the other origin or the receiver (the receiver's: logged by the
+    rig's interception of what the browser really sent), now none.
+  - R9-2 not answering (style 503, everything 429 + Retry-After 3600,
+    tiles 429, style or tiles never answered; a saved area holding part of
+    the view, nothing saved, Vector dark with Stadia's Dark): a map on
+    screen in 1.5 - 22 s (the time-outs 15 / 20 s), "no answer" on the
+    row, the badge tip "<server> doesn't answer; ...", at most 1 request
+    in the next 20 s; ca5ce3ff: none in 36 s. The way back from Street:
+    24 s after the server answers, its first frame drawn, no grid frame.
+  - R9-4 pauses: 5 tiles all 429 - one pause of 30 s (ca5ce3ff: 470 s,
+    step 5); Retry-After 5 - bursts [5, 1, 1, 1, 1] (ca5ce3ff [5, 5, 5,
+    5, 5]); a 429 without CORS - 8 requests in 150 s (ca5ce3ff 52); a 429 with a
+    Retry-After date already gone: a 30 s pause (ca5ce3ff: 100 requests in 20 s; before this fix 16,305).
+  - R9-3 fonts 500 / never answered / sprite 500: the tiles drawn within
+    1.1 - 9.5 s (ca5ce3ff: 3 features, stuck); the fonts back: the style's
+    font ranges loaded again 4 s later (MapLibre draws labels with a local
+    font meanwhile, so the test counts the font ranges, not labels).
+  - R9-5 rule (c)'s switch, cases A - D: no frame of the grid or of an
+    empty saved map (ca5ce3ff: 1 - 4 grid frames, 3 - 5 empty ones).
+  - R9-6 the trip kept: loads 4 and 7 Street, "failed to draw" (ca5ce3ff:
+    Vector started again); a pick: one try.
+  - R9-7 the quiet per tile: the saved map 60 s after the cut (ca5ce3ff:
+    not in 100 s). NOT the 35 s asked: with at most one check a minute,
+    a cut right after an answered check waits for that minute (see the
+    hand-back).
+  - R9-8 the retry timer after an outage, Use saved maps off: 0 calls/s
+    and no timer without a time (ca5ce3ff: 239 calls/s, 17,734 such
+    timers in 40 s).
+  - R9-9 leaving to a view the saved map holds none of: the online map
+    7 ms later (ca5ce3ff 2,833 ms); a view it still holds part of: kept
+    until the online map drew.
+  - R9-10 a 3,500-character link: 167 characters of HTML, all credits and
+    the server's name; R9-11 `blob:` addresses, `%2e%2e`, `%5c`, a GIF
+    as the sprite: refused (ca5ce3ff accepted them or fetched
+    `/assets/0-255.pbf`); R9-12 a sparse tile (one layer of data) not
+    refused (ca5ce3ff refused it), renamed layers still refused; R9-13
+    the label; @2x sprite at devicePixelRatio 2: drawn.
+  - R9-14 several tabs: four tabs 5 s apart (tiles never answered, cut,
+    redirected; the saved map's tiles held 25 s, picked and by rule (b)),
+    one reloaded: none trips (ca5ce3ff: tab 3 tripped where the tiles
+    were held; cut and redirected tiles did not trip there either);
+    healthy tab + two crashes, crash-close-crash, reload storms: as asked;
+    the same without Web Locks (the heartbeat).
+  Mutants, each failing its cases: redirects followed, no "not
+  answering" from a pause, no Street in place, a step per answer, no
+  one-first gate, no count of unreadable answers, no font re-ask, no
+  switch hold, no stored trip, the old whole-source quiet, no finite-time
+  guard, the saved map kept when it holds nothing, no address limit in
+  the credit, no font-path checks, no PNG signature, `blob:` allowed, a
+  verdict from one layer, all strikes counted, no Web Lock, aborted
+  requests of a leaving page counted. Regression: Order 9's stages pass (the cut stage waits 100 s
+  now: the probe's first ask waits for the 30 s pause; r429 found a
+  Retry-After date already gone asked again at once - 467 requests -
+  now taken as none); round 8's 19 stages, t13_auto 37, t11_wait,
+  t12_badge, t12_src, s1, s3 pass; t10_guard 47 / 1 - its "a third page
+  made while two still load trips" is the cost R9-14 removes; s4 96 / 1
+  (the estimate case, flaky on b30f37d7 too).
 
 ## 12. Vector maps: page notes - downloading
 
