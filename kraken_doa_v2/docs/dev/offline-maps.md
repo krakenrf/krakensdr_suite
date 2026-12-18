@@ -425,24 +425,24 @@ nothing else). The word "map" stays in every label: a bare "Offline" next
 to the top bar's Connected badge would read as "the receiver is offline".
 - **Offline map** (icon `map`): everything of the view's base map comes
   from this receiver - a saved set is the base map (raster or vector;
-  tiles the set lacks do not change that; tip: its name, its data date if
-  it has one, "works without internet"), or an online layer whose view
-  lies wholly in its managed set's areas, so that no tile of the view was
-  asked from the source. A saved map the page draws by itself (below) adds
-  why to the tip: "shown by itself: it covers this view, in place of
-  <provider · layer> (Layers → Base map → Use saved maps)", or "shown by
-  itself: <provider> does not answer (no internet connection?)" (no switch
-  named there: the switch does not govern that case).
+  tiles the set lacks do not change that; tip: '"<name>" - saved in this
+  receiver' and ' · data <date>' if it has one), or an online layer whose
+  view lies wholly in its managed set's areas, so that no tile of the view
+  was asked from the source (tip: '<provider · layer> - saved in this
+  receiver'). A saved map the page draws by itself (below) adds why to the
+  tip: ", in place of <provider · layer>", or "; <provider> doesn't
+  answer".
 - **Online map** (`globe`): the view's tiles come from the source and none
-  from the receiver (tip: provider and layer).
+  from the receiver (tip: "<provider · layer>, from the internet").
 - **Online + saved** (`globe`): both; the tip says how many of the view's
-  tiles come from the receiver ("8 of 16 tiles of this view from the map
-  kept in this receiver").
+  tiles come from the receiver ("8 of 16 tiles from this receiver").
 - **No internet** (`no`, warning colour): an online layer, the source does
   not answer - `mapSrcDown()`, the same test that raises the "Map tiles
   can't be loaded" notice (tiles failing and none loaded for 30 s, or a
   blocked Custom http:// URL) - and a tile of the view it failed; with
-  saved areas covering part of the view the tip gives the count. Covered
+  saved areas covering part of the view the tip gives the count
+  ("<provider> doesn't answer; 8 of 16 tiles from this receiver", else
+  "...; nothing saved here"). Covered
   wholly while the source is down: "Offline map".
 - How it is judged: `mapDrawTile` returns for each tile of the frame where
   it came from - `r` the receiver (the tile, or a saved ancestor drawn for
@@ -589,9 +589,8 @@ map instead, decided at every frame from the view as it is:
   VEC_GUARD_STRIKES` for the set the page is about to draw by (b) / (c)
   trips too (`vecTrip(sid, true)`): the set goes into `kraken_vec_noauto`
   (`{<set id>: <gen>}`), the chosen layer stays chosen and stored and is
-  drawn, and the notice names the set ("The saved map "<name>" did not
-  finish drawing the last n times ... it is no longer used by itself in
-  this browser; pick it in Layers to try it again"). The mark goes when
+  drawn, and the notice names the set ("The saved map "<name>" failed to
+  draw n times - pick it in Layers to retry."). The mark goes when
   the set is picked and survives (`vecSurvived`: the guard's survival,
   also the hidden-and-drawn path), or when its content changes (its gen
   differs from the one kept).
@@ -656,6 +655,95 @@ map instead, decided at every frame from the view as it is:
   trip falls back to (its 6 checks of the trip's aftermath then differ -
   the interplay is `trippick`); `t11_wait`'s control removes the load
   mark an earlier part of its browser left.
+
+**Texts moved out of the page** (2026-12-18). The page's texts are short:
+a title says what the control does in one sentence, a `?` tip two or
+three, a refusal what happened and what to do. What they explained
+before lives here:
+- **Why a source can't be saved**: `OFF_NO[k][0]` is the only sentence
+  shown (the Map source... button's title: "<sentence> - pick another
+  source."; Download a map's refusals). `OFF_NO[k][1]` is now empty; the
+  quotes it held, from each source's terms:
+  - `osm`: tile usage policy: "Offline use is not permitted on
+    tile.openstreetmap.org. Features such as "Download city/country for
+    offline use" or "Save area for later" ... are therefore prohibited."
+  - `esri` (also OpenStreetMap + Esri's Satellite): "YOU MAY NOT
+    Systematically harvest basemap tiles through any method other than
+    using Esri Content Packages" - offline only in Esri's own software.
+  - `mapbox`: product terms: "not scrape or systematically download
+    Licensed Map Content" and "not export, download, cache or store" it -
+    caching only on the device that asked, for up to 30 days.
+  - `google`: Map Tiles API policies: "Subject to the terms of your
+    Agreement, you must not pre-fetch, index, store, or cache any Content
+    except under the limited conditions stated in the terms." They list
+    offline uses among the uses Map Tiles API may not be used for.
+  - `azure`: Microsoft's product terms for Azure Maps allow caching
+    results only to reduce latency - not to serve them to several users -
+    and only for a limited time.
+  - `maptiler`: MapTiler Cloud terms: "Unless otherwise agreed in writing
+    with MapTiler, it is prohibited to batch or excessive bulk download of
+    map tiles or otherwise use the Service beyond the limits of these
+    Terms." and "It is prohibited to store, save, and/or redistribute any
+    map content from a server-side cache or temporary storage or by using
+    a screenshot or other static image, instead of directly accessing via
+    our APIs." Its guide: bulk downloading from the API requires a Custom
+    plan.
+  - `thunderforest`: "Absolutely no bulk-downloading ... pre-downloading,
+    pre-caching or anything similar without an appropriate plan" (a paid
+    plan), and "Caching proxies or other redistribution methods are not
+    permitted" - a receiver showing them to other browsers is not clearly
+    allowed.
+  - `stadia`: bulk download only "for offline use in a mobile
+    application, not to exceed 100MB" per device, with a subscription;
+    "server-side caching is prohibited".
+  - `here`: the HERE Platform Terms allow caching results only as long as
+    their caching headers allow (satellite imagery not at all), and do not
+    allow one request to serve several end users.
+  - `carto`: basemap terms prohibit "downloading or extracting map content
+    in bulk" and "proxying or caching the content on the server side".
+  - `wikimedia`: Wikimedia Maps' terms prohibit "Excessive downloading
+    (such as downloading significant areas of tiles for later offline
+    usage)".
+  - `opentopomap`: runs on a small server; it may be used as long as it is
+    not overloaded "z.B. durch Massendownloads" (e.g. by mass downloads).
+- **The sources that allow it** (`offline.why`, now a few words): USGS
+  public domain, no restrictions; EOX CC BY 4.0 with a fair use policy,
+  for this receiver's map, not to pass on as a dataset; LINZ CC BY 4.0,
+  1,000 tile requests a minute (the page's pace keeps to it) and
+  1,000,000 a month per key (every area and every browser counts; the
+  page doesn't count them). A LINZ key comes from basemaps.linz.govt.nz
+  without registration and expires after 90 days.
+- **Save this view**: this browser fetches the tiles from the source and
+  hands them to the receiver. A reload of the tab goes on by itself;
+  closing the page leaves the area incomplete (Resume in the list). The
+  run goes on with the panel closed, the map hidden and in drive mode.
+  Areas of one map share their tiles. More tiles than the limit: zoom in
+  or pick less detail.
+- **Add file**: MBTiles is one SQLite file of tiles. Make one from maps
+  you may store with QGIS (Processing -> "Generate XYZ tiles (MBTiles)")
+  or GDAL (`gdal_translate -of MBTILES`, then `gdaladdo` for the lower
+  zooms). Raster tiles (PNG, JPEG, WebP), or OpenStreetMap vector tiles in
+  the Shortbread schema (gzip, zoom 0 - 14; geofabrik's
+  `…-shortbread-1.0.mbtiles`); other vector tiles can't be shown. A file
+  copied into the receiver's `offline_maps` folder works the same.
+- **The vector row's failures** (`vecFail`) no longer name the file, the
+  HTTP status or the error message; "needs WebGL" (no WebGL) is the
+  only state the user can't retry. The library missing means an older or
+  damaged installation.
+- **The crash guard** (both notices): the numbers and the rule are in
+  section 11 (`VEC_GUARD_OK`, `VEC_GUARD_STRIKES`); the notice says only
+  how often it failed and how to retry.
+- **The vector notices**: a lost graphics context comes from a background
+  tab or a graphics reset; a 401 / 403 means the receiver's API token
+  (README, "API token") is missing or old in this browser - a reload asks
+  for it. Tiles not sent: the notice's title names the HTTP status or "no
+  connection".
+- **The badge**: a click opens Offline maps (no longer said in its tip);
+  the set's name and data date are in the Layers row and the credit line,
+  not in an online layer's tip.
+- **Tile failures while saving**: "doesn't let web pages read its tiles"
+  covers a CORS refusal and a redirect the page can't follow (the two
+  look the same to a page); a key refused names no HTTP status.
 
 ## 7. Receiver: design notes and tests
 
@@ -1395,6 +1483,32 @@ or CC-BY-NC design.
   without that (the page crashed or froze, or the browser ended while it
   drew), that load does not draw the stored vector set - it shows and
   stores the layer of before and says so. A layer picked is always drawn.
+- Used without being picked (the user's outcome, 2026-12-18: "If an
+  offline map is available for the region we're viewing, it should
+  automatically use that offline map"; it holds with default settings). The
+  layer chosen in Layers stays the user's choice and is never changed by
+  this; what is drawn can be a saved map:
+  - the chosen layer is an online street map (layer key `street` or `dark`,
+    not the Custom source) and a usable Shortbread vector set holds every
+    tile of the view: that set is drawn and the source is not asked for
+    this view. Zoomed in past the area's own detail this holds only when
+    that detail is 14 (the schema's full detail). Layers -> Base map ->
+    "Use saved maps" (per browser, on by default) turns this rule off.
+  - the chosen online layer's source does not answer - any layer, imagery
+    and Custom too: the saved map that holds most of the view is drawn in
+    place of the grid (the layer's own saved areas first, then vector sets,
+    then raster file sets), and the source is asked one tile at a slow,
+    doubling pace until it answers. The switch does not turn this off.
+  - imagery, topo and Custom layers are not replaced while their source
+    answers: they are a different kind of map.
+  A view partly outside the saved area gets the online map while the source
+  answers; the change at the area's edge is one switch. The badge says
+  "Offline map" with the reason; the credit is the drawn map's; Save this
+  view keeps acting on the chosen layer. A view last drawn this way asks
+  the source nothing at the next page load (a per-browser mark, the list
+  wait). A set the crash guard tripped on is not used this way in that
+  browser until the user picks it once and it survives, or its content
+  changes. The page side: section 11.
 - Credit: `© OpenStreetMap contributors` linking to
   `https://www.openstreetmap.org/copyright`, with the data date; offline
   the link can't open, so its tip names the licence (ODbL) and the address.
@@ -1976,8 +2090,8 @@ in MapLibre's 'requested' state; the map no longer waits for the plugin.
   children.
 - The Layers rows' HTML does not depend on the library's state (a menu
   rebuilt under the keyboard's focus drops it to `<body>`): `vecLaySync`
-  (every `mapLaySync`) sets the row's class, tip, "not loaded" / "not
-  available" (every vector row: the library's state) or "loading…" (the
+  (every `mapLaySync`) sets the row's class, tip, "not loaded" / "needs
+  WebGL" (every vector row: the library's state) or "loading…" (the
   row picked only) and `disabled` in place, and hides the Style row for
   'fail'. The tip is compared through `tipText` (the page's tips move a
   `title` to `data-tip` at the first hover): until fix round 2 it was
@@ -2139,7 +2253,7 @@ VersaTiles' default, the local name.
 style generator; the worker by `setWorkerUrl` with an absolute address) is
 loaded when a vector set is first shown, never with the page. Picking a
 vector set first checks WebGL (a test context, let go at once). No WebGL:
-`vecFail` with 'fail' - the row says "not available" (why in its tip), is
+`vecFail` with 'fail' - the row says "needs WebGL" (why in its tip), is
 disabled for this page. A vendored file that does not come (the worker is
 fetched once to know it is there) or the map failing to start: 'err' - the
 row says "not loaded", why in its tip, and stays pickable: picked again, it
@@ -2213,9 +2327,9 @@ one of two pages loading at once (G5) and only postponed the review's case
   is never judged): the record names that set, `n >= VEC_GUARD_STRIKES` =
   2, `t` within 7 days -> the page shows and stores `prev` (the provider's
   first layer if `prev` is missing, gone or a vector set), removes the
-  record and shows the notice "The vector map did not finish drawing the
-  last <n> times it was started ... pick the vector map again in Layers to
-  retry" for a minute or until a layer is picked. A pick counts a strike
+  record and shows the notice "The saved map failed to draw <n> times -
+  pick it again in Layers to retry." for a minute or until a layer is
+  picked. A pick counts a strike
   like any start and is never refused.
 - A set the page draws BY ITSELF in place of the chosen online layer
   (section 6, *Saved maps used by themselves*): strikes the same; the trip
@@ -3309,8 +3423,8 @@ download running ("Another download is running - wait or Cancel it")
 and the receiver not yet answering the Download ("Waiting for the
 receiver…"): both now in the note. Find is disabled while a search runs
 ("Searching…" beside it). An unfinished vector area in the Saved list
-shows "Resume after the current download" where its Resume would be
-while another area downloads (before: "not complete" with the reason in
-a tooltip). This view, the place box, the results, Clear, the parts'
+shows "another area is saving" where its Resume would be while another
+area downloads, the raster row's words (before: "not complete" with the
+reason only in a tooltip). This view, the place box, the results, Clear, the parts'
 ticks, the detail, the name and Download again are never disabled; no
 part ticked is said under them ("Tick at least one part").

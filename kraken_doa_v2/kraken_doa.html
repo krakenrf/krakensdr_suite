@@ -24070,7 +24070,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // (usgs.gov FAQ); the US only. Both services' metadata: maxScale 9027.98 = zoom 16 ("visible to
     // the 1:9,028 zoom scale"); credit as the services' copyrightText begins
     usgs: {name: 'USGS The National Map (USA)',
-      offline: {pace: 0, max: 0, kb: 20, why: 'public domain, no restrictions'},
+      offline: {pace: 0, max: 0, kb: 20, why: 'public domain'},
       layers: {
         topo: {name: 'Topo', max: 16, light: true, attr: mapA('https://www.usgs.gov/programs/national-geospatial-program/national-map', 'USGS The National Map'),
                url: (z, x, y) => `https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/${z}/${y}/${x}`},
@@ -24083,7 +24083,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // area. Detail to zoom 14 (the FAQ: "EPSG:3857 (Web Mercator): zoom levels 0-14"); the credit is
     // the FAQ's own attribution text for the 2016 layer
     eox: {name: 'Sentinel-2 cloudless 2016 (EOX)',
-      offline: {pace: 100, max: 20000, kb: 25, why: 'CC BY 4.0, with a fair use policy; for this receiver\'s map - not to pass on as a dataset'},
+      offline: {pace: 100, max: 20000, kb: 25, why: 'CC BY 4.0, fair use'},
       layers: {
         satellite: {name: 'Satellite', max: 14, bg: '#171c23',
                     attr: 'EOxCloudless ' + mapA('https://cloudless.eox.at', 'https://cloudless.eox.at') + ' by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016 &amp; 2017)',
@@ -24097,8 +24097,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // 22"); Topographic = the topo-raster tile set (NZ Topo250 to zoom 12, Topo50 from 13), deepest 16
     // (1:50,000 maps; an estimate)
     linz: {name: 'LINZ Basemaps (New Zealand)', key: {label: 'API key', get: 'https://basemaps.linz.govt.nz/',
-             help: 'Open basemaps.linz.govt.nz: it allocates a key without registration. Those keys expire after 90 days - take a new one there then.'},
-      offline: {pace: 200, max: 50000, kb: 30, why: 'CC BY 4.0. LINZ\'s published limits for a key: "1,000 tile requests per minute and 1,000,000 requests per month" - this page keeps to the first; the month is yours to watch (every area and browser counts)'},
+             help: 'basemaps.linz.govt.nz gives a free key at once. It expires after 90 days.'},
+      offline: {pace: 200, max: 50000, kb: 30, why: 'CC BY 4.0, at most 1,000,000 tiles a month per key'},
       layers: {
         satellite: {name: 'Aerial', max: 22, bg: '#171c23',
                     attr: mapA('https://www.linz.govt.nz/copyright', 'LINZ CC BY 4.0') + ' © Imagery Basemap contributors',
@@ -24757,18 +24757,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           `<label class="ml-row" title="${tip}"><span class="ml-n">${escapeHtml(l.name)}</span><span class="ml-c">` +
           `<input type="radio" name="ml-base-${scope}" data-ml-layer="${escapeHtml(k)}" onchange="mapLaySet(this)"></span></label>`).join('') +
           // 🗺 the receiver's saved sets that are not one of this provider's layers (OFFLINE MAPS)
-          offSavedRows().map(S => S.L.vec ? vecRowHtml(S, scope) : `<label class="ml-row" title="Saved in the receiver (Offline maps): only its saved areas are shown, elsewhere a plain grid">` +
+          offSavedRows().map(S => S.L.vec ? vecRowHtml(S, scope) : `<label class="ml-row" title="A map saved in this receiver; a plain grid outside its areas.">` +
             `<span class="ml-n">${offTx(S.s.name)}</span><span class="ml-sv">saved</span><span class="ml-c">` +
             `<input type="radio" name="ml-base-${scope}" data-ml-layer="saved:${escapeHtml(S.s.id)}" onchange="mapLaySet(this)"></span></label>`).join('') +
           vecThemeRowHtml(scope) +
           // 🗺 saved maps used by themselves (mapAutoDecide) - once the receiver keeps offline maps
-          (offState ? sw(['autoSaved', 'Use saved maps', 'On: where a map saved in this receiver (a downloaded OpenStreetMap vector map) covers the whole view, it is shown in place of an online street map, without asking the internet - and where the online map does not answer, the best saved map of the view is shown in place of the plain grid. The badge next to Layers says which map is shown and why. Off: only when the online map does not answer']) : ''),
+          (offState ? sw(['autoSaved', 'Use saved maps', 'Shows a saved map in place of the online street map where it covers the view.']) : ''),
           '', 'radiogroup'));   // (🗺 a vector set's light / dark: VECTOR BASE MAP)
       } else if (g === 'show') out.push(grp('show', 'Show', ML_ROWS.show.map(sw).join('')));
       else if (g === 'df') out.push(grp('df', 'Direction finding', ML_ROWS.df.map(sw).join(''), 'coh-only'));
       else if (g === 'tools') out.push(grp('tools', 'Tools', ML_ROWS.tools.map(sw).join('') +
         // 🗺 only once the receiver has said it keeps offline maps (an older one never does)
-        (offState ? sw(['off', 'Offline maps', 'Offline maps: keep parts of the map in this receiver, so the map works without internet - ' + (offVecOk() ? 'download OpenStreetMap as a vector map (the view, or a place by name), ' : '') + 'save the view shown (where its source allows it) or add an MBTiles file']) : '')));
+        (offState ? sw(['off', 'Offline maps', 'Keeps maps in this receiver for use without internet.']) : '')));
     }
     return out.join('');
   }
@@ -27047,12 +27047,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
                  mapProvErr && P === MAP_PROVIDERS.google ? mapProvErr + ' - ' :
                  P.key ? "Map tiles can't be loaded (no internet connection, or the " + P.name + ' key is wrong or not allowed for this page? See Setup Settings) - ' :
                  "Map tiles can't be loaded (no internet connection?) - ") +
-                (sv ? 'the saved areas are shown (from the receiver), elsewhere a plain grid with the positions.' :
-                 other ? 'positions are still shown on a plain grid; a saved map is under Layers → Base map.' : 'positions are still shown on a plain grid.');
+                (sv ? 'saved areas shown, a plain grid elsewhere.' :
+                 other ? 'positions on a plain grid; saved maps are in Layers.' : 'positions are still shown on a plain grid.');
       if (ob.textContent !== t) ob.textContent = t;
       offNoticePlace(ob);   // 🗺 not behind a panel of the top-left column
-      const tt = sv ? 'The map source does not answer: what this receiver keeps of this map (Offline maps) is shown, enlarged where you zoom in past its detail'
-                    : 'The map tiles can\'t be loaded (no internet connection?) - positions are still shown, on a plain grid';
+      const tt = sv ? 'The map source doesn\'t answer; the saved areas are shown.'
+                    : 'Map tiles can\'t be loaded; positions are still shown.';
       if (tipText(ob) !== tt) ob.title = tt;
     }
   }
@@ -27085,24 +27085,22 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (L.wait || mapListWait()) st = null;
     else if (L.saved) {
       const S = offSets.get(L.saved), d = S ? offDataDate(S.ar) : '';
-      // (drawn by itself in place of the chosen online layer: why, and where the switch is)
+      // (drawn by itself in place of the chosen online layer: why)
       const Lc = mapLayer(), P = mapProv(), src = P.name + (Lc.name && Lc.name !== P.name ? ' · ' + Lc.name : '');
-      const why = mapAuto.L !== L ? '' : mapAuto.why === 'down' ? ' - shown by itself: ' + P.name + ' does not answer (no internet connection?)' :
-        ' - shown by itself: it covers this view, in place of ' + src + ' (Layers → Base map → Use saved maps)';
-      st = [lk, 'off', '"' + (L.name || L.saved) + '": a map kept in this receiver' + (d ? ', data of ' + d : '') + ' - works without internet' + why];
+      const why = mapAuto.L !== L ? '' : mapAuto.why === 'down' ? '; ' + P.name + ' doesn\'t answer' : ', in place of ' + src;
+      st = [lk, 'off', '"' + (L.name || L.saved) + '" - saved in this receiver' + why + (d ? ' · data ' + d : '')];
     } else if (!c.w && c.n) {
-      const P = mapProv(), src = P.name + (L.name && L.name !== P.name ? ' · ' + L.name : ''), S = offSetShown(L);
-      const kept = S ? 'the map kept in this receiver ("' + offPlain(S.s.name || S.s.id) + '"' + (offDataDate(S.ar) ? ', data of ' + offDataDate(S.ar) : '') + ')' : 'this receiver';
-      const part = c.r + ' of ' + c.n + ' tiles of this view from ' + kept;
-      st = c.r === c.n ? [lk, 'off', src + ': every tile of this view comes from ' + kept + ' - works without internet'] :
-           c.e && mapSrcDown() ? [lk, 'down', src + ' does not answer (no internet connection?) - ' + (c.r ? part : 'nothing saved covers this view')] :
-           !c.r ? [lk, 'on', src + ', from the internet'] : [lk, 'mix', src + ': ' + part + ', the rest from the internet'];
+      const P = mapProv(), src = P.name + (L.name && L.name !== P.name ? ' · ' + L.name : '');
+      const part = c.r + ' of ' + c.n + ' tiles from this receiver';
+      st = c.r === c.n ? [lk, 'off', src + ' - saved in this receiver'] :
+           c.e && mapSrcDown() ? [lk, 'down', P.name + ' doesn\'t answer; ' + (c.r ? part : 'nothing saved here')] :
+           !c.r ? [lk, 'on', src + ', from the internet'] : [lk, 'mix', part];
     }
     mapSrcSt = st;
     const v = st ? MAP_SRC_LAB[st[1]] : null, hid = !v;
     if (b.hidden !== hid) b.hidden = hid;
     if (!v) return;
-    const sp = b.lastElementChild, u = b.querySelector('use'), t = st[2] + (offState ? ' - click: Offline maps' : '');
+    const sp = b.lastElementChild, u = b.querySelector('use'), t = st[2];
     if (sp.textContent !== v[0]) sp.textContent = v[0];
     if (u.getAttribute('href') !== '#i-' + v[1]) u.setAttribute('href', '#i-' + v[1]);
     if (b.classList.contains('down') !== (st[1] === 'down')) b.classList.toggle('down', st[1] === 'down');
@@ -27316,8 +27314,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // under the panels of a narrow pane or a phone
   function vecAttr(s, areas) {
     const d = offDataDate(areas);
-    const tip = 'Map data © OpenStreetMap contributors, under the Open Database License (ODbL): https://www.openstreetmap.org/copyright' +
-                (d ? ' - this saved map holds the data of ' + d : '');
+    const tip = 'Map data © OpenStreetMap contributors, under the Open Database License.';
     let h = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" title="' + escapeHtml(tip) +
             '">OpenStreetMap</a> contributors' + (d ? ' · data ' + escapeHtml(d) : '');
     const a = offPlain(s.attr || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200);
@@ -27338,8 +27335,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // --- Layers -> Base map: the row (why it can't be drawn) and the style buttons ---
   // The rows' HTML does not change with the library's state (the menu would be rebuilt under the
   // keyboard's focus): vecLaySync sets the row's state in place - every frame of mapLaySync
-  const VEC_ROW_TIP = 'Saved in the receiver (Offline maps): OpenStreetMap data drawn in this browser (MapLibre GL) - ' +
-    'sharp at every zoom, also past its detail. Outside the saved areas: the coarser data it holds there, if any';
+  const VEC_ROW_TIP = 'An OpenStreetMap vector map saved in this receiver.';
   function vecRowHtml(S, scope) {
     return `<label class="ml-row" data-ml-vrow="1" title="${escapeHtml(VEC_ROW_TIP)}"><span class="ml-n">${offTx(S.s.name)}</span><span class="ml-sv">saved</span>` +
       `<span class="ml-why"></span>` +
@@ -27350,7 +27346,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const b = (k, n, t) => `<button type="button" data-ml-vt="${k}" aria-pressed="false" onclick="vecThemeSet('${k}')" title="${t}">${n}</button>`;
     return `<div class="ml-row ml-vt" title="The saved vector map's colours"><span class="ml-n">Style</span>` +
       `<span class="map-seg" role="group" aria-label="The vector map's style">` +
-      b('auto', 'Auto', 'Light; in drive mode it follows the Day / Night look') + b('light', 'Light', 'Light colours') + b('dark', 'Dark', 'Dark colours') +
+      b('auto', 'Auto', 'Light; follows Day / Night in drive mode.') + b('light', 'Light', 'Light colours') + b('dark', 'Dark', 'Dark colours') +
       `</span></div>`;
   }
   function vecLaySync() {
@@ -27361,7 +27357,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     // the rows' state: 'fail' can't be picked; 'err' can (picked again, it tries again); "loading…" on
     // the row picked only. The tip through tipText (the page's tips move a title to data-tip)
-    const dis = vec.lib === 'fail', st = dis ? 'not available' : vec.lib === 'err' ? 'not loaded' : '';
+    const dis = vec.lib === 'fail', st = dis ? 'needs WebGL' : vec.lib === 'err' ? 'not loaded' : '';
     const tip = dis || vec.lib === 'err' ? vec.why : VEC_ROW_TIP;
     for (const r of document.querySelectorAll('label[data-ml-vrow]')) {
       if (r.classList.contains('dis') !== dis) r.classList.toggle('dis', dis);
@@ -27398,7 +27394,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // WebGL at all? (MapLibre 5: WebGL 2, else WebGL 1.) The test context is let go at once
     let gl = null;
     try { const cv = document.createElement('canvas'); gl = cv.getContext('webgl2') || cv.getContext('webgl'); } catch (e) { gl = null; }
-    if (!gl) { vecFail('Needs WebGL, which this browser does not offer (turned off, or not supported) - pick another base map'); return; }
+    if (!gl) { vecFail('This browser has no WebGL - pick another base map.'); return; }
     try { const lc = gl.getExtension('WEBGL_lose_context'); if (lc) lc.loseContext(); } catch (e) {}
     const base = vecBase(), W = 'vendor/maplibre/maplibre-gl-csp-worker.js';
     // a script already running (a load that failed elsewhere) is not loaded twice; one that failed is removed
@@ -27426,12 +27422,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       mapDraw();
     }).catch(f => {
       const n = String(f).slice(0, 80);
-      if (!/^vendor\//.test(n)) { vecFail('The map library did not start in this browser (' + n + ') - pick the row again to retry, or another base map', true); return; }
+      if (!/^vendor\//.test(n)) { vecFail('The map library didn\'t start - pick the row again to retry.', true); return; }
       // which one: not on the receiver (404), or not reached?
       // (a GET whose body is dropped at once: the receiver's static files answer GET only)
       fetch(base + n, {cache: 'no-cache'}).then(r => { try { if (r.body) r.body.cancel().catch(() => {}); } catch (e) {} return r.status; }, () => 0).then(st => {
-        if (st === 404) vecFail('This receiver does not serve the map library (' + n + ' is missing - an older or damaged installation: install it again) - pick another base map, or this row again once it is repaired', true);
-        else vecFail('The map library did not load (' + n + ': ' + (st ? 'HTTP ' + st : 'no connection') + ') - pick the row again to retry, or another base map', true);
+        if (st === 404) vecFail('The map library is missing on this receiver - install the receiver again.', true);
+        else vecFail('The map library didn\'t load - pick the row again to retry.', true);
       });
     });
   }
@@ -27528,7 +27524,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     } catch (e) {
       // ('err': WebGL is there - vecLoad saw it - so this may pass next time: a context the browser
       // refused once, too many at once)
-      vecFail('The vector map could not start in this browser (' + String(e && e.message || e).slice(0, 120) + ') - pick the row again to retry, or another base map', true);
+      vecFail('The vector map couldn\'t start - pick the row again to retry.', true);
       return false;
     }
     vec.map = m; vec.ready = false; vec.lost = 0; vec.made = Date.now(); vec.cam = '';
@@ -27566,7 +27562,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     vec.lostAt.push(now);
     if (vec.lostAt.length >= VEC_LOST_N) {
       vec.lostAt = [];
-      vecFail('The browser took the vector map\'s graphics context away ' + VEC_LOST_N + ' times in ' + VEC_LOST_MS / 60000 + ' minutes - pick the row again to retry, or another base map', true);
+      vecFail('The browser stopped the vector map\'s graphics ' + VEC_LOST_N + ' times in ' + VEC_LOST_MS / 60000 + ' minutes - pick the row again to retry.', true);
       return;
     }
     vecDestroy();
@@ -27695,10 +27691,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const c = vec.crash;
     if (!c) return null;
     if (Date.now() > c.until || mapState.layer !== c.layer) { vec.crash = null; return null; }
-    if (c.auto) return ['The saved map "' + c.auto + '" did not finish drawing the last ' + c.n + ' times it was started (the page stopped - a damaged or hostile tile in it?) - it is no longer used by itself in this browser; pick it in Layers to try it again',
-            'The page drew this saved map by itself (Layers → Base map → Use saved maps). Each start counts until it has drawn its view and stayed up ' + VEC_GUARD_OK / 1000 + ' s; ' + VEC_GUARD_STRIKES + ' starts in a row that did not take it out of automatic use here - picked in Layers and drawn, or saved again, it is used by itself again'];
-    return ['The vector map did not finish drawing the last ' + c.n + ' times it was started (the page stopped - a damaged or hostile tile in the saved map?) - this map is shown instead; pick the vector map again in Layers to retry',
-            'Each start of the saved vector map counts until it has drawn its view and stayed up ' + VEC_GUARD_OK / 1000 + ' s; ' + VEC_GUARD_STRIKES + ' starts in a row that did not (the page crashed, froze, or the browser ended while it drew) make the next load start on this map instead - and the page no longer draws that saved map by itself (Use saved maps) until it is picked and drawn'];
+    if (c.auto) return ['The saved map "' + c.auto + '" failed to draw ' + c.n + ' times - pick it in Layers to retry.',
+            'Until then it is not shown in place of the online map.'];
+    return ['The saved map failed to draw ' + c.n + ' times - pick it again in Layers to retry.',
+            'The map you had before is shown meanwhile.'];
   }
   function vecDestroy() {
     clearTimeout(vec.parkT); clearTimeout(vec.retryT);
@@ -28003,14 +27999,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // --- the map's notice (mapRenderStatus): a vector set asks no source, so "can't be loaded (no
   // internet?)" does not apply. '' = none; [text, tip] ---
   function vecNotice() {
-    if (vec.lost) return ['The vector map is being restored (the browser took its graphics away for a moment) - positions are shown on a plain grid meanwhile',
-                          'The browser freed the vector map\'s graphics context (a background tab, a graphics reset); it comes back by itself'];
+    if (vec.lost) return ['The vector map is being restored - positions on a plain grid meanwhile.',
+                          'It comes back by itself.'];
     if (vec.map && vec.errAt && Date.now() - vec.errAt < 60000 && Date.now() - vec.okAt > 30000) {
       if (vec.errWhy === 'HTTP 401' || vec.errWhy === 'HTTP 403')
-        return ['The receiver refuses the saved map\'s tiles (' + vec.errWhy + ': this browser\'s API token is missing or wrong) - reload the page and enter the receiver\'s API token when asked',
-                'The receiver has an API token (README, "API token"); this browser sends none or an old one. A reload asks for it; the tiles then come'];
-      return ['The receiver does not send the saved map\'s tiles (' + vec.errWhy + ') - what is loaded stays shown; asked again by itself',
-              'The tiles of the saved vector map come from this receiver: it answers with an error or not at all'];
+        return ['The receiver refuses the saved map\'s tiles - reload the page and enter the receiver\'s API token.',
+                'This browser\'s API token is missing or wrong.'];
+      return ['The receiver doesn\'t send the saved map\'s tiles; the page keeps asking.',
+              'Receiver: ' + vec.errWhy + '.'];
     }
     return '';
   }
@@ -28172,32 +28168,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // --- which sources allow saving (contract section 6; POLICY: docs/dev/offline-maps.md section 8) ---
   // The sources whose terms forbid it - never offered, by any path: the gate (offAllowed) refuses
   // a provider listed here whatever its descriptor says, and a Custom URL on one of their hosts.
-  // [the sentence shown, the tip: why, quoted from their terms]. Frozen: not changeable at run time
+  // [the sentence shown, a tip (empty: the quotes of their terms are in docs/dev/offline-maps.md
+  // section 6)]. Frozen: not changeable at run time
   const OFF_NO = Object.freeze({
-    osm: Object.freeze(["OpenStreetMap's tile server does not allow saving its maps.",
-      'Its tile usage policy: "Offline use is not permitted on tile.openstreetmap.org. Features such as “Download city/country for offline use” or “Save area for later” ... are therefore prohibited."']),
-    esri: Object.freeze(["Esri's terms do not allow saving its imagery.",
-      'Esri\'s terms of use: "YOU MAY NOT Systematically harvest basemap tiles through any method other than using Esri Content Packages" - offline only in Esri\'s own software.']),
-    mapbox: Object.freeze(["Mapbox's terms do not allow saving its maps.",
-      'Mapbox\'s product terms: "not scrape or systematically download Licensed Map Content" and "not export, download, cache or store" it - caching only on the device that asked, for up to 30 days.']),
-    google: Object.freeze(["Google's terms do not allow saving its maps.",
-      'The Map Tiles API policies: "Subject to the terms of your Agreement, you must not pre-fetch, index, store, or cache any Content except under the limited conditions stated in the terms." They list offline uses among the uses Map Tiles API may not be used for.']),
-    azure: Object.freeze(["Azure Maps' terms do not allow saving its maps.",
-      'Microsoft\'s product terms for Azure Maps allow caching results only to reduce latency - not to serve them to several users - and only for a limited time.']),
-    maptiler: Object.freeze(["MapTiler's terms do not allow saving its maps without a Custom plan.",
-      'MapTiler Cloud terms: "Unless otherwise agreed in writing with MapTiler, it is prohibited to batch or excessive bulk download of map tiles or otherwise use the Service beyond the limits of these Terms." and "It is prohibited to store, save, and/or redistribute any map content from a server-side cache or temporary storage or by using a screenshot or other static image, instead of directly accessing via our APIs." Its guide: bulk downloading from the API requires a Custom plan.']),
-    thunderforest: Object.freeze(["Thunderforest's terms do not allow saving its maps here.",
-      'Thunderforest\'s terms: "Absolutely no bulk-downloading ... pre-downloading, pre-caching or anything similar without an appropriate plan" (a paid plan), and "Caching proxies or other redistribution methods are not permitted" - a receiver showing them to other browsers is not clearly allowed.']),
-    stadia: Object.freeze(["Stadia Maps' terms do not allow saving its maps here.",
-      'Stadia Maps\' terms allow bulk download only "for offline use in a mobile application, not to exceed 100MB" per device, with a subscription; "server-side caching is prohibited".']),
-    here: Object.freeze(["HERE's terms do not allow saving its maps.",
-      'The HERE Platform Terms allow caching results only as long as their caching headers allow (satellite imagery not at all), and do not allow one request to serve several end users.']),
-    carto: Object.freeze(["CARTO's terms do not allow saving its maps.",
-      'CARTO\'s basemap terms prohibit "downloading or extracting map content in bulk" and "proxying or caching the content on the server side".']),
-    wikimedia: Object.freeze(["Wikimedia's terms do not allow saving its maps.",
-      'Wikimedia Maps\' terms prohibit "Excessive downloading (such as downloading significant areas of tiles for later offline usage)".']),
-    opentopomap: Object.freeze(["OpenTopoMap does not allow saving its maps in bulk.",
-      'OpenTopoMap runs on a small server; it may be used as long as it is not overloaded "z.B. durch Massendownloads" (e.g. by mass downloads).']),
+    osm: Object.freeze(["OpenStreetMap doesn't allow saving its maps.", '']),
+    esri: Object.freeze(["Esri doesn't allow saving its imagery.", '']),
+    mapbox: Object.freeze(["Mapbox doesn't allow saving its maps.", '']),
+    google: Object.freeze(["Google doesn't allow saving its maps.", '']),
+    azure: Object.freeze(["Azure Maps doesn't allow saving its maps.", '']),
+    maptiler: Object.freeze(["MapTiler allows saving its maps only with a Custom plan.", '']),
+    thunderforest: Object.freeze(["Thunderforest doesn't allow saving its maps here.", '']),
+    stadia: Object.freeze(["Stadia Maps doesn't allow saving its maps here.", '']),
+    here: Object.freeze(["HERE doesn't allow saving its maps.", '']),
+    carto: Object.freeze(["CARTO doesn't allow saving its maps.", '']),
+    wikimedia: Object.freeze(["Wikimedia doesn't allow saving its maps.", '']),
+    opentopomap: Object.freeze(["OpenTopoMap doesn't allow saving its maps in bulk.", '']),
   });
   // the owner of a provider's layer in OFF_NO (OpenStreetMap's satellite layer is Esri's)
   function offNoKey(pid, lk) { return pid === 'osm' && lk === 'satellite' ? 'esri' : mapHas(OFF_NO, pid) ? pid : ''; }
@@ -28240,12 +28225,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!P || !mapHas(P.layers, lk)) return {ok: false, t: 'This map can\'t be saved.', tip: ''};
     const no = offNoKey(pid, lk);
     if (no) return {ok: false, t: OFF_NO[no][0], tip: OFF_NO[no][1]};
-    if (!P.offline) return {ok: false, t: 'This map source\'s terms have not been checked for saving.', tip: ''};
-    if (P.custom && mapMixedBlocked(mapProvCfg.cu.url)) return {ok: false, t: 'The Custom URL can\'t be loaded by this page.', tip: 'See Setup Settings → Map.'};
+    if (!P.offline) return {ok: false, t: 'This source\'s terms aren\'t checked for saving.', tip: ''};
+    if (P.custom && mapMixedBlocked(mapProvCfg.cu.url)) return {ok: false, t: 'This page can\'t load the Custom URL.', tip: ''};
     for (let x = 0; x < 3; x++) {
       const g = offGateUrl(offLayerUrl(pid, lk, 2, x, 0));
-      if (g.no) return {ok: false, t: P.custom ? 'The Custom URL is on a tile server whose terms do not allow saving.' : OFF_NO[g.no][0], tip: OFF_NO[g.no][1]};
-      if (!g.ok) return {ok: false, t: P.custom ? 'The Custom URL can\'t be loaded by this page.' : 'This map can\'t be saved.', tip: 'See Setup Settings → Map.'};
+      if (g.no) return {ok: false, t: P.custom ? 'The Custom URL\'s server doesn\'t allow saving its maps.' : OFF_NO[g.no][0], tip: OFF_NO[g.no][1]};
+      if (!g.ok) return {ok: false, t: P.custom ? 'This page can\'t load the Custom URL.' : 'This map can\'t be saved.', tip: ''};
     }
     return {ok: true, P, L: P.layers[lk]};
   }
@@ -28256,9 +28241,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // (plain: text for a title - the names not escaped)
   function offWhatWorks(plain) {
     const n = offOkNames();
-    return 'Saving works with ' + (n.length ? n.map(plain ? x => x : escapeHtml).join(', ') + ' - pick one in Setup Settings → Map - and with ' : '') +
-      'a Custom source: your own tile server, or one whose terms allow saving its tiles. Or add an MBTiles file you made yourself (QGIS, GDAL): Add file, below.' +
-      (offVecOk() ? ' Or Download a map, below: OpenStreetMap as a vector map, whatever map is shown.' : '');
+    return 'Saving works with ' + (n.length ? n.map(plain ? x => x : escapeHtml).join(', ') + ' and with ' : '') +
+      'a Custom source. Or add an MBTiles file below.' +
+      (offVecOk() ? ' Or Download a map below.' : '');
   }
   // the source of a saved set, if it is the one this browser shows now: {ok, pid, lk} or {ok: false, t}
   function offSrcForSet(id) {
@@ -28266,7 +28251,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     let lk = '';
     if (P.custom) { if (id === offCustomSetId()) lk = 'custom'; }
     else { const m = /^([a-z0-9]+)\.(.+)$/.exec(id); if (m && m[1] === pid && mapHas(P.layers, m[2])) lk = m[2]; }
-    if (!lk) return {ok: false, t: 'To resume: show ' + offSrcName(id)};
+    if (!lk) return {ok: false, t: 'To resume, show ' + offSrcName(id) + '.'};
     const a = offAllowed(pid, lk);
     return a.ok ? {ok: true, pid, lk} : {ok: false, t: a.t, no: true};   // (no: shown, but not allowed)
   }
@@ -28500,11 +28485,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   let offT = {now: () => performance.now(), wait: ms => new Promise(res => setTimeout(res, Math.max(0, ms)))};
   const OFF_BATCH = 200, OFF_FAILS = 5, OFF_INFLIGHT = 2, OFF_STRIKES = 3, OFF_TIMEOUT = 30000, OFF_ASIDE_MAX = 1800;
-  const OFF_TOKEN_WHY = 'The receiver needs its access token';
+  const OFF_TOKEN_WHY = 'The receiver needs its API token';
   // an area too large for the source shown (made elsewhere, or with a larger limit): why it is not saved from it
   function offOverLimit(ar, P) {
     const lim = offLimit(P), n = offI(ar && ar.total);
-    return n > lim ? 'This area has ' + offN(n) + ' tiles - more than the ' + offN(lim) + ' an area ' + (P && P.offline && P.offline.max > 0 ? P.name + ' allows' : 'may have') + ': it is not saved from it' : '';
+    return n > lim ? 'This area has ' + offN(n) + ' tiles - more than the ' + offN(lim) + ' an area ' + (P && P.offline && P.offline.max > 0 ? P.name + ' allows' : 'may have') + '.' : '';
   }
   // start saving area `area` of set `id` (its source must be the one shown, and allowed)
   // the run's count of tiles saved, as it is shown while the run goes (raster and vector runs): the
@@ -28559,7 +28544,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     r.gateStop = false;
     const a = offSrcForSet(r.id);
     if (!a.ok || a.pid !== r.pid || a.lk !== r.lk) {
-      r.gateWhy = a.ok || /^To resume/.test(a.t) ? 'The map source shown is no longer this area\'s: show ' + offSrcName(r.id) + ' (Setup Settings → Map) to resume' : a.t;
+      r.gateWhy = a.ok || /^To resume/.test(a.t) ? 'To resume, show ' + offSrcName(r.id) + ' in Setup Settings → Map.' : a.t;
       r.gateStop = !a.ok && !!a.no;   // the run's own source, no longer allowed (a key that completes a forbidden host): stopped
       return null;
     }
@@ -28568,7 +28553,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const u = offLayerUrl(a.pid, a.lk, z, x, y), g = offGateUrl(u);
     if (!g.ok) {
       r.gateStop = true;
-      r.gateWhy = g.no ? 'A tile\'s address is on a tile server whose terms do not allow saving (' + OFF_NO[g.no][0] + ')' : 'A tile\'s address is not a web address this page can ask';
+      r.gateWhy = g.no ? 'This tile server doesn\'t allow saving its maps.' : 'A tile\'s address is not a web address.';
       return null;
     }
     return u;
@@ -28618,7 +28603,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // what the run ends with when only tiles the source would not give are left
   function offAsideWhy(r) {
     const n = r.aside.size, why = [...new Set(r.aside.values())].slice(0, 3).join(', ');
-    return offN(n) + (n === 1 ? ' tile' : ' tiles') + ' the source would not give (' + why + ') - Resume tries ' + (n === 1 ? 'it' : 'them') + ' again';
+    return offN(n) + (n === 1 ? ' tile' : ' tiles') + ' the source would not give: ' + why + ' - Resume tries ' + (n === 1 ? 'it' : 'them') + ' again';
   }
   // the receiver: what of the area is still missing (a batch past the tiles set aside); null = the run ended / paused
   async function offMissing(r, g) {
@@ -28638,8 +28623,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         return {total: offI(j.total), done: offI(j.done), missing: j.missing.filter(ok)};
       }
       const st = res ? res.status : 0;
-      if (st === 409) { offEnd(r, 'paused', 'Another page is saving from this source right now (one page at a time) - Resume once it is done'); return null; }
-      if (st === 404) { offEnd(r, 'stopped', 'This saved area is gone (deleted?)'); return null; }
+      if (st === 409) { offEnd(r, 'paused', 'Another page is saving from this source - Resume when it is done.'); return null; }
+      if (st === 404) { offEnd(r, 'stopped', 'This saved area is gone.'); return null; }
       if (st === 401) { offEnd(r, 'paused', OFF_TOKEN_WHY); askForToken(); return null; }
       if (st === 403) { const tx = await offRxText(res); offEnd(r, 'stopped', 'The receiver refuses: ' + (tx || 'HTTP 403')); return null; }
       if (++r.rxFails >= OFF_FAILS) { offEnd(r, 'paused', st ? 'The receiver answered HTTP ' + st : 'The receiver does not answer'); return null; }
@@ -28651,8 +28636,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // a redirect: not followed (it could lead anywhere, a forbidden host too) - the run stops
   function offRedirWhy(r) {
     const P = MAP_PROVIDERS[r.pid];
-    return 'The tile server sends the requests on to another address (a redirect), which this page does not follow' +
-           (P && P.custom ? ': put the final address in the Custom URL (Setup Settings → Map)' : '');
+    return 'The tile server redirects to another address' +
+           (P && P.custom ? ' - put the final address in the Custom URL' : '');
   }
   // one tile: from the source (30 s at most, a redirect not followed), then to the receiver
   async function offTile(r, g, t) {
@@ -28676,7 +28661,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (!r.okN && !r.probed) {
           r.probed = true;
           offFail(r, t, 'the map source does not answer', {glob: true, code: 'no answer'});
-          if (offLive(r, g) && offShowsSource(r)) offEnd(r, 'stopped', 'This tile server does not let a page read its tiles (CORS), or sends the requests on to another address (a redirect)');
+          if (offLive(r, g) && offShowsSource(r)) offEnd(r, 'stopped', 'This tile server doesn\'t let web pages read its tiles.');
           return;
         }
         offFail(r, t, 'the map source does not answer', {glob: true, code: 'no answer'});
@@ -28686,7 +28671,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) { offEnd(r, 'stopped', offRedirWhy(r)); return; }
       const st = res.status;
       if (st === 404 || st === 204 || st === 410) { over = true; await offPost(r, g, t, null); return; }   // the source has no tile here
-      if (st === 401 || st === 403) { offEnd(r, 'stopped', 'The map source refuses the key (HTTP ' + st + ') - see Setup Settings → Map'); return; }
+      if (st === 401 || st === 403) { offEnd(r, 'stopped', 'The map source refuses the key - check it in Setup Settings → Map.'); return; }
       if (st !== 200) {
         const code = 'HTTP ' + st, why = 'the map source answered ' + code;
         if (st === 429 || st === 503) offFail(r, t, why, {glob: true, ra: offRetryAfter(res), code});   // it asks for less
@@ -28701,7 +28686,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (!offLive(r, g)) return;
       const lim = offState && +offState.max_tile_bytes > 0 ? +offState.max_tile_bytes : 2097152;
       if (!blob.size || blob.size > lim) { offFail(r, t, blob.size ? 'a tile larger than ' + offB(lim) : 'an empty answer from the map source', {code: blob.size ? 'too large' : 'empty'}); return; }
-      if (!(await offIsImage(blob))) { offFail(r, t, 'the map source sent something that is not a PNG / JPEG / WebP tile', {code: 'not an image'}); return; }
+      if (!(await offIsImage(blob))) { offFail(r, t, 'the map source sent something that is not an image', {code: 'not an image'}); return; }
       if (!offLive(r, g)) return;
       await offPost(r, g, t, blob);
     } finally { over = true; r.acs.delete(ac); }
@@ -28748,10 +28733,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const st = res ? res.status : 0;
       if (st === 507) { offEnd(r, 'stopped', 'The receiver has no space left for it'); return; }
       if (st === 401) { offEnd(r, 'paused', OFF_TOKEN_WHY); askForToken(); return; }
-      if (st === 404) { offEnd(r, 'stopped', 'This saved area is gone (deleted?)'); return; }
+      if (st === 404) { offEnd(r, 'stopped', 'This saved area is gone.'); return; }
       if (st === 403) { const tx = await offRxText(res); offEnd(r, 'stopped', 'The receiver refuses: ' + (tx || 'HTTP 403')); return; }
       if ((st === 503 || st === 0) && k < 4) { await offSleep(r, 1000 * (k + 1)); if (!offLive(r, g)) return; continue; }
-      offFail(r, t, st ? 'the receiver refused a tile (HTTP ' + st + ')' : 'the receiver does not answer', {glob: true, code: st ? 'receiver HTTP ' + st : 'receiver'});
+      offFail(r, t, st ? 'the receiver refused a tile: HTTP ' + st : 'the receiver does not answer', {glob: true, code: st ? 'receiver HTTP ' + st : 'receiver'});
       return;
     }
   }
@@ -28808,7 +28793,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!r || r.st === 'run') return;
     if (r.vec) { offGo(r); return; }   // (a vector area: its source is the map file, checked by the run)
     const a = offSrcForSet(r.id);
-    if (!a.ok || a.pid !== r.pid || a.lk !== r.lk) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', text: a.ok ? 'To resume: show ' + offSrcName(r.id) : a.t}); return; }
+    if (!a.ok || a.pid !== r.pid || a.lk !== r.lk) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', text: a.ok ? 'To resume, show ' + offSrcName(r.id) + '.' : a.t}); return; }
     const big = offOverLimit(offArea(r.id, r.area), MAP_PROVIDERS[a.pid]);
     if (big) { uiAlert({title: 'Offline maps', icon: 'map', kind: 'warn', text: big}); return; }
     offGo(r);
@@ -30617,11 +30602,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     el.dataset.built = '1';
     el.innerHTML =
       `<div class="map-vs-h"><span class="t">${icon('download')}<span>Offline maps</span></span>` +
-      helpTip('<b>Offline maps</b>: parts of the map kept in this receiver, so the map works without internet - in every browser that opens it, whatever map it is set to.<br><br>' +
-        '<b>Save this view</b> stores the base map shown, for the area shown, down to the detail you pick - if the map\'s source allows saving. This browser fetches the tiles and hands them to the receiver: keep the page open until it is done.<br><br>' +
-        (offVecOk() ? '<b>Download a map</b> stores OpenStreetMap as a vector map, for the view or a place found by name - a city, a state, a country.<br><br>' : '') +
-        'Or <b>Add file</b>: an MBTiles file - raster tiles you made yourself' + (offVecOk() ? ', or a ready-made OpenStreetMap vector map (Shortbread schema)' : '') + '.<br><br>Without internet the saved areas show; zoomed in past their detail, enlarged.', true) +
-      `<button type="button" class="x cl" data-act="close" aria-label="Close Offline maps" title="Close Offline maps (Layers → Offline maps opens it again)">${icon('close')}</button>` +
+      helpTip('Maps kept in this receiver work without internet, in every browser. ' +
+        (offVecOk() ? 'Download a map, save the view shown, or add an MBTiles file.' : 'Save the view shown, or add an MBTiles file.'), true) +
+      `<button type="button" class="x cl" data-act="close" aria-label="Close Offline maps" title="Close Offline maps.">${icon('close')}</button>` +
       `<button type="button" class="x" id="map-off-fold" data-act="fold" aria-label="Fold / unfold Offline maps" title="Fold / unfold"></button></div>` +
       `<div class="map-vs-body"><div id="off-save"></div><div class="off-sec" id="off-dl"></div><div class="off-sec" id="off-run"></div>` +
       `<div class="off-sec off-list" id="off-list"></div><div class="off-sec" id="off-foot"></div></div>`;
@@ -30689,12 +30672,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     let no = null, pid = '', lk = '';
     if (L.saved) {
       const p0 = mapProvId(), can = Object.keys(MAP_PROVIDERS[p0].layers).some(k => offAllowed(p0, k).ok);
-      no = {t: 'The map shown is a saved one.', tip: can ? 'To save more: pick one of ' + escapeHtml(MAP_PROVIDERS[p0].name) + '\'s own layers in Layers → Base map.' : offWhatWorks()};
+      no = {t: 'The map shown is a saved one.', tip: can ? 'To save more, pick one of ' + escapeHtml(MAP_PROVIDERS[p0].name) + '\'s own layers in Layers.' : offWhatWorks()};
     } else {
       pid = mapProvId(); lk = mapLayerKey();
       const a = offAllowed(pid, lk);
       // (a source that does not allow saving: no sentence, no "?" - the button's tip says why, plain text)
-      if (!a.ok) no = {go: a.t + (a.tip ? ' ' + a.tip : '') + ' ' + offWhatWorks(true)};
+      if (!a.ok) no = {go: a.t.replace(/\.$/, '') + ' - pick another source.'};
     }
     if (no) {
       // the next step as a control: Setup Settings on its Map tab
@@ -30708,12 +30691,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (box.dataset.mode !== 'ok:' + pid) {
       box.dataset.mode = 'ok:' + pid;
       box.dataset.html = '';
-      const tip = P.custom ? 'A Custom source: save only from your own tile server, or from one whose terms allow saving its tiles - its terms apply, not this page\'s.<br><br>' :
-        escapeHtml(P.name) + ' allows saving its tiles (' + escapeHtml(P.offline.why || 'its terms') + ').<br><br>';
+      const tip = P.custom ? 'Save only from your own tile server, or one whose terms allow it.<br><br>' :
+        escapeHtml(P.name) + ' allows saving its maps: ' + escapeHtml(P.offline.why || 'its terms') + '.<br><br>';
       box.innerHTML = `<div class="off-sh">${icon('download')}<span>Save this view</span><span class="off-src-tip">${helpTip(tip +
-        'Saves the area shown at every zoom from 2 down to the detail you pick (the deepest zoom). Areas of the same map share their tiles. More than the limit of tiles: zoom in, or pick less detail.', true)}</span></div>` +
-        `<div class="map-vs-row"><input type="text" id="off-name" maxlength="60" placeholder="Name" title="The area's name (1 - 60 characters)" onkeydown="if(event.key==='Enter')offSave()">` +
-        `<select id="off-z" title="Detail: the deepest zoom to save - each choice with its tiles and the estimated size" onchange="offZPick=+this.value;offRender()"></select>` +
+        'Saves the area shown, zoom 2 down to the detail you pick.', true)}</span></div>` +
+        `<div class="map-vs-row"><input type="text" id="off-name" maxlength="60" placeholder="Name" title="The area's name, up to 60 characters." onkeydown="if(event.key==='Enter')offSave()">` +
+        `<select id="off-z" title="The deepest zoom to save." onchange="offZPick=+this.value;offRender()"></select>` +
         `<button type="button" class="map-btn on" id="off-go" data-act="save">${icon('download')}<span>Save</span></button></div>` +
         `<div class="off-note" id="off-cnt"></div>`;
     }
@@ -30738,11 +30721,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const go = $id('off-go'), cnt = $id('off-cnt');
     const dis = over || busy || offSaving;   // (offSaving: from the click until the receiver's ack - one area a click)
     if (go.disabled !== dis) go.disabled = dis;
-    const gt = offSaving ? 'Waiting for the receiver…' : busy ? 'This page is saving an area: wait until it is done, or Cancel it' : over ? 'Too many tiles - zoom in, or pick less detail' :
-      'Save the area shown, zoom 2 to ' + pick.z + ' (' + offN(pick.n) + ' tiles)';
+    const gt = offSaving ? 'Waiting for the receiver…' : busy ? 'Another area is saving - wait, or Cancel it.' : over ? 'Too many tiles - zoom in, or pick less detail' :
+      'Save the area shown, zoom 2 to ' + pick.z + ': ' + offN(pick.n) + ' tiles';
     if (tipText(go) !== gt) go.title = gt;
-    const ct = over ? 'Too many tiles: ' + offN(pick.n) + ' - at most ' + offN(lim) + ' an area' + (P.offline.max > 0 && P.offline.max < (+offState.max_area_tiles || 1e9) ? ' from this source' : '') :
-      pick.b > free ? 'About ' + offB(pick.b) + ' - more than the ' + offB(free) + ' the receiver has free for tiles' : '';
+    const ct = offSaving ? 'Waiting for the receiver…' : busy ? 'Another area is saving.' :
+      over ? offN(pick.n) + ' tiles - at most ' + offN(lim) + ' an area' + (P.offline.max > 0 && P.offline.max < (+offState.max_area_tiles || 1e9) ? ' from this source' : '') :
+      pick.b > free ? offB(pick.b) + ' - more than the ' + offB(free) + ' free' : '';
     if (cnt.textContent !== ct) cnt.textContent = ct;
     const cc = 'off-note' + (over || pick.b > free ? ' w' : '');
     if (cnt.className !== cc) cnt.className = cc;
@@ -30802,11 +30786,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     return `<div class="l1">${icon(run ? 'download' : 'pause', 't')}<span class="nm">${run ? (r.vec ? 'Downloading' : 'Saving') : 'Paused'}: ${nm}</span></div>` +
       `<div class="off-bar${run ? '' : ' p'}"><i style="width:${(pct * 100).toFixed(1)}%"></i></div>` +
       `<div class="l1"><span class="nm" style="font-weight:normal">${offN(done)} of ${offN(total)} tiles</span>` +
-      (run ? `<button type="button" class="map-btn" data-act="pause" title="Pause: nothing more is fetched until Resume">${icon('pause')}<span>Pause</span></button>`
+      (run ? `<button type="button" class="map-btn" data-act="pause" title="Pause saving.">${icon('pause')}<span>Pause</span></button>`
            : `<button type="button" class="map-btn" data-act="resume" title="Go on saving this area">${icon('play')}<span>Resume</span></button>`) +
-      `<button type="button" class="map-btn" data-act="cancel" title="Stop: the area stays as it is, and can be resumed or deleted in the list">${icon('stop')}<span>Cancel</span></button></div>` +
+      `<button type="button" class="map-btn" data-act="cancel" title="Stop; the area stays in the list to resume or delete.">${icon('stop')}<span>Cancel</span></button></div>` +
       `<div class="off-note w">${offTx(r.why)}</div>` +
-      (run ? `<div class="off-note" title="This browser fetches the tiles from the map source and hands them to the receiver. A reload of this tab goes on by itself; closing the page leaves the area incomplete - Resume it in the list. It goes on with the panel closed, the map hidden and in drive mode">Keep this page open while it saves</div>` : '');
+      (run ? `<div class="off-note" title="Closing this page leaves the area incomplete.">Keep this page open while it saves</div>` : '');
   }
   // this page asked the receiver for this set lately: an "active" area of it is ours (the receiver's
   // active lasts 15 s after the last request; so after this page's own Pause / Cancel, Resume at once)
@@ -30831,31 +30815,31 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const head = `<div class="l1"><span class="nm" title="${offTx(s.name || s.id) + (s.file ? ' · ' + offTx(s.file) : '')}">${nm}</span>` +
         (cur ? `<span class="off-tag" title="The map shown">shown</span>` : '') + (s.managed ? '' : `<span class="off-tag" title="An MBTiles file: read only">file</span>`) +
         (s.managed ? '' : btn('show', 'fit', 'Show it on the map', ds + ' data-area="0"')) + (s.managed ? '' : del) + `</div>` +
-        `<div class="l2">${zz(s.min, s.max)} · ${cnt ? '<span title="The receiver has just started and is still counting its tiles">counting tiles…</span>' : offN(s.tiles) + ' tiles · ' + offB(s.bytes)}</div>`;
+        `<div class="l2">${zz(s.min, s.max)} · ${cnt ? '<span title="The receiver is still counting its tiles.">counting tiles…</span>' : offN(s.tiles) + ' tiles · ' + offB(s.bytes)}</div>`;
       if (!s.managed) return `<div class="off-set" ${dk}>${head}</div>`;
       const areas = (Array.isArray(s.areas) ? s.areas : []).filter(offAreaOk).map(a => {
         const ai = offI(a.id), da = ds + ` data-area="${ai}"`, done = offI(a.done), total = offI(a.total);
         // (mine: this page's own run of it, running or paused - one that has ended does not exempt it from
         // the counting: its done can still be low, and Resume would be offered on a low count)
         const mine = offRun && offRun.id === s.id && offRun.area === a.id && (offRun.st === 'run' || offRun.st === 'paused');
-        const inc = done < total && !(cnt && !mine), cs = `<span title="The receiver has just started and is still counting this area's tiles">counting…</span>`;
+        const inc = done < total && !(cnt && !mine), cs = `<span title="The receiver is still counting this area's tiles.">counting…</span>`;
         let st = cnt && done < total ? cs : '';
         if (inc) {
           st = cnt ? cs : `<span class="w">${offN(done)} of ${offN(total)}</span>`;
-          if (mine && (offRun.st === 'run' || offRun.st === 'paused')) st += ' · ' + (offRun.st === 'run' ? 'saving (above)' : 'paused (above)');
-          else if (a.active && !offOurs(s.id)) st += ` · <span title="Another page is saving it right now">${icon('hourglass', 't')}<span>being saved</span></span>`;
+          if (mine && (offRun.st === 'run' || offRun.st === 'paused')) st += ' · ' + (offRun.st === 'run' ? 'saving, see above' : 'paused, see above');
+          else if (a.active && !offOurs(s.id)) st += ` · <span title="Another page is saving it.">${icon('hourglass', 't')}<span>being saved</span></span>`;
           else if (s.fmt === 'pbf')   // (a vector area: Download a map's run; the source is the map file)
-            st += offRun && offRun.st === 'run' ? ` · <span>Resume after the current download</span>` : ' ' + btn('ovresume', 'play', 'Download the rest of this area.', da, 'Resume');
+            st += offRun && offRun.st === 'run' ? ` · <span title="This page is saving another area">another area is saving</span>` : ' ' + btn('ovresume', 'play', 'Go on downloading this area', da, 'Resume');
           else {
             const src = offSrcForSet(s.id), big = src.ok ? offOverLimit(a, MAP_PROVIDERS[src.pid]) : '';
             st += src.ok && !big && !(offRun && offRun.st === 'run') ? ' ' + btn('resume-area', 'play', 'Go on saving this area', da, 'Resume')
-                : ` · <span title="${escapeHtml(big || (src.ok ? 'This page is saving another area' : src.t))}">${big ? 'too large for this source' : src.ok ? 'not complete' : 'to resume: show its source'}</span>`;
+                : ` · <span title="${escapeHtml(big || (src.ok ? 'This page is saving another area' : src.t))}">${big ? 'too large for this source' : src.ok ? 'another area is saving' : 'to resume, show its source'}</span>`;
           }
         }
         return `<div class="off-ar" data-k="a:${escapeHtml(s.id)}:${ai}"><div class="l1"><span class="nm" title="${offTx(a.name)}">${offTx(a.name)}</span>` +
           btn('show', 'fit', 'Show it on the map', da) + btn('rename', 'edit', 'Rename', da) +
-          btn('delarea', 'trash', 'Delete this area (and the tiles only it holds)', da) + `</div>` +
-          `<div class="l2">${zz(a.zmin, a.z)} · ${offN(total)} tiles · ${day(a.created_ms)}${typeof a.date === 'string' && a.date ? ' · <span title="The date of the map file it was downloaded from">map of ' + offTx(a.date.slice(0, 10)) + '</span>' : ''}${st ? ' · ' + st : ''}</div></div>`;
+          btn('delarea', 'trash', 'Delete this area and the tiles only it holds.', da) + `</div>` +
+          `<div class="l2">${zz(a.zmin, a.z)} · ${offN(total)} tiles · ${day(a.created_ms)}${typeof a.date === 'string' && a.date ? ' · <span title="The date of the map data.">map of ' + offTx(a.date.slice(0, 10)) + '</span>' : ''}${st ? ' · ' + st : ''}</div></div>`;
       }).join('');
       return `<div class="off-set" ${dk}>${head}${areas}</div>`;
     }).join('');
@@ -30866,11 +30850,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const free = offFree();
     const u = offUp;
     return `<div class="off-foot"><span class="u">${offB(used)} used` + (free !== null ? ' · ' + offB(free) + ' free' : '') + `</span>` +
-      (u && u.busy ? `<button type="button" class="map-btn" data-act="upcancel" title="Stop sending the file (nothing of it is kept)">${icon('stop')}<span>Cancel</span></button>` : '') +
+      (u && u.busy ? `<button type="button" class="map-btn" data-act="upcancel" title="Stop sending the file; nothing of it is kept.">${icon('stop')}<span>Cancel</span></button>` : '') +
       `<button type="button" class="map-btn" data-act="add" title="Add an MBTiles file to the receiver"${u && u.busy ? ' disabled' : ''}>${icon('upload')}<span>Add file</span></button>` +
-      helpTip('<b>MBTiles</b>: one file holding a map\'s tiles (an SQLite database). Make one from maps you may store - your own data, open data such as USGS or LINZ downloads - with ' +
-        'QGIS (Processing → "Generate XYZ tiles (MBTiles)") or GDAL (<code>gdal_translate -of MBTILES</code>, then <code>gdaladdo</code> for the lower zooms). Raster tiles (PNG, JPEG, WebP)' + (offVecOk() ? ', or OpenStreetMap vector tiles in the Shortbread schema (gzip, zoom 0 - 14) - ready-made for many countries, states and cities at download.geofabrik.de (<code>…-shortbread-1.0.mbtiles</code>); other vector tiles can\'t be shown' : ' only; vector tiles can\'t be shown') + '.<br><br>' +
-        'Or copy the file into the receiver\'s <code>offline_maps</code> folder. Every browser that opens this receiver can show it: Layers → Base map.', true) +
+      helpTip(offVecOk() ? 'An MBTiles file: raster tiles, or OpenStreetMap vector tiles (Shortbread). Ready-made regions: download.geofabrik.de.' :
+        'An MBTiles file of raster tiles.', true) +
       `<input type="file" id="off-file" accept=".mbtiles" style="display:none"></div>` +
       (u ? `<div class="off-note${u.err ? ' e' : ''}">${u.html}</div>` : '');
   }
@@ -30956,9 +30939,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     input.value = '';
     if (!f) return;
     const say = (html, err, busy, x) => { offUp = {html, err, busy, x: x || null}; offRender(); };
-    if (!/\.mbtiles$/i.test(f.name)) { say('Only MBTiles files (.mbtiles) can be added', true); return; }
+    if (!/\.mbtiles$/i.test(f.name)) { say('Only .mbtiles files can be added.', true); return; }
     const fr = offFree(), free = fr === null ? Infinity : fr;
-    if (f.size > free) { say(escapeHtml(offB(f.size)) + ' doesn\'t fit (' + escapeHtml(offB(free)) + ' free)', true); return; }
+    if (f.size > free) { say(escapeHtml(offB(f.size)) + ' doesn\'t fit: ' + escapeHtml(offB(free)) + ' free', true); return; }
     const stem = f.name.replace(/\.mbtiles$/i, '').replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[._-]+/, '').slice(0, 48) || 'map';
     const name = stem + '.mbtiles', en = escapeHtml(name);
     const x = new XMLHttpRequest();
@@ -30966,11 +30949,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     for (const [k, v] of Object.entries(offHdr())) x.setRequestHeader(k, v);
     x.upload.onprogress = e => { if (e.lengthComputable) say(icon('upload', 't') + '<span>' + en + ': ' + Math.floor(e.loaded / e.total * 100) + ' % of ' + offB(e.total) + '</span>', false, true, x); };
     x.onload = () => {
-      if (x.status === 200) { say(icon('ok', 't') + '<span>' + en + ': added - Layers → Base map shows it</span>'); send('GET_OFFMAP'); }
+      if (x.status === 200) { say(icon('ok', 't') + '<span>' + en + ': added - pick it in Layers</span>'); send('GET_OFFMAP'); }
       else say(offTx(name + ': not added - ' + (x.responseText || 'HTTP ' + x.status).slice(0, 300)), true);
     };
-    x.onerror = () => say(en + ': not added (connection)', true);
-    x.onabort = () => say(en + ': not added (cancelled)', false);
+    x.onerror = () => say(en + ': not added, no connection', true);
+    x.onabort = () => say(en + ': cancelled', false);
     say(icon('upload', 't') + '<span>' + en + ': starting…</span>', false, true, x);
     x.send(f);
   }

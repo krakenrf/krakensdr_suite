@@ -660,6 +660,10 @@ map - and the tools: Viewshed and Range (a panel of their own) and Replay
   the page open until it is done; **Resume** carries on after a break. The
   map then shows up in Layers → Base map as "OpenStreetMap (vector)" and is
   drawn in the browser by MapLibre GL, which the receiver serves itself.
+  You don't have to pick it: where it covers the whole view it is drawn in
+  place of an online street map, without asking the internet (Layers → Base
+  map → **Use saved maps**, on by default), and when an online map doesn't
+  answer, whatever saved map covers the view is drawn instead of a grid.
   **Save this view** stores the base map shown, for the area
   on screen, down to the detail you pick; your browser fetches the tiles,
   so keep the page open until it is done. It is offered only where the map
