@@ -649,6 +649,13 @@ map - and the tools: Viewshed and Range (a panel of their own) and Replay
   HERE or any tile URL: the **Map** tab of **Setup Settings** (the cog at
   the right of the top bar). The provider and key are kept in that browser
   only, and **Test** checks the key before you save it.
+- **Vector map**: Layers → Base map also has **Vector** and **Vector
+  dark** - OpenStreetMap as a vector map from the internet (VersaTiles'
+  free tile server, tiles.versatiles.org; no key): sharp at every zoom and
+  lighter on data than picture tiles. Street stays the default. If the
+  server's map can't be used, Street is shown in its place. Another server
+  of the same kind can be set in the **Map** tab of **Setup Settings**
+  ("Vector map server").
 - **Offline maps** (Layers → Tools): keep parts of the map in the receiver,
   so it works in the field without internet - in every browser that opens
   the receiver. **Download a map** stores OpenStreetMap as a vector map
@@ -661,15 +668,17 @@ map - and the tools: Viewshed and Range (a panel of their own) and Replay
   map then shows up in Layers → Base map as "OpenStreetMap (vector)" and is
   drawn in the browser by MapLibre GL, which the receiver serves itself.
   You don't have to pick it: where it covers the whole view it is drawn in
-  place of an online street map, without asking the internet (Layers → Base
-  map → **Use saved maps**, on by default), and when an online map doesn't
-  answer, whatever saved map covers the view is drawn instead of a grid.
+  place of an online street map (Street or Vector), without asking the
+  internet (Layers → Base map → **Use saved maps**, on by default), and
+  when an online map doesn't answer, whatever saved map covers the view is
+  drawn instead of a grid.
   **Save this view** stores the base map shown, for the area
   on screen, down to the detail you pick; your browser fetches the tiles,
   so keep the page open until it is done. It is offered only where the map
   source allows it: USGS, Sentinel-2 cloudless 2016, LINZ, and a custom tile
   URL (your own tile server, or one whose terms allow saving). OpenStreetMap's
-  tile server, Esri, Mapbox, Google, Azure and HERE don't allow it; MapTiler,
+  tile server, the Vector layers' server (use **Download a map** for that
+  map), Esri, Mapbox, Google, Azure and HERE don't allow it; MapTiler,
   Thunderforest and Stadia Maps allow it only on paid plans or contracts,
   with conditions a receiver that shows the maps to other browsers doesn't
   clearly meet - so it isn't offered for them either. Or **Add file**: an MBTiles file - raster tiles

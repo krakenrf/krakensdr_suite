@@ -1555,7 +1555,9 @@ or CC-BY-NC design.
   layer chosen in Layers stays the user's choice and is never changed by
   this; what is drawn can be a saved map:
   - the chosen layer is an online street map (layer key `street` or `dark`,
-    not the Custom source) and a usable Shortbread vector set holds every
+    not the Custom source; or the online vector map, Vector / Vector dark,
+    with any provider - Vector dark gets the saved map in its dark colours)
+    and a usable Shortbread vector set holds every
     tile of the view: that set is drawn and the source is not asked for
     this view. Zoomed in past the area's own detail this holds only when
     that detail is 14 (the schema's full detail). Layers -> Base map ->
@@ -1587,7 +1589,11 @@ or CC-BY-NC design.
     area of any set holds part of the view and it has a tile.
   A view partly outside the saved area gets the online map while the source
   answers; the change at the area's edge is one switch, made when the saved
-  map has drawn the view (the online map stays until then). The badge says
+  map has drawn the view (the online map stays until then). With the online
+  vector map chosen the way back is the same: the saved map stays until the
+  online one has drawn the view. That map's own rules - its server, what of
+  a style is accepted, 429 and Retry-After, no saving from its server - are
+  in map.md "Online vector map". The badge says
   "Offline map" with the reason; the credit is the drawn map's; Save this
   view keeps acting on the chosen layer. A view last drawn this way asks
   the source nothing at the next page load (a per-browser mark, the list
