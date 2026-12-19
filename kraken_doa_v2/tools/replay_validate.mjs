@@ -177,12 +177,16 @@ const longRecs = [];
 // added one by one from there). The same windows, estimates and pictures (float32 rounding apart); {partial}: a
 // record's estimate only at the edge and left partial, whole again with full()
 {
+  // (its own random numbers: the sections after it keep theirs)
+  let sd = 7;
+  const rn = () => { sd = (sd * 1103515245 + 12345) % 2147483648; return sd / 2147483648; };
+  const gs = () => Math.sqrt(-2 * Math.log(rn() + 1e-12)) * Math.cos(2 * Math.PI * rn());
   const ST = [-36.90, 174.80], C0 = T.rdfFromEnu(ST[0], ST[1], 2500, 3000), TX6 = T.rdfFromEnu(ST[0], ST[1], -3000, 5200), recs = [];
   for (let i = 0; i < 960; i++) {
     let [lat, lon] = ST;
     if (i >= 900) [lat, lon] = T.rdfFromEnu(ST[0], ST[1], 25 * (i - 899), 10 * (i - 899));
     const a = i * 0.05, [tl, to] = i < 300 ? TX6 : T.rdfFromEnu(C0[0], C0[1], 4000 * Math.sin(a), 4000 * Math.cos(a));
-    const b = (T.rdfBrg(lat, lon, tl, to) + 3 * gauss() + 360) % 360;
+    const b = (T.rdfBrg(lat, lon, tl, to) + 3 * gs() + 360) % 360;
     recs.push({t: i * 10000, lat, lon, conf: 1, frames: 5, p: T.rdfBearingLobe(b, 4)});
   }
   const A = new T.RdfSolver(10, 256), B = new T.RdfSolver(10, 256, {fast: true}), P = new T.RdfSolver(10, 256, {fast: true, partial: true});

@@ -7389,10 +7389,16 @@ path for records from one position (a fixed station - every ID's and lane's rang
 *log-replay.md* "THE FAST PATH". The result is the engine's to float32 rounding (`w12/prof/cmp.py`, the tip's page vs
 this one on the same exports: the same coarse and fine windows; L within 0.055 of up to 4,669 (the per-record float32
 sums' own rounding); the last snapshot's rasters 0 cells different on the 24 h ID, at most 1 level in 4-8 of 65,536
-cells on the scene's IDs; the final estimate 0 m / 0.6-4 mm apart; every whole record estimate within 0.8 mm, the
-partial ones all at the edge in the engine too). Measured (dev machine, click -> complete in the page, real clicks):
-see the table in the fix round's hand-back - the 24 h ID ~129 s -> ~3 s, first drawn unchanged; the export's caps
-and thinning unchanged.
+cells on the scene's IDs and in 2 on the recorded hour's lane (3,533 records); the final estimate 0 m / 0.6-4 mm apart; every whole record estimate within 0.8 mm, the
+partial ones all at the edge in the engine too). Measured in the page (dev machine, headless Chromium, real clicks,
+the tip's page then this one on the same receiver; click -> first drawn / complete):
+- the 24 h ID (`t_idday.py`, 4,117 rows): 595 ms / 133.8 s -> 598 ms / 3.4 s;
+- a lane's range heat map over a real hour ("Heat map of the view", `t_lanehm.py`: the six-aircraft scene recorded
+  for an hour, ~3,500 data points): 365 ms / 122 s -> 315 ms / 1.6 s;
+- the six-aircraft scene's IDs (`t_idheat.py`, ~100 rows): 180-250 ms / 2.2-2.8 s -> 190-260 ms / 0.2-0.3 s (the
+  whole job in its first 80 ms step).
+The export's caps and thinning are unchanged. A moving receiver's records take the engine's way as before (~30 ms
+each).
 
 **Tests** (outputs in the job's scratch `w12/out/`):
 - `t_idheat.py` (a fresh receiver and fake heimdall with the six-aircraft ADS-B scene, headless Chromium, real
@@ -7405,6 +7411,9 @@ and thinning unchanged.
   400, an ID not heard 404, with `arch` 400.
 - `t_idday.py`: the seeded day above; each row of a second without a lobe peaks at its point (`BRG_HIST_AT`).
 - Unchanged: `t_hm.py`, `t_png.py`, W11's `t_idlobe.py`.
+- Filling in fast: `t_lanehm.py` (a copy of a recorded hour, "Heat map of the view" -> complete, its estimate whole
+  at the end); `w12/prof/prof.py` + `cmp.py` (the engine's result before / after on saved exports);
+  `tools/replay_validate.mjs` 3b (the fast path vs the engine record by record, committed).
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
