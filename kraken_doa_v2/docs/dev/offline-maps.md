@@ -1618,8 +1618,23 @@ or CC-BY-NC design.
     frame of the grid or of an empty map. The online vector map (Vector /
     Vector dark) with no saved map holding part of the view: the provider's
     Street (its Dark for Vector dark) is drawn instead of the grid, from its
-    own source under its own rules; the chosen layer stays Vector and the
-    way back is by itself.
+    own source under its own rules (a keyed provider's Street is asked with
+    the user's key); the chosen layer stays Vector and the way back is by
+    itself. For the Vector layers' server "does not answer" is the same
+    idea with its own measures (map.md "Online vector map"): a request is
+    unanswered when its connection fails or no byte comes for its time
+    limit - an answer still arriving, however slowly, is never cut - and a
+    second request (for the style address) got none either; or the view
+    has nothing drawn from the server and nothing usable came for 30 s. A
+    failed or late tile is a hole in the map, asked again at its own pace,
+    never a reason to replace the layer. A server that asks for a pause
+    (429 / 503, an hour at most; the row says "busy", and a click on the
+    row asks once) keeps what is on screen; a lost connection is no pause
+    and is looked at again after 3 s, doubling. Street takes the place of
+    a partly drawn Vector map only after 15 s without an answer, and
+    Vector's picture stays until Street has drawn: no frame of the grid.
+    An address that redirects is an answer that can't be used (not
+    followed).
     "Does not answer" belongs to the chosen source (provider, layer, key or
     Custom URL - another one picked is asked afresh) and means: no tile of
     the view drawn from it and at least one failed, nothing loaded for
