@@ -2256,7 +2256,8 @@ their bearings over the graph, show who was on the air at a moment and draw one 
 **What is recorded.**
 - A point = (track, ID text, second): the bearing = the peak of the ID's own MUSIC spectrum (parabolic, as a VFO
   frame's `pk`), as recorded (from north by the heading used when the frame had one - F_NORTH -, relative
-  without); n = the frames / packets its results are from (summed). No lobe per ID (the page draws a line).
+  without); n = the frames / packets its results are from (summed). No lobe per ID (the page draws a line) - until
+  2026-12-20: each ID's own lobe of every second is kept since ("The lobe per ID (2026-12-20)").
 - **How results become one bearing** (one rule, everywhere: a second's results, a second split over two rows, a
   piece's mean, a trace row): each result weighs its n - the bearing is the direction of the sum of n x its unit
   vector (a circular mean: 350 and 10 deg are 0), the confidence the n-weighted mean (0..1, stored 0..255).
@@ -2777,7 +2778,8 @@ archive leave `idblk` rows the readers skip. Nothing it does corrupts or wipes e
 - The Recording popover: the IDs switch (`#dr-ids`, `BRG_HIST_IDS:0|1`) shown only with the capability; the
   Bearings window's store lines say "N ID results not kept" beside the store's error when the status'
   `ids.dropped` is above 0 (its tooltip: the queue full, the caps, a failed write).
-- Gaps of the wire (reported, not worked around): an ID's moment has no lobe; `BRG_HIST_IDT` has no per-row count
+- Gaps of the wire (reported, not worked around): an ID's moment has no lobe (closed 2026-12-20: "The lobe per
+  ID"); `BRG_HIST_IDT` has no per-row count
   of the IDs heard (a pointed moment of a cut
   trace set can only say "up to N more may have been heard" - a u16 per row would make it exact, cheaply: the
   pieces' heads are read anyway).
@@ -7179,6 +7181,135 @@ and 50 to tell the pages apart; open. Both receivers side by side
 (two fake heimdalls, the same load), 120 s with a burst of 14 Bearings commands every 10 s: no audio chunk dropped
 on either, the same chunks stored. Scripts `t_now.py`, `t_quick.py`, `idle.py`, `idle_off.py`, `burst.py`,
 `delayed.py`, `dbg4.py`, `dbg5.py`, `twin.py` in the job's scratch (`w9n/e2e`).
+
+## The lobe per ID (2026-12-20)
+
+**What.** Since 2026-12-05 the store kept per ID and second a bearing, a confidence and a count - no lobe: an ID's
+moment was drawn as its bearing line. Now it also keeps the ID's own DoA lobe of every second it has a point: the
+mean of that second's results' spectra (the spectra of the ID's own packets, as `id_frame` gets them), in the form
+of a VFO second's lobe (360 bins of 1 deg, u8, linear min..max, in the frame recorded). An ID's moment
+(`BRG_HIST_AT` of an `I` / `X` handle, each `I` / `X` entry of `BRG_HIST_ATS`) answers it as `lobe` (base64, as a
+VFO moment's); the page draws it where an ID is the moment's subject, as the frequency's lobe is drawn.
+
+**Why.** The user (2026-12-20): "I think we want the full lobes per ID. 500 MB a day should be fine." The line
+showed where the peak was, not how sure, how wide or whether an echo stood beside it; the VFO's lobe of a busy
+second is every aircraft's lobes summed. The budget: <= 500 MB a day on the realistic ADS-B day (100 aircraft at
+once, 3,000 a day, 7.4 M points: `seed_ids.py adsb`, the BHIST_TEST day).
+
+**The encoding (decided by measurement, 8 bits and all 360 bins kept - nothing lost against a VFO's lobe).**
+- Per row (track, minute, the chunk's row of `idp`), a new nullable column `lb`: u8 version 1, varint count, per ID
+  its text and a section. A section = an ID's lobes of that minute: a varint 60-bit mask of its seconds, a varint
+  weight a lobe (its results' n), a u8 codec, then N x 360 bytes; deflated (level 6) when smaller (varint
+  size << 1 | raw flag). Codec 1 (neighbour difference, mod 256) is written; the reader also takes 0 (raw) and 2
+  (previous second's difference). The archives' ID blocks carry the same blob in `idblk.lb` (ALTER when missing).
+- A lobe's second: the results' float spectra summed by weight while results of it may come (`LB_HOT_S` 8 s), then
+  quantized (the VFO's rule). A result late for a quantized lobe joins it by weight (q / 255 x w) - the documented
+  rule, not an exact raw mean (within 1 of 255 in `t_lobe`).
+- Written once a minute is over (`LB_SETTLE_S` 10 s after its end) or at a stop / a playback's start / the history
+  off (`flush_all_lobes`): the open minute's rows are rewritten every 5 s, their lobes would be ~6x the store's
+  growth in writes. Until then an ID's moment takes them from memory. A kill loses at most the open minute's lobes
+  (the points stay).
+- Bounds: lobes held in memory <= `ID_LB_MAX_BYTES` 96 MiB (100 aircraft: ~2.5 MB), beyond a result keeps its point
+  and its lobe is counted lost; the queue <= `IQUEUE_MAX_BYTES` 32 MiB besides its 50,000 results (a result now
+  carries 1.4 kB), drops counted in `ids.dropped`. A row of a chunk the rotation may be taking, whose lobes were not
+  written yet, never gets them (counted lost). The status: `brg_hist.ids.lobe` = 1, `ids.lobes_lost`.
+
+**The candidates** (`w11/bin/study.py`; the receiver's own lobes: ADS-B scenes synthesized for 5 channels - strong,
+weak 4-14 dB, multipath, pairs 4-8 deg apart, mixed 3-24 dB with echoes on half and an array error of 0.7 dB /
+6 deg, harsh: all echoes and 1 dB / 10 deg - 75 s each through the fake heimdall and the real adsb plugin; B a lobe,
+then MB a day at 7.4 M lobes):
+
+| Scene | each lobe alone (the VFO's form) | raw section | **n1, deflate 6** | n1, deflate 9 | previous second | 6-bit n1 | 4-bit n1 |
+|---|---|---|---|---|---|---|---|
+| strong | 21.3 | 4.1 | 4.4 | 3.7 | 3.8 | 3.5 | 3.1 |
+| weak | 29.4 | 9.7 | 11.1 | 10.4 | - | 7.1 | 4.8 |
+| multipath | 55.6 (412 MB) | 27.7 | 27.5 (204 MB) | 26.1 | 36.8 | 15.8 | 8.9 |
+| close pairs | 24.7 | 6.5 | 7.2 | 6.8 | - | - | - |
+| mixed | 95.1 (704 MB) | 39.7 | 35.3 (261 MB) | 33.3 | 41.9 | 16.8 | 7.9 |
+| harsh | 121.3 (898 MB) | 55.2 | 48.5 (359 MB) | 45.0 | 63.7 | 23.0 | 10.2 |
+| all six | 58.0 | 24.0 | 22.5 (166 MB) | 21.0 | 27.7 | 11.9 | 6.5 |
+
+Half-max widths: strong ~1 deg, mixed p50 6.8, harsh p50 10.4. The lobes of one ID in one minute are alike: a
+section deflated together is 2.5-5x smaller than each lobe alone. 8 bits fit the budget in every scene (harsh 359 MB);
+6 bits would halve it (peak moved p99 0.10-0.18 deg), 4 bits move peaks up to 1 deg - not needed, so not taken.
+Deflate levels on all six (n1): 1 33.5, 3 27.0, 6 22.5, 9 21.0 B a lobe; level 9 costs 2-5x the time of 6 for 7 %
+(0.24 / 1.3 ms a mixed section). The best of raw / n1 / previous per section saves <= 2 %: one codec.
+
+**Measured** (`tools/bhist_scale.sh`, the receiver's own code and MUSIC spectra - a pool of 1,920 from 8 levels
+3-24 dB x 5 echo states, the same array error - turned to each aircraft's bearing; x86, the same harness both sides,
+3b147024 -> this):
+
+| | 3b147024 | this |
+|---|---|---|
+| the store a day (ADS-B day, 7.41 M points) | 27.1 MB (`idp` 14.6) | 248.1 MB (`idp` 235.6, of it lobes 220.4: 29.8 B a lobe) |
+| written an hour (`/proc/self/io` `write_bytes`: the WAL, its checkpoints) | 136.9 MB | 156.1 MB |
+| RSS | 19 MB | 26 MB |
+| the 5-s flush in the day, mean / max | 1.72 / 21.6 ms | 4.22 / 87.8 ms |
+| the sampler (`id_frame`) a result, 100 / 500 talkers | 0.88 / 0.94 us | 2.83 / 2.94 us |
+| the worker's take of a second, 100 / 500 | 0.057 / 0.314 ms | 0.102 / 0.776 ms |
+| the 5-s flush, 100 talkers: mean / median / max | 1.37 / 0.91 / 22.7 ms | 3.47 / 1.53 / 25.0 ms |
+| the 5-s flush, 500 talkers: mean / median / max | 5.70 / 4.84 / 26.3 ms | 17.96 / 9.11 / 144.9 ms |
+| the queue, 200,000 results nobody takes | 50,000 results | <= 30.2 MB (bound 33.6 MB), 150,000 dropped and counted |
+| restart (`begin()`, a day's store) | 27.3 ms | 26.9 ms |
+| `BRG_HIST_IDQ` a day / `BRG_HIST_IDT` a day, 1000 rows x 64 IDs | 51.5 / 61.7 ms | 50.3 / 64.0 ms (the same bytes) |
+| `BRG_HIST_AT` of an ID (an hour), its bytes | 5.6 ms, 406 B | 5.5 ms, 896 B (with the lobe) |
+| `BRG_HIST_ATS` of an ID, 120 s (its limit) | 0.9 ms, 40 kB | 1.5 ms, 92 kB (106 lobes) |
+
+The worker's time, not a round trip (the 2026-12-05 limits: <= 150 ms, <= 300 kB - an ATS answer of an ID at
+most ~120 x 870 B = ~105 kB). The flush's maximum at 500 talkers is the minute's lobes written at once (one row per track
+and minute: ~500 sections deflated, ~0.25 ms each); the sampler's extra ~2 us a result is the spectrum's 360 bins
+turned into the queued lobe. The 2026-12-05 figures (1.4 us a result, flush 1.8 / 6.3 ms) were another harness;
+both sides here are this one. On a Pi: `cd kraken_doa_v2 && tools/bhist_scale.sh` (builds the receiver with
+`-j3`, then the harness in `obj/bhist_scale/`; `cost`, then a simulated day, ~15 min on a desktop; `day 1` or
+`cost` alone; no Python).
+
+**Every path of `idp` carries them.** The flush (rows joined from an earlier chunk keep their lobes, merged by
+weight); the rotation into an archive (`archive_ids`: `add_id_block` with the row's `lb`) and the answers back from
+it (`id_block_lobe`: only the lobe asked is inflated); the archives' limits and deletes drop blocks whole; a span's
+delete (`del_pieces_step`) re-encodes the lobes of the points it keeps; `del_ids`, a track's / a recording's delete,
+the store's limit delete rows whole; the stranded rows' repair (`ids_stranded`) and the chunks' sizes count
+`LENGTH(lb)` (the page's MB and MB-a-day figures follow the chunks' bytes). `BRG_HIST_EXPORT` and a recording's
+files hold the legacy rows only - no ID points, so no ID lobes (as before). Trace answers (`BRG_HIST_Q`,
+`BRG_HIST_IDT`, the sub-lanes) never carry lobes.
+
+**Older programs and pages.** The receiver names its columns: 3b147024 on a store with `lb` reads, records, rotates
+(its archive blocks without lobes: those minutes' lobes are lost - the moments draw the line) and deletes spans (it
+rewrites a row without re-encoding `lb`: the deleted seconds' lobes stay in the blob, never answered - a lobe is
+answered only with its point). This receiver on a 3b147024 store adds the column, answers the old seconds without a
+lobe. An older page ignores `lobe` (draws the line); this page on an older receiver gets no `lobe` and draws the
+line (the status has no `ids.lobe`).
+
+**The page** (`kraken_doa.html`, the ID moment only): `bhAtParse` (an I / X answer's `lobe`, turned with its frame
+by `bhTurnLobe`), `bhMomentMarks` (`noLobe` only when there is none; the ID's line 1.6 px over its lobe, as a
+frequency moment's marks - 2.4 without), `bhMapPast` (the lobe at the station on the map), `bhDoaPastDraw` (the DoA
+window's past lobe through `bhMomentMarks`). Those were the places an ID moment drew a line; every way to an ID's
+moment goes through them: a chip pressed under the moment, a pick in the IDs list, an ID's sub-lane selected,
+playing (`BRG_HIST_ATS`). The chips and the sub-lanes stay marks.
+
+**Tests** (outputs in the job's scratch `w11/out/`; each new test fails on 3b147024 first):
+- `t_lobe` (BHIST_TEST against the worker's code; the scene: a minute of three aircraft - two results a second with
+  an echo, a second whose results cancel, one heard 10 s - then late results): store (each second's lobe = the
+  weighted mean within 1 of 255; no lobe without a point; written once the minute is over; restart; AT / ATS;
+  trace answers without lobes), join (a row joined from an earlier chunk keeps its lobes), arch (rotation into an
+  archive and the answers back, a second archive file and the archives' limit), del (a span's delete keeps the
+  others' lobes, a track's delete), strand (rows renumbered after an older rotation), size (the chunks' bytes count
+  `lb`; the memory bound; the queue's byte bound): 60 of 60; on 3b147024 28 of 38 fail (`t_lobe_new.txt`,
+  `t_lobe_old.txt`).
+- L4 (`t_lobe` l4make / l4old / l4back / l4new; `t_lobe_l4.txt`, `t_lobe_l4_oldstore.txt`): this code makes a store
+  with lobes, 3b147024's code on it reads, records 22 min, rotates into an archive and deletes a span (6 of 6), this
+  code again finds every point (the minutes 3b147024 archived without lobes, its cut row without), records,
+  writes lobes, archives beside 3b147024's file (8 of 8); a 3b147024 store opened by this code (8 of 8).
+- The click journey (`t_idlobe.py`, a fresh receiver and fake heimdall with the six-aircraft ADS-B scene, ~170 s
+  recorded, headless Chromium, real clicks): the graph clicked 100 s back, an aircraft's chip pressed - the DoA
+  window draws its own lobe, peaking at its bearing, the page's 360 bins = the AT answer = the store's `lb`
+  decoded; another aircraft's chip at the same second - its own lobe; 1920x1080 and 390 px: 19 of 19 (also with
+  the second in the open minute, from memory: 17 of 17; the mixed scene - echoes, weak, array error: 19 of 19).
+  On 3b147024 (its receiver and page) 5 of 10 fail. `t_idlobe_compat.py`: this page on 3b147024's receiver, and
+  3b147024's page on this receiver - the ID moment drawn as its line, no page error: 9 of 9 each.
+- Unchanged: `t_fix` (every round-3 mode), `seed_ids.py` stores compared (`seedcmp`), `t_inv`, `t_ids` 40 seeds x
+  200 steps - the same results on both builds (`t_fix cut` fails the same 3 checks on 3b147024 and this: the read
+  limit of 1 byte); the e2e `t_adsb` 10 of 10, `t_r4` 3 of 3.
+- Not run: a Raspberry Pi (no access here; the command above); MinGW / zig syntax checks (neither installed).
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 

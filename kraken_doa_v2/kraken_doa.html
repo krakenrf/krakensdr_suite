@@ -52183,14 +52183,14 @@ function bhMarksDraw(c, pos, R, marks, font) {
   c.restore();
 }
 // the marks of the moment o for the lobe plot (bhRenderSide): an ID's own moment - its bearing line, its
-// name and confidence, over its own lobe when the receiver kept one (else the line alone: noLobe); a moment of the
-// frequency - the IDs heard then
+// name and confidence, over its own lobe when the receiver kept one (thinner then, as a frequency's moment's marks:
+// a narrow lobe shows beside it - else the line alone: noLobe); a moment of the frequency - the IDs heard then
 function bhMomentMarks(o) {
   if (!o) return null;
   if (o.idh) {
     if (!Number.isFinite(o.peak)) return null;
     const t = bhIdTk(bhIdOfMoment(o));
-    return {noLobe: !o.lobe, list: [{b: o.peak, col: rdfTidColor(o.tid), w: 2.4, conf: o.conf,
+    return {noLobe: !o.lobe, list: [{b: o.peak, col: rdfTidColor(o.tid), w: o.lobe ? 1.6 : 2.4, conf: o.conf,
                                   label: rdfShortName(t) + (Number.isFinite(+o.conf) ? ' · ' + Math.round(100 * o.conf) + ' %' : '')}]};
   }
   const M = bhIdMarks(o);
