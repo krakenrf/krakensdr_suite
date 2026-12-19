@@ -112,6 +112,41 @@ plot - `src/signal_processing/edu_doa.cpp` (`include/signal_processing/edu_doa.h
   back to Coherent restores everything, Educational -> Wideband turns it
   off, an older receiver greys the option; no page errors
 
+## Channel phases (Carl, 2026-12-19: "show the phases of each channel in a graph, or graphs")
+
+- **Receiver** (`edu_doa::channel_phases`, called in
+  `updateEducationalLocked` right after `spectra`): from the same
+  R = V diag(lambda) V^H, each channel's phase against element 0,
+  arg R[i,0] (= arg E[x_i x_0*], degrees), its coherence |R[i,0]| /
+  sqrt(R[i,i] R[0,0]), and the **expected** phase arg(a_i a_0*) of the
+  steering column MUSIC peaks at (the least energy in the noise subspace -
+  the M - signal_dim smallest eigenvalues - over B = V^H S; every column, so
+  2D for a 3D array; a ULA's mirror column gives the same phases). R is
+  MUSIC's: forward-backward averaged (ULA), trace-normalised, temporally
+  averaged. Sent as flag bit 1 of the trailer: phase[M], coherence[M],
+  expected[M] after MEM (NATIVE_APP_API.md 5.4). Cost: M^2 per frame plus
+  one pass over B (M x N) - small beside `spectra`
+- **Page**, at the end of each VFO's panel, caption "Phase vs CH0 · ○
+  expected": a **phasor diagram** (one arrow per channel at its phase, its
+  length the coherence, a ring on the rim at the expected phase; 0° right,
+  counter-clockwise) and a **history** (each channel's phase over the last
+  `EDU_PH_SEC` = 30 s as dots, fainter at low coherence; the expected
+  phase as a tick on the right edge; `eduPh`, filled per frame by
+  `eduPhPush`, reset when the element count changes). Channel colours are
+  heimdall's Phase History ones (hue = channel x 60: CH1 yellow, CH2 green,
+  CH3 cyan, CH4 blue; `eduChCol`)
+- What it teaches: one plane wave puts every arrow on its ring with length
+  ~1; a second source, multipath or low SNR shortens the arrows and pulls
+  them off the rings; noise alone gives short arrows that wander in the
+  history; a calibration error shows as a fixed offset between an arrow
+  and its ring on every bearing
+- Tests (job 9b1c532d, scratch `em/num/t_phases.cpp`, `em/t_ph.py`): the
+  numbers against R computed directly (one wave high / low SNR, two waves,
+  noise only, degenerate inputs: 0 failed); on the rig (433.9 MHz, UCA
+  0.294 m) one strong signal gave measured within 0.4° of expected and
+  coherence 0.98; a weak signal plus a second one coherence 0.22 - 0.65 and
+  phases up to 17° off; the graphs drawn, the phone fits, no page errors
+
 ## The estimators (one covariance, one eigendecomposition)
 
 `edu_doa::spectra(lambda, V, S, ...)` with R = V diag(lambda) V^H, MUSIC's

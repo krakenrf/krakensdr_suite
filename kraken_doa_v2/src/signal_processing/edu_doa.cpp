@@ -3,7 +3,9 @@
 #include "signal_processing/edu_doa.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <complex>
+#include <limits>
 #include <vector>
 
 namespace edu_doa {
@@ -56,6 +58,53 @@ void spectra(const Eigen::VectorXd& lambda, const Eigen::MatrixXcd& V, const Eig
         capon(j) = 1.0 / std::max(capon(j), cf);
         mem(j) = 1.0 / std::max(mem(j), mf);
     }
+}
+
+void channel_phases(const Eigen::VectorXd& lambda, const Eigen::MatrixXcd& V, const Eigen::MatrixXcd& B,
+                    const Eigen::MatrixXcd& S, int signal_dim, std::vector<float>& phase_deg,
+                    std::vector<float>& coherence, std::vector<float>& expected_deg) {
+    const Eigen::Index M = V.rows();
+    constexpr double RAD2DEG = 57.29577951308232;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    phase_deg.assign(static_cast<size_t>(std::max<Eigen::Index>(M, 0)), nan);
+    coherence.assign(phase_deg.size(), nan);
+    expected_deg.assign(phase_deg.size(), nan);
+    if (M < 2 || V.cols() != M || lambda.size() != M) return;
+    // column 0 and the diagonal of R
+    std::vector<std::complex<double>> r0(static_cast<size_t>(M), {0.0, 0.0});
+    std::vector<double> d(static_cast<size_t>(M), 0.0);
+    for (Eigen::Index k = 0; k < M; k++) {
+        const double l = std::max(lambda(k), 0.0);
+        const std::complex<double> v0c = std::conj(V(0, k));
+        for (Eigen::Index i = 0; i < M; i++) {
+            r0[i] += l * V(i, k) * v0c;
+            d[i] += l * std::norm(V(i, k));
+        }
+    }
+    for (Eigen::Index i = 0; i < M; i++) {
+        phase_deg[i] = i == 0 ? 0.0f : static_cast<float>(std::arg(r0[i]) * RAD2DEG);
+        const double den = std::sqrt(std::max(d[i] * d[0], 0.0));
+        coherence[i] = den > 0.0 ? static_cast<float>(std::min(1.0, std::abs(r0[i]) / den)) : nan;
+    }
+    // MUSIC's peak: the column with the least energy in the noise subspace
+    const Eigen::Index N = S.cols();
+    if (B.rows() != M || B.cols() != N || S.rows() != M || N < 1) return;
+    const int dsig = std::clamp(signal_dim, 1, static_cast<int>(M) - 1);
+    std::vector<Eigen::Index> order(static_cast<size_t>(M));
+    for (Eigen::Index k = 0; k < M; k++) order[k] = k;
+    std::sort(order.begin(), order.end(), [&](Eigen::Index a, Eigen::Index b) { return lambda(a) < lambda(b); });
+    const size_t nn = static_cast<size_t>(M - dsig);
+    Eigen::Index best = -1;
+    double best_den = std::numeric_limits<double>::infinity();
+    for (Eigen::Index j = 0; j < N; j++) {
+        double den = 0.0;
+        for (size_t q = 0; q < nn; q++) den += std::norm(B(order[q], j));
+        if (den < best_den) { best_den = den; best = j; }
+    }
+    if (best < 0) return;
+    const std::complex<double> a0c = std::conj(S(0, best));
+    for (Eigen::Index i = 0; i < M; i++)
+        expected_deg[i] = i == 0 ? 0.0f : static_cast<float>(std::arg(S(i, best) * a0c) * RAD2DEG);
 }
 
 }  // namespace edu_doa

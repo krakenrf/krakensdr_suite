@@ -790,6 +790,7 @@ void MUSICProcessor::updateEducationalLocked(const Eigen::VectorXd& lambda, cons
         return;
     }
     edu_doa::spectra(lambda, V, S, edu_B_, edu_.bartlett, edu_.capon, edu_.mem);
+    edu_doa::channel_phases(lambda, V, edu_B_, S, signal_dim, edu_.phase_deg, edu_.coherence, edu_.expected_deg);
     if (use_2d) {
         // the maximum over elevation per azimuth, as marginalizeSpectrums does for MUSIC
         for (Eigen::VectorXd* v : {&edu_.bartlett, &edu_.capon, &edu_.mem}) {

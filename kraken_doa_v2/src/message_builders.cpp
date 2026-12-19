@@ -587,7 +587,9 @@ string MessageBuilders::build_multi_doa_message() {
     // older page) never sees it. magic "EDU1" | count | per VFO: id, n, M,
     // topology, half-plane, flags (1 = 3D: max over elevation), signal
     // dimension, auto estimate (-1 manual), 2 reserved, offset deg, M
-    // eigenvalues (largest first), Bartlett[n], Capon[n], MEM[n] (linear f32)
+    // eigenvalues (largest first), Bartlett[n], Capon[n], MEM[n] (linear f32);
+    // with flag 2: phase[M] (deg, each channel against element 0), coherence[M]
+    // (0..1), expected phase[M] (deg, a plane wave from MUSIC's peak; NaN: none)
     uint32_t n_edu = 0;
     for (const auto& data : valid_decimators) n_edu += data.has_edu ? 1u : 0u;
     if (n_edu) {
@@ -601,7 +603,9 @@ string MessageBuilders::build_multi_doa_message() {
             msg.add_value(static_cast<uint8_t>(e.eig.size()));
             msg.add_value(static_cast<uint8_t>(e.topology == ArrayTopology::ULA ? 1 : e.topology == ArrayTopology::CUSTOM ? 2 : 0));
             msg.add_value(static_cast<uint8_t>(e.half == ULAOutputMode::FORWARD ? 1 : e.half == ULAOutputMode::BACKWARD ? 2 : 0));
-            msg.add_value(static_cast<uint8_t>(e.is3d ? 1 : 0));
+            const size_t Me = e.eig.size();
+            const bool ph = Me > 0 && e.phase_deg.size() == Me && e.coherence.size() == Me && e.expected_deg.size() == Me;
+            msg.add_value(static_cast<uint8_t>((e.is3d ? 1 : 0) | (ph ? 2 : 0)));
             msg.add_value(static_cast<int8_t>(std::clamp(e.signal_dim, -1, 127)));
             msg.add_value(static_cast<int8_t>(std::clamp(e.est_sources, -1, 127)));
             msg.add_value(uint16_t(0));
@@ -609,6 +613,9 @@ string MessageBuilders::build_multi_doa_message() {
             for (float l : e.eig) msg.add_value(l);
             for (const Eigen::VectorXd* v : {&e.bartlett, &e.capon, &e.mem})
                 for (Eigen::Index i = 0; i < v->size(); i++) msg.add_value(static_cast<float>((*v)(i)));
+            if (ph)
+                for (const std::vector<float>* v : {&e.phase_deg, &e.coherence, &e.expected_deg})
+                    for (float x : *v) msg.add_value(x);
         }
     }
 

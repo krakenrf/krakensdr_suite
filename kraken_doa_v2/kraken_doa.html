@@ -2221,6 +2221,10 @@ body.mode-independent #band-strip-main {display:none}
 body.edu-on .doa-display .edu {display:block}
 .doa-display .edu canvas.edu-lin {height:140px}
 .doa-display .edu canvas.edu-eig {height:52px}
+.edu-phr {display:flex;gap:6px;align-items:stretch}
+.doa-display .edu canvas.edu-pz {flex:0 0 130px;width:130px;height:130px}
+.doa-display .edu canvas.edu-phh {flex:1 1 auto;min-width:0;height:130px}
+.edu-chl {display:flex;gap:10px;justify-content:center;font-size:11px;margin:3px 0 2px;color:var(--t5)}
 .edu-leg {display:flex;flex-wrap:wrap;gap:4px;justify-content:center;margin:2px 0 4px}
 .edu-chip {display:inline-flex;align-items:center;gap:4px;padding:2px 7px;font-size:11px;line-height:14px;background:var(--s3);border:1px solid var(--l2);border-radius:10px;color:var(--t1);cursor:pointer}
 .edu-chip:hover {background:var(--s5)}
@@ -3372,7 +3376,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
              EDUCATIONAL DOA script block); switched by the top bar's Mode (Educational = Coherent + the
              receiver's EDU_DOA:1). This row only in that mode: what the plots show, and the state -->
         <div class="ctrl-row edu-only">
-          <label>Educational<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Shows four direction-finding methods at once on every VFO's DoA plot, all computed from the same antenna covariance as MUSIC, so they can be compared: Bartlett (delay-and-sum beamforming: the array simply steered around - broad lobes, close signals merge), Capon / MVDR (minimum-variance beamforming: narrower, suppresses the other signals), MEM (Burg's maximum entropy, referenced to ANT0: sharp peaks) and MUSIC (the noise subspace: the sharpest, needs the number of sources right). Each curve is in dB below its own peak; click a name in the legend to hide or show it. Under each plot: the same curves over angle, each method's peak, its -3 dB width and the next peak, and the covariance's eigenvalues (the bars above the noise are the sources; Sources below sets how many MUSIC assumes). The array settings, Sources and Averaging apply to all four. Display only: logging, the map and everything else use MUSIC. The top bar's Mode switches it: choosing another mode turns it off.</span></span></label>
+          <label>Educational<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Bartlett, Capon, MEM and MUSIC from the same antenna data, side by side on each VFO's DoA plot. Under it: the methods over angle, the eigenvalues and each channel's phase. Bearings everywhere else use MUSIC.</span></span></label>
         </div>
         <div class="sb-note" id="edu-doa-status"></div>
         <div class="ctrl-row">
@@ -4334,7 +4338,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
            one stitched spectrum) / Independent (every tuner its own receiver) -->
       <div class="tb-group fld" id="tb-mode">
         <span class="tb-ic" aria-hidden="true" title="Operating mode"><svg class="ic" aria-hidden="true"><use href="#i-array"/></svg></span>
-        <select id="opmode" onchange="setOpMode(this.value)" aria-label="Operating mode" title="Operating mode - Coherent: the tuners work as one phase-calibrated array (DoA, beamforming). Wideband: the tuners sit side by side for one wide stitched spectrum (no DoA). Independent: every tuner is its own receiver with its own frequency and gain, one spectrum + waterfall each (no DoA). Educational: Coherent for teaching - Bartlett, Capon, MEM and MUSIC side by side on every VFO's DoA plot, and the page shows only what is about the array and direction finding (no decoders, scanners or map).">
+        <select id="opmode" onchange="setOpMode(this.value)" aria-label="Operating mode" title="Operating mode - Coherent: the tuners work as one phase-calibrated array (DoA, beamforming). Wideband: the tuners sit side by side for one wide stitched spectrum (no DoA). Independent: every tuner is its own receiver with its own frequency and gain, one spectrum + waterfall each (no DoA). Educational: Coherent for teaching, four DoA methods side by side; decoders and map hidden.">
           <option value="coherent">Coherent</option>
           <!-- EDUCATIONAL MODE: coherent + the receiver's EDU_DOA (opSelValue) -->
           <option value="educational">Educational</option>
@@ -5636,6 +5640,7 @@ let binDoaOn = false, binDoaFrame = null, binDoaState = null;
 // hidden by a click on the legend (per browser, localStorage kraken_edu_hide). Up here: the DoA
 // plots read them
 let eduOn = false, eduHidden = {};
+let eduPh = {};   // Educational: each VFO's channel phases over the last EDU_PH_SEC s ({id: [{t, ph, coh}]})
 // the polar plot's scale (per browser): 'lin' - each method from its own minimum (centre) to its peak
 // (rim), as Coherent mode draws MUSIC; 'db' - dB below each peak, down to the lowest level shown
 let eduScale = (() => { try { return localStorage.getItem('kraken_edu_scale') === 'db' ? 'db' : 'lin'; } catch (e) { return 'lin'; } })();
@@ -13844,6 +13849,7 @@ function connect() {
             if (bhHolds(decimatorId)) { const fo = $id(`fo-${decimatorId}`); if (fo) fo.textContent = freqOffsetKhz.toFixed(1); }   // (the VFO's offset is live)
             if(plot && !bhHolds(decimatorId)) {   // (not while it shows a past moment: bearing history)
               plot.updateData(spectrum,resolution,eduMap ? eduMap[decimatorId] || null : null);
+              if (eduMap && eduMap[decimatorId]) eduPhPush(decimatorId, eduMap[decimatorId]);
               eduDrawPanel(decimatorId);
               const peakEl=$id(`dpk-${decimatorId}`);
               const offsetEl=$id(`fo-${decimatorId}`);
@@ -17725,9 +17731,10 @@ stnRender();
 // VFO's MUSIC also computes Bartlett, Capon (MVDR) and MEM from the same covariance and sends them as
 // a trailer after the type 3 frame's last VFO block (an older page stops reading before it):
 // u32 0x31554445 "EDU1" | u32 count | per VFO: u32 id | u32 n | u8 M | u8 topology (0 UCA, 1 ULA,
-// 2 custom) | u8 half-plane (0 both, 1 forward, 2 backward) | u8 flags (1 3D: max over elevation) |
+// 2 custom) | u8 half-plane (0 both, 1 forward, 2 backward) | u8 flags (1 3D: max over elevation, 2 phases) |
 // i8 signal dimension | i8 auto estimate (-1 manual) | u16 0 | f32 offset deg | f32 eig[M] (largest
-// first) | f32 Bartlett[n] | f32 Capon[n] | f32 MEM[n] (linear, the array offset baked in like MUSIC's).
+// first) | f32 Bartlett[n] | f32 Capon[n] | f32 MEM[n] (linear, the array offset baked in like MUSIC's)
+// [| flag 2: f32 phase[M] | f32 coherence[M] | f32 expected[M] - CHANNEL PHASES below].
 // The DoA plot then draws the four - Linear (each from its own minimum to its peak, as Coherent draws
 // MUSIC; the default) or dB below each peak (eduScale, eduFloor) - with a line to each peak, and the
 // panel under it (eduPanelHtml) the same curves over angle, each method's peak / -3 dB width / next
@@ -17791,11 +17798,14 @@ function eduScan(v, buf, o, count) {
   for (let i = 0; i < k; i++) {
     if (o + 24 > L) break;
     const id = v.getUint32(o, true), n = v.getUint32(o + 4, true), M = v.getUint8(o + 8);
-    const e = {n, M, topo: v.getUint8(o + 9), half: v.getUint8(o + 10), is3d: (v.getUint8(o + 11) & 1) !== 0,
+    const fl = v.getUint8(o + 11);
+    const e = {n, M, topo: v.getUint8(o + 9), half: v.getUint8(o + 10), is3d: (fl & 1) !== 0,
                sdim: v.getInt8(o + 12), est: v.getInt8(o + 13), offset: v.getFloat32(o + 16, true)};
     o += 20;
     if (n < 3 || n > 3600 || o + 4 * (M + 3 * n) > L) break;
     e.eig = f32(M); e.bartlett = f32(n); e.capon = f32(n); e.mem = f32(n);
+    // flag 2: each channel's phase against CH0 (deg), its coherence (0..1), the phase expected for MUSIC's peak
+    if (fl & 2) { if (o + 12 * M > L) break; e.phase = f32(M); e.coh = f32(M); e.exp = f32(M); }
     out[id] = e;
   }
   eduLastAt = Date.now();
@@ -17917,13 +17927,16 @@ function eduPanelHtml(id) {
     `onclick="eduToggle('${a.k}')" title="Show or hide ${a.name} on every DoA plot"><svg width="18" height="8" aria-hidden="true">` +
     `<line x1="1" y1="4" x2="17" y2="4" stroke="${a.col}" stroke-width="2.2" stroke-dasharray="${a.dash.join(' ')}"/></svg>${a.name}</button>`).join('');
   const sc = [['lin', 'Linear'], ['db', 'dB']].map(([v, t]) => `<button type="button" class="edu-chip edu-sc" data-sc="${v}" aria-pressed="${eduScale === v}" ` +
-    `onclick="eduSetScale('${v}')" title="The polar plot's scale - Linear: each method from its own minimum (centre) to its peak (rim), as in Coherent mode. ` +
-    `dB: each method in dB below its own peak, the centre at the lowest level shown (sidelobes and dynamic range)">${t}</button>`).join('');
+    `onclick="eduSetScale('${v}')" title="${v === 'lin' ? 'Each method from its minimum to its peak' : 'Each method in dB below its peak'}">${t}</button>`).join('');
   return `<div class="edu-leg">${chips}<span class="edu-sep" aria-hidden="true"></span>${sc}</div>` +
     `<canvas class="edu-lin" id="edu-lin-${id}" title="Each method in dB below its own peak, over the bearing"></canvas>` +
     `<table class="edu-tab" id="edu-tab-${id}"></table>` +
     `<div class="edu-cap" id="edu-cap-${id}"></div>` +
-    `<canvas class="edu-eig" id="edu-eig-${id}" title="The covariance's eigenvalues, largest first, in dB below the largest: the ones standing above the flat noise floor are the sources"></canvas>`;
+    `<canvas class="edu-eig" id="edu-eig-${id}" title="The covariance's eigenvalues: those above the noise floor are the sources"></canvas>` +
+    `<div class="edu-cap" title="Arrow: the phase now; shorter = less coherent. Ring: the phase expected from MUSIC's bearing">Phase vs CH0 · ○ expected</div>` +
+    `<div class="edu-phr"><canvas class="edu-pz" id="edu-pz-${id}" title="Each channel's phase now"></canvas>` +
+    `<canvas class="edu-phh" id="edu-phh-${id}" title="Each channel's phase, last ${EDU_PH_SEC} s"></canvas></div>` +
+    `<div class="edu-chl" id="edu-chl-${id}"></div>`;
 }
 function eduSetScale(v) {
   eduScale = v === 'db' ? 'db' : 'lin';
@@ -17948,7 +17961,92 @@ function eduCanvas(cv) {
 }
 function eduFmt(p, az) { const a = p.displayAngle(az); return (a >= 359.95 ? 0 : a).toFixed(1) + '°'; }
 
-// the panel under VFO id's plot: the linear plot, the table, the eigenvalues
+// CHANNEL PHASES (flag 2 of the trailer): each channel against CH0. The colours are heimdall's Phase
+// History ones (hue = channel x 60: CH1 yellow, CH2 green, CH3 cyan, CH4 blue), data colours
+const EDU_PH_SEC = 30;
+function eduChCol(i) { return `hsl(${(i * 60 + (i >= 6 ? 30 : 0)) % 360},70%,50%)`; }
+function eduPhPush(id, e) {
+  if (!e.phase || e.phase.length !== e.M) return;
+  const now = Date.now(), h = eduPh[id] || (eduPh[id] = []);
+  if (h.length && h[h.length - 1].ph.length !== e.M) h.length = 0;   // (the element count changed)
+  h.push({t: now, ph: e.phase, coh: e.coh});
+  while (h.length && now - h[0].t > EDU_PH_SEC * 1000) h.shift();
+}
+// the phasor diagram (phase now: angle; coherence: length; the expected phase: a ring on the rim) and
+// the history (phase over the last EDU_PH_SEC s; the expected phase: a tick on the right edge)
+function eduDrawPhases(id, e) {
+  const has = e.phase && e.phase.length === e.M;
+  const pz = $id(`edu-pz-${id}`), Z = pz && eduCanvas(pz);
+  if (Z) {
+    const {ctx, w, h} = Z, cx = w / 2, cy = h / 2, R = Math.min(w / 2 - 22, h / 2 - 12);
+    ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#333b46'; ctx.lineWidth = 1;
+    for (const f of [1, 0.5]) { ctx.beginPath(); ctx.arc(cx, cy, R * f, 0, 2 * Math.PI); ctx.stroke(); }
+    ctx.beginPath(); ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy); ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R); ctx.stroke();
+    ctx.fillStyle = '#707883'; ctx.font = '9px Arial'; ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left'; ctx.fillText('0°', cx + R + 2, cy);
+    ctx.textAlign = 'right'; ctx.fillText('180°', cx - R - 1, cy);
+    ctx.textAlign = 'center'; ctx.fillText('90°', cx, cy - R - 6); ctx.fillText('-90°', cx, cy + R + 6);
+    if (has) {
+      const at = (deg, f) => { const a = deg * Math.PI / 180; return [cx + R * f * Math.cos(a), cy - R * f * Math.sin(a)]; };
+      for (let i = 0; i < e.M; i++) {
+        if (!isFinite(e.exp[i])) continue;
+        const [x, y] = at(e.exp[i], 1);
+        ctx.strokeStyle = eduChCol(i); ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(x, y, 4, 0, 2 * Math.PI); ctx.stroke();
+      }
+      for (let i = e.M - 1; i >= 0; i--) {
+        if (!isFinite(e.phase[i])) continue;
+        const f = isFinite(e.coh[i]) ? Math.max(0, Math.min(1, e.coh[i])) : 0;
+        const [x, y] = at(e.phase[i], f);
+        ctx.strokeStyle = ctx.fillStyle = eduChCol(i); ctx.lineWidth = i ? 2 : 1;
+        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
+        ctx.beginPath(); ctx.arc(x, y, i ? 2.5 : 1.5, 0, 2 * Math.PI); ctx.fill();
+      }
+    }
+  }
+  const hc = $id(`edu-phh-${id}`), H = hc && eduCanvas(hc);
+  if (H) {
+    const {ctx, w, h} = H, L = 30, Rm = 8, T = 6, B = 14, pw = w - L - Rm, ph = h - T - B;
+    ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#333b46'; ctx.lineWidth = 1; ctx.fillStyle = '#707883'; ctx.font = '9px Arial';
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    const yOf = (d) => T + ph * (180 - d) / 360;
+    for (const d of [180, 90, 0, -90, -180]) {
+      const y = yOf(d);
+      ctx.beginPath(); ctx.moveTo(L, y + 0.5); ctx.lineTo(L + pw, y + 0.5); ctx.stroke();
+      ctx.fillText(d + '°', L - 3, y);
+    }
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillText(-EDU_PH_SEC + ' s', L + 8, T + ph + 2); ctx.fillText('now', L + pw - 8, T + ph + 2);
+    const hist = eduPh[id] || [], now = Date.now();
+    for (let i = 1; i < e.M; i++) {
+      ctx.fillStyle = eduChCol(i);
+      for (const s of hist) {
+        if (s.ph.length !== e.M || !isFinite(s.ph[i])) continue;
+        const x = L + pw * (1 - (now - s.t) / (EDU_PH_SEC * 1000));
+        if (x < L) continue;
+        ctx.globalAlpha = 0.35 + 0.65 * (isFinite(s.coh[i]) ? Math.max(0, Math.min(1, s.coh[i])) : 0);
+        ctx.fillRect(x - 1, yOf(s.ph[i]) - 1, 2.5, 2.5);
+      }
+      ctx.globalAlpha = 1;
+      if (has && isFinite(e.exp[i])) {
+        const y = yOf(e.exp[i]);
+        ctx.strokeStyle = eduChCol(i); ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(L + pw + 1, y); ctx.lineTo(L + pw + Rm, y); ctx.stroke();
+      }
+    }
+  }
+  const leg = $id(`edu-chl-${id}`);
+  if (leg) {
+    let t = '';
+    for (let i = 1; i < e.M; i++) t += `<span style="color:${eduChCol(i)}">CH${i}</span>`;
+    if (!has) t = '<span>No phases from this receiver</span>';
+    if (leg.innerHTML !== t) leg.innerHTML = t;
+  }
+}
+
+// the panel under VFO id's plot: the linear plot, the table, the eigenvalues, the channel phases
 function eduDrawPanel(id) {
   const p = doaPlots[id];
   if (!eduOn || !p || !p.edu) return;
@@ -18036,6 +18134,7 @@ function eduDrawPanel(id) {
       ctx.fillText('λ' + (i + 1), L + i * bw + bw / 2, T + ph + 1);
     }
   }
+  eduDrawPhases(id, e);
 }
 
 // ============================================================================

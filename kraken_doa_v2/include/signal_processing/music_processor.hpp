@@ -155,6 +155,9 @@ public:
         ArrayTopology topology = ArrayTopology::UCA;
         ULAOutputMode half = ULAOutputMode::BOTH;   // the half-plane mask in force
         bool is3d = false;
+        // each channel against element 0 (edu_doa::channel_phases): measured phase (deg), coherence
+        // (0..1), the phase a plane wave from MUSIC's peak would give (deg); M values each, or empty
+        std::vector<float> phase_deg, coherence, expected_deg;
     };
     // false: mode off, no published frame with them yet, or MUSIC has none
     bool getEducational(EduSpectra* out) const;
