@@ -7251,8 +7251,12 @@ once, 3,000 a day, 7.4 M points: `seed_ids.py adsb`, the BHIST_TEST day).
 - Written once a minute is over (`LB_SETTLE_S` 10 s after its end) or at a stop / a playback's start / the history
   off (`flush_all_lobes`): the open minute's rows are rewritten every 5 s, their lobes would be ~6x the store's
   growth in writes. Until then an ID's moment takes them from memory. A kill loses at most the lobes not written
-  yet (the points stay): once a row holds lobes, every rewrite of it - or of the row it joins - holds them too
-  (the piece's lobes as they are then), so no write ever takes lobes off the disk.
+  yet (the points stay): no write takes lobes off the disk. A 5-s rewrite of a row that holds lobes (a stop's, an
+  early write's) changes its points alone and leaves its lobes as they are; a write that deletes such a row (it
+  joins the open chunk's) writes the piece's lobes as they are then - at most once a chunk (a minute of writing,
+  or 1 MB). The cost is bounded by that: one encode of a minute's lobes per chunk the minute's rows cross, plus
+  the minute's own - at 2,500 talkers the minute after a restart costs 14.3 ms a tick (no restart: 14.4), its peak
+  161 MB (3b75d4c8's writer: 159).
 - Bounds: lobes held in memory <= `ID_LB_MAX_BYTES` 96 MiB (100 aircraft: ~2.5 MB), beyond a result keeps its point
   and its lobe is counted lost; the queue <= `IQUEUE_MAX_BYTES` 32 MiB besides its 50,000 results (a result now
   carries 1.4 kB), drops counted in `ids.dropped`. A row of a chunk the rotation may be taking, whose lobes were not
@@ -7416,8 +7420,9 @@ on 3b75d4c8:
   rebuild's next step). A copy job or a span delete that threw never answered (a download, a recording's delete
   waited until a restart); a span delete's step that threw was taken for "not now" and tried every second for
   ever. Now `run_job` rolls back what the job left open on the worker's connection before any other job; a copy
-  answers 500 (its bytes given back), a span delete "stopped part way" (the caller keeps it pending), a step fails
-  the delete, `BRG_ARCH_DELETE` answers failed - each "an internal error (...) - try again". Tested with throws
+  answers 500 (its bytes given back), a span delete or its step is answered as its own failures are (round 3:
+  nothing removed - refused, the mark taken back; else stopped part way, the recording partly deleted),
+  `BRG_ARCH_DELETE` answers failed - each "an internal error (...) - try again". Tested with throws
   at test hooks (`arch::crash_point`: `bhist:flush` before the flush's COMMIT, `copy:job`, `span:job`,
   `span:step`) and a job that throws inside its own `BEGIN`: 9 of 9 checks (3b75d4c8: 5 fail; its hook-free check
   - the half write committed - fails there).
@@ -7433,6 +7438,29 @@ on 3b75d4c8:
   of archive at 100 talkers would be ~15,000 segments, a ~0.55 MB record written 40 times a day (~22 MB a day;
   with 2 MB: ~57,000 segments, ~2.1 MB, ~330 MB a day). Taken: 8 MB. The kill matrix (`kmk` / `krot` / `kver`,
   6 and 18 minutes of 400 talkers): 18 + 24 crash points, every one the same store as without the crash.
+
+**Review fixes (round 3, 2026-12-20).** A third review of 3b75d4c8..257b430f found no data loss and four small
+things; tests in `w11/t/t_fix3.cpp` (the reviewer's `r11c/t/t_r11c.cpp`: `cost`, `g2dir`, `g2lb`, with checks; round
+2's `g2` extended; outputs `w11/out/fix3/`), each failing on 257b430f:
+- The G1 rewrite's cost (H1). Every 5-s write of a row holding lobes encoded all of them again (three copies alive
+  at once: the rows' decoded, the merged piece's, the encode's), and left them due - written again 5 s later. Now
+  the open chunk's row keeps its stored lobes (its points rewritten alone, no encode); only a write that deletes a
+  lobe row encodes, after the rows' copies are freed, and then they are not due again until a new result comes.
+  `cost` (the tick of the minute after the trigger, the peak), 257b430f -> now: 500 talkers restart 7.71 -> 2.36
+  ms, the clock set back 10.02 -> 3.81 ms (none 3.51); 2,500 talkers none 210 -> 161 MB, restart 33.0 ms / 209 MB
+  -> 14.3 ms / 161 MB, clock set back 38.2 ms / 210 MB -> 14.9 ms / 162 MB (3b75d4c8, none: 17.5 ms, 159 MB).
+  At 2,500 talkers (past the points' bound) the shed's early write and the next write fall in one tick: 370 ms
+  (3b75d4c8: 198 + 223 ms in two).
+- A rolled-back flush's memory (H2). A throw before the COMMIT left the directory's counts of the failed write
+  (counted again: 2,040 points for 2,000), `lb_all_` set for good (every 5-s write wrote every lobe), and the failed
+  write's seconds in the chunk's count. Now the flags are set for one call (a scope guard), the directory's counts
+  start at 0 each write and a chunk's seconds are noted once the write is committed (`g2dir` / `g2lb`: 6 of 6 fail
+  -> 0).
+- The failure answers (H3). A span delete that threw was "stopped part way" (the recording marked partly
+  deleted) even when nothing was removed; now refused then, its mark taken back. An archive delete that threw
+  after removing a part answered "an internal error" alone and published nothing; now the day's answer says "(k
+  of N parts deleted)" and the removed parts are published, a file deleted before the throw answers "deleted"
+  (`g2`: 16 checks; 257b430f: 3 fail - two of them because 257b430f has no hook there to throw at).
 
 ## An ID's heat map (2026-12-20)
 
