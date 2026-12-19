@@ -335,8 +335,9 @@ with every provider (Custom too); Street stays the default.
   map; Vector dark → the saved map in its dark colours. The way back is
   quiet both ways (`mapAuto.vprep`; `offline-maps.md` section 6) while the
   saved map still holds part of the view; when it holds none (Home, a
-  search result, a long drag) the online map is shown at once, as it
-  loads.
+  search result, a long drag - also one in many steps) the online map is
+  shown at once, as it loads, and the badge says "Online map" from that
+  frame (fix round 10: it waited for the online tiles to settle).
 - **Two maps**: the online vector map has its own MapLibre map
   (`#map-vto`, the `vto` object) beside the saved one (`#map-vec`): each
   keeps its own style and tile cache, so neither waits for the other's
@@ -349,14 +350,16 @@ with every provider (Custom too); Street stays the default.
   made again when needed).
 - **Save this view**: not offered with a Vector layer - "The Vector
   server doesn't allow saving - use Download a map." in the panel.
-- **Crash guard** (`vtoStrike` / `vtoTrip`, `kraken_vto_strikes`, the
+- **Crash guard** (`vtoStrike` / `vtoTrip`, `kraken_vto_strikes.<page id>`, the
   saved map's rule: two loads that ended while it was drawing, tripped =
   "failed to draw" and Street). A tripped layer stays out across page
   loads (`kraken_vto_out`) until its row is picked - then one try; it is
   in again when that try survives (`vtoSurvived`). Only strikes of pages
   that have ended count (fix round 9, R9-14: each page's Web Lock, a
   heartbeat without one - `offline-maps.md` section 11, *The crash
-  guard*): tabs waiting for a slow or silent server never trip it.
+  guard*): tabs waiting for a slow or silent server never trip it. Each
+  page's strike under a key of its own (fix round 10: tabs ending in the
+  same instant lost each other's removals from one shared record).
 - Tests (scratch `PV/r8/t/r9.py`, a local VersaTiles stand-in on real
   HTTP that logs each request's headers - the rig sends
   `tiles.versatiles.org` there - and serves the real style, fonts and

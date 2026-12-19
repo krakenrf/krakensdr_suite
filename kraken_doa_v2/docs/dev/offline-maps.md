@@ -457,10 +457,15 @@ to the top bar's Connected badge would read as "the receiver is offline".
   would be wrong.
 - Damping: a frame with any tile still to come changes nothing; a state is
   kept only for the layer (provider and layer key) it was found on -
-  another layer shows no badge until its tiles settle. The layer CHOSEN:
-  a saved map drawn by itself in its place shows "Offline map" at once,
-  and on the way back "Offline map" stays until the online tiles have
-  settled - one change, never a blank badge in between. No timer, no
+  another layer shows no badge until its tiles settle. But the badge
+  names the map ON SCREEN: a saved map drawn by itself in place of the
+  chosen layer shows "Offline map" at once; when it gives way the badge
+  says "Online map" at once, as the online map loads (fix round 10: it
+  stayed "Offline map" until the online tiles had settled - 4.3 s after a
+  drag out of the area); while a saved map is made ready under the online
+  one (`mapAuto.prep`, rule (b) or (c)'s quiet switch) the badge does not
+  change - "Online map", then "Offline map" (it showed "No internet" for
+  2 - 5 frames there). No timer, no
   request of its own; called from `mapRenderStatus` (every frame); the DOM
   is written only when the label, the icon or the tip changes.
 - No badge while the receiver's list is awaited (`mapListWait`, H2's wait,
@@ -628,10 +633,13 @@ map instead, decided at every frame from the view as it is:
     one tests the network; a cached error answer counts as answered.
   - The probe (`mapAutoProbe`): ONE tile of the chosen layer through the
     tile loader's own image path (`mapTile` / `mapTileLoad`: an image with
-    a size; an HTTP error, HTML or a cut connection is a failure) - a tile
-    of the view that FAILED if one is known, else the one at the view's
-    centre - 15 s after the latch, doubling to 5 min. On a failure the
-    latch stays: nothing else is drawn in between.
+    a size; an HTTP error, HTML or a cut connection is a failure) - 15 s
+    after the latch, doubling to 5 min. It goes round the view's tiles: a
+    FAILED one not asked yet in this round first (nearest the centre),
+    then any not asked yet, never the same tile twice in a row while the
+    view has others (fix round 10: it asked a tile the source does not
+    have - a view at the edge of its coverage - for ever). On a failure
+    the latch stays: nothing else is drawn in between.
   - The way back is quiet (`mapAutoVerify`, the mirror of (b)'s switch): a
     tile of the source loading (the probe's, or one of its own) - the
     saved map and the badge stay while the view's source tiles are asked
@@ -658,13 +666,18 @@ map instead, decided at every frame from the view as it is:
   view, else the grid. No WebGL (`'fail'`) stays out for good (the row says
   so).
 - **Page load** (`mapAutoMark`, localStorage `kraken_map_auto` =
-  `<set id>|cover` or `|down`): kept while a saved map is drawn by
+  `<set id>|cover` or `<set id>|down|<source>` - the source a 12-digit
+  digest of `mapSrcKey`, no provider key in it): kept while a saved map is drawn by
   itself, removed when the receiver's list says the view is drawn online.
   At load with the mark and an online layer chosen, the page draws its
   grid (`MAP_WAIT_L`) until the list arrives (`mapListWait`, at most
   `OFF_LIST_WAIT`), then by the rules: no request to another host before
   the saved map is drawn. A `|down` mark latches "does not answer" at
-  load and probes at once. A vector set's cells still on their way: the
+  load and probes at once - only when the chosen source is the one it
+  names (fix round 10: another tab's outage of Street latched a Vector
+  layer that was never asked, and Street was asked in its place); for
+  another source, or a mark without one (pages before), the load goes as
+  with a `|cover` mark. A vector set's cells still on their way: the
   grid up to 3 s more instead of the source (with the mark, or while no
   online tile has loaded yet). Without the mark: as before (the list's
   0.4 - 0.7 s of source requests).
@@ -2419,14 +2432,23 @@ kiosk or tablet that loses power). It also held only 30 s after a crash
 (G2: four crashes in a row before it tripped), refused a pick (G4), guarded
 one of two pages loading at once (G5) and only postponed the review's case
 (d). Now the guard counts starts of the map that did not survive:
-- One record, `kraken_vec_strikes` = `{sid, n, t, prev, s}`; the old
-  `kraken_vec_guard*` keys are removed at the page's first map frame
-  (`vecGuardSweep`). `s` (fix round 9, R9-14): each strike's page -
-  `{k: the page's id (GUARD_DOC, one per page load), b: its heartbeat}`;
-  `n` stays the count of all strikes (`n` = strikes of no known page +
-  `s.length`), so a page of before (ca5ce3ff, b30f37d7) open in another
-  tab reads the record as before, and its record (no `s`) counts as
-  strikes of pages that ended.
+- One key per strike (fix round 10): `kraken_vec_strikes.<page id>` =
+  `{sid, t, prev, b}` - the page's id `GUARD_DOC` (one per page load), `b`
+  its heartbeat - written and removed only by that page. Round 9's single
+  shared record lost strikes' removals when several tabs ended in the same
+  instant (a window closed, the browser quit): each page read the record,
+  took its own strike out and wrote it back, and the writes overwrote each
+  other - the next tab found 2 - 3 strikes of pages that had ended in
+  order and tripped (the coordinator's `k_v9tabs4.py atonce`, 3 of 3). With
+  a key per page there is nothing to merge. The trip lists the keys
+  (`guardList`); a key unreadable or older than `VEC_GUARD_KEEP` is removed
+  there. The old shared record `kraken_vec_strikes` = `{sid, n, t, prev,
+  s}` (pages of fix round 9, `s`: `{k: page id, b}`; pages before it, `n`
+  only) is still read - its strikes count as before (`n - s.length` as
+  strikes of pages that ended) - and never written; a page before round 10
+  in another tab ignores the per-page keys (it misses the new pages'
+  strikes - it trips less, never falsely). The old `kraken_vec_guard*`
+  keys are removed at the page's first map frame (`vecGuardSweep`).
 - Whose strike counts (R9-14): a strike held by a page that is still
   alive is no crashed load - another tab waiting for its tiles (a slow
   receiver, a server that does not answer) must never trip. Each page
@@ -2441,21 +2463,19 @@ one of two pages loading at once (G5) and only postponed the review's case
   old = ended (a recent one: decided when it is 3 s old). There, a hidden
   tab's timers may be slowed to one a minute, so its strike can count as
   ended. A page's own end (pagehide, the map removed in order, a new
-  start) removes only its own strike; survival removes the record.
+  start) removes its own key; survival removes every strike of its set
+  (the other pages' keys and the shared record too - the set drew here).
 - A strike (`vecStrike`): when the page makes the MapLibre map for a set -
   at load for the stored layer, after a pick, or another vector set in the
-  same map - it writes `n + 1`, `t` now, the set, and `prev` = the layer
-  shown before (the record's own while its `n > 0`). A record for another
-  set, unreadable, or with `t` older than `VEC_GUARD_KEEP` = 7 days counts
-  as `n` 0; `n` below 1 or not a number counts as 0; a `t` in the future
-  (a clock set back) is taken as now, so the record counts.
+  same map - it writes its key: the set, `t` now, and `prev` = the layer
+  shown before. A `t` in the future (a clock set back) is taken as now.
 - Survived (`vecGuardPoll`, every `VEC_GUARD_POLL` = 0.5 s while the page
   holds a strike): once the map has drawn its view - MapLibre has rendered
   since the strike, the style is loaded, the map is shown, the page is
   visible and nothing is loading (`vecLoading`: a tile of `vecTileLoad` in
   flight, or MapLibre's `loaded()` / `areTilesLoaded()` false; a refused,
   missing or errored tile is not loading) - `VEC_GUARD_OK` = 10 s later
-  the record is removed (`vecRelease`). At once when the map is removed in
+  the set's strikes are removed (`vecRelease`). At once when the map is removed in
   order (`vecDestroy`: another layer picked and the map parked, a lost
   context, a failure), on `pagehide`, and when the page is hidden (or
   frozen) with its view drawn (`vecHiddenDrawn` on `visibilitychange` to
@@ -2475,10 +2495,11 @@ one of two pages loading at once (G5) and only postponed the review's case
   Lifecycle spec lets a browser freeze a page it has not hidden.)
 - The trip (`vecTrip`): ONLY at page load, before the map for the STORED
   vector layer is made (`vec.chk`; a layer picked first sets it, so a pick
-  is never judged): the record names that set, `n >= VEC_GUARD_STRIKES` =
-  2, `t` within 7 days -> the page shows and stores `prev` (the provider's
-  first layer if `prev` is missing, gone or a vector set), removes the
-  record and shows the notice "The saved map failed to draw <n> times -
+  is never judged; `guardTrip`): `VEC_GUARD_STRIKES` = 2 strikes of that
+  set by pages that have ended, within 7 days -> the page shows and stores
+  `prev` (the earliest of those strikes'; the provider's first layer if
+  it is missing, gone or a vector set), removes the strikes counted and
+  shows the notice "The saved map failed to draw <n> times -
   pick it again in Layers to retry." for a minute or until a layer is
   picked. A pick counts a strike
   like any start and is never refused.
@@ -2970,6 +2991,48 @@ failing on a mutant):
   t12_badge, t12_src, s1, s3 pass; t10_guard 47 / 1 - its "a third page
   made while two still load trips" is the cost R9-14 removes; s4 96 / 1
   (the estimate case, flaky on b30f37d7 too).
+- Fix round 10 (2026-12-19; each point reproduced by the coordinator on
+  ab7345a7, again here on 69ef5bb9 - scratch `PV/r9v/t/r9.py`, cases
+  `atonce mark probe steps badge mixed`):
+  - R10-1 the guard's strikes under a key per page (above). 2, 4 and 8
+    tabs whose starts wait (the saved map's: Street + Use saved maps, the
+    receiver's tiles held 25 s; the online map's: its tiles never
+    answered), all closed in the same instant (`Page.close` from threads
+    behind one barrier), 5 times each, both guards: the next tab never
+    trips and finds no strike of theirs. 69ef5bb9 (2 times each): 4 and 8
+    tabs trip every time; 2 tabs leave a strike of a page that ended in
+    order (`n=2`, one other), waiting to count with the next. Pages of
+    69ef5bb9 and of this page open together, waiting, two reloaded: no
+    trip; a crash of each (both orders): the next tab trips. Round 9's
+    tab cases (healthy tab + two crashes, crash - close - crash, reload
+    storms, with and without Web Locks) pass as before.
+  - R10-2 the `|down` mark names its source: Street cut in one tab, then
+    a Vector tab - not latched at load, no "no answer", 0 Street tiles
+    when it leaves the area (69ef5bb9: latched, "no answer", 24 Street
+    tiles); the same source still cut at the next load: latched at once.
+  - R10-3 the source back but for the first tile the probe asks (404):
+    the online map 43 s later (69ef5bb9: that tile asked at 12, 42 and
+    102 s, nothing else, still latched after 200 s).
+  - R10-4 a drag out of the area in 12 steps, tiles after 2.5 s: from the
+    first frame where the saved map holds none of the view (583 ms), the
+    online map drawn and the badge "Online map" (69ef5bb9: the map was
+    already the online one from that frame - 633 ms - but the badge said
+    "Offline map" for 45 more frames, 3.8 s).
+  - R10-5 rule (c)'s quiet switch, Vector and Street: the badge Online
+    map -> Offline map (69ef5bb9: "No internet" for 2 and 5 frames
+    between).
+  - `quiet.t12_35s` limit 70 s ("up to a minute after an answered
+    check"): passes. All 94 cases pass; mutants (each fails its case):
+    the own strike not removed at the page's end, any `|down` mark
+    latching, the probe on the first failed tile, the badge damped on the
+    way back, the badge changing while a saved map is made ready; round
+    9's guard mutants (all strikes counted, no Web Lock, no stored trip)
+    still fail theirs. Regression (load 10 - 34 from
+    another job's build): Order 9's stages, round 8's 19, t13_auto 37,
+    t10_guard 48 (its "third page" case now expects no trip), t11_wait,
+    t12_badge, t12_src, s1, s3, s4 97 pass; the stages that read the
+    shared record or the mark's old form (the Order 9 guard stage, t13_auto,
+    t10_guard, r24 cachehalf) read the per-page keys and `|down|<source>`.
 
 ## 12. Vector maps: page notes - downloading
 

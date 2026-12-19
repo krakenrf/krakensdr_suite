@@ -5986,7 +5986,7 @@ let mapLayOn = false, mapLayRO = null;
 const vec = {lib: '', why: '', map: null, el: null, ready: false, lost: 0, lostAt: [], sid: '', gen: '', theme: '', w: 0, h: 0, dpr: 0, max: -1,
              shown: false, cam: '', prev: null, parkT: 0, missing: new Set(), retry: new Map(), retryT: 0, refreshT: 0, refreshAt: 0, done: -1,
              okAt: 0, errAt: 0, errWhy: '', errs: 0, lastErr: '', cells: new Map(), tiles: 0, big: 0, frames: 0, frameMs: 0, made: 0, inflight: 0,
-             strike: false, okT: 0, pollT: 0, rend: 0, chk: false, guardOn: false, swept: false, crash: null,
+             strike: false, strikeSid: '', okT: 0, pollT: 0, rend: 0, chk: false, guardOn: false, swept: false, crash: null,
              rtl: '', rtlB: null, libN: 0, libAt: 0, libT: 0};
 const VEC_NONE = 'not in the saved map';   // a tile none of the set's areas holds (vecTileLoad's refusal)
 // 🌐 the ONLINE vector map (Layers -> Base map -> Vector / Vector dark; see 🌐 ONLINE VECTOR MAP,
@@ -6016,7 +6016,7 @@ const VTO_SAVE_NO = 'The Vector server doesn\'t allow saving - use Download a ma
 const vto = {map: null, el: null, ready: false, theme: '', gen: 0, tab: null, w: 0, h: 0, dpr: 0, shown: false, cam: '', parkT: 0,
              made: 0, rend: 0, lost: 0, lostAt: [], errs: 0, lastErr: '', st: {light: null, dark: null}, L: {}, srv: null,
              ts: new Map(), q: [], act: 0, inflight: 0, parked: 0, hold: 0, holdN: 0, holdT: 0, n: 0, held: 0, bytes: 0, judged: -1,
-             retry: new Map(), retryT: 0, strike: false, okT: 0, pollT: 0, chk: false, big: 0, rec: null, applyAt: 0, preErr: '', refT: 0,
+             retry: new Map(), retryT: 0, strike: false, strikeSid: '', okT: 0, pollT: 0, chk: false, big: 0, rec: null, applyAt: 0, preErr: '', refT: 0,
              guardOn: false, okAt: 0, errAt: 0, toAt: 0, nf: 0, gate: false, holdRead: false, fix: new Map(), fixT: 0, fixDoneT: {}, ph: new Set(),
              lyr: [], out: null, tryTh: '', leaveOn: false, leaving: false};   // (okAt / errAt: the server's last answer / failure - its own, not the raster tiles'; fix: font / sprite files asked again)
 // 🚗 drive mode (see 🚗 DRIVE MODE): on; what entering changed in memory and leaving puts back -
@@ -6077,7 +6077,8 @@ const OFF_LIST_WAIT = 5000;
 let offWaitT = 0;
 // the base map's source badge (mapSrcBadge): the view's tiles of the last frame by where they came from
 // (r: this receiver, s: the source, w: still to come, e: the source failed, n: all); mapSrcSt: the state
-// shown [key of the layer, label key, title] - changed only by a frame whose tiles are all settled
+// shown [key of the layer, label key, title, 1 when a saved map was drawn by itself] - changed by a frame
+// whose tiles are all settled, or when the map drawn changes (mapSrcBadge)
 const mapSrcC = {r: 0, s: 0, w: 0, e: 0, n: 0, k: '', at: 0};   // (k: the source counted - mapSrcKey - when an online layer was drawn; at: the frame's time)
 let mapSrcSt = null;
 // 🗺 saved maps used by themselves (mapAutoDecide, docs/dev/offline-maps.md section 6): mapAuto - the saved
@@ -6091,10 +6092,13 @@ const MAP_AUTO_KEY = 'kraken_map_auto', VEC_NOAUTO = 'kraken_vec_noauto', VEC_FU
 const MAP_WAIT_L = Object.freeze({name: '', max: 22, wait: true, attr: ''});
 const mapAuto = {S: null, L: null, why: '', key: '', cells: false, t0: 0, out: 0, outT: 0, sid: '', gen: '', prep: null, prepNo: null, onl: false, vprep: null,
                  fk: '', drew: false};   // (vprep: 🌐 the online vector map made ready under the map drawn in its place; fk: 🌐 the provider's layer drawn in place of a Vector layer whose server does not answer; drew: the last frame drew an online map with something in it)
+const mapSrcTagC = {k: null, t: ''};   // (mapSrcTag's last: the source key and its tag)
 const MAP_AUTO_LEAVE = 400;   // ms a view must be not wholly held before rule (b)'s map gives way (mapAutoDecide)
 let mapAutoMark = (() => { try { return String(localStorage.getItem(MAP_AUTO_KEY) || ''); } catch (e) { return ''; } })();
-const mapAutoDn = {on: mapAutoMark.endsWith('|down'), t: 0, fails: 0, at: mapAutoMark.endsWith('|down') ? 1 : 0, busy: false, tm: 0, n: 0,   // (drawn so at the last load: probed at once)
-                   key: null, gen: 0, chk: 0, cbusy: false, nc: 0, wt: 0, vt: 0, v: null, quiet: new Map()};   // (quiet: a tile address -> no check for it before then)   // (key null: the first frame's source is the latch's)
+// (a 'down' mark names its source: '<set id>|down|<mapSrcTag>' - the latch at the first frame only for THAT
+// source, probed at once; mk: the tag, until that frame)
+const mapAutoDn = {on: false, t: 0, fails: 0, at: 0, busy: false, tm: 0, n: 0, mk: (/\|down\|([0-9a-f]{12})$/.exec(mapAutoMark) || ['', ''])[1],
+                   key: null, gen: 0, chk: 0, cbusy: false, nc: 0, wt: 0, vt: 0, v: null, quiet: new Map(), pl: '', pr: new Set()};   // (quiet: a tile address -> no check for it before then)   // (key null: the first frame's source is the latch's)
 const vecNoAuto = (() => { try { const o = JSON.parse(localStorage.getItem(VEC_NOAUTO) || '{}'); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; } })();
 const offColR = {r: 0, b: 0};   // the top-left column's right / bottom edge over the map (offColMeasure): offDraw keeps names clear of it
 // 🗺 Download a map (vector maps, OFFLINE MAPS): the place or view picked (its outline: offDraw), and
@@ -27157,14 +27161,20 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const who = L.ovt ? vtoName() : mapProv().name;
     return [who, who + (L.name && L.name !== who ? ' · ' + L.name : '')];
   }
+  // (🌐 a Vector layer chosen and another online layer drawn: its server does not answer, or it can't be used)
+  function mapSrcVtoPre(L) {
+    return vtoKey(mapState.layer) && !L.ovt ? (mapAuto.fk ? vtoName() + ' doesn\'t answer; ' : vtoLayer(VTO_KEYS[mapState.layer]).name + ' can\'t be used; ') : '';
+  }
   const MAP_SRC_LAB = {off: ['Offline map', 'map'], on: ['Online map', 'globe'], mix: ['Online + saved', 'globe'], down: ['No internet', 'no']};
   function mapSrcBadge() {
     const b = $id('map-src');
     if (!b) return;
-    // (🗺 the map drawn; kept per CHOSEN layer: from a saved map drawn by itself back to the online one,
-    // "Offline map" stays until the online tiles have settled - one change, no blank in between)
-    const L = mapDrawnL(), lk = mapProvId() + '|' + mapLayerKey(), c = mapSrcC;
-    let st = mapSrcSt && mapSrcSt[0] === lk ? mapSrcSt : null;
+    // (🗺 the map drawn; kept per CHOSEN layer while the tiles of the map drawn are still to come - but it
+    // names what is on screen: a saved map drawn by itself gives way to the online one -> "Online map" at
+    // once, as it loads; a saved map made ready under the online one (mapAuto.prep) -> no change until it
+    // is drawn - "Online map", then "Offline map")
+    const L = mapDrawnL(), lk = mapProvId() + '|' + mapLayerKey(), c = mapSrcC, st0 = mapSrcSt && mapSrcSt[0] === lk ? mapSrcSt : null;
+    let st = st0;
     // (the receiver's list awaited - whatever the layer: until it is here the page can't tell which tiles
     // the receiver holds; mapListWait redraws at the wait's end, for an older receiver)
     if (L.wait || mapListWait()) st = null;
@@ -27173,14 +27183,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // (drawn by itself in place of the chosen online layer: why)
       const Lc = mapLayer(), [who, src] = mapSrcName(Lc);
       const why = mapAuto.L !== L ? '' : mapAuto.why === 'down' ? '; ' + who + ' doesn\'t answer' : ', in place of ' + src;
-      st = [lk, 'off', '"' + (L.name || L.saved) + '" - saved in this receiver' + why + (d ? ' · data ' + d : '')];
+      st = [lk, 'off', '"' + (L.name || L.saved) + '" - saved in this receiver' + why + (d ? ' · data ' + d : ''), 1];
+    } else if (mapAuto.prep && st0) {
+      // (the saved map being made ready: what is on screen stays named)
+    } else if (st0 && st0[3] && (c.w || !c.n)) {
+      st = [lk, 'on', mapSrcVtoPre(L) + mapSrcName(L)[1] + ', from the internet'];
     } else if (!c.w && c.n) {
       const [who, src] = mapSrcName(L), part = c.r + ' of ' + c.n + ' tiles from this receiver';
       st = c.r === c.n ? [lk, 'off', src + ' - saved in this receiver'] :
            c.e && (mapAutoDn.on || !c.s && mapSrcDown()) ? [lk, 'down', who + ' doesn\'t answer; ' + (c.r ? part : mapNoAutoHolds() || 'nothing saved here')] :
            !c.r ? [lk, 'on', src + ', from the internet'] : [lk, 'mix', part];
-      // (🌐 a Vector layer chosen and another drawn: its server does not answer, or it can't be used)
-      if (vtoKey(mapState.layer) && !L.ovt) st[2] = (mapAuto.fk ? vtoName() + ' doesn\'t answer; ' : vtoLayer(VTO_KEYS[mapState.layer]).name + ' can\'t be used; ') + st[2];
+      st[2] = mapSrcVtoPre(L) + st[2];
     }
     mapSrcSt = st;
     const v = st ? MAP_SRC_LAB[st[1]] : null, hid = !v;
@@ -27334,7 +27347,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (offState) mapAutoKeep('');
     setTimeout(() => { mapLaySync(); if (offReady && mapState.off) offRender(); }, 0);
   }
+  // the source a 'down' mark names: a digest of mapSrcKey (no key of the provider kept in the mark)
+  function mapSrcTag(k) {
+    const c = mapSrcTagC;
+    if (c.k !== k) { c.k = k; c.t = offSha256(k).slice(0, 12); }
+    return c.t;
+  }
   function mapAutoKeep(k) {
+    if (k.endsWith('|down')) k += '|' + mapSrcTag(mapSrcKey());
     if (mapAutoMark === k) return;
     mapAutoMark = k;
     try { if (k) localStorage.setItem(MAP_AUTO_KEY, k); else localStorage.removeItem(MAP_AUTO_KEY); } catch (e) {}
@@ -27465,7 +27485,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const d = mapAutoDn;
     clearTimeout(d.tm); clearTimeout(d.wt); clearTimeout(d.vt);
     d.tm = d.wt = d.vt = 0; d.on = false; d.fails = 0; d.at = 0; d.chk = 0; d.busy = false; d.cbusy = false; d.v = null; d.gen++;   // (gen: a late answer for the source of before is ignored)
-    d.quiet.clear();
+    d.quiet.clear(); d.pl = ''; d.pr.clear();
     mapTileErrAt = 0; vto.errAt = 0;
     for (const [u, t] of mapTiles) if (t.st === 'err' && !u.startsWith('maptiles/')) t.retry = 0;   // (a fresh start: failed tiles asked at once)
     vtoRetryNow();   // (🌐 the online vector map's too)
@@ -27474,6 +27494,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const d = mapAutoDn;
     clearTimeout(d.tm); clearTimeout(d.vt);
     d.tm = d.vt = 0; d.on = false; d.fails = 0; d.at = 0; d.chk = 0; d.busy = false; d.cbusy = false; d.v = null; d.gen++;
+    d.pl = ''; d.pr.clear();
     mapTileErrAt = 0; vto.errAt = 0;
     vtoRetryNow();   // (🌐 the online vector map's failed tiles asked again at once)
   }
@@ -27484,7 +27505,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function mapAutoDown() {
     const d = mapAutoDn, k = mapSrcKey();
-    if (d.key !== k) { if (d.key !== null) mapAutoDnDrop(); d.key = k; }
+    if (d.key !== k) {
+      if (d.key !== null) mapAutoDnDrop();
+      else if (d.mk && d.mk === mapSrcTag(k)) { d.on = true; d.t = 0; d.at = 1; }   // (the last view drawn so for this source)
+      d.mk = '';
+      d.key = k;
+    }
     if (d.on) {
       if (d.v) mapAutoVerify();
       else if (mapSrcOkAt() > d.t && !d.cbusy) mapAutoVerify(true);   // (the probe's tile or one of the source's own loaded)
@@ -27564,9 +27590,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (d.busy || d.v || d.cbusy) return;
     if (!d.at) d.at = now + Math.min(300000, 15000 * Math.pow(2, d.fails));
     if (now < d.at) { if (!d.tm) d.tm = setTimeout(() => { d.tm = 0; mapDraw(); }, d.at - now + 20); return; }
+    // (round the view's tiles: a failed one not asked yet in this round first, then any not asked yet -
+    // never the same tile twice in a row while the view has others: a tile the source does not have
+    // would hold the latch for ever)
     const us = mapViewUrls();
-    const url = us.find(u => { const t = mapSrcTile(u); return t && t.st === 'err'; }) || us[0];
+    if (us.length && us.every(u => d.pr.has(u))) d.pr.clear();
+    const nw = u => !d.pr.has(u) && (u !== d.pl || us.length < 2);
+    const url = us.find(u => { const t = mapSrcTile(u); return nw(u) && t && t.st === 'err'; }) || us.find(nw) || us[0];
     if (!url) { d.at = now + 15000; return; }
+    d.pl = url; if (d.pr.size < 2000) d.pr.add(url);
     d.busy = true; d.n++;
     const g = d.gen;
     const t = mapSrcAsk(url, true);
@@ -27965,9 +27997,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // localStorage missing, throwing or full: no guard, the map works (every access caught).
   const VEC_STRIKES = 'kraken_vec_strikes', VEC_GUARD_STRIKES = 2, VEC_GUARD_OK = 10000,
         VEC_GUARD_POLL = 500, VEC_GUARD_KEEP = 7 * 86400000;
-  // the record as it counts: {sid, n, t, prev, s, u}, or null when localStorage can't be read. s: the strikes
-  // of the pages that made them ({k: the page's id, b: its last heartbeat}); u: strikes of no known page (a
-  // record of a page before fix round 9, which writes n only) - n = u + s.length, so such a page reads it too
+  // Each page's strike is kept under a key of its own, <key>.<page id> = {sid, t, prev, b} (b: its last
+  // heartbeat), written and removed only by that page (fix round 10: pages ending in the same instant
+  // each edited ONE shared record and lost each other's removals). The shared record <key> = {sid, n, t,
+  // prev, s} is what pages before fix round 10 write: read (its strikes count as before), never written.
+  // A survival removes the strikes of its set, the shared record's too (the set drew here).
+  // the shared record of the pages before, as it counts: {sid, n, t, prev, s, u}, or null when localStorage
+  // can't be read. s: strikes of known pages ({k: the page's id, b: its last heartbeat}); u: strikes of no
+  // known page (a page before fix round 9 writes n only)
   function vecStrikeRec(key) {
     let raw;
     try { raw = localStorage.getItem(key || VEC_STRIKES); } catch (e) { return null; }
@@ -27982,42 +28019,56 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       .slice(-16).map(e => ({k: e.k, b: Math.min(e.b, now)})).slice(0, n);
     return {sid: g.sid, n, t, prev: typeof g.prev === 'string' ? g.prev : null, s, u: n - s.length};
   }
-  function guardSave(key, r) {
-    const n = r.u + r.s.length;
+  // the strikes of the other pages under their own keys: [{k: page id, key, sid, t, prev, b}] (one older
+  // than VEC_GUARD_KEEP or unreadable: removed)
+  function guardList(key) {
+    const out = [], gone = [], pre = key + '.', now = Date.now();
     try {
-      if (n <= 0) localStorage.removeItem(key);
-      else localStorage.setItem(key, JSON.stringify(Object.assign({sid: r.sid, n, t: r.t, s: r.s}, r.prev != null ? {prev: r.prev} : {})));
+      for (let i = 0; i < localStorage.length && out.length < 64; i++) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(pre)) continue;
+        const id = k.slice(pre.length);
+        if (id === GUARD_DOC) continue;
+        let g = null;
+        try { g = JSON.parse(localStorage.getItem(k)); } catch (e) { g = null; }
+        const t = g && Number.isFinite(g.t) ? Math.min(g.t, now) : NaN;
+        if (!/^[a-z0-9]{1,40}$/.test(id) || !g || typeof g.sid !== 'string' || !(now - t < VEC_GUARD_KEEP)) { gone.push(k); continue; }
+        out.push({k: id, key: k, sid: g.sid, t, prev: typeof g.prev === 'string' ? g.prev : null, b: Number.isFinite(g.b) ? Math.min(g.b, now) : t});
+      }
+      for (const k of gone) localStorage.removeItem(k);
     } catch (e) {}
+    return out;
   }
-  // this page's strike: added (its own earlier one replaced); its Web Lock asked for once
+  // this page's strike (its earlier one replaced); its Web Lock asked for once. false: not stored
   function guardStrike(key, sid, prev) {
     guardInit();
-    const r = vecStrikeRec(key);
-    if (!r) return false;
-    const same = r.sid === sid && r.n > 0, now = Date.now();
-    const o = same ? r : {sid, n: 0, t: now, prev, s: [], u: 0};
-    o.s = o.s.filter(e => e.k !== GUARD_DOC).concat([{k: GUARD_DOC, b: now}]);
-    o.t = now;
-    guardSave(key, o);
-    try { return JSON.parse(localStorage.getItem(key)).n > 0; } catch (e) { return false; }
+    const k = key + '.' + GUARD_DOC, now = Date.now();
+    try {
+      localStorage.setItem(k, JSON.stringify(Object.assign({sid, t: now, b: now}, prev != null ? {prev} : {})));
+      return JSON.parse(localStorage.getItem(k)).sid === sid;
+    } catch (e) { return false; }
   }
-  // this page's strike goes (all: the record - the map survived here)
-  function guardDrop(key, all) {
-    if (all) { try { localStorage.removeItem(key); } catch (e) {} return; }
-    const r = vecStrikeRec(key);
-    if (!r || !r.s.some(e => e.k === GUARD_DOC)) return;
-    r.s = r.s.filter(e => e.k !== GUARD_DOC);
-    guardSave(key, r);
+  // this page's strike goes; sid given: survived - every strike of that set goes (the shared record too)
+  function guardDrop(key, sid) {
+    try {
+      localStorage.removeItem(key + '.' + GUARD_DOC);
+      if (typeof sid !== 'string') return;
+      for (const e of guardList(key)) if (e.sid === sid) localStorage.removeItem(e.key);
+      const r = vecStrikeRec(key);
+      if (r && r.sid === sid) localStorage.removeItem(key);
+    } catch (e) {}
   }
   // the heartbeat of this page's strike (for a browser without Web Locks), at most once a second
   function guardBeat(key) {
-    const now = Date.now();
+    const now = Date.now(), k = key + '.' + GUARD_DOC;
     if (now - (guardLk.beat[key] || 0) < 1000) return;
     guardLk.beat[key] = now;
-    const r = vecStrikeRec(key), e = r && r.s.find(x => x.k === GUARD_DOC);
-    if (!e) return;
-    e.b = now;
-    guardSave(key, r);
+    try {
+      const g = JSON.parse(localStorage.getItem(k));
+      if (!g || typeof g.sid !== 'string') return;
+      g.b = now;
+      localStorage.setItem(k, JSON.stringify(g));
+    } catch (e) {}
   }
   function guardInit() {
     if (guardLk.asked) return;
@@ -28027,16 +28078,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       else guardLk.held = false;
     } catch (e) { guardLk.held = false; }
   }
-  // the strikes of the record whose page has ENDED (a strike of a page still open - another tab waiting for
-  // its tiles - is no crash): its Web Lock not held, or (no Web Locks) its heartbeat GUARD_DEAD old;
-  // strikes of no known page count. null: not known yet (the locks being asked, or a heartbeat too
-  // recent to tell) - mapDraw asks again. (No Web Locks - a page not on https: a hidden tab's timers can
-  // be slowed to one a minute, so its strike may count as ended)
-  function guardDead(r) {
+  // of the strikes es ({k, b}), those whose page has ENDED (a strike of a page still open - another tab
+  // waiting for its tiles - is no crash): its Web Lock not held, or (no Web Locks) its heartbeat
+  // GUARD_DEAD old. null: not known yet (the locks being asked, or a heartbeat too recent to tell) -
+  // mapDraw asks again. (No Web Locks - a page not on https: a hidden tab's timers can be slowed to one
+  // a minute, so its strike may count as ended)
+  function guardDead(es) {
     guardInit();
-    const now = Date.now(), other = r.s.filter(e => e.k !== GUARD_DOC);
-    let dead = r.u, wait = 0;
-    if (other.length && guardLk.held !== false && !(guardLk.held && now - guardLk.at < 1000)) {
+    const now = Date.now(), dead = [];
+    let wait = 0;
+    if (es.length && guardLk.held !== false && !(guardLk.held && now - guardLk.at < 1000)) {
       if (guardLk.held !== null) {
         guardLk.held = null;
         navigator.locks.query().then(q => { guardLk.held = new Set((q.held || []).map(l => l.name)); guardLk.at = Date.now(); mapDraw(); },
@@ -28044,17 +28095,34 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       }
       return null;
     }
-    for (const e of other) {
-      if (guardLk.held) { if (!guardLk.held.has(GUARD_LOCK + e.k)) dead++; continue; }
+    for (const e of es) {
+      if (guardLk.held) { if (!guardLk.held.has(GUARD_LOCK + e.k)) dead.push(e); continue; }
       // (no Web Locks: a heartbeat that moved since the last look = alive; one GUARD_DEAD old = ended)
       const sv = guardLk.seen.get(e.k);
       if (sv !== undefined && sv !== e.b) continue;
       guardLk.seen.set(e.k, e.b);
-      if (now - e.b >= GUARD_DEAD) dead++;
+      if (now - e.b >= GUARD_DEAD) dead.push(e);
       else wait = Math.max(wait, e.b + GUARD_DEAD - now);
     }
     if (wait) { setTimeout(mapDraw, wait + 50); return null; }
     return dead;
+  }
+  // the trip's count for set sid: the strikes of ended pages (and of no known page). false: fewer than
+  // VEC_GUARD_STRIKES; null: not known yet; else {n, prev} and the counted strikes are removed
+  function guardTrip(key, sid) {
+    const own = guardList(key).filter(e => e.sid === sid), r = vecStrikeRec(key), leg = r && r.sid === sid && r.n > 0 ? r : null;
+    const es = own.concat(leg ? leg.s.filter(e => e.k !== GUARD_DOC) : []), u = leg ? leg.u : 0;
+    if (es.length + u < VEC_GUARD_STRIKES) return false;
+    const dead = guardDead(es);
+    if (dead === null) return null;
+    const n = dead.length + u;
+    if (n < VEC_GUARD_STRIKES) return false;
+    try {
+      for (const e of dead) if (e.key) localStorage.removeItem(e.key);
+      if (leg) localStorage.removeItem(key);
+    } catch (e) {}
+    const first = dead.filter(e => e.key).sort((x, y) => x.t - y.t)[0];
+    return {n, prev: leg && leg.prev != null ? leg.prev : first ? first.prev : null};
   }
   function vecStrike(sid) {
     if (!vec.guardOn) {   // (once per page: the release when the page is left, or hidden after it drew)
@@ -28066,6 +28134,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     vecRelease();
     if (!guardStrike(VEC_STRIKES, sid, typeof vec.prev === 'string' ? vec.prev : null)) return;
     vec.strike = true;
+    vec.strikeSid = sid;
     vec.rend = 0;
     if (!vec.pollT) vec.pollT = setInterval(vecGuardPoll, VEC_GUARD_POLL);
   }
@@ -28075,7 +28144,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     vec.okT = 0;
     if (!vec.strike) return;
     vec.strike = false;
-    guardDrop(VEC_STRIKES, all === true);
+    guardDrop(VEC_STRIKES, all === true ? vec.strikeSid : undefined);
   }
   function vecLoading() {
     const m = vec.map;
@@ -28104,12 +28173,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // more (vecNoAuto, until it is picked and survives, or its content changes); the chosen layer stays
   // (null: not known yet whether the pages of the strikes have ended - asked again at the next frame)
   function vecTrip(sid, auto) {
-    const r = vecStrikeRec();
-    if (!r || r.sid !== sid || r.n < VEC_GUARD_STRIKES) return false;
-    const dead = guardDead(r);
-    if (dead === null) return null;
-    if (dead < VEC_GUARD_STRIKES) return false;
-    try { localStorage.removeItem(VEC_STRIKES); } catch (e) {}
+    const r = guardTrip(VEC_STRIKES, sid);
+    if (!r) return r;
     // (either way the set is not drawn BY ITSELF any more in this browser - in place of the layer shown
     // now - until it is picked and survives, or its content changes)
     const S = offSets.get(sid);
@@ -29359,6 +29424,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     vtoRelease();
     if (!guardStrike(VTO_STRIKES, 'online:' + th, null)) return;
     vto.strike = true;
+    vto.strikeSid = 'online:' + th;
     vto.rend = 0;
     if (!vto.pollT) vto.pollT = setInterval(vtoGuardPoll, VEC_GUARD_POLL);
   }
@@ -29367,7 +29433,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     vto.okT = 0;
     if (!vto.strike) return;
     vto.strike = false;
-    guardDrop(VTO_STRIKES, all === true);
+    guardDrop(VTO_STRIKES, all === true ? vto.strikeSid : undefined);
   }
   // survived: drawn (rendered, nothing being asked of the server) and VEC_GUARD_OK later still up
   function vtoSettled() { return !!vto.map && vto.ready && vto.rend > 0 && vto.inflight === 0; }
@@ -29386,12 +29452,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // at the first frame of this page that would draw style th: two starts that did not survive -> it
   // can't be used this time (vtoBad 'crash': Street in its place, the row says so; picked: tried again)
   function vtoTrip(th) {
-    const r = vecStrikeRec(VTO_STRIKES);
-    if (!r || r.sid !== 'online:' + th || r.n < VEC_GUARD_STRIKES) return false;
-    const dead = guardDead(r);
-    if (dead === null) return null;   // (asked again at the next frame)
-    if (dead < VEC_GUARD_STRIKES) return false;
-    try { localStorage.removeItem(VTO_STRIKES); } catch (e) {}
+    const r = guardTrip(VTO_STRIKES, 'online:' + th);
+    if (!r) return r;   // (null: asked again at the next frame)
     vtoOutInit();
     vto.out[th] = 1; vtoOutSave();   // (out in this browser until picked and survived)
     vtoBad(th, 'crash');
