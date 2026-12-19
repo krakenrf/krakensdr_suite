@@ -574,7 +574,8 @@ map instead, decided at every frame from the view as it is:
   The online VECTOR map chosen and no saved map holding part of the view:
   the provider's Street (Vector dark: its Dark where it has one), from its
   own source under its own rules (`mapAuto.fk`) - at once when Vector has
-  nothing of the view drawn; with something drawn only after 15 s without
+  nothing on screen; with something on screen (also the level before a
+  zoom step, which MapLibre keeps drawing - fix round 12) only after 15 s without
   an answer (until then Vector with its holes); Vector's picture stays
   while Street's tiles of the view load (`mapAuto.fprep`, 10 s at most),
   never a frame of the grid (fix round 11). The look again at the Vector
@@ -629,7 +630,7 @@ map instead, decided at every frame from the view as it is:
     round 9, before it the whole source was quiet). One missing tile among
     loaded ones never brings a saved map. The online vector map (fix
     round 11): the same rule, judged per request by its own loader
-    (`vtoDownWhy`): (i) nothing of the view drawn from it and no usable
+    (`vtoDownWhy`): (i) nothing of it on screen and no usable
     answer for 30 s, or a pause ending more than 15 s from now; (ii) a
     request got no answer and the check after it (its style address, a
     CORS request with no redirect followed - a no-cors one that follows
@@ -3173,6 +3174,40 @@ failing on a mutant):
   did on round 10's regression); t13_auto 37, t10_guard 48, t11_wait 6,
   t12_badge 6, t12_src 20, s1 15, s3 33, s4 97 (s2, not on the list,
   75 / 8 failed as on rounds 9 and 10); palette OK; every mutant again.
+- Fix round 12 (2026-12-19; the coordinator's acceptance of round 11:
+  one zoom step with the connection gone put Street over a fully drawn
+  map at once). "Something drawn" now means ON SCREEN (`vtoViewHas`): a
+  loaded tile of the main source overlapping the view at its tile zoom
+  or 10 levels up / 3 down (what MapLibre draws in place of missing
+  tiles). Round 11 looked only at the view's own addresses at the new
+  level - none loaded after a zoom step - and at the state of the last
+  ask: past the source's deepest level (z14) MapLibre asks the same
+  address again, the failed re-ask wiped "loaded". Each tile now records
+  its level and place when it loads (`got`, kept). The badge and the
+  notice keep their state while Street is made ready under Vector
+  (`mapAuto.fprep`) - no "No internet" frames before Street.
+  Cases (`r11.py`, the connection cut by the stand-in, every tile request
+  failing counted at the stand-in, Street tiles at DevTools Fetch;
+  0d053b99 / this page): one zoom step in (z13 -> z14 tiles): Street at
+  0.5 s, 24 Street tiles / Vector for 15.3 s, 0 Street tiles, Street
+  then; one step out (z14 -> z13): 0.6 s,
+  12 tiles / 15.5 s, 0; two steps out (z14 -> z12): 1.1 s, 21 tiles /
+  15.5 s, 0; a zoom and two drags: 1.9 s, 35 tiles / 15.6 s, 0; a 3 s
+  cut with a zoom and a drag: Street, 30 Street tiles / never
+  Street, 0 tiles, Vector whole 0.6 s after the network; a pause of 1 h
+  (503 + Retry-After 3600 to the new level's tiles) with a zoom step:
+  Street / the map stays 25 s, 0 Street tiles; tiles hanging from the
+  load ((b)[i] at 50 s): 2 frames "No internet" and the notice / none.
+  Controls, pass on both: the cut, then a jump 40 tiles away - Street
+  0.3 s; a jump 6 tiles away, inside the landcover tile loaded but
+  outside the main source's - 0.3 s; the pause, then a jump - 0.3 s.
+  Mutants: round 11's `vtoViewHas` back (zoom in and zoom + drag:
+  Street at once), every source counted (the near jump: Street after 15
+  s, landcover alone kept an empty-looking map), the badge not held
+  while Street is made ready ("No internet" 2 frames).
+  Regression on the final page: round 11's 19 cases and these 10; all
+  14 mutants; my round-9/10 file 94 / 94; Order 9's 13 stages; t13_auto
+  37, t12_badge 6, t12_src 20; palette OK.
 
 ## 12. Vector maps: page notes - downloading
 
