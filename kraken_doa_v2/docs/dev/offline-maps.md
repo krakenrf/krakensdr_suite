@@ -573,8 +573,12 @@ map instead, decided at every frame from the view as it is:
   drawn yet there is nothing to keep: at once.
   The online VECTOR map chosen and no saved map holding part of the view:
   the provider's Street (Vector dark: its Dark where it has one), from its
-  own source under its own rules (`mapAuto.fk`), never the grid; the probe
-  of the Vector server goes on (map.md "Online vector map").
+  own source under its own rules (`mapAuto.fk`) - at once when Vector has
+  nothing of the view drawn; with something drawn only after 15 s without
+  an answer (until then Vector with its holes); Vector's picture stays
+  while Street's tiles of the view load (`mapAuto.fprep`, 10 s at most),
+  never a frame of the grid (fix round 11). The look again at the Vector
+  server goes on (map.md "Online vector map").
 - Order: (b) the first vector set holding the whole view - managed sets
   first (Download a map), then file sets by name (then id); (c) the
   vector set holding most of the view's tiles, a tie by that order, then
@@ -623,10 +627,17 @@ map instead, decided at every frame from the view as it is:
     A tile that starts failing later may be checked - at most one check a
     minute per source (`MAP_AUTO_CHECK_GAP`, from the check's start; fix
     round 9, before it the whole source was quiet). One missing tile among
-    loaded ones never brings a saved map. The online vector map: no check
-    while its server pauses us for more than 15 s or a request of it ran
-    out of time (`vtoDownNow`) - the latch at once; its check goes through
-    its own queue (`mode: cors`, no redirect followed).
+    loaded ones never brings a saved map. The online vector map (fix
+    round 11): the same rule, judged per request by its own loader
+    (`vtoDownWhy`): (i) nothing of the view drawn from it and no usable
+    answer for 30 s, or a pause ending more than 15 s from now; (ii) a
+    request got no answer and the check after it (its style address, a
+    CORS request with no redirect followed - a no-cors one that follows
+    none is refused by the browser -, judged at its headers, 8 s) got none
+    either. Everything else
+    is a hole. Its latch has no check or verify of its own: it holds while
+    (i) / (ii) hold, its probe 3 s after, doubling to 5 min, and at once at
+    the browser's `online` event (map.md "Online vector map").
   - No request to a map source carries no-cache headers (OpenStreetMap's
     tile usage policy): no `cache: 'no-store'` / `'reload'` /
     `'no-cache'`. A FAILED tile is not in the browser's cache, so asking
@@ -3045,6 +3056,108 @@ failing on a mutant):
     t12_badge, t12_src, s1, s3, s4 97 pass; the stages that read the
     shared record or the mark's old form (the Order 9 guard stage, t13_auto,
     t10_guard, r24 cachehalf) read the per-page keys and `|down|<source>`.
+- Fix round 11 (2026-12-19; the independent reviewer's before / after
+  runs of round 9 on a slow or flaky link - the mobile case; rules in
+  map.md "Online vector map"). Scratch `PV/r9v/t11/`: `a_slow.py` (case
+  A: the page loaded on Street, the Vector row clicked; the stand-in
+  sends every answer through one budget of bytes a second, gzip as the
+  real server, `no-store`; or a kind's bodies in 20 pieces over n s),
+  `r11.py` (cases B - H and the small rules), `mkmut11.py`; the stand-in
+  got the reviewer's rate / trickle / nocors404 / gzip options. Whole =
+  Vector drawn, every tile of the view loaded, no font or sprite file
+  waiting, the 126 icons in the map. Same rig, the page swapped:
+
+  | case | round-5 page (3d3b2af6) | this page (two runs, then the final page) | dd146416 |
+  |---|---|---|---|
+  | 8 kB/s | 48.7 s, 11 requests | 49.8 / 48.7 / 48.7 s, 11 | not in 240 s; 45 requests, 26 cut off (633 kB) |
+  | 15 kB/s | 26.6 s, 11 | 27.4 / 25.5 / 25.6 s, 11 | not in 240 s; 100, 36 cut off (1,004 kB) |
+  | 30 kB/s | 13.5 s, 11 | 15.1 / 13.5 / 13.6 s, 11 | 14.7 s; 14, 1 cut off |
+  | tiles in 25 s | 25.5 s, 11 | 27.5 / 25.6 / 25.5 s, 11 | not in 240 s; 8 cut off (291 kB) |
+  | sprite in 12 s | 12.5 s, 11 | 13.3 / 12.7 / 12.8 s, 11 | not in 240 s; 23, 14 cut off (675 kB) |
+  | 30 kB/s, the sprite picture 500 twice, a font file 500 once | 15.7 s, 14; tiles asked again 0; picture asked 3 | 13.1 / 14.0 / 13.7 s, 14 / 15 / 15; 0; 3 | 25.8 s, 26; 7 tiles again; picture 4 |
+
+  At most 1.12 x the round-5 page's time (one run at 30 kB/s; the rest
+  1.08 or less) and 1.07 x its requests (15 for 14: a font range the
+  server does not have, 404, asked again after the refresh - not kept);
+  nothing cut on this page.
+  Cases (`r11.py`; this page passes all 19, dd146416 fails 17 - the CORS
+  control of E and "a silent server is noticed" pass on both):
+  - B one tile request of the view hangs once: Vector stays, that tile
+    asked again 22 s later (20 s of silence, the check answered, 2 s) and
+    drawn (dd146416: Street from +21 s). B2 the tile never answered: Vector
+    with that hole for 90 s, never Street, the tile asked at 22, 46, 74,
+    110 s. B3 the style's first request never answered: no Street, Vector
+    at 21 s (the check answered, the style asked again 5 s later;
+    dd146416: Street from 15 s).
+  - C every answer 429 + Retry-After 5 / 14 s: Street at 30 s, the row
+    "busy", the badge tip "<server> is busy; ..." (dd146416: the grid, the
+    row "loading…", for good).
+  - D the connection cut for 3 s while dragging: no pause, nothing stored,
+    never Street, Vector whole 1.7 - 3.5 s after the network (dd146416:
+    Street, a pause stored, whole after 28 s).
+  - E a regional server whose 404s carry no CORS header, the view at the
+    region's edge: Vector on screen 100 % of 120 s, the holes asked at
+    their own pace, a check each (dd146416: 7 %, the saved map in its
+    place).
+  - F one 503 + Retry-After 3600: Street, the row "busy" with "until
+    HH:MM", the badge tip likewise; a click on the row: ONE style request,
+    Vector drawn 5 s later, the pause gone (dd146416: nothing asked).
+    Retry-After 86400, a stored pause 5 h ahead, one in 2099: at most
+    3600 s. In a pause the other Vector layer picked says "busy" at once.
+  - G every tile redirected within the origin: "can't be used", "The
+    server's address redirects; Street is shown.", no pause, nothing
+    asked in the next 30 s, the Setup message.
+  - H the network gone for good with Vector drawn: Street at 15.8 -
+    20.5 s, its first frame with all 16 of its tiles (Street's tiles
+    answered after 1.2 s; dd146416: 3 frames of the grid), no frame of
+    Vector with the grid notice over it.
+  - The server silent from the load: Street at 23 s, "no answer" (15 s
+    time-out + 8 s check). The network gone with Vector drawn: Street
+    after 15.8 s, no pause; the `online` event: Vector 0.5 s later.
+  - R11-6: another server saved after a trip - asked afresh; control and
+    bidi characters gone from the credit; no `tryTh`; the notice and the
+    badge tip unchanged through rule (c)'s quiet switch (dd146416: the
+    notice for 2 frames).
+  Mutants (each fails its case): a limit on the whole answer's time (A,
+  tiles in 25 s: never whole, 18 cut off), one timed-out request = no
+  answer (B3; B and B2 cannot see it - the next answer clears it within
+  the 15 s wait; it hid behind the check's callbacks running before the
+  answer cleared "no answer", now the other way round), a failed
+  connection = a pause (D), the refresh asking the
+  server again (A, late files: 6 tiles asked again), Street at once with
+  something drawn (D), Street drawn over Vector at once (H: 4 grid
+  frames), the click asking nothing (F), a redirect = no answer (G), the
+  stored pause believed up to 24 h (F cap), the guard's trip for every
+  server, repeated short pauses never "doesn't answer" (C).
+  Expectations changed for the new rule: round 9's `hold.*` cases - a
+  429 / 503 pause shows "busy" ("<server> is busy; ..."), not "no
+  answer"; `hold.t_hang_*` (tiles that never answer while the style
+  does) waits 62 s, not 36 - holes until 30 s after the first time-out -;
+  Order 9's `cut` stage - the probe 3 s after, doubling (was "at least
+  14 s apart"); `tabs.vto_vt_redir` - a redirect makes the layer "can't
+  be used" at once (no map waiting), so its precondition is that state.
+  Found by the regression and fixed: the latch ended by itself when a
+  pause had less than 15 s left - the online map was made ready while its
+  requests still waited, gave way after 10 s and the grid showed
+  (`back.s503_b`): it ends on an answer now; counting every request's
+  bytes kept a font file that never answers waiting while the tiles came
+  (`files.glyphs_hang`, labels after 13 s): only bytes of requests sent
+  before it count; the server in the strikes' set id lost the strikes of
+  pages before (`mixed.vto_crash`): `online:<th>` counts too; a look
+  again was two requests (the probe and a check after its failure): no
+  check while the server is known not to answer.
+  The check is a CORS request, not the no-cors one the rule named:
+  Chromium refuses `fetch(u, {mode: 'no-cors', redirect: 'manual'})` at
+  once (a TypeError in 2 ms against a healthy server; `redirect: 'error'`
+  too); only `follow` works in no-cors, and following a redirect is what
+  the host lock forbids (`t11/nocors.py`). A CORS GET with no custom
+  header needs no preflight; its headers decide, the body is not read.
+  Regression on the final page: the 19 cases; my round-9/10 file 94 / 94
+  (the four found above failed on the page before their fixes); Order
+  9's 13 stages; round 8's batch (`r1 place` fails its first, un-reset run as it
+  did on round 10's regression); t13_auto 37, t10_guard 48, t11_wait 6,
+  t12_badge 6, t12_src 20, s1 15, s3 33, s4 97 (s2, not on the list,
+  75 / 8 failed as on rounds 9 and 10); palette OK; every mutant again.
 
 ## 12. Vector maps: page notes - downloading
 
