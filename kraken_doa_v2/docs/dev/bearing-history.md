@@ -7129,26 +7129,28 @@ nothing: the clicking page draws it from its own list's acknowledgement.
 
 **Tests** (scratch, ports 30200-30204, the FM programme scene - three WBFM decimators, audio on, an empty store -,
 two headless Chromium pages at 1600 x 1000: A clicks, B watches; from the input event to the control showing the new
-value for good, 20 sets each, median / worst ms; before = da426c50's receiver and page; the dev PC was loaded by other
-jobs, load average 15 - 35 on 16 cores):
+value for good, 20 sets each, median / worst ms; before = da426c50's receiver and page; load average 4 - 6 on 16
+cores):
 
 | Control | before: A | before: B | after: A | after: B | flicks back on A |
 |---|---|---|---|---|---|
-| Audio switch, top line | 510 / 981 | 521 / 982 | 12 / 17 | 20 / 33 | 0 → 0 |
-| Audio switch, popover | 580 / 925 | 573 / 924 | 12 / 17 | 15 / 26 | 0 → 0 |
-| Record switch | 8 / 1010 | 513 / 1011 | 8 / 14 | 17 / 40 | 1 → 0 |
-| Record's word (Recording / Off: the status) | 579 / 1022 | 589 / 1026 | 45 / 122 | 35 / 64 | 0 → 0 |
-| IDs | 13 / 29 | 590 / 926 | 15 / 17 | 15 / 35 | 0 → 0 |
-| Size limit (typed, Enter) | 9 / 1015 | 530 / 1011 | 8 / 25 | 49 / 104 | 1 → 0 |
-| Data point every (typed) | 11 / 1010 | 570 / 1013 | 12 / 41 | 61 / 188 | 1 → 0 |
-| Audio size limit (typed) | 556 / 1011 | 558 / 1012 | 12 / 30 | 56 / 162 | 3 → 0 |
-| Archive limit (typed) | 5 / 18 | 509 / 1072 | 5 / 39 | 48 / 110 | 0 → 0 |
-| Archive days (typed) | 6 / 18 | 578 / 942 | 6 / 45 | 42 / 125 | 0 → 0 |
-| Audio quality (arrow key) | 7 / 14 | 582 / 999 | 12 / 36 | 27 / 97 | 0 → 0 |
-| New recording (name shown) | 64 / 123 | 595 / 1046 | 104 / 202 | 85 / 166 | 0 → 0 |
+| Audio switch, top line | 518 / 964 | 520 / 964 | 13 / 16 | 7 / 13 | 0 → 0 |
+| Audio switch, popover | 546 / 985 | 545 / 985 | 15 / 16 | 9 / 13 | 0 → 0 |
+| Record switch | 12 / 15 | 430 / 928 | 13 / 16 | 6 / 11 | 0 → 0 |
+| Record's word (Recording / Off: the status) | 545 / 918 | 546 / 916 | 25 / 28 | 7 / 12 | 0 → 0 |
+| IDs | 14 / 16 | 459 / 991 | 15 / 16 | 6 / 7 | 0 → 0 |
+| Size limit (typed, Enter) | 12 / 14 | 518 / 898 | 13 / 14 | 6 / 11 | 0 → 0 |
+| Data point every (typed) | 13 / 14 | 501 / 990 | 12 / 14 | 6 / 9 | 0 → 0 |
+| Audio size limit (typed) | 555 / 998 | 555 / 998 | 13 / 14 | 7 / 11 | 0 → 0 |
+| Archive limit (typed) | 12 / 14 | 548 / 995 | 13 / 14 | 5 / 8 | 0 → 0 |
+| Archive days (typed) | 12 / 14 | 455 / 974 | 13 / 14 | 5 / 6 | 0 → 0 |
+| Audio quality (arrow key) | 8 / 17 | 546 / 971 | 9 / 16 | 6 / 10 | 0 → 0 |
+| New recording (name shown) | 29 / 37 | 489 / 1002 | 30 / 42 | 31 / 42 | 0 → 0 |
 
-New recording in that table is t_now's harness under load (22); measured alone from the name dialog's Enter to the
-name shown (10 - 12 times): 30 / 43 ms before, 36 / 69 ms after.
+The status itself reached A 20 - 28 ms (median) after the input, at worst 56 ms. The same run with the dev PC loaded
+by other jobs (load 15 - 35): after, A at worst 45 ms but the Record word (122 ms) and New recording (202 ms; 123
+before), B at worst 188 ms; before, flicks back on A 1 (Record), 1 (Size limit), 1 (Data point), 3 (Audio size
+limit) in 20 sets each.
 
 On the receiver alone (a plain WSS client, no page): the status 0.4 - 0.6 ms after `BRG_AUD:0|1`. What another thread
 makes true: `BRG_AUD_DELETE`'s smaller `audio.bytes` 254 - 931 ms → 97 - 131 ms after the command (3 each),
@@ -7167,8 +7169,16 @@ click (it waits for the status). Its Record and IDs switches took every click wi
 with this one Record lost one in 1 of 4 runs, where the harness's clicks came 36 ms apart under load 18 - a status
 made before a click can reach the page after it, and that page draws every status. An older receiver with this
 page: 10 of 10 (da426c50's and 804a3c4a's, the one before `gate`: the old "Rows every" field) - A at once, B and the
-status within a second as before. Scripts `t_now.py`, `t_quick.py`, `idle.py`, `idle_off.py`, `burst.py`, `delayed.py`,
-`dbg4.py`, `dbg5.py` in the job's scratch (`w9n/e2e`).
+status within a second as before.
+
+The Bearings journeys at load 3 - 10 on this work: `t_audq` 11 of 11, `t_rec2` 52 of 52, `t_journey_m1` 41 of 41
+(maximised 38 of 39, the same check fails before), `t_wavegap` longest 0.32 s. At load 20 - 50 they lose waveforms
+and audio chunks on both builds: `t_wavegap` over 10 s in 7 of 7 runs with this page (5 with this receiver, 2 with
+the one before), in 3 of 5 with the page before (2 of 3 with its receiver) - too few at a load that moved between 14
+and 50 to tell the pages apart; open. Both receivers side by side
+(two fake heimdalls, the same load), 120 s with a burst of 14 Bearings commands every 10 s: no audio chunk dropped
+on either, the same chunks stored. Scripts `t_now.py`, `t_quick.py`, `idle.py`, `idle_off.py`, `burst.py`,
+`delayed.py`, `dbg4.py`, `dbg5.py`, `twin.py` in the job's scratch (`w9n/e2e`).
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
