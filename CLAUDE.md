@@ -236,6 +236,14 @@ flushes, a slow client; told once). Every consumer masks the low byte.
   `stop_stale`. It also autobuilds with a page on 8070 / 8080:
   `NO_AUTOBUILD=1`, or `BUILD_PAGE_HTTP_PORT` / `_HTTPS_PORT`.
 
+### Waiting for long runs
+- Every wakeup re-sends the whole context, so wait in one foreground
+  command capped near the Bash limit (600 s) that checks every few seconds
+  and returns as soon as the run ends or its process dies:
+  `timeout 590 bash -c "while kill -0 $PID 2>/dev/null && ! grep -qs '== done' $LOG; do sleep 5; done"`.
+  Repeat it until the run is done. Never a bare `sleep N`, and no
+  2-3 minute caps.
+
 ## Dependencies
 
 - **librtlsdr**: the krakenrf fork, linked statically from
