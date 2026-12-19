@@ -334,6 +334,15 @@ A bearing is never 0 for "none": results that cancel give no point / null /
 | `BRG_HIST_AT:<req>:I<track>.<hex>:<t0>:<t1>:<b>[:<frame>]` | `{"brg_hist_at":{req, vfo:-1, track, id, tid, found, t, brg, rec, conf, n, north, static, hdg_ok, hdg, lat, lon, arch, hdgs, cut}}`: the ID's point nearest the bearing (b < 0: the middle); `lat` / `lon` the station's position that second (deg, as a VFO's moment; null: not known). |
 | `BRG_HIST_AT:<req>:<subject>:<t0>:<t1>:<b>:<frame>:1` | As without `:1`, plus `ids:[{h, id, label, plugin, packet, t, brg, conf, n}]`, `ids_total`, `ids_ok`, `ids_cut`: the IDs with a point in `[t0, t1]` (<= 200, newest first). |
 
+An ID's lobe (2026-12-20; the status' `brg_hist.ids.lobe` = 1): a found
+`BRG_HIST_AT` of an `I` / `X` handle, and each `I` / `X` entry of
+`BRG_HIST_ATS`, also carries `lobe` - base64 of 360 u8, as a VFO moment's
+(1 deg bins, linear min..max, in the frame of `north` / `hdg`): the mean of
+that second's DoA spectra of the ID's own packets. No `lobe` key: none kept
+(an older receiver or recording, or `brg_hist.ids.lobes_lost` counted it) -
+draw the bearing line. Trace answers (`BRG_HIST_Q`, `BRG_HIST_IDT`) never
+carry lobes.
+
 `BRG_HIST_DELETE` deletes a track's / VFO's / every ID with its rows (no
 per-ID delete). An older receiver gives no answer to `BRG_HIST_IDQ`,
 `BRG_HIST_IDT` and the `I...` forms and answers `BRG_HIST_AT ...:1` as

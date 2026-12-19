@@ -9,7 +9,11 @@
 // frames / packets it is from; per second the heading sources of its frames
 // (the bearing frames), once for every ID. Two blobs: the head (per ID a
 // summary - the lists and the long spans read only these - and the seconds'
-// headings) and the points (per ID one section a reader can skip).
+// headings) and the points (per ID one section a reader can skip). A third,
+// the lobes (2026-12-20, "The lobe per ID"): per ID and second with a point
+// the mean of its results' MUSIC spectra, 360 u8 as a VFO second's lobe - in
+// a column of its own (idp.lb, idblk.lb), written once the minute is over,
+// keyed by the ID text so a program before it leaves it alone.
 
 #include <array>
 #include <cmath>
@@ -50,10 +54,23 @@ struct Pt {
     int nfr = 0;                     // results combined
     int n = 0;                       // frames / packets they are from (the weight)
 };
+// (the lobe per ID, 2026-12-20) a second's lobe of one ID: the mean of its results' lobes (each 360 x 1 deg as
+// recorded, min..max -> 0..1), each weighed by its n - as a VFO second's lobe is its frames' mean. While results may
+// still come it is a sum (acc); settled it is the mean min..max -> 0..255 (q, the stored form) and its weight
+constexpr int LOBE_BINS = 360;
+struct Lobe {
+    std::vector<float> acc;          // (hot) sum of n x the result's lobe (0..1 a bin)
+    std::vector<uint8_t> q;          // (settled) the mean, min..max -> 0..255
+    double w = 0;                    // the n of the results in it
+    void add(const uint8_t* lobe, double n);
+    void settle();                   // acc -> q (nothing when already settled)
+    size_t bytes() const { return acc.capacity() * sizeof(float) + q.capacity() + 48; }
+};
 struct PId {
     std::string plugin;
     bool packet = false;
     std::map<int, Pt> pts;           // second in the piece (0..59) -> point
+    std::map<int, Lobe> lobes;       // second -> its lobe (the seconds whose results had one)
 };
 struct Piece {
     int64_t track = 0, t0 = 0;
@@ -61,11 +78,17 @@ struct Piece {
     std::map<std::string, PId> ids;
     std::array<Hd, PIECE_S> hd{};
     std::array<uint32_t, PIECE_S> fand{};   // (the frames' flags ANDed: F_POS / F_NORTH / F_HDG_OK)
+    int settled = 0;                 // (the lobes of the seconds before it are settled - settle_lobes walks from there)
     Piece() { fand.fill(~0u); }
     bool empty() const { return ids.empty(); }
-    // one result into its second: rec = the bearing as recorded (deg), conf 0..1, n frames / packets
-    // true: a new (ID, second)
-    bool add(int sec, const std::string& tid, const std::string& plugin, bool packet, double rec, double conf, int n, const Hd& h);
+    // one result into its second: rec = the bearing as recorded (deg), conf 0..1, n frames / packets; lobe: its 360
+    // bins as recorded (nullptr: none) - true: a new (ID, second)
+    bool add(int sec, const std::string& tid, const std::string& plugin, bool packet, double rec, double conf, int n, const Hd& h,
+             const uint8_t* lobe = nullptr);
+    // every lobe of a second before before_sec settled (q) - all with INT32_MAX
+    void settle_lobes(int before_sec = INT32_MAX);
+    size_t lobe_bytes() const;
+    bool has_lobes() const;
 };
 
 // ---- a piece as stored ---------------------------------------------------------
@@ -74,6 +97,12 @@ struct DPt {
     int brg = 0;                     // as recorded, decidegrees 0..3599
     int conf = 0;                    // 0..255
     int n = 0;
+};
+// (the lobe per ID) a stored lobe: its second, weight (the n of its results) and 360 bins (min..max -> 0..255)
+struct DLobe {
+    int sec = 0;
+    int w = 1;
+    std::vector<uint8_t> v;
 };
 struct DId {
     std::string tid, plugin;
@@ -90,6 +119,7 @@ struct DId {
     std::array<int, 5> fc{}, fmn{}, fr{};
     std::vector<DPt> pts;            // (decoded only when asked for)
     bool have_pts = false;
+    std::vector<DLobe> lobes;        // (the lobe per ID: the row's lb, decoded only when asked for; seconds ascending)
 };
 struct DPiece {
     int64_t track = 0, t0 = 0, k = 0;
@@ -105,8 +135,9 @@ struct DPiece {
 // 190 deg - or a non-finite value: none; never 0 deg). Degrees 0..360, NaN = none
 double mean_deg(double c, double s, double w);
 // an open piece as it is stored: each second's point (its bearing - a second without one is not a point -, its
-// confidence, its n), the IDs without a point left out, the heads' summaries (summarize)
-DPiece stored(const Piece& p);
+// confidence, its n), the IDs without a point left out, the heads' summaries (summarize); lobes: with each point's
+// lobe (the hot sums as their mean) - the 5-s flushes before the lobes are written leave them out
+DPiece stored(const Piece& p, bool lobes = false);
 // the head's summaries of every ID from its points (pts decoded): npts, f, l, the last point, mbrg and the five
 // frames' sums
 void summarize(DPiece* p);
@@ -114,6 +145,26 @@ void summarize(DPiece* p);
 // row) into a, as one row would hold them: a second's two points by their n (n summed, confidence by n), its
 // headings the later row's with F_POS / F_NORTH / F_HDG_OK only when both had them. Both with every ID's points
 void combine(DPiece* a, const DPiece& b);
+
+// ---- the lobe per ID (2026-12-20; the doc's "The lobe per ID") ---------------------------------------------------
+// The row's third blob (idp.lb, an archive block's idblk.lb): per ID its lobes, keyed by the ID text - not by the
+// head's order, so a row whose head and points an older program rewrote (its span delete) still reads right: a lobe
+// counts only with a point of its ID and second. Per ID one section a reader can skip, deflated alone (an ID's
+// moment inflates its own section only). "" = no lobe in the piece (the column NULL)
+std::string enc_lobes(const DPiece& p);
+// the lobes of the IDs want holds (nullptr: all) into out->ids[i].lobes - the IDs of out (dec_head first); a section
+// of an ID out does not hold is skipped. false: malformed
+bool dec_lobes(const void* d, size_t n, DPiece* out, const std::set<std::string>* want = nullptr);
+// one ID's lobes from a blob alone - its section inflated, the others skipped (false: none there, or malformed - *bad
+// then); lobe_of: its lobe of second sec
+bool lobes_of(const void* d, size_t n, const std::string& tid, std::vector<DLobe>* out, bool* bad = nullptr);
+bool lobe_of(const void* d, size_t n, const std::string& tid, int sec, DLobe* out, bool* bad = nullptr);
+// two lobes of one second (two rows of a key): b into a by their weights, min..max -> 0..255 again
+void mean_lobe(DLobe* a, const DLobe& b);
+// the encoder's section codec (1 = a bin less its neighbour; 0 raw, 2 less the previous second: read too) and deflate
+// level (6) - tests set others
+extern int g_lobe_codec;
+extern int g_lobe_zlevel;
 
 // the blobs (deflated; a varint of the raw size first); the head summarized (stored() / summarize())
 std::string enc_head(const DPiece& p);
@@ -156,9 +207,18 @@ bool parse_xhandle(const std::string& h, std::string* plugin, std::string* tid);
 struct ArchPiece {
     int64_t t0 = 0, k = 0;
     std::string head, pts;
+    std::string lb;                  // (the lobe per ID) its lobes' blob ("": none) - in the block's lb column, not in data
 };
 std::string enc_block(const std::vector<ArchPiece>& v);
 bool dec_block(const void* d, size_t n, std::vector<ArchPiece>* out);
+// (the lobe per ID) the block's lobes, beside its data (idblk.lb: an older program reads data alone): version 1, the
+// count, each piece's lb length, then the blobs in the block's order - "" when no piece has lobes. A reader takes
+// one piece's without the others (lobes_index: the head - its first bytes - gives each piece's offset and length)
+std::string enc_block_lobes(const std::vector<ArchPiece>& v);
+// the head of such a column (its first bytes - LOBES_HEAD_MAX are enough for ID_BLOCK pieces): per piece its
+// offset and length in the column. false: not that layout (or cut short)
+constexpr size_t LOBES_HEAD_MAX = 1024;
+bool lobes_index(const void* d, size_t n, std::vector<std::pair<size_t, size_t>>* out);
 
 }  // namespace bids
 }  // namespace bhist

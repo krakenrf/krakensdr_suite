@@ -730,6 +730,7 @@ void File::close() {
         sqlite3_close_v2(db_);
     }
     db_ = nullptr;
+    id_lb_ = -1;
     in_tx_ = false;
     if (!wname_.empty()) {
         write_end(wname_);
@@ -932,7 +933,7 @@ bool File::create(const std::string& path, const std::string& store, int64_t seq
         "CREATE INDEX blocks_q ON blocks(tbl, track, t0);"
         // IDs in the history (2026-12-05): their pieces (File::add_id_block)
         "CREATE TABLE idblk(id INTEGER PRIMARY KEY, seg INTEGER NOT NULL, track INTEGER NOT NULL, t0 INTEGER NOT NULL, t1 INTEGER NOT NULL,"
-        " n INTEGER NOT NULL, data BLOB NOT NULL);"
+        " n INTEGER NOT NULL, data BLOB NOT NULL, lb BLOB);"   // (lb: the lobe per ID, 2026-12-20 - beside data, an older program reads data alone)
         "CREATE INDEX idblk_q ON idblk(track, t0);"
         "INSERT INTO meta VALUES('format', 'kraken_doa bearing archive');"
         "INSERT INTO meta VALUES('version', '1');"
@@ -1094,6 +1095,7 @@ bool File::commit_segment(int64_t seg, const Segment& s, std::string* err) {
 void File::rollback() {
     if (db_ && in_tx_) sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
     in_tx_ = false;
+    id_lb_ = -1;   // (an lb column added in it is gone again)
 }
 
 bool File::blocks(int tbl, int64_t track, int64_t lo, int64_t hi, std::vector<Block>* out) {
@@ -1195,14 +1197,19 @@ bool File::has_ids() {
     return have;
 }
 
-bool File::add_id_block(int64_t seg, int64_t track, int64_t t0, int64_t t1, int64_t n, const std::string& data, std::string* err) {
+bool File::add_id_block(int64_t seg, int64_t track, int64_t t0, int64_t t1, int64_t n, const std::string& data, std::string* err, const std::string& lb) {
     // (a file an older program made, or one made before: the table now - in the segment's transaction)
     if (!has_ids() && !exec(db_, "CREATE TABLE IF NOT EXISTS idblk(id INTEGER PRIMARY KEY, seg INTEGER NOT NULL, track INTEGER NOT NULL, t0 INTEGER NOT NULL,"
-                                 " t1 INTEGER NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL); CREATE INDEX IF NOT EXISTS idblk_q ON idblk(track, t0);",
+                                 " t1 INTEGER NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL, lb BLOB); CREATE INDEX IF NOT EXISTS idblk_q ON idblk(track, t0);",
                              err))
         return false;
+    // (the lobe per ID: a file made before has no lb column - added, in the segment's transaction, when lobes come)
+    if (!lb.empty() && !has_id_lobes() && !exec(db_, "ALTER TABLE idblk ADD COLUMN lb BLOB", err)) return false;
+    if (!lb.empty()) id_lb_ = 1;
     sqlite3_stmt* st = nullptr;
-    bool ok = !data.empty() && sqlite3_prepare_v2(db_, "INSERT INTO idblk(seg, track, t0, t1, n, data) VALUES(?,?,?,?,?,?)", -1, &st, nullptr) == SQLITE_OK;
+    bool ok = !data.empty() &&
+              sqlite3_prepare_v2(db_, lb.empty() ? "INSERT INTO idblk(seg, track, t0, t1, n, data) VALUES(?,?,?,?,?,?)" : "INSERT INTO idblk(seg, track, t0, t1, n, data, lb) VALUES(?,?,?,?,?,?,?)",
+                                 -1, &st, nullptr) == SQLITE_OK;
     if (ok) {
         sqlite3_bind_int64(st, 1, seg);
         sqlite3_bind_int64(st, 2, track);
@@ -1210,6 +1217,7 @@ bool File::add_id_block(int64_t seg, int64_t track, int64_t t0, int64_t t1, int6
         sqlite3_bind_int64(st, 4, t1);
         sqlite3_bind_int64(st, 5, n);
         sqlite3_bind_blob(st, 6, data.data(), static_cast<int>(data.size()), SQLITE_STATIC);
+        if (!lb.empty()) sqlite3_bind_blob(st, 7, lb.data(), static_cast<int>(lb.size()), SQLITE_STATIC);
         ok = sqlite3_step(st) == SQLITE_DONE;
     }
     if (st) sqlite3_finalize(st);
@@ -1274,6 +1282,57 @@ bool File::id_block_data(int64_t id, std::string* data) {
         rc_ = rc == SQLITE_DONE ? 0 : sqlite3_extended_errcode(db_);
     }
     sqlite3_finalize(st);
+    return ok;
+}
+
+bool File::has_id_lobes() {
+    if (id_lb_ >= 0) return id_lb_ == 1;
+    if (!db_) return false;
+    sqlite3_stmt* st = nullptr;
+    int have = 0;
+    if (sqlite3_prepare_v2(db_, "SELECT 1 FROM pragma_table_info('idblk') WHERE name='lb'", -1, &st, nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) have = 1;
+    if (st) sqlite3_finalize(st);
+    id_lb_ = have;
+    return have == 1;
+}
+
+bool File::id_block_lobe(int64_t id, size_t index, std::string* out) {
+    out->clear();
+    if (!db_) {
+        rc_ = SQLITE_CANTOPEN;
+        return false;
+    }
+    if (!has_id_lobes()) return true;   // (a file without lobes)
+    // (the column read in two steps with SQLite's incremental blob I/O: its head, then the one piece's lobes - a
+    // block's other pieces are not read)
+    sqlite3_stmt* q = nullptr;
+    bool null = true;
+    if (sqlite3_prepare_v2(db_, "SELECT lb IS NULL FROM idblk WHERE id=?", -1, &q, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(q, 1, id);
+        if (sqlite3_step(q) == SQLITE_ROW) null = sqlite3_column_int(q, 0) != 0;
+    }
+    if (q) sqlite3_finalize(q);
+    if (null) return true;
+    sqlite3_blob* b = nullptr;
+    if (sqlite3_blob_open(db_, "main", "idblk", "lb", id, 0, &b) != SQLITE_OK) {
+        rc_ = sqlite3_extended_errcode(db_);
+        if (b) sqlite3_blob_close(b);
+        return false;
+    }
+    const int total = sqlite3_blob_bytes(b);
+    std::string head(static_cast<size_t>(std::min<int>(total, static_cast<int>(bids::LOBES_HEAD_MAX))), '\0');
+    std::vector<std::pair<size_t, size_t>> ix;
+    bool ok = !head.empty() && sqlite3_blob_read(b, head.data(), static_cast<int>(head.size()), 0) == SQLITE_OK && bids::lobes_index(head.data(), head.size(), &ix) &&
+              index < ix.size() && ix[index].first + ix[index].second <= static_cast<size_t>(total);
+    if (ok && ix[index].second > 0) {
+        out->resize(ix[index].second);
+        ok = sqlite3_blob_read(b, out->data(), static_cast<int>(out->size()), static_cast<int>(ix[index].first)) == SQLITE_OK;
+    }
+    if (!ok) {
+        out->clear();
+        rc_ = RC_DECODE;
+    }
+    sqlite3_blob_close(b);
     return ok;
 }
 

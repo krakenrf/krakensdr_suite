@@ -50294,9 +50294,10 @@ function bhAtParse(q, m) {
   let o;
   if (q.idh) {
     // an ID's point: its bearing in the frame asked (null: heard, no bearing - the frame's heading not known then, or
-    // its points cancel), its confidence, the station's position that second (null: the recording has none) - no lobe
-    // of its own: on the map its bearing line from there (the frequency's moment's code); cut: the
-    // receiver's read limit reached (not found: maybe beyond what was read)
+    // its points cancel), its confidence, the station's position that second (null: the recording has none) and, from a
+    // receiver that keeps it (the lobe per ID, 2026-12-20), its own lobe of that second - drawn as a frequency's moment's
+    // (no lobe: an older receiver or recording - its bearing line alone); cut: the receiver's read limit reached (not
+    // found: maybe beyond what was read)
     const num = x => typeof x === 'number' && Number.isFinite(x) ? x : null;
     o = m.found ? {vfo: q.vfo, idh: q.idh, tid: typeof m.tid === 'string' ? m.tid : '', t_ms: (+m.t + 0.5) * 1000, src: 'hist',
                    peak: num(m.brg) !== null ? ((m.brg % 360) + 360) % 360 : NaN, conf: num(m.conf) !== null ? m.conf : NaN, north: !!m.north,
@@ -50306,10 +50307,16 @@ function bhAtParse(q, m) {
                 : {vfo: q.vfo, idh: q.idh, t_ms: 500 * (q.t0 + q.t1 + 1), src: 'hist', gap: true, cut: !!m.cut, nok: m.ok === false, part: q.part ? [q.t0, q.t1, q.row] : null};
     // (nok: TL_WIRE point 15 - an I / X moment whose points' archive could not be read: no bearing on the map, "not known")
     if (o.lat === null || o.lon === null) { o.lat = null; o.lon = null; }
+    // (its lobe: 360 bins as recorded, as a frequency's moment's - not 360 of them: none)
+    let lu = null;
+    if (m.found && typeof m.lobe === 'string') {
+      try { const b = atob(m.lobe); if (b.length === 360) { lu = new Uint8Array(360); for (let i = 0; i < 360; i++) lu[i] = b.charCodeAt(i); } } catch (e) { lu = null; }
+    }
+    if (lu) o.lobe = lu;
     // (its frame's north and heading - the frame's own, as a lobe would be turned: bhTurnLobe - for the polar plot)
     if (m.found && q.frame && q.frame !== 'rec') {
-      const T = bhTurnLobe(new Uint8Array(360), !!m.north, +m.hdg, q.frame, m.hdgs || null);
-      if (T) { o.north = T.north; o.hdg = T.hdg; } else o.frameMiss = q.frame;
+      const T = bhTurnLobe(lu || new Uint8Array(360), !!m.north, +m.hdg, q.frame, m.hdgs || null);
+      if (T) { o.north = T.north; o.hdg = T.hdg; if (lu) o.lobe = T.lobe; } else o.frameMiss = q.frame;
       if (!Number.isFinite(o.peak)) o.frameMiss = q.frame;
       o.frame = q.frame;
     }
@@ -50754,8 +50761,8 @@ function bhMapPast(c) {
   if (M.st !== 'ok') { bhMapSt.drawn = {st: M.st}; return; }
   const o = M.o, [sx, sy] = mapLatLonToScreen(M.lat, M.lon), R = 0.3 * Math.min(mapW, mapH), a = o.peak * Math.PI / 180, L = 2 * Math.max(mapW, mapH);
   c.save();
-  // the lobe (an ID's moment has none: its bearing line alone)
-  if (!o.idh && o.lobe) {
+  // the lobe (an ID's moment its own when the receiver kept one - else its bearing line alone)
+  if (o.lobe) {
     if (!o.b64) { let s = ''; for (let i = 0; i < o.lobe.length; i++) s += String.fromCharCode(o.lobe[i]); o.b64 = btoa(s); }
     rdfLobePath(c, o.b64, sx, sy, R);
     c.globalAlpha = 0.16; c.fillStyle = BH_MOMENT_COL; c.fill();
@@ -52176,13 +52183,14 @@ function bhMarksDraw(c, pos, R, marks, font) {
   c.restore();
 }
 // the marks of the moment o for the lobe plot (bhRenderSide): an ID's own moment - its bearing line, its
-// name and confidence (no lobe of its own); a moment of the frequency - the IDs heard then
+// name and confidence, over its own lobe when the receiver kept one (else the line alone: noLobe); a moment of the
+// frequency - the IDs heard then
 function bhMomentMarks(o) {
   if (!o) return null;
   if (o.idh) {
     if (!Number.isFinite(o.peak)) return null;
     const t = bhIdTk(bhIdOfMoment(o));
-    return {noLobe: true, list: [{b: o.peak, col: rdfTidColor(o.tid), w: 2.4, conf: o.conf,
+    return {noLobe: !o.lobe, list: [{b: o.peak, col: rdfTidColor(o.tid), w: 2.4, conf: o.conf,
                                   label: rdfShortName(t) + (Number.isFinite(+o.conf) ? ' · ' + Math.round(100 * o.conf) + ' %' : '')}]};
   }
   const M = bhIdMarks(o);

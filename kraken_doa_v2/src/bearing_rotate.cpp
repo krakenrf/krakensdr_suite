@@ -400,7 +400,15 @@ namespace {
 constexpr int ID_BLOCK = 60;   // pieces per archive block (an hour of one track)
 bool archive_ids(sqlite3* db, arch::File& f, int64_t seg, const Unit& u, std::set<int64_t>* trs, const std::function<void(int64_t)>& span, std::string* err) {
     sqlite3_stmt* q = nullptr;
-    if (sqlite3_prepare_v2(db, ("SELECT track, t, k, hd, pts FROM idp WHERE" + unit_where(u, false) + " ORDER BY track, t, k").c_str(), -1, &q, nullptr) != SQLITE_OK) {
+    // (the lobe per ID, 2026-12-20: a store an older program made has no lb column - none then)
+    bool lbc = false;
+    {
+        sqlite3_stmt* c = nullptr;
+        if (sqlite3_prepare_v2(db, "SELECT 1 FROM pragma_table_info('idp') WHERE name='lb'", -1, &c, nullptr) == SQLITE_OK && sqlite3_step(c) == SQLITE_ROW) lbc = true;
+        if (c) sqlite3_finalize(c);
+    }
+    if (sqlite3_prepare_v2(db, ("SELECT track, t, k, hd, pts" + std::string(lbc ? ", lb" : "") + " FROM idp WHERE" + unit_where(u, false) + " ORDER BY track, t, k").c_str(), -1,
+                           &q, nullptr) != SQLITE_OK) {
         if (err) *err = sqlite3_errmsg(db);
         return false;
     }
@@ -409,7 +417,7 @@ bool archive_ids(sqlite3* db, arch::File& f, int64_t seg, const Unit& u, std::se
     bool ok = true;
     auto put = [&] {
         if (v.empty()) return true;
-        const bool r = f.add_id_block(seg, cur, v.front().t0, v.back().t0, static_cast<int64_t>(v.size()), bids::enc_block(v), err);
+        const bool r = f.add_id_block(seg, cur, v.front().t0, v.back().t0, static_cast<int64_t>(v.size()), bids::enc_block(v), err, bids::enc_block_lobes(v));
         v.clear();
         arch::crash_point("archive:block");
         return r;
@@ -428,6 +436,8 @@ bool archive_ids(sqlite3* db, arch::File& f, int64_t seg, const Unit& u, std::se
         a.k = sqlite3_column_int64(q, 2);
         a.head.assign(static_cast<const char*>(sqlite3_column_blob(q, 3)), static_cast<size_t>(sqlite3_column_bytes(q, 3)));
         a.pts.assign(static_cast<const char*>(sqlite3_column_blob(q, 4)), static_cast<size_t>(sqlite3_column_bytes(q, 4)));
+        if (lbc && sqlite3_column_type(q, 5) == SQLITE_BLOB)
+            a.lb.assign(static_cast<const char*>(sqlite3_column_blob(q, 5)), static_cast<size_t>(sqlite3_column_bytes(q, 5)));
         v.push_back(std::move(a));
     }
     if (ok && rc != SQLITE_DONE) {
