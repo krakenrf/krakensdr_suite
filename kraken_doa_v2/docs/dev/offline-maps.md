@@ -1645,7 +1645,11 @@ or CC-BY-NC design.
     is asked again once a minute - an unreadable 404 can't be told from
     a failed connection. Street takes the place of a partly drawn Vector
     map only after 15 s, and Vector's picture stays until Street has
-    drawn: no frame of the grid. Only the style address redirecting makes
+    drawn: no frame of the grid. While those 15 s run the badge says "No
+    internet" with the reason in its tip, as for any source that does not
+    answer; with Street drawn it says "Online map" (measured: 15 s after
+    a cut and after an hour's pause, 2.5 s of it in a 3 s cut). Only the
+    style address redirecting makes
     the layer one that can't be used (never followed); a redirected tile,
     font or sprite file is a failed file, asked once.
     "Does not answer" belongs to the chosen source (provider, layer, key or
