@@ -116,8 +116,10 @@ void lb_bad(const char* where) {
     if (say_now(&said)) std::cerr << "Bearing history: an ID's lobes in " << where << " could not be read (damaged): drawn as its line (" << n << " so far)" << std::endl;
 }
 // one job of a thread's queue: an exception it throws is said (at most once in SAY_GAP_S a thread) and the thread goes on
-// with the next - one bad answer never ends the worker
-void run_job(const char* thr, const std::function<void()>& j) {
+// with the next - one bad answer never ends the worker. (fix round 2, G2) The store after it as before the job: a
+// transaction the job left open on db (the thread's connection) rolled back before any other job runs - never committed
+// half by the next job's COMMIT
+void run_job(const char* thr, const std::function<void()>& j, sqlite3* db = nullptr) {
     static std::atomic<int64_t> said_w{INT64_MIN}, said_a{INT64_MIN}, said_c{INT64_MIN};
     static std::atomic<uint64_t> n{0};
     std::string what;
@@ -129,9 +131,21 @@ void run_job(const char* thr, const std::function<void()>& j) {
     } catch (...) {
         what = "unknown exception";
     }
+    if (db && !sqlite3_get_autocommit(db)) sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
     const uint64_t k = ++n;
     std::atomic<int64_t>* s = thr[0] == 'w' ? &said_w : thr[0] == 'a' ? &said_a : &said_c;
     if (say_now(s)) std::cerr << "Bearing history: a " << thr << " job failed (" << what << ") - skipped (" << k << " so far)" << std::endl;
+}
+// (fix round 2, G2) a job's answer when it threw before it gave one: the caller's failure words; the exception goes on to
+// run_job (said, the transaction rolled back)
+std::string internal_words(const std::exception_ptr& e) {
+    try {
+        std::rethrow_exception(e);
+    } catch (const std::exception& x) {
+        return std::string("an internal error (") + x.what() + ") - try again";
+    } catch (...) {
+    }
+    return "an internal error - try again";
 }
 // a minute's piece in ONE row (flush, fix round 3): a row of its key in an earlier chunk joins the open chunk's row
 // while fewer than this many seconds are recorded after that chunk - the rotation never takes it then (its
@@ -1624,6 +1638,7 @@ struct Worker {
         int64_t npt = 0;         // points held (p + delta: the memory bound)
         std::map<std::string, uint64_t> counted;   // per ID the seconds the directory's points count (once each)
         bool lb_due = false;     // (the lobe per ID) its row was written without its lobes: written again with them when due
+        bool lb_disk = false;    // (fix round 2, G1) its row (chunk p.k) holds lobes: a rewrite of it writes lobes too
     };
     std::map<std::pair<int64_t, int64_t>, IdOpen> pieces;   // (track, minute) -> its open piece
     struct DirD {                                          // the directory's change since the last write
@@ -2126,7 +2141,20 @@ struct Worker {
             bytes += static_cast<int64_t>(z.size()) + 110;
         }
         std::map<int64_t, int64_t> last;   // track -> its newest second
+        // (fix round 2, G3: a second's row already there - written before a restart - is replaced: what it was counted
+        // in its chunk given back, as this write counts it anew; no row: nothing)
+        sqlite3_stmt* sec_back = nullptr;
+        if (!ready.empty() &&
+            sqlite3_prepare_v2(db.db, "UPDATE chunks SET bytes = MAX(0, bytes - (SELECT 45 + IFNULL(LENGTH(lobe), 0) FROM secs WHERE t = ?1 AND track = ?2))"
+                                      " WHERE k = (SELECT k FROM secs WHERE t = ?1 AND track = ?2)", -1, &sec_back, nullptr) != SQLITE_OK)
+            chk(SQLITE_ERROR);
         for (const auto& [k, x] : ready) {
+            if (sec_back) {
+                sqlite3_bind_int64(sec_back, 1, k.second);
+                sqlite3_bind_int64(sec_back, 2, k.first);
+                chk(sqlite3_step(sec_back));
+                sqlite3_reset(sec_back);
+            }
             sqlite3_stmt* st = db.ins_sec;
             sqlite3_bind_int64(st, 1, k.second);
             sqlite3_bind_int64(st, 2, k.first);
@@ -2190,6 +2218,7 @@ struct Worker {
             int64_t& l = last[k.first];
             l = std::max(l, k.second);
         }
+        if (sec_back) sqlite3_finalize(sec_back);
         // a frame's histogram as u8 (u = 20 log2(1 + 16 v)), deflated
         auto enc_hist = [](const std::array<float, BINS>& h) {
             uint8_t u[BINS];
@@ -2280,7 +2309,7 @@ struct Worker {
             int64_t k, rb;
             bids::Piece mp;
             std::map<std::string, uint64_t> cnt;
-            bool lb_due = false;
+            bool lb_due = false, lb_disk = false;
         };
         std::vector<IdW> idw;
         std::map<int64_t, bool> mvk;
@@ -2316,7 +2345,7 @@ struct Worker {
             // the key's rows already there - read unless the piece's own row is the open chunk's (its rows are o.p then)
             struct Row {
                 int64_t k, bytes;
-                bool good;
+                bool good, lb;
                 bids::DPiece d;
             };
             std::vector<Row> rows;
@@ -2328,6 +2357,7 @@ struct Worker {
                     Row r;
                     r.k = sqlite3_column_int64(g, 0);
                     r.bytes = sqlite3_column_bytes(g, 1) + sqlite3_column_bytes(g, 2) + sqlite3_column_bytes(g, 3) + 60;   // (its lobes too: F4)
+                    r.lb = sqlite3_column_type(g, 3) == SQLITE_BLOB && sqlite3_column_bytes(g, 3) > 0;
                     r.good = bids::dec_head(sqlite3_column_blob(g, 1), static_cast<size_t>(sqlite3_column_bytes(g, 1)), &r.d) &&
                              bids::dec_pts(sqlite3_column_blob(g, 2), static_cast<size_t>(sqlite3_column_bytes(g, 2)), &r.d);
                     // (its lobes, for a row merged into this one: a lobe blob that does not decode - none of it)
@@ -2360,16 +2390,24 @@ struct Worker {
             IdW w{key, sealed, false, kw, 0, {}, o.counted};
             const bids::Piece* wp = sealed ? &o.delta : &o.p;
             int64_t old_b = own == kw ? o.row_bytes : 0;   // (the row rewritten: its bytes counted already)
+            // (fix round 2, G1) a row this write replaces or deletes holds lobes: this write holds them too - the piece's
+            // lobes as they are now (o.p's or merged from the rows: all a row had), never a row without them until the
+            // minute's lobes are due (a crash between would lose them)
+            bool keep_lb = own == kw && o.lb_disk;
             if (!foreign) {
                 for (auto& r : rows) {
                     if (!r.good) continue;
                     for (const auto& x : r.d.ids)
                         for (const auto& q : x.pts) w.cnt[x.tid] |= uint64_t{1} << q.sec;
                     if (r.k == own) {
-                        if (join_own) joined.push_back({key.second, key.first, r.k, r.bytes});   // (its points: o.p's)
+                        if (join_own) {
+                            joined.push_back({key.second, key.first, r.k, r.bytes});   // (its points: o.p's)
+                            keep_lb = keep_lb || r.lb;
+                        }
                         continue;
                     }
                     if (r.k != kw && !movable(r.k)) continue;   // (a chunk that may be leaving: the row stays)
+                    keep_lb = keep_lb || r.lb;
                     w.mp = *wp;
                     bids::merge_into(r.d, &w.mp);
                     w.merged = true;
@@ -2393,7 +2431,7 @@ struct Worker {
             if (lbw) const_cast<bids::Piece*>(wp)->settle_lobes();
             const bids::DPiece dp = bids::stored(*wp, lbw);
             const std::string zh = bids::enc_head(dp), zp = bids::enc_pts(dp);
-            const std::string zl = lbw ? bids::enc_lobes(dp) : std::string();
+            const std::string zl = lbw ? bids::enc_lobes(dp) : keep_lb ? bids::enc_lobes(bids::stored(*wp, true)) : std::string();
             bool has_lb = false;
             if (lbw) {
                 for (const auto& x : dp.ids) has_lb = has_lb || !x.lobes.empty();
@@ -2427,6 +2465,7 @@ struct Worker {
             sqlite3_reset(st);
             sqlite3_clear_bindings(st);
             w.lb_due = !lbw && has_lb;
+            w.lb_disk = !zl.empty();
             // (the chunk's bytes: what its rows hold - a rewritten row its growth only)
             w.rb = static_cast<int64_t>(zh.size() + zp.size() + zl.size()) + 60;
             bytes += w.rb - old_b;
@@ -2529,6 +2568,7 @@ struct Worker {
             }
             sqlite3_finalize(up);
         }
+        arch::crash_point("bhist:flush");   // (the test: a throw inside the transaction - G2)
         if (rc_bad == SQLITE_OK) chk(sqlite3_exec(db.db, "COMMIT", nullptr, nullptr, nullptr));
         if (rc_bad == SQLITE_OK) k_bytes_ += bytes;
         if (rc_bad == SQLITE_OK && db.lanes_ok) {
@@ -2555,6 +2595,7 @@ struct Worker {
                 o.row_bytes = w.rb;
                 o.counted = std::move(w.cnt);
                 o.lb_due = w.lb_due;
+                o.lb_disk = w.lb_disk;
                 ids_res_ -= o.nres;
                 o.nres = 0;
                 ids_pts_ -= o.npt;
@@ -3423,7 +3464,7 @@ struct Worker {
                 const int64_t s0 = steady_ms();
                 while (rb_on_ && steady_ms() - s0 < 100) rb_step();
             }
-            for (auto& j : js) run_job("worker", j);
+            for (auto& j : js) run_job("worker", j, db.db);
         }
         close(now_ms(), true);
         if (!sandbox) flush_all_lobes();
@@ -9262,7 +9303,7 @@ bool on_worker(std::function<void()> f) {
     auto done = std::make_shared<std::promise<void>>();
     auto fut = done->get_future();
     post([f = std::move(f), done] {
-        run_job("worker", f);   // (what it threw is said; the waiting caller goes on)
+        run_job("worker", f, g_worker ? g_worker->db.db : nullptr);   // (what it threw is said; the waiting caller goes on)
         done->set_value();
     });
     while (fut.wait_for(std::chrono::milliseconds(200)) != std::future_status::ready)
@@ -9274,6 +9315,17 @@ void set_last(const std::string& cmd, bool ok, const std::string& msg) {
     std::lock_guard<std::mutex> lk(SH().mu);
     SH().last = Shared::Last{++id, cmd, msg, ok};
     mark_changed();
+}
+// (fix round 2, G2) a command's job that throws: the command answered failed (its words), the exception on to run_job
+std::function<void()> or_fail(const char* cmd, std::function<void()> f) {
+    return [cmd, f = std::move(f)] {
+        try {
+            f();
+        } catch (...) {
+            set_last(cmd, false, internal_words(std::current_exception()));
+            throw;
+        }
+    };
 }
 void arch_status(const std::string& busy, double pct) {
     std::lock_guard<std::mutex> lk(SH().mu);
@@ -10463,32 +10515,49 @@ bool arch_snapshot(const std::string& name, SnapDone done) {
         for (const auto& [p, b] : c_held) held += b;
         // (bounded: 8 waiting, and the copies' bytes at one time)
         if (c_jobs.size() >= 8 || (!ec0 && held + sz0 > COPY_HELD_MAX)) return false;
-        c_jobs.push_back([path, tmp, done] {
-            std::error_code ec;
-            const auto sz = std::filesystem::file_size(path, ec);
-            if (ec) return done(404, "no such archive");
-            // the copy never takes the disk under the reserve plus a rotation unit (the next unit's archive write)
-            const double unit = g_arch_mb.load() > 0 ? std::min(rot::UNIT_MAX, rot::UNIT_FRAC * g_arch_mb.load() * 1e6) : rot::UNIT_MAX;
-            const auto sp = std::filesystem::space(doa_recordings_dir(), ec);
-            double avail = static_cast<double>(sp.available);
+        c_jobs.push_back([path, tmp, done0 = std::move(done)] {
+            // (fix round 2, G2: a throw before its answer - the download answered 500, the copy's bytes given back)
+            bool said = false;
+            auto done = [&said, &done0](int c, const std::string& m) {
+                said = true;
+                done0(c, m);
+            };
+            try {
+                arch::crash_point("copy:job");   // (the test: a throw in the job - G2)
+                std::error_code ec;
+                const auto sz = std::filesystem::file_size(path, ec);
+                if (ec) return done(404, "no such archive");
+                // the copy never takes the disk under the reserve plus a rotation unit (the next unit's archive write)
+                const double unit = g_arch_mb.load() > 0 ? std::min(rot::UNIT_MAX, rot::UNIT_FRAC * g_arch_mb.load() * 1e6) : rot::UNIT_MAX;
+                const auto sp = std::filesystem::space(doa_recordings_dir(), ec);
+                double avail = static_cast<double>(sp.available);
 #ifdef BHIST_TEST
-            if (g_test_avail) avail = static_cast<double>(g_test_avail());
+                if (g_test_avail) avail = static_cast<double>(g_test_avail());
 #endif
-            if (ec || avail < static_cast<double>(sz) + static_cast<double>(rot::RESERVE) + unit)
-                return done(507, "not enough disk space to copy the archive");
-            {
-                std::lock_guard<std::mutex> lk2(c_mu);
-                c_held[tmp] = static_cast<int64_t>(sz);
+                if (ec || avail < static_cast<double>(sz) + static_cast<double>(rot::RESERVE) + unit)
+                    return done(507, "not enough disk space to copy the archive");
+                {
+                    std::lock_guard<std::mutex> lk2(c_mu);
+                    c_held[tmp] = static_cast<int64_t>(sz);
+                }
+                std::filesystem::remove(tmp, ec);
+                std::string e;
+                bool cancelled = false;
+                if (!arch::copy_archive(path, tmp, &e, &cancelled)) {
+                    copy_release(tmp);
+                    if (cancelled) return done(503, "busy: the archive was being changed - try again");
+                    return done(500, "cannot copy the archive: " + e);
+                }
+                done(200, tmp);
+            } catch (...) {
+                if (!said) {
+                    copy_release(tmp);
+                    std::error_code ec;
+                    std::filesystem::remove(tmp, ec);
+                    done0(500, "cannot copy the archive: " + internal_words(std::current_exception()));
+                }
+                throw;
             }
-            std::filesystem::remove(tmp, ec);
-            std::string e;
-            bool cancelled = false;
-            if (!arch::copy_archive(path, tmp, &e, &cancelled)) {
-                copy_release(tmp);
-                if (cancelled) return done(503, "busy: the archive was being changed - try again");
-                return done(500, "cannot copy the archive: " + e);
-            }
-            done(200, tmp);
         });
     }
     c_cv.notify_all();
@@ -10623,7 +10692,7 @@ void arch_command(const std::string& cmd) {
                 if (a_jobs.size() >= 32) return set_last("BRG_ARCH_DELETE", false, "busy: try again");
             }
             // on the archive thread: never while a rotation writes one of its parts (the same thread)
-            arch_post([ref, dd, ds] {
+            arch_post(or_fail("BRG_ARCH_DELETE", [ref, dd, ds] {
                 std::vector<arch::FileInfo> files;
                 int code = 0;
                 std::string e;
@@ -10664,7 +10733,7 @@ void arch_command(const std::string& cmd) {
                 }
                 if (!fail.empty()) return set_last("BRG_ARCH_DELETE", false, fail + " (" + std::to_string(n) + " of " + std::to_string(files.size()) + " parts deleted)");
                 set_last("BRG_ARCH_DELETE", true, ref + " deleted (" + std::to_string(n) + " part" + (n == 1 ? "" : "s") + ")");
-            });
+            }));
             return;
         }
         const std::string name = arch::valid_name(cmd.substr(16));
@@ -10675,7 +10744,7 @@ void arch_command(const std::string& cmd) {
             if (a_jobs.size() >= 32) return set_last("BRG_ARCH_DELETE", false, "busy: try again");
         }
         // on the archive thread: never while a rotation writes (the same thread)
-        arch_post([name] {
+        arch_post(or_fail("BRG_ARCH_DELETE", [name] {
             const std::string path = arch_path(name);
             std::error_code ec;
             if (path.empty() || !std::filesystem::exists(path, ec)) {
@@ -10704,7 +10773,7 @@ void arch_command(const std::string& cmd) {
             g_arch_changed = true;
             set_last("BRG_ARCH_DELETE", true, name + " deleted");
             arch_wake();   // (trimmed follows)
-        });
+        }));
         return;
     }
     if (cmd.rfind("BRG_ARCH_EXPORT:", 0) == 0) {
@@ -11699,7 +11768,14 @@ void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
                 std::cout << "Bearing history: " << (tight ? "the disk is nearly full - the delete goes on in small steps" : "the delete goes on in its usual steps") << std::endl;
             }
             if (!on_worker([J, f, res, tight] {
-                    res->first = f(*J, &res->second);
+                    try {   // (fix round 2, G2: a step that throws fails - never "not now" for ever)
+                        arch::crash_point("span:step");   // (the test: a throw in a step - G2)
+                        res->first = f(*J, &res->second);
+                    } catch (...) {
+                        res->first = -1;
+                        res->second = internal_words(std::current_exception());
+                        throw;
+                    }
                     if (tight && res->first >= 0 && res->first != 2) del_breathe();
                 }))
                 return 3;
@@ -12020,7 +12096,24 @@ void delete_history(int vfo) { delete_job(vfo, 0); }
 
 bool delete_span(const SpanDel& d, SpanDone done, SpanProgress prog) {
     if (!g_running.load() || playback::active() || d.b <= d.a) return false;
-    arch_post([d, done, prog] { span_job(d, done, prog); });
+    // (fix round 2, G2: a throw before its answer - answered "stopped part way": the caller keeps the span pending)
+    auto said = std::make_shared<std::atomic<bool>>(false);
+    SpanDone once = [done, said](SpanEnd e, const std::string& w) {
+        if (!said->exchange(true) && done) done(e, w);
+    };
+    arch_post([d, once, prog, said] {
+        try {
+            arch::crash_point("span:job");   // (the test: a throw in the job - G2)
+            span_job(d, once, prog);
+        } catch (...) {
+            if (!said->load()) {
+                const std::string w = internal_words(std::current_exception());
+                std::cerr << "Bearing history: deleting a recording (" << utc_text(d.a) << " .. " << utc_text(d.b) << ") stopped part way: " << w << std::endl;
+                once(SpanEnd::failed, w);
+            }
+            throw;
+        }
+    });
     return true;
 }
 

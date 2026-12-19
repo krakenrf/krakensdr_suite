@@ -7209,8 +7209,9 @@ once, 3,000 a day, 7.4 M points: `seed_ids.py adsb`, the BHIST_TEST day).
   by weight (q / 255 x w): the stored form has no scale.
 - Written once a minute is over (`LB_SETTLE_S` 10 s after its end) or at a stop / a playback's start / the history
   off (`flush_all_lobes`): the open minute's rows are rewritten every 5 s, their lobes would be ~6x the store's
-  growth in writes. Until then an ID's moment takes them from memory. A kill loses at most the open minute's lobes
-  (the points stay).
+  growth in writes. Until then an ID's moment takes them from memory. A kill loses at most the lobes not written
+  yet (the points stay): once a row holds lobes, every rewrite of it - or of the row it joins - holds them too
+  (the piece's lobes as they are then), so no write ever takes lobes off the disk.
 - Bounds: lobes held in memory <= `ID_LB_MAX_BYTES` 96 MiB (100 aircraft: ~2.5 MB), beyond a result keeps its point
   and its lobe is counted lost; the queue <= `IQUEUE_MAX_BYTES` 32 MiB besides its 50,000 results (a result now
   carries 1.4 kB), drops counted in `ids.dropped`. A row of a chunk the rotation may be taking, whose lobes were not
@@ -7324,7 +7325,8 @@ test (`w11/t/t_fix1.cpp`, BHIST_TEST: `f1` .. `f6`; outputs `w11/out/fix1/`) tha
   BY` over a temp B-tree), copied them into the block and SQLite copied the row again; a unit's transaction (cache
   spill off) held up to `UNIT_MAX` 64 MB of lobes. Now: the unit's rows sorted by their keys alone and read one by
   one (the lobes through `sqlite3_blob_read` straight into the piece), a block cut at `ID_BLOCK_BYTES` 1 MB, its
-  lobes written into a zeroblob (no record copy), a unit's ID rows <= `UNIT_ID_MAX` 2 MB (+ one chunk). The step's
+  lobes written into a zeroblob (no record copy), a unit's ID rows <= `UNIT_ID_MAX` 2 MB (+ one chunk; 8 MB since
+  round 2, below). The step's
   added peak (VmHWM, the heap trimmed before): 100 talkers 58 -> 6 MB, 500: 270 -> 6 MB, 1,600: 45 (its lobes
   already lost, F2) -> 14 MB. A unit is ~2 minutes of lobes at 500 talkers: more, smaller archive segments.
 - The lobe cliff (F2). At the points' bound the shed dropped written pieces whose lobes were not written yet: at
@@ -7354,6 +7356,42 @@ test (`w11/t/t_fix1.cpp`, BHIST_TEST: `f1` .. `f6`; outputs `w11/out/fix1/`) tha
 - The harness (F7). `bhist_scale`'s pool of 48 spectra a class let deflate find repeats (the reviewer: 28.8 B a
   lobe with it, 38.2 with a new spectrum per result). It now makes a new MUSIC spectrum every result (a new
   covariance: power, packets, echo strength and noise drawn each time); the table above is measured with it.
+
+**Review fixes (round 2, 2026-12-20).** A second review of 1e645b7c..3b75d4c8 found four more; tests in
+`w11/t/t_fix2.cpp` (the reviewer's `r11b/t/t_r11b.cpp` with checks added; outputs `w11/out/fix2/`), each failing
+on 3b75d4c8:
+- Stored lobes taken off the disk (G1). A row whose lobes were already written (a stop, or the early write of a
+  shed, `drop_open`, `ids_retire`, `recover()`) was rewritten without them by the next 5-s write until the minute's
+  lobe write: a kill between lost them (the review: 400 B of lobes after the stop, 0 after the next write; after a
+  kill 33 points, 0 lobes). Now a write that replaces or deletes a row holding lobes writes the piece's lobes too
+  (as they are then: the memory holds every lobe its rows hold; the hot ones are quantized for the write, not
+  settled). A kill after each of the 60 s after a stop and restart: 40 of 60 kills (each before the minute's lobe
+  write) lost the stop's lobes before, 0 now; after `drop_open` and after the clock set back (`ids_retire`) the
+  lobes on disk went 38 -> 0 for up to 19 s, now never below 38; the reviewer's shed probe at 2,500 talkers: one
+  write found without lobes, now none. The cost: such a row's lobes are written every 5 s until the minute's lobes
+  are due.
+- A job that throws inside a transaction (G2). `run_job` caught it, but the store's transaction stayed open: the
+  next `BEGIN` failed unseen and its `COMMIT` committed the half write (a test job: its row committed by the lanes
+  rebuild's next step). A copy job or a span delete that threw never answered (a download, a recording's delete
+  waited until a restart); a span delete's step that threw was taken for "not now" and tried every second for
+  ever. Now `run_job` rolls back what the job left open on the worker's connection before any other job; a copy
+  answers 500 (its bytes given back), a span delete "stopped part way" (the caller keeps it pending), a step fails
+  the delete, `BRG_ARCH_DELETE` answers failed - each "an internal error (...) - try again". Tested with throws
+  at test hooks (`arch::crash_point`: `bhist:flush` before the flush's COMMIT, `copy:job`, `span:job`,
+  `span:step`) and a job that throws inside its own `BEGIN`: 9 of 9 checks (3b75d4c8: 5 fail; its hook-free check
+  - the half write committed - fails there).
+- `chunks.bytes` for a second's row across a restart (G3): the row replaced counted again (the review's chunk 3,
+  +45). The flush gives back the old row's bytes in its chunk first, as for minutes: every chunk's bytes = its
+  rows' through the restart, the joins, the lobes' write and a span's delete (5 of 5; 3b75d4c8: 3 fail).
+- The archiving's bound and its segments (G4). The step's added peak is bounded by the unit's ID rows and the
+  largest row (a minute of one track's IDs: 5.1 MB at 3,000 talkers). `UNIT_ID_MAX` 2 MB -> 8 MB: added peak 6 / 5
+  / 14 / 23 MB at 100 / 500 / 1,600 / 3,000 talkers with 2 MB, 11 / 12 / 18 / 24 MB with 8 MB. Segments at 100
+  talkers (`bhist_scale` day, store 500 MB, a day of rotation: 300 MB archived): 157 a day with 2 MB, 40 with 8 MB
+  (units of ~7.5 MB). Each unit rewrites the whole record (`meta.arch_files`, ~37 B a segment) in its transaction:
+  linear in the segments the archives hold. At the default archive limit (1,000 MB, ~3 days) that is ~5 kB; a year
+  of archive at 100 talkers would be ~15,000 segments, a ~0.55 MB record written 40 times a day (~22 MB a day;
+  with 2 MB: ~57,000 segments, ~2.1 MB, ~330 MB a day). Taken: 8 MB. The kill matrix (`kmk` / `krot` / `kver`,
+  6 and 18 minutes of 400 talkers): 18 + 24 crash points, every one the same store as without the crash.
 
 ## An ID's heat map (2026-12-20)
 
