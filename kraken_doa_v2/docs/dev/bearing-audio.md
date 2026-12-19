@@ -1345,10 +1345,44 @@ more there; measured in the receiver less (above).
 The writer copies the old file into `bearing_audio.pack.sqlite` (512-byte
 pages, the store's schema with the column order of a new store) 20 s after
 it opened it (`PACK_DELAY_MS`), in slices of at most 25 ms of its time
-(`PACK_SLICE_MS`) with 50 ms between (`PACK_WAIT_MS`, 200 otherwise): one
-`slice()` a pass, after the pass' own work (the commit, the envelope, the
-limit). The old file stays the store until the end; recording, playback,
-deletes and the limit go on in it.
+(`PACK_SLICE_MS`) and 128 kB of rows (`PACK_SLICE_BYTES`), its passes 50 ms
+apart while it copies (`PACK_WAIT_MS`, 200 otherwise): at most one `slice()`
+a pass, after the pass' own work (the commit, the envelope, the limit). The
+old file stays the store until the end; recording, playback, deletes and the
+limit go on in it.
+
+**Paced by the storage (round 2, 2026-12-19).** Copied as fast as the CPU
+went (~1.7 MB/s, the copy's own 4 MB checkpoints) the conversion held a Pi
+5's SD card for seconds at a time; the uWS loop's host-log append waited
+behind it and the live audio overran (`RingBuffer OVERRUN`, "late audio
+dropped": 14 - 20 s trains in 3 of 4 conversions, the orchestrator's gdb
+stacks). Now:
+- The copy's connection has no automatic checkpoint (its WAL hook counts
+  the frames instead); the writer checkpoints it itself every 256 kB of WAL
+  (`PACK_SYNC_BYTES`, PASSIVE: no reader has the copy open, so all of it).
+- After a slice the next one waits until the WAL bytes it wrote fit
+  `PACK_RATE_BPS` (768 kB a second); after a sync of t ms, at least
+  `PACK_SYNC_REST` x t (2 t) more: a slow card gets a slower copy, and a
+  third of the time at most goes to the copy's syncs.
+- Before the reader is asked to let go, both files' WAL are checkpointed
+  (the copy's, then the old file's, PASSIVE) and the writer rests 2 t: the
+  last step's own syncs (`journal_mode=DELETE` twice, the directory) then
+  have only seconds of recording left to write.
+- A slice or a sync that fails leaves both files as they were (the copy's
+  transaction rolled back, or committed with the log entries still in the
+  old file); it is tried again a second later, and only 30 failures in a
+  row (`PACK_FAIL_MAX`) give the copy up (round 1 gave it up at the first:
+  one kill test lost 126 MB of copy to a failure with another program
+  writing the old file). The first failure is logged with the step and both
+  connections' errors.
+- The status' `audio` object gains `packed` (the stores packed since the
+  start, its last member): the page's rule "the store's bytes fell: audio
+  was deleted" (`baOnStatus` -> `baGone`, which restarts a playing session)
+  skips a fall that comes with a new `packed`; a fall of `oldest` is still
+  a deletion. An older page keeps its one restart (~0.2 s) at the swap.
+- The telemetry logs (host log, WB board log) are appended by a thread of
+  their own, no longer on the uWS loop (*wideband-variant.md*, "The
+  writes", which lists the loop's periodic writes still left).
 
 - From the copy's first moment, triggers in the old file log every change
   of a chunk (its id) or of an `env_min` row (track, minute) into
@@ -1384,9 +1418,16 @@ deletes and the limit go on in it.
 - Log lines (stdout): "Bearing audio: packing the store (499.2 MB, pages of
   4096 -> 512 bytes) - recording goes on", "... goes on (... MB written of a
   ... MB store)" after a restart, "... the store is packed - 499.2 MB ->
-  301.5 MB, 130326 chunks copied in 7 s (7 s since it began), its last step
-  164 ms"; "put off - the disk has ..." (stdout), "stopped (...) - the store
-  goes on as it is; tried again in 10 min" (stderr). No UI.
+  301.5 MB, 130326 chunks copied in 558 s (558 s since it began), its last
+  step 225 ms - 0 the last slice, 24 the store's WAL, 41 the copy's, 110 the
+  swap, 50 the open; 1023 syncs of the copy (the longest 1057 ms), 23 ms
+  before the reader's hold"; "put off - the disk has ..." (stdout); "packing
+  the store: <step> (the copy: <error>, the store: <error>) failed - tried
+  again" (the first of a row), "stopped (...) - the store goes on as it is;
+  tried again in 10 min" (stderr). The store's own checkpoints: "Bearing
+  audio: N checkpoints of the store since the start, M ms on average, the
+  longest L ms" at the end, "a checkpoint of the store took N ms (the disk
+  is slow)" for one of a second or more (one a minute at most). No UI.
 - An older build (da426c50) opening the old file meanwhile records into it,
   plays it, deletes and trims it as always: the triggers log its changes
   too (`pack_log` is a table it does not know), and the next start of this
@@ -1406,13 +1447,28 @@ start - so did it without any copy (a 512 store, the same scene: 3, 24, 39;
 da426c50 on its own: 75): the bearing store's pairing on this loaded
 machine, not the copy.
 
-On a Pi 5 (to time it where it matters, the SD card): a TEST build of this
-branch with moved ports, a 4096-page store of ~500 MB (the job's scratch:
-`bigstore.py <a da426c50 run's cwd> <dir> 500` repeats a real store's rows
-back in time),
-then `pack_time.sh <TEST kraken_doa> <dir> <scratch dir on the SD card>
-/dev/shm/pt` (the log in RAM: a log file on the SD card stalls the
-receiver's threads). Not yet run on a Pi.
+Round 2 (paced, the same x86): 499 MB -> 302 MB in 558 s (1023 syncs of the
+copy, the longest 1057 ms - this machine at load 7 - 12 from other jobs; its
+last step 225 ms); with three WBFM decimators recording during the kill
+tests below 504.6 MB -> 305.0 MB in ~9.5 min.
+
+On a Pi 5 (to time it where it matters, the SD card): see *On the Pi 5's SD
+card* below.
+
+**The store's own checkpoint stays at 4 MB (decision, round 2).** Measured
+on x86 (`meas2.sh`, 15 min, three WBFM VFOs at 16 kbit/s, a new 512 store,
+`KRAKEN_BAUD_TEST_CKPT_KB`): the audio's writes per hour of recorded audio
+(the run less the audio-off run, 67.4 MB/h) 14.6 MB at 4 MB, 16.1 MB at
+1 MB, 32.2 MB at 256 kB (fdatasync calls 36 / 48 / 171 over the process'
+~16 min): every checkpoint writes the b-trees' hot pages and the file
+system's journal again. At 4 MB a 512 store checkpoints every ~5 min at
+16 kbit/s with three VFOs (the second Pi soak below: 3 in 20 min, 1.4 s on
+average, 2.5 s at the longest on that card - none of them seen in the audio
+or the web answers: the store's thread waits, the loop does not); the stall the orchestrator saw
+without a conversion (one burst of 9 OVERRUN lines in 18 min) came from the
+loop thread's host-log append, now on a thread of its own
+(*wideband-variant.md*, "The writes"). Each checkpoint is timed (a log line
+at the end, and one for a checkpoint of a second or more).
 
 **Tests** (all on the TEST build, the job's scratch):
 - Kills: the receiver killed with SIGKILL at random moments of the copy
@@ -1458,6 +1514,78 @@ receiver's threads). Not yet run on a Pi.
   `dropped` check), t_journey_m1 38 / 41 and 39 / 41 (waveform coverage),
   t_wavegap 8 - 22 s and 8 - 24 s; t_acc_fm 44 / 46 on this one at load 45
   (two bearing lanes' fill; not run on da426c50 at that load).
+- Round 2 (the paced copy, on x86): the kills again, 10 each on the 499 MB
+  store, 10 - 90 s after each start (the first once the copy had begun),
+  three WBFM VFOs recording: without a second connection all passed (every
+  snapshot's chunks in the store just before the swap 10 / 10, the replaced
+  store equal to the packed one, the seed's chunks unchanged in the final
+  store, integrity ok after every kill); with the second connection writing
+  (32039 inserts, 22802 deletes, 18502 updates of chunks, 10992 / 7311
+  `env_min` puts / deletes) the same, packed, integrity ok, equal. kill:1 -
+  kill:5 each passed again. A run of the round-1 build with the second
+  connection lost its copy once ("copying failed: not an error" - an error
+  of the old file's connection, read from the copy's: the reason the
+  failures are now retried and logged with both).
+- The final build (the checkpoint hook too) again: 10 kills without and 10
+  with the second connection (31896 / 22882 / 18465 chunk inserts / deletes
+  / updates): both passed as above; the store's own checkpoints there 153,
+  4 ms on average.
+- The page during the swap (`t_swap.py`, the orchestrator's: the recorded
+  audio playing while the copy is put in place): this page and receiver -
+  no deletion seen, the session on through the swap (one stall at the start
+  of playback, 0.1 s, as in the orchestrator's control run); the previous
+  page (8bb924cb) on the same receiver - one `baGone` and a 0.2 s stall at
+  the swap, as the orchestrator saw.
+
+### On the Pi 5's SD card (round 2)
+
+The orchestrator's Pi 5 (krakensdr-roof, a 59 GB card 86 % full, the user's
+own heimdall and kraken_doa running): a TEST build with moved ports
+listening to the user's heimdall, three WBFM VFOs recording, the 500 MB
+4096-page store `big500` (232k chunks of 64 kbit/s rows: it packs to 483 -
+507 MB, little gain - the test is the load). Each run: the web port asked
+twice a second (`curl`, HTTPS), the `RingBuffer OVERRUN` and "late audio
+dropped" lines counted, the recorded chunks' gaps, `cmp_store.py` (every
+chunk and envelope minute of `big500` in the result, unchanged). Logs in
+/dev/shm.
+
+| run | time of the copy | OVERRUN lines | late-audio lines | web answers (slowest) | last step | store vs big500 |
+|---|---|---|---|---|---|---|
+| soak, da426c50 (no copy), 20 min | - | 0 | 0 | 1982 (0.115 s) | - | - |
+| soak, this build (no copy), 20 min | - | 0 | 0 | 2113 (0.259 s, at the start) | - | - |
+| soak, this build again (after c2, load 7 - 9), 20 min | - | 0 | 0 | 1984 (0.105 s) | - | - |
+| c1: conversion | 4290 s (72 min) | 0 | 6 (101 - 111 ms each) | 7247 (0.180 s), none slower than 0.3 s | 477 ms | PASS |
+| c2: conversion, the receiver killed (SIGKILL) 600 s into the copy | 3573 s (60 min; 2948 s after the restart, from 85.7 MB) | 0 | 0 | 6019 (0.154 s); 2 unanswered at the kill (the restart) | 924 ms | PASS |
+| c3: conversion | 2503 s (42 min) | 0 | 1 (102 ms) | 4457 (0.175 s) | 628 ms | PASS |
+| c4: conversion, the final build (the slow-checkpoint line) | 3307 s (55 min) | 0 | 0 | 5779 (0.204 s) | 376 ms | PASS |
+
+(Round 1's copy on the same card, the orchestrator's runs: OVERRUN trains
+of 14 and 20 s and 1240 ms "late audio" drops in 3 of 4 conversions, its
+last step 0.6 - 2.4 s.) The recorded
+audio's only gaps in every run: 1.3 - 1.5 s every 5 min - the user's
+heimdall (its periodic work), in the soak of da426c50 too.
+
+What the card does: during c1 the card wrote ~280 kB/s at about a third of
+its time busy (`/sys/block/mmcblk0/stat`), each write waiting ~380 ms; a
+single 256 kB sync of the copy took up to 26.9 s (1602 syncs), and the old
+store's own checkpoints (4 MB of 4096-byte pages, every ~100 s) took 1.9 -
+5.9 s on average, up to 28.7 s (28 - 44 a run; c4 logged the nine of a
+second or more). A thread sampler (the receiver's
+threads in D state, every 50 ms, 25 min of c1) saw the audio store's thread
+(its syncs), the bearing store's and once an unnamed thread in `write()`
+(6 s; the telemetry logs' writer is one) wait for the card for seconds at
+a time - never the uWS loop, and no OVERRUN. `dd` of 4 MB with fdatasync into the same
+folder: 0.2 s when the card was idle, 1.7 - 3.4 s while it was busy. The
+conversion's time is the card's: 1 GB written (WAL + file) at a third of a
+slow card's time. Faster on such a card only by a larger share of it
+(`PACK_SYNC_REST` 1: about half the time) - not done: what else waits then
+was not measured.
+
+The late-audio lines (c1: 6, c3: 1, c2 / c4: none; ~100 ms each, the
+mixer's buffer held 200 ms for 2 s - not an OVERRUN, no gap in the
+recording): at the one the thread sampler covered no thread but the store's
+writers waited for the disk; the Pi ran at load 7 - 10 then (two receivers
+and the user's heimdall on 4 cores). None in the three soaks.
 
 ### CPU
 

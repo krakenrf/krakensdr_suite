@@ -1552,9 +1552,11 @@ struct Store {
         g_ckpt_n.fetch_add(1);
         g_ckpt_ms.fetch_add(t);
         if (t > g_ckpt_max.load()) g_ckpt_max.store(t);   // (the writer's connection only: one thread)
-        static int64_t said = INT64_MIN;
-        if (t >= 1000 && s0 - said >= 60000) {
+        static int64_t said = 0;
+        static bool once = false;
+        if (t >= 1000 && (!once || s0 - said >= 60000)) {
             said = s0;
+            once = true;
             std::cout << "Bearing audio: a checkpoint of the store took " << t << " ms (the disk is slow)" << std::endl;
         }
         return SQLITE_OK;
