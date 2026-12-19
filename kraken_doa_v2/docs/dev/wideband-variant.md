@@ -81,6 +81,20 @@ the compression came with its follow-up, 2026-11-23):**
   real receiver's ~0.8 / ~0.55 MB a day plain (PR #5) gives about the same
   (the ratio follows the noise in the readings). An event file is a few
   hundred bytes; gzip gains little there, it is kept for one rule.
+- **The writes: a thread of their own (2026-12-19, work order W9-PACK).**
+  `host_log_tick` runs on the uWS loop (the 2 Hz system status), and so
+  does the board's "telemetry lost" event; they appended there. On a Pi 5's
+  SD card such an append waited seconds behind another file's sync (the
+  audio store's checkpoint): the loop stalled, the live audio's ring
+  buffer overran (`RingBuffer OVERRUN`, "late audio dropped"). Every row
+  and event of both logs now goes to one writer thread (`host_post`), in
+  order, into the file of the moment it was made - files and lines as
+  before; at most 1024 wait (a disk that takes none for that long: the
+  newest are dropped and counted on stderr); `host_log_stop()` (main, at
+  shutdown) writes what waits. Other periodic writes still on the loop
+  (not moved): trunk following's control-channel file and systems file
+  (`trunk_follow.cpp` `cc_save` / `save`, on its 50 ms tick, seconds to
+  minutes after a change).
 - **The rule: plain for N days, then gzipped for M more, then deleted** -
   the decoder log's (*decoder-log.md* "Plain for N days, then compressed
   for M more") and its code: `utils/log_retention.hpp` (`retention_action`,

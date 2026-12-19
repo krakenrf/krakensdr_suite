@@ -53237,10 +53237,12 @@ function baFinSeen(v) {
 function baOnStatus(m) {
   const A = m && m.audio && typeof m.audio === 'object' ? m.audio : null;
   const P = baAudPrev;
-  baAudPrev = A ? {oldest: +A.oldest || 0, bytes: +A.bytes || 0} : null;
+  baAudPrev = A ? {oldest: +A.oldest || 0, bytes: +A.bytes || 0, packed: +A.packed || 0} : null;
   if (!A) return;
   baFinSeen(A.final);
-  if (P && ((P.oldest > 0 && baAudPrev.oldest !== P.oldest) || baAudPrev.bytes < P.bytes)) baGone();
+  // (`packed` counts the stores packed into smaller pages: their bytes fall then, nothing deleted - W9-PACK)
+  const fell = !!P && baAudPrev.bytes < P.bytes && baAudPrev.packed === P.packed;
+  if (P && ((P.oldest > 0 && baAudPrev.oldest !== P.oldest) || fell)) baGone();
 }
 function baGone() {
   baGones++;
@@ -54988,8 +54990,9 @@ function baSetMb(inp) {
 // ("Audio quality", 2026-12-18; bearing-audio.md "Audio quality") the Opus bitrate of what is recorded from now on
 // (BRG_AUD_KBPS): kbit/s, what it is good for, and the measured store growth of one decimator's open squelch (MB an
 // hour, the store's pages included - what the limit and the disk see; 8 / 12 / 16 / 24 / 32 / 64 kbit/s measured
-// 5.1 / 7.6 / 13.8 / 15.2 / 17.4 / 31.9 MB/h, 2026-12-18). A receiver without audio.kbps: no control
-const BA_KBPS = [[8, 'speech only', 5], [12, 'speech', 8], [16, 'standard', 14], [24, 'speech + music', 15], [32, 'music', 17], [64, 'best', 32]];
+// 5.1 / 7.6 / 13.8 / 15.2 / 17.4 / 31.9 MB/h, 2026-12-18; with the store's 512-byte pages (W9-PACK, 2026-12-19)
+// 4.7-5.8 / 6.3-6.9 / 8.3 / 12.1-13.5 / 15.7-16.5 / 30.9-31.7 MB/h). A receiver without audio.kbps: no control
+const BA_KBPS = [[8, 'speech only', 5], [12, 'speech', 7], [16, 'standard', 8], [24, 'speech + music', 13], [32, 'music', 16], [64, 'best', 31]];
 function baQualRender(A) {
   const row = $id('dr-aud-q-row'), sel = $id('dr-aud-kbps');
   const k = A && Number.isInteger(A.kbps) ? A.kbps : null;

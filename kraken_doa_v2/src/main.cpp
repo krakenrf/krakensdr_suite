@@ -45,6 +45,7 @@
 #include "updater.hpp"
 #include "submit.hpp"
 #include "sigclass_service.hpp"
+#include "wb_board.hpp"
 #include "digital/dig_plugin.hpp"
 #include <iostream>
 #include <thread>
@@ -603,6 +604,7 @@ int main(int argc, char* argv[]) {
     doa_http_worker.detach();
 
     SettingsStore::stop();    // Joins the writer thread, flushing any last change
+    host_log_stop();          // the host log's queued rows written (its writer thread joined)
 
     FFTProcessor::cleanup();
 
