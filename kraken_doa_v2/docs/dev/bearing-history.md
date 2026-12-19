@@ -4340,7 +4340,8 @@ and the words). The design: R1 - R5, R8, R9 of the round's brief.
   Open, Layers -> Replay) lands in File; Replay (and a Live selection,
   below) in Live. A replay plays on only where it is seen (`lrSeen`: the
   window on its mode, or its drawings on a shown map).
-- **The top line** (`#bh-head`): Live - the VFO select (`#bh-vfo`, at
+- **The top line** (`#bh-head`; since 2026-12-20 see *The top line (2026-12-20)*: New, Recordings and a storage
+  button there, the chip's figures in a popup): Live - the VFO select (`#bh-vfo`, at
   least 102 px: "D0 433.1000" whole), the record switch with its state
   word (`#dr-on`, `#dr-state`: Recording / Off / Error / Playback: paused),
   the chip (`#bh-rec-t`), the gear (`#bh-recbtn`, icon only, tip
@@ -6157,7 +6158,8 @@ fit, Remove, More with the layers; no transport, no timeline, no "to the end").
 **A recording file in the timeline (M3).** The Live | File switch is gone (its `bhMode` and the remembered
 `kraken_bh_mode` with it; an old `kraken_bh_mode` in a browser is ignored, `kraken_bh` is read as before). What the
 window shows is derived: `bhModeNow()` is 'file' while a file is open in the timeline, being read, or the files' lists
-are shown (`bhFiles`), else 'live'. The "..." menu's **Open a recording file...** (`#bh-openf`, `bhFilesSet(true)`)
+are shown (`bhFiles`), else 'live'. The "..." menu's **Open a recording file...** (`#bh-openf`, `bhFilesSet(true)`; since
+2026-12-20 the Recordings list's *Open a file...*, the menu's only without recordings)
 shows today's two lists (archived days, this receiver's files - open / download / CSV / delete; Open from this
 computer in the head) in place of the plots, with a head line and its x (`#bh-files-x`). A file opened there, dropped
 on the window or the map, or opened by the map's Layers -> Replay (with nothing loaded: the lists) lands as before
@@ -6894,7 +6896,8 @@ no bearings, path-like names): each ended within 0.2 s, no exception - except th
 declared, an SQLite header vouching for 1 GB, zeros): inflated in full, 5.7 s, the JS heap ~2.2 GB until collected,
 then "damaged (its checksum does not match)".
 
-**The page** (round 3): the Recording popover (the gear) keeps the present recording - its name, and its start when
+**The page** (round 3; since 2026-12-20 New recording and Recordings are on the top line - *The top line (2026-12-20)*):
+the Recording popover (the gear) keeps the present recording - its name, and its start when
 it has a name (unnamed, its name is its start) -, **New recording** and **Recordings (n)**. The list is the
 **Recordings dialog** (`#brc-dlg`, the page's own dialog kind; also the window's "..." menu → *Recordings...*): New
 recording and the count at its head, then one row per recording, the present one first and marked *recording now*,
@@ -7184,6 +7187,39 @@ and 50 to tell the pages apart; open. Both receivers side by side
 (two fake heimdalls, the same load), 120 s with a burst of 14 Bearings commands every 10 s: no audio chunk dropped
 on either, the same chunks stored. Scripts `t_now.py`, `t_quick.py`, `idle.py`, `idle_off.py`, `burst.py`,
 `delayed.py`, `dbg4.py`, `dbg5.py`, `twin.py` in the job's scratch (`w9n/e2e`).
+
+## The top line (2026-12-20; work order W10-B, page only)
+
+The user: "The controls to start a new recording, and load a recording should be on the menu bar, not hidden away in
+a second menu. To make space, the text showing the MB usage could be put into a popup instead."
+
+**What moved where** (the Bearings window's top line, `#bh-head`, Live):
+
+| Before | Now |
+|---|---|
+| Recording popover (the gear): *New recording*, *Recordings (n)* | the line itself, after the Record / Audio switches: **New** (`#bh-newbtn`, `brcNew`: its name asked first, as before) and **Recordings** (`#bh-recsbtn`, `brcOpen`; the count in its `aria-label`) - only with a receiver that has recordings (`brcHas()`) |
+| "..." menu: *Recordings...*, *Open a recording file...* | Recordings; the list's head has **Open a file...** (`#brc-openf`: closes the list, `bhFilesSet(true)` - the receiver's files and this computer). The "..." menu keeps the heat map; *Open a recording file...* stays there only for a receiver without recordings (no Recordings button) |
+| the chip (`#bh-rec-t`): audio size / MB an hour / room, "bearings x/y MB", archives, "every N s", since - errors first | the **storage button** (`#bh-usebtn`, icon only, "Storage used") opens a popup (`#bh-usepop`, `bhUseRender`): the warnings in full, then one figure per line - Audio, Audio writes, Audio left, Disk free, Bearings, Archives (+ files kept by hand, copies ...), Rows every, Since |
+| an error / warning first in the chip, in the warning or caution colour | the same button turns into a **chip**: the warning icon and a short text - "archive error" / "archives wait", "N files unreadable", "N files not read", "N parts missing", "N newer archives", "archiving / deleting N %", "low disk", "audio error" (+N when more) - in the warning colour for an archive error that does not wait (`bhArchErrWait`, as the popover's note) and damaged files, the caution colour otherwise; its tip the full text when it is one sentence. A warning is never only in the popup |
+
+`#bh-rec-t` stays for an older receiver's Start / Stop logger ("Recording (Start / Stop)" / "Not recording"); New,
+Recordings and the storage button are hidden there. The Recording popover keeps the present recording's name and
+its settings. A New pressed on the line, with neither the popover nor the list open, is acknowledged in the window's
+status line (`bhNavSay`, "New recording started").
+
+**Fit** (`bhHeadFit`): the labels give way in order - Export's word (`.tight`), View's (`.noview`), Recordings'
+(`.nolist`), New's (`.nonew`), the state's word (`.noword`: its dot), the chip's words (`.nowarnw`: the warning icon
+stays, in its colour) - then `.tighter`. An older receiver's text is whole or dropped.
+
+**Tests** (job scratch `w10b/e2e`, fresh stacks with an empty store on the programme scene, fresh browser profiles,
+real clicks): `t_bar.py` (new) - New twice from the line (a name each), the list from the line, an older recording
+shown from it, its *Open a file...* to the files' lists, the storage popup's figures against the status, a warning
+forced by the archive limit raised past the free disk (the chip "low disk", its popup), an archive error and an
+archiving played into the status, the fit at 1600 x 1000, maximised and 390 px (recording, a warning, a receiver
+without recordings, one with the Start / Stop logger): 65 of 65; the page before 4 of 18, then stopped (no storage
+popup). The journeys, moved to the new places (New / Recordings / *Open a file...* from the line; `t_journey_m1`'s
+point 3 reads the storage popup, one press, where it read the line): `t_audq` 11 / 11, `t_scope` 24 / 24, `t_rec2`
+52 / 52, `t_journey_m1` 41 / 41 - as on the page before with the old places.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 

@@ -648,12 +648,23 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 /* (2026-12-18) the labels give way before the recording's counter does (bhHeadFit's ladder): Export's word (.tight),
    View's (.noview), then the state's word (.noword: its dot, the word in the chip's tip) */
 .bh-head.noview .bh-viewb > span {display:none}
+/* (2026-12-20) New recording and Recordings on the line (their words go after View's), the storage button: an icon, a
+   warning its short words in the warning / caution colours (they go last: its icon stays) */
+.bh-head.nolist #bh-recsbtn > span, .bh-head.nonew #bh-newbtn > span, .bh-head.nowarnw #bh-usebtn > span {display:none}
+#bh-usebtn.loss {color:var(--bad-t);border-color:var(--bad-t);font-weight:600}
+#bh-usebtn.wait {color:var(--warn-t);border-color:var(--warn-t)}
+#bh-usebtn > span:empty {display:none}
+.bh-usewarn {margin:2px 0 6px}
+.bh-usewarn > div {display:flex;align-items:flex-start;margin:3px 0;line-height:1.4}
+.bh-usewarn .ic {flex:none;margin-top:1px}
+.bh-usewarn .loss {color:var(--bad-t)}
+.bh-usewarn .wait {color:var(--warn-t)}
+.bh-usel .kv > span:first-child {color:var(--t3)}
+.bh-usel .kv > span:last-child {text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 /* the line still too long with the IDs' control beside the VFO (its widest - "<name> · every frequency (N)" - at 1366
    in the small layout: Recording and Export ran under the maximise and close buttons): that control on a line of its
    own under the VFO, as on a phone (bhHeadFit, measured) */
 .bh-head.two .bh-hl {flex-wrap:wrap;row-gap:4px}
-.bh-rec-t.loss {color:var(--bad-t);font-weight:600}
-.bh-rec-t.wait {color:var(--warn-t)}
 .bh-notice {display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--t1);background:var(--s2);border:1px solid var(--l2);border-radius:5px;padding:3px 6px;margin:2px 0}
 .bh-notice[hidden] {display:none}
 .bh-notice span {flex:1;min-width:0}
@@ -665,12 +676,18 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-sel-t:empty {display:none}
 #bh-selbtn.on {background:var(--ac-d);border-color:var(--ac)}
 .bh-head .btn {height:22px;display:inline-flex;align-items:center;gap:4px;padding:0 7px;flex:none;white-space:nowrap}
+.bh-head .btn[hidden] {display:none}
 #info-panel.brg .info-tab-list {flex:none}
 @media (max-width:768px) {
   /* a phone: two lines at most - the name, Live | File (and File's Open) on the first; Live's switch with
      its state dot, the VFO and the icons on the second (the state's word and the figures in its tip) */
   .bh-head {flex-wrap:wrap;row-gap:4px}
   .bh-hl {flex:1 1 100%;flex-wrap:nowrap}
+  /* (2026-12-20: with New, Recordings and the storage button the line is longer - the window's name and its close on
+     the first line, the whole top line on the second) */
+  #info-panel.brg .info-tabs {flex-wrap:wrap;row-gap:4px}
+  #info-panel.brg .bh-head {order:1;flex:1 1 100%;margin-left:0}
+  #info-panel.brg .bh-hl {flex:0 1 auto}
   .bh-rec-t, .bh-rec .dr-state span, .bh-head .bh-xl {display:none}
   .bh-rec .dr-state {font-size:0;gap:0}
   .bh-rec .dr-state::before {content:'';width:8px;height:8px;border-radius:50%;background:var(--t5)}
@@ -956,7 +973,6 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .dr-rec-cur {display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;margin:2px 0 4px;min-width:0}
 .dr-rec-cur .n {color:var(--t1);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
 .dr-rec-cur .s {color:var(--t3);font-size:11.5px}
-.dr-rec-btns {display:flex;gap:5px;flex-wrap:wrap;margin:0 0 4px}
 .sf-dlg.brc-dlg {width:860px;max-height:min(720px,100%);display:flex;flex-direction:column;overflow:hidden;padding-bottom:6px}
 .brc-dlg > .sf-dlg-h {flex:none}
 .brc-dlg .ic {vertical-align:-2px}
@@ -4720,16 +4736,23 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <div class="info-tabs">
             <span id="info-tab-list" class="info-tab-list"></span>
             <!-- the Bearings window's top line (BEARING HISTORY: bhHead): Live | File, then what the mode
-                 needs most - Live: the VFO, the recording's switch and state, Recording (its settings) and
-                 Export (popovers below); File: Open. Shown while the panel shows the bearings -->
+                 needs most - Live: the VFO, the recording's switch and state, New recording, Recordings, the
+                 storage figures (a popup; a warning on its button), Recording (its settings) and Export (popovers
+                 below); File: Open. Shown while the panel shows the bearings -->
             <span class="bh-head" id="bh-head" hidden>
               <span class="bh-hl">
                 <span class="bh-rec" id="bh-rec">
                   <label class="dr-sw" title="Record the bearings of every VFO with DoA, even with no page open"><input type="checkbox" class="sw" id="dr-on" onchange="drSetHist(this)"><span class="dr-state" id="dr-state">Record</span></label>
                   <!-- (a receiver with the bearing audio: record the audio too - 🔊 BEARING AUDIO, baRecRender) -->
                   <label class="dr-sw dr-aud" id="dr-aud-l" style="display:none"><input type="checkbox" class="sw" id="dr-aud" aria-label="Record the audio too" onchange="baSetRec(this)"><svg class="ic" aria-hidden="true"><use href="#i-speaker"/></svg></label>
+                  <!-- (an older receiver: its Start / Stop logger's state) -->
                   <span class="bh-rec-t" id="bh-rec-t"></span>
                 </span>
+                <!-- (2026-12-20, a receiver with recordings - brcHas) New recording (its name asked first) and the list -->
+                <button type="button" class="btn sm" id="bh-newbtn" hidden onclick="brcNew()" aria-label="New recording" title="End the current recording and start a new one"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>New</span></button>
+                <button type="button" class="btn sm" id="bh-recsbtn" hidden onclick="brcOpen(this)" aria-haspopup="dialog" aria-label="Recordings" title="Recordings: show, open a file, save, rename, delete"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg><span>Recordings</span></button>
+                <!-- the storage figures (bhPopToggle('use'), bhUseRender); a warning: its short words here too -->
+                <button type="button" class="btn sm" id="bh-usebtn" hidden onclick="bhPopToggle('use')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-usepop" aria-label="Storage used" title="Storage used"><svg class="ic" aria-hidden="true"><use href="#i-chart"/></svg><span id="bh-usew"></span></button>
                 <button type="button" class="btn sm" id="bh-recbtn" onclick="bhPopToggle('rec')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-recpop" aria-label="Recording settings" title="Recording settings"><svg class="ic" aria-hidden="true"><use href="#i-gear"/></svg></button>
                 <button type="button" class="btn sm" id="bh-xbtn" onclick="bhPopToggle('x')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-xpop" aria-label="Export" title="Export a span of the recording to a file"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="bh-xl">Export</span><span class="bh-xpct" id="bh-xpct"></span></button>
                 <!-- the window's "..." menu (bhPopToggle('more')): what the window does beyond the timeline -->
@@ -4759,14 +4782,11 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>bearings</b> of every VFO with DoA, <b>all the time</b>, on <span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>; past the size limit the oldest go. The <b>Bearings</b> window shows them. For IQ or audio use the <b>IQ &amp; Audio Recorder</b>.</span></span></div>
             <div id="dr-new" style="display:none">
               <div class="kv" id="dr-since-row"><span>Since</span><span id="dr-since">&mdash;</span></div>
-              <!-- recordings (a receiver with brg_hist.rec - brcRender): the present one, New recording and the list's
-                   button (the list itself: the Recordings dialog, #brc-dlg-bg) -->
+              <!-- recordings (a receiver with brg_hist.rec - brcRender): the present one (the list itself: the
+                   Recordings dialog, #brc-dlg-bg) -->
               <div id="dr-recs" hidden>
+                <!-- (2026-12-20: New recording and Recordings are on the top line) -->
                 <div class="dr-rec-cur"><span class="s">Recording</span><span class="n" id="dr-rec-name">&mdash;</span><span class="s" id="dr-rec-since"></span></div>
-                <div class="dr-rec-btns">
-                  <button type="button" class="btn sm" id="dr-rec-new" onclick="brcNew()" title="End the current recording and begin a new one"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>New recording</span></button>
-                  <button type="button" class="btn sm" id="dr-rec-all" onclick="brcOpen(this)" aria-haspopup="dialog" title="All recordings: show, save, rename or delete"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg><span id="dr-rec-all-t">Recordings</span></button>
-                </div>
                 <div class="dr-note" id="dr-rec-note" aria-live="polite"></div>
               </div>
               <div class="ctrl-row">
@@ -4921,9 +4941,15 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <div class="view-pop bh-pop" id="bh-morepop" role="dialog" aria-label="More" hidden>
             <div class="bh-zooms">
               <button class="btn sm" type="button" id="bh-heat" onclick="bhPopClose(false); bhRangeHeat(true)" title="Show the view's track, bearings and heat map on the map"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg><span>Heat map of the view</span></button>
+              <!-- (2026-12-20: a receiver with recordings opens files from the top line's Recordings - brcOnStatus) -->
               <button class="btn sm" type="button" id="bh-openf" onclick="bhPopClose(false); bhFilesSet(true)" title="Open a file from the receiver or this computer in the timeline"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open a recording file…</span></button>
-              <button class="btn sm" type="button" id="bh-recs" hidden onclick="bhPopClose(false); brcOpen($id('bh-morebtn'))" aria-haspopup="dialog" title="All recordings: show, save, rename or delete"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg><span>Recordings…</span></button>
             </div>
+          </div>
+          <!-- (2026-12-20) the storage figures, one per line, warnings first (the top line's storage button - bhUseRender) -->
+          <div class="view-pop bh-pop" id="bh-usepop" role="dialog" aria-label="Storage" hidden>
+            <div class="vp-head">Storage</div>
+            <div class="bh-usewarn" id="bh-use-w"></div>
+            <div class="bh-usel" id="bh-use-l"></div>
           </div>
           <!-- the time the graph shows: presets (bhSetSpan) -->
           <div class="view-pop bh-pop bh-zoompop" id="bh-zoompop" role="dialog" aria-label="Time shown" hidden>
@@ -5680,6 +5706,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <div class="sf-dlg-h"><span id="brc-dlg-title"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg> Recordings</span><span class="x" onclick="brcClose()" title="Close (Esc)" role="button" tabindex="0" aria-label="Close" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();brcClose()}"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg></span></div>
     <div class="brc-top">
       <button type="button" class="btn sm" id="brc-new" onclick="brcNew()" title="End the current recording and begin a new one"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>New recording</span></button>
+      <!-- (2026-12-20) a file from the receiver or this computer: the window's files' lists (bhFilesSet) -->
+      <button type="button" class="btn sm" id="brc-openf" onclick="brcClose(true); bhFilesSet(true)" title="Open a file from the receiver or this computer in the timeline"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open a file…</span></button>
       <span class="brc-cnt" id="brc-cnt"></span>
       <button type="button" class="btn sm brc-all" id="brc-all" onclick="bhScopeAllSet(bhUi.sc !== 'all')" aria-pressed="false" title="Show every recording on one timeline."><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg><span>Show all</span></button>
     </div>
@@ -43858,84 +43886,97 @@ function bhLayoutClasses() {
   if (typeof bhArchRender === 'function') bhArchRender();
   head.classList.toggle('file', file);
 }
-// the recording's line in the top line (Live): its state on the switch (Recording / Off / Error / Playback: paused), then
-// stored of the limit · rows every N · since, as many as fit (bhHeadFit; an older receiver: its Start / Stop logger's state) - the whole in its tip
+// the recording's part of the top line (Live): its state on the switch (Recording / Off / Error / Playback: paused);
+// (2026-12-20, bearing-history.md "The top line") New recording and Recordings (a receiver with recordings), the storage
+// button - its figures in a popup (bhUseRender), a warning's short words on the button itself, never only in the popup;
+// an older receiver: its Start / Stop logger's state as text
+let bhUse = {warns: [], figs: []};   // warnings [{t: short, full, cls: 'loss' | 'wait'}], figures [[label, value]]
 function bhRecLine() {
-  const t = $id('bh-rec-t'), on = $id('dr-on'), st = $id('dr-state');
+  const t = $id('bh-rec-t'), on = $id('dr-on');
   if (!t) return;
-  let h = '', tip = '';
-  let parts = [], plan = null;
+  let h = '';
+  const warns = [], figs = [];
   if (drMode === 'new' && bhStatus) {
     const S = bhStatus;
-    // (in the order they give way when the line is short - since first, then the interval, then the
-    // stored figure; the state's word on the switch never does: bhHeadFit)
     const A = bhP3() && S.arch ? S.arch : null;
-    parts = [];
-    // (an archive error first - the receiver's own words; those that mean data is being lost in the warning style,
-    // those that wait in the caution style; with no error, files that can't be read as a count - a damaged one is
-    // never only in the popover)
-    if (A && A.err) parts.push(A.err);
+    // (an archive error first - the receiver's own words in the popup; one that waits in the caution style, the rest
+    // in the warning style, as the popover's note; with no error, files that can't be read as a count)
+    if (A && A.err) { const w = bhArchErrWait(A.err); warns.push({t: w ? 'archives wait' : 'archive error', full: A.err, cls: w ? 'wait' : 'loss'}); }
     else if (A) {
       // (round 9: a recorded part missing from the folder - put it back; after the damaged and the passing ones)
       const B = bhArchBad(), nn = B.filter(bhArchNewer).length, nm = B.filter(x => x.missing).length, nd = B.filter(x => x.damaged && !bhArchNewer(x) && !x.missing).length, np = B.length - nd - nn - nm;
-      if (nd) parts.push(nd === 1 ? B[0].text : `${nd} archives cannot be read: delete or replace them`);
-      else if (np) parts.push(np === 1 ? B[0].text : `${np} archives could not be read now`);
-      else if (nm) parts.push(nm === 1 ? B[0].text : `${nm} parts missing from the folder: put them back`);
-      else if (nn) parts.push(nn === 1 ? B[0].text : `${nn} archives from a newer version: kept, not read`);
+      const s = n => n === 1 ? '' : 's';
+      if (nd) warns.push({t: `${nd} file${s(nd)} unreadable`, full: nd === 1 ? B[0].text : `${nd} archives cannot be read: delete or replace them`, cls: 'loss'});
+      else if (np) warns.push({t: `${np} file${s(np)} not read`, full: np === 1 ? B[0].text : `${np} archives could not be read now`, cls: 'wait'});
+      else if (nm) warns.push({t: `${nm} part${s(nm)} missing`, full: nm === 1 ? B[0].text : `${nm} parts missing from the folder: put them back`, cls: 'wait'});
+      else if (nn) warns.push({t: `${nn} newer archive${s(nn)}`, full: nn === 1 ? B[0].text : `${nn} archives from a newer version: kept, not read`, cls: 'wait'});
     }
-    if (A && A.busy) parts.push(`${A.busy === 'rotating' ? 'archiving' : 'deleting'} ${Math.round(+A.pct || 0)} %`);
-    // (the audio's counters while it is recorded - baCount: its size, its writes an hour, the room left - beside its
-    // switch, before the bearings' figures, which then say what they are; the disk's warning before them)
-    const AC = typeof baCount === 'function' ? baCount(S) : null, aud = AC ? AC.top : [];
-    if (AC && AC.warn) parts.push(`disk: ${AC.freeTxt} free`);
-    if (aud.length) plan = {pre: parts.slice().concat(AC.pre), full: AC.top.slice(AC.pre.length), mid: AC.mid, short: AC.short};
-    parts.push(...aud);
-    parts.push(`${aud.length ? 'bearings ' : ''}${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`);
+    if (A && A.busy) { const b = `${A.busy === 'rotating' ? 'archiving' : 'deleting'} ${Math.round(+A.pct || 0)} %`; warns.push({t: b, full: b[0].toUpperCase() + b.slice(1), cls: 'wait'}); }
+    // (the audio's counters - baCount: its size, its writes an hour, the room left; the disk's warning)
+    const AC = typeof baCount === 'function' ? baCount(S) : null;
+    if (AC && AC.warn) warns.push({t: 'low disk', full: AC.warn, cls: 'wait'});
+    if (S.audio && S.audio.on && S.audio.err) warns.push({t: 'audio error', full: 'Audio: ' + S.audio.err, cls: 'wait'});
+    if (AC && AC.fig) {
+      figs.push(['Audio', AC.fig.size]);
+      if (AC.fig.rate) figs.push(['Audio writes', AC.fig.rate]);
+      figs.push(['Audio left', AC.fig.left]);
+    }
+    if (AC && AC.freeTxt) figs.push(['Disk free', AC.freeTxt]);
+    figs.push(['Bearings', `${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`]);
     if (A && A.mb && (A.files > 0 || (A.missing && +A.missing.files > 0))) {
       // (round 8: what the limit counts against it; files kept by hand, copies, other stores', unreadable ones after it)
       const [lb, rest] = bhArchTotals(A);
-      parts.push(`archives ${(lb / 1e6).toFixed(0)}/${A.mb} MB` + (rest.length ? ' + ' + rest.map(w => w.replace(/, [^,]*$/, '')).join(', ') : ''));
+      figs.push(['Archives', `${(lb / 1e6).toFixed(0)}/${A.mb} MB`]);
+      for (const w of rest) figs.push(['', w]);
     }
-    parts.push(`every ${+(S.interval_ms / 1000).toFixed(3)} s`);
-    if (S.oldest) parts.push('since ' + bhTime((A && A.oldest > 0 ? A.oldest : S.oldest), false, true));
-    h = parts.join(' · ');
-    const AT = drArchText(A);
-    tip = (S.on ? 'Recording' : 'Not recording') + ': every ' + (S.interval_ms / 1000) + ' s per VFO; ' + drMb(S.bytes || 0) + ' of ' + S.mb + ' MB' +
-          (S.oldest ? '; since ' + bhTime(S.oldest, false, true) : '') +
-          (A ? '. Archives: ' + AT.held + (AT.notes.length ? ' - ' + AT.notes.map(n => n[1]).join(' ') : '') : '') +
-          (AC && AC.has ? '. Audio: ' + (S.audio.err ? S.audio.err + '; ' : '') + AC.lines.filter(l => !l[0]).map(l => l[1].replace(/<[^>]*>/g, '')).join('; ') : '') +
-          (AC && AC.warn ? '. ' + AC.warn : '');
+    figs.push(['Rows every', `${+(S.interval_ms / 1000).toFixed(3)} s`]);
+    if (S.oldest) figs.push(['Since', bhTime((A && A.oldest > 0 ? A.oldest : S.oldest), false, true)]);
   } else if (drMode === 'legacy') {
     if (on) on.closest('label').style.display = 'none';
     h = recordingRunning ? 'Recording (Start / Stop)' : 'Not recording';
-    tip = 'Older receiver: Start / Stop recording';
   }
   if (on && drMode === 'new') on.closest('label').style.display = '';
-  bhHeadParts = parts.length ? parts : [h];
-  bhHeadPlan = plan;
-  const AA = drMode === 'new' && bhStatus && bhP3() && bhStatus.arch ? bhStatus.arch : null, BB = AA && !AA.err ? bhArchBad() : [];
-  const loss = !!(AA && (bhArchLoss(AA.err) || BB.some(x => x.damaged && !bhArchNewer(x) && !x.missing)));
-  const AW = drMode === 'new' && typeof baCount === 'function' ? baCount(bhStatus) : null;
-  const wait = !loss && (!!(AA && (bhArchErrWait(AA.err) || BB.some(x => !bhArchNewer(x)))) || !!(AW && (AW.warn || (bhStatus.audio.on && bhStatus.audio.err))));
-  if (t.classList.contains('loss') !== loss) t.classList.toggle('loss', loss);
-  if (t.classList.contains('wait') !== wait) t.classList.toggle('wait', wait);
-  const key = h + (plan ? '\u0001' + plan.mid.join('|') + '\u0001' + plan.short.join('|') : '');
+  const tt = drMode === 'legacy' ? 'Older receiver: Start / Stop recording' : '';
+  if (tipText(t) !== tt) t.title = tt;
+  bhHeadParts = h ? [h] : [];
+  bhUse = {warns, figs};
+  // the line's buttons: New recording and Recordings (a receiver with recordings), the storage button (and its warning)
+  const recs = drMode === 'new' && brcHas(), use = drMode === 'new' && !!bhStatus;
+  for (const [id, hide] of [['bh-newbtn', !recs], ['bh-recsbtn', !recs], ['bh-usebtn', !use]]) { const b = $id(id); if (b && b.hidden !== hide) b.hidden = hide; }
+  const ub = $id('bh-usebtn'), uw = $id('bh-usew'), w0 = warns[0];
+  const word = w0 ? w0.t + (warns.length > 1 ? ` +${warns.length - 1}` : '') : '';
+  const cls = w0 ? (warns.some(x => x.cls === 'loss') ? 'loss' : 'wait') : '';
+  if (ub && uw) {
+    if (uw.textContent !== word) uw.textContent = word;
+    for (const c of ['loss', 'wait']) if (ub.classList.contains(c) !== (cls === c)) ub.classList.toggle(c, cls === c);
+    const u = ub.querySelector('use'), ic = w0 ? '#i-warn' : '#i-chart';
+    if (u && u.getAttribute('href') !== ic) u.setAttribute('href', ic);
+    const tip = !w0 ? 'Storage used' : warns.length === 1 && w0.full.length <= 90 ? w0.full : warns.length === 1 ? 'Storage warning: press to see it' : 'Storage warnings: press to see them';
+    if (tipText(ub) !== tip) ub.title = tip;
+    const al = w0 ? 'Storage: ' + word : 'Storage used';
+    if (ub.getAttribute('aria-label') !== al) ub.setAttribute('aria-label', al);
+  }
+  if (bhPopOn === 'use') bhUseRender();
+  const key = h + '\u0001' + word + '\u0001' + recs + use;
   if (t.dataset.html !== key) { t.dataset.html = key; bhHeadFit(); }
-  const box = $id('bh-rec');
-  if (box && tipText(box) !== tip) box.title = tip;
   // the export's progress on its button
   const X = drMode === 'new' && bhStatus && bhStatus.export, xp = $id('bh-xpct');
   const pct = X && X.state === 'running' ? ' ' + Math.round(+X.pct || 0) + ' %' : '';
   if (xp && xp.textContent !== pct) xp.textContent = pct;
 }
-// the chip's text fitted to the top line: as many of its parts as fit whole (the state's word is on the
-// switch and never shortened); where even the first does not, Export's word goes (.tight) and the first
-// part is shortened - the whole in the chip's tip either way. Again on every change of the line's width
+// the storage popup (the top line's storage button): the warnings in full, then the figures, one per line
+function bhUseRender() {
+  const w = $id('bh-use-w'), l = $id('bh-use-l');
+  if (!w || !l) return;
+  const hw = bhUse.warns.map(x => `<div class="${x.cls}">${icon('warn')}<span>${escapeHtml(x.full)}</span></div>`).join('');
+  const hl = bhUse.figs.length ? bhUse.figs.map(f => `<div class="kv"><span>${escapeHtml(f[0])}</span><span>${escapeHtml(f[1])}</span></div>`).join('')
+                                : '<div class="kv"><span>Asking the receiver…</span></div>';
+  if (w.dataset.html !== hw) { w.dataset.html = hw; w.innerHTML = hw; }
+  if (l.dataset.html !== hl) { l.dataset.html = hl; l.innerHTML = hl; }
+}
+// the top line fitted to its room (bhHeadFit): the labels give way in order; an older receiver's text (bhHeadParts)
+// whole or not at all. Again on every change of the line's width
 let bhHeadParts = [];
-// (2026-12-18) while audio is recorded: {pre (what stands before the audio's figures - an archive's error, the disk's
-// warning, the audio's error), full / mid / short (the audio's figures: "7/500 MB · 22 MB/h · 22 h left", "7/500 MB ·
-// 22 h left", "7 MB · 22 h")} - bhHeadFit's ladder; null: the parts give way from the end, as before
-let bhHeadPlan = null;
 // an archive error that means recorded data is being lost (round 4's texts: the oldest recording deleted, not
 // archived; the store that can't be read; archives that can't be repaired; an older receiver's "an archive could not
 // be read"; round 5: a file that can't be read for good - "<name> cannot be read (<why>): delete or replace it")
@@ -43985,66 +44026,35 @@ function bhArchBad() {
   return B.slice().sort((x, y) => rank(y) - rank(x));
 }
 function bhHeadFit() {
-  const t = $id('bh-rec-t'), head = $id('bh-head'), rec = $id('bh-rec');
+  const t = $id('bh-rec-t'), head = $id('bh-head'), rec = $id('bh-rec'), hl = rec ? rec.parentElement : null;
   if (!t || !head || head.hidden || !head.offsetParent) return;
-  // (cut: the text's own box, or the chip's - the switch and the state's word, flex:none, clipped by it)
-  // (the IDs' control on its own line - .two: the chip on the title's line too, not wrapped onto a line of its own)
-  // (on the line of the top line's last button: View / ... - the chip did not break away from them)
-  const mid = el => { const r = el.getBoundingClientRect(); return (r.top + r.bottom) / 2; };
-  const lastBtn = () => { const L = rec && rec.parentElement ? [...rec.parentElement.children].filter(e => e !== rec && e.offsetParent) : []; return L[L.length - 1] || null; };
-  const wrapped = () => { if (!head.classList.contains('two') || !rec) return false; const e = lastBtn(); return !!e && Math.abs(mid(rec) - mid(e)) > 6; };
-  const over = () => t.scrollWidth > t.clientWidth + 1 || (!!rec && rec.scrollWidth > rec.clientWidth + 1) || wrapped();
-  // the labels given up, in order (2026-12-18): 0 none, 1 Export's word, 2 + View's, 3 + the state's word (its dot)
-  const LV = [[], ['tight'], ['tight', 'noview'], ['tight', 'noview', 'noword']];
-  const labels = lv => { for (const c of ['tight', 'noview', 'noword']) head.classList.toggle(c, LV[lv].includes(c)); };
-  // the candidates, the most wanted first: [parts, labels given up]
-  const C = [];
-  const P = bhHeadParts, PL = bhHeadPlan;
-  if (PL) {
-    // (audio recorded: what follows its figures - the bearings', the archives', "every 1 s", "since" - gives way first,
-    // then the labels (Export's word, View's, the state's word - its dot stays), then the shorter forms of its figures,
-    // each with every label first; its size and the time left are the last to go)
-    const base = PL.pre.length + PL.full.length;
-    for (let k = P.length; k >= base; k--) C.push([P.slice(0, k), 0]);
-    for (const lv of [1, 2, 3]) C.push([P.slice(0, base), lv]);
-    for (const f of [PL.mid, PL.short]) for (const lv of [0, 1, 2, 3]) C.push([PL.pre.concat(f), lv]);
-    for (let k = PL.short.length - 1; k >= 1; k--) C.push([PL.pre.concat(PL.short.slice(0, k)), 3]);
-    for (let k = PL.pre.length; k >= 1; k--) C.push([PL.pre.slice(0, k), 3]);
-  } else {
-    // (as before: the parts from the end, then Export's word; 2026-12-18: then View's and the state's word for the first)
-    for (const lv of [0, 1]) for (let k = P.length; k >= 1; k--) C.push([P.slice(0, k), lv]);
-    if (P.length) C.push([P.slice(0, 1), 2], [P.slice(0, 1), 3]);
+  // (cut: the switches' box - flex:none, clipped by it -, an older receiver's text, or the line's buttons past its room)
+  // (a phone - the line may wrap: the maximise button pushed under the buttons counts too, until only a warning's
+  // words are left to give way - they stay, the button goes under them)
+  const mx = $id('bh-maxbtn'), mid = el => { const r = el.getBoundingClientRect(); return (r.top + r.bottom) / 2; };
+  const wrapped = () => !!(mx && hl && mx.offsetParent && hl.offsetParent) && mid(mx) - mid(hl) > 6;
+  const over = n => t.scrollWidth > t.clientWidth + 1 || (!!rec && rec.scrollWidth > rec.clientWidth + 1) || (!!hl && hl.scrollWidth > hl.clientWidth + 1) ||
+                    (n < LV.length - 1 && wrapped());
+  // the labels given up, in order (2026-12-20): Export's word, View's, Recordings', New's, the state's word (its dot),
+  // a storage warning's words (its icon stays, in the warning's colour)
+  const LV = ['tight', 'noview', 'nolist', 'nonew', 'noword', 'nowarnw'];
+  const labels = n => { for (let i = 0; i < LV.length; i++) if (head.classList.contains(LV[i]) !== (i < n)) head.classList.toggle(LV[i], i < n); };
+  head.classList.remove('tighter', 'two');
+  // (an older receiver's text whole first, else dropped - never cut mid-word)
+  const txt = bhHeadParts.join(' · ');
+  for (const tx of txt ? [txt, ''] : ['']) {
+    if (t.textContent !== tx) t.textContent = tx;
+    for (let n = 0; n <= LV.length; n++) { labels(n); if (!over(n)) return; }
   }
-  const fit = () => {
-    head.classList.remove('tighter');
-    let prev = '';
-    for (const [parts, lv] of C) {
-      const txt = parts.join(' · ');
-      if (txt === prev && lv === 0) continue;
-      prev = txt;
-      labels(lv);
-      t.textContent = txt;
-      if (!over()) return;
-    }
-    // (not even the first part whole: dropped, never cut mid-word; the state's word too when the switch's room is
-    // short - its dot, the word in the chip's tip)
-    labels(2);
-    t.textContent = '';
-    if (over()) head.classList.add('tighter');
-  };
-  // (the IDs' control on a line of its own when the line, fitted, still runs past its room - .bh-hl's content wider
-  // than the box the line gives it: its buttons would lie under the maximise button)
-  head.classList.remove('two');
-  fit();
-  // (the chip as fitted on one line: fitted again on a line that may wrap, its text took the room and pushed the
-  // switch, Recording and Export onto lines of their own - four lines in all at 1366)
-  // (fitted again there: the title's line keeps the switch and the state's word where they fit beside the buttons)
+  head.classList.add('tighter');
+  // (still too long: the buttons wrap onto a second line rather than run under the maximise and close buttons)
+  if (over()) head.classList.add('two');
 }
 try { new ResizeObserver(() => bhHeadFit()).observe($id('bh-head')); } catch (e) {}
 // the top line's popovers: Recording (the recording's settings) and Export
 let bhPopOn = '';
 // (each popover: its element and its button)
-const BH_POPS = {rec: ['bh-recpop', 'bh-recbtn'], x: ['bh-xpop', 'bh-xbtn'], go: ['bh-gopop', 'bh-clk'], zoom: ['bh-zoompop', 'bh-zoombtn'], more: ['bh-morepop', 'bh-morebtn'], view: ['bh-viewpop', 'bh-viewbtn'],
+const BH_POPS = {rec: ['bh-recpop', 'bh-recbtn'], x: ['bh-xpop', 'bh-xbtn'], go: ['bh-gopop', 'bh-clk'], zoom: ['bh-zoompop', 'bh-zoombtn'], more: ['bh-morepop', 'bh-morebtn'], view: ['bh-viewpop', 'bh-viewbtn'], use: ['bh-usepop', 'bh-usebtn'],
                  lane: ['bh-lanepop', 'bh-lanebtn'], frq: ['bh-frqpop', 'bh-frqbtn'], ids: ['bh-idpop', 'bh-idbtn']};
 function bhPopToggle(k) {
   if (bhPopOn === k) { bhPopClose(false); return; }
@@ -44052,9 +44062,10 @@ function bhPopToggle(k) {
   bhPopOn = k;
   const pop = $id(BH_POPS[k][0]), btn = $id(BH_POPS[k][1]);
   (k === 'rec' ? bhRecDismiss : k === 'go' ? bhGoDismiss : k === 'zoom' ? bhZoomDismiss : k === 'more' ? bhMoreDismiss : k === 'view' ? bhViewDismiss :
-   k === 'lane' ? bhLaneDismiss : k === 'frq' ? bhFrqDismiss : k === 'ids' ? bhIdDismiss : bhXDismiss).opened();
+   k === 'lane' ? bhLaneDismiss : k === 'frq' ? bhFrqDismiss : k === 'ids' ? bhIdDismiss : k === 'use' ? bhUseDismiss : bhXDismiss).opened();
   if (k === 'go') bhGoFill();
   if (k === 'lane') bhLnPopRender();
+  if (k === 'use') bhUseRender();
   if (k === 'frq') { const q = $id('bh-frq-q'); if (q) q.value = ''; bhFrqRender(); }
   btn.setAttribute('aria-expanded', 'true');
   if (k === 'ids') { pop.hidden = false; bhId.key = ''; bhIdRender(); }   // (its rows built when it opens)
@@ -44102,6 +44113,7 @@ const bhRecDismiss = popDismiss({pop: () => $id('bh-recpop'), btn: () => bhPopOn
 const bhXDismiss = popDismiss({pop: () => $id('bh-xpop'), btn: () => bhPopOn === 'x' ? $id('bh-xbtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhZoomDismiss = popDismiss({pop: () => $id('bh-zoompop'), btn: () => bhPopOn === 'zoom' ? $id('bh-zoombtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhViewDismiss = popDismiss({pop: () => $id('bh-viewpop'), btn: () => bhPopOn === 'view' ? $id('bh-viewbtn') : null, close: bhPopClose, place: bhPopPlace});
+const bhUseDismiss = popDismiss({pop: () => $id('bh-usepop'), btn: () => bhPopOn === 'use' ? $id('bh-usebtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhMoreDismiss = popDismiss({pop: () => $id('bh-morepop'), btn: () => bhPopOn === 'more' ? $id('bh-morebtn') : null, close: bhPopClose, place: bhPopPlace});
 const bhGoDismiss = popDismiss({pop: () => $id('bh-gopop'), btn: () => bhPopOn === 'go' ? $id('bh-clk') : null, close: bhPopClose, place: bhPopPlace});
 const bhLaneDismiss = popDismiss({pop: () => $id('bh-lanepop'), btn: () => bhPopOn === 'lane' ? $id('bh-lanebtn') : null, close: bhPopClose, place: bhPopPlace});
@@ -54413,8 +54425,8 @@ function baMark() {
 // The counters (2026-12-17; bearing-audio.md section 4): the audio's size of its limit, what its writes take an hour, the
 // room left and the disk's free bytes - from the status members rate / rate_s / wrote / wrote_s / last_w / free /
 // reserve / cut (a receiver without them: the size only, as before). -> null (no audio member) or {has (the receiver
-// sends the counters), top: [the top line's short parts - only while audio is recorded], lines: [[class, html]] (the
-// Recording popover's Audio row), warn (the disk's warning, plain text, or '')}
+// sends the counters), fig: {size, rate, left} (the storage popup's figures - only while audio is recorded), lines:
+// [[class, html]] (the Recording popover's Audio row), warn (the disk's warning, plain text, or '')}
 const BA_IDLE_S = 120;   // nothing written for this long: "nothing written", never a stale rate
 function baCount(S) {
   const A = S && S.audio;
@@ -54436,7 +54448,7 @@ function baCount(S) {
   const limit = (+A.mb || 0) * 1e6, used = +A.bytes || 0, room = Math.max(0, limit - used);
   const has = Number.isFinite(+A.rate) && Number.isFinite(+A.free);
   const now = +S.now || Date.now() / 1000;
-  const out = {has, top: [], pre: [], mid: [], short: [], lines: [], warn: ''};
+  const out = {has, fig: null, lines: [], warn: ''};
   if (!has) return out;
   const rate = +A.rate, idle = +A.last_w > 0 ? Math.max(0, now - A.last_w) : Infinity;
   // (full: the limit has deleted audio and the store is at it - it trims to about 95 % (measured: down to 93 % on a
@@ -54444,7 +54456,7 @@ function baCount(S) {
   const full = +A.cut > 0 && used >= 0.85 * limit;
   const span = +A.oldest > 0 && +A.newest > A.oldest ? A.newest - A.oldest : 0;
   const quiet = A.on && rate >= 0 && idle > BA_IDLE_S;
-  let rTxt, rTop, lTxt, lTop, lShort;
+  let rTxt, rTop, lTxt, lTop;
   if (!A.on) { rTxt = 'Not recording audio'; rTop = ''; }
   else if (rate < 0) { rTxt = 'Write rate: measuring (first minute)'; rTop = 'measuring'; }
   else if (quiet) { rTxt = A.last_w > 0 ? `Nothing written for ${dur(idle)} (no squelch open)` : 'Nothing written yet (no squelch open)'; rTop = 'nothing written'; }
@@ -54456,15 +54468,13 @@ function baCount(S) {
   if (full) {
     lTxt = `Full: keeps the newest <b>${span ? dur(span) : '-'}</b> of audio`;
     lTop = span ? `full, keeps ${durS(span)}` : 'full';
-    lShort = 'full';
   } else if (A.on && rate > 0 && !quiet) {
     const t = room / rate * 3600;
     lTxt = `${mb(room)} left: <b>full in about ${dur(t)}</b>`;
     lTop = `${durS(t)} left`;
-    lShort = durS(t);
   } else {
     lTxt = `${mb(room)} left before the limit`;
-    lTop = lShort = `${mb(room)} left`;
+    lTop = `${mb(room)} left`;
   }
   // the disk: its free bytes; a warning when it holds less than the recordings may still grow within their limits
   // (the audio's and the bearings' room while each records, the archives' while they are on - all in the receiver's
@@ -54486,19 +54496,9 @@ function baCount(S) {
   if (dTxt) out.lines.push(['', escapeHtml(dTxt)]);
   if (out.warn) out.lines.push(['w', icon('warn') + ' ' + escapeHtml(out.warn)]);
   if (A.on) {
-    // (both in the limit's unit: "167/500 MB", "0.42/2.0 GB")
-    // (right after the audio switch's speaker the figure needs no word - the top line is short: at 1600 px with the DoA
-    // pane open the chip has ~150 px; "audio" only when that switch is not shown there - P7)
-    const big = limit >= 1e9, sw = $id('dr-aud-l'), bare = !!(sw && sw.style.display !== 'none' && sw.offsetParent);
-    const w = bare ? '' : 'audio ', u = big ? (used / 1e9).toFixed(2) : used >= 1e7 ? Math.round(used / 1e6) : (used / 1e6).toFixed(1);
-    const size = `${w}${u}/${big ? (limit / 1e9).toFixed(1) + ' GB' : Math.round(limit / 1e6) + ' MB'}`;
-    if (A.err) out.pre = ['audio error'];   // (its words in the chip's tip and the popover)
-    out.top = out.pre.concat([size]);
-    if (rTop) out.top.push(rTop);
-    out.top.push(lTop);
-    // (the shorter forms, when the line is short - bhHeadFit's ladder: the size and the time left; then "7 MB · 22 h")
-    out.mid = [size, lTop];
-    out.short = [`${w}${u} ${big ? 'GB' : 'MB'}`, lShort];
+    // (the top line's storage popup - bhRecLine, 2026-12-20; the size in the limit's unit: "167/500 MB", "0.42/2.0 GB")
+    const big = limit >= 1e9, u = big ? (used / 1e9).toFixed(2) : used >= 1e7 ? Math.round(used / 1e6) : (used / 1e6).toFixed(1);
+    out.fig = {size: `${u}/${big ? (limit / 1e9).toFixed(1) + ' GB' : Math.round(limit / 1e6) + ' MB'}`, rate: rTop, left: lTop};
   }
   return out;
 }
@@ -54515,7 +54515,8 @@ function baArmedLine(A, ids) {
 // === RECORDINGS (a receiver with brg_hist.rec - bearing_recs.hpp; docs/dev/bearing-history.md "Recordings") ===
 // Every moment belongs to one recording: New recording ends the present one and begins the next; what came before
 // the first press is the first recording. The status carries the present one, the count and a version; the Recording
-// popover shows the present one, New recording and Recordings (n). The list is the Recordings dialog (brcOpen): asked
+// popover shows the present one; New recording and Recordings are on the window's top line (2026-12-20; the count in
+// Recordings' aria-label). The list is the Recordings dialog (brcOpen): asked
 // for (BRG_REC_LIST, answered to this page) when it opens, when the version moves while it is open and every 30 s
 // (what the present recording holds grows). An older receiver: no rec member - nothing of this is shown
 // (brcDelSent, W7: the recording of this page's last Delete / Keep it - its acknowledgement says what became of it)
@@ -54601,9 +54602,11 @@ function brcAsk() {
 // (bhOnStatus -> drRender -> here) the present recording drawn; the list asked again when it changed
 function brcOnStatus() {
   const R = brcHas() ? bhStatus.rec : null;
-  const box = $id('dr-recs'), since = $id('dr-since-row'), mi = $id('bh-recs');
+  const box = $id('dr-recs'), since = $id('dr-since-row'), mi = $id('bh-openf');
   if (box) box.hidden = !R;
-  if (mi) mi.hidden = !R;
+  if (mi) mi.hidden = !!R;   // (2026-12-20: with recordings a file opens from the top line's Recordings)
+  const mb = $id('bh-morebtn'), mt = R ? 'More: heat map on the map' : 'More: heat map on the map, open a file';
+  if (mb && tipText(mb) !== mt) mb.title = mt;
   if (since) { const d = R ? 'none' : ''; if (since.style.display !== d) since.style.display = d; }   // (the present recording says since when)
   if (!R) { brcList = null; if (brcDlgOn()) brcClose(); return; }
   if (brcDlgOn() && (!brcList || brcList.ver !== R.ver) && brcAskedVer !== R.ver) brcAsk();
@@ -54626,7 +54629,7 @@ function brcOnList(m) {
   brcRender();
   bhScopeOnList(m);   // (the Bearings window: a new present recording, the one shown still held - bhScope)
 }
-// the list (the dialog), opened from the popover's Recordings (n) or the window's "..." menu
+// the list (the dialog), opened from the top line's Recordings
 function brcOpen(from) {
   if (!brcHas()) return;
   bhPopClose(false);
@@ -54665,13 +54668,13 @@ function brcRender() {
   if (!R) return;
   const cur = brcList && brcList.recs ? brcList.recs.find(r => r.present) : null;
   const c = cur || {id: R.cur.id, name: R.cur.name, t0: R.cur.t0, start: R.cur.start || R.cur.t0, present: true};
-  const nm = $id('dr-rec-name'), sn = $id('dr-rec-since'), all = $id('dr-rec-all-t');
+  const nm = $id('dr-rec-name'), sn = $id('dr-rec-since'), all = $id('bh-recsbtn');
   if (nm) { const t = brcName(c); if (nm.textContent !== t) { nm.textContent = t; nm.title = t; } }
   if (sn) { const t = c.name ? brcSpanText(c) : ''; if (sn.textContent !== t) sn.textContent = t; }   // (unnamed: its name is its start)
   // (the count: the list's while it is as new as the status - an acknowledgement's list comes before the next status;
   // else the status' - so the popover and the dialog never disagree)
   const nL = brcList && brcList.recs && +brcList.ver >= +R.ver ? brcList.recs.length + (+brcList.more || 0) : 0;
-  if (all) { const t = `Recordings (${nL || +R.n || 1})`; if (all.textContent !== t) all.textContent = t; }
+  if (all) { const t = `Recordings (${nL || +R.n || 1})`; if (all.getAttribute('aria-label') !== t) all.setAttribute('aria-label', t); }
   brcRenderList();
   brcDlPaint();
   // a save / a delete that ended: said once (one that had ended before the page came: not said)
