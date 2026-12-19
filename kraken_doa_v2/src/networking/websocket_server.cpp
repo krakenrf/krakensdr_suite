@@ -289,6 +289,39 @@ int64_t steady_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+
+// The Bearings status after a command (2026-12-19, bearing-history.md "The status after a command"): a command that
+// changes what {"brg_hist":..} says (ControlHandler: bh_status_effect) is followed by the status at once - not at
+// bh_timer's next 1 Hz turn. At most one every BHN_GAP_MS: a burst sends the first at once and one more with its end
+// (built when it goes - what the last command left). For BHN_FAST_MS after any such command bh_timer looks every
+// 200 ms instead of every second (a change another thread makes a moment later: a deletion, the audio's armed VFOs);
+// it sends only what changed, as at 1 Hz. Nothing more while no command comes. The state below: uWS loop only
+std::atomic<int> g_bhn_ask{0};            // (any thread) 1: a command whose new state is true now, 2: a moment later
+std::atomic<bool> g_bhn_posted{false};    // (any thread) bhn_run is queued on the loop
+int64_t g_bhn_last = INT64_MIN / 2;       // the last status this sent (steady ms)
+int64_t g_bhn_fast_until = 0;             // bh_timer looks each 200 ms until then (steady ms)
+bool g_bhn_due = false;                   // g_bhn_timer will send one
+struct us_timer_t* g_bhn_timer = nullptr;   // (one-shot; made with the loop's other timers)
+constexpr int64_t BHN_GAP_MS = 100, BHN_FAST_MS = 3000;
+void bhn_publish() {
+    g_bhn_last = steady_ms();
+    if (global_ssl_app && global_ssl_app->numSubscribers(TOPIC_CTL) > 0)
+        global_ssl_app->publish(TOPIC_CTL, bhist::status_message(), uWS::TEXT, false);
+}
+void bhn_run() {
+    g_bhn_posted.store(false);
+    const int ask = g_bhn_ask.exchange(0);
+    const int64_t now = steady_ms();
+    g_bhn_fast_until = std::max(g_bhn_fast_until, now + BHN_FAST_MS);
+    if (!(ask & 1) || g_bhn_due || !g_bhn_timer) return;   // (only the tick's look; or one is due already)
+    const int64_t wait = g_bhn_last + BHN_GAP_MS - now;
+    if (wait <= 0) return bhn_publish();
+    g_bhn_due = true;
+    us_timer_set(g_bhn_timer, [](struct us_timer_t*) {
+        g_bhn_due = false;
+        bhn_publish();
+    }, static_cast<int>(wait), 0);
+}
 bool auth_ip_blocked(const std::string& ip) {
     auto it = g_auth_failures.find(ip);
     if (it == g_auth_failures.end()) return false;
@@ -2045,7 +2078,9 @@ void WebSocketServer::web_server_main() {
                 }, 500, 500);
 
                 // Bearing history: the live waterfall's frames to the pages
-                // watching a VFO (5 Hz) + the status when it changed (1 Hz)
+                // watching a VFO (5 Hz) + the status when it changed (1 Hz; 5 Hz
+                // for a while after a command - bhn_run)
+                g_bhn_timer = us_create_timer(native_loop, 0, 0);
                 struct us_timer_t* bh_timer = us_create_timer(native_loop, 0, 0);
                 us_timer_set(bh_timer, [](struct us_timer_t* /*timer*/) {
                     static unsigned tick = 0;
@@ -2054,7 +2089,9 @@ void WebSocketServer::web_server_main() {
                         if (p.live_vfo < 0 || ws->getBufferedAmount() > 256 * 1024) continue;
                         for (const auto& m : bhist::live_rows(p.live_vfo, &p.seq, p.seq ? 200 : 600)) ws->send(m, uWS::BINARY, false);
                     }
-                    if (++tick % 5 == 0 && global_ssl_app->numSubscribers(TOPIC_CTL) > 0 && bhist::status_changed())
+                    // (one that a command's g_bhn_timer will send in a moment is left to it)
+                    const bool turn = (++tick % 5 == 0 || steady_ms() < g_bhn_fast_until) && !g_bhn_due;
+                    if (turn && global_ssl_app->numSubscribers(TOPIC_CTL) > 0 && bhist::status_changed())
                         global_ssl_app->publish(TOPIC_CTL, bhist::status_message(), uWS::TEXT, false);
                     // a DoA recording's file written / finished (an export, a
                     // session's last rows): every page's recordings list again
@@ -2184,6 +2221,12 @@ void WebSocketServer::broadcast_json_message(const string& json) {
             global_ssl_app->publish(TOPIC_CTL, json_copy, uWS::TEXT, false);
         }
     });
+}
+
+void WebSocketServer::bh_status_after_command(bool now) {
+    // (any thread: the work is the loop's - bhn_run; a burst in one loop turn is queued once)
+    g_bhn_ask.fetch_or(now ? 1 : 2);
+    if (loop && !g_bhn_posted.exchange(true)) loop->defer([] { bhn_run(); });
 }
 
 void WebSocketServer::publish_video(string msg) {

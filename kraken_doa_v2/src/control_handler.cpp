@@ -372,6 +372,28 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("RDF_GATE");           // removed (the recording's LOG_GATE / LOG_GATE_M / LOG_INTERVAL), ignored
 }
 
+// What a command (taken, not refused) does to the Bearings status ({"brg_hist":..}, bhist::status_message; 2026-12-19,
+// bearing-history.md "The status after a command"): 2 - its new state is true when the command returns (the status
+// goes out at once), 1 - another thread makes it true a moment later (the store's, the audio writer's, the archives'
+// thread: the status goes out when it has changed - WebSocketServer::bh_status_after_command), 0 - nothing it says
+static int bh_status_effect(string_view m) {
+    // (the recordings' list and a delete's preview: a page's own questions, they change nothing)
+    if (m == "BRG_REC_LIST" || m.starts_with("BRG_REC_DELQ:")) return 0;
+    // the deletions, the cancels and the archives' jobs: done on their threads
+    if (m.starts_with("BRG_HIST_DELETE:") || m == "BRG_AUD_DELETE" || m == "BRG_HIST_EXPORT_CANCEL" || m == "BRG_REC_SAVE_CANCEL" ||
+        m.starts_with("BRG_ARCH_DELETE:") || m.starts_with("BRG_ARCH_EXPORT:"))
+        return 1;
+    // the switches, the limits, the audio's quality, the recordings' marks (new, name, delete, keep, save), an export's
+    // start; the gate and its interval; a DoA session (its log member); the station's place and heading (gate.why, hdg)
+    if (m.starts_with("BRG_HIST:") || m.starts_with("BRG_HIST_IDS:") || m.starts_with("BRG_HIST_MB:") || m.starts_with("BRG_HIST_EXPORT:") ||
+        m.starts_with("BRG_ARCH_MB:") || m.starts_with("BRG_ARCH_DAYS:") || m.starts_with("BRG_AUD:") || m.starts_with("BRG_AUD_MB:") ||
+        m.starts_with("BRG_AUD_KBPS:") || m.starts_with("BRG_REC_") || m.starts_with("LOG_INTERVAL:") || m.starts_with("LOG_GATE:") ||
+        m.starts_with("LOG_GATE_M:") || m.starts_with("LOG_START") || m.starts_with("LOG_STOP") || m.starts_with("LOCATION_SOURCE:") ||
+        m.starts_with("STATIC_LOCATION:") || m.starts_with("GPS_HEADING:"))
+        return 2;
+    return 0;
+}
+
 // Commands whose latest value is replayed to newly connecting clients.
 // FM/DOA are rebuilt from live atomics instead (the scanner mutates them
 // without going through a command); gain/frequency/channel/averaging reach
@@ -3662,6 +3684,10 @@ string ControlHandler::apply_command(string_view message) {
             }
             broadcast(make_sync_cmd_json(sync_msg));
         }
+        // the Bearings status follows a command that changed it (after the echo above: a page knows its command was
+        // taken, then what it did - bh_status_effect)
+        if (const int fx = g_replaying_settings.load() ? 0 : bh_status_effect(message))
+            WebSocketServer::bh_status_after_command(fx == 2);
     } catch (const CommandRejected& e) {
         // (decsecret::log_form: a command with a secret is never printed whole)
         cout << "Rejected control message: '" << decsecret::log_form(message)

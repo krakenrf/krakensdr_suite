@@ -840,7 +840,14 @@ Delivered on the always-on control channel:
   (`gate` since 2026-12-17: `{mode, m, s, eff, why}` - `LOG_GATE` / `LOG_GATE_M` /
   the period, the mode in use, why = `"fixed"` / `"no_position"` / null) —
   the bearing history (when it changed, at least every 5 s; `now` = the
-  receiver's clock): `mb` the limit, `bytes` used, `file` the file's size,
+  receiver's clock; since 2026-12-19 also right after a command that changes it - the `BRG_HIST*` /
+  `BRG_AUD*` / `BRG_ARCH_*` / `BRG_REC_*` settings and marks, `LOG_INTERVAL` / `LOG_GATE` / `LOG_GATE_M`,
+  `LOG_START` / `LOG_STOP`, the station's place and heading: at most one each 100 ms, after the command's
+  `sync_cmd` echo - so for an echoed command the first `brg_hist` after its echo says what became of it
+  (an older receiver: the next within a second);
+  what another thread does a moment later - a deletion, an archive job, the audio's `armed` VFOs - within
+  200 ms of it for 3 s after a command, then at the usual 1 s; `docs/dev/bearing-history.md` "The status
+  after a command"): `mb` the limit, `bytes` used, `file` the file's size,
   `oldest` its first second, `interval_ms` the row interval, `since` the first
   second with stored DoA rows (before: rebuilt), `err` (the store can't open
   its file, or its last write failed), `trimmed` (0, or after the
