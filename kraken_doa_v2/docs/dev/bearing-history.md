@@ -6364,6 +6364,11 @@ t_file's no-page-error checks on the tip; the cleanup's smoke test had opened no
 
 #### Bearing colours (2026-12-15, work order TL_COLOR)
 
+**Since 2026-12-20 (W10-A) there is no switch**: the rows' audio waveforms and the bearing strip beside the N E S W
+labels are always coloured, the lanes' bars and the graph never (*Bearing colours on the waveforms only*, at the end
+of this file). The mapping, the readability rule and the lanes' bearings on the wire below still hold; the switch, its
+legend ring and `#bh-bc-frame` are gone.
+
 The user: "add some coloring into the timeline like we have with 'bearing colors' ... identify from the spectrum
 immediately any transmissions that stand out". A switch **Bearing colours** in the window's View menu (`#bh-bc`,
 remembered in `kraken_bh` as `bc`, ON by default; a record without it is on). It is the page's own: it sends nothing
