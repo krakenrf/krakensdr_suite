@@ -37,7 +37,8 @@ orchestrating session). The implementers add their own sections after it
   (constants; the squelch decision lags the signal).
 - Opus, mono, 20 ms frames (960 samples at the 48 kHz decode rate, whatever
   the encoder's input rate), 16 kbit/s voice settings by default (~7 MB of
-  Opus, ~14 MB of store per hour of open squelch per VFO); the bitrate is a
+  Opus, ~8 MB of store per hour of open squelch per VFO - 14 MB before the
+  store's 512-byte pages, section 7); the bitrate is a
   setting, 6 - 64 kbit/s (`BRG_AUD_KBPS`, the page's Audio quality: section
   7, *Audio quality*).
 - Nothing is recorded, and nothing already recorded changes, during a
@@ -1186,8 +1187,9 @@ the next commit). NORMAL means no fsync per commit, only when the WAL is
 checkpointed into the file: a crash of the process (kill -9) loses nothing
 committed, only what was still held back (`final`'s lag, ~3 s, plus the
 hang); a power cut can also lose the last commits not yet synced - at worst
-those since the last checkpoint (every 1000 pages, ~4 MB of WAL: about 4 min
-of one VFO's writes), in practice the last ~30 s (the OS writes dirty pages
+those since the last checkpoint (every ~4 MB of WAL - 1000 pages of 4096
+bytes, 8000 of 512 since W9-PACK: about 3 min of one VFO's writes before,
+~12 min now - the WAL grows 3.5 x slower), in practice the last ~30 s (the OS writes dirty pages
 back within that) - but the file stays consistent and opens again (SQLite's
 WAL guarantee: a commit is lost whole or kept whole). Measured on the harness
 (`wal_cmp1.txt`, 3 VFOs, 300 s): FULL wrote 65 MB/h per VFO, NORMAL 61 MB/h,
@@ -1220,6 +1222,242 @@ after it was made read-only), a full disk (the cwd a 130 MiB tmpfs of its
 own, filled): one log line each, `err` naming it at every poll, the audio
 in the meantime counted in `dropped`, `err` empty again 1 - 16 s after the
 cause went and chunks stored again.
+
+### The store's page size (2026-12-19; work order W9-PACK)
+
+**What.** `bearing_audio.sqlite` is made with 512-byte pages (`PAGE_SIZE`,
+was SQLite's default 4096). A store made before is copied into
+`bearing_audio.pack.sqlite` by the writer while it records on, and the copy
+is put in its place (*Packing an older store*, below). Nothing else changed:
+the schema, what is encoded, the wire, the commit cadence (`COMMIT_MS` 1 s),
+`final`, the bearing store. The WAL is checkpointed at 4 MB as before
+(`WAL_CHECKPOINT_BYTES`: SQLite counts pages - 1000 of 4096 bytes before,
+8000 of 512 now), so the fsync cadence per byte written is the same.
+
+**Why.** A chunk is one second of one VFO's audio: ~2.1 kB at 16 kbit/s
+(Opus, its 2-byte lengths, the envelope's 2 bytes a packet). SQLite keeps a
+row whole in its leaf up to 4061 bytes of a 4096-byte page, so two such rows
+never fit one page: each sat alone, the store took 1.9 x its audio (14 MB an
+hour for ~7 MB of Opus). With 512-byte pages a row over 477 bytes spills
+into overflow pages of 508 bytes each, filled whole, and its head shares a
+leaf with others: 1.05 - 1.28 x for one-second rows (8 - 64 kbit/s). The WAL
+writes every page a commit touches, whole: at 4096 a commit of three VFOs
+wrote ~10 pages = 42 kB, at 512 ~26 pages = 14 kB (below).
+
+Page sizes compared (`exp/sweep.py`, `exp/replay.py` in the job's scratch:
+real rows written again a commit per second; the user's live store - a
+real KrakenSDR, 7269 rows, 99 % of them whole seconds, 1772 B on average):
+512 1.20, 1024 1.24, 2048 1.30, 4096 1.37 x the payload. 1024 is as good at
+2.1 kB rows but poor at 1.6 kB (12 kbit/s, or quieter content at 16): 1.32.
+512's weak spot: rows under ~480 bytes are kept whole in a leaf, one a page
+(300-byte rows: 1.9 x, 4096: 1.3 x) - only the tail of a squelch run, or
+rows split under load (below).
+
+**Measured** (x86 i7-11800H, this machine's load 15 - 37 from other jobs;
+the fake heimdall's programme scene, three WBFM decimators always open, and
+the keyed NBFM scene - each transmitter on 0.3 - 5 s, off 1 - 8 s; da426c50
+and this build side by side at the same time on the same scene, a fresh
+store each; 600 s window, then stopped cleanly and the files' sizes taken -
+the WAL checkpointed). MB of store an hour of open squelch per decimator;
+row = mean chunk bytes (data + env + rms); audio = the stored seconds per
+decimator (the bearing store's pairing starts late on this loaded machine:
+less than the window):
+
+| kbit/s | Opus kbit/s | before: row, audio, MB/h, store / payload | after: row, audio, MB/h, store / payload |
+|---|---|---|---|
+| 8 | 7.44 | 437 B, 378 s, 5.58, 1.51 | 488 B, 384 s, 5.80, 1.57 |
+| 12 | 10.9 | 878 B, 530 s, 7.57, 1.44 | 935 B, 550 s, 6.90, 1.31 |
+| 16 | 15.1 | 2046 B, 407 s, 13.67, 1.91 | 2051 B, 410 s, 8.35, 1.17 |
+| 24 | 23.2 | 1591 B, 378 s, 15.20, 1.41 | 1062 B, 338 s, 13.53, 1.26 |
+| 32 | 31.0 | 1767 B, 415 s, 18.80, 1.31 | 1971 B, 423 s, 16.48, 1.15 |
+| 64 | 64.4 | 4258 B, 456 s, 35.20, 1.20 | 3969 B, 460 s, 31.70, 1.08 |
+| 16, keyed NBFM | 17.7 | 1998 B, 341 s, 14.03, 1.69 | 1991 B, 340 s, 9.75, 1.17 |
+| 64, keyed NBFM | 64.5 | 6622 B, 338 s, 33.08, 1.13 | 6639 B, 339 s, 31.24, 1.06 |
+| 8, keyed NBFM | 7.9 | 947 B, 339 s, 5.55, 1.42 | 953 B, 339 s, 5.30, 1.36 |
+| 16, 1500 s window | 15.1 | 2051 B, 336 s, 13.62, 1.90 | 1651 B, 596 s, 8.52, 1.19 |
+| 64, 1500 s window | 64.4 | 5548 B, 933 s, 33.67, 1.15 | 5855 B, 912 s, 31.16, 1.06 |
+
+This machine splits chunks under its load (a stream-clock piece change
+ends a chunk): 24 kbit/s should give ~3.1 kB rows and gave 1.0 - 1.6 kB, 8
+kbit/s ~1.1 kB and gave 440 - 490 B - there 512 lost (+4 %). A real
+KrakenSDR writes whole seconds (the user's live store: 99 %). The same runs'
+rows joined into whole seconds and written again at both page sizes
+(`exp/replay2.py ... whole`; MB/h per decimator, 4096 -> 512): 8 kbit/s
+1128 B rows 5.26 -> 4.73, 12: 1560 B 7.70 -> 6.33, 16: 2085 B 13.93 ->
+8.30, 24: 3093 B 15.14 -> 12.08, 32: 4074 B 19.07 -> 15.70, 64: 8242 B
+32.02 -> 30.88. As recorded (split): 8 kbit/s 436 B 5.56 -> 6.06 (the one
+loss), the others as in the table. The keyed NBFM scene (408 runs, 407 of
+them ending in a part-second row, 57 rows under 480 B) gained like whole
+seconds: short runs cost less, not more. The Audio quality select's figures
+(`BA_KBPS`, section 7 *Audio quality*): 5 / 7 / 8 / 13 / 16 / 31 MB/h
+(were 5 / 8 / 14 / 15 / 17 / 32).
+
+**Bytes written.** `/proc/<pid>/io` `write_bytes` of the whole receiver an
+hour of the window (the same runs), and its fdatasync calls over the
+process' life (~11.5 min; `strace -c`):
+
+| run | before: MB/h, of it audio per VFO, fdatasync | after: MB/h, of it audio per VFO, fdatasync |
+|---|---|---|
+| audio recording off (the rest of the receiver) | 67.2, -, 18 | 67.4, -, 18 |
+| 8 kbit/s | 101.3, 11.4, 33 | 81.5, 4.7, 30 |
+| 12 | 146.8, 26.5, 36 | 113.6, 15.4, 33 |
+| 16 | 183.5, 38.8, 42 | 104.2, 12.3, 33 |
+| 24 | 120.4, 17.7, 36 | 86.8, 6.5, 30 |
+| 32 | 135.6, 22.8, 33 | 121.8, 18.1, 33 |
+| 64 | 238.3, 57.0, 42 | 188.3, 40.3, 36 |
+| 16, keyed NBFM | 192.3, 41.7, 39 | 111.6, 14.7, 30 |
+| 64, keyed NBFM | 248.7, 60.5, 42 | 177.5, 36.7, 33 |
+| 8, keyed NBFM | 156.6, 29.8, 36 | 97.0, 9.9, 27 |
+| 16, again (309 s of audio a VFO, 13.58 -> 8.35 MB/h of store) | 154.7, 29.2, 39 | 101.5, 11.4, 33 |
+| 16, 1500 s (336 / 596 s of audio a VFO) | 135.3, -, 54 | 107.6, -, 45 |
+| 64, 1500 s (933 / 912 s of audio a VFO) | 265.9, 66.2, 81 | 196.4, 43.0, 60 |
+
+(the audio's share = the run less the audio-off run, per VFO - for the keyed
+NBFM runs only roughly: their scene's other writes may differ; fsync calls 10
+in every run, none from the audio store). The bytes the WAL and the
+checkpoints write depend on how often the OS writes a dirty page back -
+this x86's numbers are lower than a Pi's - the ratio is the point.
+
+Per commit (`exp/commits.py`: the 16 kbit/s run's rows written again a
+commit per second with the receiver's schema, each WAL frame put to its
+b-tree): 4096: 10.2 pages = 42 kB a commit of three VFOs (chunks 3.8 pages,
+the (track, t) index 3.2, the t index 1.1, ptrmap 1.0, page 1 1.0); 512:
+25.5 pages = 13.7 kB (chunks 14.5, indexes 6.2 + 2.1, ptrmap 1.6, page 1
+1.0). WAL + checkpoints per VFO an hour: 65.1 -> 24.9 MB (the Pi 5
+measured 200 MB an hour for three VFOs at 4096: 67 each). One VFO alone
+(the live store's rows): 4.9 pages = 20 kB -> 10.6 pages = 5.7 kB a commit,
+82.8 -> 28.4 MB an hour. Commits of 2 s instead of 1 would save 12 % more at
+512 (22.0 MB) - not done: `final` would lag a second more.
+
+**CPU** (the same runs, the receiver's user time an hour of the window; noisy
+at this load): 16 kbit/s 1161 -> 1168 s (again: 971 -> 980; 1500 s: 1057 ->
+1063), 64 kbit/s 1186 -> 1220 s (1500 s: 1110 -> 1109). The
+store thread's own share (`baud-store`, per-thread ticks over 150 s of the
+1500 s pairs): 16 kbit/s 0.53 -> 0.67 ms a second, 64 kbit/s 0.87 -> 1.07
+ms a second (~0.1 % of a core); baud-dsp the same. SQLite handles ~2.5 x the
+pages - the simulation
+(`exp/wsim.py`, 3 VFOs 20 min) took 0.54 -> 1.98 s of CPU at 161 B a packet
+(64 kbit/s), 0.42 -> 0.74 s at 38 B (16 kbit/s): 0.3 - 1.2 ms a second
+more there; measured in the receiver less (above).
+
+### Packing an older store
+
+The writer copies the old file into `bearing_audio.pack.sqlite` (512-byte
+pages, the store's schema with the column order of a new store) 20 s after
+it opened it (`PACK_DELAY_MS`), in slices of at most 25 ms of its time
+(`PACK_SLICE_MS`) with 50 ms between (`PACK_WAIT_MS`, 200 otherwise): one
+`slice()` a pass, after the pass' own work (the commit, the envelope, the
+limit). The old file stays the store until the end; recording, playback,
+deletes and the limit go on in it.
+
+- From the copy's first moment, triggers in the old file log every change
+  of a chunk (its id) or of an `env_min` row (track, minute) into
+  `pack_log`, in the same transaction as the change - whichever connection
+  makes it.
+- A slice applies the log to the copy (the row deleted there and copied
+  again as the old file has it now: an entry applied twice does no harm),
+  then copies on from its cursors (chunks by id, then `env_min` by (track,
+  minute)). The cursors are written in the copy's own transaction; the
+  applied entries are deleted from the old file only after that commit (a
+  kill between: they are applied again).
+- When the log is empty and nothing lies past the cursors, the reader is
+  asked to close its connection (`rd_hold`; it answers nothing meanwhile,
+  questions wait); the writer applies what came since, takes the old file
+  out of WAL (refused while any other connection has it open: then later
+  again), gives the copy `env_dirty`, `meta` and the envelope's triggers,
+  takes it out of WAL, closes both, `fs_replace`s the copy into the old
+  file's place, syncs the directory and opens it; the reader opens it again
+  at its next question. Recording waits meanwhile (chunks queue in memory).
+- A kill at any moment: each file is consistent by its own commits; the
+  next start goes on from the cursors - on the same boot only (Linux' boot
+  id in the copy's meta): after a power cut the last commits of either file
+  may be lost (`synchronous=NORMAL`), so the copy could hold what the old
+  file lost; it starts again from nothing then (and at every start outside
+  Linux). A start that finds the old name missing and a finished copy
+  beside it renames the copy (`rescue`); a packed store drops what is left
+  of the log (`tidy`).
+- Disk: it begins only with room for what the copy still needs (the old
+  file's used bytes less the copy's) plus the 100 MiB reserve and 32 MiB
+  (`PACK_MARGIN`); it gives up (the copy deleted, the triggers dropped, the
+  old file as it was) when the room shrinks below the reserve; either way
+  it looks again after 10 min. Never in a playback's sandbox.
+- Log lines (stdout): "Bearing audio: packing the store (499.2 MB, pages of
+  4096 -> 512 bytes) - recording goes on", "... goes on (... MB written of a
+  ... MB store)" after a restart, "... the store is packed - 499.2 MB ->
+  301.5 MB, 130326 chunks copied in 7 s (7 s since it began), its last step
+  164 ms"; "put off - the disk has ..." (stdout), "stopped (...) - the store
+  goes on as it is; tried again in 10 min" (stderr). No UI.
+- An older build (da426c50) opening the old file meanwhile records into it,
+  plays it, deletes and trims it as always: the triggers log its changes
+  too (`pack_log` is a table it does not know), and the next start of this
+  build applies them. A packed file is an ordinary store to it (the same
+  schema; SQLite reads any page size).
+
+Timed (`pack_time.sh`: the receiver alone, no heimdall, the store copied in;
+x86 NVMe, load 5): 499 MB (130326 chunks, 16 kbit/s rows) -> 302 MB in 7 s,
+its last step 164 ms, the receiver's CPU 6.1 s from start; 1498 MB (390978
+chunks) -> 905 MB in 39 s, last step 505 ms. With three WBFM decimators
+recording (load 15 - 25): 499 MB in 11 - 13 s (last step 171 - 250 ms),
+1498 MB in 36 s (324 ms). Meanwhile (`e2e/mon.py`, a status a second and a
+60 s fetch every 2 s): every fetch answered with the same bytes before,
+during and after, in 4 - 115 ms; the store thread used 4.3 s of CPU over the
+499 MB copy. `dropped` rose in those runs at the first audio after the
+start - so did it without any copy (a 512 store, the same scene: 3, 24, 39;
+da426c50 on its own: 75): the bearing store's pairing on this loaded
+machine, not the copy.
+
+On a Pi 5 (to time it where it matters, the SD card): a TEST build of this
+branch with moved ports, a 4096-page store of ~500 MB (the job's scratch:
+`bigstore.py <a da426c50 run's cwd> <dir> 500` repeats a real store's rows
+back in time),
+then `pack_time.sh <TEST kraken_doa> <dir> <scratch dir on the SD card>
+/dev/shm/pt` (the log in RAM: a log file on the SD card stalls the
+receiver's threads). Not yet run on a Pi.
+
+**Tests** (all on the TEST build, the job's scratch):
+- Kills: the receiver killed with SIGKILL at random moments of the copy
+  (`killtest.py`): 4 kills on a 499 MB store, 40 on a 1498 MB one (each
+  0.3 - 1.3 s after a start; the copy went on 38 times), 24 on a 499 MB one
+  while a second connection inserted (1083), deleted (754) and updated
+  (624) chunks and put (343) and deleted (246) `env_min` rows. After every
+  kill both files' `integrity_check` ok (and, without the second
+  connection, every chunk of the old file at that moment in the store just
+  before it was replaced: 44 of 44); at the end of each run the replaced
+  store equal row by row (chunks, `env_min`, `env_dirty`, `meta`) to the
+  packed one just after (`cmpstore.py`), no pack file or log left (and,
+  without the second connection, the seed's chunks unchanged in the final
+  store). And at each step of the
+  last step (`KRAKEN_BAUD_TEST_PACK=kill:1..5`: after the old file left
+  WAL, after the copy was finished, after both closed, after the rename,
+  after the open): the next start finished, the seed's 1428 chunks in the
+  final store unchanged, integrity ok.
+- Disk (`KRAKEN_BAUD_TEST_PACK_FREE`): 100 MB free -> "put off", the store
+  untouched (4096 pages, no pack object); free falling to 300 MB during a
+  499 MB copy -> "stopped (the disk is getting full)", the copy deleted,
+  the old file with every seed chunk and no pack object, recording on.
+- An older build on a half-copied 1498 MB store (2.6 min, 1089 chunks
+  recorded, 1194 log entries), then this build: it went on and finished,
+  the replaced store equal to the packed one row by row.
+- What is heard: 30 ranges (5 - 60 s; `e2e/fetch.py`) fetched from
+  da426c50 serving a 4096 store and from da426c50 serving the same store
+  packed - the KBA bytes, the Ogg file (its stream serial and page CRCs set
+  aside: random per file) and the `BRG_AUD_Q` answer identical; 20 ranges
+  the same from da426c50 on a 1498 MB store and on that store half copied.
+- The size limit: a packed 301 MB store with the limit set to 200 MB
+  trimmed to 190.5 MB, exactly its oldest chunks gone (by time, any track),
+  integrity ok; a 499 MB older store, limit 200 MB, packed while the limit
+  trimmed it (the copy began at 384 MB, the old file at 192.7 MB when it was
+  replaced): 116.3 MB, the same 50326 chunks, every chunk newer than the
+  oldest kept one kept.
+- The orchestrator's journeys (`orch/run_final.sh`'s, ports moved) on a
+  clean build of the branch: at load 5 - 7 t_wavegap's longest gap 0.31 s,
+  t_rec2 52 / 52, t_journey_m1 41 / 41, t_audq 11 / 11, t_acc_fm 46 / 46; at
+  load 17 - 50 t_scope 24 / 24, t_banner 19 / 19, t_banner2 24 / 24. At
+  load 25 - 50 the recording journeys lost audio on both builds alike (the
+  pairing above): t_rec2 51 / 52 on da426c50 and 51 / 52 on this one (the
+  `dropped` check), t_journey_m1 38 / 41 and 39 / 41 (waveform coverage),
+  t_wavegap 8 - 22 s and 8 - 24 s; t_acc_fm 44 / 46 on this one at load 45
+  (two bearing lanes' fill; not run on da426c50 at that load).
 
 ### CPU
 
