@@ -7372,11 +7372,13 @@ before; with `&arch=` refused (400, as a bad handle). The status says it: `brg_h
 
 **Measured** (dev machine, x86; `w12/out/`):
 - The six-aircraft scene (~100 s recorded, one frequency, a fixed station): the route 40-45 ms for ~90 rows; a click
-  -> the ID's heat map first drawn 180-250 ms, complete 1.6-2.1 s (80-130 records).
+  -> the ID's heat map first drawn 180-250 ms, complete 1.6-2.6 s (80-130 records).
 - The 24 h ADS-B day (`seed_ids.py adsb`, 7.4 M points, no lobes - every second its point): the route over 24 h for
   the busiest aircraft (4,092 points, 1.9 MB) 0.32 s, I and X handles alike; a click on its row in the IDs list ->
-  first drawn 646 ms (the answer 391 ms), complete 135 s: the replay engine takes each of the 4,086 points as a
-  record (~33 ms each here: the same engine and cost as a lane's heat map of as many points).
+  first drawn 595-646 ms (the answer ~390 ms), complete 129-135 s: the replay engine takes each of the ~4,100
+  points as a record (~32 ms each here: the same engine and cost as a lane's heat map of as many points). Open: a
+  long-heard ID's heat map fills in for minutes (a Pi's browser or a phone: longer); fewer records (a lower `max`
+  for an ID, or the place rule) would cut it - not done here, the export's caps kept.
 
 **Tests** (outputs in the job's scratch `w12/out/`):
 - `t_idheat.py` (a fresh receiver and fake heimdall with the six-aircraft ADS-B scene, headless Chromium, real
