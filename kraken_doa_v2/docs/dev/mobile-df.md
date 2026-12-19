@@ -138,8 +138,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   two forms from one `Grid::raster()` (rdf_mapper.cpp `grid_json`,
   `GridMsg`): today's (`data`, unchanged byte for byte) and the same object
   with `png` in place of `data` - base64 of an n x n greyscale PNG,
-  `RDF_PNG_BITS` deep (config.hpp: 4 = 16 levels, `level = (u * 15 + 127) /
-  255`; 8 gives the cells unchanged). The writer (`utils/png_gray.hpp`) is
+  16 levels at first (4 bits deep, `level = (u * 15 + 127) / 255`; 64 a day
+  later, below). The writer (`utils/png_gray.hpp`) is
   written from the PNG specification over zlib: IHDR, one IDAT, IEND, the
   rows unfiltered, zlib level 6 (0.31 ms an update, coarse + fine, on the
   dev PC): the best of none / sub / up per picture is 6 % smaller for three
@@ -183,6 +183,22 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   with and without `DecompressionStream`): 31 of 31 messages paired, the
   pictures equal to the cells at 16 levels, 1.07 - 1.95 KB a message on the
   wire against 4.16 - 8.37 KB for the same messages as cells.
+- **64 levels (2026-12-19).** The user, a day on: "16 colors for the heatmap
+  is not enough, the heatmap looks too poor. Increase it to 64 colors."
+  `PNG_LEVELS = 64` (rdf_mapper.cpp, `png_of`; the constant left config.hpp:
+  a change of it no longer rebuilds everything). A PNG sample is 1, 2, 4 or
+  8 bits, so 64 levels go into an 8-bit picture, spread over 0 - 255 (`lv =
+  (u * 63 + 127) / 255`, the cell `(lv * 255 + 31) / 63`): a page decodes it
+  as any 8-bit picture - no page change, and a page from the 16-level day
+  draws it too. On the drive's rasters (seven, coarse and fine at 1 / 3 / 8
+  / 15 min) the pictures are 8.0 KB together at 64 levels against 4.4 KB at
+  16 and 14.2 KB at 256, rows unfiltered (sub / up are 14 % LARGER at 64
+  levels: the quantised cells repeat, their differences do not). The
+  orchestrator's acceptance again (12 of 12): the pictures equal to the
+  cells at 64 levels by an own reader and by PIL, no more than 64 different
+  values, the page's heat canvas = the colour table at those levels cell by
+  cell, 1.67 - 3.21 KB a message on the wire against 4.16 - 8.51 KB as
+  cells; the page from before the pictures on this receiver, 5 of 5.
 - Right-hand pane tabs (coherent mode, map on): MUSIC DoA | 🗺 Map | ⊞ Both
   (`mapState.tab` 'both' -> body class `rp-both`: the DoA displays on top -
   side by side - and the map below, `#rp-vsplit` divider dragging

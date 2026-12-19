@@ -866,7 +866,8 @@ Delivered on the always-on control channel:
   bytes, row 0 north, 255 = the peak. After `RDF_GRID_VIEW:png` on this
   connection (since 2026-12-19; per connection, not echoed or saved;
   `RDF_GRID_VIEW:raw` goes back) they hold `png` in place of `data`: base64
-  of an n x n greyscale PNG, 16 levels. An older receiver ignores the
+  of an n x n greyscale PNG (64 levels in an 8-bit picture; 16 in a 4-bit
+  one on 2026-12-19 only - take the depth from the picture). An older receiver ignores the
   command (it echoes it as a `sync_cmd`) and keeps sending `data`: read
   whichever key is there.
 

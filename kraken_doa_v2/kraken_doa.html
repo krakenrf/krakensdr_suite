@@ -25731,7 +25731,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // north: 255 = the peak, 0 = nats below)}, est: {lat, lon, r50, r95, a, b,
   // ang, mass, edge, off, off_sd}, lines:[[lat, lon, bearing, t]]}} when a
   // heat map changed. After RDF_GRID_VIEW:png (this connection) coarse/fine
-  // carry png (b64 of an n x n greyscale PNG, 16 levels) in place of data
+  // carry png (b64 of an n x n greyscale PNG; 64 levels in 8 bits) in place of data
   let rdfStatus = null;
   let rdfStatusT = 0;   // when it came (performance.now)
   const rdfGrids = {};   // "vfo|tid" ("vfo|" = the VFO) -> {m, coarse, fine (canvases)}

@@ -41,12 +41,35 @@ const char* const SESSION_FILE = "rdf_session.bin";
 constexpr double BASE_SIGMA_DEG = 2.0;     // MUSIC / site multipath spread of one frame
 constexpr int LOBE_BINS = 720;             // display lobe: 0.5 deg bins (a MUSIC peak is a few degrees wide)
 constexpr size_t MAX_LINES = 150;
-// the rasters as PNG pictures (config.hpp RDF_PNG_BITS deep): no row filter,
-// zlib level 6. The best of none / sub / up is 6 % smaller for three times
-// the time (measured on the engine's own rasters, docs/dev/mobile-df.md "The
-// rasters as pictures") - not taken: the receiver is a Pi
+// the rasters as PNG pictures for a page that asks (RDF_GRID_VIEW:png), at
+// PNG_LEVELS levels of grey (2 - 256). 64: the user's choice, 2026-12-19
+// ("16 colors for the heatmap is not enough ... Increase it to 64"; it was
+// 16 for a day). A PNG sample is 1, 2, 4 or 8 bits: a count that is no such
+// power of two (64) goes into the next depth, its levels spread over the
+// sample's whole range - so every page decodes it as it does any picture.
+// No row filter, zlib level 6: the best of none / sub / up was 6 % smaller
+// for three times the time at 16 levels and is larger at 64 (measured on
+// the engine's own rasters, docs/dev/mobile-df.md "The rasters as pictures")
+constexpr int PNG_LEVELS = 64;
 constexpr pnggray::Filter PNG_FILTER = pnggray::Filter::None;
 constexpr int PNG_ZLEVEL = 6;
+constexpr int PNG_BITS = PNG_LEVELS <= 2 ? 1 : PNG_LEVELS <= 4 ? 2 : PNG_LEVELS <= 16 ? 4 : 8;
+static_assert(PNG_LEVELS >= 2 && PNG_LEVELS <= 256, "PNG_LEVELS");
+
+// the cells as a greyscale PNG at PNG_LEVELS levels (each cell to the nearest
+// level); empty on a failure
+std::string png_of(const std::vector<uint8_t>& cells, int n) {
+    if (PNG_LEVELS == (1 << PNG_BITS)) return pnggray::encode(cells.data(), n, n, PNG_BITS, PNG_FILTER, PNG_ZLEVEL);
+    uint8_t lut[256];
+    const uint32_t top = PNG_LEVELS - 1, full = (1u << PNG_BITS) - 1;
+    for (uint32_t u = 0; u < 256; u++) {
+        const uint32_t lv = (u * top + 127) / 255;                              // the nearest of the levels
+        lut[u] = static_cast<uint8_t>(((lv * full + top / 2) / top) * 255 / full);   // ... over the sample's range, as a cell again
+    }
+    std::vector<uint8_t> q(cells.size());
+    for (size_t i = 0; i < cells.size(); i++) q[i] = lut[cells[i]];
+    return pnggray::encode(q.data(), n, n, PNG_BITS, PNG_FILTER, PNG_ZLEVEL);
+}
 
 int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1322,7 +1345,7 @@ void load_session(std::map<PendKey, Pending>* pending) {
 // "up" (the frame's north there: a window that slid away from its frame's
 // origin is turned a little - the page draws it so). Both forms from one
 // raster: *raw with "data" (base64 of the u8 cells), *png with "png" (base64
-// of a greyscale PNG of them, RDF_PNG_BITS deep) in its place - "data" again
+// of a greyscale PNG of them at PNG_LEVELS levels) in its place - "data" again
 // should the picture fail
 void grid_json(const char* name, const rdf::Grid* g, std::string* raw, std::string* png) {
     if (!g || !g->records()) {
@@ -1337,8 +1360,7 @@ void grid_json(const char* name, const rdf::Grid* g, std::string* raw, std::stri
            ",\"nw\":[" + num(nlat, 6) + "," + num(nlon, 6) + "],\"se\":[" + num(slat, 6) + "," + num(slon, 6) +
            "],\"c\":[" + num(clat, 7) + "," + num(clon, 7) + "],\"half\":" + num(g->half_m(), 1) + ",\"rot\":" + num(g->north_deg(), 4);
     *raw = head + ",\"data\":\"" + b64(r.data(), r.size()) + "\"}";
-    const std::string p = r.size() == static_cast<size_t>(g->n()) * g->n()
-                              ? pnggray::encode(r.data(), g->n(), g->n(), RDF_PNG_BITS, PNG_FILTER, PNG_ZLEVEL) : std::string();
+    const std::string p = r.size() == static_cast<size_t>(g->n()) * g->n() ? png_of(r, g->n()) : std::string();
     *png = p.empty() ? *raw : head + ",\"png\":\"" + b64(reinterpret_cast<const uint8_t*>(p.data()), p.size()) + "\"}";
 }
 
