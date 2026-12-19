@@ -6364,6 +6364,11 @@ t_file's no-page-error checks on the tip; the cleanup's smoke test had opened no
 
 #### Bearing colours (2026-12-15, work order TL_COLOR)
 
+**Since 2026-12-20 (W10-A) there is no switch**: the rows' audio waveforms and the bearing strip beside the N E S W
+labels are always coloured, the lanes' bars and the graph never (*Bearing colours on the waveforms only*, at the end
+of this file). The mapping, the readability rule and the lanes' bearings on the wire below still hold; the switch, its
+legend ring and `#bh-bc-frame` are gone.
+
 The user: "add some coloring into the timeline like we have with 'bearing colors' ... identify from the spectrum
 immediately any transmissions that stand out". A switch **Bearing colours** in the window's View menu (`#bh-bc`,
 remembered in `kraken_bh` as `bc`, ON by default; a record without it is on). It is the page's own: it sends nothing
@@ -11553,3 +11558,64 @@ shortening left in the code - empty literals, `(x ? '' : '')`, a trailing `+ ''`
 `SETTLE_REC_S` that nothing read any more. Clean build of the tip; the walk at 1600 / 390 px on the merged page against
 0e6e4de9's: no title or text newly empty, every tooltip <= 88 but the head's composed status (201).
 
+### The "not live" bar for every past shown; Bearing colours on the waveforms only (2026-12-20; work order W10-A, from 3b147024)
+
+**The bar.** The user: "When you click in the timeline, it immediately shows the old DOA on the map/DoA graph, and no
+longer shows the live. So I think it should also show the replayed bearing warning then too. If we are replaying
+bearings and audio, it should mention both." The top bar's `#ba-banner` (bearing-audio.md *The top bar's warning
+while it plays*) showed the bearings' words only while the clock PLAYED. Now `baBannerWant()` is 2 while the recorded
+audio is heard (`baS` the clock's session, the page's audio on) - "REPLAYED BEARINGS + AUDIO - not live", the speaker,
+"Recorded bearings and audio; live audio muted, spectrum stays live" - else 1 whenever `bhMapPastOn()` - "REPLAYED
+BEARINGS - not live", the clock, "Map and DoA plot show recorded bearings; audio and spectrum stay live" - else 0 (bearing-audio.md's "Paused in the past stays without a
+bar" no longer holds; that file is not edited here). The
+map's rule is the bar's: `bhMapPastOn()` is what stops `rdfDraw` drawing the live DoA, and the DoA plot's past
+(`bhDoaPastOn`) lies within it. The cases:
+
+| What is shown | Map / DoA plot | The bar |
+|---|---|---|
+| a click, scrub, seek or Show puts the clock in PAST, paused or playing (coherent) | the playhead's moment ("Past" badge) / its stored lobe | REPLAYED BEARINGS |
+| the same with the recorded audio heard (1x, Recorded audio on, audio kept there, the page's audio on) | as above | REPLAYED BEARINGS + AUDIO |
+| PAST with the Bearings window closed | the moment / live (the plot is the window's) | REPLAYED BEARINGS |
+| a file open in the timeline, stopped or playing | the file's playhead ("File" badge) / live | REPLAYED BEARINGS (the file's time as its words) |
+| the files' lists shown, the clock LIVE; a range's heat map (blue, on the map beside the live DoA); LIVE; not coherent | live | none |
+
+A step up (0 -> 1, 1 -> 2) shows at once, in the same task as the click (`bhClockSet` -> `baSync` -> `baBanner`; a
+file through `bhOnReplay`, and `bhMapBadge` calls it too); a step down waits `BA_BN_OFF` (700 ms) - Pause, Recorded
+audio off, a seek's new session, a scrub to the present never make the words or the bar flicker. LIVE on the bar
+(`bhGoLive`) closes a file as before; its tooltip is "Back to live" in both states. At a phone's width the moment's
+words are hidden and the bar's words shorten with "…" before the LIVE button does (it stays whole: 320 - 430 px
+measured).
+
+**The colours.** The user: "Bearing colors should only color the timeline audio line. SO I think we can remove the
+bearing colors option, and just have it color by DoA by default. The little NESW vertical bar on the left of the
+timeline can be colored too." The View menu's switch, its `?`, its ring and `#bh-bc-frame` are gone; `bhUi.bc` is no
+longer read (a saved `bc: false` is ignored and dropped at the next save). The rows' waveforms are always coloured as
+they were with the switch on: `bhLnDraw` draws each row's bar plain (`bar('')`), and `baRowWave` - given `paint` -
+draws the bar again in colours (`bar('c')`: `bhLnImg` / `bhLnTailImg` / `bhLnRowsImg` with `bc`) clipped to the heard
+waveforms' body and peak band, before its masks; so a waveform has its bearing's colour and the bar around it, the
+graph's heat image (`bhImage`: its hue path, `bhBcLut` and `bhBcHues` removed) and the lanes where no waveform is
+draw as with the switch off. The bearing strip beside the N E S W labels (`bhBcPattern`) is always in the bins'
+colours - the waveforms' key; empty where nothing was recorded in the view. Its tooltip (`bhBcTip`, in `bhRpCutTip`)
+keeps the note's sense: "Bearings in view, in the waveforms' colours, from north (the spectrum's are relative)" /
+"... relative to the array". The wire: the lanes' bearings (`P<frame>`) are asked when the receiver has `"axis"` and
+audio (`bhBcAsk`) - what the waveforms need; without audio there are no waveforms and nothing is asked. A receiver
+without `"axis"`: the waveforms plain (`paint` not given), no error.
+
+**Tests** (the test receiver at 3b147024's sources on 28500-28504, the programme scene, headless Chromium, a fresh
+stack per journey; scripts and outputs in the job's `w10a/e2e`). Before (3b147024's page) -> after: `t_banner` 19/19
+-> 19/19 and `t_banner2` 24/24 -> 24/24, both with the checks of the old rule changed on purpose (a click in the past
+and Pause now keep the bearings' bar; the audio's words are "REPLAYED BEARINGS + AUDIO"; Play with the audio on: the
+audio's words within 2 s and never back; the window closed: the bar agrees with `bhMapPastOn`). New `t_banner3`
+(clicks on the canvas): 14/24 -> 24/24 - the bar 1 ms after the press, in the same task as the map's badge; a scrub
+always the bearings' words; Play: "+ AUDIO" with one change of words; a seek 30 looks always "+ AUDIO"; Recorded audio
+off / the page's audio off: the bearings' words, the live audio not muted; 390 px: inside the screen, LIVE whole;
+Back to live: gone in 0.7 s, the live audio back; the window closed in PAST: the bar as the map. New `t_banner3f` (a
+recording saved as one file and opened from the receiver's files): 6/10 -> 10/10 (3b147024: no bar with a file, stopped or playing) - the bar with the file
+open, the file's time, playing, its LIVE closes the file. New `t_colours` (the three decimators at three bearings; the
+page opened with the old `bc: false` stored): 7/16 -> 17/17 - no Bearing colours control left but the spectrum's
+`#bin-doa-cb`; the coloured drawing differs from the plain one only inside the rows (three hues, one a row); the
+strip's 128 lit pixels all have their bearing's hue; the plot and the rows of the plain drawing equal 3b147024's with
+the switch OFF pixel for pixel (the receiver's clock offset pinned for both - each load estimates its own), and the
+coloured drawing's plot too; 3b147024 ON coloured the plot (16 462 pixels) and the strip; a still view's `bhDraw`
+median 1.1 ms against 0.9 ms with 3b147024's switch ON (other runs 0.7 / 1.0, 1.1 / 0.8: one clipped blit more a row
+with heard audio). `t_journey_m1` 41/41 -> 41/41, `t_wavegap` the longest gap 0.31 s -> 0.33 s (the 30 s -> 10 min zoom, as before), `t_png` 12/12 -> 12/12.
