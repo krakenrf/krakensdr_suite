@@ -1616,8 +1616,10 @@ or CC-BY-NC design.
     not reach the source at all. One missing tile among loaded ones (a
     source at the edge of its data) is not it. It ends only when a tile of
     the source loads as an image: one tile is asked 15 s after, doubling to
-    5 min - an HTTP error (a refused key, a quota, a hotspot's sign-in
-    page) keeps the saved map, without a frame of anything else. When that
+    5 min - another tile of the view each time (one tile the source does
+    not have must not keep the saved map) - and an HTTP error (a refused
+    key, a quota, a hotspot's sign-in page) keeps the saved map, without a
+    frame of anything else. When that
     tile loads, the saved map stays while the view's own tiles are asked
     once: none fails - the online map is drawn; none loads - still not
     answering; some of each - the check request decides (answered: the
@@ -1642,15 +1644,25 @@ or CC-BY-NC design.
   online map is shown at once, as it loads. That map's own rules - its server, what of
   a style is accepted, 429 and Retry-After, no saving from its server - are
   in map.md "Online vector map". The badge says
-  "Offline map" with the reason; the credit is the drawn map's; Save this
+  "Offline map" with the reason, and it names the map on the screen: it
+  goes from "Online map" to "Offline map" with nothing between while the
+  saved map is made ready, and back to "Online map" at the frame the saved
+  map gives way. The credit is the drawn map's; Save this
   view keeps acting on the chosen layer. A view last drawn this way asks
   the source nothing at the next page load (a per-browser mark, the list
-  wait). A set the crash guard tripped on is not used this way in that
+  wait; a source remembered as not answering is remembered for that source
+  only - another one chosen at the next load is asked). A set the crash guard tripped on is not used this way in that
   browser until the user picks it once and it survives, or its content
   changes; its row in Layers says so meanwhile. Only a load that ended
   without notice counts for the guard: a start still pending in another
   open tab (a slow receiver, a server that does not answer), a reload or
-  a closed tab never does. The online vector map has the same guard, and
+  a closed tab never does - also when several tabs end in the same
+  instant. One case can't be told from a freeze and counts: a tab closed
+  while the page's thread is busy (a slow device in the map's first
+  second or two - measured with the processor slowed 8 times) is ended by
+  the browser before the page can give notice; two of those with no good
+  load between them trip the guard, and picking the row puts it right.
+  The online vector map has the same guard, and
   its trip also lasts until its row is picked. A map library that failed
   to load is asked for again by itself. The page side: section 11.
 - Credit: `© OpenStreetMap contributors` linking to
