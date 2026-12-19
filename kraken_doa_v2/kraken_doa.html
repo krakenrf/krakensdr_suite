@@ -5999,12 +5999,18 @@ const VEC_NONE = 'not in the saved map';   // a tile none of the set's areas hol
 const VTO_KEYS = {'vt:light': 'light', 'vt:dark': 'dark'};
 const VTO_DEF = 'https://tiles.versatiles.org';
 const VTO_STYLE = {light: '/assets/styles/colorful/style.json', dark: '/assets/styles/colorful-dark/style.json'};
-const VTO_PAR = 8, VTO_STYLE_MAX = 2 * 1048576, VTO_LAYERS_MAX = 1000, VTO_SRC_MAX = 8, VTO_FILE_MAX = 4 * 1048576, VTO_IMG_MAX = 4096;
-// time limits of a request (style, tile, font or sprite file); a pause longer than VTO_DOWN_HOLD, or a style /
-// tile request that ran into its limit (no answer since): the server does not answer (vtoDownNow); VTO_NF
-// requests in a row without a readable answer: a pause as for a 429; the "nothing drawn" verdict needs
-// features in VTO_JUDGE_N layers of the loaded tiles
-const VTO_TO_STYLE = 15000, VTO_TO_TILE = 20000, VTO_TO_FILE = 8000, VTO_DOWN_HOLD = 15000, VTO_NF = 4, VTO_JUDGE_N = 3;
+const VTO_PAR = 6, VTO_STYLE_MAX = 2 * 1048576, VTO_LAYERS_MAX = 1000, VTO_SRC_MAX = 8, VTO_FILE_MAX = 4 * 1048576, VTO_IMG_MAX = 4096;
+// time limits of a request: SILENCE, never an answer's whole time (vtoRun) - to its first byte (style, tile,
+// font or sprite file), then between bytes (VTO_TO_GAP), counted from the server's last byte for any request;
+// VTO_TO_OWN at most without a byte of its own. VTO_CHECK: the check after a failure (vtoCheck). The server
+// does not answer (vtoDownWhy): nothing of the view drawn and no usable answer for VTO_QUIET or a pause ending
+// more than VTO_DOWN_HOLD from now; or a request and the check after it got no answer - then with something
+// drawn the provider's Street only after VTO_FALL_WAIT. VTO_NF different requests in a row failing unreadably
+// while the server answers: a pause as for a 429; a pause VTO_HOLD_MAX at most; the "nothing drawn" verdict
+// needs features in VTO_JUDGE_N layers of the loaded tiles; VTO_MEM_*: the answers kept in the page (vtoMemPut)
+const VTO_TO_STYLE = 15000, VTO_TO_TILE = 20000, VTO_TO_FILE = 8000, VTO_TO_GAP = 20000, VTO_TO_OWN = 60000, VTO_CHECK = 8000;
+const VTO_DOWN_HOLD = 15000, VTO_QUIET = 30000, VTO_FALL_WAIT = 15000, VTO_NF = 4, VTO_HOLD_MAX = 3600000, VTO_JUDGE_N = 3;
+const VTO_MEM_N = 400, VTO_MEM_BYTES = 24 * 1048576, VTO_MEM_USE = 15000;
 const VTO_NONE = 'not from the vector map server', VTO_STRIKES = 'kraken_vto_strikes', VTO_OUT = 'kraken_vto_out', VTO_HOLD = 'kraken_vto_hold';
 const VTO_ROW_TIP = 'OpenStreetMap as a vector map, from the internet.';
 // 🗺 the crash guards' owner of a strike: this page (one id per page load); its Web Lock is held while the page
@@ -6017,8 +6023,13 @@ const vto = {map: null, el: null, ready: false, theme: '', gen: 0, tab: null, w:
              made: 0, rend: 0, lost: 0, lostAt: [], errs: 0, lastErr: '', st: {light: null, dark: null}, L: {}, srv: null,
              ts: new Map(), q: [], act: 0, inflight: 0, parked: 0, hold: 0, holdN: 0, holdT: 0, n: 0, held: 0, bytes: 0, judged: -1,
              retry: new Map(), retryT: 0, strike: false, strikeSid: '', okT: 0, pollT: 0, chk: false, big: 0, rec: null, applyAt: 0, preErr: '', refT: 0,
-             guardOn: false, okAt: 0, errAt: 0, toAt: 0, nf: 0, gate: false, holdRead: false, fix: new Map(), fixT: 0, fixDoneT: {}, ph: new Set(),
-             lyr: [], out: null, tryTh: '', leaveOn: false, leaving: false};   // (okAt / errAt: the server's last answer / failure - its own, not the raster tiles'; fix: font / sprite files asked again)
+             guardOn: false, okAt: 0, errAt: 0, gate: false, holdRead: false, fix: new Map(), fixT: 0, fixDoneT: {}, ph: new Set(),
+             lyr: [], out: null, leaveOn: false, leaving: false,
+             srvAt: 0, runs: [], ansAt: 0, badAt: 0, heldAt: 0, dead: false, deadAt: 0, ck: null, nfU: new Set(), mem: new Map(), memB: 0, memUse: 0, uBusy: false};
+// (okAt / errAt: the server's last usable answer / failure - its own, not the raster tiles'; fix: font / sprite files asked
+// again; srvAt: its last byte for any request; runs: the requests sent ({t0, last byte, end}); ansAt: its last answer of any kind; badAt: its first failure since the last
+// usable answer; heldAt: its last pause's start; dead / deadAt: a request and the check after it got no answer (since); ck: the check running or last
+// made; nfU: the requests failing unreadably in a row; mem / memB / memUse: the answers kept in the page, used until memUse)
 // 🚗 drive mode (see 🚗 DRIVE MODE): on; what entering changed in memory and leaving puts back -
 // the map's view and DF selection (mapSave keeps the stored ones while it is on); Follow. Up here:
 // rpOpen / rpApply / mapSave read them, and they can run before that section is evaluated
@@ -6091,7 +6102,7 @@ let mapSrcSt = null;
 const MAP_AUTO_KEY = 'kraken_map_auto', VEC_NOAUTO = 'kraken_vec_noauto', VEC_FULL_Z = 14;
 const MAP_WAIT_L = Object.freeze({name: '', max: 22, wait: true, attr: ''});
 const mapAuto = {S: null, L: null, why: '', key: '', cells: false, t0: 0, out: 0, outT: 0, sid: '', gen: '', prep: null, prepNo: null, onl: false, vprep: null,
-                 fk: '', drew: false};   // (vprep: 🌐 the online vector map made ready under the map drawn in its place; fk: 🌐 the provider's layer drawn in place of a Vector layer whose server does not answer; drew: the last frame drew an online map with something in it)
+                 fk: '', drew: false, fprep: null};   // (vprep: 🌐 the online vector map made ready under the map drawn in its place; fk: 🌐 the provider's layer drawn in place of a Vector layer whose server does not answer; drew: the last frame drew an online map with something in it; fprep: 🌐 that layer made ready while Vector stays - {fk, t0})
 const mapSrcTagC = {k: null, t: ''};   // (mapSrcTag's last: the source key and its tag)
 const MAP_AUTO_LEAVE = 400;   // ms a view must be not wholly held before rule (b)'s map gives way (mapAutoDecide)
 let mapAutoMark = (() => { try { return String(localStorage.getItem(MAP_AUTO_KEY) || ''); } catch (e) { return ''; } })();
@@ -25253,6 +25264,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     offVecDlgFill();   // (Download a map's two addresses, OFFLINE MAPS)
     setDlgFill();
     setDlgTab(tab || setDlgTabId);
+    // (🌐 the Vector layers' server redirects: said here, where its address is set)
+    if (['light', 'dark'].some(th => vto.st[th] && vto.st[th].det === 'redirect' && vto.st[th].base === vtoSrv().base))
+      setDlgMsg(escapeHtml('The Vector layers server redirects - enter its final address.'), 'bad');
     $id('set-dlg-bg').style.display = 'flex';
     if (setDlgTabId === 'map') sel.focus();
   }
@@ -27105,7 +27119,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // (🗺 a vector set asks no source: its own notice; the vector map that did not finish last time:
     // its notice over the layer shown instead - VECTOR BASE MAP)
     const vt = vecCrashNotice() || (mapDrawnL().vec ? vecNotice() : null);   // (🗺 the trip's notice also over a saved map drawn by itself)
-    const off = vt !== null ? !!vt : mapAuto.fk ? mapRasterDown() : mapSrcDown(blk) && mapAuto.why !== 'down';   // (🗺 a saved map drawn because of it: the badge says so; 🌐 Street in place of Vector: Street's own)
+    const off = vt !== null ? !!vt : mapAuto.fk ? mapRasterDown() :
+                mapAuto.prep && mapAuto.prep.down ? $id('map-offline').style.display === 'block' :   // (🗺 rule (c)'s quiet switch: kept as it was, as the badge)
+                mapSrcDown(blk) && mapAuto.why !== 'down' && !(mapDrawnL().ovt && vtoViewHas());   // (🗺 a saved map drawn because of it: the badge says so; 🌐 Street in place of Vector: Street's own; Vector with part of the view drawn - its holes: the badge says so)
     mapSrcBadge();   // 🗺 where the base map in view comes from (next to Layers)
     const ob = $id('map-offline');
     if (vt !== null) {
@@ -27136,10 +27152,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // the map source does not answer (the state of the "Map tiles can't be loaded" notice): tiles failing
   // and none loaded for a while; a blocked custom http:// URL requests nothing: at once
   function mapSrcDown(blk) {
-    if (mapLayer().ovt) {   // (🌐 the online vector map: its server's own answers - and a long pause or a time-out)
-      const now = Date.now();
-      return vtoDownNow() || !!(vto.errAt && now - vto.errAt < 60000 && now - vto.okAt > 30000);
-    }
+    if (mapLayer().ovt) return vtoDownNow();   // (🌐 the online vector map: its server's own rule, vtoDownWhy)
     if (blk === undefined) blk = mapProv().custom && mapMixedBlocked(mapProvCfg.cu.url);
     return !!(blk || mapRasterDown());
   }
@@ -27163,7 +27176,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // (🌐 a Vector layer chosen and another online layer drawn: its server does not answer, or it can't be used)
   function mapSrcVtoPre(L) {
-    return vtoKey(mapState.layer) && !L.ovt ? (mapAuto.fk ? vtoName() + ' doesn\'t answer; ' : vtoLayer(VTO_KEYS[mapState.layer]).name + ' can\'t be used; ') : '';
+    return vtoKey(mapState.layer) && !L.ovt ? (mapAuto.fk ? vtoName() + mapSrcNoAns(mapLayer()) + '; ' : vtoLayer(VTO_KEYS[mapState.layer]).name + ' can\'t be used; ') : '';
+  }
+  // (why the chosen source is not drawn: ' doesn't answer' - 🌐 a Vector layer's server that asked for a
+  // pause: ' is busy', with the time it ends when that is more than a minute away)
+  function mapSrcNoAns(Lc) {
+    if (!(Lc.ovt && vtoBusy())) return ' doesn\'t answer';
+    const u = vtoHoldUntil();
+    return ' is busy' + (u ? ' until ' + u : '');
   }
   const MAP_SRC_LAB = {off: ['Offline map', 'map'], on: ['Online map', 'globe'], mix: ['Online + saved', 'globe'], down: ['No internet', 'no']};
   function mapSrcBadge() {
@@ -27182,7 +27202,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const S = offSets.get(L.saved), d = S ? offDataDate(S.ar) : '';
       // (drawn by itself in place of the chosen online layer: why)
       const Lc = mapLayer(), [who, src] = mapSrcName(Lc);
-      const why = mapAuto.L !== L ? '' : mapAuto.why === 'down' ? '; ' + who + ' doesn\'t answer' : ', in place of ' + src;
+      const why = mapAuto.L !== L ? '' : mapAuto.why === 'down' ? '; ' + who + mapSrcNoAns(Lc) : ', in place of ' + src;
       st = [lk, 'off', '"' + (L.name || L.saved) + '" - saved in this receiver' + why + (d ? ' · data ' + d : ''), 1];
     } else if (mapAuto.prep && st0) {
       // (the saved map being made ready: what is on screen stays named)
@@ -27191,7 +27211,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     } else if (!c.w && c.n) {
       const [who, src] = mapSrcName(L), part = c.r + ' of ' + c.n + ' tiles from this receiver';
       st = c.r === c.n ? [lk, 'off', src + ' - saved in this receiver'] :
-           c.e && (mapAutoDn.on || !c.s && mapSrcDown()) ? [lk, 'down', who + ' doesn\'t answer; ' + (c.r ? part : mapNoAutoHolds() || 'nothing saved here')] :
+           c.e && (mapAutoDn.on || !c.s && mapSrcDown()) ? [lk, 'down', who + mapSrcNoAns(L) + '; ' + (c.r ? part : mapNoAutoHolds() || 'nothing saved here')] :
            !c.r ? [lk, 'on', src + ', from the internet'] : [lk, 'mix', part];
       st[2] = mapSrcVtoPre(L) + st[2];
     }
@@ -27230,7 +27250,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // (🌐 vprep: the map drawn in place of the online VECTOR map until this frame - a saved one, or the
     // provider's Street while its server did not answer: 'fall')
     const prevAny = mapAuto.why === 'cover' || mapAuto.why === 'down' ? mapAuto.sid || (mapAuto.fk ? 'fall' : '') : '';
-    const drew = mapAuto.drew, prep0 = mapAuto.prep;
+    const drew = mapAuto.drew, prep0 = mapAuto.prep, fp0 = mapAuto.fprep;
+    mapAuto.fprep = null;
     mapAuto.S = null; mapAuto.L = null; mapAuto.why = ''; mapAuto.key = ''; mapAuto.cells = false; mapAuto.sid = ''; mapAuto.gen = ''; mapAuto.fk = '';
     let prep = null, vprep = null;
     const Lc = mapLayer(), lk = mapLayerKey();
@@ -27291,8 +27312,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
             why = 'down';
           }
           // 🌐 the online vector map's server does not answer and no saved map holds part of the view: the
-          // provider's Street in its place (Vector dark: its dark layer where it has one), from its own source
-          if (!S && Lc.ovt) fall = true;
+          // provider's Street in its place (Vector dark: its dark layer where it has one), from its own source -
+          // at once when Vector has nothing of the view drawn; with something drawn, only after VTO_FALL_WAIT
+          // without an answer (until then the map stays with its holes)
+          if (!S && Lc.ovt) fall = prevAny === 'fall' || !(vto.dead && Date.now() - vto.deadAt < VTO_FALL_WAIT && vtoViewHas());
         }
         // the source does not answer and a saved VECTOR map is to be drawn while the online map drew
         // something (holes and all) in the last frame: that map stays until the saved one has drawn the view
@@ -27307,15 +27330,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         }
         if (S) mapAutoSet(S, why);
         else if (fall) {
-          const fk = vtoFallKey(mapState.layer, mapProv().layers);
-          mapAuto.L = mapLayerOf(fk); mapAuto.fk = fk; mapAuto.why = 'down'; mapAuto.key = 'fall|' + fk;
+          const fk = vtoFallKey(mapState.layer, mapProv().layers), now = Date.now(), f0 = fp0 && fp0.fk === fk ? fp0 : null;
+          // (Vector's picture on screen stays until that layer has drawn the view - MAP_AUTO_PREP at most:
+          // never a frame of the grid)
+          if (prevAny !== 'fall' && (f0 || onl && vto.map && vto.ready && vto.rend > 0 && vto.theme === Lc.ovt) &&
+              now - (f0 ? f0.t0 : now) < MAP_AUTO_PREP && !mapFallReady(fk)) {
+            mapAuto.fprep = f0 || {fk, t0: now};
+            if (!f0) setTimeout(mapDraw, MAP_AUTO_PREP + 50);
+          } else { mapAuto.L = mapLayerOf(fk); mapAuto.fk = fk; mapAuto.why = 'down'; mapAuto.key = 'fall|' + fk; }
         }
         else if (!prep && mapAuto.cells && (mapAutoMark || !mapSrcOkAt()) && performance.now() - (mapAuto.t0 || (mapAuto.t0 = performance.now())) < 3000) {
           // (a vector set's cells still on their way, the last view drawn from a saved map or no online tile
           // loaded yet: the grid a moment longer - not the source asked for a view the set may hold)
           mapAuto.L = MAP_WAIT_L; mapAuto.why = 'wait'; mapAuto.key = 'wait';
         }
-        if (down && (S && why === 'down' || fall || prep && prep.down)) mapAutoProbe();   // (no tile of the source asked under it: the probe)
+        if (down && (S && why === 'down' || fall || prep && prep.down || Lc.ovt)) mapAutoProbe();   // (no tile of the source asked under it: the probe; 🌐 the vector server's look again)
       }
       if (offState && mapAuto.why !== 'wait') mapAutoKeep(mapAuto.S ? mapAuto.key : '');
       else if (!offState && mapAutoMark && !mapListWait()) mapAutoKeep('');   // (no list in OFF_LIST_WAIT: an older receiver - not awaited again)
@@ -27325,6 +27354,28 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     mapAuto.onl = !mapAuto.L && !Lc.saved && !Lc.wait;
     if (mapAuto.why !== 'wait' && offState) mapAuto.t0 = 0;
     if (mapAuto.key !== was) setTimeout(() => { mapLaySync(); if (offReady && mapState.off) offRender(); }, 0);   // (the rows' "shown", the panel's)
+  }
+  // 🌐 the provider's layer fk drawn in place of a Vector layer: the view's tiles asked (its saved ones aside) ->
+  // all of them settled (loaded or failed)
+  function mapFallReady(fk) {
+    const L = mapLayerOf(fk);
+    if (!L || !L.url) return true;
+    const ctx = mapProvCtx(), S = offSetShown(L);
+    const tz = Math.max(0, Math.min(mapLayerMax(L), Math.round(mapState.z) - (L.tile === 512 ? 1 : 0)));
+    const size = 256 * Math.pow(2, mapState.z - tz), n = 1 << tz;
+    const left = mapState.mx * n - mapW / 2 / size, top = mapState.my * n - mapH / 2 / size;
+    const x0 = Math.floor(left), y0 = Math.max(0, Math.floor(top)), x1 = Math.floor(left + mapW / size), y1 = Math.min(n - 1, Math.floor(top + mapH / size));
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 600) return true;
+    let ready = true;
+    for (let y = y0; y <= y1; y++)
+      for (let x = x0; x <= x1; x++) {
+        const xx = ((x % n) + n) % n;
+        if (S && offHas(S, tz, xx, y)) continue;
+        const u = L.url(tz, xx, y, ctx);
+        if (!u) { ready = false; continue; }
+        if (mapTile(u).st === 'loading') ready = false;
+      }
+    return ready;
   }
   function mapAutoSet(S, why) {
     mapAuto.S = S; mapAuto.L = S.L; mapAuto.why = why; mapAuto.key = S.s.id + '|' + why;
@@ -27501,7 +27552,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // still latched after a try: the probe's pace doubles (15 s, 30 s, ... 5 min)
   function mapAutoDnStay() {
     const d = mapAutoDn;
-    d.fails++; d.t = Date.now(); d.at = d.t + Math.min(300000, 15000 * Math.pow(2, d.fails)); d.v = null;
+    d.fails++; d.t = Date.now(); d.at = d.t + Math.min(300000, (mapLayer().ovt ? 3000 : 15000) * Math.pow(2, d.fails)); d.v = null;
   }
   function mapAutoDown() {
     const d = mapAutoDn, k = mapSrcKey();
@@ -27510,6 +27561,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       else if (d.mk && d.mk === mapSrcTag(k)) { d.on = true; d.t = 0; d.at = 1; }   // (the last view drawn so for this source)
       d.mk = '';
       d.key = k;
+    }
+    // 🌐 the online vector map: its server's own rule (vtoDownWhy - one definition, 9.7 (c)); no check and no
+    // way back of the latch's own: engaged when the rule holds, over when it does not and an answer has come
+    // since (a pause running out ends nothing - its requests still wait), or the view has its tiles drawn
+    if (mapLayer().ovt) {
+      const w = vtoDownWhy();
+      if (d.on) {
+        if (!w && (vto.ansAt > d.t || vtoViewHas())) { mapAutoDnEnd(); return false; }
+        return true;
+      }
+      if (w) { d.on = true; d.t = Date.now(); d.at = 0; }
+      return d.on;
     }
     if (d.on) {
       if (d.v) mapAutoVerify();
@@ -27523,8 +27586,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (mapSrcErrAt() && !d.wt) { const w = mapSrcOkAt() + 30000 - Date.now(); if (w > 0) d.wt = setTimeout(() => { d.wt = 0; mapDraw(); }, w + 50); }
       return false;
     }
-    // (🌐 the vector server pausing us long, or a request of it that ran out of time: no check - it would wait too)
-    if (!c.s || mapLayer().ovt && vtoDownNow()) { d.on = true; d.t = Date.now(); d.at = 0; return true; }
+    if (!c.s) { d.on = true; d.t = Date.now(); d.at = 0; return true; }
     // a check: for a failed tile not in a quiet (a tile failing while the source answered), at most one a
     // minute; answered -> the tiles failing then are quiet for MAP_AUTO_QUIET
     const now = Date.now();
@@ -27588,7 +27650,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function mapAutoProbe() {
     const d = mapAutoDn, now = Date.now();
     if (d.busy || d.v || d.cbusy) return;
-    if (!d.at) d.at = now + Math.min(300000, 15000 * Math.pow(2, d.fails));
+    if (!d.at) d.at = now + Math.min(300000, (mapLayer().ovt ? 3000 : 15000) * Math.pow(2, d.fails));   // (🌐 the online vector map: 3 s doubling)
     if (now < d.at) { if (!d.tm) d.tm = setTimeout(() => { d.tm = 0; mapDraw(); }, d.at - now + 20); return; }
     // (round the view's tiles: a failed one not asked yet in this round first, then any not asked yet -
     // never the same tile twice in a row while the view has others: a tile the source does not have
@@ -28109,8 +28171,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // the trip's count for set sid: the strikes of ended pages (and of no known page). false: fewer than
   // VEC_GUARD_STRIKES; null: not known yet; else {n, prev} and the counted strikes are removed
-  function guardTrip(key, sid) {
-    const own = guardList(key).filter(e => e.sid === sid), r = vecStrikeRec(key), leg = r && r.sid === sid && r.n > 0 ? r : null;
+  function guardTrip(key, sid, alt) {   // (alt: the same set's id as pages before wrote it - their strikes count too)
+    const is = x => x === sid || alt != null && x === alt;
+    const own = guardList(key).filter(e => is(e.sid)), r = vecStrikeRec(key), leg = r && is(r.sid) && r.n > 0 ? r : null;
     const es = own.concat(leg ? leg.s.filter(e => e.k !== GUARD_DOC) : []), u = leg ? leg.u : 0;
     if (es.length + u < VEC_GUARD_STRIKES) return false;
     const dead = guardDead(es);
@@ -28571,14 +28634,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // can the style th be drawn now (else mapLayerKey shows vtoFallKey's layer)
   function vtoUsable(th) { vtoOutInit(); return vec.lib !== 'fail' && vec.lib !== 'err' && !(vto.st[th] && vto.st[th].s === 'bad'); }
   // the crash guard's trip, kept in this browser (VTO_OUT) until the row is picked and the layer survives:
-  // at the first use the style counts as "failed to draw"
+  // at the first use the style counts as "failed to draw" - for the server it happened on (s: vtoSrvTag;
+  // another server saved is asked afresh)
+  function vtoSrvTag() { return offSha256(vtoSrv().base).slice(0, 12); }
   function vtoOutInit() {
     if (vto.out) return;
     vto.out = {};
-    try { const o = JSON.parse(localStorage.getItem(VTO_OUT) || '{}'); if (o && typeof o === 'object') for (const th of ['light', 'dark']) if (o[th] === 1) vto.out[th] = 1; } catch (e) {}
+    try {
+      const o = JSON.parse(localStorage.getItem(VTO_OUT) || '{}');
+      if (o && typeof o === 'object' && o.s === vtoSrvTag()) for (const th of ['light', 'dark']) if (o[th] === 1) vto.out[th] = 1;
+    } catch (e) {}
     for (const th in vto.out) if (!vto.st[th]) vto.st[th] = {s: 'bad', det: 'crash', why: 'crash', base: ''};
   }
-  function vtoOutSave() { try { if (Object.keys(vto.out || {}).length) localStorage.setItem(VTO_OUT, JSON.stringify(vto.out)); else localStorage.removeItem(VTO_OUT); } catch (e) {} }
+  function vtoOutSave() {
+    try { if (Object.keys(vto.out || {}).length) localStorage.setItem(VTO_OUT, JSON.stringify(Object.assign({s: vtoSrvTag()}, vto.out))); else localStorage.removeItem(VTO_OUT); } catch (e) {}
+  }
   function vtoFallKey(k, ls) {
     return VTO_KEYS[k] === 'dark' && mapHas(ls, 'dark') ? 'dark' : mapHas(ls, 'street') ? 'street' : Object.keys(ls)[0];
   }
@@ -28597,6 +28667,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // HTML is built - a part's text VTO_ATTR_TXT characters, a link's address VTO_ATTR_URL (longer: the text
   // without the link), at most 8 parts and VTO_ATTR_ALL characters of text - never cut afterwards
   const VTO_ATTR_TXT = 120, VTO_ATTR_URL = 300, VTO_ATTR_ALL = 400;
+  // (control and bidi formatting characters: removed from the credit's text - they could turn what is shown around)
+  const VTO_ATTR_CC = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
   function vtoAttrOf(srcs) {
     const out = [], seen = new Set();
     let all = 0;
@@ -28628,12 +28700,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       };
       const walk = n => {
         for (const c of n.childNodes) {
-          if (c.nodeType === 3) c.nodeValue.split(/[·|]/).forEach((p, i) => { if (i) flush(); if (p) cur.push({t: p, href: ''}); });
+          if (c.nodeType === 3) c.nodeValue.replace(VTO_ATTR_CC, ' ').split(/[·|]/).forEach((p, i) => { if (i) flush(); if (p) cur.push({t: p, href: ''}); });
           else if (c.nodeType === 1) {
             const tag = c.tagName.toLowerCase();
             if (tag === 'script' || tag === 'style' || tag === 'template') continue;
             if (tag !== 'a') { walk(c); continue; }
-            const t = c.textContent.replace(/\s+/g, ' ');
+            const t = c.textContent.replace(VTO_ATTR_CC, ' ').replace(/\s+/g, ' ');
             let href = '';
             try {
               const raw = c.getAttribute('href') || '';
@@ -28660,11 +28732,19 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (vec.lib === 'fail') return ['needs WebGL', vec.why];
     if (vec.lib === 'err') return ['not loaded', vec.why];
     if (st && st.s === 'bad') return st.det === 'crash' ? ['failed to draw', VEC_OUT_TIP] :
-      ['can\'t be used', (st.det === 'address' ? 'The server address can\'t be used; ' : 'The server\'s map style can\'t be used; ') + fall + ' is shown.'];
-    // (the server does not answer - the latch: the map drawn in its place named)
-    if (mapState.layer === k && mapAutoDn.on && mapAutoDn.key === mapSrcKey() && !mapDrawnL().ovt)
-      return ['no answer', 'The server doesn\'t answer; ' + (offPlain(mapDrawnL().name) || fall) + ' is shown.'];
-    if (mapState.layer === k && (vec.lib === 'load' || st && st.s === 'load' || !!vto.map && vto.theme === th && !vto.ready)) return ['loading…', VTO_ROW_TIP];
+      ['can\'t be used', (st.det === 'address' ? 'The server address can\'t be used; ' : st.det === 'redirect' ? 'The server\'s address redirects; ' :
+                          'The server\'s map style can\'t be used; ') + fall + ' is shown.'];
+    if (mapState.layer !== k) return ['', VTO_ROW_TIP];
+    // (the server does not answer - the latch; or it asked for a pause and the layer is not drawn: the map
+    // drawn in its place named)
+    const L = mapDrawnL(), inst = L.ovt ? '' : (offPlain(L.name) || fall) + ' is shown.', lat = mapAutoDn.on && mapAutoDn.key === mapSrcKey();
+    if (lat && !L.ovt && vto.dead) return ['no answer', 'The server doesn\'t answer; ' + inst];
+    if (vtoBusy() && (!L.ovt || !(st && st.s === 'ok'))) {
+      const u = vtoHoldUntil();
+      return ['busy', 'The server is busy' + (u ? ' until ' + u : '') + (inst ? '; ' + inst : '.')];
+    }
+    if (lat && !L.ovt) return ['no answer', 'The server doesn\'t answer; ' + inst];
+    if (vec.lib === 'load' || st && st.s === 'load' || !!vto.map && vto.theme === th && !vto.ready) return ['loading…', VTO_ROW_TIP];
     return ['', VTO_ROW_TIP];
   }
   function vtoLaySync() {
@@ -28684,23 +28764,50 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!vtoKey(k)) return;
     vto.chk = true;   // (a pick is the user's own act: the crash guard does not trip)
     const th = VTO_KEYS[k], st = vto.st[th];
-    if (st && (st.s === 'bad' || st.s === 'down')) vto.st[th] = null;
-    if (vto.out && vto.out[th]) vto.tryTh = th;   // (a tripped layer: one try - out until it survives)
+    if (st && (st.s === 'bad' || st.s === 'down')) vto.st[th] = null;   // (a tripped layer: one try - out until it survives)
     if (vec.lib === 'err') { vec.lib = ''; vec.why = ''; }
   }
-  // a click on the Vector row already checked while its layer can't be drawn (Street in its place):
-  // tried again (no change event: the radio is checked)
+  // a click on the Vector row already checked (no change event: the radio is checked): a layer that can't be
+  // drawn is tried again; one that says busy / no answer asks ONE request now (vtoUserAsk)
   function vtoRepick(el) {
     const k = el.dataset.mlLayer;
-    if (!vtoKey(k) || mapState.layer !== k || mapLayerKey() === k) return;
+    if (!vtoKey(k) || mapState.layer !== k) return;
+    const w = vtoRowState(k)[0];
+    if (w === 'busy' || w === 'no answer') { vtoUserAsk(k); return; }
+    if (mapLayerKey() === k) return;
     vtoPicked(k);
     mapUpdateControls();
     mapDraw();
   }
+  // the user's own request (a click on a row that says busy / no answer): ONE, past a pause - the style if
+  // it is not loaded, else one tile of the view. A good answer ends the pause (vtoRun) and the latch (an
+  // answer: vtoDownWhy); anything else: they go on, at their next step
+  function vtoUserAsk(k) {
+    if (vto.uBusy) return;
+    const th = VTO_KEYS[k], st = vto.st[th];
+    if (!(st && st.s === 'ok')) {
+      if (st && st.s === 'load') { const j = vto.q.find(x => x.url === vtoSrv().base + VTO_STYLE[th]); if (j) { j.user = true; vtoPump(); } return; }
+      if (st && st.s === 'down') st.at = 0;
+      vtoStyleFetch(th, true);
+      return;
+    }
+    const u = vtoViewUrls()[0];
+    if (!u) return;
+    vto.uBusy = true;
+    const t = vtoAsk(u, true), d = mapAutoDn, g = d.gen;
+    const end = () => {
+      if (t.busy) { setTimeout(end, 250); return; }
+      vto.uBusy = false;
+      if (t.st !== 'ok' && g === d.gen && d.on) mapAutoDnStay();
+      mapDraw();
+    };
+    setTimeout(end, 250);
+  }
   // another server (Setup Settings): everything of the old one goes
   function vtoReset() {
     vto.srv = null; vto.st = {light: null, dark: null}; vto.ts.clear(); vto.retry.clear(); vto.out = null;
-    vto.hold = 0; vto.holdN = 0; vto.gate = false; vto.nf = 0; vto.okAt = vto.errAt = vto.toAt = 0;
+    vto.hold = 0; vto.holdN = 0; vto.gate = false; vto.nfU.clear(); vto.okAt = vto.errAt = vto.srvAt = vto.ansAt = vto.badAt = vto.heldAt = vto.deadAt = 0; vto.dead = false;
+    vto.ck = null; vto.mem.clear(); vto.memB = 0; vto.memUse = 0; vto.runs = [];
     try { localStorage.removeItem(VTO_HOLD); } catch (e) {}
     clearTimeout(vto.holdT); vto.holdT = 0;
     for (const j of vto.q.splice(0)) j.rej(new Error(VTO_NONE));
@@ -28715,8 +28822,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
 
   // --- the requests: one queue for everything asked of the server ---
-  // a body read up to max bytes (as the browser inflates it); past it the reading stops: {big: true}
-  function vtoTake(r, max) {
+  // a body read up to max bytes (as the browser inflates it); past it the reading stops: {big: true}.
+  // on: called at each piece that comes (vtoRun's silence)
+  function vtoTake(r, max, on) {
     const big = () => Object.assign(new Error('too big'), {big: true});
     const cl = +(r.headers.get('Content-Length') || 0);
     if (cl > max && !r.headers.get('Content-Encoding')) { try { r.body.cancel().catch(() => {}); } catch (e) {} return Promise.reject(big()); }
@@ -28725,6 +28833,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     let n = 0;
     const step = () => rd.read().then(c => {
       if (c.done) { const o = new Uint8Array(n); let i = 0; for (const p of parts) { o.set(p, i); i += p.length; } return o.buffer; }
+      if (on) on();
       n += c.value.length;
       if (n > max) { parts.length = 0; try { rd.cancel().catch(() => {}); } catch (e) {} throw big(); }
       parts.push(c.value);
@@ -28734,38 +28843,55 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function vtoDrop(r) { try { if (r && r.body) r.body.cancel().catch(() => {}); } catch (e) {} }
   function vtoAbort() { return new DOMException('aborted', 'AbortError'); }
-  // -> a promise of {r, b}: the response and its body (null unless r.ok); nc: the latch's check (any answer
-  // counts, a 429 / 503 too); ml: one of the map's own requests - asked only while the map is shown (vtoMay);
-  // to: its time limit (VTO_TO_*: also how it counts - a style's or a tile's time-out means the server
-  // does not answer, a font's or sprite's does not)
-  function vtoQ(url, sig, nc, ml, max, to) {
+  // -> a promise of {r, b}: the response and its body (null unless r.ok); nc: the raster latch's check (any
+  // answer counts, a 429 / 503 too); ml: one of the map's own requests - asked only while the map is shown
+  // (vtoMay); to: its limit to the first byte (VTO_TO_*: also what it is - a style's or a tile's failure counts
+  // for the server's health, a font's or sprite's does not); user: the user's own (vtoUserAsk) - past a pause
+  function vtoQ(url, sig, nc, ml, max, to, user) {
     return new Promise((res, rej) => {
       if (!vtoOwn(url)) { rej(new Error(VTO_NONE)); return; }   // (the host lock: never another origin)
       if (sig && sig.aborted) { rej(vtoAbort()); return; }
-      const j = {url, sig, nc: !!nc, ml: !!ml, max: max || VTO_FILE_MAX, to: to || VTO_TO_FILE, res, rej};
+      const j = {url, sig, nc: !!nc, ml: !!ml, max: max || VTO_FILE_MAX, to: to || VTO_TO_FILE, user: !!user, res, rej};
       if (sig) sig.addEventListener('abort', () => { const i = vto.q.indexOf(j); if (i >= 0) { vto.q.splice(i, 1); rej(vtoAbort()); } }, {once: true});
       vto.q.push(j);
       vtoPump();
     });
   }
   function vtoMay() { return vto.shown && document.visibilityState === 'visible' && document.body.classList.contains('rp-map'); }
-  // a pause of this server kept over a reload (the operator's Retry-After holds for the next page too)
+  // a pause of this server kept over a reload (the operator's Retry-After holds for the next page too) -
+  // VTO_HOLD_MAX at most from the moment it is read (a clock set back, a far date)
   function vtoHoldRead() {
     if (vto.holdRead) return;
     vto.holdRead = true;
     try {
       const h = JSON.parse(localStorage.getItem(VTO_HOLD) || 'null'), now = Date.now();
-      if (h && h.base === vtoSrv().base && Number.isFinite(h.until) && h.until > now && h.until - now <= 86400000) {
-        vto.hold = h.until; vto.gate = true; vto.holdN = Math.max(0, Math.min(8, Math.floor(+h.n) || 0));
+      if (h && h.base === vtoSrv().base && Number.isFinite(h.until) && h.until > now) {
+        vto.hold = Math.min(h.until, now + VTO_HOLD_MAX); vto.gate = true; vto.holdN = Math.max(0, Math.min(8, Math.floor(+h.n) || 0));
       }
     } catch (e) {}
   }
-  // the queue: nothing during a pause; after it ONE request (vto.gate) until one is answered without a
-  // 429 / 503; at most VTO_PAR
+  // a pause in force; the server busy (it answers, and asked for a pause after its last usable answer); the
+  // pause's end as the page shows a time ('' when it is a minute away or less)
+  function vtoPaused() { vtoHoldRead(); return vto.hold > Date.now(); }
+  function vtoBusy() { return !vto.dead && (vtoPaused() || vto.heldAt > vto.okAt); }
+  function vtoHoldUntil() {
+    if (!vtoPaused() || vto.hold - Date.now() <= 60000) return '';
+    return new Date(vto.hold).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+  }
+  // the pause ended by a good answer to the user's own request
+  function vtoHoldEnd() {
+    vto.hold = 0; vto.gate = false; vto.holdN = 0;
+    clearTimeout(vto.holdT); vto.holdT = 0;
+    try { localStorage.removeItem(VTO_HOLD); } catch (e) {}
+    setTimeout(() => { vtoPump(); mapDraw(); }, 0);
+  }
+  // the queue: nothing during a pause (but the user's own request); after it ONE request (vto.gate) until
+  // one is answered without a 429 / 503; at most VTO_PAR
   function vtoPump() {
     vtoHoldRead();
     const now = Date.now();
     if (vto.hold > now) {
+      for (let i = 0; i < vto.q.length; ) { const j = vto.q[i]; if (j.user) { vto.q.splice(i, 1); vtoRun(j); } else i++; }
       if (!vto.holdT) vto.holdT = setTimeout(() => { vto.holdT = 0; vtoPump(); mapDraw(); }, vto.hold - now + 20);
       return;
     }
@@ -28779,30 +28905,51 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // one request: an ordinary GET - no credentials, the browser's default cache mode, no header of the
   // page's own (no preflight), the referrer as for every outside request of the page (the browser's
-  // default), no redirect followed (one = no answer: the host lock holds past it), given up after its time
-  // limit. 429 / 503: everything waits (vtoHoldFrom) and this one is asked again first
+  // default), no redirect followed (one: an answer that can't be used - vtoRedirected; the host lock holds
+  // past it). Out of time only after SILENCE: no byte for its limit - j.to to the first byte (its headers),
+  // VTO_TO_GAP between bytes - counted from the last byte of a request sent BEFORE it too (vto.runs: on a busy
+  // link a request waits its turn behind the earlier ones - bytes for later ones mean it is passed over),
+  // VTO_TO_OWN at most without a byte of its own. An answer still arriving is never cut. 429 / 503:
+  // everything waits (vtoHoldFrom) and this one is asked again first (the user's own: answered with it)
   function vtoRun(j) {
     if (!vto.leaveOn) {   // (the page leaving - a reload, a close: its requests cut by the browser are no failure of the server)
       vto.leaveOn = true;
       window.addEventListener('pagehide', () => { vto.leaving = true; });
       window.addEventListener('pageshow', () => { vto.leaving = false; });
+      // (the network back: the latch's look at once - one request, mapAutoProbe)
+      window.addEventListener('online', () => { const d = mapAutoDn; if (d.on && mapLayer().ovt && !d.busy) { d.at = Date.now(); clearTimeout(d.tm); d.tm = 0; mapDraw(); } });
     }
     vto.act++; vto.n++;
-    const ac = new AbortController();
-    let late = false;
-    const tm = setTimeout(() => { late = true; ac.abort(); }, j.to);
+    const ac = new AbortController(), t0 = Date.now(), run = {t0, last: 0, end: 0};
+    vto.runs.push(run);
+    let late = false, own = 0, body = false, tm = 0;
+    const arm = () => {
+      const now = Date.now(), mine = Math.max(t0, own);
+      let prev = 0;   // (the last byte of a request sent before this one; those ended VTO_TO_OWN ago go)
+      vto.runs = vto.runs.filter(x => !x.end || now - x.end < VTO_TO_OWN);
+      for (const x of vto.runs) if (x !== run && x.t0 <= t0 && x.last > prev) prev = x.last;
+      const at = Math.min(Math.max(mine, prev) + (body ? VTO_TO_GAP : j.to), mine + VTO_TO_OWN);
+      if (now >= at) { late = true; ac.abort(); return; }
+      tm = setTimeout(arm, at - now + 20);
+    };
+    tm = setTimeout(arm, j.to);
+    const byte = () => { own = run.last = Date.now(); vtoHeard(own); };
     const fwd = () => ac.abort();
     if (j.sig) { if (j.sig.aborted) ac.abort(); else j.sig.addEventListener('abort', fwd, {once: true}); }
-    const done = () => { clearTimeout(tm); if (j.sig) j.sig.removeEventListener('abort', fwd); vto.act--; };
+    const done = () => { clearTimeout(tm); if (j.sig) j.sig.removeEventListener('abort', fwd); vto.act--; run.end = Date.now(); };
     fetch(j.url, {mode: 'cors', credentials: 'omit', redirect: 'manual', signal: ac.signal}).then(r => {
-      if (r.type === 'opaqueredirect' || r.status >= 300 && r.status < 400) { vtoDrop(r); throw Object.assign(new Error('redirect'), {noans: true}); }
+      byte(); body = true;
+      if (r.type === 'opaqueredirect' || r.status >= 300 && r.status < 400) { vtoDrop(r); throw Object.assign(new Error('redirect'), {redir: true}); }
+      const good = r.ok || r.status === 404 || r.status === 204;
       if (r.status === 429 || r.status === 503) {
-        vtoHoldFrom(r); vtoDrop(r);
-        return j.nc ? {r, b: null} : null;   // (the check: answered)
+        if (j.to !== VTO_TO_FILE) vtoFail();
+        vtoHoldFrom(r, j.user); vtoDrop(r);
+        return j.nc || j.user ? {r, b: null} : null;   // (the check: answered)
       }
       vtoAnswered();
+      if (j.user && good) vtoHoldEnd();   // (the user's own request answered: the pause is over)
       if (!r.ok || j.nc) { vtoDrop(r); return {r, b: null}; }
-      return vtoTake(r, j.max).then(b => ({r, b}));
+      return vtoTake(r, j.max, byte).then(b => ({r, b}));
     }).then(x => {
       done();
       if (x) j.res(x);
@@ -28813,46 +28960,140 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       done();
       if (late) e = Object.assign(new Error('time-out'), {noans: true, late: true});
       else if (j.sig && j.sig.aborted) e = vtoAbort();   // (not wanted any more: no failure)
-      if (!(e && e.name === 'AbortError') && !(e && e.big) && !vto.leaving) vtoNoAnswer(j, e);
+      if (e && e.redir) vtoRedirected();
+      else if (!(e && e.name === 'AbortError') && !(e && e.big) && !vto.leaving) vtoFailed(j, e);
       j.rej(e);
       vtoPump();
     });
   }
+  // a byte from the server (any request's, the check's answer): it answers - the latch's "no answer" ends
+  function vtoHeard(t) {
+    vto.srvAt = vto.ansAt = t || Date.now();
+    if (vto.dead) { vto.dead = false; vto.deadAt = 0; setTimeout(mapDraw, 0); }
+    const c = vto.ck;
+    if (c && !c.done && vto.srvAt > c.t0) c.fin(true);   // (after: its callbacks see the server answering)
+  }
+  // a usable answer for the style or a tile (the view's health): the quiet's clock stops
+  function vtoGood() { vto.okAt = Date.now(); vto.badAt = 0; }
+  // a failure of the style or a tile (an error, a 429 / 503, no answer): the quiet's clock starts
+  function vtoFail() {
+    const now = Date.now();
+    vto.errAt = now;
+    if (!vto.badAt) { vto.badAt = now; setTimeout(mapDraw, VTO_QUIET + 50); }
+  }
   // a readable answer (not 429 / 503): the pauses' doubling and the one-at-a-time end
   function vtoAnswered() {
-    vto.holdN = 0; vto.nf = 0;
+    vto.holdN = 0; vto.nfU.clear();
     if (vto.gate) { vto.gate = false; setTimeout(vtoPump, 0); }
   }
-  // no readable answer (cut, time-out, redirect, an error answer without CORS) for the style, a tile or the
-  // check: VTO_NF in a row - a pause as after a 429 without Retry-After; a time-out of one: the server does
-  // not answer. (A font or sprite file: re-asked on its own - no pause, no latch for it alone)
-  function vtoNoAnswer(j, e) {
-    if (j.to === VTO_TO_FILE) return;
-    if (e && e.late) { vto.toAt = Date.now(); setTimeout(mapDraw, 0); }
-    if (++vto.nf >= VTO_NF) { vto.nf = 0; vtoHoldFrom(null); }
+  // a request that got no answer the page can read (cut, the connection failed, out of time, an error answer
+  // without CORS): ONE check (vtoCheck) - no answer to it either: the server does not answer (vto.dead);
+  // answered: a failed request only (a hole, asked again at its own pace) - VTO_NF different style / tile
+  // requests in a row failing so (not out of time): a pause as after a 429 without Retry-After. A failed
+  // connection is never a pause
+  function vtoFailed(j, e) {
+    const tf = j.to !== VTO_TO_FILE, late = !!(e && e.late), t0 = Date.now();
+    if (tf) vtoFail();
+    if (vto.dead) return;   // (known not to answer already: no check - a look again is ONE request; an answer ends it)
+    vtoCheck(t0, ok => {
+      if (!ok) { if (!vto.dead) { vto.dead = true; vto.deadAt = Date.now(); setTimeout(mapDraw, VTO_FALL_WAIT + 50); } mapDraw(); return; }
+      if (late || !tf) return;
+      vto.nfU.add(j.url);
+      if (vto.nfU.size >= VTO_NF) { vto.nfU.clear(); vtoHoldFrom(null); }
+    });
   }
-  // the pause: Retry-After (seconds or a date), else 30 s doubling to 10 min over pauses that follow each
-  // other - one step per pause, however many answers come in it; kept over a reload
-  function vtoHoldFrom(r) {
+  // the check: does the server answer at all? A request for its style address (no credentials, no header of
+  // the page's own - no preflight -, no redirect followed: a redirect is an answer too), judged when its
+  // headers arrive (its body not read), or at any byte of the server's for another request after the
+  // failure; VTO_CHECK of silence: no answer. Failures while one runs (or one that ended in the last 2 s) take
+  // its verdict. (mode 'cors': the browser refuses a 'no-cors' request that follows no redirect - it fails at
+  // once - and one that follows them would leave the host lock; the style is answered with CORS, or the layer
+  // could not be drawn at all)
+  function vtoCheck(t0, cb) {
+    if (vto.srvAt > t0) { cb(true); return; }
+    let c = vto.ck;
+    if (c && (!c.done || Date.now() - c.end < 2000) && c.gen === vto.gen) { if (c.done) cb(c.ok); else c.cbs.push(cb); return; }
+    const url = vtoSrv().base + VTO_STYLE[vto.theme || (VTO_KEYS[mapState.layer] || 'light')];
+    if (!vtoOwn(url)) { cb(true); return; }
+    const ac = new AbortController();
+    let tm = 0;
+    c = vto.ck = {t0: Date.now(), cbs: [cb], done: false, ok: false, end: 0, gen: vto.gen, fin: ok => {
+      if (c.done) return;
+      c.done = true; c.ok = ok; c.end = Date.now();
+      clearTimeout(tm);
+      try { ac.abort(); } catch (x) {}   // (the body is not read)
+      for (const f of c.cbs.splice(0)) f(ok);
+    }};
+    const arm = () => {
+      const at = Math.max(c.t0, vto.srvAt) + VTO_CHECK, now = Date.now();
+      if (now >= at) { c.fin(false); return; }
+      tm = setTimeout(arm, at - now + 20);
+    };
+    tm = setTimeout(arm, VTO_CHECK);
+    vto.n++;
+    fetch(url, {mode: 'cors', credentials: 'omit', redirect: 'manual', signal: ac.signal}).then(() => { if (!c.done) { vtoHeard(); c.fin(true); } },
+                                                                                                    () => { if (!c.done && !vto.leaving) c.fin(false); });
+  }
+  // a redirect - an answer that can't be used (not followed: the host lock): the layer can't be used, Street in
+  // its place; no pause, asked again when the row is picked or the page loads
+  function vtoRedirected() {
+    vtoHeard();
+    for (const th of ['light', 'dark']) if (!(vto.st[th] && vto.st[th].s === 'bad')) vtoBad(th, 'redirect', 'redirect');   // (the server's: both styles)
+  }
+  // the pause: Retry-After (seconds or a date; VTO_HOLD_MAX at most), else 30 s doubling to 10 min over
+  // pauses that follow each other - one step per pause, however many answers come in it (step: the user's
+  // own request - the next step at once); kept over a reload
+  function vtoHoldFrom(r, step) {
     const now = Date.now(), ra = r ? (r.headers.get('Retry-After') || '').trim() : '';
     let ms = NaN;
     if (/^\d{1,9}$/.test(ra)) ms = +ra * 1000;
     else if (ra) { const t = Date.parse(ra); if (Number.isFinite(t)) ms = t - now; }
     if (!(ms > 0)) ms = NaN;   // (0, or a date already gone: as none - never asked again at once)
     if (!Number.isFinite(ms)) {
-      if (vto.hold > now) ms = 0;   // (in a pause already: no step)
-      else { ms = Math.min(600000, 30000 * Math.pow(2, vto.holdN)); vto.holdN++; }
+      if (vto.hold > now && !step) ms = 0;   // (in a pause already: no step)
+      else { ms = Math.min(600000, 30000 * Math.pow(2, vto.holdN)); vto.holdN = Math.min(8, vto.holdN + 1); }
     }
-    if (ms > 0) ms = Math.max(1000, Math.min(ms, 86400000));   // (0: in a pause already - it holds)
+    if (ms > 0) ms = Math.max(1000, Math.min(ms, VTO_HOLD_MAX));   // (0: in a pause already - it holds)
     vto.hold = Math.max(vto.hold, now + ms);
     vto.gate = true;
-    vto.held++;
+    vto.held++; vto.heldAt = now;
     try { localStorage.setItem(VTO_HOLD, JSON.stringify({base: vtoSrv().base, until: vto.hold, n: vto.holdN})); } catch (e) {}
     setTimeout(mapDraw, 0);
+    setTimeout(mapDraw, Math.max(0, vto.hold - now - VTO_DOWN_HOLD) + 50);   // (the pause's end within VTO_DOWN_HOLD: judged again)
   }
-  // the server does not answer now: a pause of more than VTO_DOWN_HOLD to run, or a style or tile request
-  // that ran into its time limit with no answer since
-  function vtoDownNow() { return vto.hold - Date.now() > VTO_DOWN_HOLD || vto.toAt > vto.okAt; }
+  // the server does not answer (docs/dev/offline-maps.md 9.7 (c)): 'dead' - a request and the check after it
+  // got no answer; 'none' - nothing of the view drawn from it, and no usable answer (style or tile) for
+  // VTO_QUIET, or a pause ending more than VTO_DOWN_HOLD from now; else ''
+  function vtoDownWhy() {
+    if (vto.dead) return 'dead';
+    const now = Date.now();
+    if (!(vtoPaused() && vto.hold - now > VTO_DOWN_HOLD || vto.badAt && now - vto.badAt >= VTO_QUIET)) return '';
+    return vtoViewHas() ? '' : 'none';
+  }
+  function vtoDownNow() { return !!vtoDownWhy(); }
+  // the view has something drawn from the server: a tile of it loaded (the chosen style's)
+  function vtoViewHas() {
+    const th = VTO_KEYS[mapState.layer], st = th && vto.st[th];
+    if (!st || st.s !== 'ok') return false;
+    for (const u of vtoViewUrls()) { const t = vto.ts.get(u); if (t && t.st === 'ok') return true; }
+    return false;
+  }
+  // R11-2: the answers kept in the page (tiles, fonts, sprite - VTO_MEM_N / VTO_MEM_BYTES at most, the
+  // oldest go): used while vto.memUse runs - a font or sprite file that came late lays the map out again
+  // without asking the server again for what it has sent
+  function vtoMemPut(url, b) {
+    if (!b || b.byteLength > VTO_MEM_BYTES / 8) return;
+    const o = vto.mem.get(url);
+    if (o) { vto.memB -= o.byteLength; vto.mem.delete(url); }
+    const c = b.slice(0);
+    vto.mem.set(url, c); vto.memB += c.byteLength;
+    while (vto.mem.size > VTO_MEM_N || vto.memB > VTO_MEM_BYTES) { const [k, v] = vto.mem.entries().next().value; vto.mem.delete(k); vto.memB -= v.byteLength; }
+  }
+  function vtoMemGet(url) {
+    if (!(vto.memUse > Date.now())) return null;
+    const b = vto.mem.get(url);
+    return b ? b.slice(0) : null;   // (a copy: MapLibre hands the buffer to its worker)
+  }
   function vtoTs(u) {
     let t = vto.ts.get(u);
     if (!t) {
@@ -28879,8 +29120,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     vtoStyleFetch(th);
     return null;
   }
-  // -> the style address's state (vto.ts), for the probe
-  function vtoStyleFetch(th) {
+  // -> the style address's state (vto.ts), for the probe; user: the user's own request (vtoUserAsk)
+  function vtoStyleFetch(th, user) {
     const srv = vtoSrv(), url = srv.base + VTO_STYLE[th], old = vto.st[th];
     if (old && old.s === 'load') return vtoTs(url);
     if (srv.bad) { vtoBad(th, 'address'); return vtoTs(url); }
@@ -28889,12 +29130,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const t = vtoTs(url);
     t.st = 'loading';
     setTimeout(mapLaySync, 0);
-    vtoQ(url, null, false, false, VTO_STYLE_MAX, VTO_TO_STYLE).then(x => {
+    vtoQ(url, null, false, false, VTO_STYLE_MAX, VTO_TO_STYLE, user).then(x => {
       if (!x.r.ok) throw Object.assign(new Error('HTTP ' + x.r.status), {http: x.r.status});
       return x.b;
     }).then(b => {
       if (vto.st[th] !== st) return;
-      vto.okAt = Date.now(); t.st = 'ok';
+      vtoGood(); t.st = 'ok';
       let txt = '';
       try { txt = new TextDecoder('utf-8', {fatal: true}).decode(b); } catch (e) { vtoBad(th, 'style', 'not text'); return; }
       const v = vtoVet(txt, url, srv.origin);
@@ -28905,8 +29146,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (vto.st[th] !== st) return;
       if (e && e.big) { t.st = 'ok'; vtoBad(th, 'style', 'over ' + VTO_STYLE_MAX + ' bytes'); return; }
       // (an answer that is not the style - 404, 403: the address is wrong; no answer, 5xx: not answering)
-      if (e && e.http && e.http < 500 && e.http !== 408) { vto.okAt = Date.now(); t.st = 'ok'; vtoBad(th, 'style', 'HTTP ' + e.http); return; }
-      t.st = 'err'; vto.errAt = Date.now();   // (no answer, a redirect, its time limit, 5xx: the server does not answer)
+      if (e && e.redir) { t.st = 'ok'; return; }   // (vtoRedirected: can't be used)
+      if (e && e.http && e.http < 500 && e.http !== 408 && e.http !== 429) { vtoGood(); t.st = 'ok'; vtoBad(th, 'style', 'HTTP ' + e.http); return; }
+      t.st = 'err'; if (e && e.http) vtoFail();   // (no answer, its time limit, 5xx, the user's 429: asked again; vtoFailed / vtoRun counted the rest)
       st.s = 'down'; st.n = n + 1; st.at = Date.now() + Math.min(300000, 5000 * Math.pow(2, n));
       vtoSyncSoon();
     });
@@ -29011,6 +29253,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       png = c[2] === 'png';
     }
     if (!vtoOwn(url)) return Promise.reject(new Error(VTO_NONE));   // (the host lock, at the request)
+    const kept = vtoMemGet(url);   // (R11-2: laid out again after a font / sprite file came - nothing asked again)
+    if (kept) {
+      if (tile) { const T0 = vtoTs(url); T0.st = 'ok'; }
+      return Promise.resolve(kept).then(k2 => params.type === 'json' ? {data: JSON.parse(new TextDecoder().decode(k2))} : {data: k2});
+    }
     const sig = ac && ac.signal, gen = vto.gen, T = tile ? vtoTs(url) : null;
     const rk = tile ? tile.i + '|' + tile.z + '/' + tile.x + '/' + tile.y : '';
     if (T) T.st = 'loading';
@@ -29023,18 +29270,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (!x.r.ok) throw Object.assign(new Error('HTTP ' + st), {http: st});
       return x.b;
     }).then(b => tile ? vecUnzip(b) : b).then(b => {
-      if (png) {   // (a PNG - its signature and header - of a size, before it is decoded: a small file can be a huge picture)
-        const u = new Uint8Array(b);
-        if (u.length < 24 || u[0] !== 0x89 || u[1] !== 0x50 || u[2] !== 0x4e || u[3] !== 0x47 || u[4] !== 0x0d || u[5] !== 0x0a || u[6] !== 0x1a || u[7] !== 0x0a ||
-            String.fromCharCode(u[12], u[13], u[14], u[15]) !== 'IHDR') throw Object.assign(new Error('not a PNG'), {big: true});
-        const d = new DataView(b), w = d.getUint32(16), h = d.getUint32(20);
-        if (w > VTO_IMG_MAX || h > VTO_IMG_MAX) throw Object.assign(new Error('image too large'), {big: true});
-      }
+      if (png) vtoPng(b);
       return b;
     }).then(b => {
       end();
       if (gen !== vto.gen) throw new Error(VTO_NONE);
-      if (T) { vto.okAt = Date.now(); T.st = 'ok'; vto.bytes += b.byteLength; vto.retry.delete(rk); vtoMvtNames(tile.i, b); }   // (the source's health: its tiles and style only)
+      if (T) { vtoGood(); T.st = 'ok'; vto.bytes += b.byteLength; vto.retry.delete(rk); vtoMvtNames(tile.i, b); }   // (the source's health: its tiles and style only)
+      vtoMemPut(url, b);
       if (params.type === 'json') return {data: JSON.parse(new TextDecoder().decode(b))};
       return {data: b};
     }, e => {
@@ -29042,14 +29284,24 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (e && e.name === 'AbortError') { if (rk) vto.retry.delete(rk); throw e; }   // (not wanted any more)
       if (String(e && e.message) === VTO_NONE) throw e;
       if (e && e.big) { vto.big++; throw e; }
-      const soft = !(e && e.http) || e.http >= 500 || e.http === 408;
-      // a tile: the server does not answer it (the latch counts it), asked again by refreshTiles; a font or
-      // sprite file: handed to MapLibre as failed (the tiles are drawn without it), asked again in the
-      // background and the map refreshed when it comes (vtoFixLater) - no latch for this alone
-      if (T) { T.st = 'err'; vto.errAt = Date.now(); vtoRetryLater(tile); }
+      if (e && e.redir) { if (T) T.st = 'err'; throw e; }   // (vtoRedirected: the layer can't be used)
+      const soft = !(e && e.http) || e.http >= 500 || e.http === 408 || e.http === 429;
+      // a tile: a hole, asked again by refreshTiles at its own pace (an HTTP error counts for the server's
+      // health here; no answer: vtoFailed); a font or sprite file: handed to MapLibre as failed (the tiles are
+      // drawn without it), asked again in the background and the map laid out again when it comes (vtoFixLater)
+      if (T) { T.st = 'err'; if (e && e.http) vtoFail(); vtoRetryLater(tile); }
       else if (soft) vtoFixLater(k, url);
       throw e;
     });
+  }
+  // a sprite picture: a PNG - its signature and header - of a size, before it is decoded (a small file can be a
+  // huge picture); else throws {big}
+  function vtoPng(b) {
+    const u = new Uint8Array(b);
+    if (u.length < 24 || u[0] !== 0x89 || u[1] !== 0x50 || u[2] !== 0x4e || u[3] !== 0x47 || u[4] !== 0x0d || u[5] !== 0x0a || u[6] !== 0x1a || u[7] !== 0x0a ||
+        String.fromCharCode(u[12], u[13], u[14], u[15]) !== 'IHDR') throw Object.assign(new Error('not a PNG'), {big: true});
+    const d = new DataView(b), w = d.getUint32(16), h = d.getUint32(20);
+    if (w > VTO_IMG_MAX || h > VTO_IMG_MAX) throw Object.assign(new Error('image too large'), {big: true});
   }
   // the names of a tile's layers with a feature (Mapbox Vector Tile: field 3 a layer, in it 1 the name and
   // 2 a feature) -> vto.lyr[source index] (the "nothing drawn" check, vtoJudge)
@@ -29123,7 +29375,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       f.busy = true;
       vtoQ(url, null, false, true, VTO_FILE_MAX, VTO_TO_FILE).then(x => {
         f.busy = false;
-        if (x.r.ok) { vto.fix.delete(url); vtoFixed(f.k, f.gen); }
+        if (x.r.ok) {
+          let good = true;   // (kept for the map's next ask only as vtoReq would take it: a sprite picture checked)
+          if (/\.png$/.test(new URL(url).pathname)) { try { vtoPng(x.b); } catch (e) { good = false; } }
+          if (good) vtoMemPut(url, x.b);
+          vto.fix.delete(url); vtoFixed(f.k, f.gen);
+        }
         else if (x.r.status >= 500 || x.r.status === 408) vtoFixLater(f.k, url);
         else vto.fix.delete(url);
       }, () => { f.busy = false; vtoFixLater(f.k, url); });
@@ -29146,7 +29403,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           m.setSprite(rec.tab.one ? a[0].url : a);
         }
         // (setGlyphs / setSprite alone do not lay the tiles out again - their labels stay as MapLibre drew
-        // them without the file: the tiles reloaded, the browser's cache answering)
+        // them without the file: the tiles reloaded - from the answers kept in the page (vtoMemGet), the
+        // file's too: nothing asked of the server again)
+        vto.memUse = Date.now() + VTO_MEM_USE;
         for (const id of rec.tab.ids) { try { m.refreshTiles(id); } catch (x) {} }
       } catch (e) {}
       mapDraw();
@@ -29232,23 +29491,23 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
     if (!known && us.length) { sc[dn ? 'e' : 'w']++; sc.n++; }
   }
-  // the probe's and the way back's request: the style again, or a tile -> its state
-  function vtoAsk(u) {
+  // the probe's, the way back's and the user's request (user: vtoUserAsk): the style again, or a tile -> its state
+  function vtoAsk(u, user) {
     const srv = vtoSrv();
     for (const th of ['light', 'dark']) {
       if (u !== srv.base + VTO_STYLE[th]) continue;
       const st = vto.st[th];
       if (st && st.s === 'down') st.at = 0;
-      return st && st.s === 'ok' ? vtoTs(u) : vtoStyleFetch(th);
+      return st && st.s === 'ok' ? vtoTs(u) : vtoStyleFetch(th, user);
     }
     const t = vtoTs(u);
     if (t.busy) return t;
     t.st = 'loading'; t.busy = true;
-    vtoQ(u, null, false, false, VEC_TILE_MAX, VTO_TO_TILE).then(x => {
+    vtoQ(u, null, false, false, VEC_TILE_MAX, VTO_TO_TILE, user).then(x => {
       const ok = x.r.ok || x.r.status === 404 || x.r.status === 204;
       t.st = ok ? 'ok' : 'err';
-      if (ok) vto.okAt = Date.now(); else vto.errAt = Date.now();
-    }, () => { t.st = 'err'; vto.errAt = Date.now(); }).then(() => { t.busy = false; mapDraw(); });
+      if (ok) vtoGood(); else vtoFail();
+    }, () => { t.st = 'err'; }).then(() => { t.busy = false; mapDraw(); });
     return t;
   }
 
@@ -29422,9 +29681,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       document.addEventListener('freeze', vtoHiddenDrawn);
     }
     vtoRelease();
-    if (!guardStrike(VTO_STRIKES, 'online:' + th, null)) return;
+    const sid = 'online:' + th + ':' + vtoSrvTag();   // (the server's: another one's strikes do not count)
+    if (!guardStrike(VTO_STRIKES, sid, null)) return;
     vto.strike = true;
-    vto.strikeSid = 'online:' + th;
+    vto.strikeSid = sid;
     vto.rend = 0;
     if (!vto.pollT) vto.pollT = setInterval(vtoGuardPoll, VEC_GUARD_POLL);
   }
@@ -29445,14 +29705,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // survived: the strike goes, and a layer the guard took out is used again
   function vtoSurvived() {
-    if (vto.out && vto.out[vto.theme]) { delete vto.out[vto.theme]; vtoOutSave(); vto.tryTh = ''; setTimeout(mapLaySync, 0); }
+    if (vto.out && vto.out[vto.theme]) { delete vto.out[vto.theme]; vtoOutSave(); setTimeout(mapLaySync, 0); }
     vtoRelease(true);
   }
   function vtoHiddenDrawn() { if (vto.strike && vtoSettled()) vtoSurvived(); }
   // at the first frame of this page that would draw style th: two starts that did not survive -> it
   // can't be used this time (vtoBad 'crash': Street in its place, the row says so; picked: tried again)
   function vtoTrip(th) {
-    const r = guardTrip(VTO_STRIKES, 'online:' + th);
+    // (a page before fix round 11 strikes 'online:<th>', no server: counted with this server's)
+    const r = guardTrip(VTO_STRIKES, 'online:' + th + ':' + vtoSrvTag(), 'online:' + th);
     if (!r) return r;   // (null: asked again at the next frame)
     vtoOutInit();
     vto.out[th] = 1; vtoOutSave();   // (out in this browser until picked and survived)
