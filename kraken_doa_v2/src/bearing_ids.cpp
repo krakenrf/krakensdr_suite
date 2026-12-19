@@ -137,9 +137,101 @@ double mean_deg(double c, double s, double w) {
     return d < 0 ? d + 360.0 : d;
 }
 
-bool Piece::add(int sec, const std::string& tid, const std::string& plugin, bool packet, double rec, double conf, int n, const Hd& h) {
+// ---- the lobe per ID -----------------------------------------------------------------------------------------------
+// (the encoder's codec: 1, a bin less its neighbour - the corpus of 2026-12-20 measured 0 / 1 / 2 and chose it; the
+// decoder reads all three. Tests set another)
+int g_lobe_codec = 1;
+int g_lobe_zlevel = 6;
+
+namespace {
+// a mean lobe (sum / w, 0..1 a bin) min..max -> 0..255 - a VFO second's rule (bearing_history.cpp's flush)
+void quant(const float* acc, double w, std::vector<uint8_t>* q, float* mn_out = nullptr, float* mx_out = nullptr) {
+    q->assign(LOBE_BINS, 0);
+    if (mn_out) *mn_out = *mx_out = 0;
+    if (!(w > 0)) return;
+    float mx = -1e30f, mn = 1e30f;
+    for (int i = 0; i < LOBE_BINS; i++) {
+        mx = std::max(mx, acc[i]);
+        mn = std::min(mn, acc[i]);
+    }
+    if (mn_out) {
+        *mn_out = mn;
+        *mx_out = mx;
+    }
+    if (!(mx > mn)) return;
+    const float sc = 255.0f / (mx - mn);   // (a scale and + 0.5: the worker settles every lobe a flush - no lround a bin)
+    uint8_t* o = q->data();
+    for (int i = 0; i < LOBE_BINS; i++) o[i] = static_cast<uint8_t>(std::min(255.0f, (acc[i] - mn) * sc + 0.5f));
+}
+}  // namespace
+
+void Lobe::add(const uint8_t* lobe, double n) {
+    if (!(n > 0)) n = 1;
+    if (acc.empty()) {
+        acc.assign(LOBE_BINS, 0.0f);
+        if (q.size() == static_cast<size_t>(LOBE_BINS) && w > 0 && sc) {   // (settled here: the sum it came from again)
+            const float d = (mx - mn) / 255.0f;
+            for (int i = 0; i < LOBE_BINS; i++) acc[static_cast<size_t>(i)] = mn + d * q[static_cast<size_t>(i)];
+        } else if (q.size() == static_cast<size_t>(LOBE_BINS) && w > 0) {   // (a stored lobe: its mean x its weight)
+            for (int i = 0; i < LOBE_BINS; i++) acc[static_cast<size_t>(i)] = static_cast<float>(q[static_cast<size_t>(i)] / 255.0 * w);
+        } else {
+            w = 0;
+        }
+        q.clear();
+        q.shrink_to_fit();
+        sc = false;
+    }
+    const float f = static_cast<float>(n / 255.0);
+    for (int i = 0; i < LOBE_BINS; i++) acc[static_cast<size_t>(i)] += f * lobe[i];
+    w += n;
+}
+
+void Lobe::settle() {
+    if (acc.empty()) return;
+    quant(acc.data(), w, &q, &mn, &mx);
+    sc = true;
+    acc.clear();
+    acc.shrink_to_fit();
+}
+
+void Piece::settle_lobes(int before_sec) {
+    if (before_sec <= settled) return;
+    for (auto& [tid, id] : ids)
+        for (auto it = id.lobes.lower_bound(settled); it != id.lobes.end() && it->first < before_sec; ++it) it->second.settle();
+    settled = std::min(before_sec, PIECE_S);
+}
+size_t Piece::lobe_bytes() const {
+    size_t n = 0;
+    for (const auto& [tid, id] : ids)
+        for (const auto& [s, l] : id.lobes) n += l.bytes();
+    return n;
+}
+bool Piece::has_lobes() const {
+    for (const auto& [tid, id] : ids)
+        if (!id.lobes.empty()) return true;
+    return false;
+}
+
+void mean_lobe(DLobe* a, const DLobe& b) {
+    if (b.v.size() != static_cast<size_t>(LOBE_BINS)) return;
+    if (a->v.size() != static_cast<size_t>(LOBE_BINS)) {
+        *a = b;
+        return;
+    }
+    const double wa = std::max(1, a->w), wb = std::max(1, b.w);
+    float acc[LOBE_BINS];
+    for (int i = 0; i < LOBE_BINS; i++) acc[i] = static_cast<float>((a->v[static_cast<size_t>(i)] * wa + b.v[static_cast<size_t>(i)] * wb) / 255.0);
+    quant(acc, wa + wb, &a->v);
+    a->w = static_cast<int>(wa + wb);
+}
+
+bool Piece::add(int sec, const std::string& tid, const std::string& plugin, bool packet, double rec, double conf, int n, const Hd& h, const uint8_t* lobe) {
     if (sec < 0 || sec >= PIECE_S || !std::isfinite(rec)) return false;
     PId& id = ids[tid];
+    if (lobe) {
+        id.lobes[sec].add(lobe, std::max(1, n));
+        settled = std::min(settled, sec);   // (a late result: its second's lobe a sum again)
+    }
     if (!plugin.empty()) id.plugin = plugin;
     id.packet = id.packet || packet;
     auto [it, fresh] = id.pts.try_emplace(sec);
@@ -160,7 +252,7 @@ bool Piece::add(int sec, const std::string& tid, const std::string& plugin, bool
     return fresh;
 }
 
-DPiece stored(const Piece& p) {
+DPiece stored(const Piece& p, bool lobes) {
     DPiece d;
     d.track = p.track;
     d.t0 = p.t0;
@@ -175,6 +267,17 @@ DPiece stored(const Piece& p) {
             const double b = mean_deg(pt.c, pt.s, pt.n);
             if (!std::isfinite(b)) continue;   // (its results cancel: no bearing - not a point)
             x.pts.push_back(DPt{s, deci(b), pt_conf(pt), std::max(1, pt.n)});
+            // (its lobe: only with its point)
+            if (!lobes) continue;
+            auto l = id.lobes.find(s);
+            if (l == id.lobes.end() || !(l->second.w > 0)) continue;
+            DLobe dl;
+            dl.sec = s;
+            dl.w = std::max(1, static_cast<int>(std::lround(l->second.w)));
+            if (!l->second.acc.empty()) quant(l->second.acc.data(), l->second.w, &dl.v);
+            else if (l->second.q.size() == static_cast<size_t>(LOBE_BINS)) dl.v = l->second.q;
+            else continue;
+            x.lobes.push_back(std::move(dl));
         }
         if (x.pts.empty()) continue;
         x.have_pts = true;
@@ -262,6 +365,22 @@ void combine(DPiece* a, const DPiece& b) {
         }
         ax->pts = std::move(m);
         ax->have_pts = true;
+        // (the lobes of one second in both: by their weights; a lobe stays only with its point)
+        if (!bx.lobes.empty() || !ax->lobes.empty()) {
+            std::map<int, DLobe> lm;
+            for (auto& l : ax->lobes) lm[l.sec] = std::move(l);
+            for (const auto& l : bx.lobes) {
+                auto it = lm.find(l.sec);
+                if (it == lm.end()) lm[l.sec] = l;
+                else mean_lobe(&it->second, l);
+            }
+            ax->lobes.clear();
+            size_t pi = 0;
+            for (auto& [s, l] : lm) {
+                while (pi < ax->pts.size() && ax->pts[pi].sec < s) pi++;
+                if (pi < ax->pts.size() && ax->pts[pi].sec == s) ax->lobes.push_back(std::move(l));
+            }
+        }
     }
     for (int s = 0; s < PIECE_S; s++) hd_and(&a->hd[static_cast<size_t>(s)], b.hd[static_cast<size_t>(s)]);
     a->ids.erase(std::remove_if(a->ids.begin(), a->ids.end(), [](const DId& x) { return x.pts.empty(); }), a->ids.end());
@@ -358,6 +477,194 @@ std::string enc_pts(const DPiece& p) {
         o += sec;
     }
     return pack(o);
+}
+
+namespace {
+// a lobe section's bytes: the lobes' 360 bins each, in the codec's form (all mod 256): 0 as they are, 1 each bin's
+// difference from the bin before (the lobe is smooth in bearing), 2 each bin's difference from the same bin of the
+// ID's previous lobe in the section (the first: as 1)
+void lobes_to(const std::vector<const std::vector<uint8_t>*>& ls, int codec, std::string* o) {
+    const size_t at = o->size();
+    o->resize(at + ls.size() * static_cast<size_t>(LOBE_BINS));
+    uint8_t* p = reinterpret_cast<uint8_t*>(o->data()) + at;
+    const std::vector<uint8_t>* prev = nullptr;
+    for (const auto* l : ls) {
+        const uint8_t* v = l->data();
+        for (int i = 0; i < LOBE_BINS; i++) {
+            uint8_t e = v[i];
+            if (codec == 1 || (codec == 2 && !prev)) e = static_cast<uint8_t>(v[i] - (i ? v[i - 1] : 0));
+            else if (codec == 2) e = static_cast<uint8_t>(v[i] - (*prev)[static_cast<size_t>(i)]);
+            *p++ = e;
+        }
+        prev = l;
+    }
+}
+bool lobes_from(const uint8_t* p, size_t nl, int codec, std::vector<std::vector<uint8_t>>* out) {
+    if (codec < 0 || codec > 2) return false;
+    out->assign(nl, std::vector<uint8_t>(LOBE_BINS));
+    for (size_t j = 0; j < nl; j++) {
+        uint8_t* v = (*out)[j].data();
+        for (int i = 0; i < LOBE_BINS; i++) {
+            const uint8_t e = *p++;
+            if (codec == 0) v[i] = e;
+            else if (codec == 1 || j == 0) v[i] = static_cast<uint8_t>(e + (i ? v[i - 1] : 0));
+            else v[i] = static_cast<uint8_t>(e + (*out)[j - 1][static_cast<size_t>(i)]);
+        }
+    }
+    return true;
+}
+// a section deflated whenever that is smaller (a lobe section is written once, when its minute is over, and read for
+// one moment: level 6 - 9 is 7 % smaller on the corpus but 5x slower)
+std::string pack_lb(const std::string& raw) {
+    std::string o;
+    uLongf len = compressBound(static_cast<uLong>(raw.size()));
+    std::string z(len, '\0');
+    if (compress2(reinterpret_cast<Bytef*>(z.data()), &len, reinterpret_cast<const Bytef*>(raw.data()), static_cast<uLong>(raw.size()), g_lobe_zlevel) == Z_OK &&
+        static_cast<uint64_t>(len) < static_cast<uint64_t>(raw.size())) {
+        z.resize(len);
+        put_v(o, raw.size() << 1);
+        o += z;
+    } else {
+        put_v(o, (raw.size() << 1) | 1);
+        o += raw;
+    }
+    return o;
+}
+// one ID's section: the mask of its seconds with a lobe, each lobe's weight, the codec, the bins
+std::string lobe_section(const std::vector<const DLobe*>& ls) {
+    std::string raw;
+    uint64_t mask = 0;
+    for (const auto* l : ls) mask |= uint64_t{1} << l->sec;
+    put_v(raw, mask);
+    for (const auto* l : ls) put_v(raw, static_cast<uint64_t>(std::max(1, l->w)));
+    std::vector<const std::vector<uint8_t>*> vs;
+    for (const auto* l : ls) vs.push_back(&l->v);
+    const int c = g_lobe_codec >= 0 && g_lobe_codec <= 2 ? g_lobe_codec : 1;
+    raw += static_cast<char>(c);
+    lobes_to(vs, c, &raw);
+    return pack_lb(raw);
+}
+bool dec_section(const std::string& sec, std::vector<DLobe>* out) {
+    std::string raw;
+    if (!unpack(sec.data(), sec.size(), &raw)) return false;
+    Rd r{reinterpret_cast<const uint8_t*>(raw.data()), reinterpret_cast<const uint8_t*>(raw.data()) + raw.size()};
+    const uint64_t mask = r.v();
+    if (!r.ok || (mask >> PIECE_S)) return false;
+    std::vector<int> secs;
+    for (int s = 0; s < PIECE_S; s++)
+        if (mask >> s & 1) secs.push_back(s);
+    out->clear();
+    out->resize(secs.size());
+    for (size_t j = 0; j < secs.size(); j++) {
+        (*out)[j].sec = secs[j];
+        const uint64_t w = r.v();
+        (*out)[j].w = static_cast<int>(std::min<uint64_t>(std::max<uint64_t>(w, 1), 1u << 30));
+    }
+    const int codec = r.u8();
+    if (!r.ok || static_cast<size_t>(r.e - r.p) != secs.size() * static_cast<size_t>(LOBE_BINS)) return false;
+    std::vector<std::vector<uint8_t>> vs;
+    if (!lobes_from(r.p, secs.size(), codec, &vs)) return false;
+    for (size_t j = 0; j < secs.size(); j++) (*out)[j].v = std::move(vs[j]);
+    return true;
+}
+}  // namespace
+
+std::string enc_lobes(const DPiece& p) {
+    std::string o;
+    size_t n = 0;
+    std::string body;
+    for (const auto& x : p.ids) {
+        std::vector<const DLobe*> ls;
+        size_t pi = 0;
+        for (const auto& l : x.lobes) {
+            if (l.v.size() != static_cast<size_t>(LOBE_BINS) || l.sec < 0 || l.sec >= PIECE_S) continue;
+            if (x.have_pts) {   // (a lobe only with its point)
+                while (pi < x.pts.size() && x.pts[pi].sec < l.sec) pi++;
+                if (pi >= x.pts.size() || x.pts[pi].sec != l.sec) continue;
+            }
+            if (!ls.empty() && ls.back()->sec >= l.sec) continue;
+            ls.push_back(&l);
+        }
+        if (ls.empty()) continue;
+        put_s(body, x.tid);
+        put_s(body, lobe_section(ls));
+        n++;
+    }
+    if (!n) return std::string();
+    o += static_cast<char>(1);
+    put_v(o, n);
+    o += body;
+    return o;
+}
+
+bool dec_lobes(const void* d, size_t n, DPiece* out, const std::set<std::string>* want) {
+    if (!d || !n) return true;   // (no lobes)
+    Rd r{static_cast<const uint8_t*>(d), static_cast<const uint8_t*>(d) + n};
+    if (r.u8() != 1) return false;
+    const uint64_t c = r.v();
+    if (!r.ok || c > 1000000) return false;
+    std::map<std::string, DId*> by;
+    for (auto& x : out->ids) by[x.tid] = &x;
+    for (uint64_t i = 0; i < c; i++) {
+        const std::string tid = r.s();
+        const std::string sec = r.s();
+        if (!r.ok) return false;
+        auto it = by.find(tid);
+        if (it == by.end() || (want && !want->count(tid))) continue;
+        if (!dec_section(sec, &it->second->lobes)) return false;
+    }
+    return r.ok && r.p == r.e;
+}
+
+bool lobes_of(const void* d, size_t n, const std::string& tid, std::vector<DLobe>* out, bool* bad) {
+    if (bad) *bad = false;
+    out->clear();
+    if (!d || !n) return false;
+    Rd r{static_cast<const uint8_t*>(d), static_cast<const uint8_t*>(d) + n};
+    const int ver = r.u8();
+    const uint64_t c = r.v();
+    if (!r.ok || ver != 1 || c > 1000000) {
+        if (bad) *bad = true;
+        return false;
+    }
+    for (uint64_t i = 0; i < c; i++) {
+        const uint64_t tl = r.v();
+        if (!r.ok || tl > static_cast<uint64_t>(r.e - r.p)) {
+            r.ok = false;
+            break;
+        }
+        const bool match = tl == tid.size() && std::memcmp(r.p, tid.data(), tid.size()) == 0;
+        r.p += tl;
+        const uint64_t sl = r.v();
+        if (!r.ok || sl > static_cast<uint64_t>(r.e - r.p)) {
+            r.ok = false;
+            break;
+        }
+        if (!match) {
+            r.p += sl;
+            continue;
+        }
+        const std::string s(reinterpret_cast<const char*>(r.p), static_cast<size_t>(sl));
+        if (!dec_section(s, out)) {
+            out->clear();
+            if (bad) *bad = true;
+            return false;
+        }
+        return !out->empty();
+    }
+    if (bad) *bad = !r.ok;
+    return false;
+}
+
+bool lobe_of(const void* d, size_t n, const std::string& tid, int sec, DLobe* out, bool* bad) {
+    std::vector<DLobe> ls;
+    if (!lobes_of(d, n, tid, &ls, bad)) return false;
+    for (auto& l : ls)
+        if (l.sec == sec) {
+            *out = std::move(l);
+            return true;
+        }
+    return false;
 }
 
 bool dec_head(const void* d, size_t n, DPiece* out) {
@@ -492,7 +799,19 @@ void merge_into(const DPiece& d, Piece* p) {
             t.nfr++;
             t.n += static_cast<int>(w);
         }
+        // (its lobes: as results of their weight - a lobe the open piece has of that second too joins it by weight)
+        for (const auto& l : x.lobes)
+            if (l.v.size() == static_cast<size_t>(LOBE_BINS)) {
+                Lobe& L = id.lobes[l.sec];
+                if (L.acc.empty() && L.q.empty()) {
+                    L.q = l.v;
+                    L.w = std::max(1, l.w);
+                } else {
+                    L.add(l.v.data(), std::max(1, l.w));
+                }
+            }
     }
+    p->settled = 0;   // (lobes joined as sums: settle_lobes walks them all again)
     // the stored seconds' headings: the open piece's (later) on top, F_POS / F_NORTH / F_HDG_OK only when both had
     // them (the stored row's flags join the open piece's AND - its later results AND with them too)
     for (int s = 0; s < PIECE_S; s++) {
@@ -624,6 +943,39 @@ bool dec_block(const void* d, size_t n, std::vector<ArchPiece>* out) {
         out->push_back(std::move(a));
     }
     return r.ok && r.p == r.e;
+}
+
+std::string enc_block_lobes(const std::vector<ArchPiece>& v) {
+    bool any = false;
+    for (const auto& a : v) any = any || !a.lb.empty();
+    if (!any) return std::string();
+    std::string o;
+    o += static_cast<char>(1);
+    put_v(o, v.size());
+    for (const auto& a : v) put_v(o, a.lb.size());
+    for (const auto& a : v) o += a.lb;
+    return o;
+}
+bool lobes_index(const void* d, size_t n, size_t total, std::vector<std::pair<size_t, size_t>>* out) {
+    out->clear();
+    Rd r{static_cast<const uint8_t*>(d), static_cast<const uint8_t*>(d) + std::min(n, total)};
+    if (r.u8() != 1) return false;
+    const uint64_t c = r.v();
+    if (!r.ok || c > 100000) return false;
+    std::vector<uint64_t> len;
+    for (uint64_t i = 0; i < c && r.ok; i++) len.push_back(r.v());
+    if (!r.ok) return false;
+    // (a damaged file: a length past what is left - never added up first, so no sum wraps)
+    uint64_t at = static_cast<uint64_t>(r.p - static_cast<const uint8_t*>(d));
+    for (uint64_t l : len) {
+        if (at > total || l > total - at) {
+            out->clear();
+            return false;
+        }
+        out->push_back({static_cast<size_t>(at), static_cast<size_t>(l)});
+        at += l;
+    }
+    return true;
 }
 
 }  // namespace bids

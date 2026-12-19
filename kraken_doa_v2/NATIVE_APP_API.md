@@ -242,6 +242,21 @@ also sent without `max`). With `max` the span may hold at most 2,000,000 rows
 (they are all read; else `413`). The page's replay asks for at most 120,000.
 Closing the request stops the export.
 
+Optional `&id=<handle>` (2026-12-20; the status' `brg_hist.ids.heat` = 1): one
+ID's seconds only - `I<track>.<hex>` (on that frequency) or `X<plugin>.<hex>`
+(on every frequency), the handles of `BRG_HIST_AT`; `track` is then not read,
+`&spans=` and `&max=` work as above (`max`: of each k consecutive seconds the
+most confident), with `&arch=` or a malformed handle `400`, none of its seconds
+in the span `404`, a span over `span_max` or more than 2,000,000 of its points
+`413`. Each second is a data point row (`row_flags` as above): its own DoA lobe
+(a second recorded without one: its bearing as a one-degree lobe) blurred by
+the heat map's bearing sigma of that second's heading - hypot(2, static or
+typed 1 | compass 4 | GPS course 5.5) - at its heading; `freq_hz` the frequency
+of most of its seconds on every row, `decimator_id` 0, `power_db` 0. The answer
+carries `X-Kraken-Id: <the handle>`. A receiver before ignores `&id=` and
+sends the whole frequency's rows without that header: a client checks the
+header before taking the rows as the ID's.
+
 The legacy formats (the KrakenSDR Android app's; `docs/dev/log-replay.md`):
 CSV = one `DOA_value.html` line per row, SQLite = `entries` + `meta`
 (`format_version` 1, `app` kraken_doa_v2). Rows in time order, every VFO's
@@ -301,7 +316,7 @@ in the per-connection queue (one waiting `BRG_HIST_Q` and one `BRG_HIST_AT`
 by track, beside one per VFO).
 
 IDs in the history (2026-12-05; a receiver whose `brg_hist` status has
-`ids` = `{v:1, on, span_max:604800, dropped}` has them; full contract:
+`ids` = `{v:1, on, span_max:604800, dropped}` has them - later keys: `across`, `lobe`, `lobes_lost`, `heat` (the export route's `&id=`, 2026-12-20); full contract:
 `docs/dev/bearing-history.md`, "IDs in the history"): every ID a decoder
 names (a P25 unit, an aircraft's ICAO address ...; transmission and packet
 talkers, not spatial / unnamed / volatile ones) gets a bearing per second on
@@ -333,6 +348,15 @@ A bearing is never 0 for "none": results that cancel give no point / null /
 | `BRG_HIST_Q:<req>:I<track>.<hex>:<t0>:<t1>:<rows>[:<frame>]` | One ID's own history: type `12` sub `1` as a track's (vfo -1); trailer flag 16 = cut by the read limit. |
 | `BRG_HIST_AT:<req>:I<track>.<hex>:<t0>:<t1>:<b>[:<frame>]` | `{"brg_hist_at":{req, vfo:-1, track, id, tid, found, t, brg, rec, conf, n, north, static, hdg_ok, hdg, lat, lon, arch, hdgs, cut}}`: the ID's point nearest the bearing (b < 0: the middle); `lat` / `lon` the station's position that second (deg, as a VFO's moment; null: not known). |
 | `BRG_HIST_AT:<req>:<subject>:<t0>:<t1>:<b>:<frame>:1` | As without `:1`, plus `ids:[{h, id, label, plugin, packet, t, brg, conf, n}]`, `ids_total`, `ids_ok`, `ids_cut`: the IDs with a point in `[t0, t1]` (<= 200, newest first). |
+
+An ID's lobe (2026-12-20; the status' `brg_hist.ids.lobe` = 1): a found
+`BRG_HIST_AT` of an `I` / `X` handle, and each `I` / `X` entry of
+`BRG_HIST_ATS`, also carries `lobe` - base64 of 360 u8, as a VFO moment's
+(1 deg bins, linear min..max, in the frame of `north` / `hdg`): the mean of
+that second's DoA spectra of the ID's own packets. No `lobe` key: none kept
+(an older receiver or recording, or `brg_hist.ids.lobes_lost` counted it) -
+draw the bearing line. Trace answers (`BRG_HIST_Q`, `BRG_HIST_IDT`) never
+carry lobes.
 
 `BRG_HIST_DELETE` deletes a track's / VFO's / every ID with its rows (no
 per-ID delete). An older receiver gives no answer to `BRG_HIST_IDQ`,

@@ -37646,6 +37646,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         return this.closeTime();
       }
     }
+    // a record's log-likelihood ratio per bin, kept with the record (each scroll
+    // needs it again for every record: 720 logs each time; 2.9 KB a record)
+    function rdfEll(r) {
+      if (r.ell) return r.ell;
+      const al = rdfOpt.alpha, eps = rdfOpt.eps, ell = r.ell = new Float32Array(RB + 1);
+      for (let k = 0; k < RB; k++) ell[k] = al * Math.log((1 - eps) * r.p[k] * RB + eps);
+      ell[RB] = ell[0];
+      return ell;
+    }
     // n x n cells of a WINDOW (half-width `half`) onto a metric frame around
     // (lat0, lon0) - the window starts on the frame's origin and slides by
     // whole cells (scroll), so the heat map follows the vehicle smoothly
@@ -37665,24 +37674,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         const n = this.n;
         for (let j = 0; j < n; j++)
           for (let i = 0; i < n; i++) { this.e[j * n + i] = this.cx - this.half + (i + 0.5) * this.cell; this.nn[j * n + i] = this.cy - this.half + (j + 0.5) * this.cell; }
+        if (this.fp) this.fp.geo = null;
       }
       add(r) {
-        this.addRect(r, 0, this.n, 0, this.n);
+        if (!this.fp) this.addRect(r, 0, this.n, 0, this.n);
         this.records++;
         this.ver++;
       }
       // r into the cells [i0, i1) x [j0, j1)
       addRect(r, i0, i1, j0, j1) {
         if (i0 >= i1 || j0 >= j1) return;
-        // its log-likelihood ratio per bin, kept with the record (each scroll
-        // needs it again for every record: 720 logs each time; 2.9 KB a record)
-        let ell = r.ell;
-        if (!ell) {
-          const al = rdfOpt.alpha, eps = rdfOpt.eps;
-          ell = r.ell = new Float32Array(RB + 1);
-          for (let k = 0; k < RB; k++) ell[k] = al * Math.log((1 - eps) * r.p[k] * RB + eps);
-          ell[RB] = ell[0];
-        }
+        const ell = rdfEll(r);
         const [er, nr] = rdfToEnu(this.lat0, this.lon0, r.lat, r.lon);
         const [la2, lo2] = rdfFromEnu(this.lat0, this.lon0, er, nr + 1000);
         const gamma = rdfBrg(r.lat, r.lon, la2, lo2);
@@ -37707,6 +37709,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // keep their values, those coming in get the first `count` of recs
       scroll(di, dj, recs, count) {
         if (!di && !dj) return;
+        // (the fast path: every cell holds every record - the incoming ones too; only the window moves)
+        if (this.fp) { this.cx += di * this.cell; this.cy += dj * this.cell; this.place(); this.ver++; return; }
         const n = this.n, cells = n * n, all = Math.abs(di) >= n || Math.abs(dj) >= n;
         if (all) this.L.fill(0);
         else {
@@ -37738,6 +37742,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       }
       marginal() {
         if (this.mcVer === this.ver) return this.mc;
+        if (this.fp) this.fpL();
         const cells = this.n * this.n, K = this.K, L = this.L, lp = this.lprior;
         const m = this.mc && this.mc.length === cells ? this.mc : new Float32Array(cells);
         for (let c = 0; c < cells; c++) {
@@ -37751,7 +37756,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         this.mcVer = this.ver;
         return m;
       }
-      estimate() {
+      estimate(full = true) {
+        if (this.fp) return this.fpEstimate(full);
         if (this.estVer === this.ver) return this.est;
         const e = {valid: false, records: this.records};
         this.est = e;
@@ -37822,6 +37828,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       offset(e) {
         const K = this.K, cells = this.n * this.n, lp = [];
         if (K < 2 || !e.valid) return {off: 0, sd: 0};
+        if (this.fp) this.fpL();
         for (let k = 0; k < K; k++) {
           let s2 = 0;
           for (let c = 0; c < cells; c++) s2 += Math.exp(e.s * (this.L[k * cells + c] - e.Mmax));
@@ -37852,6 +37859,205 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       box() {   // the window's corners: [nw, se] (lat, lon)
         return [rdfFromEnu(this.lat0, this.lon0, this.cx - this.half, this.cy + this.half), rdfFromEnu(this.lat0, this.lon0, this.cx + this.half, this.cy - this.half)];
       }
+      // ---- the fast path (RdfSolver {fast}: while every record is from one position - a fixed station). Every cell
+      // holds every record then (a scroll's incoming cells get them all too), so a cell's L is the solver's S (the
+      // records' log-likelihood ratios summed per bin) read at the cell's bin, never added per record: fpL makes L
+      // where L itself is needed (the picture, the offset), the estimate reads S for the cells that can matter
+      // (fpEstimate). Equal to the per-record sums to float32 rounding (the same terms, summed in another order).
+      fpOn(F) { this.fp = {S: F.S, lat: F.lat, lon: F.lon, geo: null}; this.fpLver = -1; this.fpSt = 0; this.fpTop = -1; }
+      // per cell its bin and fraction in each offset plane (addRect's for a record from that position) or near
+      // (blk -1: within near_m, L 0); the cells by block (plane 0's bin; RB: a cell whose fraction is outside
+      // [0, 1] - read every time) and per block and plane the bins its cells read, relative to the block (lo .. hi)
+      fpGeo() {
+        const F = this.fp;
+        if (F.geo) return F.geo;
+        const n = this.n, cells = n * n, K = this.K;
+        const [er, nr] = rdfToEnu(this.lat0, this.lon0, F.lat, F.lon);
+        const [la2, lo2] = rdfFromEnu(this.lat0, this.lon0, er, nr + 1000);
+        const gamma = rdfBrg(F.lat, F.lon, la2, lo2);
+        const near2 = Math.max(rdfOpt.near_m, 1.5 * this.cell) ** 2;
+        const xoff = rdfOpt.offsets.map(o => (gamma - o) / RBD), INV = RB / (2 * Math.PI);
+        const I = new Int16Array(K * cells), Fr = new Float64Array(K * cells), blk = new Int16Array(cells);
+        const E = this.e, N = this.nn, bs = new Int32Array(RB + 2);
+        const lo = new Int16Array(RB * K).fill(32767), hi = new Int16Array(RB * K).fill(-32768);
+        let nearN = 0, nearMin = -1;
+        for (let c = 0; c < cells; c++) {
+          const dx = E[c] - er, dy = N[c] - nr;
+          if (dx * dx + dy * dy < near2) { blk[c] = -1; nearN++; if (nearMin < 0) nearMin = c; continue; }
+          const xb = Math.atan2(dx, dy) * INV;
+          let odd = false;
+          for (let k = 0; k < K; k++) {
+            let x = xb + xoff[k];
+            x -= RB * Math.floor(x / RB);
+            let i = x | 0;
+            if (i >= RB) i -= RB;
+            I[k * cells + c] = i;
+            Fr[k * cells + c] = x - i;
+            if (!(x - i >= 0 && x - i <= 1)) odd = true;
+          }
+          const j = odd ? RB : I[c];
+          blk[c] = j;
+          bs[j + 1]++;
+          if (odd) continue;
+          for (let k = 0; k < K; k++) {
+            let d = I[k * cells + c] - j;
+            if (d > RB / 2) d -= RB; else if (d <= -RB / 2) d += RB;
+            const q = j * K + k;
+            if (d < lo[q]) lo[q] = d;
+            if (d > hi[q]) hi[q] = d;
+          }
+        }
+        for (let j = 0; j <= RB; j++) bs[j + 1] += bs[j];
+        const bc = new Int32Array(cells - nearN), at = bs.slice(0, RB + 1);
+        for (let c = 0; c < cells; c++) if (blk[c] >= 0) bc[at[blk[c]]++] = c;
+        // (the near cells' marginal: L 0, marginal()'s arithmetic)
+        const lp = this.lprior;
+        let mx = -Infinity, s = 0;
+        for (let k = 0; k < K; k++) if (lp[k] > mx) mx = lp[k];
+        for (let k = 0; k < K; k++) s += Math.exp(lp[k] - mx);
+        return F.geo = {I, Fr, blk, bs, bc, lo, hi, nearN, nearMin, M0: Math.fround(mx + Math.log(s)), er, nr,
+                        UB: new Float64Array(RB + 1), ub: new Float64Array(K), v: new Float64Array(K),
+                        Mc: new Float32Array(cells), ms: new Int32Array(cells), inm: new Uint8Array(cells)};
+      }
+      // L from S (Float32: rounded as the per-record sums are)
+      fpL() {
+        if (this.fpLver === this.ver) return;
+        const G = this.fpGeo(), S = this.fp.S, K = this.K, cells = this.n * this.n, L = this.L;
+        for (let k = 0; k < K; k++)
+          for (let c = 0, q = k * cells; c < cells; c++, q++) {
+            if (G.blk[c] < 0) { L[q] = 0; continue; }
+            const i = G.I[q];
+            L[q] = S[i] + G.Fr[q] * (S[i + 1] - S[i]);
+          }
+        this.fpLver = this.ver;
+      }
+      // a cell's marginal from S (what fpL then marginal() give it)
+      fpM(c) {
+        const G = this.fp.geo, S = this.fp.S, K = this.K, cells = this.n * this.n, lp = this.lprior, v = G.v;
+        if (G.blk[c] < 0) return G.M0;
+        let mx = -Infinity;
+        for (let k = 0; k < K; k++) {
+          const q = k * cells + c, i = G.I[q], x = Math.fround(S[i] + G.Fr[q] * (S[i + 1] - S[i])) + lp[k];
+          v[k] = x;
+          if (x > mx) mx = x;
+        }
+        let s = 0;
+        for (let k = 0; k < K; k++) s += Math.exp(v[k] - mx);
+        return Math.fround(mx + Math.log(s));
+      }
+      // estimate() on the fast path: per block of cells (half a degree of bearing from the station) an upper bound
+      // of their marginal from S; only the blocks that can hold the top, the mode (weight >= 1e-4) or any weight
+      // above e^-45 of the top's are read. !full: when a ray from the station through the top cell is in the mode
+      // to the window's edge, only {part, edge} (the mode reaches the edge: no fine grid, no pull - what a record of
+      // a range's heat map needs; its snapshots and its end ask for the whole estimate)
+      fpEstimate(full) {
+        if (this.estVer === this.ver && (!full || !this.est.part)) return this.est;
+        const e = {valid: false, records: this.records};
+        this.est = e;
+        this.estVer = this.ver;
+        if (!this.records) return e;
+        const G = this.fpGeo(), n = this.n, cells = n * n, K = this.K, S = this.fp.S, lp = this.lprior, UB = G.UB, ub = G.ub;
+        const s = Math.min(1, rdfOpt.ess_cap / (rdfOpt.alpha * this.records));
+        for (let j = 0; j < RB; j++) {
+          if (G.bs[j] === G.bs[j + 1]) { UB[j] = -Infinity; continue; }
+          let mx = -Infinity;
+          for (let k = 0; k < K; k++) {
+            let m = -Infinity;
+            for (let d = G.lo[j * K + k], d1 = G.hi[j * K + k] + 1; d <= d1; d++) { const v = S[(j + d + RB) % RB]; if (v > m) m = v; }
+            ub[k] = m + lp[k];
+            if (ub[k] > mx) mx = ub[k];
+          }
+          let z = 0;
+          for (let k = 0; k < K; k++) z += Math.exp(ub[k] - mx);
+          const u = mx + Math.log(z);
+          UB[j] = u + 1e-6 * (Math.abs(u) + 1);   // (+ float32 rounding)
+        }
+        UB[RB] = G.bs[RB] === G.bs[RB + 1] ? -Infinity : Infinity;
+        const st = ++this.fpSt, Mc = G.Mc, ms = G.ms;
+        const Mof = c => { if (ms[c] === st) return Mc[c]; ms[c] = st; return (Mc[c] = this.fpM(c)); };
+        // the top (the first in scan order of the largest)
+        let cmax = -1, Mmax = -Infinity;
+        const take = c => { const m = Mof(c); if (m > Mmax || (m === Mmax && c < cmax)) { Mmax = m; cmax = c; } };
+        if (G.nearN) take(G.nearMin);
+        if (this.fpTop >= 0) take(this.fpTop);
+        for (let j = 0; j <= RB; j++) if (UB[j] >= Mmax) for (let q = G.bs[j]; q < G.bs[j + 1]; q++) take(G.bc[q]);
+        this.fpTop = cmax;
+        const lw = Math.log(1e-4) / s, w0 = G.nearN ? Math.exp(s * (G.M0 - Mmax)) : 0;
+        const wOf = c => { const j = G.blk[c]; return j < 0 ? w0 : UB[j] >= Mmax + lw ? Math.exp(s * (Mof(c) - Mmax)) : 0; };
+        const ci = cmax % n, cj = (cmax / n) | 0;
+        if (!full && G.blk[cmax] >= 0) {
+          const px = (G.er - this.cx + this.half) / this.cell - 0.5, py = (G.nr - this.cy + this.half) / this.cell - 0.5;
+          let ux = ci - px, uy = cj - py, x = ci, y = cj, a = ci, b = cj, ok = true;
+          const d = Math.hypot(ux, uy);
+          ux *= 0.5 / d; uy *= 0.5 / d;
+          while (a > 0 && b > 0 && a < n - 1 && b < n - 1) {
+            x += ux; y += uy;
+            const a2 = Math.round(x), b2 = Math.round(y);
+            if (a2 === a && b2 === b) continue;
+            a = a2; b = b2;
+            if (!(wOf(b * n + a) >= 1e-4)) { ok = false; break; }
+          }
+          if (ok) return Object.assign(e, {valid: true, part: true, edge: true, Mmax, s});
+        }
+        // the mode: estimate()'s flood fill, in its order
+        const inm = G.inm, mode = [], stk = [cmax];
+        inm[cmax] = 1;
+        e.edge = false;
+        while (stk.length) {
+          const c = stk.pop();
+          mode.push(c);
+          const i = c % n, j = (c / n) | 0;
+          if (i === 0 || j === 0 || i === n - 1 || j === n - 1) e.edge = true;
+          for (let dj = -1; dj <= 1; dj++)
+            for (let di = -1; di <= 1; di++) {
+              const a = i + di, b = j + dj;
+              if (a < 0 || b < 0 || a >= n || b >= n) continue;
+              const q = b * n + a;
+              if (!inm[q] && wOf(q) >= 1e-4) { inm[q] = 1; stk.push(q); }
+            }
+        }
+        const wm = new Float64Array(mode.length);
+        for (let q = 0; q < mode.length; q++) { inm[mode[q]] = 0; wm[q] = wOf(mode[q]); }
+        let total = 0;
+        const thr = Mmax - 45 / s;
+        for (let j = 0; j <= RB; j++) if (UB[j] >= thr) for (let q = G.bs[j]; q < G.bs[j + 1]; q++) total += Math.exp(s * (Mof(G.bc[q]) - Mmax));
+        total += G.nearN * w0;
+        let mm = 0, me = 0, mn = 0;
+        for (let q = 0; q < mode.length; q++) { const c = mode[q]; mm += wm[q]; me += wm[q] * this.e[c]; mn += wm[q] * this.nn[c]; }
+        me /= mm; mn /= mm;
+        let cee = 0, cnn = 0, cen = 0;
+        for (let q = 0; q < mode.length; q++) { const c = mode[q], de = this.e[c] - me, dn = this.nn[c] - mn; cee += wm[q] * de * de; cnn += wm[q] * dn * dn; cen += wm[q] * de * dn; }
+        const cv = this.cell * this.cell / 12;
+        cee = cee / mm + cv; cnn = cnn / mm + cv; cen /= mm;
+        const tr = cee + cnn, det = cee * cnn - cen * cen, l1 = tr / 2 + Math.sqrt(Math.max(0, tr * tr / 4 - det)), l2 = Math.max(0, tr - l1);
+        e.a = Math.sqrt(l1); e.b = Math.sqrt(l2);
+        const [gla, glo] = rdfFromEnu(this.lat0, this.lon0, me, mn), [gla2, glo2] = rdfFromEnu(this.lat0, this.lon0, me, mn + 1000);
+        e.ang = wrap360(0.5 * Math.atan2(2 * cen, cnn - cee) * R2D + rdfBrg(gla, glo, gla2, glo2));
+        // (largest first: the same sums as estimate()'s)
+        const ws = wm.slice().sort();
+        let acc = 0, n50 = 0, n95 = 0;
+        for (let i = 0; i < ws.length; i++) {
+          acc += ws[ws.length - 1 - i];
+          if (!n50 && acc >= 0.5 * mm) n50 = i + 1;
+          if (!n95 && acc >= 0.95 * mm) { n95 = i + 1; break; }
+        }
+        if (!n95) n95 = ws.length;
+        if (!n50) n50 = n95;
+        e.r50 = Math.sqrt(n50 * this.cell * this.cell / Math.PI);
+        e.r95 = Math.sqrt(n95 * this.cell * this.cell / Math.PI);
+        e.mass = mm / total;
+        const sub = (di, dj) => {
+          const a = ci - di, b = cj - dj, c = ci + di, d = cj + dj;
+          if (a < 0 || b < 0 || c >= n || d >= n || a >= n || b >= n || c < 0 || d < 0) return 0;
+          const ya = Mof(b * n + a), yb = Mmax, yc = Mof(d * n + c), den = ya - 2 * yb + yc;
+          return den < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (ya - yc) / den)) : 0;
+        };
+        [e.lat, e.lon] = rdfFromEnu(this.lat0, this.lon0, this.e[cmax] + sub(1, 0) * this.cell, this.nn[cmax] + sub(0, 1) * this.cell);
+        e.Mmax = Mmax;
+        e.s = s;
+        e.valid = true;
+        return e;
+      }
     }
     // coarse grid + an adaptive fine grid (rdf::Solver): the coarse window
     // follows the vehicle (the last confident estimate kept within
@@ -37859,10 +38065,40 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // 1.5x the vehicle's move), the fine one the estimate; past RDF_REANCHOR_M
     // from its frame's origin a window gets a new frame there
     const RDF_REANCHOR_M = 100000, RDF_KEEP_EST = 0.7, RDF_FINE_N = 128, RDF_FOLLOW_STEP = 2;
+    // opt.fast: the fast path while every record is from one position (RdfGrid fpOn; the first from elsewhere ends
+    // it: the grids' L made, the records added one by one from there); opt.partial (with fast): a record's estimate
+    // only as far as its decisions need it (est.part: at the window's edge) - full() completes it
     class RdfSolver {
-      constructor(halfKm, n) { this.halfKm = halfKm; this.n = n || 256; this.recs = []; this.coarse = null; this.fine = null; this.est = {valid: false}; this.pull = null; }
+      constructor(halfKm, n, opt) {
+        this.halfKm = halfKm; this.n = n || 256; this.recs = []; this.coarse = null; this.fine = null; this.est = {valid: false}; this.pull = null;
+        this.fast = !!(opt && opt.fast); this.partial = !!(opt && opt.partial); this.fp = null;
+      }
+      grid(lat, lon, half, n) {
+        const g = new RdfGrid(lat, lon, half, n);
+        if (this.fp) g.fpOn(this.fp);
+        return g;
+      }
+      // the fast path: r's ratios into S - or, r from another position, its end
+      fpAdd(r) {
+        const ell = rdfEll(r);
+        if (this.fp && (Math.abs(r.lat - this.fp.lat) > 1e-9 || Math.abs(r.lon - this.fp.lon) > 1e-9)) {
+          for (const g of [this.coarse, this.fine]) if (g && g.fp) { g.fpL(); g.fp = null; g.estVer = -1; }
+          this.fp = null;
+        }
+        if (!this.recs.length && this.fast && !this.fpEnded) this.fp = {S: new Float64Array(RB + 1), lat: r.lat, lon: r.lon};
+        if (!this.fp) { this.fpEnded = this.recs.length > 0; return; }
+        const S = this.fp.S;
+        for (let q = 0; q <= RB; q++) S[q] += ell[q];
+      }
+      // the whole estimate (partial: the records' were made only as far as needed)
+      full() {
+        const p = this.partial;
+        this.partial = false;
+        this.refresh();
+        this.partial = p;
+      }
       rebuildCoarse(lat, lon) {
-        this.coarse = new RdfGrid(lat, lon, this.halfKm * 1000, this.n);
+        this.coarse = this.grid(lat, lon, this.halfKm * 1000, this.n);
         for (const r of this.recs) this.coarse.add(r);
       }
       // the coarse window toward the vehicle r (count = the records already in it; limit: a few cells a record)
@@ -37886,17 +38122,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         const ncx = g.cx + di * g.cell, ncy = g.cy + dj * g.cell;
         if (Math.hypot(ncx, ncy) > RDF_REANCHOR_M) {
           const [la, lo] = rdfFromEnu(g.lat0, g.lon0, ncx, ncy);
-          this.coarse = new RdfGrid(la, lo, this.halfKm * 1000, this.n);
+          this.coarse = this.grid(la, lo, this.halfKm * 1000, this.n);
           for (let q = 0; q < count; q++) this.coarse.add(this.recs[q]);
           return;
         }
         g.scroll(di, dj, this.recs, count);
       }
       refresh() {
-        let est = this.coarse ? this.coarse.estimate() : {valid: false};
+        let est = this.coarse ? this.coarse.estimate(!this.partial) : {valid: false};
         this.estGrid = this.coarse;
         if (this.fine) {
-          const f = this.fine.estimate();
+          const f = this.fine.estimate(!this.partial);
           if (f.valid && !f.edge) { est = Object.assign({}, f, {mass: Math.min(f.mass, est.mass)}); this.estGrid = this.fine; }
         }
         this.est = est;
@@ -37904,7 +38140,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (est.valid && est.mass > 0.5 && !est.edge) this.pull = [est.lat, est.lon];
       }
       updateFine(force) {
-        const c = this.coarse ? this.coarse.estimate() : {valid: false}, ch = this.halfKm * 1000;
+        const c = this.coarse ? this.coarse.estimate(!this.partial) : {valid: false}, ch = this.halfKm * 1000;
         if (!(c.valid && c.records >= 5 && c.mass > 0.5 && !c.edge && c.r95 < ch / 3)) { this.fine = null; return; }
         const want = Math.max(250, Math.min(ch / 3, 4 * c.r95));
         let rebuild = force || !this.fine;
@@ -37922,15 +38158,20 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
             return;
           }
         }
-        this.fine = new RdfGrid(c.lat, c.lon, want, RDF_FINE_N);
+        this.fine = this.grid(c.lat, c.lon, want, RDF_FINE_N);
         for (const r of this.recs) this.fine.add(r);
       }
       add(r) {
+        if (this.fast) this.fpAdd(r);
         this.recs.push(r);
         if (this.recs.length > 4000) {
           // thin the older half and start over - the window where it is
           const half = this.recs.length >> 1;
           this.recs = this.recs.filter((x, i) => i >= half || i % 2 === 0);
+          if (this.fp) {
+            const S = this.fp.S.fill(0);
+            for (const x of this.recs) for (let q = 0; q <= RB; q++) S[q] += x.ell[q];
+          }
           const [la, lo] = this.coarse ? this.coarse.centre() : [r.lat, r.lon];
           this.rebuildCoarse(la, lo);
           this.updateFine(true);
@@ -38991,11 +39232,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const idx = [];
       for (let i = 0; i < o.t.length; i++) if (o.sig[i] === m.sig) idx.push(i);
       if (!idx.length) { postMessage({op: 'heat', job: my, pct: 100, done: true, snaps: [], ests: [], why: {}, recs: 0, places: []}); return; }
-      const solver = new RdfSolver(m.rangeKm, 256), gate = new RdfGate();
+      // (the fast path: a fixed station's records; a range's - m.last - estimates only as far as the decisions need
+      // them, whole at each snapshot: the records' estimates between are {part} - the page shows a snapshot's)
+      const solver = new RdfSolver(m.rangeKm, 256, {fast: true, partial: !!m.last}), gate = new RdfGate();
       L.solver = solver;   // (offline tests compare it with the C++ engine)
       const T0 = o.t[idx[0]], T1 = o.t[idx[idx.length - 1]];
-      // snapshots of the heat map along the timeline: ~400 at most (64 + 16 KB each)
-      const snapDt = Math.max(1000, (T1 - T0) / 400);
+      // snapshots of the heat map along the timeline: ~400 at most (64 + 16 KB each); a range's heat map (m.last: shown
+      // at its end only - its own playhead never moves) its first record's, then one every 300 ms of work, the last the
+      // whole range's (on the map at once, then filling in)
+      const snapDt = m.last ? Infinity : Math.max(1000, (T1 - T0) / 400);
+      let snapWall = 0;
       const why = {used: 0, nopos: 0, nohdg: 0, dup: 0, slow: 0, turning: 0, nolobe: 0, unsel: 0, placed: 0, nosig: 0, still: 0, offmap: 0, points: 0};
       const lin = new Float32Array(360);
       let k = 0, lastSnap = -Infinity, unsnapped = false, recs = 0, lastTc = 0;
@@ -39071,6 +39317,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
                 place: {t: o.t[P.rows[P.rows.length - 1]], lat: plat, lon: plon, desc, rows: P.rows.length, used, t0: o.t[P.rows[0]], fan: Array.from(fan),
                         brg: desc.kind === 'one' ? desc.dirs[0].brg : NaN, sd: desc.kind === 'one' ? desc.dirs[0].sd : NaN, spread: desc.kind !== 'one'}};
       };
+      // a record's row of estimates (lastRow: the last one's, made whole for a snapshot - full)
+      let lastRow = null;
+      const estRow = b => (lastRow = Object.assign(b, solver.est.part ? {part: 1} : lrEstJson(solver.est)));
+      const full = ests => {
+        if (!solver.est.part) return;
+        solver.full();
+        const x = Object.assign({}, lastRow, lrEstJson(solver.est));
+        delete x.part;
+        if (ests.length && ests[ests.length - 1] === lastRow) ests[ests.length - 1] = x; else ests.push(x);
+        lastRow = x;
+      };
       const snap = tc => {
         const e = solver.est, g = solver.estGrid, off = g ? g.offset(e) : {off: 0, sd: 0};
         return {t: tc, recs, est: lrEstJson(e, off), coarse: lrGridJson(solver.coarse), fine: lrGridJson(solver.fine)};
@@ -39094,7 +39351,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
             solver.add(r);
             recs++;
             lastTc = o.t[i];
-            ests.push(Object.assign({t: lastTc, recs, rlat: r.lat, rlon: r.lon, rb: rdfLobePeak(r.p)}, lrEstJson(solver.est)));
+            ests.push(estRow({t: lastTc, recs, rlat: r.lat, rlon: r.lon, rb: rdfLobePeak(r.p)}));
             if (lastTc - lastSnap >= snapDt) { snaps.push(snap(lastTc)); lastSnap = lastTc; unsnapped = false; }
             else unsnapped = true;
             continue;
@@ -39112,7 +39369,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
             lastTc = o.t[i];
             x.place.recs = recs;
             plc.push(x.place);
-            ests.push(Object.assign({t: lastTc, recs, rlat: x.r.lat, rlon: x.r.lon, rb: rdfLobePeak(x.r.p), place: true}, lrEstJson(solver.est)));
+            ests.push(estRow({t: lastTc, recs, rlat: x.r.lat, rlon: x.r.lon, rb: rdfLobePeak(x.r.p), place: true}));
             if (lastTc - lastSnap >= snapDt) { snaps.push(snap(lastTc)); lastSnap = lastTc; unsnapped = false; }
             else unsnapped = true;
             continue;
@@ -39137,12 +39394,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           recs++;
           // a record is known when the frame that closed its window came
           lastTc = o.t[i];
-          ests.push(Object.assign({t: lastTc, recs, rlat: r.lat, rlon: r.lon, rb: rdfLobePeak(r.p)}, lrEstJson(solver.est)));
+          ests.push(estRow({t: lastTc, recs, rlat: r.lat, rlon: r.lon, rb: rdfLobePeak(r.p)}));
           if (lastTc - lastSnap >= snapDt) { snaps.push(snap(lastTc)); lastSnap = lastTc; unsnapped = false; }
           else unsnapped = true;
         }
         const done = k >= idx.length;
-        if (done && unsnapped) snaps.push(snap(lastTc));
+        if (unsnapped && (done || (m.last && performance.now() - snapWall >= 300))) { full(ests); snaps.push(snap(lastTc)); unsnapped = false; snapWall = performance.now(); }
         const tr = [];
         for (const s of snaps) for (const g of [s.coarse, s.fine]) if (g) tr.push(g.data.buffer);
         postMessage({op: 'heat', job: my, pct: Math.round(100 * k / idx.length), done, snaps, ests, why, recs, places: plc}, tr);
@@ -39625,7 +39882,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     lr.tlKey = '';
     const flat = [];
     for (const x of S) flat.push(x.t0, x.t1);
-    lrWorkerGet().postMessage({op: 'heat', job: lr.heat.job, sig: lr.sel, rangeKm: lrUi.range, sel: flat});
+    lrWorkerGet().postMessage({op: 'heat', job: lr.heat.job, sig: lr.sel, rangeKm: lrUi.range, sel: flat, last: lrRng()});
   }
   function lrOnHeat(m) {
     const H = lr.heat;
@@ -39850,6 +40107,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const s = lr.heat ? lr.heat.ests : [];
     let lo = 0, hi = s.length - 1, r = -1;
     while (lo <= hi) { const m = (lo + hi) >> 1; if (s[m].t <= t) { r = m; lo = m + 1; } else hi = m - 1; }
+    while (r >= 0 && s[r].part) r--;   // (a range's records between its snapshots: the snapshot's estimate)
     return r < 0 ? null : s[r];
   }
 
@@ -39952,7 +40210,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function lrFit() {
     if (!lr || !lr.bb || !mapW) return;
     lr.followAt = null;
-    const [x0, y0, x1, y1] = lr.bb;
+    let [x0, y0, x1, y1] = lr.bb;
+    // (a range's heat map from a station that stood still - a fixed station: its grid, +-the range, not the one point:
+    // the bearings and the heat reach out to the grid's edge)
+    if (lrRng()) {
+      const [la, lo] = mapUnproj((x0 + x1) / 2, (y0 + y1) / 2), R = lrUi.range * 1000;
+      const dla = R / 111320, dlo = R / (111320 * Math.max(0.05, Math.cos(la * Math.PI / 180)));
+      const [ax, ay] = mapProj(la + dla, lo - dlo), [bx, by] = mapProj(la - dla, lo + dlo);
+      if (x1 - x0 < (bx - ax) / 4 && y1 - y0 < (by - ay) / 4) { x0 = ax; y0 = ay; x1 = bx; y1 = by; }
+    }
     const span = Math.max((x1 - x0) / Math.max(1, mapW - 80), (y1 - y0) / Math.max(1, mapH - 90), 1e-9);
     mapState.z = Math.max(MAP_MIN_Z, Math.min(17, Math.log2(1 / (span * 256))));
     mapState.mx = (x0 + x1) / 2;
@@ -50238,9 +50504,10 @@ function bhAtParse(q, m) {
   let o;
   if (q.idh) {
     // an ID's point: its bearing in the frame asked (null: heard, no bearing - the frame's heading not known then, or
-    // its points cancel), its confidence, the station's position that second (null: the recording has none) - no lobe
-    // of its own: on the map its bearing line from there (the frequency's moment's code); cut: the
-    // receiver's read limit reached (not found: maybe beyond what was read)
+    // its points cancel), its confidence, the station's position that second (null: the recording has none) and, from a
+    // receiver that keeps it (the lobe per ID, 2026-12-20), its own lobe of that second - drawn as a frequency's moment's
+    // (no lobe: an older receiver or recording - its bearing line alone); cut: the receiver's read limit reached (not
+    // found: maybe beyond what was read)
     const num = x => typeof x === 'number' && Number.isFinite(x) ? x : null;
     o = m.found ? {vfo: q.vfo, idh: q.idh, tid: typeof m.tid === 'string' ? m.tid : '', t_ms: (+m.t + 0.5) * 1000, src: 'hist',
                    peak: num(m.brg) !== null ? ((m.brg % 360) + 360) % 360 : NaN, conf: num(m.conf) !== null ? m.conf : NaN, north: !!m.north,
@@ -50250,10 +50517,16 @@ function bhAtParse(q, m) {
                 : {vfo: q.vfo, idh: q.idh, t_ms: 500 * (q.t0 + q.t1 + 1), src: 'hist', gap: true, cut: !!m.cut, nok: m.ok === false, part: q.part ? [q.t0, q.t1, q.row] : null};
     // (nok: TL_WIRE point 15 - an I / X moment whose points' archive could not be read: no bearing on the map, "not known")
     if (o.lat === null || o.lon === null) { o.lat = null; o.lon = null; }
+    // (its lobe: 360 bins as recorded, as a frequency's moment's - not 360 of them: none)
+    let lu = null;
+    if (m.found && typeof m.lobe === 'string') {
+      try { const b = atob(m.lobe); if (b.length === 360) { lu = new Uint8Array(360); for (let i = 0; i < 360; i++) lu[i] = b.charCodeAt(i); } } catch (e) { lu = null; }
+    }
+    if (lu) o.lobe = lu;
     // (its frame's north and heading - the frame's own, as a lobe would be turned: bhTurnLobe - for the polar plot)
     if (m.found && q.frame && q.frame !== 'rec') {
-      const T = bhTurnLobe(new Uint8Array(360), !!m.north, +m.hdg, q.frame, m.hdgs || null);
-      if (T) { o.north = T.north; o.hdg = T.hdg; } else o.frameMiss = q.frame;
+      const T = bhTurnLobe(lu || new Uint8Array(360), !!m.north, +m.hdg, q.frame, m.hdgs || null);
+      if (T) { o.north = T.north; o.hdg = T.hdg; if (lu) o.lobe = T.lobe; } else o.frameMiss = q.frame;
       if (!Number.isFinite(o.peak)) o.frameMiss = q.frame;
       o.frame = q.frame;
     }
@@ -50698,8 +50971,8 @@ function bhMapPast(c) {
   if (M.st !== 'ok') { bhMapSt.drawn = {st: M.st}; return; }
   const o = M.o, [sx, sy] = mapLatLonToScreen(M.lat, M.lon), R = 0.3 * Math.min(mapW, mapH), a = o.peak * Math.PI / 180, L = 2 * Math.max(mapW, mapH);
   c.save();
-  // the lobe (an ID's moment has none: its bearing line alone)
-  if (!o.idh && o.lobe) {
+  // the lobe (an ID's moment its own when the receiver kept one - else its bearing line alone)
+  if (o.lobe) {
     if (!o.b64) { let s = ''; for (let i = 0; i < o.lobe.length; i++) s += String.fromCharCode(o.lobe[i]); o.b64 = btoa(s); }
     rdfLobePath(c, o.b64, sx, sy, R);
     c.globalAlpha = 0.16; c.fillStyle = BH_MOMENT_COL; c.fill();
@@ -50744,7 +51017,7 @@ function bhMapBadge() {
   // playhead's bearing is amber)
   if (lrReady && lrOpen && lrRng()) {
     R.push({k: 'h', t: escapeHtml(lr.src.label ? 'Heat map · ' + lr.src.label : lr.name),
-            h: t2 => `<div class="mp-r hm" title="Heat map of the selected range, in blue; the playhead's bearing is the amber dashed line">` +
+            h: t2 => `<div class="mp-r hm" title="${lr.src.idh ? 'The picked ID\'s heat map, in blue; the amber dashed line is the playhead' : 'Heat map of the selected range, in blue; the playhead\'s bearing is the amber dashed line'}">` +
                `${icon('map')}<span class="mp-t">${t2}</span>` +
                `<button type="button" class="x" onclick="lrClose()" title="Remove the heat map (the ranges stay)">Remove</button></div>`});
   }
@@ -50885,11 +51158,13 @@ function bhRangeEnds() {
   return [Math.min(...S.map(q => q.t0)) / 1000, Math.max(...S.map(q => q.t1)) / 1000];
 }
 // what a heat map / an export of a range is of: the selected lane's (every frequency it recorded - export track=L<v>),
-// the filter's frequency (its track), an earlier frequency, the pick's frequency (the export keeps no single ID: every ID
-// on it - said)
-function bhRangeSubj() {
+// the filter's frequency (its track), an earlier frequency; a picked ID: its own (the export's &id=), on a receiver
+// before that its frequency (every ID on it - said)
+// (heat: the heat map's subject - an export file stays the frequency's: BRG_HIST_EXPORT has no ID filter)
+function bhRangeSubj(heat) {
   const v = bhVfo(), g = bhGSubj();
   if (v === null || v === undefined) return null;
+  if (heat) { const I = bhIdHeatSubj(); if (I) return I; }
   const vs = bhSubjStatus(v);
   if (bhIsLn(g)) { const L = bhLnSel(); return {vfo: v, track: g, mhz: vs ? +vs.mhz : NaN, label: (L ? L.name.split(' ')[0] : 'D' + v) + ' (whole lane)', short: L ? L.name.split(' ')[0] : 'D' + v}; }
   if (typeof g === 'string' && (g[0] === 'I' || g[0] === 'X')) {
@@ -50904,8 +51179,8 @@ function bhRangeSubj() {
 }
 // Heat map on the map: the selected ranges' (view: the view's - the "..." menu's "Heat map of the view") station track,
 // bearings and heat map, fetched from the recording (bhReplay) - the window's clock and graph stay
-function bhRangeHeat(view) {
-  const subj = bhRangeSubj();
+function bhRangeHeat(view, auto) {
+  const subj = bhRangeSubj(true);
   if (!subj || !bhStatus || bhStatus.interval_ms === undefined) { bhReplay(null); return; }   // (it says why there is nothing)
   const E = view ? null : bhRangeEnds();
   if (!view && !E) return;
@@ -50913,8 +51188,48 @@ function bhRangeHeat(view) {
   const S = view ? [] : bhSelShown().map(q => ({t0: q.t0, t1: q.t1}));
   const sp = S.map(q => [q.t0 / 1000, q.t1 / 1000]);
   const what = view ? 'the view' : S.length === 1 ? 'a range' : S.length + ' ranges';
-  bhReplay({t0, t1, spans: !view && bhP3() && sp.length <= 64 ? sp : null, subj, sel: S,
-                   label: `${subj.short} · ${bhTime(t0, true, true)} – ${bhTime(t1, true)}${view ? '' : ' · ' + what}`, what});
+  bhReplay({t0, t1, spans: !view && bhP3() && sp.length <= 64 ? sp : null, subj, sel: S, auto: !!auto,
+                   label: `${subj.short} · ${bhTime(t0, true, true)} – ${bhTime(t1, true, !bhSameDay(t0, t1))}${view ? '' : ' · ' + what}`, what});
+}
+// --- an ID's heat map (2026-12-20; bearing-history.md "An ID's heat map") -------------------------------------------
+// A click on an ID (its chip, its sub-lane, its row in the IDs list: bhIdPick) shows THAT ID's heat map on the map at
+// once: the receiver's export of its seconds alone (&id=<its handle>: each second its own lobe, or its point with the
+// heat map's bearing sigma where the recording has no lobe) over the view's span or the selected ranges, in the range
+// heat map's look, its line naming the ID. Another ID replaces it; letting the pick go (bhIdUnpick) brings back what
+// was on the map before the first one (nothing, or a range's heat map - fetched again). A receiver without the ID filter
+// (no brg_hist.ids.heat) shows no heat map for a click - never the frequency's as the ID's (said once)
+let bhIdHt = {h: '', prev: null, said: false};
+function bhIdHeatCap() { return bhIdCap() && !!bhStatus.ids && +bhStatus.ids.heat >= 1; }
+// the picked ID as a heat map's subject (its handle: X on every frequency, I on its frequency), or null
+function bhIdHeatSubj() {
+  if (!bhIdHeatCap()) return null;
+  const h = bhPickSubj();
+  if (typeof h !== 'string' || (h[0] !== 'X' && h[0] !== 'I')) return null;
+  const v = bhVfo(), nm = bhIdPickName() || bhIdTidOf(h);
+  return {vfo: v === null || v === undefined ? -1 : v, track: -1, idh: h, mhz: NaN, label: nm, short: nm};
+}
+// the heat map a pick replaces, to come back to: a range's heat map shown or being fetched (not an ID's), else null
+function bhIdHeatPrev() {
+  if (lr && lrRng() && lr.src && lr.src.rng && !lr.src.idh) return lr.src.rng;
+  return bhRpFetch && bhRpFetch.rng && !(bhRpFetch.rng.subj && bhRpFetch.rng.subj.idh) ? bhRpFetch.rng : null;
+}
+// a pick made (bhIdPick): its heat map at once - over the selected ranges, else the view
+function bhIdHeatOnPick() {
+  if (!bhReady || bhRpView()) return;   // (a file in the timeline: the file's)
+  if (!bhIdHeatCap()) {
+    if (bhIdCapKnown() && !bhIdHt.said) { bhIdHt.said = true; bhToast('An ID\'s heat map needs a newer receiver'); }
+    return;
+  }
+  if (!bhIdHeatSubj()) return;
+  bhRangeHeat(!bhRangeEnds(), true);
+}
+// the pick let go (bhIdUnpick): the ID's heat map gone, what was there before back
+function bhIdHeatOnUnpick() {
+  if (!bhIdHt.h) return;
+  const prev = bhIdHt.prev, mine = (lr && lrRng() && lr.src && !!lr.src.idh) || !!(bhRpFetch && bhRpFetch.rng && bhRpFetch.rng.subj && bhRpFetch.rng.subj.idh);
+  bhIdHt.h = ''; bhIdHt.prev = null;
+  if (!mine) return;   // (removed or replaced meanwhile: nothing of the ID's to take away)
+  if (prev) bhReplay(prev); else lrClose();
 }
 // Export...: the dialog with the ranges' outer span and the subject filled in
 function bhRangeExport() {
@@ -50999,7 +51314,13 @@ async function bhReplay(rng) {
   }
   let [t0, t1] = rng ? [rng.t0, rng.t1] : bhViewSpan();   // (the view: its part in the recording shown - bhScope)
   const src = {kind: 'hist', vfo: v, track: vs.track, mhz: +vs.mhz};
-  if (rng && rng.subj) { src.sel = rng.sel || []; src.label = rng.label; src.what = rng.what; src.subj = rng.subj; }   // (a range's heat map: its ranges, its words)
+  if (rng && rng.subj) { src.sel = rng.sel || []; src.label = rng.label; src.what = rng.what; src.subj = rng.subj; src.rng = rng; }   // (a range's heat map: its ranges, its words)
+  // (an ID's heat map: its handle - the export's &id=; the first one remembers what it replaces - bhIdHeatOnUnpick)
+  const idh = rng && rng.subj && rng.subj.idh ? rng.subj.idh : '';
+  if (idh) { if (!bhIdHt.h) bhIdHt.prev = bhIdHeatPrev(); bhIdHt.h = idh; src.idh = idh; }
+  else if (rng) { bhIdHt.h = ''; bhIdHt.prev = null; }
+  // (a click's: the map beside the DoA display when the pane shows the DoA display alone)
+  if (rng && rng.auto && rpOpen() && mapState.tab === 'doa' && opMode === 'coherent') rpShow('both');
   t0 = Math.floor(t0); t1 = Math.max(t0 + 1, Math.ceil(t1));
   src.t0 = t0; src.t1 = t1;
   const name = src.label ? 'Heat map · ' + src.label : bhIsTk(v) ? `History ${src.mhz.toFixed(4)} MHz` : `History D${v} ${src.mhz.toFixed(4)} MHz`;
@@ -51007,7 +51328,7 @@ async function bhReplay(rng) {
   // (lrLoadSeq moves on, bhRpCancel aborts it - and the receiver's export with it)
   bhRpCancel();
   const seq = lrBusy(`Fetching ${name}, ${bhTime(t0, true, true)} – ${bhTime(t1, true)}…`);
-  const me = {ctl: new AbortController(), seq};
+  const me = {ctl: new AbortController(), seq, rng: rng || null};
   bhRpFetch = me;
   bhRpBusy = true;
   const stale = () => seq !== lrLoadSeq || bhRpFetch !== me;
@@ -51020,9 +51341,11 @@ async function bhReplay(rng) {
       spq = '&spans=' + out.map(([a, b]) => a + '-' + b).join(',');
       src.spans = out;
     }
-    const resp = await fetch(`bearing_history/export?t0=${t0}&t1=${t1}&track=${vs.track}&fmt=sqlite&max=${BH_RP_MAX_ROWS}${spq}`,
-                             {cache: 'no-store', headers: bhExportHeaders(), signal: me.ctl.signal});
+    const resp = await fetch(`bearing_history/export?t0=${t0}&t1=${t1}&track=${vs.track}&fmt=sqlite&max=${BH_RP_MAX_ROWS}${spq}` +
+                             (idh ? '&id=' + encodeURIComponent(idh) : ''), {cache: 'no-store', headers: bhExportHeaders(), signal: me.ctl.signal});
     if (stale()) return;
+    // (an ID's: only an answer naming it - a receiver before the ID filter sends the frequency's rows: never shown as the ID's)
+    if (idh && resp.ok && resp.headers.get('X-Kraken-Id') !== idh) { me.ctl.abort(); lrFail(`${name}: needs a newer receiver`); return; }
     if (!resp.ok) {
       const why = bhExportWhy(resp.status, await resp.text().catch(() => ''));
       if (!stale()) lrFail(`${name}, ${bhTime(t0, true, true)} – ${bhTime(t1, true)}: ${why}`);
@@ -52121,13 +52444,14 @@ function bhMarksDraw(c, pos, R, marks, font) {
   c.restore();
 }
 // the marks of the moment o for the lobe plot (bhRenderSide): an ID's own moment - its bearing line, its
-// name and confidence (no lobe of its own); a moment of the frequency - the IDs heard then
+// name and confidence, over its own lobe when the receiver kept one (thinner then, as a frequency's moment's marks:
+// a narrow lobe shows beside it - else the line alone: noLobe); a moment of the frequency - the IDs heard then
 function bhMomentMarks(o) {
   if (!o) return null;
   if (o.idh) {
     if (!Number.isFinite(o.peak)) return null;
     const t = bhIdTk(bhIdOfMoment(o));
-    return {noLobe: true, list: [{b: o.peak, col: rdfTidColor(o.tid), w: 2.4, conf: o.conf,
+    return {noLobe: !o.lobe, list: [{b: o.peak, col: rdfTidColor(o.tid), w: o.lobe ? 1.6 : 2.4, conf: o.conf,
                                   label: rdfShortName(t) + (Number.isFinite(+o.conf) ? ' · ' + Math.round(100 * o.conf) + ' %' : '')}]};
   }
   const M = bhIdMarks(o);
@@ -52160,6 +52484,7 @@ function bhIdPick(e) {
   bhSave();
   bhReconcile();
   bhIdRender();
+  bhIdHeatOnPick();   // (its heat map on the map at once)
 }
 // the pick let go (its chip's x, pressed again, an answer saying it is gone): the lane's graph again
 function bhIdUnpick() {
@@ -52170,6 +52495,7 @@ function bhIdUnpick() {
   bhSave();
   bhReconcile(); bhTkKick();
   bhIdRender();
+  bhIdHeatOnUnpick();   // (its heat map gone: what was there before)
 }
 // an entry made of a handle (a chip of an ID not in the list shown): its text from the hex, its plugin from an X handle
 function bhIdOfH(h) {

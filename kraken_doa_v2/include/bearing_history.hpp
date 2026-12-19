@@ -312,7 +312,12 @@ struct Span {
                                            // recording order) ("" = the store and this store's archives)
     std::vector<std::pair<int64_t, int64_t>> spans;   // only rows inside these [a, b) ms (empty: all of [t0, t1))
     bool whole = false;                    // (a recording saved, bearing_recs.hpp) a stream without STREAM_MAX_ROWS
+    // (an ID's heat map, 2026-12-20) a stream of one ID's seconds only: its handle I<track>.<hex> / X<plugin>.<hex>
+    // (the route's &id=; track then not read) - each second a data point of its lobe (or its point) at its heading
+    std::string idh;
 };
+// (an ID's heat map) a handle the route's &id= takes: I<track>.<hex> or X<plugin>.<hex>, as the moment questions
+bool id_handle_ok(const std::string& h);
 // parse "<a>-<b>,<a>-<b>" (epoch s, decimals allowed; <= 64) into sp->spans; false + *err
 bool parse_spans(const std::string& s, Span* sp, std::string* err);
 // parse "<t0>:<t1>:<track|-1|L<vfo>>:<csv|sqlite>" (epoch s, decimals allowed); false + *err

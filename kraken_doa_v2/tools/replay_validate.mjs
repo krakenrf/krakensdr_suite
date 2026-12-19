@@ -13,6 +13,9 @@
 //  3. a 120 km drive: the heat map's window follows the vehicle by whole
 //     cells (never a jump), re-anchors its frame without moving, and the
 //     estimate lands on the transmitter
+//  3b. the heat job's fast path (a fixed station's records: RdfSolver
+//     {fast}, {partial}) vs the engine record by record - the same windows,
+//     estimates and pictures to float32 rounding
 //  4. --cpp: the engine port vs the C++ engine (src/rdf_engine.cpp) on the
 //     records the replay made and the long drive's - every estimate, the
 //     coarse window's place, the final heat map rasters, the measured
@@ -165,6 +168,62 @@ const longRecs = [];
   check(jump <= Math.SQRT2 * cell * 1.01 && frames.size >= 2 && reanchorJump <= Math.SQRT2 * cell * 1.01 && d < 100,
         `120 km drive: the coarse window moved at most ${jump.toFixed(0)} m per bearing (a cell: ${cell.toFixed(0)} m), ${frames.size - 1} new frame(s) ` +
         `on the way (the window moved ${reanchorJump.toFixed(0)} m then), estimate ${d.toFixed(0)} m from the transmitter, ${((Date.now() - t0) / longRecs.length).toFixed(1)} ms per bearing`);
+}
+
+// ---- 3b. the fast path (RdfSolver {fast}: every record from one position - a fixed station) vs the engine record
+// by record: a transmitter standing 6 km out heard for 300 records (the estimate at the grid's edge along its bearing),
+// then an aircraft circling 4 km out for 600 (the estimate on the station - the one place all its bearings meet; a
+// fine grid there), then 60 records from a vehicle driving off (the fast path ends: the grids' L made, the records
+// added one by one from there). The same windows, estimates and pictures (float32 rounding apart); {partial}: a
+// record's estimate only at the edge and left partial, whole again with full()
+{
+  // (its own random numbers: the sections after it keep theirs)
+  let sd = 7;
+  const rn = () => { sd = (sd * 1103515245 + 12345) % 2147483648; return sd / 2147483648; };
+  const gs = () => Math.sqrt(-2 * Math.log(rn() + 1e-12)) * Math.cos(2 * Math.PI * rn());
+  const ST = [-36.90, 174.80], C0 = T.rdfFromEnu(ST[0], ST[1], 2500, 3000), TX6 = T.rdfFromEnu(ST[0], ST[1], -3000, 5200), recs = [];
+  for (let i = 0; i < 960; i++) {
+    let [lat, lon] = ST;
+    if (i >= 900) [lat, lon] = T.rdfFromEnu(ST[0], ST[1], 25 * (i - 899), 10 * (i - 899));
+    const a = i * 0.05, [tl, to] = i < 300 ? TX6 : T.rdfFromEnu(C0[0], C0[1], 4000 * Math.sin(a), 4000 * Math.cos(a));
+    const b = (T.rdfBrg(lat, lon, tl, to) + 3 * gs() + 360) % 360;
+    recs.push({t: i * 10000, lat, lon, conf: 1, frames: 5, p: T.rdfBearingLobe(b, 4)});
+  }
+  const A = new T.RdfSolver(10, 256), B = new T.RdfSolver(10, 256, {fast: true}), P = new T.RdfSolver(10, 256, {fast: true, partial: true});
+  const ms = [0, 0, 0];
+  let worst = 0, worstR = 0, worstM = 0, flags = 0, parts = 0, partBad = 0, conf = 0, fines = 0, ridge = 0;
+  for (const r0 of recs) {
+    const r = [A, B, P].map(() => Object.assign({}, r0));
+    [A, B, P].forEach((S, k) => { const t0 = performance.now(); S.add(r[k]); ms[k] += performance.now() - t0; });
+    const ea = A.est, eb = B.est, ep = P.est;
+    if (!!ea.valid !== !!eb.valid || !!ea.edge !== !!eb.edge || !!A.fine !== !!B.fine || !!A.fine !== !!P.fine) { flags++; continue; }
+    if (A.fine) fines++;
+    if (ep.part) { parts++; if (!ea.edge) partBad++; }
+    else if (!!ep.edge !== !!ea.edge) flags++;
+    if (!ea.valid) continue;
+    // (at the grid's edge: the top of a flat ridge along the bearing - float rounding picks another cell of it, as
+    // C++ vs JS below)
+    const d = T.rdfDistM(ea.lat, ea.lon, eb.lat, eb.lon);
+    if (ea.edge || ea.mass <= 0.5) { if (d > 1) ridge++; continue; }
+    conf++;
+    worst = Math.max(worst, d);
+    worstR = Math.max(worstR, Math.abs(ea.r95 - eb.r95) / ea.r95);
+    worstM = Math.max(worstM, Math.abs(ea.mass - eb.mass));
+  }
+  P.full();
+  const ep = P.est, ea = A.est, dp = T.rdfDistM(ea.lat, ea.lon, ep.lat, ep.lon);
+  let worse = 0, cells = 0;
+  for (const [ga, gb] of [[A.coarse, B.coarse], [A.fine, B.fine], [A.coarse, P.coarse], [A.fine, P.fine]]) {
+    if (!ga || !gb) { worse += ga || gb ? 1 : 0; continue; }
+    const x = ga.raster(12), y = gb.raster(12);
+    cells += x.length;
+    for (let i = 0; i < x.length; i++) if (Math.abs(x[i] - y[i]) > 1) worse++;
+  }
+  check(!flags && !partBad && worst < 0.01 && worstR < 1e-3 && worstM < 1e-4 && dp < 0.01 && Math.abs(ep.r95 - ea.r95) < 1e-3 * ea.r95 && !worse && conf > 100 && fines > 100 && parts > 100,
+        `fast path vs the engine, a fixed station: ${recs.length} records (the last 60 driving off), confident estimates within ${worst.toFixed(4)} m (${conf}; ${ridge} at the edge elsewhere on its ridge), ` +
+        `r95 within ${(worstR * 100).toFixed(4)} %, mass within ${worstM.toExponential(1)}, edge / fine-grid flags ${flags ? 'DIFFER ' + flags + ' times' : 'the same'} (${fines} with a fine grid); ` +
+        `partial: ${parts} records' estimates left at the edge (${partBad} not at the edge in the engine), whole at the end within ${dp.toFixed(4)} m; ` +
+        `the final pictures: ${worse} of ${cells} cells differ by more than 1; ms per record ${ms.map(x => (x / recs.length).toFixed(2)).join(' / ')} (engine / fast / partial)`);
 }
 
 // ---- 4. the port vs the C++ engine: the CSV drive's records (part 1) and the long drive's

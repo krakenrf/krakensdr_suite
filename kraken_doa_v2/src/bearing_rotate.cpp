@@ -368,13 +368,38 @@ bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double ma
     u->lo = cs[0].lo;
     u->hi = cs[0].hi;
     u->est = cs[0].bytes * f;
+    // (fix round 1, F1: the IDs' rows a chunk holds - the lobes: a unit's take at most UNIT_ID_MAX of them)
+    std::vector<int64_t> idb(p0, 0);
+    {
+        sqlite3_stmt* q = nullptr;
+        int rq = SQLITE_ERROR;
+        if (sqlite3_prepare_v2(db, "SELECT k, SUM(IFNULL(LENGTH(hd), 0) + IFNULL(LENGTH(pts), 0) + IFNULL(LENGTH(lb), 0)) FROM idp WHERE k >= ?1 AND k <= ?2 GROUP BY k", -1, &q,
+                               nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(q, 1, cs[0].k);
+            sqlite3_bind_int64(q, 2, cs[p0 - 1].k);
+            size_t i = 0;
+            while ((rq = sqlite3_step(q)) == SQLITE_ROW) {
+                const int64_t k = sqlite3_column_int64(q, 0);
+                while (i < p0 && cs[i].k < k) i++;
+                if (i < p0 && cs[i].k == k) idb[i] = sqlite3_column_int64(q, 1);
+            }
+        } else {
+            bool e3 = false;   // (a store without the IDs' table: none)
+            if (scalar(db, "SELECT COUNT(*) FROM sqlite_master WHERE name='idp'", -1, &e3) == 0 && !e3) rq = SQLITE_DONE;
+        }
+        if (q) sqlite3_finalize(q);
+        if (rq != SQLITE_DONE) return fail("the store's ID rows");
+    }
+    int64_t ids = idb[0];
     size_t j = 1;
     // (and a unit's chunks are consecutive numbers: a segment k0..k1 holds every chunk of its range - a gap (numbers
     // only the archives hold, k_extra) ends it; else a store put back again could not tell a copy from other rows)
-    while (j < p0 && cs[j].day == u->day && u->est < excess && u->est < max_bytes && !(cs[j - 1].k <= rbk && cs[j].k > rbk) && cs[j].k == cs[j - 1].k + 1) {
+    while (j < p0 && cs[j].day == u->day && u->est < excess && u->est < max_bytes && ids + idb[j] <= UNIT_ID_MAX && !(cs[j - 1].k <= rbk && cs[j].k > rbk) &&
+           cs[j].k == cs[j - 1].k + 1) {
         u->lo = std::min(u->lo, cs[j].lo);
         u->hi = std::max(u->hi, cs[j].hi);
         u->est += cs[j].bytes * f;
+        ids += idb[j];
         j++;
     }
     u->k1 = cs[j - 1].k;
@@ -398,42 +423,123 @@ bool put_block(arch::File& f, int64_t seg, int tbl, std::vector<Row>& rows, Enc 
 
 namespace {
 constexpr int ID_BLOCK = 60;   // pieces per archive block (an hour of one track)
+// (fix round 1, F1) and at most about this many bytes a block (its pieces' rows - the lobes are most of it), whatever
+// is heard (500 talkers: a minute's row ~1.2 MB - a block of 60 would be ~70 MB); a piece bigger alone is a block of
+// its own. The step holds a block about twice: the rows are sorted by their keys alone and read one by one (the lobes
+// straight into the piece - no sort of the blobs, no SQLite copy), the block's lobes are written into its row's pages
+// (add_id_block: no record copy) once the pieces are let go. With a unit's UNIT_ID_MAX the archive step adds
+// <= ~16 MB (measured: 100 / 500 / 1,600 talkers)
+constexpr size_t ID_BLOCK_BYTES = size_t{1} << 20;
 bool archive_ids(sqlite3* db, arch::File& f, int64_t seg, const Unit& u, std::set<int64_t>* trs, const std::function<void(int64_t)>& span, std::string* err) {
     sqlite3_stmt* q = nullptr;
-    if (sqlite3_prepare_v2(db, ("SELECT track, t, k, hd, pts FROM idp WHERE" + unit_where(u, false) + " ORDER BY track, t, k").c_str(), -1, &q, nullptr) != SQLITE_OK) {
+    // (the lobe per ID, 2026-12-20: a store an older program made has no lb column - none then)
+    bool lbc = false;
+    {
+        sqlite3_stmt* c = nullptr;
+        if (sqlite3_prepare_v2(db, "SELECT 1 FROM pragma_table_info('idp') WHERE name='lb'", -1, &c, nullptr) == SQLITE_OK && sqlite3_step(c) == SQLITE_ROW) lbc = true;
+        if (c) sqlite3_finalize(c);
+    }
+    // the unit's rows by their keys (sorted small), then each row's blobs by its rowid
+    struct Key {
+        int64_t rowid, track, t, k, bytes;
+        bool lb;
+    };
+    std::vector<Key> keys;
+    {
+        const std::string lbx = lbc ? "IFNULL(LENGTH(lb), 0), typeof(lb) = 'blob'" : "0, 0";   // (the row's bytes, has lobes)
+        if (sqlite3_prepare_v2(db, ("SELECT rowid, track, t, k, IFNULL(LENGTH(hd), 0) + IFNULL(LENGTH(pts), 0) + " + lbx + " FROM idp WHERE" + unit_where(u, false) +
+                                    " ORDER BY track, t, k")
+                                       .c_str(),
+                               -1, &q, nullptr) != SQLITE_OK) {
+            if (err) *err = sqlite3_errmsg(db);
+            return false;
+        }
+        int rk;
+        while ((rk = sqlite3_step(q)) == SQLITE_ROW)
+            keys.push_back({sqlite3_column_int64(q, 0), sqlite3_column_int64(q, 1), sqlite3_column_int64(q, 2), sqlite3_column_int64(q, 3),
+                            sqlite3_column_int64(q, 4), sqlite3_column_int(q, 5) != 0});
+        sqlite3_finalize(q);
+        q = nullptr;
+        if (rk != SQLITE_DONE) {
+            if (err) *err = std::string("read: ") + sqlite3_errmsg(db);
+            return false;
+        }
+    }
+    // (no read transaction spans the reads - as the other tables' - the worker never writes a row of a chunk that may
+    // be leaving; a row gone or another in its place since the keys were read is left out, as an empty one)
+    if (sqlite3_prepare_v2(db, "SELECT hd, pts, track, t, k FROM idp WHERE rowid = ?", -1, &q, nullptr) != SQLITE_OK) {
         if (err) *err = sqlite3_errmsg(db);
         return false;
     }
+    sqlite3_blob* lbh = nullptr;
     std::vector<bids::ArchPiece> v;
+    size_t vb = 0;   // (the block's bytes so far)
     int64_t cur = 0;
     bool ok = true;
     auto put = [&] {
         if (v.empty()) return true;
-        const bool r = f.add_id_block(seg, cur, v.front().t0, v.back().t0, static_cast<int64_t>(v.size()), bids::enc_block(v), err);
-        v.clear();
+        bool r;
+        {
+            const std::string d = bids::enc_block(v), l = bids::enc_block_lobes(v);
+            const int64_t t0 = v.front().t0, t1 = v.back().t0, n = static_cast<int64_t>(v.size());
+            v.clear();
+            v.shrink_to_fit();
+            r = f.add_id_block(seg, cur, t0, t1, n, d, err, l);
+        }
+        vb = 0;
         arch::crash_point("archive:block");
         return r;
     };
-    int rc = SQLITE_DONE;
-    while (ok && (rc = sqlite3_step(q)) == SQLITE_ROW) {
-        const int64_t tr = sqlite3_column_int64(q, 0);
-        if (tr != cur || v.size() >= static_cast<size_t>(ID_BLOCK)) {
+    for (const Key& x : keys) {
+        if (!ok) break;
+        const size_t rb = static_cast<size_t>(std::max<int64_t>(0, x.bytes));
+        if (x.track != cur || v.size() >= static_cast<size_t>(ID_BLOCK) || (!v.empty() && vb + rb > ID_BLOCK_BYTES)) {
             ok = put();
-            cur = tr;
+            cur = x.track;
+            if (!ok) break;
         }
-        trs->insert(tr);
-        span(sqlite3_column_int64(q, 1));
         bids::ArchPiece a;
-        a.t0 = sqlite3_column_int64(q, 1);
-        a.k = sqlite3_column_int64(q, 2);
-        a.head.assign(static_cast<const char*>(sqlite3_column_blob(q, 3)), static_cast<size_t>(sqlite3_column_bytes(q, 3)));
-        a.pts.assign(static_cast<const char*>(sqlite3_column_blob(q, 4)), static_cast<size_t>(sqlite3_column_bytes(q, 4)));
+        a.t0 = x.t;
+        a.k = x.k;
+        sqlite3_reset(q);
+        sqlite3_bind_int64(q, 1, x.rowid);
+        const int rr = sqlite3_step(q);
+        if (rr == SQLITE_DONE || (rr == SQLITE_ROW && (sqlite3_column_int64(q, 2) != x.track || sqlite3_column_int64(q, 3) != x.t || sqlite3_column_int64(q, 4) != x.k))) {
+            sqlite3_reset(q);
+            continue;
+        }
+        if (rr != SQLITE_ROW) {
+            if (err) *err = std::string("read: ") + sqlite3_errmsg(db);
+            ok = false;
+            break;
+        }
+        a.head.assign(static_cast<const char*>(sqlite3_column_blob(q, 0)), static_cast<size_t>(sqlite3_column_bytes(q, 0)));
+        a.pts.assign(static_cast<const char*>(sqlite3_column_blob(q, 1)), static_cast<size_t>(sqlite3_column_bytes(q, 1)));
+        sqlite3_reset(q);
+        if (x.lb) {
+            // (its lobes read into the piece's own string: one copy)
+            int rl = lbh ? sqlite3_blob_reopen(lbh, x.rowid) : sqlite3_blob_open(db, "main", "idp", "lb", x.rowid, 0, &lbh);
+            if (rl == SQLITE_OK) {
+                a.lb.resize(static_cast<size_t>(std::max(0, sqlite3_blob_bytes(lbh))));
+                if (!a.lb.empty()) rl = sqlite3_blob_read(lbh, a.lb.data(), static_cast<int>(a.lb.size()), 0);
+            }
+            if (rl != SQLITE_OK && (rl & 0xff) != SQLITE_ABORT && (rl & 0xff) != SQLITE_ERROR) {
+                if (err) *err = std::string("read: ") + sqlite3_errmsg(db);
+                ok = false;
+                break;
+            }
+            if (rl != SQLITE_OK) {   // (the row changed since: without its lobes - the handle opened again for the next)
+                a.lb.clear();
+                sqlite3_blob_close(lbh);
+                lbh = nullptr;
+            }
+        }
+        vb += rb;
+        trs->insert(x.track);
+        span(x.t);
         v.push_back(std::move(a));
     }
-    if (ok && rc != SQLITE_DONE) {
-        if (err) *err = std::string("read: ") + sqlite3_errmsg(db);
-        ok = false;
-    }
+    if (lbh) sqlite3_blob_close(lbh);
     sqlite3_finalize(q);
     return ok && put();
 }

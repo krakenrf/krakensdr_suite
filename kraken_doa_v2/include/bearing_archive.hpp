@@ -300,7 +300,12 @@ public:
     // copies and deletes files without looking at it). A block = pieces of one track (bids::enc_block); read only
     // with a committed segment of its file and its track in the file's tracks (an older program's drop of the
     // track or of an uncommitted segment leaves its idblk rows: never read). t0 / t1: the pieces' minutes
-    bool add_id_block(int64_t seg, int64_t track, int64_t t0, int64_t t1, int64_t n, const std::string& data, std::string* err);
+    bool add_id_block(int64_t seg, int64_t track, int64_t t0, int64_t t1, int64_t n, const std::string& data, std::string* err, const std::string& lb = "");
+    // (the lobe per ID, 2026-12-20) the block's lobes (bids::enc_block_lobes) in idblk's lb column - added to a file
+    // made before when lobes come; an older program reads data alone. id_block_lobe: the piece at index (the block's
+    // order) - its lobes' blob, "" when it has none (no column, NULL); false: not readable
+    bool has_id_lobes();
+    bool id_block_lobe(int64_t id, size_t index, std::string* out);
     bool id_blocks(int64_t track, int64_t lo, int64_t hi, std::vector<Block>* out);
     bool id_block_data(int64_t id, std::string* data);
     bool has_ids();   // the file has the table (a file of an older program, or one no ID went into: false)
@@ -333,6 +338,7 @@ public:
 
 private:
     std::set<int64_t> skip_;
+    int id_lb_ = -1;   // (has_id_lobes: -1 not asked yet)
     int rc_ = 0;
     std::string wname_;   // registered as this file's writer (released at close)
     sqlite3* db_ = nullptr;
