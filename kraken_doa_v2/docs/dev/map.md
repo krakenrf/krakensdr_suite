@@ -289,8 +289,11 @@ with every provider (Custom too); Street stays the default.
   step per pause however many 429 / 503 come in it; reset by a readable
   answer), or `VTO_NF` = 4 DIFFERENT style / tile requests in a row
   failing unreadably (an error answer without CORS: the check below
-  answered; not a time-out) - the same steps. A failed connection is never
-  a pause and stores nothing. Kept over a reload (`kraken_vto_hold`, per
+  answered; not a time-out; an address that failed so before counts once
+  in the page - `vto.nfS`, fix round 13) - a pause the page only GUESSES:
+  30 s (`VTO_GUESS`), never doubled, never stored (doubling and storing
+  belong to pauses the server asked for in words the page could read).
+  A failed connection is never a pause and stores nothing. Kept over a reload (`kraken_vto_hold`, per
   server), cut to 1 hour from the moment it is read (a clock set back, a
   far date). After any pause ONE request goes first (`vto.gate`); the
   rest when it is answered without 429 / 503. During a pause what is on
@@ -315,7 +318,13 @@ with every provider (Custom too); Street stays the default.
   A failed tile is asked again after 2 s, doubling to 60 s
   (`vtoRetryLater`, `refreshTiles`; one timer, only with a finite time; an
   entry asked and not requested by MapLibre within 30 s, or aborted, is
-  dropped). The style: 4xx (not 408) = can't be used; no answer / 5xx =
+  dropped; one the CURRENT view does not need when it is due - its level
+  and place, `vtoInView` - is forgotten, fix round 13). After a pause,
+  until a readable answer (`vto.gate`), a queued tile request the current
+  view does not need waits in the queue (MapLibre's and the probe's -
+  `j.tile`, `vto.vuT`): sent if the view comes back to it, gone when
+  MapLibre lets it go - a look outside is not asked again at the pause's
+  end (with 404s without CORS there: one guessed pause, not a chain). The style: 4xx (not 408) = can't be used; no answer / 5xx =
   the server does not answer (below).
 - **Fonts or sprite failing** (5xx, cut, 8 s): handed to MapLibre as
   failed, so the tiles draw without those labels / icons; asked again in
@@ -358,7 +367,17 @@ with every provider (Custom too); Street stays the default.
   failure (`vto.badAt`, `VTO_QUIET` - errors, short pauses that repeat)
   or a pause ends more than 15 s from now (`VTO_DOWN_HOLD`; then at
   once); or (ii) a request got no answer and the check got none either
-  (`vto.dead`, until any byte or answer of the server's). Everything else
+  (`vto.dead`, until any byte or answer of the server's); or (iii) a
+  pause ends more than 15 s from now and the view LACKS tiles (holes the
+  pause keeps the page from filling) with something on screen - replaced
+  after 15 s, as after a lost connection (fix round 13; a view that is
+  whole stays Vector through the pause; shorter pauses: holes with the
+  "busy" word). From (ii) until a look is answered the page asks the
+  server NOTHING but the looks and the user's click (`vtoPump`: `j.look`
+  - the probe's request - and `j.user`; failed tiles are not asked again
+  at their own pace, tiles a moved or zoomed view needs wait in the
+  queue); a look answered: everything the view needs at once
+  (`vtoHeard` -> `vtoRetryNow`, `vtoPump`; fix round 13). Everything else
   is a failed TILE: a hole, asked again at its own pace, never the layer
   (one request out of time with the check answered, an unreadable 404 /
   429, scattered failures). In its place: a saved map holding part of the
@@ -371,7 +390,8 @@ with every provider (Custom too); Street stays the default.
   (`mapAuto.fprep`, `mapFallReady`, `MAP_AUTO_PREP` at most): never a
   frame of the grid; the badge keeps naming it meanwhile ("Online map",
   never "No internet" for those frames). The latch's look again (`mapAutoProbe`): 3 s after,
-  doubling to 5 min, and at once at the browser's `online` event - ONE
+  doubling to 60 s (`VTO_LOOK_MAX`, fix round 13; the style's retry too;
+  the raster probe keeps 15 s to 5 min), and at once at the browser's `online` event - ONE
   request, round the view's tiles; an answer ends it when (i) / (ii) no
   longer hold - a pause running out ends nothing (its requests still wait:
   the online map made ready then gave way to the grid), the view moved
@@ -383,13 +403,18 @@ with every provider (Custom too); Street stays the default.
   badge tip "<server> doesn't answer; ..."; the server busy (a pause in
   force, or one asked for after its last usable answer: `vtoBusy`) and
   the layer not drawn - "busy", "The server is busy; <layer drawn> is
-  shown." ("The server is busy until 14:32; ..." when the pause ends more
+  shown." - or Vector drawn while a pause is in force and the view lacks
+  tiles (fix round 13): "busy", "The server is busy." / "... until
+  14:32." (the holes stay; the row is synced at every frame its state
+  changes, `vto.rowSig`) ("The server is busy until 14:32; ..." when the pause ends more
   than a minute from now, the page's own time format; the badge tip
   "<server> is busy; ..." likewise); a redirect - below. In a pause the
   other Vector layer picked shows "busy" at once. A click on a row that
   says busy or no answer asks ONE request now, past a pause
-  (`vtoUserAsk`, `j.user`): the style if it is not loaded, else one tile
-  of the view; a good answer ends the pause and the latch, anything else
+  (`vtoUserAsk`, `j.user`): the style if it is not loaded, else a tile of
+  the view not drawn - that address already waiting in the queue
+  (MapLibre's, the probe's) goes now as the user's; running already: its
+  answer (fix round 13); a good answer ends the pause and the latch, anything else
   continues them at their next step.
 - **Can't be used** (not JSON, over a limit, host lock, 4xx, MapLibre
   refuses it - an error before it loads, an exception from it, or not
@@ -401,10 +426,15 @@ with every provider (Custom too); Street stays the default.
   `VTO_JUDGE_N` (3) layer names with data and no match = can't be used;
   fewer = no verdict (a sparse tile: one layer of data is not refused); the row
   says "can't be used" (title: "The server's map style can't be used;
-  Street is shown."; a redirect of any of its requests - `vtoRedirected`,
+  Street is shown."; a redirect of the STYLE address - `vtoRedirected`,
   both styles: "The server's address redirects; Street is shown.", and
   Setup Settings opens with "The Vector layers server redirects - enter
-  its final address."; no pause), the provider's Street (Vector dark: its Dark) is
+  its final address."; no pause. A redirected tile, font or sprite file
+  is a failed file - a hole, fonts / sprite as failed, no re-ask - not
+  asked again until the page loads or the row is picked (`vto.rdu`, fix
+  round 13); nothing of the view drawn for 30 s: rule (b)[i], and when
+  redirects were the failures (`vto.rdLast`) the row says "can't be
+  used" with the redirect tip; a click on it asks them again), the provider's Street (Vector dark: its Dark) is
   drawn, the chosen layer stays, the badge tip starts "Vector can't be
   used; ". Tried again when the row is picked again (`vtoRepick`, also on
   the checked row) and at the next load.
