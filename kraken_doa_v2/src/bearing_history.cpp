@@ -1696,8 +1696,9 @@ struct Worker {
         // (fix round 3: at the points' bound the written pieces leave memory first - their points are in the store, a
         // later result of theirs reads its row again - once a write; then a result is given up)
         // (fix round 1, F2: a written piece whose lobes are not written yet - its minute's late results' time not over -
-        // gets them written now, before it leaves: a minute that is over is written early, a piece of the open minute
-        // stays; never its lobes given up because the points' bound was reached)
+        // gets them written now, before it leaves: a minute that is over is written early; a piece of the open minute
+        // stays - a later result would read its row back in, past the bound - and results beyond are given up, counted;
+        // never its lobes given up because the points' bound was reached)
         if (ids_pts_ >= static_cast<int64_t>(ID_PTS_MAX) && ids_shed_ok_) {
             const int64_t ns = floor_div(now_ms(), 1000);
             bool early = false;
@@ -1708,7 +1709,8 @@ struct Worker {
                 lb_early_ = false;
             }
             ids_shed_ok_ = false;
-            for (auto it = pieces.begin(); it != pieces.end();) it = it->second.dirty || it->second.lb_due ? std::next(it) : ids_erase(it);
+            for (auto it = pieces.begin(); it != pieces.end();)
+                it = it->second.dirty || it->second.lb_due || it->first.second + bids::PIECE_S > ns ? std::next(it) : ids_erase(it);
         }
         if (ids_res_ >= static_cast<int64_t>(ID_RES_MAX) || ids_pts_ >= static_cast<int64_t>(ID_PTS_MAX)) {
             ids_lost(1);

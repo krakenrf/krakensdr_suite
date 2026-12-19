@@ -7329,7 +7329,8 @@ test (`w11/t/t_fix1.cpp`, BHIST_TEST: `f1` .. `f6`; outputs `w11/out/fix1/`) tha
 - The lobe cliff (F2). At the points' bound the shed dropped written pieces whose lobes were not written yet: at
   1,600 talkers no lobe was stored. Each result was also counted twice (in the piece and its delta: not intended -
   the delta holds copies) - so the bound was half what it says. Now counted once; the minutes that are over are
-  written early before a shed and a piece with unwritten lobes never leaves. Sweep 1,000 - 3,000 talkers (200 s):
+  written early before a shed, a piece with unwritten lobes never leaves, and the open minute's pieces stay (one
+  shed would read its row back in past the bound: `t_fix wfail 10 2500` held 145,000 with the count fixed alone). Sweep 1,000 - 3,000 talkers (200 s):
   every point's lobe stored up to 2,000 (120,000 points a minute, the bound); past it a result is given up whole,
   `ids.dropped` = the overload (2,500: 30,000 a minute; 3,000: 60,000), `lobes_lost` 0. 1e645b7c: 0 lobes stored
   from 1,600 on.
@@ -7347,7 +7348,8 @@ test (`w11/t/t_fix1.cpp`, BHIST_TEST: `f1` .. `f6`; outputs `w11/out/fix1/`) tha
   up to 16 levels. Now exact to 1 level (the scale kept, above; 8 B a settled lobe in memory, nothing stored).
 - `lobes_lost` (F6). A track's delete counted its unwritten lobes lost (0 -> 35); `drop_open` (a playback's start)
   and `recover()` gave up a minute's lobes unwritten (120 counted). Now a delete is not a loss, `drop_open` and
-  `recover()` write them first (`f6`: 120 of 120 stored, 0 counted; `recover()` by reading, no test).
+  `recover()` write them first (`f6`: 120 of 120 stored, 0 counted; `recover()` by reading, no test). `t_fix v3`
+  (b) expected `drop_open` to give up 10 waiting results: they are written now, its check fails on purpose.
 - The harness (F7). `bhist_scale`'s pool of 48 spectra a class let deflate find repeats (the reviewer: 28.8 B a
   lobe with it, 38.2 with a new spectrum per result). It now makes a new MUSIC spectrum every result (a new
   covariance: power, packets, echo strength and noise drawn each time); the table above is measured with it.
