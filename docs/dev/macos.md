@@ -53,8 +53,9 @@ Apple Silicon Mac.
   floating-point `std::from_chars` (websocket_server's FFT_VIEW parser falls
   back to strtod under `!__cpp_lib_to_chars`), no structured-binding lambda
   captures (`[&key = k]`), unused-const warnings GCC doesn't give
-  (`[[maybe_unused]]`). Homebrew's OpenSSL is keg-only: both Makefiles add
-  `brew --prefix openssl@3` (uSockets too, via `USOCKETS_FLAGS`).
+  (`[[maybe_unused]]`). Homebrew's OpenSSL is keg-only: kraken_doa's
+  Makefile adds `brew --prefix openssl@3` (uSockets too, via
+  `USOCKETS_FLAGS`); heimdall uses no OpenSSL (uSockets `WITH_SSL=0`).
   `MACOSX_DEPLOYMENT_TARGET` exported (this macOS's version) so CMake's
   librtlsdr / liquid-dsp and the apps agree. The plugins' licence check
   normalises paths with python3 (no GNU `realpath -m` / `xargs -r`)
