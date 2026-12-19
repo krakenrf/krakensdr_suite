@@ -11,7 +11,7 @@
 // The lobes are realistic, not ideal: each second's spectrum is the receiver's own MUSIC (MUSICProcessor::
 // spectrumFromCovariance, a 5-element UCA of 120 mm at 1090 MHz) on a covariance of 1-6 packets' samples - levels 3 to
 // 25 dB over the noise, half the aircraft with a multipath echo 6-12 dB down 45 / 110 deg away, an array error the
-// model does not know (0.7 dB, 6 deg an element) - from a pool made at the start.
+// model does not know (0.7 dB, 6 deg an element) - a new one every result (fix round 1, F7).
 #define BHIST_TEST 1
 #include BH_SRC
 #include BIDS_SRC
@@ -89,76 +89,77 @@ static int64_t write_bytes() {
 }
 
 // ---- realistic lobes ------------------------------------------------------------------------------------------------
+// (fix round 1, F7: a NEW spectrum every result - a pool of a few dozen a class let deflate find repeats: 28.8 instead of
+// 38.2 B a lobe)
 using cd = std::complex<double>;
-struct LobePool {
-    static constexpr int LV = 8, EC = 5, VAR = 48;   // levels 3, 6 .. 24 dB; echo none / +-45 / +-110 deg; variants
-    std::vector<std::vector<float>> spec;            // [(lv * EC + ec) * VAR + v]: 360 bins, its source at bin 0
+struct LobeGen {
+    static constexpr int LV = 8, EC = 5;   // levels 3, 6 .. 24 dB; echo none / +-45 / +-110 deg
+    MUSICProcessor mp;
+    MUSICProcessor::AzimuthSteering S;
+    Eigen::VectorXcd err = Eigen::VectorXcd(5);
+    std::vector<cd> noise, ph;             // complex normal samples (variance 1), unit phasors: read from a random place
     bool ok = false;
-    // the pool: each entry the receiver's MUSIC of a second of 1-6 packets (135 pulse samples each) at a random bearing,
-    // turned so its source is at bin 0
-    void make(std::mt19937_64& R) {
+    bool init(std::mt19937_64& R) {
         active_num_elements = 5;
-        MUSICProcessor mp;
         mp.setArrayTopology(ArrayTopology::UCA);
         mp.setArrayRadius(120.0f);
         mp.setFrequency(1090e6f);
         mp.setNumSignalSources(1);
-        MUSICProcessor::AzimuthSteering S;
         if (!mp.azimuthSteering(1090e6, &S) || S.M != 5 || S.num_angles != 360) {
             fprintf(stderr, "no steering vectors: the ideal lobes instead\n");
-            return;
+            return false;
         }
         std::normal_distribution<double> N01(0.0, 1.0);
-        std::uniform_real_distribution<double> U(0.0, 1.0);
-        Eigen::VectorXcd err(5);
         {
             std::mt19937_64 E(5);
             for (int m = 0; m < 5; m++) err(m) = std::pow(10.0, N01(E) * 0.7 / 20) * std::polar(1.0, N01(E) * 6 * M_PI / 180);
         }
-        const int eoff[EC] = {0, 45, -45, 110, -110};
-        spec.assign(LV * EC * VAR, std::vector<float>());
-        for (int lv = 0; lv < LV; lv++)
-            for (int ec = 0; ec < EC; ec++)
-                for (int v = 0; v < VAR; v++) {
-                    const int th = static_cast<int>(R() % 360);
-                    const Eigen::VectorXcd a = S.A.col(th).cwiseProduct(err);
-                    const Eigen::VectorXcd b = S.A.col(((th + eoff[ec]) % 360 + 360) % 360).cwiseProduct(err);
-                    const double P = std::pow(10.0, (3.0 + 3.0 * lv + 3.0 * U(R) - 1.5) / 10);
-                    const double beta = ec ? std::pow(10.0, -(6.0 + 6.0 * U(R)) / 20) : 0.0;
-                    const int npk = 1 + static_cast<int>(R() % 6), K = 135 * npk;
-                    Eigen::MatrixXcd Rm = Eigen::MatrixXcd::Zero(5, 5);
-                    cd prev = std::polar(1.0, 2 * M_PI * U(R));
-                    for (int k = 0; k < K; k++) {
-                        // a pulse sample: the direct wave + its echo (the previous symbol's, delayed) + the noise
-                        const cd s = std::polar(std::sqrt(P), 2 * M_PI * U(R));
-                        Eigen::VectorXcd x = s * a + beta * prev * b;
-                        for (int m = 0; m < 5; m++) x(m) += cd(N01(R), N01(R)) * std::sqrt(0.5);
-                        Rm += x * x.adjoint();
-                        prev = (k % 3 == 2) ? s : prev;
-                    }
-                    Rm /= static_cast<double>(K);
-                    Eigen::VectorXd sp;
-                    float pk = 0, cf = 0;
-                    if (!mp.spectrumFromCovariance(Rm, &sp, &pk, &cf, 1) || sp.size() != 360) return;
-                    auto& o = spec[static_cast<size_t>((lv * EC + ec) * VAR + v)];
-                    o.resize(360);
-                    for (int i = 0; i < 360; i++) o[static_cast<size_t>(i)] = static_cast<float>(sp((i + th) % 360));
-                }
+        noise.resize(size_t{1} << 22);
+        for (auto& z : noise) z = cd(N01(R), N01(R)) * std::sqrt(0.5);
+        ph.resize(4096);
+        for (size_t i = 0; i < ph.size(); i++) ph[i] = std::polar(1.0, 2 * M_PI * static_cast<double>(i) / 4096.0);
         ok = true;
+        return true;
     }
-    // a spectrum of class (lv, ec) whose source is at bin `at`
-    void at(int lv, int ec, int at, std::mt19937_64& R, std::vector<float>* out) const {
-        const auto& s = spec[static_cast<size_t>((lv * EC + ec) * VAR + static_cast<int>(R() % VAR))];
+    // the receiver's MUSIC of a second of 1-6 packets (135 pulse samples each) from bearing bin th: the direct wave, an
+    // echo of class ec (6-12 dB down), the noise, an array error the model does not know
+    bool make(int lv, int ec, int th, std::mt19937_64& R, std::vector<float>* out) {
+        static const int eoff[EC] = {0, 45, -45, 110, -110};
+        std::uniform_real_distribution<double> U(0.0, 1.0);
+        th = ((th % 360) + 360) % 360;
+        const Eigen::VectorXcd a = S.A.col(th).cwiseProduct(err);
+        const Eigen::VectorXcd b = S.A.col(((th + eoff[ec]) % 360 + 360) % 360).cwiseProduct(err);
+        const double P = std::pow(10.0, (3.0 + 3.0 * lv + 3.0 * U(R) - 1.5) / 10), sp = std::sqrt(P);
+        const double beta = ec ? std::pow(10.0, -(6.0 + 6.0 * U(R)) / 20) : 0.0;
+        const int npk = 1 + static_cast<int>(R() % 6), K = 135 * npk;
+        const size_t mask = noise.size() - 1;
+        size_t at = static_cast<size_t>(R()) & mask;
+        Eigen::Matrix<cd, 5, 5> Rm = Eigen::Matrix<cd, 5, 5>::Zero();
+        cd prev = ph[R() & 4095];
+        for (int k = 0; k < K; k++) {
+            const cd s = sp * ph[R() & 4095];
+            Eigen::Matrix<cd, 5, 1> x;
+            for (int m = 0; m < 5; m++) {
+                x(m) = s * a(m) + beta * prev * b(m) + noise[at];
+                at = (at + 1) & mask;
+            }
+            Rm.noalias() += x * x.adjoint();
+            prev = (k % 3 == 2) ? s : prev;
+        }
+        Rm /= static_cast<double>(K);
+        Eigen::VectorXd v;
+        float pk = 0, cf = 0;
+        if (!mp.spectrumFromCovariance(Eigen::MatrixXcd(Rm), &v, &pk, &cf, 1) || v.size() != 360) return false;
         out->resize(360);
-        for (int i = 0; i < 360; i++) (*out)[static_cast<size_t>(i)] = s[static_cast<size_t>(((i - at) % 360 + 360) % 360)];
+        for (int i = 0; i < 360; i++) (*out)[static_cast<size_t>(i)] = static_cast<float>(v(i));
+        return true;
     }
 };
-static LobePool pool;
+static LobeGen gen;
 static std::vector<std::vector<float>> ideal(360, std::vector<float>(360));
 static void spec_of(int lv, int ec, double p, std::mt19937_64& R, std::vector<float>* out) {
     const int at = static_cast<int>(std::lround(p)) % 360;
-    if (pool.ok) pool.at(lv, ec, at, R, out);
-    else *out = ideal[static_cast<size_t>(at)];
+    if (!gen.ok || !gen.make(lv, ec, at, R, out)) *out = ideal[static_cast<size_t>(at)];
 }
 
 struct Plane {
@@ -183,11 +184,8 @@ int main(int argc, char** argv) {
             const double d = std::remainder(i - p, 360.0);
             ideal[static_cast<size_t>(p)][static_cast<size_t>(i)] = static_cast<float>(0.02 + std::exp(-0.5 * d * d / 6.0));
         }
-    {
-        const double a = wall_ms();
-        pool.make(R);
-        printf("lobes: %s (%zu made in %.0f ms)\n", pool.ok ? "the receiver's MUSIC, the pool" : "IDEAL (no steering)", pool.spec.size(), wall_ms() - a);
-    }
+    gen.init(R);
+    printf("lobes: %s\n", gen.ok ? "the receiver's MUSIC, a new spectrum every result" : "IDEAL (no steering)");
     g_mb = 100000;
     g_arch_mb = 0;
     g_running = true;
@@ -227,7 +225,7 @@ int main(int argc, char** argv) {
                 g_now += 1000;
                 g_steady += 1000;
                 for (int i = 0; i < nt; i++) {
-                    spec_of(i % LobePool::LV, i % LobePool::EC, std::fmod(i * 37.0 + s * 0.1, 360.0), R, &spec);
+                    spec_of(i % LobeGen::LV, i % LobeGen::EC, std::fmod(i * 37.0 + s * 0.1, 360.0), R, &spec);
                     f.spec = spec.data();
                     f.t_ms = g_now - 1500;
                     const double a = wall_ms();
@@ -312,7 +310,7 @@ int main(int argc, char** argv) {
         p.cs = "FL" + std::to_string(i);
         p.b0 = static_cast<double>(R() % 360);
         p.sw = (60 + static_cast<double>(R() % 110)) * ((R() & 1) ? 1 : -1);
-        p.lv = static_cast<int>(R() % LobePool::LV);
+        p.lv = static_cast<int>(R() % LobeGen::LV);
         p.ec = (R() & 1) ? 1 + static_cast<int>(R() % 4) : 0;
         planes.push_back(p);
     }

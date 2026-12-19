@@ -7203,8 +7203,9 @@ once, 3,000 a day, 7.4 M points: `seed_ids.py adsb`, the BHIST_TEST day).
   size << 1 | raw flag). Codec 1 (neighbour difference, mod 256) is written; the reader also takes 0 (raw) and 2
   (previous second's difference). The archives' ID blocks carry the same blob in `idblk.lb` (ALTER when missing).
 - A lobe's second: the results' float spectra summed by weight while results of it may come (`LB_HOT_S` 8 s), then
-  quantized (the VFO's rule). A result late for a quantized lobe joins it by weight (q / 255 x w) - the documented
-  rule, not an exact raw mean (within 1 of 255 in `t_lobe`).
+  quantized (the VFO's rule) - its sum's min and max kept beside it in memory (8 B): a result later still joins the
+  sum it came from, within 1 of 255 of the exact mean. A lobe read back from a row (a restart in its minute) joins
+  by weight (q / 255 x w): the stored form has no scale.
 - Written once a minute is over (`LB_SETTLE_S` 10 s after its end) or at a stop / a playback's start / the history
   off (`flush_all_lobes`): the open minute's rows are rewritten every 5 s, their lobes would be ~6x the store's
   growth in writes. Until then an ID's moment takes them from memory. A kill loses at most the open minute's lobes
@@ -7212,7 +7213,11 @@ once, 3,000 a day, 7.4 M points: `seed_ids.py adsb`, the BHIST_TEST day).
 - Bounds: lobes held in memory <= `ID_LB_MAX_BYTES` 96 MiB (100 aircraft: ~2.5 MB), beyond a result keeps its point
   and its lobe is counted lost; the queue <= `IQUEUE_MAX_BYTES` 32 MiB besides its 50,000 results (a result now
   carries 1.4 kB), drops counted in `ids.dropped`. A row of a chunk the rotation may be taking, whose lobes were not
-  written yet, never gets them (counted lost). The status: `brg_hist.ids.lobe` = 1, `ids.lobes_lost`.
+  written yet, never gets them (counted lost). A piece leaves memory only with its lobes written: at the points'
+  bound (`ID_PTS_MAX`, the open points counted once) the minutes that are over are written early first, the open
+  minute's pieces stay; past the bound a result is given up whole (point and lobe, `ids.dropped`) - in proportion to
+  the overload. A playback's start, a `recover()` and the open pieces' bound write the lobes first too; a track's
+  delete drops them uncounted (on purpose). The status: `brg_hist.ids.lobe` = 1, `ids.lobes_lost` (true losses only).
 
 **The candidates** (`w11/bin/study.py`; the receiver's own lobes: ADS-B scenes synthesized for 5 channels - strong,
 weak 4-14 dB, multipath, pairs 4-8 deg apart, mixed 3-24 dB with echoes on half and an array error of 0.7 dB /
@@ -7235,32 +7240,33 @@ section deflated together is 2.5-5x smaller than each lobe alone. 8 bits fit the
 Deflate levels on all six (n1): 1 33.5, 3 27.0, 6 22.5, 9 21.0 B a lobe; level 9 costs 2-5x the time of 6 for 7 %
 (0.24 / 1.3 ms a mixed section). The best of raw / n1 / previous per section saves <= 2 %: one codec.
 
-**Measured** (`tools/bhist_scale.sh`, the receiver's own code and MUSIC spectra - a pool of 1,920 from 8 levels
-3-24 dB x 5 echo states, the same array error - turned to each aircraft's bearing; x86, the same harness both sides,
-3b147024 -> this):
+**Measured** (`tools/bhist_scale.sh`, the receiver's own code and MUSIC: a new spectrum every result - 8 levels
+3-24 dB x 5 echo states, 1-6 packets, the same array error, at each aircraft's bearing; x86, the same harness both
+sides, 3b147024 -> this; redone in the review's fix round with a new spectrum per result, before it a pool of 48 a
+class had given 248 MB a day, 29.8 B a lobe):
 
 | | 3b147024 | this |
 |---|---|---|
-| the store a day (ADS-B day, 7.41 M points) | 27.1 MB (`idp` 14.6) | 248.1 MB (`idp` 235.6, of it lobes 220.4: 29.8 B a lobe) |
-| written an hour (`/proc/self/io` `write_bytes`: the WAL, its checkpoints) | 136.9 MB | 156.1 MB |
-| RSS | 19 MB | 26 MB |
-| the 5-s flush in the day, mean / max | 1.72 / 21.6 ms | 4.22 / 87.8 ms |
-| the sampler (`id_frame`) a result, 100 / 500 talkers | 0.88 / 0.94 us | 2.83 / 2.94 us |
-| the worker's take of a second, 100 / 500 | 0.057 / 0.314 ms | 0.102 / 0.776 ms |
-| the 5-s flush, 100 talkers: mean / median / max | 1.37 / 0.91 / 22.7 ms | 3.47 / 1.53 / 25.0 ms |
-| the 5-s flush, 500 talkers: mean / median / max | 5.70 / 4.84 / 26.3 ms | 17.96 / 9.11 / 144.9 ms |
+| the store a day (ADS-B day, 7.4 M points) | 27.1 MB (`idp` 14.6) | 303.0 MB (`idp` 291.0, of it lobes 276.7: 37.4 B a lobe) |
+| written an hour (`/proc/self/io` `write_bytes`: the WAL, its checkpoints) | 136.9 MB | 160.6 MB |
+| RSS | 19 MB | 26 MB (90 with the harness's 64 MB noise table) |
+| the 5-s flush in the day, mean / max | 1.72 / 21.6 ms | 4.73 / 56.2 ms |
+| the sampler (`id_frame`) a result, 100 / 500 talkers | 0.88 / 0.94 us | 2.95 / 3.05 us |
+| the worker's take of a second, 100 / 500 | 0.057 / 0.314 ms | 0.173 / 1.195 ms |
+| the 5-s flush, 100 talkers: mean / median / max | 1.37 / 0.91 / 22.7 ms | 4.11 / 1.85 / 51.7 ms |
+| the 5-s flush, 500 talkers: mean / median / max | 5.70 / 4.84 / 26.3 ms | 19.57 / 9.25 / 164.8 ms |
 | the queue, 200,000 results nobody takes | 50,000 results | <= 30.2 MB (bound 33.6 MB), 150,000 dropped and counted |
-| restart (`begin()`, a day's store) | 27.3 ms | 26.9 ms |
-| `BRG_HIST_IDQ` a day / `BRG_HIST_IDT` a day, 1000 rows x 64 IDs | 51.5 / 61.7 ms | 50.3 / 64.0 ms (the same bytes) |
-| `BRG_HIST_AT` of an ID (an hour), its bytes | 5.6 ms, 406 B | 5.5 ms, 896 B (with the lobe) |
-| `BRG_HIST_ATS` of an ID, 120 s (its limit) | 0.9 ms, 40 kB | 1.5 ms, 92 kB (106 lobes) |
+| restart (`begin()`, a day's store) | 27.3 ms | 29.5 ms |
+| `BRG_HIST_IDQ` a day / `BRG_HIST_IDT` a day, 1000 rows x 64 IDs | 51.5 / 61.7 ms | 48.4 / 58.2 ms (the same bytes) |
+| `BRG_HIST_AT` of an ID (an hour), its bytes | 5.6 ms, 406 B | 5.5 ms, 898 B (with the lobe) |
+| `BRG_HIST_ATS` of an ID, 120 s (its limit) | 0.9 ms, 40 kB | 1.4 ms, 98 kB (113 lobes) |
 
 The worker's time, not a round trip (the 2026-12-05 limits: <= 150 ms, <= 300 kB - an ATS answer of an ID at
 most ~120 x 870 B = ~105 kB). The flush's maximum at 500 talkers is the minute's lobes written at once (one row per track
 and minute: ~500 sections deflated, ~0.25 ms each); the sampler's extra ~2 us a result is the spectrum's 360 bins
 turned into the queued lobe. The 2026-12-05 figures (1.4 us a result, flush 1.8 / 6.3 ms) were another harness;
 both sides here are this one. On a Pi: `cd kraken_doa_v2 && tools/bhist_scale.sh` (builds the receiver with
-`-j3`, then the harness in `obj/bhist_scale/`; `cost`, then a simulated day, ~15 min on a desktop; `day 1` or
+`-j3`, then the harness in `obj/bhist_scale/`; `cost`, then a simulated day, ~30 min on a desktop; `day 1` or
 `cost` alone; no Python).
 
 **Every path of `idp` carries them.** The flush (rows joined from an earlier chunk keep their lobes, merged by
@@ -7310,6 +7316,41 @@ playing (`BRG_HIST_ATS`). The chips and the sub-lanes stay marks.
   200 steps - the same results on both builds (`t_fix cut` fails the same 3 checks on 3b147024 and this: the read
   limit of 1 byte); the e2e `t_adsb` 10 of 10, `t_r4` 3 of 3.
 - Not run: a Raspberry Pi (no access here; the command above); MinGW / zig syntax checks (neither installed).
+
+**Review fixes (round 1, 2026-12-20).** An independent review of 3b147024..1e645b7c found seven things; each has a
+test (`w11/t/t_fix1.cpp`, BHIST_TEST: `f1` .. `f6`; outputs `w11/out/fix1/`) that fails on 1e645b7c and passes now:
+- Archiving memory (F1). `archive_ids` held up to 60 pieces with their lobes, sorted them with their blobs (`ORDER
+  BY` over a temp B-tree), copied them into the block and SQLite copied the row again; a unit's transaction (cache
+  spill off) held up to `UNIT_MAX` 64 MB of lobes. Now: the unit's rows sorted by their keys alone and read one by
+  one (the lobes through `sqlite3_blob_read` straight into the piece), a block cut at `ID_BLOCK_BYTES` 1 MB, its
+  lobes written into a zeroblob (no record copy), a unit's ID rows <= `UNIT_ID_MAX` 2 MB (+ one chunk). The step's
+  added peak (VmHWM, the heap trimmed before): 100 talkers 58 -> 6 MB, 500: 270 -> 6 MB, 1,600: 45 (its lobes
+  already lost, F2) -> 14 MB. A unit is ~2 minutes of lobes at 500 talkers: more, smaller archive segments.
+- The lobe cliff (F2). At the points' bound the shed dropped written pieces whose lobes were not written yet: at
+  1,600 talkers no lobe was stored. Each result was also counted twice (in the piece and its delta: not intended -
+  the delta holds copies) - so the bound was half what it says. Now counted once; the minutes that are over are
+  written early before a shed and a piece with unwritten lobes never leaves. Sweep 1,000 - 3,000 talkers (200 s):
+  every point's lobe stored up to 2,000 (120,000 points a minute, the bound); past it a result is given up whole,
+  `ids.dropped` = the overload (2,500: 30,000 a minute; 3,000: 60,000), `lobes_lost` 0. 1e645b7c: 0 lobes stored
+  from 1,600 on.
+- Damaged data (F3). `lobes_index` trusted a block's lengths and `id_block_lobe`'s check overflowed: a length of
+  2^64-1 -> `resize` -> `std::length_error` -> `std::terminate`. Now every length is checked against what is left
+  (no sum that can overflow; also the minutes block's head), a damaged lobe is no lobe - the line is drawn -,
+  counted and said once in 10 min; every job of the worker, archive and copy threads runs in `run_job` (an
+  exception is said, throttled, the thread goes on; `on_worker`'s caller is answered). The other decoders (`unpack`,
+  `Rd`, `dec_pts`, `dec_section`, the archive's `part` / `unseal`) already checked sizes before allocating.
+- `chunks.bytes` (F4). A row joined from an earlier chunk was counted without its lobes, a span's delete never gave
+  bytes back, a minute row replaced across a restart was counted twice: chunk 1 kept 10 kB with no rows. Now the
+  chunk's bytes = its rows' through the stop, the merge into the new chunk (its old row joined), the lobes'
+  write, a span's delete, later minutes (`f4`, 5 checks).
+- Late results (F5). A result after `LB_HOT_S` rebuilt the sum from the stretched 0..255 mean: 35 bins > 1 off,
+  up to 16 levels. Now exact to 1 level (the scale kept, above; 8 B a settled lobe in memory, nothing stored).
+- `lobes_lost` (F6). A track's delete counted its unwritten lobes lost (0 -> 35); `drop_open` (a playback's start)
+  and `recover()` gave up a minute's lobes unwritten (120 counted). Now a delete is not a loss, `drop_open` and
+  `recover()` write them first (`f6`: 120 of 120 stored, 0 counted; `recover()` by reading, no test).
+- The harness (F7). `bhist_scale`'s pool of 48 spectra a class let deflate find repeats (the reviewer: 28.8 B a
+  lobe with it, 38.2 with a new spectrum per result). It now makes a new MUSIC spectrum every result (a new
+  covariance: power, packets, echo strength and noise drawn each time); the table above is measured with it.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 

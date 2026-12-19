@@ -49,6 +49,10 @@ constexpr int64_t PROTECT_S = 600;            // the newest chunks holding this 
 constexpr int64_t FUTURE_S = 600;             // legacy rows stamped later than now + this: placed first
 constexpr double TARGET = 0.95;               // a rotation goes down to this share of the limit
 constexpr double UNIT_MAX = 64.0 * (1 << 20); // bytes (of the store) one unit takes at most
+constexpr int64_t UNIT_ID_MAX = 2LL << 20;    // (fix round 1, F1) and its IDs' rows at most about this many bytes (+ one
+                                              // chunk's): the lobes compress no further, and the archive's transaction
+                                              // keeps what it writes in memory - 1.2 MB of them a minute at 500 talkers:
+                                              // a unit of ~2 minutes then
 constexpr int64_t RESERVE = 100LL << 20;      // free disk an archive write leaves
 constexpr int64_t CHUNK_MS = 60000;           // a new chunk every this much writing (steady clock)
 constexpr int64_t CHUNK_BYTES = 1 << 20;      // ... or when it holds about this much (a unit is at least one chunk)

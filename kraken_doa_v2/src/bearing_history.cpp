@@ -98,6 +98,40 @@ constexpr int64_t LB_SETTLE_S = 10;
 constexpr int64_t LB_HOT_S = 8;
 BH_TESTABLE size_t ID_LB_MAX_BYTES = size_t{96} << 20;
 std::atomic<uint64_t> g_lb_lost{0};
+// (fix round 1, F3) once in this many seconds at most a repeatable fault is said again (a damaged file, a job that threw)
+constexpr int64_t SAY_GAP_S = 600;
+bool say_now(std::atomic<int64_t>* said) {
+    const int64_t t = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    int64_t s = said->load();
+    if (s != INT64_MIN && t - s < SAY_GAP_S) return false;
+    return said->compare_exchange_strong(s, t);
+}
+// an ID's lobes whose blob does not decode (a damaged store row or archive block): no lobe - the page draws its line -,
+// counted, said at most once in SAY_GAP_S
+std::atomic<uint64_t> g_lb_bad{0};
+void lb_bad(const char* where) {
+    static std::atomic<int64_t> said{INT64_MIN};
+    const uint64_t n = ++g_lb_bad;
+    if (say_now(&said)) std::cerr << "Bearing history: an ID's lobes in " << where << " could not be read (damaged): drawn as its line (" << n << " so far)" << std::endl;
+}
+// one job of a thread's queue: an exception it throws is said (at most once in SAY_GAP_S a thread) and the thread goes on
+// with the next - one bad answer never ends the worker
+void run_job(const char* thr, const std::function<void()>& j) {
+    static std::atomic<int64_t> said_w{INT64_MIN}, said_a{INT64_MIN}, said_c{INT64_MIN};
+    static std::atomic<uint64_t> n{0};
+    std::string what;
+    try {
+        j();
+        return;
+    } catch (const std::exception& e) {
+        what = e.what();
+    } catch (...) {
+        what = "unknown exception";
+    }
+    const uint64_t k = ++n;
+    std::atomic<int64_t>* s = thr[0] == 'w' ? &said_w : thr[0] == 'a' ? &said_a : &said_c;
+    if (say_now(s)) std::cerr << "Bearing history: a " << thr << " job failed (" << what << ") - skipped (" << k << " so far)" << std::endl;
+}
 // a minute's piece in ONE row (flush, fix round 3): a row of its key in an earlier chunk joins the open chunk's row
 // while fewer than this many seconds are recorded after that chunk - the rotation never takes it then (its
 // PROTECT_S; a test may lower it: 0 = never, the layout of the writer before)
@@ -691,7 +725,7 @@ struct Db {
                                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &ins_sec, nullptr);
         sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO mins(t, track, nsec, non, nfr, snr, hist, k, hraw, hgps, hcmp, hfix, ngps, ncmp, nfix)"
                                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &ins_min, nullptr);
-        sqlite3_prepare_v2(db, "SELECT nsec, non, nfr, snr, hist, hraw, hgps, hcmp, hfix, ngps, ncmp, nfix FROM mins WHERE t=? AND track=?", -1, &get_min, nullptr);
+        sqlite3_prepare_v2(db, "SELECT nsec, non, nfr, snr, hist, hraw, hgps, hcmp, hfix, ngps, ncmp, nfix, k FROM mins WHERE t=? AND track=?", -1, &get_min, nullptr);
         sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO recs(t, track, vfo, dt, brg, conf, pw, lp, freq, ant, sid, lat, lon, hdg, hs, smax, spec, k)"
                                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &ins_rec, nullptr);
         sqlite3_prepare_v2(db, "INSERT INTO chunks(k, t_lo, t_hi, nsec, bytes, day) VALUES(?,?,?,?,?,?) ON CONFLICT(k) DO UPDATE SET"
@@ -1607,6 +1641,7 @@ struct Worker {
     int64_t ids_res_ = 0, ids_pts_ = 0;   // results waiting for a write, points held (ID_RES_MAX, ID_PTS_MAX)
     size_t ids_lb_bytes_ = 0;             // (the lobe per ID) the lobes held: raised a result, counted again past half the bound
     bool lb_all_ = false;                 // (flush: every piece's lobes now - a stop, a playback's start, the history off)
+    bool lb_early_ = false;               // (flush: the lobes of every minute that is over now - a piece about to leave memory)
     bool ids_shed_ok_ = true;             // (take_id: the written pieces may leave at the bound - again after a write)
     void ids_lost(int64_t n) {
         if (n > 0) g_qi_lost += static_cast<uint64_t>(n);
@@ -1616,10 +1651,11 @@ struct Worker {
         for (const auto& [tid, id] : p.ids) n += static_cast<int64_t>(id.pts.size());
         return n;
     }
-    // an open piece leaves memory: what it held unwritten is given up (counted)
-    std::map<std::pair<int64_t, int64_t>, IdOpen>::iterator ids_erase(std::map<std::pair<int64_t, int64_t>, IdOpen>::iterator it) {
-        if (it->second.dirty) ids_lost(it->second.nres);
-        if (it->second.lb_due || it->second.dirty) {   // (its lobes not written: given up - counted)
+    // an open piece leaves memory: what it held unwritten is given up (counted) - unless it is deleted on purpose (a
+    // delete of its track: nothing lost)
+    std::map<std::pair<int64_t, int64_t>, IdOpen>::iterator ids_erase(std::map<std::pair<int64_t, int64_t>, IdOpen>::iterator it, bool deleted = false) {
+        if (it->second.dirty && !deleted) ids_lost(it->second.nres);
+        if ((it->second.lb_due || it->second.dirty) && !deleted) {   // (its lobes not written: given up - counted)
             uint64_t n = 0;
             for (const auto& [tid, x] : it->second.p.ids) n += x.lobes.size();
             g_lb_lost += n;
@@ -1659,9 +1695,20 @@ struct Worker {
         // write, ID_PTS_MAX points open - beyond, a result is given up and counted, as a full queue's)
         // (fix round 3: at the points' bound the written pieces leave memory first - their points are in the store, a
         // later result of theirs reads its row again - once a write; then a result is given up)
+        // (fix round 1, F2: a written piece whose lobes are not written yet - its minute's late results' time not over -
+        // gets them written now, before it leaves: a minute that is over is written early, a piece of the open minute
+        // stays; never its lobes given up because the points' bound was reached)
         if (ids_pts_ >= static_cast<int64_t>(ID_PTS_MAX) && ids_shed_ok_) {
+            const int64_t ns = floor_div(now_ms(), 1000);
+            bool early = false;
+            for (const auto& [k, o] : pieces) early = early || (o.lb_due && k.second + bids::PIECE_S <= ns);
+            if (early) {
+                lb_early_ = true;
+                flush();
+                lb_early_ = false;
+            }
             ids_shed_ok_ = false;
-            for (auto it = pieces.begin(); it != pieces.end();) it = it->second.dirty ? std::next(it) : ids_erase(it);
+            for (auto it = pieces.begin(); it != pieces.end();) it = it->second.dirty || it->second.lb_due ? std::next(it) : ids_erase(it);
         }
         if (ids_res_ >= static_cast<int64_t>(ID_RES_MAX) || ids_pts_ >= static_cast<int64_t>(ID_PTS_MAX)) {
             ids_lost(1);
@@ -1681,8 +1728,10 @@ struct Worker {
         if (lobe) ids_lb_bytes_ += bids::LOBE_BINS * sizeof(float) + 48;   // (its sum - counted again at the write)
         // (the delta - a sealed row's new points, written beside it - keeps no lobes: a result that late is rare, and
         // a lobe is written once its minute is over, long before its chunk is sealed)
-        const int np = (o.p.add(sec, q.tid, q.plugin, q.packet, q.rec, q.conf, q.n, q.hd, lobe) ? 1 : 0) +
-                       (o.delta.add(sec, q.tid, q.plugin, q.packet, q.rec, q.conf, q.n, q.hd, nullptr) ? 1 : 0);
+        // (fix round 1, F2: the points' bound counts o.p's points - the delta holds copies of the newest of them, at most
+        // the results since the last write, bounded by ID_RES_MAX - so the bound is the points it says, not half)
+        const int np = o.p.add(sec, q.tid, q.plugin, q.packet, q.rec, q.conf, q.n, q.hd, lobe) ? 1 : 0;
+        o.delta.add(sec, q.tid, q.plugin, q.packet, q.rec, q.conf, q.n, q.hd, nullptr);
         o.npt += np;
         ids_pts_ += np;
         o.nres++;
@@ -1695,7 +1744,10 @@ struct Worker {
     }
     // (the lobe per ID) a piece's lobes go into its row now: its minute over and its late results in (or every
     // piece's now: lb_all_)
-    bool lb_now(int64_t t0) const { return lb_all_ || t0 + bids::PIECE_S + LB_SETTLE_S <= floor_div(now_ms(), 1000); }
+    bool lb_now(int64_t t0) const {
+        const int64_t ns = floor_div(now_ms(), 1000);
+        return lb_all_ || t0 + bids::PIECE_S + LB_SETTLE_S <= ns || (lb_early_ && t0 + bids::PIECE_S <= ns);
+    }
     // a piece the next write writes: new results, or its lobes due
     bool id_due(const IdOpen& o, int64_t t0) const { return o.dirty || (o.lb_due && lb_now(t0)); }
     bool ids_pending() const {
@@ -1706,6 +1758,11 @@ struct Worker {
     }
     // written pieces leave memory after their late results' time; bounded
     void ids_retire(int64_t now_s) {
+        // (fix round 1, F6: a piece that leaves with its lobes not written - one of the clock's future, past ID_OPEN_MAX -
+        // gets them written first)
+        bool first = false;
+        for (const auto& [k, o] : pieces) first = first || ((o.lb_due || o.dirty) && (k.second > now_s + 600 || pieces.size() > ID_OPEN_MAX));
+        if (first && db.db) flush_all_lobes();
         for (auto it = pieces.begin(); it != pieces.end();) {
             const int64_t t0 = it->first.second;
             if (!it->second.dirty && ((!it->second.lb_due && t0 + bids::PIECE_S + ID_HOLD_S < now_s) || t0 > now_s + 600)) it = ids_erase(it);
@@ -2161,6 +2218,13 @@ struct Worker {
                 m.ngps += sqlite3_column_int(g, 9);
                 m.ncmp += sqlite3_column_int(g, 10);
                 m.nfix += sqlite3_column_int(g, 11);
+                // (fix round 1, F4: the row is replaced - what it was counted in its chunk given back, as this write counts it anew)
+                int64_t ob = 40;
+                for (int c = 4; c <= 8; c++) ob += sqlite3_column_bytes(g, c);
+                snprintf(sql_, sizeof sql_, "UPDATE chunks SET bytes = MAX(0, bytes - %lld) WHERE k = %lld", static_cast<long long>(ob),
+                         static_cast<long long>(sqlite3_column_int64(g, 12)));
+                sqlite3_reset(g);
+                chk(sqlite3_exec(db.db, sql_, nullptr, nullptr, nullptr));
             }
             sqlite3_reset(g);
             sqlite3_stmt* st = db.ins_min;
@@ -2260,7 +2324,7 @@ struct Worker {
                 while (sqlite3_step(g) == SQLITE_ROW) {
                     Row r;
                     r.k = sqlite3_column_int64(g, 0);
-                    r.bytes = sqlite3_column_bytes(g, 1) + sqlite3_column_bytes(g, 2) + 60;
+                    r.bytes = sqlite3_column_bytes(g, 1) + sqlite3_column_bytes(g, 2) + sqlite3_column_bytes(g, 3) + 60;   // (its lobes too: F4)
                     r.good = bids::dec_head(sqlite3_column_blob(g, 1), static_cast<size_t>(sqlite3_column_bytes(g, 1)), &r.d) &&
                              bids::dec_pts(sqlite3_column_blob(g, 2), static_cast<size_t>(sqlite3_column_bytes(g, 2)), &r.d);
                     // (its lobes, for a row merged into this one: a lobe blob that does not decode - none of it)
@@ -3175,7 +3239,8 @@ struct Worker {
     bool id_k_new_ = false;   // (flush: a new chunk at the next write - S4)
 
     void drop_open() {
-        // (the IDs' open pieces: what they held unwritten given up - counted, as everything given up)
+        // (the IDs' open pieces: written first with their lobes - F6 -, what still could not be written given up, counted)
+        if (db.db && !sandbox && !pieces.empty()) flush_all_lobes();
         for (auto it = pieces.begin(); it != pieces.end();) it = ids_erase(it);
         ids_res_ = ids_pts_ = 0;
         dird.clear();
@@ -3355,7 +3420,7 @@ struct Worker {
                 const int64_t s0 = steady_ms();
                 while (rb_on_ && steady_ms() - s0 < 100) rb_step();
             }
-            for (auto& j : js) j();
+            for (auto& j : js) run_job("worker", j);
         }
         close(now_ms(), true);
         if (!sandbox) flush_all_lobes();
@@ -4887,7 +4952,10 @@ struct Worker {
                     std::vector<bids::DLobe> ls;
                     bool bad = false;
                     if (bids::lobes_of(sqlite3_column_blob(q, 1), static_cast<size_t>(sqlite3_column_bytes(q, 1)), tid, &ls, &bad)) take(std::move(ls));
-                    if (bad) ok = false;
+                    if (bad) {
+                        ok = false;
+                        lb_bad("the store");
+                    }
                 }
             }
             if (q) sqlite3_finalize(q);
@@ -4921,12 +4989,16 @@ struct Worker {
                         std::string lb;
                         if (!af->id_block_lobe(b.id, i, &lb)) {
                             ok = false;
+                            lb_bad("an archive");
                             continue;
                         }
                         std::vector<bids::DLobe> ls;
                         bool bad = false;
                         if (bids::lobes_of(lb.data(), lb.size(), tid, &ls, &bad)) take(std::move(ls));
-                        if (bad) ok = false;
+                        if (bad) {
+                            ok = false;
+                            lb_bad("an archive");
+                        }
                     }
                 }
             }
@@ -8844,7 +8916,7 @@ void copy_main() {
             j = std::move(c_jobs.front());
             c_jobs.pop_front();
         }
-        j();
+        run_job("copy", j);
     }
 }
 void arch_post(std::function<void()> f) {
@@ -8866,7 +8938,7 @@ bool on_worker(std::function<void()> f) {
     auto done = std::make_shared<std::promise<void>>();
     auto fut = done->get_future();
     post([f = std::move(f), done] {
-        f();
+        run_job("worker", f);   // (what it threw is said; the waiting caller goes on)
         done->set_value();
     });
     while (fut.wait_for(std::chrono::milliseconds(200)) != std::future_status::ready)
@@ -9055,7 +9127,7 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
             if (!g_worker || !g_worker->db.db) return;
             // (the open pieces know the chunk of their rows - recover() may renumber chunks: they are written first
             // and leave memory, a later result of theirs reads its rows again)
-            g_worker->flush();
+            g_worker->flush_all_lobes();   // (F6: their lobes too - the pieces leave memory below)
             rec = rot::recover(g_worker->db.db, dir, &e, &notice);
             for (auto it = g_worker->pieces.begin(); it != g_worker->pieces.end();) it = it->second.dirty ? std::next(it) : g_worker->ids_erase(it);
             if (rec >= 0) {
@@ -9221,7 +9293,7 @@ void arch_main() {
             a_wake = false;
         }
         if (g_stop.load()) break;
-        for (auto& j : js) j();
+        for (auto& j : js) run_job("archive", j);
         run_snaps();
         const int64_t ts = steady_ms();
         // (without the read connection the scan cannot run: it says so - once in 10 min - and the list stays not
@@ -10390,8 +10462,8 @@ bool delete_store_part(int vfo, int64_t track, std::vector<int64_t>* trsp) {
     // (the IDs heard there go with it: their open pieces, their directory entries, their stored pieces)
     for (auto it = w->pieces.begin(); it != w->pieces.end();)
         if (std::find(trs.begin(), trs.end(), it->first.first) != trs.end()) {
-            it->second.dirty = false;   // (deleted on purpose: not lost)
-            it = w->ids_erase(it);
+            it->second.dirty = false;
+            it = w->ids_erase(it, true);   // (deleted on purpose: nothing lost - its lobes neither, F6)
         } else {
             ++it;
         }
@@ -10741,14 +10813,23 @@ int del_pieces_step(DelJob& j, std::string* err) {
         del_took(t0);
         return -1;
     }
-    sqlite3_stmt *sel = nullptr, *del = nullptr, *upd = nullptr, *cnt = nullptr;
+    sqlite3_stmt *sel = nullptr, *del = nullptr, *upd = nullptr, *cnt = nullptr, *cb = nullptr;
     // (the lobe per ID: a piece's lobes lose the seconds its points lose - the row's lb rewritten with it)
     bool ok = sqlite3_prepare_v2(db, "SELECT rowid, t, track, k, hd, pts, lb FROM idp WHERE (t, track, k) > (?1, ?2, ?3) AND t < ?4 ORDER BY t, track, k LIMIT 64", -1, &sel,
                                  nullptr) == SQLITE_OK &&
               sqlite3_prepare_v2(db, "DELETE FROM idp WHERE rowid = ?", -1, &del, nullptr) == SQLITE_OK &&
               sqlite3_prepare_v2(db, "UPDATE idp SET n = ?, hd = ?, pts = ?, lb = ? WHERE rowid = ?", -1, &upd, nullptr) == SQLITE_OK &&
               sqlite3_prepare_v2(db, "INSERT INTO del_ids(track, tid, a, b, n) VALUES(?,?,?,?,?) ON CONFLICT(track, tid, a, b) DO UPDATE SET n = n + excluded.n", -1, &cnt,
-                                 nullptr) == SQLITE_OK;
+                                 nullptr) == SQLITE_OK &&
+              sqlite3_prepare_v2(db, "UPDATE chunks SET bytes = MAX(0, bytes - ?) WHERE k = ?", -1, &cb, nullptr) == SQLITE_OK;
+    // (fix round 1, F4: the chunk's bytes follow its rows - a row cut or deleted gives back what it held, its lobes too)
+    auto give_back = [&](int64_t k, int64_t n) {
+        if (!ok || n == 0) return;
+        sqlite3_reset(cb);
+        sqlite3_bind_int64(cb, 1, n);
+        sqlite3_bind_int64(cb, 2, k);
+        ok = del_done(cb);
+    };
     if (j.ct == INT64_MIN) j.ct = j.a - 60;   // (a piece's minute [t, t + 60) - one starting from a - 59 may hold points of the span)
     bool more = false;
     struct P {
@@ -10780,6 +10861,7 @@ int del_pieces_step(DelJob& j, std::string* err) {
                     sqlite3_reset(del);
                     sqlite3_bind_int64(del, 1, x.rowid);
                     ok = del_done(del);
+                    give_back(x.k, static_cast<int64_t>(x.hd.size() + x.pts.size() + x.lb.size()) + 60);
                 }
                 continue;
             }
@@ -10809,6 +10891,7 @@ int del_pieces_step(DelJob& j, std::string* err) {
                 sqlite3_reset(del);
                 sqlite3_bind_int64(del, 1, x.rowid);
                 ok = del_done(del);
+                give_back(x.k, static_cast<int64_t>(x.hd.size() + x.pts.size() + x.lb.size()) + 60);
                 continue;
             }
             d.ids = std::move(keep);
@@ -10825,6 +10908,7 @@ int del_pieces_step(DelJob& j, std::string* err) {
             else sqlite3_bind_blob(upd, 4, zl.data(), static_cast<int>(zl.size()), SQLITE_TRANSIENT);
             sqlite3_bind_int64(upd, 5, x.rowid);
             ok = del_done(upd);
+            give_back(x.k, static_cast<int64_t>(x.hd.size() + x.pts.size() + x.lb.size()) - static_cast<int64_t>(zh.size() + zp.size() + zl.size()));
         }
         if (j.b > j.a) j.pct = 36 + static_cast<int>(std::clamp<int64_t>((j.ct - j.a) * 18 / (j.b - j.a), 0, 18));
         if (ok && del_late(t0)) {
@@ -10832,7 +10916,7 @@ int del_pieces_step(DelJob& j, std::string* err) {
             break;
         }
     }
-    for (sqlite3_stmt* q : {sel, del, upd, cnt})
+    for (sqlite3_stmt* q : {sel, del, upd, cnt, cb})
         if (q) sqlite3_finalize(q);
     return del_end(db, ok, more ? 1 : 0, c0, j, err, t0);
 }

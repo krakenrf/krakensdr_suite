@@ -3,7 +3,7 @@
 #   tools/bhist_scale.sh [cost | day [days] [live_mb] [arch_mb]]      (default: cost, then a day)
 # Run from kraken_doa_v2 (or anywhere: it changes there). Builds the receiver's objects first (make, -j3), then the
 # harness into obj/bhist_scale/ and runs it there, niced; its store is made in obj/bhist_scale/bhist_scale_run and
-# deleted by the next run. Linux only (the written bytes come from /proc/self/io). A day takes ~15 min on a desktop.
+# deleted by the next run. Linux only (the written bytes come from /proc/self/io). A day takes ~25 min on a desktop.
 set -e
 cd "$(dirname "$0")/.."
 nice -n 10 make -j3 kraken_doa > /dev/null

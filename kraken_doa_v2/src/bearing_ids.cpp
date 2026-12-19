@@ -145,13 +145,18 @@ int g_lobe_zlevel = 6;
 
 namespace {
 // a mean lobe (sum / w, 0..1 a bin) min..max -> 0..255 - a VFO second's rule (bearing_history.cpp's flush)
-void quant(const float* acc, double w, std::vector<uint8_t>* q) {
+void quant(const float* acc, double w, std::vector<uint8_t>* q, float* mn_out = nullptr, float* mx_out = nullptr) {
     q->assign(LOBE_BINS, 0);
+    if (mn_out) *mn_out = *mx_out = 0;
     if (!(w > 0)) return;
     float mx = -1e30f, mn = 1e30f;
     for (int i = 0; i < LOBE_BINS; i++) {
         mx = std::max(mx, acc[i]);
         mn = std::min(mn, acc[i]);
+    }
+    if (mn_out) {
+        *mn_out = mn;
+        *mx_out = mx;
     }
     if (!(mx > mn)) return;
     const float sc = 255.0f / (mx - mn);   // (a scale and + 0.5: the worker settles every lobe a flush - no lround a bin)
@@ -164,12 +169,17 @@ void Lobe::add(const uint8_t* lobe, double n) {
     if (!(n > 0)) n = 1;
     if (acc.empty()) {
         acc.assign(LOBE_BINS, 0.0f);
-        if (q.size() == static_cast<size_t>(LOBE_BINS) && w > 0)   // (settled before: its mean x its weight again)
+        if (q.size() == static_cast<size_t>(LOBE_BINS) && w > 0 && sc) {   // (settled here: the sum it came from again)
+            const float d = (mx - mn) / 255.0f;
+            for (int i = 0; i < LOBE_BINS; i++) acc[static_cast<size_t>(i)] = mn + d * q[static_cast<size_t>(i)];
+        } else if (q.size() == static_cast<size_t>(LOBE_BINS) && w > 0) {   // (a stored lobe: its mean x its weight)
             for (int i = 0; i < LOBE_BINS; i++) acc[static_cast<size_t>(i)] = static_cast<float>(q[static_cast<size_t>(i)] / 255.0 * w);
-        else
+        } else {
             w = 0;
+        }
         q.clear();
         q.shrink_to_fit();
+        sc = false;
     }
     const float f = static_cast<float>(n / 255.0);
     for (int i = 0; i < LOBE_BINS; i++) acc[static_cast<size_t>(i)] += f * lobe[i];
@@ -178,7 +188,8 @@ void Lobe::add(const uint8_t* lobe, double n) {
 
 void Lobe::settle() {
     if (acc.empty()) return;
-    quant(acc.data(), w, &q);
+    quant(acc.data(), w, &q, &mn, &mx);
+    sc = true;
     acc.clear();
     acc.shrink_to_fit();
 }
@@ -618,11 +629,17 @@ bool lobes_of(const void* d, size_t n, const std::string& tid, std::vector<DLobe
     }
     for (uint64_t i = 0; i < c; i++) {
         const uint64_t tl = r.v();
-        if (!r.ok || tl > static_cast<uint64_t>(r.e - r.p)) break;
+        if (!r.ok || tl > static_cast<uint64_t>(r.e - r.p)) {
+            r.ok = false;
+            break;
+        }
         const bool match = tl == tid.size() && std::memcmp(r.p, tid.data(), tid.size()) == 0;
         r.p += tl;
         const uint64_t sl = r.v();
-        if (!r.ok || sl > static_cast<uint64_t>(r.e - r.p)) break;
+        if (!r.ok || sl > static_cast<uint64_t>(r.e - r.p)) {
+            r.ok = false;
+            break;
+        }
         if (!match) {
             r.p += sl;
             continue;
@@ -939,18 +956,23 @@ std::string enc_block_lobes(const std::vector<ArchPiece>& v) {
     for (const auto& a : v) o += a.lb;
     return o;
 }
-bool lobes_index(const void* d, size_t n, std::vector<std::pair<size_t, size_t>>* out) {
+bool lobes_index(const void* d, size_t n, size_t total, std::vector<std::pair<size_t, size_t>>* out) {
     out->clear();
-    Rd r{static_cast<const uint8_t*>(d), static_cast<const uint8_t*>(d) + n};
+    Rd r{static_cast<const uint8_t*>(d), static_cast<const uint8_t*>(d) + std::min(n, total)};
     if (r.u8() != 1) return false;
     const uint64_t c = r.v();
     if (!r.ok || c > 100000) return false;
-    std::vector<size_t> len;
-    for (uint64_t i = 0; i < c && r.ok; i++) len.push_back(static_cast<size_t>(r.v()));
+    std::vector<uint64_t> len;
+    for (uint64_t i = 0; i < c && r.ok; i++) len.push_back(r.v());
     if (!r.ok) return false;
-    size_t at = static_cast<size_t>(r.p - static_cast<const uint8_t*>(d));
-    for (size_t l : len) {
-        out->push_back({at, l});
+    // (a damaged file: a length past what is left - never added up first, so no sum wraps)
+    uint64_t at = static_cast<uint64_t>(r.p - static_cast<const uint8_t*>(d));
+    for (uint64_t l : len) {
+        if (at > total || l > total - at) {
+            out->clear();
+            return false;
+        }
+        out->push_back({static_cast<size_t>(at), static_cast<size_t>(l)});
         at += l;
     }
     return true;
