@@ -52,7 +52,9 @@ make -C kraken_doa_v2/plugins PLUGIN=<id>
 build_windows.bat   run.bat   windows/package.sh
 ```
 
-- At most `-j3` on a Pi (more can crash it).
+- At most `-j3` on a Pi (more can crash it). install.sh / run.sh's
+  autobuild default to cores - 1, capped by RAM (so 1-3 on a Pi); on a PC
+  use `make -j$(($(nproc)-1))`. Plugins compile one object per `.cpp`.
 - Web UIs need no rebuild: kraken_doa reads its page per request (refresh);
   heimdall reads `index.html` at startup (restart heimdall).
 - Builds use `-march=native` / `-mcpu=native`: build on the machine that

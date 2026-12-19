@@ -39,7 +39,7 @@
 #                               # built for another CPU / before a pull) is
 #                               # otherwise built first (scripts/autobuild.sh,
 #                               # progress page on :8070 / :8080; JOBS=N sets
-#                               # its parallel jobs, default by RAM, 1-3) -
+#                               # its parallel jobs, default cores - 1 by RAM) -
 #                               # also on the web page's Restart software
 #                               # after an update (Setup Settings -> Update)
 #   NO_TMUX=1 ./run.sh          # headless: no dashboards, log to files instead

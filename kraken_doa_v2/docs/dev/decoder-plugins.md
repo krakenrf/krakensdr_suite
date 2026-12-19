@@ -122,8 +122,12 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   - hidden: no control in the panel, set by a table row click; dab's Programme),
   helpers `plugins/sdk/kraken_dsp.hpp`, the shared library `plugins/lib/`,
   guide `plugins/SDK.md` (written for LLMs too)
-- `plugins/Makefile` builds `lib/build/libkrakendig.a`, then links each
-  plugin's sources + `sdk/plugin_host.cpp` + the library into its OWN
+- `plugins/Makefile` builds `lib/build/libkrakendig.a`, compiles each
+  plugin `.cpp` to its own object (`plugins/<id>/build/obj/<name>.o`: make
+  -j spreads a big plugin over the cores, an edit recompiles one file; a
+  header, `CXXFLAGS` or `LICENSE` change recompiles the plugin's objects - no
+  compiler-written `.d` files, as the AI assistant may write plugin folders),
+  then links them + `sdk/plugin_host.cpp` + the library into its OWN
   executable `plugins/<id>/build/decoder` (linked as decoder.tmp, then
   renamed: a running copy keeps its inode). The top Makefile's `plugins`
   target runs it with -k and only warns on failure; CMake has an ALL target.
