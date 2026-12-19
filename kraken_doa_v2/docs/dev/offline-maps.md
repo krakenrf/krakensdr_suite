@@ -3181,6 +3181,60 @@ failing on a mutant):
   Regression on the final page: round 11's 19 cases and these 10; all
   14 mutants; my round-9/10 file 94 / 94; Order 9's 13 stages; t13_auto
   37, t12_badge 6, t12_src 20; palette OK.
+- Fix round 13 (2026-12-19; the reviewer's re-runs of round 11 and the
+  coordinator's regression of round 12). Cases in `r11.py` (193102c2 /
+  this page):
+  - R13-1 the click on a "busy" row when the pause began at the tiles
+    (429 + Retry-After 600 after a drag): the view's tile was queued
+    already, `vtoAsk` returned at `t.busy` and `vto.uBusy` stayed set -
+    0 requests on each click / the queued request goes now as the
+    user's: 1 request (429, the pause goes on), then with the server
+    healthy a second click: Vector drawn.
+  - R13-2 404s without CORS at the region's edge, one look outside: at
+    the first pause's end MapLibre's requests still queued for the tiles
+    outside were sent, failed, a second pause (60 s), stored / no pause
+    after the return, nothing outside asked, the pan inside whole at
+    once. After a pause, until a readable answer, a queued tile the view
+    does not need waits (`vtoInView`, `j.tile` - the probe's too); a
+    retry the view does not need when due is forgotten (a column
+    answering 500, the view moved off: asked again 0 times in 44 s); an
+    address that failed unreadably counts once (`vto.nfS`); a guessed
+    pause is 30 s, never doubled, never stored (`VTO_GUESS`).
+  - R13-3 a pause of 10 min with 2 of 4 view tiles drawn: row '' / "busy",
+    "The server is busy until HH:MM." (no new string).
+  - R13-4 one tile, or one font file, redirected once: both rows "can't
+    be used", Street / a hole (the font: the labels drawn as when it
+    fails), that address asked once, rows ''; every tile redirected:
+    Street at once, both rows / Street at 30 s (rule (b)[i]), the chosen
+    row "can't be used" with the redirect tip, the other ''.
+  - R13-5 a 110 s outage: Vector back 81.6 s after the server / 45 s
+    (looks 3 s doubling to 60 s; the style's retry too).
+  - R13-6 tiles 429 + Retry-After 3600 after a zoom step (the old level
+    on screen): Vector with holes for the hour / Street 14.4 s after the
+    pause began, 0 requests meanwhile, "busy until HH:MM", a click: Vector;
+    the view whole: Vector through the pause (both pages).
+  - R13-7 every answer without CORS (the check too) and two zoom steps and
+    a drag: after `dead`, only the looks (2 requests in 15 s, 5 in 150 s,
+    at 1.6, 7.9, 20.2, 44.5, 92.7 s); a 3 s cut with a zoom: never Street,
+    whole 0.5 s after the connection.
+  Changed expectations: round 12's `Z.pause_zoom` (a 1 h pause after a
+  zoom: the map stayed) - now Street after 15 s (R13-6); round 11's `G`
+  redirects the STYLE (every tile redirected is `R13.redir_all`, R13-4);
+  `tabs.vto_vt_redir` (tiles redirected) - the map starts again, its
+  round-11 precondition (both layers unusable) only for rounds 11 / 12;
+  `Z.cut3` - whole within 10 s after the connection (R13-7; 0.5 s).
+  Mutants (each fails its case): the click not taking a queued request
+  over (R13-1), queued tiles outside the view sent after a pause (R13-2
+  (a)), any redirect unusable (R13-4), requests other than the looks
+  while dead (R13-7: 17 in 15 s), a long pause with something on screen
+  keeping its holes (R13-6). Retries asked whatever the view (R13-2 (a))
+  survives: MapLibre itself does not ask again, on `refreshTiles`, a tile
+  it no longer has in view - the filter is a second guard.
+  Regression on the final page: `r11.py` 40 / 40 (G after its change);
+  20 mutants, 19 killed; my round-9/10 file 94 / 94 (the redirect tabs
+  case after its change); Order 9's 13 stages; t13_auto 37, t12_badge 6,
+  t10_guard 48, t12_src 20; palette OK; `pace.nocors` (429 without CORS)
+  8 tile requests in 150 s (limit 20).
 
 ## 12. Vector maps: page notes - downloading
 
