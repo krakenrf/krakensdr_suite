@@ -52850,7 +52850,8 @@ function bhIdChipMarks() {
 }
 // A chip's ID (or the IDs list's lit row's) picked at the paused playhead: its moment asked over the chip's span
 // around the playhead's second - the receiver answers its point nearest the second, the playhead goes there
-// (bhClkAsk, bhPinTo): an aircraft heard every few seconds has no point at most seconds (W14). Null: the second's
+// (bhClkAsk, bhPinTo): an aircraft heard every few seconds has no point at many seconds (W14). The span asked is
+// symmetric (the receiver answers the point nearest its middle): at most the chips' span either side. Null: the second's
 function bhIdNearOf(tid, pl) {
   if (bhClk.live || bhClk.play || bhRpView()) return null;
   const {M, w} = bhIdChipMarks();
