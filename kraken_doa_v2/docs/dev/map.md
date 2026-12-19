@@ -347,7 +347,13 @@ with every provider (Custom too); Street stays the default.
   section 6; fix round 11), keyed `vt|<server>|<key>` (`mapSrcKey`), on
   the layer's own health, not the raster tiles'. An HTTP answer of any
   status is an answer. The server does not answer only when (i) the view
-  has NOTHING drawn from it (`vtoViewHas`: a tile of the view loaded) and
+  has NOTHING of it on screen (`vtoViewHas`, fix round 12: a tile of the
+  chosen style's main source - the most detail; landcover alone is an
+  empty-looking map - loaded in this page - `got`, kept when a later ask of the
+  same address fails - that overlaps the view at its tile zoom or at a
+  level MapLibre draws in place of missing ones, 10 up / 3 down; after a
+  zoom step the level before counts, as MapLibre keeps drawing it; its
+  view's own addresses at the new level are all new) and
   no usable answer (style or tile) has come for 30 s since its first
   failure (`vto.badAt`, `VTO_QUIET` - errors, short pauses that repeat)
   or a pause ends more than 15 s from now (`VTO_DOWN_HOLD`; then at
@@ -363,7 +369,8 @@ with every provider (Custom too); Street stays the default.
   (`VTO_FALL_WAIT`; until then the map stays with its holes). Vector's
   picture stays on screen while Street's tiles of the view load
   (`mapAuto.fprep`, `mapFallReady`, `MAP_AUTO_PREP` at most): never a
-  frame of the grid. The latch's look again (`mapAutoProbe`): 3 s after,
+  frame of the grid; the badge keeps naming it meanwhile ("Online map",
+  never "No internet" for those frames). The latch's look again (`mapAutoProbe`): 3 s after,
   doubling to 5 min, and at once at the browser's `online` event - ONE
   request, round the view's tiles; an answer ends it when (i) / (ii) no
   longer hold - a pause running out ends nothing (its requests still wait:

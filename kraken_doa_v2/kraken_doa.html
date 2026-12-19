@@ -6009,7 +6009,7 @@ const VTO_PAR = 6, VTO_STYLE_MAX = 2 * 1048576, VTO_LAYERS_MAX = 1000, VTO_SRC_M
 // while the server answers: a pause as for a 429; a pause VTO_HOLD_MAX at most; the "nothing drawn" verdict
 // needs features in VTO_JUDGE_N layers of the loaded tiles; VTO_MEM_*: the answers kept in the page (vtoMemPut)
 const VTO_TO_STYLE = 15000, VTO_TO_TILE = 20000, VTO_TO_FILE = 8000, VTO_TO_GAP = 20000, VTO_TO_OWN = 60000, VTO_CHECK = 8000;
-const VTO_DOWN_HOLD = 15000, VTO_QUIET = 30000, VTO_FALL_WAIT = 15000, VTO_NF = 4, VTO_HOLD_MAX = 3600000, VTO_JUDGE_N = 3;
+const VTO_DOWN_HOLD = 15000, VTO_QUIET = 30000, VTO_FALL_WAIT = 15000, VTO_NF = 4, VTO_ON_UP = 10, VTO_ON_DOWN = 3, VTO_HOLD_MAX = 3600000, VTO_JUDGE_N = 3;
 const VTO_MEM_N = 400, VTO_MEM_BYTES = 24 * 1048576, VTO_MEM_USE = 15000;
 const VTO_NONE = 'not from the vector map server', VTO_STRIKES = 'kraken_vto_strikes', VTO_OUT = 'kraken_vto_out', VTO_HOLD = 'kraken_vto_hold';
 const VTO_ROW_TIP = 'OpenStreetMap as a vector map, from the internet.';
@@ -27120,7 +27120,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // its notice over the layer shown instead - VECTOR BASE MAP)
     const vt = vecCrashNotice() || (mapDrawnL().vec ? vecNotice() : null);   // (🗺 the trip's notice also over a saved map drawn by itself)
     const off = vt !== null ? !!vt : mapAuto.fk ? mapRasterDown() :
-                mapAuto.prep && mapAuto.prep.down ? $id('map-offline').style.display === 'block' :   // (🗺 rule (c)'s quiet switch: kept as it was, as the badge)
+                mapAuto.prep && mapAuto.prep.down || mapAuto.fprep ? $id('map-offline').style.display === 'block' :   // (🗺 rule (c)'s quiet switch, 🌐 Street made ready under Vector: kept as it was, as the badge)
                 mapSrcDown(blk) && mapAuto.why !== 'down' && !(mapDrawnL().ovt && vtoViewHas());   // (🗺 a saved map drawn because of it: the badge says so; 🌐 Street in place of Vector: Street's own; Vector with part of the view drawn - its holes: the badge says so)
     mapSrcBadge();   // 🗺 where the base map in view comes from (next to Layers)
     const ob = $id('map-offline');
@@ -27204,8 +27204,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const Lc = mapLayer(), [who, src] = mapSrcName(Lc);
       const why = mapAuto.L !== L ? '' : mapAuto.why === 'down' ? '; ' + who + mapSrcNoAns(Lc) : ', in place of ' + src;
       st = [lk, 'off', '"' + (L.name || L.saved) + '" - saved in this receiver' + why + (d ? ' · data ' + d : ''), 1];
-    } else if (mapAuto.prep && st0) {
-      // (the saved map being made ready: what is on screen stays named)
+    } else if ((mapAuto.prep || mapAuto.fprep) && st0) {
+      // (the saved map being made ready, or 🌐 Street in place of Vector: what is on screen stays named)
     } else if (st0 && st0[3] && (c.w || !c.n)) {
       st = [lk, 'on', mapSrcVtoPre(L) + mapSrcName(L)[1] + ', from the internet'];
     } else if (!c.w && c.n) {
@@ -29071,11 +29071,25 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     return vtoViewHas() ? '' : 'none';
   }
   function vtoDownNow() { return !!vtoDownWhy(); }
-  // the view has something drawn from the server: a tile of it loaded (the chosen style's)
+  // the view has something of the server's map ON SCREEN: a tile of the chosen style's main source (the most
+  // detail, vtoMain - a coarse one such as landcover alone is an empty-looking map) loaded in this page
+  // (t.got - kept when a later ask of the same address fails: MapLibre asks a tile again past the source's
+  // deepest level and keeps drawing the one it has) that overlaps the view, at the view's tile zoom or at
+  // one MapLibre draws in its place while those are missing (after a zoom step: the level before; parents
+  // up to VTO_ON_UP levels, children down to VTO_ON_DOWN - its SourceCache's maxUnderzooming /
+  // maxOverzooming, 10 / 3 in 4.x). The page's own record of what it served, no MapLibre internals
   function vtoViewHas() {
     const th = VTO_KEYS[mapState.layer], st = th && vto.st[th];
-    if (!st || st.s !== 'ok') return false;
-    for (const u of vtoViewUrls()) { const t = vto.ts.get(u); if (t && t.st === 'ok') return true; }
+    if (!st || st.s !== 'ok' || !(mapW > 0 && mapH > 0)) return false;
+    const rec = st.rec, mi = vtoMain(rec), sc = 256 * Math.pow(2, mapState.z), vz = Math.min(rec.mz[mi], Math.max(0, Math.floor(mapState.z - 1)));
+    const l = mapState.mx - mapW / 2 / sc, r = mapState.mx + mapW / 2 / sc, tp = mapState.my - mapH / 2 / sc, bt = mapState.my + mapH / 2 / sc;
+    for (const t of vto.ts.values()) {
+      const k = t.got;
+      if (!k || k[0] !== mi || k[4] !== th) continue;
+      const z = k[1], n = Math.pow(2, z);
+      if (z < vz - VTO_ON_UP || z > vz + VTO_ON_DOWN || (k[3] + 1) / n <= tp || k[3] / n >= bt) continue;
+      for (const w of [-1, 0, 1]) if ((k[2] + 1) / n + w > l && k[2] / n + w < r) return true;
+    }
     return false;
   }
   // R11-2: the answers kept in the page (tiles, fonts, sprite - VTO_MEM_N / VTO_MEM_BYTES at most, the
@@ -29255,7 +29269,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!vtoOwn(url)) return Promise.reject(new Error(VTO_NONE));   // (the host lock, at the request)
     const kept = vtoMemGet(url);   // (R11-2: laid out again after a font / sprite file came - nothing asked again)
     if (kept) {
-      if (tile) { const T0 = vtoTs(url); T0.st = 'ok'; }
+      if (tile) { const T0 = vtoTs(url); T0.st = 'ok'; T0.got = [tile.i, tile.z, tile.x, tile.y, vto.theme]; }
       return Promise.resolve(kept).then(k2 => params.type === 'json' ? {data: JSON.parse(new TextDecoder().decode(k2))} : {data: k2});
     }
     const sig = ac && ac.signal, gen = vto.gen, T = tile ? vtoTs(url) : null;
@@ -29275,7 +29289,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }).then(b => {
       end();
       if (gen !== vto.gen) throw new Error(VTO_NONE);
-      if (T) { vtoGood(); T.st = 'ok'; vto.bytes += b.byteLength; vto.retry.delete(rk); vtoMvtNames(tile.i, b); }   // (the source's health: its tiles and style only)
+      if (T) { vtoGood(); T.st = 'ok'; T.got = [tile.i, tile.z, tile.x, tile.y, vto.theme]; vto.bytes += b.byteLength; vto.retry.delete(rk); vtoMvtNames(tile.i, b); }   // (the source's health: its tiles and style only)
       vtoMemPut(url, b);
       if (params.type === 'json') return {data: JSON.parse(new TextDecoder().decode(b))};
       return {data: b};
