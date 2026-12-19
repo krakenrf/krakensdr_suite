@@ -50834,8 +50834,10 @@ function bhPinTo(o, q) {
   if (!bhMomentAlive(o) || (o.gs !== undefined && o.gs !== bhGSubj())) return;   // (its VFO retuned / gone, another subject meanwhile)
   bhPin = o;
   // (a chip's ID's point nearest the playhead - bhIdNearOf: the playhead goes to it; none there: the second's gap)
+  // (kept as that second's answer too: asked again - a heat map loaded lets the pin go - it is not asked twice)
   if (q && q.near !== undefined && !o.gap && Number.isFinite(o.t_ms)) {
-    const sec = Math.floor(o.t_ms / 1000);
+    const sec = Math.floor(o.t_ms / 1000), q2 = bhAtOf({zone: 'act', t: sec, s0: sec, s1: sec}, false);
+    if (q2 && q2.gs === q.gs) { o.key = q2.key; if (sec < bhNow() - 5) bhAtCache.set(q2.key, o); }
     if (sec !== Math.floor(bhClk.t) && sec < bhNow() - 1) { bhClkByPtr = true; try { bhClockSet({t: sec}); } finally { bhClkByPtr = false; } }
   }
   // (a "not known" moment at a paused playhead: asked again when it expires - playing asks the seconds anyway)
