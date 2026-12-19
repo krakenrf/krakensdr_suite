@@ -50557,7 +50557,7 @@ function bhAtParse(q, m) {
   // (the moment's IDs: an older receiver answers ..:1 without them - none then)
   if (q.ids && Array.isArray(m.ids)) {
     o.ids = m.ids.filter(e => e && typeof e.h === 'string' && typeof e.id === 'string'); o.idsTotal = +m.ids_total || o.ids.length;
-    o.idsCut = !!m.ids_cut; o.idsPart = q.part ? [q.t0, q.t1, q.row] : null;
+    o.idsCut = !!m.ids_cut; o.idsPart = q.part ? [q.t0, q.t1, q.row] : null; o.idsSpan = [q.t0, q.t1];
   }
   return o;
 }
@@ -50657,9 +50657,12 @@ function bhClkAsk(force) {
   if (!bhClkSeen()) { bhClkSec = null; bhPinKey = null; bhAtPinQ = null; if (bhPin) { bhPin = null; bhApplyView(); } return; }
   const s = Math.floor(bhClk.t);
   if (!force && s === bhClkSec && bhPinKey) return;
+  // (a chip's ID just picked: its point nearest this second within the chip's span - bhIdNearOf; one question)
+  const N = bhId.near, P = bhUi.id;
+  const nr = N && !bhClk.play && N.s === s && P && P.tid === N.tid && P.pl === N.pl && bhIdIsH(bhGSubj()) && performance.now() - N.at < 15000 ? N : null;
   // (paused, the second's own IDs come with it - the chips and the lobe's marks are the second's, never a column's
   // (G5); playing, the window's answers - ATS - carry none: the traces', or "zoom in" where a row is wider than 10 s)
-  const q = bhAtOf({zone: 'act', t: bhClk.t, s0: s, s1: s}, !bhClk.play);
+  const q = bhAtOf({zone: 'act', t: bhClk.t, s0: nr ? s - nr.d : s, s1: nr ? s + nr.d : s}, !bhClk.play);
   const o = q ? bhAtCache.get(q.key) : null;
   // (no status / no subject yet / the socket down: not asked - the moment shown is not the playhead's and says so;
   // asked by itself at this connection's status / when the subject settles - bhClkNeedAsk; G1)
@@ -50672,6 +50675,7 @@ function bhClkAsk(force) {
   bhClkNeed = null;
   bhClkSec = s;
   q.clk = true;
+  if (nr) { bhId.near = null; q.near = s; }
   if (o) { if (bhClk.play) bhAtsPump(); bhPinTo(o, q); return; }
   bhPinKey = q.key; bhPinAfter = null;
   bhClkWait(q);
@@ -50829,6 +50833,13 @@ function bhPinTo(o, q) {
   if (bhClk.live) return;   // (LIVE meanwhile: no moment kept)
   if (!bhMomentAlive(o) || (o.gs !== undefined && o.gs !== bhGSubj())) return;   // (its VFO retuned / gone, another subject meanwhile)
   bhPin = o;
+  // (a chip's ID's point nearest the playhead - bhIdNearOf: the playhead goes to it; none there: the second's gap)
+  // (kept as that second's answer too: asked again - a heat map loaded lets the pin go - it is not asked twice)
+  if (q && q.near !== undefined && !o.gap && Number.isFinite(o.t_ms)) {
+    const sec = Math.floor(o.t_ms / 1000), q2 = bhAtOf({zone: 'act', t: sec, s0: sec, s1: sec}, false);
+    if (q2 && q2.gs === q.gs) { o.key = q2.key; if (sec < bhNow() - 5) bhAtCache.set(q2.key, o); }
+    if (sec !== Math.floor(bhClk.t) && sec < bhNow() - 1) { bhClkByPtr = true; try { bhClockSet({t: sec}); } finally { bhClkByPtr = false; } }
+  }
   // (a "not known" moment at a paused playhead: asked again when it expires - playing asks the seconds anyway)
   clearTimeout(bhPinNokT);
   if (o.exp) bhPinNokT = setTimeout(() => { if (bhPin === o && !bhClk.live && !bhClk.play) bhClkAsk(true); }, Math.max(50, o.exp - performance.now() + 20));
@@ -51809,6 +51820,7 @@ const BH_ID_HEARD = 120;     // s: an ID heard this recently is being heard (a p
 const BH_NUM = new Intl.NumberFormat();   // (a number's toLocaleString builds a formatter per call: per row too slow)
 let bhId = {sk: '', dir: null, list: null, tr: null, found: null, req: 0, sent: 0, okTid: '', recheck: '', gaveUp: false, lost: false, waitAt: null,
             hAsk: null, hl: '', freeze: null, renders: 0, rowEl: null, marked: new Map(), key: '', selKey: '', q: '', qT: null,
+            near: null,   // (a chip's pick: its point nearest the playhead asked - bhIdNearOf)
             // (k.t.g: the filter, span and frame of the traces' question built last - its fly carries them)
             k: {q: {fly: null, want: {}, last: -1e9, t: null, done: null}, t: {fly: null, want: {}, last: -1e9, t: null, g: null, done: null}}};
 let bhCurGS;                 // the graph's subject the state was set up for (bhReconcile)
@@ -52472,12 +52484,13 @@ function bhIdPick(e) {
   if (P0 && P0.tid === e.id && P0.pl === pl && bhIdPickHere()) { bhIdUnpick(); return; }
   const S = bhIdSubj(), X = bhXCap() && BH_X_PL.test(pl);
   if (!X && !(S && S.track > 0)) return;   // (an older receiver: a pick is its frequency's - none on a lane)
+  const near = bhIdNearOf(e.id, pl);   // (before the subject changes: the chips of now)
   const [t0, t1] = bhRange(), last = +e.last || +e.l || 0;
   const inView = (+e.l >= t0 && +e.f < t1) || !!e.inView;
   if (!inView && last > 0 && !(bhLive() && last >= bhNow() - BH_ID_HEARD)) bhViewSet(Math.min(last + 1, bhNow()));
   bhUi.id = {mhz: S && S.track > 0 ? S.mhz : 0, tid: e.id, t1: 0, last, first: +e.first || 0, label: typeof e.label === 'string' ? e.label.slice(0, 200) : '', pl, pk: !!(e.packet || e.pk)};
   bhUi.idx = X ? {tid: e.id, pl} : null;
-  bhId.gaveUp = false; bhId.lost = false; bhId.hAsk = null;
+  bhId.gaveUp = false; bhId.lost = false; bhId.hAsk = null; bhId.near = near;
   // (it came from the receiver's answer: no check needed - an X pick's frequencies are asked: bhXSync)
   if (X) { bhX.ok = bhXKey(bhUi.id); bhX.w = null; bhX.endWait = false; if (bhLive()) bhXArm(); }
   else bhId.okTid = S.sk + '|' + e.id;
@@ -52491,7 +52504,7 @@ function bhIdUnpick() {
   if (!bhUi.id) return;
   bhUi.id = null; bhUi.idx = null;
   bhX.ok = ''; bhX.w = null; bhX.endWait = false; bhX.endAt = null;
-  bhId.okTid = ''; bhId.recheck = ''; bhId.lost = false; bhId.gaveUp = false; bhId.hAsk = null; bhId.waitAt = null;
+  bhId.okTid = ''; bhId.recheck = ''; bhId.lost = false; bhId.gaveUp = false; bhId.hAsk = null; bhId.waitAt = null; bhId.near = null;
   bhSave();
   bhReconcile(); bhTkKick();
   bhIdRender();
@@ -52795,13 +52808,18 @@ function bhIdMarkRows(M) {
 // a picked ID's moment: the lane's traced IDs at its time; LIVE: the traced IDs of the newest rows (10 s at least).
 // Nothing is asked for them: the traces are the sub-lanes'
 const BH_CHIPS = 8;   // chips shown at most (then "+N": the IDs list)
-function bhIdMarksAt(t, win) {
-  const T = bhIdTrCur();
-  if (!T || !(T.rows > 0) || !Number.isFinite(t)) return [];
+// the trace rows [r0, r1] of [t - win, t] (null: none)
+function bhIdRowsAt(T, t, win) {
+  if (!T || !(T.rows > 0) || !Number.isFinite(t)) return null;
   const bin = (T.t1 - T.t0) / T.rows;
   const r0 = T.sg ? Math.max(0, Math.ceil(bhTrRowAt(T, t))) : Math.max(0, Math.floor((T.t1 - t) / bin));
   const r1 = T.sg ? Math.min(T.rows - 1, Math.floor(bhTrRowAt(T, t - win))) : Math.min(T.rows - 1, Math.floor((T.t1 - (t - win)) / bin));
-  if (r0 > r1) return [];
+  return r0 > r1 ? null : [r0, r1];
+}
+function bhIdMarksAt(t, win) {
+  const T = bhIdTrCur(), R = bhIdRowsAt(T, t, win);
+  if (!R) return [];
+  const [r0, r1] = R;
   const key = T.ck + ':' + r0 + ':' + r1;
   if (bhId.atK === key) return bhId.atV;
   const out = [];
@@ -52813,17 +52831,34 @@ function bhIdMarksAt(t, win) {
   bhId.atK = key; bhId.atV = out;
   return out;
 }
+// (w: the span [a, b) s the chips were taken from - the moment's question, else the trace rows)
 function bhIdChipMarks() {
   if (!bhIdShown() || bhModeNow() !== 'live' || bhRpView()) return {M: [], o: null};
   const o = bhView && bhView.src === 'hist' && !bhView.gap ? bhView : null;
-  if (o && !o.idh) return {M: bhIdMarks(o), o};
+  if (o && !o.idh) {
+    const T = o.ids ? null : bhIdTrCur(), r = T && T.rows > 0 ? bhTrRowAt(T, o.t_ms / 1000) : -1, p = o.ids && (o.idsPart || o.idsSpan);
+    return {M: bhIdMarks(o), o, w: p ? [p[0], p[1] + 1] : Number.isInteger(r) && r >= 0 && r < T.rows ? bhTrRowT(T, r) : null};
+  }
   const T = bhIdTrCur(), t = o ? o.t_ms / 1000 : bhClk.live ? bhNow() : bhClk.t;
   const bin = T && T.rows > 0 ? (T.sg ? bhTrBinAt(T, t) : (T.t1 - T.t0) / T.rows) : 0;
   // (no moment with a bearing at the playhead - a second without a row: in the past the IDs of its trace row up to 10 s
   // wide, never a wider column's (G5: a 24 h column is ~1.5 min - a chip of an ID heard a minute away); in LIVE the
   // newest column's, as the present has no second of its own yet)
   if (!bhClk.live && !o && bin > BH_ID_ROW_MAX) return {M: [], o, coarse: true};
-  return {M: bhIdMarksAt(t, o ? 0 : bhClk.live ? Math.max(bin, 10) : bin), o};
+  const win = o ? 0 : bhClk.live ? Math.max(bin, 10) : bin, R = bhIdRowsAt(T, t, win);
+  return {M: bhIdMarksAt(t, win), o, w: R ? [bhTrRowT(T, R[1])[0], bhTrRowT(T, R[0])[1]] : null};
+}
+// A chip's ID (or the IDs list's lit row's) picked at the paused playhead: its moment asked over the chip's span
+// around the playhead's second - the receiver answers its point nearest the second, the playhead goes there
+// (bhClkAsk, bhPinTo): an aircraft heard every few seconds has no point at many seconds (W14). The span asked is
+// symmetric (the receiver answers the point nearest its middle): at most the chips' span either side. Null: the second's
+function bhIdNearOf(tid, pl) {
+  if (bhClk.live || bhClk.play || bhRpView()) return null;
+  const {M, w} = bhIdChipMarks();
+  if (!w || !M.some(m => m.id === tid && (!m.e || (m.e.plugin || '') === pl))) return null;
+  const s = Math.floor(bhClk.t), a = Math.floor(w[0]), b = Math.ceil(w[1]) - 1;
+  if (s < a || s > b) return null;
+  return {tid, pl, s, d: Math.min(BH_AT_ID_MAX / 2, Math.max(1, s - a, b - s)), at: performance.now()};
 }
 // what the chips cannot say: a part (the traced IDs only, a read limit, an hour of a longer row) - from the readout's
 // line before the chips (the IDs view's): never "nobody" while untraced IDs may have been heard

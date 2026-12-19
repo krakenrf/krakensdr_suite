@@ -7565,6 +7565,41 @@ each).
   at the end); `w12/prof/prof.py` + `cmp.py` (the engine's result before / after on saved exports);
   `tools/replay_validate.mjs` 3b (the fast path vs the engine record by record, committed).
 
+## A chip's ID not heard at the playhead's second (2026-12-20, work order W14-CHIP)
+
+**What.** The chips under the moment (`bhIdChipMarks`) name the IDs of a span, not of one second: a click on the
+graph asks the moment over the graph's row (its IDs: `BRG_HIST_AT ..:1` over that row, `o.idsSpan`), a picked ID's
+moment shows the IDs traced in its trace row (`bhIdMarksAt`, up to 10 s). An aircraft is heard every few seconds, so
+a chip's ID often has no point at the playhead's exact second; its pick asked that second and showed "not heard", no
+lobe (acceptance: `t_idlobe_w11.py` failed ~1 run in 3 with `gap: true`). Now `bhIdPick`, paused in the past, asks
+`bhIdNearOf` first: an ID among the chips (a chip, its lit row in the IDs list, its sub-lane - every way to
+`bhIdPick`) gets `bhId.near` = the playhead's second and the chips' span `w`; `bhClkAsk` then asks the ID's moment
+over [s - d, s + d] (d: the farther edge of the span, at least 1 s, at most half of `BH_AT_ID_MAX`) instead of [s, s] -
+still one question; the receiver answers the point nearest the middle (`id_at_x`, b -1), so the playhead's second
+itself when the ID was heard then. `bhPinTo` moves the playhead to the point's second (`bhClockSet` as the pointer's,
+no second question) and keeps the answer as that second's too (`o.key`, `bhAtCache`): the ID's heat map loaded right
+after the pick lets the pin go (`bhRpLoaded`) and the map asks the playhead's second again - answered from the cache.
+Not heard in the span at all (a guard - a chip's ID was heard there): the gap as before.
+
+Unchanged: LIVE (a chip pressed picks the ID, the clock stays LIVE, no moment asked), playing (the window's answers),
+an ID not among the chips (its moment at the playhead's second, "not heard" when it was not), the heat map (of the
+view's span), the older receiver (the same question; its answer without a lobe draws the line). The span is symmetric
+around the playhead, so the point found may lie just outside the chips' span when it is nearer than any inside: the
+playhead moves at most the span's width (a row: 6 s at the 1 h view).
+
+**Tests** (job scratch `w14/x/out/`; the receiver built from d846a8ee's sources on 28600-28604 with the adsb plugin;
+the six-aircraft ADS-B scene; headless Chromium, real clicks; before = d846a8ee's page):
+- New `t_chipnear.py`: the receiver asked which aircraft is heard at which second; the playhead put at a second where
+  A is heard and B is not (B heard the second before or after), A's chip pressed, then B's chip - B's own moment with
+  its lobe, the playhead moved onto it (1 s in every run; the row 6 s), the receiver has B's point there, paused in
+  the past, one `BRG_HIST_AT` for the click; 1920x1080 and 390 px keep it; the same with B's lit row in the IDs
+  list; a chip pressed in LIVE: picked, still LIVE, nothing asked. d846a8ee: 12 of 22 (B's moment a gap, both ways) -> 22 of 22 in
+  each of 3 runs.
+- `t_idlobe_w11.py` (W11's journey, the graph clicked 40 s back, two chips): d846a8ee 1 run of 3 failed (`gap: true`
+  on chip 1) -> 5 of 5 runs 19 of 19.
+- Unchanged: `t_idheat.py` 45 of 45 (and its `old` run on the older receiver 8 of 8), `t_idday.py` 21 of 21. (A second
+  `t_idheat` run on d846a8ee's page stopped at step 3: B's moment a gap, its chip gone - the same defect.)
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite
