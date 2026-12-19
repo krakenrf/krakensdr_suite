@@ -242,6 +242,21 @@ also sent without `max`). With `max` the span may hold at most 2,000,000 rows
 (they are all read; else `413`). The page's replay asks for at most 120,000.
 Closing the request stops the export.
 
+Optional `&id=<handle>` (2026-12-20; the status' `brg_hist.ids.heat` = 1): one
+ID's seconds only - `I<track>.<hex>` (on that frequency) or `X<plugin>.<hex>`
+(on every frequency), the handles of `BRG_HIST_AT`; `track` is then not read,
+`&spans=` and `&max=` work as above (`max`: of each k consecutive seconds the
+most confident), with `&arch=` or a malformed handle `400`, none of its seconds
+in the span `404`, a span over `span_max` or more than 2,000,000 of its points
+`413`. Each second is a data point row (`row_flags` as above): its own DoA lobe
+(a second recorded without one: its bearing as a one-degree lobe) blurred by
+the heat map's bearing sigma of that second's heading - hypot(2, static or
+typed 1 | compass 4 | GPS course 5.5) - at its heading; `freq_hz` the frequency
+of most of its seconds on every row, `decimator_id` 0, `power_db` 0. The answer
+carries `X-Kraken-Id: <the handle>`. A receiver before ignores `&id=` and
+sends the whole frequency's rows without that header: a client checks the
+header before taking the rows as the ID's.
+
 The legacy formats (the KrakenSDR Android app's; `docs/dev/log-replay.md`):
 CSV = one `DOA_value.html` line per row, SQLite = `entries` + `meta`
 (`format_version` 1, `app` kraken_doa_v2). Rows in time order, every VFO's
@@ -301,7 +316,7 @@ in the per-connection queue (one waiting `BRG_HIST_Q` and one `BRG_HIST_AT`
 by track, beside one per VFO).
 
 IDs in the history (2026-12-05; a receiver whose `brg_hist` status has
-`ids` = `{v:1, on, span_max:604800, dropped}` has them; full contract:
+`ids` = `{v:1, on, span_max:604800, dropped}` has them - later keys: `across`, `lobe`, `lobes_lost`, `heat` (the export route's `&id=`, 2026-12-20); full contract:
 `docs/dev/bearing-history.md`, "IDs in the history"): every ID a decoder
 names (a P25 unit, an aircraft's ICAO address ...; transmission and packet
 talkers, not spatial / unnamed / volatile ones) gets a bearing per second on

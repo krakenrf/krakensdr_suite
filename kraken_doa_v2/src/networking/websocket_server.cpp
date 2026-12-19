@@ -1396,6 +1396,17 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 res->writeStatus("400 Bad Request")->end(err);
                 return;
             }
+            // &id=<I<track>.<hex> | X<plugin>.<hex>> (an ID's heat map, 2026-12-20): only that ID's seconds, each a data
+            // point of its own lobe (or its point) at its heading - the answer names it in X-Kraken-Id (a receiver
+            // before ignores &id=: a page checks the header, and the status' brg_hist.ids.heat)
+            const std::string idq(req->getQuery("id"));
+            if (!idq.empty()) {
+                sp.idh = url_decode(idq);
+                if (!bhist::id_handle_ok(sp.idh) || !sp.arch.empty()) {
+                    res->writeStatus("400 Bad Request")->end(sp.arch.empty() ? "id: I<track>.<hex> or X<plugin>.<hex>" : "id and arch: not together");
+                    return;
+                }
+            }
             // &max=<rows>: at most ~that many (the replay's limit) - of each k rows of a VFO's (per track) the one
             // with the highest confidence, in time order; k in X-Kraken-Every. With track=-1 every track is thinned alike
             const std::string mx(req->getQuery("max"));
@@ -1413,10 +1424,11 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             // (atomic: the export thread reads it to stop an export nobody waits for)
             auto aborted = std::make_shared<std::atomic<bool>>(false);
             res->onAborted([aborted]() { *aborted = true; });
-            const bool ok = bhist::export_stream(sp, bhist::StreamDoneNote([res, aborted, dl](int code, const std::string& path, int64_t rows, int64_t first, int64_t every, const std::string& note) {
+            const std::string idh = sp.idh;
+            const bool ok = bhist::export_stream(sp, bhist::StreamDoneNote([res, aborted, dl, idh](int code, const std::string& path, int64_t rows, int64_t first, int64_t every, const std::string& note) {
                 auto drop = [](const std::string& f) { std::error_code ec; std::filesystem::remove(f, ec); };
                 if (!loop) { if (code == 200) drop(path); return; }
-                loop->defer([res, aborted, dl, code, path, rows, first, every, drop, note]() {
+                loop->defer([res, aborted, dl, code, path, rows, first, every, drop, note, idh]() {
                     if (*aborted) { if (code == 200) drop(path); return; }
                     if (code != 200) {
                         const char* st = code == 404 ? "404 Not Found" : code == 410 ? "410 Gone" : code == 413 ? "413 Payload Too Large"
@@ -1428,6 +1440,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                     res->writeHeader("X-Kraken-Rows", std::to_string(rows));
                     res->writeHeader("X-Kraken-First", std::to_string(first));
                     res->writeHeader("X-Kraken-Every", std::to_string(every));
+                    if (!idh.empty()) res->writeHeader("X-Kraken-Id", idh);
                     // (round 9, D2: blocks of an archive that did not decode were skipped - the rows are not all there)
                     if (!note.empty()) res->writeHeader("X-Kraken-Partial", note);
                     stream_download(res, path, dl);

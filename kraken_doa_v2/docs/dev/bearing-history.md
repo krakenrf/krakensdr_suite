@@ -6124,8 +6124,9 @@ file's, as before): the bar shows only the readout and Clear there.
 **What a heat map is of** (`bhRangeSubj`): the selected lane (`track=L<v>`: every frequency it recorded), the filter's
 frequency or an earlier frequency (its track), the pick: an X pick on the lanes' wire the selected lane (the one its
 run was found on - `L<v>`), with the filter on the filter's frequency, an I pick (an older receiver) its frequency -
-the export route keeps no single ID, so the heat map holds every ID on it, and its line says so (an open question for
-a later round: an ID filter on the route).
+the export route kept no single ID, so the heat map held every ID on it, and its line said so. Since 2026-12-20 the
+route has an ID filter and a picked ID's heat map is that ID's alone ("An ID's heat map (2026-12-20)"); an older
+receiver keeps the words above.
 
 **The heat map on the map** is the replay engine's load of the recording (`bhReplay({t0, t1, spans, subj, sel,
 label})`, `GET bearing_history/export ... &spans=`) with `src.sel` = the ranges it was made of (`lrSelStored` returns
@@ -7310,6 +7311,81 @@ playing (`BRG_HIST_ATS`). The chips and the sub-lanes stay marks.
   200 steps - the same results on both builds (`t_fix cut` fails the same 3 checks on 3b147024 and this: the read
   limit of 1 byte); the e2e `t_adsb` 10 of 10, `t_r4` 3 of 3.
 - Not run: a Raspberry Pi (no access here; the command above); MinGW / zig syntax checks (neither installed).
+
+## An ID's heat map (2026-12-20)
+
+**What.** A click on an ID - its chip under the moment, its sub-lane, its row in the IDs list (every way to
+`bhIdPick`) - shows THAT ID's heat map on the map at once: made from the ID's own seconds only (no other ID's
+bearings), over the view's span or the selected ranges if any, in the range heat map's look (blue, the map's line
+with Remove). Its line names the ID and the span: "Heat map · ANZ123 (C81A2B) · 20 Dec 03:39 – 04:39". Another ID
+replaces it; letting the pick go (pressing its chip again, the picked chip's x, an answer saying it is gone) brings
+back what the map showed before the first ID: nothing, or the range's heat map (fetched again). The PAST badge and the
+"not live" rules are unchanged.
+
+**Why.** The user (2026-12-20): "When I click on an ID, I don't see any heatmap generated for that particular ID";
+asked whether a click should change a heat map already open or show one at once: "Clicking an ID should show its
+heat map straight away". Before, the export route kept no single ID: "Heat map of the view" with an ID picked held
+every ID on its frequency ("all IDs - not only X").
+
+**The route** (`GET /bearing_history/export ... &id=<handle>`; `NATIVE_APP_API.md`): `I<track>.<hex>` (the ID on
+one frequency) or `X<plugin>.<hex>` (on every frequency - `x_tracks`, at most its cap: past it the answer is partial,
+`X-Kraken-Partial`). The answer names the handle in `X-Kraken-Id`; `track=` is not read; `&spans=` and `&max=` as
+before; with `&arch=` refused (400, as a bad handle). The status says it: `brg_hist.ids.heat` = 1.
+- The worker reads the ID's points of the span (`id_heat_rows`: `each_piece_x`, the open pieces flushed first; a
+  second in the span when its middle is in a range), at most `STREAM_MAX_READ` (2,000,000; more: 413) and the span at
+  most `ID_SPAN_MAX_S` (7 days; 413), thins them as the route thins rows (`max`, else `STREAM_MAX_ROWS`: of each k
+  consecutive points the most confident, a group ends at a gap over `THIN_GAP_MIN_MS`), then reads their lobes
+  (`id_lobes_mins`: a prepared statement a minute, the archives listed once). The export thread waits for that answer
+  (the worker's `post`, no lost wake-up: `g_e_kick`) and writes `EXPORT_CHUNK` rows a step.
+- Each second becomes a **data point** row (`id_record`; the page's replay feeds a data point to the heat map as it
+  is - no gate): its lobe, blurred by the bearing sigma of its second's heading - the store's rule ("The bearing
+  sigma as the heat map's"): hypot(2, a static location / a typed heading 1 | a compass 4 | a GPS course 1.5 + 8 / 2;
+  an ID's second keeps no speed: the slowest usable, 2 m/s) - written as the recorder writes a point
+  (`rdf::lobe_to_row` at its heading, the parabolic peak as `bearing_deg`). `row_flags`: a data point, on the map with
+  a position, a heading from north and `FL_HDG_OK`; its frames its `n`. A second without a position (an ID piece of
+  head 1) is not on the map, as the ID's moment has none.
+- **A second without a lobe** (a store before "The lobe per ID", a lobe counted lost) is its point: a lobe of one
+  bin at its bearing (split linearly over two bins), blurred by the same sigma - a static station: a 2.2 deg Gaussian
+  at the point. Its line is the same; nothing tells such seconds apart on the map.
+- **One frequency.** The page's replay draws one signal's heat map (a signal = frequency and VFO): every row has the
+  frequency of most of the rows (an X handle's ID is one transmitter on every frequency) and VFO 0.
+
+**The page** (`kraken_doa.html`):
+- `bhIdPick` ends with `bhIdHeatOnPick`, `bhIdUnpick` with `bhIdHeatOnUnpick`. `bhRangeSubj(heat)` gives the picked
+  ID's subject (`bhIdHeatSubj`: its handle, its name) on a receiver with `ids.heat`; `bhRangeHeat` and `bhReplay` add
+  `&id=`; the answer counts only when its `X-Kraken-Id` is the handle (otherwise "needs a newer receiver" and nothing
+  drawn). An export file stays the frequency's (`BRG_HIST_EXPORT` has no ID filter).
+- `bhIdHt` = {h: the ID shown, prev: the range heat map it replaced}. The first ID's heat map remembers a range's heat
+  map shown or being fetched (`bhIdHeatPrev`); letting the pick go fetches it again, or removes the ID's (`lrClose`) -
+  only while the map still shows the ID's (a range's heat map asked meanwhile is kept).
+- A click with the right pane on the DoA display alone opens the map beside it (`rpShow('both')`: the ID's own lobe
+  stays in the DoA display); a map already shown is left as it is. A file open in the window: the click changes
+  nothing on the map (the file's heat map).
+- An older receiver (no `ids.heat`): a click shows no heat map - never the frequency's as the ID's - and says once
+  "An ID's heat map needs a newer receiver"; "Heat map of the view" keeps its words ("all IDs - not only X").
+- A range heat map (`lrRng`, an ID's or a lane's) is shown at its end: its heat job (`m.last`) takes a snapshot after
+  its first record and then one every 300 ms of work instead of one per second of the span (~400 at most) - the
+  final map is the same, it is on the map at once and fills in.
+
+**Measured** (dev machine, x86; `w12/out/`):
+- The six-aircraft scene (~100 s recorded, one frequency, a fixed station): the route 40-45 ms for ~90 rows; a click
+  -> the ID's heat map first drawn 180-250 ms, complete 1.6-2.1 s (80-130 records).
+- The 24 h ADS-B day (`seed_ids.py adsb`, 7.4 M points, no lobes - every second its point): the route over 24 h for
+  the busiest aircraft (4,092 points, 1.9 MB) 0.32 s, I and X handles alike; a click on its row in the IDs list ->
+  first drawn 646 ms (the answer 391 ms), complete 135 s: the replay engine takes each of the 4,086 points as a
+  record (~33 ms each here: the same engine and cost as a lane's heat map of as many points).
+
+**Tests** (outputs in the job's scratch `w12/out/`):
+- `t_idheat.py` (a fresh receiver and fake heimdall with the six-aircraft ADS-B scene, headless Chromium, real
+  clicks): an aircraft's chip -> its heat map on the map, its line naming it, every row and record at its own bearing,
+  the heat raster's hot cells along it and none along another's; the second aircraft's chip -> its own; that chip
+  again -> none; "Heat map of the view", then an ID over it, its x -> the lane's back; an IDs list row and a
+  sub-lane -> theirs; 1920 x 1080 and 390 px. On the base (1e645b7c, its receiver and page) it fails; the new page
+  on the base receiver: no heat map, no `&id=` asked, the notice.
+- `t_idwire.py`: the status' `ids.heat`, I and X answers (named, only the ID's rows, each at its truth), a bad handle
+  400, an ID not heard 404, with `arch` 400.
+- `t_idday.py`: the seeded day above; each row of a second without a lobe peaks at its point (`BRG_HIST_AT`).
+- Unchanged: `t_hm.py`, `t_png.py`, W11's `t_idlobe.py`.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 

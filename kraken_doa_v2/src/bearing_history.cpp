@@ -15,6 +15,7 @@
 #include "globals.hpp"
 #include "networking/gpsd_client.hpp"
 #include "playback.hpp"
+#include "rdf_engine.hpp"
 #include "rdf_mapper.hpp"
 #include "signal_processing/music_processor.hpp"
 #include "station_info.hpp"
@@ -4854,84 +4855,217 @@ struct Worker {
     // two rows by their weights (bids::mean_lobe), as its points combine. false: a row's lobes or an archive could not
     // be read (*out has the rest)
     bool id_lobes_min(int64_t tr, const std::string& tid, int64_t t0, std::map<int, bids::DLobe>* out) {
+        std::map<int64_t, std::map<int, bids::DLobe>> m;
+        const bool ok = id_lobes_mins(tr, tid, std::set<int64_t>{t0}, &m);
         out->clear();
+        auto it = m.find(t0);
+        if (it != m.end()) out->swap(it->second);
+        return ok;
+    }
+    // (an ID's heat map, 2026-12-20) the same for several minutes of track tr at once (minute -> second -> lobe): the
+    // store's question prepared once, the archive files listed once and each one's blocks over the minutes read once
+    bool id_lobes_mins(int64_t tr, const std::string& tid, const std::set<int64_t>& mins, std::map<int64_t, std::map<int, bids::DLobe>>* out) {
+        out->clear();
+        if (mins.empty()) return true;
         bool ok = true;
-        std::set<int64_t> ks;   // (the chunks of the rows taken)
-        auto take = [&](std::vector<bids::DLobe>&& ls) {
+        std::map<int64_t, std::set<int64_t>> ks;   // (per minute the chunks of the rows taken)
+        auto take = [&](int64_t t0, std::vector<bids::DLobe>&& ls) {
+            auto& o = (*out)[t0];
             for (auto& l : ls) {
-                auto it = out->find(l.sec);
-                if (it == out->end()) (*out)[l.sec] = std::move(l);
+                auto it = o.find(l.sec);
+                if (it == o.end()) o[l.sec] = std::move(l);
                 else bids::mean_lobe(&it->second, l);
             }
         };
-        auto pit = pieces.find({tr, t0});
-        if (pit != pieces.end()) {
+        for (const int64_t t0 : mins) {
+            auto pit = pieces.find({tr, t0});
+            if (pit == pieces.end()) continue;
             const bids::Piece& p = pit->second.p;
-            if (p.k > 0) ks.insert(p.k);
+            if (p.k > 0) ks[t0].insert(p.k);
             auto id = p.ids.find(tid);
             if (id != p.ids.end()) {
                 bids::Piece pp;   // (its stored form: the hot sums as their mean)
                 pp.ids[tid] = id->second;
                 const bids::DPiece d = bids::stored(pp, true);
-                if (!d.ids.empty()) take(std::vector<bids::DLobe>(d.ids.front().lobes));
+                if (!d.ids.empty()) take(t0, std::vector<bids::DLobe>(d.ids.front().lobes));
             }
         }
-        if (db.db) {
-            sqlite3_stmt* q = nullptr;
-            if (sqlite3_prepare_v2(db.db, "SELECT k, lb FROM idp WHERE t=? AND track=? AND lb IS NOT NULL", -1, &q, nullptr) == SQLITE_OK) {
+        if (!db.db) return ok;
+        sqlite3_stmt* q = nullptr;
+        if (sqlite3_prepare_v2(db.db, "SELECT k, lb FROM idp WHERE t=? AND track=? AND lb IS NOT NULL", -1, &q, nullptr) == SQLITE_OK) {
+            for (const int64_t t0 : mins) {
                 sqlite3_bind_int64(q, 1, t0);
                 sqlite3_bind_int64(q, 2, tr);
                 while (sqlite3_step(q) == SQLITE_ROW) {
                     const int64_t k = sqlite3_column_int64(q, 0);
-                    if (!ks.insert(k).second) continue;
+                    if (!ks[t0].insert(k).second) continue;
                     std::vector<bids::DLobe> ls;
                     bool bad = false;
-                    if (bids::lobes_of(sqlite3_column_blob(q, 1), static_cast<size_t>(sqlite3_column_bytes(q, 1)), tid, &ls, &bad)) take(std::move(ls));
+                    if (bids::lobes_of(sqlite3_column_blob(q, 1), static_cast<size_t>(sqlite3_column_bytes(q, 1)), tid, &ls, &bad)) take(t0, std::move(ls));
                     if (bad) ok = false;
                 }
+                sqlite3_reset(q);
             }
-            if (q) sqlite3_finalize(q);
-            // the archives' blocks of the minute (a copy of a chunk the store still holds: skipped by its chunk)
-            const Seen seen = seen_of(db.db);
-            std::vector<arch::FileInfo> miss;
-            bool complete = true;
-            const auto files = store_files_q(seen, &miss, &complete);
-            for (const auto& fi : files) {
-                if (fi.idblks <= 0 || fi.id_t0 > t0 || fi.id_t1 < t0) continue;
-                auto af = qfile(fi);
-                if (!af) {
+        }
+        if (q) sqlite3_finalize(q);
+        // the archives' blocks of the minutes (a copy of a chunk the store still holds: skipped by its chunk)
+        const int64_t lo = *mins.begin(), hi = *mins.rbegin();
+        const Seen seen = seen_of(db.db);
+        std::vector<arch::FileInfo> miss;
+        bool complete = true;
+        const auto files = store_files_q(seen, &miss, &complete);
+        for (const auto& fi : files) {
+            if (fi.idblks <= 0 || fi.id_t0 > hi || fi.id_t1 < lo) continue;
+            auto af = qfile(fi);
+            if (!af) {
+                ok = false;
+                continue;
+            }
+            std::vector<arch::File::Block> bl;
+            if (!af->id_blocks(tr, lo, hi, &bl)) {
+                ok = false;
+                continue;
+            }
+            for (const auto& b : bl) {
+                if (b.track != tr || !seen.ok(fi, b)) continue;
+                std::string data;
+                std::vector<bids::ArchPiece> v;
+                if (!af->id_block_data(b.id, &data) || !bids::dec_block(data.data(), data.size(), &v)) {
                     ok = false;
                     continue;
                 }
-                std::vector<arch::File::Block> bl;
-                if (!af->id_blocks(tr, t0, t0, &bl)) {
-                    ok = false;
-                    continue;
-                }
-                for (const auto& b : bl) {
-                    if (b.track != tr || !seen.ok(fi, b)) continue;
-                    std::string data;
-                    std::vector<bids::ArchPiece> v;
-                    if (!af->id_block_data(b.id, &data) || !bids::dec_block(data.data(), data.size(), &v)) {
+                for (size_t i = 0; i < v.size(); i++) {
+                    if (!mins.count(v[i].t0) || !ks[v[i].t0].insert(v[i].k).second) continue;
+                    std::string lb;
+                    if (!af->id_block_lobe(b.id, i, &lb)) {
                         ok = false;
                         continue;
                     }
-                    for (size_t i = 0; i < v.size(); i++) {
-                        if (v[i].t0 != t0 || !ks.insert(v[i].k).second) continue;
-                        std::string lb;
-                        if (!af->id_block_lobe(b.id, i, &lb)) {
-                            ok = false;
-                            continue;
-                        }
-                        std::vector<bids::DLobe> ls;
-                        bool bad = false;
-                        if (bids::lobes_of(lb.data(), lb.size(), tid, &ls, &bad)) take(std::move(ls));
-                        if (bad) ok = false;
-                    }
+                    std::vector<bids::DLobe> ls;
+                    bool bad = false;
+                    if (bids::lobes_of(lb.data(), lb.size(), tid, &ls, &bad)) take(v[i].t0, std::move(ls));
+                    if (bad) ok = false;
                 }
             }
         }
         return ok;
+    }
+    // (an ID's heat map, 2026-12-20; the doc's "An ID's heat map") the points of ID tid on the tracks trs with their
+    // second in [t0, t1) - and, spans (ms, [a, b), sorted, apart) not empty, the middle of their second in one of them -
+    // each with its second's headings and its lobe where the recording has one (id_lobes_mins; none: an older row).
+    // Read as BRG_HIST_ATS reads them (each_piece_x: under the read limit the newest part, complete - *cut). More than
+    // max_rows (> 0) points: one of each k (the highest confidence of k in time order; a group also ends at a gap of
+    // THIN_GAP_MIN_MS - *every = k), the lobes read for those only. More than lim points: *over, nothing returned.
+    // false: something could not be read (*out has the rest)
+    struct IdRow {
+        int64_t t = 0, track = 0;
+        bids::DPt p;
+        bids::Hd h;
+        std::vector<uint8_t> lobe;   // (360 or empty)
+    };
+    bool id_heat_rows(const std::vector<int64_t>& trs, const std::string& tid, int64_t t0, int64_t t1, const std::vector<std::pair<int64_t, int64_t>>& spans,
+                      int64_t max_rows, int64_t lim, std::vector<IdRow>* out, int64_t* every, bool* cut, bool* over) {
+        flush();
+        out->clear();
+        *every = 1;
+        *cut = *over = false;
+        auto in_spans = [&](int64_t t) {
+            if (spans.empty()) return true;
+            const int64_t ms = t * 1000 + 500;
+            auto it = std::upper_bound(spans.begin(), spans.end(), std::make_pair(ms, INT64_MAX));
+            return it != spans.begin() && ms < std::prev(it)->second;
+        };
+        const std::set<std::string> want{tid};
+        bool ok = true;
+        rd_begin();
+        if (db.db && !trs.empty())
+            ok = each_piece_x(trs, t0 - (bids::PIECE_S - 1), t1 - 1, &want, [&](const bids::DPiece& p) {
+                for (const auto& x : p.ids)
+                    if (x.tid == tid) return true;
+                return false;
+            }, [&](const bids::DPiece& p) {
+                for (const auto& x : p.ids) {
+                    if (x.tid != tid || !x.have_pts) continue;
+                    for (const auto& q : x.pts) {
+                        const int64_t t = p.t0 + q.sec;
+                        if (t < t0 || t >= t1 || !in_spans(t)) continue;
+                        if (static_cast<int64_t>(out->size()) >= lim) {
+                            *over = true;
+                            return false;
+                        }
+                        IdRow r;
+                        r.t = t;
+                        r.track = p.track;
+                        r.p = q;
+                        r.h = p.hd[q.sec];
+                        out->push_back(std::move(r));
+                    }
+                }
+                return true;
+            }, false, nullptr, false, nullptr);
+        *cut = rd_end();
+        if (*over) {
+            out->clear();
+            return ok;
+        }
+        std::sort(out->begin(), out->end(), [](const IdRow& a, const IdRow& b) { return a.t != b.t ? a.t < b.t : a.track < b.track; });
+        const int64_t n = static_cast<int64_t>(out->size());
+        if (max_rows > 0 && n > max_rows) {
+            *every = (n + max_rows - 1) / max_rows;
+            std::vector<IdRow> kept;
+            kept.reserve(static_cast<size_t>(n / *every + 1));
+            size_t best = 0;
+            int64_t g = 0;
+            for (size_t i = 0; i < out->size(); i++) {
+                if (g > 0 && ((*out)[i].t - (*out)[i - 1].t) * 1000 > THIN_GAP_MIN_MS) {
+                    kept.push_back(std::move((*out)[best]));
+                    g = 0;
+                }
+                if (g == 0 || (*out)[i].p.conf > (*out)[best].p.conf) best = i;
+                if (++g >= *every) {
+                    kept.push_back(std::move((*out)[best]));
+                    g = 0;
+                }
+            }
+            if (g > 0) kept.push_back(std::move((*out)[best]));
+            out->swap(kept);
+        }
+        // the lobes of the minutes the rows are in, a track at a time
+        std::map<int64_t, std::set<int64_t>> mins;
+        for (const auto& r : *out) mins[r.track].insert(r.t - ((r.t % bids::PIECE_S) + bids::PIECE_S) % bids::PIECE_S);
+        for (const auto& [tr, ms] : mins) {
+            std::map<int64_t, std::map<int, bids::DLobe>> lb;
+            if (!id_lobes_mins(tr, tid, ms, &lb)) ok = false;
+            for (auto& r : *out) {
+                if (r.track != tr) continue;
+                const int64_t m0 = r.t - ((r.t % bids::PIECE_S) + bids::PIECE_S) % bids::PIECE_S;
+                auto a = lb.find(m0);
+                if (a == lb.end()) continue;
+                auto l = a->second.find(static_cast<int>(r.t - m0));
+                if (l != a->second.end() && l->second.v.size() == static_cast<size_t>(BINS)) r.lobe = l->second.v;
+            }
+        }
+        return ok;
+    }
+    // the same for a handle (I<track>.<hex> or X<plugin>.<hex>); false + *err: not one
+    bool id_heat_rows_h(const std::string& h, int64_t t0, int64_t t1, const std::vector<std::pair<int64_t, int64_t>>& spans, int64_t max_rows, int64_t lim,
+                        std::vector<IdRow>* out, int64_t* every, bool* cut, bool* over, bool* ok, std::string* err) {
+        int64_t tr = 0;
+        std::string tid, plugin;
+        if (!h.empty() && h[0] == 'X' && bids::parse_xhandle(h, &plugin, &tid)) {
+            const XPlugin xp(this, plugin);
+            bool capped = false;
+            const std::vector<int64_t> trs = db.db ? x_tracks(plugin, tid, t0, t1 - 1, false, &capped) : std::vector<int64_t>{};
+            *ok = id_heat_rows(trs, tid, t0, t1, spans, max_rows, lim, out, every, cut, over);
+            if (capped) *cut = true;
+            return true;
+        }
+        if (!h.empty() && h[0] == 'I' && bids::parse_handle(h, &tr, &tid) && tr > 0) {
+            *ok = id_heat_rows(std::vector<int64_t>{tr}, tid, t0, t1, spans, max_rows, lim, out, every, cut, over);
+            return true;
+        }
+        *err = "not an ID's handle: " + h;
+        return false;
     }
     // BRG_HIST_AT for an ID: its point in [t0, t1] nearest the bearing b in the frame (b < 0: the one nearest the
     // middle) - its bearing, confidence and the headings of its second, and (since 2026-12-20) its lobe of that
@@ -7825,6 +7959,18 @@ struct Job {
     std::vector<DoaRecord> held;     // kept, not yet written
     std::string ant, sid;           // phase 0's antenna / station (as now)
     DoaFileWriter w;
+    // (an ID's heat map, &id=: Span::idh) the worker's answer (id_heat_rows), then written EXPORT_CHUNK rows a step
+    struct IdAns {
+        std::atomic<bool> ready{false};
+        std::vector<Worker::IdRow> rows;
+        std::map<int64_t, double> freq;   // its tracks' frequencies (Hz)
+        int64_t every = 1;
+        bool cut = false, over = false, ok = true;
+        std::string err;
+    };
+    std::shared_ptr<IdAns> ida;
+    size_t idpos = 0;
+    double idfreq = 0;              // (its rows' frequency, Hz)
 };
 struct ExpState {                   // the status' "export" (SH().mu)
     uint64_t id = 0;
@@ -7864,6 +8010,9 @@ ExpState g_exp;
 std::atomic<bool> g_exp_cancel{false};
 std::atomic<bool> g_exp_stop{false};
 uint64_t g_job_seq = 0;
+// (an ID's heat map) set under e_mu with e_cv's notify by an answer the export thread waits for: it then does not
+// wait (a notify before its wait began is not lost)
+bool g_e_kick = false;
 
 void Worker::hand_to_session() {
     if (!g_sess_any.load() || ready_rec.empty()) return;
@@ -8189,6 +8338,177 @@ void sweep_streams(const std::string& keep, bool all) {
 }
 
 void thin_rows(Job& j, std::vector<DoaRecord>* rows, bool last);
+
+// (an ID's heat map, 2026-12-20; the doc's "An ID's heat map") one second of an ID as a DATA POINT (PT_*: the page's
+// replay feeds its heat map with it as it is, no gate): its lobe - or, a second without one (a recording from before
+// the lobes per ID), its point as a lobe - blurred by the bearing sigma of its second's heading (the store's rule, sig:
+// hypot(2, a static location / a typed heading 1 | a compass 4 | a GPS course 1.5 + 8 / 2 m/s - an ID's second keeps
+// no speed: the slowest usable)), written as the recorder writes a point's row (rdf::lobe_to_row at its heading). On
+// the map (PT_MAP) with a position, a heading from north and one good enough for the heat map (FL_HDG_OK) then; a
+// second without a heading: the array frame, no frame in its lobe (as a point without a usable heading)
+void id_record(const Worker::IdRow& x, double freq_hz, const std::string& ant, const std::string& sidv, DoaRecord* r) {
+    const bids::Hd& h = x.h;
+    const bool north = (h.flags & bids::FL_NORTH) && h.hdg != bids::NONE_H;
+    const bool pos = (h.flags & bids::FL_POS) && h.has_pos;
+    const bool stat = (h.flags & bids::FL_STATIC) != 0, compass = !stat && (h.flags & bids::FL_COMPASS);
+    const bool typed = !stat && !compass && (h.hb & arch::HB_FIX) && h.hf == h.hdg;
+    const uint32_t kind = !north ? 0 : stat ? PT_KIND_STATIC : typed ? PT_KIND_TYPED : compass ? PT_KIND_COMPASS : PT_KIND_GPS;
+    const double hs = stat || typed ? 1.0 : compass ? 4.0 : 1.5 + 8.0 / rdfmap::MIN_SPEED_MPS;
+    double H = north ? rdf::row_round(h.hdg / 100.0, rdf::ROW_HDG_INV) : 0.0;
+    if (H >= 360) H -= 360;
+    // the lobe as recorded (bin k = k deg from north; without a heading the array frame, k = 360 - the DoA angle)
+    std::array<float, BINS> L{};
+    const bool own = x.lobe.size() == static_cast<size_t>(BINS);
+    if (own) {
+        for (int k = 0; k < BINS; k++) L[k] = x.lobe[k] / 255.0f;
+    } else {
+        const double b = wrap360(x.p.brg / 10.0);
+        const int k0 = static_cast<int>(b) % BINS;
+        const float f = static_cast<float>(b - std::floor(b));
+        L[k0] = 1.0f - f;
+        L[(k0 + 1) % BINS] += f;
+    }
+    // north_lobe at heading 0 over spec[a] = L[360 - a]: its bin k is L[k] - only blurred and normalised
+    std::array<float, BINS> spec;
+    for (int a = 0; a < BINS; a++) spec[a] = L[(BINS - a) % BINS];
+    rdf::Lobe p;
+    const bool lobe = rdf::north_lobe(spec.data(), BINS, 1.0, 0.0, std::hypot(BASE_SIGMA_DEG, hs), &p);
+    std::vector<double> db(BINS, 0.0);
+    if (lobe) rdf::lobe_to_row(p, H, db.data());
+    int m = 0;
+    for (int d = 1; d < BINS; d++)
+        if (db[d] > db[m]) m = d;
+    const double pa = db[(m + BINS - 1) % BINS], pb = db[m], pc = db[(m + 1) % BINS], den = pa - 2 * pb + pc;
+    const double pk = wrap360(m + (den < 0 ? std::clamp(0.5 * (pa - pc) / den, -0.5, 0.5) : 0.0));
+    float brg = static_cast<float>(360.0 - pk);
+    if (brg >= 360.0f) brg -= 360.0f;
+    if (brg < 0.0f) brg = 0.0f;
+    r->timestamp_ms = r->source_stamp_ms = x.t * 1000 + 500;
+    r->decimator_id = 0;
+    r->app_bearing = brg;
+    r->confidence = rdf::row_round(x.p.conf / 255.0, rdf::ROW_CONF_INV);
+    r->power_db = 0;
+    r->legacy_power_db = -100.0;
+    r->freq_hz = static_cast<uint64_t>(std::llround(freq_hz));
+    r->antenna = ant;
+    r->station_id_csv = sidv;
+    r->lat = pos ? rdf::row_round(h.lat / 1e7, rdf::ROW_POS_INV) : 0.0;
+    r->lon = pos ? rdf::row_round(h.lon / 1e7, rdf::ROW_POS_INV) : 0.0;
+    const bool cmp = kind == PT_KIND_COMPASS;
+    r->gps_heading = north && !cmp ? H : 0.0;
+    r->compass_heading = north && cmp ? H : 0.0;
+    r->heading_sensor = cmp ? "Compass" : "GPS";
+    r->spectrum = std::move(db);
+    const uint32_t nl = north && lobe ? static_cast<uint32_t>(std::clamp(x.p.n, 1, static_cast<int>(PT_COUNT_MAX))) : 0;
+    const uint32_t na = static_cast<uint32_t>(std::clamp(x.p.n, 1, static_cast<int>(PT_COUNT_MAX)));
+    const bool map = pos && north && lobe && (h.flags & bids::FL_HDG_OK);
+    r->row_flags = PT_POINT | (cmp ? PT_COMPASS : 0) | (map ? PT_MAP : 0) | (kind << PT_KIND_SHIFT) | PT_TIME | (nl << PT_FRAMES_SHIFT) |
+                   (na << PT_ALL_SHIFT);
+}
+
+// (an ID's heat map) a step of a stream of an ID (Span::idh): the worker reads its rows (id_heat_rows - asked once; the
+// job waits for the answer, the thread goes on with the sessions), then they are written EXPORT_CHUNK a step. Every
+// row has one frequency - the one of most of them (the page's replay draws one signal's heat map; an X handle's ID
+// is one transmitter on every frequency)
+bool id_job_step(Job* j, const std::function<bool(int, const std::string&)>& done) {
+    if (!j->started) {
+        j->started = true;
+        std::vector<std::pair<int64_t, int64_t>> sv;
+        for (auto [a, b] : j->sp.spans) {
+            a = std::max(a, j->sp.t0_ms);
+            b = std::min(b, j->sp.t1_ms);
+            if (b > a) sv.push_back({a, b});
+        }
+        std::sort(sv.begin(), sv.end());
+        {
+            std::vector<std::pair<int64_t, int64_t>> m;
+            for (const auto& x : sv) {
+                if (!m.empty() && x.first <= m.back().second) m.back().second = std::max(m.back().second, x.second);
+                else m.push_back(x);
+            }
+            sv.swap(m);
+        }
+        if (!j->sp.spans.empty() && sv.empty()) return done(404, "no DoA rows in this span");
+        // (its seconds: the middle of the second in [t0, t1))
+        const int64_t s0 = floor_div(j->sp.t0_ms - 500 + 999, 1000), s1 = floor_div(j->sp.t1_ms - 500 + 999, 1000);
+        if (s1 - s0 > ID_SPAN_MAX_S) return done(413, "an ID's history: at most " + std::to_string(ID_SPAN_MAX_S / 86400) + " days at a time");
+        if (s1 <= s0) return done(404, "no DoA rows in this span");
+        auto a = std::make_shared<Job::IdAns>();
+        j->ida = a;
+        j->sid = station_info.resolve().id;
+        for (char& c : j->sid)
+            if (c == ',' || c == '\n' || c == '\r') c = ' ';
+        j->ant = "UCA";
+        for (const auto& d : decimator_manager.getAllDecimators())
+            if (d && d->music_processor) {
+                const ArrayTopology tp = d->music_processor->getArrayTopology();
+                j->ant = tp == ArrayTopology::UCA ? "UCA" : tp == ArrayTopology::ULA ? "ULA" : "Custom";
+                break;
+            }
+        const std::string h = j->sp.idh;
+        const int64_t mx = j->sp.max_rows > 0 ? j->sp.max_rows : (j->sp.whole ? 0 : STREAM_MAX_ROWS);
+        post([a, h, s0, s1, sv, mx] {
+            if (!g_worker) {
+                a->err = "the bearing history is not running";
+            } else if (g_worker->id_heat_rows_h(h, s0, s1, sv, mx, STREAM_MAX_READ, &a->rows, &a->every, &a->cut, &a->over, &a->ok, &a->err)) {
+                for (const auto& r : a->rows)
+                    if (!a->freq.count(r.track)) a->freq[r.track] = g_worker->track_mhz(r.track) * 1e6;
+            }
+            {
+                std::lock_guard<std::mutex> lk(e_mu);
+                a->ready = true;
+                g_e_kick = true;
+            }
+            e_cv.notify_all();
+        });
+        set_exp(*j, "running", "");
+        return true;
+    }
+    Job::IdAns& a = *j->ida;
+    if (!a.ready.load()) return false;   // (the worker's answer: e_cv)
+    if (j->idpos == 0 && !j->w.is_open()) {
+        if (!a.err.empty()) return done(a.err.rfind("not an ID", 0) == 0 ? 404 : 503, a.err);
+        if (a.over) return done(413, "more than " + std::to_string(STREAM_MAX_READ) + " points of this ID - choose a shorter span");
+        if (a.rows.empty()) return done(a.ok ? 404 : 500, a.ok ? "no DoA rows in this span" : "read error: some of the ID's points could not be read - try again");
+        j->every = a.every;
+        j->total = static_cast<int64_t>(a.rows.size());
+        // the frequency of most of its rows
+        std::map<int64_t, int64_t> cnt;
+        for (const auto& r : a.rows) cnt[r.track]++;
+        int64_t best = 0, bn = -1;
+        for (const auto& [tr, c] : cnt)
+            if (c > bn) { bn = c; best = tr; }
+        j->first_s = 0;
+        j->idfreq = a.freq.count(best) ? a.freq[best] : 0.0;
+        std::error_code ec;
+        const auto sp = std::filesystem::space(doa_recordings_dir(), ec);
+        const double need = static_cast<double>(a.rows.size()) * (j->sp.fmt == DoaFormat::CSV ? CSV_ROW_BYTES : SQL_ROW_BYTES);
+        if (!ec && need + FREE_RESERVE > static_cast<double>(sp.available))
+            return done(507, "not enough disk space: " + std::to_string(static_cast<int64_t>(need / 1e6)) + " MB needed");
+        std::string err;
+        sweep_streams(j->tmp, false);
+        remove_with_sidecars(j->tmp);
+        if (!j->w.open(j->sp.fmt, j->tmp, &err)) return done(500, err);
+    }
+    std::vector<DoaRecord> rows;
+    const size_t end = std::min(a.rows.size(), j->idpos + static_cast<size_t>(std::max(1, EXPORT_CHUNK)));
+    rows.resize(end - j->idpos);
+    for (size_t i = j->idpos; i < end; i++) id_record(a.rows[i], j->idfreq, j->ant, j->sid, &rows[i - j->idpos]);
+    j->idpos = end;
+    if (!rows.empty()) {
+        if (!j->first_s) j->first_s = rows.front().source_stamp_ms / 1000;
+        std::string err;
+        if (!j->w.write(rows, &err)) return done(500, err.empty() ? "write error" : err);
+        j->rows += static_cast<int64_t>(rows.size());
+    }
+    if (j->idpos >= a.rows.size()) {
+        std::vector<Worker::IdRow>().swap(a.rows);
+        return done(200, a.cut ? "the receiver's read limit: the newest part of this ID's span only" : !a.ok ? "some of this ID's points could not be read" : "");
+    }
+    set_exp(*j, "running", "");
+    return true;
+}
+
 // one step of the front job: true = more to do
 bool job_step() {
     Job* j = nullptr;
@@ -8211,6 +8531,7 @@ bool job_step() {
     if (j->gone && j->gone->load()) return done(499, "the client went away");   // (waiting or halfway: its place is free)
     if (g_exp_stop.load()) return done(503, "the receiver is stopping");
     if (!g_rd.open()) return done(503, "the bearing history is not open");
+    if (!j->sp.idh.empty()) return id_job_step(j, done);   // (an ID's heat map: its own rows)
     int64_t since_s, trimmed_s;
     {
         std::lock_guard<std::mutex> lk(SH().mu);
@@ -8781,7 +9102,8 @@ void export_main() {
     while (true) {
         if (!more) {
             std::unique_lock<std::mutex> lk(e_mu);
-            e_cv.wait_for(lk, std::chrono::milliseconds(500));
+            if (!g_e_kick) e_cv.wait_for(lk, std::chrono::milliseconds(500));
+            g_e_kick = false;
         }
         more = session_step();
         more = job_step() || more;
@@ -10339,6 +10661,13 @@ void arch_command(const std::string& cmd) {
     set_last(cmd.substr(0, cmd.find(':')), false, "unknown command");
 }
 
+bool id_handle_ok(const std::string& h) {
+    int64_t tr = 0;
+    std::string tid, pl;
+    if (h.empty() || h.size() > 600) return false;
+    return h[0] == 'X' ? bids::parse_xhandle(h, &pl, &tid) : bids::parse_handle(h, &tr, &tid) && !tid.empty();
+}
+
 bool parse_spans(const std::string& str, Span* sp, std::string* err) {
     sp->spans.clear();
     size_t p = 0;
@@ -11859,7 +12188,7 @@ std::string status_message() {
     // (2026-12-20: lobe 1 - an ID's moment answers its lobe when the recording has one; lobes_lost - lobes not kept: the
     // memory bound, a piece given up before its lobes were written)
     o << ",\"ids\":{\"v\":1,\"on\":" << (g_ids_on.load() ? "true" : "false") << ",\"span_max\":" << ID_SPAN_MAX_S << ",\"dropped\":" << g_qi_lost.load()
-      << ",\"across\":1,\"lobe\":1,\"lobes_lost\":" << g_lb_lost.load() << "}";
+      << ",\"across\":1,\"lobe\":1,\"lobes_lost\":" << g_lb_lost.load() << ",\"heat\":1}";   // (heat: the export route's &id=)
     o << ",\"nav\":1";
     // lanes by decimator (2026-12-15): BRG_HIST_LANES and the L<vfo> subject - once the lanes are kept and the old part
     // rebuilt; play - BRG_HIST_ATS and the moment answers' "pos" - with the store open

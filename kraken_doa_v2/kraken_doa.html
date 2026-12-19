@@ -38972,8 +38972,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const solver = new RdfSolver(m.rangeKm, 256), gate = new RdfGate();
       L.solver = solver;   // (offline tests compare it with the C++ engine)
       const T0 = o.t[idx[0]], T1 = o.t[idx[idx.length - 1]];
-      // snapshots of the heat map along the timeline: ~400 at most (64 + 16 KB each)
-      const snapDt = Math.max(1000, (T1 - T0) / 400);
+      // snapshots of the heat map along the timeline: ~400 at most (64 + 16 KB each); a range's heat map (m.last: shown
+      // at its end only - its own playhead never moves) its first record's, then one every 300 ms of work, the last the
+      // whole range's (on the map at once, then filling in)
+      const snapDt = m.last ? Infinity : Math.max(1000, (T1 - T0) / 400);
+      let snapWall = 0;
       const why = {used: 0, nopos: 0, nohdg: 0, dup: 0, slow: 0, turning: 0, nolobe: 0, unsel: 0, placed: 0, nosig: 0, still: 0, offmap: 0, points: 0};
       const lin = new Float32Array(360);
       let k = 0, lastSnap = -Infinity, unsnapped = false, recs = 0, lastTc = 0;
@@ -39120,7 +39123,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           else unsnapped = true;
         }
         const done = k >= idx.length;
-        if (done && unsnapped) snaps.push(snap(lastTc));
+        if (unsnapped && (done || (m.last && performance.now() - snapWall >= 300))) { snaps.push(snap(lastTc)); unsnapped = false; snapWall = performance.now(); }
         const tr = [];
         for (const s of snaps) for (const g of [s.coarse, s.fine]) if (g) tr.push(g.data.buffer);
         postMessage({op: 'heat', job: my, pct: Math.round(100 * k / idx.length), done, snaps, ests, why, recs, places: plc}, tr);
@@ -39603,7 +39606,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     lr.tlKey = '';
     const flat = [];
     for (const x of S) flat.push(x.t0, x.t1);
-    lrWorkerGet().postMessage({op: 'heat', job: lr.heat.job, sig: lr.sel, rangeKm: lrUi.range, sel: flat});
+    lrWorkerGet().postMessage({op: 'heat', job: lr.heat.job, sig: lr.sel, rangeKm: lrUi.range, sel: flat, last: lrRng()});
   }
   function lrOnHeat(m) {
     const H = lr.heat;
@@ -50806,7 +50809,7 @@ function bhMapBadge() {
   // playhead's bearing is amber)
   if (lrReady && lrOpen && lrRng()) {
     R.push({k: 'h', t: escapeHtml(lr.src.label ? 'Heat map · ' + lr.src.label : lr.name),
-            h: t2 => `<div class="mp-r hm" title="Heat map of the selected range, in blue; the playhead's bearing is the amber dashed line">` +
+            h: t2 => `<div class="mp-r hm" title="${lr.src.idh ? 'The picked ID\'s heat map, in blue; the amber dashed line is the playhead' : 'Heat map of the selected range, in blue; the playhead\'s bearing is the amber dashed line'}">` +
                `${icon('map')}<span class="mp-t">${t2}</span>` +
                `<button type="button" class="x" onclick="lrClose()" title="Remove the heat map (the ranges stay)">Remove</button></div>`});
   }
@@ -50947,11 +50950,13 @@ function bhRangeEnds() {
   return [Math.min(...S.map(q => q.t0)) / 1000, Math.max(...S.map(q => q.t1)) / 1000];
 }
 // what a heat map / an export of a range is of: the selected lane's (every frequency it recorded - export track=L<v>),
-// the filter's frequency (its track), an earlier frequency, the pick's frequency (the export keeps no single ID: every ID
-// on it - said)
-function bhRangeSubj() {
+// the filter's frequency (its track), an earlier frequency; a picked ID: its own (the export's &id=), on a receiver
+// before that its frequency (every ID on it - said)
+// (heat: the heat map's subject - an export file stays the frequency's: BRG_HIST_EXPORT has no ID filter)
+function bhRangeSubj(heat) {
   const v = bhVfo(), g = bhGSubj();
   if (v === null || v === undefined) return null;
+  if (heat) { const I = bhIdHeatSubj(); if (I) return I; }
   const vs = bhSubjStatus(v);
   if (bhIsLn(g)) { const L = bhLnSel(); return {vfo: v, track: g, mhz: vs ? +vs.mhz : NaN, label: (L ? L.name.split(' ')[0] : 'D' + v) + ' (whole lane)', short: L ? L.name.split(' ')[0] : 'D' + v}; }
   if (typeof g === 'string' && (g[0] === 'I' || g[0] === 'X')) {
@@ -50966,8 +50971,8 @@ function bhRangeSubj() {
 }
 // Heat map on the map: the selected ranges' (view: the view's - the "..." menu's "Heat map of the view") station track,
 // bearings and heat map, fetched from the recording (bhReplay) - the window's clock and graph stay
-function bhRangeHeat(view) {
-  const subj = bhRangeSubj();
+function bhRangeHeat(view, auto) {
+  const subj = bhRangeSubj(true);
   if (!subj || !bhStatus || bhStatus.interval_ms === undefined) { bhReplay(null); return; }   // (it says why there is nothing)
   const E = view ? null : bhRangeEnds();
   if (!view && !E) return;
@@ -50975,8 +50980,48 @@ function bhRangeHeat(view) {
   const S = view ? [] : bhSelShown().map(q => ({t0: q.t0, t1: q.t1}));
   const sp = S.map(q => [q.t0 / 1000, q.t1 / 1000]);
   const what = view ? 'the view' : S.length === 1 ? 'a range' : S.length + ' ranges';
-  bhReplay({t0, t1, spans: !view && bhP3() && sp.length <= 64 ? sp : null, subj, sel: S,
-                   label: `${subj.short} · ${bhTime(t0, true, true)} – ${bhTime(t1, true)}${view ? '' : ' · ' + what}`, what});
+  bhReplay({t0, t1, spans: !view && bhP3() && sp.length <= 64 ? sp : null, subj, sel: S, auto: !!auto,
+                   label: `${subj.short} · ${bhTime(t0, true, true)} – ${bhTime(t1, true, !bhSameDay(t0, t1))}${view ? '' : ' · ' + what}`, what});
+}
+// --- an ID's heat map (2026-12-20; bearing-history.md "An ID's heat map") -------------------------------------------
+// A click on an ID (its chip, its sub-lane, its row in the IDs list: bhIdPick) shows THAT ID's heat map on the map at
+// once: the receiver's export of its seconds alone (&id=<its handle>: each second its own lobe, or its point with the
+// heat map's bearing sigma where the recording has no lobe) over the view's span or the selected ranges, in the range
+// heat map's look, its line naming the ID. Another ID replaces it; letting the pick go (bhIdUnpick) brings back what
+// was on the map before the first one (nothing, or a range's heat map - fetched again). A receiver without the ID filter
+// (no brg_hist.ids.heat) shows no heat map for a click - never the frequency's as the ID's (said once)
+let bhIdHt = {h: '', prev: null, said: false};
+function bhIdHeatCap() { return bhIdCap() && !!bhStatus.ids && +bhStatus.ids.heat >= 1; }
+// the picked ID as a heat map's subject (its handle: X on every frequency, I on its frequency), or null
+function bhIdHeatSubj() {
+  if (!bhIdHeatCap()) return null;
+  const h = bhPickSubj();
+  if (typeof h !== 'string' || (h[0] !== 'X' && h[0] !== 'I')) return null;
+  const v = bhVfo(), nm = bhIdPickName() || bhIdTidOf(h);
+  return {vfo: v === null || v === undefined ? -1 : v, track: -1, idh: h, mhz: NaN, label: nm, short: nm};
+}
+// the heat map a pick replaces, to come back to: a range's heat map shown or being fetched (not an ID's), else null
+function bhIdHeatPrev() {
+  if (lr && lrRng() && lr.src && lr.src.rng && !lr.src.idh) return lr.src.rng;
+  return bhRpFetch && bhRpFetch.rng && !(bhRpFetch.rng.subj && bhRpFetch.rng.subj.idh) ? bhRpFetch.rng : null;
+}
+// a pick made (bhIdPick): its heat map at once - over the selected ranges, else the view
+function bhIdHeatOnPick() {
+  if (!bhReady || bhRpView()) return;   // (a file in the timeline: the file's)
+  if (!bhIdHeatCap()) {
+    if (bhIdCapKnown() && !bhIdHt.said) { bhIdHt.said = true; bhToast('An ID\'s heat map needs a newer receiver'); }
+    return;
+  }
+  if (!bhIdHeatSubj()) return;
+  bhRangeHeat(!bhRangeEnds(), true);
+}
+// the pick let go (bhIdUnpick): the ID's heat map gone, what was there before back
+function bhIdHeatOnUnpick() {
+  if (!bhIdHt.h) return;
+  const prev = bhIdHt.prev, mine = (lr && lrRng() && lr.src && !!lr.src.idh) || !!(bhRpFetch && bhRpFetch.rng && bhRpFetch.rng.subj && bhRpFetch.rng.subj.idh);
+  bhIdHt.h = ''; bhIdHt.prev = null;
+  if (!mine) return;   // (removed or replaced meanwhile: nothing of the ID's to take away)
+  if (prev) bhReplay(prev); else lrClose();
 }
 // Export...: the dialog with the ranges' outer span and the subject filled in
 function bhRangeExport() {
@@ -51061,7 +51106,13 @@ async function bhReplay(rng) {
   }
   let [t0, t1] = rng ? [rng.t0, rng.t1] : bhViewSpan();   // (the view: its part in the recording shown - bhScope)
   const src = {kind: 'hist', vfo: v, track: vs.track, mhz: +vs.mhz};
-  if (rng && rng.subj) { src.sel = rng.sel || []; src.label = rng.label; src.what = rng.what; src.subj = rng.subj; }   // (a range's heat map: its ranges, its words)
+  if (rng && rng.subj) { src.sel = rng.sel || []; src.label = rng.label; src.what = rng.what; src.subj = rng.subj; src.rng = rng; }   // (a range's heat map: its ranges, its words)
+  // (an ID's heat map: its handle - the export's &id=; the first one remembers what it replaces - bhIdHeatOnUnpick)
+  const idh = rng && rng.subj && rng.subj.idh ? rng.subj.idh : '';
+  if (idh) { if (!bhIdHt.h) bhIdHt.prev = bhIdHeatPrev(); bhIdHt.h = idh; src.idh = idh; }
+  else if (rng) { bhIdHt.h = ''; bhIdHt.prev = null; }
+  // (a click's: the map beside the DoA display when the pane shows the DoA display alone)
+  if (rng && rng.auto && rpOpen() && mapState.tab === 'doa' && opMode === 'coherent') rpShow('both');
   t0 = Math.floor(t0); t1 = Math.max(t0 + 1, Math.ceil(t1));
   src.t0 = t0; src.t1 = t1;
   const name = src.label ? 'Heat map · ' + src.label : bhIsTk(v) ? `History ${src.mhz.toFixed(4)} MHz` : `History D${v} ${src.mhz.toFixed(4)} MHz`;
@@ -51069,7 +51120,7 @@ async function bhReplay(rng) {
   // (lrLoadSeq moves on, bhRpCancel aborts it - and the receiver's export with it)
   bhRpCancel();
   const seq = lrBusy(`Fetching ${name}, ${bhTime(t0, true, true)} – ${bhTime(t1, true)}…`);
-  const me = {ctl: new AbortController(), seq};
+  const me = {ctl: new AbortController(), seq, rng: rng || null};
   bhRpFetch = me;
   bhRpBusy = true;
   const stale = () => seq !== lrLoadSeq || bhRpFetch !== me;
@@ -51082,9 +51133,11 @@ async function bhReplay(rng) {
       spq = '&spans=' + out.map(([a, b]) => a + '-' + b).join(',');
       src.spans = out;
     }
-    const resp = await fetch(`bearing_history/export?t0=${t0}&t1=${t1}&track=${vs.track}&fmt=sqlite&max=${BH_RP_MAX_ROWS}${spq}`,
-                             {cache: 'no-store', headers: bhExportHeaders(), signal: me.ctl.signal});
+    const resp = await fetch(`bearing_history/export?t0=${t0}&t1=${t1}&track=${vs.track}&fmt=sqlite&max=${BH_RP_MAX_ROWS}${spq}` +
+                             (idh ? '&id=' + encodeURIComponent(idh) : ''), {cache: 'no-store', headers: bhExportHeaders(), signal: me.ctl.signal});
     if (stale()) return;
+    // (an ID's: only an answer naming it - a receiver before the ID filter sends the frequency's rows: never shown as the ID's)
+    if (idh && resp.ok && resp.headers.get('X-Kraken-Id') !== idh) { me.ctl.abort(); lrFail(`${name}: needs a newer receiver`); return; }
     if (!resp.ok) {
       const why = bhExportWhy(resp.status, await resp.text().catch(() => ''));
       if (!stale()) lrFail(`${name}, ${bhTime(t0, true, true)} – ${bhTime(t1, true)}: ${why}`);
@@ -52223,6 +52276,7 @@ function bhIdPick(e) {
   bhSave();
   bhReconcile();
   bhIdRender();
+  bhIdHeatOnPick();   // (its heat map on the map at once)
 }
 // the pick let go (its chip's x, pressed again, an answer saying it is gone): the lane's graph again
 function bhIdUnpick() {
@@ -52233,6 +52287,7 @@ function bhIdUnpick() {
   bhSave();
   bhReconcile(); bhTkKick();
   bhIdRender();
+  bhIdHeatOnUnpick();   // (its heat map gone: what was there before)
 }
 // an entry made of a handle (a chip of an ID not in the list shown): its text from the hex, its plugin from an X handle
 function bhIdOfH(h) {
