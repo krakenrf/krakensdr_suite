@@ -7363,6 +7363,9 @@ before; with `&arch=` refused (400, as a bad handle). The status says it: `brg_h
   nothing on the map (the file's heat map).
 - An older receiver (no `ids.heat`): a click shows no heat map - never the frequency's as the ID's - and says once
   "An ID's heat map needs a newer receiver"; "Heat map of the view" keeps its words ("all IDs - not only X").
+- A range heat map (an ID's or a lane's) from a station that stood still (its track's box under a quarter of the
+  grid) is framed to its grid, +-the range (`lrFit`), not zoomed onto the one point: before, a fixed station's heat
+  map opened at the map's closest zoom with the ID's wedge mostly off the map.
 - A range heat map (`lrRng`, an ID's or a lane's) is shown at its end: its heat job (`m.last`) takes a snapshot after
   its first record and then one every 300 ms of work instead of one per second of the span (~400 at most) - the
   final map is the same, it is on the map at once and fills in.

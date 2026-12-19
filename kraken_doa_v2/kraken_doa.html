@@ -39933,7 +39933,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function lrFit() {
     if (!lr || !lr.bb || !mapW) return;
     lr.followAt = null;
-    const [x0, y0, x1, y1] = lr.bb;
+    let [x0, y0, x1, y1] = lr.bb;
+    // (a range's heat map from a station that stood still - a fixed station: its grid, +-the range, not the one point:
+    // the bearings and the heat reach out to the grid's edge)
+    if (lrRng()) {
+      const [la, lo] = mapUnproj((x0 + x1) / 2, (y0 + y1) / 2), R = lrUi.range * 1000;
+      const dla = R / 111320, dlo = R / (111320 * Math.max(0.05, Math.cos(la * Math.PI / 180)));
+      const [ax, ay] = mapProj(la + dla, lo - dlo), [bx, by] = mapProj(la - dla, lo + dlo);
+      if (x1 - x0 < (bx - ax) / 4 && y1 - y0 < (by - ay) / 4) { x0 = ax; y0 = ay; x1 = bx; y1 = by; }
+    }
     const span = Math.max((x1 - x0) / Math.max(1, mapW - 80), (y1 - y0) / Math.max(1, mapH - 90), 1e-9);
     mapState.z = Math.max(MAP_MIN_Z, Math.min(17, Math.log2(1 / (span * 256))));
     mapState.mx = (x0 + x1) / 2;
