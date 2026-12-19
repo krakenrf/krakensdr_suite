@@ -38,6 +38,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -117,6 +118,16 @@ constexpr int64_t PACK_WAIT_MS = 50;         // ... and the writer's wait betwee
 constexpr int64_t PACK_DELAY_MS = 20000;     // after the store opened (the start-up's own work first)
 constexpr int64_t PACK_RETRY_MS = 600000;    // put off (the disk's room): looked at again after this
 constexpr int64_t PACK_MARGIN = 32LL << 20;  // free bytes beyond the reserve and what the copy still needs, to begin
+// (W9-PACK round 2: the Pi 5's SD card) the copy paced by what the storage does, not by CPU time: copied as fast as
+// the CPU went (~2 MB/s of audio, its own 4 MB checkpoints) it held the card for seconds at a time and the web loop's
+// small writes waited behind it - the live audio overran. Now: a slice copies PACK_SLICE_BYTES at most; the copy's
+// WAL grows by PACK_RATE_BPS a second at most; it is checkpointed (synced) every PACK_SYNC_BYTES, and a sync of
+// t ms is followed by PACK_SYNC_REST x t ms of rest (a slow card: a slower copy). Section 7: ~20 min for 500 MB
+constexpr int64_t PACK_SLICE_BYTES = 128 * 1024;
+constexpr int64_t PACK_RATE_BPS = 768 * 1024;
+constexpr int64_t PACK_SYNC_BYTES = 256 * 1024;
+constexpr int64_t PACK_SYNC_REST = 2;
+constexpr int PACK_FAIL_MAX = 30;            // slices failed in a row (a second apart) before the copy is given up
 static_assert(LATE_MAX_MS >= CHUNK_PACKETS * 20 + SEG_IDLE_MS + PEND_MAX_MS + static_cast<int64_t>(QUEUE_S * 1000) + COMMIT_MS, "a chunk's lateness (bearing_audio.hpp)");
 
 #ifdef BAUD_TEST
@@ -1498,6 +1509,9 @@ constexpr const char* ENV_TRIGGERS =
     " INSERT OR IGNORE INTO env_dirty(track, m) VALUES(OLD.track, OLD.t / 60000), (OLD.track, (OLD.t_end - 1) / 60000),"
     " (NEW.track, NEW.t / 60000), (NEW.track, (NEW.t_end - 1) / 60000); END;";
 
+// (W9-PACK) the store's checkpoints since the start (Store::on_wal): how many, their ms, the longest
+std::atomic<int64_t> g_ckpt_n{0}, g_ckpt_ms{0}, g_ckpt_max{0};
+
 struct Store {
     sqlite3* db = nullptr;
     sqlite3_stmt *ins = nullptr, *overlap = nullptr, *del_id = nullptr, *pred = nullptr, *succ = nullptr, *upd = nullptr, *seg_prev = nullptr;
@@ -1527,10 +1541,33 @@ struct Store {
     }
     bool exec(const char* sql) { return db && sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK; }
     // (W9-PACK) the WAL checkpointed (and synced) at WAL_CHECKPOINT_BYTES whatever the page size - SQLite counts pages
-    // (1000 by default: 4 MB of 4096-byte pages, as before)
+    // (1000 by default: 4 MB of 4096-byte pages, as before). Done by this WAL hook as SQLite's own does it (PASSIVE,
+    // in the committing thread, once the WAL has that many frames) - timed: the log's line at the end (stop()), and
+    // one for a checkpoint of a second or more (a slow disk; one a minute at most)
+    static int on_wal(void* p, sqlite3* d, const char* name, int frames) {
+        if (frames < static_cast<int>(reinterpret_cast<intptr_t>(p))) return SQLITE_OK;
+        const int64_t s0 = steady_ms();
+        sqlite3_wal_checkpoint_v2(d, name, SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
+        const int64_t t = steady_ms() - s0;
+        g_ckpt_n.fetch_add(1);
+        g_ckpt_ms.fetch_add(t);
+        if (t > g_ckpt_max.load()) g_ckpt_max.store(t);   // (the writer's connection only: one thread)
+        static int64_t said = INT64_MIN;
+        if (t >= 1000 && s0 - said >= 60000) {
+            said = s0;
+            std::cout << "Bearing audio: a checkpoint of the store took " << t << " ms (the disk is slow)" << std::endl;
+        }
+        return SQLITE_OK;
+    }
     static void wal_bytes(sqlite3* d) {
+        // (a test hook: KRAKEN_BAUD_TEST_CKPT_KB, the checkpoint's size in kB - to measure other sizes)
+        static const int64_t bytes = [] {
+            const char* e = std::getenv("KRAKEN_BAUD_TEST_CKPT_KB");
+            const long long v = e ? std::atoll(e) : 0;
+            return v > 0 ? static_cast<int64_t>(v) * 1000 : WAL_CHECKPOINT_BYTES;
+        }();
         const int64_t ps = scalar(d, "PRAGMA page_size");
-        if (ps > 0) sqlite3_wal_autocheckpoint(d, static_cast<int>(WAL_CHECKPOINT_BYTES / ps));
+        if (ps > 0) sqlite3_wal_hook(d, on_wal, reinterpret_cast<void*>(static_cast<intptr_t>(std::max<int64_t>(1, bytes / ps))));
     }
     static std::string col_blob(sqlite3_stmt* s, int i) {
         const void* d = sqlite3_column_blob(s, i);
@@ -2071,6 +2108,29 @@ struct Pack {
     int64_t t0 = 0;                                    // wall ms the copy began (meta pack_t0)
     int64_t rows = 0, longest = 0, slices = 0;         // this program's: chunks copied, the longest slice (ms), slices
     static constexpr int LOG_MAX = 2000;               // log entries a slice at most
+    // (the pacing) the copy's WAL frames after its last commit (its WAL hook - no automatic checkpoint), those at the
+    // slice before, the bytes the last slice wrote; syncs: this program's checkpoints, the longest (ms)
+    int64_t wal_frames = 0, wal_prev = 0, wrote = 0, syncs = 0, sync_max = 0;
+    static int on_wal(void* p, sqlite3*, const char*, int n) {
+        static_cast<Pack*>(p)->wal_frames = n;
+        return SQLITE_OK;
+    }
+    void hook() {
+        sqlite3_wal_hook(db, on_wal, this);   // (replaces wal_autocheckpoint: the copy checkpoints itself, sync())
+        wal_frames = wal_prev = 0;
+    }
+    static int64_t frame_bytes() { return PAGE_SIZE + 24; }
+    // the copy's WAL into its file and synced (all of it: no reader has the copy open). ms it took, -1: failed
+    int64_t sync() {
+        if (!db) return -1;
+        const int64_t s0 = steady_ms();
+        const bool ok = sqlite3_wal_checkpoint_v2(db, "main", SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr) == SQLITE_OK;
+        const int64_t t = steady_ms() - s0;
+        syncs++;
+        sync_max = std::max(sync_max, t);
+        return ok ? t : -1;
+    }
+    bool sync_due() const { return wal_frames * frame_bytes() >= PACK_SYNC_BYTES; }
 
     static int64_t num(const std::string& s, int64_t dflt) {
         int64_t v = 0;
@@ -2191,14 +2251,14 @@ struct Pack {
         if (!begin_db(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)) return false;
         static_assert(PAGE_SIZE == 512, "PACK_NEW_SQL's page_size");
         if (!exec_db(db, PACK_NEW_SQL) || !exec_db(db, ENV_TABLES) || Store::scalar(db, "PRAGMA page_size") != PAGE_SIZE || !prep_new()) return false;
-        Store::wal_bytes(db);
+        hook();
         std::random_device rd;
         char id[24];
         std::snprintf(id, sizeof id, "%08x%08x", static_cast<unsigned>(rd()), static_cast<unsigned>(rd()));
         t0 = wall_ms();
         cur = 0;
         et = em = INT64_MIN;
-        rows = longest = slices = 0;
+        rows = longest = slices = syncs = sync_max = 0;
         bool ok = exec_db(db, "BEGIN IMMEDIATE") && put_meta("pack_id", id) && put_meta("pack_boot", boot_id()) && put_meta("pack_t0", std::to_string(t0)) &&
                   put_cursors() && exec_db(db, "COMMIT");
         if (!ok) return false;
@@ -2226,7 +2286,7 @@ struct Pack {
         if (boot.empty() || !has_log(o) || !begin_db(SQLITE_OPEN_READWRITE)) return false;
         // (after a last step that did not end: the copy may have left WAL)
         if (Store::text(db, "PRAGMA journal_mode=WAL") != "wal" || Store::scalar(db, "PRAGMA page_size") != PAGE_SIZE) return false;
-        Store::wal_bytes(db);
+        hook();
         const std::string id = Store::text(db, "SELECT value FROM meta WHERE key='pack_id'");
         if (id.empty() || id != Store::text(o, "SELECT value FROM meta WHERE key='pack_id'") || Store::text(db, "SELECT value FROM meta WHERE key='pack_boot'") != boot) return false;
         if (!prep_new() || !exec_db(db, "DELETE FROM meta WHERE key='pack_done'")) return false;
@@ -2234,14 +2294,16 @@ struct Pack {
         et = num(Store::text(db, "SELECT value FROM meta WHERE key='pack_et'"), INT64_MIN);
         em = num(Store::text(db, "SELECT value FROM meta WHERE key='pack_em'"), INT64_MIN);
         t0 = num(Store::text(db, "SELECT value FROM meta WHERE key='pack_t0'"), wall_ms());
-        rows = longest = slices = 0;
+        rows = longest = slices = syncs = sync_max = 0;
         return cur >= 0 && prep_old(o);
     }
 
     // one row of the old file's chunks (a statement on its row) into the copy
+    int64_t row_bytes = 0;   // the blobs copied in this slice (its PACK_SLICE_BYTES)
     bool copy_row(sqlite3_stmt* q) {
         sqlite3_reset(ins);
         for (int i = 0; i < 11; i++) sqlite3_bind_value(ins, i + 1, sqlite3_column_value(q, i));
+        row_bytes += 64 + sqlite3_column_bytes(q, 8) + sqlite3_column_bytes(q, 9) + sqlite3_column_bytes(q, 10);
         const bool ok = sqlite3_step(ins) == SQLITE_DONE;
         sqlite3_reset(ins);
         return ok;
@@ -2313,6 +2375,7 @@ struct Pack {
             for (int i = 0; i < 3; i++) sqlite3_bind_value(eins, i + 1, sqlite3_column_value(o_efrom, i));
             ok = sqlite3_step(eins) == SQLITE_DONE;
             sqlite3_reset(eins);
+            row_bytes += 32 + sqlite3_column_bytes(o_efrom, 2);
             if (ok) {
                 et = sqlite3_column_int64(o_efrom, 0);
                 em = sqlite3_column_int64(o_efrom, 1);
@@ -2322,11 +2385,19 @@ struct Pack {
         sqlite3_reset(o_efrom);
         return ok && rc == SQLITE_DONE;
     }
-    // one slice: the log applied, then on from the cursors for budget_ms at most, in one transaction of the copy.
-    // *done: the copy holds everything the old file has. false: a failure (the copy as it was before the slice)
-    bool slice(sqlite3* o, int64_t budget_ms, bool* done) {
+    // one slice: the log applied, then on from the cursors for budget_ms and about max_bytes at most, in one
+    // transaction of the copy. *done: the copy holds everything the old file has. false: a failure (the copy as it
+    // was before the slice)
+    // (a failure: both files consistent - the copy's transaction rolled back, or committed with the log entries
+    // still in the old file, applied again next time: `why` says which step, with both connections' errors)
+    std::string why;
+    bool fail(const char* step, sqlite3* o) {
+        why = std::string(step) + " (the copy: " + (db ? sqlite3_errmsg(db) : "closed") + (o ? std::string(", the store: ") + sqlite3_errmsg(o) : std::string()) + ")";
+        return false;
+    }
+    bool slice(sqlite3* o, int64_t budget_ms, int64_t max_bytes, bool* done) {
         *done = false;
-        if (!db || !o || !prep_old(o)) return false;
+        if (!db || !o || !prep_old(o)) return fail("prepare", o);
         const int64_t s0 = steady_ms();
         std::vector<std::array<int64_t, 4>> lg;
         sqlite3_reset(o_log);
@@ -2335,23 +2406,24 @@ struct Pack {
         while ((rc = sqlite3_step(o_log)) == SQLITE_ROW)
             lg.push_back({sqlite3_column_int64(o_log, 0), sqlite3_column_int64(o_log, 1), sqlite3_column_int64(o_log, 2), sqlite3_column_int64(o_log, 3)});
         sqlite3_reset(o_log);
-        if (rc != SQLITE_DONE) return false;
+        if (rc != SQLITE_DONE) return fail("reading the log", o);
         const int64_t c0 = cur, et0 = et, em0 = em;
-        if (!exec_db(db, "BEGIN IMMEDIATE")) return false;
+        if (!exec_db(db, "BEGIN IMMEDIATE")) return fail("begin", o);
         bool ok = true, ch_end = false, env_end = false;
         for (const auto& e : lg) {
             ok = e[1] == 0 ? apply_chunk(e[2]) : apply_env(e[2], e[3]);
             if (!ok) break;
         }
-        while (ok && steady_ms() - s0 < budget_ms) {
+        row_bytes = 0;
+        while (ok && steady_ms() - s0 < budget_ms && row_bytes < max_bytes) {
             int got = 0;
-            ok = copy_chunks(32, &got);
+            ok = copy_chunks(8, &got);
             if (ok && got == 0) {
                 ch_end = true;
                 break;
             }
         }
-        while (ok && ch_end && steady_ms() - s0 < budget_ms) {
+        while (ok && ch_end && steady_ms() - s0 < budget_ms && row_bytes < max_bytes) {
             int got = 0;
             ok = copy_env(128, &got);
             if (ok && got == 0) {
@@ -2361,6 +2433,7 @@ struct Pack {
         }
         ok = ok && put_cursors() && exec_db(db, "COMMIT");
         if (!ok) {
+            fail("copying", o);
             exec_db(db, "ROLLBACK");
             cur = c0;
             et = et0;
@@ -2372,11 +2445,15 @@ struct Pack {
             sqlite3_reset(o_logdel);
             sqlite3_bind_int64(o_logdel, 1, lg.back()[0]);
             ok = sqlite3_step(o_logdel) == SQLITE_DONE;
+            if (!ok) fail("deleting the applied log", o);
             sqlite3_reset(o_logdel);
             if (!ok) return false;
         }
         slices++;
         longest = std::max(longest, steady_ms() - s0);
+        // (the WAL restarts after a sync: then all its frames are this slice's)
+        wrote = (wal_frames >= wal_prev ? wal_frames - wal_prev : wal_frames) * frame_bytes();
+        wal_prev = wal_frames;
         *done = ch_end && env_end && lg.size() < static_cast<size_t>(LOG_MAX);
         return true;
     }
@@ -2431,6 +2508,7 @@ bool rd_held();
 void rd_release();
 
 std::atomic<uint64_t> g_store_gen{0};   // the file the reader may open (0: none yet)
+std::atomic<uint64_t> g_packed{0};      // (W9-PACK) copies put in the store's place since the start (the status' "packed")
 std::atomic<uint64_t> g_forced_done{0};  // writer passes forced by settings_replay_begins() (a test hook)
 
 struct Writer {
@@ -2524,8 +2602,25 @@ struct Writer {
     int pack_state = 0;
     int64_t pack_next = 0, pack_room_at = 0, pack_hold_at = 0, pack_since = 0, pack_tries = 0;
     std::string pack_said;   // the last "put off" logged
+    // (the pacing) no slice before pack_rest; pack_synced: both files' WAL checkpointed once the copy had caught up
+    // (before the reader is held: the last step's syncs small), pack_pre_ms what that took
+    int64_t pack_rest = 0, pack_pre_ms = 0;
+    int pack_fails = 0;   // slices failed in a row
+    bool pack_synced = false;
+    static int64_t pack_rate() {
+        // (a test hook: KRAKEN_BAUD_TEST_PACK_RATE, kB a second)
+        static const int64_t r = [] {
+            const char* e = std::getenv("KRAKEN_BAUD_TEST_PACK_RATE");
+            const long long v = e ? std::atoll(e) : 0;
+            return v > 0 ? static_cast<int64_t>(v) * 1024 : PACK_RATE_BPS;
+        }();
+        return r;
+    }
     void pack_opened() {
         pk.close();
+        pack_synced = false;
+        pack_fails = 0;
+        pack_rest = 0;
         if (pack_state == 3) rd_release();
         if (Store::scalar(st.db, "PRAGMA page_size") == PAGE_SIZE) {
             Pack::tidy(st.db);
@@ -2566,6 +2661,7 @@ struct Writer {
         if (pack_state == 3) rd_release();
         pk.discard(st.db);
         pack_state = 1;
+        pack_synced = false;
         pack_next = ts + PACK_RETRY_MS;
     }
     void pack_pass() {
@@ -2595,6 +2691,9 @@ struct Writer {
             }
             pack_said.clear();
             pack_state = 2;
+            pack_synced = false;
+            pack_fails = 0;
+            pack_rest = 0;
             pack_since = ts;
             std::cout << "Bearing audio: packing the store (" << mb1(st.used_bytes()) << " MB, pages of " << Store::scalar(st.db, "PRAGMA page_size")
                       << " -> " << PAGE_SIZE << " bytes) - recording goes on" << std::endl;
@@ -2615,9 +2714,42 @@ struct Writer {
             }
             return;
         }
+        if (ts < pack_rest) return;
+        // (a slice or a sync that failed: both files as they were - tried again in a second: another program's lock
+        // on the old file passes; given up after PACK_FAIL_MAX in a row)
+        auto failed = [&] {
+            if (++pack_fails >= PACK_FAIL_MAX) {
+                pack_stop("copying failed " + std::to_string(pack_fails) + " times in a row: " + pk.why, ts);
+                return;
+            }
+            if (pack_fails == 1) std::cerr << "Bearing audio: packing the store: " << pk.why << " failed - tried again" << std::endl;
+            pack_rest = ts + 1000;
+        };
         bool done = false;
-        if (!pk.slice(st.db, PACK_SLICE_MS, &done)) {
-            pack_stop(std::string("copying failed: ") + (pk.db ? sqlite3_errmsg(pk.db) : "?"), ts);
+        if (!pk.slice(st.db, PACK_SLICE_MS, PACK_SLICE_BYTES, &done)) {
+            failed();
+            return;
+        }
+        pack_rest = ts + pk.wrote * 1000 / pack_rate();
+        if (pk.sync_due() || (done && !pack_synced)) {
+            const int64_t t = pk.sync();
+            if (t < 0) {
+                pk.fail("syncing", nullptr);
+                failed();
+                return;
+            }
+            pack_rest = std::max(pack_rest, steady_ms() + PACK_SYNC_REST * t);
+            if (done && !pack_synced) pack_pre_ms = t;
+        }
+        pack_fails = 0;
+        if (done && !pack_synced) {
+            // (the old file's WAL as well - what the reader reads now stays; a rest after it, then the hold)
+            const int64_t s0 = steady_ms();
+            sqlite3_wal_checkpoint_v2(st.db, "main", SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
+            const int64_t t = steady_ms() - s0;
+            pack_pre_ms += t;
+            pack_rest = std::max(pack_rest, steady_ms() + PACK_SYNC_REST * t);
+            pack_synced = true;
             return;
         }
         if (done) {
@@ -2633,11 +2765,12 @@ struct Writer {
         pack_tries++;
         bool done = false;
         // (what was written since the reader was asked)
-        if (!pk.slice(st.db, 1000, &done) || !done) {
+        if (!pk.slice(st.db, 1000, INT64_MAX, &done) || !done) {
             rd_release();
             pack_state = 2;
             return;
         }
+        const int64_t s1 = steady_ms();
         // (refused while another connection has the old file open: later again)
         if (Store::text(st.db, "PRAGMA journal_mode=DELETE") != "delete") {
             rd_release();
@@ -2645,8 +2778,9 @@ struct Writer {
             return;
         }
         pack_test_kill(1);
-        const int64_t old_b = st.used_bytes(), n = pk.rows;
+        const int64_t old_b = st.used_bytes(), n = pk.rows, s2 = steady_ms();
         bool ok = pk.finish(st.db);
+        const int64_t s3 = steady_ms();
         pack_test_kill(2);
         pk.close_old();
         st.close();
@@ -2661,7 +2795,8 @@ struct Writer {
             if (pack_test()) std::filesystem::copy_file(DB_FILE, "bearing_audio.postswap.sqlite", std::filesystem::copy_options::overwrite_existing, ec);
         }
         pack_test_kill(4);
-        const int64_t tries = pack_tries, since = pack_since, began = pk.t0;
+        const int64_t tries = pack_tries, since = pack_since, began = pk.t0, syncs = pk.syncs, sync_max = pk.sync_max, s4 = steady_ms();
+        if (ok) g_packed.fetch_add(1);   // (before the status' bytes fall: a page tells the copy from a deletion)
         if (st.open(store_id)) {
             opened();   // (the packed store: tidied; the old one again: its copy taken up again)
         } else {
@@ -2674,7 +2809,9 @@ struct Writer {
         if (ok && st.db)
             std::cout << "Bearing audio: the store is packed - " << mb1(old_b) << " MB -> " << mb1(st.used_bytes()) << " MB, " << n
                       << " chunks copied in " << (steady_ms() - since) / 1000 << " s (" << (wall_ms() - began) / 1000 << " s since it began), its last step "
-                      << steady_ms() - s0 << " ms" << (tries > 1 ? " (" + std::to_string(tries) + " tries)" : std::string()) << std::endl;
+                      << steady_ms() - s0 << " ms" << (tries > 1 ? " (" + std::to_string(tries) + " tries)" : std::string()) << " - " << s1 - s0 << " the last slice, "
+                      << s2 - s1 << " the store's WAL, " << s3 - s2 << " the copy's, " << s4 - s3 << " the swap, " << steady_ms() - s4 << " the open; "
+                      << syncs << " syncs of the copy (the longest " << sync_max << " ms), " << pack_pre_ms << " ms before the reader's hold" << std::endl;
         else if (!ok)
             std::cerr << "Bearing audio: packing the store: its last step did not succeed - it goes on" << std::endl;
     }
@@ -4215,6 +4352,9 @@ void stop() {
     if (store_thr.joinable()) store_thr.join();
     rd_cv.notify_all();
     if (read_thr.joinable()) read_thr.join();
+    if (g_ckpt_n.load())
+        std::cout << "Bearing audio: " << g_ckpt_n.load() << " checkpoints of the store since the start, "
+                  << g_ckpt_ms.load() / g_ckpt_n.load() << " ms on average, the longest " << g_ckpt_max.load() << " ms" << std::endl;
 }
 
 void settings_restored() {
@@ -4550,7 +4690,9 @@ std::string status_json() {
         first = false;
     }
     // ("Audio quality", 2026-12-18) the bitrate in force (kbit/s): its presence tells a page it may be set (BRG_AUD_KBPS)
-    o << "],\"kbps\":" << g_kbps.load() << "}";
+    o << "],\"kbps\":" << g_kbps.load();
+    // (W9-PACK, 2026-12-19) the stores packed since the start: the bytes fall then - not a deletion
+    o << ",\"packed\":" << g_packed.load() << "}";
     return o.str();
 }
 

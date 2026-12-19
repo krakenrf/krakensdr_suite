@@ -53203,10 +53203,12 @@ function baFinSeen(v) {
 function baOnStatus(m) {
   const A = m && m.audio && typeof m.audio === 'object' ? m.audio : null;
   const P = baAudPrev;
-  baAudPrev = A ? {oldest: +A.oldest || 0, bytes: +A.bytes || 0} : null;
+  baAudPrev = A ? {oldest: +A.oldest || 0, bytes: +A.bytes || 0, packed: +A.packed || 0} : null;
   if (!A) return;
   baFinSeen(A.final);
-  if (P && ((P.oldest > 0 && baAudPrev.oldest !== P.oldest) || baAudPrev.bytes < P.bytes)) baGone();
+  // (`packed` counts the stores packed into smaller pages: their bytes fall then, nothing deleted - W9-PACK)
+  const fell = !!P && baAudPrev.bytes < P.bytes && baAudPrev.packed === P.packed;
+  if (P && ((P.oldest > 0 && baAudPrev.oldest !== P.oldest) || fell)) baGone();
 }
 function baGone() {
   baGones++;

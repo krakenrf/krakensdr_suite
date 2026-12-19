@@ -85,8 +85,13 @@ std::string wb_board_export_csv(long range_s, std::string* download_name, bool h
 // reading (it rate-limits itself; the uWS loop's 2 Hz status): the free space
 // and the throttling flags come from a sampler thread that measures them every
 // 10 s (statfs, the Pi 5's vcgencmd), so this never waits for statfs or a
-// child process; it still appends the row (every WB_LOG_PERIOD) and an event
-// line (on a change) to today's files on the loop - small writes. The fields
-// go into system_status.hw (",\"disk_free_mb\":...", alarms, logging).
+// child process; the row (every WB_LOG_PERIOD) and an event line (on a change)
+// are appended to today's files by a writer thread of their own (2026-12-19:
+// on an SD card an append on the loop waited seconds behind another file's
+// sync). The fields go into system_status.hw (",\"disk_free_mb\":...",
+// alarms, logging).
 void host_log_tick(double temp_c, double cpu_pct, double ram_used_mb, double ram_total_mb);
 std::string host_log_json_fields();
+// The host log's queued rows and events written, its writer ended (main, at
+// shutdown); later ones are written by the caller
+void host_log_stop();

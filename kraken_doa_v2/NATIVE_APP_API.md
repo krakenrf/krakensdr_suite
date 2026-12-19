@@ -534,6 +534,12 @@ segmented form, 3 (2026-12-16) its answers carry `avg` (the RMS level) and `pk`,
   is recorded when their squelch opens (fed to the recorder within the last
   2 s - DoA on, recording on); `rec` stays what it was, those being
   recorded now (squelch open).
+- `packed` (2026-12-19, last member; absent from an older receiver): how
+  many times since the start an older store was packed into smaller pages
+  and put in its place - its `bytes` fall then (~40 % at 16 kbit/s) with
+  nothing deleted. A client that reads a fall of `bytes` as a deletion skips
+  that rule when `packed` changed (`oldest` still tells a deletion). It
+  happens once per older store, a few minutes after a start.
 
 Recordings (2026-12-18; `brg_hist.rec` - absent from an older receiver; the
 whole contract in docs/dev/bearing-history.md "Recordings"): every moment

@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -302,14 +303,83 @@ void append_file(const fs::path& f, const char* header, const std::string& line)
     out << line << "\n";
 }
 
-// one measurement row into today's file
-void append_row(const LogSpec& s, const std::string& row) {
-    append_file(write_dir(s) / day_file_name(s.prefix, utc_now()), s.header, row);
+// ---- the logs' writes: a thread of their own ----
+// host_log_tick runs on the uWS loop thread (the 2 Hz system status), and so does the board's "telemetry lost"
+// event (wb_board_json). Their appends were made there: on a Pi's SD card one waited for seconds behind another
+// file's sync (the audio store's checkpoint) - the loop stalled and the live audio overran (2026-12-19, work order
+// W9-PACK). Every row and event of both logs goes to this writer instead, in order (into the file of the moment it
+// was made); at most HOST_QUEUE_MAX wait (a card that takes none for that long: the newest are dropped, counted on
+// stderr); host_log_stop() writes what waits (main, before its exit) - a later one is written where it is made
+struct HostJob {
+    const LogSpec* s;
+    bool row;   // a row (a: the row) or an event (a: what, b: detail)
+    std::string utc, a, b;
+};
+constexpr size_t HOST_QUEUE_MAX = 1024;
+struct HostWriter {
+    std::mutex m;
+    std::condition_variable cv;
+    std::deque<HostJob> q;
+    std::thread th;
+    bool stopping = false, stopped = false;
+    uint64_t dropped = 0, told = 0;
+};
+HostWriter& host_writer() {
+    static HostWriter* w = new HostWriter;   // never destroyed (the loop thread may log at exit)
+    return *w;
+}
+void append_row_at(const LogSpec& s, const std::string& utc, const std::string& row);
+void event_at(const LogSpec& s, const std::string& now, const std::string& what, const std::string& detail);
+void host_write(const HostJob& j) {
+    if (j.row) append_row_at(*j.s, j.utc, j.a);
+    else event_at(*j.s, j.utc, j.a, j.b);
+}
+void host_writer_main() {
+    HostWriter& w = host_writer();
+    std::unique_lock<std::mutex> lk(w.m);
+    for (;;) {
+        w.cv.wait(lk, [&] { return !w.q.empty() || w.stopping; });
+        if (w.q.empty()) return;   // (stopping: everything written)
+        const HostJob j = std::move(w.q.front());
+        w.q.pop_front();
+        const uint64_t d = w.dropped;
+        lk.unlock();
+        host_write(j);
+        if (d != w.told) {   // (this thread only reads `told`)
+            std::cerr << "Telemetry logs: " << d << " rows / events not written since the start - the disk did not take them" << std::endl;
+            w.told = d;
+        }
+        lk.lock();
+    }
+}
+void host_post(HostJob j) {
+    HostWriter& w = host_writer();
+    std::unique_lock<std::mutex> lk(w.m);
+    if (w.stopped) {   // (after host_log_stop: written here)
+        lk.unlock();
+        host_write(j);
+        return;
+    }
+    if (w.q.size() >= HOST_QUEUE_MAX) {
+        w.dropped++;
+        return;
+    }
+    w.q.push_back(std::move(j));
+    if (w.stopping) return;   // (host_log_stop writes it)
+    if (!w.th.joinable()) w.th = std::thread(host_writer_main);
+    w.cv.notify_one();
 }
 
-void event(const LogSpec& s, const std::string& what, const std::string& detail) {
+// one measurement row into the file of the day `utc` is in
+void append_row_at(const LogSpec& s, const std::string& utc, const std::string& row) {
+    append_file(write_dir(s) / day_file_name(s.prefix, utc), s.header, row);
+}
+// one measurement row into today's file (by the writer)
+void append_row(const LogSpec& s, const std::string& row) { host_post({&s, true, utc_now(), row, std::string()}); }
+
+void event(const LogSpec& s, const std::string& what, const std::string& detail) { host_post({&s, false, utc_now(), what, detail}); }
+void event_at(const LogSpec& s, const std::string& now, const std::string& what, const std::string& detail) {
     std::cout << (&s == &HOST_LOG ? "Host: " : "WB board: ") << what << " " << detail << std::endl;
-    const std::string now = utc_now();
     const fs::path f = write_dir(s) / day_file_name(s.events, now);
     std::error_code ec;
     const uintmax_t size = fs::exists(f, ec) ? fs::file_size(f, ec) : 0;
@@ -983,4 +1053,24 @@ void host_log_tick(double temp_c, double cpu_pct, double ram_used_mb, double ram
 std::string host_log_json_fields() {
     std::lock_guard<std::mutex> lock(host_mtx);
     return host_fields;
+}
+
+void host_log_stop() {
+    HostWriter& w = host_writer();
+    std::thread t;
+    {
+        std::lock_guard<std::mutex> lk(w.m);
+        if (w.stopped) return;
+        w.stopping = true;
+        t = std::move(w.th);
+        w.cv.notify_one();
+    }
+    if (t.joinable()) t.join();
+    std::deque<HostJob> rest;   // (made while it ended)
+    {
+        std::lock_guard<std::mutex> lk(w.m);
+        rest.swap(w.q);
+        w.stopped = true;
+    }
+    for (const HostJob& j : rest) host_write(j);
 }
