@@ -62,9 +62,14 @@ struct Lobe {
     std::vector<float> acc;          // (hot) sum of n x the result's lobe (0..1 a bin)
     std::vector<uint8_t> q;          // (settled) the mean, min..max -> 0..255
     double w = 0;                    // the n of the results in it
+    // (settled, fix round 1 F5) the sum's min and max q stands for: a later result joins the sum q came from (to half a
+    // level a bin) - not q's stretched 0..255 as if it were the mean. A lobe read from a row has none (sc false): it
+    // joins as q / 255 x w, the stored form's only rule
+    float mn = 0, mx = 0;
+    bool sc = false;
     void add(const uint8_t* lobe, double n);
     void settle();                   // acc -> q (nothing when already settled)
-    size_t bytes() const { return acc.capacity() * sizeof(float) + q.capacity() + 48; }
+    size_t bytes() const { return acc.capacity() * sizeof(float) + q.capacity() + 56; }
 };
 struct PId {
     std::string plugin;
@@ -216,9 +221,10 @@ bool dec_block(const void* d, size_t n, std::vector<ArchPiece>* out);
 // one piece's without the others (lobes_index: the head - its first bytes - gives each piece's offset and length)
 std::string enc_block_lobes(const std::vector<ArchPiece>& v);
 // the head of such a column (its first bytes - LOBES_HEAD_MAX are enough for ID_BLOCK pieces): per piece its
-// offset and length in the column. false: not that layout (or cut short)
+// offset and length in the column (total: the column's bytes - every length is checked against what is left).
+// false: not that layout, cut short or damaged
 constexpr size_t LOBES_HEAD_MAX = 1024;
-bool lobes_index(const void* d, size_t n, std::vector<std::pair<size_t, size_t>>* out);
+bool lobes_index(const void* d, size_t n, size_t total, std::vector<std::pair<size_t, size_t>>* out);
 
 }  // namespace bids
 }  // namespace bhist

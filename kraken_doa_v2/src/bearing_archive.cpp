@@ -1171,8 +1171,9 @@ bool File::block_cols(int64_t id, std::string* data) {
         h.uv();
         h.uv();
         const uint64_t zl = h.uv();
-        const uint64_t end = static_cast<uint64_t>(h.p - reinterpret_cast<const uint8_t*>(data->data())) + zl;
-        ok = ok && h.ok && end <= static_cast<uint64_t>(total);
+        const uint64_t off = static_cast<uint64_t>(h.p - reinterpret_cast<const uint8_t*>(data->data()));
+        ok = ok && h.ok && total >= 0 && off <= static_cast<uint64_t>(total) && zl <= static_cast<uint64_t>(total) - off;
+        const uint64_t end = ok ? off + zl : 0;
         if (ok && end > static_cast<uint64_t>(n)) {
             data->resize(static_cast<size_t>(end));
             ok = sqlite3_blob_read(b, data->data() + n, static_cast<int>(end) - n, n) == SQLITE_OK;
@@ -1217,10 +1218,18 @@ bool File::add_id_block(int64_t seg, int64_t track, int64_t t0, int64_t t1, int6
         sqlite3_bind_int64(st, 4, t1);
         sqlite3_bind_int64(st, 5, n);
         sqlite3_bind_blob(st, 6, data.data(), static_cast<int>(data.size()), SQLITE_STATIC);
-        if (!lb.empty()) sqlite3_bind_blob(st, 7, lb.data(), static_cast<int>(lb.size()), SQLITE_STATIC);
+        // (fix round 1, F1: the lobes - MBs at many talkers - written into the row's pages, the table's last column: the
+        // row made with zeros is not built in memory, so SQLite holds them once, in its pages)
+        if (!lb.empty()) sqlite3_bind_zeroblob(st, 7, static_cast<int>(lb.size()));
         ok = sqlite3_step(st) == SQLITE_DONE;
     }
     if (st) sqlite3_finalize(st);
+    if (ok && !lb.empty()) {
+        sqlite3_blob* b = nullptr;
+        ok = sqlite3_blob_open(db_, "main", "idblk", "lb", sqlite3_last_insert_rowid(db_), 1, &b) == SQLITE_OK &&
+             sqlite3_blob_write(b, lb.data(), static_cast<int>(lb.size()), 0) == SQLITE_OK;
+        if (b && sqlite3_blob_close(b) != SQLITE_OK) ok = false;
+    }
     if (!ok && err) *err = sqlite3_errmsg(db_);
     return ok;
 }
@@ -1322,8 +1331,8 @@ bool File::id_block_lobe(int64_t id, size_t index, std::string* out) {
     const int total = sqlite3_blob_bytes(b);
     std::string head(static_cast<size_t>(std::min<int>(total, static_cast<int>(bids::LOBES_HEAD_MAX))), '\0');
     std::vector<std::pair<size_t, size_t>> ix;
-    bool ok = !head.empty() && sqlite3_blob_read(b, head.data(), static_cast<int>(head.size()), 0) == SQLITE_OK && bids::lobes_index(head.data(), head.size(), &ix) &&
-              index < ix.size() && ix[index].first + ix[index].second <= static_cast<size_t>(total);
+    bool ok = !head.empty() && sqlite3_blob_read(b, head.data(), static_cast<int>(head.size()), 0) == SQLITE_OK && total > 0 && bids::lobes_index(head.data(), head.size(), static_cast<size_t>(total), &ix) &&
+              index < ix.size() && ix[index].first <= static_cast<size_t>(total) && ix[index].second <= static_cast<size_t>(total) - ix[index].first;
     if (ok && ix[index].second > 0) {
         out->resize(ix[index].second);
         ok = sqlite3_blob_read(b, out->data(), static_cast<int>(out->size()), static_cast<int>(ix[index].first)) == SQLITE_OK;
