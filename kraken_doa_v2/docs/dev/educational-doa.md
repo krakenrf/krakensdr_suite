@@ -114,16 +114,40 @@ plot - `src/signal_processing/edu_doa.cpp` (`include/signal_processing/edu_doa.h
 
 ## Sizes (Carl, 2026-12-19: "The lower graphs are too small. I think we should be able to adjust the size of the DoA graph, and increase the font sizes. The DoA graph could be much smaller by default")
 
-- The DoA plot: the panel's **Size** slider (140 - 480 px, default 220;
-  per browser, localStorage `kraken_edu_dp`, the CSS variable `--edu-dp`;
-  `eduSetSize`). It replaced the height rule `100cqh - 450px`, which made
-  the plot as large as the pane allowed (~360 px on a 1000 px window). On
-  a plot drawn below 250 px its labels are scaled up (`PolarPlot.fk`, at
-  most 1.6x; Educational only, Coherent mode's plot is unchanged)
-- The graphs under it: methods chart 220 px high, eigenvalues 84, the
-  phasor diagram 190 x 190 and the history 190 high (the history wraps
-  under the phasor below ~420 px); labels `EDU_FONT` 11 px; the table
-  13 px, captions 12 px, legend chips 12 px
+Then: "Now the DoA graph is too small. It could probably be placed side by
+side with the XY plot and method text table at the same height of the two."
+and "the size slider, should just be a divider that can be dragged. On
+mobile, everything will just be stacked on top of each other".
+
+- Card layout (`.doa-main`, a grid): the legend chips (`.edu-top`) over
+  the DoA plot and its MUSIC line (`.doa-left`) | a divider (`.edu-div`) |
+  the curves over angle and the table (`.edu-side`; the curves'
+  canvas is `flex:1 1 0`, so it fills the height the square plot sets);
+  under them the eigenvalues and the phases (`.edu`). Coherent mode's card
+  is unchanged (the wrappers are plain blocks)
+- The divider: drag (pointer capture) or Left / Right arrows (20 px); its
+  position is the plot's width, `--edu-dp`, 340 px by default, 160 - 900,
+  one value for every VFO's card, saved per browser (localStorage
+  `kraken_edu_dp`). The curves keep at least 260 px (`EDU_SIDE_MIN`; CSS
+  `min(var(--edu-dp), 100% - 270px)`)
+- A card narrower than 600 px (container query; a phone) stacks
+  everything: the plot at the card's width, the curves 220 px high, the
+  table, the eigenvalues, the phasor and the history (it wraps under the
+  phasor)
+- On a plot drawn below 250 px its labels are scaled up (`PolarPlot.fk`,
+  at most 1.6x; Educational only)
+- Sizes: eigenvalues 84 px high, the phasor diagram 190 x 190, the history
+  190 high; graph labels `EDU_FONT` 11 px, the table 13 px, captions and
+  legend chips 12 px
+- Found on the way: `drawBg` cleared the canvas in the 250-unit transform,
+  so a plot drawn below 250 px (also Coherent mode in a narrow pane) never
+  erased its right / bottom strip and the labels there smeared; it now
+  clears in device pixels
+- Tests (job 9b1c532d `em/t_ph.py`, 22 checks): default 340 px, side by
+  side top-aligned with the curves + table as tall as the plot column,
+  divider drag -120 px and far right (stops with the curves at 260 px),
+  the width kept over a reload, the arrow key, the phone stacked with no
+  overflow and no divider, no page errors; `em/t_em.py` 35 checks
 
 ## Channel phases (Carl, 2026-12-19: "show the phases of each channel in a graph, or graphs")
 
