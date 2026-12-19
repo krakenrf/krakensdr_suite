@@ -76,8 +76,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   tuners); MUSIC / beamformer stay off (`packet_elements >= 2`, they clamp
   to 2); a VFO on a tuner that is gone moves to tuner 0
   (`clamp_vfo_tuners`, also in the snapshot replay; not saved); the page
-  takes `active_elements >= 1`. IQ recording stays coherent-only (no IQ
-  recorder here). Test: job scratch fake_heimdall.py (1 / 2 / 5 channels) +
+  takes `active_elements >= 1`. IQ recording: per tuner since 2026-12-19
+  (*recorder.md* "Independent tuners"; it was coherent-only before, so no
+  IQ recorder here until then). Test: job scratch fake_heimdall.py (1 / 2 / 5 channels) +
   wsclient.py against a port-moved test build
 - Multi-tuner gates (`multi_tuner_mode()`): every channel converted and
   FFT'd, MUSIC/beamforming off, each VFO decimates `tuner_channel`, FFT squelch

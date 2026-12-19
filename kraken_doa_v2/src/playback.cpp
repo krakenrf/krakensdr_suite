@@ -401,6 +401,10 @@ struct RecSource {
     std::string old_gain_from;        // where its width came from: "band" | "meta" | "description" | "rate"
     float sigma = 0;                  // dither (output units)
     double shift_hz = 0;              // where the band goes in the 2.4 MHz (VFO-band recordings)
+    // recorded in independent / wideband scan mode (krakensdr:mode): every
+    // stream its own tuner at its own frequency - played in independent mode
+    // (the header's 0x800 flag, each channel's frequency), no array, no DoA
+    bool indep = false;
     std::vector<float> hr, gauss;
     uint64_t rng = 0x9E3779B97F4A7C15ull;
     std::atomic<uint64_t> out_pos{0}; // output samples (2.4 MHz) from the start
@@ -409,6 +413,7 @@ struct RecSource {
     Pacer pace;
     uint32_t counter = 0;
     float last_f = 0;
+    double last_tf[MAX_CHANNELS] = {};   // independent: each tuner's frequency in the header now
     std::atomic<uint64_t> cur_freq{0};// the header frequency now (Hz)
     std::atomic<int64_t> cur_t_ms{0}; // the recording's time at out_pos
     size_t track_i = 0;
@@ -424,6 +429,7 @@ struct RecSource {
         path = p;
         name = r.name;
         M = r.channels;
+        indep = !r.mode.empty() && r.mode != "coherent";
         if (M < 1 || M > MAX_CHANNELS) return *err = "the receiver takes 1 to " + std::to_string(MAX_CHANNELS) + " channels, this has " + std::to_string(M), false;
         L = static_cast<int>(llround(FS / r.rate));
         if (L < 1 || std::fabs(L * r.rate - FS) > 0.5 || L > 2400)
@@ -684,16 +690,31 @@ struct RecSource {
         const uint64_t m = pos / L;   // input sample at the packet's start
         const sigmf::Capture& c0 = cap(0, std::min<uint64_t>(m, N - 1));
         float f[MAX_CHANNELS], g[MAX_CHANNELS];
+        double tf[MAX_CHANNELS];
         const double tuner = c0.freq_hz - shift_hz;
         int c = 0;
         for (size_t s = 0; s < r.streams.size(); s++) {
             const sigmf::Capture& cs = cap(s, std::min<uint64_t>(m, N - 1));
             for (int j = 0; j < r.streams[s].nch && c < M; j++, c++) {
-                f[c] = static_cast<float>(tuner);
+                // independent: each tuner where it was (its stream's capture)
+                tf[c] = indep ? cs.freq_hz - shift_hz : tuner;
+                f[c] = static_cast<float>(tf[c]);
                 g[c] = cs.gain_db > -900 ? static_cast<float>(cs.gain_db) : HEADER_GAIN_DB;
             }
         }
-        if (f[0] != last_f) {
+        if (indep) {
+            // the tuners' exact frequencies as independent mode keeps them
+            // (exact_tuner_hz: the header's float32 is ~64 Hz off near 1 GHz)
+            bool moved = false;
+            for (int k = 0; k < M; k++)
+                if (tf[k] != last_tf[k]) {
+                    moved = moved || last_tf[k] != 0;
+                    last_tf[k] = tf[k];
+                    indep_tuner_freq_hz[k].store(std::round(tf[k]), std::memory_order_relaxed);
+                }
+            if (moved) counter++;
+            last_f = f[0];
+        } else if (f[0] != last_f) {
             if (last_f != 0) counter++;
             last_f = f[0];
             requested_freq_hz.store(static_cast<uint64_t>(llround(tuner)), std::memory_order_relaxed);
@@ -701,7 +722,7 @@ struct RecSource {
         cur_freq.store(static_cast<uint64_t>(llround(tuner)));
         cur_t_ms.store(c0.t_ms ? c0.t_ms + static_cast<int64_t>((m - c0.sample_start) * 1000.0 / r.rate) : 0);
         const uint32_t phase = c0.phase_state >= 0 ? static_cast<uint32_t>(c0.phase_state) & 0xFF : PHASE_CONVERGED;
-        write_header(buf, M, phase, c0.calibration ? 1 : 0, counter, f, g);
+        write_header(buf, M, phase | (indep ? 0x800u : 0u), c0.calibration ? 1 : 0, counter, f, g);
         fill(buf + 32 + 8 * M, pos);
         out_pos.store(pos + NSAMP);
         place_station(static_cast<double>(m) / r.rate, false);
@@ -1135,7 +1156,7 @@ void apply_rec_session(std::shared_ptr<RecSource> src, bool use_vfos) {
         if (!g_active.load() || g_rec != src) return;   // stopped / another one meanwhile
     }
     const sigmf::Recording& r = src->r;
-    run_internal("OPERATING_MODE:coherent");
+    run_internal(src->indep ? "OPERATING_MODE:independent" : "OPERATING_MODE:coherent");
     std::string dec;
     if (use_vfos && r.decimators.rfind("DECIMATORS:", 0) == 0) dec = r.decimators;
     else
@@ -1143,7 +1164,9 @@ void apply_rec_session(std::shared_ptr<RecSource> src, bool use_vfos) {
             if (c.rfind("DECIMATORS:", 0) == 0) dec = c;
     if (!dec.empty()) run_internal(dec);
     const char* array = "no array settings in it - yours stay";
-    if (!r.commands.empty()) {
+    if (src->indep) {
+        array = "independent tuners - no array";
+    } else if (!r.commands.empty()) {
         array = "its array settings";
         for (const auto& c : r.commands) {
             static const char* ok[] = {"TOPOLOGY:", "CUSTOM_POSITIONS:", "ARRAY_LAYOUT:", "RADIUS:", "SPACING:", "ULA_MODE:",
@@ -1161,7 +1184,7 @@ void apply_rec_session(std::shared_ptr<RecSource> src, bool use_vfos) {
         run_internal("TOPOLOGY:CUSTOM");
         array = "its element positions as a custom array";
     }
-    if (src->M >= 2) run_internal("DOA:1");
+    if (src->M >= 2 && !src->indep) run_internal("DOA:1");
     src->place_station(src->pos_s(), true);
     rdfmap::request_full();
     std::cout << "Playback " << src->name << ": session set up (" << (use_vfos && !r.decimators.empty() ? "the recording's" : "your")
@@ -1169,8 +1192,17 @@ void apply_rec_session(std::shared_ptr<RecSource> src, bool use_vfos) {
     bump();
 }
 
+// heimdall's generic RTL-SDR flag when the first playback of a run began:
+// the playback's packets clear it (a playback is an array of its own), and
+// the settings replay at the stop runs before heimdall's first packet - with
+// the flag back, a saved coherent mode is refused quietly there, as at every
+// start (it went coherent, and following heimdall back to independent took
+// the tuners from a stale header: they lost the user's frequencies)
+std::atomic<bool> g_generic_before{false};
+
 // the user's state is sandboxed once, at the first playback of a run
 void enter_sandbox() {
+    g_generic_before.store(server_generic_rtlsdr.load());
     SettingsStore::begin_sandbox();
     rdfmap::set_sandbox(true);
     if (scanner_manager.isRunning()) scanner_manager.stop();
@@ -1184,6 +1216,9 @@ std::string start_rec(const std::string& name, bool use_vfos, bool loop_on) {
     auto src = std::make_shared<RecSource>();
     std::string err;
     if (!src->open(path, &err)) return err;
+    if (src->indep && wb_variant_enabled.load())
+        return "recorded in " + std::string(src->r.mode == "independent" ? "independent" : "wideband scan") +
+               " mode - the KrakenSDR Wideband variant has coherent mode only";
     src->loop.store(loop_on);
     const bool was = g_active.load();
     if (!was) enter_sandbox();
@@ -1264,6 +1299,8 @@ void stop() {
     SettingsStore::end_sandbox();
     rdfmap::set_sandbox(false);
     decsecret::playback_end();   // the user's keys back (a test entry's were in memory only)
+    if (server_generic_rtlsdr.exchange(g_generic_before.load()) != g_generic_before.load())
+        ControlHandler::on_generic_rtlsdr_changed();
     std::cout << "Playback stopped - restoring the settings, heimdall reconnects" << std::endl;
     ControlHandler::apply_persisted_settings();
     rdfmap::request_full();
@@ -1306,8 +1343,16 @@ const char* refuse(std::string_view m, uint64_t freq_hz) {
     }
     if (m.starts_with("GAIN:") || m.starts_with("TUNER_FREQ:") || m.starts_with("TUNER_GAIN:") || m.starts_with("TUNERS:"))
         return "Playback: tuner settings don't apply to a playback";
-    if (m.starts_with("OPERATING_MODE:") && m != "OPERATING_MODE:coherent")
-        return "Playback runs in coherent mode only";
+    if (m.starts_with("OPERATING_MODE:")) {
+        // the recording's mode: independent for one made outside coherent mode
+        bool indep = false;
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            indep = g_rec && g_rec->indep;
+        }
+        if (indep && m != "OPERATING_MODE:independent") return "Playback: this recording plays in independent mode";
+        if (!indep && m != "OPERATING_MODE:coherent") return "Playback runs in coherent mode only";
+    }
     if (m.starts_with("WIDEBAND_MODE:1") || m.starts_with("WIDEBAND_MODE:true") || m.starts_with("WIDEBAND_FREQ:") ||
         m.starts_with("MIXER_SIDE:") || m.starts_with("LO_CURRENT:") || m.starts_with("FREQ_OFFSET:"))
         return "Playback: not available during a playback";

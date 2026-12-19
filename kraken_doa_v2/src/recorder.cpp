@@ -281,6 +281,12 @@ struct IqSession {
     double st_lat = 0, st_lon = 0, st_hdg = -1;
     std::string st_src;
     bool kerberos = false, wb_variant = false;
+    // the operating mode it was started in (operating_mode_index: 0 coherent,
+    // 1 wideband scan, 2 independent): outside coherent each tuner is its own
+    // receiver - every file has its own frequency, no array, no DoA - and a
+    // band recording holds the VFO's own tuner (tuner, the one file)
+    int opmode = 0;
+    int tuner = -1;
     // producer (one thread)
     CapInfo last;
     bool have_last = false;
@@ -438,6 +444,11 @@ uint64_t reserve_for(uint64_t total) {
 }
 
 // --- metadata -----------------------------------------------------------------------
+// krakensdr:mode (SIGMF.md)
+const char* mode_key(int opmode) {
+    return opmode == 1 ? "wideband_scan" : opmode == 2 ? "independent" : "coherent";
+}
+
 std::string extensions_json() {
     return std::string("[{\"name\":\"spatial\",\"version\":\"") + sigmf::SPATIAL_VERSION +
            "\",\"optional\":true},{\"name\":\"krakensdr\",\"version\":\"" + sigmf::KRAKEN_VERSION +
@@ -458,8 +469,10 @@ std::string seg_json(const IqSession& s, const Seg& g, int k) {
 
 std::string description(const IqSession& s, int k) {
     const int a = s.ants[static_cast<size_t>(k)];
-    std::string d = "KrakenSDR coherent IQ recording, antenna " + std::to_string(a) + " of " + std::to_string(s.M_array) +
-                    " (ANT" + std::to_string(a) + "), ";
+    std::string d = s.opmode == 0 ? "KrakenSDR coherent IQ recording, antenna " + std::to_string(a) + " of " + std::to_string(s.M_array) +
+                                        " (ANT" + std::to_string(a) + "), "
+                                  : std::string("KrakenSDR ") + (s.opmode == 1 ? "wideband scan" : "independent") +
+                                        " IQ recording, tuner " + std::to_string(a) + " of " + std::to_string(s.M_array) + ", ";
     d += s.band ? "VFO D" + std::to_string(s.vfo) + " band " + fmt(s.band_bw_hz / 1e3, 1) + " kHz"
                 : "full band 2.4 MHz";
     if (!s.notes.empty()) d += " - " + s.notes;
@@ -477,7 +490,7 @@ std::string meta_json(const IqSession& s, int k, const std::string& sha) {
     if (s.location && s.st_valid)
         o << ",\"core:geolocation\":{\"type\":\"Point\",\"coordinates\":[" << fmt(s.st_lon, 7) << "," << fmt(s.st_lat, 7) << "]}";
     o << ",\"spatial:num_elements\":" << s.M_array << ",\"spatial:channel_index\":" << s.ants[static_cast<size_t>(k)] << ",\"krakensdr:format\":\""
-      << (s.band ? "band" : "full") << "\"";
+      << (s.band ? "band" : "full") << "\",\"krakensdr:mode\":\"" << mode_key(s.opmode) << "\"";
     // vfo_gain marks the samples as normalised: iq_scale counts = the tuner's
     // full scale (a file without it: x16384 of the VFO's own level, SIGMF.md)
     if (s.band)
@@ -492,10 +505,12 @@ std::string meta_json(const IqSession& s, int k, const std::string& sha) {
 std::string collection_json(const IqSession& s, const std::vector<std::string>& hashes, bool final,
                             const std::string& reason) {
     std::ostringstream o;
-    std::string desc = std::string("KrakenSDR coherent IQ recording: ") +
-                       (s.M < s.M_array ? std::string(s.M == 1 ? "antenna " : "antennas ") + ants_list(s.ants, ", ") + " of " +
+    const char* what = s.opmode == 0 ? "antenna" : "tuner";
+    std::string desc = std::string("KrakenSDR ") + (s.opmode == 0 ? "coherent" : s.opmode == 1 ? "wideband scan" : "independent") +
+                       " IQ recording: " +
+                       (s.M < s.M_array ? std::string(what) + (s.M == 1 ? " " : "s ") + ants_list(s.ants, ", ") + " of " +
                                               std::to_string(s.M_array)
-                                        : std::to_string(s.M) + " antennas") + ", " +
+                                        : std::to_string(s.M) + " " + what + "s") + ", " +
                        (s.band ? "VFO D" + std::to_string(s.vfo) + " band " + fmt(s.band_bw_hz / 1e3, 1) + " kHz"
                                : "full band 2.4 MHz");
     if (!s.notes.empty()) desc += " - " + s.notes;
@@ -514,7 +529,8 @@ std::string collection_json(const IqSession& s, const std::vector<std::string>& 
             o << "{\"unknown\":true}";
     }
     const double secs = static_cast<double>(s.written) / s.rate;
-    o << "],\"krakensdr:format\":\"" << (s.band ? "band" : "full") << "\",\"krakensdr:channels\":" << s.M;
+    o << "],\"krakensdr:format\":\"" << (s.band ? "band" : "full") << "\",\"krakensdr:mode\":\"" << mode_key(s.opmode)
+      << "\",\"krakensdr:channels\":" << s.M;
     if (s.M < s.M_array) o << ",\"krakensdr:antennas\":[" << ants_list(s.ants, ",") << "],\"krakensdr:array_elements\":" << s.M_array;
     o
       << ",\"krakensdr:start\":\"" << sigmf::iso_utc(s.start_ms) << "\",\"krakensdr:seconds\":" << fmt(secs, 3)
@@ -811,6 +827,8 @@ struct Need {
     std::string why;           // can't record now ("" = can)
     double rate = 0;           // IQ sample rate
     int M = 0, vfo = -1, decim = 1;
+    int mode = 0;              // operating_mode_index() now
+    int tuner = -1;            // a band outside coherent mode: the VFO's tuner (the one file)
     std::vector<int> vfos;     // audio
 };
 
@@ -839,20 +857,12 @@ Need need_for(const Settings& s, const std::vector<int>* only) {
         return n;
     }
     n.M_array = std::clamp(active_num_elements.load(), 1, MAX_CHANNELS);
-    if (only) n.ants = *only;
-    else if (!parse_ants(s.ants, &n.ants)) n.ants.clear();
-    if (n.ants.empty() && (only || s.ants == "all"))
-        for (int a = 0; a < n.M_array; a++) n.ants.push_back(a);
-    if (n.ants.empty()) n.why = "no antenna chosen";
-    for (int a : n.ants)
-        if (a >= n.M_array) {
-            n.why = "antenna " + std::to_string(a) + " is not in use (" + std::to_string(n.M_array) + " antennas: 0-" +
-                    std::to_string(n.M_array - 1) + ")";
-            break;
-        }
-    n.M = std::max<int>(1, static_cast<int>(n.ants.size()));
-    if (multi_tuner_mode()) n.why = "IQ recording needs coherent mode (the antennas as one array)";
-    else if (playback::active()) n.why = "not during a playback";
+    // outside coherent mode every tuner is its own receiver: the full band
+    // records the tuners chosen, each at its own frequency; a VFO's band is
+    // the VFO's own tuner (it decimates only that one). Sweep mode hops
+    n.mode = operating_mode_index();
+    const bool multi = n.mode == 1 || n.mode == 2;
+    std::shared_ptr<DecimatorManager::DecimatorInstance> inst;
     if (s.iq == "band") {
         n.vfo = s.band_vfo;
         if (n.vfo < 0) {
@@ -863,7 +873,31 @@ Need need_for(const Settings& s, const std::vector<int>* only) {
                 if (!all.empty() && all.front()) n.vfo = all.front()->id;
             }
         }
-        auto inst = decimator_manager.getDecimator(n.vfo);
+        inst = decimator_manager.getDecimator(n.vfo);
+    }
+    if (multi && inst && inst->decimator) {
+        n.tuner = inst->tuner_channel.load();
+        n.ants = {n.tuner};
+        if (n.tuner < 0 || n.tuner >= n.M_array)
+            n.why = "VFO D" + std::to_string(n.vfo) + " is on tuner " + std::to_string(n.tuner) + ", which is not in use";
+    } else {
+        const char* what = multi ? "tuner" : "antenna";
+        if (only) n.ants = *only;
+        else if (!parse_ants(s.ants, &n.ants)) n.ants.clear();
+        if (n.ants.empty() && (only || s.ants == "all"))
+            for (int a = 0; a < n.M_array; a++) n.ants.push_back(a);
+        if (n.ants.empty()) n.why = std::string("no ") + what + " chosen";
+        for (int a : n.ants)
+            if (a >= n.M_array) {
+                n.why = std::string(what) + " " + std::to_string(a) + " is not in use (" + std::to_string(n.M_array) + " " + what + "s: 0-" +
+                        std::to_string(n.M_array - 1) + ")";
+                break;
+            }
+    }
+    n.M = std::max<int>(1, static_cast<int>(n.ants.size()));
+    if (n.mode == 3) n.why = "not in sweep mode (the tuners hop)";
+    else if (playback::active()) n.why = "not during a playback";
+    if (s.iq == "band") {
         if (!inst || !inst->decimator) {
             if (n.why.empty()) n.why = "no VFO D" + std::to_string(n.vfo);
             n.rate = 0;
@@ -950,16 +984,24 @@ std::string start_iq_locked(const Settings& set, const std::vector<int>* only) {
     s->station_id = station_info.getId();
     s->kerberos = server_kerberos_mode.load();
     s->wb_variant = wb_variant_enabled.load();
-    s->hw = std::string(s->wb_variant ? "KrakenSDR Wideband (downconverter)" : s->kerberos ? "KerberosSDR" : "KrakenSDR") + ", " +
-            std::to_string(n.M_array) + " coherent RTL-SDR (R820T) channels, heimdall_v2 phase calibration";
+    s->opmode = n.mode;
+    s->tuner = n.tuner;
+    const char* box = s->wb_variant ? "KrakenSDR Wideband (downconverter)" : s->kerberos ? "KerberosSDR"
+                    : server_generic_rtlsdr.load() ? "RTL-SDR" : "KrakenSDR";
+    s->hw = s->opmode == 0 ? std::string(box) + ", " + std::to_string(n.M_array) + " coherent RTL-SDR (R820T) channels, heimdall_v2 phase calibration"
+                           : std::string(box) + ", " + std::to_string(n.M_array) + " RTL-SDR tuners, each its own receiver (" +
+                                 (s->opmode == 1 ? "wideband scan" : "independent") + " mode, heimdall_v2)";
     auto all = decimator_manager.getAllDecimators();
     auto any = all.empty() ? nullptr : all.front();
     // the array's settings describe every antenna: a recording of some of them
     // leaves them out, and playback sets those antennas' positions up as a
     // custom array (spatial:element_geometry) - else it would run the whole
-    // array's DoA on fewer channels
-    if (s->M == s->M_array) s->array_cmds = array_commands(any);
-    s->geometry = geometry(any, n.M_array);
+    // array's DoA on fewer channels. Outside coherent mode the tuners are no
+    // array (no calibration, each its own frequency): neither
+    if (s->opmode == 0) {
+        if (s->M == s->M_array) s->array_cmds = array_commands(any);
+        s->geometry = geometry(any, n.M_array);
+    }
     for (const auto& c : SettingsStore::apply_commands())
         if (c.rfind("DECIMATORS:", 0) == 0) s->vfos_snapshot = c;
     if (set.location) {
@@ -970,7 +1012,9 @@ std::string start_iq_locked(const Settings& set, const std::vector<int>* only) {
         s->st_hdg = st.heading_valid ? st.heading : -1;
         s->st_src = st.source_str();
     }
-    const uint64_t tuner = coherent_tuner_hz();
+    // the (first) tuner's centre: the array's, or outside coherent the first
+    // recorded tuner's own
+    const uint64_t tuner = s->opmode == 0 ? coherent_tuner_hz() : exact_tuner_hz(s->ants.front());
     if (s->band) {
         auto inst = decimator_manager.getDecimator(n.vfo);
         s->band_offset_hz = inst->frequency_offset_hz.load();
@@ -1005,9 +1049,10 @@ std::string start_iq_locked(const Settings& set, const std::vector<int>* only) {
     g_band_vfo.store(s->vfo);
     g_iq_mode.store(s->band ? 2 : 1);
     std::thread(writer_main, s).detach();
-    std::cout << "Recorder: IQ " << s->name << " - "
-              << (s->M < s->M_array ? "antennas " + ants_list(s->ants, ", ") + " of " + std::to_string(s->M_array) + ", "
-                                    : std::to_string(s->M) + " antennas, ")
+    const std::string what = s->opmode == 0 ? "antenna" : "tuner";
+    std::cout << "Recorder: IQ " << s->name << " - " << (s->opmode == 0 ? "" : std::string(mode_key(s->opmode)) + ", ")
+              << (s->M < s->M_array ? what + (s->M == 1 ? " " : "s ") + ants_list(s->ants, ", ") + " of " + std::to_string(s->M_array) + ", "
+                                    : std::to_string(s->M) + " " + what + "s, ")
               << (s->band ? "VFO band " : "full band ")
               << fmt(s->rate / 1e3, 3) << " kHz, " << fmt(n.bps / 1e6, 2) << " MB/s"
               << (s->limit ? ", " + std::to_string(set.duration_s) + " s" : ", no time limit")
@@ -1158,7 +1203,8 @@ std::string list_json_locked() {
                         o << ",\"channels\":" << r.channels << ",\"antennas\":" << antennas_json(r) << ",\"rate\":" << fmt(r.rate, 1)
                           << ",\"datatype\":\"" << json_escape(r.datatype) << "\",\"seconds\":" << fmt(r.rate > 0 ? r.samples / r.rate : 0, 2)
                           << ",\"freq_hz\":" << fmt(r.streams[0].captures.front().freq_hz, 0) << ",\"start\":" << r.start_ms
-                          << ",\"format\":\"" << json_escape(r.format) << "\",\"description\":\"" << json_escape(r.description) << "\"";
+                          << ",\"format\":\"" << json_escape(r.format) << "\",\"mode\":\"" << json_escape(r.mode) << "\",\"description\":\""
+                          << json_escape(r.description) << "\"";
                     } else {
                         o << ",\"error\":\"" << json_escape(err) << "\"";
                     }
@@ -1183,7 +1229,8 @@ std::string list_json_locked() {
                       << ",\"datatype\":\"" << json_escape(r.datatype)
                       << "\",\"seconds\":" << fmt(r.rate > 0 ? r.samples / r.rate : 0, 2) << ",\"freq_hz\":"
                       << fmt(r.streams[0].captures.front().freq_hz, 0) << ",\"start\":" << r.start_ms << ",\"format\":\""
-                      << json_escape(r.format) << "\",\"description\":\"" << json_escape(r.description) << "\"";
+                      << json_escape(r.format) << "\",\"mode\":\"" << json_escape(r.mode) << "\",\"description\":\""
+                      << json_escape(r.description) << "\"";
                 else
                     o << ",\"error\":\"" << json_escape(err) << "\"";
                 o << "}";
@@ -1719,7 +1766,8 @@ std::string status_message() {
     o << "],\"disk\":{\"dir_abs\":\"" << json_escape(dir) << "\",\"free\":" << fr << ",\"total\":" << tot << ",\"reserve\":"
       << reserve << ",\"fs\":\"" << json_escape(fs) << "\",\"mount\":\"" << json_escape(mount) << "\"},\"mounts\":" << mounts
       << ",\"need\":{\"bps\":" << fmt(n.bps, 0) << ",\"files\":" << n.files << ",\"rate\":" << fmt(n.rate, 1) << ",\"channels\":"
-      << n.M << ",\"ants\":[" << ants_list(n.ants, ",") << "],\"array\":" << n.M_array << ",\"vfo\":" << n.vfo << ",\"max_s\":" << fmt(max_s, 1) << ",\"ram_s\":" << fmt(ram_s, 1) << ",\"why\":\""
+      << n.M << ",\"ants\":[" << ants_list(n.ants, ",") << "],\"array\":" << n.M_array << ",\"vfo\":" << n.vfo << ",\"mode\":\"" << mode_key(n.mode == 3 ? 0 : n.mode) << "\",\"tuner\":" << n.tuner
+      << ",\"max_s\":" << fmt(max_s, 1) << ",\"ram_s\":" << fmt(ram_s, 1) << ",\"why\":\""
       << json_escape(n.why) << "\",\"mem\":" << detail::mem_budget() << "}";
     if (sp != g_speed.end())
         o << ",\"speed\":{\"mbps\":" << fmt(sp->second.mbps, 2) << ",\"t\":" << sp->second.t_ms << ",\"live\":"
@@ -1735,7 +1783,7 @@ std::string status_message() {
         c << "{\"kind\":\"iq\",\"name\":\"" << json_escape(s.name) << "\",\"iq\":\"" << (s.band ? "band" : "full")
           << "\",\"state\":\"" << (s.finishing.load() ? "finishing" : "recording") << "\",\"channels\":" << s.M
           << ",\"ants\":[" << ants_list(s.ants, ",") << "],\"array\":" << s.M_array << ",\"rate\":"
-          << fmt(s.rate, 1) << ",\"vfo\":" << s.vfo << ",\"started\":" << s.start_ms << ",\"elapsed_s\":"
+          << fmt(s.rate, 1) << ",\"vfo\":" << s.vfo << ",\"mode\":\"" << mode_key(s.opmode) << "\",\"started\":" << s.start_ms << ",\"elapsed_s\":"
           << fmt(static_cast<double>(s.a_taken.load()) / s.rate, 2) << ",\"written_s\":" << fmt(static_cast<double>(w) / s.rate, 2)
           << ",\"limit_s\":" << fmt(s.limit / s.rate, 1) << ",\"bytes\":" << s.a_bytes.load()
           << ",\"queued\":" << s.a_queued.load() << ",\"budget\":" << s.budget << ",\"in_bps\":" << fmt(s.in_bps.load(), 0)
@@ -1802,6 +1850,14 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
     auto sp = session();
     if (!sp || sp->band) return;
     IqSession& s = *sp;
+    // heimdall's mode (the header flags) is the recording's: a recording is one
+    // kind - coherent array or separate tuners. Before the first sample a
+    // mismatch is the switch still on its way to heimdall (the start follows
+    // the client's mode at once): wait for it; after, the mode changed
+    if (pi.mode >= 0 && pi.mode != s.opmode) {
+        if (s.taken || s.have_last) return producer_stop(s, "the operating mode changed");
+        return;
+    }
     // heimdall told sets missing before this packet: a gap, like the retune's below
     if (s.taken) s.gap_pending += pi.lost;
     if (pi.retuning) {
@@ -1816,11 +1872,15 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
         n = static_cast<uint32_t>(std::min<uint64_t>(n, s.limit - s.taken));
     }
     CapInfo ci;
+    // the header's float32 is only ~64 Hz exact near 1 GHz: the frequency asked
+    // for when the header agrees - the array's centre (coherent), each tuner's
+    // own (independent); wideband scan: the header's
     const double f0 = static_cast<double>(coherent_tuner_hz());
     for (int k = 0; k < s.M; k++) {
         const int a = s.ants[static_cast<size_t>(k)];
         const double hdr = pi.freq_hz ? pi.freq_hz[a] : 0;
-        ci.freq[k] = std::fabs(hdr - f0) < 500 ? f0 : hdr;
+        const double req = s.opmode == 0 ? f0 : s.opmode == 2 ? indep_tuner_freq_hz[a].load(std::memory_order_relaxed) : 0;
+        ci.freq[k] = req > 0 && std::fabs(hdr - req) < 500 ? std::round(req) : hdr;
         ci.gain[k] = pi.gain_db ? pi.gain_db[a] : -999.0f;
     }
     ci.phase = pi.phase_state;
@@ -1859,12 +1919,16 @@ void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const Pac
 }
 
 void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, int m, size_t n, float rate_hz, int bw_hz,
-                   double rf_hz, float offset_hz, bool noise, uint32_t phase_state) {
+                   double rf_hz, float offset_hz, bool noise, uint32_t phase_state, int tuner) {
     if (band_vfo() != vfo || n == 0) return;
     auto sp = session();
     if (!sp || !sp->band || sp->vfo != vfo) return;
     IqSession& s = *sp;
-    if (m != s.M_array) return producer_stop(s, "the number of antennas changed");
+    // coherent: every antenna; wideband scan / independent: the VFO's tuner
+    if (operating_mode_index() != s.opmode || (tuner >= 0) != (s.opmode != 0))
+        return producer_stop(s, "the operating mode changed");
+    if (s.opmode == 0 && m != s.M_array) return producer_stop(s, "the number of antennas changed");
+    if (s.opmode != 0 && (tuner != s.tuner || m < 1)) return producer_stop(s, "the VFO moved to another tuner");
     // the session's width, rate and gain are the decimator's at the start;
     // every block written must have been filtered to that width (bw_hz, the
     // decimator's own record of the block): another width at the same rate
@@ -1910,7 +1974,7 @@ void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, 
     const float mul = s.band_mul;   // the VFO's gain divided out: BAND_SCALE counts = the tuner's full scale
     for (int k = 0; k < s.M; k++) {
         auto* o = reinterpret_cast<int16_t*>(c.buf.get() + per * static_cast<uint64_t>(k));
-        const std::complex<float>* x = ch[s.ants[static_cast<size_t>(k)]];
+        const std::complex<float>* x = s.opmode == 0 ? ch[s.ants[static_cast<size_t>(k)]] : ch[0];
         for (size_t i = 0; i < take; i++) {
             const float re = std::clamp(x[i].real() * mul, -32767.0f, 32767.0f);
             const float im = std::clamp(x[i].imag() * mul, -32767.0f, 32767.0f);

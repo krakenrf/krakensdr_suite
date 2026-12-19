@@ -3825,19 +3825,19 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- 📼 IQ & Audio Recorder (recorder.cpp, recorder_audio.cpp; playback: playback.cpp) - all modes -->
     <div class="sb-section not-sweep" data-sb="recorder" id="iqr-section">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg><span>IQ &amp; Audio Recorder</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Records to <b>this device's disk</b> (<span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>):<br><b>IQ</b> (coherent mode): the raw samples of the <b>antennas chosen</b> - every one (<b>All</b>) or some, e.g. 0 and 4 - phase-calibrated: the whole 2.4 MHz (as heimdall sends it, 2 bytes per sample per antenna: 4.8 MB/s each, 24 MB/s with 5) or just one VFO's band (much smaller). A recording of some antennas plays back with their positions as a custom array. Saved in the open <b>SigMF</b> format: one recording per antenna + a collection file tying them together, in one folder; downloaded as one <code>.sigmf</code> archive. <b>Open</b> plays a recording back through the receiver - spectrum, VFOs, decoders, DoA, the map - as if the antennas picked it up again.<br><b>Audio</b>: what one or more VFOs demodulate (their demod - NBFM / AM / WBFM - or with demod <i>Digital</i> their decoder's voice), a WAV or Opus file per VFO.<br><br>A recording stops at its time limit, when you press Stop, or before the drive is full (a reserve is kept free). It doesn't start when it can't fit. An SD card writes ~8-20 MB/s: a full-band recording of 5 antennas is then held in memory and written after it ends - only short ones fit; use the VFO band or a USB SSD for long ones.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg><span>IQ &amp; Audio Recorder</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Records to <b>this device's disk</b> (<span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>):<br><b>IQ</b>: the raw samples of the <b>antennas chosen</b> - every one (<b>All</b>) or some, e.g. 0 and 4 - phase-calibrated: the whole 2.4 MHz (as heimdall sends it, 2 bytes per sample per antenna: 4.8 MB/s each, 24 MB/s with 5) or just one VFO's band (much smaller). In independent or wideband scan mode each tuner keeps its own frequency, and one VFO's band is that VFO's tuner. A recording of some antennas plays back with their positions as a custom array. Saved in the open <b>SigMF</b> format: one recording per antenna + a collection file tying them together, in one folder; downloaded as one <code>.sigmf</code> archive. <b>Open</b> plays a recording back through the receiver - spectrum, VFOs, decoders, DoA, the map - as if the antennas picked it up again.<br><b>Audio</b>: what one or more VFOs demodulate (their demod - NBFM / AM / WBFM - or with demod <i>Digital</i> their decoder's voice), a WAV or Opus file per VFO.<br><br>A recording stops at its time limit, when you press Stop, or before the drive is full (a reserve is kept free). It doesn't start when it can't fit. An SD card writes ~8-20 MB/s: a full-band recording of 5 antennas is then held in memory and written after it ends - only short ones fit; use the VFO band or a USB SSD for long ones.</span></span></h3>
         <span class="acal-badge" id="iqr-badge"></span>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
         <div id="iqr-pbbox"></div>
         <div class="rec-seg" id="iqr-mode">
-          <button data-v="iq" onclick="recSet('RECORDER_MODE:iq')" title="The raw IQ samples of the antennas chosen (coherent mode)"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>IQ</span></button>
+          <button data-v="iq" onclick="recSet('RECORDER_MODE:iq')" title="The raw IQ samples of the antennas chosen"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>IQ</span></button>
           <button data-v="audio" onclick="recSet('RECORDER_MODE:audio')" title="The demodulated audio of one or more VFOs"><svg class="ic" aria-hidden="true"><use href="#i-speaker"/></svg><span>Audio</span></button>
         </div>
         <div id="iqr-iq-opts">
           <div class="ctrl-row" id="iqr-ants-row">
-            <label>Antennas</label>
+            <label id="iqr-ants-lbl">Antennas</label>
             <div class="rec-seg rec-ants" id="iqr-ants" role="group" aria-label="Antennas recorded"></div>
           </div>
           <label class="rec-opt"><input type="radio" name="rec-iq" value="full" onchange="recSet('RECORDER_IQ:full')"> <span title="The whole 2.4 MHz of each antenna chosen"><b>Full band</b> <span class="rec-meta" id="iqr-iq-full-rate"></span></span></label>
@@ -51769,7 +51769,8 @@ function recRender() {
   const S = st.settings, need = st.need || {}, cur = st.cur, disk = st.disk || {};
   const set = (id, html) => { const el = $id(id); if (el && el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; } };
   const busy = !!cur;
-  const coherent = typeof opMode === 'undefined' || opMode === 'coherent';
+  // outside coherent mode the receiver records tuners (each its own frequency); a band = the VFO's tuner
+  const tuners = need.mode ? need.mode !== 'coherent' : typeof opMode !== 'undefined' && opMode !== 'coherent';
   // mode buttons, options
   document.querySelectorAll('#iqr-mode button').forEach(b => {
     b.classList.toggle('on', b.dataset.v === S.mode);
@@ -51780,7 +51781,9 @@ function recRender() {
   $id('iqr-audio-opts').style.display = iq ? 'none' : '';
   document.querySelectorAll('input[name=rec-iq]').forEach(r => { r.checked = r.value === S.iq; r.disabled = busy; });
   $id('iqr-band-row').style.display = S.iq === 'band' ? '' : 'none';
-  recRenderAnts(S, need, busy);
+  set('iqr-ants-lbl', tuners ? 'Tuners' : 'Antennas');
+  $id('iqr-ants-row').style.display = S.iq === 'band' && need.tuner >= 0 ? 'none' : '';
+  recRenderAnts(S, need, busy, tuners);
   const M = need.channels || 5;
   set('iqr-iq-full-rate', '(' + recFmtRate(M * 2 * 2.4e6) + ')');
   set('iqr-iq-band-rate', S.iq === 'band' && need.rate ? '(' + recFmtRate(M * 4 * need.rate) + ' at ' + (need.rate / 1e3).toFixed(1) + ' kHz)' : '');
@@ -51811,11 +51814,10 @@ function recRender() {
   // what it needs / can't
   let n = '';
   if (need.why) n = '<span class="rec-bad">' + icon('warn', 't') + '<span>' + recEsc(need.why) + '</span></span>';
-  else if (iq && !coherent) n = '<span class="rec-bad">' + icon('warn', 't') + '<span>IQ recording needs coherent mode</span></span>';
   else {
     // the details (what the rate is made of, how the drive's speed is known,
     // what a slow drive means) are in the tooltips
-    n = '<span title="' + (iq ? M + ' antennas × ' + (S.iq === 'band' ? (need.rate / 1e3).toFixed(1) + ' kHz ci16' : '2.4 MHz cu8')
+    n = '<span title="' + (iq ? (S.iq === 'band' && need.tuner >= 0 ? 'Tuner ' + need.tuner + ' × ' : M + (tuners ? ' tuners × ' : ' antennas × ')) + (S.iq === 'band' ? (need.rate / 1e3).toFixed(1) + ' kHz ci16' : '2.4 MHz cu8')
                               : need.files + ' file' + (need.files === 1 ? '' : 's')) + '">Needs ' + recFmtRate(need.bps) + '</span>';
     if (st.speed && st.speed.mbps) {
       const slow = st.speed.mbps * 1e6 < need.bps;
@@ -51830,7 +51832,7 @@ function recRender() {
   // start / stop
   const go = $id('iqr-go');
   if (go) {
-    const blocked = !busy && (!!need.why || (iq && !coherent));
+    const blocked = !busy && !!need.why;
     go.innerHTML = busy ? (cur.state === 'finishing' ? icon('hourglass') + '<span>Writing to the drive…</span>' : icon('stop') + '<span>Stop Recording</span>') : '● Start Recording';
     go.disabled = blocked || (busy && cur.state === 'finishing');
     go.style.background = busy ? '#491f1d' : '';
@@ -51847,7 +51849,7 @@ function recRender() {
       (lim ? ' / ' + recFmtS(lim) : '') + '</span></div>';
     if (lim) c += '<div class="rec-bar red"><i style="width:' + Math.min(100, cur.elapsed_s / lim * 100).toFixed(1) + '%"></i></div>';
     if (cur.kind === 'iq') {
-      c += '<span class="rec-meta">' + recAntsText(cur.ants, cur.array, cur.channels) + ' · ' + (cur.iq === 'band' ? 'VFO D' + cur.vfo + ' band ' + (cur.rate / 1e3).toFixed(1) + ' kHz' : 'full band') +
+      c += '<span class="rec-meta">' + recAntsText(cur.ants, cur.array, cur.channels, cur.mode && cur.mode !== 'coherent') + ' · ' + (cur.iq === 'band' ? 'VFO D' + cur.vfo + ' band ' + (cur.rate / 1e3).toFixed(1) + ' kHz' : 'full band') +
         ' · ' + recFmtB(cur.bytes) + ' on the drive · ' + recFmtRate(cur.bps) + '</span>';
       const q = cur.queued || 0, pct = cur.budget ? q / cur.budget * 100 : 0;
       if (q > 4e6 || fin) {
@@ -51919,8 +51921,10 @@ function recRenderList() {
     if (it.error) h += '<div class="rec-bad" style="font-size:11px">' + recEsc(it.error) + '</div>';
     if (it.kind === 'iq' && !it.error) {
       const some = Array.isArray(it.antennas) && it.antennas.some((a, i) => a !== i);
+      const sep = it.mode && it.mode !== 'coherent';   // independent / wideband scan: tuners, each its own frequency
       h += '<div class="rec-meta">' + fmtTime(it.start || it.mtime) + ' · ' + recFmtS(it.seconds) + ' · ' +
-        (some ? 'ant ' + it.antennas.join(', ') : it.channels + ' ch') + ' · ' +
+        (sep ? (it.mode === 'independent' ? 'independent' : 'wideband scan') + ' · tuner' + (it.channels === 1 ? ' ' : 's ') + (Array.isArray(it.antennas) && it.antennas.length ? it.antennas.join(', ') : it.channels)
+             : some ? 'ant ' + it.antennas.join(', ') : it.channels + ' ch') + ' · ' +
         (it.rate >= 1e6 ? (it.rate / 1e6) + ' MHz' : (it.rate / 1e3) + ' kHz') + ' ' + recEsc(it.datatype) + ' · ' + (it.freq_hz / 1e6).toFixed(4) + ' MHz</div>';
       if (it.description) h += '<div class="rec-meta" style="color:#9aa6b4">' + recEsc(it.description) + '</div>';
       if (Array.isArray(it.uploads) && it.uploads.length) h += subUploadedLine(it.uploads);
@@ -51964,13 +51968,13 @@ function recAntsSet(S, n) {
   if (!S || S.ants === 'all' || !S.ants) return null;
   return String(S.ants).split(',').map(Number).filter(a => a >= 0);
 }
-function recRenderAnts(S, need, busy) {
+function recRenderAnts(S, need, busy, tuners) {
   const box = $id('iqr-ants');
   if (!box) return;
   const n = Math.max(1, need.array || activeNumElements || 5), chosen = recAntsSet(S, n);
-  let h = '<button type="button" class="all' + (chosen ? '' : ' on') + '"' + (busy ? ' disabled' : '') + ' onclick="recAntsPick(-1)" title="Every antenna of the array">All</button>';
+  let h = '<button type="button" class="all' + (chosen ? '' : ' on') + '"' + (busy ? ' disabled' : '') + ' onclick="recAntsPick(-1)" title="' + (tuners ? 'Every tuner' : 'Every antenna of the array') + '">All</button>';
   for (let a = 0; a < n; a++)
-    h += '<button type="button"' + (chosen && chosen.includes(a) ? ' class="on"' : '') + (busy ? ' disabled' : '') + ' onclick="recAntsPick(' + a + ')" title="Antenna ' + a + ' in the recording or not">' + a + '</button>';
+    h += '<button type="button"' + (chosen && chosen.includes(a) ? ' class="on"' : '') + (busy ? ' disabled' : '') + ' onclick="recAntsPick(' + a + ')" title="' + (tuners ? 'Tuner ' : 'Antenna ') + a + ' in the recording or not">' + a + '</button>';
   // an antenna the array no longer has (fewer antennas since it was chosen)
   for (const a of (chosen || []).filter(a => a >= n))
     h += '<button type="button" class="on" ' + (busy ? 'disabled ' : '') + 'onclick="recAntsPick(' + a + ')" title="Antenna ' + a + ' is not in use - tap to drop it">' + a + '</button>';
@@ -51997,10 +52001,11 @@ function recAntsPick(a) {
   recAntsSent = {v, t: Date.now()};
   recSet('RECORDER_ANTENNAS:' + v);
 }
-// "5 antennas", "Antenna 2 of 5", "Antennas 0, 4 of 5"
-function recAntsText(ants, array, channels) {
-  if (!Array.isArray(ants) || !ants.length || !array || ants.length >= array) return (channels || (ants || []).length) + ' antennas';
-  return (ants.length === 1 ? 'Antenna ' : 'Antennas ') + ants.join(', ') + ' of ' + array;
+// "5 antennas", "Antenna 2 of 5", "Antennas 0, 4 of 5" (tuners: "Tuner 2 of 5" ...)
+function recAntsText(ants, array, channels, tuners) {
+  const w = tuners ? 'tuner' : 'antenna', W = tuners ? 'Tuner' : 'Antenna';
+  if (!Array.isArray(ants) || !ants.length || !array || ants.length >= array) return (channels || (ants || []).length) + ' ' + w + 's';
+  return W + (ants.length === 1 ? ' ' : 's ') + ants.join(', ') + ' of ' + array;
 }
 
 // ============================================================================
