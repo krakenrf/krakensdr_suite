@@ -609,6 +609,7 @@ struct Db {
     bool lanes_ok = false;   // (the lanes table exists)
     sqlite3_stmt *ins_sec = nullptr, *ins_min = nullptr, *get_min = nullptr, *ins_rec = nullptr, *up_chunk = nullptr;
     sqlite3_stmt *ins_idp = nullptr, *get_idp = nullptr, *ins_ids = nullptr, *get_ids = nullptr;   // (IDs)
+    sqlite3_stmt* upd_idp = nullptr;   // (fix round 3, H1: a row's points rewritten, its stored lobes left as they are)
     std::string why;   // open() failed: the reason (the status' err)
     bool open() {
         if (sqlite3_open(DB_FILE, &db) != SQLITE_OK) {
@@ -747,12 +748,13 @@ struct Db {
                            -1, &up_chunk, nullptr);
         sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO idp(t, track, k, n, hd, pts, lb) VALUES(?,?,?,?,?,?,?)", -1, &ins_idp, nullptr);
         sqlite3_prepare_v2(db, "SELECT k, hd, pts, lb FROM idp WHERE t=? AND track=?", -1, &get_idp, nullptr);
+        sqlite3_prepare_v2(db, "UPDATE idp SET n=?4, hd=?5, pts=?6 WHERE t=?1 AND track=?2 AND k=?3", -1, &upd_idp, nullptr);
         sqlite3_prepare_v2(db, "INSERT INTO ids(track, tid, label, plugin, packet, first_s, last_s, npts) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(track, tid) DO UPDATE SET"
                                " label=CASE WHEN excluded.label <> '' THEN excluded.label ELSE label END, plugin=CASE WHEN excluded.plugin <> '' THEN excluded.plugin ELSE plugin END,"
                                " packet=MAX(packet, excluded.packet), first_s=MIN(first_s, excluded.first_s), last_s=MAX(last_s, excluded.last_s), npts=npts+excluded.npts",
                            -1, &ins_ids, nullptr);
         sqlite3_prepare_v2(db, "SELECT label, plugin, packet, first_s, last_s, npts FROM ids WHERE track=? AND tid=?", -1, &get_ids, nullptr);
-        const bool ok = ins_sec && ins_min && get_min && ins_rec && up_chunk && ins_idp && get_idp && ins_ids && get_ids;
+        const bool ok = ins_sec && ins_min && get_min && ins_rec && up_chunk && ins_idp && get_idp && ins_ids && get_ids && upd_idp;
         if (!ok) why = std::string("cannot prepare ") + DB_FILE + ": " + sqlite3_errmsg(db);
         return ok;
     }
@@ -990,9 +992,9 @@ struct Db {
         return v;
     }
     void close() {
-        for (auto* s : {ins_sec, ins_min, get_min, ins_rec, up_chunk, ins_idp, get_idp, ins_ids, get_ids})
+        for (auto* s : {ins_sec, ins_min, get_min, ins_rec, up_chunk, ins_idp, get_idp, ins_ids, get_ids, upd_idp})
             if (s) sqlite3_finalize(s);
-        ins_sec = ins_min = get_min = ins_rec = up_chunk = ins_idp = get_idp = ins_ids = get_ids = nullptr;
+        ins_sec = ins_min = get_min = ins_rec = up_chunk = ins_idp = get_idp = ins_ids = get_ids = upd_idp = nullptr;
         if (db) {
             sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, nullptr);
             sqlite3_close(db);
@@ -1637,7 +1639,7 @@ struct Worker {
         int64_t npt = 0;         // points held (p + delta: the memory bound)
         std::map<std::string, uint64_t> counted;   // per ID the seconds the directory's points count (once each)
         bool lb_due = false;     // (the lobe per ID) its row was written without its lobes: written again with them when due
-        bool lb_disk = false;    // (fix round 2, G1) its row (chunk p.k) holds lobes: a rewrite of it writes lobes too
+        int64_t lb_disk = 0;     // (fix round 2, G1) the bytes of the lobes its row (chunk p.k) holds: never taken off by a rewrite
     };
     std::map<std::pair<int64_t, int64_t>, IdOpen> pieces;   // (track, minute) -> its open piece
     struct DirD {                                          // the directory's change since the last write
@@ -1655,6 +1657,14 @@ struct Worker {
     std::map<int, std::pair<int64_t, int64_t>> id_vfo_hold;
     int64_t ids_res_ = 0, ids_pts_ = 0;   // results waiting for a write, points held (ID_RES_MAX, ID_PTS_MAX)
     size_t ids_lb_bytes_ = 0;             // (the lobe per ID) the lobes held: raised a result, counted again past half the bound
+    // (fix round 3, H2) a flag set for one call - cleared however the call ends (a throw: run_job's)
+    struct Set1 {
+        bool* f;
+        explicit Set1(bool* x) : f(x) { *f = true; }
+        ~Set1() { *f = false; }
+        Set1(const Set1&) = delete;
+        Set1& operator=(const Set1&) = delete;
+    };
     bool lb_all_ = false;                 // (flush: every piece's lobes now - a stop, a playback's start, the history off)
     bool lb_early_ = false;               // (flush: the lobes of every minute that is over now - a piece about to leave memory)
     bool ids_shed_ok_ = true;             // (take_id: the written pieces may leave at the bound - again after a write)
@@ -1719,9 +1729,8 @@ struct Worker {
             bool early = false;
             for (const auto& [k, o] : pieces) early = early || (o.lb_due && k.second + bids::PIECE_S <= ns);
             if (early) {
-                lb_early_ = true;
+                const Set1 g(&lb_early_);
                 flush();
-                lb_early_ = false;
             }
             ids_shed_ok_ = false;
             for (auto it = pieces.begin(); it != pieces.end();)
@@ -2073,6 +2082,13 @@ struct Worker {
             mark_flushed();
             return;
         }
+        // (fix round 3, H2) the directory's counts are this write's alone (a write that threw left its counts: never
+        // counted twice) - the labels take_id gave stay
+        for (auto& [k, d] : dird) {
+            d.first = INT64_MAX;
+            d.last = INT64_MIN;
+            d.npts = 0;
+        }
         // every statement's result counts (a full disk, a read-only medium):
         // the first failure is the status' error, the transaction rolled back
         int rc_bad = SQLITE_OK;
@@ -2102,8 +2118,9 @@ struct Worker {
         }
         // the distinct seconds the chunk holds (a second's legacy rows and its
         // per-second row often come in two flushes: counted once)
+        // (fix round 3, H2: noted in k_secs_ once the write is committed)
         int64_t nsec_new = 0;
-        for (int64_t x : wr) nsec_new += k_secs_.insert(x).second ? 1 : 0;
+        for (int64_t x : wr) nsec_new += k_secs_.count(x) ? 0 : 1;
         int64_t bytes = 0;   // about what these rows take (the chunk's share of the store - the rotation's estimate)
         chk(sqlite3_exec(db.db, "BEGIN", nullptr, nullptr, nullptr));
         for (const auto& [tr, seq, r] : ready_rec) {
@@ -2308,7 +2325,8 @@ struct Worker {
             int64_t k, rb;
             bids::Piece mp;
             std::map<std::string, uint64_t> cnt;
-            bool lb_due = false, lb_disk = false;
+            bool lb_due = false;
+            int64_t lb_disk = 0;
         };
         std::vector<IdW> idw;
         std::map<int64_t, bool> mvk;
@@ -2344,7 +2362,8 @@ struct Worker {
             // the key's rows already there - read unless the piece's own row is the open chunk's (its rows are o.p then)
             struct Row {
                 int64_t k, bytes;
-                bool good, lb;
+                bool good;
+                int64_t lb;   // (its lobes' bytes)
                 bids::DPiece d;
             };
             std::vector<Row> rows;
@@ -2356,7 +2375,7 @@ struct Worker {
                     Row r;
                     r.k = sqlite3_column_int64(g, 0);
                     r.bytes = sqlite3_column_bytes(g, 1) + sqlite3_column_bytes(g, 2) + sqlite3_column_bytes(g, 3) + 60;   // (its lobes too: F4)
-                    r.lb = sqlite3_column_type(g, 3) == SQLITE_BLOB && sqlite3_column_bytes(g, 3) > 0;
+                    r.lb = sqlite3_column_type(g, 3) == SQLITE_BLOB ? sqlite3_column_bytes(g, 3) : 0;
                     r.good = bids::dec_head(sqlite3_column_blob(g, 1), static_cast<size_t>(sqlite3_column_bytes(g, 1)), &r.d) &&
                              bids::dec_pts(sqlite3_column_blob(g, 2), static_cast<size_t>(sqlite3_column_bytes(g, 2)), &r.d);
                     // (its lobes, for a row merged into this one: a lobe blob that does not decode - none of it)
@@ -2389,10 +2408,13 @@ struct Worker {
             IdW w{key, sealed, false, kw, 0, {}, o.counted};
             const bids::Piece* wp = sealed ? &o.delta : &o.p;
             int64_t old_b = own == kw ? o.row_bytes : 0;   // (the row rewritten: its bytes counted already)
-            // (fix round 2, G1) a row this write replaces or deletes holds lobes: this write holds them too - the piece's
-            // lobes as they are now (o.p's or merged from the rows: all a row had), never a row without them until the
-            // minute's lobes are due (a crash between would lose them)
-            bool keep_lb = own == kw && o.lb_disk;
+            // (fix round 2, G1) lobes on disk are never taken off by a write before the minute's lobes are due (a crash
+            // between would lose them). (Round 3, H1) The open chunk's row keeps its stored lobes as they are - its
+            // points rewritten alone, no lobe encoded (del_lb false); a row this write DELETES (joined into the open
+            // chunk's) that holds lobes: this write holds the piece's lobes as they are now (o.p's or merged from the
+            // rows: all a row had) - once a chunk at most
+            int64_t kw_lb = own == kw ? o.lb_disk : 0;   // (the open chunk's row: its stored lobes' bytes)
+            bool del_lb = false;
             if (!foreign) {
                 for (auto& r : rows) {
                     if (!r.good) continue;
@@ -2401,12 +2423,13 @@ struct Worker {
                     if (r.k == own) {
                         if (join_own) {
                             joined.push_back({key.second, key.first, r.k, r.bytes});   // (its points: o.p's)
-                            keep_lb = keep_lb || r.lb;
+                            del_lb = del_lb || r.lb > 0;
                         }
                         continue;
                     }
                     if (r.k != kw && !movable(r.k)) continue;   // (a chunk that may be leaving: the row stays)
-                    keep_lb = keep_lb || r.lb;
+                    if (r.k == kw) kw_lb = r.lb;
+                    else del_lb = del_lb || r.lb > 0;
                     w.mp = *wp;
                     bids::merge_into(r.d, &w.mp);
                     w.merged = true;
@@ -2415,6 +2438,7 @@ struct Worker {
                     else joined.push_back({key.second, key.first, r.k, r.bytes});
                 }
             }
+            std::vector<Row>().swap(rows);   // (H1: the rows' decoded copies freed - merged into w.mp - before encoding)
             if (foreign) {
                 id_k_new_ = true;   // (the piece stays open and dirty: written at the next flush, in a new chunk)
                 for (const auto& [tid, x] : o.p.ids) {
@@ -2430,7 +2454,9 @@ struct Worker {
             if (lbw) const_cast<bids::Piece*>(wp)->settle_lobes();
             const bids::DPiece dp = bids::stored(*wp, lbw);
             const std::string zh = bids::enc_head(dp), zp = bids::enc_pts(dp);
-            const std::string zl = lbw ? bids::enc_lobes(dp) : keep_lb ? bids::enc_lobes(bids::stored(*wp, true)) : std::string();
+            const bool snap = !lbw && del_lb;          // (the piece's lobes now: a deleted row's are in them)
+            const bool keep = !lbw && !snap && kw_lb > 0;   // (the open chunk's row: its stored lobes left as they are)
+            const std::string zl = lbw ? bids::enc_lobes(dp) : snap ? bids::enc_lobes(bids::stored(*wp, true)) : std::string();
             bool has_lb = false;
             if (lbw) {
                 for (const auto& x : dp.ids) has_lb = has_lb || !x.lobes.empty();
@@ -2451,22 +2477,40 @@ struct Worker {
                     d.last = std::max(d.last, key.second + q.sec);
                 }
             }
-            sqlite3_stmt* st = db.ins_idp;
-            sqlite3_bind_int64(st, 1, key.second);
-            sqlite3_bind_int64(st, 2, key.first);
-            sqlite3_bind_int64(st, 3, kw);
-            sqlite3_bind_int(st, 4, np);
-            sqlite3_bind_blob(st, 5, zh.data(), static_cast<int>(zh.size()), SQLITE_TRANSIENT);
-            sqlite3_bind_blob(st, 6, zp.data(), static_cast<int>(zp.size()), SQLITE_TRANSIENT);
-            if (zl.empty()) sqlite3_bind_null(st, 7);
-            else sqlite3_bind_blob(st, 7, zl.data(), static_cast<int>(zl.size()), SQLITE_TRANSIENT);
-            chk(sqlite3_step(st));
-            sqlite3_reset(st);
-            sqlite3_clear_bindings(st);
-            w.lb_due = !lbw && has_lb;
-            w.lb_disk = !zl.empty();
+            bool kept = false;
+            if (keep) {
+                sqlite3_stmt* st = db.upd_idp;
+                sqlite3_bind_int64(st, 1, key.second);
+                sqlite3_bind_int64(st, 2, key.first);
+                sqlite3_bind_int64(st, 3, kw);
+                sqlite3_bind_int(st, 4, np);
+                sqlite3_bind_blob(st, 5, zh.data(), static_cast<int>(zh.size()), SQLITE_TRANSIENT);
+                sqlite3_bind_blob(st, 6, zp.data(), static_cast<int>(zp.size()), SQLITE_TRANSIENT);
+                const int rc = sqlite3_step(st);
+                chk(rc);
+                kept = rc == SQLITE_DONE && sqlite3_changes(db.db) == 1;   // (its row gone - a delete: written whole below)
+                sqlite3_reset(st);
+                sqlite3_clear_bindings(st);
+            }
+            if (!kept) {
+                sqlite3_stmt* st = db.ins_idp;
+                sqlite3_bind_int64(st, 1, key.second);
+                sqlite3_bind_int64(st, 2, key.first);
+                sqlite3_bind_int64(st, 3, kw);
+                sqlite3_bind_int(st, 4, np);
+                sqlite3_bind_blob(st, 5, zh.data(), static_cast<int>(zh.size()), SQLITE_TRANSIENT);
+                sqlite3_bind_blob(st, 6, zp.data(), static_cast<int>(zp.size()), SQLITE_TRANSIENT);
+                if (zl.empty()) sqlite3_bind_null(st, 7);
+                else sqlite3_bind_blob(st, 7, zl.data(), static_cast<int>(zl.size()), SQLITE_TRANSIENT);
+                chk(sqlite3_step(st));
+                sqlite3_reset(st);
+                sqlite3_clear_bindings(st);
+            }
+            // (its lobes due again unless this row holds every one of them now - H1)
+            w.lb_due = !lbw && !snap && has_lb;
+            w.lb_disk = kept ? kw_lb : static_cast<int64_t>(zl.size());
             // (the chunk's bytes: what its rows hold - a rewritten row its growth only)
-            w.rb = static_cast<int64_t>(zh.size() + zp.size() + zl.size()) + 60;
+            w.rb = static_cast<int64_t>(zh.size() + zp.size()) + w.lb_disk + 60;
             bytes += w.rb - old_b;
             idw.push_back(std::move(w));
         }
@@ -2569,7 +2613,10 @@ struct Worker {
         }
         arch::crash_point("bhist:flush");   // (the test: a throw inside the transaction - G2)
         if (rc_bad == SQLITE_OK) chk(sqlite3_exec(db.db, "COMMIT", nullptr, nullptr, nullptr));
-        if (rc_bad == SQLITE_OK) k_bytes_ += bytes;
+        if (rc_bad == SQLITE_OK) {
+            k_bytes_ += bytes;
+            k_secs_.insert(wr.begin(), wr.end());
+        }
         if (rc_bad == SQLITE_OK && db.lanes_ok) {
             lane_dirty_.clear();
             if (cur_k_ > 0) lanes_k_ = cur_k_;
@@ -2659,9 +2706,8 @@ struct Worker {
         // (T3: the pieces that waited for a new chunk are written now - one more write, in it: a stop's last write
         // leaves nothing taken unwritten or uncounted)
         if (again && !reflush_) {
-            reflush_ = true;
+            const Set1 g(&reflush_);
             flush();
-            reflush_ = false;
         }
     }
     bool reflush_ = false;
@@ -3471,9 +3517,8 @@ struct Worker {
     }
     // a write with every open piece's lobes in its row (a stop, a playback's start, the history switched off)
     void flush_all_lobes() {
-        lb_all_ = true;
+        const Set1 g(&lb_all_);
         flush();
-        lb_all_ = false;
     }
 
     // ---- per-page queries --------------------------------------------------------
@@ -10388,16 +10433,23 @@ void arch_command(const std::string& cmd) {
                 size_t n = 0;
                 std::string fail;
                 for (const auto& f : files) {   // (the oldest part first: a failure leaves the newest ones)
-                    if (!arch::rec_journal(f.name)) {
-                        fail = "cannot delete " + f.name + ": the archive folder cannot be written";
+                    // (fix round 3, H3: a throw - the parts removed before it answered and published as any failure's)
+                    try {
+                        if (!arch::rec_journal(f.name)) {
+                            fail = "cannot delete " + f.name + ": the archive folder cannot be written";
+                            break;
+                        }
+                        if (!std::filesystem::remove(arch::dir_path() + "/" + f.name, ec)) {
+                            fail = "cannot delete " + f.name + ": " + ec.message();
+                            break;
+                        }
+                        n++;
+                        arch::crash_point("archdel:part");   // (the test: a throw after a part's removal - H3)
+                        arch::rec_forget(f.name);   // (not done: the journal forgets it at the next listing)
+                    } catch (...) {
+                        fail = "cannot delete " + f.name + ": " + internal_words(std::current_exception());
                         break;
                     }
-                    if (!std::filesystem::remove(arch::dir_path() + "/" + f.name, ec)) {
-                        fail = "cannot delete " + f.name + ": " + ec.message();
-                        break;
-                    }
-                    arch::rec_forget(f.name);
-                    n++;
                 }
                 if (fail.empty())
                     for (const auto& g : gone)
@@ -10444,7 +10496,14 @@ void arch_command(const std::string& cmd) {
             if (!arch::rec_journal(name))   // (round 9: before the removal)
                 return set_last("BRG_ARCH_DELETE", false, "cannot delete " + name + ": the archive folder cannot be written");
             if (!std::filesystem::remove(path, ec)) return set_last("BRG_ARCH_DELETE", false, "cannot delete " + name + ": " + ec.message());
-            arch::rec_forget(name);
+            // (fix round 3, H3: removed - a throw after it still answers "deleted" and publishes; the journal forgets it)
+            try {
+                arch::crash_point("archdel:file");   // (the test: a throw after the removal - H3)
+                arch::rec_forget(name);
+            } catch (...) {
+                std::cerr << "Bearing history: archive " << name << " deleted, its record not updated (" << internal_words(std::current_exception())
+                          << "): the next listing forgets it" << std::endl;
+            }
             std::cout << "Bearing history: archive " << name << " deleted (from a page)" << std::endl;
             on_worker([] { if (g_worker) g_worker->set_lost(); });
             publish_files();
@@ -11395,11 +11454,10 @@ const char* const CLOCK_WORDS = "the clock was set back during this recording: d
 // every archive file the delete changes opened for writing and tried, the audio store and the bearing store writable
 // (the bearing store by writing the job's mark) - so a refusal removes nothing; after it a failure is "stopped part
 // way": the caller keeps the span pending and tries it again (each start, each Delete)
-void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog) {
+void span_job(const SpanDel d, const SpanDone done, const SpanProgress prog, const std::shared_ptr<DelJob>& J) {
     const auto t_start = std::chrono::steady_clock::now();
     g_del_longest = 0;
     g_del_longest_what = "";
-    auto J = std::make_shared<DelJob>();
     J->a = d.a;
     J->b = d.b;
     int shown = -1;
@@ -11767,20 +11825,29 @@ void delete_history(int vfo) { delete_job(vfo, 0); }
 
 bool delete_span(const SpanDel& d, SpanDone done, SpanProgress prog) {
     if (!g_running.load() || playback::active() || d.b <= d.a) return false;
-    // (fix round 2, G2: a throw before its answer - answered "stopped part way": the caller keeps the span pending)
+    // (fix round 2, G2; round 3, H3) a throw before its answer: answered as span_job's own failures are - nothing of
+    // the recording removed (by this run or one before it): refused, this run's mark taken back; else stopped part way
     auto said = std::make_shared<std::atomic<bool>>(false);
     SpanDone once = [done, said](SpanEnd e, const std::string& w) {
         if (!said->exchange(true) && done) done(e, w);
     };
     arch_post([d, once, prog, said] {
+        auto J = std::make_shared<DelJob>();
         try {
             arch::crash_point("span:job");   // (the test: a throw in the job - G2)
-            span_job(d, once, prog);
+            span_job(d, once, prog, J);
         } catch (...) {
             if (!said->load()) {
                 const std::string w = internal_words(std::current_exception());
-                std::cerr << "Bearing history: deleting a recording (" << utc_text(d.a) << " .. " << utc_text(d.b) << ") stopped part way: " << w << std::endl;
-                once(SpanEnd::failed, w);
+                const bool part = J->changed || J->begun;
+                if (!part && J->marked)
+                    on_worker([J] {
+                        std::string e;
+                        del_mark_step(*J, false, &e);
+                    });
+                std::cerr << "Bearing history: deleting a recording (" << utc_text(d.a) << " .. " << utc_text(d.b) << ") "
+                          << (part ? "stopped part way" : "refused") << ": " << w << std::endl;
+                once(part ? SpanEnd::failed : SpanEnd::refused, w);
             }
             throw;
         }
