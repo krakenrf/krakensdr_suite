@@ -1835,9 +1835,11 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
 ### The controls
 
 - **Recording** (the Recording popover, `baRecRender`): the Audio switch
-  (`BRG_AUD:<0|1>`; it shows the receiver's state, never ahead of it), the
-  space used, of the limit (`BRG_AUD_MB`; the input shows the receiver's
-  clamped value once its status echoes it) and Delete (`BRG_AUD_DELETE`,
+  (`BRG_AUD:<0|1>`; since 2026-12-19 it shows what was clicked while the
+  command is on its way and the receiver's state from the status that
+  follows its echo - `drPend`, 3 s at most; bearing-history.md "The status
+  after a command"), the space used, of the limit (`BRG_AUD_MB`; the input
+  shows the value as the receiver will clamp it, the same way) and Delete (`BRG_AUD_DELETE`,
   after a `uiConfirm`); Audio quality (`#dr-aud-kbps`, `baQualRender`,
   since 2026-12-18: a select of 8 / 12 / 16 / 24 / 32 / 64 kbit/s, each with
   its use and measured MB an hour; a setting just chosen stays shown while

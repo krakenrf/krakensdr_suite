@@ -7079,6 +7079,97 @@ spread between rounds (0.49 - 0.98 ms) is larger than any difference; `bhScopeMa
 page. `t_scope.py`,
 `t_show.py`, `t_pix.py`, `perf_scope.py` in the job's scratch.
 
+## The status after a command (2026-12-19; work order W9-NOW)
+
+**What.** The Recording controls draw what the `brg_hist` status says, and the status went out only from `bh_timer`'s
+1 Hz turn (a 200 ms tick, the status on every 5th when it changed): after a click a control showed the old state for
+up to a second - the Audio switches, the Record switch, IDs, the size limits, the interval, the archives' limits,
+Audio quality, New recording on a second page. Now the receiver sends the status right after a command that changes
+it, and the page shows a setting on its way until that status comes.
+
+**The receiver.** `ControlHandler::apply_command`, after a command is taken (not refused) and echoed (`sync_cmd`),
+asks `bh_status_effect(command)`: 2 - its new state is true when the command returns; 1 - another thread makes it
+true a moment later; 0 - nothing the status says. Both call `WebSocketServer::bh_status_after_command(now)`
+(thread safe: an atomic and one `loop->defer` per loop turn, `bhn_run` on the loop). For 2 the status is published at
+once (deferred after the echo: a page reads the echo, then what the command did), at most one every 100 ms
+(`BHN_GAP_MS`): a burst sends the first at once and one more 100 ms after it, built when it goes (what the last
+command left); `bh_timer` leaves a turn to that one-shot timer. For both, `bh_timer` looks every 200 ms instead of
+every second for 3 s after the command (`BHN_FAST_MS`) and, as before, sends only what changed - what another thread
+does goes out within 200 ms of being true. With no command nothing changes: the same 1 Hz turn, the same 5 s
+keep-alive.
+
+| Command | Its new state in the status | Sent |
+|---|---|---|
+| `BRG_HIST:`, `BRG_HIST_IDS:` | `on`, `ids.on`: set in the handler | at once |
+| `BRG_HIST_MB:`, `BRG_ARCH_MB:`, `BRG_ARCH_DAYS:` | `mb`, `arch.mb` / `days` / `grace`: in the handler; what a lower limit deletes is the worker's, later (and after the grace) | at once; the deletion's bytes by the 200 ms look / 1 Hz |
+| `BRG_AUD:` | `audio.on`: in the handler; `audio.rec` / `armed` when the audio thread next feeds | at once; the VFO lists by the 200 ms look |
+| `BRG_AUD_MB:`, `BRG_AUD_KBPS:` | `audio.mb`, `audio.kbps`: in the handler (a lower limit's deletion: the writer's, later) | at once |
+| `BRG_REC_NEW` / `_NAME:` / `_DELETE:` / `_DELETE_CANCEL:` / `_SAVE:` | `rec`: in the handler (its file written there; a delete marked or begun, a save `running`) | at once |
+| `BRG_HIST_EXPORT:` | `export` `running` (or the refusal's `error`): in the handler | at once; its progress as before |
+| `LOG_INTERVAL:`, `LOG_GATE:`, `LOG_GATE_M:` | `interval_ms`, `gate`: in the handler | at once |
+| `LOG_START`, `LOG_STOP` | `log`: in the handler (`finishing` ends on the logger's thread) | at once |
+| `LOCATION_SOURCE:`, `STATIC_LOCATION:`, `GPS_HEADING:` | `gate.why`, `hdg`: in the handler | at once |
+| `BRG_AUD_DELETE` | `audio.bytes` / `oldest`: the audio writer's job | the 200 ms look: 97 - 131 ms after the command (3 runs) |
+| `BRG_HIST_DELETE:` | `bytes`, `oldest`, `vfos`: the archive thread and the worker | the 200 ms look (178 ms, 1 run) |
+| `BRG_ARCH_DELETE:`, `BRG_ARCH_EXPORT:` | `arch.last`, `arch.busy`: the archive thread | the 200 ms look |
+| `BRG_HIST_EXPORT_CANCEL`, `BRG_REC_SAVE_CANCEL` | `export.state` / `rec.save`: the job's thread ends | the 200 ms look |
+
+Not covered: the commands that change the VFOs (a retune, a new or deleted VFO: the status' `vfos`) - the 1 Hz turn,
+as before.
+
+**The page.** `drPend` (in the DoA Recording block): a setting made here (`drPendSet(key, value)` - the Record switch,
+IDs, both Audio switches (one key, `BRG_AUD`), the size limits, the interval / data-point field and mode, the
+archives' limits) is drawn instead of the status' value until the first `brg_hist` status after the receiver's echo
+of this page's last such command (`drPendEcho` from `applySyncCmd` counts the echoes due; `drPendStatus` at the top
+of `bhOnStatus` lets the setting go), or 3 s at most (a refused command is not echoed: the status' value again). A
+status that left before the command was taken - an older receiver's 1 Hz one, or another page's - cannot flick the
+control back, and quick repeated input counts every step. `baSetRec` / `baSetMb` no longer put the old value back on
+a click. The Audio quality select keeps its own (`sel._want`, the value compared, 2026-12-18). New recording needed
+nothing: the clicking page draws it from its own list's acknowledgement.
+
+**Tests** (scratch, ports 30200-30204, the FM programme scene - three WBFM decimators, audio on, an empty store -,
+two headless Chromium pages at 1600 x 1000: A clicks, B watches; from the input event to the control showing the new
+value for good, 20 sets each, median / worst ms; before = da426c50's receiver and page; the dev PC was loaded by other
+jobs, load average 15 - 35 on 16 cores):
+
+| Control | before: A | before: B | after: A | after: B | flicks back on A |
+|---|---|---|---|---|---|
+| Audio switch, top line | 510 / 981 | 521 / 982 | 12 / 17 | 20 / 33 | 0 → 0 |
+| Audio switch, popover | 580 / 925 | 573 / 924 | 12 / 17 | 15 / 26 | 0 → 0 |
+| Record switch | 8 / 1010 | 513 / 1011 | 8 / 14 | 17 / 40 | 1 → 0 |
+| Record's word (Recording / Off: the status) | 579 / 1022 | 589 / 1026 | 45 / 122 | 35 / 64 | 0 → 0 |
+| IDs | 13 / 29 | 590 / 926 | 15 / 17 | 15 / 35 | 0 → 0 |
+| Size limit (typed, Enter) | 9 / 1015 | 530 / 1011 | 8 / 25 | 49 / 104 | 1 → 0 |
+| Data point every (typed) | 11 / 1010 | 570 / 1013 | 12 / 41 | 61 / 188 | 1 → 0 |
+| Audio size limit (typed) | 556 / 1011 | 558 / 1012 | 12 / 30 | 56 / 162 | 3 → 0 |
+| Archive limit (typed) | 5 / 18 | 509 / 1072 | 5 / 39 | 48 / 110 | 0 → 0 |
+| Archive days (typed) | 6 / 18 | 578 / 942 | 6 / 45 | 42 / 125 | 0 → 0 |
+| Audio quality (arrow key) | 7 / 14 | 582 / 999 | 12 / 36 | 27 / 97 | 0 → 0 |
+| New recording (name shown) | 64 / 123 | 595 / 1046 | 104 / 202 | 85 / 166 | 0 → 0 |
+
+New recording in that table is t_now's harness under load (22); measured alone from the name dialog's Enter to the
+name shown (10 - 12 times): 30 / 43 ms before, 36 / 69 ms after.
+
+On the receiver alone (a plain WSS client, no page): the status 0.4 - 0.6 ms after `BRG_AUD:0|1`. What another thread
+makes true: `BRG_AUD_DELETE`'s smaller `audio.bytes` 254 - 931 ms → 97 - 131 ms after the command (3 each),
+`BRG_HIST_DELETE:-1`'s 377 → 178 ms (1 each), `BRG_AUD:1`'s `armed` VFOs 211 ms after (its first status at 0 ms
+says `on` with no VFO armed yet - true then). Idle (a WSS client, nothing sent, 2 x 60 s): recording 23, 22 → 22, 21
+statuses a minute (they follow the store's changes); recording and audio off 11, 10 → 11, 11 (the 5 s keep-alive). A
+burst of 20 `BRG_AUD_MB` in about 105 ms: 2 - 3 statuses in the following 3 s before (1.6 KB each) → 3 - 5 after, of
+which the burst's own are the first at 1 ms, one at 101 ms and, when the last commands came after it, one at 201 ms
+(about 4.8 KB instead of 20 x 1.6 KB).
+
+Quick input (`t_quick.py`: five clicks 100 ms apart on each switch, five values typed with an Enter 100 ms apart in
+each field): this page on this receiver 10 of 10 - one change a click on A, none after the last, A, B and the receiver
+on the last value. The page before lost clicks on both Audio switches in every run (1 - 2 of 5 shown; its `baSetRec`
+put the old state back) - with this receiver it showed 5 of 5 in 7 of 8 runs (3 of 5 once), a little after each
+click (it waits for the status). Its Record and IDs switches took every click with the receiver before (4 runs);
+with this one Record lost one in 1 of 4 runs, where the harness's clicks came 36 ms apart under load 18 - a status
+made before a click can reach the page after it, and that page draws every status. An older receiver with this
+page: 10 of 10 (da426c50's and 804a3c4a's, the one before `gate`: the old "Rows every" field) - A at once, B and the
+status within a second as before. Scripts `t_now.py`, `t_quick.py`, `idle.py`, `idle_off.py`, `burst.py`, `delayed.py`,
+`dbg4.py`, `dbg5.py` in the job's scratch (`w9n/e2e`).
+
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
 The user (2026-11-25): "Investigate if it's possible to compress our sqlite
