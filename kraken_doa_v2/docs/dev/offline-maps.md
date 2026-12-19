@@ -1626,16 +1626,28 @@ or CC-BY-NC design.
     unanswered when its connection fails or no byte comes for its time
     limit - an answer still arriving, however slowly, is never cut - and a
     second request (for the style address) got none either; or the view
-    has nothing drawn from the server and nothing usable came for 30 s. A
-    failed or late tile is a hole in the map, asked again at its own pace,
-    never a reason to replace the layer. A server that asks for a pause
-    (429 / 503, an hour at most; the row says "busy", and a click on the
-    row asks once) keeps what is on screen; a lost connection is no pause
-    and is looked at again after 3 s, doubling. Street takes the place of
-    a partly drawn Vector map only after 15 s without an answer, and
-    Vector's picture stays until Street has drawn: no frame of the grid.
-    An address that redirects is an answer that can't be used (not
-    followed).
+    has nothing drawn from the server and nothing usable came for 30 s.
+    "Drawn" is what is on screen: after a zoom step the other level's
+    tiles drawn in their place count. A failed or late tile is a hole in
+    the map, asked again at its own pace, never a reason to replace the
+    layer. From the moment the server is known not to answer it is asked
+    only by the looks - after 3 s, doubling to 60 s - and an answered
+    look asks everything the view needs at once; a lost connection is no
+    pause and stores nothing. A server that asks for a pause (429 / 503,
+    an hour at most) is left alone for it: the row says "busy" while the
+    view lacks tiles, and a click on the row asks one request. A pause of
+    more than 15 s with tiles missing replaces the layer like a server
+    that does not answer; a view that is whole stays. A pause the page
+    only guesses (four different requests failing unreadably while the
+    check is answered: a server whose error answers carry no CORS
+    headers) is 30 s, single and not stored, and after any pause only
+    what the view needs now is asked. A file such a server does not have
+    is asked again once a minute - an unreadable 404 can't be told from
+    a failed connection. Street takes the place of a partly drawn Vector
+    map only after 15 s, and Vector's picture stays until Street has
+    drawn: no frame of the grid. Only the style address redirecting makes
+    the layer one that can't be used (never followed); a redirected tile,
+    font or sprite file is a failed file, asked once.
     "Does not answer" belongs to the chosen source (provider, layer, key or
     Custom URL - another one picked is asked afresh) and means: no tile of
     the view drawn from it and at least one failed, nothing loaded for
