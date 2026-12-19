@@ -2712,7 +2712,9 @@ bearings' words. On its way out the bar keeps its last words (in LIVE the
 playhead is no moment). While it shows it is also looked at twice a second:
 a change of mode writes no clock. Paused in the past stays without a bar:
 nothing plays, and the map's and the DoA plot's own "Past" badges mark what
-is drawn.
+is drawn. (Superseded 2026-12-20: the bar now shows whenever the map shows
+the past, paused too, and names both when the audio plays - "REPLAYED
+BEARINGS + AUDIO"; `bearing-history.md`, W10-A's section.)
 
 Tested by a second click journey on the programme scene (24 checks, 24
 pass; on the page from before 12 of 22, every miss a missing bar): the
