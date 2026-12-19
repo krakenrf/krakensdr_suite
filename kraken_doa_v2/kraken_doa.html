@@ -667,8 +667,6 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
    in the small layout: Recording and Export ran under the maximise and close buttons): that control on a line of its
    own under the VFO, as on a phone (bhHeadFit, measured) */
 .bh-head.two .bh-hl {flex-wrap:wrap;row-gap:4px}
-.bh-rec-t.loss {color:var(--bad-t);font-weight:600}
-.bh-rec-t.wait {color:var(--warn-t)}
 .bh-notice {display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--t1);background:var(--s2);border:1px solid var(--l2);border-radius:5px;padding:3px 6px;margin:2px 0}
 .bh-notice[hidden] {display:none}
 .bh-notice span {flex:1;min-width:0}
@@ -43907,9 +43905,9 @@ function bhRecLine() {
   if (drMode === 'new' && bhStatus) {
     const S = bhStatus;
     const A = bhP3() && S.arch ? S.arch : null;
-    // (an archive error first - the receiver's own words in the popup; those that mean data is being lost in the
-    // warning style, the rest in the caution style; with no error, files that can't be read as a count)
-    if (A && A.err) warns.push({t: 'archive error', full: A.err, cls: bhArchLoss(A.err) ? 'loss' : 'wait'});
+    // (an archive error first - the receiver's own words in the popup; one that waits in the caution style, the rest
+    // in the warning style, as the popover's note; with no error, files that can't be read as a count)
+    if (A && A.err) { const w = bhArchErrWait(A.err); warns.push({t: w ? 'archives wait' : 'archive error', full: A.err, cls: w ? 'wait' : 'loss'}); }
     else if (A) {
       // (round 9: a recorded part missing from the folder - put it back; after the damaged and the passing ones)
       const B = bhArchBad(), nn = B.filter(bhArchNewer).length, nm = B.filter(x => x.missing).length, nd = B.filter(x => x.damaged && !bhArchNewer(x) && !x.missing).length, np = B.length - nd - nn - nm;
@@ -54480,8 +54478,8 @@ function baMark() {
 // The counters (2026-12-17; bearing-audio.md section 4): the audio's size of its limit, what its writes take an hour, the
 // room left and the disk's free bytes - from the status members rate / rate_s / wrote / wrote_s / last_w / free /
 // reserve / cut (a receiver without them: the size only, as before). -> null (no audio member) or {has (the receiver
-// sends the counters), top: [the top line's short parts - only while audio is recorded], lines: [[class, html]] (the
-// Recording popover's Audio row), warn (the disk's warning, plain text, or '')}
+// sends the counters), fig: {size, rate, left} (the storage popup's figures - only while audio is recorded), lines:
+// [[class, html]] (the Recording popover's Audio row), warn (the disk's warning, plain text, or '')}
 const BA_IDLE_S = 120;   // nothing written for this long: "nothing written", never a stale rate
 function baCount(S) {
   const A = S && S.audio;
@@ -54503,7 +54501,7 @@ function baCount(S) {
   const limit = (+A.mb || 0) * 1e6, used = +A.bytes || 0, room = Math.max(0, limit - used);
   const has = Number.isFinite(+A.rate) && Number.isFinite(+A.free);
   const now = +S.now || Date.now() / 1000;
-  const out = {has, top: [], pre: [], mid: [], short: [], lines: [], warn: ''};
+  const out = {has, fig: null, lines: [], warn: ''};
   if (!has) return out;
   const rate = +A.rate, idle = +A.last_w > 0 ? Math.max(0, now - A.last_w) : Infinity;
   // (full: the limit has deleted audio and the store is at it - it trims to about 95 % (measured: down to 93 % on a
@@ -54511,7 +54509,7 @@ function baCount(S) {
   const full = +A.cut > 0 && used >= 0.85 * limit;
   const span = +A.oldest > 0 && +A.newest > A.oldest ? A.newest - A.oldest : 0;
   const quiet = A.on && rate >= 0 && idle > BA_IDLE_S;
-  let rTxt, rTop, lTxt, lTop, lShort;
+  let rTxt, rTop, lTxt, lTop;
   if (!A.on) { rTxt = 'Not recording audio'; rTop = ''; }
   else if (rate < 0) { rTxt = 'Write rate: measuring (first minute)'; rTop = 'measuring'; }
   else if (quiet) { rTxt = A.last_w > 0 ? `Nothing written for ${dur(idle)} (no squelch open)` : 'Nothing written yet (no squelch open)'; rTop = 'nothing written'; }
@@ -54523,15 +54521,13 @@ function baCount(S) {
   if (full) {
     lTxt = `Full: keeps the newest <b>${span ? dur(span) : '-'}</b> of audio`;
     lTop = span ? `full, keeps ${durS(span)}` : 'full';
-    lShort = 'full';
   } else if (A.on && rate > 0 && !quiet) {
     const t = room / rate * 3600;
     lTxt = `${mb(room)} left: <b>full in about ${dur(t)}</b>`;
     lTop = `${durS(t)} left`;
-    lShort = durS(t);
   } else {
     lTxt = `${mb(room)} left before the limit`;
-    lTop = lShort = `${mb(room)} left`;
+    lTop = `${mb(room)} left`;
   }
   // the disk: its free bytes; a warning when it holds less than the recordings may still grow within their limits
   // (the audio's and the bearings' room while each records, the archives' while they are on - all in the receiver's
@@ -54553,20 +54549,8 @@ function baCount(S) {
   if (dTxt) out.lines.push(['', escapeHtml(dTxt)]);
   if (out.warn) out.lines.push(['w', icon('warn') + ' ' + escapeHtml(out.warn)]);
   if (A.on) {
-    // (both in the limit's unit: "167/500 MB", "0.42/2.0 GB")
-    // (right after the audio switch's speaker the figure needs no word - the top line is short: at 1600 px with the DoA
-    // pane open the chip has ~150 px; "audio" only when that switch is not shown there - P7)
-    const big = limit >= 1e9, sw = $id('dr-aud-l'), bare = !!(sw && sw.style.display !== 'none' && sw.offsetParent);
-    const w = bare ? '' : 'audio ', u = big ? (used / 1e9).toFixed(2) : used >= 1e7 ? Math.round(used / 1e6) : (used / 1e6).toFixed(1);
-    const size = `${w}${u}/${big ? (limit / 1e9).toFixed(1) + ' GB' : Math.round(limit / 1e6) + ' MB'}`;
-    if (A.err) out.pre = ['audio error'];   // (its words in the chip's tip and the popover)
-    out.top = out.pre.concat([size]);
-    if (rTop) out.top.push(rTop);
-    out.top.push(lTop);
-    // (the shorter forms, when the line is short - bhHeadFit's ladder: the size and the time left; then "7 MB · 22 h")
-    out.mid = [size, lTop];
-    out.short = [`${w}${u} ${big ? 'GB' : 'MB'}`, lShort];
-    // (2026-12-20: the top line's storage popup - bhRecLine)
+    // (the top line's storage popup - bhRecLine, 2026-12-20; the size in the limit's unit: "167/500 MB", "0.42/2.0 GB")
+    const big = limit >= 1e9, u = big ? (used / 1e9).toFixed(2) : used >= 1e7 ? Math.round(used / 1e6) : (used / 1e6).toFixed(1);
     out.fig = {size: `${u}/${big ? (limit / 1e9).toFixed(1) + ' GB' : Math.round(limit / 1e6) + ' MB'}`, rate: rTop, left: lTop};
   }
   return out;

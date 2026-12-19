@@ -7195,7 +7195,7 @@ a second menu. To make space, the text showing the MB usage could be put into a 
 | Recording popover (the gear): *New recording*, *Recordings (n)* | the line itself, after the Record / Audio switches: **New** (`#bh-newbtn`, `brcNew`: its name asked first, as before) and **Recordings** (`#bh-recsbtn`, `brcOpen`; the count in its `aria-label`) - only with a receiver that has recordings (`brcHas()`) |
 | "..." menu: *Recordings...*, *Open a recording file...* | Recordings; the list's head has **Open a file...** (`#brc-openf`: closes the list, `bhFilesSet(true)` - the receiver's files and this computer). The "..." menu keeps the heat map; *Open a recording file...* stays there only for a receiver without recordings (no Recordings button) |
 | the chip (`#bh-rec-t`): audio size / MB an hour / room, "bearings x/y MB", archives, "every N s", since - errors first | the **storage button** (`#bh-usebtn`, icon only, "Storage used") opens a popup (`#bh-usepop`, `bhUseRender`): the warnings in full, then one figure per line - Audio, Audio writes, Audio left, Disk free, Bearings, Archives (+ files kept by hand, copies ...), Rows every, Since |
-| an error / warning first in the chip, in the warning or caution colour | the same button turns into a **chip**: the warning icon and a short text - "archive error", "N files unreadable", "N files not read", "N parts missing", "N newer archives", "archiving / deleting N %", "disk: N free", "audio error" (+N when more) - red when data is being lost (`bhArchLoss`, damaged files), the caution colour otherwise; its tip the full text when it is one sentence. A warning is never only in the popup |
+| an error / warning first in the chip, in the warning or caution colour | the same button turns into a **chip**: the warning icon and a short text - "archive error" / "archives wait", "N files unreadable", "N files not read", "N parts missing", "N newer archives", "archiving / deleting N %", "low disk", "audio error" (+N when more) - in the warning colour for an archive error that does not wait (`bhArchErrWait`, as the popover's note) and damaged files, the caution colour otherwise; its tip the full text when it is one sentence. A warning is never only in the popup |
 
 `#bh-rec-t` stays for an older receiver's Start / Stop logger ("Recording (Start / Stop)" / "Not recording"); New,
 Recordings and the storage button are hidden there. The Recording popover keeps the present recording's name and
@@ -7207,7 +7207,14 @@ status line (`bhNavSay`, "New recording started").
 stays, in its colour) - then `.tighter`. An older receiver's text is whole or dropped.
 
 **Tests** (job scratch `w10b/e2e`, fresh stacks with an empty store on the programme scene, fresh browser profiles,
-real clicks): `t_bar.py` (new; RESULTS_BAR). The journeys moved to the new places: RESULTS_J.
+real clicks): `t_bar.py` (new) - New twice from the line (a name each), the list from the line, an older recording
+shown from it, its *Open a file...* to the files' lists, the storage popup's figures against the status, a warning
+forced by the archive limit raised past the free disk (the chip "low disk", its popup), an archive error and an
+archiving played into the status, the fit at 1600 x 1000, maximised and 390 px (recording, a warning, a receiver
+without recordings, one with the Start / Stop logger): 65 of 65; the page before 4 of 18, then stopped (no storage
+popup). The journeys, moved to the new places (New / Recordings / *Open a file...* from the line; `t_journey_m1`'s
+point 3 reads the storage popup, one press, where it read the line): `t_audq` 11 / 11, `t_scope` 24 / 24, `t_rec2`
+52 / 52, `t_journey_m1` 41 / 41 - as on the page before with the old places.
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 
