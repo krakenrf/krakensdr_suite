@@ -689,7 +689,8 @@ paused in Sweep mode.
 
 - **IQ & Audio Recorder**: the calibrated IQ samples of every antenna
   (the whole 2.4 MHz, or one VFO's band) as a [SigMF](https://sigmf.org)
-  recording, and VFO audio as WAV or Opus. **Open** plays an IQ recording
+  recording - in Independent or Wideband mode each tuner's samples at its
+  own frequency - and VFO audio as WAV or Opus. **Open** plays an IQ recording
   back through the receiver as if the antennas picked it up again. The
   full band is 24 MB/s with 5 antennas, too fast for an SD card: use a USB
   SSD or record one VFO's band. IQ recordings include the station's position

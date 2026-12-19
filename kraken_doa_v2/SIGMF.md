@@ -1,7 +1,8 @@
 # KrakenSDR IQ recordings (SigMF)
 
 The 📼 IQ & Audio Recorder (sidebar) writes coherent multi-antenna IQ
-recordings in the open [SigMF](https://sigmf.org) format (specification
+recordings - or, in independent / wideband scan mode, one recording per
+tuner at its own frequency (*Independent tuners* below) - in the open [SigMF](https://sigmf.org) format (specification
 1.2). This file describes the layout and every field it writes, so the
 recordings can be read by other software (and other software's recordings
 played here).
@@ -55,6 +56,37 @@ a length the buffer can't cover once the drive's speed is known - "Test
 write speed" or an earlier recording). Use the VFO band or a USB SSD for
 long recordings.
 
+## Independent tuners
+
+In **independent** mode (and the **wideband scan**) every tuner is a
+receiver of its own: its own frequency and gain, no phase calibration, no
+array. The recorder takes the same layout there - one recording per tuner
+chosen (`<name>_ch<k>`, `spatial:channel_index` = the tuner), one
+collection - with these differences:
+
+- `"krakensdr:mode": "independent"` (or `"wideband_scan"`) in every
+  metadata file's global and in the collection; `core:description` and
+  `core:hw` say "tuner" (no "coherent"). A file without the key is
+  coherent (every recording before 2026-12-19, krakensdr 1.1.0).
+- Each file's `core:frequency` is its own tuner's: exact in Hz in
+  independent mode (the frequency asked for, when heimdall's header
+  agrees), heimdall's header value in the wideband scan. A retune of one
+  tuner starts a capture segment in every file (all files keep the same
+  segment boundaries); only the retuned tuner's frequency changes.
+  heimdall sends no retuning flag for one tuner, so a few milliseconds
+  of settling after the retune stay in the recording.
+- A **VFO band** is the VFO's own tuner only (the VFO decimates just
+  that one): one file, `<name>_ch<tuner>`; the antenna choice doesn't
+  apply.
+- No `krakensdr:array_commands` and every `spatial:element_geometry`
+  point `{"unknown": true}`: the tuners need not be one array.
+- The recording stops when the operating mode changes ("the operating
+  mode changed"). Sweep mode records no IQ (the tuners hop).
+
+**Playback** of such a recording runs the receiver in independent mode
+(the 8091 header's 0x800 flag, each channel at its file's frequency): one
+pane per tuner, no DoA; the Mode can't be changed while it plays.
+
 ## Per-antenna metadata (`<name>_ch<k>.sigmf-meta`)
 
 ```json
@@ -69,11 +101,12 @@ long recordings.
    "core:collection": "<name>",
    "core:sha512": "<the dataset's SHA-512>",  written when the recording ends
    "core:extensions": [{"name": "spatial", "version": "1.1.0", "optional": true},
-                       {"name": "krakensdr", "version": "1.1.0", "optional": true}],
+                       {"name": "krakensdr", "version": "1.2.0", "optional": true}],
    "core:geolocation": {"type": "Point", "coordinates": [lon, lat]},   with "save the station's position"
    "spatial:num_elements": 5,
    "spatial:channel_index": 1,
    "krakensdr:format": "full",
+   "krakensdr:mode": "coherent",               independent | wideband_scan: see Independent tuners
    "krakensdr:iq_scale": 8192,                 VFO band only: counts per tuner full scale
    "krakensdr:vfo_gain": 99.9681,              VFO band only: the VFO's gain, divided out (see below)
    "krakensdr:bandwidth_hz": 24000             VFO band only: the band's width, Hz
@@ -194,6 +227,7 @@ if g.get('krakensdr:format') == 'band' and 'krakensdr:vfo_gain' not in g and g['
    "core:streams": [{"name": "<name>_ch0", "hash": "<SHA-512 of <name>_ch0.sigmf-meta>"}, ...],
    "spatial:element_geometry": [{"point": [0.12, 0.0, 0.0]}, ...],     metres, see below
    "krakensdr:format": "full",
+   "krakensdr:mode": "coherent",
    "krakensdr:channels": 5,
    "krakensdr:start": "2026-10-16T05:15:03.127Z",
    "krakensdr:seconds": 10.0,

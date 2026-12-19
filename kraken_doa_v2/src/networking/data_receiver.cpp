@@ -570,6 +570,7 @@ void DataReceiver::data_receiver_thread() {
                     pi.lost = hmode != 3 ? static_cast<uint64_t>(told_sets) * samples : 0;
                     pi.freq_hz = rf;
                     pi.gain_db = rg;
+                    pi.mode = hmode;
                     rec::on_packet(buffer.data() + offset + header_size, channels, samples, pi);
                 }
 
@@ -888,8 +889,9 @@ void DataReceiver::decimation_processor_thread() {
         // and so does Voice to Text (voice2text.cpp) on VFOs without a decoder
         const bool digital_needs_processing = decimator_manager.anyDigitalActive();
         const bool transcribe_needs_processing = decimator_manager.anyTranscribeActive();
-        // 📼 recorder: a VFO's band of every antenna (IQ), VFOs' audio
-        const int rec_band_vfo = wideband_enabled ? -1 : rec::band_vfo();
+        // 📼 recorder: a VFO's band of every antenna (IQ; wideband scan /
+        // independent: of its own tuner), VFOs' audio
+        const int rec_band_vfo = rec::band_vfo();
         const bool rec_audio = rec::audio_active();
         if ((music_needs_processing || fm_needs_processing || beamforming_needs_processing || digital_needs_processing ||
              transcribe_needs_processing || rec_band_vfo >= 0 || rec_audio) &&
@@ -1485,11 +1487,15 @@ void DataReceiver::decimation_processor_thread() {
                         ptr[m] = chs[static_cast<size_t>(m)].samples.data();
                         m++;
                     }
+                    // wideband scan / independent: the block is the VFO's tuner
+                    // alone, at that tuner's own (exact) frequency
+                    const int tuner = wideband_enabled ? inst->tuner_channel.load(std::memory_order_relaxed) : -1;
+                    const double centre = tuner >= 0 ? static_cast<double>(exact_tuner_hz(tuner)) : static_cast<double>(coherent_tuner_hz());
                     if (m > 0 && ns > 0)
                         rec::on_band_block(inst->id, raw_packet.seq, ptr, m, ns, result.decimated_data.output_rate_hz,
-                                           result.decimated_data.bandwidth_hz, static_cast<double>(coherent_tuner_hz()) + result.decimated_data.freq_offset_hz,
+                                           result.decimated_data.bandwidth_hz, centre + result.decimated_data.freq_offset_hz,
                                            result.decimated_data.freq_offset_hz, raw_packet.noise_source_active != 0,
-                                           raw_packet.phase_compensation_state);
+                                           raw_packet.phase_compensation_state, tuner);
                 }
             }
             if (rec_audio) {
