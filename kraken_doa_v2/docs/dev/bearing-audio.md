@@ -1542,8 +1542,8 @@ at the end, and one for a checkpoint of a second or more).
 The orchestrator's Pi 5 (krakensdr-roof, a 59 GB card 86 % full, the user's
 own heimdall and kraken_doa running): a TEST build with moved ports
 listening to the user's heimdall, three WBFM VFOs recording, the 500 MB
-4096-page store `big500` (232k chunks of 64 kbit/s rows: it packs to 483 -
-507 MB, little gain - the test is the load). Each run: the web port asked
+4096-page store `big500` (232k chunks of ~1.6 kB rows - noise at 13 kbit/s, two to a
+4096-byte page already: it packs to 483 - 507 MB, little gain - the test is the load). Each run: the web port asked
 twice a second (`curl`, HTTPS), the `RingBuffer OVERRUN` and "late audio
 dropped" lines counted, the recorded chunks' gaps, `cmp_store.py` (every
 chunk and envelope minute of `big500` in the result, unchanged). Logs in
@@ -1564,6 +1564,21 @@ of 14 and 20 s and 1240 ms "late audio" drops in 3 of 4 conversions, its
 last step 0.6 - 2.4 s.) The recorded
 audio's only gaps in every run: 1.3 - 1.5 s every 5 min - the user's
 heimdall (its periodic work), in the soak of da426c50 too.
+
+The merged build (this change, the status right after a command and the 64-level
+heat map; the orchestrator's own runs on the same Pi, 2026-12-20): a 17-minute
+soak on a new store, three decimators recording - 0 OVERRUN and 0 late-audio
+lines, 1806 web answers (the slowest 0.141 s), three checkpoints of the store
+(1.2 s on average, 1.45 s the longest), the receiver's writes 172 MB an hour
+(da426c50: 272 - 280), CPU 89 % of a core (87 %), the store 7.3 MB an hour of
+audio per decimator (x1.24; 8.4 before). One conversion of `big500`: 2255 s
+(38 min), 0 OVERRUN lines, the result equal to `big500` row by row, its last
+step 389 ms, the longest single sync of the copy 30 s - but the recording was
+on for its first 3 minutes only (a click of the latency journey's quick burst
+landed on the Record switch beside the Audio switch), so the runs c1 - c4
+above are the ones with the recording's load. The Audio switch during that
+conversion: confirmed by the status in 30 - 33 ms (median), 102 - 213 ms at
+the worst, three journeys of 20 clicks.
 
 What the card does: during c1 the card wrote ~280 kB/s at about a third of
 its time busy (`/sys/block/mmcblk0/stat`), each write waiting ~380 ms; a

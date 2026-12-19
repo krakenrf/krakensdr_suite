@@ -122,7 +122,7 @@ constexpr int64_t PACK_MARGIN = 32LL << 20;  // free bytes beyond the reserve an
 // the CPU went (~2 MB/s of audio, its own 4 MB checkpoints) it held the card for seconds at a time and the web loop's
 // small writes waited behind it - the live audio overran. Now: a slice copies PACK_SLICE_BYTES at most; the copy's
 // WAL grows by PACK_RATE_BPS a second at most; it is checkpointed (synced) every PACK_SYNC_BYTES, and a sync of
-// t ms is followed by PACK_SYNC_REST x t ms of rest (a slow card: a slower copy). Section 7: ~20 min for 500 MB
+// t ms is followed by PACK_SYNC_REST x t ms of rest (a slow card: a slower copy). Section 7: 38 - 72 min for 500 MB on a Pi 5's SD card
 constexpr int64_t PACK_SLICE_BYTES = 128 * 1024;
 constexpr int64_t PACK_RATE_BPS = 768 * 1024;
 constexpr int64_t PACK_SYNC_BYTES = 256 * 1024;
