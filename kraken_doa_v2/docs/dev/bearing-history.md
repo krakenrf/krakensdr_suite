@@ -7375,10 +7375,24 @@ before; with `&arch=` refused (400, as a bad handle). The status says it: `brg_h
   -> the ID's heat map first drawn 180-250 ms, complete 1.6-2.6 s (80-130 records).
 - The 24 h ADS-B day (`seed_ids.py adsb`, 7.4 M points, no lobes - every second its point): the route over 24 h for
   the busiest aircraft (4,092 points, 1.9 MB) 0.32 s, I and X handles alike; a click on its row in the IDs list ->
-  first drawn 595-646 ms (the answer ~390 ms), complete 129-135 s: the replay engine takes each of the ~4,100
-  points as a record (~32 ms each here: the same engine and cost as a lane's heat map of as many points). Open: a
-  long-heard ID's heat map fills in for minutes (a Pi's browser or a phone: longer); fewer records (a lower `max`
-  for an ID, or the place rule) would cut it - not done here, the export's caps kept.
+  first drawn 595-646 ms (the answer ~390 ms), complete 129-135 s: the replay engine took each of the ~4,100
+  points as a record at ~32 ms each - see "Filling in fast" below.
+
+**Filling in fast** (fix round 1, 2026-12-20). Where the ~32 ms a record went (`w12/prof/prof.py`: the worker's
+`lrWorkerMain` in headless Chromium on the saved exports, its engine methods timed): on the 24 h ID (4,117 rows,
+3,117 records after the engine's thinning at 4,000) 123 of 129 s in `RdfSolver.add` - the coarse grid's per-cell add
+(`addRect`, 71 s with the fine grid's and the rebuilds), the estimate's marginal (9 exps a cell, 47 s) and its
+weights / flood fill / sort (5 s), the 4,000-record rebuild 24 s; snapshots 0.9 s (raster + offset), parsing 0.1 s,
+messages and map redraws not measurable. Every record needs its estimate (it decides the fine grid's place and size
+and the coarse window's pull), so batching records would change the windows. Instead the replay's engine has a fast
+path for records from one position (a fixed station - every ID's and lane's range heat map from the receiver):
+*log-replay.md* "THE FAST PATH". The result is the engine's to float32 rounding (`w12/prof/cmp.py`, the tip's page vs
+this one on the same exports: the same coarse and fine windows; L within 0.055 of up to 4,669 (the per-record float32
+sums' own rounding); the last snapshot's rasters 0 cells different on the 24 h ID, at most 1 level in 4-8 of 65,536
+cells on the scene's IDs; the final estimate 0 m / 0.6-4 mm apart; every whole record estimate within 0.8 mm, the
+partial ones all at the edge in the engine too). Measured (dev machine, click -> complete in the page, real clicks):
+see the table in the fix round's hand-back - the 24 h ID ~129 s -> ~3 s, first drawn unchanged; the export's caps
+and thinning unchanged.
 
 **Tests** (outputs in the job's scratch `w12/out/`):
 - `t_idheat.py` (a fresh receiver and fake heimdall with the six-aircraft ADS-B scene, headless Chromium, real

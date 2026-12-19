@@ -211,6 +211,35 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     record's time); estimates / marginals cached per grid version.
     Measured: ~10-16 ms per record in Chrome / node (0.7-2.6 s for the
     sample drives, 20-26 s for a 2 h 2-VFO log of 1404 records)
+  - THE FAST PATH (2026-12-20, W12; JS only - the C++ engine and the port
+    are unchanged): a heat job's solver is `new RdfSolver(km, 256, {fast,
+    partial: m.last})`. While every record is from ONE position (a fixed
+    station: an ID's or a lane's range heat map from the receiver; within
+    1e-9 deg) every cell of every grid holds every record (a scroll's
+    incoming cells get them all too), so a cell's L is the records'
+    log-likelihood ratios summed per bin (the solver's `S`, Float64) read at
+    the cell's bin and fraction: nothing is added per cell per record.
+    `RdfGrid.fpGeo` keeps per cell its bin / fraction per offset plane (what
+    `addRect` computes for a record from there), the near cells, and the
+    cells by block (half a degree of bearing); `fpL` makes L (Float32) only
+    where L itself is needed (snapshots: raster, offset); `fpEstimate` bounds
+    each block's marginal from the largest S its cells read and reads only
+    the blocks that can hold the top, the mode (w >= 1e-4) or a weight above
+    e^-45 of the top's. With `partial` (a range's heat map: shown at its end)
+    a record whose top cell has a ray from the station to the window's edge
+    inside the mode is left `{part, edge}` - at the edge no fine grid and no
+    pull follow, so its decisions are the same; each snapshot and the end
+    make the estimate whole (`full()`), the page shows a snapshot's estimate
+    between them (`lrEstAt` steps over `part` rows). A record from another
+    position ends it for the job: the grids' L made, the records added one by
+    one from there. Equal to the engine to float32 rounding (the same terms
+    summed in another order; `replay_validate.mjs` 3b: confident estimates
+    within 0.0001 m, the pictures within 1 level, the same windows and fine
+    grids; estimates at the grid's edge may sit elsewhere on their ridge, as
+    C++ vs JS). Measured (dev machine, Chromium): the 24 h ID of
+    *bearing-history.md* "An ID's heat map" 129 s -> 3.0 s (0.6 ms a
+    record), the six-aircraft scene's ID 2.0 s -> 0.12 s; a moving receiver's
+    log as before
   - DATA POINTS (rows of this receiver's recording since 2026-12-17,
     *mobile-df.md* / *bearing-history.md* *Data points*): recognised from
     the row (CSV field 14 `P<flags>`, SQLite `row_flags` with bit 1), their
