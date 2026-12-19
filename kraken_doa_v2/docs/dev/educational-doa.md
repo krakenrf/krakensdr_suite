@@ -112,6 +112,19 @@ plot - `src/signal_processing/edu_doa.cpp` (`include/signal_processing/edu_doa.h
   back to Coherent restores everything, Educational -> Wideband turns it
   off, an older receiver greys the option; no page errors
 
+## Sizes (Carl, 2026-12-19: "The lower graphs are too small. I think we should be able to adjust the size of the DoA graph, and increase the font sizes. The DoA graph could be much smaller by default")
+
+- The DoA plot: the panel's **Size** slider (140 - 480 px, default 220;
+  per browser, localStorage `kraken_edu_dp`, the CSS variable `--edu-dp`;
+  `eduSetSize`). It replaced the height rule `100cqh - 450px`, which made
+  the plot as large as the pane allowed (~360 px on a 1000 px window). On
+  a plot drawn below 250 px its labels are scaled up (`PolarPlot.fk`, at
+  most 1.6x; Educational only, Coherent mode's plot is unchanged)
+- The graphs under it: methods chart 220 px high, eigenvalues 84, the
+  phasor diagram 190 x 190 and the history 190 high (the history wraps
+  under the phasor below ~420 px); labels `EDU_FONT` 11 px; the table
+  13 px, captions 12 px, legend chips 12 px
+
 ## Channel phases (Carl, 2026-12-19: "show the phases of each channel in a graph, or graphs")
 
 - **Receiver** (`edu_doa::channel_phases`, called in

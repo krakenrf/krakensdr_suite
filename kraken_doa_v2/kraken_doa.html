@@ -2211,34 +2211,37 @@ body.mode-independent #band-strip-main {display:none}
   @supports (width:1cqh) {
     .doa-content {container-type:size}
     .doa-display .dp {max-width:min(100%,max(150px,calc(100cqh - 118px)))}
-    body.edu-on .doa-display .dp {max-width:min(100%,max(150px,calc(100cqh - 450px)))}   /* (Educational: its panel) */
+    body.edu-on .doa-display .dp {max-width:min(100%,var(--edu-dp,220px))}   /* (Educational: its Size slider) */
   }
 }
 .doa-display .peak {color:var(--bad);font-weight:bold}
 /* Educational mode (EDUCATIONAL DOA): the comparison under each DoA plot - the legend (toggles), the curves
    over angle, the table, the eigenvalues. The curves' colours are data (EDU_ALGOS), the rest tokens */
+body.edu-on .doa-display .dp {max-width:min(100%,var(--edu-dp,220px))}
 .doa-display .edu {display:none;margin-top:6px;border-top:1px solid var(--l1);padding-top:4px}
 body.edu-on .doa-display .edu {display:block}
-.doa-display .edu canvas.edu-lin {height:140px}
-.doa-display .edu canvas.edu-eig {height:52px}
-.edu-phr {display:flex;gap:6px;align-items:stretch}
-.doa-display .edu canvas.edu-pz {flex:0 0 130px;width:130px;height:130px}
-.doa-display .edu canvas.edu-phh {flex:1 1 auto;min-width:0;height:130px}
-.edu-chl {display:flex;gap:10px;justify-content:center;font-size:11px;margin:3px 0 2px;color:var(--t5)}
+.doa-display .edu canvas.edu-lin {height:220px}
+.doa-display .edu canvas.edu-eig {height:84px}
+.edu-phr {display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+.doa-display .edu canvas.edu-pz {flex:0 0 190px;width:190px;height:190px}
+.doa-display .edu canvas.edu-phh {flex:1 1 220px;min-width:0;height:190px}
+.edu-chl {display:flex;gap:12px;justify-content:center;font-size:13px;margin:4px 0 2px;color:var(--t5)}
+.edu-sz {display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--t4)}
+.edu-sz input {width:90px}
 .edu-leg {display:flex;flex-wrap:wrap;gap:4px;justify-content:center;margin:2px 0 4px}
-.edu-chip {display:inline-flex;align-items:center;gap:4px;padding:2px 7px;font-size:11px;line-height:14px;background:var(--s3);border:1px solid var(--l2);border-radius:10px;color:var(--t1);cursor:pointer}
+.edu-chip {display:inline-flex;align-items:center;gap:4px;padding:2px 8px;font-size:12px;line-height:16px;background:var(--s3);border:1px solid var(--l2);border-radius:10px;color:var(--t1);cursor:pointer}
 .edu-chip:hover {background:var(--s5)}
 .edu-chip[aria-pressed="false"] {color:var(--t6);border-style:dashed}
 .edu-chip[aria-pressed="false"] svg {opacity:.3}
 .edu-sep {width:1px;align-self:stretch;background:var(--l2);margin:0 4px}
 .edu-chip.edu-sc[aria-pressed="false"] {border-style:solid}
 .edu-chip.edu-sc[aria-pressed="true"] {background:var(--l4);border-color:var(--ac-t)}
-.edu-tab {width:100%;border-collapse:collapse;font-size:11px;margin:4px 0;font-variant-numeric:tabular-nums}
+.edu-tab {width:100%;border-collapse:collapse;font-size:13px;margin:4px 0;font-variant-numeric:tabular-nums}
 .edu-tab th {color:var(--t4);font-weight:normal;text-align:right;padding:1px 4px;white-space:nowrap}
 .edu-tab td {color:var(--t1);text-align:right;padding:1px 4px;white-space:nowrap}
 .edu-tab th:first-child, .edu-tab td:first-child {text-align:left}
 .edu-tab tr.off td {color:var(--t6)}
-.edu-cap {font-size:10px;color:var(--t5);margin:4px 0 2px;text-align:center}
+.edu-cap {font-size:12px;color:var(--t5);margin:6px 0 3px;text-align:center}
 .doa-display .ti {background:var(--l2);padding:4px 8px;border-radius:3px;margin:5px 0;text-align:center;font-size:12px;color:var(--ac-t)}
 
 /* Decimator list in sidebar */
@@ -5640,6 +5643,7 @@ let binDoaOn = false, binDoaFrame = null, binDoaState = null;
 // hidden by a click on the legend (per browser, localStorage kraken_edu_hide). Up here: the DoA
 // plots read them
 let eduOn = false, eduHidden = {};
+let eduDp = (() => { try { const v = +localStorage.getItem('kraken_edu_dp'); return v >= 140 && v <= 480 ? v : 220; } catch (e) { return 220; } })();   // Educational: the DoA plot's size (px, Size slider)
 let eduPh = {};   // Educational: each VFO's channel phases over the last EDU_PH_SEC s ({id: [{t, ph, coh}]})
 // the polar plot's scale (per browser): 'lin' - each method from its own minimum (centre) to its peak
 // (rim), as Coherent mode draws MUSIC; 'db' - dB below each peak, down to the lowest level shown
@@ -8288,6 +8292,7 @@ class PolarPlot {
     if(px<40||px===this.c.width) return;   // hidden, or nothing changed
     this.c.width=px; this.c.height=px;
     this.ctx.setTransform(px/250,0,0,px/250,0,0);
+    this.fk=Math.min(1.6,Math.max(1,250/Math.max(1,this.c.clientWidth)));   // (Educational: its labels keep their size on a small plot)
     this.draw();
   }
 
@@ -8326,10 +8331,14 @@ class PolarPlot {
 
   drawBg() {
     const ctx=this.ctx,cx=this.cx,cy=this.cy,r=this.r;
+    // The whole canvas, in device pixels (the 250-unit transform would leave a
+    // plot drawn below 250 px with an uncleared right / bottom strip).
+    ctx.save(); ctx.setTransform(1,0,0,1,0,0);
     ctx.clearRect(0,0,this.c.width,this.c.height);
     // Dark theme colors
     ctx.fillStyle='#171c23';
     ctx.fillRect(0,0,this.c.width,this.c.height);
+    ctx.restore();
     ctx.strokeStyle='#333b46';
     ctx.lineWidth=1;
 
@@ -8349,10 +8358,11 @@ class PolarPlot {
     }
 
     ctx.fillStyle='#5f6a77';
-    ctx.font='9px Arial';
+    const fk=this.eduShown()?(this.fk||1):1;
+    ctx.font=(9*fk)+'px Arial';
     ctx.textAlign='center';
     ctx.textBaseline='middle';
-    const lr=r+15;
+    const lr=r+15*fk;
     if(this.convention==='compass') {
       // Compass: 0deg=N at top, clockwise (E=90 right, S=180 bottom, W=270 left).
       // Bearing b corresponds to azimuth (360-b); cardinals show N/E/S/W.
@@ -8362,7 +8372,7 @@ class PolarPlot {
         if(card[b]!==undefined) {
           ctx.save();
           ctx.fillStyle='#7ab8f7';
-          ctx.font='bold 13px Arial';
+          ctx.font='bold '+(13*fk)+'px Arial';
           ctx.fillText(card[b],x,y);
           ctx.restore();
         } else {
@@ -8379,7 +8389,7 @@ class PolarPlot {
 
     ctx.textAlign='left';
     ctx.fillStyle='#5f6a77';
-    ctx.font='10px Arial';
+    ctx.font=(10*fk)+'px Arial';
     const range=this.max-this.min;
     for(let i=0;i<=4;i++) {
       const v=this.min+(i*range/4);
@@ -17742,7 +17752,8 @@ stnRender();
 // browser). Display only: nothing else on the page reads these curves.
 const EDU_MAGIC = 0x31554445;   // "EDU1"
 const EDU_RANGE_DB = 40;        // the dB polar plot's ring labels before its first floor (eduFloor)
-const EDU_FLOOR_DB = -60;       // the linear plot's and the eigenvalue chart's floor
+const EDU_FLOOR_DB = -60;
+const EDU_FONT = '11px Arial';  // the panel's graphs' labels       // the linear plot's and the eigenvalue chart's floor
 // drawing order, MUSIC last (on top). Data colours (docs/dev/theme.md: not the palette): >= 3.9:1 on the
 // plot well, >= 3:1 on white; the dash patterns tell them apart without colour
 const EDU_ALGOS = [
@@ -17928,7 +17939,9 @@ function eduPanelHtml(id) {
     `<line x1="1" y1="4" x2="17" y2="4" stroke="${a.col}" stroke-width="2.2" stroke-dasharray="${a.dash.join(' ')}"/></svg>${a.name}</button>`).join('');
   const sc = [['lin', 'Linear'], ['db', 'dB']].map(([v, t]) => `<button type="button" class="edu-chip edu-sc" data-sc="${v}" aria-pressed="${eduScale === v}" ` +
     `onclick="eduSetScale('${v}')" title="${v === 'lin' ? 'Each method from its minimum to its peak' : 'Each method in dB below its peak'}">${t}</button>`).join('');
-  return `<div class="edu-leg">${chips}<span class="edu-sep" aria-hidden="true"></span>${sc}</div>` +
+  const sz = `<label class="edu-sz" title="DoA plot size">Size<input type="range" class="edu-szr" min="140" max="480" step="10" value="${eduDp}" ` +
+    `oninput="eduSetSize(this.value)" aria-label="DoA plot size"></label>`;
+  return `<div class="edu-leg">${chips}<span class="edu-sep" aria-hidden="true"></span>${sc}<span class="edu-sep" aria-hidden="true"></span>${sz}</div>` +
     `<canvas class="edu-lin" id="edu-lin-${id}" title="Each method in dB below its own peak, over the bearing"></canvas>` +
     `<table class="edu-tab" id="edu-tab-${id}"></table>` +
     `<div class="edu-cap" id="edu-cap-${id}"></div>` +
@@ -17938,6 +17951,13 @@ function eduPanelHtml(id) {
     `<canvas class="edu-phh" id="edu-phh-${id}" title="Each channel's phase, last ${EDU_PH_SEC} s"></canvas></div>` +
     `<div class="edu-chl" id="edu-chl-${id}"></div>`;
 }
+function eduSetSize(v) {
+  eduDp = Math.max(140, Math.min(480, Math.round(+v) || 220));
+  document.documentElement.style.setProperty('--edu-dp', eduDp + 'px');
+  try { localStorage.setItem('kraken_edu_dp', String(eduDp)); } catch (e) {}
+  document.querySelectorAll('.edu-szr').forEach(r => { if (+r.value !== eduDp) r.value = eduDp; });
+}
+document.documentElement.style.setProperty('--edu-dp', eduDp + 'px');
 function eduSetScale(v) {
   eduScale = v === 'db' ? 'db' : 'lin';
   try { localStorage.setItem('kraken_edu_scale', eduScale); } catch (e) {}
@@ -17978,15 +17998,15 @@ function eduDrawPhases(id, e) {
   const has = e.phase && e.phase.length === e.M;
   const pz = $id(`edu-pz-${id}`), Z = pz && eduCanvas(pz);
   if (Z) {
-    const {ctx, w, h} = Z, cx = w / 2, cy = h / 2, R = Math.min(w / 2 - 22, h / 2 - 12);
+    const {ctx, w, h} = Z, cx = w / 2, cy = h / 2, R = Math.min(w / 2 - 30, h / 2 - 16);
     ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = '#333b46'; ctx.lineWidth = 1;
     for (const f of [1, 0.5]) { ctx.beginPath(); ctx.arc(cx, cy, R * f, 0, 2 * Math.PI); ctx.stroke(); }
     ctx.beginPath(); ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy); ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R); ctx.stroke();
-    ctx.fillStyle = '#707883'; ctx.font = '9px Arial'; ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left'; ctx.fillText('0°', cx + R + 2, cy);
-    ctx.textAlign = 'right'; ctx.fillText('180°', cx - R - 1, cy);
-    ctx.textAlign = 'center'; ctx.fillText('90°', cx, cy - R - 6); ctx.fillText('-90°', cx, cy + R + 6);
+    ctx.fillStyle = '#707883'; ctx.font = EDU_FONT; ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left'; ctx.fillText('0°', cx + R + 3, cy);
+    ctx.textAlign = 'right'; ctx.fillText('180°', cx - R - 2, cy);
+    ctx.textAlign = 'center'; ctx.fillText('90°', cx, cy - R - 8); ctx.fillText('-90°', cx, cy + R + 8);
     if (has) {
       const at = (deg, f) => { const a = deg * Math.PI / 180; return [cx + R * f * Math.cos(a), cy - R * f * Math.sin(a)]; };
       for (let i = 0; i < e.M; i++) {
@@ -18007,9 +18027,9 @@ function eduDrawPhases(id, e) {
   }
   const hc = $id(`edu-phh-${id}`), H = hc && eduCanvas(hc);
   if (H) {
-    const {ctx, w, h} = H, L = 30, Rm = 8, T = 6, B = 14, pw = w - L - Rm, ph = h - T - B;
+    const {ctx, w, h} = H, L = 42, Rm = 9, T = 8, B = 18, pw = w - L - Rm, ph = h - T - B;
     ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#333b46'; ctx.lineWidth = 1; ctx.fillStyle = '#707883'; ctx.font = '9px Arial';
+    ctx.strokeStyle = '#333b46'; ctx.lineWidth = 1; ctx.fillStyle = '#707883'; ctx.font = EDU_FONT;
     ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
     const yOf = (d) => T + ph * (180 - d) / 360;
     for (const d of [180, 90, 0, -90, -180]) {
@@ -18018,7 +18038,7 @@ function eduDrawPhases(id, e) {
       ctx.fillText(d + '°', L - 3, y);
     }
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    ctx.fillText(-EDU_PH_SEC + ' s', L + 8, T + ph + 2); ctx.fillText('now', L + pw - 8, T + ph + 2);
+    ctx.fillText(-EDU_PH_SEC + ' s', L + 12, T + ph + 3); ctx.fillText('now', L + pw - 12, T + ph + 3);
     const hist = eduPh[id] || [], now = Date.now();
     for (let i = 1; i < e.M; i++) {
       ctx.fillStyle = eduChCol(i);
@@ -18058,11 +18078,11 @@ function eduDrawPanel(id) {
   const rows = [];
   const lin = $id(`edu-lin-${id}`), C = lin && eduCanvas(lin);
   if (C) {
-    const {ctx, w, h} = C, L = 30, R = 6, T = 6, B = 16, pw = w - L - R, ph = h - T - B;
+    const {ctx, w, h} = C, L = 36, R = 8, T = 8, B = 20, pw = w - L - R, ph = h - T - B;
     // the floor follows the curves shown (eduFloor): a few dB of Bartlett is visible, not a flat line on top
     const FL = eduFloor(EDU_ALGOS.filter(a => !eduHidden[a.k]).map(a => eduDb(eduCurve(p, a.k))), sp), gs = FL >= -20 ? 5 : 10;
     ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#333b46'; ctx.lineWidth = 1; ctx.fillStyle = '#707883'; ctx.font = '9px Arial';
+    ctx.strokeStyle = '#333b46'; ctx.lineWidth = 1; ctx.fillStyle = '#707883'; ctx.font = EDU_FONT;
     ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
     for (let d = 0; d >= FL; d -= gs) {
       const y = T + ph * (-d / -FL);
@@ -18070,12 +18090,12 @@ function eduDrawPanel(id) {
       ctx.fillText(d + '', L - 3, y);
     }
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    const step = [30, 45, 60, 90].find(st => span / st <= pw / 30) || 90;   // a label per >= 30 px
+    const step = [30, 45, 60, 90].find(st => span / st <= pw / 40) || 90;   // a label per >= 40 px
     for (let t = 0; t <= span + 0.01; t += step) {
       const x = L + pw * t / span;
       ctx.beginPath(); ctx.moveTo(x + 0.5, T); ctx.lineTo(x + 0.5, T + ph); ctx.stroke();
       const lab = ((Math.round(dc - span / 2 + t) % 360) + 360) % 360;
-      ctx.fillText(lab + '°', x, T + ph + 3);
+      ctx.fillText(lab + '°', x, T + ph + 4);
     }
     ctx.save();
     ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
@@ -18117,8 +18137,8 @@ function eduDrawPanel(id) {
   if (E && e.eig.length) {
     const {ctx, w, h} = E, M = e.eig.length, top = e.eig[0] > 0 ? e.eig[0] : 1;
     ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
-    const L = 30, T = 6, B = 12, pw = w - L - 4, ph = h - T - B, bw = pw / M;
-    ctx.strokeStyle = '#333b46'; ctx.fillStyle = '#707883'; ctx.font = '9px Arial'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    const L = 36, T = 8, B = 17, pw = w - L - 6, ph = h - T - B, bw = pw / M;
+    ctx.strokeStyle = '#333b46'; ctx.fillStyle = '#707883'; ctx.font = EDU_FONT; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
     for (const d of [0, -30, -60]) {
       const y = T + ph * (-d / -EDU_FLOOR_DB);
       ctx.beginPath(); ctx.moveTo(L, y + 0.5); ctx.lineTo(L + pw, y + 0.5); ctx.stroke();
@@ -18131,7 +18151,7 @@ function eduDrawPanel(id) {
       ctx.fillStyle = i < e.sdim ? '#b5bfcb' : '#4f5a69';   // signal subspace / noise subspace
       ctx.fillRect(L + i * bw + bw * 0.2, y, bw * 0.6, T + ph - y);
       ctx.fillStyle = '#707883';
-      ctx.fillText('λ' + (i + 1), L + i * bw + bw / 2, T + ph + 1);
+      ctx.fillText('λ' + (i + 1), L + i * bw + bw / 2, T + ph + 3);
     }
   }
   eduDrawPhases(id, e);
