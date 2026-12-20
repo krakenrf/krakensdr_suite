@@ -1471,7 +1471,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-vs #map-vs-sig {border-top:1px solid var(--l4);margin-top:5px;padding-top:1px}
 /* 🧭 the Directions panel (🧭 NAVIGATION): where to, the state, Stop / Voice / units, the steps (the
    next marked, kept in view inside the list); closed: one chip. The start controls' busy / refusal */
-.map-nav {width:min(330px,100%);display:flex;flex-direction:column;flex:0 1 auto}
+.map-nav {width:min(330px,100%);display:flex;flex-direction:column;flex:0 1 auto;overflow:hidden}
 .map-nav.chip {width:auto;padding:0;border:0;background:none}
 .map-nav .nv-chip {display:flex;align-items:center;gap:5px;height:26px;padding:0 9px;font-size:12px}
 .map-nav .ic {font-size:14px;flex:none}
@@ -1481,6 +1481,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-nav .nv-sum {margin-top:3px;font-size:13px;font-weight:600;color:var(--t1);font-variant-numeric:tabular-nums}
 .map-nav .nv-ctl .map-btn {display:flex;align-items:center;gap:4px;height:24px;padding:0 8px;font-size:11px}
 .map-nav .nv-units button {height:24px;min-width:30px;padding:0 6px;font-size:11px}
+.map-nav .nv-top {flex:none}
 .map-nav .nv-steps {margin-top:5px;border-top:1px solid var(--l4);overflow-y:auto;min-height:0;flex:0 1 auto;position:relative}
 .map-nav .nv-row {display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:6px;align-items:center;width:100%;text-align:left;background:none;border:0;
   border-bottom:1px solid var(--l1);padding:5px 4px;color:var(--t1);font-size:11px;line-height:1.3;cursor:pointer}
@@ -49045,17 +49046,17 @@ function navPanelRender() {
   if (!el) return;
   const n = nav, on = !!(n && n.on);
   if (!on) {
-    if (el.style.display !== 'none') { el.style.display = 'none'; el.innerHTML = ''; navPanel.on = false; navPanel.list = ''; }
+    if (el.style.display !== 'none') { el.style.display = 'none'; el.innerHTML = ''; el.dataset.html = ''; navPanel.on = false; navPanel.list = ''; navPanel.next = -1; }
     return;
   }
   el.style.display = '';
   if (!navPanel.open) {   // closed: a chip opens it again (the navigation goes on)
     el.classList.add('chip');
     const h = `<button type="button" class="map-btn nv-chip" onclick="navPanelSet(true)" title="Open the directions">${icon('navigate')}<span>Directions</span></button>`;
-    if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; navPanel.list = ''; }
+    if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; navPanel.list = ''; navPanel.next = -1; }
     return;
   }
-  el.classList.remove('chip');
+  if (el.classList.contains('chip')) { el.classList.remove('chip'); el.innerHTML = ''; }
   const f = navFbFor('panel') || navFbFor('stop');
   const st = navStateTxt(n), vo = navVoiceOn(), u = navUnits();
   const head = `<div class="map-vs-h"><span class="t">${icon('navigate')}<span>Directions</span></span>` +
@@ -49069,15 +49070,16 @@ function navPanelRender() {
     (navPanel.msg ? `<div class="nv-err">${icon('warn', 't')}<span>${escapeHtml(navPanel.msg)}</span></div>` : '') +
     (f && f.err ? `<div class="nv-err">${icon('warn', 't')}<span>${escapeHtml(f.err)}</span></div>` : '');
   const h = head + top + ctl;
-  if (el.dataset.html !== h) {
-    el.dataset.html = h;
-    const keep = el.querySelector('.nv-steps');
-    el.innerHTML = h;
-    if (keep) el.appendChild(keep);
+  // two parts: the top (rebuilt when its text changes) and the steps (kept: their scroll stays)
+  let T = el.querySelector(':scope > .nv-top'), L = el.querySelector(':scope > .nv-steps');
+  if (!T || !L) {
+    el.innerHTML = '<div class="nv-top"></div><div class="nv-steps" role="list"></div>';
+    el.dataset.html = '';
+    T = el.firstChild; L = el.lastChild;
+    navPanel.list = '';
   }
+  if (el.dataset.html !== h) { el.dataset.html = h; T.innerHTML = h; }
   // the steps: built when the route or the units change; the next one marked and kept in view
-  let L = el.querySelector('.nv-steps');
-  if (!L) { L = document.createElement('div'); L.className = 'nv-steps'; L.setAttribute('role', 'list'); el.appendChild(L); navPanel.list = ''; }
   const key = navRt ? navRt.id + '|' + u : '';
   if (navPanel.list !== key) {
     navPanel.list = key;
@@ -49099,7 +49101,7 @@ function navPanelRender() {
     }
     const r = L.querySelector('.nv-row.next');
     if (r) {   // (in view inside the list only: the page itself does not scroll)
-      const top = r.offsetTop - L.offsetTop, bot = top + r.offsetHeight;
+      const top = r.offsetTop, bot = top + r.offsetHeight;   // (the list is the row's offsetParent)
       if (top < L.scrollTop) L.scrollTop = top;
       else if (bot > L.scrollTop + L.clientHeight) L.scrollTop = bot - L.clientHeight;
     }
