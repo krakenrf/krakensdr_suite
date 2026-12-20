@@ -908,7 +908,8 @@ C6. **Step sentences** (English; names from the file escaped on screen,
     by its road and "toward" only without one. **The same road**: a
     step whose road is the one the step before it had (a fork or a
     roundabout along one road) reads "to stay on `<name>`" in place of
-    "onto `<name>`" ("Keep left to stay on Cobham Drive").
+    "onto `<name>`" ("Keep left to stay on Cobham Drive"); the turn
+    card's road line reads "Stay on `<name>`" then.
     **The steps list's arrival** reads "Arrive{ at `<name>`}{, on the
     left}" - "You have arrived" is for the moment it is true.
 C7. **Spoken** (rule G14's `say`): `far` and `near`: "In `<distance>`,
@@ -940,7 +941,8 @@ C7. **Spoken** (rule G14's `say`): `far` and `near`: "In `<distance>`,
     you arrive{ at `<name>`}" keeps its name.
     **A large roundabout**: an `exit_n` above 6 is not shown or said as
     a number when the step has a name, a `ref` or a `dest` - "At the
-    roundabout, take the exit onto `<name>`" (nobody counts nine exits;
+    roundabout, take the exit onto `<name>`", with a `dest` alone
+    "... take the exit toward `<dest>`" (nobody counts nine exits;
     Wellington's Basin Reserve has eleven). A `roundabout` step can be
     the first after `depart`, at the route's first point (a start on
     the ring).
@@ -1185,7 +1187,12 @@ V6. **Whose position and heading.** While directions are on and
     `nav.pos` is given with `off_m` <= 40: `nav.pos` (the place on the
     route and the route's direction there - the map does not swing
     with the GPS course's noise). Otherwise the station's position and
-    heading, as Follow uses them today. No heading yet: the last one
+    heading, as Follow uses them today. **Going the wrong way** (rule
+    G23, `nav.back`): the place stays `nav.pos`, the heading is the
+    station's own (it has none: the route's direction turned round) -
+    the road the vehicle drives down runs up the screen and the route
+    lies behind it, so the map agrees with the card's "Make a U-turn".
+    No heading yet: the last one
     used in this drive-mode session; none ever: north is up until one
     comes (the view chosen stays chosen).
 V7. **Smooth.** Between two ticks the picture moves on along the
