@@ -1049,6 +1049,15 @@ void request_full() {
     SH().talkers_full = true;
 }
 
+bool estimate(int vfo, double* lat, double* lon) {
+    std::lock_guard<std::mutex> lk(SH().mu);
+    const auto it = SH().v.find(Key{vfo, ""});
+    if (it == SH().v.end() || !it->second.est.valid) return false;
+    *lat = it->second.est.lat;
+    *lon = it->second.est.lon;
+    return true;
+}
+
 std::string status_message(bool peek, bool withhold_private) {
     Shared& S = SH();
     std::lock_guard<std::mutex> lk(S.mu);

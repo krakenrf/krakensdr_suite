@@ -47,6 +47,16 @@ constexpr double ROADS_SPACE_FACTOR = 2.5;                     // an upload need
 constexpr int ROADS_IMPORT_MEM_MIN_MB = 128;                   // the importer's --mem-mb: a quarter of the RAM within these
 constexpr int ROADS_IMPORT_MEM_MAX_MB = 2048;
 
+// Directions: the router and the guidance (docs/dev/navigation.md section 11, nav-router.md)
+constexpr int NAV_TICK_MS = 500;                 // the guidance's tick
+constexpr double NAV_SNAP_START_M = 5000;        // the start is put on a road within this
+constexpr double NAV_SNAP_DEST_M = 25000;        // the destination too
+constexpr double NAV_OFF_M = 40;                 // further from the route: off it (3 ticks running)
+constexpr double NAV_REROUTE_MIN_S = 5;          // a new route off the route at most this often
+constexpr double NAV_EST_MIN_S = 15;             // a new route to a moving estimate at most this often
+constexpr double NAV_ROUTE_MAX_S = 20;           // a search's time limit
+constexpr uint32_t NAV_SEARCH_MAX_NODES = 3000000;   // a search's labels, both sides: ~70 B each measured, ~210 MB at the cap (nav-router.md)
+
 constexpr uint32_t TCP_MAGIC = 0x4D434851; // 'MCHQ'
 
 // GPS / gpsd Configuration

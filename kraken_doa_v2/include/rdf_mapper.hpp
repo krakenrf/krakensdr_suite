@@ -61,6 +61,8 @@ bool set_range_km(double km);
 // -1 = every VFO and talker; a VFO = it and its talkers; vfo + tid = that talker
 void reset(int vfo, const std::string& tid = "");
 void request_full();
+// a VFO's own estimate (key vfo + "", the rdf_grid's est): false when none is valid
+bool estimate(int vfo, double* lat, double* lon);
 
 // {"rdf":{...}}: station + every VFO's live lobe (north frame, 720 x 0.5 deg,
 // linear min..max like the MUSIC DoA plot), gate state and received level

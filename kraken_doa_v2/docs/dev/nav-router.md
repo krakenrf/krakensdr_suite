@@ -1,0 +1,352 @@
+# Directions: the router and the guidance (navigation part B)
+
+Part B of offline navigation: a route over a road file (part A1) and the
+guidance that follows the station along it. The contract is
+`navigation.md` sections 8, 9 and 11 (rules R1 - R14, G1 - G22); section 10
+says what the page does with the messages. This file is the design as
+built, the measurements and the tests. Built 2026-12-20 on branch `nav-b`.
+
+| File | What |
+|---|---|
+| `src/nav_router.cpp`, `include/nav_router.hpp` | the router: snaps, the search, the line, the steps. Pure: no thread, no globals |
+| `src/nav_guide.cpp`, `include/nav_guide.hpp` | the guidance engine: the tick thread, the route worker, the commands, the messages |
+| `src/rdf_mapper.cpp`, `include/rdf_mapper.hpp` | `rdfmap::estimate(vfo, &lat, &lon)`: the one read of the DF mapper (section 5) |
+| `src/control_handler.cpp` | the `NAV_` hook, `NAV_` in `is_query_command`, `nav::sync_messages()` in the connect sync |
+| `src/main.cpp` | the region source, the release hook, `nav::start()` after `roads::start()`, `nav::stop()` before `roads::stop()` |
+| `include/config.hpp` | the `NAV_` constants (section 11 of the contract) |
+
+## 1. The search
+
+**States** are (directed edge, phase). The phase carries rule R5's
+restricted roads: 0 = the restricted stretch leaving the start, 1 = open
+roads, 2 = the restricted stretch reaching the destination; a restricted
+edge after an open one is phase 2, an open edge after phase 2 is not
+allowed. A state's cost is the time from the start point to the end of its
+edge (forward) or from its start to the destination point (backward).
+
+**Bidirectional A\*** with average potentials: pf(v) = (pi_t(v) - pi_s(v)) / 2,
+pi the great-circle distance to the destination / from the start times
+0.995 at 100 km/h (no road is faster, every penalty is >= 0, so both are
+lower bounds and pf is consistent). The two sides take turns by the
+smaller top key; a state is pruned at its pop when g + pi to the other end
+is not under the best meeting mu; a meeting is checked on every
+relaxation in both directions (forward reaching an edge the backward side
+has, and the other way); the search stops when topF + topB >= mu or a heap
+is empty. The start and destination on the same piece in the right order
+are a direct route (one edge, cut at both ends) that the search can beat.
+
+**Memory**: per side a label array (16 B: g, the edge, the parent with the
+phase and a done bit), an open-addressed hash table edge*3+phase -> label
+(8 B slots, murmur3's finaliser as the hash - a multiplicative hash gave a
+3 s outlier on NZ), and a binary heap of (key, label): about 70 B per label
+in all, measured (peak RSS less the mapped file over the labels of the
+largest search). `NAV_SEARCH_MAX_NODES` (3 000 000) caps the labels of both
+sides: ~210 MB at the cap; New Zealand's longest route (Cape Reinga to
+Bluff, 1.66 M labels) fits. The edges' directions at their ends (15 m in)
+are kept in a direct-mapped cache of 2 x 32768 entries (768 KiB). Nothing is
+written to disk, nothing is prepared ahead (rule R6).
+
+**Cancel / caps**: the cancel flag and the clock are looked at every 256
+pops (cancel seen within 1.3 ms, section 7); the label cap and
+`NAV_ROUTE_MAX_S` end in `TOO_LONG` (rule R6's sentence).
+
+**The relaxed second search**: when the strict search finds no path, a
+second one allows restricted roads anywhere at 10 times their time. It
+finds the way out of a pocket of open roads that only restricted roads
+lead out of (a gated estate: the start's or destination's own stretch is
+open, the restricted one is beyond it). Only when both find nothing is it
+`NO_PATH` ("No route by road"). Of 500 random NZ pairs 12 are `NO_PATH`
+(islands without a car ferry in the data, private networks).
+
+## 2. Costs (rule R4)
+
+| Class | km/h | | Class | km/h |
+|---|---|---|---|---|
+| motorway | 100 | | residential | 30 |
+| trunk | 90 | | living_street | 10 |
+| primary | 65 | | service | 15 |
+| secondary | 55 | | road (unknown) | 30 |
+| tertiary | 45 | | track | 15 |
+| unclassified | 40 | | ferry | 25 |
+
+- A link (`*_link`): 60 % of its class's speed, at least 30.
+- The speed is the smaller of that and `maxspeed` (mph converted by the
+  importer), at least 5 km/h.
+- An unpaved road: its time x 2. A ferry: x 1.2. A toll: nothing.
+- **Turns**, by the change of direction (the shapes 15 m either side of the
+  node, planar): under 20 degrees 0; under 50 2 s; under 135 10 s across
+  the oncoming side, 5 s with it; up to 175 14 s / 8 s; over 175 90 s.
+  Across = a left turn where traffic keeps right (the file's `left_hand`
+  flag, from the roundabouts' winding). A turn costs only where there is a
+  choice: two or more ways on (the way back not counted). A bend in the
+  road with no other way on costs nothing.
+- **U-turn** (back onto the same piece): 90 s, and only at a crossing or a
+  dead end - not where the road just goes on (a node with one way on).
+- **Nodes passed**: traffic signals 8 s, stop 5 s, give way 3 s,
+  mini-roundabout 4 s. A barrier (rule I14) is never passed; a gate is.
+- **The start's direction (R3)**: with a heading and over 2 m/s, the
+  piece's direction at the road position (measured from 10 m before to
+  10 m after it along the piece - a shape vertex's own segment gave a
+  wrong side) within 60 degrees of the heading starts free and the other
+  costs the 90 s U-turn - when exactly one direction matches. A heading
+  across the road (neither within 60): both free.
+
+## 3. Snaps (rules R1, R2)
+
+- **Start**: the file's 8 nearest road positions within 5 km. The first
+  that is not on an *island* (an undirected flood from the piece reaching
+  fewer than 64 nodes: a driveway behind a bollard, a car park's aisles) -
+  islands are passed over only when a road that is not one lies within
+  300 m more than the nearest (a village's own small net far from any
+  other stays the end, and the search says "No route by road"). With a
+  heading, a candidate within 15 m of that one whose piece has an edge
+  within 60 degrees of the heading is taken instead (the right side of a
+  dual carriageway).
+- **Destination**: the 64 nearest within 25 km, islands as for the start;
+  the first that is not a motorway, trunk road, their link or a ferry, else
+  the nearest of those. The file's nearest-query takes no class filter: when
+  all 64 nearest positions are on motorway pieces the nearest is taken
+  even if a minor road is a little further.
+- **Which region**: every ready file is tried; the one where both ends snap
+  with the smallest sum of the two distances (R1).
+- `end_gap_m` is the geodesic distance from the road position to the
+  destination (the file's nearest-query measures planar: they differ by
+  up to ~0.2 % at 10 km).
+
+## 4. The line and the steps (rules R8 - R10)
+
+The line is the edges' shapes, the first and last cut at the road
+positions (the nearest point of the shape); `cum_m` by Vincenty per
+segment; `cum_s` the edges' times scaled so the last equals the route's
+cost (penalties spread in proportion).
+
+Steps, per node of the route (bearings 15 m either side on the line):
+
+- **depart**: the first, compass direction of the line's first 15 m. A
+  start against the heading (the U-turn of R3) says only the direction to
+  take ("Head east"): there is no separate U-turn step (see section 9).
+- **ferry**: onto a ferry. **turn uturn**: back onto the same piece.
+- **exit**: motorway / trunk -> its link; `mod` from the comparison with
+  the straightest other way; `exit_ref` from the junction node (I14).
+  **merge**: link -> motorway / trunk, `mod` by the angle (driving side
+  when straight).
+- **roundabout**: entering a ring; exits counted at each ring node (the
+  ways out that are not the ring and not restricted), the exit node counts
+  1; the name / ref are the exit road's.
+- At other nodes, with the other ways on (not back, not restricted):
+  - none: no step (the road bends) - except a bend of 50 degrees or more
+    within 25 m after a turn of the same side: that turn's second half
+    (rule R10 joins them: a dual carriageway's gap);
+  - **keep**: the taken way and the straightest other within 35 degrees
+    (a fork) - unless the taken way is the same road, the straightest and
+    under 20 while the other is another road (the road goes on: nothing),
+    or the other is the same road going on under 20 while the taken one is
+    another road at 20 or more (a slight turn off the road);
+  - straight (under 20) and the straightest: nothing on the same road,
+    **continue** onto another;
+  - the same road, the straightest, under 60 with every other way at least
+    40 more: nothing (the road bends at a side road);
+  - else **turn** by its angle band (20 / 50 / 135 / 175).
+- **continue** for a new name with no turn: not for a name that ends (no
+  name after), not for the same `ref` going on, not for a bridge or tunnel
+  of its own name shorter than 1000 m, and not back onto the name before
+  such a bridge / tunnel.
+- **arrive**: the last point; `left` / `right` when `end_gap_m` > 10 m (the
+  side of the destination against the line's last direction).
+- **R10**: two turns of one side within 25 m (or any two turns under 1 m
+  apart) are one turn of the summed angle (over 175: `uturn`); two steps
+  under 5 m apart that are not both turns are one, the second at the
+  first's place. Depart and arrive are kept.
+- Each step carries `why` (the rule that made it) for the tests; it is not
+  sent.
+
+## 5. The guidance engine (rules G1 - G22)
+
+**Threads**: a tick thread (every `NAV_TICK_MS`) and a route worker. The
+uWS loop only hands commands over (`nav::handle_command`, a few
+microseconds under the engine's lock). Messages go out with
+`WebSocketServer::broadcast_json_message` (thread-safe: it defers to the
+loop), never with a lock of nav held.
+
+**Locks**: `g_mu` (the engine's state) and `g_map_mu` (the open road
+files, their use counts, the running search's cancel flag, the released
+regions). `g_map_mu` may be taken under `g_mu`, never the other way round.
+Neither is held while nav calls out: `station_info.resolve()`,
+`rdfmap::estimate()`, the region source (`roads::ready()`), a broadcast.
+The DF mapper takes only its own lock in `estimate()` and never calls nav;
+the store never holds its lock while calling the release hook and nav
+never calls `roads::ready()` from inside the hook.
+
+**The route worker** takes one job at a time (the newest; a new one
+cancels the running search through its flag - rule G13). It lists the
+regions, opens (or keeps open) their files and counts them in use, snaps
+and searches with no lock held, makes the `nav_route` message (thinning)
+with no lock held, then installs the route under `g_mu` if the job is
+still the latest of the same navigation (else the result is dropped). A
+search cancelled by a release and not replaced is queued again.
+
+**Release (G18)**: `nav::release_region(id)` (called by the store before it
+deletes or replaces `<id>.kroads`): under `g_map_mu` it blocks the id at
+the generation open (or last listed), cancels the running search if it
+uses the file, waits for the use count to fall to 0 (bounded at 3 s; a
+cancelled search lets go within milliseconds - 200 releases: slowest
+8.3 ms) and closes the mapping; then it notes the id for the tick. The
+worker does not open a blocked id again until the listing shows another
+generation (the new file) or no longer has it - between the hook and the
+store's rename the listing still names the old file. The tick then ends
+the route ("failed": "The road data was removed") when the id is gone, or
+routes again (job REGION) when its generation changed.
+
+**States and timers**:
+
+| State | When |
+|---|---|
+| `routing` | a navigation without a route yet (the first search runs or waits for a position) |
+| `guiding` | a route in use, the station on it |
+| `off_route` | more than `NAV_OFF_M` from the line at 3 new fixes running (each fresh - under 3 s - and over 1 m/s); a new route is asked at most every `NAV_REROUTE_MIN_S`; back on the line before one comes: `guiding` |
+| `arrived` | within 30 m of road of the end (or past it); a point destination ends 20 s later (`on:false`); a followed estimate stays on |
+| `no_position` | no usable position for 5 s: lat and lon 0, or the fix's time unchanged for 5 s (the age of a fix is measured from when its time last changed here, not against the clock - a Pi without network time can be hours off the GPS's) |
+| `failed` | no route: `why` = R1 / R6 / R7's sentence or "The road data was removed"; the route kept if there was one (an off-route search that fails keeps the old route and tries again after 15 s); with no route, looked at every 15 s: tried again when the road data changed (a region ready, replaced, back - so a navigation started before its region was ready recovers by itself) or, unless the data was removed, when the station has moved 100 m or the destination is a followed estimate |
+
+- **Progress (G9)**: the nearest point of the line in a window from 30 m
+  behind the last position to 100 m + the speed (at least 15 m/s) x 1.5 x
+  the time since the last fix ahead (a gap widens it); a segment driven
+  the other way (heading over 90 degrees off, speed over 2 m/s) counts 25 m
+  further. The position moves forward only.
+- **Followed estimate (G12)**: `rdfmap::estimate()` each tick (the tick
+  thread, no lock); `to` follows it; a new route when it has moved more
+  than max(100 m, a tenth of the straight distance to it) since the route
+  was made and `NAV_EST_MIN_S` since the last; gone: `stale`, the last kept.
+- **Say (G14 - G16)**: `start` at the first route (that tick's `next` is the
+  depart step itself and `then` the first turn when within 400 m - the
+  page's start sentence "Head east, then turn left"); for the next step:
+  `now` (speed x 4 s, 15 - 80 m), `near` (x 12 s, 80 - 400), `far` (x 35 s,
+  300 - 2000), each only when the stretch from the step before is at
+  least that distance, each once, at most one per tick, the arrive step
+  never `now`; `arrive` when G11 holds. `say` is null in a new navigation
+  until its first; `n` keeps growing across navigations (a page's mark).
+- **Messages**: `nav` every tick while on, once at the end (`on:false`),
+  with `ack` only when the command had a valid `req` (a malformed command
+  is refused without an ack - nothing to tie it to); `nav_route` per new
+  route and in the connect sync / `GET_NAV`. Numbers: lat / lon 6 (to) or
+  7 (pos) decimals, everything else whole. The line: Douglas-Peucker at
+  2 m keeping every step's point and every 256th point (plain
+  Douglas-Peucker is quadratic on a zig-zag: 200 000 points held the worker
+  for minutes); over 1 MiB the tolerance doubles until it fits; `at`
+  re-counted; longitude differences across 180 degrees unwrapped.
+- **Commands**: `NAV_GO` / `NAV_STOP` only from a page's own socket
+  (`from_page && !g_replaying_settings`); the assistant has no raw command
+  tool and `NAV_` is a query command (never saved, so never replayed, not
+  echoed). `GET_NAV` from anyone. A name: control characters out, trimmed,
+  cut to 60 characters (UTF-8 aware).
+- **Logs**: "navigation: started / new destination / route 4.3 km, 12
+  steps, 9 ms / new route ... (off the route | the estimate moved | road
+  data replaced) / no route (<sentence>) / ended (arrived)" and
+  "navigation: refused NAV_GO - <why>"; never a position, a name or a
+  destination.
+
+**The estimate getter** (`rdfmap::estimate`): under the mapper's lock it
+reads the key (VFO, "") - the VFO's own grid, the one the page's
+`driveEst()` reads as `rdfGrids[rdfGk(driveVfo(), '')]` - and returns its
+`est` when valid (rebuilt with the grid, at most every 2 s). During a
+recording's playback the mapper runs in its sandbox (`set_sandbox`), so the
+getter returns the playback's estimate - guidance then follows the
+recording's station and transmitter (rule G2: the station moves with the
+recording too).
+
+## 6. Shared files (exact lines)
+
+- `include/config.hpp`: the block "Directions: the router and the guidance"
+  (the 8 `NAV_` constants) after the `ROADS_` ones.
+- `src/rdf_mapper.cpp`: `bool estimate(int vfo, double* lat, double* lon)`
+  after `request_full()`; `include/rdf_mapper.hpp`: its declaration with a
+  one-line comment after `void request_full();`.
+- `src/control_handler.cpp`: `#include "nav_guide.hpp"`; `NAV_` in
+  `is_query_command` after `ROADS_`; the hook after `roads::is_command`;
+  `nav::sync_messages()` in `get_connect_sync_messages` after the roads
+  state.
+- `src/main.cpp`: `#include "nav_guide.hpp"`; after `roads::start()` the
+  region source (`roads::ready()` -> `nav::Region`), the release hook and
+  `nav::start()`; `nav::stop()` right before `roads::stop()`.
+- `Makefile`: `nav_router.cpp`, `nav_guide.cpp` in `APP_SRCS` after
+  `roads_file.cpp`.
+
+## 7. Measurements
+
+Dev machine: 11th Gen Intel i7-11800H, 16 threads, 2026-12-20, `-O3
+-march=native -ffast-math -fno-finite-math-only`, New Zealand's file of
+61 MB (imported with this tree's importer). The machine was shared with
+other jobs; the load is said with each figure. Raw outputs in nav-b's
+scratch (`out/...`, below), first line the commit.
+
+| What | Figure | Load | Raw |
+|---|---|---|---|
+| 500 trips of 20 - 40 km by road (pairs 12 - 40 km apart, the first 500 with such a route) | median 42.5 ms, p95 145.5, max 1204 (labels: median 40 k, p95 106 k, max 823 k) | 24 | `out/r13/r13.txt` |
+| the same, an earlier run of the same search | median 19 - 21 ms, p95 65 - 80, max 259 - 277 | 6 - 14 | `t/p*.txt` (no commit line) |
+| 500 trips 20 - 40 km apart in a straight line | median 52.6 ms, p95 627, max 1376 (harbours, the Waiheke ferry) | 24 | `out/r13/r13.txt` |
+| 100 pairs anywhere in NZ: the worst | 3241 ms, 1440 km, 1.67 M labels (median 1046 ms) | 24 | `out/r13/r13.txt` |
+| Cape Reinga -> Bluff | 1426 ms, 2092 km, 1.66 M labels, 82 steps | 24 | `out/r6/r6.txt` |
+| peak RSS: 1500 trips / 100 country-wide pairs | 110 MB / 185 MB (incl. the touched pages of the 61 MB file) | | `out/r13/trips.time`, `country.time` |
+| cancel: the flag to the search's return, 20 searches | worst 1.26 ms | | `out/r6/r6.txt` |
+| time cap 50 ms | returned after 50.2 ms | | `out/r6/r6.txt` |
+| a release (the hook) while a search runs, 200 | slowest 8.3 ms | | `out/engine/release.txt` |
+| `nav::stop()` during a search | 4.4 ms | | `out/engine/release.txt` |
+| a 1743 km route of 222 638 points (synthetic) | route + message 202 ms; the line 7 322 B, 871 points (2 m thinning would pass 1 MiB) | | `out/wire/wire.txt`, the receiver's log |
+| an Auckland route's line at 2 m | 270 points -> 56 sent, every point within 1.92 m | | `out/wire/wire.txt` |
+
+Per label about 0.75 us on the quiet machine, 1.4 us at load 24 (thread
+CPU time grows as much as the wall time: hyper-threads shared, not waiting).
+R13's 100 ms at the 95th percentile held on the quieter machine and not at
+load 24.
+
+## 8. Tests
+
+Scratch `/home/carl/.claude/jobs/2572c977/tmp/nav/b/`: the tools in `t/`,
+the outputs in `out/`. The TEST receiver: the tree copied to `tb/` (`tbt/`
+ThreadSanitizer) with ports 28300 - 28307 (`mktb.sh`, `kit/moveports.py`),
+run by `stack.sh` as `kraken_doa_nvb` with a stand-in gpsd
+(`kit/gpsd_stub.py`) and NZ / Fiji / a synthetic file in its `roads/`.
+
+| # | Test | Result | Output |
+|---|---|---|---|
+| 1 | R12: router against `t/ref.cpp` (plain Dijkstra over dense arrays, its own cost tables, no heuristic, heap run empty), 500 random NZ pairs (261 with a heading) and 200 Fiji (107) | 500 / 500 and 200 / 200 equal to 0.1 s (NZ 488 OK, 12 NO_PATH; Fiji 86 OK, 114 NO_PATH: islands) | `out/r12/r12.txt` |
+| 1 | mutants of `nav_router.cpp`, 60 pairs each: turn sides swapped, signals free, restrictions ignored, restricted roads anywhere, link speed 0.7, unpaved free, slight turn free, heuristic 60 km/h, start U-turn 45 s | all caught (6 - 60 of 60 different); "a U-turn anywhere" 0 of 60, 1 of 500 (a U-turn at the start costs the same 90 s, so one where the road goes on rarely wins) | `out/r12/r12.txt`, `r12b.txt` |
+| 2, 3 | synthetic maps (`t/syn.py`, `kit/mkpbf.py` -> the importer -> `t/navtool json`): R3 (heading both ways, slow, across), R4 (each speed, maxspeed / mph, unpaved, toll, signals / stop / give way, turns by side, both driving sides, ferry), R5 (one-way, bollard, gate, no_ / only_ restrictions, restricted road through / at the start / at the end), R7, R2 (motorway beside, end_gap, arrive side), R9 (each turn band, keep, exit + exit_ref + dest, merge, roundabout exits both windings, ferry, continue rules), R10 (a dual carriageway's two turns, two steps 3 m apart) | 71 / 71 | `out/syn/syn.txt` |
+| 3 | 200 NZ routes 2 - 60 km: every `at` inside the line, no two steps at one point, ordered, a reason on each, `dist_m` summing to the length, depart first and arrive last; 20 printed in full | 199 OK + 1 NO_PATH, 0 bad | `out/r9/nz_steps.txt` |
+| 4 | R1 (two regions; start in each; destination in the other; start at sea), R2 (a destination 10 km off the coast; beyond 25 km), R6 (cancel x20, label cap, time cap), the sentences | 13 / 13 | `out/r6/r6.txt` |
+| 5 | R13 timings | section 7 | `out/r13/r13.txt` |
+| 6 | the wire against the TEST receiver (`t/wire.py`): every field in routing / guiding / failed / no_position / off, the refusals (with and without a valid req), the name cleaning, the connect sync off and on, GET_NAV, no echo, nothing in the settings, the line decoded against the router's own (2 m), steps' points, a route over 1 MiB | 42 / 42 | `out/wire/wire.txt` |
+| 7 | a drive through the stand-in gpsd (`t/drive.py`): real speed with 5 m noise, an excursion, an 8 s gap, 20 s still, a U-turn, arrival and the end 20 s later; 4x with 30 m noise | 20 / 20; 13 / 13 (at 4x two `now` were passed between ticks: `near` was said) | `out/drive/real.txt`, `fast.txt` |
+| 8 | a followed estimate at the engine boundary (`t/gtool.cpp`: nav_guide.cpp linked with stand-ins for the position, `rdfmap::estimate` and the broadcast): refusal, follow, 50 / 300 m no new route, 1 km new route, 15 s spacing, stale, back, arrived stays on, GET_NAV x2000 while the tick reads | 15 / 15 | `out/engine/est.txt` |
+| 9 | the release hook 200 times (65 deletes, 135 replaces, 67 while a search ran), stop during a search; a failed navigation recovering when a region becomes ready | 6 / 6; 2 / 2 | `out/engine/release.txt`, `recover.txt` |
+| 9 | ThreadSanitizer (GCC 11 with `t/tsan_fix.h`: its libtsan lacks `pthread_cond_clockwait`, false double-lock reports without it): the engine tests (est, recover, release x60 on a short route); the receiver (`tbt/`) under tests 6 and 7 (4x) | engine: 0 reports; receiver: 6 reports, none with a nav frame (web_server_main / updater broadcast at start, log stream writes from several threads) | `out/tsan/` |
+| 10 | privacy: every file the TEST receiver wrote and its log searched for the destinations, names, route points and command text | 0 hits; the log's navigation lines carry no position or name | `out/privacy/privacy.txt` |
+
+## 9. Not done, not verified, proposed
+
+- A followed estimate end to end (a fake heimdall, DoA, the DF mapper
+  building an estimate while the station moves): only at the engine
+  boundary (test 8). The getter itself is three lines under the mapper's
+  lock.
+- A refusal for a caller that is not a page: no outside path reaches it (the
+  assistant has no raw command tool; `NAV_` is never saved, so never
+  replayed); checked by reading.
+- R13 on an idle machine: the last run was at load 24 (p95 145 ms); the
+  earlier p95 of 65 - 80 ms was at load 6 - 14.
+- The Windows (MinGW) and Linux-glibc (zig) syntax checks: neither is
+  installed here. The code uses no POSIX call (threads, chrono,
+  `std::filesystem` for the fallback listing only), 64-bit types for times
+  and counts. clang 14 + libstdc++ 12: the router compiles; the guidance
+  stops on `geo_address.hpp`'s `Json` (an existing header: `std::pair` of an
+  incomplete type) - not on its own code.
+- A Pi 4 / 5: not measured (the search's speed there, its memory).
+- Proposed for the contract: (1) R3 - a start against the heading says
+  only "Head <direction>"; a separate "Make a U-turn" step at the start
+  would read better (the page would need it as a step at the first point);
+  (2) the U-turn and turn costs only where there is a choice (section 2);
+  (3) the island rule and the relaxed second search of sections 1 and 3;
+  (4) R13's "trips of 20 - 40 km" read as by road; (5) a `failed`
+  navigation with no route tries again when the road data changes or the
+  station moves 100 m (G5 says only "until NAV_STOP or a new NAV_GO");
+  (6) `say` null in a new navigation until its first (n goes on); (7) an
+  ack only with a valid `req`.

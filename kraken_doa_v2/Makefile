@@ -229,6 +229,8 @@ APP_SRCS = \
 	$(SRCDIR)/roads_preamble.cpp \
 	$(SRCDIR)/osm_pbf.cpp \
 	$(SRCDIR)/roads_file.cpp \
+	$(SRCDIR)/nav_router.cpp \
+	$(SRCDIR)/nav_guide.cpp \
 	$(SRCDIR)/roads_import.cpp \
 	$(SRCDIR)/roads_store.cpp \
 	$(SRCDIR)/incidents.cpp \
