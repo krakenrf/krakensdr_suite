@@ -276,6 +276,9 @@ void File::read_blob(const BlobRef& ref, Bytes* out) {
     int64_t at = data_at;
     uint64_t left = data_len;
     int rc = Z_OK;
+    // one byte past raw_size: a stream that goes on writes there and is
+    // refused. It outlives the loop: zlib keeps z.next_out between calls.
+    uint8_t extra = 0;
     while (rc != Z_STREAM_END) {
         if (z.avail_in == 0) {
             if (left == 0) damaged();   // the stream is cut
@@ -288,7 +291,6 @@ void File::read_blob(const BlobRef& ref, Bytes* out) {
         }
         if (z.avail_out == 0) {
             // raw_size is full but the stream goes on: raw_size lied
-            uint8_t extra;
             z.next_out = &extra;
             z.avail_out = 1;
             rc = inflate(&z, Z_NO_FLUSH);
@@ -300,6 +302,7 @@ void File::read_blob(const BlobRef& ref, Bytes* out) {
         rc = inflate(&z, Z_NO_FLUSH);
         if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) damaged();
         if (rc == Z_BUF_ERROR && z.avail_in != 0 && z.avail_out != 0) damaged();
+        if (z.total_out > raw_size) damaged();   // into `extra`: longer than raw_size said
     }
     if (z.total_out != raw_size) damaged();   // shorter than raw_size said
 }
@@ -313,9 +316,16 @@ Header parse_header(const uint8_t* data, size_t n) {
     uint64_t v = 0;
     Pb s;
     while (m.next(&fld, &wire, &v, &s)) {
+        if ((fld == 4 || fld == 5) && wire == 2) {
+            // rule I9: ways that carry their own positions leave the nodes
+            // out - the roads would be cut to crumbs
+            const std::string_view f(reinterpret_cast<const char*>(s.p), s.size());
+            if (f == "LocationsOnWays")
+                throw Damaged("This extract has no separate node positions - use a plain .osm.pbf.");
+        }
         if (fld == 4 && wire == 2) {
             const std::string_view f(reinterpret_cast<const char*>(s.p), s.size());
-            if (f != "OsmSchema-V0.6" && f != "DenseNodes" && f != "LocationsOnWays")
+            if (f != "OsmSchema-V0.6" && f != "DenseNodes")
                 throw Damaged("The extract needs \"" + printable(f) + "\", which is not supported - get it from Geofabrik.");
         } else if (fld == 5 && wire == 2) {
             const std::string_view f(reinterpret_cast<const char*>(s.p), s.size());

@@ -53,6 +53,13 @@ namespace roads {
 inline constexpr uint32_t NO_NODE = 0xFFFFFFFFu;
 inline constexpr uint32_t NO_EDGE = 0xFFFFFFFFu;
 
+// The format's own bounds (rule F4): a call that finds more fails before it
+// allocates or loops by a size taken from the file.
+inline constexpr uint32_t SHAPE_MAX_POINTS = 2000;   // an edge's shape, ends included: an OSM way's most
+inline constexpr uint32_t SHAPE_MAX_BYTES = (SHAPE_MAX_POINTS - 2) * 10;   // its inner points: two varints of at most 5 bytes each
+inline constexpr uint32_t STR_MAX_BYTES = 255;       // a string (the importer cuts longer ones)
+inline constexpr uint32_t NODE_MAX_LIST = 4096;      // piece ends / restrictions at one node (New Zealand: 11 / 8)
+
 // Attr::road_class. A link (motorway_link ...) has its road's class and the
 // flag LINK.
 enum RoadClass : uint8_t {
@@ -203,8 +210,9 @@ public:
     bool node_exit(uint32_t n, uint32_t* ref, uint32_t* name) const;
 
     // f(const EdgeRef&) for each edge leaving node n / arriving at node n.
-    // false: a bad id or damaged data at this node (f may have been called
-    // for some edges before: drop what it got, treat the node as a dead end).
+    // false: a bad id or damaged data at this node, more than NODE_MAX_LIST
+    // piece ends included (f may have been called for some edges before:
+    // drop what it got, treat the node as a dead end).
     template <class F>
     bool out_edges(uint32_t n, F&& f) const {
         return adj(n, false, f);
@@ -230,8 +238,8 @@ public:
 
     // The shape of edge e (or of a piece in direction a -> b with e = p * 2,
     // also when that direction does not exist): its points from the edge's
-    // `from` node to its `to` node, both included. false (and *pts empty)
-    // for a bad id or damaged data.
+    // `from` node to its `to` node, both included, at most SHAPE_MAX_POINTS.
+    // false (and *pts empty) for a bad id or damaged data.
     bool edge_shape(uint32_t e, std::vector<Pos>* pts) const;
 
     // The k nearest pieces within radius_m metres of (lat, lon) degrees,
@@ -255,7 +263,8 @@ public:
     bool restrictions(uint32_t n, std::vector<Restriction>* out) const;
 
     // A string by id: UTF-8 as tagged in OSM (third-party text: escape it
-    // before it goes into HTML). "" for 0 and for a bad id.
+    // before it goes into HTML), at most STR_MAX_BYTES. "" for 0 and for a
+    // bad id.
     std::string_view str(uint32_t id) const;
 
     // The geodesic length in metres of the straight segment from a to b on
@@ -292,7 +301,7 @@ private:
     bool adj(uint32_t n, bool incoming, F& f) const {
         if (n >= nodes_) return false;
         const uint32_t b = ld32(node_inc_ + 4ull * n), e = ld32(node_inc_ + 4ull * n + 4);
-        if (b > e || e > inc_count_) return false;
+        if (b > e || e > inc_count_ || e - b > NODE_MAX_LIST) return false;
         for (uint32_t i = b; i < e; i++) {
             const uint32_t s = ld32(inc_ + 4ull * i);
             const uint32_t p = s >> 1, side = s & 1u;   // side 0: n is the piece's a, 1: its b

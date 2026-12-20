@@ -207,6 +207,14 @@ class Tmp {
 public:
     std::string dir;
     int64_t bytes_now = 0, bytes_peak = 0;
+    // rule I8: the files under --tmp stay under this (set from the extract's
+    // size); past it the extract is not a usable one (exit 2)
+    int64_t limit = INT64_MAX;
+    void room(int64_t n) const {
+        if (n > limit - bytes_now)
+            fail(2, "Not a usable OpenStreetMap extract - get it from Geofabrik.",
+                 "the work files would pass " + std::to_string(limit) + " bytes");
+    }
     int make() {
         Entry e;
         e.path = dir + "/kroads-" + std::to_string(process_id()) + "-" + std::to_string(seq_++);
@@ -284,6 +292,7 @@ public:
     }
     void flush() {
         if (!n_) return;
+        if (tmp_) tmp_->room(static_cast<int64_t>(n_));
         errno = 0;
         const size_t w = std::fwrite(buf_.get(), 1, n_, f_);
         if (w != n_) io_fail(errno ? errno : EIO, "write");
@@ -777,7 +786,9 @@ bool in(std::string_view a, std::initializer_list<const char*> l) {
         if (a == std::string_view(s)) return true;
     return false;
 }
-bool present(std::string_view a) { return a.data() != nullptr; }
+// a tag that is there with a value: an empty value counts as no tag (so
+// motorcar="" leaves the decision to the next tag of rule I11)
+bool present(std::string_view a) { return a.data() != nullptr && !a.empty(); }
 
 // a string as kept: up to the first NUL, at most 255 bytes cut at a character
 std::string_view clip(std::string_view s) {
@@ -1032,13 +1043,21 @@ bool except_names_cars(std::string_view v) {
 constexpr uint32_t FORCED = 0xFFFFFFFFu;   // S_ref: a mark that makes a node a graph node
 constexpr uint32_t MAX_WAY_REFS = 2000;    // the OSM API's limit; longer ways are skipped
 constexpr uint32_t MAX_MEMBERS = 64;       // a restriction with more members is skipped
+constexpr uint64_t MAX_RESTR_PAIRS = 32;   // rule I15 (c): a relation with more (from, to) edge pairs is skipped
+constexpr double TURN_MEASURE_M = 15.0;    // rule I15 (b): a member way's direction at the via, over this length
+constexpr int32_t NO_ANGLE = INT32_MIN;    // a direction that can't be measured (a way of no length there)
+// rule I8: the files under --tmp stay under this x the extract's size + 256 MiB
+constexpr int64_t ROADS_IMPORT_TMP_FACTOR = 16;
+// why a restriction relation is left out (rule I15 (a) - (c)): done's "restr_skipped"
+enum : uint8_t { SKIP_NOT_END = 1, SKIP_NOT_U_TURN = 2, SKIP_PAIRS = 3 };
+const char* const SKIP_WHY[4] = {"", "member_not_ending_at_via", "no_u_turn_under_90_degrees", "over_32_pairs"};
 
 enum : uint8_t { BLOB_NODES = 1, BLOB_WAYS_RELS = 2, BLOB_SEEN = 4 };
 
 struct Stats {
     double t_scan = 0, t_nodes = 0, t_build = 0, t_write = 0;
     uint64_t blobs = 0, ways_road = 0, ways_long = 0, restr_rel = 0, via_way_skipped = 0, nodes_seen = 0,
-             nodes_bloom = 0, pieces = 0, cw = 0, ccw = 0;
+             nodes_bloom = 0, pieces = 0, cw = 0, ccw = 0, refs_found = 0, refs_missing = 0;
     bool fast = false, slow_restart = false;
     uint64_t sec_bytes[roads::SECTION_COUNT] = {};
     std::vector<std::string> sorter_lines;
@@ -1058,11 +1077,18 @@ struct Section {
 class Import {
 public:
     Import(const Options& o, Ctx& c, Progress& pr, Stats& st) : o_(o), c_(c), pr_(pr), st_(st) {}
+    Import(const Import&) = delete;
+    Import& operator=(const Import&) = delete;
+    // the Bloom filter's reservation back to the pool also when scan_nodes
+    // ends by an exception (NeedSlowPath: the second run gets the whole pool)
+    ~Import() { c_.pool.give(bloom_bytes_); }
     // throws Fail / NeedSlowPath / osmpbf::Damaged / ReadError
     void run(bool try_fast);
     roads::Preamble pre;
     Section sec[roads::SECTION_COUNT];
     uint64_t via_way_skipped = 0;
+    uint64_t restr_skipped[4] = {};   // rule I15 (a) - (c), by SKIP_* (0 unused)
+    uint64_t restr_skipped_total() const { return restr_skipped[1] + restr_skipped[2] + restr_skipped[3]; }
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -1148,6 +1174,9 @@ bool Import::blob_has_ways(size_t i) {
 void Import::run(bool try_fast) {
     auto t0 = Clock::now();
     in_.open(o_.in);
+    // rule I8: the disk bound (an extract needs about 1.2 - 2.1 x its size)
+    c_.tmp.limit = std::min<int64_t>(in_.size(), (INT64_MAX - 256 * static_cast<int64_t>(MiB)) / ROADS_IMPORT_TMP_FACTOR) *
+                       ROADS_IMPORT_TMP_FACTOR + 256 * static_cast<int64_t>(MiB);
     pr_.set(0, 0);
     index_blobs();
     pre.osm_time_s = hdr_.osm_time_s;
@@ -1245,7 +1274,7 @@ void Import::scan_ways() {
                     be32(r + 12, pos++);
                     s_ref_->add(r, 16);
                 }
-                uint8_t a[18];
+                uint8_t a[22];
                 be32(a, w);
                 a[4] = wi.cls;
                 be16(a + 5, wi.flags);
@@ -1253,7 +1282,8 @@ void Import::scan_ways() {
                 a[8] = wi.dirs;
                 a[9] = wi.rb ? 1 : 0;
                 be64(a + 10, okey(way.id));
-                s_way_->add(a, 18);
+                be32(a + 18, n);   // its references (positions 0 .. n-1): its ends for rule I15 (a)
+                s_way_->add(a, 22);
                 uint8_t k[12];
                 be64(k, okey(way.id));
                 be32(k + 8, w);
@@ -1318,13 +1348,15 @@ void Import::scan_relations() {
             return;
         }
         if (via_nodes != 1) return;
+        if (rels_ == 0xFFFFFFFFu) fail(1, "The extract has too many roads for one road file.");
         st_.restr_rel++;
         const uint32_t r = rels_++;
-        uint8_t a[16];
+        uint8_t a[24];
         be32(a, r);
         be32(a + 4, kind);
         be64(a + 8, okey(via));
-        s_rel_->add(a, 16);
+        be64(a + 16, okey(rel.id));   // for the stat lines only (the file holds no OSM ids)
+        s_rel_->add(a, 24);
         b.members(rel, [&](const osmpbf::Member& m) {
             if (m.type != 1) return;
             uint8_t role;
@@ -1522,7 +1554,12 @@ void Import::build() {
             for (; have_r && rbe64(ir.data) == key; have_r = ir.next(), sp.at(++nr)) {
                 uses++;
                 const uint32_t w = rbe32(ir.data + 8);
-                if (w == FORCED || !found) continue;
+                if (w == FORCED) continue;
+                if (!found) {
+                    st_.refs_missing++;
+                    continue;
+                }
+                st_.refs_found++;
                 any_real = true;
                 uint8_t r[26];
                 be32(r, w);
@@ -1574,6 +1611,9 @@ void Import::build() {
     sorter_stat(*s_node_);
     s_ref_.reset();
     s_node_.reset();
+    // rule I9: a border cuts a few roads; an extract without most of its
+    // roads' nodes would be a region of crumbs
+    if (st_.refs_missing > st_.refs_found) fail(2, "This extract lacks most of its roads' positions.");
     s_wpt.finish();
 
     // B2: the strings, sorted: ids, the string sections; S_own: owner -> id
@@ -1662,8 +1702,10 @@ void Import::build() {
 
     // B4: the pieces of each way. S_end: both ends of each piece (by the
     // Hilbert order of their node); S_pce: the piece by temp id t; S_attr: the
-    // way's attributes for the dedup; S_rend: restriction members' ends.
+    // way's attributes for the dedup; S_rend: restriction members' ends;
+    // S_rbad: relations rule I15 (a) leaves out.
     Sorter s_end(c_, "end", 0.3), s_pce(c_, "pce", 0.3), s_attr(c_, "attr", 0.05), s_rend(c_, "rend", 0.05);
+    Sorter s_rbad(c_, "rbad", 0.02);
     uint32_t t_next = 0;
     {
         sp.start(0.25, 0.25, s_way_->count());
@@ -1679,15 +1721,49 @@ void Import::build() {
         struct PieceEnd {
             uint32_t t;
             uint64_t ka, sa, kb, sb;
+            size_t ia, ib;   // a's and b's index in pts
         };
         std::vector<PieceEnd> made;
-        struct Rw {
-            uint64_t via;
-            uint32_t r;
-            uint8_t role;
-        };
-        std::vector<Rw> rws;
+        // the way's node keys with their index in pts (sorted), for the
+        // restriction members' via nodes; at most MAX_WAY_REFS
+        std::vector<std::pair<uint64_t, size_t>> keys;
         std::vector<uint8_t> shape;
+        // rule I15 (b): the direction from pts[k] into the way (k = 0 forward,
+        // else backward) over TURN_MEASURE_M of it, or to the end of its run
+        // of positions when that is shorter; degrees x 1000 clockwise from
+        // north, NO_ANGLE when the way has no length there
+        auto way_angle = [&](size_t k) -> int32_t {
+            const bool fwd = k == 0;
+            const Pt& V = pts[k];
+            double lat = V.lat, lon = V.lon;   // the point reached, 1e-7 degrees (lon unwrapped from V)
+            double done = 0;
+            size_t i = k;
+            while (fwd ? i + 1 < pts.size() : i > 0) {
+                const size_t j = fwd ? i + 1 : i - 1;
+                if ((fwd ? pts[j].pos != pts[i].pos + 1 : pts[i].pos != pts[j].pos + 1)) break;   // a missing node: the run ends
+                roads::Pos P{pts[i].lat, pts[i].lon}, Q{pts[j].lat, pts[j].lon};
+                const double seg = roads::RoadFile::segment_m(P, Q);
+                double dlon = static_cast<double>(Q.lon_e7) - P.lon_e7;
+                if (dlon > 1.8e9) dlon -= 3.6e9;
+                else if (dlon < -1.8e9) dlon += 3.6e9;
+                const double dlat = static_cast<double>(Q.lat_e7) - P.lat_e7;
+                if (seg > 0 && done + seg >= TURN_MEASURE_M) {
+                    const double f = (TURN_MEASURE_M - done) / seg;
+                    lat += f * dlat;
+                    lon += f * dlon;
+                    done = TURN_MEASURE_M;
+                    break;
+                }
+                lat += dlat;
+                lon += dlon;
+                done += seg;
+                i = j;
+            }
+            const double dy = lat - V.lat;
+            const double dx = (lon - V.lon) * std::cos(V.lat * 1e-7 * 3.14159265358979323846 / 180.0);
+            if (done <= 0 || (dx == 0 && dy == 0)) return NO_ANGLE;
+            return static_cast<int32_t>(std::lround(std::atan2(dx, dy) * 180.0 / 3.14159265358979323846 * 1000.0));
+        };
         uint64_t nw = 0;
         while (iway.next()) {
             sp.at(++nw);
@@ -1697,6 +1773,7 @@ void Import::build() {
             const uint16_t flags = static_cast<uint16_t>(rbe16(a + 5));
             const uint8_t speed = a[7], dirs = a[8];
             const bool rb = a[9] != 0;
+            const uint32_t nrefs = rbe32(a + 18);
             pts.clear();
             while (have_w && rbe32(iw.data) < w) have_w = iw.next();
             while (have_w && rbe32(iw.data) == w) {
@@ -1710,12 +1787,8 @@ void Import::build() {
                 if (io.data[9] < 4) sids[io.data[9]] = rbe32(io.data + 10);
                 have_o = io.next();
             }
-            rws.clear();
-            while (have_rw && rbe32(irw.data) < w) have_rw = irw.next();
-            while (have_rw && rbe32(irw.data) == w) {
-                rws.push_back(Rw{rbe64(irw.data + 4), rbe32(irw.data + 12), irw.data[16]});
-                have_rw = irw.next();
-            }
+            // (the way's restriction members, S_rw, are read below, after its
+            // pieces: nothing is held per relation, rule I6)
             if (pts.size() < 2) continue;
             // the driving side's evidence: a one-way roundabout's turning sense
             if (rb && (dirs == 1 || dirs == 2) && pts.size() >= 3) {
@@ -1775,7 +1848,7 @@ void Import::build() {
                         }
                         const double cm = std::floor(len * 100.0 + 0.5);
                         const uint32_t len_cm = cm >= 4294967295.0 ? 0xFFFFFFFFu : static_cast<uint32_t>(cm);
-                        const PieceEnd pe{t, A.key, sa, B.key, sb};
+                        const PieceEnd pe{t, A.key, sa, B.key, sb, idx[from], idx[j]};
                         made.push_back(pe);
                         for (int side = 0; side < 2; side++) {
                             const Pt& E = side ? B : A;
@@ -1811,16 +1884,54 @@ void Import::build() {
             be32(at + 20, t_first);
             be32(at + 24, t_next - t_first);
             s_attr.add(at, 28);
-            for (const Rw& rw : rws) {
-                for (const PieceEnd& pe : made) {
+            // rule I15: this way's restriction members (S_rw: w, via, r, role),
+            // read one at a time. A member way must END at the via: the via is
+            // its first or last reference and is met nowhere else along the
+            // OSM way (a closed way's two ends are one meeting); else the
+            // relation is left out (S_rbad). The piece ends that meet it are
+            // then the first piece's a and the last piece's b.
+            while (have_rw && rbe32(irw.data) < w) have_rw = irw.next();
+            if (have_rw && rbe32(irw.data) == w) {
+                keys.clear();
+                for (size_t k = 0; k < pts.size(); k++) keys.push_back({pts[k].key, k});
+                std::sort(keys.begin(), keys.end());
+                int32_t ang[2] = {NO_ANGLE, NO_ANGLE};
+                bool have_ang[2] = {false, false};
+                for (; have_rw && rbe32(irw.data) == w; have_rw = irw.next()) {
+                    const uint64_t via = rbe64(irw.data + 4);
+                    const uint32_t r = rbe32(irw.data + 12);
+                    const uint8_t role = irw.data[16];
+                    auto it = std::lower_bound(keys.begin(), keys.end(), std::make_pair(via, static_cast<size_t>(0)));
+                    if (it == keys.end() || it->first != via) continue;   // it does not meet the via: as if not there
+                    bool ends = true;
+                    for (; it != keys.end() && it->first == via; ++it) {
+                        const uint32_t pos = pts[it->second].pos;
+                        if (pos != 0 && pos + 1 != nrefs) ends = false;
+                    }
+                    if (!ends) {
+                        uint8_t x[5];
+                        be32(x, r);
+                        x[4] = SKIP_NOT_END;
+                        s_rbad.add(x, 5);
+                        continue;
+                    }
                     for (int side = 0; side < 2; side++) {
-                        if ((side ? pe.kb : pe.ka) != rw.via || (side ? pe.sb : pe.sa) != 0) continue;
-                        uint8_t x[10];
+                        const PieceEnd& pe = side ? made.back() : made.front();
+                        const size_t k = side ? pe.ib : pe.ia;
+                        if (k != (side ? pts.size() - 1 : 0) || (side ? pe.kb : pe.ka) != via || (side ? pe.sb : pe.sa) != 0)
+                            continue;
+                        if (!have_ang[side]) {
+                            ang[side] = way_angle(k);
+                            have_ang[side] = true;
+                        }
+                        uint8_t x[18];
                         be32(x, pe.t);
                         x[4] = static_cast<uint8_t>(side);
-                        be32(x + 5, rw.r);
-                        x[9] = rw.role;
-                        s_rend.add(x, 10);
+                        be32(x + 5, r);
+                        x[9] = role;
+                        be32(x + 10, w);
+                        be32(x + 14, static_cast<uint32_t>(ang[side]));
+                        s_rend.add(x, 18);
                     }
                 }
             }
@@ -1834,6 +1945,7 @@ void Import::build() {
     s_pce.finish();
     s_attr.finish();
     s_rend.finish();
+    s_rbad.finish();
     if (t_next == 0) fail(3, "There are no roads for cars in this extract.");
     pre.left_hand = st_.cw > st_.ccw;
 
@@ -2179,10 +2291,12 @@ void Import::build() {
     }
     sorter_stat(s_inc);
 
-    // B10: turn restrictions: S_rr (r, role, p, side, g, dirs) -> S_restr
+    // B10: turn restrictions: S_rr (r, role, p, side, g, dirs, w, angle) ->
+    // S_restr, relation by relation (S_rel drives: a relation left out by
+    // rule I15 (a) may have no S_rr record at all)
     Sorter s_restr(c_, "restr", 0.1);
-    if (s_rend.count()) {
-        sp.start(0.96, 0.02, s_rend.count());
+    if (s_rel_->count()) {
+        sp.start(0.96, 0.02, s_rel_->count());
         Sorter s_rr(c_, "rr", 0.1);
         {
             Sorter::Iter ir(s_rend, false), ip(s_tp, false);
@@ -2192,65 +2306,108 @@ void Import::build() {
                 while (have_p && rbe32(ip.data) < t) have_p = ip.next();
                 if (!have_p || rbe32(ip.data) != t) fail(1, "Preparing failed: an internal join went wrong.");
                 const uint8_t side = ir.data[4];
-                uint8_t x[15];
+                uint8_t x[23];
                 std::memcpy(x, ir.data + 5, 5);   // r, role
                 std::memcpy(x + 5, ip.data + 4, 4);   // p
                 x[9] = side;
                 std::memcpy(x + 10, ip.data + (side ? 12 : 8), 4);   // the via's graph node
                 x[14] = ip.data[16];   // dirs
-                s_rr.add(x, 15);
+                std::memcpy(x + 15, ir.data + 10, 8);   // w, angle
+                s_rr.add(x, 23);
             }
         }
         sorter_stat(s_rend);
         sorter_stat(s_tp);
-        Sorter::Iter ir(s_rr, false), ik(*s_rel_, false);
-        bool have = ir.next(), have_k = ik.next();
-        std::vector<uint32_t> froms, tos;
-        while (have) {
-            const uint32_t r = rbe32(ir.data);
+        Sorter::Iter ir(s_rr, false), ik(*s_rel_, false), ib(s_rbad, false);
+        bool have = ir.next(), have_b = ib.next();
+        struct End {
+            uint32_t e, w;
+            int32_t angle;
+        };
+        std::vector<End> froms, tos;   // at most 2 x MAX_MEMBERS each
+        const bool stat = std::getenv("KRAKEN_ROADS_STATS") != nullptr;
+        uint64_t nk = 0;
+        while (ik.next()) {
+            sp.at(++nk);
+            const uint32_t r = rbe32(ik.data);
+            const uint32_t kind = rbe32(ik.data + 4);
             froms.clear();
             tos.clear();
             uint32_t g = 0;
             bool same_g = true, first = true;
+            while (have && rbe32(ir.data) < r) have = ir.next();
             for (; have && rbe32(ir.data) == r; have = ir.next()) {
                 const uint8_t role = ir.data[4];
                 const uint32_t p = rbe32(ir.data + 5);
                 const uint8_t side = ir.data[9];
                 const uint32_t gg = rbe32(ir.data + 10);
                 const uint8_t dirs = ir.data[14];
+                const uint32_t w = rbe32(ir.data + 15);
+                const int32_t angle = s32(rbe32(ir.data + 19));
                 if (first) g = gg;
                 else if (gg != g) same_g = false;
                 first = false;
+                if (froms.size() + tos.size() >= 4 * MAX_MEMBERS) continue;   // not reached: at most 2 ends a member
                 if (role == 0) {   // from: the edge arriving at the via
                     const uint32_t dir = side ? 0u : 1u;
-                    if (dirs & (1u << dir)) froms.push_back(p * 2 + dir);
+                    if (dirs & (1u << dir)) froms.push_back(End{p * 2 + dir, w, angle});
                 } else {           // to: the edge leaving the via
                     const uint32_t dir = side ? 1u : 0u;
-                    if (dirs & (1u << dir)) tos.push_back(p * 2 + dir);
+                    if (dirs & (1u << dir)) tos.push_back(End{p * 2 + dir, w, angle});
                 }
             }
-            while (have_k && rbe32(ik.data) < r) have_k = ik.next();
-            if (!have_k || rbe32(ik.data) != r || !same_g || froms.empty() || tos.empty()) continue;
-            const uint32_t kind = rbe32(ik.data + 4);
-            // a from way that passes through the via gives an edge from each
-            // side. A u-turn from a way back onto itself (from and to share a
-            // piece) is only the turn back along the same piece; any other
-            // kind never names the turn back along the same piece.
+            // rule I15 (a) - (c): left out and counted
+            uint8_t why = 0;
+            int64_t turn_seen = 0;   // (b): the turn that is not a U-turn, millidegrees (for the stat line)
+            while (have_b && rbe32(ib.data) < r) have_b = ib.next();
+            if (have_b && rbe32(ib.data) == r) {
+                why = SKIP_NOT_END;
+            } else {
+                if (!same_g || froms.empty() || tos.empty()) continue;   // its members are not all there
+                if (static_cast<uint64_t>(froms.size()) * tos.size() > MAX_RESTR_PAIRS) {
+                    why = SKIP_PAIRS;
+                } else if (kind == roads::TURN_U_TURN) {
+                    // no_u_turn between two ways: the turn from arriving on
+                    // the from way to leaving on the to way (each way's angle
+                    // points from the via into it)
+                    for (const End& f : froms)
+                        for (const End& t : tos) {
+                            if (f.w == t.w || f.angle == NO_ANGLE || t.angle == NO_ANGLE) continue;
+                            int64_t turn = (static_cast<int64_t>(t.angle) - f.angle - 180000) % 360000;
+                            if (turn > 180000) turn -= 360000;
+                            else if (turn <= -180000) turn += 360000;
+                            if (turn < 90000 && turn > -90000) {
+                                why = SKIP_NOT_U_TURN;
+                                turn_seen = turn;
+                            }
+                        }
+                }
+            }
+            if (why) {
+                restr_skipped[why]++;
+                if (stat)
+                    std::printf("stat restr_skipped %lld %s %.1f\n", static_cast<long long>(rbe64(ik.data + 16) ^ (1ull << 63)),
+                                SKIP_WHY[why], static_cast<double>(turn_seen) / 1000.0);
+                continue;
+            }
+            // A u-turn from a way back onto itself is only the turn back
+            // along the same piece; any other kind never names the turn back
+            // along the same piece.
             const bool u_turn = (kind & 0xFF) == roads::TURN_U_TURN;
             bool same_way = false;
-            for (uint32_t f : froms)
-                for (uint32_t t : tos)
-                    if ((f >> 1) == (t >> 1)) same_way = true;
+            for (const End& f : froms)
+                for (const End& t : tos)
+                    if (f.w == t.w) same_way = true;
             uint32_t pairs = 0;
-            for (uint32_t f : froms)
-                for (uint32_t t : tos) {
-                    const bool back = t == (f ^ 1u);
+            for (const End& f : froms)
+                for (const End& t : tos) {
+                    const bool back = t.e == (f.e ^ 1u);
                     if (u_turn && same_way ? !back : (!u_turn && back)) continue;
                     pairs++;
                     uint8_t x[16];
                     be32(x, g);
-                    be32(x + 4, f);
-                    be32(x + 8, t);
+                    be32(x + 4, f.e);
+                    be32(x + 8, t.e);
                     be32(x + 12, kind);
                     s_restr.add(x, 16);
                 }
@@ -2258,6 +2415,7 @@ void Import::build() {
         }
         sorter_stat(s_rr);
     }
+    sorter_stat(s_rbad);
     sorter_stat(*s_rel_);
     s_rel_.reset();
     {
@@ -2265,38 +2423,47 @@ void Import::build() {
         open_sec(roads::SEC_RESTR, w);
         Sorter::Iter it(s_restr, true);
         uint64_t n = 0;
-        std::vector<uint32_t> gs;
+        // NODE_RESTRICTIONS on their via nodes: patched in place, in node
+        // order, as the entries come (nothing held per node)
+        struct Patch {
+            std::FILE* f = nullptr;
+            ~Patch() {
+                if (f) std::fclose(f);
+            }
+        } patch;
+        bool have_g = false;
+        uint32_t last_g = 0;
         while (it.next()) {
             uint8_t x[16];
             for (int k = 0; k < 4; k++) le32(x + 4 * k, rbe32(it.data + 4 * k));
             w.put(x, 16);
             const uint32_t g = rbe32(it.data);
-            if (gs.empty() || gs.back() != g) gs.push_back(g);
             n++;
+            if (have_g && g == last_g) continue;
+            have_g = true;
+            last_g = g;
+            if (!patch.f) {
+                patch.f = open_file(c_.tmp.path(sec[roads::SEC_NODE_FLAGS].parts[0]), "r+b");
+                if (!patch.f) io_fail(errno, "open a work file");
+            }
+            std::FILE* f = patch.f;
+            uint8_t b = 0;
+#ifdef _WIN32
+            const bool ok = _fseeki64(f, g, SEEK_SET) == 0 && std::fread(&b, 1, 1, f) == 1 && _fseeki64(f, g, SEEK_SET) == 0;
+#else
+            const bool ok = fseeko(f, static_cast<off_t>(g), SEEK_SET) == 0 && std::fread(&b, 1, 1, f) == 1 &&
+                            fseeko(f, static_cast<off_t>(g), SEEK_SET) == 0;
+#endif
+            b |= roads::NODE_RESTRICTIONS;
+            if (!ok || std::fwrite(&b, 1, 1, f) != 1) io_fail(errno ? errno : EIO, "patch a work file");
         }
         w.close();
         sec[roads::SEC_RESTR].bytes = w.total();
         sec[roads::SEC_RESTR].count = n;
         pre.restrictions = restr_kept_;
-        // NODE_RESTRICTIONS on their via nodes (few: patched in place)
-        if (!gs.empty()) {
-            std::FILE* f = open_file(c_.tmp.path(sec[roads::SEC_NODE_FLAGS].parts[0]), "r+b");
-            if (!f) io_fail(errno, "open a work file");
-            for (uint32_t g : gs) {
-                uint8_t b = 0;
-#ifdef _WIN32
-                const bool ok = _fseeki64(f, g, SEEK_SET) == 0 && std::fread(&b, 1, 1, f) == 1 && _fseeki64(f, g, SEEK_SET) == 0;
-#else
-                const bool ok = fseeko(f, static_cast<off_t>(g), SEEK_SET) == 0 && std::fread(&b, 1, 1, f) == 1 &&
-                                fseeko(f, static_cast<off_t>(g), SEEK_SET) == 0;
-#endif
-                b |= roads::NODE_RESTRICTIONS;
-                if (!ok || std::fwrite(&b, 1, 1, f) != 1) {
-                    const int e = errno;
-                    std::fclose(f);
-                    io_fail(e ? e : EIO, "patch a work file");
-                }
-            }
+        if (patch.f) {
+            std::FILE* f = patch.f;
+            patch.f = nullptr;
             if (std::fclose(f) != 0) io_fail(errno, "patch a work file");
         }
     }
@@ -2394,17 +2561,18 @@ void Import::build() {
 
 // ---------------------------------------------------------------- the end
 
-std::string done_json(const roads::Preamble& p, uint64_t via_way_skipped) {
+std::string done_json(const roads::Preamble& p, uint64_t via_way_skipped, uint64_t restr_skipped) {
     char b[768];
     std::snprintf(b, sizeof b,
                   "{\"version\":%u,\"bytes\":%llu,\"nodes\":%llu,\"edges\":%llu,\"km\":%.1f,\"names\":%llu,"
                   "\"restrictions\":%llu,\"osm_time\":%lld,\"bbox\":[%.7f,%.7f,%.7f,%.7f],\"left\":%s,"
-                  "\"via_way_skipped\":%llu}",
+                  "\"via_way_skipped\":%llu,\"restr_skipped\":%llu}",
                   p.version, static_cast<unsigned long long>(p.file_bytes), static_cast<unsigned long long>(p.nodes),
                   static_cast<unsigned long long>(p.edges), static_cast<double>(p.metres) / 1000.0,
                   static_cast<unsigned long long>(p.names), static_cast<unsigned long long>(p.restrictions),
                   static_cast<long long>(p.osm_time_s), p.min_lat_e7 / 1e7, p.min_lon_e7 / 1e7, p.max_lat_e7 / 1e7,
-                  p.max_lon_e7 / 1e7, p.left_hand ? "true" : "false", static_cast<unsigned long long>(via_way_skipped));
+                  p.max_lon_e7 / 1e7, p.left_hand ? "true" : "false", static_cast<unsigned long long>(via_way_skipped),
+                  static_cast<unsigned long long>(restr_skipped));
     return b;
 }
 
@@ -2590,9 +2758,14 @@ int roads_import_main(int argc, char** argv) {
                         static_cast<unsigned long long>(st.restr_rel), static_cast<unsigned long long>(st.nodes_seen),
                         static_cast<unsigned long long>(st.nodes_bloom), static_cast<unsigned long long>(st.pieces),
                         static_cast<unsigned long long>(st.cw), static_cast<unsigned long long>(st.ccw));
-            std::printf("stat memory pool_limit=%llu pool_peak=%llu tmp_peak=%lld\n",
+            std::printf("stat memory pool_limit=%llu pool_peak=%llu tmp_peak=%lld tmp_limit=%lld\n",
                         static_cast<unsigned long long>(c.pool.limit), static_cast<unsigned long long>(c.pool.peak),
-                        static_cast<long long>(c.tmp.bytes_peak));
+                        static_cast<long long>(c.tmp.bytes_peak), static_cast<long long>(c.tmp.limit));
+            std::printf("stat refs found=%llu missing=%llu restr_skipped not_end=%llu not_u_turn=%llu pairs=%llu\n",
+                        static_cast<unsigned long long>(st.refs_found), static_cast<unsigned long long>(st.refs_missing),
+                        static_cast<unsigned long long>(im->restr_skipped[SKIP_NOT_END]),
+                        static_cast<unsigned long long>(im->restr_skipped[SKIP_NOT_U_TURN]),
+                        static_cast<unsigned long long>(im->restr_skipped[SKIP_PAIRS]));
             std::printf("stat sections");
             for (uint32_t i = 0; i < roads::SECTION_COUNT; i++)
                 std::printf(" %u=%llu", i, static_cast<unsigned long long>(st.sec_bytes[i]));
@@ -2600,7 +2773,7 @@ int roads_import_main(int argc, char** argv) {
             for (const std::string& s : st.sorter_lines) std::printf("stat sorter %s\n", s.c_str());
         }
         pr.finish();
-        std::printf("done %s\n", done_json(im->pre, im->via_way_skipped).c_str());
+        std::printf("done %s\n", done_json(im->pre, im->via_way_skipped, im->restr_skipped_total()).c_str());
         std::fflush(stdout);
         return 0;
     } catch (const Fail& f) {
