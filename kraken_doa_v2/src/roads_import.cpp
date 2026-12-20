@@ -74,6 +74,20 @@ void on_stop(int) { g_stop = 1; }
 inline void check_stop() {
     if (g_stop) fail(5, "Stopped.");
 }
+// --stop-with-parent (rule I1): once the process that started this one has ended, this one stops as
+// if told to (SIGTERM to itself: exit 5, its files under --tmp removed) - a receiver that crashed or
+// was killed leaves no importer behind. A watch of getppid() (a parent's death re-parents the child;
+// a parent-death signal would follow the thread that started it). Windows: the receiver's job object
+// (KILL_ON_JOB_CLOSE) ends it.
+void stop_with_parent() {
+#ifndef _WIN32
+    const pid_t parent = getppid();
+    std::thread([parent] {
+        while (getppid() == parent && parent != 1) std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        kill(getpid(), SIGTERM);
+    }).detach();
+#endif
+}
 
 [[noreturn]] void io_fail(int err, const char* what) {
     const std::string d = std::string(what) + ": " + std::strerror(err);
@@ -2536,12 +2550,13 @@ int roads_import_main(int argc, char** argv) {
         return code;
     };
     try {
-        if (argc < 4) fail(1, "Usage: --roads-import <in.osm.pbf> <out file> [--name <text>] [--mem-mb <n>] [--tmp <dir>] [--threads <n>]");
+        if (argc < 4) fail(1, "Usage: --roads-import <in.osm.pbf> <out file> [--name <text>] [--mem-mb <n>] [--tmp <dir>] [--threads <n>] [--stop-with-parent]");
         o.in = argv[2];
         o.out = argv[3];
         if (o.in.empty() || o.out.empty()) fail(1, "Preparing failed: no file named.");
         for (int i = 4; i < argc; i++) {
             const std::string a = argv[i];
+            if (a == "--stop-with-parent") { stop_with_parent(); continue; }
             if (i + 1 >= argc) fail(1, "Preparing failed: " + a + " needs a value.");
             const char* v = argv[++i];
             uint64_t n = 0;
