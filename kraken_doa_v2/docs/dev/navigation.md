@@ -996,8 +996,11 @@ V7. **Smooth.** Between two ticks the picture moves on along the
     heading at the speed of the last ticks, for at most
     `NAV_VIEW_DR_MAX_S` past the last tick, then stands. A new tick is
     met within `NAV_VIEW_EASE_MS` without a jump, unless it is more
-    than 50 m or 60 degrees from where the picture is (then at once).
-    The map turns the short way round, at most `NAV_VIEW_TURN_DPS`.
+    than 50 m from where the picture is (then at once, the heading
+    too). The heading alone never jumps: the map turns the short way
+    round, at most `NAV_VIEW_TURN_DPS` (a right-angle corner in under a
+    second - the route's direction changes by 90 degrees from one tick
+    to the next there).
     Frames are drawn only while something moves: standing still costs
     no frames. The camera's frames may be capped (30 a second) where a
     frame costs more than a display frame. `prefers-reduced-motion`: no easing, the picture steps
