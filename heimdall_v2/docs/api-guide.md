@@ -63,10 +63,10 @@ The commands you will use most:
 
 The full list is in `heimdall_v2/README.md` (*Interfaces & API*).
 
-> **Send JSON without spaces.** heimdall looks for text values exactly as
-> written above: `"mode":"coherent"` works, `"mode": "coherent"` is
-> refused. In Python use `json.dumps(command, separators=(",", ":"))`
-> (the default `json.dumps` adds spaces).
+> **Older heimdall builds need JSON without spaces.** Builds from before
+> 20 December 2026 refuse `"mode": "coherent"` (only `"mode":"coherent"`
+> works); newer builds take either. `json.dumps(command, separators=(",", ":"))`
+> works with every version, so the examples here use it.
 
 While you stay connected, heimdall also sends a status line **twice a
 second**. You can tell a status line from a reply because status lines have

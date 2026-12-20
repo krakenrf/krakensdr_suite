@@ -29,8 +29,8 @@ def send_command(host, command):
 
     heimdall also sends a status message twice a second on the same
     connection; those have no "status" key, so they are skipped here.
-    The JSON is sent without spaces: heimdall matches text values such as
-    "mode":"coherent" exactly, so "mode": "coherent" would be refused.
+    The JSON is sent without spaces: heimdall builds from before
+    20 December 2026 refuse "mode": "coherent" (only "mode":"coherent").
     """
     with socket.create_connection((host, CONTROL_PORT), timeout=5) as s:
         s.sendall((json.dumps(command, separators=(",", ":")) + "\n").encode())
