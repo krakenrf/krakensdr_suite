@@ -14,12 +14,22 @@
 // Information" settings.
 //
 // Location sources:
-//   MOBILE  - location comes from a phone app (Android/iOS). Not implemented
-//             yet, so this resolves to 0's.
+//   MOBILE  - "Phone": the Geolocation of a phone or tablet that has the page
+//             open (mobile_pos.hpp, docs/dev/navigation.md section 12) - a
+//             moving station like GPS; 0's while no device gives a position.
 //   STATIC  - fixed lat/lon/heading typed in by the user.
 //   GPS     - live fix from the gpsd-connected receiver (see GpsdClient).
 
 enum class LocationSource { MOBILE = 0, STATIC = 1, GPS = 2 };
+
+// The station moves with its source (GPS, Phone): every place that follows a
+// moving station tests this, not one source (navigation.md rule M7)
+inline bool source_moves(LocationSource s) { return s != LocationSource::STATIC; }
+
+// The moving source's snapshot as gpsd gives it: gps_client's for GPS, the
+// phone's (mobilepos::fix) for MOBILE, all zero for STATIC. Any thread.
+struct GpsFix;
+GpsFix station_gps_fix(LocationSource s);
 
 // Effective, ready-to-report station identity + location.
 struct StationLocation {
@@ -46,7 +56,7 @@ struct StationLocation {
     const char* heading_source_str() const {
         switch (source) {
             case LocationSource::STATIC: return heading_valid ? "Static" : "None";
-            case LocationSource::MOBILE: return "Mobile";
+            case LocationSource::MOBILE:   // the phone: a GPS course, as gpsd's (rule M6)
             case LocationSource::GPS:
                 if (from_compass) return "Compass";
                 return heading_valid ? "GPS" : "None";
@@ -78,10 +88,11 @@ public:
     // GPS track: reported as a GPS fix (speed, time of now) so mobile DF runs
     void setPlaybackOverride(double lat, double lon, double heading, bool moving = false, double speed = 0);   // heading < 0 = none
     void clearPlaybackOverride();
+    bool overridden() const;   // a playback's position is in use
 
     // Resolve identity + the effective location for the current source.
     // For GPS this reads the live gpsd snapshot; for STATIC the manual values;
-    // for MOBILE, zeros (until the phone-app path exists).
+    // for MOBILE the phone's (mobile_pos.hpp), read the same way as gpsd's.
     StationLocation resolve() const;
 
 private:
@@ -123,3 +134,8 @@ void push();
 // heimdall's "Unknown command" after a push - noted once per connection.
 void ingest(const char* data, size_t n);
 }  // namespace stnident
+
+// The page's web app manifest (the Home Screen, navigation.md rule M17): the
+// callsign as its name ("KrakenSDR" when there is none, or when hide_callsign:
+// an API token is set and the manifest is served without one), JSON-escaped.
+std::string web_app_manifest(bool hide_callsign);

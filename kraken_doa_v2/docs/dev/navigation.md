@@ -270,7 +270,11 @@ S4. `POST /roads_upload/<name>` (the raw file as the body,
     upload is running (one at a time) or more than `ROADS_MAX_REGIONS`
     (16) regions. The socket is paused while the disk is behind (the
     pattern of `/maptiles_upload`); nothing of the store runs on the uWS
-    loop thread but handing over.
+    loop thread but handing over. A refusal is answered at once, and the
+    rest of the body is still read (and dropped) before the connection
+    closes: a browser reads no answer before it has sent its whole body,
+    and a connection closed under it shows as a network error, not the
+    sentence. Only a request without a usable length is closed at once.
 S5. An upload that ends early (the tab closed, the network) removes its
     `<id>.upload`; the region's row goes.
 S6. **Room**: an upload is taken only if the drive's free space is at
@@ -278,7 +282,9 @@ S6. **Room**: an upload is taken only if the drive's free space is at
     (512 MiB). The factor covers the extract, the importer's files on
     disk and the road file: 2.5 (measured on New Zealand: the extract
     plus the importer's peak on disk is 2.22 times the extract at a
-    64 MiB budget, 460 MB of sorted runs for a 408 MB extract).
+    64 MiB budget, 460 MB of sorted runs for a 408 MB extract). What
+    the extracts already queued or preparing will still need counts as
+    used.
 S7. An upload of an id that is `ready`: allowed; the old road file stays
     in use until the new one is ready, then is replaced in one step
     (`fs_replace`). If the new one fails, the old one stays.
@@ -291,7 +297,13 @@ S8. The importer is started through `kproc` (its own executable, rule I1,
     that attempt is deleted, the extract too, state `failed` with the
     importer's `error` sentence (none given: "Preparing failed"). A test
     may name a stand-in importer with the environment variable
-    `KRAKEN_ROADS_IMPORTER` (a path; same arguments).
+    `KRAKEN_ROADS_IMPORTER` (a path; same arguments). Only the
+    `progress` and `error` lines are used (a line over 4096 bytes is
+    dropped, the `done` line is not trusted: the road file's own preamble
+    is); an `error` sentence is cut to 200 characters, control characters
+    removed. An importer that prints no `progress` line for 30 minutes
+    (`KRAKEN_ROADS_SILENCE_S` for tests) is stopped: `failed`,
+    "Preparing made no progress - add the file again".
 S9. **A stop in the middle** (the receiver stopped, the power went): the
     extract is still there, so the next start compiles it again from the
     beginning. `<id>.try` counts the starts of a compile (written before
@@ -305,7 +317,9 @@ S10. A `failed` region is a row until it is deleted or the receiver
 S11. Files put into `roads/` by hand: a `<id>.kroads` that passes rule F3
     is a `ready` region (one that does not: `failed` with rule F3's
     sentence, and Delete removes the file); a `<id>.osm.pbf` is queued as
-    if uploaded. Seen at start and at every `GET_ROADS`.
+    if uploaded. Seen at start and at every `GET_ROADS`. A `.kroads` file
+    whose name is not a valid id is left alone and not listed. A region's
+    `name` is its id (the preamble's name is not used).
 S12. **State** `{"roads":{...}}` on the control topic: in the connect
     sync, after every change, at most once a second while a region
     uploads or is prepared, and in answer to `GET_ROADS`:
@@ -347,7 +361,9 @@ S13. **Commands**, page-only like `OFFMAP_*` (through
     region in any state: an upload is cut (its request is answered 409),
     a compile is stopped (the importer is told to stop, then killed after
     3 s), every file of the id is deleted. `GET_ROADS` (a query command,
-    from anyone): look at the folder again, broadcast the state.
+    from anyone): look at the folder again, broadcast the state. A
+    refused command is answered with an `ack` only when it had a usable
+    `req`.
 S14. `roads::start()` in `main()` beside `offmap::start()`;
     `roads::stop()` tells a running importer to stop, waits at most 3 s,
     kills it, and leaves the extract for the next start (rule S9 does not
@@ -383,7 +399,7 @@ P1. The words (short - `docs/dev/sidebar.md` *Text length*; a tooltip one
 | Button | Get an extract - tooltip: Opens Geofabrik's download page in a new tab. |
 | Button | Add file - tooltip: Add a downloaded .osm.pbf file. |
 | No region | No road data yet. |
-| A ready row | `<name>` · `<size>` · roads of `<osm_date>` (no date: without the last part) |
+| A ready row | `<name>`, and under it `<size>` · roads of `<osm_date>` (no date: without the last part) - two lines, as the saved maps' rows |
 | Uploading | Uploading `<pct>` % |
 | Waiting | Waiting |
 | Preparing | Preparing `<pct>` % |
@@ -399,7 +415,9 @@ P2. **Get an extract** is a plain link (`https://download.geofabrik.de/`,
 P3. **Add file**: the browser's file picker (`.pbf`), then one `fetch`
     `POST` of the file itself as the body (streamed from disk by the
     browser; never read into memory by the page). Progress is the
-    receiver's (`uploading` `pct`), so every open page shows it.
+    receiver's (`uploading` `pct`), so every open page shows it. The page
+    looks at the file's first 64 KiB with the receiver's own test first:
+    a wrong file is refused before anything is sent.
 P4. **Cancel** of this page's own upload aborts the request and sends
     `ROADS_DEL`; of anything else just `ROADS_DEL`.
 P5. No optimistic rows: the list is drawn from the receiver's state only.
@@ -417,7 +435,9 @@ P9. Works on the phone layout and at the panel's narrowest width; a row's
     buttons are reachable by keyboard.
 P10. The part's root element has the id `off-roads`, and the page has a
     function `offRoadsOpen()` that opens the Offline maps panel and
-    brings the part into view (part C calls it: rule C1).
+    brings the part into view (part C calls it: rule C1). It leaves
+    drive mode first (drive mode hides the map's panels, and adding a
+    file is not for the road).
 
 ## 7. Limits and constants (`include/config.hpp`)
 
@@ -836,7 +856,11 @@ M3. The switch is remembered per browser: a feeder that is loaded again
 M4. Geolocation is asked with high accuracy and no cached fixes
     (`watchPosition`). A fix is sent when it comes, not more often than
     twice a second; a device that stands still still shows as alive (the
-    last fix again at least every 2 s).
+    last fix again at least every 2 s). The same fix is sent again for at
+    most 60 s: after 10 s without a new one the page asks the device for
+    a fresh fix (and again each time it stays quiet), and when none comes
+    for 60 s the position is lost - a device whose GPS stopped does not
+    hold an old position.
 M5. **A position counts** for `MOBILE_POS_MAX_AGE_S` (5 s) from its
     arrival, by the receiver's own clock (a phone's clock is not
     trusted); after that the station has no position until the next. A
