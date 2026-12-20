@@ -1469,6 +1469,35 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-vs .vs-mode button {height:22px;font-size:11px}
 .vs-it .role {cursor:pointer;flex:none}
 .map-vs #map-vs-sig {border-top:1px solid var(--l4);margin-top:5px;padding-top:1px}
+/* 🧭 the Directions panel (🧭 NAVIGATION): where to, the state, Stop / Voice / units, the steps (the
+   next marked, kept in view inside the list); closed: one chip. The start controls' busy / refusal */
+.map-nav {width:min(330px,100%);display:flex;flex-direction:column;flex:0 1 auto;overflow:hidden}
+.map-nav.chip {width:auto;padding:0;border:0;background:none}
+.map-nav .nv-chip {display:flex;align-items:center;gap:5px;height:26px;padding:0 9px;font-size:12px}
+.map-nav .ic {font-size:14px;flex:none}
+.map-nav .nv-to {display:flex;align-items:center;gap:5px;margin-top:4px;font-size:12px;font-weight:600;overflow-wrap:anywhere}
+.map-nav .nv-st {margin-top:3px;color:var(--ac-t)}
+.map-nav .nv-st.w {color:var(--warn-t)}
+.map-nav .nv-sum {margin-top:3px;font-size:13px;font-weight:600;color:var(--t1);font-variant-numeric:tabular-nums}
+.map-nav .nv-ctl .map-btn {display:flex;align-items:center;gap:4px;height:24px;padding:0 8px;font-size:11px}
+.map-nav .nv-units button {height:24px;min-width:30px;padding:0 6px;font-size:11px}
+.map-nav .nv-top {flex:none}
+.map-nav .nv-steps {margin-top:5px;border-top:1px solid var(--l4);overflow-y:auto;min-height:0;flex:0 1 auto;position:relative}
+.map-nav .nv-row {display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:6px;align-items:center;width:100%;text-align:left;background:none;border:0;
+  border-bottom:1px solid var(--l1);padding:5px 4px;color:var(--t1);font-size:11px;line-height:1.3;cursor:pointer}
+.map-nav .nv-row:hover {background:var(--s5)}
+.map-nav .nv-row .nv-ic .ic {font-size:18px;color:var(--t2)}
+.map-nav .nv-row .nv-d {color:var(--t3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.map-nav .nv-row.past {color:var(--t5)}
+.map-nav .nv-row.past .nv-ic .ic {color:var(--t6)}
+.map-nav .nv-row.next {background:var(--ac-d2);color:var(--t0);box-shadow:inset 3px 0 0 var(--ac-l)}
+.map-nav .nv-row.next .nv-ic .ic {color:var(--ac-t2)}
+.nv-err {display:flex;align-items:center;gap:4px;margin-top:4px;color:var(--warn-t);font-size:11px;overflow-wrap:anywhere}
+.map-menu .nv-err {padding:0 12px 4px}
+.nv-go {display:inline-flex;align-items:center;gap:4px}
+.map-df .nv-go {height:20px;padding:0 6px;font-size:11px;vertical-align:middle}
+.nv-go.busy,.map-menu button[aria-busy="true"] {cursor:progress;opacity:.75}
+.ic.spin {animation:aispin 1s linear infinite}
 .map-pl .pl-l {color:var(--t3);min-width:56px}
 .pl-tag {display:inline-block;color:#000;font-weight:bold;font-size:10px;border-radius:3px;padding:0 4px;line-height:15px;border:1px solid rgba(0,0,0,.6)}
 .map-vs-hov .pl-tag {font-size:9px;line-height:12px;padding:0 3px}
@@ -3235,9 +3264,111 @@ body.drive .map-offline {left:var(--dv-oc,50%);top:var(--dv-ot,40px);font-size:1
   .dv-rel {font-size:30px}
   .dv-read {padding:14px 20px 16px}
 }
+/* 🧭 directions in drive mode (🧭 NAVIGATION; docs/dev/nav-page.md "Drive mode"): Navigate and Voice -
+   two grid cells more, outside the ten buttons' rows and columns, so those stay where they were (a
+   portrait screen: a column of two above Exit; a landscape one: a column left of the bottom two rows).
+   The grid's empty cells let the map's presses through. While navigating (body.drive-nav) the turn card
+   sits above the readout card and, on a phone, the readout card is the compact one (its numbers smaller,
+   the same parts): --dv-th the turn card's height, --dv-tg the gap under it. */
+.drive-hud > .dv-ctl {pointer-events:none}
+.dv-ctl > * {pointer-events:auto}
+.dv-ctl {grid-template-areas:". . . . nav" ". . . . voi" "prev next aud rst exit" "fol out in lay day"}
+.drive-hud {--dv-th:108px;--dv-tg:8px;--dv-ta:64px;--dv-td:44px}
+.dv-turn {position:absolute;left:var(--dv-m);right:var(--dv-m);top:var(--dv-m);height:var(--dv-th);box-sizing:border-box;display:grid;align-items:center;
+  grid-template-columns:var(--dv-ta) minmax(0,1fr) auto;grid-template-areas:"arr dist then" "arr name name" "arr eta eta";column-gap:12px;row-gap:1px;
+  padding:6px 14px 6px 10px;background:var(--s3);border:2px solid var(--l3);border-radius:16px;box-shadow:0 6px 24px rgba(0,0,0,.45)}
+.dv-turn[hidden] {display:none}
+.dv-t-arr {grid-area:arr;display:flex;align-items:center;justify-content:center;color:var(--ac-t)}
+.dv-t-arr .ic {font-size:var(--dv-ta);stroke-width:2.2}
+.dv-t-dist {grid-area:dist;min-width:0;font-size:var(--dv-td);font-weight:700;line-height:1;letter-spacing:-.01em;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dv-t-eta {grid-area:eta;min-width:0;font-size:16px;font-weight:700;line-height:1.15;color:var(--t2);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dv-t-eta:empty {display:none}
+.dv-t-name {grid-area:name;min-width:0;font-size:22px;font-weight:700;line-height:1.15;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dv-t-then {grid-area:then;display:flex;align-items:center;gap:4px;padding:2px 8px 2px 6px;border:2px solid var(--l3);border-radius:10px;font-size:14px;font-weight:700;color:var(--t2)}
+.dv-t-then[hidden] {display:none}
+.dv-t-then .ic {font-size:26px;stroke-width:2.2;color:var(--t0)}
+.dv-turn.st {grid-template-areas:"arr dist dist" "arr name name"}
+.dv-turn.st .dv-t-arr {color:var(--t2)}
+.dv-turn.st .dv-t-arr .ic {font-size:calc(var(--dv-ta) * .7)}
+.dv-turn {align-content:center}
+.dv-t-name:empty {display:none}
+.dv-turn.st.warn .dv-t-arr {color:var(--warn-t)}
+.dv-turn.st.ok .dv-t-arr {color:var(--ok-t)}
+.dv-turn.st .dv-t-dist {font-size:28px;white-space:normal;line-height:1.1}
+.dv-turn.st .dv-t-name {font-size:18px;font-weight:600;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.ic.mir {transform:scaleX(-1)}
+body.drive-nav .dv-read {top:calc(var(--dv-m) + var(--dv-th) + var(--dv-tg))}
+/* the strip: "Press the destination" (Pick on the map) with Cancel, or a refusal's sentence */
+.dv-strip {position:absolute;left:var(--dv-sl,50%);top:var(--dv-st,40%);transform:translateX(-50%);max-width:min(560px,calc(100vw - 24px));box-sizing:border-box;
+  display:flex;align-items:center;gap:14px;padding:8px 8px 8px 18px;background:var(--s3);border:2px solid var(--l3);border-radius:14px;
+  box-shadow:0 6px 24px rgba(0,0,0,.45);font-size:20px;font-weight:700;color:var(--t0)}
+.dv-strip[hidden] {display:none}
+.dv-strip.msg {padding:10px 18px}
+.dv-strip .ic {font-size:24px;flex:none}
+.dv-strip.msg .ic {color:var(--warn-t)}
+.dv-strip .dv-btn {width:auto;min-width:var(--dv-b);height:auto;min-height:56px;flex-direction:row;padding:4px 14px;font-size:16px;box-shadow:none}
+/* the Navigate popover: the Layers popover's kind, rows 56 px (a second line: the VFO, or why not) */
+.dv-nav-pop .dv-nr {display:flex;align-items:center;gap:14px;width:100%;min-height:56px;box-sizing:border-box;margin:0;padding:6px 8px;background:none;border:0;border-top:1px solid var(--l1);
+  border-radius:0;color:var(--t1);font:600 20px/1.2 Arial,sans-serif;text-align:left;cursor:pointer}
+.dv-nav-pop .dv-nr:first-child {border-top:0}
+.dv-nav-pop .dv-nr:hover {background:var(--s5)}
+.dv-nav-pop .dv-nr:focus-visible {outline:3px solid var(--ac-l);outline-offset:-3px}
+.dv-nav-pop .dv-nr .ic {font-size:28px;flex:none;stroke-width:2}
+.dv-nav-pop .dv-nr small {display:block;font-size:15px;font-weight:600;color:var(--t3)}
+.dv-nav-pop .dv-nr.dis {cursor:default}
+.dv-nav-pop .dv-nr.dis > span {opacity:.55}
+/* a phone, portrait: the compact readout card under the turn card (dial 84, digits 72 px) */
+@media (orientation:portrait) and (max-width:599px) {
+  body.drive-nav .drive-hud {--dv-dial:84px;--dv-fs:72px}
+  body.drive-nav .dv-read {row-gap:3px;padding:6px 14px 8px}
+  body.drive-nav .dv-rel {font-size:22px;margin-top:2px}
+  body.drive-nav .dv-meta,body.drive-nav .dv-vfo {font-size:18px}
+}
+@media (orientation:landscape) {
+  .dv-ctl {grid-template-columns:repeat(3,var(--dv-b));grid-template-areas:". day exit" ". lay fol" ". out in" "nav prev next" "voi aud rst"}
+  .dv-turn {right:auto;width:var(--dv-rw)}
+}
+/* a phone, landscape: the turn card and the compact readout card in the left column */
+@media (orientation:landscape) and (max-height:520px) {
+  .drive-hud {--dv-th:100px;--dv-ta:56px;--dv-td:40px}
+  .dv-turn {width:calc(var(--dv-rw) + 72px);column-gap:10px}
+  .dv-t-name {font-size:20px}
+  .dv-t-eta {font-size:15px}
+  body.drive-nav .drive-hud {--dv-dial:72px;--dv-fs:64px}
+  body.drive-nav .dv-read {grid-template-columns:var(--dv-dial) minmax(0,1fr);grid-template-areas:"dial num" "meta meta" "vfo vfo";justify-items:stretch;row-gap:3px;padding:6px 12px 8px}
+  body.drive-nav .dv-rel {font-size:20px;margin-top:2px}
+  body.drive-nav .dv-meta,body.drive-nav .dv-vfo {font-size:17px}
+}
+@media (orientation:landscape) and (max-height:380px) {
+  .drive-hud {--dv-th:96px;--dv-ta:52px}
+  body.drive-nav .drive-hud {--dv-dial:64px;--dv-fs:60px}
+  body.drive-nav .dv-meta,body.drive-nav .dv-vfo {font-size:16px}
+}
+@media (orientation:portrait) and (max-width:380px) {
+  .drive-hud {--dv-th:100px;--dv-ta:56px;--dv-td:40px;--dv-tg:6px}
+  .dv-t-name {font-size:20px}
+  .dv-t-eta {font-size:15px}
+  body.drive-nav .drive-hud {--dv-dial:72px;--dv-fs:64px}
+  body.drive-nav .dv-read {padding:5px 12px 6px;row-gap:2px}
+  body.drive-nav .dv-rel {font-size:20px}
+  body.drive-nav .dv-meta,body.drive-nav .dv-vfo {font-size:16px}
+}
+@media (orientation:portrait) and (min-width:600px) {
+  .dv-turn {right:auto;left:50%;transform:translateX(-50%);width:560px}
+}
+@media (min-width:900px) and (min-height:600px) {
+  .drive-hud {--dv-th:132px;--dv-ta:80px;--dv-td:56px;--dv-tg:12px}
+  .dv-t-name {font-size:26px}
+  .dv-t-eta {font-size:18px}
+  .dv-t-then .ic {font-size:30px}
+}
+@media (orientation:landscape) and (min-width:900px) and (min-height:600px) {
+  .dv-turn {width:max(var(--dv-rw),460px)}
+}
 /* Day: thicker strokes, lighter shadows (the colours: the token block below) */
-body.drive.drive-day .dv-btn .ic {stroke-width:2.4}
-body.drive.drive-day .dv-read,body.drive.drive-day .dv-btn {box-shadow:0 3px 12px rgba(0,0,0,.28)}
+body.drive.drive-day .dv-btn .ic,body.drive.drive-day .dv-nr .ic {stroke-width:2.4}
+body.drive.drive-day .dv-t-arr .ic,body.drive.drive-day .dv-t-then .ic {stroke-width:2.6}
+body.drive.drive-day .dv-read,body.drive.drive-day .dv-btn,body.drive.drive-day .dv-turn,body.drive.drive-day .dv-strip {box-shadow:0 3px 12px rgba(0,0,0,.28)}
 body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
   /* drive mode's Day look (tools/theme_palette.py --css-day): surfaces, lines, text */
   --s0:#edf0f4; --s1:#f3f5f8; --s2:#eff2f6; --s3:#fcfdff; --s4:#eceff2; --s5:#dce0e5;
@@ -3348,6 +3479,20 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 <symbol id="i-tool" viewBox="0 0 16 16"><path d="M10.6 1.8a3.6 3.6 0 0 0-3.4 4.9l-5 5a1.4 1.4 0 0 0 2 2l5-5a3.6 3.6 0 0 0 4.9-3.4l-2.1 2.1-2-.5-.5-2z"/></symbol>
 <symbol id="i-package" viewBox="0 0 16 16"><path d="M8 1.7l6 3v6.6l-6 3-6-3V4.7zM2 4.7l6 3 6-3M8 7.7v6.6"/></symbol>
 <symbol id="i-wheel" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><circle cx="8" cy="8" r="1.7"/><path d="M1.8 7.6c1.6-.5 3-.6 4.5-.1M14.2 7.6c-1.6-.5-3-.6-4.5-.1M8 9.7v4.5"/></symbol>
+<!-- 🧭 directions (docs/dev/icons.md "Directions"): Navigate, and the steps' arrows - each drawn as the RIGHT
+     variant, a left one mirrored (icon(name, 'mir')); the road not taken is faint -->
+<symbol id="i-navigate" viewBox="0 0 16 16"><path d="M8 1.8l5 12.4-5-3.1-5 3.1z"/></symbol>
+<symbol id="i-tn-straight" viewBox="0 0 16 16"><path d="M8 14.4V2.6M4.6 6L8 2.6 11.4 6"/></symbol>
+<symbol id="i-tn-slight" viewBox="0 0 16 16"><path d="M5.6 14.4V9.6l6-6M7.6 3.6h4v4"/></symbol>
+<symbol id="i-tn-turn" viewBox="0 0 16 16"><path d="M4.6 14.4V8.8c0-1.6 1-2.6 2.6-2.6h6.2M10.4 3.2l3 3-3 3"/></symbol>
+<symbol id="i-tn-sharp" viewBox="0 0 16 16"><path d="M4.8 14.4V4.8c0-1.6 1.8-2.2 2.8-1.2l5 5M12.6 4.6v4h-4"/></symbol>
+<symbol id="i-tn-uturn" viewBox="0 0 16 16"><path d="M11 14.4V6.6a3 3 0 0 0-6 0v6.2M2.4 10.2L5 12.8l2.6-2.6"/></symbol>
+<symbol id="i-tn-keep" viewBox="0 0 16 16"><path d="M8 14.4V9.8l3.8-4.6M8.6 4.4h3.8v3.8"/><path d="M8 9.8L4.2 5.2V2.6" opacity=".4"/></symbol>
+<symbol id="i-tn-merge" viewBox="0 0 16 16"><path d="M11.6 14.4V1.6" opacity=".4"/><path d="M4.2 14.4v-2.8l6.2-6.2M6.6 5h4v4"/></symbol>
+<symbol id="i-tn-exit" viewBox="0 0 16 16"><path d="M5 14.4V1.6" opacity=".4"/><path d="M5 14.4v-4l6.6-6.6M7.8 3.6h4v4"/></symbol>
+<symbol id="i-tn-round" viewBox="0 0 16 16"><circle cx="7.4" cy="8.4" r="3"/><path d="M7.4 14.6v-3.2M9.6 6.2l3.6-3.6M9.4 2.6h3.8v3.8"/></symbol>
+<symbol id="i-tn-depart" viewBox="0 0 16 16"><circle cx="8" cy="12.6" r="1.6"/><path d="M8 10.8V2.6M4.8 5.8L8 2.6l3.2 3.2"/></symbol>
+<symbol id="i-tn-arrive" viewBox="0 0 16 16"><path d="M4.2 14.6V1.8M4.2 2.4h8.2l-2 3 2 3H4.2"/></symbol>
 <!-- kinds of talkers and places (the map's DF panel, the map search) -->
 <symbol id="i-hash" viewBox="0 0 16 16"><path d="M6.3 2.2l-1.4 11.6M11.1 2.2L9.7 13.8M2.6 5.8h11.2M2.2 10.2h11.2"/></symbol>
 <symbol id="i-id" viewBox="0 0 16 16"><rect x="1.4" y="3.2" width="13.2" height="9.6" rx="1.3"/><circle cx="5.4" cy="7" r="1.5"/><path d="M3.4 10.6a2.1 2.1 0 0 1 4 0M9.4 6.4h3.2M9.4 9.4h3.2"/></symbol>
@@ -4874,6 +5019,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <div class="map-vs" id="map-vs" style="display:none"></div>
             <div class="map-vs map-ai" id="map-ai" style="display:none"></div>
             <div class="map-vs map-pl map-rg coh-only" id="map-rg" style="display:none"></div>
+            <!-- 🧭 Directions (NAVIGATION): the route's steps while navigating; closed: a chip -->
+            <div class="map-vs map-nav" id="map-nav" role="region" aria-label="Directions" style="display:none"></div>
             <!-- 🗺 Offline maps (OFFLINE MAPS): save the view, the saved list, Add file -->
             <div class="map-vs map-off" id="map-off" style="display:none"></div>
           </div>
@@ -4994,6 +5141,14 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
      the selected VFO's bearing (the arrow: from the vehicle's front, up = straight ahead; the digits:
      the bearing from north) and the big buttons. Day: its own tokens (body.drive-day, theme_palette.py) -->
 <div class="drive-hud" id="drive-hud" hidden>
+  <!-- 🧭 the turn card while navigating (🧭 NAVIGATION: navCard) - the next step's arrow and distance -->
+  <div class="dv-turn" id="dv-turn" role="group" aria-label="Next turn" hidden>
+    <span class="dv-t-arr" id="dv-t-arr"></span>
+    <span class="dv-t-dist" id="dv-t-dist"></span>
+    <span class="dv-t-eta" id="dv-t-eta" title="Distance and time to the destination"></span>
+    <span class="dv-t-name" id="dv-t-name"></span>
+    <span class="dv-t-then" id="dv-t-then" title="The step right after it" hidden><span>then</span><span id="dv-t-then-i"></span></span>
+  </div>
   <div class="dv-read" id="dv-read" role="group" aria-label="Bearing">
     <svg class="dv-dial" viewBox="-110 -110 220 220" aria-hidden="true">
       <circle class="dv-ring" r="92"/>
@@ -5023,11 +5178,19 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <button type="button" class="dv-btn" id="dv-in" style="grid-area:in" onclick="driveZoom(1)" title="Zoom in (also two fingers, or the mouse wheel)"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>Zoom in</span></button>
     <button type="button" class="dv-btn" id="dv-lay" style="grid-area:lay" onclick="driveLayToggle()" aria-haspopup="dialog" aria-expanded="false" aria-controls="dv-lay-pop" title="Layers: the base map, and the DoA lobe, bearing lines and heat map on it (the map's Layers)"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg><span>Layers</span></button>
     <button type="button" class="dv-btn" id="dv-day" style="grid-area:day" onclick="driveDaySet(!driveDay())" title="Day / Night: a light, high-contrast look of these controls for daylight, or the dark one"><span class="dv-i" id="dv-day-i"></span><span id="dv-day-t">Day</span></button>
+    <!-- 🧭 directions (🧭 NAVIGATION): Navigate opens its popover; Voice switches the spoken directions -->
+    <button type="button" class="dv-btn" id="dv-nav" style="grid-area:nav" onclick="navDrivePress()" aria-haspopup="dialog" aria-expanded="false" aria-controls="dv-nav-pop" title="Directions: to the transmitter or a point on the map"><svg class="ic" aria-hidden="true"><use href="#i-navigate"/></svg><span>Navigate</span></button>
+    <button type="button" class="dv-btn" id="dv-voice" style="grid-area:voi" onclick="navVoicePress()" aria-pressed="true" title="Spoken directions on / off"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg><span>Voice</span></button>
   </div>
   <div class="view-pop dv-lay-pop" id="dv-lay-pop" role="dialog" aria-label="Layers" title="" hidden>
     <div class="vp-head">Layers</div>
     <div class="vp-body" id="dv-lay-body"></div>
   </div>
+  <div class="view-pop dv-lay-pop dv-nav-pop" id="dv-nav-pop" role="dialog" aria-label="Navigate" title="" hidden>
+    <div class="vp-head">Navigate</div>
+    <div class="vp-body" id="dv-nav-body"></div>
+  </div>
+  <div class="dv-strip" id="dv-strip" role="status" hidden></div>
 </div>
 
 <!-- ⚙ Setup Settings (see ⚙ SETUP SETTINGS): everything about setting the
@@ -6040,6 +6203,13 @@ const vto = {map: null, el: null, ready: false, theme: '', gen: 0, tab: null, w:
 // the map's view and DF selection (mapSave keeps the stored ones while it is on); Follow. Up here:
 // rpOpen / rpApply / mapSave read them, and they can run before that section is evaluated
 let driveOn = false, driveKeep = null, driveFollow = {on: true, fitTx: true};
+// 🧭 directions (see 🧭 NAVIGATION; docs/dev/navigation.md section 10): nav - the receiver's last {"nav"}
+// (null: none yet - an older receiver never sends one, and then no directions are offered); navRt - the
+// route drawn: the {"nav_route"} the last nav names, its line decoded (navRouteMake); navPend - a
+// nav_route no nav has named yet (rule C18: one, the newest); navPick - drive mode's Pick on the map is
+// waiting for its press; navShowAt - a step's point shown on the map (a press on the step) until then.
+// Up here: mapDrawNow (navDraw), the map's press code and driveFree read them before the section runs
+let nav = null, navRt = null, navPend = null, navPick = false, navShowAt = null;
 // each VFO's passband level, dBFS (system_status decimator_squelch[].power_dbfs; id -> {v, at})
 const vfoPow = {};
 const mapPts = new Map();      // "vfo|plugin|id" -> point (server fields + rx time + trail)
@@ -9013,7 +9183,8 @@ class AudioEngine {
       this.node.port.postMessage({type:'audioData',data:{samples}});
     }
   }
-  setVolume(v){this.volume=v;if(this.gain)this.gain.gain.value=v;}
+  // duck: 🧭 the spoken directions lower the radio to a quarter meanwhile (navDuck; 1 otherwise)
+  setVolume(v){this.volume=v;if(this.gain)this.gain.gain.value=v*(this.duck||1);}
 
   reset() {
     // Reset the audio worklet by sending a reset message
@@ -13652,6 +13823,9 @@ function connect() {
           }
           // the answer to our SUBSCRIBE (sent only once authenticated)
           if (msg.subscribed) { videoOnSubAck(msg.subscribed); if (!sigHelloOk) sigHello(); return; }
+          // 🧭 directions (NAVIGATION) only note whether a road region is ready; the message goes on to the
+          // chain below (the Offline maps panel's Road data part has its own line there)
+          if (msg.roads) navOnRoads(msg.roads);
 
           // Handle decimator info
           if(msg.decimator_info) {
@@ -13675,6 +13849,8 @@ function connect() {
           else if(msg.trunk_error) { tkOnError(msg.trunk_error); }
           else if(msg.trunk_cc) { tkOnCc(msg.trunk_cc); }
           else if(msg.incidents) { incOnMessage(msg.incidents); }
+          else if(msg.nav) { navOnNav(msg.nav); }   // 🧭 directions (NAVIGATION): the state, the route
+          else if(msg.nav_route) { navOnRoute(msg.nav_route); }
           else if(msg.rdf) { rdfOnStatus(msg.rdf, false); }
           else if(msg.rdf_part) { rdfOnStatus(msg.rdf_part, true); }
           else if(msg.rdf_grid) { rdfOnGrid(msg.rdf_grid); }
@@ -24716,6 +24892,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           // the saved-frequency editor's Pick on map: a marker, or the spot
           const mk = mkHit(e.offsetX, e.offsetY);
           sfPickEnd(mk ? {loc: mk} : {ll: mapScreenToLatLon(e.offsetX, e.offsetY)});
+        } else if (pan && !moved && !lpFired && e.type === 'pointerup' && driveOn && navPick) {
+          navPickAt(e.offsetX, e.offsetY);   // 🧭 drive mode's Pick on the map (a pinch leaves no pan: never a pick)
         } else if (pan && !moved && !lpFired && e.type === 'pointerup' && !driveOn) {
           // a click: a marker of the user's (its panel), the search result's
           // pin, a decoder's point or an OpenStreetMap mast (popup), or
@@ -25681,6 +25859,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     offDraw(c);   // 🗺 the saved areas' outlines while the Offline maps panel is open
     vsDraw(c);
     rgDraw(c);   // (📏 the range estimate: under the DF lobes)
+    navDraw(c);   // (🧭 the route: under the DF overlays)
     rdfDraw(c);
     v2tLobeDraw(c);
     bhMapDraw(c);   // (bearing history: the past moment's lobe, from where the station was then)
@@ -26423,7 +26602,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     else if (!rdfStatus.on) h = '<span class="w" title="The lobes are shown; no heat map is built until Collect is ticked">Not collecting</span>';
     else if (RDF_STATE[rdfStatus.state]) h = `<span class="w" title="${digEsc(RDF_STATE[rdfStatus.state][1])}">${digEsc(RDF_STATE[rdfStatus.state][0])}</span>`;
     if (tsel === '') {
-      for (const id of rdfSelIds()) h += (h ? '<br>' : '') + rdfMapLine('D' + id, getDecimatorColor(id), rdfGk(id, ''), vs.find(x => x.id === id));
+      for (const id of rdfSelIds()) {
+        const G = rdfGrids[rdfGk(id, '')];   // (🧭 an estimate: Directions to it - NAVIGATION)
+        h += (h ? '<br>' : '') + rdfMapLine('D' + id, getDecimatorColor(id), rdfGk(id, ''), vs.find(x => x.id === id)) +
+             (navHave() && G && G.m && G.m.est ? ' ' + navBtnHtml('df:' + id, `navEstGo(${+id})`, 'Directions to the estimated transmitter') : '');
+      }
     } else if (tsel !== '*') {
       const t = rdfSelTalkers()[0];
       if (t && t.pk) {
@@ -33007,7 +33190,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!el || !mapCv || driveOn) return;   // (🚗 drive mode: nothing that asks for typing)
     const [la, lo] = mapScreenToLatLon(x, y);
     mapMenuAt = {la, lo};
-    let h = '<button type="button" onclick="mkAddAt()">' + icon('pin') + '<span>Add Marker</span></button>' +
+    let h = navMenuItem() +   // (🧭 Directions to here, once the receiver has directions: NAVIGATION)
+            '<button type="button" onclick="mkAddAt()">' + icon('pin') + '<span>Add Marker</span></button>' +
             '<button type="button" onclick="mapMenuClose();sfNew({lat:mapMenuAt.la,lon:mapMenuAt.lo})" title="Save a frequency transmitted from here (a new marker)">' + icon('star') + '<span>Save a frequency here</span></button>' +
             (plMenuOn() ? `<button type="button" onclick="vsAddAt('tx')" title="${vsAddTip('here')}">${vsAddLabel('here')}</button>` : '') +
             plMenuItem() + rgMenuItem() +
@@ -33170,6 +33354,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       `<div class="b"><button type="button" class="map-btn" onclick="sfNew({loc:'${m.id}'})" title="Save a frequency transmitted from here">+ Frequency</button>` +
       `<button type="button" class="map-btn" onclick="mkSelect('${m.id}',true)" title="Name, position and notes of the marker">${icon('edit')}<span>Edit</span></button>` +
       `<button type="button" class="map-btn" onclick="mkCentre()" title="Centre the map on the marker">${icon('crosshair')}<span>Centre</span></button>` +
+      (navHave() ? navBtnHtml('mk:' + m.id, `navMkGo('${m.id}')`, 'Directions to the marker') : '') +   // (🧭 NAVIGATION)
       (plMenuOn() ? `<button type="button" class="map-btn" onclick="vsAddMarker('${m.id}')" title="${vsAddTip('at the marker')}">${vsAddShort()}</button>` : '') +
       (plMenuOn() && plPickSite() ? `<button type="button" class="map-btn" onclick="plLinkMarker('${m.id}')" title="${plLinkTip('at the marker')}">${plLinkShort()}</button>` : '') +
       `<button type="button" class="map-btn" onclick="mkDelete('${m.id}')">${icon('trash')}<span>Delete</span></button></div>`;
@@ -37549,6 +37734,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     return `<div class="h"><span style="color:#d8625c">●</span>${digEsc(s.n)}<span class="x" onclick="mapSel=null;mapDraw()" role="button" title="Close">${icon('close')}</span></div>` +
            `<div class="s">${icon('search', 't')}<span>${digEsc(s.src || 'Search result')}</span></div><table>${rows}</table>` +
            `<div class="lnk"><button type="button" class="map-btn" onclick="srchToMarker()" title="Make it one of your markers (a saved location, every browser), to add frequencies and notes">${icon('pin')}<span>Add as marker</span></button>` +
+           (navHave() ? navBtnHtml('pin', 'navPinGo()') : '') +   // (🧭 NAVIGATION)
            `<button type="button" class="map-btn" onclick="srchPinRemove()" title="Remove the search result's pin from the map">Remove pin</button>` +
            (s.osm ? `<a href="${s.osm}" target="_blank" rel="noopener noreferrer">openstreetmap.org ↗</a>` : '') + '</div>';
   }
@@ -48348,6 +48534,833 @@ function pageTipInit() {
 }
 
 // ============================================================================
+// 🧭 NAVIGATION (docs/dev/navigation.md section 10, rules C1 - C24 - the contract; docs/dev/nav-page.md)
+// ============================================================================
+// Directions to a point on the map or to a VFO's estimated transmitter, worked out in the receiver
+// (nav_router / nav_guide): the page sends NAV_GO / NAV_STOP and draws everything from the receiver's
+// {"nav"} (every 500 ms while navigating, in the connect sync, with each command's ack) and {"nav_route"}
+// (once for each route) - nothing optimistic, and nothing of a destination kept (rule C17). Here: those
+// messages read and checked (anything malformed draws and says nothing), the start controls and their
+// feedback (rules C1, C19), the units and the step sentences - ONE table for the panel, the turn card and
+// the voice (C5 - C7) -, the route on the map (navDraw, from mapDrawNow: C2), the Directions panel (C3,
+// C4, C23), drive mode's Navigate, Voice, turn card, strip and Pick on the map (C9 - C14), the voice (C8).
+// State the map's drawing and press code read (nav, navRt, navPend, navPick, navShowAt) is in the globals.
+const NAV_UNITS_KEY = 'kraken_nav_units', NAV_VOICE_KEY = 'kraken_nav_voice';
+const NAV_MI_LANGS = ['en-us', 'en-gb', 'en-lr', 'en-mm'];   // (rule C5: miles until the user picks)
+const NAV_TYPES = ['depart', 'turn', 'continue', 'keep', 'merge', 'exit', 'roundabout', 'ferry', 'arrive'];
+const NAV_DIRS = {n: 'north', ne: 'north-east', e: 'east', se: 'south-east', s: 'south', sw: 'south-west', w: 'west', nw: 'north-west'};
+const NAV_DIR_DEG = {n: 0, ne: 45, e: 90, se: 135, s: 180, sw: 225, w: 270, nw: 315};
+const NAV_STATES = ['routing', 'guiding', 'off_route', 'arrived', 'no_position', 'failed'];
+// rule C4: what each state says (failed: the receiver's sentence); the turn card's pictogram for it
+const NAV_STATE_TXT = {routing: 'Finding a route…', off_route: 'Off route - finding a new one…', no_position: 'No position', arrived: 'Arrived'};
+const NAV_STATE_IC = {routing: ['hourglass', ''], off_route: ['hourglass', 'warn'], no_position: ['warn', 'warn'], arrived: ['ok', 'ok'], failed: ['no', 'warn']};
+const NAV_QUIET = {off_route: 1, no_position: 1, failed: 1};   // (rule G16: nothing is said then)
+const NAV_NO_RX = 'This receiver has no directions - update it';
+const NAV_NO_VOICE = 'No voice on this device';
+const NAV_NO_ANSWER = 'No answer from the receiver';
+const NAV_ACK_MS = 10000;   // a command's ack not come by then: the control is free again, with NAV_NO_ANSWER
+const NAV_NAME_MAX = 60;    // rule G1: a destination's name, at most 60 characters
+// the route's line on the map (rule C2; tokens: --ac on a light base map, --ac-l on a dark one, --s0 the casing)
+const NAV_COL = {light: '#0074c8', dark: '#48a0f4', casing: '#05080c', mark: '#ffffff'};
+let navConn = null;          // the socket the last nav came on: a nav on another one is the first after connecting
+let navRoads = null;         // a ready road region? (the {"roads"} state; null: none came - an older receiver, or not yet)
+let navFb = null;            // the start control pressed last: {src, req, busy, err, t}
+let navFbT = 0;
+let navPanel = {open: true, on: false, list: '', next: -1, msg: ''};   // the Directions panel (open: not closed by the user)
+let navStripT = 0, navPopOn = false;
+const navVoice = {said: -1, gen: 0, t: 0, ducked: false, primed: false, v: null, known: false, utt: null};
+
+// --- what came: checked, nothing taken on trust (rule C16 / test 8) ---
+function navNum(v) { return typeof v === 'number' && Number.isFinite(v) ? v : null; }
+function navTxt(v) { return typeof v === 'string' ? v : ''; }
+function navInt(v) { return Number.isInteger(v) ? v : null; }
+// a step (in nav_route.steps, nav.next, nav.then): its known fields, or null
+function navStepOf(s, npts) {
+  if (!s || typeof s !== 'object' || !NAV_TYPES.includes(s.type)) return null;
+  const at = navInt(s.at);
+  if (npts !== undefined && (at === null || at < 0 || at >= npts)) return null;
+  const d = navNum(s.dist_m), n = navInt(s.exit_n);
+  return {type: s.type, mod: navTxt(s.mod), at, dist_m: d !== null && d >= 0 ? d : null, name: navTxt(s.name), ref: navTxt(s.ref),
+          dest: navTxt(s.dest), exit_ref: navTxt(s.exit_ref), exit_n: n !== null && n > 0 ? n : 0, i: navInt(s.i)};
+}
+// a {"nav"} as the page uses it, or null when it is not one
+function navClean(m) {
+  if (!m || typeof m !== 'object') return null;
+  const o = {seq: navNum(m.seq), on: m.on === true, route: navInt(m.route) || 0, state: NAV_STATES.includes(m.state) ? m.state : '',
+             why: navTxt(m.why), to: null, pos: null, left_m: navNum(m.left_m), left_s: navNum(m.left_s), next: null, then: null,
+             road: null, say: null, ack: null};
+  const t = m.to;
+  if (t && typeof t === 'object') {
+    const la = navNum(t.lat), lo = navNum(t.lon);
+    o.to = {lat: la !== null && Math.abs(la) <= 90 ? la : null, lon: lo !== null && Math.abs(lo) <= 540 ? lo : null, name: navTxt(t.name),
+            est: t.est === true, vfo: navInt(t.vfo), stale: t.stale === true};
+  }
+  const p = m.pos;
+  if (p && typeof p === 'object' && navNum(p.lat) !== null && navNum(p.lon) !== null && Math.abs(p.lat) <= 90)
+    o.pos = {lat: p.lat, lon: p.lon, hdg: navNum(p.hdg), off_m: navNum(p.off_m)};
+  o.next = navStepOf(m.next);
+  if (o.next && (o.next.i === null || o.next.i < 0)) o.next = null;
+  o.then = navStepOf(m.then);
+  if (o.then && (o.then.i === null || o.then.i < 0)) o.then = null;
+  if (m.road && typeof m.road === 'object') o.road = {name: navTxt(m.road.name), ref: navTxt(m.road.ref), limit: navNum(m.road.limit)};
+  const s = m.say;
+  if (s && typeof s === 'object' && navInt(s.n) !== null && navInt(s.i) !== null && ['start', 'far', 'near', 'now', 'arrive'].includes(s.kind))
+    o.say = {n: s.n, i: s.i, kind: s.kind, dist_m: navNum(s.dist_m)};
+  const a = m.ack;
+  if (a && typeof a === 'object' && typeof a.req === 'string') o.ack = {req: a.req, ok: a.ok === true, error: navTxt(a.error)};
+  return o;
+}
+// a {"nav_route"}: its line decoded into Web Mercator 0..1 (x, y pairs; lon kept unwrapped across 180°),
+// the steps checked against it - or null (an odd or empty line, a number that is not finite: nothing drawn)
+function navRouteMake(r) {
+  if (!r || typeof r !== 'object') return null;
+  const id = navInt(r.route), L = r.line;
+  if (id === null || id <= 0 || !Array.isArray(L) || L.length < 4 || L.length % 2) return null;
+  const n = L.length / 2, xy = new Float64Array(L.length);
+  let la = 0, lo = 0, x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const a = L[2 * i], b = L[2 * i + 1];
+    if (!Number.isInteger(a) || !Number.isInteger(b)) return null;
+    la += a; lo += b;
+    const lat = la / 1e6, lon = lo / 1e6;
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 540) return null;
+    const p = mapProj(lat, lon);
+    p[0] = (lon + 180) / 360;   // (unwrapped: a route across 180° stays one line)
+    xy[2 * i] = p[0]; xy[2 * i + 1] = p[1];
+    if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
+  }
+  const steps = Array.isArray(r.steps) ? r.steps.slice(0, 20000).map(s => navStepOf(s, n)) : [];
+  const g = navNum(r.end_gap_m), d = navNum(r.dist_m), t = navNum(r.time_s);
+  return {id, n, xy, box: [x0, y0, x1, y1], steps, left: r.left === true, region: navTxt(r.region),
+          end_gap_m: g !== null && g >= 0 ? g : 0, dist_m: d, time_s: t, lod: {}, prog: 0};
+}
+
+// --- the messages ---
+function navOnNav(m) {
+  const n = navClean(m);
+  if (!n) return;
+  const first = navConn !== ws;   // (rule G14: the first nav of a connection only sets the say mark)
+  navConn = ws;
+  const was = nav && nav.on;
+  nav = n;
+  // the route drawn is the one this nav names (rule G6); a nav_route not yet named waits (C18)
+  if (!n.on) { navRt = null; navPend = null; }
+  else if (!(navRt && navRt.id === n.route)) {
+    if (navPend && navPend.id === n.route) { navRt = navPend; navPend = null; navPanel.list = ''; }
+    else navRt = null;
+  }
+  if (navPend && navPend.id < n.route) navPend = null;
+  if (navRt) navProgress();
+  if (n.on && !was) { navPanel.open = true; navPanel.msg = ''; }   // (a new navigation: the panel opens)
+  if (n.ack) navOnAck(n.ack);
+  // the voice: each say once - the one whose n is above the mark (rule G14)
+  const s = n.say;
+  if (first) navVoice.said = s ? s.n : -1;
+  else if (s && s.n > navVoice.said) {
+    navVoice.said = s.n;
+    if (navVoiceOn() && !NAV_QUIET[n.state]) { const t = navSayText(n, s); if (t) navSpeak(t); }
+  }
+  navRender();
+}
+function navOnRoute(r) {
+  const R = navRouteMake(r);
+  if (!R) return;
+  if (nav && nav.on && nav.route === R.id) { navRt = R; navPend = null; navPanel.list = ''; navProgress(); navRender(); }
+  else if (!navPend || R.id >= navPend.id) navPend = R;   // (one: the newest)
+}
+// {"roads"} (nav-a2's Road data part keeps its own handler; this only records whether a region is ready)
+function navOnRoads(m) {
+  navRoads = m && typeof m === 'object' && Array.isArray(m.regions) ? m.regions.some(g => g && g.state === 'ready') : null;
+}
+function navHave() { return !!nav; }   // (rule G8: directions only on a receiver that has sent a nav)
+
+// --- units and words (rules C5 - C7) ---
+function navUnitsFor(lang) { return NAV_MI_LANGS.includes(String(lang || '').toLowerCase()) ? 'mi' : 'km'; }
+function navUnits() {
+  try { const u = localStorage.getItem(NAV_UNITS_KEY); if (u === 'km' || u === 'mi') return u; } catch (e) {}
+  return navUnitsFor(navigator.language);
+}
+function navUnitsSet(u) {
+  try { localStorage.setItem(NAV_UNITS_KEY, u === 'mi' ? 'mi' : 'km'); } catch (e) {}
+  navPanel.list = '';
+  navRender();
+}
+// a distance shown: "320 m", "1.2 km", "12 km" / "500 ft", "0.3 mi", "12 mi" - never 0, never down as it grows
+function navDist(m, u) {
+  m = Number.isFinite(m) && m > 0 ? m : 0;
+  if ((u || navUnits()) === 'mi') {
+    const ft = Math.max(50, Math.round(m * 3.28084 / 50) * 50);
+    if (ft < 528) return ft + ' ft';
+    const mi = Math.round(m / 160.9344) / 10;
+    return mi < 10 ? mi.toFixed(1) + ' mi' : Math.round(m / 1609.344) + ' mi';
+  }
+  const r = Math.max(10, Math.round(m / 10) * 10);
+  if (r < 1000) return r + ' m';
+  const k = Math.round(m / 100) / 10;
+  return k < 10 ? k.toFixed(1) + ' km' : Math.round(m / 1000) + ' km';
+}
+// a distance spoken: "300 metres", "1.5 kilometres" / "500 feet", "a quarter mile", "half a mile", "1 mile"
+function navSay(m, u) {
+  m = Number.isFinite(m) && m > 0 ? m : 0;
+  const num = v => (v % 1 ? v.toFixed(1) : String(v));
+  if ((u || navUnits()) === 'mi') {
+    const ft = Math.max(100, Math.round(m * 3.28084 / 100) * 100), mi = m / 1609.344;
+    if (ft < 1000) return ft + ' feet';
+    if (mi < 0.375) return 'a quarter mile';
+    if (mi < 0.75) return 'half a mile';
+    const h = mi < 10 ? Math.round(mi * 2) / 2 : Math.round(mi);
+    return h === 1 ? '1 mile' : num(h) + ' miles';
+  }
+  const r = Math.max(50, Math.round(m / 50) * 50);
+  if (r < 1000) return r + ' metres';
+  const k = m < 9950 ? Math.round(m / 100) / 10 : Math.round(m / 1000);
+  return k === 1 ? '1 kilometre' : num(k) + ' kilometres';
+}
+function navTime(s) {
+  const m = Math.max(1, Math.round((Number.isFinite(s) && s > 0 ? s : 0) / 60));
+  return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' min';
+}
+function navLeft(n) { return n && n.left_m !== null ? navDist(n.left_m) + (n.left_s !== null ? ' · ' + navTime(n.left_s) : '') : ''; }
+function navOrd(n) {
+  const t = n % 100, e = n % 10;
+  return n + (t >= 11 && t <= 13 ? 'th' : e === 1 ? 'st' : e === 2 ? 'nd' : e === 3 ? 'rd' : 'th');
+}
+function navRoad(s) { return s.name || s.ref; }
+function navSide(mod) { return /right$/.test(mod) ? 'right' : /left$/.test(mod) ? 'left' : ''; }
+// the step sentences (rule C6): plain text - escaped where it is put on screen, spoken as it is
+const NAV_SENT = {
+  depart: s => (NAV_DIRS[s.mod] ? 'Head ' + NAV_DIRS[s.mod] : 'Start') + (navRoad(s) ? ' on ' + navRoad(s) : ''),
+  turn: s => s.mod === 'uturn' ? 'Make a U-turn'
+    : (/^slight_/.test(s.mod) ? 'Bear ' : /^sharp_/.test(s.mod) ? 'Turn sharp ' : 'Turn ') + (navSide(s.mod) || 'ahead') + (navRoad(s) ? ' onto ' + navRoad(s) : ''),
+  continue: s => 'Continue' + (navRoad(s) ? ' onto ' + navRoad(s) : ''),
+  keep: s => 'Keep ' + (navSide(s.mod) || 'ahead') + (s.dest ? ' toward ' + s.dest : navRoad(s) ? ' onto ' + navRoad(s) : ''),
+  merge: s => 'Merge' + (navRoad(s) ? ' onto ' + navRoad(s) : ''),
+  exit: s => (s.exit_ref ? 'Take exit ' + s.exit_ref : 'Take the exit') + (s.dest ? ' toward ' + s.dest : !s.exit_ref && navRoad(s) ? ' onto ' + navRoad(s) : ''),
+  roundabout: s => 'At the roundabout, take the ' + (s.exit_n > 0 ? navOrd(s.exit_n) + ' ' : '') + 'exit' + (navRoad(s) ? ' onto ' + navRoad(s) : ''),
+  ferry: () => 'Take the ferry',
+  arrive: (s, o) => 'You have arrived' + (o.name ? ' at ' + o.name : '') +
+    (navSide(s.mod) ? '. It is on the ' + navSide(s.mod) : '') + (o.gap > 50 ? '. The destination is ' + (o.spoken ? navSay(o.gap) : navDist(o.gap)) + ' from the road' : '')
+};
+// a step's sentence; o: {name (the destination's), gap (end_gap_m), spoken}
+function navSentence(s, o) {
+  if (!s || !NAV_SENT[s.type]) return '';
+  o = o || navSentCtx(false);
+  return NAV_SENT[s.type](s, o);
+}
+function navSentCtx(spoken, n) { n = n || nav; return {name: n && n.to ? n.to.name : '', gap: navRt ? navRt.end_gap_m : 0, spoken}; }
+function navLc(t) { return t ? t[0].toLowerCase() + t.slice(1) : t; }
+// the turn card's short form (rule C10): the road's name, or "Exit 23B" / "2nd exit", else the sentence
+function navShort(s) {
+  if (!s) return '';
+  if (s.type === 'exit' && s.exit_ref) return 'Exit ' + s.exit_ref + (s.dest ? ' · ' + s.dest : '');
+  if (s.type === 'roundabout' && s.exit_n > 0) return navOrd(s.exit_n) + ' exit' + (navRoad(s) ? ' · ' + navRoad(s) : '');
+  if (s.type === 'arrive' || s.type === 'ferry' || (s.type === 'turn' && s.mod === 'uturn')) return navSentence(s);
+  return navRoad(s) || (s.dest ? 'toward ' + s.dest : navSentence(s));
+}
+// what a say speaks (rule C7)
+function navSayText(n, s) {
+  const st = (navRt && navRt.steps[s.i]) || (n.next && n.next.i === s.i ? n.next : null) || (n.then && n.then.i === s.i ? n.then : null);
+  if (!st) return '';
+  const o = navSentCtx(true, n), sent = navSentence(st, o);
+  if (s.kind === 'arrive') return sent + '.';
+  if (s.kind === 'far' || s.kind === 'near') {
+    if (st.type === 'arrive') return 'In ' + navSay(s.dist_m) + ', you arrive' + (o.name ? ' at ' + o.name : '') + '.';
+    return 'In ' + navSay(s.dist_m) + ', ' + navLc(sent) + '.';
+  }
+  if (st.type === 'arrive') return 'You arrive' + (o.name ? ' at ' + o.name : '') + '.';
+  const th = n.then && n.then.i === s.i + 1 ? n.then : null;
+  return th ? sent + ', then ' + navLc(navSentence(th, o)) + '.' : sent + '.';
+}
+// a step's pictogram (the icon set's tn-*; a left one mirrored; depart turned to its direction)
+function navIcon(s, cls) {
+  if (!s) return '';
+  const side = navSide(s.mod), mir = side === 'left' ? ' mir' : '', c = cls ? ' ' + cls : '';
+  const lefty = navRt && navRt.left;   // (driving on the left: a U-turn turns right, a roundabout goes clockwise)
+  switch (s.type) {
+    case 'depart': {
+      const d = NAV_DIR_DEG[s.mod];
+      return d === undefined ? icon('tn-depart', cls) : icon('tn-depart', cls).replace('<svg ', `<svg style="transform:rotate(${d}deg)" `);
+    }
+    case 'turn':
+      if (s.mod === 'uturn') return icon('tn-uturn', (lefty ? 'mir' : '') + c);
+      return icon(/^slight_/.test(s.mod) ? 'tn-slight' : /^sharp_/.test(s.mod) ? 'tn-sharp' : side ? 'tn-turn' : 'tn-straight', (mir + c).trim());
+    case 'continue': return icon('tn-straight', cls);
+    case 'keep': return icon('tn-keep', (mir + c).trim());
+    case 'merge': return icon('tn-merge', (mir + c).trim());
+    case 'exit': return icon('tn-exit', (mir + c).trim());
+    case 'roundabout': return icon('tn-round', ((lefty ? 'mir' : '') + c).trim());
+    case 'ferry': return icon('ship', cls);
+    case 'arrive': return icon('tn-arrive', cls);
+  }
+  return '';
+}
+
+// --- the commands (rule G1) and their feedback (rule C19) ---
+function navReq() {
+  const a = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let r = '';
+  for (let i = 0; i < 10; i++) r += a[Math.floor(Math.random() * a.length)];
+  return r;
+}
+// a destination's name as the receiver takes it: control characters out, trimmed, 60 characters at most
+function navName(t) {
+  return Array.from(String(t || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim()).slice(0, NAV_NAME_MAX).join('').trim();
+}
+// to: {lat, lon, name} or {est: vfo id}; src: which control (its feedback shows there)
+function navGo(to, src) {
+  navPrime();
+  if (!navHave()) { navTell(src, NAV_NO_RX); return; }
+  const go = () => {
+    const req = navReq();
+    const t = to.est !== undefined ? {est: to.est} : {lat: +(+to.lat).toFixed(7), lon: +(+to.lon).toFixed(7), name: navName(to.name)};
+    navFbSet({src, req, busy: true, err: ''});
+    send('NAV_GO:' + JSON.stringify({req, to: t}));
+  };
+  // with no ready road region, ask first (rule C1) - not in drive mode (C9: the receiver's sentence there)
+  if (navRoads === false && !driveOn) {
+    uiConfirm({title: 'Directions need road data.', text: 'Add your region in Offline maps.', ok: 'Open Offline maps', icon: 'navigate'})
+      .then(y => { if (y) navOpenRoads(); });
+    return;
+  }
+  go();
+}
+function navStop(src) {
+  if (!navHave()) return;
+  const req = navReq();
+  navFbSet({src: src || 'stop', req, busy: true, err: ''});
+  send('NAV_STOP:' + JSON.stringify({req}));
+}
+function navOpenRoads() {
+  if (typeof offRoadsOpen === 'function') { offRoadsOpen(); return; }   // (nav-a2's: the panel at its Road data part)
+  mapToggle(true);
+  if (opMode === 'coherent') rpShow('map');
+  if (!mapState.off) offToggle();
+}
+function navFbSet(f) {
+  navFb = f ? Object.assign({t: Date.now()}, f) : null;
+  clearTimeout(navFbT);
+  if (f && f.busy) navFbT = setTimeout(() => { if (navFb && navFb.busy && navFb.req === f.req) { navFb.busy = false; navFb.err = NAV_NO_ANSWER; navFbShow(); } }, NAV_ACK_MS);
+  navFbShow();
+}
+function navOnAck(a) {
+  if (!navFb || navFb.req !== a.req) return;
+  navFb.busy = false;
+  navFb.err = a.ok ? '' : (a.error || 'Refused');
+  if (a.ok && navFb.src === 'menu') mapMenuClose();
+  navFbShow();
+}
+// a sentence for the place a press came from (a refusal, "no directions here", no voice)
+function navTell(src, t) { navFbSet({src, req: '', busy: false, err: t}); }
+// the feedback where the press was: the drive strip, the map's menu, the popups and panels (re-rendered)
+function navFbShow() {
+  const f = navFb;
+  if (f && f.src === 'drive' && f.err) navStripMsg(f.err);
+  const mi = $id('map-menu-nav');
+  if (mi) mi.outerHTML = navMenuItem();
+  if (typeof mkRender === 'function' && mkSel) mkRender();
+  if (mapCv) mapDraw();   // (the search pin's popup)
+  if (typeof rdfRenderPanel === 'function') rdfRenderPanel();
+  navPanelRender();
+}
+function navFbFor(src) { return navFb && navFb.src === src ? navFb : null; }
+// a start control: "Directions" (busy: the spinner, disabled) and the refusal under it
+function navBtnHtml(src, onclick, tip) {
+  const f = navFbFor(src), busy = !!(f && f.busy);
+  return `<button type="button" class="map-btn nv-go${busy ? ' busy' : ''}" ${busy ? 'aria-busy="true" disabled ' : ''}onclick="${onclick}" title="${tip || 'Directions to here'}">` +
+         `${(busy ? icon('spin', 'spin') : icon('navigate'))}<span>Directions</span></button>` +
+         (f && f.err ? `<span class="nv-err">${icon('warn', 't')}<span>${escapeHtml(f.err)}</span></span>` : '');
+}
+// the map's menu: "Directions to here" (offered once the receiver has sent a nav - rule G8)
+function navMenuItem() {
+  if (!navHave()) return '';
+  const f = navFbFor('menu'), busy = !!(f && f.busy);
+  return `<div id="map-menu-nav"><button type="button" ${busy ? 'aria-busy="true" disabled ' : ''}onclick="navMenuGo()">${(busy ? icon('spin', 'spin') : icon('navigate'))}<span>Directions to here</span></button>` +
+         (f && f.err ? `<div class="nv-err">${icon('warn', 't')}<span>${escapeHtml(f.err)}</span></div>` : '') + '</div>';
+}
+function navMenuGo() { if (mapMenuAt) navGo({lat: mapMenuAt.la, lon: mapMenuAt.lo, name: ''}, 'menu'); }
+function navMkGo(id) { const m = mkGet(id); if (m) navGo({lat: m.lat, lon: m.lon, name: m.name}, 'mk:' + id); }
+function navPinGo() { const s = srchPin; if (s) navGo({lat: s.lat, lon: s.lon, name: s.coord ? '' : s.n}, 'pin'); }
+function navEstGo(id, src) { navGo({est: id}, src || 'df:' + id); }
+
+// --- the route on the map (rule C2): drawn by mapDrawNow under the DF overlays ---
+// The line is thinned per whole zoom level once (a point kept when it is more than half a pixel at
+// that level from the last one kept, every step's point kept) and cut into runs of 64 points with
+// their boxes: a frame draws only the runs in view - a route of 100,000 points costs a pan what the
+// visible part costs.
+function navLod(R, z) {
+  const L = Math.max(0, Math.min(22, Math.floor(z)));
+  if (R.lod[L]) return R.lod[L];
+  const tol = 0.5 / (256 * Math.pow(2, L)), xy = R.xy, n = R.n, keep = new Uint8Array(n);
+  for (const s of R.steps) if (s) keep[s.at] = 1;
+  keep[0] = keep[n - 1] = 1;
+  const idx = [0];
+  let lx = xy[0], ly = xy[1];
+  for (let i = 1; i < n; i++) {
+    if (keep[i] || Math.abs(xy[2 * i] - lx) > tol || Math.abs(xy[2 * i + 1] - ly) > tol) { idx.push(i); lx = xy[2 * i]; ly = xy[2 * i + 1]; }
+  }
+  const ix = Uint32Array.from(idx), nb = Math.ceil(ix.length / 64), box = new Float64Array(nb * 4);
+  for (let b = 0; b < nb; b++) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let k = b * 64; k <= Math.min(ix.length - 1, b * 64 + 64); k++) {
+      const x = xy[2 * ix[k]], y = xy[2 * ix[k] + 1];
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    box.set([x0, y0, x1, y1], b * 4);
+  }
+  return (R.lod[L] = {ix, box});
+}
+// where the position is on the line (a fractional point index): between the steps around nav.next, the
+// nearest point of the line to pos (only forward of the last one: rule G9's progress is the receiver's)
+function navProgress() {
+  const R = navRt, n = nav;
+  if (!R || !n || !n.pos) return;
+  let a = 0, b = R.n - 1;
+  if (n.next && R.steps[n.next.i]) {
+    b = R.steps[n.next.i].at;
+    for (let k = n.next.i - 1; k >= 0; k--) if (R.steps[k]) { a = R.steps[k].at; break; }
+  }
+  const p = mapProj(n.pos.lat, n.pos.lon), px = (n.pos.lon + 180) / 360, py = p[1], xy = R.xy;
+  let best = Infinity, at = a;
+  for (let i = a; i < b; i++) {
+    const x0 = xy[2 * i], y0 = xy[2 * i + 1], dx = xy[2 * i + 2] - x0, dy = xy[2 * i + 3] - y0, d2 = dx * dx + dy * dy;
+    const t = d2 > 0 ? Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / d2)) : 0;
+    const ex = x0 + t * dx - px, ey = y0 + t * dy - py, e = ex * ex + ey * ey;
+    if (e < best) { best = e; at = i + t; }
+  }
+  R.prog = at;
+}
+function navDraw(c) {
+  const R = navRt, n = nav;
+  if (!n || !n.on) return;
+  // a light base map: the street map's (or saved / vector) tiles drawn lately - as the range rings decide
+  const lt = !!(mapDrawnL() || {}).light && Date.now() - Math.max(mapTileOk, offTileOkAt, vto.okAt) < 120000;
+  const W = mapWorld(), col = lt ? NAV_COL.light : NAV_COL.dark;
+  // the world copy nearest the view (a route is drawn once: its box's centre)
+  const sh = R ? Math.round(mapState.mx - (R.box[0] + R.box[2]) / 2) : 0;
+  const sx = x => mapW / 2 + (x + sh - mapState.mx) * W, sy = y => mapH / 2 + (y - mapState.my) * W;
+  c.save();
+  c.lineJoin = c.lineCap = 'round';
+  if (R) {
+    const {ix, box} = navLod(R, mapState.z), xy = R.xy, m = 24 / W;
+    const vx0 = mapState.mx - sh - mapW / 2 / W - m, vx1 = mapState.mx - sh + mapW / 2 / W + m;
+    const vy0 = mapState.my - mapH / 2 / W - m, vy1 = mapState.my + mapH / 2 / W + m;
+    const cut = R.prog, ci = Math.floor(cut), cf = cut - ci;
+    const cx = xy[2 * ci] + cf * ((xy[2 * Math.min(ci + 1, R.n - 1)] || 0) - xy[2 * ci]), cy = xy[2 * ci + 1] + cf * ((xy[2 * Math.min(ci + 1, R.n - 1) + 1] || 0) - xy[2 * ci + 1]);
+    // the path of the runs in view: behind the position (up to it) or ahead of it (from it)
+    const path = behind => {
+      c.beginPath();
+      let pen = false;
+      const nb = box.length / 4;
+      for (let b = 0; b < nb; b++) {
+        const k0 = b * 64, k1 = Math.min(ix.length - 1, k0 + 64);
+        if (behind ? ix[k0] > cut : ix[k1] <= cut) { pen = false; if (behind) break; continue; }
+        if (box[4 * b] > vx1 || box[4 * b + 2] < vx0 || box[4 * b + 1] > vy1 || box[4 * b + 3] < vy0) { pen = false; continue; }
+        for (let k = k0; k <= k1; k++) {
+          const i = ix[k], X = sx(xy[2 * i]), Y = sy(xy[2 * i + 1]);
+          if (behind) {
+            if (i > cut) { if (pen) c.lineTo(sx(cx), sy(cy)); return; }
+            if (pen) c.lineTo(X, Y); else { c.moveTo(X, Y); pen = true; }
+          } else {
+            if (i <= cut) continue;
+            if (!pen) { if (k > 0 && ix[k - 1] <= cut) { c.moveTo(sx(cx), sy(cy)); c.lineTo(X, Y); } else c.moveTo(X, Y); pen = true; }
+            else c.lineTo(X, Y);
+          }
+        }
+      }
+    };
+    // behind: dimmer and thinner; ahead: a dark casing under the line
+    path(true);
+    c.globalAlpha = 0.45; c.strokeStyle = NAV_COL.casing; c.lineWidth = 7; c.stroke();
+    c.globalAlpha = 0.5; c.strokeStyle = col; c.lineWidth = 4; c.stroke();
+    path(false);
+    c.globalAlpha = 0.7; c.strokeStyle = NAV_COL.casing; c.lineWidth = 10; c.stroke();
+    c.globalAlpha = 1; c.strokeStyle = col; c.lineWidth = 6; c.stroke();
+    // the dashed line from the route's end to the destination (a destination off the road)
+    const to = n.to;
+    const ex = sx(xy[2 * R.n - 2]), ey = sy(xy[2 * R.n - 1]);
+    if (R.end_gap_m > 20 && to && to.lat !== null && to.lon !== null) {
+      const q = mapProj(to.lat, to.lon), ex0 = xy[2 * R.n - 2], tx = sx(q[0] + Math.round(ex0 - q[0])), ty = sy(q[1]);
+      c.setLineDash([9, 7]);
+      c.beginPath(); c.moveTo(ex, ey); c.lineTo(tx, ty);
+      c.strokeStyle = NAV_COL.casing; c.globalAlpha = 0.6; c.lineWidth = 6; c.stroke();
+      c.strokeStyle = col; c.globalAlpha = 1; c.lineWidth = 3; c.stroke();
+      c.setLineDash([]);
+    }
+    // the next step's point
+    const ns = n.next && R.steps[n.next.i];
+    if (ns && ns.type !== 'arrive') {
+      const x = sx(xy[2 * ns.at]), y = sy(xy[2 * ns.at + 1]);
+      c.beginPath(); c.arc(x, y, 7, 0, 2 * Math.PI);
+      c.fillStyle = NAV_COL.mark; c.fill(); c.lineWidth = 3; c.strokeStyle = NAV_COL.casing; c.stroke();
+      c.beginPath(); c.arc(x, y, 3, 0, 2 * Math.PI); c.fillStyle = col; c.fill();
+    }
+    // a step pressed in the panel: a ring at its point for a few seconds
+    if (navShowAt && navShowAt.id === R.id && Date.now() < navShowAt.until && R.steps[navShowAt.i]) {
+      const s = R.steps[navShowAt.i], x = sx(xy[2 * s.at]), y = sy(xy[2 * s.at + 1]);
+      c.beginPath(); c.arc(x, y, 15, 0, 2 * Math.PI);
+      c.lineWidth = 5; c.strokeStyle = NAV_COL.casing; c.stroke(); c.lineWidth = 3; c.strokeStyle = NAV_COL.mark; c.stroke();
+    }
+  }
+  // the destination's mark (a followed estimate: its own place, as the receiver last named it)
+  const to = n.to;
+  if (to && to.lat !== null && to.lon !== null) {
+    const q = mapProj(to.lat, to.lon);
+    let dx = q[0] - mapState.mx; dx -= Math.round(dx);
+    const x = mapW / 2 + dx * W, y = sy(q[1]);
+    c.globalAlpha = to.stale ? 0.55 : 1;
+    c.beginPath(); c.arc(x, y, 10, 0, 2 * Math.PI);
+    c.fillStyle = NAV_COL.mark; c.fill(); c.lineWidth = 4; c.strokeStyle = NAV_COL.casing; c.stroke();
+    c.lineWidth = 2.5; c.strokeStyle = col; c.stroke();
+    c.beginPath(); c.arc(x, y, 4, 0, 2 * Math.PI); c.fillStyle = col; c.fill();
+    c.globalAlpha = 1;
+  }
+  c.restore();
+}
+// the whole route in view (drive mode's Whole route; the free part of the map)
+function navFitRoute() {
+  const R = navRt;
+  if (!R || !mapW) return;
+  const f = driveOn ? driveFree() : {l: 0, r: mapW, t: 0, b: mapH}, m = 40;
+  const span = Math.max((R.box[2] - R.box[0]) / Math.max(40, f.r - f.l - 2 * m), (R.box[3] - R.box[1]) / Math.max(40, f.b - f.t - 2 * m), 1e-12);
+  mapState.z = Math.max(MAP_MIN_Z, Math.min(18, Math.floor(Math.log2(1 / (span * 256)) * 4) / 4));
+  const W = mapWorld();
+  mapState.mx = (R.box[0] + R.box[2]) / 2 - ((f.l + f.r) / 2 - mapW / 2) / W;
+  mapState.my = (R.box[1] + R.box[3]) / 2 - ((f.t + f.b) / 2 - mapH / 2) / W;
+  mapState.mx -= Math.floor(mapState.mx);
+  mapAutoFit = false;
+  mapClampView();
+  mapDraw();
+}
+
+// --- the Directions panel (rules C3, C4, C23): the map's top-left column, the Viewshed panel's pattern ---
+function navStateTxt(n) { return !n ? '' : n.state === 'failed' ? (n.why || 'No route') : NAV_STATE_TXT[n.state] || ''; }
+function navToTxt(n) {
+  const t = n && n.to;
+  if (!t) return '';
+  if (t.est) return 'Transmitter estimate';
+  if (t.name) return t.name;
+  return t.lat !== null && t.lon !== null ? t.lat.toFixed(5) + ', ' + t.lon.toFixed(5) : '';
+}
+function navPanelRender() {
+  const el = $id('map-nav');
+  if (!el) return;
+  const n = nav, on = !!(n && n.on);
+  if (!on) {
+    if (el.style.display !== 'none') { el.style.display = 'none'; el.innerHTML = ''; el.dataset.html = ''; navPanel.on = false; navPanel.list = ''; navPanel.next = -1; }
+    return;
+  }
+  el.style.display = '';
+  if (!navPanel.open) {   // closed: a chip opens it again (the navigation goes on)
+    el.classList.add('chip');
+    const h = `<button type="button" class="map-btn nv-chip" onclick="navPanelSet(true)" title="Open the directions">${icon('navigate')}<span>Directions</span></button>`;
+    if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; navPanel.list = ''; navPanel.next = -1; }
+    return;
+  }
+  if (el.classList.contains('chip')) { el.classList.remove('chip'); el.innerHTML = ''; }
+  const f = navFbFor('panel') || navFbFor('stop');
+  const st = navStateTxt(n), vo = navVoiceOn(), u = navUnits();
+  const head = `<div class="map-vs-h"><span class="t">${icon('navigate')}<span>Directions</span></span>` +
+    `<span class="x cl" onclick="navPanelSet(false)" role="button" title="Close the panel; the directions go on">${icon('close')}</span></div>`;
+  const top = `<div class="nv-to">${icon(n.to && n.to.est ? 'target' : 'pin', 't')}<span>${escapeHtml(navToTxt(n))}</span></div>` +
+    (st ? `<div class="nv-st${n.state === 'failed' || n.state === 'off_route' || n.state === 'no_position' ? ' w' : ''}">${escapeHtml(st)}</div>` : '') +
+    (n.left_m !== null && n.state !== 'failed' && n.state !== 'routing' ? `<div class="nv-sum">${escapeHtml(navLeft(n))}</div>` : '');
+  const ctl = `<div class="map-vs-row nv-ctl"><button type="button" class="map-btn" onclick="navStop('panel')" title="End the directions">${(f && f.busy ? icon('spin', 'spin') : icon('stop'))}<span>Stop</span></button>` +
+    `<label title="Spoken directions"><input type="checkbox" class="sw" id="nv-voice" ${vo ? 'checked ' : ''}onchange="navVoicePress('panel', this)"> Voice</label>` +
+    `<span class="map-seg nv-units" title="Units">${['km', 'mi'].map(k => `<button type="button" class="${k === u ? 'on' : ''}" aria-pressed="${k === u}" onclick="navUnitsSet('${k}')">${k}</button>`).join('')}</span></div>` +
+    (navPanel.msg ? `<div class="nv-err">${icon('warn', 't')}<span>${escapeHtml(navPanel.msg)}</span></div>` : '') +
+    (f && f.err ? `<div class="nv-err">${icon('warn', 't')}<span>${escapeHtml(f.err)}</span></div>` : '');
+  const h = head + top + ctl;
+  // two parts: the top (rebuilt when its text changes) and the steps (kept: their scroll stays)
+  let T = el.querySelector(':scope > .nv-top'), L = el.querySelector(':scope > .nv-steps');
+  if (!T || !L) {
+    el.innerHTML = '<div class="nv-top"></div><div class="nv-steps" role="list"></div>';
+    el.dataset.html = '';
+    T = el.firstChild; L = el.lastChild;
+    navPanel.list = '';
+  }
+  if (el.dataset.html !== h) { el.dataset.html = h; T.innerHTML = h; }
+  // the steps: built when the route or the units change; the next one marked and kept in view
+  const key = navRt ? navRt.id + '|' + u : '';
+  if (navPanel.list !== key) {
+    navPanel.list = key;
+    navPanel.next = -1;
+    const o = navSentCtx(false);
+    L.innerHTML = !navRt ? '' : navRt.steps.map((s, i) => !s ? '' :
+      `<button type="button" class="nv-row" role="listitem" data-i="${i}" onclick="navShowStep(${i})" title="Show it on the map">` +
+      `<span class="nv-ic">${navIcon(s)}</span><span class="nv-tx">${escapeHtml(navSentence(s, o))}</span>` +
+      `<span class="nv-d">${s.type === 'arrive' || s.dist_m === null ? '' : escapeHtml(navDist(s.dist_m))}</span></button>`).join('');
+  }
+  const ni = n.next && navRt && navRt.steps[n.next.i] ? n.next.i : -1;
+  if (navPanel.next !== ni) {
+    navPanel.next = ni;
+    for (const r of L.children) {
+      const i = +r.dataset.i;
+      r.classList.toggle('next', i === ni);
+      r.classList.toggle('past', ni >= 0 && i < ni);
+      if (i === ni) r.setAttribute('aria-current', 'step'); else r.removeAttribute('aria-current');
+    }
+    const r = L.querySelector('.nv-row.next');
+    if (r) {   // (in view inside the list only: the page itself does not scroll)
+      const top = r.offsetTop, bot = top + r.offsetHeight;   // (the list is the row's offsetParent)
+      if (top < L.scrollTop) L.scrollTop = top;
+      else if (bot > L.scrollTop + L.clientHeight) L.scrollTop = bot - L.clientHeight;
+    }
+  }
+}
+function navPanelSet(open) { navPanel.open = !!open; navPanelRender(); if (mapCv) mapDraw(); }
+function navShowStep(i) {
+  const R = navRt, s = R && R.steps[i];
+  if (!s) return;
+  navShowAt = {id: R.id, i, until: Date.now() + 4000};
+  const ll = mapUnproj(R.xy[2 * s.at], R.xy[2 * s.at + 1]);
+  mapAutoFit = false;
+  mapCenterOn(ll[0], ll[1] - 360 * Math.floor((ll[1] + 180) / 360), Math.max(mapState.z, 15));
+  setTimeout(() => mapDraw(), 4100);
+}
+
+// --- drive mode (rules C9 - C14): Navigate, Voice, the turn card, the strip, Pick on the map ---
+function navCardRender() {
+  const card = $id('dv-turn');
+  if (!card) return;
+  const n = nav, on = !!(driveOn && n && n.on);
+  document.body.classList.toggle('drive-nav', on);
+  if (card.hidden === on) { card.hidden = !on; driveLayout(); if (driveOn && mapW) driveFollowTick(true); }
+  if (!on) return;
+  const st = n.state === 'guiding' && n.next ? '' : n.state || 'routing';
+  let arr, dist, name, cls = '', eta = '', th = null;
+  if (st) {
+    const ic = NAV_STATE_IC[st] || ['hourglass', ''];
+    arr = icon(ic[0]); dist = escapeHtml(navStateTxt(n) || NAV_STATE_TXT.routing);
+    name = st === 'arrived' ? escapeHtml(navToTxt(n)) : '';
+    cls = 'st' + (ic[1] ? ' ' + ic[1] : '');
+  } else {
+    arr = navIcon(n.next); dist = escapeHtml(navDist(n.next.dist_m));
+    name = escapeHtml(navShort(n.next)); eta = escapeHtml(navLeft(n).replace(/(?<! ·) (?!· )/g, '\u00a0')); th = n.then;
+  }
+  const key = [cls, arr, dist, name, eta, th ? navIcon(th) : ''].join('|');
+  if (card.dataset.k === key) return;
+  card.dataset.k = key;
+  card.className = 'dv-turn' + (cls ? ' ' + cls : '');
+  $id('dv-t-arr').innerHTML = arr;
+  $id('dv-t-dist').innerHTML = dist;
+  $id('dv-t-name').innerHTML = name;
+  $id('dv-t-eta').innerHTML = eta;
+  const te = $id('dv-t-then');
+  te.hidden = !th;
+  $id('dv-t-then-i').innerHTML = th ? navIcon(th) : '';
+  navCardFit();
+}
+// the road's name has its line: one step smaller (seven eighths) before an ellipsis cuts it
+function navCardFit() {
+  const e = $id('dv-t-name');
+  if (!e || !driveOn || $id('dv-turn').hidden) return;
+  e.style.fontSize = '';
+  if (e.scrollWidth > e.clientWidth + 1) e.style.fontSize = (parseFloat(getComputedStyle(e).fontSize) * 7 / 8).toFixed(1) + 'px';
+}
+function navDriveSync() {
+  const b = $id('dv-nav'), v = $id('dv-voice');
+  if (!b || !driveOn) return;
+  const have = navHave(), on = !!(nav && nav.on), vo = navVoiceOn();
+  for (const e of [b, v]) { e.classList.toggle('dis', !have); e.setAttribute('aria-disabled', have ? 'false' : 'true'); }
+  b.classList.toggle('on', on || navPopOn);
+  b.setAttribute('aria-expanded', navPopOn ? 'true' : 'false');
+  v.classList.toggle('on', have && vo);
+  v.setAttribute('aria-pressed', vo ? 'true' : 'false');
+}
+function navDrivePress() {
+  if (!navHave()) { navStripMsg(NAV_NO_RX); return; }
+  if (navPopOn) navPopClose(false); else navPopOpen();
+}
+function navPopRows() {
+  const on = !!(nav && nav.on), e = driveEst(), id = driveVfo(), dec = decimatorInfo.find(d => d.id === id);
+  const vf = dec ? `D${id} · ${(vfoCenterMhz(dec) + dec.freq_offset_hz / 1e6).toFixed(4)} MHz` : '';
+  const row = (act, ic, t, sub, dis) => `<button type="button" class="dv-nr${dis ? ' dis' : ''}" ${dis ? 'aria-disabled="true" ' : ''}onclick="navPopAct('${act}')">` +
+    `${icon(ic)}<span>${t}${sub ? `<small>${escapeHtml(sub)}</small>` : ''}</span></button>`;
+  return (on ? row('stop', 'stop', 'Stop') + row('whole', 'fit', 'Whole route') : '') +
+    row('tx', 'target', 'To the transmitter', e ? vf : 'No estimate yet', !e) + row('pick', 'pin', 'Pick on the map');
+}
+function navPopOpen() {
+  const pop = $id('dv-nav-pop');
+  driveLayClose(false);
+  navPopOn = true;
+  navPopDismiss.opened();
+  $id('dv-nav-body').innerHTML = navPopRows();
+  pop.hidden = false;
+  navPopPlace();
+  navDriveSync();
+}
+function navPopClose(focusBtn) {
+  if (!navPopOn) return;
+  navPopOn = false;
+  $id('dv-nav-pop').hidden = true;
+  navDriveSync();
+  if (focusBtn) $id('dv-nav').focus();
+}
+function navPopPlace() {
+  const pop = $id('dv-nav-pop');
+  if (!navPopOn || pop.hidden) return;
+  const b = $id('dv-nav').getBoundingClientRect(), c = driveBtnBox();
+  const land = window.matchMedia && matchMedia('(orientation: landscape)').matches;
+  const r = land ? {left: b.left - 1, right: b.left - 8, top: b.bottom + 4, bottom: b.top - 4}
+                 : {left: b.left, right: b.right, top: b.top - 4, bottom: innerHeight};
+  popPlace(pop, land ? r : {left: b.left, right: b.right, top: Math.min(b.top, c.top) - 4, bottom: innerHeight}, {align: 'right', m: 12});
+}
+const navPopDismiss = popDismiss({pop: () => $id('dv-nav-pop'), btn: () => navPopOn ? $id('dv-nav') : null, close: navPopClose, place: navPopPlace});
+function navPopAct(a) {
+  if (a === 'tx' && !driveEst()) return;   // (no estimate: the row says so and does nothing)
+  navPopClose(false);
+  if (a === 'stop') navStop('drive');
+  else if (a === 'whole') { driveFollowSet(false); navFitRoute(); }
+  else if (a === 'tx') navEstGo(driveVfo(), 'drive');
+  else if (a === 'pick') navPickStart();
+}
+function navPickStart() {
+  navPick = true;
+  navStripShow(`${icon('pin')}<span>Press the destination</span><button type="button" class="dv-btn" onclick="navPickEnd()">Cancel</button>`, false);
+}
+function navPickEnd() {
+  if (!navPick) return;
+  navPick = false;
+  navStripHide();
+}
+// the press on the map (the map's press code: one pointer, not moved, not two fingers)
+function navPickAt(x, y) {
+  if (!navPick) return;
+  const ll = mapScreenToLatLon(x, y);
+  navPickEnd();
+  navGo({lat: ll[0], lon: ll[1], name: ''}, 'drive');
+}
+function navStripShow(html, msg) {
+  const s = $id('dv-strip');
+  if (!s) return;
+  clearTimeout(navStripT);
+  s.className = 'dv-strip' + (msg ? ' msg' : '');
+  s.innerHTML = html;
+  s.hidden = false;
+  driveLayout();
+}
+function navStripHide() { const s = $id('dv-strip'); if (s) { s.hidden = true; s.innerHTML = ''; } }
+// a sentence in the strip for a few seconds (a refusal, no directions, no voice); a pick waiting stays
+function navStripMsg(t) {
+  if (!driveOn) return;
+  navPick = false;
+  navStripShow(`${icon('warn')}<span>${escapeHtml(t)}</span>`, true);
+  navStripT = setTimeout(navStripHide, 6000);
+}
+
+// --- the voice (rule C8) ---
+function navVoiceOn() { try { return localStorage.getItem(NAV_VOICE_KEY) !== '0'; } catch (e) { return true; } }
+function navVoices() { const S = window.speechSynthesis; try { return S && S.getVoices ? S.getVoices() || [] : []; } catch (e) { return []; } }
+function navHasVoice() { return !!(window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined') && navVoices().length > 0; }
+// the voice: English, a local one before a network one, the browser's own language (en-GB ...) before
+// other English, its default before the rest; picked again when the list changes (voiceschanged)
+function navVoicePick() {
+  let best = null, bs = -1;
+  const lang = String(navigator.language || '').toLowerCase().replace('_', '-');
+  for (const v of navVoices()) {
+    const l = String(v.lang || '').toLowerCase().replace('_', '-');
+    if (!/^en(-|$)/.test(l)) continue;
+    const s = (v.localService ? 8 : 0) + (l === lang ? 4 : l === 'en-us' || l === 'en-gb' ? 2 : 0) + (v.default ? 1 : 0);
+    if (s > bs) { bs = s; best = v; }
+  }
+  navVoice.v = best;
+  return best;
+}
+function navVoicePress(where, el) {
+  navPrime();
+  if (!navHave() && where !== 'panel') { navStripMsg(NAV_NO_RX); return; }
+  if (!navHasVoice()) {
+    if (el) el.checked = navVoiceOn();
+    if (where === 'panel') { navPanel.msg = NAV_NO_VOICE; navPanelRender(); } else navStripMsg(NAV_NO_VOICE);
+    return;
+  }
+  const on = !navVoiceOn();
+  try { localStorage.setItem(NAV_VOICE_KEY, on ? '1' : '0'); } catch (e) {}
+  if (!on) navHush();
+  navPanel.msg = '';
+  navRender();
+}
+// a press is the moment a browser lets a page start speaking: an empty, silent utterance then
+function navPrime() {
+  const S = window.speechSynthesis;
+  if (navVoice.primed || !S || typeof SpeechSynthesisUtterance === 'undefined') return;
+  navVoice.primed = true;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; S.speak(u); } catch (e) {}
+}
+// the radio's audio lowered to a quarter while the voice speaks (the audio engine's gain, ramped 150 ms)
+function navDuck(on) {
+  const A = typeof audioEngine !== 'undefined' ? audioEngine : null;
+  if (!A) return;
+  navVoice.ducked = !!on;
+  A.duck = on ? 0.25 : 1;
+  if (!A.gain || !A.ctx) return;
+  const p = A.gain.gain, t = A.ctx.currentTime;
+  try {
+    p.cancelScheduledValues(t);
+    p.setValueAtTime(p.value, t);
+    p.linearRampToValueAtTime(A.volume * A.duck, t + 0.15);
+  } catch (e) { p.value = A.volume * A.duck; }
+}
+// how long a sentence may take before the audio comes back anyway (a browser that never reports its end)
+function navSpeechMs(t) { return Math.min(30000, 2500 + 450 * String(t).split(/\s+/).length); }
+function navSpeak(text) {
+  const S = window.speechSynthesis;
+  if (!S || typeof SpeechSynthesisUtterance === 'undefined' || !navVoices().length) return false;
+  const g = ++navVoice.gen;
+  const end = () => {
+    if (navVoice.gen !== g) return;   // (a later sentence cut this one: its own end restores)
+    clearTimeout(navVoice.t);
+    navVoice.t = 0;
+    navVoice.utt = null;
+    navDuck(false);
+  };
+  let u;
+  try {
+    u = new SpeechSynthesisUtterance(text);
+    const v = navVoice.v || navVoicePick();
+    if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-US';
+    u.rate = 1;
+    u.onend = end;
+    u.onerror = end;
+  } catch (e) { return false; }
+  clearTimeout(navVoice.t);
+  try { if (S.speaking || S.pending) S.cancel(); } catch (e) {}   // (a new say cuts the one being spoken)
+  navVoice.utt = u;   // (kept: a browser may drop an utterance no script holds, and its end with it)
+  navDuck(true);
+  navVoice.t = setTimeout(end, navSpeechMs(text));
+  try { S.speak(u); } catch (e) { end(); return false; }
+  return true;
+}
+// silence now (Voice off, Stop, the tab hidden, leaving): the audio back
+function navHush() {
+  navVoice.gen++;
+  clearTimeout(navVoice.t);
+  navVoice.t = 0;
+  navVoice.utt = null;
+  try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) {}
+  if (navVoice.ducked) navDuck(false);
+}
+
+// --- everything drawn from the state ---
+function navRender() {
+  if ((!nav || !nav.on) && navVoice.utt) navHush();
+  navCardRender();
+  navDriveSync();
+  navPanelRender();
+  if (navPopOn) $id('dv-nav-body').innerHTML = navPopRows();
+  if (mapCv) mapDraw();
+}
+(function navInit() {
+  if (window.speechSynthesis && speechSynthesis.addEventListener)
+    speechSynthesis.addEventListener('voiceschanged', () => { navVoice.v = null; navVoicePick(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') navHush(); });
+  // Esc: Pick on the map ends first (the Navigate popover's Esc is popDismiss's, before this)
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && navPick && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); navPickEnd(); }
+  }, true);
+})();
+
+// ============================================================================
 // 🚗 DRIVE MODE (docs/dev/drive-mode.md)
 // ============================================================================
 // The user asked (2026-11-18): "a drive mode - direction finding is often done from a vehicle: a
@@ -48514,6 +49527,7 @@ function driveSync() {
   const rs = $id('dv-reset'), can = driveCanReset();
   rs.classList.toggle('dis', !can);
   rs.setAttribute('aria-disabled', can ? 'false' : 'true');
+  navDriveSync();   // (🧭 Navigate, Voice)
 }
 
 // --- the buttons ---
@@ -48525,11 +49539,23 @@ function driveReset() {
   driveVfoApply();
   rdfReset();
 }
+// the box of the ten buttons (not 🧭 Navigate and Voice: they sit in the map's corner beside them)
+const DRIVE_BTNS = ['dv-prev', 'dv-next', 'dv-audio', 'dv-reset', 'dv-exit', 'dv-follow', 'dv-out', 'dv-in', 'dv-lay', 'dv-day'];
+function driveBtnBox() {
+  let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+  for (const id of DRIVE_BTNS) {
+    const q = $id(id).getBoundingClientRect();
+    if (!q.width) continue;
+    l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom);
+  }
+  return l === Infinity ? $id('dv-ctl').getBoundingClientRect() : {left: l, top: t, right: r, bottom: b};
+}
 // the map's middle for Follow and the zoom buttons: the part the HUD leaves free (CSS px)
 function driveFree() {
-  const W = innerWidth, H = innerHeight, r = $id('dv-read').getBoundingClientRect(), c = $id('dv-ctl').getBoundingClientRect();
+  const W = innerWidth, H = innerHeight, r = $id('dv-read').getBoundingClientRect(), c = driveBtnBox();
   const port = !(window.matchMedia && matchMedia('(orientation: landscape)').matches);
-  const f = port ? {l: 0, r: W, t: r.bottom, b: c.top} : {l: r.right, r: c.left, t: 0, b: H};
+  const tc = $id('dv-turn'), t = tc && !tc.hidden ? tc.getBoundingClientRect() : r;   // (🧭 the turn card while navigating)
+  const f = port ? {l: 0, r: W, t: Math.max(r.bottom, t.bottom), b: c.top} : {l: Math.max(r.right, t.right), r: c.left, t: 0, b: H};
   if (!(f.r - f.l > 40 && f.b - f.t > 40)) return {l: 0, r: W, t: 0, b: H};   // (a tiny window: the whole map)
   return f;
 }
@@ -48595,6 +49621,7 @@ function driveTick() {
 function driveLayToggle() { if (driveLayOn) driveLayClose(false); else driveLayOpen(); }
 function driveLayOpen() {
   const pop = $id('dv-lay-pop'), btn = $id('dv-lay');
+  navPopClose(false);
   driveLayOn = true;
   driveLayDismiss.opened();
   $id('dv-lay-body').innerHTML = mapLayHtml(['base', 'df'], 'drive');
@@ -48618,7 +49645,7 @@ function driveLayClose(focusBtn) {
 function driveLayPlace() {
   const pop = $id('dv-lay-pop');
   if (!driveLayOn || pop.hidden) return;
-  const b = $id('dv-lay').getBoundingClientRect(), c = $id('dv-ctl').getBoundingClientRect();
+  const b = $id('dv-lay').getBoundingClientRect(), c = driveBtnBox();
   const land = window.matchMedia && matchMedia('(orientation: landscape)').matches;
   const r = land ? {left: c.left - 1, right: c.left - 8, top: b.bottom + 4, bottom: b.top - 4}
                  : {left: b.left, right: b.right, top: c.top - 4, bottom: innerHeight};
@@ -48645,6 +49672,13 @@ function driveLayout() {
   r.setProperty('--dv-ab', Math.round(innerHeight - f.b) + 'px');
   r.setProperty('--dv-oc', Math.round((f.l + f.r) / 2) + 'px');
   r.setProperty('--dv-ot', Math.round(f.t + 12) + 'px');
+  navCardFit();
+  // 🧭 the strip (Press the destination, a refusal): the top of the free part, the offline notice under it
+  const st = $id('dv-strip'), sh = st && !st.hidden ? st.offsetHeight + 8 : 0;
+  r.setProperty('--dv-sl', Math.round((f.l + f.r) / 2) + 'px');
+  r.setProperty('--dv-st', Math.round(f.t + 12) + 'px');
+  if (sh) r.setProperty('--dv-ot', Math.round(f.t + 12 + sh) + 'px');
+  navPopPlace();
 }
 
 // --- the screen kept awake (Screen Wake Lock; HTTPS only - the page is): asked for on entering
@@ -48693,6 +49727,7 @@ function driveEnter() {
   driveVfoApply();
   send('GET_MAP');
   send('GET_RDF');
+  navCardRender();   // (🧭 the turn card while navigating - before the free part is measured)
   driveLayout();
   driveRender(true);
   driveFollowTick(true);
@@ -48704,6 +49739,9 @@ function driveEnter() {
 function driveLeave() {
   if (!driveOn) return;
   driveLayClose(false);
+  navPopClose(false);   // (🧭 the Navigate popover; a Pick on the map waiting ends)
+  navPickEnd();
+  navStripHide();
   tipHide();
   clearInterval(driveTimer);
   driveTimer = 0;
@@ -48715,7 +49753,7 @@ function driveLeave() {
     mapState.z = k.z; mapState.mx = k.mx; mapState.my = k.my; mapState.rdfVfo = k.rdfVfo; mapState.rdfTid = k.rdfTid;
     mapAutoFit = k.fit;
   }
-  document.body.classList.remove('drive', 'drive-day');
+  document.body.classList.remove('drive', 'drive-day', 'drive-nav');
   $id('drive-hud').hidden = true;
   if (location.hash === '#drive') history.replaceState(null, '', location.pathname + location.search);
   rpApply();
