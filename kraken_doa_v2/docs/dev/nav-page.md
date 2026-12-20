@@ -366,7 +366,19 @@ longest spoken sentence 16 words, the arrival with an end gap ("You have
 arrived. It is on the left. The destination is 100 metres from the road.");
 the longest with a distance 10 ("In 500 metres, keep right onto George Bolt
 Memorial Drive."); the longest with a then part 10 ("Turn left to stay on
-Albert Street, then turn left.").
+Albert Street, then turn left."). On fourteen real routes (r7, the page's own
+functions): 18 words, two roundabouts 160 m apart ("At the roundabout, take
+the 1st exit onto Kimbolton Road, then at the roundabout, take the 3rd
+exit."); a near say with "to stay on" a long name 17. Met there: one large
+roundabout (the Basin Reserve, `exit_n` 7), two turns toward a place, 21
+steps "to stay on" (mostly roundabouts and keeps on a state highway), 36
+short then parts.
+
+Seen on the merged page, not this part's: with no position at all yet
+(`routing`, `no_position` at the start) drive mode stays North up (part E's
+`dvSync` needs a fix); leaving drive mode closes the search pin's popup (a
+press on the pin opens it again); `dvS.tb` follows `nav.pos.hdg` up to
+0.3 s late after a turn.
 
 **Tests** (scratch `tmp/nav/c3`, outputs carry the commit): t20 the five rules
 (80 checks: the list, the card, the voice's now and near, hand-written from
