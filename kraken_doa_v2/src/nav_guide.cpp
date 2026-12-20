@@ -77,6 +77,12 @@ std::vector<Region> list_regions() {
     return out;
 }
 
+std::string regions_sig(const std::vector<Region>& v) {
+    std::string s;
+    for (const Region& r : v) s += r.id + ":" + std::to_string(r.generation) + ";";
+    return s;
+}
+
 struct OpenFile {
     std::unique_ptr<roads::RoadFile> f;
     uint64_t gen = 0;
@@ -164,6 +170,7 @@ double g_arrived_at = 0;
 bool g_start_due = false;          // the first route of this navigation: `start` not said yet
 std::vector<uint8_t> g_said;       // per step: bit 0 far, 1 near, 2 now, 3 arrive
 double g_fail_lat = 0, g_fail_lon = 0;
+std::string g_fail_regs;           // the regions (ids, generations) when the route failed
 std::map<std::string, bool> g_released;   // ids released since the last tick
 
 std::string num(double v, int prec) {
@@ -204,7 +211,7 @@ void thin(const Route& r, double tol_m, const std::vector<char>& force, std::vec
     for (size_t i = 1; i < n; i++)
         if ((*keep)[i]) st.push_back({a, i}), a = i;
     while (!st.empty()) {
-        auto [i0, i1] = st.back();
+        const size_t i0 = st.back().first, i1 = st.back().second;   // (no structured binding: Apple clang 14 can't capture one)
         st.pop_back();
         if (i1 <= i0 + 1) continue;
         // planar frame at i0
@@ -596,6 +603,7 @@ void worker() {
                 g_retry_after = now_s() + RETRY_S;
                 g_fail_lat = job.from.lat;
                 g_fail_lon = job.from.lon;
+                g_fail_regs = regions_sig(regs);
                 if (!g_act.r) {
                     g_state = "failed";
                     g_why = why;
@@ -674,11 +682,13 @@ void tick_once() {
     if (want.est) est_ok = rdfmap::estimate(want.vfo, &est_lat, &est_lon);
     std::map<std::string, bool> released;
     std::vector<Region> regs;
+    bool look = false;   // failed with no route: is there other road data now (every 15 s)?
     {
         std::lock_guard<std::mutex> lk(g_mu);
         released.swap(g_released);
+        look = g_state == "failed" && !g_act.r && now_s() >= g_retry_after;
     }
-    if (!released.empty()) regs = list_regions();
+    if (!released.empty() || look) regs = list_regions();
 
     std::string msg;
     {
@@ -725,6 +735,8 @@ void tick_once() {
                 drop_route_locked();
                 g_state = "failed";
                 g_why = "The road data was removed";
+                g_fail_regs = regions_sig(regs);
+                g_retry_after = t + RETRY_S;
                 std::cout << "navigation: no route (the road data was removed)" << std::endl;
             } else if (now_r->generation != g_act.gen) {
                 if (usable) request_locked(REGION, from);
@@ -735,11 +747,13 @@ void tick_once() {
         const bool searching = g_job_running || g_pending;
         // no route yet: one is worked out when a position comes
         if (!g_act.r && usable && !searching && g_state != "failed") request_locked(FIRST, from);
-        // failed: tried again after 15 s once the station has moved 100 m or the estimate is back
-        if (!g_act.r && usable && !searching && g_state == "failed" && t >= g_retry_after && g_why != "The road data was removed" &&
-            (flat_m(g_fail_lat, g_fail_lon, loc.lat, loc.lon) > 100 || g_dest.est)) {
+        // failed: tried again after 15 s once the station has moved 100 m, for a followed
+        // estimate, or when the road data changed (a region added, replaced, back)
+        if (!g_act.r && usable && !searching && g_state == "failed" && t >= g_retry_after) {
+            const bool other_data = look && regions_sig(regs) != g_fail_regs;
+            if (other_data || (g_why != "The road data was removed" && (flat_m(g_fail_lat, g_fail_lon, loc.lat, loc.lon) > 100 || g_dest.est)))
+                request_locked(FIRST, from);
             g_retry_after = t + RETRY_S;
-            request_locked(FIRST, from);
         }
         bool start_tick = false;
         if (g_act.r && usable) {
