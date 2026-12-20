@@ -6,6 +6,7 @@
 #include "recorder.hpp"
 #include "submit.hpp"
 #include "offline_maps.hpp"
+#include "roads_store.hpp"
 #include "utils/json_escape.hpp"
 #include "utils/host_check.hpp"
 #include "utils/parse_num.hpp"
@@ -1001,6 +1002,20 @@ offmap::Done om_later(Res* res, std::shared_ptr<bool> aborted) {
         });
     };
 }
+// Road data (roads_store.hpp): an answer of POST /roads_upload with the offline-maps
+// routes' headers; close = the connection is closed once the answer is out (a body
+// whose length is not known)
+template <typename Res>
+void rd_send(Res* res, const roads::Reply& r, bool close) {
+    res->writeStatus(offmap::status_line(r.code));
+    res->writeHeader("X-Content-Type-Options", "nosniff");
+    res->writeHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    res->writeHeader("Cross-Origin-Resource-Policy", "same-origin");
+    res->writeHeader("Content-Type", "text/plain; charset=utf-8");
+    res->writeHeader("Cache-Control", "no-store");
+    if (r.code == 503) res->writeHeader("Retry-After", "1");
+    res->end(r.body, close);
+}
 // the part after prefix, raw: no '%' (nothing encoded is taken), no query
 bool om_rest(uWS::HttpRequest* req, std::string_view prefix, std::string_view* rest) {
     const std::string_view url = req->getUrl();
@@ -1414,6 +1429,74 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                     offmap::upload_on_drain(st->up, [res, st]() {
                         if (!loop) return;
                         loop->defer([res, st]() { if (!*st->aborted) res->resume(); });
+                    });
+                }
+            });
+        })
+        .post("/roads_upload/*", [](auto* res, auto* req) {
+            // Road data (docs/dev/navigation.md rule S4): an OpenStreetMap extract, the raw
+            // file as the body - behind the offline maps' gate (header, Host / Origin, token);
+            // the store writes it on a thread of its own, this loop only hands chunks over
+            if (!om_allowed(res, req)) return;
+            const std::string_view url = req->getUrl();
+            const std::string_view prefix = "/roads_upload/";
+            const std::string name = url.size() > prefix.size() ? url_decode(url.substr(prefix.size())) : std::string();
+            const std::string_view cl = req->getHeader("content-length");
+            uint64_t len = 0;
+            const bool has_len = !cl.empty() && offmap::parse_uint(cl, uint64_t(1) << 50, &len);
+            if (!cl.empty() && !has_len) { rd_send(res, roads::Reply{400, "Bad length"}, true); return; }
+            // a refusal before the body: answered at once, the body read and dropped to its end
+            // (a browser reads no answer before it has sent the whole body: a connection
+            // closed under it is "network error", not the sentence), then the connection closed
+            auto refuse_early = [res, has_len, len](const roads::Reply& r) {
+                rd_send(res, r, !has_len);
+                if (has_len && len > 0)
+                    res->onData([res](std::string_view, bool last) { if (last) res->close(); });
+            };
+            if (!request_name_ok(name)) { refuse_early(roads::Reply{400, "Not a valid file name"}); return; }
+            struct St {
+                roads::UploadP up;
+                bool answered = false, paused = false;
+            };
+            auto st = std::make_shared<St>();
+            roads::Reply refusal;
+            // the store's one answer (any thread): on this loop, unless the client left
+            roads::Done done = [res, st](roads::Reply r) {
+                if (!loop) return;
+                loop->defer([res, st, r = std::move(r)]() {
+                    if (st->answered) return;
+                    st->answered = true;
+                    st->up.reset();
+                    if (st->paused) { st->paused = false; res->resume(); }
+                    // (in the middle of the body: the rest is read and dropped, as above)
+                    rd_send(res, r, false);
+                });
+            };
+            st->up = roads::upload_begin(name, has_len, len, std::move(done), &refusal);
+            if (!st->up) { refuse_early(refusal); return; }
+            res->onAborted([st]() {
+                st->answered = true;
+                if (st->up) roads::upload_abort(st->up);
+                st->up.reset();
+            });
+            res->onData([res, st](std::string_view chunk, bool last) {
+                if (!st->up) {
+                    if (last && st->answered) res->close();   // a refusal's dropped body ended
+                    return;
+                }
+                bool pause = false;
+                if (!roads::upload_data(st->up, chunk, &pause)) { st->up.reset(); return; }   // (its answer is on the way)
+                if (last) { roads::upload_finish(st->up); return; }
+                if (pause && !st->paused) {
+                    st->paused = true;
+                    res->pause();
+                    roads::upload_on_drain(st->up, [res, st]() {
+                        if (!loop) return;
+                        loop->defer([res, st]() {
+                            if (st->answered || !st->paused) return;
+                            st->paused = false;
+                            res->resume();
+                        });
                     });
                 }
             });

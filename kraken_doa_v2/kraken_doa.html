@@ -1583,6 +1583,9 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-off .off-foot {display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .map-off .off-foot .u {flex:1 1 auto;color:var(--t4)}
 .map-off .off-list {max-height:none}
+/* 🚗 Road data (OFFLINE MAPS, the panel's last part): Get an extract is a link that looks like the buttons */
+.map-off a.map-btn {text-decoration:none;box-sizing:border-box;gap:0}
+.map-off .rd-foot {margin-top:3px}
 .ml-sv {flex:none;margin:0 auto 0 -6px;font-size:9px;line-height:12px;padding:0 3px;border:1px solid var(--l4);border-radius:3px;color:var(--t3);vertical-align:1px}
 /* 🗺 the vector base map (VECTOR BASE MAP in the script): MapLibre's canvas under the map's canvas, as
    large as the page's map (vecFrame sizes it), never a target of the pointer or the keyboard; its
@@ -6310,6 +6313,13 @@ const offColR = {r: 0, b: 0};   // the top-left column's right / bottom edge ove
 // the outlines of saved cells areas (set:area:created -> Float64Array of segments; null = asked)
 let offVec = null;
 const offCellsAt = new Map();
+// 🚗 Road data for directions (OFFLINE MAPS, the panel's Road data part; docs/dev/navigation.md section 6):
+// the receiver's last {"roads"} state (null: none yet - a receiver without road data never sends one,
+// and then the part is not shown), this page's own upload ({id, name, ctl: AbortController} or null),
+// the receiver's sentence for a refused upload (shown until the next action), the commands waiting for
+// their ack (req -> callback)
+let rdState = null, rdUp = null, rdMsg = '';
+const rdPend = new Map();
 // 🔍 the map search (see 🔍 MAP SEARCH): the text searched, the rows listed
 // (+ the highlighted one, the list shown), OpenStreetMap's rows for srchOnlQ,
 // the status line, the online request running (for which text), the answers
@@ -13861,6 +13871,7 @@ function connect() {
           }
           else if(msg.map) { mapOnMessage(msg.map); }
           else if(msg.offline_maps) { offOnState(msg.offline_maps); }   // 🗺 the receiver's offline maps (OFFLINE MAPS)
+          else if(msg.roads) { rdOnState(msg.roads); }   // 🚗 road data for directions (OFFLINE MAPS, Road data)
           else if(msg.savedfreq) { sfOnMessage(msg.savedfreq); }
           else if(msg.sfscan) { sfsOnMessage(msg.sfscan); }
           else if(msg.trunk) { tkOnStatus(msg.trunk); }
@@ -32898,8 +32909,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       `<button type="button" class="x cl" data-act="close" aria-label="Close Offline maps" title="Close Offline maps.">${icon('close')}</button>` +
       `<button type="button" class="x" id="map-off-fold" data-act="fold" aria-label="Fold / unfold Offline maps" title="Fold / unfold"></button></div>` +
       `<div class="map-vs-body"><div id="off-save"></div><div class="off-sec" id="off-dl"></div><div class="off-sec" id="off-run"></div>` +
-      `<div class="off-sec off-list" id="off-list"></div><div class="off-sec" id="off-foot"></div></div>`;
+      `<div class="off-sec off-list" id="off-list"></div><div class="off-sec" id="off-foot"></div><div class="off-sec" id="off-roads"></div></div>`;
     el.addEventListener('click', offClick);
+    $id('off-roads').addEventListener('click', rdClick);
   }
   function offRender() {
     const el = $id('map-off');
@@ -32918,6 +32930,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     offSetHtml($id('off-run'), offRunHtml());
     offSetHtml($id('off-list'), offListHtml());
     offSetHtml($id('off-foot'), offFootHtml());
+    offSetHtml($id('off-roads'), rdHtml());
   }
   // A part of the panel to this HTML - IN PLACE: the elements stay (a control pressed or focused
   // while the counts change is the same element: no lost click, no lost focus); only what differs
@@ -33250,6 +33263,191 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     x.onabort = () => say(en + ': cancelled', false);
     say(icon('upload', 't') + '<span>' + en + ': starting…</span>', false, true, x);
     x.send(f);
+  }
+  // --- 🚗 Road data (docs/dev/navigation.md section 6, rules P1 - P10; the receiver: src/roads_store.cpp):
+  // the regions the receiver keeps for directions, compiled from OpenStreetMap extracts the user adds
+  // here. The rows are the receiver's state only (P5); this page adds just its own upload's row until the
+  // receiver lists that id. Every text from the receiver is escaped (offTx), every number goes through offI.
+  const RD_TIP = 'Directions need road data for your region. Download an OpenStreetMap extract (.osm.pbf), then add it here. The receiver prepares it once.';
+  const RD_GET = 'https://download.geofabrik.de/';
+  // the receiver's state ({"roads"}: connect sync, every change, GET_ROADS); can run before this section
+  function rdOnState(m) {
+    if (!m || typeof m !== 'object' || !Array.isArray(m.regions)) return;
+    rdState = m;
+    if (m.ack && typeof m.ack.req === 'string' && rdPend.has(m.ack.req)) {
+      const cb = rdPend.get(m.ack.req);
+      rdPend.delete(m.ack.req);
+      if (cb) cb(m.ack);
+    }
+    const p = $id('off-roads'), f = document.activeElement, had = !!(p && f && p.contains(f));
+    if (offReady) offRender();
+    // the focused row went (deleted, cancelled): the focus to Add file, not lost to the page
+    if (had && (!document.activeElement || document.activeElement === document.body)) {
+      const b = p.querySelector('[data-act=rdadd]');
+      if (b) b.focus({preventScroll: true});
+    }
+  }
+  // rule S2's id of a file name (the row this page shows for its own upload until the receiver lists it)
+  function rdIdOf(name) {
+    let s = String(name).replace(/\.osm\.pbf$/i, '').replace(/\.pbf$/i, '').replace(/-latest$/i, '');
+    s = Array.from(s.toLowerCase(), c => /[a-z0-9._-]/.test(c) ? c : '-').join('');
+    if (/^[.-]/.test(s)) s = 'x' + s.slice(1);
+    return s.slice(0, 48);
+  }
+  function rdRows() {
+    const regs = rdState && Array.isArray(rdState.regions) ? rdState.regions.filter(r => r && typeof r.id === 'string' && typeof r.state === 'string') : [];
+    if (rdUp && !regs.some(r => r.id === rdUp.id)) regs.unshift({id: rdUp.id, name: rdUp.id, state: 'uploading', pct: 0});
+    return regs;
+  }
+  function rdHtml() {
+    if (!rdState) return '';
+    const btn = (act, ic, word, title, id) => `<button type="button" class="map-btn i" data-act="${act}" data-set="${escapeHtml(id)}" aria-label="${word}" title="${title}">${icon(ic)}</button>`;
+    const rows = rdRows().map(r => {
+      const id = r.id, nm = offTx(r.name || id), pct = Math.max(0, Math.min(100, offI(r.pct)));
+      const bar = `<div class="off-bar"><i style="width:${pct}%"></i></div>`;
+      let line, b = '', extra = '';
+      if (r.state === 'ready') {
+        const d = typeof r.osm_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.osm_date) ? r.osm_date : '';
+        line = `<div class="l2">${offB(r.bytes)}${d ? ' · roads of ' + d : ''}</div>`;
+        b = btn('rdshow', 'fit', 'Show', 'Fit the map to this region.', id) + btn('rddel', 'trash', 'Delete', 'Delete this road data.', id);
+      } else if (r.state === 'uploading' || r.state === 'preparing') {
+        line = `<div class="l2">${r.state === 'uploading' ? 'Uploading' : 'Preparing'} ${pct} %</div>`;
+        extra = bar;
+        b = btn('rdcancel', 'stop', 'Cancel', 'Stop adding this file.', id);
+      } else if (r.state === 'queued') {
+        line = `<div class="l2">Waiting</div>`;
+        b = btn('rdcancel', 'stop', 'Cancel', 'Stop adding this file.', id);
+      } else if (r.state === 'failed') {
+        line = `<div class="l2 why">${icon('warn', 't')}<span>Failed: ${offTx(r.why || '')}</span></div>`;
+        b = btn('rddel', 'trash', 'Delete', 'Delete this road data.', id);
+      } else return '';   // (a state of a newer receiver)
+      return `<div class="off-set" data-k="r:${escapeHtml(id)}"><div class="l1"><span class="nm" title="${nm}">${nm}</span>${b}</div>${line}${extra}</div>`;
+    }).join('');
+    const busy = !!rdUp;
+    return `<div class="off-sh">${icon('car')}<span>Road data</span><span class="off-src-tip">${helpTip(RD_TIP, true)}</span></div>` +
+      (rows || `<div class="l2">No road data yet.</div>`) +
+      `<div class="off-foot rd-foot"><a class="map-btn" data-act="rdget" href="${RD_GET}" target="_blank" rel="noopener noreferrer" title="Opens Geofabrik's download page in a new tab.">${icon('globe')}<span>Get an extract</span></a>` +
+      `<button type="button" class="map-btn" data-act="rdadd" title="Add a downloaded .osm.pbf file."${busy ? ' disabled' : ''}>${icon('upload')}<span>Add file</span></button>` +
+      `<input type="file" id="off-roads-file" accept=".pbf" style="display:none" tabindex="-1"></div>` +
+      (rdMsg ? `<div class="off-note e">${offTx(rdMsg)}</div>` : '');
+  }
+  function rdSay(t) { rdMsg = t || ''; if (offReady) offRender(); }
+  function rdClick(e) {
+    const b = e.target.closest('[data-act]');
+    if (!b || b.disabled) return;
+    const act = b.dataset.act, id = b.dataset.set || '';
+    if (!/^rd/.test(act)) return;
+    if (rdMsg) rdSay('');   // (a refusal is shown until the next action)
+    if (act === 'rdadd') { const f = $id('off-roads-file'); if (f) { f.onchange = () => rdUpload(f); f.click(); } }
+    else if (act === 'rdshow') rdShow(id);
+    else if (act === 'rddel') rdDel(id);
+    else if (act === 'rdcancel') rdCancel(id);
+  }
+  // a command (ROADS_DEL, page-only): with a req; the broadcast's ack answers it
+  function rdCmd(pre, o, cb) {
+    if (!ws || ws.readyState !== 1) { rdSay('Not connected to the receiver'); return false; }
+    if (applyingRemote) { setTimeout(() => rdCmd(pre, o, cb), 0); return true; }
+    const req = offRid();
+    rdPend.set(req, cb || null);
+    setTimeout(() => { if (rdPend.has(req)) { rdPend.delete(req); rdSay('The receiver did not answer - try again'); } }, 15000);
+    send(pre + ':' + JSON.stringify(Object.assign({req}, o)));
+    return true;
+  }
+  // Show: the map fitted to the region's box
+  function rdShow(id) {
+    const r = rdState && rdState.regions.find(x => x && x.id === id);
+    const bb = r && Array.isArray(r.bbox) && r.bbox.length === 4 ? r.bbox.map(Number) : null;
+    if (!bb || !bb.every(Number.isFinite)) return;
+    const a = mapProj(bb[2], bb[1]), z = mapProj(bb[0], bb[3]);
+    if (z[0] < a[0]) z[0] += 1;   // (across 180 degrees)
+    ovFitView({x0: a[0], y0: a[1], x1: z[0], y1: z[1]}, 0.85, MAP_MAX_Z);
+  }
+  function rdDel(id) {
+    const r = rdState && rdState.regions.find(x => x && x.id === id);
+    if (!r) return;
+    const nm = offPlain(r.name || id);
+    uiThen(uiConfirm({title: 'Delete road data', icon: 'trash', ok: 'Delete', danger: true,
+      text: ['Delete road data "', {b: nm}, '"? Directions in this region stop working.']}), () => {
+      rdCmd('ROADS_DEL', {id}, a => { if (!a.ok) rdSay(a.error || 'Refused by the receiver'); });
+    });
+  }
+  // Cancel (P4): this page's own upload is aborted and deleted; anything else just deleted. Asks nothing
+  function rdCancel(id) {
+    const own = rdUp && rdUp.id === id;
+    if (own) { const u = rdUp; rdUp = null; u.ctl.abort(); offRender(); }
+    if (!own || (rdState && rdState.regions.some(x => x && x.id === id)))
+      rdCmd('ROADS_DEL', {id}, a => { if (!a.ok && !own) rdSay(a.error || 'Refused by the receiver'); });
+  }
+  // Add file (P3): the file itself as the body of one fetch POST (the browser streams it from the disk);
+  // the progress is the receiver's (its "uploading" pct)
+  function rdUpload(input) {
+    const f = input.files && input.files[0];
+    input.value = '';
+    if (!f || rdUp) return;
+    // the receiver takes [A-Za-z0-9 ._()-] in a name (a letter or digit first): anything else as '-', as its id would be
+    let stem = f.name.replace(/\.pbf$/i, '');
+    if (!/\.pbf$/i.test(f.name)) { rdSay('Not an OpenStreetMap extract (.osm.pbf)'); return; }
+    stem = Array.from(stem, c => /[A-Za-z0-9 ._()-]/.test(c) ? c : '-').join('').replace(/^[^A-Za-z0-9]+/, '').slice(0, 100);
+    if (!stem) stem = 'extract';
+    const name = stem + '.pbf', u = {id: rdIdOf(name), name, ctl: new AbortController()};
+    rdUp = u;
+    offRender();
+    // the file's first bytes looked at here first (at most 64 KiB, rule S4's test): a refusal the receiver
+    // sends while the browser still sends the body reaches fetch as a broken connection, not as its sentence
+    f.slice(0, 65540).arrayBuffer().then(b => rdSniff(new Uint8Array(b)), () => -1).then(ok => {
+      if (rdUp !== u) return;
+      if (ok !== 1) { rdUp = null; rdSay('Not an OpenStreetMap extract (.osm.pbf)'); return; }
+      rdPost(f, u);
+    });
+  }
+  // an OSM extract's start: a 4-byte big-endian length under 64 KiB, then a BlobHeader of type "OSMHeader"
+  // (1 yes, -1 no; the receiver's sniff_extract)
+  function rdSniff(h) {
+    if (h.length < 4) return -1;
+    const n = ((h[0] << 24) >>> 0) + (h[1] << 16) + (h[2] << 8) + h[3];
+    if (n === 0 || n >= 65536 || h.length < 4 + n) return -1;
+    let p = 4, ok = false;
+    const end = 4 + n;
+    const vi = () => { let v = 0, m = 1; for (let i = 0; i < 10; i++) { if (p >= end) return -1; const c = h[p++]; v += (c & 127) * m; m *= 128; if (!(c & 128)) return v; } return -1; };
+    while (p < end) {
+      const k = vi();
+      if (k < 0) return -1;
+      const wt = k % 8, fld = Math.floor(k / 8);
+      if (wt === 0) { if (vi() < 0) return -1; }
+      else if (wt === 2) { const l = vi(); if (l < 0 || l > end - p) return -1; if (fld === 1) ok = String.fromCharCode.apply(null, h.subarray(p, p + l)) === 'OSMHeader'; p += l; }
+      else if (wt === 5) { if (end - p < 4) return -1; p += 4; }
+      else if (wt === 1) { if (end - p < 8) return -1; p += 8; }
+      else return -1;
+    }
+    return ok ? 1 : -1;
+  }
+  function rdPost(f, u) {
+    const name = u.name;
+    fetch('roads_upload/' + encodeURIComponent(name), {method: 'POST', body: f, headers: offHdr({'Content-Type': 'application/octet-stream'}), signal: u.ctl.signal, cache: 'no-store'})
+      .then(async res => {
+        if (rdUp !== u) return;
+        rdUp = null;
+        if (res.ok) offRender();
+        else rdSay((await offRxText(res)) || 'Not added (HTTP ' + res.status + ')');
+      })
+      .catch(() => { if (rdUp !== u) return; rdUp = null; rdSay('Not added - the connection to the receiver ended'); });
+  }
+  // P6: leaving the page while its own upload runs asks the browser's own question
+  window.addEventListener('beforeunload', e => { if (rdUp) { e.preventDefault(); e.returnValue = ''; } });
+  // P10: the Offline maps panel opened (and unfolded) with the Road data part in view - for the
+  // directions UI when there is no road data. false: this receiver keeps no road data (or no offline maps).
+  // Drive mode shows none of the map's panels: it is left first
+  function offRoadsOpen() {
+    if (!offReady || !offState || !rdState) return false;
+    if (driveOn) driveLeave();
+    if (!document.body.classList.contains('rp-map')) mapToggle(true);
+    if (!mapState.off) offToggle();
+    else if (!mapState.offOpen) mapSet('offOpen', true);
+    offRender();
+    const e = $id('off-roads');
+    if (!e) return false;
+    e.scrollIntoView({block: 'nearest'});
+    return true;
   }
   // the top-left column's extent over the map (the Layers button, the panels under it): area names
   // are drawn clear of it. Measured when it changes size (a ResizeObserver), never while drawing

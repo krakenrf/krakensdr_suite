@@ -230,6 +230,7 @@ APP_SRCS = \
 	$(SRCDIR)/osm_pbf.cpp \
 	$(SRCDIR)/roads_file.cpp \
 	$(SRCDIR)/roads_import.cpp \
+	$(SRCDIR)/roads_store.cpp \
 	$(SRCDIR)/incidents.cpp \
 	$(SRCDIR)/saved_freqs.cpp \
 	$(SRCDIR)/sf_scan_plan.cpp \

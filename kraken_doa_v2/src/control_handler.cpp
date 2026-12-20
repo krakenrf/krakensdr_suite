@@ -47,6 +47,7 @@
 #include "submit.hpp"
 #include "offline_maps.hpp"
 #include "mobile_pos.hpp"
+#include "roads_store.hpp"
 #include "cert_status.hpp"
 #include <string>
 #include <utility>
@@ -363,6 +364,8 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("TUNER_") || msg.starts_with("TUNERS:") ||
            // sweep mode: {"sweep":...} broadcasts (the handlers save their settings)
            msg.starts_with("SWEEP_") ||
+           // road data for directions: {"roads":...} broadcasts (ROADS_DEL: page-only, never saved)
+           msg.starts_with("ROADS_") ||
            msg.starts_with("FFT_DECIMATION:");    // removed setting, ignored
 }
 
@@ -642,6 +645,8 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     if (std::string om = offmap::state_message(); !om.empty()) out.push_back(std::move(om));
     // the location source Phone: who gives the position, how fresh (mobile_pos.cpp)
     out.push_back(mobilepos::state_message());
+    // Road data for directions: the regions ("" before the store started)
+    if (std::string rd = roads::state_message(); !rd.empty()) out.push_back(std::move(rd));
     std::lock_guard<std::mutex> lock(sync_store_mutex);
     for (const auto& [key, cmd] : sync_replay_store) {
         out.push_back(make_sync_cmd_json(cmd));
@@ -3434,6 +3439,12 @@ string ControlHandler::apply_command(string_view message) {
         // position); answered by {"phone_pos":...}. GET_PHONE: from anyone
         if (mobilepos::is_command(message))
             return mobilepos::handle_command(message, from_page && !g_replaying_settings.load());
+        // Road data for directions (roads_store.cpp, docs/dev/navigation.md rule S13):
+        // ROADS_DEL from a page's own socket only - never the replay, the AI assistant,
+        // a scanner; not persisted, not echoed (answered with the {"roads":...} state and
+        // its ack); allowed during a playback. GET_ROADS: from anyone
+        if (roads::is_command(message))
+            return roads::handle_command(message, from_page && !g_replaying_settings.load());
         // a secret option set as an ordinary one (DIGITAL_OPT:<vfo>:<plugin>.<key>:<value>
         // - a value would be echoed, saved per VFO and copied into recordings):
         // refused, and nothing of the value printed

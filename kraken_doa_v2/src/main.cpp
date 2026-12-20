@@ -44,6 +44,7 @@
 #include "submit.hpp"
 #include "offline_maps.hpp"
 #include "roads_import.hpp"
+#include "roads_store.hpp"
 #include "sigclass_service.hpp"
 #include "digital/dig_plugin.hpp"
 #include <iostream>
@@ -432,6 +433,10 @@ int main(int argc, char* argv[]) {
     // offline_maps/ - the folder looked at, the store's threads
     offmap::start();
 
+    // Road data for directions (roads_store.hpp): roads/ looked at, an extract left
+    // waiting is prepared again, the store's thread
+    roads::start();
+
     // Start worker threads
     thread data_worker(DataReceiver::data_receiver_thread);
     thread decimation_worker(DataReceiver::decimation_processor_thread);
@@ -561,6 +566,8 @@ int main(int argc, char* argv[]) {
     submit::shutdown();
     // Offline maps: what is queued answered, every file closed clean (no -wal left)
     offmap::stop();
+    // Road data: a running importer told to stop (killed after 3 s); its extract stays
+    roads::stop();
 
     // Stop the web mapper worker (reads the same decimator/station state).
     web_mapper.stop();

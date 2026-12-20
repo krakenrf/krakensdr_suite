@@ -39,6 +39,13 @@ constexpr int64_t OFFMAP_MAX_TILE_BYTES = 2 * 1024 * 1024;     // one tile's byt
 constexpr int64_t OFFMAP_FREE_RESERVE = 512LL * 1024 * 1024;   // kept free on the drive
 constexpr int OFFMAP_MAX_SETS = 32;                            // (32 x 64 areas: a state message of 1.9 MB at worst - STATE_MAX_BYTES)
 constexpr int OFFMAP_MAX_AREAS = 64;                           // per set
+// Navigation road data (docs/dev/navigation.md section 7): regions compiled from
+// OpenStreetMap extracts in roads/ (cwd-relative, roads_store.cpp)
+constexpr int ROADS_MAX_REGIONS = 16;                          // regions kept (an upload past it: 503)
+constexpr int64_t ROADS_FREE_RESERVE = 512LL * 1024 * 1024;    // kept free on the drive
+constexpr double ROADS_SPACE_FACTOR = 2.5;                     // an upload needs its length x this + the reserve free
+constexpr int ROADS_IMPORT_MEM_MIN_MB = 128;                   // the importer's --mem-mb: a quarter of the RAM within these
+constexpr int ROADS_IMPORT_MEM_MAX_MB = 2048;
 
 constexpr uint32_t TCP_MAGIC = 0x4D434851; // 'MCHQ'
 
