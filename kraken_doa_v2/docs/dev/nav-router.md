@@ -388,6 +388,27 @@ course could raise it and its say. Now it counts new fixes:
 
 Mutants: counting ticks again, and one new fix instead of two, each caught.
 
+**A followed estimate end to end** (second round): the TEST receiver built
+from `nav-b3`, a copy of the bearings kit's fake heimdall (`b3/e2e/fb_nav.py`:
+one WBFM transmitter whose array azimuth follows the moving station, written
+once a second from the station's position and heading), the stand-in gpsd,
+the real DoA and mobile DF mapper (`RDF:1`), New Zealand's `nz64_g2`; the
+station drives Auckland's Southern Motorway at 25 m/s, then each route
+navigation gives it at 15 m/s (`b3/e2e/e2e_est.py`, `b3/final2/e2e/`):
+
+| Stage | What came |
+|---|---|
+| `NAV_GO` est before an estimate | refused "No transmitter estimate yet" (the mapper's first, 6 km wide, estimate came in the same half second) |
+| an estimate (r50 540 m, 46 m from the transmitter) after 52 s | route 1; its end 260 m from the transmitter's road point, within r95 (1390 m) |
+| the transmitter moved 975 m | new routes as the estimate moved, the gaps 15.0 - 74 s at the page (one 14.9 s: receipt jitter; the receiver asks at ticks 15 s apart); route 8's `to` 479 m from the new place |
+| `RDF_RESET:0` | `to.stale` true within 2.1 s; the route kept (route 8, `guiding`) |
+| new bearings | `stale` false 4.7 s after the reset |
+| the station driven to the end | `arrived` (18 m left); 25 s later still `arrived`, `on` true |
+
+The receiver's log: "navigation: started (a transmitter estimate)", "new
+route ... (the estimate moved)" (12 of them), "ended"; no position in
+any line.
+
 ## 6. Shared files (exact lines)
 
 - `include/config.hpp`: the block "Directions: the router and the guidance"
