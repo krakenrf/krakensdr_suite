@@ -32863,7 +32863,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       rdPend.delete(m.ack.req);
       if (cb) cb(m.ack);
     }
+    const p = $id('off-roads'), f = document.activeElement, had = !!(p && f && p.contains(f));
     if (offReady) offRender();
+    // the focused row went (deleted, cancelled): the focus to Add file, not lost to the page
+    if (had && (!document.activeElement || document.activeElement === document.body)) {
+      const b = p.querySelector('[data-act=rdadd]');
+      if (b) b.focus({preventScroll: true});
+    }
   }
   // rule S2's id of a file name (the row this page shows for its own upload until the receiver lists it)
   function rdIdOf(name) {
@@ -33013,10 +33019,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // P6: leaving the page while its own upload runs asks the browser's own question
   window.addEventListener('beforeunload', e => { if (rdUp) { e.preventDefault(); e.returnValue = ''; } });
   // P10: the Offline maps panel opened (and unfolded) with the Road data part in view - for the
-  // directions UI when there is no road data. false: this receiver keeps no road data (or no offline maps)
+  // directions UI when there is no road data. false: this receiver keeps no road data (or no offline maps).
+  // Drive mode shows none of the map's panels: it is left first
   function offRoadsOpen() {
     if (!offReady || !offState || !rdState) return false;
-    if (!driveOn && !document.body.classList.contains('rp-map')) mapToggle(true);
+    if (driveOn) driveLeave();
+    if (!document.body.classList.contains('rp-map')) mapToggle(true);
     if (!mapState.off) offToggle();
     else if (!mapState.offOpen) mapSet('offOpen', true);
     offRender();
