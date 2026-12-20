@@ -18,8 +18,9 @@ measurements and test history are in a file of its own:
 | D Position from the phone | `nav-phone-position.md` | `src/station_info.cpp`, the page |
 | E Heading-up map | *map.md* | the page's map code |
 
-Sections 2 - 7 are part A's contract, 8 and 9 part B's, 10 part C's; parts
-D and E are outlined in section 12 and get theirs before their work starts.
+Sections 2 - 7 are part A's contract, 8 and 9 part B's, 10 part C's, 12
+part D's; part E is outlined in section 13 and gets its own before its
+work starts.
 
 ## 1. Decisions (the user's, 2026-12-18 and -20)
 
@@ -787,10 +788,116 @@ C24. *drive-mode.md* (buttons, sizes, the turn card) and *icons.md* are
 measurement of memory per node; the figure and its memory said in
 `nav-router.md`).
 
-## 12. Parts D and E (outline; their contracts are written before they start)
+## 12. Position from the phone (part D; rules M1 - M20)
 
-- **D Position from the phone**: the location source "Mobile App"
-  (`LocationSource::MOBILE`, a stub today) fed by the page's Geolocation;
-  a web app manifest so the page starts from the Home Screen.
+The location source **Phone** - the option that was "Mobile App" (value
+`mobile`, `LocationSource::MOBILE`, until now a stub that gave 0, 0): the
+station's position is the position of a phone or tablet that has this
+page open. The page reads the device's Geolocation and gives it to the
+receiver; every other part of the receiver then sees a moving station as
+it does with a GPS receiver on gpsd. The wire between the page and the
+receiver is part D's own (both ends are its); the rules are what it must
+do.
+
+M1. The option's value stays `mobile` (saved settings, the 8081 page and
+    the Android app keep working); its label becomes **Phone**. With
+    Phone chosen and no device giving a position the station has no
+    position (0, 0, as before).
+M2. **One device gives the position** at a time - the *feeder*: the page
+    whose user switched **Use this device's position** on. Choosing
+    Phone as the location on a device switches it on there (the outcome
+    works from the one choice). Switching it on on another device takes
+    over; the first one's switch goes off and says who has it ("Another
+    device gives the position").
+M3. The switch is remembered per browser: a feeder that is loaded again
+    (the phone was restarted, the page reopened from the Home Screen)
+    feeds again by itself when the browser still allows Geolocation
+    without asking; otherwise the switch is off and says "Press to
+    allow location".
+M4. Geolocation is asked with high accuracy and no cached fixes
+    (`watchPosition`). A fix is sent when it comes, not more often than
+    twice a second; a device that stands still still shows as alive (the
+    last fix again at least every 2 s).
+M5. **A position counts** for `MOBILE_POS_MAX_AGE_S` (5 s) from its
+    arrival, by the receiver's own clock (a phone's clock is not
+    trusted); after that the station has no position until the next. A
+    fix with an accuracy worse than `MOBILE_POS_MAX_ACC_M` (100 m), or
+    with numbers that are not finite or out of range, is not a position.
+M6. **Heading** is the fix's course over the ground while its speed is
+    at least what the gpsd path asks for a course, and is kept while
+    slower - the rule of the GPS source, the same thresholds (read from
+    its code, one shared constant if there is none). The phone's compass
+    is not used: in a car it is wrong by tens of degrees, and a heading
+    error is a bearing error.
+M7. **Every part that follows a moving station follows the phone**: each
+    place that tests the location source (mobile DF's collecting and its
+    turn pause, the bearing history's station track, the recorder's
+    position track, the web mapper, array calibration, incidents, Voice
+    to Text's position, the DoA log, the playback's override, the
+    assistant's status, the 8081 page) treats Phone as it treats GPS,
+    unless it is about gpsd itself. The list of the places found, with
+    what each does now, is in `nav-phone-position.md`.
+M8. A recording's playback overrides the station's position as before;
+    fixes that arrive meanwhile change nothing and are not kept.
+M9. Page-only commands (through `ControlHandler::handle_page_message`:
+    never from the replay, the assistant, scanners or test
+    transmissions), never persisted. A fix is the station's position
+    like a GPS fix: it goes where GPS fixes go (the map push, the DoA
+    log, the bearing history) and nowhere else - never into
+    `doa_settings.json`, never into a log line.
+M10. The receiver tells every page who feeds and how fresh and how
+    accurate the position is (in the connect sync and on change, not
+    more than once a second), so each page can show the state.
+M11. **What the user sees** (the Station Information box, under
+    Location, when Phone is chosen; a few words each):
+
+| State | Text |
+|---|---|
+| The switch | Use this device's position |
+| Its tooltip | Sends this phone's or tablet's GPS position to the receiver while this page is open. |
+| Feeding | Position ±`<n>` m |
+| Feeding, accuracy worse than 100 m | Poor GPS: ±`<n>` m |
+| Waiting for the first fix | Waiting for GPS… |
+| Another device feeds | Another device gives the position |
+| Nobody feeds | No device gives the position |
+| The browser refused | Location is blocked for this page |
+| No secure context | Needs HTTPS |
+| No Geolocation in this browser | This browser has no location |
+| Allowed before, must be asked again | Press to allow location |
+| The feeder's page is hidden for over 5 s (told on the other pages) | Phone position lost |
+
+    The box's `?` tip, its Phone sentence: "Phone: the position of a
+    phone or tablet that has this page open."
+M12. Drive mode on the feeder keeps feeding (the screen stays awake
+    there already). In drive mode a lost phone position shows as the
+    readout's existing "No station position" reason.
+M13. The feeder's page going away (closed, the socket lost) ends its
+    feeding at once on the receiver (not after the 5 s): the other pages
+    say "No device gives the position".
+M14. A fixed (Static) or GPS location source ignores fixes from pages
+    and no page asks its device for a position (no permission question
+    for a user who never chose Phone).
+M15. The permission question is asked only after a press (choosing
+    Phone or the switch) - never on page load.
+M16. Two pages in one browser (two tabs): the take-over rule holds
+    between them too.
+M17. **Home Screen**: the page has a web app manifest and the tags iOS
+    wants, so "Add to Home Screen" on Android and iOS starts it without
+    the browser's bars, in landscape or portrait as held, with the
+    station's callsign as its name where the system allows it and an
+    icon in the suite's look. Whatever files this needs are served from
+    memory or are in every package (the Dockerfile `COPY`,
+    `docker/entrypoint.sh` `link_files`, `.dockerignore`,
+    `windows/package.sh`) - a route check tests the body (an unknown
+    path answers with the page).
+M18. An older page on this receiver: Phone gives no position, as before.
+    This page on an older receiver: choosing Phone shows "This receiver
+    can't take a phone's position - update it".
+M19. Nothing of the position, and no permission state, is sent
+    anywhere but to this receiver.
+M20. Constants in `include/config.hpp` with the names used above.
+
+## 13. Part E (outline; its contract is written before it starts)
+
 - **E Heading-up map** in drive mode (the page's projection gets a
   rotation; MapLibre's bearing follows it), then a tilted view.
