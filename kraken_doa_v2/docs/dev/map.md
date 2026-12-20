@@ -225,16 +225,46 @@ nothing and the menu does not open. Its Layers are `mapLayHtml(['base',
 **🗺 Online vector map (Order 9, 2026-12-19; the "🌐 ONLINE VECTOR MAP" block,
 before "🗺 OFFLINE MAPS"):** the user: vector tiles online too - smaller
 and clearer - with "just the VersaTiles server settings". Layers → Base
-map gets **Vector** and **Vector dark** after the provider's own rows,
-with every provider (Custom too); Street stays the default.
-- **Keys** `vt:light` / `vt:dark` (`VTO_KEYS`): not a provider key, not
-  `saved:`. `mapLayerKey()` returns the key while the layer can be used,
-  else the layer drawn in its place (`vtoFallKey`: the provider's `dark`
-  for Vector dark if it has one, else `street`); `mapLayer()` gives the
-  layer object `{ovt: 'light'|'dark', osm, light, max 22}`. The page of
-  b30f37d7 reading a stored `vt:*` key: `mapLayerKey()` =
+map gets ONE row, **Vector**, after the provider's own rows, with every
+provider (Custom too); Street stays the default. Its colours are
+**Vector Style**'s (Order 14, 2026-12-20; the user: "Keep OpenStreetMap
+(Vector), but remove Vector Dark, and always show the light/dark Style,
+but rename it to Vector Style. Vector Style controls both online Vector,
+and offline saved Vector") - Auto / Light / Dark, always in Base map
+(after the vector and saved rows, before "Use saved maps"), tip "The
+vector maps' colours", stored as `mapState.vecTheme`. Until Order 14 the
+page had a second row, Vector dark (`vt:dark`), and the Style row only
+with a saved vector map.
+- **Key** `vt:light` (`VTO_KEY`): not a provider key, not `saved:`. The
+  style in force: `vtoTh()` - Light or Dark picked; Auto = light, dark in
+  drive mode's Night. `mapLayerKey()` returns the key while that style
+  can be used, else the layer drawn in its place (`vtoFallKey`: with dark
+  colours the provider's `dark` if it has one, else `street`);
+  `mapLayer()` gives the layer object of the style in force
+  `{ovt: 'light'|'dark', name 'Vector', osm, light, max 22}`. A stored
+  `vt:dark` (an older page, also one still open in another tab) is read
+  at load as `vt:light` and, with Vector Style Auto, Vector Style Dark -
+  what was shown stays (`mapState`'s reading). The page of b30f37d7
+  reading a stored `vt:*` key: `mapLayerKey()` =
   `mapHas(ls, k) ? k : Object.keys(ls)[0]`, the provider's first layer
   (Street) - tested (`oldkey` below).
+- **Vector Style changed** while Vector is drawn: the colours change IN
+  PLACE (`vtoApply`): when the two styles have the same tiles, fonts and
+  sprite (the address table `tab`; VersaTiles' colorful /
+  colorful-dark do) MapLibre gets the other style as a difference
+  (`setStyle(..., {diff: true})`, the same `kvto://h/<gen>/` addresses):
+  the tiles, the requests running and the picture stay - measured: 1
+  request (the other style), 0 grid frames, no one-colour frame; while
+  the other style loads the one before stays drawn (`vtoFrame`). A
+  server whose two styles differ in tiles, fonts or sprite: the full
+  rebuild of before (`diff: false`, a new `gen`, the tiles asked again;
+  grid frames possible while it loads). Each style keeps its own state
+  (`vto.st.light` / `.dark`: can't be used, failed to draw, loading) -
+  one that can't be used does not block the other; the row shows the
+  state of the style in force. A change of the style in force (a click;
+  under Auto drive mode's Day / Night) is tried as picking the row was
+  (`vtoThemeTry` -> `vtoPicked`), and starts the "doesn't answer" verdict
+  afresh (below).
 - **Server** (Setup Settings → Map → "Vector layers server" - "Vector map
   server" until fix round 9 -, stored as `vt`
   in `kraken_offmap_src` beside "Vector map source" and "Place search",
@@ -353,7 +383,13 @@ with every provider (Custom too); Street stays the default.
   (CC BY 4.0)".
 - **The server does not answer** (`vtoDownWhy`, ONE definition - the
   same as rule (c) has for raster sources, `offline-maps.md` 9.7 /
-  section 6; fix round 11), keyed `vt|<server>|<key>` (`mapSrcKey`), on
+  section 6; fix round 11), keyed `vt|<server>|<key>|<style in force>`
+  (`mapSrcKey`; the style since Order 15: a Vector Style change starts
+  the verdict afresh, as picking the other row did - while the server is
+  known not to answer the style in force is asked at once as the user's
+  (`vtoUserAsk`), what stands in stays until Vector has drawn or the
+  verdict comes again by its own rules; a pause the server asked for is
+  kept: still "busy", nothing asked), on
   the layer's own health, not the raster tiles'. An HTTP answer of any
   status is an answer. The server does not answer only when (i) the view
   has NOTHING of it on screen (`vtoViewHas`, fix round 12: a tile of the
@@ -381,8 +417,8 @@ with every provider (Custom too); Street stays the default.
   is a failed TILE: a hole, asked again at its own pace, never the layer
   (one request out of time with the check answered, an unreadable 404 /
   429, scattered failures). In its place: a saved map holding part of the
-  view - at once, the quiet switch; else the provider's Street (Vector
-  dark: its Dark where it has one) from its own source under its own
+  view - at once, the quiet switch; else the provider's Street (dark
+  colours in force: its Dark where it has one) from its own source under its own
   rules (`mapAuto.fk`) - at once when Vector has nothing of the view
   drawn, with something drawn only after 15 s without an answer
   (`VTO_FALL_WAIT`; until then the map stays with its holes). Vector's
@@ -409,7 +445,7 @@ with every provider (Custom too); Street stays the default.
   changes, `vto.rowSig`) ("The server is busy until 14:32; ..." when the pause ends more
   than a minute from now, the page's own time format; the badge tip
   "<server> is busy; ..." likewise); a redirect - below. In a pause the
-  other Vector layer picked shows "busy" at once. A click on a row that
+  other Vector Style picked shows "busy" at once. A click on a row that
   says busy or no answer asks ONE request now, past a pause
   (`vtoUserAsk`, `j.user`): the style if it is not loaded, else a tile of
   the view not drawn - that address already waiting in the queue
@@ -434,12 +470,14 @@ with every provider (Custom too); Street stays the default.
   asked again until the page loads or the row is picked (`vto.rdu`, fix
   round 13); nothing of the view drawn for 30 s: rule (b)[i], and when
   redirects were the failures (`vto.rdLast`) the row says "can't be
-  used" with the redirect tip; a click on it asks them again), the provider's Street (Vector dark: its Dark) is
+  used" with the redirect tip; a click on it asks them again), the provider's Street (dark colours: its Dark) is
   drawn, the chosen layer stays, the badge tip starts "Vector can't be
   used; ". Tried again when the row is picked again (`vtoRepick`, also on
   the checked row) and at the next load.
-- **Saved maps** (rule (b)): both Vector layers count as an online street
-  map; Vector dark → the saved map in its dark colours. The way back is
+- **Saved maps** (rule (b)): Vector counts as an online street map; the
+  saved vector map drawn in its place, made ready under it or picked as
+  its own row has Vector Style's colours (`vecTheme` = `vtoTh`; under
+  Auto also dark when drawn in place of the provider's Dark). The way back is
   quiet both ways (`mapAuto.vprep`; `offline-maps.md` section 6) while the
   saved map still holds part of the view; when it holds none (Home, a
   search result, a long drag - also one in many steps) the online map is
@@ -476,7 +514,7 @@ with every provider (Custom too); Street stays the default.
   `tiles.versatiles.org` there - and serves the real style, fonts and
   sprite with the Vaduz Shortbread tiles), on the new page, on b30f37d7
   and on mutants: journey (rows, Vector draws with 234 labels and 126
-  icons, only z14 + z10 tiles of the view, Vector dark), credit (with and
+  icons, only z14 + z10 tiles of the view, Vector dark - now Vector Style Dark), credit (with and
   without landcover; hostile attribution), host lock (tiles, glyphs,
   sprite, the receiver, relative addresses), 429 (6 s, a date, none: 30
   then 60 s), bad styles (not JSON, 2 MiB, version 9, url, nothing drawn,
@@ -490,7 +528,9 @@ with every provider (Custom too); Street stays the default.
   later case from an earlier one's cache - and checks its requests
   arrived): section 11, "Fix round 9". Fix round 11 (slow links, one
   definition of "doesn't answer", pauses only on request, the user's
-  click; scratch `PV/r9v/t11/`): section 11, "Fix round 11".
+  click; scratch `PV/r9v/t11/`): section 11, "Fix round 11". Orders 14 /
+  15 (one Vector row, Vector Style; scratch `PV/r9v/t11/r14.py`):
+  section 11, "Order 14 / 15".
 
 **🗺 Offline maps (2026-12-16):** parts of the map kept in the receiver -
 saved views of the sources that allow it and MBTiles files; the saved tiles
