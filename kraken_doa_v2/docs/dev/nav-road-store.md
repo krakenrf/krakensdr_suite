@@ -378,4 +378,8 @@ a compile), and what is left is a few to some tens of sets (under a
 second of signal) early in a compile that follows a large write to the
 card. Its cause was not found: not the extract in the page cache, not the
 importer's thread count (one), priority (nice 19, idle I/O class) or
-memory at 128 MB. Not measured: a board with more memory, an SSD.
+memory at 128 MB, and not memory pressure on the receiver (one more run,
+sampled each second: heimdall and kraken_doa took no major page fault and
+had nothing swapped while 4 sets were lost, 68 - 73 s into the compile).
+What the lossy runs share is a large write to the card shortly before or
+during the compile. Not measured: a board with more memory, an SSD.
