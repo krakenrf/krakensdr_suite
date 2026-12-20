@@ -134,3 +134,8 @@ void push();
 // heimdall's "Unknown command" after a push - noted once per connection.
 void ingest(const char* data, size_t n);
 }  // namespace stnident
+
+// The page's web app manifest (the Home Screen, navigation.md rule M17): the
+// callsign as its name ("KrakenSDR" when there is none, or when hide_callsign:
+// an API token is set and the manifest is served without one), JSON-escaped.
+std::string web_app_manifest(bool hide_callsign);

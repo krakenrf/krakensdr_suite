@@ -235,3 +235,15 @@ StationLocation StationInfo::resolve() const {
 
     return out;
 }
+
+std::string web_app_manifest(bool hide_callsign) {
+    std::string name = hide_callsign ? std::string() : station_info.getId();
+    if (name.find_first_not_of(" \t") == std::string::npos) name = "KrakenSDR";
+    const std::string n = json_escape(name);
+    return "{\"name\":\"" + n + "\",\"short_name\":\"" + n + "\","
+           "\"start_url\":\"/\",\"scope\":\"/\",\"display\":\"standalone\",\"orientation\":\"any\","
+           "\"background_color\":\"#05080c\",\"theme_color\":\"#0b0f14\",\"icons\":["
+           "{\"src\":\"/app-icons/192.png\",\"sizes\":\"192x192\",\"type\":\"image/png\",\"purpose\":\"any\"},"
+           "{\"src\":\"/app-icons/512.png\",\"sizes\":\"512x512\",\"type\":\"image/png\",\"purpose\":\"any\"},"
+           "{\"src\":\"/app-icons/maskable-512.png\",\"sizes\":\"512x512\",\"type\":\"image/png\",\"purpose\":\"maskable\"}]}";
+}
