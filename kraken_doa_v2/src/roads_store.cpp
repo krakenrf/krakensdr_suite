@@ -560,6 +560,7 @@ void child_wait(Child& c, int ms) {
 bool drain_child(Child& c) {
     static thread_local std::vector<char> buf(READ_CHUNK);
     bool any = false;
+    c.err_active = false;   // stderr had something this time: look again soon (wait_io watches stdout only)
     for (int round = 0; round < 64; round++) {
         bool got = false;
         const ptrdiff_t n = c.out_eof ? -1 : c.p->read_some(kproc::Stream::Out, buf.data(), buf.size());
@@ -593,7 +594,7 @@ bool drain_child(Child& c) {
                 }
             }
         }
-        c.err_active = e > 0;
+        if (e > 0) c.err_active = true;
         if (!got) break;
         any = true;
     }
@@ -940,6 +941,7 @@ void publish(const Ack* ack) {
 
 void refuse_ack(const std::string& req, const std::string& why) {
     std::cout << "Road data: refused - " << L(why) << std::endl;
+    if (req.empty()) return;   // no usable req: no page waits for this answer (and nothing changed)
     Ack a{req, why, false};
     publish(&a);
 }
