@@ -60,7 +60,9 @@ Part E leaves all of them as they are.
   Follow off (`dvDragOff`), back to North up about the place in the free
   part's middle; a zoom (+ / -, wheel, pinch, double-click: `mapZoomAt`)
   zooms about the vehicle, the plane keeping the vehicle where it was on
-  it.
+  it. (Chromium already gives `offsetX / offsetY` through a `matrix3d`
+  correctly - 0.004 px from the page's own, test 2; the page's are kept
+  for the gesture's frozen camera and for browsers that don't.)
 - **Frames.** Between ticks only the camera moves: `dvFrame` steps the
   camera (`dvStep`), sets the vector map's camera and the canvas's
   matrix, and draws the labels. The plane is drawn again only when the
@@ -71,7 +73,8 @@ Part E leaves all of them as they are.
 - **Pixels.** The plane's pixel ratio is lowered so that the plane and
   the labels' canvas hold at most `NAV_VIEW_MAX_MP` megapixels together
   (the labels' canvas at most ratio 2, 1 if need be); MapLibre's canvas
-  keeps the device's ratio.
+  keeps the device's ratio. A change of the device's ratio plans the
+  plane again at the next `mapResize`.
 - **Leaving.** North up again (a press, Follow off, Whole route, leaving
   drive mode): the context's own `fillText` back (the own properties
   deleted), the listeners and the two extra elements removed, the
