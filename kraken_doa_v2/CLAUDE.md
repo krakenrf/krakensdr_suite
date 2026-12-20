@@ -163,6 +163,8 @@ Sandboxes and secrets
   - `SUBMIT_*` Send IQ to KrakenRF; refused during playback (`docs/dev/send-iq.md`)
   - `OFFMAP_ADD:` / `_DEL:` / `_RENAME:` saved map areas; allowed during playback (`docs/dev/offline-maps.md`)
   - `ROADS_DEL:` road data for directions; allowed during playback (`docs/dev/navigation.md`)
+  - `NAV_GO:` / `NAV_STOP:` directions to a place or a VFO's estimate; the destination is never
+    saved or printed; allowed during playback (`docs/dev/nav-router.md`)
   - `PHONE_FEED:` / `PHONE_FIX:` the location source Phone: a page's own position, taken only from
     the socket that claimed it, never printed (`docs/dev/nav-phone-position.md`)
   - `DIGITAL_SECRET:` decoder keys in `secrets/decoder_secrets.json`
