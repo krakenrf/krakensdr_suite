@@ -1433,6 +1433,55 @@ void Import::scan_nodes() {
 }
 
 // the build stage's progress: steps with fixed weights, each by its records
+// The preamble's longitudes (rule F2): the narrowest stretch that holds
+// every piece's stretch, so its outside is the longest stretch of longitude
+// with no road. min > max: it crosses 180 degrees. s: (u32 start east of
+// -180 in 1e-7 degrees, 0 .. 360e7 - 1; u32 length), sorted. Two sweeps
+// round the circle: the first finds how far the last stretches reach past
+// +180, the second sees every gap once, the one across +-180 first. A tie
+// keeps the box that does not cross 180 (else the first gap east of -180).
+void lon_box(Sorter& s, int32_t* min_lon, int32_t* max_lon) {
+    constexpr int64_t C = 3600000000LL, H = 1800000000LL;
+    int64_t reach = INT64_MIN;
+    {
+        Sorter::Iter it(s, true);
+        while (it.next()) reach = std::max(reach, static_cast<int64_t>(rbe32(it.data)) + rbe32(it.data + 4));
+    }
+    if (reach == INT64_MIN) {   // no piece (not reached: no roads ends earlier)
+        *min_lon = *max_lon = 0;
+        return;
+    }
+    int64_t best = 0, g0 = 0, g1 = 0;   // the gap (g0, g1): no road strictly inside
+    bool best_plain = false;
+    reach -= C;   // what reaches past +180 covers the start again
+    Sorter::Iter it(s, true);
+    while (it.next()) {
+        const int64_t st = rbe32(it.data), end = st + rbe32(it.data + 4);
+        if (st > reach) {
+            const int64_t len = st - reach;
+            // the box is st .. reach + C: it does not cross 180 when the gap
+            // holds the meridian (reach <= 0; 0: the box ends at +180)
+            const bool plain = reach <= 0;
+            if (len > best || (len == best && plain && !best_plain)) {
+                best = len;
+                g0 = reach;
+                g1 = st;
+                best_plain = plain;
+            }
+        }
+        reach = std::max(reach, end);
+    }
+    if (best == 0) {   // every longitude has a road
+        *min_lon = static_cast<int32_t>(-H);
+        *max_lon = static_cast<int32_t>(H);
+        return;
+    }
+    int64_t lo = g1 - H, hi = ((g0 % C) + C) % C - H;
+    if (hi < lo && hi == -H) hi = H;   // ends at the meridian: say +180, not crossing
+    *min_lon = static_cast<int32_t>(lo);
+    *max_lon = static_cast<int32_t>(hi);
+}
+
 struct StepProgress {
     Progress& pr;
     double base = 0, weight = 0;
@@ -1934,6 +1983,9 @@ void Import::build() {
     // B8: the pieces in their final order: PIECES, SHAPE_OFF, SHAPE, the
     // R-tree's leaves; S_inc: node -> its pieces; S_tp: t -> p (restrictions)
     Sorter s_inc(c_, "inc", 0.3), s_tp(c_, "tp", 0.1);
+    // S_lon: each piece's stretch of longitude (start east of -180, length),
+    // for the preamble's box (lon_box below)
+    Sorter s_lon(c_, "lon", 0.1);
     const bool want_tp = s_rend.count() > 0;
     Section rt0;
     uint32_t np = 0;
@@ -1948,7 +2000,7 @@ void Import::build() {
         wrt.open(&c_.tmp, rt_id);
         Sorter::Iter it(s_pfin, false);
         uint64_t shape_off = 0, len_sum = 0, edges = 0;
-        int64_t bmin_lat = INT64_MAX, bmin_lon = INT64_MAX, bmax_lat = INT64_MIN, bmax_lon = INT64_MIN;
+        int64_t bmin_lat = INT64_MAX, bmax_lat = INT64_MIN;
         int64_t lmin_lat = 0, lmin_lon = 0, lmax_lat = 0, lmax_lon = 0;
         uint32_t in_leaf = 0;
         uint64_t leaves = 0;
@@ -1980,6 +2032,16 @@ void Import::build() {
             int64_t mnla = std::min(alat, blat), mxla = std::max(alat, blat);
             int64_t mnlo = std::min(alon, blon), mxlo = std::max(alon, blon);
             bool cross = false;
+            // the shape unwrapped from a (each step the short way round):
+            // the stretch of longitude the piece covers
+            int64_t ulo = alon, umin = alon, umax = alon;
+            auto step = [&](int64_t d) {
+                if (d > 1800000000LL) d -= 3600000000LL;
+                else if (d < -1800000000LL) d += 3600000000LL;
+                ulo += d;
+                umin = std::min(umin, ulo);
+                umax = std::max(umax, ulo);
+            };
             {
                 const uint8_t* q = r + 45;
                 const uint8_t* e = r + it.size;
@@ -2002,6 +2064,7 @@ void Import::build() {
                     if (dlo > 1800000000LL || dlo < -1800000000LL) cross = true;
                     la += dla;
                     lo += dlo;
+                    step(dlo);
                     mnla = std::min(mnla, la);
                     mxla = std::max(mxla, la);
                     mnlo = std::min(mnlo, lo);
@@ -2009,11 +2072,19 @@ void Import::build() {
                 }
                 const int64_t dlo = static_cast<int64_t>(blon) - lo;
                 if (dlo > 1800000000LL || dlo < -1800000000LL) cross = true;
+                step(dlo);
             }
             bmin_lat = std::min(bmin_lat, mnla);
             bmax_lat = std::max(bmax_lat, mxla);
-            bmin_lon = std::min(bmin_lon, mnlo);
-            bmax_lon = std::max(bmax_lon, mxlo);
+            {
+                const int64_t C = 3600000000LL;
+                const int64_t start = ((umin + 1800000000LL) % C + C) % C;
+                const int64_t span = std::min<int64_t>(umax - umin, C);
+                uint8_t x[8];
+                be32(x, static_cast<uint32_t>(start));
+                be32(x + 4, static_cast<uint32_t>(span));
+                s_lon.add(x, 8);
+            }
             if (cross) {
                 mnlo = -1800000000LL;
                 mxlo = 1800000000LL;
@@ -2081,10 +2152,11 @@ void Import::build() {
         pre.edges = edges;
         pre.metres = (len_sum + 50) / 100;
         pre.min_lat_e7 = static_cast<int32_t>(bmin_lat);
-        pre.min_lon_e7 = static_cast<int32_t>(bmin_lon);
         pre.max_lat_e7 = static_cast<int32_t>(bmax_lat);
-        pre.max_lon_e7 = static_cast<int32_t>(bmax_lon);
     }
+    s_lon.finish();
+    lon_box(s_lon, &pre.min_lon_e7, &pre.max_lon_e7);
+    sorter_stat(s_lon);
     sorter_stat(s_pfin);
     s_inc.finish();
     s_tp.finish();

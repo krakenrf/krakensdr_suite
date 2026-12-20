@@ -91,6 +91,44 @@ runs of 16 consecutive pieces. Each piece's box holds its whole shape.
 - **Damaged files:** a work budget (4 x the R-tree's boxes + 64 steps)
   stops the search; the call then returns -1.
 
+**The preamble's box** (rule F2). Latitudes are the roads' minimum and
+maximum. Longitudes form the narrowest stretch that holds every road;
+`min lon > max lon` means it crosses 180° and runs from `min lon` east to
+`max lon`.
+
+- **Fiji:** 176.9140960 .. -178.4984595.
+- **New Zealand:** 167.1506027 .. -176.1632985 (with the Chathams). That
+  is the westernmost road point; the extract's own bounds reach further west.
+
+How it is computed:
+
+1. **Each piece gives one stretch:** its shape unwrapped from node a, each
+   step the short way round, so a piece's nodes and the straight segments
+   between them are all inside the box.
+2. **The stretches are external-sorted** (S_lon, 8 bytes per piece).
+3. **Two sweeps run round the circle.** The first finds how far the last
+   stretches reach past +180°. The second meets every empty stretch once,
+   the one across ±180° first.
+4. **The longest empty stretch is the box's outside.**
+
+Edge cases:
+
+- **A tie:** the box that does not cross 180° wins. The stretch across
+  ±180° is met first, so ties go to it.
+- **A box that would end at -180°** is written as ending at +180° (not crossing).
+- **One node, or all nodes on one meridian:** min = max (+180° counts as -180°).
+- **No empty stretch at all:** -180 .. 180.
+
+The reader does not use the preamble's box. The R-tree has its own boxes,
+and a piece that crosses 180° gets every longitude there.
+
+`roads_check` checks the box another way: it splits stretches at ±180°,
+merges them and measures the gaps. It confirms:
+
+- every node and shape point is inside;
+- the width is 360° less the longest gap;
+- the box crosses 180° only if no gap of that length touches 180°.
+
 **Distance.** For a query, the reader uses the plane tangent at the query
 point. Metres are measured with the WGS84 radii of curvature there:
 meridional M, and N cos(lat) east-west. Each shape segment is straight in
@@ -181,7 +219,7 @@ sorter stayed in RAM or spilled. Nothing downstream depends on which.
    | B5 | ATTRS deduplicated |
    | B6 | graph nodes numbered in Hilbert order: NODE_POS, NODE_FLAGS, NODE_INC, junctions |
    | B7 | pieces in final order |
-   | B8 | PIECES, SHAPE_OFF, SHAPE, R-tree leaves, lengths, bbox, km |
+   | B8 | PIECES, SHAPE_OFF, SHAPE, R-tree leaves, lengths, latitudes of the box, km; S_lon (each piece's stretch of longitude) -> the box's longitudes (`lon_box`) |
    | B9 | INC |
    | B10 | restrictions: members' pieces at the via node -> RESTR, NODE_FLAGS patched |
    | B11 | JUNCTIONS |
@@ -341,6 +379,7 @@ commit hash.
 | `t_stop.py` | I5: SIGTERM in each stage (20), kill -9 in each stage, RLIMIT_FSIZE | |
 | `t_readfuzz.py` | F3 / F4: 5,000 changed road files (most with their CRCs fixed) and 200 cuts, `roads_check --queries` under ASan + UBSan, the file against a PROT_NONE page | a reader without its section-bounds check: 195 of 5,202 files caught |
 | `roads_check --nearest` | nearest() against brute force over every piece, 2,000 points x (k 1, k 8), radii 200 m - 20 km | |
+| `t_box.py` | the preamble's box: 15 named cases (crossing, ±180, a ring round the world, one node, ties) and 500 random node sets against a brute force written in the test | the importer before the fix: 280 of 515 |
 | `t_snap.py` | the distance itself, against an independent Vincenty + ternary search | a 0.4 % error in the metric: 102 of 300 caught |
 | `roads_check --search` | F5: the mapping's pages for a 30 km search (cold and warm), and the whole country | |
 
@@ -456,8 +495,6 @@ page cache dropped first (`posix_fadvise DONTNEED`).
   - a real ENOSPC: RLIMIT_FSIZE stood in for it and gives the same exit 4.
 - **Via-way restrictions** are skipped (counted). Conditional restrictions
   are skipped.
-- **The bounding box of a region that crosses 180° (Fiji)** is -180 .. 180
-  in longitude, because the preamble's box has no way to say "wraps".
 - **One thread**, whatever `--threads`.
 - **The blob index** takes 13 bytes per blob from the pool. At `--mem-mb`
   64 it stops at about 322,000 blobs: exit 1, "too large for the memory
