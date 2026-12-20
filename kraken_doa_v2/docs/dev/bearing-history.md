@@ -12111,3 +12111,15 @@ record control; it stays on playback (`#bh-aud-on`). An older receiver (Start / 
 before. `bhHeadFit`'s ladder: "Rec:" first (`.norecl`), then Export's, View's, Recordings', New's words, then the
 warnings' words (`.nowarnw`, the storage chip's and Paused / Error) - never DoA / Audio (`.noword` is gone); a phone
 (390 px) keeps both words: the buttons that do not fit wrap beside the maximise button (`.two`, `flex: 1 1 0`).
+
+**Tests** (the test receiver built from 4d13ce60 on 28400-28404, the programme scene, an empty store and a fresh
+browser profile per journey, real clicks; job scratch `w16/e2e`, outputs `w16/out`). New `t_rrec` (both chips' words,
+dots, tips and aria; DoA off -> grey, the status off, Audio greyed "Needs DoA recording on"; Audio pressed then: off
+goes, on does not - no command, the message; DoA and Audio on -> both red, `audio.on`; a click 6 px off each chip's
+inner edge toggles neither; Space / Enter on each; the popover's switch in step both ways; fit at 1920 x 1080,
+1600 x 1000, maximised and 390 px; paused and an error played into the status, no-audio and Start / Stop receivers):
+4d13ce60's page 45 / 100, now 92 / 92. As before: `t_bar` 65 / 65 (its "Record switch" click, used only when recording
+is off, now clicks `#dr-on`), `t_banner3f` 10 / 10, `t_scope` 23 / 24 -> 24 / 24 (4d13ce60's miss: a start mark not
+drawn), `t_audq` 11 / 11, `t_journey_m1` 40 / 41 -> 40 / 41 (the same step 2 waveform check on both pages), `t_rec2`
+52 / 52 -> 50 / 52 and 51 / 52 at load 15 - 23 (the receiver dropped audio chunks, "late audio dropped" in its log; D1's
+audio file 63 s of 78 s): the journey never touches the record controls.
