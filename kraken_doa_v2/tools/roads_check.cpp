@@ -7,6 +7,7 @@
 //                                         the mapping's MB brought in (mincore, Linux) and the time warm;
 //                                         KM 0 = the whole graph
 //   roads_check FILE --queries N [SEED]   N random calls of every reader function (damaged-file tests)
+//   roads_check FILE --snap               nearest() for each stdin line "lat lon r k": one line per snap
 // Build (from kraken_doa_v2):
 //   g++ -std=c++20 -O2 -Iinclude tools/roads_check.cpp src/roads_file.cpp src/roads_preamble.cpp -lz -pthread
 //       -o roads_check
@@ -498,7 +499,7 @@ void queries(const RoadFile& rf, int count, uint64_t seed) {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: roads_check FILE [--dump | --nearest N [SEED] | --search N KM [SEED] | --queries N [SEED]]\n");
+        std::fprintf(stderr, "usage: roads_check FILE [--dump | --nearest N [SEED] | --search N KM [SEED] | --queries N [SEED] | --snap]\n");
         return 2;
     }
     const std::string path = argv[1];
@@ -523,6 +524,21 @@ int main(int argc, char** argv) {
         const int n = argc > 3 ? std::atoi(argv[3]) : 100;
         const uint64_t seed = argc > 4 ? std::strtoull(argv[4], nullptr, 10) : 1;
         return nearest_test(rf, n, seed);
+    }
+    if (mode == "--snap") {
+        double lat, lon, r;
+        int k;
+        std::vector<Snap> got;
+        while (std::scanf("%lf %lf %lf %d", &lat, &lon, &r, &k) == 4) {
+            const int n = rf.nearest(lat, lon, r, k, &got);
+            std::printf("Q %.7f %.7f %d\n", lat, lon, n);
+            for (int i = 0; i < n; i++) {
+                const Snap& s = got[static_cast<size_t>(i)];
+                std::printf("S %u %.9f %.9f %.4f %.4f %u %u\n", s.piece, s.lat, s.lon, s.distance_m, s.along_m,
+                            s.length_cm, s.edge_ab);
+            }
+        }
+        return 0;
     }
     if (mode == "--queries") {
         const int n = argc > 3 ? std::atoi(argv[3]) : 1000;

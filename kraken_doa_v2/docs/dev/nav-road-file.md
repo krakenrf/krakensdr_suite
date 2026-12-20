@@ -1,0 +1,449 @@
+# The road file and its importer
+
+Part A1 of offline navigation (`navigation.md` rules I1 - I16, F1 - F9):
+
+- `kraken_doa --roads-import` turns an OSM extract (`.osm.pbf`) into a road file.
+- `roads::RoadFile` (`include/roads_file.hpp`) reads that file in place for the router.
+
+| File | What |
+|---|---|
+| `src/osm_pbf.cpp`, `include/osm_pbf.hpp` | the PBF reader: streaming, every length checked, zlib only |
+| `src/roads_import.cpp`, `include/roads_import.hpp` | the importer (`roads_import_main`, called first thing in `main()`) |
+| `src/roads_file.cpp`, `include/roads_file.hpp` | the reader; the header is its API document (units, failures, threads) |
+| `src/roads_preamble.cpp`, `include/roads_preamble.hpp` | the 256-byte preamble (shared; not A1's) |
+| `tools/roads_check.cpp` | invariants, dump, nearest against brute force, search timings, damaged-file queries |
+
+## 1. The layout, byte by byte
+
+The file is little-endian throughout (rule F1). Every field is read with
+explicit byte loads, so no struct is ever copied from memory.
+
+| At | Bytes | What |
+|---|---|---|
+| 0 | 256 | the preamble (rule F2) |
+| 256 | 4 | u32 `0x54534B52` (`RKST`) |
+| 260 | 4 | u32 16: the number of table entries |
+| 264 | 16 x 24 | per section: u64 offset, u64 bytes, u64 count (records) |
+| 648 | 4 | u32 CRC-32 (zlib) of bytes 256 - 647 |
+| 652 | 4 | 0 |
+| 656 | ... | the sections, each starting at a multiple of 8, in the order below |
+
+Sections 13 - 15 are spare (0, 0, 0). A later version may add sections there.
+A reader of this version ignores them.
+
+| # | Section | Record | What |
+|---|---|---|---|
+| 0 | NODE_POS | 8: i32 lat, i32 lon (1e-7 degrees) | graph nodes in Hilbert order |
+| 1 | NODE_FLAGS | 1 | `NodeFlag` bits |
+| 2 | NODE_INC | 4, nodes + 1 entries | the first INC entry of each node; the last entry = 2 x pieces |
+| 3 | INC | 4: piece x 2 + side | the pieces at each node. side 0: the node is the piece's `a` |
+| 4 | PIECES | 16: u32 a, u32 b, u32 length_cm, u32 attr \| dirs << 30 | dirs bit 0 = a->b allowed, bit 1 = b->a |
+| 5 | SHAPE_OFF | 4, pieces + 1 entries | the first SHAPE byte of each piece |
+| 6 | SHAPE | bytes | inner points only, from a towards b: zigzag varint (dlat, dlon) from the point before (a's position first) |
+| 7 | ATTRS | 20: u8 class, u8 maxspeed (255 unknown), u16 flags, u32 name, ref, destination, destination_ref | deduplicated |
+| 8 | STR_OFF | 4, strings + 1 entries | string i = STR[off[i], off[i+1]) |
+| 9 | STR | bytes | strings sorted bytewise; string 0 is "" |
+| 10 | JUNCTIONS | 12: u32 node, u32 ref, u32 name | sorted by node |
+| 11 | RESTR | 16: u32 node, u32 from_edge, u32 to_edge, u32 type \| only << 8 | sorted by node, from, to |
+| 12 | RTREE | 16: i32 min_lat, min_lon, max_lat, max_lon | leaves (16 pieces each, in piece order) first, then each level up to the root |
+
+The counts in the section table follow from each other, and `open()` checks
+every one:
+
+- NODE_FLAGS has nodes entries and NODE_INC has nodes + 1.
+- INC has 2 x pieces entries and SHAPE_OFF has pieces + 1.
+- STR_OFF has strings + 1 entries, and strings - 1 = the preamble's `names`.
+- The R-tree's level sizes come from pieces alone.
+
+**Edges.** An edge id is piece x 2 + dir: dir 0 runs from a to b, dir 1 from b to a.
+
+- **Twin in O(1):** `twin(e) = e ^ 1`.
+- **Identity:** the piece is the identity both directions share (rule F7).
+- **No edge table:** a one-way piece has only one of its two edge ids in use (`edge_exists`).
+- **One list for both:** a node's INC entries give its outgoing and its
+  incoming edges from the same list. Entry p x 2 + side means: outgoing =
+  p x 2 + side, incoming = p x 2 + (side ^ 1), each when its direction bit
+  is set.
+- **Loops:** a piece that runs from a node back to itself has both of its
+  entries at that node.
+
+**Each shape is stored once.** A piece's shape runs from a to b. The reverse
+direction reads the same bytes backwards (`edge_shape`). The end points are
+the nodes' own positions, so they are not stored again.
+
+**Order.**
+
+- **Nodes:** by a Hilbert curve of order 32 over (lon + 180°, lat + 90°) in 1e-7°.
+- **Pieces:** by (lower node, upper node, the importer's way order). A piece
+  therefore sits near its nodes in the file, and so does its shape.
+- **Measured locality (F5):** a 30 km search over New Zealand brings in
+  0.1 - 6.1 MB of the 61 MB mapping, and the whole country 25.6 MB (section 5).
+
+**Nearest road (exact, no pass at open).** The R-tree is packed: leaves are
+runs of 16 consecutive pieces. Each piece's box holds its whole shape.
+
+- **Across 180°:** a piece whose shape crosses 180° gets a box spanning every
+  longitude.
+- **Search:** best-first, by a lower bound to each box in the query's
+  tangent plane. The longitude gap is wrapped, so a box just across 180° is near.
+- **Order of results:** sorted by distance, then by piece id. They are the
+  true k nearest by the reader's own distance, not "the nearest in the same cell".
+- **Damaged files:** a work budget (4 x the R-tree's boxes + 64 steps)
+  stops the search; the call then returns -1.
+
+**Distance.** For a query, the reader uses the plane tangent at the query
+point. Metres are measured with the WGS84 radii of curvature there:
+meridional M, and N cos(lat) east-west. Each shape segment is straight in
+degrees, unwrapped relative to the piece's first point.
+
+**Measured error.**
+
+| Check | Result |
+|---|---|
+| Distance against Vincenty, Fiji, 300 points (88 by 180°) | worst 0.0043 % |
+| Snap point from its piece | 0.1 mm at most |
+| `along_m` | 2.2 mm at most |
+| Chosen piece against the true nearest | 4.5 cm at most (ties of a few cm are resolved by the plane metric) |
+
+**Lengths.** Vincenty's inverse formula on WGS84 is used per segment (the
+public `RoadFile::segment_m`). It falls back to a mean-radius haversine for
+nearly antipodal points, which no road has. The segments of a piece are
+summed and rounded once to centimetres. `roads_check` recomputes every piece
+and allows ±1 cm. The error is the error of Vincenty's formula (below 1 mm).
+Shapes are straight segments between OSM points, as drawn.
+
+**Names.** `str()` ids:
+
+- **Ids:** 1 .. strings - 1, given in byte order after deduplication.
+- **Cleaning:** each string is cut at its first NUL, then to 255 bytes at a
+  UTF-8 character boundary.
+- **Count:** the preamble's `names` = strings - 1. String 0 ("") is not counted.
+
+## 2. The passes
+
+Every list larger than a constant goes through `Sorter`, an external sort.
+
+**Records.** A record is a byte string compared with memcmp. Keys are
+big-endian, so every record has one total order.
+
+**In RAM.** Records grow from the front of an arena, and 16-byte index
+entries grow from its back: u64 key prefix, u32 offset, u32 length.
+
+**On disk.** When the arena is full, it is sorted and written as one run
+(`kroads-<pid>-<n>` under `--tmp`). A run is a sequence of records, each
+prefixed with its length as a varint. Runs are merged with a heap, in
+several passes when there are more runs than the fan-in (4 - 64, from the memory).
+
+**Same answer either way (rule I7).** The same order comes out whether a
+sorter stayed in RAM or spilled. Nothing downstream depends on which.
+
+**The memory budget.**
+
+- The pool is `--mem-mb` - 32 MiB. The 32 MiB hold the blob being decoded
+  (up to 32 MiB raw) and the program.
+- Each sorter asks for a share of the pool limit.
+- A sorter that has finished but is still held in RAM gives back what it
+  does not use. If a later sorter needs room, the held one is "parked":
+  written out as a single run.
+- A sorter being read is pinned, so it is never parked mid-read.
+
+**Passes over the extract.**
+
+1. **Index.** The importer reads every blob header: the type, the position
+   and the data size. Nothing is decompressed. A cut file ends here with exit 2.
+2. **Scan** (stage `scan`). Ways and relations are read in blob order. A
+   road way that passes rules I10 - I13 gives:
+   - one S_ref record per node reference (node key, way, position);
+   - its tags;
+   - its strings.
+
+   A restriction relation of I15 gives S_rel and S_rmem.
+   - **Fast path:** the header says `Sort.Type_then_ID`. A bisection over
+     the blob index finds the first blob that holds ways or relations, and
+     the scan starts there.
+   - **Slow path:** otherwise the scan starts at blob 0.
+3. **Nodes** (stage `nodes`). The ids of the road nodes go into a Bloom
+   filter: k = 5, about 24 bits per id, at most a quarter of the pool. Then
+   every node blob is read, and a node that passes the filter gives an
+   S_node record (position, I14 flags, junction ref / name).
+   - The filter only thins the records. The exact join comes in B1, so
+     false positives do not change the file.
+   - On the fast path, the scan reads only the node blobs before the
+     bisection point.
+4. **Build** (stage `build`): twelve merge steps, B1 - B12 in the code.
+
+   | Step | What |
+   |---|---|
+   | B1 | the join S_ref x S_node gives the way points with positions; the refs of missing nodes are dropped (the way is cut there) |
+   | B2 | strings sorted: STR, STR_OFF, owner -> id |
+   | B3 | restriction members: way id -> way index |
+   | B4 | each way cut into pieces at graph nodes; ends keyed by Hilbert value; driving-side evidence |
+   | B5 | ATTRS deduplicated |
+   | B6 | graph nodes numbered in Hilbert order: NODE_POS, NODE_FLAGS, NODE_INC, junctions |
+   | B7 | pieces in final order |
+   | B8 | PIECES, SHAPE_OFF, SHAPE, R-tree leaves, lengths, bbox, km |
+   | B9 | INC |
+   | B10 | restrictions: members' pieces at the via node -> RESTR, NODE_FLAGS patched |
+   | B11 | JUNCTIONS |
+   | B12 | R-tree upper levels |
+
+   Each step's output is a section file under `--tmp`, or a sorter that the
+   next step reads.
+5. **Write** (stage `write`).
+   1. The sections are laid out and the table and its CRC computed.
+   2. `<out>.tmp` is written: the preamble, the table, then each section
+      copied from its temp file.
+   3. The file is synced, and the temp files are removed.
+   4. A stop is checked one last time.
+   5. `fs_replace` renames the file to `<out>`, and the folder is synced.
+
+**When the file says it is sorted but is not.** The fast path needs blobs in
+the order nodes, then ways, then relations. Two cases are caught:
+
+- A node blob before the bisection point holds a way or a relation.
+- The scan from the bisection point finds no way at all.
+
+Either one throws `NeedSlowPath`. The importer then removes its temp files
+and starts again on the slow path. Progress does not go backwards: the store
+just sees `scan` held longer.
+
+**What makes a graph node** (rule F8):
+
+- a way's first and last node;
+- a node used two or more times, by any ways or twice by one way;
+- a node with any I14 flag;
+- the via node of a restriction that is kept (a forced mark in S_ref).
+
+**Barriers.** A blocking barrier (NODE_BARRIER) becomes one graph node per
+piece end that meets it, so roads do not connect through it. Each copy has
+one piece and the barrier's position.
+
+**Ways.**
+
+- A reference to a node the extract does not hold cuts the way there (I9).
+  The node is then not part of any piece.
+- The same node twice in a row counts once.
+- A way with more than 2000 references (the OSM API's limit) is skipped and
+  counted (`long_ways`).
+- A way with fewer than 2 references gives no piece.
+- A closed way (a ring) is one piece from its first node back to itself,
+  unless other nodes on it are graph nodes.
+- Two ways between the same two nodes stay two pieces.
+
+**Turn restrictions without OSM ids in the graph.**
+
+- **Scan:** each restriction member is kept as an OSM way id.
+- **B3:** maps each way id to the importer's way index, through the sorted
+  list of road way ids.
+- **B4:** writes, for every piece end that is a member's end, the
+  (relation, role, piece, side) record.
+- **B10:** collects these per relation:
+  - **from** gives the edges that arrive at the via node;
+  - **to** gives the edges that leave it.
+
+  The relation becomes one RESTR entry per (from, to) pair, with these
+  exceptions:
+  - A u-turn between pieces of the same way keeps only the turns back along
+    the same piece.
+  - Any other kind never names the turn back along the same piece.
+- **Skipped:** a relation whose members are not all found, that names no
+  edge in the allowed direction, or whose from, via and to do not meet at
+  one node. A relation with more than 64 members is also skipped.
+- **The file holds no OSM ids at all.**
+
+**Via ways are not kept.** The layout has no record for a path of several
+edges. Such relations are counted in `done`'s `"via_way_skipped"`: 383 of
+New Zealand's 5,366 restriction relations, 7 %. Rule I15 allows this. A
+later format version could add a section of edge sequences.
+
+**`--threads`.** The option is checked (1 - 256), and the file is the same
+whatever its value (I7, tested with 4). The importer runs one thread in this
+version: the sorts are I/O- and memory-bound at the Pi's budget, and the
+measured stages are inflate and parse bound (section 5). A later version can
+inflate blobs on several threads without a format change.
+
+**Where the F4 checks are.**
+
+- **`open()`, O(1):**
+  - the preamble (F3);
+  - the table: its magic, count and CRC;
+  - each section's bounds and record size;
+  - the counts against each other and against the preamble;
+  - the first and last entries of NODE_INC, SHAPE_OFF and STR_OFF;
+  - the R-tree's size derived from the piece count.
+- **At use** (the "middles" of the CSR arrays):
+  - **Ids:** every node, piece, edge, attr and string id is bounds-checked
+    against its count.
+  - **CSR ranges:** each range taken from NODE_INC, SHAPE_OFF or STR_OFF
+    must be increasing and inside its section.
+  - **Pieces:** each piece's a and b must be below nodes and its attr below
+    attrs.
+  - **Shapes:** varints are at most 5 bytes, decoding stays inside the
+    piece's range, and a coordinate past ±90 / ±180 fails the call.
+  - **Lists:** junctions and restrictions are found by binary search with a
+    cap (4096 per node).
+  - **R-tree:** the walk counts its work.
+- **A failed call** returns false, -1 or "". The router treats the node as a dead end.
+
+## 3. Tag rules as built ("why did it not route there?")
+
+The access value is taken from the most specific of `motorcar`,
+`motor_vehicle`, `vehicle` and `access`, in that order. The first one
+present wins.
+
+| Rule | Tags | Result |
+|---|---|---|
+| I10 | `highway` = motorway, trunk, primary, secondary, tertiary (+ `_link` each), unclassified, residential, living_street, service, road, track | a road of that class (links: their road's class + LINK) |
+| I10 | `highway` = anything else (footway, path, cycleway, pedestrian, steps, bridleway, corridor, platform, construction, proposed, raceway, bus_guideway, escape, bus_stop, services, ...) | not a road |
+| I10 | `route=ferry` with an access value present and not a "no" value of I11 | a road of class FERRY + flag FERRY; without an access value: not a road |
+| I10 | `area=yes` | not a road (`area=no` is a road) |
+| I11 | access value no, agricultural, forestry, military, emergency, bus, psv | not a road |
+| I11 | access value private, destination, customers, delivery, permit, residents | RESTRICTED |
+| I11 | `highway=service` + `service` = driveway or parking_aisle | RESTRICTED |
+| I11 | any other access value (yes, permissive, designated, unknown words) | open |
+| I12 | `oneway` = yes, true, 1 / -1, reverse / no, false, 0, reversible, alternating | forward / backward / both |
+| I12 | no or unreadable `oneway`: motorway, motorway_link, `junction` = roundabout or circular | forward |
+| I12 | no or unreadable `oneway`: anything else (trunk too) | both |
+| I13 | `maxspeed` = n; n mph; n.n; walk; none | km/h rounded (mph x 1.609344); 7; 0 + SPEED_NONE |
+| I13 | `maxspeed` anything else (NZ:urban, 50;60, signals), 0, over 254 | unknown (-1) |
+| I13 | `junction` = roundabout or circular | ROUNDABOUT (only `roundabout` counts for the driving side) |
+| I13 | `toll=yes`; `tunnel` and `bridge` present and not `no` | TOLL; TUNNEL; BRIDGE |
+| I13 | `surface` in the unpaved list (unpaved, compacted, fine_gravel, gravel, rock, pebblestone, ground, dirt, earth, grass, grass_paver, mud, sand, woodchips, snow, ice, salt, clay, shells) | UNPAVED |
+| I13 | `surface` not a known paved value and `tracktype` = grade2 - grade5 | UNPAVED (a paved `surface` wins over `tracktype`) |
+| I13 | `name`, `ref`; on links only `destination`, `destination:ref` | strings (at most 255 bytes, cut at a character) |
+| I14 | `barrier` = bollard, block, jersey_barrier, chain, debris, log, cycle_barrier, turnstile, stile, kissing_gate, sump_buster, bus_trap, planter, unless the node's access value is yes, designated or permissive | BARRIER: roads do not connect through it |
+| I14 | `barrier` = gate or lift_gate: access value no or private / anything else | BARRIER / GATE (passable) |
+| I14 | other barriers (cattle_grid, toll_booth, ...) | nothing |
+| I14 | `highway` = traffic_signals, stop, give_way, mini_roundabout | SIGNALS, STOP, GIVE_WAY, MINI_ROUNDABOUT |
+| I14 | `highway=motorway_junction` | JUNCTION + `ref` / `name` (`node_exit`) |
+| I15 | `type=restriction`; the value from `restriction:motorcar`, else `restriction:motor_vehicle`, else `restriction` | no_ / only_ + left_turn, right_turn, straight_on, u_turn; no_entry, no_exit |
+| I15 | `except` naming motorcar or motor_vehicle; `day_on` / `hour_on`; only `restriction:conditional` or `restriction:hgv`; another value | skipped |
+| I15 | exactly one via node, at least one from and one to way, all present as roads, at most 64 members | kept; a via way: skipped and counted |
+| I16 | one-way `junction=roundabout` rings (direction applied), signed area | more clockwise than counter-clockwise = left-hand; a tie or none = right-hand |
+
+The tag values in this table are compared exactly, case and all.
+"Present" means the tag is there and its value is not empty.
+
+## 4. The tests
+
+The tests live in the job's scratch folder (`tmp/nav/a1/`), not in the repo.
+`roads_check` is the committed part. Every output file starts with the
+commit hash.
+
+| Test | What | Shown to fail by |
+|---|---|---|
+| `t_tags.py` | I10 - I16: a keep and a drop case for every table line (248 checks), through `roads_check --dump` | 20 mutants of the tag code (`mutants.py`), all caught |
+| `t_shapes.py` | F8 shapes, plus I9 with 10 orders and header flags: sorted, unsorted, shuffled, relations first, mixed blocks, a false sort flag; one file, plain or dense nodes, raw blobs | at first it failed on a doubled node and on a false sort flag (fixed); 2 mutants |
+| `t_i1.sh` | the real `kraken_doa` under strace: no socket, thread, chdir or settings file; I2 nice 19 and I/O class idle | |
+| `t_progress.py` | I3: every stage shown in order, never falling, gaps of at least 0.25 s, `progress write 100` before `done` | it failed (a short write stage was not shown); fixed |
+| `t_big.sh` | I6, I7, test 11: Fiji and New Zealand at several budgets, peak RSS, folder peak, byte compare, `--threads 4`, `roads_check` | |
+| `t_fuzz.py` | I8 under ASan + UBSan and an RSS bound: 48 crafted cases, 300 cuts, 3,000 outer and 3,000 inner mutations | |
+| `t_stop.py` | I5: SIGTERM in each stage (20), kill -9 in each stage, RLIMIT_FSIZE | |
+| `t_readfuzz.py` | F3 / F4: 5,000 changed road files (most with their CRCs fixed) and 200 cuts, `roads_check --queries` under ASan + UBSan, the file against a PROT_NONE page | a reader without its section-bounds check: 195 of 5,202 files caught |
+| `roads_check --nearest` | nearest() against brute force over every piece, 2,000 points x (k 1, k 8), radii 200 m - 20 km | |
+| `t_snap.py` | the distance itself, against an independent Vincenty + ternary search | a 0.4 % error in the metric: 102 of 300 caught |
+| `roads_check --search` | F5: the mapping's pages for a 30 km search (cold and warm), and the whole country | |
+
+## 5. Measurements
+
+The machine: x86_64, 16 threads, 31 GB, NVMe. The release build is `-O3`.
+The figures come from `t_big.sh` on the final commit (raw output:
+`tmp/nav/a1/out/`).
+
+| Extract | --mem-mb | Total s | scan | nodes | build | write | Peak RSS | Folder peak | (extract + peak) / extract |
+|---|---|---|---|---|---|---|---|---|---|
+| Fiji 17 MB | 2048 | 0.63 | 0.12 | 0.20 | 0.28 | 0.03 | 83 MB | 9.4 MB | 1.54 |
+| Fiji | 64 | 0.69 | 0.13 | 0.22 | 0.32 | 0.03 | 33 MB | 35 MB | 3.01 |
+| New Zealand 408 MB | 2048 | 14.0 | 2.19 | 8.18 | 3.56 | 0.08 | 719 MB | 61 MB | 1.15 |
+| New Zealand | 512 | 16.6 | 2.22 | 9.22 | 5.09 | 0.10 | 331 MB | 349 MB | 1.86 |
+| New Zealand | 128 | 15.4 | 2.79 | 8.72 | 3.81 | 0.07 | 90 MB | 495 MB | 2.21 |
+| New Zealand | 64 | 12.5 | 1.99 | 5.77 | 4.02 | 0.68 | 39 MB | 497 MB | 2.22 |
+
+How to read the table:
+
+- **Stage shares (New Zealand, 2048):** scan 16 %, nodes 58 %, build 25 %,
+  write 1 %. The nodes stage inflates and parses about 7 M nodes per
+  second (56.7 M in New Zealand): zlib and varints.
+- **Folder peak:** sampled every 0.1 s under the output's folder, with
+  `--tmp` inside it. It covers the temp files, `<out>.tmp` and `<out>`.
+- **Space:** on the on-disk path it is about 1.2 x the extract, plus the
+  road file. For `ROADS_SPACE_FACTOR` (the extract plus the peak, over the
+  extract) that is 2.22 at 64 and 128 MiB, so 2.5 leaves headroom.
+  `ROADS_FREE_RESERVE` covers small extracts, whose ratio is higher (Fiji 3.0
+  is 35 MB).
+- **Peak RSS** stays under `--mem-mb` + 64 MiB in every run. At 2048 the
+  pool is not filled, and New Zealand needs about 0.7 GB to stay in RAM.
+
+**The road file (New Zealand).** 61,114,656 bytes:
+
+- 821,949 nodes, 930,403 pieces, 1,754,989 edges, 185,151 km;
+- 55,061 names, 5,243 restrictions (relations kept), 90,307 attribute records.
+
+Sections, MB:
+
+| Section | MB |
+|---|---|
+| node_pos | 6.58 |
+| node_flags | 0.82 |
+| node_inc | 3.29 |
+| inc | 7.44 |
+| pieces | 14.89 |
+| shape_off | 3.72 |
+| shape | 20.50 |
+| attrs | 1.81 |
+| str_off | 0.22 |
+| str | 0.77 |
+| junctions | 0.004 |
+| restr | 0.08 |
+| rtree | 0.99 |
+
+**Against the trial (F9).** The trial's reader made 56 MB; this file is
+61 MB, 9 % more. The difference comes from what the trial did not have:
+
+- the R-tree (1.0 MB), so nearest needs no pass at open;
+- SHAPE_OFF (3.7 MB), so a shape is found in O(1);
+- more graph nodes: 821,949 against 745,675. The extra ones are I14-flagged
+  nodes, restriction via nodes and barrier copies;
+- more pieces: 930,403 against 857,810, since each new node cuts a way.
+
+The shapes, 20.5 MB, are smaller than the trial's 24.
+
+**Possible saving.** INC (7.4 MB) could be halved: the a-side of each piece
+is already contiguous in piece order. That would change the layout, so it is
+left for a format version 2.
+
+**Search (F5, `roads_check --search`, New Zealand).** Each start had its
+page cache dropped first (`posix_fadvise DONTNEED`).
+
+| Search | Pages brought in | Cold | Warm |
+|---|---|---|---|
+| 30 km, 20 random starts (555 - 185,847 nodes settled) | 0.10 - 6.05 MB | 1.5 - 149 ms | 0.2 - 16 ms |
+| Whole country (806,763 nodes) | 25.6 MB | 489 ms | 64 ms |
+
+**Nearest.** Every query matched the brute force exactly:
+
+| File | Queries | Mismatches |
+|---|---|---|
+| New Zealand | 4,000 | 0 |
+| Fiji (across 180°) | 4,000 | 0 |
+
+## 6. Not done, not verified
+
+- **Not verified:**
+  - speed on a Pi;
+  - Windows and macOS: the code is under `_WIN32` / `__APPLE__`, but it was
+    not compiled with MinGW or zig in this job (no tools here);
+  - extracts over 408 MB;
+  - a receiver decoding beside a running import (the I2 priority is set
+    and was checked; the effect was not measured);
+  - a real ENOSPC: RLIMIT_FSIZE stood in for it and gives the same exit 4.
+- **Via-way restrictions** are skipped (counted). Conditional restrictions
+  are skipped.
+- **The bounding box of a region that crosses 180° (Fiji)** is -180 .. 180
+  in longitude, because the preamble's box has no way to say "wraps".
+- **One thread**, whatever `--threads`.
+- **The blob index** takes 13 bytes per blob from the pool. At `--mem-mb`
+  64 it stops at about 322,000 blobs: exit 1, "too large for the memory
+  given". Extracts have about 19,000 blobs per GB (New Zealand: 7,686 for
+  408 MB), so 64 MiB covers about 17 GB of extract and the store's minimum
+  of 128 MiB about 50 GB.
