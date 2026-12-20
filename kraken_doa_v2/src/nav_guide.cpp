@@ -1,5 +1,5 @@
-// Guidance: docs/dev/navigation.md section 9 (rules G1 - G22); the design as
-// built, its states and timers: docs/dev/nav-router.md section 4.
+// Guidance: docs/dev/navigation.md section 9 (rules G1 - G23); the design as
+// built, its states and timers: docs/dev/nav-router.md section 5.
 
 #include "nav_guide.hpp"
 
@@ -45,6 +45,45 @@ constexpr int OFF_TICKS = 3;             // rule G10
 constexpr double THEN_M = 150;           // rule G4
 constexpr double START_THEN_M = 400;     // rule G14 (start)
 constexpr size_t WIRE_MAX = 1u << 20;    // rule G6: 1 MiB
+constexpr double SLOW_MPS = 2;           // rules G9, G23: under this no heading is measured
+constexpr int BACK_TICKS = 2;            // rule G23
+
+// angles in closed form: no value makes a loop run (rule G2)
+double wrap180(double d) { return std::remainder(d, 360.0); }   // -180 .. 180
+double wrap360(double d) {
+    const double r = std::fmod(d, 360.0);
+    return r < 0 ? (r + 360.0 < 360.0 ? r + 360.0 : 0.0) : r;   // 0 .. <360
+}
+
+// ---- the position as nav takes it (rule G2) ---------------------------------------
+// The station's values bounded where they enter navigation: a position not finite or
+// outside +-90 / +-180 (or 0, 0) is none, a heading not finite is none (any other modulo
+// 360), a speed negative or not finite is unknown (0 here).
+struct Fix {
+    bool have = false;
+    double lat = 0, lon = 0;
+    bool moves = false;
+    bool hdg_ok = false;
+    double hdg = 0;
+    double speed = 0;
+    int64_t ts = 0;
+};
+
+bool valid_pos(double lat, double lon) {
+    return is_finite_value(lat) && is_finite_value(lon) && std::fabs(lat) <= 90 && std::fabs(lon) <= 180;
+}
+
+Fix fix_of(const StationLocation& loc) {
+    Fix f;
+    f.moves = source_moves(loc.source);
+    f.have = valid_pos(loc.lat, loc.lon) && !(loc.lat == 0 && loc.lon == 0);
+    if (f.have) f.lat = loc.lat, f.lon = loc.lon;
+    f.hdg_ok = f.moves && loc.heading_valid && is_finite_value(loc.heading);
+    if (f.hdg_ok) f.hdg = wrap360(loc.heading);
+    f.speed = f.moves && is_finite_value(loc.speed) && loc.speed > 0 ? loc.speed : 0;
+    f.ts = loc.timestamp_ms;
+    return f;
+}
 
 // ---- regions and their open files ------------------------------------------------
 
@@ -83,8 +122,11 @@ std::string regions_sig(const std::vector<Region>& v) {
     return s;
 }
 
+// A mapping is never closed under a search that reads it (rule G18): the search holds
+// the file too, so a release that gives up waiting drops only nav's own hold - the
+// mapping closes when the search lets go.
 struct OpenFile {
-    std::unique_ptr<roads::RoadFile> f;
+    std::shared_ptr<roads::RoadFile> f;
     uint64_t gen = 0;
     int in_use = 0;
 };
@@ -127,6 +169,7 @@ struct Job {
     Kind kind = FIRST;
     Endpoint from;
     double to_lat = 0, to_lon = 0;
+    double t = 0;              // when it was asked (rule G10: the new route is taken up where the vehicle is by then)
 };
 
 struct Say {
@@ -169,6 +212,21 @@ double g_last_reroute = -1e9, g_retry_after = 0, g_last_est_route = -1e9;
 double g_arrived_at = 0;
 bool g_start_due = false;          // the first route of this navigation: `start` not said yet
 std::vector<uint8_t> g_said;       // per step: bit 0 far, 1 near, 2 now, 3 arrive
+// the route in use, until the vehicle has been on it (rule G10)
+bool g_placed = false;             // the station has been within NAV_OFF_M of the line
+double g_route_t0 = 0;             // when its search was asked: the window ahead grows from there
+bool g_away = false;               // it began more than NAV_OFF_M from where it was asked
+double g_away_ref = 0;             // that distance
+double g_reroute_wait = NAV_REROUTE_MIN_S;   // 5, 10, 20 .. NAV_REROUTE_MAX_S while new routes keep beginning away
+bool g_fresh_due = false;          // a new route (not the first): its first step ahead not yet chosen (rule G14)
+int g_fresh_i = -1;                // that step: no stretch rule for it
+// rule G9: the last heading measured above 2 m/s
+double g_hdg_kept = -1, g_hdg_kept_t = -1e9;
+// rule G23
+int g_back_ticks = 0;
+bool g_back = false;
+bool g_back_due = false;           // `back` began and is to be said (one say a tick: it may wait one)
+double g_back_said = -1e9;         // across routes and navigations
 double g_fail_lat = 0, g_fail_lon = 0;
 std::string g_fail_regs;           // the regions (ids, generations) when the route failed
 std::map<std::string, bool> g_released;   // ids released since the last tick
@@ -179,7 +237,7 @@ std::string num(double v, int prec) {
     std::snprintf(b, sizeof b, "%.*f", prec, v);
     return b;
 }
-std::string inum(double v) { return is_finite_value(v) ? std::to_string(std::llround(v)) : "0"; }
+std::string inum(double v) { return is_finite_value(v) ? std::to_string(std::llround(std::clamp(v, -1e15, 1e15))) : "0"; }
 
 // ---- the wire ---------------------------------------------------------------------
 
@@ -216,7 +274,7 @@ void thin(const Route& r, double tol_m, const std::vector<char>& force, std::vec
         if (i1 <= i0 + 1) continue;
         // planar frame at i0
         const double c = std::cos(r.lat[i0] * 3.14159265358979 / 180);
-        auto X = [&](size_t k) { double d = r.lon[k] - r.lon[i0]; while (d > 180) d -= 360; while (d < -180) d += 360; return d * c * 111319.5; };
+        auto X = [&](size_t k) { return wrap180(r.lon[k] - r.lon[i0]) * c * 111319.5; };
         auto Y = [&](size_t k) { return (r.lat[k] - r.lat[i0]) * 111319.5; };
         const double bx = X(i1), by = Y(i1), l2 = bx * bx + by * by;
         double worst = -1;
@@ -260,9 +318,11 @@ std::string route_wire(const Route& r, uint64_t id, const std::string& region) {
                 first = false;
             } else {
                 // the longitude kept continuous across 180 degrees
-                int64_t d = lo - plo;
-                while (d > 180000000) d -= 360000000, lo -= 360000000;
-                while (d < -180000000) d += 360000000, lo += 360000000;
+                const int64_t d0 = lo - plo;
+                int64_t d = d0 % 360000000;
+                if (d > 180000000) d -= 360000000;
+                else if (d < -180000000) d += 360000000;
+                lo += d - d0;
                 o << "," << (la - pla) << "," << d;
             }
             pla = la;
@@ -298,7 +358,7 @@ Proj project(const Route& r, double s0, double ahead, double lat, double lon, do
     double bscore = 1e300;
     for (; i + 1 < n && r.cum_m[i] <= hi; i++) {
         const double c = std::cos(lat * 3.14159265358979 / 180);
-        auto X = [&](double lo2) { double d = lo2 - lon; while (d > 180) d -= 360; while (d < -180) d += 360; return d * c * 111319.5; };
+        auto X = [&](double lo2) { return wrap180(lo2 - lon) * c * 111319.5; };
         const double ax = X(r.lon[i]), ay = (r.lat[i] - lat) * 111319.5;
         const double bx = X(r.lon[i + 1]), by = (r.lat[i + 1] - lat) * 111319.5;
         const double dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
@@ -308,9 +368,8 @@ Proj project(const Route& r, double s0, double ahead, double lat, double lon, do
         double score = d;
         // a stretch driven the other way (a U-turn, the same road twice): 25 m worse
         if (hdg >= 0 && l2 > 1) {
-            double b = std::atan2(dx, dy) * 180 / 3.14159265358979;
-            double diff = std::fabs(std::fmod(b - hdg + 540.0, 360.0) - 180.0);
-            if (diff > 90) score += 25;
+            const double b = std::atan2(dx, dy) * 180 / 3.14159265358979;
+            if (std::fabs(wrap180(b - hdg)) > 90) score += 25;
         }
         const double s = std::clamp(r.cum_m[i] + (r.cum_m[i + 1] - r.cum_m[i]) * t, lo, hi);
         if (score < bscore - 1e-9) {
@@ -338,17 +397,22 @@ void line_at(const Route& r, double s, double* lat, double* lon, double* hdg) {
     size_t i = static_cast<size_t>(std::upper_bound(r.cum_m.begin(), r.cum_m.end(), s) - r.cum_m.begin());
     i = i == 0 ? 0 : std::min(i - 1, n - 2);
     const double d = r.cum_m[i + 1] - r.cum_m[i], t = d > 0 ? std::clamp((s - r.cum_m[i]) / d, 0.0, 1.0) : 0;
-    double dl = r.lon[i + 1] - r.lon[i];
-    while (dl > 180) dl -= 360;
-    while (dl < -180) dl += 360;
+    const double dl = wrap180(r.lon[i + 1] - r.lon[i]);
     *lat = r.lat[i] + (r.lat[i + 1] - r.lat[i]) * t;
-    *lon = r.lon[i] + dl * t;
-    if (*lon > 180) *lon -= 360;
-    if (*lon < -180) *lon += 360;
+    *lon = wrap180(r.lon[i] + dl * t);
     // the direction: the first stretch of the line from here that is longer than 1 m
     size_t j = i;
     while (j + 2 < n && r.cum_m[j + 1] - r.cum_m[j] < 1) j++;
     *hdg = bearing_deg(r.lat[j], r.lon[j], r.lat[j + 1], r.lon[j + 1]);
+}
+
+// the direction of segment seg (the station's, from project()): the segment itself, not
+// the line after its end point - at a U-turn's node that is the way back (rule G23)
+double seg_dir(const Route& r, uint32_t seg) {
+    const size_t n = r.lat.size();
+    size_t j = std::min<size_t>(seg, n - 2);
+    while (j + 2 < n && r.cum_m[j + 1] - r.cum_m[j] < 1) j++;
+    return bearing_deg(r.lat[j], r.lon[j], r.lat[j + 1], r.lon[j + 1]);
 }
 
 // ---- messages (g_mu held) --------------------------------------------------------
@@ -409,6 +473,7 @@ std::string nav_message_locked(const char* ack_req, bool ack_ok, const std::stri
             o << ",\"say\":{\"n\":" << g_say->n << ",\"i\":" << g_say->i << ",\"kind\":\"" << g_say->kind << "\",\"dist_m\":" << inum(g_say->dist) << "}";
         else
             o << ",\"say\":null";
+        if (g_back && r && g_state == "guiding") o << ",\"back\":true";   // rule G23: absent otherwise
     }
     if (ack_req) o << ",\"ack\":{\"req\":\"" << json_escape(ack_req) << "\",\"ok\":" << (ack_ok ? "true" : "false") << ",\"error\":\"" << json_escape(ack_err) << "\"}";
     o << "}}";
@@ -428,6 +493,7 @@ void request_locked(Kind k, const Endpoint& from) {
     j->from = from;
     j->to_lat = g_dest.lat;
     j->to_lon = g_dest.lon;
+    j->t = now_s();
     g_latest_job = j->id;
     g_pending = std::move(j);
     {
@@ -446,6 +512,14 @@ void drop_route_locked() {
     g_seg = 0;
     g_off_ticks = 0;
     g_said.clear();
+    g_placed = false;
+    g_away = false;
+    g_away_ref = 0;
+    g_fresh_due = false;
+    g_fresh_i = -1;
+    g_back_ticks = 0;
+    g_back = false;
+    g_back_due = false;
 }
 
 void end_locked() {
@@ -463,16 +537,58 @@ void end_locked() {
     g_state = "routing";
     g_why.clear();
     g_released.clear();
+    g_reroute_wait = NAV_REROUTE_MIN_S;
 }
 
-Endpoint endpoint_of(const StationLocation& loc) {
+// the router's start: the bounded values only (rule G2)
+Endpoint endpoint_of(const Fix& f) {
     Endpoint e;
-    e.lat = loc.lat;
-    e.lon = loc.lon;
-    e.heading_valid = loc.heading_valid && source_moves(loc.source);
-    e.heading_deg = loc.heading;
-    e.speed_mps = loc.speed;
+    e.lat = f.lat;
+    e.lon = f.lon;
+    e.heading_valid = f.hdg_ok;
+    e.heading_deg = f.hdg;
+    e.speed_mps = f.speed;
     return e;
+}
+
+// rule G9: the heading the position on the route is looked for with - the measured one
+// above 2 m/s, else the last measured for NAV_HDG_KEEP_S; -1 none. *measured: this fix's own.
+double heading_locked(const Fix& f, double t, bool keep, double* measured) {
+    const double m = f.hdg_ok && f.speed > SLOW_MPS ? f.hdg : -1;
+    if (measured) *measured = m;
+    if (m >= 0) {
+        if (keep) g_hdg_kept = m, g_hdg_kept_t = t;
+        return m;
+    }
+    return g_hdg_kept >= 0 && t - g_hdg_kept_t <= NAV_HDG_KEEP_S ? g_hdg_kept : -1;
+}
+
+// the nearest point of the route in use (g_mu held, a route there): once the station has
+// been on it, from the last position forward by what can have been driven since the last
+// fix (gap); before, from the route's start forward by what can have been driven since its
+// search was asked (rule G10: a long search, a route that begins away)
+Proj locate_locked(const Route& r, const Fix& f, double hdg, double t, double gap) {
+    if (!g_placed) {
+        const double ahead = 100 + std::max(f.speed, 15.0) * std::max(t - g_route_t0, 1.0) * 1.5;
+        return project(r, 0, ahead, f.lat, f.lon, hdg);
+    }
+    const double ahead = 100 + std::max(f.speed, 15.0) * std::max(gap, 1.0) * 1.5;
+    return project(r, g_s, ahead, f.lat, f.lon, hdg);
+}
+
+// the position moves to p when it is on the line (forward only once placed)
+void advance_locked(const Proj& p) {
+    g_off_m = p.off;
+    if (p.off > NAV_OFF_M) return;
+    if (!g_placed) {
+        g_placed = true;
+        g_s = std::max(0.0, p.s);
+        g_seg = p.seg;
+        g_reroute_wait = NAV_REROUTE_MIN_S;   // on a route: 5 s again (rule G10)
+        return;
+    }
+    if (p.s > g_s) g_s = p.s, g_seg = p.seg;   // forward only (behind within 30 m: jitter)
+    else if (p.s >= g_s - 1e-9) g_seg = p.seg;
 }
 
 // ---- the route worker -----------------------------------------------------------
@@ -491,8 +607,8 @@ void worker() {
         auto cancel = std::make_shared<std::atomic<bool>>(false);
         const double t_list = now_s();
         const std::vector<Region> regs = list_regions();
-        // the files: opened (or kept open), counted as in use
-        std::vector<std::pair<Region, roads::RoadFile*>> files;
+        // the files: opened (or kept open), counted as in use and held (rule G18)
+        std::vector<std::pair<Region, std::shared_ptr<roads::RoadFile>>> files;
         {
             std::lock_guard<std::mutex> lk(g_map_mu);
             g_search_cancel = cancel;
@@ -511,7 +627,7 @@ void worker() {
                 OpenFile& of = g_files[rg.id];
                 if (!of.f || of.gen != rg.generation) {
                     if (of.in_use > 0) continue;
-                    auto f = std::make_unique<roads::RoadFile>();
+                    auto f = std::make_shared<roads::RoadFile>();
                     std::string why;
                     if (!f->open(rg.path, &why)) {
                         std::cerr << "navigation: road data " << rg.id << " can't be read: " << why << std::endl;
@@ -522,7 +638,7 @@ void worker() {
                     of.gen = rg.generation;
                 }
                 of.in_use++;
-                files.push_back({rg, of.f.get()});
+                files.push_back({rg, of.f});
             }
         }
         const auto t0 = Clock::now();
@@ -531,7 +647,7 @@ void worker() {
         int chosen = -1;
         if (!files.empty()) {
             std::vector<const roads::RoadFile*> fs;
-            for (auto& p : files) fs.push_back(p.second);
+            for (auto& p : files) fs.push_back(p.second.get());
             Limits lim = default_limits();
             roads::Snap s0, s1;
             chosen = choose_region(fs, job.from, job.to_lat, job.to_lon, lim, &s0, &s1, &res);
@@ -547,11 +663,18 @@ void worker() {
             std::lock_guard<std::mutex> lk(g_map_mu);
             for (auto& p : files) {
                 auto it = g_files.find(p.first.id);
-                if (it != g_files.end() && it->second.in_use > 0) it->second.in_use--;
+                const bool same = it != g_files.end() && it->second.f == p.second;
+                // the search's hold goes first: a release woken by the count closes the mapping
+                // itself before it returns; a release that gave up waiting is closed here
+                p.second.reset();
+                if (same && it->second.in_use > 0) it->second.in_use--;
             }
+            files.clear();
             g_search_cancel.reset();
         }
         g_map_cv.notify_all();
+        // the position the new route is taken up at (read with no lock of nav held)
+        const Fix fix_now = res == Result::OK ? fix_of(station_info.resolve()) : Fix{};
         // the message is made here, with no lock held (a long route's thinning takes a while)
         uint64_t rid = 0;
         std::string wire;
@@ -577,6 +700,11 @@ void worker() {
             }
             if (res == Result::OK) {
                 const bool first = job.kind == FIRST || !g_act.r;
+                // rule G10: while each new route again begins away, the next search waits
+                // twice as long as the last; 5 s once the vehicle is on a route
+                const bool away = route.start_gap_m > NAV_OFF_M;
+                const bool again_away = away && g_act.r && g_away && !g_placed;
+                g_reroute_wait = again_away ? std::min(g_reroute_wait * 2, NAV_REROUTE_MAX_S) : NAV_REROUTE_MIN_S;
                 drop_route_locked();
                 g_act.id = rid;
                 g_act.gen = used.generation;
@@ -586,6 +714,15 @@ void worker() {
                 g_said.assign(route.steps.size(), 0);
                 g_act.r = std::make_shared<const Route>(std::move(route));
                 const Route& r = *g_act.r;
+                g_away = away;
+                g_away_ref = r.start_gap_m;
+                g_route_t0 = job.t;
+                g_fresh_due = !first;
+                // taken up where the vehicle is on it by now, however long the search took
+                if (fix_now.have) {
+                    const double t = now_s();
+                    advance_locked(locate_locked(r, fix_now, heading_locked(fix_now, t, false, nullptr), t, 1));
+                }
                 g_state = "guiding";
                 g_why.clear();
                 g_retry_after = 0;
@@ -621,8 +758,9 @@ void worker() {
 
 double clampd(double v, double lo, double hi) { return std::max(lo, std::min(hi, v)); }
 
-// rule G14: what is said this tick (g_mu held); speed m/s
-void decide_say(double speed, bool* start_tick) {
+// rule G14: what is said this tick (g_mu held); speed m/s. quiet: the station moves the
+// wrong way (rule G23: nothing ahead is said)
+void decide_say(double speed, bool* start_tick, bool quiet) {
     const Route* r = g_act.r.get();
     if (!r || r->steps.empty()) return;
     auto say = [&](int i, const char* kind, double d) {
@@ -648,11 +786,26 @@ void decide_say(double speed, bool* start_tick) {
         *start_tick = true;
         return;
     }
+    // rule G23 (before every other kind; G15)
+    if (g_back_due) {
+        g_back_due = false;
+        g_back_said = now_s();
+        say(std::max(0, next_step(*r, g_s)), "back", 0);
+        return;
+    }
+    // nothing ahead is said before the vehicle is on the route, or while it moves away
+    if (!g_placed || quiet) return;
     const int i = next_step(*r, g_s);
     if (i <= 0) return;
+    // a new route: its first step ahead gets the kind its distance calls for, whatever
+    // the stretch behind it (rule G14)
+    if (g_fresh_due) {
+        g_fresh_due = false;
+        g_fresh_i = i;
+    }
     const Step& st = r->steps[i];
     const double d = std::max(0.0, r->cum_m[st.at] - g_s);
-    const double stretch = r->cum_m[st.at] - r->cum_m[r->steps[i - 1].at];
+    const double stretch = i == g_fresh_i ? 1e300 : r->cum_m[st.at] - r->cum_m[r->steps[i - 1].at];
     const double far = clampd(speed * 35, 300, 2000), near = clampd(speed * 12, 80, 400), now = clampd(speed * 4, 15, 80);
     uint8_t& m = g_said[i];
     const bool arrive = i == last;
@@ -679,7 +832,7 @@ void tick_once() {
         if (!g_on) return;
         want = g_dest;
     }
-    if (want.est) est_ok = rdfmap::estimate(want.vfo, &est_lat, &est_lon);
+    if (want.est) est_ok = rdfmap::estimate(want.vfo, &est_lat, &est_lon) && valid_pos(est_lat, est_lon);
     std::map<std::string, bool> released;
     std::vector<Region> regs;
     bool look = false;   // failed with no route: is there other road data now (every 15 s)?
@@ -705,24 +858,26 @@ void tick_once() {
                 g_dest.stale = true;
             }
         }
-        // the position (rule G2)
-        const bool have = !(loc.lat == 0 && loc.lon == 0) && is_finite_value(loc.lat) && is_finite_value(loc.lon);
-        const bool moves = source_moves(loc.source);
+        // the position (rule G2), bounded
+        const Fix f = fix_of(loc);
+        const bool have = f.have;
+        const bool moves = f.moves;
         // a fix's age: since its time last changed here (not against the clock: a Pi
         // without network time can be hours off the GPS time)
-        if (loc.timestamp_ms != g_fix_ms) g_fix_ms = loc.timestamp_ms, g_fix_seen = t;
-        const double age = loc.timestamp_ms > 0 ? t - g_fix_seen : 0;
-        const bool fresh = have && (!moves || loc.timestamp_ms == 0 || age < FRESH_S);
-        const bool usable = have && (!moves || loc.timestamp_ms == 0 || age < NO_POS_S);
-        const double speed = moves && is_finite_value(loc.speed) ? std::max(0.0, loc.speed) : 0;
-        const double hdg = moves && loc.heading_valid && speed > 2 ? loc.heading : -1;
-        Endpoint from = endpoint_of(loc);
+        if (f.ts != g_fix_ms) g_fix_ms = f.ts, g_fix_seen = t;
+        const double age = f.ts > 0 ? t - g_fix_seen : 0;
+        const bool fresh = have && (!moves || f.ts == 0 || age < FRESH_S);
+        const bool usable = have && (!moves || f.ts == 0 || age < NO_POS_S);
+        const double speed = f.speed;
+        double hdg_meas = -1;   // this fix's own heading (rule G23 needs a measured one)
+        const double hdg = fresh ? heading_locked(f, t, true, &hdg_meas) : -1;
+        const Endpoint from = endpoint_of(f);
         if (usable) {
             g_no_pos_since = 0;
             if (g_state == "no_position") g_state = g_act.r ? "guiding" : "routing";
         } else {
             // since the last fix (a fix too old: its time), else since the position went
-            if (g_no_pos_since == 0) g_no_pos_since = have && loc.timestamp_ms > 0 ? t - age : t;
+            if (g_no_pos_since == 0) g_no_pos_since = have && f.ts > 0 ? t - age : t;
             if (t - g_no_pos_since >= NO_POS_S && g_state != "failed" && g_state != "arrived") g_state = "no_position";
         }
         g_have_pos = usable;
@@ -741,7 +896,14 @@ void tick_once() {
             } else if (now_r->generation != g_act.gen) {
                 if (usable) request_locked(REGION, from);
             } else {
-                g_released[g_act.r->region] = true;   // not replaced yet: look again next tick
+                // not replaced yet: look again next tick - unless the store's replace failed
+                // (restore_region: no longer blocked, the old file stays in use)
+                bool blocked;
+                {
+                    std::lock_guard<std::mutex> lk2(g_map_mu);
+                    blocked = g_blocked.count(g_act.r->region) > 0;
+                }
+                if (blocked) g_released[g_act.r->region] = true;
             }
         }
         const bool searching = g_job_running || g_pending;
@@ -751,55 +913,64 @@ void tick_once() {
         // estimate, or when the road data changed (a region added, replaced, back)
         if (!g_act.r && usable && !searching && g_state == "failed" && t >= g_retry_after) {
             const bool other_data = look && regions_sig(regs) != g_fail_regs;
-            if (other_data || (g_why != "The road data was removed" && (flat_m(g_fail_lat, g_fail_lon, loc.lat, loc.lon) > 100 || g_dest.est)))
+            if (other_data || (g_why != "The road data was removed" && (flat_m(g_fail_lat, g_fail_lon, f.lat, f.lon) > 100 || g_dest.est)))
                 request_locked(FIRST, from);
             g_retry_after = t + RETRY_S;
         }
-        bool start_tick = false;
+        bool start_tick = false, back_cond = false;
         if (g_act.r && usable) {
             const Route& r = *g_act.r;
             // how far ahead a fix may land: the speed over the time since the last one
             const double gap = g_last_fix_t > 0 ? t - g_last_fix_t : 1;
-            const double ahead = 100 + std::max(speed, 15.0) * std::max(gap, 1.0) * 1.5;
-            const Proj p = project(r, g_s, ahead, loc.lat, loc.lon, hdg);
-            g_off_m = p.off;
-            if (p.off <= NAV_OFF_M) {
-                if (p.s > g_s) g_s = p.s, g_seg = p.seg;   // forward only (behind within 30 m: jitter)
-                else if (p.s >= g_s - 1e-9) g_seg = p.seg;
-            }
+            const Proj p = locate_locked(r, f, hdg, t, gap);
+            advance_locked(p);
             if (fresh) g_last_fix_t = t;
             // off the route (rule G10): ticks that each bring a new fix (a 1 Hz
-            // receiver gives two ticks one fix: one noisy fix is not two)
-            const bool new_fix = fresh && (loc.timestamp_ms == 0 || loc.timestamp_ms != g_off_fix_ms);
+            // receiver gives two ticks one fix: one noisy fix is not two). A route that
+            // began away: until the vehicle has been on it, off only NAV_APPROACH_M further
+            // from the line than at its start.
+            const double off_lim = g_away && !g_placed ? g_away_ref + NAV_APPROACH_M : NAV_OFF_M;
+            const bool new_fix = fresh && (f.ts == 0 || f.ts != g_off_fix_ms);
             if (new_fix) {
-                g_off_fix_ms = loc.timestamp_ms;
-                if (p.off > NAV_OFF_M && speed > 1) g_off_ticks++;
+                g_off_fix_ms = f.ts;
+                if (p.off > off_lim && speed > 1) g_off_ticks++;
                 else g_off_ticks = 0;
             }
             const bool job = g_job_running || g_pending;
             if (g_state == "guiding" && g_off_ticks >= OFF_TICKS) g_state = "off_route";
             if (g_state == "off_route") {
-                if (!job && t - g_last_reroute >= NAV_REROUTE_MIN_S && t >= g_retry_after && g_off_ticks >= OFF_TICKS)
+                if (!job && t - g_last_reroute >= g_reroute_wait && t >= g_retry_after && g_off_ticks >= OFF_TICKS)
                     request_locked(OFF, from);
                 else if (!job && g_off_ticks == 0)
                     g_state = "guiding";   // back on the line before a new route was needed
             }
             // arrived (rule G11)
             const double left = r.dist_m - g_s;
-            if ((g_state == "guiding" || g_state == "arrived") && left <= ARRIVE_M) {
+            if (g_placed && (g_state == "guiding" || g_state == "arrived") && left <= ARRIVE_M) {
                 if (g_state != "arrived") g_arrived_at = t;
                 g_state = "arrived";
             } else if (g_state == "arrived" && left > ARRIVE_M) {
                 g_state = "guiding";
             }
+            // going the wrong way (rule G23): a measured heading over 2 m/s, on the line,
+            // more than NAV_BACK_DEG from the direction of the stretch the station is on
+            back_cond = g_state == "guiding" && g_placed && fresh && hdg_meas >= 0 && p.off <= NAV_OFF_M &&
+                        std::fabs(wrap180(hdg_meas - seg_dir(r, p.seg))) > NAV_BACK_DEG;
             // a followed estimate that moved (rule G12)
             if (g_dest.est && !g_dest.stale && !job && g_state != "off_route") {
                 const double moved = flat_m(g_act.to_lat, g_act.to_lon, g_dest.lat, g_dest.lon);
-                const double far = flat_m(loc.lat, loc.lon, g_dest.lat, g_dest.lon);
+                const double far = flat_m(f.lat, f.lon, g_dest.lat, g_dest.lon);
                 if (moved > std::max(100.0, far / 10) && t - g_last_est_route >= NAV_EST_MIN_S) request_locked(EST, from);
             }
         }
-        if (g_state != "off_route" && g_state != "no_position" && g_state != "failed") decide_say(speed, &start_tick);
+        // rule G23: at 2 ticks running; `back` said when it begins, at most every NAV_BACK_MIN_S
+        g_back_ticks = back_cond ? g_back_ticks + 1 : 0;
+        const bool was_back = g_back;
+        g_back = g_back_ticks >= BACK_TICKS;
+        if (g_back && !was_back && t - g_back_said >= NAV_BACK_MIN_S) g_back_due = true;
+        if (!g_back) g_back_due = false;
+        if (g_state != "off_route" && g_state != "no_position" && g_state != "failed")
+            decide_say(speed, &start_tick, g_back_ticks > 0);
         // a point destination: arrived for 20 s, then the end
         if (g_state == "arrived" && !g_dest.est && t - g_arrived_at >= ARRIVED_END_S) {
             end_locked();
@@ -859,7 +1030,7 @@ void set_region_source(std::function<std::vector<Region>()> f) {
 }
 
 void release_region(const std::string& id) {
-    bool had = false;
+    std::shared_ptr<roads::RoadFile> mine;   // nav's own hold, dropped here with no lock held
     {
         std::unique_lock<std::mutex> lk(g_map_mu);
         Block bl;
@@ -870,20 +1041,34 @@ void release_region(const std::string& id) {
         g_blocked[id] = bl;
         auto it = g_files.find(id);
         if (it != g_files.end()) {
-            had = true;
             if (it->second.in_use > 0 && g_search_cancel) g_search_cancel->store(true);
-            // a cancelled search lets go within ~50 ms; never wait for ever (the store waits for us)
+            // a cancelled search lets go within ~50 ms; never wait for ever (the store waits for us).
+            // A search that has not let go by then keeps its own hold: the mapping closes when it ends.
             if (!g_map_cv.wait_for(lk, std::chrono::seconds(3), [&] {
                     auto j = g_files.find(id);
                     return j == g_files.end() || j->second.in_use == 0;
                 }))
                 std::cerr << "navigation: road data " << id << " still in use after 3 s" << std::endl;
-            g_files.erase(id);   // the mapping closed
+            auto j = g_files.find(id);
+            if (j != g_files.end()) {
+                mine = std::move(j->second.f);
+                g_files.erase(j);
+            }
         }
     }
-    (void)had;
+    mine.reset();   // the mapping closed (unless a search still holds it)
     std::lock_guard<std::mutex> lk(g_mu);
     g_released[id] = true;
+}
+
+void restore_region(const std::string& id) {
+    {
+        std::lock_guard<std::mutex> lk(g_map_mu);
+        g_blocked.erase(id);
+    }
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_released[id] = true;   // the tick looks once more: the same file - the route in use stays
+    g_fail_regs.clear();     // a navigation that failed meanwhile looks again at its next 15 s
 }
 
 void start() {
@@ -972,7 +1157,7 @@ std::string handle_command(std::string_view m, bool from_page) {
             return refuse("bad VFO");
         d.est = true;
         d.vfo = static_cast<int>(e->n);
-        if (!rdfmap::estimate(d.vfo, &d.lat, &d.lon)) return refuse("No transmitter estimate yet");
+        if (!rdfmap::estimate(d.vfo, &d.lat, &d.lon) || !valid_pos(d.lat, d.lon)) return refuse("No transmitter estimate yet");
     } else {
         const geo::Json* la = to->get("lat");
         const geo::Json* lo = to->get("lon");
@@ -986,7 +1171,7 @@ std::string handle_command(std::string_view m, bool from_page) {
             d.name = clean_name(nm->s);
         }
     }
-    const StationLocation loc = station_info.resolve();
+    const Fix f = fix_of(station_info.resolve());
     {
         std::lock_guard<std::mutex> lk(g_mu);
         const bool was = g_on;
@@ -999,8 +1184,7 @@ std::string handle_command(std::string_view m, bool from_page) {
         g_last_est_route = now_s();
         g_last_fix_t = 0;
         g_no_pos_since = 0;
-        const bool have = !(loc.lat == 0 && loc.lon == 0);
-        if (have) request_locked(FIRST, endpoint_of(loc));
+        if (f.have) request_locked(FIRST, endpoint_of(f));
         std::cout << (was ? "navigation: new destination" : "navigation: started") << (d.est ? " (a transmitter estimate)" : "") << std::endl;
     }
     return answer(true, "");

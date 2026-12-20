@@ -1,6 +1,6 @@
 #pragma once
 
-// Guidance (docs/dev/navigation.md section 9, rules G1 - G22; the design as
+// Guidance (docs/dev/navigation.md section 9, rules G1 - G23; the design as
 // built: docs/dev/nav-router.md): the one navigation of the receiver, shared
 // by every page. A tick thread follows the station's position along the route
 // (every NAV_TICK_MS), a route worker runs the router (nav_router.hpp) so a
@@ -34,8 +34,13 @@ struct Region {
 void set_region_source(std::function<std::vector<Region>()> f);
 // Called before a ready region's file is deleted or replaced (rule S15 / G18):
 // returns when nav holds no mapping of that region any more (a search reading
-// it is cancelled first: within ~50 ms). Never waits for the region source.
+// it is cancelled first: within ~50 ms), or after 3 s all the same - a search
+// still reading then keeps its own hold, and the mapping closes when it ends.
+// Never waits for the region source.
 void release_region(const std::string& id);
+// The store's replace after release_region() failed: the old file is still
+// there and stays in use (rule G18's last sentence).
+void restore_region(const std::string& id);
 
 void start();   // main(), after roads::start()
 void stop();    // ends a search and the threads (within 3 s); nothing is kept

@@ -56,6 +56,11 @@ constexpr double NAV_REROUTE_MIN_S = 5;          // a new route off the route at
 constexpr double NAV_EST_MIN_S = 15;             // a new route to a moving estimate at most this often
 constexpr double NAV_ROUTE_MAX_S = 20;           // a search's time limit
 constexpr uint32_t NAV_SEARCH_MAX_NODES = 3000000;   // a search's labels, both sides: ~70 B each measured, ~210 MB at the cap (nav-router.md)
+constexpr double NAV_HDG_KEEP_S = 120;           // under 2 m/s the last heading measured above it is kept this long
+constexpr double NAV_APPROACH_M = 100;           // a route that begins away: off it only this much further than at its start
+constexpr double NAV_REROUTE_MAX_S = 60;         // routes that keep beginning away: the wait doubles up to this
+constexpr double NAV_BACK_DEG = 120;             // going the wrong way: moving this far from the route's direction
+constexpr double NAV_BACK_MIN_S = 30;            // the wrong-way `say` at most this often
 
 constexpr uint32_t TCP_MAGIC = 0x4D434851; // 'MCHQ'
 

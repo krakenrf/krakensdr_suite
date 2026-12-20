@@ -274,7 +274,7 @@ Other tests (outputs in `final/`):
 | mutants, one per new check (`t/mut.sh`) | | 19 / 19 caught |
 | g++ 11 `-Wall -Wextra` on `nav_router.cpp` | 0 warnings | 0 warnings; clang 14 `-Wall -Wextra`: 0 of its own |
 
-## 5. The guidance engine (rules G1 - G22)
+## 5. The guidance engine (rules G1 - G23)
 
 **Threads**: a tick thread (every `NAV_TICK_MS`) and a route worker. The
 uWS loop only hands commands over (`nav::handle_command`, a few
@@ -304,12 +304,23 @@ deletes or replaces `<id>.kroads`): under `g_map_mu` it blocks the id at
 the generation open (or last listed), cancels the running search if it
 uses the file, waits for the use count to fall to 0 (bounded at 3 s; a
 cancelled search lets go within milliseconds - 200 releases: slowest
-8.3 ms) and closes the mapping; then it notes the id for the tick. The
-worker does not open a blocked id again until the listing shows another
-generation (the new file) or no longer has it - between the hook and the
-store's rename the listing still names the old file. The tick then ends
-the route ("failed": "The road data was removed") when the id is gone, or
-routes again (job REGION) when its generation changed.
+8.3 ms) and drops nav's hold of the file; then it notes the id for the
+tick. The open files are shared: the route worker holds each file it
+searches (`std::shared_ptr`) and lets go of it under `g_map_mu` before it
+counts the use down, so a release woken by the count closes the mapping
+itself before it returns. A search that does not let go within the 3 s (a
+stalled SD card) keeps its hold: the hook returns all the same, the search
+reads on from its own mapping (on Linux the store's unlink / rename leaves
+it valid; on Windows the store's replace then fails) and the mapping closes
+when the search ends. The worker does not open a blocked id again until the
+listing shows another generation (the new file) or no longer has it -
+between the hook and the store's rename the listing still names the old
+file. The tick then ends the route ("failed": "The road data was removed")
+when the id is gone, or routes again (job REGION) when its generation
+changed. **A replace that failed**: the store calls
+`nav::restore_region(id)`; the block goes, the route in use stays (the
+tick stops looking for a new file), and a navigation that failed meanwhile
+looks again at its next 15 s.
 
 **States and timers**:
 
@@ -317,16 +328,44 @@ routes again (job REGION) when its generation changed.
 |---|---|
 | `routing` | a navigation without a route yet (the first search runs or waits for a position) |
 | `guiding` | a route in use, the station on it |
-| `off_route` | more than `NAV_OFF_M` from the line at 3 new fixes running (each fresh - under 3 s - and over 1 m/s); a new route is asked at most every `NAV_REROUTE_MIN_S`; back on the line before one comes: `guiding` |
-| `arrived` | within 30 m of road of the end (or past it); a point destination ends 20 s later (`on:false`); a followed estimate stays on |
+| `off_route` | more than `NAV_OFF_M` from the line at 3 new fixes running (each fresh - under 3 s - and over 1 m/s); a route that began away (below): more than its start gap + `NAV_APPROACH_M` until the station has been on it; a new route is asked at most every `NAV_REROUTE_MIN_S` (while new routes keep beginning away: 5, 10, 20, 40, 60 s); back on the line before one comes: `guiding` |
+| `arrived` | placed, and within 30 m of road of the end (or past it); a point destination ends 20 s later (`on:false`); a followed estimate stays on |
 | `no_position` | no usable position for 5 s: lat and lon 0, or the fix's time unchanged for 5 s (the age of a fix is measured from when its time last changed here, not against the clock - a Pi without network time can be hours off the GPS's) |
 | `failed` | no route: `why` = R1 / R6 / R7's sentence or "The road data was removed"; the route kept if there was one (an off-route search that fails keeps the old route and tries again after 15 s); with no route, looked at every 15 s: tried again when the road data changed (a region ready, replaced, back - so a navigation started before its region was ready recovers by itself) or, unless the data was removed, when the station has moved 100 m or the destination is a followed estimate |
 
+- **The station's values (G2)**: read once per tick (and at `NAV_GO`, and
+  by the worker when a route comes) and bounded there, for every source
+  alike (gpsd, the Phone, a recording's track, a fixed station): a
+  latitude / longitude not finite or outside +-90 / +-180 is no position; a
+  heading not finite is none, any other is taken modulo 360 (`std::fmod`);
+  a speed negative or not finite is unknown (0: no off-route count, no
+  heading measured). A followed estimate outside those bounds is no
+  estimate (`to.stale`; `NAV_GO` to it is refused "No transmitter estimate
+  yet"). Every angle wrap in the guidance is closed form (`std::remainder`,
+  an integer `%`): no value makes a loop run. The router gets only bounded
+  values from here, whatever its own checks.
 - **Progress (G9)**: the nearest point of the line in a window from 30 m
   behind the last position to 100 m + the speed (at least 15 m/s) x 1.5 x
   the time since the last fix ahead (a gap widens it); a segment driven
-  the other way (heading over 90 degrees off, speed over 2 m/s) counts 25 m
-  further. The position moves forward only.
+  the other way (heading over 90 degrees off) counts 25 m further. The
+  heading for that: the fix's own above 2 m/s; under 2 m/s the last one
+  measured above it, for at most `NAV_HDG_KEEP_S` (120 s) - one jittery fix
+  of a vehicle creeping toward a median U-turn does not put it on the way
+  back. The position moves forward only.
+- **A new route is taken up where the vehicle is (G10)**: until the station
+  has been within `NAV_OFF_M` of a new route's line ("placed"), the window
+  runs from the route's start to 100 m + the speed (at least 15 m/s) x 1.5
+  x the time since its search was asked - however long the search took
+  (the worker places the station once when it installs the route, the
+  tick from then on). Placed, the window is the one above.
+- **A route that begins away (G10)**: its start gap (`Route::start_gap_m`,
+  the start position to its road) over `NAV_OFF_M`. Until placed, the
+  station is off it only when more than the gap + `NAV_APPROACH_M` (100 m)
+  from the line; nothing but `start` is said before it is placed. The wait
+  before the next off-route search: 5 s, doubled for each new route that
+  again begins away while the one before it (also away) was never placed,
+  up to `NAV_REROUTE_MAX_S` (60 s); 5 s again once placed. (The search
+  times are from when each was asked.)
 - **Followed estimate (G12)**: `rdfmap::estimate()` each tick (the tick
   thread, no lock); `to` follows it; a new route when it has moved more
   than max(100 m, a tenth of the straight distance to it) since the route
@@ -337,8 +376,23 @@ routes again (job REGION) when its generation changed.
   `now` (speed x 4 s, 15 - 80 m), `near` (x 12 s, 80 - 400), `far` (x 35 s,
   300 - 2000), each only when the stretch from the step before is at
   least that distance, each once, at most one per tick, the arrive step
-  never `now`; `arrive` when G11 holds. `say` is null in a new navigation
+  never `now`; `arrive` when G11 holds. The first step ahead on a new route
+  that is not the navigation's first (off the route, a moved estimate,
+  replaced road data) has no stretch rule: a turn 35 m after a re-route is
+  said `now` at once. Nothing but `back` is said while the station goes the
+  wrong way (from the first tick of it). `say` is null in a new navigation
   until its first; `n` keeps growing across navigations (a page's mark).
+- **Going the wrong way (G23)**: at each tick while `guiding` and placed, a
+  fresh fix with its own heading (over 2 m/s; a kept heading never counts)
+  within `NAV_OFF_M` of the line, more than `NAV_BACK_DEG` (120) from the
+  direction of the segment the station is projected on - that segment's
+  own, not the line after its end node (at a U-turn's node the next one is
+  the way back). Two ticks running: `"back": true` in `nav` (the key absent
+  otherwise), until a tick without it. When it begins, a `say` of kind
+  `back` (`i` the next step, `dist_m` 0) unless one was said in the last
+  `NAV_BACK_MIN_S` (30 s, across routes and navigations); it goes before
+  every other kind and, when the tick's one say went to `start`, on the
+  next tick. With 1 Hz fixes two ticks are one fix (see "Fix round" below).
 - **Messages**: `nav` every tick while on, once at the end (`on:false`),
   with `ack` only when the command had a valid `req` (a malformed command
   is refused without an ack - nothing to tie it to); `nav_route` per new
@@ -367,6 +421,71 @@ recording's playback the mapper runs in its sandbox (`set_sandbox`), so the
 getter returns the playback's estimate - guidance then follows the
 recording's station and transmitter (rule G2: the station moves with the
 recording too).
+
+### Fix round (branch `nav-b3`, 2026-12-20)
+
+After a review that showed each defect with a script (the probes in the
+job's `nav/rev3/`). Constants added: `NAV_HDG_KEEP_S` 120, `NAV_APPROACH_M`
+100, `NAV_REROUTE_MAX_S` 60, `NAV_BACK_DEG` 120, `NAV_BACK_MIN_S` 30.
+Outside nav's files: `src/roads_store.cpp` calls `nav::restore_region(id)`
+when its `fs_replace` after the release hook fails (`child_ended`), with
+`#include "nav_guide.hpp"`.
+
+**Tests**, scratch `/home/carl/.claude/jobs/2572c977/tmp/nav/b3/`:
+`t/drive3.cpp` (the review's `drive.cpp` grown: `nav_guide.cpp` and the
+real router behind stand-ins for the station, the estimate and the
+broadcast, driven by scripts of fixes; `follow` drives a route line),
+`t/t3.py` (the scenarios and their checks), `t/g3tool.cpp` (the release
+hook and the restore), `t/mutants.py`, `t2/rxbounds.py` (the TEST receiver
+with the stand-in gpsd and the Phone source). A slow search is a TEST
+seam in a copy of `nav_router.cpp` (`t/mkslow.sh`: `SLOW_MS` sleeps at the
+start of `route_snapped`, before the search reads the file) - never in the
+shipped code. Dev machine (i7-11800H), load 6 - 14, New Zealand's file of
+61 MB. Before = the integration tip a6510add; outputs in `before/`,
+`runs/`, `final/`.
+
+| What | Before | After |
+|---|---|---|
+| `uturn.script`: 14 m before a median U-turn at 1 m/s, one fix 5 m toward the way back | `next` "arrive in 722 m" for good | `next` stays the U-turn (0 ticks of arrive); 125 s later (the kept heading expired) the same fix is taken as it comes |
+| a first search slowed to 5 / 10 / 19 s, driving the route at 50 / 100 km/h (Auckland centre - airport) | (the review's 9 s on the Waikato: 4 routes in 60 s, 83 of 105 ticks `off_route`) | each: 1 route, 0 ticks `off_route`, taken up 0 m off; every step passed got its say (or was the `start` say's `then`) |
+| a followed estimate's new route after a 10 s search at 100 km/h | - | 2 routes, 0 ticks `off_route`, taken up 0 m off |
+| `storm.script` (390 m offshore at 8 m/s), 1 min / 10 min | 13 / 121 searches (5.3 MB of `nav_route` in 10 min) | 3 / 3 (gaps 21.6 s) |
+| a boat heading out to sea, 10 min | - | 12 searches, gaps 18.9 16.9 20.8 39.7 93.4 then 60 s |
+| car park: start 118 m from the road, 60 s about in it, out, 60 s on | - | 1 route, 0 ticks `off_route` |
+| a track the map lacks left behind at 5 m/s | (off at 40 m) | `off_route` at 228 m (start gap 118 + 100 + one fix) |
+| after routes that began away, onto a route and off it at once | - | the waits 10 s, then 5 s again (not 20) |
+| `hang1.script` (heading 1e300 at `NAV_GO`) / `hang2.script` (longitude 1e300 while guiding) | the worker / the tick never return (timeout) | route made, `pos` null, `no_position`; exit at once |
+| engine: 1e300 -1e300 NaN inf -inf in lat, lon, heading, speed; GPS, Phone, fixed; routing and guiding (100 runs) | - | 0 hangs; slowest `GET_NAV` 0.15 ms, slowest `nav::stop()` 2.7 ms |
+| the receiver: the same values from the stand-in gpsd and the Phone source, routing and guiding (80 cases, 3 `GET_NAV` each) | - | each `GET_NAV` answered in under 2 ms; SIGTERM to exit 0.9 s after them |
+| a position out of range (95, 200, 1e300) while guiding | - | `no_position` after 5 s, `pos` null |
+| a speed NaN / inf / -5 300 m off the line | - | no `off_route` (speed unknown) |
+| a followed estimate NaN / 1e300 / inf / out of range | `to` took it | `to.stale`; `NAV_GO` to it refused |
+| `reroute_say.script`: a turn 35 m after a re-route | driven through, nothing said | `now` for it at once |
+| a route that begins behind (SH5, R3's U-turn at once) | - | `back` after 0.96 s, one `back` say; turned round: gone after 0.5 s |
+| the same, a second wrong-way route 5 s later | - | `back` on it, still one say; never in `off_route` / `no_position` |
+| a standing start driven off the wrong way at 10 m/s | - | `back` after 1.0 s, said |
+| fast the wrong way, then 1.5 m/s (heading kept) / 2 Hz fixes with two single wrong ones / a route's U-turn driven through, 6 m past its node / `arrived` then turned round | - | `back` 0 ticks in each |
+| 60 m past a turn the wrong way (the re-route's turn close behind) | - | only `back` said while going the wrong way; turned round: `near` / `now` for the turn |
+| a release during a search stalled 3.8 s, the file deleted or replaced, 200 times (ASan; TSan) | ASan: heap-use-after-free in `route_snapped` at the first | no report under either; each hook returned after its 3 s (slowest 3002 ms) with the search still holding the old file (200 of 200); nothing of an old file mapped once the searches ended |
+| the store's replace fails after the hook (`restore_region`) | the region blocked until a restart: "No road data here" | the route stays; a new `NAV_GO` routes at once; a navigation failed meanwhile routes again 15.0 s later |
+
+The first round's suites against the TEST receiver: the wire 42 / 42, the
+drives 20 / 20 and 13 / 13, the release hook's 200 (nav-b's `gtool
+release`), the smoke. Expected differences: the smoke's re-route now says
+`near` for its first turn (113 m, rule G14's new sentence), and the new
+route's first `nav` shows the real `off_m` (17 m) where it showed 0 (the
+route is taken up where the vehicle is). Mutants: one per new check
+(`t/mutants.py`, 20), each caught by its test.
+
+**Not verified**: a recording's track as a source at the receiver (the
+same `StationLocation` as GPS, covered at the engine boundary only); the
+store's own failed replace (the call is three lines, read, not run - its
+`fs_replace` does not fail on Linux without a fault injected); Windows,
+where a mapped file cannot be replaced: by reading only. **Rule G23 with 1
+Hz fixes**: two ticks are one fix, so one wrong fix over 2 m/s (a GPS
+course glitch) can give `back` for a second and its say; rule G23's "within
+1.5 s" needs ticks, not fixes. Proposed: two new fixes, with the test's
+bound at 2.5 s.
 
 ## 6. Shared files (exact lines)
 
