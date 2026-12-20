@@ -50638,6 +50638,7 @@ function dvPlan() {
   const S = dvS;
   if (!S || !S.t || !S.cam) return;
   dvScreen();
+  S.dev = window.devicePixelRatio || 1;
   dvProject();
   const P = S.P, fx = S.fx, pts = dvNeed(P);
   if (fx && fx.v > DV_V_MIN && fx.b !== null) {
@@ -50696,9 +50697,10 @@ function dvCovered() {
 function dvResize() {
   const S = dvS;
   if (!S || !S.t || !mapCv) return false;
-  const ws = S.ws, hs = S.hs;
+  const ws = S.ws, hs = S.hs, dev = window.devicePixelRatio || 1;
   dvScreen();
-  if (ws !== S.ws || hs !== S.hs || !S.dr) { dvLayout(); dvProject(); dvPlan(); mapDrawNow(); }
+  // (the device's pixel ratio too: another screen, the browser's zoom)
+  if (ws !== S.ws || hs !== S.hs || dev !== S.dev || !S.dr) { dvLayout(); dvProject(); dvPlan(); mapDrawNow(); }
   return true;
 }
 
