@@ -1,8 +1,8 @@
 # gr-krakensdr_v2 Design Specification
 
 GNU Radio 3.10 OOT module for the Heimdall v2 coherent receiver
-(`~/krakensdr_v2/heimdall_v2`). Replaces the Python-based V1 module
-(`~/gr-krakensdr`) with native C++ blocks speaking heimdall_v2's TCP
+(`heimdall_v2/` in this repository). Replaces the Python-based V1 module
+([gr-krakensdr](https://github.com/krakenrf/gr-krakensdr)) with native C++ blocks speaking heimdall_v2's TCP
 protocol (data port 8091, JSON control port 8092).
 
 Companion references in this directory (authoritative, derived from source):

@@ -6,7 +6,7 @@
 > this GNU Radio module and are not licensed under the GPL; the module's own
 > implementation (`lib/doa_music_impl.cc`) is.
 
-All paths relative to `/home/krakenrf/krakensdr_v2/kraken_doa_v2/`. Core file: `src/signal_processing/music_processor.cpp` (impl), `include/signal_processing/music_processor.hpp` (state/config), `include/config.hpp` (constants), `include/globals.hpp` (`uca_angle_sign`), `src/networking/data_receiver.cpp` (feed + gating), `src/signal_processing/shared_decimator.cpp` (pre-MUSIC decimation).
+All paths relative to `kraken_doa_v2/` in this repository. Line numbers (`file.cpp:NNN`) are from an earlier version of the code and no longer match; use the function and file names to find the code. Core file: `src/signal_processing/music_processor.cpp` (impl), `include/signal_processing/music_processor.hpp` (state/config), `include/config.hpp` (constants), `include/globals.hpp` (`uca_angle_sign`), `src/networking/data_receiver.cpp` (feed + gating), `src/signal_processing/shared_decimator.cpp` (pre-MUSIC decimation).
 
 ---
 
@@ -35,7 +35,7 @@ Output: pseudospectrum (360 doubles) + interpolated peak + confidence
       message_builders.cpp:328-436), DoA CSV logger, DOA_value.html
 ```
 
-**MUSIC input is DECIMATED, offset-mixed IQ** — never the raw 2.4 MSPS. All `DOA_NUM_ELEMENTS`=5 channels go through identical decimator state so cross-channel phase is preserved (per-channel persistent mixer phase + filter history, shared_decimator.hpp:78-94).
+**MUSIC input is DECIMATED, offset-mixed IQ** — never the raw 2.4 MSPS. All active channels (up to `DOA_NUM_ELEMENTS` = 8; 5 on a KrakenSDR) go through identical decimator state so cross-channel phase is preserved (per-channel persistent mixer phase + filter history, shared_decimator.hpp:78-94).
 
 ---
 
