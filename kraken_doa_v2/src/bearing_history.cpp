@@ -603,6 +603,128 @@ void note_row(int vfo, int64_t track, int64_t t) {   // caller holds SH().mu
 }
 
 // ============================================================================
+// The store's checkpoints (2026-12-20; the doc's "Checkpoints on their own thread")
+// ============================================================================
+// SQLite's automatic checkpoint ran inside the worker's COMMIT: on a Pi's SD card its fsync of the store's scattered
+// pages held a 5-s flush up to 20 s (and every Bearings answer behind it). Now a commit only looks at the WAL's size
+// (Db::on_wal): past CKPT_WAL_BYTES a thread of its own checkpoints it on its own connection, PASSIVE - it never
+// waits for the writer or a reader, and they never wait for it. Past CKPT_CEIL_BYTES (the checkpointer stalled) the
+// worker checkpoints in its commit as before, after the checkpointer's: the WAL stays bounded (a reader holding an
+// old snapshot pins it, as before). The other checkpoints (a tight disk's delete steps, the close) wait for the
+// checkpointer's too - one at a time (SQLite answers BUSY to a second)
+#define BHIST_CKPT 1   // (the store harness: the counters exist)
+BH_TESTABLE int64_t CKPT_WAL_BYTES = 4096 * 1000;   // (bearing_audio.cpp's WAL_CHECKPOINT_BYTES: SQLite's 1000 pages)
+BH_TESTABLE int64_t CKPT_CEIL_BYTES = int64_t{64} << 20;
+std::mutex g_ck_run;                      // held through every checkpoint of the store
+std::mutex g_ck_mu;                       // (the checkpointer's wake-up)
+std::condition_variable g_ck_cv;
+bool g_ck_kick = false, g_ck_quit = false;
+std::atomic<bool> g_ck_up{false};         // the checkpointer runs (else the worker checkpoints at CKPT_WAL_BYTES itself)
+std::atomic<bool> g_ck_in{false};         // (a test: a checkpoint is running)
+// the status' ckpt: the checkpointer's checkpoints since the start (count, their ms, the longest), the worker's own
+// at the ceiling
+std::atomic<int64_t> g_ck_n{0}, g_ck_ms{0}, g_ck_max{0}, g_ck_own{0};
+int64_t mono_ms() {   // (a checkpoint's time: the real clock, also in a test)
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+// a checkpoint of the store on connection d, after any other one has ended; who: 0 the checkpointer, 1 the worker
+// at the ceiling, 2 another (not counted)
+int ck_run(sqlite3* d, int mode, int who) {
+    // (the test: a kill before / inside / after a checkpoint; a hook that throws is not followed here - another
+    // thread, or inside SQLite's commit)
+    auto point = [](const char* w) {
+        try {
+            arch::crash_point(w);
+        } catch (...) {
+        }
+    };
+    std::lock_guard<std::mutex> lk(g_ck_run);
+    const int64_t s0 = mono_ms();
+    g_ck_in = true;
+    point("ckpt:begin");
+    const int rc = sqlite3_wal_checkpoint_v2(d, nullptr, mode, nullptr, nullptr);
+    point("ckpt:end");
+    g_ck_in = false;
+    const int64_t t = mono_ms() - s0;
+    if (who == 1) g_ck_own.fetch_add(1);
+    if (who != 0) return rc;
+    g_ck_n.fetch_add(1);
+    g_ck_ms.fetch_add(t);
+    if (t > g_ck_max.load()) g_ck_max.store(t);   // (the checkpointer only: one thread)
+    static int64_t said = 0;
+    if (t >= 1000 && (said == 0 || s0 - said >= 60000)) {
+        said = s0;
+        std::cout << "Bearing history: a checkpoint of the store took " << t << " ms (the disk is slow; recording goes on)" << std::endl;
+    }
+    return rc;
+}
+void ck_kick() {
+    {
+        std::lock_guard<std::mutex> lk(g_ck_mu);
+        g_ck_kick = true;
+    }
+    g_ck_cv.notify_one();
+}
+void ck_main() {
+    sqlite3* c = nullptr;
+    if (sqlite3_open_v2(DB_FILE, &c, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK) {
+        std::cerr << "Bearing history: the checkpointer cannot open " << DB_FILE << " (" << (c ? sqlite3_errmsg(c) : "?")
+                  << "): the worker checkpoints itself" << std::endl;
+        if (c) sqlite3_close(c);
+        return;
+    }
+    sqlite3_busy_timeout(c, 2000);
+    // (synced as the worker's: the WAL before, the store after a checkpoint; a first read opens the WAL - a connection
+    // that has read nothing checkpoints nothing)
+    sqlite3_exec(c, "PRAGMA synchronous=NORMAL; SELECT COUNT(*) FROM sqlite_master;", nullptr, nullptr, nullptr);
+    g_ck_up = true;
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lk(g_ck_mu);
+            g_ck_cv.wait(lk, [] { return g_ck_kick || g_ck_quit; });
+            if (g_ck_quit) break;
+            g_ck_kick = false;
+        }
+        ck_run(c, SQLITE_CHECKPOINT_PASSIVE, 0);
+    }
+    g_ck_up = false;
+    sqlite3_close(c);
+}
+// the checkpointer's thread: started when the worker's store opened, stopped before it closes (a process that ends
+// without the stop: here)
+struct CkThread {
+    std::thread t;
+    void start() {
+        stop();
+        {
+            std::lock_guard<std::mutex> lk(g_ck_mu);
+            g_ck_kick = g_ck_quit = false;
+        }
+        t = std::thread([] {
+#ifdef __linux__
+            pthread_setname_np(pthread_self(), "bhist-ckpt");
+#endif
+            ck_main();
+        });
+    }
+    void stop() {
+        if (!t.joinable()) return;
+        {
+            std::lock_guard<std::mutex> lk(g_ck_mu);
+            g_ck_quit = true;
+        }
+        g_ck_cv.notify_one();
+        t.join();
+        g_ck_up = false;
+    }
+    ~CkThread() { stop(); }
+};
+CkThread g_ck_thr;
+std::string ck_status_json() {
+    return "{\"n\":" + std::to_string(g_ck_n.load()) + ",\"max_ms\":" + std::to_string(g_ck_max.load()) + ",\"own\":" + std::to_string(g_ck_own.load()) + "}";
+}
+
+// ============================================================================
 // The database (the worker thread only)
 // ============================================================================
 struct Db {
@@ -757,7 +879,21 @@ struct Db {
         sqlite3_prepare_v2(db, "SELECT label, plugin, packet, first_s, last_s, npts FROM ids WHERE track=? AND tid=?", -1, &get_ids, nullptr);
         const bool ok = ins_sec && ins_min && get_min && ins_rec && up_chunk && ins_idp && get_idp && ins_ids && get_ids && upd_idp;
         if (!ok) why = std::string("cannot prepare ") + DB_FILE + ": " + sqlite3_errmsg(db);
+        if (ok) {
+            // the checkpoints off the worker's commits (the section above): this hook replaces SQLite's automatic one
+            frame_bytes_ = std::max<int64_t>(512, scalar("PRAGMA page_size")) + 24;
+            sqlite3_wal_hook(db, on_wal, this);
+            g_ck_thr.start();
+        }
         return ok;
+    }
+    int64_t frame_bytes_ = 4096 + 24;   // (a WAL frame: a page and its header)
+    // after each commit of the worker: the WAL's size decides who checkpoints it
+    static int on_wal(void* p, sqlite3* d, const char*, int frames) {
+        const int64_t b = int64_t{frames} * static_cast<const Db*>(p)->frame_bytes_;
+        if (b >= CKPT_CEIL_BYTES || (b >= CKPT_WAL_BYTES && !g_ck_up.load())) ck_run(d, SQLITE_CHECKPOINT_PASSIVE, 1);
+        else if (b >= CKPT_WAL_BYTES) ck_kick();
+        return SQLITE_OK;
     }
     // columns a store of an older format lacks (ALTER TABLE ADD COLUMN: NULL in the old rows)
     bool add_cols(const char* tb, std::initializer_list<const char*> cols) {
@@ -996,6 +1132,7 @@ struct Db {
         for (auto* s : {ins_sec, ins_min, get_min, ins_rec, up_chunk, ins_idp, get_idp, ins_ids, get_ids, upd_idp})
             if (s) sqlite3_finalize(s);
         ins_sec = ins_min = get_min = ins_rec = up_chunk = ins_idp = get_idp = ins_ids = get_ids = upd_idp = nullptr;
+        g_ck_thr.stop();   // (its checkpoint in the middle: ended first)
         if (db) {
             sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, nullptr);
             sqlite3_close(db);
@@ -9787,6 +9924,9 @@ void stop() {
     if (copy_thr.joinable()) copy_thr.join();       // (a copy in the middle: finished or cancelled by a writer; its download answered)
     if (arch_thr.joinable()) arch_thr.join();       // (a rotation in the middle: its archive's transaction rolled back - the store keeps the rows)
     if (worker_thr.joinable()) worker_thr.join();   // its last rows written and handed over
+    if (g_ck_n.load())
+        std::cout << "Bearing history: " << g_ck_n.load() << " checkpoints of the store since the start, " << g_ck_ms.load() / g_ck_n.load()
+                  << " ms on average, the longest " << g_ck_max.load() << " ms; the worker's own " << g_ck_own.load() << std::endl;
     {
         // a session still open: its file gets everything the worker wrote
         std::lock_guard<std::mutex> lk(e_mu);
@@ -11651,7 +11791,7 @@ void del_breathe() {
     if (!w) return;
     const DelBusy busy(w->db.db);
     sqlite3_exec(w->db.db, "PRAGMA incremental_vacuum(256);", nullptr, nullptr, nullptr);
-    sqlite3_wal_checkpoint_v2(w->db.db, nullptr, SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
+    ck_run(w->db.db, SQLITE_CHECKPOINT_PASSIVE, 2);   // (after the checkpointer's, if one runs: not BUSY)
 }
 // tidy: the freed pages given back, a few thousand a step (1 more, 0 done)
 int del_vacuum_step(DelJob& j) {
@@ -12436,6 +12576,8 @@ std::string status_message() {
     o << ",\"ids\":{\"v\":1,\"on\":" << (g_ids_on.load() ? "true" : "false") << ",\"span_max\":" << ID_SPAN_MAX_S << ",\"dropped\":" << g_qi_lost.load()
       << ",\"across\":1,\"lobe\":1,\"lobes_lost\":" << g_lb_lost.load() << ",\"heat\":1}";   // (heat: the export route's &id=)
     o << ",\"nav\":1";
+    // (2026-12-20) the store's checkpoints off the worker: the checkpointer's count and longest ms, the worker's own
+    o << ",\"ckpt\":" << ck_status_json();
     // lanes by decimator (2026-12-15): BRG_HIST_LANES and the L<vfo> subject - once the lanes are kept and the old part
     // rebuilt; play - BRG_HIST_ATS and the moment answers' "pos" - with the store open
     if (g_lanes_ready.load() && g_db_ready.load()) o << ",\"lanes\":1";
