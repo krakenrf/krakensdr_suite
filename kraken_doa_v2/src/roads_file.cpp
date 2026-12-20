@@ -301,7 +301,7 @@ bool RoadFile::attr(uint32_t a, Attr* out) const {
 std::string_view RoadFile::str(uint32_t id) const {
     if (id == 0 || id >= strings_) return std::string_view();
     const uint32_t b = ld32(str_off_ + 4ull * id), e = ld32(str_off_ + 4ull * id + 4);
-    if (b > e || e > str_bytes_) return std::string_view();
+    if (b > e || e > str_bytes_ || e - b > STR_MAX_BYTES) return std::string_view();
     return std::string_view(reinterpret_cast<const char*>(str_ + b), e - b);
 }
 
@@ -310,18 +310,20 @@ bool RoadFile::shape_points(uint32_t p, std::vector<Pos>* pts) const {
     uint32_t a, b, len, at, dirs;
     if (!piece_raw(p, &a, &b, &len, &at, &dirs)) return false;
     const uint32_t sb = ld32(shape_off_ + 4ull * p), se = ld32(shape_off_ + 4ull * p + 4);
-    if (sb > se || se > shape_bytes_) return false;
+    // the format's bound before anything is allocated (rule F4): at most
+    // SHAPE_MAX_POINTS - 2 inner points of at most 10 bytes each
+    if (sb > se || se > shape_bytes_ || se - sb > SHAPE_MAX_BYTES) return false;
     Pos pa, pb;
     node_pos(a, &pa);
     node_pos(b, &pb);
-    pts->reserve(2 + (se - sb) / 2);
+    pts->reserve(std::min<uint32_t>(2 + (se - sb) / 2, SHAPE_MAX_POINTS));
     pts->push_back(pa);
     int64_t lat = pa.lat_e7, lon = pa.lon_e7;
     const uint8_t* q = shape_ + sb;
     const uint8_t* qe = shape_ + se;
     while (q < qe) {
         uint64_t dla, dlo;
-        if (!varint32(&q, qe, &dla) || !varint32(&q, qe, &dlo)) {
+        if (pts->size() + 1 >= SHAPE_MAX_POINTS || !varint32(&q, qe, &dla) || !varint32(&q, qe, &dlo)) {
             pts->clear();
             return false;
         }
@@ -357,7 +359,7 @@ bool RoadFile::restrictions(uint32_t n, std::vector<Restriction>* out) const {
     }
     const uint32_t limit = edge_id_limit();
     for (uint32_t i = lo; i < restr_ && ld32(restr_p_ + 16ull * i) == n; i++) {
-        if (out->size() >= 4096) {   // no real node has that many
+        if (out->size() >= NODE_MAX_LIST) {   // no real node has that many
             out->clear();
             return false;
         }

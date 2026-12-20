@@ -115,7 +115,9 @@ struct Header {
     int64_t osm_time_s = 0;   // osmosis_replication_timestamp, 0 = not said
 };
 // Parses an OSMHeader block. Throws Damaged for a required feature this
-// reader does not have ("HistoricalInformation", ...).
+// reader does not have ("HistoricalInformation", ...), and for
+// "LocationsOnWays" required or optional: such a file has no node positions
+// for its roads (rule I9).
 Header parse_header(const uint8_t* data, size_t n);
 
 struct Tag {
@@ -144,12 +146,19 @@ struct Way {
     Pb refs;   // packed sint64, delta coded: use RefIter
 };
 
+// a + b of the file's delta-coded values, wrapping (rule I8: no signed
+// overflow - a sum past 2^63 is a damaged file's, and its wrapped value is
+// checked like any other)
+inline int64_t wrap_add(int64_t a, int64_t b) {
+    return static_cast<int64_t>(static_cast<uint64_t>(a) + static_cast<uint64_t>(b));
+}
+
 struct RefIter {
     Pb p;
     int64_t id = 0;
     bool next(int64_t* out) {
         if (!p.more()) return false;
-        id += p.svarint();
+        id = wrap_add(id, p.svarint());
         *out = id;
         return true;
     }
@@ -302,7 +311,7 @@ void Block::members(const Relation& r, F&& f) const {
         if (!roles.more() || !ids.more() || !types.more())
             throw Damaged("The extract is damaged (a relation's member lists differ in length).");
         const uint64_t role = roles.varint();
-        id += ids.svarint();
+        id = wrap_add(id, ids.svarint());
         const uint64_t t = types.varint();
         f(Member{id, t <= 2 ? static_cast<int>(t) : -1, str(role)});
     }
@@ -327,9 +336,9 @@ void Block::dense(Pb m, F&& f) const {
     while (ids.more() || lats.more() || lons.more()) {
         if (!ids.more() || !lats.more() || !lons.more())
             throw Damaged("The extract is damaged (a dense node list's parts differ in length).");
-        id += ids.svarint();
-        la += lats.svarint();
-        lo += lons.svarint();
+        id = wrap_add(id, ids.svarint());
+        la = wrap_add(la, lats.svarint());
+        lo = wrap_add(lo, lons.svarint());
         n.id = id;
         n.lat_e7 = coord(lat_off_, la, true);
         n.lon_e7 = coord(lon_off_, lo, false);

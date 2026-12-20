@@ -295,7 +295,9 @@ void verify(const RoadFile& rf) {
         if (ex && !(rf.node_flags(n) & NODE_JUNCTION)) bad("node %u: exit without the junction flag", n);
         if (ex && ref == 0 && name == 0) bad("node %u: exit with no text", n);
     }
-    if (pre.restrictions > rcount) bad("restrictions %" PRIu64 " kept, %" PRIu64 " entries", pre.restrictions, rcount);
+    // relations kept against entries: equal relations give the same entries once
+    if ((pre.restrictions == 0) != (rcount == 0))
+        bad("restrictions %" PRIu64 " kept, %" PRIu64 " entries", pre.restrictions, rcount);
     // the R-tree: each leaf holds its pieces, each box its children
     {
         const uint8_t* t = rf.map_data() + SECTION_TABLE_AT;
