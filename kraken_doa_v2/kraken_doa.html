@@ -49407,7 +49407,11 @@ function navOnAck(a) {
   if (!navFb || navFb.req !== a.req) return;
   navFb.busy = false;
   navFb.err = a.ok ? '' : (a.error || 'Refused');
-  if (a.ok && navFb.src === 'menu') mapMenuClose();
+  // started: the map popup that held the button closes (the pin stays); a refusal stays readable there
+  const s = navFb.src;
+  if (a.ok && s === 'menu') mapMenuClose();
+  else if (a.ok && s === 'pin' && mapSel === 'srch') mapSel = null;   // (navFbShow redraws)
+  else if (a.ok && s.startsWith('mk:') && mkSel === s.slice(3)) mkClose();
   navFbShow();
 }
 // a sentence for the place a press came from (a refusal, "no directions here", no voice)
@@ -50574,14 +50578,20 @@ function dvSrc() {
   const st = opMode === 'coherent' && rdfStatus && rdfStatus.station;
   const v = st && Number.isFinite(st.spd) ? st.spd : NaN;
   const p = nav && nav.on && nav.pos;
-  if (p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && Number.isFinite(p.off_m) && p.off_m <= DV_OFF_M)
-    return {lat: p.lat, lon: p.lon, hdg: Number.isFinite(p.hdg) ? p.hdg : null, v};
+  if (p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && Number.isFinite(p.off_m) && p.off_m <= DV_OFF_M) {
+    let h = Number.isFinite(p.hdg) ? p.hdg : null;
+    // going the wrong way: the station's own heading (none: the route's turned round) - the route lies behind
+    if (navBack(nav)) { const sh = dvStHdg(st); h = Number.isFinite(sh) ? sh : h === null ? null : (h + 180) % 360; }
+    return {lat: p.lat, lon: p.lon, hdg: h, v};
+  }
   const s = driveStation();
   if (!s || !Number.isFinite(s[0]) || !Number.isFinite(s[1])) return null;
-  let h = null;
-  if (st && Number.isFinite(st.lat)) h = Number.isFinite(st.hdg) ? st.hdg : null;
-  else if (mapStaticSource()) h = mapStationHdg();
-  return {lat: s[0], lon: s[1], hdg: h, v};
+  return {lat: s[0], lon: s[1], hdg: dvStHdg(st), v};
+}
+// the station's own heading (null: none)
+function dvStHdg(st) {
+  if (st && Number.isFinite(st.lat)) return Number.isFinite(st.hdg) ? st.hdg : null;
+  return mapStaticSource() ? mapStationHdg() : null;
 }
 
 // --- rule V7: the ticks and the camera between them ---
