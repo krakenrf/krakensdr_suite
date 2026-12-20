@@ -48,11 +48,18 @@ std::string cmd_name(const std::string& arg);          // BRG_REC_NAME:<id>:<nam
 std::string cmd_delete(const std::string& arg);
 std::string cmd_delete_cancel(const std::string& arg); // BRG_REC_DELETE_CANCEL:<id> - the mark off (refused once begun)
 std::string cmd_save(const std::string& arg);          // BRG_REC_SAVE:<id>
-void cmd_save_cancel();                                // BRG_REC_SAVE_CANCEL
+void cmd_save_cancel();                                // BRG_REC_SAVE_CANCEL (a save's; not an export's)
+// (W17, 2026-12-21) BRG_HIST_EXPORT's format zip (bhist::export_command): the span [t0, t1) ms of one track (-1: all)
+// or one decimator (lane >= 0) as one zip in the save's layout - the save job for that span and filter (the same names'
+// rules, tmp + fsync + fs_replace, free-space check, cancel), its progress and result in the status' export (xid: its
+// id there). file: the name (a .zip, checked by the caller); "" = bearings_<t0 UTC>.zip. "" begun, else why not
+std::string cmd_export(int64_t t0_ms, int64_t t1_ms, int64_t track, int lane, const std::string& file, uint64_t xid);
+void cmd_export_cancel();                              // BRG_HIST_EXPORT_CANCEL (a zip export's)
+bool exporting();                                      // the job running is a zip export
 void all_deleted();                                    // BRG_HIST_DELETE:-1 - one present recording from now
 void data_changed();                                   // a frequency's history or the audio deleted: what the
                                                        // recordings hold is figured again
 void files_changed();                                  // LOG_DELETE / LOG_LIST: a saved file gone is no longer named
-bool saving();                                         // a save job runs (the export waits for it, and it for the export)
+bool saving();                                         // a save job (or a zip export) runs (the export waits for it, and it for the export)
 
 }  // namespace brec

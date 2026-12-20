@@ -4896,7 +4896,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           </div>
           <!-- a span of the recording to a file (the top line's Export) -->
           <div class="view-pop bh-pop" id="bh-xpop" role="dialog" aria-label="Export" hidden>
-            <div class="vp-head">Export <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Export</b> writes a span to a file on the receiver: <b>SQLite</b> (the Android app's layout) or <b>Legacy CSV</b>. Open, download or delete it in … → Open a recording file.</span></span></div>
+            <div class="vp-head">Export <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Export</b> writes a span to a file on the receiver: <b>SQLite</b> (the Android app's layout), <b>Legacy CSV</b> or <b>One file</b> (bearings and audio in a .zip). Open, download or delete it in … → Open a recording file.</span></span></div>
             <div class="ctrl-row">
               <label>Span</label>
               <select id="dr-x-span" style="flex:1;min-width:0" title="What to write: the graph's span or the last 10 min / hour / day">
@@ -4912,9 +4912,11 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             </div>
             <div class="ctrl-row">
               <label>Format</label>
-              <select id="dr-x-fmt" style="flex:1" onchange="setLogFormat(this.value)">
+              <select id="dr-x-fmt" style="flex:1" onchange="if (this.value !== 'zip') setLogFormat(this.value)">
                 <option value="sqlite" selected>SQLite</option>
                 <option value="csv">Legacy CSV</option>
+                <!-- (W17: a receiver with brg_hist.rec.xzip and bearing audio - drRender shows it) -->
+                <option value="zip" id="dr-x-zip" hidden disabled title="Bearings and audio in one .zip, like Save as one file">One file (.zip)</option>
               </select>
             </div>
             <div class="ctrl-row">
@@ -5718,6 +5720,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <button type="button" class="btn sm" id="brc-new" onclick="brcNew()" title="End the current recording and begin a new one"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>New recording</span></button>
       <!-- (2026-12-20) a file from the receiver or this computer: the window's files' lists (bhFilesSet) -->
       <button type="button" class="btn sm" id="brc-openf" onclick="brcClose(true); bhFilesSet(true)" title="Open a file from the receiver or this computer in the timeline"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open a file…</span></button>
+      <!-- (W17) the top line's Export popover (a span of the bearings, and audio as one file) -->
+      <button type="button" class="btn sm" id="brc-xbtn" onclick="brcClose(true); bhPopToggle('x')" aria-haspopup="dialog" title="Export a span to a file"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Export…</span></button>
       <span class="brc-cnt" id="brc-cnt"></span>
       <button type="button" class="btn sm brc-all" id="brc-all" onclick="bhScopeAllSet(bhUi.sc !== 'all')" aria-pressed="false" title="Show every recording on one timeline."><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg><span>Show all</span></button>
     </div>
@@ -23208,7 +23212,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     drSysN++;
     drSetMode();
     const xf = $id('dr-x-fmt');
-    if (xf && document.activeElement !== xf && rec.format && xf.value !== rec.format) xf.value = rec.format;
+    if (xf && document.activeElement !== xf && rec.format && xf.value !== rec.format && xf.value !== 'zip') xf.value = rec.format;
 
     // Mirror config into the inputs unless the user is actively editing them.
     const fmtEl = $id('log-format');
@@ -23866,13 +23870,20 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (xv.dataset.html !== h) { xv.dataset.html = h; xv.innerHTML = h; xv.value = [...xv.options].some(o => o.value === was) ? was : '-1'; }
       if (bhXPre && bhXPre.fresh) { bhXPre.fresh = false; xv.value = bhXPre.val; }
     }
+    // (W17) One file (.zip): a receiver that takes BRG_HIST_EXPORT's format zip (rec.xzip) and records audio
+    const xz = $id('dr-x-zip'), xzOk = baHas() && !!(S.rec && S.rec.xzip);
+    if (xz && xz.hidden === xzOk) {
+      xz.hidden = xz.disabled = !xzOk;
+      const f = $id('dr-x-fmt');
+      if (!xzOk && f && f.value === 'zip') f.value = 'sqlite';
+    }
     // the export: progress + Cancel, then its result (until closed here)
     const X = S.export;
     let xh = '';
     if (X && drXKey(X) !== drXHidden) {
       const x = `<button type="button" class="bh-x" onclick="drXHidden = this.dataset.k; drRender()" data-k="${escapeHtml(drXKey(X))}" aria-label="Close" title="Close">${icon('close')}</button>`;
       if (X.state === 'running')
-        xh = `<div class="dr-row"><span><b>${escapeHtml(X.name || 'export')}</b> ${(X.rows | 0).toLocaleString()} of ${(X.total | 0).toLocaleString()} rows</span>` +
+        xh = `<div class="dr-row"><span><b>${escapeHtml(X.name || 'export')}</b> ${X.fmt === 'zip' ? 'writing…' : `${(X.rows | 0).toLocaleString()} of ${(X.total | 0).toLocaleString()} rows`}</span>` +
              `<button type="button" class="btn sm" onclick="send('BRG_HIST_EXPORT_CANCEL')">Cancel</button></div>` +
              `<div class="dr-row"><span class="dr-bar"><i style="width:${Math.max(0, Math.min(100, +X.pct || 0)).toFixed(1)}%"></i></span><span>${Math.round(+X.pct || 0)} %</span></div>`;
       else if (X.state === 'done')
@@ -23998,7 +24009,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // VFO or one track, in the format chosen, to a new file (named from the span when left empty)
   function drExport() {
     if (!drNew()) return;
-    const xv = $id('dr-x-vfo').value, sp = $id('dr-x-span').value, track = /^L\d+$/.test(xv) ? xv : +xv, fmt = $id('dr-x-fmt').value === 'csv' ? 'csv' : 'sqlite';
+    const xv = $id('dr-x-vfo').value, sp = $id('dr-x-span').value, track = /^L\d+$/.test(xv) ? xv : +xv, fv = $id('dr-x-fmt').value, fmt = fv === 'csv' || fv === 'zip' ? fv : 'sqlite';
     let t0, t1;
     if (sp === 'graph') {
       [t0, t1] = bhViewSpan();   // (its part in the recording the window shows - bhScope)
@@ -24020,7 +24031,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const a = d(t0), b = d(t1), v = (bhStatus.vfos || []).find(x => x.track === track) || (typeof bhTkEntry === 'function' ? bhTkEntry(track) : null);
       name = `bearings_${a[0]}_${a[1]}-${b[0] === a[0] ? '' : b[0] + '_'}${b[1]}${v ? '_' + (+v.mhz).toFixed(3) + 'MHz' : typeof track === 'string' ? '_D' + track.slice(1) : ''}`;
     }
-    if (!/\.(csv|sqlite|sqlite3|db)$/i.test(name)) name += '.' + fmt;
+    if (fmt === 'zip' ? !/\.zip$/i.test(name) : !/\.(csv|sqlite|sqlite3|db)$/i.test(name)) name += '.' + fmt;
     if (/[:/\\"'<>`&]/.test(name) || name.startsWith('.')) {
       uiAlert({title: 'Not a file name', icon: 'doc', text: ['A file name without ', {b: ': / \\ " \' < > ` &'}, ' that does not start with a dot.']});
       return;

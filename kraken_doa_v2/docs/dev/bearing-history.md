@@ -1685,6 +1685,8 @@ old DoA Recording box, or nothing).
   -> `"export":{"id":1,"state":"done","name":"bearings_morning.csv",
   "fmt":"csv","t0":1795324962.000,"t1":1795325088.000,"track":-1,"rows":125,
   "total":125,"pct":100.0,"bytes":287133,"first":1795324962,"err":""}`.
+  (2026-12-21) Format `zip` (`brg_hist.rec.xzip`): the span as one file in the layout of Save as one file -
+  "Export as one file" in Recordings, below.
 - (c) A span of a track for the replay:
   `fetch('bearing_history/export?t0=..&t1=..&track=<id>&fmt=sqlite', {cache: 'no-store', headers: Object.assign({'X-Kraken-Export': '1'}, token ? {'X-Kraken-Token': token} : {})})`
   -> `200` with the file (SQLite is ~5x smaller than CSV: ~470 vs ~2300
