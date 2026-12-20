@@ -836,7 +836,11 @@ M3. The switch is remembered per browser: a feeder that is loaded again
 M4. Geolocation is asked with high accuracy and no cached fixes
     (`watchPosition`). A fix is sent when it comes, not more often than
     twice a second; a device that stands still still shows as alive (the
-    last fix again at least every 2 s).
+    last fix again at least every 2 s). The same fix is sent again for at
+    most 60 s: after 10 s without a new one the page asks the device for
+    a fresh fix (and again each time it stays quiet), and when none comes
+    for 60 s the position is lost - a device whose GPS stopped does not
+    hold an old position.
 M5. **A position counts** for `MOBILE_POS_MAX_AGE_S` (5 s) from its
     arrival, by the receiver's own clock (a phone's clock is not
     trusted); after that the station has no position until the next. A

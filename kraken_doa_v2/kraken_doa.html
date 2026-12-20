@@ -26600,7 +26600,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // [what the panel says, the tooltip]
   const RDF_STATE = {
-    no_fix: ['No station position', 'The map needs the station location: Station Information in the sidebar (a static location or GPS)'],
+    no_fix: ['No station position', 'The map needs the station location: Station Information in the sidebar (a static location, GPS or a phone)'],
     no_heading: ['No heading yet - drive a little', 'The GPS course is only known while moving (or fit a compass)'],
     slow: ['Too slow: bearings paused', 'Bearings are only collected above 7 km/h - the GPS course is unreliable below'],
     turning: ['Turning: bearings paused', 'The heading lags in turns'],
@@ -41790,7 +41790,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function rgNoSource() {
     if (opMode !== 'coherent') return '<span title="It needs a DoA lobe">Coherent mode only</span>';
     if (!rdfStatus) return 'Waiting for the DoA lobes…';
-    if (!rdfStatus.station) return '<span title="Station Information in the sidebar: a static location or GPS">No station position</span>';
+    if (!rdfStatus.station) return '<span title="Station Information in the sidebar: a static location, GPS or a phone">No station position</span>';
     const s = rgSource();
     if (!s) return '<span title="Add a VFO in coherent mode with DoA on">No VFO with DoA</span>';
     return `<span title="A heading is needed (Station Information), the signal on and its squelch open">${digEsc(s.name)}: no DoA lobe yet</span>`;
