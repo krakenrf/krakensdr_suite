@@ -1,6 +1,6 @@
 # Heimdall v2 TCP Control Protocol — Port 8092 (`TCP_CONTROL_PORT`)
 
-Source of truth: `/home/krakenrf/krakensdr_v2/heimdall_v2/src/net/tcp_control_server.cpp` (868 lines), `.hpp`, plus `src/main.cpp` (broadcaster), `src/web/web_server.cpp` (identical cooldown flow), `src/dsp/compensation.cpp` (cooldown expiry), `src/sdr/sdr_init.cpp` (`update_sdr_settings`, `handle_settings_change`), `src/core/types.hpp` (enums), `src/net/tcp_data_server.cpp` (where `phase_state` actually lives).
+Source of truth: `heimdall_v2/src/net/tcp_control_server.cpp`, `.hpp`, plus `src/main.cpp` (broadcaster), `src/web/web_server.cpp` (identical cooldown flow), `src/dsp/compensation.cpp` (cooldown expiry), `src/sdr/sdr_init.cpp` (`update_sdr_settings`, `handle_settings_change`), `src/core/types.hpp` (enums), `src/net/tcp_data_server.cpp` (where `phase_state` actually lives). Line numbers (`file.cpp:NNN`) are from an earlier version of the code and no longer match; use the function and file names to find the code.
 
 ---
 

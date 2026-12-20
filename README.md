@@ -1133,6 +1133,7 @@ Python and the command that installs them. They are not in the Docker image: gen
 | The whole suite in one file | [docs/dev/suite-reference.md](docs/dev/suite-reference.md) |
 | Writing a decoder plugin | [kraken_doa_v2/plugins/SDK.md](kraken_doa_v2/plugins/SDK.md) |
 | IQ recording format | [kraken_doa_v2/SIGMF.md](kraken_doa_v2/SIGMF.md) |
+| Your own program: the coherent samples and control | [heimdall_v2/docs/api-guide.md](heimdall_v2/docs/api-guide.md) |
 | GNU Radio source block | [gr-krakensdr_v2/](gr-krakensdr_v2/) |
 
 The files under `docs/dev/` are developer notes, but they describe each
