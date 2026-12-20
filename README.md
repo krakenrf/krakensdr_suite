@@ -636,7 +636,7 @@ Direction finding needs Coherent mode.
     **combined bearing** of those moments), **Export…** (CSV or SQLite),
     **Zoom to it** and **Clear**.
   - **Recorded audio**: when the receiver records audio with the bearings
-    (the speaker beside **Record**), playing the past at 1x plays it in step
+    (**Rec: Audio** on the window's top line), playing the past at 1x plays it in step
     with the playhead (the speaker beside the speed turns it on / off, the
     next button skips silence). **Mark** (or M) adds the transmission you
     just heard to the ranges - select by ear; pressed again it takes it out.
@@ -758,8 +758,8 @@ paused in Sweep mode.
   How often an aircraft's or a ship's position is written is the decoder's
   **Positions every** (in its tab, beside Logging).
 - **DoA Recording**: every VFO's bearings, kept all the time up to a size
-  limit (the Bearings window's timeline; **Record** and its settings under
-  the gear at the top of the window); any span or range exported to CSV or
+  limit (the Bearings window's timeline; **Rec: DoA / Audio** at the top of
+  the window, the settings under the gear); any span or range exported to CSV or
   SQLite (**Export**).
 - **Voice to Text**: tick **Transcribe** on a VFO and what is said there
   is written down by a speech-to-text model running on the receiver. No
