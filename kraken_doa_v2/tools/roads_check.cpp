@@ -238,7 +238,8 @@ void verify(const RoadFile& rf) {
     if (P && (mnla != pre.min_lat_e7 || mxla != pre.max_lat_e7)) bad("the box's latitudes are not the roads'");
     // the narrowest box: its width is 360 degrees less the longest stretch
     // with no road; it crosses 180 only if no such stretch touches 180
-    if (P) {
+    if (P && stretches.empty()) bad("no piece's shape can be read");
+    else if (P) {
         std::sort(stretches.begin(), stretches.end());
         std::vector<std::pair<int64_t, int64_t>> m;   // merged, disjoint
         for (const auto& st : stretches) {
