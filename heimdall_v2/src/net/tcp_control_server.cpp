@@ -113,6 +113,30 @@ size_t json_object_end(const std::string& buf, size_t start) {
     return std::string::npos;
 }
 
+// A command with the JSON whitespace outside string values removed, so
+// {"command": "set_operating_mode", "mode": "coherent"} (Python's json.dumps,
+// pretty-printed JSON) reads as {"command":"set_operating_mode","mode":"coherent"}:
+// the handlers match "key":"value" / "key":<n> in that compact form. Text
+// inside strings is kept byte for byte (escapes included: \" does not end one).
+std::string compact_json(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    bool in_string = false, escaped = false;
+    for (const char c : s) {
+        if (in_string) {
+            if (escaped)        escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"')  in_string = false;
+        } else if (c == '"') {
+            in_string = true;
+        } else if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            continue;
+        }
+        out += c;
+    }
+    return out;
+}
+
 #ifdef _WIN32
 // Windows: a retune took ~0.45 s with 00606c0's librtlsdr (every USB control
 // transfer to the KrakenSDR costs ~4 ms on WinUSB, and the tuners are tuned
@@ -175,7 +199,7 @@ bool superseded_by_next(const std::string& rx, size_t from, const std::string& c
     const size_t end = json_object_end(rx, from);
     if (end == std::string::npos) return false;
     const std::string key = superseding_key(cmd);
-    return !key.empty() && key == superseding_key(rx.substr(from, end - from + 1));
+    return !key.empty() && key == superseding_key(compact_json(rx.substr(from, end - from + 1)));
 }
 
 // Everything the client has sent so far into rx_buffer (to its cap), so the
@@ -659,7 +683,8 @@ void TcpControlServer::handle_client_data(TcpClient* client) {
         const size_t end = json_object_end(client->rx_buffer, start);
         if (end == std::string::npos) break;  // incomplete - wait for more data
 
-        std::string command = client->rx_buffer.substr(start, end - start + 1);
+        // compact: the handlers match "key":"value" with no whitespace
+        std::string command = compact_json(client->rx_buffer.substr(start, end - start + 1));
         start = end + 1;
 
 #ifdef _WIN32
