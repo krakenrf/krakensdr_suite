@@ -131,7 +131,8 @@ Hardware and replies
   written, recalibrate".
 - 8092: `TCP_NODELAY`, hangs up on HTTP; only `get_status` and
   `set_station_identity` are answered during an element-count change.
-  Commands match by substring, except `set_station_identity` (parsed as
+  Commands match by substring on the compacted command (`compact_json`:
+  whitespace outside strings removed, so `"mode": "coherent"` works), except `set_station_identity` (parsed as
   JSON first: its callsign is free text) - dispatch any new free-text
   command the same way. 8091 / 1234 keep Nagle.
 - Downconverter HID reports are exactly 17 bytes with a leading 0

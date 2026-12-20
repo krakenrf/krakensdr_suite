@@ -1,6 +1,6 @@
 # Heimdall v2 TCP Control Protocol — Port 8092 (`TCP_CONTROL_PORT`)
 
-Source of truth: `/home/krakenrf/krakensdr_v2/heimdall_v2/src/net/tcp_control_server.cpp` (868 lines), `.hpp`, plus `src/main.cpp` (broadcaster), `src/web/web_server.cpp` (identical cooldown flow), `src/dsp/compensation.cpp` (cooldown expiry), `src/sdr/sdr_init.cpp` (`update_sdr_settings`, `handle_settings_change`), `src/core/types.hpp` (enums), `src/net/tcp_data_server.cpp` (where `phase_state` actually lives).
+Source of truth: `heimdall_v2/src/net/tcp_control_server.cpp`, `.hpp`, plus `src/main.cpp` (broadcaster), `src/web/web_server.cpp` (identical cooldown flow), `src/dsp/compensation.cpp` (cooldown expiry), `src/sdr/sdr_init.cpp` (`update_sdr_settings`, `handle_settings_change`), `src/core/types.hpp` (enums), `src/net/tcp_data_server.cpp` (where `phase_state` actually lives). Line numbers (`file.cpp:NNN`) are from an earlier version of the code and no longer match; use the function and file names to find the code.
 
 ---
 
@@ -13,6 +13,7 @@ Source of truth: `/home/krakenrf/krakensdr_v2/heimdall_v2/src/net/tcp_control_se
 - Multiple commands coalesced into one TCP segment are each processed.
 - A command split across `recv()` calls is reassembled.
 - Garbage before a `{` is dropped up to the next `\n`. An unterminated object > 65536 bytes clears the buffer.
+- Whitespace inside a command is free: before matching, each object is made compact (JSON whitespace outside string values removed; `compact_json`), so `{"command": "set_operating_mode", "mode": "coherent"}` (Python's `json.dumps` default), pretty-printed JSON and `"key" : value` all work. Text inside strings is kept as sent.
 - **Command matching is substring-based** (`json_str.find("\"set_frequency\"")` etc.) — the server never parses a `"command"` key properly. Convention: `{"command":"set_frequency","frequency":100000000}`. Any JSON containing the quoted command name works; **only the first matching command name in the object is handled** (matching order = code order below). The one exception is `set_station_identity` (§2.19): checked before everything else and parsed as a real JSON object, because its callsign is free text that may be a command word.
 
 **Server → client**: two interleaved kinds of messages on the same socket, each a single-line JSON object terminated by `"\n"`:

@@ -221,6 +221,10 @@ surfaced in the control-port status; a recovery that never converges is aborted 
 
 ## Interfaces & API
 
+New to these ports? [docs/api-guide.md](docs/api-guide.md) explains them in
+plain terms, with a working Python example
+([examples/heimdall_client.py](examples/heimdall_client.py)).
+
 | Service | Port | Protocol | Purpose |
 |---------|------|----------|---------|
 | **Web UI** | **8070** | HTTP + WebSocket | Browser control & live visualization (`WEB_PORT` in `config.h`) |
