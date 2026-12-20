@@ -12164,4 +12164,9 @@ kept, the cursors, the playhead's line and its ruler handle scrub, the ruler els
 Select and Shift select, a right click removes; at 390 a finger tap and drag; a file exported from the stack (D1, 70 s,
 station heading 90) opened in the window: a drag pans, a click moves its playhead, View on the top line at the three
 sizes, its frames, Relative turns the file's graph (north -> relative, pixels, caption), the peak line, Join bursts
-greyed; back in live the frame shared): 7fce4283's page 39 / 71 (every drag, cursor and View-with-a-file check fails; a finger drag scrubbed), now 71 / 71.
+greyed; back in live the frame shared): 7fce4283's page 39 / 71 (every drag, cursor and View-with-a-file check fails; a finger drag scrubbed), now 71 / 71. As before (7fce4283's page -> now): `t_bar` 65 / 65 -> 65 / 65, `t_banner3` 24 / 24 -> 25 / 25 (its scrub
+step drags the playhead's line now, with a check that it moved; unchanged it passes 24 / 24 too - it pans), `t_banner3f`
+10 / 10 -> 10 / 10, `t_journey_m1` 40 / 41 -> 41 / 41 (the base's miss: the known step 2 waveform check), `t_scope`
+23 / 24 -> 23 / 24 (both: the known start mark), `t_lat16` 8 / 8 -> 8 / 8, `t_rrec` 92 / 92 -> 92 / 92, `t_chipnear`
+22 / 22 -> 21, 21, 22 / 22 (step 3: the chip pressed where the readout had just moved it - seen before this change),
+`t_idlobe_w11` 17 / 17 -> 17 / 19, 19 / 19, 19 / 19 (one run's DoA plot still waiting when read).
