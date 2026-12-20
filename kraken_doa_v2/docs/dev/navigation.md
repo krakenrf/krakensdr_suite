@@ -18,8 +18,8 @@ measurements and test history are in a file of its own:
 | D Position from the phone | `nav-phone-position.md` | `src/station_info.cpp`, the page |
 | E Heading-up map | *map.md* | the page's map code |
 
-Parts B - E are outlined in section 8; their contract sections are written
-before their work starts.
+Sections 2 - 7 are part A's contract, 8 and 9 part B's, 10 part C's; parts
+D and E are outlined in section 12 and get theirs before their work starts.
 
 ## 1. Decisions (the user's, 2026-12-18 and -20)
 
@@ -357,7 +357,7 @@ S18. Log lines: one line to stdout when an upload starts, a compile
     starts and ends (the region, the seconds, the size); faults to
     stderr. Never the path of the user's home, never a position.
 
-## 6. The page: the Road data part (rules P1 - P9)
+## 6. The page: the Road data part (rules P1 - P10)
 
 Where: the Offline maps panel (Layers -> Tools -> Offline maps), a part
 **Road data** below the saved maps' parts, shown when the receiver has
@@ -405,6 +405,9 @@ P8. The panel's own look: the rows, buttons, fold and help of the parts
     pictograms.
 P9. Works on the phone layout and at the panel's narrowest width; a row's
     buttons are reachable by keyboard.
+P10. The part's root element has the id `off-roads`, and the page has a
+    function `offRoadsOpen()` that opens the Offline maps panel and
+    brings the part into view (part C calls it: rule C1).
 
 ## 7. Limits and constants (`include/config.hpp`)
 
@@ -414,26 +417,378 @@ preamble code every part shares: `roads::preamble_encode` / `_decode` /
 16, `ROADS_FREE_RESERVE` 512 MiB, `ROADS_SPACE_FACTOR` 2.0,
 `ROADS_IMPORT_MEM_MIN_MB` 128, `ROADS_IMPORT_MEM_MAX_MB` 2048.
 
-## 8. Parts B - E (outline; their contracts are written before they start)
+## 8. The router (part B; rules R1 - R14)
 
-- **B Router and guidance** (receiver): a search over the road file with
-  no preprocessing (measured on New Zealand with a reference
-  implementation, plain Dijkstra, i7-11800H: 20 - 40 km trips 10 ms
-  median, 20 ms worst; the whole country 27 - 116 ms), turn restrictions
-  and restricted roads obeyed, off the uWS loop thread, cancellable. The
-  route as a line and a list of manoeuvres (turn, keep, roundabout with
-  its exit number, motorway exit with its number, arrive). Guidance: the
-  position (`StationInfo`) matched to the route, the next manoeuvre and
-  the distances pushed at 2 Hz as `{"nav":{...}}`, a new route when off
-  the route, arrival; a destination that follows the mobile-DF estimate
-  (re-routed when the estimate has moved enough, not more often than a
-  set time). Commands `NAV_*`, page-only, never persisted (decision 8).
-- **C The page**: "Directions to here" (the map's menu, a marker, the
-  search pin, the estimated transmitter), the route on the map, a
-  Directions panel; drive mode: a turn card, Navigate and Voice buttons;
-  voice by the browser's `speechSynthesis` from templates (the receiver
-  sends structure, the page makes the sentence: units, language), the
-  radio's audio lowered while it speaks.
+`src/nav_router.cpp`, `include/nav_router.hpp`: a route between two
+positions over one road file. Pure: no thread of its own, no globals; the
+guidance engine (section 9) calls it on a worker thread.
+
+R1. **Which region**: of the ready regions (`roads::ready()`), the one in
+    which both ends find a road (rule R2) with the smallest sum of the two
+    distances to the road. None has a road for the start: "No road data
+    here - add a region in Offline maps". For the start but not the
+    destination: "The destination is outside the road data".
+R2. **Ends on the road**: each end is put on the nearest road position
+    within `NAV_SNAP_START_M` (5 km) for the start and `NAV_SNAP_DEST_M`
+    (25 km) for the destination - a transmitter can be far from a road,
+    and the route then leads to the nearest point of a road. A restricted
+    road (rule I11) is taken as an end. For the destination a motorway,
+    a trunk road, their links and a ferry are taken only when no other
+    road is within the distance (nobody stops on a motorway because the
+    target is beside it). The straight distance from the road to the
+    destination is the route's `end_gap_m`.
+R3. **The start's direction**: with a heading and a speed over 2 m/s the
+    route begins in the direction the vehicle moves (the edge direction
+    within 60 degrees of the heading); turning round at once is a U-turn
+    with its penalty, not a free choice. Without them either direction.
+R4. **Cost** is time: the edge's length over its speed - the smaller of
+    the class's speed and `maxspeed` where tagged (the table is the
+    router's, in `nav-router.md`: motorway 100 km/h down to service /
+    track 15) - plus penalties: a turn (by its angle; across the oncoming
+    side more than with it, by the file's driving side), a U-turn (large),
+    traffic signals, stop / give way, an unpaved road and a ferry (their
+    time times a factor), a toll nothing.
+R5. **Never**: against a one-way; through a barrier of rule I14; a turn a
+    `no_*` restriction forbids, or other than the one an `only_*`
+    restriction allows; through a restricted road - such a road is used
+    only in the stretch that leaves the start or reaches the destination.
+R6. No preprocessing of the file, nothing written to disk. The search's
+    memory is bounded by one constant (`NAV_SEARCH_MAX_NODES`); passing it
+    or `NAV_ROUTE_MAX_S` (20 s) ends in "The route is too long to work
+    out". A search can be cancelled from another thread within 50 ms.
+R7. No path: "No route by road".
+R8. **The route**: a line (points of the edges' shapes, the two ends cut
+    at the road positions), its length (m) and time (s), `end_gap_m`, the
+    region's id and driving side, and its **steps** (rule R9), each with
+    the index of its point on the line.
+R9. **Steps** - one per manoeuvre the driver must be told, none for a
+    place where the road simply goes on:
+
+| `type` | `mod` | When |
+|---|---|---|
+| `depart` | `n` `ne` `e` `se` `s` `sw` `w` `nw` | the first step: the direction the route begins in |
+| `turn` | `slight_left` `left` `sharp_left` `slight_right` `right` `sharp_right` `uturn` | a crossing where the route does not go on as the same road, or goes on by a turn |
+| `continue` | `straight` | the road's name changes without a turn and the new name is worth saying (not said for a name that merely ends) |
+| `keep` | `left` `right` | a fork: two ways on, both nearly straight |
+| `merge` | `left` `right` | from a link onto a motorway or trunk road |
+| `exit` | `left` `right` | from a motorway or trunk road onto a link; `exit_ref` = the junction's `ref` (rule I14) when it has one |
+| `roundabout` | `` | entering a roundabout; `exit_n` = which exit, counted in the direction of travel from the entry; the step's road is the one taken at the exit |
+| `ferry` | `` | onto a ferry |
+| `arrive` | `left` `right` `` | the last step: which side the destination lies on (more than 10 m from the road; else ``) |
+
+    Angles (the change of direction, degrees, by the shapes 15 m either
+    side of the node): under 20 straight, 20 - 50 slight, 50 - 135 the
+    plain turn, 135 - 175 sharp, over 175 a U-turn. A mini-roundabout is
+    a crossing (turns). A step carries: `type`, `mod`, `at` (its point's
+    index on the line), `dist_m` (from this step to the next), `name` and
+    `ref` (the road taken after it), `dest` (a link's `destination`),
+    `exit_ref`, `exit_n`.
+R10. Two steps closer than 5 m of road are one (the second, with the
+    first's place) unless both are turns.
+R11. Deterministic: the same file, ends and heading give the same route.
+R12. **Right against a reference**: on New Zealand's file, for 500 random
+    pairs, the route's cost equals the cost found by a plain, slow search
+    written apart from the router's (over the same file with the same
+    costs and rules of R4 / R5, no heuristic, no early end) to 0.1 s.
+R13. **Fast enough** (measured, in `nav-router.md`): trips of 20 - 40 km
+    in New Zealand under 100 ms at the 95th percentile on the dev machine
+    (the reference implementation's plain search: 10 ms median, 20 worst);
+    the worst pair across the country said.
+R14. Every text from the file (names, refs, destinations) is third-party
+    text: passed on as it is, escaped by the page.
+
+## 9. Guidance and its messages (part B; rules G1 - G22)
+
+`src/nav_guide.cpp`, `include/nav_guide.hpp`, namespace `nav`: one
+navigation at a time for the receiver, shared by every page (shared state
+lives in the receiver).
+
+G1. **Commands**, page-only like `OFFMAP_*` (never from the replay, the
+    assistant, scanners or test transmissions; never persisted - decision
+    8), each answered by a `nav` message with `ack`:
+    - `NAV_GO:{"req":"<1-32 of [A-Za-z0-9]>","to":{"lat":<deg>,"lon":<deg>,"name":"<0-60 characters>"}}`
+      - directions to a point (`name`: what the page calls it - a
+      marker's or a search result's name; trimmed, control characters
+      removed).
+    - `NAV_GO:{"req":"..","to":{"est":<VFO id>}}` - directions to that
+      VFO's estimated transmitter (*mobile-df.md*); the destination
+      follows the estimate (rule G12). Refused without an estimate: "No
+      transmitter estimate yet".
+    - `NAV_STOP:{"req":".."}` - ends the navigation.
+    - `GET_NAV` (a query command, from anyone): the `nav` message and,
+      when there is a route, `nav_route` again.
+    A `NAV_GO` while navigating replaces the destination. Refused: bad
+    JSON / `req` / numbers (lat within +-90, lon within +-180, finite).
+G2. **The position** is the station's (`StationInfo::resolve()`), read at
+    each tick: its position, heading, speed and time. A fixed station
+    gets its route too (a preview: nothing moves). A recording's playback
+    moves the station, so guidance follows the recording - nothing is
+    sent out or kept by navigation, so a playback does not stop it. No
+    position (no fix yet; latitude and longitude both 0): state
+    `no_position`; the route is worked out when a position comes.
+G3. A tick every 500 ms (`NAV_TICK_MS`). The route search runs on its own
+    thread; a tick never waits for it. Nothing here runs on the uWS loop
+    thread but the command's hand-over; messages go out with
+    `broadcast_json_message`.
+G4. **`nav` message** on the control topic: at every tick while
+    navigating, once when navigation starts or ends, in the connect sync,
+    in answer to a command (with `ack`) and to `GET_NAV`:
+
+```json
+{"nav":{
+  "seq": 812, "on": true, "route": 5, "state": "guiding", "why": "",
+  "to": {"lat": -36.85, "lon": 174.76, "name": "Depot", "est": false, "vfo": -1, "stale": false},
+  "pos": {"lat": -36.8612, "lon": 174.7581, "hdg": 87, "off_m": 4},
+  "left_m": 12340, "left_s": 780,
+  "next": {"i": 3, "dist_m": 320, "type": "turn", "mod": "left", "name": "Karangahape Road",
+           "ref": "", "dest": "", "exit_ref": "", "exit_n": 0},
+  "then": null,
+  "road": {"name": "Queen Street", "ref": "", "limit": 50},
+  "say": {"n": 17, "i": 3, "kind": "near", "dist_m": 320},
+  "ack": {"req": "k3j9x", "ok": true, "error": ""}
+}}
+```
+
+    Not navigating: `{"nav":{"seq":..,"on":false}}` (+ `ack`).
+    `route`: the id of the route in use (rule G6); 0 while the first is
+    worked out. `state` (rule G5). `to`: the destination as asked;
+    `est` / `vfo` for a followed estimate, `stale` when that estimate is
+    gone (rule G12). `pos`: the position on the route (the nearest point
+    of the line ahead of the last one; `hdg` the line's direction there,
+    degrees from north) and `off_m`, how far the station is from it;
+    `null` without a position or a route. `left_m` / `left_s`: what is
+    left of the route from `pos`. `next`: the next step ahead (`i` its
+    number in `nav_route.steps`) and the road distance to it; `then`: the
+    step after it, in the same form, when it follows within 150 m of
+    road, else `null`. `road`: the road the position is on (`limit` =
+    its `maxspeed` in km/h, 0 unknown). `say`: rule G14; `null` before
+    the first. Distances are metres, times seconds, always; the page
+    makes them words.
+G5. **States**: `routing` (the first route is being worked out),
+    `guiding`, `off_route` (rule G10: a new route is being worked out,
+    the old one still shown), `arrived` (rule G11), `no_position` (no
+    position for 5 s - a tunnel, no fix: the last route stays), `failed`
+    (`why`: rule R1 / R6 / R7's sentence; navigation stays on so the
+    page shows it, until `NAV_STOP` or a new `NAV_GO`).
+G6. **`nav_route` message**: once for each new route (and in the connect
+    sync / `GET_NAV` while there is one):
+
+```json
+{"nav_route":{
+  "route": 5, "region": "new-zealand", "left": true,
+  "dist_m": 15230, "time_s": 960, "end_gap_m": 0,
+  "line": [-36861200, 174758100, 150, -220, ...],
+  "steps": [{"type": "depart", "mod": "e", "at": 0, "dist_m": 410, "name": "Queen Street",
+             "ref": "", "dest": "", "exit_ref": "", "exit_n": 0}, ...]
+}}
+```
+
+    `line`: the first point as latitude and longitude in 1e-6 degrees,
+    then each next point as two differences. The line is thinned (no
+    point further than 2 m from it is dropped) and, if the message would
+    pass 1 MiB, thinned more; `at` counts the points sent. The route ids
+    grow; a page draws the route whose id the last `nav` names.
+G7. The connect sync sends `nav`, then `nav_route` when there is one.
+G8. An older page ignores both keys. A page offers directions only after
+    it has had a `nav` message.
+G9. **Progress**: the position on the route moves forward only (a fix
+    that lands behind the last one within 30 m is jitter); a step is
+    passed when the position is past its point.
+G10. **Off the route**: more than `NAV_OFF_M` (40 m) from the line at 3
+    ticks running with a position newer than 3 s, at a speed over 1 m/s.
+    Then a new route from the position and heading (rule R3), not more
+    often than every `NAV_REROUTE_MIN_S` (5 s); state `off_route` until
+    it is there. If none is found the old route stays and the search is
+    tried again after 15 s.
+G11. **Arrived**: within 30 m of road of the route's end, or past it.
+    A point destination: state `arrived` for 20 s, then navigation ends
+    by itself (`on: false`). A followed estimate: `arrived` while it
+    holds; the navigation goes on (rule G12).
+G12. **A followed estimate**: the destination is the VFO's current
+    estimate. A new route when it has moved more than the larger of
+    100 m and a tenth of the straight distance from the station to it
+    since the route in use was made, not more often than every
+    `NAV_EST_MIN_S` (15 s). When the estimate is gone (a reset, DoA off)
+    the last one stays the destination, `to.stale` true, until there is
+    one again.
+G13. A new destination, a new route or a stop never leaves a search
+    running: it is cancelled (rule R6) and its result dropped.
+G14. **What is said** (`say`): the receiver decides when, the page makes
+    the sentence. `n` grows by one with each; a page speaks the `say`
+    whose `n` is larger than the last it has seen, and its first `nav`
+    message after connecting only sets that mark (nothing old is
+    spoken). `i` = the step, `kind`:
+    - `start`: once a first route is there - the `depart` step (and the
+      first turn when it is within 400 m).
+    - `far`: the road distance to the step is at most the speed times
+      35 s, kept within 300 .. 2000 m.
+    - `near`: at most the speed times 12 s, kept within 80 .. 400 m.
+    - `now`: at most the speed times 4 s, kept within 15 .. 80 m.
+    - `arrive`: rule G11.
+    A step whose stretch of road from the step before is shorter than a
+    kind's distance at that moment does not get that kind (a turn 150 m after the last one: `now` only, and
+    the step before it carried it as `then`). `dist_m`: the distance at
+    that moment. Nothing is said for a new route as such: its steps get
+    their kinds as they come due.
+G15. Never two `say` in one tick; `now` goes before `near` before `far`;
+    a kind is said once for a step of a route.
+G16. During `off_route`, `no_position` and `failed` nothing is said.
+G17. Log lines: one to stdout for a start ("navigation: route 15.2 km,
+    34 steps, 12 ms"), a re-route, an end; faults to stderr. **Never a
+    position, a name or a destination** in a log line.
+G18. `nav::start()` / `nav::stop()` in `main()` after `roads::start()`;
+    the release hook of rule S15 is set here: the region in use being
+    deleted or replaced ends the route ("failed": "The road data was
+    removed") or, replaced, routes again.
+G19. The assistant, the settings store, the recorder, the web mapper and
+    the logs never see a destination or a route.
+G20. Constants in `include/config.hpp` with the names used above.
+G21. No test hook in the receiver: tests move the station through a
+    stand-in gpsd (`KRAKEN_GPSD_HOST` / `KRAKEN_GPSD_PORT`, the location
+    source GPS) - the path a real drive takes.
+G22. An older receiver never sends `nav`: rule G8 keeps a new page quiet.
+
+## 10. The page: directions (part C; rules C1 - C24)
+
+The page's NAVIGATION section. Shared state is the receiver's: the page
+sends a command and draws from `nav` / `nav_route` - nothing optimistic.
+
+C1. **Where directions start** (each sends `NAV_GO`):
+
+| Place | Control | Destination |
+|---|---|---|
+| The map's menu (right click, long press) | Directions to here | the point |
+| A marker's panel | Directions | the marker, its name |
+| The search pin | Directions | the result, its name |
+| The DF panel, at the estimate | Directions | the VFO's estimate (followed) |
+| Drive mode | Navigate (rule C9) | the estimate or a point picked on the map |
+
+    Shown once the receiver has sent `nav` (rule G8). With no ready
+    region (`roads`), pressing one asks (`uiConfirm`): "Directions need
+    road data." / "Add your region in Offline maps." - button **Open
+    Offline maps** (opens the panel at its Road data part).
+C2. **The route on the map**: the line of the route in use (under the DF
+    overlays, above the base map), the part behind `pos` dimmer; a dashed
+    line from the route's end to the destination when `end_gap_m` is over
+    20; the destination's mark; the next step's point marked. Palette
+    tokens; readable on a light and a dark base map. Drawn by the map's
+    own drawing code from state in the globals block.
+C3. **The Directions panel** (the map's top-left column, the Viewshed
+    panel's pattern; opens with a route, not in drive mode): the
+    destination's name (or "Transmitter estimate", or the position), "12
+    km · 14 min", **Stop**, the **Voice** switch, **Units** (km / mi),
+    and the steps (icon, sentence without its distance, the stretch's
+    length), the next one marked and kept in view. A press on a step
+    shows its point on the map. Closing the panel does not stop the
+    navigation: a chip "Directions" on the map opens it again.
+C4. **States** in the panel and the turn card, a few words each: `routing`
+    "Finding a route…"; `off_route` "Off route - finding a new one…";
+    `no_position` "No position"; `arrived` "Arrived"; `failed` the
+    receiver's sentence.
+C5. **Units**: per browser (`localStorage` `kraken_nav_units`, `km` or
+    `mi`); until chosen, `mi` for a browser whose language is `en-US`,
+    `en-GB`, `en-LR` or `en-MM`, else `km`. Shown: `km`: under 1 km
+    metres rounded to 10 ("320 m"), else "1.2 km", from 10 km whole;
+    `mi`: under 0.1 mi feet rounded to 50 ("500 ft"), else "0.3 mi",
+    from 10 mi whole. Time: "14 min", from an hour "1 h 05 min".
+C6. **Step sentences** (English; names from the file escaped on screen,
+    spoken as they are; a part in braces only when its value is there;
+    `<n>th` = 1st, 2nd, 3rd, 4th ...):
+
+| Step | Sentence |
+|---|---|
+| `depart` | Head `<north / north-east / ...>`{ on `<name>`} |
+| `turn` left / right | Turn left{ onto `<name>`} |
+| `turn` slight | Bear left{ onto `<name>`} |
+| `turn` sharp | Turn sharp left{ onto `<name>`} |
+| `turn` uturn | Make a U-turn |
+| `continue` | Continue onto `<name>` |
+| `keep` | Keep left{ toward `<dest>` / onto `<name>`} |
+| `merge` | Merge{ onto `<name>`} |
+| `exit` | Take exit `<exit_ref>`{ toward `<dest>`} - without a ref: Take the exit{ toward `<dest>` / onto `<name>`} |
+| `roundabout` | At the roundabout, take the `<n>th` exit{ onto `<name>`} |
+| `ferry` | Take the ferry |
+| `arrive` | You have arrived{ at `<name>`} - with a side: "... It is on the left." - with `end_gap_m` over 50: "... The destination is `<distance>` from the road." |
+
+    A road is named by its `name`, else its `ref`; "toward" wins over
+    "onto" where both are there.
+C7. **Spoken** (rule G14's `say`): `far` and `near`: "In `<distance>`,
+    `<sentence, lower case first letter>`."; `now` and `start`: the
+    sentence, and with a `then` step: "`<sentence>`, then `<its
+    sentence>`."; `arrive`: its sentence. Spoken distances: `km`: "300
+    metres" (under 1 km, rounded to 50, at least 50), "1.5 kilometres",
+    "2 kilometres"; `mi`: "500 feet" (rounded to 100, at least 100), "a
+    quarter mile", "half a mile", "1 mile", "1.5 miles".
+C8. **Voice**: the browser's `speechSynthesis`, an English voice (the
+    page's choice: a local one before a network one), rate 1. On per
+    browser (`kraken_nav_voice`, on until switched off). While it speaks
+    the radio's audio is lowered to a quarter (the audio engine's gain,
+    ramped 150 ms) and comes back at the end - also if the browser never
+    reports the end (a time limit from the sentence's length). A new
+    `say` cuts the one being spoken. No voice on the device: the Voice
+    control says "No voice on this device" when pressed.
+C9. **Drive mode - buttons**: twelve (two more): **Navigate** and
+    **Voice**. Navigate opens a popover of the Layers popover's kind
+    (rows 56 px): not navigating - **To the transmitter** (the VFO
+    shown; without an estimate the row's second line says "No estimate
+    yet" and a press does nothing), **Pick on the map** (the next press
+    on the map is the destination; a strip "Press the destination" with
+    **Cancel** until then); navigating - **Stop**, **Whole route** (fits
+    the map to it; Follow brings the vehicle back), and the two rows
+    above to change the destination. Navigate is lit while navigating.
+    Voice switches the spoken directions (lit when on; the speaker
+    pictogram's two states). On a receiver without directions both are
+    dimmed and a press says "This receiver has no directions - update
+    it" in the strip. In drive mode rule C1's question is not asked: a
+    refusal or a `failed` state shows the receiver's sentence.
+C10. **Drive mode - the turn card**: while navigating, a card with the
+    next step's arrow (by `type` / `mod`, from the icon set: new
+    pictograms in its style), the distance to it, the road's name or the
+    sentence's short form ("Exit 23B", "2nd exit"), `then` as a small
+    second arrow, and a line "12 km · 14 min". Rule C4's states in its
+    place. The bearing readout stays what it is.
+C11. **Drive mode - sizes**: at every size of *drive-mode.md*'s table the
+    turn card, the bearing card and the twelve buttons are all visible,
+    nothing overlaps, targets are at least 56 px and 12 px apart, the
+    card's distance is at least 40 px type, and the free map is at least
+    40 % of the window (portrait phone) / 35 % (landscape phone). The
+    layout is the part's own; screenshots of every size in Night and Day
+    go to the orchestrator before the rest is built on it.
+C12. Day / Night: the card, the popover and the strip follow the HUD's
+    tokens (`tools/theme_palette.py --check` passes).
+C13. **Follow while navigating**: as now (the vehicle in the free part's
+    middle); the route needs no fit. "Whole route" turns Follow off.
+C14. The map's menu stays off in drive mode; Pick on the map is its own
+    one-press mode and ends with the press, Cancel, Esc or leaving drive
+    mode.
+C15. Every `title` one sentence; every `?` tip at most three; no
+    mechanism. Pictograms by `icon()`; no browser dialogs.
+C16. Texts from the receiver (names, `why`) are escaped on screen.
+C17. The page keeps nothing of a destination (no `localStorage`).
+C18. `nav_route` for a route the last `nav` does not name is kept only
+    until the `nav` that names it comes (one, the newest).
+C19. A press on a start control gives feedback at once (the control
+    busy) and the outcome from the receiver's `ack` / state; a refusal's
+    sentence is shown where the press was (the strip in drive mode).
+C20. Keyboard: every control reachable; Esc closes the popover first,
+    then leaves drive mode as now.
+C21. Nothing changes for a user who never asks for directions but the
+    two buttons in drive mode and the menu item.
+C22. No JS error on an older receiver (no `nav`, no `roads`).
+C23. The phone layout: the Directions panel is usable at 360 px wide.
+C24. *drive-mode.md* (buttons, sizes, the turn card) and *icons.md* are
+    brought up to date by part C; its own notes are `nav-page.md`.
+
+## 11. Constants of parts B and C (`include/config.hpp`)
+
+`NAV_TICK_MS` 500, `NAV_SNAP_START_M` 5000, `NAV_SNAP_DEST_M` 25000,
+`NAV_OFF_M` 40, `NAV_REROUTE_MIN_S` 5, `NAV_EST_MIN_S` 15,
+`NAV_ROUTE_MAX_S` 20, `NAV_SEARCH_MAX_NODES` (set from part B's
+measurement of memory per node; the figure and its memory said in
+`nav-router.md`).
+
+## 12. Parts D and E (outline; their contracts are written before they start)
+
 - **D Position from the phone**: the location source "Mobile App"
   (`LocationSource::MOBILE`, a stub today) fed by the page's Geolocation;
   a web app manifest so the page starts from the Home Screen.
