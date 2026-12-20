@@ -473,6 +473,17 @@ public:
         }
     }
 
+    // done with: its runs removed and its memory given back now, not at the
+    // end of the step's scope (the relations' sorters: their disk is bounded too)
+    void drop() {
+        if (pins_ > 0) return;
+        c_.pool.drop_parkable(this);
+        for (int r : runs_) c_.tmp.remove(r);
+        runs_.clear();
+        free_arena();
+        in_ram_ = false;
+    }
+
     // write a RAM-held result to disk and free its memory (false if in use)
     bool park() {
         if (!in_ram_ || pins_ > 0 || nidx_ == 0) return false;
@@ -1940,6 +1951,7 @@ void Import::build() {
     sorter_stat(*s_way_);
     sorter_stat(s_wpt);
     sorter_stat(s_rw);
+    s_rw.drop();
     s_way_.reset();
     s_end.finish();
     s_pce.finish();
@@ -2318,6 +2330,8 @@ void Import::build() {
         }
         sorter_stat(s_rend);
         sorter_stat(s_tp);
+        s_rend.drop();
+        s_tp.drop();
         Sorter::Iter ir(s_rr, false), ik(*s_rel_, false), ib(s_rbad, false);
         bool have = ir.next(), have_b = ib.next();
         struct End {
