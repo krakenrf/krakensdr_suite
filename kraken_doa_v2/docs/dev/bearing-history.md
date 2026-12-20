@@ -5846,8 +5846,9 @@ button's label keeps its `bh-xl` class: its CSS hides the word in a tight head),
 
 **Pointing, scrubbing, the moment.** Pointing (a mouse over the plot or the lane row) shows that moment in the lobe
 plot and the moment text, as before; a press or a drag there (the left button, one finger) moves the playhead
-(`bhScrubTo`: PAST; playing holds while the pointer holds the playhead and goes on from there); a drag on the ruler
-pans; the right / middle button drag pans; Select / Ctrl + drag selects as before. In PAST the kept moment `bhPin`
+(`bhScrubTo`: PAST; playing holds while the pointer holds the playhead and goes on from there) - since 2026-12-21 a
+click there does, a drag pans and only the playhead itself scrubs ("A left drag pans again; View with a file", below);
+a drag on the ruler pans; the right / middle button drag pans; Select / Ctrl + drag selects as before. In PAST the kept moment `bhPin`
 is the playhead's: a press asks it with the bearing pointed at (`bhHistPin`: the strongest second of the row there,
 with its IDs); everything else that moves the clock asks the playhead's second (`bhClkAsk`: `BRG_HIST_AT` over that
 one second, bearing -1). While playing with `brg_hist.play` in a status on THIS connection (`bhPlayCap`; unknown from
@@ -12185,3 +12186,49 @@ dialog's Export fail); `t_xrx.py` on 7fce4283's receiver: its first four checks 
 file), then it stops. The export of the test store (2 - 3 min of three tracks) took 0.1 s: its "writing…" line was
 not seen in the page. Unchanged journeys, 7fce4283 -> this branch: `t_bar` 65 / 65 -> 65 / 65, `t_scope` 24 / 24 ->
 24 / 24, `t_rrec` 92 / 92 -> 92 / 92, `t_rec2` 52 / 52 -> 52 / 52 (Save as one file, its manifest now with "kind").
+
+### A left drag pans again; View with a file (2026-12-21; work order W17-A, from 7fce4283, page only)
+
+The user: "Make it so that left click drag can still drag the timeline (when not in select mode)" and "When viewing a
+recorded file, we lose the "View" button and so we can't change the bearing view mode anymore. Fix that." Since the
+timeline (stage 1) a left press on the recording's plot or lanes started a scrub at once (`bhScrub`): a drag moved the
+playhead, panning needed the right / middle button or a finger - though the cursor was a grab hand.
+
+**The pointer on the recording's graph now** (`bhDown`, `bhUp`, `bhPhAt`, `bhLvClick`):
+
+| Where, what | Does |
+|---|---|
+| Plot / lanes, a left press that moves < 3 px (a click) | what a press did before (`bhLvClick`): another lane selected, the playhead there (PAST), a sub-lane's ID picked, the newest column -> LIVE; lane names, a block's frequency, a Hide silence break: at the press, as before |
+| Plot / lanes, a left drag (>= 3 px) | pans as the middle / right drag (`bhGrab`: the same limits at "now"; from LIVE the clock stays LIVE, only the view leaves the present); the playhead stays |
+| The playhead's line (5 px either side; 12 for a finger) or its handle on the ruler (PAST only) | a press scrubs as before (`bhScrub`; on the ruler its second at any bearing) |
+| The ruler elsewhere | as before: a drag pans, a click does nothing |
+| Select on, Shift / Ctrl / Cmd | unchanged: a drag selects; a right click on a range removes it |
+| Right / middle drag, two fingers, the wheel | unchanged |
+| One finger | as the mouse: a tap moves the playhead (at the lift), a drag pans - at 7fce4283 a finger scrubbed like the mouse |
+| A file in the window | unchanged (it already panned on a left drag; its playhead follows the hover, a click pins it) |
+
+Cursors: grab over the graph, grabbing while panning, `ew-resize` on the playhead (`bhPhHot`, `bhSelCursor`), copy
+with Select / a modifier. Texts: the window's `?` tip, the caption's tips (`BH_CAP_TIP`, `BH_CAP_TIP_RP`), README.
+
+**View with a file.** The top line's File group (`.bh-hf`) held only Open, the View button (`#bh-viewbtn`) only the
+Live group. `bhLayoutClasses` now moves the button: after Open in File, back before "..." in Live (no markup moved);
+`bhHeadFit` measures the group shown. Every option acts on the file's graph - Scale, Peak line, Bearing (its frames:
+As recorded, Relative, and GPS / compass where the file has them; the others listed greyed "(not in this file)" -
+`bhFrameRender`) - except Join bursts (Hide silence: not for a file), greyed with the tip "Hide silence is not for a
+file" (`bhSilRender`). The settings stay one (`bhUi`): the frame picked on a file is the live graph's too - the user's
+"the bearing view mode" is one choice; a frame the file lacks falls back to As recorded there (`bhFrameEff`) and is
+kept for the live graph.
+
+**Tests** (the test receiver built from 7fce4283 on 28300-28304, the programme scene, a fresh store and browser per
+journey, real mouse / touch input; scratch `w17a/e2e`, outputs `w17a/out`). New `t_pan` (1920 x 1080, maximised, 390
+px: a left drag from LIVE pans and LIVE stays, a click moves the playhead, a drag on the plot pans with the playhead
+kept, the cursors, the playhead's line and its ruler handle scrub, the ruler elsewhere / right / middle drags pan,
+Select and Shift select, a right click removes; at 390 a finger tap and drag; a file exported from the stack (D1, 70 s,
+station heading 90) opened in the window: a drag pans, a click moves its playhead, View on the top line at the three
+sizes, its frames, Relative turns the file's graph (north -> relative, pixels, caption), the peak line, Join bursts
+greyed; back in live the frame shared): 7fce4283's page 39 / 71 (every drag, cursor and View-with-a-file check fails; a finger drag scrubbed), now 71 / 71. As before (7fce4283's page -> now): `t_bar` 65 / 65 -> 65 / 65, `t_banner3` 24 / 24 -> 25 / 25 (its scrub
+step drags the playhead's line now, with a check that it moved; unchanged it passes 24 / 24 too - it pans), `t_banner3f`
+10 / 10 -> 10 / 10, `t_journey_m1` 40 / 41 -> 41 / 41 (the base's miss: the known step 2 waveform check), `t_scope`
+23 / 24 -> 23 / 24 (both: the known start mark), `t_lat16` 8 / 8 -> 8 / 8, `t_rrec` 92 / 92 -> 92 / 92, `t_chipnear`
+22 / 22 -> 21, 21, 22 / 22 (step 3: the chip pressed where the readout had just moved it - seen before this change),
+`t_idlobe_w11` 17 / 17 -> 17 / 19, 19 / 19, 19 / 19 (one run's DoA plot still waiting when read).
