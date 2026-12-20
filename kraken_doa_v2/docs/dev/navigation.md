@@ -181,7 +181,7 @@ F2. The **preamble**, 256 bytes, the one part every side reads:
 | 16 | 8 | u64 the file's size in bytes |
 | 24 | 8 | i64 made at, Unix ms |
 | 32 | 8 | i64 the extract's data time, Unix s (its `osmosis_replication_timestamp`; 0 = not said) |
-| 40 | 16 | 4 x i32 bounding box of the roads kept: min lat, min lon, max lat, max lon, 1e-7 degrees. `min lon > max lon`: the box crosses the 180th meridian - the roads lie from `min lon` east to `max lon` (Fiji; New Zealand with the Chathams). The box is the narrowest one that holds every node: its outside is the longest stretch of longitude without a node |
+| 40 | 16 | 4 x i32 bounding box of the roads kept: min lat, min lon, max lat, max lon, 1e-7 degrees. `min lon > max lon`: the box crosses the 180th meridian - the roads lie from `min lon` east to `max lon` (Fiji; New Zealand with the Chathams). The box is the narrowest one that holds every road (each piece's whole shape, its straight segments too): its outside is the longest stretch of longitude without a road. A tie: the box that does not cross; an end at -180 is written +180; a road on every longitude: -180 .. 180 |
 | 56 | 8 | u64 nodes of the road graph |
 | 64 | 8 | u64 directed edges |
 | 72 | 8 | u64 total road length, metres |
