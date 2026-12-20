@@ -533,8 +533,10 @@ R2. **Ends on the road**: each end is put on the nearest road position
     road (rule I11) is taken as an end. For the destination a motorway,
     a trunk road, their links and a ferry are taken only when no other
     road is within the distance (nobody stops on a motorway because the
-    target is beside it). The straight distance from the road to the
-    destination is the route's `end_gap_m`.
+    target is beside it). A road in a tunnel is taken as an end only
+    when no road in the open lies within 20 m more than it (a fix does
+    not come from inside a tunnel; a street above one does). The straight
+    distance from the road to the destination is the route's `end_gap_m`.
 R3. **The start's direction**: with a heading and a speed over 2 m/s the
     route begins in the direction the vehicle moves (the edge direction
     within 60 degrees of the heading); turning round at once is a U-turn
@@ -565,19 +567,22 @@ R9. **Steps** - one per manoeuvre the driver must be told, none for a
 | `type` | `mod` | When |
 |---|---|---|
 | `depart` | `n` `ne` `e` `se` `s` `sw` `w` `nw` | the first step: the direction the route begins in |
-| `turn` | `slight_left` `left` `sharp_left` `slight_right` `right` `sharp_right` `uturn` | a crossing where the route does not go on as the same road, or goes on by a turn |
-| `continue` | `straight` | the road's name changes without a turn and the new name is worth saying (not said for a name that merely ends) |
+| `turn` | `slight_left` `left` `sharp_left` `slight_right` `right` `sharp_right` `uturn` | a crossing where the route does not go on as the same road, or goes on by a turn; also every change of direction of 50 degrees or more at a node where another road piece meets, whether or not the route could have taken that piece (a one-way against, a restricted road, a forbidden turn) |
+| `continue` | `straight` | the road's name changes with a change of direction under 50 degrees and the new name is worth saying (not said for a name that merely ends, nor for one the route keeps for less than 300 m) |
 | `keep` | `left` `right` | a fork: two ways on, both nearly straight |
-| `merge` | `left` `right` | from a link onto a motorway or trunk road |
-| `exit` | `left` `right` | from a motorway or trunk road onto a link; `exit_ref` = the junction's `ref` (rule I14) when it has one |
-| `roundabout` | `` | entering a roundabout; `exit_n` = which exit, counted in the direction of travel from the entry; the step's road is the one taken at the exit |
+| `merge` | `left` `right` | from a link onto a motorway or trunk road, by a change of direction under 50 degrees (a sharper one is a `turn`) |
+| `exit` | `left` `right` | from a motorway or trunk road onto a link, by a change of direction under 50 degrees (a sharper one is a `turn`); `exit_ref` = the junction's `ref` (rule I14) when it has one |
+| `roundabout` | `` | entering a roundabout; `exit_n` = which exit, counted in the direction of travel from the entry - every road that leaves the ring counts, a restricted one too, one that only enters does not; the step's road is the one taken at the exit. A route that begins on the ring has the step at its start (exits counted from there); one that ends on the ring has none |
 | `ferry` | `` | onto a ferry |
 | `arrive` | `left` `right` `` | the last step: which side the destination lies on (more than 10 m from the road; else ``) |
 
     Angles (the change of direction, degrees, by the shapes 15 m either
     side of the node): under 20 straight, 20 - 50 slight, 50 - 135 the
     plain turn, 135 - 175 sharp, over 175 a U-turn. A mini-roundabout is
-    a crossing (turns). A step carries: `type`, `mod`, `at` (its point's
+    a crossing (turns). Two turns to the same side within 30 m of road
+    that together turn the route round by 150 degrees or more are one
+    `turn` / `uturn` at the first one's place (across a median). A step
+    carries: `type`, `mod`, `at` (its point's
     index on the line), `dist_m` (from this step to the next), `name` and
     `ref` (the road taken after it), `dest` (a link's `destination`),
     `exit_ref`, `exit_n`.
@@ -623,7 +628,11 @@ G2. **The position** is the station's (`StationInfo::resolve()`), read at
     moves the station, so guidance follows the recording - nothing is
     sent out or kept by navigation, so a playback does not stop it. No
     position (no fix yet; latitude and longitude both 0): state
-    `no_position`; the route is worked out when a position comes.
+    `no_position`; the route is worked out when a position comes. A
+    position that is not finite or outside +-90 / +-180 is no position;
+    a heading that is not finite is none (any other is taken modulo
+    360); a speed that is negative or not finite is unknown. No value
+    from a position source or a command makes a loop run long.
 G3. A tick every 500 ms (`NAV_TICK_MS`). The route search runs on its own
     thread; a tick never waits for it. Nothing here runs on the uWS loop
     thread but the command's hand-over; messages go out with
@@ -691,13 +700,27 @@ G8. An older page ignores both keys. A page offers directions only after
     it has had a `nav` message.
 G9. **Progress**: the position on the route moves forward only (a fix
     that lands behind the last one within 30 m is jitter); a step is
-    passed when the position is past its point.
+    passed when the position is past its point. Under 2 m/s the last
+    heading measured above it stays in use, for at most
+    `NAV_HDG_KEEP_S` (120 s): one fix of a slow vehicle before a U-turn
+    does not put it on the way back.
 G10. **Off the route**: more than `NAV_OFF_M` (40 m) from the line at 3
     ticks running with a position newer than 3 s, at a speed over 1 m/s.
     Then a new route from the position and heading (rule R3), not more
     often than every `NAV_REROUTE_MIN_S` (5 s); state `off_route` until
     it is there. If none is found the old route stays and the search is
-    tried again after 15 s.
+    tried again after 15 s. A new route is taken up where the vehicle is
+    on it by then, however long the search took (looked for from where
+    the search began, forward by what can have been driven since).
+    **A route that begins away from the vehicle** (its first point more
+    than `NAV_OFF_M` from the position it was asked for - a car park, a
+    track the map lacks, the water): until the vehicle has been within
+    `NAV_OFF_M` of the line it is off the route only when it is
+    `NAV_APPROACH_M` (100 m) further from the line than when the route
+    was made; and while each new route again begins away, the next
+    search waits twice as long as the last (5, 10, 20 .. up to
+    `NAV_REROUTE_MAX_S`, 60 s), 5 s again once the vehicle is on a
+    route.
 G11. **Arrived**: within 30 m of road of the route's end, or past it.
     A point destination: state `arrived` for 20 s, then navigation ends
     by itself (`on: false`). A followed estimate: `arrived` while it
@@ -723,14 +746,18 @@ G14. **What is said** (`say`): the receiver decides when, the page makes
     - `near`: at most the speed times 12 s, kept within 80 .. 400 m.
     - `now`: at most the speed times 4 s, kept within 15 .. 80 m.
     - `arrive`: rule G11.
+    - `back`: rule G23.
     A step whose stretch of road from the step before is shorter than a
     kind's distance at that moment does not get that kind (a turn 150 m after the last one: `now` only, and
     the step before it carried it as `then`). `dist_m`: the distance at
     that moment. Nothing is said for a new route as such: its steps get
-    their kinds as they come due. The `arrive` step gets `far` and
+    their kinds as they come due - and the first step ahead on a new
+    route gets the kind its distance calls for at once, whatever the
+    stretch behind it (a turn 35 m after a re-route is said `now`). The
+    `arrive` step gets `far` and
     `near`, never `now`: `arrive` is what is said when rule G11 holds.
-G15. Never two `say` in one tick; `now` goes before `near` before `far`;
-    a kind is said once for a step of a route.
+G15. Never two `say` in one tick; `back` goes before `now` before `near`
+    before `far`; a kind is said once for a step of a route.
 G16. During `off_route`, `no_position` and `failed` nothing is said.
 G17. Log lines: one to stdout for a start ("navigation: route 15.2 km,
     34 steps, 12 ms"), a re-route, an end; faults to stderr. **Never a
@@ -738,7 +765,11 @@ G17. Log lines: one to stdout for a start ("navigation: route 15.2 km,
 G18. `nav::start()` / `nav::stop()` in `main()` after `roads::start()`;
     the release hook of rule S15 is set here: the region in use being
     deleted or replaced ends the route ("failed": "The road data was
-    removed") or, replaced, routes again.
+    removed") or, replaced, routes again. A mapping is never closed
+    under a search that still reads it: the search holds it too, and the
+    hook returns after its 3 s all the same (where a mapped file cannot
+    be replaced - Windows - the replace then fails like any other). A
+    replace that failed leaves the region in use with its old file.
 G19. The assistant, the settings store, the recorder, the web mapper and
     the logs never see a destination or a route.
 G20. Constants in `include/config.hpp` with the names used above.
@@ -746,6 +777,16 @@ G21. No test hook in the receiver: tests move the station through a
     stand-in gpsd (`KRAKEN_GPSD_HOST` / `KRAKEN_GPSD_PORT`, the location
     source GPS) - the path a real drive takes.
 G22. An older receiver never sends `nav`: rule G8 keeps a new page quiet.
+G23. **Going the wrong way**: while `guiding`, a station that moves
+    faster than 2 m/s in a direction more than `NAV_BACK_DEG` (120
+    degrees) from the route's at its position, at 2 ticks running, has
+    `"back": true` in `nav` (the key is absent otherwise) until it no
+    longer does, and gets a `say` of kind `back` (`i` the next step,
+    `dist_m` 0) - not more often than every `NAV_BACK_MIN_S` (30 s),
+    across routes. This is what a route that begins behind the vehicle
+    is to the driver (rule R3's U-turn at once after a missed turn; a
+    standing start driven off the other way): the router adds no step
+    for it.
 
 ### Parts 8 and 9 as built (2026-12-20; details in `nav-router.md`)
 
@@ -931,12 +972,19 @@ C22. No JS error on an older receiver (no `nav`, no `roads`).
 C23. The phone layout: the Directions panel is usable at 360 px wide.
 C24. *drive-mode.md* (buttons, sizes, the turn card) and *icons.md* are
     brought up to date by part C; its own notes are `nav-page.md`.
+C25. **Going the wrong way** (rule G23): while `nav.back` is true the
+    turn card shows the U-turn arrow and "Make a U-turn" in place of the
+    next step (no distance; the road line stays), in the Directions
+    panel too; the `back` say is spoken "Make a U-turn when you can." A
+    `say` of a kind the page does not know is never spoken.
 
 ## 11. Constants of parts B and C (`include/config.hpp`)
 
 `NAV_TICK_MS` 500, `NAV_SNAP_START_M` 5000, `NAV_SNAP_DEST_M` 25000,
 `NAV_OFF_M` 40, `NAV_REROUTE_MIN_S` 5, `NAV_EST_MIN_S` 15,
-`NAV_ROUTE_MAX_S` 20, `NAV_SEARCH_MAX_NODES` (set from part B's
+`NAV_ROUTE_MAX_S` 20 (the strict and the relaxed search together),
+`NAV_HDG_KEEP_S` 120, `NAV_APPROACH_M` 100, `NAV_REROUTE_MAX_S` 60,
+`NAV_BACK_DEG` 120, `NAV_BACK_MIN_S` 30, `NAV_SEARCH_MAX_NODES` (set from part B's
 measurement of memory per node; the figure and its memory said in
 `nav-router.md`).
 
