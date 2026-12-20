@@ -4631,8 +4631,8 @@ static std::string hdg_now_json() {
     bool gps_ok = false;
     if (fixed && sl.heading_valid) {
         fix = sl.heading;
-    } else if (sl.source == LocationSource::GPS) {
-        const GpsFix f = gps_client.get();
+    } else if (source_moves(sl.source)) {   // GPS, the phone
+        const GpsFix f = station_gps_fix(sl.source);
         if (f.track_valid) {
             gps = f.track;
             gps_ok = f.speed >= rdfmap::MIN_SPEED_MPS;

@@ -25,6 +25,7 @@
 #include "channel_manager.hpp"
 #include "networking/gpsd_client.hpp"
 #include "station_info.hpp"
+#include "mobile_pos.hpp"
 #include "signal_processing/fft_processor.hpp"
 #include "signal_processing/bin_doa.hpp"
 #include "doa_logger.hpp"
@@ -1776,6 +1777,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             }
 
             // a page's own command (power commands are taken only from here)
+            mobilepos::PageSocket page_sock(reinterpret_cast<uintptr_t>(ws));   // (Phone: which page sends a fix)
             ControlHandler::handle_page_message(message);
         },
         
@@ -1786,6 +1788,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
         },
 
         .close = [](auto* ws, int code, string_view reason) {
+            mobilepos::socket_closed(reinterpret_cast<uintptr_t>(ws));   // the page giving the phone position: at once (rule M13)
             g_pending_auth.erase(ws);
             g_spec_sockets.erase(ws);
             if (g_sweep_sockets.erase(ws)) publish_sweep_views();

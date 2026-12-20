@@ -46,6 +46,7 @@
 #include "antenna_bias.hpp"
 #include "submit.hpp"
 #include "offline_maps.hpp"
+#include "mobile_pos.hpp"
 #include "cert_status.hpp"
 #include <string>
 #include <utility>
@@ -639,6 +640,8 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(sigsvc::state_json());
     // Offline maps: the saved sets and areas ("" before the store started)
     if (std::string om = offmap::state_message(); !om.empty()) out.push_back(std::move(om));
+    // the location source Phone: who gives the position, how fresh (mobile_pos.cpp)
+    out.push_back(mobilepos::state_message());
     std::lock_guard<std::mutex> lock(sync_store_mutex);
     for (const auto& [key, cmd] : sync_replay_store) {
         out.push_back(make_sync_cmd_json(cmd));
@@ -3425,6 +3428,12 @@ string ControlHandler::apply_command(string_view message) {
         // tiles are not signal data). GET_OFFMAP: from anyone
         if (offmap::is_command(message))
             return offmap::handle_command(message, from_page && !g_replaying_settings.load());
+        // The location source Phone (mobile_pos.cpp, docs/dev/navigation.md section 12):
+        // PHONE_FEED / PHONE_FIX from a page's own socket only - never the replay, the
+        // assistant, a scanner; not persisted, not echoed, never printed (a fix is a
+        // position); answered by {"phone_pos":...}. GET_PHONE: from anyone
+        if (mobilepos::is_command(message))
+            return mobilepos::handle_command(message, from_page && !g_replaying_settings.load());
         // a secret option set as an ordinary one (DIGITAL_OPT:<vfo>:<plugin>.<key>:<value>
         // - a value would be echoed, saved per VFO and copied into recordings):
         // refused, and nothing of the value printed
