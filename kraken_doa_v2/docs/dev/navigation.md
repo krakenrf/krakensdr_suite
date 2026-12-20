@@ -70,13 +70,19 @@ traffic, lane guidance, an assistant tool.
 ## 3. The importer (rules I1 - I16)
 
 I1. `<kraken_doa> --roads-import <in.osm.pbf> <out file> [--name <text>]
-    [--mem-mb <n>] [--tmp <dir>] [--threads <n>]`. `main()` tests
+    [--mem-mb <n>] [--tmp <dir>] [--threads <n>] [--stop-with-parent]`.
+    `main()` tests
     `argv[1]` for this before anything else of the receiver runs: no
     settings file read or written, no socket, no receiver thread, no
     chdir. (Lines the executable prints before `main()` - a global's
     constructor - can stand before the importer's own: rule I3 has the
     store ignore them.) `--tmp` is made if it is not there. Defaults: `--mem-mb 512`, `--tmp` = the folder of `<out file>`,
-    `--threads 1`, `--name` = "".
+    `--threads 1`, `--name` = "". `--stop-with-parent` (the store always
+    gives it; a run by hand does not need it): the importer stops as
+    told to stop (rule I4, exit 5, nothing left under `--tmp`) within 3 s
+    of the end of the process that started it - a receiver that crashed
+    or was killed leaves no importer behind. (Windows: the receiver's
+    job object ends it.)
 I2. It lowers its own priority at once (CPU: nice 19 on Linux, the idle /
     lowest class elsewhere; I/O: the idle class where the system has one).
     A receiver decoding beside it must not lose samples because of it.
@@ -270,10 +276,13 @@ S4. `POST /roads_upload/<name>` (the raw file as the body,
     (16) regions. The socket is paused while the disk is behind (the
     pattern of `/maptiles_upload`); nothing of the store runs on the uWS
     loop thread but handing over. A refusal is answered at once, and the
-    rest of the body is still read (and dropped) before the connection
-    closes: a browser reads no answer before it has sent its whole body,
-    and a connection closed under it shows as a network error, not the
-    sentence. Only a request without a usable length is closed at once.
+    rest of the body is still read and dropped; the receiver does not
+    close the connection after it: a browser reads no answer before it
+    has sent its whole body, and a connection closed under it shows as a
+    network error, not the sentence - and a close in the read that
+    brought the body's end loses an answer that is still being written
+    (a small body sent with its headers). Only a request without a
+    usable length is closed at once.
 S5. An upload that ends early (the tab closed, the network) removes its
     `<id>.upload`; the region's row goes.
 S6. **Room**: an upload is taken only if the drive's free space is at
@@ -303,6 +312,19 @@ S8. The importer is started through `kproc` (its own executable, rule I1,
     removed. An importer that prints no `progress` line for 30 minutes
     (`KRAKEN_ROADS_SILENCE_S` for tests) is stopped: `failed`,
     "Preparing made no progress - add the file again".
+    The importer is the running executable itself (Linux:
+    `/proc/self/exe`, so a rebuilt file on disk changes nothing),
+    started with `--stop-with-parent` (rule I1). An importer that cannot
+    be started: the extract is **kept**, state `failed`, "Preparing
+    can't start - restart the receiver" (the next start queues the
+    extract again, rule S11; Delete removes it). An importer that ends
+    as stopped (exit 5, or ended by SIGTERM / SIGINT / SIGHUP) when the
+    store did not stop it: if the receiver is being stopped (the same
+    signal reached both: a shutdown, `pkill`, a closed console), as rule
+    S14 - the extract kept, the count taken back; otherwise a stop in
+    the middle (rule S9) - the extract and the count stay and the
+    compile is queued again (its next start finds the count, so a second
+    such end is the last).
 S9. **A stop in the middle** (the receiver stopped, the power went): the
     extract is still there, so the next start compiles it again from the
     beginning. `<id>.try` counts the starts of a compile (written before
@@ -310,7 +332,9 @@ S9. **A stop in the middle** (the receiver stopped, the power went): the
     that finds the count at 2 does not try a third time: the extract is
     deleted and the region is `failed` with "Preparing stopped twice - add
     the file again". Leftovers (`*.upload`, `*.part`, `*.tmp`, `tmp-*/`
-    without a compile running) are removed at start.
+    without a compile running) are removed at start. A compile that the
+    start finds waiting begins no sooner than 5 s after the start (the
+    importer of a receiver that died may still be ending, rule I1).
 S10. A `failed` region is a row until it is deleted or the receiver
     restarts (it is not kept on disk).
 S11. Files put into `roads/` by hand: a `<id>.kroads` that passes rule F3
@@ -349,7 +373,9 @@ S12. **State** `{"roads":{...}}` on the control topic: in the connect
     degrees (min lat, min lon, max lat, max lon; `min lon > max lon` =
     across the 180th meridian, rule F2), `km` the total road
     length: `ready` only, else `[]` and 0. `why`: a sentence for the user
-    (`failed` only). `ack` only in the broadcast that answers a command;
+    (`failed`; and on a `ready` region whose newer extract failed to
+    compile, rule S7, that failure's sentence - until the next upload of
+    the id, a delete or a restart). `ack` only in the broadcast that answers a command;
     a page acts only on its own `req`. `seq` grows with every broadcast.
     All text is plain text: the page escapes it.
 S13. **Commands**, page-only like `OFFMAP_*` (through
@@ -357,9 +383,14 @@ S13. **Commands**, page-only like `OFFMAP_*` (through
     assistant, scanners or test transmissions; never persisted; allowed
     during a playback - road data is not signal data):
     `ROADS_DEL:{"req":"<1-32 of [A-Za-z0-9]>","id":"<id>"}` removes the
-    region in any state: an upload is cut (its request is answered 409),
-    a compile is stopped (the importer is told to stop, then killed after
-    3 s), every file of the id is deleted. `GET_ROADS` (a query command,
+    newest thing of the region. A road file in use with a newer extract
+    on the way over it (uploading, queued or preparing - rule S7): only
+    what is on the way goes (the upload cut, the compile stopped, the
+    extract and the attempt deleted) and the region is `ready` again
+    with its old file, untouched. Otherwise the region in any state: an
+    upload is cut (its request is answered 409), a compile is stopped
+    (the importer is told to stop, then killed after 3 s), every file of
+    the id is deleted. `GET_ROADS` (a query command,
     from anyone): look at the folder again, broadcast the state. A
     refused command is answered with an `ack` only when it had a usable
     `req`.
@@ -403,6 +434,7 @@ P1. The words (short - `docs/dev/sidebar.md` *Text length*; a tooltip one
 | Waiting | Waiting |
 | Preparing | Preparing `<pct>` % |
 | Failed | Failed: `<why>` |
+| A ready row whose newer file failed (rule S12's `why`) | a third line: Old file kept: `<why>` |
 | Row buttons | Show (ready: fits the map to the region's box) · Delete (ready, failed) · Cancel (uploading, waiting, preparing) |
 | Delete asks | Delete road data "`<name>`"? / Directions in this region stop working. - button Delete |
 | Cancel asks nothing | |
@@ -418,7 +450,9 @@ P3. **Add file**: the browser's file picker (`.pbf`), then one `fetch`
     looks at the file's first 64 KiB with the receiver's own test first:
     a wrong file is refused before anything is sent.
 P4. **Cancel** of this page's own upload aborts the request and sends
-    `ROADS_DEL`; of anything else just `ROADS_DEL`.
+    `ROADS_DEL`; of anything else just `ROADS_DEL`. A region that was
+    ready stays ready (rule S13): Cancel never takes away road data that
+    works.
 P5. No optimistic rows: the list is drawn from the receiver's state only.
     The one thing the page adds is its own upload's row from the press of
     Add file until the receiver's state has that id (a large file's first
