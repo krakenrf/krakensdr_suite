@@ -7,7 +7,10 @@
 //                    an ADS-B day (100 aircraft at once, 3,000 a day, a result a second each, ~7.4 M points a day; the
 //                    VFO's own 5 frames a second), rotation every 10 simulated min with those limits: per day the
 //                    store's ID bytes (and the lobes' share), bytes a point / a lobe, the store file's growth, the
-//                    process' written bytes an hour (/proc/self/io), the flush's time; then a restart and the answers
+//                    process' written bytes an hour (/proc/self/io), the flush's time; then a restart and the answers.
+//                    A second line a day: the flushes over 50 / 200 / 1000 ms, the syncs they waited for, the syncs
+//                    by thread, the WAL's largest size, the checkpoints. KRAKEN_BHIST_TEST_SYNC="ms_per_MB[,base_ms]"
+//                    slows every sync (a slow card: syncshim below)
 // The lobes are realistic, not ideal: each second's spectrum is the receiver's own MUSIC (MUSICProcessor::
 // spectrumFromCovariance, a 5-element UCA of 120 mm at 1090 MHz) on a covariance of 1-6 packets' samples - levels 3 to
 // 25 dB over the noise, half the aircraft with a multipath echo 6-12 dB down 45 / 110 deg away, an array error the
@@ -87,6 +90,96 @@ static int64_t write_bytes() {
     fclose(f);
     return v;
 }
+
+// ---- the syncs (2026-12-20, the doc's "Checkpoints on their own thread") ---------------------------------------------
+// A VFS over the default one counts every sync by thread - the harness' (it drives the worker: the worker's thread)
+// and the others' (the checkpointer) - and those inside a flush. KRAKEN_BHIST_TEST_SYNC="ms_per_MB[,base_ms]" makes a
+// sync sleep base_ms + ms_per_MB x the MB written to that file since its last sync (a slow card, the same for a
+// store with or without the checkpointer)
+namespace syncshim {
+struct F {
+    sqlite3_file base;
+    sqlite3_file* real;
+    const char* name;   // (SQLite keeps it until xClose)
+};
+sqlite3_vfs* R = nullptr;
+sqlite3_vfs V;
+sqlite3_io_methods M;
+double ms_mb = 0, base_ms = 0;
+std::thread::id main_id;
+std::mutex mu;
+std::map<std::string, int64_t> dirty;   // (mu) bytes written to a file since its last sync
+std::atomic<bool> in_flush{false};
+std::atomic<int64_t> n_main{0}, ms_main{0}, max_main{0}, n_other{0}, ms_other{0}, max_other{0}, n_flush{0}, ms_flush{0};
+sqlite3_file* rf(sqlite3_file* f) { return reinterpret_cast<F*>(f)->real; }
+int xClose(sqlite3_file* f) { return rf(f)->pMethods->xClose(rf(f)); }
+int xRead(sqlite3_file* f, void* b, int n, sqlite3_int64 o) { return rf(f)->pMethods->xRead(rf(f), b, n, o); }
+int xWrite(sqlite3_file* f, const void* b, int n, sqlite3_int64 o) {
+    if (const char* p = reinterpret_cast<F*>(f)->name) {
+        std::lock_guard<std::mutex> lk(mu);
+        dirty[p] += n;
+    }
+    return rf(f)->pMethods->xWrite(rf(f), b, n, o);
+}
+int xTruncate(sqlite3_file* f, sqlite3_int64 n) { return rf(f)->pMethods->xTruncate(rf(f), n); }
+int xSync(sqlite3_file* f, int fl) {
+    int64_t d = 0;
+    if (const char* p = reinterpret_cast<F*>(f)->name) {
+        std::lock_guard<std::mutex> lk(mu);
+        d = dirty[p];
+        dirty[p] = 0;
+    }
+    const auto a = std::chrono::steady_clock::now();
+    if (ms_mb > 0 || base_ms > 0) std::this_thread::sleep_for(std::chrono::microseconds(static_cast<int64_t>(1000 * (base_ms + ms_mb * d / 1e6))));
+    const int rc = rf(f)->pMethods->xSync(rf(f), fl);
+    const int64_t t = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - a).count();
+    auto mx = [](std::atomic<int64_t>& m, int64_t v) {
+        if (v > m.load()) m.store(v);
+    };
+    if (std::this_thread::get_id() == main_id) {
+        n_main++, ms_main += t, mx(max_main, t);
+        if (in_flush.load()) n_flush++, ms_flush += t;
+    } else {
+        n_other++, ms_other += t, mx(max_other, t);
+    }
+    return rc;
+}
+int xFileSize(sqlite3_file* f, sqlite3_int64* s) { return rf(f)->pMethods->xFileSize(rf(f), s); }
+int xLock(sqlite3_file* f, int l) { return rf(f)->pMethods->xLock(rf(f), l); }
+int xUnlock(sqlite3_file* f, int l) { return rf(f)->pMethods->xUnlock(rf(f), l); }
+int xCheck(sqlite3_file* f, int* r) { return rf(f)->pMethods->xCheckReservedLock(rf(f), r); }
+int xFcntl(sqlite3_file* f, int op, void* a) { return rf(f)->pMethods->xFileControl(rf(f), op, a); }
+int xSector(sqlite3_file* f) { return rf(f)->pMethods->xSectorSize(rf(f)); }
+int xDev(sqlite3_file* f) { return rf(f)->pMethods->xDeviceCharacteristics(rf(f)); }
+int xShmMap(sqlite3_file* f, int i, int sz, int e, void volatile** p) { return rf(f)->pMethods->xShmMap(rf(f), i, sz, e, p); }
+int xShmLock(sqlite3_file* f, int o, int n, int fl) { return rf(f)->pMethods->xShmLock(rf(f), o, n, fl); }
+void xShmBarrier(sqlite3_file* f) { rf(f)->pMethods->xShmBarrier(rf(f)); }
+int xShmUnmap(sqlite3_file* f, int d) { return rf(f)->pMethods->xShmUnmap(rf(f), d); }
+int xFetch(sqlite3_file* f, sqlite3_int64 o, int n, void** p) { return rf(f)->pMethods->xFetch(rf(f), o, n, p); }
+int xUnfetch(sqlite3_file* f, sqlite3_int64 o, void* p) { return rf(f)->pMethods->xUnfetch(rf(f), o, p); }
+int xOpen(sqlite3_vfs*, const char* name, sqlite3_file* f, int flags, int* out) {
+    F* x = reinterpret_cast<F*>(f);
+    x->real = reinterpret_cast<sqlite3_file*>(reinterpret_cast<char*>(f) + ((sizeof(F) + 15) & ~size_t{15}));
+    x->name = name;
+    const int rc = R->xOpen(R, name, x->real, flags, out);
+    x->base.pMethods = rc == SQLITE_OK && x->real->pMethods ? &M : nullptr;
+    return rc;
+}
+void install() {
+    R = sqlite3_vfs_find(nullptr);
+    main_id = std::this_thread::get_id();
+    if (const char* e = std::getenv("KRAKEN_BHIST_TEST_SYNC")) {
+        if (std::sscanf(e, "%lf,%lf", &ms_mb, &base_ms) < 1) ms_mb = base_ms = 0;
+    }
+    M = sqlite3_io_methods{3, xClose, xRead, xWrite, xTruncate, xSync, xFileSize, xLock, xUnlock, xCheck, xFcntl, xSector, xDev,
+                           xShmMap, xShmLock, xShmBarrier, xShmUnmap, xFetch, xUnfetch};
+    V = *R;
+    V.zName = "bhist_syncshim";
+    V.szOsFile = static_cast<int>(((sizeof(F) + 15) & ~size_t{15}) + static_cast<size_t>(R->szOsFile));
+    V.xOpen = xOpen;
+    sqlite3_vfs_register(&V, 1);
+}
+}  // namespace syncshim
 
 // ---- realistic lobes ------------------------------------------------------------------------------------------------
 // (fix round 1, F7: a NEW spectrum every result - a pool of a few dozen a class let deflate find repeats: 28.8 instead of
@@ -186,6 +279,16 @@ int main(int argc, char** argv) {
         }
     gen.init(R);
     printf("lobes: %s\n", gen.ok ? "the receiver's MUSIC, a new spectrum every result" : "IDEAL (no steering)");
+    syncshim::install();
+#ifdef BHIST_CKPT
+    const char* ck = "on its own thread";
+#else
+    const char* ck = "in the worker's commits (SQLite's automatic one)";
+#endif
+    if (syncshim::ms_mb > 0 || syncshim::base_ms > 0)
+        printf("checkpoints: %s; syncs: slowed - %g ms a MB written + %g ms\n", ck, syncshim::ms_mb, syncshim::base_ms);
+    else
+        printf("checkpoints: %s; syncs: as the disk does them\n", ck);
     g_mb = 100000;
     g_arch_mb = 0;
     g_running = true;
@@ -319,11 +422,25 @@ int main(int argc, char** argv) {
     int64_t pts_day = 0, pts_all = 0;
     double flush_ms = 0, flush_max = 0, pass_ms = 0;
     int nflush = 0, npass = 0;
+    int f50 = 0, f200 = 0, f1000 = 0;   // (flushes over 50 / 200 / 1000 ms)
+    int64_t wal_max = 0;                // (the WAL's largest size after a flush or a rotation pass)
+    auto wal_now = [] {
+        std::error_code ec;
+        const auto n = std::filesystem::file_size(std::string(DB_FILE) + "-wal", ec);
+        return ec ? int64_t{0} : static_cast<int64_t>(n);
+    };
     int64_t wb0 = write_bytes(), fsz0 = 0;
     const bool has_lb = q64(W->db.db, "SELECT COUNT(*) FROM pragma_table_info('idp') WHERE name='lb'") > 0;
     printf("day | ID points | idp bytes (lobes) | B a point | B a lobe | store file MB (+ a day) | written MB an hour | open pieces | archives MB | "
            "RSS MB | flush ms mean / max | rotation pass ms\n");
-    for (int64_t s = T0; s < T0 + 86400LL * days; s++) {
+    // (KRAKEN_BHIST_TEST_HOURS: a shorter run - its line at the end; KRAKEN_BHIST_TEST_PACE: at most that many simulated
+    // seconds a wall second, so a slowed sync meets the receiver's write rate times the pace, not the harness' ~150x)
+    const int64_t run_s = std::getenv("KRAKEN_BHIST_TEST_HOURS") ? std::atoll(std::getenv("KRAKEN_BHIST_TEST_HOURS")) * 3600 : 86400LL * days;
+    const double pace = std::getenv("KRAKEN_BHIST_TEST_PACE") ? std::atof(std::getenv("KRAKEN_BHIST_TEST_PACE")) : 0.0;
+    if (pace > 0) printf("paced: at most %g simulated seconds a second\n", pace);
+    const auto wall0 = std::chrono::steady_clock::now();
+    for (int64_t s = T0; s < T0 + run_s; s++) {
+        if (pace > 0) std::this_thread::sleep_until(wall0 + std::chrono::microseconds(static_cast<int64_t>((s - T0) * 1e6 / pace)));
         g_now = s * 1000 + 500;
         g_steady += 1000;
         while (pi < planes.size() && planes[pi].t0 <= s) act.push_back(planes[pi++]);
@@ -348,11 +465,15 @@ int main(int argc, char** argv) {
         W->close(g_now, false);
         if (s % 5 == 4) {
             const double b = wall_ms();
+            syncshim::in_flush = true;
             W->flush();
+            syncshim::in_flush = false;
             const double d = wall_ms() - b;
             flush_ms += d;
             flush_max = std::max(flush_max, d);
             nflush++;
+            f50 += d > 50, f200 += d > 200, f1000 += d > 1000;
+            wal_max = std::max(wal_max, wal_now());
         }
         W->ids_retire(s);
         if (s % 600 == 599) {
@@ -370,8 +491,9 @@ int main(int argc, char** argv) {
             W->stats_all();
             pass_ms += wall_ms() - b;
             npass++;
+            wal_max = std::max(wal_max, wal_now());
         }
-        if ((s - T0) % 86400 == 86399) {
+        if ((s - T0) % 86400 == 86399 || s == T0 + run_s - 1) {
             pts_all += pts_day;
             int64_t fb = 0;
             {
@@ -393,7 +515,25 @@ int main(int argc, char** argv) {
                    held ? static_cast<double>(idb) / held : 0.0, nlb ? std::to_string(static_cast<double>(lbb) / nlb).substr(0, 5).c_str() : "-",
                    fsz / 1e6, (fsz - fsz0) / 1e6, wb >= 0 && wb0 >= 0 ? (wb - wb0) / 24.0 / 1e6 : -1.0, W->pieces.size(), fb / 1e6, rss_kb() / 1024.0,
                    flush_ms / std::max(1, nflush), flush_max, pass_ms / std::max(1, npass));
+            // the flushes' distribution, the syncs they waited for, the checkpoints, the WAL's largest size
+            namespace ss = syncshim;
+            printf("    flushes %d: over 50 ms %d, over 200 ms %d, over 1 s %d, worst %.1f ms, mean %.2f ms; syncs inside flushes %lld (%lld ms); "
+                   "syncs on the worker's thread %lld (%lld ms, longest %lld), on others %lld (%lld ms, longest %lld); WAL at most %.1f MB",
+                   nflush, f50, f200, f1000, flush_max, flush_ms / std::max(1, nflush), (long long)ss::n_flush.load(), (long long)ss::ms_flush.load(),
+                   (long long)ss::n_main.load(), (long long)ss::ms_main.load(), (long long)ss::max_main.load(), (long long)ss::n_other.load(),
+                   (long long)ss::ms_other.load(), (long long)ss::max_other.load(), wal_max / 1e6);
+#ifdef BHIST_CKPT
+            printf("; checkpoints %lld (%lld ms, longest %lld), the worker's own %lld", (long long)g_ck_n.load(), (long long)g_ck_ms.load(),
+                   (long long)g_ck_max.load(), (long long)g_ck_own.load());
+#endif
+            printf("\n");
             fflush(stdout);
+            for (auto* a : {&ss::n_flush, &ss::ms_flush, &ss::n_main, &ss::ms_main, &ss::max_main, &ss::n_other, &ss::ms_other, &ss::max_other}) a->store(0);
+#ifdef BHIST_CKPT
+            for (auto* a : {&g_ck_n, &g_ck_ms, &g_ck_max, &g_ck_own}) a->store(0);
+#endif
+            f50 = f200 = f1000 = 0;
+            wal_max = 0;
             fsz0 = fsz;
             wb0 = wb;
             pts_day = 0;
