@@ -27539,7 +27539,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   const MAP_AUTO_CHECK_MS = 10000, MAP_AUTO_QUIET = 300000, MAP_AUTO_SETTLE = 20000, MAP_AUTO_CHECK_GAP = 60000;
   function mapSrcKey() {
     const id = mapProvId(), P = MAP_PROVIDERS[id], lk = mapLayerKey();
-    if (vtoKey(lk)) return 'vt|' + vtoSrv().base + '|' + lk;   // (🌐 the online vector map: its server and style)
+    if (vtoKey(lk)) return 'vt|' + vtoSrv().base + '|' + lk + '|' + vtoTh();   // (🌐 the online vector map: its server and the style in force - a Vector Style change starts the verdict afresh)
     return id + '|' + mapLayerKey() + '|' + (mapProvCfg.keys[id] || '').trim() + '|' + (P.custom ? JSON.stringify(mapProvCfg.cu || {}) : '');
   }
   function mapAutoDnDrop() {
@@ -27831,13 +27831,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (i && i.disabled !== dis) i.disabled = dis;
     }
   }
-  // (🌐 the online Vector layer chosen: its style now in force is tried as picking it would - vtoPicked;
+  // (🌐 the online Vector layer chosen: its style now in force is tried as picking it would - vtoThemeTry;
   // its colours change in place, vtoApply)
   function vecThemeSet(k) {
     if (!(k === 'auto' || k === 'light' || k === 'dark') || mapState.vecTheme === k) return;
     const was = vtoTh();
     mapState.vecTheme = k;
-    if (vtoKey(mapState.layer) && vtoTh() !== was) vtoPicked(mapState.layer);
+    vtoThemeTry(was);
     mapSave(); mapUpdateControls(); mapDraw();
   }
   // a base-map row picked: picking the vector set remembers the layer it replaces (it comes back if
@@ -28785,6 +28785,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     }
   }
   function vtoSyncSoon() { setTimeout(() => { mapUpdateControls(); mapDraw(); }, 0); }
+  // Vector Style changed the online layer's style (was: the one before; a click, or drive mode's Day / Night
+  // under Auto): tried as picking the row - the "doesn't answer" verdict starts afresh (mapSrcKey names the
+  // style) and, while the server is known not to answer, the style in force is asked at once as the user's
+  // (vtoUserAsk; a pause the server asked for is kept)
+  function vtoThemeTry(was) {
+    if (!vtoKey(mapState.layer) || vtoTh() === was) return;
+    vtoPicked(mapState.layer);
+    if (vto.dead && !vtoPaused()) vtoUserAsk(mapState.layer);
+  }
   // a Vector row picked: a style that could not be used, or a library that did not load, is tried again
   function vtoPicked(k) {
     if (!vtoKey(k)) return;
@@ -48375,7 +48384,9 @@ function driveDay() {
   return !!(window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches);
 }
 function driveDaySet(on) {
+  const was = vtoTh();   // (🌐 Vector under Vector Style Auto: Day / Night is a style change - vtoThemeTry)
   try { localStorage.setItem(DRIVE_DAY_KEY, on ? '1' : '0'); } catch (e) {}
+  vtoThemeTry(was);
   driveSync();
   mapDraw();   // 🗺 a vector map's Auto style follows Day / Night (VECTOR BASE MAP: vecTheme)
 }
