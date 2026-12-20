@@ -302,11 +302,17 @@ one piece and the barrier's position.
 - **B3:** maps each way id to the importer's way index, through the sorted
   list of road way ids.
 - **B4:** streams each way's member records (S_rw, sorted by way) beside
-  the way's points. A member way must END at the via node: the via is its
-  first or last reference, and it meets the via nowhere else. If not, the
-  relation goes to S_rbad (rule I15 (a)). Otherwise it writes, for the
-  piece end at the via, the (relation, role, piece, side, way, angle)
-  record. A member way that does not meet the via at all gives nothing.
+  the way's points. A member way must END at the via node (rule I15 (a)):
+  the via is its first or last reference, and it meets the via nowhere
+  else. The one exception: a one-way way (`oneway`, `-1`, a roundabout,
+  a motorway) that passes the via exactly once, and is not also the other
+  member (the same way in both roles goes to S_rbad). It gives both piece
+  ends at the via, and B10's direction filter keeps exactly one: the edge
+  arriving for `from`, the edge leaving for `to`. Any other member that
+  passes the via sends the relation to S_rbad (`member_not_ending_at_via`).
+  A member that ends at the via writes, for its piece end there, the
+  (relation, role, piece, side, way, angle) record. A member way that does
+  not meet the via at all goes to S_rbad as `member_not_at_via`.
 - **The angle** (rule I15 (b), only used for `no_u_turn`): the direction
   from the via into the member way, measured over its first 15 m
   (`TURN_MEASURE_M`, the router's R9 length) or to the end of the way's
@@ -322,9 +328,12 @@ one piece and the barrier's position.
   Then, in this order (rule I15; each left-out relation is counted in
   `done`'s `"restr_skipped"`, and with `KRAKEN_ROADS_STATS=1` named in a
   `stat restr_skipped <osm id> <reason>` line):
-  1. in S_rbad: left out, `member_not_ending_at_via` (a);
+  1. in S_rbad as `member_not_ending_at_via`: left out (a);
   2. members not all found, or no edge in the allowed direction, or from,
-     via and to not at one node: skipped as before (not counted);
+     via and to not at one node: skipped as before - counted as
+     `member_not_at_via` if one of its member ways does not meet the via
+     (a relation whose other members still give a from and a to edge is
+     kept: the stray member is ignored, as before);
   3. more than 32 (from, to) pairs (`MAX_RESTR_PAIRS`): left out,
      `over_32_pairs` (c);
   4. `no_u_turn` whose from and to are different ways: the turn is
@@ -338,7 +347,8 @@ one piece and the barrier's position.
   - A u-turn on one way (from = to, which can only be at a dead end now)
     keeps only the turns back along the same piece.
   - Any other kind never names the turn back along the same piece.
-- **Over 64 members:** skipped at the scan (not counted).
+- **Over 64 members:** left out at the scan and counted,
+  `over_64_members` (its stat line is printed at the scan).
 - **Streamed, not held (rule I6):** no per-relation or per-node list is
   kept in memory. S_rel carries the OSM id (24-byte records), S_way the
   way's reference count (22 bytes) so B4 can tell an end from a middle.
@@ -349,16 +359,20 @@ one piece and the barrier's position.
 - **The file holds no OSM ids at all.**
 
 **Left out in New Zealand and Fiji** (`"restr_skipped"`, the extracts of
-2026-12; the dump against the importer before this rule differs in exactly
-these restrictions and their via nodes' RESTRICTIONS flag):
+2026-12). New Zealand: 5,241 kept, 9 left out; against the importer
+before rule I15 (a) - (c) the dump differs in exactly the two Sartors Ave
+restrictions and their via nodes' RESTRICTIONS flag. Relation 19528729
+(no_left_turn from London Street onto one-way Glasgow Street, the via its
+middle node) is kept by the one-way exception.
 
 | Relation | Reason | What |
 |---|---|---|
 | 15048873 | no_u_turn under 90° | Sartors Ave: the two ways meet at a shallow angle; the nodes are driven through both ways now |
 | 15048874 | no_u_turn under 90° | the same junction, the other way round |
-| 19528729 | member not ending at via | no_left_turn from London Street to Glasgow Street (way 1425194705, one-way, 3 nodes): the via is its middle node |
+| 7720291, 12350817, 12372087, 16534624, 16534625, 17622101, 17830793 | member not at via | a from or to way that does not meet the via node, and no other member of that role does; skipped before too, now counted |
 
-Fiji: none (7 kept, 1 via way skipped).
+No relation has more than 64 members. Fiji: none (7 kept, 1 via way
+skipped).
 
 **Via ways are not kept.** The layout has no record for a path of several
 edges. Such relations are counted in `done`'s `"via_way_skipped"`: 383 of
@@ -443,7 +457,7 @@ present wins.
 | I14 | `highway=motorway_junction` | JUNCTION + `ref` / `name` (`node_exit`) |
 | I15 | `type=restriction`; the value from `restriction:motorcar`, else `restriction:motor_vehicle`, else `restriction` | no_ / only_ + left_turn, right_turn, straight_on, u_turn; no_entry, no_exit |
 | I15 | `except` naming motorcar or motor_vehicle; `day_on` / `hour_on`; only `restriction:conditional` or `restriction:hgv`; another value | skipped |
-| I15 | exactly one via node, at least one from and one to way, all present as roads, at most 64 members, each member way ending at the via, at most 32 (from, to) pairs, a `no_u_turn` between two ways turning 90° or more | kept; a via way: skipped and counted (`via_way_skipped`); a member way through the via, more pairs, a `no_u_turn` under 90°: left out and counted (`restr_skipped`) |
+| I15 | exactly one via node, at least one from and one to way, all present as roads, at most 64 members, each member way ending at the via (or passing it once as a one-way way, not both members), at most 32 (from, to) pairs, a `no_u_turn` between two ways turning 90° or more | kept; a via way: skipped and counted (`via_way_skipped`); another member way through the via, a member away from the via leaving no from or to edge, more than 64 members, more pairs, a `no_u_turn` under 90°: left out and counted (`restr_skipped`) |
 | I16 | one-way `junction=roundabout` rings (direction applied), signed area | more clockwise than counter-clockwise = left-hand; a tie or none = right-hand |
 
 The tag values in this table are compared exactly, case and all.
@@ -556,7 +570,7 @@ I propose 2.5. Peak RSS stays under `--mem-mb` + 64 MiB in every run. At
 **The road file (New Zealand).** 61,114,656 bytes:
 
 - 821,949 nodes, 930,403 pieces, 1,754,989 edges, 185,151 km;
-- 55,061 names, 5,240 restrictions (relations kept; 3 left out by rule
+- 55,061 names, 5,241 restrictions (relations kept; 9 left out by rule
   I15, 383 via ways), 90,307 attribute records.
 
 Sections, MB:
@@ -625,14 +639,14 @@ page cache dropped first (`posix_fadvise DONTNEED`).
   given". Extracts have about 19,000 blobs per GB (New Zealand: 7,686 for
   408 MB), so 64 MiB covers about 17 GB of extract and the store's minimum
   of 128 MiB about 50 GB.
-- **Rule I15 (a) is literal.** New Zealand's relation 19528729 (a
-  no_left_turn onto one-way Glasgow Street, whose 3 nodes have the via in
-  the middle) is left out, though its one-way to way gives only one edge
-  that leaves the via. A refinement could keep a member that passes
-  through the via when its role gives exactly one edge and it is not the
-  other member's way; not done (the contract says "ends").
 - **The work space bound is a backstop, not a measure:** an extract that
   needs more than 16 x its size in work files is refused even if the disk
   has room. No real extract came near (2.01 x at most).
 - **A node with more than 4096 piece ends or restrictions** reads as a
   dead end (no real node has more than 11).
+- **Every import that succeeds takes at least 1.0 s.** That is rule I3's
+  pacing, not work: `Progress` shows every stage and keeps 250 ms between
+  lines, and a tiny extract has five lines (`scan`, `nodes`, `build`,
+  `write`, `write 100`), so four waits of 250 ms. Removing the waits needs
+  a decision in the contract: fewer lines for a fast import, or bursts
+  above 4 a second.
