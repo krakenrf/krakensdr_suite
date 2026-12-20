@@ -50,7 +50,9 @@ Checks, in this order: the name (400), no length (411), the store not
 running (503), another upload running (503, `Retry-After: 1`), this id
 busy (409), 16 regions (503), the room (507). The room counts what the
 queued and preparing extracts still need: free - sum(extract x (factor -
-1)) must be at least length x 2.0 + 512 MB. Free space is read by the
+1)) must be at least length x 2.5 + 512 MB (A1 measured the extract plus
+the importer's peak on disk at 2.22 x the extract at a small memory
+budget). Free space is read by the
 store thread once a second.
 
 **The importer** runs as a program (rule S8): `KRAKEN_ROADS_IMPORTER`, else
@@ -64,8 +66,8 @@ figures come from the file's preamble). stderr is read and dropped except
 its last line (for the log). A result counts only when the program exited
 0 and the `.part` file's preamble reads well (`roads::preamble_read`).
 
-Progress: the four stages weighted 30 / 30 / 30 / 10 (one constant, to be
-set from A1's measurements); a figure lower than the last one, or an
+Progress: the four stages weighted 17 / 53 / 29 / 1 (one constant; the
+importer's stages on New Zealand's extract, A1's measurement); a figure lower than the last one, or an
 earlier stage, is ignored; the whole is capped at 99 until ready. A
 progress broadcast goes out at most once a second; a state change goes out
 at once.
@@ -208,6 +210,10 @@ progress after a fall and at 100 so a broadcast samples it.
 
 ## 5. Not done, not verified
 
+- A region across the 180th meridian: the importer will send a box with
+  min lon > max lon; the store passes it through as it is and Show fits
+  it the short way round (tested with a hand-made preamble). Until then
+  such a region has the box -180 .. 180 and Show fits the whole width.
 - Not verified: Windows' file rules (rename over an open file, the
   release hook's need), a Pi's SD card (fdatasync of 400 MB, the free
   space check's timing), a phone's real file picker, Safari, the real

@@ -53,8 +53,9 @@ namespace {
 
 constexpr const char* DIR = "roads";
 // The one `pct` of `preparing` (rule S12): each stage's share of the whole compile, in
-// the order of rule I3 (scan, nodes, build, write). Set from nav-a1's measurements.
-constexpr int STAGE_WEIGHTS[4] = {30, 30, 30, 10};
+// the order of rule I3 (scan, nodes, build, write), as the importer's stages took on New
+// Zealand's extract (nav-a1's measurement, 2026-12-20)
+constexpr int STAGE_WEIGHTS[4] = {17, 53, 29, 1};
 constexpr const char* STAGES[4] = {"scan", "nodes", "build", "write"};
 constexpr int64_t BCAST_MIN_MS = 1000;        // progress broadcasts: at most one a second
 constexpr int64_t STOP_WAIT_MS = 3000;        // a stopped importer is killed after this (rules S13, S14)
