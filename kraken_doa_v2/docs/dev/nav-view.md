@@ -178,26 +178,52 @@ the plane's), `vecFrame`, `vtoFrame`, `driveSync`, `driveFollowTick`,
 by drive mode's rule that hides the pane's other children); the button
 and the arrow in the HUD's markup; the `compass` and `dial` pictograms.
 
-## Tests (2026-12-20, `tmp/nav/e/t`)
+## Tests (2026-12-20, `tmp/nav/e/t`, commit 0aa95584)
 
-Each test was seen failing once with a mutant of the code
-(`mut.py`); the outputs' first line is the commit.
+Headless Chromium with a software GPU on the development machine, against
+a TEST receiver with the Auckland vector fixture (`osm.shortbread`, z0 -
+14) and a picture set made for the test. Each test was seen failing once
+with a mutant of the code (`mut.py`, one or more per test).
 
-| Test | What | Result |
-|---|---|---|
-| t1_v8 | 1,000 places x 12 bearings (zoom 10 - 19 in turn) x 7 sizes x Heading up / Tilted, 9 points each: page vs `project()` | see the final run |
-| t2_pick | 200 real presses for Pick on the map, turned | see the final run |
-| t3_v12 | North up and after leaving: pixels vs the build before, styles, listeners, input | see the final run |
-| t4_v11 | every 5 degrees x 7 sizes x 3 base maps: coverage, marker pixels | see the final run |
-| t5_v9 | every fillText / strokeText instrumented | see the final run |
-| t6_journey | presses from a fresh profile, V3 / V4 / V6 / V15 / V16 / V23 | see the final run |
-| t7_drive | a real road (NZ road file) at 50 km/h, every frame sampled | see the final run |
-| t8_cost | frame times, megapixels, CPU throttling, a 30-minute drive | see the final run |
-| t9_misc | layout with the button, contrast, the needle, attribution, palette | see the final run |
+| Test | What | Result | Mutant that made it fail |
+|---|---|---|---|
+| t1_v8 | 1,000 places x 12 bearings x 7 sizes x Heading up / Tilted x 9 points: the page's place vs `project()`; the route's pixels on MapLibre's places | 18 / 18; worst 0.0003 px (1500 x 900), the model alone 0.0000 px; route 43 / 43 and 50 / 50 points | the field of view 40 degrees (4 - 20 px); the canvas turned about its middle (0 of 79 points) |
+| t2_pick | 200 real presses for Pick on the map, turned | 14 / 14; worst 0.0042 px | the offset 3 px off |
+| t3_v12 | North up and after leaving (from each view): the page's canvas and the vector map's camera vs the build before, the screenshots (none / picture tiles), computed styles, listeners, a drag and a wheel | 78 / 78 | the pitch limit left at 60; a half-pixel shift in North up (40 failures) |
+| t4_v11 | every 5 degrees x 7 sizes x 2 views x 3 base maps: the plane covers the free part; no background pixel | 5 / 5 (3,024 cases, 2,016 screenshots) | no margin, no far end |
+| t5_v9 | every `fillText` / `strokeText` | 19 / 19 | the text not caught (8 failures) |
+| t6_journey | presses from a fresh profile: V3 / V4 / V6 / V15 / V16 / V23 | 45 / 45 | both choices stored at once; the station's heading with directions; no street zoom |
+| t7_drive | a real road (NZ road file, 2.1 km, a right angle, a roundabout) at 50 km/h, every frame; reduced motion | 11 / 11; fastest 38.9 m/s (easing), turning at most 120.0 deg/s, a 148 degree swing within 1.5 s, no frame while standing | every tick met at once; frames while standing |
+| t8_cost | frame times, redraws, megapixels at ratios 1 - 3, CPU 4x / 6x | 32 / 32 | the plane drawn at every frame; the pixel limit 40 MP |
+| t8 (30 min) | the replayed drive for 1,800 s, the heap every 30 s | 2 / 2; the heap's floor per 5 minutes 41.6, 44.5, 43.1, 41.8, 44.0 MB | - |
+| t9_misc | the layout with the button, contrast, the needle from pixels, the attribution, the words, the palette check | 120 / 120 | the needle not turned; labels over the attribution |
+
+Measurements (t8, moving Tilted view, the 100,000-point route and the heat
+map, the vector base map):
+
+| Size | Frames in 20 s | Script time per frame, median / worst | Part E's own | MapLibre's redraw | Plane redraws (frame loop) |
+|---|---|---|---|---|---|
+| 400 x 800 | 402 | 6.6 / 16.8 ms | 0.6 / 3.3 ms | 5.9 / 15.9 ms | 15 |
+| 360 x 640 | 504 | 5.7 / 17.6 ms | 0.6 / 3.2 ms | 5.1 / 16.6 ms | 8 |
+| 800 x 400 | 422 | 5.9 / 18.4 ms | 0.6 / 6.9 ms | 5.3 / 17.3 ms | 26 |
+| 740 x 360 | 364 | 7.1 / 24.2 ms | 0.7 / 6.5 ms | 6.1 / 23.6 ms | 26 |
+| 400 x 800 ratio 3, CPU 4x | 57 | 27.0 / 139 ms | 2.8 / 28.5 ms | 23.4 ms | - |
+| 400 x 800 ratio 3, CPU 6x | 55 | 34.8 / 176 ms | 4.4 / 38.0 ms | 30.1 ms | - |
+
+The page's map canvases at ratio 3: 3.96 - 3.99 MP (the plane at ratio
+1.3 - 2.7); MapLibre's at the device's ratio (2.1 - 2.9 MP). With CPU
+throttling the frame cap turns on; the view then moves at about 3 frames
+a second in this browser (a software GPU) - see "Not verified".
 
 ## Not verified
 
 - A real phone (the frame times are headless Chromium with a software
-  GPU on the development machine) and Safari.
+  GPU on the development machine) and Safari. Under 4x / 6x CPU
+  throttling the moving Tilted view ran at about 3 frames a second here:
+  a frame's own script time was 27 / 35 ms (median; MapLibre's redraw
+  23 / 30 ms of it), the rest of the time between frames went to the
+  page's other work, not broken down. Whether a slow phone with a real
+  GPU does better is open.
+- A pinch while the camera moves (the gesture's frozen camera): no test.
 - The online vector map (`vto`) with a live server: only its code path
   through `dvMl` (the same as the vector sets').
