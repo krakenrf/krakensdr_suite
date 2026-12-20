@@ -2326,7 +2326,13 @@ tab order and `aria-hidden`), so every gesture is the page's.
   pixels, still in step (MapLibre lowers its own pixel ratio; tested). It
   keeps the canvas within what phone GPUs allow.
 - View limits: the page's own (zoom 2 - 22, no rotation, no pitch:
-  `maxPitch: 0`). MapLibre's own constraint would zoom in where a tall map is
+  `maxPitch: 0`) - except in drive mode's Heading up and Tilted views
+  (*nav-view.md*, 2026-12-20): there the camera gets the vehicle's bearing
+  and a pitch of 50 degrees (`jumpTo` with `bearing` / `pitch`, the limit
+  raised to 60 with `setMaxPitch` and set back to 0 on leaving, the map at
+  the pane's size and the device's pixel ratio - `dvMl`), and the page's
+  canvas is put on the same perspective with a CSS `matrix3d` fitted to
+  `project()`. The map stays non-interactive. MapLibre's own constraint would zoom in where a tall map is
   higher than the world (page zoom 2): `transformConstrain` is the identity,
   and `vecClear` paints the page's background above and below the world's
   rows. `renderWorldCopies` on (the page wraps horizontally the same way).

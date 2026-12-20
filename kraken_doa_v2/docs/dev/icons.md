@@ -142,6 +142,7 @@ the pane tab and the "Pick on map" button is the same symbol).
 | `hash` `id` `bell` | a selcall / DTMF sequence, a radio's ID, a tone (analog FM) |
 | `ship` `anchor` | a ship, an aid to navigation; `ship` also a directions step's ferry |
 | `navigate` | directions (2026-12-20, *nav-page.md*): drive mode's Navigate, "Directions to here", the start buttons' Directions, the Directions panel and its chip (a cursor arrowhead pointing up) |
+| `compass` `dial` | drive mode's map view button (2026-12-20, *nav-view.md*): `compass` the needle - its north half filled, its south half hollow, turned to point to north on the screen by an inline `rotate`; `dial` the ring with the heading's mark at its top, under the needle in Heading up, foreshortened (`scaleY(.58)`) in Tilted, absent in North up |
 | `tn-straight` `tn-slight` `tn-turn` `tn-sharp` `tn-uturn` | a directions step's arrow: straight on (continue), bear, turn, turn sharp, U-turn - drawn as the right-hand turn (the U-turn: right-hand traffic's, turning left); a left one is the same symbol with `.ic.mir` (`scaleX(-1)`), a U-turn mirrored where the route drives on the left |
 | `tn-keep` `tn-merge` `tn-exit` | keep at a fork, merge, take the exit - the road not taken drawn faint (`opacity .4` on its path), mirrored for the left |
 | `tn-round` `tn-depart` `tn-arrive` | a roundabout (anticlockwise; mirrored where the route drives on the left), the start (an arrow from a dot, turned to its compass direction by an inline `rotate`), the arrival (a flag) |
