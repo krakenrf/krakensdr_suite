@@ -398,7 +398,7 @@ other setup calls only warn.
 - `libusb-1.0-0-dev`, `cmake`: build and link the librtlsdr fork
 - (no FFT library: pffft is vendored in `external/pffft` - see *FFT (pffft)*)
 - `libeigen3-dev`: Eigenvalue decomposition for phase calibration
-- `libssl-dev`, `libcrypto++-dev`: SSL/TLS for uWebSockets (optional)
+- (no OpenSSL / zlib: uSockets is built without SSL, uWebSockets with `UWS_NO_ZLIB`)
 - `build-essential`, `git`, `pkg-config`: Build tools
 
 **Vendored Dependencies:**

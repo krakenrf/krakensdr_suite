@@ -97,12 +97,12 @@ die()  { echo "${RED}${BOLD}Error:${RST} $*" >&2; exit 1; }
 # NOTE: librtlsdr-dev and rtl-sdr are not needed - we build the krakenrf fork
 # from source below instead (installed distro copies are left alone). Notes on
 # the rest:
-#   libusb-1.0-0-dev/libusb-dev - required to build librtlsdr
+#   libusb-1.0-0-dev - required to build librtlsdr (libusb 1.0 only)
 #   libopus-dev  - kraken links -lopus (missing from its `make deps`, added here)
 #   libjpeg-dev  - the decoder plugins link -ljpeg (libjpeg-turbo) to compress
 #                  video frames (plugin-only, IJG/BSD-3-Clause/zlib; the main app
 #                  never links it - without it the plugins fall back to raw pixels)
-#   zlib1g-dev   - both link -lz
+#   zlib1g-dev   - kraken links -lz (heimdall needs neither zlib nor OpenSSL)
 #   libsqlite3-dev - kraken links -lsqlite3
 #   tmux         - used by run.sh for the split-screen dashboards
 #   python3-numpy python3-scipy - Debug Playback's test-transmission
@@ -113,12 +113,12 @@ die()  { echo "${RED}${BOLD}Error:${RST} $*" >&2; exit 1; }
 #    builds it as a static library without FFTW / libfec - liquid.mk)
 PACKAGES=(
     build-essential cmake git pkg-config     # toolchain (both apps + librtlsdr)
-    libusb-1.0-0-dev libusb-dev              # USB backend for librtlsdr fork
+    libusb-1.0-0-dev                         # USB backend for librtlsdr fork
     libeigen3-dev                            # eigenvalue decomposition (both)
-    libssl-dev libcrypto++-dev               # SSL for uWebSockets (both)
+    libssl-dev                               # OpenSSL: HTTPS / WSS on 8080 (kraken)
     libopus-dev                              # Opus audio codec (kraken)
     libjpeg-dev                              # JPEG compression of decoder video frames (plugins only; libjpeg-turbo, IJG/BSD-3-Clause/zlib)
-    zlib1g-dev                               # zlib -lz (both)
+    zlib1g-dev                               # zlib -lz (kraken)
     libsqlite3-dev                           # settings store (kraken)
     tmux                                     # split-screen dashboards (run.sh)
     gpsd gpsd-tools                          # GPS daemon (kraken talks JSON to port 2947; tools = cgps/gpsmon for debugging)
