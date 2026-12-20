@@ -275,6 +275,119 @@ nothing changed on the page): unnamed short turns at the start and the end
 reads "Head south-west on ... Vehicular Ferry" without a ferry step, a
 `turn` with only a `dest` says "Turn right" (C6 gives a turn no "toward").
 
+## Round 3: the wording after real drives, directions with the tilted map (2026-12-20)
+
+**The five wording rules** (contract at 1bcdc458, rules C6 / C7), one table
+still: `NAV_SENT` takes the step formatted (`navFmt`) and a context `o` with
+three more fields - `prev` (the step before it in `nav_route.steps`:
+`navPrev(i)`), `bare` (a "then" part) and `list` (the steps list):
+- **A large roundabout**: `exit_n` above `NAV_EXIT_N_MAX` (6) with a name, a
+  ref or a dest: "At the roundabout, take the exit onto `<road>`" (only a
+  dest: "... take the exit toward `<dest>`"); the card's name line is the
+  road (or "toward `<dest>`"), not "9th exit". Without any of the three the
+  number stays.
+- **A turn toward a place**: a `turn` without a road but with a `dest`:
+  "Turn right toward Hamilton" (Bear / Turn sharp alike), in the list, the
+  voice and the card (the card already showed "toward ...").
+- **The same road**: `navSame` compares the road (`name`, else `ref`) of the
+  step and of the step before it as shown (or, for the voice, as spoken - a
+  ref list's first part); equal: "to stay on `<road>`" in place of "onto
+  `<road>`". The card's name line then reads "Stay on Cobham Drive" (a
+  roundabout's "2nd exit · stay on Fenton Street"). The step before is the
+  route's, never `nav.road`; a step whose predecessor the page has not got
+  (a `next` before its route) reads "onto". "toward" still wins over it for
+  a `keep` / `exit` with a dest.
+- **The steps list's arrival**: "Arrive{ at `<name>`}{, on the left}" (no
+  end-gap sentence there); the arrive say keeps "You have arrived ...".
+- **A short then part**: the then step's sentence with `bare` - no "onto",
+  "to stay on" or "toward" ("..., then keep right.", "..., then take exit
+  8B.", "..., then at the roundabout, take the 3rd exit."); the arrival
+  keeps its name ("..., then you arrive at Depot.").
+
+Choices where the contract is silent: the card's "Stay on" (C6 names the
+voice, the card and the list for the same-road wording; the card shows the
+road, so it says "Stay on <road>"); a large roundabout with only a dest says
+"toward"; in a `then` part a large roundabout is "at the roundabout, take
+the exit" (no number, no road).
+
+**Directions and the turned / tilted map together**, first run on the
+merged tree (receiver built from 7772381f, the page of this branch, New
+Zealand's road file, the Auckland vector map fixture, the stand-in gpsd):
+journeys from a fresh profile by real presses (taps on the phone sizes) -
+the search (typed coordinates), the pin's Directions, the rail's Drive (on a
+phone through the menu's drawer). Found, with stills (`tmp/nav/c3/shots`):
+nothing in this part's code. What was read and how it reads:
+- Drive mode with directions starts Tilted at zoom 15.8 (the search's own
+  zoom, already street level - rule V23 leaves it); the route runs up the
+  screen from the vehicle within 1 - 12 degrees away from a step; the
+  vehicle's arrow stands on the route within 3 px; the card, the readout,
+  the view button, the vehicle and the twelve buttons do not overlap at 400
+  x 800, 360 x 640, 800 x 400 and 1400 x 900; the attribution is in the
+  window with nothing over it.
+- At every change of the next step, stills in Tilted, North up and Heading
+  up (three presses of the view button): the card's distance and name are
+  the receiver's next step; in the turned views that step's point is above
+  the vehicle; the turn's sense on the screen (in, out) is the card's arrow's
+  (no view mirrors it); the voice's last sentence is about that step or the
+  one just passed. At 4x speed (56 m/s) right after a sharp turn the
+  camera is still turning (rule V7: 120 degrees a second) and the next step
+  can stand beside the vehicle for a second - not checked while turning.
+- Off the route and back; the arrival ("Arrived" and the place on the card
+  over the tilted map); the directions' own end 20 s later (the card goes,
+  the view becomes the free choice, North up, no transform); a Stop from
+  another tab (the same); Whole route (North up, Follow off, the whole route
+  inside the free part) and Follow again (Tilted, street zoom); Day / Night
+  over the tilted map; the Directions panel outside drive mode (North up,
+  flat, no part E state) and a press on a step.
+- **Going the wrong way** (rule G23, receiver 7772381f): driven off against
+  the route from a standing start at 8 m/s, `back` came after 1.4 s; the
+  card shows the U-turn and "Make a U-turn"; "Make a U-turn when you can."
+  was spoken once; turned round, the card is the next step again at once.
+  In Tilted the view takes the route's direction (rule V6, within 40 m): the
+  route runs **up** the screen from the vehicle's arrow while the vehicle
+  really moves down it - the card says "Make a U-turn" over a map that shows
+  the vehicle going the right way. See the proposal in the report (V6: the
+  station's heading while `back`).
+- **A missed turn**: until the vehicle is 40 m off, the tilted map keeps the
+  route's direction after the turn (the vehicle moves sideways on the
+  screen), then the station's track, then the new route's - each turned at
+  up to 125 degrees a second over 0.4 s (the sampling's jitter; rule V7's
+  120), no jump. The new route's first step (a turn 45 m on) was said at
+  once.
+- **A route that begins away from the vehicle** (parked in the Auckland
+  Domain, 171 m from the route's first point): `guiding`, `off_m` 172, the
+  view at the station with its own heading (rule V6); the route drawn
+  away from the vehicle with nothing joining them, the card "100 m · Domain
+  Drive" - the distance of the route from its first point, not from the
+  vehicle. Reported, not changed (no rule asks for a join; proposed).
+
+Measured on the drives (the sentence files `out/sentences_*.txt`): the
+longest spoken sentence 16 words, the arrival with an end gap ("You have
+arrived. It is on the left. The destination is 100 metres from the road.");
+the longest with a distance 10 ("In 500 metres, keep right onto George Bolt
+Memorial Drive."); the longest with a then part 10 ("Turn left to stay on
+Albert Street, then turn left."). On fourteen real routes (r7, the page's own
+functions): 18 words, two roundabouts 160 m apart ("At the roundabout, take
+the 1st exit onto Kimbolton Road, then at the roundabout, take the 3rd
+exit."); a near say with "to stay on" a long name 17. Met there: one large
+roundabout (the Basin Reserve, `exit_n` 7), two turns toward a place, 21
+steps "to stay on" (mostly roundabouts and keeps on a state highway), 36
+short then parts.
+
+Seen on the merged page, not this part's: with no position at all yet
+(`routing`, `no_position` at the start) drive mode stays North up (part E's
+`dvSync` needs a fix); leaving drive mode closes the search pin's popup (a
+press on the pin opens it again); `dvS.tb` follows `nav.pos.hdg` up to
+0.3 s late after a turn.
+
+**Tests** (scratch `tmp/nav/c3`, outputs carry the commit): t20 the five rules
+(80 checks: the list, the card, the voice's now and near, hand-written from
+the contract; it fails on 1bcdc458's page), r7 the page's own sentences for
+fourteen real routes, k1 the journey at four sizes and the airport at 4x,
+k2 the two tabs, k3 the wrong way, a missed turn and a start away from the
+road; round 2's j1 - j5 / t10 - t14 and round 1's t1 - t9 and part E's t1 - t9
+again on the merged page. One mutant page per new check (`mutants3.py`).
+
 ## Not verified
 
 - **A real phone, real voices and a real drive**: everything above ran in
@@ -288,7 +401,9 @@ reads "Head south-west on ... Vehicular Ferry" without a ferry step, a
   Bluetooth car kit's latency.
 - **A real touch screen in a car**: a press on a bumpy road (the 8 px move
   limit), the strip's reach, gloves.
-- **Rule C25 against a real receiver**: `back` and its say were tested on
-  stand-in messages only (the receiver's side, rule G23, was not built yet).
+- **Rule C25 against a real receiver**: one drive (round 3, k3) with the
+  receiver of 7772381f and a stand-in gpsd: a start driven off the other
+  way and turned round; a new route that begins behind the vehicle was not
+  met (the router's route there went on ahead).
 - A light base map with real street tiles (no internet here: the light case
   was tested by marking tiles as drawn).

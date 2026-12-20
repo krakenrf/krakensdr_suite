@@ -49255,37 +49255,58 @@ function navFmt(s, spoken) {
                                      : {dest: d.slice(0, 3).join(' / '), ref: r.join(' / '), exit_ref: x.join(' / ')});
 }
 function navSide(mod) { return /right$/.test(mod) ? 'right' : /left$/.test(mod) ? 'left' : ''; }
+// rule C7: a roundabout's exit above this is not counted out loud when the exit has a road or a place
+const NAV_EXIT_N_MAX = 6;
+function navBigRound(s) { return s.type === 'roundabout' && s.exit_n > NAV_EXIT_N_MAX && !!(navRoad(s) || s.dest); }
+// the step's road after the manoeuvre: "onto <road>", or "to stay on <road>" when the step before it had
+// that road (rule C6); nothing in a "then" part (rule C7: the manoeuvre alone)
+function navOnto(s, o) { const r = navRoad(s); return !r || o.bare ? '' : (o.stay ? ' to stay on ' : ' onto ') + r; }
+function navToward(s, o) { return s.dest && !o.bare ? ' toward ' + s.dest : ''; }
 // the step sentences (rule C6): plain text - escaped where it is put on screen, spoken as it is
 const NAV_SENT = {
   depart: s => (NAV_DIRS[s.mod] ? 'Head ' + NAV_DIRS[s.mod] : 'Start') + (navRoad(s) ? ' on ' + navRoad(s) : ''),
-  turn: s => s.mod === 'uturn' ? 'Make a U-turn'
-    : (/^slight_/.test(s.mod) ? 'Bear ' : /^sharp_/.test(s.mod) ? 'Turn sharp ' : 'Turn ') + (navSide(s.mod) || 'ahead') + (navRoad(s) ? ' onto ' + navRoad(s) : ''),
-  continue: s => 'Continue' + (navRoad(s) ? ' onto ' + navRoad(s) : ''),
-  keep: s => 'Keep ' + (navSide(s.mod) || 'ahead') + (s.dest ? ' toward ' + s.dest : navRoad(s) ? ' onto ' + navRoad(s) : ''),
-  merge: s => 'Merge' + (navRoad(s) ? ' onto ' + navRoad(s) : ''),
-  exit: s => (s.exit_ref ? 'Take exit ' + s.exit_ref : 'Take the exit') + (s.dest ? ' toward ' + s.dest : !s.exit_ref && navRoad(s) ? ' onto ' + navRoad(s) : ''),
-  roundabout: s => 'At the roundabout, take the ' + (s.exit_n > 0 ? navOrd(s.exit_n) + ' ' : '') + 'exit' + (navRoad(s) ? ' onto ' + navRoad(s) : ''),
+  turn: (s, o) => s.mod === 'uturn' ? 'Make a U-turn'
+    : (/^slight_/.test(s.mod) ? 'Bear ' : /^sharp_/.test(s.mod) ? 'Turn sharp ' : 'Turn ') + (navSide(s.mod) || 'ahead') + (navRoad(s) ? navOnto(s, o) : navToward(s, o)),
+  continue: (s, o) => 'Continue' + navOnto(s, o),
+  keep: (s, o) => 'Keep ' + (navSide(s.mod) || 'ahead') + (s.dest ? navToward(s, o) : navOnto(s, o)),
+  merge: (s, o) => 'Merge' + navOnto(s, o),
+  exit: (s, o) => (s.exit_ref ? 'Take exit ' + s.exit_ref : 'Take the exit') + (s.dest ? navToward(s, o) : !s.exit_ref ? navOnto(s, o) : ''),
+  roundabout: (s, o) => 'At the roundabout, take the ' + (s.exit_n > 0 && !navBigRound(s) ? navOrd(s.exit_n) + ' ' : '') + 'exit' +
+    (navRoad(s) ? navOnto(s, o) : navBigRound(s) ? navToward(s, o) : ''),
   ferry: () => 'Take the ferry',
-  arrive: (s, o) => 'You have arrived' + (o.name ? ' at ' + o.name : '') +
+  arrive: (s, o) => o.list ? 'Arrive' + (o.name ? ' at ' + o.name : '') + (navSide(s.mod) ? ', on the ' + navSide(s.mod) : '')
+    : 'You have arrived' + (o.name ? ' at ' + o.name : '') +
     (navSide(s.mod) ? '. It is on the ' + navSide(s.mod) : '') + (o.gap > 50 ? '. The destination is ' + (o.spoken ? navSay(o.gap) : navDist(o.gap)) + ' from the road' : '')
 };
-// a step's sentence; o: {name (the destination's), gap (end_gap_m), spoken}
+// a step's sentence; o: {name (the destination's), gap (end_gap_m), spoken, prev (the step before it in the
+// route: the same road reads "to stay on"), bare (a "then" part: the manoeuvre alone), list (the steps list)}
 function navSentence(s, o) {
   if (!s || !NAV_SENT[s.type]) return '';
   o = o || navSentCtx(false);
-  return NAV_SENT[s.type](navFmt(s, o.spoken), o);
+  const f = navFmt(s, o.spoken);
+  return NAV_SENT[s.type](f, Object.assign({}, o, {stay: navSame(f, o.prev, o.spoken)}));
 }
+// the same road as the step before (rule C6): both named alike, as they are shown or spoken
+function navSame(f, prev, spoken) {
+  if (!prev) return false;
+  const r = navRoad(f);
+  return !!r && navRoad(navFmt(prev, spoken)) === r;
+}
+// the step before step i of the route in use (the card, the voice, the list: nav_route.steps, not nav.road)
+function navPrev(i) { return navRt && Number.isInteger(i) && i > 0 ? navRt.steps[i - 1] || null : null; }
 function navSentCtx(spoken, n) { n = n || nav; return {name: n && n.to ? n.to.name : '', gap: navRt ? navRt.end_gap_m : 0, spoken}; }
 function navLc(t) { return t ? t[0].toLowerCase() + t.slice(1) : t; }
 // the turn card's short form (rule C10): the road's name, or "Exit 23B" / "2nd exit", else the sentence
 function navShort(s) {
   if (!s) return '';
-  s = navFmt(s, false);
-  if (s.type === 'exit' && s.exit_ref) return 'Exit ' + s.exit_ref + (s.dest ? ' · ' + s.dest : '');
-  if (s.type === 'roundabout' && s.exit_n > 0) return navOrd(s.exit_n) + ' exit' + (navRoad(s) ? ' · ' + navRoad(s) : '');
-  if (s.type === 'arrive') return navArriveSoon(navSentCtx(false));   // (not yet there: "You arrive at Depot")
-  if (s.type === 'ferry' || (s.type === 'turn' && s.mod === 'uturn')) return navSentence(s);
-  return navRoad(s) || (s.dest ? 'toward ' + s.dest : navSentence(s));
+  const f = navFmt(s, false), r = navRoad(f);
+  // the same road as the step before (rule C6): "Stay on <road>"
+  const road = r && navSame(f, navPrev(s.i), false) ? 'Stay on ' + r : r;
+  if (f.type === 'exit' && f.exit_ref) return 'Exit ' + f.exit_ref + (f.dest ? ' · ' + f.dest : '');
+  if (f.type === 'roundabout' && f.exit_n > 0 && !navBigRound(f)) return navOrd(f.exit_n) + ' exit' + (r ? ' · ' + (road === r ? r : navLc(road)) : '');
+  if (f.type === 'arrive') return navArriveSoon(navSentCtx(false));   // (not yet there: "You arrive at Depot")
+  if (f.type === 'ferry' || (f.type === 'turn' && f.mod === 'uturn')) return navSentence(s);
+  return road || (f.dest ? 'toward ' + f.dest : navSentence(s));
 }
 // what a say speaks (rule C7)
 function navSayText(n, s) {
@@ -49293,16 +49314,17 @@ function navSayText(n, s) {
   if (s.kind === 'back') return NAV_BACK_SAY;   // (rule C25: going the wrong way)
   const st = (navRt && navRt.steps[s.i]) || (n.next && n.next.i === s.i ? n.next : null) || (n.then && n.then.i === s.i ? n.then : null);
   if (!st) return '';
-  const o = navSentCtx(true, n), sent = navSentence(st, o);
+  const o = navSentCtx(true, n), sent = navSentence(st, Object.assign({}, o, {prev: navPrev(s.i)}));
   if (s.kind === 'arrive') return sent + '.';
   if (s.kind === 'far' || s.kind === 'near') {
     if (st.type === 'arrive') return 'In ' + navSay(s.dist_m) + ', ' + navLc(navArriveSoon(o)) + '.';
     return 'In ' + navSay(s.dist_m) + ', ' + navLc(sent) + '.';
   }
   if (st.type === 'arrive') return navArriveSoon(o) + '.';
-  // (then the arrival: "..., then you arrive at Depot." - "you have arrived" would be untrue then)
+  // the "then" part: its manoeuvre alone (rule C7) - the arrival keeps its name: "..., then you arrive at
+  // Depot." ("you have arrived" would be untrue then)
   const th = n.then && n.then.i === s.i + 1 ? n.then : null;
-  return th ? sent + ', then ' + navLc(th.type === 'arrive' ? navArriveSoon(o) : navSentence(th, o)) + '.' : sent + '.';
+  return th ? sent + ', then ' + navLc(th.type === 'arrive' ? navArriveSoon(o) : navSentence(th, Object.assign({}, o, {bare: true}))) + '.' : sent + '.';
 }
 // going the wrong way (rule C25): the card and the panel, the spoken sentence
 const NAV_BACK_TXT = 'Make a U-turn', NAV_BACK_SAY = 'Make a U-turn when you can.';
@@ -49624,10 +49646,10 @@ function navPanelRender() {
   if (navPanel.list !== key) {
     navPanel.list = key;
     navPanel.next = -1;
-    const o = navSentCtx(false);
+    const o = Object.assign(navSentCtx(false), {list: true});   // (the list's arrival: "Arrive at ..., on the left")
     L.innerHTML = !navRt ? '' : navRt.steps.map((s, i) => !s ? '' :
       `<button type="button" class="nv-row" role="listitem" data-i="${i}" onclick="navShowStep(${i})" title="Show it on the map">` +
-      `<span class="nv-ic">${navIcon(s)}</span><span class="nv-tx">${escapeHtml(navSentence(s, o))}</span>` +
+      `<span class="nv-ic">${navIcon(s)}</span><span class="nv-tx">${escapeHtml(navSentence(s, Object.assign({}, o, {prev: navPrev(i)})))}</span>` +
       `<span class="nv-d">${s.type === 'arrive' || s.dist_m === null ? '' : escapeHtml(navDist(s.dist_m))}</span></button>`).join('');
   }
   const ni = n.next && navRt && navRt.steps[n.next.i] ? n.next.i : -1;

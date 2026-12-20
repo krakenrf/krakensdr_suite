@@ -201,10 +201,13 @@ screen. Tooltip "Map view: north up, heading up or tilted.", the
 "tilted").
 
 **The turn card** (while navigating): above the readout card, the next
-step's arrow, its distance (40 - 56 px type), the road's name on a line of
+step's arrow, its distance (40 - 56 px type), the road's name ("Stay on
+Cobham Drive" when the step keeps to the road of the step before) on a line of
 its own (one step smaller before an ellipsis cuts it), the `then` step as a
 small arrow on the distance's row, and "12 km · 14 min" under the name; the
-states' words in its place. On a phone the readout card is then the compact
+states' words in its place. Going the wrong way (the receiver's `nav.back`,
+rule C25): the U-turn arrow and "Make a U-turn" in place of the next step -
+no distance, no name, no `then`; the "12 km · 14 min" line stays. On a phone the readout card is then the compact
 one (the same parts, a smaller dial and digits) so the free map keeps
 rule C11's share. `driveFree()` (Follow's middle, the zoom buttons') counts
 the turn card and only the ten buttons.
