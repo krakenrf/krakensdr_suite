@@ -4345,7 +4345,8 @@ and the words). The design: R1 - R5, R8, R9 of the round's brief.
 - **The top line** (`#bh-head`; since 2026-12-20 see *The top line (2026-12-20)*: New, Recordings and a storage
   button there, the chip's figures in a popup): Live - the VFO select (`#bh-vfo`, at
   least 102 px: "D0 433.1000" whole), the record switch with its state
-  word (`#dr-on`, `#dr-state`: Recording / Off / Error / Playback: paused),
+  word (`#dr-on`, `#dr-state`: Recording / Off / Error / Playback: paused;
+  since 2026-12-20 the chips of *Rec: DoA / Audio*),
   the chip (`#bh-rec-t`), the gear (`#bh-recbtn`, icon only, tip
   "Recording settings") and Export (`#bh-xbtn`, its word where the line has
   room, the export's percentage on it while one runs); File - Open
@@ -7212,7 +7213,7 @@ status line (`bhNavSay`, "New recording started").
 
 **Fit** (`bhHeadFit`): the labels give way in order - Export's word (`.tight`), View's (`.noview`), Recordings'
 (`.nolist`), New's (`.nonew`), the state's word (`.noword`: its dot), the chip's words (`.nowarnw`: the warning icon
-stays, in its colour) - then `.tighter`. An older receiver's text is whole or dropped.
+stays, in its colour) - then `.tighter`. (Since *Rec: DoA / Audio*: "Rec:" first, no `.noword`.) An older receiver's text is whole or dropped.
 
 **Tests** (job scratch `w10b/e2e`, fresh stacks with an empty store on the programme scene, fresh browser profiles,
 real clicks): `t_bar.py` (new) - New twice from the line (a name each), the list from the line, an older recording
@@ -12088,3 +12089,37 @@ the switch OFF pixel for pixel (the receiver's clock offset pinned for both - ea
 coloured drawing's plot too; 3b147024 ON coloured the plot (16 462 pixels) and the strip; a still view's `bhDraw`
 median 1.1 ms against 0.9 ms with 3b147024's switch ON (other runs 0.7 / 1.0, 1.1 / 0.8: one clipped blit more a row
 with heard audio). `t_journey_m1` 41/41 -> 41/41, `t_wavegap` the longest gap 0.31 s -> 0.33 s (the 30 s -> 10 min zoom, as before), `t_png` 12/12 -> 12/12.
+
+### Rec: DoA / Audio (2026-12-20; work order W16-REC, from 4d13ce60, page only)
+
+The user: "The buttons to enable logging to the DB and logging audio are a bit hard to know what they are for at
+first glance. How can we improve this?" The top line's two switches said their STATE ("Recording" / "Off" ...), not
+what they record; the audio switch had no word, only the speaker - the timeline's "Recorded audio" playback icon -
+and was hidden where it did not fit; it looked independent though audio is recorded only with the bearings.
+
+**Now** (`#bh-recg`, in `#bh-rec`): **Rec: [● DoA] [● Audio]** - two toggle chips (buttons, `aria-pressed`,
+aria-labels "Record DoA" / "Record audio"; ids kept: `#dr-on`, `#dr-aud`), 10 px apart (a near miss hits neither).
+The dot is red (`--bad`) while that thing is recorded (the status: on, no playback sandbox, no error), grey otherwise;
+pressed = the setting (`drPendVal`: a press shows while its command is on its way). Tips: "Record the bearings of
+every VFO with DoA", "Record each VFO's audio with its bearings". Audio (only with `baHas()`, `baChipRender`) is
+greyed (`aria-disabled`, still focusable) with the tip "Needs DoA recording on" while DoA recording is off; a press
+then switches audio off (harmless) but never on: no command, the message "Needs DoA recording on" (`baSetRec`). The
+Recording popover's Audio switch (`#dr-aud2`, aria-label "Record audio") is the same setting, greyed the same way.
+"Paused" (a playback's sandbox, while DoA is on) and "Error" (`err`, "Recording error: <text>" in the tip, the
+error colour) are a warning chip after the group (`#dr-state.bh-recw`, the storage chip's look). No speaker on a
+record control; it stays on playback (`#bh-aud-on`). An older receiver (Start / Stop): no chips, `#bh-rec-t` as
+before. `bhHeadFit`'s ladder: "Rec:" first (`.norecl`), then Export's, View's, Recordings', New's words, then the
+warnings' words (`.nowarnw`, the storage chip's and Paused / Error) - never DoA / Audio (`.noword` is gone); a phone
+(390 px) keeps both words: the buttons that do not fit wrap beside the maximise button (`.two`, `flex: 1 1 0`).
+
+**Tests** (the test receiver built from 4d13ce60 on 28400-28404, the programme scene, an empty store and a fresh
+browser profile per journey, real clicks; job scratch `w16/e2e`, outputs `w16/out`). New `t_rrec` (both chips' words,
+dots, tips and aria; DoA off -> grey, the status off, Audio greyed "Needs DoA recording on"; Audio pressed then: off
+goes, on does not - no command, the message; DoA and Audio on -> both red, `audio.on`; a click 6 px off each chip's
+inner edge toggles neither; Space / Enter on each; the popover's switch in step both ways; fit at 1920 x 1080,
+1600 x 1000, maximised and 390 px; paused and an error played into the status, no-audio and Start / Stop receivers):
+4d13ce60's page 45 / 100, now 92 / 92. As before: `t_bar` 65 / 65 (its "Record switch" click, used only when recording
+is off, now clicks `#dr-on`), `t_banner3f` 10 / 10, `t_scope` 23 / 24 -> 24 / 24 (4d13ce60's miss: a start mark not
+drawn), `t_audq` 11 / 11, `t_journey_m1` 40 / 41 -> 40 / 41 (the same step 2 waveform check on both pages), `t_rec2`
+52 / 52 -> 50 / 52 and 51 / 52 at load 15 - 23 (the receiver dropped audio chunks, "late audio dropped" in its log; D1's
+audio file 63 s of 78 s): the journey never touches the record controls.

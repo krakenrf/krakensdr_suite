@@ -2152,9 +2152,10 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
    Mark with labels) / 2 (icons) / 1 (the Audio toggle alone) / 0; compact
    2 / 1 / 0 (`data-audf`, `data-audc`, CSS); a phone (under 480 px, where
    the lines wrap by design) icons. More always opens the full form, which
-   holds the rest where it fits. The top line's audio switch (`#dr-aud-l`)
-   is shown only where it fits whole in `.bh-rec` (measured at each status
-   and resize); the Recording popover always has it.
+   holds the rest where it fits. The top line's Audio record chip
+   (`#dr-aud`; until 2026-12-20 a switch with a speaker, `#dr-aud-l`, shown
+   only where it fit) is always shown with its word, phone included -
+   bearing-history.md *Rec: DoA / Audio*.
 10. **Listening and the rest of the window** (class 6). The listening needs
     the replay's controls on screen (`baCtlShown`: the Bearings window shows
     the replay, not drive mode); the replay may go on playing on the map
@@ -2230,9 +2231,13 @@ the bearing history; its state `baUi` / `baLane` in the globals block).
   setting for up to a second and lost quick arrow-key steps); a value set
   elsewhere is its own entry, "custom"; hidden on a
   receiver without `kbps`); the oldest / newest kept, chunks dropped and a
-  fault (`err`, escaped) as notes. The switch is also in the popover's
-  top line, beside the recording's own, where it fits whole (principle 9;
-  never on a narrow screen, where the Audio row holds it).
+  fault (`err`, escaped) as notes. The switch (aria-label "Record audio")
+  is also the Bearings top line's **Audio** chip, after **DoA** (since
+  2026-12-20, W16: "Rec: [DoA] [Audio]", a red dot while recorded; both
+  greyed with the tip "Needs DoA recording on" while the bearings are not
+  recorded - a press then switches audio off but never on: no command, the
+  message "Needs DoA recording on"). No speaker on either: the speaker is
+  the playback's (`#bh-aud-on`). bearing-history.md *Rec: DoA / Audio*.
 - **The transport's audio group** (`#bh-aud`, `baClkRender`, after the
   speed; since the timeline - the replay's strip `baStripHtml` that held
   them before was removed): Audio (`#bh-aud-on`, speaker / mute; the `warn`
