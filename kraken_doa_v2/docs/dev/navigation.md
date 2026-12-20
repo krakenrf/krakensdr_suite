@@ -108,7 +108,8 @@ I5. `<out file>` is complete and closed when the exit code is 0, and
 I6. **Memory**: resident memory stays under `--mem-mb` + 64 MiB whatever
     the extract's size (measured: `/usr/bin/time -v`). What does not fit
     the budget is sorted on disk under `--tmp`. `--mem-mb` below 64 is
-    refused (exit 1).
+    refused (exit 1). Everything that grows with the extract counts: the
+    relations and their members too.
 I7. **Same answer either way**: for one extract and one `--name`, on one
     machine, the road file is byte for byte the same whatever `--mem-mb`
     and `--threads`, but for the creation time in the preamble (bytes
@@ -121,11 +122,23 @@ I8. **The extract is somebody else's file**: every length, count, index
     refused. A cut, damaged or hostile file ends in exit 2 - never a
     crash, a hang or an allocation past the budget. Blobs: `raw` and
     `zlib_data` only (zlib is linked already); another compression is
-    refused by name ("compressed with lzma: not supported").
+    refused by name ("compressed with lzma: not supported"). Disk is
+    bounded as memory is: the importer's files under `--tmp` stay under
+    `ROADS_IMPORT_TMP_FACTOR` (16) x the extract's size + 256 MiB; an
+    extract that needs more is not a usable one (exit 2), long before a
+    drive is full. Sums of the file's delta-coded values never overflow
+    a signed integer.
 I9. Any order of nodes, ways and relations is accepted (an extract sorted
     the usual way - `Sort.Type_then_ID`, nodes then ways then relations -
     is the fast path). A way naming a node the extract does not hold is
-    cut there (extracts are cut at their border).
+    cut there (extracts are cut at their border). But a region of crumbs
+    is never `ready`: an extract whose ways carry their own positions
+    (the feature `LocationsOnWays`, required or optional) has no node
+    positions for its roads and is refused by name (exit 2, "This
+    extract has no separate node positions - use a plain .osm.pbf"); and
+    when more of the roads' node references are missing than present the
+    extract is not usable (exit 2, "This extract lacks most of its
+    roads' positions").
 I10. **What becomes a road** (cars only): ways tagged `highway` =
     motorway, trunk, primary, secondary, tertiary, unclassified,
     residential, living_street, service, road, track, and the five
@@ -168,6 +181,17 @@ I15. **Turn restrictions**: relations `type=restriction` with
     restrictions, members that are not there. A `via` way: kept if the
     file's layout can hold it, else counted (`done`'s `"via_way_skipped"`)
     - said in `nav-road-file.md`.
+    Also skipped, and counted in `done`'s `"restr_skipped"` - each would
+    put a wrong ban into the graph, and a wrong route is worse than a
+    missing ban: (a) a relation with a member way that does not END at
+    the via node (the via somewhere along the way, or met more than once
+    by it, a closed way's two ends apart): it does not say which side is
+    meant, and applied to both it forbids driving straight on; (b) a
+    `no_u_turn` between two different ways that turns by less than 90
+    degrees at the via node: not a U-turn but a mapping mistake that
+    closes the road ahead (New Zealand has two: relations 15048873 and
+    15048874 on Sartors Avenue); (c) a relation whose `from` x `to`
+    pairs number more than 32.
 I16. **Driving side**: the file's flag `left` (left-hand traffic) is the
     majority direction of the extract's roundabout ways (clockwise =
     left); no roundabout: right. No country table.
@@ -206,7 +230,10 @@ F4. **A road file is somebody else's file too** (copied from elsewhere):
     before using it, at open (the section table) and at use; a bad one
     makes that call fail, never a crash, a hang or a read outside the
     mapping. Opening is O(1): no pass over the file, no allocation that
-    grows with it (the whole of a country opens at once).
+    grows with it (the whole of a country opens at once). No call
+    allocates by a size taken from the file without a bound of the
+    format's own: an edge's shape is at most the 2,000 points an OSM way
+    can have, and a longer one fails before anything is allocated.
 F5. The file is read through a memory mapping, in place; resident memory
     is what the routes touched. Graph nodes and their edges are stored in
     an order that keeps neighbours on the ground near each other in the
