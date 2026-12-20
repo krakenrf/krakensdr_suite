@@ -13822,6 +13822,9 @@ function connect() {
           }
           // the answer to our SUBSCRIBE (sent only once authenticated)
           if (msg.subscribed) { videoOnSubAck(msg.subscribed); if (!sigHelloOk) sigHello(); return; }
+          // 🧭 directions (NAVIGATION) only note whether a road region is ready; the message goes on to the
+          // chain below (the Offline maps panel's Road data part has its own line there)
+          if (msg.roads) navOnRoads(msg.roads);
 
           // Handle decimator info
           if(msg.decimator_info) {
@@ -48743,7 +48746,7 @@ function navSentence(s, o) {
   o = o || navSentCtx(false);
   return NAV_SENT[s.type](s, o);
 }
-function navSentCtx(spoken) { return {name: nav && nav.to ? nav.to.name : '', gap: navRt ? navRt.end_gap_m : 0, spoken}; }
+function navSentCtx(spoken, n) { n = n || nav; return {name: n && n.to ? n.to.name : '', gap: navRt ? navRt.end_gap_m : 0, spoken}; }
 function navLc(t) { return t ? t[0].toLowerCase() + t.slice(1) : t; }
 // the turn card's short form (rule C10): the road's name, or "Exit 23B" / "2nd exit", else the sentence
 function navShort(s) {
@@ -48757,7 +48760,7 @@ function navShort(s) {
 function navSayText(n, s) {
   const st = (navRt && navRt.steps[s.i]) || (n.next && n.next.i === s.i ? n.next : null) || (n.then && n.then.i === s.i ? n.then : null);
   if (!st) return '';
-  const o = navSentCtx(true), sent = navSentence(st, o);
+  const o = navSentCtx(true, n), sent = navSentence(st, o);
   if (s.kind === 'arrive') return sent + '.';
   if (s.kind === 'far' || s.kind === 'near') {
     if (st.type === 'arrive') return 'In ' + navSay(s.dist_m) + ', you arrive' + (o.name ? ' at ' + o.name : '') + '.';
@@ -48928,7 +48931,9 @@ function navProgress() {
 function navDraw(c) {
   const R = navRt, n = nav;
   if (!n || !n.on) return;
-  const W = mapWorld(), lt = !!(mapDrawnL() || {}).light, col = lt ? NAV_COL.light : NAV_COL.dark;
+  // a light base map: the street map's (or saved / vector) tiles drawn lately - as the range rings decide
+  const lt = !!(mapDrawnL() || {}).light && Date.now() - Math.max(mapTileOk, offTileOkAt, vto.okAt) < 120000;
+  const W = mapWorld(), col = lt ? NAV_COL.light : NAV_COL.dark;
   // the world copy nearest the view (a route is drawn once: its box's centre)
   const sh = R ? Math.round(mapState.mx - (R.box[0] + R.box[2]) / 2) : 0;
   const sx = x => mapW / 2 + (x + sh - mapState.mx) * W, sy = y => mapH / 2 + (y - mapState.my) * W;
