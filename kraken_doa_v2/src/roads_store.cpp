@@ -719,7 +719,8 @@ void start_next() {
     uint64_t total = 0, avail = 0;
     int mem = ROADS_IMPORT_MEM_MIN_MB;
     if (platform::mem_info(&total, &avail) && total > 0)
-        mem = static_cast<int>(std::clamp<uint64_t>(total / 4 / (1024 * 1024), ROADS_IMPORT_MEM_MIN_MB, ROADS_IMPORT_MEM_MAX_MB));
+        // an eighth, not more: on a 1 GB Pi 4 that was receiving, a quarter (226 MB) lost samples, 128 MB none
+        mem = static_cast<int>(std::clamp<uint64_t>(total / 8 / (1024 * 1024), ROADS_IMPORT_MEM_MIN_MB, ROADS_IMPORT_MEM_MAX_MB));
     std::string exe;
     if (const char* e = std::getenv("KRAKEN_ROADS_IMPORTER"); e && *e) exe = e;
     else exe = self_exe();

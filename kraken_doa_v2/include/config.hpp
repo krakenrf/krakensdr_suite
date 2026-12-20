@@ -44,7 +44,7 @@ constexpr int OFFMAP_MAX_AREAS = 64;                           // per set
 constexpr int ROADS_MAX_REGIONS = 16;                          // regions kept (an upload past it: 503)
 constexpr int64_t ROADS_FREE_RESERVE = 512LL * 1024 * 1024;    // kept free on the drive
 constexpr double ROADS_SPACE_FACTOR = 2.5;                     // an upload needs its length x this + the reserve free
-constexpr int ROADS_IMPORT_MEM_MIN_MB = 128;                   // the importer's --mem-mb: a quarter of the RAM within these
+constexpr int ROADS_IMPORT_MEM_MIN_MB = 128;                   // the importer's --mem-mb: an eighth of the RAM within these
 constexpr int ROADS_IMPORT_MEM_MAX_MB = 2048;
 
 // Directions: the router and the guidance (docs/dev/navigation.md section 11, nav-router.md)

@@ -332,8 +332,12 @@ S7. An upload of an id that is `ready`: allowed; the old road file stays
     in use until the new one is ready, then is replaced in one step
     (`fs_replace`). If the new one fails, the old one stays.
 S8. The importer is started through `kproc` (its own executable, rule I1,
-    with `--name <id>`, `--mem-mb` = a quarter of the machine's RAM kept
-    within 128 .. 2048, `--tmp roads/tmp-<id>`, `--threads 1`); its
+    with `--name <id>`, `--mem-mb` = an eighth of the machine's RAM kept
+    within 128 .. 2048 (measured on a Pi 4 with 1 GB that was receiving
+    five channels: at a quarter, 226 MB, 11 - 70 sets of samples were
+    lost during New Zealand's compile, at 128 and at 64 MB none; the
+    smaller budget cost 4 s of 93), `--tmp roads/tmp-<id>`,
+    `--threads 1`); its
     stdout is read for rules I3 / I4. Exit 0 and a preamble that passes
     rule F3: `<id>.kroads.part` becomes `<id>.kroads`, the extract and
     `tmp-<id>/` are deleted, state `ready`. Any other exit: everything of

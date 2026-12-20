@@ -68,7 +68,7 @@ store thread once a second.
 **The importer** runs as a program (rule S8): `KRAKEN_ROADS_IMPORTER`, else
 the receiver's own executable, with
 `--roads-import roads/<id>.osm.pbf roads/<id>.kroads.part --name <id>
---mem-mb <RAM / 4, 128 - 2048> --tmp roads/tmp-<id> --threads 1
+--mem-mb <RAM / 8, 128 - 2048> --tmp roads/tmp-<id> --threads 1
 --stop-with-parent`, at idle priority, its stdin closed, its process tree
 killed on a stop. Only
 stdout's `progress <stage> <pct>` and `error <sentence>` lines are used;
