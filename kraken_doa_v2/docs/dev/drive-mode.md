@@ -139,6 +139,18 @@ VFO's lobe, heat map and estimate - not every VFO's.
   following the vehicle but stops the zooming out for the transmitter.
 - **Zoom**: + / - buttons (zooming about the free part's middle) besides the
   map's own pinch, wheel and double-click.
+- **Views** (2026-12-20, *nav-view.md*, *navigation.md* rules V1 - V23):
+  North up (all of the above), **Heading up** and **Tilted** - the map
+  turned so that the vehicle's heading points up, Tilted also seen at 50
+  degrees from straight down, the vehicle an arrow in the HUD at the free
+  part's middle, 0.72 of the way down it. The turned views need Follow: a
+  drag goes back to North up with Follow off, Follow on brings the view
+  back; a zoom there is about the vehicle. With directions on, `nav.pos`
+  (its place on the route and the route's direction) is followed; a
+  turned view that begins with directions below zoom 15 starts at 16, and
+  the transmitter fit does not run; without directions it runs with what
+  the turned view shows. Defaults per browser (`kraken_drive_view`):
+  Tilted while directions are on, North up otherwise.
 - **Layers**: its own popover beside the buttons (`#dv-lay-pop`, the View
   popover's look, rows 56 px, big radios and switches) with the subset
   that matters while driving - **Base map** and **Direction finding** (Lobe,
@@ -178,6 +190,15 @@ pictogram) lit while the spoken directions are on. A receiver without
 directions: both dimmed, a press says "This receiver has no directions -
 update it" in the strip. Esc closes the popover, then ends Pick on the map,
 then leaves drive mode.
+
+**The view button** (2026-12-20, *nav-view.md*): round, `--dv-b`, in the
+free part's bottom left corner 12 px in, outside the grid; a press steps
+North up -> Heading up -> Tilted. Its picture: the needle alone (North
+up), the needle on a dial with the heading's mark (Heading up), the dial
+foreshortened (Tilted); the needle's filled half points to north on the
+screen. Tooltip "Map view: north up, heading up or tilted.", the
+`aria-label` names the view ("Map view: north up" / "heading up" /
+"tilted").
 
 **The turn card** (while navigating): above the readout card, the next
 step's arrow, its distance (40 - 56 px type), the road's name on a line of
@@ -225,6 +246,13 @@ layout2/measure.txt; uncovered map share / the largest clear rectangle):
 | 360 x 640 | 100 px, distance 40 px | compact (dial 72, digits 64) | 47.7 % / 38.4 % | 56 / 12 |
 | 740 x 360 | 96 px, distance 40 px | compact (dial 64, digits 60) | 58.7 % / 37.3 % | 56 / 12 |
 | 768 x 1024 | 108 px, 560 px wide, centred | full | 71.3 % / 52.1 % | 60 / 12 |
+
+With the map view button (2026-12-20, *nav-view.md*; `--dv-b`, the free
+part's bottom left corner) counted as covering, the free map's share
+navigating / not (*nav-view.md*'s test 9): 400 x 800 53.2 / 59.8 %, 800 x
+400 61.6 / 59.5 %, 360 x 640 46.3 / 53.1 %, 740 x 360 57.5 / 56.6 %,
+1024 x 768 60.4 / 68.1 %, 1500 x 900 76.9 / 81.4 %, 768 x 1024 70.8 /
+78.5 %; thirteen targets, none under 56 px or nearer than 12 px.
 
 ## Day / Night
 
