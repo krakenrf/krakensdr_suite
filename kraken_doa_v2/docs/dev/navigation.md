@@ -888,9 +888,9 @@ C6. **Step sentences** (English; names from the file escaped on screen,
 | Step | Sentence |
 |---|---|
 | `depart` | Head `<north / north-east / ...>`{ on `<name>`} |
-| `turn` left / right | Turn left{ onto `<name>`} |
-| `turn` slight | Bear left{ onto `<name>`} |
-| `turn` sharp | Turn sharp left{ onto `<name>`} |
+| `turn` left / right | Turn left{ onto `<name>` / toward `<dest>`} |
+| `turn` slight | Bear left{ onto `<name>` / toward `<dest>`} |
+| `turn` sharp | Turn sharp left{ onto `<name>` / toward `<dest>`} |
 | `turn` uturn | Make a U-turn |
 | `continue` | Continue onto `<name>` |
 | `keep` | Keep left{ toward `<dest>` / onto `<name>`} |
@@ -901,7 +901,13 @@ C6. **Step sentences** (English; names from the file escaped on screen,
 | `arrive` | You have arrived{ at `<name>`} - with a side: "... It is on the left." - with `end_gap_m` over 50: "... The destination is `<distance>` from the road." |
 
     A road is named by its `name`, else its `ref`; "toward" wins over
-    "onto" where both are there.
+    "onto" where both are there - but not for a `turn`, which is told
+    by its road and "toward" only without one. **The same road**: a
+    step whose road is the one the step before it had (a fork or a
+    roundabout along one road) reads "to stay on `<name>`" in place of
+    "onto `<name>`" ("Keep left to stay on Cobham Drive").
+    **The steps list's arrival** reads "Arrive{ at `<name>`}{, on the
+    left}" - "You have arrived" is for the moment it is true.
 C7. **Spoken** (rule G14's `say`): `far` and `near`: "In `<distance>`,
     `<sentence, lower case first letter>`."; `now` and `start`: the
     sentence, and with a `then` step: "`<sentence>`, then `<its
@@ -924,6 +930,11 @@ C7. **Spoken** (rule G14's `say`): `far` and `near`: "In `<distance>`,
     one (or a say's `then`), the card and the voice say "you arrive at
     `<name>`"; "You have arrived" and the side ("It is on the left")
     belong to the `arrive` say alone.
+    **The `then` part is short**: its manoeuvre alone, without "onto"
+    or "toward" ("Turn right onto High Street, then turn left"; "...,
+    then at the roundabout, take the 3rd exit"; "..., then take the
+    ferry") - the road comes when that step is said itself; only "then
+    you arrive{ at `<name>`}" keeps its name.
     **A large roundabout**: an `exit_n` above 6 is not shown or said as
     a number when the step has a name, a `ref` or a `dest` - "At the
     roundabout, take the exit onto `<name>`" (nobody counts nine exits;
