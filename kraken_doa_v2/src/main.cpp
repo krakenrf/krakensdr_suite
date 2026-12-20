@@ -43,6 +43,7 @@
 #include "updater.hpp"
 #include "submit.hpp"
 #include "offline_maps.hpp"
+#include "roads_import.hpp"
 #include "sigclass_service.hpp"
 #include "digital/dig_plugin.hpp"
 #include <iostream>
@@ -184,6 +185,12 @@ static void handle_shutdown_signal(int) {
 }
 
 int main(int argc, char* argv[]) {
+    // The road-data importer (docs/dev/navigation.md rule I1): another mode
+    // of this executable, taken before anything of the receiver runs - no
+    // settings, no socket, no thread, no chdir, nothing printed but its own
+    // lines.
+    if (argc > 1 && std::strcmp(argv[1], "--roads-import") == 0) return roads_import_main(argc, argv);
+
     // Windows: UTF-8 console output (the log lines carry °, →, emoji) and
     // QuickEdit off - a click in the console window otherwise froze every
     // thread that logs. No-op on Linux. platform::fast_exit puts the console

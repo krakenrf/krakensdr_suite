@@ -226,6 +226,9 @@ APP_SRCS = \
 	$(SRCDIR)/submit.cpp \
 	$(SRCDIR)/offline_maps.cpp \
 	$(SRCDIR)/roads_preamble.cpp \
+	$(SRCDIR)/osm_pbf.cpp \
+	$(SRCDIR)/roads_file.cpp \
+	$(SRCDIR)/roads_import.cpp \
 	$(SRCDIR)/incidents.cpp \
 	$(SRCDIR)/saved_freqs.cpp \
 	$(SRCDIR)/sf_scan_plan.cpp \
