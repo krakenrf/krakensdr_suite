@@ -1001,9 +1001,8 @@ offmap::Done om_later(Res* res, std::shared_ptr<bool> aborted) {
     };
 }
 // Road data (roads_store.hpp): an answer of POST /roads_upload with the offline-maps
-// routes' headers; close = the body may still be coming (a refusal at its start or
-// in the middle): the connection is closed once the answer is out, so the client
-// stops sending
+// routes' headers; close = the connection is closed once the answer is out (a body
+// whose length is not known)
 template <typename Res>
 void rd_send(Res* res, const roads::Reply& r, bool close) {
     res->writeStatus(offmap::status_line(r.code));
@@ -1432,10 +1431,18 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             uint64_t len = 0;
             const bool has_len = !cl.empty() && offmap::parse_uint(cl, uint64_t(1) << 50, &len);
             if (!cl.empty() && !has_len) { rd_send(res, roads::Reply{400, "Bad length"}, true); return; }
-            if (!request_name_ok(name)) { rd_send(res, roads::Reply{400, "Not a valid file name"}, true); return; }
+            // a refusal before the body: answered at once, the body read and dropped to its end
+            // (a browser reads no answer before it has sent the whole body: a connection
+            // closed under it is "network error", not the sentence), then the connection closed
+            auto refuse_early = [res, has_len, len](const roads::Reply& r) {
+                rd_send(res, r, !has_len);
+                if (has_len && len > 0)
+                    res->onData([res](std::string_view, bool last) { if (last) res->close(); });
+            };
+            if (!request_name_ok(name)) { refuse_early(roads::Reply{400, "Not a valid file name"}); return; }
             struct St {
                 roads::UploadP up;
-                bool answered = false, paused = false, body_done = false;
+                bool answered = false, paused = false;
             };
             auto st = std::make_shared<St>();
             roads::Reply refusal;
@@ -1447,19 +1454,22 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                     st->answered = true;
                     st->up.reset();
                     if (st->paused) { st->paused = false; res->resume(); }
-                    rd_send(res, r, !st->body_done);
+                    // (in the middle of the body: the rest is read and dropped, as above)
+                    rd_send(res, r, false);
                 });
             };
             st->up = roads::upload_begin(name, has_len, len, std::move(done), &refusal);
-            if (!st->up) { rd_send(res, refusal, true); return; }
+            if (!st->up) { refuse_early(refusal); return; }
             res->onAborted([st]() {
                 st->answered = true;
                 if (st->up) roads::upload_abort(st->up);
                 st->up.reset();
             });
             res->onData([res, st](std::string_view chunk, bool last) {
-                if (!st->up) return;
-                if (last) st->body_done = true;
+                if (!st->up) {
+                    if (last && st->answered) res->close();   // a refusal's dropped body ended
+                    return;
+                }
                 bool pause = false;
                 if (!roads::upload_data(st->up, chunk, &pause)) { st->up.reset(); return; }   // (its answer is on the way)
                 if (last) { roads::upload_finish(st->up); return; }
