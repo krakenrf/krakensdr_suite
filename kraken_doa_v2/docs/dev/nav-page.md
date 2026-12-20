@@ -158,7 +158,11 @@ Voice switch, Units km / mi, the steps (arrow, sentence, the stretch's
 length). The top part and the list are separate elements: the top is
 rebuilt as its text changes, the list only when the route or the units
 change, so its scroll stays; the next step is marked (`aria-current`) and
-scrolled into view inside the list. A press on a step centres the map on its
+scrolled into view inside the list - again when the list's height changes
+under it (a line more on top, a lower window). The distance / time left only
+once there is a route (the receiver sends `left_m` 0 before it). The list
+has the sidebar's thin dark scrollbar (Firefox: `scrollbar-color`), not the
+browser's white one. A press on a step centres the map on its
 point (zoom 15 or closer) and rings it. The cross closes the panel to a chip
 "Directions" (the navigation goes on). Opens with each new navigation; never
 in drive mode (the map's panels are hidden there).

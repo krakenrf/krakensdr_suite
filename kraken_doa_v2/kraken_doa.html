@@ -1485,6 +1485,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-nav .nv-to {display:flex;align-items:center;gap:5px;margin-top:4px;font-size:12px;font-weight:600;overflow-wrap:anywhere}
 .map-nav .nv-st {margin-top:3px;color:var(--ac-t)}
 .map-nav .nv-st.w {color:var(--warn-t)}
+.map-nav .nv-back {display:flex;align-items:center;gap:5px;font-weight:600}
 .map-nav .nv-sum {margin-top:3px;font-size:13px;font-weight:600;color:var(--t1);font-variant-numeric:tabular-nums}
 .map-nav .nv-ctl .map-btn {display:flex;align-items:center;gap:4px;height:24px;padding:0 8px;font-size:11px}
 .map-nav .nv-units button {height:24px;min-width:30px;padding:0 6px;font-size:11px}
@@ -3314,6 +3315,9 @@ body.drive .map-offline {left:var(--dv-oc,50%);top:var(--dv-ot,40px);font-size:1
 .dv-turn.st.ok .dv-t-arr {color:var(--ok-t)}
 .dv-turn.st .dv-t-dist {font-size:28px;white-space:normal;line-height:1.1}
 .dv-turn.st .dv-t-name {font-size:18px;font-weight:600;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+/* going the wrong way (rule C25): "Make a U-turn" in the distance's place, the arrow in the warning colour */
+.dv-turn.back .dv-t-arr {color:var(--warn-t)}
+.dv-turn.back .dv-t-dist {font-size:32px;white-space:normal;line-height:1.1}
 .ic.mir {transform:scaleX(-1)}
 body.drive-nav .dv-read {top:calc(var(--dv-m) + var(--dv-th) + var(--dv-tg))}
 /* the strip: "Press the destination" (Pick on the map) with Cancel, or a refusal's sentence */
@@ -48993,6 +48997,7 @@ const NAV_STATES = ['routing', 'guiding', 'off_route', 'arrived', 'no_position',
 // rule C4: what each state says (failed: the receiver's sentence); the turn card's pictogram for it
 const NAV_STATE_TXT = {routing: 'Finding a route…', off_route: 'Off route - finding a new one…', no_position: 'No position', arrived: 'Arrived'};
 const NAV_STATE_IC = {routing: ['hourglass', ''], off_route: ['hourglass', 'warn'], no_position: ['warn', 'warn'], arrived: ['ok', 'ok'], failed: ['no', 'warn']};
+const NAV_SAY_KINDS = ['start', 'far', 'near', 'now', 'arrive', 'back'];
 const NAV_QUIET = {off_route: 1, no_position: 1, failed: 1};   // (rule G16: nothing is said then)
 const NAV_NO_RX = 'This receiver has no directions - update it';
 const NAV_NO_VOICE = 'No voice on this device';
@@ -49027,7 +49032,7 @@ function navClean(m) {
   if (!m || typeof m !== 'object') return null;
   const o = {seq: navNum(m.seq), on: m.on === true, route: navInt(m.route) || 0, state: NAV_STATES.includes(m.state) ? m.state : '',
              why: navTxt(m.why), to: null, pos: null, left_m: navNum(m.left_m), left_s: navNum(m.left_s), next: null, then: null,
-             road: null, say: null, ack: null};
+             road: null, say: null, ack: null, back: m.back === true};
   const t = m.to;
   if (t && typeof t === 'object') {
     const la = navNum(t.lat), lo = navNum(t.lon);
@@ -49043,8 +49048,9 @@ function navClean(m) {
   if (o.then && (o.then.i === null || o.then.i < 0)) o.then = null;
   if (m.road && typeof m.road === 'object') o.road = {name: navTxt(m.road.name), ref: navTxt(m.road.ref), limit: navNum(m.road.limit)};
   const s = m.say;
-  if (s && typeof s === 'object' && navInt(s.n) !== null && navInt(s.i) !== null && ['start', 'far', 'near', 'now', 'arrive'].includes(s.kind))
-    o.say = {n: s.n, i: s.i, kind: s.kind, dist_m: navNum(s.dist_m)};
+  // (a kind the page does not know is kept - its n still moves the mark - and never spoken: navSayText)
+  if (s && typeof s === 'object' && navInt(s.n) !== null && navInt(s.i) !== null)
+    o.say = {n: s.n, i: s.i, kind: NAV_SAY_KINDS.includes(s.kind) ? s.kind : '', dist_m: navNum(s.dist_m)};
   const a = m.ack;
   if (a && typeof a === 'object' && typeof a.req === 'string') o.ack = {req: a.req, ok: a.ok === true, error: navTxt(a.error)};
   return o;
@@ -49213,6 +49219,8 @@ function navShort(s) {
 }
 // what a say speaks (rule C7)
 function navSayText(n, s) {
+  if (!NAV_SAY_KINDS.includes(s.kind)) return '';   // (rule C25: a kind the page does not know is never spoken)
+  if (s.kind === 'back') return NAV_BACK_SAY;   // (rule C25: going the wrong way)
   const st = (navRt && navRt.steps[s.i]) || (n.next && n.next.i === s.i ? n.next : null) || (n.then && n.then.i === s.i ? n.then : null);
   if (!st) return '';
   const o = navSentCtx(true, n), sent = navSentence(st, o);
@@ -49226,6 +49234,10 @@ function navSayText(n, s) {
   const th = n.then && n.then.i === s.i + 1 ? n.then : null;
   return th ? sent + ', then ' + navLc(th.type === 'arrive' ? navArriveSoon(o) : navSentence(th, o)) + '.' : sent + '.';
 }
+// going the wrong way (rule C25): the card and the panel, the spoken sentence
+const NAV_BACK_TXT = 'Make a U-turn', NAV_BACK_SAY = 'Make a U-turn when you can.';
+function navBack(n) { return !!(n && n.on && n.back && n.state === 'guiding'); }
+function navBackIcon(cls) { return icon('tn-uturn', ((navRt && navRt.left ? 'mir ' : '') + (cls || '')).trim()); }
 // the arrival before it is reached: "You arrive{ at <name>}" (the spoken far / near / then, the turn card)
 function navArriveSoon(o) { return 'You arrive' + (o.name ? ' at ' + o.name : ''); }
 // a step's pictogram (the icon set's tn-*; a left one mirrored; depart turned to its direction)
@@ -49520,6 +49532,7 @@ function navPanelRender() {
     `<span class="x cl" onclick="navPanelSet(false)" role="button" title="Close the panel; the directions go on">${icon('close')}</span></div>`;
   const top = `<div class="nv-to">${icon(n.to && n.to.est ? 'target' : 'pin', 't')}<span>${escapeHtml(navToTxt(n))}</span></div>` +
     (st ? `<div class="nv-st${n.state === 'failed' || n.state === 'off_route' || n.state === 'no_position' ? ' w' : ''}">${escapeHtml(st)}</div>` : '') +
+    (navBack(n) ? `<div class="nv-st w nv-back">${navBackIcon('t')}<span>${NAV_BACK_TXT}</span></div>` : '') +
     (n.left_m !== null && navRt && n.state !== 'failed' && n.state !== 'routing' ? `<div class="nv-sum">${escapeHtml(navLeft(n))}</div>` : '');
   const ctl = `<div class="map-vs-row nv-ctl"><button type="button" class="map-btn" onclick="navStop('panel')" title="End the directions">${(f && f.busy ? icon('spin', 'spin') : icon('stop'))}<span>Stop</span></button>` +
     `<label title="Spoken directions"><input type="checkbox" class="sw" id="nv-voice" ${vo ? 'checked ' : ''}onchange="navVoicePress('panel', this)"> Voice</label>` +
@@ -49594,6 +49607,9 @@ function navCardRender() {
     arr = icon(ic[0]); dist = escapeHtml(navStateTxt(n) || NAV_STATE_TXT.routing);
     name = st === 'arrived' ? escapeHtml(navToTxt(n)) : '';
     cls = 'st' + (ic[1] ? ' ' + ic[1] : '');
+  } else if (navBack(n)) {   // (rule C25: the U-turn in place of the next step; no distance, the line below stays)
+    arr = navBackIcon(); dist = NAV_BACK_TXT; name = '';
+    eta = escapeHtml(navLeft(n).replace(/(?<! ·) (?!· )/g, '\u00a0')); cls = 'back';
   } else {
     arr = navIcon(n.next); dist = escapeHtml(navDist(n.next.dist_m));
     name = escapeHtml(navShort(n.next)); eta = escapeHtml(navLeft(n).replace(/(?<! ·) (?!· )/g, '\u00a0')); th = n.then;
