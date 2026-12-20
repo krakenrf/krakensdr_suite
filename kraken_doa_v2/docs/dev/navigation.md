@@ -317,7 +317,9 @@ S4. `POST /roads_upload/<name>` (the raw file as the body,
     network error, not the sentence - and a close in the read that
     brought the body's end loses an answer that is still being written
     (a small body sent with its headers). Only a request without a
-    usable length is closed at once.
+    usable length is closed at once. The checks' order: the name, the
+    row's state, the room, then the first bytes (so a probe of a few
+    bytes still gets 409 / 503 / 507).
 S5. An upload that ends early (the tab closed, the network) removes its
     `<id>.upload`; the region's row goes.
 S6. **Room**: an upload is taken only if the drive's free space is at
@@ -472,7 +474,7 @@ P1. The words (short - `docs/dev/sidebar.md` *Text length*; a tooltip one
 | Uploading | Uploading `<pct>` % |
 | Waiting | Waiting |
 | Preparing | Preparing `<pct>` % |
-| Failed | Failed: `<why>` |
+| Failed | Failed: `<why>` (in the warning colour, as the third line below) |
 | A ready row whose newer file failed (rule S12's `why`) | a third line: Old file kept: `<why>` |
 | Row buttons | Show (ready: fits the map to the region's box) · Delete (ready, failed) · Cancel (uploading, waiting, preparing) |
 | Delete asks | Delete road data "`<name>`"? / Directions in this region stop working. - button Delete |
@@ -488,8 +490,9 @@ P3. **Add file**: the browser's file picker (`.pbf`), then one `fetch`
     receiver's (`uploading` `pct`), so every open page shows it. The page
     looks at the file's first 64 KiB with the receiver's own test first:
     a wrong file is refused before anything is sent.
-P4. **Cancel** of this page's own upload aborts the request and sends
-    `ROADS_DEL`; of anything else just `ROADS_DEL`. A region that was
+P4. **Cancel** of this page's own upload sends `ROADS_DEL` and aborts the
+    request at its answer (before the receiver lists the upload: the
+    abort alone); of anything else just `ROADS_DEL`. A region that was
     ready stays ready (rule S13): Cancel never takes away road data that
     works.
 P5. No optimistic rows: the list is drawn from the receiver's state only.
@@ -1205,18 +1208,18 @@ V12. **North up is untouched.** In North up, and after leaving drive
     left: no transform in any computed style, the vector map's camera
     at bearing 0 and pitch 0, canvases at their own size.
 V13. **Cost** (measured on the phone sizes with a 100,000-point route,
-    the heat map on and a vector base map): the script time of a
-    moving frame within 8 ms at the median and 16 ms at the worst on
-    this machine; the page's map canvases in the turned views hold at
+    the heat map on and a vector base map): the page's own script time
+    of a moving frame (the base map's redraw apart: 5 - 24 ms here, the
+    same in North up) within 8 ms at the median and 16 ms at the worst
+    on this machine; the page's map canvases in the turned views hold at
     most `NAV_VIEW_MAX_MP` megapixels together (the pixel ratio is
     lowered there if need be - never the base map's sharpness in North
     up); the page's own layers are drawn again only when their data
     changes or the camera leaves the part already drawn, not at every
     frame; no memory that grows over a 30-minute replayed drive.
 V14. **Furniture.** The map's attribution stays on the screen, upright
-    and readable, in every view (the licence asks for it). The scale
-    bar is shown where it is true (North up, Heading up) and not in
-    Tilted. A graticule's edge labels and the offline areas' labels
+    and readable, in every view (the licence asks for it). (The page
+    has no scale bar.) A graticule's edge labels and the offline areas' labels
     are not drawn in the turned views. A popup that hangs on a place
     of the map closes when the view turns; none stays at a wrong
     place.
