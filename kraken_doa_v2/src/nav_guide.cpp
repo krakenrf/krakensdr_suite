@@ -34,9 +34,6 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 double now_s() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
-int64_t wall_ms() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-}
 
 constexpr double ARRIVE_M = 30;          // rule G11
 constexpr double ARRIVED_END_S = 20;     // a point destination: arrived, then the end
@@ -88,7 +85,15 @@ struct OpenFile {
 std::mutex g_map_mu;                 // the open files (never held with g_mu)
 std::condition_variable g_map_cv;
 std::map<std::string, OpenFile> g_files;
-std::map<std::string, double> g_blocked;   // id -> when it was released: a listing older than that is not opened
+// a released region (rule G18) is not opened again until the store's listing shows a
+// new file (another generation) or no longer has it: between the hook and the store's
+// delete / replace the listing still names the old file
+struct Block {
+    uint64_t gen = 0;   // the generation released (0: not known - then a listing made before `t`)
+    double t = 0;       // when it was released
+};
+std::map<std::string, Block> g_blocked;
+std::map<std::string, uint64_t> g_seen_gen;   // the generation of each id in the last listing
 std::shared_ptr<std::atomic<bool>> g_search_cancel;   // the running search's flag (under g_map_mu)
 
 // ---- the engine's state (g_mu) -------------------------------------------------
@@ -135,7 +140,7 @@ bool g_on = false;
 uint64_t g_nav_gen = 0;
 Dest g_dest;
 Active g_act;                      // r == null: no route
-uint64_t g_route_seq = 0;
+std::atomic<uint64_t> g_route_seq{0};   // route ids (rule G6: they grow; one dropped leaves a gap)
 std::string g_state = "routing", g_why;
 int64_t g_seq = 0;
 int64_t g_say_n = 0;
@@ -149,6 +154,9 @@ double g_s = 0, g_off_m = 0;
 bool g_have_pos = false;
 uint32_t g_seg = 0;
 int g_off_ticks = 0;
+int64_t g_off_fix_ms = 0;
+int64_t g_fix_ms = 0;              // the last fix time seen, and when (steady clock) it was
+double g_fix_seen = 0;          // the fix the off counter last counted
 double g_last_fix_t = 0;           // when the last fresh position was taken
 double g_no_pos_since = 0;
 double g_last_reroute = -1e9, g_retry_after = 0, g_last_est_route = -1e9;
@@ -179,14 +187,17 @@ std::string step_json(const Step& s, int i, double dist, bool with_at) {
     return o.str();
 }
 
-// Douglas-Peucker on the plane: the points to keep (tolerance tol_m; forced ones always)
+// Douglas-Peucker on the plane: the points to keep (tolerance tol_m; forced ones always,
+// and every THIN_CHUNK-th: a split's cost is bounded - a zig-zag line makes plain
+// Douglas-Peucker quadratic, seconds for 200 000 points)
+constexpr size_t THIN_CHUNK = 256;
 void thin(const Route& r, double tol_m, const std::vector<char>& force, std::vector<char>* keep) {
     const size_t n = r.lat.size();
     keep->assign(n, 0);
     if (n == 0) return;
     (*keep)[0] = (*keep)[n - 1] = 1;
     for (size_t i = 0; i < n; i++)
-        if (force[i]) (*keep)[i] = 1;
+        if (force[i] || i % THIN_CHUNK == 0) (*keep)[i] = 1;
     // between forced points
     std::vector<std::pair<size_t, size_t>> st;
     size_t a = 0;
@@ -362,7 +373,9 @@ std::string nav_message_locked(const char* ack_req, bool ack_ok, const std::stri
             const double left_m = std::max(0.0, r->dist_m - g_s);
             const double left_s = std::max(0.0, r->time_s - interp(r->cum_m, r->cum_s, g_s));
             o << ",\"left_m\":" << inum(left_m) << ",\"left_s\":" << inum(left_s);
-            const int ni = next_step(*r, g_s);
+            // the `start` tick: next = the depart step itself, then = the first turn
+            // within 400 m (the page says "Head east, then turn left")
+            const int ni = start_tick ? 0 : next_step(*r, g_s);
             if (ni >= 0) {
                 const Step& ns = r->steps[ni];
                 const double nd = std::max(0.0, r->cum_m[ns.at] - g_s);
@@ -438,6 +451,7 @@ void end_locked() {
         if (g_search_cancel) g_search_cancel->store(true);
     }
     drop_route_locked();
+    g_say.reset();   // null until this navigation's first (n keeps growing: a page's mark stays right)
     g_dest = Dest{};
     g_state = "routing";
     g_why.clear();
@@ -475,12 +489,18 @@ void worker() {
         {
             std::lock_guard<std::mutex> lk(g_map_mu);
             g_search_cancel = cancel;
-            {
-                // superseded or ended meanwhile?
+            // a released id the listing no longer has: gone, no longer blocked
+            for (auto b = g_blocked.begin(); b != g_blocked.end();) {
+                const bool listed = std::any_of(regs.begin(), regs.end(), [&](const Region& r) { return r.id == b->first; });
+                b = !listed && t_list > b->second.t ? g_blocked.erase(b) : std::next(b);
             }
             for (const Region& rg : regs) {
+                g_seen_gen[rg.id] = rg.generation;
                 auto b = g_blocked.find(rg.id);
-                if (b != g_blocked.end() && b->second >= t_list) continue;   // released after the listing
+                if (b != g_blocked.end()) {
+                    if (b->second.gen ? rg.generation == b->second.gen : t_list <= b->second.t) continue;
+                    g_blocked.erase(b);   // a new file under the id
+                }
                 OpenFile& of = g_files[rg.id];
                 if (!of.f || of.gen != rg.generation) {
                     if (of.in_use > 0) continue;
@@ -525,6 +545,14 @@ void worker() {
             g_search_cancel.reset();
         }
         g_map_cv.notify_all();
+        // the message is made here, with no lock held (a long route's thinning takes a while)
+        uint64_t rid = 0;
+        std::string wire;
+        if (res == Result::OK) {
+            route.region = used.id;
+            rid = ++g_route_seq;
+            wire = route_wire(route, rid, used.id);
+        }
         std::string m_route, m_nav;
         {
             std::lock_guard<std::mutex> lk(g_mu);
@@ -541,23 +569,19 @@ void worker() {
                 continue;
             }
             if (res == Result::OK) {
-                route.region = used.id;
                 const bool first = job.kind == FIRST || !g_act.r;
                 drop_route_locked();
-                g_act.id = ++g_route_seq;
+                g_act.id = rid;
                 g_act.gen = used.generation;
                 g_act.to_lat = job.to_lat;
                 g_act.to_lon = job.to_lon;
-                g_act.wire = route_wire(route, g_act.id, used.id);
+                g_act.wire = std::move(wire);
                 g_said.assign(route.steps.size(), 0);
                 g_act.r = std::make_shared<const Route>(std::move(route));
                 const Route& r = *g_act.r;
                 g_state = "guiding";
                 g_why.clear();
                 g_retry_after = 0;
-                if (job.kind == FIRST && g_say_n >= 0 && g_start_due) {
-                    // (said at the next tick)
-                }
                 char line[160];
                 std::snprintf(line, sizeof line, "navigation: %s %.1f km, %zu steps, %.0f ms%s",
                               first ? "route" : "new route", r.dist_m / 1000.0, r.steps.size(), ms,
@@ -674,7 +698,10 @@ void tick_once() {
         // the position (rule G2)
         const bool have = !(loc.lat == 0 && loc.lon == 0) && is_finite_value(loc.lat) && is_finite_value(loc.lon);
         const bool moves = source_moves(loc.source);
-        const double age = loc.timestamp_ms > 0 ? (wall_ms() - loc.timestamp_ms) / 1000.0 : 0;
+        // a fix's age: since its time last changed here (not against the clock: a Pi
+        // without network time can be hours off the GPS time)
+        if (loc.timestamp_ms != g_fix_ms) g_fix_ms = loc.timestamp_ms, g_fix_seen = t;
+        const double age = loc.timestamp_ms > 0 ? t - g_fix_seen : 0;
         const bool fresh = have && (!moves || loc.timestamp_ms == 0 || age < FRESH_S);
         const bool usable = have && (!moves || loc.timestamp_ms == 0 || age < NO_POS_S);
         const double speed = moves && is_finite_value(loc.speed) ? std::max(0.0, loc.speed) : 0;
@@ -684,7 +711,8 @@ void tick_once() {
             g_no_pos_since = 0;
             if (g_state == "no_position") g_state = g_act.r ? "guiding" : "routing";
         } else {
-            if (g_no_pos_since == 0) g_no_pos_since = t;
+            // since the last fix (a fix too old: its time), else since the position went
+            if (g_no_pos_since == 0) g_no_pos_since = have && loc.timestamp_ms > 0 ? t - age : t;
             if (t - g_no_pos_since >= NO_POS_S && g_state != "failed" && g_state != "arrived") g_state = "no_position";
         }
         g_have_pos = usable;
@@ -726,9 +754,14 @@ void tick_once() {
                 else if (p.s >= g_s - 1e-9) g_seg = p.seg;
             }
             if (fresh) g_last_fix_t = t;
-            // off the route (rule G10)
-            if (p.off > NAV_OFF_M && fresh && speed > 1) g_off_ticks++;
-            else if (fresh) g_off_ticks = 0;
+            // off the route (rule G10): ticks that each bring a new fix (a 1 Hz
+            // receiver gives two ticks one fix: one noisy fix is not two)
+            const bool new_fix = fresh && (loc.timestamp_ms == 0 || loc.timestamp_ms != g_off_fix_ms);
+            if (new_fix) {
+                g_off_fix_ms = loc.timestamp_ms;
+                if (p.off > NAV_OFF_M && speed > 1) g_off_ticks++;
+                else g_off_ticks = 0;
+            }
             const bool job = g_job_running || g_pending;
             if (g_state == "guiding" && g_off_ticks >= OFF_TICKS) g_state = "off_route";
             if (g_state == "off_route") {
@@ -815,7 +848,12 @@ void release_region(const std::string& id) {
     bool had = false;
     {
         std::unique_lock<std::mutex> lk(g_map_mu);
-        g_blocked[id] = now_s();
+        Block bl;
+        bl.t = now_s();
+        auto f = g_files.find(id);
+        if (f != g_files.end() && f->second.f) bl.gen = f->second.gen;
+        else if (auto sg = g_seen_gen.find(id); sg != g_seen_gen.end()) bl.gen = sg->second;
+        g_blocked[id] = bl;
         auto it = g_files.find(id);
         if (it != g_files.end()) {
             had = true;

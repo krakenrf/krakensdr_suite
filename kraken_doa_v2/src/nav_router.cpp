@@ -249,6 +249,18 @@ bool island(const RoadFile& f, uint32_t piece) {
     return seen.size() < ISLAND_NODES;
 }
 
+// islands are passed over only for a road that is not one within ISLAND_SKIP_M
+// more than the nearest (a small net of its own far from any other - a village
+// on an island - is still the end; the search then says "No route by road")
+constexpr double ISLAND_SKIP_M = 300;
+bool skip_islands(const RoadFile& f, const std::vector<Snap>& v) {
+    for (const Snap& s : v) {
+        if (s.distance_m > v[0].distance_m + ISLAND_SKIP_M) break;
+        if (!island(f, s.piece)) return true;
+    }
+    return false;
+}
+
 bool moving(const Endpoint& e) { return e.heading_valid && e.speed_mps > 2.0 && is_finite_value(e.heading_deg); }
 
 }  // namespace
@@ -256,9 +268,10 @@ bool moving(const Endpoint& e) { return e.heading_valid && e.speed_mps > 2.0 && 
 bool snap_start(const RoadFile& f, const Endpoint& from, double radius_m, Snap* out) {
     std::vector<Snap> v;
     if (f.nearest(from.lat, from.lon, radius_m, 8, &v) <= 0 || v.empty()) return false;
-    // the nearest that is not on an island (none: the nearest)
+    // the nearest that is not on an island (none near: the nearest)
+    const bool skip = skip_islands(f, v);
     size_t first = 0;
-    while (first < v.size() && island(f, v[first].piece)) first++;
+    while (skip && first < v.size() && island(f, v[first].piece)) first++;
     if (first == v.size()) first = 0;
     *out = v[first];
     if (!moving(from)) return true;
@@ -266,7 +279,7 @@ bool snap_start(const RoadFile& f, const Endpoint& from, double radius_m, Snap* 
     for (size_t i = first; i < v.size(); i++) {
         const Snap& s = v[i];
         if (s.distance_m > v[first].distance_m + 15) break;
-        if (island(f, s.piece)) continue;
+        if (skip && island(f, s.piece)) continue;
         const double d = piece_dir_at(f, s, &buf);
         const bool ab = s.edge_ab != roads::NO_EDGE && std::fabs(angle_diff(from.heading_deg, d)) <= 60;
         const bool ba = s.edge_ba != roads::NO_EDGE && std::fabs(angle_diff(from.heading_deg, d + 180)) <= 60;
@@ -283,10 +296,11 @@ bool snap_dest(const RoadFile& f, double lat, double lon, double radius_m, Snap*
     if (f.nearest(lat, lon, radius_m, 64, &v) <= 0 || v.empty()) return false;
     // the nearest not on an island, a minor road before a major one
     const Snap* major = nullptr;
+    const bool skip = skip_islands(f, v);
     for (const Snap& s : v) {
         uint32_t a, b, len, at, dirs;
         Attr A;
-        if (!f.piece(s.piece, &a, &b, &len, &at, &dirs) || !f.attr(at, &A) || island(f, s.piece)) continue;
+        if (!f.piece(s.piece, &a, &b, &len, &at, &dirs) || !f.attr(at, &A) || (skip && island(f, s.piece))) continue;
         if (!is_major(A)) {
             *out = s;
             return true;
@@ -873,7 +887,6 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
         s.why = "the start";
         out.push_back(s);
     }
-    // the name last said (a continue is for a new name, not for one that comes back after a bridge)
     const size_t nn = B.node_at.size();
     for (size_t j = 0; j < nn && j + 1 < B.edges.size(); j++) {
         const uint32_t ein = B.edges[j], eo = B.edges[j + 1];
@@ -965,13 +978,24 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
             s.dest.clear();
             s.why = "a link onto a motorway / trunk road";
         } else if (alts.empty()) {
-            // no other way on: the road goes on - only a new name is said
+            // no other way on: the road goes on - only a new name is said; but a bend of a
+            // turn's angle just after a turn of the same side is that turn's second half (a
+            // dual carriageway's gap: rule R10 makes the two one)
             s.type = "";
+            if (std::fabs(ang) >= 50 && !out.empty() && out.back().type == "turn" && (out.back().angle > 0) == (ang > 0) &&
+                r.cum_m[li] - r.cum_m[out.back().at] < DUAL_M) {
+                s.type = "turn";
+                s.mod = turn_mod(ang);
+                s.why = "the second half of a turn";
+            }
         } else {
             const bool same = same_road(Ai, Ao);
             const double m = std::fabs(ang);
             const bool straightest = !straight || m <= std::fabs(straight->ang);
-            if (straight && m < 35 && std::fabs(straight->ang) < 35 && !(same && straightest && m < 20 && !same_road(Ai, straight->A))) {
+            // a fork - unless one way is the road going on nearly straight and the other is
+            // another road (that one is the road going on, or a slight turn off it)
+            const bool main_on = straight && std::fabs(straight->ang) < 20 && same_road(Ai, straight->A) && !same && m >= 20;
+            if (straight && m < 35 && std::fabs(straight->ang) < 35 && !(same && straightest && m < 20 && !same_road(Ai, straight->A)) && !main_on) {
                 s.type = "keep";
                 s.mod = ang > straight->ang ? "right" : "left";
                 s.why = "a fork: two ways on within 35 degrees";
@@ -993,6 +1017,16 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
             // not a short bridge / tunnel with a name of its own)
             const std::string_view ni = f.str(Ai.name), no = f.str(Ao.name);
             bool say = !no.empty() && no != ni && !(Ai.ref && Ai.ref == Ao.ref);
+            if (say && (Ai.flags & (roads::WAY_BRIDGE | roads::WAY_TUNNEL))) {
+                // off a bridge / tunnel back onto the name before it: the road just goes on
+                for (size_t k = j + 1; k-- > 0;) {
+                    Attr Ak;
+                    if (!attr_of(B.edges[k], &Ak)) break;
+                    if ((Ak.flags & (roads::WAY_BRIDGE | roads::WAY_TUNNEL)) && Ak.name == Ai.name) continue;
+                    if (Ak.name == Ao.name) say = false;
+                    break;
+                }
+            }
             if (say && (Ao.flags & (roads::WAY_BRIDGE | roads::WAY_TUNNEL))) {
                 // the stretch under the new name
                 double len = 0;
@@ -1027,7 +1061,7 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
         s.why = "the end";
         out.push_back(s);
     }
-    // rule R10: two turns of one side within 30 m of road are one (a dual
+    // rule R10: two turns of one side within DUAL_M of road are one (a dual
     // carriageway's two crossings: a turn, or a U-turn); two steps closer than
     // 5 m are one (the second, at the first's place) unless both are turns
     std::vector<Step> v;
