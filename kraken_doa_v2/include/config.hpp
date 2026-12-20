@@ -55,7 +55,7 @@ constexpr double NAV_OFF_M = 40;                 // further from the route: off 
 constexpr double NAV_REROUTE_MIN_S = 5;          // a new route off the route at most this often
 constexpr double NAV_EST_MIN_S = 15;             // a new route to a moving estimate at most this often
 constexpr double NAV_ROUTE_MAX_S = 20;           // a search's time limit
-constexpr uint32_t NAV_SEARCH_MAX_NODES = 3000000;   // a search's labels: 16 B + about 40 B of table and heap each (nav-router.md)
+constexpr uint32_t NAV_SEARCH_MAX_NODES = 3000000;   // a search's labels, both sides: ~70 B each measured, ~210 MB at the cap (nav-router.md)
 
 constexpr uint32_t TCP_MAGIC = 0x4D434851; // 'MCHQ'
 

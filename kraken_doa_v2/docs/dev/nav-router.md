@@ -38,9 +38,10 @@ are a direct route (one edge, cut at both ends) that the search can beat.
 **Memory**: per side a label array (16 B: g, the edge, the parent with the
 phase and a done bit), an open-addressed hash table edge*3+phase -> label
 (8 B slots, murmur3's finaliser as the hash - a multiplicative hash gave a
-3 s outlier on NZ), and a binary heap of (key, label). About 56 B per label
-in all; `NAV_SEARCH_MAX_NODES` (3 000 000) caps the labels of both sides:
-at most ~170 MB, the whole of New Zealand's longest route (Cape Reinga to
+3 s outlier on NZ), and a binary heap of (key, label): about 70 B per label
+in all, measured (peak RSS less the mapped file over the labels of the
+largest search). `NAV_SEARCH_MAX_NODES` (3 000 000) caps the labels of both
+sides: ~210 MB at the cap; New Zealand's longest route (Cape Reinga to
 Bluff, 1.66 M labels) fits. The edges' directions at their ends (15 m in)
 are kept in a direct-mapped cache of 2 x 32768 entries (768 KiB). Nothing is
 written to disk, nothing is prepared ahead (rule R6).
@@ -205,7 +206,7 @@ routes again (job REGION) when its generation changed.
 | `off_route` | more than `NAV_OFF_M` from the line at 3 new fixes running (each fresh - under 3 s - and over 1 m/s); a new route is asked at most every `NAV_REROUTE_MIN_S`; back on the line before one comes: `guiding` |
 | `arrived` | within 30 m of road of the end (or past it); a point destination ends 20 s later (`on:false`); a followed estimate stays on |
 | `no_position` | no usable position for 5 s: lat and lon 0, or the fix's time unchanged for 5 s (the age of a fix is measured from when its time last changed here, not against the clock - a Pi without network time can be hours off the GPS's) |
-| `failed` | no route: `why` = R1 / R6 / R7's sentence or "The road data was removed"; the route kept if there was one (an off-route search that fails keeps the old route and tries again after 15 s); with no route, tried again every 15 s once the station has moved 100 m (or always for a followed estimate), so a navigation started before the road data was ready recovers by itself |
+| `failed` | no route: `why` = R1 / R6 / R7's sentence or "The road data was removed"; the route kept if there was one (an off-route search that fails keeps the old route and tries again after 15 s); with no route, looked at every 15 s: tried again when the road data changed (a region ready, replaced, back - so a navigation started before its region was ready recovers by itself) or, unless the data was removed, when the station has moved 100 m or the destination is a followed estimate |
 
 - **Progress (G9)**: the nearest point of the line in a window from 30 m
   behind the last position to 100 m + the speed (at least 15 m/s) x 1.5 x
@@ -272,12 +273,80 @@ recording too).
 
 ## 7. Measurements
 
-MEASUREMENTS
+Dev machine: 11th Gen Intel i7-11800H, 16 threads, 2026-12-20, `-O3
+-march=native -ffast-math -fno-finite-math-only`, New Zealand's file of
+61 MB (imported with this tree's importer). The machine was shared with
+other jobs; the load is said with each figure. Raw outputs in nav-b's
+scratch (`out/...`, below), first line the commit.
+
+| What | Figure | Load | Raw |
+|---|---|---|---|
+| 500 trips of 20 - 40 km by road (pairs 12 - 40 km apart, the first 500 with such a route) | median 42.5 ms, p95 145.5, max 1204 (labels: median 40 k, p95 106 k, max 823 k) | 24 | `out/r13/r13.txt` |
+| the same, an earlier run of the same search | median 19 - 21 ms, p95 65 - 80, max 259 - 277 | 6 - 14 | `t/p*.txt` (no commit line) |
+| 500 trips 20 - 40 km apart in a straight line | median 52.6 ms, p95 627, max 1376 (harbours, the Waiheke ferry) | 24 | `out/r13/r13.txt` |
+| 100 pairs anywhere in NZ: the worst | 3241 ms, 1440 km, 1.67 M labels (median 1046 ms) | 24 | `out/r13/r13.txt` |
+| Cape Reinga -> Bluff | 1426 ms, 2092 km, 1.66 M labels, 82 steps | 24 | `out/r6/r6.txt` |
+| peak RSS: 1500 trips / 100 country-wide pairs | 110 MB / 185 MB (incl. the touched pages of the 61 MB file) | | `out/r13/trips.time`, `country.time` |
+| cancel: the flag to the search's return, 20 searches | worst 1.26 ms | | `out/r6/r6.txt` |
+| time cap 50 ms | returned after 50.2 ms | | `out/r6/r6.txt` |
+| a release (the hook) while a search runs, 200 | slowest 8.3 ms | | `out/engine/release.txt` |
+| `nav::stop()` during a search | 4.4 ms | | `out/engine/release.txt` |
+| a 1743 km route of 222 638 points (synthetic) | route + message 202 ms; the line 7 322 B, 871 points (2 m thinning would pass 1 MiB) | | `out/wire/wire.txt`, the receiver's log |
+| an Auckland route's line at 2 m | 270 points -> 56 sent, every point within 1.92 m | | `out/wire/wire.txt` |
+
+Per label about 0.75 us on the quiet machine, 1.4 us at load 24 (thread
+CPU time grows as much as the wall time: hyper-threads shared, not waiting).
+R13's 100 ms at the 95th percentile held on the quieter machine and not at
+load 24.
 
 ## 8. Tests
 
-TESTS
+Scratch `/home/carl/.claude/jobs/2572c977/tmp/nav/b/`: the tools in `t/`,
+the outputs in `out/`. The TEST receiver: the tree copied to `tb/` (`tbt/`
+ThreadSanitizer) with ports 28300 - 28307 (`mktb.sh`, `kit/moveports.py`),
+run by `stack.sh` as `kraken_doa_nvb` with a stand-in gpsd
+(`kit/gpsd_stub.py`) and NZ / Fiji / a synthetic file in its `roads/`.
+
+| # | Test | Result | Output |
+|---|---|---|---|
+| 1 | R12: router against `t/ref.cpp` (plain Dijkstra over dense arrays, its own cost tables, no heuristic, heap run empty), 500 random NZ pairs (261 with a heading) and 200 Fiji (107) | 500 / 500 and 200 / 200 equal to 0.1 s (NZ 488 OK, 12 NO_PATH; Fiji 86 OK, 114 NO_PATH: islands) | `out/r12/r12.txt` |
+| 1 | mutants of `nav_router.cpp`, 60 pairs each: turn sides swapped, signals free, restrictions ignored, restricted roads anywhere, link speed 0.7, unpaved free, slight turn free, heuristic 60 km/h, start U-turn 45 s | all caught (6 - 60 of 60 different); "a U-turn anywhere" 0 of 60, 1 of 500 (a U-turn at the start costs the same 90 s, so one where the road goes on rarely wins) | `out/r12/r12.txt`, `r12b.txt` |
+| 2, 3 | synthetic maps (`t/syn.py`, `kit/mkpbf.py` -> the importer -> `t/navtool json`): R3 (heading both ways, slow, across), R4 (each speed, maxspeed / mph, unpaved, toll, signals / stop / give way, turns by side, both driving sides, ferry), R5 (one-way, bollard, gate, no_ / only_ restrictions, restricted road through / at the start / at the end), R7, R2 (motorway beside, end_gap, arrive side), R9 (each turn band, keep, exit + exit_ref + dest, merge, roundabout exits both windings, ferry, continue rules), R10 (a dual carriageway's two turns, two steps 3 m apart) | 71 / 71 | `out/syn/syn.txt` |
+| 3 | 200 NZ routes 2 - 60 km: every `at` inside the line, no two steps at one point, ordered, a reason on each, `dist_m` summing to the length, depart first and arrive last; 20 printed in full | 199 OK + 1 NO_PATH, 0 bad | `out/r9/nz_steps.txt` |
+| 4 | R1 (two regions; start in each; destination in the other; start at sea), R2 (a destination 10 km off the coast; beyond 25 km), R6 (cancel x20, label cap, time cap), the sentences | 13 / 13 | `out/r6/r6.txt` |
+| 5 | R13 timings | section 7 | `out/r13/r13.txt` |
+| 6 | the wire against the TEST receiver (`t/wire.py`): every field in routing / guiding / failed / no_position / off, the refusals (with and without a valid req), the name cleaning, the connect sync off and on, GET_NAV, no echo, nothing in the settings, the line decoded against the router's own (2 m), steps' points, a route over 1 MiB | 42 / 42 | `out/wire/wire.txt` |
+| 7 | a drive through the stand-in gpsd (`t/drive.py`): real speed with 5 m noise, an excursion, an 8 s gap, 20 s still, a U-turn, arrival and the end 20 s later; 4x with 30 m noise | 20 / 20; 13 / 13 (at 4x two `now` were passed between ticks: `near` was said) | `out/drive/real.txt`, `fast.txt` |
+| 8 | a followed estimate at the engine boundary (`t/gtool.cpp`: nav_guide.cpp linked with stand-ins for the position, `rdfmap::estimate` and the broadcast): refusal, follow, 50 / 300 m no new route, 1 km new route, 15 s spacing, stale, back, arrived stays on, GET_NAV x2000 while the tick reads | 15 / 15 | `out/engine/est.txt` |
+| 9 | the release hook 200 times (65 deletes, 135 replaces, 67 while a search ran), stop during a search; a failed navigation recovering when a region becomes ready | 6 / 6; 2 / 2 | `out/engine/release.txt`, `recover.txt` |
+| 9 | ThreadSanitizer (GCC 11 with `t/tsan_fix.h`: its libtsan lacks `pthread_cond_clockwait`, false double-lock reports without it): the engine tests (est, recover, release x60 on a short route); the receiver (`tbt/`) under tests 6 and 7 (4x) | engine: 0 reports; receiver: 6 reports, none with a nav frame (web_server_main / updater broadcast at start, log stream writes from several threads) | `out/tsan/` |
+| 10 | privacy: every file the TEST receiver wrote and its log searched for the destinations, names, route points and command text | 0 hits; the log's navigation lines carry no position or name | `out/privacy/privacy.txt` |
 
 ## 9. Not done, not verified, proposed
 
-NOTDONE
+- A followed estimate end to end (a fake heimdall, DoA, the DF mapper
+  building an estimate while the station moves): only at the engine
+  boundary (test 8). The getter itself is three lines under the mapper's
+  lock.
+- A refusal for a caller that is not a page: no outside path reaches it (the
+  assistant has no raw command tool; `NAV_` is never saved, so never
+  replayed); checked by reading.
+- R13 on an idle machine: the last run was at load 24 (p95 145 ms); the
+  earlier p95 of 65 - 80 ms was at load 6 - 14.
+- The Windows (MinGW) and Linux-glibc (zig) syntax checks: neither is
+  installed here. The code uses no POSIX call (threads, chrono,
+  `std::filesystem` for the fallback listing only), 64-bit types for times
+  and counts. clang 14 + libstdc++ 12: the router compiles; the guidance
+  stops on `geo_address.hpp`'s `Json` (an existing header: `std::pair` of an
+  incomplete type) - not on its own code.
+- A Pi 4 / 5: not measured (the search's speed there, its memory).
+- Proposed for the contract: (1) R3 - a start against the heading says
+  only "Head <direction>"; a separate "Make a U-turn" step at the start
+  would read better (the page would need it as a step at the first point);
+  (2) the U-turn and turn costs only where there is a choice (section 2);
+  (3) the island rule and the relaxed second search of sections 1 and 3;
+  (4) R13's "trips of 20 - 40 km" read as by road; (5) a `failed`
+  navigation with no route tries again when the road data changes or the
+  station moves 100 m (G5 says only "until NAV_STOP or a new NAV_GO");
+  (6) `say` null in a new navigation until its first (n goes on); (7) an
+  ack only with a valid `req`.
