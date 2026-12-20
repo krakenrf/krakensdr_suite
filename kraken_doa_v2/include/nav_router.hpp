@@ -99,22 +99,26 @@ const char* result_sentence(Result r);
 
 struct Limits {
     uint32_t max_labels = 0;           // NAV_SEARCH_MAX_NODES
-    double max_s = 0;                  // NAV_ROUTE_MAX_S
+    double max_s = 0;                  // NAV_ROUTE_MAX_S: one budget for the strict and the relaxed search together
     double snap_start_m = 0, snap_dest_m = 0;
 };
 Limits default_limits();   // from config.hpp
 
 // The ends on the road (rule R2). The start: the nearest road position within
-// snap_start_m; with a heading (and speed over 2 m/s) a road within 15 m of
-// the nearest whose direction there is within 60 degrees of the heading wins
+// snap_start_m; with a heading (finite, and speed over 2 m/s) a road within 15 m
+// of the nearest whose direction there is within 60 degrees of the heading wins
 // (a dual carriageway's other side). The destination: the nearest within
 // snap_dest_m that is not a motorway / trunk road, their links or a ferry,
-// unless no other is found.
+// unless no other is found. Either: a road in a tunnel only when no road in
+// the open lies within 20 m more (the heading never picks a tunnel's road over
+// one in the open). false for a position that is not finite or outside
+// +-90 / +-180.
 bool snap_start(const roads::RoadFile& f, const Endpoint& from, double radius_m, roads::Snap* out);
 bool snap_dest(const roads::RoadFile& f, double lat, double lon, double radius_m, roads::Snap* out);
 
 // One route over one file. cancel may be null. On OK *out is complete but
-// for region (the caller's).
+// for region (the caller's). A start position that is not usable (not finite,
+// outside +-90 / +-180) is NO_START, such a destination NO_DEST.
 Result route(const roads::RoadFile& f, const Endpoint& from, double to_lat, double to_lon, const Limits& lim,
              const std::atomic<bool>* cancel, Route* out);
 // The same from ends already snapped (route() snaps, then calls this).
