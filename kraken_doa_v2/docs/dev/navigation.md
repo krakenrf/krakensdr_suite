@@ -737,8 +737,8 @@ C9. **Drive mode - buttons**: twelve (two more): **Navigate** and
     **Cancel** until then); navigating - **Stop**, **Whole route** (fits
     the map to it; Follow brings the vehicle back), and the two rows
     above to change the destination. Navigate is lit while navigating.
-    Voice switches the spoken directions (lit when on; the speaker
-    pictogram's two states). On a receiver without directions both are
+    Voice switches the spoken directions (lit when on; the `speech`
+    pictogram - not the speaker, which is Audio's). On a receiver without directions both are
     dimmed and a press says "This receiver has no directions - update
     it" in the strip. In drive mode rule C1's question is not asked: a
     refusal or a `failed` state shows the receiver's sentence.
@@ -746,7 +746,9 @@ C10. **Drive mode - the turn card**: while navigating, a card with the
     next step's arrow (by `type` / `mod`, from the icon set: new
     pictograms in its style), the distance to it, the road's name or the
     sentence's short form ("Exit 23B", "2nd exit"), `then` as a small
-    second arrow, and a line "12 km · 14 min". Rule C4's states in its
+    second arrow, and a line "12 km · 14 min". The name has a line of its
+    own across the card beside the arrow (nothing shares it) and is cut
+    with an ellipsis only when it does not fit there. Rule C4's states in its
     place. The bearing readout stays what it is.
 C11. **Drive mode - sizes**: at every size of *drive-mode.md*'s table the
     turn card, the bearing card and the twelve buttons are all visible,
