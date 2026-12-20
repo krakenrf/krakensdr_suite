@@ -3,6 +3,13 @@
 <head>
 <title>KrakenSDR DoA - Heimdall Multi-Channel Spectrum</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<!-- Add to Home Screen: no browser bars, the callsign as its name, the suite's icon (navigation.md rule M17;
+     the receiver serves these from memory) -->
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <!-- The tab's icon: set by stnApplyHead (the station's swatch with a "K"). A link from the start, so the
      browser never asks the receiver for /favicon.ico (it answers unknown paths with this page) -->
 <link rel="icon" id="stn-favicon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=">
@@ -3841,7 +3848,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Station Information -->
     <div class="sb-section" data-sb="station">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign &amp; location are published to DOA_value.html and the API. <b>Mobile App</b> takes location from a phone app (pending — reports 0's for now); <b>Static</b> uses the values above; <span class="os-lin"><b>KrakenPi GPS</b> uses the gpsd-connected receiver.</span><span class="os-win"><b>Receiver GPS</b> uses gpsd - Windows has none of its own: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign &amp; location are published to DOA_value.html and the API. <b>Phone</b>: the position of a phone or tablet that has this page open. <b>Static</b> uses the values above; <span class="os-lin"><b>KrakenPi GPS</b> uses the gpsd-connected receiver.</span><span class="os-win"><b>Receiver GPS</b> uses gpsd - Windows has none of its own: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
@@ -3857,11 +3864,19 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         </div>
         <div class="ctrl-row">
           <label>Location</label>
-          <select id="location-source" onchange="setLocationSource(this.value)" style="flex:1">
-            <option value="mobile">Mobile App</option>
+          <select id="location-source" onchange="setLocationSource(this.value); phOnChoose(this.value)" style="flex:1">
+            <option value="mobile">Phone</option>
             <option value="static">Static</option>
             <option value="gps" selected>KrakenPi GPS</option>
           </select>
+        </div>
+        <!-- the location source Phone: this device's position for the station (PHONE POSITION in the script) -->
+        <div id="phone-pos-fields" style="display:none">
+          <div class="ctrl-row">
+            <label for="phone-feed-cb" style="flex:1" title="Sends this phone's or tablet's GPS position to the receiver while this page is open.">Use this device's position</label>
+            <input type="checkbox" class="sw" id="phone-feed-cb" onchange="phSwitch(this.checked)" title="Sends this phone's or tablet's GPS position to the receiver while this page is open.">
+          </div>
+          <div class="sb-note" id="phone-pos-st" role="status"></div>
         </div>
         <div id="static-location-fields" style="display:none">
           <div class="ctrl-row">
@@ -5620,6 +5635,9 @@ const stnNow = (function () {
   const c = stnCacheLoad('kdoa.station') || {};
   return {callsign: typeof c.callsign === 'string' ? c.callsign : '', color: stnValidId(c.color) ? c.color : STN_NONE};
 })();
+// The location source Phone (PHONE POSITION): the receiver's last {"phone_pos"} - null until one came (an
+// older receiver never sends it)
+let phRx = null;
 // ============================================================================
 // DIALOGS: the page's own confirm / alert / prompt - never the browser's (docs/dev/sidebar.md,
 // "Dialogs: confirm, alert, prompt"). Each returns a promise; requests wait in a queue and are
@@ -9424,6 +9442,7 @@ function applySyncCmdInner(cmd) {
     if (el && el.value !== v) el.value = v;
     const sf = $id('static-location-fields');
     if (sf) sf.style.display = (v === 'static') ? '' : 'none';
+    phOnSource(v);   // Phone: shown, fed or stopped (PHONE POSITION)
   }
   else if ((v = arg('STATIC_LOCATION:')) !== null) {
     const parts = v.split(',');
@@ -13871,6 +13890,7 @@ function connect() {
           else if(msg.ai_map) { aimOnLayers(msg.ai_map); }
           else if(msg.ai_page) { aiPageCmd(msg.ai_page); }
           else if(msg.voice2text) { v2tOnMessage(msg.voice2text); }
+          else if(msg.phone_pos) { phOnState(msg.phone_pos); }   // the location source Phone (PHONE POSITION)
           else if(msg.brg_hist) { bhOnStatus(msg.brg_hist); }
           else if(msg.brg_hist_at) { bhOnAt(msg.brg_hist_at); }
           else if(msg.brg_arch) { bhArchOnList(msg.brg_arch); }
@@ -19029,6 +19049,219 @@ function addTouchHandlers(el, down, move, up) {
     const lon = parseFloat(($id('static-lon') || {}).value) || 0;
     const hd  = parseFloat(($id('static-heading') || {}).value) || 0;
     send('STATIC_LOCATION:' + lat + ',' + lon + ',' + hd);
+  }
+
+  // ============================================================================
+  // PHONE POSITION (docs/dev/navigation.md section 12; docs/dev/nav-phone-position.md)
+  // ----------------------------------------------------------------------------
+  // The location source Phone: this device's Geolocation as the station's
+  // position. One page feeds at a time (the receiver's {"phone_pos"} names it);
+  // the switch "Use this device's position" claims it (PHONE_FEED), then each
+  // fix goes as PHONE_FIX - at most twice a second, the last one again every
+  // 2 s while nothing new comes (a device standing still is still there), none
+  // while the page is hidden. The switch is remembered per browser
+  // (kraken_phone_feed): a page loaded again feeds again by itself only when
+  // the browser allows Geolocation without asking - the permission question
+  // comes only after a press. Nothing of a position or of the permission goes
+  // anywhere but this receiver's socket; nothing of a position is stored.
+  // (phRx, the receiver's state, is in the globals block)
+  // ============================================================================
+  const PH_KEY = 'kraken_phone_feed', PH_DEV_KEY = 'kraken_phone_dev';
+  const PH_MIN_MS = 500, PH_AGAIN_MS = 2000, PH_AGAIN_MAX_MS = 60000, PH_POKE_MS = 10000;
+  function phRandId() {
+    const a = new Uint8Array(12), abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    try { crypto.getRandomValues(a); } catch (e) { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256); }
+    return Array.from(a, b => abc[b % abc.length]).join('');
+  }
+  const phPage = phRandId();   // this page load
+  const phDev = (() => {       // this browser (two tabs: the same)
+    try {
+      let d = localStorage.getItem(PH_DEV_KEY);
+      if (!/^[A-Za-z0-9]{8,32}$/.test(d || '')) { d = phRandId(); localStorage.setItem(PH_DEV_KEY, d); }
+      return d;
+    } catch (e) { return phRandId(); }
+  })();
+  let phOn = false;        // this page gives the position (or waits for its first fix to)
+  let phWatch = null;      // the Geolocation watch
+  let phLocal = '';        // why this page can't: 'insecure' | 'nogeo' | 'denied' | 'prompt' | ''
+  let phLast = null;       // the last fix {lat, lon, acc, spd, crs, alt, t, at}
+  let phSentAt = 0, phSentT = null, phTimer = null, phPoking = false;
+  let phClaim = null;      // {req, sock, seq}: the claim sent, on which socket, the state that answered it
+  let phSrcSeen = false, phLoadDone = false;
+  let phErr = '';          // the receiver's refusal of a claim
+  function phStored() { try { return localStorage.getItem(PH_KEY) === '1'; } catch (e) { return false; } }
+  function phStore(on) { try { if (on) localStorage.setItem(PH_KEY, '1'); else localStorage.removeItem(PH_KEY); } catch (e) {} }
+  function phSrc() { return ($id('location-source') || {}).value; }
+  function phSock() { return typeof ws !== 'undefined' && ws && ws.readyState === 1 ? ws : null; }
+  // (not send(): that one is quiet while a remote setting is applied, and these are no settings)
+  function phSend(m) { const s = phSock(); if (s) s.send(m); return !!s; }
+  function phCant() {
+    if (!window.isSecureContext) return 'insecure';
+    if (!navigator.geolocation) return 'nogeo';
+    return '';
+  }
+  // the permission without asking: 'granted' | 'prompt' | 'denied' | '' (the browser can't say)
+  function phPerm() {
+    try {
+      if (!navigator.permissions || !navigator.permissions.query) return Promise.resolve('');
+      return navigator.permissions.query({name: 'geolocation'}).then(p => p.state, () => '');
+    } catch (e) { return Promise.resolve(''); }
+  }
+
+  function phStart() {
+    phErr = '';
+    const why = phCant();
+    if (why) { phLocal = why; phOn = false; phRender(); return; }
+    phLocal = '';
+    phOn = true;
+    phStore(true);
+    phWatchOn();
+    if (!phTimer) phTimer = setInterval(phTick, PH_MIN_MS);
+    phRender();
+  }
+  // keep: the browser's switch stays on (another tab of it took over)
+  function phStop(keep, release) {
+    if (phWatch !== null) { try { navigator.geolocation.clearWatch(phWatch); } catch (e) {} phWatch = null; }
+    if (phTimer) { clearInterval(phTimer); phTimer = null; }
+    if (release && phRx && phRx.feeder === phPage) phSend('PHONE_FEED:' + JSON.stringify({req: phRandId(), page: phPage, dev: phDev, on: 0}));
+    phOn = false;
+    phLast = null;
+    phClaim = null;
+    if (!keep) phStore(false);
+    phRender();
+  }
+  function phWatchOn() {
+    if (phWatch !== null) { try { navigator.geolocation.clearWatch(phWatch); } catch (e) {} }
+    phWatch = navigator.geolocation.watchPosition(phOnPos, phOnErr, {enableHighAccuracy: true, maximumAge: 0});
+  }
+  function phOnPos(p) {
+    if (!phOn || !p || !p.coords) return;
+    const c = p.coords, fin = v => typeof v === 'number' && Number.isFinite(v);
+    phLast = {lat: c.latitude, lon: c.longitude, acc: c.accuracy, spd: fin(c.speed) ? c.speed : null,
+              crs: fin(c.heading) ? c.heading : null, alt: fin(c.altitude) ? c.altitude : null,
+              t: fin(p.timestamp) ? Math.round(p.timestamp) : Date.now(), at: Date.now()};
+    phLocal = '';
+    phFlush(false);
+    phRender();
+  }
+  function phOnErr(e) {
+    if (!phOn) return;
+    if (e && e.code === 1) { phStop(false, true); phLocal = window.isSecureContext ? 'denied' : 'insecure'; phRender(); }
+    // (unavailable, timeout: the watch goes on - "Waiting for GPS…")
+  }
+  // the last fix to the receiver: when it is new (at most every PH_MIN_MS), or again (again = true)
+  function phFlush(again) {
+    const s = phSock();
+    if (!phOn || !phLast || !s || !phRx) return;
+    const now = Date.now();
+    if (now - phSentAt < PH_MIN_MS) return;   // (the tick sends it)
+    if (!again && phLast.t === phSentT) return;
+    if (!phClaim || phClaim.sock !== s) {
+      phClaim = {req: phRandId(), sock: s, seq: -1};
+      phSend('PHONE_FEED:' + JSON.stringify({req: phClaim.req, page: phPage, dev: phDev, on: 1}));
+    }
+    const f = phLast;
+    phSend('PHONE_FIX:' + JSON.stringify({page: phPage, lat: f.lat, lon: f.lon, acc: f.acc, spd: f.spd, crs: f.crs, alt: f.alt, t: f.t}));
+    phSentAt = now;
+    phSentT = f.t;
+  }
+  function phTick() {
+    if (!phOn || !phLast) return;
+    if (phLast.t !== phSentT) { phFlush(false); return; }
+    if (document.hidden) return;   // hidden: nothing again (the other pages say the position is lost)
+    const now = Date.now();
+    if (now - phSentAt >= PH_AGAIN_MS && now - phLast.at < PH_AGAIN_MAX_MS) phFlush(true);
+    // nothing new for a while: ask once for a fresh fix (a device that delivers only on a move)
+    if (now - phLast.at > PH_POKE_MS && !phPoking) {
+      phPoking = true;
+      navigator.geolocation.getCurrentPosition(p => { phPoking = false; phOnPos(p); },
+                                               () => { phPoking = false; }, {enableHighAccuracy: true, maximumAge: 0, timeout: 8000});
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && phOn) { phWatchOn(); phFlush(true); }   // (a browser may have stopped the watch)
+  });
+
+  // {"phone_pos":{seq, feeder, dev, state, acc, ack}}: connect sync, every change, a claim's answer
+  function phOnState(st) {
+    if (!st || typeof st !== 'object') return;
+    phRx = st;
+    const s = phSock();
+    if (st.ack && phClaim && st.ack.req === phClaim.req) {
+      phClaim.seq = st.seq;
+      if (!st.ack.ok) { phErr = String(st.ack.error || ''); phStop(true, false); return; }
+    }
+    if (phOn && phClaim && st.feeder && st.feeder !== phPage &&
+        ((phClaim.seq >= 0 && st.seq > phClaim.seq) || phClaim.sock !== s)) {
+      // another page took over - after our claim was answered, or while this socket was away
+      // (no claim yet - waiting for the first fix - or not answered yet: an older state)
+      phStop(st.dev === phDev, false);
+      return;
+    }
+    if (phOn && !st.feeder && phClaim && phClaim.seq >= 0 && st.seq > phClaim.seq) phClaim = null;   // (lost, e.g. the receiver restarted: claim again)
+    if (phOn && phLast && Date.now() - phLast.at < PH_AGAIN_MS) phFlush(true);
+    phMaybeResume();
+    phRender();
+  }
+  // LOCATION_SOURCE: from the receiver (an echo, the connect sync)
+  function phOnSource(v) {
+    phSrcSeen = true;
+    if (v !== 'mobile' && phOn) phStop(false, false);   // Static / GPS: no position asked, nothing sent
+    phMaybeResume();
+    phRender();
+  }
+  // a press on the Location select: Phone switches this device on
+  function phOnChoose(v) {
+    if (v !== 'mobile') { if (phOn) phStop(false, true); phLocal = ''; phRender(); return; }
+    phLoadDone = true;
+    if (phRx) phStart(); else phRender();
+  }
+  // the switch
+  function phSwitch(on) {
+    phLoadDone = true;
+    if (on && phRx) phStart();
+    else if (on) phRender();
+    else phStop(false, true);
+  }
+  // once per page load: a browser that gave the position before gives it again, when allowed without asking
+  function phMaybeResume() {
+    if (phLoadDone || !phRx || !phSrcSeen) return;
+    phLoadDone = true;
+    if (phSrc() !== 'mobile' || !phStored() || phOn) return;
+    if (phRx.feeder && phRx.dev !== phDev) { phStore(false); return; }   // another device gives it now
+    const why = phCant();
+    if (why) { phLocal = why; phRender(); return; }
+    phPerm().then(p => {
+      if (phOn || phSrc() !== 'mobile') return;
+      if (p === 'granted') phStart();
+      else { phLocal = p === 'denied' ? 'denied' : 'prompt'; phRender(); }
+    });
+  }
+
+  const PH_LOCAL_TEXT = {insecure: 'Needs HTTPS', nogeo: 'This browser has no location',
+                         denied: 'Location is blocked for this page', prompt: 'Press to allow location'};
+  function phText() {
+    if (!phRx) return 'This receiver can\u2019t take a phone\u2019s position - update it';
+    const st = phRx, acc = Number.isFinite(st.acc) ? Math.round(st.acc) : null;
+    if (phOn) {
+      if (st.feeder === phPage && acc !== null && st.state === 'ok') return 'Position \u00b1' + acc + ' m';
+      if (st.feeder === phPage && acc !== null && st.state === 'poor') return 'Poor GPS: \u00b1' + acc + ' m';
+      return 'Waiting for GPS\u2026';
+    }
+    if (phErr) return phErr;
+    if (st.feeder && st.feeder !== phPage) return st.state === 'lost' ? 'Phone position lost' : 'Another device gives the position';
+    if (phLocal) return PH_LOCAL_TEXT[phLocal] || '';
+    return 'No device gives the position';
+  }
+  function phRender() {
+    const box = $id('phone-pos-fields');
+    if (!box) return;
+    const show = phSrc() === 'mobile';
+    box.style.display = show ? '' : 'none';
+    const cb = $id('phone-feed-cb');
+    if (cb) { cb.checked = phOn; cb.disabled = !phRx; }
+    const t = $id('phone-pos-st');
+    if (t) t.textContent = show ? phText() : '';
   }
 
   // --- Digital decoders (one per VFO, any number at once) ---
@@ -25626,7 +25859,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function mapSelectObj(w) {
     const st = w === 'st', pl = w && w.startsWith('pl:') ? w.slice(3) : null, vs = w && !st && !pl ? w : null;
     if (st && !mapStSel) mapStatusFlash(mapStaticSource() ? 'Station selected: drag it to move it, drag the round handle to turn its heading (Esc: done)' :
-      `The station's position comes from ${(($id('location-source') || {}).value) === 'gps' ? 'the GPS' : 'the mobile app'} - right-click the map → "Set station here" to place it by hand`);
+      `The station's position comes from ${(($id('location-source') || {}).value) === 'gps' ? 'the GPS' : 'the phone'} - right-click the map → "Set station here" to place it by hand`);
     if (vs && vs !== vsSel) { const it = vsGet(vs); if (it) mapStatusFlash(`“${it.name}” selected: drag it to move its viewshed (Esc: done${it.st ? '' : ', Del: delete'})`); }
     if (pl && pl !== plSel) mapStatusFlash(`The link's ${plEnds() && plEnds().tx.site ? 'RX' : 'TX'} selected: drag it to move it (Esc: done${pl === 'far' ? ', Del: delete the link' : ''})`);
     mapStSel = st;
@@ -25716,7 +25949,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const sel = $id('location-source');
     if (sel && sel.value !== 'static') {
       uiConfirm({title: 'Use a fixed location', icon: 'antenna', ok: 'Use fixed location',
-                 text: `The station's position comes from ${sel.value === 'gps' ? 'the GPS' : 'the mobile app'} now. Use a fixed location here instead?`}).then(yes => {
+                 text: `The station's position comes from ${sel.value === 'gps' ? 'the GPS' : 'the phone'} now. Use a fixed location here instead?`}).then(yes => {
         if (!yes || !mkOnline()) return;
         if (sel.value !== 'static') { sel.value = 'static'; setLocationSource('static'); }
         mapSetStationNow(at);

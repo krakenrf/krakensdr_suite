@@ -8,6 +8,7 @@
 #include "playback.hpp"
 #include "networking/data_receiver.hpp"
 #include "networking/gpsd_client.hpp"
+#include "mobile_pos.hpp"
 #include "utils/json_escape.hpp"
 
 void StationInfo::setId(const std::string& id) {
@@ -170,6 +171,17 @@ void StationInfo::clearPlaybackOverride() {
     ov_on_ = false;
 }
 
+bool StationInfo::overridden() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return ov_on_;
+}
+
+GpsFix station_gps_fix(LocationSource s) {
+    if (s == LocationSource::GPS) return gps_client.get();
+    if (s == LocationSource::MOBILE) return mobilepos::fix();
+    return GpsFix{};
+}
+
 StationLocation StationInfo::resolve() const {
     StationLocation out;
     {
@@ -197,11 +209,11 @@ StationLocation StationInfo::resolve() const {
             out.heading_valid = true;   // user-specified
             out.from_compass = false;
         }
-        // MOBILE: leave everything at 0 (phone-app path not implemented).
     }
 
-    if (out.source == LocationSource::GPS) {
-        GpsFix f = gps_client.get();
+    // GPS and the phone: the same snapshot, read the same way (rule M6)
+    if (out.source == LocationSource::GPS || out.source == LocationSource::MOBILE) {
+        GpsFix f = station_gps_fix(out.source);
         if (f.has_fix()) {
             out.lat = f.lat;
             out.lon = f.lon;
@@ -222,4 +234,16 @@ StationLocation StationInfo::resolve() const {
     }
 
     return out;
+}
+
+std::string web_app_manifest(bool hide_callsign) {
+    std::string name = hide_callsign ? std::string() : station_info.getId();
+    if (name.find_first_not_of(" \t") == std::string::npos) name = "KrakenSDR";
+    const std::string n = json_escape(name);
+    return "{\"name\":\"" + n + "\",\"short_name\":\"" + n + "\","
+           "\"start_url\":\"/\",\"scope\":\"/\",\"display\":\"standalone\",\"orientation\":\"any\","
+           "\"background_color\":\"#05080c\",\"theme_color\":\"#0b0f14\",\"icons\":["
+           "{\"src\":\"/app-icons/192.png\",\"sizes\":\"192x192\",\"type\":\"image/png\",\"purpose\":\"any\"},"
+           "{\"src\":\"/app-icons/512.png\",\"sizes\":\"512x512\",\"type\":\"image/png\",\"purpose\":\"any\"},"
+           "{\"src\":\"/app-icons/maskable-512.png\",\"sizes\":\"512x512\",\"type\":\"image/png\",\"purpose\":\"maskable\"}]}";
 }

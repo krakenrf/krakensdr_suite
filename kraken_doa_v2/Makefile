@@ -205,6 +205,7 @@ endif
 APP_SRCS = \
 	$(SRCDIR)/main.cpp \
 	$(SRCDIR)/station_info.cpp \
+	$(SRCDIR)/mobile_pos.cpp \
 	$(SRCDIR)/doa_logger.cpp \
 	$(SRCDIR)/wb_board.cpp \
 	$(SRCDIR)/app_version.cpp \

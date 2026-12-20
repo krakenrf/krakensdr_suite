@@ -25,6 +25,8 @@
 #include "channel_manager.hpp"
 #include "networking/gpsd_client.hpp"
 #include "station_info.hpp"
+#include "mobile_pos.hpp"
+#include "app_icons.hpp"
 #include "signal_processing/fft_processor.hpp"
 #include "signal_processing/bin_doa.hpp"
 #include "doa_logger.hpp"
@@ -1062,6 +1064,18 @@ void WebSocketServer::verify_ssl_certificates() {
     certstatus::init();
 }
 
+// a Home Screen icon (navigation.md rule M17; include/app_icons.hpp, made by tools/make_app_icon.py)
+template <typename Res>
+void send_app_icon(Res* res, uWS::HttpRequest* req) {
+    if (!request_allowed(req)) { refuse_request(res, req); return; }
+    const unsigned char* d = nullptr;
+    std::size_t n = 0;
+    if (!app_icons::find(req->getUrl(), d, n)) { res->writeStatus("404 Not Found")->end("not found"); return; }
+    res->writeHeader("Content-Type", "image/png")
+       ->writeHeader("Cache-Control", "max-age=86400")
+       ->end(std::string_view(reinterpret_cast<const char*>(d), n));
+}
+
 uWS::SSLApp WebSocketServer::create_ssl_app() {
     uWS::SocketContextOptions ssl_options = {};
     ssl_options.key_file_name = SSL_KEY_FILE;
@@ -1612,6 +1626,16 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                ->writeHeader("Cache-Control", "private, max-age=3600")
                ->end(buf.str());
         })
+        // the Home Screen (navigation.md rule M17): the manifest and its icons, from memory
+        .get("/manifest.webmanifest", [](auto* res, auto* req) {
+            if (!request_allowed(req)) { refuse_request(res, req); return; }
+            res->writeHeader("Content-Type", "application/manifest+json")
+               ->writeHeader("Cache-Control", "no-cache")
+               ->end(web_app_manifest(auth_required()));
+        })
+        .get("/app-icons/*", [](auto* res, auto* req) { send_app_icon(res, req); })
+        .get("/apple-touch-icon.png", [](auto* res, auto* req) { send_app_icon(res, req); })
+        .get("/apple-touch-icon-precomposed.png", [](auto* res, auto* req) { send_app_icon(res, req); })
         .get("/*", [](auto* res, auto* /*req*/) {
             string html_content = load_html_content();
             res->writeHeader("Content-Type", "text/html; charset=utf-8")
@@ -1776,6 +1800,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             }
 
             // a page's own command (power commands are taken only from here)
+            mobilepos::PageSocket page_sock(reinterpret_cast<uintptr_t>(ws));   // (Phone: which page sends a fix)
             ControlHandler::handle_page_message(message);
         },
         
@@ -1786,6 +1811,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
         },
 
         .close = [](auto* ws, int code, string_view reason) {
+            mobilepos::socket_closed(reinterpret_cast<uintptr_t>(ws));   // the page giving the phone position: at once (rule M13)
             g_pending_auth.erase(ws);
             g_spec_sockets.erase(ws);
             if (g_sweep_sockets.erase(ws)) publish_sweep_views();

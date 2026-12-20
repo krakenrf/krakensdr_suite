@@ -200,6 +200,30 @@ int connect_gpsd(const char* host, int port) {
 
 }  // namespace
 
+// The movement heading of a fix - the one rule of both moving location
+// sources, gpsd and the phone (docs/dev/navigation.md rule M6): the receiver's
+// own course over the ground when it sends one ("track"; a phone browser's
+// coords.heading, which it gives only while moving); without one, the bearing
+// from the previous position once the fix has moved >= 3 m at >= 0.5 m/s.
+// Otherwise the last heading is kept.
+void gps_course_update(GpsFix& fix, GpsCourseMemo& memo, bool got_pos, bool has_track, double track) {
+    if (has_track) {
+        fix.track = track;
+        fix.track_valid = true;
+    } else if (memo.have && got_pos) {
+        double d = approx_dist_m(memo.lat, memo.lon, fix.lat, fix.lon);
+        if (d >= 3.0 && fix.speed >= 0.5) {  // moved enough to trust it
+            fix.track = bearing_deg(memo.lat, memo.lon, fix.lat, fix.lon);
+            fix.track_valid = true;
+        }
+    }
+    if (got_pos) {
+        memo.lat = fix.lat;
+        memo.lon = fix.lon;
+        memo.have = true;
+    }
+}
+
 void GpsdClient::start() {
     if (!GPS_ENABLED) {
         std::cout << "[GPS] gpsd support disabled in config" << std::endl;
@@ -224,7 +248,7 @@ GpsFix GpsdClient::get() const {
 void GpsdClient::reset_disconnected() {
     std::lock_guard<std::mutex> lock(mutex_);
     fix_ = GpsFix{};  // all zero / disconnected
-    have_last_pos_ = false;
+    course_.have = false;
 }
 
 void GpsdClient::run() {
@@ -321,25 +345,9 @@ void GpsdClient::process_line(const std::string& line) {
 
             if (json_num(line, "speed", v)) fix_.speed = v;
 
-            // Movement-derived heading: prefer gpsd's course-over-ground; fall
-            // back to a bearing between fixes for receivers that omit "track".
-            double trk;
-            if (json_num(line, "track", trk)) {
-                fix_.track = trk;
-                fix_.track_valid = true;
-            } else if (have_last_pos_ && got_lat && got_lon) {
-                double d = approx_dist_m(last_lat_, last_lon_, fix_.lat, fix_.lon);
-                if (d >= 3.0 && fix_.speed >= 0.5) {  // moved enough to trust it
-                    fix_.track = bearing_deg(last_lat_, last_lon_, fix_.lat, fix_.lon);
-                    fix_.track_valid = true;
-                }
-            }
-
-            if (got_lat && got_lon) {
-                last_lat_ = fix_.lat;
-                last_lon_ = fix_.lon;
-                have_last_pos_ = true;
-            }
+            double trk = 0;
+            const bool has_trk = json_num(line, "track", trk);
+            gps_course_update(fix_, course_, got_lat && got_lon, has_trk, trk);
         } else {
             // No fix: zero the position so consumers report 0's, and drop the
             // movement heading (we can't infer one without a fix).
@@ -349,7 +357,7 @@ void GpsdClient::process_line(const std::string& line) {
             fix_.speed = 0.0;
             fix_.track = 0.0;
             fix_.track_valid = false;
-            have_last_pos_ = false;
+            course_.have = false;
         }
     } else if (cls == "ATT") {
         // Attitude report from a compass/IMU-equipped receiver.

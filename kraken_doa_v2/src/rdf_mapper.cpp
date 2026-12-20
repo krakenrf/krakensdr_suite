@@ -299,8 +299,8 @@ void sampler() {
             // every heading source (a GPS with a compass: both, whichever one the station uses)
             bool gps_v = false, cmp_v = false;
             double gps_h = 0, cmp_h = 0;
-            if (sl.source == LocationSource::GPS) {
-                const GpsFix gf = gps_client.get();
+            if (source_moves(sl.source)) {   // GPS, the phone
+                const GpsFix gf = station_gps_fix(sl.source);
                 gps_v = gf.track_valid;
                 gps_h = gf.track;
                 cmp_v = gf.has_compass;
@@ -343,8 +343,8 @@ void sampler() {
         else if (!fixed && !sl.from_compass) cal_state = "no_heading";
         else if (!fixed && sl.speed > 1.0) cal_state = "moving";
         else if (doa_is_calibrating()) cal_state = "calibrating";
-        if (cal_on && sl.source == LocationSource::GPS) {
-            const GpsFix gf = gps_client.get();
+        if (cal_on && source_moves(sl.source)) {
+            const GpsFix gf = station_gps_fix(sl.source);
             if (gf.mode >= 3 && is_finite_value(gf.alt)) st_alt = gf.alt;
         }
         bool cal_noted = false;

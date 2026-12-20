@@ -67,6 +67,17 @@ struct GpsFix {
     }
 };
 
+// The movement heading's memory: the previous position (for the bearing
+// between fixes when the receiver sends no course)
+struct GpsCourseMemo {
+    double lat = 0.0, lon = 0.0;
+    bool   have = false;
+};
+// The course rule shared by gpsd and the phone (navigation.md rule M6): sets
+// fix.track / track_valid from a reported course, else from the move since
+// the previous position; fix.lat / lon / speed are this fix's
+void gps_course_update(GpsFix& fix, GpsCourseMemo& memo, bool got_pos, bool has_track, double track);
+
 class GpsdClient {
 public:
     // Spawn the background connection thread. Idempotent; no-op if disabled.
@@ -88,7 +99,5 @@ private:
     GpsFix             fix_;
 
     // State for the movement-heading fallback (used only when "track" is absent).
-    double last_lat_ = 0.0;
-    double last_lon_ = 0.0;
-    bool   have_last_pos_ = false;
+    GpsCourseMemo course_;
 };
