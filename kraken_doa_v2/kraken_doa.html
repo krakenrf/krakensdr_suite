@@ -3272,20 +3272,21 @@ body.drive .map-offline {left:var(--dv-oc,50%);top:var(--dv-ot,40px);font-size:1
 .drive-hud > .dv-ctl {pointer-events:none}
 .dv-ctl > * {pointer-events:auto}
 .dv-ctl {grid-template-areas:". . . . nav" ". . . . voi" "prev next aud rst exit" "fol out in lay day"}
-.drive-hud {--dv-th:88px;--dv-tg:8px;--dv-ta:64px;--dv-td:44px}
+.drive-hud {--dv-th:108px;--dv-tg:8px;--dv-ta:64px;--dv-td:44px}
 .dv-turn {position:absolute;left:var(--dv-m);right:var(--dv-m);top:var(--dv-m);height:var(--dv-th);box-sizing:border-box;display:grid;align-items:center;
-  grid-template-columns:var(--dv-ta) auto minmax(0,1fr) auto;grid-template-areas:"arr dist eta eta" "arr name name then";column-gap:12px;row-gap:2px;
+  grid-template-columns:var(--dv-ta) minmax(0,1fr) auto;grid-template-areas:"arr dist then" "arr name name" "arr eta eta";column-gap:12px;row-gap:1px;
   padding:6px 14px 6px 10px;background:var(--s3);border:2px solid var(--l3);border-radius:16px;box-shadow:0 6px 24px rgba(0,0,0,.45)}
 .dv-turn[hidden] {display:none}
 .dv-t-arr {grid-area:arr;display:flex;align-items:center;justify-content:center;color:var(--ac-t)}
 .dv-t-arr .ic {font-size:var(--dv-ta);stroke-width:2.2}
 .dv-t-dist {grid-area:dist;min-width:0;font-size:var(--dv-td);font-weight:700;line-height:1;letter-spacing:-.01em;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dv-t-eta {grid-area:eta;justify-self:end;text-align:right;min-width:0;font-size:18px;font-weight:700;line-height:1.1;color:var(--t2);font-variant-numeric:tabular-nums}
+.dv-t-eta {grid-area:eta;min-width:0;font-size:16px;font-weight:700;line-height:1.15;color:var(--t2);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dv-t-eta:empty {display:none}
 .dv-t-name {grid-area:name;min-width:0;font-size:22px;font-weight:700;line-height:1.15;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dv-t-then {grid-area:then;display:flex;align-items:center;gap:4px;padding:2px 8px 2px 6px;border:2px solid var(--l3);border-radius:10px;font-size:14px;font-weight:700;color:var(--t2)}
 .dv-t-then[hidden] {display:none}
 .dv-t-then .ic {font-size:26px;stroke-width:2.2;color:var(--t0)}
-.dv-turn.st {grid-template-areas:"arr dist dist dist" "arr name name name"}
+.dv-turn.st {grid-template-areas:"arr dist dist" "arr name name"}
 .dv-turn.st .dv-t-arr {color:var(--t2)}
 .dv-turn.st .dv-t-arr .ic {font-size:calc(var(--dv-ta) * .7)}
 .dv-turn {align-content:center}
@@ -3328,24 +3329,24 @@ body.drive-nav .dv-read {top:calc(var(--dv-m) + var(--dv-th) + var(--dv-tg))}
 }
 /* a phone, landscape: the turn card and the compact readout card in the left column */
 @media (orientation:landscape) and (max-height:520px) {
-  .drive-hud {--dv-th:80px;--dv-ta:56px;--dv-td:40px}
+  .drive-hud {--dv-th:100px;--dv-ta:56px;--dv-td:40px}
   .dv-turn {width:calc(var(--dv-rw) + 72px);column-gap:10px}
   .dv-t-name {font-size:20px}
-  .dv-t-eta {font-size:16px}
+  .dv-t-eta {font-size:15px}
   body.drive-nav .drive-hud {--dv-dial:72px;--dv-fs:64px}
   body.drive-nav .dv-read {grid-template-columns:var(--dv-dial) minmax(0,1fr);grid-template-areas:"dial num" "meta meta" "vfo vfo";justify-items:stretch;row-gap:3px;padding:6px 12px 8px}
   body.drive-nav .dv-rel {font-size:20px;margin-top:2px}
   body.drive-nav .dv-meta,body.drive-nav .dv-vfo {font-size:17px}
 }
 @media (orientation:landscape) and (max-height:380px) {
-  .drive-hud {--dv-th:76px;--dv-ta:52px}
+  .drive-hud {--dv-th:96px;--dv-ta:52px}
   body.drive-nav .drive-hud {--dv-dial:64px;--dv-fs:60px}
   body.drive-nav .dv-meta,body.drive-nav .dv-vfo {font-size:16px}
 }
 @media (orientation:portrait) and (max-width:380px) {
-  .drive-hud {--dv-th:80px;--dv-ta:56px;--dv-td:40px;--dv-tg:6px}
+  .drive-hud {--dv-th:100px;--dv-ta:56px;--dv-td:40px;--dv-tg:6px}
   .dv-t-name {font-size:20px}
-  .dv-t-eta {font-size:16px}
+  .dv-t-eta {font-size:15px}
   body.drive-nav .drive-hud {--dv-dial:72px;--dv-fs:64px}
   body.drive-nav .dv-read {padding:5px 12px 6px;row-gap:2px}
   body.drive-nav .dv-rel {font-size:20px}
@@ -3355,9 +3356,9 @@ body.drive-nav .dv-read {top:calc(var(--dv-m) + var(--dv-th) + var(--dv-tg))}
   .dv-turn {right:auto;left:50%;transform:translateX(-50%);width:560px}
 }
 @media (min-width:900px) and (min-height:600px) {
-  .drive-hud {--dv-th:112px;--dv-ta:80px;--dv-td:56px;--dv-tg:12px}
+  .drive-hud {--dv-th:132px;--dv-ta:80px;--dv-td:56px;--dv-tg:12px}
   .dv-t-name {font-size:26px}
-  .dv-t-eta {font-size:20px}
+  .dv-t-eta {font-size:18px}
   .dv-t-then .ic {font-size:30px}
 }
 @media (orientation:landscape) and (min-width:900px) and (min-height:600px) {
@@ -5178,7 +5179,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <button type="button" class="dv-btn" id="dv-day" style="grid-area:day" onclick="driveDaySet(!driveDay())" title="Day / Night: a light, high-contrast look of these controls for daylight, or the dark one"><span class="dv-i" id="dv-day-i"></span><span id="dv-day-t">Day</span></button>
     <!-- 🧭 directions (🧭 NAVIGATION): Navigate opens its popover; Voice switches the spoken directions -->
     <button type="button" class="dv-btn" id="dv-nav" style="grid-area:nav" onclick="navDrivePress()" aria-haspopup="dialog" aria-expanded="false" aria-controls="dv-nav-pop" title="Directions: to the transmitter or a point on the map"><svg class="ic" aria-hidden="true"><use href="#i-navigate"/></svg><span>Navigate</span></button>
-    <button type="button" class="dv-btn" id="dv-voice" style="grid-area:voi" onclick="navVoicePress()" aria-pressed="true" title="Spoken directions on / off"><span class="dv-i" id="dv-voice-i"></span><span>Voice</span></button>
+    <button type="button" class="dv-btn" id="dv-voice" style="grid-area:voi" onclick="navVoicePress()" aria-pressed="true" title="Spoken directions on / off"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg><span>Voice</span></button>
   </div>
   <div class="view-pop dv-lay-pop" id="dv-lay-pop" role="dialog" aria-label="Layers" title="" hidden>
     <div class="vp-head">Layers</div>
@@ -49140,6 +49141,14 @@ function navCardRender() {
   const te = $id('dv-t-then');
   te.hidden = !th;
   $id('dv-t-then-i').innerHTML = th ? navIcon(th) : '';
+  navCardFit();
+}
+// the road's name has its line: one step smaller (seven eighths) before an ellipsis cuts it
+function navCardFit() {
+  const e = $id('dv-t-name');
+  if (!e || !driveOn || $id('dv-turn').hidden) return;
+  e.style.fontSize = '';
+  if (e.scrollWidth > e.clientWidth + 1) e.style.fontSize = (parseFloat(getComputedStyle(e).fontSize) * 7 / 8).toFixed(1) + 'px';
 }
 function navDriveSync() {
   const b = $id('dv-nav'), v = $id('dv-voice');
@@ -49150,8 +49159,6 @@ function navDriveSync() {
   b.setAttribute('aria-expanded', navPopOn ? 'true' : 'false');
   v.classList.toggle('on', have && vo);
   v.setAttribute('aria-pressed', vo ? 'true' : 'false');
-  const vi = $id('dv-voice-i'), want = vo ? 'speaker' : 'mute';
-  if (vi.dataset.ic !== want) { vi.dataset.ic = want; vi.innerHTML = icon(want); }
 }
 function navDrivePress() {
   if (!navHave()) { navStripMsg(NAV_NO_RX); return; }
@@ -49658,6 +49665,7 @@ function driveLayout() {
   r.setProperty('--dv-ab', Math.round(innerHeight - f.b) + 'px');
   r.setProperty('--dv-oc', Math.round((f.l + f.r) / 2) + 'px');
   r.setProperty('--dv-ot', Math.round(f.t + 12) + 'px');
+  navCardFit();
   // 🧭 the strip (Press the destination, a refusal): the top of the free part, the offline notice under it
   const st = $id('dv-strip'), sh = st && !st.hidden ? st.offsetHeight + 8 : 0;
   r.setProperty('--dv-sl', Math.round((f.l + f.r) / 2) + 'px');
