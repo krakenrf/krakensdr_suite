@@ -94,6 +94,14 @@ Rule C7's two later parts (2026-12-20, `navFmt`, `navArriveSoon`):
   "then" ("Turn left onto X, then you arrive at Depot."). "You have arrived"
   and the side only in the arrive say (and the panel's list row, which
   describes the step).
+- **Going the wrong way** (rule C25, the receiver's `nav.back`, rule G23):
+  while `back` is true and the state is `guiding`, the card shows the
+  U-turn arrow (mirrored where traffic keeps left) and "Make a U-turn" in
+  the distance's place, no name and no `then`, the "12 km · 14 min" line
+  stays; the panel has the same line under the state. Any other state wins
+  (off route shows off route). The `back` say is spoken "Make a U-turn when
+  you can." A `say` of a kind the page does not know is kept (its `n` moves
+  the mark) and never spoken (`NAV_SAY_KINDS`).
 
 ### The voice (rule C8)
 
@@ -208,8 +216,69 @@ Every test was seen failing once: on a real fault while it was written (the
 arrival's spoken name, the panel's list losing its scroll, the voice stand-in
 not installed), and on one mutant page per test (`mut/`).
 
+## Round 2: against the real router and guidance (2026-12-20)
+
+The page driven from nothing, by real clicks, against the merged receiver
+(its router and guidance on New Zealand's and Fiji's road files) with a
+stand-in gpsd moving the station along the router's own lines; every `nav`
+message checked as it came: the card's arrow, distance, name, "then" and
+line, the panel's marked step and its text, and each say spoken once in
+C7's words (an independent copy of C6 / C7 in the tests, not the page's).
+
+**Found and changed** (each with a check that fails on the page before it):
+- "then" + the arrival in a spoken sentence said "..., then you have
+  arrived at X. It is on the left." while still driving: now "..., then you
+  arrive at X." (C7, an arrival not yet reached).
+- The card's name line, the arrival next, read "You have arrived at X. It
+  is on the left" from 130 m out: now "You arrive at X".
+- OSM's `a;b` lists in `dest` / `ref` / `exit_ref` were shown and spoken
+  raw ("Keep right toward Waitakere;Helensville"): now split (C7, lists
+  from the map).
+- The steps list had the browser's white scrollbar: now the sidebar's.
+- Before the first route (`routing`, `no_position` at the start) the panel
+  showed "10 m · 1 min" (the receiver's `left_m` 0): now nothing.
+- The marked step slid out of the list's view when the list got lower
+  under it (a state line on top, a lower window): now kept in view.
+- Rule C25 (going the wrong way) built; a say of an unknown kind used to
+  be dropped whole, so its `n` did not move the mark.
+
+**Tests** (scratch, outputs carry the commit): j1 the short drive (the
+journey from nothing: every way to give a destination, 2.3 km at real
+speed), j2 the airport (27 km at 4x), j3 every state with stills (routing,
+guiding, off route and the new route, arrived, no position and a fix again,
+failed for each reason, the road file deleted while guiding, stopped from a
+second tab), j4 says across four navigations, a second tab and a reload,
+acks, j5 the Waiheke car ferry; t10 the lists, t11 the scrollbar (pixels,
+light and dark base), t12 the arrival not yet reached and the empty
+summary, t13 the marked step kept in view, t14 rule C25 (stills Day /
+Night, phone, panel). Round 1's t1 - t9 pass on the final page after three
+fixture corrections: the merged receiver sends its own `nav` / `nav_route`,
+which the fixtures now hold back (round 1 had no receiver side); t6's card
+for an arrival expects "You arrive at Depot"; t8's junk say of an unknown
+kind has `n` 3 (was 99: its `n` now moves the mark). One mutant page per
+new check, each caught (`out/mutants.txt`).
+
+Measured on the drives: from the page load to guidance 3 clicks (the Map
+tab, a right press on the map, "Directions to here"; the first route 9.6 s
+after the load); the longest spoken sentence 16 words ("You have arrived.
+It is on the right. The destination is 150 metres from the road."), the
+longest with a distance 14 ("In 500 metres, at the roundabout, take the 3rd
+exit onto Cyril Kay Road."). Read from ten other routes: a roundabout
+followed within 150 m by another gives 21 words ("At the roundabout, take
+the 1st exit onto Kimbolton Road, then at the roundabout, take the 3rd exit
+onto Stafford Street.").
+
+**Read from real routes** (eleven routes, the router's own steps; reported,
+nothing changed on the page): unnamed short turns at the start and the end
+(service roads, car parks), name-change `continue` steps and repeated
+`keep ... onto <the same name>`, a start at sea snapped onto a ferry that
+reads "Head south-west on ... Vehicular Ferry" without a ferry step, a
+`turn` with only a `dest` says "Turn right" (C6 gives a turn no "toward").
+
 ## Not verified
 
+- **A real phone, real voices and a real drive**: everything above ran in
+  headless Chromium with a speech stand-in and a stand-in gpsd.
 - **Real voices**: how the chosen voice sounds; Chrome on Android, Safari /
   iOS (speech needs a press there too: `navPrime` assumes one press is
   enough); speech with the screen locked or the browser in the background
@@ -219,8 +288,7 @@ not installed), and on one mutant page per test (`mut/`).
   Bluetooth car kit's latency.
 - **A real touch screen in a car**: a press on a bumpy road (the 8 px move
   limit), the strip's reach, gloves.
-- **Against part B's receiver** (`NVC_LIVE=1`): the fixtures follow the
-  contract's text; the real messages' timing (say moments, re-routes,
-  `then` within 150 m) were not seen.
+- **Rule C25 against a real receiver**: `back` and its say were tested on
+  stand-in messages only (the receiver's side, rule G23, was not built yet).
 - A light base map with real street tiles (no internet here: the light case
   was tested by marking tiles as drawn).
