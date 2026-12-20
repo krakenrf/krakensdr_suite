@@ -1162,7 +1162,12 @@ void Import::run(bool try_fast) {
     s_rel_->finish();
     s_rmem_->finish();
     st_.t_scan = secs(t0);
-    if (ways_ == 0) fail(3, "There are no roads for cars in this extract.");
+    if (ways_ == 0) {
+        // a file that says it is sorted but is not can hide its ways before
+        // the bisection's point: read all of it before saying "no roads"
+        if (fast_ && first_way_blob_ > 0) throw NeedSlowPath();
+        fail(3, "There are no roads for cars in this extract.");
+    }
 
     // ---- nodes: the positions and tags of the road nodes
     t0 = Clock::now();
@@ -1188,12 +1193,15 @@ void Import::scan_ways() {
             b.ways([&](const osmpbf::Way& way) {
                 WayInfo wi;
                 if (!interpret_way(way.tags, &wi)) return;
-                // the refs: count first (a way longer than the API allows is skipped)
+                // the refs: count first (a way longer than the API allows is
+                // skipped); the same node twice in a row counts once
                 uint32_t n = 0;
                 {
                     osmpbf::RefIter it{way.refs};
-                    int64_t id;
+                    int64_t id, prev = 0;
                     while (it.next(&id)) {
+                        if (n && id == prev) continue;
+                        prev = id;
                         if (++n > MAX_WAY_REFS) break;
                     }
                 }
@@ -1206,10 +1214,12 @@ void Import::scan_ways() {
                 const uint32_t w = ways_++;
                 st_.ways_road++;
                 osmpbf::RefIter it{way.refs};
-                int64_t id;
+                int64_t id, prev = 0;
                 uint32_t pos = 0;
                 uint8_t r[16];
                 while (it.next(&id)) {
+                    if (pos && id == prev) continue;
+                    prev = id;
                     be64(r, okey(id));
                     be32(r + 8, w);
                     be32(r + 12, pos++);
@@ -2130,8 +2140,21 @@ void Import::build() {
             while (have_k && rbe32(ik.data) < r) have_k = ik.next();
             if (!have_k || rbe32(ik.data) != r || !same_g || froms.empty() || tos.empty()) continue;
             const uint32_t kind = rbe32(ik.data + 4);
+            // a from way that passes through the via gives an edge from each
+            // side. A u-turn from a way back onto itself (from and to share a
+            // piece) is only the turn back along the same piece; any other
+            // kind never names the turn back along the same piece.
+            const bool u_turn = (kind & 0xFF) == roads::TURN_U_TURN;
+            bool same_way = false;
+            for (uint32_t f : froms)
+                for (uint32_t t : tos)
+                    if ((f >> 1) == (t >> 1)) same_way = true;
+            uint32_t pairs = 0;
             for (uint32_t f : froms)
                 for (uint32_t t : tos) {
+                    const bool back = t == (f ^ 1u);
+                    if (u_turn && same_way ? !back : (!u_turn && back)) continue;
+                    pairs++;
                     uint8_t x[16];
                     be32(x, g);
                     be32(x + 4, f);
@@ -2139,7 +2162,7 @@ void Import::build() {
                     be32(x + 12, kind);
                     s_restr.add(x, 16);
                 }
-            restr_kept_++;
+            if (pairs) restr_kept_++;
         }
         sorter_stat(s_rr);
     }
