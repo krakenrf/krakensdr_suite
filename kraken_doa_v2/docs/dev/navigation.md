@@ -197,7 +197,10 @@ I15. **Turn restrictions**: relations `type=restriction` with
     closes the road ahead (New Zealand has two: relations 15048873 and
     15048874 on Sartors Avenue); (c) a relation whose `from` x `to`
     pairs number more than 32; (d) a relation with more than 64 members,
-    or with a member way that does not meet the via at all.
+    or one that a member way missing the via leaves without a `from` or
+    without a `to` (a stray member beside a good one of the same role
+    is passed over and the relation kept). New Zealand: 9 skipped (2 of
+    b, 7 of d), 5,241 kept.
 I16. **Driving side**: the file's flag `left` (left-hand traffic) is the
     majority direction of the extract's roundabout ways (clockwise =
     left); no roundabout: right. No country table.
