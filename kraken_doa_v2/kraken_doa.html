@@ -635,18 +635,31 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-head.file .bh-hl, .bh-head:not(.file) .bh-hf {display:none}
 .bh-hl select {height:22px;max-width:170px;min-width:102px;width:102px;flex:none;background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;font-size:12px;padding:0 4px}
 .bh-rec {display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:11.5px;color:var(--t3);white-space:nowrap;overflow:hidden}
-.bh-rec .dr-state {margin-left:0;color:var(--t1);flex:none}
-.bh-rec .dr-sw {flex:none}
+/* (2026-12-20, W16) "Rec: [DoA] [Audio]": toggle chips that say what they record, a dot red while it is recorded; 10 px
+   between them (a near miss hits neither). Paused / Error: a warning chip after them (.bh-recw) */
+.bh-recg {display:inline-flex;align-items:center;gap:10px;flex:none}
+.bh-recg[hidden] {display:none}
+.bh-recl {color:var(--t4);margin-right:-5px}
+.bh-head.norecl .bh-recl {display:none}
+.bh-head .btn.bh-rchip {color:var(--t3);gap:5px;padding:0 7px 0 6px}
+.bh-head .btn.bh-rchip[hidden] {display:none}
+.bh-head .btn.bh-rchip[aria-pressed="true"] {color:var(--t0);border-color:var(--l5)}
+.bh-head .btn.bh-rchip[aria-disabled="true"] {opacity:.45;cursor:default}
+.bh-head .btn.bh-rchip[aria-disabled="true"]:hover {background:var(--l1)}
+.bh-head .btn.bh-rchip:focus-visible {outline:2px solid var(--ac-l);outline-offset:1px}
+.bh-rchip .dot {width:8px;height:8px;border-radius:50%;background:var(--t5);flex:none}
+.bh-rchip.rec .dot {background:var(--bad)}
+.bh-recw {display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border:1px solid var(--warn-t);border-radius:3px;color:var(--warn-t);font-size:12px;flex:none;cursor:default}
+.bh-recw.loss {color:var(--bad-t);border-color:var(--bad-t);font-weight:600}
+.bh-recw[hidden] {display:none}
+.bh-head.nowarnw .bh-recw > span {display:none}
+@media (max-width:900px), (pointer:coarse) and (max-width:1280px) { .bh-recw {min-height:34px;box-sizing:border-box} }   /* (as the buttons there) */
+#dr-aud2[aria-disabled="true"] {opacity:.45}
 .bh-head.tight .bh-xl {display:none}
 .bh-rec-t {overflow:hidden;text-overflow:ellipsis;min-width:0}
-/* the line too short even for the state's word whole (bhHeadFit): its dot only, as on a phone - never cut mid-word;
-   the switch and the dot keep their room (the selects give way) */
+/* the line too short for everything (bhHeadFit): the record chips keep their words (the selects give way) */
 .bh-head.tighter .bh-rec {flex:none;overflow:visible}
-.bh-head.tighter .bh-rec .dr-state, .bh-head.noword .bh-rec .dr-state {font-size:0;gap:0}
-.bh-head.tighter .bh-rec .dr-state::before, .bh-head.noword .bh-rec .dr-state::before {content:'';width:8px;height:8px;border-radius:50%;background:var(--t5)}
-.bh-head.tighter .bh-rec .dr-state.on::before, .bh-head.noword .bh-rec .dr-state.on::before {background:var(--bad)}
-/* (2026-12-18) the labels give way before the recording's counter does (bhHeadFit's ladder): Export's word (.tight),
-   View's (.noview), then the state's word (.noword: its dot, the word in the chip's tip) */
+/* (2026-12-18) the labels give way (bhHeadFit's ladder): "Rec:" (.norecl), Export's word (.tight), View's (.noview) ... */
 .bh-head.noview .bh-viewb > span {display:none}
 /* (2026-12-20) New recording and Recordings on the line (their words go after View's), the storage button: an icon, a
    warning its short words in the warning / caution colours (they go last: its icon stays) */
@@ -679,8 +692,8 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-head .btn[hidden] {display:none}
 #info-panel.brg .info-tab-list {flex:none}
 @media (max-width:768px) {
-  /* a phone: two lines at most - the name, Live | File (and File's Open) on the first; Live's switch with
-     its state dot, the VFO and the icons on the second (the state's word and the figures in its tip) */
+  /* a phone: two lines at most - the name, Live | File (and File's Open) on the first; the record chips (their
+     words kept), the VFO and the icons on the second */
   .bh-head {flex-wrap:wrap;row-gap:4px}
   .bh-hl {flex:1 1 100%;flex-wrap:nowrap}
   /* (2026-12-20: with New, Recordings and the storage button the line is longer - the window's name and its close on
@@ -688,10 +701,10 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
   #info-panel.brg .info-tabs {flex-wrap:wrap;row-gap:4px}
   #info-panel.brg .bh-head {order:1;flex:1 1 100%;margin-left:0}
   #info-panel.brg .bh-hl {flex:0 1 auto}
-  .bh-rec-t, .bh-rec .dr-state span, .bh-head .bh-xl {display:none}
-  .bh-rec .dr-state {font-size:0;gap:0}
-  .bh-rec .dr-state::before {content:'';width:8px;height:8px;border-radius:50%;background:var(--t5)}
-  .bh-rec .dr-state.on::before {background:var(--bad)}
+  /* (W16: with the record chips' words the line can be too long: its buttons wrap beside maximise, not under it) */
+  #info-panel.brg .bh-head.two .bh-hl {flex:1 1 0}
+  #info-panel.brg .bh-head.two .bh-maxb {align-self:flex-start}
+  .bh-rec-t, .bh-head .bh-xl {display:none}
   .bh-hl select {max-width:none;min-width:0;flex:1 1 auto}
   .bh-rec {flex:none;overflow:visible}
   .bh-flist {flex:none;max-height:50vh}
@@ -960,11 +973,6 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 /* the DoA recording's controls (the Bearings window's top line and its Recording / Export popovers since 2026-11-25;
    until then the sidebar's DoA Recording box; script "DoA Recording controls"): its state,
    notes, the export's progress */
-.dr-sw {display:flex;align-items:center;gap:6px;cursor:pointer}
-.dr-state {margin-left:auto;font-size:11.5px;color:var(--t4);display:inline-flex;align-items:center;gap:5px}
-.dr-state.on::before {content:'';width:7px;height:7px;border-radius:50%;background:var(--bad)}
-.dr-state .w {color:var(--warn-t)}
-.dr-state .e {color:var(--bad-t)}
 .dr-used {color:var(--t1);font-size:12px;white-space:nowrap}
 .dr-sub {margin-top:8px;border-top:1px solid var(--l1);padding-top:2px}
 .dr-note {font-size:11.5px;color:var(--t3);line-height:1.45;margin:3px 0}
@@ -1818,10 +1826,6 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .lr-strip:not(.loaded) .lr-ld {display:none}
 /* (the audio's space, limit and Delete wrap as one: never the unit alone on a line) */
 .dr-aud-lim {display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
-.dr-aud .ic {color:var(--t4)}
-.dr-aud.on .ic {color:var(--t1)}
-/* (a phone's top line has no room for it: the audio's switch is in the Recording popover there - it is in both) */
-@media (max-width:768px) { #dr-aud-l {display:none !important} }
 /* a file dragged over the map or the Bearings window */
 .map-pane.lr-drop::after,#info-body-brg.lr-drop::after {content:'Drop the DoA log here (CSV, or SQLite + its -wal file)';position:absolute;inset:8px;border:2px dashed var(--warn-t2);border-radius:6px;background:rgba(17,21,27,.65);color:var(--warn-t2);font-size:15px;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;z-index:8;pointer-events:none}
 #info-body-brg {position:relative}
@@ -4742,9 +4746,15 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <span class="bh-head" id="bh-head" hidden>
               <span class="bh-hl">
                 <span class="bh-rec" id="bh-rec">
-                  <label class="dr-sw" title="Record the bearings of every VFO with DoA, even with no page open"><input type="checkbox" class="sw" id="dr-on" onchange="drSetHist(this)"><span class="dr-state" id="dr-state">Record</span></label>
-                  <!-- (a receiver with the bearing audio: record the audio too - 🔊 BEARING AUDIO, baRecRender) -->
-                  <label class="dr-sw dr-aud" id="dr-aud-l" style="display:none"><input type="checkbox" class="sw" id="dr-aud" aria-label="Record the audio too" onchange="baSetRec(this)"><svg class="ic" aria-hidden="true"><use href="#i-speaker"/></svg></label>
+                  <!-- (2026-12-20, W16) "Rec: [DoA] [Audio]": what is recorded, a red dot while it is (drRender,
+                       baRecRender); Audio only with the bearing audio (🔊 BEARING AUDIO) and needs DoA on -->
+                  <span class="bh-recg" id="bh-recg" role="group" aria-label="Record">
+                    <span class="bh-recl" aria-hidden="true">Rec:</span>
+                    <button type="button" class="btn sm bh-rchip" id="dr-on" aria-pressed="false" aria-label="Record DoA" onclick="drSetHist(this.getAttribute('aria-pressed') !== 'true')" title="Record the bearings of every VFO with DoA"><span class="dot" aria-hidden="true"></span><span>DoA</span></button>
+                    <button type="button" class="btn sm bh-rchip" id="dr-aud" aria-pressed="false" aria-label="Record audio" onclick="baSetRec(this.getAttribute('aria-pressed') !== 'true')" title="Record each VFO's audio with its bearings" hidden><span class="dot" aria-hidden="true"></span><span>Audio</span></button>
+                  </span>
+                  <!-- (paused during a playback, or the recording's error: a warning chip, the words in its tip) -->
+                  <span class="bh-recw" id="dr-state" tabindex="0" hidden><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg><span></span></span>
                   <!-- (an older receiver: its Start / Stop logger's state) -->
                   <span class="bh-rec-t" id="bh-rec-t"></span>
                 </span>
@@ -4821,7 +4831,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div id="dr-aud-box" style="display:none">
                 <div class="ctrl-row">
                   <label title="Space the recorded audio uses on the receiver">Audio</label>
-                  <input type="checkbox" class="sw" id="dr-aud2" aria-label="Record the audio too" onchange="baSetRec(this)">
+                  <input type="checkbox" class="sw" id="dr-aud2" aria-label="Record audio" onchange="baSetRec(this.checked)">
                   <span class="dr-aud-lim"><span id="dr-aud-used" class="dr-used">&mdash;</span><span class="u">of</span>
                   <input type="number" id="dr-aud-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Audio size limit" title="Audio size limit (20 - 100000 MB); past it the oldest audio is deleted" onkeydown="if(event.key==='Enter')this.blur()" onchange="baSetMb(this)">
                   <span class="u">MB</span>
@@ -23720,7 +23730,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // (bhOnStatus, before it draws: the settings whose echo came are the status' again)
   function drPendStatus() { for (const k of Object.keys(drPend)) if (drPend[k].acked) delete drPend[k]; }
   function drPendVal(key, cur) { const p = drPend[key]; return p && performance.now() - p.at <= 3000 ? p.v : cur; }
-  function drSetHist(cb) { send('BRG_HIST:' + (cb.checked ? 1 : 0)); drPendSet('BRG_HIST', cb.checked); }
+  function drSetHist(on) { send('BRG_HIST:' + (on ? 1 : 0)); drPendSet('BRG_HIST', !!on); if (bhStatus) drRender(); }
   function drSetIds(cb) { send('BRG_HIST_IDS:' + (cb.checked ? 1 : 0)); drPendSet('BRG_HIST_IDS', cb.checked); }
   function drSetMb(inp) {
     const v = +inp.value;
@@ -23795,13 +23805,26 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     drSetMode();
     if (drMode !== 'new') return;
     const S = bhStatus, set = (id, h) => { const e = $id(id); if (e && e.dataset.html !== h) { e.dataset.html = h; e.innerHTML = h; } };
-    const on = $id('dr-on');
-    if (on) on.checked = !!drPendVal('BRG_HIST', !!S.on);   // (a switch just set: shown while on its way - drPend)
-    set('dr-state', S.err ? `<span class="e" title="${escapeHtml(S.err)}">Error</span>` :
-                    S.sandbox ? '<span class="w" title="Nothing is recorded while a playback runs">Playback: paused</span>' :
-                    S.on ? 'Recording' : 'Off');
+    // the top line's DoA chip: pressed = the setting (a press just made: shown while on its way - drPend), its dot red
+    // while bearings are recorded; paused during a playback / an error: the warning chip beside it (its words in the tip)
+    const on = $id('dr-on'), want = !!drPendVal('BRG_HIST', !!S.on);
+    if (on) {
+      if (on.getAttribute('aria-pressed') !== String(want)) on.setAttribute('aria-pressed', String(want));
+      const rec = want && !!S.on && !S.sandbox && !S.err;
+      if (on.classList.contains('rec') !== rec) on.classList.toggle('rec', rec);
+    }
     const st = $id('dr-state');
-    if (st) st.classList.toggle('on', !!S.on && !S.sandbox && !S.err);
+    if (st) {
+      const w = S.err ? ['Error', 'Recording error: ' + S.err] : S.sandbox && want ? ['Paused', 'Not recording while a playback runs'] : null;
+      const sp = st.querySelector('span'), fit = st.hidden !== !w || (!!w && sp.textContent !== w[0]);
+      if (st.hidden !== !w) st.hidden = !w;
+      if (w) {
+        if (sp.textContent !== w[0]) sp.textContent = w[0];
+        if (tipText(st) !== w[1]) baTip(st, w[1]);
+        if (st.classList.contains('loss') !== !!S.err) st.classList.toggle('loss', !!S.err);
+      }
+      if (fit) bhHeadFit();
+    }
     const since = $id('dr-since');
     if (since) {
       since.textContent = S.oldest ? bhTime(S.oldest, false, true) : '—';
@@ -44152,13 +44175,13 @@ function bhLayoutClasses() {
   if (typeof bhArchRender === 'function') bhArchRender();
   head.classList.toggle('file', file);
 }
-// the recording's part of the top line (Live): its state on the switch (Recording / Off / Error / Playback: paused);
+// the recording's part of the top line (Live): "Rec: [DoA] [Audio]" (drRender, baRecRender; Paused / Error a chip);
 // (2026-12-20, bearing-history.md "The top line") New recording and Recordings (a receiver with recordings), the storage
 // button - its figures in a popup (bhUseRender), a warning's short words on the button itself, never only in the popup;
 // an older receiver: its Start / Stop logger's state as text
 let bhUse = {warns: [], figs: []};   // warnings [{t: short, full, cls: 'loss' | 'wait'}], figures [[label, value]]
 function bhRecLine() {
-  const t = $id('bh-rec-t'), on = $id('dr-on');
+  const t = $id('bh-rec-t'), g = $id('bh-recg');
   if (!t) return;
   let h = '';
   const warns = [], figs = [];
@@ -44198,10 +44221,12 @@ function bhRecLine() {
     figs.push(['Rows every', `${+(S.interval_ms / 1000).toFixed(3)} s`]);
     if (S.oldest) figs.push(['Since', bhTime((A && A.oldest > 0 ? A.oldest : S.oldest), false, true)]);
   } else if (drMode === 'legacy') {
-    if (on) on.closest('label').style.display = 'none';
     h = recordingRunning ? 'Recording (Start / Stop)' : 'Not recording';
   }
-  if (on && drMode === 'new') on.closest('label').style.display = '';
+  // (the record chips: not for an older receiver's Start / Stop logger; its paused / error chip neither)
+  if (g && g.hidden !== (drMode === 'legacy')) g.hidden = drMode === 'legacy';
+  const st = $id('dr-state');
+  if (st && drMode === 'legacy' && !st.hidden) st.hidden = true;
   const tt = drMode === 'legacy' ? 'Older receiver: Start / Stop recording' : '';
   if (tipText(t) !== tt) t.title = tt;
   bhHeadParts = h ? [h] : [];
@@ -44301,9 +44326,9 @@ function bhHeadFit() {
   const wrapped = () => !!(mx && hl && mx.offsetParent && hl.offsetParent) && mid(mx) - mid(hl) > 6;
   const over = n => t.scrollWidth > t.clientWidth + 1 || (!!rec && rec.scrollWidth > rec.clientWidth + 1) || (!!hl && hl.scrollWidth > hl.clientWidth + 1) ||
                     (n < LV.length - 1 && wrapped());
-  // the labels given up, in order (2026-12-20): Export's word, View's, Recordings', New's, the state's word (its dot),
-  // a storage warning's words (its icon stays, in the warning's colour)
-  const LV = ['tight', 'noview', 'nolist', 'nonew', 'noword', 'nowarnw'];
+  // the labels given up, in order (2026-12-20): "Rec:", Export's word, View's, Recordings', New's, a warning's words
+  // (the storage's and Paused / Error: the icon stays, in the warning's colour) - never the record chips' DoA / Audio
+  const LV = ['norecl', 'tight', 'noview', 'nolist', 'nonew', 'nowarnw'];
   const labels = n => { for (let i = 0; i < LV.length; i++) if (head.classList.contains(LV[i]) !== (i < n)) head.classList.toggle(LV[i], i < n); };
   head.classList.remove('tighter', 'two');
   // (an older receiver's text whole first, else dropped - never cut mid-word)
@@ -53165,7 +53190,6 @@ const BA_Q_GAP = 250, BA_Q_LOST = 4000;    // BRG_AUD_Q: at most one every BA_Q_
 const BA_LANE_LIVE = 1000;                  // the lane following the present: asked again every 1 s (its newest edge moves by ~1 s, the store's commit)
 const BA_SKIP_LOOK = 2000, BA_SKIP_PRE = 500;   // Skip silence: when the next 2 s are silent, to 0.5 s before the next audio
 let baTimer = 0, baCol = null;
-window.addEventListener('resize', () => { try { if (bhStatus) baRecRender(); } catch (e) {} });   // (P7: the top line's audio switch where it fits)
 
 function baHas() { return !!(bhStatus && bhStatus.audio && typeof bhStatus.audio === 'object'); }
 function baCtx() { const e = audioEngine; return e && e.init && e.ctx && e.rp ? e.ctx : null; }
@@ -55241,32 +55265,34 @@ function brcOnDelq(q) {
   });
 }
 
+// (W16) audio is recorded only while the bearings are (bearing-audio.md section 1): DoA recording on - as just pressed
+function baDoaOn() { return !!drPendVal('BRG_HIST', !!(bhStatus && bhStatus.on)); }
+// the top line's Audio chip and the Recording popover's Audio switch - one setting (drPend), both greyed while DoA
+// recording is off; the chip's dot red while audio is recorded
+function baChipRender() {
+  const A = baHas() ? bhStatus.audio : null, c = $id('dr-aud'), cb2 = $id('dr-aud2');
+  if (c && c.hidden !== !A) { c.hidden = !A; bhHeadFit(); }
+  if (!A) return;
+  const S = bhStatus, on = !!drPendVal('BRG_AUD', !!A.on), doa = baDoaOn();   // (a switch just set: shown while on its way)
+  const tip = doa ? 'Record each VFO\'s audio with its bearings' : 'Needs DoA recording on';
+  for (const e of [c, cb2]) {
+    if (!e) continue;
+    if (e === c) { if (c.getAttribute('aria-pressed') !== String(on)) c.setAttribute('aria-pressed', String(on)); }
+    else if (cb2.checked !== on) cb2.checked = on;
+    if (e.getAttribute('aria-disabled') !== String(!doa)) e.setAttribute('aria-disabled', String(!doa));
+    baTip(e, tip);
+  }
+  const rec = on && doa && !!S.on && !S.sandbox && !S.err;
+  if (c && c.classList.contains('rec') !== rec) c.classList.toggle('rec', rec);
+}
 function baRecRender(force) {
   const A = baHas() ? bhStatus.audio : null;
-  for (const id of ['dr-aud-l', 'dr-aud-box', 'dr-x-aud']) {
+  for (const id of ['dr-aud-box', 'dr-x-aud']) {
     const e = $id(id), d = A ? '' : 'none';
     if (e && e.style.display !== d) e.style.display = d;
   }
+  baChipRender();
   if (!A) return;
-  const cb = $id('dr-aud'), cb2 = $id('dr-aud2'), l = $id('dr-aud-l');
-  const on = !!drPendVal('BRG_AUD', !!A.on);   // (a switch just set: shown while it is on its way - drPend)
-  if (cb) cb.checked = on;
-  if (cb2) { cb2.checked = on; cb2.title = on ? 'Recording audio with the bearings' : 'Record the audio too'; }
-  if (l) {
-    l.classList.toggle('on', on);
-    baTip(l, on ? 'Recording audio while each VFO\'s squelch is open'
-                : 'Record audio while a VFO\'s squelch is open');
-    // (P7: the top line's switch only where it fits whole - .bh-rec cuts what does not fit; the Recording popover has it
-    // always)
-    const box = $id('bh-rec');
-    if (box && box.offsetParent) {
-      l.style.visibility = 'hidden'; l.style.display = '';
-      const r = l.getBoundingClientRect(), b = box.getBoundingClientRect();
-      const fits = r.width > 0 && r.left >= b.left - 0.5 && r.right <= b.right + 0.5;
-      l.style.visibility = '';
-      if (!fits) l.style.display = 'none';
-    }
-  }
   const mbf = b => b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB';
   const used = $id('dr-aud-used');
   if (used) used.textContent = mbf(+A.bytes || 0);
@@ -55286,10 +55312,12 @@ function baRecRender(force) {
   if (n && n.dataset.html !== h) { n.dataset.html = h; n.innerHTML = h; }
 }
 // (the switch shows what was clicked while it is on its way - drPend: the status has the last word, at once from a
-// receiver of 2026-12-19, within a second from an older one; both switches are one setting)
-function baSetRec(cb) {
+// receiver of 2026-12-19, within a second from an older one; both switches are one setting). DoA recording off: no
+// command to switch it on (nothing would be recorded) - said; off it may always go
+function baSetRec(v) {
   const A = baHas() ? bhStatus.audio : null;
-  if (A) { send('BRG_AUD:' + (cb.checked ? 1 : 0)); drPendSet('BRG_AUD', cb.checked); }
+  if (A && v && !baDoaOn()) bhToast('Needs DoA recording on');
+  else if (A) { send('BRG_AUD:' + (v ? 1 : 0)); drPendSet('BRG_AUD', !!v); }
   baRecRender();
 }
 function baSetMb(inp) {
