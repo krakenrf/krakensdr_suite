@@ -1490,6 +1490,14 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-nav .nv-units button {height:24px;min-width:30px;padding:0 6px;font-size:11px}
 .map-nav .nv-top {flex:none}
 .map-nav .nv-steps {margin-top:5px;border-top:1px solid var(--l4);overflow-y:auto;min-height:0;flex:0 1 auto;position:relative}
+/* the steps' scrollbar: the sidebar's thin dark one, not the browser's white default (Firefox: scrollbar-color) */
+.map-nav .nv-steps::-webkit-scrollbar {width:8px}
+.map-nav .nv-steps::-webkit-scrollbar-track {background:var(--s2)}
+.map-nav .nv-steps::-webkit-scrollbar-thumb {background:var(--l2);border-radius:4px}
+.map-nav .nv-steps::-webkit-scrollbar-thumb:hover {background:var(--l4)}
+@supports not selector(::-webkit-scrollbar) {
+  .map-nav .nv-steps {scrollbar-width:thin;scrollbar-color:var(--l2) var(--s2)}
+}
 .map-nav .nv-row {display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:6px;align-items:center;width:100%;text-align:left;background:none;border:0;
   border-bottom:1px solid var(--l1);padding:5px 4px;color:var(--t1);font-size:11px;line-height:1.3;cursor:pointer}
 .map-nav .nv-row:hover {background:var(--s5)}
@@ -49157,6 +49165,19 @@ function navOrd(n) {
   return n + (t >= 11 && t <= 13 ? 'th' : e === 1 ? 'st' : e === 2 ? 'nd' : e === 3 ? 'rd' : 'th');
 }
 function navRoad(s) { return s.name || s.ref; }
+// rule C7's lists from the map: dest, ref and exit_ref split at ";" (trimmed, no empty or repeated part);
+// shown joined with " / " (a dest: its first three), spoken a dest's first two joined with " and ", a ref's first
+function navList(v) {
+  const out = [];
+  for (const p of String(v || '').split(';')) { const t = p.trim(); if (t && !out.includes(t)) out.push(t); }
+  return out;
+}
+// a step with its lists made words - for the screen (spoken false) or the voice
+function navFmt(s, spoken) {
+  const d = navList(s.dest), r = navList(s.ref), x = navList(s.exit_ref);
+  return Object.assign({}, s, spoken ? {dest: d.slice(0, 2).join(' and '), ref: r[0] || '', exit_ref: x[0] || ''}
+                                     : {dest: d.slice(0, 3).join(' / '), ref: r.join(' / '), exit_ref: x.join(' / ')});
+}
 function navSide(mod) { return /right$/.test(mod) ? 'right' : /left$/.test(mod) ? 'left' : ''; }
 // the step sentences (rule C6): plain text - escaped where it is put on screen, spoken as it is
 const NAV_SENT = {
@@ -49176,16 +49197,18 @@ const NAV_SENT = {
 function navSentence(s, o) {
   if (!s || !NAV_SENT[s.type]) return '';
   o = o || navSentCtx(false);
-  return NAV_SENT[s.type](s, o);
+  return NAV_SENT[s.type](navFmt(s, o.spoken), o);
 }
 function navSentCtx(spoken, n) { n = n || nav; return {name: n && n.to ? n.to.name : '', gap: navRt ? navRt.end_gap_m : 0, spoken}; }
 function navLc(t) { return t ? t[0].toLowerCase() + t.slice(1) : t; }
 // the turn card's short form (rule C10): the road's name, or "Exit 23B" / "2nd exit", else the sentence
 function navShort(s) {
   if (!s) return '';
+  s = navFmt(s, false);
   if (s.type === 'exit' && s.exit_ref) return 'Exit ' + s.exit_ref + (s.dest ? ' · ' + s.dest : '');
   if (s.type === 'roundabout' && s.exit_n > 0) return navOrd(s.exit_n) + ' exit' + (navRoad(s) ? ' · ' + navRoad(s) : '');
-  if (s.type === 'arrive' || s.type === 'ferry' || (s.type === 'turn' && s.mod === 'uturn')) return navSentence(s);
+  if (s.type === 'arrive') return navArriveSoon(navSentCtx(false));   // (not yet there: "You arrive at Depot")
+  if (s.type === 'ferry' || (s.type === 'turn' && s.mod === 'uturn')) return navSentence(s);
   return navRoad(s) || (s.dest ? 'toward ' + s.dest : navSentence(s));
 }
 // what a say speaks (rule C7)
@@ -49195,13 +49218,16 @@ function navSayText(n, s) {
   const o = navSentCtx(true, n), sent = navSentence(st, o);
   if (s.kind === 'arrive') return sent + '.';
   if (s.kind === 'far' || s.kind === 'near') {
-    if (st.type === 'arrive') return 'In ' + navSay(s.dist_m) + ', you arrive' + (o.name ? ' at ' + o.name : '') + '.';
+    if (st.type === 'arrive') return 'In ' + navSay(s.dist_m) + ', ' + navLc(navArriveSoon(o)) + '.';
     return 'In ' + navSay(s.dist_m) + ', ' + navLc(sent) + '.';
   }
-  if (st.type === 'arrive') return 'You arrive' + (o.name ? ' at ' + o.name : '') + '.';
+  if (st.type === 'arrive') return navArriveSoon(o) + '.';
+  // (then the arrival: "..., then you arrive at Depot." - "you have arrived" would be untrue then)
   const th = n.then && n.then.i === s.i + 1 ? n.then : null;
-  return th ? sent + ', then ' + navLc(navSentence(th, o)) + '.' : sent + '.';
+  return th ? sent + ', then ' + navLc(th.type === 'arrive' ? navArriveSoon(o) : navSentence(th, o)) + '.' : sent + '.';
 }
+// the arrival before it is reached: "You arrive{ at <name>}" (the spoken far / near / then, the turn card)
+function navArriveSoon(o) { return 'You arrive' + (o.name ? ' at ' + o.name : ''); }
 // a step's pictogram (the icon set's tn-*; a left one mirrored; depart turned to its direction)
 function navIcon(s, cls) {
   if (!s) return '';
@@ -49494,7 +49520,7 @@ function navPanelRender() {
     `<span class="x cl" onclick="navPanelSet(false)" role="button" title="Close the panel; the directions go on">${icon('close')}</span></div>`;
   const top = `<div class="nv-to">${icon(n.to && n.to.est ? 'target' : 'pin', 't')}<span>${escapeHtml(navToTxt(n))}</span></div>` +
     (st ? `<div class="nv-st${n.state === 'failed' || n.state === 'off_route' || n.state === 'no_position' ? ' w' : ''}">${escapeHtml(st)}</div>` : '') +
-    (n.left_m !== null && n.state !== 'failed' && n.state !== 'routing' ? `<div class="nv-sum">${escapeHtml(navLeft(n))}</div>` : '');
+    (n.left_m !== null && navRt && n.state !== 'failed' && n.state !== 'routing' ? `<div class="nv-sum">${escapeHtml(navLeft(n))}</div>` : '');
   const ctl = `<div class="map-vs-row nv-ctl"><button type="button" class="map-btn" onclick="navStop('panel')" title="End the directions">${(f && f.busy ? icon('spin', 'spin') : icon('stop'))}<span>Stop</span></button>` +
     `<label title="Spoken directions"><input type="checkbox" class="sw" id="nv-voice" ${vo ? 'checked ' : ''}onchange="navVoicePress('panel', this)"> Voice</label>` +
     `<span class="map-seg nv-units" title="Units">${['km', 'mi'].map(k => `<button type="button" class="${k === u ? 'on' : ''}" aria-pressed="${k === u}" onclick="navUnitsSet('${k}')">${k}</button>`).join('')}</span></div>` +
