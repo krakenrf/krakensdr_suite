@@ -514,9 +514,9 @@ map instead, decided at every frame from the view as it is:
 - (a) as before: an online layer's own managed set, tile by tile
   (`mapDrawTile`), whatever the switch.
 - (b) the chosen layer is a street-type online layer - key `street` or
-  `dark`, any provider but Custom, or the online vector map's Vector /
-  Vector dark (`vt:light` / `vt:dark`, with any provider; map.md "Online
-  vector map"; Vector dark: the saved map in its dark colours, `vecTheme`)
+  `dark`, any provider but Custom, or the online vector map's Vector
+  (`vt:light`, with any provider; map.md "Online vector map"; the saved
+  map in Vector Style's colours, `vecTheme`)
   - "Use saved maps" is on, and a saved
   vector OpenStreetMap set (schema shortbread) holds EVERY tile the view
   needs at the vector map's zoom in its COMPLETE areas: that set is drawn,
@@ -572,7 +572,7 @@ map instead, decided at every frame from the view as it is:
   at most - no grid frame, no empty frame. At a page load with nothing
   drawn yet there is nothing to keep: at once.
   The online VECTOR map chosen and no saved map holding part of the view:
-  the provider's Street (Vector dark: its Dark where it has one), from its
+  the provider's Street (dark colours in force: its Dark where it has one), from its
   own source under its own rules (`mapAuto.fk`) - at once when Vector has
   nothing on screen; with something on screen (also the level before a
   zoom step, which MapLibre keeps drawing - fix round 12) only after 15 s without
@@ -589,8 +589,14 @@ map instead, decided at every frame from the view as it is:
   transport / landscape and Custom are not replaced while their source
   answers: the user chose a different kind of map. A view only partly
   held while the source answers: the online map.
-- `dark` chosen and the vector map's Style on Auto: the vector map's dark
-  style (`vecTheme`); Light / Dark picked in Style win.
+- Colours: Layers -> Base map -> Vector Style (Auto / Light / Dark,
+  always shown; Orders 14 / 15) decides them for the online Vector layer
+  and every saved vector map - picked as its row, drawn by itself in place
+  of an online layer, made ready under one (`vecTheme` = `vtoTh`). Auto =
+  light, dark in drive mode's Night; `dark` chosen and Auto: the saved
+  map drawn in its place is dark; Light / Dark picked win everywhere,
+  drive mode too. What stands in for Vector follows the colours in force
+  (the provider's Street, its Dark when dark).
 - Damping (`mapAutoVec`): the set drawn by (b) - known by its id and
   content (`mapAuto.sid` / `gen`), never by the object: every state
   broadcast makes new `offSets` entries (fix R7) - is kept while it holds
@@ -2291,7 +2297,7 @@ in MapLibre's 'requested' state; the map no longer waits for the plugin.
   takes the notice from `vecNotice` for a vector layer and from
   `vecCrashNotice` for any other; `mapLayerKey` passes over a vector set
   this browser can't draw now ('err' / 'fail'); `mapLayHtml` / `mapLaySet` /
-  `mapLaySync` - the row (`vecRowHtml`), the Style row (`vecThemeRowHtml`),
+  `mapLaySync` - the row (`vecRowHtml`), the Vector Style row (`vecThemeRowHtml`, always shown; Order 14),
   `vecPicked`, `vecLaySync`; `mapLaySet` compares with the layer SHOWN
   (`mapLayerKey`), so a vector set stored but passed over can be picked
   again; `driveDaySet` redraws (Auto follows Day / Night); CSS `#map-vec`,
@@ -2302,8 +2308,8 @@ in MapLibre's 'requested' state; the map no longer waits for the plugin.
   rebuilt under the keyboard's focus drops it to `<body>`): `vecLaySync`
   (every `mapLaySync`) sets the row's class, tip, "not loaded" / "needs
   WebGL" (every vector row: the library's state) or "loading…" (the
-  row picked only) and `disabled` in place, and hides the Style row for
-  'fail'. The tip is compared through `tipText` (the page's tips move a
+  row picked only) and `disabled` in place (the Vector Style row stays
+  shown also for 'fail' since Order 14 - the choice is still stored). The tip is compared through `tipText` (the page's tips move a
   `title` to `data-tip` at the first hover): until fix round 2 it was
   written back at every sync, against the page rule (`t10_misc rows`).
 - The layer object: `{name, max, saved, vec: true, osm: true, areas, attr,
@@ -2453,10 +2459,12 @@ cut to 60 % or replaced by an HTML page between that check and the first
 right-to-left label left every label after it out - Latin too - for the
 page's life (`t10_rtl late`, `bad`). The README's "to update" note names
 the two constants (`t7_paperwork` checks them against the file). Light /
-Dark / Auto: a
-Style row under the vector row in Layers -> Base map (three buttons, the
-choice per browser in `mapState`); Auto is light, and in drive mode follows
-its Day / Night. A theme change is `setStyle(..., {diff: true})`. Labels:
+Dark / Auto: the
+Vector Style row in Layers -> Base map (three buttons, the choice per
+browser in `mapState.vecTheme`; "Style", shown only with a saved vector
+map, until Order 14), the same choice as the online Vector layer's; Auto is
+light, and in drive mode follows its Day / Night. A theme change is
+`setStyle(..., {diff: true})`. Labels:
 VersaTiles' default, the local name.
 
 **Lifecycle.** The library (`/vendor/maplibre/maplibre-gl-csp.js`, the
@@ -3289,6 +3297,38 @@ failing on a mutant):
   case after its change); Order 9's 13 stages; t13_auto 37, t12_badge 6,
   t10_guard 48, t12_src 20; palette OK; `pace.nocors` (429 without CORS)
   8 tile requests in 150 s (limit 20).
+- Order 14 / 15 (2026-12-20; the user: one online row "Vector", the
+  light / dark control renamed "Vector Style", always shown, deciding the
+  colours of the online Vector layer and of the saved vector maps - map.md
+  "Online vector map"). Cases in scratch `PV/r9v/t11/r14.py` (fresh
+  profiles; colours measured on screen - the map's middle in a screenshot
+  - and in the map's own `background` paint):
+  - Journey, nothing saved in the receiver: Base map Street, Satellite,
+    Vector, Vector Style, Use saved maps (no Vector dark); Vector light
+    (pixels 223, `rgb(248,244,240)`); Dark in place: pixels 51,
+    `rgb(40,39,37)`, 0 grid frames, no one-colour frame in 55
+    screenshots, 1 request (the dark style); reload: dark; Auto: light.
+  - The Vaduz set saved: its row picked follows Light / Dark / Auto (232 /
+    49 / 232, 0 grid frames); Vector over the area (the set drawn by
+    itself) dark, outside the area the online layer dark; drive mode
+    Night under Auto: both dark, Day: light.
+  - A stored `vt:dark` (Vector Style Auto): Vector, Vector Style Dark,
+    drawn dark - also when an older page writes it again; with Light
+    stored: Light stays.
+  - One style that can't be used (not JSON): under it the row "can't be
+    used; Street is shown."; the other style picked draws (both ways).
+  - The server cut (Stadia): Dark in force -> Stadia's Dark in Vector's
+    place, Light -> Street; over the saved area the set drawn dark.
+  - Order 15, the verdict afresh at a style change (`mapSrcKey` names the
+    style; `vtoThemeTry`): (a) the server cut with Light, Street and "no
+    answer", healthy again, Dark clicked 12 s before the next look: the
+    first request 0.55 s after the click, Vector dark drawn at 1.3 s, the
+    row '' (ff0df7a9: nothing asked until the look, 11.5 s); (b) the
+    server still cut: one try, then Stadia's Dark and "no answer" again,
+    3 requests in 15 s (the try and the looks); (c) a pause (429 +
+    Retry-After 600), Dark clicked: still "busy", 0 requests in 12 s.
+  Not run for these orders (the user tests the page): the regression
+  suites and mutants.
 
 ## 12. Vector maps: page notes - downloading
 
