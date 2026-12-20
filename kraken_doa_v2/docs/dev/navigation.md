@@ -731,7 +731,8 @@ G10. **Off the route**: more than `NAV_OFF_M` (40 m) from the line at 3
     track the map lacks, the water): until the vehicle has been within
     `NAV_OFF_M` of the line it is off the route only when it is
     `NAV_APPROACH_M` (100 m) further from the line than when the route
-    was made; and while each new route again begins away, the next
+    was made, and of rule G14 only `start` is said; and while each new
+    route again begins away, the next
     search waits twice as long as the last (5, 10, 20 .. up to
     `NAV_REROUTE_MAX_S`, 60 s), 5 s again once the vehicle is on a
     route.
@@ -783,7 +784,9 @@ G18. `nav::start()` / `nav::stop()` in `main()` after `roads::start()`;
     under a search that still reads it: the search holds it too, and the
     hook returns after its 3 s all the same (where a mapped file cannot
     be replaced - Windows - the replace then fails like any other). A
-    replace that failed leaves the region in use with its old file.
+    replace that failed leaves the region in use with its old file; a
+    delete that could not remove the file (the same case) is refused,
+    "Can't delete it now - try again", and the region stays.
 G19. The assistant, the settings store, the recorder, the web mapper and
     the logs never see a destination or a route.
 G20. Constants in `include/config.hpp` with the names used above.
@@ -793,7 +796,7 @@ G21. No test hook in the receiver: tests move the station through a
 G22. An older receiver never sends `nav`: rule G8 keeps a new page quiet.
 G23. **Going the wrong way**: while `guiding`, a station that moves
     faster than 2 m/s in a direction more than `NAV_BACK_DEG` (120
-    degrees) from the route's at its position, at 2 ticks running, has
+    degrees) from the route's at its position, at 2 new fixes running, has
     `"back": true` in `nav` (the key is absent otherwise) until it no
     longer does, and gets a `say` of kind `back` (`i` the next step,
     `dist_m` 0) - not more often than every `NAV_BACK_MIN_S` (30 s),

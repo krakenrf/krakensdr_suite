@@ -1095,6 +1095,13 @@ void cmd_del(const std::string& req, const std::string& id) {
     if (had_file) call_hook(id);   // rule S15: before the file is deleted
     remove_attempt(id);
     for (const char* suf : {".kroads", ".osm.pbf", ".upload", ".try", ".try.tmp"}) remove_quiet(in_dir(id + suf));
+    if (had_file && exists(in_dir(id + ".kroads"))) {
+        // still there (Windows: a route search has it mapped, rule G18): the region stays and navigation may use it again
+        nav::restore_region(id);
+        Ack a{req, "Can't delete it now - try again", false};
+        publish(&a);
+        return;
+    }
     {
         std::lock_guard<std::mutex> lk(g_mu);
         g_regions.erase(id);
