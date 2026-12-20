@@ -325,11 +325,16 @@ bool parse_span(const std::string& s, Span* out, std::string* err);
 // write it into doa_recordings/<name> (a new file; one export at a time):
 // progress and the result in the status' "export"; false + *err: refused
 bool export_file(const Span& sp, const std::string& name, std::string* err);
-// BRG_HIST_EXPORT:'s argument "<t0>:<t1>:<track|-1>:<csv|sqlite>:<name>" ->
-// export_file; a refusal is also put into the status' "export" (state
-// "error"), so the page that asked sees why
+// BRG_HIST_EXPORT:'s argument "<t0>:<t1>:<track|-1>:<csv|sqlite|zip>:<name>" ->
+// export_file (zip: brec::cmd_export); a refusal is also put into the status'
+// "export" (state "error"), so the page that asked sees why
 bool export_command(const std::string& arg, std::string* err);
 void export_cancel();
+// (W17, 2026-12-21) an export in format zip runs as brec's save job (bearing_recs.hpp cmd_export); its progress and
+// result are the status' export as any export's: begun (state running, fmt "zip"), then each note of its job (pct
+// given by the job; rows = the bearings' rows once known). A note for another export id is dropped
+void export_zip_begin(uint64_t id, const Span& sp, const std::string& name);
+void export_zip_note(uint64_t id, const std::string& state, double pct, int64_t rows, int64_t bytes, const std::string& err);
 // the same into a temporary file for the route: done() on the export thread
 // with the HTTP status (200: path = the file, to stream and remove; else
 // path = the message), the rows, the first stored second of the span

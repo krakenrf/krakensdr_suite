@@ -1685,6 +1685,8 @@ old DoA Recording box, or nothing).
   -> `"export":{"id":1,"state":"done","name":"bearings_morning.csv",
   "fmt":"csv","t0":1795324962.000,"t1":1795325088.000,"track":-1,"rows":125,
   "total":125,"pct":100.0,"bytes":287133,"first":1795324962,"err":""}`.
+  (2026-12-21) Format `zip` (`brg_hist.rec.xzip`): the span as one file in the layout of Save as one file -
+  "Export as one file" in Recordings, below.
 - (c) A span of a track for the replay:
   `fetch('bearing_history/export?t0=..&t1=..&track=<id>&fmt=sqlite', {cache: 'no-store', headers: Object.assign({'X-Kraken-Export': '1'}, token ? {'X-Kraken-Token': token} : {})})`
   -> `200` with the file (SQLite is ~5x smaller than CSV: ~470 vs ~2300
@@ -12123,3 +12125,63 @@ is off, now clicks `#dr-on`), `t_banner3f` 10 / 10, `t_scope` 23 / 24 -> 24 / 24
 drawn), `t_audq` 11 / 11, `t_journey_m1` 40 / 41 -> 40 / 41 (the same step 2 waveform check on both pages), `t_rec2`
 52 / 52 -> 50 / 52 and 51 / 52 at load 15 - 23 (the receiver dropped audio chunks, "late audio dropped" in its log; D1's
 audio file 63 s of 78 s): the journey never touches the record controls.
+
+### Export as one file; Export in Recordings (2026-12-21; work order W17-B, from 7fce4283)
+
+The user: "Export should have a mode that allows it to export the sqlite + audio files as one file (just like the
+"save as one file") option in recordings. Also the export button should probably be in the Recordings box too."
+
+**Receiver.** `BRG_HIST_EXPORT:<t0>:<t1>:<track|-1|L<vfo>>:zip:<name>` - a fourth field `zip` (chosen over a new
+command: an older receiver's `parse_span` refuses it - "format must be csv or sqlite", the status' export `error`,
+nothing written - so an old receiver is safe without a page check; the page offers it only on `brg_hist.rec.xzip`).
+`bhist::export_command` parses the span as an SQLite one and hands it to `brec::cmd_export`: the save job
+(`save_main`, now taking a `SaveJob`) for that span and filter - no second zip writer. Same as Save as one file: the
+zip's layout, `.brec.tmp` + fsync + `fs_replace`, the free-space check (the reserve at the command, the planned
+bytes in the job), the niced thread, cancel, the Ogg files cut at packets (`Fetch::by_start`). Differences:
+- the tracks: the chosen track's only (`track`), the tracks a decimator held in the span (`L<vfo>`, from
+  `track_lanes`), or every track; the bearings: the export's rows of that span and track / lane (`Span::whole`).
+- the name: the page's (`.zip` added when missing; an existing one refused as the export refuses it), or
+  `bearings_<t0 UTC>.zip` (`_2`.. when taken) for an empty name. `t1` is cut at the second the command arrives.
+- `manifest.json`: the save's members plus `"kind":"export"`, `"track"`, `"vfo"` (-1: all), `"id":0`, `name` =
+  the file's name without `.zip`; a saved recording's manifest now says `"kind":"recording"` (additive).
+- nothing in the span (no rows, no audio): refused "nothing recorded in this span", nothing written; audio but no
+  rows: an empty DoA log as the save writes; rows but no audio: no `audio/` entry, `"audio":[]`.
+- the state is the export's, not `rec.save`: `brg_hist.export` with `fmt` "zip", `pct` the job's, `rows` (= `total`)
+  the bearings' rows once known, `bytes` the zip's (`bhist::export_zip_begin` / `export_zip_note`; `ExpState::pct`).
+  `BRG_HIST_EXPORT_CANCEL` cancels it (`brec::cmd_export_cancel`); `BRG_REC_SAVE_CANCEL` does not cancel an export.
+- one job at a time: a save refuses while an export (any format) runs - "an export is running - wait for it or
+  cancel it" - and every export refuses while a save runs - "a recording is being saved - wait for it or cancel it";
+  `brec::saving_rec(id)` keeps a recording's "being saved" marks (`del_hold`, `saving`, the tick's delete) off
+  during an export.
+- a test switch `KRAKEN_REC_TEST_FREE_MB=<n>` (read at each check): the disk seen with at most n MB free - used for
+  the refusals below, as `KRAKEN_REC_ZIP64` is for zip64.
+
+**Page.** The Export popover's Format gets "One file (.zip)" (`#dr-x-zip`, hidden and disabled unless `baHas()` and
+`rec.xzip`); choosing it sends nothing (`LOG_FORMAT` only for SQLite / CSV) and the recording status no longer sets
+the select back while it is chosen. Export adds `.zip` to the name; the progress line says "writing…" for a zip
+(rows of total for the others), the result line as before (name, rows, size). The `?` tip names One file. The
+Audio row's Download stays: it is the browser download of the graph's audio alone, no file on the receiver. The
+Recordings dialog's head gets **Export…** (`#brc-xbtn`, "Export a span to a file") beside "Open a file…": it closes
+the dialog and opens the top line's Export popover (least code: one popover, its own place). Not done: a per
+recording "Export…" with its span prefilled (Save as one file already writes a recording's span; a fifth button per
+row did not seem worth it). The zip is listed with the receiver's files and opens as a saved recording's zip does:
+its bearings in File mode, the note line "<file> holds N min of audio in K Ogg Opus files (audio/): unzip it to play
+them" - the page plays no audio from a file (G2, as for Save as one file).
+
+**Tests** (job scratch `w17b`: test receivers built from this tree and from 7fce4283 on 28200-28204, the programme
+scene, an empty store each run). `t_xrx.py` over the page's WebSocket: a span of every VFO as zip - entries, CRCs,
+manifest, its `bearings.sqlite` rows = the SQLite export's of the same span (261 = 261, every column but the row id),
+each Ogg's first packet and end = `BRG_AUD_Q`'s runs of the span within 18 ms; one VFO (D1's track, no name ->
+`bearings_<UTC>.zip`): only its Ogg, rows = the SQLite export of that track (168), D1's only; an empty span refused;
+a span with audio switched off: bearings only; Export then Cancel at once: cancelled, no file, no `.tmp`; Save
+while a zip export runs and an export while a save runs: each refused with its message; 22 / 22. 7fce4283's
+receiver: no `xzip`, zip refused "format must be csv or sqlite", nothing written, 3 / 3. Low disk
+(`KRAKEN_REC_TEST_FREE_MB` 50: refused at the command; 100: failed in the job "not enough disk space: free 1 MB
+more"), nothing left, 3 / 3 each. Page journey `t_xzip.py` (real clicks and keys; 1920 x 1080 and 390 px): One file
+offered, chosen, Export -> done, the file in the receiver's files, opened (three lanes, the note line, Play moves
+the replay), the dialog's Export opens the popover, 20 / 20; with 7fce4283's receiver: SQLite / CSV only and the
+dialog's Export works, 8 / 8; 7fce4283's page and receiver: 7 / 18 (One file, the zip, the note line and the
+dialog's Export fail); `t_xrx.py` on 7fce4283's receiver: its first four checks fail (no `xzip`, zip refused, no
+file), then it stops. The export of the test store (2 - 3 min of three tracks) took 0.1 s: its "writing…" line was
+not seen in the page. Unchanged journeys, 7fce4283 -> this branch: `t_bar` 65 / 65 -> 65 / 65, `t_scope` 24 / 24 ->
+24 / 24, `t_rrec` 92 / 92 -> 92 / 92, `t_rec2` 52 / 52 -> 52 / 52 (Save as one file, its manifest now with "kind").

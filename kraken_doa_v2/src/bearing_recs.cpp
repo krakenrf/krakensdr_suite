@@ -27,6 +27,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <deque>
@@ -114,11 +115,18 @@ struct SaveState {
     double pct = 0;
     int64_t bytes = 0;
     int64_t t_ms = 0;               // when it began
+    uint64_t xid = 0;               // (W17: a zip export's id in the status' export)
+    int64_t rows = 0;               // (W17: a zip export's bearing rows, once known)
 };
 SaveState sv;
+SaveState xv;                       // (W17, 2026-12-21) a zip export's (BRG_HIST_EXPORT ...:zip:) - the same job, its state
+                                    // shown as the export's (bhist::export_zip_note), never as rec.save
 std::atomic<bool> sv_cancel{false};
 std::atomic<bool> sv_running{false};
+std::atomic<bool> sv_exp{false};    // (W17) the job running (or the last one) is a zip export
 std::thread sv_thr;
+// a recording being saved now (not an export's span)
+bool saving_rec(int64_t id) { return sv_running.load() && !sv_exp.load() && sv.id == id; }
 
 // what each recording holds, about (the list's "bb" / "ab": bytes of bearings and of audio) - figured on a thread of
 // its own (size_main) with the stores' own read-only connections, never on the uWS loop: list_json asks for the
@@ -183,10 +191,13 @@ std::string utc_compact(int64_t ms) {
 }
 
 int64_t free_bytes(const std::string& dir) {
+    // (W17) a test switch: KRAKEN_REC_TEST_FREE_MB=<n> - the disk seen as having at most n MB free (read at each call)
+    int64_t cap = INT64_MAX;
+    if (const char* t = std::getenv("KRAKEN_REC_TEST_FREE_MB"); t && *t) cap = std::max<int64_t>(0, std::atoll(t)) << 20;
     std::error_code ec;
     const auto sp = std::filesystem::space(dir, ec);
-    if (ec) return INT64_MAX;
-    return static_cast<int64_t>(sp.available);
+    if (ec) return cap;
+    return std::min(cap, static_cast<int64_t>(sp.available));
 }
 
 // the marks file, durably: a temporary file synced, renamed over it, the folder synced. false: not written
@@ -517,7 +528,7 @@ void begin_delete_locked(bool resumed) {
 // (W7; mu held) an ended recording's delete can begin now as far as it goes: it has settled (what the stores write late
 // of it is written) and it is not being saved. (Another delete running or waiting, a playback: the callers' own checks)
 bool due_locked(size_t i) {
-    return now_ms() >= span_of(i).second + SETTLE_S * 1000 && !(sv_running.load() && sv.id == recs[i].id);
+    return now_ms() >= span_of(i).second + SETTLE_S * 1000 && !saving_rec(recs[i].id);
 }
 
 // (mu held) a delete begun now - the pending entry written first (it takes the place of a "to be deleted" mark, in the
@@ -775,11 +786,15 @@ std::string mb_text(int64_t b) {
 }
 
 void save_set(const std::function<void(SaveState&)>& f) {
+    const bool e = sv_exp.load();
+    SaveState x;
     {
         std::lock_guard<std::mutex> lk(mu);
-        f(sv);
-        changed_locked();
+        f(e ? xv : sv);
+        if (e) x = xv;
+        else changed_locked();
     }
+    if (e) bhist::export_zip_note(x.xid, x.state, x.pct, x.rows, x.bytes, x.err);   // (W17: a zip export's state is the export's)
     bhist::poke_status();
 }
 
@@ -843,7 +858,22 @@ struct Part {   // one Ogg file of the zip
     std::shared_ptr<baud::OggStream> s;   //  one plan in memory at a time, ~40 bytes a stored second of audio)
 };
 
-void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, bool present, std::string file, std::string partial) {
+// a job: a recording saved (BRG_REC_SAVE) or (W17) a span exported (BRG_HIST_EXPORT ...:zip:) - its tracks only
+struct SaveJob {
+    int64_t id = 0;              // the recording (0: an export)
+    std::string rec_name;        // its name
+    int64_t a_ms = 0, b_ms = 0;  // [a, b) (a 0: the first recording - from the oldest held)
+    bool present = false;        // b is the moment the job began (the audio's last seconds still being written)
+    std::string file, partial;
+    bool exp = false;            // (W17) an export: the span's rows of track / lane and those tracks' audio
+    int64_t track = -1;          //   one track (-1: every track)
+    int lane = -1;               //   one decimator's rows and the tracks it held (-1: not)
+};
+
+void save_main(SaveJob job) {
+    const int64_t id = job.id, a_ms = job.a_ms, b_ms = job.b_ms;
+    const bool present = job.present, exp = job.exp;
+    const std::string rec_name = job.rec_name, file = job.file, partial = job.partial;
 #ifdef __linux__
     setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);   // (this thread only: the receiver comes first)
 #endif
@@ -864,7 +894,7 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
             s.state = cancelled ? "cancelled" : "error";
             s.err = cancelled ? "" : why;
         });
-        if (!cancelled) std::cerr << "Recordings: saving " << file << " failed: " << why << std::endl;
+        if (!cancelled) std::cerr << (exp ? "Bearings export: " : "Recordings: saving ") << file << " failed: " << why << std::endl;
         sv_running = false;
     };
     // 1. the audio's files planned: each track, each OGG_PART_MS of the span that holds its audio (round 4, V7: found
@@ -903,8 +933,11 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
     uint64_t audio_total = 0;
     for (const auto& [tr, fq] : bhist::track_freqs()) {
         if (sv_cancel.load()) return fail("", true);
+        if (exp && job.track >= 0 && tr != job.track) continue;   // (W17: an export of one VFO's frequency: its track only)
         const std::vector<int64_t> wins = baud::held_windows(tr, a0 - a0 % 1000, b_ms, OGG_PART_MS, nullptr);
         const std::vector<int> decs = wins.empty() ? std::vector<int>() : bhist::track_lanes(tr, a_ms / 1000, (b_ms + 999) / 1000);
+        // (W17: one decimator's: the tracks it held in the span)
+        if (exp && job.lane >= 0 && std::find(decs.begin(), decs.end(), job.lane) == decs.end()) continue;
         for (const int64_t w : wins) {
             if (sv_cancel.load()) return fail("", true);
             baud::Fetch f;
@@ -943,7 +976,8 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
         bhist::Span sp;
         sp.t0_ms = a_ms;
         sp.t1_ms = b_ms;
-        sp.track = -1;
+        sp.track = exp ? job.track : -1;
+        sp.lane = exp ? job.lane : -1;
         sp.fmt = DoaFormat::SQLITE;
         sp.whole = true;
         auto gone = std::make_shared<std::atomic<bool>>(false);
@@ -966,7 +1000,9 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
             rows = r.rows;
         } else if (r.code == 404 || r.code == 410) {
             // (no bearings in the span: an empty DoA log, so the file is the same shape)
-            bhx = dir + "/bhr-" + std::to_string(id) + "-" + std::to_string(now_ms()) + ".sqlite.tmp";
+            // (W17: an export of a span with nothing in it - no rows, no audio: refused, nothing written)
+            if (exp && parts.empty()) return fail("nothing recorded in this span", false);
+            bhx = dir + "/bhr-" + (exp ? "x" : "") + std::to_string(id) + "-" + std::to_string(now_ms()) + ".sqlite.tmp";
             DoaFileWriter w;
             std::string e;
             if (!w.open(DoaFormat::SQLITE, bhx, &e) || !w.close(&e)) return fail("an empty bearings file could not be made: " + e, false);
@@ -974,6 +1010,7 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
             return fail("the bearings could not be read: " + r.path, false);
         }
     }
+    if (exp) save_set([&](SaveState& s) { s.rows = rows; });
     std::error_code ec;
     const int64_t bsz = static_cast<int64_t>(std::filesystem::file_size(bhx, ec));
     if (ec) return fail("the bearings' file is gone", false);
@@ -1075,7 +1112,12 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
     parts.swap(kept);
     {
         std::ostringstream m;
-        m << "{\"format\":\"kraken_doa recording\",\"version\":1,\"name\":\"" << json_escape(rec_name) << "\",\"id\":" << id << ",\"t0\":" << a_ms
+        m << "{\"format\":\"kraken_doa recording\",\"version\":1,\"name\":\"" << json_escape(rec_name) << "\",\"id\":" << id;
+        // (W17) an export of a span, not a recording: kind "export" (a recording's zip has none, or kind "recording"),
+        // the VFO choice (track / vfo: -1 all) - id 0
+        m << ",\"kind\":\"" << (exp ? "export" : "recording") << "\"";
+        if (exp) m << ",\"track\":" << job.track << ",\"vfo\":" << job.lane;
+        m << ",\"t0\":" << a_ms
           << ",\"t1\":" << b_ms << ",\"held_from\":" << shown0 << ",\"saved\":" << now_ms()
           << (present ? ",\"present\":true" : "")   // (t1 = the moment saved: the audio up to what was stored then, the last seconds still being written not in it)
           // (round 6, F3) saved from a partly deleted recording: what is in it is what was left, and why
@@ -1102,7 +1144,13 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
     if (sv_cancel.load()) return fail("", true);
     if (std::filesystem::exists(path, ec) || fs_replace(tmp, path) != 0) return fail("'" + file + "' could not be put in place", false);
     fs_fsync_dir(dir);
-    {
+    if (exp) {
+        save_set([&](SaveState& s) {
+            s.state = "done";
+            s.pct = 100;
+            s.bytes = static_cast<int64_t>(z.off);
+        });
+    } else {
         std::lock_guard<std::mutex> lk(mu);
         for (auto& r : recs)
             if (r.id == id) r.saved = file;
@@ -1114,7 +1162,7 @@ void save_main(int64_t id, std::string rec_name, int64_t a_ms, int64_t b_ms, boo
     }
     bhist::poke_status();
     bhist::mark_files_changed();   // (the pages' files list sent again: the zip is in it)
-    std::cout << "Recordings: saved " << file << " (" << rows << " rows, " << parts.size() << " audio file(s), " << mb_text(static_cast<int64_t>(z.off)) << ")" << std::endl;
+    std::cout << (exp ? "Bearings export: wrote " : "Recordings: saved ") << file << " (" << rows << " rows, " << parts.size() << " audio file(s), " << mb_text(static_cast<int64_t>(z.off)) << ")" << std::endl;
     sv_running = false;
 }
 
@@ -1230,7 +1278,7 @@ void tick_main() {
             if (loaded && !pend.id && !playback::active() && !stopping.load())
                 for (size_t i = 0; i + 1 < recs.size(); i++) {
                     Rec& r = recs[i];
-                    if (r.del || !r.part || r.part_tried || r.delw || (sv_running.load() && sv.id == r.id)) continue;
+                    if (r.del || !r.part || r.part_tried || r.delw || saving_rec(r.id)) continue;
                     const auto [a, b] = span_of(i);
                     if (now_ms() < b + SETTLE_S * 1000) continue;
                     pend = Pending{};
@@ -1339,6 +1387,7 @@ std::string status_member() {
     o << ",\"rec\":{\"v\":1,\"ver\":" << ver << ",\"n\":" << n << ",\"cur\":{\"id\":" << c.id << ",\"name\":\"" << json_escape(c.name) << "\",\"t0\":" << c.t0
       << ",\"start\":" << start << "}";
     o << ",\"dw\":" << waiting_locked();   // (W7: how many wait to be deleted - its presence: a Delete is taken at any time)
+    o << ",\"xzip\":1";   // (W17: BRG_HIST_EXPORT takes format zip - a span as one file in this layout; an older one refuses it)
     if (!sv.state.empty())
         o << ",\"save\":{\"id\":" << sv.id << ",\"state\":\"" << sv.state << "\",\"file\":\"" << json_escape(sv.file) << "\",\"pct\":" << static_cast<int>(sv.pct)
           << ",\"bytes\":" << sv.bytes << ",\"err\":\"" << json_escape(sv.err) << "\"}";
@@ -1399,11 +1448,11 @@ std::string list_json(const std::string& ack_cmd, const std::string& ack_err, bo
         if (r.delw && pend.id != r.id) {
             o << ",\"del_wait\":" << r.delw;
             if (pend.id) o << ",\"del_after\":" << pend.id;
-            if (sv_running.load() && sv.id == r.id) o << ",\"del_hold\":\"save\"";
+            if (saving_rec(r.id)) o << ",\"del_hold\":\"save\"";
             else if (playback::active()) o << ",\"del_hold\":\"playback\"";
         }
         if (!r.del_why.empty() && pend.id != r.id) o << ",\"del_why\":\"" << json_escape(r.del_why) << "\"";
-        if (sv_running.load() && sv.id == r.id) o << ",\"saving\":true";
+        if (saving_rec(r.id)) o << ",\"saving\":true";
         // what it holds, about (bytes; absent: not known yet)
         if (pend.id != r.id) {
             size_want_locked(due, r.id, a, b, ob * 1000, oa * 1000, present, now);
@@ -1583,7 +1632,7 @@ std::string cmd_save(const std::string& arg) {
     {
         std::lock_guard<std::mutex> lk(mu);
         if (!ensure_locked()) return "the bearing history is not open yet";
-        if (sv_running.load()) return "a recording is being saved - wait for it or cancel it";
+        if (sv_running.load()) return sv_exp.load() ? "an export is running - wait for it or cancel it" : "a recording is being saved - wait for it or cancel it";
         if (bhist::export_running()) return "an export is running - wait for it or cancel it";
         const long i = find_locked(id);
         if (i < 0) return "no such recording";
@@ -1617,18 +1666,86 @@ std::string cmd_save(const std::string& arg) {
         sv.file = file;
         sv.t_ms = now_ms();
         sv_cancel = false;
+        sv_exp = false;
         sv_running = true;
         changed_locked();
     }
     if (sv_thr.joinable()) sv_thr.join();   // (the last one has ended: sv_running was false)
-    sv_thr = std::thread(save_main, id, name, a, b, present, file, partial);
+    SaveJob j;
+    j.id = id;
+    j.rec_name = name;
+    j.a_ms = a;
+    j.b_ms = b;
+    j.present = present;
+    j.file = file;
+    j.partial = partial;
+    sv_thr = std::thread(save_main, std::move(j));
     bhist::poke_status();
     return "";
 }
 
 void cmd_save_cancel() {
-    if (sv_running.load()) sv_cancel = true;
+    if (sv_running.load() && !sv_exp.load()) sv_cancel = true;
 }
+
+std::string cmd_export(int64_t t0_ms, int64_t t1_ms, int64_t track, int lane, const std::string& file_in, uint64_t xid) {
+    if (stopping.load()) return "the program is stopping";
+    SaveJob j;
+    j.exp = true;
+    j.track = lane >= 0 ? -1 : track;
+    j.lane = lane;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        if (sv_running.load()) return sv_exp.load() ? "an export is running - wait for it or cancel it" : "a recording is being saved - wait for it or cancel it";
+        if (bhist::export_running()) return "an export is running - wait for it or cancel it";
+        const int64_t now = now_ms() / 1000 * 1000;   // (as a save of the present recording: up to the second it began)
+        j.a_ms = std::max<int64_t>(t0_ms, 1);
+        j.b_ms = std::min(t1_ms, now);
+        j.present = t1_ms >= now;
+        if (j.b_ms <= j.a_ms) return "nothing recorded in this span";
+        const std::string dir = doa_recordings_dir();
+        if (free_bytes(dir) < FREE_RESERVE) return "not enough disk space: free " + mb_text(FREE_RESERVE - free_bytes(dir)) + " more";
+        std::error_code ec;
+        if (!file_in.empty()) {
+            if (std::filesystem::exists(dir + "/" + file_in, ec)) return "'" + file_in + "' exists - pick another name";
+            j.file = file_in;
+        } else {
+            // (no name given - a script: named by the span's start, as a saved recording is; _2.. when taken)
+            const std::string base = "bearings_" + utc_compact(j.a_ms);
+            for (int k = 1; k < 1000 && j.file.empty(); k++) {
+                const std::string f = doa_sanitize_filename(base + (k > 1 ? "_" + std::to_string(k) : std::string()) + ".zip");
+                if (f.empty()) return "invalid file name";
+                if (!std::filesystem::exists(dir + "/" + f, ec)) j.file = f;
+            }
+            if (j.file.empty()) return "no free file name";
+        }
+        j.rec_name = j.file.substr(0, j.file.size() - 4);   // (the manifest's name: the file's, without .zip)
+        xv = SaveState{};
+        xv.state = "running";
+        xv.file = j.file;
+        xv.t_ms = now_ms();
+        xv.xid = xid;
+        sv_cancel = false;
+        sv_exp = true;
+        sv_running = true;
+        bhist::Span sp;
+        sp.t0_ms = j.a_ms;
+        sp.t1_ms = j.b_ms;
+        sp.track = j.track;
+        sp.lane = j.lane;
+        bhist::export_zip_begin(xid, sp, j.file);   // (the status' export: running - before the job's first note)
+    }
+    if (sv_thr.joinable()) sv_thr.join();   // (the last one has ended: sv_running was false)
+    sv_thr = std::thread(save_main, std::move(j));
+    bhist::poke_status();
+    return "";
+}
+
+void cmd_export_cancel() {
+    if (sv_running.load() && sv_exp.load()) sv_cancel = true;
+}
+
+bool exporting() { return sv_running.load() && sv_exp.load(); }
 
 void all_deleted() {
     {

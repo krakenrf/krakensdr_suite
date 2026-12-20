@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -8273,6 +8274,7 @@ struct ExpState {                   // the status' "export" (SH().mu)
     uint64_t id = 0;
     std::string state, name, fmt, err;   // state: "" never, running, done, error, cancelled
     int64_t t0 = 0, t1 = 0, track = -1, rows = 0, total = 0, bytes = 0, first_s = 0;
+    double pct = -1;                     // (W17: a zip export's own progress; -1: rows of total)
 };
 // A LOG_START .. LOG_STOP session. Its rows are the store's, handed over by
 // the worker after each write in row-number order (g_rec_seq: given when a
@@ -10032,7 +10034,7 @@ bool export_file(const Span& sp, const std::string& name, std::string* err) {
         return false;
     }
     if (brec::saving()) {
-        if (err) *err = "a recording is being saved - wait for it or cancel it";
+        if (err) *err = brec::exporting() ? "an export is running - wait for it or cancel it" : "a recording is being saved - wait for it or cancel it";
         return false;
     }
     auto j = std::make_unique<Job>();
@@ -10070,19 +10072,95 @@ bool export_file(const Span& sp, const std::string& name, std::string* err) {
     return true;
 }
 
+// (W17, 2026-12-21) format zip: the span as one zip in the layout of a saved recording (bearings.sqlite of the span
+// and VFO, the audio of its tracks, manifest.json) - brec's save job, one job at a time with this export and a save.
+// An older receiver refuses zip ("format must be csv or sqlite") and writes nothing
+static bool export_zip(const Span& sp, const std::string& name, std::string* err) {
+    if (!g_running.load()) {
+        if (err) *err = "the bearing history is not running";
+        return false;
+    }
+    std::string base;
+    if (!name.empty()) {
+        base = doa_sanitize_filename(name);
+        if (base.empty()) {
+            if (err) *err = "invalid file name";
+            return false;
+        }
+        if (base.size() < 4 || !std::equal(base.end() - 4, base.end(), ".zip", [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == b; }))
+            base += ".zip";
+        std::error_code ec;
+        if (std::filesystem::exists(doa_recordings_dir() + "/" + base, ec)) {
+            if (err) *err = "'" + base + "' exists - pick another name";
+            return false;
+        }
+        if (name_in_session(base)) {
+            if (err) *err = "'" + base + "' is being recorded";
+            return false;
+        }
+    }
+    uint64_t id;
+    {
+        std::lock_guard<std::mutex> lk(e_mu);
+        for (const auto& q : e_jobs)
+            if (!q->stream) {
+                if (err) *err = "an export is running - wait for it or cancel it";
+                return false;
+            }
+        id = ++g_job_seq;
+    }
+    // (an empty name: brec names it by the span, bearings_<t0 UTC>.zip, _2.. when taken)
+    const std::string why = brec::cmd_export(sp.t0_ms, sp.t1_ms, sp.track, sp.lane, base, id);
+    if (!why.empty()) {
+        if (err) *err = why;
+        return false;
+    }
+    return true;
+}
+
+void export_zip_begin(uint64_t id, const Span& sp, const std::string& name) {
+    std::lock_guard<std::mutex> lk(SH().mu);
+    g_exp = ExpState{};
+    g_exp.id = id;
+    g_exp.state = "running";
+    g_exp.name = name;
+    g_exp.fmt = "zip";
+    g_exp.t0 = sp.t0_ms;
+    g_exp.t1 = sp.t1_ms;
+    g_exp.track = sp.track;
+    g_exp.pct = 0;
+    mark_changed();
+}
+
+void export_zip_note(uint64_t id, const std::string& state, double pct, int64_t rows, int64_t bytes, const std::string& err) {
+    std::lock_guard<std::mutex> lk(SH().mu);
+    if (g_exp.id != id || g_exp.fmt != "zip") return;
+    g_exp.state = state;
+    g_exp.pct = std::clamp(pct, 0.0, 100.0);
+    g_exp.rows = g_exp.total = rows;
+    g_exp.bytes = bytes;
+    g_exp.err = err;
+    mark_changed();
+}
+
 bool export_command(const std::string& arg, std::string* err) {
-    size_t c = std::string::npos;
+    size_t c = std::string::npos, c3 = std::string::npos;
     for (size_t i = 0, p = 0; i < 4; i++) {
         c = arg.find(':', p);
         if (c == std::string::npos) break;
+        if (i == 2) c3 = c;
         p = c + 1;
     }
     Span sp;
     const std::string name = c == std::string::npos ? std::string() : arg.substr(c + 1);
+    // (W17) format zip: the span parsed as an SQLite one (parse_span's other callers never take zip)
+    const bool zip = c != std::string::npos && c3 != std::string::npos && arg.compare(c3 + 1, c - c3 - 1, "zip") == 0;
     bool ok;
     if (c == std::string::npos) {
-        if (err) *err = "format: BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite>:<name>";
+        if (err) *err = "format: BRG_HIST_EXPORT:<t0>:<t1>:<track|-1>:<csv|sqlite|zip>:<name>";
         ok = false;
+    } else if (zip) {
+        ok = parse_span(arg.substr(0, c3 + 1) + "sqlite", &sp, err) && export_zip(sp, name, err);
     } else {
         ok = parse_span(arg.substr(0, c), &sp, err) && export_file(sp, name, err);
     }
@@ -10107,6 +10185,7 @@ bool export_command(const std::string& arg, std::string* err) {
 }
 
 void export_cancel() {
+    brec::cmd_export_cancel();   // (W17: a zip export - brec's job)
     std::lock_guard<std::mutex> lk(e_mu);
     for (const auto& q : e_jobs)
         if (!q->stream) g_exp_cancel = true;
@@ -12509,7 +12588,7 @@ std::string status_message() {
       << ",\"sandbox\":" << (S.sandbox ? "true" : "false") << ",\"err\":\"" << json_escape(!S.err.empty() ? S.err : S.write_err) << "\",\"now\":" << now_ms() / 1000
       << ",\"interval_ms\":" << g_interval_ms.load() << ",\"gate\":" << rdfmap::gate_json() << ",\"since\":" << S.recs_since_s << ",\"trimmed\":" << std::max<int64_t>(0, std::min(S.trimmed_s, now_ms() / 1000));
     if (g_exp.id) {
-        const double pct = g_exp.total > 0 ? 100.0 * g_exp.rows / g_exp.total : 0.0;
+        const double pct = g_exp.pct >= 0 ? g_exp.pct : g_exp.total > 0 ? 100.0 * g_exp.rows / g_exp.total : 0.0;
         o << ",\"export\":{\"id\":" << g_exp.id << ",\"state\":\"" << g_exp.state << "\",\"name\":\"" << json_escape(g_exp.name)
           << "\",\"fmt\":\"" << g_exp.fmt << "\",\"t0\":" << num(g_exp.t0 / 1000.0, 3) << ",\"t1\":" << num(g_exp.t1 / 1000.0, 3)
           << ",\"track\":" << g_exp.track << ",\"rows\":" << g_exp.rows << ",\"total\":" << g_exp.total << ",\"pct\":" << num(pct, 1)
