@@ -162,6 +162,32 @@ of five), at the right edge of a landscape one (two columns of five; Exit
 top right). Disabled buttons are dimmed and `aria-disabled` (not
 `disabled`: their tooltip still shows).
 
+**Navigate** and **Voice** (2026-12-20, directions - *navigation.md*
+rules C9 - C14, *nav-page.md*) make twelve. They are two grid cells
+outside the ten's rows and columns, so the ten stay exactly where they were
+(test 7 of *nav-page.md* checks their boxes against the page before):
+a column of two above Exit on a portrait screen, a column left of the bottom
+two rows on a landscape one. The grid's empty cells let presses through to
+the map (`pointer-events`). Navigate opens a popover of the Layers kind
+(rows 56 px): not navigating, To the transmitter (the VFO shown; "No
+estimate yet" and no action without one) and Pick on the map (the next
+press on the map is the destination: a strip "Press the destination" with
+Cancel at the top of the free map); navigating, Stop and Whole route
+above those two. Navigate is lit while navigating; Voice (the `speech`
+pictogram) lit while the spoken directions are on. A receiver without
+directions: both dimmed, a press says "This receiver has no directions -
+update it" in the strip. Esc closes the popover, then ends Pick on the map,
+then leaves drive mode.
+
+**The turn card** (while navigating): above the readout card, the next
+step's arrow, its distance (40 - 56 px type), the road's name on a line of
+its own (one step smaller before an ellipsis cuts it), the `then` step as a
+small arrow on the distance's row, and "12 km · 14 min" under the name; the
+states' words in its place. On a phone the readout card is then the compact
+one (the same parts, a smaller dial and digits) so the free map keeps
+rule C11's share. `driveFree()` (Follow's middle, the zoom buttons') counts
+the turn card and only the ten buttons.
+
 **Help**: every button and part of the readout has a `title`, shown by the
 page's tooltip (hover, focus, press and hold on touch - *sidebar.md*, *How
 help is shown*). There is no `?` help-mode button in the HUD although the
@@ -185,6 +211,20 @@ on a landscape screen).
 
 The card is compact - everything in it is large - so roughly half the window
 is free map between it and the buttons.
+
+While navigating (`body.drive-nav`; `--dv-th` the turn card's height,
+`--dv-tg` the gap under it, `--dv-ta` the arrow, `--dv-td` the distance's
+type), measured with a long road name and a `then` step (*nav-page.md*,
+layout2/measure.txt; uncovered map share / the largest clear rectangle):
+
+| Window | Turn card | Readout card | Free map | Smallest target / gap |
+|---|---|---|---|---|
+| 400 x 800 | 108 px, distance 44 px | compact (dial 84, digits 72) | 54.3 % / 45.3 % | 60 / 12 |
+| 800 x 400 | 100 px, 320 px wide, distance 40 px | compact (dial 72, digits 64) | 62.7 % / 40.5 % | 60 / 12 |
+| 1024 x 768, 1500 x 900 | 132 px, 460 px wide, distance 56 px | full | 61.0 / 77.3 % | 72 / 12 |
+| 360 x 640 | 100 px, distance 40 px | compact (dial 72, digits 64) | 47.7 % / 38.4 % | 56 / 12 |
+| 740 x 360 | 96 px, distance 40 px | compact (dial 64, digits 60) | 58.7 % / 37.3 % | 56 / 12 |
+| 768 x 1024 | 108 px, 560 px wide, centred | full | 71.3 % / 52.1 % | 60 / 12 |
 
 ## Day / Night
 
@@ -241,6 +281,8 @@ selected timeframes of a drive feed its heat map),
 the rest of the page's colours. No route recording.
 
 ## Not verified
+
+- Directions in a car: see *nav-page.md*, "Not verified".
 
 - A moving vehicle with a real receiver: every number in the tests is a
   fixture of the receiver's messages. How the arrow behaves with real

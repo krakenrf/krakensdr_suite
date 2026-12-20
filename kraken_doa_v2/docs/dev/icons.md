@@ -43,6 +43,8 @@ now.
   space their items with a flex `gap` zero it (the map popups' headers). In
   a one-line title (sidebar box titles, the right pane's tabs, dialog
   titles) the icon is `vertical-align:top`, so the bar keeps its height.
+- **Mirrored**: `.ic.mir {transform:scaleX(-1)}` - the directions arrows are
+  drawn once, for the right, and mirrored for the left.
 - **Names**: icons are `aria-hidden`; an icon-only button keeps its `title`
   or gets an `aria-label` (the drawer's close button: "Close").
 - **Third-party text is left alone**: plugin names and descriptions (which
@@ -125,7 +127,7 @@ the pane tab and the "Pick on map" button is the same symbol).
 | `decoder` | the decoders |
 | `trunk` | trunk following (a trunk forking into three branches: one control channel handing out many calls; the box, its editor, the VFO cards' line; 2026-11-20, *trunk-following.md*) |
 | `more` | more actions on a row (three dots: a trunk call's / talkgroup's menu, a remembered control channel's, the control channel list's Export / Import / Clear) |
-| `speech` | Voice to Text, Transcription (not the VFO card's Transcribe tick: 2026-11-18, like its neighbours it has none) |
+| `speech` | Voice to Text, Transcription (not the VFO card's Transcribe tick: 2026-11-18, like its neighbours it has none); drive mode's Voice (the spoken directions, 2026-12-20) |
 | `bot` | the AI assistant |
 | `map` | the map |
 | `layers` | the map's Layers (stacked sheets) |
@@ -138,7 +140,11 @@ the pane tab and the "Pick on map" button is the same symbol).
 | `terminal` `tool` | the assistant's shell, other tools |
 | `package` | an archive recording |
 | `hash` `id` `bell` | a selcall / DTMF sequence, a radio's ID, a tone (analog FM) |
-| `ship` `anchor` | a ship, an aid to navigation |
+| `ship` `anchor` | a ship, an aid to navigation; `ship` also a directions step's ferry |
+| `navigate` | directions (2026-12-20, *nav-page.md*): drive mode's Navigate, "Directions to here", the start buttons' Directions, the Directions panel and its chip (a cursor arrowhead pointing up) |
+| `tn-straight` `tn-slight` `tn-turn` `tn-sharp` `tn-uturn` | a directions step's arrow: straight on (continue), bear, turn, turn sharp, U-turn - drawn as the right-hand turn (the U-turn: right-hand traffic's, turning left); a left one is the same symbol with `.ic.mir` (`scaleX(-1)`), a U-turn mirrored where the route drives on the left |
+| `tn-keep` `tn-merge` `tn-exit` | keep at a fork, merge, take the exit - the road not taken drawn faint (`opacity .4` on its path), mirrored for the left |
+| `tn-round` `tn-depart` `tn-arrive` | a roundabout (anticlockwise; mirrored where the route drives on the left), the start (an arrow from a dot, turned to its compass direction by an inline `rotate`), the arrival (a flag) |
 | `glider` `heli` `balloon` | FLARM / OGN paraglider, helicopter, balloon (also a radiosonde) |
 | `pager` `phone` | a device / pager, a cell |
 | `sos` `paw` `mic` | a SAR beacon, a wildlife collar, a broadcast; `mic` also a transmission still on the air in the Transcription panel (Live text, 2026-11-20; `hourglass` once it ended, its final coming) |
