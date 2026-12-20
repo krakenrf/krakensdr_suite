@@ -357,3 +357,25 @@ the row. The new order does not depend on that timing.
   Day tokens are set on the drive HUD and dialogs only, so the Road data
   rows have no Day look; screenshots show the page's own (dark) look and
   the Day tokens forced onto the panel by the test.
+
+## On a Pi 4 (1 GB, SD card, five channels being received; 2026-12-20)
+
+Measured with this tree's receiver and heimdall on a KrakenSDR, New
+Zealand's extract (408 MB), losses counted from heimdall's "conversion
+fell behind" lines (one set = 16,384 samples per channel = 6.8 ms):
+
+| What | Result |
+|---|---|
+| The importer alone, board idle | 71 s, 158 MB at `--mem-mb 226`; 73 s / 83 MB at 128; 91 s / 34 MB at 64 |
+| The upload through `/roads_upload` (5 - 6 min at the 1.1 - 1.3 MB/s that link carried) | no set lost in three runs; a GET from the Pi itself answered in 30 ms (worst 100) |
+| The compile started by the store after that upload | 98, 97 s at 226 MB: 18 and about 10 sets lost; 105 s at 128 MB: 14 sets - all within 22 s of its start, none after |
+| The importer by hand while receiving, nothing written before it | 226 MB: 70 and 11 sets lost across the run; 128 and 64 MB: none |
+| The same at 128 MB right after a 408 MB copy onto the card | 128, 61, 6 and 8 sets lost, 4 - 73 s after its start - the same whether the copy was dropped from the page cache first or not |
+| A route worked out and followed while receiving (2 Hz `nav`) | no set lost; the 26.7 km route in 101 ms |
+
+So the budget is an eighth of the RAM (a quarter lost samples all through
+a compile), and what is left is a few to some tens of sets (under a
+second of signal) early in a compile that follows a large write to the
+card. Its cause was not found: not the extract in the page cache, not the
+importer's thread count (one), priority (nice 19, idle I/O class) or
+memory at 128 MB. Not measured: a board with more memory, an SSD.
