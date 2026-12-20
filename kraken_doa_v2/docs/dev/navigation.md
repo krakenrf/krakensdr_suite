@@ -630,7 +630,8 @@ G14. **What is said** (`say`): the receiver decides when, the page makes
     kind's distance at that moment does not get that kind (a turn 150 m after the last one: `now` only, and
     the step before it carried it as `then`). `dist_m`: the distance at
     that moment. Nothing is said for a new route as such: its steps get
-    their kinds as they come due.
+    their kinds as they come due. The `arrive` step gets `far` and
+    `near`, never `now`: `arrive` is what is said when rule G11 holds.
 G15. Never two `say` in one tick; `now` goes before `near` before `far`;
     a kind is said once for a step of a route.
 G16. During `off_route`, `no_position` and `failed` nothing is said.
@@ -665,7 +666,8 @@ C1. **Where directions start** (each sends `NAV_GO`):
 | Drive mode | Navigate (rule C9) | the estimate or a point picked on the map |
 
     Shown once the receiver has sent `nav` (rule G8). With no ready
-    region (`roads`), pressing one asks (`uiConfirm`): "Directions need
+    region (a `roads` message has come and names none; without any
+    `roads` message nothing is asked), pressing one asks (`uiConfirm`): "Directions need
     road data." / "Add your region in Offline maps." - button **Open
     Offline maps** (opens the panel at its Road data part).
 C2. **The route on the map**: the line of the route in use (under the DF
@@ -689,9 +691,11 @@ C4. **States** in the panel and the turn card, a few words each: `routing`
 C5. **Units**: per browser (`localStorage` `kraken_nav_units`, `km` or
     `mi`); until chosen, `mi` for a browser whose language is `en-US`,
     `en-GB`, `en-LR` or `en-MM`, else `km`. Shown: `km`: under 1 km
-    metres rounded to 10 ("320 m"), else "1.2 km", from 10 km whole;
-    `mi`: under 0.1 mi feet rounded to 50 ("500 ft"), else "0.3 mi",
-    from 10 mi whole. Time: "14 min", from an hour "1 h 05 min".
+    metres rounded to 10 ("320 m"; from 995 m "1.0 km"), else "1.2 km",
+    from 10 km whole; `mi`: feet rounded to 50 ("500 ft") until the
+    rounded figure reaches 528 ft, then "0.1 mi", "0.3 mi", from 10 mi
+    whole. Never a 0: at least "10 m" / "50 ft". Time: "14 min", from an
+    hour "1 h 05 min".
 C6. **Step sentences** (English; names from the file escaped on screen,
     spoken as they are; a part in braces only when its value is there;
     `<n>th` = 1st, 2nd, 3rd, 4th ...):
@@ -718,8 +722,11 @@ C7. **Spoken** (rule G14's `say`): `far` and `near`: "In `<distance>`,
     sentence, and with a `then` step: "`<sentence>`, then `<its
     sentence>`."; `arrive`: its sentence. Spoken distances: `km`: "300
     metres" (under 1 km, rounded to 50, at least 50), "1.5 kilometres",
-    "2 kilometres"; `mi`: "500 feet" (rounded to 100, at least 100), "a
-    quarter mile", "half a mile", "1 mile", "1.5 miles".
+    "1 kilometre", "2 kilometres"; `mi`: "500 feet" (rounded to 100, at
+    least 100), "a quarter mile" (up to 0.375 mi), "half a mile" (up to
+    0.75 mi), then the nearest half mile ("1 mile", "1.5 miles"). `far`
+    and `near` for the `arrive` step: "In `<distance>`, you arrive{ at
+    `<name>`}." A `continue` step without a name: "Continue".
 C8. **Voice**: the browser's `speechSynthesis`, an English voice (the
     page's choice: a local one before a network one), rate 1. On per
     browser (`kraken_nav_voice`, on until switched off). While it speaks
@@ -753,8 +760,9 @@ C10. **Drive mode - the turn card**: while navigating, a card with the
 C11. **Drive mode - sizes**: at every size of *drive-mode.md*'s table the
     turn card, the bearing card and the twelve buttons are all visible,
     nothing overlaps, targets are at least 56 px and 12 px apart, the
-    card's distance is at least 40 px type, and the free map is at least
-    40 % of the window (portrait phone) / 35 % (landscape phone). The
+    card's distance is at least 40 px type, and the free map - the share
+    of the window no card or button covers - is at least 40 % (portrait
+    phone) / 35 % (landscape phone). The
     layout is the part's own; screenshots of every size in Night and Day
     go to the orchestrator before the rest is built on it.
 C12. Day / Night: the card, the popover and the strip follow the HUD's
