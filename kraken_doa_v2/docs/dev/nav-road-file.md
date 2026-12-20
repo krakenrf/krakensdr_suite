@@ -300,6 +300,13 @@ version: the sorts are I/O- and memory-bound at the Pi's budget, and the
 measured stages are inflate and parse bound (section 5). A later version can
 inflate blobs on several threads without a format change.
 
+**`--stop-with-parent`** (no value; the store always passes it): a thread
+watches `getppid()` every 250 ms and, once the process that started the
+importer has ended, stops it as SIGTERM would (exit 5, `error Stopped.`, its
+files under `--tmp` removed). Measured within 0.6 s. Windows: no watch; the
+receiver's job object (KILL_ON_JOB_CLOSE) ends the importer hard and the next
+start removes `tmp-<id>/` (`nav-road-store.md`).
+
 **Where the F4 checks are.**
 
 - **`open()`, O(1):**

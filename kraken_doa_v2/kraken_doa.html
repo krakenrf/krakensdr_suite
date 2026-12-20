@@ -33312,7 +33312,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         // its newer file failed (rule S12's why on a ready row): a third line, the old file is in use.
         // (the warning colour by .l2 .w: .map-off .l2's grey comes after .map-off .why; one inline span,
         // so a long why wraps under its icon)
-        if (typeof r.why === 'string' && r.why) line += `<div class="l2 why"><span class="w">${icon('warn', 't')} <span>Old file kept: ${offTx(r.why)}</span></span></div>`;
+        if (typeof r.why === 'string' && r.why) line += `<div class="l2 why"><span class="w">${icon('warn', 't')}<span>Old file kept: ${offTx(r.why)}</span></span></div>`;
         b = btn('rdshow', 'fit', 'Show', 'Fit the map to this region.', id) + btn('rddel', 'trash', 'Delete', 'Delete this road data.', id);
       } else if (r.state === 'uploading' || r.state === 'preparing') {
         line = `<div class="l2">${r.state === 'uploading' ? 'Uploading' : 'Preparing'} ${pct} %</div>`;
@@ -33322,7 +33322,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         line = `<div class="l2">Waiting</div>`;
         b = btn('rdcancel', 'stop', 'Cancel', 'Stop adding this file.', id);
       } else if (r.state === 'failed') {
-        line = `<div class="l2 why"><span class="w">${icon('warn', 't')} <span>Failed: ${offTx(r.why || '')}</span></span></div>`;
+        line = `<div class="l2 why"><span class="w">${icon('warn', 't')}<span>Failed: ${offTx(r.why || '')}</span></span></div>`;
         b = btn('rddel', 'trash', 'Delete', 'Delete this road data.', id);
       } else return '';   // (a state of a newer receiver)
       return `<div class="off-set" data-k="r:${escapeHtml(id)}"><div class="l1"><span class="nm" title="${nm}">${nm}</span>${b}</div>${line}${extra}</div>`;
