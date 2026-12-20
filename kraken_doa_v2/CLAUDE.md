@@ -214,7 +214,7 @@ No automated suite in the repo; write tests in the job's scratch directory
 | Plugin video frames | `plugins/SDK.md` *Video frames* |
 | Map pane, decoder map points, the online vector map (Layers → Vector); station on the map; map search | `map.md`, `station-on-map.md`, `map-search.md` |
 | Offline maps (saved map areas, MBTiles files, `/maptiles`, `OFFMAP_*`; vector maps: Download a map, MapLibre GL, `web_vendor/` + `/vendor`) | `offline-maps.md` |
-| Navigation (offline directions: road data from an OSM extract - `--roads-import`, `roads/`, `/roads_upload`, `ROADS_*`; the contract, then one file per part) | `navigation.md`, `nav-road-file.md`, `nav-road-store.md`, `nav-page.md` |
+| Navigation (offline directions: road data from an OSM extract - `--roads-import`, `roads/`, `/roads_upload`, `ROADS_*`; the contract, then one file per part) | `navigation.md`, `nav-road-file.md`, `nav-road-store.md`, `nav-router.md`, `nav-page.md`, `nav-view.md` |
 | Location source Phone (a page's Geolocation as the station's position, `PHONE_*`, `mobile_pos.cpp`; `source_moves()` / `station_gps_fix()` for every place that follows a moving station; the Home Screen manifest and icons) | `nav-phone-position.md` |
 | Saved frequencies; saved-frequency scan | `saved-frequencies.md`, `saved-frequency-scan.md` |
 | Trunk following (grants -> voice VFOs, control-channel search, `TRUNK_*`) | `trunk-following.md` |

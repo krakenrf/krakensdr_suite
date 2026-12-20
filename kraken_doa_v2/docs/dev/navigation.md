@@ -16,11 +16,10 @@ measurements and test history are in a file of its own:
 | B Router, guidance | `nav-router.md` | `src/nav_*.cpp` |
 | C The page: destination, route, drive mode, voice | `nav-page.md` | the page's NAVIGATION section |
 | D Position from the phone | `nav-phone-position.md` | `src/station_info.cpp`, the page |
-| E Heading-up map | *map.md* | the page's map code |
+| E The turned and tilted map in drive mode | `nav-view.md` | the page's DRIVE VIEW section, the map's draw and input code |
 
 Sections 2 - 7 are part A's contract, 8 and 9 part B's, 10 part C's, 12
-part D's; part E is outlined in section 13 and gets its own before its
-work starts.
+part D's, 13 part E's.
 
 ## 1. Decisions (the user's, 2026-12-18 and -20)
 
@@ -940,7 +939,141 @@ M19. Nothing of the position, and no permission state, is sent
     anywhere but to this receiver.
 M20. Constants in `include/config.hpp` with the names used above.
 
-## 13. Part E (outline; its contract is written before it starts)
+## 13. The turned and tilted map (part E; rules V1 - V22)
 
-- **E Heading-up map** in drive mode (the page's projection gets a
-  rotation; MapLibre's bearing follows it), then a tilted view.
+Drive mode's map as a car navigator shows it: the vehicle's heading
+up, the vehicle low on the screen, the ground seen from behind and
+above. Page only (`kraken_doa.html`); nothing of the receiver changes.
+Its design notes and measurements: `nav-view.md`.
+
+V1. **Three views**, in drive mode only: **North up** (the map as it
+    is today), **Heading up** (the map turned so that the vehicle's
+    heading points up the screen) and **Tilted** (heading up, and the
+    ground seen at `NAV_VIEW_PITCH_DEG` from straight down). Outside
+    drive mode the map is north up and flat and none of this runs: no
+    listener, no timer, no transform, no extra canvas.
+V2. **The control** is one round button on the map, in a corner of the
+    free part (rule C11), at least 56 px and 12 px from any other
+    target; it does not take a place in the button grid, and rule C11's
+    shares still hold with it counted as covering. It shows a compass
+    needle that points to north on the screen (straight up in North up)
+    and the present view. A press steps North up -> Heading up ->
+    Tilted -> North up. Tooltip, one sentence: "Map view: north up,
+    heading up or tilted." Its `aria-label` names the view in use
+    ("Map view: north up" / "heading up" / "tilted").
+V3. **Defaults, kept per browser** (`kraken_drive_view`): one choice for
+    while directions are on (`nav.on`), **Tilted** until changed, and
+    one for otherwise, **North up** until changed. A press changes the
+    choice of the present situation; when directions start or end the
+    view becomes that situation's choice. Nothing else is stored.
+V4. **Follow holds the view.** Heading up and Tilted exist only while
+    Follow is on. A drag of the map turns Follow off as today, and the
+    map goes back to north up and flat about the place that was in the
+    free part's middle - so with Follow off every gesture and every
+    function of the map is exactly today's. Follow on again brings the
+    situation's view back. "Whole route" (rule C13) is north up.
+    While turned or tilted: a pinch, the wheel, a double-click and the
+    + / - buttons zoom about the vehicle; a press for Pick on the map
+    (rule C14) takes the place under the finger, exactly (within 2 px
+    of what is drawn there).
+V5. **The vehicle** stands at the free part's horizontal middle,
+    `NAV_VIEW_ANCHOR` of the way down it, in Heading up and Tilted
+    (more road ahead than behind); in North up where it is today. In
+    the turned views it is drawn as an arrow pointing up, part of the
+    HUD (upright, not tilted, not on the turned picture), at least
+    32 px, readable on the Day and the Night map (3 : 1 against both).
+    The map's own station mark is not drawn a second time under it.
+V6. **Whose position and heading.** While directions are on and
+    `nav.pos` is given with `off_m` <= 40: `nav.pos` (the place on the
+    route and the route's direction there - the map does not swing
+    with the GPS course's noise). Otherwise the station's position and
+    heading, as Follow uses them today. No heading yet: the last one
+    used in this drive-mode session; none ever: north is up until one
+    comes (the view chosen stays chosen).
+V7. **Smooth.** Between two ticks the picture moves on along the
+    heading at the speed of the last ticks, for at most
+    `NAV_VIEW_DR_MAX_S` past the last tick, then stands. A new tick is
+    met within `NAV_VIEW_EASE_MS` without a jump, unless it is more
+    than 50 m or 60 degrees from where the picture is (then at once).
+    The map turns the short way round, at most `NAV_VIEW_TURN_DPS`.
+    Frames are drawn only while something moves: standing still costs
+    no frames. `prefers-reduced-motion`: no easing, the picture steps
+    from tick to tick.
+V8. **One picture.** The base map and everything the page draws on the
+    map - tiles, the lobe, bearing lines, the heat map, the estimate
+    and its ellipse, markers, the route and its destination, and the
+    viewshed, signal and range layers when shown - turn and tilt as
+    one: for any place in the free part, where the base map shows it
+    and where the page draws it differ by at most 2 CSS px, at every
+    bearing, at zooms 10 - 19, at every size of *drive-mode.md*'s
+    table. A bearing line still passes through the transmitter's mark;
+    the bearing card (up = straight ahead) is untouched.
+V9. **Text stays readable.** No label the page draws on the map is
+    upside down, mirrored or turned with the map: its baseline is
+    level on the screen in every view. In Tilted a label may lie on
+    the ground (drawn smaller with distance), and one that would be
+    under 9 px high is left out. With a vector base map its own names
+    stay upright and sharp (the map library's own turning and
+    tilting); a picture base map's names turn with their tiles - that
+    is said in `nav-view.md` and nowhere on the page.
+V10. **Every base map.** Vector base maps (both of *offline-maps.md*
+    section 11's kinds), picture tiles and no base map at all: the
+    three views work with each. Outside the turned views the vector
+    map's camera is exactly as today (bearing 0, pitch 0, the same
+    limits and the same frames).
+V11. **No hole, no hard edge.** At every bearing and size the free
+    part is covered: no empty corner, no strip of background where map
+    should be, nothing cut with a straight edge inside the picture. In
+    Tilted the far end - the top `NAV_VIEW_SKY` of the free part -
+    fades into the HUD's background colour.
+V12. **North up is untouched.** In North up, and after leaving drive
+    mode from any view, the map's picture is pixel for pixel the one
+    the build before part E draws for the same state, and every input
+    does what it did. After leaving drive mode nothing of part E is
+    left: no transform in any computed style, the vector map's camera
+    at bearing 0 and pitch 0, canvases at their own size.
+V13. **Cost** (measured on the phone sizes with a 100,000-point route,
+    the heat map on and a vector base map): the script time of a
+    moving frame within 8 ms at the median and 16 ms at the worst on
+    this machine; the page's map canvases in the turned views hold at
+    most `NAV_VIEW_MAX_MP` megapixels together (the pixel ratio is
+    lowered there if need be - never the base map's sharpness in North
+    up); the page's own layers are drawn again only when their data
+    changes or the camera leaves the part already drawn, not at every
+    frame; no memory that grows over a 30-minute replayed drive.
+V14. **Furniture.** The map's attribution stays on the screen, upright
+    and readable, in every view (the licence asks for it). The scale
+    bar is shown where it is true (North up, Heading up) and not in
+    Tilted. A graticule's edge labels and the offline areas' labels
+    are not drawn in the turned views. A popup that hangs on a place
+    of the map closes when the view turns; none stays at a wrong
+    place.
+V15. **The transmitter fit** of Follow (*drive-mode.md*: the map zooms
+    out until the estimate and its label are 60 px inside the free
+    part) works in the turned views with what is really seen: 60 px
+    inside the free part below the faded far end.
+V16. **Changes while turned**: the window resized, the device turned
+    over, Day / Night, another base map, the vector map's graphics
+    context lost and restored, the page hidden and shown, directions
+    starting and ending, the location source changed, a playback
+    started - the view stays right or steps back to North up, never a
+    torn or frozen picture, never an exception.
+V17. No vector map library call outside what `offline-maps.md` section
+    11 lists plus the camera's bearing and pitch (and what reading the
+    camera needs); the library stays non-interactive; the vendored
+    file is not changed.
+V18. Day / Night: the button and the arrow use the HUD's tokens
+    (`tools/theme_palette.py --check` passes); a new pictogram follows
+    `icons.md`.
+V19. No request of any kind is added; nothing of a position is stored
+    or logged.
+V20. **Words**: the button's tooltip and its three labels (rule V2).
+    No other new text, no setting in the sidebar.
+V21. Constants in one block of the section, each with its reason:
+    `NAV_VIEW_PITCH_DEG` 50, `NAV_VIEW_ANCHOR` 0.72, `NAV_VIEW_SKY`
+    0.12, `NAV_VIEW_TURN_DPS` 120, `NAV_VIEW_EASE_MS` 400,
+    `NAV_VIEW_DR_MAX_S` 1.5, `NAV_VIEW_MAX_MP` 4. Part E sets them by
+    looking at the result and says why.
+V22. **Not in this version**: a zoom that follows the speed, lanes,
+    junction pictures, buildings in 3D, terrain, a turned or tilted
+    map outside drive mode, turning the map with two fingers.
