@@ -849,6 +849,18 @@ C7. **Spoken** (rule G14's `say`): `far` and `near`: "In `<distance>`,
     0.75 mi), then the nearest half mile ("1 mile", "1.5 miles"). `far`
     and `near` for the `arrive` step: "In `<distance>`, you arrive{ at
     `<name>`}." A `continue` step without a name: "Continue".
+    **Lists from the map** (rule R14 passes text on as it is, and OSM
+    writes several signs' places or numbers as `a;b;c`): the page splits
+    `dest`, `ref` and `exit_ref` at `;`, trims each part, drops empty and
+    repeated ones. Shown: joined with " / ", a `dest` cut to its first
+    three ("Nelson Street / City Centre / Sky City"). Spoken: of a
+    `dest` the first two, joined with " and " ("toward Waitakere and
+    Helensville"); of a `ref` or `exit_ref` the first only. A `;` is
+    never shown or spoken.
+    **An arrival not yet reached**: while the `arrive` step is the next
+    one (or a say's `then`), the card and the voice say "you arrive at
+    `<name>`"; "You have arrived" and the side ("It is on the left")
+    belong to the `arrive` say alone.
 C8. **Voice**: the browser's `speechSynthesis`, an English voice (the
     page's choice: a local one before a network one), rate 1. On per
     browser (`kraken_nav_voice`, on until switched off). While it speaks
