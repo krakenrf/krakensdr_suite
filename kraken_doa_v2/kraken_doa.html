@@ -30653,6 +30653,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   const OV_JOIN = 262144, OV_CUT = 8388608, OV_RAW_MAX = 16777216, OV_IDX_BUDGET = 16777216, OV_IDX_REQS = 48, OV_BATCH_N = 4096, OV_BATCH_B = 4194304;
   const OV_GZ = 1.09, OV_GZ_HI = 1.12, OV_ZLO = 6, OV_ZHI = 14, OV_INFLIGHT = 2;
   const OV_REPLACED = 'The map source changed - Resume downloads the rest';
+  const OV_READING = 'Reading the map source…';   // (the panel adds "Please wait" under it - the user's call 2026-12-20)
   // stall: no byte for this long = no answer; rate: a request may take at most stall + its size at
   // this rate (bytes / s) in all - a source that drips a byte now and then does not hold a slot for hours
   let ovT = {stall: 30000, catAge: 600000, rate: 16384};   // (tests shorten them)
@@ -31838,7 +31839,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       for (let z = OV_ZLO; z <= OV_ZHI; z++) { const a = Object.assign({z, zmin: 0}, offViewRect(v.mx, v.my, v.z, v.w, v.h, z)); p.per[z] = {a, n: ovTotal(a), b: null, est: false}; }
     }
     if (!p.per.some(Boolean)) { p.st = ''; p.err = 'Nothing to download inside this outline'; offRender(); return; }
-    p.st = 'Reading the map source…';
+    p.st = OV_READING;
     offRender();
     try {
       const cat = await ovCatalog(null, false);
@@ -31870,7 +31871,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       for (let L = 0; L <= z; L++) for (const b of ovBlocks(e.a, L)) { const B = F.blocks.get(L + '/' + b.bx + '/' + b.by); if (B && !F.idx.has(L + '/' + b.bx + '/' + b.by) && !need.includes(B)) need.push(B); }
       if (spent + need.reduce((t, B) => t + B.ilen, 0) > OV_IDX_BUDGET || reqs + need.length > OV_IDX_REQS) break;
       for (const B of need) {
-        p.st = 'Reading the map source… ' + offB(spent);
+        p.st = OV_READING + ' ' + offB(spent);
         offRenderSoon();
         await ovIdx(F, B, null);
         F.idx.add(B.L + '/' + B.bx + '/' + B.by);
@@ -32399,6 +32400,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const note = p.err || p.st || why || (ovAdding ? 'Waiting for the receiver…' : busy ? 'Another download is running - wait or Cancel it' : '') || (e.b === null ? '' : (e.est ? 'Estimated size' : 'Exact size') + ' · map of ' + escapeHtml(p.file ? p.file.date || '?' : '?') + (fr !== null ? ' · ' + offB(fr) + ' free' : ''));
       h += `<div class="off-note${p.err || why ? ' w' : ''}">${p.err ? escapeHtml(p.err) : note}</div>`;
     } else h += `<div class="off-note${p.err ? ' w' : ''}">${escapeHtml(p.err || p.st || '')}</div>`;
+    if (!p.err && p.st && p.st.startsWith(OV_READING)) h += `<div class="off-note" id="ov-wait">Please wait</div>`;
     return h + `</div>`;
   }
   function ovLL(la, lo) { lo = ((lo + 180) % 360 + 360) % 360 - 180; return Math.abs(la).toFixed(1) + '°' + (la < 0 ? 'S' : 'N') + ' ' + Math.abs(lo).toFixed(1) + '°' + (lo < 0 ? 'W' : 'E'); }
