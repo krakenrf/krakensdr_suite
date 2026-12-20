@@ -125,8 +125,9 @@ I8. **The extract is somebody else's file**: every length, count, index
     refused by name ("compressed with lzma: not supported"). Disk is
     bounded as memory is: the importer's files under `--tmp` stay under
     `ROADS_IMPORT_TMP_FACTOR` (16) x the extract's size + 256 MiB; an
-    extract that needs more is not a usable one (exit 2), long before a
-    drive is full. Sums of the file's delta-coded values never overflow
+    extract that needs more is not a usable one (exit 2, "Not a usable
+    OpenStreetMap extract - get it from Geofabrik."), long before a
+    drive is full (measured need: New Zealand 1.24 x, Fiji 2.01 x). Sums of the file's delta-coded values never overflow
     a signed integer.
 I9. Any order of nodes, ways and relations is accepted (an extract sorted
     the usual way - `Sort.Type_then_ID`, nodes then ways then relations -
@@ -135,10 +136,10 @@ I9. Any order of nodes, ways and relations is accepted (an extract sorted
     is never `ready`: an extract whose ways carry their own positions
     (the feature `LocationsOnWays`, required or optional) has no node
     positions for its roads and is refused by name (exit 2, "This
-    extract has no separate node positions - use a plain .osm.pbf"); and
+    extract has no separate node positions - use a plain .osm.pbf."); and
     when more of the roads' node references are missing than present the
     extract is not usable (exit 2, "This extract lacks most of its
-    roads' positions").
+    roads' positions.").
 I10. **What becomes a road** (cars only): ways tagged `highway` =
     motorway, trunk, primary, secondary, tertiary, unclassified,
     residential, living_street, service, road, track, and the five
@@ -186,12 +187,16 @@ I15. **Turn restrictions**: relations `type=restriction` with
     missing ban: (a) a relation with a member way that does not END at
     the via node (the via somewhere along the way, or met more than once
     by it, a closed way's two ends apart): it does not say which side is
-    meant, and applied to both it forbids driving straight on; (b) a
+    meant, and applied to both it forbids driving straight on - unless
+    that way is one-way and so gives exactly one edge for its role
+    (arriving, for `from`; leaving, for `to`) and is not also the other
+    member; (b) a
     `no_u_turn` between two different ways that turns by less than 90
     degrees at the via node: not a U-turn but a mapping mistake that
     closes the road ahead (New Zealand has two: relations 15048873 and
     15048874 on Sartors Avenue); (c) a relation whose `from` x `to`
-    pairs number more than 32.
+    pairs number more than 32; (d) a relation with more than 64 members,
+    or with a member way that does not meet the via at all.
 I16. **Driving side**: the file's flag `left` (left-hand traffic) is the
     majority direction of the extract's roundabout ways (clockwise =
     left); no roundabout: right. No country table.
@@ -233,7 +238,10 @@ F4. **A road file is somebody else's file too** (copied from elsewhere):
     grows with it (the whole of a country opens at once). No call
     allocates by a size taken from the file without a bound of the
     format's own: an edge's shape is at most the 2,000 points an OSM way
-    can have, and a longer one fails before anything is allocated.
+    can have, and a longer one fails before anything is allocated; a
+    text is at most 255 bytes; a node's list of edges or restrictions at
+    most 4,096 (`NODE_MAX_LIST`; the most in New Zealand is 11) - a node
+    with more reads as a dead end.
 F5. The file is read through a memory mapping, in place; resident memory
     is what the routes touched. Graph nodes and their edges are stored in
     an order that keeps neighbours on the ground near each other in the
