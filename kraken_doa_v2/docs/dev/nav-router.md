@@ -268,17 +268,22 @@ looks again at its next 15 s.
   said `now` at once. Nothing but `back` is said while the station goes the
   wrong way (from the first tick of it). `say` is null in a new navigation
   until its first; `n` keeps growing across navigations (a page's mark).
-- **Going the wrong way (G23)**: at each tick while `guiding` and placed, a
-  fresh fix with its own heading (over 2 m/s; a kept heading never counts)
-  within `NAV_OFF_M` of the line, more than `NAV_BACK_DEG` (120) from the
-  direction of the segment the station is projected on - that segment's
-  own, not the line after its end node (at a U-turn's node the next one is
-  the way back). Two ticks running: `"back": true` in `nav` (the key absent
-  otherwise), until a tick without it. When it begins, a `say` of kind
-  `back` (`i` the next step, `dist_m` 0) unless one was said in the last
-  `NAV_BACK_MIN_S` (30 s, across routes and navigations); it goes before
-  every other kind and, when the tick's one say went to `start`, on the
-  next tick. With 1 Hz fixes two ticks are one fix (see "Fix round" below).
+- **Going the wrong way (G23)**: while `guiding` and placed, a new fix
+  (fresh, and a time stamp not seen before - off-route's notion; one with
+  no stamp counts at every tick) with its own heading (over 2 m/s; a kept
+  heading never counts) within `NAV_OFF_M` of the line, more than
+  `NAV_BACK_DEG` (120) from the direction of the segment the station is
+  projected on - that segment's own, not the line after its end node (at
+  a U-turn's node the next one is the way back). At 2 new fixes running
+  (`BACK_FIXES`): `"back": true` in `nav` (the key absent otherwise),
+  until the first new fix without it, or at once when the state leaves
+  `guiding`. A tick without a new fix changes nothing: at 1 Hz one
+  reversed course reading is one fix, not two ticks. When it begins, a
+  `say` of kind `back` (`i` the next step, `dist_m` 0) unless one was said
+  in the last `NAV_BACK_MIN_S` (30 s, across routes and navigations); it
+  goes before every other kind and, when the tick's one say went to
+  `start`, on the next tick. Nothing else is said at a tick whose fix goes
+  the wrong way, nor while `back` builds up.
 - **Messages**: `nav` every tick while on, once at the end (`on:false`),
   with `ack` only when the command had a valid `req` (a malformed command
   is refused without an ack - nothing to tie it to); `nav_route` per new
@@ -367,11 +372,21 @@ route is taken up where the vehicle is). Mutants: one per new check
 same `StationLocation` as GPS, covered at the engine boundary only); the
 store's own failed replace (the call is three lines, read, not run - its
 `fs_replace` does not fail on Linux without a fault injected); Windows,
-where a mapped file cannot be replaced: by reading only. **Rule G23 with 1
-Hz fixes**: two ticks are one fix, so one wrong fix over 2 m/s (a GPS
-course glitch) can give `back` for a second and its say; rule G23's "within
-1.5 s" needs ticks, not fixes. Proposed: two new fixes, with the test's
-bound at 2.5 s.
+where a mapped file cannot be replaced: by reading only.
+
+**Rule G23 by new fixes** (second round, contract 7772381f): `back` counted
+2 ticks at first, and at 1 Hz two ticks are one fix, so one reversed GPS
+course could raise it and its say. Now it counts new fixes:
+
+| What | Ticks (de107492) | New fixes |
+|---|---|---|
+| 1 Hz, one reversed fix among 13 good ones | `back` 1 tick, said | never, no say |
+| one wrong fix, its stamp repeated for 5 s (2 Hz) | `back` 5 ticks, said | never |
+| 1 Hz steadily the wrong way | - | `back` 1.5 s after the first wrong fix |
+| 2 Hz steadily the wrong way | - | 0.5 s |
+| a route that begins behind / a standing start driven off the wrong way (1 Hz) | 0.96 / 1.0 s | 1.45 / 1.5 s (the tests' bounds 1.5 / 2.0 s are now 2.5 s) |
+
+Mutants: counting ticks again, and one new fix instead of two, each caught.
 
 ## 6. Shared files (exact lines)
 

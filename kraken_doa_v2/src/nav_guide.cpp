@@ -46,7 +46,7 @@ constexpr double THEN_M = 150;           // rule G4
 constexpr double START_THEN_M = 400;     // rule G14 (start)
 constexpr size_t WIRE_MAX = 1u << 20;    // rule G6: 1 MiB
 constexpr double SLOW_MPS = 2;           // rules G9, G23: under this no heading is measured
-constexpr int BACK_TICKS = 2;            // rule G23
+constexpr int BACK_FIXES = 2;            // rule G23: new fixes running
 
 // angles in closed form: no value makes a loop run (rule G2)
 double wrap180(double d) { return std::remainder(d, 360.0); }   // -180 .. 180
@@ -223,7 +223,7 @@ int g_fresh_i = -1;                // that step: no stretch rule for it
 // rule G9: the last heading measured above 2 m/s
 double g_hdg_kept = -1, g_hdg_kept_t = -1e9;
 // rule G23
-int g_back_ticks = 0;
+int g_back_ticks = 0;               // new fixes running that went the wrong way (rule G23)
 bool g_back = false;
 bool g_back_due = false;           // `back` began and is to be said (one say a tick: it may wait one)
 double g_back_said = -1e9;         // across routes and navigations
@@ -917,7 +917,7 @@ void tick_once() {
                 request_locked(FIRST, from);
             g_retry_after = t + RETRY_S;
         }
-        bool start_tick = false, back_cond = false;
+        bool start_tick = false, back_cond = false, back_new = false;
         if (g_act.r && usable) {
             const Route& r = *g_act.r;
             // how far ahead a fix may land: the speed over the time since the last one
@@ -931,6 +931,7 @@ void tick_once() {
             // from the line than at its start.
             const double off_lim = g_away && !g_placed ? g_away_ref + NAV_APPROACH_M : NAV_OFF_M;
             const bool new_fix = fresh && (f.ts == 0 || f.ts != g_off_fix_ms);
+            back_new = new_fix;
             if (new_fix) {
                 g_off_fix_ms = f.ts;
                 if (p.off > off_lim && speed > 1) g_off_ticks++;
@@ -963,14 +964,17 @@ void tick_once() {
                 if (moved > std::max(100.0, far / 10) && t - g_last_est_route >= NAV_EST_MIN_S) request_locked(EST, from);
             }
         }
-        // rule G23: at 2 ticks running; `back` said when it begins, at most every NAV_BACK_MIN_S
-        g_back_ticks = back_cond ? g_back_ticks + 1 : 0;
+        // rule G23: at 2 new fixes running (a 1 Hz receiver gives two ticks one fix: one
+        // bad course reading is not two); ends at the first new fix without it, or at
+        // once out of `guiding`. `back` said when it begins, at most every NAV_BACK_MIN_S
+        if (!g_act.r || g_state != "guiding" || !g_placed) g_back_ticks = 0;
+        else if (back_new) g_back_ticks = back_cond ? g_back_ticks + 1 : 0;
         const bool was_back = g_back;
-        g_back = g_back_ticks >= BACK_TICKS;
+        g_back = g_back_ticks >= BACK_FIXES;
         if (g_back && !was_back && t - g_back_said >= NAV_BACK_MIN_S) g_back_due = true;
         if (!g_back) g_back_due = false;
         if (g_state != "off_route" && g_state != "no_position" && g_state != "failed")
-            decide_say(speed, &start_tick, g_back_ticks > 0);
+            decide_say(speed, &start_tick, g_back_ticks > 0 || back_cond);   // quiet while the fix goes the wrong way
         // a point destination: arrived for 20 s, then the end
         if (g_state == "arrived" && !g_dest.est && t - g_arrived_at >= ARRIVED_END_S) {
             end_locked();
