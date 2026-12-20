@@ -347,32 +347,49 @@ commit hash.
 ## 5. Measurements
 
 The machine: x86_64, 16 threads, 31 GB, NVMe. The release build is `-O3`.
-The figures come from `t_big.sh` on the final commit (raw output:
-`tmp/nav/a1/out/`).
+The figures come from `t_big.sh` on commit 5385815b (raw output:
+`tmp/nav/a1/out/big.txt`, with `KRAKEN_ROADS_STATS=1` lines).
 
-| Extract | --mem-mb | Total s | scan | nodes | build | write | Peak RSS | Folder peak | (extract + peak) / extract |
+| Extract | --mem-mb | Total s | scan | nodes | build | write | Peak RSS | Temp peak | Sorters spilled |
 |---|---|---|---|---|---|---|---|---|---|
-| Fiji 17 MB | 2048 | 0.63 | 0.12 | 0.20 | 0.28 | 0.03 | 83 MB | 9.4 MB | 1.54 |
-| Fiji | 64 | 0.69 | 0.13 | 0.22 | 0.32 | 0.03 | 33 MB | 35 MB | 3.01 |
-| New Zealand 408 MB | 2048 | 14.0 | 2.19 | 8.18 | 3.56 | 0.08 | 719 MB | 61 MB | 1.15 |
-| New Zealand | 512 | 16.6 | 2.22 | 9.22 | 5.09 | 0.10 | 331 MB | 349 MB | 1.86 |
-| New Zealand | 128 | 15.4 | 2.79 | 8.72 | 3.81 | 0.07 | 90 MB | 495 MB | 2.21 |
-| New Zealand | 64 | 12.5 | 1.99 | 5.77 | 4.02 | 0.68 | 39 MB | 497 MB | 2.22 |
+| Fiji 17 MB | 2048 | 1.04 | 0.12 | 0.31 | 0.34 | 0.27 | 84 MB | 4.7 MB | 0 |
+| Fiji | 64 | 1.05 | 0.13 | 0.33 | 0.35 | 0.24 | 33 MB | 35 MB | 3 |
+| New Zealand 408 MB | 2048 | 12.1 | 2.02 | 6.44 | 3.55 | 0.08 | 720 MB | 61 MB | 0 |
+| New Zealand | 512 | 14.7 | 2.23 | 8.23 | 3.99 | 0.25 | 331 MB | 382 MB | 3 |
+| New Zealand | 128 | 17.2 | 2.36 | 9.70 | 5.00 | 0.19 | 90 MB | 495 MB | 13 |
+| New Zealand | 64 | 13.6 | 2.54 | 6.76 | 4.08 | 0.20 | 39 MB | 498 MB | 15 |
 
 How to read the table:
 
-- **Stage shares (New Zealand, 2048):** scan 16 %, nodes 58 %, build 25 %,
+- **Stage times** include the progress lines' pacing: a stage change waits
+  out the rest of 0.25 s (rule I3), up to about 0.75 s per import. That is
+  most of Fiji's time; the import itself took 0.6 s before the pacing.
+- **Stage shares (New Zealand, 2048):** scan 17 %, nodes 53 %, build 29 %,
   write 1 %. The nodes stage inflates and parses about 7 M nodes per
   second (56.7 M in New Zealand): zlib and varints.
-- **Folder peak:** sampled every 0.1 s under the output's folder, with
-  `--tmp` inside it. It covers the temp files, `<out>.tmp` and `<out>`.
-- **Space:** on the on-disk path it is about 1.2 x the extract, plus the
-  road file. For `ROADS_SPACE_FACTOR` (the extract plus the peak, over the
-  extract) that is 2.22 at 64 and 128 MiB, so 2.5 leaves headroom.
-  `ROADS_FREE_RESERVE` covers small extracts, whose ratio is higher (Fiji 3.0
-  is 35 MB).
-- **Peak RSS** stays under `--mem-mb` + 64 MiB in every run. At 2048 the
-  pool is not filled, and New Zealand needs about 0.7 GB to stay in RAM.
+- **Times vary** by about ±20 % between runs on this machine. For example,
+  New Zealand at 64 took 12.5 s and at 128 took 15.4 s in an earlier run.
+- **Temp peak** is the importer's own count of its files under `--tmp`.
+
+**Disk space.** The most the import holds on disk at once, besides the
+extract, is the larger of:
+
+- the temp peak;
+- twice the road file (at the write, the section files and `<out>.tmp`
+  exist together).
+
+An outside sampler of the output's folder (every 0.1 s) agrees: 498 MB at
+64, and 122 MB at 2048 when it caught the write.
+
+For `ROADS_SPACE_FACTOR` (the extract plus that peak, over the extract):
+
+| Extract | at 64 / 128 MiB | at 512 | at 2048 |
+|---|---|---|---|
+| New Zealand | 2.22 | 1.94 | 1.30 |
+| Fiji | 3.01 (35 MB, covered by the 512 MiB reserve) | | |
+
+I propose 2.5. Peak RSS stays under `--mem-mb` + 64 MiB in every run. At
+2048 the pool is not filled: New Zealand needs about 0.7 GB to stay in RAM.
 
 **The road file (New Zealand).** 61,114,656 bytes:
 
@@ -412,15 +429,15 @@ The shapes, 20.5 MB, are smaller than the trial's 24.
 is already contiguous in piece order. That would change the layout, so it is
 left for a format version 2.
 
-**Search (F5, `roads_check --search`, New Zealand).** Each start had its
+**Search (F5, `roads_check --search`, New Zealand; `out/search_nz.txt`).** Each start had its
 page cache dropped first (`posix_fadvise DONTNEED`).
 
 | Search | Pages brought in | Cold | Warm |
 |---|---|---|---|
-| 30 km, 20 random starts (555 - 185,847 nodes settled) | 0.10 - 6.05 MB | 1.5 - 149 ms | 0.2 - 16 ms |
-| Whole country (806,763 nodes) | 25.6 MB | 489 ms | 64 ms |
+| 30 km, 20 random starts (555 - 185,847 nodes settled) | 0.10 - 6.05 MB | 1.3 - 166 ms | 0.3 - 23 ms |
+| Whole country (806,763 nodes) | 25.6 MB | 536 ms | 91 ms |
 
-**Nearest.** Every query matched the brute force exactly:
+**Nearest** (`out/nearest_nz.txt`, `out/nearest_fiji.txt`). Every query matched the brute force exactly:
 
 | File | Queries | Mismatches |
 |---|---|---|
