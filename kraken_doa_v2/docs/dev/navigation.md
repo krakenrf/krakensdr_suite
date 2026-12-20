@@ -739,6 +739,39 @@ G21. No test hook in the receiver: tests move the station through a
     source GPS) - the path a real drive takes.
 G22. An older receiver never sends `nav`: rule G8 keeps a new page quiet.
 
+### Parts 8 and 9 as built (2026-12-20; details in `nav-router.md`)
+
+Where part B's build is more exact than the rules above, this holds:
+
+- **Costs only where there is a choice** (rules R4, R7): a turn's cost and
+  a U-turn's cost count where the road offers two or more ways on; a bend
+  with one way on costs nothing. A U-turn is made only at a crossing or a
+  dead end.
+- **Islands** (rule R2): a road piece from which fewer than 64 nodes can
+  be reached is passed over for a snap only when another road lies within
+  300 m beyond it. The destination's motorway rule looks at the 64
+  nearest positions.
+- **A second, relaxed search** (rule R5): when the strict search finds no
+  path, one more allows restricted roads anywhere at 10 times their time
+  (the way out of a pocket that only restricted roads leave). Roads a car
+  may not use at all are never in the file, so never in a route.
+- **Rule R13's trips** are 20 - 40 km by road.
+- **A navigation without a route** (`failed`, rule G5) is tried again
+  every 15 s when the road data changed, the station moved 100 m, or the
+  destination is a followed estimate; not when the road data was removed.
+- **`say`** (rule G14) is `null` in a new navigation until its first
+  say; `say.n` goes on growing across navigations (a page never sees one
+  number twice while the receiver runs).
+- **An `ack`** (rule G1) answers only a command with a usable `req`.
+- **A fix's age** (rule G2) is counted from when its time last changed,
+  on the steady clock - not against the wall clock (a Pi without network
+  time can be hours off).
+- **Off route** (rule G10): the three ticks must each bring a new fix.
+- **One-lane roads** (`oneway=alternating` / `reversible`, rule I12) are
+  driven both ways: New Zealand's state highways have them at bridges (a
+  reference router that closes them sends Blenheim - Nelson round by
+  545 km instead of 118).
+
 ## 10. The page: directions (part C; rules C1 - C24)
 
 The page's NAVIGATION section. Shared state is the receiver's: the page
