@@ -49,7 +49,9 @@ What follows from the rest of the suite:
 8. A destination is a position: it is never written to `doa_settings.json`,
    a log or a recording, and navigation ends with the receiver.
 
-Not in this version: a route across two regions (a route lies within one
+Not in this version: turn restrictions whose `via` is a way (counted, not
+kept: 383 of New Zealand's 5,626 - mostly no-U-turn rules across a
+median), a route across two regions (a route lies within one
 road file - add a larger region), updating a region in place (add the newer
 extract: it replaces the region of the same id), bicycle / foot profiles,
 traffic, lane guidance, an assistant tool.
@@ -72,7 +74,9 @@ I1. `<kraken_doa> --roads-import <in.osm.pbf> <out file> [--name <text>]
     [--mem-mb <n>] [--tmp <dir>] [--threads <n>]`. `main()` tests
     `argv[1]` for this before anything else of the receiver runs: no
     settings file read or written, no socket, no receiver thread, no
-    chdir. Defaults: `--mem-mb 512`, `--tmp` = the folder of `<out file>`,
+    chdir. (Lines the executable prints before `main()` - a global's
+    constructor - can stand before the importer's own: rule I3 has the
+    store ignore them.) `--tmp` is made if it is not there. Defaults: `--mem-mb 512`, `--tmp` = the folder of `<out file>`,
     `--threads 1`, `--name` = "".
 I2. It lowers its own priority at once (CPU: nice 19 on Linux, the idle /
     lowest class elsewhere; I/O: the idle class where the system has one).
@@ -178,12 +182,12 @@ F2. The **preamble**, 256 bytes, the one part every side reads:
 | 16 | 8 | u64 the file's size in bytes |
 | 24 | 8 | i64 made at, Unix ms |
 | 32 | 8 | i64 the extract's data time, Unix s (its `osmosis_replication_timestamp`; 0 = not said) |
-| 40 | 16 | 4 x i32 bounding box of the roads kept: min lat, min lon, max lat, max lon, 1e-7 degrees |
+| 40 | 16 | 4 x i32 bounding box of the roads kept: min lat, min lon, max lat, max lon, 1e-7 degrees. `min lon > max lon`: the box crosses the 180th meridian - the roads lie from `min lon` east to `max lon` (Fiji; New Zealand with the Chathams). The box is the narrowest one that holds every node: its outside is the longest stretch of longitude without a node |
 | 56 | 8 | u64 nodes of the road graph |
 | 64 | 8 | u64 directed edges |
 | 72 | 8 | u64 total road length, metres |
-| 80 | 8 | u64 names (distinct strings) |
-| 88 | 8 | u64 turn restrictions kept |
+| 80 | 8 | u64 names (distinct strings, the empty one not counted) |
+| 88 | 8 | u64 turn restrictions kept (relations) |
 | 96 | 28 | 0 |
 | 124 | 4 | u32 CRC-32 (zlib's) of bytes 0 - 123 and 128 - 255 |
 | 128 | 128 | the region's name, UTF-8, NUL-padded (at most 127 bytes, cut at a character) |
@@ -228,8 +232,10 @@ F9. Sizes measured before the format was fixed (the job's trial reader,
     2026-12-18; New Zealand's extract of 408 MB): 506,150 road ways,
     6,066,329 road points, 745,675 graph nodes, 857,810 road pieces,
     55,266 names; a plain file 56 MB (shape 24, graph 24, the rest 8).
-    A1's layout should not be larger; its real figures go in
-    `nav-road-file.md`.
+    As built: 61.1 MB (821,949 nodes, 930,403 pieces, 1,754,989 edges,
+    185,151 km; an index for the nearest road that needs no pass at open,
+    shape offsets for O(1) shapes, the nodes of rules I14 / I15 the trial
+    did not have) - `nav-road-file.md` section 5 has the sections.
 
 ## 5. The store (rules S1 - S18)
 
@@ -270,8 +276,9 @@ S5. An upload that ends early (the tab closed, the network) removes its
 S6. **Room**: an upload is taken only if the drive's free space is at
     least `Content-Length` x `ROADS_SPACE_FACTOR` + `ROADS_FREE_RESERVE`
     (512 MiB). The factor covers the extract, the importer's files on
-    disk and the road file; it starts at 2.0 and is set from A1's
-    measurement of the on-disk path's peak.
+    disk and the road file: 2.5 (measured on New Zealand: the extract
+    plus the importer's peak on disk is 2.22 times the extract at a
+    64 MiB budget, 460 MB of sorted runs for a 408 MB extract).
 S7. An upload of an id that is `ready`: allowed; the old road file stays
     in use until the new one is ready, then is replaced in one step
     (`fs_replace`). If the new one fails, the old one stays.
@@ -320,12 +327,14 @@ S12. **State** `{"roads":{...}}` on the control topic: in the connect
     `regions` sorted by `name`, then `id`. `pct`: `uploading` = bytes
     received of the length; `preparing` = one figure for the whole
     compile, never falling (the stages weighted as A1 measured them);
-    100 when `ready`; 0 otherwise. `stage`: `scan` / `nodes` / `build` /
+    100 when `ready`; 0 otherwise. The weights: scan 17, nodes 53, build
+    29, write 1 (New Zealand, 2026-12-20). `stage`: `scan` / `nodes` / `build` /
     `write` while `preparing`, else `""`. `bytes`: the road file's size
     (`ready`), the extract's (`uploading`: its full length; `queued`,
     `preparing`), 0 (`failed`). `osm_date`: `YYYY-MM-DD` (UTC) of the
     extract's data time, `""` when not said or not ready. `bbox` in
-    degrees (min lat, min lon, max lat, max lon), `km` the total road
+    degrees (min lat, min lon, max lat, max lon; `min lon > max lon` =
+    across the 180th meridian, rule F2), `km` the total road
     length: `ready` only, else `[]` and 0. `why`: a sentence for the user
     (`failed` only). `ack` only in the broadcast that answers a command;
     a page acts only on its own `req`. `seq` grows with every broadcast.
@@ -415,7 +424,7 @@ P10. The part's root element has the id `off-roads`, and the page has a
 `ROADS_FORMAT_VERSION` 1 (in `include/roads_preamble.hpp`, with the
 preamble code every part shares: `roads::preamble_encode` / `_decode` /
 `_read`), `ROADS_MAX_REGIONS`
-16, `ROADS_FREE_RESERVE` 512 MiB, `ROADS_SPACE_FACTOR` 2.0,
+16, `ROADS_FREE_RESERVE` 512 MiB, `ROADS_SPACE_FACTOR` 2.5,
 `ROADS_IMPORT_MEM_MIN_MB` 128, `ROADS_IMPORT_MEM_MAX_MB` 2048.
 
 ## 8. The router (part B; rules R1 - R14)
