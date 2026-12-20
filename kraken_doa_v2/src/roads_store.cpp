@@ -9,6 +9,7 @@
 #include "roads_preamble.hpp"
 #include "config.hpp"
 #include "geo_address.hpp"
+#include "nav_guide.hpp"
 #include "networking/websocket_server.hpp"
 #include "utils/disk_util.hpp"
 #include "utils/fs_compat.hpp"
@@ -726,6 +727,7 @@ void child_ended(const kproc::ExitStatus& st, const std::string& forced_why = ""
         if (fs_replace(part, dest) != 0) {
             fwhy = std::string("can't put the file in place: ") + std::strerror(errno);
             ok = false;
+            if (had_file) nav::restore_region(id);   // the old file stays: navigation may use it again
         }
         fs_fsync_dir(DIR);
     }
