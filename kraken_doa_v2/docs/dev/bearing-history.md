@@ -228,7 +228,7 @@ then:
     `(t, track)` key and stop at the first unprotected row.
   SQLite reuses the freed
   pages, so the file stays at about the limit (+ the WAL, checkpointed at
-  1000 pages, capped at 4 MB). Nothing is trimmed before the persisted limit
+  4 MB on its own thread - "Checkpoints on their own thread" -, capped at 4 MB). Nothing is trimmed before the persisted limit
   is known: main applies `BRG_HIST_MB:` (and `BRG_HIST:`, `LOG_INTERVAL:`)
   from doa_settings.json before `bhist::start()` - the settings replay runs
   only once heimdall answers, and with 500 meanwhile a larger store was cut
@@ -7461,6 +7461,60 @@ things; tests in `w11/t/t_fix3.cpp` (the reviewer's `r11c/t/t_r11c.cpp`: `cost`,
   after removing a part answered "an internal error" alone and published nothing; now the day's answer says "(k
   of N parts deleted)" and the removed parts are published, a file deleted before the throw answers "deleted"
   (`g2`: 16 checks; 257b430f: 3 fail - two of them because 257b430f has no hook there to throw at).
+
+## Checkpoints on their own thread (2026-12-20; work order W15-CKPT, from eeb78b95)
+
+**Why.** On the Pi 5's SD card (the store harness' busy ADS-B day, `tools/bhist_scale.sh day 1`, at eeb78b95) 208
+of the 5-s flushes took over 1 s, 3 over 10 s, the worst 20.0 s (3b147024, before the per-ID lobes: 7, 0, 3.2 s).
+In each the card was busy for about the whole flush with under 1 MB dirty: SQLite's automatic checkpoint (1000
+pages of WAL) ran inside the worker's COMMIT and waited for the fsync of the store's scattered pages - and every
+Bearings answer waited for the worker.
+
+**Now.** A WAL hook on the worker's connection (`Db::on_wal`) replaces the automatic checkpoint. Past
+`CKPT_WAL_BYTES` (4 MB, as the audio store's `WAL_CHECKPOINT_BYTES`) it wakes the checkpointer: a thread of its own
+(`bhist-ckpt`) with its own connection, started when the worker's store opens and stopped before it closes
+(`CkThread`, from `Db::open` / `Db::close` - the store harness runs it too). Its checkpoint is PASSIVE: it never takes
+the write lock nor waits for a reader, and the worker writes on meanwhile. The bound: past `CKPT_CEIL_BYTES` (64 MB:
+the checkpointer stalled) the worker checkpoints in its commit as before, once the checkpointer's has ended
+(`g_ck_run` - SQLite answers a second checkpoint BUSY at once, it never waits for one); so it does at 4 MB when the
+checkpointer could not open. A reader holding an old snapshot pins the WAL, as before. `journal_size_limit` stays;
+a tight disk's delete steps (`del_breathe`) and the close's TRUNCATE wait for a running checkpoint first. Status:
+`brg_hist.ckpt` `{n, max_ms, own}` - the checkpointer's checkpoints since the start, the longest, the worker's own;
+a log line at the stop, and one for a checkpoint of 1 s or more (once a minute at most).
+
+**What stays on the worker's thread**: SQLite's sync of the WAL header when a commit restarts the WAL after a
+complete checkpoint (with `synchronous=NORMAL`; without it an out-of-order write could corrupt the store at a
+power cut) - one page about every 4 MB of WAL. Moving it would make the checkpointer a second writer, and the
+worker's deferred transactions (the flush's `BEGIN`) would then fail with BUSY_SNAPSHOT: not done.
+
+**Measured** on the x86 dev machine (NVMe) with the store harness, eeb78b95 -> now. `tools/bhist_scale.cpp` gained a
+VFS shim that counts every sync by thread and those inside a flush, and can slow them like a card
+(`KRAKEN_BHIST_TEST_SYNC="ms_per_MB,base_ms"`: a sync sleeps base + ms_per_MB x the MB written to that file since its
+last sync); since the harness runs a day ~150x faster than the air, a slowed run is paced
+(`KRAKEN_BHIST_TEST_PACE=10`, two simulated hours: `KRAKEN_BHIST_TEST_HOURS=2`) with the card's model divided by
+the pace. Times are the harness' (a slowed sync's sleep is 1/10 of the card's; the flush's CPU is not):
+
+| run | flushes > 50 / > 200 / > 1000 ms | worst / mean flush | syncs inside flushes | checkpoints (longest), the worker's own | WAL at most |
+|---|---|---|---|---|---|
+| a day, the disk's own syncs, before | 38 / 1 / 0 of 17,280 | 217 / 4.67 ms | 2,376 (14.6 s) | in the commits | 4.6 MB |
+| a day, the disk's own syncs, now | 0 / 0 / 0 | 34 / 3.76 ms | 779 (0.9 s; longest 16 ms) | 1,219 (87 ms), 0 | 11.4 MB |
+| 2 h, a card of 4 MB/s + 20 ms a sync, before | 35 / 0 / 0 of 1,440 | 162 / 6.98 ms | 105 (4.9 s) | in the commits | 4.2 MB |
+| 2 h, the same card, now | 0 / 0 / 0 | 38 / 4.40 ms | 35 (0.3 s) | 35 (150 ms), 0 | 4.3 MB |
+| 2 h, a card of 1 MB/s + 100 ms a sync, before | 35 / 35 / 0 | 560 / 16.6 ms | 105 (18.2 s) | in the commits | 4.2 MB |
+| 2 h, the same card, now | 0 / 0 / 0 | 42 / 4.21 ms | 34 (0.6 s) | 62 (548 ms), 0 | 4.5 MB |
+| a day unpaced, 250 ms a MB + 20 ms (the checkpointer can't keep up), before | 796 / 794 / 794 | 1,436 / 63 ms | 2,376 (1,030 s) | in the commits | 4.6 MB |
+| the same, now | 55 / 50 / 50 | 13,439 / 37 ms | 52 (3.1 s) | 226 (11.4 s), 50 | 67.4 MB |
+
+The syncs left inside flushes are the WAL header's (above). The last pair is the bound at work: a checkpointer that
+falls behind lets the WAL grow to the ceiling, then the worker waits for its checkpoint and checkpoints the rest -
+fewer slow flushes than before, but a longer worst (a 64 MB WAL's sync on a slow model). On the receiver's real
+write rate (~160 MB an hour at this load: 4 MB every ~90 s) a checkpoint of seconds keeps up. Crash safety (the
+job's `w15/t/t_ckpt.cpp`, W11's `t_fix3.cpp` with kill points inside a checkpoint - `ckpt:begin` / `ckpt:end` in
+`ck_run`, `ckpt:write` / `ckpt:sync` from a VFS shim while one runs): the kill matrix's reference hash stays
+`dd93958d00d2257c` (`kmk` 400 talkers; the rotation's 18 kills SAME, as W11's; 13 kills in the rotation's checkpoints,
+the checkpointer's and the worker's own at a 1 MB ceiling: SAME); 71 kills inside the checkpoints while recording
+(at 256 kB, at 4 MB, the worker's own at a 1 MB ceiling), each followed by a start: `integrity_check` ok and every
+flush committed before the kill found. W11's `g2dir` / `g2lb` / `g2` 0 failed.
 
 ## An ID's heat map (2026-12-20)
 
