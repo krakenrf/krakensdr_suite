@@ -1174,11 +1174,12 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
             }
         }
         if (s.type.empty() || s.type == "continue") {
-            // a new name, under TURN_DEG (not a name that merely ends, not the same ref going
-            // on, not a name new only against a stretch that was not said, not a short bridge
+            // a new name where the name changes, under TURN_DEG (not a name that merely ends,
+            // not the same ref going on, not a name new only against a stretch that was not
+            // said (a name the driver was last told comes back), not a short bridge
             // / tunnel with a name of its own, not a name kept for less than NAME_MIN_M)
             const std::string_view no = f.str(Ao.name);
-            bool say = !sharp && !no.empty() && no != told && !(Ai.ref && Ai.ref == Ao.ref);
+            bool say = !sharp && !no.empty() && Ao.name != Ai.name && no != told && !(Ai.ref && Ai.ref == Ao.ref);
             if (say && (Ao.flags & (roads::WAY_BRIDGE | roads::WAY_TUNNEL)) && kept_m(j + 1, li) < BRIDGE_NAME_MIN_M) say = false;
             if (say && kept_m(j + 1, li) < NAME_MIN_M) say = false;
             if (s.type == "continue" && !say) s.type = "";
