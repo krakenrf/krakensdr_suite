@@ -868,14 +868,17 @@ void scan_folder(bool at_start) {
             r.file_why = why;
         }
     }
-    // extracts: <id>.osm.pbf queued as if uploaded (a file named otherwise is renamed to its id), oldest first
+    // extracts: <id>.osm.pbf queued as if uploaded (a file named otherwise is renamed to its S2 id), oldest first
     std::vector<const Ent*> ex;
     for (auto& e : ents)
         if (!e.dir && ends_ci(e.name, ".osm.pbf")) ex.push_back(&e);
     std::sort(ex.begin(), ex.end(), [](const Ent* a, const Ent* b) { return a->mtime != b->mtime ? a->mtime < b->mtime : a->name < b->name; });
     static bool warned_full = false;
     for (const Ent* e : ex) {
-        const std::string id = id_from_name(e->name);
+        // <id>.osm.pbf is the region <id> (also the store's own files: an id may end in "-latest");
+        // another name gets rule S2's id and is renamed to it
+        const std::string stem = e->name.size() > 8 ? e->name.substr(0, e->name.size() - 8) : std::string();
+        const std::string id = valid_id(stem) && e->name.ends_with(".osm.pbf") ? stem : id_from_name(e->name);
         if (id.empty() || !fs_portable_name(id + ".osm.pbf")) continue;
         const std::string want = id + ".osm.pbf";
         {
