@@ -50809,8 +50809,11 @@ function dvShow() {
   const o = dvBase();
   if (o) { const Hf = dvHFit(o.map, S.P, d); if (Hf) { S.n.fits++; S.n.fitErr = dvHDiff(H, Hf, d); H = Hf; } }
   S.H = H;
-  const n = H.map(v => v / H[8]);
-  mapCv.style.transform = `matrix3d(${n[0]},${n[3]},0,${n[6]},${n[1]},${n[4]},0,${n[7]},0,0,1,0,${n[2]},${n[5]},0,1)`;
+  // (scaled so that the perspective's entries are about 1: the browser keeps 7 decimals of a CSS number, too few
+  // for entries of 1e-4 - the same map, a homogeneous matrix holds at any scale)
+  const k = Math.max(1, Math.min(1e4, 1 / Math.max(1e-12, Math.abs(H[6] / H[8]), Math.abs(H[7] / H[8])))), n = H.map(v => k * v / H[8]);
+  S.css = `matrix3d(${n[0]},${n[3]},0,${n[6]},${n[1]},${n[4]},0,${n[7]},0,0,1,0,${n[2]},${n[5]},0,${n[8]})`;
+  mapCv.style.transform = S.css;
   dvLabDraw();
   dvNeedle();
 }
@@ -50840,8 +50843,13 @@ function dvHFit(m, P, d) {
   }
   return dvHomog(src, dst);
 }
-// the homography mapping four points onto four (h8 = 1), or null
-function dvHomog(s, t) {
+// the homography mapping four points onto four (h8 = 1), or null; solved on the points moved to their
+// middle and scaled to about 1 (plane coordinates of thousands of px leave the plain system ill-conditioned)
+function dvHomog(s0, t0) {
+  const norm = q => { let mx = 0, my = 0, d = 0; for (const p of q) { mx += p[0] / 4; my += p[1] / 4; }
+    for (const p of q) d += Math.hypot(p[0] - mx, p[1] - my) / 4; return [mx, my, d > 1e-9 ? 1 / d : 1]; };
+  const ns = norm(s0), nt = norm(t0);
+  const s = s0.map(p => [(p[0] - ns[0]) * ns[2], (p[1] - ns[1]) * ns[2]]), t = t0.map(p => [(p[0] - nt[0]) * nt[2], (p[1] - nt[1]) * nt[2]]);
   const A = [];
   for (let i = 0; i < 4; i++) {
     const [x, y] = s[i], [X, Y] = t[i];
@@ -50862,7 +50870,12 @@ function dvHomog(s, t) {
   const h = [];
   for (let c = 0; c < 8; c++) h.push(A[c][8] / A[c][c]);
   h.push(1);
-  return h;
+  // back: H = Tt^-1 Hn Ts, Ts(p) = (p - m) k
+  const [ax, ay, ka] = ns, [bx, by, kb] = nt;
+  const Ts = [ka, 0, -ka * ax, 0, ka, -ka * ay, 0, 0, 1], Ti = [1 / kb, 0, bx, 0, 1 / kb, by, 0, 0, 1];
+  const mul = (P, Q) => { const r = []; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) r.push(P[3 * i] * Q[j] + P[3 * i + 1] * Q[3 + j] + P[3 * i + 2] * Q[6 + j]); return r; };
+  const H = mul(Ti, mul(h, Ts));
+  return H.map(v => v / H[8]);
 }
 // how far the fitted homography is from the model's over the free part (px; the tests read it)
 function dvHDiff(H1, H2, d) {
