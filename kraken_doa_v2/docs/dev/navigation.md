@@ -408,7 +408,9 @@ P9. Works on the phone layout and at the panel's narrowest width; a row's
 
 ## 7. Limits and constants (`include/config.hpp`)
 
-`ROADS_FORMAT_VERSION` 1 (in `include/roads_file.hpp`), `ROADS_MAX_REGIONS`
+`ROADS_FORMAT_VERSION` 1 (in `include/roads_preamble.hpp`, with the
+preamble code every part shares: `roads::preamble_encode` / `_decode` /
+`_read`), `ROADS_MAX_REGIONS`
 16, `ROADS_FREE_RESERVE` 512 MiB, `ROADS_SPACE_FACTOR` 2.0,
 `ROADS_IMPORT_MEM_MIN_MB` 128, `ROADS_IMPORT_MEM_MAX_MB` 2048.
 
