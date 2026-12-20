@@ -939,7 +939,7 @@ M19. Nothing of the position, and no permission state, is sent
     anywhere but to this receiver.
 M20. Constants in `include/config.hpp` with the names used above.
 
-## 13. The turned and tilted map (part E; rules V1 - V22)
+## 13. The turned and tilted map (part E; rules V1 - V23)
 
 Drive mode's map as a car navigator shows it: the vehicle's heading
 up, the vehicle low on the screen, the ground seen from behind and
@@ -957,7 +957,9 @@ V2. **The control** is one round button on the map, in a corner of the
     target; it does not take a place in the button grid, and rule C11's
     shares still hold with it counted as covering. It shows a compass
     needle that points to north on the screen (straight up in North up)
-    and the present view. A press steps North up -> Heading up ->
+    and the present view: which end is north, and which of the three
+    views is on, can be told at arm's length without reading. A press
+    steps North up -> Heading up ->
     Tilted -> North up. Tooltip, one sentence: "Map view: north up,
     heading up or tilted." Its `aria-label` names the view in use
     ("Map view: north up" / "heading up" / "tilted").
@@ -997,7 +999,8 @@ V7. **Smooth.** Between two ticks the picture moves on along the
     than 50 m or 60 degrees from where the picture is (then at once).
     The map turns the short way round, at most `NAV_VIEW_TURN_DPS`.
     Frames are drawn only while something moves: standing still costs
-    no frames. `prefers-reduced-motion`: no easing, the picture steps
+    no frames. The camera's frames may be capped (30 a second) where a
+    frame costs more than a display frame. `prefers-reduced-motion`: no easing, the picture steps
     from tick to tick.
 V8. **One picture.** The base map and everything the page draws on the
     map - tiles, the lobe, bearing lines, the heat map, the estimate
@@ -1051,7 +1054,10 @@ V14. **Furniture.** The map's attribution stays on the screen, upright
 V15. **The transmitter fit** of Follow (*drive-mode.md*: the map zooms
     out until the estimate and its label are 60 px inside the free
     part) works in the turned views with what is really seen: 60 px
-    inside the free part below the faded far end.
+    inside the free part below the faded far end - while directions are
+    off. While directions are on it does not run in the turned views
+    (rule V23: the route shows the way, and the fit would zoom out to
+    the whole town).
 V16. **Changes while turned**: the window resized, the device turned
     over, Day / Night, another base map, the vector map's graphics
     context lost and restored, the page hidden and shown, directions
@@ -1072,8 +1078,17 @@ V20. **Words**: the button's tooltip and its three labels (rule V2).
 V21. Constants in one block of the section, each with its reason:
     `NAV_VIEW_PITCH_DEG` 50, `NAV_VIEW_ANCHOR` 0.72, `NAV_VIEW_SKY`
     0.12, `NAV_VIEW_TURN_DPS` 120, `NAV_VIEW_EASE_MS` 400,
-    `NAV_VIEW_DR_MAX_S` 1.5, `NAV_VIEW_MAX_MP` 4. Part E sets them by
+    `NAV_VIEW_DR_MAX_S` 1.5, `NAV_VIEW_MAX_MP` 4, `NAV_VIEW_ZOOM` 16,
+    `NAV_VIEW_ZOOM_MIN` 15. Part E sets them by
     looking at the result and says why.
+V23. **Street zoom.** While directions are on, a turned view that
+    begins (directions starting in drive mode, drive mode entered with
+    directions on, Follow switched on again, the view stepped on from
+    North up) with the map's zoom below `NAV_VIEW_ZOOM_MIN` (15) sets it
+    to `NAV_VIEW_ZOOM` (16): a user who starts directions sees streets,
+    not the country leaning back. The user's own zooming after that is
+    kept until the turned view ends. Without directions the zoom is not
+    touched.
 V22. **Not in this version**: a zoom that follows the speed, lanes,
     junction pictures, buildings in 3D, terrain, a turned or tilted
     map outside drive mode, turning the map with two fingers.
