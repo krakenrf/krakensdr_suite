@@ -546,7 +546,9 @@ R2. **Ends on the road**: each end is put on the nearest road position
     road is within the distance (nobody stops on a motorway because the
     target is beside it). A road in a tunnel is taken as an end only
     when no road in the open lies within 20 m more than it (a fix does
-    not come from inside a tunnel; a street above one does). The straight
+    not come from inside a tunnel; a street above one does) - for the
+    destination a road in the open of the same kind (minor for minor);
+    a heading never picks the tunnel then either. The straight
     distance from the road to the destination is the route's `end_gap_m`.
 R3. **The start's direction**: with a heading and a speed over 2 m/s the
     route begins in the direction the vehicle moves (the edge direction
@@ -579,21 +581,22 @@ R9. **Steps** - one per manoeuvre the driver must be told, none for a
 |---|---|---|
 | `depart` | `n` `ne` `e` `se` `s` `sw` `w` `nw` | the first step: the direction the route begins in |
 | `turn` | `slight_left` `left` `sharp_left` `slight_right` `right` `sharp_right` `uturn` | a crossing where the route does not go on as the same road, or goes on by a turn; also every change of direction of 50 degrees or more at a node where another road piece meets, whether or not the route could have taken that piece (a one-way against, a restricted road, a forbidden turn) |
-| `continue` | `straight` | the road's name changes with a change of direction under 50 degrees and the new name is worth saying (not said for a name that merely ends, nor for one the route keeps for less than 300 m) |
+| `continue` | `straight` | the road's name changes with a change of direction under 50 degrees and the new name is worth saying (not said for a name that merely ends, for the name the driver was last told, nor for one the route keeps for less than 300 m) |
 | `keep` | `left` `right` | a fork: two ways on, both nearly straight |
 | `merge` | `left` `right` | from a link onto a motorway or trunk road, by a change of direction under 50 degrees (a sharper one is a `turn`) |
-| `exit` | `left` `right` | from a motorway or trunk road onto a link, by a change of direction under 50 degrees (a sharper one is a `turn`); `exit_ref` = the junction's `ref` (rule I14) when it has one |
-| `roundabout` | `` | entering a roundabout; `exit_n` = which exit, counted in the direction of travel from the entry - every road that leaves the ring counts, a restricted one too, one that only enters does not; the step's road is the one taken at the exit. A route that begins on the ring has the step at its start (exits counted from there); one that ends on the ring has none |
+| `exit` | `left` `right` | from a motorway or trunk road onto a link, by a change of direction under 50 degrees (a sharper one is a `turn`, without `exit_ref`); `exit_ref` = the junction's `ref` (rule I14) when it has one |
+| `roundabout` | `` | entering a roundabout; `exit_n` = which exit, counted in the direction of travel from the entry - every road that leaves the ring counts, a restricted one too, one that only enters does not; the step's road is the one taken at the exit. A route that begins on the ring has the step at its first point, with `depart` (whose `dist_m` is then 0), exits counted from there; one that ends on the ring has none |
 | `ferry` | `` | onto a ferry |
 | `arrive` | `left` `right` `` | the last step: which side the destination lies on (more than 10 m from the road; else ``) |
 
     Angles (the change of direction, degrees, by the shapes 15 m either
     side of the node): under 20 straight, 20 - 50 slight, 50 - 135 the
     plain turn, 135 - 175 sharp, over 175 a U-turn. A mini-roundabout is
-    a crossing (turns). Two turns to the same side within 30 m of road
-    that together turn the route round by 150 degrees or more are one
-    `turn` / `uturn` at the first one's place (across a median). A step
-    carries: `type`, `mod`, `at` (its point's
+    a crossing (turns). Two turns to the same side less than 25 m of
+    road apart are one `turn` at the first one's place, by the line's
+    whole change of direction (from 15 m before the first to 15 m after
+    the second); within 30 m when together they turn the route round by
+    150 degrees or more (across a median: a `uturn`). A step carries: `type`, `mod`, `at` (its point's
     index on the line), `dist_m` (from this step to the next), `name` and
     `ref` (the road taken after it), `dest` (a link's `destination`),
     `exit_ref`, `exit_n`.
@@ -921,6 +924,12 @@ C7. **Spoken** (rule G14's `say`): `far` and `near`: "In `<distance>`,
     one (or a say's `then`), the card and the voice say "you arrive at
     `<name>`"; "You have arrived" and the side ("It is on the left")
     belong to the `arrive` say alone.
+    **A large roundabout**: an `exit_n` above 6 is not shown or said as
+    a number when the step has a name, a `ref` or a `dest` - "At the
+    roundabout, take the exit onto `<name>`" (nobody counts nine exits;
+    Wellington's Basin Reserve has eleven). A `roundabout` step can be
+    the first after `depart`, at the route's first point (a start on
+    the ring).
 C8. **Voice**: the browser's `speechSynthesis`, an English voice (the
     page's choice: a local one before a network one), rate 1. On per
     browser (`kraken_nav_voice`, on until switched off). While it speaks
