@@ -858,6 +858,11 @@ C1. **Where directions start** (each sends `NAV_GO`):
     `roads` message nothing is asked), pressing one asks (`uiConfirm`): "Directions need
     road data." / "Add your region in Offline maps." - button **Open
     Offline maps** (opens the panel at its Road data part).
+    A press's answer shows where it was pressed: busy, and the
+    receiver's sentence when it refuses. Once it says ok, a map popup
+    that held the control (the search pin's, a marker's, the map's
+    menu) closes - it would lie over the Directions panel and the
+    route; the search pin stays.
 C2. **The route on the map**: the line of the route in use (under the DF
     overlays, above the base map), the part behind `pos` dimmer; a dashed
     line from the route's end to the destination when `end_gap_m` is over
