@@ -5074,7 +5074,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <input type="text" id="set-ov-cat" style="width:100%" spellcheck="false" autocapitalize="off" placeholder="https://download.versatiles.org/catalog.json" oninput="setDlgEdit()">
     <div class="lbl">Place search<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The search the map uses for place names. Empty = OpenStreetMap's Nominatim. Saved in this browser only.</span></span></div>
     <input type="text" id="set-ov-geo" style="width:100%" spellcheck="false" autocapitalize="off" placeholder="https://nominatim.openstreetmap.org/search" oninput="setDlgEdit()">
-    <!-- 🌐 the online vector map's server (Layers -> Vector, Vector dark), per browser -->
+    <!-- 🌐 the online vector map's server (Layers -> Vector), per browser -->
     <div class="lbl">Vector layers server<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The server for the Vector layers. Empty = tiles.versatiles.org. Saved in this browser only.</span></span></div>
     <input type="text" id="set-ov-vt" style="width:100%" spellcheck="false" autocapitalize="off" placeholder="https://tiles.versatiles.org" oninput="setDlgEdit()">
     <div class="b">
@@ -5970,6 +5970,9 @@ const mapState = (() => {
     // stored before the pane could be hidden: MUSIC DoA always showed in
     // coherent mode, and the tabs only while the map was on
     if (st && typeof st === 'object' && !('pane' in st)) { st.pane = true; if (!st.on) st.tab = 'doa'; else if (!st.tab) st.tab = 'map'; }
+    // 🌐 the Vector dark row of before (also written by an older page in another tab): Vector, and with
+    // Vector Style Auto its Dark - what was shown stays
+    if (st && typeof st === 'object' && st.layer === 'vt:dark') { st.layer = 'vt:light'; if (st.vecTheme !== 'light' && st.vecTheme !== 'dark') st.vecTheme = 'dark'; }
     return Object.assign(d, st);
   } catch (e) { return d; }
 })();
@@ -5989,14 +5992,15 @@ const vec = {lib: '', why: '', map: null, el: null, ready: false, lost: 0, lostA
              strike: false, strikeSid: '', okT: 0, pollT: 0, rend: 0, chk: false, guardOn: false, swept: false, crash: null,
              rtl: '', rtlB: null, libN: 0, libAt: 0, libT: 0};
 const VEC_NONE = 'not in the saved map';   // a tile none of the set's areas holds (vecTileLoad's refusal)
-// 🌐 the ONLINE vector map (Layers -> Base map -> Vector / Vector dark; see 🌐 ONLINE VECTOR MAP,
-// docs/dev/map.md "Online vector map"): the layer keys (any provider) and their style; vto = its own
+// 🌐 the ONLINE vector map (Layers -> Base map -> Vector; its colours: Vector Style, vtoTh - see 🌐 ONLINE
+// VECTOR MAP, docs/dev/map.md "Online vector map"): the layer's key (any provider; the Vector dark row's
+// key of before, vt:dark, is read as Vector + Dark: mapState) and the styles; vto = its own
 // MapLibre map (beside vec's: the quiet switch to and from a saved vector map) and its loader's state -
 // st: per style ('light' | 'dark') {s: 'load' | 'ok' | 'bad' | 'down', why, at, n, base, rec}; ts: a
 // request's address -> {st: 'loading' | 'ok' | 'err'}; q / act: the queue and the requests running;
 // hold: no request to the server before this time (429 / 503); the rest as vec's.
 // Up here: mapLayerKey, mapLayer and mapDrawNow read it before that section is evaluated
-const VTO_KEYS = {'vt:light': 'light', 'vt:dark': 'dark'};
+const VTO_KEY = 'vt:light';
 const VTO_DEF = 'https://tiles.versatiles.org';
 const VTO_STYLE = {light: '/assets/styles/colorful/style.json', dark: '/assets/styles/colorful-dark/style.json'};
 const VTO_PAR = 6, VTO_STYLE_MAX = 2 * 1048576, VTO_LAYERS_MAX = 1000, VTO_SRC_MAX = 8, VTO_FILE_MAX = 4 * 1048576, VTO_IMG_MAX = 4096;
@@ -24204,11 +24208,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // arrives that set too (mapLayer: no tiles, no source asked - the page's background and grid), but
   // only for OFF_LIST_WAIT after the page's start (an older receiver never sends one, a socket that
   // does not open); then, and once the set is gone, the provider's first layer - mapState.layer is kept
-  // 🌐 the online vector map's keys (any provider): kept while it can be drawn; else the provider's
-  // Street (Vector dark: its dark layer where it has one) - the chosen key stays in mapState.layer
+  // 🌐 the online vector map's key (any provider): kept while its style in force (vtoTh) can be drawn; else
+  // the provider's Street (dark colours: its Dark where it has one) - the chosen key stays in mapState.layer
   function mapLayerKey() {
     const ls = mapProv().layers, k = mapState.layer;
-    if (vtoKey(k)) return vtoUsable(VTO_KEYS[k]) ? k : vtoFallKey(k, ls);
+    if (vtoKey(k)) return vtoUsable(vtoTh()) ? k : vtoFallKey(k, ls);
     if (typeof k === 'string' && k.startsWith('saved:')) {
       if (mapListWait()) return k;
       const S = offSets.get(k.slice(6));
@@ -24228,7 +24232,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const lk = mapLayerKey();
     // (🗺 a saved set: only the receiver's tiles; its list not here yet: nothing - no tiles, no credit)
     if (lk.startsWith('saved:')) { const S = offSets.get(lk.slice(6)); return S ? S.L : {name: '', max: 22, saved: lk.slice(6), wait: true, attr: ''}; }
-    if (vtoKey(lk)) return vtoLayer(VTO_KEYS[lk]);   // 🌐
+    if (vtoKey(lk)) return vtoLayer(vtoTh());   // 🌐 (its style in force)
     return mapLayerOf(lk);
   }
   // a provider layer's object by its key (the custom one with its settings)
@@ -24820,7 +24824,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         out.push(grp('base', 'Base map', Object.entries(P.layers).map(([k, l]) =>
           `<label class="ml-row" title="${tip}"><span class="ml-n">${escapeHtml(l.name)}</span><span class="ml-c">` +
           `<input type="radio" name="ml-base-${scope}" data-ml-layer="${escapeHtml(k)}" onchange="mapLaySet(this)"></span></label>`).join('') +
-          vtoRowsHtml(scope) +   // 🌐 Vector, Vector dark (every provider)
+          vtoRowsHtml(scope) +   // 🌐 Vector (every provider)
           // 🗺 the receiver's saved sets that are not one of this provider's layers (OFFLINE MAPS)
           offSavedRows().map(S => S.L.vec ? vecRowHtml(S, scope) : `<label class="ml-row" title="A map saved in this receiver; a plain grid outside its areas.">` +
             `<span class="ml-n">${offTx(S.s.name)}</span><span class="ml-sv">saved</span><span class="ml-c">` +
@@ -27182,7 +27186,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // (🌐 a Vector layer chosen and another online layer drawn: its server does not answer, or it can't be used)
   function mapSrcVtoPre(L) {
-    return vtoKey(mapState.layer) && !L.ovt ? (mapAuto.fk ? vtoName() + mapSrcNoAns(mapLayer()) + '; ' : vtoLayer(VTO_KEYS[mapState.layer]).name + ' can\'t be used; ') : '';
+    return vtoKey(mapState.layer) && !L.ovt ? (mapAuto.fk ? vtoName() + mapSrcNoAns(mapLayer()) + '; ' : vtoLayer(vtoTh()).name + ' can\'t be used; ') : '';
   }
   // (why the chosen source is not drawn: ' doesn't answer' - 🌐 a Vector layer's server that asked for a
   // pause: ' is busy', with the time it ends when that is more than a minute away)
@@ -27318,7 +27322,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
             why = 'down';
           }
           // 🌐 the online vector map's server does not answer and no saved map holds part of the view: the
-          // provider's Street in its place (Vector dark: its dark layer where it has one), from its own source -
+          // provider's Street in its place (dark colours: its dark layer where it has one), from its own source -
           // at once when Vector has nothing of the view drawn; with something drawn, only after VTO_FALL_WAIT
           // without an answer (until then the map stays with its holes)
           if (!S && Lc.ovt) fall = prevAny === 'fall' || !(Date.now() - (vto.dead ? vto.deadAt : mapAutoDn.t) < VTO_FALL_WAIT && vtoViewHas());   // (R13-6: a long pause with holes - the same wait)
@@ -27779,13 +27783,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (a && !/openstreetmap/i.test(a)) h += ' · <span class="vec-own" title="' + escapeHtml(a) + '">' + escapeHtml(a) + '</span>';
     return h;
   }
-  // light or dark: the one picked (Layers -> Base map -> Style); Auto = light, and in drive mode its
-  // Day / Night look
+  // light or dark: Vector Style's (vtoTh: the one picked; Auto = light, and in drive mode its Day / Night
+  // look) - under Auto the provider's Dark layer drawn in place of: dark
   function vecTheme() {
     const t = mapState.vecTheme;
-    if (t === 'light' || t === 'dark') return t;
-    if ((mapAuto.L && mapAuto.L.vec || mapAuto.prep) && (mapLayerKey() === 'dark' || mapState.layer === 'vt:dark')) return 'dark';   // (🗺 in place of a dark online layer, or made ready for it; 🌐 Vector dark)
-    return driveOn && typeof driveDay === 'function' && !driveDay() ? 'dark' : 'light';
+    if (t !== 'light' && t !== 'dark' && (mapAuto.L && mapAuto.L.vec || mapAuto.prep) && mapLayerKey() === 'dark') return 'dark';   // (🗺 in place of the provider's Dark, or made ready for it)
+    return vtoTh();
   }
   // the page's own address up to its folder (the vendored files, the worker and the sprite need absolute addresses)
   function vecBase() { return location.href.replace(/[#?].*$/, '').replace(/[^\/]*$/, ''); }
@@ -27799,11 +27802,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       `<span class="ml-why"></span>` +
       `<span class="ml-c"><input type="radio" name="ml-base-${scope}" data-ml-layer="saved:${escapeHtml(S.s.id)}" onchange="mapLaySet(this)"></span></label>`;
   }
+  // Vector Style: the colours of the online Vector layer and of every saved vector map - always shown
   function vecThemeRowHtml(scope) {
-    if (!offSavedRows().some(S => S.L.vec)) return '';
     const b = (k, n, t) => `<button type="button" data-ml-vt="${k}" aria-pressed="false" onclick="vecThemeSet('${k}')" title="${t}">${n}</button>`;
-    return `<div class="ml-row ml-vt" title="The saved vector map's colours"><span class="ml-n">Style</span>` +
-      `<span class="map-seg" role="group" aria-label="The vector map's style">` +
+    return `<div class="ml-row ml-vt" title="The vector maps' colours"><span class="ml-n">Vector Style</span>` +
+      `<span class="map-seg" role="group" aria-label="Vector Style">` +
       b('auto', 'Auto', 'Light; follows Day / Night in drive mode.') + b('light', 'Light', 'Light colours') + b('dark', 'Dark', 'Dark colours') +
       `</span></div>`;
   }
@@ -27827,9 +27830,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (w && w.textContent !== t) w.textContent = t;
       if (i && i.disabled !== dis) i.disabled = dis;
     }
-    for (const e of document.querySelectorAll('.ml-vt')) if (e.hidden !== dis) e.hidden = dis;
   }
-  function vecThemeSet(k) { if ((k === 'auto' || k === 'light' || k === 'dark') && mapState.vecTheme !== k) mapSet('vecTheme', k); }
+  // (🌐 the online Vector layer chosen: its style now in force is tried as picking it would - vtoPicked;
+  // its colours change in place, vtoApply)
+  function vecThemeSet(k) {
+    if (!(k === 'auto' || k === 'light' || k === 'dark') || mapState.vecTheme === k) return;
+    const was = vtoTh();
+    mapState.vecTheme = k;
+    if (vtoKey(mapState.layer) && vtoTh() !== was) vtoPicked(mapState.layer);
+    mapSave(); mapUpdateControls(); mapDraw();
+  }
   // a base-map row picked: picking the vector set remembers the layer it replaces (it comes back if
   // this browser can't draw the vector map)
   function vecPicked(lk) {
@@ -28604,8 +28614,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
 
   // ============================================================================
-  // 🌐 ONLINE VECTOR MAP (docs/dev/map.md "Online vector map") - Layers -> Base map -> Vector / Vector
-  // dark, with every provider: the VersaTiles server's own style ("colorful" / "colorful-dark"), fonts,
+  // 🌐 ONLINE VECTOR MAP (docs/dev/map.md "Online vector map") - Layers -> Base map -> Vector, with every
+  // provider, its colours Vector Style's (vtoTh): the VersaTiles server's own style ("colorful" / "colorful-dark"), fonts,
   // sprites and tiles, drawn by the vector set's library (MapLibre) in a map of its own (vto - beside
   // vec's, so the switch to and from a saved vector map shows no frame of the grid). The style is
   // third-party data: checked (vtoVet) and every address in it rewritten to kvto://, which only the
@@ -28617,7 +28627,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // Constants and state: the globals block (VTO_*, vto)
   // ============================================================================
   const VTO_LAYER_TYPES = ['background', 'fill', 'line', 'symbol', 'circle', 'fill-extrusion', 'heatmap'];
-  function vtoKey(k) { return typeof k === 'string' && mapHas(VTO_KEYS, k); }
+  function vtoKey(k) { return k === VTO_KEY; }
+  // the style in force: Vector Style's pick; Auto = light, and in drive mode its Day / Night look
+  function vtoTh() {
+    const t = mapState.vecTheme;
+    if (t === 'light' || t === 'dark') return t;
+    return driveOn && typeof driveDay === 'function' && !driveDay() ? 'dark' : 'light';
+  }
   // the server: {raw, base (its address, no trailing /), origin, def (the default), bad (an address this
   // page can't use: set elsewhere, mixed content here, this receiver's own)} - read again when changed
   function vtoSrv() {
@@ -28655,11 +28671,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function vtoOutSave() {
     try { if (Object.keys(vto.out || {}).length) localStorage.setItem(VTO_OUT, JSON.stringify(Object.assign({s: vtoSrvTag()}, vto.out))); else localStorage.removeItem(VTO_OUT); } catch (e) {}
   }
+  // the provider's layer in its place: Street, with dark colours its Dark where it has one
   function vtoFallKey(k, ls) {
-    return VTO_KEYS[k] === 'dark' && mapHas(ls, 'dark') ? 'dark' : mapHas(ls, 'street') ? 'street' : Object.keys(ls)[0];
+    return vtoTh() === 'dark' && mapHas(ls, 'dark') ? 'dark' : mapHas(ls, 'street') ? 'street' : Object.keys(ls)[0];
   }
+  // the layer of style th (one row, Vector: the style in force - vtoTh)
   function vtoLayer(th) {
-    return vto.L[th] || (vto.L[th] = {name: th === 'dark' ? 'Vector dark' : 'Vector', max: 22, ovt: th, osm: true, light: th === 'light',
+    return vto.L[th] || (vto.L[th] = {name: 'Vector', max: 22, ovt: th, osm: true, light: th === 'light',
                                       get attr() { return vtoAttr(th); }});
   }
   // the credit: the style's sources' (reduced to text and links: vtoAttrOf), and the server's name
@@ -28727,14 +28745,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     return out.join(' · ');
   }
 
-  // --- Layers -> Base map: the two rows (after the provider's own; their state set in place) ---
+  // --- Layers -> Base map: the row (after the provider's own; its state set in place) ---
   function vtoRowsHtml(scope) {
-    return Object.keys(VTO_KEYS).map(k => `<label class="ml-row" data-ml-orow="1" title="${escapeHtml(VTO_ROW_TIP)}"><span class="ml-n">${vtoLayer(VTO_KEYS[k]).name}</span>` +
-      `<span class="ml-why"></span><span class="ml-c"><input type="radio" name="ml-base-${scope}" data-ml-layer="${k}" onchange="mapLaySet(this)" onclick="vtoRepick(this)"></span></label>`).join('');
+    const k = VTO_KEY;
+    return `<label class="ml-row" data-ml-orow="1" title="${escapeHtml(VTO_ROW_TIP)}"><span class="ml-n">Vector</span>` +
+      `<span class="ml-why"></span><span class="ml-c"><input type="radio" name="ml-base-${scope}" data-ml-layer="${k}" onchange="mapLaySet(this)" onclick="vtoRepick(this)"></span></label>`;
   }
-  // [state word, tip] of a row
+  // [state word, tip] of the row: its style in force (vtoTh)
   function vtoRowState(k) {
-    const th = VTO_KEYS[k], st = vto.st[th], fall = (mapProv().layers[vtoFallKey(k, mapProv().layers)] || {}).name || 'Street';
+    const th = vtoTh(), st = vto.st[th], fall = (mapProv().layers[vtoFallKey(k, mapProv().layers)] || {}).name || 'Street';
     if (vec.lib === 'fail') return ['needs WebGL', vec.why];
     if (vec.lib === 'err') return ['not loaded', vec.why];
     if (st && st.s === 'bad') return st.det === 'crash' ? ['failed to draw', VEC_OUT_TIP] :
@@ -28770,7 +28789,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function vtoPicked(k) {
     if (!vtoKey(k)) return;
     vto.chk = true;   // (a pick is the user's own act: the crash guard does not trip)
-    const th = VTO_KEYS[k], st = vto.st[th];
+    const th = vtoTh(), st = vto.st[th];
     if (st && (st.s === 'bad' || st.s === 'down')) vto.st[th] = null;   // (a tripped layer: one try - out until it survives)
     if (vto.rdu.size) { vto.rdu.clear(); vtoRetryNow(); }   // (tiles / files that redirected: asked again)
     if (vec.lib === 'err') { vec.lib = ''; vec.why = ''; }
@@ -28780,7 +28799,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function vtoRepick(el) {
     const k = el.dataset.mlLayer;
     if (!vtoKey(k) || mapState.layer !== k) return;
-    const w = vtoRowState(k)[0], st = vto.st[VTO_KEYS[k]];
+    const w = vtoRowState(k)[0], st = vto.st[vtoTh()];
     if (w === 'busy' || w === 'no answer') { vtoUserAsk(k); return; }
     if (w === 'can\'t be used' && st && st.s === 'ok') { vto.rdu.clear(); vtoRetryNow(); vtoUserAsk(k); return; }   // (its tiles redirected: asked again)
     if (mapLayerKey() === k) return;
@@ -28793,7 +28812,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // answer: vtoDownWhy); anything else: they go on, at their next step
   function vtoUserAsk(k) {
     if (vto.uBusy) return;
-    const th = VTO_KEYS[k], st = vto.st[th];
+    const th = vtoTh(), st = vto.st[th];
     if (!(st && st.s === 'ok')) {
       if (st && st.s === 'load') { const j = vto.q.find(x => x.url === vtoSrv().base + VTO_STYLE[th]); if (j) { j.user = true; vtoPump(); } return; }
       if (st && st.s === 'down') st.at = 0;
@@ -29048,7 +29067,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (vto.srvAt > t0) { cb(true); return; }
     let c = vto.ck;
     if (c && (!c.done || Date.now() - c.end < 2000) && c.gen === vto.gen) { if (c.done) cb(c.ok); else c.cbs.push(cb); return; }
-    const url = vtoSrv().base + VTO_STYLE[vto.theme || (VTO_KEYS[mapState.layer] || 'light')];
+    const url = vtoSrv().base + VTO_STYLE[vto.theme || vtoTh()];
     if (!vtoOwn(url)) { cb(true); return; }
     const ac = new AbortController();
     let tm = 0;
@@ -29136,7 +29155,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // up to VTO_ON_UP levels, children down to VTO_ON_DOWN - its SourceCache's maxUnderzooming /
   // maxOverzooming, 10 / 3 in 4.x). The page's own record of what it served, no MapLibre internals
   function vtoViewHas() {
-    const th = VTO_KEYS[mapState.layer], st = th && vto.st[th];
+    const th = vtoKey(mapState.layer) && vtoTh(), st = th && vto.st[th];
     if (!st || st.s !== 'ok' || !(mapW > 0 && mapH > 0)) return false;
     const rec = st.rec, mi = vtoMain(rec), sc = 256 * Math.pow(2, mapState.z), vz = Math.min(rec.mz[mi], Math.max(0, Math.floor(mapState.z - 1)));
     const l = mapState.mx - mapW / 2 / sc, r = mapState.mx + mapW / 2 / sc, tp = mapState.my - mapH / 2 / sc, bt = mapState.my + mapH / 2 / sc;
@@ -29659,6 +29678,20 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // another style in the same map
   function vtoApply(m, rec, th) {
+    // (Vector Style: the other style of the same server with the same tiles, fonts and sprite - colorful /
+    // colorful-dark: its colours in place, MapLibre applies the difference; the tiles, the requests running
+    // and the picture stay - no frame of an empty map)
+    const old = vto.theme, o = vto.rec;
+    if (old && old !== th && o && vto.ready && !vto.lost && JSON.stringify(o.tab) === JSON.stringify(rec.tab)) {
+      try {
+        m.setStyle(vtoStyleFor(rec, vto.gen), {diff: true});
+        vto.rec = rec; vto.tab = rec.tab; vto.theme = th;
+        for (const t of vto.ts.values()) if (t.got && t.got[4] === old) t.got[4] = th;   // (the tiles drawn: now in this style)
+        vtoStrike(th);
+        m.redraw();
+        return true;
+      } catch (e) {}
+    }
     vto.gen++; vto.tab = rec.tab; vto.rec = rec; vto.theme = th; vto.ready = false; vto.applyAt = Date.now(); vto.bytes = 0; vto.preErr = '';
     vto.retry.clear(); vto.lyr = []; vto.fix.clear(); vto.ph.clear();
     try { m.setStyle(vtoStyleFor(rec, vto.gen), {diff: false}); } catch (e) { vtoBad(th, 'style', 'refused: ' + String(e && e.message || e).slice(0, 80)); return false; }
@@ -29725,7 +29758,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // --- the frame (as vecFrame): true = MapLibre has drawn this view; prep: made ready under the saved map ---
   function vtoFrame(L, prep) {
     if (!L || !L.ovt) { vtoHide(); return false; }
-    const th = L.ovt;
+    let th = L.ovt;
+    // (Vector Style changed: the style of before stays drawn while the other one loads - vtoApply then
+    // changes its colours in place)
+    const so = vto.theme && vto.st[vto.theme];
+    if (th !== vto.theme && vto.map && vto.ready && !vto.lost && so && so.s === 'ok' && so.rec === vto.rec && !vtoStyle(th) && vto.st[th] && vto.st[th].s === 'load') th = vto.theme;
     // the crash guard's trip: once, before the first map of this page
     if (!vto.chk) {
       const tr = vtoTrip(th);
