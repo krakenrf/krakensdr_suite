@@ -133,6 +133,8 @@ receiver with the stand-in importer; 2026-12-20.
 | 200 MB on the importer's stderr | drained in ~14 s at 2 ms polls (54 s before the fix in section 4); RSS +0.6 MB | `t4_misbehave.txt` |
 | ROADS_DEL with an importer that ignores SIGTERM | child gone after 3.1 s | `t4_misbehave.txt` |
 | Receiver stop with such an importer | 3.6 s | `t4_misbehave.txt` |
+| The real importer (integration branch 9d62513b), Fiji 17 MB | ready 2 s after the upload; importer RSS 53 MB; road file 4.7 MB | `t9_real.txt` |
+| The real importer, New Zealand 408 MB (`--mem-mb 2048`) | ready 15 s after the upload; importer RSS 660 MB; road file 61 MB; `pct` rising in 15 broadcasts, at most 1 s apart | `t9_real.txt` |
 
 ## 4. Test history
 
@@ -174,6 +176,9 @@ Each output starts with the commit it ran on.
 8. The Offline maps panel's other parts (open / fold / close, Map source,
    This view, Find, the MBTiles refusal, "Nothing saved yet") on the page
    before the Road data part and after: the same results.
+9. The real importer (built from the integration branch, given as
+   `KRAKEN_ROADS_IMPORTER`): Fiji and New Zealand to ready; the importer
+   killed with SIGKILL in the middle: failed, nothing of the attempt left.
 
 Found and fixed while testing:
 - A hand-put `<id>.osm.pbf` whose id ends in `-latest` was renamed and
@@ -201,7 +206,8 @@ allowed to fall or reach 100; ten broadcasts a second; a third try; a
 stop counted; leftovers kept; ROADS_DEL from anyone; an ack without a req;
 any first bytes taken; `-latest` kept; 17 regions; a slow kill; no watch;
 control characters kept; slow stderr; the partial upload kept; a refusal
-that closes at once. The page's checks were run against six broken copies
+that closes at once; the old stage weights; the space factor 2.0; a
+leftover `<id>.kroads.part.tmp` kept; Show without the turn across 180. The page's checks were run against six broken copies
 of the page (texts changed, no escaping, wrong fit, fold broken, Cancel
 asking, no `beforeunload`, the part on an old receiver, ...): each caught.
 A first pct-to-100 mutant was not caught because the state's own clamp to
@@ -216,8 +222,9 @@ progress after a fall and at 100 so a broadcast samples it.
   such a region has the box -180 .. 180 and Show fits the whole width.
 - Not verified: Windows' file rules (rename over an open file, the
   release hook's need), a Pi's SD card (fdatasync of 400 MB, the free
-  space check's timing), a phone's real file picker, Safari, the real
-  importer (part A1; tested with the stand-in only), playback (rule S16
+  space check's timing; the importer's times there), a phone's real file
+  picker, Safari, the real importer as the receiver's own executable
+  (merged; here it ran as a separate build), playback (rule S16
   holds by the hook's place before the playback gate; not run).
 - The 30-minute watch is an addition; the contract could ask the importer
   to print progress at least once a minute and fix the watch at 10
