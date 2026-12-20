@@ -257,7 +257,7 @@ recording too).
 ## 6. Shared files (exact lines)
 
 - `include/config.hpp`: the block "Directions: the router and the guidance"
-  (the 8 `NAV_` constants) after `OFFMAP_MAX_AREAS`.
+  (the 8 `NAV_` constants) after the `ROADS_` ones.
 - `src/rdf_mapper.cpp`: `bool estimate(int vfo, double* lat, double* lon)`
   after `request_full()`; `include/rdf_mapper.hpp`: its declaration with a
   one-line comment after `void request_full();`.
