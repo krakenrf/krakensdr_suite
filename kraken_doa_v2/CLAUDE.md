@@ -162,6 +162,7 @@ Sandboxes and secrets
   - `UPDATE:` git fetch + fast-forward, never losing local work (`docs/dev/update.md`)
   - `SUBMIT_*` Send IQ to KrakenRF; refused during playback (`docs/dev/send-iq.md`)
   - `OFFMAP_ADD:` / `_DEL:` / `_RENAME:` saved map areas; allowed during playback (`docs/dev/offline-maps.md`)
+  - `ROADS_DEL:` road data for directions; allowed during playback (`docs/dev/navigation.md`)
   - `DIGITAL_SECRET:` decoder keys in `secrets/decoder_secrets.json`
     (folder 0700, file 0600): values never to a page, the assistant, a log
     or a recording; private output not Kept stays live only
@@ -211,6 +212,7 @@ No automated suite in the repo; write tests in the job's scratch directory
 | Plugin video frames | `plugins/SDK.md` *Video frames* |
 | Map pane, decoder map points, the online vector map (Layers → Vector); station on the map; map search | `map.md`, `station-on-map.md`, `map-search.md` |
 | Offline maps (saved map areas, MBTiles files, `/maptiles`, `OFFMAP_*`; vector maps: Download a map, MapLibre GL, `web_vendor/` + `/vendor`) | `offline-maps.md` |
+| Navigation (offline directions: road data from an OSM extract - `--roads-import`, `roads/`, `/roads_upload`, `ROADS_*`; the contract, then one file per part) | `navigation.md`, `nav-road-file.md`, `nav-road-store.md` |
 | Saved frequencies; saved-frequency scan | `saved-frequencies.md`, `saved-frequency-scan.md` |
 | Trunk following (grants -> voice VFOs, control-channel search, `TRUNK_*`) | `trunk-following.md` |
 | OSM masts; viewshed; path loss | `osm-masts.md`, `viewshed.md`, `path-loss.md` |
