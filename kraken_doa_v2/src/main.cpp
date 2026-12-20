@@ -576,9 +576,10 @@ int main(int argc, char* argv[]) {
     submit::shutdown();
     // Offline maps: what is queued answered, every file closed clean (no -wal left)
     offmap::stop();
-    // Road data: a running importer told to stop (killed after 3 s); its extract stays
-    // Directions: a search cancelled, the threads ended (nothing is kept)
+    // Directions: a search cancelled, the threads ended (nothing is kept) - before
+    // the road store, whose files it has open
     nav::stop();
+    // Road data: a running importer told to stop (killed after 3 s); its extract stays
     roads::stop();
 
     // Stop the web mapper worker (reads the same decimator/station state).
