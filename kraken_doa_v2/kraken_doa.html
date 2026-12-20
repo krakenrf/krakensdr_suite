@@ -49380,7 +49380,7 @@ function navGo(to, src) {
   // with no ready road region, ask first (rule C1) - not in drive mode (C9: the receiver's sentence there)
   if (navRoads === false && !driveOn) {
     uiConfirm({title: 'Directions need road data.', text: 'Add your region in Offline maps.', ok: 'Open Offline maps', icon: 'navigate'})
-      .then(y => { if (y) navOpenRoads(); });
+      .then(y => { if (y) { navHolderClose(src); if (mapCv) mapDraw(); navOpenRoads(); } });   // (the popup would lie over the panel)
     return;
   }
   go();
@@ -49408,11 +49408,14 @@ function navOnAck(a) {
   navFb.busy = false;
   navFb.err = a.ok ? '' : (a.error || 'Refused');
   // started: the map popup that held the button closes (the pin stays); a refusal stays readable there
-  const s = navFb.src;
-  if (a.ok && s === 'menu') mapMenuClose();
-  else if (a.ok && s === 'pin' && mapSel === 'srch') mapSel = null;   // (navFbShow redraws)
-  else if (a.ok && s.startsWith('mk:') && mkSel === s.slice(3)) mkClose();
-  navFbShow();
+  if (a.ok) navHolderClose(navFb.src);
+  navFbShow();   // (redraws: the search pin's popup)
+}
+// the map popup that held a start control closes: the map's menu, the search pin's popup, that marker's panel
+function navHolderClose(s) {
+  if (s === 'menu') mapMenuClose();
+  else if (s === 'pin' && mapSel === 'srch') mapSel = null;
+  else if (typeof s === 'string' && s.startsWith('mk:') && mkSel === s.slice(3)) mkClose();
 }
 // a sentence for the place a press came from (a refusal, "no directions here", no voice)
 function navTell(src, t) { navFbSet({src, req: '', busy: false, err: t}); }
@@ -49606,12 +49609,21 @@ function navToTxt(n) {
   if (t.name) return t.name;
   return t.lat !== null && t.lon !== null ? t.lat.toFixed(5) + ', ' + t.lon.toFixed(5) : '';
 }
+// the panel's least height: its top part and two steps - another panel of the map's column (Offline maps, on a
+// phone's map) shrinks before the steps go (rule C3); measured when the top's text or the list changed
+function navPanelFloor(el, T, L, key) {
+  if (navPanel.fk === key) return;
+  navPanel.fk = key;
+  const r = L && L.firstElementChild;
+  el.style.minHeight = !r ? '' :
+    Math.ceil(L.getBoundingClientRect().top - el.getBoundingClientRect().top + 1 + Math.min(2, L.children.length) * r.offsetHeight + 5) + 'px';
+}
 function navPanelRender() {
   const el = $id('map-nav');
   if (!el) return;
   const n = nav, on = !!(n && n.on);
   if (!on) {
-    if (el.style.display !== 'none') { el.style.display = 'none'; el.innerHTML = ''; el.dataset.html = ''; navPanel.on = false; navPanel.list = ''; navPanel.next = -1; }
+    if (el.style.display !== 'none') { el.style.display = 'none'; el.innerHTML = ''; el.dataset.html = ''; navPanel.on = false; navPanel.list = ''; navPanel.next = -1; navPanelFloor(el, null, null, ''); }
     return;
   }
   el.style.display = '';
@@ -49619,6 +49631,7 @@ function navPanelRender() {
     el.classList.add('chip');
     const h = `<button type="button" class="map-btn nv-chip" onclick="navPanelSet(true)" title="Open the directions">${icon('navigate')}<span>Directions</span></button>`;
     if (el.dataset.html !== h) { el.dataset.html = h; el.innerHTML = h; navPanel.list = ''; navPanel.next = -1; }
+    navPanelFloor(el, null, null, '');
     return;
   }
   if (el.classList.contains('chip')) { el.classList.remove('chip'); el.innerHTML = ''; }
@@ -49656,6 +49669,7 @@ function navPanelRender() {
       `<span class="nv-ic">${navIcon(s)}</span><span class="nv-tx">${escapeHtml(navSentence(s, Object.assign({}, o, {prev: navPrev(i)})))}</span>` +
       `<span class="nv-d">${s.type === 'arrive' || s.dist_m === null ? '' : escapeHtml(navDist(s.dist_m))}</span></button>`).join('');
   }
+  navPanelFloor(el, T, L, h + '\n' + key);
   const ni = n.next && navRt && navRt.steps[n.next.i] ? n.next.i : -1;
   // (kept in view again when the list's height changed under it: a line more on top, a lower window)
   if (navPanel.next !== ni || navPanel.h !== L.clientHeight) {

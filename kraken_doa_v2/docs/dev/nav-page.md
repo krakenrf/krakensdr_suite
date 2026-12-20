@@ -281,6 +281,24 @@ nothing changed on the page): unnamed short turns at the start and the end
 reads "Head south-west on ... Vehicular Ferry" without a ferry step, a
 `turn` with only a `dest` says "Turn right" (C6 gives a turn no "toward").
 
+## After round 3: the question's button closes the popup
+
+Found by the final journey at 400x800 (road data added through the panel,
+then Directions, then the drive, in one page session): after "Directions
+need road data." -> **Open Offline maps** the search pin's popup stayed
+open over the panel and hid its Road data part. `navHolderClose(src)` now
+closes the popup that held the control there too (the same three cases as
+on an ok answer: the map's menu, the pin's popup, that marker's panel).
+
+The same journey with the Offline maps panel left open: on a phone's map
+(a pane 446 px high, the column 60 % of it) the two panels shared the
+column in proportion and the steps list was left 1 px of its 237.
+`navPanelFloor()` gives the panel a least height - its top part and two
+steps, measured when the top's text or the list changes - so the other
+panel shrinks first (to its heading there); `.map-nav` alone could be
+squeezed like that because its top part does not shrink and only its
+list scrolls.
+
 ## Round 3: the wording after real drives, directions with the tilted map (2026-12-20)
 
 **The five wording rules** (contract at 1bcdc458, rules C6 / C7), one table

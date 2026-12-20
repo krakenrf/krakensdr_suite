@@ -857,7 +857,9 @@ C1. **Where directions start** (each sends `NAV_GO`):
     region (a `roads` message has come and names none; without any
     `roads` message nothing is asked), pressing one asks (`uiConfirm`): "Directions need
     road data." / "Add your region in Offline maps." - button **Open
-    Offline maps** (opens the panel at its Road data part).
+    Offline maps** (opens the panel at its Road data part and closes
+    the map popup that held the control - on a phone it lay over the
+    panel).
     A press's answer shows where it was pressed: busy, and the
     receiver's sentence when it refuses. Once it says ok, a map popup
     that held the control (the search pin's, a marker's, the map's
@@ -876,7 +878,9 @@ C3. **The Directions panel** (the map's top-left column, the Viewshed
     and the steps (icon, sentence without its distance, the stretch's
     length), the next one marked and kept in view. A press on a step
     shows its point on the map. Closing the panel does not stop the
-    navigation: a chip "Directions" on the map opens it again.
+    navigation: a chip "Directions" on the map opens it again. The
+    panel keeps its top part and two steps whatever else is open in the
+    column: another panel there shrinks first.
 C4. **States** in the panel and the turn card, a few words each: `routing`
     "Finding a route…"; `off_route` "Off route - finding a new one…";
     `no_position` "No position"; `arrived` "Arrived"; `failed` the
