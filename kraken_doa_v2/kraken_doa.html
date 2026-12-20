@@ -3385,10 +3385,15 @@ body.drive-nav .dv-read {top:calc(var(--dv-m) + var(--dv-th) + var(--dv-tg))}
 .dv-view:hover {background:var(--s5)}
 .dv-view:active {border-color:var(--l5)}
 .dv-view:focus-visible {outline:3px solid var(--ac-l);outline-offset:2px}
-.dv-vi,.dv-vn {display:flex}
-.dv-vi {transition:transform .3s}
-.dv-view.tilt .dv-vi {transform:perspective(40px) rotateX(40deg)}
-.dv-view .ic {font-size:30px;stroke-width:2}
+/* North up: the needle alone; Heading up: on a dial with the heading's mark at its top; Tilted: the same dial
+   foreshortened. The needle's north half is filled, its south half hollow */
+.dv-vi {position:relative;display:block;width:46px;height:46px;transition:transform .3s}
+.dv-vd,.dv-vn {position:absolute;left:0;top:0;width:46px;height:46px;display:flex;align-items:center;justify-content:center}
+.dv-view .dv-vd .ic {font-size:46px;stroke-width:1}
+.dv-vd {top:-1px}
+.dv-view .dv-vn .ic {font-size:28px;stroke-width:1.3}
+.dv-view[data-view=north] .dv-vd {display:none}
+.dv-view.tilt .dv-vi {transform:scaleY(.58)}
 .drive-hud > .dv-veh {position:absolute;left:var(--dv-ax,50%);top:var(--dv-ay,70%);width:44px;height:44px;margin:-22px 0 0 -22px;overflow:visible;pointer-events:none}
 .dv-veh[hidden] {display:none}
 .dv-veh path {fill:var(--ac-t);stroke:var(--s0);stroke-width:3.5;stroke-linejoin:round}
@@ -3396,7 +3401,8 @@ body.drive-nav .dv-read {top:calc(var(--dv-m) + var(--dv-th) + var(--dv-tg))}
 .dv-sky {position:absolute;left:0;right:0;top:0;height:var(--dv-sk,0px);pointer-events:none;background:linear-gradient(to bottom,var(--dv-skc,var(--s1)) var(--dv-ft,0px),transparent)}
 .dv-sky[hidden] {display:none}
 /* Day: thicker strokes, lighter shadows (the colours: the token block below) */
-body.drive.drive-day .dv-view .ic {stroke-width:2.4}
+body.drive.drive-day .dv-view .dv-vd .ic {stroke-width:1.2}
+body.drive.drive-day .dv-view .dv-vn .ic {stroke-width:1.5}
 body.drive.drive-day .dv-view {box-shadow:0 3px 12px rgba(0,0,0,.28)}
 body.drive.drive-day .dv-btn .ic,body.drive.drive-day .dv-nr .ic {stroke-width:2.4}
 body.drive.drive-day .dv-t-arr .ic,body.drive.drive-day .dv-t-then .ic {stroke-width:2.6}
@@ -3514,7 +3520,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 <!-- 🧭 directions (docs/dev/icons.md "Directions"): Navigate, and the steps' arrows - each drawn as the RIGHT
      variant, a left one mirrored (icon(name, 'mir')); the road not taken is faint -->
 <symbol id="i-navigate" viewBox="0 0 16 16"><path d="M8 1.8l5 12.4-5-3.1-5 3.1z"/></symbol>
-<symbol id="i-compass" viewBox="0 0 16 16"><path d="M8 1.6l2.6 6.4H5.4z" style="fill:currentColor"/><path d="M5.4 8L8 14.4 10.6 8"/></symbol>
+<symbol id="i-compass" viewBox="0 0 16 16"><path d="M8 .8l3.2 7.2H4.8z" style="fill:currentColor"/><path d="M4.8 8L8 15.2 11.2 8z"/></symbol>
+<symbol id="i-dial" viewBox="0 0 16 16"><circle cx="8" cy="8.4" r="6"/><path d="M8 0l2.4 3H5.6z" style="fill:currentColor"/></symbol>
 <symbol id="i-tn-straight" viewBox="0 0 16 16"><path d="M8 14.4V2.6M4.6 6L8 2.6 11.4 6"/></symbol>
 <symbol id="i-tn-slight" viewBox="0 0 16 16"><path d="M5.6 14.4V9.6l6-6M7.6 3.6h4v4"/></symbol>
 <symbol id="i-tn-turn" viewBox="0 0 16 16"><path d="M4.6 14.4V8.8c0-1.6 1-2.6 2.6-2.6h6.2M10.4 3.2l3 3-3 3"/></symbol>
@@ -5185,7 +5192,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
   <!-- 🚘 the map's views (🚘 DRIVE VIEW): the vehicle in Heading up / Tilted, and the button stepping North up ->
        Heading up -> Tilted (its aria-label names the view in use) -->
   <svg class="dv-veh" id="dv-veh" viewBox="-24 -24 48 48" aria-hidden="true" hidden><path d="M0 -19L14 15L0 7L-14 15Z"/></svg>
-  <button type="button" class="dv-view" id="dv-view" onclick="dvPress()" aria-label="Map view: north up" title="Map view: north up, heading up or tilted."><span class="dv-vi"><span class="dv-vn" id="dv-view-n"><svg class="ic" aria-hidden="true"><use href="#i-compass"/></svg></span></span></button>
+  <button type="button" class="dv-view" id="dv-view" data-view="north" onclick="dvPress()" aria-label="Map view: north up" title="Map view: north up, heading up or tilted."><span class="dv-vi"><span class="dv-vd"><svg class="ic" aria-hidden="true"><use href="#i-dial"/></svg></span><span class="dv-vn" id="dv-view-n"><svg class="ic" aria-hidden="true"><use href="#i-compass"/></svg></span></span></button>
   <!-- 🧭 the turn card while navigating (🧭 NAVIGATION: navCard) - the next step's arrow and distance -->
   <div class="dv-turn" id="dv-turn" role="group" aria-label="Next turn" hidden>
     <span class="dv-t-arr" id="dv-t-arr"></span>
@@ -50279,11 +50286,13 @@ const NAV_VIEW_TURN_DPS = 120;   // the map turns at most this fast: a right-ang
 const NAV_VIEW_EASE_MS = 400;    // a new tick is met within this: less than a tick apart (500 ms), so it never lags
 const NAV_VIEW_DR_MAX_S = 1.5;   // moving on past the last tick at most this long: a GPS of 1 Hz never stalls, a stop costs 1.5 s
 const NAV_VIEW_MAX_MP = 4;       // the page's map canvases together in the turned views (iOS refuses about 16.7)
+const NAV_VIEW_ZOOM = 16;        // rule V23: a turned view starting with directions below NAV_VIEW_ZOOM_MIN: streets a block or two ahead
+const NAV_VIEW_ZOOM_MIN = 15;    // (from here up the streets and their names show; below, the town and then the country lean back)
 // the part's own
 const DV_KEY = 'kraken_drive_view';   // {nav: <view>, free: <view>} - rule V3's two choices, nothing else
 const DV_VIEWS = ['north', 'heading', 'tilt'];
 const DV_ARIA = {north: 'Map view: north up', heading: 'Map view: heading up', tilt: 'Map view: tilted'};
-const DV_JUMP_M = 50, DV_JUMP_DEG = 60;   // rule V7: a tick further than this from the picture is met at once
+const DV_JUMP_M = 50;   // rule V7: a tick further than this from the picture is met at once (its heading too)
 const DV_OFF_M = 40;                      // rule V6: nav.pos is followed while the station is this close to the route
 const DV_FOV = 36.87;                     // MapLibre's vertical field of view (read from the map when there is one)
 const DV_MAXPITCH = 60;                   // MapLibre's pitch limit while Tilted (0 everywhere else, as made)
@@ -50292,6 +50301,7 @@ const DV_AHEAD_S = 2;                     // the plane also holds where the view
 const DV_LAB_MIN = 9;                     // px: Tilted leaves out a label smaller than this
 const DV_V_MIN = 0.5;                     // m/s: slower is standing (no moving on between ticks)
 const DV_PLANE_MAX = 6144;                // px: the plane's side at most (a low zoom; the pixel ratio keeps the megapixels)
+const DV_CAP_ON = 14, DV_CAP_OFF = 8;   // ms: a camera frame costing more (a slow phone) caps the frames at 30 a second (rule V7)
 const DV_EV = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerleave', 'wheel', 'dblclick', 'contextmenu'];
 
 function dvTurned() { return !!(dvS && dvS.t); }
@@ -50327,8 +50337,8 @@ function dvPress() {
 function dvEnter() {
   dvS = {t: false, view: 'north', sit: '', ch: dvChoices(), pitch: 0, fx: null, cam: null, P: null, off: null, offAt: 0,
          tb: 0, brate: NAV_VIEW_TURN_DPS, hdg: null, dr: null, H: null, ws: 0, hs: 0, f: null, lab: [], mute: false,
-         raf: 0, lastF: 0, lab2: null, sky: null, ptr: new Set(), gs: null, lay: '', skyC: '', needle: null, ovDpr: 1,
-         n: {frames: 0, draws: 0, plans: 0, fits: 0, fitErr: 0, ms: []}};
+         raf: 0, lastF: 0, lab2: null, sky: null, ptr: new Set(), gs: null, lay: '', skyD: '', needle: null, ovDpr: 1,
+         lastW: 0, ema: 0, cap: false, n: {frames: 0, draws: 0, plans: 0, fits: 0, fitErr: 0, caps: 0, ms: []}};
   dvLayout();
 }
 function dvLeave() {
@@ -50343,9 +50353,15 @@ function dvLeave() {
 function dvSync() {
   const S = dvS;
   if (!S || !driveOn) return;
-  const sit = dvSit();
-  if (sit !== S.sit) { S.sit = sit; S.ch = dvChoices(); }
-  const want = driveFollow.on && dvSrc() ? S.ch[sit] : 'north';
+  const sit = dvSit(), sitNew = sit !== S.sit;
+  if (sitNew) { S.sit = sit; S.ch = dvChoices(); }
+  const want = driveFollow.on && (S.fx || dvSrc()) ? S.ch[sit] : 'north';   // (a gap in the position: the view stays, standing)
+  // rule V23: a turned view beginning with directions on (from North up, or directions starting) - streets
+  if (want !== 'north' && sit === 'nav' && (!S.t || sitNew) && mapState.z < NAV_VIEW_ZOOM_MIN) {
+    if (S.t && want === S.view) dvZoomTo(NAV_VIEW_ZOOM);
+    else mapState.z = NAV_VIEW_ZOOM;   // (dvSet plans and draws at it)
+    mapSaveSoon();
+  }
   if (want !== S.view) dvSet(want);
   dvLayout();
   dvBtn();
@@ -50371,7 +50387,7 @@ function dvOn() {
   lab.setAttribute('aria-hidden', 'true'); sky.setAttribute('aria-hidden', 'true');
   pane.insertBefore(sky, mapCv.nextSibling);
   pane.insertBefore(lab, sky);
-  S.lab2 = lab; S.sky = sky; S.skyC = ''; S.lay = '';
+  S.lab2 = lab; S.sky = sky; S.skyD = ''; S.lay = '';
   dvScreen();
   // text drawn on the map's canvas goes to the labels' canvas, level (rule V9)
   mapCtx.fillText = function (t, x, y, mw) { dvText(this, 0, t, x, y, mw); };
@@ -50398,7 +50414,7 @@ function dvOff(leaving) {
   for (const o of [vec, vto]) {
     if (!o.map) continue;
     try { o.map.jumpTo({bearing: 0, pitch: 0}); o.map.setMaxPitch(0); } catch (e) {}
-    o.cam = ''; o.w = o.h = -1; o.dvk = ''; o.dvSz = '';
+    o.cam = ''; o.w = o.h = o.dpr = -1; o.dvk = ''; o.dvSz = ''; o.dvm = null;
   }
   $id('dv-veh').toggleAttribute('hidden', true);   // (an SVG element: no .hidden)
   S.dr = S.H = S.P = null; S.cam = null;
@@ -50434,9 +50450,12 @@ function dvLayout() {
   }
   // the fade's colour: the HUD's background in Night / Day (its tokens are the HUD's)
   if (S.sky) {
-    const c = getComputedStyle($id('drive-hud')).getPropertyValue('--s1').trim();
-    if (c !== S.skyC) { S.skyC = c; S.sky.style.setProperty('--dv-skc', c); }
-    S.sky.hidden = !S.pitch;
+    const day = document.body.classList.contains('drive-day') ? 'd' : 'n';
+    if (day !== S.skyD) {
+      S.skyD = day;
+      S.sky.style.setProperty('--dv-skc', getComputedStyle($id('drive-hud')).getPropertyValue('--s1').trim());
+    }
+    if (S.sky.hidden !== !S.pitch) S.sky.hidden = !S.pitch;
   }
 }
 function dvBtn() {
@@ -50475,8 +50494,9 @@ function dvSrc() {
 // from driveFollowTick (the readout's 250 ms tick, a zoom, a resize): true = the turned view follows
 function dvFollowTick(force) {
   if (!dvTurned()) return false;
+  if (force) dvLayout();
   dvTick(force);
-  if (driveFollow.fitTx) dvFitTx();
+  if (driveFollow.fitTx && !(nav && nav.on)) dvFitTx();   // (rule V15: with directions on the route shows the way)
   return true;
 }
 // where the tick's track is at time now: its place, carried along its heading at its speed for at most
@@ -50509,8 +50529,10 @@ function dvTick(force) {
     S.off = null;
   } else if (!same) {
     // the picture eases onto the new track within NAV_VIEW_EASE_MS; further than DV_JUMP_M / DV_JUMP_DEG: at once
+    // (the heading alone never jumps: at a corner of the route nav.pos's heading turns by 90 degrees from
+    // one tick to the next - the map turns there at NAV_VIEW_TURN_DPS; nav-view.md "Rule V7")
     const dx = dvWrap(S.cam.x - tr[0]), dy = S.cam.y - tr[1], db = dvShort(S.tb - S.cam.b);
-    if (Math.hypot(dx, dy) * dvMpu(fx.lat) > DV_JUMP_M || Math.abs(db) > DV_JUMP_DEG) {
+    if (Math.hypot(dx, dy) * dvMpu(fx.lat) > DV_JUMP_M) {
       S.cam = {x: tr[0], y: tr[1], b: S.tb};
       S.off = null;
     } else {
@@ -50557,12 +50579,17 @@ function dvFrame(now) {
   if (!S) return;
   S.raf = 0;
   if (!S.t) return;
+  if (S.cap && now - S.lastW < 30) { S.raf = requestAnimationFrame(dvFrame); return; }   // (capped: every other display frame)
+  S.lastW = now;
   const t0 = performance.now();
   const mv = dvStep(now);
   if (!dvCovered()) { dvPlan(); mapDrawNow(); }   // (the camera left the plane drawn: drawn again around it)
   else dvApply();                                 // (the camera alone)
   S.n.frames++;
-  S.n.ms.push(performance.now() - t0);
+  const ms = performance.now() - t0;
+  S.n.ms.push(ms);
+  S.ema = S.ema ? 0.85 * S.ema + 0.15 * ms : ms;
+  if (S.cap ? S.ema < DV_CAP_OFF : S.ema > DV_CAP_ON) { S.cap = !S.cap; S.n.caps++; }
   if (S.n.ms.length > 4000) S.n.ms.splice(0, 2000);
   if (mv) S.raf = requestAnimationFrame(dvFrame);
 }
@@ -50749,17 +50776,17 @@ function dvMl(m, o) {
   const cs = mapState.z + ' ' + mapState.mx + ' ' + mapState.my + ' ' + mapW + ' ' + mapH + ' ' + mapDpr;
   const P = S.P, dev = window.devicePixelRatio || 1;
   const k = [S.ws, S.hs, dev, P.Cx, P.Cy, P.z, P.b, P.pitch].join(' ');
-  if (o.dvk === k && o.cam === cs && o.ready) return;
+  if (o.dvk === k && o.dvm === m && o.cam === cs && o.ready) return;
   const sz = S.ws + 'x' + S.hs + '@' + dev;
   try {
-    if (o.dvSz !== sz) { m.setPixelRatio(dev); m.resize(); o.dvSz = sz; }   // (the base map keeps the device's sharpness)
+    if (o.dvSz !== sz || o.dvm !== m) { m.setPixelRatio(dev); m.resize(); o.dvSz = sz; }   // (the base map keeps the device's sharpness)
     if (m.getMaxPitch() < P.pitch) m.setMaxPitch(DV_MAXPITCH);
     const ll = mapUnproj(P.Cx - Math.floor(P.Cx), P.Cy);
     m.jumpTo({center: [ll[1], ll[0]], zoom: P.z - 1, bearing: P.b, pitch: P.pitch});
     m.redraw();
     if (m.getVerticalFieldOfView) { const fv = m.getVerticalFieldOfView(); if (Number.isFinite(fv) && fv > 1 && fv < 120) S.fov = fv; }
   } catch (e) { o.dvk = ''; return; }   // (a style MapLibre throws on: its frame says so - vtoFrame)
-  o.dvk = k; o.cam = cs; o.w = mapW; o.h = mapH; o.dpr = mapDpr;
+  o.dvk = k; o.dvm = m; o.cam = cs; o.w = mapW; o.h = mapH; o.dpr = mapDpr;
 }
 // the map drawn as the base map this frame, if a vector one (its camera is the view's)
 function dvBase() {
@@ -50852,6 +50879,10 @@ function dvDrawStart() {
   const S = dvS;
   if (!S || !S.t) return;
   S.lab.length = 0;
+  if (S.cam) {
+    dvProject();
+    if (!dvCoveredAt()) { dvPlan(); mapCtx.setTransform(mapDpr, 0, 0, mapDpr, 0, 0); }   // (the canvas may have new pixels)
+  }
   S.mute = true;   // (the graticule's edge labels and the offline areas' labels: not in the turned views - rule V14)
   S.dr = {mx: mapState.mx, my: mapState.my, z: mapState.z, w: mapW, h: mapH};
   S.n.draws++;
