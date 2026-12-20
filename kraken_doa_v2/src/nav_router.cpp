@@ -29,10 +29,16 @@ constexpr double PI = 3.14159265358979323846;
 constexpr double DEG = PI / 180.0;
 constexpr double R_EARTH = 6371008.8;
 
+// -180 < d <= 180; closed form (no loop a large number can make long); NaN
+// for a number that is not finite
 double wrap180(double d) {
-    while (d > 180) d -= 360;
-    while (d <= -180) d += 360;
-    return d;
+    const double r = std::remainder(d, 360.0);
+    return r <= -180 ? r + 360 : r;
+}
+
+// a position the router takes: finite, within +-90 / +-180
+bool position_ok(double lat, double lon) {
+    return is_finite_value(lat) && is_finite_value(lon) && std::fabs(lat) <= 90 && std::fabs(lon) <= 180;
 }
 
 double lat_of(const Pos& p) { return p.lat_e7 * 1e-7; }
@@ -261,25 +267,58 @@ bool skip_islands(const RoadFile& f, const std::vector<Snap>& v) {
     return false;
 }
 
+// with a heading (finite) and over 2 m/s; a heading that is not finite is no heading
 bool moving(const Endpoint& e) { return e.heading_valid && e.speed_mps > 2.0 && is_finite_value(e.heading_deg); }
+
+// a road in a tunnel is an end only when no road in the open lies within this
+// many metres more than it (rule R2: a fix does not come from inside a tunnel)
+constexpr double TUNNEL_OPEN_M = 20;
+bool in_tunnel(const RoadFile& f, uint32_t piece) {
+    uint32_t a, b, len, at, dirs;
+    Attr A;
+    return f.piece(piece, &a, &b, &len, &at, &dirs) && f.attr(at, &A) && (A.flags & roads::WAY_TUNNEL);
+}
+// i when v[i] is in the open, else the nearest k of v in the open within
+// TUNNEL_OPEN_M more that ok(k) takes; i when there is none
+template <class Ok>
+size_t open_instead(const RoadFile& f, const std::vector<Snap>& v, size_t i, Ok ok) {
+    if (!in_tunnel(f, v[i].piece)) return i;
+    for (size_t k = 0; k < v.size(); k++) {
+        if (v[k].distance_m > v[i].distance_m + TUNNEL_OPEN_M) break;
+        if (k != i && ok(k) && !in_tunnel(f, v[k].piece)) return k;
+    }
+    return i;
+}
+
+// the start's candidates: enough that a tunnel's pieces (two bores, their
+// ramps) do not hide the road in the open above them
+constexpr int START_CANDIDATES = 32;
 
 }  // namespace
 
 bool snap_start(const RoadFile& f, const Endpoint& from, double radius_m, Snap* out) {
+    if (!position_ok(from.lat, from.lon)) return false;
     std::vector<Snap> v;
-    if (f.nearest(from.lat, from.lon, radius_m, 8, &v) <= 0 || v.empty()) return false;
+    if (f.nearest(from.lat, from.lon, radius_m, START_CANDIDATES, &v) <= 0 || v.empty()) return false;
     // the nearest that is not on an island (none near: the nearest)
     const bool skip = skip_islands(f, v);
     size_t first = 0;
     while (skip && first < v.size() && island(f, v[first].piece)) first++;
     if (first == v.size()) first = 0;
+    // a tunnel only when no road in the open lies within 20 m more
+    first = open_instead(f, v, first, [&](size_t k) { return !(skip && island(f, v[k].piece)); });
     *out = v[first];
     if (!moving(from)) return true;
+    // a road within 15 m whose direction fits the heading (a dual carriageway's
+    // other side); never a tunnel's when the end is in the open (a heading that
+    // fits only the tunnel below: the road above stays the end)
+    const bool tunnel_ok = in_tunnel(f, v[first].piece);
     std::vector<Pos> buf;
-    for (size_t i = first; i < v.size(); i++) {
+    for (size_t i = first; i < v.size(); i++) {   // (those before first were passed over: islands, tunnels)
         const Snap& s = v[i];
         if (s.distance_m > v[first].distance_m + 15) break;
         if (skip && island(f, s.piece)) continue;
+        if (!tunnel_ok && in_tunnel(f, s.piece)) continue;
         const double d = piece_dir_at(f, s, &buf);
         const bool ab = s.edge_ab != roads::NO_EDGE && std::fabs(angle_diff(from.heading_deg, d)) <= 60;
         const bool ba = s.edge_ba != roads::NO_EDGE && std::fabs(angle_diff(from.heading_deg, d + 180)) <= 60;
@@ -292,22 +331,27 @@ bool snap_start(const RoadFile& f, const Endpoint& from, double radius_m, Snap* 
 }
 
 bool snap_dest(const RoadFile& f, double lat, double lon, double radius_m, Snap* out) {
+    if (!position_ok(lat, lon)) return false;
     std::vector<Snap> v;
     if (f.nearest(lat, lon, radius_m, 64, &v) <= 0 || v.empty()) return false;
     // the nearest not on an island, a minor road before a major one
-    const Snap* major = nullptr;
     const bool skip = skip_islands(f, v);
-    for (const Snap& s : v) {
+    std::vector<int> kind(v.size(), -1);   // -1 not taken (an island, unreadable), 0 minor, 1 major
+    for (size_t i = 0; i < v.size(); i++) {
         uint32_t a, b, len, at, dirs;
         Attr A;
-        if (!f.piece(s.piece, &a, &b, &len, &at, &dirs) || !f.attr(at, &A) || (skip && island(f, s.piece))) continue;
-        if (!is_major(A)) {
-            *out = s;
+        if (!f.piece(v[i].piece, &a, &b, &len, &at, &dirs) || !f.attr(at, &A) || (skip && island(f, v[i].piece))) continue;
+        kind[i] = is_major(A) ? 1 : 0;
+    }
+    // only motorways / trunk roads / ferries near (or islands only): the nearest of them
+    for (int want = 0; want <= 1; want++)
+        for (size_t i = 0; i < v.size(); i++) {
+            if (kind[i] != want) continue;
+            // a tunnel only when no road of the same kind lies in the open within 20 m more
+            *out = v[open_instead(f, v, i, [&](size_t k) { return kind[k] == want; })];
             return true;
         }
-        if (!major) major = &s;
-    }
-    *out = major ? *major : v[0];   // only motorways / trunk roads / ferries near (or islands only): the nearest of them
+    *out = v[0];
     return true;
 }
 
@@ -420,6 +464,9 @@ struct Search {
     const RoadFile& f;
     const Limits& lim;
     const std::atomic<bool>* cancel;
+    // the end of the one time budget (NAV_ROUTE_MAX_S) that the strict search
+    // and the relaxed one share
+    std::chrono::steady_clock::time_point deadline;
     bool left_hand = false;
     // the second search when the first found none: restricted roads anywhere,
     // at RELAXED_FACTOR times their time (a start or destination in a pocket of
@@ -443,8 +490,8 @@ struct Search {
     std::vector<uint32_t> bkey;   // [0, BC): start, [BC, 2 BC): end; edge + 1, 0 = empty
     std::vector<double> bval;
 
-    Search(const RoadFile& file, const Limits& l, const std::atomic<bool>* c)
-        : f(file), lim(l), cancel(c), bkey(2 * BC, 0), bval(2 * BC, 0) {}
+    Search(const RoadFile& file, const Limits& l, const std::atomic<bool>* c, std::chrono::steady_clock::time_point end)
+        : f(file), lim(l), cancel(c), deadline(end), bkey(2 * BC, 0), bval(2 * BC, 0) {}
 
     bool bearing(uint32_t e, bool at_end, double* deg) {
         const uint32_t i = (e & (BC - 1)) + (at_end ? BC : 0);
@@ -541,8 +588,8 @@ bool attr_restricted(const RoadFile& f, uint32_t attr, bool* r) {
 static Result run_search(Search& S, const Endpoint& from, const Snap& s0, const Snap& s1, std::vector<uint32_t>* path,
                          double* cost) {
     const RoadFile& f = S.f;
-    const auto t0 = std::chrono::steady_clock::now();
     if (f.edge_id_limit() >= (1u << 30)) return Result::FAILED;
+    if (std::chrono::steady_clock::now() > S.deadline) return Result::TOO_LONG;   // (the first search used it all)
     S.F.tab.init(1u << 12);
     S.B.tab.init(1u << 12);
     S.slat = s0.lat;
@@ -560,7 +607,7 @@ static Result run_search(Search& S, const Endpoint& from, const Snap& s0, const 
     // rule R3: with a heading and speed, the direction within 60 degrees of it
     // is free and the other one is a U-turn
     double pen_ab = 0, pen_ba = 0;
-    if (from.heading_valid && from.speed_mps > 2.0) {
+    if (moving(from)) {
         const double d = piece_dir_at(f, s0, &S.buf);
         const bool ab = std::fabs(angle_diff(from.heading_deg, d)) <= 60;
         const bool ba = std::fabs(angle_diff(from.heading_deg, d + 180)) <= 60;
@@ -602,7 +649,7 @@ static Result run_search(Search& S, const Endpoint& from, const Snap& s0, const 
     for (;;) {
         if ((++pops & 255) == 0) {
             if (S.cancel && S.cancel->load(std::memory_order_relaxed)) return Result::CANCELLED;
-            if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > S.lim.max_s) return Result::TOO_LONG;
+            if (std::chrono::steady_clock::now() > S.deadline) return Result::TOO_LONG;
         }
         S.F.clean();
         S.B.clean();
@@ -737,6 +784,7 @@ struct Builder {
 // rule R9's 8 directions of a depart step
 const char* compass8(double b) {
     static const char* n[] = {"n", "ne", "e", "se", "s", "sw", "w", "nw"};
+    if (!is_finite_value(b)) b = 0;   // (never from the file's positions; no cast of a NaN)
     int i = static_cast<int>(std::floor(std::fmod(b + 22.5 + 360.0, 360.0) / 45.0)) % 8;
     return n[i];
 }
@@ -854,8 +902,72 @@ static bool same_road(const Attr& a, const Attr& b) {
            (a.flags & roads::WAY_LINK) == (b.flags & roads::WAY_LINK);
 }
 
-// two turns of one side this close are one (a dual carriageway's median)
+// two turns of one side this close are one (a dual carriageway's two crossings)
 constexpr double DUAL_M = 25;
+// two turns of one side within MEDIAN_M of road that together turn the route
+// round by MEDIAN_DEG or more are one (across a median: rule R9)
+constexpr double MEDIAN_M = 30;
+constexpr double MEDIAN_DEG = 150;
+// a change of direction of TURN_DEG or more at a node where another road piece
+// meets is a turn; an exit, a merge and a continue only under it (rule R9)
+constexpr double TURN_DEG = 50;
+// a new name the route keeps for less than this is not said (rule R9)
+constexpr double NAME_MIN_M = 300;
+// a bridge / tunnel of its own name shorter than this: its name is not said
+constexpr double BRIDGE_NAME_MIN_M = 1000;
+
+// The change of direction from 15 m before line point a to 15 m after line
+// point b (b at or after a): what turns at a and b do together. Not the sum of
+// their angles - each is measured over 15 m either side, so for turns a few
+// metres apart the sum counts the stretch between twice. Counted round to the
+// side of the turn at a (angle a_ang) when it passes 90 degrees the other way:
+// two turns of one side that turn the route round by more than 180 degrees.
+static double span_angle(const Route& r, uint32_t a, uint32_t b, double a_ang) {
+    double t = angle_diff(in_bearing(r, a), out_bearing(r, b));
+    if (a_ang > 0 && t < -90) t += 360;
+    if (a_ang < 0 && t > 90) t -= 360;
+    return t;
+}
+
+// two turns of one side (the first at line point a with angle a_ang, the second
+// at b with b_ang) that are one: within DUAL_M of road, or within MEDIAN_M when
+// together they turn the route round by MEDIAN_DEG or more (*total: that change)
+static bool one_turn(const Route& r, uint32_t a, double a_ang, uint32_t b, double b_ang, double* total) {
+    if ((a_ang > 0) != (b_ang > 0)) return false;
+    const double gap = r.cum_m[b] - r.cum_m[a];
+    if (gap >= MEDIAN_M) return false;
+    *total = span_angle(r, a, b, a_ang);
+    return gap < DUAL_M || std::fabs(*total) >= MEDIAN_DEG;
+}
+
+// The exits of a ring passed from the route's edge k0 (on the ring) on: at the
+// end of each ring edge every road that leaves the ring there counts (a
+// restricted one too; one that only enters has no edge out of the ring and
+// does not); the node where the route leaves counts 1. *k_exit: the route's
+// first edge off the ring. false: the route does not leave the ring (it ends
+// on it) or the file cannot be read there.
+static bool ring_exits(const Builder& B, size_t k0, int* exits, size_t* k_exit) {
+    const RoadFile& f = B.f;
+    int n = 0;
+    for (size_t k = k0; k + 1 < B.edges.size(); k++) {
+        roads::EdgeInfo ki, kn;
+        Attr An;
+        if (!f.edge(B.edges[k + 1], &kn) || !f.attr(kn.attr, &An)) return false;
+        if (!(An.flags & roads::WAY_ROUNDABOUT)) {
+            *exits = n + 1;
+            *k_exit = k + 1;
+            return true;
+        }
+        if (!f.edge(B.edges[k], &ki)) return false;
+        f.out_edges(ki.to, [&](const EdgeRef& e) {
+            Attr Ae;
+            if (!f.attr(e.attr, &Ae) || (Ae.flags & roads::WAY_ROUNDABOUT)) return;
+            if ((e.edge >> 1) == (B.edges[k] >> 1)) return;
+            n++;
+        });
+    }
+    return false;
+}
 
 static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon) {
     Route& r = B.r;
@@ -875,6 +987,30 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
             if (s.dest.empty()) s.dest = std::string(f.str(A.destination_ref));
         }
     };
+    // the name the driver was last told (by the last step): a continue says a
+    // name new to the driver, not one the route only left for a stretch that
+    // was not said (a short bridge, a name kept under 300 m)
+    std::string told;
+    auto push = [&](const Step& s) {
+        told = s.name;
+        out.push_back(s);
+    };
+    // the road distance from line point li to where the route leaves the name
+    // of its edge k (or ends)
+    auto kept_m = [&](size_t k, uint32_t li) {
+        Attr A0;
+        if (!attr_of(B.edges[k], &A0)) return 0.0;
+        size_t K = k;
+        while (K + 1 < B.edges.size()) {
+            Attr Ak;
+            if (!attr_of(B.edges[K + 1], &Ak) || Ak.name != A0.name) break;
+            K++;
+        }
+        const uint32_t end = K + 1 < B.edges.size() && K < B.node_at.size() ? B.node_at[K] : static_cast<uint32_t>(r.lat.size() - 1);
+        return r.cum_m[end] - r.cum_m[li];
+    };
+    const size_t nn = B.node_at.size();
+    size_t j0 = 0;   // the first node to look at
     // depart
     {
         Step s;
@@ -885,10 +1021,29 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
         if (!B.edges.empty() && attr_of(B.edges[0], &A)) fill(s, A);
         s.dest.clear();
         s.why = "the start";
-        out.push_back(s);
+        push(s);
+        // a start on a roundabout: its step at the start, exits counted from there;
+        // a route that ends on the ring has none
+        if (B.edges.size() > 1 && !B.edges.empty() && attr_of(B.edges[0], &A) && (A.flags & roads::WAY_ROUNDABOUT)) {
+            int exits = 0;
+            size_t kx = 0;
+            if (ring_exits(B, 0, &exits, &kx)) {
+                Step q;
+                q.type = "roundabout";
+                q.at = 0;
+                q.exit_n = exits;
+                Attr Ax;
+                if (attr_of(B.edges[kx], &Ax)) fill(q, Ax);
+                q.why = "the start on a roundabout, exit " + std::to_string(exits);
+                push(q);
+                j0 = kx;   // the ring's nodes and its exit node say nothing more
+            } else {
+                j0 = nn;
+            }
+        }
     }
-    const size_t nn = B.node_at.size();
-    for (size_t j = 0; j < nn && j + 1 < B.edges.size(); j++) {
+    std::vector<uint32_t> pieces;
+    for (size_t j = j0; j < nn && j + 1 < B.edges.size(); j++) {
         const uint32_t ein = B.edges[j], eo = B.edges[j + 1];
         const uint32_t li = B.node_at[j];
         roads::EdgeInfo ii;
@@ -897,45 +1052,40 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
         const uint32_t n = ii.to;
         const double bin = in_bearing(r, li), bout = out_bearing(r, li);
         const double ang = angle_diff(bin, bout);
+        const double m = std::fabs(ang);
         const bool rin = Ai.flags & roads::WAY_ROUNDABOUT, rout = Ao.flags & roads::WAY_ROUNDABOUT;
         Step s;
         s.at = li;
         s.angle = ang;
-        // a roundabout: entered here, its exits counted up to the one taken
+        // a roundabout: entered here, its exits counted up to the one taken; a
+        // route that ends on the ring has no step for it
         if (rout && !rin) {
             int exits = 0;
-            size_t k = j + 1;
-            for (; k < nn && k + 1 < B.edges.size(); k++) {
-                roads::EdgeInfo ki;
-                Attr Ak;
-                if (!f.edge(B.edges[k], &ki) || !attr_of(B.edges[k], &Ak) || !(Ak.flags & roads::WAY_ROUNDABOUT)) break;
-                // the exits at this node of the ring: roads out of it that are not the ring
-                const uint32_t m = ki.to;
-                Attr An;
-                if (k + 1 < B.edges.size() && attr_of(B.edges[k + 1], &An) && !(An.flags & roads::WAY_ROUNDABOUT)) {
-                    exits++;   // the exit node: the exit taken
-                    k++;
-                    break;
-                }
-                f.out_edges(m, [&](const EdgeRef& e) {
-                    Attr Ae;
-                    if (!f.attr(e.attr, &Ae)) return;
-                    if ((Ae.flags & roads::WAY_ROUNDABOUT) || restricted(Ae)) return;
-                    if ((e.edge >> 1) == (B.edges[k] >> 1)) return;
-                    exits++;
-                });
-            }
+            size_t kx = 0;
+            if (!ring_exits(B, j + 1, &exits, &kx)) break;
             s.type = "roundabout";
             s.mod = "";
             s.exit_n = exits;
             Attr Ax;
-            if (k < B.edges.size() && attr_of(B.edges[k], &Ax) && !(Ax.flags & roads::WAY_ROUNDABOUT)) fill(s, Ax);
+            if (attr_of(B.edges[kx], &Ax)) fill(s, Ax);
             s.why = "a roundabout entered, exit " + std::to_string(exits);
-            out.push_back(s);
-            j = k - 1;   // the ring's nodes and its exit node say nothing more (the loop's j++: the node after the exit)
+            push(s);
+            j = kx - 1;   // the ring's nodes and its exit node say nothing more (the loop's j++: the node after the exit)
             continue;
         }
-        if (rin) continue;   // inside a ring (entered at the route's start)
+        if (rin) continue;   // inside a ring (not entered by the route: a damaged ring)
+        // the road pieces at n besides the route's two: any (a one-way against, a
+        // restricted road, a turn a restriction forbids) - a change of direction
+        // of TURN_DEG or more where one meets is a turn
+        pieces.clear();
+        auto add_piece = [&](const EdgeRef& e) {
+            const uint32_t p = e.edge >> 1;
+            if (p == (ein >> 1) || p == (eo >> 1) || std::find(pieces.begin(), pieces.end(), p) != pieces.end()) return;
+            pieces.push_back(p);
+        };
+        f.out_edges(n, add_piece);
+        f.in_edges(n, add_piece);
+        const bool others = !pieces.empty();
         // the other ways on at n (not back, not the route's, not private)
         struct Alt { double ang; Attr A; uint32_t e; };
         std::vector<Alt> alts;
@@ -952,6 +1102,7 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
         const bool out_main = !out_link && (Ao.road_class == roads::CLASS_MOTORWAY || Ao.road_class == roads::CLASS_TRUNK);
         const bool ferry_out = (Ao.flags & roads::WAY_FERRY) || Ao.road_class == roads::CLASS_FERRY;
         const bool ferry_in = (Ai.flags & roads::WAY_FERRY) || Ai.road_class == roads::CLASS_FERRY;
+        const bool sharp = m >= TURN_DEG;
         // the straightest other way
         const Alt* straight = nullptr;
         for (const Alt& a : alts)
@@ -965,32 +1116,42 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
             s.mod = "uturn";
             s.angle = 180;
             s.why = "back the way it came";
-        } else if (in_main && out_link) {
+        } else if (in_main && out_link && !sharp) {
             s.type = "exit";
             const double main_ang = straight ? straight->ang : 0;
             s.mod = ang > main_ang ? "right" : ang < main_ang ? "left" : (r.left ? "left" : "right");
             uint32_t xr = 0, xn = 0;
             if (f.node_exit(n, &xr, &xn)) s.exit_ref = std::string(f.str(xr));
             s.why = "a motorway / trunk road left for a link";
-        } else if (in_link && out_main) {
+        } else if (in_link && out_main && !sharp) {
             s.type = "merge";
             s.mod = ang < -2 ? "left" : ang > 2 ? "right" : (r.left ? "right" : "left");
             s.dest.clear();
             s.why = "a link onto a motorway / trunk road";
+        } else if (sharp && others) {
+            // a change of direction of 50 degrees or more where another road piece
+            // meets: a turn, whether or not the route could have taken that piece
+            s.type = "turn";
+            s.mod = turn_mod(ang);
+            if (in_link && out_main) s.dest.clear();
+            s.why = in_main && out_link ? "a sharp exit: a turn"
+                  : in_link && out_main ? "a sharp merge: a turn"
+                  : alts.empty()        ? "a turn where no other way on is open"
+                                        : "a turn at a crossing";
         } else if (alts.empty()) {
-            // no other way on: the road goes on - only a new name is said; but a bend of a
-            // turn's angle just after a turn of the same side is that turn's second half (a
-            // dual carriageway's gap: rule R10 makes the two one)
+            // no other road at n: the road goes on (a bend) - only a new name is said; but
+            // a bend of a turn's angle just after a turn of the same side is that turn's
+            // second half (a dual carriageway's gap: rule R10 makes the two one)
             s.type = "";
-            if (std::fabs(ang) >= 50 && !out.empty() && out.back().type == "turn" && (out.back().angle > 0) == (ang > 0) &&
-                r.cum_m[li] - r.cum_m[out.back().at] < DUAL_M) {
+            double total = 0;
+            if (sharp && !out.empty() && out.back().type == "turn" && one_turn(r, out.back().at, out.back().angle, li, ang, &total)) {
                 s.type = "turn";
                 s.mod = turn_mod(ang);
                 s.why = "the second half of a turn";
             }
         } else {
+            // other ways on, a change of direction under TURN_DEG
             const bool same = same_road(Ai, Ao);
-            const double m = std::fabs(ang);
             const bool straightest = !straight || m <= std::fabs(straight->ang);
             // a fork - unless one way is the road going on nearly straight and the other is
             // another road (that one is the road going on, or a slight turn off it)
@@ -1003,7 +1164,7 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
                 s.type = same ? "" : "continue";
                 s.mod = "straight";
                 s.why = "straight on at a crossing onto another road";
-            } else if (same && straightest && m < 60 && (!straight || std::fabs(straight->ang) >= m + 40)) {
+            } else if (same && straightest && m < TURN_DEG && (!straight || std::fabs(straight->ang) >= m + 40)) {
                 s.type = "";   // the road bends at a side road
             } else {
                 s.type = "turn";
@@ -1013,31 +1174,14 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
             }
         }
         if (s.type.empty() || s.type == "continue") {
-            // a new name without a turn (not a name that merely ends, not the same ref going on,
-            // not a short bridge / tunnel with a name of its own)
-            const std::string_view ni = f.str(Ai.name), no = f.str(Ao.name);
-            bool say = !no.empty() && no != ni && !(Ai.ref && Ai.ref == Ao.ref);
-            if (say && (Ai.flags & (roads::WAY_BRIDGE | roads::WAY_TUNNEL))) {
-                // off a bridge / tunnel back onto the name before it: the road just goes on
-                for (size_t k = j + 1; k-- > 0;) {
-                    Attr Ak;
-                    if (!attr_of(B.edges[k], &Ak)) break;
-                    if ((Ak.flags & (roads::WAY_BRIDGE | roads::WAY_TUNNEL)) && Ak.name == Ai.name) continue;
-                    if (Ak.name == Ao.name) say = false;
-                    break;
-                }
-            }
-            if (say && (Ao.flags & (roads::WAY_BRIDGE | roads::WAY_TUNNEL))) {
-                // the stretch under the new name
-                double len = 0;
-                for (size_t k = j + 1; k < B.edges.size(); k++) {
-                    Attr Ak;
-                    roads::EdgeInfo ki;
-                    if (!f.edge(B.edges[k], &ki) || !f.attr(ki.attr, &Ak) || Ak.name != Ao.name) break;
-                    len += ki.length_cm / 100.0;
-                }
-                if (len < 1000) say = false;
-            }
+            // a new name where the name changes, under TURN_DEG (not a name that merely ends,
+            // not the same ref going on, not a name new only against a stretch that was not
+            // said (a name the driver was last told comes back), not a short bridge
+            // / tunnel with a name of its own, not a name kept for less than NAME_MIN_M)
+            const std::string_view no = f.str(Ao.name);
+            bool say = !sharp && !no.empty() && Ao.name != Ai.name && no != told && !(Ai.ref && Ai.ref == Ao.ref);
+            if (say && (Ao.flags & (roads::WAY_BRIDGE | roads::WAY_TUNNEL)) && kept_m(j + 1, li) < BRIDGE_NAME_MIN_M) say = false;
+            if (say && kept_m(j + 1, li) < NAME_MIN_M) say = false;
             if (s.type == "continue" && !say) s.type = "";
             if (s.type.empty() && say) {
                 s.type = "continue";
@@ -1045,7 +1189,7 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
                 s.why = "a new name";
             }
         }
-        if (!s.type.empty()) out.push_back(s);
+        if (!s.type.empty()) push(s);
     }
     // arrive: the side the destination lies on
     {
@@ -1061,9 +1205,10 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
         s.why = "the end";
         out.push_back(s);
     }
-    // rule R10: two turns of one side within DUAL_M of road are one (a dual
-    // carriageway's two crossings: a turn, or a U-turn); two steps closer than
-    // 5 m are one (the second, at the first's place) unless both are turns
+    // rule R10: two turns that are one (one_turn: a dual carriageway's two crossings,
+    // a turn round across a median) - also an exit or a merge with a turn or each
+    // other across a median - say the change of direction over both; two steps
+    // closer than 5 m are one (the second, at the first's place) unless both are turns
     std::vector<Step> v;
     for (size_t i = 0; i < out.size(); i++) {
         Step s = out[i];
@@ -1071,19 +1216,38 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
             Step& p = v.back();
             const double gap = r.cum_m[s.at] - r.cum_m[p.at];
             const bool ends = p.type == "depart" || s.type == "arrive";
-            if (!ends && p.type == "turn" && s.type == "turn" && gap < DUAL_M &&
-                ((p.angle > 0) == (s.angle > 0) || gap < 1)) {
-                const double sum = p.angle + s.angle;
-                Step m = s;
-                m.at = p.at;
-                m.angle = sum;
-                m.mod = std::fabs(sum) > 175 ? "uturn" : turn_mod(sum);
-                if (std::fabs(sum) < 20) m.mod = sum >= 0 ? "slight_right" : "slight_left";
-                m.why = "two turns " + std::to_string(static_cast<int>(gap)) + " m apart: one";
-                p = m;
+            const bool both_turns = p.type == "turn" && s.type == "turn";
+            auto turnish = [](const Step& q) { return q.type == "turn" || q.type == "exit" || q.type == "merge"; };
+            double total = 0;
+            bool join = false;
+            if (!ends && both_turns && gap < 1) {
+                join = true;
+                total = angle_diff(in_bearing(r, p.at), out_bearing(r, s.at));
+            } else if (!ends && turnish(p) && turnish(s) && one_turn(r, p.at, p.angle, s.at, s.angle, &total)) {
+                // (an exit or a merge only across a median)
+                join = both_turns || (gap < MEDIAN_M && std::fabs(total) >= MEDIAN_DEG);
+            }
+            if (join) {
+                Step mg = s;
+                mg.type = "turn";
+                mg.exit_ref.clear();
+                mg.at = p.at;
+                mg.angle = total;
+                mg.mod = std::fabs(total) > 175 ? "uturn" : turn_mod(total);
+                if (std::fabs(total) < 20) mg.mod = total >= 0 ? "slight_right" : "slight_left";
+                mg.why = "two turns " + std::to_string(static_cast<int>(gap)) + " m apart: one";
+                p = mg;
                 continue;
             }
-            if (!ends && gap < 5 && !(p.type == "turn" && s.type == "turn")) {
+            if (!ends && gap < 5 && !both_turns) {
+                // (a turn then a new name 0-5 m on: the turn onto that name - the
+                // turn is not lost to a "continue")
+                if (p.type == "turn" && s.type == "continue") {
+                    s.type = p.type;
+                    s.mod = p.mod;
+                    s.angle = p.angle;
+                    s.why = p.why + ", onto a new name 0-5 m on";
+                }
                 s.at = p.at;
                 s.why += " (and the step 0-5 m before it)";
                 p = s;
@@ -1100,20 +1264,24 @@ static void make_steps(Builder& B, const Snap& s1, double to_lat, double to_lon)
 Result route_snapped(const RoadFile& f, const Endpoint& from, const Snap& s0, const Snap& s1, double to_lat, double to_lon,
                      const Limits& lim, const std::atomic<bool>* cancel, Route* out) {
     const auto t0 = std::chrono::steady_clock::now();
+    if (!position_ok(to_lat, to_lon)) return Result::NO_DEST;
+    // one time budget for both searches (a non-finite or absurd limit: a day)
+    const double max_s = is_finite_value(lim.max_s) ? std::clamp(lim.max_s, 0.0, 86400.0) : 86400.0;
+    const auto deadline = t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(max_s));
     std::vector<uint32_t> path;
     double cost = 0;
     uint64_t labels = 0;
     bool relaxed = false;
     Result res;
     {
-        Search S(f, lim, cancel);
+        Search S(f, lim, cancel, deadline);
         S.left_hand = f.preamble().left_hand;
         res = run_search(S, from, s0, s1, &path, &cost);
         labels = S.labels();
     }
     if (res == Result::NO_PATH) {
         // rule R5 leaves no way: the ends in pockets closed off by restricted roads
-        Search S(f, lim, cancel);
+        Search S(f, lim, cancel, deadline);
         S.left_hand = f.preamble().left_hand;
         S.relaxed = relaxed = true;
         res = run_search(S, from, s0, s1, &path, &cost);

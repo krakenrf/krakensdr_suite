@@ -48,7 +48,11 @@ written to disk, nothing is prepared ahead (rule R6).
 
 **Cancel / caps**: the cancel flag and the clock are looked at every 256
 pops (cancel seen within 1.3 ms, section 7); the label cap and
-`NAV_ROUTE_MAX_S` end in `TOO_LONG` (rule R6's sentence).
+`NAV_ROUTE_MAX_S` end in `TOO_LONG` (rule R6's sentence). The time is one
+budget from the start of `route_snapped()` for both searches (the strict one
+and the relaxed one below): the second starts with what the first left and
+returns `TOO_LONG` at once when nothing is left (until nav-b2 each had the
+whole 20 s).
 
 **The relaxed second search**: when the strict search finds no path, a
 second one allows restricted roads anywhere at 10 times their time. It
@@ -57,6 +61,13 @@ lead out of (a gated estate: the start's or destination's own stretch is
 open, the restricted one is beyond it). Only when both find nothing is it
 `NO_PATH` ("No route by road"). Of 500 random NZ pairs 12 are `NO_PATH`
 (islands without a car ferry in the data, private networks).
+
+**Numbers that are not usable** (nav-b2): angles are wrapped in closed form
+(`std::remainder`, no loop - a heading of 1e300 or infinity used to hang
+the search in `wrap180`); a heading that is not finite is no heading
+(`moving()` in the snap and in the search); a start position that is not
+finite or lies outside +-90 / +-180 is `NO_START`, such a destination
+`NO_DEST` (in `snap_start()`, `snap_dest()` and `route_snapped()` itself).
 
 ## 2. Costs (rule R4)
 
@@ -93,15 +104,27 @@ open, the restricted one is beyond it). Only when both find nothing is it
 
 ## 3. Snaps (rules R1, R2)
 
-- **Start**: the file's 8 nearest road positions within 5 km. The first
-  that is not on an *island* (an undirected flood from the piece reaching
-  fewer than 64 nodes: a driveway behind a bollard, a car park's aisles) -
+- **Start**: the file's 32 nearest road positions within 5 km (8 until
+  nav-b2: a tunnel's bores and ramps could fill them). The first that is
+  not on an *island* (an undirected flood from the piece reaching fewer
+  than 64 nodes: a driveway behind a bollard, a car park's aisles) -
   islands are passed over only when a road that is not one lies within
   300 m more than the nearest (a village's own small net far from any
-  other stays the end, and the search says "No route by road"). With a
-  heading, a candidate within 15 m of that one whose piece has an edge
-  within 60 degrees of the heading is taken instead (the right side of a
-  dual carriageway).
+  other stays the end, and the search says "No route by road"). With 32
+  candidates that rule sees further: 8 of 3 000 scan routes (section 4.1)
+  that were `NO_PATH` from an island start now start on the road 280 m
+  away. With a heading, a candidate within 15 m of that one whose piece has
+  an edge within 60 degrees of the heading is taken instead (the right
+  side of a dual carriageway).
+- **Tunnels** (both ends, nav-b2): a road in a tunnel is taken only when no
+  road in the open (that the end would take: not an island; for the
+  destination of the same kind, minor or major) lies within 20 m more than
+  it. The heading never picks a tunnel's road when the end is in the open:
+  a start moving the way only the tunnel below goes stays on the road above
+  (with the start's U-turn cost if that road runs the other way) - a fix
+  does not come from inside a tunnel. A road in a tunnel that is the only
+  one within 20 m more is the end (a fix in a long tunnel from dead
+  reckoning). Bridges: nothing special.
 - **Destination**: the 64 nearest within 25 km, islands as for the start;
   the first that is not a motorway, trunk road, their link or a ferry, else
   the nearest of those. The file's nearest-query takes no class filter: when
@@ -109,6 +132,7 @@ open, the restricted one is beyond it). Only when both find nothing is it
   even if a minor road is a little further.
 - **Which region**: every ready file is tried; the one where both ends snap
   with the smallest sum of the two distances (R1).
+- A position that is not finite or outside +-90 / +-180: no snap (section 1).
 - `end_gap_m` is the geodesic distance from the road position to the
   destination (the file's nearest-query measures planar: they differ by
   up to ~0.2 % at 10 km).
@@ -120,23 +144,39 @@ positions (the nearest point of the shape); `cum_m` by Vincenty per
 segment; `cum_s` the edges' times scaled so the last equals the route's
 cost (penalties spread in proportion).
 
-Steps, per node of the route (bearings 15 m either side on the line):
+Steps, per node of the route; the angle is the line's change of direction
+there, measured 15 m either side along the line (not each edge's own
+15 m: a jog of 3 m or an S-bend shorter than 15 m is not a turn).
 
 - **depart**: the first, compass direction of the line's first 15 m. A
   start against the heading (the U-turn of R3) says only the direction to
   take ("Head east"): there is no separate U-turn step (see section 9).
+- **roundabout at the start**: a route that begins on a ring and leaves it
+  has its `roundabout` step right after `depart`, at the same point (`at`
+  0, the depart's `dist_m` 0), exits counted from the start's piece on; a
+  route that begins on a ring and ends on it has none.
 - **ferry**: onto a ferry. **turn uturn**: back onto the same piece.
-- **exit**: motorway / trunk -> its link; `mod` from the comparison with
-  the straightest other way; `exit_ref` from the junction node (I14).
-  **merge**: link -> motorway / trunk, `mod` by the angle (driving side
-  when straight).
-- **roundabout**: entering a ring; exits counted at each ring node (the
-  ways out that are not the ring and not restricted), the exit node counts
-  1; the name / ref are the exit road's.
-- At other nodes, with the other ways on (not back, not restricted):
-  - none: no step (the road bends) - except a bend of 50 degrees or more
-    within 25 m after a turn of the same side: that turn's second half
-    (rule R10 joins them: a dual carriageway's gap);
+- **roundabout**: entering a ring; at the end of each ring edge passed every
+  road that leaves the ring there counts (a restricted one too; one that
+  only enters has no edge out of the ring and does not), the node where the
+  route leaves counts 1; the name / ref are the exit road's. A route that
+  ends on the ring has no step for it (it used to say "exit 0").
+- **exit**: motorway / trunk -> its link, by a change of direction under 50
+  degrees; `mod` from the comparison with the straightest other way;
+  `exit_ref` from the junction node (I14). **merge**: link -> motorway /
+  trunk, under 50 degrees, `mod` by the angle (driving side when
+  straight). A sharper one is a `turn` by its angle (no `exit_ref`; a
+  merge's `dest` dropped).
+- **turn**, 50 degrees or more, wherever another road piece meets the node
+  - any piece: a one-way against, a restricted road, a turn a restriction
+  forbids (contract R9 since a6510add); before nav-b2 only where another way
+  on was open, so a turn at lights whose other arms are one-way came out
+  without a step, and a name change at a 92 degree corner as `continue`.
+- At other nodes (under 50 degrees, or 50 or more with no other piece), by
+  the other ways on (not back, not restricted):
+  - none: no step (the road bends; also with a new name) - except a bend of
+    50 degrees or more just after a turn of the same side that rule R10
+    makes one with it (below): that turn's second half;
   - **keep**: the taken way and the straightest other within 35 degrees
     (a fork) - unless the taken way is the same road, the straightest and
     under 20 while the other is another road (the road goes on: nothing),
@@ -144,21 +184,95 @@ Steps, per node of the route (bearings 15 m either side on the line):
     another road at 20 or more (a slight turn off the road);
   - straight (under 20) and the straightest: nothing on the same road,
     **continue** onto another;
-  - the same road, the straightest, under 60 with every other way at least
+  - the same road, the straightest, under 50 with every other way at least
     40 more: nothing (the road bends at a side road);
   - else **turn** by its angle band (20 / 50 / 135 / 175).
-- **continue** for a new name with no turn: not for a name that ends (no
-  name after), not for the same `ref` going on, not for a bridge or tunnel
-  of its own name shorter than 1000 m, and not back onto the name before
-  such a bridge / tunnel.
+- **continue** for a new name under 50 degrees: only where the name
+  changes, and not for a name that ends (no name after), not for the same
+  `ref` going on, not for a bridge or tunnel of its own name shorter than
+  1000 m, not for a name the route keeps for less than 300 m (to the next
+  change of name or the end, along the line), and not for a name the driver
+  was last told (the name of the last step) - so a road that changes name
+  for a short stretch not said and back again says nothing.
 - **arrive**: the last point; `left` / `right` when `end_gap_m` > 10 m (the
   side of the destination against the line's last direction).
-- **R10**: two turns of one side within 25 m (or any two turns under 1 m
-  apart) are one turn of the summed angle (over 175: `uturn`); two steps
-  under 5 m apart that are not both turns are one, the second at the
-  first's place. Depart and arrive are kept.
+- **R10 / R9's median rule**: two turns of one side are one when within
+  25 m of road, or within 30 m when together they turn the route round by
+  150 degrees or more (across a median); an exit or a merge joins a turn or
+  each other only by the second (median) rule. A run of such turns joins
+  into the first one's place while each stays within 25 / 30 m of it. The
+  joined turn's angle is the line's change of direction from 15 m before
+  the first to 15 m after the last (over 175: `uturn`): not the sum of
+  their angles, which counts the stretch between them twice when they are a
+  few metres apart (a 90 degree corner drawn through four nodes 4 m apart
+  summed to 245 degrees, a "U-turn"). Any two turns under 1 m apart are
+  one. Two steps under 5 m apart that are not both turns are one, the
+  second at the first's place; a turn then a new name 0-5 m on is the turn
+  onto that name (it used to become a `continue` and lose the turn).
+  Depart and arrive are kept.
 - Each step carries `why` (the rule that made it) for the tests; it is not
   sent.
+
+### 4.1 The fix round (nav-b2, 2026-12-20)
+
+After review 3 the steps, the ends, the loops and the time budget changed
+as above. What each change did, on New Zealand's file (`nz64_new.kroads`,
+made by this tree's importer). Scratch `/home/carl/.claude/jobs/2572c977/tmp/nav/b2/`:
+tools in `t/`, outputs in `final/` (first line of each: the commit).
+
+Scans: 400 random pairs in Auckland, 1 500 in Wellington, 1 500 in
+Christchurch (`t/scan2.cpp`; seeds 20261201 - 03), before = the router of
+a6510add, after = 60f0c33a. "Unsaid" = a node where the route's own edges
+turn 60 degrees or more and no step lies within 31 m; "line" = of those,
+the ones where the line itself turns 50 or more (15 m either side).
+
+| Check | Auckland before -> after | Wellington | Christchurch |
+|---|---|---|---|
+| unsaid turns (of them public roads) | 91 (15) -> 6 (4) | 284 (21) -> 10 (6) | 248 (19) -> 9 (7) |
+| of them the line turning 50 or more | 85 -> 0 | 277 -> 0 | 244 -> 0 |
+| `merge` / `exit` at 50 or more | 0 / 0 -> 0 / 0 | 49 / 62 -> 0 / 0 | 39 / 0 -> 0 / 0 |
+| `continue` at 50 or more | 95 -> 0 | 263 -> 0 | 494 -> 0 |
+| `continue` for a name kept under 300 m | 208 -> 0 | 1443 -> 0 | 908 -> 0 |
+| a start on a ring: no or a wrong step | 2 -> 0 | 22 -> 0 | 5 -> 0 |
+| `roundabout` exit 0 or over 6 | 1 -> 0 | 20 -> 143 (below) | 1 -> 0 |
+| steps per route, routes found by both | 15.81 -> 15.70 | 19.10 -> 18.49 | 14.20 -> 13.92 |
+| routes found | 399 -> 399 | 1480 -> 1484 | 1490 -> 1494 |
+
+The unsaid ones left are jogs: the line turns under 50 degrees (3 - 45)
+because the two edges' turns cancel within 15 m (an offset crossing, a
+road's two carriageways meeting). Wellington's exits over 6 are the Basin
+Reserve (a ring of 21 nodes with 3 restricted arms: exits 8 - 11, 142
+routes) and one other large ring (exit 8); before, the restricted arms were
+not counted. The 8 routes found only after were `NO_PATH` before: they start
+50 - 282 m from the road they now take (for the 282 m one: before, all 8
+candidates lay on an island; the 32 reach the open road). Of the routes
+found by both, 459 gained steps, 1 351 lost some (continues for short
+names, a route's end on a ring, R10 joins), 1 559 kept their count. The
+most gained (+4, +5): service roads and tracks whose corners meet other
+pieces (a car park's aisles, a walkway's side tracks: each corner now a
+turn), and turns that were `continue` or `exit`. Two rights 17 m apart
+in a car park onto the road back are one `uturn` (R10's 25 m).
+
+Roundabouts against a count of my own (`t/rbtchk.cpp`, independent of the
+step code: the ring's edges and their ends' out-edges read from the file):
+every ring node in NZ with a restricted or one-way-in arm (5 270), routes
+entering before it and leaving after it, starting on it, ending on it.
+Before: 274 of 4 607 entered counted differently, every start (4 607) had
+no or a wrong step, every end (4 392) said `exit 0`. After: 4 607 / 4 607,
+4 607 / 4 607 and 4 392 / 4 392 agree; of the 450 nodes with a restricted
+way out, 151 were reachable for the comparison and all 151 agree.
+
+Other tests (outputs in `final/`):
+
+| Test | Before | After |
+|---|---|---|
+| synthetic maps (`t/syn.py`, 120 checks: 49 new on two new maps M8, M9) | 96 / 120 (the 24 fails: the new rules) | 120 / 120 |
+| R12 against `t/ref.cpp`, 500 NZ pairs (261 with a heading); R11 twice | 500 / 500, R11 500 / 500 | 500 / 500, R11 500 / 500 |
+| the search unchanged: the same 500 pairs before and after | | 498 with the same road positions, all 498 with the same result and cost; 2 start on another piece (the 32 candidates): `NO_PATH` -> a route |
+| heading, start / destination lat / lon of 1e300, -1e300, NaN, +-inf, 91, -181 (`t/badin.cpp`, 45 runs) | 8 hang (heading +-1e300 / +-inf in `wrap180`; a destination longitude of +-1e300 / +-inf), a bad destination latitude `OK` with `end_gap` NaN | every run returns within 16 ms; a bad position `NO_START` / `NO_DEST`, a bad heading no heading |
+| one time budget: a search slowed by 20 ms every 256 pops, `max_s` 8, a pair whose strict search fails at 7.05 s | the relaxed search finds the route at 9.91 s | `TOO_LONG` at 8.01 s |
+| mutants, one per new check (`t/mut.sh`) | | 19 / 19 caught |
+| g++ 11 `-Wall -Wextra` on `nav_router.cpp` | 0 warnings | 0 warnings; clang 14 `-Wall -Wextra`: 0 of its own |
 
 ## 5. The guidance engine (rules G1 - G22)
 
@@ -340,6 +454,12 @@ run by `stack.sh` as `kraken_doa_nvb` with a stand-in gpsd
   stops on `geo_address.hpp`'s `Json` (an existing header: `std::pair` of an
   incomplete type) - not on its own code.
 - A Pi 4 / 5: not measured (the search's speed there, its memory).
+- The router's fix round (nav-b2, section 4.1): not on a Pi, not on the
+  TEST receiver (the router and its tools only); no MinGW / zig check
+  (not installed). A start and its `roundabout` step share the point at
+  `at` 0: the guidance and the page must take a first step at the start.
+  A ring as large as the Basin Reserve says exit 8 - 11: proposed, a
+  ring of more than 6 exits said by the exit road's name only.
 - Proposed for the contract: (1) R3 - a start against the heading says
   only "Head <direction>"; a separate "Make a U-turn" step at the start
   would read better (the page would need it as a step at the first point);
