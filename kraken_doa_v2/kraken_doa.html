@@ -599,6 +599,7 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
    waterfall, the long-term histogram */
 .info-tab-list > .help {align-self:center}   /* the panel title's ? (Bearings): on the title's middle */
 .bh-viewpop .bh-row {margin-top:4px}
+.bh-viewpop label.off {opacity:.5}   /* (an option a file does not have: Join bursts) */
 .bh-viewpop select {background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;height:26px;padding:3px 7px;font-size:12px}
 .bh-row {display:flex;gap:5px;align-items:center;flex-wrap:wrap}
 .bh-row.sws {gap:5px 16px}
@@ -5108,7 +5109,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div class="bh-chips" id="bh-chips" role="group" aria-label="IDs at the playhead" onclick="bhIdChipClick(event)"></div>
             </div>
             <div class="bh-pane bh-pane-h">
-              <div class="bh-cap fx" id="bh-h-cap" title="Bearing over time: click to move the playhead, wheel to zoom, Shift + wheel to scroll"><span class="t">History</span></div>
+              <div class="bh-cap fx" id="bh-h-cap" title="Bearing over time: click to move the playhead, drag to pan, wheel to zoom"><span class="t">History</span></div>
               <!-- the recording shown when it is not the present one (bhScopeRender; bearing-history.md "One recording at a
                    time"): an earlier one (Recordings -> Show) or every one (Show all) - its name, its span, the way back -->
               <div class="bh-scp" id="bh-scp" role="status" hidden><span class="bh-scp-t" id="bh-scp-t"></span><button type="button" class="btn sm" id="bh-scp-b" onclick="bhScopeBack()"></button></div>
@@ -6619,6 +6620,7 @@ function lrModeOf(L) { return L && L.src && L.src.kind === 'hist' ? 'live' : 'fi
 // timeframe removes it); bhSelDrag: a selection being dragged {src: 'g' | 'tl', id, a, b, moved,
 // tap}; bhSelR: a right press waiting to see if it moves {src, id, x, y}; bhSelKey: Ctrl / Cmd held
 let bhSelLive = [], bhSelMode = false, bhSelDrag = null, bhSelR = null, bhSelKey = false;
+let bhPhHot = false;   // the mouse on the playhead (bhPhAt): the scrub cursor
 // the histogram's image during a pointer gesture (bhDrawHist, bhImgLater - L1 b): the last drawn, the timer, made when
 const BH_IMG_GAP = 300;
 let bhImgLast = null, bhImgT = null, bhImgAt = -1e9;
@@ -44174,6 +44176,10 @@ function bhLayoutClasses() {
   bhGoneRender();
   if (typeof bhArchRender === 'function') bhArchRender();
   head.classList.toggle('file', file);
+  // (2026-12-21) View in File too: after Open; in Live before "..."
+  const vb = $id('bh-viewbtn'), hf = head.querySelector('.bh-hf'), mb = $id('bh-morebtn'), to = file ? hf : mb && mb.parentElement;
+  if (vb && to && vb.parentElement !== to) { if (file) to.appendChild(vb); else to.insertBefore(vb, mb); bhHeadFit(); }
+  if (bhReady) bhSilRender();   // (its Join bursts greyed for a file)
 }
 // the recording's part of the top line (Live): "Rec: [DoA] [Audio]" (drRender, baRecRender; Paused / Error a chip);
 // (2026-12-20, bearing-history.md "The top line") New recording and Recordings (a receiver with recordings), the storage
@@ -44317,8 +44323,9 @@ function bhArchBad() {
   return B.slice().sort((x, y) => rank(y) - rank(x));
 }
 function bhHeadFit() {
-  const t = $id('bh-rec-t'), head = $id('bh-head'), rec = $id('bh-rec'), hl = rec ? rec.parentElement : null;
+  const t = $id('bh-rec-t'), head = $id('bh-head'), rec = $id('bh-rec');
   if (!t || !head || head.hidden || !head.offsetParent) return;
+  const hl = head.classList.contains('file') ? head.querySelector('.bh-hf') : rec ? rec.parentElement : null;   // (the group shown)
   // (cut: the switches' box - flex:none, clipped by it -, an older receiver's text, or the line's buttons past its room)
   // (a phone - the line may wrap: the maximise button pushed under the buttons counts too, until only a warning's
   // words are left to give way - they stay, the button goes under them)
@@ -46272,7 +46279,7 @@ function bhSameDay(a, b) { return new Date((a - bhClockOff) * 1000).toDateString
 function bhDeg(b) { return (Math.round(b * 10) / 10).toFixed(1) + '°'; }
 // the panel title's ? (infoRenderTabs): how the two plots are read and used
 function bhHelp() {
-  return helpTip('<b>Graph</b>: bearing (down) over time (across). Click or drag to set the playhead: the map and DoA window show that moment; <b>LIVE</b> returns. Wheel zooms, Shift + drag selects a range; keys: Space play, H hide silence, M mark.', true);
+  return helpTip('<b>Graph</b>: bearing (down) over time (across). Click to set the playhead (drag it to scrub): the map and DoA window show that moment; <b>LIVE</b> returns. Drag pans, wheel zooms, Shift + drag selects a range; keys: Space play, H hide silence, M mark.', true);
 }
 
 // --- the receiver's status ---------------------------------------------------
@@ -46572,7 +46579,7 @@ function bhSelModeSet(on) {
 function bhSelCursor() {
   const on = bhSelKey || bhSelMode;
   const h = $id('bh-hist'), t = $id('lr-tl');
-  if (h && !bhGrab) { const c = on && bhSelCan() ? 'copy' : 'grab'; if (h.style.cursor !== c) h.style.cursor = c; }
+  if (h && !bhGrab) { const c = on && bhSelCan() ? 'copy' : bhPhHot ? 'ew-resize' : 'grab'; if (h.style.cursor !== c) h.style.cursor = c; }
   if (t) { const c = on && lr ? 'copy' : ''; if (t.style.cursor !== c) t.style.cursor = c; }
 }
 // the side column's readout: how many timeframes, how long, how many of the signal's rows
@@ -47878,8 +47885,10 @@ function bhSetFrame(f) {
 function bhFrameRender() {
   const sel = $id('bh-frame');
   if (!sel) return;
-  const av = bhFrameAvail(), f = bhFrameEff();
-  const h = av.map(([k, nm]) => `<option value="${k}">${escapeHtml(nm)}</option>`).join('');
+  const av = bhFrameAvail(), f = bhFrameEff(), rp = bhRpView();
+  // (a file: the frames it has no heading for listed greyed - 2026-12-21)
+  const L = rp ? Object.keys(BH_FRAMES).map(k => [k, BH_FRAMES[k][0], av.some(a => a[0] === k)]) : av.map(([k, nm]) => [k, nm, true]);
+  const h = L.map(([k, nm, on]) => `<option value="${k}"${on ? '' : ' disabled'}>${escapeHtml(nm)}${on ? '' : ' (not in this file)'}</option>`).join('');
   if (sel.dataset.html !== h) { sel.dataset.html = h; sel.innerHTML = h; }
   if (sel.value !== f) sel.value = f;
   sel.disabled = av.length < 2;
@@ -48511,8 +48520,12 @@ function bhSilDur(s) {
 function bhSilRender() {
   const b = $id('bh-silbtn'), sel = $id('bh-silg');
   if (sel && sel.value !== String(bhUi.silg)) sel.value = String(bhUi.silg);
-  if (!b) return;
   const file = bhRpView() || bhModeNow() !== 'live';
+  // (View's "Join bursts": Hide silence's - not for a file, greyed there)
+  const sl = sel && sel.closest('label'), stp = file ? 'Hide silence is not for a file' : 'Hide silence: gaps shorter than this stay; longer ones fold into a squiggle';
+  if (sel && sel.disabled !== file) { sel.disabled = file; sl.classList.toggle('off', file); }
+  if (sl && tipText(sl) !== stp) sl.title = stp;
+  if (!b) return;
   if (b.hidden !== file) { b.hidden = file; bhTrFitSoon(); }
   if (file) return;
   const cap = bhSilCapShown(), on = !!bhUi.sil && cap;
@@ -49414,8 +49427,8 @@ function bhMomentLine(c, o, xa, xb, x0, mw, y, pinned) {
 }
 // The caption says what the graph shows: the recording (live, following the present or not) or
 // a replay - its signal, its span, thinned or not (amber, the replay icon)
-const BH_CAP_TIP = 'Bearing over time: click to move the playhead, wheel to zoom, Shift + wheel to scroll';
-const BH_CAP_TIP_RP = 'The file\'s bearings over time: click or drag to move, wheel to zoom';
+const BH_CAP_TIP = 'Bearing over time: click to move the playhead, drag to pan, wheel to zoom';
+const BH_CAP_TIP_RP = 'The file\'s bearings over time: click to move the playhead, drag to pan, wheel to zoom';
 const BH_CAP_TIP_ID = 'This ID\'s bearings over time; ' +
                       'row below: green heard, dark not heard, hatched not recorded';
 function bhCap(html, rp, tip) {
@@ -50832,6 +50845,7 @@ function bhOnAts(m) {
 // the pointer (PAST; playing goes on from there after the release - held meanwhile)
 function bhScrubTo(p) {
   if (p.out) p = Object.assign({}, p, {out: false});   // (outside the recording shown: its edge's moment - bhPos)
+  if (p.zone === 'ruler') p = Object.assign({}, p, {zone: 'act', lane: null, sub: null});   // (the playhead's handle: its second at any bearing)
   bhClkByPtr = true;
   try { bhClockSet({t: Math.min(p.t, bhNow() - 1)}); } finally { bhClkByPtr = false; }
   if (!bhClk.live) bhHistPin(p);
@@ -51486,7 +51500,8 @@ function bhRpLeave() {
 // fingers on touch - moves the span in time (as grabbing the plot: the row under
 // the pointer stays under it; at the present it follows it again; a press is a
 // click until it moves 3 px); with Select on or Ctrl / Cmd a left drag selects
-// (R4); scrubbing by a drag is the replay's timeline bar's. No context menu, no middle-click
+// (R4); scrubbing by a drag is the replay's timeline bar's and the playhead's own (bhPhAt; 2026-12-21: the
+// recording's graph pans by a left drag again, a click there moves the playhead). No context menu, no middle-click
 // autoscroll / paste. The wheel zooms around the pointer (a trackpad's
 // two-finger scroll too, in proportion), Shift + wheel moves in time.
 // (a replay shown: the same on its timeline - bhRv - kept inside the replay)
@@ -51557,6 +51572,22 @@ function bhPinchEnd() {
   if (!bhLive()) bhViewSet(Math.round(bhUi.t1));
   bhSave(); bhRenderSide(); bhQuery(0);
 }
+// the pointer on the playhead (the recording's graph in PAST): its line over the plot and lanes or its handle on the ruler
+function bhPhAt(p, e) {
+  if (p.rp || bhPlayX === null || bhClk.live || bhModeNow() !== 'live' || (p.zone !== 'm' && p.zone !== 'act' && p.zone !== 'ruler')) return false;
+  return Math.abs(p.X - bhPlayX) <= (e && e.pointerType === 'touch' ? 12 : 5);
+}
+// a click on the plot / lanes of the recording's graph (a press that did not move 3 px): another lane selected, the
+// playhead there (PAST), a sub-lane's ID picked - in the present's newest column LIVE (what a press did until 2026-12-21)
+function bhLvClick(pr, e) {
+  const q = bhPos(e, pr.p.r), p = q.zone === pr.p.zone && q.lane === pr.p.lane && q.sub === pr.p.sub ? q : pr.p;
+  bhHoverEnd();
+  if (p.zone === 'act' && p.lane !== null && bhLn.list[p.lane] && (bhLn.list[p.lane].key !== bhLnSelKey() || bhLn.list[p.lane].earlier)) bhLnSelect(bhLn.list[p.lane], p.t);
+  bhScrubTo(p);
+  bhPlayAt = performance.now(); bhDrawSoon();
+  if (p.sub !== null && p.sub >= 0) bhIdSubPress(p.sub);
+  if (!bhClk.live && bhClkEnd() === null && p.t >= bhNow() - Math.max(1, bhGrid().bin)) bhGoLive();
+}
 function bhDown(e) {
   const cv = $id('bh-hist');
   if (e.pointerType === 'touch') {
@@ -51617,7 +51648,9 @@ function bhDown(e) {
   if (!p.rp && p.brk && (p.zone === 'm' || p.zone === 'act' || p.zone === 'ruler') && p.sub === null && bhModeNow() === 'live') {
     e.preventDefault(); bhPress = null; bhHoverEnd(); bhSilBrkPress(p.brk); return;
   }
-  if (!p.rp && (p.zone === 'm' || p.zone === 'act') && bhModeNow() === 'live') {
+  // (2026-12-21: a left drag on the plot / lanes pans, a click moves the playhead - bhUp; a press on the playhead's
+  // line or its handle on the ruler scrubs)
+  if (bhPhAt(p, e)) {
     e.preventDefault();
     bhPress = null;
     bhHoverEnd();
@@ -51633,8 +51666,9 @@ function bhDown(e) {
     bhScrubTo(p);
     return;
   }
-  // (a left press - Select off, no Ctrl / Cmd - is a click until it moves 3 px: then a drag in time - bhMove)
-  bhPress = {p, id: e.pointerId, x: e.clientX, y: e.clientY};
+  // (a left press - Select off, no Ctrl / Cmd - is a click until it moves 3 px: then a drag in time - bhMove; lv: on
+  // the live plot / lanes - its click moves the playhead there, bhUp)
+  bhPress = {p, id: e.pointerId, x: e.clientX, y: e.clientY, lv: !p.rp && (p.zone === 'm' || p.zone === 'act') && bhModeNow() === 'live'};
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
   e.preventDefault();
   // (a mouse or pen: the moment there at once, as its hover; a finger: nothing at the touch-down - a tap pins at the
@@ -51669,6 +51703,7 @@ function bhMove(e) {
   if (bhGrab) { if (e.pointerId === bhGrab.id) bhGrabMove(-e.clientX); return; }
   if (bhPress ? e.pointerId !== bhPress.id : (e.pointerType === 'touch' || e.buttons)) return;
   const p = bhPos(e);
+  if (!bhPress && e.pointerType === 'mouse') { const hot = bhPhAt(p, e); if (hot !== bhPhHot) { bhPhHot = hot; bhSelCursor(); } }
   if (p.zone === 'ruler' && !bhPress) { bhHoverEnd(); return; }
   if (p.brk && !bhPress) { bhHoverEnd(); return; }   // (a break: its words in the title - bhRpCutTip; no moment of the silence)
   bhHistScrub(p, !!bhPress);
@@ -51727,6 +51762,7 @@ function bhUp(e) {
   const pr = bhPress;
   bhPress = null;
   if (!pr || e.pointerId !== pr.id) return;
+  if (pr.lv) { bhLvClick(pr, e); return; }
   if (bhInside(cv, e)) {
     const p = bhPos(e);
     if (p.zone !== 'ruler') bhHistPin(p);

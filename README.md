@@ -612,15 +612,18 @@ Direction finding needs Coherent mode.
   every VFO's bearings - live, and as far back as the receiver's **DoA
   Recording** keeps (hours to days). The graph shows the bearing (down)
   over time (across); the lobe beside it is the moment at the playhead. In
-  **LIVE** it follows the present; click or drag on the graph and the
-  playhead goes into the past - the map then draws that moment's bearing
-  from where the station was, and **LIVE** brings it back. The transport
+  **LIVE** it follows the present; click on the graph and the playhead
+  goes into the past (drag the playhead to move it) - the map then draws
+  that moment's bearing from where the station was, and **LIVE** brings
+  it back. The transport
   under the graph: **previous / next heard** (from the playhead), play /
   pause, the speed, the playhead's time (press it to type a date and time)
   and **LIVE**. Keys in the window: Space play / pause, Left / Right one
   column, Shift + Left / Right previous / next heard, End or L LIVE. The
-  wheel zooms, Shift + wheel or a drag on the time ruler moves the view;
-  touch: pinch and two-finger drag.
+  wheel zooms, a drag (or Shift + wheel) moves the view; touch: pinch and
+  drag. **View** (also with a file open) sets the colour scale, the peak
+  line and the bearing frame (as recorded, relative, from north by GPS /
+  compass / fixed heading).
   - **Lanes**: one per decimator under the graph, a block per frequency it
     was on; press a lane to show it, a block's frequency to follow that
     frequency on every lane (**Frequencies** lists them all; the
