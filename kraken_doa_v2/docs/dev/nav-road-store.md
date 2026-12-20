@@ -211,8 +211,8 @@ receiver with the stand-in importer; 2026-12-20.
 | Receiver stop with such an importer | 3.6 s | `t4_misbehave.txt` |
 | The real importer (integration branch 9d62513b), Fiji 17 MB | ready 2 s after the upload; importer RSS 53 MB; road file 4.7 MB | `t9_real.txt` |
 | The real importer, New Zealand 408 MB (`--mem-mb 2048`) | ready 15 s after the upload; importer RSS 660 MB; road file 61 MB; `pct` rising in 15 broadcasts, at most 1 s apart | `t9_real.txt` |
-| The receiver killed (SIGKILL) during a New Zealand compile, 8 points from `scan` to `write` (nav-f) | the importer gone 0.06 - 0.6 s later, `tmp-<id>/` empty; started again at once: no importer in the first 4.5 s, one at 10 s, ready, `roads_check` 0 failures | `n3_parent.txt` |
-| `kill -TERM <receiver> <importer>` in one command, both orders (nav-f) | the receiver gone in 0.2 - 1.1 s; the extract kept byte-equal, the count taken back, ready after the next start | `n1_stop.txt` |
+| The receiver killed (SIGKILL) during a New Zealand compile, 6 points from `scan` to `write`, and once with the default importer (nav-f) | the importer gone 0.1 - 0.3 s later (0.06 - 0.6 s over the dev runs), `tmp-<id>/` empty; started again at once: no importer in the first 4.5 s, one at 10 s, ready, `roads_check` 0 failures | `n3_parent.txt` |
+| `kill -TERM <receiver> <importer>` in one command, both orders (nav-f) | 10 runs per order, real importer and stand-in: the receiver gone in 0.2 - 1.4 s; the extract kept byte-equal, the count taken back, ready after the next start | `n1_stop.txt` |
 
 ## 4. Test history
 
