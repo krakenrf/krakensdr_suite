@@ -32,6 +32,7 @@
 #include <new>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include <zlib.h>
@@ -731,9 +732,15 @@ public:
         } else if (pct > pct_) {
             pct_ = pct;
         }
-        const auto now = std::chrono::steady_clock::now();
         if (stage_ == pstage_ && pct_ == ppct_) return;
-        if (any_ && now - last_ < std::chrono::milliseconds(250)) return;
+        auto now = std::chrono::steady_clock::now();
+        if (any_ && now - last_ < GAP) {
+            // a new stage is always shown (at most 4 a second: wait out the
+            // rest of the gap); a step within a stage may be skipped
+            if (stage_ == pstage_) return;
+            std::this_thread::sleep_for(GAP - (now - last_));
+            now = std::chrono::steady_clock::now();
+        }
         std::printf("progress %s %d\n", STAGES[stage_], pct_);
         std::fflush(stdout);
         pstage_ = stage_;
@@ -742,7 +749,20 @@ public:
         any_ = true;
     }
 
+    // the last stage at 100 before "done", whatever the rate limit skipped
+    void finish() {
+        if (pstage_ == stage_ && ppct_ == 100) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (any_ && now - last_ < GAP) std::this_thread::sleep_for(GAP - (now - last_));
+        std::printf("progress %s 100\n", STAGES[stage_ < 0 ? 0 : stage_]);
+        std::fflush(stdout);
+        pstage_ = stage_;
+        ppct_ = 100;
+        last_ = std::chrono::steady_clock::now();
+    }
+
 private:
+    static constexpr std::chrono::milliseconds GAP{250};
     int stage_ = -1, pct_ = -1, pstage_ = -1, ppct_ = -1;
     bool any_ = false;
     std::chrono::steady_clock::time_point last_;
@@ -2507,6 +2527,7 @@ int roads_import_main(int argc, char** argv) {
             std::printf("\n");
             for (const std::string& s : st.sorter_lines) std::printf("stat sorter %s\n", s.c_str());
         }
+        pr.finish();
         std::printf("done %s\n", done_json(im->pre, im->via_way_skipped).c_str());
         std::fflush(stdout);
         return 0;
