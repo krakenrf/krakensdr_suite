@@ -82,7 +82,8 @@ I1. `<kraken_doa> --roads-import <in.osm.pbf> <out file> [--name <text>]
     told to stop (rule I4, exit 5, nothing left under `--tmp`) within 3 s
     of the end of the process that started it - a receiver that crashed
     or was killed leaves no importer behind. (Windows: the receiver's
-    job object ends it.)
+    job object ends it at once - no exit 5, and its files under `--tmp`
+    stay until the store's sweep at the next start.)
 I2. It lowers its own priority at once (CPU: nice 19 on Linux, the idle /
     lowest class elsewhere; I/O: the idle class where the system has one).
     A receiver decoding beside it must not lose samples because of it.
