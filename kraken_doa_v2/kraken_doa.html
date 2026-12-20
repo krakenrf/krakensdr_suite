@@ -3171,7 +3171,7 @@ body.drive #ai-fab,body.drive #help-banner,body.drive #sf-toast {display:none !i
 body.drive #map-pane {visibility:visible;display:block;position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;z-index:900;border:0;border-radius:0}
 /* the map's own controls, panels and popups: the HUD stands in for them (the attribution and the
    offline notice stay, inside the part of the map the HUD leaves free - driveLayout) */
-body.drive #map-pane > :not(#map-canvas):not(#map-vec):not(#map-vto):not(.map-attr):not(.map-offline) {display:none !important}
+body.drive #map-pane > :not(#map-canvas):not(#map-vec):not(#map-vto):not(.map-attr):not(.map-offline):not(.dv-in) {display:none !important}
 body.drive .map-attr {right:var(--dv-ar,0px);bottom:var(--dv-ab,0px)}
 body.drive .map-offline {left:var(--dv-oc,50%);top:var(--dv-ot,40px);font-size:15px}
 .drive-hud {position:fixed;left:0;top:0;width:100vw;height:100vh;height:100dvh;z-index:950;pointer-events:none;color:var(--t0);font-family:Arial,sans-serif;
@@ -3375,7 +3375,29 @@ body.drive-nav .dv-read {top:calc(var(--dv-m) + var(--dv-th) + var(--dv-tg))}
 @media (orientation:landscape) and (min-width:900px) and (min-height:600px) {
   .dv-turn {width:max(var(--dv-rw),460px)}
 }
+/* 🚘 the map's views (🚘 DRIVE VIEW; docs/dev/nav-view.md): the round button in the free part's bottom left
+   corner - a compass needle pointing to north on the screen, lying down while Tilted -, the vehicle's arrow
+   at the anchor in the turned views (part of the HUD: upright), and over the map's canvas (.dv-in: kept by
+   the rule above) the labels' canvas and the far end's fade into the HUD's background (--dv-skc: its --s1) */
+.dv-view {position:absolute;left:var(--dv-vl,12px);top:var(--dv-vt,50%);width:var(--dv-b);height:var(--dv-b);box-sizing:border-box;margin:0;padding:0;
+  display:flex;align-items:center;justify-content:center;background:var(--s4);border:2px solid var(--l4);border-radius:50%;color:var(--t0);cursor:pointer;
+  box-shadow:0 4px 14px rgba(0,0,0,.4);touch-action:manipulation;-webkit-user-select:none;user-select:none}
+.dv-view:hover {background:var(--s5)}
+.dv-view:active {border-color:var(--l5)}
+.dv-view:focus-visible {outline:3px solid var(--ac-l);outline-offset:2px}
+.dv-vi,.dv-vn {display:flex}
+.dv-vi {transition:transform .3s}
+.dv-view.tilt .dv-vi {transform:perspective(40px) rotateX(40deg)}
+.dv-view .ic {font-size:30px;stroke-width:2}
+.drive-hud > .dv-veh {position:absolute;left:var(--dv-ax,50%);top:var(--dv-ay,70%);width:44px;height:44px;margin:-22px 0 0 -22px;overflow:visible;pointer-events:none}
+.dv-veh[hidden] {display:none}
+.dv-veh path {fill:var(--ac-t);stroke:var(--s0);stroke-width:3.5;stroke-linejoin:round}
+.dv-lab {position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+.dv-sky {position:absolute;left:0;right:0;top:0;height:var(--dv-sk,0px);pointer-events:none;background:linear-gradient(to bottom,var(--dv-skc,var(--s1)) var(--dv-ft,0px),transparent)}
+.dv-sky[hidden] {display:none}
 /* Day: thicker strokes, lighter shadows (the colours: the token block below) */
+body.drive.drive-day .dv-view .ic {stroke-width:2.4}
+body.drive.drive-day .dv-view {box-shadow:0 3px 12px rgba(0,0,0,.28)}
 body.drive.drive-day .dv-btn .ic,body.drive.drive-day .dv-nr .ic {stroke-width:2.4}
 body.drive.drive-day .dv-t-arr .ic,body.drive.drive-day .dv-t-then .ic {stroke-width:2.6}
 body.drive.drive-day .dv-read,body.drive.drive-day .dv-btn,body.drive.drive-day .dv-turn,body.drive.drive-day .dv-strip {box-shadow:0 3px 12px rgba(0,0,0,.28)}
@@ -3492,6 +3514,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
 <!-- 🧭 directions (docs/dev/icons.md "Directions"): Navigate, and the steps' arrows - each drawn as the RIGHT
      variant, a left one mirrored (icon(name, 'mir')); the road not taken is faint -->
 <symbol id="i-navigate" viewBox="0 0 16 16"><path d="M8 1.8l5 12.4-5-3.1-5 3.1z"/></symbol>
+<symbol id="i-compass" viewBox="0 0 16 16"><path d="M8 1.6l2.6 6.4H5.4z" style="fill:currentColor"/><path d="M5.4 8L8 14.4 10.6 8"/></symbol>
 <symbol id="i-tn-straight" viewBox="0 0 16 16"><path d="M8 14.4V2.6M4.6 6L8 2.6 11.4 6"/></symbol>
 <symbol id="i-tn-slight" viewBox="0 0 16 16"><path d="M5.6 14.4V9.6l6-6M7.6 3.6h4v4"/></symbol>
 <symbol id="i-tn-turn" viewBox="0 0 16 16"><path d="M4.6 14.4V8.8c0-1.6 1-2.6 2.6-2.6h6.2M10.4 3.2l3 3-3 3"/></symbol>
@@ -5159,6 +5182,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
      the selected VFO's bearing (the arrow: from the vehicle's front, up = straight ahead; the digits:
      the bearing from north) and the big buttons. Day: its own tokens (body.drive-day, theme_palette.py) -->
 <div class="drive-hud" id="drive-hud" hidden>
+  <!-- 🚘 the map's views (🚘 DRIVE VIEW): the vehicle in Heading up / Tilted, and the button stepping North up ->
+       Heading up -> Tilted (its aria-label names the view in use) -->
+  <svg class="dv-veh" id="dv-veh" viewBox="-24 -24 48 48" aria-hidden="true" hidden><path d="M0 -19L14 15L0 7L-14 15Z"/></svg>
+  <button type="button" class="dv-view" id="dv-view" onclick="dvPress()" aria-label="Map view: north up" title="Map view: north up, heading up or tilted."><span class="dv-vi"><span class="dv-vn" id="dv-view-n"><svg class="ic" aria-hidden="true"><use href="#i-compass"/></svg></span></span></button>
   <!-- 🧭 the turn card while navigating (🧭 NAVIGATION: navCard) - the next step's arrow and distance -->
   <div class="dv-turn" id="dv-turn" role="group" aria-label="Next turn" hidden>
     <span class="dv-t-arr" id="dv-t-arr"></span>
@@ -6224,6 +6251,9 @@ const vto = {map: null, el: null, ready: false, theme: '', gen: 0, tab: null, w:
 // the map's view and DF selection (mapSave keeps the stored ones while it is on); Follow. Up here:
 // rpOpen / rpApply / mapSave read them, and they can run before that section is evaluated
 let driveOn = false, driveKeep = null, driveFollow = {on: true, fitTx: true};
+// 🚘 DRIVE VIEW (see 🚘 DRIVE VIEW): drive mode's turned / tilted map - its state while drive mode is on,
+// null outside it. Up here: mapDrawNow, mapResize, the map's input and the vector maps' frames read it
+let dvS = null;
 // 🧭 directions (see 🧭 NAVIGATION; docs/dev/navigation.md section 10): nav - the receiver's last {"nav"}
 // (null: none yet - an older receiver never sends one, and then no directions are offered); navRt - the
 // route drawn: the {"nav_route"} the last nav names, its line decoded (navRouteMake); navPend - a
@@ -23486,7 +23516,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function v2tLobeDraw(c) {
     if (!v2tLobes.size) return;
-    const R = 0.3 * Math.min(mapW, mapH);   // as the live lobes (rdfDraw)
+    const R = 0.3 * dvMinWH();   // as the live lobes (rdfDraw; 🚘 DRIVE VIEW)
     for (const [id, o] of v2tLobes) {
       if (!o.el) o.el = v2tLobeTag(id, o);
       const org = v2tLobeOrigin(o.L);
@@ -24969,6 +24999,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   // zoom by dz keeping the screen point (px, py) still
   function mapZoomAt(dz, px, py) {
+    if (dvZoomAt(dz)) return;   // 🚘 DRIVE VIEW: turned, the map zooms about the vehicle (rule V4)
     const W0 = mapWorld();
     const nx = mapState.mx + (px - mapW / 2) / W0, ny = mapState.my + (py - mapH / 2) / W0;
     mapState.z = Math.max(MAP_MIN_Z, Math.min(MAP_MAX_Z, mapState.z + dz));
@@ -25110,6 +25141,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (!moved) return;
         lpCancel();
         mapCv.classList.add('dragging');
+        if (dvTurned()) { pan = dvDragOff(e); return; }   // 🚘 DRIVE VIEW: Follow off, North up about the free part's middle; the drag goes on
         const W = mapWorld();
         mapState.mx = pan.mx - dx / W;
         mapState.my = pan.my - dy / W;
@@ -25363,6 +25395,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
 
   function mapResize() {
     if (!mapCv || !document.body.classList.contains('rp-map')) return;
+    if (dvResize()) return;   // 🚘 DRIVE VIEW: turned, the canvas is the plane - planned again for the new pane
     const r = $id('map-pane').getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
     const w = Math.max(1, Math.round(r.width)), h = Math.max(1, Math.round(r.height));
@@ -25528,6 +25561,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       c.fillText(d >= 1 ? +d.toFixed(1) + ' km' : Math.round(d * 1000) + ' m', sx + r * 0.71 + 2, sy - r * 0.71 - 2);
     }
     // the station: antenna mast (selected: cyan in a ring + its heading line)
+    if (dvTurned()) return;   // 🚘 DRIVE VIEW: turned, the vehicle's arrow stands for the mast (rule V5)
     if (mapStSel) stDrawSelected(c, sx, sy);
     c.save();
     c.translate(sx, sy);
@@ -26050,6 +26084,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     mapAttrUpdate();
     const c = mapCtx;
     c.setTransform(mapDpr, 0, 0, mapDpr, 0, 0);
+    dvDrawStart();   // 🚘 DRIVE VIEW: turned, the text of this frame is caught (and muted until after offDraw)
     let L = mapDrawnL();
     const ctx = mapProvCtx();
     // 🗺 a vector set (VECTOR BASE MAP): MapLibre has drawn the base map under this canvas, in step
@@ -26101,6 +26136,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // (🗺 rule (c)'s switch: an online map with something in it was drawn - kept until the saved one has drawn)
     mapAuto.drew = !L.saved && !L.wait && (L.ovt ? !!vto.map && vto.ready && vto.bytes > 0 : sc.s > 0);
     offDraw(c);   // 🗺 the saved areas' outlines while the Offline maps panel is open
+    dvMute(false);   // (🚘 DRIVE VIEW: the text from here on is drawn)
     vsDraw(c);
     rgDraw(c);   // (📏 the range estimate: under the DF lobes)
     navDraw(c);   // (🧭 the route: under the DF overlays)
@@ -26183,6 +26219,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     offRenderSoon();   // 🗺 the panel's view-dependent counts (on a timer: no DOM here)
     if (mapState.masts) mastSchedule();
     else mastViewKey = '';   // switched on again: load whatever is missing
+    dvDrawEnd();   // 🚘 DRIVE VIEW: turned, the plane onto the screen and the text level over it
   }
 
   // the marker under a screen point (nearest within 14 px)
@@ -26547,7 +26584,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const showLobe = !!mapState.rdfLobe, showLines = !!mapState.rdfLines;
     if ((showLobe || showLines) && st) {
       const [sx, sy] = mapLatLonToScreen(st.lat, st.lon);
-      const R = 0.3 * Math.min(mapW, mapH), L = 2 * Math.max(mapW, mapH);
+      const R = 0.3 * dvMinWH(), L = 2 * Math.max(mapW, mapH);   // (🚘 DRIVE VIEW: the window's size while turned)
       const lobes = [];
       if (rdfTidSel() === '') {
         const ids = rdfSelIds();
@@ -26595,7 +26632,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         c.restore();
       }
       // the vehicle's heading
-      if (st.hdg !== null && st.src !== 'static') {
+      if (st.hdg !== null && st.src !== 'static' && !dvTurned()) {   // (🚘 DRIVE VIEW: turned, the vehicle's arrow)
         const a = st.hdg * Math.PI / 180;
         c.save();
         c.strokeStyle = '#fff'; c.lineWidth = 3;
@@ -28807,6 +28844,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // the page's canvas: the pane's box (CSS 100%: a fractional width too), drawn at the rounded size
     // mapW x mapH and stretched to it - MapLibre's the same (its container is that box, its canvas
     // 100% of it: the CSS rule), at the same device pixels
+    dvMl(m, vec);   // 🚘 DRIVE VIEW: turned, the camera's bearing and pitch at the pane's size (then nothing below changes)
     if (vec.w !== mapW || vec.h !== mapH || vec.dpr !== mapDpr) {
       if (vec.dpr !== mapDpr) m.setPixelRatio(mapDpr);
       m.resize();
@@ -30211,6 +30249,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if ((vto.theme !== th || vto.rec !== rec) && !vtoApply(m, rec, th)) return false;
     // (third-party style: MapLibre may throw on it - in this frame's task; the page's frame goes on)
     try {
+      dvMl(m, vto);   // 🚘 DRIVE VIEW: as in vecFrame
       if (vto.w !== mapW || vto.h !== mapH || vto.dpr !== mapDpr) {
         if (vto.dpr !== mapDpr) m.setPixelRatio(mapDpr);
         m.resize();
@@ -45988,7 +46027,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // the lobe of the row shown now, around the vehicle + its bearing to the edge of the map
     const ri = lrRowAt(t), p = lrPosAt(t);
     if (ri >= 0 && p && !p.before) {
-      const [sx, sy] = mapToScreen(p.nx, p.ny), R = 0.25 * Math.min(mapW, mapH), hd = o.hdg[ri];
+      const [sx, sy] = mapToScreen(p.nx, p.ny), R = 0.25 * dvMinWH(), hd = o.hdg[ri];   // (🚘 DRIVE VIEW)
       c.save();
       if (lrUi.lobe && o.lob[ri] >= 0 && Number.isFinite(hd)) {
         const b = o.lob[ri] * 360;
@@ -49959,6 +49998,7 @@ function driveSync() {
   rs.classList.toggle('dis', !can);
   rs.setAttribute('aria-disabled', can ? 'false' : 'true');
   navDriveSync();   // (🧭 Navigate, Voice)
+  dvSync();   // (🚘 DRIVE VIEW: the view Follow and the situation ask for, its button)
 }
 
 // --- the buttons ---
@@ -50018,6 +50058,7 @@ function driveEst() {
 }
 function driveFollowTick(force) {
   if (!driveOn || !driveFollow.on || !mapCv || !mapW) return;
+  if (dvFollowTick(force)) return;   // (🚘 DRIVE VIEW: Heading up / Tilted follow the vehicle themselves)
   const s = driveStation();
   if (!s) return;
   const f = driveFree(), cx = (f.l + f.r) / 2, cy = (f.t + f.b) / 2, z0 = mapState.z;
@@ -50151,6 +50192,7 @@ function driveEnter() {
   driveShown = '';
   document.body.classList.add('drive');
   $id('drive-hud').hidden = false;
+  dvEnter();   // (🚘 DRIVE VIEW: the map's views)
   if (location.hash !== '#drive') location.hash = 'drive';   // (the browser's Back leaves drive mode)
   rpApply();   // the map, whatever the pane was
   mapInit();
@@ -50169,6 +50211,7 @@ function driveEnter() {
 }
 function driveLeave() {
   if (!driveOn) return;
+  dvLeave();   // (🚘 DRIVE VIEW: North up and flat again, nothing of it left)
   driveLayClose(false);
   navPopClose(false);   // (🧭 the Navigate popover; a Pick on the map waiting ends)
   navPickEnd();
@@ -50210,6 +50253,653 @@ function driveInit() {
     if (mapW) driveFollowTick(true);
   });
   if (location.hash === '#drive') driveEnter();
+}
+
+// ============================================================================
+// 🚘 DRIVE VIEW (docs/dev/navigation.md section 13, rules V1 - V22 - the contract; docs/dev/nav-view.md)
+// ============================================================================
+// Drive mode's map as a car navigator shows it: North up (the map as it always was), Heading up (turned
+// so that the vehicle's heading points up the screen) and Tilted (heading up, the ground seen at
+// NAV_VIEW_PITCH_DEG from straight down), one round button on the map stepping through them. Only while
+// drive mode is on and Follow holds the vehicle; everything else is North up and untouched (rule V12).
+// How: in the turned views the page's map canvas keeps drawing north up and flat, but on a "plane" larger
+// than the window that holds the ground the view sees - mapW x mapH, mapDpr and mapState are the plane's
+// then - and one CSS matrix3d, the plane-to-screen homography of a perspective camera, puts it on the
+// screen. A vector base map turns and tilts by itself (MapLibre's bearing and pitch: its names stay upright
+// and sharp); the homography is fitted to where MapLibre puts four ground points, so both agree by
+// construction (rule V8). Text the page draws on the map is caught (mapCtx.fillText / strokeText while
+// turned) and drawn level on a canvas over the plane at its projected place (rule V9). Between position
+// ticks only the camera moves (rule V7); the plane is drawn again when its data changes or the camera
+// leaves what was drawn (rule V13). State: dvS in the globals block (null outside drive mode).
+// The contract's constants (rule V21), each set by looking at the result (nav-view.md "Constants"):
+const NAV_VIEW_PITCH_DEG = 50;   // Tilted: about 1.8 screen heights of road ahead on a phone upright, the far names still read
+const NAV_VIEW_ANCHOR = 0.72;    // the vehicle this far down the free part: twice as much road ahead as behind
+const NAV_VIEW_SKY = 0.12;       // Tilted: the top of the free part fades into the HUD's background (no hard far edge)
+const NAV_VIEW_TURN_DPS = 120;   // the map turns at most this fast: a right-angle corner in about 0.8 s, no whip
+const NAV_VIEW_EASE_MS = 400;    // a new tick is met within this: less than a tick apart (500 ms), so it never lags
+const NAV_VIEW_DR_MAX_S = 1.5;   // moving on past the last tick at most this long: a GPS of 1 Hz never stalls, a stop costs 1.5 s
+const NAV_VIEW_MAX_MP = 4;       // the page's map canvases together in the turned views (iOS refuses about 16.7)
+// the part's own
+const DV_KEY = 'kraken_drive_view';   // {nav: <view>, free: <view>} - rule V3's two choices, nothing else
+const DV_VIEWS = ['north', 'heading', 'tilt'];
+const DV_ARIA = {north: 'Map view: north up', heading: 'Map view: heading up', tilt: 'Map view: tilted'};
+const DV_JUMP_M = 50, DV_JUMP_DEG = 60;   // rule V7: a tick further than this from the picture is met at once
+const DV_OFF_M = 40;                      // rule V6: nav.pos is followed while the station is this close to the route
+const DV_FOV = 36.87;                     // MapLibre's vertical field of view (read from the map when there is one)
+const DV_MAXPITCH = 60;                   // MapLibre's pitch limit while Tilted (0 everywhere else, as made)
+const DV_MARGIN = 48;                     // px of plane around what the view needs
+const DV_AHEAD_S = 2;                     // the plane also holds where the view will be this many seconds on
+const DV_LAB_MIN = 9;                     // px: Tilted leaves out a label smaller than this
+const DV_V_MIN = 0.5;                     // m/s: slower is standing (no moving on between ticks)
+const DV_PLANE_MAX = 6144;                // px: the plane's side at most (a low zoom; the pixel ratio keeps the megapixels)
+const DV_EV = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerleave', 'wheel', 'dblclick', 'contextmenu'];
+
+function dvTurned() { return !!(dvS && dvS.t); }
+// the canvas sizes the turned views use the window's for: a lobe's radius (rdfDraw and the lobes like it)
+function dvMinWH() { return dvS && dvS.t ? Math.min(dvS.ws, dvS.hs) : Math.min(mapW, mapH); }
+function dvReduced() { return !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches); }
+function dvWrap(d) { return d - Math.round(d); }   // a difference of Mercator x, the short way round the world
+function dvMpu(lat) { return 40075016.686 * Math.cos(lat * Math.PI / 180); }   // metres per Mercator unit there
+function dvShort(d) { return ((d % 360) + 540) % 360 - 180; }
+
+// --- rule V3: the two choices, per browser ---
+function dvChoices() {
+  let o = null;
+  try { o = JSON.parse(localStorage.getItem(DV_KEY) || 'null'); } catch (e) {}
+  const ok = v => DV_VIEWS.indexOf(v) >= 0;
+  return {nav: o && ok(o.nav) ? o.nav : 'tilt', free: o && ok(o.free) ? o.free : 'north'};
+}
+function dvSit() { return nav && nav.on ? 'nav' : 'free'; }
+// the button: the next view after the one shown becomes the present situation's choice; a turned view
+// needs Follow, so it turns Follow on
+function dvPress() {
+  const S = dvS;
+  if (!driveOn || !S) return;
+  const v = DV_VIEWS[(DV_VIEWS.indexOf(S.view) + 1) % DV_VIEWS.length];
+  S.ch = dvChoices();
+  S.ch[dvSit()] = v;
+  try { localStorage.setItem(DV_KEY, JSON.stringify(S.ch)); } catch (e) {}
+  if (v !== 'north' && !driveFollow.on) driveFollowSet(true);   // (driveSync -> dvSync)
+  dvSync();
+}
+
+// --- entering, leaving, the view in use ---
+function dvEnter() {
+  dvS = {t: false, view: 'north', sit: '', ch: dvChoices(), pitch: 0, fx: null, cam: null, P: null, off: null, offAt: 0,
+         tb: 0, brate: NAV_VIEW_TURN_DPS, hdg: null, dr: null, H: null, ws: 0, hs: 0, f: null, lab: [], mute: false,
+         raf: 0, lastF: 0, lab2: null, sky: null, ptr: new Set(), gs: null, lay: '', skyC: '', needle: null, ovDpr: 1,
+         n: {frames: 0, draws: 0, plans: 0, fits: 0, fitErr: 0, ms: []}};
+  dvLayout();
+}
+function dvLeave() {
+  const S = dvS;
+  if (!S) return;
+  cancelAnimationFrame(S.raf);
+  if (S.t) dvOff(true);
+  dvS = null;
+  $id('dv-veh').toggleAttribute('hidden', true);   // (an SVG element: no .hidden)
+}
+// from driveSync (Follow, directions, Day / Night, every readout tick): the view the situation asks for
+function dvSync() {
+  const S = dvS;
+  if (!S || !driveOn) return;
+  const sit = dvSit();
+  if (sit !== S.sit) { S.sit = sit; S.ch = dvChoices(); }
+  const want = driveFollow.on && dvSrc() ? S.ch[sit] : 'north';
+  if (want !== S.view) dvSet(want);
+  dvLayout();
+  dvBtn();
+}
+function dvSet(v) {
+  const S = dvS, was = S.t;
+  S.view = v;
+  S.pitch = v === 'tilt' ? NAV_VIEW_PITCH_DEG : 0;
+  if (v === 'north') { if (was) dvOff(false); return; }
+  if (!was) dvOn();
+  dvLayout();
+  S.cam = null;   // (placed at once: a press is no tick)
+  dvTick(true);
+  dvPlan();
+  mapDrawNow();
+}
+function dvOn() {
+  const S = dvS, pane = $id('map-pane');
+  S.t = true;
+  // the labels' canvas and the far end's fade, over the map's canvas (under the attribution and the notice)
+  const lab = document.createElement('canvas'), sky = document.createElement('div');
+  lab.className = 'dv-in dv-lab'; sky.className = 'dv-in dv-sky';
+  lab.setAttribute('aria-hidden', 'true'); sky.setAttribute('aria-hidden', 'true');
+  pane.insertBefore(sky, mapCv.nextSibling);
+  pane.insertBefore(lab, sky);
+  S.lab2 = lab; S.sky = sky; S.skyC = ''; S.lay = '';
+  dvScreen();
+  // text drawn on the map's canvas goes to the labels' canvas, level (rule V9)
+  mapCtx.fillText = function (t, x, y, mw) { dvText(this, 0, t, x, y, mw); };
+  mapCtx.strokeText = function (t, x, y, mw) { dvText(this, 1, t, x, y, mw); };
+  for (const t of DV_EV) pane.addEventListener(t, dvPtr, {capture: true, passive: true});
+  mapCv.style.transformOrigin = '0 0';
+  if (mapSel) { mapSel = null; mapRenderPopup(); }   // (rule V14: no popup left on a place of the map)
+  $id('dv-veh').toggleAttribute('hidden', false);
+}
+// back to North up: the map flat about the place in the free part's middle (Follow on puts the vehicle there again)
+function dvOff(leaving) {
+  const S = dvS, pane = $id('map-pane');
+  const f = S.f || driveFree(), g = S.P ? dvSG(S.P, (f.l + f.r) / 2, (f.t + f.b) / 2) : null;
+  S.t = false;
+  cancelAnimationFrame(S.raf); S.raf = 0;
+  delete mapCtx.fillText; delete mapCtx.strokeText;
+  for (const t of DV_EV) pane.removeEventListener(t, dvPtr, {capture: true, passive: true});
+  if (S.lab2) S.lab2.remove();
+  if (S.sky) S.sky.remove();
+  S.lab2 = S.sky = null; S.lab.length = 0; S.ptr.clear(); S.gs = null;
+  const st = mapCv.style;
+  st.transform = st.transformOrigin = st.width = st.height = '';
+  // the vector maps' cameras as made: bearing 0, pitch 0, pitch limit 0; their next frame sets the view (rule V10)
+  for (const o of [vec, vto]) {
+    if (!o.map) continue;
+    try { o.map.jumpTo({bearing: 0, pitch: 0}); o.map.setMaxPitch(0); } catch (e) {}
+    o.cam = ''; o.w = o.h = -1; o.dvk = ''; o.dvSz = '';
+  }
+  $id('dv-veh').toggleAttribute('hidden', true);   // (an SVG element: no .hidden)
+  S.dr = S.H = S.P = null; S.cam = null;
+  mapW = 0;   // (mapResize: the pane's size and the device's pixel ratio again)
+  if (leaving) { mapResize(); return; }
+  if (g) {
+    const W = 256 * Math.pow(2, mapState.z);
+    const r = $id('map-pane').getBoundingClientRect(), w = Math.max(1, Math.round(r.width)), h = Math.max(1, Math.round(r.height));
+    mapState.mx = g[0] - ((f.l + f.r) / 2 - w / 2) / W;
+    mapState.my = g[1] - ((f.t + f.b) / 2 - h / 2) / W;
+  }
+  mapResize();
+  if (driveFollow.on) driveFollowTick(true);
+}
+
+// --- the free part, the button, the vehicle, the fade ---
+function dvLayout() {
+  const S = dvS;
+  if (!S || !driveOn) return;
+  const f = driveFree(), r = document.documentElement.style;
+  S.f = f;
+  const b = $id('dv-view'), bs = b.offsetWidth || 60;
+  const ax = (f.l + f.r) / 2, ay = f.t + NAV_VIEW_ANCHOR * (f.b - f.t), sky = f.t + NAV_VIEW_SKY * (f.b - f.t);
+  // the button: the free part's bottom left corner, 12 px in (nothing else sits there: rule V2)
+  const key = [Math.round(f.l + 12), Math.round(f.b - 12 - bs), Math.round(ax), Math.round(ay), Math.round(f.t), Math.round(sky)].join(' ');
+  if (key !== S.lay) {
+    S.lay = key;
+    const k = key.split(' ');
+    r.setProperty('--dv-vl', k[0] + 'px'); r.setProperty('--dv-vt', k[1] + 'px');
+    r.setProperty('--dv-ax', k[2] + 'px'); r.setProperty('--dv-ay', k[3] + 'px');
+    r.setProperty('--dv-ft', k[4] + 'px'); r.setProperty('--dv-sk', k[5] + 'px');
+    if (S.t && S.cam) { dvProject(); dvKick(); }   // (the anchor moved: the camera follows at the next frame)
+  }
+  // the fade's colour: the HUD's background in Night / Day (its tokens are the HUD's)
+  if (S.sky) {
+    const c = getComputedStyle($id('drive-hud')).getPropertyValue('--s1').trim();
+    if (c !== S.skyC) { S.skyC = c; S.sky.style.setProperty('--dv-skc', c); }
+    S.sky.hidden = !S.pitch;
+  }
+}
+function dvBtn() {
+  const S = dvS, b = $id('dv-view');
+  if (!S) return;
+  const lab = DV_ARIA[S.view];
+  if (b.getAttribute('aria-label') !== lab) b.setAttribute('aria-label', lab);
+  b.dataset.view = S.view;
+  b.classList.toggle('tilt', S.view === 'tilt');
+  dvNeedle();
+}
+// the needle points to north on the screen
+function dvNeedle() {
+  const S = dvS;
+  const a = S && S.t && S.cam ? Math.round(-S.cam.b * 2) / 2 : 0;
+  if (S && a !== S.needle) { S.needle = a; $id('dv-view-n').style.transform = a ? `rotate(${a}deg)` : ''; }
+}
+
+// --- rule V6: whose position and heading ---
+// {lat, lon, hdg (null: none), v (m/s, NaN: not known)} or null
+function dvSrc() {
+  const st = opMode === 'coherent' && rdfStatus && rdfStatus.station;
+  const v = st && Number.isFinite(st.spd) ? st.spd : NaN;
+  const p = nav && nav.on && nav.pos;
+  if (p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && Number.isFinite(p.off_m) && p.off_m <= DV_OFF_M)
+    return {lat: p.lat, lon: p.lon, hdg: Number.isFinite(p.hdg) ? p.hdg : null, v};
+  const s = driveStation();
+  if (!s || !Number.isFinite(s[0]) || !Number.isFinite(s[1])) return null;
+  let h = null;
+  if (st && Number.isFinite(st.lat)) h = Number.isFinite(st.hdg) ? st.hdg : null;
+  else if (mapStaticSource()) h = mapStationHdg();
+  return {lat: s[0], lon: s[1], hdg: h, v};
+}
+
+// --- rule V7: the ticks and the camera between them ---
+// from driveFollowTick (the readout's 250 ms tick, a zoom, a resize): true = the turned view follows
+function dvFollowTick(force) {
+  if (!dvTurned()) return false;
+  dvTick(force);
+  if (driveFollow.fitTx) dvFitTx();
+  return true;
+}
+// where the tick's track is at time now: its place, carried along its heading at its speed for at most
+// NAV_VIEW_DR_MAX_S; [x, y, still moving]
+function dvTrack(fx, now) {
+  const t = (now - fx.at) / 1000;
+  if (!(fx.v > DV_V_MIN) || fx.b === null || dvReduced()) return [fx.x, fx.y, false];
+  const d = fx.v * Math.min(Math.max(0, t), NAV_VIEW_DR_MAX_S) / dvMpu(fx.lat), a = fx.b * Math.PI / 180;
+  return [fx.x + d * Math.sin(a), fx.y - d * Math.cos(a), t < NAV_VIEW_DR_MAX_S];
+}
+function dvTick(force) {
+  const S = dvS, src = dvSrc();
+  if (!S || !src) return;
+  const now = performance.now(), p = mapProj(src.lat, src.lon);
+  let b = Number.isFinite(src.hdg) ? ((src.hdg % 360) + 360) % 360 : null;
+  if (b !== null) S.hdg = b; else b = S.hdg;   // (no heading now: the last one of this session; none ever: north up)
+  const o = S.fx;
+  const same = o && o.x === p[0] && o.y === p[1] && o.b === b;
+  if (same && !force && S.cam) return;
+  if (!same || !o) {
+    const nf = {x: p[0], y: p[1], b, v: src.v, at: now, lat: src.lat};
+    // the speed: the receiver's (the GPS's) when it has one, else over the last two ticks
+    if (!Number.isFinite(nf.v)) nf.v = o && now - o.at < 3000 && now > o.at ? Math.hypot(dvWrap(nf.x - o.x), nf.y - o.y) * dvMpu(nf.lat) / ((now - o.at) / 1000) : 0;
+    S.fx = nf;
+  }
+  S.tb = b === null ? 0 : b;
+  const fx = S.fx, tr = dvTrack(fx, now);
+  if (!S.cam || dvReduced()) {
+    S.cam = {x: tr[0], y: tr[1], b: S.tb};
+    S.off = null;
+  } else if (!same) {
+    // the picture eases onto the new track within NAV_VIEW_EASE_MS; further than DV_JUMP_M / DV_JUMP_DEG: at once
+    const dx = dvWrap(S.cam.x - tr[0]), dy = S.cam.y - tr[1], db = dvShort(S.tb - S.cam.b);
+    if (Math.hypot(dx, dy) * dvMpu(fx.lat) > DV_JUMP_M || Math.abs(db) > DV_JUMP_DEG) {
+      S.cam = {x: tr[0], y: tr[1], b: S.tb};
+      S.off = null;
+    } else {
+      S.off = [dx, dy]; S.offAt = now;
+      S.brate = Math.min(NAV_VIEW_TURN_DPS, Math.max(1, Math.abs(db) / (NAV_VIEW_EASE_MS / 1000)));
+    }
+  }
+  dvProject();
+  dvKick();
+}
+// the camera at time now; true while it still moves
+function dvStep(now) {
+  const S = dvS, fx = S.fx;
+  if (!fx || !S.cam) return false;
+  const dt = Math.min(0.1, Math.max(0, (now - (S.lastF || now)) / 1000));
+  S.lastF = now;
+  const tr = dvTrack(fx, now);
+  let ox = 0, oy = 0, ease = false;
+  if (S.off) {
+    const s = (now - S.offAt) / NAV_VIEW_EASE_MS;
+    if (s >= 1) S.off = null;
+    else { const k = 1 - s * s * (3 - 2 * s); ox = S.off[0] * k; oy = S.off[1] * k; ease = true; }
+  }
+  S.cam.x = tr[0] + ox; S.cam.y = tr[1] + oy;
+  let turn = false;
+  const d = dvShort(S.tb - S.cam.b);
+  if (Math.abs(d) > 0.01) {
+    const st = Math.min(Math.abs(d), S.brate * dt);
+    S.cam.b = ((S.cam.b + Math.sign(d) * st) % 360 + 360) % 360;
+    turn = Math.abs(d) - st > 0.01;
+  }
+  dvProject();
+  return tr[2] || ease || turn;
+}
+// the frame loop: only while something moves (rule V7) - a standing vehicle costs no frames
+function dvKick() {
+  const S = dvS;
+  if (!S || !S.t || S.raf) return;
+  S.lastF = performance.now();
+  S.raf = requestAnimationFrame(dvFrame);
+}
+function dvFrame(now) {
+  const S = dvS;
+  if (!S) return;
+  S.raf = 0;
+  if (!S.t) return;
+  const t0 = performance.now();
+  const mv = dvStep(now);
+  if (!dvCovered()) { dvPlan(); mapDrawNow(); }   // (the camera left the plane drawn: drawn again around it)
+  else dvApply();                                 // (the camera alone)
+  S.n.frames++;
+  S.n.ms.push(performance.now() - t0);
+  if (S.n.ms.length > 4000) S.n.ms.splice(0, 2000);
+  if (mv) S.raf = requestAnimationFrame(dvFrame);
+}
+
+// --- the camera: MapLibre's model (the screen's middle looks at the centre; a vertical field of view;
+// at the centre one pixel of the world is one pixel of the screen); its centre placed so that the vehicle
+// stands at the anchor (rule V5). P: what projecting needs ---
+function dvProjAt(z, cam, pitch) {
+  const S = dvS, f = S.f, ws = S.ws, hs = S.hs;
+  const fov = S.fov || DV_FOV, D = hs / 2 / Math.tan(fov * Math.PI / 360);
+  const b = cam.b * Math.PI / 180, ph = pitch * Math.PI / 180;
+  const P = {z, Wz: 256 * Math.pow(2, z), D, sb: Math.sin(b), cb: Math.cos(b), sp: Math.sin(ph), cp: Math.cos(ph), ws, hs, Cx: 0, Cy: 0, b: cam.b, pitch};
+  // the vehicle at the anchor: its ground offset from the centre
+  const ax = (f.l + f.r) / 2 - ws / 2, ay = f.t + NAV_VIEW_ANCHOR * (f.b - f.t) - hs / 2;
+  const w = 1 / (1 + ay * P.sp / (P.cp * D)), fw = -ay * w / P.cp, r = ax * w;
+  const dx = r * P.cb + fw * P.sb, dy = r * P.sb - fw * P.cb;
+  P.Cx = cam.x - dx / P.Wz; P.Cy = cam.y - dy / P.Wz;
+  return P;
+}
+function dvProject() { const S = dvS; if (S.cam) S.P = dvProjAt(mapState.z, S.cam, S.pitch); }
+// ground (Mercator x, y) -> screen [X, Y, w] (w <= 0: behind the camera)
+function dvGS(P, gx, gy) {
+  const dx = dvWrap(gx - P.Cx) * P.Wz, dy = (gy - P.Cy) * P.Wz;
+  const f = dx * P.sb - dy * P.cb, r = dx * P.cb + dy * P.sb, w = 1 + f * P.sp / P.D;
+  return [P.ws / 2 + r / w, P.hs / 2 - f * P.cp / w, w];
+}
+// screen -> ground [x, y] (null beyond the horizon)
+function dvSG(P, X, Y) {
+  const a = X - P.ws / 2, b = Y - P.hs / 2, q = 1 + b * P.sp / (P.cp * P.D);
+  if (q <= 1e-6) return null;
+  const w = 1 / q, f = -b * w / P.cp, r = a * w;
+  return [P.Cx + (r * P.cb + f * P.sb) / P.Wz, P.Cy + (r * P.sb - f * P.cb) / P.Wz];
+}
+// the screen's part the view needs drawn: the pane, from the free part's top in Tilted (above it the fade is solid)
+function dvNeed(P) {
+  const S = dvS, y0 = S.pitch ? Math.max(0, S.f.t) : 0;
+  return [[0, y0], [S.ws, y0], [S.ws, S.hs], [0, S.hs]].map(q => dvSG(P, q[0], q[1]));
+}
+// plane (CSS px of the plane d drawn) <-> ground
+function dvPG(d, u, v) { const W = 256 * Math.pow(2, d.z); return [d.mx + (u - d.w / 2) / W, d.my + (v - d.h / 2) / W]; }
+function dvGP(d, gx, gy) { const W = 256 * Math.pow(2, d.z); return [dvWrap(gx - d.mx) * W + d.w / 2, (gy - d.my) * W + d.h / 2]; }
+
+// --- the plane: north up, flat, around what the view needs now and DV_AHEAD_S on ---
+function dvPlan() {
+  const S = dvS;
+  if (!S || !S.t || !S.cam) return;
+  dvScreen();
+  dvProject();
+  const P = S.P, fx = S.fx, pts = dvNeed(P);
+  if (fx && fx.v > DV_V_MIN && fx.b !== null) {
+    const d = fx.v * DV_AHEAD_S / dvMpu(fx.lat), a = fx.b * Math.PI / 180;
+    const P2 = dvProjAt(mapState.z, {x: S.cam.x + d * Math.sin(a), y: S.cam.y - d * Math.cos(a), b: S.tb}, S.pitch);
+    pts.push(...dvNeed(P2));
+  }
+  const W = P.Wz, x0 = S.cam.x;
+  let l = Infinity, r = -Infinity, t = Infinity, b = -Infinity;
+  for (const q of pts) {
+    if (!q) continue;
+    const x = dvWrap(q[0] - x0) * W, y = (q[1] - S.cam.y) * W;
+    l = Math.min(l, x); r = Math.max(r, x); t = Math.min(t, y); b = Math.max(b, y);
+  }
+  if (!(r > l && b > t)) { l = -S.ws; r = S.ws; t = -S.hs; b = S.hs; }
+  const w = Math.min(DV_PLANE_MAX, Math.ceil((r - l + 2 * DV_MARGIN) / 32) * 32), h = Math.min(DV_PLANE_MAX, Math.ceil((b - t + 2 * DV_MARGIN) / 32) * 32);
+  mapState.mx = x0 + (l + r) / 2 / W; mapState.mx -= Math.floor(mapState.mx);
+  mapState.my = S.cam.y + (t + b) / 2 / W;
+  dvSize(w, h);
+  S.n.plans++;
+}
+// the plane's size and pixel ratio: the device's, lowered so that the plane and the labels' canvas hold at
+// most NAV_VIEW_MAX_MP megapixels (rule V13); the vector map keeps the device's (its own canvas)
+function dvSize(w, h) {
+  const S = dvS, dev = window.devicePixelRatio || 1, cap = NAV_VIEW_MAX_MP * 1e6;
+  let od = Math.min(dev, 2), pd = Math.min(dev, Math.sqrt(Math.max(0, cap - S.ws * S.hs * od * od) / (w * h)));
+  if (pd < 1 && od > 1) { od = 1; pd = Math.min(dev, Math.sqrt(Math.max(0, cap - S.ws * S.hs) / (w * h))); }
+  pd = Math.max(0.25, Math.floor(pd * 64) / 64);
+  S.ovDpr = od;
+  if (w !== mapW || h !== mapH || pd !== mapDpr || mapCv.width !== Math.round(w * pd)) {
+    mapW = w; mapH = h; mapDpr = pd;
+    mapCv.width = Math.round(w * pd);
+    mapCv.height = Math.round(h * pd);
+    mapCv.style.width = w + 'px';
+    mapCv.style.height = h + 'px';
+  }
+  const lb = S.lab2;
+  if (lb && (lb.width !== Math.round(S.ws * od) || lb.height !== Math.round(S.hs * od))) { lb.width = Math.round(S.ws * od); lb.height = Math.round(S.hs * od); }
+}
+function dvScreen() {
+  const S = dvS, r = $id('map-pane').getBoundingClientRect();
+  S.ws = Math.max(1, Math.round(r.width)); S.hs = Math.max(1, Math.round(r.height));
+}
+// is the view (now) inside the plane drawn, at its zoom?
+function dvCovered() {
+  const S = dvS, d = S.dr;
+  if (!d || !S.P || d.z !== mapState.z || d.mx !== mapState.mx || d.my !== mapState.my || d.w !== mapW || d.h !== mapH) return false;
+  for (const q of dvNeed(S.P)) {
+    if (!q) continue;
+    const p = dvGP(d, q[0], q[1]);
+    if (p[0] < 1 || p[1] < 1 || p[0] > d.w - 1 || p[1] > d.h - 1) return false;
+  }
+  return true;
+}
+// from mapResize: the pane changed (a resize, the device turned over) - the turned view planned again
+function dvResize() {
+  const S = dvS;
+  if (!S || !S.t || !mapCv) return false;
+  const ws = S.ws, hs = S.hs;
+  dvScreen();
+  if (ws !== S.ws || hs !== S.hs || !S.dr) { dvLayout(); dvProject(); dvPlan(); mapDrawNow(); }
+  return true;
+}
+
+// --- zoom while turned (rule V4): about the vehicle; the plane keeps the vehicle where it was on it, so
+// a pinch's fingers keep their meaning ---
+function dvZoomAt(dz) {
+  const S = dvS;
+  if (!S || !S.t) return false;
+  const z0 = mapState.z, z = Math.max(MAP_MIN_Z, Math.min(MAP_MAX_Z, z0 + dz));
+  mapAutoFit = false;
+  driveFollow.fitTx = false;   // (the user picked the zoom: no zooming out for the transmitter)
+  if (z !== z0) dvZoomTo(z);
+  mapSaveSoon();
+  return true;
+}
+function dvZoomTo(z) {
+  const S = dvS, k = Math.pow(2, z - mapState.z);
+  if (S.cam) {
+    mapState.mx = S.cam.x - dvWrap(S.cam.x - mapState.mx) / k; mapState.mx -= Math.floor(mapState.mx);
+    mapState.my = S.cam.y - (S.cam.y - mapState.my) / k;
+  }
+  mapState.z = z;
+  dvProject();
+  if (!S.dr || !dvCoveredAt()) dvPlan();
+  mapDrawNow();
+}
+function dvCoveredAt() {
+  const S = dvS, d = {mx: mapState.mx, my: mapState.my, z: mapState.z, w: mapW, h: mapH};
+  for (const q of dvNeed(S.P)) { if (!q) continue; const p = dvGP(d, q[0], q[1]); if (p[0] < 1 || p[1] < 1 || p[0] > d.w - 1 || p[1] > d.h - 1) return false; }
+  return true;
+}
+// rule V15: Follow's zooming out for the transmitter, with what the turned view really shows - 60 px inside
+// the free part below the faded far end; to a whole zoom, never in
+function dvFitTx() {
+  const S = dvS, e = driveEst();
+  if (!S || !S.cam || !e) return;
+  const q = mapProj(e.lat, e.lon), f = S.f, top = f.t + (S.pitch ? NAV_VIEW_SKY * (f.b - f.t) : 0), m = 60;
+  const ok = z => { const p = dvGS(dvProjAt(z, S.cam, S.pitch), q[0], q[1]); return p[2] > 0 && p[0] >= f.l + m && p[0] <= f.r - m && p[1] >= top + m && p[1] <= f.b - m; };
+  if (ok(mapState.z)) return;
+  let z = Number.isInteger(mapState.z) ? mapState.z - 1 : Math.floor(mapState.z);
+  while (z > MAP_MIN_Z && !ok(z)) z--;
+  dvZoomTo(Math.max(MAP_MIN_Z, z));
+}
+
+// --- a drag while turned (rule V4): Follow off, North up about the free part's middle; the drag goes on
+// from where the finger is (returns the map's pan start) ---
+function dvDragOff(e) {
+  driveFollowSet(false);   // (driveSync -> dvSync -> dvOff)
+  const r = mapCv.getBoundingClientRect();
+  return {x: e.clientX - r.left, y: e.clientY - r.top, mx: mapState.mx, my: mapState.my};
+}
+// a pointer's offsetX / offsetY on the turned canvas: the plane's point under it (the map's handlers then
+// work as they do); during a gesture its moves by the camera of the gesture's start, so a finger held still
+// stays still while the map moves on - a press's own point (down, up) by the camera of now (rule V4)
+function dvPtr(e) {
+  const S = dvS;
+  if (!S || !S.t || e.target !== mapCv || !S.P) return;
+  const t = e.type, id = e.pointerId;
+  if (t === 'pointerdown') { if (!S.ptr.size) S.gs = {P: S.P, d: {mx: mapState.mx, my: mapState.my, z: mapState.z, w: mapW, h: mapH}}; S.ptr.add(id); }
+  const fr = S.gs && (t === 'pointermove' || (t === 'pointerdown' && S.ptr.size > 1)) && S.ptr.has(id) ? S.gs
+           : {P: S.P, d: {mx: mapState.mx, my: mapState.my, z: mapState.z, w: mapW, h: mapH}};
+  const r = mapCv.parentNode.getBoundingClientRect(), g = dvSG(fr.P, e.clientX - r.left, e.clientY - r.top);
+  const p = g ? dvGP(fr.d, g[0], g[1]) : [-1e6, -1e6];
+  Object.defineProperty(e, 'offsetX', {value: p[0], configurable: true});
+  Object.defineProperty(e, 'offsetY', {value: p[1], configurable: true});
+  if (t === 'pointerup' || t === 'pointercancel') { S.ptr.delete(id); if (!S.ptr.size) S.gs = null; }
+}
+// the place on the screen of a ground point while turned (tests; null in North up)
+function dvScreenOf(lat, lon) { const S = dvS; if (!S || !S.t || !S.P) return null; const q = mapProj(lat, lon), p = dvGS(S.P, q[0], q[1]); return p[2] > 0 ? [p[0], p[1]] : null; }
+
+// --- the vector maps: the camera's bearing and pitch (rule V17), from vecFrame / vtoFrame and each moving
+// frame; the frame's own size and camera keys then say "done", so its code changes nothing ---
+function dvMl(m, o) {
+  const S = dvS;
+  if (!S || !S.t || !S.P || !m || o.lost) return;
+  const cs = mapState.z + ' ' + mapState.mx + ' ' + mapState.my + ' ' + mapW + ' ' + mapH + ' ' + mapDpr;
+  const P = S.P, dev = window.devicePixelRatio || 1;
+  const k = [S.ws, S.hs, dev, P.Cx, P.Cy, P.z, P.b, P.pitch].join(' ');
+  if (o.dvk === k && o.cam === cs && o.ready) return;
+  const sz = S.ws + 'x' + S.hs + '@' + dev;
+  try {
+    if (o.dvSz !== sz) { m.setPixelRatio(dev); m.resize(); o.dvSz = sz; }   // (the base map keeps the device's sharpness)
+    if (m.getMaxPitch() < P.pitch) m.setMaxPitch(DV_MAXPITCH);
+    const ll = mapUnproj(P.Cx - Math.floor(P.Cx), P.Cy);
+    m.jumpTo({center: [ll[1], ll[0]], zoom: P.z - 1, bearing: P.b, pitch: P.pitch});
+    m.redraw();
+    if (m.getVerticalFieldOfView) { const fv = m.getVerticalFieldOfView(); if (Number.isFinite(fv) && fv > 1 && fv < 120) S.fov = fv; }
+  } catch (e) { o.dvk = ''; return; }   // (a style MapLibre throws on: its frame says so - vtoFrame)
+  o.dvk = k; o.cam = cs; o.w = mapW; o.h = mapH; o.dpr = mapDpr;
+}
+// the map drawn as the base map this frame, if a vector one (its camera is the view's)
+function dvBase() {
+  const L = mapDrawnL(), o = L.ovt ? vto : L.vec ? vec : null;
+  return o && o.map && o.ready && !o.lost && o.shown && o.dvk ? o : null;
+}
+
+// --- each frame: the camera alone (no new drawing of the plane) ---
+function dvApply() {
+  const S = dvS;
+  for (const o of [vec, vto]) if (o.map && o.shown) { try { dvMl(o.map, o); } catch (e) {} }
+  dvShow();
+}
+// the plane onto the screen: the homography (fitted to the vector map's own projection when it is the
+// base map, else the camera model - the same), the labels at their places, the needle
+function dvShow() {
+  const S = dvS, d = S.dr;
+  if (!d || !S.P) return;
+  let H = dvHModel(S.P, d);
+  const o = dvBase();
+  if (o) { const Hf = dvHFit(o.map, S.P, d); if (Hf) { S.n.fits++; S.n.fitErr = dvHDiff(H, Hf, d); H = Hf; } }
+  S.H = H;
+  const n = H.map(v => v / H[8]);
+  mapCv.style.transform = `matrix3d(${n[0]},${n[3]},0,${n[6]},${n[1]},${n[4]},0,${n[7]},0,0,1,0,${n[2]},${n[5]},0,1)`;
+  dvLabDraw();
+  dvNeedle();
+}
+// the model's homography: plane (u, v, 1) -> screen (X w, Y w, w)
+function dvHModel(P, d) {
+  const k = P.sp / P.D, W = P.Wz, hw = P.ws / 2, hh = P.hs / 2;
+  const M = [hw * k * P.sb + P.cb, -hw * k * P.cb + P.sb, hw,
+             hh * k * P.sb - P.cp * P.sb, -hh * k * P.cb + P.cp * P.cb, hh,
+             k * P.sb, -k * P.cb, 1];
+  const ox = dvWrap(d.mx - P.Cx) * W - d.w / 2, oy = (d.my - P.Cy) * W - d.h / 2;
+  return [M[0], M[1], M[0] * ox + M[1] * oy + M[2], M[3], M[4], M[3] * ox + M[4] * oy + M[5], M[6], M[7], M[6] * ox + M[7] * oy + M[8]];
+}
+function dvH(H, u, v) { const w = H[6] * u + H[7] * v + H[8]; return [(H[0] * u + H[1] * v + H[2]) / w, (H[3] * u + H[4] * v + H[5]) / w, w]; }
+// the homography through four ground points as the vector map projects them (four plane points: the free
+// part's corners, a tenth in)
+function dvHFit(m, P, d) {
+  const S = dvS, f = S.f, src = [], dst = [];
+  const cl = (P.Cx - Math.floor(P.Cx)) * 360 - 180;   // (a longitude near the camera's: the world copy in view)
+  for (const [a, b] of [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]) {
+    const g = dvSG(P, f.l + a * (f.r - f.l), f.t + b * (f.b - f.t));
+    if (!g) return null;
+    const ll = mapUnproj(g[0] - Math.floor(g[0]), g[1]);
+    const lng = cl + dvShort(ll[1] - cl);
+    const s = m.project([lng, ll[0]]);
+    if (!s || !Number.isFinite(s.x) || !Number.isFinite(s.y)) return null;
+    src.push(dvGP(d, g[0], g[1])); dst.push([s.x, s.y]);
+  }
+  return dvHomog(src, dst);
+}
+// the homography mapping four points onto four (h8 = 1), or null
+function dvHomog(s, t) {
+  const A = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = s[i], [X, Y] = t[i];
+    A.push([x, y, 1, 0, 0, 0, -X * x, -X * y, X]);
+    A.push([0, 0, 0, x, y, 1, -Y * x, -Y * y, Y]);
+  }
+  for (let c = 0; c < 8; c++) {
+    let p = c;
+    for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    if (Math.abs(A[p][c]) < 1e-12) return null;
+    [A[c], A[p]] = [A[p], A[c]];
+    for (let r = 0; r < 8; r++) {
+      if (r === c) continue;
+      const k = A[r][c] / A[c][c];
+      for (let j = c; j < 9; j++) A[r][j] -= k * A[c][j];
+    }
+  }
+  const h = [];
+  for (let c = 0; c < 8; c++) h.push(A[c][8] / A[c][c]);
+  h.push(1);
+  return h;
+}
+// how far the fitted homography is from the model's over the free part (px; the tests read it)
+function dvHDiff(H1, H2, d) {
+  let w = 0;
+  for (let i = 0; i <= 4; i++) for (let j = 0; j <= 4; j++) {
+    const u = d.w * i / 4, v = d.h * j / 4, a = dvH(H1, u, v), b = dvH(H2, u, v);
+    if (a[2] > 0 && b[2] > 0 && a[0] > -200 && a[0] < dvS.ws + 200 && a[1] > -200 && a[1] < dvS.hs + 200) w = Math.max(w, Math.hypot(a[0] - b[0], a[1] - b[1]));
+  }
+  return w;
+}
+
+// --- the map's draw while turned (hooks in mapDrawNow) ---
+function dvDrawStart() {
+  const S = dvS;
+  if (!S || !S.t) return;
+  S.lab.length = 0;
+  S.mute = true;   // (the graticule's edge labels and the offline areas' labels: not in the turned views - rule V14)
+  S.dr = {mx: mapState.mx, my: mapState.my, z: mapState.z, w: mapW, h: mapH};
+  S.n.draws++;
+}
+function dvMute(on) { if (dvS) dvS.mute = !!on; }
+function dvDrawEnd() { if (dvS && dvS.t) dvShow(); }
+// text on the map's canvas while turned: kept with its box's middle on the plane and drawn level later
+function dvText(c, k, t, x, y, mw) {
+  const S = dvS;
+  if (!S || !S.t || S.mute) return;
+  t = String(t);
+  const m = c.getTransform(), fs = parseFloat((/(\d+(?:\.\d+)?)px/.exec(c.font) || [0, 10])[1]);
+  // the middle of the text's box in the frame it is drawn in, then on the plane
+  const tw = c.measureText(t).width, al = c.textAlign, bl = c.textBaseline;
+  const hx = al === 'center' ? 0 : al === 'right' || al === 'end' ? -tw / 2 : tw / 2;
+  const vy = bl === 'middle' ? 0 : bl === 'top' || bl === 'hanging' ? 0.5 * fs : bl === 'bottom' || bl === 'ideographic' ? -0.5 * fs : -0.35 * fs;
+  const px = x + hx, py = y + vy;
+  const u = (m.a * px + m.c * py + m.e) / mapDpr, v = (m.b * px + m.d * py + m.f) / mapDpr;
+  S.lab.push({k, t, u, v, mw, fs, sc: Math.hypot(m.a, m.b) / mapDpr, font: c.font, st: k ? c.strokeStyle : c.fillStyle,
+              lw: c.lineWidth, lj: c.lineJoin, ga: c.globalAlpha});
+}
+// the labels: level, at their place on the screen; in Tilted smaller with distance, and none under DV_LAB_MIN px
+function dvLabDraw() {
+  const S = dvS, cv = S.lab2, H = S.H;
+  if (!cv || !H) return;
+  const c = cv.getContext('2d'), od = S.ovDpr;
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, cv.width, cv.height);
+  c.setTransform(od, 0, 0, od, 0, 0);
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  const at = $id('map-attr'), ar = at && at.offsetWidth ? at.getBoundingClientRect() : null;
+  for (const L of S.lab) {
+    const p = dvH(H, L.u, L.v);
+    if (!(p[2] > 0)) continue;
+    let s = 1;
+    if (S.pitch) { const q = dvH(H, L.u + S.P.cb, L.v + S.P.sb); s = Math.min(1, Math.hypot(q[0] - p[0], q[1] - p[1])); }
+    const fs = L.fs * L.sc * s;
+    if (S.pitch && fs < DV_LAB_MIN) continue;
+    if (p[0] < -300 || p[0] > S.ws + 300 || p[1] < -40 || p[1] > S.hs + 40) continue;
+    if (ar && p[0] > ar.left - 4 && p[0] < ar.right + 4 && p[1] > ar.top - 8 && p[1] < ar.bottom + 8) continue;   // (the attribution stays readable - rule V14)
+    c.font = L.font.replace(/(\d+(?:\.\d+)?)px/, (fs).toFixed(2) + 'px');
+    c.globalAlpha = L.ga;
+    if (L.k) { c.strokeStyle = L.st; c.lineWidth = L.lw * L.sc * s; c.lineJoin = L.lj; }
+    else c.fillStyle = L.st;
+    const fn = L.k ? c.strokeText : c.fillText;
+    if (L.mw === undefined) fn.call(c, L.t, p[0], p[1]); else fn.call(c, L.t, p[0], p[1], L.mw);
+  }
+  c.globalAlpha = 1;
 }
 
 window.addEventListener('load',()=>{
@@ -52842,7 +53532,7 @@ function bhHolds(id) { return !!(bhView && bhView.vfo === id); }
 function bhMapDraw(c) {
   const o = bhView;
   if (!o || o.gap || o.src === 'replay' || !o.north || o.lat === null || o.lat === undefined || !Number.isFinite(o.lat) || opMode !== 'coherent') return;
-  const [sx, sy] = mapLatLonToScreen(o.lat, o.lon), R = 0.3 * Math.min(mapW, mapH);
+  const [sx, sy] = mapLatLonToScreen(o.lat, o.lon), R = 0.3 * dvMinWH();   // (🚘 DRIVE VIEW)
   c.save();
   rdfLobePath(c, o.b64, sx, sy, R);
   c.globalAlpha = 0.18; c.fillStyle = BH_MOMENT_COL; c.fill();
