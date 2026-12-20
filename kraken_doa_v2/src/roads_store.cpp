@@ -784,7 +784,7 @@ void pump_child() {
     }
     if (steady_ms() - c.last_adv > g_silence_ms) {
         const kproc::ExitStatus s = stop_child(c);
-        child_ended(s, "Preparing made no progress for " + std::to_string(g_silence_ms / 60000) + " minutes");
+        child_ended(s, "Preparing made no progress - add the file again");
         return;
     }
     child_wait(c, c.err_active ? 2 : 100);
