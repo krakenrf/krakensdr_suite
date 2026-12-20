@@ -1059,9 +1059,11 @@ constexpr double TURN_MEASURE_M = 15.0;    // rule I15 (b): a member way's direc
 constexpr int32_t NO_ANGLE = INT32_MIN;    // a direction that can't be measured (a way of no length there)
 // rule I8: the files under --tmp stay under this x the extract's size + 256 MiB
 constexpr int64_t ROADS_IMPORT_TMP_FACTOR = 16;
-// why a restriction relation is left out (rule I15 (a) - (c)): done's "restr_skipped"
-enum : uint8_t { SKIP_NOT_END = 1, SKIP_NOT_U_TURN = 2, SKIP_PAIRS = 3 };
-const char* const SKIP_WHY[4] = {"", "member_not_ending_at_via", "no_u_turn_under_90_degrees", "over_32_pairs"};
+// why a restriction relation is left out (rule I15): done's "restr_skipped"
+enum : uint8_t { SKIP_NOT_END = 1, SKIP_NOT_U_TURN = 2, SKIP_PAIRS = 3, SKIP_NOT_AT_VIA = 4, SKIP_MEMBERS = 5 };
+constexpr int SKIP_KINDS = 6;
+const char* const SKIP_WHY[SKIP_KINDS] = {"", "member_not_ending_at_via", "no_u_turn_under_90_degrees", "over_32_pairs",
+                                          "member_not_at_via", "over_64_members"};
 
 enum : uint8_t { BLOB_NODES = 1, BLOB_WAYS_RELS = 2, BLOB_SEEN = 4 };
 
@@ -1098,8 +1100,12 @@ public:
     roads::Preamble pre;
     Section sec[roads::SECTION_COUNT];
     uint64_t via_way_skipped = 0;
-    uint64_t restr_skipped[4] = {};   // rule I15 (a) - (c), by SKIP_* (0 unused)
-    uint64_t restr_skipped_total() const { return restr_skipped[1] + restr_skipped[2] + restr_skipped[3]; }
+    uint64_t restr_skipped[SKIP_KINDS] = {};   // rule I15, by SKIP_* (0 unused)
+    uint64_t restr_skipped_total() const {
+        uint64_t n = 0;
+        for (int i = 1; i < SKIP_KINDS; i++) n += restr_skipped[i];
+        return n;
+    }
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -1353,7 +1359,13 @@ void Import::scan_relations() {
                 tos++;
             }
         });
-        if (members > static_cast<int>(MAX_MEMBERS) || froms == 0 || tos == 0) return;
+        if (members > static_cast<int>(MAX_MEMBERS)) {   // left out and counted
+            restr_skipped[SKIP_MEMBERS]++;
+            if (std::getenv("KRAKEN_ROADS_STATS"))
+                std::printf("stat restr_skipped %lld %s 0.0\n", static_cast<long long>(rel.id), SKIP_WHY[SKIP_MEMBERS]);
+            return;
+        }
+        if (froms == 0 || tos == 0) return;
         if (via_ways > 0) {
             via_way_skipped++;
             return;
@@ -1743,8 +1755,7 @@ void Import::build() {
         // else backward) over TURN_MEASURE_M of it, or to the end of its run
         // of positions when that is shorter; degrees x 1000 clockwise from
         // north, NO_ANGLE when the way has no length there
-        auto way_angle = [&](size_t k) -> int32_t {
-            const bool fwd = k == 0;
+        auto way_angle = [&](size_t k, bool fwd) -> int32_t {
             const Pt& V = pts[k];
             double lat = V.lat, lon = V.lon;   // the point reached, 1e-7 degrees (lon unwrapped from V)
             double done = 0;
@@ -1898,52 +1909,60 @@ void Import::build() {
             // rule I15: this way's restriction members (S_rw: w, via, r, role),
             // read one at a time. A member way must END at the via: the via is
             // its first or last reference and is met nowhere else along the
-            // OSM way (a closed way's two ends are one meeting); else the
-            // relation is left out (S_rbad). The piece ends that meet it are
-            // then the first piece's a and the last piece's b.
+            // OSM way (a closed way's two ends are one meeting) - or pass it
+            // once as a one-way way, which gives exactly one edge for its role
+            // and must not be the other member too. Else the relation is left
+            // out (S_rbad). The piece ends that meet the via are written.
             while (have_rw && rbe32(irw.data) < w) have_rw = irw.next();
             if (have_rw && rbe32(irw.data) == w) {
                 keys.clear();
                 for (size_t k = 0; k < pts.size(); k++) keys.push_back({pts[k].key, k});
                 std::sort(keys.begin(), keys.end());
-                int32_t ang[2] = {NO_ANGLE, NO_ANGLE};
-                bool have_ang[2] = {false, false};
+                const bool one_way = dirs == 1 || dirs == 2;
+                uint32_t through_r = 0xFFFFFFFFu;   // the relation this way last passed the via for
+                auto bad = [&](uint32_t r, uint8_t why) {
+                    uint8_t x[5];
+                    be32(x, r);
+                    x[4] = why;
+                    s_rbad.add(x, 5);
+                };
                 for (; have_rw && rbe32(irw.data) == w; have_rw = irw.next()) {
                     const uint64_t via = rbe64(irw.data + 4);
                     const uint32_t r = rbe32(irw.data + 12);
                     const uint8_t role = irw.data[16];
                     auto it = std::lower_bound(keys.begin(), keys.end(), std::make_pair(via, static_cast<size_t>(0)));
-                    if (it == keys.end() || it->first != via) continue;   // it does not meet the via: as if not there
+                    if (it == keys.end() || it->first != via) {   // it does not meet the via: left out, counted
+                        bad(r, SKIP_NOT_AT_VIA);
+                        continue;
+                    }
                     bool ends = true;
+                    size_t meets = 0, mk = 0;
                     for (; it != keys.end() && it->first == via; ++it) {
                         const uint32_t pos = pts[it->second].pos;
                         if (pos != 0 && pos + 1 != nrefs) ends = false;
+                        meets++;
+                        mk = it->second;
                     }
-                    if (!ends) {
-                        uint8_t x[5];
-                        be32(x, r);
-                        x[4] = SKIP_NOT_END;
-                        s_rbad.add(x, 5);
+                    const bool through = !ends && meets == 1 && one_way;
+                    if ((!ends && !through) || (through && through_r == r)) {   // (from = to through the via: both roles)
+                        bad(r, SKIP_NOT_END);
                         continue;
                     }
-                    for (int side = 0; side < 2; side++) {
-                        const PieceEnd& pe = side ? made.back() : made.front();
-                        const size_t k = side ? pe.ib : pe.ia;
-                        if (k != (side ? pts.size() - 1 : 0) || (side ? pe.kb : pe.ka) != via || (side ? pe.sb : pe.sa) != 0)
-                            continue;
-                        if (!have_ang[side]) {
-                            ang[side] = way_angle(k);
-                            have_ang[side] = true;
+                    if (through) through_r = r;
+                    for (const PieceEnd& pe : made)
+                        for (int side = 0; side < 2; side++) {
+                            const size_t k = side ? pe.ib : pe.ia;
+                            const size_t want = through ? mk : (side ? pts.size() - 1 : 0);
+                            if (k != want || (side ? pe.kb : pe.ka) != via || (side ? pe.sb : pe.sa) != 0) continue;
+                            uint8_t x[18];
+                            be32(x, pe.t);
+                            x[4] = static_cast<uint8_t>(side);
+                            be32(x + 5, r);
+                            x[9] = role;
+                            be32(x + 10, w);
+                            be32(x + 14, static_cast<uint32_t>(way_angle(k, side == 0)));
+                            s_rend.add(x, 18);
                         }
-                        uint8_t x[18];
-                        be32(x, pe.t);
-                        x[4] = static_cast<uint8_t>(side);
-                        be32(x + 5, r);
-                        x[9] = role;
-                        be32(x + 10, w);
-                        be32(x + 14, static_cast<uint32_t>(ang[side]));
-                        s_rend.add(x, 18);
-                    }
                 }
             }
         }
@@ -2373,12 +2392,23 @@ void Import::build() {
             // rule I15 (a) - (c): left out and counted
             uint8_t why = 0;
             int64_t turn_seen = 0;   // (b): the turn that is not a U-turn, millidegrees (for the stat line)
+            // S_rbad: (a) leaves it out; a member way away from the via is
+            // ignored as before, and counted only if the relation is then
+            // left without a from or a to edge
+            uint8_t hard = 0;
+            bool away = false;
             while (have_b && rbe32(ib.data) < r) have_b = ib.next();
-            if (have_b && rbe32(ib.data) == r) {
-                why = SKIP_NOT_END;
+            for (; have_b && rbe32(ib.data) == r; have_b = ib.next()) {
+                if (ib.data[4] == SKIP_NOT_AT_VIA) away = true;
+                else if (!hard) hard = ib.data[4];
+            }
+            if (hard) {
+                why = hard;
             } else {
-                if (!same_g || froms.empty() || tos.empty()) continue;   // its members are not all there
-                if (static_cast<uint64_t>(froms.size()) * tos.size() > MAX_RESTR_PAIRS) {
+                if (!same_g || froms.empty() || tos.empty()) {   // its members are not all there
+                    if (!away) continue;
+                    why = SKIP_NOT_AT_VIA;
+                } else if (static_cast<uint64_t>(froms.size()) * tos.size() > MAX_RESTR_PAIRS) {
                     why = SKIP_PAIRS;
                 } else if (kind == roads::TURN_U_TURN) {
                     // no_u_turn between two ways: the turn from arriving on
@@ -2775,11 +2805,13 @@ int roads_import_main(int argc, char** argv) {
             std::printf("stat memory pool_limit=%llu pool_peak=%llu tmp_peak=%lld tmp_limit=%lld\n",
                         static_cast<unsigned long long>(c.pool.limit), static_cast<unsigned long long>(c.pool.peak),
                         static_cast<long long>(c.tmp.bytes_peak), static_cast<long long>(c.tmp.limit));
-            std::printf("stat refs found=%llu missing=%llu restr_skipped not_end=%llu not_u_turn=%llu pairs=%llu\n",
+            std::printf("stat refs found=%llu missing=%llu restr_skipped not_end=%llu not_u_turn=%llu pairs=%llu not_at_via=%llu members=%llu\n",
                         static_cast<unsigned long long>(st.refs_found), static_cast<unsigned long long>(st.refs_missing),
                         static_cast<unsigned long long>(im->restr_skipped[SKIP_NOT_END]),
                         static_cast<unsigned long long>(im->restr_skipped[SKIP_NOT_U_TURN]),
-                        static_cast<unsigned long long>(im->restr_skipped[SKIP_PAIRS]));
+                        static_cast<unsigned long long>(im->restr_skipped[SKIP_PAIRS]),
+                        static_cast<unsigned long long>(im->restr_skipped[SKIP_NOT_AT_VIA]),
+                        static_cast<unsigned long long>(im->restr_skipped[SKIP_MEMBERS]));
             std::printf("stat sections");
             for (uint32_t i = 0; i < roads::SECTION_COUNT; i++)
                 std::printf(" %u=%llu", i, static_cast<unsigned long long>(st.sec_bytes[i]));
