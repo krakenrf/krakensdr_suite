@@ -83,12 +83,24 @@ uint64_t hilbert(int32_t lat_e7, int32_t lon_e7) {
     return d;
 }
 
+// The preamble box's longitudes: min > max crosses 180 degrees (rule F2).
+// Its width in 1e-7 degrees (360e7 for -180 .. 180), and whether a
+// longitude is inside (+180 and -180 are one meridian).
+constexpr int64_t LON_C = 3600000000LL;
+int64_t box_width(const Preamble& p) {
+    if (p.min_lon_e7 == -1800000000 && p.max_lon_e7 == 1800000000) return LON_C;
+    return ((static_cast<int64_t>(p.max_lon_e7) - p.min_lon_e7) % LON_C + LON_C) % LON_C;
+}
+bool lon_in_box(const Preamble& p, int64_t lon) {
+    return ((lon - p.min_lon_e7) % LON_C + LON_C) % LON_C <= box_width(p);
+}
+
 void figures(const RoadFile& rf) {
     const Preamble& p = rf.preamble();
     std::printf("name \"%s\" version %u bytes %" PRIu64 " made %" PRId64 " osm_time %" PRId64 " left %d\n", p.name.c_str(),
                 p.version, p.file_bytes, p.created_ms, p.osm_time_s, p.left_hand ? 1 : 0);
-    std::printf("bbox %.7f %.7f %.7f %.7f\n", p.min_lat_e7 / 1e7, p.min_lon_e7 / 1e7, p.max_lat_e7 / 1e7,
-                p.max_lon_e7 / 1e7);
+    std::printf("bbox %.7f %.7f %.7f %.7f%s\n", p.min_lat_e7 / 1e7, p.min_lon_e7 / 1e7, p.max_lat_e7 / 1e7,
+                p.max_lon_e7 / 1e7, p.min_lon_e7 > p.max_lon_e7 ? " (crosses 180)" : "");
     std::printf("nodes %" PRIu64 " pieces %u edges %" PRIu64 " km %.1f names %" PRIu64 " restrictions %" PRIu64
                 " attrs %u\n",
                 p.nodes, rf.pieces(), p.edges, p.metres / 1000.0, p.names, p.restrictions, rf.attrs());
@@ -105,11 +117,13 @@ void figures(const RoadFile& rf) {
 void verify(const RoadFile& rf) {
     const Preamble& pre = rf.preamble();
     const uint32_t N = rf.nodes(), P = rf.pieces();
-    int64_t mnla = INT64_MAX, mnlo = INT64_MAX, mxla = INT64_MIN, mxlo = INT64_MIN;
+    int64_t mnla = INT64_MAX, mxla = INT64_MIN;
     auto in_box = [&](const Pos& q) {
-        return q.lat_e7 >= pre.min_lat_e7 && q.lat_e7 <= pre.max_lat_e7 && q.lon_e7 >= pre.min_lon_e7 &&
-               q.lon_e7 <= pre.max_lon_e7;
+        return q.lat_e7 >= pre.min_lat_e7 && q.lat_e7 <= pre.max_lat_e7 && lon_in_box(pre, q.lon_e7);
     };
+    // each piece's stretch of longitude, its shape unwrapped: [start, end]
+    // east of -180, cut in two where it passes +180 (for the narrowest box)
+    std::vector<std::pair<int64_t, int64_t>> stretches;
     // nodes: position in the box, Hilbert order
     uint64_t prev_h = 0;
     for (uint32_t n = 0; n < N; n++) {
@@ -192,12 +206,28 @@ void verify(const RoadFile& rf) {
         const double cm = std::floor(m * 100 + 0.5);
         if (std::fabs(cm - len) > 1.0) bad("piece %u: length %u cm, shape %.0f cm", p, len, cm);
         len_sum += len;
-        for (const Pos& q : s0) {
+        int64_t u = s0.empty() ? 0 : s0[0].lon_e7, umin = u, umax = u;
+        for (size_t i = 0; i < s0.size(); i++) {
+            const Pos& q = s0[i];
             if (!in_box(q)) bad("piece %u: a point outside the box", p);
             mnla = std::min<int64_t>(mnla, q.lat_e7);
             mxla = std::max<int64_t>(mxla, q.lat_e7);
-            mnlo = std::min<int64_t>(mnlo, q.lon_e7);
-            mxlo = std::max<int64_t>(mxlo, q.lon_e7);
+            if (i) {
+                int64_t d = static_cast<int64_t>(q.lon_e7) - s0[i - 1].lon_e7;
+                if (d > LON_C / 2) d -= LON_C;
+                if (d < -LON_C / 2) d += LON_C;
+                u += d;
+                umin = std::min(umin, u);
+                umax = std::max(umax, u);
+            }
+        }
+        if (!s0.empty()) {
+            const int64_t a = ((umin + LON_C / 2) % LON_C + LON_C) % LON_C, w = std::min(umax - umin, LON_C);
+            if (a + w <= LON_C) stretches.push_back({a, a + w});
+            else {
+                stretches.push_back({a, LON_C});
+                stretches.push_back({0, a + w - LON_C});
+            }
         }
         Attr ar;
         if (!rf.attr(at, &ar)) bad("piece %u: attr %u unreadable", p, at);
@@ -205,8 +235,33 @@ void verify(const RoadFile& rf) {
     }
     if (edges != pre.edges) bad("edges counted %" PRIu64 ", preamble %" PRIu64, edges, pre.edges);
     if ((len_sum + 50) / 100 != pre.metres) bad("metres %" PRIu64 ", preamble %" PRIu64, (len_sum + 50) / 100, pre.metres);
-    if (P && (mnla != pre.min_lat_e7 || mnlo != pre.min_lon_e7 || mxla != pre.max_lat_e7 || mxlo != pre.max_lon_e7))
-        bad("the box is not the roads' box");
+    if (P && (mnla != pre.min_lat_e7 || mxla != pre.max_lat_e7)) bad("the box's latitudes are not the roads'");
+    // the narrowest box: its width is 360 degrees less the longest stretch
+    // with no road; it crosses 180 only if no such stretch touches 180
+    if (P && stretches.empty()) bad("no piece's shape can be read");
+    else if (P) {
+        std::sort(stretches.begin(), stretches.end());
+        std::vector<std::pair<int64_t, int64_t>> m;   // merged, disjoint
+        for (const auto& st : stretches) {
+            if (!m.empty() && st.first <= m.back().second) m.back().second = std::max(m.back().second, st.second);
+            else m.push_back(st);
+        }
+        int64_t gap = 0;
+        bool plain_ok = false;
+        const int64_t wrap = LON_C - m.back().second + m.front().first;   // the gap across +-180
+        for (size_t i = 0; i + 1 < m.size(); i++) gap = std::max(gap, m[i + 1].first - m[i].second);
+        gap = std::max(gap, wrap);
+        if (gap > 0) {
+            plain_ok = wrap == gap;
+            for (size_t i = 0; i + 1 < m.size(); i++)
+                if (m[i + 1].first - m[i].second == gap && m[i].second == 0) plain_ok = true;   // starts at -180
+        }
+        const int64_t want = gap > 0 ? LON_C - gap : LON_C;
+        if (box_width(pre) != want)
+            bad("the box is %.7f degrees wide, the narrowest is %.7f", box_width(pre) / 1e7, want / 1e7);
+        if (pre.min_lon_e7 > pre.max_lon_e7 && plain_ok) bad("the box crosses 180 where one as narrow does not");
+        if (pre.min_lon_e7 < -1800000000 || pre.max_lon_e7 > 1800000000) bad("the box's longitudes are out of range");
+    }
     // strings: sorted, distinct, no NUL; every attr's ids resolve
     for (uint32_t i = 2; i < rf.strings(); i++) {
         const std::string_view a = rf.str(i - 1), b = rf.str(i);
@@ -337,7 +392,7 @@ int nearest_test(const RoadFile& rf, int count, uint64_t seed) {
             lat = q.lat_e7 / 1e7 + (frand(g) - 0.5) * 0.02;
             lon = q.lon_e7 / 1e7 + (frand(g) - 0.5) * 0.02;
         } else {
-            lon = p.min_lon_e7 / 1e7 - margin + frand(g) * ((p.max_lon_e7 - p.min_lon_e7) / 1e7 + 2 * margin);
+            lon = p.min_lon_e7 / 1e7 - margin + frand(g) * (box_width(p) / 1e7 + 2 * margin);
         }
         lat = std::clamp(lat, -90.0, 90.0);
         if (lon > 180) lon -= 360;
@@ -489,7 +544,8 @@ void queries(const RoadFile& rf, int count, uint64_t seed) {
         if (rf.restrictions(n, &rs)) sink += rs.size();
         const Preamble& p = rf.preamble();
         const double lat = std::clamp((p.min_lat_e7 + frand(g) * (static_cast<double>(p.max_lat_e7) - p.min_lat_e7)) / 1e7, -90.0, 90.0);
-        const double lon = std::clamp((p.min_lon_e7 + frand(g) * (static_cast<double>(p.max_lon_e7) - p.min_lon_e7)) / 1e7, -180.0, 180.0);
+        double lon = (p.min_lon_e7 + frand(g) * static_cast<double>(box_width(p))) / 1e7;
+        if (lon > 180) lon -= 360;
         if (i % 8 == 0) sink += static_cast<uint64_t>(rf.nearest(lat, lon, 5000, 8, &sn) + 1);
     }
     std::printf("queries %d done (%" PRIu64 ")\n", count, sink & 0xFF);
