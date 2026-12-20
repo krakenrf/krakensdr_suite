@@ -81,11 +81,19 @@ Choices where the contract is silent:
   "1.5 miles"), whole from 10; spoken km "1 kilometre" in the singular;
 - `continue` without a name: "Continue"; a `turn` / `keep` without a side:
   "ahead";
-- a `say` for the arrive step before it is reached (`far` / `near` / `now`):
-  "In 300 metres, you arrive at Depot." / "You arrive at Depot." - the
-  arrive sentence ("You have arrived") would be untrue then (proposed for
-  rule C7);
 - the arrive sentence's name is the destination's (`nav.to.name`).
+
+Rule C7's two later parts (2026-12-20, `navFmt`, `navArriveSoon`):
+- **Lists from the map**: `dest`, `ref`, `exit_ref` are split at ";",
+  trimmed, empty and repeated parts dropped; shown joined with " / " (a dest
+  its first three), spoken a dest's first two joined with " and ", a ref's /
+  exit_ref's first. The panel, the card and the voice all go through
+  `navSentence` / `navShort`, so a ";" is never shown or spoken.
+- **An arrival not yet reached**: "you arrive at <name>" - the card's name
+  line while the arrival is next, the spoken far / near / now, and after
+  "then" ("Turn left onto X, then you arrive at Depot."). "You have arrived"
+  and the side only in the arrive say (and the panel's list row, which
+  describes the step).
 
 ### The voice (rule C8)
 

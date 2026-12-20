@@ -49005,7 +49005,7 @@ let navConn = null;          // the socket the last nav came on: a nav on anothe
 let navRoads = null;         // a ready road region? (the {"roads"} state; null: none came - an older receiver, or not yet)
 let navFb = null;            // the start control pressed last: {src, req, busy, err, t}
 let navFbT = 0;
-let navPanel = {open: true, on: false, list: '', next: -1, msg: ''};   // the Directions panel (open: not closed by the user)
+let navPanel = {open: true, on: false, list: '', next: -1, h: -1, msg: ''};   // the Directions panel (open: not closed by the user)
 let navStripT = 0, navPopOn = false;
 const navVoice = {said: -1, gen: 0, t: 0, ducked: false, primed: false, v: null, known: false, utt: null};
 
@@ -49548,14 +49548,18 @@ function navPanelRender() {
       `<span class="nv-d">${s.type === 'arrive' || s.dist_m === null ? '' : escapeHtml(navDist(s.dist_m))}</span></button>`).join('');
   }
   const ni = n.next && navRt && navRt.steps[n.next.i] ? n.next.i : -1;
-  if (navPanel.next !== ni) {
-    navPanel.next = ni;
-    for (const r of L.children) {
-      const i = +r.dataset.i;
-      r.classList.toggle('next', i === ni);
-      r.classList.toggle('past', ni >= 0 && i < ni);
-      if (i === ni) r.setAttribute('aria-current', 'step'); else r.removeAttribute('aria-current');
+  // (kept in view again when the list's height changed under it: a line more on top, a lower window)
+  if (navPanel.next !== ni || navPanel.h !== L.clientHeight) {
+    if (navPanel.next !== ni) {
+      navPanel.next = ni;
+      for (const r of L.children) {
+        const i = +r.dataset.i;
+        r.classList.toggle('next', i === ni);
+        r.classList.toggle('past', ni >= 0 && i < ni);
+        if (i === ni) r.setAttribute('aria-current', 'step'); else r.removeAttribute('aria-current');
+      }
     }
+    navPanel.h = L.clientHeight;
     const r = L.querySelector('.nv-row.next');
     if (r) {   // (in view inside the list only: the page itself does not scroll)
       const top = r.offsetTop, bot = top + r.offsetHeight;   // (the list is the row's offsetParent)
