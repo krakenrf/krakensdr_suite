@@ -649,10 +649,11 @@ map - and the tools: Viewshed and Range (a panel of their own) and Replay
   HERE or any tile URL: the **Map** tab of **Setup Settings** (the cog at
   the right of the top bar). The provider and key are kept in that browser
   only, and **Test** checks the key before you save it.
-- **Vector map**: Layers → Base map also has **Vector** and **Vector
-  dark** - OpenStreetMap as a vector map from the internet (VersaTiles'
-  free tile server, tiles.versatiles.org; no key): sharp at every zoom and
-  lighter on data than picture tiles. Street stays the default. If the
+- **Vector map**: Layers → Base map also has **Vector** - OpenStreetMap
+  as a vector map from the internet (VersaTiles' free tile server,
+  tiles.versatiles.org; no key): sharp at every zoom and lighter on data
+  than picture tiles. Street stays the default. **Vector Style** (Auto /
+  Light / Dark) sets its colours, and those of a saved vector map. If the
   server doesn't answer or its map can't be used, a saved map that covers
   the view or else Street is shown in its place; when the server answers
   again, Vector comes back by itself. Another server of the same kind can

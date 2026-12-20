@@ -1597,15 +1597,25 @@ or CC-BY-NC design.
   without that (the page crashed or froze, or the browser ended while it
   drew), that load does not draw the stored vector set - it shows and
   stores the layer of before and says so. A layer picked is always drawn.
+- Colours (the user's call, 2026-12-20: "Vector Style controls both online
+  Vector, and offline saved Vector"): Layers -> Base map -> "Vector Style"
+  (Auto / Light / Dark; always shown, per browser) decides the colours of
+  every vector map - the online layer (one row, Vector; no Vector dark row)
+  and a saved set, picked as its row or drawn by itself. Auto is light,
+  dark at Night in drive mode, and dark for a saved map drawn in place of
+  the provider's Dark layer. A change switches the colours in place - the
+  view and the chosen layer stay, no frame of the grid - and for the online
+  layer it starts "does not answer" afresh, as picking another layer does
+  (a pause the server asked for stays). A stored layer `vt:dark` (the row
+  of before) reads as Vector with Dark.
 - Used without being picked (the user's outcome, 2026-12-18: "If an
   offline map is available for the region we're viewing, it should
   automatically use that offline map"; it holds with default settings). The
   layer chosen in Layers stays the user's choice and is never changed by
   this; what is drawn can be a saved map:
   - the chosen layer is an online street map (layer key `street` or `dark`,
-    not the Custom source; or the online vector map, Vector / Vector dark,
-    with any provider - Vector dark gets the saved map in its dark colours)
-    and a usable Shortbread vector set holds every
+    not the Custom source; or the online vector map, Vector, with any
+    provider) and a usable Shortbread vector set holds every
     tile of the view: that set is drawn and the source is not asked for
     this view. Zoomed in past the area's own detail this holds only when
     that detail is 14 (the schema's full detail). Layers -> Base map ->
@@ -1616,9 +1626,10 @@ or CC-BY-NC design.
     then raster file sets). The switch does not turn this off. When this
     happens while the online map has something drawn, that map, holes and
     all, stays until the saved map has drawn the view (10 s at most): no
-    frame of the grid or of an empty map. The online vector map (Vector /
-    Vector dark) with no saved map holding part of the view: the provider's
-    Street (its Dark for Vector dark) is drawn instead of the grid, from its
+    frame of the grid or of an empty map. The online vector map (Vector)
+    with no saved map holding part of the view: the provider's Street (its
+    Dark, when it has one and Vector's colours are dark) is drawn instead
+    of the grid, from its
     own source under its own rules (a keyed provider's Street is asked with
     the user's key); the chosen layer stays Vector and the way back is by
     itself. For the Vector layers' server "does not answer" is the same

@@ -89,7 +89,7 @@ The page (`kraken_doa.html`)
   Unicode, read from its LICENSE files; never GPL / AGPL / LGPL): notice kept, a row
   in `THIRD_PARTY_NOTICES.md` (`docs/dev/offline-maps.md` section 9.6).
   MapLibre GL draws only the vector base maps - the saved one, and the
-  online Vector layers, whose style, fonts, sprite and tiles are data from
+  online Vector layer, whose style, fonts, sprite and tiles are data from
   the one map server (checked, locked to its origin; never code) - and the
   map's own code stays the page's (`docs/dev/map.md` *Online vector map*).
   Tiles, terrain, Overpass, Nominatim are fetched by the browser, never by
