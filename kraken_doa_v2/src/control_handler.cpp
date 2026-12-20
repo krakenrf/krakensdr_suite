@@ -47,6 +47,7 @@
 #include "submit.hpp"
 #include "offline_maps.hpp"
 #include "mobile_pos.hpp"
+#include "nav_guide.hpp"
 #include "roads_store.hpp"
 #include "cert_status.hpp"
 #include <string>
@@ -366,6 +367,7 @@ static bool is_query_command(string_view msg) {
            msg.starts_with("SWEEP_") ||
            // road data for directions: {"roads":...} broadcasts (ROADS_DEL: page-only, never saved)
            msg.starts_with("ROADS_") ||
+           msg.starts_with("NAV_") ||          // directions: {"nav":...} broadcasts (page-only, never saved)
            msg.starts_with("FFT_DECIMATION:");    // removed setting, ignored
 }
 
@@ -647,6 +649,8 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(mobilepos::state_message());
     // Road data for directions: the regions ("" before the store started)
     if (std::string rd = roads::state_message(); !rd.empty()) out.push_back(std::move(rd));
+    // Directions: {"nav"}, then {"nav_route"} while there is a route (rule G7)
+    for (auto& m : nav::sync_messages()) out.push_back(std::move(m));
     std::lock_guard<std::mutex> lock(sync_store_mutex);
     for (const auto& [key, cmd] : sync_replay_store) {
         out.push_back(make_sync_cmd_json(cmd));
@@ -3445,6 +3449,12 @@ string ControlHandler::apply_command(string_view message) {
         // its ack); allowed during a playback. GET_ROADS: from anyone
         if (roads::is_command(message))
             return roads::handle_command(message, from_page && !g_replaying_settings.load());
+        // Directions (nav_guide.cpp, docs/dev/navigation.md rule G1): NAV_GO / NAV_STOP
+        // from a page's own socket only - never the replay, the AI assistant, a scanner;
+        // never persisted, not echoed (answered with {"nav":...} and its ack); allowed
+        // during a playback. GET_NAV: from anyone
+        if (nav::is_command(message))
+            return nav::handle_command(message, from_page && !g_replaying_settings.load());
         // a secret option set as an ordinary one (DIGITAL_OPT:<vfo>:<plugin>.<key>:<value>
         // - a value would be echoed, saved per VFO and copied into recordings):
         // refused, and nothing of the value printed

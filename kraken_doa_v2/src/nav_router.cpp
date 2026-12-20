@@ -218,11 +218,14 @@ const char* result_sentence(Result r) {
 namespace {
 
 // the direction of piece p (a -> b) at the snap point
+// (a -> b), from the point 10 m before the road position to the point 10 m
+// after it along the shape (planar lengths; the piece's ends where shorter)
 double piece_dir_at(const RoadFile& f, const Snap& s, std::vector<Pos>* buf) {
     if (!f.edge_shape(s.piece * 2, buf) || buf->size() < 2) return 0;
-    size_t i = 0;
-    nearest_param(*buf, s.lat, s.lon, nullptr, &i);
-    return bearing_deg(lat_of((*buf)[i]), lon_of((*buf)[i]), lat_of((*buf)[i + 1]), lon_of((*buf)[i + 1]));
+    double la0, lo0, la1, lo1;
+    point_along(*buf, std::max(0.0, s.along_m - 10), &la0, &lo0);
+    point_along(*buf, s.along_m + 10, &la1, &lo1);
+    return bearing_deg(la0, lo0, la1, lo1);
 }
 
 // a piece in a small part of the road net cut off from the rest (a driveway

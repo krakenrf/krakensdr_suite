@@ -44,6 +44,7 @@
 #include "submit.hpp"
 #include "offline_maps.hpp"
 #include "roads_import.hpp"
+#include "nav_guide.hpp"
 #include "roads_store.hpp"
 #include "sigclass_service.hpp"
 #include "digital/dig_plugin.hpp"
@@ -436,6 +437,15 @@ int main(int argc, char* argv[]) {
     // Road data for directions (roads_store.hpp): roads/ looked at, an extract left
     // waiting is prepared again, the store's thread
     roads::start();
+    // Directions (nav_guide.hpp): the ready regions from the store, its release
+    // hook (rule G18), the tick and the route worker
+    nav::set_region_source([] {
+        std::vector<nav::Region> out;
+        for (const auto& r : roads::ready()) out.push_back({r.id, r.path, r.generation});
+        return out;
+    });
+    roads::set_release_hook(nav::release_region);
+    nav::start();
 
     // Start worker threads
     thread data_worker(DataReceiver::data_receiver_thread);
@@ -567,6 +577,8 @@ int main(int argc, char* argv[]) {
     // Offline maps: what is queued answered, every file closed clean (no -wal left)
     offmap::stop();
     // Road data: a running importer told to stop (killed after 3 s); its extract stays
+    // Directions: a search cancelled, the threads ended (nothing is kept)
+    nav::stop();
     roads::stop();
 
     // Stop the web mapper worker (reads the same decimator/station state).
