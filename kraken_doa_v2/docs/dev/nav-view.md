@@ -134,7 +134,14 @@ The part's own: `DV_JUMP_M` 50 (V7), `DV_OFF_M` 40 (V6), `DV_FOV` 36.87
   (`rdfDraw`) are not drawn while turned.
 - **V6** `nav.pos` while directions are on and `off_m` <= 40; else the
   station's position and heading as Follow uses them; no heading: the
-  last one of this drive-mode session, none ever: north up.
+  last one of this drive-mode session, none ever: north up. Going the
+  wrong way (`navBack(nav)`, rule G23): the place stays `nav.pos`, the
+  heading is the station's own (`dvStHdg`; none: the route's direction
+  turned round), so the road driven down runs up the screen and the
+  route lies behind the vehicle. The turn when `back` comes or goes is
+  an ordinary V7 tick: the short way round at `NAV_VIEW_TURN_DPS`, the
+  place unmoved. (Before 2026-12-21 the route's direction was kept, and
+  the map showed the vehicle going the right way under "Make a U-turn".)
 - **V7** a tick: a change of the source's position or heading (polled
   every 250 ms by drive mode's tick). The speed is the GPS's
   (`rdfStatus.station.spd`), else from the last two ticks. Between ticks

@@ -58,9 +58,15 @@ maps panel the way the page does (`mapToggle(true)`, `rpShow('map')`,
   a `nav_route` not yet named waits in `navPend` (one, the highest id).
 - **Feedback** (rule C19): `navFb` = the control pressed last (`menu`,
   `mk:<id>`, `pin`, `df:<vfo>`, `drive`, `panel`): busy at once (disabled,
-  `aria-busy`, a spinner), then the `ack` with its `req`: ok closes the map's
-  menu, a refusal's sentence shows under that control (the strip in drive
-  mode). No answer in 10 s: "No answer from the receiver".
+  `aria-busy`, a spinner), then the `ack` with its `req`: ok closes the map
+  popup that held the control - the map's menu, the search pin's popup
+  (`mapSel = null`; the pin stays), that marker's panel (`mkClose`, only if
+  it is still the one open) - so it does not cover the Directions panel;
+  the DF box and drive mode are unchanged. A refusal's sentence shows
+  under that control, which stays open (the strip in drive mode). No
+  answer in 10 s: "No answer from the receiver". The receiver refuses a
+  point only for bad input: a destination it cannot reach is answered ok,
+  then told by `why` in the panel (the popup has closed by then).
 - **The question** (rule C1): only outside drive mode, only when a `roads`
   message said no region is ready (`navRoads === false`; an older receiver
   that never sends `roads` is not asked).
@@ -343,11 +349,18 @@ nothing in this part's code. What was read and how it reads:
   the route from a standing start at 8 m/s, `back` came after 1.4 s; the
   card shows the U-turn and "Make a U-turn"; "Make a U-turn when you can."
   was spoken once; turned round, the card is the next step again at once.
-  In Tilted the view takes the route's direction (rule V6, within 40 m): the
-  route runs **up** the screen from the vehicle's arrow while the vehicle
-  really moves down it - the card says "Make a U-turn" over a map that shows
-  the vehicle going the right way. See the proposal in the report (V6: the
-  station's heading while `back`).
+  As first built, Tilted kept the route's direction (rule V6, within 40 m):
+  the route ran **up** the screen while the vehicle moved down it, so "Make
+  a U-turn" sat over a map that showed the vehicle going the right way.
+  Rule V6 now takes the station's own heading while `navBack(nav)` (`dvSrc`;
+  no heading: the route's turned round). Driven 250 m along the route and
+  then back down it at 6 m/s (receiver at 8bb73325, fixes at 2 Hz): `back`
+  after 1.3 - 1.4 s; in Tilted and Heading up the camera is the car's track
+  (0 degrees off), the route straight below the arrow (170 - 179 degrees
+  from up), the road ahead above it, the arrow 0.3 px from the road; North
+  up unchanged. Turned round: `back` gone after 0.8 s, the camera back on
+  the route's direction; both turns within V7, no jump of the place (k3,
+  400 x 800 and 800 x 400; the old `dvSrc` fails these checks).
 - **A missed turn**: until the vehicle is 40 m off, the tilted map keeps the
   route's direction after the turn (the vehicle moves sideways on the
   screen), then the station's track, then the new route's - each turned at
