@@ -1447,11 +1447,12 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
             if (!cl.empty() && !has_len) { rd_send(res, roads::Reply{400, "Bad length"}, true); return; }
             // a refusal before the body: answered at once, the body read and dropped to its end
             // (a browser reads no answer before it has sent the whole body: a connection
-            // closed under it is "network error", not the sentence), then the connection closed
+            // closed under it is "network error", not the sentence); the connection stays open.
+            // The handler only feeds uWS's idle timer while a large body is dropped: no close
+            // in it - in the read that brought the headers the answer is still in the cork buffer
             auto refuse_early = [res, has_len, len](const roads::Reply& r) {
                 rd_send(res, r, !has_len);
-                if (has_len && len > 0)
-                    res->onData([res](std::string_view, bool last) { if (last) res->close(); });
+                if (has_len && len > 0) res->onData([](std::string_view, bool) {});
             };
             if (!request_name_ok(name)) { refuse_early(roads::Reply{400, "Not a valid file name"}); return; }
             struct St {
@@ -1480,10 +1481,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 st->up.reset();
             });
             res->onData([res, st](std::string_view chunk, bool last) {
-                if (!st->up) {
-                    if (last && st->answered) res->close();   // a refusal's dropped body ended
-                    return;
-                }
+                if (!st->up) return;   // answered: the rest of the body dropped, the connection kept (rule S4)
                 bool pause = false;
                 if (!roads::upload_data(st->up, chunk, &pause)) { st->up.reset(); return; }   // (its answer is on the way)
                 if (last) { roads::upload_finish(st->up); return; }

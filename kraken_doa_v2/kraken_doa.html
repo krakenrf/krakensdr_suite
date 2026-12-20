@@ -33309,6 +33309,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (r.state === 'ready') {
         const d = typeof r.osm_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.osm_date) ? r.osm_date : '';
         line = `<div class="l2">${offB(r.bytes)}${d ? ' · roads of ' + d : ''}</div>`;
+        // its newer file failed (rule S12's why on a ready row): a third line, the old file is in use.
+        // (the warning colour by .l2 .w: .map-off .l2's grey comes after .map-off .why; one inline span,
+        // so a long why wraps under its icon)
+        if (typeof r.why === 'string' && r.why) line += `<div class="l2 why"><span class="w">${icon('warn', 't')}<span>Old file kept: ${offTx(r.why)}</span></span></div>`;
         b = btn('rdshow', 'fit', 'Show', 'Fit the map to this region.', id) + btn('rddel', 'trash', 'Delete', 'Delete this road data.', id);
       } else if (r.state === 'uploading' || r.state === 'preparing') {
         line = `<div class="l2">${r.state === 'uploading' ? 'Uploading' : 'Preparing'} ${pct} %</div>`;
@@ -33318,7 +33322,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         line = `<div class="l2">Waiting</div>`;
         b = btn('rdcancel', 'stop', 'Cancel', 'Stop adding this file.', id);
       } else if (r.state === 'failed') {
-        line = `<div class="l2 why">${icon('warn', 't')}<span>Failed: ${offTx(r.why || '')}</span></div>`;
+        line = `<div class="l2 why"><span class="w">${icon('warn', 't')}<span>Failed: ${offTx(r.why || '')}</span></span></div>`;
         b = btn('rddel', 'trash', 'Delete', 'Delete this road data.', id);
       } else return '';   // (a state of a newer receiver)
       return `<div class="off-set" data-k="r:${escapeHtml(id)}"><div class="l1"><span class="nm" title="${nm}">${nm}</span>${b}</div>${line}${extra}</div>`;
@@ -33371,12 +33375,22 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       rdCmd('ROADS_DEL', {id}, a => { if (!a.ok) rdSay(a.error || 'Refused by the receiver'); });
     });
   }
-  // Cancel (P4): this page's own upload is aborted and deleted; anything else just deleted. Asks nothing
+  // Cancel (P4): ROADS_DEL; this page's own upload is aborted too. The receiver takes only what is on the
+  // way: a region that was ready stays ready (rule S13). Asks nothing. Own upload: once the receiver lists
+  // it on the way, ROADS_DEL first and the request aborted at its answer (an abort first ends the upload
+  // before ROADS_DEL comes, which then finds a ready region alone and deletes it); before that, the
+  // abort alone (rule S5)
   function rdCancel(id) {
-    const own = rdUp && rdUp.id === id;
-    if (own) { const u = rdUp; rdUp = null; u.ctl.abort(); offRender(); }
-    if (!own || (rdState && rdState.regions.some(x => x && x.id === id)))
-      rdCmd('ROADS_DEL', {id}, a => { if (!a.ok && !own) rdSay(a.error || 'Refused by the receiver'); });
+    if (rdUp && rdUp.id === id) {
+      const u = rdUp, stop = () => u.ctl.abort();
+      rdUp = null;
+      offRender();
+      const r = rdState && rdState.regions.find(x => x && x.id === id);
+      if (!r || !/^(uploading|queued|preparing)$/.test(r.state) || !rdCmd('ROADS_DEL', {id}, stop)) stop();
+      else setTimeout(stop, 16000);
+      return;
+    }
+    rdCmd('ROADS_DEL', {id}, a => { if (!a.ok) rdSay(a.error || 'Refused by the receiver'); });
   }
   // Add file (P3): the file itself as the body of one fetch POST (the browser streams it from the disk);
   // the progress is the receiver's (its "uploading" pct)

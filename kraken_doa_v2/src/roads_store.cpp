@@ -8,6 +8,7 @@
 #include "roads_store.hpp"
 #include "roads_preamble.hpp"
 #include "config.hpp"
+#include "globals.hpp"
 #include "geo_address.hpp"
 #include "networking/websocket_server.hpp"
 #include "utils/disk_util.hpp"
@@ -23,6 +24,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -66,6 +68,10 @@ constexpr uint64_t UP_LOW = 4u << 20;         // ... and resumed below this
 constexpr size_t HEAD_MAX = 4 + 65535;        // an extract's first bytes looked at (rule S4)
 constexpr int64_t SILENCE_DEFAULT_S = 1800;   // an importer whose progress stands still this long is stopped
 constexpr size_t MAX_JOBS = 256;              // commands queued for the store thread
+constexpr int64_t START_DELAY_MS = 5000;      // no compile sooner after the start: a dead receiver's importer may still be ending (rule S9)
+constexpr int64_t STOP_GRACE_MS = 1000;       // an importer stopped from outside: this long to see whether the receiver stops too (rule S8)
+constexpr int EXEC_FAILED = 127;              // kproc's exit code of a child whose exec failed (Linux, macOS)
+const char* const WHY_CANT_START = "Preparing can't start - restart the receiver";
 
 int64_t steady_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -137,7 +143,9 @@ std::string utc_date(int64_t s) {
     return b;
 }
 
-// this program's own executable (the importer is this executable in another mode, rule I1)
+// this program's own executable (the importer is this executable in another mode, rule I1). Linux:
+// /proc/self/exe itself, not the path it names - a file rebuilt or replaced on disk under a running
+// receiver ("... (deleted)") changes nothing, the running executable is started (rule S8)
 std::string self_exe() {
 #ifdef _WIN32
     std::wstring p(32768, L'\0');
@@ -154,10 +162,7 @@ std::string self_exe() {
     if (_NSGetExecutablePath(raw, &size) != 0 || !realpath(raw, buf)) return "";
     return buf;
 #else
-    char buf[4096];
-    const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-    if (n <= 0) return "";
-    return std::string(buf, static_cast<size_t>(n));
+    return "/proc/self/exe";
 #endif
 }
 
@@ -178,7 +183,9 @@ struct Region {
     int64_t fmtime = 0;
     bool bad_file = false;    // a <id>.kroads put in by hand that fails rule F3 (rule S11): Delete removes it
     std::string file_why;     // ... and rule F3's sentence for it
-    std::string why;          // the last compile's failure (shown while there is no road file and no job)
+    std::string why;          // the last compile's failure: a failed row's sentence; on a ready row its newer
+                              // extract's failure (rule S12), until the next upload, a delete or a restart
+    bool held = false;        // the importer could not be started: its extract is kept for the next start (rule S8)
 };
 // A row with no job and no road file is `failed`; its sentence:
 std::string why_of(const Region& r) {
@@ -360,7 +367,7 @@ std::string build_body() {
         if (!first) o << ',';
         first = false;
         o << "{\"id\":\"" << json_escape(r->id) << "\",\"name\":\"" << json_escape(r->id) << "\",\"state\":\"" << st
-          << "\",\"why\":\"" << (st == "failed" ? json_escape(why_of(*r)) : std::string()) << "\",\"pct\":" << pct
+          << "\",\"why\":\"" << (st == "failed" ? json_escape(why_of(*r)) : ready ? json_escape(r->why) : std::string()) << "\",\"pct\":" << pct
           << ",\"stage\":\"" << (st == "preparing" && r->stage >= 0 && r->stage < 4 ? STAGES[r->stage] : "") << "\",\"bytes\":" << bytes
           << ",\"osm_date\":\"" << (ready && r->pre.osm_time_s > 0 ? utc_date(r->pre.osm_time_s) : std::string()) << "\",\"created_ms\":"
           << (ready ? r->pre.created_ms : 0) << ",\"bbox\":[";
@@ -439,10 +446,14 @@ void upload_main(UploadP u) {
         fail = "the upload ended after " + std::to_string(written) + " of " + std::to_string(u->length) + " bytes";
     bool placed = false;
     if (!aborted && fail.empty()) {
-        if (fs_replace(part, final_path) != 0) fail = std::string("can't put the file in place: ") + std::strerror(errno);
+        // a cut while the file was being synced (ROADS_DEL, the receiver's stop): nothing is placed - on
+        // Windows the delete could not remove the open .upload (the abort flag is set under this lock)
+        std::lock_guard<std::mutex> lk(u->mu);
+        if (u->abort) aborted = true;
+        else if (fs_replace(part, final_path) != 0) fail = std::string("can't put the file in place: ") + std::strerror(errno);
         else placed = true;
-        fs_fsync_dir(DIR);
     }
+    if (placed) fs_fsync_dir(DIR);
     if (!placed) remove_quiet(part);
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -617,14 +628,59 @@ kproc::ExitStatus stop_child(Child& c) {
     return st;
 }
 
+// a compile failed: a region without a road file is `failed`; one with a road file stays `ready` with
+// it (rule S7) and says why its newer extract failed (rule S12)
 void set_failed(Region& r, const std::string& why) {
     r.job = Job::None;
-    if (r.has_file) return;   // rule S7: the old road file stays
     r.why = why;
 }
 
+// the receiver is being stopped (its stop signal, a restart, roads::stop()): true as soon as it is,
+// false when it was not within wait_ms (the store thread)
+bool receiver_stopping(int64_t wait_ms) {
+    const int64_t end = steady_ms() + wait_ms;
+    for (;;) {
+        if (g_stopping.load() || !running.load()) return true;
+        if (steady_ms() >= end) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
+// an importer that ended as told to stop: exit 5 (rule I4), or SIGTERM / SIGINT / SIGHUP (Windows: the
+// console's Ctrl+C / close, 0xC000013A) - not by the store's own stop
+bool ended_as_stopped(const kproc::ExitStatus& st) {
+    if (st.killed_by_us) return false;
+    if (st.exited()) return st.code == 5;
+    if (!st.signaled()) return false;
+    return st.signal == SIGTERM || st.signal == SIGINT
+#ifdef SIGHUP
+           || st.signal == SIGHUP
+#endif
+        ;
+}
+
+int64_t g_t_start = 0;   // the store thread's start (steady ms)
+
+// the importer could not be started (rule S8): its extract is kept for the next start, the count as
+// it was before, the row failed with the sentence (a ready region stays ready and says it)
+void cant_start(const std::string& id, int tries, const std::string& detail) {
+    std::cerr << "Road data: the importer can't be started for " << L(id) << ": " << L(detail) << " - the extract is kept" << std::endl;
+    remove_attempt(id);
+    write_try(id, tries);
+    std::lock_guard<std::mutex> lk(g_mu);
+    auto it = g_regions.find(id);
+    if (it != g_regions.end()) {
+        set_failed(it->second, WHY_CANT_START);
+        it->second.held = true;
+        it->second.pct = 0;
+        it->second.stage = -1;
+    }
+    changed();
+}
+
 void start_next() {
-    if (g_child || g_stopping.load()) return;
+    if (g_child || g_stopping.load() || !running.load()) return;
+    if (steady_ms() - g_t_start < START_DELAY_MS) return;   // rule S9: a dead receiver's importer may still be ending
     std::string id;
     uint64_t bytes = 0;
     {
@@ -669,7 +725,7 @@ void start_next() {
     else exe = self_exe();
     kproc::SpawnOptions o;
     o.argv = {exe, "--roads-import", extract, in_dir(id + ".kroads.part"), "--name", id, "--mem-mb", std::to_string(mem),
-              "--tmp", in_dir("tmp-" + id), "--threads", "1"};
+              "--tmp", in_dir("tmp-" + id), "--threads", "1", "--stop-with-parent"};
     o.in = kproc::Stdio::Null;
     o.out = kproc::Stdio::Pipe;
     o.err = kproc::Stdio::Pipe;
@@ -683,14 +739,7 @@ void start_next() {
     c->try_before = tries;
     std::string err;
     if (exe.empty() || !c->p->spawn(o, &err)) {
-        std::cerr << "Road data: the importer can't be started: " << L(exe.empty() ? "no executable" : err) << std::endl;
-        remove_attempt(id);
-        remove_quiet(extract);
-        write_try(id, 0);
-        std::lock_guard<std::mutex> lk(g_mu);
-        auto it = g_regions.find(id);
-        if (it != g_regions.end()) set_failed(it->second, "Preparing failed");
-        changed();
+        cant_start(id, tries, exe.empty() ? "no executable" : err);
         return;
     }
     std::cout << "Road data: preparing " << L(id) << " (" << mb(bytes) << ", " << mem << " MB of memory)" << std::endl;
@@ -707,11 +756,51 @@ void start_next() {
     changed();
 }
 
+// an importer ended as told to stop, not by the store (rule S8): the receiver is being stopped by the
+// same signal (a shutdown, pkill, a closed console) -> rule S14 (the extract kept, the count taken
+// back); otherwise a stop in the middle (rule S9): the extract and the count stay, the compile is
+// queued again (its next start finds the count: a second such end is the last)
+void child_stopped_outside(const kproc::ExitStatus& st) {
+    Child& c = *g_child;
+    const std::string id = c.id;
+    const bool rx_stops = receiver_stopping(STOP_GRACE_MS);
+    remove_attempt(id);
+    if (rx_stops) write_try(id, c.try_before);
+    if (rx_stops)
+        std::cout << "Road data: preparing " << L(id) << " stopped with the receiver (" << st.describe()
+                  << ") - it starts again at the next start" << std::endl;
+    else
+        std::cerr << "Road data: preparing " << L(id) << " was stopped from outside (" << st.describe() << ") - it starts again" << std::endl;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        auto it = g_regions.find(id);
+        if (it != g_regions.end()) {
+            it->second.job = Job::Queued;   // (its place in the queue kept)
+            it->second.pct = 0;
+            it->second.stage = -1;
+        }
+    }
+    g_child.reset();
+    changed();
+}
+
 // the importer has ended (not by the store's own stop)
 void child_ended(const kproc::ExitStatus& st, const std::string& forced_why = "") {
     Child& c = *g_child;
     const std::string id = c.id, part = in_dir(id + ".kroads.part"), dest = in_dir(id + ".kroads");
     const int64_t secs = (steady_ms() - c.t0 + 500) / 1000;
+    if (forced_why.empty() && ended_as_stopped(st)) {
+        child_stopped_outside(st);
+        return;
+    }
+    // its exec failed (posix: kproc's child exits 127 before the program runs; the importer's own codes
+    // are 0 - 5): it could not be started (rule S8)
+    if (forced_why.empty() && st.exited() && st.code == EXEC_FAILED && c.stage < 0 && c.error_sentence.empty()) {
+        const int tries = c.try_before;
+        g_child.reset();
+        cant_start(id, tries, "exit status 127");
+        return;
+    }
     Preamble pre;
     std::string fwhy;
     bool ok = forced_why.empty() && st.ok() && exists(part) && preamble_read(part, &pre, &fwhy);
@@ -754,6 +843,7 @@ void child_ended(const kproc::ExitStatus& st, const std::string& forced_why = ""
                 r.has_file = true;
                 r.bad_file = false;
                 r.why.clear();
+                r.held = false;
                 r.pre = pre;
                 r.gen = ++g_gen;
                 r.fsize = size_of(dest);
@@ -836,6 +926,7 @@ void scan_folder(bool at_start) {
         for (auto& id : gone) {
             Region& r = g_regions[id];
             if (r.has_file) released.push_back(id);
+            if (r.has_file && !r.held) r.why.clear();   // (a ready row's "old file kept": no old file now)
             r.has_file = r.bad_file = false;
             if (r.job == Job::None && r.why.empty()) g_regions.erase(id);
         }
@@ -886,7 +977,8 @@ void scan_folder(bool at_start) {
         {
             std::lock_guard<std::mutex> lk(g_mu);
             auto it = g_regions.find(id);
-            if (it != g_regions.end() && it->second.job != Job::None) continue;   // (its own extract, or a second file for it: left alone)
+            // (its own extract, or a second file for it; an extract kept after a failed start waits for the next start)
+            if (it != g_regions.end() && (it->second.job != Job::None || it->second.held)) continue;
             size_t rows = g_regions.size() - (it != g_regions.end() ? 1 : 0);
             if (rows >= static_cast<size_t>(ROADS_MAX_REGIONS)) {
                 if (!warned_full) std::cerr << "Road data: " << ROADS_MAX_REGIONS << " regions - " << L(e->name) << " is left alone" << std::endl;
@@ -947,10 +1039,12 @@ void refuse_ack(const std::string& req, const std::string& why) {
     publish(&a);
 }
 
-// ROADS_DEL (rule S13): the region in any state, every file of it
+// ROADS_DEL (rule S13): the newest thing of the region. A road file in use with a newer extract on
+// the way over it: only what is on the way goes, the road file stays untouched (no release hook).
+// Otherwise the region in any state, every file of it
 void cmd_del(const std::string& req, const std::string& id) {
     UploadP up;
-    bool preparing = false, had_file = false, found = false;
+    bool preparing = false, had_file = false, found = false, on_way = false;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         auto it = g_regions.find(id);
@@ -959,6 +1053,7 @@ void cmd_del(const std::string& req, const std::string& id) {
         if (it->second.job == Job::Uploading && g_up && g_up->id == id) up = g_up;
         preparing = it->second.job == Job::Preparing;
         had_file = it->second.has_file;
+        on_way = it->second.job != Job::None;
         }
     }
     if (!found) { refuse_ack(req, "No such region"); return; }
@@ -975,6 +1070,25 @@ void cmd_del(const std::string& req, const std::string& id) {
         std::cout << "Road data: preparing " << L(id) << " stopped (" << st.describe() << ")" << std::endl;
         g_child.reset();
     }
+    if (had_file && on_way) {   // the newer extract cancelled: the region is ready again with its road file
+        remove_attempt(id);
+        for (const char* suf : {".osm.pbf", ".upload", ".try", ".try.tmp"}) remove_quiet(in_dir(id + suf));
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            auto it = g_regions.find(id);
+            if (it != g_regions.end()) {
+                it->second.job = Job::None;
+                it->second.pct = 0;
+                it->second.stage = -1;
+                it->second.why.clear();
+                it->second.held = false;
+            }
+        }
+        std::cout << "Road data: the newer file of " << L(id) << " cancelled - its road file stays" << std::endl;
+        Ack a{req, "", true};
+        publish(&a);
+        return;
+    }
     if (had_file) call_hook(id);   // rule S15: before the file is deleted
     remove_attempt(id);
     for (const char* suf : {".kroads", ".osm.pbf", ".upload", ".try", ".try.tmp"}) remove_quiet(in_dir(id + suf));
@@ -988,6 +1102,7 @@ void cmd_del(const std::string& req, const std::string& id) {
 }
 
 void store_main() {
+    g_t_start = steady_ms();
     refresh_free();
     scan_folder(true);
     publish(nullptr);
@@ -1203,7 +1318,6 @@ UploadP upload_begin(std::string_view name, bool has_length, uint64_t length, Do
     const std::string id = id_from_name(name);
     if (id.empty() || !fs_portable_name(std::string(name)) || !fs_portable_name(id + ".osm.pbf")) return refuse(400, "Not a valid file name");
     if (!has_length) return refuse(411, "The upload needs a length");
-    if (length < 4) return refuse(415, "Not an OpenStreetMap extract (.osm.pbf)");
     if (!g_started.load() || g_stopping.load()) return refuse(503, "Road data is not running");
     auto u = std::make_shared<Upload>();
     {
@@ -1226,6 +1340,7 @@ UploadP upload_begin(std::string_view name, bool has_length, uint64_t length, Do
             if (avail < need)
                 return refuse(507, "Not enough free space: " + mb(uint64_t(std::max(0.0, avail))) + " free, " + mb(uint64_t(need)) + " needed");
         }
+        if (length < 4) return refuse(415, "Not an OpenStreetMap extract (.osm.pbf)");   // (after the checks of the store's state)
         u->id = id;
         u->name = std::string(name);
         u->length = length;
@@ -1234,7 +1349,8 @@ UploadP upload_begin(std::string_view name, bool has_length, uint64_t length, Do
         r.id = id;
         r.job = Job::Uploading;
         r.job_bytes = length;
-        r.why.clear();   // (a failed row: the new upload takes its place)
+        r.why.clear();   // (a failed row: the new upload takes its place; a ready row's "old file kept" goes)
+        r.held = false;
         g_up = u;
     }
     {
