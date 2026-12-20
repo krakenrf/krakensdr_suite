@@ -220,7 +220,59 @@ as above. What each change did, on New Zealand's file (`nz64_new.kroads`,
 made by this tree's importer). Scratch `/home/carl/.claude/jobs/2572c977/tmp/nav/b2/`:
 tools in `t/`, outputs in `final/` (first line of each: the commit).
 
-FINAL_TABLE_HERE
+Scans: 400 random pairs in Auckland, 1 500 in Wellington, 1 500 in
+Christchurch (`t/scan2.cpp`; seeds 20261201 - 03), before = the router of
+a6510add, after = 60f0c33a. "Unsaid" = a node where the route's own edges
+turn 60 degrees or more and no step lies within 31 m; "line" = of those,
+the ones where the line itself turns 50 or more (15 m either side).
+
+| Check | Auckland before -> after | Wellington | Christchurch |
+|---|---|---|---|
+| unsaid turns (of them public roads) | 91 (15) -> 6 (4) | 284 (21) -> 10 (6) | 248 (19) -> 9 (7) |
+| of them the line turning 50 or more | 85 -> 0 | 277 -> 0 | 244 -> 0 |
+| `merge` / `exit` at 50 or more | 0 / 0 -> 0 / 0 | 49 / 62 -> 0 / 0 | 39 / 0 -> 0 / 0 |
+| `continue` at 50 or more | 95 -> 0 | 263 -> 0 | 494 -> 0 |
+| `continue` for a name kept under 300 m | 208 -> 0 | 1443 -> 0 | 908 -> 0 |
+| a start on a ring: no or a wrong step | 2 -> 0 | 22 -> 0 | 5 -> 0 |
+| `roundabout` exit 0 or over 6 | 1 -> 0 | 20 -> 143 (below) | 1 -> 0 |
+| steps per route, routes found by both | 15.81 -> 15.70 | 19.10 -> 18.49 | 14.20 -> 13.92 |
+| routes found | 399 -> 399 | 1480 -> 1484 | 1490 -> 1494 |
+
+The unsaid ones left are jogs: the line turns under 50 degrees (3 - 45)
+because the two edges' turns cancel within 15 m (an offset crossing, a
+road's two carriageways meeting). Wellington's exits over 6 are the Basin
+Reserve (a ring of 21 nodes with 3 restricted arms: exits 8 - 11, 142
+routes) and one other large ring (exit 8); before, the restricted arms were
+not counted. The 8 routes found only after were `NO_PATH` before: they start
+50 - 282 m from the road they now take (for the 282 m one: before, all 8
+candidates lay on an island; the 32 reach the open road). Of the routes
+found by both, 459 gained steps, 1 351 lost some (continues for short
+names, a route's end on a ring, R10 joins), 1 559 kept their count. The
+most gained (+4, +5): service roads and tracks whose corners meet other
+pieces (a car park's aisles, a walkway's side tracks: each corner now a
+turn), and turns that were `continue` or `exit`. Two rights 17 m apart
+in a car park onto the road back are one `uturn` (R10's 25 m).
+
+Roundabouts against a count of my own (`t/rbtchk.cpp`, independent of the
+step code: the ring's edges and their ends' out-edges read from the file):
+every ring node in NZ with a restricted or one-way-in arm (5 270), routes
+entering before it and leaving after it, starting on it, ending on it.
+Before: 274 of 4 607 entered counted differently, every start (4 607) had
+no or a wrong step, every end (4 392) said `exit 0`. After: 4 607 / 4 607,
+4 607 / 4 607 and 4 392 / 4 392 agree; of the 450 nodes with a restricted
+way out, 151 were reachable for the comparison and all 151 agree.
+
+Other tests (outputs in `final/`):
+
+| Test | Before | After |
+|---|---|---|
+| synthetic maps (`t/syn.py`, 120 checks: 49 new on two new maps M8, M9) | 96 / 120 (the 24 fails: the new rules) | 120 / 120 |
+| R12 against `t/ref.cpp`, 500 NZ pairs (261 with a heading); R11 twice | 500 / 500, R11 500 / 500 | 500 / 500, R11 500 / 500 |
+| the search unchanged: the same 500 pairs before and after | | 498 with the same road positions, all 498 with the same result and cost; 2 start on another piece (the 32 candidates): `NO_PATH` -> a route |
+| heading, start / destination lat / lon of 1e300, -1e300, NaN, +-inf, 91, -181 (`t/badin.cpp`, 45 runs) | 8 hang (heading +-1e300 / +-inf in `wrap180`; a destination longitude of +-1e300 / +-inf), a bad destination latitude `OK` with `end_gap` NaN | every run returns within 16 ms; a bad position `NO_START` / `NO_DEST`, a bad heading no heading |
+| one time budget: a search slowed by 20 ms every 256 pops, `max_s` 8, a pair whose strict search fails at 7.05 s | the relaxed search finds the route at 9.91 s | `TOO_LONG` at 8.01 s |
+| mutants, one per new check (`t/mut.sh`) | | 19 / 19 caught |
+| g++ 11 `-Wall -Wextra` on `nav_router.cpp` | 0 warnings | 0 warnings; clang 14 `-Wall -Wextra`: 0 of its own |
 
 ## 5. The guidance engine (rules G1 - G22)
 
@@ -402,6 +454,12 @@ run by `stack.sh` as `kraken_doa_nvb` with a stand-in gpsd
   stops on `geo_address.hpp`'s `Json` (an existing header: `std::pair` of an
   incomplete type) - not on its own code.
 - A Pi 4 / 5: not measured (the search's speed there, its memory).
+- The router's fix round (nav-b2, section 4.1): not on a Pi, not on the
+  TEST receiver (the router and its tools only); no MinGW / zig check
+  (not installed). A start and its `roundabout` step share the point at
+  `at` 0: the guidance and the page must take a first step at the start.
+  A ring as large as the Basin Reserve says exit 8 - 11: proposed, a
+  ring of more than 6 exits said by the exit road's name only.
 - Proposed for the contract: (1) R3 - a start against the heading says
   only "Head <direction>"; a separate "Make a U-turn" step at the start
   would read better (the page would need it as a step at the first point);
