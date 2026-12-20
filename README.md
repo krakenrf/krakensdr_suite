@@ -575,7 +575,7 @@ Direction finding needs Coherent mode.
   and its 95 % ellipse. It needs the station's position and heading
   (Station Information → GPS, through gpsd), and the array's ANT0 must face
   the front of the vehicle. The heat map's bearings are the DoA
-  recording's **data points**: the Bearings window's Recording settings
+  recording's **data points**: the Timeline's Recording settings
   (the gear; the map's **DF** panel has a line that opens them) set **A
   data point every** - **by distance** (every so many metres driven; empty
   = automatic, 15-60 m, or 5-1000 m) for driving, or **by time** (every
@@ -608,7 +608,7 @@ Direction finding needs Coherent mode.
   your estimate of the transmitter's power, the map shows how far away the
   transmitter probably is, using the terrain. It is only as good as the
   power estimate and the receiver's level calibration.
-- **Bearings.** The **Bearings** button on the rail opens one timeline of
+- **Timeline.** The **Timeline** button on the rail opens one timeline of
   every VFO's bearings - live, and as far back as the receiver's **DoA
   Recording** keeps (hours to days). The graph shows the bearing (down)
   over time (across); the lobe beside it is the moment at the playhead. In
@@ -669,7 +669,7 @@ or hides the right-hand pane; its **Map** tab is a street or satellite map
 The map's **Layers** button (top left) picks the base map and turns on or off
 what is drawn on it - tracks, masts, the DoA lobes, bearing lines and heat
 map - and the tools: Viewshed and Range (a panel of their own) and Replay
-(the drawings of a file or a range opened in the Bearings window).
+(the drawings of a file or a range opened in the Timeline).
 
 - **Decoded positions**: aircraft, ships, APRS stations, radios sending
   GPS, sondes and more, with their tracks. Click a marker for its details.
@@ -758,7 +758,7 @@ paused in Sweep mode.
   How often an aircraft's or a ship's position is written is the decoder's
   **Positions every** (in its tab, beside Logging).
 - **DoA Recording**: every VFO's bearings, kept all the time up to a size
-  limit (the Bearings window's timeline; **Rec: DoA / Audio** at the top of
+  limit (the **Timeline**; **Rec: DoA / Audio** at the top of
   the window, the settings under the gear); any span or range exported to CSV or
   SQLite (**Export**).
 - **Voice to Text**: tick **Transcribe** on a VFO and what is said there

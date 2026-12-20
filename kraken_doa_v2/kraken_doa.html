@@ -4773,7 +4773,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <button class="btn sm" type="button" id="bh-open" onclick="lrOpenDialog()" aria-label="Open a DoA log" title="Open a DoA log (.csv, .sqlite, .db + its -wal) from this computer, or drop it here"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open</span></button>
               </span>
               <!-- the window over the whole spectrum + waterfall pane and back (bhMaxSet; remembered with the window's state) -->
-              <button type="button" class="btn sm bh-maxb" id="bh-maxbtn" onclick="bhMaxSet(!bhUi.max)" aria-pressed="false" aria-label="Maximise" title="Maximise the Bearings window (Esc: back)"><svg class="ic" aria-hidden="true"><use href="#i-max"/></svg></button>
+              <button type="button" class="btn sm bh-maxb" id="bh-maxbtn" onclick="bhMaxSet(!bhUi.max)" aria-pressed="false" aria-label="Maximise" title="Maximise the Timeline (Esc: back)"><svg class="ic" aria-hidden="true"><use href="#i-max"/></svg></button>
             </span>
             <!-- every installed decoder, filterable (decAllOpen); the tabs are only those in use -->
             <button type="button" class="info-all" id="dec-all-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="dec-all-pop"
@@ -4789,7 +4789,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <!-- the recording's settings (the top line's Recording; bhPopToggle): what the DoA Recording box of
                the sidebar held - an older receiver (no brg_hist interval_ms): its Start / Stop logger (#dr-legacy) -->
           <div class="view-pop bh-pop" id="bh-recpop" role="dialog" aria-label="Recording" hidden>
-            <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>bearings</b> of every VFO with DoA, <b>all the time</b>, on <span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>; past the size limit the oldest go. The <b>Bearings</b> window shows them. For IQ or audio use the <b>IQ &amp; Audio Recorder</b>.</span></span></div>
+            <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>bearings</b> of every VFO with DoA, <b>all the time</b>, on <span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>; past the size limit the oldest go. The <b>Timeline</b> shows them. For IQ or audio use the <b>IQ &amp; Audio Recorder</b>.</span></span></div>
             <div id="dr-new" style="display:none">
               <div class="kv" id="dr-since-row"><span>Since</span><span id="dr-since">&mdash;</span></div>
               <!-- recordings (a receiver with brg_hist.rec - brcRender): the present one (the list itself: the
@@ -5319,7 +5319,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <button type="button" class="rail-btn" id="map-btn" onclick="mapToggle()" title="The right-hand pane: MUSIC DoA and the street / satellite map (positions the decoders report, e.g. ADS-B aircraft)"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg></span><span class="v"><span class="coh-only">DoA &amp; </span>Map</span></button>
       <button type="button" class="rail-btn" id="rail-dec" onclick="railPanel('dec')" title="Digital decoders: one tab per decoder, in the panel under the waterfall"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-decoder"/></svg></span><span class="v">Decoders</span></button>
       <button type="button" class="rail-btn" id="rail-voice" onclick="railPanel('voice')" title="Transcription (Voice to Text): what was said on the VFOs with Transcribe ticked"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-speech"/></svg></span><span class="v">Transcription</span><span class="n" id="rail-voice-n"></span></button>
-      <button type="button" class="rail-btn" id="rail-brg" onclick="railPanel('brg')" title="Bearings: each VFO's bearings, live and recorded"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-bhist"/></svg></span><span class="v">Bearings</span><span class="n lr-n" id="rail-brg-n"></span></button>
+      <button type="button" class="rail-btn" id="rail-brg" onclick="railPanel('brg')" title="Timeline: each VFO's bearings and audio, live and recorded"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-bhist"/></svg></span><span class="v">Timeline</span><span class="n lr-n" id="rail-brg-n"></span></button>
     </span>
     <button type="button" class="rail-btn rail-ai" id="rail-ai" onclick="aiDockToggle()" title="AI assistant"><span class="i"><svg class="ic" aria-hidden="true"><use href="#i-bot"/></svg></span><span class="ai-dot" id="ai-strip-dot">&#9679;</span><span class="v">Assistant</span></button>
     <!-- 🚗 Drive mode (🚗 DRIVE MODE): at the rail's foot - a face of the page, not a panel; in the
@@ -21192,7 +21192,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       if (bn.dataset.html !== h) { bn.dataset.html = h; bn.innerHTML = h; }
       bn.classList.toggle('err', err);
       bn.classList.toggle('past', past);
-      const bt = past ? 'Bearings: PAST - the window\'s clock is at ' + bhTime(bhClk.t, true, true) + ' (its LIVE returns to the present)' : '';
+      const bt = past ? 'Timeline: PAST - the window\'s clock is at ' + bhTime(bhClk.t, true, true) + ' (its LIVE returns to the present)' : '';
       if (bn.title !== bt) bn.title = bt;
     }
   }
@@ -21221,7 +21221,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const voice = infoTab === 'voice', brg = infoTab === 'brg';
     const list = voice || brg ? [] : digTabList();
     const v2tRec = v2tStatus && (v2tStatus.vfos || []).some(v => v.rec);
-    const html = brg ? '<span class="info-title" title="Each VFO\'s bearings, recorded on the receiver">' + icon('bhist') + '<span>Bearings</span></span>' + bhHelp()
+    const html = brg ? '<span class="info-title" title="Each VFO\'s bearings, recorded on the receiver">' + icon('bhist') + '<span>Timeline</span></span>' + bhHelp()
       : voice ? '<span class="info-title" title="Voice to Text: what was said on the VFOs with Transcribe ticked">' +
         (v2tRec ? '<span style="color:#d8625c">&#9679;</span> ' : '') + icon('speech') + '<span>Transcription</span></span>'
       : list.map(t => {
@@ -24880,7 +24880,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
            ['rdfLines', 'Lines', 'Bearing lines: from each lobe\'s peak to the edge of the map (one radio / aircraft: also its earlier bearings), and the bearings taken while driving'],
            ['rdfHeat', 'Heat', 'Where the transmitter probably is (one VFO at a time)']],
       tools: [['vs', 'Viewshed', 'Viewshed: the ground in line of sight of an antenna at the station or any place you pick (right-click the map, a marker or a mast), over the terrain, anywhere in the world (terrain loaded online) - or, in its Signal mode, how reliably the signal gets there, also without line of sight (path loss over the terrain, link budget, clutter, fading)'],
-              ['lr', 'Replay', 'The replay on the map: a DoA log of a drive - the KrakenSDR Android app\'s (.csv / .sqlite) or a file of this receiver\'s DoA Recording - or a range of the recording (the Bearings window\'s Heat map on the map): its track, bearings, lobes and the heat map of where the transmitter is. On: drawn on the map, and a file opens in the Bearings window\'s timeline (with nothing loaded: the window lists the files to open - or drop one on the map). Off: nothing of it on the map - it stays loaded'],
+              ['lr', 'Replay', 'The replay on the map: a DoA log of a drive - the KrakenSDR Android app\'s (.csv / .sqlite) or a file of this receiver\'s DoA Recording - or a range of the recording (the Timeline\'s Heat map on the map): its track, bearings, lobes and the heat map of where the transmitter is. On: drawn on the map, and a file opens in the Timeline (with nothing loaded: the window lists the files to open - or drop one on the map). Off: nothing of it on the map - it stays loaded'],
               ['rg', 'Range', 'Range from signal strength: where the transmitter of the selected lobe probably is - its measured level against the path loss over the terrain (ITU-R P.1812) and your estimate of its EIRP', 'coh-only']]
     };
     groups = groups || ['base', 'show', 'df', 'tools'];
@@ -26754,7 +26754,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const tip = 'The heat map\'s bearings are the DoA recording\'s data points: one per stretch - ' +
       (g.eff === 'time' ? 'every ' + (+(+g.s).toFixed(1)) + ' s' + (g.why === 'fixed' ? ' (a static location or a typed heading: always by time)' : g.why === 'no_position' ? ' (no position: by time)' : '')
                         : (g.m > 0 ? 'every ' + g.m + ' m driven' : 'every 15-60 m driven, from the distance to the estimate (about 52 m before there is one)')) +
-      '. The replay of the recording gives the same heat map. Click: the Recording settings (Bearings window)';
+      '. The replay of the recording gives the same heat map. Click: the Recording settings (Timeline)';
     if ('tip' in b.dataset) { if (b.dataset.tip !== tip) b.dataset.tip = tip; if (b.title) b.title = ''; }
     else if (b.title !== tip) b.title = tip;
   }
@@ -31977,7 +31977,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!L.length) {
       const other = opMode === 'coherent' && Object.values(rdfGrids).some(G => G && G.m && G.m.est);
       mapStatusFlash(other ? 'No transmitter estimate for what the DF panel shows - pick the VFO / radio there that has one'
-                           : 'No transmitter estimate yet: collect bearings while driving (DF panel, coherent mode + GPS), or open a drive\'s DoA log (Bearings → More → Open a recording file…)');
+                           : 'No transmitter estimate yet: collect bearings while driving (DF panel, coherent mode + GPS), or open a drive\'s DoA log (Timeline → Recordings → Open a file…)');
       return;
     }
     // pressed again with the view where it left it: the next estimate
@@ -44422,8 +44422,8 @@ function bhMaxApply() {
   if (!sp) return;
   const on = bhMaxOn();
   if (b) {
-    const t = on ? 'Restore the Bearings window (Esc)'
-                 : 'Maximise the Bearings window (Esc to restore)';
+    const t = on ? 'Restore the Timeline (Esc)'
+                 : 'Maximise the Timeline (Esc to restore)';
     if (tipText(b) !== t) b.title = t;
     if (b.getAttribute('aria-pressed') !== String(on)) b.setAttribute('aria-pressed', String(on));
     const ic = on ? 'unmax' : 'max';
