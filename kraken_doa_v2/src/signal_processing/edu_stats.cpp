@@ -113,6 +113,20 @@ bool Workspace::ensure(int m) {
     return true;
 }
 
+void histogram(const uint8_t* iq, int n, ChannelStats& cs) {
+    cs.hist_i.fill(0);
+    cs.hist_q.fill(0);
+    for (int k = 0; k < n; k++) {
+        cs.hist_i[iq[2 * k]]++;
+        cs.hist_q[iq[2 * k + 1]]++;
+    }
+    cs.i = moments(cs.hist_i, n);
+    cs.q = moments(cs.hist_q, n);
+    cs.clipped_i = cs.hist_i[0] + cs.hist_i[255];
+    cs.clipped_q = cs.hist_q[0] + cs.hist_q[255];
+    cs.clip_frac = (static_cast<double>(cs.clipped_i) + cs.clipped_q) / (2.0 * n);
+}
+
 bool compute(const uint8_t* const* iq, int channels, int n, const Params& p, Workspace& ws, Result& out,
              Timing* timing) {
     out.channels = 0;
@@ -143,21 +157,7 @@ bool compute(const uint8_t* const* iq, int channels, int n, const Params& p, Wor
     out.significance = 1.0 / std::sqrt(static_cast<double>(n));
 
     // histograms and moments
-    for (int c = 0; c < channels; c++) {
-        ChannelStats& cs = out.ch[c];
-        cs.hist_i.fill(0);
-        cs.hist_q.fill(0);
-        const uint8_t* b = iq[c];
-        for (int k = 0; k < n; k++) {
-            cs.hist_i[b[2 * k]]++;
-            cs.hist_q[b[2 * k + 1]]++;
-        }
-        cs.i = moments(cs.hist_i, n);
-        cs.q = moments(cs.hist_q, n);
-        cs.clipped_i = cs.hist_i[0] + cs.hist_i[255];
-        cs.clipped_q = cs.hist_q[0] + cs.hist_q[255];
-        cs.clip_frac = (static_cast<double>(cs.clipped_i) + cs.clipped_q) / (2.0 * n);
-    }
+    for (int c = 0; c < channels; c++) histogram(iq[c], n, out.ch[c]);
     tm.hist_ms = ms_since(t);
 
     const double inv_m = 1.0 / m;

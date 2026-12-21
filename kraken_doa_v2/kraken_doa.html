@@ -5925,6 +5925,7 @@ let eduCalAt = 0, eduCalPendingAt = 0, eduCalShownOk = false;   // when the last
 let eduSmooth = 0;   // the receiver's EDU_SMOOTH: (subarray size, 0 = off)
 let eduOff = null;   // Virtual source: the receiver's {"edu_offset"} ({on, bearing, phase_deg, gain_db}); null: none yet   // the lab action sent, until its reply
 let eduAl = {t: [], d: [], at: 0};
+let eduHist = null, eduHistAt = 0, eduHistAx = [];   // the last {"edu_hist"} (10 / s), when it came, each panel's axes held steady
 let eduSt = null, eduStAt = 0;   // the last {"edu_stats"} (raw-sample statistics) and when it came
 let eduXc = null, eduXcAt = 0, eduLgTop = [];   // the last {"edu_xc"} (the lag graphs), when it came, each graph's y scale   // the alignment view: each channel's reported lag (t) and the drawn one (d)
 let eduPh = {};   // Educational: each VFO's channel phases over the last EDU_PH_SEC s ({id: [{t, ph, coh}]})
@@ -13958,6 +13959,7 @@ function connect() {
           else if(msg.edu_cal || msg.edu_cal_reply) { eduCalOn(msg); }   // CALIBRATION LAB
           else if(msg.edu_offset) { eduOff = msg.edu_offset; eduOffRender(); }   // VIRTUAL SOURCE
           else if(msg.edu_stats) { eduSt = msg.edu_stats; eduStAt = Date.now(); eduStDraw(); }
+          else if(msg.edu_hist) { eduHist = msg.edu_hist; eduHistAt = Date.now(); eduHistDraw(); }   // the histograms, 10 / s
           else if(msg.edu_xc) { eduXc = msg.edu_xc; eduXcAt = Date.now(); eduXcDraw(); eduAlFeed(); }   // the lag graphs, 10 / s
           else if(msg.decoder_secrets || msg.decoder_secrets_notice) { digSecretsOnState(msg); }   // decoder-secrets.md
           else if(msg.submit) { subOnState(msg.submit); }
@@ -18985,54 +18987,69 @@ function eduStGrid(ctx, L, T, pw, ph) {
   ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, L + pw + 8, T + ph + 30);
   ctx.strokeStyle = '#333b46'; ctx.lineWidth = 1; ctx.strokeRect(L + 0.5, T + 0.5, pw, ph);
 }
-function eduStDraw() {
-  const st = eduSt;
+// The histograms, 10 / s ({"edu_hist"}); an older receiver sends them only in {"edu_stats"}, once a second.
+// A panel's byte range and height are kept until the samples clearly leave them, or every block would nudge them
+function eduHistDraw() {
+  const live = eduHist && eduHist.ch && Date.now() - eduHistAt < 3000;
+  const st = live ? eduHist : eduSt;
   const cap = $id('edu-st-cap');
   if (cap) {
     const t = !st ? 'Histograms: waiting' : `Histograms · N = ${st.n} per channel · ` + (st.noise ? 'noise source' : 'antennas');
     if (cap.textContent !== t) cap.textContent = t;
   }
   if (!st || !st.ch || !st.ch.length) return;
-  const M = st.ch.length, sig = st.significance || 0, colOf = i => i === 0 ? '#b5bfcb' : eduChCol(i);
-  // --- histograms: a panel per channel, the bytes within mean +- 4 std
   const H = $id('edu-hist'), CH = H && eduCanvas(H);
-  if (CH) {
-    const {ctx, w, h} = CH;
-    ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
-    const cols = Math.max(1, Math.min(M, Math.floor(w / 120))), rows = Math.ceil(M / cols);
-    const cw = w / cols, chh = h / rows;
-    ctx.font = EDU_FONT; ctx.textBaseline = 'top';
-    for (let i = 0; i < M; i++) {
-      const c = st.ch[i], x0 = (i % cols) * cw, y0 = Math.floor(i / cols) * chh;
-      const T = y0 + 16, B = y0 + chh - 4, Lx = x0 + 4, pw = cw - 8, ph = B - T;
-      const mu = c.i.mean, sd = Math.max(0.5, c.i.std || 0.5);
-      const lo = Math.max(0, Math.floor(mu - 4 * sd)), hi = Math.min(255, Math.ceil(mu + 4 * sd)), nb = hi - lo + 1;
-      let mx = 1;
-      for (let b = lo; b <= hi; b++) mx = Math.max(mx, c.hist_i[b], c.hist_q[b]);
-      const tot = c.hist_i.reduce((a, b) => a + b, 0) || 1, g = tot / (sd * Math.sqrt(2 * Math.PI));
-      mx = Math.max(mx, g);
-      ctx.fillStyle = colOf(i); ctx.globalAlpha = 0.55;
-      for (let b = lo; b <= hi; b++) {
-        const bh = ph * c.hist_i[b] / mx, bx = Lx + pw * (b - lo) / nb;
-        ctx.fillRect(bx, B - bh, Math.max(1, pw / nb - 0.5), bh);
-      }
-      ctx.globalAlpha = 1; ctx.strokeStyle = colOf(i); ctx.lineWidth = 1.2; ctx.beginPath();
-      for (let b = lo; b <= hi; b++) {
-        const xx = Lx + pw * (b - lo + 0.5) / nb, yy = B - ph * c.hist_q[b] / mx;
-        if (b === lo) ctx.moveTo(xx, yy); else ctx.lineTo(xx, yy);
-      }
-      ctx.stroke();
-      ctx.strokeStyle = '#e6edf3'; ctx.setLineDash([3, 3]); ctx.beginPath();   // the Gaussian
-      for (let k = 0; k <= 60; k++) {
-        const b = lo + (hi - lo + 1) * k / 60 - 0.5, yy = B - ph * g * Math.exp(-0.5 * ((b - mu) / sd) ** 2) / mx;
-        const xx = Lx + pw * (b - lo + 0.5) / nb;
-        if (k) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy);
-      }
-      ctx.stroke(); ctx.setLineDash([]);
-      ctx.fillStyle = colOf(i); ctx.textAlign = 'left';
-      ctx.fillText(`CH${i}  σ ${c.i.std.toFixed(1)}`, x0 + 4, y0 + 2);
+  if (!CH) return;
+  const M = st.ch.length, {ctx, w, h} = CH;
+  ctx.fillStyle = '#05080c'; ctx.fillRect(0, 0, w, h);
+  const cols = Math.max(1, Math.min(M, Math.floor(w / 120))), rows = Math.ceil(M / cols);
+  const cw = w / cols, chh = h / rows;
+  ctx.font = EDU_FONT; ctx.textBaseline = 'top';
+  for (let i = 0; i < M; i++) {
+    const c = st.ch[i], x0 = (i % cols) * cw, y0 = Math.floor(i / cols) * chh;
+    const T = y0 + 16, B = y0 + chh - 4, Lx = x0 + 4, pw = cw - 8, ph = B - T;
+    const mu = live ? c.mean : c.i.mean, std = (live ? c.std : c.i.std) || 0, sd = Math.max(0.5, std);
+    const nI = b => (live ? c.i[b - c.lo] : c.hist_i[b]) || 0, nQ = b => (live ? c.q[b - c.lo] : c.hist_q[b]) || 0;
+    // the byte range: mean +- 4 std
+    const l1 = Math.max(0, Math.floor(mu - 4 * sd)), h1 = Math.min(255, Math.ceil(mu + 4 * sd)), tol = Math.max(1, 0.4 * sd);
+    let ax = eduHistAx[i];
+    if (!ax || Math.abs(ax.lo - l1) > tol || Math.abs(ax.hi - h1) > tol) ax = eduHistAx[i] = {lo: l1, hi: h1, top: 0};
+    const lo = ax.lo, hi = ax.hi, nb = hi - lo + 1;
+    // the height, as a share of the samples: rises at once, falls slowly
+    const g = 1 / (sd * Math.sqrt(2 * Math.PI));
+    let pk = g;
+    for (let b = lo; b <= hi; b++) pk = Math.max(pk, nI(b) / st.n, nQ(b) / st.n);
+    ax.top = Math.max(pk, ax.top * (live ? 0.98 : 0.8));
+    const mx = ax.top, yOf = share => B - ph * share / mx;
+    ctx.fillStyle = eduHistCol(i); ctx.globalAlpha = 0.55;
+    for (let b = lo; b <= hi; b++) {
+      const yy = yOf(nI(b) / st.n);
+      ctx.fillRect(Lx + pw * (b - lo) / nb, yy, Math.max(1, pw / nb - 0.5), B - yy);
     }
+    ctx.globalAlpha = 1; ctx.strokeStyle = eduHistCol(i); ctx.lineWidth = 1.2; ctx.beginPath();
+    for (let b = lo; b <= hi; b++) {
+      const xx = Lx + pw * (b - lo + 0.5) / nb, yy = yOf(nQ(b) / st.n);
+      if (b === lo) ctx.moveTo(xx, yy); else ctx.lineTo(xx, yy);
+    }
+    ctx.stroke();
+    ctx.strokeStyle = '#e6edf3'; ctx.setLineDash([3, 3]); ctx.beginPath();   // the Gaussian
+    for (let k = 0; k <= 60; k++) {
+      const b = lo + nb * k / 60 - 0.5, yy = yOf(g * Math.exp(-0.5 * ((b - mu) / sd) ** 2));
+      const xx = Lx + pw * (b - lo + 0.5) / nb;
+      if (k) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy);
+    }
+    ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = eduHistCol(i); ctx.textAlign = 'left';
+    ctx.fillText(`CH${i}  σ ${std.toFixed(1)}`, x0 + 4, y0 + 2);
   }
+}
+function eduHistCol(i) { return i === 0 ? '#b5bfcb' : eduChCol(i); }
+// {"edu_stats"}, once a second: the table (and the histograms of a receiver without {"edu_hist"})
+function eduStDraw() {
+  if (!eduHist || Date.now() - eduHistAt >= 3000) eduHistDraw();
+  const st = eduSt;
+  if (!st || !st.ch || !st.ch.length) return;
+  const M = st.ch.length, colOf = eduHistCol;
   // --- the table
   const tab = $id('edu-st-tab');
   if (tab) {

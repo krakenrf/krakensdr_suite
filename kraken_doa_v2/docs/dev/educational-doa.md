@@ -331,6 +331,17 @@ worker - conventions, lag sign, significance in its header;
   `{"edu_stats":{n, channels, noise, xcorr_lags, significance, ms, ch:[{hist_i,
   hist_q, i:{mean,std,skew,kurt}, q:{...}, clip, lag, peak, phase}]}}`
   (~12 KB). Nothing is kept; a playback's samples count too
+- `{"edu_hist":{n, channels, noise, ch:[{lo, mean, std, i, q}]}}`
+  (2026-12-22: the histograms came once a second with `edu_stats` and looked
+  stuck beside the lag graphs): 10 times a second with `edu_xc`, counted
+  over the whole block (up to 65536 samples, not the 8192 of the fast
+  correlation); `i[k]` / `q[k]` = the count of byte `lo` + k, only the range
+  in use (~4.6 KB at σ 16). `edu_stats` is unchanged (an older page draws
+  from it) and feeds the table, kept at 1 / s so its numbers can be read; a
+  newer page draws the histograms from it when no `edu_hist` comes (an older
+  receiver). The page holds each panel's axes (`eduHistDraw`, `eduHistAx`):
+  the byte range moves only when mean +- 4 σ is off by more than 0.4 σ, the
+  height rises at once and falls 2 % per update
 - The card, top to bottom (Carl, 2026-12-21): Sample alignment; the lag
   graphs (one per channel, heimdall's Cross-Correlation graphs zoomed to
   the peak: |c| over the 65 lags, the peak's lag dashed, its title the lag
@@ -363,7 +374,10 @@ worker - conventions, lag sign, significance in its header;
   phase-only stored measurement. (The first build used heimdall's amp_db
   as the gain: Correct gains would have doubled the errors - found by the
   gains test before it shipped)
-- Tests: `em/t_c.py` (rig, FAKE_LAG 0,40,-25,90,10, 22 checks):
+- Tests: `em/t_c.py` (rig, FAKE_LAG 0,40,-25,90,10, 27 checks; the
+  histograms: 40 updates in 4 s, the largest gap 111 ms, every channel's
+  counts = N, no axis change in 4 s, σ within 3 % of the table's, drawn from
+  `edu_stats` without `edu_hist`):
   statistics arrive with the card open; antennas: |kurtosis| < 0.06,
   nothing clipped; noise source: the statistics' lags 40 / -25 / 90 / 10
   equal heimdall's `channel_lag`, |c| 0.99; the lag graphs: 29 updates in
@@ -381,6 +395,7 @@ worker - conventions, lag sign, significance in its header;
   table reads CH1 -137.5° (heimdall's correction +137.5°) with no dB
 - Cost, only while a page has the card open in Educational mode: the fast
   pass 1.2 ms per 5 x 8192 block on x86 (1.2 % of a core at 10 / s), the
+  histograms 0.17 ms per 5 x 65536 (0.2 % at 10 / s), the
   full one 7.8 ms per 5 x 65536 once a second. Pi 4 estimated (not
   measured) 4-6 x: roughly 5-7 % + 3-5 % of a core
 

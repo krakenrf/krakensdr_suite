@@ -123,6 +123,10 @@ struct Timing {
     double total_ms = 0.0;
 };
 
+// The histograms, moments and clipped share alone (compute() without the
+// correlations): n >= 1 interleaved I, Q byte pairs
+void histogram(const uint8_t* iq, int n, ChannelStats& out);
+
 // false (out cleared to channels = 0) for: iq null or a null channel pointer,
 // channels < 1 or > MAX_CHANNELS, n < 1 or > MAX_SAMPLES, a parameter out of
 // range, a failed FFT allocation. n = 1 works (see UNKNOWN). Lags longer than

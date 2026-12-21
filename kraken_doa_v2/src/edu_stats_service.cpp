@@ -22,10 +22,11 @@ namespace edustats {
 namespace {
 
 constexpr int64_t WANT_MS = 10000;    // a request holds this long
-constexpr int64_t FAST_MS = 100;      // the lag graphs: a cross-correlation 10 times a second
-constexpr int64_t FULL_MS = 1000;     // the full statistics (histograms, moments) once a second
+constexpr int64_t FAST_MS = 100;      // the lag graphs and the histograms: 10 times a second
+constexpr int64_t FULL_MS = 1000;     // the full statistics (the table) once a second
 constexpr int FULL_SAMPLES = 65536;   // per channel (the block's first ones when longer)
-constexpr int FAST_SAMPLES = 8192;    // per channel for the fast pass (FFT 16384: n + the lags)
+constexpr int FAST_SAMPLES = 8192;    // per channel for the fast correlation (FFT 16384: n + the lags);
+                                      // the histograms always count the whole block
 constexpr int XCORR_LAGS = 1024;
 constexpr int XC_HALF = 32;           // the lag graphs get |c| at the peak +- this many lags
 
@@ -127,7 +128,36 @@ std::string xc_json(const edu_stats::Result& r, bool noise, double ms) {
     return s;
 }
 
+// {"edu_hist"}: the histograms alone, only the bins from the first to the last used one
+std::string hist_json(const std::vector<edu_stats::ChannelStats>& chs, int channels, int n, bool noise) {
+    std::string s;
+    s.reserve(8192);
+    s += "{\"edu_hist\":{\"n\":" + std::to_string(n) + ",\"channels\":" + std::to_string(channels) +
+         ",\"noise\":" + (noise ? "true" : "false") + ",\"ch\":[";
+    for (int c = 0; c < channels; c++) {
+        const auto& x = chs[static_cast<size_t>(c)];
+        int lo = 0, hi = 255;
+        while (lo < 255 && !x.hist_i[lo] && !x.hist_q[lo]) lo++;
+        while (hi > lo && !x.hist_i[hi] && !x.hist_q[hi]) hi--;
+        if (c) s += ',';
+        s += "{\"lo\":" + std::to_string(lo) + ",\"mean\":"; fmt_num(s, x.i.mean, "%.6g");
+        s += ",\"std\":"; fmt_num(s, x.i.std);
+        for (const auto* h : {&x.hist_i, &x.hist_q}) {
+            s += h == &x.hist_i ? ",\"i\":[" : ",\"q\":[";
+            for (int b = lo; b <= hi; b++) {
+                if (b != lo) s += ',';
+                s += std::to_string((*h)[static_cast<size_t>(b)]);
+            }
+            s += ']';
+        }
+        s += '}';
+    }
+    s += "]}}";
+    return s;
+}
+
 void worker() {
+    std::vector<edu_stats::ChannelStats> hist(edu_stats::MAX_CHANNELS);
     edu_stats::Workspace ws;
     edu_stats::Result res;
     std::vector<uint8_t> block;
@@ -146,13 +176,18 @@ void worker() {
             g_have = false;
         }
         const uint8_t* ptr[edu_stats::MAX_CHANNELS];
-        for (int c = 0; c < channels; c++) ptr[c] = block.data() + static_cast<size_t>(c) * 2 * n;
+        for (int c = 0; c < channels; c++) {
+            ptr[c] = block.data() + static_cast<size_t>(c) * 2 * n;
+            edu_stats::histogram(ptr[c], n, hist[static_cast<size_t>(c)]);
+        }
+        if (doa_educational.load(std::memory_order_relaxed))
+            WebSocketServer::broadcast_json_message(hist_json(hist, channels, n, noise));
         edu_stats::Params p;
         p.xcorr_lags = XCORR_LAGS;
         p.acf_lags = 0;   // (no autocorrelation, no alignment window: the page shows neither)
         p.window = 0;
         const auto t0 = std::chrono::steady_clock::now();
-        const bool ok = edu_stats::compute(ptr, channels, n, p, ws, res, nullptr);
+        const bool ok = edu_stats::compute(ptr, channels, full ? n : std::min(n, FAST_SAMPLES), p, ws, res, nullptr);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (ok && doa_educational.load(std::memory_order_relaxed)) {
             WebSocketServer::broadcast_json_message(xc_json(res, noise, ms));
@@ -175,7 +210,7 @@ void on_packet(const uint8_t* data, uint32_t channels, uint32_t samples, bool no
     if (t - g_last_take.load(std::memory_order_relaxed) < FAST_MS || g_busy.load(std::memory_order_acquire)) return;
     std::call_once(g_started, [] { g_thread = std::thread(worker); });
     const bool full = t - g_last_full.load(std::memory_order_relaxed) >= FULL_MS;
-    const int n = static_cast<int>(std::min<uint32_t>(samples, full ? FULL_SAMPLES : FAST_SAMPLES));
+    const int n = static_cast<int>(std::min<uint32_t>(samples, FULL_SAMPLES));
     {
         std::lock_guard<std::mutex> lk(g_mu);
         if (g_stop) return;
