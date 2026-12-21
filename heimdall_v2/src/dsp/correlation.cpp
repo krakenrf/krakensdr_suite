@@ -1,6 +1,7 @@
 #include "correlation.hpp"
 #include "../sdr/sdr_pipeline.hpp"
 #include "../sdr/sdr_device.hpp"
+#include "../sdr/pipeline_control.hpp"   // reconfig_in_progress
 #include "../dsp/fft_plan.hpp"
 #include "manual_calibration.hpp"
 #include "../core/config.hpp"
@@ -315,6 +316,108 @@ bool calculate_phase_amplitude_calibration_eigen(
     return true;
 }
 
+// One channel's lag against the reference (samples; the reference
+// transformed at offset NUM_SAMPLES, the channel at 0): the correlation peak,
+// Gaussian-interpolated, then refined from the cross-spectrum phase ramp.
+// corr_plan holds the correlation afterwards (get_correlation_time); peak =
+// the interpolated peak, peak_index = its bin.
+static float measure_channel_lag(FftPlan* corr_plan, const std::complex<float>* ref_fft,
+                                 const std::complex<float>* sig_fft, ParabolicPeak& refined_peak,
+                                 int& peak_index) {
+    corr_plan->cross_correlate(ref_fft, sig_fft);
+    auto* correlation_time = corr_plan->get_correlation_time();
+
+    // |a| < |b| as norms: the same order without two hypotf calls per step
+    auto max_it = std::max_element(correlation_time, correlation_time + CORRELATION_SIZE,
+                             [](const auto& a, const auto& b) { return std::norm(a) < std::norm(b); });
+
+    peak_index = static_cast<int>(std::distance(correlation_time, max_it));
+    refined_peak = gaussian_interpolation(correlation_time, peak_index, CORRELATION_SIZE);
+
+    float lag = refined_peak.refined_index - static_cast<float>(CORRELATION_SIZE / 2);
+
+    // Refine the lag from the cross-spectrum phase ramp. A lag L puts a
+    // phase of -2*pi*k*(L - CS/2)/CS on bin k (the CS/2 comes from the
+    // reference's half-buffer offset). Derotate by the coarse peak
+    // estimate so the residual ramp is small and wrap-free, then fit it
+    // with weighted least squares across the whole band: the slope
+    // leverage of the full 2.4 MHz span gives ~1e-3 sample precision,
+    // and |S|^2 weights make faded bins (garbage phase) harmless.
+    // Adjacent-bin product schemes (tried first) fail here: the per-bin
+    // delay phase is ~1e-5 rad, so either weight fluctuations or faded
+    // bins swamp it with noise.
+    {
+        const auto* cross_spec = corr_plan->get_correlation_freq();
+
+        // Weight cap so a few very strong bins can't dominate the fit
+        double pow_sum = 0.0;
+        for (int k = 0; k < CORRELATION_SIZE; k++) {
+            pow_sum += std::norm(cross_spec[k]);
+        }
+        const double w_cap = 4.0 * pow_sum / CORRELATION_SIZE;
+
+        // Derotate by the INTEGER part of the coarse lag (the DFT shift
+        // theorem in bin index k is exact only for integer shifts). The
+        // remaining FRACTIONAL delay rotates the phase along PHYSICAL
+        // frequency, which in FFT bin order is a V: +slope for k<CS/2,
+        // -slope for the negative-frequency upper half. Fitting against
+        // bin index instead of physical frequency (the original bug)
+        // makes the fit collapse onto bogus fixed points.
+        const int m = static_cast<int>(std::lround(lag));
+        const double step = 2.0 * M_PI *
+            (static_cast<double>(m) - CORRELATION_SIZE / 2) / CORRELATION_SIZE;
+        const std::complex<double> rot_step(std::cos(step), std::sin(step));
+        std::complex<double> rot(1.0, 0.0);
+
+        // Pass 1: integer derotation + find the CONSTANT inter-channel
+        // phase (random tuner PLL phase at startup). It must be removed
+        // before fitting or channels whose constant phase sits near
+        // +/-pi wrap in atan2 and corrupt the slope.
+        static thread_local std::vector<std::complex<float>> zbuf;
+        zbuf.resize(CORRELATION_SIZE);
+        std::complex<double> mean_acc(0.0, 0.0);
+        for (int k = 0; k < CORRELATION_SIZE; k++) {
+            const std::complex<double> z = std::complex<double>(cross_spec[k]) * rot;
+            rot *= rot_step;
+            if ((k & 0x3FF) == 0x3FF) rot /= std::abs(rot);  // fight drift
+            zbuf[k] = std::complex<float>(z);
+            mean_acc += z;
+        }
+        const double phi0 = (std::abs(mean_acc) > 0.0) ? std::arg(mean_acc) : 0.0;
+        const std::complex<float> deph(static_cast<float>(std::cos(-phi0)),
+                                       static_cast<float>(std::sin(-phi0)));
+
+        // Pass 2: weighted LS fit of residual phase vs PHYSICAL frequency
+        double sw = 0.0, swk = 0.0, swp = 0.0, swkk = 0.0, swkp = 0.0;
+        for (int k = 0; k < CORRELATION_SIZE; k++) {
+            const std::complex<float> z = zbuf[k] * deph;
+            const double w = std::min(static_cast<double>(std::norm(z)), w_cap);
+            const double psi = std::atan2(z.imag(), z.real());
+            const double fk = (k < CORRELATION_SIZE / 2)
+                ? static_cast<double>(k)
+                : static_cast<double>(k - CORRELATION_SIZE);
+            sw += w; swk += w * fk; swp += w * psi;
+            swkk += w * fk * fk; swkp += w * fk * psi;
+        }
+
+        const double denom = swkk - swk * swk / std::max(sw, 1e-30);
+        if (sw > 0.0 && denom > 0.0) {
+            const double slope = (swkp - swk * swp / sw) / denom;
+            const float delta = static_cast<float>(-slope * CORRELATION_SIZE / (2.0 * M_PI));
+
+
+            // The residual is relative to the integer peak m; it must be
+            // sub-sample if the peak was right - otherwise keep the
+            // Gaussian estimate (weak/odd signal)
+            if (std::abs(delta) < 0.75f) {
+                lag = static_cast<float>(m) + delta;
+            }
+        }
+    }
+
+    return lag;
+}
+
 void process_correlations(CorrelationResult& correlation_result, FFTProcessingControl& fft_control) {
     std::vector<ComplexBuffer> complex_set;
 
@@ -439,97 +542,12 @@ void process_correlations(CorrelationResult& correlation_result, FFTProcessingCo
 
         // Cross-correlate using the first available plan
         auto* corr_plan = channel_plans[0];
-        corr_plan->cross_correlate(ref_fft, channel_ffts[ch]);
+        ParabolicPeak refined_peak{};
+        int peak_index = 0;
+        const float lag = measure_channel_lag(corr_plan, ref_fft, channel_ffts[ch], refined_peak, peak_index);
         auto* correlation_time = corr_plan->get_correlation_time();
-        
-        // |a| < |b| as norms: the same order without two hypotf calls per step
-        auto max_it = std::max_element(correlation_time, correlation_time + CORRELATION_SIZE,
-                                 [](const auto& a, const auto& b) { return std::norm(a) < std::norm(b); });
-        
-        int peak_index = std::distance(correlation_time, max_it);
-        ParabolicPeak refined_peak = gaussian_interpolation(correlation_time, peak_index, CORRELATION_SIZE);
+        const auto* max_it = correlation_time + peak_index;
 
-        float lag = refined_peak.refined_index - static_cast<float>(CORRELATION_SIZE / 2);
-
-        // Refine the lag from the cross-spectrum phase ramp. A lag L puts a
-        // phase of -2*pi*k*(L - CS/2)/CS on bin k (the CS/2 comes from the
-        // reference's half-buffer offset). Derotate by the coarse peak
-        // estimate so the residual ramp is small and wrap-free, then fit it
-        // with weighted least squares across the whole band: the slope
-        // leverage of the full 2.4 MHz span gives ~1e-3 sample precision,
-        // and |S|^2 weights make faded bins (garbage phase) harmless.
-        // Adjacent-bin product schemes (tried first) fail here: the per-bin
-        // delay phase is ~1e-5 rad, so either weight fluctuations or faded
-        // bins swamp it with noise.
-        {
-            const auto* cross_spec = corr_plan->get_correlation_freq();
-
-            // Weight cap so a few very strong bins can't dominate the fit
-            double pow_sum = 0.0;
-            for (int k = 0; k < CORRELATION_SIZE; k++) {
-                pow_sum += std::norm(cross_spec[k]);
-            }
-            const double w_cap = 4.0 * pow_sum / CORRELATION_SIZE;
-
-            // Derotate by the INTEGER part of the coarse lag (the DFT shift
-            // theorem in bin index k is exact only for integer shifts). The
-            // remaining FRACTIONAL delay rotates the phase along PHYSICAL
-            // frequency, which in FFT bin order is a V: +slope for k<CS/2,
-            // -slope for the negative-frequency upper half. Fitting against
-            // bin index instead of physical frequency (the original bug)
-            // makes the fit collapse onto bogus fixed points.
-            const int m = static_cast<int>(std::lround(lag));
-            const double step = 2.0 * M_PI *
-                (static_cast<double>(m) - CORRELATION_SIZE / 2) / CORRELATION_SIZE;
-            const std::complex<double> rot_step(std::cos(step), std::sin(step));
-            std::complex<double> rot(1.0, 0.0);
-
-            // Pass 1: integer derotation + find the CONSTANT inter-channel
-            // phase (random tuner PLL phase at startup). It must be removed
-            // before fitting or channels whose constant phase sits near
-            // +/-pi wrap in atan2 and corrupt the slope.
-            static thread_local std::vector<std::complex<float>> zbuf;
-            zbuf.resize(CORRELATION_SIZE);
-            std::complex<double> mean_acc(0.0, 0.0);
-            for (int k = 0; k < CORRELATION_SIZE; k++) {
-                const std::complex<double> z = std::complex<double>(cross_spec[k]) * rot;
-                rot *= rot_step;
-                if ((k & 0x3FF) == 0x3FF) rot /= std::abs(rot);  // fight drift
-                zbuf[k] = std::complex<float>(z);
-                mean_acc += z;
-            }
-            const double phi0 = (std::abs(mean_acc) > 0.0) ? std::arg(mean_acc) : 0.0;
-            const std::complex<float> deph(static_cast<float>(std::cos(-phi0)),
-                                           static_cast<float>(std::sin(-phi0)));
-
-            // Pass 2: weighted LS fit of residual phase vs PHYSICAL frequency
-            double sw = 0.0, swk = 0.0, swp = 0.0, swkk = 0.0, swkp = 0.0;
-            for (int k = 0; k < CORRELATION_SIZE; k++) {
-                const std::complex<float> z = zbuf[k] * deph;
-                const double w = std::min(static_cast<double>(std::norm(z)), w_cap);
-                const double psi = std::atan2(z.imag(), z.real());
-                const double fk = (k < CORRELATION_SIZE / 2)
-                    ? static_cast<double>(k)
-                    : static_cast<double>(k - CORRELATION_SIZE);
-                sw += w; swk += w * fk; swp += w * psi;
-                swkk += w * fk * fk; swkp += w * fk * psi;
-            }
-
-            const double denom = swkk - swk * swk / std::max(sw, 1e-30);
-            if (sw > 0.0 && denom > 0.0) {
-                const double slope = (swkp - swk * swp / sw) / denom;
-                const float delta = static_cast<float>(-slope * CORRELATION_SIZE / (2.0 * M_PI));
-
-
-                // The residual is relative to the integer peak m; it must be
-                // sub-sample if the peak was right - otherwise keep the
-                // Gaussian estimate (weak/odd signal)
-                if (std::abs(delta) < 0.75f) {
-                    lag = static_cast<float>(m) + delta;
-                }
-            }
-        }
-        
         current_lags[ch] = lag;
         
         // Store correlation data at the correct index
@@ -897,6 +915,51 @@ std::string build_correlation_message(const CorrelationResult& correlation_resul
     return std::string(reinterpret_cast<char*>(message.data()), message.size());
 }
 
+// Manual calibration (plain --kerberos or manual mode) with the FFT graphs
+// off and the noise source on: the lags alone, about 5.5 times a second on
+// the newest set, into
+// correlation_result.monitor_lags - so the status's channel_lag always shows
+// them (a lag shift moving them, the raw lags). Two plans: one reference
+// transform, then per channel a transform and the correlation (the same lag
+// as process_correlations, without the traces, phases or WebSocket data).
+static constexpr int LAG_MONITOR_PERIOD_MS = 180;   // > 5 a second with the loop's 10 ms step
+
+static bool lag_monitor_due() {
+    static std::chrono::steady_clock::time_point last{};
+    // (the noise source off: no common signal - nothing to read)
+    if (!manual_cal_only() || operating_mode.load() != OperatingMode::COHERENT ||
+        !bias_tee_enabled.load(std::memory_order_acquire) || reconfig_in_progress.load(std::memory_order_acquire))
+        return false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last < std::chrono::milliseconds(LAG_MONITOR_PERIOD_MS)) return false;
+    last = now;
+    return true;
+}
+
+static void monitor_lags(const std::vector<ComplexBuffer>& set, CorrelationResult& correlation_result) {
+    const int n = static_cast<int>(set.size());
+    if (n < 2 || REF_CHANNEL >= n) return;
+    auto* ref_plan = fft_pool.acquire();
+    auto* ch_plan = fft_pool.acquire();
+    ref_plan->forward(set[REF_CHANNEL], NUM_SAMPLES);
+    std::map<int, float> out;
+    out[REF_CHANNEL] = 0.0f;
+    for (int ch = 0; ch < n; ch++) {
+        if (ch == REF_CHANNEL) continue;
+        ch_plan->forward(set[ch]);
+        ParabolicPeak peak{};
+        int idx = 0;
+        out[ch] = measure_channel_lag(ch_plan, ref_plan->get_output(), ch_plan->get_output(), peak, idx);
+    }
+    fft_pool.release(ref_plan);
+    fft_pool.release(ch_plan);
+    const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    std::lock_guard<std::mutex> lock(correlation_result.data_mutex);
+    correlation_result.monitor_lags.swap(out);
+    correlation_result.monitor_ns = now_ns;
+}
+
 void correlation_processor(CorrelationResult& correlation_result, FFTProcessingControl& fft_control) {
     std::cout << "Starting correlation processor with eigenvalue decomposition" << std::endl;
 
@@ -922,6 +985,16 @@ void correlation_processor(CorrelationResult& correlation_result, FFTProcessingC
                 // measuring coherence. It self-rate-limits and gates internally.
                 maybe_run_coherence_monitor(set);
 #endif
+                if (lag_monitor_due()) {
+                    // the newest set (the queue runs deep with the FFT off)
+                    std::vector<ComplexBuffer> newer;
+                    while (l2_buffer.try_dequeue(newer)) {
+                        l2_buffer_size.fetch_sub(1, std::memory_order_relaxed);
+                        l2_buffer_pool.release(std::move(set));
+                        set = std::move(newer);
+                    }
+                    monitor_lags(set, correlation_result);
+                }
                 l2_buffer_pool.release(std::move(set));  // recycle (was previously dropped)
             }
 

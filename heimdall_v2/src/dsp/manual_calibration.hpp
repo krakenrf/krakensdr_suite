@@ -19,6 +19,7 @@
 // atomics only.
 
 #include <string>
+#include <vector>
 
 enum class ManualStep : int { NONE = 0, LAG = 1, PHASE = 2, FULL = 3 };
 const char* manual_step_name(ManualStep s);
@@ -31,6 +32,13 @@ std::string manual_cal_set_noise(bool on, std::string& msg);
 std::string manual_cal_start_step(ManualStep step, std::string& msg);
 std::string manual_cal_apply(std::string& msg);
 std::string manual_cal_clear(std::string& msg);
+// Lag shift / scramble (lag_shift.hpp): allowed with manual calibration
+// (manual mode or plain --kerberos), coherent mode, nothing calibrating.
+// `fields` gets the reply's extra JSON fields (leading commas).
+std::string manual_cal_shift_lags(const std::vector<double>& samples, double ppm, std::string& msg,
+                                  std::string& fields);
+std::string manual_cal_scramble_lags(double max_samples, double ppm, std::string& msg, std::string& fields);
+std::string manual_cal_cancel_lag_shift(std::string& msg);
 
 // ---- Gates (lock-free; read by the lag / phase / correlation threads).
 // The running step (NONE outside manual mode).
@@ -76,5 +84,6 @@ void manual_enter_uncalibrated(const char* reason, bool park_noise_fft = false);
 
 // The status fields shared by the 8092 status JSON and the web STATE message,
 // with a leading comma: "calibration_mode", "manual_calibration" {...},
-// "channel_lag", "channel_lag_state", "channel_measured".
+// "channel_lag", "channel_lag_state", "channel_measured", "lag_shift",
+// "channel_sample_corr_ppm".
 std::string manual_cal_status_fields();

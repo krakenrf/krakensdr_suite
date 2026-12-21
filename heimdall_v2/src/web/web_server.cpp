@@ -9,6 +9,7 @@
 #include "../dsp/correlation.hpp"  // For build_correlation_message
 #include "../dsp/compensation.hpp" // get_phase_compensation_state (kerberos stale check)
 #include "../dsp/manual_calibration.hpp"
+#include "../dsp/lag_shift.hpp"
 #include "../core/config.hpp"
 #include "../core/logging.hpp"
 #include "../core/utils.hpp"
@@ -161,17 +162,8 @@ static std::string build_state_message() {
         // the station's identity (8092 status: same object): the tab title,
         // favicon, badge and band (docs/dev/station-identity.md)
         + ",\"station\":" + station::json();
-    {
-        // Last calibration check (periodic or Check Calibration)
-        static const char* const results[] = {"none", "ok", "drifted", "no_verdict"};
-        const int r = std::clamp(last_cal_check_result.load(std::memory_order_relaxed), 0, 3);
-        char nums[64];
-        std::snprintf(nums, sizeof(nums), ",\"lag\":%.3f,\"phase\":%.2f",
-                      last_cal_check_lag.load(std::memory_order_relaxed),
-                      last_cal_check_phase.load(std::memory_order_relaxed));
-        s += std::string(",\"cal_check\":{\"result\":\"") + results[r] + "\"" + nums +
-             ",\"running\":" + ((cal_check_running.load() || calibration_check_requested.load()) ? "true" : "false") + "}";
-    }
+    // Last calibration check (periodic or Check Calibration; 8092 status: same object)
+    s += ",\"cal_check\":" + cal_check_json();
 
     // Tunable RF range for the frequency box (depends on --wideband).
     uint64_t rf_min, rf_max;
@@ -504,6 +496,7 @@ void web_server_main(CorrelationResult& correlation_result, FFTProcessingControl
                 // switch, Full Recalibration and Check Calibration go through
                 // here too (the step's rules and its reply).
                 //   CAL_MODE:auto|manual  CAL_STEP:lag|phase|full  CAL_CLEAR
+                //   CAL_SCRAMBLE (scramble_lags with its defaults)
                 {
                     std::string why, msg;
                     bool handled = true;
@@ -519,6 +512,11 @@ void web_server_main(CorrelationResult& correlation_result, FFTProcessingControl
                         else why = manual_cal_start_step(st, msg);
                     } else if (message == "CAL_CLEAR") {
                         why = manual_cal_clear(msg);
+                    } else if (message == "CAL_SCRAMBLE") {
+                        std::string fields;
+                        why = manual_cal_scramble_lags(100.0, LAG_SHIFT_DEFAULT_PPM, msg, fields);
+                    } else if (message == "CHECK_CAL" && lag_shift_active()) {
+                        why = "a lag shift is running";
                     } else if (manual_calibration_mode() &&
                                (message == "BIAS_TEE_ENABLE" || message == "BIAS_TEE_DISABLE")) {
                         why = manual_cal_set_noise(message == "BIAS_TEE_ENABLE", msg);

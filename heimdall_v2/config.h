@@ -219,6 +219,7 @@
 // correlation threads), so it has no RT priority here.
 #define RT_PRIO_USB_READER      20  // per-device librtlsdr async reader threads
 #define RT_PRIO_SAMPLE_DRAIN    15  // L1 -> L2-raw aligned-collection thread
+#define RT_PRIO_LAG_SHIFT       10  // the lag shift's timer (sleeps; ends each register span on time)
 
 // librtlsdr async USB transfer buffers (buf_num passed to rtlsdr_read_async).
 // 0 = library default (15 x 32 KB ~= 102 ms cushion @ 2.4 MSPS). A larger ring

@@ -2,6 +2,7 @@
 #include "fft_plan.hpp"
 #include "per_bin_wls.hpp"
 #include "manual_calibration.hpp"
+#include "lag_shift.hpp"
 #include <iomanip>
 #include <sstream>
 #include "../sdr/sdr_device.hpp"
@@ -428,6 +429,17 @@ void recovery_settings_changed(const char* what) {
     recovery_settings_changed_locked(what);
 }
 
+std::string cal_check_json() {
+    static const char* const results[] = {"none", "ok", "drifted", "no_verdict"};
+    const int r = std::clamp(last_cal_check_result.load(std::memory_order_relaxed), 0, 3);
+    char nums[96];
+    std::snprintf(nums, sizeof(nums), ",\"lag\":%.3f,\"phase\":%.2f",
+                  last_cal_check_lag.load(std::memory_order_relaxed),
+                  last_cal_check_phase.load(std::memory_order_relaxed));
+    return std::string("{\"result\":\"") + results[r] + "\"" + nums + ",\"running\":" +
+           ((cal_check_running.load() || calibration_check_requested.load()) ? "true" : "false") + "}";
+}
+
 void begin_retune_cooldown(const char* what) {
     // Manual calibration (--kerberos, manual mode): no automatic
     // recalibration after a settings change (--kerberos: the noise couples
@@ -437,6 +449,7 @@ void begin_retune_cooldown(const char* what) {
     // gain/side/ring used to run the cooldown, wiping the manual calibration
     // and parking the machine in WAITING_FOR_STABILITY for good.
     if (manual_cal_only()) {
+        lag_shift_cancel(what);   // a lag shift running: its registers back to 0
         manual_cal_note_settings_changed();
         if (get_phase_compensation_state() == PhaseCompensatorState::CONVERGED) {
             manual_cal_stale.store(true, std::memory_order_release);
@@ -506,7 +519,7 @@ void reset_lag_compensation_all_channels() {
             // ~357 ppm of sample-clock skew until its L1 overflowed.
             if (device->compensation.servo_counts != 0) {
                 std::lock_guard<std::recursive_mutex> io(device_io_mutex);
-                if (device->dev) rtlsdr_set_sample_freq_correction_f(device->dev, 0.0f);
+                write_sample_clock_corr(*device, 0.0f);
                 device->compensation.servo_counts = 0;
             }
             device->compensation.state = LagCompensatorState::MEASURING;
@@ -531,6 +544,7 @@ void reset_lag_compensation_all_channels() {
 // full-packet slip (phase compensation cannot represent it, and a locked lag
 // state will not re-measure on its own). Runs only on the watchdog thread.
 void recover_coherence(bool manual) {
+    lag_shift_cancel("a recalibration started");   // a running lag shift stops (registers 0)
     // Under state_mutex: begin_retune_cooldown / the periodic check's restore
     // test the flag under it and then switch the noise source off - set
     // outside it, one could pass the test just before the recovery started and
@@ -1135,7 +1149,7 @@ bool process_channel_lag_compensation(int channel, float lag, float peak_ratio) 
         if (comp.state == LagCompensatorState::SERVOING && comp.servo_counts != 0) {
             {
                 std::lock_guard<std::recursive_mutex> io(device_io_mutex);
-                if (device->dev) rtlsdr_set_sample_freq_correction_f(device->dev, 0.0f);
+                write_sample_clock_corr(*device, 0.0f);
             }
             comp.servo_counts = 0;
             comp.state = LagCompensatorState::MEASURING;
@@ -1288,7 +1302,7 @@ bool process_channel_lag_compensation(int channel, float lag, float peak_ratio) 
                         // device_io_mutex (innermost): shutdown/reconfiguration
                         // close handles under it
                         std::lock_guard<std::recursive_mutex> io(device_io_mutex);
-                        if (device->dev) rtlsdr_set_sample_freq_correction_f(device->dev, apply * kRegStep);
+                        write_sample_clock_corr(*device, apply * kRegStep);
                     }
                     comp.servo_counts = apply;
                     comp.updates_since_write = 0;
@@ -1330,7 +1344,7 @@ bool process_channel_lag_compensation(int channel, float lag, float peak_ratio) 
             // clock drift (it assumes counts=0).
             {
                 std::lock_guard<std::recursive_mutex> io(device_io_mutex);
-                if (device->dev) rtlsdr_set_sample_freq_correction_f(device->dev, 0.0f);
+                write_sample_clock_corr(*device, 0.0f);
             }
             comp.state = LagCompensatorState::SERVOING;
             comp.servo_update_count = 0;
@@ -1401,7 +1415,7 @@ static void park_stale_servo(int channel) {
     if (comp.state != LagCompensatorState::SERVOING || comp.servo_counts == 0) return;
     {
         std::lock_guard<std::recursive_mutex> io(device_io_mutex);
-        if (device->dev) rtlsdr_set_sample_freq_correction_f(device->dev, 0.0f);
+        write_sample_clock_corr(*device, 0.0f);
     }
     std::cerr << "Channel " << channel << ": lag servo had no fresh readings for "
               << SERVO_STALE_MS << " ms (FFT off) - correction register zeroed ("

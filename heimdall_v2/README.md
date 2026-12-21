@@ -302,6 +302,9 @@ echo '{"command":"set_frequency","frequency":433000000}' | nc localhost 8092
 | `set_noise_source` | `enable` (bool) | Manual mode: the noise source on / off (refused while a step runs) |
 | `calibration_step` | `step` (`lag`/`phase`/`full`) | Manual mode: sample sync (lag servo until converged), phase calibration (phasor + per-bin EQ, applied; needs the sync), or both. Answers at once; progress and result in the status `manual_calibration` |
 | `apply_calibration` / `clear_calibration` | — | Manual mode: put the last phase measurement back / remove it (the raw stream; the sample sync stays). Nothing is measured |
+| `shift_lags` | `samples` ([0, s1, ...] per channel, \|s\| ≤ 2000), `ppm?` (default 50) | Manual calibration: move each channel's samples by s_i (its lag then reads old + s_i), timed on the sample-clock register; reply `samples`, `seconds`, `ppm`; progress in the status `lag_shift` |
+| `scramble_lags` | `max_samples?` (default 100), `ppm?` | Manual calibration: a shift by random amounts (\|s\| between max/4 and max per channel) |
+| `cancel_lag_shift` | — | Every register back to 0 now (the part moved so far stays) |
 | `configure_scanner` | `frequency_groups[]`, `dwell_time_ms` | Set up discrete scanner |
 | `start_scanner` / `stop_scanner` | — | Run/stop frequency hopping |
 | `get_scanner_status` | — | Query scanner state |

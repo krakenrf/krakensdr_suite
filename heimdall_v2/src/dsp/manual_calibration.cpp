@@ -2,6 +2,7 @@
 // docs/dev/manual-calibration.md.
 #include "manual_calibration.hpp"
 #include "compensation.hpp"
+#include "lag_shift.hpp"
 #include "../core/config.hpp"
 #include "../core/types.hpp"
 #include "../core/settings.hpp"
@@ -17,7 +18,9 @@
 #include <cstdio>
 #include <iostream>
 #include <mutex>
+#include <random>
 #include <string>
+#include <vector>
 
 extern void clear_l2_buffer();
 extern CorrelationResult correlation_result;
@@ -131,7 +134,7 @@ void park_unconverged_lag() {
         if (c.state == LagCompensatorState::CONVERGED) continue;
         if (c.servo_counts != 0) {
             std::lock_guard<std::recursive_mutex> io(device_io_mutex);
-            if (d->dev) rtlsdr_set_sample_freq_correction_f(d->dev, 0.0f);
+            write_sample_clock_corr(*d, 0.0f);
             c.servo_counts = 0;
         }
         c.state = LagCompensatorState::MEASURING;
@@ -337,7 +340,7 @@ bool manual_step_owns_phase() {
 
 bool manual_cal_try_begin_check() {
     std::lock_guard<std::mutex> lk(manual_mutex);
-    if (run.step != ManualStep::NONE) return false;
+    if (run.step != ManualStep::NONE || lag_shift_active()) return false;
     check_active.store(true, std::memory_order_release);
     return true;
 }
@@ -382,6 +385,7 @@ std::string manual_cal_set_mode(bool manual, std::string& msg) {
         msg = "manual calibration: heimdall calibrates only when asked";
     } else {
         if (run.step != ManualStep::NONE) finish_step_locked("cancelled", "calibration mode set to auto");
+        lag_shift_cancel("calibration mode set to auto");
         calibration_mode_setting.store(0, std::memory_order_release);
         manual_cal_stale.store(false, std::memory_order_release);
         // the normal automatic calibration, from scratch (the watchdog's
@@ -420,6 +424,8 @@ std::string manual_cal_start_step(ManualStep step, std::string& msg) {
         return std::string("a ") + manual_step_name(run.step) + " step is already running";
     if (check_busy()) return "a calibration check is running";
     if (recovery_in_progress.load(std::memory_order_acquire)) return "a recalibration is running";
+    if (lag_shift_active())
+        return "a lag shift is running - wait for it to end (lag_shift.s_left) or cancel it (cancel_lag_shift)";
     if (step == ManualStep::PHASE) {
         int bad = -1;
         if (!all_lags_converged(&bad))
@@ -528,7 +534,103 @@ std::string manual_cal_clear(std::string& msg) {
     return "";
 }
 
+// ---- Lag shift / scramble (lag_shift.hpp)
+
+namespace {
+
+// What refuses a lag shift now ("" = allowed). manual_mutex held.
+std::string shift_refusal_locked() {
+    if (generic_rtlsdr())
+        return "no calibration with generic RTL-SDRs - they run as independent receivers (coherent mode needs a KrakenSDR / KerberosSDR)";
+    if (!manual_cal_only()) return "only with manual calibration (set_calibration_mode manual)";
+    if (operating_mode.load() != OperatingMode::COHERENT) return "only in coherent mode";
+    if (reconfig_in_progress.load(std::memory_order_acquire)) return "element-count reconfiguration in progress";
+    if (discrete_scanner.enabled.load()) return "stop the scanner first";
+    if (run.step != ManualStep::NONE)
+        return std::string("a ") + manual_step_name(run.step) + " step is running - wait for it to end";
+    if (check_busy()) return "a calibration check is running";
+    if (recovery_in_progress.load(std::memory_order_acquire) || force_recalibration.load(std::memory_order_acquire))
+        return "a recalibration is running";
+    return "";
+}
+
+std::string shift_locked(const std::vector<double>& samples, double ppm, std::string& fields) {
+    const std::string why = lag_shift_begin(samples, ppm, fields);
+    if (!why.empty()) return why;
+    bool moved = false;
+    for (size_t i = 0; i < samples.size(); i++) moved = moved || (static_cast<int>(i) != REF_CHANNEL && samples[i] != 0.0);
+    if (moved) {
+        // A phase correction applied now was measured at the old lags: it
+        // stays applied, marked STALE (so is the saved measurement) - as a
+        // sync step does
+        if (get_phase_compensation_state() == PhaseCompensatorState::CONVERGED)
+            manual_cal_stale.store(true, std::memory_order_release);
+        if (meas.valid) meas_stale.store(true, std::memory_order_release);
+    }
+    return "";
+}
+
+}  // namespace
+
+std::string manual_cal_shift_lags(const std::vector<double>& samples, double ppm, std::string& msg,
+                                  std::string& fields) {
+    for (size_t i = 0; i < samples.size(); i++) {
+        if (!std::isfinite(samples[i])) return "samples must be numbers";
+        if (static_cast<int>(i) == REF_CHANNEL && samples[i] != 0.0)
+            return "samples[" + std::to_string(REF_CHANNEL) + "] must be 0 (the reference channel)";
+        if (std::abs(samples[i]) > LAG_SHIFT_MAX_SAMPLES)
+            return "each shift must be within +-" + std::to_string(static_cast<int>(LAG_SHIFT_MAX_SAMPLES)) + " samples";
+    }
+    if (!std::isfinite(ppm) || ppm <= 0) return "ppm must be a positive number";
+    std::lock_guard<std::mutex> lk(manual_mutex);
+    if (const std::string r = shift_refusal_locked(); !r.empty()) return r;
+    const std::string why = shift_locked(samples, ppm, fields);
+    if (why.empty()) msg = "lag shift started";
+    return why;
+}
+
+std::string manual_cal_scramble_lags(double max_samples, double ppm, std::string& msg, std::string& fields) {
+    if (!std::isfinite(max_samples) || max_samples <= 0 || max_samples > LAG_SHIFT_MAX_SAMPLES)
+        return "max_samples must be above 0 and at most " + std::to_string(static_cast<int>(LAG_SHIFT_MAX_SAMPLES));
+    if (!std::isfinite(ppm) || ppm <= 0) return "ppm must be a positive number";
+    std::lock_guard<std::mutex> lk(manual_mutex);
+    if (const std::string r = shift_refusal_locked(); !r.empty()) return r;
+    // Every non-reference channel: uniform in +-max_samples, at least a
+    // quarter of it either way (every channel visibly moves), in 0.1 samples
+    static std::mt19937 rng{std::random_device{}()};
+    std::uniform_real_distribution<double> mag(max_samples / 4, max_samples);
+    std::bernoulli_distribution neg(0.5);
+    const int n = active_channels();
+    std::vector<double> s(static_cast<size_t>(std::max(n, 0)), 0.0);
+    for (int i = 0; i < n; i++) {
+        if (i == REF_CHANNEL) continue;
+        double m = std::round(mag(rng) * 10.0) / 10.0;
+        if (m < max_samples / 4) m = std::ceil(max_samples / 4 * 10.0) / 10.0;
+        if (m > max_samples) m = std::floor(max_samples * 10.0) / 10.0;
+        if (m <= 0) m = max_samples;
+        s[static_cast<size_t>(i)] = neg(rng) ? -m : m;
+    }
+    const std::string why = shift_locked(s, ppm, fields);
+    if (why.empty()) msg = "lags scrambled";
+    return why;
+}
+
+std::string manual_cal_cancel_lag_shift(std::string& msg) {
+    if (generic_rtlsdr())
+        return "no calibration with generic RTL-SDRs - they run as independent receivers (coherent mode needs a KrakenSDR / KerberosSDR)";
+    msg = lag_shift_cancel("cancel_lag_shift") ? "lag shift cancelled (the part moved so far stays)"
+                                               : "no lag shift running";
+    return "";
+}
+
 void manual_cal_tick() {
+    // A lag shift outside what allows one (belt and braces: the mode change,
+    // the scanner start and the calibration mode change cancel it themselves)
+    if (lag_shift_active()) {
+        if (!manual_cal_only()) lag_shift_cancel("calibration mode changed");
+        else if (operating_mode.load() != OperatingMode::COHERENT) lag_shift_cancel("coherent mode was left");
+        else if (discrete_scanner.enabled.load()) lag_shift_cancel("a discrete scan started");
+    }
     if (manual_step_running() == ManualStep::NONE) return;
     std::lock_guard<std::mutex> lk(manual_mutex);
     if (run.step == ManualStep::NONE) return;
@@ -579,6 +681,7 @@ void manual_cal_tick() {
 
 void manual_enter_uncalibrated(const char* reason, bool park_noise_fft) {
     std::lock_guard<std::mutex> lk(manual_mutex);
+    lag_shift_cancel(reason);
     const bool kerb = kerberos_manual_cal_only();
     const bool park = kerb || park_noise_fft;
     if (run.step != ManualStep::NONE) finish_step_locked("failed", std::string(reason) + " - the step was stopped");
@@ -710,19 +813,26 @@ std::string manual_cal_status_fields() {
     std::snprintf(buf, sizeof(buf), ",\"count\":%u,\"s_ago\":%.1f}}", ev.count, ev.count ? secs_since(ev.at) : 0.0);
     s += buf;
 
-    // Per channel: the live lag (samples; null with the FFT graphs off), the
-    // lag machine's state, the live measured phase / gain vs the reference
-    // (null unless this set's phases are a measurement)
+    // Per channel: the live lag (samples; with the FFT graphs off the lag
+    // monitor's reading - manual calibration, coherent mode, the noise source
+    // on, 5 a second - else null), the lag machine's state, the live measured phase / gain vs
+    // the reference (null unless this set's phases are a measurement)
     const int n = active_channels();
     std::string lags = ",\"channel_lag\":[", states = ",\"channel_lag_state\":[", live = ",\"channel_measured\":[";
     {
         std::lock_guard<std::mutex> dl(correlation_result.data_mutex);
         const bool fresh = correlation_result.data_ready;
         const bool measured = correlation_result.phases_measured;
+        const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            Clock::now().time_since_epoch()).count();
+        const bool monitored = !fresh && manual && bias_tee_enabled.load(std::memory_order_acquire) &&
+                               correlation_result.monitor_ns > 0 &&
+                               now_ns - correlation_result.monitor_ns < 1000000000LL;
+        const auto& lag_map = monitored ? correlation_result.monitor_lags : correlation_result.lags;
         for (int i = 0; i < n; i++) {
             if (i) { lags += ","; live += ","; }
-            auto it = correlation_result.lags.find(i);
-            if (fresh && it != correlation_result.lags.end() && std::isfinite(it->second)) {
+            auto it = lag_map.find(i);
+            if ((fresh || monitored) && it != lag_map.end() && std::isfinite(it->second)) {
                 std::snprintf(buf, sizeof(buf), "%.3f", it->second);
                 lags += buf;
             } else {
@@ -751,5 +861,6 @@ std::string manual_cal_status_fields() {
         states += ls == LagCompensatorState::CONVERGED ? "\"converged\"" : ls == LagCompensatorState::SERVOING ? "\"servoing\"" : "\"measuring\"";
     }
     s += lags + "]" + states + "]" + live + "]";
+    s += lag_shift_status_fields();
     return s;
 }

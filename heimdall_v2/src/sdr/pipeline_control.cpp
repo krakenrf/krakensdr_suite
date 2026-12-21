@@ -8,6 +8,7 @@
 #include "../core/settings.hpp"
 #include "../dsp/manual_calibration.hpp"
 #include "../dsp/compensation.hpp"
+#include "../dsp/lag_shift.hpp"
 #include "../dsp/correlation.hpp"
 #include "../net/tcp_data_server.hpp"
 #include "../net/rtl_tcp_server.hpp"
@@ -420,6 +421,8 @@ bool reconfigure_num_elements(int new_n, std::string& err) {
         err = "a reconfiguration is already in progress";
         return false;
     }
+    // A running lag shift stops before the handles are closed (registers 0)
+    lag_shift_cancel("element-count change");
 
     if (pipeline_down) {
         std::cerr << "Reconfiguring: devices are closed after a failed reconfiguration - reopening "

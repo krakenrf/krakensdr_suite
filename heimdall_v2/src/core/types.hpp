@@ -331,6 +331,12 @@ struct CorrelationResult {
     bool phases_measured = false;
     uint64_t data_sequence = 0;
     PhaseCompensatorState phase_state = PhaseCompensatorState::WAITING_FOR_LAG_COMPLETION;
+    // Manual calibration with the FFT graphs off: the lags alone, measured
+    // ~5.5 times a second on the newest set (correlation.cpp) for the
+    // status's channel_lag; monitor_ns = steady_clock ns of that reading (0:
+    // none). Nothing calibrates on them (the lag machines read `lags`).
+    std::map<int, float> monitor_lags;
+    int64_t monitor_ns = 0;
 
     CorrelationResult() = default;  // Use default constructor
     void initialize();  // Domain-specific initialization moved to correlation module

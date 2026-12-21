@@ -15,6 +15,7 @@
 #include "dsp/correlation.hpp"
 #include "dsp/compensation.hpp"
 #include "dsp/manual_calibration.hpp"
+#include "dsp/lag_shift.hpp"
 #include "net/tcp_data_server.hpp"
 #include "net/tcp_control_server.hpp"
 #include "net/rtl_tcp_server.hpp"
@@ -894,6 +895,7 @@ int main(int argc, char* argv[]) {
     // ANY join here risks hanging shutdown (which it did). Instead we release
     // just the RTL-SDR hardware and _Exit; the OS reclaims the threads, the
     // listening sockets (TCP ports) and all remaining handles on exit.
+    lag_shift_cancel("shutdown");   // a running lag shift: registers back to 0 first
     release_hardware();
 
     // _Exit skips static/global destructors that the still-live worker threads

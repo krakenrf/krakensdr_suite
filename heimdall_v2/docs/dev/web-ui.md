@@ -26,7 +26,9 @@ how it is served, its layout and look, and how it was tested.
   `PERIODIC_RECAL_ENABLE` / `_DISABLE`, `PERIODIC_RECAL_PERIOD:<min>`,
   `CHECK_CAL`, `FORCE_RECAL`, `FWD_COMP_ENABLE` / `_DISABLE`,
   `FWD_COMP_AMP_ON` / `_OFF`, `FWD_COMP_FILE:<ch>:<file>`, `RESTART`
-  (answered `RESTART_REPLY:{ok,message}`; STATE `restart_available`).
+  (answered `RESTART_REPLY:{ok,message}`; STATE `restart_available`),
+  `CAL_SCRAMBLE` (answered `CAL_REPLY`, as the other manual calibration
+  commands).
 - **Restart heimdall** (2026-12-17; bottom of the Calibration card, a
   `uiConfirm` worded for the calibration mode): `RESTART` ->
   `request_supervised_restart()` (`core/restart.hpp`, shared with the
@@ -35,7 +37,15 @@ how it is served, its layout and look, and how it was tested.
   in its title. An older heimdall sends no `restart_available`: the row is
   hidden. The socket closes and `connect()` reconnects to the new process
   (`restartPending` cleared in `onopen`). Purpose: fresh sample lags
-  (*manual-calibration.md*, *Lag clear*).
+  (*manual-calibration.md*, *Lag shift and scramble*).
+- **Scramble lags** (2026-12-21; manual calibration block, next to Clear):
+  `CAL_SCRAMBLE` -> `manual_cal_scramble_lags(100, 50 ppm)` (the 8092
+  `scramble_lags` defaults). Disabled with the step buttons, and while a
+  shift runs (STATE `lag_shift.active`; the step buttons and Check
+  Calibration too); the Step line then reads "Scramble lags · N s left". A
+  refusal opens the `uiAlert` like the steps. Tested in headless Chromium
+  (w_lag `t_lag_page.py`: the click sends CAL_SCRAMBLE, the lags move by
+  the reply's samples).
 - **Cross-Correlation zoom** (2026-12-17, Carl: "autozoom into the
   Cross-Correlation graphs so we can see the peak moving"; `#xc-zoom`,
   `localStorage` `heimdall.xcZoom`): Auto | +-16 | +-64 | +-256 | Full.
@@ -126,7 +136,7 @@ client page was redesigned. It now follows the client's palette and rules:
   Compensation. **Right**: Calibration (the channel table, Check Calibration,
   Full Recalibration, the last check; in manual calibration mode the
   Manual calibration block instead of Full Recalibration: Sync Samples,
-  Calibrate Phase, Full Calibration, Clear, and the state,
+  Calibrate Phase, Full Calibration, Clear, Scramble lags, and the state,
   what is applied, the step in progress, the last result and the
   measurement per channel), Phase History, Cross-Correlation. The
   page is at most 1480 px wide, centred. The graphs follow their card's
