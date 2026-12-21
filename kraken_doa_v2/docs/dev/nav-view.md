@@ -40,16 +40,20 @@ Part E leaves all of them as they are.
   the fit is the guard against a future MapLibre. Picture tiles are drawn
   on the plane like the rest: their names turn with them (rule V9 allows
   it; said here and nowhere on the page).
-- **Text.** While turned, `mapCtx.fillText` / `strokeText` are own
-  properties of the context that record each call (its text, its box's
-  middle on the plane from the context's transform, its font and styles)
-  instead of drawing; `dvLabDraw` draws them level on a canvas of the
-  screen's size (`.dv-lab`) at their projected places every frame. In
+- **Text and line work.** While turned, `mapCtx.fillText` / `strokeText`
+  are own properties of the context that record each call (its text, its
+  box's middle on the plane from the context's transform, its font and
+  styles) instead of drawing; so are the path calls, `stroke` and `fill`
+  (round 2, rule V32: see "Round 2: sharp line work"). `dvLabDraw` draws
+  what was recorded, in the order it was drawn, on a canvas of the
+  screen's size at the device's pixel ratio (`.dv-lab`) every frame: the
+  text level at its projected place, the line work through the camera. In
   Tilted a label is scaled by the ground's scale at its place (never
   above 1) and left out under `DV_LAB_MIN` (9) px. From `dvDrawStart` to
   just after `offDraw` the recording is muted: the graticule's edge labels
   are not drawn while turned (rule V14; the offline areas' labels are not
-  drawn in drive mode at all). Labels over the attribution are left out.
+  drawn in drive mode at all), the base map's own drawing stays on the
+  plane. Labels over the attribution are left out.
 - **Input.** While turned, capture-phase listeners on `#map-pane` give
   each pointer event on the canvas `offsetX / offsetY` on the plane (the
   inverse of the camera), so the map's own handlers work unchanged: a
@@ -65,19 +69,24 @@ Part E leaves all of them as they are.
   for the gesture's frozen camera and for browsers that don't.)
 - **Frames.** Between ticks only the camera moves: `dvFrame` steps the
   camera (`dvStep`), sets the vector map's camera and the canvas's
-  matrix, and draws the labels. The plane is drawn again only when the
+  matrix, and draws the sharp canvas again (text and line work). The
+  plane is drawn again only when the
   view leaves it (`dvCovered`), at a zoom, a resize, a view change - or
   when the page's data changes (its own `mapDraw`). Someone else moving
   the map (a fit, the replay's Follow) is caught at the start of the
   next draw (`dvDrawStart`: the plane again around the camera).
-- **Pixels.** The plane's pixel ratio is lowered so that the plane and
-  the labels' canvas hold at most `NAV_VIEW_MAX_MP` megapixels together
-  (the labels' canvas at most ratio 2, 1 if need be); MapLibre's canvas
-  keeps the device's ratio. A change of the device's ratio plans the
-  plane again at the next `mapResize`.
+- **Pixels.** The sharp canvas gets the device's pixel ratio (up to
+  `DV_SHARP_MP` x `NAV_VIEW_MAX_MP` = 3 MP; a bigger screen: the ratio
+  that fits); the plane's ratio is lowered so that the two hold at most
+  `NAV_VIEW_MAX_MP` megapixels together (the plane at least ratio 0.25;
+  if that is still too much, the sharp canvas's ratio is lowered too).
+  MapLibre's canvas keeps the device's ratio. A change of the device's
+  ratio plans the plane again at the next `mapResize`. (Before round 2 the
+  labels' canvas had at most ratio 2 and the plane the rest.)
 - **Leaving.** North up again (a press, Follow off, Whole route, leaving
-  drive mode): the context's own `fillText` back (the own properties
-  deleted), the listeners and the two extra elements removed, the
+  drive mode): the context's own `fillText` and path methods back (the
+  own properties deleted), the listeners and the two extra elements
+  removed, the
   canvas's inline transform and size cleared, both vector maps back to
   bearing 0, pitch 0 and a pitch limit of 0, their camera keys cleared so
   their next frame sets the view as before; then `mapResize` as always.
@@ -92,6 +101,147 @@ Part E leaves all of them as they are.
 - **The fit's linear system** in plane coordinates of thousands of px is
   ill-conditioned: `dvHomog` solves it on the points moved to their
   middle and scaled to about 1, then undoes that.
+
+## Round 2: sharp line work (rule V32, 2026-12-21)
+
+In round 1 the page's line work (the route, the range rings, the DF
+lobes, bearing lines, the estimate's ellipse) was drawn on the plane and
+put on the screen by the `matrix3d`: the plane at a lowered ratio (1.8 at
+400 x 800 ratio 3 in Heading up, 2.1 in Tilted; 0.45 on a 1920 x 1080
+window), then magnified by the camera (up to about 1.5 near the vehicle)
+and resampled by the browser. An edge that North up draws 1.5 device px
+wide (10 - 90 %) stood 3.4 - 4.8 px wide in the turned views on a phone,
+2 - 3.3 px on a desktop window: soft.
+
+**Record and replay.** While turned, `dvHook` gives `mapCtx` own
+properties for the path calls (`beginPath`, `moveTo`, `lineTo`,
+`closePath`, `arc`, `ellipse`, `rect`, the two curves, `arcTo`,
+`roundRect`), `stroke`, `fill`, `fillRect` / `strokeRect`, `clip`,
+`save` / `restore`, the transform calls and the image calls (`DV_HOOK`);
+each passes the call on to the plane's context as before. From the end of `offDraw` to the end of the draw (`dvMute(false)`
+to `dvDrawEnd`) a path is also recorded in plane CSS px (through the
+context's transform; arcs and ellipses flattened in their own space to
+0.1 px at twice the plane's scale, curves on the plane), and a `stroke` /
+`fill` in a plain colour is recorded as an op (the path, the colour, the
+global alpha, the width, caps, joins, miter limit, the context's dash) *instead of*
+drawn on the plane. Text and ops are one list, `dvS.ops`, in the order
+the page drew them. `dvLabDraw` replays it on the sharp canvas every
+frame (`.dv-lab`, the screen's size at the device's ratio):
+
+- a stroke: dashes split on the plane (so they shrink with distance as
+  the line does); each subpath cut at the near plane (`DV_W_MIN`: where
+  the homography's w is 0.15 of the centre's, far below the screen),
+  projected, segments off the screen (64 px margin) left out, points
+  within half a pixel of the last one kept left out; the same path
+  stroked again (a casing, then the line) takes the runs of the time
+  before;
+- Heading up (no pitch): the canvas's own stroke at the line's width x
+  the plane's scale (the same everywhere), at least 1 CSS px;
+- Tilted: the width follows the ground's scale across the line at each
+  point (narrower with distance, as the base map's roads), at least
+  1 CSS px (`min(1, width)`: a thinner line keeps its own width):
+  - a thin line (`DV_THIN` 2 px or less on the ground) and an opaque one
+    (the route, its casing in plain colour): the canvas's own stroke in
+    pieces of one width class (4 % steps thin, 2 % opaque; a class
+    changes only past three quarters of a step), pieces of one class one
+    stroke; an opaque piece begins one point back (its join is its own:
+    the overlap is the same colour);
+  - a translucent wide line (the route's casing at 0.45 - 0.7): its
+    outline built on the ground (strips through bends up to `DV_BEND`
+    20 degrees, the join at sharper ones and where a strip would fold,
+    the caps; the half width enlarged where the screen would show less
+    than 1 CSS px) and filled once with the nonzero rule, so the pieces
+    are one area and overlaps show no darker spots;
+- a fill: each subpath cut at the near plane (Sutherland-Hodgman on w),
+  projected, filled with its own rule.
+
+A filled outline of a line about 1 px wide shows up to a fifth too faint
+in Chromium (the rasterizer's coverage of a thin polygon), the canvas's
+stroke does not: hence the stroke for thin lines. Chromium's `closePath`
+cost as much as the rest of the outline (the 100,000-point route: 47 % of
+the replay in a profile); the outline's pieces are left open (a fill
+closes them).
+
+**What stays on the plane, and why.** Everything drawn before
+`dvMute(false)` (the base map's tiles, picture tiles, the graticule) and,
+after it: images (`drawImage`, `putImageData`: the heat map
+`rdfGridDraw`, the viewshed / signal map `plDrawSig`, the range layer
+`rgDraw` - pictures of the ground, turned and tilted with it), gradients
+and patterns, anything under a `clip`, a composite other than
+source-over, a shadow or a filter, `Path2D` arguments, `arcTo` /
+`roundRect` (their path), and the rest of a draw past `DV_REC_MAX`
+(400,000) plane points. `dvS.n.pl` counts what
+stayed in the last draw.
+
+**Order.** Ops and text replay in the page's order, so line work over
+line work (the ellipse over the route, a lobe over the rings) and text
+over line work are as in North up (before round 2 all text lay on top).
+The exceptions: what stays on the plane lies under everything replayed.
+Where North up draws a picture over line work, the turned views show it
+under: the heat map (`rdfDraw`'s start) over the route (`navDraw`) and
+over `vsDraw` / `rgDraw`'s marks; `lrDraw`'s grid over the route and over
+`rdfDraw`, `v2tLobeDraw` and `bhMapDraw`'s line work; `rgDraw`'s range
+picture over `vsDraw`'s marks.
+
+**Pixels.** The sharp canvas is at the device's ratio (`DV_SHARP_MP`:
+up to 0.75 of `NAV_VIEW_MAX_MP`), the plane has the rest: at 400 x 800
+ratio 3 the plane went from 2.7 MP (ratio 1.8 / 2.1) to 1.1 MP (ratio
+1.16 / 1.38) - the base map's pictures under the line work are the
+plane's.
+
+**Hairlines frame to frame.** Tilted always takes the same way for a line
+(no switch between ways as the camera moves), the width is a continuous
+`max(width x scale, 1)` and the classes keep a quarter step of
+hysteresis: a ring's width at one place changes from frame to frame by
+no more than the canvas's own stroke changes as it moves by sub-pixel
+steps (test t_flicker).
+
+Measurements (headless Chromium, software GPU, the development machine,
+shared with other runs: load 16 - 29; the edge tool `t/edge.py` over
+stills, 10 - 90 % width in device px, the median per band):
+
+| Size | View | Before (46ae1524): route / ring / lobe / ellipse | After: route / ring / lobe / ellipse | North up |
+|---|---|---|---|---|
+| 400 x 800 ratio 3 | Heading up | 3.81 / 3.84 / 4.17 / 3.46 | 1.57 / 1.53 / 1.58 / 1.45 | 1.53 / 1.49 / 1.65 / 1.34 |
+| 400 x 800 ratio 3 | Tilted | 4.09 / 4.06 / 3.98 / 3.77 | 1.62 / 1.54 / 1.58 / 1.54 | 1.53 / 1.49 / 1.65 / 1.34 |
+| 800 x 400 ratio 3 | Heading up | 3.50 / 3.72 / 3.99 / 4.02 | 1.52 / 1.52 / 1.56 / 1.47 | 1.60 / 1.53 / 1.65 / 1.49 |
+| 800 x 400 ratio 3 | Tilted | 4.41 / 4.53 / 4.16 / 4.06 | 1.58 / 1.58 / 1.58 / 1.25 | 1.60 / 1.53 / 1.65 / 1.49 |
+| 1400 x 900 ratio 1 | Heading up | 1.68 / 1.58 / 1.61 / 1.48 | 1.47 / 1.31 / 1.46 / 1.29 | 1.52 / 1.41 / 1.56 / 1.32 |
+| 1400 x 900 ratio 1 | Tilted | 2.22 / 1.97 / 1.84 / 1.89 | 1.48 / 1.32 / 1.50 / 1.40 | 1.52 / 1.41 / 1.56 / 1.32 |
+| 1920 x 1080 ratio 1 | Heading up | 2.46 / 2.09 / 2.04 / 1.91 | 1.49 / 1.29 / 1.45 / 1.29 | 1.51 / 1.40 / 1.55 / 1.36 |
+| 1920 x 1080 ratio 1 | Tilted | 3.28 / 3.12 / 2.43 / 2.71 | 1.48 / 1.43 / 1.50 / 1.34 | 1.51 / 1.40 / 1.55 / 1.36 |
+
+(The band nearest the vehicle; `tmp/nav/i2/out/s0_before.txt`,
+`s0_after_4e3df13f.txt`, stills in `shots/s0_*`.)
+
+Cost: t8 run on the round 2 page (`wip9`, the same as 4e3df13f) and, right
+after, on the page before it (46ae1524), both under the same load (about
+44): the moving Tilted view, the 100,000-point route, the heat map, the
+vector base map, 20 s each.
+
+| Size | Frames in 20 s, before / after | Script time per frame, median, before / after | Part E's own, median / worst, before / after | The sharp canvas's replay, median / worst |
+|---|---|---|---|---|
+| 400 x 800 | 52 / 73 | 24.7 / 24.7 ms | 3.6 / 18.5 - 4.0 / 19.1 ms | 2.7 / 13.2 ms |
+| 360 x 640 | 96 / 88 | 20.1 / 21.8 ms | 1.5 / 8.0 - 3.9 / 33.4 ms | 2.1 / 16.1 ms |
+| 800 x 400 | 80 / 72 | 19.1 / 24.2 ms | 1.4 / 16.5 - 4.8 / 38.6 ms | 2.8 / 14.9 ms |
+| 740 x 360 | 83 / 87 | 17.7 / 21.8 ms | 1.6 / 16.9 - 4.2 / 22.1 ms | 2.5 / 11.5 ms |
+| 400 x 800 ratio 3, CPU 4x | 24 / 27 | 45.0 / 47.4 ms | 4.6 - 11.8 ms | 7.4 / 25.5 ms |
+| 400 x 800 ratio 3, CPU 6x | 17 / 14 | 38.4 / 52.4 ms | 7.4 - 24.7 ms | 14.4 / 52.9 ms |
+
+The frames in 20 s are the machine's load, not the page (round 1's table
+above had 364 - 504 on a quieter machine): before and after are within
+each other's noise. Dearer: part E's own work per moving frame, by the
+replay (2 - 3 ms here, mostly the stress route's 2,000 points on the
+screen; 7 - 14 ms under 4x / 6x CPU throttling). Cheaper: the plane at
+ratio 3 - 1.1 MP instead of 2.7 at 400 x 800 and at 800 x 400, 1.9
+instead of 3.0 at 360 x 640, 1.6 instead of 2.9 at 740 x 360 - so every
+plane redraw (the frame loop's and the data messages', 80 in 20 s here)
+fills 35 - 60 % fewer pixels; the line work
+and text are no longer drawn on it. Megapixels at ratio 3 (plane +
+sharp canvas): 3.97 - 3.99 at the four sizes, MapLibre's 2.1 - 2.9 MP
+beside. Raw: `tmp/nav/i2/out/t8_cost_g.txt`, `t8_cost_gbase.txt`.
+Found on the way: Chromium's `closePath` was 47 % of the replay of the
+stress route's outline (left out: a fill closes each piece).
 
 ## Constants (rule V21)
 
@@ -112,6 +262,9 @@ The part's own: `DV_JUMP_M` 50 (V7), `DV_OFF_M` 40 (V6), `DV_FOV` 36.87
 0 otherwise, as made), `DV_MARGIN` 48 px, `DV_AHEAD_S` 2 s, `DV_LAB_MIN`
 9 px, `DV_V_MIN` 0.5 m/s (slower is standing), `DV_PLANE_MAX` 6144 px,
 `DV_CAP_ON` / `DV_CAP_OFF` 14 / 8 ms (the frame cap's moving average).
+Round 2: `DV_SHARP_MP` 0.75 (a 400 x 800 phone at ratio 3 fits whole),
+`DV_REC_MAX` 400,000 points, `DV_W_MIN` 0.15, `DV_THIN` 2 px, `DV_BEND`
+20 degrees (a miter of 1.5 %).
 
 ## The rules, as built
 
@@ -222,6 +375,24 @@ The page's map canvases at ratio 3: 3.96 - 3.99 MP (the plane at ratio
 throttling the frame cap turns on; the view then moves at about 3 frames
 a second in this browser (a software GPU) - see "Not verified".
 
+### Round 2 tests (2026-12-21, `tmp/nav/i2/t`, commit 4e3df13f)
+
+The same set-up; the edge tool (`edge.py`: the profile across a line
+every 0.05 px, the best channel, 10 - 90 % of the way from the line's
+middle to its plateau) checked on drawn lines first (`edge_selftest.py`).
+Each new test was seen failing with a mutant (`mut2.py`, `mutants.sh`).
+The round 1 tests above were run again on the round 2 page and pass as
+before (t1 with 200 places, t2, t3, t4, t5, t7).
+
+| Test | What | Result | Mutant that made it fail |
+|---|---|---|---|
+| t_sharp | stills at 400 x 800 and 800 x 400 ratio 3, 1400 x 900 and 1920 x 1080 ratio 1, Heading up / Tilted: the route, a ring, the lobe's outline, a bearing line, the ellipse, near the vehicle / mid way / near the fade, each within 1.5 px of North up's; the canvases' megapixels; the sharp canvas at the device's ratio | 135 / 135 | the line work left on the plane (18 failures); the sharp canvas at ratio 1 on a ratio 3 screen (21) |
+| t_place | the sharp route's line middle (from its pixels) against MapLibre's `project()`, 12 bearings x 7 sizes x 2 views, and 400 x 800 ratio 3 | 24 / 24; worst 0.85 px (740 x 360), 0.30 px at ratio 3 | the replay 3 px off |
+| t_width | Tilted: the casing's width against 10 x the ground's scale across it (slope 1.03 - 1.15); the rings never thinner than the canvas's own 1 CSS px circle read the same way | 17 / 17 | a constant width; no floor; thin lines as filled outlines (the version before) |
+| t_order | where the ellipse crosses the route the ellipse's colour on top, all three views, two sizes; the heat map's stills beside North up | 8 / 8 | the ops replayed in reverse |
+| t_flicker | 80 frames of a moving camera: a ring's width at fixed places frame to frame and over the run, against the canvas's own circle moved by the same steps | 8 / 8 | the width snapped to whole device pixels |
+| t3_v12 | (round 1's) plus: the context's own properties after leaving | 78 / 78 | the path hooks left on the context |
+
 ## Not verified
 
 - A real phone (the frame times are headless Chromium with a software
@@ -234,3 +405,12 @@ a second in this browser (a software GPU) - see "Not verified".
 - A pinch while the camera moves (the gesture's frozen camera): no test.
 - The online vector map (`vto`) with a live server: only its code path
   through `dvMl` (the same as the vector sets').
+- Round 2 on a real phone: the replay's cost on a phone's CPU (here 2 -
+  3 ms, 7 - 14 ms under 4x / 6x throttling), how a GPU canvas rasterizes
+  the sharp canvas (here a software rasterizer: its work is not in the
+  script times), whether Safari's coverage of a 1 px stroke and of thin
+  filled outlines is the same as Chromium's (the reason for `DV_THIN`),
+  and whether the hairlines' frame-to-frame steadiness holds there.
+- The overlap exceptions were looked at as stills (the heat map under the
+  route); `lrDraw`'s and `rgDraw`'s pictures over line work were not
+  shown in a test scene.
