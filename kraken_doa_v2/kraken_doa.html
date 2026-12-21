@@ -50419,6 +50419,7 @@ const DV_EV = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'poin
 const DV_SHARP_MP = 0.75;   // the sharp canvas's share of NAV_VIEW_MAX_MP at most (3 MP: a phone of 400 x 800 at ratio 3 fits whole)
 const DV_REC_MAX = 400000;  // plane points recorded in one draw at most (past them the rest of the draw stays on the plane)
 const DV_W_MIN = 0.15;      // line work nearer the camera than this (its scale over 1 / 0.15 of the centre's) is cut off: far below the screen
+const DV_THIN = 2;          // px on the ground: a line this thin or thinner is drawn by the canvas's stroke in Tilted (dvRThin), wider as a filled outline
 const DV_BEND = 20;         // degrees: a line's bend up to this is drawn as one piece (a miter of 1.5 %); sharper, with its own join
 
 function dvTurned() { return !!(dvS && dvS.t); }
@@ -51266,6 +51267,7 @@ function dvRPath(c, op, R) {
   if (!runs.length) return;
   c.fillStyle = c.strokeStyle = op.st;
   if (R.flat) dvRNative(c, op, runs, R);
+  else if (op.lw <= DV_THIN) dvRThin(c, op, runs, R);
   else dvROutline(c, op, runs, R);
 }
 function dvRFillSub(c, a, R) {
@@ -51352,6 +51354,41 @@ function dvRNative(c, op, runs, R) {
     if (r.cl) c.closePath();
   }
   c.stroke();
+}
+// Tilted, a thin line (the rings, bearing lines, the lobe's outline, the ellipse; DV_THIN px or less on the
+// ground): the canvas's own stroke in pieces, each at the width of the ground's scale there (steps of 4 %), at
+// least 1 CSS px - a filled outline of a line about 1 px wide shows up to a fifth too faint (the rasterizer's
+// coverage), the canvas's stroke as in North up. Pieces of one width are one stroke; where two meet, their ends
+// touch (butt caps: no seam to see; round / square caps overlap there by half the width).
+function dvRThin(c, op, runs, R) {
+  const H = R.H, minW = Math.min(1, op.lw), by = new Map(), LQ = Math.log(1.04);
+  for (const r of runs) {
+    const n = r.length / 5;
+    let q0 = null, path = null;
+    for (let i = 0; i < n; i++) {
+      // the width at point i: across the segment it begins (the last: the one it ends)
+      const j = Math.min(i, n - 2), du = r[5 * j + 5] - r[5 * j], dv = r[5 * j + 6] - r[5 * j + 1], l = Math.hypot(du, dv) || 1e-9;
+      const nu = -dv / l, nv = du / l, X = r[5 * i + 2], Y = r[5 * i + 3], w = r[5 * i + 4];
+      const sc = Math.hypot(((H[0] - X * H[6]) * nu + (H[1] - X * H[7]) * nv) / w, ((H[3] - Y * H[6]) * nu + (H[4] - Y * H[7]) * nv) / w);
+      const qq = Math.log(Math.max(op.lw * sc, minW)) / LQ, q = q0 !== null && Math.abs(qq - q0) <= 0.75 ? q0 : Math.round(qq);   // (a step only past three quarters of one: fewer seams)
+      if (q !== q0 && i < n - 1) {
+        if (path) path.push(X, Y);   // (the piece before ends here: the pieces meet)
+        path = by.get(q); if (!path) by.set(q, path = []);
+        path.push(NaN, NaN, X, Y);   // (NaN: a new subpath)
+        q0 = q;
+      } else path.push(X, Y);
+    }
+    if (r.cl && by.size === 1 && path) path.cl = true;
+  }
+  c.lineCap = op.cap; c.lineJoin = op.join; c.miterLimit = op.ml;
+  for (const [q, a] of by) {
+    c.lineWidth = Math.exp(q * LQ);
+    c.beginPath();
+    for (let k = 0; k < a.length; k += 2) {
+      if (a[k] !== a[k]) { k += 2; c.moveTo(a[k], a[k + 1]); } else c.lineTo(a[k], a[k + 1]);
+    }
+    c.stroke();
+  }
 }
 // the screen's scale of the plane at a point (the square root of the area's)
 function dvJs(H, u, v, w) {
