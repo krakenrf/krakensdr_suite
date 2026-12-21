@@ -518,8 +518,170 @@ P10. The part's root element has the id `off-roads`, and the page has a
     drive mode first (drive mode hides the map's panels, and adding a
     file is not for the road).
 
+## 6a. Downloading road data (rules S19 - S31, P11 - P20; 2026-12-21)
+
+The user's words, 2026-12-21: "I don't want the user to have to go to a
+webpage and manually download a file first. They should be able to search
+for it, and install it just like we do with offline map data."
+
+**Who fetches.** The extract server (Geofabrik) sends no
+`Access-Control-Allow-Origin` (checked 2026-12-21 on its index and on an
+extract, with and without `Range`), so a page cannot fetch from it. The
+**receiver** downloads the extract itself - on a page's command only, like
+`UPDATE:` and `SUBMIT_*`. This is not a tile and no provider key is
+involved: the rule "tiles are fetched by the browser" stays as it is.
+A receiver without internet keeps **Add file** (rules P3, S4).
+
+S19. **The catalogue**: the extract server's region index, a GeoJSON
+    file (`ROADS_CATALOG_URL`, default
+    `https://download.geofabrik.de/index-v1.json`; the environment
+    variable `KRAKEN_ROADS_CATALOG` replaces the address - a mirror, the
+    tests; never settable from a page or a command). Fetched only when a
+    page asks (rule S22), on the store's own thread, at most
+    `ROADS_CATALOG_MAX_BYTES` (16 MiB); kept in memory and as
+    `roads/catalog.json`; a copy younger than `ROADS_CATALOG_MAX_AGE_S`
+    (24 h) is used without a request, an older one when the fetch fails
+    (told: `stale`). Taken from each feature: `properties.id`, `.name`,
+    `.parent`, `.urls.pbf` and the outline; at most `ROADS_CATALOG_MAX`
+    (2000) entries; an entry without an id, a name or a usable address
+    is left out; a file that is not such a list is "no catalogue".
+S20. **Whose addresses.** An extract's address is used only when it is
+    `https` on the catalogue's own host (the override's scheme and host
+    when one is set). A redirect is followed at most 3 times and only to
+    that host (the server sends `-latest` on to a dated file). The
+    server's certificate is verified (the CA roots of `https_client`).
+    No cookie, no referrer; `User-Agent: kraken_doa`. Nothing of the
+    station, the user or a position is in any request.
+S21. **Ids and names.** A downloaded region's id is the catalogue id
+    with `/` as `-`, then rule S2's cleaning (`us/georgia` ->
+    `us-georgia`, never the country's `georgia`); its **name** is the
+    catalogue's name (`New Zealand`), kept with the region so that it
+    survives a restart and a recompile; its catalogue id is kept the
+    same way and sent as `src` in the state (uploaded regions: `""`).
+S22. **Commands** (page-only, as rule S13: never from the replay, the
+    assistant, scanners or test transmissions; never persisted; allowed
+    during a playback):
+    - `ROADS_CAT:{"req":"..","at":[lat,lon]}` (`at` optional): answered
+      to the asking page alone with
+      `{"roads_cat":{"req":"..","ok":true,"date":"YYYY-MM-DD","stale":false,"list":[{"id","name","parent"}...],"here":["<id>"...]}}`
+      - `list` every entry (the page filters it; no request per key
+      press); `here` the ids whose outline holds `at`, the smallest
+      region first (by the outline's area), `[]` without `at`. No
+      catalogue: `"ok":false,"error":"<sentence>"`.
+    - `ROADS_ASK:{"req":"..","id":"<catalogue id>"}`: one `HEAD` of the
+      extract; answered to the asking page with
+      `{"roads_ask":{"req":"..","ok":true,"id":"..","bytes":N,"date":"YYYY-MM-DD","need_bytes":M,"fits":true,"why":"","outline":[[[lon,lat]...]...]}}`
+      (`date` from `Last-Modified`; `need_bytes` = rule S6's sum;
+      `fits` false with `why` when the room or `ROADS_MAX_REGIONS`
+      forbids it; `outline` the entry's outer rings thinned to at most
+      2000 points in all).
+    - `ROADS_GET:{"req":"..","id":"<catalogue id>"}`: starts the
+      download; `ack` in the `roads` broadcast.
+S23. **The download**: one at a time (a second `ROADS_GET` is refused:
+    "A download is already running"); on a thread of its own, never the
+    uWS loop. The region's state is **`downloading`** (`pct` = bytes of
+    the length, `bytes` = the length) and the state is broadcast as for
+    an upload. Written to `<id>.upload`; when all of it is there the
+    first bytes get rule S4's test, the file becomes `<id>.osm.pbf` and
+    everything after is an upload's path, unchanged (`queued`,
+    `preparing`, `ready`; rules S7 - S11). The same refusals as an
+    upload, as sentences: no length sent by the server, the room (rule
+    S6, with the length the server gave), the region count, a region of
+    that id already on the way.
+S24. **A break in the connection** is met by asking again with `Range`
+    from the bytes held, when the server still gives the same file (the
+    same `ETag` - else `Last-Modified` - and total), else from the
+    start: after 2 s, doubling to 60 s, at most `ROADS_GET_RETRIES` (8)
+    times in a row (a block received sets the count back). Then the
+    region is `failed` with a sentence and its part file is removed.
+    A request that gets no byte for `ROADS_GET_TIMEOUT_S` (60) is a
+    break. 4xx / 5xx other than 429 / 503: failed at once, the status
+    said. 429 / 503: the `Retry-After` (at most 120 s), counted as a
+    break.
+S25. **Cancel** is `ROADS_DEL` (rule S13), within 2 s: the request is
+    cut, the part file removed; a region that was ready stays ready
+    (rule S7). A receiver stopped during a download does not resume it:
+    the part file is removed at the next start and the row is gone.
+S26. **Newer data** for a region that is ready is the same
+    `ROADS_GET`: the old road file stays in use until the new one is
+    ready (rule S7).
+S27. The download writes no faster than the drive takes it (the
+    store's writer and its limit on bytes waiting, as an upload), and
+    reads the network in blocks of at most 1 MiB.
+S28. The `roads` state gains `"get":1` (this receiver can download),
+    a region's `"src"` (rule S21) and the state `downloading`. A page
+    shows the download controls only with `"get":1` (an older receiver:
+    today's part). An older page shows a `downloading` row without a
+    progress word; nothing else changes for it.
+S29. Log lines (rule S18): one when the catalogue was fetched (the
+    entry count), one when a download starts, ends, is retried (the
+    reason) or fails; never a position (`at` is not printed).
+S30. Windows and macOS build the same code (`net_compat.hpp`,
+    `utils/tls_compat.hpp`; byte counts `int64_t`). Docker: the image
+    already carries CA certificates for Send IQ - check, don't assume.
+S31. Tests never load the real server beyond: its index, `HEAD`s, and
+    one extract under 2 MB once per run of the final suite. Everything
+    else runs against a local stand-in given by `KRAKEN_ROADS_CATALOG`.
+
+P11. The part's order: its heading and `?`, the search (rule P12), the
+    regions' rows (rule P1), then **Add file** and **Get an extract**
+    as today. Words added (rule P1's lengths):
+
+| Where | Text |
+|---|---|
+| The `?` tip (replaces P1's) | Directions need road data for your region. Find the region and download it; the receiver prepares it once. Without internet at the receiver, add an .osm.pbf file. |
+| The search field's placeholder | Country or region |
+| Above the suggestions | At this map view |
+| A result | `<name>`, under it the names above it in the catalogue, nearest first, joined by `, ` |
+| A picked result | adds `<size>` and the button **Download**; while the size is asked: Checking |
+| A picked result that does not fit | the receiver's sentence in place of the button |
+| A result that is already a region | its state's words as rule P1, and **Update** when it is ready |
+| Nothing found | No region of that name. Press Enter to search for a place. |
+| No catalogue | the receiver's sentence, e.g. "The receiver has no internet connection." - and under it: Add a file instead. |
+| An old list in use | List of `<date>` |
+| Downloading | Downloading `<pct>` % |
+| Under the list | Extracts by Geofabrik. Data © OpenStreetMap contributors. (both names links, `target=_blank`, `rel="noopener noreferrer"`) |
+
+P12. **The search**: the catalogue is asked for when the part is first
+    unfolded or the field first gets the focus (`ROADS_CAT` with the map
+    view's middle as `at`), not before. Before anything is typed the
+    part lists `here` under "At this map view" (at most 4). Typing
+    filters `list` in the page (every word typed must start a word of
+    the name or of a parent's name; case and accents ignored; at most
+    8 results, an exact name first, then by depth) - no request. **Enter**
+    with no result asks the geocoder for the place by *map-search.md*'s
+    rules as they stand (the same address setting, on Enter only, at
+    most one request a second) and lists the regions that hold the
+    first result's point (`ROADS_CAT` with that `at`), saying the place
+    found.
+P13. **Picking** a result asks its size (`ROADS_ASK`) and draws the
+    outline on the map (the drawing of *offline-maps.md*'s place
+    outline; gone when another is picked, the field is cleared or the
+    panel closes); the map is not moved.
+P14. **Download** / **Update** send `ROADS_GET`; from then the region's
+    row is the receiver's (rule P5: no optimistic row beyond "Downloading
+    0 %" until the state has the id). **Cancel** on the row (rule P4's
+    `ROADS_DEL`). Nothing depends on this page staying open.
+P15. From a fresh browser with no road data: the directions' question
+    (rule C1) -> Open Offline maps -> the first suggestion's
+    **Download** is on the screen without scrolling at 400 x 800 and
+    reached with two presses (the suggestion, Download).
+P16. Rules P7 - P9 hold for all of it (escaped text; the panel's own
+    controls; the phone layout; the keyboard: the field, the results
+    with the arrow keys and Enter, the buttons).
+P17. With `"get":1` absent the part is today's, word for word.
+P18. A failure's sentence stays on the row until the next action on it
+    (rule P1's Failed); Download on a failed row starts again.
+P19. A region's row shows its **name** (rule S21) - `New Zealand`, not
+    the id; Delete's question names it.
+P20. The outline, the catalogue and the size are never stored by the
+    page; the search text is not kept over a reload.
+
 ## 7. Limits and constants (`include/config.hpp`)
 
+`ROADS_CATALOG_URL`, `ROADS_CATALOG_MAX_BYTES` 16 MiB,
+`ROADS_CATALOG_MAX` 2000, `ROADS_CATALOG_MAX_AGE_S` 86400,
+`ROADS_GET_RETRIES` 8, `ROADS_GET_TIMEOUT_S` 60 (section 6a).
 `ROADS_FORMAT_VERSION` 1 (in `include/roads_preamble.hpp`, with the
 preamble code every part shares: `roads::preamble_encode` / `_decode` /
 `_read`), `ROADS_MAX_REGIONS`
@@ -1307,3 +1469,85 @@ V23. **Street zoom.** While directions are on, a turned view that
 V22. **Not in this version**: a zoom that follows the speed, lanes,
     junction pictures, buildings in 3D, terrain, a turned or tilted
     map outside drive mode, turning the map with two fingers.
+
+### Round 2 of the view (rules V24 - V32; 2026-12-21)
+
+The user, after trying it: "in follow mode with the tilted map the lobe,
+range rings, and blue routing line become very blurry. If we click and
+drag the map it also snaps back into top down non-follow mode. We should
+be able to stay in tilted mode by dragging the map around (which just
+turns follow mode off). So we probably need a seperate button for
+switching between the tilted and top down views."
+
+These rules replace rule V1's "three views", rule V2's one button, rule
+V3's stored value and rule V4's first half; everything else stands.
+
+V24. **Turn and tilt are two choices.** *Turn*: **North up** or
+    **Heading up**. *Tilt*: **Top down** or **Tilted**
+    (`NAV_VIEW_PITCH_DEG`). All four pairs exist. Drive mode only (rule
+    V1's last sentence stands).
+V25. **Two round buttons** side by side in the free part's bottom left
+    corner, each as rule V2 sizes it (at least 56 px, 12 px from any
+    other target, rule C11's shares holding with both counted as
+    covering, at every size of *drive-mode.md*'s table):
+    - the **compass** (rule V2's needle, pointing to north on the
+      screen): a press changes the turn. Tooltip: "North up or heading
+      up." `aria-label`: "Map turn: north up" / "heading up".
+    - the **tilt** button, lit while Tilted (as Follow is lit while
+      on), its pictogram a map seen from behind and above. Tooltip:
+      "Tilt the map." `aria-label`: "Tilted map: on" / "off".
+V26. **Kept per browser** (`kraken_drive_view`):
+    `{"nav":{"up":"heading","tilt":true},"free":{"up":"north","tilt":false}}`
+    - those are the defaults. The older stored form (`"north"`,
+    `"heading"`, `"tilted"` per situation) is read as its pair. A press
+    of either button changes the present situation's choice; directions
+    starting or ending set that situation's pair (starting also turns
+    Follow on, as today).
+V27. **Follow off keeps the view.** A drag moves the map under the
+    finger and turns Follow off - nothing else: the tilt stays, the
+    bearing stays what it was at the press, the zoom stays. The ground
+    point under the finger at the press stays under it for the whole
+    drag (within 2 px, for a press in the free part below the faded far
+    end; above it the drag moves the map as if pressed at the fade's
+    lower edge). While Follow is off the camera stands, the bearing
+    does not turn with the heading, and a pinch, the wheel and a
+    double-click zoom about the pointer's ground point, + / - about the
+    free part's middle. Rule V4's Pick on the map holds as it stands.
+V28. **The vehicle while Follow is off**: the arrow of rule V5 at the
+    vehicle's own place on the map, turned to its heading as the screen
+    sees it, moving with the ticks (rule V7's easing); not drawn when
+    its place is outside the free part. Frames only while something
+    moves.
+V29. **Follow on again** (the Follow button): the camera goes back to
+    the vehicle with the situation's pair, by rule V7 (over 50 m away:
+    at once).
+V30. **The buttons with Follow off** change the picture about the free
+    part's middle (the ground point there stays there), store the
+    choice and leave Follow off. Heading up chosen then: the bearing
+    becomes the vehicle's heading of that moment and stands.
+    **Whole route** (rule C13): Follow off, the route fitted, north up
+    and top down for that look only - nothing stored, both buttons
+    showing it; Follow on brings the situation's pair back.
+V31. **North up + Top down** is the untouched map of rule V12, Follow
+    on or off: no plane, no transform, no extra canvas. Every other
+    pair runs on the camera. North up + Tilted with Follow on: the
+    vehicle at the free part's middle (not the anchor: ahead is not
+    up), the arrow turned to its heading.
+V32. **Sharp at any tilt.** In every view on the camera, the line work
+    the page draws on the map - the route and its casing, the range
+    rings, the lobe's outline and fill, bearing lines, the vehicle's
+    track, the estimate's ellipse and marks, the markers' shapes - is
+    drawn at the screen's own resolution through the camera, not as a
+    stretched picture. Measured on a screenshot at the device's pixel
+    ratio: across such a line's edge the step from 10 % to 90 % of its
+    contrast takes at most 1.5 device pixels more than the same edge in
+    North up + Top down, anywhere in the free part below the faded far
+    end. A line's width follows the ground's scale at its place (it
+    narrows with distance as the roads do), never under 1 CSS px. What
+    may stay a stretched picture: picture tiles (rule V10) and colour
+    fields that are soft by nature (the heat map; the viewshed, signal
+    and range layers). Rule V8 (within 2 px of the base map), rule V9
+    (text) and rule V13 (cost, measured again with the 100,000-point
+    route, the rings and the lobe on the screen) hold for it. Where
+    two things overlap, what lies on top in North up lies on top here -
+    exceptions are listed in *nav-view.md* with their reason.
