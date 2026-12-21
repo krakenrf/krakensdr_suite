@@ -670,7 +670,11 @@ P12. **The search**: the catalogue is asked for (`ROADS_CAT` with the
 P13. **Picking** a result asks its size (`ROADS_ASK`) and draws the
     outline on the map (the drawing of *offline-maps.md*'s place
     outline; gone when another is picked, the field is cleared or the
-    panel closes); the map is not moved.
+    panel closes); the map is not moved. The picked card is brought
+    into view whole, its **Download** included (a phone's panel is a
+    few rows high). A suggestion (not a typed result) for a region the
+    receiver already has, in any state, is left out: its row is right
+    above.
 P14. **Download** / **Update** send `ROADS_GET`, let the pick go (its
     card and outline are gone) and empty the search field (its results
     are gone; the suggestions are back): from then the region's row among
