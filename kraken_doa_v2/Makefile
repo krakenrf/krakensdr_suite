@@ -168,6 +168,9 @@ SIGNAL_PROCESSING_SRCS = \
 SIGNAL_PROCESSING_SRCS += $(SRCDIR)/signal_processing/bin_doa.cpp
 # Educational mode: Bartlett / Capon / MEM next to MUSIC
 SIGNAL_PROCESSING_SRCS += $(SRCDIR)/signal_processing/edu_doa.cpp
+# Educational mode: ESPRIT / Root-MUSIC / spatial smoothing; raw-sample noise statistics
+SIGNAL_PROCESSING_SRCS += $(SRCDIR)/signal_processing/edu_param.cpp
+SIGNAL_PROCESSING_SRCS += $(SRCDIR)/signal_processing/edu_stats.cpp
 
 NETWORKING_SRCS = \
 	$(SRCDIR)/networking/binary_message.cpp \
