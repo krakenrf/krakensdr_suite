@@ -7863,6 +7863,17 @@ should show how many days/hours of recording we have left on disk based on what 
   `bearing_audio.cpp` bound(); the arbiter is not offered those minutes and takes the bearings' oldest instead).
   The audio's reserve stop stays the last word. The bearings' lanes named in the zip's manifest come from the store:
   on a short disk a session longer than the store keeps names fewer decimators.
+  Test (`w24/pintest.sh` + `e2e/t_pin.py`, `out/pin_p3.out`): an empty store on a 155 MiB test disk (By time 3 d,
+  the arbiter cutting up to the protected newest every pass), a zip export appended to for 13 min: the bearings'
+  oldest second went 108 s past the load, the audio's oldest stayed 2.4 s before it; 13 commits, each zip valid; at
+  the stop the zip's old entries byte for byte and each track's audio from its first packet after the load (0 / 14.6
+  / 14.1 s - the scene's squelch); after the stop the audio past the load went again. 11 / 11.
+- **Round 2 (the merges of W20, W22, W19, W21, W19 round 2 and mapOffPlace)**: t_keep main 57 / 57, disk 12 / 12
+  (new: the top line with "disk full" beside the storage button and no DoA chip at 1920 and 390, the popup's lines
+  agreeing), W19's t_bar 65 / 65, W21's t_rec2 52 / 52 (three runs while other jobs held the machine at a load of 20 - 70 lost audio
+  - the DSP starved, 200 - 330 overrun lines - and failed 1 - 2 audio checks; the receiver's CPU is the same as before
+  the merges, 23 vs 22 s in 90 s), W20's t_w20 28 / 28 and t_rrec 75 / 75, W21's t_app new 46 / 46,
+  kill_sql 9 / 9, kill_zip 11 / 11, t_pin 11 / 11.
 - **"Since" after a disk cut** (open point 3): the status' oldest follows the cut (it equals the store's MIN(t) of
   secs and mins at every sample). The "Since 19:58" of the first tiny-disk run was real data: the protected newest
   600 s recorded reached back past an hour's gap in the seed (chunks 4313 - 4320, 19:58 - 20:06).
