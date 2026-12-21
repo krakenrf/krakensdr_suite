@@ -54,6 +54,7 @@ constexpr int ROADS_CATALOG_MAX = 2000;                           // entries kep
 constexpr int64_t ROADS_CATALOG_MAX_AGE_S = 86400;                // a younger copy is used without a request
 constexpr int ROADS_GET_RETRIES = 8;                              // breaks in a row before a download fails
 constexpr int ROADS_GET_TIMEOUT_S = 60;                           // no byte for this long: a break
+constexpr int ROADS_UPLOAD_IDLE_S = 120;                          // an upload's body: no byte for this long ends it (rule S32)
 
 // Directions: the router and the guidance (docs/dev/navigation.md section 11, nav-router.md)
 constexpr int NAV_TICK_MS = 500;                 // the guidance's tick

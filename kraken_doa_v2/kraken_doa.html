@@ -6370,6 +6370,14 @@ const offCellsAt = new Map();
 // their ack (req -> callback)
 let rdState = null, rdUp = null, rdMsg = '';
 const rdPend = new Map();
+// ... and the download from the region list (section 6a, rules P11 - P20; with "get":1 only): the list
+// (rdCat: the receiver's roads_cat answer, rdCatSt: '' | 'ask' | 'ok' | the receiver's sentence), the
+// text typed, the result picked (its size and outline: rdPick), a place found by the geocoder (rdGeo),
+// this page's own ROADS_GET until the state lists its id (rdGet). Nothing of it is stored (P20)
+let rdCat = null, rdCatSt = '', rdCatReq = '', rdQ = '', rdPick = null, rdGeo = null, rdGet = null;
+// ... an upload that ended early (rule P21): the receiver's last `cut` for its id ({id, got, of}), and
+// the upload stopped after the page's own tries ({id, name, f, why}: Try again sends f again)
+let rdCut = null, rdStop = null, rdLook = 0;
 // 🔍 the map search (see 🔍 MAP SEARCH): the text searched, the rows listed
 // (+ the highlighted one, the list shown), OpenStreetMap's rows for srchOnlQ,
 // the status line, the online request running (for which text), the answers
@@ -13922,6 +13930,8 @@ function connect() {
           else if(msg.map) { mapOnMessage(msg.map); }
           else if(msg.offline_maps) { offOnState(msg.offline_maps); }   // 🗺 the receiver's offline maps (OFFLINE MAPS)
           else if(msg.roads) { rdOnState(msg.roads); }   // 🚗 road data for directions (OFFLINE MAPS, Road data)
+          else if(msg.roads_cat) { rdOnCat(msg.roads_cat); }   // 🚗 ... the region list (this page's ROADS_CAT)
+          else if(msg.roads_ask) { rdOnAsk(msg.roads_ask); }   // 🚗 ... a region's size and outline (ROADS_ASK)
           else if(msg.savedfreq) { sfOnMessage(msg.savedfreq); }
           else if(msg.sfscan) { sfsOnMessage(msg.sfscan); }
           else if(msg.trunk) { tkOnStatus(msg.trunk); }
@@ -32980,6 +32990,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       `<div class="off-sec off-list" id="off-list"></div><div class="off-sec" id="off-foot"></div><div class="off-sec" id="off-roads"></div></div>`;
     el.addEventListener('click', offClick);
     $id('off-roads').addEventListener('click', rdClick);
+    $id('off-roads').addEventListener('keydown', rdResKey);
   }
   function offRender() {
     const el = $id('map-off');
@@ -33338,10 +33349,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // receiver lists that id. Every text from the receiver is escaped (offTx), every number goes through offI.
   const RD_TIP = 'Directions need road data for your region. Download an OpenStreetMap extract (.osm.pbf), then add it here. The receiver prepares it once.';
   const RD_GET = 'https://download.geofabrik.de/';
+  // with "get":1 (section 6a): the receiver downloads the region picked here
+  const RD_TIP_GET = 'Directions need road data for your region. Find the region and download it; the receiver prepares it once. Without internet at the receiver, add an .osm.pbf file.';
+  const rdGetOk = () => !!(rdState && rdState.get === 1);
   // the receiver's state ({"roads"}: connect sync, every change, GET_ROADS); can run before this section
   function rdOnState(m) {
     if (!m || typeof m !== 'object' || !Array.isArray(m.regions)) return;
     rdState = m;
+    if (rdGet && m.regions.some(r => r && r.id === rdGet.id)) rdGet = null;
+    if (m.cut && typeof m.cut.id === 'string' && rdUp && rdUp.id === m.cut.id) rdCut = {id: m.cut.id, got: +m.cut.got || 0, of: +m.cut.of || 0};
     if (m.ack && typeof m.ack.req === 'string' && rdPend.has(m.ack.req)) {
       const cb = rdPend.get(m.ack.req);
       rdPend.delete(m.ack.req);
@@ -33365,6 +33381,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function rdRows() {
     const regs = rdState && Array.isArray(rdState.regions) ? rdState.regions.filter(r => r && typeof r.id === 'string' && typeof r.state === 'string') : [];
     if (rdUp && !regs.some(r => r.id === rdUp.id)) regs.unshift({id: rdUp.id, name: rdUp.id, state: 'uploading', pct: 0});
+    if (rdUp && rdUp.wait) { const i = regs.findIndex(r => r.id === rdUp.id); if (i >= 0 && regs[i].state === 'uploading') regs[i] = Object.assign({}, regs[i], {retry: 1}); }
+    if (rdStop && !rdUp && !regs.some(r => r.id === rdStop.id && r.state !== 'ready')) regs.unshift({id: rdStop.id, name: rdStop.id, state: 'stopped'});
+    if (rdGet && !regs.some(r => r.id === rdGet.id)) regs.unshift({id: rdGet.id, name: rdGet.name, state: 'downloading', pct: 0});
     return regs;
   }
   function rdHtml() {
@@ -33382,8 +33401,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         // so a long why wraps under its icon)
         if (typeof r.why === 'string' && r.why) line += `<div class="l2 why"><span class="w">${icon('warn', 't')}<span>Old file kept: ${offTx(r.why)}</span></span></div>`;
         b = btn('rdshow', 'fit', 'Show', 'Fit the map to this region.', id) + btn('rddel', 'trash', 'Delete', 'Delete this road data.', id);
-      } else if (r.state === 'uploading' || r.state === 'preparing') {
-        line = `<div class="l2">${r.state === 'uploading' ? 'Uploading' : 'Preparing'} ${pct} %</div>`;
+      } else if (r.retry) {
+        line = `<div class="l2">Trying again</div>`;
+        b = btn('rdcancel', 'stop', 'Cancel', 'Stop adding this file.', id);
+      } else if (r.state === 'stopped') {
+        line = `<div class="l2 why"><span class="w">${icon('warn', 't')}<span>Upload stopped${offTx(rdStop.why)}</span></span></div>`;
+        b = `<button type="button" class="map-btn" data-act="rdretry" data-set="${escapeHtml(id)}" title="Send the same file again.">${icon('refresh')}<span>Try again</span></button>` +
+            `<button type="button" class="map-btn i" data-act="rdforget" data-set="${escapeHtml(id)}" aria-label="Close" title="Close.">${icon('close')}</button>`;
+      } else if (r.state === 'uploading' || r.state === 'preparing' || (r.state === 'downloading' && rdGetOk())) {
+        line = `<div class="l2">${r.state === 'uploading' ? 'Uploading' : r.state === 'preparing' ? 'Preparing' : 'Downloading'} ${pct} %</div>`;
         extra = bar;
         b = btn('rdcancel', 'stop', 'Cancel', 'Stop adding this file.', id);
       } else if (r.state === 'queued') {
@@ -33391,12 +33417,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         b = btn('rdcancel', 'stop', 'Cancel', 'Stop adding this file.', id);
       } else if (r.state === 'failed') {
         line = `<div class="l2 why"><span class="w">${icon('warn', 't')}<span>Failed: ${offTx(r.why || '')}</span></span></div>`;
-        b = btn('rddel', 'trash', 'Delete', 'Delete this road data.', id);
+        // (P18: a downloaded region's failed row downloads again)
+        b = (rdGetOk() && typeof r.src === 'string' && r.src ? `<button type="button" class="map-btn i" data-act="rdredo" data-set="${escapeHtml(id)}" data-area="${escapeHtml(r.src)}" aria-label="Download" title="Download it again.">${icon('download')}</button>` : '') +
+            btn('rddel', 'trash', 'Delete', 'Delete this road data.', id);
       } else return '';   // (a state of a newer receiver)
       return `<div class="off-set" data-k="r:${escapeHtml(id)}"><div class="l1"><span class="nm" title="${nm}">${nm}</span>${b}</div>${line}${extra}</div>`;
     }).join('');
-    const busy = !!rdUp;
-    return `<div class="off-sh">${icon('car')}<span>Road data</span><span class="off-src-tip">${helpTip(RD_TIP, true)}</span></div>` +
+    const busy = !!rdUp, get = rdGetOk();
+    if (get) setTimeout(rdCatNeed, 0);   // (P12: the list is asked for when the part is first shown unfolded)
+    return `<div class="off-sh">${icon('car')}<span>Road data</span><span class="off-src-tip">${helpTip(get ? RD_TIP_GET : RD_TIP, true)}</span></div>` +
+      (get ? rdFindHtml() : '') +
       (rows || `<div class="l2">No road data yet.</div>`) +
       `<div class="off-foot rd-foot"><a class="map-btn" data-act="rdget" href="${RD_GET}" target="_blank" rel="noopener noreferrer" title="Opens Geofabrik's download page in a new tab.">${icon('globe')}<span>Get an extract</span></a>` +
       `<button type="button" class="map-btn" data-act="rdadd" title="Add a downloaded .osm.pbf file."${busy ? ' disabled' : ''}>${icon('upload')}<span>Add file</span></button>` +
@@ -33404,12 +33434,254 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       (rdMsg ? `<div class="off-note e">${offTx(rdMsg)}</div>` : '');
   }
   function rdSay(t) { rdMsg = t || ''; if (offReady) offRender(); }
+  // --- the region search (rules P11 - P16): the receiver's list, filtered here as it is typed ---
+  // the list asked for once (the part first shown unfolded, or the field's first focus), with the
+  // map view's middle as `at`; again only after a failure, on the next focus
+  function rdCatNeed(again) {
+    if (!rdGetOk() || rdCatSt === 'ask' || rdCatSt === 'ok' || (rdCatSt && !again)) return;
+    rdCatAsk(null);
+  }
+  function rdCatAsk(at, geo) {
+    if (!ws || ws.readyState !== 1) return;
+    const c = at || (mapW && mapH ? mapUnproj(mapState.mx, mapState.my) : null);
+    const req = offRid();
+    rdCatReq = req;
+    if (!geo) rdCatSt = 'ask';
+    const o = {req};
+    if (c && c.every(Number.isFinite)) o.at = [+c[0].toFixed(5), +((((c[1] + 180) % 360) + 360) % 360 - 180).toFixed(5)];
+    send('ROADS_CAT:' + JSON.stringify(o));
+    setTimeout(() => { if (rdCatReq === req && rdCatSt === 'ask') { rdCatSt = 'The receiver did not answer - try again'; rdCat = false; offRender(); } }, 30000);
+  }
+  // its answer (to this page alone): the list, the regions that hold `at`; with rdGeo waiting, a place's
+  function rdOnCat(m) {
+    if (!m || typeof m !== 'object' || m.req !== rdCatReq) return;
+    if (!m.ok) {
+      if (rdGeo && rdGeo.st === 'ask') { rdGeo = Object.assign(rdGeo, {st: 'err', why: String(m.error || '')}); }
+      else { rdCatSt = String(m.error || 'No region list'); rdCat = false; }
+      offRender();
+      return;
+    }
+    const list = Array.isArray(m.list) ? m.list.filter(x => x && typeof x.id === 'string' && typeof x.name === 'string') : [];
+    const byId = new Map(list.map(x => [x.id, x]));
+    // each entry's words and its parents' names, nearest first (depth: how many above it)
+    for (const x of list) {
+      const up = [];
+      for (let q = byId.get(x.parent), n = 0; q && n < 8; q = byId.get(q.parent), n++) up.push(q.name);
+      x.up = up;
+      x.key = rdNorm(x.name);
+      x.words = rdWords([x.name].concat(up).join(' '));
+    }
+    const here = Array.isArray(m.here) ? m.here.filter(i => byId.has(i)) : [];
+    if (rdGeo && rdGeo.st === 'ask') { rdGeo.st = 'ok'; rdGeo.here = here; }
+    else rdHere = here;
+    rdCat = {list, byId, date: typeof m.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(m.date) ? m.date : '', stale: m.stale === true};
+    rdCatSt = 'ok';
+    offRender();
+    rdLookAt();
+  }
+  let rdHere = [];
+  function rdNorm(t) { return String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
+  function rdWords(t) { return rdNorm(t).split(/[^\p{L}\p{N}]+/u).filter(Boolean); }
+  // P12: every word typed starts a word of the name or of a parent's name; an exact name first, then by
+  // depth; at most 8
+  function rdMatch(q) {
+    if (!rdCat || !rdCat.list) return [];
+    const ws = rdWords(q), k = rdNorm(q).trim();
+    if (!ws.length) return [];
+    const out = rdCat.list.filter(x => ws.every(w => x.words.some(v => v.startsWith(w))));
+    out.sort((a, b) => ((b.key === k) - (a.key === k)) || (a.up.length - b.up.length) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return out.slice(0, 8);
+  }
+  // the region row a catalogue entry already is (its src; an uploaded file of the same id)
+  function rdIdOfCat(cid) {
+    let s = Array.from(String(cid).replace(/\//g, '-').toLowerCase(), c => /[a-z0-9._-]/.test(c) ? c : '-').join('');
+    if (/^[.-]/.test(s)) s = 'x' + s.slice(1);
+    return s.slice(0, 48);
+  }
+  function rdRowOf(cid) {
+    const id = rdIdOfCat(cid);
+    return rdRows().find(r => r.src === cid || (!r.src && r.id === id)) || null;
+  }
+  // a row's state words (rule P1's) for a result that is already a region
+  function rdStateWords(r) {
+    const pct = Math.max(0, Math.min(100, offI(r.pct)));
+    if (r.state === 'ready') { const d = typeof r.osm_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.osm_date) ? r.osm_date : ''; return escapeHtml(offB(r.bytes)) + (d ? ' · roads of ' + d : ''); }
+    if (r.state === 'uploading') return 'Uploading ' + pct + ' %';
+    if (r.state === 'downloading') return 'Downloading ' + pct + ' %';
+    if (r.state === 'preparing') return 'Preparing ' + pct + ' %';
+    if (r.state === 'queued') return 'Waiting';
+    if (r.state === 'failed') return `<span class="w">Failed: ${offTx(r.why || '')}</span>`;
+    return '';
+  }
+  function rdResHtml(x, i) {
+    return `<button type="button" class="ov-it" data-act="rdpick" data-area="${escapeHtml(x.id)}" data-k="rdr${i}"><span class="nm">${offTx(x.name)}</span>` +
+      (x.up.length ? `<span class="d">${offTx(x.up.join(', '))}</span>` : '') + `</button>`;
+  }
+  function rdFindHtml() {
+    let h = `<div class="map-vs-row"><input type="text" id="rd-q" data-k="rdq" maxlength="100" placeholder="Country or region" autocomplete="off" spellcheck="false" enterkeyhint="search"` +
+      ` title="Type a country or region." aria-label="Country or region" onfocus="rdCatNeed(1)" oninput="rdType(this.value)" onkeydown="rdKey(event)"></div>`;
+    if (rdCatSt && rdCatSt !== 'ask' && rdCatSt !== 'ok') return h + `<div class="off-note w">${offTx(rdCatSt)}</div><div class="off-note">Add a file instead.</div>`;
+    if (rdCat && rdCat.stale && rdCat.date) h += `<div class="off-note">List of ${rdCat.date}</div>`;
+    const p = rdPick;
+    if (p) {
+      const r = rdRowOf(p.id);
+      let line;
+      if (r && r.state === 'ready') line = `<span class="l2">${rdStateWords(r)}</span><button type="button" class="map-btn" data-act="rdgo" data-area="${escapeHtml(p.id)}" title="Download newer road data.">${icon('download')}<span>Update</span></button>`;
+      else if (r && r.state !== 'failed') line = `<span class="l2">${rdStateWords(r)}</span>`;
+      else if (p.st === 'ask') line = `<span class="l2">Checking</span>`;
+      else if (p.st === 'err' || (p.st === 'ok' && !p.fits)) line = `<span class="l2"><span class="w">${offTx(p.why)}</span></span>`;
+      else line = (r ? `<span class="l2">${rdStateWords(r)}</span>` : '') + `<span class="l2">${escapeHtml(offB(p.bytes))}</span><button type="button" class="map-btn on" data-act="rdgo" data-area="${escapeHtml(p.id)}" title="Download this region's road data.">${icon('download')}<span>Download</span></button>`;
+      h += `<div class="ov-pick" data-k="rdpick:${escapeHtml(p.id)}"><div class="l1">${icon('pin', 't')}<span class="nm" title="${offTx(p.name)}">${offTx(p.name)}</span>` +
+        `<button type="button" class="map-btn i" data-act="rdclear" aria-label="Clear" title="Clear this region.">${icon('close')}</button></div>` +
+        (p.up ? `<div class="l2">${offTx(p.up)}</div>` : '') + `<div class="map-vs-row">${line}</div>` +
+        (p.msg ? `<div class="off-note e">${offTx(p.msg)}</div>` : '') + `</div>`;
+    } else if (rdCat && rdCat.list) {
+      const q = rdQ.trim();
+      let rows = [], head = '';
+      if (rdGeo && rdGeo.q === q) {
+        if (rdGeo.st === 'find' || rdGeo.st === 'ask') head = `<div class="off-note">Searching…</div>`;
+        else if (rdGeo.st === 'err') head = `<div class="off-note w">${offTx(rdGeo.why)}</div>`;
+        else {
+          rows = (rdGeo.here || []).map(i => rdCat.byId.get(i)).filter(Boolean).slice(0, 8);
+          head = `<div class="off-note">${rows.length ? 'At ' + offTx(rdGeo.place) : 'No region at ' + offTx(rdGeo.place) + '.'}</div>`;
+        }
+      } else if (q) {
+        rows = rdMatch(q);
+        if (!rows.length) head = `<div class="off-note">No region of that name. Press Enter to search for a place.</div>`;
+      } else {
+        rows = rdHere.map(i => rdCat.byId.get(i)).filter(Boolean).slice(0, 4);
+        if (rows.length) head = `<div class="off-note">At this map view</div>`;
+      }
+      h += head + (rows.length ? `<div class="ov-res" data-k="rdres">${rows.map(rdResHtml).join('')}</div>` : '');
+    } else if (rdCatSt === 'ask') h += `<div class="off-note">Searching…</div>`;
+    if (rdCat && rdCat.list) h += `<div class="off-note ov-cr">Extracts by <a href="https://www.geofabrik.de/" target="_blank" rel="noopener noreferrer">Geofabrik</a>. Data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.</div>`;
+    return h;
+  }
+  // typing filters the list here, no request (P12); an empty field drops the pick and its outline (P13)
+  function rdType(v) {
+    rdQ = String(v || '').slice(0, 100);
+    if (rdPick) { rdPick = null; mapDraw(); }
+    if (rdGeo && rdGeo.q !== rdQ.trim()) rdGeo = null;
+    offRender();
+  }
+  // the keyboard: arrows into the results and between them, Enter picks (the first, else asks the
+  // geocoder for a place), Escape back to the field / clears it
+  function rdKey(e) {
+    const res = () => [...document.querySelectorAll('#off-roads [data-act=rdpick]')];
+    if (e.key === 'ArrowDown') { const r = res(); if (r.length) { e.preventDefault(); r[0].focus(); } return; }
+    if (e.key === 'Escape') { if (e.target.value) { e.preventDefault(); e.target.value = ''; rdType(''); } return; }
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const r = res();
+    if (r.length) { rdPickRes(r[0].dataset.area); return; }
+    const q = rdQ.trim();
+    if (q && rdCat && rdCat.list && !rdMatch(q).length && !(rdGeo && rdGeo.q === q)) rdGeoFind(q);
+  }
+  function rdResKey(e) {
+    const b = e.target.closest && e.target.closest('[data-act=rdpick]');
+    if (!b) return;
+    const r = [...document.querySelectorAll('#off-roads [data-act=rdpick]')], i = r.indexOf(b);
+    if (e.key === 'ArrowDown' && i + 1 < r.length) { e.preventDefault(); r[i + 1].focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (i > 0) r[i - 1].focus(); else { const q = $id('rd-q'); if (q) q.focus(); } }
+    else if (e.key === 'Escape') { e.preventDefault(); const q = $id('rd-q'); if (q) q.focus(); }
+  }
+  // Enter with no result: the geocoder (map-search.md's rules: the same address setting, on Enter only,
+  // the page's one pace), then the regions that hold the first place's point (ROADS_CAT with that `at`)
+  async function rdGeoFind(q) {
+    const g = rdGeo = {q, st: 'find', place: '', here: [], why: ''};
+    offRender();
+    const wait = offGeoSlot();
+    if (wait > 0) await new Promise(res => setTimeout(res, wait));
+    if (rdGeo !== g) return;
+    let rows = null;
+    try {
+      const x = await ovGetGeo(offGeoQuery(offGeoUrl(), {format: 'jsonv2', limit: '1', q}));
+      rows = JSON.parse(new TextDecoder().decode(x));
+    } catch (e) { if (rdGeo === g) { g.st = 'err'; g.why = e && typeof e.why === 'string' ? e.why : 'The place search\'s answer can\'t be read - try again later'; offRender(); } return; }
+    if (rdGeo !== g) return;
+    const f = Array.isArray(rows) && rows[0], la = f ? parseFloat(f.lat) : NaN, lo = f ? parseFloat(f.lon) : NaN;
+    if (!Number.isFinite(la) || !Number.isFinite(lo) || Math.abs(la) > 90 || Math.abs(lo) > 180) { g.st = 'err'; g.why = 'No place of that name.'; offRender(); return; }
+    g.place = offPlain(typeof f.display_name === 'string' ? f.display_name.split(',')[0] : q).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80) || q;
+    g.st = 'ask';
+    rdCatAsk([la, lo], true);
+    offRender();
+  }
+  // a result picked (P13): its size asked (ROADS_ASK), its outline drawn when it comes; the map is not moved
+  function rdPickRes(cid) {
+    const x = rdCat && rdCat.byId && rdCat.byId.get(cid);
+    if (!x || !ws || ws.readyState !== 1) return;
+    const req = offRid();
+    rdPick = {id: cid, name: x.name, up: x.up.join(', '), st: 'ask', req, bytes: 0, fits: false, why: '', seg: null, msg: ''};
+    send('ROADS_ASK:' + JSON.stringify({req, id: cid}));
+    setTimeout(() => { if (rdPick && rdPick.req === req && rdPick.st === 'ask') { rdPick.st = 'err'; rdPick.why = 'The receiver did not answer - try again'; offRender(); } }, 30000);
+    offRender();
+    mapDraw();
+    ovFocus('#off-roads [data-act=rdgo], #off-roads [data-act=rdclear]');
+    const e = document.querySelector('#off-roads .ov-pick');
+    if (e) e.scrollIntoView({block: 'nearest'});
+  }
+  function rdOnAsk(m) {
+    const p = rdPick;
+    if (!m || typeof m !== 'object' || !p || m.req !== p.req) return;
+    if (!m.ok) { p.st = 'err'; p.why = String(m.error || 'The size can\'t be found'); offRender(); return; }
+    p.st = 'ok';
+    p.bytes = +m.bytes || 0;
+    p.fits = m.fits === true;
+    p.why = typeof m.why === 'string' ? m.why : '';
+    p.seg = rdSegs(m.outline);
+    offRender();
+    mapDraw();
+    ovFocus('#off-roads [data-act=rdgo]');
+    const e = document.querySelector('#off-roads .ov-pick');
+    if (e) e.scrollIntoView({block: 'nearest'});
+  }
+  // the outline's rings ([[lon, lat] ...] ...) as segments in normalised Web Mercator for offDraw (each
+  // next longitude the one nearest the last: a ring across 180 degrees stays one piece)
+  function rdSegs(o) {
+    if (!Array.isArray(o)) return null;
+    const seg = [];
+    let n = 0;
+    for (const ring of o) {
+      if (!Array.isArray(ring) || ring.length < 2) continue;
+      let px = null, py = 0, plo = 0;
+      for (const pt of ring) {
+        if (!Array.isArray(pt) || n > 4000) break;
+        let lo = +pt[0];
+        const la = +pt[1];
+        if (!Number.isFinite(lo) || !Number.isFinite(la) || Math.abs(la) > 90) continue;
+        if (px !== null) lo += 360 * Math.round((plo - lo) / 360);
+        const q = mapProj(la, lo);
+        if (px !== null) seg.push(px, py, q[0], q[1]);
+        px = q[0]; py = q[1]; plo = lo; n++;
+      }
+    }
+    return seg.length ? Float64Array.from(seg) : null;
+  }
+  // Download / Update (P14): ROADS_GET; the row is the receiver's from then (only "Downloading 0 %" before)
+  function rdGo(cid) {
+    const x = rdCat && rdCat.byId && rdCat.byId.get(cid);
+    const id = rdIdOfCat(cid), r = rdRows().find(q => q.id === id);
+    const name = x ? x.name : r ? r.name || id : id;
+    if (rdPick) rdPick.msg = '';
+    if (!rdCmd('ROADS_GET', {id: cid}, a => {
+      if (rdGet && rdGet.cid === cid) rdGet = null;
+      if (!a.ok) { if (rdPick && rdPick.id === cid) rdPick.msg = a.error || 'Refused by the receiver'; else rdSay(a.error || 'Refused by the receiver'); }
+      offRender();
+    })) return;
+    if (!r || r.state === 'failed') rdGet = {id, cid, name};
+    offRender();
+  }
   function rdClick(e) {
     const b = e.target.closest('[data-act]');
     if (!b || b.disabled) return;
     const act = b.dataset.act, id = b.dataset.set || '';
     if (!/^rd/.test(act)) return;
     if (rdMsg) rdSay('');   // (a refusal is shown until the next action)
+    if (act === 'rdpick') { rdPickRes(b.dataset.area || ''); return; }
+    if (act === 'rdclear') { rdPick = null; mapDraw(); offRender(); const q = $id('rd-q'); if (q) q.focus({preventScroll: true}); return; }
+    if (act === 'rdgo' || act === 'rdredo') { rdGo(b.dataset.area || ''); return; }
+    if (act === 'rdretry') { const x = rdStop; if (x && !rdUp) { rdStop = null; rdSend(x.f, x.name, x.id); } return; }
+    if (act === 'rdforget') { rdStop = null; offRender(); return; }
     if (act === 'rdadd') { const f = $id('off-roads-file'); if (f) { f.onchange = () => rdUpload(f); f.click(); } }
     else if (act === 'rdshow') rdShow(id);
     else if (act === 'rddel') rdDel(id);
@@ -33451,6 +33723,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function rdCancel(id) {
     if (rdUp && rdUp.id === id) {
       const u = rdUp, stop = () => u.ctl.abort();
+      if (u.wait) { clearTimeout(u.wait); u.wait = 0; }
       rdUp = null;
       offRender();
       const r = rdState && rdState.regions.find(x => x && x.id === id);
@@ -33471,13 +33744,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!/\.pbf$/i.test(f.name)) { rdSay('Not an OpenStreetMap extract (.osm.pbf)'); return; }
     stem = Array.from(stem, c => /[A-Za-z0-9 ._()-]/.test(c) ? c : '-').join('').replace(/^[^A-Za-z0-9]+/, '').slice(0, 100);
     if (!stem) stem = 'extract';
-    const name = stem + '.pbf', u = {id: rdIdOf(name), name, ctl: new AbortController()};
+    const name = stem + '.pbf';
+    rdStop = null;
+    rdSend(f, name, rdIdOf(name));
+  }
+  // one upload of file f (Add file, Try again): looked at, then posted; up to 2 more tries by itself (P21)
+  function rdSend(f, name, id) {
+    const u = {id, name, f, n: 0, wait: 0, ctl: new AbortController()};
     rdUp = u;
+    rdCut = null;
     offRender();
     // the file's first bytes looked at here first (at most 64 KiB, rule S4's test): a refusal the receiver
     // sends while the browser still sends the body reaches fetch as a broken connection, not as its sentence
-    f.slice(0, 65540).arrayBuffer().then(b => rdSniff(new Uint8Array(b)), () => -1).then(ok => {
+    f.slice(0, 65540).arrayBuffer().then(b => rdSniff(new Uint8Array(b)), () => -2).then(ok => {
       if (rdUp !== u) return;
+      if (ok === -2) { rdUp = null; rdSay('The file changed - choose it again.'); return; }
       if (ok !== 1) { rdUp = null; rdSay('Not an OpenStreetMap extract (.osm.pbf)'); return; }
       rdPost(f, u);
     });
@@ -33512,7 +33793,27 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (res.ok) offRender();
         else rdSay((await offRxText(res)) || 'Not added (HTTP ' + res.status + ')');
       })
-      .catch(() => { if (rdUp !== u) return; rdUp = null; rdSay('Not added - the connection to the receiver ended'); });
+      .catch(() => {
+        if (rdUp !== u) return;
+        // no answer: tried again from the start, 2 s and 5 s later; then stopped, with what the receiver saw
+        if (u.n < 2) {
+          u.wait = setTimeout(() => {
+            if (rdUp !== u) return;
+            u.wait = 0;
+            u.n++;
+            u.ctl = new AbortController();
+            u.f.slice(0, 4).arrayBuffer().then(() => { if (rdUp === u) { offRender(); rdPost(u.f, u); } },
+              () => { if (rdUp === u) { rdUp = null; rdSay('The file changed - choose it again.'); } });
+          }, u.n ? 5000 : 2000);
+          offRender();
+          return;
+        }
+        rdUp = null;
+        const c = rdCut && rdCut.id === u.id ? rdCut : null;
+        const mb = v => Math.round(v / 1e6);
+        rdStop = {id: u.id, name: u.name, f: u.f, why: c && c.of > 0 ? ' after ' + mb(c.got) + ' of ' + mb(c.of) + ' MB' : ' - the receiver was not reached'};
+        offRender();
+      });
   }
   // P6: leaving the page while its own upload runs asks the browser's own question
   window.addEventListener('beforeunload', e => { if (rdUp) { e.preventDefault(); e.returnValue = ''; } });
@@ -33529,7 +33830,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const e = $id('off-roads');
     if (!e) return false;
     e.scrollIntoView({block: 'nearest'});
+    // (P15: the first suggestion brought into view when it is there - now, or with the list's answer)
+    rdLook = Date.now();
+    rdLookAt();
     return true;
+  }
+  function rdLookAt() {
+    if (!rdLook || Date.now() - rdLook > 15000) { rdLook = 0; return; }
+    const r = document.querySelector('#off-roads [data-act=rdpick]');
+    if (r) { rdLook = 0; r.scrollIntoView({block: 'nearest'}); }
   }
   // the top-left column's extent over the map (the Layers button, the panels under it): area names
   // are drawn clear of it. Measured when it changes size (a ResizeObserver), never while drawing
@@ -33549,6 +33858,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // allocated a frame: the labels, their widths and the dash patterns are kept)
   const OFF_DASH = [5, 4], OFF_SOLID = [];
   function offDraw(c) {
+    if (rdPick && rdPick.seg && (!mapState.off || driveOn)) rdPick = null;   // (Road data's pick: gone with the panel, P13)
     if (!offReady || !offState || !mapState.off || driveOn) return;
     const W = mapWorld(), shown = offSetShown(mapDrawnL()), cr = offColR;
     c.save();
@@ -33603,6 +33913,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         c.stroke();
       } else ovStrokeSegs(c, offVec.lods ? ovLod(offVec.lods) : offVec.seg, W);
     }
+    // the region picked in Road data: its outline (the place outline's drawing)
+    if (rdPick && rdPick.seg && rdPick.seg.length) { c.lineWidth = 2; c.setLineDash(OFF_SOLID); c.strokeStyle = '#7ab8f7'; ovStrokeSegs(c, rdPick.seg, W); }
     c.restore();
   }
   // the offline notice (mapRenderStatus): with a panel open in the top-left column it is the
