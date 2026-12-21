@@ -1624,6 +1624,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-past button, .doa-past button {flex:none;height:22px;font-size:11px;padding:0 7px;border-radius:3px;cursor:pointer;background:var(--ac);border:1px solid var(--ac-h);color:#fff;font-weight:bold}
 .map-past button.x {background:var(--s4);border-color:var(--l4);color:var(--t1);font-weight:normal}
 .map-offline {position:absolute;left:50%;top:40px;transform:translateX(-50%);max-width:85%;background:rgba(115,73,0,.9);color:var(--warn-t2);font-size:12px;padding:5px 10px;border-radius:4px;z-index:2;pointer-events:none;text-align:center}
+.map-offline.below {max-width:calc(100% - 150px)}   /* (under #map-past: its width, clear of the map's buttons - mapOffPlace) */
 .map-attr {position:absolute;right:0;bottom:0;background:rgba(255,255,255,.7);color:var(--l1);font-size:10px;padding:1px 5px;z-index:2}
 .map-attr a {color:#0059a0;text-decoration:underline}
 .map-pop {position:absolute;z-index:4;min-width:180px;max-width:280px;background:rgba(17,21,27,.96);border:1px solid var(--ac-t);border-radius:4px;color:var(--t0);font-size:12px;padding:6px 8px;box-shadow:0 2px 10px rgba(0,0,0,.5)}
@@ -27341,6 +27342,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const off = blk || mapTileErrAt && Date.now() - mapTileErrAt < 60000 && Date.now() - mapTileOk > 30000;
     const ob = $id('map-offline');
     if (ob.style.display !== (off ? 'block' : 'none')) ob.style.display = off ? 'block' : 'none';
+    if (off) mapOffPlace();
     if (off) {
       const P = mapProv();
       const t = (blk ? "Map tiles can't be loaded: the custom tile URL is http://, which this https page may not load (mixed content) - serve the tiles over https, or from this machine (Setup Settings) - " :
@@ -51343,7 +51345,18 @@ function bhMapBadge() {
     R.forEach((r, i) => { el.children[i].dataset.k = r.k; });
   }
   el.hidden = !R.length;
+  mapOffPlace();
 }
+// the offline notice just under the past / loaded column while it is shown (its rows, their wrapping, the pane's size:
+// watched); otherwise the CSS place - drive mode hides the column: its own --dv-ot
+function mapOffPlace() {
+  const ob = $id('map-offline'), mp = $id('map-past');
+  if (!ob) return;
+  const top = mp && !mp.hidden && mp.offsetParent ? Math.round(mp.offsetTop + mp.offsetHeight + 6) + 'px' : '';
+  if (ob.style.top !== top) ob.style.top = top;
+  ob.classList.toggle('below', !!top);
+}
+if (typeof ResizeObserver === 'function' && $id('map-past')) new ResizeObserver(() => mapOffPlace()).observe($id('map-past'));
 // bhClockSet's hook: the map follows the clock - LIVE <-> PAST redraws it at once (the live DoA back / gone), the badge's
 // time follows; the "waiting" words 300 ms after a new second was asked
 let bhMapWaitT = null;
