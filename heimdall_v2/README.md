@@ -221,6 +221,10 @@ surfaced in the control-port status; a recovery that never converges is aborted 
 
 ## Interfaces & API
 
+New to these ports? [docs/api-guide.md](docs/api-guide.md) explains them in
+plain terms, with a working Python example
+([examples/heimdall_client.py](examples/heimdall_client.py)).
+
 | Service | Port | Protocol | Purpose |
 |---------|------|----------|---------|
 | **Web UI** | **8070** | HTTP + WebSocket | Browser control & live visualization (`WEB_PORT` in `config.h`) |
@@ -269,7 +273,9 @@ the per-channel `channel_lag` / `channel_lag_state` / `channel_measured`
 60 s (normally `[]`; the dongles' streams most likely started more than +-16384
 samples apart - run a Full Recalibration / `reset_lag_compensation`, and restart
 heimdall if the channel shows up again; heimdall also logs one warning line per
-channel to stderr).
+channel to stderr), and `raw_sets_dropped`: whole sample sets dropped because the
+conversion couldn't keep up (normally 0; each hole is told to the 8091 clients in
+the next packet's header, `phase_state` bits 16-31).
 
 ```bash
 echo '{"command":"set_frequency","frequency":433000000}' | nc localhost 8092

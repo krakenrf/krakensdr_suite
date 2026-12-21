@@ -226,6 +226,7 @@ APP_SRCS = \
 	$(SRCDIR)/geo_http.cpp \
 	$(SRCDIR)/https_client.cpp \
 	$(SRCDIR)/submit.cpp \
+	$(SRCDIR)/offline_maps.cpp \
 	$(SRCDIR)/incidents.cpp \
 	$(SRCDIR)/saved_freqs.cpp \
 	$(SRCDIR)/sf_scan_plan.cpp \

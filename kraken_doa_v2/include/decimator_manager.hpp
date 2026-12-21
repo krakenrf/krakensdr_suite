@@ -80,6 +80,20 @@ public:
         // Position of the next decimated sample in this VFO's stream
         // (MultiChannelDecimated::stream_pos; the pipeline advances it)
         std::atomic<uint64_t> stream_pos{0};
+        // raw samples lost (packets dropped before the decimation) not yet a whole decimated sample
+        // (the decimation thread only: advance_over_lost)
+        uint64_t lost_rem = 0;
+        // the packets dropped before the decimation (raw_data_buffer full / stale) held `raw`
+        // samples per channel: the stream position advances over what they would have given, so it
+        // stays the input's - a gap for whoever reads positions (a kp::Info::gaps plugin is told)
+        // (returns the advance: decimated samples)
+        uint64_t advance_over_lost(uint64_t raw, int decimation) {
+            if (raw == 0 || decimation <= 0) return 0;
+            const uint64_t d = static_cast<uint64_t>(decimation), t = lost_rem + raw;
+            stream_pos.fetch_add(t / d, std::memory_order_relaxed);
+            lost_rem = t % d;
+            return t / d;
+        }
         // DoA per talker (talker_doa.hpp): this VFO's MUSIC frames (frame tap)
         // cut by its digital decoder's talker spans. Never replaced.
         std::shared_ptr<tdoa::TalkerDoa> talker_doa;

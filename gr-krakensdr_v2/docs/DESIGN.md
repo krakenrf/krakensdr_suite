@@ -1,8 +1,8 @@
 # gr-krakensdr_v2 Design Specification
 
 GNU Radio 3.10 OOT module for the Heimdall v2 coherent receiver
-(`~/krakensdr_v2/heimdall_v2`). Replaces the Python-based V1 module
-(`~/gr-krakensdr`) with native C++ blocks speaking heimdall_v2's TCP
+(`heimdall_v2/` in this repository). Replaces the Python-based V1 module
+([gr-krakensdr](https://github.com/krakenrf/gr-krakensdr)) with native C++ blocks speaking heimdall_v2's TCP
 protocol (data port 8091, JSON control port 8092).
 
 Companion references in this directory (authoritative, derived from source):
@@ -28,7 +28,7 @@ parser must still resync on magic after any desync.
 | +0  | magic = `0x4D434851` ('MCHQ') | uint32 **big-endian** |
 | +4  | num_channels | uint32 BE |
 | +8  | samples_per_channel | uint32 BE |
-| +12 | phase_state (enum below) | uint32 BE |
+| +12 | phase_state (enum below; low byte - flags above it, bits 16-31 = sets missing before the packet: heimdall_v2_data_protocol.md §1.4) | uint32 BE |
 | +16 | noise_source (1 = cal noise routed in) | uint32 BE |
 | +20 | freq_change_counter | uint32 BE |
 | +24 | current_group_index | uint32 BE |

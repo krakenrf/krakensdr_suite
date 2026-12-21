@@ -196,6 +196,14 @@ void DataReceiver::data_receiver_thread() {
     // bytes were lost before the next packet (a resync, a reconnect, a
     // source switch): the Signal ID tap restarts its snapshot (sigclass_service.hpp)
     bool stream_gap = true;
+    // samples per channel heimdall told missing (8091 phase_state bits 16-31) that
+    // no packet has carried to the decimation yet (the packets it skips here:
+    // retuning ones) - the next packet queued carries them (RawDataPacket::upstream_lost)
+    uint64_t upstream_pending = 0;
+    // the connection's first packet is still to come: the count of sets heimdall told missing
+    // before it is about a hole from before we connected (a heimdall before 2026-12-17 sent it) -
+    // nothing we had, nothing to tell
+    bool conn_first = true;
 
     // Upper bound for the per-channel sample count in a packet header
     constexpr size_t MAX_SAMPLES_PER_CHANNEL = 65536;
@@ -268,6 +276,8 @@ void DataReceiver::data_receiver_thread() {
         // into one structurally-valid-but-garbage packet.
         bytes_in_buffer = 0;
         stream_gap = true;
+        upstream_pending = 0;
+        conn_first = true;
 
         while (running) {
             if (playback::active() != pb) break;   // source switched
@@ -343,6 +353,11 @@ void DataReceiver::data_receiver_thread() {
                 // Stored after the sanity gate below (a false magic match
                 // must not flip it); bits above it are ignored
                 const bool generic_bit = (phase_comp_state & 0x1000u) != 0;
+                // Bits 16-31: whole sets (of this packet's size) heimdall did not
+                // send right before this packet - its conversion fell behind, a
+                // flush, or this connection was too slow. 0 from an older heimdall.
+                // Acted on once the packet is complete (below)
+                const uint32_t told_sets = conn_first ? 0u : phase_comp_state >> 16;
                 phase_comp_state &= 0xFFu;
                 uint32_t frequency_change_counter = EndianUtils::read_be32(buffer.data(), offset + 20);
                 uint32_t current_group_index = EndianUtils::read_be32(buffer.data(), offset + 24);
@@ -470,9 +485,36 @@ void DataReceiver::data_receiver_thread() {
                     break;
                 }
                 
-                // every whole packet is numbered (a jump after the decimation = lost packets)
+                // every whole packet is numbered (a jump after the decimation = lost packets);
+                // the sets heimdall told missing keep the numbers they would have had, so
+                // whatever watches the numbers (the VFO-band recorder, the bearing
+                // spectrum) sees that hole as well
                 static uint64_t packet_seq = 0;
+                packet_seq += told_sets;
                 packet_seq++;
+                conn_first = false;
+                // (sweep mode: every hop's flush is a hole - nothing here decimates, the
+                // sweep engine watches the round counter instead)
+                if (told_sets && hmode != 3) {
+                    // lost before it reached us: every VFO's stream position advances over
+                    // it as over our own drops (lost_raw in the decimation thread) - a gap
+                    // told to the plugins; the Signal ID snapshot restarts (stream_gap)
+                    upstream_pending += static_cast<uint64_t>(told_sets) * samples;
+                    raw_data_buffer.note_upstream_dropped(told_sets);
+                    stream_gap = true;
+                    // a fault of the receiver's machine: on stderr, at most every 10 s
+                    static uint64_t told_since_log = 0;
+                    static int64_t told_logged_ms = 0;
+                    told_since_log += told_sets;
+                    const int64_t now_ms = steady_now_ms();
+                    if (now_ms - told_logged_ms >= 10000) {
+                        cerr << "heimdall dropped " << told_since_log << " set(s) of " << samples
+                             << " samples before they reached us (its conversion fell behind, a flush, or this"
+                                " connection was slow) - the decoders are told of the gap" << endl;
+                        told_since_log = 0;
+                        told_logged_ms = now_ms;
+                    }
+                }
                 RawDataPacket raw_packet;
                 raw_packet.seq = packet_seq;
                 raw_packet.num_channels = channels;
@@ -528,8 +570,10 @@ void DataReceiver::data_receiver_thread() {
                     pi.phase_state = phase_comp_state;
                     pi.noise = noise_source != 0;
                     pi.retuning = is_retuning;
+                    pi.lost = hmode != 3 ? static_cast<uint64_t>(told_sets) * samples : 0;
                     pi.freq_hz = rf;
                     pi.gain_db = rg;
+                    pi.mode = hmode;
                     rec::on_packet(buffer.data() + offset + header_size, channels, samples, pi);
                 }
 
@@ -542,7 +586,7 @@ void DataReceiver::data_receiver_thread() {
                         rg[ch] = EndianUtils::read_le_float(buffer.data(), offset + 32 + ch * 8 + 4);
                     }
                     aicap::on_packet(buffer.data() + offset + header_size, std::min<uint32_t>(channels, MAX_CHANNELS), samples,
-                                     noise_source != 0, is_retuning, rf, rg);
+                                     noise_source != 0, is_retuning, rf, rg, hmode != 3 ? told_sets : 0u);
                 }
 
                 // Signal ID (sigclass_service.hpp): one channel's bytes into
@@ -596,6 +640,7 @@ void DataReceiver::data_receiver_thread() {
                         ch_gain[ch] = EndianUtils::read_le_float(buffer.data(), offset + 32 + ch * 8 + 4);
                     sweep::on_packet(buffer.data() + offset + header_size, channels, samples, ch_freq_hz.data(), ch_gain.data(),
                                      frequency_change_counter, current_group_index, is_retuning);
+                    upstream_pending = 0;   // nothing is decimated in sweep mode
                     num_channels = channels;
                     data_ready = true;
                     offset += packet_size;
@@ -713,6 +758,8 @@ void DataReceiver::data_receiver_thread() {
                     }
                 }
                 
+                raw_packet.upstream_lost = upstream_pending;
+                upstream_pending = 0;
                 // OPTIMIZATION: Use move semantics
                 if (!raw_data_buffer.push_packet(std::move(raw_packet))) {
                     global_stats.increment_errors(thread_idx);
@@ -752,19 +799,29 @@ void DataReceiver::decimation_processor_thread() {
     // only); vfo_auto = each VFO's set in the block being processed
     vector<AutoStreamSet> auto_sets;
     vector<AutoStreamSet*> vfo_auto;
+    // samples per channel of the packets dropped since the last one processed (stale here, full /
+    // stale in raw_data_buffer): every VFO's stream position advances over them
+    uint64_t lost_raw = 0;
 
     while (running) {
         RawDataPacket raw_packet;
 
-        if (!raw_data_buffer.try_pop_packet(raw_packet, milliseconds(100))) {
+        // (the packets the buffer dropped before this one: handed back with it, under its lock - a
+        // drop after the pop belongs after this packet)
+        uint64_t dropped_before = 0;
+        if (!raw_data_buffer.try_pop_packet(raw_packet, milliseconds(100), &dropped_before)) {
             if (raw_data_buffer.is_shutdown()) {
                 break;
             }
             continue;
         }
 
+        // what heimdall told missing before this packet, and the packets dropped before it here:
+        // lost, whether or not this packet is used (a stale one below is lost on top)
+        lost_raw += dropped_before + raw_packet.upstream_lost;
         if (raw_packet.is_stale(milliseconds(1500))) {
             global_stats.increment_errors(thread_idx);
+            lost_raw += raw_packet.samples_per_channel;
             continue;
         }
 
@@ -780,10 +837,14 @@ void DataReceiver::decimation_processor_thread() {
         // display jumps to the new state. The EMA works in dB, so a strong
         // antenna signal took ~3 frames (~150 ms) to sink into the noise-source
         // spectrum and the noise ~2 to clear - a third of a ~0.4 s retune
-        // calibration burst showed the signal "with the noise on". The flag
-        // trails the samples by 0-2 packets, so this packet is already the
-        // new state. Queued items from before the switch are dropped: they
-        // would consume the reset (see the retune reset above).
+        // calibration burst showed the signal "with the noise on". A heimdall
+        // that stamps the flag on the set (the one that tells dropped sets)
+        // raises it 0-1 packets early and drops it a few packets after the
+        // last noise sample; an older one read it at send time, so there it
+        // trails the samples by 0-2 packets (more on a busy machine). Either
+        // way this packet is the new state to within a packet. Queued items
+        // from before the switch are dropped: they would consume the reset
+        // (see the retune reset above).
         {
             static bool last_noise = false;
             const bool noise = raw_packet.noise_source_active != 0;
@@ -831,8 +892,9 @@ void DataReceiver::decimation_processor_thread() {
         // and so does Voice to Text (voice2text.cpp) on VFOs without a decoder
         const bool digital_needs_processing = decimator_manager.anyDigitalActive();
         const bool transcribe_needs_processing = decimator_manager.anyTranscribeActive();
-        // 📼 recorder: a VFO's band of every antenna (IQ), VFOs' audio
-        const int rec_band_vfo = wideband_enabled ? -1 : rec::band_vfo();
+        // 📼 recorder: a VFO's band of every antenna (IQ; wideband scan /
+        // independent: of its own tuner), VFOs' audio
+        const int rec_band_vfo = rec::band_vfo();
         const bool rec_audio = rec::audio_active();
         if ((music_needs_processing || fm_needs_processing || beamforming_needs_processing || digital_needs_processing ||
              transcribe_needs_processing || rec_band_vfo >= 0 || rec_audio) &&
@@ -881,6 +943,16 @@ void DataReceiver::decimation_processor_thread() {
             // thread may move the VFO meanwhile), so every channel mixes and
             // filters - and is labelled - with the same ones.
             const size_t num_vfos = active_decimators.size();
+            // (the packets lost before this one: positions as the input's - the VFO's DigitalDecoder
+            // is told the count (note_lost) and tells a kp::Info::gaps plugin; talker DoA, MUSIC's
+            // frame positions and the recorder's pos-based checks start over at a jump as at any other)
+            for (const auto& inst : active_decimators) {
+                const uint64_t adv = inst->advance_over_lost(lost_raw, inst->decimator->getDecimationFactor());
+                // its digital decoder hears it with its next block (a kp::Info::gaps plugin: W_GAP)
+                if (adv && inst->digital_mode.load(std::memory_order_relaxed) != 0)
+                    if (auto dd = inst->getDigital()) dd->note_lost(adv);
+            }
+            lost_raw = 0;
             vector<SharedDecimator::VfoBlock> vfo_blocks(num_vfos);
             vector<DecimatorManager::ProcessResult> results(num_vfos);
             for (size_t v = 0; v < num_vfos; v++) {
@@ -1418,11 +1490,15 @@ void DataReceiver::decimation_processor_thread() {
                         ptr[m] = chs[static_cast<size_t>(m)].samples.data();
                         m++;
                     }
+                    // wideband scan / independent: the block is the VFO's tuner
+                    // alone, at that tuner's own (exact) frequency
+                    const int tuner = wideband_enabled ? inst->tuner_channel.load(std::memory_order_relaxed) : -1;
+                    const double centre = tuner >= 0 ? static_cast<double>(exact_tuner_hz(tuner)) : static_cast<double>(coherent_tuner_hz());
                     if (m > 0 && ns > 0)
                         rec::on_band_block(inst->id, raw_packet.seq, ptr, m, ns, result.decimated_data.output_rate_hz,
-                                           result.decimated_data.bandwidth_hz, static_cast<double>(coherent_tuner_hz()) + result.decimated_data.freq_offset_hz,
+                                           result.decimated_data.bandwidth_hz, centre + result.decimated_data.freq_offset_hz,
                                            result.decimated_data.freq_offset_hz, raw_packet.noise_source_active != 0,
-                                           raw_packet.phase_compensation_state);
+                                           raw_packet.phase_compensation_state, tuner);
                 }
             }
             if (rec_audio) {
@@ -1501,6 +1577,10 @@ void DataReceiver::decimation_processor_thread() {
                 }
             }
 
+        } else {
+            // nothing decimated: no stream position moves and nobody reads one - a loss now is
+            // no gap for anyone when decimation starts again (minutes later it would be a jump)
+            lost_raw = 0;
         }
 
         // FFT Processing

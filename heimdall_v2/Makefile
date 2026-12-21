@@ -17,10 +17,9 @@ TARGET = heimdall.exe
 LINK_TMP = .tmp
 endif
 
-# macOS (Apple clang + Homebrew: eigen, openssl@3, libusb, cmake, pkg-config -
+# macOS (Apple clang + Homebrew: eigen, libusb, cmake, pkg-config -
 # `make deps-macos`): the Linux build plus the shims of mac/posix_compat.h
-# (force-included) and Homebrew's keg-only OpenSSL. Everything macOS-specific
-# is under MACOS.
+# (force-included). Everything macOS-specific is under MACOS.
 MACOS := $(if $(filter Darwin,$(shell uname -s)),1,)
 ifeq ($(MACOS),1)
 # one deployment target for everything (this macOS version, as CMake picks
@@ -230,7 +229,9 @@ RTLSDR_SRCS = $(wildcard $(RTLSDR_DIR)/src/*.c $(RTLSDR_DIR)/src/*.h $(RTLSDR_DI
 CFLAGS = -Wall -Wextra -std=c++20 -D_GNU_SOURCE -DUWS_NO_ZLIB -fno-math-errno -fcx-fortran-rules
 CFLAGS += -I. -Isrc -Isrc/core -Isrc/sdr -Isrc/dsp -Isrc/net -Isrc/web -Iexternal
 CFLAGS += -I$(RTLSDR_DIR)/include   # the fork's headers, never a system rtl-sdr.h
-LDFLAGS = $(RTLSDR_LIB) $(LIBUSB_LIBS) -lpthread -lm -lz
+# No OpenSSL / zlib: uSockets is built WITH_SSL=0 and uWebSockets with
+# UWS_NO_ZLIB (8070 is plain HTTP; Windows still names them - see WINDOWS)
+LDFLAGS = $(RTLSDR_LIB) $(LIBUSB_LIBS) -lpthread -lm
 
 # Add Eigen include path
 ifeq ($(EIGEN_EXISTS),yes)
@@ -240,17 +241,11 @@ else
     CFLAGS += -I/usr/include/eigen3
 endif
 
-# Add SSL if available (optional for uWebSockets)
-LDFLAGS += -lssl -lcrypto
-
 # macOS: Apple clang has no -fcx-fortran-rules (GCC only) - mac/fast_complex.h
-# takes libc++'s inf / NaN recovery out of std::complex * and norm instead;
-# OpenSSL from Homebrew is keg-only (not in the default search paths)
+# takes libc++'s inf / NaN recovery out of std::complex * and norm instead
 ifeq ($(MACOS),1)
     CFLAGS := $(filter-out -fcx-fortran-rules,$(CFLAGS)) -include mac/posix_compat.h -include mac/fast_complex.h
-    OPENSSL_PREFIX := $(or $(shell brew --prefix openssl@3 2>/dev/null),/usr/local/opt/openssl@3)
-    CFLAGS += -I$(OPENSSL_PREFIX)/include
-    LDFLAGS += -L$(OPENSSL_PREFIX)/lib -framework IOKit -framework CoreFoundation
+    LDFLAGS += -framework IOKit -framework CoreFoundation
 endif
 
 # Architecture detection
@@ -508,9 +503,7 @@ deps:
 	    libeigen3-dev \
 	    build-essential \
 	    git \
-	    pkg-config \
-	    libssl-dev \
-	    libcrypto++-dev
+	    pkg-config
 	@echo "Dependencies installed (including Eigen3). The librtlsdr fork is"
 	@echo "built from source and linked statically - no librtlsdr-dev needed."
 
@@ -522,8 +515,7 @@ deps-fedora:
 	    eigen3-devel \
 	    gcc-c++ \
 	    git \
-	    make \
-	    openssl-devel
+	    make
 
 # For Arch Linux
 deps-arch:
@@ -533,12 +525,11 @@ deps-arch:
 	    eigen \
 	    gcc \
 	    git \
-	    make \
-	    openssl
+	    make
 
 # For macOS (Homebrew)
 deps-macos:
-	brew install cmake libusb eigen openssl@3 pkg-config
+	brew install cmake libusb eigen pkg-config
 
 # Clean build artifacts
 clean:

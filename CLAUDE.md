@@ -52,7 +52,9 @@ make -C kraken_doa_v2/plugins PLUGIN=<id>
 build_windows.bat   run.bat   windows/package.sh
 ```
 
-- At most `-j3` on a Pi (more can crash it).
+- At most `-j3` on a Pi (more can crash it). install.sh / run.sh's
+  autobuild default to cores - 1, capped by RAM (so 1-3 on a Pi); on a PC
+  use `make -j$(($(nproc)-1))`. Plugins compile one object per `.cpp`.
 - Web UIs need no rebuild: kraken_doa reads its page per request (refresh);
   heimdall reads `index.html` at startup (restart heimdall).
 - Builds use `-march=native` / `-mcpu=native`: build on the machine that
@@ -116,8 +118,9 @@ loop thread only; from other threads post with `loop->defer`.
 **8091 phase-state field**: low byte = calibration state; flags above it
 (0x100 KerberosSDR manual, 0x200 calibration stale, 0x400 wideband scan,
 0x800 independent, 0x1000 generic RTL-SDRs, 0x2000 sweep - sent with 0x800,
-0x4000 manual calibration mode - never with 0x100). Every consumer masks the
-low byte.
+0x4000 manual calibration mode - never with 0x100); bits 16-31 = whole sets
+missing right before this packet (L2-raw drops, flushes, a slow client; told
+once). Every consumer masks the low byte.
 
 ## Modes and hardware variants
 
@@ -222,7 +225,9 @@ low byte.
   `scripts/collect-licenses.sh`.
 - `heimdall_v2/`, `gr-krakensdr_v2/`: GPL-3.0-or-later. `plugins/sdk/`,
   `win/`, root scripts, `docker/`, `windows/`, `scripts/`, `.githooks/`,
-  `.github/`: MIT.
+  `.github/`: MIT. `kraken_doa_v2/web_vendor/`: third-party files, each
+  under its own licence (and everything bundled in them: rows + texts in
+  `THIRD_PARTY_NOTICES.md`).
 - Pull requests tick the contribution-terms sentence; it is identical in
   `.github/PULL_REQUEST_TEMPLATE.md`, `CONTRIBUTING.md` and
   `.github/workflows/contribution-terms.yml` (runs on
@@ -242,6 +247,14 @@ low byte.
   stale-process sweep): give it its own `TMUX_SESSION` and stub out
   `stop_stale`. It also autobuilds with a page on 8070 / 8080:
   `NO_AUTOBUILD=1`, or `BUILD_PAGE_HTTP_PORT` / `_HTTPS_PORT`.
+
+### Waiting for long runs
+- Every wakeup re-sends the whole context, so wait in one foreground
+  command capped near the Bash limit (600 s) that checks every few seconds
+  and returns as soon as the run ends or its process dies:
+  `timeout 590 bash -c "while kill -0 $PID 2>/dev/null && ! grep -qs '== done' $LOG; do sleep 5; done"`.
+  Repeat it until the run is done. Never a bare `sleep N`, and no
+  2-3 minute caps.
 
 ## Dependencies
 

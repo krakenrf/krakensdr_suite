@@ -24,7 +24,14 @@ public:
     
     bool start();
     void stop();
-    void broadcast_data(const std::vector<ComplexBuffer>& channel_data);
+    // dropped_before: whole sets that never went out (dropped at L2-raw or by
+    // a downstream flush) between the last set broadcast and this one - told
+    // in the header's phase_state bits
+    // 16-31, with what this client itself missed (packets skipped while it
+    // was behind)
+    // noise: the set's noise flag as the drain stamped it (RawSet::noise)
+    void broadcast_data(const std::vector<ComplexBuffer>& channel_data, uint64_t dropped_before = 0,
+                        bool noise = false);
 
     // Live connected-client count for the status dashboard.
     size_t client_count() { std::lock_guard<std::mutex> lk(clients_mutex); return clients.size(); }

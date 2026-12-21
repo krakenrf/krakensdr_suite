@@ -2,10 +2,13 @@
 
 // 📼 Recorder (sidebar "📼 IQ & Audio Recorder"): records to the disk of this
 // device either
-//  - IQ (coherent mode): every antenna, as a SigMF collection (sigmf.hpp,
-//    SIGMF.md) - "full" = heimdall's 8091 stream itself (2.4 MHz, cu8, the
+//  - IQ: the antennas chosen, as a SigMF collection (sigmf.hpp, SIGMF.md) -
+//    "full" = heimdall's 8091 stream itself (2.4 MHz, cu8, the
 //    phase-calibrated bytes), "band" = one VFO's decimated band on every
-//    antenna (ci16 at the VFO's rate: small enough for an SD card), or
+//    antenna (ci16 at the VFO's rate: small enough for an SD card). In
+//    independent / wideband scan mode each tuner's file carries its own
+//    frequency and a band recording holds the VFO's own tuner; not in sweep
+//    mode (krakensdr:mode says which), or
 //  - audio: the demodulated audio of one or more VFOs (their own demod - NBFM /
 //    AM / WBFM - or their digital decoder's voice), one WAV or Ogg Opus file
 //    per VFO.
@@ -58,7 +61,7 @@ bool iq_recording();
 // band (vfo = its id, -1 = the VFO listened to, as RECORDER_BAND_VFO:-1) -
 // without the station's position; the user's recorder settings are not
 // touched. "" = started (*name = its name), else the reason (the recorder's:
-// a VFO as wide as the full band, not in coherent mode, ...).
+// a VFO as wide as the full band, in sweep mode, ...).
 constexpr int SINGLE_FULL_BAND = -2;
 std::string start_iq_antennas(const std::vector<int>& ants, int seconds, int vfo, const std::string& notes, std::string* name);
 // Send IQ: recording `name` was uploaded to KrakenRF (its antennas, "full" |
@@ -96,16 +99,21 @@ struct PacketInfo {
     uint32_t phase_state = 0;   // low byte (heimdall PhaseCompensatorState)
     bool noise = false;         // noise source on (calibration burst)
     bool retuning = false;      // heimdall retunes: the samples are noise - not recorded
+    uint64_t lost = 0;          // samples per channel heimdall told missing before this packet
     const float* freq_hz = nullptr;   // per channel, from the header (float32)
     const float* gain_db = nullptr;
+    int mode = -1;              // heimdall's mode from the header flags (0 coherent, 1 wideband scan,
+                                // 2 independent, 3 sweep; -1 = not known)
 };
 // data receiver thread: one 8091 packet (channel-major uint8 IQ)
 void on_packet(const uint8_t* iq, uint32_t channels, uint32_t samples, const PacketInfo& pi);
-// decimation thread: the band VFO's block of every antenna. seq = the raw
-// packet's number (a jump = packets lost before the decimation); bw_hz = the
-// width the block was filtered to (MultiChannelDecimated::bandwidth_hz)
+// decimation thread: the band VFO's block of every antenna (coherent), or of
+// its own tuner (independent / wideband scan: tuner = that tuner, m = 1;
+// coherent: tuner = -1). seq = the raw packet's number (a jump = packets lost
+// before the decimation); bw_hz = the width the block was filtered to
+// (MultiChannelDecimated::bandwidth_hz)
 void on_band_block(int vfo, uint64_t seq, const std::complex<float>* const* ch, int m, size_t n, float rate_hz, int bw_hz,
-                   double rf_hz, float offset_hz, bool noise, uint32_t phase_state);
+                   double rf_hz, float offset_hz, bool noise, uint32_t phase_state, int tuner);
 // The passband gain of a VFO of that width (its decimator's plan): the
 // recorder divides it out of a band recording (krakensdr:vfo_gain), the
 // playback out of an older one that holds it (SIGMF.md, "VFO band levels")

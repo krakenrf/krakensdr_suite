@@ -11,7 +11,8 @@
 #                         decoder plugin under a licence of its own
 #   DEST/third-party/<component>/
 #                         the licence files of what the binaries contain:
-#                         pffft, concurrentqueue, minimp3 (the dab plugin)
+#                         pffft, concurrentqueue, minimp3 (the dab plugin),
+#                         the page's libraries in kraken_doa_v2/web_vendor/
 #                         and - where their source trees are found - the
 #                         librtlsdr fork, uWebSockets / uSockets, liquid-dsp,
 #                         whisper.cpp; in MSYS2
@@ -101,6 +102,17 @@ if [[ -f $ROOT/kraken_doa_v2/plugins/dab/minimp3.h ]]; then
     awk '/^\/\*/ { f = 1 } f { print } f && /\*\// { exit }' "$ROOT/kraken_doa_v2/plugins/dab/minimp3.h" \
         > "$DEST/third-party/minimp3/LICENSE.txt"
 fi
+# the browser libraries kraken_doa serves to its page as /vendor/ (web_vendor/):
+# MapLibre GL JS (BSD-3-Clause; the packages bundled in its files: texts O1 -
+# O18 of kraken_doa_v2/THIRD_PARTY_NOTICES.md, the code copied into them from
+# other projects: texts S1 - S9), its right-to-left text plugin (BSD-2-Clause,
+# with ICU code under the Unicode licence), VersaTiles Style (MIT; its sprites
+# CC0), the Brotli decoder (MIT)
+put maplibre-gl-js "$ROOT/kraken_doa_v2/web_vendor/maplibre/LICENSE.txt"
+put mapbox-gl-rtl-text "$ROOT/kraken_doa_v2/web_vendor/rtl-text/LICENSE.md"
+put versatiles-style "$ROOT/kraken_doa_v2/web_vendor/versatiles-style/LICENSE.md" \
+    "$ROOT/kraken_doa_v2/web_vendor/versatiles-style/LICENSE-icons.md"
+put brotli "$ROOT/kraken_doa_v2/web_vendor/brotli/LICENSE"
 put whisper.cpp "$WHISPER_DIR/LICENSE"
 # KleidiAI (Apache-2.0; its LICENSES/BSD-3-Clause.txt is for a bundled
 # googletest that isn't built): compiled into kraken_whisper on 64-bit Arm

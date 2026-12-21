@@ -437,6 +437,7 @@ void read_kraken(const Json& o, Recording* r) {
     take("core:hw", &r->hw);
     take("core:recorder", &r->recorder);
     take("krakensdr:format", &r->format);
+    take("krakensdr:mode", &r->mode);
     take("krakensdr:vfos", &r->decimators);
     if (const Json* c = o.get("krakensdr:array_commands"); c && c->type == Json::ARR && r->commands.empty())
         for (const auto& s : c->a)

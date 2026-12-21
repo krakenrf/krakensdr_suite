@@ -39,6 +39,7 @@
 std::atomic<uint64_t> current_frequency{CENTER_FREQ};
 std::atomic<int> current_gain{AUTO_GAIN_MODE ? -1 : GAIN};
 std::atomic<bool> bias_tee_enabled{true};
+std::atomic<bool> noise_switching_on{false};
 std::atomic<uint32_t> antenna_bias_tee_mask{0};
 std::atomic<int> rtl_tcp_channel{0};
 std::atomic<bool> global_running{true};

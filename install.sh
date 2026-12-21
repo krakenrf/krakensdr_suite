@@ -20,7 +20,7 @@
 #
 # Usage:
 #   ./install.sh                # install deps + librtlsdr fork + build both apps
-#   JOBS=2 ./install.sh         # override parallel build jobs (default: by RAM, 1-3)
+#   JOBS=2 ./install.sh         # override parallel build jobs (default: cores - 1, capped by RAM; 1-3 on a Pi)
 #   CLEAN=1 ./install.sh        # force a clean rebuild of the apps
 #   SKIP_DEPS=1 ./install.sh    # skip apt install (still builds librtlsdr + apps)
 #   SKIP_RTLSDR=1 ./install.sh  # skip the librtlsdr fork build/install (heimdall's
@@ -55,19 +55,27 @@ LIBRTLSDR_REPO="https://github.com/krakenrf/librtlsdr"
 MACOS=0
 [[ "$(uname -s)" == Darwin ]] && MACOS=1
 
-# Build parallelism. Each g++ job on the Eigen-heavy files needs ~1 GB+ at -O3,
-# so scale the default to the machine's RAM: a 2 GB Pi 4 OOM-kills cc1plus even
-# at -j3, while an 8 GB Pi 5 handles -j3 fine (-j4 crashes: all cores busy).
+# Build parallelism: one job per CPU core but one (the machine stays usable),
+# capped by RAM - each g++ job on the Eigen-heavy files needs ~1 GB+ at -O3: a
+# 2 GB Pi 4 OOM-kills cc1plus even at -j3, an 8 GB Pi 5 handles -j3 fine (-j4
+# crashes: all cores busy). So a Pi gets 1-3, a 16-core PC with 32 GB 15.
+# scripts/autobuild.sh has the same rule.
 if [[ -z "${JOBS:-}" ]]; then
     if [[ "$MACOS" == "1" ]]; then
         MEM_MB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1048576 ))
+        CORES="$(sysctl -n hw.ncpu 2>/dev/null || echo 1)"
     else
         MEM_MB="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
+        CORES="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
     fi
-    if   (( MEM_MB >= 7000 )); then JOBS=3
-    elif (( MEM_MB >= 3500 )); then JOBS=2
-    else                            JOBS=1
+    [[ "$CORES" =~ ^[0-9]+$ ]] || CORES=1
+    if   (( MEM_MB >= 7000 )); then RAM_JOBS=$(( MEM_MB / 2000 ))
+    elif (( MEM_MB >= 3500 )); then RAM_JOBS=2
+    else                            RAM_JOBS=1
     fi
+    JOBS=$(( CORES - 1 ))
+    if (( JOBS > RAM_JOBS )); then JOBS=$RAM_JOBS; fi
+    if (( JOBS < 1 )); then JOBS=1; fi
 fi
 
 # --- pretty output ----------------------------------------------------------
@@ -89,12 +97,12 @@ die()  { echo "${RED}${BOLD}Error:${RST} $*" >&2; exit 1; }
 # NOTE: librtlsdr-dev and rtl-sdr are not needed - we build the krakenrf fork
 # from source below instead (installed distro copies are left alone). Notes on
 # the rest:
-#   libusb-1.0-0-dev/libusb-dev - required to build librtlsdr
+#   libusb-1.0-0-dev - required to build librtlsdr (libusb 1.0 only)
 #   libopus-dev  - kraken links -lopus (missing from its `make deps`, added here)
 #   libjpeg-dev  - the decoder plugins link -ljpeg (libjpeg-turbo) to compress
 #                  video frames (plugin-only, IJG/BSD-3-Clause/zlib; the main app
 #                  never links it - without it the plugins fall back to raw pixels)
-#   zlib1g-dev   - both link -lz
+#   zlib1g-dev   - kraken links -lz (heimdall needs neither zlib nor OpenSSL)
 #   libsqlite3-dev - kraken links -lsqlite3
 #   tmux         - used by run.sh for the split-screen dashboards
 #   python3-numpy python3-scipy - Debug Playback's test-transmission
@@ -105,12 +113,12 @@ die()  { echo "${RED}${BOLD}Error:${RST} $*" >&2; exit 1; }
 #    builds it as a static library without FFTW / libfec - liquid.mk)
 PACKAGES=(
     build-essential cmake git pkg-config     # toolchain (both apps + librtlsdr)
-    libusb-1.0-0-dev libusb-dev              # USB backend for librtlsdr fork
+    libusb-1.0-0-dev                         # USB backend for librtlsdr fork
     libeigen3-dev                            # eigenvalue decomposition (both)
-    libssl-dev libcrypto++-dev               # SSL for uWebSockets (both)
+    libssl-dev                               # OpenSSL: HTTPS / WSS on 8080 (kraken)
     libopus-dev                              # Opus audio codec (kraken)
     libjpeg-dev                              # JPEG compression of decoder video frames (plugins only; libjpeg-turbo, IJG/BSD-3-Clause/zlib)
-    zlib1g-dev                               # zlib -lz (both)
+    zlib1g-dev                               # zlib -lz (kraken)
     libsqlite3-dev                           # settings store (kraken)
     tmux                                     # split-screen dashboards (run.sh)
     gpsd gpsd-tools                          # GPS daemon (kraken talks JSON to port 2947; tools = cgps/gpsmon for debugging)

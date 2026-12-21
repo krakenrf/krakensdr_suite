@@ -1,6 +1,6 @@
 # Heimdall v2 TCP Control Protocol — Port 8092 (`TCP_CONTROL_PORT`)
 
-Source of truth: `/home/krakenrf/krakensdr_v2/heimdall_v2/src/net/tcp_control_server.cpp` (868 lines), `.hpp`, plus `src/main.cpp` (broadcaster), `src/web/web_server.cpp` (identical cooldown flow), `src/dsp/compensation.cpp` (cooldown expiry), `src/sdr/sdr_init.cpp` (`update_sdr_settings`, `handle_settings_change`), `src/core/types.hpp` (enums), `src/net/tcp_data_server.cpp` (where `phase_state` actually lives).
+Source of truth: `heimdall_v2/src/net/tcp_control_server.cpp`, `.hpp`, plus `src/main.cpp` (broadcaster), `src/web/web_server.cpp` (identical cooldown flow), `src/dsp/compensation.cpp` (cooldown expiry), `src/sdr/sdr_init.cpp` (`update_sdr_settings`, `handle_settings_change`), `src/core/types.hpp` (enums), `src/net/tcp_data_server.cpp` (where `phase_state` actually lives). Line numbers (`file.cpp:NNN`) are from an earlier version of the code and no longer match; use the function and file names to find the code.
 
 ---
 
@@ -13,6 +13,7 @@ Source of truth: `/home/krakenrf/krakensdr_v2/heimdall_v2/src/net/tcp_control_se
 - Multiple commands coalesced into one TCP segment are each processed.
 - A command split across `recv()` calls is reassembled.
 - Garbage before a `{` is dropped up to the next `\n`. An unterminated object > 65536 bytes clears the buffer.
+- Whitespace inside a command is free: before matching, each object is made compact (JSON whitespace outside string values removed; `compact_json`), so `{"command": "set_operating_mode", "mode": "coherent"}` (Python's `json.dumps` default), pretty-printed JSON and `"key" : value` all work. Text inside strings is kept as sent.
 - **Command matching is substring-based** (`json_str.find("\"set_frequency\"")` etc.) — the server never parses a `"command"` key properly. Convention: `{"command":"set_frequency","frequency":100000000}`. Any JSON containing the quoted command name works; **only the first matching command name in the object is handled** (matching order = code order below). The one exception is `set_station_identity` (§2.19): checked before everything else and parsed as a real JSON object, because its callsign is free text that may be a command word.
 
 **Server → client**: two interleaved kinds of messages on the same socket, each a single-line JSON object terminated by `"\n"`:
@@ -492,6 +493,7 @@ One line per broadcast, terminated `"}\n"`:
   "coherence_events": 0,             // running count of detected desync events
   "recovering": false,               // true while a coherence recovery (flush + full recal) is in flight
   "lag_no_peak": [],                 // channels whose lag calibration finds no correlation peak (below)
+  "raw_sets_dropped": 0,             // whole sets dropped at L2-raw since the start (below)
   "version": {                       // the suite's version (below)
     "text": "r294 · 63a4917",
     "count": 294, "hash": "63a4917", "date": "2026-11-16T00:23:16+13:00",
@@ -543,6 +545,15 @@ count, s_ago}), and per channel `channel_lag` (samples vs the reference,
 null with the FFT off), `channel_lag_state` (`ref` / `measuring` /
 `servoing` / `converged`), `channel_measured` (`{amp_db, phase_deg}` live,
 null unless measured).
+
+`raw_sets_dropped` (added 2026-12-16): whole aligned sets (16384 samples per
+channel each) heimdall dropped at its L2-raw cap since it started - its
+conversion worker fell behind, i.e. the computer can't keep up. Every
+channel loses the same set (coherence holds); each hole is told to the 8091
+clients in the next packet's `phase_state` bits 16-31 (data protocol §1.4),
+and heimdall logs "Sample pipeline: conversion fell behind, dropped N
+set(s)" on stderr at most every 5 s. Normally 0 after start-up. The web
+STATE message carries the same field (the page's Status card: Dropped sets).
 
 **Important — what is NOT in this JSON** (before 2026-12-17): the numeric `phase_state` and per-channel lag state were **not** broadcast on port 8092 (they are now, above; the header still carries them too). They travel in the **data-port packet header (port 8091)**, big-endian uint32s (`tcp_data_server.cpp:88–166`):
 

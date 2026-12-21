@@ -126,10 +126,25 @@ std::vector<float> Replica::sampled(int ns) const {
     return v;
 }
 
+namespace {
+std::mutex rep_mu;
+std::map<long long, std::weak_ptr<const Replica>> rep_cache;
+long long rep_key(Sig s, int prn, bool pilot, double centre_hz) {
+    const long long ckhz = std::llround(centre_hz / 1e3);   // the band's middle, kHz (0: symmetric)
+    return ((static_cast<long long>(sig_index(s)) * 4096 + prn + 2048) * 2 + (pilot ? 1 : 0)) * 8192 + ckhz + 4096;
+}
+}  // namespace
+
+bool replica_cached(Sig s, int prn, bool pilot, double centre_hz) {
+    const std::lock_guard<std::mutex> lock(rep_mu);
+    const auto it = rep_cache.find(rep_key(s, prn, pilot, centre_hz));
+    return it != rep_cache.end() && !it->second.expired();
+}
+
 std::shared_ptr<const Replica> get_replica(Sig s, int prn, bool pilot, double centre_hz) {
     // (locked: the acquisition may move to a thread of its own one day)
-    static std::mutex mu;
-    static std::map<long long, std::weak_ptr<const Replica>> cache;
+    std::mutex& mu = rep_mu;
+    auto& cache = rep_cache;
     // the last KEEP replicas asked for stay alive even when nobody holds them: one
     // acquisition asks for the same one up to three times (the search's code FFT, the
     // cross-correlation estimate, the channel) and a weak entry alone was rebuilt each
@@ -139,22 +154,32 @@ std::shared_ptr<const Replica> get_replica(Sig s, int prn, bool pilot, double ce
     // KEEP 8 pins at most ~21 MB, ~10 MB in the bands' normal (centred) case
     static std::deque<std::shared_ptr<const Replica>> recent;
     constexpr size_t KEEP = 8;
-    const auto keep = [&](const std::shared_ptr<const Replica>& sp) {
-        for (auto r = recent.begin(); r != recent.end(); ++r)
-            if (*r == sp) { recent.erase(r); break; }
-        recent.push_front(sp);
-        if (recent.size() > KEEP) recent.pop_back();
+    // a channel's own replicas that come back - a noise correlator's (one per signal) and a second
+    // signal's (L1C: its satellites take turns every minute or so) - stay in PINNED of their own (at
+    // most PIN entries, ~1.3 MB each): the searches' PRN sweeps pushed them out of `recent`, and every
+    // L1C start rebuilt its data and noise replicas - 55 + 55 ms of Bluestein FFTs in one call on the
+    // x86, ~3 x on a Pi: the window over real time at each second signal's start, and the Pi's pipe
+    // overflowed within 0-2 s of three of them (eeab5648)
+    static std::deque<std::shared_ptr<const Replica>> pinned;
+    constexpr size_t PIN = 16;
+    const auto keep = [&](const std::shared_ptr<const Replica>& sp, bool pin) {
+        auto& q = pin ? pinned : recent;
+        for (auto r = q.begin(); r != q.end(); ++r)
+            if (*r == sp) { q.erase(r); break; }
+        q.push_front(sp);
+        if (q.size() > (pin ? PIN : KEEP)) q.pop_back();
     };
     const std::lock_guard<std::mutex> lock(mu);
     const long long ckhz = std::llround(centre_hz / 1e3);   // the band's middle, kHz (0: symmetric)
-    const long long key = ((static_cast<long long>(sig_index(s)) * 4096 + prn + 2048) * 2 + (pilot ? 1 : 0)) * 8192 + ckhz + 4096;
+    const long long key = rep_key(s, prn, pilot, centre_hz);
+    const SigDef& d = sig_def(s);
+    const bool pin = prn == 0 || (!d.in_pvt && d.sys != Sys::SBAS);
     auto it = cache.find(key);
     if (it != cache.end())
         if (auto sp = it->second.lock()) {
-            keep(sp);
+            keep(sp, pin);
             return sp;
         }
-    const SigDef& d = sig_def(s);
     std::vector<int8_t> chips;
     if (prn == 0) {
         // the noise correlator's sequence: pseudo-random, the signal's length
@@ -170,7 +195,7 @@ std::shared_ptr<const Replica> get_replica(Sig s, int prn, bool pilot, double ce
     if (chips.empty()) return nullptr;
     auto sp = std::make_shared<const Replica>(chips, d.mod, d.chip_hz, d.rep_bw_hz, 16, static_cast<double>(ckhz) * 1e3);
     cache[key] = sp;
-    keep(sp);
+    keep(sp, pin);
     // forget the entries nobody holds any more
     for (auto e = cache.begin(); e != cache.end();)
         e = e->second.expired() ? cache.erase(e) : std::next(e);

@@ -1,6 +1,6 @@
 # DoA Client ↔ Heimdall v2 Consumption Reference
 
-All paths relative to `/home/krakenrf/krakensdr_v2/kraken_doa_v2/`.
+All paths relative to `kraken_doa_v2/` in this repository. Line numbers (`file.cpp:NNN`) are from an earlier version of the code and no longer match; use the function and file names to find the code.
 
 ---
 
@@ -26,7 +26,7 @@ All paths relative to `/home/krakenrf/krakensdr_v2/kraken_doa_v2/`.
 - Parse loop (`data_receiver.cpp:146-417`): `while (offset + 32 <= bytes_in_buffer)`:
   1. Read `magic = read_be32(buffer, offset)`; if `magic != TCP_MAGIC` → `offset++` and rescan (**byte-by-byte resync on magic**, `data_receiver.cpp:148-153`).
   2. Decode the 7 remaining header words (see §1.4).
-  3. **Sanity gate before acting** (`data_receiver.cpp:163-173`): reject `channels == 0 || channels > MAX_CHANNELS(5)` or `samples == 0 || samples > 65536` (`MAX_SAMPLES_PER_CHANNEL`, `data_receiver.cpp:90`) → treated as a **false magic match**: `offset++`, resync. This prevents huge allocations / parser stalls on a desynced stream.
+  3. **Sanity gate before acting** (`data_receiver.cpp:163-173`): reject `channels == 0 || channels > MAX_CHANNELS(8)` or `samples == 0 || samples > 65536` (`MAX_SAMPLES_PER_CHANNEL`, `data_receiver.cpp:90`) → treated as a **false magic match**: `offset++`, resync. This prevents huge allocations / parser stalls on a desynced stream.
   4. `header_size = 32 + channels*8`; `packet_size = header_size + channels*samples*2`. If `offset + packet_size > bytes_in_buffer` → `break` (wait for more bytes) (`data_receiver.cpp:254-259`).
   5. Build `RawDataPacket` (`include/utils/raw_data_buffer.hpp:14-61`), convert selected channels (§2), push into `raw_data_buffer`.
   6. `offset += packet_size`.
@@ -41,8 +41,8 @@ Fixed 32-byte header, then per-channel metadata, then payload:
 | +0 | magic | `read_be32` | **Big-endian** `TCP_MAGIC = 0x4D434851` = ASCII `"MCHQ"` in wire order (`config.hpp:11`) |
 | +4 | num_channels | `read_be32` | Big-endian |
 | +8 | samples_per_channel | `read_be32` | Big-endian |
-| +12 | phase_comp_state | `read_be32` | Big-endian |
-| +16 | noise_source (0/1) | `read_be32` | Big-endian |
+| +12 | phase_comp_state | `read_be32` | Big-endian (low byte state, flags 0x100-0x2000, bits 16-31 sets missing before this packet) |
+| +16 | noise_source (0/1): 1 = the noise source may have been on while this packet's samples were taken (below) | `read_be32` | Big-endian |
 | +20 | frequency_change_counter | `read_be32` | Big-endian |
 | +24 | current_group_index | `read_be32` | Big-endian |
 | +28 | retuning_in_progress | `read_be32` | Big-endian |
@@ -66,6 +66,56 @@ the user asks; never together with `0x100`, which stays plain
 trial once used `0x4000` - with `0x10000 << ch` - for round 10's Auto gain;
 it never shipped and is gone, so `0x4000` now means only manual
 calibration mode.)
+
+**Bits 16-31: sets missing before this packet** (added 2026-12-16): the
+number of whole sets (of this packet's `samples_per_channel`) that this
+connection did not get immediately before this packet, saturating at
+`0xFFFF`; 0 in every other packet (and always 0 from an older heimdall).
+A hole is told exactly once, in the first packet the client gets after it.
+A connection's first packet tells 0 (nothing was missing from a stream that
+had not begun; the heimdall build of 2026-12-16 could tell a hole from before
+the connection there - a client ignores the count on its first packet, as
+kraken_doa does). From a heimdall before 2026-12-16 the bits are always 0: a
+client does nothing with them, on the first packet or any other (it cannot
+know of that heimdall's drops).
+It counts:
+- sets heimdall dropped at its L2-raw cap (the conversion worker fell
+  behind: the computer can't keep up - also in the 8092 status as
+  `raw_sets_dropped` and on heimdall's stderr);
+- sets a downstream flush emptied from L2-raw or caught mid-conversion
+  (calibration steps, retunes, recoveries, sweep hops);
+- packets this connection was skipped because it was too slow to read
+  (heimdall's "TCP Data: slow client(s)" line; that line counts every
+  client's skips - a client that disconnects is never told its own, and
+  they are reported before its "client disconnected" line).
+
+Across an L1 flush (retune, coherence recovery, lag reset, sweep hop) the
+count is a lower bound: the packets the flush empties from heimdall's
+per-dongle queues never became sets. Those events show in the header by
+themselves (frequency, `frequency_change_counter`, the state, the noise
+flag). Every set is coherence-safe - all channels lose the same set - so a
+client only has to advance its sample clock: positions after the packet are
+`told x samples_per_channel` later than a plain count of the packets says.
+A client that doesn't know the field and masks the low byte / tests single
+flag bits (every consumer in the suite does) keeps working; one that
+compares the whole word must mask it now. The RTL-TCP tap (1234) has no
+framing and cannot tell a hole; heimdall's own web page uses the converted
+sets for its graphs only.
+
+**noise_source travels with the samples** (2026-12-16): heimdall's drain
+stamps each set when it collects it (before its conversion), and the flag
+is 1 for every set whose samples the noise source can have touched. It
+rises before the first noise sample can be taken (set before the GPIO
+writes, so a set or two of antenna signal before the noise may be flagged
+too) and falls only once a set is proven to start after the switch-off:
+its first sample later than the switch-off by four packet periods by the
+stream's earliest-arrival line, else after the deepest L1 queue + the
+USB transfers in flight (`RTL_USB_BUF_COUNT`) + 3 sets. It never falls
+early; it falls ~4-7 packets after the last noise sample. Before, heimdall
+read its switch state when it SENT a set, so the first 0-2 packets after a
+burst (up to the pipeline's depth on a busy computer) went out flagged 0
+with noise-source samples in them; clients that hold on the flag by a few
+packets kept working, and still do.
 
 **Sweep mode** (`0x2000`, added 2026-11-20; the contract:
 `kraken_doa_v2/docs/dev/sweep-mode.md`): the chosen tuners hop through the
@@ -99,7 +149,7 @@ Per-channel metadata is pushed into `ChannelManager::update_channel_info(ch, fre
 ### 1.5 num_channels / num_samples changes mid-stream
 - Both are re-read from **every packet header**; all vectors (`channel_iq_data`, metadata) are resized per packet. No stream-level renegotiation exists.
 - Global `num_channels` atomic updated every packet (`data_receiver.cpp:406`).
-- `active_num_elements` (used by MUSIC/beamformer/UI) is synced from the packet when `channels != current && channels >= 2 && channels <= DOA_NUM_ELEMENTS(5)` (`data_receiver.cpp:409-414`).
+- `active_num_elements` (used by MUSIC/beamformer/UI) is synced from the packet when `channels != current && channels >= 1 && channels <= MAX_CHANNELS(8)` (`sync_elements` in `data_receiver_thread`). One channel is a single generic RTL-SDR; MUSIC and the beamformer need 2 or more and stay off.
 - Out-of-range values are indistinguishable from desync and cause byte-wise resync (§1.3 step 3).
 
 ### 1.6 Reconnect/backoff summary
@@ -164,13 +214,13 @@ All single-line JSON + `\n`:
   constexpr long NOISE_QUIET_MS = 750;   // hold after last noise-on packet
   return scanner_manager.isNoiseSourceActive() || recent_noise;  // recent = within 750 ms
   ```
-  Rationale in-code: steady-state DoA reports **phase_state 4 (CONVERGED)** — heimdall enum `heimdall_v2/src/core/types.hpp:28-30`: `WAITING_FOR_LAG_COMPLETION=0, MEASURING_INITIAL_PHASE=1, APPLYING_COMPENSATION=2, VERIFYING_CONVERGENCE=3, CONVERGED=4` — so a `phase_state < N` freeze would wrongly freeze everything. (Matches the memory note.)
+  Rationale in-code: steady-state DoA reports **phase_state 4 (CONVERGED)** — heimdall enum `PhaseCompensatorState` in `heimdall_v2/src/core/types.hpp`: `WAITING_FOR_LAG_COMPLETION=0, MEASURING_INITIAL_PHASE=1, APPLYING_COMPENSATION=2, VERIFYING_CONVERGENCE=3, CONVERGED=4, WAITING_FOR_STABILITY=5, MEASURING_PER_BIN=6` — so a `phase_state < N` freeze would wrongly freeze everything. (Matches the memory note.)
 - Where the gate is applied:
   - MUSIC pipeline hard gate: MUSIC is skipped entirely while `doa_is_calibrating() || doa_retune_hold_active()` (`data_receiver.cpp:593-600`) → published DoA freezes and covariance/auto-squelch never see noise-source data.
   - Auto eigenvalue-squelch learning: `allow_learn = fft_quiet && !doa_is_calibrating()` (`data_receiver.cpp:673`).
   - `DOA_value.html` HTTP endpoint: serves `last_good_message` verbatim while calibrating (`src/networking/websocket_server.cpp:493-505`).
   - DoA logger: `if (doa_is_calibrating()) continue;` (`doa_logger.cpp:622`).
-- Cosmetic bug worth knowing: the receiver's log-name table `{"WAITING_LAG","MEASURING","WAITING_STABILITY","APPLYING","VERIFYING","CONVERGED"}` (`data_receiver.cpp:178`) has **6 entries and is misaligned** with heimdall's 5-state enum (would print "VERIFYING" for CONVERGED=4). Logging only; no logic depends on it.
+- The receiver's log-name table (`state_names` in `data_receiver_thread`) has the 7 states in heimdall's order: `{"WAITING_LAG","MEASURING","APPLYING","VERIFYING","CONVERGED","WAITING_STABILITY","MEASURING_PER_BIN"}`. (An older 6-entry table was out of order and printed "VERIFYING" for CONVERGED; fixed.) Logging only; no logic depends on it.
 - `noise_source` also surfaces to browsers as `"noise_source":true/false` in the 500 ms system_status JSON (`src/message_builders.cpp:447`).
 
 ---
@@ -199,7 +249,7 @@ All three come from the packet header (§1.4). Central mechanism: `g_last_retune
 | Control socket | non-blocking after connect; send retries with 200 ms POLLOUT wait; `MSG_NOSIGNAL` | `data_receiver.cpp:1070`, `tcp_client.cpp:62-77` |
 | Data receive accumulation buffer | 4 MiB userspace | `data_receiver.cpp:86` |
 | Max samples/channel accepted | 65536 | `data_receiver.cpp:90` |
-| `MAX_CHANNELS` | 5 | `config.hpp:23` |
+| `MAX_CHANNELS` | 8 | `include/config.hpp` |
 | `RawDataBuffer` | 150 packets / 2048 MB / 10 s max age | `data_receiver.cpp:38` |
 | Consumer staleness drops | packet > 1500 ms; FFT work item > 500 ms; FM item > 200 ms | `data_receiver.cpp:451, 917, 982` |
 | FFT work queue soft caps | 50 (normal) / 100 (wideband) items | `data_receiver.cpp:875, 832` |

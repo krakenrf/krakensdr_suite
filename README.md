@@ -414,7 +414,10 @@ Tick **Digital decoder** on a VFO and pick a decoder, or **Auto detect**.
 Each decoder in use has a tab in the panel under the waterfall (the
 **Decoders** button) with its settings, the decoded data and an event log;
 **All decoders** at the end of the tabs lists every installed decoder (type
-to filter) and shows the one you pick. Any number of VFOs can decode at once.
+to filter) and shows the one you pick. A tab whose decoder no VFO is running
+has an **X** that closes it (nothing is cleared); it comes back when a VFO
+runs that decoder, when it has something new, or from **All decoders**. Any
+number of VFOs can decode at once.
 
 | Decoder | What you get |
 |---|---|
@@ -704,16 +707,64 @@ map - and the tools: Viewshed and Range (a panel of their own) and Replay
   and shown as markers for 24 hours.
 - **The station**: click and drag it to move it, or right-click →
   **Set station here**.
-- **Map provider**: OpenStreetMap and Esri imagery need no key. With your
-  own API key you can switch to Mapbox, Google Maps, Azure Maps, MapTiler,
-  Thunderforest, Stadia Maps, HERE or any tile URL: the **Map** tab of
-  **Setup Settings** (the cog at the right of the top bar). The provider
-  and key are kept in that browser only, and **Test** checks the key before
-  you save it.
+- **Map provider**: OpenStreetMap and Esri imagery, USGS The National Map
+  (USA) and Sentinel-2 cloudless 2016 (EOX, the whole world) need no key.
+  With your own API key you can switch to LINZ Basemaps (New Zealand),
+  Mapbox, Google Maps, Azure Maps, MapTiler, Thunderforest, Stadia Maps,
+  HERE or any tile URL: the **Map** tab of **Setup Settings** (the cog at
+  the right of the top bar). The provider and key are kept in that browser
+  only, and **Test** checks the key before you save it.
+- **Vector map**: Layers → Base map also has **Vector** - OpenStreetMap
+  as a vector map from the internet (VersaTiles' free tile server,
+  tiles.versatiles.org; no key): sharp at every zoom and lighter on data
+  than picture tiles. Street stays the default. **Vector Style** (Auto /
+  Light / Dark) sets its colours, and those of a saved vector map. If the
+  server doesn't answer or its map can't be used, a saved map that covers
+  the view or else Street is shown in its place; when the server answers
+  again, Vector comes back by itself. Another server of the same kind can
+  be set in the **Map** tab of **Setup Settings** ("Vector layers server").
+- **Offline maps** (Layers → Tools): keep parts of the map in the receiver,
+  so it works in the field without internet - in every browser that opens
+  the receiver. **Download a map** stores OpenStreetMap as a vector map
+  (sharp at every zoom, a light and a dark style): take the view on screen
+  or find a place by name - a city, a state, a country -, pick the detail,
+  and your browser reads the parts it needs of the VersaTiles map file
+  (download.versatiles.org, free) and hands them to the receiver. Do it
+  while the browser reaches both the internet and the receiver, and keep
+  the page open until it is done; **Resume** carries on after a break. The
+  map then shows up in Layers → Base map as "OpenStreetMap (vector)" and is
+  drawn in the browser by MapLibre GL, which the receiver serves itself.
+  You don't have to pick it: where it covers the whole view it is drawn in
+  place of an online street map (Street or Vector), without asking the
+  internet (Layers → Base map → **Use saved maps**, on by default), and
+  when an online map doesn't answer, whatever saved map covers the view is
+  drawn instead of a grid.
+  **Save this view** stores the base map shown, for the area
+  on screen, down to the detail you pick; your browser fetches the tiles,
+  so keep the page open until it is done. It is offered only where the map
+  source allows it: USGS, Sentinel-2 cloudless 2016, LINZ, and a custom tile
+  URL (your own tile server, or one whose terms allow saving). OpenStreetMap's
+  tile server, the Vector layers' server (use **Download a map** for that
+  map), Esri, Mapbox, Google, Azure and HERE don't allow it; MapTiler,
+  Thunderforest and Stadia Maps allow it only on paid plans or contracts,
+  with conditions a receiver that shows the maps to other browsers doesn't
+  clearly meet - so it isn't offered for them either. Or **Add file**: an MBTiles file - raster tiles
+  you made yourself (QGIS, GDAL), or a ready-made OpenStreetMap vector map
+  of a whole region: Geofabrik's download pages (download.geofabrik.de)
+  offer one for many countries, states and cities as
+  `<region>-shortbread-1.0.mbtiles` (Berlin 49 MB, California 850 MB). A
+  large file is quicker copied straight into the receiver's `offline_maps`
+  folder, which works for every MBTiles file. Saved maps show up in Layers →
+  Base map. A badge beside the Layers button says where the map in view
+  comes from: **Offline map** (this receiver - it works without internet),
+  **Online map** (the internet), **Online + saved** (partly a saved area)
+  or **No internet**. All of it
+  lives in that folder on the receiver, one file per map, so the maps
+  travel with the receiver and can be copied to another one.
 
 Map tiles, terrain, masts and address lookups come from the internet,
-loaded by your browser. Without a connection the map still works on a plain
-latitude / longitude grid.
+loaded by your browser. Without a connection the map shows what Offline
+maps keeps, and elsewhere a plain latitude / longitude grid.
 
 ### Saved frequencies and scanning
 
@@ -751,7 +802,8 @@ paused in Sweep mode.
 
 - **IQ & Audio Recorder**: the calibrated IQ samples of every antenna
   (the whole 2.4 MHz, or one VFO's band) as a [SigMF](https://sigmf.org)
-  recording, and VFO audio as WAV or Opus. **Open** plays an IQ recording
+  recording - in Independent or Wideband mode each tuner's samples at its
+  own frequency - and VFO audio as WAV or Opus. **Open** plays an IQ recording
   back through the receiver as if the antennas picked it up again. The
   full band is 24 MB/s with 5 antennas, too fast for an SD card: use a USB
   SSD or record one VFO's band. IQ recordings include the station's position
@@ -803,8 +855,9 @@ it up: [AI assistant setup](#ai-assistant-setup).
 
 ### Digital voice codecs
 
-A decoder can play the voice of a call: click **Listen** in its tab, or
-set the VFO's demod to **Digital**. Encrypted calls can't be decoded.
+A decoder can play the voice of a call: set the VFO's **Demod** to
+**Digital** on its card - the VFO is then heard (its speaker and the top
+bar's audio go on). Encrypted calls can't be decoded.
 
 | System | Voice codec | Needs |
 |---|---|---|
@@ -1145,6 +1198,7 @@ Python and the command that installs them. They are not in the Docker image: gen
 | The whole suite in one file | [docs/dev/suite-reference.md](docs/dev/suite-reference.md) |
 | Writing a decoder plugin | [kraken_doa_v2/plugins/SDK.md](kraken_doa_v2/plugins/SDK.md) |
 | IQ recording format | [kraken_doa_v2/SIGMF.md](kraken_doa_v2/SIGMF.md) |
+| Your own program: the coherent samples and control | [heimdall_v2/docs/api-guide.md](heimdall_v2/docs/api-guide.md) |
 | GNU Radio source block | [gr-krakensdr_v2/](gr-krakensdr_v2/) |
 
 The files under `docs/dev/` are developer notes, but they describe each

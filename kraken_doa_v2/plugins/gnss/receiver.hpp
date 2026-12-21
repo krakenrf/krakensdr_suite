@@ -57,6 +57,7 @@
 #include <complex>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -65,16 +66,26 @@
 namespace gnss {
 
 constexpr int MAX_ANT = 8;
-// SBAS GEOs tracked beside the max_ch others: they don't range, cost little (a 1 ms code)
-// - at 12 a GPS sky took every slot, found GEOs never got one
+// SBAS GEOs tracked beside the max_ch others, at most this many (never in one of the others): they
+// don't range, cost little (a 1 ms code) - at 12 a GPS sky took every slot, found GEOs never got one
 constexpr int GEO_SLOTS = 3;
 // a satellite's second signal (L1C beside its C/A, QZSS L1S) beside them too, the satellites
 // taking turns (SEC_ROTATE_MS each): with every slot ranging - any rich L1 sky - none was ever
 // tracked, and the C/A-vs-L1C check never ran
 constexpr int SEC_SLOTS = 1;
-// channel slots: the cpu option's 16 at most + the GEO and second-signal slots (16 alone left a
-// GEO none once several systems filled the 16 at cpu = 2: an L1 sky with GPS, BeiDou, QZSS, NavIC)
-constexpr int MAX_CH = 16 + GEO_SLOTS + SEC_SLOTS;
+// a second signal's first seconds (its search, its pull-in): governed, no other is admitted meanwhile
+// (the Pi's three turns in 2 s - J04-L1S, G14-L1C, J04-L1C - on top of the searches' restart: 74
+// packets lost), and it is the first to go if a window then runs over real time
+constexpr double SEC_YOUNG_MS = 3000;
+// a find whose slot would cost a PROVEN channel its own (the share rule, a stronger one of its system,
+// a 6 dB weaker GEO) waits in one of these beside the others until it is proven too (Channel::proven):
+// on the roof's 45 s capture false finds took the slots of G07 / G14 in the fix and were dropped
+// 0.6 s later as cross-correlations
+constexpr int PROB_SLOTS = 2;
+// channel slots: the cpu option's 16 at most + the GEO, second-signal and probation slots (16 alone
+// left a GEO none once several systems filled the 16 at cpu = 2: an L1 sky with GPS, BeiDou, QZSS, NavIC)
+constexpr int MAX_CH = 16 + GEO_SLOTS + SEC_SLOTS + PROB_SLOTS;
+constexpr int64_t COAST_GRACE_MS = 3000;   // after a coast (a gap / calibration): no loss / false-lock / cross-correlation verdict
 
 // a sample ring of the tracking stream or one antenna
 struct Ring {
@@ -131,7 +142,17 @@ struct SecCode {
     int fails = 0;                 // not synced: tests in a row that found no phase (a pilot at >= 28 dB-Hz: a false lock?)
 };
 
+double slow_ms();   // GNSS_SLOW_MS (0: off) - receiver.cpp
+
 struct Channel {
+    bool data_slot = false;   // given a data slot (Receiver::data_ch: an OSNMA sender beside max_ch)
+    // A find is not a satellite until it shows what only a real signal shows (Receiver::proof: 1 s of
+    // phase lock past its 3 s cross-correlation window, or its data's time; a GEO a message). Until
+    // then it weighs nothing in the slot rules: it takes a free slot, or waits in a probation slot
+    // (prob, PROB_SLOTS beside the others) for the slot it would win - never a proven channel's -,
+    // and its loss is no satellite lost (no lost_ guard, no inferred gap, no re-search)
+    bool proven = false;
+    bool prob = false;
     int key = 0;                   // the satellite (gnss.hpp)
     Sig sig = Sig::GPS_CA;
     const SigDef* def = &sig_def(Sig::GPS_CA);
@@ -148,6 +169,23 @@ struct Channel {
     double dll_g = 0;              // band-limited: the E-L discriminator's gain (replica.hpp)
     double dll_d = 0;              // its E / L offset, chips
     int side_n = 0;                // BOC side-peak guard: consecutive epochs a side correlator beat the prompt (+ early, - late)
+    // ... and its sums: the side correlators' and the prompt's power over SIDE_SUM_N checked epochs
+    // (the run of consecutive wins never came at 1 ms epochs - QZSS L1C/B)
+    double sp_p = 0, sp_e = 0, sp_l = 0;
+    int sp_n = 0;
+    // ... what it last found (its ms()): taken off a side peak; on its main peak (the sums:
+    // the prompt over SIDE_SUM_RATIO x each side) - the spoofing check's RAIM sign asks (spoof.cpp SIDE_*)
+    double side_jump_ms = -1e18, main_ok_ms = -1e18;
+    // the DLL's error (samples) summed over the first epochs after a coast or a common step
+    // (Receiver::coast_step: the input's timing stepped across a told burst)
+    double step_err = 0;
+    int step_n = 0;
+    // the DLL's own steady error (samples, ~1 s mean, held through a coast and its re-convergence):
+    // a first-order DLL under the common code-rate bias (rate_bias_) tracks ~0.2 samples behind -
+    // a coast keeps that lag, so the first epochs after it read it again; coast_step counted it as
+    // the input's step (-0.13..-0.26 after every exact cut, 48 ms to 0.7 s alike)
+    double err_ss = 0;
+    int64_t ss_ms = 0;   // ... ms averaged into it (coast_step uses a channel past COAST_STEP_SS_MS)
     // per-signal counts (epochs) - for a 1 ms signal the GPS numbers
     int cn0_ep = 100;              // epochs per C/N0 estimate (100 ms)
     double cn0_off = 30;           // 10 log10 (1 / period) (+ the loops' component's power share)
@@ -186,6 +224,10 @@ struct Channel {
     double pli_lock = 0.6;
     double low_ms = 0;             // ms with C/N0 under the lock limit
     int64_t locked_ms = 0;         // consecutive ms in phase lock (a geostationary satellite: for weeks)
+    int64_t since_coast_ms = 1LL << 40;   // ms tracked since an epoch coasted (a gap / calibration)
+    // the loops re-converging after a coast: no loss / false-lock / cross-correlation verdict on it
+    // (the range itself is right from the first epoch: coast_aided), RAIM's judgement may skip it
+    bool reconverging() const { return since_coast_ms < COAST_GRACE_MS; }
     uint64_t xc_ep0 = 0;           // a cross-correlation suspicion began (epoch), 0 = none
     // ms of signal its cross-correlation window (3 s: a false lock happens at the acquisition)
     // starts from - the start, and every move of its carrier by the false-lock watchdog (a move
@@ -232,13 +274,45 @@ public:
     void reset();
     // every antenna's block (m >= 1); cal = calibration noise (not the antennas)
     void push(const cf* const* x, int m, size_t n, bool cal);
+    // A gap in the input: n samples the host dropped before the next push (kp::Decoder::gap). The
+    // receiver's clock runs on over them - a stretch without data that the channels coast through
+    // (code, carrier and symbol clock carried at their rates, as through calibration noise) and
+    // the next acquisition block doesn't span; time_of() keeps Host::time() (which doesn't count
+    // them) for the samples after it
+    void gap(uint64_t n);
+    // The input's gaps, told (gap()) or inferred (three or more satellites lost within one loss
+    // window - a gap upstream of the host, or a host that doesn't tell): the one place the
+    // decoder / monitor asks "was there a gap lately". at = the receiver's sample (end()) where
+    // the data resumed; n = the samples missing (0: inferred, not known)
+    struct InputGap {
+        uint64_t at = 0, n = 0;
+        bool told = false;
+    };
+    // the latest gap whose end lies within the last `seconds` of input (end()); false = none
+    bool gap_within(double seconds, InputGap* g = nullptr) const;
+    // a calibration burst ending within the last `seconds` of input, or going on
+    bool cal_within(double seconds) const { return cal_end_ > 0 && static_cast<double>(end_ - std::min(end_, cal_end_)) <= seconds * FS; }
     // narrowband interference (Hz at baseband): notched out of every antenna
     // alike, before anything else (at most 4)
     void set_notches(const std::vector<double>& f);
+    // the searches start over as at a cold start: every list's quick passes first, at its whole share,
+    // with no satellite held back by an earlier miss - the band stepped up with nothing tracked (an
+    // antenna appearing, monitor.cpp BLIND_*): after minutes blind the lists were in their deep
+    // passes, the empty ones at a quarter share, each satellite held 20 s after every miss
+    void search_again();
+    int trk_ant() const { return trk_ant_; }   // the tracking stream's tuner
     int notches() const { return static_cast<int>(notch_.size()); }
     // anti-jam: the array's power-inversion nulls on interference above the noise
     bool anti_jam = true;
     bool nulling() const { return !weights_.empty(); }
+    // the antennas that receive the sky (array.hpp; indices < m, ascending): the coherent J/N and
+    // the power inversion work on them alone, none with fewer than 2 or without antenna 0 (the
+    // tracking stream's); empty = every antenna. The captures stay on every antenna (the judgement)
+    // prior: judged before a retune and not yet on this band - the nulling and the monitor use it, the
+    // tracking may still go round the tuners (trk_deaf: another band's antenna on another tuner)
+    void set_array(const std::vector<int>& a, bool prior = false);
+    // the tuners form an array (2+ receive): the audit's searches for signatures (none without)
+    bool audit_array = true;
     // the (notched) antennas' covariance per sample, the noise per antenna and
     // what is above it (the interference's power per antenna), recent
     const std::vector<std::complex<double>>& cov() const { return rcov_; }
@@ -247,6 +321,24 @@ public:
     double coh_jn_db() const { return coh_jn_db_; }
     // track every channel as far as the data goes, one acquisition step
     void step(double host_t);
+    // admission (the governor's): the CPU (s per s of input) a new OPTIONAL channel - a second
+    // signal, or a ranging one with ADMIT_FIX_N satellites in the fix - may take; its measured
+    // cost (sig_cost) over it: not searched, not started. 1e9: any (not governed)
+    double admit_room = 1e9;       // (a second signal's: under the highest window load of ADMIT_PEAK_S)
+    double admit_room_rng = 1e9;   // (a ranging satellite's beyond ADMIT_FIX_N: under the tracking's load alone)
+    // the governor's: a second signal's first SEC_PULL_MS (governed only - admit_room set) holds the
+    // searches (its pull-in is their work, not on top of a search step: the Pi's J02-L1C, acquired
+    // into a search spike, overflowed the pipe and cost 7 ranging satellites); the young ones counted /
+    // released (the first to go when a window after one is over real time)
+    double sec_pull_until_ms = -1;
+    double sec_warm_next_ms_ = -1;
+    int second_young(double max_ms) const;
+    int release_young_second(double max_ms);
+    static constexpr int ADMIT_FIX_N = 8;
+    // channels that ended inside step() with no reason given (end_ch's invariant; 0 always)
+    int silent_ends = 0;
+    // a channel's end with its reason (the event log when its acquisition was told; quiet: debug only)
+    void end_ch(Channel& c, const std::string& why, bool quiet = false);
     // what is searched: the VFO's RF (the input's 0 Hz, NAN = assume L1) and
     // the systems turned on; the signals inside the band whose code is
     // registered. Cheap when nothing changed (call it every block)
@@ -260,6 +352,41 @@ public:
     double clock_hz = NAN;         // the receiver oscillator's offset at L1 from the fix (NAN = unknown)
     double acq_budget = 1500;      // FFTs per second of input (x6 while fewer than 4 satellites are tracked)
     int max_ch = 12;               // channels (+ up to GEO_SLOTS SBAS GEOs beside them)
+    // the CPU governor's (decoder.cpp): no audit searches / no second signals - neither the
+    // L1C / L1S slot nor the second-signal checks - while the decoder can't keep up
+    // the CPU governor's: shed_second - no second-signal (L1C / L1S) slots (ranging surplus);
+    // shed_audit - the PROTECTION work slowed by prot_slow, never off: the second-signal checks of the tracked
+    // satellites (second_pick, every SECOND_EVERY_MS x prot_slow) and the audit of those with no
+    // slot (one audit search per AUDIT_GAP_MS x (prot_slow - 1), each refreshed AUDIT_EVERY_MS x
+    // prot_slow) - a busy machine checks slower, it doesn't stop checking (the gate's spoofer
+    // scenes under load gave no verdict at all with them off)
+    bool shed_audit = false, shed_second = false;
+    double prot_slow = 1;
+    int sec_slots() const { return shed_second ? 0 : SEC_SLOTS; }
+    double second_every_s() const;   // (the Spoofing check row's "reduced" note)
+    double audit_every_s() const;
+    // ... and what it weighs: each signal's tracking cost, measured (this thread's CPU seconds
+    // per second of signal, smoothed; 0 = not measured yet), the satellites in the last fix with
+    // what each is worth to it (the HDOP without it - the HDOP; the decoder sets it), and
+    // gov_trim: trim() releases by them - a satellite not in the fix first (the weakest), then
+    // the one in the fix worth least per CPU second (a C/A satellite costs a quarter of a B1C one)
+    std::array<double, NUM_SIG> sig_cost{};
+    // ... and in a channel's first second (the pull-in: the Pi's L1C channels pushed the load to
+    // 95-164 % as they started - admission's measure, with sig_cost)
+    std::array<double, NUM_SIG> sig_cost0{};
+    std::map<int, double> fix_worth;
+    bool gov_trim = false;
+    double cost_of(const Channel& c) const;   // (not measured: 10 ms/s hard-chip, 40 ms/s band-limited)
+    // the regular slots in use (not the GEOs' / second signals' within theirs), of them not in the fix
+    int slots_used(int* not_in_fix = nullptr) const;
+    std::string worth_note(const Channel& c) const;
+    // the regular channels in the order gov_trim releases them (indices into ch)
+    std::vector<int> shed_order() const;
+    // the fix still solvable without channel c: the fix's satellites left >= 3 + a clock per system
+    // left (one alone in its system takes its clock with it) - the governor's cuts keep to it (the
+    // Pi's cut to 4 slots of three systems: 5 needed, no fix for 60 s)
+    bool fix_keeps_without(const Channel& c) const;
+    double shed_rank(const Channel& c) const;   // (lower goes first: not in the fix -1000 + C/N0, else worth / cost)   // " (in the fix: HDOP +x without it)" or "" (the log)
     // where and when the receiver is, for the aided searches (the decoder sets it
     // once a second): the position (the fix's, else the station's) and GPS time
     // (s of week) at absolute sample n (the fix's, else a tracked satellite's
@@ -291,7 +418,40 @@ public:
         return it == ctx.eph.end() ? nullptr : &it->second;
     }
     AcqStats acq_stats;
-    double cpu_track = 0, cpu_acq = 0;   // seconds spent (the offline profile)
+    int64_t near_n = 0;             // pass near-misses searched again (run_job)
+    double cpu_track = 0, cpu_acq = 0;   // this thread's CPU seconds spent (the governor, the offline profile)
+    double acq_units = 0;   // the searches' cost units (FFTs) taken from the credits (the governor: CPU per FFT)
+    double cold_x = 6;      // the cold start's budget multiplier (the governor: what the machine is known to carry)
+    // the governor's searches cut: GPS's list shares the budget like the others (beside them it kept
+    // the whole of it - at 3 % its passes over the PRNs not in view took most, B1C's spoofer got
+    // its satellites searched 1 in 5)
+    bool acq_fair = false;
+    bool cpu_tight = false;   // the governor sheds something: no satellite in the fix gives its slot to a newcomer (victim_of)
+    // a satellite's DATA worth beside its ranging worth: Galileo OSNMA's DSM-KROOT / PKR blocks and
+    // TESLA keys are the same on every sender, an unhealthy one's too (the roof's E14, the strongest
+    // sender, dropped as useless 0.23 s after its ephemeris: the KROOT never completed in 1230 s).
+    // osnma_need (the decoder, nav_inav's osnma_needs_data: 0 off, 1 the chain in force, 2 every
+    // sender helps - data_slots 1 / 2, the strongest keep them), osnma_sender (nav_inav's
+    // sends_osnma by key: 1 / 0 / -1 unknown - kept while it has tracked under OSNMA_UNKNOWN_MS;
+    // unset: every Galileo E1 one sends): whatever their health; one found takes a slot that gives
+    // the fix nothing (data_keep)
+    int osnma_need = 0;
+    std::function<int(int key)> osnma_sender;
+    bool data_keep(int key, double cn0, double tracked_ms = 0) const;
+    // an unhealthy satellite kept for its data holds a DATA slot beside max_ch (data_slots: 1, 2
+    // while every sender helps) - out of no fix satellite's slot: the roof's E14 kept in a regular
+    // one cost the fix a satellite (11.4 -> 10.4) and E27 its slot
+    bool data_ch(const Channel& c) const {
+        return c.st != ChState::IDLE && c.def->in_pvt && (c.data_slot || unhealthy(c.key)) && data_keep(c.key, c.cn0, c.ms());
+    }
+    bool slot_data_ = false;   // slot_for's last slot was a data slot (start_channel marks the channel)
+    bool slot_prob_ = false;   // ... a probation slot
+    // the evidence that channel c is a real signal (Channel::proven), and a proven probation
+    // channel's slot: taken (true), or not yet (false: waiting for a victim to prove itself)
+    bool proof(const Channel& c) const;
+    bool settle(Channel& c);
+    int data_slots() const { return osnma_need >= 2 ? 2 : osnma_need >= 1 ? 1 : 0; }
+    std::array<double, NUM_SIG> sig_cpu_tot{}, sig_s_tot{};   // tracking per signal: CPU s, signal s (GPS_PROFILE)
     // second-signal (spoofing) search results: the latest findings
     struct Second {
         int key = 0;
@@ -306,12 +466,25 @@ public:
     // satellites a decoder re-keyed (GLONASS: Rk+n -> its slot): (old key, new key),
     // appended; the decoder moves its table row / talker / spoofing entry over
     std::vector<std::pair<int, int>> rekeys;
+    // the slot rules' randomized self-test (GNSS_SELFTEST, receiver.cpp)
+    static bool slots_selftest(std::string* why);
+    // a find's Doppler (Hz, as found: the oscillator's offset in it) one a satellite of system sys
+    // can have, the oscillator's offset at L1 being clock_hz (NAN: unknown - anything goes)
+    static bool doppler_plausible(double found_hz, double clock_hz, double carrier_hz, Sys sys);
+    static bool doppler_selftest(std::string* why);
     // per-antenna raw covariance of the latest block (for the noise correction of the captures)
     void request_capture(Channel& c, int epochs);
 
 private:
+    std::array<double, NUM_SIG> cost_cpu_{}, cost_s_{};   // sig_cost's window
+    std::array<double, NUM_SIG> cost0_cpu_{}, cost0_s_{};   // sig_cost0's
     int m_ = 1;
     uint64_t end_ = 0;
+    uint64_t cal_end_ = 0;
+    // the DLLs' common correction of the carrier-aided code rate (fraction; coast_aided): the strong
+    // settled channels' -4 bd err over the aided rate, smoothed over RATE_BIAS_MS channel-ms
+    double rate_bias_ = 0;
+    static constexpr double RATE_BIAS_MS = 60000, RATE_BIAS_CN0 = 33;   // the last calibration-flagged sample's end (cal_within)
     struct NotchSt {
         double f = 0;
         float r = 0.98f;           // notch width ~ (1 - r) fs / pi = 15 kHz
@@ -321,7 +494,24 @@ private:
     std::vector<NotchSt> notch_;
     std::vector<cf> nb_[MAX_ANT];
     std::vector<std::complex<double>> racc_, rcov_;
+    // the tracking stream's tuner (cov_update, set_array, acquisition: trk_order / trk_move)
+    int trk_ant_ = 0;
+    bool trk_said_ = false;
+    double again_ms_ = -1e18;   // (search_again's last: one restart per step)
+    bool arr_prior_ = false;   // (set_array's)
+    // the tuner the last locked channel was tracked on: a reset (a retune) starts there - which tuner
+    // receives is the antennas' and cables', not the band's (the roof Pi's L1 -> L5 -> L1: the L5
+    // round left the tracking on CH1, and L1 went round four open tuners for 119 s)
+    int trk_home_ = -1;
+    // the evidence that the tracking tuner is deaf: counted from trk_epoch_ - bumped by a move, a
+    // channel started, a pass's near-miss (sky on this tuner); trk_deaf() - every list's deep pass
+    // since, with nothing found or near
+    int trk_epoch_ = 0;
+    bool trk_deaf() const;
+    std::vector<int> trk_order() const;
+    void trk_move(int a, bool say);
     double rcnt_ = 0, noise_ = 0, excess_ = 0, coh_jn_db_ = -99, pi_on_ = 0, pi_off_ = 0;
+    std::vector<int> arr_;          // set_array's (empty: every antenna)
     void cov_update();
     Ring trk_;
     std::vector<Ring> ant_;
@@ -334,6 +524,9 @@ private:
     std::vector<float> blr_[7];     // band-limited: per sample, the replicas P, E, L, N, D, VE, VL
     std::vector<float> blri_[6];    // ... a complex replica's imaginary parts: P, E, L, D, VE, VL
     std::deque<std::pair<uint64_t, uint64_t>> bad_;   // calibration / gaps
+    double audit_gate_ms_ = 0;                         // prot_slow: the next audit search not before
+    double cold_t0_ = -1;                              // a cold start's first acquisition_multi (ms; COLD_PROT_DELAY_MS)
+    std::deque<InputGap> gaps_;     // gap(): the last minute's (gap_within)
     // what is searched (set_band)
     double rf_ = NAN, rf_set_ = NAN;
     std::array<bool, NUM_SYS> sys_on_{};
@@ -346,6 +539,8 @@ private:
         int key = 0;
         double carrier_hz = L1_HZ;
     };
+    bool admitted(const Target& t) const;   // (admit_room's test)
+    bool sec_warm(const Target& t, bool build);   // (a second signal's replicas built one per acquisition call before its search)
     // one acquisition list: its signals' satellites, its passes, its credit
     struct AcqList {
         Sig lead = Sig::GPS_CA;     // SigDef::acq_with of its signals
@@ -365,6 +560,8 @@ private:
         int searched = 0, no_room = 0;   // this pass: searches begun / satellites skipped, no slot for them
         int audited = 0;            // ... searches of satellites with no slot (the audit)
         int audit_passes = 0;       // passes in a row with such searches (from the second: no cold-start budget)
+        int pass_epoch = -1;        // trk_epoch_ when this pass began
+        int deep_epoch = -1;        // ... when its last deep pass (the deepest K) began, that ended with nothing on this tuner
         void restart() {            // the state of a new run (the targets stay)
             left.clear();
             i = 0;
@@ -377,6 +574,7 @@ private:
             look_ms = -1e18;
             empty = 0;
             searched = no_room = audited = audit_passes = 0;
+            pass_epoch = deep_epoch = -1;
         }
     };
     std::vector<AcqList> lists_;    // in Sig order of their leaders (the C/A family first)
@@ -387,14 +585,47 @@ private:
     size_t acq_want_ = 0;           // samples wanted
     uint64_t acq_t0_ = 0;           // absolute sample of acq_buf_[0]
     std::deque<double> loss_ms_;    // satellites lost in the last 2 s (ms)
+    // the mass-loss diagnosis (debug log): each lost channel's epoch grid; at 3+ lost within 2 s,
+    // every satellite found again within MASS_S its code phase against that grid - an input cut
+    // of N samples upstream (untold) puts all of them N off modulo their code periods, channels
+    // broken in the receiver don't agree (the Pi under four busy loops: every satellite lost with
+    // no drop counted - mass_note)
+    struct LossRec {
+        double t_epoch, Ls, ms;
+    };
+    std::map<int, LossRec> loss_rec_;
+    double mass_ms_ = -1e18;
+    bool mass_said_ = true;
+    std::vector<std::pair<std::string, std::pair<double, double>>> mass_d_;   // name, (offset, period) samples
+    void mass_note(double now);
     uint64_t acq_credit_end_ = 0;
     std::map<int, double> retry_at_;  // per signal + satellite: no search before this (ms)
+    // a second signal's turn given: the newcomer -> (the one that gave it, when); lost within
+    // SEC_TURN_PROVE_MS, the turn goes back (no SEC_AGAIN_MS wait for the one that gave it)
+    std::map<int, std::pair<int, double>> turn_from_;
     struct Reacq {
         Target t;
         double fc = 0;              // its carrier when it was lost
         double until = 0;           // ms
     };
     std::vector<Reacq> reacq_;      // lost satellites: searched first, near their Doppler
+    // a ranging satellite the receiver held and let go - lost (a gap, a blockage), released by the
+    // governor, dropped by a slot rule: re-taken first (acquisition_multi, before every other search)
+    // while a free slot is there for it - narrow around its orbit's Doppler (or where it was, moved
+    // by the oscillator), the fix's satellites first by their worth (GNSS_RETAKE=0: off)
+    struct Held {
+        Target t;
+        double fc = 0, clock_hz = 0;   // its carrier and the oscillator's offset when it went (clock: NaN unknown)
+        double t_ms = 0, next_ms = 0;
+        double worth = -1;          // its HDOP worth in the fix then (fix_worth), -1 not in it
+        double cn0 = 0;
+        int tries = 0;
+        bool gov = false;           // released by the governor: held while it trims (its age from its end)
+        bool rule = false;          // dropped by a slot rule (make_room): after the lost / released ones
+    };
+    std::map<int, Held> held_;      // per signal + satellite (tkey)
+    void hold(const Channel& c, double now, double first_ms);
+    int free_slots(const Target& t) const;   // room_for's free slots alone (nobody's slot taken)
     // an SBAS GEO received (its messages decoded) and lost - a blockage: it comes back where
     // it was (its Doppler barely moves), but the next deep pass reaches it only after minutes.
     // For 10 min a lost satellite's search (reacq_) around that carrier every 5 s
@@ -432,14 +663,17 @@ private:
         int K = 1, Kc = 1, pass = 0;
         double centre = 0, span = 0, cost = 0;
         double fc = 0, until = 0;   // REACQ: its carrier when lost, how long it is searched for
+        bool held = false;          // REACQ: a held_ satellite's re-take
         bool aided = false;
         int aid = 0;                // aid_of's: 1 its orbit, 2 the same satellite on another signal
         bool wide = false;          // SECOND of an FDMA channel: its whole Doppler range (centre, span)
         bool sec = false;           // a secondary code wiped (sv_time_at aligns the blocks: K x Kc coherent)
         int extra = 0;              // periods collected beyond K x Kc (the alignment's offset)
         bool audit = false;         // PASS: a satellite with no slot (room_for), searched for its signature
+        bool near = false;          // PASS: the search again of a near-miss (run_job; not again)
     };
     Job job_;
+    std::vector<Job> near_;         // pass near-misses: the same search on later samples (until = ms)
     // The audit (m >= 2, several lists): a satellite a list's pass can't give a slot is searched
     // anyway, at the pass-0 integration; found, its per-antenna correlations over the rings
     // (acq_capture) go out as an AcqSig, and it is found again every AUDIT_EVERY_MS around where
@@ -482,6 +716,24 @@ private:
     void correlate_bl(Channel& c, uint64_t n0, size_t len, bool want_ant);
     void capture_add(Channel& c, const std::complex<double>* pa, uint64_t n0, uint64_t n1, size_t len);
     void loops(Channel& c, double T);
+    // a coasted epoch: the code rate the carrier gives (no DLL correction carried), the clock since
+    // the coast restarted
+    // the code's rate in a coast: the carrier's, times the receiver's common code-rate bias - carrier
+    // aiding is exact only while the sample clock and the LO share one crystal: heimdall's lag servo
+    // moves the sample clock alone (the resampler, ~0.3 ppm), so the DLL held a steady correction
+    // that a coast by the carrier alone dropped - every channel came out of a told burst -0.53..-0.76
+    // samples off, of a 5 s told gap ~-4 (coast_step measured it after the fact)
+    void coast_aided(Channel& c) const {
+        c.code_rate = c.chip_hz * (1 + c.doppler() / c.carrier_hz) * (1 + rate_bias_);
+        c.since_coast_ms = 0;
+        c.step_err = 0;
+        c.step_n = 0;
+        // (no evidence window straddles a coast: the C/N0, lock and coherent sums start over)
+        c.s_acc = c.n_acc = c.pli_acc = 0;
+        c.acc_n = c.pli_n = 0;
+        c.ic = c.qc = 0;
+        c.icn = 0;
+    }
     void wipe(Channel& c, int64_t k);     // the secondary code / the decoder's known signs off epoch k's prompts
     void sec_test(Channel& c);            // the secondary code's synchronisation / its check
     bool start_channel(const AcqResult& r, const Target& t);   // false: no slot for it
@@ -494,14 +746,34 @@ private:
     // shorter than 20 ms (SBAS, GLONASS, B1I, L1S): its search's 500 Hz bins against
     // the FLL's +-250 Hz
     double refine_freq(const Channel& c) const;
-    // all slots used: a channel the new satellite (found at cn0 dB-Hz) may replace (nullptr: none);
-    // keep_geo: not a GEO in its own GEO_SLOTS (a free slot is there - the others' count is
-    // full -, or no more GEOs than those slots)
-    Channel* make_room(const Target& t, double cn0, bool keep_geo);
-    // ... its index (-1: none), nothing dropped; ahead: asked before the search (room_for)
-    int victim_of(const Target& t, double cn0, bool keep_geo, bool ahead = false) const;
+    // all slots used: a channel the new satellite (found at cn0 dB-Hz) may replace (nullptr: none;
+    // never an SBAS GEO - those have their own GEO_SLOTS)
+    Channel* make_room(const Target& t, double cn0, int i);
+    // ... its index (-1: none), nothing dropped; ahead: asked before the search (room_for). *need_proof
+    // (out): the victim is a proven channel's slot - one only a proven newcomer may take (else a channel
+    // that gives the fix nothing: a second signal past its slots, useless())
+    int victim_of(const Target& t, double cn0, bool ahead = false, bool* need_proof = nullptr, bool proven_only = false) const;
+    // a GEO newcomer's victim (index, -1: none): a GEO silent 10 s+ (no proof needed), else one 6 dB
+    // weaker than cn0 (*need_proof) - never the one whose corrections the fix uses
+    int geo_victim(double cn0, bool* need_proof, bool proven_only = false) const;
+    bool prob_free() const;   // a probation slot free
+    int corr_geo() const;
+    bool unhealthy(int key) const;            // its ephemeris (decoded lately) says unhealthy
+    bool stale(const Channel& c) const;       // a find not proven in PROB_MAX_MS in a regular slot (victim_of: any find's)
+    bool prob_expired(const Channel& c) const;   // a probation slot's channel past PROB_MAX_MS (housekeeping releases it)
+    bool useless(const Channel& c) const;     // a ranging channel that gives the fix nothing and won't (victim_of)   // the SBAS GEO whose corrections the fix uses (sbas_corr; 0: none)
     bool room_for(const Target& t) const;   // a slot free, or one make_room would give it (else not searched)
+    void step_body();
+    std::vector<uint32_t> ch_ends_, ch_gen_;   // per slot: ends through end_ch, starts (start_channel)
+    struct StepLive {
+        bool live;
+        uint32_t gen, ends;
+    };
+    std::vector<StepLive> step_live_;
     void trim();   // max_ch lowered (the cpu option): the least valuable channels over it released
+    std::string data_slots_why() const;   // (trim's reason when the data slots shrink)
+    int trim_max_ = -1;   // max_ch when trim last found nothing over it (a lower one: the cpu option; -1 not yet)
+    bool trim_data_ = false;   // a data slot's satellite kept as a ranging one this round
     // a free slot isn't t's: its system has fewer than 2 satellites (tracked + being searched again)
     // while a ranging satellite of a system with 2+ waits for its re-acquisition (reacq_: every
     // satellite is lost at once at a recording's loop seam / a blockage - a lone B1C satellite, or
@@ -532,6 +804,17 @@ private:
     void acquisition();
     void acquisition_multi(double now);
     void run_job();
+    // the input's timing across a told burst / gap: heimdall's calibration bursts move the samples
+    // (the key-window capture: every C/A channel came out of each burst 0.3 chip late, every BOC one
+    // on its peak's flank - the side-peak guard moved those the wrong way, then back; the Pi's
+    // satellites left the fix 2-4 s after each burst) - the tracked C/A-like channels' DLL errors
+    // after it, one value for all, move every channel at once (coast_step)
+    void coast_step();
+    uint64_t cs_end_ = 0;   // the burst / gap the step is for (its end)
+    int cs_n_ = 0;          // steps taken for it (-1: done)
+    double cs_sum_ = 0;     // samples moved for it
+    uint64_t cs_b0_ = 0;    // its start (spans merged: the first one's)
+    bool cs_cal_ = false;   // a calibration burst (flagged samples) in it - else a told gap
     // the tracked satellite whose second-signal check is due (acquisition_multi; nullptr: none)
     const Channel* second_pick(double now) const;
     // the aid for target t (SigDef::acq_aid): 2 = the same satellite on another

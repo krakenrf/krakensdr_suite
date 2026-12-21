@@ -42,8 +42,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   counts when it holds such files - the folder setting can point anywhere
   (like Decoder Logging's), and before that rule a page could set it to a
   parent folder and download `doa_settings.json` / `server.key` as a "recording"
-- IQ capture, two kinds (`RECORDER_IQ:full|band`, coherent mode only, not
-  during a playback): FULL = heimdall's 8091 packets themselves (cu8 2.4
+- IQ capture, two kinds (`RECORDER_IQ:full|band`; coherent, independent or
+  wideband scan mode - *Independent tuners* below -, not sweep, not during
+  a playback): FULL = heimdall's 8091 packets themselves (cu8 2.4
   MHz - already phase-calibrated by heimdall - 24 MB/s with 5 antennas):
   `rec::on_packet` in the data receiver thread right after the header is
   parsed (before the retune skip: a retuning packet only adds to
@@ -433,4 +434,68 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
     (a -69 dBFS tone over 0.5 LSB, near the dither floor), not the old-file
     rule: a NEW 1 kHz file of the same scene plays +0.14 / +0.72 / +0.52 dB
     over its live level.
-
+- **Independent tuners** (2026-12-19; Carl: "the IQ recording feature does
+  not function in INDEPENDENT mode"): IQ was refused outside coherent mode
+  since the recorder's first commit (`need_for`: `multi_tuner_mode()` ->
+  "IQ recording needs coherent mode"; the page had its own copy of the
+  rule), so generic RTL-SDRs - independent mode only - could never record
+  IQ. Now (SIGMF.md *Independent tuners*):
+  - `need_for` takes `operating_mode_index()`: sweep refuses ("the tuners
+    hop"); independent / wideband scan record the tuners chosen
+    (`RECORDER_ANTENNAS`, the page says "Tuners"), a VFO band records the
+    VFO's own `tuner_channel` only (`need.tuner`, one file; the antenna
+    choice is hidden). `IqSession::opmode` / `tuner` fixed at the start;
+    no array commands, no geometry, `krakensdr:mode` in every meta and the
+    collection (krakensdr extension 1.2.0), "tuner" wording in
+    description / hw / the log line / status (`need.mode`, `cur.mode`) /
+    list items (`mode`).
+  - `on_packet`: each file's frequency is its tuner's -
+    `indep_tuner_freq_hz[a]` when the header agrees within 500 Hz
+    (independent), the header's float32 (wideband scan), the array's
+    centre (coherent, as before). `PacketInfo::mode` = the header's
+    mode flags (`hmode`): a mismatch before the first sample waits (the
+    client's switch still on its way to heimdall), after it stops the
+    recording "the operating mode changed" - also a coherent recording
+    when the mode leaves coherent (it went on recording the tuners as an
+    array before). `on_band_block` gets the VFO's tuner (-1 coherent;
+    `data_receiver` now runs the band tap in every mode and labels the
+    block with `exact_tuner_hz(tuner)` + offset); a VFO moved to another
+    tuner or a mode change stops it.
+  - Playback (`RecSource::indep` from `krakensdr:mode`): each channel's
+    header frequency from its own stream's capture, `indep_tuner_freq_hz`
+    set from them (exact), phase field | 0x800, the session runs
+    `OPERATING_MODE:independent` (no array settings, no DOA:1);
+    `refuse()` allows only the recording's mode. Refused on the Wideband
+    (downconverter) variant (coherent only there). Stopping replays the
+    user's settings as before (mode and TUNERS come back).
+  - Playback stop on generic RTL-SDRs (found by this test, older than
+    it - any playback did it): the playback's packets clear
+    `server_generic_rtlsdr`, and `stop()`'s settings replay ran before
+    heimdall's first packet, so the saved coherent mode was accepted; the
+    client then followed heimdall back to independent with the tuners
+    from a stale header (the user's 440 MHz came back as 100 MHz).
+    `enter_sandbox` keeps the flag, `stop()` puts it back before the
+    replay (the coherent mode is refused quietly, as at every start).
+  - Not changed: segments are shared by all files (a retune of one tuner
+    starts a segment in every file, the others' frequency unchanged);
+    heimdall flags no retune of one tuner, so its settling (a few ms)
+    stays in the recording.
+  - Tested (job 389e4502 scratch, not committed): the real heimdall on the
+    fake librtlsdr rig (scene_basic: CW 430.25 / 434.5 / 438.8 MHz) + a
+    port-moved kraken_doa, `e2e.py` 35 checks (+ `generic.py` 8: one
+    generic dongle records, plays back, and Stop returns its tuning): coherent baseline (5 files
+    at 433 MHz, array commands, hashes); independent tuners 0-2 at 430.5 /
+    434.0 / 438.5 MHz: three files at exactly those frequencies, each
+    file's spectrum holds its own tuner's CW at the right offset (42-58 dB)
+    and not a neighbour's (< 3 dB); a retune of tuner 1 mid-recording: one
+    contiguous recording, a second segment at the same sample in every
+    file, only ch1 433.5 MHz; VFO band on tuner 1 at +500 kHz: one file
+    `_ch1`, 434.5 MHz, 240 kHz, the CW at DC (63 dB); a mode change stops
+    it with no coherent packet in it; sweep refused; playback of the
+    independent recording runs independent mode with the recorded tuners,
+    the Mode switch refused, Stop returns the user's tuners; a coherent
+    recording still plays coherent from independent mode. Page (headless
+    Chromium, clicks): label "Tuners", Start enabled, tuners 0 and 2
+    picked and recorded ("Tuners 0, 2 of 5"), the list says "independent
+    · tuners 0, 2", a band hides the picker, coherent says "Antennas"
+    again; no console errors.

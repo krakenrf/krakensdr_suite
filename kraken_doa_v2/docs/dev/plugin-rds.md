@@ -66,8 +66,9 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
 - Audio (`audio` option): auto = the strongest FM-audio SCA else the main
   programme (mono, 75 us), sca / 67 / 92 / other (`sca_khz`); SCA 150 us
   (`deemph`), muted "(no carrier)" 1.5 s after its subcarrier left the
-  spectrum. Voice to Text takes that audio. "🔊 Listening" again = back to
-  the VFO's WBFM, bandwidth kept (*VFO audio*). kraken_doa's WBFM is mono
+  spectrum. Voice to Text takes that audio. Heard with Demod Digital (the
+  tab's Listen until 2026-12-16); WBFM again in the card's Demod list =
+  back to the VFO's WBFM, bandwidth kept, muted again if it was (*VFO audio*). kraken_doa's WBFM is mono
   (no stereo decoder anywhere)
 - Talkers: a packet `PI xxxx` per RDS group with >= 3 good blocks of the
   confirmed station (exact 104 bits, ~0.2 ms - the first biphase bit's

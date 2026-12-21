@@ -82,9 +82,19 @@ make -C plugins PLUGIN=<id>    # one plugin (a failing plugin only warns in the 
 ## Rules
 
 The page (`kraken_doa.html`)
-- Works without internet: no CDN, no map library (uPlot is inlined).
+- Works without internet: no CDN, nothing loaded from another host. A
+  library is allowed when it is vendored (inlined like uPlot, or a file
+  under `web_vendor/`, served as `/vendor/`) and it and everything bundled
+  in it is licence-compatible (BSD / MIT / ISC / Apache-2.0 / 0BSD / CC0 /
+  Unicode, read from its LICENSE files; never GPL / AGPL / LGPL): notice kept, a row
+  in `THIRD_PARTY_NOTICES.md` (`docs/dev/offline-maps.md` section 9.6).
+  MapLibre GL draws only the vector base maps - the saved one, and the
+  online Vector layer, whose style, fonts, sprite and tiles are data from
+  the one map server (checked, locked to its origin; never code) - and the
+  map's own code stays the page's (`docs/dev/map.md` *Online vector map*).
   Tiles, terrain, Overpass, Nominatim are fetched by the browser, never by
   kraken_doa; honour usage policies (Nominatim: on Enter only, <= 1/s).
+  Saved map tiles (Offline maps) are stored and served by the receiver.
 - Escape all third-party text (OSM tags, search results, decoder / plugin
   output) before it goes into HTML.
 - State used by drawing code (`mapDrawNow`, `drawBox`, `rpApply`, ...) goes
@@ -151,6 +161,7 @@ Sandboxes and secrets
   - `ANT_BIAS:` antenna bias tees; refused during playback (`docs/dev/bias-tees.md`)
   - `UPDATE:` git fetch + fast-forward, never losing local work (`docs/dev/update.md`)
   - `SUBMIT_*` Send IQ to KrakenRF; refused during playback (`docs/dev/send-iq.md`)
+  - `OFFMAP_ADD:` / `_DEL:` / `_RENAME:` saved map areas; allowed during playback (`docs/dev/offline-maps.md`)
   - `DIGITAL_SECRET:` decoder keys in `secrets/decoder_secrets.json`
     (folder 0700, file 0600): values never to a page, the assistant, a log
     or a recording; private output not Kept stays live only
@@ -199,7 +210,8 @@ No automated suite in the repo; write tests in the job's scratch directory
 | Digital squelch; fixed-frequency decoders; DoA per talker | `digital-squelch.md`, `fixed-frequency-decoders.md`, `doa-per-talker.md` |
 | One file per plugin: acars, vdl2, adsb, ais, ism, lora, pagers, rds, dab, radiosonde, flarm, dtv, cells (LTE / 5G), radar, ssr1030, uat, dme, ils, analog-id, beacon406, beacon121, wildlife, inmarsat-c, inmarsat-aero, morse, m17, gnss (every constellation; jamming / spoofing monitor), analogtv, tempest (+ `tempest-deep-plan.md`) | `plugin-<id>.md` |
 | Plugin video frames | `plugins/SDK.md` *Video frames* |
-| Map pane, decoder map points; station on the map; map search | `map.md`, `station-on-map.md`, `map-search.md` |
+| Map pane, decoder map points, the online vector map (Layers → Vector); station on the map; map search | `map.md`, `station-on-map.md`, `map-search.md` |
+| Offline maps (saved map areas, MBTiles files, `/maptiles`, `OFFMAP_*`; vector maps: Download a map, MapLibre GL, `web_vendor/` + `/vendor`) | `offline-maps.md` |
 | Saved frequencies; saved-frequency scan | `saved-frequencies.md`, `saved-frequency-scan.md` |
 | Trunk following (grants -> voice VFOs, control-channel search, `TRUNK_*`) | `trunk-following.md` |
 | OSM masts; viewshed; path loss | `osm-masts.md`, `viewshed.md`, `path-loss.md` |

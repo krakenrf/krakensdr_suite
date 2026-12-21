@@ -263,7 +263,8 @@ JSON by Python's `json.dump(ensure_ascii=True)`. run.sh writes the first
 ### Progress: how percent is computed
 
 autobuild.sh's build mode is an embedded Python program that runs `make
--j$JOBS` per app (exactly install.sh's invocation and JOBS-by-RAM rule,
+-j$JOBS` per app (exactly install.sh's invocation and JOBS rule - cores - 1,
+capped by RAM: 1-3 on a Pi -,
 `JOBS` env override; `LC_MESSAGES=C` so the parsed messages are English,
 LC_CTYPE untouched) and reads its output.
 1. Plan: before make starts it lists the steps the build will run, each with
@@ -272,17 +273,24 @@ LC_CTYPE untouched) and reads its output.
    stamp doesn't match), pffft objects, the links, the uWebSockets clone +
    uSockets, the librtlsdr clone + cmake build, liquid-dsp, every
    plugins/lib object, the plugin host, the codec check and every plugin
-   decoder that is missing or older than its files / the shared headers.
+   decoder that is missing or older than its files / the shared headers
+   (one step per plugin; plugins/Makefile compiles each .cpp to its own
+   `build/obj/<name>.o`, so a plugin whose headers, CXXFLAGS, LICENSE and
+   the shared headers are unchanged plans only its stale .cpp files, or a
+   bare relink after a libkrakendig change).
 2. Weights, in units of one kraken_doa object, measured in a fresh build
    on the x86_64 dev box at -j3 (one kraken_doa object = 3.2 s of one job
    slot): heimdall object 0.55, pffft 0.2, plugins/lib object 0.6, a plugin
-   0.3 + 0.021 per KB of its .cpp/.hpp (its single g++ run measured 1 s +
-   0.065 s/KB across the 28 plugins, ism 310 KB = 22 s, v23_telemetry 18 KB
-   = 1.2 s), liquid-dsp 7 (fetch + configure + 159 C files), a git clone
+   0.3 + 0.021 per KB of its .cpp/.hpp, or of its stale .cpp only (measured
+   when a plugin was one g++ run: 1 s + 0.065 s/KB across the 28 plugins,
+   ism 310 KB = 22 s, v23_telemetry 18 KB = 1.2 s), liquid-dsp 7 (fetch + configure + 159 C files), a git clone
    1.5 (network bound, so worth relatively less on a slow CPU), uSockets
    0.5, librtlsdr 2, a link 0.5. A fresh build plans ~134 steps.
-3. Live: "Compiling X..." / the plugin g++ lines (`-o <id>/build/decoder.tmp`,
-   `-o lib/build/x.o`) start a step. Make prints at the start of a job, so
+3. Live: "Compiling X..." / the plugin g++ lines (`-o <id>/build/obj/x.o`,
+   `-o <id>/build/decoder.tmp`, `-o lib/build/x.o`) start a step. A plugin's
+   step is explicit (its objects run in many job slots at once): each of its
+   object lines moves it on by one of its planned objects, `built plugin X`
+   ends it. Make prints at the start of a job, so
    finishing is inferred: with all JOBS slots busy, a new start means the
    oldest running step ended (FIFO); explicit end markers override that
    (`Linking heimdall/kraken_doa` = all its objects, `ar rcs ...libkrakendig.a`

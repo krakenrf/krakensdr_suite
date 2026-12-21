@@ -96,6 +96,8 @@ private:
 // SigDef::noise_prn 0). centre_hz: the band's middle relative to the carrier
 // (rounded to the kHz; 0 = symmetric). nullptr: no code registered for it
 std::shared_ptr<const Replica> get_replica(Sig s, int prn, bool pilot, double centre_hz = 0);
+// built already (alive in the cache): get_replica would return it without building
+bool replica_cached(Sig s, int prn, bool pilot, double centre_hz = 0);
 
 // the Fourier coefficient of chip pulse shape (mod) at u cycles per chip:
 // (1 / Tc) int_0^Tc p(t) e^-j2pi u t / Tc dt (BPSK: e^-jpi u sinc u; BOC(1,1):

@@ -42,6 +42,7 @@
 #include "power.hpp"
 #include "updater.hpp"
 #include "submit.hpp"
+#include "offline_maps.hpp"
 #include "sigclass_service.hpp"
 #include "digital/dig_plugin.hpp"
 #include <iostream>
@@ -422,6 +423,10 @@ int main(int argc, char* argv[]) {
     // Signal ID: the classifier's worker (idle until SIGCLASS:1; parked in sweep mode)
     sigsvc::start();
 
+    // Offline maps (offline_maps.hpp): the saved map areas / MBTiles files in
+    // offline_maps/ - the folder looked at, the store's threads
+    offmap::start();
+
     // Start worker threads
     thread data_worker(DataReceiver::data_receiver_thread);
     thread decimation_worker(DataReceiver::decimation_processor_thread);
@@ -549,6 +554,8 @@ int main(int argc, char* argv[]) {
     rec::stop();
     // Send IQ to KrakenRF: an upload is cancelled (its thread joined)
     submit::shutdown();
+    // Offline maps: what is queued answered, every file closed clean (no -wal left)
+    offmap::stop();
 
     // Stop the web mapper worker (reads the same decimator/station state).
     web_mapper.stop();

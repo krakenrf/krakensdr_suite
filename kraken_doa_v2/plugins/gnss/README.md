@@ -55,8 +55,9 @@ signal tracked alone reports under the satellite's id).
 
 ## What it shows
 
-- Table (a row per satellite, key = the talker id): state (pull-in,
-  tracking, bit sync, frame sync, ephemeris, in fix, UNHEALTHY), C/N0,
+- Table (a row per satellite, key = the talker id, from its phase lock on - a
+  search's find in pull-in shows none): state (tracking, bit sync, frame
+  sync, ephemeris, in fix, UNHEALTHY), C/N0,
   Doppler, azimuth / elevation from its ephemeris, ephemeris issue,
   pseudorange residual, its spoofing flags; details: phase lock, subframes and
   parity / FEC errors, ephemeris and orbit, residuals, the spatial signature,
@@ -68,7 +69,10 @@ signal tracked alone reports under the satellite's id).
   Galileo's beside the broadcast GGTO, BeiDou's / NavIC's beside theirs), Distance from station, GPS time (UTC, week, TOW; the leap
   seconds from GPS page 18, else another system's UTC message), PC clock (GPS
   minus this computer), Satellites (tracked per system, with an ephemeris),
-  Signals, Interference, Noise floor, Anti-jam, Jamming, Spoofing check,
+  Signals, Array (which tuners receive the satellites - *Which tuners
+  receive*), Interference, Noise floor (band power over the floor; the
+  strongest coherent source's J/N on 2+ antennas, "no coherent source" when
+  none is measurable; kurtosis), Anti-jam, Jamming, Spoofing check,
   Signal levels (a fact that drops out - OSNMA's when its condition ends or
   `osnma` goes off, a lost fix's, the zenith one with one antenna - is
   cleared). Beside other systems (*Every check, every system*): C/N0
@@ -231,7 +235,14 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   released at once, a GEO / second signal past its slots first, then from the
   system most over its share its weakest without an ephemeris, else its
   lowest), + up to 3 SBAS GEOs beside
-  them (never the others' to take, also with every slot busy). With several
+  them (never the others' to take, also with every slot busy; never more than
+  3, never in one of the others - a sky over New Zealand has 7 GEOs above the
+  horizon and they held 4 of the 12 slots while ranging satellites at 47
+  dB-Hz waited; a 4th GEO replaces a silent or 6 dB weaker one, never the
+  one whose corrections the fix uses). A ranging satellite that gives the
+  fix nothing - its ephemeris says unhealthy, or it has decoded no time in 60
+  s of tracking - gives its slot to a ranging one found; an unhealthy one
+  takes only a free slot. With several
   systems each keeps up to its share - the slots over the systems with a
   satellite tracked (a system searched where none is in view takes none): a
   system under its share takes the slot of one without an ephemeris, else the
@@ -249,6 +260,45 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   audit's finds), now kept. A signal that doesn't range (L1S, L1C) gives way to one that
   does, and is searched again first for 4 s once a slot is free (the new one
   may have been a false alarm).
+- **Probation**: a satellite found is not a satellite until it proves itself
+  - 1 s of phase lock in a row after its first 3 s of cross-correlation
+  tests, or its data's time (an SBAS GEO / L1S: a message); one on the
+  whole-kHz line of a proven satellite 15 dB stronger of its code family
+  proves only by its data. Unproven, it takes a free slot or one that gives
+  the fix nothing; a slot a proven satellite holds it may take only once it
+  is proven itself, and waits meanwhile in one of 2 probation slots (beside
+  the others) - then it takes the slot the rules give it with its tracked
+  C/N0, from a proven satellite (one not proven yet is waited for). Not
+  proven in 8 s it leaves a probation slot. One in a slot nobody else
+  wanted stays: the loss tests decide, as for any channel, but any later
+  find takes that slot first ("dropped: its slot goes to G10 (not proven in
+  8 s)"). Releasing it there under 32 dB-Hz (33256406) cost the weak-GPS sky
+  with a +3 ppm oscillator its G05: 29-31 dB-Hz, no phase lock for 8 s,
+  frame sync later; first fix 70 s instead of 52 s. (Its truth: a false
+  lock 50 Hz off - PLI 0.26-0.62 just over half its lock level, so the
+  false-lock watchdog waited until 44 s; the watchdog now also counts a
+  lock that never held 1 s: moved at 24 s, first fix 52 s.) An unproven one lost
+  is not searched again as a lost satellite and keeps nobody's slot. The
+  roof: a false J08 (36 dB-Hz at the search, a cross-correlation of J02's
+  L1S) took the slot of G07, in the fix, and was gone 0.6 s later; false
+  G06 / G12 / S120 held free slots 8-18 s at 26-28 dB-Hz.
+  `GNSS_PROBATION=0`: none (every find proven at once, as before).
+- **Re-take**: a ranging satellite the receiver let go is searched for again
+  before anything else, for 60 s. That covers three cases: lost (a gap, a
+  blockage), released by the CPU governor (held for as long as the governor
+  trims, its 60 s counted from then), or dropped by a slot rule. Each search
+  is narrow and deep: around the Doppler its orbit predicts (else where it
+  was, moved by the oscillator's change), +-400 Hz plus 4 Hz a second, 4 ms
+  coherent under 36 dB-Hz. It runs every second for 15 s, then every 3 s,
+  and only into a free slot: it takes nobody's. The fix's satellites go
+  first by their worth to the HDOP, then the strongest. One a slot rule
+  dropped comes after the lost ones (the rule judged it). Its list's passes
+  wait for it. It replaces the lost satellites' 10 ms +-1 kHz search of 4 s
+  (still used for second signals and SBAS). The roof's G16, lost in a gap
+  train, was taken at -3435 Hz by that search (it was at -3800), lost, and
+  not searched again for 70 s; now it is back 0.5 s after the loss, and in
+  the fix 15 s after the train once its time (a sub-frame) is read.
+  `GNSS_RETAKE=0`: off.
 - **Pull-in**: the FLL compares 5 ms prompt sums for a satellite found under
   37 dB-Hz (1 ms products left ~20-30 Hz rms of frequency noise at 34 dB-Hz),
   1 ms above; while tracking the FLL assist uses 10 ms sums kept to the bit
@@ -261,6 +311,287 @@ plugin acquired 2 of 10 such GPS satellites and read no data):
   windows hold no bit edge sums the most (tried every 200 ms over up to 3 s of
   the prompts since the phase lock, the same phase three times). Counting 1
   ms sign changes - the usual way - fails under ~38 dB-Hz.
+- **Gaps in the input** (the host dropped samples: the plugin fell more than
+  the pipe's 1 s behind - a starved CPU). kraken_doa tells the plugin how many
+  (SDK *Gaps in the stream*); the receiver's clock runs on over them and every
+  channel coasts through - code by its rate, carrier by its frequency, the
+  symbol clock by its epochs, whole epochs at once - instead of splicing the two
+  sides together (that cost every channel its lock at once: the Pi 5's live
+  run lost 24-66 satellites at each of its drops). Measured on the roof's 200 s
+  capture with the offline host's `--gaps` (cuts at 40 / 65 / 90 / 115 / 170 s,
+  0.05 / 0.5 / 2 / 5 / 0.2 s long), seconds until each satellite of the fix is
+  in it again: before, the 2 s cut cost every one 10 s and the 5 s cut 12-13
+  s, two satellites didn't come back; now every one is back, after the 0.05 /
+  0.2 / 0.5 s cuts all within 1 s, after the 2 s cut 8 of 10 at once (G02 2 s,
+  G16 16 s), after the 5 s cut 7 of 11 at once and 4 GPS satellites after 12
+  s (their subframes found again). Cut
+  5-50 ms at 5 a second for 30 s: the fix in 21 of 26 s, 5.0 satellites (10 of
+  26, 2.3 before); at 20 a second for 60 s (21 s of 60 cut): 17 of 38 s (0
+  before). Calibration bursts (heimdall's noise source, ~1.05 s every 301 s
+  in coherent mode): a span the host flags (`Host::calibrating()`, wire CAL)
+  is coasted exactly as a told gap - loops frozen, NCOs running, no lock or
+  C/N0 verdict, the navigation decoders told of erasures (`bad_`, epoch()).
+  The flag trails the samples at the burst's end (heimdall flags a set when
+  it sends it: the sets still in its pipeline go out unflagged, 0-1 packets
+  of 6.8 ms on an idle rig, up to ~16 on a loaded Pi): after a flagged span
+  the burst lasts while the block's power stays 10 dB over the band's learnt
+  power - at least 14 ms, never over 300 ms past the flag (a jammer that
+  starts inside a burst goes to the normal paths) - for the receiver, the
+  monitor and the checks alike; the debug log says how long it held.
+  A coast runs the code at the carrier's rate times the receiver's learnt
+  code-rate bias (heimdall's lag servo moves the sample clock apart from
+  the LO by ~0.3 ppm; without it every channel came out of a burst ~0.7
+  samples late, of a 5 s told gap ~4, and lost lock after 5-60 s gaps - now
+  the fix holds through them); what is left - against each channel's own
+  steady tracking error before the burst - is measured in the first epochs
+  after a burst on every strong channel at once and all are moved by the
+  median ("the input's timing stepped -0.24 samples across the calibration
+  burst"), so no channel comes out late or on a BOC side peak's flank.
+  The key-window tap capture (bursts at 162.4 / 463.5 s found by their power
+  step; the offline host's `--cal 162.40:163.50,463.45:464.55`): flagged, E21
+  (35-38 dB-Hz) keeps its lock through both - one half-cycle slip after the
+  first -, no row lost, the fix 13 throughout; unflagged (as on a tap
+  capture), E21 / E26 / E27 / E15 lose their secondary code at each burst,
+  E21 is reacquired at 164 s, E15's row goes lost, the fix 13 -> 11. A
+  coasted epoch's code runs on the carrier alone (its Doppler times the chip
+  rate over the carrier): the DLL's last correction carried over a 1 s burst
+  was a range error - on that capture each satellite's pseudorange residual
+  against its own mean of the 10 s before, in the first second after the
+  burst: up to 66 m, median 21 m (G17 -66 m, G14 +47 m; the gate saw "RAIM:
+  G06 (-98 m)"); now up to 4.5 m, median 1.9 m, noise level from the first
+  fix after it, all four bursts of the 1100 s capture under 11 m with no
+  RAIM or spoofing finding - so nothing keeps a coasted satellite out of the
+  fix. For 3 s after a coast (`Channel::reconverging()`) the loops pulling
+  back in earn no loss, no false-lock and no cross-correlation verdict, and
+  the C/N0 / lock windows start over: nothing is judged on sums straddling a
+  gap (the Pi's train of drops - 3.1 s in 8 s with the decoder overloaded -
+  lost 17 satellites and dropped four as "a cross-correlation of E33"; an
+  offline train did not reproduce it, the Pi's live test judges this). A gap
+  upstream of the host (heimdall's) isn't told: three or more
+  satellites lost within one loss window count as one (`gap_within`, the
+  monitor's and the spoofing checks' question "was there a gap lately").
+- **Doppler bound**: once a fix knows the oscillator's offset, a find whose
+  Doppler without it is more than a satellite can show - 5.5 kHz (MEO /
+  IGSO: 930 m/s = 4.9 kHz + a vehicle, the estimate, the search's step), 600
+  Hz for an SBAS GEO (150 Hz + the same) - is a false one and isn't tracked.
+  The roof's G10 at -10060 Hz and S140 at -5047 Hz (4 kHz from every real GEO)
+  were such. On the real captures (1481 finds) every find that decoded lay
+  within 515 Hz (GEOs) / 4.68 kHz of the oscillator; the 33 beyond the bound
+  never decoded.
+- **The roof's dead rows** (2026-12-15: G06 "tracking" at 0.1 dB-Hz, G04
+  "tracking" at 48.5 dB-Hz with no data, G02 at 6.1, G10 / S140 "pull-in")
+  were rows 342-358 s old: their channels had ended (the host dropped 278 M
+  samples - every drop cost every channel its lock) and the table kept each
+  row's last values for up to 10 minutes. A row now says "lost" and goes 30
+  s after its channel ends - and the event log says why it ended (lost,
+  released by the CPU governor, its slot given to another, dropped as a
+  cross-correlation ...): every end of a channel whose acquisition the log
+  announced is an event, a self-tested rule; a channel that tracks but gives the fix nothing
+  for 60 s (no data time: the longest time to data measured was 46 s) gives
+  its slot to a satellite found. An unhealthy satellite still worth its
+  DATA is not one of them: a Galileo satellite sending OSNMA (the DSM-KROOT
+  / PKR blocks and TESLA keys are the same on every sender, an unhealthy
+  one's too) keeps a data slot beside the `cpu` level's slots - one, two
+  while every sender helps (no key / chain yet) - out of no fix satellite's
+  slot (the roof's E14, the strongest sender, was dropped 0.23 s after its
+  ephemeris said unhealthy, and the KROOT never completed). A satellite that
+  came in on a data slot and turns out no sender, not in the fix, is the
+  first to go when the slots are over - not a ranging satellite that had its
+  slot first (the OSNMA scene's E08 pushed G30 out: the first fix 9
+  satellites at HDOP 1.6; now 10 at 1.4, as before the data slots). When
+  the data slots shrink (the key chain held: two -> one), a HEALTHY
+  satellite in the surplus one stays as a ranging channel and is judged with
+  the others - the least valuable ranging channel goes (one not in the fix
+  before one in it; of the fix's, the one whose loss costs the HDOP least),
+  an OSNMA sender
+  only when nothing else is left (the key-window capture released E27 / E26,
+  45 dB-Hz senders authenticated 0.3 s before, and never tracked them
+  again: 3 satellites authenticated instead of 4). A release names its real
+  cause ("the OSNMA key chain is held: one data slot fewer"; "fewer
+  channels (cpu option)" only when the option lowered the slots), and a
+  satellite trim releases is held for the re-take: tracked again once a
+  slot is free for it. A second
+  signal (L1C / L1S) past its own slot borrows a free ranging slot only
+  while one more stays free: borrowing the last one made a loop - the Pi's
+  G11-L1C was acquired and "released: fewer channels" 15 times in 20
+  minutes, G06-L1C and G21-L1C likewise; second signals shed again within 4
+  minutes of their give-back stay off (retried after 10).
+- **CPU governor**: the decoder keeps up with real time on the machine it
+  runs on. Its load is the wall time it takes per second of input (0.5 s
+  windows, smoothed): its own CPU time while it has the core, more when other
+  programs take it (its CPU time alone fell when the Pi was starved - four
+  busy loops on its four cores - and saw 56 %). Over 80 % it sheds work one
+  step per window: the searches' budget first (x0.6, down to 10 %), then the
+  second signals' slots (L1C / L1S); between 80 and 90 % nothing more (a
+  little short, the protection checks at their rate); over 90 % one step
+  every 2 s: a channel not in the fix (the weakest), the fix's surplus over 8
+  satellites, then the protection checks slowed x4 - the second-signal
+  checks and the audit of satellites with no slot run on, 4 times less
+  often, never stop -, then the searches altogether, then a satellite in the fix -
+  the one worth least to the fix per CPU second: what each signal's tracking
+  costs is measured as it runs (C/A ~10 ms per second of signal on this
+  desktop, Galileo E1 ~25, B1C / L1C ~34), what each satellite is worth is
+  the HDOP without it minus the HDOP - a C/A satellite stays before a B1C one
+  unless the B1C one holds the geometry up, a system's lone satellite (its
+  own clock, nothing else) goes early. Behind real time (the load over 100 %
+  or a gap the host told of) it stops the searches and the second signals
+  first - over 130 % of real time in the first 0.15 s of a window stops
+  them at once, inside the window. Slots go only when that is not enough:
+  a whole window measured with them already stopped, the backlog still
+  growing (measured, not predicted) and the input at risk (past 0.25 s and
+  heading over the buffers within a second, or the pipe overflowing twice
+  in 4 s). A spike - a page client connecting, a new L1C PRN's first search
+  - costs the searches and the second signals alone, and never a slot while
+  the decoder's need is under real time and its backlog drains (the Pi,
+  settled and with no load, on ab183212: one L1C spike read as a shortfall
+  released 7 of the fix's 13 satellites every 40-80 s), nor within 5 s
+  after a flagged calibration burst, while every channel re-converges at
+  once (only input lost costs slots then). A cut is sized by
+  what is still missing, measured: the decoder worked off 1 - g input
+  seconds per second (g the backlog's growth, or the told gaps' loss), and
+  the cut leaves 85 % of what it kept up with - one cut every 2 s at most,
+  each measured anew, so it converges on what the machine gives (ab183212
+  went to 5 slots as its first reaction at "CPU 73 %"; with 5 slots one loss
+  of lock is no fix). Channels go in the order above, the second signals
+  first, never under 5 slots and never a satellite the fix can't do without
+  (3 + a clock per system must stay; one alone in its system takes its clock
+  with it) - the floor is the last resort.
+  Under four busy loops on the test Pi's four cores (74-79 C, 98dcad69 with
+  heimdall's set count, 2 x 180 s) the floor is what fits: the cut reached
+  5 slots within 3-5 s ("CPU 91 %: searches 0 %, no L1C / L1S", then
+  "CPU 114 %: ... 5 slots"; 6 in-fix satellites released at +0.01..+0.11
+  HDOP each), every frame had a fix (5-6 satellites at the fewest; 178 /
+  139 s without one on ab183212), all 24-25 gaps were told and the fix
+  carried through them, and the pre-load receiver was back 19-28 s after
+  the load. At the floor the spoofing checks' x1/4 step may toggle (5 cut /
+  give-back pairs in one run): left as is - holding them slowed longer
+  would trade protection for a quieter log.
+  At a mass loss (3+ satellites lost within 2 s) the debug log says whether
+  the input was cut upstream: every satellite found again within 5 s, its
+  code phase against its lost channel's, and one cut of N samples that fits
+  them modulo their code periods ("an input cut upstream (untold)") or none
+  ("the channels themselves"). A heimdall without the set count in its
+  header drops whole 16384-sample sets unsaid when its conversion worker
+  falls 16 sets behind (every core busy): N = 16384 x k.
+  Second signals shed again right after coming back are kept off; the CPU
+  row says so as the machine's state ("off: this machine can't hold them",
+  tried again every 10 minutes).
+  After such a cut the receiver comes back ONE step at a time, each held 3
+  s and given only where its measured cost fits under 75 %: the searches at
+  25 %, then the slots (one, or a few with room for twice their cost), the
+  checks, the searches on, the second signals. While the CPUs never idle
+  (other work fills every gap the decoder leaves - busy loops, a throttled
+  Pi) a step's cost is reckoned at the CPU share the decoder had in the
+  overload, not at the low load a few channels show right after the cut. A
+  step that overflows within 30 s backs the next one off: 10, 20, 40 s ... up
+  to 5 minutes, so a lasting overload settles instead of cycling - and no
+  wait once the CPUs idle again (the other work has gone). Otherwise,
+  under 65 % with no gap for 10 s it gives back in the opposite order every 2 s - as
+  many slots as fit, each with the dearest signal's cost, 5 % under the 80 %
+  (no slot filled only to be shed again), the searches at 40 % at least
+  meanwhile to fill them. With the backlog at its least and not growing it
+  re-probes every 10 s - one step back (the checks, the searches x1.5, the
+  second signals) - and sheds again only once the backlog grows: a level
+  learnt in one bad second doesn't govern the next minute (the QZSS sky on a
+  loaded desktop held its searches at 30 % for 79 s). A new optional channel
+  - a second signal, or a ranging one beside 8 in the fix - starts only if
+  its measured cost, the first second's pull-in included, fits under 80 %
+  (none while the backlog grows); one kept out a minute is said once ("GPS
+  L1C: not tracked - no CPU room at this cpu setting"). The event log says
+  when it starts and ends ("CPU: the decoder needs 92 % of real time - it
+  sheds work to keep up") and every channel it releases, with its reason; the
+  debug log each change of stage; `GNSS_TRACE` the load. The CPU row says
+  where it stands: "about 90 % of real time; searches for new satellites at
+  50 %; 9 of 12 slots" - in 10 % steps, a step moved only 8 points past it,
+  and the text changed only when the new one has held 5 s (the Pi's row
+  changed 371 times in 20 minutes). The governor works only where the input
+  comes in real time (live, kraken_doa's debug playback, the offline host's
+  `--realtime` / `--cpu-pace`); a file read as fast as the decoder takes it
+  is decoded in full and its CPU row stays empty, so an offline result does
+  not depend on what else the machine runs.
+  A spike is not a starvation: a page client connecting preempts the
+  decoder for a second or two, which the pipe's 1 s absorbs. The decoder
+  knows its backlog - the wall time since it started minus its position in
+  the input, over its least - and where it heads: its CPU per second of
+  input over the share of the CPU it gets, smoothed per window (a stall
+  closes one window, four busy loops close every one). Slots go only when
+  the backlog plus 1 s of that slope would pass 0.8 s - the buffers' fill
+  before they overflow - or the host told of a gap twice within 4 s; a
+  spike whose backlog drains costs no slot, only what costs no fix
+  (searches, second-signal slots, the checks slowed). `GNSS_GOV_BUF_S` /
+  `GNSS_GOV_HORIZON_S` override the 0.8 s / 1 s for a field test.
+  **Protection is slowed, never switched off, and the Spoofing check row
+  says so** while it applies: "no signs of spoofing (reduced: the CPU can't
+  keep up - second-signal checks every 10 s instead of 2.5, satellites
+  without a slot checked every 8 s instead of 2)" - only while a check runs
+  slower; the searches' share and the slots are the CPU row's. The order: the
+  searches, the second signals' slots and the fix's surplus satellites,
+  then the checks by rate and the strongest satellites of a system with
+  none in the fix (its only view: a spoofer shows there), the fix's own 5
+  last; between 65 and 80 % the searches take the room left in proportion
+  to their own load. Before the first fix the second-signal checks and the
+  audit run from 8 s after the start (at half rate when the searches are
+  cut): a takeover before the first fix is when they matter, and the first
+  8 s are the passes' alone - a search between them moves theirs to other
+  samples (the roof's 45 s capture "acquired" three GPS PRNs at another
+  satellite's Doppler and fixed 8 satellites instead of 10). The Jamming row's monitor is never
+  shed. Catalogue spoofers on a machine 1 / 1.5 / 2 / 3 times slower
+  (`GNSS_CPU_SCALE`, `GNSS_GOV_CLOCK=cpu`, streamed), seconds to SPOOFING
+  LIKELY:
+
+  | scene | 1x | 1.5x | 2x | 3x |
+  |---|---|---|---|---|
+  | gnss-sbas-geo-spoofer | 31 | 31 | 64 | 61 |
+  | gnss-gal-spoofer | 20 | 24 | 34 | 61 |
+  | gnss-b1c-spoofer | 28 | 42 | 74 | not in 90 s |
+
+  (before the protection floor: 31 / - / none / none, 24 / - / 75 / none,
+  43 / - / none / none). The limit is the CPU: at 3x the B1C scene's 6 GPS
+  channels and the monitor take ~55 % of the load, its B1C searches get
+  4-11 % of their budget and find the spoofed satellites ~20 times slower -
+  the CPU row says "searches for new satellites at 5 %" meanwhile. The note appears once a
+  reduction has held 5 s (a cold start's first windows over 80 % are no
+  "can't keep up") and goes with it; the checks are given back first when
+  the load falls, with no learnt ceiling (the Pi's row still said "reduced"
+  two minutes after a starvation). A second signal is not searched while the
+  governor sheds them, and given back only with room for its own measured
+  cost (L1C ~75 ms per s on the Pi: G11-L1C was acquired and shed 11 times
+  in one starvation run).
+- **Near-misses**: a pass's search under the threshold whose peak still
+  stands out (metric >= 0.85 x the threshold and >= 1.2 x the next peak) is
+  run again on later samples within 1.5 s, the same search. A block whose
+  start puts a secondary-code or data sign change inside the coherent sum
+  halves the peak: the Galileo spoofer scene's E07 (41-43 dB-Hz) missed at
+  10.38 s (0.94 x the threshold) and was next searched 47 s later, after the
+  takeover - now found at 11.85 s, the three one-system takeover scenes
+  LIKELY at 64 / 64 / 59 s again. Empty PRNs: 1-4 % of their misses qualify
+  (the roof's 45 s capture and three generated skies). Under 35 % (a machine plainly free
+  again) it gives back 3 s after the last gap, not 10, with the searches at
+  once at Normal's whole budget. It learns what the machine carries: a slot
+  shed within 4 minutes of a give-back (and of the shed before), on its own
+  CPU and not a neighbour's, stops later give-backs of what that give-back
+  gave - slots at the level that last held a minute, the searches' share,
+  the audit or the second signals - retried one step every 10 minutes, all
+  at once when each signal's measured cost falls to 70 % of what it was.
+  High sheds its searches only down to Normal's budget, then the second
+  signals and the audit, then the searches on (its 10 % floor is Normal's
+  work, not 10 % of its 5000 FFT/s); while anything is shed no satellite in
+  the fix gives its slot to a newcomer (G08 went for C23 and the governor
+  released C23 0.1 s later). After a band / window change or a reset the
+  searches' cold-start 6x is only what the machine is known to carry: the
+  tracking's load and the searches' measured CPU per FFT leave room for (a
+  new process starts at 6x: nothing is known yet).
+  Input that isn't real time (an offline file read as fast as the decoder
+  takes it: `Host::realtime()` false) isn't governed - the catalogue and
+  regression runs stay deterministic however busy the machine is. A search
+  runs whole in one step: a new L1C / B1C PRN's ~350 ms (search + Bluestein
+  replicas) is one step's on the sample path, on a Pi some tens of packets
+  dropped and told as a gap (slicing it was tried and taken out:
+  docs/dev/plugin-gnss.md).
+  `GNSS_GOVERNOR=0` turns it off; `GNSS_CPU_SCALE=X`
+  multiplies the load (a slower machine on a fast one - with the offline
+  host's `--cpu-pace X` and `GNSS_GOV_CLOCK=cpu`: the thread's CPU time, not
+  the wall, on a busy host).
 
 ### False locks (one watchdog for every signal)
 
@@ -273,7 +604,8 @@ signal itself gives:
   fits the prompts' signs at >= 28 dB-Hz - the Costas loop's other stable
   point (B1C: 7 % of its acquisitions held 50 Hz off for good before);
 - a data-only signal flagged `SigDef::pull_refine` (NavIC L5 / L1), and GPS /
-  QZSS C/A (`Receiver::pull_refine`): C/N0 >= 28 dB-Hz but no phase lock (NavIC L5 sat
+  QZSS C/A (`Receiver::pull_refine`): C/N0 >= 28 dB-Hz but no phase lock - the
+  PLI under half its lock level, or a lock that never held 1 s (NavIC L5 sat
   50-130 Hz off, kicked by DME pulses; QZSS J07 at 43 dB-Hz 53 Hz off its own
   L1S in Tokyo).
 
@@ -340,9 +672,10 @@ the centre, <= 0.33 dB of each one's main lobe lost):
 | 3 | 1603.40625 MHz | k +1..+4 |
 | 4 | 1605.09375 MHz | k +4..+7 |
 
-Four windows cover every channel. On band G1 (or band auto while the VFO is
-on GLONASS) a window other than the VFO's is tuned to once, like the band
-option. Antipodal satellites share a k (never both in view from one place),
+Four windows cover every channel. On band G1 a window other than the VFO's
+is tuned to once, like the band option; band auto stays on the window the
+VFO is on (2026-12-18: the page shows `glo_window` only while Band is G1, so
+it no longer steers band auto unseen). Antipodal satellites share a k (never both in view from one place),
 so a channel is a satellite. How many are in one window (BRD400DLR, 2026-10-20,
 Auckland, healthy, above 10°): mostly 2-3, 4 for about an hour at a time a few
 times a day (k -2..+1: 13:40-15:30 UTC; k -3..0: 00:10-01:00 and 22:20-23:30;
@@ -382,6 +715,13 @@ almanac included).
 - No ionosphere model is broadcast: a GLONASS-only fix's height carries the
   ionosphere (tens of m by day). GLONASS and GPS can't be in one tuning (22.6
   MHz apart), so no inter-system fix either
+- Inter-channel code bias: each FDMA channel's code delay through the
+  KrakenSDR's tuner differs - on the roof Pi k +1 ~45-65 m above k 0, k -1
+  and k -2 ~10-45 m below it, on two days -, not corrected. With 4
+  satellites in a 2.4 MHz window the geometry is often poor (HDOP 18-45 on the
+  Pi), and the fix lands hundreds of metres to km away with residuals of 0.0 m
+  (no redundancy). The spoofing position check allows for it (*Spoofing*:
+  position)
 - Time: GLONASS = UTC(SU) + 3 h; GPS time from it with the leap seconds
   (assumed 18 s when no UTC message was decoded: "leap seconds assumed")
 - Second-signal search (FDMA): every other search covers the channel's whole
@@ -486,7 +826,9 @@ talkers the satellites are `C07`, `C19` ...
 - **B-CNAV1** (`nav_bcnav1.cpp`): frame sync on subframe 1 (this satellite's
   PRN word BCH(21,6) + the SOH word BCH(51,8), both polarities), the frame
   (1800 symbols, 18 s) through the 36 x 48 de-interleaver, the GF(64) LDPC
-  codes of subframes 2 / 3 and CRC-24Q (`ldpc.hpp`); time = BDT WN / HOW
+  codes of subframes 2 / 3 and CRC-24Q (`ldpc.hpp`; decoded a few LDPC
+  iterations per 10 ms step, one satellite's frame at a time, so a frame
+  that won't decode never stalls the receiver); time = BDT WN / HOW
   (subframe 2) + SOH x 18 s, BDT = GPS time - 14 s (BDT week 0 = GPS week
   1356); subframe 2 (every frame) = the whole ephemeris (CNAV-type: A_ref + dA,
   A-dot, dn0, dn0-dot ...), clock and group delays (the pilot's TGD_B1Cp is
@@ -529,7 +871,19 @@ talkers the satellites are `C07`, `C19` ...
   genuine), two signals of one PRN, the fix vs the station, residuals, time
   jumps (SOH / HOW against the running time - only from a clear subframe 1
   with a good subframe 2, so a mis-decoded weak SOH word doesn't read as a
-  jump; the text names the system's time: "BeiDou time jumped ..."),
+  jump; the text names the system's time: "BeiDou time jumped ..."). "Clear"
+  is judged against the frame's typical symbol, and an erased symbol counts
+  nothing: on the key-window tap capture a calibration burst nobody had told
+  the plugin about erased 57 and 70 of two satellites' 72 subframe-1
+  symbols, and the 15 and 2 left decoded to SOH words that "jumped" C29
+  -810 s and C30 -1782 s - "⚠ GNSS SPOOFING LIKELY (score 4)" at 1087 s. A
+  doubtful step is confirmed only by the next frame that says the same step
+  with its own subframe 2 good, and a satellite's first time needs a clear
+  SOH. On that capture the 110 clean frames read 0.83-1.00 (0.6 needed),
+  the two erased ones 0.18 and 0.03. GPS / QZSS L1C (CNAV-2) and NavIC L1
+  read their TOI the same way; an L1C TOI read inverted (a half-cycle slip
+  between subframes 1 and 2: that word inverted is another TOI's, 256 off)
+  that is the running time's is taken as such,
   ephemeris changed without a new IODE. A fix of several systems leaves out
   the satellites the spatial test found arriving from ONE direction when the
   others still give a fix: a spoofer of BeiDou alone (+6 dB, no genuine B1C)
@@ -861,6 +1215,33 @@ the I/NAV decoder, `osnma.cpp` / `crypto.cpp` the authentication.
     broadcast (the flag used to stay set: the chain-revocation, key-revocation
     and alert vectors kept 24-25 satellites "authenticated"); two failed tags
     in a row mark it FAILED
+  - **A new data set** (a new IODnav, every 10 min or so): the satellite's
+    new ephemeris / clock is in use at once and is NOT authenticated until
+    tags over it verify. The tags come in the sub-frame after the new words
+    are complete and their TESLA key one sub-frame later (the OSNMA SIS
+    ICD: a sub-frame's tags are checked with the next sub-frame's key), so
+    ~65-95 s; the roof measured ~95 s, the key-window capture 93-94 s. Meanwhile
+    the satellite reads "re-verifying new navigation data (IODnav n was
+    authenticated) - in use, not authenticated yet" in its table row and
+    is counted apart in the status: "2 satellite(s) authenticated, 4
+    re-verifying new navigation data · PKID 2, chain 1" (before, the count
+    simply fell to 1-2 every 10 min and looked like a loss). It stays in
+    the fix as any satellite does: OSNMA never removes a satellite from
+    the fix, and nothing unauthenticated is shown authenticated. Not
+    verified within 4 min: plainly not authenticated, logged ("new
+    navigation data, IODnav n, not authenticated within 4 min (IODnav m
+    was) - in use, unauthenticated")
+  - **The log** says each change of a satellite's state: the first "OSNMA
+    authenticated"; "authentication lapsed, IODnav n unchanged, for 30 s"
+    (the same data no longer covered by a verified tag in 3 min, or the
+    status no longer allows it - a lapse shorter than 30 s, e.g. a page or
+    two lost to a calibration burst, isn't logged); "authenticated again
+    ... after N s without" (always, after a logged lapse); and the routine
+    re-authentication after new data ("authenticated again (ADKD 0,
+    IODnav n: new navigation data, verified 94 s after it came)") at most
+    once per satellite per 10 min. The tag counts are their own fact,
+    "OSNMA tags: N verified, M failed" (shown once a tag is checked; a
+    failed one is also a spoofing finding)
   - **Spoofing findings**: a failed tag / key / MACSEQ, keys that disagree, a
     DSM-KROOT or DSM-PKR that fails verification - weight 3, every one (genuine
     broadcasts gave none in ~430,000 tags - *Tests*, real data), held 45 s (DSM
@@ -897,6 +1278,85 @@ the I/NAV decoder, `osnma.cpp` / `crypto.cpp` the authentication.
   - **State**: the engine (keys, chain, PKID floors, what is authenticated)
     lives in `NavCtx::kept_state` - a decoder reset (a retune, RESET) doesn't
     lose it; `osnma` off only stops feeding it
+  - **Chain expiry** ([SIS] 5.5.3): a TESLA chain is dropped once the NMA
+    header has carried ANOTHER CID for 15 min - minutes with no OSNMA
+    received at all (the one satellite sending it set or lost) don't count;
+    and a DSM-KROOT repeat whose chain is gone (dropped meanwhile) brings it
+    back. Until 2026-12-16 15 min without any OSNMA sub-frame dropped the
+    chain in force and the repeats only re-checked the status: a 34 h live run
+    on the roof read "stale (no recent KROOT) · PKID 2, chain -1" beside 3334
+    tags verified (about an hour's worth at 3-4 senders: most likely the hour
+    after one DSM-PKR window, then nothing - not proven on that run's data).
+    Test: `tools/osnma_replay.cpp` feeds the engine a decoder's page log
+    (`GNSS_OSNMA_PAGES=<file>`) again, with OSNMA zeroed on every page for a
+    stretch: a generated 5-satellite sky (1500 s, the test chain) zeroed from
+    250 to 1200 s - before, chain -1 from the 15th minute on and no tag after
+    OSNMA came back (135 tags at the end); now the chain is kept and the tags
+    resume (290 at the end, 0 failed); each half of the fix alone recovers it
+    (the repeat alone at the next DSM-KROOT, +130 s). Unchanged without the
+    gap (1275 tags, both builds)
+  - **Status ("OSNMA" fact) and the public key's 6-hour wait**: OSNMA comes
+    from a subset of the Galileo satellites ([SIS] 1: on the roof 1-3 of the
+    3-5 tracked; E07 / E08 send none). A receiver needs the public key first,
+    and the key is broadcast only in the DSM-PKR: for 30 min every 6 h,
+    starting 00:00, 06:00, 12:00 and 18:00 GST (GPS time, UTC + 18 s; [SIS]
+    5.4). The rest of the time the satellites send the DSM-KROOT, which can't
+    be checked without the key. So a receiver started just after a window
+    waits up to 5.5 h before anything can be authenticated. The fact says
+    what it has and what it waits for: "waiting for the public key - the
+    public key is broadcast 30 min every 6 h: next at 18:00 GST, in 4 h 38
+    min · DSM-KROOT complete, needs PKID 2 · 2 satellite(s) sending OSNMA: E02
+    E14" (the senders named while 8 or fewer)
+    (in the window: "being broadcast now (until 12:30 GST): DSM-PKR 5 of 13
+    blocks"); "public key held, waiting for the key chain: DSM-KROOT 5 of 8
+    blocks · ..."; "suspended: the key chain's status not re-checked for N min
+    (a DSM-KROOT is needed hourly) - ..." (was "stale (no recent KROOT)").
+    One block per satellite per 30 s sub-frame: a DSM-KROOT of 8 blocks takes
+    4 min from one sender with no lost sub-frame (the roof capture, 2026-12-16:
+    E02 at 31 dB-Hz alone, blocks 2 and 3 short of a byte after 20 min; with
+    E14 and E27 as well, complete at 245 s). " · PKID p, chain c" only with a
+    chain; "PKID p" alone otherwise (was "chain -1")
+  - **What OSNMA needs on a real sky** (the roof, one L-band patch on CH0,
+    two tap captures of 2026-12-15, decoded offline at 35fbdf1e):
+    - The public key comes only in the 30-minute windows from 00:00, 06:00,
+      12:00 and 18:00 GST (GPS time, about UTC + 18 s). Within a window the
+      satellites alternate the DSM-PKR (13 blocks, about 5 min per pass)
+      with the DSM-KROOT (8 blocks, about 4 min). Each satellite sends one
+      block per 30 s, and satellites in step with each other send the same
+      block.
+    - A receiver that is running when a window opens needs one clean 5-min
+      DSM-PKR pass for the key. Started inside one, as in the capture (12
+      min into the 18:00 window, 4 satellites sending OSNMA: E13, E21, E26,
+      E27): key verified after 11 min (652 s), key chain 30 s later, all 4
+      satellites authenticated at 683 s, 281 tags by 21 min, none failed.
+      The first pass missed 2 of the 13 blocks, the second pass completed
+      them.
+    - The key chain's root (DSM-KROOT) takes about 4 min from one sender
+      that loses no page. In the 13:15 UTC capture (outside any window) one
+      weak sender (E02, 31 dB-Hz) did not complete it in 20 min: 2 bytes
+      were missing. With three senders (E02, E14, E27) it was complete after
+      245 s. Without a key from the window, nothing authenticates either way.
+    - Coherent mode's calibration noise bursts (every ~301 s) cost every
+      satellite one page of the 30 s sub-frame they fall in. In the window
+      capture that cost the first pass its 2 blocks (one 2 bytes short, one
+      lost when E21 lost lock), which delayed the key by about 5 min.
+    - With ONE antenna, coherent mode gains nothing. Independent mode has no
+      calibration bursts: the field measured it on this roof with no
+      dropped input and 10 satellites in the fix (the orchestrator's field
+      run, 2026-12-15).
+    - Live, the 00:00 GST window of 2026-12-16 (the roof, coherent mode,
+      build f68d3719, the receiver running when the window opened): DSM-PKR
+      6 / 10 / 12 of 13 blocks at 00:01 / 00:02 / 00:04:00, the key
+      verified at 00:04:19 - one clean pass, 4 min 19 s - and the DSM-KROOT
+      (DSM ID 4) with the chain at 00:04:49. Authenticated at 00:04:49-50:
+      E31, E23, E33, E19, E26 (E33 sent no OSNMA: other satellites' tags
+      cover its data); E07 at 00:07:19 (ADKD 12, the slow MAC), E29 at
+      00:17:50; the next DSM-KROOT (ID 5) at 00:09:19. 7 satellites sent
+      OSNMA (E07 E16 E19 E23 E26 E29 E31), 12 calibration bursts, no tag
+      failed all hour. The count fell to 1-2 at 00:10:46, 00:20:47 and
+      00:30:46 and came back ~95 s later: new data sets (IODnav) being
+      verified, not a loss (E23 and E33, keeping theirs, stayed
+      authenticated) - the status now says so (*A new data set*, above).
   - **Time source** (`osnma_cold_start`): OSNMA needs a coarse receiver time
     within 15 s to stop replay. Live, that is the PC clock (NTP; `pc_clock`).
     Playing a recording, the wall clock is not the scene time - set
@@ -1011,6 +1471,109 @@ build it verified):
   from them (expected) - the longer ones below do. gps-sdr-sim L1 scenes give
   the GPS fix as before.
 
+## Which tuners receive (the array)
+
+In coherent mode kraken_doa gives the plugin every tuner of the VFO, but the
+**array is the set of tuners that receive the satellites** (`array.cpp`). A
+KrakenSDR with ONE GNSS antenna on CH0 hands over five tuners, four of them
+open. Before this check the open tuners made every satellite's signature
+antenna 0's alone, so 17 PRNs read "from ONE direction (1.00 alike)" and the
+verdict was SPOOFING LIKELY. Their noise, 8-9 dB under the amplified
+antenna's, also read as a coherent source ("+1.7 dB J/N"), which gave
+"wideband noise" / "swept (chirp)" interference and anti-jam on. All of this
+came from the roof Pi's 5-tuner capture: one L-band patch on CH0.
+
+How it is judged: from what the plugin already measures. Each tracked
+satellite's capture (its prompts on every tuner, 50 ms a second) gives every
+tuner's own SNR of that satellite against that tuner's noise. These are
+summed over the captures of satellites at >= 33 dB-Hz, with a 60 s memory.
+A tuner within -12 dB of the best one receives; it drops out under -15 dB.
+The first decision comes after 4 captures (about the first second of
+tracking) at -13.5 dB. Until then every tuner counts and the checks that
+need an array wait. The fact **Array** says what was found: "1 of 5 tuners
+receive the satellites (CH0) - the direction checks and bearings need 2+
+antennas: one-antenna checks only; the satellites on CH1 -32 dB, CH2 -35 dB,
+CH3 none, CH4 -43 dB under the best antenna's", or "5 antennas, every tuner
+receives the satellites".
+
+**The tuner that tracks.** Searches and tracking run on one tuner's
+samples (with anti-jam on: the array's weighted sum, kept at that tuner's
+gain and phase). That tuner is CH0, unless another one is 3 dB stronger
+in noise power: an active antenna's amplifier shows 8-9 dB over an open
+tuner. A dead CH0 used to leave the receiver with nothing tracked at all,
+and so with no array judged. If that tuner is shown deaf and the array
+isn't judged yet, it moves on to the next tuner by power, round robin.
+Deaf means: the GPS / QZSS / SBAS list's deepest pass (on B1I, G1 or L5:
+that band's own signal; the longest
+integration over the most satellites) ran on that tuner, nothing was found
+and nothing came near the threshold in any list, and no channel is tracked
+or on probation. A find or a near-miss starts the count again. That pass
+takes ~45 s, so on tuners alike in power it moves about once a minute. This is said once: "No satellite found
+on CH0: tracking tries the other tuners in turn". Once the
+array is judged, the tracking tuner stays as long as it receives. If the
+array leaves it out, it moves to the strongest tuner that receives
+("Tracking moves from CH0 to CH2 ... they are acquired again"). Measured:
+- a 5-tuner spoofer scene with CH0 and CH4 replaced by their own noise
+  -8.5 dB: before, nothing was tracked; now "from ONE direction" at 10 s on
+  the 3 antennas left (CH0 alone dead: at 7 s);
+- the roof's 5-tuner capture with the antenna moved to CH2: before, nothing
+  was tracked; now 18 satellites, a fix, "1 of 5 tuners receive (CH2)";
+- with the antenna on CH0, the output is identical to before;
+- all five tuners open: one line, and no more decode time than before
+  (first move at 85 s, then 108 s and 161 s: a near-miss on noise at 60 s
+  started the count again);
+- the gate's weak-GPS sky (28-33 dB-Hz, every tuner alike) with the
+  near-miss re-search off (`GNSS_NEAR=0`): the one-pass rule moved the
+  tuner at 4.3 s, which threw away the collected samples and the deep pass,
+  and the first fix came at 110 s. Now it stays and the fix comes at 52 s.
+  With the re-search on: 46 s, as before.
+
+Which tuners receive is a property of the antennas and cables, so a band
+change keeps it: the tracking starts on the tuner where a satellite was
+last tracked, and the Array row keeps its judgement (marked "as judged
+before the band changed") until a satellite is tracked on the new band.
+If that tuner hears nothing on the new band, the round over the other
+tuners starts as above. On the roof Pi (one patch on CH0), L1 -> L5 -> L1
+used to go round four open tuners first: nothing tracked for 119 s, the
+first fix at 178 s. Offline, the same round trip: the first satellite 1 s
+after the return, the first fix at 32 s, 10 tracked at 11 s - a cold
+start's 1 / 35 / 11.
+
+What follows from it:
+
+- **Fewer than two receiving tuners = no array.** No one-direction or
+  direction check, no signature comparison of two signals, no in-band
+  signal finding, no satellite bearings (talkers), no audit acquisitions
+  (they exist for the one-direction check), no power inversion
+  ("Anti-jam: standby (notches only: one antenna receives)"), no "DoA near
+  the zenith". The monitor and the receiver treat the receiving tuner as a
+  one-antenna installation. Captures continue only every 10 s per
+  satellite, so an antenna plugged in later is noticed.
+- **Two or more receiving tuners**: those are the array. The monitor's
+  covariance, the coherent J/N, power inversion (w = R⁻¹e₀ over them; 0 on
+  the others), the signatures and the bearings all use them. Talkers
+  still carry every tuner's covariance (kraken_doa's MUSIC takes the
+  VFO's tuners): the open ones get zero cross terms and a small noise.
+- The coherent J/N (monitor and receiver) is taken from the
+  **diagonal-normalised** covariance (each antenna's noise scaled to 1).
+  With unequal noise floors (an open tuner 9-12 dB under an amplified
+  antenna) the raw eigenvalues read a coherent source of +1.4..+5 dB that
+  isn't there. The normalised one reads only what is common to the
+  antennas: a leak of -40 dB reads -23 dB.
+
+Measured: the open tuners read -32..-43 dB under CH0 on the roof Pi's
+capture (estimator noise; the leak there is <= -56 dB). The self-test
+`array_rx` draws 120 installations from the envelope of real input: 2-8
+tuners, 1-4 of them antennas (any tuner; besides the best each 0-10 dB
+weaker), open tuners 0-12 dB quieter fed a leak of -70..-40 dB, 8 satellites
+at 30-52 dB-Hz. After 2 s it must find exactly the antennas, and nothing may
+change for the next 30 s. The open tuners read -29..-36 dB there. The test
+catches these mutants: limits -27 / -30 dB (it admits open tuners), limits
+-6 / -9 dB (it drops a 10 dB weaker antenna), no noise subtraction,
+antenna 0's noise for every tuner, a hysteresis that keeps an antenna only
+above -3 dB. It does not catch an immediate first decision (harmless: a
+second's 8 captures come before the first decision anyway).
+
 ## Jamming detection
 
 Every 0.25 s of input (`monitor.cpp`), on the raw antennas:
@@ -1018,20 +1581,254 @@ Every 0.25 s of input (`monitor.cpp`), on the raw antennas:
 | measure | what it tells |
 |---|---|
 | band power over the learned floor | any rise (the floor follows a lower level at once, a higher one only while the antennas see noise) |
-| antennas' covariance: eigenvalues | receiver noise is independent per antenna, a transmitter isn't: λ1 against the noise eigenvalues = the J/N of the strongest source **without any learned floor**, the number of sources |
+| antennas' covariance: eigenvalues | receiver noise is independent per antenna, a transmitter isn't: λ1 against the noise eigenvalues = the J/N of the strongest source **without any learned floor**, the number of sources (the receiving antennas only, each scaled to its own power - *Which tuners receive*) |
 | spectrum, 1024 bins (2.3 kHz) | narrowband lines: frequency (to ~0.1 bin), width (within 25 dB of its peak), J/N each |
-| envelope spectrum (8 x 8192 samples) | periodic pulses: a sweep through the band (PPD / "car jammer") or pulses, and their rate |
+| envelope spectrum (8 x 8192 samples) | periodic pulses: a sweep through the band (PPD / "car jammer") or pulses, and their rate - a LINE: its strongest bin (Hann segments) over the median of its own +-40 bins, >= 60 |
 | inside the pulses | the instantaneous frequency's slope (a slow sweep's rate) |
-| kurtosis E\|x\|⁴/(E\|x\|²)², clipping | noise 2, CW ~1, pulses more; ADC overload ("the receiver is SATURATED") |
+| kurtosis E\|x\|⁴/(E\|x\|²)², clipping | noise 2, CW ~1, pulses more; against the quiet band's own (learned while the power is within 0.4 dB of the floor); ADC overload ("the receiver is SATURATED") |
+| 100 us blocks' power (antenna 0) | their median over the floor: one antenna's excess that bursts don't move |
 
 Classified as **CW / narrowband** (lines), **swept (chirp)** (periodic
 pulses whose spectrum - a comb at the sweep rate - spans the band, or a
 slope), **pulsed** (periodic pulses bunched around a carrier), **pulsed
 (DME/TACAN)** (L5 only: aeronautical replies - *NavIC*), **wideband noise**
 (excess power, flat), **in-band signal** (a coherent source -6..0 dB under
-the noise). A kind changes only after 3 evaluations in a row. "Jamming"
-combines it with the satellites: ⚠ JAMMED at J/N >= +10 dB or C/N0 down >= 6
-dB on every satellite. Events: "⚠ JAMMING in the GPS band: ..." (once per
+the noise). A kind changes only after 3 evaluations in a row. A kind without
+a line needs an excess of at least -6 dB (no "J/N -99.0 dB" any more).
+
+**One antenna** (or one receiving tuner): the excess is the band's power over
+the learned floor, and a real sky moves it. On the roof Pi's captures there
+were short bursts and a slow power wander of +0.4..+3 dB, J/N -6..-1 dB.
+Before, that gave "in-band signal" / "swept (chirp), every 568.9 us"
+events every few seconds (the old envelope test - peak over the median of
+2-400 kHz - read 9-56 there: the wander's 1/f slope ends in the lowest bin
+searched, 1758 Hz = 568.9 us). Now:
+
+- a periodic envelope is a line against its own neighbourhood (>= 60): the
+  real skies read <= 25, the generator's chirp / pulsed jammers 170-450 at
+  J/N -6..-4 dB
+- the excess that names wideband noise or an in-band signal is the MEDIAN
+  power of the window's 100 us blocks over the floor, not the mean; the floor
+  is learned from that median too. Bursts
+  don't move it; noise added to noise does. The real excesses were bursts:
+  their kurtosis rose +0.12..+0.41 over the quiet floor's on the 8091
+  capture (tap capture: median +0.31). A noise jammer's rise is
+  -0.006..+0.005. Periodic pulses count from a kurtosis rise of 0.15 over
+  the quiet floor's (or the old absolute 2.4)
+- wideband noise / an in-band signal under +10 dB starts after 10
+  evaluations in a row (2.5 s; a jammer is reported 2.5-3 s after it
+  starts, 1 s before). The 20-minute tap capture's sky swelled over the
+  -6 dB of "in-band signal" in runs of up to 6 evaluations (1.5 s, +1.4 dB),
+  up to +4.5 dB for 2 (J/N +2.9 dB). With 3 evaluations it read "in-band
+  signal, J/N -3.8..-5.3 dB" / "wideband noise, J/N -1.1 dB" eight times.
+  The 8091 and 200 s tap captures ran 1-2 evaluations
+
+**A gain change is no interference.** The plugin isn't told the tuner's
+gain. A real installation switched from 38.6 dB to the tuner AGC (0.74 to
+4.31 LSB rms, +15 dB band power) and read "wideband noise J/N +9.8 dB" for
+330 s while the satellites' C/N0 stayed the same. Interference of J/N x
+costs every satellite 10 log10(1 + 10^(x/10)) dB of C/N0; a gain change
+costs none, because the sky and the noise are amplified alike. So when one
+antenna's power step is about to be shown, the monitor compares the
+tracked signals' C/N0 (3 or more) before the step with the C/N0 at least
+1 s after it. If the loss falls more than 3 dB short of what that
+interference would cost (capped at C/N0 - 25 dB-Hz, the lock limit), the
+floor is learned anew and nothing is shown: "Band power up 15.7 dB, but
+C/N0 down only 0.3 dB (median of 16 signals; interference that strong
+would cost them 15.7): the receiver's gain changed - its noise floor
+learned anew". A loss that fits, or satellites lost, shows it at once.
+The C/N0 can only confirm a gain change, never prove one: a gain change
+scales the input and leaves its shape alone, so the step must also keep
+the shape the floor had before it - no periodic envelope line, the
+spectrum as flat, the kurtosis (its median and its quietest window) and
+the 100 us blocks' mean-over-median power within the floor's own scatter
+of the 10 s before. If any of them moved, it is interference, whatever
+the C/N0 says. A duty-cycled jammer costs the satellites unevenly: the
+generator's pulsed jammer at J/N +10 dB on one antenna cost six signals
+2-5 dB and one 24 dB, and their median called it the gain - it was
+learned as "the receiver's gain changed" and never shown. Now it is
+shown at 5 s, as before that check came in.
+While neither is clear it is held for at most 2 s. A step that costs 3 dB
+or less (J/N <= 0 dB) can't be told from a gain change that fast: it is
+decided by the C/N0 loss averaged over 20 s instead (each signal's mean
+over the 10 s before against its mean since, the median over 6 or more
+signals). Less than half of what that much interference would cost means
+the gain: the floor is learned anew with no event. Otherwise the kind is
+shown, and at once when the latest loss already reads 1.5 dB or more.
+Nothing is shown while it is undecided. On the clean 20-minute capture
+that 10-60 s median change stayed within -0.8..+0.7 dB (16 signals; B1I
+-0.4..+0.5 dB). With GLONASS's 3 satellites it swung -2.9..+2.8 dB, so
+there is no decision with fewer than 6 signals. On the 200 s tap capture
+the field's +1.6 dB step and +1 dB are learned (silently at 120 s, or at
+103 s by the fast check), and noise raising the power +1.5 / +2 / +3 dB is
+reported at 103 s as before. On the clean 20-minute capture the median C/N0 change over 1-3 s
+stayed within -1.5..+2.6 dB (outside the calibration bursts). On the 200 s
+tap capture, its second half scaled +3 / +6 / +10 / +15 dB (dithered,
+re-quantized to 8 bits): every step was learned as a gain change, where
+the build before read wideband noise / JAMMING for the rest of the run. A
+noise jammer added there instead (+3 / +6 / +10 dB, a 1 dB/s ramp from -20
+dB) was reported at 103 / 103 / 101 / 113 s, as before, and the capture's
+calibration burst (+27..+31 dB, every satellite lost) after each gain step
+still read JAMMING at once.
+
+**More signal is neither.** The C/N0 check works both ways. A gain change
+leaves the C/N0 where it was, except for what the receiver's own noise
+(the tuner's, the ADC's) took from it: the roof Pi's switch from 38.6 to
+44.5 dB raised the band +1.7 dB (over one floor) and every satellite's
+C/N0 with it, +1.4 dB (13 of 14 up). That can't exceed the band's own step unless the
+receiver was losing over 3 dB to its own noise before. A spoofer's copies
+do just that: GNSS signals sum to ~-6.5 dB of the noise, so 17 copies 3
+dB stronger than the sky raise the band +0.9 dB and every C/N0 +2.2..+2.7
+dB, copies 10 dB stronger +4.5 dB and +5..+6 dB. So when the band's power
+steps up (0.5 dB or more over its median of 3-12 s before; its absolute
+power, so a floor learned anew moves no step) and the
+satellites' C/N0 rises by 2 dB or more and at least as much as the band
+(the median of 4 or more satellites over 25 dB-Hz, each over the last
+second against the larger of its mean 3-6 s before and its median over
+3-15 s before, so a level that dipped - a stall, lost samples, a
+calibration burst - is no rise when it comes back), it is no gain change:
+the floor is not learned anew - that would hide the spoofer's own power
+from every later J/N - and its power shows as interference ("wideband
+noise, J/N +2.6 dB"). The spoofing check takes it as a sign of weight 1:
+"every satellite's level rose 5.1 dB, more than the band's power (+4.5
+dB; 17 signals): a stronger copy of every signal - one transmitter?". It
+holds while the band stays up; a gap in the input within its 15 s proves
+nothing. The gain change's own text says "C/N0 up 1.2 dB" when the C/N0
+went up, never a negative "down". Replayed over 74 page logs of the roof
+Pis (34 000 s with 4+ satellites: cold starts, an hour's windows, starved
+and dropping input, told gaps, calibration bursts, the governor's stages,
+1-5 antennas, the live gain switches 38.6 / 44.5 / 49.6 dB / AGC), the
+median rise with the band up 0.5 dB or more was +0.67 dB at most: the sign
+never fired. On one antenna, the generator's takeover (every satellite
+replaced at 45 s, the copies 0.3 chip off) now reads SPOOFING LIKELY: at
++3 dB at 47 s (the rise, every satellite at the same level, the levels
+moving together), at +10 dB at 47-53 s; before, "suspicious" at most, and
+at +10 dB "the receiver's gain changed".
+
+**The antenna coming back is no interference either.** The floor follows a
+lower power at once - by rule: a lower power is taken as the receiver's
+own floor, an interference ending. So when the antenna's signal goes (its
+LNA's power - the bias tee - off, a cable pulled), the floor silently
+falls to the tuner's own noise and every satellite is lost. Judged by that
+floor, the antenna coming back was interference: on the roof Pi, CH0's
+bias tee off for 30 s (16 satellites before, none tracked from 3 s, the
+band 8 dB down), then on - the band +8.1 dB, the satellites back at their
+levels (median 43.5 dB-Hz, a fix 16 s later) and "interference: wideband
+noise, J/N +6.9 dB" for 14 minutes, fading only as the floor crept up.
+Now, on one antenna, a floor that fell 3 dB or more under the one the
+satellites were tracked on, with none of them left, is no floor to judge
+by: the step that follows is held and judged against the antenna as it
+was - the satellites' levels in the 3 s before the fall and the band's
+shape then. When 3 or more of those satellites
+are tracked again with their median C/N0 less than 2 dB under their levels
+before, and the shape is the antenna's (as for a gain change), the floor
+is learned anew: "The antenna's signal came back: band power up 8.1 dB
+with the satellites at their levels before (C/N0 down 0.4 dB, median of 3
+signals) - its noise floor learned anew". A loss of 2 dB or more (what
+noise at J/N -2.3 dB costs) or a moved shape shows it as interference. A
+weaker antenna put in its place (C/N0 down 2 dB or more) is shown as
+interference too. The levels before the fall are compared for 2 minutes
+after it (the sky moves); fewer than 3 of those satellites back - the
+receiver still searching after a long dropout - and the antenna is judged
+as appearing (below). Noise rising while satellites are tracked is judged
+as before.
+
+**Nor is the antenna appearing.** Wideband noise added to the band can't
+make satellites appear that weren't trackable before it. A new user starts
+the decoder with the bias tee off (its default): the floor is learned on
+the tuner's own noise, no satellite is found, the Fix row asks for an
+active antenna on the bias tee - and switching it on read "Interference:
+wideband noise" while the receiver went on to find 12 satellites. The same
+after the antenna was gone for 30 s and the satellites came back later
+than the step: the real 200 s capture with 30 s of receiver noise read
+"wideband noise, J/N +1.1 dB" for its last 67 s. Now, on one antenna, a
+step of the band's noise (wideband noise, an in-band signal) with no
+satellite tracked in the 10 s before it - or after every satellite was lost
+with the antenna and fewer than 3 of them are back at their levels - waits
+for the searches, 60 s from the step at most (the roof Pi's cold start:
+first satellites in 5-25 s, 8-10 in the fix by 40-60 s). Meanwhile the
+Interference row says what is known and no more: "band power up 3.9 dB
+with no satellite tracked before it: judged when the searches have had
+their time (12 of 60 s)" - no Jamming text, nothing in the Spoofing check.
+3 signals at 40 dB-Hz or more since the step: "The antenna's signal
+appeared: band power up 3.9 dB with no satellite tracked before it, then 4
+signals at 40 dB-Hz or more (noise can't bring satellites) - its noise
+floor learned anew" ("came back ... after every satellite was lost" after a
+dropout). None by then: shown as interference - which is what a noise
+jammer switched on over a receiver that tracks nothing now costs: it is
+reported 60 s later than before (a jammer while satellites are tracked,
+pulses, sweeps and lines as before). Two guards: the step's shape (a line
+in the envelope - pulses, a sweep - or a band that isn't flat: shown at
+once; the kurtosis can't be compared, a real sky reads 2.6-3.4 against the
+tuner's 2.0); and the signals' power - a step that is itself signal, a
+spoofer's PRNs over a blind receiver, gives signals whose C/N0 add up to
+the step: shown at once, never learned (the signals found so far, their
+mean x at least 8, may make at most -3 dB of the step's power; an
+antenna's satellites make -7 dB of an +8 dB step). A jammer that comes WITH
+the antenna and still lets 3 satellites reach 40 dB-Hz is learned into the
+floor with it: on the roof (third strongest satellite 44-48 dB-Hz) noise
+up to J/N ~+3..+6 dB (the test harness: +1.2 and +5.3 learned, +9.1 shown
+at 60 s).
+
+The same step also starts the searches over. After a minute or more with
+nothing tracked the receiver's searches were in their slow round - the deep
+passes, every satellite held 20 s after each miss, the systems none of
+whose satellites was found at a quarter of their share - and the Pi's
+journey found 5 satellites by 12 s, 6 at 60 s, 9 at 120 s, where a cold
+start the same hour tracked 10 at 3 s. That was the search's state, not the
+interference verdict: on the real 200 s capture with the antenna off for
+its first 60 s, the verdict removed but the searches left as they were
+tracked the same 7 / 10 / 17 satellites 15 / 60 / 120 s after the antenna
+came as with the verdict standing. Now a step up with nothing tracked
+restarts them as at a cold start (the quick passes first, every system at
+its whole share, no satellite held back): 15 / 17 / 16 tracked, 12 in the
+fix at +60 s, the first fix 24 s after the antenna came - the capture from
+its start: 14 / 17 / 17, 10 in the fix at 60 s, the first fix at 24 s.
+
+On a KrakenSDR with one antenna (CH0) and four open tuners the step must
+also reach the searches' tuner and the monitor. With nothing tracked the
+tracking tries the tuners in turn, a deep pass on each; the Pi's journey
+switched CH0's bias tee on while it sat on CH2, and the first satellite
+came 90 s later (88 s for CH2's pass to end) instead of 6 s. And the
+monitor read the five tuners as an array: an antenna appearing on one of
+them is no coherent source, so no step was judged, and the array's floor
+followed the +8.6 dB up within 60 s - neither line came. Now:
+- every tuner's power is watched (the receiver's covariance, every
+  0.25 s); a tuner 3 dB over the tracking one with nothing tracked takes
+  the tracking at once, and the searches start over there;
+- the round robin goes only among tuners within 3 dB of the strongest
+  (an open tuner beside an antenna's is never worth a deep pass);
+- with no array judged and nothing tracked for 10 s, the monitor reads
+  the tracking tuner alone, as one antenna, so the step is judged as
+  above. It does so until the array is judged and its wait has ended.
+The floor is held while a step waits for the searches, so a jammer over
+a blind receiver reads its whole step at the end of the wait.
+
+The first J/N each jammer kind is reported at is unchanged on the
+generator's scenes: noise / chirp / pulsed -4 dB, CW -12 dB, on one antenna
+and on five. The pulsed jammer at -4 dB is now named "pulsed" (it was "in-band
+signal"). On the roof Pi's 8091 capture (45 s, CH0 alone and the 5 tuners)
+and its 200 s tap capture no event is left but the tap's calibration burst
+(no CAL flag in a file). "Jamming"
+combines it with the satellites: ⚠ JAMMED at J/N >= +10 dB, or C/N0 down >= 6
+dB on every satellite when the interference explains that drop. "Every
+satellite" means 4 or more tracked (the median drop of a clean GLONASS sky's
+3 satellites reached 6.7 dB for 2 s on the roof Pi; of 4 or more it stayed
+<= 5.0 dB on L1, 3.2 on B1I), and with no interference in the band the
+"no; C/N0 down ..." remark waits until the drop has held 4 s. A CW /
+narrowband line always explains it. Without a line, a J/N of x takes 10
+log10(1 + 10^(x/10)) dB off every C/N0, and the drop may exceed that by at
+most 6 dB. On the generator's jammer scenes the drop exceeded it by up to
++3.4 dB (pulsed, +5.7 dB J/N). On the roof Pi a collapse exceeded it by 36 dB:
+"⚠ JAMMED: wideband noise, J/N +1.7 dB, C/N0 down 38.4 dB on every
+satellite". There the host had dropped samples while the computer fell
+behind, and every channel lost its code phase at each cut. Such a collapse
+now reads "...; C/N0 down 38.4 dB on every satellite - more than this
+interference explains", and with no interference at all it reads "no; C/N0
+down X dB on every satellite with no interference in the band (the antenna
+or its cable, or samples lost: the computer falling behind)". On the
+generator's J/N sweep every jammer scene reads ⚠ JAMMED at the same J/N
+as before. Events: "⚠ JAMMING in the GPS band: ..." (once per
 interference, when its J/N first reaches +10 dB - a jammer switched on inside
 an evaluation window is first seen weak, and the headline used to come only
 with the first evaluation: 2 of 20 start offsets of the GLONASS CW scene had
@@ -1051,9 +1848,12 @@ alone keep the GPS receiver's texts):
 - each system's C/N0 drop (the median of its satellites' fall from their best
   of the last minutes) is a fact, "C/N0 per system: down from their best of
   the last minutes: BeiDou B1C 16.9 dB (1), GPS 8.7 dB (5), Galileo 11.8 dB
-  (4)" (satellites in brackets), and a system with 2 or more satellites down
-  >= 3 dB, its median >= 3 dB more than the least-hit system's (of those with
-  2+ satellites), is named in the verdict - a jammer on one system's spectrum
+  (4)" (satellites in brackets), and a system with 3 or more satellites
+  tracked, 2 or more of them down >= 3 dB, its median >= 3 dB more than the
+  least-hit system's (of those with 3+) while that one stays under 6 dB
+  (`SYS_OTHER_MAX_DB`: a collapse on every system names none - the roof Pi
+  starved read "C/N0 down most on GPS 35.0 dB (the others' up to 30.4 dB)"),
+  is named in the verdict - a jammer on one system's spectrum
   (a narrowband one on the BOC(1,1) lobes of Galileo E1 / BeiDou B1C at +-1
   MHz, where GPS C/A has its first null; one on a GLONASS channel). A system
   with ONE satellite there is named only on spectral evidence: a monitor line
@@ -1063,9 +1863,16 @@ alone keep the GPS receiver's texts):
   0.0005) - beside a system of 2+ to compare: "⚠ JAMMED: CW, J/N +20.0 dB,
   C/N0 down most on BeiDou B1C 16.9 dB, Galileo 11.8 dB (the others' up to
   8.7 dB)" (the lone B1C satellite was left out after F5 below: "down most on
-  Galileo 11.8 dB"). Without an interference verdict a system down >= 6 dB
-  that way is "C/N0 down most on ... (a jammer on that system's spectrum?)".
-  Never from one satellite's fade (a lone SBAS GEO, NavIC L1 or B1C satellite
+  Galileo 11.8 dB"). It makes "⚠ JAMMED" only beside an interference the monitor
+  measures: a line, or J/N >= 0 dB. Without an interference the Jamming row
+  says nothing of it (the per-system fact keeps the numbers): "C/N0 down
+  most on BeiDou B1C 6-9 dB ... (a jammer on that system's spectrum?)" came
+  on the roof Pi's clean sky with 1-2 B1C satellites tracked, and next to the
+  old monitor's sub-noise "swept (chirp)" it read "⚠ JAMMED". On the
+  20-minute tap capture the median drop of B1C's 2 satellites reached 5.5 dB
+  (one low satellite fading; named 7 s); with 3 or more satellites a
+  system's median stayed <= 4.0 dB (Galileo 3, GPS 5-10, SBAS 3). Never
+  after lost samples, and never from one satellite's or a pair's fade (a lone SBAS GEO, NavIC L1 or B1C satellite
   with no line on its spectrum), nor under **wideband noise**: it covers every
   system - the BOC signals just lose a little more of it (+15 dB noise read
   "down most on BeiDou B1C 4.6 dB" before)
@@ -1077,7 +1884,9 @@ satellites' phases across the array stay as they were, and it works with one
 antenna too; interference above the noise after that (J/N > +3 dB for 1 s)
 turns on **power inversion** for the tracking stream (the array's nulls on
 it: w = R⁻¹e₀, antenna 0's gain kept; off again under -3 dB for 2 s). On the
-test scenes every satellite stayed tracked under a +20-25 dB jammer.
+test scenes every satellite stayed tracked under a +20-25 dB jammer. Power
+inversion needs two receiving tuners, CH0 among them (*Which tuners
+receive*): with one antenna and open tuners it stays off.
 
 The noise source: heimdall's calibration bursts (and the moments after a
 retune) are broadband noise, not the antennas - kraken_doa tells the plugins
@@ -1097,19 +1906,20 @@ satellite); the modules add their own findings (`NavCtx::hints`).
 |---|---|---|
 | **one direction** | 3-4 | each satellite's spatial signature u (main eigenvector of its de-spread covariance, ~30 s): a terrestrial spoofer sends every PRN from one antenna, so its PRNs share one u - \|u_i^H u_j\|² >= 0.9 for 3 satellites whose ephemeris directions are >= 25° apart (4 when the sky isn't known yet; SBAS GEOs with their MT9 / MT17 directions). **Needs neither the array's geometry nor its calibration**: a per-antenna phase / gain error multiplies every u alike and cancels. Satellites whose signature a jammer's leak would dominate are left out, and so are satellites first tracked (or found by the audit) while a jammer of J/N >= +6 dB was on, until their data decodes (`SatInfo::jam_acq`: a spoofer's PRNs carry data, a jammer's false acquisitions don't - a pulsed jammer with anti-jam off came out as G16, S128, S130, S149, J05 ... "from ONE direction", SPOOFING LIKELY at 45-58 s; nothing now). Members whose orbits put them within 25° of each other count as one direction (co-located geostationary satellites - Tokyo's QZS-3 / MSAS and NVS-01, 3° apart - are no group of their own; each member without a known direction counts as one). A fix of several systems leaves the one-direction satellites out when the others still give a fix. Satellites found with no slot to track them take part with their acquisition's signature (the audit, below: 0.97 alike while no orbit gives their direction) |
 | two signals of one PRN | 2-3 | (not of a satellite tracked since a jammer came on and decoding nothing yet: both "signals" can be the jammer's) now and then a search of a tracked PRN with its code phase masked out (+-4 samples, +-1.5 kHz; GLONASS every other time its channel's whole Doppler range): another peak within 18 dB (its own correlation sidelobes are -24 dB) that is no cross-correlation of the far stronger PRNs, found again by the search right after = the genuine and a counterfeit signal at once - below. A fix of several systems leaves out a system two or more of whose satellites show one, when the others still give a fix |
-| position | 3 | the fix more than the "Position check" option (300 m; at least 30 HDOP-metres) from the station's location (Station Information) for 3 s |
+| position | 3 | the fix more than the "Position check" option (300 m) or 6 x HDOP x the range budget, whichever is more, from the station's location (Station Information) for 3 s. The range budget is 5 m for the CDMA systems (30 HDOP-metres: L1 / B1I as sharp as before) and 50 m with a GLONASS satellite in the fix - its FDMA channels pass the front end with a code bias of their own (the roof Pi, one clock at the true position: k +1 +38..+72 m, k 0 -29..+4, k -1 -39..-10, k -2 -30..-7 m; another day, other satellites: k +1 / 0 / -2 +44 / -1 / -44 m; the synthetic four-channel sky lands 2 m from its station, so not the decoder): a GLONASS fix is judged beyond 300 m per HDOP (900 m at HDOP 3). A fix beyond HDOP 10 judges nothing about where it is - no position sign and no distance on the Spoofing row: the Pi's 4-satellite GLONASS-only fix (no redundancy: residuals 0.0 m, no RAIM) at HDOP 18-45 sat 650 m - 2.4 km from the station and read "SPOOFING LIKELY: the fix is 1704 m from the station's location" for 225 s. A 4-satellite fix at good geometry is still judged: a spoofed position 3 km off at HDOP 2.5 is caught |
 | below the horizon | 3 | a satellite received at > 30 dB-Hz although its ephemeris - healthy and inside its fit interval - puts it under -5° elevation (a stale or unhealthy ephemeris is no evidence: real B1I's C58 sent a 21.7 h old one with SatH1 = 1 and came out at -43°, SPOOFING LIKELY) |
 | Doppler | 1-2 | Doppler residuals > 25 Hz after the velocity + clock-drift fit |
-| RAIM / residuals | 1-2 | a satellite left out by RAIM; pseudorange residuals > 60 m rms |
-| transmit time / clock jumps | 2 | a tracked satellite's time of week not where its own clock says; GPS time between fixes not advancing with the sample clock (> 50 us); the oscillator drift jumping > 0.05 ppm/s. Jumps of whole seconds are one finding ("replay": a replayed / meaconing signal, or a recording looping). Only across a satellite tracked all the while. A satellite's jump (LNAV: GPS, QZSS) counts once the next subframe follows the new time, and only from a time two subframes had agreed on; a frame sync needs the HOW's subframe ID to follow from its TOW and both t-bit pairs 00 (a data word starting with the preamble, 7 words before QZSS J04's real TLM, gave "transmit time jumped -259444 s" - a replay finding on a genuine satellite). (Satellites whose transmit times are > 0.1 s from the others' - they kept a time from before such a jump - are left out of the fix until their next subframe; the group confirmed by a subframe most recently stays) |
-| PC clock | 2 | GPS time vs this computer's clock > 2 s (option `pc_clock`; off for recordings) |
+| RAIM / residuals | 1-2 | a satellite left out by RAIM; pseudorange residuals > 60 m rms. Neither counts a satellite re-converging in the 3 s after a coast through a gap or a calibration burst the host told of (the fix still leaves it out). Nor a tracking fault of a BOC signal (Galileo E1, BeiDou B1C, L1C): a channel locked on a side peak of its own signal ranges the side peak's distance off (146.5 m; the fix absorbs part of it), and the tracker's side-peak guard takes it off - at ~30 dB-Hz seconds later. So a BOC satellite left out by up to its side peak + 30 m, tracked under 60 s or under 35 dB-Hz, raises no sign while the guard is at work: for 5 s from the outlier or from the guard's last jump off a side peak, whichever is later. Taken off -> its details say so ("Side peak"), no spoofing sign; still out once the guard has proven its main peak since that jump and since this run of left-out fixes began, or 5 s with no jump -> the sign as before; lost before -> nothing. An established satellite over 35 dB-Hz pulled off is signed at once. On the roof the Spoofing row read "suspicious: ... (RAIM): E28 (+126 m)" for 15 s after E28, acquired 11 s before at 31 dB-Hz, was out of one fix and taken off a side peak within 2 s (and E32 +74 m / +75 m twice in an hour, E29 +56..+68 m in another); on the Pi E06, acquired 28 s before at ~30 dB-Hz, was out at +60 / +91 / +69 m in 4 s and taken off a side peak three times in 8 s: 19 frames "suspicious". The RAIM finding alone also ends when its satellite is gone, or back in the fix with a residual under 30 m for 3 s - not 15 s after its last outlier (with another finding it keeps its hold, so findings seconds apart still add up) |
+| transmit time / clock jumps | 2 | a tracked satellite's time of week not where its own clock says; GPS time between fixes not advancing with the sample clock (> 50 us); the oscillator drift jumping > 0.05 ppm/s. Jumps of whole seconds are one finding ("replay": a replayed / meaconing signal, or a recording looping). Only across a satellite tracked all the while. A satellite's jump (LNAV: GPS, QZSS) counts once the next subframe follows the new time, and only from a time two subframes had agreed on; a frame sync needs the HOW's subframe ID to follow from its TOW and both t-bit pairs 00 (a data word starting with the preamble, 7 words before QZSS J04's real TLM, gave "transmit time jumped -259444 s" - a replay finding on a genuine satellite). (Satellites whose transmit times are > 0.1 s from the others' - they kept a time from before such a jump - are left out of the fix until their next subframe; the group confirmed by a subframe most recently stays). A replay moves every satellite of its system alike: whole seconds are the replay finding only when two or more satellites of one system jumped by the same step (within 2 ms). One satellite alone, or two by different steps, is weight 1: "transmit time jumped C30 -1782.0 s, no other satellite of its system by that step - its frame misread, or one signal faked". In the same way, a system's time > 0.1 s off the others' counts (weight 2) only when two or more of its satellites are off alike (within 0.1 s: their ranges differ by up to ~55 ms). A satellite off on its own is left out until its next frames, its time dropped, with no finding: "C30: transmit time ... off GPS's, no other satellite of its system with it" |
+| PC clock | 2 | GPS time vs this computer's clock > 2 s (option `pc_clock`; off for recordings). GPS AHEAD of the PC always counts; GPS BEHIND it only beyond the decoder's own lateness - the wall clock minus its input's position, over the least of the last hour (the input waits in the pipe and kraken_doa's queues while the machine is busy; the row then says "this decoder 2.5 s behind its input"). The lateness starts anew with a retune. Only a fix whose time moves on with the samples counts: one that stands still says nothing about GPS time |
 | C/N0 | 1 | 3+ satellites above 53 dB-Hz; 6+ satellites within 0.8 dB of each other |
-| levels together | 1 | the satellites' C/N0 rising and falling together (r > 0.7 over 40 s, detrended, clipped to +-3 dB), only over the seconds every one of them was tracked steadily - 5 s after its acquisition, not the last 6 s before a loss - and not within -4..+8 s of a second where most satellites were lost or 3 dB down at once (a gap of the whole signal - a looping recording, a blockage - drops every level together: the C/N0-drop check reports that; it made the clean looped open sky of the debug playback "SPOOFING LIKELY"), nor of a second the monitor saw interference (a jammer's noise moves every level together too: it fired after every jamming scene, and on real B1I after an 8 s in-band signal, r 0.75) |
+| more signal | 1 | the band's power stepped up (>= 0.5 dB) and every satellite's C/N0 rose with it, by 2 dB or more and at least as much as the band (the median of 4+ satellites; *More signal is neither* under *Jamming detection*): a stronger copy of every signal. Held while the band stays up; not across a gap in the input |
+| levels together | 1 | the satellites' C/N0 rising and falling together (r > 0.7 over 40 s, detrended, clipped to +-3 dB), only over the seconds every one of them was tracked steadily - 5 s after its acquisition, not the last 6 s before a loss - and not within -4..+8 s of a second where most satellites were lost or 3 dB down at once (a gap of the whole signal - a looping recording, a blockage - drops every level together: the C/N0-drop check reports that; it made the clean looped open sky of the debug playback "SPOOFING LIKELY"), nor of a second the monitor saw interference (a jammer's noise moves every level together too: it fired after every jamming scene, and on real B1I after an 8 s in-band signal, r 0.75). And only what the band's noise doesn't explain counts: C/N0 is signal over noise, so a noise moves every level together as surely as one path does - on one antenna the roof's band power wanders by 1-2 dB for minutes (the front end, weak emitters too faint to be named) and every satellite's C/N0 follows it (-0.8 dB per dB over a logged hour, r -0.88): r 0.70-0.86 for 16 % of that hour. Each level is fitted on the band's power over the receiver's floor (the "Noise floor" row; slope 0 to -4, only while that power moves > 0.2 dB rms over the 40 s) and that part taken out - never raising r. Replayed over the roof's logged hours (one antenna, ~25 h): 0 % of the seconds left over 0.7 (the most 0.46). A spoofer's levels stay evidence: one whose own power raises the band with them is never taken out (the slope is never positive), and the noise out never raises r |
 | ephemeris | 2 | an ephemeris changed without a new issue of data (like with like: *One satellite, two messages*) |
-| in-band signal | 1 | a weak coherent source in the band (coherent J/N <= +3 dB) while 4+ satellites are tracked |
+| in-band signal | 1 | a weak coherent source in the band (coherent J/N <= +3 dB) while 4+ satellites are tracked - measured on the antennas judged now (back in coherent mode from independent, the first frames read the last single tuner's evaluation: "J/N -99.0 dB", a value never measured; and the array counted as known with all five tuners, so the direction checks ran there - neither any more) |
 | channel vs almanac (GLONASS) | 2 | a satellite on an FDMA channel its almanac (strings 6-15, with its k) gives another: "R03 on channel k +0, its almanac gives it k +5" |
 | ephemeris time (GLONASS) | 1 per satellite | the frame's time (string 1's tk) outside its ephemeris' tb interval (+-15 min, longer by P1): "R01: frame time 03:00:00 is -135 min from its ephemeris' tb 05:15:00" - data from another time |
-| Hamming (GLONASS) | 1 | 6+ of a satellite's last 20 strings failing the Hamming check (noise fails < 1 in 30 above ~27 dB-Hz: a transmitter coding strings wrongly) |
+| Hamming (GLONASS) | 1 | 6+ of a satellite's last 20 strings failing the Hamming check where noise can't fail them: a string counts as failed only at an Eb/N0 of its own soft bits of 7 dB or more (C/N0 ~24 dB-Hz: Eb/N0 is the C/N0 - 17 dB for the 20 ms relative bit; on the plugin's generator noise fails 5.8 % of strings at 7 dB, 1.8 % at 8, 0.4 % at 9, and at most 2.6 % of all strings fail AND read 7 dB or more - 6 of 20 that way about once in 10^5 strings), and strings the receiver erased (lock lost, a fade) not at all - a transmitter coding strings wrongly. On the roof Pi's G1 band round three weak satellites fading in and out (20-29 dB-Hz while they failed) read "R16: 6..11 of its last 20 strings failed" for 25 s and R24's for 35 s |
 | L1C vs LNAV (GPS III, QZSS) | 3 | a satellite's L1C (CNAV-2) orbit more than 100 m from its C/A's LNAV: "one of the two signals is not the satellite's" |
 | QZSS alert | - | the alert flag (HOW bit 18) takes the satellite out of the fix (UNHEALTHY), not a finding |
 | B1C data / pilot (BeiDou) | 2 | `b1c_quad`: the data's absolute sign (known once the secondary code is synced) the wrong way round in two frames in a row |
@@ -1119,11 +1929,11 @@ satellite); the modules add their own findings (`NavCtx::hints`).
 | NavIC | 1-2 | subframes out of the SF1-SF4 order (not from a satellite that never sent SF1 / SF2 - messages only - nor with its Alert flag set: real I05 / I07 sent nothing but CRC-valid SF4s with Alert set in 2025), a NavIC - GPS offset far from a few ns |
 | OSNMA (Galileo) | 1-3 | a failed tag, TESLA key / MACSEQ, keys that disagree, a DSM-KROOT failing verification (3, held 45 / 90 s; a failed DSM still broadcast found again; a tag / MACSEQ failure in a MACK whose Tag0 verified NMAS = Don't use: a note); a DSM-PKR whose Merkle proof matches none of the roots is a FACT, not a finding ("a Merkle tree not in osnma_root (renewed?): nothing can be authenticated" - a forged one can't pass the proof either; genuine December 2023 data under the tree before 2024-01-15 gave SPOOFING LIKELY for 4 days); OSNMA absent - received before and on no satellite for 5 sub-frames (1 for the first 10 min, then 2: the Galmon logs had 60-90 s without it seven times), or a chain in force, its keys verified all along or its fields withheld on received pages (>= half the satellite sub-frames of 5 min), and nothing authenticated for 5 / 12 min (2) - *Galileo E1* |
 | system time vs broadcast | 1-2 | (L1, several systems) each clock group's offset to the fix's reference group - the inter-system bias, or by a system's own fix when it is out of the combined one - more than 300 ns from the offset the systems broadcast, 10 fixes in a row: Galileo GGTO (I/NAV word 10), BeiDou BDT - GPST (B-CNAV1 BGTO / D1 A0GPS), NavIC - GPS (MT26 / MT17); QZSS runs on GPS time: its satellites' mean residual at the fix against the GPS satellites' (from 1 us on QZSS also leaves the fix after 3 fixes - it shares GPS's clock) - not while GPS itself is suspect (GPS's own fix far from the station, or flagged): then QZSS agreeing at the station names GPS instead ("GPS time +1417 ns off QZSS time ... while QZSS's satellites agree at the station's location and GPS's own position doesn't", weight 1; a GPS spoofer had genuine QZSS "-1110 ns off GPS" and left out before). Weight 2 from 1 us on ("BeiDou - GPS time -3905 ns off the broadcast BeiDou - GPS offset (BGTO / A0GPS)") |
-| system time step | 2 | a clock group's offset stepping (its last 3 fixes all > max(150 ns, 8 MAD) from the median of the 10-30 before, together): "BeiDou - GPS time stepped -3903 ns at 87 s while the other systems' stayed" - one system's signals taken over; every other group stepping alike = the reference's ("GPS's time stepped ..."). Held 2 min; the history starts over when the reference's clock group changes (a system leaving it moves that clock) |
+| system time step | 2 | a clock group's offset stepping (its last 3 fixes all > max(150 ns, 8 MAD, 5 x the two levels' standard errors combined) from the median of the 10-30 before, together - only between estimates of comparable quality: each offset's error from the solution's covariance (5 m or the residual rms, x its DOP), the new fixes' at most 2x the level's, the level made of fixes as good as the new ones; a remark from fixes worse than its level ends when the offset is back there on as good fixes): "BeiDou - GPS time stepped -3903 ns at 87 s while the other systems' stayed" - one system's signals taken over; every other group stepping alike = the reference's ("GPS's time stepped ..."). Held 2 min; the history starts over when the reference's clock group changes (a system leaving it moves that clock) |
 | system position | 3 | (L1, several systems) each system with >= 4 satellites solved alone, 2-3 by their own clock at the station's location (or where two other systems agree): its fix more than the Position check (300 m, 30 HDOP-metres) from the station - without it, from two other systems that agree -, or its ranges' spread beyond it, 3 s in a row (an own fix before the first combined one: at once): "Galileo's own fix (4 satellites) is 3.0 km from the station's location - its signals are not the satellites' (left out of the fix)". The system leaves the fix while the others still give one - else the text says it can't be ("(it can't be left out of the fix: too few satellites of the other systems)"); every system far = the fix's own position check (none singled out); two systems apart without the station: weight 2, which one isn't known. The station's height (Station Information has none): the median of the last good fixes' heights (within the position check of the station, residuals <= 30 m rms, no system flagged - a spoofed compromise fix's 2358 m made genuine QZSS's ranges "disagree by 376 m" before); none yet: a 2-3 satellite system's own height is fitted within -500..9000 m |
 | ranges at the station (no fix) | 2 | too few satellites for a fix (a GLONASS window, NavIC L5 with 3, 2 GPS + 2 Galileo), the station's location known: each clock group's clock from its satellites there and ONE height for all of them - the good fixes' (above), else fitted within -500..9000 m -, a satellite's residual beyond 300 m 3 s in a row: "R09's range 1827 m short against the other GLONASS satellites' at the station's location"; 2 satellites: only what no height in that range explains ("E03 and E07: their ranges disagree by 2.4 km at the station's location (Galileo's own clock, at any height from -500 to 9000 m ...)"). It used to take 0 m and only double the limit: clean 2-satellite GLONASS / NavIC skies at 3600 / 4300 m read "disagree by 2.9 / 3.4 km". The fact "Time (station's position)" gives the time, the residuals and the oscillator (from the Dopplers, the station standing still); the groups' offsets go to the two checks above |
 | time jump at the station (no fix) | 2 | each satellite's own receive-time estimate there against its last one (<= 30 s back), the median over the satellites in both, against the sample clock (the oscillator's drift; 1 us + 5 ns x the gap's seconds squared), the next second confirming it: "GLONASS time jumped -3906 ns between seconds (at the station's location, no fix)"; whole seconds = replayed / looping. (The whole solution's time compared across a change of the satellites or of the fitted height moved by their residuals: "NavIC time jumped -3464 ns" at 4300 m, SPOOFING LIKELY with the above) |
-| one satellite, two signals | 2 | a satellite tracked on its C/A and its L1C (GPS III, QZSS) or L1S (QZSS): code phase (C/A vs L1C, mod 1 ms: the same satellite clock - within 5 ns on the test scenes; limit 300 ns), Doppler (10 Hz), the second signal's own spatial signature against the first's (\|u1^H u2\|² < 0.5), 5 s in a row: "J03: its L1C and its C/A are not one transmitter's (code +10.01 us apart)" - a spoofer of one signal |
+| one satellite, two signals | 2 | a satellite tracked on its C/A and its L1C (GPS III, QZSS) or L1S (QZSS): code phase (C/A vs L1C, mod 1 ms: the same satellite clock - within 5 ns on the test scenes; limit 300 ns), Doppler (10 Hz, once the second signal's secondary code is found - that proves its carrier: on the Pi an L1C pilot false-locked 50 Hz off read "Doppler -50 Hz apart" for 5 s until the receiver moved it; settled, the 20-minute roof tap's 931 C/A-L1C pairs stayed within 0.13 Hz), the second signal's own spatial signature against the first's (\|u1^H u2\|² < 0.5), 5 s in a row: "J03: its L1C and its C/A are not one transmitter's (code +10.01 us apart)" - a spoofer of one signal |
 | L1C missing | 1 | a satellite that sends L1C (every QZSS one; a GPS PRN whose L1C was tracked this session) without an L1C channel for 90 s while its C/A is >= 40 dB-Hz, slots are free and L1C comes from others: "J02: no L1C though its C/A is at 49 dB-Hz ... (a simulator's C/A alone?)" |
 | BeiDou - GPS offset | 1 | a broadcast BDT - GPST over 1 us (normally tens of ns; B1I's A0GPS can be checked only so - B1I is alone in its band) |
 
@@ -1219,6 +2029,62 @@ Satellites at high elevation have little azimuth on a horizontal array (their
 phases across it shrink with cos el): their bearings mean little; the
 signature test leaves pairs close in the sky out by their ephemeris.
 
+**Gaps in the input** explain only what they can. Samples lost and TOLD by
+the host are counted by the receiver's clock, so nothing compared across
+time needs a pause: void is only evidence that straddles the cut - a fix in
+the 2 s after it (the coasting loops settle), and a bit-stream statistic
+whose span holds it (an SBAS CRC rate over its last 20 messages, a preamble
+cycle, GLONASS Hamming rates, NavIC subframe order, OSNMA pages, levels
+together). An SBAS satellite's time is no longer compared with a GPS time
+taken before a told gap (Host time doesn't count the lost samples: it read
+"its time jumped -3 s against GPS time"). A gap the receiver INFERS (three
+or more satellites lost at once, the count unknown) can only make the
+sample clock lag the signals: their time may then step AHEAD by one amount
+common to every satellite and system, once, as each channel decodes its
+time again (GPS 6 s, GLONASS 2 s, BeiDou 18 s, Galileo 30 s). That step is
+allowed, and a fix's evidence is void while a channel that coasted through
+the gap hasn't re-anchored - its time jumped, or it decoded its time again -
+(32 s at most; the systems' offsets per system); such a channel is out of
+the fix meanwhile.
+A takeover that loses every satellite leaves no channel to settle, so its
+fixes count at once. Always findings: any step of the time BACK, forward
+steps that differ, the systems' offsets moving, GPS time ahead of this PC,
+and what is measured at one instant (one direction, below the horizon,
+levels, the GEOs' and the audit's directions). A C/N0 collapse after a gap
+is no jamming ("no; C/N0 down X dB on every satellite after samples were
+lost", 15 s). While a gap's straddle window is open the Spoofing row says
+"checks across the cut paused: samples lost 3 s ago (2 gaps, 1 told by the
+host)". Samples lost with no word and no satellite lost (a block lost before the
+plugin - USB, the CPU) read as a forward step of every signal's time alike:
+the first channels whose time jumps ahead by one step - SBAS within a
+second, GPS within 6 s - make it such a gap of its own, anchored on that
+step; the receiver clock's step between fixes and the time at the station
+confirm it. It carries no weight; the "Input" row counts it: "3 steps of
+lost samples upstream in the last hour (80.00 ms in all; the last +20.00 ms
+= 48000 samples, 47 s ago)". A channel that coasted through a gap or such a
+step is out of the fix until it decodes its time again, and a BeiDou B1C /
+B1I channel whose frame doesn't fit its running time without a clean SOH /
+header no longer keeps that (predicted) time in the fix: it is out until a
+frame fits again or the next says the same step. GLONASS strings count in
+the Hamming statistic only once a time mark confirmed their alignment. A
+time jump counts only once it is 2 s old: the jumps decoded right after a
+cut can come before the receiver has lost enough satellites to infer the
+gap.
+Measured on the real tap captures with untold cuts of 20 / 40 ms (L1, B1I,
+G1): before, L1 read "⚠ SPOOFING LIKELY" ("Galileo - GPS +20 ms", time
+jumps), B1I "transmit time jumped C01 / C03 / C04 +0.020 s" and G1 "SPOOFING
+LIKELY" (GLONASS -0.020 s, Hamming); now none of them flags anything, and
+the Input row counts 3 / 2 / 2 lost steps. Told and untold cuts of 5 ms to
+4 s (single ones and 10-20 a second for a minute, on the 200 s and
+20-minute L1 taps and the 5-tuner capture) raise no verdict and no event.
+A spoofer that takes over after an outage of 0, 1 or 3 s, with its time
+stepped -2 s .. +2 s (24 generated one-antenna scenes), is still flagged
+SPOOFING LIKELY in the same second as before: 10-16 s after the takeover,
+or 4-14 s with the PC clock. One system spoofed after a 3 s jammer is
+flagged at 14 s, or 9 s with the PC clock.
+Self-test `spoof_gaps`: random gaps, findings and time steps against the
+rule.
+
 ### Every check, every system
 
 What can be compared depends on the band: L1 holds GPS, Galileo, BeiDou B1C,
@@ -1275,29 +2141,58 @@ either `cpu` setting.
 
 ## Options
 
-In the order `decoder --info` lists them (the decoder tab shows its labels):
+In the order `decoder --info` lists them (the decoder tab shows its labels).
+The decoder row holds Band, Channels (exactly while Band is G1) and the
+Systems chips - one pressed chip per
+system searched; the rest are in the row's Settings panel, under their group
+headings (`kp::Option` group / advanced; keys and values are as they always
+were, so saved settings keep working).
+
+Row:
 
 | key | label | default | |
 |---|---|---|---|
-| `band` | Band | auto | auto (the band the VFO is on, else L1 1575.42 MHz), L1, B1I (BeiDou 1561.098 MHz), G1 (GLONASS 1601.719 MHz, `glo_window`'s channels), L5 (NavIC 1176.45 MHz) - picking one retunes the receiver there once (`Host::tune`) |
-| `glo_window` | GLONASS channels | auto | which 4 FDMA channels the VFO takes on the G1 band: auto = k -2..+1 (1601.719 MHz), 1 = k -7..-4, 2 = k -3..0, 3 = k +1..+4, 4 = k +4..+7 (*GLONASS L1OF*) |
-| `anti_jam` | Anti-jam | 1 | notches + power inversion (*Jamming detection*) |
-| `gps` | GPS satellites | 1 | the GPS satellites (PRN 1-32) |
-| `sbas` | SBAS satellites | 1 | the SBAS GEOs (PRN 120-158): tracked and decoded, not in the fix |
-| `sbas_corr` | SBAS corrections | 0 | 1 = SBAS corrections in the fix, 2 = also from a GEO in test mode (MT0) |
-| `gal` | Galileo satellites | 1 | the Galileo satellites (E1 OS / I/NAV, L1 band; *Galileo E1*) |
-| `osnma` | Galileo OSNMA | 1 | authenticate the Galileo navigation data with OSNMA (*Galileo E1*) |
-| `osnma_root` | OSNMA Merkle roots (hex) | "" | more OSNMA trust anchors beside the compiled-in operational root: 64-hex Merkle roots, comma / space separated (the next tree's before a Merkle-tree renewal, a test chain's) |
-| `bds` | BeiDou satellites | 1 | BeiDou: B1C on L1, B1I on its own band |
-| `qzss` | QZSS satellites | 1 | QZSS: its satellites (L1C/A or L1C/B), L1S and the QZSS L1C |
+| `band` | Band | auto | auto (the band the VFO is on, else L1), L1 (1575.42 MHz: GPS, Galileo, BeiDou B1C, QZSS, SBAS, NavIC L1), B1I (1561.098 MHz, BeiDou), G1 (1601.719 MHz, GLONASS - `glo_window`'s channels), L5 (1176.45 MHz, NavIC); the list shows "L1 · 1575.42 MHz" etc. - picking one retunes the receiver there once (`Host::tune`) |
+| `glo_window` | Channels | auto | which 4 FDMA channels the VFO takes on the G1 band: auto = k -2..+1 (1601.719 MHz), 1 = k -7..-4 (1598.906 MHz), 2 = k -3..0 (1601.156), 3 = k +1..+4 (1603.406), 4 = k +4..+7 (1605.094) (*GLONASS L1OF*); shown while Band is G1 - with Band = Auto on a GLONASS frequency the window is the one the VFO is on |
+
+Group Systems (chips). At run time each chip shows that system's tracked
+satellites as a badge - the number the Satellites row gives it; none at 0 or
+while the system is off - and is dimmed ("inactive") while the band received
+carries no signal of it, its tip saying where it is ("on the G1 band", "on
+the L1 and B1I bands"; the bands each system has a supported signal on, from
+the Band option's list). These states are sent once per output pass (1 s),
+the SDK passing on only a change (`option_states` in decoder.cpp;
+`kp::Host::option_state`), and stay through a retune: a band change shows
+the old band's chips until the new band's first pass. Nothing is sent while
+the plugin's own retune to a GNSS band is under way (picked on a VFO at
+1090 MHz with Band = Auto); a VFO the user moves off every band after that
+retune stays there (the retune is asked once per setting) and shows every
+chip inactive:
+
+| key | label | default | |
+|---|---|---|---|
+| `gps` | GPS | 1 | the GPS satellites (PRN 1-32) |
+| `gal` | Galileo | 1 | the Galileo satellites (E1 OS / I/NAV, L1 band; *Galileo E1*) |
+| `bds` | BeiDou | 1 | BeiDou: B1C on L1, B1I on its own band |
+| `qzss` | QZSS | 1 | QZSS: its satellites (L1C/A or L1C/B), L1S and the QZSS L1C |
+| `sbas` | SBAS | 1 | the SBAS GEOs (PRN 120-158): tracked and decoded, not in the fix |
+| `irn` | NavIC | 1 | NavIC: L5 on its band, NVS-01's L1 SPS beside GPS |
+| `glo` | GLONASS | 1 | the GLONASS channels on the G1 band |
+
+Settings panel - Signals, Galileo OSNMA, Protection, Display, Performance:
+
+| key | label | default | |
+|---|---|---|---|
 | `l1c` | L1C signals | 1 | the L1C signals (pilot + CNAV-2) of the GPS III and QZSS satellites tracked on C/A - not in the fix, their orbit checked against the C/A's |
-| `glo` | GLONASS satellites | 1 | the GLONASS channels on the G1 band |
-| `irn` | NavIC satellites | 1 | NavIC: L5 on its band, NVS-01's L1 SPS beside GPS |
+| `sbas_corr` | SBAS corrections | 0 | 1 = SBAS corrections in the fix, 2 = also from a GEO in test mode (MT0) |
+| `osnma` | OSNMA | 1 | authenticate the Galileo navigation data with OSNMA (*Galileo E1*) |
+| `osnma_root` | More Merkle roots (hex) | "" | more OSNMA trust anchors beside the compiled-in operational root: 64-hex Merkle roots, comma / space separated (the next tree's before a Merkle-tree renewal, a test chain's) |
+| `osnma_cold_start` | Without a PC clock | 0 | seed the OSNMA time from the receiver's own GNSS time (no PC clock / NTP; for recordings - needs `pc_clock` off) |
+| `anti_jam` | Anti-jam | 1 | notches + power inversion (*Jamming detection*) |
 | `pc_clock` | Compare with this PC's clock | 1 | the PC clock check (turn off for recordings / the debug playback) |
-| `osnma_cold_start` | OSNMA without a PC clock | 0 | seed the OSNMA time from the receiver's own GNSS time (no PC clock / NTP; for recordings - needs `pc_clock` off) |
+| `pos_tol` | Position check | 300 | the position check's distance: 100 / 300 / 1000 / 10000 m (at least 6 x HDOP x the range budget - 5 m, 50 m with GLONASS; no check beyond HDOP 10: *Spoofing*, position) |
 | `sats_map` | Satellites on the map | 1 | the sub-satellite points on the map (with Plot on map) |
 | `zenith` | No bearing above | auto | no DoA talker for a satellite too near the zenith: auto = where this array's azimuth-only bearing would be > 10° off (from the geometry fitted on the satellites; above 70° until then), 40 / 50 / 60 / 70 / 80 = above that elevation, 90 = off (*Near the zenith*) |
-| `pos_tol` | Position check | 300 | the position check's distance: 100 / 300 / 1000 / 10000 m |
 | `cpu` | CPU use | 1 | 0 = Low: 8 channels, 700 FFT/s of search; 1 = Normal: 12, 1500; 2 = High: 16, 5000 (x6 for a cold start); up to 3 SBAS GEOs and one second-signal slot beside them |
 
 ## Files
@@ -2209,10 +3104,195 @@ bearing - the bearing to the sub-satellite point) within 0.6° on every
 system's clean scene below 65° elevation (2.3° on the 3-antenna Galileo
 scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
 
+### Slots, rows, gaps, CPU (2026-12-16, the roof's real sky)
+
+- **Self-test "slot rules"** (`GNSS_SELFTEST=1`): 1200 skies drawn from the
+  envelopes of real ones - the roof (GPS 8-10 at 33-48 dB-Hz, Galileo 6-8 at
+  33-52, B1C 6-7 at 33-40, QZSS 2-4, SBAS 3-7 GEOs, now and then an unhealthy
+  satellite), a poor sky (5 satellites, 28-40), GPS + SBAS alone, an outage
+  (every channel lost, the sky found again), a jammer (half the sky 10 dB down)
+  - at 8 / 12 / 16 slots; every satellite found goes through room_for and
+  slot_for. Invariants: S1 GEOs never past GEO_SLOTS, the others never past
+  max_ch; S2 a ranging satellite found while a slot gives the fix nothing
+  (unhealthy, no data time in 60 s, a second signal past its slots) gets one,
+  never by dropping a healthy satellite with an ephemeris; S3 an unhealthy one
+  takes no one's slot; S4 a GEO never takes a ranging satellite's slot nor the
+  correcting GEO's; S5 a satellite given a slot was searched. Mutants it
+  catches (each one rule broken): a GEO in a regular slot (S1), an unhealthy
+  newcomer taking slots (S3), useless channels kept (S2), the correcting GEO
+  replaced (S4), room_for refusing a free GEO / second-signal slot (S5), a GEO
+  as a ranging newcomer's victim (S1). S7 (*Probation*): false finds from the
+  roof's false-find envelope (31-38 dB-Hz at the search, a PRN not in view,
+  up to 3 in a row, each dying some finds later) never cost a proven channel
+  its slot, never more than 2 on probation; S8: a find that waited on
+  probation, proven (its tracked C/N0 within 3 dB of the search's), takes a
+  free slot when there is one (a channel lost meanwhile, now and then) and
+  otherwise only a proven channel's or one that gives the fix nothing; S9:
+  a false find in a slot nobody contested lives on unproven 8-28 s - the
+  probation's clock never releases it, and a later find takes its slot
+  before one that gives the fix something; S10: the governor trims to 5
+  slots and 40 steps run with no input - every channel that ends says why,
+  in the event log when its acquisition was told there; S11: the data
+  slots shrink 2 -> 1 - no healthy sender released while a non-sender
+  ranging channel stays, no "cpu option" reason, the slots add up.
+  Mutants caught: an unproven find evicting directly (S5), the probation pool
+  unbounded (S7), a settled channel evicting nobody (S1), settling into an
+  unproven channel's slot (S8), probation channels counted as slots in
+  settle (S8), an unproven one in a free slot released under 32 dB-Hz (S9),
+  no unproven-past-its-time victim (S2), a governor release to the debug
+  log alone and every end to the debug log (S10), the data slot's sender
+  released, no sender last in the ranking, the old "cpu option" text (S11).
+- **Probation on the roof's captures** (one antenna, governor off; before =
+  4322aa45, after = probation): the 45 s capture from 20 starts 50 ms apart -
+  proven channels evicted for a find that never proved 2 -> 0 (G07 and G14,
+  both in the fix, for false J08 / J09), an unproven find's slot held at
+  most 7.9 s (before 18 s: a false S120 at 26 dB-Hz), the fix at 45 s 10+
+  satellites in 9 of 20 starts (7), HDOP 1.02-1.12 (1.02-1.54) - the starts
+  short of 10 lack E08's ephemeris at 45 s (found at 11-13 s in every start:
+  its I/NAV pages, not a slot); satellites over 38 dB-Hz acquired within the
+  run, n of 20 before / after: E07 19 / 20, E08 19 / 20, E14 19 / 20, E32
+  15 / 14, C13 13 / 13, S133 5 / 5, S135 1 / 0, every GPS / QZSS / S122 /
+  S130 / S131 / S139 20 / 20; E27 (38 dB-Hz) 9 / 16. The 200 s capture: fix
+  14 / 14 at the end, HDOP 0.89 / 0.78, E07 found at 10 s (51 s: a false
+  GPS find's "loss" had held newcomers back 20 s), and the slots then filled
+  differently - C23 / C28 / E27 of the old end set not acquired (B1C's share
+  full: not searched), C06 / C07 / E02 / G02 instead. The 20-minute capture:
+  13 / 13 in the fix at 600 s and 1200 s, HDOP 1.33 / 1.41 and 1.34 / 1.26;
+  E30 and S133 of the old set not acquired (no slot), E34 48 s later.
+  Weak scenes (generator, 28-35 dB-Hz, one antenna) and the gate's weak-GPS
+  (5 antennas / one): first fix 40 / 46 / 46 / 46 s before and after.
+- **200 s roof capture** (one antenna, cpu Normal, GNSS_GOVERNOR=0): fix 6.7 ->
+  9.1 satellites on average (11.6-11.9 from 120 s on; B1C 2.6-3.0 and
+  Galileo 2.0 in it, before none / 1.0), HDOP median 1.41 -> 1.16, SBAS rows 7
+  -> 3, first fix 24 s both, the fix's distance from the station median 131 ->
+  134 m; no satellite of the old fix missing.
+- **Time to data** (frame sync to the satellite's time, the rows' first
+  "data"), 200 s capture at cpu 0 / 1 / 2: GPS median 8-22 s, max 46 s (35-40
+  dB-Hz); Galileo 9-10 s, max 13 s; B1C 20-35 s; QZSS 10-11 s - DEAD_MS (60 s
+  without the time = gives the fix nothing) is above every one of them.
+- **A Pi's pace** (the roof's 20-minute tap capture through the offline host
+  at `--cpu-pace X` = a machine X times slower than this desktop; X = 2 is
+  about a Pi 5, which averaged 75 % of a core on unchanged code with five
+  tuners and dropped 8 % of its input): before (6dedf041) / after (58dee9e4).
+
+  | X | antennas | input dropped | mass losses | fix (mean) | HDOP (median) | rows without data > 60 s |
+  |---|---|---|---|---|---|---|
+  | 2 | 1 | 3.0 s / 0 | 0 / 0 | 10.0 / 11.1 | 1.57 / 1.50 | 9 / 0 |
+  | 2 | 5 | 56.2 s / 0 (600 s) | 1 / 0 | 6.0 / 10.6 | 3.49 / 1.53 | 42 / 0 |
+  | 2.5 | 1 | 91.0 s / 0.6 s | 7 / 0 | 5.0 / 10.8 | 3.56 / 1.45 | 40 / 0 |
+  | 2.5 | 5 | 115.9 of 600 s / 0 | 5 / 0 | 1.3 / 9.6 | 2.01 / 1.61 | 46 / 0 |
+
+  The governor at X = 2.5, five antennas: 4 slots shed and 5 given back in
+  600 s, none from the fix. With `cpu` 2 (16 slots) at X = 2 it never
+  settled at first: 44 slots shed (22 from the fix), 23 given back in 600 s,
+  a worse fix than Normal's. With the learnt ceilings, High's searches shed
+  only to Normal's budget before its second signals, and no fix satellite
+  swapped while the CPU is tight (follow-up, same run, both levels at the
+  same time on the busy desktop): from 2 minutes on High 13.8 satellites in
+  the fix, HDOP median 1.20, 0 shed from the fix; Normal 11.0, 1.38, 0. The
+  Pi itself (3eb6f51f, 20 minutes from a cold start, five tuners): 0.36 M
+  samples dropped in the first 200 s and none after (146.5 M before), first
+  fix 33 s (218 s), 11-12 satellites from 2 minutes on (8), HDOP 1.1-1.2
+  (1.4-1.9). `cpu` 2 on the Pi 5 with one receiving antenna (58dee9e4): 20
+  tracked, 15-16 in the fix (6 GPS, 3-4 Galileo, 3 B1C, 3 QZSS), HDOP 1.1,
+  1.76 Gcyc/s against ~1.15 at Normal.
+- **Spikes and starvation** (`--realtime 1`, the decoder pinned to one core
+  with four busy loops on it): a 1.5 s burst every 60 s (a page client
+  connecting) - before, 5 bursts cost the fix -1 to -8 satellites, 7-11
+  shed from the fix, 0.35-1.75 s of input cut; now 0 shed, -1 at 4 of 5
+  bursts (back in 2 s), no input cut. 180 s starved: back to the fix's size
+  18 s after the end (30 s with e701805e, 47 s with 58dee9e4 - the summary
+  first read the trace's input time as plugin time: "54 s" / "95 s" were
+  24 / 48 s of cut input too many); the split: 10 s waiting for 10 s
+  without a gap, ~8 s of searches ramping from 40 %, ~10 s from a
+  satellite's reacquisition to its next subframe's TOW (its ephemeris is
+  kept) - the first two are cut (3 s, searches at once at Normal's full),
+  the third bounds it: a satellite rejoins at its next time of week.
+- **B1I on the Pi** (58dee9e4, the field's run): first fix 34 s, 10-11
+  BeiDou in the fix with the D2 GEOs C01 / C03 / C04 and IGSO C08, HDOP
+  0.9-1.0, no "no slot" lines, scatter 4.2 m median - the slot rules hold
+  on that band. **G1**: 33-52 dB-Hz, ephemerides in 24 s, 1-3 satellites in
+  a window - never a fix; the Fix row says so now (too few satellites, the
+  window's 4 frequency channels) instead of "waiting for ephemerides".
+- **E30 at High** on the 200 s capture (74 % of the time in the fix before,
+  then never found): not the Doppler bound (its two searches passed it),
+  not the budget - two pass-0 searches at 12 s / 44 s missed it at ~34
+  dB-Hz, and from 40 s on Galileo held its share (4 of 16 over 4 systems)
+  while GPS had 7: no slot it could get, so not searched. Before, a GEO gave
+  it its slot (GEOs now hold their own). First come first served beyond the
+  shares is the rule; at Normal the same rule gave G02's slot (GPS 7 -> 6)
+  to a third BeiDou (2 -> 3: one equation more), HDOP 1.41 -> 1.16.
+- **Gaps** and the **CPU governor**: *Weak signals* above.
+
 ## Limits
 
 ### GPS / every system
 
+- **A gain change and a noise-shaped jammer** look alike on one antenna if
+  the jammer also costs the satellites less than its J/N should: wideband
+  noise with the C/N0 unchanged has the floor's shape, so only the C/N0
+  tells them apart (a real noise jammer costs every satellite its share).
+  Noise in bursts at random, without a period, on a floor that is itself
+  as bursty (the test harness's 0..30 bursts / s), moves the kurtosis no
+  more than the floor's own scatter: such a jammer and a gain change can't
+  be told apart there either. On a floor of up to 5 bursts / s it is never
+  learned as the gain. The real skies' floors measured so far sit far
+  below that (see the shape gate's numbers above)
+- **Raising the gain of a receiver that was losing over 3 dB to its own
+  noise** can raise every satellite's C/N0 by more than the band's power,
+  as a spoofer's stronger copies do: "more signal" (suspicious, weight 1),
+  and the floor isn't learned anew - the step shows as interference until
+  the floor creeps up to it (0.5 dB/min). At the roof Pi's 38.6 dB the
+  tuner's own noise was ~1.2 x the antenna's (its switch to 44.5 dB: C/N0
+  +1.4 dB, band +1.7 over one floor), so no step from there can; from a
+  gain ~4 dB lower, raising it 4 dB would read C/N0 +2.6 dB with the band
+  +1.4 dB
+- **An antenna appearing is judged by its satellites** (*Jamming
+  detection*): a cold search that finds fewer than 3 at 40 dB-Hz within 60 s
+  of the step - an antenna whose sky is weaker, a GLONASS window with 2
+  satellites, a search that finds the weak ones first (the real 200 s capture
+  after 180 s without its antenna, before the searches started over: 5
+  signals in 20 s, one at 40 dB-Hz) - shows the step as interference after
+  the 60 s, as before. An antenna
+  whose noise raises the band less than ~2 dB over the tuner's reads like
+  signal (its satellites' power against so small a step): shown too. A
+  jammer that arrives together with the antenna and leaves 3 satellites at
+  40 dB-Hz is learned into the floor (J/N up to ~+3..+6 dB on the roof's
+  one antenna; +10 dB on the 45 s five-antenna capture, why it passes
+  there not measured: with its antennas and a +10 dB jammer both arriving
+  at 15 s it printed "appeared: band power up 15.6 dB" and no jamming
+  line, where the rule before called it jamming at 23 s - as it called
+  every antenna that appeared); a jammer switched on over a receiver that
+  tracks nothing is reported 60 s late (the Interference row shows the
+  step and the wait meanwhile). Not done: a higher C/N0 bound where
+  several antennas receive; a floor that later falls with every C/N0
+  rising by as much, as the proof that interference was learned; the wait
+  ended once a fix stands (one antenna, both arriving at 60 s: a fix of 4
+  satellites under the jammer at 84 s, the jammer shown at 120 s). On
+  several tuners the rule holds while no array is judged and nothing is
+  tracked (the monitor reads the tracking tuner alone): a step on one
+  antenna of a judged array - satellites tracked - is still judged by the
+  array's coherent J/N, and a tuner whose power steps less than 3 dB over
+  the tracking one's is not moved to (the round robin of the tuners
+  reaches it)
+- **A spoofer that turns its power up slowly** (over 10-20 s) on one
+  antenna can be learned as a gain change before its copies' rise
+  outgrows the band's since the power began to climb ("C/N0 up 2.0 dB"
+  against the band's +3.1 dB, a ramp over 20 s): the floor is learned anew,
+  as it was for every such step before the rise check; the copies' levels
+  are still flagged when they rise together or stand equal
+- **A takeover that starts inside a long told gap** on one antenna (+10
+  dB copies, a 30 s gap): the gain check decides 2.5 s after the gap, while
+  the satellites are still settling onto the copies - their C/N0 +4.2..+4.3
+  dB against the band's +4.5 - and learns a gain change ("Band power up 4.5
+  dB, C/N0 up 4.4 dB ... the receiver's gain changed"); 0.25-0.5 s later
+  the rise is +4.6..+4.9 dB, but the floor is learned already and the gap
+  cancels the sign. A lower bound (a fraction of the band's step) would
+  catch it but not with a margin: the roof Pi's own switch from 38.6 to
+  44.5 dB raised its C/N0 by 0.8 of the band's step (+1.4 against +1.7
+  dB), the takeover at that moment 0.94-0.95. Gaps of 2-10 s, a
+  calibration burst and no gap read the takeover as interference with the
+  floor kept, and SPOOFING LIKELY.
 - A satellite inside the array's beam around a strong **swept** jammer reads
   a few degrees towards it: with the 0.08 m test array (beam ~70° wide) and a
   +20 dB chirp, the satellites 30° either side came out 2-8° off (a noise
@@ -2310,6 +3390,35 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   own UTC page at once, another system's (Galileo word 6 only from a healthy
   satellite, BeiDou, QZSS, NavIC, SBAS MT12) once a second satellite sends the
   same; until then the UTC time says "leap seconds assumed" (18)
+- Samples lost without a word and without a satellite lost read as a forward
+  step of every signal's time alike; so does a spoofer stepping every signal
+  ahead at once by less than 1 s. Without a trusted clock the two can't be
+  told apart: such a step counts as lost samples (the "Input" row) and the
+  fixes wait for the channels to decode their time again. With `pc_clock` on,
+  GPS time ahead of this PC by more than 2 s is flagged - the bound on walking
+  the time ahead that way; with it off there is none. The same holds for a
+  takeover that comes with an outage (the receiver infers a gap) and steps the
+  time ahead once, alike on every satellite. Steps back, steps that differ
+  between satellites or systems and the systems' offsets moving stay findings
+- A replay delayed by less than the decoder's own lateness is not seen by the
+  PC clock check while the machine is starved (the lateness counts as the
+  pipeline's); a replay's delay stays when the machine keeps up again, and the
+  check sees it then
+- The PC clock check compares only a fix whose time moves on with the
+  samples since the last one. A fix that stands still (held, or coasted
+  through an outage) says nothing about GPS time. So a takeover is caught
+  through the PC clock only once the receiver has fixed on the spoofer and
+  the spoofer's time is off by more than 2 s
+- Galileo I/NAV takes a step of its time under 0.5 s without a word (the
+  page's time word fits the running time to the second). An attacker gains
+  nothing the other checks don't see: a step of one system's time moves its
+  offset against the others' (the systems' offsets check), and a step of
+  every system alike is the lost-samples case above
+- GLONASS: after a cut of whole 2 s (the strings' own period) the time mark
+  comes back where it was, so the string's time is taken from its running
+  count until string 1 (every 30 s) says the time of day again. A spoofer
+  stepping GLONASS by whole 2 s could hold a wrong time that long. GLONASS
+  is alone in its band, so only the PC clock check (over 2 s) sees that
 - GPS almanac pages are not read (GPS searches stay blind; the other systems'
   searches use an almanac once a decoder provides one); not yet tried on the
   live array (it needs GNSS antennas) - expect the R820T's noise figure at
@@ -2467,6 +3576,18 @@ scene), 20-170° on the spoofer scenes' faked satellites; 0 page errors.
   time comes from the signal itself, so OSNMA can't catch a replay at all
 - The debug playback loops: OSNMA authenticates in the first pass only (after
   the seam the signal's time is 200 s back)
+- A public key verified once is lost when the plugin process restarts (the
+  engine lives in `kept_state`, which survives a reset or retune but not a
+  restart). The receiver then waits for the next DSM-PKR window again, up to
+  5.5 h. The SDK has no place for a plugin to keep state. A possible host
+  feature, not built: the plugin stores the verified DSM-PKR's content (NPKT,
+  NPKID, the key, MID, the 4 Merkle nodes) and each root's PKID floor through
+  an SDK call pair (e.g. `host.state_put(name, bytes)` / `state_get`, kraken_doa
+  writing a small cwd-relative file per plugin). At start the plugin feeds it
+  to `Engine::add_public_key()`, which checks the Merkle proof against the
+  compiled-in root again and refuses a PKID below the floor ([RG] 3.2 allows
+  "a previously stored Public Key"; [RG] 4.2.2). A changed file then can't
+  add a key, so the trust model stays the same
 - Blind Galileo searches beside every other system share the search budget:
   in a cold start with every system on, satellites under ~36 dB-Hz wait for
   the deep pass - turn off the systems not in view

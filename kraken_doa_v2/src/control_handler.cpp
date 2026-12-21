@@ -45,6 +45,7 @@
 #include "updater.hpp"
 #include "antenna_bias.hpp"
 #include "submit.hpp"
+#include "offline_maps.hpp"
 #include "cert_status.hpp"
 #include <string>
 #include <utility>
@@ -637,6 +638,8 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(decsecret::state_message());
     // Signal ID: its state and the signals identified so far
     out.push_back(sigsvc::state_json());
+    // Offline maps: the saved sets and areas ("" before the store started)
+    if (std::string om = offmap::state_message(); !om.empty()) out.push_back(std::move(om));
     std::lock_guard<std::mutex> lock(sync_store_mutex);
     for (const auto& [key, cmd] : sync_replay_store) {
         out.push_back(make_sync_cmd_json(cmd));
@@ -3425,6 +3428,13 @@ string ControlHandler::apply_command(string_view message) {
         // a playback there
         if (decsecret::is_command(message))
             return decsecret::handle_command(message, from_page && !g_replaying_settings.load());
+        // Offline maps (offline_maps.cpp, docs/dev/offline-maps.md): OFFMAP_ADD /
+        // _DEL / _RENAME from a page's own socket only - never the replay, the AI
+        // assistant, a scanner; not persisted, not echoed (each answers with the
+        // {"offline_maps":...} state and its ack); allowed during a playback (map
+        // tiles are not signal data). GET_OFFMAP: from anyone
+        if (offmap::is_command(message))
+            return offmap::handle_command(message, from_page && !g_replaying_settings.load());
         // a secret option set as an ordinary one (DIGITAL_OPT:<vfo>:<plugin>.<key>:<value>
         // - a value would be echoed, saved per VFO and copied into recordings):
         // refused, and nothing of the value printed

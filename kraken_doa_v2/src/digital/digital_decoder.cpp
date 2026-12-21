@@ -1,6 +1,7 @@
 #include "digital/digital_decoder.hpp"
 #include "digital/dig_plugin.hpp"
 #include "digital/dig_secrets.hpp"
+#include "digital/auto_lead.hpp"
 #include "ai_sandbox.hpp"
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
 #include <sstream>
 
 #include <pthread.h>
@@ -54,7 +56,8 @@ constexpr uint32_t W_SAMPLES = 1, W_OPTION = 2, W_RESET = 3, W_VOICE_WANTED = 4,
                    W_SAMPLES_ARRAY = 9, W_CAL = 11, W_SPATIAL = 35, W_PLOT = 36, W_TUNE = 37, W_TABLE_DETAIL = 38,
                    W_SPATIAL_REMOVE = 39, W_VIDEO = 40, W_PLOT_EX = 41, W_OPTION_CHOICES = 42, W_TRUNK_SYSTEM = 43,
                    W_TRUNK_CHANNEL = 44, W_CONTROL_CHANNEL = 45, W_GRANT = 46, W_GRANT_END = 47, W_CALL = 48,
-                   W_SECRETS = 10, W_PRIVATE = 49, W_STREAM_KEEP = 50;
+                   W_SECRETS = 10, W_PRIVATE = 49, W_STREAM_KEEP = 50, W_GAP = 12, W_REALTIME = 13,
+                   W_OPTION_STATE = 51;
 // kp::wire::TRUNK_* limits (trunked systems; a plugin is untrusted input:
 // everything is checked again here)
 constexpr size_t TRUNK_KEY_MAX = 48, TRUNK_TEXT_MAX = 64, TRUNK_NAME_MAX = 32, TRUNK_ID_MAX = 32, TRUNK_DEMOD_MAX = 16,
@@ -227,7 +230,7 @@ struct Runner {
     int64_t retry_ms = 0, started_ms = 0;
     int crashes = 0;
     std::string note;                  // last problem logged (no repeats)
-    int verbose_sent = -1, voice_sent = -1, raw_sent = -1, video_sent = -1, cal_sent = -1;
+    int verbose_sent = -1, voice_sent = -1, raw_sent = -1, video_sent = -1, cal_sent = -1, realtime_sent = -1;
     uint64_t station_sent = 0;         // station_gen sent
     double rf_sent = -1;               // kp::Host::rf_hz sent (0 = unknown, -1 = nothing yet)
     std::map<std::string, std::string> opts_sent;   // key (without the id prefix) -> value
@@ -238,6 +241,13 @@ struct Runner {
     std::string state = "starting", error;
     std::vector<std::string> tail;
     uint64_t dropped = 0;
+    // samples dropped (refused by the pipe) since the last block sent: a W_GAP with the count goes
+    // before the next block that is sent - to a plugin that asked for it (kp::Info::gaps) only
+    uint64_t gap_pending = 0;
+    // (a kp::Info::gaps plugin) the part of a sample at its rate of what was known lost upstream
+    // (DigitalDecoder::note_lost, blocks the queue dropped) not told yet: the lost VFO samples are
+    // converted to its rate and told whole (the fraction carries over)
+    double lost_frac = 0;
     // plugin input sample p0 + i = VFO stream position v0 + i * step (talker
     // spans arrive in the plugin's Host::time(), counted from its start)
     struct PosSeg { uint64_t p0, n; double v0, step; };
@@ -379,9 +389,11 @@ public:
         housekeeping();
     }
 
+    // lost / lost_pos: samples of the VFO's stream known lost before this block (Block::lost)
     void process(const std::complex<float>* x, size_t n, float rate, double rf, uint64_t pos,
                  const std::complex<int16_t>* mc = nullptr, int mc_m = 0, int bw_hz = 0,
-                 const AuxStream* aux = nullptr, size_t naux = 0, bool cal = false) {
+                 const AuxStream* aux = nullptr, size_t naux = 0, bool cal = false, double lost = 0,
+                 double lost_pos = 0) {
         // n = 0 with internal streams: the VFO's samples were held back this
         // block (the beamformer) - only the internal streams' plugins get
         // samples; the VFO stream's state (AFC phase, resamplers, positions)
@@ -459,7 +471,7 @@ public:
             if (rn.stream_w == 0) {
                 const bool multi = mc_ok && rn.info.multichannel && rate_of(rn) == in_rate_;
                 run(i, r ? r->out.data() : nullptr, r ? r->ny : 0, static_cast<double>(pos), r ? in_rate_ / r->rate : 1.0,
-                    multi ? mc : nullptr, multi ? mc_m : 0, n);
+                    multi ? mc : nullptr, multi ? mc_m : 0, n, lost);
                 continue;
             }
             // an internal stream: its samples' positions in the VFO's stream
@@ -469,7 +481,7 @@ public:
             const bool have = s && s->x && r && r->ny;
             const bool multi = have && s->mc && rn.info.multichannel && rate_of(rn) == static_cast<float>(s->w);
             run(i, have ? r->out.data() : nullptr, have ? r->ny : 0, have ? s->pos : 0.0, r ? in_rate_ / r->rate : 1.0,
-                multi ? s->mc : nullptr, multi ? s->mc_m : 0, have ? s->n : 0);
+                multi ? s->mc : nullptr, multi ? s->mc_m : 0, have ? s->n : 0, lost_pos);
         }
         housekeeping();
     }
@@ -508,8 +520,12 @@ public:
     // on): the plugins get a RESET, detection starts over
     void reset_all() {
         for (auto& r : runners_) {
+            // (the option states stay: the plugin replaces them - a cleared strip until its next pass
+            // flickered at every retune; they end with the process and at a mode change)
             if (r->proc && r->proc->running()) {
                 r->proc->send(W_RESET, nullptr, 0, 0);
+                r->gap_pending = 0;   // (a cold start: what was cut before it is no gap after it)
+                r->lost_frac = 0;
                 // what it reports about a trunked system before it has seen
                 // the RESET is stale: dropped until it answers this SYNC
                 r->trunk_fence = ++r->sync_sent;
@@ -520,6 +536,7 @@ public:
         trunk_reset();   // ... and its trunked system
         std::lock_guard<std::mutex> lk(st_mu_);
         detected_.clear();
+        lead_st_ = AutoLeadState{};
         valid_.clear();
         totals_.clear();
         last_valid_ms_ = 0;
@@ -646,6 +663,7 @@ private:
     std::deque<std::pair<int64_t, std::string>> valid_;
     std::map<std::string, uint64_t> totals_;
     std::string detected_;
+    AutoLeadState lead_st_;   // Auto detect's presence-only state (auto_lead.hpp)
     float afc_hz_ = 0;
     bool cal_ = false;   // the block being processed is calibration noise (wire CAL)
     float residual_hz_ = 0;
@@ -677,11 +695,15 @@ private:
     }
 
     void rebuild_runners() {
-        for (const auto& r : runners_) report_.choices_clear(r->id);   // their processes stop
+        for (const auto& r : runners_) {   // their processes stop
+            report_.choices_clear(r->id);
+            report_.opt_state_clear(r->id);
+        }
         stop_all();
         {
             std::lock_guard<std::mutex> lk(st_mu_);
             detected_.clear();
+            lead_st_ = AutoLeadState{};
             valid_.clear();
             totals_.clear();
             afc_hz_ = residual_hz_ = 0;
@@ -1024,6 +1046,8 @@ private:
         const double srate = stream_rate(r.stream_w);
         r.vfo_rate = native ? srate : 0;
         r.proc = std::make_unique<PluginProcess>();
+        r.gap_pending = 0;
+        r.lost_frac = 0;
         std::string err;
         std::vector<std::string> args{pi.exe, "--serve"};
         if (native) {
@@ -1040,11 +1064,12 @@ private:
         close_talker(r);
         withdraw_keep(r);   // (a leftover of an earlier process; this one asks itself)
         report_.choices_clear(r.id);   // a new process: what the old one listed is gone
+        report_.opt_state_clear(r.id);
         r.audio_channel = -1;
         r.written = 0;
         r.pos_map.clear();
         if (pi.messages) deliver_message(owner_, true, r.id, "", "", 0);   // get the street data ready
-        r.verbose_sent = r.voice_sent = r.raw_sent = r.video_sent = r.cal_sent = -1;
+        r.verbose_sent = r.voice_sent = r.raw_sent = r.video_sent = r.cal_sent = r.realtime_sent = -1;
         r.station_sent = 0;
         r.rf_sent = -1;
         r.opts_sent.clear();
@@ -1101,6 +1126,13 @@ private:
             std::string kv = std::string("log_raw=") + (raw ? "1" : "0");
             r.proc->send(W_OPTION, kv.data(), kv.size(), 0);
             r.raw_sent = raw;
+        }
+        // the offline engine (threaded = false: digi_test) feeds the plugin as fast as it reads -
+        // no real time to keep up with (kp::Host::realtime; the live host says nothing: true)
+        if (sync_io_ && r.realtime_sent != 0) {
+            const uint8_t b = 0;
+            r.proc->send(W_REALTIME, &b, 1, 0);
+            r.realtime_sent = 0;
         }
         // calibration noise (kp::Host::calibrating): before the samples it concerns
         const int cal = cal_ ? 1 : 0;
@@ -1181,11 +1213,28 @@ private:
         }
     }
 
+    // the samples dropped since the last block sent, before the next one: W_GAP (uint64 count, per
+    // antenna, at the plugin's input rate) - only to a plugin that declared kp::Info::gaps (no
+    // other plugin, and no binary older than the message, ever sees it). false = the pipe refused
+    // it too (the block after it is dropped as well; the count grows)
+    bool send_gap(Runner& r, size_t backlog) {
+        if (!r.gap_pending || !r.info.gaps) {
+            r.gap_pending = 0;
+            return true;
+        }
+        const uint64_t n = r.gap_pending;
+        if (!r.proc->send(W_GAP, &n, 8, backlog)) return false;
+        r.gap_pending = 0;
+        return true;
+    }
+
     // y = this block resampled to the plugin's rate; its sample j is VFO
     // stream position pos + j * step (an internal stream's: a fractional pos,
     // step = the VFO's rate / the plugin's)
+    // lost: samples of the VFO's stream known lost before this block (step of them = one at the
+    // plugin's rate)
     void run(size_t idx, const std::complex<float>* y, unsigned int ny, double pos, double step,
-             const std::complex<int16_t>* mc = nullptr, int mc_m = 0, size_t mc_n = 0) {
+             const std::complex<int16_t>* mc = nullptr, int mc_m = 0, size_t mc_n = 0, double lost = 0) {
         Runner& r = *runners_[idx];
         const int64_t t = now_ms();
         if (!r.proc) {
@@ -1198,6 +1247,19 @@ private:
             if (!rb || rb->out.data() != y) ny = 0;
         }
         send_settings(r);
+        // what was lost before this block (only for a plugin told of gaps), at its rate: whole
+        // samples now, the fraction with the next loss. Not from the positions: a beamformed
+        // VFO's blocks (FD-DAS: whole 128-sample hops, held back and caught up) and a resampler
+        // at a non-integer ratio (floor / ceil by turns) don't hold the samples from pos to the
+        // next block's pos - those read as false gaps
+        if (r.info.gaps && lost > 0 && step > 0) {
+            r.lost_frac += lost / step;
+            const double whole = std::floor(r.lost_frac + 1e-9);
+            r.lost_frac = std::max(0.0, r.lost_frac - whole);
+            const uint64_t k = static_cast<uint64_t>(whole);
+            r.dropped += k;
+            r.gap_pending += k;
+        }
         if (mc && ny) {
             // every antenna: SAMPLES_MC = uint32 m + n x m complex int16 (the
             // stream's rate: step 1 on the VFO's own)
@@ -1212,8 +1274,9 @@ private:
                 const std::complex<int16_t>* q = mc + p * static_cast<size_t>(mc_m);
                 const size_t cnt = k * static_cast<size_t>(mc_m);
                 std::copy(q, q + cnt, d);
-                if (!r.proc->send(W_SAMPLES_MC, mc_buf_.data(), mc_buf_.size(), backlog)) {
+                if (!send_gap(r, backlog) || !r.proc->send(W_SAMPLES_MC, mc_buf_.data(), mc_buf_.size(), backlog)) {
                     r.dropped += k;
+                    r.gap_pending += k;
                     continue;
                 }
                 r.pos_map.push_back({r.written, k, pos + static_cast<double>(p) * step, step});
@@ -1224,8 +1287,9 @@ private:
         const size_t backlog = sync_io_ ? SIZE_MAX : static_cast<size_t>(r.prate()) * 8;   // 1 s
         for (size_t p = 0; p < ny; p += PLUGIN_CHUNK) {
             size_t k = std::min<size_t>(PLUGIN_CHUNK, ny - p);
-            if (!r.proc->send(W_SAMPLES, y + p, k * sizeof(std::complex<float>), backlog)) {
-                r.dropped += k;   // never reaches the plugin: its clock doesn't advance
+            if (!send_gap(r, backlog) || !r.proc->send(W_SAMPLES, y + p, k * sizeof(std::complex<float>), backlog)) {
+                r.dropped += k;   // never reaches the plugin: its clock doesn't advance (a W_GAP says so)
+                r.gap_pending += k;
                 continue;
             }
             r.pos_map.push_back({r.written, k, pos + static_cast<double>(p) * step, step});
@@ -1252,6 +1316,7 @@ private:
             withdraw_keep(r);
             trunk_reset_if(r);
             report_.choices_clear(r.id);   // (the restarted process sends its own)
+            report_.opt_state_clear(r.id);
             r.crashes++;
             int64_t delay = std::min<int64_t>(30000, 1000LL << std::min(r.crashes, 5));
             r.note.clear();
@@ -1471,6 +1536,9 @@ private:
                 break;
             case W_OPTION_CHOICES:
                 on_option_choices(r, p, len);
+                break;
+            case W_OPTION_STATE:
+                on_option_state(r, p, len);
                 break;
             case W_TRUNK_SYSTEM:
             case W_TRUNK_CHANNEL:
@@ -1695,6 +1763,22 @@ private:
             list.emplace_back(std::move(v), std::move(l));
         }
         report_.choices_set(r.id, f[0], std::move(list));
+    }
+
+    // kp::wire::OPTION_STATE: key, state, badge, note (kp::Host::option_state; fields
+    // after them ignored). Only for an option the plugin declares that is not secret
+    // (nor a host key, kp::wire::HOST_OPTIONS);
+    // from a child process, so cleaned here again (kp::wire::option_state_clean: an
+    // unknown state "", badge / note without control characters, cut at their limits)
+    void on_option_state(Runner& r, const char* p, size_t len) {
+        auto f = split0(p, len, 4);
+        if (f.empty() || !r.known || kp::wire::host_option(f[0])) return;   // (never a host key: verbose, log_raw ...)
+        bool declared = false;
+        for (const auto& o : r.info.options) declared = declared || (!o.secret && o.key == f[0]);
+        if (!declared) return;
+        f.resize(4);
+        const kp::OptionState s = kp::wire::option_state_clean({f[1], f[2], f[3]});
+        report_.opt_state_set(r.id, f[0], s.state, s.badge, s.note);
     }
 
     // kp::wire::SPATIAL: id, label, start_s, end_s, delay_us, power_db, snr_db,
@@ -2099,11 +2183,21 @@ private:
     void housekeeping() {
         int64_t t = now_ms();
         std::string old, now;
+        // kp::Info::presence_only plugins (a plugin not started yet: checked)
+        std::set<std::string> presence;
+        for (const auto& r : runners_)
+            if (r->known && r->info.presence_only) presence.insert(r->id);
         {
             std::lock_guard<std::mutex> lk(st_mu_);
             while (!valid_.empty() && t - valid_.front().first > DETECT_WINDOW_MS) valid_.pop_front();
             std::map<std::string, int> cnt;
-            for (const auto& v : valid_) cnt[v.second]++;
+            std::map<std::string, WindowFrames> win;   // + their arrival times (auto_lead.hpp)
+            for (const auto& v : valid_) {
+                cnt[v.second]++;
+                auto& w = win[v.second];
+                if (w.count++ == 0) w.oldest = v.first;   // valid_ is in arrival order
+                w.newest = v.first;
+            }
             afc_update(t);
             old = detected_;
             // A plugin whose valid frames come further apart than the window
@@ -2119,20 +2213,13 @@ private:
             if (mode_ == Mode::PLUGIN) {
                 detected_ = cnt[plugin_] > 0 || held(plugin_) ? plugin_ : "";
             } else {
-                std::string best;
-                int bc = 0;
-                for (const auto& kv : cnt)
-                    if (kv.second > bc) { bc = kv.second; best = kv.first; }
                 // switch only on a clear majority (2+ frames), keep the
                 // current one while it is still receiving - or held (above)
-                // with no other plugin taking over
-                if (!detected_.empty() && cnt[detected_] > 0 && cnt[detected_] * 2 >= bc) {
-                    // keep
-                } else if (bc >= 2) {
-                    detected_ = best;
-                } else if (detected_.empty() || !held(detected_)) {
-                    detected_ = "";
-                }
+                // with no other plugin taking over; a presence-only plugin
+                // (analog_id) yields to a checked one with standing
+                // (auto_lead.hpp)
+                detected_ = auto_lead(lead_st_, t, detected_, win, held,
+                                      [&](const std::string& id) { return presence.count(id) > 0; });
             }
             now = detected_;
             if (now.empty() && t - last_valid_ms_ > 5000) {
@@ -2279,6 +2366,7 @@ void DigitalDecoder::set_mode(Mode m, const std::string& plugin) {
         }
         q_cv_.notify_all();   // the worker reconfigures (starts / stops plugins) even without data
         report_.clear_all();
+        report_.opt_state_clear_all();   // (the processes stop or restart: their states end with them)
         report_.map_clear();
         report_.table_clear();
         report_.plot_clear();
@@ -2387,10 +2475,33 @@ void DigitalDecoder::push(const std::complex<float>* x, size_t n, float rate_hz,
 void DigitalDecoder::enqueue(Block&& b) {
     {
         std::lock_guard<std::mutex> lk(q_mu_);
+        if (b.am == 0) {
+            // what was lost before it (note_lost, dropped blocks with nothing after them yet)
+            b.lost += lost_pending_;
+            b.lost_pos += lost_pos_pending_;
+            lost_pending_ = lost_pos_pending_ = 0;
+        }
         queued_s_ += b.dur;
         queue_.push_back(std::move(b));
         while (queued_s_ > static_cast<double>(QUEUE_MAX_SECONDS) && queue_.size() > 1) {
             queued_s_ -= queue_.front().dur;
+            const Block& d = queue_.front();
+            if (d.am == 0) {
+                // the gap goes with the next VFO block (array blocks keep their own gap check):
+                // what it held - its VFO samples; for the internal streams its span (all of them
+                // cover the block, the beamformer's VFO output may not)
+                const double span = d.aux.empty() ? static_cast<double>(d.ns) : d.dur * static_cast<double>(d.rate);
+                double* to = &lost_pending_;
+                double* to_pos = &lost_pos_pending_;
+                for (size_t k = 1; k < queue_.size(); k++)
+                    if (queue_[k].am == 0) {
+                        to = &queue_[k].lost;
+                        to_pos = &queue_[k].lost_pos;
+                        break;
+                    }
+                *to += d.lost + static_cast<double>(d.ns);
+                *to_pos += d.lost_pos + span;
+            }
             queue_.pop_front();
             dropped_++;
         }
@@ -2419,6 +2530,13 @@ void DigitalDecoder::set_array_wanted(bool on, double burst_s, double period_s, 
     arr_period_.store(std::max(burst_s, period_s), std::memory_order_relaxed);
     want_array_.store(on, std::memory_order_relaxed);
     array_only_.store(only, std::memory_order_relaxed);
+}
+
+void DigitalDecoder::note_lost(uint64_t n) {
+    if (n == 0 || mode() == Mode::OFF) return;
+    std::lock_guard<std::mutex> lk(q_mu_);
+    lost_pending_ += static_cast<double>(n);
+    lost_pos_pending_ += static_cast<double>(n);
 }
 
 void DigitalDecoder::push_array(const std::complex<float>* const* ch, int m, size_t n, float rate_hz, double rf_hz,
@@ -2566,7 +2684,7 @@ void DigitalDecoder::run() {
                     s.mc_m = a.m;
                 }
                 engine_->process(b.x.data(), b.x.size(), b.rate, b.rf, b.pos, b.m ? b.mc.data() : nullptr, b.m, b.bw,
-                                 aux, naux, b.cal);
+                                 aux, naux, b.cal, b.lost, b.lost_pos);
             }
         }
         pending = engine_->flush_pending();
@@ -2663,6 +2781,8 @@ std::string DigitalDecoder::status_json(uint64_t events_after, size_t max_events
     // the options' run-time choices (kp::Host::option_choices), keyed as opts.plugin;
     // {} = none: the page draws the declared list / text field
     o << ",\"choices\":" << report_.choices_json();
+    // the options' live states (kp::Host::option_state), keyed as opts.plugin; {} = none
+    o << ",\"opt_state\":" << report_.opt_state_json();
     // always when asked ({} = none): pages keep the last tables between pushes without them
     if (tables) {
         o << ",\"tables\":" << report_.tables_json(withhold_private) << ",\"plots\":" << report_.plots_json();

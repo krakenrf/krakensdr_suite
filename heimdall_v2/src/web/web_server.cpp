@@ -3,6 +3,7 @@
 #include "html_loader.hpp"
 #include "../sdr/sdr_init.hpp"
 #include "../sdr/pipeline_control.hpp"
+#include "../sdr/sdr_pipeline.hpp"
 #include "../sdr/downconverter.hpp"
 #include "../sdr/sweep.hpp"
 #include "../dsp/correlation.hpp"  // For build_correlation_message
@@ -153,6 +154,8 @@ static std::string build_state_message() {
         + ",\"generic_rtlsdr\":" + (generic_rtlsdr() ? "true" : "false")
         // channels whose lag calibration finds no correlation peak (8092 status: same field)
         + ",\"lag_no_peak\":" + lag_no_peak_json()
+        // sets dropped at L2-raw since the start (8092 status: same field)
+        + ",\"raw_sets_dropped\":" + std::to_string(l2_raw_dropped_sets.load(std::memory_order_relaxed))
         // the suite's version (core/version_info.hpp): the page's footer line
         + ",\"version\":" + appver::json()
         // the station's identity (8092 status: same object): the tab title,

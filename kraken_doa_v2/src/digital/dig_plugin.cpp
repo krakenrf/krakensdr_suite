@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../../plugins/sdk/kraken_plugin.hpp"   // kp::wire::OPTIONS_MAX, clean_text, option_when_clean
 #include "config.hpp"
 #include "digital/dig_report.hpp"
 #include "utils/fs_compat.hpp"
@@ -160,26 +161,41 @@ void PluginRegistry::scan() {
                     if (json_find(js, "video", v)) pi.video = v == "true";
                     if (json_find(js, "tunes", v)) pi.tunes = v == "true";
                     if (json_find(js, "trunking", v)) pi.trunking = v == "true";
+                    if (json_find(js, "gaps", v)) pi.gaps = v == "true";
+                    if (json_find(js, "presence_only", v)) pi.presence_only = v == "true";
                     if (json_find(js, "squelch_hold_s", v)) pi.squelch_hold_s = std::clamp(atof(v.c_str()), 0.0, 10.0);
                     // options: one per line, tab-separated key/label/default/choices/help
                     // [/hidden "1" - kp::Option::hidden; plugins from before have five]
                     // [/secret "1" - kp::Option::secret, written hidden too]
+                    // [/group/advanced "1"/when - kp::Option's layout, on a line that sets one]
+                    // At most kp::wire::OPTIONS_MAX (48; 16 until 2026-12-18: gnss's and tempest's
+                    // last options were dropped then)
                     if (json_find(js, "options_tsv", v)) {
                         std::stringstream ls(v);
                         std::string line;
-                        while (std::getline(ls, line) && pi.options.size() < 16) {
+                        while (std::getline(ls, line) && pi.options.size() < kp::wire::OPTIONS_MAX) {
                             std::vector<std::string> f;
                             std::stringstream fs(line);
                             std::string x;
                             while (std::getline(fs, x, '\t')) f.push_back(x);
                             const bool hidden = f.size() > 5 && f[5] == "1";
                             const bool secret = f.size() > 6 && f[6] == "1";
+                            const std::string group = f.size() > 7 ? kp::wire::clean_text(f[7], kp::wire::OPTION_GROUP_MAX) : "";
+                            const bool advanced = f.size() > 8 && f[8] == "1";
+                            const std::string when = f.size() > 9 ? kp::wire::option_when_clean(f[9]) : "";
                             f.resize(5);
-                            bool ok = !f[0].empty() && f[0].size() <= 32;
-                            for (char c : f[0])
-                                ok &= (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+                            bool ok = kp::wire::option_key_ok(f[0]);
                             // (a secret option has no default or choices: never a value)
-                            if (ok) pi.options.push_back({f[0], f[1], secret ? "" : f[2], secret ? "" : f[3], f[4], hidden || secret, secret});
+                            if (ok)
+                                pi.options.push_back({f[0], f[1], secret ? "" : f[2], secret ? "" : f[3], f[4], hidden || secret, secret,
+                                                      group, advanced, when});
+                        }
+                        // a when on an option this plugin doesn't have: none (always drawn)
+                        for (auto& o : pi.options) {
+                            const std::string k = o.when.substr(0, o.when.find('='));
+                            if (!o.when.empty() &&
+                                std::none_of(pi.options.begin(), pi.options.end(), [&](const PluginOption& p) { return p.key == k; }))
+                                o.when.clear();
                         }
                     }
                     // kp::Info::lock_vfo_opt "key=value": taken only for one of its own
@@ -329,8 +345,12 @@ std::string PluginRegistry::list_json() const {
             o << (k ? "," : "") << "{\"key\":\"" << json_escape(op.key) << "\",\"label\":\"" << json_escape(op.label)
               << "\",\"default\":\"" << json_escape(op.def) << "\",\"help\":\"" << json_escape(op.help) << "\""
               << (op.hidden ? ",\"hidden\":true" : "")   // (only then: the others' JSON as before)
-              << (op.secret ? ",\"secret\":true" : "")   // (the page's secret control; an older page: hidden)
-              << ",\"choices\":[";
+              << (op.secret ? ",\"secret\":true" : "");  // (the page's secret control; an older page: hidden)
+            // the panel's layout, only when set (an older page ignores them)
+            if (!op.group.empty()) o << ",\"group\":\"" << json_escape(op.group) << "\"";
+            if (op.advanced) o << ",\"advanced\":true";
+            if (!op.when.empty()) o << ",\"when\":\"" << json_escape(op.when) << "\"";
+            o << ",\"choices\":[";
             // "v=Label|v=Label" -> [["v","Label"],...]
             std::stringstream cs(op.choices);
             std::string c;

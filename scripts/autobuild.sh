@@ -22,8 +22,8 @@
 #       is in docs/dev/run-and-deploy.md). Exit 0 = built. Never runs sudo,
 #       apt or brew: missing dependencies fail the build with a hint to run
 #       ./install.sh once.
-#   JOBS=2 scripts/autobuild.sh build ...   parallel jobs (default: by RAM,
-#                                           1-3, like install.sh)
+#   JOBS=2 scripts/autobuild.sh build ...   parallel jobs (default: cores - 1,
+#                                           capped by RAM, like install.sh)
 #
 # Bash 3.2 compatible (macOS).
 set -uo pipefail
@@ -256,18 +256,24 @@ done
 [[ -n "$STATUS" && -n "$LOG" ]] || { echo "autobuild.sh build: --status and --log are required" >&2; exit 2; }
 case "$ONLY" in ""|heimdall|kraken_doa) ;; *) echo "autobuild.sh: --app heimdall|kraken_doa" >&2; exit 2 ;; esac
 
-# Build parallelism - exactly install.sh's: each g++ job on the Eigen-heavy
-# files needs ~1 GB+ at -O3; never more than 3 on a Pi
+# Build parallelism - exactly install.sh's: cores - 1, capped by RAM (each g++
+# job on the Eigen-heavy files needs ~1 GB+ at -O3); never more than 3 on a Pi
 if [[ -z "${JOBS:-}" ]]; then
     if [[ "$(uname -s)" == Darwin ]]; then
         MEM_MB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1048576 ))
+        CORES="$(sysctl -n hw.ncpu 2>/dev/null || echo 1)"
     else
         MEM_MB="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
+        CORES="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
     fi
-    if   (( MEM_MB >= 7000 )); then JOBS=3
-    elif (( MEM_MB >= 3500 )); then JOBS=2
-    else                            JOBS=1
+    [[ "$CORES" =~ ^[0-9]+$ ]] || CORES=1
+    if   (( MEM_MB >= 7000 )); then RAM_JOBS=$(( MEM_MB / 2000 ))
+    elif (( MEM_MB >= 3500 )); then RAM_JOBS=2
+    else                            RAM_JOBS=1
     fi
+    JOBS=$(( CORES - 1 ))
+    if (( JOBS > RAM_JOBS )); then JOBS=$RAM_JOBS; fi
+    if (( JOBS < 1 )); then JOBS=1; fi
 fi
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "autobuild.sh: JOBS must be a positive number" >&2; exit 2; }
 
@@ -412,7 +418,9 @@ class Item:
         self.key, self.app, self.phase, self.weight, self.label, self.kind = key, app, phase, weight, label, kind
         self.state = "todo"      # todo / run / done
         self.t0 = None
-        self.frac = 0.0          # explicit progress (cmake's [ NN%])
+        self.frac = 0.0          # explicit progress (cmake's [ NN%], a plugin's objects)
+        self.nobj = 0            # a plugin: objects planned to compile
+        self.seen = 0            # a plugin: object compiles started
 
 items = {}
 order = []
@@ -539,8 +547,11 @@ def plan_plugins(liquid):
         d = os.path.join(P, name)
         if not os.path.isfile(os.path.join(d, "decoder.cpp")):
             continue
-        size = 0
-        newest = 0
+        # plugins/Makefile: one object per .cpp (build/obj/<name>.o); a header,
+        # CXXFLAGS or LICENSE change recompiles all of them, a .cpp only its own
+        size = 0           # KB-weight of everything (.cpp + headers)
+        cpps = {}          # .cpp -> (size, mtime)
+        own_t = 0          # newest header / CXXFLAGS / LICENSE
         for f in os.listdir(d):
             fp = os.path.join(d, f)
             if f.endswith((".cpp", ".hpp", ".h")) or f in ("CXXFLAGS", "LICENSE"):
@@ -550,12 +561,23 @@ def plan_plugins(liquid):
                     continue
                 if f.endswith((".cpp", ".hpp", ".h")):
                     size += st.st_size
-                newest = max(newest, st.st_mtime)
+                if f.endswith(".cpp"):
+                    cpps[f] = (st.st_size, st.st_mtime)
+                else:
+                    own_t = max(own_t, st.st_mtime)
         exe = os.path.join(d, "build", "decoder")
         et = mtime(exe)
-        if lib_stale or all_stale or et is None or newest > et or hdr_t > et:
-            add("p:" + name, app, "decoder plugins", W_PLUGIN_BASE + W_PLUGIN_PER_KB * size / 1024.0,
-                "Building plugin " + name)
+        if all_stale or et is None or own_t > et or hdr_t > et:
+            w, nobj = W_PLUGIN_BASE + W_PLUGIN_PER_KB * size / 1024.0, len(cpps)
+        else:
+            stale = [sz for f, (sz, t) in cpps.items()
+                     if t > (mtime(os.path.join(d, "build", "obj", f[:-4] + ".o")) or 0)]
+            if not stale and not lib_stale:
+                continue
+            w, nobj = W_PLUGIN_BASE + W_PLUGIN_PER_KB * sum(stale) / 1024.0, len(stale)
+        # explicit: a plugin's objects compile in many job slots at once
+        it = add("p:" + name, app, "decoder plugins", w, "Building plugin " + name, "explicit")
+        it.nobj = nobj
 
 # ---- status file ----
 status_lock = threading.Lock()
@@ -656,6 +678,7 @@ RE_COMPILING = re.compile(r"^Compiling ((?:src|external)/\S+?)(?:\.\.\.)?$")
 RE_PCT = re.compile(r"^\[\s*(\d+)%\]")
 RE_PLUG_LIB = re.compile(r"\s-o\s+(?:lib|sdk)/build/([\w.-]+?)\.(?:o|tmp)\b")
 RE_PLUG_DEC = re.compile(r"\s-o\s+([\w.-]+)/build/decoder\.tmp\b")
+RE_PLUG_OBJ = re.compile(r"\s-o\s+([\w.-]+)/build/obj/[\w.-]+\.o\b")
 RE_BUILT_PLUGIN = re.compile(r"^built plugin ([\w.-]+)")
 liquid_log = os.path.join(K, "liquid-dsp", "build-kraken.log")
 liquid_pos = [0]
@@ -754,10 +777,18 @@ def on_line(app, line):
     if "ar rcs lib/build/libkrakendig.a" in s:
         finish_where(lambda it: it.key.startswith("p:lib/") or it.key == "p:host")
         return
+    m = RE_PLUG_OBJ.search(s)
+    if m:
+        it = unplanned("p:" + m.group(1), app, "decoder plugins", W_PLUGIN_BASE + 50 * W_PLUGIN_PER_KB,
+                       "Building plugin " + m.group(1), "explicit")
+        start(it)
+        it.seen += 1
+        it.frac = max(it.frac, min(0.9, it.seen / float(max(it.nobj, it.seen) + 1)))
+        return
     m = RE_PLUG_DEC.search(s)
     if m:
         start(unplanned("p:" + m.group(1), app, "decoder plugins", W_PLUGIN_BASE + 50 * W_PLUGIN_PER_KB,
-                        "Building plugin " + m.group(1)))
+                        "Building plugin " + m.group(1), "explicit"))
         return
     m = RE_PLUG_LIB.search(s)
     if m:

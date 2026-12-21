@@ -627,7 +627,10 @@ public:
         if (t_start_ < 0) t_start_ = ctx->host_t;
         in(k, prompt, false);
     }
-    void gap(int64_t k) override { in(k, cf(0, 0), true); }
+    void gap(int64_t k) override {
+        gap_t_ = ctx->host_t;   // (Host time doesn't count a told gap: GPS time from before it lags)
+        in(k, cf(0, 0), true);
+    }
     bool time_at(int64_t k, double* t) const override {
         if (!have_time_) return false;
         *t = t_msg_ + static_cast<double>(k - k_msg_) / 1000.0;
@@ -662,6 +665,7 @@ private:
     int miss_run_ = 0;      // expected messages that failed in a row (the C/N0 over the lock limit)
     bool ok_ = false;       // the receiver's C/N0 over its lock limit (epoch())
     double t_start_ = -1;   // host time of the channel's first epoch
+    double gap_t_ = -1;     // host time of the last told gap (gap())
     double ren_[2] = {};    // the two phases' 2-epoch sums' energy once the phase is known (decaying)
     // symbol accumulation
     int64_t sym_k0_ = -1;   // epoch of symbol 0
@@ -985,7 +989,9 @@ private:
         if (had) t_msg_ = std::fmod(t_prev + static_cast<double>(km - k_prev) / 1000.0, WEEK_S);
         // (only a GPS time taken since this channel began: one from before - the whole
         // signal lost at a looping recording's seam - may be the old time, 120 s off)
-        if (s.gps_off_t < t_start_ || !gps_time_at(s, ctx->host_t, &tn)) return;
+        // (nor one from before a told gap: Host time doesn't count the samples it lost, so that
+        // GPS time read the gap's length behind - "its time jumped -3 s against GPS time")
+        if (s.gps_off_t < t_start_ || s.gps_off_t <= gap_t_ || !gps_time_at(s, ctx->host_t, &tn)) return;
         const double t_tx = tn - 0.005 - static_cast<double>(k_cur_ - km) / 1000.0 - GEO_TRANSIT;
         const double sec = std::round(t_tx);
         if (std::fabs(t_tx - sec) > 0.2) return;
