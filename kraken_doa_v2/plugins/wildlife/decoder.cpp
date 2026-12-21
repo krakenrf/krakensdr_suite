@@ -1187,13 +1187,9 @@ private:
 KRAKEN_PLUGIN(Wildlife, {.id = "wildlife",
                          .name = "Wildlife tracking collars / tags (pulsed VHF / UHF)",
                          .category = "Telemetry & tracking",
-                         .description = "Wildlife radio-tracking transmitters (collars and tags on mammals, birds, bats ...): "
-                                        "pulsed CW anywhere in the VFO, in any country - a 2.4 MHz VFO surveys a band, a "
-                                        "narrow one follows one collar. Per collar: frequency to a few Hz, ppm, pulse, mode "
-                                        "from its own rate (baseline / possible MORTALITY / activity), Lotek / Motus-style "
-                                        "coded tags, pulse-coded data streams, signal strength history; a DoA per collar. "
-                                        "Region / vendor profiles add channel numbers, rate conventions and data-stream "
-                                        "decoding (e.g. New Zealand DOC + Wildtech)",
+                         .description = "Wildlife tracking collars and tags (pulsed CW), any country: frequency, "
+                                        "pulse rate and mode (incl. mortality), coded tags, a DoA per collar. A "
+                                        "2.4 MHz VFO surveys a band, a narrow one follows one collar",
                          .version = "1.1",
                          .sample_rate = 0,
                          .min_vfo_rate = 5000,

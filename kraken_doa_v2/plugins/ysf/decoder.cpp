@@ -39,11 +39,8 @@ private:
 KRAKEN_PLUGIN(YsfPlugin, {.id = "ysf",
                   .name = "Yaesu System Fusion (C4FM)",
                   .category = "Two-way radio",
-                  .description = "Yaesu System Fusion (YSF, C4FM Fusion) amateur digital voice: DN (V/D mode 2), VW "
-                                 "(Voice FR), V/D mode 1 and Data FR. Source / destination callsigns, repeater "
-                                 "downlink / uplink, DG-ID (squelch code), call type, wide / narrow deviation, "
-                                 "via internet; call start / end. Voice: VW built in (IMBE), DN and V/D mode 1 "
-                                 "AMBE+2 (mbelib). Bandwidth 12 kHz.",
+                  .description = "Yaesu System Fusion (YSF) amateur digital voice: callsigns, DG-ID, call start /"
+                                 " end. Voice: VW built in, DN needs the AMBE+2 codec. Bandwidth 12 kHz.",
                   .version = "1.0",
                   .sample_rate = 48000,
                   .min_vfo_rate = 12000,

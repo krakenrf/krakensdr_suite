@@ -927,11 +927,8 @@ KRAKEN_PLUGIN(CellsPlugin,
               {.id = "cells",
                .name = "LTE / 5G NR Cell Decoder",
                .category = "Broadcast & cellular",
-               .description = "The public broadcast information of every LTE / 5G NR cell on a carrier - LTE: MIB (bandwidth, antenna ports, "
-                              "frame number), SIB1 (operator MCC-MNC, tracking area, cell identity / eNB, band, access rules), SIB2 - SIB5 "
-                              "(uplink, random access, power, neighbour cells and carriers); NR: cell ID and sync block - and each cell's own "
-                              "bearing, told apart by the physical cell ID its signals are scrambled with. Open a row (\xE2\x96\xB8) for all of a "
-                              "cell's details",
+               .description = "The broadcast information of every LTE / 5G NR cell on a carrier: operator, cell "
+                              "identity, band, neighbours, and each cell's bearing. Open a row for its details",
                .version = "2.0",
                .sample_rate = 2400000,
                .min_vfo_rate = 2000000,

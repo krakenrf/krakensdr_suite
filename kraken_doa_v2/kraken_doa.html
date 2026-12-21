@@ -3604,7 +3604,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
          and the tuners are in the top bar; this box holds the rest of the plan and what the sweep is doing -->
     <div class="sb-section sweep-only" data-sb="sweep" id="swp-section">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-span"/></svg><span>Sweep</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The tuners chosen in the top bar step through its range, 1.9125 MHz at a time, and the receiver puts their spectra together into one: not live, nothing is demodulated. More tuners = a faster sweep: each takes its own part of the range - and each needs its antenna connected.<br><br><b>Resolution</b>: the width of one point of the sweep (an FFT bin); Auto picks it from the range. Finer = more points to look at when zoomed in. The finest widths need a longer Dwell or a narrower range - the list shows which (the receiver says what can run). <b>Dwell</b>: how long each step is listened to - longer catches more of a signal that comes and goes, and makes the sweep slower. <b>Pause</b> stops the tuners where they are.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-span"/></svg><span>Sweep</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The tuners chosen in the top bar step through its range and their spectra are joined into one: not live, nothing is demodulated. More tuners sweep faster.<br><b>Resolution</b>: the width of one point. <b>Dwell</b>: time per step - longer catches short signals but sweeps slower.</span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
@@ -3665,7 +3665,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         <!-- BEARING SPECTRUM: the switch, its legend ring and its state (see the BEARING SPECTRUM script block). Its own
              switch, independent of DoA on / off; the box is coherent-only, as the mode is -->
         <div class="ctrl-row">
-          <label for="bin-doa-cb">Bearing colours<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Colours the whole spectrum - the trace line, the area under it and the waterfall - by the direction each point's signal comes from: no VFO needed. The colour is the bearing on the ring (the same ring as on the DoA plots: the ring's top is the plot's top); it is the bearing a VFO's MUSIC would show there. Every point is coloured, the noise between signals too (its bearing is random, so it shows as a mix of colours). Hover the spectrum for the number. Uses the array settings below (topology, radius, offset, calibration); works with DoA on or off. Coherent mode only; paused while heimdall calibrates and after a retune. Costs CPU on the receiver while on (up to a quarter of a Raspberry Pi core).</span></span></label>
+          <label for="bin-doa-cb">Bearing colours<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Colours the spectrum and waterfall by the direction each signal comes from, as on the DoA ring. Hover the spectrum for the bearing. Coherent mode only; uses up to a quarter of a Pi core.</span></span></label>
           <input type="checkbox" class="sw" id="bin-doa-cb" onchange="binDoaSet(this.checked)">
           <canvas id="bin-doa-legend" width="48" height="48" style="width:48px;height:48px;margin-left:auto" title="Bearing colours: the colour of each direction"></canvas>
         </div>
@@ -3702,7 +3702,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           </div>
           <div id="ula-spacing-factor" class="sb-note"></div>
           <div class="ctrl-row" style="margin-top:6px;">
-            <label>Direction<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">A linear array can't tell front from back. Truncate the output to one half-plane to resolve the mirror ambiguity.</span></span></label>
+            <label>Direction<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">A linear array can't tell front from back: pick the half to show.</span></span></label>
             <select id="ula-mode" onchange="setUlaMode(this.value)" style="flex:1">
               <option value="BOTH">Both (mirror)</option>
               <option value="FORWARD">Forward only</option>
@@ -3710,7 +3710,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             </select>
           </div>
           <div class="ctrl-row">
-            <label>FB average<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Forward-backward averaging doubles the effective snapshot count and helps decorrelate multipath reflections. Linear arrays only.</span></span></label>
+            <label>FB average<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Helps against multipath reflections. Linear arrays only.</span></span></label>
             <button id="fbb" class="btn off" data-sw onclick="toggleFBAveraging()">OFF</button>
           </div>
         </div>
@@ -3725,7 +3725,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           </div>
           <div class="bi info" id="custom-3d-info" style="display:none;color:#e3a842;">3D array detected - elevation spectrum enabled</div>
           <div class="ctrl-row" style="margin-top:6px;">
-            <label>Direction<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">An array whose elements all stand in one vertical plane facing forward (e.g. an upright patch panel) can't tell front from back. Truncate the output to one half-plane to resolve the mirror ambiguity. Leave on Both for arrays that see all around.</span></span></label>
+            <label>Direction<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">An array facing one way (e.g. an upright patch panel) can't tell front from back: pick the half to show. Both: for arrays that see all around.</span></span></label>
             <select id="custom-mode" onchange="setCustomMode(this.value)" style="flex:1">
               <option value="BOTH">Both (all around)</option>
               <option value="FORWARD">Forward only</option>
@@ -3766,7 +3766,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <div id="layout-info" class="sb-note"></div>
           <div class="bi info hide" id="layout-warn" style="color:#e3a842;"></div>
           <div class="ctrl-row" style="margin-top:6px;">
-            <label>Direction<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">A patch panel can't tell front from back: keep Forward only (set automatically when a patch layout is picked). 3D arrays see all around: Both.</span></span></label>
+            <label>Direction<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">A patch panel can't tell front from back: keep Forward only. 3D arrays see all around: Both.</span></span></label>
             <select id="layout-mode" onchange="setCustomMode(this.value)" style="flex:1">
               <option value="BOTH">Both (all around)</option>
               <option value="FORWARD">Forward only</option>
@@ -3789,12 +3789,12 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <span class="sv" id="music-snapshot-length-val">256</span>
           </div>
           <div class="ctrl-row">
-            <label>Averaging<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Exponentially smooths the covariance across updates for steadier bearings on weak or fluttering signals. Higher = smoother but slower to react.</span></span></label>
+            <label>Averaging<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Smooths the bearing over time. Higher = steadier but slower to react.</span></span></label>
             <input type="range" class="slider" id="music-cov-avg" min="0" max="95" value="0" step="5" oninput="updateCovarianceAveraging(this.value)">
             <span class="sv" id="music-cov-avg-val">Off</span>
           </div>
           <div class="ctrl-row">
-            <label>Sources<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Expected number of emitters to resolve. Auto counts eigenvalues standing 6 dB above the noise floor AND within 12 dB of the strongest signal - leakage from calibration residuals and multipath is ignored.</span></span></label>
+            <label>Sources<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">How many transmitters to resolve. Auto counts the signals clearly above the noise.</span></span></label>
             <select id="music-signal-sources" onchange="updateMusicSignalSources(this.value)" style="width:70px">
               <option value="0">Auto</option>
               <option value="1">1</option>
@@ -3816,7 +3816,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Beamforming/Diversity -->
     <div class="sb-section coh-only" data-sb="beamforming">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-beam"/></svg><span>Beamforming/Diversity</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><span id="bf-info">Coherently combines all <span id="bf-num-elements">5</span> antenna channels steered to DoA angle for ~7dB SNR improvement.</span></span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-beam"/></svg><span>Beamforming/Diversity</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><span id="bf-info">Combines all <span id="bf-num-elements">5</span> antennas, steered to the DoA bearing, for about 7 dB more SNR.</span></span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
@@ -3881,7 +3881,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         </div>
         <div id="diversity-controls" style="display:none">
           <div class="ctrl-row">
-            <label>Best channel<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Selection diversity uses the channel with the best SNR: no array gain, but robust to multipath fading on single channels.</span></span></label>
+            <label>Best channel<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Uses the channel with the best SNR: no array gain, but robust to fading.</span></span></label>
             <span class="cv" id="div-selected-channel" style="color:#7ab8f7;font-weight:bold">Ch 0</span>
             <span class="cv" id="div-selected-snr" style="margin-left:8px">-- dB</span>
           </div>
@@ -3901,7 +3901,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Station Information -->
     <div class="sb-section" data-sb="station">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign &amp; location are published to DOA_value.html and the API. <b>Phone</b>: the position of a phone or tablet that has this page open. <b>Static</b> uses the values above; <span class="os-lin"><b>KrakenPi GPS</b> uses the gpsd-connected receiver.</span><span class="os-win"><b>Receiver GPS</b> uses gpsd - Windows has none of its own: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Station Information</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Callsign and location are published to DOA_value.html and the API. <b>Phone</b>: a phone or tablet with this page open. <b>Static</b>: the values above. <span class="os-lin"><b>KrakenPi GPS</b>: the receiver's GPS.</span><span class="os-win"><b>Receiver GPS</b>: a gpsd on the network (KRAKEN_GPSD_HOST).</span></span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
@@ -3947,14 +3947,14 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           </div>
           <div class="ctrl-row">
             <button class="btn sm" onclick="getGpsForStatic()"><svg class="ic" aria-hidden="true"><use href="#i-pin"/></svg><span>From GPS</span></button>
-            <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Fills Latitude &amp; Longitude from the connected GPS (gpsd). Heading stays manual.</span></span>
+            <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Fills Latitude and Longitude from the GPS. Heading stays manual.</span></span>
             <span id="get-gps-status" class="sb-note"></span>
           </div>
         </div>
         <!-- GPS (gpsd): the fix and what the receiver reports - updateGpsStatus() -->
         <div class="sec" id="gps-sec">
           <div class="ctrl-row">
-            <label>GPS<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Location &amp; heading come from gpsd. A compass heading is used when the receiver provides one; otherwise heading is inferred from movement (course over ground). With no GPS, all values are 0.<span class="os-win"> Windows has no gpsd of its own: set KRAKEN_GPSD_HOST (and KRAKEN_GPSD_PORT) to one on the network, or use a Static location.</span></span></span></label>
+            <label>GPS<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Location and heading from the GPS (gpsd); with no compass, heading comes from movement. No GPS: all 0.<span class="os-win"> Windows: set KRAKEN_GPSD_HOST to a gpsd on the network.</span></span></span></label>
             <span class="cv" id="gps-status-cv">
               <span id="gps-dot" style="color:#707883">&#9679;</span>
               <span id="gps-status-text">No GPS</span>
@@ -3968,7 +3968,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- KrakenSDR Wideband board telemetry (heimdall --wideband; hidden otherwise) -->
     <div class="sb-section" data-sb="wideband-board" id="wb-section" style="display:none">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-plug"/></svg><span>Wideband Board</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The downconverter board's own sensors, read by heimdall once a second: input voltage and current (INA219, measured before the eFuse), board temperature and humidity (SHT40 on Testunit_3v2, Si7020 on 3v0), the LO as set and as read back from the board, firmware and board revision. Orange = warning, red = alarm; an alarm clears 30 s after the value is back in range. Grey = no fresh reading. Logged to wb_logs/ (wb_telemetry.csv every 10 s, wb_events.csv on every change). Testunit_3v0 cannot measure above 3.2 A.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-plug"/></svg><span>Wideband Board</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The downconverter board's sensors, read once a second. Orange = warning, red = alarm, grey = no reading. Logged to wb_logs/.</span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
@@ -3989,7 +3989,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Web Mapper -->
     <div class="sb-section coh-only" data-sb="web-mapper">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-globe"/></svg><span>Web Mapper</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Streams DoA bearings to the KrakenSDR web mapper (built in — no separate middleware needed). <b>KrakenPro Cloud</b> relays to map.krakenrf.com and needs your KrakenPro API key; <b>Local Network</b> broadcasts the records to LAN map clients over WebSocket. Each VFO's squelch is respected: with squelch off its bearings always transmit; with squelch on, only while the squelch is open. Callsign &amp; location come from the Station Information panel above.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-globe"/></svg><span>Web Mapper</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Sends DoA bearings to the KrakenSDR web mapper. <b>KrakenPro Cloud</b>: map.krakenrf.com, needs your API key. <b>Local Network</b>: map clients on your LAN. A VFO with squelch on sends only while it is open.</span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
@@ -4023,7 +4023,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <div class="ctrl-row">
             <label>WS port</label>
             <input type="number" id="wm-ws-port" value="8021" min="1" max="65535" style="width:80px" onchange="setWebMapperWsPort()">
-            <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Local map clients connect to <b>ws://&lt;this device&gt;:&lt;port&gt;</b> and receive one JSON record per VFO bearing.</span></span>
+            <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Map clients connect to <b>ws://&lt;this device&gt;:&lt;port&gt;</b> and get one JSON record per bearing.</span></span>
           </div>
         </div>
         <div id="wm-status" style="margin-top:4px">
@@ -4038,7 +4038,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- 📼 IQ & Audio Recorder (recorder.cpp, recorder_audio.cpp; playback: playback.cpp) - all modes -->
     <div class="sb-section not-sweep" data-sb="recorder" id="iqr-section">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg><span>IQ &amp; Audio Recorder</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Records to <b>this device's disk</b> (<span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>):<br><b>IQ</b>: the raw samples of the <b>antennas chosen</b> - every one (<b>All</b>) or some, e.g. 0 and 4 - phase-calibrated: the whole 2.4 MHz (as heimdall sends it, 2 bytes per sample per antenna: 4.8 MB/s each, 24 MB/s with 5) or just one VFO's band (much smaller). In independent or wideband scan mode each tuner keeps its own frequency, and one VFO's band is that VFO's tuner. A recording of some antennas plays back with their positions as a custom array. Saved in the open <b>SigMF</b> format: one recording per antenna + a collection file tying them together, in one folder; downloaded as one <code>.sigmf</code> archive. <b>Open</b> plays a recording back through the receiver - spectrum, VFOs, decoders, DoA, the map - as if the antennas picked it up again.<br><b>Audio</b>: what one or more VFOs demodulate (their demod - NBFM / AM / WBFM - or with demod <i>Digital</i> their decoder's voice), a WAV or Opus file per VFO.<br><br>A recording stops at its time limit, when you press Stop, or before the drive is full (a reserve is kept free). It doesn't start when it can't fit. An SD card writes ~8-20 MB/s: a full-band recording of 5 antennas is then held in memory and written after it ends - only short ones fit; use the VFO band or a USB SSD for long ones.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-tape"/></svg><span>IQ &amp; Audio Recorder</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Records to this device's disk. <b>IQ</b>: the chosen antennas, the full band (4.8 MB/s each) or one VFO's band, as SigMF; <b>Open</b> plays it back. <b>Audio</b>: the chosen VFOs, as WAV or Opus.<br>For long full-band recordings use a USB SSD, not the SD card.</span></span></h3>
         <span class="acal-badge" id="iqr-badge"></span>
         <span class="sb-toggle"></span>
       </div>
@@ -4061,7 +4061,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           </div>
         </div>
         <div id="iqr-audio-opts">
-          <div class="sb-sub" style="margin-top:4px">VFOs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Tick the VFOs to record. A VFO with its demod on <i>Digital</i> records its decoder's voice.</span></span></div>
+          <div class="sb-sub" style="margin-top:4px">VFOs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Tick the VFOs to record. A VFO on <i>Digital</i> records its decoder's voice.</span></span></div>
           <div id="iqr-vfos" class="rec-vfos"></div>
           <div class="ctrl-row">
             <label>Format</label>
@@ -4097,7 +4097,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         <div id="iqr-last" class="rec-note"></div>
         <div class="sub-row">
           <button id="sub-go" class="btn" style="flex:1" onclick="subOpen()"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg><span>Upload IQ to KrakenRF</span></button>
-          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Uploads a short IQ recording of a signal to KrakenRF: one you would like a <b>decoder</b> for, or one that helps train <b>Signal ID</b>.<br><b>Upload IQ to KrakenRF</b> records 30 to 60 s of the antennas you choose - the one shown on the spectrum unless you tick others, or all of them - and uploads it as soon as it is complete: the <b>full band</b> (2.4 MHz, 4.8 MB/s per antenna) or just <b>one VFO's band</b> (much smaller; the VFO must be narrower than 2.4 MHz). The recording also stays in the list below. A saved IQ recording goes with its <b>Send</b> button: all its antennas or some. A recording already uploaded says so in the list ("Uploaded to KrakenRF on ...").<br>The recording goes without the station's position, heading or name, to KrakenRF's own storage, where nobody else can read it.</span></span>
+          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Sends a 30-60 s IQ recording to KrakenRF: a signal you'd like a <b>decoder</b> for, or one that helps train <b>Signal ID</b>. Full band or one VFO's band. Sent without your position or name; only KrakenRF can read it.</span></span>
         </div>
         <div id="sub-cur" class="sub-cur"></div>
         <div style="margin-top:8px;border-top:1px solid #333b46;padding-top:6px">
@@ -4172,7 +4172,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         <!-- every mode: the rate this browser's connection receives at (NETWORK RATE, netTick) -->
         <div class="kv" id="net-rate-row" title="How fast this browser's connection to the receiver brings data - spectrum, waterfall, sweep data, audio, decoder output, map points, status - averaged over the last 5 seconds - in sweep mode, with sweeps of 2 seconds or more, over whole sweeps instead: from one completed sweep to another (a sweep's data comes in one burst), up to the last 15 seconds or more (KB/s = 1000 bytes a second). Not in it: the page and its files, map tiles (they come from the tile servers). This browser only - each tab its own"><span>Data rate</span><span id="net-rate">-</span></div>
         <div class="ctrl-row coh-only">
-          <label>DoA angles<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Unit Circle: 0&deg; at the top = the ANT0 direction, increasing counter-clockwise (90&deg; left, 180&deg; bottom, 270&deg; right; array elements run clockwise from ANT0). From north: the dial labelled as bearings from north - 0&deg; (N) at the top, clockwise, N / E / S / W marked; the angles are the array's own turned by the station's heading (with no heading the array's front is taken as north). It is a way of labelling the dial, not the compass sensor.</span></span></label>
+          <label>DoA angles<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Unit Circle</b>: 0&deg; = ANT0's direction, counter-clockwise. <b>From north</b>: compass bearings, turned by the station's heading.</span></span></label>
           <select id="doa-convention" onchange="setDoaConvention(this.value)" style="flex:1">
             <option value="unit">Unit Circle</option>
             <option value="compass" selected>From north (N E S W)</option>
@@ -4233,7 +4233,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- 📻 Saved frequencies (saved_freqs.cpp) + the map markers - all modes -->
     <div class="sb-section not-sweep" data-sb="saved-frequencies" id="sf-section">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-star"/></svg><span>Saved Frequencies</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Your list of frequencies, kept on the receiver (every browser sees the same list). <b>Click one to tune</b> the selected VFO to it (also its demod, bandwidth and decoder, when the entry has them); the receiver retunes when it is outside the band shown. Each needs a name and a frequency; a category, a location, demod, bandwidth, decoder, tone / code and notes are optional. Group them in categories (<b>Categories</b>: add your own, rename, recolour). A frequency with a <b>location</b> appears on the map: the marker there lists every frequency saved at that place. Saved frequencies are marked on the spectrum (the eye on a category hides its marks); click a mark to tune. <b>Save</b> on a VFO card saves that VFO's frequency.<br><br><b>Scan:</b> tick the frequencies to scan - or a whole category with the box in its heading (also the frequencies added to it later; untick single ones to leave them out) - and press <b>Scan</b>. The selected VFO is tuned to each one that is active, received the way the entry says, and heard while it is (plus the Delay). Coherent mode watches one tuner band at a time (the array recalibrates after each retune); independent mode watches a band on every tuner no other VFO is on.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-star"/></svg><span>Saved Frequencies</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Your frequencies, shared by every browser. <b>Click one</b> to tune the selected VFO; one with a location shows on the map. <b>Save</b> on a VFO card adds one.<br><b>Scan</b>: tick frequencies or a category, then press Scan - each active one is heard in turn.</span></span></h3>
         <span class="sf-count" id="sf-count"></span>
         <span class="sb-toggle"></span>
       </div>
@@ -4275,7 +4275,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
          receiver answers GET_TRUNK with its status: an older receiver has none -->
     <div class="sb-section not-sweep" data-sb="trunk" id="tk-section" style="display:none">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-trunk"/></svg><span>Trunk Following</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Follows the calls of a <b>trunked radio system</b> (P25, DMR Tier III, NXDN, TETRA, MPT1327): its control channel hands out a traffic channel for each call, and the receiver puts a <b>voice VFO</b> with the right decoder on it for as long as the call lasts - inside the band shown, without retuning.<br><br><b>To start:</b> tune a VFO to the system's <b>control channel</b> and pick its decoder (the decoders marked "Trunk following" in Setup Settings → Decoders). The system appears here; switch <b>Follow calls</b> on. Several control VFOs (two systems, or two sites of one) work at once.<br><br>DMR Tier III, NXDN and MPT1327 systems usually send only channel <b>numbers</b>: enter the frequencies (one rule like "channel n = base + (n - 1) x 12.5 kHz" is often enough) with the system's <b>Edit</b> - the box says when it is needed. P25 and TETRA announce their frequencies.<br><br>Voice VFOs are the receiver's own: they are marked on their cards and on the spectrum, set up for each call, and never saved. Following pauses while a scanner runs.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-trunk"/></svg><span>Trunk Following</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Follows calls on a <b>trunked radio system</b> (P25, DMR Tier III, NXDN, TETRA, MPT1327) with a voice VFO per call.<br>Tune a VFO to the <b>control channel</b>, pick its decoder, then switch <b>Follow calls</b> on. A system that sends only channel numbers needs their frequencies: <b>Edit</b>.</span></span></h3>
         <span class="tk-badge" id="tk-badge"></span>
         <span class="sb-toggle"></span>
       </div>
@@ -4321,7 +4321,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <button type="button" class="btn sm" id="tk-cc-more" onclick="tkCcFileMenu(this)" title="Export, import or clear the list" aria-haspopup="menu" aria-label="Export, import or clear"><svg class="ic" aria-hidden="true"><use href="#i-more"/></svg></button>
           </div>
           <div class="tk-set tk-srch-set" id="tk-srch-set" style="display:none">
-            <div class="tk-srch-l">Bands<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Tick one or more bands (or type your own ranges below). The search tunes the receiver across them step by step, looks for steady carriers and tries every decoder that can follow a trunked system on each one: what answers as a control channel is remembered.<br><br>On a PC it takes about 1.5 s per MHz on a quiet band and up to about 6 s per MHz on a busy one, where every carrier is tried with each decoder (a band searched before goes faster); a Raspberry Pi takes several times longer. One gain is used for the whole sweep: where the front end clips (a strong broadcast or a phone band nearby), control channels can be missed - lower the gain there.</span></span></div>
+            <div class="tk-srch-l">Bands<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Tick bands or type ranges. The search steps through them and tries each carrier as a control channel. About 1.5-6 s per MHz on a PC, longer on a Pi; lower the gain if strong signals clip.</span></span></div>
             <div class="tk-bands" id="tk-bands"></div>
             <div class="ctrl-row rg"><label for="tk-srch-own" title="Your own ranges in MHz: from-to, several separated by commas (e.g. 451-458, 935.5-940)">Ranges</label><input type="text" id="tk-srch-own" placeholder="e.g. 451-458, 935.5-940" maxlength="300" autocomplete="off" spellcheck="false" oninput="tkSrchEst()"><span class="u">MHz</span></div>
             <button type="button" class="tk-adv" id="tk-srch-adv-btn" onclick="tkSrchAdv()" aria-expanded="false"><svg class="ic" aria-hidden="true"><use href="#i-chev-r"/></svg><span>Advanced</span></button>
@@ -4355,7 +4355,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Signal ID: every signal in the band labelled with its type (see SIGNAL ID) -->
     <div class="sb-section" data-sb="signal-id" id="sig-section">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-tag"/></svg><span>Signal ID</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Labels every signal the receiver finds in the band with its type - DMR, POCSAG, NFM voice, LoRa, ADS-B, DAB and some 50 more - on the spectrum and in the list here. <b>Click a label</b> (or a row) to tune the selected VFO to that signal with its decoder, demod and bandwidth. A label with a <b>?</b> is a less certain guess; a grey one is a signal of an unknown kind or one not seen for a while (bursts keep their label between transmissions). Hover a label for the next likely types, the bandwidth and the SNR.<br><br>The receiver looks at half a second of one tuner's samples at a time (coherent mode: the selected antenna; independent and wideband scan modes: each band in turn - tuners on the same frequency share a look, and a band just tuned gets its first look ahead of the others, once a round), every one to ten seconds - a few percent of one core. It never retunes anything. Paused while heimdall calibrates.<br><br>In <b>sweep mode</b> a look needs the tuners to stand still: the receiver holds one round of the sweep for about half a second per look, so the sweep runs <span id="sig-share">a little</span> slower. Labels appear on the sweep's plot step by step, the busy parts of the range first, and a click on a label or a row zooms the plot in on the signal - nothing is tuned. Needs the model file sigclass.model on the receiver.<br><br><b>Bands</b> draws a thin bar over every spectrum naming the radio bands in view - only bands the ITU Radio Regulations agree for the whole world (all three Regions): broadcasting, aeronautical, maritime, amateur, satellite, navigation and radar, ISM, science. The one exception: the two ISM bands the Regulations give a single Region, marked with it - 433.92 MHz (R1) and 915 MHz (R2). National and regional plans (868 MHz devices, PMR446, cellular bands) are left out: a gap in the bar means no worldwide band there. Hover a band for its full name, range and the services that share it. It works with Signal ID off. <b>Confidence</b> (the least certainty shown) and <b>Bands</b> are for this browser only.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-tag"/></svg><span>Signal ID</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Labels each signal with its type (DMR, LoRa, ADS-B and ~50 more). <b>Click a label</b> to tune the selected VFO with the right decoder; a label with a <b>?</b> is a less certain guess. In sweep mode it slows the sweep <span id="sig-share">a little</span>.<br><b>Bands</b>: a bar naming the worldwide radio bands in view.</span></span></h3>
         <span class="sf-count" id="sig-count"></span>
         <span class="sb-toggle"></span>
       </div>
@@ -4385,7 +4385,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- Continuous Scanner -->
     <div class="sb-section coh-only" data-sb="continuous-scanner">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-sweep"/></svg><span>Continuous Scanner</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Scans for active signals within the current bandwidth, dwelling on each one in turn.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-sweep"/></svg><span>Continuous Scanner</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Scans for active signals in the band shown, stopping on each in turn.</span></span></h3>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
@@ -4444,14 +4444,14 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- 🧪 Experimental: features still being developed (coherent mode for now - its only one is) -->
     <div class="sb-section coh-only collapsed" data-sb="experimental" id="exp-section">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-flask"/></svg><span>Experimental</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Features that are still being developed and tested: they may change, and may not work well at every site yet.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-flask"/></svg><span>Experimental</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Still being developed: they may change, or not work well everywhere.</span></span></h3>
         <span class="acal-badge" id="acal-badge" title="Array calibration"></span>
         <span class="sb-toggle"></span>
       </div>
       <div class="sb-content">
         <!-- ✈ Array calibration from ADS-B aircraft (array_cal.cpp) -->
         <div id="acal-section">
-          <div class="exp-sub-h"><svg class="ic" aria-hidden="true"><use href="#i-plane"/></svg><span>Array Calibration</span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Uses <b>ADS-B aircraft</b> as transmitters at known positions to measure what the noise-source calibration can't see: <b>cable length differences</b> between the antennas, where each antenna <b>really stands</b>, and how the whole array is <b>turned</b> (mounting / heading).<br><br>Needs: a VFO with the <b>ADS-B decoder</b> (1090 MHz) and DoA on, the station location and heading (Station Information: a static location, or GPS with a compass), the array standing still. Press <b>Collect</b> and leave it running while aircraft come from many directions (tens of minutes at a busy site, longer elsewhere).<br><br>The result is checked on aircraft it wasn't fitted on. <b>Apply</b> uses it for MUSIC and beamforming on <b>every frequency</b>: delays and positions carry over. Differences between the antennas themselves (and multipath) don't - they show as "Unexpl.". The calibration belongs to this array setup: change the radius or elements and it is not used.</span></span></div>
+          <div class="exp-sub-h"><svg class="ic" aria-hidden="true"><use href="#i-plane"/></svg><span>Array Calibration</span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Uses <b>ADS-B aircraft</b> at known positions to measure cable differences, antenna positions and the array's turn. Needs the ADS-B decoder with DoA on, and the station's location and heading. <b>Collect</b> for tens of minutes, then <b>Apply</b>.</span></span></div>
           <div class="acal-box" id="acal-use">No calibration in use</div>
           <div class="ctrl-row" style="gap:6px">
             <button id="acal-collect" class="btn" style="flex:1" onclick="acalCollect()"><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg><span>Collect aircraft</span></button>
@@ -4470,7 +4470,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     <!-- 🧪 Debug Playback: decoders' test transmissions through the real pipeline (playback.cpp) -->
     <div class="sb-section collapsed not-sweep" data-sb="debug-playback" id="pb-section">
       <div class="sb-header" onclick="toggleSection(this)">
-        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-bug"/></svg><span>Debug Playback</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Plays a decoder's <b>synthetic test transmission</b> (several transmitters with known IDs at known bearings on a 5-element UCA) through the real receiver as if the antennas had picked it up: spectrum, waterfall, VFO, decoder, DoA and the map's <b>DF</b> panel - to see and check a decoder without the real signal.<br><br>While it plays: heimdall's data is disconnected and <b>nothing is sent to heimdall</b>; the frequency / gain can't be changed; <b>your settings are not saved</b> - the VFO, decoder and array set up for the playback are a sandbox, and Stop puts your own settings back (also after a restart). Nothing goes out either: web mapper, decoder log, Voice to Text, DoA recording, incidents are paused.<br><br><b>Generate</b> builds a test transmission once (the plugins' own generators, a few seconds of CPU; kept in testsignal_cache/). <b>Check</b> compares the bearings in the DF panel with the ones the test transmission was made with.</span></span></h3>
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-bug"/></svg><span>Debug Playback</span></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Plays a decoder's <b>synthetic test signal</b> through the receiver, as if the antennas picked it up. Nothing is sent to heimdall; Stop restores your settings. <b>Check</b> compares the bearings with the true ones.</span></span></h3>
         <span class="acal-badge" id="pb-badge"></span>
         <span class="sb-toggle"></span>
       </div>
@@ -4486,11 +4486,11 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <div class="sb-content">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
           <button onclick="openHeimdall()" class="btn" style="flex:1"><svg class="ic" aria-hidden="true"><use href="#i-antenna"/></svg><span>Open Heimdall Server</span></button>
-          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Opens the Heimdall server web interface (port 8070) on this same device in a new browser tab.</span></span>
+          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Opens heimdall's web page (port 8070) in a new tab.</span></span>
         </div>
         <div style="display:flex;align-items:center;gap:8px">
           <button onclick="resetSettingsToDefault()" class="btn danger" style="flex:1"><svg class="ic" aria-hidden="true"><use href="#i-reset"/></svg><span>Reset Settings to Default</span></button>
-          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Settings are saved automatically to a file on the device and restored when the program restarts (shared by all browsers). Reset reverts everything to factory defaults.</span></span>
+          <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Settings are saved on the receiver, shared by all browsers. Reset restores the defaults.</span></span>
         </div>
         <!-- ⏻ / ↻ (see ⏻ POWER): what the receiver offers ({"power":...}); an action it
              can't do (and why) in the unavailable look (.pw-na); titles and the tip by pwOnState -->
@@ -4507,7 +4507,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         </div>
         <!-- Debug (DOA_DEBUG, doaDebugSet): the receiver's switch for every page, never saved - the last control -->
         <div class="ctrl-row">
-          <label for="doa-debug">Debug<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>DoA running while heimdall's noise source is on</b> (a calibration, Check Calibration), so you can see the bearing it gives: the DoA plots, the beamformer, the bearing colours and the DoA value page (port 8081). Nothing that records or sends bearings uses them (DoA log, web mapper, the map's direction finding, DoA per talker, the assistant). The hold after a retune stays.<br><br>For testing; leave it off. It applies to every page and is off again when the receiver restarts.</span></span></label>
+          <label for="doa-debug">Debug<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps DoA running during a calibration, to see its bearing; nothing records or sends it. For testing: leave it off.</span></span></label>
           <input type="checkbox" class="sw" id="doa-debug" onchange="doaDebugSet(this)" disabled title="Not available: the receiver hasn't reported this switch (not connected, or an older kraken_doa)">
         </div>
         <!-- the version (system_status.version, sbVersionRender); empty and hidden until a receiver sends one -->
@@ -4746,8 +4746,8 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                (SPECTRUM PICTURE in the script; independent mode: the selected tuner's) -->
           <button type="button" class="view-btn icon snap-btn" id="snap-btn-main" aria-label="Save a picture"
                   title="Save a picture (PNG) of the spectrum and the waterfall" onclick="snapSave('main')"><svg class="ic" aria-hidden="true"><use href="#i-camera"/></svg></button>
-          <span class="help not-sweep" tabindex="0" role="button" aria-label="Help">?<span class="tip">Click the spectrum or drag a tuning bar to tune the selected VFO: it lands on a multiple of the top bar's Step. Hold <b>Shift</b> while dragging to tune finely (1/100 of the movement, to the Hz). Drag a bar's edge to change its bandwidth. Mouse wheel: zoom.</span></span>
-          <span class="help sweep-only" tabindex="0" role="button" aria-label="Help">?<span class="tip">The sweep: the tuners step through the top bar's range and the receiver puts their spectra together - not live, nothing is demodulated. The trace fills in as the sweep goes on; the waterfall gets one line per complete sweep. Mouse wheel: zoom (down to one FFT bin per point); drag: pan. Nothing is retuned.<br><br>The line under the spectrum is the gain by region: double-click it (double-tap) to cut the range there, drag a border to move it, right-click it (press and hold) to remove it; click a region to pick it - the top bar's Gain then sets that region only.</span></span>
+          <span class="help not-sweep" tabindex="0" role="button" aria-label="Help">?<span class="tip">Click the spectrum or drag a tuning bar to tune the selected VFO. <b>Shift</b> + drag: fine tuning. Drag a bar's edge: bandwidth. Wheel: zoom.</span></span>
+          <span class="help sweep-only" tabindex="0" role="button" aria-label="Help">?<span class="tip">The tuners step through the range: not live, nothing is demodulated. Wheel: zoom; drag: pan.<br>The line below is the gain by region: double-click to split, drag a border to move, right-click to remove, click a region to set its gain.</span></span>
         </div>
         <!-- the worldwide bands in view (Signal ID box: Bands; BANDS in the script) - empty and hidden while off -->
         <div class="band-strip" id="band-strip-main"></div>
@@ -4809,7 +4809,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <!-- the recording's settings (the top line's Recording; bhPopToggle): what the DoA Recording box of
                the sidebar held - an older receiver (no brg_hist interval_ms): its Start / Stop logger (#dr-legacy) -->
           <div class="view-pop bh-pop" id="bh-recpop" role="dialog" aria-label="Recording" hidden>
-            <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>DoA results</b> of every VFO with DoA - bearing, confidence, the lobe, power, frequency, the station's position and heading - <b>all the time</b>, on <b>this device's disk</b> (<span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>), up to the size limit: past it the oldest go. It is the history the <b>Bearings</b> window shows in <b>Live</b>. For IQ samples or audio use the <b>IQ &amp; Audio Recorder</b>.<br><br><b>Rows every</b>: how often a row is kept per VFO (1 ms - 60 s; shorter than a MUSIC frame = every frame). Space per VFO and day: <b>1 s</b> ~25 MB, <b>0.1 s</b> ~165 MB, <b>every frame</b> (~70 a second) ~1.1 GB - the limit then holds hours, not weeks. The Bearings graph is the same at any interval.</span></span></div>
+            <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps every VFO's <b>DoA results</b> on this device's disk, up to the size limit (oldest go first); the <b>Bearings</b> window shows them.<br><b>Rows every</b>: how often a row is kept - 1 s is about 25 MB per VFO a day.</span></span></div>
             <div id="dr-new" style="display:none">
               <div class="kv"><span>Since</span><span id="dr-since">&mdash;</span></div>
               <div class="ctrl-row">
@@ -4874,7 +4874,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           </div>
           <!-- a span of the recording to a file (the top line's Export) -->
           <div class="view-pop bh-pop" id="bh-xpop" role="dialog" aria-label="Export" hidden>
-            <div class="vp-head">Export <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Export</b> writes a span of the recording to a file on the receiver: <b>SQLite</b> (compact, the Android app's layout) or <b>Legacy CSV</b> (DOA_value.html lines). The files are listed in <b>File</b> mode: download, delete, or open them there.</span></span></div>
+            <div class="vp-head">Export <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Export</b> a span to a file: <b>SQLite</b> (the Android app's) or <b>Legacy CSV</b>. The files are in <b>File</b> mode.</span></span></div>
             <div class="ctrl-row">
               <label>Span</label>
               <select id="dr-x-span" style="flex:1;min-width:0" title="The rows to write: the span the Bearings graph shows, or the last minutes / hour / day">
@@ -5158,7 +5158,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     </div>
     <!-- shown instead of the conversation while the assistant is not set up on the receiver (body.ai-dk-off) -->
     <div class="ai-dk-setup" id="ai-dk-setup">
-      <b>Not set up on this receiver</b><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The assistant answers questions about what the receiver shows and can operate it. It needs Claude Code installed and logged in on the receiver first (a Claude subscription or an Anthropic API key) - see README, "AI assistant". The page can't switch it on itself: it lets anyone using the page run an AI agent on the receiver.</span></span>
+      <b>Not set up on this receiver</b><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Answers questions about the receiver and can operate it. Needs Claude Code installed and logged in on the receiver (README, "AI assistant"). Only the receiver can switch it on.</span></span>
       <div>Run once on the receiver:</div>
       <code class="os-lin">cd kraken_doa_v2 &amp;&amp; python3 ai/kraken_ai.py setup</code>
       <code class="os-win">cd kraken_doa_v2 &amp;&amp; py -3 ai\kraken_ai.py setup</code>
@@ -5284,7 +5284,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <button type="button" role="tab" data-t="upd" onclick="setDlgTab('upd')"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Update</span><span class="n" id="set-tab-upd-n"></span></button>
     </div>
     <div class="set-pane" data-t="map" role="tabpanel">
-    <div class="lbl">Map provider<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Kept in this browser only: each browser (and device) has its own provider and key. The browser fetches the tiles itself, with the key in their URLs - it never goes to the receiver.</span></span></div>
+    <div class="lbl">Map provider<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Kept in this browser only; the key never goes to the receiver.</span></span></div>
     <select id="set-mp-prov" onchange="setDlgProv()"></select>
     <div id="set-mp-keyrow">
       <div class="lbl" id="set-mp-keylbl">API key</div>
@@ -5295,7 +5295,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <div class="info" id="set-mp-keyhelp"></div>
     </div>
     <div class="sub" id="set-mp-custom" style="display:none">
-      <div class="lbl">Tile URL <b>*</b><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Placeholders: {z} {x} {y}; also {-y} (TMS row), {s} (a / b / c) and {key}. Use https:// - on an https page an http:// server only works on this machine (localhost / 127.0.0.1).</span></span></div>
+      <div class="lbl">Tile URL <b>*</b><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Placeholders: {z} {x} {y} {-y} {s} {key}. Use https://.</span></span></div>
       <input type="text" id="set-mp-url" style="width:100%" spellcheck="false" autocapitalize="off" placeholder="https://tiles.example.com/{z}/{x}/{y}.png?key={key}" oninput="setDlgEdit()">
       <div class="grid2">
         <div><div class="lbl" title="The deepest zoom level the server has tiles for">Deepest zoom</div><input type="number" id="set-mp-max" min="1" max="22" step="1" style="width:100%" oninput="setDlgEdit()"></div>
@@ -5322,10 +5322,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     </div>
     <!-- Decoders: the voice codecs (digOnCodecs) and the decoder plugins (aiRenderPlugins) -->
     <div class="set-pane" data-t="dec" role="tabpanel">
-      <div class="sec"><span>Voice codecs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The voice codecs the digital decoders can use. The AMBE and TETRA codecs are not shipped (licensing): you build them yourself, for personal use - whether that is allowed where you live is your responsibility. Codec 2 (M17) is free software that install.sh installs with the system's packages; on Windows you add its DLL yourself.</span></span></span>
+      <div class="sec"><span>Voice codecs<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Voice codecs for the digital decoders. AMBE and TETRA aren't shipped (licensing): build them yourself, for personal use where that is allowed. Codec 2 comes with install.sh; on Windows add its DLL.</span></span></span>
         <button class="btn sm" type="button" onclick="send('PLUGIN_CODECS')" title="Look for the voice codecs again after installing one - then switch the decoder off and on"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span>Check</span></button></div>
       <div id="dig-codecs-box"><div class="dig-help">Checking the voice codecs…</div></div>
-      <div class="sec"><span>Decoder plugins <span id="dig-plug-count"></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Auto detect</b> on a plugin = it runs when a VFO's decoder is on Auto detect (untick the ones you never need: each costs CPU). Plugins are plain source folders (plugins/&lt;id&gt;/): to add one, <span class="os-win os-win-pkg">build it in the KrakenSDR source folder (build_windows.bat - this package has no sources or compiler), copy its kraken_doa_v2\plugins\&lt;id&gt;\build\decoder.exe into the same place in this folder</span><span class="os-win-src">copy its folder into kraken_doa_v2/plugins/, run </span><span class="os-lin">make in kraken_doa_v2</span><span class="os-win os-win-src">build_windows.bat (or make in kraken_doa_v2 in the MSYS2 UCRT64 shell)</span> and press <b>Rescan</b>. To decode a VFO, tick <b>Digital decoder</b> on it in the Decimators box and pick <b>Auto detect</b> or a decoder; any number of VFOs can decode at once, each with its own tab in the panel under the waterfall. Voice plays with Demod "Digital" on the VFO card.</span></span></span>
+      <div class="sec"><span>Decoder plugins <span id="dig-plug-count"></span><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Auto detect</b>: the ticked plugins are tried on a VFO set to Auto detect (each costs CPU). To add a plugin, <span class="os-win os-win-pkg">build it in the KrakenSDR source folder (build_windows.bat) and copy its kraken_doa_v2\plugins\&lt;id&gt;\build\decoder.exe into the same place here</span><span class="os-win-src">copy its folder into kraken_doa_v2/plugins/, run </span><span class="os-lin">make in kraken_doa_v2</span><span class="os-win os-win-src">build_windows.bat</span>, then press <b>Rescan</b>.</span></span></span>
         <button class="btn sm" type="button" onclick="send('PLUGINS_RESCAN')" title="Re-read the plugins folder (after copying a plugin in and running make)"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg><span>Rescan</span></button></div>
       <div id="ai-plugins"><div class="dig-help">No plugins yet.</div></div>
     </div>
@@ -5338,7 +5338,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
          A sidebar box (data-sb "decoder-logging") until 2026-11-19 -->
     <div class="set-pane" data-t="declog" role="tabpanel">
       <div class="dig-codec dl-card off" id="dl-card">
-        <div class="h"><span class="i" id="dl-card-i">&#9679;</span><label for="dl-enable" title="Lets the decoders and transcripts set to Log write to files on this device's disk; nothing is written while it is off">Allow logging to disk</label><span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Allows the <b>digital decoders</b> and the <b>transcripts</b> to be saved to files <b>on this device's disk</b>; nothing is written while it is off. What is written is chosen where the data is: each decoder's <b>Logging</b> in its tab under the waterfall (<b>Log</b>: its events, text messages, positions and incidents; <b>Log All</b>: those plus raw frames and the messages a control channel repeats constantly), and the <b>Logging</b> of the Transcription panel. A folder per decoder with a JSON Lines file per day (<code>adsb/adsb-YYYY-MM-DD.jsonl</code>; the transcripts in <code>transcripts/</code>). Finished days stay plain for <b>Keep</b> days, then gzipped (<code>.jsonl.gz</code>, read with <code>zcat</code> / <code>zgrep</code>) for <b>Then compressed</b> days, then they are deleted (only these files - nothing else in the folder). To spare the <span class="os-lin">SD card</span><span class="os-win">disk</span> the records are collected in memory and written every few seconds; writing pauses when less than 100 MB is free. Raw frames (Log All: ADS-B, APRS, POCSAG / FLEX pagers) can be large - ADS-B near an airport is roughly 100-300 MB a day before gzip.</span></span><span class="u" id="dl-state">&mdash;</span><input type="checkbox" class="sw" id="dl-enable" aria-label="Allow logging to disk" title="Lets the decoders and transcripts set to Log write to files on this device's disk; nothing is written while it is off" onchange="dlSetEnabled(this.checked)"></div>
+        <div class="h"><span class="i" id="dl-card-i">&#9679;</span><label for="dl-enable" title="Lets the decoders and transcripts set to Log write to files on this device's disk; nothing is written while it is off">Allow logging to disk</label><span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Lets decoders and transcripts log to this device's disk; choose what in each decoder's <b>Logging</b>. One file per decoder and day, gzipped after <b>Keep</b> days, deleted <b>Then compressed</b> days later. Raw frames can be large (ADS-B: 100-300 MB a day).</span></span><span class="u" id="dl-state">&mdash;</span><input type="checkbox" class="sw" id="dl-enable" aria-label="Allow logging to disk" title="Lets the decoders and transcripts set to Log write to files on this device's disk; nothing is written while it is off" onchange="dlSetEnabled(this.checked)"></div>
         <div id="dl-warn"></div>
         <div id="dl-old" class="wn" hidden><svg class="ic t" aria-hidden="true"><use href="#i-warn"/></svg><span title="The program running on this receiver is older than this page: it logs by the types under What to log. Rebuild it (make in kraken_doa_v2, or install.sh) for a Logging choice on each decoder">Per-decoder logging needs the updated program</span></div>
         <div id="dl-status" class="dl-status">
@@ -5375,7 +5375,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       </div>
       <div class="dl-keep">
         <div>
-          <div class="lbl" title="Finished days kept as plain files (.jsonl); 0 = everything is kept, plain, forever">Keep<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Each finished day of each decoder stays a plain file (<code>.jsonl</code>) for <b>Keep</b> days, then is gzipped in the same folder (<code>.jsonl.gz</code>, read with <code>zcat</code> / <code>zgrep</code>) and kept for <b>Then compressed</b> days more, then deleted.<br>Keep 7, Then compressed 30: the last 7 days plain, the 30 days before those (days 8 - 37) compressed, older days deleted.<br>Then compressed 0: deleted after the Keep days. Keep 0: nothing is compressed or deleted, ever.<br>A change gzips within seconds; the days it deletes go 10 minutes after the last change.<br>The transcripts' audio clips are kept for the Keep days only.</span></span></div>
+          <div class="lbl" title="Finished days kept as plain files (.jsonl); 0 = everything is kept, plain, forever">Keep<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">The last <b>Keep</b> days stay plain (<code>.jsonl</code>), the <b>Then compressed</b> days before them are gzipped, older days are deleted.<br>Then compressed 0: deleted after Keep. Keep 0: never deleted.</span></span></div>
           <div class="row">
             <input type="number" id="dl-days" class="dl-days" min="0" max="3650" value="7" title="Days a finished day stays a plain file: 0 - 3650; 0 = keep everything forever (nothing compressed or deleted)" onchange="dlSetDays()">
             <span class="u">days</span>
@@ -5402,7 +5402,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
          and its state. It was a sidebar box (data-sb "voice-to-text") until 2026-11-17 -->
     <div class="set-pane" data-t="v2t" role="tabpanel">
       <div class="dig-codec" id="v2t-card">
-        <div class="h"><span class="i" id="v2t-card-i">…</span><b>Voice to Text</b><span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Writes down what is said on the VFOs whose <b>Transcribe</b> box is ticked (on the VFO cards in the <b>Decimators</b> box) - any number at once, whichever one you listen to. Analog voice is demodulated with the VFO's demod (NBFM / AM / WBFM); a VFO with its <b>digital decoder</b> on gives the decoded voice (P25, DMR, D-STAR, NXDN, TETRA - the voice codec must be installed). It runs <b>on this device</b> with a free speech-to-text model (OpenAI's Whisper, via whisper.cpp): nothing is sent anywhere. Each transmission is cut out by the VFO's squelch (with the squelch off: while a signal stands 10 dB over the noise), or by the decoder's voice frames and talker changes, and is transcribed when it ends - a few seconds later. Noise and data bursts are skipped (voice activity detection). The transcripts are in the <b>Transcription</b> panel under the waterfall (its button is on the right-hand rail) - with the talker's ID for digital radios, the bearing in coherent mode with DoA on, and the audio to check them - and go to the decoder log files while that panel's <b>Logging</b> is <b>Log</b> and <b>Allow logging to disk</b> is on (the <b>Decoder Logging</b> section).</span></span><span class="u" id="v2t-card-u">Checking…</span></div>
+        <div class="h"><span class="i" id="v2t-card-i">…</span><b>Voice to Text</b><span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Writes down what is said on VFOs with <b>Transcribe</b> ticked, analog or digital voice. Runs on this device (Whisper): nothing is sent anywhere. Transcripts appear in the <b>Transcription</b> panel a few seconds after each transmission.</span></span><span class="u" id="v2t-card-u">Checking…</span></div>
         <div id="v2t-install"></div>
       </div>
       <div class="sec"><span>Speech model</span></div>
@@ -5438,7 +5438,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         <button class="btn sm" type="button" onclick="v2tApplyPrompt()" title="Use these words">Apply</button>
       </div>
       <!-- Live text (VOICE2TEXT_LIVE, voice2text.cpp maybe_partial; the rows: v2tRenderLive) -->
-      <label class="swr" id="v2t-live-l"><span>Live text<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Shows what is said <b>while the transmission is still on the air</b>: every second the model transcribes the transmission so far again. Words two passes in a row agree on are shown in full, the newest ones dimmed until the next pass confirms them. When the transmission ends, the final transcript replaces the live text, as without this option (the final, its audio clip and the log are the same either way).<br><b>It costs CPU:</b> while someone talks, the model runs all the time - 4 to 6 times the CPU of transcribing each transmission at its end. Measured on a PC (Intel i7, 8 cores): base.en-q8_0 on 2 cores used about 0.4 of a core while someone talked, showed each word about 0.8 s after it was said and confirmed it after about 1.8 s; base.en 0.6 of a core; small.en on 4 cores about 2.6 cores. Measured on a Raspberry Pi 4: base.en-q8_0 on 4 cores updated the text every 1.2 to 2 s and used 3 to 3.5 of its 4 cores while someone talked (on 2 cores: every 2 to 2.5 s, about 2 cores) - too much next to the receiver, so leave it off on a Pi 4. On a Pi 5 (measured) it is fine: base.en-q8_0 on 2 cores updated the text every 1 s, each pass in 0.3 to 0.4 s, and used half to three quarters of a core while someone talked; small.en-q4_0 on 4 cores about 2 to 2.5 cores. VFOs talking at the same time share the model: each gets fewer updates, and finished transmissions always go first.</span></span></span><input type="checkbox" class="sw" id="v2t-live" onchange="send('VOICE2TEXT_LIVE:' + (this.checked ? 1 : 0))"></label>
+      <label class="swr" id="v2t-live-l"><span>Live text<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Shows the words while the transmission is still on air. Costs 4-6 times the CPU: fine on a PC or Pi 5, too much on a Pi 4.</span></span></span><input type="checkbox" class="sw" id="v2t-live" onchange="send('VOICE2TEXT_LIVE:' + (this.checked ? 1 : 0))"></label>
       <div class="sec"><span>Audio</span></div>
       <label class="swr" title="Voice activity detection: the speech in each transmission is found first, noise / tones / data bursts are skipped. Without it the model may 'hear' words in noise."><span>Skip non-speech</span><input type="checkbox" class="sw" id="v2t-vad" onchange="send('VOICE2TEXT_VAD:' + (this.checked ? 1 : 0))"></label>
       <label class="swr" title="Keep each transcript's audio to play it back in the Transcription panel: Opus files (~7 MB an hour of speech) in the decoder log's folder (Decoder Logging, Save to; voice_clips/, one folder a day), deleted after the Keep days of the log files (the plain days - Then compressed does not apply: they are compressed already). Not saved while that disk has less than 100 MB free."><span>Keep the audio</span><input type="checkbox" class="sw" id="v2t-keep" onchange="send('VOICE2TEXT_KEEP_AUDIO:' + (this.checked ? 1 : 0))"></label>
@@ -5492,7 +5492,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       <label class="ck" title="Follow only the talkgroups in this system's list (Talkgroups: the ones you added or named). Calls to the others are listed, not followed"><input type="checkbox" class="sw" id="tk-listed" onchange="tkDlgSys({listed_only: this.checked})"> Listed talkgroups only</label>
       <div id="tk-gen-info"></div>
       <div class="sec">Forget</div>
-      <div class="row"><button type="button" class="btn danger sm" onclick="tkDlgForget()"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg><span>Forget this system</span></button><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Removes everything the receiver keeps about the system: your name for it, the talkgroup list and the channel table (your entries and the learned and announced ones). Calls in progress end. If its control channel is still received, it comes back unnamed with an empty list.</span></span></div>
+      <div class="row"><button type="button" class="btn danger sm" onclick="tkDlgForget()"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg><span>Forget this system</span></button><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Removes your name, talkgroups and channel table for this system. If it is still received, it comes back unnamed.</span></span></div>
     </div>
     <div class="tk-pane" data-t="tg" role="tabpanel">
       <div class="tk-form" style="margin-bottom:8px">
@@ -5507,7 +5507,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
     </div>
     <div class="tk-pane" data-t="ch" role="tabpanel">
       <div id="tk-ch-miss"></div>
-      <div class="sec" id="tk-rule-h">Channel numbers to frequencies<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">A rule gives every channel <b>number</b> from First to Last a frequency: <b>Base + (n - First) x Step</b>. Systems with one evenly spaced band need one rule (e.g. First 1, Base 455.31875 MHz, Step 12.5 kHz); add more for gaps or a second band. A frequency you enter for a single channel wins over a rule; a frequency the system sends with its grants wins over both.<br><br>Last empty: up to 4096 channels. The uplink offset (the radios' transmit frequency minus the downlink) is only shown, not used.</span></span></div>
+      <div class="sec" id="tk-rule-h">Channel numbers to frequencies<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">A rule gives channels First to Last a frequency: <b>Base + (n - First) x Step</b>. One rule is usually enough; add more for gaps. A frequency entered for one channel wins over a rule.</span></span></div>
       <div class="tk-form" id="tk-rule-form">
         <div><span class="lbl">First</span><input type="text" inputmode="numeric" id="tk-r-first" class="s" placeholder="1" oninput="tkRulePreview()" title="The first channel number of the rule"><div class="ferr" id="tk-r-first-e"></div></div>
         <div><span class="lbl">Last</span><input type="text" inputmode="numeric" id="tk-r-last" class="s" placeholder="all" oninput="tkRulePreview()" title="The last channel number (empty: up to 4096 channels)"><div class="ferr" id="tk-r-last-e"></div></div>
@@ -5518,12 +5518,12 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
       </div>
       <div class="tk-prev" id="tk-r-prev"></div>
       <div id="tk-ch-rules"></div>
-      <div class="sec">Channel table<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Every channel the system granted or announced, with the frequency it is followed on and where that comes from: <b>user</b> (you entered it), <b>rule</b> (one of the rules above), <b>announced</b> (the system sent it), <b>learned</b> (seen: a VFO received the call on that frequency twice). Edit a row to enter or override its frequency; clear it to go back to the rule, announced or learned one.</span></span></div>
+      <div class="sec">Channel table<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Every channel granted or announced, its frequency and where that came from. Edit a row to set its frequency; clear it to go back.</span></span></div>
       <div class="row" style="margin-bottom:6px"><input type="search" id="tk-ch-q" placeholder="Search channel or MHz…" oninput="tkDlgRender('ch')" style="flex:1"></div>
       <div id="tk-ch-list"></div>
     </div>
     <div class="tk-pane" data-t="unit" role="tabpanel">
-      <div class="row" style="margin-bottom:6px"><input type="search" id="tk-unit-q" placeholder="Search unit…" oninput="tkDlgRender('unit')" style="flex:1"><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">The radios heard talking on this system since the receiver started (not saved).</span></span></div>
+      <div class="row" style="margin-bottom:6px"><input type="search" id="tk-unit-q" placeholder="Search unit…" oninput="tkDlgRender('unit')" style="flex:1"><span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Radios heard on this system since the receiver started.</span></span></div>
       <div id="tk-unit-list"></div>
     </div>
     <div class="err" id="tk-dlg-err"></div>
@@ -13629,7 +13629,7 @@ function askForToken() {
   uiPrompt({title: 'Access token', icon: 'lock', ok: 'Unlock',
             text: authFailed ? 'Wrong access token - the one in the api_token file on the device'
                              : 'This KrakenSDR requires an access token: the api_token file on the device',
-            tip: 'Or the <b>KRAKEN_API_TOKEN</b> environment variable the receiver was started with. This browser remembers it; a wrong token is forgotten and asked for again.',
+            tip: 'Or the <b>KRAKEN_API_TOKEN</b> the receiver was started with. This browser remembers it.',
             fields: [{name: 'token', label: 'Access token', type: 'password',
                       validate: v => v.trim() ? '' : 'Enter the token'}]}).then(r => {
     authAsking = false;
@@ -22296,7 +22296,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const t = '<div class="dig-help" style="padding:8px">' +
                 (searching.length ? 'Auto detect: searching · ' + searching.map(id => 'D' + id).join(' ') : 'No decoder is running') +
                 helpTip((searching.length ? 'The decoder Auto detect finds gets a tab here. ' : 'Tick <b>Digital decoder</b> on a VFO card to run one. ') +
-                        'Pick a decoder from <b>All decoders</b> to see its settings. A decoder has a tab here while a VFO runs it or it has data to show.') + '</div>';
+                        'Pick one from <b>All decoders</b> to see its settings.') + '</div>';
       if ($id('info-dec-top').innerHTML !== t) $id('info-dec-top').innerHTML = t;
       $id('info-dec-cols').style.display = 'none';
       $id('info-dec-table').style.display = 'none';
@@ -23097,17 +23097,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function v2tInstallHtml() {
     if (serverPkg)
       return 'This package was made without Voice to Text.' +
-           v2tHelp('It has no sources or compiler to build it. In the KrakenSDR source folder: <code>set WHISPER=1</code>, run ' +
-                   '<code>build_windows.bat</code>, then make the package again (windows/package.sh) - or copy its ' +
-                   '<code>kraken_doa_v2\\transcribe\\build\\kraken_whisper.exe</code> into the same place in this folder. ' +
-                   'Free, and everything stays on this device.');
+           v2tHelp('This package can\'t build it. In the KrakenSDR source folder: <code>set WHISPER=1</code>, <code>build_windows.bat</code>, then copy ' +
+                   '<code>kraken_doa_v2\\transcribe\\build\\kraken_whisper.exe</code> into the same place here.');
     if (serverWin)
       return 'Not set up yet. Run once on the receiver:<br><code>cd kraken_doa_v2 && make whisper</code>' +
-           v2tHelp('In the MSYS2 UCRT64 shell (C:\\msys64\\ucrt64.exe), in the KrakenSDR folder. It builds whisper.cpp - a few minutes on a PC - ' +
-                   'and downloads the base.en model (142 MB). Free, and everything stays on this device.');
+           v2tHelp('In the MSYS2 UCRT64 shell, in the KrakenSDR folder. Builds whisper.cpp and downloads a 142 MB model; everything stays on this device.');
     return 'Not set up yet. Run once on the receiver:<br><code>cd kraken_doa_v2 && make whisper</code>' +
-           v2tHelp('It builds whisper.cpp - about 10 min on a Pi 5 - and downloads the base.en model (142 MB). Free, and everything ' +
-                   'stays on this device. Docker: the image includes it - rebuild it without WHISPER=0.');
+           v2tHelp('Builds whisper.cpp (about 10 min on a Pi 5) and downloads a 142 MB model. Everything stays on this device. Docker: in the image unless built with WHISPER=0.');
   }
   // the tab's first card: set up or not - and while not, what to run on the
   // receiver -, the model (Add-ons' card until 2026-11-17)
@@ -23389,10 +23385,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     list.dataset.key = key;
     if (!v2tShown.length) {
       rowsEl.innerHTML = `<div class="dig-help v2t-empty" style="padding:6px">${v2tList.length ? 'Nothing matches.' :
-        'No transcripts yet' + helpTip('Each transmission appears here a few seconds after it ends (one longer than 25 s in ' +
-        'parts); a continuous signal (broadcast FM, or anything on air longer than 30 s) in pieces of about 10 s, ' +
-        'cut where the speech pauses. With <b>Live text</b> on (Setup Settings → Voice to Text) the words show while ' +
-        'it is still on the air, and the final transcript replaces them.')}</div>`;
+        'No transcripts yet' + helpTip('Each transmission appears a few seconds after it ends. With <b>Live text</b> on (Setup Settings → Voice to Text) the words show while it is on air.')}</div>`;
       return;
     }
     // newest first, at most 400 rows (the CSV export has them all)
@@ -25691,9 +25684,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     } else if (!a.enabled) {
       h = card('missing', 'AI assistant', 'Not set up', [
         '<div class="how">Run once on the receiver:' +
-        helpTip('The assistant answers questions about what the receiver shows and can operate it. The page can\'t switch it on itself: ' +
-                'it lets anyone using the page run an AI agent on the receiver that controls it and compiles code. If other people can ' +
-                'reach this page, set an API token first (README, "API token"). More: README, "AI assistant setup".', true) +
+        helpTip('Answers questions about the receiver and can operate it. Only the receiver can switch it on. If others can reach this page, set an API token first (README, "API token").', true) +
         pre(claude + '\n' + setup) + 'Its <b>Assistant</b> button then opens it - no restart needed.</div>']);
     } else if (a.backend === 'claude' && !a.cli) {
       h = card('warn', 'AI assistant', 'Claude Code not found', [
@@ -25735,7 +25726,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const state = off ? 'Turned off' : all ? 'Set up' : on.length ? 'Partly set up' : 'Not set up';
       const lines = ['<div class="pw-sys">' + acts.map(line).join('') + '</div>'];
       if (pwState.dry_run) lines.push('<div class="wn">' + icon('warn', 't') + '<span>Dry run: the commands are only logged</span>' +
-        helpTip('<code>KRAKEN_POWER_DRY_RUN=1</code> in the receiver\'s environment: everything runs (recordings finished, files written) but the command itself.') + '</div>');
+        helpTip('<code>KRAKEN_POWER_DRY_RUN=1</code> is set on the receiver: everything runs except the command itself.') + '</div>');
       const fix = acts.filter(a => pwWhy(a) === 'not_permitted');
       if (fix.length) lines.push('<div class="how">To allow ' + (fix.length > 1 ? 'them' : 'it') + ', run once on the receiver, in the krakensdr_suite folder:' +
         helpTip(PW_WHY.not_permitted.tip(fix.length > 1 ? 'reboot or power off' : PW_VERB[fix[0]]), true) +
@@ -35733,7 +35724,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     uiAlert({title: 'Trunk systems not loaded', kind: 'warn', quiet: true,
              text: ['The receiver could not load its trunked systems (' + (f.note || 'unreadable') + ') and started without them. ',
                     'Your names, talkgroups and channel tables are kept in this file on the receiver:', {code: f.kept_as}],
-             tip: 'Nothing in it is lost: it sits next to the program\'s other files (kraken_doa_v2, or the data folder in Docker). The receiver writes a new trunk_systems.json as you edit; to get the old entries back, mend the kept file (it is JSON) and put it back as trunk_systems.json while the program is stopped, or enter them again.'});
+             tip: 'The file is kept next to the program\'s other files. To get the entries back, fix it (JSON) and put it back as trunk_systems.json while the program is stopped.'});
   }
   function tkCentre(id) {
     const s = tkSys(id), c = s && s.centre;
@@ -35745,7 +35736,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
                       `${c.channels} of the ${c.of} known channels of ${tkSysName(s)} are then in the span (${pct} % of its calls), ` +
                       (c.controls_of > 0 && c.controls < c.controls_of ? `and ${c.controls} of its ${c.controls_of} control channels.` : 'and its control channels stay in it.'),
                       'The array recalibrates; the calls followed now end.'],
-               tip: 'The receiver suggests the centre that keeps every control VFO of the system in the band and holds the most-used channels (weighted by how often each was granted).'}).then(ok => {
+               tip: 'The centre that keeps the system\'s control VFOs and its busiest channels in the band.'}).then(ok => {
       if (!ok) return;
       const s2 = tkSys(id);
       if (!s2 || !s2.centre || opMode !== 'coherent') return;
@@ -36091,7 +36082,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!plugs.length) { uiAlert({title: 'No trunking decoder', kind: 'warn', text: 'No decoder on this receiver can follow a trunked system.'}); return; }
     uiPrompt({title: 'Add a system', icon: 'trunk', ok: 'Add',
               text: 'Decoders: ' + plugs.join(', '),
-              tip: 'For entering a system\'s channel table and talkgroups before it is heard. The key must be exactly what its decoder will report (the system row shows it once heard); a wrong key makes a second, separate system.',
+              tip: 'To enter a system\'s channels and talkgroups before it is heard. The key must match what its decoder reports.',
               fields: [{name: 'plugin', label: 'Decoder', value: plugs[0], maxlength: 32,
                         validate: v => plugs.includes(v.trim()) ? '' : 'One of: ' + plugs.join(', ')},
                        {name: 'key', label: 'System key', maxlength: 48, placeholder: vals => TK_KEYHINT[String(vals.plugin || '').trim()] || 'as the decoder reports it',
@@ -36389,11 +36380,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const home = tkMhz3(tkSrchHome() * 1e6), indep = opMode === 'independent';
       h = `<b>${r.ranges.map(([a, b]) => (+a.toFixed(3)) + '-' + (+b.toFixed(3))).join(', ')} MHz</b> · ${r.steps} step${r.steps === 1 ? '' : 's'} · ` +
           `<span class="${r.hi > TK_SRCH_ASK_S ? 'w' : ''}">${tkDurSpan(r.lo, r.hi)}</span> · away from ${indep ? 'T' + tkSrchTuner() + ' ' : ''}${home}`;
-      cost = `${tkDurSpan(r.lo, r.hi)}: about ${TK_SRCH_S_PER_MHZ[0]} s per MHz on a quiet band, up to ${TK_SRCH_S_PER_MHZ[1]} s on a busy one (every carrier is tried with each decoder) on a PC - a Raspberry Pi takes several times longer. ` +
-        (indep ? `While it runs T${tkSrchTuner()} (the tuner with a control VFO, else T0) leaves ${home} MHz and your VFOs on it move with it`
-               : `While it runs the receiver leaves ${home} MHz and your VFOs move with it`) +
-        ((m.systems || []).some(x => (x.control || []).length) || m.follow ? '; trunk following pauses' : '') +
-        `; it comes back when the search ends or on Stop. Tuning the receiver yourself ends the search there. What it finds is kept as it goes.`;
+      cost = `${tkDurSpan(r.lo, r.hi)}: ${TK_SRCH_S_PER_MHZ[0]}-${TK_SRCH_S_PER_MHZ[1]} s per MHz on a PC, longer on a Pi. ` +
+        (indep ? `T${tkSrchTuner()} leaves ${home} MHz meanwhile, with your VFOs on it`
+               : `The receiver leaves ${home} MHz meanwhile, with your VFOs`) +
+        ((m.systems || []).some(x => (x.control || []).length) || m.follow ? '; trunk following pauses' : '') + '.';
     }
     if (!(thr >= 3 && thr <= 40)) e = e || 'Threshold: 3 - 40 dB';
     if (est.dataset.html !== h) { est.dataset.html = h; est.innerHTML = h; }
@@ -36424,7 +36414,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (r.hi <= TK_SRCH_ASK_S && !tkSrchSel.bands.includes('all')) { go(); return; }
     uiConfirm({title: 'A long search', icon: 'search', ok: 'Start',
                text: [`${Math.round(r.total)} MHz in ${r.steps} steps: `, {b: tkDurSpan(r.lo, r.hi)}, ` (a quiet band - a busy one). Meanwhile ${opMode === 'independent' ? 'T' + tkSrchTuner() + ' is' : 'the receiver is'} away from ${tkMhz3(tkSrchHome() * 1e6)} MHz, trunk following pauses and your VFOs move with it. Stop brings it back at any time.`],
-               tip: 'What it finds is kept as it goes: stopping early loses nothing found so far. While it runs the box shows the time left as the receiver reckons it. One gain is used for the whole sweep - where the front end clips, control channels can be missed.'}).then(ok => { if (ok) go(); });
+               tip: 'Finds are kept as it goes: stopping early loses nothing. One gain is used throughout; where it clips, channels can be missed.'}).then(ok => { if (ok) go(); });
   }
   function tkSrchStop() { tkSend('TRUNK_SEARCH_STOP'); }
 
@@ -36688,7 +36678,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     uiAlert({title: 'Control channels not loaded', kind: 'warn', quiet: true,
              text: [/newer version/.test(f.note || '') ? 'The control channel memory was written by a newer version of the receiver; this one started with an empty list. The file is kept as:'
                     : 'The receiver could not read its control channel memory and started with an empty list. The old file is kept as:', {code: f.kept_as}],
-             tip: 'It sits next to the program\'s other files (kraken_doa_v2, or the data folder in Docker). To get the entries back, mend it (it is JSON) and Import it here - or put it back as trunk_control_channels.json while the program is stopped.'});
+             tip: 'Kept next to the program\'s other files. To get the entries back, fix it (JSON) and Import it here.'});
   }
   // the list held still while the pointer is on it - also against what changes above it (the box's
   // notes, a system appearing after a click, a VFO card): the sidebar scrolls by as much
@@ -36806,7 +36796,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const what = err.replace(/^followed on D\d+, but not applied:\s*/, '');
       tkCcPartial.set(id, what);
       tkCcSay({cls: 'w', ic: 'warn', html: `${e ? tkCcMhz(e.hz) + ' MHz' : 'The control channel'}: following, but ${tkBdi(what, 80)} not applied`,
-               tip: 'The control VFO is on the channel and following runs; the decoder refused this remembered option (its value or key is not one it takes now). Set the option on the VFO\'s decoder if it is needed'});
+               tip: 'Following runs, but the decoder refused this remembered option. Set it on the VFO\'s decoder if needed.'});
       tkCcRender();
       return true;
     }
@@ -37127,7 +37117,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     uiConfirm({title: 'Follow calls outside the span', icon: 'trunk', ok: 'Switch on',
                text: ['The receiver then retunes for a call outside its band, follows it there and comes back.',
                       'Meanwhile the control channel is not heard (unless it fits there: grants are missed), all your VFOs move with the centre, and each calibration blanks reception for about half a second.'],
-               tip: 'Coherent mode only. Calls are followed one at a time this way; the receiver doesn\'t leave a call in its band for an ordinary one (Priority and held talkgroups do). "Longest away" stops a stuck excursion; "Return now" in the box brings it back at once.'}).then(ok => {
+               tip: 'Coherent mode only. Calls are followed one at a time; "Return now" in the box brings the receiver back.'}).then(ok => {
       if (ok) tkSend('TRUNK_RETUNE:1');
     });
   }
@@ -37238,7 +37228,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   function tkTgNameAsk(sys, tg, cur) {
     const s = tkSys(sys);
     uiPrompt({title: 'Name the talkgroup', icon: 'trunk', ok: 'Save', text: `TG ${tg}${s ? ' · ' + tkSysName(s) : ''}`,
-              tip: 'Shown in the calls in place of the number. A named talkgroup is in the system\'s list (Listed talkgroups only follows the list).',
+              tip: 'Shown in the calls in place of the number.',
               fields: [{name: 'name', label: 'Name', value: cur, maxlength: 32, placeholder: 'e.g. Fire dispatch'}]}).then(r => {
       if (!r || !tkSys(sys)) return;
       tkSend('TRUNK_TG_SET:' + JSON.stringify({sys, tg, name: String(r.name).trim()}));
@@ -37356,7 +37346,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const kv = (k, v, tip) => `<div class="kv"${tip ? ` title="${digEsc(tip)}"` : ''}><span>${k}</span><span>${v}</span></div>`;
       let h = '<div class="sec">On the air</div>' +
         kv('Decoder', digEsc(tkPlugName(s.plugin))) +
-        kv('System', digEsc(s.key ? s.key : 'not identified yet') + (s.plugin === 'dmr' ? helpTip('DMR Tier III: two unrelated networks can send the same network code (private networks choose their own) and so share one key here. Set the DMR decoder\'s <b>Network tag</b> option (in the decoder\'s tab) on the control VFOs of one of them: its key becomes &lt;model&gt;.&lt;NET&gt;.&lt;tag&gt; (e.g. Huge.1.tait), with its own channel table, learnt channels and talkgroups.', true) : ''),
+        kv('System', digEsc(s.key ? s.key : 'not identified yet') + (s.plugin === 'dmr' ? helpTip('Two DMR networks can share a network code. To keep them apart, set the DMR decoder\'s <b>Network tag</b> on one network\'s control VFOs.', true) : ''),
            'The identity the decoder reads from the control channel (the key the receiver keeps it under)') +
         (s.name ? kv('Reported name', digEsc(s.name)) : '') +
         (s.site ? kv('Site', digEsc(s.site)) : '');
@@ -37494,7 +37484,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!miss.length) return '';
     const n = miss.length;
     return `<div class="tk-miss"><div class="h">${icon('warn')}<span>${n} channel${n === 1 ? '' : 's'} without a frequency</span>` +
-      helpTip('The system granted calls on these channels but sends only their numbers (the radios have the frequencies programmed in). Enter each one\'s downlink frequency here - or one rule below for all of them. Their calls are followed as soon as they have one.', true) + '</div>' +
+      helpTip('The system sends only these channels\' numbers. Enter each one\'s downlink frequency, or one rule below for all.', true) + '</div>' +
       miss.slice(0, 12).map(m => `<div class="mrow" data-ch="${digEsc(m.ch)}" data-num="${m.num}"><span class="c" title="${digEsc(m.ch)}${m.num >= 0 ? ' (number ' + m.num + ')' : ''}">${digEsc(m.ch)}</span>` +
         `<span class="g">${m.n} call${m.n === 1 ? '' : 's'}</span><input type="text" inputmode="decimal" placeholder="MHz" aria-label="Frequency of ${digEsc(m.ch)} (MHz)">` +
         '<button type="button" class="btn sm">Set</button></div>').join('') +
@@ -37553,7 +37543,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const L = tkLists[tkDlgId] || {}, c = (L.chans || []).find(x => x.ch === name) || {ch: name, num: -1};
     const sys = tkDlgId;
     uiPrompt({title: 'Channel frequency', icon: 'trunk', ok: 'Save', text: `${name}${c.num >= 0 ? ' (number ' + c.num + ')' : ''}` + (c.hz > 0 ? ` · now ${mkFmtMhz(c.hz)} MHz (${c.src})` : ''),
-              tip: 'Your frequency for this channel wins over a rule and over announced and learned ones (not over a frequency the system sends with a grant).',
+              tip: 'Wins over rules and announced or learned frequencies, not over one sent with a grant.',
               fields: [{name: 'hz', label: 'Downlink (MHz)', value: c.user_hz > 0 ? mkFmtMhz(c.user_hz) : '', placeholder: c.hz > 0 ? mkFmtMhz(c.hz) : '455.40625',
                         validate: v => tkParseMhz(v) === null ? 'A frequency in MHz, up to 6000' : ''},
                        {name: 'up', label: 'Uplink (MHz, optional)', value: c.user_up > 0 ? mkFmtMhz(c.user_up) : '', placeholder: 'none',
@@ -41124,14 +41114,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     el.dataset.built = '1';
     el.innerHTML =
       `<div class="map-vs-h"><span class="t">${icon('eye')}<span>Viewshed</span></span>` +
-      `<span class="vs-sig">${helpTip('<b>Signal</b>: how often a transmitter\'s signal is good enough for receivers around it. The station isn\'t part of it: ' +
-        'right-click the map → "Add TX antenna here" to place transmitters - each one\'s coverage is coloured, worked out for receivers at that site\'s antenna height.<br><br>' +
-        'The median path loss by the chosen model (ITU-R P.1812: diffraction over the terrain + troposcatter; Longley-Rice: NTIA\'s ITM) + clutter (ITU-R P.2108), ' +
-        'with shadowing (P.1546) and fading. The black line ("Line of sight edge") is the edge of the line of sight.<br><br>' +
-        'Right-click the map → "Path loss analysis from TX 1 to here" for the terrain profile and link budget to a place. ' +
-        'Bare terrain: buildings and trees only through the clutter setting.', true)}</span>` +
-      `<span class="vs-los">${helpTip('<b>Line of sight</b> from the station - or any place: right-click the map, a marker or a mast. Over the terrain only: buildings and trees ' +
-        'aren\'t in the data, the sea counts as 0 m. Radio also reaches a little past it (diffraction).<br><br>Point at the map for details; at a row\'s "% in sight" for its cell size.', true)}</span>` +
+      `<span class="vs-sig">${helpTip('<b>Signal</b>: where a transmitter\'s signal is good enough. Right-click the map → "Add TX antenna here" to place one. Buildings and trees count only through the clutter setting.', true)}</span>` +
+      `<span class="vs-los">${helpTip('<b>Line of sight</b> from the station, or from any place you right-click. Terrain only: no buildings or trees.', true)}</span>` +
       `<span class="hint vs-sig">right-click the map: add a TX</span>` +
       `<span class="x cl" onclick="vsToggle()" role="button" title="Close the viewshed (Layers → Viewshed opens it again)">${icon('close')}</span>` +
       `<span class="x" id="map-vs-fold" onclick="mapSet('vsOpen', !mapState.vsOpen)" title="Fold / unfold"></span></div>` +
@@ -43085,11 +43069,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const envs = PL_ENVS.map((t, i) => [i, t]);
     el.innerHTML =
       `<div class="map-vs-h"><span class="t">${icon('range')}<span>Range</span></span>` +
-      helpTip('<b>Range from signal strength</b>: where the transmitter of the DF panel\'s selected lobe probably is - the measured level (dBFS - gain + the calibration = dBm at the receiver input) against ' +
-        'the path loss from the station to each place (the model over the terrain, with a transmitter at the TX antenna height there) and the lobe\'s bearing.<br><br>' +
-        'Coloured by how likely: the red core is the most likely, out to the 50 / 90 / 99 % regions; the cross is the single most likely spot - ' +
-        'the median distance can lie further out, as the lobe widens with distance.<br><br>Only as good as the EIRP guess (in watts) and the calibration: calibrate on a ' +
-        'known transmitter (right-click it on the map) for absolute levels. Bare terrain: buildings and trees only through the clutter setting.', true) +
+      helpTip('<b>Range from signal strength</b>: where the selected lobe\'s transmitter probably is, from its level and the path loss. Red = most likely. Only as good as the EIRP guess and the calibration (right-click a known transmitter).', true) +
       `<span class="hint">the DF panel's lobe</span>` +
       `<span class="x cl" onclick="rgToggle()" role="button" title="Close the range (Layers → Range opens it again)">${icon('close')}</span>` +
       `<span class="x rg-fold" onclick="rgSet('open', !rgState.open)" title="Fold / unfold"></span></div>` +
@@ -46676,10 +46656,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
            `<button type="button" class="map-btn lr-mx" onclick="lrMsgDismiss()" title="Put the message away">${icon('close')}</button>`;
     }
     else if (!lr) mh = `<div class="lr-help lr-m1"><button type="button" class="map-btn" onclick="lrOpenDialog()">${icon('folder')}<span>Open a DoA log…</span></button><span class="lr-ms">or drop it here or on the map</span>` +
-      helpTip('Plays back a <b>DoA log</b>: the KrakenSDR Android app\'s log of a drive (<b>.csv</b>, or <b>.sqlite</b> - with its <b>-wal</b> file if there is one) ' +
-        'or a file of this receiver\'s <b>DoA Recording</b> (File mode lists them: <b>Open</b>); in <b>Live</b>, <b>Replay</b> beside the graph plays the span the graph shows straight from the recording.<br><br>' +
-        'The graph above then shows the log\'s bearings over its time - point at it, click or drag to go there - and the map its track, bearings, each moment\'s DoA lobe and the heat map of where the transmitter is - ' +
-        'at any speed, back and forth. It is read here in the browser: nothing is uploaded.', true) + `</div>`;
+      helpTip('Plays back a <b>DoA log</b> (the Android app\'s .csv or .sqlite) or a <b>DoA Recording</b> file, on the graph and the map. Read in the browser: nothing is uploaded.', true) + `</div>`;
     // timestamps a spreadsheet rounded: how the times were rebuilt + the drive's length to set
     const R = lr && lr.info.retimed;
     if (R && !mk) {
@@ -47335,18 +47312,11 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   }
   const CERT_SCOPE_TIP =
-    '<b>Narrow</b>: the receiver\'s CA can vouch only for this receiver\'s own names and 127.0.0.1. ' +
-    'Opened by its IP address, the browser warns as before.<br><br>' +
-    '<b>Wide</b>: also every .local and .lan name and every private IP address (10.x, 172.16-31.x, 192.168.x, ' +
-    '100.64-127.x): opened by IP, the page is trusted too.<br><br>' +
-    'The risk: whoever gets this receiver\'s CA key (krakensdr-ca.key) can pose as anything the scope covers to ' +
-    'every device that installed the CA - with Wide also your router, a NAS, any .local name.<br><br>' +
-    'A change applies at the next start, with a new CA: every device then installs it (and removes the old one).';
+    '<b>Narrow</b>: trusted only under this receiver\'s own names. <b>Wide</b>: also by IP address and any .local / .lan name - ' +
+    'but a stolen CA key could then pose as any device on your network.<br>A change makes a new CA at the next start: install it on every device.';
   const CERT_NEWCA_TIP =
-    'A new certificate authority at the next start - for names it doesn\'t cover yet (another network\'s, ' +
-    'KRAKEN_CERT_NAMES added later), or when its key may have been copied.<br><br>' +
-    '<b>Every device must then install the new one</b> and remove the old one (named here after the start). ' +
-    'Until the restart this can be taken back.';
+    'A new certificate authority at the next start, for new names or if its key was copied. ' +
+    '<b>Every device must then install it</b> and remove the old one. Can be undone until the restart.';
   function certNoticeText(c, n) {
     const s = c.server || {};
     if (n === 'expires_soon') {
@@ -47455,17 +47425,16 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
       row('SHA-256', '<span class="cert-fp" id="cert-ca-sha256">' + e(ca.sha256) + '</span>');
       if (ca.sha1) row('SHA-1', '<span class="cert-fp" title="Windows shows it as the Thumbprint">' + e(ca.sha1) + '</span>');
     } else if (c.managed) {
-      row('Authority', 'none yet ' + helpTip('An older self-signed certificate: the next start through run.sh or install.sh replaces it with one signed by the receiver\'s own CA, which every device installs once.'));
+      row('Authority', 'none yet ' + helpTip('An older self-signed certificate: the next start through run.sh replaces it with one from the receiver\'s own CA.'));
     } else {
-      row('Authority', 'not managed ' + helpTip('A certificate of your own: kraken_doa and scripts/make-cert.sh never change it - its names and expiry are yours to keep current. The download is that certificate.'));
+      row('Authority', 'not managed ' + helpTip('Your own certificate: never changed here, so keep its names and expiry current yourself.'));
     }
     const names = (s.names || []).map(e).join(', '), ips = (s.ips || []).map(e).join(', ');
     const days = typeof s.days_left === 'number' ? ' (' + s.days_left + ' day' + (s.days_left === 1 ? '' : 's') + ')' : '';
     row('Certificate', '<span id="cert-names">' + (names || e(s.name || '')) + (ips ? ' · ' + ips : '') + '</span>' +
         '<span class="info">until ' + certDate(s.not_after) + days + '</span>');
     if (!c.host_ok)
-      row('Host name', e(c.host || '') + ' ' + helpTip('Only a-z, 0-9 and - make a host name a certificate can carry: this one names localhost' +
-          ' (and, with the Wide scope, the private IP addresses). Rename the computer to have its name in the certificate.'));
+      row('Host name', e(c.host || '') + ' ' + helpTip('A certificate takes only a-z, 0-9 and - in a name, so this one names localhost. Rename the computer to have its name in it.'));
     if (c.managed && ca) {
       const seg = '<span class="wb-seg" id="cert-scope">' + [['narrow', 'Narrow'], ['wide', 'Wide']].map(o =>
         '<button type="button" data-v="' + o[0] + '"' + (c.scope_next === o[0] ? ' class="sel"' : '') +
@@ -47743,14 +47712,9 @@ function updateCalIndicator(phaseState, noiseOn, wideband, cooldownActive) {
   // The rule of the two settings with their numbers (the ? tip beside them)
   function wbLogRule(n, m) {
     n = Math.round(+n) || 0; m = Math.round(+m) || 0;
-    return 'Each finished day (a file of rows and one of events per UTC day, in <code>host_logs/</code> and <code>wb_logs/</code>) ' +
-      'stays a plain file (<code>.csv</code>) for <b>Keep</b> days, then is gzipped in the same folder (<code>.csv.gz</code>, read with ' +
-      '<code>zcat</code>) and kept for <b>Then compressed</b> days more, then deleted.<br>' +
-      (m > 0 ? 'Keep ' + n + ', Then compressed ' + m + ': the last ' + n + ' days plain, the ' + m + ' days before those (days ' + (n + 1) +
-               ' - ' + (n + m) + ') compressed, older days deleted.'
-             : 'Keep ' + n + ', Then compressed none: the last ' + n + ' days plain, older days deleted.') +
-      '<br>A change gzips within seconds; the days it deletes go 10 minutes after the last change. ' +
-      'Both apply to the days on disk also while logging is off. The charts and the CSV download read both.';
+    return (m > 0 ? 'Keep ' + n + ', Then compressed ' + m + ': the last ' + n + ' days stay plain, the ' + m + ' before them are gzipped, older days are deleted.'
+                  : 'Keep ' + n + ': the last ' + n + ' days stay plain, older days are deleted.') +
+      ' Applies while logging is off too.';
   }
   function wbLogCfg() { return (hwLatest && hwLatest.logging) || (wbLatest && wbLatest.logging) || null; }
   // Keep / Then compressed: both in ONE command whenever either changes (one change on the receiver);
@@ -48452,24 +48416,23 @@ const PW_UNFIX = './install-pi-service.sh --power-only --uninstall';
 // command; show = visible in the row and the dialogs (else only in Setup Settings)
 const PW_WHY = {
   not_permitted: {s: 'Not allowed without a password', show: true, fix: PW_FIX,
-    tip: v => 'The user that runs the receiver may not ' + v + ' the computer without a password: it runs outside a desktop session, and there is no sudo rule for it. ' +
-              'To allow it - only <code>systemctl reboot</code> and <code>poweroff</code>, nothing else - run <code>' + PW_FIX + '</code> on the receiver\'s computer, ' +
-              'in the krakensdr_suite folder, as that user (it asks for the sudo password once), then restart the software. To undo it: <code>' + PW_UNFIX + '</code>.'},
+    tip: v => 'The receiver\'s user may not ' + v + ' the computer without a password. To allow it, run <code>' + PW_FIX + '</code> in the krakensdr_suite folder, ' +
+              'then restart the software. To undo: <code>' + PW_UNFIX + '</code>.'},
   no_supervisor: {s: 'Not started by run.sh', show: true,
-    tip: () => 'Nothing would start the software again after it ends. Restart works when <code>./run.sh</code> (also under the boot service), Docker or krakensdr.exe started it.'},
+    tip: () => 'Restart works only when <code>./run.sh</code>, Docker or krakensdr.exe started the software.'},
   container: {s: 'In a container', show: true,
     tip: v => 'The receiver runs in a Docker container, which can\'t ' + v + ' its computer. Restart software restarts the container.'},
   no_systemd: {s: 'Not a systemd system', show: true,
     tip: v => 'The receiver can ' + v + ' the computer only through systemd (<code>systemctl</code>), which this computer doesn\'t use.'},
   no_sudo_rule: {s: 'Needs a sudo rule', show: true,
-    tip: v => 'macOS: shutdown needs root. To allow it, add a sudo rule (<code>sudo visudo -f /etc/sudoers.d/krakensdr-power</code>) for the user that runs the receiver: ' +
+    tip: v => 'macOS: add a sudo rule for the receiver\'s user (<code>sudo visudo -f /etc/sudoers.d/krakensdr-power</code>): ' +
               '<code>NOPASSWD: /sbin/shutdown -r now, /sbin/shutdown -h now</code>, then restart the software.'},
   no_privilege: {s: 'No shutdown privilege', show: true,
     tip: v => 'The Windows user that runs the receiver has no right to shut the computer down (a policy setting: "Shut down the system").'},
   unsupported: {s: 'Not on this system', show: true, tip: v => 'The receiver can\'t ' + v + ' this kind of computer.'},
   pending: {s: 'Checking…', show: false, tip: () => 'The receiver is finding out what it may do.'},
   config: {s: 'Turned off on the receiver', show: false,
-    tip: () => 'Left out by <code>KRAKEN_POWER</code> in the receiver\'s environment (the boot service: <code>POWER_BUTTONS=0 ./install-pi-service.sh</code>).'},
+    tip: () => 'Left out by <code>KRAKEN_POWER</code> on the receiver.'},
   off: {s: 'Turned off on the receiver', show: false, tip: () => 'Switched off by <code>KRAKEN_NO_POWER=1</code> in the receiver\'s environment.'},
 };
 const PW_VERB = {restart: 'restart', reboot: 'reboot', shutdown: 'power off'};
@@ -48514,12 +48477,12 @@ function pwOnState(p) {
     : 'Shut down: not available - ' + (pwWhyInfo('shutdown') || PW_WHY.unsupported).s);
   // the row's ? tip: what each button does here
   const tip = [];
-  if (mr === 'on') tip.push('<b>Restart</b>: the software (heimdall and this program start again, the array recalibrates, ~30 s)' + (mb === 'on' ? ' or the whole computer.' : '.'));
+  if (mr === 'on') tip.push('<b>Restart</b>: the software (~30 s)' + (mb === 'on' ? ' or the whole computer.' : '.'));
   else if (mb === 'on') tip.push('<b>Restart</b>: reboots the whole computer.');
-  if (sOn) tip.push('<b>Shut down</b>: powers the computer off - unplug it once it is off (Raspberry Pi: the green LED has stopped blinking).');
+  if (sOn) tip.push('<b>Shut down</b>: powers the computer off; unplug it once it is off.');
   const na = ['restart', 'reboot', 'shutdown'].filter(a => pwMode(a) === 'na');
-  if (na.length) tip.push('Not available here: ' + na.map(a => PW_NAME[a]).join(', ') + ' - the button says why (and Setup Settings → System).');
-  if (rOn || sOn) tip.push('First a running recording (IQ, audio, DoA) is finished and the settings and logs are written. Every open page shows what is happening' + (rOn ? ' and reconnects by itself after a restart.' : '.'));
+  if (na.length) tip.push('Not available here: ' + na.map(a => PW_NAME[a]).join(', ') + ' - the button says why.');
+  if (rOn || sOn) tip.push('Recordings are finished and settings saved first.');
   const th = tip.join('<br>');
   const te = $id('pw-row-tip');
   if (te && te.dataset.html !== th) { te.dataset.html = th; te.innerHTML = th; }   // constants only
@@ -48690,11 +48653,11 @@ document.addEventListener('keydown', e => {
 // why updates are not available (updater.cpp): s = the short line, tip = the ? tip
 const UPD_WHY = {
   off: {s: 'Turned off on the receiver', tip: 'Switched off by <code>KRAKEN_NO_UPDATE=1</code> in the receiver\'s environment.'},
-  container: {s: 'In a Docker container', tip: 'The container runs an image built from the sources. To update it: on the host, in the krakensdr_suite folder, <code>git pull</code>, then <code>docker compose build</code> and <code>docker compose up -d</code>.'},
-  no_git: {s: 'git is not installed', tip: 'The receiver updates itself with git. Install it on the receiver (<code>sudo apt install git</code>), then restart the software.'},
-  not_checkout: {s: 'Not a git checkout', tip: 'The receiver doesn\'t run from a <code>git clone</code> of the suite (a copied folder or a package), so there is nothing to update it from. Install it with <code>git clone</code> to update from the page.'},
-  no_branch: {s: 'On no branch', tip: 'A single commit is checked out (a detached HEAD). In a terminal on the receiver, in the krakensdr_suite folder: <code>git switch main</code>.'},
-  no_upstream: {s: 'The branch follows no remote branch', tip: 'In a terminal on the receiver, in the krakensdr_suite folder: <code>git branch -u origin/main</code> (or the remote branch to follow).'},
+  container: {s: 'In a Docker container', tip: 'On the host, in the krakensdr_suite folder: <code>git pull</code>, <code>docker compose build</code>, <code>docker compose up -d</code>.'},
+  no_git: {s: 'git is not installed', tip: 'Install git on the receiver (<code>sudo apt install git</code>), then restart the software.'},
+  not_checkout: {s: 'Not a git checkout', tip: 'Not installed with <code>git clone</code>, so there is nothing to update from.'},
+  no_branch: {s: 'On no branch', tip: 'On the receiver, in the krakensdr_suite folder: <code>git switch main</code>.'},
+  no_upstream: {s: 'The branch follows no remote branch', tip: 'On the receiver, in the krakensdr_suite folder: <code>git branch -u origin/main</code>.'},
   pending: {s: 'Checking…', tip: 'The receiver is looking at its checkout.'},
 };
 let updState = null;                 // the last {"update":...}; null = none yet (an older receiver sends none)
@@ -48793,20 +48756,19 @@ function updRender() {
         icon(busy === 'apply' ? 'spin' : 'download', busy === 'apply' ? 'spin' : '') + '<span>Update</span></button>' : '') + '</div>');
     // what holds an update back, what is kept
     if (ahead && behind) lines.push(wn(ahead + ' commit' + (ahead === 1 ? '' : 's') + ' of its own here: update in a terminal',
-      'This checkout has commits that are not on <code>' + escapeHtml(u.upstream || '') + '</code>, so it can\'t simply move forward to the new version. ' +
-      'In a terminal on the receiver, in the krakensdr_suite folder: <code>git pull</code> (it merges them), then restart the software.'));
+      'This checkout has commits not on <code>' + escapeHtml(u.upstream || '') + '</code>. On the receiver, in the krakensdr_suite folder: <code>git pull</code>, then restart the software.'));
     if (blocked.length) lines.push(wn('Local changes would be overwritten: update in a terminal',
-      'The update changes files that were changed on the receiver, or adds files where untracked ones are:<br>' + files(blocked, blocked.length) +
-      '<br>Keep them with <code>git stash</code> or a commit, or undo them (<code>git status</code> shows them), in the krakensdr_suite folder - then check again.'));
+      'The update would overwrite these files:<br>' + files(blocked, blocked.length) +
+      '<br>Commit, stash or undo them (<code>git status</code>), then check again.'));
     else if (u.modified_total > 0) lines.push('<div class="s">Local changes to ' + u.modified_total + ' file' + (u.modified_total === 1 ? '' : 's') + ' are kept' +
-      helpTip('Files changed on the receiver (not committed). An update leaves them as they are:<br>' + files(mod, u.modified_total), true) + '</div>');
+      helpTip('Changed on the receiver; an update keeps them:<br>' + files(mod, u.modified_total), true) + '</div>');
     if (updErr) lines.push(wn(escapeHtml((updErr.op === 'apply' ? 'Not updated: ' : updErr.op === 'check' ? 'Not checked: ' : '') + updErr.text.replace(/^Refused: /, '')), '', true));
     // downloaded: what builds it
     if (u.pending && !busy) {
       const builds = updBuildsOnRestart(), reboot = !builds && !serverWin && pwHas('reboot');
-      const how = builds ? 'Restart software builds it first: heimdall and this program stop, the new code is compiled (a few minutes, 10-30 on a Raspberry Pi 4) with its progress on this page, then the stack starts again and the array recalibrates. Not now: it is built at the next start anyway.'
+      const how = builds ? 'Restart software compiles it (a few minutes; 10-30 on a Pi 4) and starts again. Otherwise it is built at the next start.'
         : serverWin ? 'Build it with <code>build_windows.bat</code> in the krakensdr_suite folder, then start the receiver again.'
-        : 'run.sh builds it when it starts the receiver: at every boot with the boot service (<code>install-pi-service.sh</code>), or run <code>./run.sh</code> in the krakensdr_suite folder.';
+        : 'run.sh builds it at the next start (or at boot with the boot service).';
       lines.push('<div class="upd-pend">' + icon('ok', 't') + '<span>Built and started at the next ' + (builds ? 'restart' : serverWin ? 'build' : 'start') + '</span>' + helpTip(how, true) + '</div>');
       if (builds || reboot) lines.push('<div class="row upd-b"><button type="button" class="btn sm primary" onclick="updRestart(\'' + (builds ? 'restart' : 'reboot') + '\')">' +
         icon('refresh') + '<span>' + (builds ? 'Restart and build' : 'Reboot') + '</span></button></div>');

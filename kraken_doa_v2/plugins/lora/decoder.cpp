@@ -1986,14 +1986,9 @@ private:
 KRAKEN_PLUGIN(LoraDecoder, {.id = "lora",
                             .name = "LoRa / Meshtastic / LoRaWAN",
                             .category = "ISM & IoT",
-                            .description = "LoRa chirp-spread-spectrum packets in the 2.4 MHz the tuner receives, in any "
-                                           "country: Meshtastic (node table, text / position / nodeinfo on the public default "
-                                           "channel and on private channels you enter the key for; every firmware region), LoRaWAN uplinks + gateway downlinks + class-B "
-                                           "beacons (clear MAC headers; every RP002 channel plan), and any other LoRa - a "
-                                           "plan-free search finds it at any centre, SF5-12, BW 7.8-500 kHz, normal + inverted "
-                                           "IQ. Region Auto (default) = every plan whose band holds the tuned frequency. The "
-                                           "VFO sits on its tuner's centre with the full bandwidth; tune the receiver to the "
-                                           "band. Each transmitter gets its own DoA in the 🗺 Map's 📡 DF panel",
+                            .description = "LoRa packets in the 2.4 MHz band: Meshtastic, LoRaWAN and any other "
+                                           "LoRa, in any region; each transmitter with its DoA. Tune the receiver"
+                                           " to the band",
                             .version = "2.0",
                             .sample_rate = FS,
                             .min_vfo_rate = FS,

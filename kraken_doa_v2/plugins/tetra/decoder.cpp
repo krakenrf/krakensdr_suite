@@ -71,11 +71,9 @@ KRAKEN_PLUGIN(TetraPlugin,
               {.id = "tetra",
                .name = "TETRA",
                .category = "Two-way radio",
-               .description = "TETRA downlink (base station, 25 kHz). Network (MCC / MNC), colour code, location "
-                              "area, carrier, services, timeslot usage, call set-up, channel allocations and "
-                              "addresses; reports grants for trunk following. Voice: ACELP (ETSI codec, README "
-                              "\"Digital voice codecs\"). Bandwidth 24 kHz or more. The hidden options are set by "
-                              "trunk following on the voice VFO of a call.",
+               .description = "TETRA downlink: network, colour code, location area, call set-up and grants for "
+                              "trunk following. Voice needs the TETRA codec (README \"Digital voice codecs\"). "
+                              "Bandwidth 24 kHz or more.",
                .version = "2.2",
                .sample_rate = 72000,
                .min_vfo_rate = 24000,

@@ -120,12 +120,9 @@ private:
 KRAKEN_PLUGIN(P25Plugin, {.id = "p25",
                           .name = "P25",
                           .category = "Two-way radio",
-                          .description = "P25 Phase 1 (C4FM / CQPSK) and Phase 2 (two-slot TDMA: base stations' "
-                                         "H-DQPSK, radios' H-CPM), 12.5 kHz, told apart automatically. Control "
-                                         "channels: system, site, neighbours and channel grants. Voice channels: "
-                                         "talkgroup, unit ID, encryption, per Phase 2 timeslot. Voice: IMBE (built in), "
-                                         "Phase 2 AMBE+2 (mbelib, README \"Digital voice codecs\"). Bandwidth 12-24 kHz. "
-                                         "Trunk following: grants and calls; the Phase option is set by a grant.",
+                          .description = "P25 Phase 1 and Phase 2: system, sites, talkgroups, unit IDs; trunk "
+                                         "following. Voice: IMBE built in, Phase 2 needs the AMBE+2 codec (README"
+                                         " \"Digital voice codecs\"). Bandwidth 12-24 kHz.",
                           .version = "3.1",
                           .sample_rate = 48000,
                           .min_vfo_rate = 12000,
