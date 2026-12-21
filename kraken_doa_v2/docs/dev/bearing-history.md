@@ -7636,85 +7636,61 @@ each).
   at the end); `w12/prof/prof.py` + `cmp.py` (the engine's result before / after on saved exports);
   `tools/replay_validate.mjs` 3b (the fast path vs the engine record by record, committed).
 
-## The heat map up to the playhead (2026-12-21, work order W18-B, page only)
+## The heat map up to the playhead: the sliding window (2026-12-21, W18-B, reworked by W19)
 
-**What.** In PAST the map shows the heat map of the selected decimator lane AS A WHOLE (`L<vfo>`: every frequency it
-was on, the export's `track=L<vfo>`) from the lane's first recorded row up to the playhead's second - what the live map
-would have shown then, all the lane's frequencies together. A frequency filter (the `#bh-fchip` chip), or an earlier
-frequency's lane: that frequency's rows alone, from its first. A picked ID: that ID's rows alone (the export's
-`&id=`, as "An ID's heat map"), up to the playhead. The moment (lobe, amber bearing, station, label) is drawn over it.
-The map's line: "Heat map · D0 · to 14:22:55" (the lane), "Heat map · D0 415.6378 · to ..." (a frequency),
-"Heat map · ANZ123 (C81A2B) · to ..." (an ID); a phone shows "D0 · to 14:22:55" (the time in sight). Its Remove hides it.
-Its words: "loading…" while another subject's first image is on its way (the image before kept), "nothing recorded",
-"no position then", "no heading then" (relative only), "not available" (refused, or an ID's answer from a receiver
-without the ID filter; asked again after 5 s) - no image then, as a range's heat map draws none for such rows.
+**What.** The heat map is a sliding window of the last X minutes (`RDF_WINDOW_MIN:`, 1 - 1440, default 180; the
+Map's DF panel "Window [180] min" and the Timeline's View, both from the status' `rdf.window_min`):
+- LIVE: each map of the receiver (rdf_mapper, per VFO and per talker) holds only the records of the last X minutes of
+  wall time - every engine pass removes the older ones (`Solver::drop_before`). A VFO's retune no longer starts its
+  map over: the map is the whole lane, every frequency in the window (a talker's map still starts over). Reset clears
+  the map; the past does not know a Reset (nor a Collect-off stretch): at T it shows the rows of [T - X, T].
+- PAST (`bhPh*`): at the playhead T the selected lane's rows (`track=L<vfo>`) of [T + 1 - X*60, T] s; a frequency
+  filter or an earlier frequency's lane narrows them to that frequency, a picked ID to its rows (`&id=`). Drawn by the
+  live map's rules: the DF panel's Range, one place (every record within 15 m of the first: a direction only, no
+  estimate), the exact second clicked, at most the newest 4000 records - so just behind live it is the live map.
+- LIVE with a frequency filter or a picked ID: the map shows that filtered heat map from the history at now (asked
+  again every 5 s) in place of the receiver's whole-lane map; the filter off: the live map.
+- Selection mode: with ranges selected the heat map is the selected ranges' rows only, no window - it follows the
+  ranges by itself (600 ms after the last change, the latest only); Clear brings back the window's. The "... -> Heat
+  map of the view" and the range bar's "Heat map on the map" are gone.
 
-**Why.** The user (2026-12-21): "When we click on a point in the past, we should still be showing the heatmap up until
-that point in the past, for that frequency", then: "We show the heatmap for the entire decimator lane up until that
-point selected in the history, unless a specific frequency or ID is filtered out." Before, PAST hid the live heat map
-and showed only the moment. The first version (one frequency, 24 h back) was replaced by the lane before it landed.
+**Why.** The user (2026-12-21): "heatmap should based on the past X minutes of recording BEFORE the current set point
+in the timeline ... This would apply to the live heatmap too - data older than X minutes is dropped ... Default: 180
+minutes ... This will also help with tracking moving objects", and on a retune "We should keep the whole lane". It
+replaced W19's first rule (the loaded recording only) and W18-B's (from the lane's first row).
 
-**Rules.**
-- Shown when `bhPhOn()`: PAST, coherent mode, no file in the timeline (nor its lists), the map's Heat layer on
-  (`mapState.rdfHeat`), a receiver with the recording, and no range's heat map, ID's heat map over ranges or file on
-  the map or being fetched (`bhPhHeld`: `lr && lrOpen`, `bhRpFetch`, a load's busy message) - those win while shown;
-  removing them brings this one back (from what is kept, or asked again). Asked only while the map is shown.
-- An ID picked in PAST with no range selected and nothing else on the map (`bhPhTakesId`): its heat map is this one,
-  up to the playhead - W12's pick opened the ID's heat map over the view (or the selected ranges) as a replay; it still
-  does in LIVE, with ranges selected, or over a range's heat map (W12's "over it, the x brings it back"). Into PAST
-  with W12's view heat map of a pick open (nothing replaced): it closes and this one takes the ID over.
-- Remove hides it until LIVE or another subject (`bhPh.off`: L|vfo, T|track, I|handle). LIVE: the job stopped, the
-  image dropped, nothing asked in LIVE (the worker idle for the next click); the live heat map is back at once.
-- Follows the playhead: a click / a jump (any move the play tick did not make: `bhPhOnClock`) at once; a scrub on
-  release; playing: the image changes at most every `BH_PH_PLAY_MS` (2 s of wall time). The image before stays until
-  the new one is there; a newer job replaces one in flight (latest only). A frequency or an ID with nothing recorded
-  at the playhead yet: the image goes after `BH_PH_NONE_MS` (2 s).
-- Unchanged: a file in the timeline (the file's heat map), independent / sweep modes (no PAST map), a receiver without
-  the lanes' wire (its VFO's current frequency, as the lanes are drawn then).
+**Rules shared by live and past.**
+- The record cap: at most the newest 4000 records per map (`rdf::MAX_RECORDS`, `RDF_MAX_RECS`); a full map drops its
+  oldest for each new one. (Before: the older half thinned every other - which made a map depend on its history.)
+  At 1 s data points that is 66 min: a window over ~66 min of a dense lane holds its newest 4000.
+- Removal is exact: the grids' log-likelihood sums have each removed record's lobe subtracted (float), and after
+  2000 removals the grids are rebuilt from the records held (the old thinning's rebuild cadence) - the rounding
+  never builds up. The page's fast path (a fixed station's summed lobe, JS only) subtracts the same way.
+- One place over the records held (it can change as the old ones leave).
 
-**How** (`kraken_doa.html`, "the heat map up to the playhead"). The receiver's export and the replay engine, in a
-worker of its own (`bhPh.w`: `lrWorkerMain` again - `lr`, the range's and the file's replay, untouched). One job reads
-from the subject's first row (the status' `oldest` for a lane or an ID) to the playhead + `BH_PH_AHEAD` (600 s x the
-speed), thinned to `BH_PH_MAX_ROWS` (4,000: the export's `&max=`, the most confident of each k rows) - each click's
-cost bounded. The heat job takes every signal (`sig: -1`: the lane's frequencies are one signal each in the log) and
-an image at the playhead's second, then one at each `BH_PH_STEP` (2 s x the speed) when a bearing came since the last
-(the heat job's `fxT` / `fxDt`: a snapshot before the first row at or after each boundary; without them the job is as
-before). The first image is on the map when the engine passes the playhead; playing on picks the job's images
-(`bhPhOf`) - no new export while the playhead stays in the job's span.
+**Cost** (the C++ engine - no fast path -, thread CPU time on the dev machine, x86 at load 6 - 20). An add and a removal
+cost about the same (16 - 34 ms per record with the load: the 256 x 256 x 9 coarse grid). Below the cap a map at
+1 s points pays per second one add, one removal and a rebuild share (N records rebuilt every 2000 removals: N / 2000
+adds) - 2.1 adds' worth at 3 min, 4 at the cap; before it was 1 add plus the thinning's rebuild share (1 at the cap).
+At the cap, 6000 records back to back: 32.4 ms per record vs 21.9 ms before (1.5x on average, ~2x once at the cap).
+A Pi 4 is ~3 - 4x slower: at the cap at 1 s points ~0.2 - 0.26 s of a core per second per map (before ~0.1 - 0.13).
+Not measured on a Pi. Fewer rebuilds (every 4000 removals: 3 adds' worth) or double-precision grids would cut it.
 
-**Cost** (dev machine, x86, load 30-50 from other jobs; the user's store copied 2026-12-21: D0 alone, 18 Dec 19:23 -
-21 Dec 14:25, 52 lane blocks on 17 tracks, 63,311 seconds; `w18b/out/exptime_lane.txt`, `exptime_1.txt`, `prof_38.txt`).
+**How (page).** `bhPhSubj` gives t0 = max(store's oldest, T + 1 - X*60); the job's key includes X and the Range, so a
+change of either asks again. The worker (`lrHeat`, `live: true, winMs`) drops records older than each record's and
+each image's moment minus X before it, takes an image at each 2 s boundary where a record came or one left, and of
+the records before the first image keeps only the newest 4000. The export is thinned past `BH_PH_MAX_ROWS` (20000):
+exact for a window + 600 s (`BH_PH_AHEAD`) of up to 20000 rows (X <= ~320 min at 1 row/s).
 
-| Export (3 runs each) | rows | bytes | time |
-|---|---|---|---|
-| L0, its whole history to 14:22:55, not thinned (&max=400000) | 43,722 | 23.2 MB | 0.91 - 1.17 s |
-| L0, &max=20000 | 14,600 (every 3) | 7.7 MB | 0.62 - 0.90 s |
-| L0, &max=4000 (this page's) | 3,998 (every 11) | 2.1 MB | 0.45 - 0.62 s |
-| track 38 (1090 MHz), 24 h | 20,935 | 11.1 MB | 0.43 - 0.61 s |
-| track 10, 24 h | 1,582 | 0.86 MB | 0.08 - 0.10 s |
+**Not exact / open.** The live map's latency (a record reaches it 1 - 3 s after its second) makes the live map at
+"now" lack the newest second or two that the past at that second has, and its window's start differs by as much.
+The DF panel's VFO select still decides which VFO's raster the live map draws; the past follows the timeline's lane.
+Widening the window does not bring dropped records back into the live map (the past has them). The session file
+(`rdf_session.bin`) is kept: a resumed map is cut to the window at the next pass.
 
-- The lane's whole history unthinned is at the 1 s line here (0.9 - 1.2 s) and would take several seconds on a Pi;
-  thinned to 4,000 rows it stays under 0.65 s. The page's engine is the larger cost: 20,034 records 15.1 s (a 128-cell
-  grid 12.8 s - not worth it), 4,028 rows 4.2 s, 1,838 rows 2.2 s, the 95 % radius 6.1 / 6.3 / 5.7 km (a fixed
-  station: the range along the bearing dominates).
-- A click -> the lane's first image (4,000 rows): 1.6 s at load 3 (fetch 0.3 s, read 0.13 s, engine ~1.1 s), 3.1 -
-  3.2 s at load 35 - 50; a frequency (track 10, 1,463 records) 1.1 s. Playing: no export, the image changes every
-  2.0 - 2.1 s.
-
-**Not exact / open.** A lane's history past 4,000 rows is thinned (1 in 11 on this store; the live map used every
-record), and the cost grows with the store (each click reads the lane from its first row). Proposed, not built (a
-receiver change): checkpoints of the live map per lane (and per track) kept by the receiver - the playhead's image
-then one read of the last checkpoint before it plus the rows since, exact and well under a second on a Pi.
-
-**Tests** (`w18b/e2e/`): `t_pasthm.py` (the user's store, real clicks: a click at 14:22:55 -> the lane from its first
-row to the playhead's second, "Heat map · D0 · to 14:22:54", the moment over it, heat pixels on the map canvas; a later
-click -> t1 follows, sampled every 50 ms: never blank; D0 on track 10 then: still the lane; the frequency filter (a
-click on the block's frequency): track 10 alone, "Heat map · D0 415.6378"; its x: the lane's again; play 14 s ->
-images 2 s apart, never blank, within 2 s of the playhead; Remove -> gone, the lane stays without, the filter shows
-its own; a range's heat map wins, its Remove brings the lane's back; LIVE -> gone at once, nothing asked; 1920 and
-390 px). On b139d706's page it fails. `t_pasthm_nopos.py` (no position: "no position then", no image).
-`x13/t_idheat_ph.py` (`t_idheat.py` with W18-B's steps: chips A / B in PAST -> each ID's heat map up to the playhead,
-hot cells along its own bearing, its line; let go -> the lane's; the view's heat map wins, A over it as W12; LIVE).
+**Tests** (`w19/`): `e2e/t_livepast.py` (fixed and drive, X = 3 min: the live maps age out, a retune of D1 keeps both
+frequencies, the past at each capture's second vs the live map), `wcmp/wcmp.py` (the JS port vs the C++ engine with
+the window, headless Chromium: node here is 12), W18-B's `t_pasthm.py` / `t_pasthm_nopos.py` and the x13 ID rig.
 
 ## A chip's ID not heard at the playhead's second (2026-12-20, work order W14-CHIP)
 

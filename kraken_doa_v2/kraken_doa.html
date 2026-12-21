@@ -810,8 +810,6 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-rbar .btn {height:24px;display:inline-flex;align-items:center;gap:4px;padding:0 7px;flex:none;white-space:nowrap}
 .bh-rbar .bh-sel-t {margin:0 4px;color:var(--t1);white-space:nowrap}
 .bh-rbar.nar .rb-l {display:none}   /* (a narrow graph: the icons alone - their names in the tips - one line) */
-.bh-rbar.nar #bh-rheat .rb-l {display:inline}
-.bh-rbar.nar.nar2 #bh-rheat .rb-l {display:none}   /* (the phone: the heat map's name too - one line) */
 .bh-rbar.nar2 {flex-wrap:nowrap;gap:3px} .bh-rbar.nar2 .btn {padding:0 5px} .bh-rbar.nar2 .bh-sel-t {min-width:0;overflow:hidden;text-overflow:ellipsis;margin:0 2px}   /* (one line over a small graph: the readout gives way - its words in its tip) */
 .bh-tr #bh-selbtn.on {border-color:#7ab8f7;color:#fff;background:rgba(122,184,247,.25)}
 .bh-tr #bh-silbtn.on {border-color:#7ab8f7;color:#fff;background:rgba(122,184,247,.25)}
@@ -4772,7 +4770,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <button type="button" class="btn sm" id="bh-xbtn" onclick="bhPopToggle('x')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-xpop" aria-label="Export" title="Export a span of the recording to a file"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="bh-xl">Export</span><span class="bh-xpct" id="bh-xpct"></span></button>
                 <!-- the window's "..." menu (bhPopToggle('more')): what the window does beyond the timeline -->
                 <button type="button" class="btn sm bh-viewb" id="bh-viewbtn" onclick="bhPopToggle('view')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-viewpop" title="Graph options: colour scale, peak line, bearing frame"><svg class="ic" aria-hidden="true"><use href="#i-sliders"/></svg><span>View</span></button>
-                <button type="button" class="btn sm" id="bh-morebtn" onclick="bhPopToggle('more')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-morepop" aria-label="More" title="More: heat map on the map, open a file"><svg class="ic" aria-hidden="true"><use href="#i-more"/></svg></button>
+                <button type="button" class="btn sm" id="bh-morebtn" onclick="bhPopToggle('more')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-morepop" aria-label="More" title="More: open a file"><svg class="ic" aria-hidden="true"><use href="#i-more"/></svg></button>
               </span>
               <span class="bh-hf">
                 <button class="btn sm" type="button" id="bh-open" onclick="lrOpenDialog()" aria-label="Open a DoA log" title="Open a DoA log (.csv, .sqlite, .db + its -wal) from this computer, or drop it here"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open</span></button>
@@ -4956,12 +4954,14 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div class="bh-row">
                 <label title="Hide silence: gaps shorter than this stay; longer ones fold into a squiggle">Join bursts closer than <select id="bh-silg" onchange="bhSilGap(this.value)"><option value="2">2 s</option><option value="5">5 s</option><option value="15">15 s</option><option value="60">1 min</option></select></label>
               </div>
+              <div class="bh-row rdf-winl" hidden>
+                <label title="Bearings older than this leave the heat map, live and in the past">Window <input type="number" id="bh-win" min="1" max="1440" step="1" style="width:56px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetWin(this.value)"> min</label>
+              </div>
           </div>
-          <!-- the window's "..." menu: the heat map of the view (what Replay did: the present loader, bhReplay) and the
-               timeframes selected for it (Select: until stage 4's range selection) -->
+          <!-- the window's "..." menu: open a file (W19: the heat map follows the playhead / the selected ranges by
+               itself - no "Heat map of the view") -->
           <div class="view-pop bh-pop" id="bh-morepop" role="dialog" aria-label="More" hidden>
             <div class="bh-zooms">
-              <button class="btn sm" type="button" id="bh-heat" onclick="bhPopClose(false); bhRangeHeat(true)" title="Show the view's track, bearings and heat map on the map"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg><span>Heat map of the view</span></button>
               <!-- (2026-12-20: a receiver with recordings opens files from the top line's Recordings - brcOnStatus) -->
               <button class="btn sm" type="button" id="bh-openf" onclick="bhPopClose(false); bhFilesSet(true)" title="Open a file from the receiver or this computer in the timeline"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open a recording file…</span></button>
             </div>
@@ -5130,10 +5130,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                    strip a user pans with, the plot, the transport): the graph gives up its height while a range is selected -->
               <div class="bh-rbar" id="bh-rbar" role="toolbar" aria-label="Selected range" hidden>
                 <span class="bh-sel-t" id="bh-sel-t"></span>
-                <button type="button" class="btn sm" id="bh-rheat" aria-label="Heat map on the map" onclick="bhRangeHeat(false)" title="Show the selected range's track, bearings and heat map on the map"><svg class="ic" aria-hidden="true"><use href="#i-map"/></svg><span class="rb-l">Heat map on the map</span></button>
                 <button type="button" class="btn sm" id="bh-rexp" aria-label="Export" onclick="bhRangeExport()" title="Export the selected range"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="rb-l">Export…</span></button>
                 <button type="button" class="btn sm" id="bh-rzoom" aria-label="Zoom to it" onclick="bhRangeZoom()" title="Zoom the graph to the selected range"><svg class="ic" aria-hidden="true"><use href="#i-fit"/></svg><span class="rb-l">Zoom to it</span></button>
-                <button type="button" class="btn sm" id="bh-selclr" aria-label="Clear" onclick="bhSelClear()" title="Clear the selected ranges; a heat map on the map stays"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg><span class="rb-l">Clear</span></button>
+                <button type="button" class="btn sm" id="bh-selclr" aria-label="Clear" onclick="bhSelClear()" title="Clear the selected ranges and their heat map"><svg class="ic" aria-hidden="true"><use href="#i-close"/></svg><span class="rb-l">Clear</span></button>
               </div>
               <canvas id="bh-hist" tabindex="-1" aria-label="Bearing history graph"></canvas>
             </div>
@@ -5251,6 +5250,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <div class="map-df-row">
                 <label title="Collect bearings for the heat map: driving with GPS, or at a fixed station - a static location or a typed GPS heading (Station Information) - which takes a bearing every few seconds on its own"><input type="checkbox" id="map-df-on" onchange="send('RDF:' + (this.checked ? 1 : 0))"> Collect</label>
                 <label title="Half-width of the heat map's grid - the grid moves with the vehicle (and keeps a confident estimate of the transmitter inside)">Range <input type="number" id="map-df-range" min="1" max="50" step="1" style="width:44px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetRange(this.value)"> km</label>
+                <label class="rdf-winl" title="Bearings older than this leave the heat map, live and in the past" hidden>Window <input type="number" id="map-df-win" min="1" max="1440" step="1" style="width:52px" onkeydown="if(event.key==='Enter'){event.target.blur()}" onchange="rdfSetWin(this.value)"> min</label>
                 <button type="button" class="map-btn" onclick="rdfCentreEst()" title="Centre the map on the estimated transmitter"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg></button>
                 <button type="button" class="map-btn" onclick="rdfReset()" title="Forget the bearings collected (the shown VFO / radio, or all)">Reset</button>
               </div>
@@ -24907,7 +24907,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
            ['rdfLines', 'Lines', 'Bearing lines: from each lobe\'s peak to the edge of the map (one radio / aircraft: also its earlier bearings), and the bearings taken while driving'],
            ['rdfHeat', 'Heat', 'Where the transmitter probably is (one VFO at a time)']],
       tools: [['vs', 'Viewshed', 'Viewshed: the ground in line of sight of an antenna at the station or any place you pick (right-click the map, a marker or a mast), over the terrain, anywhere in the world (terrain loaded online) - or, in its Signal mode, how reliably the signal gets there, also without line of sight (path loss over the terrain, link budget, clutter, fading)'],
-              ['lr', 'Replay', 'The replay on the map: a DoA log of a drive - the KrakenSDR Android app\'s (.csv / .sqlite) or a file of this receiver\'s DoA Recording - or a range of the recording (the Timeline\'s Heat map on the map): its track, bearings, lobes and the heat map of where the transmitter is. On: drawn on the map, and a file opens in the Timeline (with nothing loaded: the window lists the files to open - or drop one on the map). Off: nothing of it on the map - it stays loaded'],
+              ['lr', 'Replay', 'The replay on the map: a DoA log of a drive - the KrakenSDR Android app\'s (.csv / .sqlite) or a file of this receiver\'s DoA Recording - or the ranges selected in the Timeline: its track, bearings, lobes and the heat map of where the transmitter is. On: drawn on the map, and a file opens in the Timeline (with nothing loaded: the window lists the files to open - or drop one on the map). Off: nothing of it on the map - it stays loaded'],
               ['rg', 'Range', 'Range from signal strength: where the transmitter of the selected lobe probably is - its measured level against the path loss over the terrain (ITU-R P.1812) and your estimate of its EIRP', 'coh-only']]
     };
     groups = groups || ['base', 'show', 'df', 'tools'];
@@ -26192,7 +26192,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const maps = rdfShownMaps();
     // heat map (coarse, then the fine grid around the estimate)
     const hk = rdfHeatKey();
-    if (mapState.rdfHeat && hk !== null && rdfGrids[hk]) {
+    // (LIVE with a frequency filter / a picked ID: that heat map from the history in place of the receiver's - bhPh, W19)
+    const phl = typeof bhPhLive === 'function' && bhPhLive() && bhPhOn() && !bhPh.off, phv = phl && bhPh.shown ? bhPh.shown.job.S.v : null;
+    if (phl) bhPhDraw(c);
+    else if (mapState.rdfHeat && hk !== null && rdfGrids[hk]) {
       c.save();
       c.imageSmoothingEnabled = true;
       c.globalAlpha = 0.8;
@@ -26219,7 +26222,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // estimates: cross + 95 % ellipse
     for (const mp of maps) {
       const G = rdfGrids[mp.key], e = G && G.m.est;
-      if (!e) continue;
+      if (!e || (phl && mp.key === rdfGk(phv, ''))) continue;
       const [x, y] = mapLatLonToScreen(e.lat, e.lon), mpp = rdfMpp(e.lat), col = mp.col;
       c.save();
       c.strokeStyle = '#000'; c.lineWidth = 4;
@@ -26567,6 +26570,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (document.activeElement !== on) on.checked = !!rdfStatus.on;
     const rg = $id('map-df-range');
     if (document.activeElement !== rg) rg.value = rdfStatus.range_km;
+    rdfWinRender();
     rdfGateLine();
     let h = '';
     if (!vs.length) h = '<span class="w" title="It needs DoA on, the coherent mode and a signal in the VFO">No DoA results yet</span>';
@@ -26799,6 +26803,18 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const km = Math.round(parseFloat(v));
     if (km >= 1 && km <= 50) send('RDF_RANGE_KM:' + km);
     else rdfRenderPanel();
+  }
+  // the heat map's sliding window (RDF_WINDOW_MIN, W19): the DF panel's and the Timeline View's field, from the status
+  // (no optimistic update); a receiver without it: hidden
+  function rdfSetWin(v) {
+    const n = Math.round(parseFloat(v));
+    if (n >= 1 && n <= 1440) send('RDF_WINDOW_MIN:' + n);
+    else rdfWinRender();
+  }
+  function rdfWinRender() {
+    const w = rdfStatus && +rdfStatus.window_min > 0 ? +rdfStatus.window_min : 0;
+    for (const e of document.querySelectorAll('.rdf-winl')) if (e.hidden !== !w) e.hidden = !w;
+    for (const id of ['map-df-win', 'bh-win']) { const e = $id(id); if (e && w && document.activeElement !== e && e.value !== String(w)) e.value = w; }
   }
   // Reset (the DF panel's, drive mode's): what is shown when it is pressed - a radio, a VFO or
   // all - is what the question names and what goes when the answer is yes, whatever is selected
@@ -37733,8 +37749,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         this.records++;
         this.ver++;
       }
-      // r into the cells [i0, i1) x [j0, j1)
-      addRect(r, i0, i1, j0, j1) {
+      // r out again (the sliding window: a record aged out - the fast path's sums are the solver's)
+      sub(r) {
+        if (!this.fp) this.addRect(r, 0, this.n, 0, this.n, -1);
+        this.records--;
+        this.ver++;
+      }
+      // r into the cells [i0, i1) x [j0, j1) (sg -1: out)
+      addRect(r, i0, i1, j0, j1, sg = 1) {
         if (i0 >= i1 || j0 >= j1) return;
         const ell = rdfEll(r);
         const [er, nr] = rdfToEnu(this.lat0, this.lon0, r.lat, r.lon);
@@ -37753,7 +37775,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
               x -= RB * Math.floor(x / RB);
               let i = x | 0;
               if (i >= RB) i -= RB;
-              L[k * cells + c] += ell[i] + (x - i) * (ell[i + 1] - ell[i]);
+              L[k * cells + c] += sg * (ell[i] + (x - i) * (ell[i + 1] - ell[i]));
             }
           }
       }
@@ -38117,6 +38139,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // 1.5x the vehicle's move), the fine one the estimate; past RDF_REANCHOR_M
     // from its frame's origin a window gets a new frame there
     const RDF_REANCHOR_M = 100000, RDF_KEEP_EST = 0.7, RDF_FINE_N = 128, RDF_FOLLOW_STEP = 2;
+    const RDF_MAX_RECS = 4000;      // records a map keeps (rdf_engine.cpp MAX_RECORDS): past it the newest
+    const RDF_ONE_PLACE_M = 15;     // every record this close to the first: one place (rdf_mapper.hpp ONE_PLACE_M)
     // opt.fast: the fast path while every record is from one position (RdfGrid fpOn; the first from elsewhere ends
     // it: the grids' L made, the records added one by one from there); opt.partial (with fast): a record's estimate
     // only as far as its decisions need it (est.part: at the window's edge) - full() completes it
@@ -38214,26 +38238,43 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         for (const r of this.recs) this.fine.add(r);
       }
       add(r) {
+        // (full: the oldest out - the newest RDF_MAX_RECS kept, rdf_engine.cpp Solver::add)
+        if (this.recs.length >= RDF_MAX_RECS) this.drop(this.recs.splice(0, this.recs.length - RDF_MAX_RECS + 1));
         if (this.fast) this.fpAdd(r);
         this.recs.push(r);
-        if (this.recs.length > 4000) {
-          // thin the older half and start over - the window where it is
-          const half = this.recs.length >> 1;
-          this.recs = this.recs.filter((x, i) => i >= half || i % 2 === 0);
-          if (this.fp) {
-            const S = this.fp.S.fill(0);
-            for (const x of this.recs) for (let q = 0; q <= RB; q++) S[q] += x.ell[q];
-          }
-          const [la, lo] = this.coarse ? this.coarse.centre() : [r.lat, r.lon];
-          this.rebuildCoarse(la, lo);
-          this.updateFine(true);
-          this.refresh();
-          return;
-        }
         if (!this.coarse) this.rebuildCoarse(r.lat, r.lon);
         else { this.followCoarse(r, this.recs.length - 1); this.coarse.add(r); }
         if (this.fine) this.fine.add(r);
         this.updateFine(false);
+        this.refresh();
+      }
+      // every record older than t (ms) out - the sliding window (Solver::drop_before); true when one went
+      dropBefore(t) {
+        if (!this.recs.some(r => r.t < t)) return false;
+        const out = this.recs.filter(r => r.t < t);
+        this.recs = this.recs.filter(r => r.t >= t);
+        this.drop(out);
+        return true;
+      }
+      // out: just taken from this.recs - subtracted (the grids built again after RDF_MAX_RECS / 2 removals)
+      drop(out) {
+        if (this.fp) { const S = this.fp.S; for (const x of out) { const e = rdfEll(x); for (let q = 0; q <= RB; q++) S[q] -= e[q]; } }
+        if (!this.recs.length) {
+          this.coarse = this.fine = null; this.est = {valid: false}; this.estGrid = null; this.pull = null; this.subs = 0;
+          if (this.fp) this.fp.S.fill(0);
+          return;
+        }
+        this.subs = (this.subs || 0) + out.length;
+        if (this.subs >= RDF_MAX_RECS / 2) {
+          this.subs = 0;
+          if (this.fp) { const S = this.fp.S.fill(0); for (const x of this.recs) { const e = rdfEll(x); for (let q = 0; q <= RB; q++) S[q] += e[q]; } }
+          const [la, lo] = this.coarse.centre();
+          this.rebuildCoarse(la, lo);
+          this.updateFine(true);
+        } else {
+          for (const x of out) for (const g of [this.coarse, this.fine]) if (g) g.sub(x);
+          this.updateFine(false);
+        }
         this.refresh();
       }
     }
@@ -39290,6 +39331,34 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // or after it and only when a record came since the one before; the page's heat map up to the playhead, bhPh)
       const fx = m.fxDt > 0;
       let fxT = fx ? +m.fxT : Infinity, fxRecs = -1;
+      // (m.live - the heat map up to the playhead, W19: as the live map's engine (rdf_mapper) - the sliding window
+      // m.winMs (records older than a moment's - each image's, each record's - minus it out), every record held within
+      // RDF_ONE_PLACE_M of the first: one place, a direction only, no estimate; of the records before the first image
+      // only the newest RDF_MAX_RECS (the others would leave the map before it: RdfSolver.add)
+      const LIVE = !!m.live, win = LIVE && m.winMs > 0 ? +m.winMs : 0;
+      const ages = t => win > 0 && solver.recs.length > 0 && solver.recs[0].t < t - win;   // (one leaves the window by t)
+      const age = t => ages(t) && solver.dropBefore(t - win);
+      const onePlace = () => {
+        const R = solver.recs;
+        if (!R.length) return false;
+        for (let q = 1; q < R.length; q++) if (rdfDistM(R[0].lat, R[0].lon, R[q].lat, R[q].lon) > RDF_ONE_PLACE_M) return false;
+        return true;
+      };
+      let keep = null;   // the rows of the records before the first image the live map holds then (null: every one)
+      if (LIVE && fx) {
+        let ri = [], pts = true;
+        for (const i of idx) {
+          if (o.t[i] >= fxT) break;
+          if (!(o.pf && o.pf[i] & 2)) { pts = false; break; }   // (a frame's row - an older recording: through the gate, as before)
+          if (Number.isFinite(o.lat[i]) && o.pf[i] & 4 && o.pi[i] >= 0) ri.push(i);
+        }
+        if (pts && ri.length > RDF_MAX_RECS) {
+          const lobe = i => { const pj = o.pi[i]; return rdfRowToLobe(o.pq.subarray(pj * 360, pj * 360 + 360), o.pm[pj], o.ph[pj]); };
+          const a = [];   // (from the newest back: a row without its lobe never reached the live map)
+          for (let j = ri.length - 1; j >= 0 && a.length < RDF_MAX_RECS; j--) if (lobe(ri[j])) a.push(ri[j]);
+          keep = new Set(a);
+        }
+      }
       const solver = new RdfSolver(m.rangeKm, 256, {fast: true, partial: !!m.last || fx}), gate = new RdfGate();
       L.solver = solver;   // (offline tests compare it with the C++ engine)
       const T0 = o.t[idx[0]], T1 = o.t[idx[idx.length - 1]];
@@ -39385,18 +39454,28 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         lastRow = x;
       };
       const snap = tc => {
-        const e = solver.est, g = solver.estGrid, off = g ? g.offset(e) : {off: 0, sd: 0};
-        return {t: tc, recs, est: lrEstJson(e, off), coarse: lrGridJson(solver.coarse), fine: lrGridJson(solver.fine)};
+        if (age(tc) && solver.partial) solver.full();   // (the window at the image's moment)
+        const e = solver.est, g = solver.estGrid, off = g ? g.offset(e) : {off: 0, sd: 0}, o1 = LIVE && onePlace();
+        // (live: the records held - as the live map counts them - and one place)
+        return {t: tc, recs: LIVE ? solver.recs.length : recs, one: LIVE ? o1 : undefined, est: o1 ? null : lrEstJson(e, off),
+                coarse: lrGridJson(solver.coarse), fine: lrGridJson(solver.fine)};
+      };
+      // (fx: the images at every boundary up to t (ms) - where a record came, or one left the window, since the one before)
+      let snaps = null, ests = null;
+      const fxTo = t => {
+        while (fxT <= t) {
+          if (recs !== fxRecs || ages(fxT)) { full(ests); snaps.push(Object.assign(snap(fxT), {at: fxT})); fxRecs = recs; fxT += m.fxDt; }
+          else if (win) fxT += m.fxDt;
+          else fxT += Math.max(1, Math.ceil((t - fxT + 1) / m.fxDt)) * m.fxDt;   // (nothing new meanwhile)
+        }
       };
       const step = () => {
         if (job !== my) return;
-        const t0 = performance.now(), snaps = [], ests = [], plc = [];
+        const t0 = performance.now(), plc = [];
+        snaps = []; ests = [];
         while (k < idx.length && performance.now() - t0 < 80) {
           const i = idx[k++], lat = o.lat[i], lon = o.lon[i], hdg = o.hdg[i], mode = o.mode[i];
-          if (fx && o.t[i] >= fxT) {
-            if (recs !== fxRecs) { full(ests); snaps.push(Object.assign(snap(fxT), {at: fxT})); fxRecs = recs; fxT += m.fxDt; }
-            if (o.t[i] >= fxT) fxT += Math.ceil((o.t[i] - fxT + 1) / m.fxDt) * m.fxDt;   // (nothing new meanwhile)
-          }
+          if (fx && o.t[i] >= fxT) fxTo(o.t[i]);
           if (sel && !inSel(o.t[i])) { why.unsel++; continue; }
           if (!Number.isFinite(lat)) { why.nopos++; continue; }
           if (o.pf && o.pf[i] & 2) {
@@ -39406,8 +39485,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
             if (!(o.pf[i] & 4) || o.pi[i] < 0) { why.offmap++; continue; }
             const pj = o.pi[i], p = rdfRowToLobe(o.pq.subarray(pj * 360, pj * 360 + 360), o.pm[pj], o.ph[pj]);
             if (!p) { why.nolobe++; continue; }
+            if (keep && o.t[i] < m.fxT && !keep.has(i)) { why.used++; why.points++; recs++; continue; }   // (out by then)
             why.used++; why.points++;
             const r = {t: o.t[i], lat, lon, conf: Number.isFinite(o.conf[i]) ? o.conf[i] : 0, frames: (o.pf[i] >>> 8) & 1023, p};
+            age(r.t);
             solver.add(r);
             recs++;
             lastTc = o.t[i];
@@ -39450,6 +39531,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           const conf = Number.isFinite(o.conf[i]) ? o.conf[i] : 0;
           const r = gate.add(o.t[i], lat, lon, p, conf, R);
           if (!r) continue;
+          age(r.t);
           solver.add(r);
           recs++;
           // a record is known when the frame that closed its window came
@@ -39460,7 +39542,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         }
         const done = k >= idx.length;
         if (!fx && unsnapped && (done || (m.last && performance.now() - snapWall >= 300))) { full(ests); snaps.push(snap(lastTc)); unsnapped = false; snapWall = performance.now(); }
-        if (fx && done && recs !== fxRecs) { full(ests); snaps.push(Object.assign(snap(fxT), {at: fxT})); fxRecs = recs; }
+        if (fx && done) fxTo(Math.max(fxT, +m.fxEnd || 0));
         const tr = [];
         for (const s of snaps) for (const g of [s.coarse, s.fine]) if (g) tr.push(g.data.buffer);
         postMessage({op: 'heat', job: my, pct: Math.round(100 * k / idx.length), done, snaps, ests, why, recs, places: plc, fxT: fx ? fxT : undefined}, tr);
@@ -46590,7 +46672,7 @@ function bhSelPut(S) {
   mapDraw();
 }
 // add a range (the log's ms): a file's (its heat map follows), else the recording's - only selected: nothing is fetched,
-// the playhead and the clock stay (stage 4: the range bar's "Heat map on the map" fetches - bhRangeHeat)
+// the playhead and the clock stay (W19: their heat map follows by itself - bhSelAuto)
 function bhSelAddMs(a, b) {
   if (bhRpView()) { bhSelPut(lrSelAdd(lrSelStored(), a, b, lrSelRows(), lr.idx.length)); return; }
   if (bhModeNow() !== 'live') return;
@@ -46631,10 +46713,9 @@ function bhSelRender() {
   // (its own line above the graph: shown or hidden, the graph's height changes - measured again, drawn)
   if (bar && bar.hidden !== !on) { bar.hidden = !on; bhSizeDirty(); bhDrawSoon(); }
   if (bar && on) { const w = bar.parentElement ? bar.parentElement.clientWidth : 999; bar.classList.toggle('nar', w < 760); bar.classList.toggle('nar2', w < 480); }
-  for (const [id, h] of [['bh-rheat', file], ['bh-rexp', file], ['bh-rzoom', file]]) { const x = $id(id); if (x && x.hidden !== h) x.hidden = h; }
-  const vh = $id('bh-heat');
-  if (vh) { const h = !!S.length || file; if (vh.hidden !== h) vh.hidden = h; }
+  for (const [id, h] of [['bh-rexp', file], ['bh-rzoom', file]]) { const x = $id(id); if (x && x.hidden !== h) x.hidden = h; }
   bhRangeSpanOpt();
+  bhSelAuto();
   let h, tip;
   if (!S.length) {
     h = '';   // (no range: the bar is hidden)
@@ -51109,7 +51190,7 @@ function bhMapBadge() {
   // (the heat map up to the playhead - PAST only: what it is of, to when; Remove)
   const ph = bhPhLine();
   if (ph) R.push({k: 'q', t: ph, h: t2 => `<div class="mp-r ph" title="The heat map up to the playhead">${icon('map')}<span class="mp-t">${t2}</span>` +
-                                            `<button type="button" class="x" onclick="bhPhRemove()" title="Hide this heat map until LIVE">Remove</button></div>`});
+                                            `<button type="button" class="x" onclick="bhPhRemove()" title="Hide this heat map">Remove</button></div>`});
   // (a range's heat map on the map - in LIVE or PAST: what it is of, Remove; blue like its band on the timeline - the
   // playhead's bearing is amber)
   if (lrReady && lrOpen && lrRng()) {
@@ -51238,7 +51319,7 @@ setInterval(() => {
 // --- a range and its actions (TL_SPEC 5.2, 2.3; bearing-history.md "The map, ranges, files (stage 4)") ---------------
 // Ranges are selected by Shift (or Ctrl / Cmd) + drag on the graph or a lane, a drag with the transport's range toggle on
 // (touch), or the keys [ and ] (the start, then the end, at the playhead). Selecting moves neither the playhead nor the
-// clock. The bar over the graph (#bh-rbar, bhSelRender): Heat map on the map, Export..., Zoom to it, Clear.
+// clock. The bar over the graph (#bh-rbar, bhSelRender): Export..., Zoom to it, Clear (their heat map by itself: bhSelAuto).
 let bhRgMark = null;   // the [ key's start (s), waiting for ]
 function bhRangeKey(start) {
   if (!bhSelCan()) return;
@@ -51275,8 +51356,8 @@ function bhRangeSubj(heat) {
   if (!vs) return null;
   return {vfo: v, track: +vs.track, mhz: +vs.mhz, label: bhSubjName(v, vs.mhz), short: bhSubjName(v, vs.mhz)};
 }
-// Heat map on the map: the selected ranges' (view: the view's - the "..." menu's "Heat map of the view") station track,
-// bearings and heat map, fetched from the recording (bhReplay) - the window's clock and graph stay
+// the selected ranges' (view: the view's - an ID picked on a receiver without the sliding window) station track, bearings
+// and heat map, fetched from the recording (bhReplay) - the window's clock and graph stay
 function bhRangeHeat(view, auto) {
   const subj = bhRangeSubj(true);
   if (!subj || !bhStatus || bhStatus.interval_ms === undefined) { bhReplay(null); return; }   // (it says why there is nothing)
@@ -51288,6 +51369,27 @@ function bhRangeHeat(view, auto) {
   const what = view ? 'the view' : S.length === 1 ? 'a range' : S.length + ' ranges';
   bhReplay({t0, t1, spans: !view && bhP3() && sp.length <= 64 ? sp : null, subj, sel: S, auto: !!auto,
                    label: `${subj.short} · ${bhTime(t0, true, true)} – ${bhTime(t1, true, !bhSameDay(t0, t1))}${view ? '' : ' · ' + what}`, what});
+}
+// Selection mode (W19): the selected ranges' heat map on the map by itself - their rows only, no window - asked
+// BH_SEL_HEAT_MS after the ranges (or the subject) last changed, the latest only (bhReplay cancels the one before);
+// cleared: gone - the heat map up to the playhead, or the live map, back
+const BH_SEL_HEAT_MS = 600;
+let bhSelHt = {key: '', tm: null};
+function bhSelAuto() {
+  if (bhRpView() || bhModeNow() !== 'live') { bhSelHt.key = ''; return; }   // (a file's heat map follows its ranges already)
+  // (the key: the ranges and the lane / frequency - a pick and its letting go bring their own: bhIdHeatOnPick / Unpick)
+  const S = bhSelShown(), sj = S.length && bhSelCan() ? bhRangeSubj(false) : null;
+  const k = sj ? S.map(q => q.t0 + '-' + q.t1).join(',') + '|' + sj.track : '';
+  if (k === bhSelHt.key) return;
+  bhSelHt.key = k;
+  clearTimeout(bhSelHt.tm);
+  bhSelHt.tm = setTimeout(() => {
+    bhSelHt.tm = null;
+    if (bhSelHt.key !== k) return;
+    if (k) { bhRangeHeat(false, false); return; }
+    const mine = (lr && lrRng() && lr.src && (lr.src.sel || []).length) || (bhRpFetch && bhRpFetch.rng && (bhRpFetch.rng.sel || []).length);
+    if (mine) { bhRpCancel(); lrClose(); }
+  }, BH_SEL_HEAT_MS);
 }
 // --- an ID's heat map (2026-12-20; bearing-history.md "An ID's heat map") -------------------------------------------
 // A click on an ID (its chip, its sub-lane, its row in the IDs list: bhIdPick) shows THAT ID's heat map on the map at
@@ -51334,18 +51436,22 @@ function bhIdHeatOnUnpick() {
 // --- the heat map up to the playhead (W18-B, 2026-12-21; bearing-history.md "The heat map up to the
 // playhead") ---------------------------------------------------------------------------------------------------------
 // In PAST, with no range's or file's drawings on the map, the map shows the heat map of the selected decimator lane
-// as a whole (every frequency it was on: the export's track=L<vfo>) from its first recorded row up to the playhead's
-// second; a frequency filter (or an earlier frequency's lane): that frequency's rows; a picked ID: that ID's (&id=,
-// as an ID's heat map - in PAST up to the playhead, bhIdHeatOnPick). The export and the replay engine as for a range's heat map, in a worker of its own (lr is untouched). One job reads
+// as a whole (every frequency it was on: the export's track=L<vfo>) over the heat map's window up to the playhead's
+// second (W19: the rows of [T - X, T], X the receiver's RDF_WINDOW_MIN - the live map's records then, drawn by its
+// rules); a frequency filter (or an earlier frequency's lane): that frequency's rows; a picked ID: that ID's (&id=,
+// as an ID's heat map - up to the playhead, bhIdHeatOnPick). In LIVE a frequency filter or a picked ID shows the
+// same up to now (bhPhLive, asked again every BH_PH_LIVE_MS) in place of the receiver's whole-lane map. The export
+// and the replay engine as for a range's heat map, in a worker of its own (lr is untouched). One job reads
 // the span up to the playhead + BH_PH_AHEAD and takes an image at the playhead's second, then one every BH_PH_STEP
 // (only when a bearing came between): playing on shows those (at most one change in BH_PH_PLAY_MS); a playhead outside
 // the job's span starts a new one (the latest only). The image before stays until the new one is there; a scrub asks
-// on release. Remove hides it until LIVE or another subject.
+// on release. Remove hides it until LIVE or another subject. Selected ranges: their own heat map instead (bhSelAuto).
 const BH_PH_PLAY_MS = 2000;      // playing: at most one change of the image in this much wall time
 const BH_PH_AHEAD = 600;         // s worked out past the playhead by one job (x the speed)
 const BH_PH_STEP = 2;            // s between its images (x the speed)
 const BH_PH_NONE_MS = 2000;      // nothing recorded at the playhead this long: the image before goes
-const BH_PH_MAX_ROWS = 4000;     // the export's &max=: a denser span comes thinned (the most confident of k) - each click's cost bounded
+const BH_PH_LIVE_MS = 5000;      // LIVE with a frequency filter / an ID: its heat map asked again this often
+const BH_PH_MAX_ROWS = 20000;    // the export's &max=: a denser span comes thinned (the most confident of k); below it every row, the engine at most 4000 records (as live)
 // w: the worker; job: the one asked last {seq, S (subject at its start), s0, dt, b (its last second), snaps, until (the
 // last second known), done, st}; shown: what the map shows {job, snap, t (its second), st}
 let bhPh = {w: null, seq: 0, job: null, shown: null, off: '', at: -1e9, shownAt: -1e9, jump: false, asks: 0, last: null, cv: null, noneAt: 0};
@@ -51355,7 +51461,10 @@ let bhPhDrawn = null;   // what the map drew last (tests)
 function bhPhSubj(t) {
   const v = bhVfo(), dec = bhVfoDec(), t1 = Math.floor(t);
   if (v === null || v === undefined || !(t > 0)) return null;
-  const old = +bhStatus.oldest > 0 ? +bhStatus.oldest : 0;
+  // (W19: the heat map's sliding window - the rows of [t - X, t] as the live map holds them; a receiver without it:
+  // from the subject's first row)
+  const W = bhPhWin(), w0 = W > 0 ? t1 + 1 - W : 0, old = Math.max(+bhStatus.oldest > 0 ? +bhStatus.oldest : 0, w0);
+  const from = f => Math.max(f, w0);
   // (an ID picked: its rows only - a receiver without the ID filter shows none, never the lane's as the ID's)
   if (bhUi.id) {
     const I = bhIdHeatSubj();
@@ -51363,21 +51472,26 @@ function bhPhSubj(t) {
   }
   if (bhIsTk(v)) {   // (a frequency filter, an earlier frequency's lane: that frequency)
     const e = bhSubjStatus(v);
-    if (!e || !(+e.first > 0) || t1 < +e.first) return null;
+    if (!e || !(+e.first > 0) || t1 < from(+e.first)) return null;
     const name = bhUi.flt && typeof dec === 'number' ? 'D' + dec + ' ' + (+e.mhz).toFixed(4) : bhSubjName(v, e.mhz);
-    return {sk: 'T|' + e.track, v: typeof dec === 'number' ? dec : null, track: +e.track, name, t0: +e.first, t1};
+    return {sk: 'T|' + e.track, v: typeof dec === 'number' ? dec : null, track: +e.track, name, t0: from(+e.first), t1};
   }
-  if (bhLnCap()) return {sk: 'L|' + v, v, track: 'L' + v, name: 'D' + v, t0: old || t1 - 86400, t1};   // (the lane: every frequency it was on)
+  if (bhLnCap()) return t1 < old ? null : {sk: 'L|' + v, v, track: 'L' + v, name: 'D' + v, t0: old || t1 - 86400, t1};   // (the lane: every frequency it was on)
   // (a receiver without the lanes' wire: the VFO's current frequency)
   const s = bhVfoStatus(v);
-  if (!s || !(+s.track > 0) || !(+s.first > 0) || t1 < +s.first) return null;
-  return {sk: 'T|' + s.track, v, track: +s.track, name: 'D' + v + ' ' + (+s.mhz).toFixed(4), t0: +s.first, t1};
+  if (!s || !(+s.track > 0) || !(+s.first > 0) || t1 < from(+s.first)) return null;
+  return {sk: 'T|' + s.track, v, track: +s.track, name: 'D' + v + ' ' + (+s.mhz).toFixed(4), t0: from(+s.first), t1};
 }
+// the heat map's window (s): the receiver's RDF_WINDOW_MIN (its status' window_min); 0: a receiver before it
+function bhPhWin() { return typeof rdfStatus !== 'undefined' && rdfStatus && +rdfStatus.window_min > 0 ? +rdfStatus.window_min * 60 : 0; }
+// LIVE with a frequency filter or a picked ID (a receiver with the window): the map shows that filtered heat map from
+// the history at now, in place of the receiver's whole-lane one
+function bhPhLive() { return bhClk.live && (!!bhUi.flt || !!bhUi.id) && bhPhWin() > 0; }
 // a range's or an ID's heat map, or a file, on the map or being fetched / read: theirs wins
 function bhPhHeld() { return !!(lr && lrOpen) || !!bhRpFetch || !!(lrLoadMsg && lrLoadMsg.busy); }
 // it may be shown (and asked) now
 function bhPhOn() {
-  return bhReady && !bhClk.live && opMode === 'coherent' && !bhRpView() && bhModeNow() === 'live' && !!mapState.rdfHeat &&
+  return bhReady && (!bhClk.live || bhPhLive()) && opMode === 'coherent' && !bhRpView() && bhModeNow() === 'live' && !!mapState.rdfHeat &&
          !bhPhHeld() && !!bhStatus && bhStatus.interval_ms !== undefined;
 }
 function bhPhWorker() {
@@ -51397,7 +51511,7 @@ function bhPhStop() {
   if (bhPh.w) bhPh.w.postMessage({op: 'cancel'});
 }
 // a picked ID's heat map is this one's (PAST, no range selected, nothing else on the map) - not one over the view
-function bhPhTakesId() { return bhReady && !bhClk.live && opMode === 'coherent' && !bhRpView() && !bhRangeEnds() && !bhPhHeld() && !!mapState.rdfHeat; }
+function bhPhTakesId() { return bhReady && (!bhClk.live || bhPhWin() > 0) && opMode === 'coherent' && !bhRpView() && !bhRangeEnds() && !bhPhHeld() && !!mapState.rdfHeat; }
 // LIVE: nothing kept, nothing running (the worker stays for the next click: idle, its last log at most
 // BH_PH_MAX_ROWS rows)
 function bhPhReset() {
@@ -51417,16 +51531,21 @@ function bhPhOnClock(was) {
 }
 // the job covers second t of subject S: its image for t ({snap, t}), null while it has not got there, false: not covered
 function bhPhOf(J, S, t) {
-  if (!J || J.sk !== S.sk || t < J.s0 || t > J.b || (J.cut && t > J.until)) return false;
+  if (!J || J.sk !== S.sk || J.win !== bhPhWin() || J.rk !== bhPhRange() || t < J.s0 || t > J.b || (J.cut && t > J.until)) return false;
   const tj = J.s0 + Math.floor((t - J.s0) / J.dt) * J.dt;
   if (tj > J.until) return null;
   let sn = null;
   for (let i = J.snaps.length - 1; i >= 0; i--) if (J.snaps[i].sec <= tj) { sn = J.snaps[i]; break; }
-  return {snap: sn, t: tj};
+  // (exact: nothing came between the image's second and t - no image at the next step: no record then)
+  const nx = J.snaps.find(x => x.sec > tj);
+  const exact = tj === t || (nx ? nx.sec > tj + J.dt : J.until >= tj + J.dt);
+  return {snap: sn, t: exact ? t : tj, exact, wait: !exact && !nx && !J.done};
 }
+// the heat map's range: the live map's (the DF panel's Range), as the live map was drawn with it
+function bhPhRange() { return typeof rdfStatus !== 'undefined' && rdfStatus && +rdfStatus.range_km > 0 ? +rdfStatus.range_km : lrUi.range; }
 function bhPhPump() {
   if (!bhPhOn() || !bhMapSeen()) return;   // (held, hidden: what is shown stays, not drawn while held)
-  const S = bhPhSubj(bhClk.t);
+  const S = bhPhSubj(bhClk.live ? bhNow() - 1 : bhClk.t);   // (LIVE, filtered: the last whole second)
   // (nothing recorded at the playhead: gone - after BH_PH_NONE_MS, the lanes of a view just moved to may be on their way)
   if (!S) {
     if (!bhPh.noneAt) bhPh.noneAt = performance.now();
@@ -51436,9 +51555,20 @@ function bhPhPump() {
   bhPh.noneAt = 0;
   if (bhPh.off && S.sk !== bhPh.off) bhPh.off = '';   // (another subject: shown again)
   if (S.sk === bhPh.off || bhScrub) return;           // (a scrub: on release)
-  const now = performance.now(), J = bhPh.job, X = bhPhOf(J, S, S.t1);
-  if (X === null) return;   // (the job gets there)
-  if (X) {
+  const now = performance.now(), J = bhPh.job;
+  // (LIVE, filtered: a job runs to its end - its image of a second or two ago - then shown, and asked again every
+  // BH_PH_LIVE_MS; never replaced while it runs, however slow)
+  if (bhClk.live && J && J.sk === S.sk && J.win === bhPhWin() && J.rk === bhPhRange() && !J.err) {
+    if (!J.done) return;
+    const X0 = bhPhOf(J, J.S, J.b);
+    if (X0 && (!bhPh.shown || bhPh.shown.job !== J)) { bhPhShow(J, X0); return; }
+    if (now - bhPh.at < BH_PH_LIVE_MS) return;
+    bhPhAsk(S);
+    return;
+  }
+  const X = bhPhOf(J, S, S.t1);
+  if (X === null || (X && X.wait && !(bhClk.play && !bhPh.jump))) return;   // (the job gets there)
+  if (X && (X.exact || (bhClk.play && !bhPh.jump))) {   // (a click or a jump: that second's own image - playing: the job's steps)
     const sh = bhPh.shown;
     if (sh && sh.job === J && sh.t === X.t) return;
     if (bhClk.play && !bhPh.jump && now - bhPh.shownAt < BH_PH_PLAY_MS) return;
@@ -51449,7 +51579,11 @@ function bhPhPump() {
   if (bhClk.play && !bhPh.jump && now - bhPh.at < BH_PH_PLAY_MS) return;
   bhPhAsk(S);
 }
-setInterval(() => { if (bhReady && !bhClk.live) bhPhPump(); }, 250);
+setInterval(() => {
+  if (!bhReady) return;
+  if (!bhClk.live || bhPhLive()) bhPhPump();
+  else if (bhPh.job || bhPh.shown) { bhPhReset(); mapDraw(); }   // (LIVE, the filter / the ID let go: the live map back)
+}, 250);
 function bhPhShow(J, X) {
   const sn = X.snap, ok = !!(sn && sn.recs > 0 && sn.coarse);
   bhPh.shown = {job: J, snap: sn, t: X.t, st: ok ? 'ok' : J.why.nopos && !J.why.used ? 'nopos' : J.why.nohdg && !J.why.used ? 'nohdg' : 'none'};
@@ -51469,7 +51603,7 @@ function bhPhAsk(S) {
   bhPhStop();
   const sp = bhClk.speed || 1, b = Math.max(S.t1, Math.min(S.t1 + BH_PH_AHEAD * sp, Math.floor(bhNow()) - 1));
   const J = {seq: ++bhPh.seq, S, sk: S.sk, s0: S.t1, dt: BH_PH_STEP * sp, b, snaps: [], until: S.t1 - 1, done: false, cut: false,
-             why: {}, ctl: new AbortController(), t: performance.now()};
+             why: {}, ctl: new AbortController(), t: performance.now(), rk: bhPhRange(), win: bhPhWin()};
   bhPh.job = J; bhPh.at = J.t; bhPh.jump = false; bhPh.asks++;
   bhPhChanged();
   fetch(`bearing_history/export?t0=${S.t0}&t1=${b + 1}&track=${S.track}&fmt=sqlite&max=${BH_PH_MAX_ROWS}` + (S.idh ? '&id=' + encodeURIComponent(S.idh) : ''),
@@ -51494,7 +51628,9 @@ function bhPhOnWorker(ev) {
     J.tl = performance.now();
     if (!sg.length) { J.done = true; J.until = J.b; bhPhLast(J); bhPhPump(); return; }
     // (every signal: a lane's frequencies together, as its rows came)
-    bhPh.w.postMessage({op: 'heat', job: J.seq, sig: -1, rangeKm: lrUi.range, sel: [], fxT: (J.s0 + 1) * 1000, fxDt: J.dt * 1000});
+    // (live: as the live map - one place, its records thinned as the live map's - W19)
+    bhPh.w.postMessage({op: 'heat', job: J.seq, sig: -1, rangeKm: J.rk, sel: [], fxT: (J.s0 + 1) * 1000, fxDt: J.dt * 1000, fxEnd: (J.b + 1) * 1000,
+                        live: true, winMs: J.win * 1000});
     return;
   }
   if (m.op === 'heat' && m.job === J.seq) {
@@ -51556,7 +51692,7 @@ function bhPhDraw(c) {
   c.globalAlpha = 0.8;
   for (const L of [bhPh.cv.coarse, bhPh.cv.fine]) if (L) rdfGridDraw(c, L);
   c.restore();
-  const e = sn.est, S = sh.job.S;
+  const e = sn.one ? null : sn.est, S = sh.job.S;   // (every record from one place: a direction only, no estimate - as live)
   if (e && Number.isFinite(e.lat)) {
     const [x, y] = mapLatLonToScreen(e.lat, e.lon), mpp = rdfMpp(e.lat), col = typeof S.v === 'number' ? getDecimatorColor(S.v) : LR_COL;
     c.save();
@@ -51573,7 +51709,7 @@ function bhPhDraw(c) {
     rdfMapLabel(c, `${S.name.split(' ')[0]} TX ±${rdfDist(e.r95)}${e.edge ? ' (edge!)' : ''}`, x + 11, y - 9);
     c.restore();
   }
-  bhPhDrawn = {sk: S.sk, track: S.track, t0: Math.max(S.t0, sh.job.first || 0), a: S.t0, t1: sh.t, recs: sn.recs, est: !!(e && Number.isFinite(e.lat))};
+  bhPhDrawn = {sk: S.sk, track: S.track, t0: Math.max(S.t0, sh.job.first || 0), a: S.t0, t1: sh.t, recs: sn.recs, est: !!(e && Number.isFinite(e.lat)), one: !!sn.one, rk: sh.job.rk};
 }
 // Export...: the dialog with the ranges' outer span and the subject filled in
 function bhRangeExport() {
@@ -55345,8 +55481,9 @@ function brcOnStatus() {
   const box = $id('dr-recs'), since = $id('dr-since-row'), mi = $id('bh-openf');
   if (box) box.hidden = !R;
   if (mi) mi.hidden = !!R;   // (2026-12-20: with recordings a file opens from the top line's Recordings)
-  const mb = $id('bh-morebtn'), mt = R ? 'More: heat map on the map' : 'More: heat map on the map, open a file';
-  if (mb && tipText(mb) !== mt) mb.title = mt;
+  // (W19: the heat map follows by itself - with recordings the menu would be empty: no More then)
+  const mb = $id('bh-morebtn');
+  if (mb && mb.hidden !== !!R) { mb.hidden = !!R; if (R && bhPopOn === 'more') bhPopClose(false); }
   if (since) { const d = R ? 'none' : ''; if (since.style.display !== d) since.style.display = d; }   // (the present recording says since when)
   if (!R) { brcList = null; if (brcDlgOn()) brcClose(); return; }
   if (brcDlgOn() && (!brcList || brcList.ver !== R.ver) && brcAskedVer !== R.ver) brcAsk();

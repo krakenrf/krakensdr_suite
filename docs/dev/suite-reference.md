@@ -1033,7 +1033,7 @@ The heat map's grids are windows that SLIDE cell by cell (the coarse one
 with the vehicle, the fine one with the estimate) - no ~7 km re-centring
 jump near the edge any more (2026-10-21); `rdf_grid` carries each window's
 centre / half-width / rotation, drawn by the page's `rdfGridDraw`.
-`RDF:0|1`, `RDF_RANGE_KM:1-50` (persisted), `RDF_RESET:<vfo|-1>[:<talker>]`, `GET_RDF`; the heat map's bearings
+`RDF:0|1`, `RDF_RANGE_KM:1-50`, `RDF_WINDOW_MIN:1-1440` (the sliding window, minutes; persisted), `RDF_RESET:<vfo|-1>[:<talker>]`, `GET_RDF`; the heat map's bearings
 are the DoA recording's data points - `LOG_GATE:distance|time`, `LOG_GATE_M:0|5-1000`, `LOG_INTERVAL:0.1-3600`
 (*mobile-df.md* *Data points*; a fixed station or one with no position goes by time, status `brg_hist.gate`);
 pushes `{"rdf":..}` 2 Hz + `{"rdf_grid":..}` per changed VFO / talker. Right pane
