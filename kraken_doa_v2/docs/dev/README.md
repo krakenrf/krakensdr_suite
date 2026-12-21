@@ -27,6 +27,14 @@ every session needs and points here.
 | `map-search.md` | Map search, 🏠 / 🎯 |
 | `map.md` | Map (right-hand pane) and decoder map points |
 | `mobile-df.md` | Mobile direction finding |
+| `nav-page.md` | Directions on the page: where they start, the route on the map, the Directions panel, drive mode's Navigate and turn card, the spoken steps |
+| `nav-phone-position.md` | Location source Phone: the position of the phone or tablet showing the page as the station's |
+| `nav-road-download.md` | Road data downloaded by the receiver: the extract server's region list, search, download, prepare; Add file on a slow link |
+| `nav-road-file.md` | The road file (`.kroads`) and the importer that makes it from an OpenStreetMap extract |
+| `nav-road-store.md` | The road store: the `roads/` folder, upload, prepare, delete, the `roads` state |
+| `nav-router.md` | The router and the guidance: route search, steps, position on the route, a new route after leaving it |
+| `nav-view.md` | Drive mode's map while navigating: turn and tilt, Follow, the vehicle's arrow, sharp line work on the tilted map |
+| `navigation.md` | Offline turn-by-turn directions: the contract (the rules every part keeps, limits, wire format) |
 | `noise-floor.md` | Noise floor (the spectrum's 0 dB) |
 | `trunk-following.md` | Trunk following: grants of a trunked system's control channel -> temporary voice VFOs (optionally retuning: excursions outside the span, voice tuners; the control-channel search, its memory, click to follow) |
 | `bearing-spectrum.md` | Bearing spectrum: the spectrum coloured by direction (type 9) |
