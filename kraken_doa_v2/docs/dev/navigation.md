@@ -611,8 +611,9 @@ S27. The download writes no faster than the drive takes it (the
 S28. The `roads` state gains `"get":1` (this receiver can download),
     a region's `"src"` (rule S21) and the state `downloading`. A page
     shows the download controls only with `"get":1` (an older receiver:
-    today's part). An older page shows a `downloading` row without a
-    progress word; nothing else changes for it.
+    today's part). An older page (a1df3be5's, seen 2026-12-21) shows no
+    row for a region that is `downloading`; the row appears when the
+    file is there (`queued`). Nothing else changes for it.
 S29. Log lines (rule S18): one when the catalogue was fetched (the
     entry count), one when a download starts, ends, is retried (the
     reason) or fails; never a position (`at` is not printed).
@@ -641,12 +642,19 @@ P11. The part's order: its heading and `?`, the regions' rows (rule
 | Nothing found | No region of that name. Press Enter to search for a place. |
 | No catalogue | the receiver's sentence, e.g. "The receiver has no internet connection." - and under it: Add a file instead. |
 | An old list in use | List of `<date>` |
+| The list on its way | Getting the region list |
 | Downloading | Downloading `<pct>` % |
 | Under the list | Extracts by Geofabrik. Data © OpenStreetMap contributors. (both names links, `target=_blank`, `rel="noopener noreferrer"`) |
 
-P12. **The search**: the catalogue is asked for when the part is first
-    unfolded or the field first gets the focus (`ROADS_CAT` with the map
-    view's middle as `at`), not before. Before anything is typed the
+P12. **The search**: the catalogue is asked for (`ROADS_CAT` with the
+    map view's middle as `at`) when the field first gets the focus, or
+    when the part was opened by the directions' question (rule P10's
+    `offRoadsOpen()`) - not before: opening the Offline maps panel
+    sends nothing to the extract server. While the list is on its way
+    (the real server took 5 - 20 s for it on 2026-12-21) the part says
+    "Getting the region list" under the field, and what is typed
+    meanwhile is answered when the list is there - never "No region of
+    that name" before it. Before anything is typed the
     part lists `here` under "At this map view" (at most 4). Typing
     filters `list` in the page (every word typed must start a word of
     the name or of a parent's name; case and accents ignored; at most
@@ -660,8 +668,9 @@ P13. **Picking** a result asks its size (`ROADS_ASK`) and draws the
     outline on the map (the drawing of *offline-maps.md*'s place
     outline; gone when another is picked, the field is cleared or the
     panel closes); the map is not moved.
-P14. **Download** / **Update** send `ROADS_GET` and let the pick go
-    (its card and outline are gone): from then the region's row among
+P14. **Download** / **Update** send `ROADS_GET`, let the pick go (its
+    card and outline are gone) and empty the search field (its results
+    are gone; the suggestions are back): from then the region's row among
     the rows is the only place that shows it (rule P5: no optimistic row
     beyond "Downloading 0 %" until the state has the id), with **Cancel**
     there (rule P4's `ROADS_DEL`). A picked card's close button only
