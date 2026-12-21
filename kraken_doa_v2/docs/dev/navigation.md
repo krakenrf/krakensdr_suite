@@ -611,8 +611,9 @@ S27. The download writes no faster than the drive takes it (the
 S28. The `roads` state gains `"get":1` (this receiver can download),
     a region's `"src"` (rule S21) and the state `downloading`. A page
     shows the download controls only with `"get":1` (an older receiver:
-    today's part). An older page shows a `downloading` row without a
-    progress word; nothing else changes for it.
+    today's part). An older page (a1df3be5's, seen 2026-12-21) shows no
+    row for a region that is `downloading`; the row appears when the
+    file is there (`queued`). Nothing else changes for it.
 S29. Log lines (rule S18): one when the catalogue was fetched (the
     entry count), one when a download starts, ends, is retried (the
     reason) or fails; never a position (`at` is not printed).
@@ -623,9 +624,10 @@ S31. Tests never load the real server beyond: its index, `HEAD`s, and
     one extract under 2 MB once per run of the final suite. Everything
     else runs against a local stand-in given by `KRAKEN_ROADS_CATALOG`.
 
-P11. The part's order: its heading and `?`, the search (rule P12), the
-    regions' rows (rule P1), then **Add file** and **Get an extract**
-    as today. Words added (rule P1's lengths):
+P11. The part's order: its heading and `?`, the regions' rows (rule
+    P1; none: "No road data yet."), the search (rule P12), then **Add
+    file** and **Get an extract** as today - what the receiver has
+    comes first, getting more after it. Words added (rule P1's lengths):
 
 | Where | Text |
 |---|---|
@@ -635,16 +637,24 @@ P11. The part's order: its heading and `?`, the search (rule P12), the
 | A result | `<name>`, under it the names above it in the catalogue, nearest first, joined by `, ` |
 | A picked result | adds `<size>` and the button **Download**; while the size is asked: Checking |
 | A picked result that does not fit | the receiver's sentence in place of the button |
-| A result that is already a region | its state's words as rule P1, and **Update** when it is ready |
+| A result that is already a region (in the list) | under its name: Ready, or its state's words as rule P1 |
+| A picked result that is a ready region | Up to date - or, when the server's file is more than a day newer than the region's `osm_date`: Newer data of `<date>` and the button **Update** |
 | Nothing found | No region of that name. Press Enter to search for a place. |
 | No catalogue | the receiver's sentence, e.g. "The receiver has no internet connection." - and under it: Add a file instead. |
 | An old list in use | List of `<date>` |
+| The list on its way | Getting the region list |
 | Downloading | Downloading `<pct>` % |
 | Under the list | Extracts by Geofabrik. Data © OpenStreetMap contributors. (both names links, `target=_blank`, `rel="noopener noreferrer"`) |
 
-P12. **The search**: the catalogue is asked for when the part is first
-    unfolded or the field first gets the focus (`ROADS_CAT` with the map
-    view's middle as `at`), not before. Before anything is typed the
+P12. **The search**: the catalogue is asked for (`ROADS_CAT` with the
+    map view's middle as `at`) when the field first gets the focus, or
+    when the part was opened by the directions' question (rule P10's
+    `offRoadsOpen()`) - not before: opening the Offline maps panel
+    sends nothing to the extract server. While the list is on its way
+    (the real server took 5 - 20 s for it on 2026-12-21) the part says
+    "Getting the region list" under the field, and what is typed
+    meanwhile is answered when the list is there - never "No region of
+    that name" before it. Before anything is typed the
     part lists `here` under "At this map view" (at most 4). Typing
     filters `list` in the page (every word typed must start a word of
     the name or of a parent's name; case and accents ignored; at most
@@ -658,10 +668,14 @@ P13. **Picking** a result asks its size (`ROADS_ASK`) and draws the
     outline on the map (the drawing of *offline-maps.md*'s place
     outline; gone when another is picked, the field is cleared or the
     panel closes); the map is not moved.
-P14. **Download** / **Update** send `ROADS_GET`; from then the region's
-    row is the receiver's (rule P5: no optimistic row beyond "Downloading
-    0 %" until the state has the id). **Cancel** on the row (rule P4's
-    `ROADS_DEL`). Nothing depends on this page staying open.
+P14. **Download** / **Update** send `ROADS_GET`, let the pick go (its
+    card and outline are gone) and empty the search field (its results
+    are gone; the suggestions are back): from then the region's row among
+    the rows is the only place that shows it (rule P5: no optimistic row
+    beyond "Downloading 0 %" until the state has the id), with **Cancel**
+    there (rule P4's `ROADS_DEL`). A picked card's close button only
+    lets the pick go; it never stops a download. Nothing depends on this
+    page staying open.
 P15. From a fresh browser with no road data: the directions' question
     (rule C1) -> Open Offline maps -> the first suggestion's
     **Download** is on the screen without scrolling at 400 x 800 and
@@ -677,11 +691,40 @@ P19. A region's row shows its **name** (rule S21) - `New Zealand`, not
 P20. The outline, the catalogue and the size are never stored by the
     page; the search text is not kept over a reload.
 
+### Add file on a slow or broken link (rules S32 - S33, P21; 2026-12-21)
+
+The user, 2026-12-21: his first Add file of New Zealand's extract (408 MB,
+from a browser on another device) ended with "Not added - the connection
+to the receiver ended"; after a reload it worked. Reproduced the same day
+with a sender that delivers under 160 kB in 10 s: the web library ends a
+request body that comes slower than 16 kB/s over 10 s, or stalls that
+long, and the page had no way on but picking the file again. What made
+his sender stall is not known (no log of it was kept).
+
+S32. **A slow sender is kept.** `/roads_upload` does not end an upload
+    for its speed: only `ROADS_UPLOAD_IDLE_S` (120) seconds without a
+    single byte of the body end it (rule S5 then) - from the request's
+    head on, and while the socket is not paused for the drive. Cancel
+    (rule S13) frees the one upload slot at any time.
+S33. When an upload ends early the store keeps, for that id, how far it
+    came: the `roads` state carries
+    `"cut":{"id":"<id>","got":N,"of":M}` in the broadcast that follows
+    (once; no row is kept: rule S5 stands).
+P21. An upload whose request fails (no answer from the receiver) is
+    tried again by the page by itself, from the start, at most twice,
+    2 s and 5 s later, saying "Trying again" on its row. After that:
+    "Upload stopped" - with what the receiver saw when it said so
+    ("after 120 of 408 MB"), or "the receiver was not reached" - and a
+    button **Try again** that sends the same file without the file
+    picker. A file that can no longer be read (moved, changed) says
+    "The file changed - choose it again." instead.
+
 ## 7. Limits and constants (`include/config.hpp`)
 
 `ROADS_CATALOG_URL`, `ROADS_CATALOG_MAX_BYTES` 16 MiB,
 `ROADS_CATALOG_MAX` 2000, `ROADS_CATALOG_MAX_AGE_S` 86400,
-`ROADS_GET_RETRIES` 8, `ROADS_GET_TIMEOUT_S` 60 (section 6a).
+`ROADS_GET_RETRIES` 8, `ROADS_GET_TIMEOUT_S` 60, `ROADS_UPLOAD_IDLE_S` 120
+(section 6a).
 `ROADS_FORMAT_VERSION` 1 (in `include/roads_preamble.hpp`, with the
 preamble code every part shares: `roads::preamble_encode` / `_decode` /
 `_read`), `ROADS_MAX_REGIONS`
@@ -1543,10 +1586,13 @@ V32. **Sharp at any tilt.** In every view on the camera, the line work
     contrast takes at most 1.5 device pixels more than the same edge in
     North up + Top down, anywhere in the free part below the faded far
     end. A line's width follows the ground's scale at its place (it
-    narrows with distance as the roads do), never under 1 CSS px. What
-    may stay a stretched picture: picture tiles (rule V10) and colour
-    fields that are soft by nature (the heat map; the viewshed, signal
-    and range layers). Rule V8 (within 2 px of the base map), rule V9
+    narrows with distance as the roads do), never under its own width
+    or 1 CSS px, whichever is less. A see-through wide line (a route's
+    casing) is one filled outline on the ground: no darker patches
+    where its pieces meet. What may stay a stretched picture: picture
+    tiles (rule V10), colour fields that are soft by nature (the heat
+    map; the viewshed, signal and range layers) and pictures (icons) -
+    these lie under the sharp line work. Rule V8 (within 2 px of the base map), rule V9
     (text) and rule V13 (cost, measured again with the 100,000-point
     route, the rings and the lobe on the screen) hold for it. Where
     two things overlap, what lies on top in North up lies on top here -
