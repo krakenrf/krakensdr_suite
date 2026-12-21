@@ -272,21 +272,6 @@ Recording popover and the Recordings dialog were rewritten to this):
    navigation line's `/^The receiver (did not answer|could not give)/`,
    'End of this recording', 'Back to live', the 'Mark (M): ' prefix).
 
-### The `?` tips made short (2026-12-22)
-
-The user: "All the help (?) in this program are all way too wordy ... no one
-wants to read a wall of text in the (?)". Every `?` tip was rewritten to the
-rules above, in kraken_doa.html (static ones, `helpTip()` / `v2tHelp()`
-text, the `?` of the dialogs, `PW_WHY` / `UPD_WHY`, `wbLogRule`, the power
-row's and the trunk search's built tips), heimdall's index.html, and the
-plugins' `description` (the decoder tab's `?`; also the decoder list and
-the assistant's list of decoders). On load the page's `?` text went from
-27,207 to 9,743 characters (longest 1,966 -> 354); plugin descriptions
-from 64 to 27 words on average (longest 156 -> 41). What was cut - how it
-works, measurements, edge cases - is in each feature's topic file. Left as
-they were: the Bearings window's tips (`BH_*`, the bearing waterfall's
-help), rewritten on the Bearings branch already; hover tooltips (`title`).
-
 ### How help is shown (2026-11-18)
 
 The user asked to make help reachable on touch: much of the explanation
@@ -1466,6 +1451,21 @@ within 1 px of Scale / Zoom / Speed; the tooltips; a mouse click on the
 switch, on the word Auto and on the label toggles Auto (`UI:WF_AUTO`; T1's
 own value, nothing sent), Min / Max disabled and dimmed with Auto on; a
 tap on the phone; no JS errors.
+
+### The `?` tips made short (2026-12-22)
+
+The user: "All the help (?) in this program are all way too wordy ... no one
+wants to read a wall of text in the (?)". Every `?` tip was rewritten to the
+rules above, in kraken_doa.html (static ones, `helpTip()` / `v2tHelp()`
+text, the `?` of the dialogs, `PW_WHY` / `UPD_WHY`, `wbLogRule`, the power
+row's and the trunk search's built tips), heimdall's index.html, and the
+plugins' `description` (the decoder tab's `?`; also the decoder list and
+the assistant's list of decoders). On load the page's `?` text went from
+27,207 to 9,743 characters (longest 1,966 -> 354); plugin descriptions
+from 64 to 27 words on average (longest 156 -> 41). What was cut - how it
+works, measurements, edge cases - is in each feature's topic file. Left as
+they were: the Bearings window's tips (`BH_*`, the bearing waterfall's
+help), rewritten on the Bearings branch already; hover tooltips (`title`).
 
 ## Tests (2026-11-15, headless Chromium, real mouse / touch events)
 
