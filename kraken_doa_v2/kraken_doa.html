@@ -1612,6 +1612,8 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .map-past .mp-t b, .doa-past .mp-t b {font-variant-numeric:tabular-nums;color:var(--t0)}
 .map-past .mp-w {color:var(--t2)}
 .map-past .mp-r.hm .mp-w {color:var(--t3)}
+.map-past .mp-r.ph {background:var(--s3);border-color:var(--l4);color:var(--t1)}
+.map-past .mp-r.ph .mp-w {color:var(--t3)}
 .map-past button, .doa-past button {flex:none;height:22px;font-size:11px;padding:0 7px;border-radius:3px;cursor:pointer;background:var(--ac);border:1px solid var(--ac-h);color:#fff;font-weight:bold}
 .map-past button.x {background:var(--s4);border-color:var(--l4);color:var(--t1);font-weight:normal}
 .map-offline {position:absolute;left:50%;top:40px;transform:translateX(-50%);max-width:85%;background:rgba(115,73,0,.9);color:var(--warn-t2);font-size:12px;padding:5px 10px;border-radius:4px;z-index:2;pointer-events:none;text-align:center}
@@ -39266,17 +39268,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       job = my;
       if (!o) return;
       const idx = [];
-      for (let i = 0; i < o.t.length; i++) if (o.sig[i] === m.sig) idx.push(i);
+      for (let i = 0; i < o.t.length; i++) if (m.sig < 0 || o.sig[i] === m.sig) idx.push(i);   // (m.sig -1: every signal - bhPh's lane)
       if (!idx.length) { postMessage({op: 'heat', job: my, pct: 100, done: true, snaps: [], ests: [], why: {}, recs: 0, places: []}); return; }
       // (the fast path: a fixed station's records; a range's - m.last - estimates only as far as the decisions need
       // them, whole at each snapshot: the records' estimates between are {part} - the page shows a snapshot's)
-      const solver = new RdfSolver(m.rangeKm, 256, {fast: true, partial: !!m.last}), gate = new RdfGate();
+      // (m.fxDt: snapshots at fixed times only - at m.fxT, then every m.fxDt ms, each one taken before the first row at
+      // or after it and only when a record came since the one before; the page's heat map up to the playhead, bhPh)
+      const fx = m.fxDt > 0;
+      let fxT = fx ? +m.fxT : Infinity, fxRecs = -1;
+      const solver = new RdfSolver(m.rangeKm, 256, {fast: true, partial: !!m.last || fx}), gate = new RdfGate();
       L.solver = solver;   // (offline tests compare it with the C++ engine)
       const T0 = o.t[idx[0]], T1 = o.t[idx[idx.length - 1]];
       // snapshots of the heat map along the timeline: ~400 at most (64 + 16 KB each); a range's heat map (m.last: shown
       // at its end only - its own playhead never moves) its first record's, then one every 300 ms of work, the last the
       // whole range's (on the map at once, then filling in)
-      const snapDt = m.last ? Infinity : Math.max(1000, (T1 - T0) / 400);
+      const snapDt = m.last || fx ? Infinity : Math.max(1000, (T1 - T0) / 400);
       let snapWall = 0;
       const why = {used: 0, nopos: 0, nohdg: 0, dup: 0, slow: 0, turning: 0, nolobe: 0, unsel: 0, placed: 0, nosig: 0, still: 0, offmap: 0, points: 0};
       const lin = new Float32Array(360);
@@ -39373,6 +39379,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         const t0 = performance.now(), snaps = [], ests = [], plc = [];
         while (k < idx.length && performance.now() - t0 < 80) {
           const i = idx[k++], lat = o.lat[i], lon = o.lon[i], hdg = o.hdg[i], mode = o.mode[i];
+          if (fx && o.t[i] >= fxT) {
+            if (recs !== fxRecs) { full(ests); snaps.push(Object.assign(snap(fxT), {at: fxT})); fxRecs = recs; fxT += m.fxDt; }
+            if (o.t[i] >= fxT) fxT += Math.ceil((o.t[i] - fxT + 1) / m.fxDt) * m.fxDt;   // (nothing new meanwhile)
+          }
           if (sel && !inSel(o.t[i])) { why.unsel++; continue; }
           if (!Number.isFinite(lat)) { why.nopos++; continue; }
           if (o.pf && o.pf[i] & 2) {
@@ -39435,10 +39445,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           else unsnapped = true;
         }
         const done = k >= idx.length;
-        if (unsnapped && (done || (m.last && performance.now() - snapWall >= 300))) { full(ests); snaps.push(snap(lastTc)); unsnapped = false; snapWall = performance.now(); }
+        if (!fx && unsnapped && (done || (m.last && performance.now() - snapWall >= 300))) { full(ests); snaps.push(snap(lastTc)); unsnapped = false; snapWall = performance.now(); }
+        if (fx && done && recs !== fxRecs) { full(ests); snaps.push(Object.assign(snap(fxT), {at: fxT})); fxRecs = recs; }
         const tr = [];
         for (const s of snaps) for (const g of [s.coarse, s.fine]) if (g) tr.push(g.data.buffer);
-        postMessage({op: 'heat', job: my, pct: Math.round(100 * k / idx.length), done, snaps, ests, why, recs, places: plc}, tr);
+        postMessage({op: 'heat', job: my, pct: Math.round(100 * k / idx.length), done, snaps, ests, why, recs, places: plc, fxT: fx ? fxT : undefined}, tr);
         if (!done) setTimeout(step, 0);
       };
       step();
@@ -51032,6 +51043,7 @@ function bhMapPast(c) {
   bhMapSt.k = bhMapKey(M);
   // (the map shown again, the window closed: its moment was let go while nobody saw it - asked now, once a frame at most)
   if (M.st === 'wait' && !bhPinKey && !bhRpView()) { bhMapSt.asks++; setTimeout(() => { if (!bhClk.live && !bhPinKey) bhClkAsk(); }, 0); }
+  bhPhDraw(c);   // (the lane's heat map up to the playhead: under the moment)
   if (M.st !== 'ok') { bhMapSt.drawn = {st: M.st}; return; }
   const o = M.o, [sx, sy] = mapLatLonToScreen(M.lat, M.lon), R = 0.3 * Math.min(mapW, mapH), a = o.peak * Math.PI / 180, L = 2 * Math.max(mapW, mapH);
   c.save();
@@ -51077,6 +51089,10 @@ function bhMapBadge() {
             h: t2 => `<div class="mp-r" title="${tip}">${icon(file ? 'replay' : 'clock')}<span class="mp-t">${t2}</span>` +
                `<button type="button" onclick="bhGoLive()" title="${file ? 'Close the file and go back to live' : 'Back to live DoA'}">${file ? 'Back to live' : 'LIVE'}</button></div>`});
   }
+  // (the heat map up to the playhead - PAST only: what it is of, to when; Remove)
+  const ph = bhPhLine();
+  if (ph) R.push({k: 'q', t: ph, h: t2 => `<div class="mp-r ph" title="The heat map up to the playhead">${icon('map')}<span class="mp-t">${t2}</span>` +
+                                            `<button type="button" class="x" onclick="bhPhRemove()" title="Hide this heat map until LIVE">Remove</button></div>`});
   // (a range's heat map on the map - in LIVE or PAST: what it is of, Remove; blue like its band on the timeline - the
   // playhead's bearing is amber)
   if (lrReady && lrOpen && lrRng()) {
@@ -51103,6 +51119,7 @@ function bhMapBadge() {
 // time follows; the "waiting" words 300 ms after a new second was asked
 let bhMapWaitT = null;
 function bhClockMap(was) {
+  bhPhOnClock(was);   // (the heat map up to the playhead follows it)
   if (typeof mapDraw !== 'function') return;
   if (was.live !== bhClk.live) { mapDraw(); bhMapBadge(); return; }
   if (bhClk.live) return;
@@ -51285,6 +51302,8 @@ function bhIdHeatOnPick() {
     return;
   }
   if (!bhIdHeatSubj()) return;
+  // (PAST, no range: the ID's heat map up to the playhead - bhPh; the map beside the DoA display, as a click's below)
+  if (bhPhTakesId()) { if (rpOpen() && mapState.tab === 'doa') rpShow('both'); setTimeout(bhPhPump, 0); return; }
   bhRangeHeat(!bhRangeEnds(), true);
 }
 // the pick let go (bhIdUnpick): the ID's heat map gone, what was there before back
@@ -51294,6 +51313,250 @@ function bhIdHeatOnUnpick() {
   bhIdHt.h = ''; bhIdHt.prev = null;
   if (!mine) return;   // (removed or replaced meanwhile: nothing of the ID's to take away)
   if (prev) bhReplay(prev); else lrClose();
+}
+// --- the heat map up to the playhead (W18-B, 2026-12-21; bearing-history.md "The heat map up to the
+// playhead") ---------------------------------------------------------------------------------------------------------
+// In PAST, with no range's or file's drawings on the map, the map shows the heat map of the selected decimator lane
+// as a whole (every frequency it was on: the export's track=L<vfo>) from its first recorded row up to the playhead's
+// second; a frequency filter (or an earlier frequency's lane): that frequency's rows; a picked ID: that ID's (&id=,
+// as an ID's heat map - in PAST up to the playhead, bhIdHeatOnPick). The export and the replay engine as for a range's heat map, in a worker of its own (lr is untouched). One job reads
+// the span up to the playhead + BH_PH_AHEAD and takes an image at the playhead's second, then one every BH_PH_STEP
+// (only when a bearing came between): playing on shows those (at most one change in BH_PH_PLAY_MS); a playhead outside
+// the job's span starts a new one (the latest only). The image before stays until the new one is there; a scrub asks
+// on release. Remove hides it until LIVE or another subject.
+const BH_PH_PLAY_MS = 2000;      // playing: at most one change of the image in this much wall time
+const BH_PH_AHEAD = 600;         // s worked out past the playhead by one job (x the speed)
+const BH_PH_STEP = 2;            // s between its images (x the speed)
+const BH_PH_NONE_MS = 2000;      // nothing recorded at the playhead this long: the image before goes
+const BH_PH_MAX_ROWS = 4000;     // the export's &max=: a denser span comes thinned (the most confident of k) - each click's cost bounded
+// w: the worker; job: the one asked last {seq, S (subject at its start), s0, dt, b (its last second), snaps, until (the
+// last second known), done, st}; shown: what the map shows {job, snap, t (its second), st}
+let bhPh = {w: null, seq: 0, job: null, shown: null, off: '', at: -1e9, shownAt: -1e9, jump: false, asks: 0, last: null, cv: null, noneAt: 0};
+let bhPhDrawn = null;   // what the map drew last (tests)
+// the subject at the playhead second t: {sk (Remove's key), v (a lane's colour), track (the export's: a track, L<vfo>,
+// -1 with idh), idh, name, t0, t1} or null (none, or nothing of it recorded by then)
+function bhPhSubj(t) {
+  const v = bhVfo(), dec = bhVfoDec(), t1 = Math.floor(t);
+  if (v === null || v === undefined || !(t > 0)) return null;
+  const old = +bhStatus.oldest > 0 ? +bhStatus.oldest : 0;
+  // (an ID picked: its rows only - a receiver without the ID filter shows none, never the lane's as the ID's)
+  if (bhUi.id) {
+    const I = bhIdHeatSubj();
+    return I ? {sk: 'I|' + I.idh, v: dec, track: -1, idh: I.idh, name: I.short, t0: old || t1 - 86400, t1} : null;
+  }
+  if (bhIsTk(v)) {   // (a frequency filter, an earlier frequency's lane: that frequency)
+    const e = bhSubjStatus(v);
+    if (!e || !(+e.first > 0) || t1 < +e.first) return null;
+    const name = bhUi.flt && typeof dec === 'number' ? 'D' + dec + ' ' + (+e.mhz).toFixed(4) : bhSubjName(v, e.mhz);
+    return {sk: 'T|' + e.track, v: typeof dec === 'number' ? dec : null, track: +e.track, name, t0: +e.first, t1};
+  }
+  if (bhLnCap()) return {sk: 'L|' + v, v, track: 'L' + v, name: 'D' + v, t0: old || t1 - 86400, t1};   // (the lane: every frequency it was on)
+  // (a receiver without the lanes' wire: the VFO's current frequency)
+  const s = bhVfoStatus(v);
+  if (!s || !(+s.track > 0) || !(+s.first > 0) || t1 < +s.first) return null;
+  return {sk: 'T|' + s.track, v, track: +s.track, name: 'D' + v + ' ' + (+s.mhz).toFixed(4), t0: +s.first, t1};
+}
+// a range's or an ID's heat map, or a file, on the map or being fetched / read: theirs wins
+function bhPhHeld() { return !!(lr && lrOpen) || !!bhRpFetch || !!(lrLoadMsg && lrLoadMsg.busy); }
+// it may be shown (and asked) now
+function bhPhOn() {
+  return bhReady && !bhClk.live && opMode === 'coherent' && !bhRpView() && bhModeNow() === 'live' && !!mapState.rdfHeat &&
+         !bhPhHeld() && !!bhStatus && bhStatus.interval_ms !== undefined;
+}
+function bhPhWorker() {
+  if (!bhPh.w) {
+    bhPh.w = new Worker(URL.createObjectURL(new Blob(['(' + lrWorkerMain.toString() + ')()'], {type: 'text/javascript'})));
+    bhPh.w.onmessage = bhPhOnWorker;
+    bhPh.w.onerror = () => { const J = bhPh.job; bhPh.w = null; if (J && !J.done) bhPhFail(J); };
+  }
+  return bhPh.w;
+}
+// the job stopped (its fetch, its work in the worker); what it found so far stays usable
+function bhPhStop() {
+  const J = bhPh.job;
+  if (!J || J.done) return;
+  J.done = true; J.cut = true;
+  J.ctl.abort();
+  if (bhPh.w) bhPh.w.postMessage({op: 'cancel'});
+}
+// a picked ID's heat map is this one's (PAST, no range selected, nothing else on the map) - not one over the view
+function bhPhTakesId() { return bhReady && !bhClk.live && opMode === 'coherent' && !bhRpView() && !bhRangeEnds() && !bhPhHeld() && !!mapState.rdfHeat; }
+// LIVE: nothing kept, nothing running (the worker stays for the next click: idle, its last log at most
+// BH_PH_MAX_ROWS rows)
+function bhPhReset() {
+  bhPhStop();
+  bhPh.job = null; bhPh.shown = null; bhPh.off = ''; bhPh.cv = null; bhPhDrawn = null;
+}
+// the clock moved (bhClockMap): a jump is shown at once, the play tick's steps at most every BH_PH_PLAY_MS
+function bhPhOnClock(was) {
+  if (bhClk.live) { if (!was.live) bhPhReset(); return; }
+  // (into PAST with an ID's heat map over the view, opened by its pick: the ID's up to the playhead instead)
+  if (was.live && bhIdHt.h && !bhIdHt.prev && lr && lrRng() && lr.src.idh === bhIdHt.h && lr.src.rng && lr.src.rng.auto && !(lr.src.sel || []).length) {
+    bhIdHt.h = '';
+    lrClose();
+  }
+  if (!bhClk.play || !was.play || was.live || bhClk.t < was.t || bhClk.t - was.t > 10) bhPh.jump = true;
+  setTimeout(bhPhPump, 0);
+}
+// the job covers second t of subject S: its image for t ({snap, t}), null while it has not got there, false: not covered
+function bhPhOf(J, S, t) {
+  if (!J || J.sk !== S.sk || t < J.s0 || t > J.b || (J.cut && t > J.until)) return false;
+  const tj = J.s0 + Math.floor((t - J.s0) / J.dt) * J.dt;
+  if (tj > J.until) return null;
+  let sn = null;
+  for (let i = J.snaps.length - 1; i >= 0; i--) if (J.snaps[i].sec <= tj) { sn = J.snaps[i]; break; }
+  return {snap: sn, t: tj};
+}
+function bhPhPump() {
+  if (!bhPhOn() || !bhMapSeen()) return;   // (held, hidden: what is shown stays, not drawn while held)
+  const S = bhPhSubj(bhClk.t);
+  // (nothing recorded at the playhead: gone - after BH_PH_NONE_MS, the lanes of a view just moved to may be on their way)
+  if (!S) {
+    if (!bhPh.noneAt) bhPh.noneAt = performance.now();
+    if ((bhPh.shown || bhPh.job) && performance.now() - bhPh.noneAt >= BH_PH_NONE_MS) { bhPhStop(); bhPh.job = null; bhPh.shown = null; bhPhChanged(); }
+    return;
+  }
+  bhPh.noneAt = 0;
+  if (bhPh.off && S.sk !== bhPh.off) bhPh.off = '';   // (another subject: shown again)
+  if (S.sk === bhPh.off || bhScrub) return;           // (a scrub: on release)
+  const now = performance.now(), J = bhPh.job, X = bhPhOf(J, S, S.t1);
+  if (X === null) return;   // (the job gets there)
+  if (X) {
+    const sh = bhPh.shown;
+    if (sh && sh.job === J && sh.t === X.t) return;
+    if (bhClk.play && !bhPh.jump && now - bhPh.shownAt < BH_PH_PLAY_MS) return;
+    bhPhShow(J, X);
+    return;
+  }
+  if (J && J.err && J.sk === S.sk && now - J.t < 5000) return;   // (refused or lost: asked again after 5 s)
+  if (bhClk.play && !bhPh.jump && now - bhPh.at < BH_PH_PLAY_MS) return;
+  bhPhAsk(S);
+}
+setInterval(() => { if (bhReady && !bhClk.live) bhPhPump(); }, 250);
+function bhPhShow(J, X) {
+  const sn = X.snap, ok = !!(sn && sn.recs > 0 && sn.coarse);
+  bhPh.shown = {job: J, snap: sn, t: X.t, st: ok ? 'ok' : J.why.nopos && !J.why.used ? 'nopos' : J.why.nohdg && !J.why.used ? 'nohdg' : 'none'};
+  bhPh.shownAt = performance.now(); bhPh.jump = false;
+  if (J.firstMs === undefined) J.firstMs = Math.round(bhPh.shownAt - J.t);
+  if (bhPh.last && bhPh.last.seq === J.seq) bhPh.last.firstMs = J.firstMs;
+  bhPhChanged();
+}
+function bhPhFail(J) {
+  J.done = true; J.cut = true; J.err = true;
+  if (bhPh.job !== J) return;
+  bhPh.shown = {job: J, snap: null, t: J.s0, st: 'err'};
+  bhPh.shownAt = performance.now();
+  bhPhChanged();
+}
+function bhPhAsk(S) {
+  bhPhStop();
+  const sp = bhClk.speed || 1, b = Math.max(S.t1, Math.min(S.t1 + BH_PH_AHEAD * sp, Math.floor(bhNow()) - 1));
+  const J = {seq: ++bhPh.seq, S, sk: S.sk, s0: S.t1, dt: BH_PH_STEP * sp, b, snaps: [], until: S.t1 - 1, done: false, cut: false,
+             why: {}, ctl: new AbortController(), t: performance.now()};
+  bhPh.job = J; bhPh.at = J.t; bhPh.jump = false; bhPh.asks++;
+  bhPhChanged();
+  fetch(`bearing_history/export?t0=${S.t0}&t1=${b + 1}&track=${S.track}&fmt=sqlite&max=${BH_PH_MAX_ROWS}` + (S.idh ? '&id=' + encodeURIComponent(S.idh) : ''),
+        {cache: 'no-store', headers: bhExportHeaders(), signal: J.ctl.signal}).then(async r => {
+    if (bhPh.job !== J || J.done) return;
+    if (r.status === 404) { J.done = true; J.until = J.b; bhPhLast(J); bhPhPump(); return; }
+    if (!r.ok || (S.idh && r.headers.get('X-Kraken-Id') !== S.idh)) { J.ctl.abort(); bhPhFail(J); return; }   // (an ID's: only an answer naming it)
+    J.rows = +r.headers.get('X-Kraken-Rows') || 0;
+    J.first = +r.headers.get('X-Kraken-First') || 0;
+    const buf = await r.arrayBuffer();
+    if (bhPh.job !== J || J.done) return;
+    J.tf = performance.now(); J.bytes = buf.byteLength;
+    bhPhWorker().postMessage({op: 'load', id: J.seq, name: 'past.sqlite', buf}, [buf]);
+  }).catch(e => { if (bhPh.job === J && !J.done && !(e && e.name === 'AbortError')) bhPhFail(J); });
+}
+function bhPhOnWorker(ev) {
+  const m = ev.data, J = bhPh.job;
+  if (!J || J.done) return;
+  if (m.op === 'error' && m.id === J.seq) { bhPhFail(J); return; }
+  if (m.op === 'loaded' && m.id === J.seq) {
+    const sg = m.info && m.info.sigs || [];
+    J.tl = performance.now();
+    if (!sg.length) { J.done = true; J.until = J.b; bhPhLast(J); bhPhPump(); return; }
+    // (every signal: a lane's frequencies together, as its rows came)
+    bhPh.w.postMessage({op: 'heat', job: J.seq, sig: -1, rangeKm: lrUi.range, sel: [], fxT: (J.s0 + 1) * 1000, fxDt: J.dt * 1000});
+    return;
+  }
+  if (m.op === 'heat' && m.job === J.seq) {
+    // (an image at boundary at: every row before it - the second at / 1000 - 1 and those before)
+    for (const s of m.snaps) if (s.at !== undefined) J.snaps.push(Object.assign(s, {sec: Math.round(s.at / 1000) - 1}));
+    J.why = m.why || {}; J.recs = m.recs;
+    if (m.done) { J.done = true; J.until = J.b; bhPhLast(J); }
+    else if (Number.isFinite(m.fxT)) J.until = Math.max(J.until, Math.round(m.fxT / 1000) - 2);
+    bhPhPump();
+  }
+}
+// what the job cost (tests; bearing-history.md)
+function bhPhLast(J) {
+  const now = performance.now();
+  bhPh.last = {seq: J.seq, s0: J.s0, b: J.b, rows: J.rows || 0, bytes: J.bytes || 0, recs: J.recs || 0, snaps: J.snaps.length,
+               fetchMs: J.tf ? Math.round(J.tf - J.t) : null, loadMs: J.tl && J.tf ? Math.round(J.tl - J.tf) : null,
+               firstMs: J.firstMs === undefined ? null : J.firstMs, allMs: Math.round(now - J.t)};
+}
+function bhPhChanged() { bhMapBadge(); if (typeof mapDraw === 'function') mapDraw(); }
+function bhPhRemove() {
+  const S = bhPh.shown ? bhPh.shown.job.S : bhPh.job ? bhPh.job.S : bhPhSubj(bhClk.t);
+  bhPh.off = S ? S.sk : '';
+  bhPhStop();
+  bhPh.job = null; bhPh.shown = null; bhPh.cv = null;
+  bhPhChanged();
+}
+// the map's line for it: its words, or null (nothing of it shown or asked)
+function bhPhLine() {
+  if (!bhPhOn() || bhPh.off) return null;
+  const sh = bhPh.shown, J = bhPh.job;
+  if (!sh && !J) return null;
+  const nw = J && (!sh || sh.job.sk !== J.sk);   // (another subject on its way: named at once, the image before kept)
+  const S = nw ? J.S : sh.job.S, t = nw ? J.s0 : sh.t, W = {none: 'nothing recorded', nopos: 'no position then', nohdg: 'no heading then', err: 'not available'};
+  const ph = bhLnPhone(), w = nw ? 'loading…' : W[sh.st] || '', nm = ph ? S.name.split(' ')[0] : S.name;   // (a phone: its time in sight)
+  // (the second's middle, as the moment's label: Past 14:22:55)
+  return `${ph ? '' : 'Heat map · '}${escapeHtml(nm)} · to <b>${escapeHtml(bhTime(t + 0.5, true, !bhSameDay(t, bhNow())))}</b>` +
+         (w ? ` · <span class="mp-w">${escapeHtml(w)}</span>` : '');
+}
+// on the map (bhMapPast, under the moment): the heat map and the estimate then, as the live map draws them
+function bhPhDraw(c) {
+  bhPhDrawn = null;
+  const sh = bhPh.shown;
+  if (!sh || sh.st !== 'ok' || !bhPhOn() || bhPh.off) return;
+  const sn = sh.snap;
+  if (!bhPh.cv || bhPh.cv.sn !== sn) {
+    const mk = g => {
+      if (!g) return null;
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = g.n;
+      const cx = cv.getContext('2d'), im = cx.createImageData(g.n, g.n);
+      for (let i = 0; i < g.n * g.n; i++) im.data.set(RDF_LUT.subarray(g.data[i] * 4, g.data[i] * 4 + 4), i * 4);
+      cx.putImageData(im, 0, 0);
+      return {cv, g};
+    };
+    bhPh.cv = {sn, coarse: mk(sn.coarse), fine: mk(sn.fine)};
+  }
+  c.save();
+  c.imageSmoothingEnabled = true;
+  c.globalAlpha = 0.8;
+  for (const L of [bhPh.cv.coarse, bhPh.cv.fine]) if (L) rdfGridDraw(c, L);
+  c.restore();
+  const e = sn.est, S = sh.job.S;
+  if (e && Number.isFinite(e.lat)) {
+    const [x, y] = mapLatLonToScreen(e.lat, e.lon), mpp = rdfMpp(e.lat), col = typeof S.v === 'number' ? getDecimatorColor(S.v) : LR_COL;
+    c.save();
+    c.strokeStyle = '#000'; c.lineWidth = 4;
+    c.beginPath(); c.ellipse(x, y, Math.max(2, 2.45 * e.a / mpp), Math.max(2, 2.45 * e.b / mpp), (e.ang - 90) * Math.PI / 180, 0, 2 * Math.PI); c.stroke();
+    c.strokeStyle = col; c.lineWidth = 2;
+    if (e.edge) c.setLineDash([5, 4]);
+    c.stroke();
+    c.setLineDash([]);
+    for (const [w, s] of [[4, '#000'], [2, '#fff']]) {
+      c.strokeStyle = s; c.lineWidth = w;
+      c.beginPath(); c.moveTo(x - 8, y - 8); c.lineTo(x + 8, y + 8); c.moveTo(x + 8, y - 8); c.lineTo(x - 8, y + 8); c.stroke();
+    }
+    rdfMapLabel(c, `${S.name.split(' ')[0]} TX ±${rdfDist(e.r95)}${e.edge ? ' (edge!)' : ''}`, x + 11, y - 9);
+    c.restore();
+  }
+  bhPhDrawn = {sk: S.sk, track: S.track, t0: Math.max(S.t0, sh.job.first || 0), a: S.t0, t1: sh.t, recs: sn.recs, est: !!(e && Number.isFinite(e.lat))};
 }
 // Export...: the dialog with the ranges' outer span and the subject filled in
 function bhRangeExport() {
