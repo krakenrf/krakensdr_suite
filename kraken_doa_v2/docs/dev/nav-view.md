@@ -420,6 +420,45 @@ load of 40 - 60), so it says nothing here either way.
 | t8 (10 min) | the replayed drive for 600 s, the heap after a collection every 30 s | 2 / 2; the floor 21.3 - 26.7 MB from the second minute on, 24.3 MB at the end | - |
 | j_sharp | from a fresh profile by presses: the search, the pin's Directions, Drive, then stills along a short drive in Tilted / North up / Heading up (the view button), Day and Night, the vector set, picture tiles, no base map, the fixture's lobes at the vehicle; 400 x 800 ratio 3 and 1400 x 900 | 34 / 34 each; the route's edge in each turned view within 1.5 px of the same moment's North up | - (the stills looked at) |
 
+### V24 - V32 together (the merged tree, 2026-12-21, `tmp/nav/i2`, merge f5472a9a)
+
+nav-i1's model (two buttons, Follow off keeps the view, North up +
+Tilted) and the sharp line work meet in `dvEnter`'s state (both sides'
+fields), `dvOff` (both sides' resets) and `dvFrame` (nav-i1's three
+branches: a frame that moved the camera - a tick, a drag, a zoom -
+replays the sharp canvas through `dvApply` -> `dvShow`; a frame that
+moved only the vehicle moves only its arrow). The replay reads no camera
+field as the vehicle. Tests on the merged page:
+
+| Test | What | Result | Mutant that made it fail |
+|---|---|---|---|
+| t_follow | North up + Tilted and Heading up + Top down against North up + Top down (edges, places); Follow off by a real drag (mouse at 1400 x 900, touch at 400 x 800 ratio 3) in Tilted, North up + Tilted and Heading up + Top down: each frame that moved the camera replayed through its own matrix, a still, edges and places with the finger held, places after it and after a wheel zoom; the vehicle moving with Follow off: no replay, the arrow at MapLibre's place of the vehicle, drawn over the sharp canvas | 96 / 96 | the replay skipped during a drag (9 failures); vehicle-only frames replayed (1); the sharp canvas over the arrow (1) |
+| t3_v12 | leaving from each of the four pairs, Follow on and off (by a drag) | 116 / 116 | - |
+| j_sharp | the four pairs by real presses of the two buttons | 46 / 46 at 400 x 800 ratio 3 and 1400 x 900 | - |
+| the rest | t_sharp 135, t_place 24, t_width 17, t_order 8, t_flicker 8, t1 18, t2 14, t4 5, t5 19, t7 11, t8 32 | all pass | - |
+
+Also on the merged page: nav-i1's suites (its kit on my ports) t1 25, t2 14,
+t5 19, t6 45, t7 11, t8 32, n1 16, n2 23, n4 52, n9 189, k1 51 / 47, n3 11 /
+11, n12 15 / 15 all pass; its t3 90 / 1 (the `pic_s2` scene it already
+could not repeat); its t9 120 / 5 - the same five on nav-i1's own page
+15c3c58c (the tooltip's old text, the needle in Tilted at headings 225 and
+300), not from the merge; the older receiver (a1df3be5): old_rx 9 / 9, t1
+18, t2 14, t5 19, t_sharp 35 at 400 x 800, all pass. k3 (wrong way, p400)
+on a quieter machine (load 16 - 30): the page before the merge 0 and 0
+failures of 25, the page before round 2 0 and 1; nav-c3's own k3 and k1
+on the merged page fail 4 / 2 where they press the old one-button cycle;
+nav-i1's adapted k3 2 of 25 (the route's place while turned back - as on
+its own page).
+
+The overlap exceptions as stills (`t_overlap.py`, no pass mark): the log
+replay's heat map (`lrDraw`, alpha 0.8) lies over the route and the lobes
+in North up and under them in the turned views - the route behind the
+vehicle, faint under the heat in North up, shows plainly when turned; the
+range layer's picture (`rgDraw`, alpha 0.75, its result stood in: no
+terrain here) over a viewshed radius (`vsDraw`) in North up, under it
+turned - the dashed ring a little brighter. A user switching views sees
+the line work come up through the picture; nothing is lost from view.
+
 ## Round 2: turn and tilt apart (rules V24 - V31; 2026-12-21)
 
 The user, after trying part E: a drag snapped the tilted map back to top
