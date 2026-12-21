@@ -50419,7 +50419,7 @@ const DV_EV = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'poin
 const DV_SHARP_MP = 0.75;   // the sharp canvas's share of NAV_VIEW_MAX_MP at most (3 MP: a phone of 400 x 800 at ratio 3 fits whole)
 const DV_REC_MAX = 400000;  // plane points recorded in one draw at most (past them the rest of the draw stays on the plane)
 const DV_W_MIN = 0.15;      // line work nearer the camera than this (its scale over 1 / 0.15 of the centre's) is cut off: far below the screen
-const DV_THIN = 2;          // px on the ground: a line this thin or thinner is drawn by the canvas's stroke in Tilted (dvRThin), wider as a filled outline
+const DV_THIN = 2;          // px on the ground: a line this thin or thinner is drawn by the canvas's stroke in Tilted (dvRStroke), a wider one too when opaque, else as a filled outline
 const DV_BEND = 20;         // degrees: a line's bend up to this is drawn as one piece (a miter of 1.5 %); sharper, with its own join
 
 function dvTurned() { return !!(dvS && dvS.t); }
@@ -51068,7 +51068,7 @@ function dvLabDraw() {
   const at = $id('map-attr'), ar = at && at.offsetWidth ? at.getBoundingClientRect() : null;
   // the frame's projection: H, the cut near the camera (w at the camera's centre x DV_W_MIN), the screen's part drawn
   const P = S.P, gc = dvGP(S.dr, P.Cx, P.Cy), wc = H[6] * gc[0] + H[7] * gc[1] + H[8];
-  const R = {H, wmin: DV_W_MIN * wc, x0: -64, x1: S.ws + 64, y0: (S.pitch ? Math.max(0, S.f.t) : 0) - 64, y1: S.hs + 64, flat: !S.pitch, od};
+  const R = {H, wmin: DV_W_MIN * wc, x0: -64, x1: S.ws + 64, y0: (S.pitch ? Math.max(0, S.f.t) : 0) - 64, y1: S.hs + 64, flat: !S.pitch, od, rp: null, rr: null};   // (rp / rr: the last path stroked and its runs)
   for (const op of S.ops) {
     if (op.k === 'p') { dvRPath(c, op, R); continue; }
     const L = op.L, p = dvH(H, L.u, L.v);
@@ -51254,20 +51254,26 @@ function dvRPath(c, op, R) {
     if (any) { c.fillStyle = op.st; c.fill(op.rule); }
     return;
   }
-  // a stroke: dashes on the plane (they shrink with distance as the line does), then runs on the screen
-  const runs = [];
-  for (let i = 0; i < p.sp.length; i++) {
-    let a = p.sp[i];
-    if (a.length < 4) continue;
-    const cl = p.cl[i];
-    if (cl) a = a.concat(a[0], a[1]);
-    if (op.dash) { for (const q of dvDash(a, op.dash, op.doff)) dvRuns(q, false, R, runs); }
-    else dvRuns(a, cl, R, runs);
+  // a stroke: dashes on the plane (they shrink with distance as the line does), then runs on the screen (the
+  // same path stroked again without dashes - a casing, then the line - takes the runs of the time before)
+  let runs = !op.dash && R.rp === p ? R.rr : null;
+  if (!runs) {
+    runs = [];
+    for (let i = 0; i < p.sp.length; i++) {
+      let a = p.sp[i];
+      if (a.length < 4) continue;
+      const cl = p.cl[i];
+      if (cl) a = a.concat(a[0], a[1]);
+      if (op.dash) { for (const q of dvDash(a, op.dash, op.doff)) dvRuns(q, false, R, runs); }
+      else dvRuns(a, cl, R, runs);
+    }
+    if (!op.dash) { R.rp = p; R.rr = runs; }
   }
   if (!runs.length) return;
   c.fillStyle = c.strokeStyle = op.st;
   if (R.flat) dvRNative(c, op, runs, R);
-  else if (op.lw <= DV_THIN) dvRThin(c, op, runs, R);
+  else if (op.lw <= DV_THIN) dvRStroke(c, op, runs, R, false);
+  else if (op.st[0] === '#' && op.ga >= 1) dvRStroke(c, op, runs, R, true);   // (opaque: the canvas keeps '#rrggbb' for a colour of alpha 1)
   else dvROutline(c, op, runs, R);
 }
 function dvRFillSub(c, a, R) {
@@ -51355,37 +51361,44 @@ function dvRNative(c, op, runs, R) {
   }
   c.stroke();
 }
-// Tilted, a thin line (the rings, bearing lines, the lobe's outline, the ellipse; DV_THIN px or less on the
-// ground): the canvas's own stroke in pieces, each at the width of the ground's scale there (steps of 4 %), at
-// least 1 CSS px - a filled outline of a line about 1 px wide shows up to a fifth too faint (the rasterizer's
-// coverage), the canvas's stroke as in North up. Pieces of one width are one stroke; where two meet, their ends
-// touch (butt caps: no seam to see; round / square caps overlap there by half the width).
-function dvRThin(c, op, runs, R) {
-  const H = R.H, minW = Math.min(1, op.lw), by = new Map(), LQ = Math.log(1.04);
+// Tilted, the canvas's own stroke in pieces, each at the width of the ground's scale there, at least 1 CSS px:
+// - a thin line (DV_THIN px or less on the ground: the rings, bearing lines, the lobe's outline, the ellipse) in
+//   steps of 4 % - a filled outline of a line about 1 px wide shows up to a fifth too faint (the rasterizer's
+//   coverage); pieces meet end to end (butt caps: no seam to see; round / square caps overlap by half the width);
+// - an opaque line (the route, its casing; ov) in steps of 2 % (0.2 px on a 10 px line), each piece begun one
+//   point back, so that the join there is its own: the overlap is the same colour, so it does not show.
+// A width class changes only past three quarters of a step (fewer seams, no seam hopping between frames).
+// Pieces of one width are one stroke. (A translucent wide line is a filled outline: dvROutline.)
+function dvRStroke(c, op, runs, R, ov) {
+  const H = R.H, minW = Math.min(1, op.lw), by = new Map(), LQ = Math.log(ov ? 1.02 : 1.04);
   for (const r of runs) {
     const n = r.length / 5;
-    let q0 = null, path = null;
+    let q0 = null, path = null, Xp = 0, Yp = 0, nq = 0, lo = 0, hi = -1;
     for (let i = 0; i < n; i++) {
       // the width at point i: across the segment it begins (the last: the one it ends)
-      const j = Math.min(i, n - 2), du = r[5 * j + 5] - r[5 * j], dv = r[5 * j + 6] - r[5 * j + 1], l = Math.hypot(du, dv) || 1e-9;
+      const j = Math.min(i, n - 2), du = r[5 * j + 5] - r[5 * j], dv = r[5 * j + 6] - r[5 * j + 1], l = Math.sqrt(du * du + dv * dv) || 1e-9;
       const nu = -dv / l, nv = du / l, X = r[5 * i + 2], Y = r[5 * i + 3], w = r[5 * i + 4];
-      const sc = Math.hypot(((H[0] - X * H[6]) * nu + (H[1] - X * H[7]) * nv) / w, ((H[3] - Y * H[6]) * nu + (H[4] - Y * H[7]) * nv) / w);
-      const qq = Math.log(Math.max(op.lw * sc, minW)) / LQ, q = q0 !== null && Math.abs(qq - q0) <= 0.75 ? q0 : Math.round(qq);   // (a step only past three quarters of one: fewer seams)
+      const ga = ((H[0] - X * H[6]) * nu + (H[1] - X * H[7]) * nv) / w, gb = ((H[3] - Y * H[6]) * nu + (H[4] - Y * H[7]) * nv) / w;
+      const wd = Math.max(op.lw * Math.sqrt(ga * ga + gb * gb), minW);
+      let q = q0;
+      if (!(wd >= lo && wd <= hi)) { q = Math.round(Math.log(wd) / LQ); lo = Math.exp((q - 0.75) * LQ); hi = Math.exp((q + 0.75) * LQ); }   // (the class's own range: the log only on leaving it)
       if (q !== q0 && i < n - 1) {
-        if (path) path.push(X, Y);   // (the piece before ends here: the pieces meet)
+        if (path) path.push(X, Y);   // (the piece before ends here)
         path = by.get(q); if (!path) by.set(q, path = []);
-        path.push(NaN, NaN, X, Y);   // (NaN: a new subpath)
-        q0 = q;
+        if (ov && q0 !== null) path.push(NaN, NaN, Xp, Yp, X, Y);   // (NaN: a new subpath)
+        else path.push(NaN, NaN, X, Y);
+        q0 = q; nq++;
       } else path.push(X, Y);
+      Xp = X; Yp = Y;
     }
-    if (r.cl && by.size === 1 && path) path.cl = true;
+    if (r.cl && nq === 1 && path) path.push(Infinity, Infinity);   // (a closed whole of one width: closed, its joint a join)
   }
   c.lineCap = op.cap; c.lineJoin = op.join; c.miterLimit = op.ml;
   for (const [q, a] of by) {
     c.lineWidth = Math.exp(q * LQ);
     c.beginPath();
     for (let k = 0; k < a.length; k += 2) {
-      if (a[k] !== a[k]) { k += 2; c.moveTo(a[k], a[k + 1]); } else c.lineTo(a[k], a[k + 1]);
+      if (a[k] !== a[k]) { k += 2; c.moveTo(a[k], a[k + 1]); } else if (a[k] === Infinity) c.closePath(); else c.lineTo(a[k], a[k + 1]);
     }
     c.stroke();
   }
@@ -51400,38 +51413,46 @@ function dvJs(H, u, v, w) {
 // distance, foreshortened across the view, as the base map's roads), at least 1 CSS px wide on the screen,
 // filled once (nonzero: the pieces of one stroke are one area - a translucent line has no darker overlaps).
 // Pieces: strips through bends up to DV_BEND, the join (round / miter / bevel) at sharper ones, the caps.
+let dvQ = new Float64Array(256), dvQL = new Float64Array(256), dvQR = new Float64Array(256);   // (dvROutline's buffers, grown as needed: no garbage per frame)
 function dvROutline(c, op, runs, R) {
   const H = R.H, hw0 = op.lw / 2, minW = Math.min(1, op.lw);
-  const S2 = (u, v) => { const w = H[6] * u + H[7] * v + H[8]; return [(H[0] * u + H[1] * v + H[2]) / w, (H[3] * u + H[4] * v + H[5]) / w]; };
   const cosB = Math.cos(DV_BEND * Math.PI / 180);
-  // a piece: plane points, drawn with one orientation (all the same: the nonzero rule then joins them)
-  const poly = q => {
+  let Q = dvQ, nq = 0;
+  const qp = (u, v) => { if (nq + 2 > Q.length) { const Z = new Float64Array(Q.length * 2); Z.set(Q); Q = dvQ = Z; } Q[nq++] = u; Q[nq++] = v; };
+  // a piece: the plane points Q[f..nq), drawn with one orientation (all the same: the nonzero rule then joins them)
+  const poly = f => {
     let ar = 0;
-    for (let i = 0, n = q.length; i < n; i += 2) { const j = (i + 2) % n; ar += q[i] * q[j + 1] - q[j] * q[i + 1]; }
-    const n = q.length / 2;
+    for (let i = f; i < nq; i += 2) { const j = i + 2 < nq ? i + 2 : f; ar += Q[i] * Q[j + 1] - Q[j] * Q[i + 1]; }
+    const n = (nq - f) / 2;
     for (let k = 0; k < n; k++) {
-      const i = ar > 0 ? n - 1 - k : k, s = S2(q[2 * i], q[2 * i + 1]);
-      if (k) c.lineTo(s[0], s[1]); else c.moveTo(s[0], s[1]);
+      const i = ar > 0 ? nq - 2 - 2 * k : f + 2 * k, u = Q[i], v = Q[i + 1], w = H[6] * u + H[7] * v + H[8];
+      const X = (H[0] * u + H[1] * v + H[2]) / w, Y = (H[3] * u + H[4] * v + H[5]) / w;
+      if (k) c.lineTo(X, Y); else c.moveTo(X, Y);
     }
-    c.closePath();
+    // (no closePath: a fill closes each subpath itself, and Chromium's closePath costs as much as the rest of the outline)
+    nq = f;
   };
   // the screen's px per plane px across the line at a point (normal nu, nv)
   const across = (r, i, nu, nv) => {
-    const u = r[i], v = r[i + 1], X = r[i + 2], Y = r[i + 3], w = r[i + 4];
-    return Math.hypot(((H[0] - X * H[6]) * nu + (H[1] - X * H[7]) * nv) / w, ((H[3] - Y * H[6]) * nu + (H[4] - Y * H[7]) * nv) / w);
+    const X = r[i + 2], Y = r[i + 3], w = r[i + 4];
+    const a = ((H[0] - X * H[6]) * nu + (H[1] - X * H[7]) * nv) / w, b = ((H[3] - Y * H[6]) * nu + (H[4] - Y * H[7]) * nv) / w;
+    return Math.sqrt(a * a + b * b);
   };
-  const arcPts = (q, cu, cv, a0, d, h, sc) => {
+  const arc = (cu, cv, a0, d, h, sc) => {
     const n = Math.max(1, Math.min(24, Math.ceil(Math.abs(d) / (2 * Math.acos(Math.max(-1, 1 - 0.2 / Math.max(0.2, h * sc)))))));
-    for (let k = 0; k <= n; k++) { const a = a0 + d * k / n; q.push(cu + h * Math.cos(a), cv + h * Math.sin(a)); }
+    for (let k = 0; k <= n; k++) { const a = a0 + d * k / n; qp(cu + h * Math.cos(a), cv + h * Math.sin(a)); }
   };
   c.beginPath();
   for (const r of runs) {
     const n = r.length / 5;
     if (n < 2) continue;
+    if (dvQL.length < 4 * n) { dvQL = new Float64Array(4 * n + 64); dvQR = new Float64Array(4 * n + 64); }
+    const SL = dvQL, SR = dvQR;
+    let ns = 0;   // (the strip so far: its left side SL, its right side SR, ns numbers each)
     // segment normals on the plane, lengths
     const N = new Float64Array(2 * (n - 1)), Ls = new Float64Array(n - 1);
     for (let j = 0; j < n - 1; j++) {
-      const du = r[5 * j + 5] - r[5 * j], dv = r[5 * j + 6] - r[5 * j + 1], l = Math.hypot(du, dv) || 1e-9;
+      const du = r[5 * j + 5] - r[5 * j], dv = r[5 * j + 6] - r[5 * j + 1], l = Math.sqrt(du * du + dv * dv) || 1e-9;
       N[2 * j] = -dv / l; N[2 * j + 1] = du / l; Ls[j] = l;
     }
     // the half width at each point: the line's own, or wider so that the screen shows at least minW
@@ -51440,34 +51461,36 @@ function dvROutline(c, op, runs, R) {
       const j = Math.min(i, n - 2), sc = across(r, 5 * i, N[2 * j], N[2 * j + 1]);
       hw[i] = sc * 2 * hw0 >= minW ? hw0 : minW / (2 * Math.max(1e-6, sc));
     }
-    let L = [], Rt = [];
-    const flush = () => { if (L.length >= 4) { const q = L.slice(); for (let k = Rt.length - 2; k >= 0; k -= 2) q.push(Rt[k], Rt[k + 1]); poly(q); } L = []; Rt = []; };
-    const put = (i, nu, nv, k) => { const u = r[5 * i], v = r[5 * i + 1], h = hw[i] * k; L.push(u + nu * h, v + nv * h); Rt.push(u - nu * h, v - nv * h); };
+    const flush = () => {
+      if (ns >= 4) { const f = nq; for (let k = 0; k < ns; k += 2) qp(SL[k], SL[k + 1]); for (let k = ns - 2; k >= 0; k -= 2) qp(SR[k], SR[k + 1]); poly(f); }
+      ns = 0;
+    };
+    const put = (i, nu, nv, k) => { const u = r[5 * i], v = r[5 * i + 1], h = hw[i] * k; SL[ns] = u + nu * h; SL[ns + 1] = v + nv * h; SR[ns] = u - nu * h; SR[ns + 1] = v - nv * h; ns += 2; };
     const join = (i, j0, j1) => {   // the outer side's piece at point i between segments j0 and j1
       const u = r[5 * i], v = r[5 * i + 1], h = hw[i];
       const ax = N[2 * j0], ay = N[2 * j0 + 1], bx = N[2 * j1], by = N[2 * j1 + 1];
-      const tb = [by, -bx], s = (tb[0] * ax + tb[1] * ay) > 0 ? -1 : 1;   // (segment j1's direction; turning toward +n: the outer side is -n)
-      const pa = [s * ax, s * ay], pb = [s * bx, s * by], cs = pa[0] * pb[0] + pa[1] * pb[1];
+      const s = (by * ax - bx * ay) > 0 ? -1 : 1;   // (segment j1's direction (by, -bx); turning toward +n: the outer side is -n)
+      const pax = s * ax, pay = s * ay, pbx = s * bx, pby = s * by, cs = pax * pbx + pay * pby;
       if (cs > 0.99999) return;
+      const f = nq;
       if (op.join === 'round') {
-        const a0 = Math.atan2(pa[1], pa[0]);
-        let d = Math.atan2(pb[1], pb[0]) - a0; d = ((d + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
-        const q = [u, v]; arcPts(q, u, v, a0, d, h, across(r, 5 * i, pa[0], pa[1])); poly(q);
+        const a0 = Math.atan2(pay, pax);
+        let d = Math.atan2(pby, pbx) - a0; d = ((d + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+        qp(u, v); arc(u, v, a0, d, h, across(r, 5 * i, pax, pay)); poly(f);
       } else {
-        const mx = pa[0] + pb[0], my = pa[1] + pb[1], ml = Math.hypot(mx, my), half = Math.sqrt(Math.max(0, (1 + cs) / 2));
-        if (op.join === 'miter' && ml > 1e-9 && half > 0 && 1 / half <= op.ml) {
-          const k = h / half / ml;
-          poly([u, v, u + pa[0] * h, v + pa[1] * h, u + mx * k, v + my * k, u + pb[0] * h, v + pb[1] * h]);
-        } else poly([u, v, u + pa[0] * h, v + pa[1] * h, u + pb[0] * h, v + pb[1] * h]);
+        const mx = pax + pbx, my = pay + pby, ml = Math.sqrt(mx * mx + my * my), half = Math.sqrt(Math.max(0, (1 + cs) / 2));
+        qp(u, v); qp(u + pax * h, v + pay * h);
+        if (op.join === 'miter' && ml > 1e-9 && half > 0 && 1 / half <= op.ml) { const k = h / half / ml; qp(u + mx * k, v + my * k); }
+        qp(u + pbx * h, v + pby * h); poly(f);
       }
     };
     const cap = (i, j, dir) => {   // dir -1: the start (outward = back along segment j), +1: the end
       if (op.cap === 'butt') return;
       const u = r[5 * i], v = r[5 * i + 1], h = hw[i], nx = N[2 * j], ny = N[2 * j + 1], tx = ny * dir, ty = -nx * dir;   // (t: outward)
-      if (op.cap === 'square') { poly([u + nx * h, v + ny * h, u + nx * h + tx * h, v + ny * h + ty * h, u - nx * h + tx * h, v - ny * h + ty * h, u - nx * h, v - ny * h]); return; }
-      const q = [u, v], a0 = Math.atan2(ny, nx);
-      arcPts(q, u, v, a0, dir > 0 ? -Math.PI : Math.PI, h, across(r, 5 * i, nx, ny));
-      poly(q);
+      const f = nq;
+      if (op.cap === 'square') { qp(u + nx * h, v + ny * h); qp(u + nx * h + tx * h, v + ny * h + ty * h); qp(u - nx * h + tx * h, v - ny * h + ty * h); qp(u - nx * h, v - ny * h); poly(f); return; }
+      qp(u, v); arc(u, v, Math.atan2(ny, nx), dir > 0 ? -Math.PI : Math.PI, h, across(r, 5 * i, nx, ny));
+      poly(f);
     };
     put(0, N[0], N[1], 1);
     for (let i = 1; i < n - 1; i++) {
@@ -51475,7 +51498,7 @@ function dvROutline(c, op, runs, R) {
       const tn = Math.sqrt(Math.max(0, 1 - cs * cs)) / Math.max(1e-9, 1 + cs);   // tan(bend / 2)
       if (cs >= cosB && hw[i] * tn <= 0.5 * Math.min(Ls[i - 1], Ls[i])) {
         // a gentle bend: the strip goes on through the miter point
-        const mx = ax + bx, my = ay + by, ml = Math.hypot(mx, my) || 1, half = Math.sqrt((1 + cs) / 2);
+        const mx = ax + bx, my = ay + by, ml = Math.sqrt(mx * mx + my * my) || 1, half = Math.sqrt((1 + cs) / 2);
         put(i, mx / ml, my / ml, 1 / half);
       } else {
         put(i, ax, ay, 1); flush(); join(i, i - 1, i); put(i, bx, by, 1);
