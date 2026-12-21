@@ -1,0 +1,4 @@
+{"channels": 5, "topology": "uca", "radius_m": 0.12, "center_hz": 446000000.0, "noise": 4.0, "seed": 5,
+ "signals": [{"f": 50000, "az": 60, "amp": 40, "type": "cw"},
+             {"f": -250000, "az": 210, "amp": 30, "type": "nbfm", "dev": 2500},
+             {"f": 300000, "az": 300, "amp": 25, "type": "band", "bw": 25000}]}
