@@ -243,8 +243,11 @@ public:
             if (!ed) { fail(); return false; }
             exp10 += en ? -e : e;
         }
+        static const double P10[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
         double v = static_cast<double>(mant);
-        if (mant && exp10) v = exp10 > 0 ? v * std::pow(10.0, std::min(exp10, 400)) : v / std::pow(10.0, std::min(-exp10, 400));
+        // (a coordinate: one exact division, so "180.0" is 180; -ffast-math's v / pow() came out 1 ulp low)
+        if (mant && exp10 < 0 && -exp10 <= 22 && mant <= (uint64_t(1) << 53)) v = v / P10[-exp10];
+        else if (mant && exp10) v = exp10 > 0 ? v * std::pow(10.0, std::min(exp10, 400)) : v / std::pow(10.0, std::min(-exp10, 400));
         *out = neg ? -v : v;
         return true;
     }
@@ -353,7 +356,7 @@ bool make_ring(std::vector<double>&& raw, Ring* out) {
     w[1] = raw[1];
     for (size_t i = 2; i < raw.size(); i += 2) {
         const double pr = raw[i - 2], pw = w[i - 2], x = raw[i];
-        if (std::fabs(pr) == 180.0 && std::fabs(x) == 180.0) w[i] = pw + (x - pr);   // along the 180th meridian: as given
+        if (std::fabs(std::fabs(pr) - 180.0) < 1e-9 && std::fabs(std::fabs(x) - 180.0) < 1e-9) w[i] = pw + (x - pr);   // along the 180th meridian: as given
         else w[i] = x + 360.0 * std::round((pw - x) / 360.0);
         w[i + 1] = raw[i + 1];
     }
@@ -557,6 +560,8 @@ bool parse_catalog(std::string_view text, const https::Url& base, Catalog* out, 
             }
             if (j.bad()) break;
             // an entry without an id, a name or a usable address is left out (rule S19)
+            for (const char* br : {"<br />", "<br/>", "<br>"})   // (the index's own line breaks, e.g. "Województwo dolnośląskie<br />(Lower Silesian Voivodeship)")
+                for (size_t q; (q = e.name.find(br)) != std::string::npos;) e.name.replace(q, std::strlen(br), " ");
             e.name = clean_text_of(e.name, 100);
             e.parent = clean_text_of(e.parent, 100);
             bool ok = has_props && !e.cid.empty() && e.cid.size() <= 100 && !e.name.empty() && e.cid == clean_text_of(e.cid, 100);
@@ -823,7 +828,7 @@ std::string sentence(const Answer& a, const char* what) {
     switch (a.fail) {
         case Fail::Net: return "The receiver has no internet connection.";
         case Fail::Timeout: return std::string(what) + "'s server did not answer.";
-        case Fail::Cert: return std::string("The receiver can't check ") + what + "'s server.";
+        case Fail::Cert: return "The server's certificate can't be checked.";
         case Fail::Redirect: return std::string(what) + "'s server sent it to another address.";
         case Fail::TooLarge: return std::string(what) + " is too large.";
         case Fail::Cancel: return "Cancelled.";
@@ -1139,7 +1144,7 @@ void dl_main(DownloadP d, https::Url base, Head first) {
                     const std::string ra = https::header(h, "retry-after");
                     int64_t s = -1;
                     if (!ra.empty() && ra.size() <= 9 && ra.find_first_not_of("0123456789") == std::string::npos) s = std::atoll(ra.c_str());
-                    wait_ms = s >= 0 ? std::min<int64_t>(s, RETRY_AFTER_MAX_S) * 1000 * backoff_scale_pct() / 100 : -1;
+                    wait_ms = s >= 0 ? std::min<int64_t>(s, RETRY_AFTER_MAX_S) * 1000 : -1;   // (the server's own wait: never scaled)
                     after = Again;
                     breakwhy = "the server is busy (" + std::to_string(h.status) + ")";
                     return false;
@@ -1168,7 +1173,7 @@ void dl_main(DownloadP d, https::Url base, Head first) {
             if (a.res.stopped) break;   // (a write failed: why set)
             breakwhy = "the answer ended early";
         } else if (after == GoOn) {
-            if (a.fail == Fail::Redirect) { why = "The server sent the file to another address"; break; }
+            if (a.fail == Fail::Redirect) { why = "The extract's server sent it to another address."; break; }
             if (a.fail == Fail::Cert) { why = "The receiver can't check the server's certificate"; break; }
             breakwhy = a.err.empty() ? "no answer" : a.err;
         }
