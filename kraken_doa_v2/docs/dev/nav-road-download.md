@@ -422,3 +422,64 @@ the name lookup, the connect, the handshake and the HEAD.
   the row up by `src` (`rdOwnRow`), so a state word shows only for the
   same origin; the page's own row (`rdGet`) goes at the ack or after 15 s
   (P22); Enter after a failed place search asks again (P23).
+
+### 6.3 Measurements and tests
+
+On the dev machine against the review's stand-in (the job's scratch
+`nav/h2/t`, outputs in `nav/h2/out`). "ca53f188" is the reviewed build,
+"mutant" a build of this branch with that one fix taken out
+(`nav/h2/mutate.py`, `pagemut.py`); ca53f188's counts are of the review's
+versions of the tests where this branch changed a check.
+
+| What | Measured |
+|---|---|
+| `ROADS_GET` ack while its HEAD waits 6 s | 0.00 s at the wire (ca53f188: 6.03 s, a refusal); 0.6 s on the page, click included |
+| Cancel during a 12 s name lookup / during the HEAD | acked in 0.16 s / 0.02 s, nothing sent after it |
+| the receiver's stop during a 20 s name lookup | 0.8 - 1.5 s (mutant s39: 18.9 s) |
+| the worst 16 MiB lists (9 shapes) | 0.05 - 0.92 s (mutant s40a: no answer in 60 s) |
+| an outline of 100,000 points / 100,001 points | 0.01 s, 764 points / the box, 0.00 s (mutant s40o: 17.5 s) |
+| a size request whose head drips a byte per 2 s | answered at 30.0 s (mutant s40d: 60 s, never by the chain) |
+| the list dripped 2 kB per 2 s | answered at 120.0 s |
+| a saved list of 15.4 MiB (2.7 M positions) | loaded at the next start, no request (mutant s41: 56.6 MiB, not loaded) |
+
+Tests, each with its mutant (caught = the test fails on it):
+
+| Test | Rules | This branch | ca53f188 | Mutant caught |
+|---|---|---|---|---|
+| `t_s35.py` (ack, row, failed rows, Cancel, refusals, Update refused) | S35, S26 | 7 / 0 failed | 4 failed | s35 (via `t_head`) |
+| `t_head.py` (no length at the HEAD) | S35 | 3 / 0 | - | s35: 2 failed |
+| `t_tls.py` (a close, reset, plain HTTP at a resume's handshake) | S36 | 5 / 0 | 5 failed | s36: 5 failed |
+| `t_misc.py` (no internet, portal, clock behind, the saved copy, ids) | S36, S41 | 19 / 0 | 5 failed | s36d: the clock sentence |
+| `t_index.py` (hostile indexes; "not understood") | S36, S40 | 36 / 0 | 4 failed | - |
+| `t_dl.py` (resume, 206, 1xx, odd HEADs) | S37, S42, S35 | 33 / 0 | 2 failed | s37: a mix of two files; s42: "answered 103" |
+| `t_stuck.py` (a slow lookup: stop, Cancel, Add file, Download again) | S38, S39 | 7 / 0 | 3 of 5 failed | s38: the Add file 500; s39: stop 18.9 s |
+| `t_block.py` (one answer keeps the fetch busy) | S40 | 7 / 0 | 4 failed | - |
+| `t_s40.py` (worst lists, outlines, deadlines, the saved list) | S40, S41 | 22 / 0 | - | s40a, s40o, s40d, s40h, s41, s41l |
+| `t_life.py`, `t_where.py`, `t_hammer.py` | S19 - S30 | 21, 45, 2 / 0 | 1 failed (life) | - |
+| `t_pg.py` at 1400 x 900 (mouse) and 400 x 800 (touch) | P22 - P24, S35, S36, S26 | 18 / 0 each | S35 2, S36 1 failed | p23, p24a (2), p24b |
+| `t_pg.py` P22 on the ca53f188 receiver (its ack after the HEAD) | P22 | 3 / 0 | - | p22: the row stays |
+
+ASan + UBSan build: `t_life` 22, `t_hammer` 3, `t_dl` 34, `t_index` 70,
+`t_stuck` 7, `t_block` 7 checks, 0 failed, no sanitizer line in any
+receiver log.
+
+Checks of the earlier tests changed for rule S35 (the ack at once, the
+refusal on the row): `t_where`'s redirects and certificates of a
+`ROADS_GET`, `t_head`'s no-length `ROADS_GET`, `t_dl`'s `head_huge`,
+`head_19`, `head_neg` (failed rows now), `t_where`'s certificate turn
+(waits for the GET's body), `t_block` (a); `t_misc`'s stale copy ages
+(7 days), its ids case (the Download is taken, the region gets the
+catalogue's name and `src`; the question is the page's, P24).
+
+### 6.4 Not verified
+
+- No Windows or macOS build: the helper thread uses `std::thread` (both
+  have it), `IN6_IS_ADDR_LOOPBACK` and `getaddrinfo` are in the
+  headers `https_client.cpp` already used for both; read, not compiled.
+- Rule S42's steady clock and the loopback-only fast refuse: by reading
+  (no test can see them on Linux).
+- `t_s40.py` was not run on ca53f188 (the review's own tests show the
+  slow cases there); its limits were seen failing on the mutants.
+- A thread left behind after a stop is not joined: the process exits
+  with it detached (the gate keeps it from touching anything; no
+  sanitizer report in `t_stuck`).
