@@ -12345,3 +12345,43 @@ open): 10 / 14 -> 26 / 26. As before: `t_bar` 65 / 65 -> 65 / 65, `t_banner3` 24
 -> 17 / 17 (its tab B is 3b147024's page again: b139d706 has no colour switch), `t_lat16` 8 / 8 -> 8 / 8, `t_audq`
 10 / 11 -> 11 / 11 (the base's miss: D1's audio split into runs, load ~36), `t_wavegap` longest gap 17.3 s -> 13.0 s
 (both at "close D2", the step's known gap; elsewhere <= 0.4 s).
+
+### Always on (2026-12-21; work order W20, from 5215e29b)
+
+The user: "we should constantly be logging DoA data no matter what, so we can remove the older data from the heatmap.
+So DoA recording should always be active, (if in coherent mode). So we can remove the 'DoA' rec button, as it will
+always be logging now. The only 'Rec' option will be to log audio or not."
+
+**Receiver.** No off any more: `bhist::set_enabled` is gone, `g_on` stays true. `BRG_HIST:0` is refused with "DoA
+recording is always on" (`CommandRejected`: not saved, not echoed) - from a page, the assistant (it gets the reason),
+and a saved `brg_hist_enabled: false` at the start-up replay (one "Rejected control message" line per start, no loop;
+main's early settings pass no longer reads `BRG_HIST:`). `BRG_HIST:1` is taken and changes nothing. The status keeps
+`"on":true` (an older page draws its DoA chip pressed; its click is refused and the chip is pressed again when the
+press's 3 s hold ends) and adds `"always":true`. What pauses the recording is unchanged: another operating mode, a
+playback (`sandbox`), a calibration, DoA off - the sampler's and the worker's own gates. `LOG_START` no longer switches
+the recording on (it always is); `LOG_START` / `LOG_STOP` are otherwise unchanged. The settings row stays (an older
+build reading the file). Storage stays bounded by `BRG_HIST_MB` and the archive limits, as with recording on before.
+
+**Page.** With `always` the DoA chip (`#dr-on`, hidden by default now) stays hidden: **Rec: [● Audio]**, Audio never
+greyed (`baDoaOn` true), its red dot while audio is recorded; no bearing audio either: the whole group (`#bh-recg`,
+"Rec:" too) is hidden - nothing to switch. Paused / Error chips as before. A receiver without `always`: both chips,
+W16's behaviour. The Recording popover's `?` says "all the time in coherent mode"; README and NATIVE_APP_API follow.
+
+**Store growth** (FM programme scene, three NBFM transmitters, D0 keyed in bursts; status `bytes`, 10 min after a
+1 min warm-up, an empty store each): 5215e29b with recording on 1.80 MB/h; W20 (a saved `BRG_HIST:0`) 1.80 MB/h - the
+same rows, so a day of always-on logging costs what recording on did (~43 MB a day on this scene: the default
+500 MB holds ~11 days before the oldest go to the archives). The audio beside it: 13.5 MB/h both.
+
+**Tests** (test receivers built from 5215e29b, `kdw20_old`, and from this tree, `kdw20_rx`, on 28700-28704; the
+programme scene, an empty store and a fresh browser profile each; job scratch `w20/`, outputs `w20/out`). New `t_w20`
+(a saved `BRG_HIST:0`: status on and rows growing; `BRG_HIST:0` sent: still on, still growing, no echo, the refusal
+logged; independent mode: nothing stored; coherent again: stored; the page: no DoA chip, "Rec: Audio" on / off by
+clicks, its state the status', 1920 / 390 px fit): 5215e29b 19 / 27 (every receiver check fails) -> 28 / 28; the new
+page on 5215e29b's receiver 19 / 27 (its page checks all pass: both chips, DoA switches, Audio greyed while off).
+`t_rrec` (W16's journey; a receiver with `always` takes W20's steps - no DoA chip, Audio's own steps, the warning chip
+after Audio, no group without bearing audio): 92 / 92 -> 75 / 75, and 92 / 92 with the new page on 5215e29b's
+receiver. New `t_oldpage` (5215e29b's page on the W20 receiver: its DoA chip drawn pressed, a click on it refused - pressed
+again, Audio not greyed): 4 / 4. As before: `t_lat16` 8 / 8 -> 8 / 8 (it
+presses only the Audio chip), `t_rec2` 51 / 52 -> 52 / 52 (the base's miss: "the present recording went on", load
+25), `t_bar` 65 / 65 -> 65 / 65 (its "Record switch" press runs only while recording is off: never now),
+`t_banner3` 24 / 24 -> 24 / 24, `t_scope` 24 / 24 -> 24 / 24.
