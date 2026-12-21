@@ -4943,7 +4943,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <label title="A line along the strongest bearing over time"><input type="checkbox" class="sw" id="bh-peak" onchange="bhUi.peak = this.checked; bhSave(); bhDraw()"><span>Peak line</span></label>
               </div>
               <div class="bh-row">
-                <label class="bh-framel">Bearing <select id="bh-frame" onchange="bhSetFrame(this.value)"><option value="rec">As recorded</option></select></label>
+                <label class="bh-framel">Bearing<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>Relative</b>: the angle from the array's front. <b>As recorded</b>: from north, by the heading the receiver used then. <b>By GPS course</b>, <b>By compass</b>, <b>By fixed heading</b>: from north by that heading instead - they differ only on a moving station or where the headings disagree.</span></span> <select id="bh-frame" onchange="bhSetFrame(this.value)"><option value="rec">As recorded</option></select></label>
               </div>
               <div class="bh-row">
                 <label title="Hide silence: gaps shorter than this stay; longer ones fold into a squiggle">Join bursts closer than <select id="bh-silg" onchange="bhSilGap(this.value)"><option value="2">2 s</option><option value="5">5 s</option><option value="15">15 s</option><option value="60">1 min</option></select></label>
@@ -47802,9 +47802,12 @@ function bhRvKeep() {
 // A replay offers each frame its rows can give (bhFrameAvail); the recording's own graph and the live
 // waterfall are drawn by the receiver, turned by the heading in force: as recorded only. The heat map
 // and the map's drawings keep each row's own heading.
-const BH_FRAMES = {rec: ['As recorded', 'from north, as recorded'], rel: ['Relative', 'relative to the array'],
-                   gps: ['By GPS course', 'from north by the GPS course'], cmp: ['By compass', 'from north by the compass (magnetic)'],
-                   fix: ['By fixed heading', 'from north by the fixed heading']};
+// ([2]: the option's title)
+const BH_FRAMES = {rec: ['As recorded', 'from north, as recorded', 'From north, by the heading the receiver used then'],
+                   rel: ['Relative', 'relative to the array', "The array's own angle, from its front"],
+                   gps: ['By GPS course', 'from north by the GPS course', 'From north, by the GPS course then'],
+                   cmp: ['By compass', 'from north by the compass (magnetic)', 'From north, by the compass heading then (magnetic)'],
+                   fix: ['By fixed heading', 'from north by the fixed heading', "From north, by the station's fixed heading"]};
 // [[key, label, rows of the signal it covers]] - as recorded always; the others where a replay is shown and
 // any of its signal's rows has that heading (relative: every row; fixed: the station is fixed now)
 function bhFrameAvail() {
@@ -47899,7 +47902,7 @@ function bhFrameRender() {
   const av = bhFrameAvail(), f = bhFrameEff(), rp = bhRpView();
   // (a file: the frames it has no heading for listed greyed - 2026-12-21)
   const L = rp ? Object.keys(BH_FRAMES).map(k => [k, BH_FRAMES[k][0], av.some(a => a[0] === k)]) : av.map(([k, nm]) => [k, nm, true]);
-  const h = L.map(([k, nm, on]) => `<option value="${k}"${on ? '' : ' disabled'}>${escapeHtml(nm)}${on ? '' : ' (not in this file)'}</option>`).join('');
+  const h = L.map(([k, nm, on]) => `<option value="${k}" title="${escapeHtml(BH_FRAMES[k][2])}"${on ? '' : ' disabled'}>${escapeHtml(nm)}${on ? '' : ' (not in this file)'}</option>`).join('');
   if (sel.dataset.html !== h) { sel.dataset.html = h; sel.innerHTML = h; }
   if (sel.value !== f) sel.value = f;
   sel.disabled = av.length < 2;
@@ -54127,6 +54130,25 @@ function baMeanOf(V, Aa, i0, i1, v, Pp) {
 }
 // the waveform's peak band: BA_WAVE_PK of the body's strength (the strip's, before the rows - baRowWave)
 const BA_WAVE_PK = 0.45;
+// (W18-A, 2026-12-21; bearing-audio.md "The rows' waveforms") a row's gain: its loudest in view fills the row's half
+// height - the BA_GAIN_PCT point of the peaks of the pixels its waveform is drawn on (1: the highest; 0.9 - a few
+// full-scale clicks, as on the user's NBFM, do not hold the gain at 1: louder pixels clip at full height), 0 dB (0 dBFS
+// fills: loud audio as before) to BA_GAIN_MAX, whole dB rounded down. LIVE holds the loudest, falling BA_GAIN_FALL dB a
+// second once it has left the view (no jump as a burst scrolls out); outside LIVE: from the view alone
+const BA_GAIN_PCT = 0.9, BA_GAIN_MAX = 40, BA_GAIN_FALL = 3, baGainHold = new Map();   // (LIVE: answer name -> {db held, t ms})
+// (hs: the pixels' count per peak code, cnt their sum)
+function baRowGain(W, nm, hs, cnt) {
+  let c = -1;
+  for (let v = 2, s = 0, need = Math.ceil(BA_GAIN_PCT * cnt); cnt > 0 && v < 256; v++) if ((s += hs[v]) >= need) { c = v; break; }
+  let db = c >= 2 ? (c - 2) * 60 / 253 - 60 : -Infinity;
+  if (!W.live) baGainHold.delete(nm);
+  else if (db > -Infinity || baGainHold.has(nm)) {
+    const now = performance.now(), h = baGainHold.get(nm);
+    if (h) db = Math.max(db, h.db - BA_GAIN_FALL * Math.max(0, now - h.t) / 1000);
+    baGainHold.set(nm, {db, t: now});
+  }
+  return db > -Infinity ? Math.pow(10, Math.min(BA_GAIN_MAX, Math.max(0, Math.floor(1e-6 - db))) / 20) : 1;
+}
 // (TL3-ROWS 2, 2026-12-17; bearing-audio.md "The rows' waveforms") Every lane's row shows its own decimator's recorded
 // audio - the Earlier lane its runs' - as the waveform the strip above the rows showed before (the strip's shape:
 // mirrored about the row's centre line, linear, the RMS the body, the peak a faint tint), in the colour that column of
@@ -54171,7 +54193,7 @@ function baRowsPrep(g, Ax, t1, span) {
   // (audio can be arriving for a row's decimator: the tail is asked; else the store's final in the status says how far
   // the rows are known to have none - nothing asked: baAudArrives)
   const arr = baAudArrives(S), F = arr ? 0 : baStFinal();
-  const W = {S, d, m, Ax, arr, F, t1, span, x0: g.R.x0, x1: g.R.x1, y0: g.y0, ry0: g.R.y0, env: true, rows: []};
+  const W = {S, d, m, Ax, arr, F, t1, span, live, x0: g.R.x0, x1: g.R.x1, y0: g.y0, ry0: g.R.y0, env: true, rows: []};
   if (Ax) {
     const n = m, pt = new Float64Array(n + 1), brk = new Uint8Array(n);   // (each pixel's edges in ms: k's newer edge pt[k])
     for (let k = 0; k <= n; k++) pt[k] = Ax.t(g.y0 + Math.min(mh, k / d)) * 1000;
@@ -54303,7 +54325,6 @@ function baRowWave(c, W, L, x0, rh, wl = Infinity, paint = null) {
   if (!lv) return;
   const act = bhLnActPx(L, W), n = W.n, d = W.d, py = W.py, xc = x0 + rh / 2, hh = rh / 2 - 0.5, x1 = x0 + rh;
   R.col = lv.col; R.am = lv.am; R.pk = lv.pk; R.act = act;
-  const half = a => Math.max(1, Math.min(hh, Math.round(a * hh * d) / d));
   const GR = baRowGround(L, W), gi = GR.gi, G = GR.cols.map(() => new Path2D()), Gb = GR.cols.map(() => new Path2D());
   const N = new Path2D(), Nb = new Path2D(), Bd = paint ? new Path2D() : null, wi = G.length;   // (wi: the neutral dark's paths, after the grounds')
   G.push(new Path2D()); Gb.push(new Path2D());
@@ -54312,6 +54333,10 @@ function baRowWave(c, W, L, x0, rh, wl = Infinity, paint = null) {
   // its way - not known yet, audio arriving: the ground, not the bar's "no audio" - the newest second or two in LIVE)
   const tw = wl < Infinity ? k => { const [hi, lo] = baRowPxT(W, k); return hi + lo >= 2000 * wl; } : () => false;
   const mode = k => lv.col[k] < 0 && W.arr && (act[k] > 0 || (act[k] < 0 && tw(k))) ? 3 : lv.col[k] < 2 || act[k] < 0 ? 0 : act[k] > 0 ? 1 : 2;
+  const hs = new Uint16Array(256);   // (the gain from the pixels with a waveform: modes 1 and 2 - baRowGain)
+  let hn = 0;
+  for (let k = 0; k < n; k++) { const md = mode(k); if (md === 1 || md === 2) { hs[lv.col[k]]++; hn++; } }
+  const gn = R.gain = baRowGain(W, nm, hs, hn), half = a => Math.max(1, Math.min(hh, Math.round(a * gn * hh * d) / d));
   for (let k = 0; k < n;) {
     const md = mode(k);
     if (!md) { k++; continue; }

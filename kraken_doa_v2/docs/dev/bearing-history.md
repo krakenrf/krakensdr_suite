@@ -12232,3 +12232,32 @@ step drags the playhead's line now, with a check that it moved; unchanged it pas
 23 / 24 -> 23 / 24 (both: the known start mark), `t_lat16` 8 / 8 -> 8 / 8, `t_rrec` 92 / 92 -> 92 / 92, `t_chipnear`
 22 / 22 -> 21, 21, 22 / 22 (step 3: the chip pressed where the readout had just moved it - seen before this change),
 `t_idlobe_w11` 17 / 17 -> 17 / 19, 19 / 19, 19 / 19 (one run's DoA plot still waiting when read).
+
+### The rows' waveforms scaled to the loudest; the Bearing frame's `?` (2026-12-21; work order W18-A, from b139d706, page only)
+
+The user: "I'm still not seeing any audio waveform on the lane, it just looks like a straight line." and "I'm not
+understanding the difference between "as recorded", "relative", "by GPS course" and "by compass"."
+
+**The waveform.** Each lane row now has one gain a draw (`baRowGain`, called from `baRowWave`): the row's loudest in
+view fills its half height, 0 - 40 dB in whole dB, the body and the peak's tint scaled alike; FM broadcast stays at
+0 dB. The loudest is the 90th percentile of the drawn pixels' peaks (`BA_GAIN_PCT`), not the highest as the work order
+said: every one of the user's tracks 42 - 44 holds -0.5 dBFS clicks, which kept the highest at full scale and the gain
+at 1 (no change at all). LIVE holds the loudest and lets it fall 3 dB a second; outside LIVE the view alone sets it.
+The title keeps the true dBFS and does not give the gain (it is ~100 characters already). The rule and the numbers:
+bearing-audio.md, *The rows' waveforms*, the gain.
+
+**The Bearing frame.** A `?` by Bearing in View (live and with a file) says what Relative, As recorded and the
+by-heading frames are (258 characters); each option has a title (`BH_FRAMES[k][2]`).
+
+**Tests** (receiver built from b139d706 on 28400-28404; scratch `w18a/e2e`, outputs `w18a/out`; b139d706's page ->
+this). New `t_wave18` on a copy of the user's stores, D0's row at 14:21:40 - 14:24:40: body half height p50 in device
+px, 1600 px: track 10 1 -> 4, track 42 1 -> 1, track 43 1.5 -> 1.5; body with the peak's tint 2 / 1 / 3 -> 10 / 6 / 6;
+390 px (ratio 2): body 2 / 2 / 2 -> 8 / 2 / 3, with tint 4 / 3 / 2 -> 19.5 / 7.5 / 12; checks 5 / 9 -> 7 / 9 (1600,
+1920), 3 / 8 -> 6 / 8 (390). Still failing: tracks 42 / 43's body p50 - their RMS p50 is the hiss between bursts
+(-44 / -41 dBFS), 20 dB under track 10 in the same row; no single linear gain shows both. New `t_fm18` (the programme
+scene, LIVE, 30 s and 10 min, 34 frames a row): gain 1 on every row in every frame, the same body / peak heights as
+b139d706 (code and pixels); the LIVE hold's steps; 2 / 2 -> 3 / 3. New `t_tip18` (1600, 1920, 390 by a tap, a file
+open): 10 / 14 -> 26 / 26. As before: `t_bar` 65 / 65 -> 65 / 65, `t_banner3` 24 / 24 -> 24 / 24, `t_colours` 17 / 17
+-> 17 / 17 (its tab B is 3b147024's page again: b139d706 has no colour switch), `t_lat16` 8 / 8 -> 8 / 8, `t_audq`
+10 / 11 -> 11 / 11 (the base's miss: D1's audio split into runs, load ~36), `t_wavegap` longest gap 17.3 s -> 13.0 s
+(both at "close D2", the step's known gap; elsewhere <= 0.4 s).
