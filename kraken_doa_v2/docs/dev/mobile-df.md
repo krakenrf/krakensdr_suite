@@ -59,7 +59,12 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   cells), fine grid 128 x 128 around a confident coarse estimate (mode mass
   > 0.5, not at the edge, r95 < range / 3; half = clamp(4 * r95, 250 m,
   range / 3)); the estimate comes from the fine grid while its mode isn't at
-  its edge. Max 4000 records (then the older half is thinned)
+  its edge. Max 4000 records (`MAX_RECORDS`; since W19 2026-12-21 the
+  newest - a full map drops its oldest; before, the older half was thinned).
+  `drop_before(t)` takes the records older than t out exactly (each lobe
+  subtracted from the grids, a rebuild after every 2000 removals): the
+  sliding window, *bearing-history.md* "The heat map up to the playhead: the
+  sliding window"
 - SLIDING WINDOWS (the user's request 2026-10-21: "the heatmap moves
   smoothly as the vehicle moves, rather than in jumps when the vehicle nears
   the edge"; before, the coarse grid stayed on its first record until the
@@ -90,15 +95,18 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   simulator (tools/rdf_sim.cpp, 40 x 5 / 15 min) gives the same errors and
   95 % hits as before (36 / 40, 40 / 40); the user's logs the same
   estimates (0-57 m apart)
-- Engine thread (rdf_mapper): owns the solvers; a VFO retuned by more than
-  10 kHz starts over (its old session is parked by frequency); records are
+- Engine thread (rdf_mapper): owns the solvers; every pass drops the records
+  older than `RDF_WINDOW_MIN:` (1-1440 min, default 180, persisted, status
+  `window_min`) from every map; a VFO retuned by more than 10 kHz keeps its
+  map since W19 (the whole lane; before, it started over and its old session
+  was parked by frequency - a talker's map still does); records are
   saved to `rdf_session.bin` (cwd, gitignored; "KRDF1" + blocks of freq,
   saved time, records with the lobe as u8 log probability over 20 nats) every
   30 s and at shutdown, and a VFO on a frequency within 5 kHz of a saved
   (< 24 h) session resumes it. Since the per-talker maps the file is
   "KRDF2" (each block also carries the talker ID, "" = the VFO; "KRDF1" is
   still read) and every map is keyed VFO + talker (`Key` in rdf_mapper.cpp) Grid messages at most every 2 s per VFO:
-  `{"rdf_grid":{vfo, mhz, records, range_km, nats, coarse/fine:{n, cell_m,
+  `{"rdf_grid":{vfo, mhz, records, range_km, nats, at (built, ms), coarse/fine:{n, cell_m,
   nw, se, c: [lat, lon] (the window's centre), half (m), rot (deg: the
   true bearing of its "up" - the page's `rdfGridDraw` draws the raster
   there turned by it; a page from before stretches it between nw and se),
@@ -211,7 +219,8 @@ folder (index: `README.md` here, or the table in `kraken_doa_v2/CLAUDE.md`);
   Lobe = the lobe shapes, Lines = EVERY bearing line: the lobes' peak lines,
   a talker's earlier bearings, the driving records' lines - the peak lines
   used to come with Lobe, so Lines did nothing at a fixed station),
-  Collect (RDF:), Range (RDF_RANGE_KM:), ◎ (centre on the estimate), Reset,
+  Collect (RDF:), Range (RDF_RANGE_KM:), Window (RDF_WINDOW_MIN:, also in
+  the Timeline's View), ◎ (centre on the estimate), Reset,
   then one line saying how the heat map's bearings are made - the DoA
   recording's data points; a click opens the Recording settings (*Data
   points*);

@@ -2579,6 +2579,11 @@ void ControlHandler::handle_message_impl(string_view message) {
         double km = std::stod(string(message.substr(13)));
         if (!rdfmap::set_range_km(km)) throw CommandRejected("range must be 1-50 km");
     }
+    else if (message.starts_with("RDF_WINDOW_MIN:")) {
+        // the heat map's sliding window (minutes): live, every map's records of the last N; the page's past the same
+        const double mn = std::stod(string(message.substr(15)));
+        if (!rdfmap::set_window_min(mn)) throw CommandRejected("window must be 1-1440 min");
+    }
     // the DoA recording's gate (rdf_engine.hpp GateCfg, rdf_mapper.hpp): what
     // makes a data point - distance (driving) or time (LOG_INTERVAL: the
     // period) - and the distance (0 = automatic)

@@ -278,6 +278,7 @@ class Grid {
 public:
     Grid(const Options& o, double lat0, double lon0, double half_m, int n);
     void add(const Record& r);
+    void sub(const Record& r);               // r out again (the sliding window: a record aged out) - add's values subtracted
     // the window moved by whole cells (di east, dj north): the cells it keeps
     // keep their values, those that come into it get the first `count` of
     // recs (the records already added)
@@ -303,7 +304,7 @@ public:
 
 private:
     void marginal(std::vector<float>* m) const;
-    void add_rect(const Record& r, int i0, int i1, int j0, int j1);   // r into cells [i0, i1) x [j0, j1)
+    void add_rect(const Record& r, int i0, int i1, int j0, int j1, float sign = 1);   // r into cells [i0, i1) x [j0, j1) (sign -1: out)
     void place();                            // the cells' frame coordinates from the window
     Options o_;
     double lat0_, lon0_, half_, cell_;
@@ -315,11 +316,16 @@ private:
     std::vector<double> lprior_;
 };
 
-// Coarse + adaptive fine grid over a growing set of records
+// Coarse + adaptive fine grid over a set of records: at most MAX_RECORDS - a record past them takes the oldest one's
+// place (the newest kept); drop_before removes the older ones (rdf_mapper's sliding window, RDF_WINDOW_MIN)
+constexpr size_t MAX_RECORDS = 4000;
 class Solver {
 public:
     explicit Solver(Options o = {}, double half_km = 10, int n = 256);
     void add(const Record& r);
+    // every record older than t_ms out: subtracted from the grids (rebuilt from the records after MAX_RECORDS / 2
+    // removals: the float sums' rounding stays small); true when one went
+    bool drop_before(int64_t t_ms);
     void set_range_km(double half_km);
     void recentre(double lat, double lon);
     void reset();
@@ -337,6 +343,7 @@ private:
     void follow_coarse(const Record& r, size_t count, bool limit = true);
     void update_fine(bool force);
     void refresh_estimate();
+    void drop(const std::vector<Record>& out);   // out: just taken from recs_
     Options o_;
     double half_km_;
     int n_;
@@ -346,6 +353,7 @@ private:
     bool pull_valid_ = false;                // the last confident estimate (the coarse window keeps it inside)
     double pull_lat_ = 0, pull_lon_ = 0;
     uint64_t version_ = 0;
+    size_t subs_ = 0;                        // removals since the grids were last built from the records
 };
 
 }  // namespace rdf

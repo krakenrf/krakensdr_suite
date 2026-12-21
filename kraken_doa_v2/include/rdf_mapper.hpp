@@ -40,8 +40,11 @@
 // window closes on time without further frames: GATE_LATE_* after its period
 // ends (frame time) / a signal pause in distance mode.
 // Engine thread: adds the records to the VFO's rdf::Solver and prepares the
-// grid messages. A VFO's map starts over when
-// its frequency changes by more than RETUNE_RESET_HZ (another signal).
+// grid messages. A map holds its records of the last RDF_WINDOW_MIN minutes
+// (the sliding window: older ones are subtracted out; at most the newest
+// rdf::MAX_RECORDS). A VFO's map goes on over a retune (the whole lane, every
+// frequency in the window - W19); a talker's starts over when its VFO's
+// frequency changes by more than RETUNE_RESET_HZ (another signal).
 // Records are saved (rdf_session.bin, cwd) every 30 s and at shutdown and
 // picked up again by a VFO on the same frequency within SESSION_MAX_AGE_H.
 //
@@ -60,7 +63,8 @@
 // tuner gain of the moment - "lvl" in the status.
 //
 // Settings (persisted): RDF:0|1 (collect, default on), RDF_RANGE_KM:1-50
-// (half-width of the coarse grid, default 10). The gate's settings are the
+// (half-width of the coarse grid, default 10), RDF_WINDOW_MIN:1-1440 (the
+// sliding window, default 180; a wider one brings no dropped record back). The gate's settings are the
 // DoA recording's: LOG_GATE:distance|time (default distance), LOG_GATE_M:
 // 0|5-1000 (the distance; 0 = automatic 15-60 m, the default), LOG_INTERVAL:
 // 0.1-3600 (the period, default 1 s; min_frames 1 below 0.5 s). A change of
@@ -83,6 +87,8 @@ constexpr double YAW_LIMIT_GPS_DPS = 8;    // turning faster: the course lags th
 constexpr double YAW_LIMIT_COMPASS_DPS = 30;
 constexpr double RETUNE_RESET_HZ = 10000;
 constexpr double SESSION_MAX_AGE_H = 24;
+// the heat map's sliding window, minutes (RDF_WINDOW_MIN:, persisted): records older than it leave every map
+constexpr double WINDOW_MIN_DEFAULT = 180, WINDOW_MIN_MIN = 1, WINDOW_MIN_MAX = 1440;
 constexpr double NATS_RANGE = 12;          // heat map colour scale: 0 .. -12 nats below the peak
 // time-gated records: a window is closed this long after its period ended
 // (frame time) - how late a frame may reach the gate (rdf_mapper.cpp late_ms)
@@ -175,6 +181,8 @@ std::string gate_json();
 // off = what the playback added is dropped and the saved session reloaded
 void set_sandbox(bool on);
 bool set_range_km(double km);
+// the sliding window, minutes (WINDOW_MIN_MIN .. WINDOW_MIN_MAX, rounded); false = refused
+bool set_window_min(double min);
 // -1 = every VFO and talker; a VFO = it and its talkers; vfo + tid = that talker
 void reset(int vfo, const std::string& tid = "");
 void request_full();

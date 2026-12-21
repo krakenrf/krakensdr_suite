@@ -502,14 +502,19 @@ void Grid::add(const Record& r) {
     records_++;
 }
 
-void Grid::add_rect(const Record& r, int i0, int i1, int j0, int j1) {
+void Grid::sub(const Record& r) {
+    add_rect(r, 0, n_, 0, n_, -1);
+    records_--;
+}
+
+void Grid::add_rect(const Record& r, int i0, int i1, int j0, int j1, float sign) {
     if (i0 >= i1 || j0 >= j1) return;
     // log-likelihood ratio per bin against a uniform bearing
     std::array<float, BINS + 1> ell;
     for (int k = 0; k < BINS; k++)
         ell[k] = static_cast<float>(o_.alpha * std::log((1 - o_.eps) * r.p[k] * BINS + o_.eps));
     ell[BINS] = ell[0];
-    const float near_v = static_cast<float>(o_.alpha * o_.near_value);
+    const float near_v = static_cast<float>(sign * o_.alpha * o_.near_value);
     // the record in the grid's metric frame; true north there is rotated
     // from grid north by gamma (meridian convergence of the projection)
     double er, nr;
@@ -546,7 +551,7 @@ void Grid::add_rect(const Record& r, int i0, int i1, int j0, int j1) {
                     int jj = static_cast<int>(x + 0.5f);
                     v = ell[jj >= BINS ? jj - BINS : jj];
                 }
-                lp[k * cells] += v;
+                lp[k * cells] += sign * v;
             }
         }
 }
@@ -760,7 +765,6 @@ std::vector<uint8_t> Grid::raster(double nats_range) const {
 
 namespace {
 constexpr int FINE_N = 128;
-constexpr size_t MAX_RECORDS = 4000;
 constexpr double REANCHOR_M = 100000;   // a window this far from its frame's origin: a new frame there
 constexpr double KEEP_EST = 0.7;        // a confident estimate stays within this much of the coarse half-width
 constexpr int FOLLOW_STEP = 2;          // the coarse window moves at most this many cells a record (or 1.5x the vehicle)
@@ -769,6 +773,7 @@ constexpr int FOLLOW_STEP = 2;          // the coarse window moves at most this 
 Solver::Solver(Options o, double half_km, int n) : o_(std::move(o)), half_km_(half_km), n_(n) {}
 
 void Solver::reset() {
+    subs_ = 0;
     recs_.clear();
     coarse_.reset();
     fine_.reset();
@@ -872,22 +877,13 @@ void Solver::update_fine(bool force) {
 }
 
 void Solver::add(const Record& r) {
-    recs_.push_back(r);
-    if (recs_.size() > MAX_RECORDS) {
-        // thin the older half (every other record) and start over - the window where it is
-        std::vector<Record> keep;
-        const size_t half = recs_.size() / 2;
-        for (size_t i = 0; i < recs_.size(); i++)
-            if (i >= half || i % 2 == 0) keep.push_back(recs_[i]);
-        recs_.swap(keep);
-        double la = r.lat, lo = r.lon;
-        if (coarse_) coarse_->centre(&la, &lo);
-        rebuild_coarse(la, lo);
-        update_fine(true);
-        refresh_estimate();
-        version_++;
-        return;
+    if (recs_.size() >= MAX_RECORDS) {
+        // full: the oldest out (the newest MAX_RECORDS kept - the same rule for a replay from any start)
+        std::vector<Record> out(recs_.begin(), recs_.begin() + static_cast<std::ptrdiff_t>(recs_.size() - MAX_RECORDS + 1));
+        recs_.erase(recs_.begin(), recs_.begin() + static_cast<std::ptrdiff_t>(out.size()));
+        drop(out);
     }
+    recs_.push_back(r);
     if (!coarse_) {
         rebuild_coarse(r.lat, r.lon);
     } else {
@@ -898,6 +894,51 @@ void Solver::add(const Record& r) {
     update_fine(false);
     refresh_estimate();
     version_++;
+}
+
+bool Solver::drop_before(int64_t t_ms) {
+    const auto old = [t_ms](const Record& r) { return r.t_ms < t_ms; };
+    if (std::none_of(recs_.begin(), recs_.end(), old)) return false;
+    std::vector<Record> out;
+    if (std::is_partitioned(recs_.begin(), recs_.end(), old)) {
+        // (the usual case - the records in time order: the oldest at the front, taken off it)
+        const auto e = std::partition_point(recs_.begin(), recs_.end(), old);
+        out.assign(recs_.begin(), e);
+        recs_.erase(recs_.begin(), e);
+    } else {
+        std::vector<Record> keep;
+        for (auto& r : recs_) (old(r) ? out : keep).push_back(std::move(r));
+        recs_.swap(keep);
+    }
+    drop(out);
+    version_++;
+    return true;
+}
+
+void Solver::drop(const std::vector<Record>& out) {
+    if (recs_.empty()) {
+        coarse_.reset();
+        fine_.reset();
+        est_ = {};
+        pull_valid_ = false;
+        subs_ = 0;
+        return;
+    }
+    subs_ += out.size();
+    if (subs_ >= MAX_RECORDS / 2) {
+        subs_ = 0;
+        double la, lo;
+        coarse_->centre(&la, &lo);
+        rebuild_coarse(la, lo);
+        update_fine(true);
+    } else {
+        for (const auto& r : out) {
+            if (coarse_) coarse_->sub(r);
+            if (fine_) fine_->sub(r);
+        }
+        update_fine(false);
+    }
+    refresh_estimate();
 }
 
 void Solver::set_range_km(double half_km) {

@@ -191,6 +191,7 @@ Shared& SH() {
 
 std::atomic<bool> g_enabled{true};
 std::atomic<double> g_range_km{10.0};
+std::atomic<double> g_window_min{WINDOW_MIN_DEFAULT};   // the heat map's sliding window (RDF_WINDOW_MIN:)
 // the record gate - the DoA recording's settings (LOG_GATE:, LOG_GATE_M:,
 // LOG_INTERVAL: the period): ver counts the changes - the sampler
 // reconfigures every map's gate when it moves (none is made under two rules)
@@ -1373,7 +1374,8 @@ GridMsg build_grid(const Key& k, const EVfo& e) {
     grid_json("fine", s.fine(), &fine, &fine_png);
     std::ostringstream h;
     h << "{\"rdf_grid\":{\"vfo\":" << k.vfo << ",\"tid\":\"" << json_escape(k.tid) << "\",\"mhz\":" << num(e.freq / 1e6, 4) << ",\"records\":"
-      << s.records().size() << ",\"range_km\":" << num(s.range_km(), 1) << ",\"nats\":" << num(NATS_RANGE, 0) << ",";
+      << s.records().size() << ",\"range_km\":" << num(s.range_km(), 1) << ",\"nats\":" << num(NATS_RANGE, 0)
+      << ",\"at\":" << now_ms() << ",";   // (at: when it was built, ms - the moment its records are of)
     std::ostringstream o;
     o << ",\"one_place\":" << (one ? "true" : "false") << ",\"est\":";
     if (est.valid && !one)
@@ -1516,6 +1518,13 @@ void engine() {
                     e.dirty = true;
                     break;
                 case Job::RESET:
+                    // a VFO retuned: its map goes on - the whole lane, every frequency in the window (W19); a talker's
+                    // starts over (another signal's device)
+                    if (j.freq > 0 && j.key.tid.empty()) {
+                        e.freq = j.freq;
+                        e.dirty = true;
+                        break;
+                    }
                     if (j.freq > 0 && j.freq != e.freq) park(j.key, e);   // retuned: keep the old signal's session
                     e.solver.reset();
                     e.place = {};
@@ -1538,6 +1547,14 @@ void engine() {
                     break;
             }
         }
+        // the sliding window: every map's records older than RDF_WINDOW_MIN out (one place then over those left)
+        const int64_t cut = now_ms() - static_cast<int64_t>(g_window_min.load() * 60000.0);
+        for (auto& [k, e] : ev)
+            if (e && e->solver.drop_before(cut)) {
+                e->place = one_place_of(e->solver.records());
+                e->dirty = true;
+                dirty_file = true;
+            }
         // grid messages (at most every 2 s per map) + estimate snapshots
         const int64_t t = now_ms();
         for (auto& [k, e] : ev) {
@@ -1608,6 +1625,12 @@ bool set_gate_s(double s) {
 
 void set_sandbox(bool on) { push({on ? Job::SANDBOX_ON : Job::SANDBOX_OFF, {}, 0, {}}); }
 
+bool set_window_min(double min) {
+    if (!(min >= WINDOW_MIN_MIN && min <= WINDOW_MIN_MAX)) return false;
+    g_window_min = std::round(min);
+    return true;
+}
+
 bool set_range_km(double km) {
     if (!(km >= 1 && km <= 50)) return false;
     g_range_km = km;
@@ -1660,7 +1683,7 @@ std::string status_message(bool peek, bool withhold_private) {
         S.pushes++;
     }
     o << "{\"" << (tfull ? "rdf" : "rdf_part") << "\":{\"on\":" << (g_enabled.load() ? "true" : "false")
-      << ",\"range_km\":" << num(g_range_km.load(), 1)
+      << ",\"range_km\":" << num(g_range_km.load(), 1) << ",\"window_min\":" << num(g_window_min.load(), 0)
       << ",\"state\":\"" << S.state << "\",\"station\":";
     if (S.have_fix)
         o << "{\"lat\":" << num(S.last.lat, 6) << ",\"lon\":" << num(S.last.lon, 6) << ",\"hdg\":"
