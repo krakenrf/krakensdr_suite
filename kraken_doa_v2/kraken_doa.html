@@ -38103,6 +38103,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // 1.5x the vehicle's move), the fine one the estimate; past RDF_REANCHOR_M
     // from its frame's origin a window gets a new frame there
     const RDF_REANCHOR_M = 100000, RDF_KEEP_EST = 0.7, RDF_FINE_N = 128, RDF_FOLLOW_STEP = 2;
+    const RDF_MAX_RECS = 4000;      // records a map keeps (rdf_engine.cpp MAX_RECORDS): past it the older half every other
+    const RDF_ONE_PLACE_M = 15;     // every record this close to the first: one place (rdf_mapper.hpp ONE_PLACE_M)
     // opt.fast: the fast path while every record is from one position (RdfGrid fpOn; the first from elsewhere ends
     // it: the grids' L made, the records added one by one from there); opt.partial (with fast): a record's estimate
     // only as far as its decisions need it (est.part: at the window's edge) - full() completes it
@@ -38202,7 +38204,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       add(r) {
         if (this.fast) this.fpAdd(r);
         this.recs.push(r);
-        if (this.recs.length > 4000) {
+        if (this.recs.length > RDF_MAX_RECS) {
           // thin the older half and start over - the window where it is
           const half = this.recs.length >> 1;
           this.recs = this.recs.filter((x, i) => i >= half || i % 2 === 0);
@@ -39276,6 +39278,33 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // or after it and only when a record came since the one before; the page's heat map up to the playhead, bhPh)
       const fx = m.fxDt > 0;
       let fxT = fx ? +m.fxT : Infinity, fxRecs = -1;
+      // (m.live - the heat map up to the playhead, W19: as the live map's engine (rdf_mapper) - every record within
+      // RDF_ONE_PLACE_M of the first: one place, a direction only, no estimate; the records the live map had thinned by
+      // the first image (it keeps 4000: RdfSolver.add) left out before it - the thinning after it the solver's own)
+      const LIVE = !!m.live, one = {any: false, one: true, lat: 0, lon: 0};
+      const oneAdd = r => {
+        if (!one.any) Object.assign(one, {any: true, lat: r.lat, lon: r.lon});
+        else if (one.one && rdfDistM(one.lat, one.lon, r.lat, r.lon) > RDF_ONE_PLACE_M) one.one = false;
+      };
+      let keep = null;   // row -> its lobe: the records before the first image the live map still held (null: every one)
+      if (LIVE && fx) {
+        let ri = [], pts = true;
+        for (const i of idx) {
+          if (o.t[i] >= fxT) break;
+          if (!(o.pf && o.pf[i] & 2)) { pts = false; break; }   // (a frame's row - an older recording: through the gate, as before)
+          if (Number.isFinite(o.lat[i]) && o.pf[i] & 4 && o.pi[i] >= 0) ri.push(i);
+        }
+        if (pts && ri.length > RDF_MAX_RECS) {
+          const lobe = i => { const pj = o.pi[i]; return rdfRowToLobe(o.pq.subarray(pj * 360, pj * 360 + 360), o.pm[pj], o.ph[pj]); };
+          ri = ri.filter(i => !!lobe(i));   // (a row without its lobe never reached the live map)
+          let a = [];
+          for (let j = 0; j < ri.length; j++) {
+            a.push(j);
+            if (a.length > RDF_MAX_RECS) { const h = a.length >> 1; a = a.filter((x, k) => k >= h || k % 2 === 0); }
+          }
+          keep = new Set(a.map(j => ri[j]));
+        }
+      }
       const solver = new RdfSolver(m.rangeKm, 256, {fast: true, partial: !!m.last || fx}), gate = new RdfGate();
       L.solver = solver;   // (offline tests compare it with the C++ engine)
       const T0 = o.t[idx[0]], T1 = o.t[idx[idx.length - 1]];
@@ -39371,8 +39400,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         lastRow = x;
       };
       const snap = tc => {
-        const e = solver.est, g = solver.estGrid, off = g ? g.offset(e) : {off: 0, sd: 0};
-        return {t: tc, recs, est: lrEstJson(e, off), coarse: lrGridJson(solver.coarse), fine: lrGridJson(solver.fine)};
+        const e = solver.est, g = solver.estGrid, off = g ? g.offset(e) : {off: 0, sd: 0}, o1 = LIVE && one.any && one.one;
+        // (live: the records held - as the live map counts them - and one place)
+        return {t: tc, recs: LIVE ? solver.recs.length : recs, one: LIVE ? o1 : undefined, est: o1 ? null : lrEstJson(e, off),
+                coarse: lrGridJson(solver.coarse), fine: lrGridJson(solver.fine)};
       };
       const step = () => {
         if (job !== my) return;
@@ -39392,9 +39423,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
             if (!(o.pf[i] & 4) || o.pi[i] < 0) { why.offmap++; continue; }
             const pj = o.pi[i], p = rdfRowToLobe(o.pq.subarray(pj * 360, pj * 360 + 360), o.pm[pj], o.ph[pj]);
             if (!p) { why.nolobe++; continue; }
+            if (keep && o.t[i] < m.fxT && !keep.has(i)) { why.used++; why.points++; oneAdd({lat, lon}); recs++; continue; }   // (thinned by then)
             why.used++; why.points++;
             const r = {t: o.t[i], lat, lon, conf: Number.isFinite(o.conf[i]) ? o.conf[i] : 0, frames: (o.pf[i] >>> 8) & 1023, p};
             solver.add(r);
+            if (LIVE) oneAdd(r);
             recs++;
             lastTc = o.t[i];
             ests.push(estRow({t: lastTc, recs, rlat: r.lat, rlon: r.lon, rb: rdfLobePeak(r.p)}));
@@ -39437,6 +39470,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           const r = gate.add(o.t[i], lat, lon, p, conf, R);
           if (!r) continue;
           solver.add(r);
+          if (LIVE) oneAdd(r);
           recs++;
           // a record is known when the frame that closed its window came
           lastTc = o.t[i];
@@ -51328,7 +51362,7 @@ const BH_PH_PLAY_MS = 2000;      // playing: at most one change of the image in 
 const BH_PH_AHEAD = 600;         // s worked out past the playhead by one job (x the speed)
 const BH_PH_STEP = 2;            // s between its images (x the speed)
 const BH_PH_NONE_MS = 2000;      // nothing recorded at the playhead this long: the image before goes
-const BH_PH_MAX_ROWS = 4000;     // the export's &max=: a denser span comes thinned (the most confident of k) - each click's cost bounded
+const BH_PH_MAX_ROWS = 20000;    // the export's &max=: a denser span comes thinned (the most confident of k); below it every row, the engine at most 4000 records (as live)
 // w: the worker; job: the one asked last {seq, S (subject at its start), s0, dt, b (its last second), snaps, until (the
 // last second known), done, st}; shown: what the map shows {job, snap, t (its second), st}
 let bhPh = {w: null, seq: 0, job: null, shown: null, off: '', at: -1e9, shownAt: -1e9, jump: false, asks: 0, last: null, cv: null, noneAt: 0};
@@ -51338,7 +51372,11 @@ let bhPhDrawn = null;   // what the map drew last (tests)
 function bhPhSubj(t) {
   const v = bhVfo(), dec = bhVfoDec(), t1 = Math.floor(t);
   if (v === null || v === undefined || !(t > 0)) return null;
-  const old = +bhStatus.oldest > 0 ? +bhStatus.oldest : 0;
+  // (W19: the loaded recording only - bhScope: the present one from its start, an earlier one's span; All / an older
+  // receiver: the open span, from the store's oldest row)
+  const [sa, sb] = bhScope(), old = Math.max(+bhStatus.oldest > 0 ? +bhStatus.oldest : 0, sa > 0 ? sa : 0);
+  if (t1 >= sb) return null;
+  const from = f => Math.max(f, sa > 0 ? sa : 0);
   // (an ID picked: its rows only - a receiver without the ID filter shows none, never the lane's as the ID's)
   if (bhUi.id) {
     const I = bhIdHeatSubj();
@@ -51346,15 +51384,15 @@ function bhPhSubj(t) {
   }
   if (bhIsTk(v)) {   // (a frequency filter, an earlier frequency's lane: that frequency)
     const e = bhSubjStatus(v);
-    if (!e || !(+e.first > 0) || t1 < +e.first) return null;
+    if (!e || !(+e.first > 0) || t1 < from(+e.first)) return null;
     const name = bhUi.flt && typeof dec === 'number' ? 'D' + dec + ' ' + (+e.mhz).toFixed(4) : bhSubjName(v, e.mhz);
-    return {sk: 'T|' + e.track, v: typeof dec === 'number' ? dec : null, track: +e.track, name, t0: +e.first, t1};
+    return {sk: 'T|' + e.track, v: typeof dec === 'number' ? dec : null, track: +e.track, name, t0: from(+e.first), t1};
   }
-  if (bhLnCap()) return {sk: 'L|' + v, v, track: 'L' + v, name: 'D' + v, t0: old || t1 - 86400, t1};   // (the lane: every frequency it was on)
+  if (bhLnCap()) return t1 < old ? null : {sk: 'L|' + v, v, track: 'L' + v, name: 'D' + v, t0: old || t1 - 86400, t1};   // (the lane: every frequency it was on)
   // (a receiver without the lanes' wire: the VFO's current frequency)
   const s = bhVfoStatus(v);
-  if (!s || !(+s.track > 0) || !(+s.first > 0) || t1 < +s.first) return null;
-  return {sk: 'T|' + s.track, v, track: +s.track, name: 'D' + v + ' ' + (+s.mhz).toFixed(4), t0: +s.first, t1};
+  if (!s || !(+s.track > 0) || !(+s.first > 0) || t1 < from(+s.first)) return null;
+  return {sk: 'T|' + s.track, v, track: +s.track, name: 'D' + v + ' ' + (+s.mhz).toFixed(4), t0: from(+s.first), t1};
 }
 // a range's or an ID's heat map, or a file, on the map or being fetched / read: theirs wins
 function bhPhHeld() { return !!(lr && lrOpen) || !!bhRpFetch || !!(lrLoadMsg && lrLoadMsg.busy); }
@@ -51400,13 +51438,18 @@ function bhPhOnClock(was) {
 }
 // the job covers second t of subject S: its image for t ({snap, t}), null while it has not got there, false: not covered
 function bhPhOf(J, S, t) {
-  if (!J || J.sk !== S.sk || t < J.s0 || t > J.b || (J.cut && t > J.until)) return false;
+  if (!J || J.sk !== S.sk || J.S.t0 !== S.t0 || J.rk !== bhPhRange() || t < J.s0 || t > J.b || (J.cut && t > J.until)) return false;
   const tj = J.s0 + Math.floor((t - J.s0) / J.dt) * J.dt;
   if (tj > J.until) return null;
   let sn = null;
   for (let i = J.snaps.length - 1; i >= 0; i--) if (J.snaps[i].sec <= tj) { sn = J.snaps[i]; break; }
-  return {snap: sn, t: tj};
+  // (exact: nothing came between the image's second and t - no image at the next step: no record then)
+  const nx = J.snaps.find(x => x.sec > tj);
+  const exact = tj === t || (nx ? nx.sec > tj + J.dt : J.until >= tj + J.dt);
+  return {snap: sn, t: exact ? t : tj, exact, wait: !exact && !nx && !J.done};
 }
+// the heat map's range: the live map's (the DF panel's Range), as the live map was drawn with it
+function bhPhRange() { return typeof rdfStatus !== 'undefined' && rdfStatus && +rdfStatus.range_km > 0 ? +rdfStatus.range_km : lrUi.range; }
 function bhPhPump() {
   if (!bhPhOn() || !bhMapSeen()) return;   // (held, hidden: what is shown stays, not drawn while held)
   const S = bhPhSubj(bhClk.t);
@@ -51420,8 +51463,8 @@ function bhPhPump() {
   if (bhPh.off && S.sk !== bhPh.off) bhPh.off = '';   // (another subject: shown again)
   if (S.sk === bhPh.off || bhScrub) return;           // (a scrub: on release)
   const now = performance.now(), J = bhPh.job, X = bhPhOf(J, S, S.t1);
-  if (X === null) return;   // (the job gets there)
-  if (X) {
+  if (X === null || (X && X.wait && !(bhClk.play && !bhPh.jump))) return;   // (the job gets there)
+  if (X && (X.exact || (bhClk.play && !bhPh.jump))) {   // (a click or a jump: that second's own image - playing: the job's steps)
     const sh = bhPh.shown;
     if (sh && sh.job === J && sh.t === X.t) return;
     if (bhClk.play && !bhPh.jump && now - bhPh.shownAt < BH_PH_PLAY_MS) return;
@@ -51452,7 +51495,7 @@ function bhPhAsk(S) {
   bhPhStop();
   const sp = bhClk.speed || 1, b = Math.max(S.t1, Math.min(S.t1 + BH_PH_AHEAD * sp, Math.floor(bhNow()) - 1));
   const J = {seq: ++bhPh.seq, S, sk: S.sk, s0: S.t1, dt: BH_PH_STEP * sp, b, snaps: [], until: S.t1 - 1, done: false, cut: false,
-             why: {}, ctl: new AbortController(), t: performance.now()};
+             why: {}, ctl: new AbortController(), t: performance.now(), rk: bhPhRange()};
   bhPh.job = J; bhPh.at = J.t; bhPh.jump = false; bhPh.asks++;
   bhPhChanged();
   fetch(`bearing_history/export?t0=${S.t0}&t1=${b + 1}&track=${S.track}&fmt=sqlite&max=${BH_PH_MAX_ROWS}` + (S.idh ? '&id=' + encodeURIComponent(S.idh) : ''),
@@ -51477,7 +51520,8 @@ function bhPhOnWorker(ev) {
     J.tl = performance.now();
     if (!sg.length) { J.done = true; J.until = J.b; bhPhLast(J); bhPhPump(); return; }
     // (every signal: a lane's frequencies together, as its rows came)
-    bhPh.w.postMessage({op: 'heat', job: J.seq, sig: -1, rangeKm: lrUi.range, sel: [], fxT: (J.s0 + 1) * 1000, fxDt: J.dt * 1000});
+    // (live: as the live map - one place, its records thinned as the live map's - W19)
+    bhPh.w.postMessage({op: 'heat', job: J.seq, sig: -1, rangeKm: J.rk, sel: [], fxT: (J.s0 + 1) * 1000, fxDt: J.dt * 1000, live: true});
     return;
   }
   if (m.op === 'heat' && m.job === J.seq) {
@@ -51539,7 +51583,7 @@ function bhPhDraw(c) {
   c.globalAlpha = 0.8;
   for (const L of [bhPh.cv.coarse, bhPh.cv.fine]) if (L) rdfGridDraw(c, L);
   c.restore();
-  const e = sn.est, S = sh.job.S;
+  const e = sn.one ? null : sn.est, S = sh.job.S;   // (every record from one place: a direction only, no estimate - as live)
   if (e && Number.isFinite(e.lat)) {
     const [x, y] = mapLatLonToScreen(e.lat, e.lon), mpp = rdfMpp(e.lat), col = typeof S.v === 'number' ? getDecimatorColor(S.v) : LR_COL;
     c.save();
@@ -51556,7 +51600,7 @@ function bhPhDraw(c) {
     rdfMapLabel(c, `${S.name.split(' ')[0]} TX ±${rdfDist(e.r95)}${e.edge ? ' (edge!)' : ''}`, x + 11, y - 9);
     c.restore();
   }
-  bhPhDrawn = {sk: S.sk, track: S.track, t0: Math.max(S.t0, sh.job.first || 0), a: S.t0, t1: sh.t, recs: sn.recs, est: !!(e && Number.isFinite(e.lat))};
+  bhPhDrawn = {sk: S.sk, track: S.track, t0: Math.max(S.t0, sh.job.first || 0), a: S.t0, t1: sh.t, recs: sn.recs, est: !!(e && Number.isFinite(e.lat)), one: !!sn.one, rk: sh.job.rk};
 }
 // Export...: the dialog with the ranges' outer span and the subject filled in
 function bhRangeExport() {
