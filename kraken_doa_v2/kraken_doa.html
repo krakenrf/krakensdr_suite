@@ -50415,6 +50415,11 @@ const DV_V_MIN = 0.5;                     // m/s: slower is standing (no moving 
 const DV_PLANE_MAX = 6144;                // px: the plane's side at most (a low zoom; the pixel ratio keeps the megapixels)
 const DV_CAP_ON = 14, DV_CAP_OFF = 8;   // ms: a camera frame costing more (a slow phone) caps the frames at 30 a second (rule V7)
 const DV_EV = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerleave', 'wheel', 'dblclick', 'contextmenu'];
+// rule V32 (nav-view.md "Round 2: sharp line work")
+const DV_SHARP_MP = 0.75;   // the sharp canvas's share of NAV_VIEW_MAX_MP at most (3 MP: a phone of 400 x 800 at ratio 3 fits whole)
+const DV_REC_MAX = 400000;  // plane points recorded in one draw at most (past them the rest of the draw stays on the plane)
+const DV_W_MIN = 0.15;      // line work nearer the camera than this (its scale over 1 / 0.15 of the centre's) is cut off: far below the screen
+const DV_BEND = 20;         // degrees: a line's bend up to this is drawn as one piece (a miter of 1.5 %); sharper, with its own join
 
 function dvTurned() { return !!(dvS && dvS.t); }
 // the canvas sizes the turned views use the window's for: a lobe's radius (rdfDraw and the lobes like it)
@@ -50450,7 +50455,8 @@ function dvEnter() {
   dvS = {t: false, view: 'north', sit: '', ch: dvChoices(), pitch: 0, fx: null, cam: null, P: null, off: null, offAt: 0,
          tb: 0, brate: NAV_VIEW_TURN_DPS, hdg: null, dr: null, H: null, ws: 0, hs: 0, f: null, lab: [], mute: false,
          raf: 0, lastF: 0, lab2: null, sky: null, ptr: new Set(), gs: null, lay: '', skyD: '', needle: null, ovDpr: 1,
-         lastW: 0, ema: 0, cap: false, n: {frames: 0, draws: 0, plans: 0, fits: 0, fitErr: 0, caps: 0, ms: []}};
+         lastW: 0, ema: 0, cap: false, n: {frames: 0, draws: 0, plans: 0, fits: 0, fitErr: 0, caps: 0, ms: [], sharp: [], pl: 0},
+         ops: [], rec: false, pth: null, tf: null, clip: false, cst: [], npts: 0};
   dvLayout();
 }
 function dvLeave() {
@@ -50504,6 +50510,7 @@ function dvOn() {
   // text drawn on the map's canvas goes to the labels' canvas, level (rule V9)
   mapCtx.fillText = function (t, x, y, mw) { dvText(this, 0, t, x, y, mw); };
   mapCtx.strokeText = function (t, x, y, mw) { dvText(this, 1, t, x, y, mw); };
+  dvHook(true);   // (rule V32: the line work recorded too, drawn sharp through the camera)
   for (const t of DV_EV) pane.addEventListener(t, dvPtr, {capture: true, passive: true});
   mapCv.style.transformOrigin = '0 0';
   if (mapSel) { mapSel = null; mapRenderPopup(); }   // (rule V14: no popup left on a place of the map)
@@ -50516,10 +50523,11 @@ function dvOff(leaving) {
   S.t = false;
   cancelAnimationFrame(S.raf); S.raf = 0;
   delete mapCtx.fillText; delete mapCtx.strokeText;
+  dvHook(false);
   for (const t of DV_EV) pane.removeEventListener(t, dvPtr, {capture: true, passive: true});
   if (S.lab2) S.lab2.remove();
   if (S.sky) S.sky.remove();
-  S.lab2 = S.sky = null; S.lab.length = 0; S.ptr.clear(); S.gs = null;
+  S.lab2 = S.sky = null; S.lab.length = 0; S.ops.length = 0; S.pth = null; S.rec = false; S.ptr.clear(); S.gs = null;
   const st = mapCv.style;
   st.transform = st.transformOrigin = st.width = st.height = '';
   // the vector maps' cameras as made: bearing 0, pitch 0, pitch limit 0; their next frame sets the view (rule V10)
@@ -50777,13 +50785,17 @@ function dvPlan() {
   dvSize(w, h);
   S.n.plans++;
 }
-// the plane's size and pixel ratio: the device's, lowered so that the plane and the labels' canvas hold at
-// most NAV_VIEW_MAX_MP megapixels (rule V13); the vector map keeps the device's (its own canvas)
+// the pixel ratios (rule V13, V32): the sharp canvas (.dv-lab: the line work and the text) at the device's, at
+// most DV_SHARP_MP of NAV_VIEW_MAX_MP; the plane - left with picture tiles and colour fields only - gets the
+// rest; the vector map keeps the device's (its own canvas)
 function dvSize(w, h) {
   const S = dvS, dev = window.devicePixelRatio || 1, cap = NAV_VIEW_MAX_MP * 1e6;
-  let od = Math.min(dev, 2), pd = Math.min(dev, Math.sqrt(Math.max(0, cap - S.ws * S.hs * od * od) / (w * h)));
-  if (pd < 1 && od > 1) { od = 1; pd = Math.min(dev, Math.sqrt(Math.max(0, cap - S.ws * S.hs) / (w * h))); }
+  let od = Math.min(dev, Math.sqrt(DV_SHARP_MP * cap / (S.ws * S.hs)));
+  let pd = Math.min(dev, Math.sqrt(Math.max(0, cap - S.ws * S.hs * od * od) / (w * h)));
   pd = Math.max(0.25, Math.floor(pd * 64) / 64);
+  // (a plane at its smallest ratio still too big - a low zoom: the sharp canvas gives way)
+  if (S.ws * S.hs * od * od + w * h * pd * pd > cap) od = Math.sqrt(Math.max(0, cap - w * h * pd * pd) / (S.ws * S.hs));
+  od = Math.max(0.5, Math.floor(od * 64) / 64);
   S.ovDpr = od;
   if (w !== mapW || h !== mapH || pd !== mapDpr || mapCv.width !== Math.round(w * pd)) {
     mapW = w; mapH = h; mapDpr = pd;
@@ -51011,17 +51023,18 @@ function dvHDiff(H1, H2, d) {
 function dvDrawStart() {
   const S = dvS;
   if (!S || !S.t) return;
-  S.lab.length = 0;
+  S.lab.length = 0; S.ops.length = 0; S.pth = null; S.tf = null; S.clip = false; S.cst.length = 0; S.npts = 0; S.rec = false; S.n.pl = 0;
   if (S.cam) {
     dvProject();
     if (!dvCoveredAt()) { dvPlan(); mapCtx.setTransform(mapDpr, 0, 0, mapDpr, 0, 0); }   // (the canvas may have new pixels)
   }
   S.mute = true;   // (the graticule's edge labels and the offline areas' labels: not in the turned views - rule V14)
+  // (the base map, the tiles and the graticule go onto the plane: the line work is recorded from dvMute(false) on)
   S.dr = {mx: mapState.mx, my: mapState.my, z: mapState.z, w: mapW, h: mapH};
   S.n.draws++;
 }
-function dvMute(on) { if (dvS) dvS.mute = !!on; }
-function dvDrawEnd() { if (dvS && dvS.t) dvShow(); }
+function dvMute(on) { const S = dvS; if (S) { S.mute = !!on; if (!on && S.t) { S.rec = true; S.tf = null; } } }
+function dvDrawEnd() { const S = dvS; if (S && S.t) { S.rec = false; S.pth = null; dvShow(); } }
 // text on the map's canvas while turned: kept with its box's middle on the plane and drawn level later
 function dvText(c, k, t, x, y, mw) {
   const S = dvS;
@@ -51034,21 +51047,30 @@ function dvText(c, k, t, x, y, mw) {
   const vy = bl === 'middle' ? 0 : bl === 'top' || bl === 'hanging' ? 0.5 * fs : bl === 'bottom' || bl === 'ideographic' ? -0.5 * fs : -0.35 * fs;
   const px = x + hx, py = y + vy;
   const u = (m.a * px + m.c * py + m.e) / mapDpr, v = (m.b * px + m.d * py + m.f) / mapDpr;
-  S.lab.push({k, t, u, v, mw, fs, sc: Math.hypot(m.a, m.b) / mapDpr, font: c.font, st: k ? c.strokeStyle : c.fillStyle,
-              lw: c.lineWidth, lj: c.lineJoin, ga: c.globalAlpha});
+  const L = {k, t, u, v, mw, fs, sc: Math.hypot(m.a, m.b) / mapDpr, font: c.font, st: k ? c.strokeStyle : c.fillStyle,
+             lw: c.lineWidth, lj: c.lineJoin, ga: c.globalAlpha};
+  S.lab.push(L);
+  S.ops.push({k: 't', L});   // (in the order drawn, among the line work - rule V32's order)
 }
-// the labels: level, at their place on the screen; in Tilted smaller with distance, and none under DV_LAB_MIN px
+// the sharp canvas (.dv-lab), each frame: the line work and the text recorded in the last draw of the plane, in
+// the order drawn, through the camera at the screen's own resolution (rule V32); the labels level, in Tilted
+// smaller with distance and none under DV_LAB_MIN px (rule V9)
 function dvLabDraw() {
   const S = dvS, cv = S.lab2, H = S.H;
-  if (!cv || !H) return;
+  if (!cv || !H || !S.dr) return;
+  const t0 = performance.now();
   const c = cv.getContext('2d'), od = S.ovDpr;
   c.setTransform(1, 0, 0, 1, 0, 0);
   c.clearRect(0, 0, cv.width, cv.height);
   c.setTransform(od, 0, 0, od, 0, 0);
   c.textAlign = 'center'; c.textBaseline = 'middle';
   const at = $id('map-attr'), ar = at && at.offsetWidth ? at.getBoundingClientRect() : null;
-  for (const L of S.lab) {
-    const p = dvH(H, L.u, L.v);
+  // the frame's projection: H, the cut near the camera (w at the camera's centre x DV_W_MIN), the screen's part drawn
+  const P = S.P, gc = dvGP(S.dr, P.Cx, P.Cy), wc = H[6] * gc[0] + H[7] * gc[1] + H[8];
+  const R = {H, wmin: DV_W_MIN * wc, x0: -64, x1: S.ws + 64, y0: (S.pitch ? Math.max(0, S.f.t) : 0) - 64, y1: S.hs + 64, flat: !S.pitch, od};
+  for (const op of S.ops) {
+    if (op.k === 'p') { dvRPath(c, op, R); continue; }
+    const L = op.L, p = dvH(H, L.u, L.v);
     if (!(p[2] > 0)) continue;
     let s = 1;
     if (S.pitch) { const q = dvH(H, L.u + S.P.cb, L.v + S.P.sb); s = Math.min(1, Math.hypot(q[0] - p[0], q[1] - p[1])); }
@@ -51064,6 +51086,370 @@ function dvLabDraw() {
     if (L.mw === undefined) fn.call(c, L.t, p[0], p[1]); else fn.call(c, L.t, p[0], p[1], L.mw);
   }
   c.globalAlpha = 1;
+  S.n.sharp.push(performance.now() - t0);
+  if (S.n.sharp.length > 4000) S.n.sharp.splice(0, 2000);
+}
+
+// --- rule V32: recording the line work. While turned, the map context's path calls, stroke / fill and the
+// transform calls are own properties (as fillText): each still goes to the plane's context (so a call that
+// cannot be recorded draws there as before), and from dvMute(false) to dvDrawEnd the path is also kept in plane
+// coordinates (CSS px of the plane, arcs and curves flattened) and a stroke / fill with a plain colour is kept
+// as an op instead of drawn. Left on the plane: drawImage (picture tiles, the heat map, the viewshed / signal /
+// range layers), gradients and patterns, anything under a clip, other composite operations, shadows, filters,
+// Path2D arguments, arcTo / roundRect, and what comes before dvMute(false) (the base map, tiles, the graticule) ---
+const DV_HOOK = ['beginPath', 'moveTo', 'lineTo', 'closePath', 'arc', 'ellipse', 'rect', 'quadraticCurveTo', 'bezierCurveTo', 'arcTo', 'roundRect',
+                 'stroke', 'fill', 'fillRect', 'strokeRect', 'clip', 'save', 'restore', 'translate', 'rotate', 'scale', 'transform', 'setTransform', 'resetTransform',
+                 'drawImage', 'putImageData'];
+function dvHook(on) {
+  const C2 = CanvasRenderingContext2D.prototype;
+  for (const k of DV_HOOK) {
+    if (!on) { delete mapCtx[k]; continue; }
+    const f = C2[k];
+    if (typeof f === 'function') mapCtx[k] = dvRecFn(k, f);
+  }
+}
+function dvRecFn(k, f) {
+  switch (k) {
+    case 'moveTo': return function (x, y) { f.call(this, x, y); const S = dvS; if (S && S.rec) dvRecPt(S, this, x, y, true); };
+    case 'lineTo': return function (x, y) { f.call(this, x, y); const S = dvS; if (S && S.rec) dvRecPt(S, this, x, y, false); };
+    case 'beginPath': return function () { f.call(this); const S = dvS; if (S) S.pth = null; };
+    case 'closePath': return function () { f.call(this); const S = dvS; if (S && S.rec) dvRecClose(S); };
+    case 'arc': return function (x, y, r, a0, a1, ccw) { f.apply(this, arguments); const S = dvS; if (S && S.rec) dvRecArc(S, this, x, y, r, r, 0, a0, a1, !!ccw); };
+    case 'ellipse': return function (x, y, rx, ry, ro, a0, a1, ccw) { f.apply(this, arguments); const S = dvS; if (S && S.rec) dvRecArc(S, this, x, y, rx, ry, ro, a0, a1, !!ccw); };
+    case 'rect': return function (x, y, w, h) {
+      f.call(this, x, y, w, h); const S = dvS;
+      if (S && S.rec) { dvRecPt(S, this, x, y, true); dvRecPt(S, this, x + w, y, false); dvRecPt(S, this, x + w, y + h, false); dvRecPt(S, this, x, y + h, false); dvRecClose(S); }
+    };
+    case 'quadraticCurveTo': return function (cx, cy, x, y) { f.apply(this, arguments); const S = dvS; if (S && S.rec) dvRecCurve(S, this, [cx, cy, x, y]); };
+    case 'bezierCurveTo': return function (ax, ay, bx, by, x, y) { f.apply(this, arguments); const S = dvS; if (S && S.rec) dvRecCurve(S, this, [ax, ay, bx, by, x, y]); };
+    case 'arcTo': case 'roundRect': return function () { f.apply(this, arguments); const S = dvS; if (S && S.rec) dvRecPath(S).ok = false; };
+    case 'stroke': return function (p) {
+      const S = dvS;
+      if (S && S.rec && p === undefined && S.pth && S.pth.ok && dvRecOk(this, this.strokeStyle)) { dvRecOp(S, this, 1, ''); return; }
+      if (S && S.rec) S.n.pl++;
+      return f.apply(this, arguments);
+    };
+    case 'fill': return function (p) {
+      const S = dvS;
+      if (S && S.rec && (p === undefined || typeof p === 'string') && S.pth && S.pth.ok && dvRecOk(this, this.fillStyle)) { dvRecOp(S, this, 0, p || 'nonzero'); return; }
+      if (S && S.rec) S.n.pl++;
+      return f.apply(this, arguments);
+    };
+    case 'fillRect': case 'strokeRect': return function (x, y, w, h) {
+      const S = dvS, st = k === 'fillRect';
+      if (S && S.rec && dvRecOk(this, st ? this.fillStyle : this.strokeStyle)) {
+        const keep = S.pth;   // (a rectangle drawn at once: the path being built is left as it was)
+        S.pth = null;
+        dvRecPt(S, this, x, y, true); dvRecPt(S, this, x + w, y, false); dvRecPt(S, this, x + w, y + h, false); dvRecPt(S, this, x, y + h, false); dvRecClose(S);
+        dvRecOp(S, this, st ? 0 : 1, 'nonzero');
+        S.pth = keep;
+        return;
+      }
+      if (S && S.rec) S.n.pl++;
+      return f.apply(this, arguments);
+    };
+    case 'drawImage': case 'putImageData': return function () { const S = dvS; if (S && S.rec) S.n.pl++; return f.apply(this, arguments); };   // (counted: left on the plane)
+    case 'clip': return function () { f.apply(this, arguments); const S = dvS; if (S) S.clip = true; };
+    case 'save': return function () { f.call(this); const S = dvS; if (S) S.cst.push(S.clip); };
+    case 'restore': return function () { f.call(this); const S = dvS; if (S) { S.clip = S.cst.length ? S.cst.pop() : false; S.tf = null; } };
+    default: return function () { f.apply(this, arguments); const S = dvS; if (S) S.tf = null; };   // (the transform changed)
+  }
+}
+// a stroke / fill that can be drawn through the camera: a plain colour, nothing that needs the plane's pixels
+function dvRecOk(c, st) {
+  const S = dvS;
+  if (typeof st !== 'string' || S.clip || c.globalCompositeOperation !== 'source-over') return false;
+  if ((c.filter || 'none') !== 'none') return false;
+  if (c.shadowBlur || c.shadowOffsetX || c.shadowOffsetY) return false;
+  if (S.npts > DV_REC_MAX) return false;
+  return true;
+}
+// the context's transform to plane CSS px, read once until it changes
+function dvTf(S, c) {
+  const m = c.getTransform(), k = 1 / mapDpr;
+  return (S.tf = [m.a * k, m.b * k, m.c * k, m.d * k, m.e * k, m.f * k]);
+}
+// the path being recorded: {sp: subpaths [u, v, u, v ...], cl: closed?, ok: recordable, fz: used by an op (copied on change)}
+function dvRecPath(S) {
+  let p = S.pth;
+  if (!p) p = S.pth = {sp: [], cl: [], ok: true, fz: false};
+  else if (p.fz) p = S.pth = {sp: p.sp.map(a => a.slice()), cl: p.cl.slice(), ok: p.ok, fz: false};
+  return p;
+}
+function dvRecPt(S, c, x, y, move) {
+  const T = S.tf || dvTf(S, c), p = dvRecPath(S);
+  const u = T[0] * x + T[2] * y + T[4], v = T[1] * x + T[3] * y + T[5];
+  if (move || !p.sp.length) { p.sp.push([u, v]); p.cl.push(false); }
+  else p.sp[p.sp.length - 1].push(u, v);
+  S.npts++;
+}
+function dvRecClose(S) {
+  const p = dvRecPath(S), n = p.sp.length;
+  if (!n) return;
+  const a = p.sp[n - 1];
+  p.cl[n - 1] = true;
+  p.sp.push([a[0], a[1]]); p.cl.push(false);   // (a new subpath at the closed one's first point, as the canvas does)
+}
+// an arc or ellipse (the canvas's sweep rules), flattened where it is drawn: a chord at most 0.1 px off on the screen
+function dvRecArc(S, c, x, y, rx, ry, ro, a0, a1, ccw) {
+  const T2 = 2 * Math.PI;
+  let d;
+  if (!ccw) d = a1 - a0 >= T2 ? T2 : ((a1 - a0) % T2 + T2) % T2;
+  else d = a0 - a1 >= T2 ? -T2 : -(((a0 - a1) % T2 + T2) % T2);
+  const T = S.tf || dvTf(S, c), sc = Math.sqrt(Math.abs(T[0] * T[3] - T[1] * T[2])) * 2;   // (x 2: the camera's magnification near the vehicle)
+  const r = Math.max(Math.abs(rx), Math.abs(ry)) * sc;
+  const st = r > 0.1 ? 2 * Math.acos(Math.max(-1, 1 - 0.1 / r)) : Math.PI;
+  const n = Math.max(1, Math.min(2048, Math.ceil(Math.abs(d) / st)));
+  const cr = Math.cos(ro), sr = Math.sin(ro);
+  const p = dvRecPath(S);
+  for (let i = 0; i <= n; i++) {
+    const a = a0 + d * i / n, ex = rx * Math.cos(a), ey = ry * Math.sin(a);
+    dvRecPt(S, c, x + ex * cr - ey * sr, y + ex * sr + ey * cr, i === 0 && !p.sp.length);
+  }
+}
+// a quadratic / cubic curve from the present point: flattened on the plane (an affine transform keeps a curve a curve)
+function dvRecCurve(S, c, q) {
+  const p = dvRecPath(S), T = S.tf || dvTf(S, c);
+  if (!p.sp.length) { dvRecPt(S, c, q[0], q[1], true); }
+  const a = p.sp[p.sp.length - 1], u0 = a[a.length - 2], v0 = a[a.length - 1];
+  const P = [u0, v0];
+  for (let i = 0; i < q.length; i += 2) P.push(T[0] * q[i] + T[2] * q[i + 1] + T[4], T[1] * q[i] + T[3] * q[i + 1] + T[5]);
+  let len = 0;
+  for (let i = 2; i < P.length; i += 2) len += Math.hypot(P[i] - P[i - 2], P[i + 1] - P[i - 1]);
+  const n = Math.max(4, Math.min(128, Math.ceil(len / 3)));
+  for (let i = 1; i <= n; i++) {
+    const t = i / n, s = 1 - t;
+    let u, v;
+    if (P.length === 6) { u = s * s * P[0] + 2 * s * t * P[2] + t * t * P[4]; v = s * s * P[1] + 2 * s * t * P[3] + t * t * P[5]; }
+    else { u = s * s * s * P[0] + 3 * s * s * t * P[2] + 3 * s * t * t * P[4] + t * t * t * P[6]; v = s * s * s * P[1] + 3 * s * s * t * P[3] + 3 * s * t * t * P[5] + t * t * t * P[7]; }
+    a.push(u, v);
+  }
+  S.npts += n;
+}
+// an op: the path with the styles in force (widths and dashes in plane px)
+function dvRecOp(S, c, stroke, rule) {
+  const p = S.pth;
+  p.fz = true;
+  const op = {k: 'p', s: stroke, p, ga: c.globalAlpha};
+  if (stroke) {
+    const T = S.tf || dvTf(S, c), sc = Math.sqrt(Math.abs(T[0] * T[3] - T[1] * T[2]));
+    op.st = c.strokeStyle; op.lw = c.lineWidth * sc; op.cap = c.lineCap; op.join = c.lineJoin; op.ml = c.miterLimit;
+    const d = c.getLineDash();
+    op.dash = d.length && d.some(x => x > 0) ? d.map(x => x * sc) : null;
+    op.doff = c.lineDashOffset * sc;
+  } else { op.st = c.fillStyle; op.rule = rule; }
+  S.ops.push(op);
+}
+
+// --- drawing an op through the camera ---
+function dvRPath(c, op, R) {
+  const p = op.p;
+  c.globalAlpha = op.ga;
+  if (!op.s) {
+    // a fill: each subpath closed, cut at the near plane, projected
+    c.beginPath();
+    let any = false;
+    for (const a of p.sp) if (a.length >= 6 && dvRFillSub(c, a, R)) any = true;
+    if (any) { c.fillStyle = op.st; c.fill(op.rule); }
+    return;
+  }
+  // a stroke: dashes on the plane (they shrink with distance as the line does), then runs on the screen
+  const runs = [];
+  for (let i = 0; i < p.sp.length; i++) {
+    let a = p.sp[i];
+    if (a.length < 4) continue;
+    const cl = p.cl[i];
+    if (cl) a = a.concat(a[0], a[1]);
+    if (op.dash) { for (const q of dvDash(a, op.dash, op.doff)) dvRuns(q, false, R, runs); }
+    else dvRuns(a, cl, R, runs);
+  }
+  if (!runs.length) return;
+  c.fillStyle = c.strokeStyle = op.st;
+  if (R.flat) dvRNative(c, op, runs, R);
+  else dvROutline(c, op, runs, R);
+}
+function dvRFillSub(c, a, R) {
+  const H = R.H, n = a.length / 2, wm = R.wmin;
+  let first = true, any = false;
+  const put = (u, v) => {
+    const w = H[6] * u + H[7] * v + H[8], X = (H[0] * u + H[1] * v + H[2]) / w, Y = (H[3] * u + H[4] * v + H[5]) / w;
+    if (first) { c.moveTo(X, Y); first = false; } else c.lineTo(X, Y);
+    any = true;
+  };
+  // Sutherland - Hodgman on the one plane w = wmin (w is affine on the plane)
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n, u0 = a[2 * i], v0 = a[2 * i + 1], u1 = a[2 * j], v1 = a[2 * j + 1];
+    const w0 = H[6] * u0 + H[7] * v0 + H[8], w1 = H[6] * u1 + H[7] * v1 + H[8];
+    if (w0 >= wm) put(u0, v0);
+    if ((w0 >= wm) !== (w1 >= wm)) { const t = (wm - w0) / (w1 - w0); put(u0 + t * (u1 - u0), v0 + t * (v1 - v0)); }
+  }
+  if (any) c.closePath();
+  return any;
+}
+// a polyline's dashes on the plane: [[u, v, ...], ...]
+function dvDash(a, dash, off) {
+  const out = [], D = dash.length % 2 ? dash.concat(dash) : dash;
+  let tot = 0; for (const x of D) tot += x;
+  if (!(tot > 0)) return [a];
+  let k = 0, rem = 0, on = true;
+  let o = ((off % tot) + tot) % tot;
+  while (true) { const x = D[k]; if (o < x) { rem = x - o; break; } o -= x; k = (k + 1) % D.length; on = !on; }
+  let cur = on ? [a[0], a[1]] : null;
+  for (let i = 2; i < a.length; i += 2) {
+    let u0 = a[i - 2], v0 = a[i - 1];
+    const u1 = a[i], v1 = a[i + 1];
+    let L = Math.hypot(u1 - u0, v1 - v0);
+    while (L > rem) {
+      const t = rem / L, u = u0 + t * (u1 - u0), v = v0 + t * (v1 - v0);
+      if (on) { cur.push(u, v); out.push(cur); cur = null; } else cur = [u, v];
+      on = !on; k = (k + 1) % D.length; L -= rem; u0 = u; v0 = v; rem = D[k];
+      if (out.length > 20000) return out;
+    }
+    rem -= L;
+    if (on) cur.push(u1, v1);
+  }
+  if (on && cur && cur.length >= 4) out.push(cur);
+  return out;
+}
+// a plane polyline -> runs on the screen: cut at the near plane, the parts off the screen left out, points nearer
+// than half a pixel to the last one kept dropped. A run: [u, v, X, Y, w, ...] (stride 5), .cl when a closed whole
+function dvRuns(a, cl, R, runs) {
+  const H = R.H, wm = R.wmin, n = a.length / 2;
+  const code = (X, Y) => (X < R.x0 ? 1 : 0) | (X > R.x1 ? 2 : 0) | (Y < R.y0 ? 4 : 0) | (Y > R.y1 ? 8 : 0);
+  let cur = null, pend = null, cut = false, nr = 0;
+  let u0 = a[0], v0 = a[1], w0 = H[6] * u0 + H[7] * v0 + H[8];
+  const end = () => { if (cur) { if (pend) cur.push(...pend); if (cur.length >= 10) { runs.push(cur); nr++; } } cur = null; pend = null; };
+  for (let i = 1; i < n; i++) {
+    const u1 = a[2 * i], v1 = a[2 * i + 1], w1 = H[6] * u1 + H[7] * v1 + H[8];
+    if (w0 < wm && w1 < wm) { cut = true; end(); u0 = u1; v0 = v1; w0 = w1; continue; }
+    let ua = u0, va = v0, wa = w0, ub = u1, vb = v1, wb = w1, ca = false, cb = false;
+    if (w0 < wm) { const t = (wm - w0) / (w1 - w0); ua = u0 + t * (u1 - u0); va = v0 + t * (v1 - v0); wa = wm; ca = true; }
+    if (w1 < wm) { const t = (wm - w0) / (w1 - w0); ub = u0 + t * (u1 - u0); vb = v0 + t * (v1 - v0); wb = wm; cb = true; }
+    const Xa = (H[0] * ua + H[1] * va + H[2]) / wa, Ya = (H[3] * ua + H[4] * va + H[5]) / wa;
+    const Xb = (H[0] * ub + H[1] * vb + H[2]) / wb, Yb = (H[3] * ub + H[4] * vb + H[5]) / wb;
+    if (code(Xa, Ya) & code(Xb, Yb)) { cut = true; end(); u0 = u1; v0 = v1; w0 = w1; continue; }
+    if (ca) { cut = true; end(); }
+    if (!cur) cur = [ua, va, Xa, Ya, wa];
+    const m = cur.length - 5;
+    if (Math.abs(Xb - cur[m + 2]) + Math.abs(Yb - cur[m + 3]) < 0.5 && !cb) pend = [ub, vb, Xb, Yb, wb];
+    else { cur.push(ub, vb, Xb, Yb, wb); pend = null; }
+    if (cb) { cut = true; end(); }
+    u0 = u1; v0 = v1; w0 = w1;
+  }
+  const last = cur;
+  end();
+  if (cl && !cut && nr === 1 && last) last.cl = true;
+}
+// Heading up (no pitch): the ground's scale is the same everywhere - the canvas's own stroke at the width there
+function dvRNative(c, op, runs, R) {
+  const H = R.H, r0 = runs[0], s = dvJs(H, r0[0], r0[1], r0[4]);
+  c.lineWidth = Math.max(op.lw * s, Math.min(1, op.lw));
+  c.lineCap = op.cap; c.lineJoin = op.join; c.miterLimit = op.ml;
+  c.beginPath();
+  for (const r of runs) {
+    c.moveTo(r[2], r[3]);
+    for (let i = 5; i < r.length; i += 5) c.lineTo(r[i + 2], r[i + 3]);
+    if (r.cl) c.closePath();
+  }
+  c.stroke();
+}
+// the screen's scale of the plane at a point (the square root of the area's)
+function dvJs(H, u, v, w) {
+  const X = (H[0] * u + H[1] * v + H[2]) / w, Y = (H[3] * u + H[4] * v + H[5]) / w;
+  const a = (H[0] - X * H[6]) / w, b = (H[1] - X * H[7]) / w, cc = (H[3] - Y * H[6]) / w, d = (H[4] - Y * H[7]) / w;
+  return Math.sqrt(Math.abs(a * d - b * cc));
+}
+// Tilted: the stroke's outline on the ground (the line's width as the ground's scale there: narrower with
+// distance, foreshortened across the view, as the base map's roads), at least 1 CSS px wide on the screen,
+// filled once (nonzero: the pieces of one stroke are one area - a translucent line has no darker overlaps).
+// Pieces: strips through bends up to DV_BEND, the join (round / miter / bevel) at sharper ones, the caps.
+function dvROutline(c, op, runs, R) {
+  const H = R.H, hw0 = op.lw / 2, minW = Math.min(1, op.lw);
+  const S2 = (u, v) => { const w = H[6] * u + H[7] * v + H[8]; return [(H[0] * u + H[1] * v + H[2]) / w, (H[3] * u + H[4] * v + H[5]) / w]; };
+  const cosB = Math.cos(DV_BEND * Math.PI / 180);
+  // a piece: plane points, drawn with one orientation (all the same: the nonzero rule then joins them)
+  const poly = q => {
+    let ar = 0;
+    for (let i = 0, n = q.length; i < n; i += 2) { const j = (i + 2) % n; ar += q[i] * q[j + 1] - q[j] * q[i + 1]; }
+    const n = q.length / 2;
+    for (let k = 0; k < n; k++) {
+      const i = ar > 0 ? n - 1 - k : k, s = S2(q[2 * i], q[2 * i + 1]);
+      if (k) c.lineTo(s[0], s[1]); else c.moveTo(s[0], s[1]);
+    }
+    c.closePath();
+  };
+  // the screen's px per plane px across the line at a point (normal nu, nv)
+  const across = (r, i, nu, nv) => {
+    const u = r[i], v = r[i + 1], X = r[i + 2], Y = r[i + 3], w = r[i + 4];
+    return Math.hypot(((H[0] - X * H[6]) * nu + (H[1] - X * H[7]) * nv) / w, ((H[3] - Y * H[6]) * nu + (H[4] - Y * H[7]) * nv) / w);
+  };
+  const arcPts = (q, cu, cv, a0, d, h, sc) => {
+    const n = Math.max(1, Math.min(24, Math.ceil(Math.abs(d) / (2 * Math.acos(Math.max(-1, 1 - 0.2 / Math.max(0.2, h * sc)))))));
+    for (let k = 0; k <= n; k++) { const a = a0 + d * k / n; q.push(cu + h * Math.cos(a), cv + h * Math.sin(a)); }
+  };
+  c.beginPath();
+  for (const r of runs) {
+    const n = r.length / 5;
+    if (n < 2) continue;
+    // segment normals on the plane, lengths
+    const N = new Float64Array(2 * (n - 1)), Ls = new Float64Array(n - 1);
+    for (let j = 0; j < n - 1; j++) {
+      const du = r[5 * j + 5] - r[5 * j], dv = r[5 * j + 6] - r[5 * j + 1], l = Math.hypot(du, dv) || 1e-9;
+      N[2 * j] = -dv / l; N[2 * j + 1] = du / l; Ls[j] = l;
+    }
+    // the half width at each point: the line's own, or wider so that the screen shows at least minW
+    const hw = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const j = Math.min(i, n - 2), sc = across(r, 5 * i, N[2 * j], N[2 * j + 1]);
+      hw[i] = sc * 2 * hw0 >= minW ? hw0 : minW / (2 * Math.max(1e-6, sc));
+    }
+    let L = [], Rt = [];
+    const flush = () => { if (L.length >= 4) { const q = L.slice(); for (let k = Rt.length - 2; k >= 0; k -= 2) q.push(Rt[k], Rt[k + 1]); poly(q); } L = []; Rt = []; };
+    const put = (i, nu, nv, k) => { const u = r[5 * i], v = r[5 * i + 1], h = hw[i] * k; L.push(u + nu * h, v + nv * h); Rt.push(u - nu * h, v - nv * h); };
+    const join = (i, j0, j1) => {   // the outer side's piece at point i between segments j0 and j1
+      const u = r[5 * i], v = r[5 * i + 1], h = hw[i];
+      const ax = N[2 * j0], ay = N[2 * j0 + 1], bx = N[2 * j1], by = N[2 * j1 + 1];
+      const tb = [by, -bx], s = (tb[0] * ax + tb[1] * ay) > 0 ? -1 : 1;   // (segment j1's direction; turning toward +n: the outer side is -n)
+      const pa = [s * ax, s * ay], pb = [s * bx, s * by], cs = pa[0] * pb[0] + pa[1] * pb[1];
+      if (cs > 0.99999) return;
+      if (op.join === 'round') {
+        const a0 = Math.atan2(pa[1], pa[0]);
+        let d = Math.atan2(pb[1], pb[0]) - a0; d = ((d + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+        const q = [u, v]; arcPts(q, u, v, a0, d, h, across(r, 5 * i, pa[0], pa[1])); poly(q);
+      } else {
+        const mx = pa[0] + pb[0], my = pa[1] + pb[1], ml = Math.hypot(mx, my), half = Math.sqrt(Math.max(0, (1 + cs) / 2));
+        if (op.join === 'miter' && ml > 1e-9 && half > 0 && 1 / half <= op.ml) {
+          const k = h / half / ml;
+          poly([u, v, u + pa[0] * h, v + pa[1] * h, u + mx * k, v + my * k, u + pb[0] * h, v + pb[1] * h]);
+        } else poly([u, v, u + pa[0] * h, v + pa[1] * h, u + pb[0] * h, v + pb[1] * h]);
+      }
+    };
+    const cap = (i, j, dir) => {   // dir -1: the start (outward = back along segment j), +1: the end
+      if (op.cap === 'butt') return;
+      const u = r[5 * i], v = r[5 * i + 1], h = hw[i], nx = N[2 * j], ny = N[2 * j + 1], tx = ny * dir, ty = -nx * dir;   // (t: outward)
+      if (op.cap === 'square') { poly([u + nx * h, v + ny * h, u + nx * h + tx * h, v + ny * h + ty * h, u - nx * h + tx * h, v - ny * h + ty * h, u - nx * h, v - ny * h]); return; }
+      const q = [u, v], a0 = Math.atan2(ny, nx);
+      arcPts(q, u, v, a0, dir > 0 ? -Math.PI : Math.PI, h, across(r, 5 * i, nx, ny));
+      poly(q);
+    };
+    put(0, N[0], N[1], 1);
+    for (let i = 1; i < n - 1; i++) {
+      const ax = N[2 * i - 2], ay = N[2 * i - 1], bx = N[2 * i], by = N[2 * i + 1], cs = ax * bx + ay * by;
+      const tn = Math.sqrt(Math.max(0, 1 - cs * cs)) / Math.max(1e-9, 1 + cs);   // tan(bend / 2)
+      if (cs >= cosB && hw[i] * tn <= 0.5 * Math.min(Ls[i - 1], Ls[i])) {
+        // a gentle bend: the strip goes on through the miter point
+        const mx = ax + bx, my = ay + by, ml = Math.hypot(mx, my) || 1, half = Math.sqrt((1 + cs) / 2);
+        put(i, mx / ml, my / ml, 1 / half);
+      } else {
+        put(i, ax, ay, 1); flush(); join(i, i - 1, i); put(i, bx, by, 1);
+      }
+    }
+    put(n - 1, N[2 * n - 4], N[2 * n - 3], 1);
+    flush();
+    if (r.cl && n > 2) join(0, n - 2, 0);
+    else { cap(0, 0, -1); cap(n - 1, n - 2, 1); }
+  }
+  c.fill('nonzero');
 }
 
 window.addEventListener('load',()=>{
