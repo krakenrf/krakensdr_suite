@@ -537,10 +537,13 @@ S19. **The catalogue**: the extract server's region index, a GeoJSON
     `https://download.geofabrik.de/index-v1.json`; the environment
     variable `KRAKEN_ROADS_CATALOG` replaces the address - a mirror, the
     tests; never settable from a page or a command). Fetched only when a
-    page asks (rule S22), on the store's own thread, at most
-    `ROADS_CATALOG_MAX_BYTES` (16 MiB); kept in memory and as
+    page asks (rule S22), on a thread of its own (never the uWS loop;
+    the importer's jobs and `ROADS_DEL` do not wait behind a fetch), at
+    most `ROADS_CATALOG_MAX_BYTES` (16 MiB); kept in memory and as
     `roads/catalog.json`; a copy younger than `ROADS_CATALOG_MAX_AGE_S`
-    (24 h) is used without a request, an older one when the fetch fails
+    (7 days: the list of regions hardly changes, an extract's size and
+    date are asked for at the pick, and the real server took 5 - 20 s
+    for the list on 2026-12-21) is used without a request, an older one when the fetch fails
     (told: `stale`). Taken from each feature: `properties.id`, `.name`,
     `.parent`, `.urls.pbf` and the outline; at most `ROADS_CATALOG_MAX`
     (2000) entries; an entry without an id, a name or a usable address
@@ -703,16 +706,30 @@ his sender stall is not known (no log of it was kept).
 
 S32. **A slow sender is kept.** `/roads_upload` does not end an upload
     for its speed: only `ROADS_UPLOAD_IDLE_S` (120) seconds without a
-    single byte of the body end it (rule S5 then) - from the request's
-    head on, and while the socket is not paused for the drive. Cancel
+    single byte of the body end it (rule S5 then; the library's timer
+    counts in 4 s steps, so 120 - 125 s after the last byte) - from the
+    request's head on, and while the socket is not paused for the
+    drive. Cancel
     (rule S13) frees the one upload slot at any time.
 S33. When an upload ends early the store keeps, for that id, how far it
     came: the `roads` state carries
     `"cut":{"id":"<id>","got":N,"of":M}` in the broadcast that follows
     (once; no row is kept: rule S5 stands).
+S34. **A new try takes a stalled upload's place.** A link that broke
+    leaves the receiver holding the old request until its timer ends
+    it; the page's next try of the same file must not wait for that.
+    An upload request for the id that is uploading, whose upload has
+    received no byte for `ROADS_UPLOAD_STALE_S` (5) seconds, ends the
+    old request (rule S5; no `cut` for it) and is taken as a new upload
+    by rule S4's checks. Before those 5 s it is refused as today (409),
+    and so is an upload of another id (503): a second tab does not
+    break an upload that is running.
 P21. An upload whose request fails (no answer from the receiver) is
     tried again by the page by itself, from the start, at most twice,
-    2 s and 5 s later, saying "Trying again" on its row. After that:
+    2 s and 5 s later, saying "Trying again" on its row. A 409 / 503
+    answer to a try while the receiver's state shows that same id
+    uploading is not a try: the page asks again every 3 s, for at most
+    15 s (rule S34 lets it in). After that:
     "Upload stopped" - with what the receiver saw when it said so
     ("after 120 of 408 MB"), or "the receiver was not reached" - and a
     button **Try again** that sends the same file without the file
@@ -722,8 +739,9 @@ P21. An upload whose request fails (no answer from the receiver) is
 ## 7. Limits and constants (`include/config.hpp`)
 
 `ROADS_CATALOG_URL`, `ROADS_CATALOG_MAX_BYTES` 16 MiB,
-`ROADS_CATALOG_MAX` 2000, `ROADS_CATALOG_MAX_AGE_S` 86400,
-`ROADS_GET_RETRIES` 8, `ROADS_GET_TIMEOUT_S` 60, `ROADS_UPLOAD_IDLE_S` 120
+`ROADS_CATALOG_MAX` 2000, `ROADS_CATALOG_MAX_AGE_S` 604800,
+`ROADS_GET_RETRIES` 8, `ROADS_GET_TIMEOUT_S` 60, `ROADS_UPLOAD_IDLE_S` 120,
+`ROADS_UPLOAD_STALE_S` 5
 (section 6a).
 `ROADS_FORMAT_VERSION` 1 (in `include/roads_preamble.hpp`, with the
 preamble code every part shares: `roads::preamble_encode` / `_decode` /
