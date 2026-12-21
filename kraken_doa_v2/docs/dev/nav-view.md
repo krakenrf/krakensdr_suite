@@ -335,6 +335,56 @@ pan line, `driveFollowTick` (the transmitter fit only with Follow on, in
 `dvFollowTick`), `navPopAct`'s Whole route (`dvWhole()`), the tilt
 button's CSS and markup, the `tilt` pictogram.
 
+### Round 2's tests (2026-12-21, `tmp/nav/i1`, page as of commit 71c60667)
+
+Headless Chromium with a software GPU on the development machine (shared
+with other jobs: load average 30 - 35 on 16 cores during the runs), real
+input (`Input.dispatchMouseEvent` / `dispatchTouchEvent`). n1, n2, n4, n9
+and the older suites t1 - t8: the TEST receiver (46ae1524) with a fake
+heimdall, the Auckland vector fixture and a static station; n3, n12,
+old_rx and the c3 journeys: a TEST receiver built from a1df3be5 (the same
+receiver code: 46ae1524 changed only *navigation.md*) with fresh settings,
+the stand-in gpsd and New Zealand's road file, the receiver's own
+directions. Each new
+test was seen failing with a mutant of the page (`t/mut.py`, `i_*`).
+
+| Test | What | Result | Mutant that made it fail |
+|---|---|---|---|
+| n1_drag | real mouse and touch drags, 12 bearings x Top down / Tilted x 4 sizes x 20 presses: the press's ground point at the release (MapLibre's `project()` and the camera model); Follow off, bearing / tilt / zoom / stored value unchanged | 16 / 16, 1,920 drags (233 pressed or ended above the fade); worst 0.83 px below the fade, 1.14 px for the fade's clause (both at 360 x 640, touch; 0.0000 px at the other sizes) | no clamp at the fade (2 of 4 at N=1); a drag back to the untouched map (the test stops: no camera) |
+| n2_zoom | wheel, double-click, pinch (two real fingers), + / - with Follow off and on | 23 / 23; every case 0.0000 px | zooms about the free middle (4 failures, up to 634 px); a pinch about its middle of the moment (2.06 px) |
+| n3_vehicle | a replayed drive (12 m/s, 40 s) with Follow off, every frame: the arrow vs `project()` of the vehicle, its turn, hidden outside the free part, the camera standing, no plane drawn by the frame loop, no frame while standing | 11 / 11 at 400 x 800, 800 x 400, 1400 x 900; worst 0.007 px, 0.005 degrees; 2,410 frames, 348 with the arrow hidden (400 x 800) | never hidden (645 wrong frames); not turned (78 degrees); the plane drawn every frame (2,396); frames while standing (362 in 6 s) |
+| n4_states | Follow on from near (eased) and far (at once); the buttons with Follow off in every pair (the free middle's ground point kept, stored, bearing the heading of now); V31; the vehicle driven out, Follow from there; directions starting with Follow off; Whole route; directions ending; the stored value (old words, new form, garbage); reduced motion | 52 / 52; Follow on from 36 m eased over 6 frames (450 ms), from 717 m at once (1 frame); each button from each pair 0.0000 px, the bearing the heading of that moment; north up + tilted 0.0000 px from the middle | not stored with Follow off (8); never at once (3); directions leave Follow off (1); Whole route stored (2); north up + tilted at the heading-up anchor (5) |
+| n9_buttons | the layout at 8 sizes, Day and Night, navigating or not, both pairs; tooltips, `aria-label`s, keyboard, contrast lit / unlit, the needle from pixels in four pairs, the attribution, no new words, the palette check | 189 / 189 | the tilt button 4 px from the compass (3) |
+| n12_journey | from nothing (fresh profile): the search's pin, Directions, Drive; heading up and tilted behind the vehicle; a drag; the tilt button; the compass; Follow (the stored pair); the compass and the tilt button again; the vehicle driven out, Follow from there; Stop, a drag, Pick on the map (Follow on) - 400 x 800 touch, 1400 x 900 mouse, stills of every step | 15 / 15 at both | the drag back to the untouched map; directions leaving Follow off |
+| old_rx | the page on a receiver built from a1df3be5: directions, both buttons, a drag, Follow, Whole route | 9 / 9, no page error | - |
+
+The older suites, adapted (what changed and why): t1 measures Follow off
+too (the anchor 0.5, every bearing, north up + tilted); t3 compares North
+up + Top down with the build before (46ae1524, not part E's own older
+page) and adds a drag with Follow off; t6 presses the two buttons and
+reads the new labels and stored form, and a drag keeps the tilt; t9 became
+n9 (fourteen targets, the dial no longer foreshortened); c3's k1 presses
+the tilt button then the compass for its three looks; k3 presses the tilt
+button and the compass for North up while back. t2, t5, t7, t8 unchanged.
+Their results on the new page: t1 25 / 25 (worst 0.0003 px, Follow on
+and off); t2 14 / 14; t3 90 checks, 1 and 3 failed in two runs - only the
+picture-tile scenes' screenshots (`pic_s2` at 400 x 800 and 800 x 400:
+the anti-aliasing of a few names, up to 1,628 px; one other scene by
+1 px), and the build before compared with itself fails the same two
+`pic_s2` scenes by the same pixel counts: the scene is not repeatable, the
+other 87 checks (North up + Top down with Follow on and off, after leaving
+each pair, the vector map's camera, styles, listeners) pass; t5
+19 / 19; t6 45 / 45; t7 11 checks, 1 failed in each of two runs, each a
+check the build before also failed on this machine under the same load
+(the swing check with frames 333 ms apart; one frame at 44.8 m/s - the
+build before's first run 50.7 m/s), passed by the build before in a third;
+t8 32 / 32 (its first run 4 failed, the worst frame times, as did the
+build before's run beside it); c3 k1 50 / 50 at 400 x 800 and 47 / 47 at
+800 x 400; k3 not clean in three runs (4, 6 and 2 failures, none the same
+twice: the bearing while turning at the moment of a still, the receiver's
+U-turn card and its sentence late) - the build before failed the first of
+them in the same conditions.
+
 ## Not verified
 
 - A real phone (the frame times are headless Chromium with a software
@@ -347,3 +397,9 @@ button's CSS and markup, the `tilt` pictogram.
 - A pinch while the camera moves (the gesture's frozen camera): no test.
 - The online vector map (`vto`) with a live server: only its code path
   through `dvMl` (the same as the vector sets').
+- Round 2: a real phone's touch (the drags and pinches are Chromium's
+  emulated touch events); a pinch or a drag while the vehicle and the
+  camera move with Follow on (the drag puts the press's camera back
+  first; tested only with the vehicle standing, n1); k3 (going the wrong
+  way) clean on this machine - see the tests above; Follow on again while
+  a V7 corner turn is under way (eased by `cbr`, not measured apart).
