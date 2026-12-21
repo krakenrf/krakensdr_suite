@@ -54135,11 +54135,14 @@ const BA_WAVE_PK = 0.45;
 // full-scale clicks, as on the user's NBFM, do not hold the gain at 1: louder pixels clip at full height), 0 dB (0 dBFS
 // fills: loud audio as before) to BA_GAIN_MAX, whole dB rounded down. LIVE holds the loudest, falling BA_GAIN_FALL dB a
 // second once it has left the view (no jump as a burst scrolls out); outside LIVE: from the view alone
-const BA_GAIN_PCT = 0.9, BA_GAIN_MAX = 40, BA_GAIN_FALL = 3, baGainHold = new Map();   // (LIVE: answer name -> {db held, t ms})
+// The highest peak itself where it is within BA_GAIN_CLICK dB of that point (nothing clips: a burst's loud columns are
+// never pushed to a solid block), the BA_GAIN_PCT point only where a few louder clicks stand far above the rest
+const BA_GAIN_PCT = 0.9, BA_GAIN_CLICK = 6, BA_GAIN_MAX = 40, BA_GAIN_FALL = 3, baGainHold = new Map();   // (LIVE: answer name -> {db held, t ms})
 // (hs: the pixels' count per peak code, cnt their sum)
 function baRowGain(W, nm, hs, cnt) {
-  let c = -1;
-  for (let v = 2, s = 0, need = Math.ceil(BA_GAIN_PCT * cnt); cnt > 0 && v < 256; v++) if ((s += hs[v]) >= need) { c = v; break; }
+  let c = -1, top = -1;
+  for (let v = 2, s = 0, need = Math.ceil(BA_GAIN_PCT * cnt); cnt > 0 && v < 256; v++) { if (c < 0 && (s += hs[v]) >= need) c = v; if (hs[v] > 0) top = v; }
+  if (c >= 2 && top >= c && (top - c) * 60 / 253 <= BA_GAIN_CLICK) c = top;
   let db = c >= 2 ? (c - 2) * 60 / 253 - 60 : -Infinity;
   if (!W.live) baGainHold.delete(nm);
   else if (db > -Infinity || baGainHold.has(nm)) {
