@@ -247,6 +247,45 @@ corrects them).
   mode switches it off, refused outside, phone layout, no page errors.
   First run found the compass convention: 45 read 315
 
+**F. ESPRIT, Root-MUSIC, spatial smoothing** (`edu_param.{hpp,cpp}` from
+the numerics worker - its header holds the conventions, citations and the
+UCA accuracy table; `MUSICProcessor::eduParametricLocked`; trailer flags
+32 / 64; `EDU_SMOOTH:`):
+- Estimates from MUSIC's R (signal dimension = MUSIC's): ULA - TLS-ESPRIT
+  and Root-MUSIC; UCA with 5+ elements and one source per 2 phase modes -
+  UCA-ESPRIT (nominal circle: no array calibration). Shown azimuths (the
+  array offset added); ULA forward / backward keep their half, Both sends
+  each with its mirror (flag 2, drawn faint, in brackets). A root outside
+  the unit circle with no real direction: flag 1 clear, drawn hollow,
+  "~" in the table. UCA r > 0.3 λ: flag 4, "≈" on the row (worst
+  noise-free bias 0.88° at λ/2 spacing, RMSE ~0.6°; 0.06° at 0.3 λ)
+- The page: a marker per source on the polar plot's rim and the linear
+  plot's top edge (ESPRIT a violet diamond, Root-MUSIC an orange
+  triangle), rows in the table (every source's bearing, the root quality
+  in the title), legend chips to hide them
+- Spatial smoothing (ULA only, Educational only): `EDU_SMOOTH:<L>` (0 off,
+  2..8; persisted and replayed, a new VFO copies it). The average of the
+  overlapping L-element subarray covariances (forward-backward too when FB
+  average is on), trace 1; Bartlett / Capon / MEM, a MUSIC curve (trailer
+  flag 64) and ESPRIT / Root-MUSIC from it, the signal dimension capped at
+  L - 1. The eigenvalues, covariance grids and channel phases stay the full
+  R's; the operational MUSIC (logger, map, 8081) is never smoothed. The ULA
+  tab's "Smoothing" list (Off, M-1 .. 2 elements); the caption says so
+- Test (`em/t_f.py`, 17 checks): ULA one source at 20°: ESPRIT 20.04,
+  Root-MUSIC 20.03 against MUSIC 20.00; rows, chips, a chip hiding a row;
+  two coherent sources at 10° / 40° (one waveform): unsmoothed MUSIC
+  peaks at 316 / 7 / 44 (neither within 3° of 10 and 40), smoothing 4: MUSIC 10 / 40,
+  ESPRIT 10.01 / 40.03; caption; saved and replayed to a new page; Off;
+  `EDU_SMOOTH:1` refused; UCA r 0.425 λ: UCA-ESPRIT 60.7 against MUSIC 60.0,
+  marked ≈; no page errors
+- The worker's numbers (its tests: 880 + 262 checks, a link test against
+  the real MUSICProcessor 56/56, six mutants caught): ULA RMSE at 30 / 10 /
+  0 dB, one source, λ/2: ESPRIT 0.002 / 0.016 / 0.053°, Root-MUSIC 0.001 /
+  0.012 / 0.044°, MUSIC interpolated 0.12°. Coherent pair 10 / 30° at
+  20 dB: MUSIC on R resolves 13 % of seeds, FB averaging alone 98 %,
+  smoothing L = 3 or 4 100 %. Cost per frame: ESPRIT 11 µs, Root-MUSIC
+  31 µs (x86; Pi estimate under 0.2 ms)
+
 ## Sizes (Carl, 2026-12-19: "The lower graphs are too small. I think we should be able to adjust the size of the DoA graph, and increase the font sizes. The DoA graph could be much smaller by default")
 
 Then: "Now the DoA graph is too small. It could probably be placed side by
@@ -396,7 +435,7 @@ as an option.
   mode is on and only for VFOs with extras: u32 0x31554445 "EDU1" | u32
   count | per VFO: u32 id | u32 n | u8 M | u8 topology (0 UCA, 1 ULA, 2
   custom) | u8 half-plane (0 both, 1 forward, 2 backward) | u8 flags (1 =
-  3D, 2 phases follow, 4 noise-source frame, 8 covariance follows, 16 Virtual source offsets applied) | i8 signal dimension | i8 auto estimate (-1 = set) | u16 0 | f32
+  3D, 2 phases follow, 4 noise-source frame, 8 covariance follows, 16 Virtual source offsets applied, 32 estimates follow, 64 smoothed MUSIC follows) | i8 signal dimension | i8 auto estimate (-1 = set) | u16 0 | f32
   offset | f32 eigenvalues[M] (largest first) | f32 Bartlett[n] | f32
   Capon[n] | f32 MEM[n] (linear) [| flag 2: f32 phase[M], coherence[M],
   expected[M]] [| flag 8: f32 R[M*M] re, im, row-major]. ~4.4 KB per VFO at

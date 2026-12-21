@@ -608,7 +608,9 @@ string MessageBuilders::build_multi_doa_message() {
             const size_t Me = e.eig.size();
             const bool ph = Me > 0 && e.phase_deg.size() == Me && e.coherence.size() == Me && e.expected_deg.size() == Me;
             const bool cov = Me > 0 && e.R.size() == Me * Me;
-            msg.add_value(static_cast<uint8_t>((e.is3d ? 1 : 0) | (ph ? 2 : 0) | (e.noise ? 4 : 0) | (cov ? 8 : 0) | (e.offsets ? 16 : 0)));
+            const bool est = !e.est.empty(), sm = e.smooth_L > 0 && e.music_s.size() == e.bartlett.size();
+            msg.add_value(static_cast<uint8_t>((e.is3d ? 1 : 0) | (ph ? 2 : 0) | (e.noise ? 4 : 0) | (cov ? 8 : 0) |
+                                               (e.offsets ? 16 : 0) | (est ? 32 : 0) | (sm ? 64 : 0)));
             msg.add_value(static_cast<int8_t>(std::clamp(e.signal_dim, -1, 127)));
             msg.add_value(static_cast<int8_t>(std::clamp(e.est_sources, -1, 127)));
             msg.add_value(uint16_t(0));
@@ -621,6 +623,21 @@ string MessageBuilders::build_multi_doa_message() {
                     for (float x : *v) msg.add_value(x);
             if (cov)
                 for (const std::complex<float>& z : e.R) { msg.add_value(z.real()); msg.add_value(z.imag()); }
+            if (est) {   // flag 32: u8 count, u8 x3 0, then per estimate u8 method, source, flags, 0, f32 az, quality
+                const size_t k = std::min<size_t>(e.est.size(), 32);
+                msg.add_value(static_cast<uint8_t>(k));
+                for (int z = 0; z < 3; z++) msg.add_value(uint8_t(0));
+                for (size_t j = 0; j < k; j++) {
+                    const auto& x = e.est[j];
+                    msg.add_value(x.method); msg.add_value(x.source); msg.add_value(x.flags); msg.add_value(uint8_t(0));
+                    msg.add_value(x.az); msg.add_value(x.quality);
+                }
+            }
+            if (sm) {    // flag 64: u8 L, u8 x3 0, f32 MUSIC from the smoothed R [n]
+                msg.add_value(static_cast<uint8_t>(e.smooth_L));
+                for (int z = 0; z < 3; z++) msg.add_value(uint8_t(0));
+                for (Eigen::Index i = 0; i < e.music_s.size(); i++) msg.add_value(static_cast<float>(e.music_s(i)));
+            }
         }
     }
 

@@ -131,6 +131,7 @@ int DecimatorManager::addDecimator() {
                 instance->music_processor->setFBAveragingEnabled(reference->music_processor->isFBAveragingEnabled());
                 instance->music_processor->setCovarianceAveragingAlpha(reference->music_processor->getCovarianceAveragingAlpha());
                 instance->music_processor->setEduOffset(reference->music_processor->getEduOffset());   // Educational
+                instance->music_processor->setEduSmoothing(reference->music_processor->getEduSmoothing());
                 // Custom element positions, snapshot config and elevation grid
                 // too: they are array-wide settings, and the settings replay
                 // (CUSTOM_POSITIONS / MUSIC_NUM_SNAPSHOTS / ... before

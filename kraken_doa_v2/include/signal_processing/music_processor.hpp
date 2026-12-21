@@ -163,7 +163,17 @@ public:
         std::vector<std::complex<float>> R;
         bool noise = false;                     // computed from noise-source samples (Debug / Educational)
         bool offsets = false;                   // R had the Educational offsets applied (setEduOffset)
+        // part F (edu_param.hpp): parametric estimates, shown azimuths (the array offset added, the
+        // half-plane setting applied) - method 1 ESPRIT, 2 Root-MUSIC (ULA), 3 UCA-ESPRIT; flags 1
+        // visible (a real direction), 2 the ULA's mirror, 4 biased (UCA r > 0.3 lambda), 8 a grating alias
+        struct Est { uint8_t method = 0, source = 0, flags = 0; float az = 0.0f, quality = 0.0f; };
+        std::vector<Est> est;
+        int smooth_L = 0;                       // ULA spatial smoothing in force (subarray size), 0 = none:
+        Eigen::VectorXd music_s;                //   then Bartlett / Capon / MEM / this MUSIC are from Rs
     };
+    // ULA spatial smoothing for the Educational estimators (EDU_SMOOTH:): subarray size L, 0 = off
+    void setEduSmoothing(int L);
+    int getEduSmoothing() const;
     // Educational mode's virtual source (EDU_OFFSET:, docs/dev/educational-doa.md part E): R <- D R D^H,
     // D = diag(g_i e^{j(phi_i + psi_i)}) after the averaging; phi_i the user's phase offsets (deg),
     // psi_i the phase of the steering vector at bearing_deg (shown bearing, NaN = none), g_i =
@@ -387,6 +397,9 @@ private:
     std::atomic<bool> result_noise_{false};   // see isResultNoise()
     std::atomic<bool> noise_input_req_{false};  // see setNoiseInput
     EduOffset edu_offset_;                       // see setEduOffset (config_mutex_)
+    int edu_smooth_L_ = 0;                       // see setEduSmoothing (config_mutex_)
+    Eigen::MatrixXcd edu_Bs_;                    // scratch: Vs^H SL (smoothing)
+    void eduParametricLocked(int signal_dim, const Eigen::MatrixXcd& S);
     bool edu_offset_applied_ = false;            // this pass's R had it (config_mutex_)
     void applyEduOffsetLocked();
     bool noise_input_ = false;                // ... as the processing pass applied it (under config_mutex_)

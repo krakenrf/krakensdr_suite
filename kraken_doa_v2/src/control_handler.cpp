@@ -383,6 +383,7 @@ static bool is_replayed_command(string_view msg) {
         "MVDR_DIAGONAL_LOADING:",
         "BIN_DOA:",   // 🎨 bearing spectrum
         "EDU_DOA:",   // Educational mode (all DoA estimators)
+        "EDU_SMOOTH:",   // Educational: ULA spatial smoothing
         "CW_PITCH:", "CW_WIDTH:",   // the CW demod's BFO pitch and filter
         "SIGCLASS:",  // Signal ID (the pages draw the {"sigclass"} state)
         "STATION_ID:", "STATION_COLOR:", "LOCATION_SOURCE:", "STATIC_LOCATION:",
@@ -2885,6 +2886,13 @@ void ControlHandler::handle_message_impl(string_view message) {
             edu_offset_command("off");
             broadcast(edu_offset_message());
         }
+    }
+    else if (message.starts_with("EDU_SMOOTH:")) {
+        // Educational mode's ULA spatial smoothing (subarray size L, 0 = off; persisted, replayed):
+        // the Bartlett / Capon / MEM / MUSIC curves and ESPRIT / Root-MUSIC from the smoothed R
+        const int L = parse_int(message, 11);
+        if (L != 0 && (L < 2 || L > DOA_NUM_ELEMENTS)) throw CommandRejected("format: EDU_SMOOTH:0|2..8");
+        forEachMusicProcessor([&](auto* mp) { mp->setEduSmoothing(L); });
     }
     else if (message.starts_with("EDU_OFFSET:")) {
         // Educational mode's virtual source / phase offsets / gain correction (not persisted, not

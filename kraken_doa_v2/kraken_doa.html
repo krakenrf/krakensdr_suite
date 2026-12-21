@@ -3584,6 +3584,10 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
             <label>FB average<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Forward-backward averaging doubles the effective snapshot count and helps decorrelate multipath reflections. Linear arrays only.</span></span></label>
             <button id="fbb" class="btn off" data-sw onclick="toggleFBAveraging()">OFF</button>
           </div>
+          <div class="ctrl-row edu-only">
+            <label for="edu-smooth">Smoothing<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Spatial smoothing averages overlapping subarrays, so coherent sources (reflections) separate. Educational mode's curves and estimates only.</span></span></label>
+            <select id="edu-smooth" onchange="send('EDU_SMOOTH:' + this.value); eduSmoothSync()"></select>
+          </div>
         </div>
         <div class="tp hide" id="cup">
           <div class="array-diagram" id="custom-diagram"></div>
@@ -5895,6 +5899,7 @@ const EDU_DP_MIN = 160, EDU_DP_MAX = 900, EDU_DP_DEF = 340, EDU_SIDE_MIN = 260; 
 let eduDp = (() => { try { const v = +localStorage.getItem('kraken_edu_dp'); return v >= EDU_DP_MIN && v <= EDU_DP_MAX ? v : EDU_DP_DEF; } catch (e) { return EDU_DP_DEF; } })();   // (the divider)
 let eduCal = null;   // Calibration lab: the last {"edu_cal"} ({state, playback, busy, heimdall:{...}}); null: none yet
 let eduCalPending = '';
+let eduSmooth = 0;   // the receiver's EDU_SMOOTH: (subarray size, 0 = off)
 let eduOff = null;   // Virtual source: the receiver's {"edu_offset"} ({on, bearing, phase_deg, gain_db}); null: none yet   // the lab action sent, until its reply
 let eduAl = {t: [], d: [], at: 0};   // the alignment view: each channel's reported lag (t) and the drawn one (d)
 let eduPh = {};   // Educational: each VFO's channel phases over the last EDU_PH_SEC s ({id: [{t, ph, coh}]})
@@ -9333,6 +9338,10 @@ function applySyncCmdInner(cmd) {
   }
   else if ((v = arg('EDU_DOA:')) !== null) {
     eduApply(v === '1');   // Educational mode
+  }
+  else if ((v = arg('EDU_SMOOTH:')) !== null) {
+    eduSmooth = Math.max(0, parseInt(v, 10) || 0);   // ULA spatial smoothing (Educational)
+    eduSmoothSync();
   }
   else if ((v = arg('CW_PITCH:')) !== null || (v = arg('CW_WIDTH:')) !== null) {
     // the CW demod's pitch / filter (the receiver's applied value)
@@ -14501,6 +14510,7 @@ function opModeOptionsSync() {
 function opSelValue() { return opMode === 'coherent' && eduOn ? 'educational' : opMode; }
 function opSelSync() { const sel = $id('opmode'); if (sel && sel.value !== opSelValue()) sel.value = opSelValue(); }
 function eduModeSync() {
+  eduSmoothSync();
   const on = opMode === 'coherent' && eduOn;
   opSelSync();
   if (document.body.classList.contains('mode-edu') === on) return;
@@ -18159,6 +18169,17 @@ const EDU_ALGOS = [
   {k: 'mem', name: 'MEM', col: '#25a07a', dash: [2, 3], w: 1.9},
   {k: 'music', name: 'MUSIC', col: '#c55553', dash: [], w: 2.2},
 ];
+// the parametric estimates (no curve: a marker per source); shape tells them apart without colour
+const EDU_EST = {1: {k: 'esprit', name: 'ESPRIT', col: '#a675dd', shape: 'diamond'},
+                 2: {k: 'rootmusic', name: 'Root-MUSIC', col: '#d9823b', shape: 'triangle'},
+                 3: {k: 'esprit', name: 'UCA-ESPRIT', col: '#a675dd', shape: 'diamond'}};
+function eduMark(ctx, x, y, shape, sz) {
+  ctx.beginPath();
+  if (shape === 'diamond') { ctx.moveTo(x, y - sz); ctx.lineTo(x + sz, y); ctx.lineTo(x, y + sz); ctx.lineTo(x - sz, y); }
+  else { ctx.moveTo(x, y + sz); ctx.lineTo(x + sz, y - sz * 0.8); ctx.lineTo(x - sz, y - sz * 0.8); }
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+}
+function eduEstShown(e) { return (e.est || []).filter(x => !eduHidden[EDU_EST[x.m] ? EDU_EST[x.m].k : ''] && EDU_EST[x.m]); }
 let eduLastAt = 0;     // when a frame with the trailer last came
 try { eduHidden = JSON.parse(localStorage.getItem('kraken_edu_hide') || '{}') || {}; } catch (e) { eduHidden = {}; }
 
@@ -18218,6 +18239,21 @@ function eduScan(v, buf, o, count) {
     e.offsets = (fl & 16) !== 0;   // flag 16: the Virtual source's offsets were applied to R
     // flag 8: MUSIC's covariance, M x M row-major (re, im)
     if (fl & 8) { if (o + 8 * M * M > L) break; e.R = f32(2 * M * M); }
+    // flag 32: the parametric estimates (method 1 ESPRIT, 2 Root-MUSIC, 3 UCA-ESPRIT; shown azimuths)
+    e.est = [];
+    if (fl & 32) {
+      if (o + 4 > L) break;
+      const k = v.getUint8(o); o += 4;
+      if (o + 12 * k > L) break;
+      for (let j = 0; j < k; j++, o += 12)
+        e.est.push({m: v.getUint8(o), src: v.getUint8(o + 1), fl: v.getUint8(o + 2), az: v.getFloat32(o + 4, true), q: v.getFloat32(o + 8, true)});
+    }
+    // flag 64: ULA spatial smoothing (subarray size L): the curves and this MUSIC are from the smoothed R
+    if (fl & 64) {
+      if (o + 4 + 4 * n > L) break;
+      e.smoothL = v.getUint8(o); o += 4;
+      e.musicS = f32(n);
+    }
     out[id] = e;
   }
   eduLastAt = Date.now();
@@ -18225,7 +18261,7 @@ function eduScan(v, buf, o, count) {
 }
 
 // a method's linear curve on plot p (MUSIC: the frame's own pseudospectrum)
-function eduCurve(p, k) { return k === 'music' ? p.data : p.edu[k]; }
+function eduCurve(p, k) { return k === 'music' ? (p.edu.musicS || p.data) : p.edu[k]; }   // (smoothing: its own MUSIC)
 // dB below the curve's own peak (masked bins, 0: -Infinity)
 function eduDb(a) {
   let m = 0;
@@ -18332,6 +18368,13 @@ function eduDrawPolar(p) {
     ctx.beginPath(); ctx.arc(x, y, c.a.k === 'music' ? 5 : 4, 0, 2 * Math.PI); ctx.fill();
     ctx.restore();
   }
+  for (const x of eduEstShown(p.edu)) {
+    const st = EDU_EST[x.m], [mx, my] = p.azPos(x.az, r);
+    ctx.save();
+    ctx.fillStyle = (x.fl & 1) ? st.col : '#05080c'; ctx.strokeStyle = st.col; ctx.lineWidth = 1.5; ctx.globalAlpha = (x.fl & 2) ? 0.55 : 1;
+    eduMark(ctx, mx, my, st.shape, 6 * (p.fk || 1));
+    ctx.restore();
+  }
   if (p.edu.noise || p.edu.offsets) {   // computed from the noise source / with the Virtual source's offsets
     ctx.save();
     ctx.font = 'bold ' + (11 * (p.fk || 1)) + 'px Arial'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
@@ -18344,7 +18387,10 @@ function eduDrawPolar(p) {
 function eduLegHtml() {
   const chips = EDU_ALGOS.map(a => `<button type="button" class="edu-chip" data-k="${a.k}" aria-pressed="${eduHidden[a.k] ? 'false' : 'true'}" ` +
     `onclick="eduToggle('${a.k}')" title="Show or hide ${a.name} on every DoA plot"><svg width="18" height="8" aria-hidden="true">` +
-    `<line x1="1" y1="4" x2="17" y2="4" stroke="${a.col}" stroke-width="2.2" stroke-dasharray="${a.dash.join(' ')}"/></svg>${a.name}</button>`).join('');
+    `<line x1="1" y1="4" x2="17" y2="4" stroke="${a.col}" stroke-width="2.2" stroke-dasharray="${a.dash.join(' ')}"/></svg>${a.name}</button>`).join('') +
+    [EDU_EST[1], EDU_EST[2]].map(a => `<button type="button" class="edu-chip" data-k="${a.k}" aria-pressed="${eduHidden[a.k] ? 'false' : 'true'}" ` +
+    `onclick="eduToggle('${a.k}')" title="Show or hide ${a.name} (${a.k === 'esprit' ? 'ULA and UCA' : 'ULA'}) on every DoA plot"><svg width="18" height="8" aria-hidden="true">` +
+    (a.shape === 'diamond' ? `<path d="M9 0 L14 4 L9 8 L4 4 Z" fill="${a.col}"/>` : `<path d="M9 8 L14 1 L4 1 Z" fill="${a.col}"/>`) + `</svg>${a.name}</button>`).join('');
   const sc = [['lin', 'Linear'], ['db', 'dB']].map(([v, t]) => `<button type="button" class="edu-chip edu-sc" data-sc="${v}" aria-pressed="${eduScale === v}" ` +
     `onclick="eduSetScale('${v}')" title="${v === 'lin' ? 'Each method from its minimum to its peak' : 'Each method in dB below its peak'}">${t}</button>`).join('');
   return `<div class="edu-leg">${chips}<span class="edu-sep" aria-hidden="true"></span>${sc}</div>`;
@@ -18548,6 +18594,16 @@ function eduDrawPanel(id) {
       });
       ctx.stroke();
     }
+    for (const x of eduEstShown(e)) {   // the parametric estimates: a marker on the top edge and a thin line
+      const st = EDU_EST[x.m], xx = L + pw * xOf(x.az / res) / span;
+      if (xx < L - 1 || xx > L + pw + 1) continue;
+      ctx.strokeStyle = st.col; ctx.fillStyle = (x.fl & 1) ? st.col : '#05080c'; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+      ctx.globalAlpha = (x.fl & 2) ? 0.55 : 1;
+      ctx.beginPath(); ctx.moveTo(xx + 0.5, T + 8); ctx.lineTo(xx + 0.5, T + ph); ctx.stroke();
+      ctx.setLineDash([]); ctx.lineWidth = 1.5;
+      eduMark(ctx, xx, T + 7, st.shape, 6);
+      ctx.globalAlpha = 1;
+    }
     ctx.restore();
   }
   for (const a of EDU_ALGOS) rows.push([a, eduAnalyse(eduDb(eduCurve(p, a.k)), sp, res)]);
@@ -18560,13 +18616,23 @@ function eduDrawPanel(id) {
       h += `<tr class="${eduHidden[a.k] ? 'off' : ''}" data-k="${a.k}"><td><svg width="14" height="8" aria-hidden="true"><line x1="1" y1="4" x2="13" y2="4" stroke="${a.col}" stroke-width="2.2" stroke-dasharray="${a.dash.join(' ')}"/></svg> ${a.name}</td>` +
            `<td>${an ? eduFmt(p, an.az) : '-'}</td><td>${w}</td><td>${s2}</td></tr>`;
     }
+    for (const m of [1, 2, 3]) {   // the parametric estimates: every source's bearing (mirror in brackets)
+      const xs = (e.est || []).filter(x => x.m === m);
+      if (!xs.length) continue;
+      const st = EDU_EST[m], biased = xs.some(x => x.fl & 4), shape = st.shape === 'diamond' ? '<path d="M7 0 L13 4 L7 8 L1 4 Z"' : '<path d="M7 8 L12 1 L2 1 Z"';
+      const az = xs.map(x => { const t = eduFmt(p, x.az); return (x.fl & 2) ? '(' + t + ')' : (x.fl & 1) ? t : '~' + t; }).join(' ');
+      const q = 'Root quality ' + xs.map(x => x.q.toFixed(2)).join(', ') + ' (1 = a clean plane wave)' + (biased ? '. Biased on this array: radius above 0.3 wavelength' : '');
+      h += `<tr class="${eduHidden[st.k] ? 'off' : ''}" data-k="${st.k}" title="${q}"><td><svg width="14" height="8" aria-hidden="true">${shape} fill="${st.col}"/></svg> ${st.name}${biased ? ' ≈' : ''}</td>` +
+           `<td colspan="3">${az}</td></tr>`;
+    }
     if (tab.innerHTML !== h) tab.innerHTML = h;
   }
   const cap = $id(`edu-cap-${id}`);
   if (cap) {
     const ns = +($id('music-num-snapshots') || {}).value || 0, nl = +($id('music-snapshot-length') || {}).value || 0;
     const t = `Eigenvalues · MUSIC: ${e.sdim} source${e.sdim === 1 ? '' : 's'} ` + (e.est >= 0 ? `(Auto, estimate ${e.est})` : '(set)') +
-      (ns && nl ? ` · N = ${ns} × ${nl}` : '') + (e.is3d ? ' · 3D: max over elevation' : '');
+      (ns && nl ? ` · N = ${ns} × ${nl}` : '') + (e.is3d ? ' · 3D: max over elevation' : '') +
+      (e.smoothL ? ` · curves smoothed, ${e.smoothL}-element subarrays` : '');
     if (cap.textContent !== t) cap.textContent = t;
   }
   const eig = $id(`edu-eig-${id}`), E = eig && eduCanvas(eig);
@@ -18800,6 +18866,18 @@ try { if (localStorage.getItem('kraken_edu_rx') === '0') { const el = document.g
 // VIRTUAL SOURCE (EDU_OFFSET:, {"edu_offset"}) - docs/dev/educational-doa.md part E. The receiver
 // applies R <- D R D^H to every VFO's MUSIC; the controls are drawn from its state
 // ----------------------------------------------------------------------------
+// the Smoothing list: Off and every subarray size that leaves 2+ subarrays; the receiver's value selected
+function eduSmoothSync() {
+  const el = $id('edu-smooth');
+  if (!el) return;
+  const M = Math.max(2, Math.min(8, activeNumElements || 5));
+  const want = ['0'].concat(Array.from({length: Math.max(0, M - 2)}, (_, i) => String(M - 1 - i)));
+  if ([...el.options].map(o => o.value).join() !== want.join())
+    el.innerHTML = want.map(v => `<option value="${v}">${v === '0' ? 'Off' : v + ' elements'}</option>`).join('');
+  const cur = String(eduSmooth);
+  if (!want.includes(cur) && eduSmooth) el.insertAdjacentHTML('beforeend', `<option value="${cur}">${cur} elements</option>`);
+  if (el.value !== cur && document.activeElement !== el) el.value = cur;
+}
 function eduOffN() {
   const h = eduCal && eduCal.heimdall;
   return Math.max(2, Math.min(8, (h && +h.num_channels) || activeNumElements || 5));

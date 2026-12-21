@@ -118,6 +118,8 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"bin_doa",                  "BIN_DOA:",                  VType::BOOL,   "0"},
         // Educational mode: Bartlett / Capon / MEM next to MUSIC on the DoA plots (edu_doa.hpp)
         {"edu_doa",                  "EDU_DOA:",                  VType::BOOL,   "0"},
+        // Educational mode: ULA spatial smoothing's subarray size for the estimators (0 = off)
+        {"edu_smooth",               "EDU_SMOOTH:",               VType::NUMBER, "0"},
         // CW demod: the BFO pitch and the audio filter's width (Hz, every CW VFO)
         {"cw_pitch",                 "CW_PITCH:",                 VType::NUMBER, "700"},
         {"cw_width",                 "CW_WIDTH:",                 VType::NUMBER, "500"},

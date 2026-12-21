@@ -1,5 +1,6 @@
 #include "signal_processing/music_processor.hpp"
 #include "signal_processing/edu_doa.hpp"
+#include "signal_processing/edu_param.hpp"
 #include "array_cal.hpp"
 #include "utils/parse_num.hpp"
 #include "config.hpp"
@@ -676,6 +677,80 @@ void MUSICProcessor::computeCorrelationMatrixOptimized(const MatrixXcd& X) {
     correlation_matrix_.diagonal().array() += regularization;
 }
 
+void MUSICProcessor::setEduSmoothing(int L) {
+    lock_guard<mutex> config_lock(config_mutex_);
+    edu_smooth_L_ = std::clamp(L, 0, DOA_NUM_ELEMENTS);
+}
+
+int MUSICProcessor::getEduSmoothing() const {
+    lock_guard<mutex> config_lock(config_mutex_);
+    return edu_smooth_L_;
+}
+
+// Educational part F (docs/dev/educational-doa.md): ULA spatial smoothing of R (the Bartlett / Capon /
+// MEM curves and a MUSIC curve from Rs), ESPRIT and Root-MUSIC (ULA, on Rs when smoothing), UCA-ESPRIT
+// (5+ elements). Caller holds config_mutex_; S = MUSIC's azimuth steering (M x num_angles_)
+void MUSICProcessor::eduParametricLocked(int signal_dim, const Eigen::MatrixXcd& S) {
+    const int M = static_cast<int>(correlation_matrix_.rows());
+    if (M < 2 || current_frequency <= 0.0 || signal_dim < 1) return;
+    const double wl = 3e8 / static_cast<double>(current_frequency);
+    const Eigen::MatrixXcd* R = &correlation_matrix_;
+    Eigen::MatrixXcd Rs;
+    int d = std::min(signal_dim, M - 1);
+    const int L = edu_smooth_L_;
+    if (current_topology == ArrayTopology::ULA && L >= 2 && L < M) {
+        Eigen::MatrixXcd SL;
+        if (edu_param::spatial_smooth(correlation_matrix_, L, fb_averaging_enabled_, Rs) &&
+            edu_param::ula_subarray_steering(S, L, SL)) {
+            const double tr = Rs.trace().real();
+            if (tr > 1e-15) Rs *= 1.0 / tr;
+            Eigen::SelfAdjointEigenSolver<Eigen::MatrixXcd> es(Rs);   // ascending
+            if (es.info() == Eigen::Success) {
+                d = std::min(d, L - 1);
+                edu_doa::spectra(es.eigenvalues(), es.eigenvectors(), SL, edu_Bs_, edu_.bartlett, edu_.capon, edu_.mem);
+                edu_.music_s.resize(num_angles_);   // MUSIC on Rs: 1 / |En^H a|^2 (B = Vs^H SL from spectra)
+                for (int a = 0; a < num_angles_; a++) {
+                    double den = 0.0;
+                    for (int i = 0; i < L - d; i++) den += std::norm(edu_Bs_(i, a));
+                    edu_.music_s(a) = 1.0 / std::max(den, 1e-15);
+                }
+                edu_.smooth_L = L;
+                R = &Rs;
+            }
+        }
+    }
+    std::vector<edu_param::Estimate> out;
+    auto shown = [&](double az) {
+        return static_cast<float>(std::fmod(std::fmod(az + array_offset_deg_, 360.0) + 360.0, 360.0));
+    };
+    auto add = [&](uint8_t method, double max_bias_r) {
+        const ULAOutputMode half = activeOutputMode();
+        for (const auto& e : out) {
+            EduSpectra::Est x;
+            x.method = method;
+            x.source = static_cast<uint8_t>(std::clamp(e.source, 0, 255));
+            x.quality = static_cast<float>(e.quality);
+            x.flags = static_cast<uint8_t>((e.visible ? 1 : 0) | (e.alias > 0 ? 8 : 0) | (max_bias_r > 0.3 ? 4 : 0));
+            if (method == 3) { x.az = shown(e.az_a); edu_.est.push_back(x); continue; }
+            if (half != ULAOutputMode::BACKWARD) { x.az = shown(e.az_a); edu_.est.push_back(x); }
+            if (half != ULAOutputMode::FORWARD && std::fabs(e.az_b - e.az_a) > 1e-6) {
+                x.az = shown(e.az_b);
+                if (half == ULAOutputMode::BOTH) x.flags |= 2;
+                edu_.est.push_back(x);
+            }
+            if (edu_.est.size() >= 32) return;
+        }
+    };
+    if (current_topology == ArrayTopology::ULA) {
+        const double s = element_spacing_mm / 1000.0 / wl;
+        if (edu_param::esprit_ula(*R, d, s, out)) add(1, 0.0);
+        if (edu_param::root_music_ula(*R, d, s, out)) add(2, 0.0);
+    } else if (current_topology == ArrayTopology::UCA && M >= 5 && signal_dim <= (M - 1) / 2 - 1) {
+        const double r = array_radius_mm / 1000.0 / wl;
+        if (edu_param::esprit_uca(correlation_matrix_, signal_dim, r, uca_angle_sign(), out)) add(3, r);
+    }
+}
+
 void MUSICProcessor::setEduOffset(const EduOffset& o) {
     lock_guard<mutex> config_lock(config_mutex_);
     edu_offset_ = o;
@@ -830,6 +905,10 @@ void MUSICProcessor::updateEducationalLocked(const Eigen::VectorXd& lambda, cons
     }
     edu_doa::spectra(lambda, V, S, edu_B_, edu_.bartlett, edu_.capon, edu_.mem);
     edu_doa::channel_phases(lambda, V, edu_B_, S, signal_dim, edu_.phase_deg, edu_.coherence, edu_.expected_deg);
+    edu_.est.clear();
+    edu_.smooth_L = 0;
+    edu_.music_s.resize(0);
+    if (!use_2d) eduParametricLocked(signal_dim, S);   // (may replace the three curves: smoothing)
     if (use_2d) {
         // the maximum over elevation per azimuth, as marginalizeSpectrums does for MUSIC
         for (Eigen::VectorXd* v : {&edu_.bartlett, &edu_.capon, &edu_.mem}) {
@@ -843,6 +922,7 @@ void MUSICProcessor::updateEducationalLocked(const Eigen::VectorXd& lambda, cons
     applyOutputTransformsTo(edu_.bartlett, &residual);
     applyOutputTransformsTo(edu_.capon, &residual);
     applyOutputTransformsTo(edu_.mem, &residual);
+    if (edu_.music_s.size() == num_angles_) applyOutputTransformsTo(edu_.music_s, &residual);
     const Eigen::Index M = lambda.size();
     std::vector<double> ev(lambda.data(), lambda.data() + M);
     std::sort(ev.begin(), ev.end(), std::greater<double>());
