@@ -45,8 +45,12 @@
 //   instead of jumping (it used to stay put until the vehicle was 0.7 of the
 //   range out, then rebuilt around a new centre; the fine grid on every 0.3
 //   of its size the estimate moved). The fine grid is rebuilt when its size
-//   must change, both when the window gets REANCHOR_M from the frame's
-//   origin (a new frame there - the same place on the map).
+//   must change, both when the window gets ANCHOR_SWITCH_DEG from the frame's
+//   origin (a new frame there - the same place on the map). The frames'
+//   origins are whole degrees (anchor_of) and every window is whole cells
+//   from its origin, the fine one's sizes a fixed ladder: two maps over the
+//   same records - live and one built afresh in the past - hold the same
+//   cells with the same sums, wherever and whenever each one began.
 
 #include <array>
 #include <cstdint>
@@ -276,11 +280,17 @@ void from_enu(double lat0, double lon0, double e, double n, double* lat, double*
 double distance_m(double lat1, double lon1, double lat2, double lon2);
 double bearing_deg(double lat1, double lon1, double lat2, double lon2);
 
+// a grid's sums are fixed point: L_SCALE units per nat (int32: a record's log-likelihood ratio is within
+// alpha * log(BINS) of 0, 4000 of them fit many times over) - adds and removals are exact, in any order, so the
+// sliding window's removals never drift and never call for a rebuild
+constexpr float L_SCALE = 32768.f;
+constexpr double L_INV = 1.0 / L_SCALE;      // (double: a sum past 2^24 units is not a float)
 // n x n cells of a window (half-width half_m) onto a metric frame around
-// (lat0, lon0); the window starts centred on the frame's origin
+// (lat0, lon0); the window starts centred on (cx_m, cy_m) in the frame
 class Grid {
 public:
-    Grid(const Options& o, double lat0, double lon0, double half_m, int n);
+    // (cx_m, cy_m: the window's centre in the frame, m east / north)
+    Grid(const Options& o, double lat0, double lon0, double half_m, int n, double cx_m = 0, double cy_m = 0);
     void add(const Record& r);
     void sub(const Record& r);               // r out again (the sliding window: a record aged out) - add's values subtracted
     // the window moved by whole cells (di east, dj north): the cells it keeps
@@ -308,14 +318,19 @@ public:
 
 private:
     void marginal(std::vector<float>* m) const;
-    void add_rect(const Record& r, int i0, int i1, int j0, int j1, float sign = 1);   // r into cells [i0, i1) x [j0, j1) (sign -1: out)
+    Estimate compute_estimate() const;
+    void add_rect(const Record& r, int i0, int i1, int j0, int j1, int sign = 1);   // r into cells [i0, i1) x [j0, j1) (sign -1: out)
     void place();                            // the cells' frame coordinates from the window
     Options o_;
     double lat0_, lon0_, half_, cell_;
     double cx_ = 0, cy_ = 0;
     int n_, k_;
+    int step_ = 0;                         // bins between two offsets when they are evenly spaced (else 0)
+    uint64_t ver_ = 0;                     // every change of the sums or the window
+    mutable uint64_t est_ver_ = ~uint64_t{0};
+    mutable Estimate est_;                 // estimate() of ver_
     int records_ = 0;
-    std::vector<float> L_;                 // k_ planes of n_ * n_
+    std::vector<int32_t> L_;               // k_ planes of n_ * n_, L_SCALE units per nat
     std::vector<float> slat_, clat_, slon_, clon_, e_, nn_;
     std::vector<double> lprior_;
 };
@@ -323,12 +338,15 @@ private:
 // Coarse + adaptive fine grid over a set of records: at most MAX_RECORDS - a record past them takes the oldest one's
 // place (the newest kept); drop_before removes the older ones (rdf_mapper's sliding window, RDF_WINDOW_MIN)
 constexpr size_t MAX_RECORDS = 4000;
+// removals between two builds of the grids from the records - a safety net only: the fixed-point sums take out
+// exactly what went in (at 1 s points: every 28 h)
+constexpr size_t REBUILD_SUBS = 25 * MAX_RECORDS;
 class Solver {
 public:
     explicit Solver(Options o = {}, double half_km = 10, int n = 256);
     void add(const Record& r);
-    // every record older than t_ms out: subtracted from the grids (rebuilt from the records after MAX_RECORDS / 2
-    // removals: the float sums' rounding stays small); true when one went
+    // every record older than t_ms out: subtracted from the grids (exact; rebuilt from the records every REBUILD_SUBS
+    // removals); true when one went
     bool drop_before(int64_t t_ms);
     void set_range_km(double half_km);
     void recentre(double lat, double lon);
@@ -343,21 +361,25 @@ public:
 
 private:
     void rebuild_coarse(double lat, double lon);
+    // a grid in the frame of the whole degrees nearest (lat, lon) - the coarse one's for the fine one (frame_*) -,
+    // its window the whole cells nearest (lat, lon)
+    std::unique_ptr<Grid> make_grid(double lat, double lon, double half_m, int n, const Grid* frame = nullptr) const;
     // the coarse window toward the vehicle (count = records in it; limit: at most a few cells a record)
     void follow_coarse(const Record& r, size_t count, bool limit = true);
     void update_fine(bool force);
     void refresh_estimate();
-    void drop(const std::vector<Record>& out);   // out: just taken from recs_
+    bool take_out(const std::vector<Record>& out);   // out: just taken from recs_ - out of the grids; true: rebuilt
+    void drop(const std::vector<Record>& out);   // take_out, then the fine grid and the estimate
     Options o_;
     double half_km_;
     int n_;
     std::vector<Record> recs_;
     std::unique_ptr<Grid> coarse_, fine_;
     Estimate est_;
-    bool pull_valid_ = false;                // the last confident estimate (the coarse window keeps it inside)
+    bool pull_valid_ = false;                // a confident estimate now (the coarse window keeps it inside)
     double pull_lat_ = 0, pull_lon_ = 0;
     uint64_t version_ = 0;
-    size_t subs_ = 0;                        // removals since the grids were last built from the records
+    size_t subs_ = 0;                        // removals since the grids were last built from the records (REBUILD_SUBS)
 };
 
 }  // namespace rdf

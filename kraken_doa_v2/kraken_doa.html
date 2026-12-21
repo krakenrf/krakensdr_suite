@@ -37430,7 +37430,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     // algorithm - keep the two alike; the C++ has the reasoning). Lobes are
     // 720 x 0.5 deg compass bins (Float32Array, sum 1)
     const RB = 720, RBD = 360 / RB, D2R = Math.PI / 180, R2D = 180 / Math.PI, EARTH_R = 6371008.8;
+    const RDF_L_SCALE = 32768, RDF_L_INV = 1 / RDF_L_SCALE;   // a grid's sums in fixed point (rdf_engine.hpp L_SCALE)
     const rdfOpt = {eps: 0.05, alpha: 0.5, ess_cap: 40, offsets: [-8, -6, -4, -2, 0, 2, 4, 6, 8], prior_sd: 4, near_m: 30};
+    // offsets a whole number of bins apart, ascending (the default: 4): a cell's planes read the lobe at one fraction
+    // (rdf_engine.cpp Grid step_; 0: each its own)
+    const RDF_OFF_STEP = (() => {
+      const o = rdfOpt.offsets, st = o.length > 1 ? (o[1] - o[0]) / RBD : 0;
+      if (!(st >= 1 && st <= RB / 2 && Math.abs(st - Math.round(st)) < 1e-9)) return 0;
+      for (let k = 2; k < o.length; k++) if (Math.abs((o[k] - o[k - 1]) / RBD - st) > 1e-9) return 0;
+      return Math.round(st);
+    })();
     const wrap360 = a => { a %= 360; return a < 0 ? a + 360 : a; };
     function rdfDistM(la1, lo1, la2, lo2) {
       const p1 = la1 * D2R, p2 = la2 * D2R, dp = p2 - p1, dl = (lo2 - lo1) * D2R;
@@ -37737,13 +37746,13 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       return ell;
     }
     // n x n cells of a WINDOW (half-width `half`) onto a metric frame around
-    // (lat0, lon0) - the window starts on the frame's origin and slides by
+    // (lat0, lon0) - the window starts at (cx, cy) in the frame and slides by
     // whole cells (scroll), so the heat map follows the vehicle smoothly
     class RdfGrid {
-      constructor(lat0, lon0, half, n) {
+      constructor(lat0, lon0, half, n, cx = 0, cy = 0) {
         const K = rdfOpt.offsets.length;
-        Object.assign(this, {lat0, lon0, half, n, cell: 2 * half / n, K, records: 0, ver: 0, mc: null, mcVer: -1, cx: 0, cy: 0});
-        this.L = new Float32Array(K * n * n);
+        Object.assign(this, {lat0, lon0, half, n, cell: 2 * half / n, K, records: 0, ver: 0, mc: null, mcVer: -1, cx, cy});
+        this.L = new Int32Array(K * n * n);   // (fixed point, RDF_L_SCALE per nat - rdf_engine.hpp L_SCALE: exact in and out)
         this.e = new Float32Array(n * n);
         this.nn = new Float32Array(n * n);
         this.place();
@@ -37751,10 +37760,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         const mx = Math.max(...lp), ls = lp.reduce((a, x) => a + Math.exp(x - mx), 0);
         this.lprior = lp.map(x => x - mx - Math.log(ls));
       }
-      place() {   // the cells' frame coordinates from the window
-        const n = this.n;
+      place() {   // the cells' frame coordinates from the window (from the cell's whole-cell index: Grid::place)
+        const n = this.n, rnd = x => x < 0 ? -Math.round(-x) : Math.round(x);
+        const ci = rnd(this.cx / this.cell) - n / 2 + 0.5, cj = rnd(this.cy / this.cell) - n / 2 + 0.5;
         for (let j = 0; j < n; j++)
-          for (let i = 0; i < n; i++) { this.e[j * n + i] = this.cx - this.half + (i + 0.5) * this.cell; this.nn[j * n + i] = this.cy - this.half + (j + 0.5) * this.cell; }
+          for (let i = 0; i < n; i++) { this.e[j * n + i] = (ci + i) * this.cell; this.nn[j * n + i] = (cj + j) * this.cell; }
         if (this.fp) this.fp.geo = null;
       }
       add(r) {
@@ -37777,18 +37787,31 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         const gamma = rdfBrg(r.lat, r.lon, la2, lo2);
         const near2 = Math.max(rdfOpt.near_m, 1.5 * this.cell) ** 2, n = this.n, cells = n * n, K = this.K;
         const xoff = rdfOpt.offsets.map(o => (gamma - o) / RBD), INV = RB / (2 * Math.PI);
-        const L = this.L, E = this.e, N = this.nn;
+        const L = this.L, E = this.e, N = this.nn, S = RDF_OFF_STEP, span = S > 0 ? (K - 1) * S : 0, SC = RDF_L_SCALE;
         for (let j = j0; j < j1; j++)
           for (let c = j * n + i0, ce = j * n + i1; c < ce; c++) {
             const dx = E[c] - er, dy = N[c] - nr;
             if (dx * dx + dy * dy < near2) continue;   // near_value 0
             const xb = Math.atan2(dx, dy) * INV;
+            if (S > 0) {
+              // (offsets S bins apart: plane k reads S * (K - 1 - k) bins past the last one, at the same fraction)
+              let x = xb + xoff[K - 1];
+              x -= RB * Math.floor(x / RB);
+              let i = x | 0;
+              if (i >= RB) i -= RB;
+              const f = x - i;
+              for (let k = 0, q = i + span; k < K; k++, q -= S) {
+                const b = q >= RB ? q - RB : q;
+                L[k * cells + c] += sg * Math.round((ell[b] + f * (ell[b + 1] - ell[b])) * SC);
+              }
+              continue;
+            }
             for (let k = 0; k < K; k++) {
               let x = xb + xoff[k];
               x -= RB * Math.floor(x / RB);
               let i = x | 0;
               if (i >= RB) i -= RB;
-              L[k * cells + c] += sg * (ell[i] + (x - i) * (ell[i + 1] - ell[i]));
+              L[k * cells + c] += sg * Math.round((ell[i] + (x - i) * (ell[i + 1] - ell[i])) * SC);
             }
           }
       }
@@ -37801,7 +37824,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         const n = this.n, cells = n * n, all = Math.abs(di) >= n || Math.abs(dj) >= n;
         if (all) this.L.fill(0);
         else {
-          const plane = new Float32Array(cells), i0 = Math.max(0, -di), i1 = Math.min(n, n - di);
+          const plane = new Int32Array(cells), i0 = Math.max(0, -di), i1 = Math.min(n, n - di);
           for (let k = 0; k < this.K; k++) {
             const L = this.L.subarray(k * cells, (k + 1) * cells);
             plane.fill(0);
@@ -37834,9 +37857,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         const m = this.mc && this.mc.length === cells ? this.mc : new Float32Array(cells);
         for (let c = 0; c < cells; c++) {
           let mx = -Infinity;
-          for (let k = 0; k < K; k++) { const v = L[k * cells + c] + lp[k]; if (v > mx) mx = v; }
+          for (let k = 0; k < K; k++) { const v = L[k * cells + c] * RDF_L_INV + lp[k]; if (v > mx) mx = v; }
           let s = 0;
-          for (let k = 0; k < K; k++) s += Math.exp(L[k * cells + c] + lp[k] - mx);
+          for (let k = 0; k < K; k++) s += Math.exp(L[k * cells + c] * RDF_L_INV + lp[k] - mx);
           m[c] = mx + Math.log(s);
         }
         this.mc = m;
@@ -37918,7 +37941,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (this.fp) this.fpL();
         for (let k = 0; k < K; k++) {
           let s2 = 0;
-          for (let c = 0; c < cells; c++) s2 += Math.exp(e.s * (this.L[k * cells + c] - e.Mmax));
+          for (let c = 0; c < cells; c++) s2 += Math.exp(e.s * (this.L[k * cells + c] * RDF_L_INV - e.Mmax));
           lp.push(this.lprior[k] + Math.log(Math.max(s2, 1e-300)));
         }
         const mx = Math.max(...lp);
@@ -37974,13 +37997,16 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           const xb = Math.atan2(dx, dy) * INV;
           let odd = false;
           for (let k = 0; k < K; k++) {
-            let x = xb + xoff[k];
+            // (as addRect: offsets RDF_OFF_STEP bins apart read the last one's fraction)
+            let x = xb + xoff[RDF_OFF_STEP > 0 ? K - 1 : k];
             x -= RB * Math.floor(x / RB);
             let i = x | 0;
             if (i >= RB) i -= RB;
+            const f = x - i;
+            if (RDF_OFF_STEP > 0) { i += (K - 1 - k) * RDF_OFF_STEP; if (i >= RB) i -= RB; }
             I[k * cells + c] = i;
-            Fr[k * cells + c] = x - i;
-            if (!(x - i >= 0 && x - i <= 1)) odd = true;
+            Fr[k * cells + c] = f;
+            if (!(f >= 0 && f <= 1)) odd = true;
           }
           const j = odd ? RB : I[c];
           blk[c] = j;
@@ -38006,7 +38032,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
                         UB: new Float64Array(RB + 1), ub: new Float64Array(K), v: new Float64Array(K),
                         Mc: new Float32Array(cells), ms: new Int32Array(cells), inm: new Uint8Array(cells)};
       }
-      // L from S (Float32: rounded as the per-record sums are)
+      // L from S (fixed point, as the per-record sums are)
       fpL() {
         if (this.fpLver === this.ver) return;
         const G = this.fpGeo(), S = this.fp.S, K = this.K, cells = this.n * this.n, L = this.L;
@@ -38014,7 +38040,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           for (let c = 0, q = k * cells; c < cells; c++, q++) {
             if (G.blk[c] < 0) { L[q] = 0; continue; }
             const i = G.I[q];
-            L[q] = S[i] + G.Fr[q] * (S[i + 1] - S[i]);
+            L[q] = Math.round((S[i] + G.Fr[q] * (S[i + 1] - S[i])) * RDF_L_SCALE);
           }
         this.fpLver = this.ver;
       }
@@ -38024,7 +38050,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (G.blk[c] < 0) return G.M0;
         let mx = -Infinity;
         for (let k = 0; k < K; k++) {
-          const q = k * cells + c, i = G.I[q], x = Math.fround(S[i] + G.Fr[q] * (S[i + 1] - S[i])) + lp[k];
+          const q = k * cells + c, i = G.I[q], x = Math.round((S[i] + G.Fr[q] * (S[i + 1] - S[i])) * RDF_L_SCALE) * RDF_L_INV + lp[k];
           v[k] = x;
           if (x > mx) mx = x;
         }
@@ -38057,7 +38083,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           let z = 0;
           for (let k = 0; k < K; k++) z += Math.exp(ub[k] - mx);
           const u = mx + Math.log(z);
-          UB[j] = u + 1e-6 * (Math.abs(u) + 1);   // (+ float32 rounding)
+          UB[j] = u + 1e-6 * (Math.abs(u) + 1) + RDF_L_INV;   // (+ the fixed point's and float32 rounding)
         }
         UB[RB] = G.bs[RB] === G.bs[RB + 1] ? -Infinity : Infinity;
         const st = ++this.fpSt, Mc = G.Mc, ms = G.ms;
@@ -38147,12 +38173,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       }
     }
     // coarse grid + an adaptive fine grid (rdf::Solver): the coarse window
-    // follows the vehicle (the last confident estimate kept within
-    // RDF_KEEP_EST of its half-width; at most RDF_FOLLOW_STEP cells a record or
-    // 1.5x the vehicle's move), the fine one the estimate; past RDF_REANCHOR_M
-    // from its frame's origin a window gets a new frame there
-    const RDF_REANCHOR_M = 100000, RDF_KEEP_EST = 0.7, RDF_FINE_N = 128, RDF_FOLLOW_STEP = 2;
+    // follows the vehicle (a confident estimate kept within RDF_KEEP_EST of its
+    // half-width; at most RDF_FOLLOW_STEP cells a record or 1.5x the vehicle's
+    // move), the fine one the estimate; frames on whole degrees (rdfAnchor), a
+    // window past RDF_ANCHOR_SWITCH_DEG from its frame's origin gets a new one;
+    // windows whole cells from the origin, the fine sizes a ladder
+    // (RDF_FINE_MIN_M * sqrt(2)^k, RDF_FINE_SWITCH) - rdf_engine.cpp's
+    const RDF_ANCHOR_SWITCH_DEG = 0.55, RDF_KEEP_EST = 0.7, RDF_FINE_N = 128, RDF_FOLLOW_STEP = 2, RDF_FINE_MIN_M = 250, RDF_FINE_SWITCH = 1.2;
+    const rdfAnchor = (lat, lon) => {
+      let l = Math.floor(lon + 0.5);
+      if (l >= 180) l -= 360;
+      return [Math.max(-89, Math.min(89, Math.floor(lat + 0.5))), l];
+    };
+    const rdfDlon = (a, b) => { let d = (a - b + 540) % 360; if (d < 0) d += 360; return d - 180; };
     const RDF_MAX_RECS = 4000;      // records a map keeps (rdf_engine.cpp MAX_RECORDS): past it the newest
+    const RDF_REBUILD_SUBS = 25 * RDF_MAX_RECS;   // removals between two builds of the grids (rdf_engine.hpp REBUILD_SUBS)
     const RDF_ONE_PLACE_M = 15;     // every record this close to the first: one place (rdf_mapper.hpp ONE_PLACE_M)
     // opt.fast: the fast path while every record is from one position (RdfGrid fpOn; the first from elsewhere ends
     // it: the grids' L made, the records added one by one from there); opt.partial (with fast): a record's estimate
@@ -38162,8 +38197,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         this.halfKm = halfKm; this.n = n || 256; this.recs = []; this.coarse = null; this.fine = null; this.est = {valid: false}; this.pull = null;
         this.fast = !!(opt && opt.fast); this.partial = !!(opt && opt.partial); this.fp = null;
       }
-      grid(lat, lon, half, n) {
-        const g = new RdfGrid(lat, lon, half, n);
+      // a grid in the frame of the whole degrees nearest (lat, lon) - frame's for the fine one -, its window the whole
+      // cells nearest (lat, lon) (Solver::make_grid)
+      grid(lat, lon, half, n, frame) {
+        const [la0, lo0] = frame ? [frame.lat0, frame.lon0] : rdfAnchor(lat, lon), [e, nn] = rdfToEnu(la0, lo0, lat, lon), cell = 2 * half / n;
+        const rnd = x => x < 0 ? -Math.round(-x) : Math.round(x);
+        const g = new RdfGrid(la0, lo0, half, n, rnd(e / cell) * cell, rnd(nn / cell) * cell);
         if (this.fp) g.fpOn(this.fp);
         return g;
       }
@@ -38208,9 +38247,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           di = Math.max(-step, Math.min(step, di));
           dj = Math.max(-step, Math.min(step, dj));
         }
-        const ncx = g.cx + di * g.cell, ncy = g.cy + dj * g.cell;
-        if (Math.hypot(ncx, ncy) > RDF_REANCHOR_M) {
-          const [la, lo] = rdfFromEnu(g.lat0, g.lon0, ncx, ncy);
+        const ncx = g.cx + di * g.cell, ncy = g.cy + dj * g.cell, [la, lo] = rdfFromEnu(g.lat0, g.lon0, ncx, ncy);
+        if (Math.abs(la - g.lat0) > RDF_ANCHOR_SWITCH_DEG || Math.abs(rdfDlon(lo, g.lon0)) > RDF_ANCHOR_SWITCH_DEG) {
           this.coarse = this.grid(la, lo, this.halfKm * 1000, this.n);
           for (let q = 0; q < count; q++) this.coarse.add(this.recs[q]);
           return;
@@ -38225,34 +38263,36 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
           if (f.valid && !f.edge) { est = Object.assign({}, f, {mass: Math.min(f.mass, est.mass)}); this.estGrid = this.fine; }
         }
         this.est = est;
-        // the coarse window keeps the last confident estimate in it (followCoarse)
-        if (est.valid && est.mass > 0.5 && !est.edge) this.pull = [est.lat, est.lon];
+        // the coarse window keeps a confident estimate in it (followCoarse) - the records' now only
+        this.pull = est.valid && est.mass > 0.5 && !est.edge ? [est.lat, est.lon] : null;
       }
       updateFine(force) {
         const c = this.coarse ? this.coarse.estimate(!this.partial) : {valid: false}, ch = this.halfKm * 1000;
         if (!(c.valid && c.records >= 5 && c.mass > 0.5 && !c.edge && c.r95 < ch / 3)) { this.fine = null; return; }
-        const want = Math.max(250, Math.min(ch / 3, 4 * c.r95));
-        let rebuild = force || !this.fine;
+        const want = Math.max(RDF_FINE_MIN_M, Math.min(ch / 3, 4 * c.r95));
+        let rebuild = force || !this.fine || this.fine.lat0 !== this.coarse.lat0 || this.fine.lon0 !== this.coarse.lon0;
         if (this.fine) {
           const ratio = want / this.fine.half;
-          if (ratio > 1.6 || ratio < 1 / 1.6) rebuild = true;
+          if (ratio > RDF_FINE_SWITCH || ratio < 1 / RDF_FINE_SWITCH) rebuild = true;
         }
         if (!rebuild) {
           // the window follows the estimate by whole cells (a jump of half the grid or more: rebuilt there)
           const f = this.fine, [ex, ey] = rdfToEnu(f.lat0, f.lon0, c.lat, c.lon);
           const rnd = x => x < 0 ? -Math.round(-x) : Math.round(x), di = rnd((ex - f.cx) / f.cell), dj = rnd((ey - f.cy) / f.cell);
           if (!di && !dj) return;
-          if (Math.abs(di) < RDF_FINE_N / 2 && Math.abs(dj) < RDF_FINE_N / 2 && Math.hypot(f.cx + di * f.cell, f.cy + dj * f.cell) <= RDF_REANCHOR_M) {
+          if (Math.abs(di) < RDF_FINE_N / 2 && Math.abs(dj) < RDF_FINE_N / 2) {
             f.scroll(di, dj, this.recs, this.recs.length);
             return;
           }
         }
-        this.fine = this.grid(c.lat, c.lon, want, RDF_FINE_N);
+        // (the ladder's size nearest want, at most the cap)
+        const k = Math.round(2 * Math.log2(want / RDF_FINE_MIN_M));
+        this.fine = this.grid(c.lat, c.lon, Math.min(RDF_FINE_MIN_M * (k % 2 ? Math.SQRT2 : 1) * 2 ** Math.trunc(k / 2), ch / 3), RDF_FINE_N, this.coarse);
         for (const r of this.recs) this.fine.add(r);
       }
       add(r) {
         // (full: the oldest out - the newest RDF_MAX_RECS kept, rdf_engine.cpp Solver::add)
-        if (this.recs.length >= RDF_MAX_RECS) this.drop(this.recs.splice(0, this.recs.length - RDF_MAX_RECS + 1));
+        if (this.recs.length >= RDF_MAX_RECS) this.takeOut(this.recs.splice(0, this.recs.length - RDF_MAX_RECS + 1));   // (the fine grid, the estimate: with r)
         if (this.fast) this.fpAdd(r);
         this.recs.push(r);
         if (!this.coarse) this.rebuildCoarse(r.lat, r.lon);
@@ -38269,25 +38309,31 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         this.drop(out);
         return true;
       }
-      // out: just taken from this.recs - subtracted (the grids built again after RDF_MAX_RECS / 2 removals)
-      drop(out) {
+      // out: just taken from this.recs - out of the grids (subtracted; built again after RDF_REBUILD_SUBS removals:
+      // true, the fine grid then too - Solver::take_out)
+      takeOut(out) {
         if (this.fp) { const S = this.fp.S; for (const x of out) { const e = rdfEll(x); for (let q = 0; q <= RB; q++) S[q] -= e[q]; } }
         if (!this.recs.length) {
           this.coarse = this.fine = null; this.est = {valid: false}; this.estGrid = null; this.pull = null; this.subs = 0;
           if (this.fp) this.fp.S.fill(0);
-          return;
+          return false;
         }
         this.subs = (this.subs || 0) + out.length;
-        if (this.subs >= RDF_MAX_RECS / 2) {
+        if (this.subs >= RDF_REBUILD_SUBS) {
           this.subs = 0;
           if (this.fp) { const S = this.fp.S.fill(0); for (const x of this.recs) { const e = rdfEll(x); for (let q = 0; q <= RB; q++) S[q] += e[q]; } }
           const [la, lo] = this.coarse.centre();
           this.rebuildCoarse(la, lo);
-          this.updateFine(true);
-        } else {
-          for (const x of out) for (const g of [this.coarse, this.fine]) if (g) g.sub(x);
-          this.updateFine(false);
+          this.fine = null;
+          return true;
         }
+        for (const x of out) for (const g of [this.coarse, this.fine]) if (g) g.sub(x);
+        return false;
+      }
+      drop(out) {
+        const rebuilt = this.takeOut(out);
+        if (!this.recs.length) return;
+        this.updateFine(rebuilt);
         this.refresh();
       }
     }
