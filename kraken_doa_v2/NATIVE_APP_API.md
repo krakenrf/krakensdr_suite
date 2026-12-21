@@ -191,6 +191,7 @@ are decimal; booleans are `1`/`0` unless noted.
 | `ARRAY_OFFSET:<deg>` | Array orientation offset (0–359) added to the reported bearing; rotates the pseudospectrum so it aligns with the array's physical mounting. Applies to all topologies. Default `0`. |
 | `MUSIC_FB_AVERAGING:<0\|1>` | Forward-backward covariance averaging. Doubles the effective snapshot support and partially decorrelates coherent multipath. Only valid for a centro-symmetric array, so it is applied only while topology is `ULA` (inert otherwise). Default `0`. |
 | `EDU_DOA:<0\|1>` | Educational mode: every VFO's MUSIC also computes Bartlett, Capon (MVDR) and MEM from the same covariance, sent as the type 3 frame's trailer (§5.4) - for comparing the methods on the page; nothing operational uses them. Saved, echoed and replayed; off by default; `system_status.edu_doa` carries the state (an older receiver has no such key). |
+| `EDU_OFFSET:off` / `EDU_OFFSET:on=1;bearing=<deg\|none>;phase=<p0>,...;gain=<g0>,...` | Educational mode only: R becomes D R Dᴴ, D = diag(10^(−gain_i/20) e^{j(phase_i + steering phase at bearing)}). `bearing` is MUSIC's azimuth with the array offset (counter-clockwise; compass = 360 − azimuth), `none` = no virtual source; phases in degrees, gains in dB (heimdall's measured, ±40), up to 8 each, missing = 0. Not saved or replayed; switched off with Educational mode; the state goes to every page as `{"edu_offset":{"on","bearing","phase_deg","gain_db"}}`. Those frames are marked like noise-source frames: the DoA log, map, web mapper and the 8081 page skip them. |
 | `MUSIC_COVARIANCE_ALPHA:<a>` | Temporal covariance smoothing across updates: `R_avg = (1-a)*R_avg + a*R_frame`. `a` is the newest-frame weight, clamped to `0.05..1.0`; `1.0` = off (default). The average resets on retune/topology/config changes. |
 | `EDGE_CLIP:<pct>` | Wideband stitch edge clip. |
 
@@ -520,7 +521,7 @@ Then, repeated `count` times:
 | elements | uint8 | M |
 | topology | uint8 | 0 UCA (also the Wideband topology), 1 ULA, 2 custom |
 | half_plane | uint8 | 0 both, 1 forward, 2 backward (the mask in force; masked bins are `0.0`) |
-| flags | uint8 | bit 0: a 3D custom array - each azimuth is the maximum over elevation, as MUSIC's; bit 1: the channel phases follow the MEM curve; bit 2: computed from noise-source samples (no payload); bit 3: the covariance follows the phases |
+| flags | uint8 | bit 0: a 3D custom array - each azimuth is the maximum over elevation, as MUSIC's; bit 1: the channel phases follow the MEM curve; bit 2: computed from noise-source samples (no payload); bit 3: the covariance follows the phases; bit 4: the Virtual source's offsets were applied to R (synthetic: not a real bearing; no payload) |
 | signal_dim | int8 | the signal-subspace dimension MUSIC used for this frame |
 | est_sources | int8 | the automatic estimate (`MUSIC_SIGNAL_SOURCES:0`), -1 with a set number |
 | reserved | uint16 | 0 |

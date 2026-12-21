@@ -1,5 +1,6 @@
 #pragma once
 #include <vector>
+#include <limits>
 #include <array>
 #include <atomic>
 #include <complex>
@@ -161,7 +162,20 @@ public:
         // R as MUSIC used it (forward-backward, trace-normalised, averaged), M x M row-major
         std::vector<std::complex<float>> R;
         bool noise = false;                     // computed from noise-source samples (Debug / Educational)
+        bool offsets = false;                   // R had the Educational offsets applied (setEduOffset)
     };
+    // Educational mode's virtual source (EDU_OFFSET:, docs/dev/educational-doa.md part E): R <- D R D^H,
+    // D = diag(g_i e^{j(phi_i + psi_i)}) after the averaging; phi_i the user's phase offsets (deg),
+    // psi_i the phase of the steering vector at bearing_deg (shown bearing, NaN = none), g_i =
+    // 10^(-gain_db_i / 20) (heimdall's measured gains, corrected). Frames are marked like noise-source
+    // frames (isResultNoise): the logger, map, mapper skip them. Only while doa_educational is on.
+    struct EduOffset {
+        bool on = false;
+        double bearing_deg = std::numeric_limits<double>::quiet_NaN();
+        std::vector<double> phase_deg, gain_db;   // per channel; missing = 0
+    };
+    void setEduOffset(const EduOffset& o);
+    EduOffset getEduOffset() const;
     // false: mode off, no published frame with them yet, or MUSIC has none
     bool getEducational(EduSpectra* out) const;
 
@@ -372,6 +386,9 @@ private:
     std::atomic<bool> result_stale_{false};   // see isResultStale()
     std::atomic<bool> result_noise_{false};   // see isResultNoise()
     std::atomic<bool> noise_input_req_{false};  // see setNoiseInput
+    EduOffset edu_offset_;                       // see setEduOffset (config_mutex_)
+    bool edu_offset_applied_ = false;            // this pass's R had it (config_mutex_)
+    void applyEduOffsetLocked();
     bool noise_input_ = false;                // ... as the processing pass applied it (under config_mutex_)
 
     // Serializes the processing path against config setters (which resize

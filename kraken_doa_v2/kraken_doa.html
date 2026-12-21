@@ -2362,6 +2362,12 @@ body.edu-on .doa-display .edu {display:block}
 .edu-sep {width:1px;align-self:stretch;background:var(--l2);margin:0 4px}
 .edu-chip.edu-sc[aria-pressed="false"] {border-style:solid}
 .edu-chip.edu-sc[aria-pressed="true"] {background:var(--l4);border-color:var(--ac-t)}
+.edv-b {display:flex;align-items:center;gap:6px;color:var(--t3)}
+.edv-num {width:64px}
+.edv-cap {text-align:left;margin:6px 0 2px}
+.edv-ph {display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:6px}
+.edv-ph label {display:flex;flex-direction:column;font-size:11px;color:var(--t4);gap:1px}
+.edv-ph input {width:100%;min-width:0}
 .edl-btns {display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:6px 0}
 .edl-btns .btn {width:100%;min-width:0}
 .edl-tab {width:100%;border-collapse:collapse;font-size:12px;margin:4px 0;font-variant-numeric:tabular-nums}
@@ -3707,6 +3713,41 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
         </div>
         <table class="edl-tab" id="edl-tab"></table>
         <div class="sb-note" id="edl-msg"></div>
+      </div>
+    </div>
+
+    <!-- VIRTUAL SOURCE (Educational only): EDU_OFFSET:, drawn from {"edu_offset"} -->
+    <div class="sb-section edu-only" data-sb="edu-virt" id="edv-section">
+      <div class="sb-header" onclick="toggleSection(this)">
+        <h3><span class="sb-title"><svg class="ic" aria-hidden="true"><use href="#i-doa"/></svg><span>Virtual source</span></span>
+          <span class="help" tabindex="0" role="button" aria-label="Help" onclick="event.stopPropagation()">?<span class="tip">Adds phase offsets to each channel after calibration. With the noise source on and the phases calibrated, the DoA points at the virtual bearing; random phase errors show what a bad calibration does.</span></span></h3>
+        <span class="sb-toggle"></span>
+      </div>
+      <div class="sb-content">
+        <div class="ctrl-row">
+          <label for="edv-on">Offsets</label>
+          <input type="checkbox" class="sw" id="edv-on" onchange="eduOffSend()">
+        </div>
+        <div class="ctrl-row">
+          <label for="edv-virt">Bearing</label>
+          <span class="edv-b"><input type="checkbox" id="edv-virt" title="Add the phases of a source at this bearing" onchange="eduOffSend()">
+          <input type="number" class="edv-num" id="edv-brg" min="0" max="359" step="1" value="45" onchange="eduOffSend()"> °</span>
+        </div>
+        <div class="edu-cap edv-cap">Phase offsets (°)</div>
+        <div class="edv-ph" id="edv-ph"></div>
+        <div class="ctrl-row">
+          <label for="edv-sig">Error σ<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Random draws a new phase error per channel with this spread.</span></span></label>
+          <span class="edv-b"><input type="number" class="edv-num" id="edv-sig" min="0" max="180" step="1" value="20"> °</span>
+        </div>
+        <div class="edl-btns">
+          <button class="btn sm" id="edv-rand" onclick="eduOffRandom()">Random</button>
+          <button class="btn sm" id="edv-zero" onclick="eduOffZero()">Zero</button>
+        </div>
+        <div class="ctrl-row">
+          <label for="edv-gain">Correct gains<span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Divides out each channel's gain from heimdall's last measurement.</span></span></label>
+          <input type="checkbox" class="sw" id="edv-gain" onchange="eduOffSend()">
+        </div>
+        <div class="sb-note" id="edv-state"></div>
       </div>
     </div>
 
@@ -5853,7 +5894,8 @@ let eduOn = false, eduHidden = {};
 const EDU_DP_MIN = 160, EDU_DP_MAX = 900, EDU_DP_DEF = 340, EDU_SIDE_MIN = 260;   // Educational: the DoA plot's width (px) / the curves' least width
 let eduDp = (() => { try { const v = +localStorage.getItem('kraken_edu_dp'); return v >= EDU_DP_MIN && v <= EDU_DP_MAX ? v : EDU_DP_DEF; } catch (e) { return EDU_DP_DEF; } })();   // (the divider)
 let eduCal = null;   // Calibration lab: the last {"edu_cal"} ({state, playback, busy, heimdall:{...}}); null: none yet
-let eduCalPending = '';   // the lab action sent, until its reply
+let eduCalPending = '';
+let eduOff = null;   // Virtual source: the receiver's {"edu_offset"} ({on, bearing, phase_deg, gain_db}); null: none yet   // the lab action sent, until its reply
 let eduAl = {t: [], d: [], at: 0};   // the alignment view: each channel's reported lag (t) and the drawn one (d)
 let eduPh = {};   // Educational: each VFO's channel phases over the last EDU_PH_SEC s ({id: [{t, ph, coh}]})
 // the polar plot's scale (per browser): 'lin' - each method from its own minimum (centre) to its peak
@@ -13880,6 +13922,7 @@ function connect() {
           else if(msg.update && typeof msg.update === 'object') { updOnState(msg.update); }   // ⬇ UPDATE
           else if(msg.antenna_bias) { biasOnState(msg.antenna_bias); }
           else if(msg.edu_cal || msg.edu_cal_reply) { eduCalOn(msg); }   // CALIBRATION LAB
+          else if(msg.edu_offset) { eduOff = msg.edu_offset; eduOffRender(); }   // VIRTUAL SOURCE
           else if(msg.decoder_secrets || msg.decoder_secrets_notice) { digSecretsOnState(msg); }   // decoder-secrets.md
           else if(msg.submit) { subOnState(msg.submit); }
           else if(msg.decimator_freq_offset) {
@@ -18172,6 +18215,7 @@ function eduScan(v, buf, o, count) {
     // flag 2: each channel's phase against CH0 (deg), its coherence (0..1), the phase expected for MUSIC's peak
     if (fl & 2) { if (o + 12 * M > L) break; e.phase = f32(M); e.coh = f32(M); e.exp = f32(M); }
     e.noise = (fl & 4) !== 0;   // flag 4: computed from noise-source samples
+    e.offsets = (fl & 16) !== 0;   // flag 16: the Virtual source's offsets were applied to R
     // flag 8: MUSIC's covariance, M x M row-major (re, im)
     if (fl & 8) { if (o + 8 * M * M > L) break; e.R = f32(2 * M * M); }
     out[id] = e;
@@ -18288,10 +18332,11 @@ function eduDrawPolar(p) {
     ctx.beginPath(); ctx.arc(x, y, c.a.k === 'music' ? 5 : 4, 0, 2 * Math.PI); ctx.fill();
     ctx.restore();
   }
-  if (p.edu.noise) {   // computed from the noise source, not the antennas
+  if (p.edu.noise || p.edu.offsets) {   // computed from the noise source / with the Virtual source's offsets
     ctx.save();
     ctx.font = 'bold ' + (11 * (p.fk || 1)) + 'px Arial'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-    ctx.fillStyle = '#e3a842'; ctx.fillText('Noise source', 6, 6);
+    ctx.fillStyle = '#e3a842';
+    ctx.fillText([p.edu.noise ? 'Noise source' : '', p.edu.offsets ? 'Offsets' : ''].filter(Boolean).join(' · '), 6, 6);
     ctx.restore();
   }
 }
@@ -18568,7 +18613,7 @@ function eduCalMsg(t, bad) {
   if (m) { m.textContent = t; m.classList.toggle('bad', !!bad); }
 }
 function eduCalOn(msg) {
-  if (msg.edu_cal) { eduCal = msg.edu_cal; eduAlFeed(); }
+  if (msg.edu_cal) { eduCal = msg.edu_cal; eduAlFeed(); eduOffRender(); }
   if (msg.edu_cal_reply) {
     const r = msg.edu_cal_reply;
     eduCalPending = '';
@@ -18750,6 +18795,87 @@ function eduAlDraw() {
 }
 requestAnimationFrame(eduAlFrame);
 try { if (localStorage.getItem('kraken_edu_rx') === '0') { const el = document.getElementById('edu-rx'); if (el) el.classList.add('closed'); } } catch (e) {}
+
+// ============================================================================
+// VIRTUAL SOURCE (EDU_OFFSET:, {"edu_offset"}) - docs/dev/educational-doa.md part E. The receiver
+// applies R <- D R D^H to every VFO's MUSIC; the controls are drawn from its state
+// ----------------------------------------------------------------------------
+function eduOffN() {
+  const h = eduCal && eduCal.heimdall;
+  return Math.max(2, Math.min(8, (h && +h.num_channels) || activeNumElements || 5));
+}
+// heimdall's measured gains (dB against CH0), or null without a measurement
+function eduOffGains() {
+  const h = eduCal && eduCal.state === 'ok' && eduCal.heimdall, mc = h && h.manual_calibration;
+  const m = (h && Array.isArray(h.channel_measured) && h.channel_measured.length && h.channel_measured) ||
+            (mc && mc.measurement && mc.measurement.available && mc.measurement.channels) || null;
+  if (!m || !m.length) return null;
+  const g = m.map(c => c && typeof c.amp_db === 'number' && isFinite(c.amp_db) ? c.amp_db : 0);
+  return g.every(v => v === 0) ? null : g;
+}
+function eduOffPhases() {
+  const out = [];
+  for (let i = 0; i < eduOffN(); i++) {
+    const el = $id('edv-p' + i), v = el ? parseFloat(el.value) : 0;
+    out.push(isFinite(v) ? Math.max(-360, Math.min(360, v)) : 0);
+  }
+  return out;
+}
+function eduOffSend(phases) {
+  const on = $id('edv-on').checked;
+  if (!on) { send('EDU_OFFSET:off'); return; }
+  const ph = phases || eduOffPhases(), virt = $id('edv-virt').checked;
+  let b = parseFloat($id('edv-brg').value);
+  b = isFinite(b) ? ((b % 360) + 360) % 360 : 0;
+  // the receiver takes MUSIC's azimuth; binDoaShown converts both ways (Display > DOA Angles)
+  const parts = ['on=1', 'bearing=' + (virt ? binDoaShown(b).toFixed(1) : 'none'), 'phase=' + ph.map(v => v.toFixed(1)).join(',')];
+  const g = $id('edv-gain').checked && eduOffGains();
+  if (g) parts.push('gain=' + g.map(v => v.toFixed(2)).join(','));
+  send('EDU_OFFSET:' + parts.join(';'));
+}
+function eduOffRandom() {
+  let sg = parseFloat($id('edv-sig').value);
+  sg = isFinite(sg) ? Math.max(0, Math.min(180, sg)) : 20;
+  const gauss = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
+  const ph = Array.from({length: eduOffN()}, (_, i) => i === 0 ? 0 : Math.round(gauss() * sg * 10) / 10);
+  $id('edv-on').checked = true;
+  eduOffSend(ph);
+}
+function eduOffZero() { eduOffSend(Array.from({length: eduOffN()}, () => 0)); }
+function eduOffRender() {
+  const box = $id('edv-ph');
+  if (!box) return;
+  const o = eduOff || {on: false, bearing: null, phase_deg: [], gain_db: []}, n = eduOffN();
+  if (box.children.length !== n) {
+    box.innerHTML = Array.from({length: n}, (_, i) =>
+      `<label>CH${i}<input type="number" id="edv-p${i}" step="1" min="-360" max="360" value="0" onchange="eduOffSend()"></label>`).join('');
+  }
+  for (let i = 0; i < n; i++) {
+    const el = $id('edv-p' + i), v = o.phase_deg[i] || 0;
+    if (el && document.activeElement !== el && parseFloat(el.value) !== v) el.value = String(v);
+  }
+  const on = !!o.on;
+  $id('edv-on').checked = on;
+  $id('edv-virt').checked = o.bearing !== null && o.bearing !== undefined;
+  const be = $id('edv-brg');
+  const shown = o.bearing !== null && o.bearing !== undefined ? Math.round(binDoaShown(o.bearing) * 10) / 10 % 360 : null;
+  if (shown !== null && document.activeElement !== be) be.value = String(shown);
+  const g = eduOffGains(), gs = $id('edv-gain');
+  gs.checked = on && (o.gain_db || []).length > 0;
+  gs.disabled = !g && !gs.checked;
+  const row = gs.closest('.ctrl-row');
+  if (row) row.title = gs.disabled ? 'Measure in the Calibration lab first' : '';
+  const st = $id('edv-state');
+  let t = 'Off';
+  if (on) {
+    const bits = [];
+    if (gs.checked) bits.push('gains corrected');
+    if (shown !== null) bits.push('virtual source at ' + shown + '°');
+    if ((o.phase_deg || []).some(v => v)) bits.push('phase offsets');
+    t = bits.length ? 'On: ' + bits.join(', ') : 'On: nothing added';
+  }
+  if (st.textContent !== t) st.textContent = t;
+}
 
 // MUSIC's covariance as two M x M grids: |R| scaled to a mean diagonal of 1 (equal channel powers: the
 // off-diagonal cells are the pairs' coherence) and arg R in degrees (a cyclic hue). Cells labelled.

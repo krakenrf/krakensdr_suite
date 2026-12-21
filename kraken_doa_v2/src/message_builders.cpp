@@ -608,7 +608,7 @@ string MessageBuilders::build_multi_doa_message() {
             const size_t Me = e.eig.size();
             const bool ph = Me > 0 && e.phase_deg.size() == Me && e.coherence.size() == Me && e.expected_deg.size() == Me;
             const bool cov = Me > 0 && e.R.size() == Me * Me;
-            msg.add_value(static_cast<uint8_t>((e.is3d ? 1 : 0) | (ph ? 2 : 0) | (e.noise ? 4 : 0) | (cov ? 8 : 0)));
+            msg.add_value(static_cast<uint8_t>((e.is3d ? 1 : 0) | (ph ? 2 : 0) | (e.noise ? 4 : 0) | (cov ? 8 : 0) | (e.offsets ? 16 : 0)));
             msg.add_value(static_cast<int8_t>(std::clamp(e.signal_dim, -1, 127)));
             msg.add_value(static_cast<int8_t>(std::clamp(e.est_sources, -1, 127)));
             msg.add_value(uint16_t(0));

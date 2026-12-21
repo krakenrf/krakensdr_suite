@@ -211,6 +211,42 @@ card at the top of the DoA pane (collapsible, localStorage `kraken_edu_rx`).
   heimdall reports `channel_lag` null once a lag step converges (part D
   keeps it measured in manual mode)
 
+**E. The Virtual source** (`EDU_OFFSET:`, `MUSICProcessor::setEduOffset`, page "VIRTUAL SOURCE"):
+the letter's step 10 - user phase offsets after calibration - plus the
+amplitude compensation heimdall leaves out (it measures gains, never
+corrects them).
+- The receiver: R <- D R D^H after the temporal average (so switching has
+  no tail; `covariance_avg_` keeps the receiver's own R), then trace 1
+  again; D_i = 10^(-gain_i/20) e^{j(phi_i + psi_i)}, psi_i = the phase of
+  MUSIC's own steering column at the bearing against element 0 (the same
+  steering as the search: chirality, the array calibration, the array
+  offset). Every estimator and the covariance grids see it. Not on a 3D
+  custom array's virtual bearing (no azimuth steering there: phases only)
+- One state for every VFO (`g_edu_offset`, a new VFO copies it), not
+  persisted or replayed - an experiment starts from none; Educational mode
+  off switches it off; refused outside the mode
+- Frames with offsets are marked like noise-source frames (`result_noise_`):
+  the DoA log, bearing history, map, web mapper, Voice to Text, the
+  assistant and the 8081 page skip them; trailer flag 16 says so and the
+  plot reads "Offsets" (amber, beside "Noise source")
+- The page box: Offsets switch, Bearing (tick + number, in the page's
+  angle convention - `binDoaShown` converts to MUSIC's azimuth both ways),
+  a phase input per channel, Error σ + Random (Gaussian, CH0 stays 0),
+  Zero, Correct gains (heimdall's last measured gains from the Calibration
+  lab's state; disabled without one), a state line. Every control drawn
+  from `{"edu_offset"}`
+- The lesson it gives: noise source on and the phases calibrated, R is
+  all ones - with a virtual bearing MUSIC points there; random errors
+  smear it. On the antennas it moves the real bearing (a calibration
+  error, as the letter asks)
+- Test (`em/t_e.py`, Python fake, real clicks / keys, 21 checks): the box,
+  Offsets on, Bearing 45 -> MUSIC 45.0 (compass), typed 200 -> 200, a CH2
+  offset moves it, Zero back, Random, Correct gains disabled without a
+  measurement, a bad number refused, flag 16, the 8081 page holding while
+  offsets are on (updating without), a second page synced, leaving the
+  mode switches it off, refused outside, phone layout, no page errors.
+  First run found the compass convention: 45 read 315
+
 ## Sizes (Carl, 2026-12-19: "The lower graphs are too small. I think we should be able to adjust the size of the DoA graph, and increase the font sizes. The DoA graph could be much smaller by default")
 
 Then: "Now the DoA graph is too small. It could probably be placed side by
@@ -360,7 +396,7 @@ as an option.
   mode is on and only for VFOs with extras: u32 0x31554445 "EDU1" | u32
   count | per VFO: u32 id | u32 n | u8 M | u8 topology (0 UCA, 1 ULA, 2
   custom) | u8 half-plane (0 both, 1 forward, 2 backward) | u8 flags (1 =
-  3D, 2 phases follow, 4 noise-source frame, 8 covariance follows) | i8 signal dimension | i8 auto estimate (-1 = set) | u16 0 | f32
+  3D, 2 phases follow, 4 noise-source frame, 8 covariance follows, 16 Virtual source offsets applied) | i8 signal dimension | i8 auto estimate (-1 = set) | u16 0 | f32
   offset | f32 eigenvalues[M] (largest first) | f32 Bartlett[n] | f32
   Capon[n] | f32 MEM[n] (linear) [| flag 2: f32 phase[M], coherence[M],
   expected[M]] [| flag 8: f32 R[M*M] re, im, row-major]. ~4.4 KB per VFO at

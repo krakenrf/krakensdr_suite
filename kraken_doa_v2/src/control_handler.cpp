@@ -55,6 +55,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <iomanip>
 #include <optional>
 #include <stdexcept>
@@ -416,6 +417,74 @@ struct CommandRejected : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// Educational mode's offsets (EDU_OFFSET:, part E of docs/dev/educational-doa.md): one state for
+// every VFO's MUSIC (uWS thread only), not persisted - an experiment starts from none
+static MUSICProcessor::EduOffset g_edu_offset;
+
+static string edu_offset_message() {
+    const auto& o = g_edu_offset;
+    string s = string("{\"edu_offset\":{\"on\":") + (o.on ? "true" : "false") + ",\"bearing\":";
+    char b[32];
+    if (std::isfinite(o.bearing_deg)) { snprintf(b, sizeof b, "%.1f", o.bearing_deg); s += b; } else s += "null";
+    for (int k = 0; k < 2; k++) {
+        const auto& v = k ? o.gain_db : o.phase_deg;
+        s += k ? "],\"gain_db\":[" : ",\"phase_deg\":[";
+        for (size_t i = 0; i < v.size(); i++) { snprintf(b, sizeof b, "%s%.2f", i ? "," : "", v[i]); s += b; }
+    }
+    return s + "]}}";
+}
+
+// EDU_OFFSET:off | EDU_OFFSET:on=1;bearing=<deg|none>;phase=<p0>,<p1>,...;gain=<g0>,<g1>,... (deg, dB)
+// bearing: MUSIC's azimuth with the array offset (counter-clockwise; the page converts its compass)
+static void edu_offset_command(string_view v) {
+    MUSICProcessor::EduOffset o;
+    if (v != "off") {
+        auto nums = [](string_view list, std::vector<double>* out) {
+            out->clear();
+            while (!list.empty()) {
+                const size_t c = list.find(',');
+                const string one(list.substr(0, c));
+                size_t used = 0;
+                double x = 0.0;
+                try { x = std::stod(one, &used); } catch (...) { used = 0; }
+                if (used != one.size() || !std::isfinite(x) || std::fabs(x) > 1e4 || out->size() >= DOA_NUM_ELEMENTS)
+                    throw CommandRejected("EDU_OFFSET: bad number '" + one + "'");
+                out->push_back(x);
+                if (c == string_view::npos) break;
+                list.remove_prefix(c + 1);
+            }
+        };
+        while (!v.empty()) {
+            const size_t sc = v.find(';');
+            const string_view kv = v.substr(0, sc);
+            const size_t eq = kv.find('=');
+            if (eq == string_view::npos) throw CommandRejected("format: EDU_OFFSET:off|on=1;bearing=<deg|none>;phase=...;gain=...");
+            const string_view k = kv.substr(0, eq), val = kv.substr(eq + 1);
+            if (k == "on") o.on = val == "1";
+            else if (k == "bearing") {
+                if (val == "none" || val.empty()) o.bearing_deg = std::numeric_limits<double>::quiet_NaN();
+                else {
+                    std::vector<double> one;
+                    nums(val, &one);
+                    if (one.size() != 1) throw CommandRejected("EDU_OFFSET: one bearing");
+                    o.bearing_deg = std::fmod(std::fmod(one[0], 360.0) + 360.0, 360.0);
+                }
+            }
+            else if (k == "phase") nums(val, &o.phase_deg);
+            else if (k == "gain") {
+                nums(val, &o.gain_db);
+                for (double g : o.gain_db) if (std::fabs(g) > 40.0) throw CommandRejected("EDU_OFFSET: gains within +-40 dB");
+            }
+            else throw CommandRejected("EDU_OFFSET: unknown key");
+            if (sc == string_view::npos) break;
+            v.remove_prefix(sc + 1);
+        }
+    }
+    g_edu_offset = o;
+    forEachMusicProcessor([&](auto* mp) { mp->setEduOffset(o); });
+}
+
+
 // When a handler normalizes its value (clamp, wrap), it records the command
 // as actually applied; that - not the raw request - is persisted and echoed,
 // so e.g. AVG:5 is stored as AVG:1 and a browser's field snaps to the real
@@ -633,6 +702,7 @@ vector<string> ControlHandler::get_connect_sync_messages() {
     out.push_back(updater::state_message());
     // the antenna bias tees as heimdall reports them (also in every system_status)
     out.push_back(antbias::state_message());
+    out.push_back(edu_offset_message());
     // Educational mode's Calibration lab: heimdall's calibration state as last heard
     out.push_back(educal::state_message());
     // Send IQ to KrakenRF: a recording / upload in progress, or the last result
@@ -2811,6 +2881,18 @@ void ControlHandler::handle_message_impl(string_view message) {
         const string_view v = message.substr(8);
         if (v != "0" && v != "1") throw CommandRejected("format: EDU_DOA:0|1");
         doa_educational.store(v == "1", std::memory_order_relaxed);
+        if (v == "0" && g_edu_offset.on) {   // the offsets end with the mode
+            edu_offset_command("off");
+            broadcast(edu_offset_message());
+        }
+    }
+    else if (message.starts_with("EDU_OFFSET:")) {
+        // Educational mode's virtual source / phase offsets / gain correction (not persisted, not
+        // replayed: the pages get {"edu_offset"}); display only, the frames are marked synthetic
+        if (!doa_educational.load(std::memory_order_relaxed) && message.substr(11) != "off")
+            throw CommandRejected("EDU_OFFSET: only in Educational mode");
+        edu_offset_command(message.substr(11));
+        broadcast(edu_offset_message());
     }
     else if (message.starts_with("SIGCLASS:")) {
         // Signal ID on / off (sigclass_service.hpp; persisted, replayed);

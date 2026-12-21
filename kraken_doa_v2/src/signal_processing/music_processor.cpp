@@ -282,7 +282,7 @@ bool MUSICProcessor::processDecimatedIQ(const SharedDecimator::MultiChannelDecim
     // downstream consumers keep holding the last published frame.
     if (processed && frame_published_) {
         result_stale_.store(false, std::memory_order_relaxed);
-        result_noise_.store(noise_input_, std::memory_order_relaxed);
+        result_noise_.store(noise_input_ || edu_offset_applied_, std::memory_order_relaxed);   // (offsets: synthetic)
         result_stamp_ms_.store(
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count(),
@@ -592,7 +592,7 @@ bool MUSICProcessor::processSnapshotCollectionOptimized() {
     }
 
     // (not a noise-source frame: Debug on only - talker DoA keeps its noise gate)
-    if (frame_tap_ && !noise_input_ && frame_R_.rows() == num_elements_ && frame_b_ > frame_a_) {
+    if (frame_tap_ && !noise_input_ && !edu_offset_applied_ && frame_R_.rows() == num_elements_ && frame_b_ > frame_a_) {
         frame_tap_(frame_R_, frame_a_, frame_b_, last_input_rate_hz_, static_cast<double>(current_frequency),
                    eigenvalue_ratio_.load(std::memory_order_relaxed));
     }
@@ -669,9 +669,48 @@ void MUSICProcessor::computeCorrelationMatrixOptimized(const MatrixXcd& X) {
         covariance_avg_valid_ = false;
     }
 
+    applyEduOffsetLocked();
+
     // Add small regularization to diagonal for numerical stability
     const double regularization = 1e-12;
     correlation_matrix_.diagonal().array() += regularization;
+}
+
+void MUSICProcessor::setEduOffset(const EduOffset& o) {
+    lock_guard<mutex> config_lock(config_mutex_);
+    edu_offset_ = o;
+}
+
+MUSICProcessor::EduOffset MUSICProcessor::getEduOffset() const {
+    lock_guard<mutex> config_lock(config_mutex_);
+    return edu_offset_;
+}
+
+// Caller holds config_mutex_ (the processing pass). After the temporal average: covariance_avg_ keeps
+// the receiver's own R, so switching the offsets has no tail
+void MUSICProcessor::applyEduOffsetLocked() {
+    edu_offset_applied_ = false;
+    const EduOffset& o = edu_offset_;
+    const int M = static_cast<int>(correlation_matrix_.rows());
+    if (!o.on || !doa_educational.load(std::memory_order_relaxed) || M <= 0) return;
+    Eigen::VectorXcd d(M);
+    const bool virt = std::isfinite(o.bearing_deg) && steering_vectors_valid && steering_vectors.rows() == M &&
+                      num_angles_ > 0 && !(current_topology == ArrayTopology::CUSTOM && is_3d_array_);
+    int col = 0;
+    if (virt) {   // the shown bearing = array-frame angle + the array offset
+        const double a = std::fmod(std::fmod(o.bearing_deg - array_offset_deg_, 360.0) + 360.0, 360.0);
+        col = static_cast<int>(std::lround(a / angular_resolution_)) % num_angles_;
+    }
+    for (int i = 0; i < M; i++) {
+        double ph = (i < static_cast<int>(o.phase_deg.size()) ? o.phase_deg[i] : 0.0) * M_PI / 180.0;
+        if (virt) ph += std::arg(steering_vectors(i, col)) - std::arg(steering_vectors(0, col));
+        const double g = i < static_cast<int>(o.gain_db.size()) ? std::pow(10.0, -o.gain_db[i] / 20.0) : 1.0;
+        d(i) = std::polar(std::isfinite(g) ? g : 1.0, ph);
+    }
+    correlation_matrix_ = d.asDiagonal() * correlation_matrix_ * d.conjugate().asDiagonal();
+    const double tr = correlation_matrix_.trace().real();
+    if (tr > 1e-15) correlation_matrix_ *= (1.0 / tr);
+    edu_offset_applied_ = true;
 }
 
 void MUSICProcessor::computeMUSICSpectrumOptimized() {
@@ -815,6 +854,7 @@ void MUSICProcessor::updateEducationalLocked(const Eigen::VectorXd& lambda, cons
     edu_.half = activeOutputMode();
     edu_.is3d = use_2d;
     edu_.noise = noise_input_;
+    edu_.offsets = edu_offset_applied_;
     edu_.R.resize(static_cast<size_t>(M * M));
     if (correlation_matrix_.rows() == M && correlation_matrix_.cols() == M) {
         for (Eigen::Index r = 0; r < M; r++)
