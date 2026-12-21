@@ -1,0 +1,281 @@
+# Road data downloaded by the receiver (navigation, section 6a)
+
+The receiver downloads an OpenStreetMap extract (`.osm.pbf`) from the
+extract server (Geofabrik) on a page's command, then prepares it exactly as
+an uploaded one. The page's Road data part gets a region search and
+Download. The contract is `navigation.md` section 6a (rules S19 - S33,
+P11 - P21); this file is the design as built, the measurements and the
+tests. Built 2026-12-21 on branch `nav-h`.
+
+Files: `src/roads_fetch.cpp`, `include/roads_fetch.hpp` (the catalogue,
+`here`, the outline, HEAD, the download); `src/roads_store.cpp` /
+`.hpp` (the `downloading` job, names, `cut`, the room check shared with
+uploads); `src/https_client.cpp` / `.hpp` (`https::stream`, a GET / HEAD
+with its body to a callback); `src/networking/websocket_server.cpp`
+(`send_to_page`, the upload routes' idle timer); `include/config.hpp`
+(`ROADS_CATALOG_*`, `ROADS_GET_*`, `ROADS_UPLOAD_IDLE_S`); the page's
+Road data part in `kraken_doa.html` (`rd*` functions).
+
+## 1. The receiver
+
+**Threads.** One **fetch thread** (roads_fetch.cpp) does the catalogue,
+`ROADS_CAT` / `ROADS_ASK` and the HEAD of `ROADS_GET`, one job at a time
+from a queue of at most 64; the download itself runs on a thread of its
+own. Rule S19 says "on the store's own thread": done differently, so that
+the importer's jobs and `ROADS_DEL` never wait behind a network fetch (a
+fetch can take a minute to time out). The store thread is untouched; the
+download hands its result to the store with `download_begin` /
+`download_total` / `download_end` (under the store's mutex), and from
+`<id>.osm.pbf` on it is an upload's path.
+
+**Commands** are parsed on the uWS loop (req, id, at; the pull reader of
+section 2), refused there when they are not from a page's own socket
+("Only the page's Road data panel can download road data") or malformed,
+and posted to the fetch thread. `ROADS_CAT` / `ROADS_ASK` are answered to
+the asking page alone: `WebSocketServer::send_to_page(page, json)`, keyed
+by a serial each socket gets at its open (never reused); the map from
+serial to socket and the send live on the loop thread only, the fetch
+thread posts with `loop->defer`; a page gone by then gets nothing (tested:
+page A asks and closes, page B opens and gets nothing). `ROADS_GET`
+answers with the `roads` broadcast's `ack`, as `ROADS_DEL`.
+
+**The catalogue** (rules S19, S20). Fetched with `https::stream` into a
+string capped at 16 MiB (a larger `Content-Length` is refused before the
+body), read, kept in memory and written as `roads/catalog.json` (tmp +
+`fs_replace`): the receiver's own FeatureCollection with a `"kraken"`
+member `{src, fetched_ms}` and only the fields it uses (3.66 MB for the
+real index). A copy younger than 24 h is used without a request; an older
+one when the fetch fails (`stale`); a failed fetch is not tried again for
+60 s (`FAIL_GAP_MS`: a page's every focus does not hit the server). A copy
+of another address (the override changed) is not used. Entries: `id` at
+most 100 characters and already clean text, `name` and `parent` cleaned as
+other names (the index's own `<br />` in 22 names, e.g. "Województwo
+dolnośląskie<br />(Lower Silesian Voivodeship)", becomes a space first) (control and bidi characters out, at most 100 characters),
+`urls.pbf` `https` on the catalogue's host and port, the store id a
+portable file name; a duplicate catalogue id or store id is left out; at
+most 2000.
+
+**Ids and names** (rule S21). The region id is the catalogue id with `/`
+as `-`, then rule S2's cleaning (`us/georgia` -> `us-georgia`). The name
+and the catalogue id are kept in `<id>.name` (two lines: the catalogue
+id, the name) beside `<id>.kroads`; an extract on the way has
+`<id>.name.next`, which becomes `<id>.name` when the import succeeds (a
+failed import keeps the old one: the old road file stays in use, rule
+S7). `ROADS_FORMAT_VERSION` is unchanged: a road file without `.name` (any
+older receiver's) loads with name = id and `src` `""`. The start's folder
+scan removes a `.name` / `.name.next` whose road file / extract is gone.
+An upload of the same id removes the names (it is the user's own file).
+
+**`here`** (rule S22). For `at`: each entry's polygons; inside = inside
+the outer ring and in none of its holes (even-odd), across 180 degrees by
+walking each ring's longitudes (each next one the nearest of +-360 to the
+last, except an edge with both ends on +-180: Geofabrik splits rings
+there) and trying the point at x, x - 360, x + 360. A ring's box is
+tested first. Sorted by the polygon area (spherical, outer minus holes)
+smallest first, then the catalogue id. At most 64.
+
+**The outline** of `ROADS_ASK`: the entry's outer rings, largest first,
+at most 500 rings; Douglas-Peucker on each with one tolerance for all,
+found by bisection (40 steps) so that the total is at most 2000 points; a
+ring keeps at least 4 points. Cached per entry. Coordinates `%.5f`.
+
+**HEAD and the room** (rules S22, S23). `ROADS_ASK` sends one HEAD
+(redirects followed, at most 3, only to the catalogue's host): `bytes`
+from `Content-Length`, `date` from `Last-Modified`; `need_bytes` = the
+length x 2.5 + 512 MiB + what the extracts already on the way will still
+take (rule S6's sum, the same function as an upload's: `room_locked`);
+`fits` false with `why` for the room or the region count.
+
+**The download** (rules S23 - S27). `ROADS_GET` = catalogue -> entry ->
+HEAD -> `download_begin` (the upload's refusals: room, count, "Road data
+"<name>" is being added already", "A download is already running") ->
+the `downloading` row (`pct` of the length, `bytes` = the length) -> a
+thread: GET (`Range: bytes=<held>-` + `If-Range: <ETag, else
+Last-Modified>` on a resume) into `<id>.upload`, written as it comes in
+pieces of at most 64 KiB (the network is read in the same pieces: S27's
+"at most 1 MiB" and "no faster than the drive"), `fflush` + `fdatasync`,
+the first bytes tested as an upload's (`sniff_extract`), then
+`<id>.osm.pbf` and `queued`. A 206 is checked (Content-Range from the
+bytes held, the same total and ETag), else the file starts from 0; a 200
+to a resume, a 416 or a changed identity starts from 0 (logged). 429 / 503:
+`Retry-After` (at most 120 s), counted as a break. Other 4xx / 5xx: failed
+at once ("The server has no such file (404)", "The server answered N").
+The HEAD's failures are the same words with a full stop.
+A break (cut, no byte for 60 s, a TLS error) waits 2 s doubling to 60 s;
+more than 8 in a row (a block received sets the count back) fail it ("The
+download broke off 9 times - try again"). No length: "The server sent no
+file size". A redirect off the host or to `http`: "The extract's server
+sent it to another address." Every failure removes the part file.
+
+The catalogue's fetch failures, one sentence each (`sentence()`): "The
+receiver has no internet connection.", "The region list's server did not
+answer.", "The server's certificate can't be checked.", "The region list's
+server sent it to another address.", "The region list is too large.",
+"The region list was cut off - try again.", "The region list's server
+answered N.", "The region list can't be read." ("The extract ..." for a
+HEAD).
+
+**Cancel** (rule S25) is `ROADS_DEL`: the download's cancel flag (checked
+every 200 ms in every wait: connect, TLS, read, backoff, Retry-After); the
+store waits up to 2 s for the thread to give up its slot. A region that
+was ready stays ready. A receiver stopped mid-download leaves
+`<id>.upload` (and `.name.next`); the next start's folder scan removes
+both and there is no row.
+
+**`https::stream`** (https_client.cpp). `https::request` (Send IQ) is
+untouched (checked before / after against a stand-in: section 4). The
+stream is non-blocking: connect with a timeout, a non-blocking
+`SSL_connect`, then `poll` slices of 200 ms (`sock_poll`) with the cancel
+flag and the idle limit; certificate errors as `SSL_get_verify_result`;
+a length-delimited, chunked or close-delimited body; `Connection: close`;
+no cookie, no referrer, `User-Agent: kraken_doa`. SIGPIPE is blocked in the
+fetch and download threads (`block_sigpipe`, `pthread_sigmask`, not on
+Windows), `SO_NOSIGPIPE` on macOS.
+
+**Log lines** (rule S29): the list fetched (count, ms), a download
+started (MB), retried (why, the wait, n of 8), ended (MB, s), cancelled,
+failed (why); never `at`.
+
+**Test-only environment** (not for users; named in the test outputs'
+first lines): `KRAKEN_ROADS_CATALOG` (rule S19's override),
+`KRAKEN_ROADS_GET_TIMEOUT_S` (a lower no-byte limit),
+`KRAKEN_ROADS_BACKOFF_PCT` (the waits between tries in % of rule S24's).
+
+## 2. Reading the 3.5 MB index
+
+A pull reader of its own (`JR` in roads_fetch.cpp, about 150 lines):
+objects and arrays walked member by member, strings with `\u` escapes and
+surrogate pairs, numbers by hand (no floating-point `from_chars`: Apple
+clang 14; a decimal with at most 22 places is one exact division by a
+table power of ten - under `-ffast-math` `v / pow(10, n)` came out 1 ulp
+low, "180.0" was 179.99999999999997, and Antarctica's ring, which runs
+along both 180th meridians, lost its width: `here` found no region south
+of 60 S; the meridian test also has a 1e-9 tolerance now), anything not used skipped with a depth limit of 64. Not built on
+`geo_address.hpp`'s Json (it builds a tree: the coordinates alone would
+be ~150 k nodes). The coordinates go straight into each ring's packed
+`double` lon / lat vector with its box and area. Measurements: section 4.
+
+## 3. The page
+
+The Road data part with `"get":1` (rule P11's order): heading and `?`
+(the new tip), the regions' rows (or "No road data yet."), the search,
+then Get an extract / Add file. The list is asked for (`rdCatNeed`) when
+the part is first rendered with `get` or the field gets the focus; a
+failure is asked again on the next focus. Typing filters in the page
+(`rdMatch`: every word typed starts a word of the name or a parent's,
+NFD-folded, at most 8, an exact name first, then depth, then name). Enter
+with no result: the geocoder (`offGeoUrl`, `offGeoQuery`, `offGeoSlot`:
+the page's one pace, `ovGetGeo`: no credentials, no redirect), then
+`ROADS_CAT` with that `at`; the place found is said ("At <place>").
+Picking (`rdPickRes`) sends `ROADS_ASK`, draws the outline in `offDraw`
+(the hook: after the place outline, `ovStrokeSegs`, the same colour and
+width) and does not move the map; the outline goes with another pick, the
+field emptied, the card's close button, Download, or the panel closed.
+A result that is a region shows its state under its name ("Ready"); a
+picked ready region says "Up to date" unless the server's `Last-Modified`
+is more than a day after its `osm_date` ("Newer data of <date>" +
+Update). Download lets the pick go: the region's row is the one place
+that shows the download (with Cancel). Rows show the `name`; Delete's
+question names it. With no `get` the part is today's (rule P17). Nothing
+is stored (no localStorage).
+
+**Add file on a slow or broken link** (rules S32, S33, P21). The route's
+own timer: `us_socket_timeout(.., ROADS_UPLOAD_IDLE_S + 4)` on every
+piece but the last, once after the handler returns (uWS arms its own 10 s
+then), and after each resume (`resume()` sets 10 s); a paused socket has
+none. The +4: the timer counts in 4 s steps, so the end comes 120 - 124 s
+after the last byte (measured 121.5 s). The same helper is applied to
+`/maptiles_upload` (three lines). An upload ended by the client's side
+(gone or the timer) sets `cut` once in the next broadcast. The page tries
+again by itself from the start 2 s and 5 s after a failed request
+("Trying again" on the row, beforeunload holds meanwhile), counting a 503
+answer to a retry as a failure too (the receiver may still hold the broken
+try's place); then "Upload stopped after X of Y MB" (the receiver's last
+`cut` for the id) or "Upload stopped - the receiver was not reached", with
+Try again (the same File, no picker). A file that can no longer be read:
+"The file changed - choose it again."
+
+## 4. Measurements and tests
+
+On the dev machine (i7-11800H, 16 threads, 31 GB), the stand-in extract
+server on the same machine (a throwaway CA, the real index of 554
+regions, the real Fiji and New Zealand extracts). The test scripts and
+their outputs are in the job's scratch (`nav/h/t`, `nav/h/out`).
+
+| What | Measured |
+|---|---|
+| the real index (2026-12-21) | 3,513,475 bytes, 554 regions, 146 k positions |
+| its read (fetch from the local stand-in + parse + `catalog.json`) | 112 - 260 ms (log line "the region list was fetched") |
+| memory for the catalogue | +10.5 MB RSS (48.0 -> 58.4 MB), no growth over 50 more `ROADS_CAT` |
+| `roads/catalog.json` | 3.66 MB |
+| the `roads_cat` answer (554 regions + `here`) | 34,635 bytes (the list 34,539) |
+| a `ROADS_CAT` from memory with `here` | median 0.7 - 1.0 ms, worst 3.8 ms (round trip) |
+| `ROADS_ASK` (a HEAD at the stand-in + the outline) | 5 - 10 ms |
+| the uWS loop during a 20 MB/s download (an HTTP GET every 100 ms, 194 rounds) | median 3.3 ms, worst 7.6 ms (idle: 5.5 / 16.9 ms) |
+| `GET_ROADS` (the store thread) in that download | median 0.4 ms, worst 3.8 ms |
+| New Zealand (408 MB) from the stand-in, unthrottled | 1 s, then preparing as an upload |
+| New Zealand at 30 MB/s through the page (P15 journey) | download 14 s, ready 19 - 20 s after Download |
+| Fiji (17 MB): download -> ready | 3 s; the road file equals the uploaded one's but for the build time (9 bytes in the header) |
+| an upload's idle end (S32, the sender silent after 2 MB) | 121.5 s after the last byte (rule: 120 - 124 s) |
+| Cancel of a download (body, stall, backoff, a Retry-After wait) | acked in 0.02 - 0.12 s; the row and the part file gone |
+| the real server (download.geofabrik.de, 2026-12-21) | the index fetched + read in 7.95 s; HEADs of Niue / Nauru / Tokelau 2 - 3 s each (425,687 / 268,043 / 146,245 bytes, dated 2026-12-20); Tokelau downloaded in 4 s, ready 1 s later |
+
+**Pi 4 (estimated, not measured):** the index read is single-threaded
+parsing, about 4 - 6 x slower on a Cortex-A72: 0.5 - 1.5 s once a day,
+plus the fetch of 3.5 MB (3 s at 10 Mbit/s); memory the same +10.5 MB. A
+`here` scan of 554 entries: a few ms. The download writes 64 KiB pieces
+and costs little CPU; on a slow SD card the writes pace the network read.
+Preparing is the upload's (`nav-road-store.md`).
+
+Tests (each limit seen failing with a mutant build):
+- `t_wire.py`: the catalogue (one GET, no cookie / referer, the 24 h copy,
+  stale, the 60 s gap, 16 MiB, not JSON, odd entries, markup kept as
+  text, an untrusted certificate), the download end to end (names, `src`,
+  the same road file as an upload), Range / If-Range / 206, a 200 to a
+  resume, 404 / 500 / no length / not an extract, the redirects, 503 +
+  Retry-After, a stall, 9 breaks, Cancel in every wait, a receiver stopped
+  mid-download, a download and an upload at once, a second download, a
+  non-page caller, the one-page answer, the loop's latency: 69 checks, 0
+  failed. With all limit mutants built in (`kraken_doa_nvh_lim`): each
+  limit's check fails.
+- `t_here.py`: 2000 random points and 200 near the 180th meridian against a
+  plain point-in-ring check in Python, named places (Lesotho's hole,
+  Fiji and the Chathams across 180, Antarctica, us/georgia): 13 checks, 0
+  failed (before the exact decimal read: Antarctica missing, 137 points).
+- `t_page.py` (headless Chromium, real keys and clicks): typing filters
+  with no command sent, words in any order, case, accents, an exact name
+  first, at most 8, a parent's word; Enter asks the geocoder once ("At
+  München", Oberbayern first); the keyboard; the outline; Escape; nothing
+  stored; no catalogue (the sentence, Add file still works); markup in a
+  name shown as text; 320 x 640: 31 checks, 0 failed.
+- `p15.py` (rule P15 at 400 x 800 touch and 1400 x 900): 24 checks each, 0
+  failed.
+- `t_s32.py` (a slow, silent and stalled sender, Cancel, an MBTiles
+  upload): 13 checks, 0 failed; without the route's timer 8 of 10 fail.
+- `t_p21.py` (the page through a proxy that slows, stalls and cuts):
+  "Trying again", "Upload stopped after 3 of 17 MB", Try again, a restart,
+  a changed file, Cancel: 18 checks, 0 failed.
+- `t_p17.py` A: this page on a receiver without `get` (a1df3be5) is
+  today's part word for word: 7 checks, 0 failed.
+- Send IQ (`https::request`) before / after: the same requests and
+  results (POST, a streamed 3 MiB PUT, 404, refused, an untrusted
+  certificate, cancel).
+
+## 5. Not done, not verified
+
+- Only one extract was downloaded from the real server (rule S31's
+  allowance: the index, three HEADs, one extract under 2 MB); every other
+  test used the stand-in.
+- Not run on a Pi; the Pi figures above are estimates.
+- No Windows or macOS build (no MinGW / zig on the dev machine): the new
+  code uses the compat layers (`sock_*`, `fs_replace`), `int64_t` sizes,
+  no floating-point `from_chars`; `pthread_sigmask` is under `!_WIN32`.
+- Not tested: a captive portal or a proxy that rewrites TLS (they end as
+  the certificate sentence), a server that sends a different file under
+  the same ETag, a full disk while downloading (the write error path
+  fails the download; the room check before it is the upload's).
+- At 320 x 640 the map's DF card and a field's tooltip cover part of the
+  result list (the map pane's layout, not this part); nothing sticks out
+  sideways.
+- The page tests' checks were seen failing while the tests were written,
+  not with mutant page builds.
