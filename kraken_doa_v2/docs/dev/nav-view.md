@@ -382,7 +382,12 @@ every 0.05 px, the best channel, 10 - 90 % of the way from the line's
 middle to its plateau) checked on drawn lines first (`edge_selftest.py`).
 Each new test was seen failing with a mutant (`mut2.py`, `mutants.sh`).
 The round 1 tests above were run again on the round 2 page and pass as
-before (t1 with 200 places, t2, t3, t4, t5, t7).
+before (t1 with 200 places, t2, t3, t4, t5, t7), and t1 / t2 / t5 / t_sharp
+also against a TEST receiver built from a1df3be5 (before round 2's
+receiver changes). nav-c3's drive suites: k1 at 400 x 800 and 800 x 400
+47 / 47; k3 (the wrong way) failed 2 - 6 of 25 checks on this page and 7 -
+8 on the page before round 2 in the same hour (camera timing under a
+load of 40 - 60), so it says nothing here either way.
 
 | Test | What | Result | Mutant that made it fail |
 |---|---|---|---|
@@ -392,6 +397,8 @@ before (t1 with 200 places, t2, t3, t4, t5, t7).
 | t_order | where the ellipse crosses the route the ellipse's colour on top, all three views, two sizes; the heat map's stills beside North up | 8 / 8 | the ops replayed in reverse |
 | t_flicker | 80 frames of a moving camera: a ring's width at fixed places frame to frame and over the run, against the canvas's own circle moved by the same steps | 8 / 8 | the width snapped to whole device pixels |
 | t3_v12 | (round 1's) plus: the context's own properties after leaving | 78 / 78 | the path hooks left on the context |
+| t8 (10 min) | the replayed drive for 600 s, the heap after a collection every 30 s | 2 / 2; the floor 21.3 - 26.7 MB from the second minute on, 24.3 MB at the end | - |
+| j_sharp | from a fresh profile by presses: the search, the pin's Directions, Drive, then stills along a short drive in Tilted / North up / Heading up (the view button), Day and Night, the vector set, picture tiles, no base map, the fixture's lobes at the vehicle; 400 x 800 ratio 3 and 1400 x 900 | 34 / 34 each; the route's edge in each turned view within 1.5 px of the same moment's North up | - (the stills looked at) |
 
 ## Not verified
 
