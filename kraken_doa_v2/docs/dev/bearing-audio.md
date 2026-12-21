@@ -2409,14 +2409,13 @@ audio line under the selected lane (one place for the audio on the timeline).
   strip, so it must still say at a glance where audio was - at 0.33 it read
   as a dark band on the dark well, at 0.55 and over as a solid band again
   with the body lost in it; 0.45 keeps both. Each half
-  height `max(1, min(hh, round(a * hh * d) / d))` (`baWavePaint`): at least
-  2 px of body wherever audio is (a quiet channel's activity stays visible),
-  edges on whole device pixels. Why linear: the dB scale before (half height (code
-  - 2) / 253) put anything louder than -20 dBFS in the top third - an FM
-  broadcast or a keyed NBFM voice peaks at -0.5 dBFS in every 20 ms packet,
-  so every column was full height; on the user's store the peaks of tracks
-  14 / 19 are 0.92 - 0.95 of full scale in 90 % of the columns, the means
-  0.44 - 0.93 (at 30 s) - the mean on a linear scale is what moves. A
+  height `max(1, min(hh, round(a * g * hh * d) / d))` (`baRowWave`; g the
+  row's gain, 2026-12-21 - *The rows' waveforms*): at least 2 px of body
+  wherever audio is, edges on whole device pixels. Linear, each row scaled to
+  its loudest in view (*The rows' waveforms*, the gain): a dB scale put an FM
+  broadcast's -0.5 dBFS peaks (every 20 ms packet) at full height in every
+  column - "a solid bar" (2026-12-16); the plain linear scale that replaced
+  it drew NBFM / data at -20 to -45 dBFS as a 1 px line (2026-12-21). A
   receiver without `avg` (status `env` 2): the same drawing from `lvl`
   alone (the body the peak, no tint). A pixel whose mean is `--` (a minute
   not made again yet) draws the 1 px body, the peak's tint around it.
@@ -2508,6 +2507,25 @@ waveform as the strip did, the other rows their bars; without the envelope, bars
 strip's parts went (the title, the Mark frame, presses, the hatch, the test handles) and the tests: bearing-history.md,
 *Closed lanes leave the view, each row its own waveform, the lobe in the DoA window*. The replay / file well is as
 before.
+
+**The gain** (2026-12-21; work order W18-A). The user: "I'm still not seeing any audio waveform on the lane, it just
+looks like a straight line." On the linear scale 0 dBFS is the half height: their NBFM / data on 415 - 416 MHz (RMS
+-22 to -45 dBFS, peaks -16 to -34 dBFS p50) drew as the 1 px minimum. Now each row has one gain a draw (`baRowGain`):
+its loudest in view fills the half height - the body (RMS) and the peak's tint scaled alike, still mirrored. The
+loudest is the 90th percentile of the peaks of the pixels the row's waveform is drawn on (`BA_GAIN_PCT`), not the
+highest: the user's tracks 42 - 44 each hold a few -0.5 dBFS clicks (36 of 457 pixels in D0's 14:21:40 - 14:24:40),
+which held the highest at full scale and the gain at 1; louder pixels clip at the full height. The gain: 0 dB to
+`BA_GAIN_MAX` 40 dB (a -40 dBFS loudest fills; quieter hiss stays small), whole dB, rounded down - FM broadcast
+(peaks -0.5 dBFS) stays at 0 dB, drawn as before. Outside LIVE it comes from the view alone (a pan or zoom changes it
+only where the row's loudest changes); in LIVE the loudest is held and falls `BA_GAIN_FALL` 3 dB a second after it
+leaves the view (a louder one takes over at once), so a burst scrolling out does not jump the row. The title keeps the
+true levels (RMS / peak in dBFS); the gain is not in it (the title is ~100 characters already). Measured on a copy of
+the user's stores (D0's row, 14:21:40 - 14:24:40, 1600 px, body half height p50 in device px, b139d706 -> this): gain
+14 dB; track 10 (steady data, RMS -22) 1 -> 4; tracks 42 / 43 1 / 1.5 -> 1 / 1.5, their waveform with the peak's tint
+1 / 3 -> 6 / 6. Tracks 42 / 43's body stays thin: their RMS p50 (-44 / -41 dBFS) is the hiss between bursts, 20 dB
+under track 10 in the same row - one linear gain cannot show both (track 42's body at 2 px would put track 10 in
+clip); their bursts show (body p90 2 / 11 px). The tests: bearing-history.md, *The rows' waveforms scaled to the
+loudest; the Bearing frame's `?`*.
 
 ### The window's clock as the driver (2026-12-15)
 
