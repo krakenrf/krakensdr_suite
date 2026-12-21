@@ -59,6 +59,12 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0         # the version stamp counts commits (scripts/version.sh)
+      # The runner image comes with GitHub's own apt sources (packages.microsoft.com),
+      # which nothing here needs; one that fails (403, unsigned: 2026-12) stops
+      # install.sh's apt-get update. Only the distro's sources stay, as on a user's PC.
+      - name: Only the distro's apt sources
+        run: |
+          { grep -lr 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null || true; } | xargs -r sudo rm -fv
       - name: install.sh
         run: ./install.sh
       - name: Every decoder plugin built
