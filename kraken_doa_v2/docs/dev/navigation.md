@@ -677,11 +677,40 @@ P19. A region's row shows its **name** (rule S21) - `New Zealand`, not
 P20. The outline, the catalogue and the size are never stored by the
     page; the search text is not kept over a reload.
 
+### Add file on a slow or broken link (rules S32 - S33, P21; 2026-12-21)
+
+The user, 2026-12-21: his first Add file of New Zealand's extract (408 MB,
+from a browser on another device) ended with "Not added - the connection
+to the receiver ended"; after a reload it worked. Reproduced the same day
+with a sender that delivers under 160 kB in 10 s: the web library ends a
+request body that comes slower than 16 kB/s over 10 s, or stalls that
+long, and the page had no way on but picking the file again. What made
+his sender stall is not known (no log of it was kept).
+
+S32. **A slow sender is kept.** `/roads_upload` does not end an upload
+    for its speed: only `ROADS_UPLOAD_IDLE_S` (120) seconds without a
+    single byte of the body end it (rule S5 then) - from the request's
+    head on, and while the socket is not paused for the drive. Cancel
+    (rule S13) frees the one upload slot at any time.
+S33. When an upload ends early the store keeps, for that id, how far it
+    came: the `roads` state carries
+    `"cut":{"id":"<id>","got":N,"of":M}` in the broadcast that follows
+    (once; no row is kept: rule S5 stands).
+P21. An upload whose request fails (no answer from the receiver) is
+    tried again by the page by itself, from the start, at most twice,
+    2 s and 5 s later, saying "Trying again" on its row. After that:
+    "Upload stopped" - with what the receiver saw when it said so
+    ("after 120 of 408 MB"), or "the receiver was not reached" - and a
+    button **Try again** that sends the same file without the file
+    picker. A file that can no longer be read (moved, changed) says
+    "The file changed - choose it again." instead.
+
 ## 7. Limits and constants (`include/config.hpp`)
 
 `ROADS_CATALOG_URL`, `ROADS_CATALOG_MAX_BYTES` 16 MiB,
 `ROADS_CATALOG_MAX` 2000, `ROADS_CATALOG_MAX_AGE_S` 86400,
-`ROADS_GET_RETRIES` 8, `ROADS_GET_TIMEOUT_S` 60 (section 6a).
+`ROADS_GET_RETRIES` 8, `ROADS_GET_TIMEOUT_S` 60, `ROADS_UPLOAD_IDLE_S` 120
+(section 6a).
 `ROADS_FORMAT_VERSION` 1 (in `include/roads_preamble.hpp`, with the
 preamble code every part shares: `roads::preamble_encode` / `_decode` /
 `_read`), `ROADS_MAX_REGIONS`
