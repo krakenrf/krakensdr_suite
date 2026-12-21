@@ -207,9 +207,12 @@ card at the top of the DoA pane (collapsible, localStorage `kraken_edu_rx`).
   converging (the view slid 30/-19/68/8 -> 0 in ~6 s), Calibrate phase /
   Clear / Measure / Apply measured each seen in heimdall's own status,
   refusals said (unknown action, outside Educational), Restart heimdall
-  (a new heimdall, uncalibrated), the phone layout, no page errors. Open:
-  heimdall reports `channel_lag` null once a lag step converges (part D
-  keeps it measured in manual mode)
+  (a new heimdall, uncalibrated), the phone layout, no page errors. With
+  part D merged (33 + 1 checks, the rig on the lag-shift worker's fake
+  librtlsdr): Scramble lags shifted 92.9 / 38.6 / 47.4 / 58.8 samples,
+  the reply listing them, heimdall's lag monitor kept `channel_lag`
+  numeric (it was null after a converged step before), the view followed
+  within 0.04, Sync samples brought them to 0.01
 
 **E. The Virtual source** (`EDU_OFFSET:`, `MUSICProcessor::setEduOffset`, page "VIRTUAL SOURCE"):
 the letter's step 10 - user phase offsets after calibration - plus the
