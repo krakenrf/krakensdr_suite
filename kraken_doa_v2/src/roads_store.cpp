@@ -1673,8 +1673,7 @@ std::string download_begin(const std::string& req, const DownloadP& d) {
         post_ack(req, false, why);
         return why;
     }
-    std::cout << "Road data: downloading " << L(d->id) << std::endl;
-    post_ack(req, true, "");
+    post_ack(req, true, "");   // (the log line "downloading <id> (N MB)" comes with the size: download_total)
     changed();
     return "";
 }
@@ -1682,7 +1681,10 @@ std::string download_begin(const std::string& req, const DownloadP& d) {
 void download_total(const DownloadP& d, int64_t total) {
     std::lock_guard<std::mutex> lk(g_mu);
     auto it = g_regions.find(d->id);
-    if (g_dl == d && it != g_regions.end() && it->second.job == Job::Downloading) it->second.job_bytes = static_cast<uint64_t>(std::max<int64_t>(0, total));
+    if (g_dl == d && it != g_regions.end() && it->second.job == Job::Downloading) {
+        if (it->second.job_bytes == 0 && total > 0) std::cout << "Road data: downloading " << L(d->id) << " (" << mb(static_cast<uint64_t>(total)) << ")" << std::endl;
+        it->second.job_bytes = static_cast<uint64_t>(std::max<int64_t>(0, total));
+    }
     g_dirty.store(true);
 }
 
