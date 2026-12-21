@@ -3,9 +3,10 @@
 The receiver downloads an OpenStreetMap extract (`.osm.pbf`) from the
 extract server (Geofabrik) on a page's command, then prepares it exactly as
 an uploaded one. The page's Road data part gets a region search and
-Download. The contract is `navigation.md` section 6a (rules S19 - S33,
-P11 - P21); this file is the design as built, the measurements and the
-tests. Built 2026-12-21 on branch `nav-h`.
+Download. The contract is `navigation.md` section 6a (rules S19 - S42,
+P11 - P24); this file is the design as built, the measurements and the
+tests. Built 2026-12-21 on branch `nav-h`; rules S35 - S42 and P22 - P24
+(after the review) on branch `nav-h2`, section 6.
 
 Files: `src/roads_fetch.cpp`, `include/roads_fetch.hpp` (the catalogue,
 `here`, the outline, HEAD, the download); `src/roads_store.cpp` /
@@ -18,10 +19,9 @@ Road data part in `kraken_doa.html` (`rd*` functions).
 
 ## 1. The receiver
 
-**Threads.** One **fetch thread** (roads_fetch.cpp) does the catalogue,
-`ROADS_CAT` / `ROADS_ASK` and the HEAD of `ROADS_GET`, one job at a time
-from a queue of at most 64; the download itself runs on a thread of its
-own. Rule S19 says "on the store's own thread": done differently, so that
+**Threads.** One **fetch thread** (roads_fetch.cpp) does the catalogue
+and `ROADS_CAT` / `ROADS_ASK`, one job at a time from a queue of at most
+64; a download (its HEAD too, rule S35) runs on a thread of its own. Rule S19 says "on the store's own thread": done differently, so that
 the importer's jobs and `ROADS_DEL` never wait behind a network fetch (a
 fetch can take a minute to time out). The store thread is untouched; the
 download hands its result to the store with `download_begin` /
@@ -37,7 +37,8 @@ by a serial each socket gets at its open (never reused); the map from
 serial to socket and the send live on the loop thread only, the fetch
 thread posts with `loop->defer`; a page gone by then gets nothing (tested:
 page A asks and closes, page B opens and gets nothing). `ROADS_GET`
-answers with the `roads` broadcast's `ack`, as `ROADS_DEL`.
+answers with the `roads` broadcast's `ack`, as `ROADS_DEL`, at once
+(rule S35, section 6).
 
 **The catalogue** (rules S19, S20). Fetched with `https::stream` into a
 string capped at 16 MiB (a larger `Content-Length` is refused before the
@@ -75,9 +76,8 @@ tested first. Sorted by the polygon area (spherical, outer minus holes)
 smallest first, then the catalogue id. At most 64.
 
 **The outline** of `ROADS_ASK`: the entry's outer rings, largest first,
-at most 500 rings; Douglas-Peucker on each with one tolerance for all,
-found by bisection (40 steps) so that the total is at most 2000 points; a
-ring keeps at least 4 points. Cached per entry. Coordinates `%.5f`.
+at most 500 rings, at most 2000 points in all, a ring at least 4; in
+bounded time (rule S40, section 6). Cached per entry. Coordinates `%.5f`.
 
 **HEAD and the room** (rules S22, S23). `ROADS_ASK` sends one HEAD
 (redirects followed, at most 3, only to the catalogue's host): `bytes`
@@ -86,17 +86,18 @@ length x 2.5 + 512 MiB + what the extracts already on the way will still
 take (rule S6's sum, the same function as an upload's: `room_locked`);
 `fits` false with `why` for the room or the region count.
 
-**The download** (rules S23 - S27). `ROADS_GET` = catalogue -> entry ->
-HEAD -> `download_begin` (the upload's refusals: room, count, "Road data
-"<name>" is being added already", "A download is already running") ->
-the `downloading` row (`pct` of the length, `bytes` = the length) -> a
-thread: GET (`Range: bytes=<held>-` + `If-Range: <ETag, else
+**The download** (rules S23 - S27, S35). `ROADS_GET` = catalogue ->
+entry -> `download_begin` (the refusals that need no request: count,
+"Road data "<name>" is being added already", "A download is already
+running") -> the `downloading` row (0 %, `bytes` 0) and the ack -> a
+thread: HEAD (the room, the length: `download_total`; a refusal makes
+the row `failed`) -> GET (`Range: bytes=<held>-` + `If-Range: <ETag, else
 Last-Modified>` on a resume) into `<id>.upload`, written as it comes in
 pieces of at most 64 KiB (the network is read in the same pieces: S27's
 "at most 1 MiB" and "no faster than the drive"), `fflush` + `fdatasync`,
 the first bytes tested as an upload's (`sniff_extract`), then
 `<id>.osm.pbf` and `queued`. A 206 is checked (Content-Range from the
-bytes held, the same total and ETag), else the file starts from 0; a 200
+bytes held, the same total and validator, rule S37), else the file starts from 0; a 200
 to a resume, a 416 or a changed identity starts from 0 (logged). 429 / 503:
 `Retry-After` (at most 120 s), counted as a break. Other 4xx / 5xx: failed
 at once ("The server has no such file (404)", "The server answered N").
@@ -109,7 +110,9 @@ sent it to another address." Every failure removes the part file.
 
 The catalogue's fetch failures, one sentence each (`sentence()`): "The
 receiver has no internet connection.", "The region list's server did not
-answer.", "The server's certificate can't be checked.", "The region list's
+answer.", "The server's certificate can't be checked.", "The server's
+certificate is not valid now - check the receiver's clock.", "The
+server's answer was not understood." (rule S36), "The region list's
 server sent it to another address.", "The region list is too large.",
 "The region list was cut off - try again.", "The region list's server
 answered N.", "The region list can't be read." ("The extract ..." for a
@@ -126,7 +129,8 @@ both and there is no row.
 untouched (checked before / after against a stand-in: section 4). The
 stream is non-blocking: connect with a timeout, a non-blocking
 `SSL_connect`, then `poll` slices of 200 ms (`sock_poll`) with the cancel
-flag and the idle limit; certificate errors as `SSL_get_verify_result`;
+flag and the idle limit (rule S42: the steady clock; 1xx answers
+skipped); certificate errors only by `SSL_get_verify_result` (rule S36);
 a length-delimited, chunked or close-delimited body; `Connection: close`;
 no cookie, no referrer, `User-Agent: kraken_doa`. SIGPIPE is blocked in the
 fetch and download threads (`block_sigpipe`, `pthread_sigmask`, not on
@@ -279,3 +283,99 @@ Tests (each limit seen failing with a mutant build):
   sideways.
 - The page tests' checks were seen failing while the tests were written,
   not with mutant page builds.
+
+## 6. After the review (rules S35 - S42, P22 - P24)
+
+Built on branch `nav-h2` (2026-12-21) after an independent review of
+ca53f188. The review's wire tests (adapted to other ports) were run on
+ca53f188 and on this build; each rule's test was also run against a
+mutant build with that rule's fix taken out (section 6.3).
+
+### 6.1 The wire (rule S35)
+
+`ROADS_GET:{req, id}` is answered by the `roads` broadcast's `ack` at
+once, before any request goes out:
+
+- refused (`ok` false, `error` the sentence): not from a page's socket,
+  malformed, the id not in the catalogue ("No such region in the
+  list."), the region count, a region of that id on the way, a download
+  running, three downloads still stopping ("The last download is still
+  stopping - try again.", rule S38). Without a catalogue in memory the
+  command waits on the fetch thread for it, then is answered the same
+  way (the list's own failure is the refusal).
+- taken (`ok` true): the region's row is in the same broadcast,
+  `downloading`, `pct` 0, `bytes` 0 (a region that was ready keeps
+  `ready` and shows the download as before). The download's thread then
+  sends the HEAD: its length gives `bytes` (`download_total`); no length,
+  the room (rule S6), a 404, a certificate, a redirect off the host or a
+  deadline make the row `failed` with the sentence, through the same
+  `download_end` as a failed GET (a region that was ready: `ready` with
+  `why` "Old file kept: ...", rule S26).
+
+`ROADS_DEL` of a downloading id (Cancel) works from the ack on: during
+the name lookup, the connect, the handshake and the HEAD.
+
+### 6.2 Design
+
+- **Name lookup** (`resolve()`, https_client.cpp): `getaddrinfo` on a
+  detached helper thread, the caller waiting in 200 ms slices on the
+  cancel flag and the deadline. Given up, the caller leaves the result to
+  the helper (a shared slot with a `left` flag; the helper frees it). No
+  thread to be had: the lookup runs inline.
+- **Certificates** (rule S36): after a failed `SSL_connect`,
+  `SSL_get_verify_result` alone decides: dates (`CERT_NOT_YET_VALID`,
+  `CERT_HAS_EXPIRED`) or another verdict; otherwise an EOF / syscall
+  error is a break (tried again) and other bytes are "not understood"
+  (`not_http`). A head too large, a bad status line, a bad
+  `Content-Length` or a 101 is `not_http` too.
+- **Deadlines** (rule S40): `StreamRequest::deadline_ms` (steady ms) for
+  the whole request and `head_timeout_s` for the connect, handshake and
+  head (the no-byte limit: a head dripped a byte at a time ends too).
+  The list: `ROADS_CATALOG_TIMEOUT_S`; a size request's chain of
+  redirects: `ROADS_ASK_TIMEOUT_S`; the download's HEAD the same; a
+  download's GET has no deadline (only the no-byte limit and its
+  breaks).
+- **Reading the list** (rule S40): the coordinate reader and the feature
+  loop look at the stop flag; a name or parent is cut to 800 bytes and a
+  catalogue id to 101 before the one-pass `<br>` replace; duplicate store
+  ids through a `std::set`.
+- **The outline** (rule S40): more than `ROADS_OUTLINE_IN_MAX` points:
+  the bounding box of all outer rings (each shifted to the copy of the
+  largest ring's 360 degrees). Otherwise the rings are thinned by an even
+  stride to at most 10,000 points, one Douglas-Peucker pass gives every
+  point a weight (its distance, never more than its parent span's), and
+  the heaviest points up to 2000 are kept (`nth_element`). The first and
+  closing point, the point farthest from the first and the point
+  farthest from that line are always kept; a point nearer its line than
+  1e-6 degrees is dropped (a square drawn with 40,000 points is 5).
+- **The saved list** (rule S41): coordinates with 7 places, trailing
+  zeros dropped; if the text is still over what the loader takes (32
+  MiB), every 2nd, 4th, ... 64th point of each ring, then no outlines (a
+  log line says so). A saved copy that is not used logs one line: too
+  large (checked before it is read), not JSON, another address, no
+  usable region.
+- **A thread left behind** (rules S38, S39): the module's state lives in
+  a `State` that is never freed (a function-local pointer), and every
+  touch of the loop, the store or the page after `stop()` goes through
+  `gated()`, which `stop()` closes. A download holds its part file only
+  through `own()`: under `Download::fmu` and only while not `abandoned`;
+  `ROADS_DEL` waits 2 s for the thread, then sets `abandoned` (the row
+  and the files are the store's again, a log line says so). At most 3
+  download threads live at once (`DL_LIVE_MAX`).
+- **Stopping** (rule S39): the cancel flags set, the queue emptied, then
+  at most 3 s for the fetch thread (joined if it ended, else detached)
+  and the download threads; the gate closed; a log line names what was
+  left.
+- **A resume** (rule S37): `If-Range` carries the strong ETag, else
+  `Last-Modified`; a 200 and a 206 go through the same `same_file()`
+  (the ETag if one is held, else `Last-Modified`), a 206 also needs
+  `Content-Range` from the bytes held and the same total.
+- **Smaller points** (rule S42): 1xx answers skipped (at most 8; 101 is
+  not HTTP); `Content-Length` and the HEAD's length overflow-safe (too
+  large: no length); `now_ms()` on `steady_clock`; `is_finite_value()`;
+  `sock_loopback_fast_refuse` only for 127/8 and ::1.
+- **The page**: `rdGo` asks "Replace "<name>"?" (Delete's dialog) when
+  the row of that id has another `src` (P24); results and the pick look
+  the row up by `src` (`rdOwnRow`), so a state word shows only for the
+  same origin; the page's own row (`rdGet`) goes at the ack or after 15 s
+  (P22); Enter after a failed place search asks again (P23).
