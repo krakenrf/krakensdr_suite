@@ -608,9 +608,9 @@ S25. **Cancel** is `ROADS_DEL` (rule S13), within 2 s: the request is
 S26. **Newer data** for a region that is ready is the same
     `ROADS_GET`: the old road file stays in use until the new one is
     ready (rule S7).
-S27. The download writes no faster than the drive takes it (the
-    store's writer and its limit on bytes waiting, as an upload), and
-    reads the network in blocks of at most 1 MiB.
+S27. The download writes no faster than the drive takes it (its thread
+    writes each block before it reads the next), and reads the network
+    in blocks of at most 1 MiB.
 S28. The `roads` state gains `"get":1` (this receiver can download),
     a region's `"src"` (rule S21) and the state `downloading`. A page
     shows the download controls only with `"get":1` (an older receiver:
@@ -740,12 +740,104 @@ P21. An upload whose request fails (no answer from the receiver) is
     picker. A file that can no longer be read (moved, changed) says
     "The file changed - choose it again." instead.
 
+### After the review of the download (rules S35 - S42, P22 - P24; 2026-12-21)
+
+An independent review of the download's code (branch nav-h at ca53f188,
+tests against a stand-in at the wire) found what follows; each rule
+names what was seen. The real server was checked the same day with
+header-only requests: it sends an `ETag` and honours `If-Range`.
+
+S35. **`ROADS_GET` is answered at once, and the row is there from the
+    answer on.** What needs no request - the id is in the catalogue, no
+    download is running, the region count, a region of that id on the
+    way - refuses with the `ack`. Otherwise the region's row exists
+    (`downloading`, 0 %, `bytes` 0 until the server said the length)
+    before the first request goes out, and the `ack` says ok. What the
+    server's first answer forbids (no length, the room of rule S6, a
+    404, a certificate) makes the region `failed` with its sentence
+    (rule P18; a region that was ready: rule S26, the old road file
+    stays in use). So **Cancel works from the press on** (rule S25) -
+    during the name lookup, the connect and the `HEAD` too. (Seen: a
+    Cancel 1 s after Download was answered "No such region" and the
+    download then ran to `ready`.)
+S36. **A break is a break.** A certificate failure is only the
+    certificate check's own verdict (the chain, the name, the dates). A
+    connection that is closed, reset or answered with something else
+    during the TLS handshake is a break of rule S24 and is tried again.
+    (Seen: at 3 of 17 MB a reset before the handshake failed the
+    download with the certificate's sentence and removed the part.)
+    The sentences:
+
+| What | Sentence |
+|---|---|
+| The certificate's dates do not hold now | The server's certificate is not valid now - check the receiver's clock. |
+| Another verdict of the check | The server's certificate can't be checked. |
+| An answer that is not HTTP, or a head too large | The server's answer was not understood. |
+| No route, no name, refused, timed out | (as today) |
+
+S37. **A resume takes the same file only.** The request carries
+    `If-Range` with the validator held (the `ETag`, else
+    `Last-Modified`); a 206 is taken only when its validator and total
+    are the ones held, as a 200's are compared - otherwise from the
+    start. (Seen: with no `ETag`, a 206 of another `Last-Modified` was
+    appended and the importer got a mix of two files.)
+S38. **A cancelled download's thread is harmless.** A thread that
+    outlives its Cancel (a name lookup can't be cut short) touches no
+    file and no state of a later upload or download of that id when it
+    ends. A Download pressed while it still lives either works or is
+    refused with "The last download is still stopping - try again."
+    (Seen: 11.5 s after a Cancel the old thread removed a new upload's
+    `<id>.upload`; the upload ended 500 after all its bytes.)
+S39. **Stopping the receiver** waits at most 3 s for the fetching part,
+    whatever it is doing; what is left behind touches nothing after
+    that, and the exit is clean (no crash, no sanitizer report). (Seen:
+    19 s in a name lookup, 42 s reading a list.)
+S40. **Bounded work per answer of the list's server.** The list's fetch
+    has a deadline of `ROADS_CATALOG_TIMEOUT_S` (120) and a size
+    request's chain of redirects one of `ROADS_ASK_TIMEOUT_S` (30), on
+    top of the limit per silent stretch. Reading a list takes time
+    linear in its size (a name is cut to its length before it is
+    rewritten); an outline is thinned in bounded time (an entry with
+    more than `ROADS_OUTLINE_IN_MAX` (100,000) points gets its bounding
+    box as outline) and the work looks at the stop flag. The worst
+    16 MiB list is read in under 10 s on the dev machine, and no page's
+    command waits longer than the deadlines for another's. (Seen: a
+    3 MiB name 50 s; a 160,000-point outline 142 s; a head dripped at a
+    byte per 2 s never ended.)
+S41. The saved list is always usable at the next start (what is saved
+    stays under the size the loader takes), and a saved copy that is
+    not used says so in one log line.
+S42. Smaller points, all seen in the review: an informational answer
+    (1xx) is skipped, not taken as the answer; a `Content-Length` that
+    does not fit is "no length", without an overflow; the idle limit is
+    timed on the steady clock; `is_finite_value()`, not
+    `std::isfinite`; `sock_loopback_fast_refuse` only for a loopback
+    address (Windows: every other connect keeps its SYN retries).
+P22. **The row follows the state.** The page's own "Downloading 0 %"
+    row lasts until the `ack` (at once, rule S35) and no longer: no
+    `ack` within 15 s removes it with "The receiver did not answer -
+    try again". After the `ack` only the state draws the row. (Seen: a
+    refusal that came after 20 s left the row until a reload, its
+    Cancel saying "No such region".)
+P23. Enter again after a place search that failed asks again.
+P24. **One id, two origins.** A result or a pick shows a state word
+    ("Ready", "Up to date", "Downloading") only when the receiver's
+    region of that id has that catalogue id as its `src`. **Download**
+    for an id held by a region of another origin (a file added, or
+    another catalogue id) asks first - "Replace `<the row's name>`?",
+    **Replace** / **Cancel**, the dialog of Delete's question. (Seen:
+    a file added as `georgia` - the US state's own file name - was
+    shown as the country's "Ready" and replaced by the country without
+    a word. The common case: a region added as a file before, now
+    downloaded by its name - one question, then the row has the name.)
+
 ## 7. Limits and constants (`include/config.hpp`)
 
 `ROADS_CATALOG_URL`, `ROADS_CATALOG_MAX_BYTES` 16 MiB,
 `ROADS_CATALOG_MAX` 2000, `ROADS_CATALOG_MAX_AGE_S` 604800,
 `ROADS_GET_RETRIES` 8, `ROADS_GET_TIMEOUT_S` 60, `ROADS_UPLOAD_IDLE_S` 120,
-`ROADS_UPLOAD_STALE_S` 5
+`ROADS_UPLOAD_STALE_S` 5, `ROADS_CATALOG_TIMEOUT_S` 120,
+`ROADS_ASK_TIMEOUT_S` 30, `ROADS_OUTLINE_IN_MAX` 100000
 (section 6a).
 `ROADS_FORMAT_VERSION` 1 (in `include/roads_preamble.hpp`, with the
 preamble code every part shares: `roads::preamble_encode` / `_decode` /
