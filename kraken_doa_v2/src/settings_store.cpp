@@ -161,9 +161,12 @@ bool write_file_atomic(const char* path, const std::string& data) {
         // half-width of the grid (km)
         {"rdf_enabled",              "RDF:",                      VType::BOOL,   "1"},
         {"rdf_range_km",             "RDF_RANGE_KM:",             VType::NUMBER, "10"},
+        // ... its sliding window: the records of the last N minutes (older ones leave the map)
+        {"rdf_window_min",           "RDF_WINDOW_MIN:",           VType::NUMBER, "180"},
         // ... what closes a window of bearings (one record): distance (driving)
         // or time (a fixed station); the distance (0 = automatic), the period (s)
-        // Bearing history (bearing_history.sqlite): recording on, its size limit (MB)
+        // Bearing history (bearing_history.sqlite): recording on (W20: always - a saved 0 is refused at its replay;
+        // the row stays for an older build reading this file), its size limit (MB)
         {"brg_hist_enabled",         "BRG_HIST:",                 VType::BOOL,   "1"},
         {"brg_hist_mb",              "BRG_HIST_MB:",              VType::NUMBER, "500"},
         // IDs in the history (each talker's bearing over time): on
@@ -264,6 +267,7 @@ bool write_file_atomic(const char* path, const std::string& data) {
         // automatic) or by time (LOG_INTERVAL: the period, 0.1-3600 s)
         {"log_gate",                 "LOG_GATE:",                 VType::STRING, "distance"},
         {"log_gate_m",               "LOG_GATE_M:",               VType::NUMBER, "0"},
+        {"log_gate_sql",             "LOG_GATE_SQL:",             VType::BOOL,   "0"},   // + a point on each squelch open
         {"log_interval_sec",         "LOG_INTERVAL:",             VType::NUMBER, "1"},
         {"log_format",               "LOG_FORMAT:",               VType::STRING, "sqlite"},
         // Wideband board / host telemetry logs (wb_board.hpp): on/off, seconds

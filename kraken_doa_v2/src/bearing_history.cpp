@@ -388,7 +388,7 @@ Shared& SH() {
     return *s;
 }
 
-std::atomic<bool> g_on{true};
+std::atomic<bool> g_on{true};               // (W20: never off - no BRG_HIST:0; kept for the readers' gates)
 std::atomic<double> g_mb{DEFAULT_MB};
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_running{false};
@@ -10749,12 +10749,6 @@ void frame(const Frame& f) {
     }
 }
 
-void set_enabled(bool on) {
-    if (g_on.exchange(on) != on) {
-        std::lock_guard<std::mutex> lk(SH().mu);
-        mark_changed();
-    }
-}
 bool enabled() { return g_on.load(); }
 
 bool set_max_mb(double mb) {
@@ -12752,7 +12746,7 @@ std::string status_message() {
     o << "{\"brg_hist\":{\"on\":" << (g_on.load() ? "true" : "false") << ",\"mb\":" << num(g_mb.load(), 0)
       << ",\"bytes\":" << S.bytes << ",\"file\":" << S.file_bytes << ",\"oldest\":" << S.oldest_s
       << ",\"sandbox\":" << (S.sandbox ? "true" : "false") << ",\"err\":\"" << json_escape(!S.err.empty() ? S.err : S.write_err) << "\",\"now\":" << now_ms() / 1000
-      << ",\"interval_ms\":" << g_interval_ms.load() << ",\"gate\":" << rdfmap::gate_json() << ",\"since\":" << S.recs_since_s << ",\"trimmed\":" << std::max<int64_t>(0, std::min(S.trimmed_s, now_ms() / 1000));
+      << ",\"always\":true,\"interval_ms\":" << g_interval_ms.load() << ",\"gate\":" << rdfmap::gate_json() << ",\"since\":" << S.recs_since_s << ",\"trimmed\":" << std::max<int64_t>(0, std::min(S.trimmed_s, now_ms() / 1000));
     // (W24) what is kept - keep_h 0 By size, else By time (its presence tells a page BRG_KEEP_H is taken); the store's
     // write rate (bytes an hour over rate_s s, -1 measuring / not recording), its seconds recorded, the disk's free
     // bytes; By time: the seconds kept, the oldest kept second, the disk cut it short
