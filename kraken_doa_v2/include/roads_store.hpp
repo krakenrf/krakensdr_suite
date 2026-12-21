@@ -51,6 +51,7 @@ void set_release_hook(std::function<void(const std::string& id)> fn);
 struct Reply {
     int code = 500;
     std::string body;   // plain text: the id (200) or a sentence for the user
+    bool close = false; // the connection closed with it (an upload a new try replaced: rule S34)
 };
 using Done = std::function<void(Reply)>;   // called once, on any thread
 

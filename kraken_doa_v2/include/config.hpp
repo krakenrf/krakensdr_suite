@@ -51,10 +51,11 @@ constexpr int ROADS_IMPORT_MEM_MAX_MB = 2048;
 constexpr const char* ROADS_CATALOG_URL = "https://download.geofabrik.de/index-v1.json";
 constexpr int64_t ROADS_CATALOG_MAX_BYTES = 16LL * 1024 * 1024;   // a larger index: no catalogue
 constexpr int ROADS_CATALOG_MAX = 2000;                           // entries kept
-constexpr int64_t ROADS_CATALOG_MAX_AGE_S = 86400;                // a younger copy is used without a request
+constexpr int64_t ROADS_CATALOG_MAX_AGE_S = 604800;               // a younger copy (7 days) is used without a request
 constexpr int ROADS_GET_RETRIES = 8;                              // breaks in a row before a download fails
 constexpr int ROADS_GET_TIMEOUT_S = 60;                           // no byte for this long: a break
 constexpr int ROADS_UPLOAD_IDLE_S = 120;                          // an upload's body: no byte for this long ends it (rule S32)
+constexpr int ROADS_UPLOAD_STALE_S = 5;                           // a new try of the same id takes the place of an upload this long without a byte (rule S34)
 
 // Directions: the router and the guidance (docs/dev/navigation.md section 11, nav-router.md)
 constexpr int NAV_TICK_MS = 500;                 // the guidance's tick

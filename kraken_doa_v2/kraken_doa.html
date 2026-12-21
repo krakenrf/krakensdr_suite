@@ -33358,7 +33358,12 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!m || typeof m !== 'object' || !Array.isArray(m.regions)) return;
     rdState = m;
     if (rdGet && m.regions.some(r => r && r.id === rdGet.id)) rdGet = null;
-    if (m.cut && typeof m.cut.id === 'string' && rdUp && rdUp.id === m.cut.id) rdCut = {id: m.cut.id, got: +m.cut.got || 0, of: +m.cut.of || 0};
+    if (m.cut && typeof m.cut.id === 'string' && rdUp && rdUp.id === m.cut.id) {
+      rdCut = {id: m.cut.id, got: +m.cut.got || 0, of: +m.cut.of || 0};
+      // (P21: the receiver ended this upload - a link that went silent leaves the browser's request
+      // waiting for minutes: it is given up now, a failed try)
+      if (rdUp.post && !rdUp.wait) rdUp.ctl.abort();
+    }
     if (m.ack && typeof m.ack.req === 'string' && rdPend.has(m.ack.req)) {
       const cb = rdPend.get(m.ack.req);
       rdPend.delete(m.ack.req);
@@ -33425,7 +33430,6 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       return `<div class="off-set" data-k="r:${escapeHtml(id)}"><div class="l1"><span class="nm" title="${nm}">${nm}</span>${b}</div>${line}${extra}</div>`;
     }).join('');
     const busy = !!rdUp, get = rdGetOk();
-    if (get) setTimeout(rdCatNeed, 0);   // (P12: the list is asked for when the part is first shown unfolded)
     return `<div class="off-sh">${icon('car')}<span>Road data</span><span class="off-src-tip">${helpTip(get ? RD_TIP_GET : RD_TIP, true)}</span></div>` +
       (rows || `<div class="l2">No road data yet.</div>`) +
       (get ? rdFindHtml() : '') +
@@ -33436,8 +33440,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function rdSay(t) { rdMsg = t || ''; if (offReady) offRender(); }
   // --- the region search (rules P11 - P16): the receiver's list, filtered here as it is typed ---
-  // the list asked for once (the part first shown unfolded, or the field's first focus), with the
-  // map view's middle as `at`; again only after a failure, on the next focus
+  // the list asked for once (the field's first focus, or the part opened by the directions' question:
+  // P12 - opening the panel sends nothing), with the map view's middle as `at`; again only after a
+  // failure, on the next focus
   function rdCatNeed(again) {
     if (!rdGetOk() || rdCatSt === 'ask' || rdCatSt === 'ok' || (rdCatSt && !again)) return;
     rdCatAsk(null);
@@ -33561,7 +33566,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         if (rows.length) head = `<div class="off-note">At this map view</div>`;
       }
       h += head + (rows.length ? `<div class="ov-res" data-k="rdres">${rows.map(rdResHtml).join('')}</div>` : '');
-    } else if (rdCatSt === 'ask') h += `<div class="off-note">Searching…</div>`;
+    } else if (rdCatSt === 'ask') h += `<div class="off-note">Getting the region list</div>`;   // (P12: what is typed meanwhile is answered with the list)
     if (rdCat && rdCat.list) h += `<div class="off-note ov-cr">Extracts by <a href="https://www.geofabrik.de/" target="_blank" rel="noopener noreferrer">Geofabrik</a>. Data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.</div>`;
     return h;
   }
@@ -33677,8 +33682,10 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       offRender();
     })) return;
     if (!r || r.state === 'failed') rdGet = {id, cid, name};
-    // (P14: the pick goes - the region's row is the one place that shows the download)
+    // (P14: the pick goes and the field is emptied - the region's row is the one place that shows the download)
     if (rdPick) { rdPick = null; mapDraw(); }
+    rdQ = ''; rdGeo = null;
+    const q = $id('rd-q'); if (q) q.value = '';
     offRender();
   }
   function rdClick(e) {
@@ -33796,16 +33803,29 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   }
   function rdPost(f, u) {
     const name = u.name;
+    u.post = true;
     fetch('roads_upload/' + encodeURIComponent(name), {method: 'POST', body: f, headers: offHdr({'Content-Type': 'application/octet-stream'}), signal: u.ctl.signal, cache: 'no-store'})
       .then(async res => {
+        u.post = false;
         if (rdUp !== u) return;
-        // (a try again answered 503: the receiver still holds the broken try's place - one more failed try)
-        if (res.status === 503 && u.n > 0) { rdRetry(u); return; }
+        // (P21: a try again answered 409 / 503 while the receiver still shows this id uploading - the broken
+        // try holds its place until rule S34 lets the new one in: not a try, asked again every 3 s for 15 s)
+        if ((res.status === 409 || res.status === 503) && u.n > 0) {
+          const held = rdState && Array.isArray(rdState.regions) && rdState.regions.some(r => r && r.id === u.id && r.state === 'uploading');
+          if (held && (!u.hold || Date.now() - u.hold < 15000)) {
+            if (!u.hold) u.hold = Date.now();
+            u.wait = setTimeout(() => { if (rdUp !== u) return; u.wait = 0; u.ctl = new AbortController(); rdPost(u.f, u); }, 3000);
+            return;
+          }
+          u.hold = 0;
+          rdRetry(u);
+          return;
+        }
         rdUp = null;
         if (res.ok) offRender();
         else rdSay((await offRxText(res)) || 'Not added (HTTP ' + res.status + ')');
       })
-      .catch(() => { if (rdUp === u) rdRetry(u); });
+      .catch(() => { u.post = false; if (rdUp === u) rdRetry(u); });
   }
   // P21: no answer - tried again from the start, 2 s and 5 s later; then stopped, with what the receiver saw
   function rdRetry(u) {
@@ -33839,6 +33859,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!mapState.off) offToggle();
     else if (!mapState.offOpen) mapSet('offOpen', true);
     offRender();
+    rdCatNeed();   // (P12: opened by the directions' question - the list is asked for now)
     const e = $id('off-roads');
     if (!e) return false;
     e.scrollIntoView({block: 'nearest'});

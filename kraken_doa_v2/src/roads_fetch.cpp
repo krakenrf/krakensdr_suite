@@ -1344,11 +1344,12 @@ std::string handle_command(std::string_view m, bool from_page, uint64_t page) {
     }
     if (!valid_req(req)) req.clear();
     const char* key = verb == "ROADS_CAT" ? "roads_cat" : verb == "ROADS_ASK" ? "roads_ask" : "";
+    // a refusal: logged; ROADS_CAT / ROADS_ASK answered to the asking page also without a usable req (its
+    // "req" then "", as NAV_* answer a bad req with their state), ROADS_GET acked only with one (as ROADS_DEL)
     auto refuse = [&](const std::string& why) {
-        if (!req.empty()) {
-            if (*key) { if (from_page && page) to_page(page, fail_json(key, req, why)); }
-            else post_ack(req, false, why);
-        }
+        if (!*key && !req.empty()) post_ack(req, false, why);   // (its log line there)
+        else std::cout << "Road data: refused " << L(verb) << " - " << L(why) << std::endl;
+        if (*key && from_page && page) to_page(page, fail_json(key, req, why));
         return why;
     };
     if (!from_page || !page) return refuse("Only the page's Road data panel can download road data");

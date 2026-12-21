@@ -1483,8 +1483,9 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                     st->answered = true;
                     st->up.reset();
                     if (st->paused) { st->paused = false; res->resume(); }
-                    // (in the middle of the body: the rest is read and dropped, as above)
-                    rd_send(res, r, false);
+                    // (in the middle of the body: the rest is read and dropped, as above; an upload a new try
+                    // replaced: closed - rule S34)
+                    rd_send(res, r, r.close);
                 });
             };
             st->up = roads::upload_begin(name, has_len, len, std::move(done), &refusal);

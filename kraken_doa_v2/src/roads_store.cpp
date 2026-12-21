@@ -359,6 +359,10 @@ struct Upload {
     uint64_t queued = 0;
     bool finish = false, abort = false;
     std::atomic<bool> client_gone{false};   // ended by the client's side (gone, or its idle limit: rule S32) - rule S33's `cut`
+    std::atomic<int64_t> last_ms{0};        // the last byte's time (steady; rule S34)
+    std::atomic<bool> replaced{false};      // a new try of the same id took its place (rule S34: no `cut`)
+    UploadP prev;                           // the upload it replaced: its thread must end (its part file gone) before this one's opens it
+    bool ended = false;                     // its thread has ended (under g_upth_mu)
     std::function<void()> on_drain;
     // the one answer
     std::atomic<bool> answered{false};
@@ -446,18 +450,23 @@ void answer(const UploadP& u, Reply r) {
     if (u->done) u->done(std::move(r));
 }
 // over: the store or the route ends it (code 0: the client went away, nothing answered)
-void cut(const UploadP& u, int code, const std::string& why) {
+void cut(const UploadP& u, int code, const std::string& why, bool close = false) {
     {
         std::lock_guard<std::mutex> lk(u->mu);
         u->abort = true;
         u->on_drain = nullptr;
     }
     u->cv.notify_all();
-    if (code) answer(u, Reply{code, why});
+    if (code) answer(u, Reply{code, why, close});
 }
 
 void upload_main(UploadP u) {
     const std::string part = in_dir(u->id + ".upload"), final_path = in_dir(u->id + ".osm.pbf");
+    if (u->prev) {   // (rule S34: the replaced upload's thread removes the same part file first)
+        std::unique_lock<std::mutex> lk(g_upth_mu);
+        g_upth_cv.wait_for(lk, std::chrono::seconds(10), [&] { return u->prev->ended; });
+        u->prev.reset();
+    }
     FILE* f = std::fopen(part.c_str(), "wbx");
     std::string fail;
     int fail_code = 500;
@@ -533,7 +542,7 @@ void upload_main(UploadP u) {
             }
         }
         if (g_up == u) g_up.reset();
-        if (aborted && u->client_gone.load()) g_cut = Cut{u->id, u->got.load(), u->length};   // rule S33
+        if (aborted && u->client_gone.load() && !u->replaced.load()) g_cut = Cut{u->id, u->got.load(), u->length};   // rule S33
     }
     if (placed) {
         std::cout << "Road data: received " << L(u->id) << " (" << mb(written) << ")" << std::endl;
@@ -542,12 +551,13 @@ void upload_main(UploadP u) {
         std::cerr << "Road data: upload of " << L(u->id) << " failed - " << L(fail) << std::endl;
         answer(u, Reply{fail_code, fail});
     } else {
-        std::cout << "Road data: upload of " << L(u->id) << " ended early" << std::endl;
+        std::cout << "Road data: upload of " << L(u->id) << (u->replaced.load() ? " replaced by a new try" : " ended early") << std::endl;
     }
     changed();
     {
         std::lock_guard<std::mutex> lk(g_upth_mu);
         g_upth_running--;
+        u->ended = true;
     }
     g_upth_cv.notify_all();
 }
@@ -1480,16 +1490,37 @@ UploadP upload_begin(std::string_view name, bool has_length, uint64_t length, Do
     if (!has_length) return refuse(411, "The upload needs a length");
     if (!g_started.load() || g_stopping.load()) return refuse(503, "Road data is not running");
     auto u = std::make_shared<Upload>();
+    UploadP old;
     {
         std::lock_guard<std::mutex> lk(g_mu);
+        // rule S34: a new try of the id that is uploading takes the place of an upload that got no byte
+        // for ROADS_UPLOAD_STALE_S (none waiting for the drive, not all of it there); before that 409, and
+        // another id's upload 503 as before
+        if (g_up && g_up->id == id) {
+            bool stale = false;
+            {
+                std::lock_guard<std::mutex> ul(g_up->mu);
+                stale = !g_up->abort && !g_up->finish && g_up->queued == 0 && g_up->got.load() < g_up->length &&
+                        steady_ms() - g_up->last_ms.load() >= int64_t(ROADS_UPLOAD_STALE_S) * 1000;
+            }
+            if (!stale) return refuse(409, "Road data \"" + id + "\" is being added already");
+            old = g_up;
+            g_up.reset();   // (the checks below as for a new upload: the old one's bytes not counted)
+        }
+        auto put_back = [&] { if (old) g_up = old; };
         if (g_up) return refuse(503, "Another file is being received - try again when it is done");
         auto it = g_regions.find(id);
-        if (it != g_regions.end() && it->second.job != Job::None) return refuse(409, "Road data \"" + id + "\" is being added already");
+        if (!old && it != g_regions.end() && it->second.job != Job::None) return refuse(409, "Road data \"" + id + "\" is being added already");
         // rule S6: this file x the factor + the reserve, against the free space less what the extracts
         // on the way (queued, preparing, a download) will still take; the region count first
         const std::string nofit = room_locked(id, static_cast<int64_t>(std::min<uint64_t>(length, INT64_MAX)), nullptr);
-        if (!nofit.empty()) return refuse(nofit.starts_with("The receiver keeps") ? 503 : 507, nofit);
-        if (length < 4) return refuse(415, "Not an OpenStreetMap extract (.osm.pbf)");   // (after the checks of the store's state)
+        if (!nofit.empty()) { put_back(); return refuse(nofit.starts_with("The receiver keeps") ? 503 : 507, nofit); }
+        if (length < 4) { put_back(); return refuse(415, "Not an OpenStreetMap extract (.osm.pbf)"); }   // (after the checks of the store's state)
+        if (old) {
+            old->replaced.store(true);
+            u->prev = old;
+        }
+        u->last_ms.store(steady_ms());
         u->id = id;
         u->name = std::string(name);
         u->length = length;
@@ -1508,8 +1539,11 @@ UploadP upload_begin(std::string_view name, bool has_length, uint64_t length, Do
         std::lock_guard<std::mutex> lk(g_upth_mu);
         g_upth_running++;
     }
+    // the replaced one: its thread stops (its part file removed, no row touched: g_up is this one), its
+    // request answered and its connection closed (rule S5: nothing kept of it)
+    if (old) cut(old, 409, "Replaced by a new try", true);
     std::thread(upload_main, u).detach();
-    std::cout << "Road data: receiving " << L(id) << " (" << mb(length) << ")" << std::endl;
+    std::cout << "Road data: receiving " << L(id) << " (" << mb(length) << ")" << (old ? " - a new try in place of the stalled one" : "") << std::endl;
     changed();
     return u;
 }
@@ -1523,6 +1557,7 @@ bool upload_data(const UploadP& u, std::string_view chunk, bool* pause) {
     }
     const uint64_t got = u->got.load() + chunk.size();
     u->got.store(got);
+    if (!chunk.empty()) u->last_ms.store(steady_ms());
     if (got > u->length) {
         u->over = true;
         cut(u, 400, "More data than announced");
