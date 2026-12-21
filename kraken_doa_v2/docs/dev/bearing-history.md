@@ -12577,3 +12577,11 @@ kill_sql 9 / 9, kill_zip 11 / 11; t_pan 71 / 71, t_rec2 52 / 52, t_rrec (W20's) 
 t_banner3 24 / 24, t_scope 24 / 24, t_pasthm (W19's) 45 / 45 (add880f2 45 / 45; a first run under load 42 / 45: the
 map line's second one late with the moment's own label - the page / receiver clock offset, -0.005 s on the rerun).
 t_pan / t_rec2 / t_bar follow W19's hidden "..." with recordings (the file opens from Recordings).
+
+The map's offline notice (2026-12-22): `#map-offline` sat at 40 px under the past / loaded column (`#map-past`, z 3),
+which covered it once the column had two rows (Past or Loaded + the heat map line). `mapOffPlace()` puts it 6 px under
+the column whenever the column is shown (a ResizeObserver on the column: rows, wrapping, the pane's size; and when the
+notice appears), with the column's width limit (`.below`: clear of the map's buttons); otherwise its CSS place - 40 px,
+drive mode's `--dv-ot` (the column is hidden there). `t_offn.py`: LIVE, LIVE with a frequency filter (one row), PAST,
+a loaded file, drive mode, at 1920 and 390 px - the notice shown, under the column, over none of the map's buttons:
+56 / 56.
