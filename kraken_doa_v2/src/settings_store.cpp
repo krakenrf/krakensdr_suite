@@ -163,7 +163,8 @@ bool write_file_atomic(const char* path, const std::string& data) {
         {"rdf_range_km",             "RDF_RANGE_KM:",             VType::NUMBER, "10"},
         // ... what closes a window of bearings (one record): distance (driving)
         // or time (a fixed station); the distance (0 = automatic), the period (s)
-        // Bearing history (bearing_history.sqlite): recording on, its size limit (MB)
+        // Bearing history (bearing_history.sqlite): recording on (W20: always - a saved 0 is refused at its replay;
+        // the row stays for an older build reading this file), its size limit (MB)
         {"brg_hist_enabled",         "BRG_HIST:",                 VType::BOOL,   "1"},
         {"brg_hist_mb",              "BRG_HIST_MB:",              VType::NUMBER, "500"},
         // IDs in the history (each talker's bearing over time): on

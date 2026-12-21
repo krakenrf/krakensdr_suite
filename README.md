@@ -760,9 +760,9 @@ paused in Sweep mode.
   compressed day with `zcat adsb/adsb-2026-11-01.jsonl.gz` (or `zgrep`).
   How often an aircraft's or a ship's position is written is the decoder's
   **Positions every** (in its tab, beside Logging).
-- **DoA Recording**: every VFO's bearings, kept all the time up to a size
-  limit (the **Timeline**; **Rec: DoA / Audio** at the top of
-  the window, the settings under the gear); any span or range exported to CSV or
+- **DoA Recording**: every VFO's bearings, always kept in coherent mode up to a
+  size limit (the **Timeline**; **Rec: Audio** at the top of the window adds
+  the audio, the settings under the gear); any span or range exported to CSV or
   SQLite (**Export**).
 - **Voice to Text**: tick **Transcribe** on a VFO and what is said there
   is written down by a speech-to-text model running on the receiver. No

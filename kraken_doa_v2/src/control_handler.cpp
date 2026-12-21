@@ -2609,12 +2609,10 @@ void ControlHandler::handle_message_impl(string_view message) {
     // history, exporting a span to a file (the delete / export answer with
     // the {"brg_hist":..} status push)
     else if (message.starts_with("BRG_HIST:")) {
-        const bool on = parse_int(message, 9) != 0;
-        // a DoA Recording session's rows are the store's: off would leave it
-        // running with nothing going into its file
-        if (!on && doa_logger.isRunning()) throw CommandRejected("a DoA Recording runs (LOG_START): stop it first");
-        bhist::set_enabled(on);
-        g_applied_cmd = string("BRG_HIST:") + (on ? "1" : "0");
+        // (W20, 2026-12-21) always on: 0 (an older page, the assistant, a saved setting's replay - one line at start)
+        // is refused, not saved, not echoed; 1 changes nothing
+        if (parse_int(message, 9) == 0) throw CommandRejected("DoA recording is always on");
+        g_applied_cmd = string("BRG_HIST:1");
     }
     else if (message.starts_with("BRG_HIST_IDS:")) {
         // IDs in the history (persisted, default on): off = no new ID points, the stored ones stay readable
@@ -3480,12 +3478,7 @@ void ControlHandler::handle_message_impl(string_view message) {
     // --- Local DoA recording (the legacy commands; the rows are the bearing
     // history's, doa_logger.hpp) ---
     else if (message.starts_with("LOG_START")) {
-        // a session needs the recording on (the store keeps its rows)
-        if (!bhist::enabled() && !doa_logger.filename().empty()) {
-            bhist::set_enabled(true);
-            if (!g_replaying_settings.load()) SettingsStore::record("BRG_HIST:1");
-            broadcast(make_sync_cmd_json("BRG_HIST:1"));
-        }
+        // (the session's rows are the store's: the recording is always on)
         bool ok = doa_logger.start();
         broadcast_recording_status();
         broadcast(build_log_list_json());  // new file appears in the list

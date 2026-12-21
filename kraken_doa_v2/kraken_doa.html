@@ -637,7 +637,8 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .bh-hl select {height:22px;max-width:170px;min-width:102px;width:102px;flex:none;background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;font-size:12px;padding:0 4px}
 .bh-rec {display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:11.5px;color:var(--t3);white-space:nowrap;overflow:hidden}
 /* (2026-12-20, W16) "Rec: [DoA] [Audio]": toggle chips that say what they record, a dot red while it is recorded; 10 px
-   between them (a near miss hits neither). Paused / Error: a warning chip after them (.bh-recw) */
+   between them (a near miss hits neither). Paused / Error: a warning chip after them (.bh-recw). (W20, 2026-12-21: the
+   DoA chip only for an older receiver - the bearings are always recorded now: "Rec: [Audio]") */
 .bh-recg {display:inline-flex;align-items:center;gap:10px;flex:none}
 .bh-recg[hidden] {display:none}
 .bh-recl {color:var(--t4);margin-right:-5px}
@@ -4750,10 +4751,11 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
               <span class="bh-hl">
                 <span class="bh-rec" id="bh-rec">
                   <!-- (2026-12-20, W16) "Rec: [DoA] [Audio]": what is recorded, a red dot while it is (drRender,
-                       baRecRender); Audio only with the bearing audio (🔊 BEARING AUDIO) and needs DoA on -->
+                       baRecRender); Audio only with the bearing audio (🔊 BEARING AUDIO). (W20) DoA only for an older
+                       receiver (brg_hist without "always"): its Audio needs DoA on -->
                   <span class="bh-recg" id="bh-recg" role="group" aria-label="Record">
                     <span class="bh-recl" aria-hidden="true">Rec:</span>
-                    <button type="button" class="btn sm bh-rchip" id="dr-on" aria-pressed="false" aria-label="Record DoA" onclick="drSetHist(this.getAttribute('aria-pressed') !== 'true')" title="Record the bearings of every VFO with DoA"><span class="dot" aria-hidden="true"></span><span>DoA</span></button>
+                    <button type="button" class="btn sm bh-rchip" id="dr-on" hidden aria-pressed="false" aria-label="Record DoA" onclick="drSetHist(this.getAttribute('aria-pressed') !== 'true')" title="Record the bearings of every VFO with DoA"><span class="dot" aria-hidden="true"></span><span>DoA</span></button>
                     <button type="button" class="btn sm bh-rchip" id="dr-aud" aria-pressed="false" aria-label="Record audio" onclick="baSetRec(this.getAttribute('aria-pressed') !== 'true')" title="Record each VFO's audio with its bearings" hidden><span class="dot" aria-hidden="true"></span><span>Audio</span></button>
                   </span>
                   <!-- (paused during a playback, or the recording's error: a warning chip, the words in its tip) -->
@@ -4792,7 +4794,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <!-- the recording's settings (the top line's Recording; bhPopToggle): what the DoA Recording box of
                the sidebar held - an older receiver (no brg_hist interval_ms): its Start / Stop logger (#dr-legacy) -->
           <div class="view-pop bh-pop" id="bh-recpop" role="dialog" aria-label="Recording" hidden>
-            <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>bearings</b> of every VFO with DoA, <b>all the time</b>, on <span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>; past the size limit the oldest go. The <b>Timeline</b> shows them. For IQ or audio use the <b>IQ &amp; Audio Recorder</b>.</span></span></div>
+            <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>bearings</b> of every VFO with DoA, <b>all the time</b> in coherent mode, on <span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>; past the size limit the oldest go. The <b>Timeline</b> shows them. For IQ or audio use the <b>IQ &amp; Audio Recorder</b>.</span></span></div>
             <div id="dr-new" style="display:none">
               <div class="kv" id="dr-since-row"><span>Since</span><span id="dr-since">&mdash;</span></div>
               <!-- recordings (a receiver with brg_hist.rec - brcRender): the present one (the list itself: the
@@ -23814,9 +23816,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (drMode !== 'new') return;
     const S = bhStatus, set = (id, h) => { const e = $id(id); if (e && e.dataset.html !== h) { e.dataset.html = h; e.innerHTML = h; } };
     // the top line's DoA chip: pressed = the setting (a press just made: shown while on its way - drPend), its dot red
-    // while bearings are recorded; paused during a playback / an error: the warning chip beside it (its words in the tip)
-    const on = $id('dr-on'), want = !!drPendVal('BRG_HIST', !!S.on);
-    if (on) {
+    // while bearings are recorded; paused during a playback / an error: the warning chip beside it (its words in the tip).
+    // (W20) A receiver that always records (brg_hist.always): no DoA chip
+    const always = S.always === true, on = $id('dr-on'), want = always || !!drPendVal('BRG_HIST', !!S.on);
+    if (on && on.hidden !== always) { on.hidden = always; bhHeadFit(); }
+    if (on && !always) {
       if (on.getAttribute('aria-pressed') !== String(want)) on.setAttribute('aria-pressed', String(want));
       const rec = want && !!S.on && !S.sandbox && !S.err;
       if (on.classList.contains('rec') !== rec) on.classList.toggle('rec', rec);
@@ -44203,7 +44207,8 @@ function bhLayoutClasses() {
   if (vb && to && vb.parentElement !== to) { if (file) to.appendChild(vb); else to.insertBefore(vb, mb); bhHeadFit(); }
   if (bhReady) bhSilRender();   // (its Join bursts greyed for a file)
 }
-// the recording's part of the top line (Live): "Rec: [DoA] [Audio]" (drRender, baRecRender; Paused / Error a chip);
+// the recording's part of the top line (Live): "Rec: [Audio]" - an older receiver "Rec: [DoA] [Audio]" (drRender,
+// baRecRender; Paused / Error a chip);
 // (2026-12-20, bearing-history.md "The top line") New recording and Recordings (a receiver with recordings), the storage
 // button - its figures in a popup (bhUseRender), a warning's short words on the button itself, never only in the popup;
 // an older receiver: its Start / Stop logger's state as text
@@ -44251,8 +44256,10 @@ function bhRecLine() {
   } else if (drMode === 'legacy') {
     h = recordingRunning ? 'Recording (Start / Stop)' : 'Not recording';
   }
-  // (the record chips: not for an older receiver's Start / Stop logger; its paused / error chip neither)
-  if (g && g.hidden !== (drMode === 'legacy')) g.hidden = drMode === 'legacy';
+  // (the record chips: not for an older receiver's Start / Stop logger; its paused / error chip neither. W20: a receiver
+  // that always records and has no bearing audio - nothing to switch, no "Rec:")
+  const gh = drMode === 'legacy' || (drMode === 'new' && !!bhStatus && bhStatus.always === true && !baHas());
+  if (g && g.hidden !== gh) { g.hidden = gh; bhHeadFit(); }
   const st = $id('dr-state');
   if (st && drMode === 'legacy' && !st.hidden) st.hidden = true;
   const tt = drMode === 'legacy' ? 'Older receiver: Start / Stop recording' : '';
@@ -55603,8 +55610,9 @@ function brcOnDelq(q) {
   });
 }
 
-// (W16) audio is recorded only while the bearings are (bearing-audio.md section 1): DoA recording on - as just pressed
-function baDoaOn() { return !!drPendVal('BRG_HIST', !!(bhStatus && bhStatus.on)); }
+// (W16) audio is recorded only while the bearings are (bearing-audio.md section 1): DoA recording on - as just pressed;
+// (W20) always, with a receiver that always records them (brg_hist.always)
+function baDoaOn() { return !!(bhStatus && bhStatus.always === true) || !!drPendVal('BRG_HIST', !!(bhStatus && bhStatus.on)); }
 // the top line's Audio chip and the Recording popover's Audio switch - one setting (drPend), both greyed while DoA
 // recording is off; the chip's dot red while audio is recorded
 function baChipRender() {

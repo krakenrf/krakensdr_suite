@@ -205,7 +205,7 @@ absence as "not available".
 
 | Command | Meaning |
 |---|---|
-| `BRG_HIST:<0\|1>` | Record (default 1, persisted). `0` is refused while a `LOG_START` session runs. |
+| `BRG_HIST:<0\|1>` | Since 2026-12-21 the recording is always on in coherent mode (status `"always":true`): `1` changes nothing, `0` is refused ("DoA recording is always on"). An older receiver: record on / off (default 1, persisted). |
 | `BRG_HIST_MB:<MB>` | Size limit of the store, 20-100000 (default 500, persisted): past it the oldest data, in recording order (not by timestamp), moves into the archives (protocol 3, below; with archives off it is deleted); never the last 600 seconds recorded (the store can exceed the limit by what those add), whatever the wall clock does. A lowered limit that deletes (archives off) does so 10 min after the last change. |
 | `LOG_INTERVAL:<s>` | The period of the stored DoA rows' time mode, 0.1-3600 s (default 1, persisted; a value outside is clamped into it, a saved value below 0.1 loads as 0.1). Since 2026-12-17 a row is a DATA POINT: one window of the VFO's recording gate - by distance (`LOG_GATE:distance`, the default, while the station has a GPS course or a compass) or by time (`LOG_GATE:time`, and always at a static location, with a typed heading or with no position). Before: one row per VFO and interval, 0.001-60 s (a receiver without `brg_hist.gate`). (The per-second history is not affected.) |
 | `LOG_GATE:<distance\|time>` | What makes a data point (default `distance`, persisted; anything else is refused - not saved, not echoed). The mode in use is `brg_hist.gate.eff`. |
