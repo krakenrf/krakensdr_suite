@@ -7667,18 +7667,35 @@ replaced W19's first rule (the loaded recording only) and W18-B's (from the lane
 - The record cap: at most the newest 4000 records per map (`rdf::MAX_RECORDS`, `RDF_MAX_RECS`); a full map drops its
   oldest for each new one. (Before: the older half thinned every other - which made a map depend on its history.)
   At 1 s data points that is 66 min: a window over ~66 min of a dense lane holds its newest 4000.
-- Removal is exact: the grids' log-likelihood sums have each removed record's lobe subtracted (float), and after
-  2000 removals the grids are rebuilt from the records held (the old thinning's rebuild cadence) - the rounding
-  never builds up. The page's fast path (a fixed station's summed lobe, JS only) subtracts the same way.
+- Removal is exact: the grids' sums are fixed point (int32, 2^15 units per nat: `rdf::L_SCALE`, `RDF_L_SCALE`; each
+  record's value rounded once, as it goes in), so a removed record takes out exactly what it put in, in any order (a
+  cell's coordinates come from its whole-cell index: the same in every window that holds it). The grids are built
+  from the records again only every 100 000 removals (`REBUILD_SUBS`, a safety net). The page's fast path (a fixed
+  station's summed lobe, JS only, double) subtracts the same way and rounds a cell's value from it as the grids do.
+  (Before fix round 1: float sums, rebuilt every 2000 removals.)
+- One lattice (fix round 1): every frame's origin is the whole degrees nearest, every window whole cells from it, the
+  fine grid's sizes a ladder, and the coarse window keeps only a confident estimate of the records now (none from
+  records gone) - so the past, a map built afresh over the window's rows, is the live map: the same records give the
+  same estimate (mobile-df.md "One lattice for every map"; before, 150 - 350 m apart in the drive journey).
 - One place over the records held (it can change as the old ones leave).
 
-**Cost** (the C++ engine - no fast path -, thread CPU time on the dev machine, x86 at load 6 - 20). An add and a removal
-cost about the same (16 - 34 ms per record with the load: the 256 x 256 x 9 coarse grid). Below the cap a map at
-1 s points pays per second one add, one removal and a rebuild share (N records rebuilt every 2000 removals: N / 2000
-adds) - 2.1 adds' worth at 3 min, 4 at the cap; before it was 1 add plus the thinning's rebuild share (1 at the cap).
-At the cap, 6000 records back to back: 32.4 ms per record vs 21.9 ms before (1.5x on average, ~2x once at the cap).
-A Pi 4 is ~3 - 4x slower: at the cap at 1 s points ~0.2 - 0.26 s of a core per second per map (before ~0.1 - 0.13).
-Not measured on a Pi. Fewer rebuilds (every 4000 removals: 3 adds' worth) or double-precision grids would cut it.
+**Cost** (the C++ engine - no fast path -, thread CPU time per record on the dev machine, x86 at load ~4, base /
+before / after back to back, two rounds; scratch win_cost.cpp, "steady" = once the cap or the window is full):
+
+| Case | base (5215e29b, thinning) | before (76225268) | after (fix round 1) |
+|---|---|---|---|
+| at the cap: a fixed station, no window, 6000 records, from the 4000th | 22.6 / 22.7 ms | 36.6 / 37.5 ms | 14.7 / 12.8 ms |
+| a 3 min window, fixed, 1500 records (base: no window, grows to 1500) | 16.3 / 16.8 | 32.0 / 33.6 | 21.9 / 20.2 |
+| a 3 min window, drive 20 m/s, 2000 records (base grows to 2000) | 22.0 / 21.6 | 54.0 / 35.4 | 25.3 / 23.7 |
+
+Most of a record's cost was never the sums (one record into the 256 x 256 x 9 coarse grid: 2.3 ms, 2.9 fixed point)
+but the estimate (its marginal and posterior: ~7.5 ms) - asked for twice per state (the fine grid's decision, then the
+estimate) and, at the cap, once more between the oldest's removal and the new record. Now a grid keeps its estimate per
+state, a full map's oldest goes out without an estimate of its own, and no rebuilds (before: 4000 records again every
+2000 removals). At the cap a record costs ~0.6 of base's (before 1.6x); a window costs a removal per record, so below
+the cap ~1.2 - 1.3x a map that only grows. A Pi 4 is ~3 - 4x slower: at 1 s points at the cap ~0.04 - 0.06 s of a
+core per second per map (before ~0.11 - 0.15). Memory per map unchanged (int32 = float: coarse 2.36 MB, fine
+0.59 MB; + an Estimate per grid). Not measured on a Pi.
 
 **How (page).** `bhPhSubj` gives t0 = max(store's oldest, T + 1 - X*60); the job's key includes X and the Range, so a
 change of either asks again. The worker (`lrHeat`, `live: true, winMs`) drops records older than each record's and
