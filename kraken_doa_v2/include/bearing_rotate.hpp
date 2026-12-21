@@ -67,8 +67,10 @@ constexpr double OVERSHOOT = 1.10;            // archive writes failing: over th
 constexpr int ARCH_FAIL_MAX = 3;              // ... and after this many passes in a row whose archive write failed
 // (W24, "By time": keep the newest N hours recorded - the store, its archives and the audio)
 constexpr double ARCH_NO_BOUND = 1e18;        // Params::arch_limit: archives on, no size bound (By time)
-constexpr int64_t DISK_SLACK = 50LL << 20;    // By time: under RESERVE + this free the store holds no more than its file
-                                              // holds now (its oldest leaves: the disk rule) - the audio's the same
+constexpr int64_t WAL_KEEP = 4194304;          // the stores' journal_size_limit: a WAL past it shrinks back at a checkpoint
+constexpr int64_t DISK_SETTLE_MS = 60000;      // By time: a disk cut lands (the audio's deletes, both vacuums) before the next
+constexpr int64_t DISK_SLACK = 50LL << 20;    // By time: under RESERVE + this free the oldest of both stores goes
+                                              // (one shortfall - pass: disk_cut; fix round 1)
 
 // the live store's columns as the readers take them
 extern const char* const SECS_COLS;           // t, track, nf, snr, sq, conf, pk, flags, lat, lon, hdg, spd, sig, lobe, hg, hc, hf, hb
@@ -206,9 +208,15 @@ struct Params {
     // (W24, By time) keep the newest this many seconds recorded - the store's chunks newest first, then the archive
     // files: what lies before them is deleted, oldest first (0: By size). With it arch_limit is ARCH_NO_BOUND
     int64_t keep_s = 0;
-    // (By time) the disk: under RESERVE + DISK_SLACK free the store's limit is what its file holds now plus the rest
-    // above that - its oldest leaves (archived when there is room, else deleted)
+    // (By time, fix round 1) the disk: under RESERVE + DISK_SLACK free, ONE shortfall for both stores - the oldest data
+    // of the store's chunks, the archive files and the audio (aud_min) together, oldest second first, until the free
+    // space plus the pages both files give back (the store's free list, aud_spare) reach the margin, and no more: the
+    // cut second is the Result's disk_t (the audio's chunks ending before it go - the caller tells the audio)
     bool disk_bound = false;
+    std::vector<std::pair<int64_t, int64_t>> aud_min;   // (minute's first second, bytes) of the audio, oldest first
+    int64_t aud_spare = 0;                              // the audio file's free pages, bytes
+    int64_t disk_prev_t = 0;   // the last disk cut's second: the audio before it still there is on its way out (room)
+    bool disk_hold = false;    // a disk cut less than DISK_SETTLE_MS ago: no new one until it has landed
     bool fallback = false;      // archive writes failed in ARCH_FAIL_MAX passes in a row: a unit that can't be archived is deleted
     int64_t now_s = 0;
     std::function<int64_t()> free_bytes;   // the archive folder's free disk (-1 unknown)
@@ -232,6 +240,9 @@ struct Result {
     // second's stamp when the rule deleted or would (0: everything recorded is kept), and whether the disk rule deleted
     int64_t kept_s = -1, cut_s = 0;
     bool disk_cut = false;
+    // (fix round 1) the disk's cut second (0: none), the shortfall it answered (bytes past what the files give back),
+    // and the bytes it chose (the store's, the archives', the audio's)
+    int64_t disk_t = 0, disk_need = 0, disk_b = 0, disk_a = 0, disk_au = 0, disk_free = -1, disk_spare = 0;
     std::string err;
 };
 Result pass(sqlite3* db, const std::string& dir, const Params& p);

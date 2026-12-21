@@ -406,7 +406,9 @@ std::atomic<int64_t> g_krenum{0};   // (meta k_renum: the recovery's renumbering
 std::atomic<bool> g_db_ready{false};
 std::atomic<double> g_arch_mb{ARCH_DEFAULT_MB};
 std::atomic<int> g_arch_days{0};
-std::atomic<int64_t> g_keep_h{0};            // (W24) By time: keep the newest this many hours recorded (0: By size)
+std::atomic<int64_t> g_keep_h{0};
+std::atomic<bool> g_disk_tight{false};
+const auto g_t_start = std::chrono::steady_clock::now();   // (the disk's log line: seconds since the start - the real clock)        // (fix round 1) By time, the disk under its margin: free pages go back            // (W24) By time: keep the newest this many hours recorded (0: By size)
 std::atomic<int64_t> g_grace_steady{0};     // (unused since round 5: the grace is g_gr's running time)
 // the grace after a page's limit change: 10 min of the receiver RUNNING since the change - counted by the
 // worker at each write (every FLUSH_MS) and kept in the store's meta (lim_pending, grace_run_ms) across
@@ -2935,7 +2937,17 @@ struct Worker {
         if (!db.db) return;
         const double mb = g_mb.load();
         const int64_t ps = db.scalar("PRAGMA page_size"), freep = db.scalar("PRAGMA freelist_count");
-        if (ps > 0 && freep * ps > std::max(5e6, 0.1 * mb * 1e6)) {
+        if (g_disk_tight.load() && freep > 0) {
+            // (fix round 1: By time, the disk under its margin - the rotation counted the free pages as room: all back,
+            // 256 a step with a passive checkpoint between, so the WAL stays small)
+            for (int i = 0; i < 400; i++) {
+                const int64_t fl = db.scalar("PRAGMA freelist_count");
+                if (fl <= 0) break;
+                db.exec("PRAGMA incremental_vacuum(256)");
+                sqlite3_wal_checkpoint_v2(db.db, nullptr, SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
+                if (db.scalar("PRAGMA freelist_count") >= fl) break;
+            }
+        } else if (ps > 0 && freep * ps > std::max(5e6, 0.1 * mb * 1e6)) {
             const std::string sql = "PRAGMA incremental_vacuum(" + std::to_string(freep - static_cast<int64_t>(0.05 * mb * 1e6 / ps)) + ")";
             db.exec(sql.c_str());
         }
@@ -9824,7 +9836,33 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
         call([] {
             if (g_worker) g_worker->grace_count();   // (the count kept now: a start before the next write would lose it)
         });
+    // (fix round 1) the disk under its margin, By time: the audio's oldest minutes for the one shortfall
+    bool tight = false;
+    if (p.disk_bound && !waits) {
+        const int64_t fr = p.free_bytes();
+        tight = fr >= 0 && fr < rot::RESERVE + rot::DISK_SLACK;
+        if (tight && !baud::disk_items(&p.aud_min, &p.aud_spare)) p.aud_min.clear();
+    }
+    g_disk_tight = tight;
+    static int64_t disk_at_ms = 0, disk_t = 0;   // (the last disk cut: when, its second - this thread only)
+    p.disk_prev_t = tight ? disk_t : 0;
+    p.disk_hold = tight && disk_at_ms > 0 && steady_ms() - disk_at_ms < rot::DISK_SETTLE_MS;
     rot::Result r = waits ? rot::Result{} : rot::pass(ro, dir, p);
+    if (r.disk_t > 0) disk_at_ms = steady_ms(), disk_t = std::max(disk_t, r.disk_t);
+    if (!tight) disk_t = 0;
+    if (r.disk_t > 0) {
+        auto mb = [](int64_t b) {
+            char t[32];
+            snprintf(t, sizeof t, "%.1f MB", static_cast<double>(b) / 1e6);
+            return std::string(t);
+        };
+        std::cout << "Bearing history: " << std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - g_t_start).count() << " s: " << mb(r.disk_free) << " free, " << mb(r.disk_spare)
+                  << " to come back; the disk is short by " << mb(r.disk_need) << " past them: the oldest before " << utc_text(r.disk_t)
+                  << " go (store " << mb(r.disk_b) << ", archives " << mb(r.disk_a) << ", audio " << mb(r.disk_au) << ")" << std::endl;
+    }
+    if (tight) call([] {
+        if (g_worker) g_worker->stats();   // (the free pages back to the file system now - stats, tight)
+    });
     // (W24) By time: what is kept, whether the disk cut it short; the audio follows the rule in force (no size limit
     // while By time is - or the grace between - in force; the audio before the oldest kept second goes)
     {
@@ -9846,7 +9884,12 @@ rot::Result arch_pass(sqlite3* ro, const std::string& dir, const std::function<b
         }
         mark_changed();
     }
-    baud::set_time_rule(L.keep_h > 0 || L.amb < 0, p.keep_s > 0 && r.kept_s >= 0 ? r.cut_s * 1000 : 0);
+    {
+        // (the audio: the bearings' oldest kept second, or the disk's cut when later - never older than the bearings)
+        const int64_t tc = p.keep_s > 0 && r.kept_s >= 0 ? r.cut_s : 0;
+        const int64_t dc = std::max(r.disk_t, disk_t);   // (the last disk cut holds while the disk is tight)
+        baud::set_time_rule(L.keep_h > 0 || L.amb < 0, std::max(tc, dc) * 1000, dc > tc, tight);
+    }
     if (g_need_recover) {
         std::lock_guard<std::mutex> lk(SH().mu);
         const std::string why = waits ? "recovery incomplete (" + g_recover_why + "): the rotation waits"
@@ -9945,6 +9988,10 @@ void arch_main() {
     if (ro) sqlite3_busy_timeout(ro, 5000);
     const std::string dir = arch::dir_path();
     int64_t next_ms = steady_ms() + 2000;   // the first pass soon after the start (the limits are known: main set them)
+    // (fix round 1, a test switch: KRAKEN_REC_TEST_ARCH_DELAY_S=<s> - the first pass that much later: the audio's writer
+    // runs first)
+    int64_t hold_ms = 0;   // (and no pass before then, woken or not)
+    if (const char* t = std::getenv("KRAKEN_REC_TEST_ARCH_DELAY_S"); t && *t) hold_ms = next_ms += std::max<int64_t>(0, std::atoll(t)) * 1000;
     // the earlier frequencies: the store's tracks read at the start, again after a pass moved rows out (a failed
     // read: tried again a pass later)
     bool scan_due = true;
@@ -9974,7 +10021,7 @@ void arch_main() {
             std::lock_guard<std::mutex> lk(g_gr_mu);
             if (g_gr.on && g_gr.run_ms >= grace_ms()) wake = true;
         }
-        if (!ro || !(wake || ts >= next_ms) || !g_mb_known.load()) continue;
+        if (!ro || !(wake || ts >= next_ms) || !g_mb_known.load() || ts < hold_ms) continue;
         next_ms = ts + BOUND_MS;
         if (playback::active()) continue;   // (its settings are a sandbox: no pass on them)
         const rot::Result r = arch_pass(ro, dir, on_worker);

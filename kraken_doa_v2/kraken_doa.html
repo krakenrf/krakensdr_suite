@@ -55351,7 +55351,7 @@ function bhKeepCalc(S) {
   out.figs.push([`${dur(ks)} need`, `~${mb(need)}` + (free >= 0 ? `, ${mb(free)} free` : '')]);
   if (free >= 0 && need > 0) {
     const usable = Math.max(0, free - (A && +A.reserve > 0 ? +A.reserve : 100e6) - BH_KEEP_SLACK), holds = ks * (have + usable) / need;
-    out.figs.push(['Disk holds', '~' + dur(holds)]);
+    out.figs.push(['Disk holds', `~${dur(holds)} at this rate`]);
     if (holds < ks && !out.warns.length) out.warns.push({t: 'disk short', full: `Disk holds ~${dur(holds)}, not ${dur(ks)}`, cls: 'wait'});
   }
   return out;

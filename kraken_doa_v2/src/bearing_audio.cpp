@@ -155,6 +155,8 @@ std::atomic<double> g_mb{DEFAULT_MB};
 // (W24, By time) the bearings' rule in force (set_time_rule): no size limit; the audio before cut goes
 std::atomic<bool> g_by_time{false};
 std::atomic<int64_t> g_keep_cut_ms{0};
+// (fix round 1) the cut is the disk's (the status' disk_s when it deletes); the disk tight: free pages given back
+std::atomic<bool> g_cut_disk{false}, g_tight{false};
 constexpr int64_t KEEP_DISK_SLACK = 50LL << 20;   // (rot::DISK_SLACK: under the reserve + this free, the oldest goes)
 std::atomic<int> g_kbps{BRG_AUD_KBPS};   // ("Audio quality", 2026-12-18) the bitrate in force: each run's encoder follows it
 std::atomic<bool> g_running{false};
@@ -3290,28 +3292,17 @@ struct Writer {
     // the size limit: the oldest chunks (any track) until the used bytes are
     // under TRIM_TO of it; never the newest PROTECT_MS; at most TRIM_BATCHES
     // transactions a pass (the next pass goes on)
-    // (W24, By time - set_time_rule: no size limit; the chunks that end before the bearings' oldest kept second go,
-    // and under the disk's reserve + KEEP_DISK_SLACK the store holds what its file holds now plus what is free above
-    // that - the oldest first)
+    // (W24, By time - set_time_rule: no size limit; the chunks that end before the cut go - the bearings' oldest kept
+    // second, or the disk's cut second: fix round 1, ONE shortfall for both stores, decided by the bearing rotation
+    // - bearing_rotate.cpp disk_cut; the disk tight: the free pages go back to the file system, a step at a time)
     void bound() {
         if (!st.db || !limit_dirty || sb) return;   // (the sandbox's limit never acts on the store)
         limit_dirty = false;
         const bool timed = g_by_time.load();
-        int64_t limit = timed ? INT64_MAX : static_cast<int64_t>(g_mb.load() * 1e6);
+        const int64_t limit = timed ? INT64_MAX : static_cast<int64_t>(g_mb.load() * 1e6);
         int64_t used = st.used_bytes();
-        bool disk = false;
-        if (timed) {
-            int64_t fr;
-            {
-                std::lock_guard<std::mutex> lk(s_mu);
-                fr = g_st.free;   // (check_reserve's look, every 5 s)
-            }
-            if (fr >= 0 && fr < RESERVE_BYTES + KEEP_DISK_SLACK) {
-                const int64_t file = Store::scalar(st.db, "PRAGMA page_count") * Store::scalar(st.db, "PRAGMA page_size");
-                limit = std::max<int64_t>(0, file + fr - RESERVE_BYTES - KEEP_DISK_SLACK);
-                disk = true;
-            }
-        }
+        const bool disk = timed && g_cut_disk.load();
+        if (timed && g_tight.load()) spare_back();
         const int64_t cut = timed ? g_keep_cut_ms.load() : 0;
         const bool cut_due = cut > 0 && Store::scalar(st.db, "SELECT IFNULL(MIN(t), 0) FROM chunks") < cut;
         if (used <= limit && !cut_due) return;
@@ -3372,8 +3363,22 @@ struct Writer {
             g_st.cut_s = wall_ms() / 1000;
             if (disk) g_st.disk_s = g_st.cut_s;
         }
-        if (deleted) give_back(timed ? std::max<int64_t>(used, 1) : limit);
+        if (deleted) {
+            if (timed && g_tight.load()) spare_back();
+            else give_back(timed ? std::max<int64_t>(used, 1) : limit);
+        }
         stats(true);
+    }
+    // (fix round 1) a tight disk, By time: every free page back to the file system, 256 a step with a passive
+    // checkpoint between (the WAL stays small) - the bearing rotation counted them as room
+    void spare_back() {
+        for (int i = 0; i < 400; i++) {
+            const int64_t fl = Store::scalar(st.db, "PRAGMA freelist_count");
+            if (fl <= 0) break;
+            st.exec("PRAGMA incremental_vacuum(256)");
+            sqlite3_wal_checkpoint_v2(st.db, nullptr, SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
+            if (Store::scalar(st.db, "PRAGMA freelist_count") >= fl) break;
+        }
     }
     // free pages past a tenth of the limit go back to the file system (a lowered limit, a deletion)
     void give_back(int64_t limit) {
@@ -4463,11 +4468,13 @@ bool set_max_mb(double mb) {
 }
 double max_mb() { return g_mb.load(); }
 
-void set_time_rule(bool by_time, int64_t cut_ms) {
+void set_time_rule(bool by_time, int64_t cut_ms, bool disk, bool tight) {
     cut_ms = by_time ? std::max<int64_t>(0, cut_ms) : 0;
+    g_cut_disk = by_time && disk;
+    const bool c = g_tight.exchange(by_time && tight) != (by_time && tight);
     const bool a = g_by_time.exchange(by_time) != by_time;
     const bool b = g_keep_cut_ms.exchange(cut_ms) != cut_ms;
-    if (!a && !b) return;
+    if (!a && !b && !c && !(by_time && tight)) return;
     if (a) {
         std::lock_guard<std::mutex> lk(s_mu);
         st_changed();
@@ -4477,6 +4484,49 @@ void set_time_rule(bool by_time, int64_t cut_ms) {
         if (g_writer) g_writer->limit_dirty = true;
     });
     st_cv.notify_one();
+}
+
+bool disk_items(std::vector<std::pair<int64_t, int64_t>>* per_min, int64_t* spare) {
+    per_min->clear();
+    *spare = 0;
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(DB_FILE, &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return false;
+    }
+    sqlite3_busy_timeout(db, 2000);
+    auto one = [db](const char* sql) {
+        sqlite3_stmt* q = nullptr;
+        int64_t v = 0;
+        if (sqlite3_prepare_v2(db, sql, -1, &q, nullptr) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) v = sqlite3_column_int64(q, 0);
+        if (q) sqlite3_finalize(q);
+        return v;
+    };
+    const int64_t ps = one("PRAGMA page_size"), pc = one("PRAGMA page_count"), fl = one("PRAGMA freelist_count");
+    *spare = fl * ps;
+    {
+        // (the pages given back but not yet cut from the file - at the next checkpoint - are room too)
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(DB_FILE, ec);
+        if (!ec) *spare += std::max<int64_t>(0, static_cast<int64_t>(sz) - pc * ps);
+        // (a WAL past its 4 MB journal_size_limit: back to it at the next checkpoint)
+        const auto wz = std::filesystem::file_size(std::string(DB_FILE) + "-wal", ec);
+        if (!ec) *spare += std::max<int64_t>(0, static_cast<int64_t>(wz) - 4194304);
+    }
+    const int64_t used = (pc - fl) * ps;
+    // (the chunks' bytes scaled to the pages they use - the store's 512-byte pages, the indexes, the envelope)
+    const int64_t tot = one("SELECT IFNULL(SUM(length(data) + IFNULL(length(rms), 0) + IFNULL(length(env), 0) + 64), 0) FROM chunks");
+    const double f = tot > 0 && used > 0 ? std::clamp(static_cast<double>(used) / static_cast<double>(tot), 0.5, 4.0) : 1.0;
+    sqlite3_stmt* q = nullptr;
+    const std::string sql = "SELECT t / 60000, SUM(length(data) + IFNULL(length(rms), 0) + IFNULL(length(env), 0) + 64) FROM chunks WHERE t_end <= "
+                            "(SELECT IFNULL(MAX(t_end), 0) FROM chunks) - " + std::to_string(PROTECT_MS) + " GROUP BY 1 ORDER BY 1";
+    bool ok = sqlite3_prepare_v2(db, sql.c_str(), -1, &q, nullptr) == SQLITE_OK;
+    int rc = SQLITE_DONE;
+    while (ok && (rc = sqlite3_step(q)) == SQLITE_ROW)
+        per_min->push_back({sqlite3_column_int64(q, 0) * 60, static_cast<int64_t>(static_cast<double>(sqlite3_column_int64(q, 1)) * f)});
+    if (q) sqlite3_finalize(q);
+    sqlite3_close(db);
+    return ok && rc == SQLITE_DONE;
 }
 
 bool set_kbps(int kbps) {

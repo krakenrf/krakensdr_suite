@@ -1184,10 +1184,12 @@ incremental vacuum.
 By time (2026-12-21, `BRG_KEEP_H`; bearing-history.md "By size or by time"):
 no MB limit - the chunks ending before the bearings' oldest kept second go
 (the bearing rotation hands that second over: `set_time_rule`, `keep_cut` in
-the status), oldest first, the same batches and protection. The disk then
-bounds it: under 100 MB + 50 MB free the store holds what its file holds plus
-the free space above that (`disk_s` in the status: when it last cut audio for
-the disk). `rate_h` / `rate_hs`: the bytes written an hour over the last hour
+the status), oldest first, the same batches and protection. The disk: one
+shortfall for both stores (fix round 1) - the bearing rotation walks the
+oldest data of both together (`disk_items`: the audio's bytes per minute and
+its free pages, a read-only look) and hands over one cut second; the audio does
+not cut for the disk on its own, and under the margin gives its free pages back
+(`disk_s` in the status: when it last cut audio for the disk). `rate_h` / `rate_hs`: the bytes written an hour over the last hour
 (the popup's estimates; `rate` stays the 10-minute one).
 
 The store is WAL with `synchronous=NORMAL` (the bearing store's settings) and
