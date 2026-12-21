@@ -1595,6 +1595,7 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 /* 🚗 Road data (OFFLINE MAPS, the panel's last part): Get an extract is a link that looks like the buttons */
 .map-off a.map-btn {text-decoration:none;box-sizing:border-box;gap:0}
 .map-off .rd-foot {margin-top:3px}
+.map-off .ov-cr a {color:var(--ac-t)}
 .ml-sv {flex:none;margin:0 auto 0 -6px;font-size:9px;line-height:12px;padding:0 3px;border:1px solid var(--l4);border-radius:3px;color:var(--t3);vertical-align:1px}
 /* 🗺 the vector base map (VECTOR BASE MAP in the script): MapLibre's canvas under the map's canvas, as
    large as the page's map (vecFrame sizes it), never a target of the pointer or the keyboard; its
@@ -33426,8 +33427,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const busy = !!rdUp, get = rdGetOk();
     if (get) setTimeout(rdCatNeed, 0);   // (P12: the list is asked for when the part is first shown unfolded)
     return `<div class="off-sh">${icon('car')}<span>Road data</span><span class="off-src-tip">${helpTip(get ? RD_TIP_GET : RD_TIP, true)}</span></div>` +
-      (get ? rdFindHtml() : '') +
       (rows || `<div class="l2">No road data yet.</div>`) +
+      (get ? rdFindHtml() : '') +
       `<div class="off-foot rd-foot"><a class="map-btn" data-act="rdget" href="${RD_GET}" target="_blank" rel="noopener noreferrer" title="Opens Geofabrik's download page in a new tab.">${icon('globe')}<span>Get an extract</span></a>` +
       `<button type="button" class="map-btn" data-act="rdadd" title="Add a downloaded .osm.pbf file."${busy ? ' disabled' : ''}>${icon('upload')}<span>Add file</span></button>` +
       `<input type="file" id="off-roads-file" accept=".pbf" style="display:none" tabindex="-1"></div>` +
@@ -33514,8 +33515,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     return '';
   }
   function rdResHtml(x, i) {
+    const r = rdRowOf(x.id), w = r ? (r.state === 'ready' ? 'Ready' : rdStateWords(r)) : '';
     return `<button type="button" class="ov-it" data-act="rdpick" data-area="${escapeHtml(x.id)}" data-k="rdr${i}"><span class="nm">${offTx(x.name)}</span>` +
-      (x.up.length ? `<span class="d">${offTx(x.up.join(', '))}</span>` : '') + `</button>`;
+      (w ? `<span class="d">${w}</span>` : '') + (x.up.length ? `<span class="d">${offTx(x.up.join(', '))}</span>` : '') + `</button>`;
   }
   function rdFindHtml() {
     let h = `<div class="map-vs-row"><input type="text" id="rd-q" data-k="rdq" maxlength="100" placeholder="Country or region" autocomplete="off" spellcheck="false" enterkeyhint="search"` +
@@ -33526,15 +33528,21 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (p) {
       const r = rdRowOf(p.id);
       let line;
-      if (r && r.state === 'ready') line = `<span class="l2">${rdStateWords(r)}</span><button type="button" class="map-btn" data-act="rdgo" data-area="${escapeHtml(p.id)}" title="Download newer road data.">${icon('download')}<span>Update</span></button>`;
-      else if (r && r.state !== 'failed') line = `<span class="l2">${rdStateWords(r)}</span>`;
+      if (r && r.state === 'ready') {
+        // (newer: the server's file more than a day after the region's roads)
+        const a = Date.parse(p.date), o = Date.parse(r.osm_date);
+        line = p.st === 'ask' ? `<span class="l2">Checking</span>`
+          : p.st === 'ok' && Number.isFinite(a) && (!Number.isFinite(o) || a - o > 86400000)
+            ? `<span class="l2">Newer data of ${escapeHtml(p.date)}</span><button type="button" class="map-btn on" data-act="rdgo" data-area="${escapeHtml(p.id)}" title="Download the newer road data.">${icon('download')}<span>Update</span></button>`
+            : `<span class="l2">Up to date</span>`;
+      } else if (r && r.state !== 'failed') line = `<span class="l2">${rdStateWords(r)}</span>`;
       else if (p.st === 'ask') line = `<span class="l2">Checking</span>`;
       else if (p.st === 'err' || (p.st === 'ok' && !p.fits)) line = `<span class="l2"><span class="w">${offTx(p.why)}</span></span>`;
       else line = (r ? `<span class="l2">${rdStateWords(r)}</span>` : '') + `<span class="l2">${escapeHtml(offB(p.bytes))}</span><button type="button" class="map-btn on" data-act="rdgo" data-area="${escapeHtml(p.id)}" title="Download this region's road data.">${icon('download')}<span>Download</span></button>`;
       h += `<div class="ov-pick" data-k="rdpick:${escapeHtml(p.id)}"><div class="l1">${icon('pin', 't')}<span class="nm" title="${offTx(p.name)}">${offTx(p.name)}</span>` +
-        `<button type="button" class="map-btn i" data-act="rdclear" aria-label="Clear" title="Clear this region.">${icon('close')}</button></div>` +
+        `<button type="button" class="map-btn i" data-act="rdclear" aria-label="Close" title="Close.">${icon('close')}</button></div>` +
         (p.up ? `<div class="l2">${offTx(p.up)}</div>` : '') + `<div class="map-vs-row">${line}</div>` +
-        (p.msg ? `<div class="off-note e">${offTx(p.msg)}</div>` : '') + `</div>`;
+        `</div>`;
     } else if (rdCat && rdCat.list) {
       const q = rdQ.trim();
       let rows = [], head = '';
@@ -33611,7 +33619,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const x = rdCat && rdCat.byId && rdCat.byId.get(cid);
     if (!x || !ws || ws.readyState !== 1) return;
     const req = offRid();
-    rdPick = {id: cid, name: x.name, up: x.up.join(', '), st: 'ask', req, bytes: 0, fits: false, why: '', seg: null, msg: ''};
+    rdPick = {id: cid, name: x.name, up: x.up.join(', '), st: 'ask', req, bytes: 0, date: '', fits: false, why: '', seg: null};
     send('ROADS_ASK:' + JSON.stringify({req, id: cid}));
     setTimeout(() => { if (rdPick && rdPick.req === req && rdPick.st === 'ask') { rdPick.st = 'err'; rdPick.why = 'The receiver did not answer - try again'; offRender(); } }, 30000);
     offRender();
@@ -33626,6 +33634,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (!m.ok) { p.st = 'err'; p.why = String(m.error || 'The size can\'t be found'); offRender(); return; }
     p.st = 'ok';
     p.bytes = +m.bytes || 0;
+    p.date = typeof m.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(m.date) ? m.date : '';
     p.fits = m.fits === true;
     p.why = typeof m.why === 'string' ? m.why : '';
     p.seg = rdSegs(m.outline);
@@ -33662,13 +33671,14 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const x = rdCat && rdCat.byId && rdCat.byId.get(cid);
     const id = rdIdOfCat(cid), r = rdRows().find(q => q.id === id);
     const name = x ? x.name : r ? r.name || id : id;
-    if (rdPick) rdPick.msg = '';
     if (!rdCmd('ROADS_GET', {id: cid}, a => {
       if (rdGet && rdGet.cid === cid) rdGet = null;
-      if (!a.ok) { if (rdPick && rdPick.id === cid) rdPick.msg = a.error || 'Refused by the receiver'; else rdSay(a.error || 'Refused by the receiver'); }
+      if (!a.ok) rdSay(a.error || 'Refused by the receiver');
       offRender();
     })) return;
     if (!r || r.state === 'failed') rdGet = {id, cid, name};
+    // (P14: the pick goes - the region's row is the one place that shows the download)
+    if (rdPick) { rdPick = null; mapDraw(); }
     offRender();
   }
   function rdClick(e) {
@@ -33789,31 +33799,33 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     fetch('roads_upload/' + encodeURIComponent(name), {method: 'POST', body: f, headers: offHdr({'Content-Type': 'application/octet-stream'}), signal: u.ctl.signal, cache: 'no-store'})
       .then(async res => {
         if (rdUp !== u) return;
+        // (a try again answered 503: the receiver still holds the broken try's place - one more failed try)
+        if (res.status === 503 && u.n > 0) { rdRetry(u); return; }
         rdUp = null;
         if (res.ok) offRender();
         else rdSay((await offRxText(res)) || 'Not added (HTTP ' + res.status + ')');
       })
-      .catch(() => {
+      .catch(() => { if (rdUp === u) rdRetry(u); });
+  }
+  // P21: no answer - tried again from the start, 2 s and 5 s later; then stopped, with what the receiver saw
+  function rdRetry(u) {
+    if (u.n < 2) {
+      u.wait = setTimeout(() => {
         if (rdUp !== u) return;
-        // no answer: tried again from the start, 2 s and 5 s later; then stopped, with what the receiver saw
-        if (u.n < 2) {
-          u.wait = setTimeout(() => {
-            if (rdUp !== u) return;
-            u.wait = 0;
-            u.n++;
-            u.ctl = new AbortController();
-            u.f.slice(0, 4).arrayBuffer().then(() => { if (rdUp === u) { offRender(); rdPost(u.f, u); } },
-              () => { if (rdUp === u) { rdUp = null; rdSay('The file changed - choose it again.'); } });
-          }, u.n ? 5000 : 2000);
-          offRender();
-          return;
-        }
-        rdUp = null;
-        const c = rdCut && rdCut.id === u.id ? rdCut : null;
-        const mb = v => Math.round(v / 1e6);
-        rdStop = {id: u.id, name: u.name, f: u.f, why: c && c.of > 0 ? ' after ' + mb(c.got) + ' of ' + mb(c.of) + ' MB' : ' - the receiver was not reached'};
-        offRender();
-      });
+        u.wait = 0;
+        u.n++;
+        u.ctl = new AbortController();
+        u.f.slice(0, 4).arrayBuffer().then(() => { if (rdUp === u) { offRender(); rdPost(u.f, u); } },
+          () => { if (rdUp === u) { rdUp = null; rdSay('The file changed - choose it again.'); } });
+      }, u.n ? 5000 : 2000);
+      offRender();
+      return;
+    }
+    rdUp = null;
+    const c = rdCut && rdCut.id === u.id ? rdCut : null;
+    const mb = v => Math.round(v / 1e6);
+    rdStop = {id: u.id, name: u.name, f: u.f, why: c && c.of > 0 ? ' after ' + mb(c.got) + ' of ' + mb(c.of) + ' MB' : ' - the receiver was not reached'};
+    offRender();
   }
   // P6: leaving the page while its own upload runs asks the browser's own question
   window.addEventListener('beforeunload', e => { if (rdUp) { e.preventDefault(); e.returnValue = ''; } });

@@ -1024,9 +1024,10 @@ void rd_send(Res* res, const roads::Reply& r, bool close) {
 }
 // an upload's body (rule S32): only ROADS_UPLOAD_IDLE_S without a byte ends it. uWS's own timer
 // (HttpContext.h) ends a body slower than 16 kB/s over 10 s; this is set after it, on every piece
-// but the last, once after the handler returns, and after a resume (pause / resume set their own)
+// but the last, once after the handler returns, and after a resume (pause / resume set their own).
+// (+ 4: the timer counts in 4 s steps from the last one, so the end comes 120 - 124 s after the last byte)
 template <bool SSL>
-void up_idle(uWS::HttpResponse<SSL>* res) { us_socket_timeout(SSL ? 1 : 0, (us_socket_t*) res, ROADS_UPLOAD_IDLE_S); }
+void up_idle(uWS::HttpResponse<SSL>* res) { us_socket_timeout(SSL ? 1 : 0, (us_socket_t*) res, ROADS_UPLOAD_IDLE_S + 4); }
 // the part after prefix, raw: no '%' (nothing encoded is taken), no query
 bool om_rest(uWS::HttpRequest* req, std::string_view prefix, std::string_view* rest) {
     const std::string_view url = req->getUrl();

@@ -6,7 +6,9 @@
 // server's certificate is verified (CA roots: utils/tls_compat.hpp; on Linux
 // SSL_CERT_FILE / SSL_CERT_DIR are honoured, which the tests use). One
 // connection per request, "Connection: close". Used by submit.cpp (Send IQ to
-// KrakenRF); geo_http.cpp keeps its own GET.
+// KrakenRF); geo_http.cpp keeps its own GET. stream() is a GET / HEAD whose body
+// goes to a callback piece by piece, non-blocking with an idle limit and a cancel
+// flag checked every 200 ms: road data's downloads (roads_fetch.cpp).
 
 #include <atomic>
 #include <cstdint>
