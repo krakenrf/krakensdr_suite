@@ -157,6 +157,7 @@ std::atomic<bool> g_by_time{false};
 std::atomic<int64_t> g_keep_cut_ms{0};
 // (fix round 1) the cut is the disk's (the status' disk_s when it deletes); the disk tight: free pages given back
 std::atomic<bool> g_cut_disk{false}, g_tight{false};
+constexpr int64_t APPEND_PIN_MARGIN_MS = 2000;   // (W24 round 2) before a zip append's load: its first second's chunk too
 constexpr int64_t KEEP_DISK_SLACK = 50LL << 20;   // (rot::DISK_SLACK: under the reserve + this free, the oldest goes)
 std::atomic<int> g_kbps{BRG_AUD_KBPS};   // ("Audio quality", 2026-12-18) the bitrate in force: each run's encoder follows it
 std::atomic<bool> g_running{false};
@@ -3308,7 +3309,10 @@ struct Writer {
         if (used <= limit && !cut_due) return;
         const int64_t target = used > limit ? static_cast<int64_t>(TRIM_TO * static_cast<double>(limit)) : used;
         const int64_t newest = Store::scalar(st.db, "SELECT MAX(t_end) FROM chunks WHERE t >= (SELECT MAX(t) FROM chunks) - 1000");
-        const int64_t keep_from = newest - PROTECT_MS;
+        // (W24 round 2) a zip being written on (BRG_REC_APPEND) takes its audio from the store at every commit, from its
+        // load on: none of that goes - by the size limit, By time or the disk (the reserve's stop is the last word)
+        const int64_t pin = brec::audio_pin_ms();
+        const int64_t keep_from = pin > 0 ? std::min(newest - PROTECT_MS, pin - APPEND_PIN_MARGIN_MS) : newest - PROTECT_MS;
         int64_t deleted = 0;
         bool more = false;
         for (int pass = 0; pass < TRIM_BATCHES; pass++) {
@@ -4518,8 +4522,11 @@ bool disk_items(std::vector<std::pair<int64_t, int64_t>>* per_min, int64_t* spar
     const int64_t tot = one("SELECT IFNULL(SUM(length(data) + IFNULL(length(rms), 0) + IFNULL(length(env), 0) + 64), 0) FROM chunks");
     const double f = tot > 0 && used > 0 ? std::clamp(static_cast<double>(used) / static_cast<double>(tot), 0.5, 4.0) : 1.0;
     sqlite3_stmt* q = nullptr;
+    // (W24 round 2: a zip being written on - its audio from the load on stays, bound(): not offered)
+    const int64_t pin = brec::audio_pin_ms();
     const std::string sql = "SELECT t / 60000, SUM(length(data) + IFNULL(length(rms), 0) + IFNULL(length(env), 0) + 64) FROM chunks WHERE t_end <= "
-                            "(SELECT IFNULL(MAX(t_end), 0) FROM chunks) - " + std::to_string(PROTECT_MS) + " GROUP BY 1 ORDER BY 1";
+                            "(SELECT IFNULL(MAX(t_end), 0) FROM chunks) - " + std::to_string(PROTECT_MS) +
+                            (pin > 0 ? " AND t_end <= " + std::to_string(pin - APPEND_PIN_MARGIN_MS) : std::string()) + " GROUP BY 1 ORDER BY 1";
     bool ok = sqlite3_prepare_v2(db, sql.c_str(), -1, &q, nullptr) == SQLITE_OK;
     int rc = SQLITE_DONE;
     while (ok && (rc = sqlite3_step(q)) == SQLITE_ROW)

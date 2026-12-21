@@ -589,6 +589,24 @@ asking socket:
 archives). A page's own BRG_REC_ command is answered with the list and
 `"ack":{"cmd","err"}`.
 
+Continue writing a loaded file (2026-12-21, W21; a receiver whose `brg_hist`
+status carries `"append":{"v":1,..}` - an older one has no member and
+offers read only): `BRG_REC_APPEND:<file>` - a file of `doa_recordings/`
+(a DoA log `.sqlite` / `.db`, a `.csv` of this receiver's layout, a saved
+recording's or an export's `.zip` of manifest version 1) gets every new
+bearing row from now on (a zip also the audio of the same span), beside the
+store's own recording. One file at a time; refused with a reason in the ack
+(`"err"`): not in coherent mode, during a playback, Rec DoA off, another
+file being written, a DoA Recording session running, a file that can only be
+read ("an older CSV layout", "another receiver version", "not a DoA log").
+`BRG_REC_APPEND_STOP` - the last rows (a zip: its last commit), then closed.
+Not persisted, not echoed; a receiver restart stops it (the file stays
+valid). The status' `append`: `{"v":1,"id","state"
+("opening"|"writing"|"stopping"|"done"|"error"),"name","kind"
+("sqlite"|"csv"|"zip"),"since","t1" (ms),"rows","bytes","ver" (+1 each time
+the file on disk changed: read it again),"commit_ms","commits","every_s",
+"err"}` - the members after `v` only once a file was written.
+
 A Delete taken at any time (2026-12-18, W7; a receiver whose `rec` carries
 `"dw":n` - the number waiting): `BRG_REC_DELETE:<id>` of a recording that
 cannot be deleted at once (it ended less than 230 s ago, its save runs,

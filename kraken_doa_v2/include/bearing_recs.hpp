@@ -64,5 +64,20 @@ bool saving();                                         // a save job (or a zip e
 // the disk's free bytes as the recordings' test switches see them (KRAKEN_REC_TEST_FREE_MB, KRAKEN_REC_TEST_DISK_MB;
 // unset: avail as it is) - every free-space check of the stores goes through it
 int64_t test_free(int64_t avail);
+// (W21, 2026-12-21) "Continue writing": a loaded file of doa_recordings/ - a DoA log (.sqlite / .db, a .csv of this
+// receiver's layout) or a saved recording's / an export's zip of this version - gets the new bearing rows (a zip also the
+// audio) from now on, beside the store's own recording; one at a time (bearing-history.md "Loaded data: read only or
+// continue writing"). BRG_REC_APPEND:<file> - "" begun, else why not (a refusal also for a file that can only be read:
+// its layout, its version; the asking page's acknowledgement carries it); BRG_REC_APPEND_STOP - its last rows (a zip:
+// the last commit), then closed. coherent: the receiver is in coherent mode; recording: the store records (Rec DoA)
+std::string cmd_append(const std::string& file, bool coherent, bool recording);
+void cmd_append_stop();
+bool append_busy(const std::string& file);             // that file is being written on (LOG_DELETE refuses it)
+// the status' member: ,"append":{"v":1[,"id","state","name","kind","since","t1","rows","bytes","ver","commit_ms","commits",
+// "every_s","err"]} - v: the capability (an older receiver has none: its page offers read only)
+std::string append_member();
+// (W24 round 2) a zip being written on: its load (epoch ms) - the audio store keeps its audio from there on against
+// the size limit, By time and the disk (bearing_audio.cpp bound(), disk_items); 0 none
+int64_t audio_pin_ms();
 
 }  // namespace brec

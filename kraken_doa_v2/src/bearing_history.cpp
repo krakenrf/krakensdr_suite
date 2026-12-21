@@ -8384,12 +8384,18 @@ struct Sess {
     std::vector<DoaRecord> pend;                     // its rows not written yet (export thread)
     std::atomic<uint64_t> dropped{0};                // rows that found the hand-off full (HANDOFF_MAX)
     DoaFileWriter w;                                 // (export thread)
+    // (W21, 2026-12-21) an append session (append_start: a loaded file written on) - not the DoA Recording's
+    // (session_info skips it); syncs: how often its rows were made durable in the file (a page reads it again then)
+    bool app = false;
+    uint64_t syncs = 0;
+    std::atomic<bool> hold{false};                   // (an append session) its file not opened yet: its rows wait in pend
 };
 std::mutex e_mu;
 std::condition_variable e_cv, sess_cv;
 std::deque<std::unique_ptr<Job>> e_jobs;
 std::deque<std::shared_ptr<Sess>> g_sessions;       // e_mu: oldest first; done ones leave
 std::shared_ptr<Sess> g_last_sess;                  // e_mu: the newest, kept for the status after it ended
+std::shared_ptr<Sess> g_last_app;                   // e_mu: (W21) the newest append session, kept after it ended
 std::vector<std::pair<uint64_t, DoaRecord>> g_inbox; // e_mu: rows from the worker for the sessions
 uint64_t g_sess_seq = 0;
 ExpState g_exp;
@@ -9416,11 +9422,11 @@ bool session_step() {
         uint64_t stop;
         {
             std::lock_guard<std::mutex> lk(e_mu);
-            rows.swap(x.pend);
+            if (!x.hold.load()) rows.swap(x.pend);
             stop = x.stop_seq;
         }
         std::string err;
-        if (!x.opened && !x.failed) {
+        if (!x.opened && !x.failed && !x.hold.load()) {
             // the file is opened here, not on the uWS loop (LOG_START only queues)
             if (x.w.open(x.fmt, x.path, &err)) {
                 x.opened = true;
@@ -9461,12 +9467,15 @@ bool session_step() {
                 x.synced = ts;
                 x.dirty = false;
                 if (!sync_ok) x.err = serr;
+                else x.syncs++;
             }
             if (!close_ok) x.err = cerr2;
+            else if (end && x.opened) x.syncs++;
             if (x.opened || end) x.bytes = b;
             if (end) {
                 g_sessions.pop_front();
-                g_last_sess = ss[k];
+                if (x.app) g_last_app = ss[k];
+                else g_last_sess = ss[k];
                 g_sess_any = !g_sessions.empty();
             }
         }
@@ -10397,6 +10406,15 @@ bool session_start(DoaFormat fmt, const std::string& name, std::string* err) {
         if (err) *err = "'" + base + "' is being exported - pick another name";
         return false;
     }
+    {
+        // (W21) one file written at a time: not while a loaded file is written on
+        std::lock_guard<std::mutex> lk(e_mu);
+        for (const auto& o : g_sessions)
+            if (o->app && o->stop_seq == UINT64_MAX) {
+                if (err) *err = "a loaded file is being written (" + o->name + "): close it first";
+                return false;
+            }
+    }
     const std::string path = doa_recordings_dir() + "/" + base;
     // CSV text onto an SQLite file: refused at once, as the logger did (16 bytes read)
     if (fmt == DoaFormat::CSV)
@@ -10460,6 +10478,89 @@ bool session_wait(int timeout_ms) {
     return sess_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), [] { return g_sessions.empty(); });
 }
 
+uint64_t append_start(DoaFormat fmt, const std::string& path, const std::string& name, std::string* err, bool hold) {
+    {
+        std::lock_guard<std::mutex> lk(SH().mu);
+        if (!g_db_ready.load() || !SH().err.empty()) {
+            if (err) *err = "the bearing history is not recording (" + (SH().err.empty() ? std::string("not open yet") : SH().err) + ")";
+            return 0;
+        }
+    }
+    auto x = std::make_shared<Sess>();
+    x->fmt = fmt;
+    x->name = name;
+    x->path = path;
+    x->app = true;
+    x->hold = hold;
+    x->t0 = now_ms();
+    x->synced = steady_ms();
+    {
+        std::lock_guard<std::mutex> lk(q_mu);
+        x->start_seq = g_rec_seq;   // rows queued from now on
+    }
+    {
+        std::lock_guard<std::mutex> lk(e_mu);
+        for (const auto& o : g_sessions)
+            if (o->stop_seq == UINT64_MAX) {
+                if (err) *err = o->app ? "a loaded file is being written (" + o->name + "): close it first"
+                                       : "a DoA Recording session runs (" + o->name + "): stop it first";
+                return 0;
+            }
+        x->id = ++g_sess_seq;
+        g_sessions.push_back(x);
+        g_last_app = x;
+        g_sess_any = true;
+    }
+    e_cv.notify_all();
+    return x->id;
+}
+
+void append_release(uint64_t id) {
+    {
+        std::lock_guard<std::mutex> lk(e_mu);
+        for (auto& x : g_sessions)
+            if (x->app && x->id == id) x->hold = false;
+    }
+    e_cv.notify_all();
+}
+
+void append_stop(uint64_t id) {
+    {
+        std::lock_guard<std::mutex> lk(e_mu);
+        bool any = false;
+        for (auto& x : g_sessions)
+            if (x->app && x->id == id && x->stop_seq == UINT64_MAX) {
+                std::lock_guard<std::mutex> ql(q_mu);
+                x->stop_seq = g_rec_seq;
+                x->t1 = now_ms();
+                any = true;
+            }
+        if (!any) return;
+    }
+    if (g_running.load()) post([] { if (g_worker) g_worker->flush(); });
+    e_cv.notify_all();
+}
+
+AppendInfo append_info(uint64_t id) {
+    AppendInfo i;
+    std::lock_guard<std::mutex> lk(e_mu);
+    std::shared_ptr<Sess> x;
+    for (const auto& o : g_sessions)
+        if (o->app && o->id == id) x = o;
+    const bool live = !!x;
+    if (!x && g_last_app && g_last_app->id == id) x = g_last_app;
+    if (!x) return i;
+    i.known = true;
+    i.running = live && x->stop_seq == UINT64_MAX && !x->failed;
+    i.done = !live;
+    i.opened = x->opened;
+    i.entries = x->entries;
+    i.bytes = x->bytes;
+    i.syncs = x->syncs;
+    i.err = x->dropped ? std::to_string(x->dropped) + " rows dropped: the disk is too slow" + (x->err.empty() ? "" : "; " + x->err) : x->err;
+    return i;
+}
+
 bool name_busy(const std::string& name) {
     const std::string base = doa_sanitize_filename(name);
     return !base.empty() && (name_in_session(base) || name_in_export(base));
@@ -10513,8 +10614,10 @@ SessionInfo session_info() {
     // being finished, else the last one that ended
     std::shared_ptr<Sess> x;
     for (const auto& o : g_sessions)
-        if (o->stop_seq == UINT64_MAX) x = o;
-    if (!x && !g_sessions.empty()) x = g_sessions.back();
+        if (o->stop_seq == UINT64_MAX && !o->app) x = o;
+    if (!x)
+        for (const auto& o : g_sessions)
+            if (!o->app) x = o;
     if (!x) x = g_last_sess;
     if (!x) return i;
     const bool live = std::find(g_sessions.begin(), g_sessions.end(), x) != g_sessions.end();
@@ -12737,7 +12840,7 @@ static std::string hdg_now_json() {
 
 std::string status_message() {
     const SessionInfo si = session_info();   // (before S.mu: the export thread takes e_mu, then S.mu)
-    const std::string recm = brec::status_member();   // (before S.mu: the recordings' lock comes first)
+    const std::string recm = brec::status_member() + brec::append_member();   // (before S.mu: the recordings' lock comes first)
     Shared& S = SH();
     std::lock_guard<std::mutex> lk(S.mu);
     S.sent_ver = S.ver;
