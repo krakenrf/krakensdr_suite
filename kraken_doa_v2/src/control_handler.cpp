@@ -388,7 +388,7 @@ static int bh_status_effect(string_view m) {
     if (m.starts_with("BRG_HIST:") || m.starts_with("BRG_HIST_IDS:") || m.starts_with("BRG_HIST_MB:") || m.starts_with("BRG_HIST_EXPORT:") ||
         m.starts_with("BRG_ARCH_MB:") || m.starts_with("BRG_ARCH_DAYS:") || m.starts_with("BRG_AUD:") || m.starts_with("BRG_AUD_MB:") ||
         m.starts_with("BRG_AUD_KBPS:") || m.starts_with("BRG_REC_") || m.starts_with("LOG_INTERVAL:") || m.starts_with("LOG_GATE:") ||
-        m.starts_with("LOG_GATE_M:") || m.starts_with("LOG_START") || m.starts_with("LOG_STOP") || m.starts_with("LOCATION_SOURCE:") ||
+        m.starts_with("LOG_GATE_M:") || m.starts_with("LOG_GATE_SQL:") || m.starts_with("LOG_START") || m.starts_with("LOG_STOP") || m.starts_with("LOCATION_SOURCE:") ||
         m.starts_with("STATIC_LOCATION:") || m.starts_with("GPS_HEADING:"))
         return 2;
     return 0;
@@ -415,7 +415,7 @@ static bool is_replayed_command(string_view msg) {
         "LOG_INTERVAL:", "LOG_FORMAT:",
         "WEB_MAPPER:", "WEB_MAPPER_MODE:", "WEB_MAPPER_KEY:",
         "WEB_MAPPER_URL:", "WEB_MAPPER_WS_PORT:",
-        "LOG_GATE:", "LOG_GATE_M:",   // the DoA recording's gate (with LOG_INTERVAL: its period; the brg_hist status)
+        "LOG_GATE:", "LOG_GATE_M:", "LOG_GATE_SQL:",   // the DoA recording's gate (with LOG_INTERVAL: its period; the brg_hist status)
     };
     for (const char* p : prefixes) {
         if (msg.starts_with(p)) return true;
@@ -2593,6 +2593,13 @@ void ControlHandler::handle_message_impl(string_view message) {
         try { m = std::round(parse_double(message, 11)); } catch (const std::exception&) {}
         if (!rdfmap::set_gate_m(m)) throw CommandRejected("distance must be 0 (automatic) or 5-1000 m");
         set_applied("LOG_GATE_M:", m, 0);
+        bhist::gate_changed();
+    }
+    else if (message.starts_with("LOG_GATE_SQL:")) {
+        // + a data point when a VFO's squelch opens (rdf_mapper.hpp)
+        const string v(message.substr(13));
+        if (v != "0" && v != "1") throw CommandRejected("must be 0 or 1");
+        rdfmap::set_gate_sql(v == "1");
         bhist::gate_changed();
     }
     else if (message.starts_with("RDF_RESET:")) {

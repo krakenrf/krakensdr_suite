@@ -262,6 +262,7 @@ bool write_file_atomic(const char* path, const std::string& data) {
         // automatic) or by time (LOG_INTERVAL: the period, 0.1-3600 s)
         {"log_gate",                 "LOG_GATE:",                 VType::STRING, "distance"},
         {"log_gate_m",               "LOG_GATE_M:",               VType::NUMBER, "0"},
+        {"log_gate_sql",             "LOG_GATE_SQL:",             VType::BOOL,   "0"},   // + a point on each squelch open
         {"log_interval_sec",         "LOG_INTERVAL:",             VType::NUMBER, "1"},
         {"log_format",               "LOG_FORMAT:",               VType::STRING, "sqlite"},
         // Wideband board / host telemetry logs (wb_board.hpp): on/off, seconds

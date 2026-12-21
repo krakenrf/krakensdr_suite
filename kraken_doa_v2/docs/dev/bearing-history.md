@@ -1444,6 +1444,15 @@ unchanged (their rows keep "R").
   loads as 0.1); status `interval_ms` stays. With it `LOG_GATE:` and
   `LOG_GATE_M:` (*mobile-df.md*). Under the old row interval (0.001-60 s)
   what follows in *The DoA recording* about the pacing grid is history.
+- **On squelch open** (2026-12-21, `LOG_GATE_SQL:0|1`, default 0, status
+  `gate.sql`; Carl: "allowing a recording data entry to trigger on a squelch
+  open rising edge (and then every 1 second after that)"): a VFO with its
+  squelch on also makes a point from a burst's first frames (2; 1 for a
+  period under 0.5 s), then by its gate; a burst shorter than the period is
+  one point (*mobile-df.md* *On squelch open*). The rows are ordinary data
+  points: nothing new in the store, the exports or the replay. Page: the
+  checkbox "On squelch open" in the Recording settings, under "A data point
+  every".
 - **Thinning** (a span streamed with `every` > 1): the gap is `every` x the
   span's mean row spacing ((t1 - t0) / rows), not x the interval. A thinned
   replay drops points, so it is not equal to live (the page says

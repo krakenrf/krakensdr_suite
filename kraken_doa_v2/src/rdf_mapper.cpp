@@ -197,8 +197,9 @@ std::atomic<double> g_range_km{10.0};
 std::mutex g_gate_mu;
 bool g_gate_time = false;
 double g_gate_m = 0, g_gate_s = 1;
+bool g_gate_sql = false;   // LOG_GATE_SQL: a point on each squelch open (the sampler's SVfo::sql)
 unsigned g_gate_ver = 1;
-rdf::GateCfg gate_cfg(unsigned* ver = nullptr) {
+rdf::GateCfg gate_cfg(unsigned* ver = nullptr, bool* sql = nullptr) {
     std::lock_guard<std::mutex> lk(g_gate_mu);
     rdf::GateCfg c;
     c.mode = g_gate_time ? rdf::GateMode::TIME : rdf::GateMode::DISTANCE;
@@ -206,6 +207,7 @@ rdf::GateCfg gate_cfg(unsigned* ver = nullptr) {
     c.period_s = g_gate_s;
     c.min_frames = g_gate_s < 0.5 ? 1 : 2;   // (a period under 0.5 s: 10 Hz frames give 1-4)
     if (ver) *ver = g_gate_ver;
+    if (sql) *sql = g_gate_sql;
     return c;
 }
 // why the gate in use is TIME whatever g_gate_time says (the sampler's, each
@@ -285,10 +287,24 @@ struct SVfo {
         bool has_p = true;
         rdf::Lobe p;
         std::vector<double> aux;
+        bool edge = false;   // a burst's first frame (sql)
     };
     std::deque<Held> held;
     std::string ant;         // a VFO's array topology (its rows: "UCA" / "ULA" / "Custom")
+    // "On squelch open" (LOG_GATE_SQL:1, a VFO with its squelch on): a burst's
+    // first frame - the first published after a tick saw the squelch closed -
+    // ends the open window and opens the burst's; that one is a point as soon
+    // as it holds sql_k frames (sampler), then the frames of the rest of its period
+    // (by distance SQL_HOLD_S) go to no point, then the gate as always. Its
+    // gate's min_frames is 1: a burst with one frame is a point
+    bool sql = false;                    // its gate is configured so
+    int64_t sq_closed = INT64_MIN;       // the latest look that saw the squelch closed (stamp clock)
+    int64_t sq_used = INT64_MIN;         // the sq_closed the latest burst began after
+    bool edge_win = false;               // the open window is a burst's first
+    int64_t edge_t = 0;                  // its first frame's time
+    int64_t skip_until = INT64_MIN;      // frames before this (frame time): to no point
 };
+constexpr double SQL_HOLD_S = 1.0;       // by distance: after a burst's point, its frames this long to no point
 
 // 📏 a VFO moment goes to the talker whose transmission holds its stream
 // position +- LVL_GUARD_S (the spans' edge precision, as TalkerDoa's frames,
@@ -548,6 +564,8 @@ void sampler() {
     // it always was)
     auto flush_gate = [&](const Key& k, SVfo& s) {
         rdf::Record r;
+        s.edge_win = false;
+        s.skip_until = INT64_MIN;
         if (!s.gate.cfg().keep) s.gate.reset();
         else if (s.gate.flush(&r)) out_point(k, s, r);
     };
@@ -556,10 +574,32 @@ void sampler() {
         g.has_p = false;
         if (g.aux.size() == static_cast<size_t>(AUX_N)) g.aux[AUX_SIN] = g.aux[AUX_COS] = 0;
     };
+    // (SVfo::sql: the frames a burst's point waits for - the gate's own min_frames -
+    // and how long after its first frame the burst's frames go to no point)
+    int sql_k = 2;
+    int64_t sql_hold_ms = 1000;
     auto gate_in = [&](const Key& k, SVfo& s, SVfo::Held&& g) {
         rdf::Record r;
-        if (s.gate.add(g.tq, g.lat, g.lon, g.has_p ? &g.p : nullptr, g.conf, g.R, &r, g.aux.empty() ? nullptr : g.aux.data()))
+        if (s.sql && g.edge) {
+            // (the window open before it - the burst before - ends: a bearing of the map, as after a signal pause)
+            if (s.gate.end(&r, true)) out_point(k, s, r);
+            s.edge_win = true;
+            s.edge_t = g.tq;
+            s.skip_until = INT64_MIN;
+        } else if (s.sql && g.tq < s.skip_until) {
+            return;
+        } else if (s.gate.frames() == 0) {
+            s.edge_win = false;   // (the burst's first window closed otherwise: by its period, a pause)
+        }
+        if (s.gate.add(g.tq, g.lat, g.lon, g.has_p ? &g.p : nullptr, g.conf, g.R, &r, g.aux.empty() ? nullptr : g.aux.data())) {
             out_point(k, s, r);
+            s.edge_win = false;   // (the burst's first window closed by its period / distance: that was its point)
+        }
+        if (s.sql && s.edge_win && s.gate.frames() >= sql_k) {
+            s.edge_win = false;
+            s.skip_until = s.edge_t + sql_hold_ms;
+            if (s.gate.end(&r, true)) out_point(k, s, r);
+        }
     };
     // a frame into a VFO's recorder's gate, in time order: a typed heading's
     // frames wait for the GPS fix after them (SVfo::held - standing then: as
@@ -643,7 +683,8 @@ void sampler() {
         // GPS station's typed heading - or it has no position; min_frames 1 for a
         // period under 0.5 s (a change: each map's gate is reconfigured in follow - ever)
         unsigned gver = 0;
-        rdf::GateCfg gcfg = gate_cfg(&gver);
+        bool gate_sql = false;
+        rdf::GateCfg gcfg = gate_cfg(&gver, &gate_sql);
         const bool fixed_station = fixed || sl.manual_heading;
         // NO POSITION is a kind of station only after the position has been missing
         // for max_gap (10 s) without a break, or when there never was one. A shorter
@@ -661,6 +702,8 @@ void sampler() {
         if (fixed_station || no_pos) gcfg.mode = rdf::GateMode::TIME;
         const unsigned ever = gver * 2 + (fixed_station || no_pos ? 1 : 0);
         const bool time_gate = gcfg.mode == rdf::GateMode::TIME;
+        sql_k = gcfg.min_frames;
+        sql_hold_ms = std::llround((time_gate ? gcfg.period_s : SQL_HOLD_S) * 1000);
         // the recorder's gates run while the recording or the heat map takes their points (M8)
         const bool rec_on = bhist::enabled() || g_enabled.load();
         auto moved = [](double a, double b) { return !(a == b || (std::isnan(a) && std::isnan(b))); };
@@ -783,7 +826,7 @@ void sampler() {
         // one MUSIC frame of a VFO or talker: its live lobe + its map's gate - a
         // VFO's is the recorder's (every frame; pw / lp: the frame's powers, its row's)
         auto feed = [&](const Key& k, SVfo& s, const std::vector<float>& spec, double res, float conf, int64_t stamp,
-                        Disp* d, double pw = 0, double lp = 0) {
+                        Disp* d, double pw = 0, double lp = 0, bool edge = false) {
             const int n = static_cast<int>(spec.size());
             const int64_t tq = stamp - frame_lag_ms();
             Fix f;
@@ -793,6 +836,7 @@ void sampler() {
             // computed while the noise source calibrates - as the recording always was)
             const bool rec = vfo && rec_on && !doa_is_calibrating();
             SVfo::Held g{tq, NAN, NAN, 0, conf, false, {}, {}};
+            g.edge = edge;
             bool typed = false;
             if (vfo) {
                 // every VFO frame into the bearing history, with or without a fix (bearing_history.hpp)
@@ -901,6 +945,7 @@ void sampler() {
                 s.gate.configure(c);
                 s.gate_ver = ever;
                 s.held.clear();
+                s.sql = false;   // (the VFO loop sets it again)
             }
             if (s.freq == 0 || std::fabs(freq - s.freq) > RETUNE_RESET_HZ) {
                 const bool first = s.freq == 0;
@@ -945,6 +990,17 @@ void sampler() {
                 const double freq = centre + dec->frequency_offset_hz;
                 const Key vk{id, ""};
                 SVfo& s = follow(vk, freq);
+                // "On squelch open" with its squelch on (SVfo::sql): its gate's min_frames 1
+                const bool sqlv = gate_sql && dec->squelch_enabled.load(std::memory_order_relaxed);
+                if (sqlv != s.sql) {
+                    flush_gate(vk, s);
+                    rdf::GateCfg c = s.gate.cfg();
+                    c.min_frames = sqlv ? 1 : gcfg.min_frames;
+                    s.gate.configure(c);
+                    s.held.clear();
+                    s.sql = sqlv;
+                    s.sq_closed = s.sq_used = INT64_MIN;
+                }
                 switch (mp.getArrayTopology()) {   // (its rows' antenna field, as capture_doa_record's)
                     case ArrayTopology::UCA: s.ant = "UCA"; break;
                     case ArrayTopology::ULA: s.ant = "ULA"; break;
@@ -961,6 +1017,9 @@ void sampler() {
                     auto spec_d = mp.getPseudospectrum();
                     const int n = mp.getNumAngles();
                     const double res = mp.getAngularResolution();
+                    // (a burst's first frame: the first published after a look saw the squelch closed)
+                    const bool edge = s.sql && s.sq_closed > s.sq_used && stamp > s.sq_closed;
+                    if (edge) s.sq_used = s.sq_closed;
                     if (static_cast<int>(spec_d.size()) == n && n >= 8 && res > 0) {
                         std::vector<float> spec(n);
                         for (int i = 0; i < n; i++) spec[i] = static_cast<float>(std::fabs(spec_d(i)));
@@ -971,9 +1030,10 @@ void sampler() {
                             lp = vfo_power_dbfs(dec->tuner_channel.load(std::memory_order_relaxed), dec->frequency_offset_hz,
                                                 dec->bandwidth_hz.load(std::memory_order_relaxed));
                         }
-                        feed(vk, s, spec, res, mp.getPeakAngleWithConfidence().second, stamp, &d, pw, lp);
+                        feed(vk, s, spec, res, mp.getPeakAngleWithConfidence().second, stamp, &d, pw, lp, edge);
                     }
                 }
+                if (s.sql && !dec->squelch_open.load(std::memory_order_relaxed)) s.sq_closed = now_ms();
                 gate_disp(s, &d);
                 // 📏 its level (vfo_level.cpp); a moment counted since the last tick
                 // waits for its talker (below)
@@ -1606,6 +1666,12 @@ bool set_gate_s(double s) {
     return true;
 }
 
+void set_gate_sql(bool on) {
+    std::lock_guard<std::mutex> lk(g_gate_mu);
+    if (g_gate_sql != on) g_gate_ver++;
+    g_gate_sql = on;
+}
+
 void set_sandbox(bool on) { push({on ? Job::SANDBOX_ON : Job::SANDBOX_OFF, {}, 0, {}}); }
 
 bool set_range_km(double km) {
@@ -1639,7 +1705,8 @@ std::string gate_json() {
     std::lock_guard<std::mutex> lk(g_gate_mu);
     return std::string("{\"mode\":\"") + (g_gate_time ? "time" : "distance") + "\",\"m\":" + num(g_gate_m, 0) +
            ",\"s\":" + num(g_gate_s, 1) + ",\"eff\":\"" + (g_gate_time || why != WHY_NONE ? "time" : "distance") +
-           "\",\"why\":" + (why == WHY_FIXED ? "\"fixed\"" : why == WHY_NOPOS ? "\"no_position\"" : "null") + "}";
+           "\",\"why\":" + (why == WHY_FIXED ? "\"fixed\"" : why == WHY_NOPOS ? "\"no_position\"" : "null") +
+           ",\"sql\":" + (g_gate_sql ? "true" : "false") + "}";
 }
 
 std::string status_message(bool peek, bool withhold_private) {
