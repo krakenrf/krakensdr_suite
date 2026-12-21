@@ -16,6 +16,7 @@
 #include "bearing_audio.hpp"
 
 #include "bearing_history.hpp"
+#include "bearing_recs.hpp"
 #include "config.hpp"
 #include "decimator_manager.hpp"
 #include "digital/digital_decoder.hpp"
@@ -151,6 +152,10 @@ void name_thread(const char* n) {
 
 std::atomic<bool> g_on{false};
 std::atomic<double> g_mb{DEFAULT_MB};
+// (W24, By time) the bearings' rule in force (set_time_rule): no size limit; the audio before cut goes
+std::atomic<bool> g_by_time{false};
+std::atomic<int64_t> g_keep_cut_ms{0};
+constexpr int64_t KEEP_DISK_SLACK = 50LL << 20;   // (rot::DISK_SLACK: under the reserve + this free, the oldest goes)
 std::atomic<int> g_kbps{BRG_AUD_KBPS};   // ("Audio quality", 2026-12-18) the bitrate in force: each run's encoder follows it
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_stop{false};
@@ -178,6 +183,9 @@ struct Status {
     // minute since it began) and the seconds it covers; the last write (epoch s); the disk's free bytes (-1 unknown);
     // the last deletion by the limit (epoch s)
     int64_t wrote = 0, wrote_s = 0, rate = -1, rate_s = 0, last_w_s = 0, free = -1, cut_s = 0;
+    // (W24) the rate over the last hour (or since recording began) and its seconds; the last deletion by the disk
+    // rule of By time (epoch s)
+    int64_t rate_h = -1, rate_hs = 0, disk_s = 0;
 } g_st;
 void st_changed() {   // s_mu held
     g_st.ver++;
@@ -2551,7 +2559,8 @@ struct Writer {
 #endif
         uint64_t fr = 0, tot = 0;
         if (!diskutil::disk_space(".", &fr, &tot)) return INT64_MAX;
-        return static_cast<int64_t>(std::min<uint64_t>(fr, static_cast<uint64_t>(INT64_MAX)));
+        const int64_t f = brec::test_free(static_cast<int64_t>(std::min<uint64_t>(fr, static_cast<uint64_t>(INT64_MAX))));   // (the test switches)
+        return f;
     }
     // free_bytes(), also into the status' "free" (-1: not known)
     int64_t look_free() {
@@ -2843,6 +2852,8 @@ struct Writer {
     // not averaged in. Off: no rate (-1). And the disk's free bytes while the store is not open (check_reserve's otherwise)
     static constexpr int64_t RATE_STEP_MS = 5000, RATE_WIN_MS = 600000, RATE_MIN_MS = 60000;
     std::deque<std::pair<int64_t, int64_t>> rate_q;   // (steady ms, wrote)
+    std::deque<std::pair<int64_t, int64_t>> rate_hq;  // (W24: the same over the last hour - rate_h)
+    static constexpr int64_t RATE_H_WIN_MS = 3600000;
     bool rate_on = false;
     int64_t rate_last = 0, on_ms = 0;
     void rate_tick() {
@@ -2858,11 +2869,13 @@ struct Writer {
         std::lock_guard<std::mutex> lk(s_mu);
         if (on && rate_on) on_ms += dt;
         g_st.wrote_s = on_ms / 1000;
-        if (on != rate_on) rate_q.clear();
+        if (on != rate_on) rate_q.clear(), rate_hq.clear();
         rate_on = on;
         if (!on) {
             g_st.rate = -1;
             g_st.rate_s = 0;
+            g_st.rate_h = -1;
+            g_st.rate_hs = 0;
             return;
         }
         rate_q.push_back({ts, g_st.wrote});
@@ -2870,6 +2883,11 @@ struct Writer {
         const int64_t span = ts - rate_q.front().first;
         g_st.rate_s = span / 1000;
         g_st.rate = span >= RATE_MIN_MS ? std::llround(static_cast<double>(g_st.wrote - rate_q.front().second) * 3600000.0 / static_cast<double>(span)) : -1;
+        rate_hq.push_back({ts, g_st.wrote});
+        while (rate_hq.size() > 1 && ts - rate_hq[1].first >= RATE_H_WIN_MS) rate_hq.pop_front();
+        const int64_t hs = ts - rate_hq.front().first;
+        g_st.rate_hs = hs / 1000;
+        g_st.rate_h = hs >= RATE_MIN_MS ? std::llround(static_cast<double>(g_st.wrote - rate_hq.front().second) * 3600000.0 / static_cast<double>(hs)) : -1;
     }
 
     struct Pend {
@@ -3046,7 +3064,9 @@ struct Writer {
         const int64_t ts = steady_ms();
         if (!now && ts - last_free_check < (disk_low ? 1000 : 5000)) return;
         last_free_check = ts;
-        const bool low = look_free() < RESERVE_BYTES;
+        const int64_t fr = look_free();
+        const bool low = fr < RESERVE_BYTES;
+        if (g_by_time.load() && fr < RESERVE_BYTES + KEEP_DISK_SLACK) limit_dirty = true;   // (W24: By time's disk rule - bound())
         if (low != disk_low) {
             disk_low = low;
             werr.clear();   // (a write that failed before is the same cause; the next commit tells)
@@ -3270,17 +3290,37 @@ struct Writer {
     // the size limit: the oldest chunks (any track) until the used bytes are
     // under TRIM_TO of it; never the newest PROTECT_MS; at most TRIM_BATCHES
     // transactions a pass (the next pass goes on)
+    // (W24, By time - set_time_rule: no size limit; the chunks that end before the bearings' oldest kept second go,
+    // and under the disk's reserve + KEEP_DISK_SLACK the store holds what its file holds now plus what is free above
+    // that - the oldest first)
     void bound() {
         if (!st.db || !limit_dirty || sb) return;   // (the sandbox's limit never acts on the store)
         limit_dirty = false;
-        const int64_t limit = static_cast<int64_t>(g_mb.load() * 1e6);
+        const bool timed = g_by_time.load();
+        int64_t limit = timed ? INT64_MAX : static_cast<int64_t>(g_mb.load() * 1e6);
         int64_t used = st.used_bytes();
-        if (used <= limit) return;
-        const int64_t target = static_cast<int64_t>(TRIM_TO * static_cast<double>(limit));
+        bool disk = false;
+        if (timed) {
+            int64_t fr;
+            {
+                std::lock_guard<std::mutex> lk(s_mu);
+                fr = g_st.free;   // (check_reserve's look, every 5 s)
+            }
+            if (fr >= 0 && fr < RESERVE_BYTES + KEEP_DISK_SLACK) {
+                const int64_t file = Store::scalar(st.db, "PRAGMA page_count") * Store::scalar(st.db, "PRAGMA page_size");
+                limit = std::max<int64_t>(0, file + fr - RESERVE_BYTES - KEEP_DISK_SLACK);
+                disk = true;
+            }
+        }
+        const int64_t cut = timed ? g_keep_cut_ms.load() : 0;
+        const bool cut_due = cut > 0 && Store::scalar(st.db, "SELECT IFNULL(MIN(t), 0) FROM chunks") < cut;
+        if (used <= limit && !cut_due) return;
+        const int64_t target = used > limit ? static_cast<int64_t>(TRIM_TO * static_cast<double>(limit)) : used;
         const int64_t newest = Store::scalar(st.db, "SELECT MAX(t_end) FROM chunks WHERE t >= (SELECT MAX(t) FROM chunks) - 1000");
         const int64_t keep_from = newest - PROTECT_MS;
         int64_t deleted = 0;
-        for (int pass = 0; pass < TRIM_BATCHES && used > target; pass++) {
+        bool more = false;
+        for (int pass = 0; pass < TRIM_BATCHES; pass++) {
             // (an estimate of what a batch frees; the used bytes are measured after it)
             std::vector<int64_t> ids, trs;
             int64_t est = 0;
@@ -3288,8 +3328,10 @@ struct Writer {
                 sqlite3_stmt* q = nullptr;
                 if (sqlite3_prepare_v2(st.db, "SELECT id, t_end, length(data), track FROM chunks ORDER BY t LIMIT ?", -1, &q, nullptr) == SQLITE_OK) {
                     sqlite3_bind_int64(q, 1, TRIM_BATCH);
-                    while (sqlite3_step(q) == SQLITE_ROW && used - est > target) {
-                        if (sqlite3_column_int64(q, 1) > keep_from) break;   // the protected newest audio (and all after it)
+                    while (sqlite3_step(q) == SQLITE_ROW) {
+                        const int64_t te = sqlite3_column_int64(q, 1);
+                        if (te > keep_from) break;   // the protected newest audio (and all after it)
+                        if (!(used - est > target) && !(cut > 0 && te <= cut)) break;   // (oldest first: the first one kept ends it)
                         ids.push_back(sqlite3_column_int64(q, 0));
                         est += sqlite3_column_int64(q, 2) + 64;
                         const int64_t tr = sqlite3_column_int64(q, 3);
@@ -3322,13 +3364,15 @@ struct Writer {
             }
             deleted += static_cast<int64_t>(ids.size());
             used = st.used_bytes();
+            more = pass + 1 == TRIM_BATCHES;
         }
-        if (used > target) limit_dirty = true;   // (more next pass)
+        if (used > target || more) limit_dirty = true;   // (more next pass)
         if (deleted) {
             std::lock_guard<std::mutex> lk(s_mu);
             g_st.cut_s = wall_ms() / 1000;
+            if (disk) g_st.disk_s = g_st.cut_s;
         }
-        if (deleted) give_back(limit);
+        if (deleted) give_back(timed ? std::max<int64_t>(used, 1) : limit);
         stats(true);
     }
     // free pages past a tenth of the limit go back to the file system (a lowered limit, a deletion)
@@ -4419,6 +4463,22 @@ bool set_max_mb(double mb) {
 }
 double max_mb() { return g_mb.load(); }
 
+void set_time_rule(bool by_time, int64_t cut_ms) {
+    cut_ms = by_time ? std::max<int64_t>(0, cut_ms) : 0;
+    const bool a = g_by_time.exchange(by_time) != by_time;
+    const bool b = g_keep_cut_ms.exchange(cut_ms) != cut_ms;
+    if (!a && !b) return;
+    if (a) {
+        std::lock_guard<std::mutex> lk(s_mu);
+        st_changed();
+    }
+    std::lock_guard<std::mutex> lk(st_mu);
+    st_jobs.push_back([](Store&) {
+        if (g_writer) g_writer->limit_dirty = true;
+    });
+    st_cv.notify_one();
+}
+
 bool set_kbps(int kbps) {
     if (kbps < BRG_AUD_KBPS_MIN || kbps > BRG_AUD_KBPS_MAX) return false;
     (void)sandboxed();
@@ -4694,7 +4754,11 @@ std::string status_json() {
     // ("Audio quality", 2026-12-18) the bitrate in force (kbit/s): its presence tells a page it may be set (BRG_AUD_KBPS)
     o << "],\"kbps\":" << g_kbps.load();
     // (W9-PACK, 2026-12-19) the stores packed since the start: the bytes fall then - not a deletion
-    o << ",\"packed\":" << g_packed.load() << "}";
+    o << ",\"packed\":" << g_packed.load();
+    // (W24) the rate over the last hour (bytes / h, -1 not known) and its seconds; By time: the size limit not in
+    // force, the audio before keep_cut (s, 0 none) goes, the disk rule's last deletion (s)
+    o << ",\"rate_h\":" << g_st.rate_h << ",\"rate_hs\":" << g_st.rate_hs << ",\"by_time\":" << (g_by_time.load() ? "true" : "false")
+      << ",\"keep_cut\":" << g_keep_cut_ms.load() / 1000 << ",\"disk_s\":" << g_st.disk_s << "}";
     return o.str();
 }
 

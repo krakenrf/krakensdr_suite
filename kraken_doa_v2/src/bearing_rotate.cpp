@@ -249,7 +249,8 @@ bool read_state(sqlite3* db, State* s) {
 // ============================================================================
 // Which unit leaves next
 // ============================================================================
-bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double max_bytes, Unit* u, bool* only_protected, std::string* err, double scale) {
+bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double max_bytes, Unit* u, bool* only_protected, std::string* err, double scale,
+               int64_t k_lim) {
     *only_protected = false;
     last_err().clear();
     if (!(used > target)) return false;
@@ -354,6 +355,9 @@ bool next_unit(sqlite3* db, double used, double target, int64_t now_s, double ma
         *only_protected = true;
         return false;
     }
+    // (W24, By time: no chunk past k_lim - the time rule takes what lies before the kept seconds only)
+    while (p0 > 0 && cs[p0 - 1].k > k_lim) p0--;
+    if (p0 == 0) return false;
     double tot = 0;
     for (const C& c : cs) tot += c.bytes;
     const double f = tot > 0 ? std::clamp(used / tot, 0.5, 4.0) : 1.0;
@@ -546,7 +550,7 @@ bool archive_ids(sqlite3* db, arch::File& f, int64_t seg, const Unit& u, std::se
 }  // namespace
 
 bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Unit& u, std::string* name, int64_t* seq_used, std::string* err,
-                  const std::atomic<bool>* stop, double file_cap, Unit* rec) {
+                  const std::atomic<bool>* stop, double file_cap, Unit* rec, int64_t file_span_s) {
     *seq_used = 0;
     const std::string day = arch::day_of(u.day * 86400);
     // the file: the newest one when it is this store's, of this day and not full
@@ -574,7 +578,9 @@ bool archive_unit(sqlite3* db, const std::string& dir, const State& st, const Un
     int64_t ino0 = 0, seq_file = 0;
     bool opened = false;
     // (while a download copies that file the unit starts a new part: the rotation never waits for a copy)
-    if (nw && nw->ok && nw->store == st.store && nw->day == day && static_cast<double>(nw->bytes) < std::min(file_cap, static_cast<double>(arch::FILE_MAX_BYTES)))
+    // (W24, By time: and while its seconds span less than file_span_s - the time rule deletes whole parts)
+    if (nw && nw->ok && nw->store == st.store && nw->day == day && static_cast<double>(nw->bytes) < std::min(file_cap, static_cast<double>(arch::FILE_MAX_BYTES)) &&
+        (file_span_s <= 0 || nw->t1 - nw->t0 < file_span_s))
         opened = f.open(dir + "/" + nw->name, false, nullptr, false);
     if (opened) {
         *name = nw->name;
@@ -1759,6 +1765,50 @@ std::vector<std::string> over_limits(const std::vector<arch::FileInfo>& files, d
     return out;
 }
 
+// (W24, By time) a file's seconds recorded: its busiest frequency's per-second rows (a lower bound: a file is never
+// deleted early by it); a file of legacy rows only: its span
+int64_t file_rec_s(const arch::FileInfo& f) {
+    int64_t m = 0;
+    for (const auto& t : f.tracks) m = std::max(m, t.secs);
+    if (m == 0 && f.recs + f.mins > 0 && f.t1 >= f.t0) m = f.t1 - f.t0 + 1;
+    return m;
+}
+std::vector<std::string> over_time(const std::vector<arch::FileInfo>& files, int64_t need) {
+    // files in seq order; walked newest first: the file that reaches `need` and the newer ones stay
+    size_t cut = files.size();   // files[0..cut) go
+    if (need > 0) {
+        cut = 0;
+        int64_t s = 0;
+        for (size_t i = files.size(); i-- > 0;) {
+            s += file_rec_s(files[i]);
+            if (s >= need) {
+                cut = i;
+                break;
+            }
+        }
+    }
+    std::vector<std::string> out;
+    for (size_t i = 0; i < cut; i++) out.push_back(files[i].name);
+    return out;
+}
+// (By time) the store's chunks newest first: their seconds recorded in all (*sum), and the chunk where they reach
+// `need` (its k and first second; 0: they don't). false: the store could not be read
+static bool chunk_walk(sqlite3* db, int64_t need, int64_t* sum, int64_t* k_at, int64_t* t_at) {
+    *sum = *k_at = *t_at = 0;
+    sqlite3_stmt* q = nullptr;
+    int rc = SQLITE_ERROR;
+    if (sqlite3_prepare_v2(db, "SELECT k, t_lo, nsec FROM chunks ORDER BY k DESC", -1, &q, nullptr) == SQLITE_OK)
+        while ((rc = sqlite3_step(q)) == SQLITE_ROW) {
+            *sum += sqlite3_column_int64(q, 2);
+            if (*k_at == 0 && need > 0 && *sum >= need) {
+                *k_at = sqlite3_column_int64(q, 0);
+                *t_at = sqlite3_column_int64(q, 1);
+            }
+        }
+    if (q) sqlite3_finalize(q);
+    return rc == SQLITE_DONE;
+}
+
 // ============================================================================
 // One pass
 // ============================================================================
@@ -1791,8 +1841,7 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
         return ok;
     };
     double used = used_bytes(db);
-    const double target = TARGET * p.live_limit;
-    const double u0 = used;
+    double u0 = used;
     // with archives on, a unit of at most UNIT_FRAC of the archive limit and a file
     // taking appends while under it: a file is <= ~2 x that, so one deletion of the
     // retention takes <= ~10 % of what is kept (a unit is one chunk at least)
@@ -1804,7 +1853,66 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
     if (!read_state(db, &st0)) r.err = last_err().empty() ? std::string("the store has no id") : "cannot read the store's state: " + last_err();
     else rec_ensure(st0);
     if (used < 0) r.err = std::string("cannot read the store's size: ") + last_err();
-    if (r.err.empty() && used > p.live_limit) {
+    // (W24, By time) the chunks before the newest keep_s seconds recorded leave the store first - deleted, they are
+    // older than what is kept -, oldest first, a unit at a time (legacy rows before them); never the protected newest.
+    // The archive files before the kept seconds go with the retention, below
+    if (r.err.empty() && p.keep_s > 0) {
+        int64_t sum = 0, k_cut = 0, t_cut = 0;
+        if (!chunk_walk(db, p.keep_s, &sum, &k_cut, &t_cut)) r.err = std::string("cannot read the store's chunks: ") + sqlite3_errmsg(db);
+        for (int guard = 0; r.err.empty() && k_cut > 0 && guard < 100000; guard++) {
+            arch::crash_point("pass:unit");
+            if (p.between) p.between();
+            State st;
+            last_err().clear();
+            if (!read_state(db, &st)) {
+                r.err = last_err().empty() ? std::string("the store has no id") : "cannot read the store's state: " + last_err();
+                break;
+            }
+            Unit u;
+            std::string e;
+            bool op = false;
+            if (!next_unit(db, 1e30, 0, p.now_s, unit_max, &u, &op, &e, leg_scale, k_cut - 1)) {
+                if (!e.empty()) r.err = "cannot read the store: " + e;
+                break;
+            }
+            if (p.progress) p.progress("deleting", 0);
+            bool ce = false;
+            const int64_t nch0 = u.legacy ? 0 : scalar(db, "SELECT COUNT(*) FROM chunks WHERE k <= " + S(u.k1), -1, &ce);
+            arch::crash_point("pass:delete");
+            if (drop(u, 0, &e) != 1) {
+                r.err = "cannot delete from the store: " + e;
+                break;
+            }
+            r.deleted++;
+            r.lost = true;
+            State st2;
+            read_state(db, &st2);
+            bool ce2 = false;
+            const int64_t nch1 = u.legacy ? 0 : scalar(db, "SELECT COUNT(*) FROM chunks WHERE k <= " + S(u.k1), -1, &ce2);
+            if (u.legacy ? st2.leg_step <= st.leg_step : (!ce && !ce2 && nch1 >= nch0)) {
+                r.err = "the rotation made no progress";
+                break;
+            }
+        }
+        used = used_bytes(db);
+        if (used < 0 && r.err.empty()) r.err = std::string("cannot read the store's size: ") + last_err();
+    }
+    // (By time) the disk: under RESERVE + DISK_SLACK free the store holds no more than its file holds now plus what is
+    // free above that - its oldest leaves as at its limit (archived when the disk rule finds room, else deleted)
+    double live = p.live_limit;
+    if (r.err.empty() && p.disk_bound && p.free_bytes) {
+        const double low = static_cast<double>(RESERVE + DISK_SLACK);
+        int64_t fr = p.free_bytes();
+        if (fr >= 0 && static_cast<double>(fr) < low && p.release_copies && p.release_copies()) fr = p.free_bytes();
+        if (fr >= 0 && static_cast<double>(fr) < low) {
+            bool e1 = false, e2 = false;
+            const double file = static_cast<double>(scalar(db, "PRAGMA page_count", 0, &e1)) * static_cast<double>(scalar(db, "PRAGMA page_size", 0, &e2));
+            if (!e1 && !e2) live = std::min(live, std::max(0.0, file + static_cast<double>(fr) - low));
+        }
+    }
+    if (r.err.empty() && used > live) {
+        const double target = TARGET * live;
+        u0 = used;
         for (int guard = 0; guard < 100000 && used > target; guard++) {
             arch::crash_point("pass:unit");   // (the test: a step's boundary)
             if (p.between) p.between();
@@ -1872,6 +1980,7 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
                             if (!remove(fi.name)) break;   // (oldest first: a file that can't be removed stops it)
                             r.files_deleted++;
                             r.lost = true;
+                            r.disk_cut = true;
                             fr = p.free_bytes();
                         }
                     }
@@ -1879,11 +1988,14 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
                 }
                 if (!archive) {
                     if (!delete_unit("the disk is nearly full: the oldest recording is deleted, not archived")) break;
+                    r.disk_cut = true;
                 } else {
                     std::string name;
                     int64_t seq = 0;
                     Unit ur;
-                    if (!archive_unit(db, dir, st, u, &name, &seq, &e, p.stop, file_cap, &ur)) {
+                    // (By time: a part spans at most an eighth of the kept time, 1 h - 1 day: the time rule deletes whole parts)
+                    const int64_t span = p.keep_s > 0 ? std::clamp<int64_t>(p.keep_s / 8, 3600, 86400) : 0;
+                    if (!archive_unit(db, dir, st, u, &name, &seq, &e, p.stop, file_cap, &ur, span)) {
                         r.arch_failed = true;
                         if (ur.rec_seq < 0) {
                             // (written, and the file at that name not the one written - or not told: the recovery
@@ -1944,7 +2056,15 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
     // the archives' own limits: this store's readable files, oldest first (the age
     // limit also with archives off: to the files there are)
     const double retain = p.retain_limit >= 0 ? p.retain_limit : p.arch_limit;   // (round 7: the existing files' own bound)
-    if (retain > 0 || p.arch_days > 0) {
+    // (W24, By time) the seconds the store keeps now (after its rotation): the archive files hold the rest of keep_s
+    int64_t store_s = 0, k_at = 0, t_at = 0;
+    if (p.keep_s > 0 && !chunk_walk(db, p.keep_s, &store_s, &k_at, &t_at) && r.err.empty()) r.err = std::string("cannot read the store's chunks: ") + sqlite3_errmsg(db);
+    const bool timed = p.keep_s > 0 && r.err.empty();
+    if (timed) {
+        r.kept_s = store_s;
+        r.cut_s = k_at > 0 ? t_at : 0;
+    }
+    if (retain > 0 || p.arch_days > 0 || timed) {
         // (a file that can't be read is not among them and stops nothing; a folder that could not be
         // listed to its end: the limits wait - the oldest first could not be told)
         bool complete = true, passing = false;
@@ -1955,7 +2075,22 @@ Result pass(sqlite3* db, const std::string& dir, const Params& p) {
         std::set<std::string> gone;
         for (const auto& f : files)
             if (f.missing) gone.insert(f.name);
-        const auto victims = complete && !passing ? over_limits(files, retain, p.arch_days) : std::vector<std::string>{};
+        auto victims = complete && !passing ? over_limits(files, retain, p.arch_days) : std::vector<std::string>{};
+        if (timed && complete && !passing) {
+            // (the files before the kept seconds - oldest first, a prefix as the limits' victims: the longer one goes)
+            auto vt = over_time(files, p.keep_s - store_s);
+            if (vt.size() > victims.size()) victims.swap(vt);
+            // what stays: the seconds kept; the oldest kept second's stamp - the first second of the file that reaches
+            // keep_s (when the store's chunks don't)
+            int64_t s2 = store_s;
+            for (size_t i = files.size(); i-- > victims.size();) {
+                const int64_t fs = file_rec_s(files[i]);
+                s2 += fs;
+                r.kept_s += fs;
+                if (k_at == 0 && r.cut_s == 0 && s2 >= p.keep_s && !files[i].missing) r.cut_s = files[i].t0;
+            }
+        }
+        if (timed && (!complete || passing)) r.kept_s = -1;
         if (!complete && r.err.empty()) r.err = "cannot list the archive folder now: the archive limits wait";
         if (complete && passing && r.err.empty()) r.err = "an archive could not be read now: the archive limits wait";
         if (!victims.empty()) {

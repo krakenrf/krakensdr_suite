@@ -67,6 +67,10 @@ void set_enabled(bool on);
 bool enabled();
 bool set_max_mb(double mb);                // false: outside MIN_MB .. MAX_MB (nothing changed)
 double max_mb();
+// (W24, By time) the bearings' rule in force (bearing_history.cpp - its grace included): by_time - BRG_AUD_MB does
+// not apply, the disk's reserve does (under it + rot::DISK_SLACK the oldest audio goes); cut_ms > 0 - the audio that
+// ends before it goes (the bearings kept begin there). Never the newest PROTECT_MS, never in a playback's sandbox
+void set_time_rule(bool by_time, int64_t cut_ms);
 // ("Audio quality", 2026-12-18) the Opus bitrate (kbit/s) of what is recorded from now on - also a run's encoder that
 // runs now, from its next packet (on the dsp thread); what is stored stays. false: outside BRG_AUD_KBPS_MIN ..
 // BRG_AUD_KBPS_MAX (config.hpp; nothing changed)

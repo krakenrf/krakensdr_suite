@@ -51,6 +51,30 @@ static_assert(sizeof(off_t) >= 8, "bearing_recs.cpp needs a 64-bit off_t (a save
 #endif
 
 namespace brec {
+
+int64_t test_free(int64_t avail) {
+    // (W17) a test switch: KRAKEN_REC_TEST_FREE_MB=<n> - the disk seen as having at most n MB free (read at each call)
+    if (const char* t = std::getenv("KRAKEN_REC_TEST_FREE_MB"); t && *t) avail = std::min(avail, std::max<int64_t>(0, std::atoll(t)) << 20);
+    // (W24) KRAKEN_REC_TEST_DISK_MB=<n> - a disk of n MB holding only the recordings in the working directory (the
+    // bearing_* files and the archive folder): free = n MB less their bytes
+    if (const char* t = std::getenv("KRAKEN_REC_TEST_DISK_MB"); t && *t) {
+        int64_t used = 0;
+        std::error_code ec;
+        for (auto it = std::filesystem::directory_iterator(".", ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+            const std::string n = it->path().filename().string();
+            std::error_code e2;
+            if (n.rfind("bearing_", 0) == 0 && it->is_regular_file(e2)) used += static_cast<int64_t>(it->file_size(e2));
+        }
+        for (auto it = std::filesystem::recursive_directory_iterator("bearing_archive", ec); !ec && it != std::filesystem::recursive_directory_iterator();
+             it.increment(ec)) {
+            std::error_code e2;
+            if (it->is_regular_file(e2)) used += static_cast<int64_t>(it->file_size(e2));
+        }
+        avail = std::min(avail, std::max<int64_t>(0, (std::max<int64_t>(0, std::atoll(t)) << 20) - used));
+    }
+    return avail;
+}
+
 namespace {
 
 constexpr const char* FILE_NAME = "bearing_recordings.json";
@@ -191,13 +215,10 @@ std::string utc_compact(int64_t ms) {
 }
 
 int64_t free_bytes(const std::string& dir) {
-    // (W17) a test switch: KRAKEN_REC_TEST_FREE_MB=<n> - the disk seen as having at most n MB free (read at each call)
-    int64_t cap = INT64_MAX;
-    if (const char* t = std::getenv("KRAKEN_REC_TEST_FREE_MB"); t && *t) cap = std::max<int64_t>(0, std::atoll(t)) << 20;
     std::error_code ec;
     const auto sp = std::filesystem::space(dir, ec);
-    if (ec) return cap;
-    return std::min(cap, static_cast<int64_t>(sp.available));
+    if (ec) return test_free(INT64_MAX);
+    return test_free(static_cast<int64_t>(sp.available));
 }
 
 // the marks file, durably: a temporary file synced, renamed over it, the folder synced. false: not written

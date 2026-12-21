@@ -487,6 +487,7 @@ relative (the array's front) or from north by a named heading.
 |---|---|
 | `BRG_ARCH_MB:<MB>` | Archive size limit, 0 (archives off: the oldest data is deleted, as before) or 20-1000000; default 1000, persisted. A lowered limit deletes 10 min after the last limit change. |
 | `BRG_ARCH_DAYS:<n>` | Keep the archives of the newest n days recorded, 0 (no day limit, default) or 1-36500, persisted. |
+| `BRG_KEEP_H:<h>` | (2026-12-21) The limits by time: keep the last h hours recorded (1-876000), bearings (store and archives) and audio; older goes, oldest first. 0 = by size (default: the MB limits). Persisted; a change that deletes more waits 10 min. |
 | `BRG_ARCH_LIST` | `{"brg_arch":{ver, dir, files:[{name, day, seq, t0, t1, bytes, rows, secs, raw, tracks:[{track, mhz, tid, rows, secs}], open, ours, ok, err, damaged, store, dayref, part, parts}], days:[{ref, store, day, ours, open, parts, files, t0, t1, bytes, rows, secs, raw}]}}` to every page (a day = one store's files of one day label, often several parts: `dayref` = `<day>@<store>`); the archive folder is rescanned first (a file restored, removed or replaced by hand is listed as it is now), `ver` changes only when the list does. |
 | `BRG_ARCH_DELETE:<name>` | Delete one archive file; `<day>@<store>`: every part of that day, all or nothing (refused with the reason). |
 | `BRG_ARCH_EXPORT:<name>:<csv\|sqlite>[:<file>]` | One archive's rows as a legacy file in `doa_recordings/` (progress in `brg_hist.export`); `<day>@<store>`: a whole day, its parts read together. |
@@ -496,7 +497,15 @@ files, oldest, newest, ver, busy, pct, grace, err, last:{id, cmd, ok, msg}}`
 (`last` carries the answer or refusal of the newest `BRG_ARCH_*` command),
 `brg_hist.hdg` = `{used, gps, gps_ok, compass, fixed}` (the headings now);
 `brg_hist.trimmed` now means nothing before it is stored anywhere (store or
-archives); `brg_hist.arch.err` is a text to show as it is (e.g. "the disk is
+archives); 2026-12-21: `brg_hist.keep_h` (0 = by size), `rate` (bytes the
+bearings write an hour, over the last hour or since the start; -1 measuring),
+`rate_s` (its window, s), `rec_s` (seconds recorded in the store), `free`
+(free disk bytes), with `keep_h` > 0 `keep` = `{s, cut, short}` (the seconds
+kept, the first kept, `short` true when the disk cut them below `keep_h`; `s`
+-1 until known), `arch.rec_s` (seconds recorded in the archives), and
+`audio.rate_h` / `rate_hs` (the audio's bytes an hour over the last hour),
+`audio.by_time`, `audio.keep_cut` (audio ending before it goes), `audio.disk_s`
+(when the disk last deleted audio early); `brg_hist.arch.err` is a text to show as it is (e.g. "the disk is
 nearly full: the oldest recording is deleted, not archived", "cannot write
 the archive (...): the oldest recording is deleted, not archived"). Routes:
 `GET /bearing_archive/<name>` (a consistent copy of the archive file, made

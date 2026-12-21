@@ -761,7 +761,7 @@ paused in Sweep mode.
   How often an aircraft's or a ship's position is written is the decoder's
   **Positions every** (in its tab, beside Logging).
 - **DoA Recording**: every VFO's bearings, kept all the time up to a size
-  limit (the **Timeline**; **Rec: DoA / Audio** at the top of
+  limit, or for the last hours or days (**Limits: By time**, for a big disk) (the **Timeline**; **Rec: DoA / Audio** at the top of
   the window, the settings under the gear); any span or range exported to CSV or
   SQLite (**Export**).
 - **Voice to Text**: tick **Transcribe** on a VFO and what is said there

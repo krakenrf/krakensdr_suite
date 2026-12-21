@@ -1181,6 +1181,15 @@ goes on between passes), until 95 % of the limit, never a chunk ending within
 60 s of the newest audio. Freed pages go back to the file system by
 incremental vacuum.
 
+By time (2026-12-21, `BRG_KEEP_H`; bearing-history.md "By size or by time"):
+no MB limit - the chunks ending before the bearings' oldest kept second go
+(the bearing rotation hands that second over: `set_time_rule`, `keep_cut` in
+the status), oldest first, the same batches and protection. The disk then
+bounds it: under 100 MB + 50 MB free the store holds what its file holds plus
+the free space above that (`disk_s` in the status: when it last cut audio for
+the disk). `rate_h` / `rate_hs`: the bytes written an hour over the last hour
+(the popup's estimates; `rate` stays the 10-minute one).
+
 The store is WAL with `synchronous=NORMAL` (the bearing store's settings) and
 commits every 1 s or 200 chunks (`COMMIT_MS` stays 1 s: `final` waits for
 the next commit). NORMAL means no fsync per commit, only when the WAL is

@@ -61,5 +61,8 @@ void data_changed();                                   // a frequency's history 
                                                        // recordings hold is figured again
 void files_changed();                                  // LOG_DELETE / LOG_LIST: a saved file gone is no longer named
 bool saving();                                         // a save job (or a zip export) runs (the export waits for it, and it for the export)
+// the disk's free bytes as the recordings' test switches see them (KRAKEN_REC_TEST_FREE_MB, KRAKEN_REC_TEST_DISK_MB;
+// unset: avail as it is) - every free-space check of the stores goes through it
+int64_t test_free(int64_t avail);
 
 }  // namespace brec
