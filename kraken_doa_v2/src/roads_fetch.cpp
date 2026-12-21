@@ -684,6 +684,7 @@ std::string catalog_file_text(const Catalog& c, size_t stride = 1) {
 // up to the budget are kept. Each ring keeps at least 4 points (its first and closing point, the point
 // farthest from the first, the point farthest from that line). The stop flag is looked at as it goes.
 constexpr size_t OUTLINE_PRE_MAX = 10000;
+constexpr double OUTLINE_MIN_W = 1e-6;   // (degrees: a point nearer its line than that is not seen at 5 places - dropped)
 
 std::string ring_json(const std::vector<std::pair<double, double>>& pts) {
     std::ostringstream o;
@@ -789,7 +790,7 @@ std::string outline_json(const Entry& e, const std::atomic<bool>* stop) {
     size_t forced = 0;
     std::vector<double> rest;
     for (auto& r : rs)
-        for (double w : r.w) { if (w >= FORCED) forced++; else rest.push_back(w); }
+        for (double w : r.w) { if (w >= FORCED) forced++; else if (w >= OUTLINE_MIN_W) rest.push_back(w); }
     double thr = -1;
     size_t ties = SIZE_MAX;   // points of weight == thr still taken
     if (forced + rest.size() > OUTLINE_MAX_POINTS) {
@@ -809,7 +810,7 @@ std::string outline_json(const Entry& e, const std::atomic<bool>* stop) {
         std::vector<std::pair<double, double>> keep;
         for (size_t k = 0; k < rs[ri].p.size(); k++) {
             const double w = rs[ri].w[k];
-            bool take = w >= FORCED || w > thr;
+            bool take = w >= FORCED || (w > thr && w >= OUTLINE_MIN_W);
             if (!take && w == thr && ties > 0) { take = true; ties--; }
             if (take) keep.push_back(rs[ri].p[k]);
         }
