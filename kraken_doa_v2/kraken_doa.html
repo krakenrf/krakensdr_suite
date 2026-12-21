@@ -50533,7 +50533,7 @@ function dvSet(pr, folOn, z) {
   dvLayout();
   if (z) mapState.z = z;
   dvTick(true);   // (the vehicle's place: S.veh)
-  const v = S.veh, b = pr.up === 'heading' ? (v ? v.b : S.hdg !== null ? S.hdg : 0) : 0;   // (Heading up with Follow off: the heading of now, standing)
+  const v = S.veh, b = pr.up === 'heading' && S.hdg !== null ? S.hdg : 0;   // (Heading up with Follow off: the heading of the last tick, standing)
   const c = g || (v ? [v.x, v.y] : [mapState.mx, mapState.my]);
   S.cam = {x: c[0] - Math.floor(c[0]), y: c[1], b};
   S.anc = 0.5; S.lock = false; S.coff = null; S.cbr = 0;
@@ -50609,7 +50609,7 @@ function dvOff(leaving) {
   for (const t of DV_EV) pane.removeEventListener(t, dvPtr, {capture: true, passive: true});
   if (S.lab2) S.lab2.remove();
   if (S.sky) S.sky.remove();
-  S.lab2 = S.sky = null; S.lab.length = 0; S.ptr.clear(); S.pr.clear(); S.gs = S.dg = S.zq = null;
+  S.lab2 = S.sky = null; S.lab.length = 0; S.ptr.clear(); S.pr.clear(); S.gs = S.dg = S.zq = S.pz = null;
   S.veh = S.coff = null; S.lock = false; S.cbr = 0; S.anc = 0.5; S.vk = '';
   const st = mapCv.style;
   st.transform = st.transformOrigin = st.width = st.height = '';
@@ -50990,6 +50990,7 @@ function dvZoomAt(dz, px, py) {
   driveFollow.fitTx = false;   // (the user picked the zoom: no zooming out for the transmitter)
   const zq = S.zq;
   S.zq = null;
+  const ps2 = q => S.pz && S.ptr.size >= 2 ? S.pz : dvSG(S.P, q[0], q[1]);
   if (z !== z0) {
     let q = null;
     if (!driveFollow.on && S.cam && S.P) {
@@ -50997,8 +50998,8 @@ function dvZoomAt(dz, px, py) {
       if (ps.length >= 2) q = [(ps[0][0] + ps[1][0]) / 2, (ps[0][1] + ps[1][1]) / 2];
       else if (zq && zq.u === px && zq.v === py) q = [zq.X, zq.Y];
     }
-    if (q) {   // (cam moved so that the ground point under q is there again at the new zoom)
-      const g = dvSG(S.P, q[0], q[1]), g2 = g && dvSG(dvProjAt(z, S.cam, S.pitch), q[0], q[1]);
+    if (q) {   // (cam moved so that the ground point under q is there again at the new zoom - a pinch's: the one under the fingers' middle at its start, which follows that middle)
+      const g = ps2(q), g2 = g && dvSG(dvProjAt(z, S.cam, S.pitch), q[0], q[1]);
       if (g2) { S.cam.x += dvWrap(g[0] - g2[0]); S.cam.x -= Math.floor(S.cam.x); S.cam.y += g[1] - g2[1]; }
     }
     dvZoomTo(z);
@@ -51081,6 +51082,10 @@ function dvPtr(e) {
     S.ptr.add(id); S.dg = null;   // (a second finger: a pinch, the drag ends)
   }
   if ((t === 'pointerdown' || t === 'pointermove') && S.ptr.has(id)) S.pr.set(id, [X, Y]);
+  if (t === 'pointerdown' && S.ptr.size === 2) {   // (a pinch: the ground point under the fingers' middle)
+    const ps = [...S.pr.values()];
+    S.pz = ps.length === 2 ? dvSG(S.P, (ps[0][0] + ps[1][0]) / 2, (ps[0][1] + ps[1][1]) / 2) : null;
+  }
   const fr = S.gs && (t === 'pointermove' || (t === 'pointerdown' && S.ptr.size > 1)) && S.ptr.has(id) ? S.gs : now();
   const g = dvSG(fr.P, X, Y);
   const p = g ? dvGP(fr.d, g[0], g[1]) : [-1e6, -1e6];
@@ -51088,7 +51093,7 @@ function dvPtr(e) {
   Object.defineProperty(e, 'offsetY', {value: p[1], configurable: true});
   if (t === 'wheel' || t === 'dblclick') S.zq = {u: p[0], v: p[1], X, Y};
   if (t === 'pointerup' || t === 'pointercancel') {
-    S.ptr.delete(id); S.pr.delete(id); S.dg = null;
+    S.ptr.delete(id); S.pr.delete(id); S.dg = null; S.pz = null;
     if (!S.ptr.size) S.gs = null;
     else if (S.ptr.size === 1) {   // (a pinch ended: the finger left drags from where it is now)
       const [rid] = S.ptr, q = S.pr.get(rid);
