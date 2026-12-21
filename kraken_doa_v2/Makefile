@@ -233,6 +233,7 @@ APP_SRCS = \
 	$(SRCDIR)/nav_guide.cpp \
 	$(SRCDIR)/roads_import.cpp \
 	$(SRCDIR)/roads_store.cpp \
+	$(SRCDIR)/roads_fetch.cpp \
 	$(SRCDIR)/incidents.cpp \
 	$(SRCDIR)/saved_freqs.cpp \
 	$(SRCDIR)/sf_scan_plan.cpp \

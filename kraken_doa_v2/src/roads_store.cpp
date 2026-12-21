@@ -6,6 +6,7 @@
 #endif
 
 #include "roads_store.hpp"
+#include "roads_fetch.hpp"
 #include "roads_preamble.hpp"
 #include "config.hpp"
 #include "globals.hpp"
@@ -168,7 +169,7 @@ std::string self_exe() {
 }
 
 // --- the model ------------------------------------------------------------------------------
-enum class Job { None, Uploading, Queued, Preparing };
+enum class Job { None, Uploading, Downloading, Queued, Preparing };
 
 struct Region {
     std::string id;
@@ -187,6 +188,9 @@ struct Region {
     std::string why;          // the last compile's failure: a failed row's sentence; on a ready row its newer
                               // extract's failure (rule S12), until the next upload, a delete or a restart
     bool held = false;        // the importer could not be started: its extract is kept for the next start (rule S8)
+    // rule S21: the catalogue's name and id of the road file (name, src: from <id>.name) and of the newer
+    // extract on the way (job_name, job_src: <id>.name.next from its placing on); "" = an uploaded file
+    std::string name, src, job_name, job_src;
 };
 // A row with no job and no road file is `failed`; its sentence:
 std::string why_of(const Region& r) {
@@ -220,6 +224,7 @@ int g_upth_running = 0;        // upload threads still running (stop() waits for
 const char* state_name(const Region& r) {
     switch (r.job) {
         case Job::Uploading: return "uploading";
+        case Job::Downloading: return "downloading";
         case Job::Queued: return "queued";
         case Job::Preparing: return "preparing";
         case Job::None: break;
@@ -298,6 +303,38 @@ void write_try(const std::string& id, int n) {
     }
 }
 
+// rule S21: a downloaded region's catalogue id and name, kept beside its files - <id>.name for the road
+// file, <id>.name.next for the extract on the way (from its placing as <id>.osm.pbf until its compile
+// ends). Two lines: the catalogue id, the name (both cleaned: no line break in either). The road file's
+// format does not change; a region without the file (uploaded, or made by an older build) is named by
+// its id
+std::string names_path(const std::string& id, bool next) { return in_dir(id + (next ? ".name.next" : ".name")); }
+void write_names(const std::string& path, const std::string& src, const std::string& name) {
+    const std::string t = path + ".tmp";
+    {
+        std::ofstream f(t, std::ios::binary | std::ios::trunc);
+        f << src << "\n" << name << "\n";
+        if (!f) { std::cerr << "Road data: can't write " << L(path) << std::endl; return; }
+    }
+    if (fs_replace(t, path) != 0) {
+        std::cerr << "Road data: can't write " << L(path) << ": " << std::strerror(errno) << std::endl;
+        remove_quiet(t);
+    }
+}
+bool read_names(const std::string& path, std::string* src, std::string* name) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::string a, b;
+    std::getline(f, a);
+    std::getline(f, b);
+    a = clean_text(a.substr(0, 400), 100);
+    b = clean_text(b.substr(0, 400), 100);
+    if (a.empty() || b.empty()) return false;
+    *src = a;
+    *name = b;
+    return true;
+}
+
 // every file of an attempt to compile <id> (the extract not included)
 void remove_attempt(const std::string& id) {
     remove_quiet(in_dir(id + ".kroads.part"));
@@ -321,6 +358,11 @@ struct Upload {
     std::deque<std::string> q;
     uint64_t queued = 0;
     bool finish = false, abort = false;
+    std::atomic<bool> client_gone{false};   // ended by the client's side (gone, or its idle limit: rule S32) - rule S33's `cut`
+    std::atomic<int64_t> last_ms{0};        // the last byte's time (steady; rule S34)
+    std::atomic<bool> replaced{false};      // a new try of the same id took its place (rule S34: no `cut`)
+    UploadP prev;                           // the upload it replaced: its thread must end (its part file gone) before this one's opens it
+    bool ended = false;                     // its thread has ended (under g_upth_mu)
     std::function<void()> on_drain;
     // the one answer
     std::atomic<bool> answered{false};
@@ -329,6 +371,9 @@ struct Upload {
 
 namespace {
 UploadP g_up;   // the one upload in flight (under g_mu)
+DownloadP g_dl;   // the one download in flight (under g_mu; rule S23)
+struct Cut { std::string id; uint64_t got = 0, of = 0; };
+Cut g_cut;        // rule S33: an upload that ended early, said once in the next broadcast (under g_mu)
 
 // --- the state ------------------------------------------------------------------------------
 struct Ack {
@@ -342,13 +387,23 @@ std::string num7(int32_t e7) {
     return b;
 }
 
+// the row's name and catalogue id (rule S21): the road file's while it is ready, else the newer one's
+const std::string& name_of(const Region& r) {
+    if (r.has_file) return r.name.empty() ? r.id : r.name;
+    return !r.job_name.empty() ? r.job_name : r.name.empty() ? r.id : r.name;
+}
+const std::string& src_of(const Region& r) { return r.has_file ? r.src : !r.job_src.empty() ? r.job_src : r.src; }
+
 std::string build_body() {
     std::ostringstream o;
     std::vector<const Region*> rs;
     std::lock_guard<std::mutex> lk(g_mu);
     for (auto& [k, r] : g_regions) rs.push_back(&r);
-    std::sort(rs.begin(), rs.end(), [](const Region* a, const Region* b) { return a->id < b->id; });   // (name = id)
-    o << "{\"seq\":" << g_seq << ",\"regions\":[";
+    std::sort(rs.begin(), rs.end(), [](const Region* a, const Region* b) {
+        const std::string &na = name_of(*a), &nb = name_of(*b);
+        return na != nb ? na < nb : a->id < b->id;
+    });
+    o << "{\"seq\":" << g_seq << ",\"get\":1,\"regions\":[";
     bool first = true;
     for (const Region* r : rs) {
         const std::string st = state_name(*r);
@@ -361,13 +416,18 @@ std::string build_body() {
         } else if (st == "uploading") {
             bytes = r->job_bytes;   // (the bytes received of the length: the upload's live count)
             if (g_up && g_up->id == r->id && g_up->length) pct = static_cast<int>(std::min<uint64_t>(100, g_up->got.load() * 100 / g_up->length));
+        } else if (st == "downloading") {
+            const int64_t t = g_dl && g_dl->id == r->id ? g_dl->total.load() : 0;
+            bytes = static_cast<uint64_t>(std::max<int64_t>(0, t));
+            if (t > 0) pct = static_cast<int>(std::clamp<int64_t>(g_dl->got.load() * 100 / t, 0, 100));
         } else if (ready) {
             pct = 100;
             bytes = r->pre.file_bytes;
         }
         if (!first) o << ',';
         first = false;
-        o << "{\"id\":\"" << json_escape(r->id) << "\",\"name\":\"" << json_escape(r->id) << "\",\"state\":\"" << st
+        o << "{\"id\":\"" << json_escape(r->id) << "\",\"name\":\"" << json_escape(name_of(*r)) << "\",\"src\":\"" << json_escape(src_of(*r))
+          << "\",\"state\":\"" << st
           << "\",\"why\":\"" << (st == "failed" ? json_escape(why_of(*r)) : ready ? json_escape(r->why) : std::string()) << "\",\"pct\":" << pct
           << ",\"stage\":\"" << (st == "preparing" && r->stage >= 0 && r->stage < 4 ? STAGES[r->stage] : "") << "\",\"bytes\":" << bytes
           << ",\"osm_date\":\"" << (ready && r->pre.osm_time_s > 0 ? utc_date(r->pre.osm_time_s) : std::string()) << "\",\"created_ms\":"
@@ -390,18 +450,23 @@ void answer(const UploadP& u, Reply r) {
     if (u->done) u->done(std::move(r));
 }
 // over: the store or the route ends it (code 0: the client went away, nothing answered)
-void cut(const UploadP& u, int code, const std::string& why) {
+void cut(const UploadP& u, int code, const std::string& why, bool close = false) {
     {
         std::lock_guard<std::mutex> lk(u->mu);
         u->abort = true;
         u->on_drain = nullptr;
     }
     u->cv.notify_all();
-    if (code) answer(u, Reply{code, why});
+    if (code) answer(u, Reply{code, why, close});
 }
 
 void upload_main(UploadP u) {
     const std::string part = in_dir(u->id + ".upload"), final_path = in_dir(u->id + ".osm.pbf");
+    if (u->prev) {   // (rule S34: the replaced upload's thread removes the same part file first)
+        std::unique_lock<std::mutex> lk(g_upth_mu);
+        g_upth_cv.wait_for(lk, std::chrono::seconds(10), [&] { return u->prev->ended; });
+        u->prev.reset();
+    }
     FILE* f = std::fopen(part.c_str(), "wbx");
     std::string fail;
     int fail_code = 500;
@@ -454,7 +519,10 @@ void upload_main(UploadP u) {
         else if (fs_replace(part, final_path) != 0) fail = std::string("can't put the file in place: ") + std::strerror(errno);
         else placed = true;
     }
-    if (placed) fs_fsync_dir(DIR);
+    if (placed) {
+        remove_quiet(names_path(u->id, true));   // (an uploaded extract has no catalogue name: rule S21)
+        fs_fsync_dir(DIR);
+    }
     if (!placed) remove_quiet(part);
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -466,12 +534,15 @@ void upload_main(UploadP u) {
                 r.job = Job::Queued;
                 r.job_bytes = written;
                 r.qseq = ++g_qseq;
+                r.job_name.clear();
+                r.job_src.clear();
             } else {
                 r.job = Job::None;   // rule S5 (rule S7: a ready region stays ready)
                 if (!r.has_file && !r.bad_file) g_regions.erase(it);
             }
         }
         if (g_up == u) g_up.reset();
+        if (aborted && u->client_gone.load() && !u->replaced.load()) g_cut = Cut{u->id, u->got.load(), u->length};   // rule S33
     }
     if (placed) {
         std::cout << "Road data: received " << L(u->id) << " (" << mb(written) << ")" << std::endl;
@@ -480,12 +551,13 @@ void upload_main(UploadP u) {
         std::cerr << "Road data: upload of " << L(u->id) << " failed - " << L(fail) << std::endl;
         answer(u, Reply{fail_code, fail});
     } else {
-        std::cout << "Road data: upload of " << L(u->id) << " ended early" << std::endl;
+        std::cout << "Road data: upload of " << L(u->id) << (u->replaced.load() ? " replaced by a new try" : " ended early") << std::endl;
     }
     changed();
     {
         std::lock_guard<std::mutex> lk(g_upth_mu);
         g_upth_running--;
+        u->ended = true;
     }
     g_upth_cv.notify_all();
 }
@@ -695,6 +767,7 @@ void start_next() {
     const int tries = read_try(id);
     if (tries >= 2) {   // rule S9: not a third time
         remove_quiet(extract);
+        remove_quiet(names_path(id, true));
         write_try(id, 0);
         remove_attempt(id);
         std::cerr << "Road data: " << L(id) << " - preparing stopped twice, the extract is removed" << std::endl;
@@ -824,6 +897,12 @@ void child_ended(const kproc::ExitStatus& st, const std::string& forced_why = ""
     remove_attempt(id);
     remove_quiet(in_dir(id + ".osm.pbf"));
     write_try(id, 0);
+    // rule S21: the new road file's name goes with it; a failed one's goes
+    if (ok) {
+        if (exists(names_path(id, true))) fs_replace(names_path(id, true), names_path(id, false));
+        else remove_quiet(names_path(id, false));
+    }
+    remove_quiet(names_path(id, true));
     std::string why;
     if (ok) {
         std::cout << "Road data: " << L(id) << " ready in " << secs << " s (" << mb(pre.file_bytes) << ")" << std::endl;
@@ -847,12 +926,19 @@ void child_ended(const kproc::ExitStatus& st, const std::string& forced_why = ""
                 r.bad_file = false;
                 r.why.clear();
                 r.held = false;
+                r.name = r.job_name;
+                r.src = r.job_src;
+                r.job_name.clear();
+                r.job_src.clear();
                 r.pre = pre;
                 r.gen = ++g_gen;
                 r.fsize = size_of(dest);
                 r.fmtime = fs_mtime_ms(dest);
             } else {
                 set_failed(r, why);
+                if (!r.has_file) { r.name = r.job_name; r.src = r.job_src; }   // (a failed row keeps the name it had: rule P19)
+                r.job_name.clear();
+                r.job_src.clear();
             }
         }
     }
@@ -914,6 +1000,16 @@ void scan_folder(bool at_start) {
             std::cout << "Road data: removed the leftover " << L(e.name) << std::endl;
         }
         ents.swap(keep);
+        // rule S21's name files without their region's file (a download stopped with the receiver)
+        for (auto& e : ents) {
+            std::string id;
+            bool next = false;
+            if (!e.dir && e.name.ends_with(".name.next")) { id = e.name.substr(0, e.name.size() - 10); next = true; }
+            else if (!e.dir && e.name.ends_with(".name")) id = e.name.substr(0, e.name.size() - 5);
+            if (id.empty() || !valid_id(id) || exists(in_dir(id + (next ? ".osm.pbf" : ".kroads")))) continue;
+            remove_quiet(in_dir(e.name));
+            std::cout << "Road data: removed the leftover " << L(e.name) << std::endl;
+        }
     }
     // road files
     std::map<std::string, const Ent*> kroads;
@@ -958,6 +1054,9 @@ void scan_folder(bool at_start) {
             r.gen = ++g_gen;
             r.file_why.clear();
             if (r.job == Job::None) r.why.clear();
+            r.name.clear();
+            r.src.clear();
+            read_names(names_path(id, false), &r.src, &r.name);   // rule S21
         } else {
             r.has_file = false;
             r.bad_file = true;
@@ -1001,6 +1100,9 @@ void scan_folder(bool at_start) {
         r.job_bytes = e->size;
         r.qseq = ++g_qseq;
         r.why.clear();
+        r.job_name.clear();
+        r.job_src.clear();
+        if (e->name == want) read_names(names_path(id, true), &r.job_src, &r.job_name);   // rule S21
         std::cout << "Road data: found the extract " << L(want) << " (" << mb(e->size) << ")" << std::endl;
     }
     // a count without its extract
@@ -1022,17 +1124,51 @@ void publish(const Ack* ack) {
     g_seq++;
     const std::string body = build_body();
     const std::string plain = "{\"roads\":" + body + "}}";
+    std::string cut;   // rule S33: once, in this broadcast only (not in a connecting page's copy)
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (!g_cut.id.empty())
+            cut = ",\"cut\":{\"id\":\"" + json_escape(g_cut.id) + "\",\"got\":" + std::to_string(g_cut.got) + ",\"of\":" + std::to_string(g_cut.of) + "}";
+        g_cut = Cut();
+    }
     {
         std::lock_guard<std::mutex> lk(g_cache_mu);
         g_cached = plain;
     }
     if (ack)
-        WebSocketServer::broadcast_json_message("{\"roads\":" + body + ",\"ack\":{\"req\":\"" + json_escape(ack->req) + "\",\"ok\":" +
+        WebSocketServer::broadcast_json_message("{\"roads\":" + body + cut + ",\"ack\":{\"req\":\"" + json_escape(ack->req) + "\",\"ok\":" +
                                                 (ack->ok ? "true" : "false") + ",\"error\":\"" + json_escape(ack->error) + "\"}}}");
     else
-        WebSocketServer::broadcast_json_message(plain);
+        WebSocketServer::broadcast_json_message(cut.empty() ? plain : "{\"roads\":" + body + cut + "}}");
     g_last_bcast = steady_ms();
     g_dirty.store(false);
+}
+
+// rule S6 for an extract of `length` bytes of region `id` (g_mu held): "" = it may come, else the
+// sentence; *need = the free space the drive must have for it now (its length x the factor + the
+// reserve, plus what the extracts on the way will still take)
+std::string room_locked(const std::string& id, int64_t length, int64_t* need) {
+    auto it = g_regions.find(id);
+    const size_t rows = g_regions.size() - (it != g_regions.end() ? 1 : 0);
+    double later = 0;
+    for (auto& [k, r] : g_regions) {
+        if (k == id) continue;
+        if (r.job == Job::Queued || r.job == Job::Preparing) later += double(r.job_bytes) * (ROADS_SPACE_FACTOR - 1.0);
+        else if (r.job == Job::Uploading && g_up && g_up->id == k)
+            later += double(g_up->length) * ROADS_SPACE_FACTOR - double(g_up->got.load());
+        else if (r.job == Job::Downloading && g_dl && g_dl->id == k)
+            later += double(g_dl->total.load()) * ROADS_SPACE_FACTOR - double(g_dl->got.load());
+    }
+    const double n = double(std::max<int64_t>(0, length)) * ROADS_SPACE_FACTOR + double(ROADS_FREE_RESERVE);
+    if (need) *need = static_cast<int64_t>(n + std::max(0.0, later));
+    if (rows >= static_cast<size_t>(ROADS_MAX_REGIONS))
+        return "The receiver keeps " + std::to_string(ROADS_MAX_REGIONS) + " regions - delete one first";
+    const int64_t fr = g_free.load();
+    if (fr >= 0) {
+        const double avail = double(fr) - std::max(0.0, later);
+        if (avail < n) return "Not enough free space: " + mb(uint64_t(std::max(0.0, avail))) + " free, " + mb(uint64_t(n)) + " needed";
+    }
+    return "";
 }
 
 void refuse_ack(const std::string& req, const std::string& why) {
@@ -1047,6 +1183,7 @@ void refuse_ack(const std::string& req, const std::string& why) {
 // Otherwise the region in any state, every file of it
 void cmd_del(const std::string& req, const std::string& id) {
     UploadP up;
+    DownloadP dl;
     bool preparing = false, had_file = false, found = false, on_way = false;
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -1054,6 +1191,7 @@ void cmd_del(const std::string& req, const std::string& id) {
         found = it != g_regions.end();
         if (found) {
         if (it->second.job == Job::Uploading && g_up && g_up->id == id) up = g_up;
+        if (it->second.job == Job::Downloading && g_dl && g_dl->id == id) dl = g_dl;
         preparing = it->second.job == Job::Preparing;
         had_file = it->second.has_file;
         on_way = it->second.job != Job::None;
@@ -1068,6 +1206,31 @@ void cmd_del(const std::string& req, const std::string& id) {
             return g_up != up;
         });
     }
+    if (dl) {   // rule S25: the request cut, the part file removed - its thread ends within a slice (200 ms)
+        dl->cancel.store(true);
+        const int64_t end = steady_ms() + 2000;
+        bool gone = false;
+        while (!gone) {
+            {
+                std::lock_guard<std::mutex> lk(g_mu);
+                gone = g_dl != dl;
+            }
+            if (gone || steady_ms() >= end) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        if (!gone) {   // (its thread is held up - a drive that takes seconds to sync): rule S38, it touches
+                       // nothing of this id from here; the row and the file go without it
+            {
+                std::lock_guard<std::mutex> fl(dl->fmu);
+                dl->abandoned.store(true);
+            }
+            {
+                std::lock_guard<std::mutex> lk(g_mu);
+                if (g_dl == dl) g_dl.reset();
+            }
+            std::cerr << "Road data: the download of " << L(id) << " did not stop within 2 s - it ends by itself and touches nothing of it" << std::endl;
+        }
+    }
     if (preparing && g_child && g_child->id == id) {
         const kproc::ExitStatus st = stop_child(*g_child);
         std::cout << "Road data: preparing " << L(id) << " stopped (" << st.describe() << ")" << std::endl;
@@ -1075,12 +1238,14 @@ void cmd_del(const std::string& req, const std::string& id) {
     }
     if (had_file && on_way) {   // the newer extract cancelled: the region is ready again with its road file
         remove_attempt(id);
-        for (const char* suf : {".osm.pbf", ".upload", ".try", ".try.tmp"}) remove_quiet(in_dir(id + suf));
+        for (const char* suf : {".osm.pbf", ".upload", ".try", ".try.tmp", ".name.next"}) remove_quiet(in_dir(id + suf));
         {
             std::lock_guard<std::mutex> lk(g_mu);
             auto it = g_regions.find(id);
             if (it != g_regions.end()) {
                 it->second.job = Job::None;
+                it->second.job_name.clear();
+                it->second.job_src.clear();
                 it->second.pct = 0;
                 it->second.stage = -1;
                 it->second.why.clear();
@@ -1094,7 +1259,7 @@ void cmd_del(const std::string& req, const std::string& id) {
     }
     if (had_file) call_hook(id);   // rule S15: before the file is deleted
     remove_attempt(id);
-    for (const char* suf : {".kroads", ".osm.pbf", ".upload", ".try", ".try.tmp"}) remove_quiet(in_dir(id + suf));
+    for (const char* suf : {".kroads", ".osm.pbf", ".upload", ".try", ".try.tmp", ".name", ".name.next"}) remove_quiet(in_dir(id + suf));
     if (had_file && exists(in_dir(id + ".kroads"))) {
         // still there (Windows: a route search has it mapped, rule G18): the region stays and navigation may use it again
         nav::restore_region(id);
@@ -1144,7 +1309,7 @@ void store_main() {
             refresh_free();
             last_free = now;
             std::lock_guard<std::mutex> lk(g_mu);
-            if (g_up) g_dirty.store(true);   // (an upload's count)
+            if (g_up || g_dl) g_dirty.store(true);   // (an upload's or a download's count)
         }
         if (g_changed.exchange(false)) publish(nullptr);
         else if (g_dirty.load() && now - g_last_bcast >= BCAST_MIN_MS) publish(nullptr);
@@ -1246,6 +1411,7 @@ void start() {
     g_stopping.store(false);
     g_started.store(true);
     g_thread = std::thread(store_main);
+    fetch::start();
 }
 
 void stop() {
@@ -1256,6 +1422,7 @@ void stop() {
         up = g_up;
     }
     if (up) cut(up, 503, "The receiver is stopping");
+    fetch::stop();   // (a download cut: its part file removed; rule S25 - nothing resumes it)
     g_stopping.store(true);
     g_jcv.notify_all();
     if (g_thread.joinable()) g_thread.join();
@@ -1267,10 +1434,12 @@ void stop() {
     std::cout << "Road data: closed" << std::endl;
 }
 
-bool is_command(std::string_view m) { return m.starts_with("ROADS_DEL:") || m == "GET_ROADS"; }
+bool is_command(std::string_view m) { return m.starts_with("ROADS_DEL:") || m == "GET_ROADS" || fetch::is_command(m); }
 
 std::string handle_command(std::string_view m, bool from_page) {
     if (!g_started.load()) return "road data is not running";
+    // ROADS_CAT / ROADS_ASK / ROADS_GET (rule S22): the page's own socket, its answer to that page alone
+    if (fetch::is_command(m)) return fetch::handle_command(m, from_page, from_page ? WebSocketServer::current_page() : 0);
     if (m == "GET_ROADS") {
         if (!g_get_queued.exchange(true) && !post([] { g_get_queued.store(false); scan_folder(false); publish(nullptr); }))
             g_get_queued.store(false);
@@ -1330,27 +1499,37 @@ UploadP upload_begin(std::string_view name, bool has_length, uint64_t length, Do
     if (!has_length) return refuse(411, "The upload needs a length");
     if (!g_started.load() || g_stopping.load()) return refuse(503, "Road data is not running");
     auto u = std::make_shared<Upload>();
+    UploadP old;
     {
         std::lock_guard<std::mutex> lk(g_mu);
+        // rule S34: a new try of the id that is uploading takes the place of an upload that got no byte
+        // for ROADS_UPLOAD_STALE_S (none waiting for the drive, not all of it there); before that 409, and
+        // another id's upload 503 as before
+        if (g_up && g_up->id == id) {
+            bool stale = false;
+            {
+                std::lock_guard<std::mutex> ul(g_up->mu);
+                stale = !g_up->abort && !g_up->finish && g_up->queued == 0 && g_up->got.load() < g_up->length &&
+                        steady_ms() - g_up->last_ms.load() >= int64_t(ROADS_UPLOAD_STALE_S) * 1000;
+            }
+            if (!stale) return refuse(409, "Road data \"" + id + "\" is being added already");
+            old = g_up;
+            g_up.reset();   // (the checks below as for a new upload: the old one's bytes not counted)
+        }
+        auto put_back = [&] { if (old) g_up = old; };
         if (g_up) return refuse(503, "Another file is being received - try again when it is done");
         auto it = g_regions.find(id);
-        if (it != g_regions.end() && it->second.job != Job::None) return refuse(409, "Road data \"" + id + "\" is being added already");
-        const size_t rows = g_regions.size() - (it != g_regions.end() ? 1 : 0);
-        if (rows >= static_cast<size_t>(ROADS_MAX_REGIONS))
-            return refuse(503, "The receiver keeps " + std::to_string(ROADS_MAX_REGIONS) + " regions - delete one first");
+        if (!old && it != g_regions.end() && it->second.job != Job::None) return refuse(409, "Road data \"" + id + "\" is being added already");
         // rule S6: this file x the factor + the reserve, against the free space less what the extracts
-        // waiting or being prepared will still take
-        const int64_t fr = g_free.load();
-        if (fr >= 0) {
-            double later = 0;
-            for (auto& [k, r] : g_regions)
-                if (r.job == Job::Queued || r.job == Job::Preparing) later += double(r.job_bytes) * (ROADS_SPACE_FACTOR - 1.0);
-            const double need = double(length) * ROADS_SPACE_FACTOR + double(ROADS_FREE_RESERVE);
-            const double avail = double(fr) - later;
-            if (avail < need)
-                return refuse(507, "Not enough free space: " + mb(uint64_t(std::max(0.0, avail))) + " free, " + mb(uint64_t(need)) + " needed");
+        // on the way (queued, preparing, a download) will still take; the region count first
+        const std::string nofit = room_locked(id, static_cast<int64_t>(std::min<uint64_t>(length, INT64_MAX)), nullptr);
+        if (!nofit.empty()) { put_back(); return refuse(nofit.starts_with("The receiver keeps") ? 503 : 507, nofit); }
+        if (length < 4) { put_back(); return refuse(415, "Not an OpenStreetMap extract (.osm.pbf)"); }   // (after the checks of the store's state)
+        if (old) {
+            old->replaced.store(true);
+            u->prev = old;
         }
-        if (length < 4) return refuse(415, "Not an OpenStreetMap extract (.osm.pbf)");   // (after the checks of the store's state)
+        u->last_ms.store(steady_ms());
         u->id = id;
         u->name = std::string(name);
         u->length = length;
@@ -1361,14 +1540,19 @@ UploadP upload_begin(std::string_view name, bool has_length, uint64_t length, Do
         r.job_bytes = length;
         r.why.clear();   // (a failed row: the new upload takes its place; a ready row's "old file kept" goes)
         r.held = false;
+        r.job_name.clear();
+        r.job_src.clear();
         g_up = u;
     }
     {
         std::lock_guard<std::mutex> lk(g_upth_mu);
         g_upth_running++;
     }
+    // the replaced one: its thread stops (its part file removed, no row touched: g_up is this one), its
+    // request answered and its connection closed (rule S5: nothing kept of it)
+    if (old) cut(old, 409, "Replaced by a new try", true);
     std::thread(upload_main, u).detach();
-    std::cout << "Road data: receiving " << L(id) << " (" << mb(length) << ")" << std::endl;
+    std::cout << "Road data: receiving " << L(id) << " (" << mb(length) << ")" << (old ? " - a new try in place of the stalled one" : "") << std::endl;
     changed();
     return u;
 }
@@ -1382,6 +1566,7 @@ bool upload_data(const UploadP& u, std::string_view chunk, bool* pause) {
     }
     const uint64_t got = u->got.load() + chunk.size();
     u->got.store(got);
+    if (!chunk.empty()) u->last_ms.store(steady_ms());
     if (got > u->length) {
         u->over = true;
         cut(u, 400, "More data than announced");
@@ -1438,7 +1623,123 @@ void upload_finish(const UploadP& u) {
 
 void upload_abort(const UploadP& u) {
     u->over = true;
+    u->client_gone.store(true);
     cut(u, 0, "");
+}
+
+// --- the downloader's side (roads_fetch.cpp; rules S21 - S28) ------------------------------------
+std::string room_for(const std::string& id, int64_t length, int64_t* need) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return room_locked(id, length, need);
+}
+
+std::string download_path(const std::string& id) { return in_dir(id + ".upload"); }
+
+std::string clean_text_of(std::string_view s, size_t max_chars) { return clean_text(s, max_chars); }
+
+void post_ack(const std::string& req, bool ok, const std::string& error) {
+    if (!post([req, ok, error] {
+            if (!ok) { refuse_ack(req, error); return; }
+            Ack a{req, "", true};
+            publish(&a);
+        }))
+        std::cerr << "Road data: the store is busy - an answer was dropped" << std::endl;
+}
+
+std::string download_begin(const std::string& req, const DownloadP& d) {
+    std::string why;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        auto it = g_regions.find(d->id);
+        if (!g_started.load() || g_stopping.load()) why = "Road data is not running";
+        else if (g_dl) why = "A download is already running";
+        else if (it != g_regions.end() && it->second.job != Job::None)
+            why = "Road data \"" + (it->second.has_file && !it->second.name.empty() ? it->second.name : d->name) + "\" is being added already";
+        else why = room_locked(d->id, d->total.load(), nullptr);
+        if (why.empty()) {
+            Region& r = g_regions[d->id];
+            r.id = d->id;
+            r.job = Job::Downloading;
+            r.job_bytes = static_cast<uint64_t>(std::max<int64_t>(0, d->total.load()));
+            r.job_name = d->name;
+            r.job_src = d->src;
+            r.why.clear();   // (a failed row: the new download takes its place; a ready row's "old file kept" goes)
+            r.held = false;
+            g_dl = d;
+        }
+    }
+    if (!why.empty()) {
+        std::cout << "Road data: download of " << L(d->id) << " refused - " << L(why) << std::endl;
+        post_ack(req, false, why);
+        return why;
+    }
+    post_ack(req, true, "");   // (the log line "downloading <id> (N MB)" comes with the size: download_total)
+    changed();
+    return "";
+}
+
+void download_total(const DownloadP& d, int64_t total) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    auto it = g_regions.find(d->id);
+    if (g_dl == d && it != g_regions.end() && it->second.job == Job::Downloading) {
+        if (it->second.job_bytes == 0 && total > 0) std::cout << "Road data: downloading " << L(d->id) << " (" << mb(static_cast<uint64_t>(total)) << ")" << std::endl;
+        it->second.job_bytes = static_cast<uint64_t>(std::max<int64_t>(0, total));
+    }
+    g_dirty.store(true);
+}
+
+void download_end(const DownloadP& d, bool ok, const std::string& why_in) {
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_dl != d) return;   // (ROADS_DEL gave up waiting for it: the row and the file went without it)
+    }
+    std::string why = why_in;
+    const std::string part = download_path(d->id), final_path = in_dir(d->id + ".osm.pbf");
+    bool placed = false;
+    {   // rule S38: the files only while the download is still the store's (a Cancel that gave up on it
+        // marks it abandoned under this lock)
+        std::lock_guard<std::mutex> fl(d->fmu);
+        if (!d->abandoned.load()) {
+            if (ok && !d->cancel.load()) {
+                // from here an upload's path (rule S23): the extract with its name (rule S21), then queued
+                write_names(names_path(d->id, true), d->src, d->name);
+                if (fs_replace(part, final_path) != 0) {
+                    why = std::string("Can't put the file in place: ") + std::strerror(errno);
+                    remove_quiet(names_path(d->id, true));
+                } else {
+                    placed = true;
+                    fs_fsync_dir(DIR);
+                }
+            }
+            if (!placed) remove_quiet(part);
+        }
+    }
+    const bool cancelled = !placed && why.empty();
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        auto it = g_regions.find(d->id);
+        if (g_dl == d && !d->abandoned.load() && it != g_regions.end() && it->second.job == Job::Downloading) {
+            Region& r = it->second;
+            if (placed) {
+                r.job = Job::Queued;
+                r.job_bytes = static_cast<uint64_t>(std::max<int64_t>(0, d->got.load()));
+                r.qseq = ++g_qseq;
+            } else if (cancelled) {
+                r.job = Job::None;   // (rule S25: a region that was ready stays ready)
+                r.job_name.clear();
+                r.job_src.clear();
+                if (!r.has_file && !r.bad_file) g_regions.erase(it);
+            } else {
+                // rule S24: failed with the sentence; a ready region stays ready and says it (rule S26)
+                set_failed(r, why);
+                if (!r.has_file) { r.name = r.job_name; r.src = r.job_src; }
+                r.job_name.clear();
+                r.job_src.clear();
+            }
+        }
+        if (g_dl == d) g_dl.reset();
+    }
+    changed();
 }
 
 }  // namespace roads

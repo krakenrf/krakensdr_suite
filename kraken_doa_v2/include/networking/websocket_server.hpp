@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include "App.h"
 
@@ -17,4 +18,11 @@ public:
     // slow link drops frames instead of being closed; nothing is queued.
     static void publish_video(std::string msg);
     static bool auth_enabled();   // an API token is configured
+    // One page's answer (road data's ROADS_CAT / ROADS_ASK). current_page(): the
+    // serial of the page socket whose command is being handled (uWS loop; 0 = not
+    // a page's own message). send_to_page: any thread - deferred onto the uWS
+    // loop, sent only if that socket is still open (a serial is never reused, so
+    // a later page at the same address gets nothing), else dropped.
+    static uint64_t current_page();
+    static void send_to_page(uint64_t page, std::string json);
 };

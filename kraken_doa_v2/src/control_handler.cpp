@@ -3443,10 +3443,11 @@ string ControlHandler::apply_command(string_view message) {
         // position); answered by {"phone_pos":...}. GET_PHONE: from anyone
         if (mobilepos::is_command(message))
             return mobilepos::handle_command(message, from_page && !g_replaying_settings.load());
-        // Road data for directions (roads_store.cpp, docs/dev/navigation.md rule S13):
-        // ROADS_DEL from a page's own socket only - never the replay, the AI assistant,
-        // a scanner; not persisted, not echoed (answered with the {"roads":...} state and
-        // its ack); allowed during a playback. GET_ROADS: from anyone
+        // Road data for directions (roads_store.cpp, roads_fetch.cpp; docs/dev/navigation.md
+        // rules S13, S22): ROADS_DEL, ROADS_CAT, ROADS_ASK, ROADS_GET from a page's own socket
+        // only - never the replay, the AI assistant, a scanner; not persisted, not echoed
+        // (answered with the {"roads":...} state and its ack; ROADS_CAT / ROADS_ASK to the
+        // asking page alone); allowed during a playback. GET_ROADS: from anyone
         if (roads::is_command(message))
             return roads::handle_command(message, from_page && !g_replaying_settings.load());
         // Directions (nav_guide.cpp, docs/dev/navigation.md rule G1): NAV_GO / NAV_STOP

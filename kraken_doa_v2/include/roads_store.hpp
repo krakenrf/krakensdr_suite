@@ -16,9 +16,11 @@
 // socket only (never the replay, the assistant, scanners; never persisted;
 // allowed during a playback); GET_ROADS from anyone.
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -50,6 +52,7 @@ void set_release_hook(std::function<void(const std::string& id)> fn);
 struct Reply {
     int code = 500;
     std::string body;   // plain text: the id (200) or a sentence for the user
+    bool close = false; // the connection closed with it (an upload a new try replaced: rule S34)
 };
 using Done = std::function<void(Reply)>;   // called once, on any thread
 
@@ -75,5 +78,39 @@ bool upload_data(const UploadP& u, std::string_view chunk, bool* pause);
 void upload_on_drain(const UploadP& u, std::function<void()> f);   // called once on any thread
 void upload_finish(const UploadP& u);   // the whole body is there
 void upload_abort(const UploadP& u);    // the client went away (rule S5): nothing answered
+
+// --- for roads_fetch.cpp: a download is an upload from the extract server (rules S21 - S28) ------
+struct Download {
+    std::string id;     // the region's id (rule S21)
+    std::string name;   // the catalogue's name ("New Zealand")
+    std::string src;    // the catalogue id ("new-zealand", "us/georgia")
+    std::string url;    // the extract's address (checked: rule S20)
+    std::atomic<int64_t> total{0}, got{0};   // the server's length; bytes held in <id>.upload
+    std::atomic<bool> cancel{false};          // ROADS_DEL, the receiver's stop
+    int64_t t0_ms = 0;
+    // rule S38: a Cancel that gave up waiting for the thread sets `abandoned` (under fmu); the thread and
+    // download_end touch <id>.upload / .osm.pbf / .name.next only under fmu and while it is false
+    std::mutex fmu;
+    std::atomic<bool> abandoned{false};
+};
+using DownloadP = std::shared_ptr<Download>;
+// The free space rule S6 asks for an extract of `length` bytes of region `id` (*need), and
+// whether it may come: "" = yes, else the sentence (the room, the region count)
+std::string room_for(const std::string& id, int64_t length, int64_t* need);
+// The row `downloading` (rule S23; from the ack on, before any request: rule S35 - total 0 until the
+// server's first answer): "" = taken (the download is the one running; its ack published), else the
+// refusal (its ack published when req is usable). Takes the store's lock only (any thread)
+std::string download_begin(const std::string& req, const DownloadP& d);
+// The server's length (a changed file): the row's bytes
+void download_total(const DownloadP& d, int64_t total);
+// Its end (the download's thread): ok = <id>.upload holds the whole extract and passed rule S4's
+// test - from here the upload's path; else the sentence (failed; "" = cancelled: nothing said)
+void download_end(const DownloadP& d, bool ok, const std::string& why);
+// The part file of a download of `id` (roads/<id>.upload)
+std::string download_path(const std::string& id);
+// An ack in the roads broadcast for a command of the fetch side (posted to the store thread)
+void post_ack(const std::string& req, bool ok, const std::string& error);
+// Control characters, direction controls and invalid UTF-8 removed, trimmed, at most max chars
+std::string clean_text_of(std::string_view s, size_t max_chars);
 
 }  // namespace roads

@@ -16,6 +16,10 @@ and the query list in `src/control_handler.cpp`; `roads::start()` /
 `include/config.hpp`; the page's "Road data" part in `kraken_doa.html`
 (OFFLINE MAPS section, `rd*` functions, `offRoadsOpen()`).
 
+Downloads by the receiver (`ROADS_CAT` / `ROADS_ASK` / `ROADS_GET`, the
+`downloading` job, names kept in `<id>.name`, `cut`, the upload route's
+idle timer, the page's region search): `nav-road-download.md`.
+
 ## 1. The store as built
 
 **One store thread** owns the folder, the queue and the importer. The uWS
