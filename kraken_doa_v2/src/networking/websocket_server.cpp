@@ -109,6 +109,7 @@ struct PerSocketData {
     size_t full_off = 0;
     uint32_t full_id = 0;
     uint8_t full_flags = 0;
+    uint64_t page_serial = 0;     // this socket's number (WebSocketServer::send_to_page): grows at every open, never reused
 };
 
 // Data-stream subscription bits (the heavy/optional streams).
@@ -462,6 +463,11 @@ void handle_sweep_full(WS* ws, string_view arg) {
 // second - for the page's network rate. No counter (other platforms): no
 // message. Junk is ignored
 std::unordered_set<ClientWS*> g_net_sockets;   // sockets with NET_STATS on (uWS loop only)
+// WebSocketServer::send_to_page: the open sockets by their serial (uWS loop only). A serial is never
+// given twice, so an answer for a page that closed never reaches a later socket at the same address
+std::unordered_map<uint64_t, ClientWS*> g_page_by_serial;
+uint64_t g_page_serial_next = 0;
+thread_local uint64_t g_page_serial_cur = 0;   // the page whose command is being handled (0 = none)
 template<typename WS>
 void send_net_stats(WS* ws, int64_t now) {
     PerSocketData* ud = ws->getUserData();
@@ -1762,6 +1768,8 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
                 return;
             }
             std::cout << "[WS] Client CONNECTED! Total clients: " << count << std::endl;
+            ws->getUserData()->page_serial = ++g_page_serial_next;   // (send_to_page)
+            g_page_by_serial[ws->getUserData()->page_serial] = ws;
 
             if (auth_required()) {
                 const std::string ip(ws->getRemoteAddressAsText());
@@ -1882,7 +1890,9 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
 
             // a page's own command (power commands are taken only from here)
             mobilepos::PageSocket page_sock(reinterpret_cast<uintptr_t>(ws));   // (Phone: which page sends a fix)
+            g_page_serial_cur = ws->getUserData()->page_serial;   // (send_to_page: who asked)
             ControlHandler::handle_page_message(message);
+            g_page_serial_cur = 0;
         },
         
         // a socket's queue drained: the next parts of its full set (SWEEP_FULL)
@@ -1893,6 +1903,7 @@ uWS::SSLApp WebSocketServer::create_ssl_app() {
 
         .close = [](auto* ws, int code, string_view reason) {
             mobilepos::socket_closed(reinterpret_cast<uintptr_t>(ws));   // the page giving the phone position: at once (rule M13)
+            g_page_by_serial.erase(ws->getUserData()->page_serial);
             g_pending_auth.erase(ws);
             g_spec_sockets.erase(ws);
             if (g_sweep_sockets.erase(ws)) publish_sweep_views();
@@ -2297,6 +2308,18 @@ void WebSocketServer::broadcast_json_message(const string& json) {
         if (global_ssl_app) {
             global_ssl_app->publish(TOPIC_CTL, json_copy, uWS::TEXT, false);
         }
+    });
+}
+
+uint64_t WebSocketServer::current_page() { return g_page_serial_cur; }
+
+void WebSocketServer::send_to_page(uint64_t page, std::string json) {
+    if (!global_ssl_app || !loop || !page || json.empty()) return;
+    // (the set and the send on the uWS loop only; a page that closed meanwhile: dropped)
+    loop->defer([page, json = std::move(json)]() {
+        auto it = g_page_by_serial.find(page);
+        if (it == g_page_by_serial.end() || it->second->getUserData()->page_serial != page) return;
+        it->second->send(json, uWS::TEXT);
     });
 }
 

@@ -46,6 +46,14 @@ constexpr int64_t ROADS_FREE_RESERVE = 512LL * 1024 * 1024;    // kept free on t
 constexpr double ROADS_SPACE_FACTOR = 2.5;                     // an upload needs its length x this + the reserve free
 constexpr int ROADS_IMPORT_MEM_MIN_MB = 128;                   // the importer's --mem-mb: an eighth of the RAM within these
 constexpr int ROADS_IMPORT_MEM_MAX_MB = 2048;
+// Downloading road data (navigation.md section 6a, roads_fetch.cpp): the extract server's region index
+// (KRAKEN_ROADS_CATALOG replaces the address - a mirror, the tests; never from a page)
+constexpr const char* ROADS_CATALOG_URL = "https://download.geofabrik.de/index-v1.json";
+constexpr int64_t ROADS_CATALOG_MAX_BYTES = 16LL * 1024 * 1024;   // a larger index: no catalogue
+constexpr int ROADS_CATALOG_MAX = 2000;                           // entries kept
+constexpr int64_t ROADS_CATALOG_MAX_AGE_S = 86400;                // a younger copy is used without a request
+constexpr int ROADS_GET_RETRIES = 8;                              // breaks in a row before a download fails
+constexpr int ROADS_GET_TIMEOUT_S = 60;                           // no byte for this long: a break
 
 // Directions: the router and the guidance (docs/dev/navigation.md section 11, nav-router.md)
 constexpr int NAV_TICK_MS = 500;                 // the guidance's tick
