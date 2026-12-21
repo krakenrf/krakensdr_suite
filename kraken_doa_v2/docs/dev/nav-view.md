@@ -163,6 +163,12 @@ frame (`.dv-lab`, the screen's size at the device's ratio):
 - a fill: each subpath cut at the near plane (Sutherland-Hodgman on w),
   projected, filled with its own rule.
 
+**Contract (accepted 2026-12-21, rule V32's wording).** A translucent
+wide line is drawn as one filled outline on the ground (one coverage:
+no darker joins or overlaps); a line is never thinner on the screen than
+`min(1, its width)` CSS px (a hairline floor: a line drawn thinner than
+1 px keeps its own width).
+
 A filled outline of a line about 1 px wide shows up to a fifth too faint
 in Chromium (the rasterizer's coverage of a thin polygon), the canvas's
 stroke does not: hence the stroke for thin lines. Chromium's `closePath`
