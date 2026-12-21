@@ -1,5 +1,6 @@
 #include "globals.hpp"
 #include "config.hpp"
+#include "net_ports.hpp"
 #include "utils/log_sanitize.hpp"
 #include "signal_processing/fft_processor.hpp"
 #include "signal_processing/noise_floor.hpp"
@@ -263,6 +264,13 @@ int main(int argc, char* argv[]) {
     cout.rdbuf(&san_out);
     cerr.rdbuf(&san_err);
 
+    // Port overrides (include/net_ports.hpp): one that is not a port stops
+    // the start - a fallback to 8091 / 8092 would reach the live heimdall
+    if (const std::string bad = net_ports::check(); !bad.empty()) {
+        cerr << "Error: " << bad << " is not a port number (1-65535)" << endl;
+        return 1;
+    }
+
     // Store in global for use by other modules (MUSIC processor, beamformer, UI)
     active_num_elements.store(num_elements);
 
@@ -292,7 +300,7 @@ int main(int argc, char* argv[]) {
     cout << "KrakenSDR DoA for Heimdall - Raw Data Buffering Mode" << endl;
     cout << "=======================================================================" << endl;
     cout << "Active Elements: " << num_elements << " (of " << DOA_NUM_ELEMENTS << " max)" << endl;
-    cout << "Web UI: https://krakensdr:" << WEB_PORT << " (HTTPS required)" << endl;
+    cout << "Web UI: https://krakensdr:" << net_ports::web() << " (HTTPS required)" << endl;
     if (wb_variant_enabled.load()) {
         cout << "Mode: KrakenSDR WIDEBAND variant (IF " << WB_VARIANT_IF_HZ / 1e6
              << " MHz, high/low mixing-side control in web UI)" << endl;
