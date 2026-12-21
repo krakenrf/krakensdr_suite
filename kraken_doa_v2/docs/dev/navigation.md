@@ -1545,7 +1545,7 @@ V26. **Kept per browser** (`kraken_drive_view`):
     `"heading"`, `"tilted"` per situation) is read as its pair. A press
     of either button changes the present situation's choice; directions
     starting or ending set that situation's pair (starting also turns
-    Follow on, as today).
+    Follow on, as today - also when a drag had turned it off).
 V27. **Follow off keeps the view.** A drag moves the map under the
     finger and turns Follow off - nothing else: the tilt stays, the
     bearing stays what it was at the press, the zoom stays. The ground
@@ -1553,9 +1553,12 @@ V27. **Follow off keeps the view.** A drag moves the map under the
     drag (within 2 px, for a press in the free part below the faded far
     end; above it the drag moves the map as if pressed at the fade's
     lower edge). While Follow is off the camera stands, the bearing
-    does not turn with the heading, and a pinch, the wheel and a
-    double-click zoom about the pointer's ground point, + / - about the
-    free part's middle. Rule V4's Pick on the map holds as it stands.
+    does not turn with the heading, and the wheel and a double-click
+    zoom about the pointer's ground point, + / - about the free part's
+    middle. A pinch keeps the ground point that was under the fingers'
+    middle at its start under their middle as they move (so two
+    fingers moving together also pan). Rule V23's street zoom acts
+    only with Follow on. Rule V4's Pick on the map holds as it stands.
 V28. **The vehicle while Follow is off**: the arrow of rule V5 at the
     vehicle's own place on the map, turned to its heading as the screen
     sees it, moving with the ticks (rule V7's easing); not drawn when
@@ -1570,7 +1573,8 @@ V30. **The buttons with Follow off** change the picture about the free
     becomes the vehicle's heading of that moment and stands.
     **Whole route** (rule C13): Follow off, the route fitted, north up
     and top down for that look only - nothing stored, both buttons
-    showing it; Follow on brings the situation's pair back.
+    showing it; Follow on brings the situation's pair back. A press of
+    either button during that look stores the pair it gives.
 V31. **North up + Top down** is the untouched map of rule V12, Follow
     on or off: no plane, no transform, no extra canvas. Every other
     pair runs on the camera. North up + Tilted with Follow on: the
@@ -1592,8 +1596,8 @@ V32. **Sharp at any tilt.** In every view on the camera, the line work
     where its pieces meet. What may stay a stretched picture: picture
     tiles (rule V10), colour fields that are soft by nature (the heat
     map; the viewshed, signal and range layers) and pictures (icons) -
-    these lie under the sharp line work. Rule V8 (within 2 px of the base map), rule V9
-    (text) and rule V13 (cost, measured again with the 100,000-point
+    these lie under the sharp line work. Rule V8 (within 2 px of the
+    base map), rule V9 (text) and rule V13 (cost, measured again with the 100,000-point
     route, the rings and the lobe on the screen) hold for it. Where
     two things overlap, what lies on top in North up lies on top here -
     exceptions are listed in *nav-view.md* with their reason.
