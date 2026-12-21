@@ -396,6 +396,12 @@ int main(int argc, char* argv[]) {
             char* end = nullptr;
             const long v = std::strtol(c.c_str() + 14, &end, 10);
             if (end == c.c_str() + 14 || *end != 0 || !bhist::set_arch_days(static_cast<int>(v), false)) bhist::set_arch_days(0, false);
+        } else if (c.rfind("BRG_KEEP_H:", 0) == 0) {
+            // (W24: By time known before the first pass - and the audio's size limit not applied before it)
+            char* end = nullptr;
+            const long long v = std::strtoll(c.c_str() + 11, &end, 10);
+            if (end == c.c_str() + 11 || *end != 0 || !bhist::set_keep_h(v, false)) bhist::set_keep_h(0, false);
+            baud::set_time_rule(bhist::keep_h() > 0, 0);
         } else if (c.rfind("BRG_HIST_IDS:", 0) == 0) {
             bhist::set_ids_enabled(std::atoi(c.c_str() + 13) != 0);
         } else if (c.rfind("BRG_AUD_MB:", 0) == 0) {

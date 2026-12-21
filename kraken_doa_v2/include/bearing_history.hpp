@@ -190,6 +190,13 @@ bool set_arch_mb(double mb, bool from_page);
 bool set_arch_days(int days, bool from_page);
 double arch_mb();
 int arch_days();
+// (W24) BRG_KEEP_H:<hours> - what is kept: 0 By size (the limits above, the audio's BRG_AUD_MB), 1 - KEEP_MAX_H By
+// time: the newest that many hours recorded of the bearings (the store and its archives) and the audio, the older
+// deleted oldest first; the archives' size and age limits and the audio's size limit do not apply then, the disk's
+// reserve does (its oldest first). from_page: the grace as for the limits above
+constexpr int64_t KEEP_MAX_H = 36500LL * 24;
+bool set_keep_h(int64_t h, bool from_page);
+int64_t keep_h();
 // a size limit changed from a page (BRG_HIST_MB): deletions wait the grace too
 void limit_changed_from_page();
 // {"brg_arch":{ver, dir, files:[...]}} (BRG_ARCH_LIST)

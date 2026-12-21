@@ -424,6 +424,10 @@ of their own, past which their oldest files are deleted.
   could delete applied (meta `lim_applied`); a start with other limits
   (changed while the receiver was off, or a page changed them and the
   receiver restarted within the grace) begins with a full grace.
+- **By time** (2026-12-21, `BRG_KEEP_H`): instead of the MB limits, the last
+  N hours RECORDED of the store and the archives together (and of the audio);
+  the store's `BRG_HIST_MB` still decides what moves into the archives. See
+  "By size or by time" below.
 - **Defaults, why**: `BRG_ARCH_MB` 1000 = twice the store: the disk use by
   default is at most ~1.5 GB (~5 % of a 32 GB card), measured (below) at
   ~3-7 MB per VFO and day at 1 s - a few hundred VFO-days; the user asked
@@ -7743,6 +7747,136 @@ the six-aircraft ADS-B scene; headless Chromium, real clicks; before = d846a8ee'
   on chip 1) -> 5 of 5 runs 19 of 19.
 - Unchanged: `t_idheat.py` 45 of 45 (and its `old` run on the older receiver 8 of 8), `t_idday.py` 21 of 21. (A second
   `t_idheat` run on d846a8ee's page stopped at step 3: B's moment a gap, its chip gone - the same defect.)
+
+## By size or by time (2026-12-21, work order W24)
+
+**What.** Recording settings has **Limits: By size / By time**. By size (the default) is the MB limits as before
+(`BRG_HIST_MB`, `BRG_ARCH_MB`, `BRG_ARCH_DAYS`, `BRG_AUD_MB`). By time (`BRG_KEEP_H:<h>`, 1 - 876000; the page:
+**Keep last** N hours or days) keeps the last N hours recorded of the bearings - the store and the archives together -
+and of the audio; what is older goes, oldest first in recording order. Archives are on in By time (no size or day
+limit of their own); the store's `BRG_HIST_MB` still decides when its oldest moves into an archive. The storage
+popup (the Timeline's storage button) shows what is used, what both stores write an hour, and the time: By size
+"Bearings left: full in ~2 d 4 h", "Bearings hold: ~5 d", "Audio holds: ~20 h", "Then the oldest is overwritten";
+By time "Keeps: last 3 d recorded, now 1 d 3 h", "3 d need: ~1.2 GB, 40 GB free", "Disk holds: ~400 d at 15 MB/h".
+
+**Why.** The user (2026-12-21): "We should also add an option to choose between file size limits for the log files,
+or time limits (eg keep 3 days of data before overwriting the old). File size limits will be useful for the Pi with
+small disk space, and time based limits useful for those running on PCs with lots of HDD space (the stats pulldown
+should show how many days/hours of recording we have left on disk based on what we're recording)."
+
+**Rules.**
+- **Time recorded, not calendar time.** N hours = the newest N x 3600 seconds that hold bearings, counted back from
+  the newest (the store's chunks' `nsec`, then the archives' files: each file's recorded seconds = its busiest
+  track's per-second rows, `file_rec_s`). Why: it is what `BRG_ARCH_DAYS` already counts (days recorded), no clock
+  decides (a clock that jumps cannot make data look old), a receiver off for a week keeps its last N hours instead of
+  waking to an empty store, and it matches "overwriting the old": nothing goes until new data comes. The audio uses
+  the same cut: the bearings' oldest kept second (`keep.cut`) - audio ending before it goes, so both cover the same
+  time. A file's estimate is a lower bound (a file is deleted only when the time without it still reaches N); the
+  archive parts in By time span at most N / 8 (1 h - 1 day), so what is kept past N is at most an eighth more.
+- **The disk wins - one shortfall for both stores** (fix round 1). By time has no size bound, so under 100 MiB
+  (`RESERVE`) + 50 MiB (`DISK_SLACK`) free the rotation pass (`bearing_rotate.cpp` `disk_cut`, every 60 s) works out
+  the shortfall less what both files give back (their free pages, and pages given back but not yet cut from the file
+  - WAL mode: at the next checkpoint), then walks the oldest data of BOTH stores together - the store's chunks (their
+  bytes scaled to the store's used bytes), the archive files, the audio's minutes (`baud::disk_items`, a read-only
+  look) - by their last second, oldest first, until the bytes reach it, and no further: one cut second. The store's
+  chunks and the files before it go (the time rule's path); the audio is told the later of the bearings' oldest kept
+  second and that cut (`set_time_rule`), so it is never older than the bearings. Under the margin both stores give
+  their free pages back at once (256 a step, a passive checkpoint between). The audio no longer cuts for the disk on
+  its own - before, each store took the whole shortfall as its own (on the same 200 MB test disk one run kept 9.8 h,
+  another 12 min, by which store's pass came first). Never the protected newest (600 s of bearings, 60 s of audio):
+  the audio's reserve stop is the last word. The rotation's own disk rule for an archive write (archives deleted
+  for room, or a unit deleted, not archived) stays. The status then says `keep.short` true and `keep.s` (kept) until
+  the kept time reaches N again (a cut in the grace counts; held in memory - after a restart it is said again at the
+  next cut); the page: "Disk full: 2 d 5 h recorded, not 3 d" (a warning on the storage button: "disk full"). Before
+  that, the page warns when the free disk can't hold N at the rate written now: "Disk holds ~2 d 5 h, not 3 d". The
+  time kept is time recorded, each hour at its own rate, and "Disk holds" names today's rate ("~3 h at 14 MB/h"): a
+  disk that kept 29 h of a quiet recording and holds 3 h of a busy one reads without contradiction (round 2,
+  2026-12-21; before: "keeping 29 h" beside "~3 h at this rate").
+  The log: "Bearing history: the disk is short by 47 MB past the free pages: the oldest before <UTC> go (store 32
+  MB, archives 0 MB, audio 14 MB)". Test switch `KRAKEN_REC_TEST_ARCH_DELAY_S`: the first pass later (the audio's
+  writer runs first).
+- **The grace and the rules before.** A change from a page starts the 10-minute grace (nothing more is deleted
+  until it ends) when it can delete more: size to time, time to size, a shorter time; a longer time applies at once.
+  During it the looser of the old and the new holds (size and time: archives on with no bound). The limits text in
+  the store's meta (`lim_applied` / `lim_pending`) gets a 4th field (hours) only in By time; By size writes the old
+  3-field text, so an older receiver reads it. Protection of the last 600 s, recording order, `recover()`, the
+  rotation's crash points: as before (the time rule's deletions go through the same `drop()`).
+- **Compatibility.** The MB limits stay set in By time and apply again in By size (`BRG_ARCH_MB:0` does not turn
+  the archives off in By time). An older page shows them as set although only `BRG_HIST_MB` acts in By time (when the
+  store's oldest moves to an archive); the page of 2026-12-21 hides them there. An older receiver (no `keep_h`): no
+  Limits row, the popup as before.
+- **The rates.** `brg_hist.rate` = the store's used bytes added by the worker's commits over the last hour (since
+  the start when shorter, at least 60 s; -1 measuring; not during a playback); `audio.rate_h` the audio's written
+  bytes over the last hour. The popup's estimates take the archives' bytes per store byte as measured once both hold
+  an hour of recording (else 0.25: an archived day of 2026-11-24 took 4.7 of 21.5 MB).
+- Files: `bearing_rotate.cpp` (time rule, `over_time`, `file_rec_s`, the disk bound), `bearing_history.cpp`
+  (`BRG_KEEP_H`, the limits text, grace, status, rate), `bearing_audio.cpp` (`set_time_rule`, `bound()`, `rate_h`),
+  `bearing_recs.cpp` (`test_free`: `KRAKEN_REC_TEST_FREE_MB`, new `KRAKEN_REC_TEST_DISK_MB` = a disk of n MB holding
+  only the recordings), page `drKeep*`, `bhKeepCalc`, `baCount`.
+
+**Tests** (scratch `jobs/c76725df/tmp/w24/`; stack on 29700-29704, FM programme scene, `KRAKEN_LOGRET_GRACE_S=60`;
+`seed.py`: a real 3-minute recording with 3 days of bearings and audio put before it in the writer's layout):
+- **By time, 1 day on 3 days** (`e2e/t_keep.py a2 main`, 57 of 57; `out/keep_a2_main.out`, counts
+  `out/keep_a2_counts_{before,after}.json`): per-second rows per UTC day before 12-18 60840, 12-19 86400, 12-20 86400,
+  12-21 28137, audio chunks 3060 / 4320 / 4320 / 2786; after the grace 12-20 59940, 12-21 28383 (86464 s kept, the
+  status' `keep.s` 86449), audio 12-20 3000, 12-21 2924 - none ending before the bearings' oldest second. The page's
+  journey: Limits By size -> By time (label click + arrow key: 3 days, the default), 1 day typed, 30 + the unit
+  hours, 24 hours, 0 refused with a message; the size limits hidden, the grace said; back to By size; an older
+  receiver (its status without the new members): no Limits row, the popup as before; no page error.
+- **By size unchanged** (`bysize.sh`, the same seed and limits 30 / 20 / 20 MB on 5215e29b and on this build;
+  `out/k1size_{old,rx}_{before,after}.json`): both archived 48 parts into the same 3 files (seq, bytes, spans
+  equal), kept chunks 2451 - 4329 and the same oldest second, the audio's oldest the same.
+- **A disk too small** (`t_keep.py d2 disk`, 9 of 9, `KRAKEN_REC_TEST_DISK_MB=200`, By time 3 days replayed; 61 MB
+  free at the start): the disk rule cut both stores (free 165 MB after), the newest kept, `keep.short` true with
+  `keep.s` 711; the storage button "disk full" without a press, the popup "Disk full: keeping 12 min, not 3 d".
+  A first run (d1) found the flag reset by the start's grace (`keep_s` 0 then) - fixed (`disk_cut_seen`).
+- **The popup's numbers**: Writes "15 MB/h (last 11 min)" against 15.24 MB/h measured from the status' bytes over
+  11 min (bearings 1.81, audio 13.43); Bearings hold / left and Audio holds within 5 % of the same sums from the status
+  (the seed's store 65.8 of 500 MB: "full in ~103 d", "~104 d"; audio "~38 h"); By time "24 h need ~360 MB, 485 GB
+  free" (computed 359.9 MB). Screenshots `e2e/shots/keep_a2_*` (1920 and 390 px: setting and popup, both modes),
+  `keep_d2_pop_disk_1920.png`.
+- **The existing journeys** (`run_w24.sh`, fresh stacks): t_rec2 51 -> 52 of 52 (the base's one failure, "the
+  present recording went on", came under load ~28), t_rrec 92 -> 92 of 92, t_bar 65 -> 65 of 65, and t_bar with this
+  page on the base receiver 65 of 65 (`out/<journey>_{before,after,oldrx}.out`).
+- **Not run**: MinGW / zig syntax checks (neither installed here), the Pi, a real multi-day recording.
+
+- **Fix round 1: one disk shortfall for both stores** (`disktest.sh` + `e2e/disk_watch.py`: the status and both
+  stores every 15 s for 300 s; `disk_cmp.py`; `out/disk_<run>.jsonl`, `out/disk_<run>.rx.txt`). Before: on the same
+  200 MB test disk (`KRAKEN_REC_TEST_DISK_MB=200`, the 3-day seed, By time 3 days) one run kept 9.8 h, another 12 min,
+  depending on which store's pass came first. After, 3 runs with the first rotation pass at once (p0), 40 s late
+  (p40: the audio's writer first; `KRAKEN_REC_TEST_ARCH_DELAY_S`, which holds the start's wakes too) and a random
+  22 s (pr22): the first cut at 2 / 43 / 22 s ("short by 47.6 MB past the free pages: store 32.7 MB, audio 14.9 MB"),
+  a second a minute later for what the estimate missed (8.5 / 7.7 MB), then a few hundred kB a pass for what the
+  recording adds. From t ~240 s all three keep the same oldest second (kept 104753 / 104754 / 104756 s recorded),
+  before that within 120 s (two 60-s chunks); the free disk 157.1 - 157.3 MB after 180 s against the margin 157.3 MB
+  (100 MiB reserve + 50 MiB); the audio's oldest 120 - 1140 s after the bearings' (the next burst), never before.
+  Only audio big (`seed.py ... 3 1 90`: 396 MB of audio, 65 MB of bearings, a 560 MB disk; a0, a40): the cut takes
+  both stores' oldest hours together - "store 5.2 MB, audio 31.7 MB" -, free 157.0 - 157.2 MB after 180 s, the kept
+  spans 540 - 600 s of 2.8 days apart (~1 MB). Found on the way and fixed: a second pass right after the first cut
+  saw its space not yet back (the audio still deleting, the store's pages in its WAL) and cut again (free 172.9 MB,
+  15.6 MB over): now the audio before the last cut still in its file counts as room, the pages given back but not yet
+  cut from a file and a WAL past its 4 MB limit count as room, and no new disk cut within 60 s of the last.
+- **A file being written (W21's Continue writing, round 2).** Its bearings come from the worker's rows, not the
+  store: a cut never touches them. A zip's audio is read again from the audio store at every commit, from its load on
+  (the session's earlier entries are replaced by the longer ones), so while a zip is written the audio store keeps
+  everything from its load (less 2 s) against the size limit, By time and the disk (`brec::audio_pin_ms()`,
+  `bearing_audio.cpp` bound(); the arbiter is not offered those minutes and takes the bearings' oldest instead).
+  The audio's reserve stop stays the last word. The bearings' lanes named in the zip's manifest come from the store:
+  on a short disk a session longer than the store keeps names fewer decimators.
+  Test (`w24/pintest.sh` + `e2e/t_pin.py`, `out/pin_p3.out`): an empty store on a 155 MiB test disk (By time 3 d,
+  the arbiter cutting up to the protected newest every pass), a zip export appended to for 13 min: the bearings'
+  oldest second went 108 s past the load, the audio's oldest stayed 2.4 s before it; 13 commits, each zip valid; at
+  the stop the zip's old entries byte for byte and each track's audio from its first packet after the load (0 / 14.6
+  / 14.1 s - the scene's squelch); after the stop the audio past the load went again. 11 / 11.
+- **Round 2 (the merges of W20, W22, W19, W21, W19 round 2 and mapOffPlace)**: t_keep main 57 / 57, disk 12 / 12
+  (new: the top line with "disk full" beside the storage button and no DoA chip at 1920 and 390, the popup's lines
+  agreeing), W19's t_bar 65 / 65, W21's t_rec2 52 / 52 (three runs while other jobs held the machine at a load of 20 - 70 lost audio
+  - the DSP starved, 200 - 330 overrun lines - and failed 1 - 2 audio checks; the receiver's CPU is the same as before
+  the merges, 23 vs 22 s in 90 s), W20's t_w20 28 / 28 and t_rrec 75 / 75, W21's t_app new 46 / 46,
+  kill_sql 9 / 9, kill_zip 11 / 11, t_pin 11 / 11.
+- **"Since" after a disk cut** (open point 3): the status' oldest follows the cut (it equals the store's MIN(t) of
+  secs and mins at every sample). The "Since 19:58" of the first tiny-disk run was real data: the protected newest
+  600 s recorded reached back past an hour's gap in the seed (chunks 4313 - 4320, 19:58 - 20:06).
 
 ## Storage: what a row costs, what compression gives (the study, 2026-11-25)
 

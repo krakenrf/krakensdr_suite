@@ -174,6 +174,8 @@ bool write_file_atomic(const char* path, const std::string& data) {
         // its archives (bearing_archive/): their size limit (MB, 0 = off) and age limit (days recorded, 0 = none)
         {"brg_arch_mb",              "BRG_ARCH_MB:",              VType::NUMBER, "1000"},
         {"brg_arch_days",            "BRG_ARCH_DAYS:",            VType::NUMBER, "0"},
+        // what is kept: 0 by size (the limits), else by time - the newest that many hours recorded (W24)
+        {"brg_keep_h",               "BRG_KEEP_H:",               VType::NUMBER, "0"},
         // its audio (bearing_audio.sqlite): recording on (off by default), its size limit (MB)
         {"brg_aud_enabled",          "BRG_AUD:",                  VType::BOOL,   "0"},
         {"brg_aud_mb",               "BRG_AUD_MB:",               VType::NUMBER, "500"},

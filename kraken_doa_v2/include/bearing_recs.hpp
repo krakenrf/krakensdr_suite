@@ -61,6 +61,9 @@ void data_changed();                                   // a frequency's history 
                                                        // recordings hold is figured again
 void files_changed();                                  // LOG_DELETE / LOG_LIST: a saved file gone is no longer named
 bool saving();                                         // a save job (or a zip export) runs (the export waits for it, and it for the export)
+// the disk's free bytes as the recordings' test switches see them (KRAKEN_REC_TEST_FREE_MB, KRAKEN_REC_TEST_DISK_MB;
+// unset: avail as it is) - every free-space check of the stores goes through it
+int64_t test_free(int64_t avail);
 // (W21, 2026-12-21) "Continue writing": a loaded file of doa_recordings/ - a DoA log (.sqlite / .db, a .csv of this
 // receiver's layout) or a saved recording's / an export's zip of this version - gets the new bearing rows (a zip also the
 // audio) from now on, beside the store's own recording; one at a time (bearing-history.md "Loaded data: read only or
@@ -73,5 +76,8 @@ bool append_busy(const std::string& file);             // that file is being wri
 // the status' member: ,"append":{"v":1[,"id","state","name","kind","since","t1","rows","bytes","ver","commit_ms","commits",
 // "every_s","err"]} - v: the capability (an older receiver has none: its page offers read only)
 std::string append_member();
+// (W24 round 2) a zip being written on: its load (epoch ms) - the audio store keeps its audio from there on against
+// the size limit, By time and the disk (bearing_audio.cpp bound(), disk_items); 0 none
+int64_t audio_pin_ms();
 
 }  // namespace brec

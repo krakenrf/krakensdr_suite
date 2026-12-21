@@ -1837,6 +1837,9 @@ body.rp-both .rp-vsplit:hover, body.rp-both .rp-vsplit.dragging {background:var(
 .lr-strip:not(.loaded) .lr-ld {display:none}
 /* (the audio's space, limit and Delete wrap as one: never the unit alone on a line) */
 .dr-aud-lim {display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+/* (the size limits, hidden while the limits are by time - drKeepRender) */
+#dr-mb-lim,#dr-aud-lim2 {display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+#dr-mb-lim[hidden],#dr-aud-lim2[hidden] {display:none}
 /* a file dragged over the map or the Bearings window */
 .map-pane.lr-drop::after,#info-body-brg.lr-drop::after {content:'Drop the DoA log here (CSV, or SQLite + its -wal file)';position:absolute;inset:8px;border:2px dashed var(--warn-t2);border-radius:6px;background:rgba(17,21,27,.65);color:var(--warn-t2);font-size:15px;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;z-index:8;pointer-events:none}
 #info-body-brg {position:relative}
@@ -4801,7 +4804,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
           <!-- the recording's settings (the top line's Recording; bhPopToggle): what the DoA Recording box of
                the sidebar held - an older receiver (no brg_hist interval_ms): its Start / Stop logger (#dr-legacy) -->
           <div class="view-pop bh-pop" id="bh-recpop" role="dialog" aria-label="Recording" hidden>
-            <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>bearings</b> of every VFO with DoA, <b>all the time</b> in coherent mode, on <span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>; past the size limit the oldest go. The <b>Timeline</b> shows them. For IQ or audio use the <b>IQ &amp; Audio Recorder</b>.</span></span></div>
+            <div class="vp-head">Recording <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip">Keeps the <b>bearings</b> of every VFO with DoA, <b>all the time</b> in coherent mode, on <span class="os-lin">the KrakenPi</span><span class="os-win">the receiver's computer</span>; past the limits the oldest go. The <b>Timeline</b> shows them. For IQ or audio use the <b>IQ &amp; Audio Recorder</b>.</span></span></div>
             <div id="dr-new" style="display:none">
               <div class="kv" id="dr-since-row"><span>Since</span><span id="dr-since">&mdash;</span></div>
               <!-- recordings (a receiver with brg_hist.rec - brcRender): the present one (the list itself: the
@@ -4811,11 +4814,22 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <div class="dr-rec-cur"><span class="s">Recording</span><span class="n" id="dr-rec-name">&mdash;</span><span class="s" id="dr-rec-since"></span></div>
                 <div class="dr-note" id="dr-rec-note" aria-live="polite"></div>
               </div>
+              <!-- (2026-12-21) the limits by size or by time (BRG_KEEP_H; a receiver with brg_hist.keep_h - drKeepRender) -->
+              <div class="ctrl-row" id="dr-keep-row" hidden>
+                <label for="dr-keep-mode" title="How the oldest recording is deleted">Limits</label>
+                <select id="dr-keep-mode" style="width:118px" aria-label="Limits by size or by time" title="Delete the oldest past a size, or past an age" onchange="drKeepMode(this.value)"><option value="size">By size</option><option value="time">By time</option></select>
+                <span class="help" tabindex="0" role="button" aria-label="Help">?<span class="tip"><b>By size</b>: past each MB limit the oldest goes; for a small disk. <b>By time</b>: keeps the last hours or days recorded, bearings and audio; for a big disk. Time not recording doesn't count. A full disk always loses the oldest first.</span></span>
+              </div>
+              <div class="ctrl-row" id="dr-keep-n-row" hidden>
+                <label for="dr-keep-n" title="Recording kept, bearings and audio">Keep last</label>
+                <input type="number" id="dr-keep-n" min="1" max="876000" step="1" style="width:62px" aria-label="Keep last" title="Hours or days of recording to keep" onkeydown="if(event.key==='Enter')this.blur()" onchange="drKeepSet()">
+                <select id="dr-keep-u" style="width:80px" aria-label="Keep unit" title="Hours or days" onchange="drKeepSet()"><option value="h">hours</option><option value="d">days</option></select>
+              </div>
               <div class="ctrl-row">
                 <label title="Space the recording uses on the receiver">Stored</label>
-                <span id="dr-used" class="dr-used">&mdash;</span><span class="u">of</span>
+                <span id="dr-used" class="dr-used">&mdash;</span><span id="dr-mb-lim"><span class="u">of</span>
                 <input type="number" id="dr-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Size limit" title="Size limit (20 - 100000 MB); past it the oldest are deleted" onkeydown="if(event.key==='Enter')this.blur()" onchange="drSetMb(this)">
-                <span class="u">MB</span>
+                <span class="u">MB</span></span>
               </div>
               <!-- the data points (LOG_GATE / LOG_GATE_M / LOG_INTERVAL, brg_hist.gate) - drRender / drSetGate*;
                    a receiver without brg_hist.gate: the old "Rows every" below -->
@@ -4848,9 +4862,9 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <div class="ctrl-row">
                   <label title="Space the recorded audio uses on the receiver">Audio</label>
                   <input type="checkbox" class="sw" id="dr-aud2" aria-label="Record audio" onchange="baSetRec(this.checked)">
-                  <span class="dr-aud-lim"><span id="dr-aud-used" class="dr-used">&mdash;</span><span class="u">of</span>
+                  <span class="dr-aud-lim"><span id="dr-aud-used" class="dr-used">&mdash;</span><span id="dr-aud-lim2"><span class="u">of</span>
                   <input type="number" id="dr-aud-mb" min="20" max="100000" step="10" style="width:62px" aria-label="Audio size limit" title="Audio size limit (20 - 100000 MB); past it the oldest audio is deleted" onkeydown="if(event.key==='Enter')this.blur()" onchange="baSetMb(this)">
-                  <span class="u">MB</span>
+                  <span class="u">MB</span></span>
                   <button type="button" class="btn sm" id="dr-aud-del" onclick="baDelete()" aria-label="Delete audio" title="Delete all recorded audio; the bearings stay"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg></button></span>
                 </div>
                 <!-- ("Audio quality", 2026-12-18) the Opus bitrate of what is recorded from now on (BRG_AUD_KBPS; a receiver
@@ -4865,12 +4879,12 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                    the grace after a limit change, errors (drArchRender) -->
               <div id="dr-arch" hidden>
                 <div class="kv"><span>Archives</span><span id="dr-a-held">&mdash;</span></div>
-                <div class="ctrl-row">
+                <div class="ctrl-row" id="dr-a-mb-row">
                   <label title="Archive size limit; 0 = no archives: a full recording deletes its oldest data">Archive limit</label>
                   <input type="number" id="dr-a-mb" min="0" max="1000000" step="10" style="width:70px" aria-label="Archive size limit" title="0 (no archives) or 20 - 1000000 MB" onkeydown="if(event.key==='Enter')this.blur()" onchange="drArchSet('MB', this)">
                   <span class="u">MB</span>
                 </div>
-                <div class="ctrl-row">
+                <div class="ctrl-row" id="dr-a-days-row">
                   <label title="Keep the newest N days with data; 0 = no day limit">Keep</label>
                   <input type="number" id="dr-a-days" min="0" max="36500" step="1" style="width:70px" aria-label="Archive days" title="0 (no day limit) or 1 - 36500 days recorded" onkeydown="if(event.key==='Enter')this.blur()" onchange="drArchSet('DAYS', this)">
                   <span class="u">days</span>
@@ -23765,6 +23779,46 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     send('BRG_HIST_MB:' + inp.value);
     if (v >= 20 && v <= 100000) drPendSet('BRG_HIST_MB', v);   // (another the receiver refuses: its own again)
   }
+  // (2026-12-21; bearing-history.md "By size or by time") the limits: By size - the MB limits, as before - or By time
+  // (BRG_KEEP_H: the last N hours recorded, bearings and audio; 0 = by size). A receiver without brg_hist.keep_h: no
+  // choice, the size limits as before. The time last chosen and its unit are remembered in this browser
+  const DR_KEEP_MAX_H = 876000;
+  function drKeepH() { const S = bhStatus; return S && typeof S.keep_h === 'number' ? +drPendVal('BRG_KEEP_H', S.keep_h) || 0 : 0; }
+  function drKeepPref(k, v) { try { if (v === undefined) return localStorage.getItem('kraken_keep_' + k); localStorage.setItem('kraken_keep_' + k, String(v)); } catch (e) {} return null; }
+  function drKeepRender(force) {
+    const S = bhStatus, has = !!S && typeof S.keep_h === 'number', h = has ? drKeepH() : 0, timed = h > 0;
+    for (const [id, hide] of [['dr-keep-row', !has], ['dr-keep-n-row', !timed], ['dr-mb-lim', timed], ['dr-aud-lim2', timed], ['dr-a-mb-row', timed], ['dr-a-days-row', timed]]) {
+      const e = $id(id);
+      if (e && e.hidden !== hide) e.hidden = hide;
+    }
+    const sel = $id('dr-keep-mode'), n = $id('dr-keep-n'), u = $id('dr-keep-u');
+    if (sel && (force || document.activeElement !== sel) && sel.value !== (timed ? 'time' : 'size')) sel.value = timed ? 'time' : 'size';
+    if (timed && n && u && (force || (document.activeElement !== n && document.activeElement !== u))) {
+      const ud = h % 24 === 0 && drKeepPref('u') !== 'h' ? 'd' : 'h', v = ud === 'd' ? h / 24 : h;
+      if (u.value !== ud) u.value = ud;
+      if (+n.value !== v || n.value === '') n.value = v;
+    }
+  }
+  function drKeepSend(h) { send('BRG_KEEP_H:' + h); drPendSet('BRG_KEEP_H', h); drRender(true); }
+  function drKeepMode(v) {
+    if (!bhStatus || typeof bhStatus.keep_h !== 'number') return;
+    if (v !== 'time') { drKeepSend(0); return; }
+    const last = Math.round(+drKeepPref('h'));
+    drKeepSend(last >= 1 && last <= DR_KEEP_MAX_H ? last : 72);
+  }
+  function drKeepSet() {
+    const n = $id('dr-keep-n'), u = $id('dr-keep-u');
+    if (!n || !u || !bhStatus || typeof bhStatus.keep_h !== 'number') return;
+    const v = +n.value, h = Math.round(u.value === 'd' ? v * 24 : v);
+    if (!Number.isFinite(v) || n.value === '' || h < 1 || h > DR_KEEP_MAX_H) {
+      uiAlert({title: 'Keep last', icon: 'doc', text: '1 hour to 36500 days.'});
+      drRender(true);
+      return;
+    }
+    drKeepPref('u', u.value);
+    drKeepPref('h', h);
+    drKeepSend(h);
+  }
   function drSetInterval(v) {
     let s = parseFloat(v);
     // (0 or less typed: not sent - it is no interval; the box shows the one in force again and says so.
@@ -23862,16 +23916,17 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const since = $id('dr-since');
     if (since) {
       since.textContent = S.oldest ? bhTime(S.oldest, false, true) : '—';
-      since.title = S.trimmed ? 'Deleted by the size limit before ' + bhTime(S.trimmed, false, true) : 'Oldest data kept';
+      since.title = S.trimmed ? `Deleted by the ${+S.keep_h > 0 ? 'time' : 'size'} limit before ` + bhTime(S.trimmed, false, true) : 'Oldest data kept';
     }
     const used = $id('dr-used');
     if (used) {
       used.textContent = drMb(S.bytes || 0);
       // (a little over the limit is normal: what was recorded last - its last 600 seconds - is never deleted; bearing-history.md)
-      used.title = S.mb && S.bytes > S.mb * 1e6 ? 'Over the limit: the last 10 minutes are never deleted' : '';
+      used.title = S.mb && S.bytes > S.mb * 1e6 && !(+S.keep_h > 0) ? 'Over the limit: the last 10 minutes are never deleted' : '';
     }
     const mb = $id('dr-mb');
     if (mb && (force || document.activeElement !== mb)) { const v = drPendVal('BRG_HIST_MB', S.mb); if (+mb.value !== +v) mb.value = v; }
+    drKeepRender(force);
     const iv = $id('dr-int');
     if (iv && (force || document.activeElement !== iv)) { const s = drPendVal('LOG_INTERVAL', +(S.interval_ms / 1000).toFixed(3)); if (+iv.value !== s) iv.value = s; }
     // the IDs' recording (a receiver with brg_hist.ids: BRG_HIST_IDS; else the row stays hidden)
@@ -23944,7 +23999,8 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const day = t => t > 0 ? new Date((t - bhClockOff) * 1000).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'}) : '';
     // (round 8: the limited bytes - the recording's own files - against the limit; the rest of the folder in words)
     const [lb, rest] = bhArchTotals(A), nl = A.limited ? +A.limited.files || 0 : (A.files | 0);
-    out.held = (!A.mb ? 'off' : `${drMb(lb)} of ${A.mb} MB · ${nl} file${nl === 1 ? '' : 's'}` + (A.oldest > 0 ? ' · since ' + day(A.oldest) : '')) +
+    const timed = drKeepH() > 0;   // (by time: the archives on, no size limit of their own)
+    out.held = (!A.mb && !timed ? 'off' : `${drMb(lb)}${timed ? '' : ` of ${A.mb} MB`} · ${nl} file${nl === 1 ? '' : 's'}` + (A.oldest > 0 ? ' · since ' + day(A.oldest) : '')) +
       (rest.length ? ' · ' + rest.join(' · ') : '');
     // (errors first: they mean data is being lost - "the disk is full: the oldest recording was deleted, not archived")
     if (A.err) out.notes.push([bhArchLoss(A.err) ? 'e' : bhArchErrWait(A.err) ? 'w' : 'e', A.err]);   // (as the receiver says it; first)
@@ -23964,7 +24020,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
         ? `Archives on: archived days already there are kept until ${bhTime(A.grace, false, false)} (${left})`
         : `New limit from ${bhTime(A.grace, false, false)} (${left}); nothing more is deleted until then`]);
     }
-    if (!A.mb) out.notes.push(['', 'Archives off: when full, the oldest data is deleted']);
+    if (!A.mb && !timed) out.notes.push(['', 'Archives off: when full, the oldest data is deleted']);
     return out;
   }
   // the receiver's notice (arch.notice: an older copy of the recording was found ...): once, in the popover and as a
@@ -44477,19 +44533,23 @@ function bhRecLine() {
     const AC = typeof baCount === 'function' ? baCount(S) : null;
     if (AC && AC.warn) warns.push({t: 'low disk', full: AC.warn, cls: 'wait'});
     if (S.audio && S.audio.on && S.audio.err) warns.push({t: 'audio error', full: 'Audio: ' + S.audio.err, cls: 'wait'});
+    // (2026-12-21: how long the limits hold, the time kept against the disk - bhKeepCalc; a receiver without it: none)
+    const KC = typeof bhKeepCalc === 'function' ? bhKeepCalc(S) : null, timed = !!(KC && KC.timed);
+    if (KC) for (const w of KC.warns) warns.push(w);
     if (AC && AC.fig) {
       figs.push(['Audio', AC.fig.size]);
       if (AC.fig.rate) figs.push(['Audio writes', AC.fig.rate]);
-      figs.push(['Audio left', AC.fig.left]);
+      if (AC.fig.left) figs.push(['Audio left', AC.fig.left]);
     }
     if (AC && AC.freeTxt) figs.push(['Disk free', AC.freeTxt]);
-    figs.push(['Bearings', `${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`]);
-    if (A && A.mb && (A.files > 0 || (A.missing && +A.missing.files > 0))) {
+    figs.push(['Bearings', timed ? `${((S.bytes || 0) / 1e6).toFixed(1)} MB` : `${((S.bytes || 0) / 1e6).toFixed(1)}/${S.mb} MB`]);
+    if (A && (A.mb || timed) && (A.files > 0 || (A.missing && +A.missing.files > 0))) {
       // (round 8: what the limit counts against it; files kept by hand, copies, other stores', unreadable ones after it)
       const [lb, rest] = bhArchTotals(A);
-      figs.push(['Archives', `${(lb / 1e6).toFixed(0)}/${A.mb} MB`]);
+      figs.push(['Archives', timed ? `${(lb / 1e6).toFixed(0)} MB` : `${(lb / 1e6).toFixed(0)}/${A.mb} MB`]);
       for (const w of rest) figs.push(['', w]);
     }
+    if (KC) for (const f of KC.figs) figs.push(f);
     figs.push(['Rows every', `${+(S.interval_ms / 1000).toFixed(3)} s`]);
     if (S.oldest) figs.push(['Since', bhTime((A && A.oldest > 0 ? A.oldest : S.oldest), false, true)]);
   } else if (drMode === 'legacy') {
@@ -55561,6 +55621,7 @@ function baCount(S) {
   const durS = s => s < 5400 ? Math.max(1, Math.round(s / 60)) + ' min' : s < 36000 ? (s / 3600).toFixed(1) + ' h' : s < 172800 ? Math.round(s / 3600) + ' h' : (s / 86400).toFixed(1) + ' d';
   const limit = (+A.mb || 0) * 1e6, used = +A.bytes || 0, room = Math.max(0, limit - used);
   const has = Number.isFinite(+A.rate) && Number.isFinite(+A.free);
+  const timed = +S.keep_h > 0;   // (2026-12-21: the limits by time - no audio size limit; bhKeepCalc has the disk's figures)
   const now = +S.now || Date.now() / 1000;
   const out = {has, fig: null, lines: [], warn: ''};
   if (!has) return out;
@@ -55579,7 +55640,10 @@ function baCount(S) {
     rTxt = `Writes <b>${mb(rate)} an hour</b> (last ${dur(+A.rate_s || 0)}` + (Number.isFinite(avg) ? `; average ${mb(avg)}/h)` : ')');
     rTop = `${mb(rate)}/h`;
   }
-  if (full) {
+  if (timed) {
+    lTxt = `By time: keeps the last <b>${dur(+S.keep_h * 3600)}</b> recorded`;
+    lTop = '';
+  } else if (full) {
     lTxt = `Full: keeps the newest <b>${span ? dur(span) : '-'}</b> of audio`;
     lTop = span ? `full, keeps ${durS(span)}` : 'full';
   } else if (A.on && rate > 0 && !quiet) {
@@ -55601,7 +55665,7 @@ function baCount(S) {
     const g = grow.reduce((a, x) => a + x[1], 0), usable = Math.max(0, A.free - (+A.reserve || 0));
     dTxt = `Disk: ${mb(+A.free)} free`;
     out.freeTxt = mb(+A.free);
-    if (g > usable) {
+    if (g > usable && !timed) {
       out.warn = `Low disk: ${mb(+A.free)} free, recordings may grow by ${mb(g)} (` +
                  grow.map(x => `${x[2]} ${mb(x[1])}`).join(', ') + `; ${mb(+A.reserve || 0)} kept free) - lower a limit or free space, or recording stops`;
     }
@@ -55612,7 +55676,76 @@ function baCount(S) {
   if (A.on) {
     // (the top line's storage popup - bhRecLine, 2026-12-20; the size in the limit's unit: "167/500 MB", "0.42/2.0 GB")
     const big = limit >= 1e9, u = big ? (used / 1e9).toFixed(2) : used >= 1e7 ? Math.round(used / 1e6) : (used / 1e6).toFixed(1);
-    out.fig = {size: `${u}/${big ? (limit / 1e9).toFixed(1) + ' GB' : Math.round(limit / 1e6) + ' MB'}`, rate: rTop, left: lTop};
+    out.fig = {size: timed ? mb(used) : `${u}/${big ? (limit / 1e9).toFixed(1) + ' GB' : Math.round(limit / 1e6) + ' MB'}`, rate: rTop, left: lTop};
+  }
+  return out;
+}
+// (2026-12-21; bearing-history.md "By size or by time") the storage popup's time figures, from a receiver with
+// brg_hist.keep_h: what both stores write an hour (bearings: rate over the last hour; audio: rate_h), how long the
+// limits hold at that rate and when they are full (by size), what the time kept needs against the free disk (by time),
+// and the receiver's own word when the disk cuts the time short (keep.short, audio.disk_s). The archives' bytes per store
+// byte as measured once both hold an hour, else BH_ARCH_Q. -> {timed, figs: [[label, value]], warns} or null
+const BH_ARCH_Q = 0.25;   // (an archived day of 2026-11-24: 4.7 MB of 21.5 MB in the store)
+const BH_KEEP_SLACK = 50e6;   // (the receiver's by-time disk margin over its reserve - bearing_rotate.hpp DISK_SLACK)
+function bhKeepCalc(S) {
+  if (!S || typeof S.keep_h !== 'number') return null;
+  const A = S.audio && typeof S.audio === 'object' ? S.audio : null, R = bhP3() && S.arch ? S.arch : null;
+  const mb = b => b >= 1e9 ? (b / 1e9).toFixed(b >= 1e11 ? 0 : 1) + ' GB' : b >= 1e7 ? Math.round(b / 1e6) + ' MB' : (b / 1e6).toFixed(1) + ' MB';
+  const dur = s => {
+    s = Math.max(0, s);
+    if (s < 5400) return Math.max(1, Math.round(s / 60)) + ' min';
+    const h = Math.round(s / 3600);
+    if (h < 48) return h + ' h';
+    const d = Math.floor(h / 24);
+    return d >= 730 ? Math.round(d / 365) + ' years' : d >= 100 ? Math.round(h / 24) + ' d' : d + ' d' + (h % 24 ? ' ' + h % 24 + ' h' : '');
+  };
+  const nb = t => t.replace(/ /g, '\u00a0');   // (a time kept whole on a wrapped line: "3 d", not "3" / "d")
+  const kh = +S.keep_h, ks = kh * 3600, timed = kh > 0, out = {timed, figs: [], warns: []};
+  const bOn = !!S.on && !S.sandbox, aOn = !!(A && A.on && bOn);
+  const rb = bOn ? +S.rate : 0, raw = aOn ? (Number.isFinite(+A.rate_h) ? +A.rate_h : +A.rate) : 0;
+  const ra = Number.isFinite(raw) ? raw : 0;
+  const lb = R ? bhArchTotals(R)[0] : 0, sb = +S.bytes || 0, srec = +S.rec_s || 0, arec = R ? +R.rec_s || 0 : 0;
+  const q = arec >= 3600 && srec >= 3600 && sb > 0 && lb > 0 ? Math.min(1, Math.max(0.03, (lb / arec) / (sb / srec))) : BH_ARCH_Q;
+  const free = A && +A.free >= 0 ? +A.free : +S.free >= 0 ? +S.free : -1;
+  // (the receiver's own word first: the disk cut the time short)
+  if (timed && S.keep && S.keep.short && +S.keep.s >= 0) out.warns.push({t: 'disk full', full: `Disk full: ${nb(dur(+S.keep.s))} recorded, not ${nb(dur(ks))}`, cls: 'wait'});
+  else if (timed && A && +A.disk_s > 0 && (+S.now || Date.now() / 1000) - A.disk_s < 3600) out.warns.push({t: 'disk full', full: 'Disk full: the oldest audio went early', cls: 'wait'});
+  if (!(rb >= 0) || (aOn && !(ra >= 0))) { out.figs.push(['Writes', 'measuring…']); return out; }
+  const win = Math.min(+S.rate_s || 0, aOn ? +A.rate_hs || 0 : Infinity), r = rb + ra;
+  out.figs.push(['Writes', `${mb(r)}/h` + (win > 0 ? ` (last ${win >= 3540 ? '1 h' : dur(win)})` : '')]);
+  if (r <= 0) return out;
+  if (!timed) {
+    // by size: the store, then the archives (at q of the store's bytes), past them the oldest overwritten
+    const smax = (+S.mb || 0) * 1e6, aon = !!(R && +R.mb > 0), amax = aon ? +R.mb * 1e6 : 0;
+    let lines = 0;
+    if (rb > 0 && smax > 0) {
+      let hold = (smax / rb + (aon ? amax / (q * rb) : 0)) * 3600;
+      if (aon && +R.days > 0) hold = Math.min(hold, smax / rb * 3600 + R.days * 86400);
+      let left = (Math.max(0, smax - sb) / rb + (aon ? Math.max(0, amax - lb) / (q * rb) : 0)) * 3600;
+      if (aon && +R.days > 0) left = Math.min(left, Math.max(0, hold - srec - arec));
+      const full = left < 600 || (!aon && +S.trimmed > 0);
+      out.figs.push(['Bearings left', full ? `full, keeps ~${dur(srec + arec || hold)}` : `full in ~${dur(left)}`]);
+      out.figs.push(['Bearings hold', '~' + dur(hold)]);
+      if (!full) lines++;
+    }
+    if (aOn && ra > 0 && +A.mb > 0) {
+      out.figs.push(['Audio holds', '~' + dur(+A.mb * 1e6 / ra * 3600)]);
+      if (!(+A.cut > 0 && +A.bytes >= 0.85 * A.mb * 1e6)) lines++;
+    }
+    if (lines) out.figs.push(['', 'Then the oldest is overwritten']);
+    return out;
+  }
+  // by time: what N hours take at this rate (the store to its limit, the rest archived) against the disk
+  const smax = (+S.mb || 0) * 1e6, b = rb * kh;
+  const need = Math.min(b, smax) + Math.max(0, b - smax) * q + ra * kh;
+  const have = sb + lb + (A ? +A.bytes || 0 : 0);
+  out.figs.push(['Keeps', `last ${dur(ks)} recorded, now ${dur(Math.min(ks, srec + arec))}`]);
+  out.figs.push([`${dur(ks)} need`, `~${mb(need)}` + (free >= 0 ? `, ${mb(free)} free` : '')]);
+  if (free >= 0 && need > 0) {
+    const usable = Math.max(0, free - (A && +A.reserve > 0 ? +A.reserve : 100e6) - BH_KEEP_SLACK), holds = ks * (have + usable) / need;
+    // (the time kept was recorded at its own rate: this is the disk at today's - the rate said, not "this rate")
+    out.figs.push(['Disk holds', `~${dur(holds)} at ${mb(r)}/h`]);
+    if (holds < ks && !out.warns.length) out.warns.push({t: 'disk short', full: `Disk holds ~${nb(dur(holds))}, not ${nb(dur(ks))}`, cls: 'wait'});
   }
   return out;
 }
