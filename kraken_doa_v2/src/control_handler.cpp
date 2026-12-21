@@ -2717,6 +2717,15 @@ void ControlHandler::handle_message_impl(string_view message) {
     else if (message == "BRG_REC_SAVE_CANCEL") {
         brec::cmd_save_cancel();
     }
+    // (W21) a loaded file written on ("Continue writing") / closed: the asking page's acknowledgement (a refusal's words -
+    // websocket_server.cpp's BRG_REC_ path), then the status' append member; not persisted, not echoed
+    else if (message.starts_with("BRG_REC_APPEND:")) {
+        const string why = brec::cmd_append(string(message.substr(15)), !multi_tuner_mode(), bhist::enabled());
+        if (!why.empty()) throw CommandRejected(why);
+    }
+    else if (message == "BRG_REC_APPEND_STOP") {
+        brec::cmd_append_stop();
+    }
     else if (message == "BRG_REC_LIST" || message.starts_with("BRG_REC_DELQ:")) {
         // (a page's own question, answered on its socket - websocket_server.cpp; from elsewhere: nothing)
     }
@@ -3528,7 +3537,7 @@ void ControlHandler::handle_message_impl(string_view message) {
         string name = string(message.substr(11));
         // a session's or a file export's file, while written (fs_same_name: on
         // Windows "REC.csv" / "rec.csv." are the active rec.csv too)
-        if (bhist::name_busy(name)) {
+        if (bhist::name_busy(name) || brec::append_busy(name)) {
             cout << "DoA log delete refused (recording in progress): " << name << endl;
         } else {
             bool ok = doa_delete_recording(name);

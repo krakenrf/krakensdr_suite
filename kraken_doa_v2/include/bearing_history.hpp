@@ -369,6 +369,21 @@ bool session_start(DoaFormat fmt, const std::string& name, std::string* err);
 // SessionInfo::finishing until then)
 void session_stop();
 bool session_wait(int timeout_ms);         // true: no session busy (any more)
+// (W21, 2026-12-21) a loaded file written on (brec's "Continue writing"): the rows queued from now on also go into path
+// (an existing DoA log - its rows kept, the new ones added as a session adds them: SQLite transactions, CSV lines,
+// made durable every SYNC_MS) - not the DoA Recording's session (its status and LOG_* never show it). One session
+// runs at a time: refused while one runs (and session_start while this runs). hold: the file is not opened (its rows
+// wait) until append_release - a file still being made. id > 0, or 0 + *err
+uint64_t append_start(DoaFormat fmt, const std::string& path, const std::string& name, std::string* err, bool hold = false);
+void append_release(uint64_t id);
+void append_stop(uint64_t id);             // the rows queued up to now written, then the file closed
+struct AppendInfo {
+    bool known = false, running = false, done = false, opened = false;
+    uint64_t entries = 0, bytes = 0;
+    uint64_t syncs = 0;                    // how often its rows were made durable in the file
+    std::string err;
+};
+AppendInfo append_info(uint64_t id);
 SessionInfo session_info();
 // a session or a file export writes doa_recordings/<name> (LOG_DELETE refuses it)
 bool name_busy(const std::string& name);

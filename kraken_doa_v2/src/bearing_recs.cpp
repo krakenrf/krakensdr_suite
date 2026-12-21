@@ -22,6 +22,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -763,6 +764,46 @@ struct Zip {
         le16(t, 0);
         return put(t);
     }
+    // (W21) an entry of another zip as it is - its compressed bytes copied from in at at, its sizes and CRC known
+    bool copy(const std::string& name, uint16_t method, uint32_t crc, uint64_t cs, uint64_t us, FILE* in, int64_t at) {
+        E e;
+        e.name = name;
+        e.off = off;
+        e.method = method;
+        e.crc = crc;
+        e.csize = cs;
+        e.usize = us;
+        e.z64 = force64 || us >= 0xFFFFFFFFull || cs >= 0xFFFFFFFFull;
+        std::string h;
+        le32(h, 0x04034b50);
+        le16(h, e.z64 ? 45 : 20);
+        le16(h, 0x0800);
+        le16(h, method);
+        le16(h, dtime);
+        le16(h, ddate);
+        le32(h, crc);
+        le32(h, e.z64 ? 0xFFFFFFFFu : static_cast<uint32_t>(cs));
+        le32(h, e.z64 ? 0xFFFFFFFFu : static_cast<uint32_t>(us));
+        le16(h, static_cast<uint32_t>(name.size()));
+        le16(h, e.z64 ? 20 : 0);
+        h += name;
+        if (e.z64) {
+            le16(h, 0x0001);
+            le16(h, 16);
+            le64(h, us);
+            le64(h, cs);
+        }
+        if (!put(h)) return false;
+        es.push_back(e);
+        if (seek64(in, at) != 0) return false;
+        std::vector<char> b(1 << 20);
+        for (uint64_t left = cs; left;) {
+            const size_t k = static_cast<size_t>(std::min<uint64_t>(left, b.size()));
+            if (std::fread(b.data(), 1, k, in) != k || !put(b.data(), k)) return false;
+            left -= k;
+        }
+        return true;
+    }
     bool close_sync() {
         if (!f) return false;
         bool ok = std::fflush(f) == 0 && ::fsync(::fileno(f)) == 0;
@@ -811,13 +852,13 @@ struct Hand {
         got = true;
         cv.notify_all();
     }
-    // false: cancelled / timed out
-    bool take(T* out, int64_t timeout_ms) {
+    // false: cancelled / timed out (cancel: the save job's flag, or (W21) the append's)
+    bool take(T* out, int64_t timeout_ms, const std::atomic<bool>* cancel = &sv_cancel) {
         std::unique_lock<std::mutex> lk(m);
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         while (!got) {
             if (cv.wait_until(lk, std::min(until, std::chrono::steady_clock::now() + std::chrono::milliseconds(200))) == std::cv_status::timeout &&
-                (sv_cancel.load() || std::chrono::steady_clock::now() >= until))
+                (cancel->load() || std::chrono::steady_clock::now() >= until))
                 return false;
         }
         *out = std::move(v);
@@ -857,6 +898,32 @@ struct Part {   // one Ogg file of the zip
     baud::Fetch f;                        // (planned for its size and runs, then let go: opened again when written -
     std::shared_ptr<baud::OggStream> s;   //  one plan in memory at a time, ~40 bytes a stored second of audio)
 };
+
+// an audio file planned by the audio store's reader (baud::ogg_open), waited for here: cancel ends the wait
+struct Opened {
+    int code = 0;   // (0: busy / no answer - msg says)
+    std::string msg, name;
+    uint64_t total = 0;
+    std::shared_ptr<baud::OggStream> s;
+};
+void ogg_open_wait(const baud::Fetch& f, Opened* r, const std::atomic<bool>* cancel) {
+    auto h = std::make_shared<Hand<Opened>>();
+    bool asked = false;
+    for (int i = 0; i < 300 && !asked && !cancel->load(); i++) {   // (round 4, V8: a cancel, a stop end the wait)
+        asked = baud::ogg_open(f, [h](int code, std::string msg, std::string fn, uint64_t total, std::shared_ptr<baud::OggStream> s) {
+            h->give(Opened{code, std::move(msg), std::move(fn), total, std::move(s)});
+        });
+        if (!asked) std::this_thread::sleep_for(std::chrono::milliseconds(100));   // (503: busy)
+    }
+    if (!asked) {
+        r->msg = "the audio store is busy - try again";
+        return;
+    }
+    if (!h->take(r, 600000, cancel)) {
+        r->code = 0;
+        r->msg = "the audio store did not answer";
+    }
+}
 
 // a job: a recording saved (BRG_REC_SAVE) or (W17) a span exported (BRG_HIST_EXPORT ...:zip:) - its tracks only
 struct SaveJob {
@@ -906,30 +973,7 @@ void save_main(SaveJob job) {
     }());
     // (the implicit first recording: shown from its first real data - held_from in the manifest)
     const int64_t shown0 = a_ms > 0 || a0 >= REAL_FROM_MS ? a0 : std::max(a0, real_start_ms());
-    struct Opened {
-        int code = 0;   // (0: busy / no answer - *why says)
-        std::string msg, name;
-        uint64_t total = 0;
-        std::shared_ptr<baud::OggStream> s;
-    };
-    auto open_ogg = [](const baud::Fetch& f, Opened* r) {
-        auto h = std::make_shared<Hand<Opened>>();
-        bool asked = false;
-        for (int i = 0; i < 300 && !asked && !sv_cancel.load(); i++) {   // (round 4, V8: a cancel, a stop end the wait)
-            asked = baud::ogg_open(f, [h](int code, std::string msg, std::string fn, uint64_t total, std::shared_ptr<baud::OggStream> s) {
-                h->give(Opened{code, std::move(msg), std::move(fn), total, std::move(s)});
-            });
-            if (!asked) std::this_thread::sleep_for(std::chrono::milliseconds(100));   // (503: busy)
-        }
-        if (!asked) {
-            r->msg = "the audio store is busy - try again";
-            return;
-        }
-        if (!h->take(r, 600000)) {
-            r->code = 0;
-            r->msg = "the audio store did not answer";
-        }
-    };
+    auto open_ogg = [](const baud::Fetch& f, Opened* r) { ogg_open_wait(f, r, &sv_cancel); };
     uint64_t audio_total = 0;
     for (const auto& [tr, fq] : bhist::track_freqs()) {
         if (sv_cancel.load()) return fail("", true);
@@ -1296,9 +1340,12 @@ void tick_main() {
         if (n % 30 == 0) reserve_keep();
     }
 }
+void ap_recover();    // (W21, below) a file a crash left being written on: closed
+void ap_shutdown();   // (W21) the file being written on: its last rows, then closed
 }  // namespace
 
 void start() {
+    ap_recover();
     // a save cut off (a crash, power loss): its temporary files never listed, removed now - also the SQLite sidecars
     // of the bearings' temporary file (bhx-*.tmp-wal / -shm / -journal) whose file the export's sweep has removed
     std::error_code ec;
@@ -1310,7 +1357,7 @@ void start() {
     };
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string n = it->path().filename().string();
-        const bool brec_tmp = ends(n, ".brec.tmp");
+        const bool brec_tmp = ends(n, ".brec.tmp") || ends(n, ".app.tmp");   // (W21: a zip's commit cut off)
         const bool bhr_tmp = n.rfind("bhr-", 0) == 0 && n.find(".tmp") != std::string::npos;
         bool bhx_side = false;
         if (n.rfind("bhx-", 0) == 0)
@@ -1337,6 +1384,7 @@ void stop() {
     stopping = true;
     sv_cancel = true;
     sz_stop = true;
+    ap_shutdown();   // (before the stores stop: a zip's last commit reads the audio store)
     tk_cv.notify_all();
     if (tk_thr.joinable()) tk_thr.join();
     if (sv_thr.joinable()) sv_thr.join();
@@ -1794,6 +1842,883 @@ void files_changed() {
         }
     }
     if (any) bhist::poke_status();
+}
+
+
+// =====================================================================================================================
+// (W21, 2026-12-21) Loaded data written on - "Continue writing" (docs/dev/bearing-history.md "Loaded data: read only or
+// continue writing"). A file of doa_recordings/ gets the new bearing rows - and, for a zip, the audio - from the moment
+// it is loaded, while the store records as usual. One file at a time.
+//   .sqlite / .db: bhist's append session on the file itself (an SQLite transaction a flush; durable every 30 s)
+//   .csv: the same as lines (fsync every 30 s) - only a file in this receiver's line layout
+//   .zip (a saved recording, an export as one file): its bearings.sqlite copied out to a working copy beside it (hidden
+//         from the files' list), written on by the session; each commit (every 60 s - longer for a large file: at most a
+//         tenth of the time - and at the end) writes a new zip next to it: the old entries copied as they are, the
+//         working copy's bearings, the audio of the span since the load, the manifest; synced, then put in place
+//         (fs_replace) - the file is always the old one or the new one, never part of either
+// =====================================================================================================================
+namespace {
+
+constexpr const char* AP_MARK = "bearing_append.json";   // (cwd) the file being written on: a crash - cleaned at the start
+constexpr int64_t AP_COMMIT_MS = 60000;                  // a zip's commit at most this often
+constexpr int64_t AP_DUTY = 10;                          // ... and taking at most 1/AP_DUTY of the time
+constexpr int64_t AP_SYNC_MS = 30000;                    // (bhist's session: SYNC_MS)
+
+struct ApState {
+    uint64_t id = 0;
+    std::string name, kind;   // kind: sqlite | csv | zip
+    std::string state;        // "" never, opening, writing, stopping, done, error
+    std::string err;          // why it stopped, or the last commit's failure (writing goes on)
+    int64_t since = 0, t1 = 0;
+    uint64_t sid = 0;         // bhist's session
+    uint64_t ver = 0;         // moves when the file changed on disk (a page reads it again)
+    uint64_t rows = 0, syncs = 0;
+    int64_t bytes = 0;
+    int64_t commit_ms = 0, took_ms = 0, every_ms = 0;
+    int commits = 0;
+};
+std::mutex ap_mu;
+ApState ap;
+std::atomic<bool> ap_stop_req{false}, ap_cancel{false};
+std::thread ap_thr;
+uint64_t ap_seq = 0;
+
+bool ap_active_locked() { return ap.state == "opening" || ap.state == "writing" || ap.state == "stopping"; }
+
+// ---- a zip read: its directory (zip64 too), an entry's bytes. Every size and offset checked against the file -------
+struct ZipIn {
+    struct Ent {
+        std::string name;
+        uint16_t flags = 0, method = 0;
+        uint32_t crc = 0;
+        uint64_t cs = 0, us = 0, off = 0;
+    };
+    std::vector<Ent> es;
+    uint64_t len = 0, cd_off = 0;
+    FILE* f = nullptr;
+    ZipIn() = default;
+    ZipIn(const ZipIn&) = delete;
+    ZipIn& operator=(const ZipIn&) = delete;
+    ~ZipIn() {
+        if (f) std::fclose(f);
+    }
+    static uint32_t u16(const unsigned char* p) { return static_cast<uint32_t>(p[0]) | static_cast<uint32_t>(p[1]) << 8; }
+    static uint32_t u32(const unsigned char* p) { return u16(p) | u16(p + 2) << 16; }
+    static uint64_t u64(const unsigned char* p) { return static_cast<uint64_t>(u32(p)) | static_cast<uint64_t>(u32(p + 4)) << 32; }
+    bool rd(uint64_t at, void* d, size_t n) {
+        return at <= len && n <= len - at && seek64(f, static_cast<int64_t>(at)) == 0 && std::fread(d, 1, n, f) == n;
+    }
+    const Ent* find(const std::string& n) const {
+        for (const auto& e : es)
+            if (e.name == n) return &e;
+        return nullptr;
+    }
+    bool open(const std::string& path, std::string* why) {
+        auto bad = [&](const char* w) {
+            *why = w;
+            return false;
+        };
+        std::error_code ec;
+        len = static_cast<uint64_t>(std::filesystem::file_size(path, ec));
+        if (ec) return bad("it cannot be read");
+        f = std::fopen(path.c_str(), "rb");
+        if (!f) return bad("it cannot be read");
+        if (len < 22) return bad("not a zip file");
+        const size_t tn = static_cast<size_t>(std::min<uint64_t>(len, 65557));
+        std::vector<unsigned char> t(tn);
+        if (!rd(len - tn, t.data(), tn)) return bad("it cannot be read");
+        long e = -1;
+        for (long i = static_cast<long>(tn) - 22; i >= 0; i--)
+            if (u32(&t[static_cast<size_t>(i)]) == 0x06054b50) {
+                e = i;
+                break;
+            }
+        if (e < 0) return bad("not a zip file, or cut short");
+        const unsigned char* q = &t[static_cast<size_t>(e)];
+        if (u16(q + 4) || u16(q + 6) || u16(q + 8) != u16(q + 10)) return bad("a multi-part zip");
+        uint64_t n = u16(q + 10), cds = u32(q + 12), cdo = u32(q + 16), cd_end = len - tn + static_cast<uint64_t>(e);
+        if (n == 0xffff || cds == 0xffffffffu || cdo == 0xffffffffu) {
+            if (e < 20 || u32(q - 20) != 0x07064b50) return bad("a damaged zip64 file");
+            const uint64_t za = u64(q - 20 + 8);
+            unsigned char z[56];
+            if (za + 56 > cd_end || !rd(za, z, 56) || u32(z) != 0x06064b50) return bad("a damaged zip64 file");
+            n = u64(z + 32);
+            cds = u64(z + 40);
+            cdo = u64(z + 48);
+            cd_end = za;
+        }
+        if (cdo > cd_end || cds > cd_end - cdo || cds > (64u << 20) || n * 46 > cds) return bad("a damaged zip directory");
+        cd_off = cdo;
+        std::vector<unsigned char> cd(static_cast<size_t>(cds));
+        if (!rd(cdo, cd.data(), cd.size())) return bad("a damaged zip directory");
+        size_t p = 0;
+        for (uint64_t k = 0; k < n; k++) {
+            if (p + 46 > cd.size() || u32(&cd[p]) != 0x02014b50) return bad("a damaged zip directory");
+            const unsigned char* c = &cd[p];
+            Ent en;
+            en.flags = static_cast<uint16_t>(u16(c + 8));
+            en.method = static_cast<uint16_t>(u16(c + 10));
+            en.crc = u32(c + 16);
+            en.cs = u32(c + 20);
+            en.us = u32(c + 24);
+            const size_t nl = u16(c + 28), xl = u16(c + 30), cl = u16(c + 32);
+            en.off = u32(c + 42);
+            if (p + 46 + nl + xl + cl > cd.size()) return bad("a damaged zip directory");
+            en.name.assign(reinterpret_cast<const char*>(c + 46), nl);
+            for (size_t x = p + 46 + nl, xe = x + xl; x + 4 <= xe;) {
+                const uint32_t id = u16(&cd[x]), sz = u16(&cd[x + 2]);
+                if (x + 4 + sz > xe) return bad("a damaged zip directory");
+                if (id == 1) {
+                    size_t y = x + 4;
+                    auto take = [&](uint64_t* v) {
+                        if (*v != 0xffffffffu) return true;
+                        if (y + 8 > x + 4 + sz) return false;
+                        *v = u64(&cd[y]);
+                        y += 8;
+                        return true;
+                    };
+                    if (!take(&en.us) || !take(&en.cs) || !take(&en.off)) return bad("a damaged zip64 entry");
+                }
+                x += 4 + sz;
+            }
+            if (en.off > cdo || en.cs > cdo - en.off) return bad("a damaged zip directory");
+            es.push_back(std::move(en));
+            p += 46 + nl + xl + cl;
+        }
+        return true;
+    }
+    // where an entry's bytes begin (after its local header); -1: damaged
+    int64_t data_at(const Ent& e) {
+        unsigned char h[30];
+        if (!rd(e.off, h, 30) || u32(h) != 0x04034b50) return -1;
+        const uint64_t a = e.off + 30 + u16(h + 26) + u16(h + 28);
+        if (a > cd_off || e.cs > cd_off - a) return -1;
+        return static_cast<int64_t>(a);
+    }
+    // an entry's bytes, inflated, into a string (cap: refused when larger) or a file; its CRC checked
+    bool read_to(const Ent& e, uint64_t cap, std::string* out, FILE* to, std::string* why) {
+        auto bad = [&](const std::string& w) {
+            *why = e.name + ": " + w;
+            return false;
+        };
+        if (e.flags & 1) return bad("encrypted");
+        if (e.method != 0 && e.method != 8) return bad("compression method " + std::to_string(e.method) + " not supported");
+        if (e.us > cap) return bad("too big");
+        const int64_t a = data_at(e);
+        if (a < 0 || seek64(f, a) != 0) return bad("damaged");
+        uLong crc = crc32(0L, Z_NULL, 0);
+        uint64_t got = 0;
+        auto emit = [&](const unsigned char* d, size_t n) {
+            if (got + n > e.us) return false;
+            crc = crc32(crc, d, static_cast<uInt>(n));
+            got += n;
+            if (out) out->append(reinterpret_cast<const char*>(d), n);
+            return !to || std::fwrite(d, 1, n, to) == n;
+        };
+        std::vector<unsigned char> in(1 << 18), ob(1 << 18);
+        uint64_t left = e.cs;
+        if (e.method == 0) {
+            while (left) {
+                const size_t k = static_cast<size_t>(std::min<uint64_t>(left, in.size()));
+                if (std::fread(in.data(), 1, k, f) != k || !emit(in.data(), k)) return bad("damaged, or the disk is full");
+                left -= k;
+            }
+        } else {
+            z_stream zs{};
+            if (inflateInit2(&zs, -15) != Z_OK) return bad("cannot be inflated");
+            int rc = Z_OK;
+            while (rc != Z_STREAM_END) {
+                if (zs.avail_in == 0) {
+                    const size_t k = static_cast<size_t>(std::min<uint64_t>(left, in.size()));
+                    if (k == 0 || std::fread(in.data(), 1, k, f) != k) {
+                        inflateEnd(&zs);
+                        return bad("damaged");
+                    }
+                    left -= k;
+                    zs.next_in = in.data();
+                    zs.avail_in = static_cast<uInt>(k);
+                }
+                zs.next_out = ob.data();
+                zs.avail_out = static_cast<uInt>(ob.size());
+                rc = inflate(&zs, Z_NO_FLUSH);
+                if (rc != Z_OK && rc != Z_STREAM_END) {
+                    inflateEnd(&zs);
+                    return bad("damaged");
+                }
+                if (!emit(ob.data(), ob.size() - zs.avail_out)) {
+                    inflateEnd(&zs);
+                    return bad("damaged, or the disk is full");
+                }
+            }
+            inflateEnd(&zs);
+        }
+        if (got != e.us || static_cast<uint32_t>(crc) != e.crc) return bad("damaged (checksum)");
+        return true;
+    }
+};
+
+// ---- the manifest: read with geo's JSON reader, written back with this (members kept in their order) ---------------
+void jdump(const geo::Json& j, std::string& o) {
+    switch (j.type) {
+    case geo::Json::NUL: o += "null"; break;
+    case geo::Json::BOOL: o += j.b ? "true" : "false"; break;
+    case geo::Json::NUM: {
+        char b[40];
+        if (!is_finite_value(j.n)) std::snprintf(b, sizeof b, "null");
+        else if (j.n == std::floor(j.n) && std::fabs(j.n) < 9e15) std::snprintf(b, sizeof b, "%lld", static_cast<long long>(j.n));
+        else std::snprintf(b, sizeof b, "%.17g", j.n);
+        o += b;
+        break;
+    }
+    case geo::Json::STR: o += "\"" + json_escape(j.s) + "\""; break;
+    case geo::Json::ARR:
+        o += "[";
+        for (size_t i = 0; i < j.a.size(); i++) {
+            if (i) o += ",";
+            jdump(j.a[i], o);
+        }
+        o += "]";
+        break;
+    case geo::Json::OBJ:
+        o += "{";
+        for (size_t i = 0; i < j.o.size(); i++) {
+            if (i) o += ",";
+            o += "\"" + json_escape(j.o[i].first) + "\":";
+            jdump(j.o[i].second, o);
+        }
+        o += "}";
+        break;
+    }
+}
+geo::Json jnum(double v) {
+    geo::Json j;
+    j.type = geo::Json::NUM;
+    j.n = v;
+    return j;
+}
+geo::Json jstr(const std::string& s) {
+    geo::Json j;
+    j.type = geo::Json::STR;
+    j.s = s;
+    return j;
+}
+geo::Json jarr() {
+    geo::Json j;
+    j.type = geo::Json::ARR;
+    return j;
+}
+geo::Json jobj() {
+    geo::Json j;
+    j.type = geo::Json::OBJ;
+    return j;
+}
+geo::Json* jget(geo::Json& o, const std::string& k) {
+    for (auto& [kk, v] : o.o)
+        if (kk == k) return &v;
+    return nullptr;
+}
+void jset(geo::Json& o, const std::string& k, geo::Json v) {
+    if (geo::Json* x = jget(o, k)) *x = std::move(v);
+    else o.o.emplace_back(k, std::move(v));
+}
+
+// ---- can it be written on? "" yes, else why not (a person's words, short) -----------------------------------------
+// a DoA log (DoaFileWriter's SQLite layout: table entries with its columns; meta's format_version 1 or none)
+std::string dlog_why(const std::string& path) {
+    char hdr[16] = {};
+    if (FILE* p = std::fopen(path.c_str(), "rb")) {
+        const size_t got = std::fread(hdr, 1, sizeof hdr, p);
+        std::fclose(p);
+        if (got != sizeof hdr || std::memcmp(hdr, "SQLite format 3", 16) != 0) return "not an SQLite DoA log";
+    } else {
+        return "it cannot be read";
+    }
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return "it cannot be opened";
+    }
+    std::set<std::string> cols;
+    sqlite3_stmt* q = nullptr;
+    if (sqlite3_prepare_v2(db, "PRAGMA table_info(entries)", -1, &q, nullptr) == SQLITE_OK)
+        while (sqlite3_step(q) == SQLITE_ROW)
+            if (const unsigned char* t = sqlite3_column_text(q, 1)) cols.insert(reinterpret_cast<const char*>(t));
+    if (q) sqlite3_finalize(q);
+    std::string why;
+    static const char* need[] = {"ts_ms", "decimator_id", "bearing_deg", "confidence", "power_db", "freq_hz", "antenna", "station_id", "lat", "lon",
+                                 "gps_heading", "compass_heading", "heading_sensor", "spectrum", "spectrum_len", "spec_min_db", "spec_max_db"};
+    if (cols.empty()) why = "not a DoA log of this receiver";
+    else
+        for (const char* c : need)
+            if (!cols.count(c)) why = "an older DoA log layout";
+    if (why.empty()) {
+        q = nullptr;
+        if (sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key='format_version'", -1, &q, nullptr) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW) {
+            const unsigned char* t = sqlite3_column_text(q, 0);
+            if (!t || std::strcmp(reinterpret_cast<const char*>(t), "1") != 0) why = "a DoA log of another version";
+        }
+        if (q) sqlite3_finalize(q);
+    }
+    sqlite3_close(db);
+    return why;
+}
+// a CSV in this receiver's line layout (format_doa_csv_line): its last line - 17 fields and the spectrum, field 14
+// "R" or P<flags>, 15-17 "R"; the file ends with its line's end (empty: fine)
+std::string csv_why(const std::string& path) {
+    std::error_code ec;
+    const uint64_t len = static_cast<uint64_t>(std::filesystem::file_size(path, ec));
+    if (ec) return "it cannot be read";
+    if (len == 0) return "";
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return "it cannot be read";
+    char hdr[16] = {};
+    const size_t hg = std::fread(hdr, 1, sizeof hdr, f);
+    if (hg == sizeof hdr && std::memcmp(hdr, "SQLite format 3", 16) == 0) {
+        std::fclose(f);
+        return "an SQLite file, not a CSV";
+    }
+    const size_t tn = static_cast<size_t>(std::min<uint64_t>(len, 1 << 16));
+    std::string t(tn, '\0');
+    const bool ok = seek64(f, static_cast<int64_t>(len - tn)) == 0 && std::fread(&t[0], 1, tn, f) == tn;
+    std::fclose(f);
+    if (!ok) return "it cannot be read";
+    if (t.back() != '\n') return "its last line is cut short";
+    t.pop_back();
+    const size_t b = t.rfind('\n');
+    const std::string line = b == std::string::npos ? (tn == len ? t : std::string()) : t.substr(b + 1);
+    if (line.empty()) return "an older CSV layout";
+    std::vector<std::string> fs;
+    for (size_t a = 0;;) {
+        const size_t c = line.find(',', a);
+        std::string x = line.substr(a, c == std::string::npos ? std::string::npos : c - a);
+        while (!x.empty() && (x.front() == ' ')) x.erase(0, 1);
+        while (!x.empty() && (x.back() == ' ' || x.back() == '\r')) x.pop_back();
+        fs.push_back(x);
+        if (c == std::string::npos) break;
+        a = c + 1;
+    }
+    auto digits = [](const std::string& x, size_t from) { return x.size() > from && x.find_first_not_of("0123456789", from) == std::string::npos; };
+    if (fs.size() < 17 || !digits(fs[0], 0) || !(fs[13] == "R" || (fs[13].size() > 1 && fs[13][0] == 'P' && digits(fs[13], 1))) || fs[14] != "R" ||
+        fs[15] != "R" || fs[16] != "R")
+        return "an older CSV layout";
+    return "";
+}
+// a saved recording's / an export's zip of this version: manifest.json "kraken_doa recording" version 1, a
+// bearings.sqlite stored or deflated (its layout checked once copied out); *man: the manifest
+std::string zip_why(ZipIn& z, geo::Json* man) {
+    const ZipIn::Ent* m = z.find("manifest.json");
+    const ZipIn::Ent* b = z.find("bearings.sqlite");
+    if (!m || !b) return "not a recording saved by this receiver";
+    std::string txt, why;
+    if (!z.read_to(*m, 1 << 20, &txt, nullptr, &why)) return why;
+    if (!geo::json_parse(txt, man) || man->type != geo::Json::OBJ || man->str("format") != "kraken_doa recording") return "not a recording saved by this receiver";
+    const geo::Json* v = man->get("version");
+    if (!v || v->type != geo::Json::NUM || v->n != 1) return "made by another receiver version";
+    if (b->flags & 1 || (b->method != 0 && b->method != 8)) return "its bearings cannot be read";
+    return "";
+}
+
+std::string ap_kind(const std::string& n) {
+    auto ends = [&](const char* x) {
+        const size_t k = std::strlen(x);
+        if (n.size() <= k) return false;
+        for (size_t i = 0; i < k; i++)
+            if (std::tolower(static_cast<unsigned char>(n[n.size() - k + i])) != x[i]) return false;
+        return true;
+    };
+    if (ends(".zip")) return "zip";
+    if (ends(".sqlite") || ends(".sqlite3") || ends(".db") || ends(".db3")) return "sqlite";
+    if (ends(".csv")) return "csv";
+    return "";
+}
+std::string ap_work(const std::string& name) { return doa_recordings_dir() + "/" + name + ".app-bearings.tmp"; }
+void ap_rm(const std::string& p) {
+    std::error_code ec;
+    for (const char* x : {"", "-wal", "-shm", "-journal"}) std::filesystem::remove(p + x, ec);
+}
+void ap_mark(const std::string& name, const std::string& kind) {
+    const std::string tmp = std::string(AP_MARK) + ".tmp";
+    if (FILE* f = std::fopen(tmp.c_str(), "wb")) {
+        const std::string s = "{\"name\":\"" + json_escape(name) + "\",\"kind\":\"" + kind + "\"}\n";
+        bool ok = std::fwrite(s.data(), 1, s.size(), f) == s.size() && std::fflush(f) == 0 && ::fsync(::fileno(f)) == 0;
+        ok = std::fclose(f) == 0 && ok;
+        if (ok && fs_replace(tmp, AP_MARK) == 0) return;
+    }
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
+}
+void ap_unmark() {
+    std::error_code ec;
+    std::filesystem::remove(AP_MARK, ec);
+}
+
+void ap_set(const std::function<void(ApState&)>& f) {
+    {
+        std::lock_guard<std::mutex> lk(ap_mu);
+        f(ap);
+    }
+    bhist::poke_status();
+}
+
+// ---- a zip's commit: the new zip beside it, then put in place. *added: the audio entries it holds of this session
+// (the next commit writes them again, longer); false + *why: nothing changed (the file is the old one)
+bool zip_commit(const std::string& name, int64_t since, int64_t until, std::set<std::string>* added, int64_t deadline, int64_t* rows_out,
+                std::string* why) {
+    const std::string dir = doa_recordings_dir(), path = dir + "/" + name, tmp = path + ".app.tmp", snap = path + ".app-snap.tmp",
+                      work = ap_work(name);
+    std::vector<Part> parts;
+    Zip z;
+    auto fail = [&](const std::string& w) {
+        for (auto& p : parts)
+            if (p.s) baud::ogg_cancel(p.s);
+        z.abandon();
+        std::error_code ec;
+        std::filesystem::remove(tmp, ec);
+        ap_rm(snap);
+        *why = w;
+        return false;
+    };
+    auto late = [&] { return ap_cancel.load() || (deadline && now_ms() > deadline); };
+    // 1. the bearings so far: a consistent copy of the working copy (its session writes on meanwhile)
+    ap_rm(snap);
+    int64_t rows = 0;
+    {
+        sqlite3* db = nullptr;
+        bool ok = sqlite3_open_v2(work.c_str(), &db, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK;
+        sqlite3_busy_timeout(db, 5000);
+        if (ok) {
+            char* e = nullptr;
+            const std::string q = "VACUUM INTO '" + [&] { std::string x; for (char c : snap) { x += c; if (c == '\'') x += c; } return x; }() + "'";
+            ok = sqlite3_exec(db, q.c_str(), nullptr, nullptr, &e) == SQLITE_OK;
+            if (e) sqlite3_free(e);
+        }
+        if (db) sqlite3_close(db);
+        if (!ok) return fail("the bearings could not be copied");
+        db = nullptr;
+        sqlite3_stmt* q = nullptr;
+        if (sqlite3_open_v2(snap.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK &&
+            sqlite3_prepare_v2(db, "SELECT count(*) FROM entries", -1, &q, nullptr) == SQLITE_OK && sqlite3_step(q) == SQLITE_ROW)
+            rows = sqlite3_column_int64(q, 0);
+        if (q) sqlite3_finalize(q);
+        if (db) sqlite3_close(db);
+    }
+    // 2. the zip as it is now, its manifest
+    ZipIn in;
+    geo::Json man;
+    {
+        std::string w;
+        if (!in.open(path, &w)) return fail(name + ": " + w);
+        w = zip_why(in, &man);
+        if (!w.empty()) return fail(name + ": " + w);
+    }
+    // 3. the audio since the load: each track, each OGG_PART_MS from the load (planned: its size and runs)
+    uint64_t audio_total = 0;
+    for (const auto& [tr, fq] : bhist::track_freqs()) {
+        if (late()) return fail("stopped");
+        const std::vector<int64_t> wins = baud::held_windows(tr, since - since % 1000, until, OGG_PART_MS, nullptr);
+        const std::vector<int> decs = wins.empty() ? std::vector<int>() : bhist::track_lanes(tr, since / 1000, (until + 999) / 1000);
+        for (const int64_t w : wins) {
+            baud::Fetch f;
+            f.track = tr;
+            f.t0 = std::max(w, since);
+            f.t1 = std::min(until, w + OGG_PART_MS);
+            f.ogg = true;
+            f.by_start = true;
+            Opened r;
+            ogg_open_wait(f, &r, &ap_cancel);
+            if (r.code == 0) return fail(r.msg);
+            if (r.code == 404) continue;
+            if (r.code != 200 || !r.s) return fail("the audio could not be read: " + r.msg);
+            Part p;
+            p.track = tr;
+            p.freq = fq;
+            p.decs = decs;
+            p.total = r.total;
+            p.f = f;
+            p.runs = baud::ogg_runs(r.s, &p.audio_ms);
+            p.name = part_name(tr, fq, decs, p.runs.empty() ? f.t0 : p.runs.front().first);
+            baud::ogg_cancel(r.s);
+            audio_total += r.total;
+            parts.push_back(std::move(p));
+        }
+    }
+    std::error_code ec;
+    const int64_t ssz = static_cast<int64_t>(std::filesystem::file_size(snap, ec));
+    if (ec) return fail("the bearings' copy is gone");
+    {
+        const int64_t fr = free_bytes(dir), need = static_cast<int64_t>(in.len + audio_total) + ssz + FREE_RESERVE;
+        if (fr < need) return fail("not enough disk space: free " + mb_text(need - fr) + " more");
+    }
+    // 4. the new zip: the old entries but the bearings, the manifest and this session's audio as they are
+    std::set<std::string> names;
+    for (const auto& p : parts) names.insert(p.name);
+    if (!z.open(tmp, now_ms())) return fail("cannot write next to " + name);
+    for (const auto& e : in.es) {
+        if (late()) return fail("stopped");
+        if (e.name == "bearings.sqlite" || e.name == "manifest.json" || added->count(e.name) || names.count(e.name)) continue;
+        const int64_t a = in.data_at(e);
+        if (a < 0) return fail(name + ": " + e.name + " is damaged");
+        if (!z.copy(e.name, e.method, e.crc, e.cs, e.us, in.f, a)) return fail("writing failed (disk full?)");
+    }
+    {
+        FILE* sf = std::fopen(snap.c_str(), "rb");
+        if (!sf) return fail("cannot read the bearings' copy");
+        bool ok = z.begin("bearings.sqlite", 8, static_cast<uint64_t>(ssz));
+        std::vector<char> buf(1 << 20);
+        size_t n;
+        while (ok && (n = std::fread(buf.data(), 1, buf.size(), sf)) > 0) ok = z.data(buf.data(), n);
+        std::fclose(sf);
+        if (!ok || !z.end()) return fail("writing failed (disk full?)");
+        ap_rm(snap);
+    }
+    std::vector<Part> kept;
+    for (auto& p : parts) {
+        if (late()) return fail("stopped");
+        Opened r;
+        ogg_open_wait(p.f, &r, &ap_cancel);
+        if (r.code == 0) return fail(r.msg);
+        if (r.code == 404) continue;
+        if (r.code != 200 || !r.s) return fail("the audio could not be read: " + r.msg);
+        p.s = r.s;
+        p.total = r.total;
+        p.runs = baud::ogg_runs(r.s, &p.audio_ms);
+        if (!z.begin(p.name, 0, p.total)) return fail("writing failed (disk full?)");
+        uint64_t got = 0;
+        while (got < p.total) {
+            if (late()) return fail("stopped");
+            struct R {
+                std::string piece;
+                bool ok = false;
+            };
+            auto h = std::make_shared<Hand<R>>();
+            bool asked = false;
+            for (int i = 0; i < 300 && !asked && !ap_cancel.load(); i++) {
+                asked = baud::ogg_next(p.s, [h](std::string piece, bool ok) { h->give(R{std::move(piece), ok}); });
+                if (!asked) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            R rr;
+            if (!asked || !h->take(&rr, 600000, &ap_cancel)) return fail("the audio store did not answer");
+            if (!rr.ok) return fail("the audio changed meanwhile");
+            if (rr.piece.empty()) break;
+            if (!z.data(rr.piece.data(), rr.piece.size())) return fail("writing failed (disk full?)");
+            got += rr.piece.size();
+        }
+        if (got != p.total || !z.end()) return fail("the audio changed meanwhile");
+        p.s.reset();
+        kept.push_back(std::move(p));
+    }
+    parts.swap(kept);
+    // 5. the manifest: as it was, its audio list without this session's earlier entries and with the new ones, the
+    // bearings' rows, and "appended": [{t0, t1, rows}] (this session's member written again)
+    {
+        geo::Json au = jarr();
+        if (geo::Json* old = jget(man, "audio"); old && old->type == geo::Json::ARR)
+            for (auto& x : old->a)
+                if (!(x.type == geo::Json::OBJ && added->count(x.str("file")))) au.a.push_back(x);
+        for (const auto& p : parts) {
+            geo::Json o = jobj();
+            jset(o, "file", jstr(p.name));
+            jset(o, "track", jnum(static_cast<double>(p.track)));
+            jset(o, "freq_hz", jnum(static_cast<double>(std::llround(p.freq))));
+            geo::Json d = jarr();
+            for (int x : p.decs) d.a.push_back(jnum(x));
+            jset(o, "decimators", d);
+            jset(o, "audio_ms", jnum(static_cast<double>(p.audio_ms)));
+            jset(o, "bytes", jnum(static_cast<double>(p.total)));
+            jset(o, "rate", jnum(48000));
+            geo::Json rs = jarr();
+            for (const auto& [a, g] : p.runs) {
+                geo::Json r2 = jarr();
+                r2.a.push_back(jnum(static_cast<double>(a)));
+                r2.a.push_back(jnum(static_cast<double>(g)));
+                rs.a.push_back(r2);
+            }
+            jset(o, "runs", rs);
+            au.a.push_back(o);
+        }
+        jset(man, "audio", au);
+        if (geo::Json* b = jget(man, "bearings"); b && b->type == geo::Json::OBJ) jset(*b, "rows", jnum(static_cast<double>(rows)));
+        geo::Json ap2 = jarr();
+        if (geo::Json* old = jget(man, "appended"); old && old->type == geo::Json::ARR)
+            for (auto& x : old->a)
+                if (!(x.type == geo::Json::OBJ && x.get("t0") && x.get("t0")->type == geo::Json::NUM && x.get("t0")->n == static_cast<double>(since))) ap2.a.push_back(x);
+        geo::Json me = jobj();
+        jset(me, "t0", jnum(static_cast<double>(since)));
+        jset(me, "t1", jnum(static_cast<double>(until)));
+        jset(me, "saved", jnum(static_cast<double>(now_ms())));
+        ap2.a.push_back(me);
+        jset(man, "appended", ap2);
+        std::string s;
+        jdump(man, s);
+        s += "\n";
+        if (!z.begin("manifest.json", 8, s.size()) || !z.data(s.data(), s.size()) || !z.end()) return fail("writing failed (disk full?)");
+    }
+    if (!z.finish() || !z.close_sync()) return fail("writing failed (disk full?)");
+    if (late()) return fail("stopped");
+    if (fs_replace(tmp, path) != 0) return fail("the new file could not be put in place");
+    fs_fsync_dir(dir);
+    added->clear();
+    for (const auto& p : parts) added->insert(p.name);
+    *rows_out = rows;
+    return true;
+}
+
+// the thread of one file written on: the session followed (its rows, its syncs), a zip's commits, the end
+void ap_main(uint64_t id, std::string name, std::string kind, int64_t since, uint64_t sid) {
+#ifdef __linux__
+    setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), 10);
+#endif
+    std::set<std::string> added;
+    int64_t next = now_ms() + AP_COMMIT_MS, every = AP_COMMIT_MS;
+    uint64_t last_syncs = 0;
+    auto commit = [&](int64_t deadline) {
+        const int64_t t0 = now_ms();
+        int64_t rows = 0;
+        std::string why;
+        const bool ok = zip_commit(name, since, t0 / 1000 * 1000, &added, deadline, &rows, &why);
+        const int64_t took = now_ms() - t0;
+        every = std::max(AP_COMMIT_MS, took * AP_DUTY);
+        next = now_ms() + every;
+        std::error_code ec;
+        const int64_t sz = static_cast<int64_t>(std::filesystem::file_size(doa_recordings_dir() + "/" + name, ec));
+        ap_set([&](ApState& s) {
+            if (s.id != id) return;
+            s.took_ms = took;
+            s.every_ms = every;
+            if (ok) {
+                s.commits++;
+                s.commit_ms = t0;
+                s.ver++;
+                s.err.clear();
+                if (!ec) s.bytes = sz;
+            } else {
+                s.err = why;
+            }
+        });
+        if (ok) bhist::mark_files_changed();
+        else std::cerr << "Continue writing: " << name << ": " << why << std::endl;
+        return ok;
+    };
+    for (;;) {
+        const bhist::AppendInfo i = bhist::append_info(sid);
+        bool poke = false;
+        {
+            std::lock_guard<std::mutex> lk(ap_mu);
+            if (ap.id == id) {
+                if (ap.rows != i.entries) ap.rows = i.entries, poke = true;
+                if (kind != "zip" && i.syncs != last_syncs) {
+                    last_syncs = i.syncs;
+                    ap.syncs = i.syncs;
+                    ap.ver++;
+                    ap.bytes = static_cast<int64_t>(i.bytes);
+                    ap.commit_ms = now_ms();
+                    poke = true;
+                }
+                if (ap.state == "writing" && !i.err.empty() && ap.err != i.err) ap.err = i.err, poke = true;
+            }
+        }
+        if (poke) {
+            bhist::poke_status();
+            if (kind != "zip") bhist::mark_files_changed();
+        }
+        if (i.known && i.done) break;   // (stopped, or the program stops: bhist's stop closes it)
+        if (!i.known) break;
+        if (ap_stop_req.load()) {
+            bhist::append_stop(sid);
+            ap_set([&](ApState& s) { if (s.id == id && s.state == "writing") s.state = "stopping"; });
+            for (int k = 0; k < 600 && !bhist::append_info(sid).done; k++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            break;
+        }
+        if (kind == "zip" && now_ms() >= next) commit(0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+    const bhist::AppendInfo i = bhist::append_info(sid);
+    bool ok = true;
+    if (kind == "zip") {
+        // (the last rows: the session closed its file - a last commit, at a stop of the program bounded in time)
+        ok = commit(stopping.load() ? now_ms() + 20000 : 0);
+        ap_rm(ap_work(name));
+    }
+    ap_unmark();
+    std::error_code ec;
+    const int64_t sz = static_cast<int64_t>(std::filesystem::file_size(doa_recordings_dir() + "/" + name, ec));
+    ap_set([&](ApState& s) {
+        if (s.id != id) return;
+        s.t1 = now_ms();
+        s.rows = i.entries;
+        if (!ec) s.bytes = sz;
+        if (kind != "zip") s.ver++;
+        if (!i.err.empty()) s.err = i.err;
+        s.state = ok && i.err.empty() ? "done" : "error";
+    });
+    bhist::mark_files_changed();
+    std::cout << "Continue writing: " << name << " closed (" << i.entries << " rows added)" << std::endl;
+}
+
+// (at the start) a file a crash left being written on: an SQLite file's -wal folded in, a zip's working files removed
+// (the zip holds what its last commit put in it; the store holds the rest)
+void ap_recover() {
+    std::string txt;
+    if (FILE* f = std::fopen(AP_MARK, "rb")) {
+        char b[4096];
+        const size_t n = std::fread(b, 1, sizeof b, f);
+        std::fclose(f);
+        txt.assign(b, n);
+    } else {
+        return;
+    }
+    geo::Json j;
+    const std::string name = geo::json_parse(txt, &j) ? doa_sanitize_filename(j.str("name")) : std::string();
+    if (!name.empty()) {
+        const std::string kind = ap_kind(name), dir = doa_recordings_dir();
+        if (kind == "sqlite") {
+            std::error_code ec;
+            if (std::filesystem::exists(dir + "/" + name + "-wal", ec)) {
+                DoaFileWriter w;
+                std::string e;
+                if (w.open(DoaFormat::SQLITE, dir + "/" + name, &e)) w.close(&e);
+            }
+        } else if (kind == "zip") {
+            ap_rm(ap_work(name));
+            ap_rm(dir + "/" + name + ".app-snap.tmp");
+            std::error_code ec;
+            std::filesystem::remove(dir + "/" + name + ".app.tmp", ec);
+        }
+        std::cout << "Continue writing: " << name << " was being written when the program stopped - closed" << std::endl;
+    }
+    ap_unmark();
+}
+
+void ap_shutdown() {
+    ap_stop_req = true;
+    if (ap_thr.joinable()) ap_thr.join();
+}
+
+}  // namespace
+
+std::string append_member() {
+    std::lock_guard<std::mutex> lk(ap_mu);
+    std::ostringstream o;
+    // (v: the capability - BRG_REC_APPEND / _STOP; an older receiver has no member: its page offers read only)
+    o << ",\"append\":{\"v\":1";
+    if (ap.id) {
+        o << ",\"id\":" << ap.id << ",\"state\":\"" << ap.state << "\",\"name\":\"" << json_escape(ap.name) << "\",\"kind\":\"" << ap.kind
+          << "\",\"since\":" << ap.since << ",\"t1\":" << ap.t1 << ",\"rows\":" << ap.rows << ",\"bytes\":" << ap.bytes << ",\"ver\":" << ap.ver
+          << ",\"commit_ms\":" << ap.commit_ms << ",\"commits\":" << ap.commits << ",\"every_s\":"
+          << (ap.kind == "zip" ? (ap.every_ms ? ap.every_ms : AP_COMMIT_MS) : AP_SYNC_MS) / 1000 << ",\"err\":\"" << json_escape(ap.err) << "\"";
+    }
+    o << "}";
+    return o.str();
+}
+
+std::string cmd_append(const std::string& file, bool coherent, bool recording) {
+    if (stopping.load()) return "the program is stopping";
+    if (playback::active()) return "not while a playback runs";
+    if (!coherent) return "only in coherent mode";
+    if (!recording) return "Rec DoA is off: turn it on to write";
+    const std::string name = doa_sanitize_filename(file);
+    if (name.empty() || name != file) return "invalid file name";   // (a bare name of the folder: no path)
+    const std::string kind = ap_kind(name);
+    if (kind.empty()) return "this kind of file cannot be written";
+    {
+        std::lock_guard<std::mutex> lk(ap_mu);
+        if (ap_active_locked()) return ap.name == name ? "it is being written already" : ap.name + " is being written: close it first";
+    }
+    if (bhist::name_busy(name)) return "another job writes it";
+    if (sv_running.load() && sv_exp.load()) {
+        std::lock_guard<std::mutex> lk(mu);
+        if (xv.file == name) return "it is being exported";
+    }
+    const std::string dir = doa_recordings_dir(), path = dir + "/" + name;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) return "it is no longer on the receiver";
+    std::string why;
+    if (kind == "sqlite") why = dlog_why(path);
+    else if (kind == "csv") why = csv_why(path);
+    else {
+        ZipIn z;
+        geo::Json man;
+        if (!z.open(path, &why)) why = "not a zip file";
+        else why = zip_why(z, &man);
+    }
+    if (!why.empty()) return why;
+    if (free_bytes(dir) < FREE_RESERVE) return "not enough disk space";
+    // the session from now on: a zip's opens its working copy once it is made (held until then: its rows wait)
+    const std::string target = kind == "zip" ? ap_work(name) : path;
+    if (kind == "zip") ap_rm(target);
+    std::string err;
+    const uint64_t sid = bhist::append_start(kind == "csv" ? DoaFormat::CSV : DoaFormat::SQLITE, target, kind == "zip" ? name + ".app-bearings.tmp" : name, &err,
+                                             kind == "zip");
+    if (!sid) return err;
+    if (ap_thr.joinable()) ap_thr.join();   // (the last one has ended)
+    ap_stop_req = false;
+    ap_cancel = false;
+    const int64_t since = now_ms();
+    uint64_t id;
+    {
+        std::lock_guard<std::mutex> lk(ap_mu);
+        ap = ApState{};
+        ap.id = id = ++ap_seq;
+        ap.name = name;
+        ap.kind = kind;
+        ap.state = kind == "zip" ? "opening" : "writing";
+        ap.since = since;
+        ap.sid = sid;
+        ap.every_ms = kind == "zip" ? AP_COMMIT_MS : AP_SYNC_MS;
+        std::error_code e2;
+        ap.bytes = static_cast<int64_t>(std::filesystem::file_size(path, e2));
+    }
+    ap_mark(name, kind);
+    ap_thr = std::thread([id, name, kind, since, sid, path, target] {
+        if (kind == "zip") {
+            // the bearings copied out of the zip: the session's file
+            std::string w;
+            ZipIn z;
+            bool ok = z.open(path, &w);
+            const ZipIn::Ent* b = ok ? z.find("bearings.sqlite") : nullptr;
+            FILE* out = b ? std::fopen(target.c_str(), "wb") : nullptr;
+            if (out) {
+                ok = z.read_to(*b, 4ull << 30, nullptr, out, &w);
+                ok = std::fflush(out) == 0 && ::fsync(::fileno(out)) == 0 && ok;
+                ok = std::fclose(out) == 0 && ok;
+                if (ok) w = dlog_why(target);
+                ok = ok && w.empty();
+            } else {
+                ok = false;
+                if (w.empty()) w = "its bearings cannot be copied";
+            }
+            if (!ok) {
+                bhist::append_stop(sid);
+                for (int k = 0; k < 100 && !bhist::append_info(sid).done; k++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                ap_rm(target);
+                ap_unmark();
+                ap_set([&](ApState& s) {
+                    if (s.id != id) return;
+                    s.state = "error";
+                    s.err = w;
+                    s.t1 = now_ms();
+                });
+                return;
+            }
+            bhist::append_release(sid);
+            ap_set([&](ApState& s) { if (s.id == id && s.state == "opening") s.state = "writing"; });
+        }
+        ap_main(id, name, kind, since, sid);
+    });
+    bhist::poke_status();
+    std::cout << "Continue writing: " << name << " - new bearings" << (kind == "zip" ? " and audio" : "") << " are added to it" << std::endl;
+    return "";
+}
+
+void cmd_append_stop() {
+    std::lock_guard<std::mutex> lk(ap_mu);
+    if (ap_active_locked()) ap_stop_req = true;
+}
+
+bool append_busy(const std::string& file) {
+    const std::string name = doa_sanitize_filename(file);
+    std::lock_guard<std::mutex> lk(ap_mu);
+    return !name.empty() && ap_active_locked() && fs_same_name(ap.name, name);
 }
 
 }  // namespace brec

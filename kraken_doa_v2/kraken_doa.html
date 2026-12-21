@@ -788,6 +788,13 @@ body.pb-rec #pb-overlay span {color:rgba(199,175,245,.8);border-color:rgba(154,1
 .lr-strip.inl {order:-1}
 .lr-strip.inl.compact .lr-t > span, .lr-strip.rng.compact .lr-t > span, .lr-strip.inl.compact #lr-close > span {display:inline}   /* ("File: <name> · Close" in the compact form too) */
 .lr-strip.inl .lr-tp > .map-btn, .lr-strip.inl #lr-speed, .lr-strip.inl .lr-time, .lr-strip.inl .lr-pos, .lr-strip.inl .lr-tl, .lr-strip.inl .lr-end {display:none}
+/* (W21, 2026-12-21) loaded data in the live window: its line says so - "Loaded data: <name> · read only | · writing";
+   the live top line's Open a file / the Recordings dialog open another (no folder button, the format in the name's tip) */
+.lr-strip.inl .lr-open, .lr-strip.inl .lr-fmt {display:none}
+.lr-app {white-space:nowrap;color:var(--t3)}
+.lr-app.w {color:var(--warn-t)}
+.lr-strip:not(.inl) .lr-app {display:none}
+.bh-wmode {height:22px;background:var(--s1);border:1px solid var(--l2);color:var(--t0);border-radius:5px;font-size:12px;padding:0 4px}
 .bh-pane {flex:1 1 0;min-width:120px;display:flex;flex-direction:column;min-height:0}
 /* (the graph turned - time across: it takes the width - the whole width since TL3-ROWS 4, the readout line over it) */
 .bh-pane-h {flex:1 1 0;min-width:200px;position:relative}
@@ -4773,7 +4780,7 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                 <button type="button" class="btn sm" id="bh-morebtn" onclick="bhPopToggle('more')" aria-haspopup="dialog" aria-expanded="false" aria-controls="bh-morepop" aria-label="More" title="More: heat map on the map, open a file"><svg class="ic" aria-hidden="true"><use href="#i-more"/></svg></button>
               </span>
               <span class="bh-hf">
-                <button class="btn sm" type="button" id="bh-open" onclick="lrOpenDialog()" aria-label="Open a DoA log" title="Open a DoA log (.csv, .sqlite, .db + its -wal) from this computer, or drop it here"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open</span></button>
+                <button class="btn sm" type="button" id="bh-open" onclick="lrOpenDialog()" aria-label="Open a DoA log" title="Open a DoA log from this computer (read only), or drop it here"><svg class="ic" aria-hidden="true"><use href="#i-folder"/></svg><span>Open</span></button>
               </span>
               <!-- the window over the whole spectrum + waterfall pane and back (bhMaxSet; remembered with the window's state) -->
               <button type="button" class="btn sm bh-maxb" id="bh-maxbtn" onclick="bhMaxSet(!bhUi.max)" aria-pressed="false" aria-label="Maximise" title="Maximise the Timeline (Esc: back)"><svg class="ic" aria-hidden="true"><use href="#i-max"/></svg></button>
@@ -5096,10 +5103,11 @@ body.drive.drive-day .drive-hud,body.drive.drive-day .ui-dlg-bg {
                     <button class="btn sm" type="button" aria-label="Refresh the files" title="Refresh the list" onclick="refreshRecordings()"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
                   <div id="rec-list" class="bh-flist" role="listbox" aria-label="Files on this receiver" tabindex="0"></div>
                 <div class="ctrl-row bh-fbtns">
+                  <select id="rec-wmode" class="bh-wmode" hidden aria-label="Open as" title="Read only, or add the new bearings to this file"><option value="r">Read only</option><option value="w">Continue writing</option></select>
                   <button id="rec-replay-btn" aria-label="Open the file" class="btn sm" type="button" onclick="replaySelected()" title="Open the selected file in the timeline and on the map"><svg class="ic" aria-hidden="true"><use href="#i-replay"/></svg><span>Open</span></button>
                   <button id="rec-download-btn" aria-label="Download the file" class="btn sm" type="button" onclick="downloadSelected()" title="Save the selected file on this computer"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></button>
                   <button id="rec-delete-btn" aria-label="Delete the file" class="btn sm danger" type="button" onclick="deleteSelected()" title="Delete the selected file on the receiver"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete</span></button>
-                  <span class="bh-fnote bh-fdrop" title="Drop a DoA log on this window or the map; it is not uploaded">or drop a log from this computer here</span>
+                  <span class="bh-fnote bh-fdrop" title="Drop a DoA log on this window or the map; it opens read only, not uploaded">or drop a log from this computer here</span>
                 </div>
                 </div>
               </div>
@@ -23363,7 +23371,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       const resp = await fetch('recordings/' + encodeURIComponent(name),
                                { cache: 'no-store', headers: token ? { 'X-Kraken-Token': token } : {} });
       if (!resp.ok) { uiAlert({title: 'Could not open the file', kind: 'error', text: [{b: name}, ': HTTP ' + resp.status]}); return; }
-      if (/\.zip$/i.test(name)) { await lrOpenFiles([new File([await resp.blob()], name)]); return; }   // (a saved recording: its bearings)
+      // (W21: Continue writing - asked once the file is fetched: from then on the receiver adds to it)
+      const wm = $id('rec-wmode'), wr = !!(wm && !wm.hidden && wm.value === 'w' && lrAppCan());
+      lrAppEnd();
+      if (wr) lrAppBegin(name);
+      if (/\.zip$/i.test(name)) { await lrOpenFiles([new File([await resp.blob()], name)], {kind: 'rx', name}); return; }   // (a saved recording: its bearings)
       lrLoadBuffer(name, await resp.arrayBuffer(), null, {kind: 'rx', name});
     } catch (e) {
       uiAlert({title: 'Could not open the file', kind: 'error', text: [{b: name}, ': ' + (e && e.message ? e.message : e)]});
@@ -39546,6 +39558,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     bhOnReplay();
   }
   function lrClose() {
+    lrAppEnd();   // (W21: the file being written: closed on the receiver)
     // (File's notice of the file the Live replay closed: stale with it)
     if (lr && lrModeOf(lr) === 'live' && bhFileGone) { bhFileGone = null; bhGoneRender(); }
     bhRpCancel();   // (a Replay being fetched: stopped)
@@ -39593,7 +39606,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     inp.onchange = () => lrOpenFiles(inp.files);
     inp.click();
   }
-  async function lrOpenFiles(files) {
+  async function lrOpenFiles(files, src) {
     files = [...(files || [])];
     if (!files.length) return;
     const main = files.find(f => !/-wal$/i.test(f.name)) || files[0];
@@ -39605,7 +39618,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       // file does; one line says what else it holds (its audio in step with the file: not yet)
       if (/\.zip$/i.test(main.name)) {
         const z = await brcZipRead(main);
-        lrLoadBuffer(main.name.replace(/\.zip$/i, '') + ' (bearings.sqlite)', z.buf, null);
+        lrLoadBuffer(main.name.replace(/\.zip$/i, '') + ' (bearings.sqlite)', z.buf, null, src);
         if (z.note) setTimeout(() => bhNavSay(z.note, 30000), 600);
         return;
       }
@@ -39795,6 +39808,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // map was hidden (src.quiet) or the window was closed (src.quietWin) does not bring them back
   // (the map shows it when it shows again; the rail's Bearings carries the replay's mark)
   function lrLoadBuffer(name, buf, wal, src) {
+    // (W21: the file being written, read again - in place: what is shown stays until it is read)
+    if (src && src.refresh) {
+      if (!lr || !lr.src || lr.src.name !== src.name || lrLoadMsg) return;
+      const id = ++lrLoadSeq;
+      lrLoadName = name; lrLoadBytes = buf.byteLength; lrLoadSrc = lr.src;
+      lrWorkerGet().postMessage({op: 'load', id, name, buf, wal: null}, [buf]);
+      return;
+    }
+    if (lrApp && !(src && src.kind === 'rx' && src.name === lrApp.name && lrApp.st === 'asking')) lrAppEnd();   // (another file: the writing stops)
     bhRpCancel();   // (another log: a Replay still being fetched is not loaded)
     lrPlay(false);
     // (every way of opening a log lands in File mode; a span of the recording - src.kind hist - in Live)
@@ -39826,7 +39848,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
   // (m.retime: the same log with its times rebuilt again - the signal and
   // the place on the timeline kept, the map left where it is)
   function lrLoaded(m) {
-    const keep = m.retime && lr ? {key: lr.sigs[lr.sel].key, f: lr.a / lr.A1} : null;
+    const fresh = !m.retime && lr && lrModeOf(lr) === 'file' && lrLoadSrc === lr.src && lr.src && lr.src.kind === 'rx' && lr.name === lrLoadName;   // (W21: read again)
+    const keep = (m.retime || fresh) && lr ? {key: lr.sigs[lr.sel].key, f: lr.a / lr.A1, sel: lr.selT} : null;
+    if (fresh && keep.f > 0.995) keep.f = 1;   // (at the end: it follows the new rows)
     const o = m.o, n = o.t.length, info = m.info;
     const L = {name: lrLoadName, info, o, n, sigs: info.sigs, t: o.t[0], a: 0, playing: false, heat: null, snapCv: null,
                src: m.retime && lr ? lr.src : lrLoadSrc};
@@ -39877,6 +39901,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     lrSetSig(kept >= 0 ? kept : best, true);
     if (bhReady) bhRpLoaded();
     lrRender();
+    if (keep && fresh && keep.sel) lr.selT = keep.sel;
     if (keep) { lrSeekAxis(keep.f * lr.A1, true); return; }
     // (a range's heat map: at its end - the heat map, the track and the bearings of all of it; no playhead of its own)
     lrSeekAxis(lrRng() ? lr.A1 : 0, true);
@@ -40560,7 +40585,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       el.innerHTML = `
         <div class="lr-main">
          <div class="lr-l1 lr-r1">
-          <span class="lr-t" id="lr-t">${icon('replay')}<span>Replay</span></span><span class="lr-nm" id="lr-nm"></span><span class="lr-dim lr-fmt" id="lr-fmt"></span>
+          <span class="lr-t" id="lr-t">${icon('replay')}<span>Replay</span></span><span class="lr-nm" id="lr-nm"></span><span class="lr-app" id="lr-app"></span><span class="lr-dim lr-fmt" id="lr-fmt"></span>
           <select id="lr-sig" onchange="lrSetSig(+this.value)" title="The signal shown (frequency / VFO)"></select>
           <span class="lr-sp"></span>
           <button type="button" class="map-btn lr-open" onclick="lrOpenDialog()" title="Open another DoA log (.csv, .sqlite / .db + its -wal) - read here, not uploaded">${icon('folder')}</button>
@@ -40679,9 +40704,9 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     const rng = lrRng() || !!(lrLoadMsg && lrLoadMsg.mode === 'live');
     el.classList.toggle('rng', rng);
     el.classList.toggle('inl', !rng && !!lr);   // (a file: its line over the timeline, the window's transport its)
-    { const lt = $id('lr-t'), w = rng ? 'On the map:' : 'File:', cb = $id('lr-close');
+    { const lt = $id('lr-t'), w = rng ? 'On the map:' : 'Loaded data:', cb = $id('lr-close');
       if (lt && lt.lastChild && lt.lastChild.textContent !== w) lt.lastChild.textContent = w;
-      if (cb) { const cw = rng ? 'Remove' : 'Close', ct = rng ? 'Remove the heat map; the ranges stay' : 'Close the file and show the recording again';
+      if (cb) { const cw = rng ? 'Remove' : 'Close', ct = rng ? 'Remove the heat map; the ranges stay' : 'Close the loaded data and go back to live';
                 if (cb.lastChild.textContent !== cw) cb.lastChild.textContent = cw; if (tipText(cb) !== ct) cb.title = ct; } }
     // The message line (the review's findings 3): at most ONE line in either form - the first of:
     // reading / fetching, an error, the times rebuilt, the offer to open a log - its text shortened to
@@ -40697,6 +40722,11 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       mk = 'err'; mt = lrLoadMsg.err;
       mh = `<div class="lr-m1 e" title="${escapeHtml(mt)}">${escapeHtml(mt)}</div>` +
            `<button type="button" class="map-btn lr-mx" onclick="lrMsgDismiss()" title="Dismiss the message">${icon('close')}</button>`;
+    }
+    else if (lr && lrApp && lrApp.err && !lrApp.seen && lrModeOf(lr) === 'file') {
+      mk = 'err'; mt = 'Read only: ' + lrApp.err;
+      mh = `<div class="lr-m1 e" title="${escapeHtml(mt)}">${escapeHtml(mt)}</div>` +
+           `<button type="button" class="map-btn lr-mx" onclick="lrApp.seen = true; lrRender()" title="Dismiss the message">${icon('close')}</button>`;
     }
     else if (!lr) mh = `<div class="lr-help lr-m1"><button type="button" class="map-btn" onclick="lrOpenDialog()">${icon('folder')}<span>Open a DoA log…</span></button><span class="lr-ms">or drop it here or on the map</span>` +
       helpTip('Plays back a <b>DoA log</b>: the Android app\'s (<b>.csv</b>, or <b>.sqlite</b> with its <b>-wal</b>) ' +
@@ -40732,8 +40762,15 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
     if (msg.dataset.html !== mh) { msg.dataset.html = mh; msg.innerHTML = mh; }
     if (typeof railSync === 'function') setTimeout(railSync, 0);   // (after the layout: seen when shown)
     if (lr) {
-      $id('lr-nm').textContent = lr.name;
-      $id('lr-nm').title = lr.name;
+      const rxn = lr.src && lr.src.kind === 'rx' && lr.src.name ? lr.src.name : lr.name;
+      $id('lr-nm').textContent = rxn;
+      const ap = $id('lr-app'), aw = lrAppSt();
+      const at = aw === 'writing' ? ' · writing' : aw === 'asking' ? ' · starting to write…' : ' · read only';
+      if (ap.textContent !== at) ap.textContent = at;
+      ap.classList.toggle('w', aw === 'writing');
+      const att = aw === 'writing' ? 'New bearings are added to this file; Close stops it' :
+                  lr.src && lr.src.kind === 'rx' ? 'Read only: the file is not changed' : 'A file from this computer opens read only';
+      if (tipText(ap) !== att) ap.title = att;
       if (tipText($id('lr-t')) !== 'Replay: ' + lr.name) $id('lr-t').title = 'Replay: ' + lr.name;   // (the compact form: the name in its tip too)
       const I = lr.info, d0 = new Date(lr.o.t[0]).toLocaleDateString(undefined, {year: 'numeric', month: 'short', day: 'numeric'});
       const H = lr.src && lr.src.kind === 'hist' ? lr.src : null;
@@ -40753,6 +40790,7 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       sel.style.display = lr.sigs.length > 1 ? '' : 'none';
       if (lr.sigs.length === 1 && !H) $id('lr-fmt').textContent += ' · ' + lrSigName(lr.sigs[0]);
     }
+    if (lr && lrModeOf(lr) === 'file') { const nt = $id('lr-fmt').textContent; if (tipText($id('lr-nm')) !== nt) $id('lr-nm').title = nt; }
     if (lr) {
       const np = lr.segs.length - 1, t = 'Play position / total at 1×' +
         (np ? ` - ${np === 1 ? 'its pause' : 'each of its ' + np + ' pauses'} over a minute ${np === 1 ? 'plays' : 'play'} in 4 s.` : '.') +
@@ -40890,6 +40928,53 @@ pacman -S --needed mingw-w64-ucrt-x86_64-codec2`,
       else lrSet('ctl', 'compact');
     }
     lrPanelFit();
+  }
+  // (W21, 2026-12-21, bearing-history.md "Loaded data: read only or continue writing") A receiver file opened with
+  // Continue writing: lrApp {name, st 'asking' | 'writing' | 'ro', id, ver, err, seen, busy} - the receiver adds the
+  // new bearings to it (BRG_REC_APPEND; its status' append member says how far); on a new version on disk the page
+  // reads it again in place (lrAppPoll). Close, another file, LIVE: BRG_REC_APPEND_STOP. A refusal: read only + why
+  let lrApp = null;
+  function lrAppSt() { return lrApp && lr && lr.src && lr.src.kind === 'rx' && lr.src.name === lrApp.name ? lrApp.st : 'ro'; }
+  function lrAppCan() { return !!(bhStatus && bhStatus.append && bhStatus.append.v >= 1); }
+  function lrAppBegin(name) {
+    lrApp = {name, st: 'asking', id: 0, ver: -1, err: '', seen: false, busy: false};
+    send('BRG_REC_APPEND:' + name);
+  }
+  function lrAppEnd() {
+    if (!lrApp) return;
+    if (lrApp.st !== 'ro') send('BRG_REC_APPEND_STOP');
+    lrApp = null;
+  }
+  function lrAppAck(a) {
+    if (!lrApp || a.cmd !== 'BRG_REC_APPEND') return;
+    // (this page opened it again - a reload: the receiver writes it already, the page follows it)
+    if (a.err && !/being written already/.test(a.err)) { lrApp.st = 'ro'; lrApp.err = a.err; }
+    if (typeof lrRender === 'function') lrRender();
+  }
+  function lrAppPoll(S) {
+    if (!lrApp) return;
+    const A = S && S.append;
+    if (lrApp.st === 'ro') return;
+    if (!A || !A.state) { if (lrApp.st === 'writing') { lrApp.st = 'ro'; lrApp.err = 'the receiver stopped writing'; lrRender(); } return; }
+    if (A.name !== lrApp.name) return;
+    if (!lrApp.id && (A.state === 'opening' || A.state === 'writing')) lrApp.id = A.id;
+    if (A.id !== lrApp.id) return;
+    if (A.state === 'error' || A.state === 'done') { lrApp.st = 'ro'; if (A.err) lrApp.err = A.err; lrRender(); return; }
+    if (A.state === 'writing' && lrApp.st !== 'writing') { lrApp.st = 'writing'; lrApp.ver = A.ver; lrRender(); bhTrRender(); }
+    if (lrApp.st === 'writing' && A.ver !== lrApp.ver && !lrApp.busy && lr && !lrLoadMsg) { lrApp.ver = A.ver; lrAppReload(); }
+  }
+  async function lrAppReload() {
+    const L = lrApp;
+    if (!L) return;
+    L.busy = true;
+    try {
+      const token = storedToken();
+      const resp = await fetch('recordings/' + encodeURIComponent(L.name), {cache: 'no-store', headers: token ? {'X-Kraken-Token': token} : {}});
+      if (!resp.ok || lrApp !== L) return;
+      const src = {kind: 'rx', name: L.name, refresh: true};
+      if (/\.zip$/i.test(L.name)) { const z = await brcZipRead(new File([await resp.blob()], L.name)); if (lrApp === L) lrLoadBuffer(L.name.replace(/\.zip$/i, '') + ' (bearings.sqlite)', z.buf, null, src); }
+      else { const b = await resp.arrayBuffer(); if (lrApp === L) lrLoadBuffer(L.name, b, null, src); }
+    } catch (e) {} finally { L.busy = false; }
   }
   // the compact form's message button: the message's line shown / hidden
   // an error put away (its x): gone from the controls - the replay that stays loaded plays on
@@ -44197,10 +44282,12 @@ function bhLayoutClasses() {
   if (file && !fileLr && !reading) bhArchAsk();
   bhGoneRender();
   if (typeof bhArchRender === 'function') bhArchRender();
-  head.classList.toggle('file', file);
+  // (W21: loaded data - read or being read - has the live top line; File's Open only with the lists)
+  const lists = file && !fileLr && !reading;
+  if (head.classList.contains('file') !== lists) { head.classList.toggle('file', lists); bhHeadFit(); }
   // (2026-12-21) View in File too: after Open; in Live before "..."
-  const vb = $id('bh-viewbtn'), hf = head.querySelector('.bh-hf'), mb = $id('bh-morebtn'), to = file ? hf : mb && mb.parentElement;
-  if (vb && to && vb.parentElement !== to) { if (file) to.appendChild(vb); else to.insertBefore(vb, mb); bhHeadFit(); }
+  const vb = $id('bh-viewbtn'), hf = head.querySelector('.bh-hf'), mb = $id('bh-morebtn'), to = lists ? hf : mb && mb.parentElement;
+  if (vb && to && vb.parentElement !== to) { if (lists) to.appendChild(vb); else to.insertBefore(vb, mb); bhHeadFit(); }
   if (bhReady) bhSilRender();   // (its Join bursts greyed for a file)
 }
 // the recording's part of the top line (Live): "Rec: [DoA] [Audio]" (drRender, baRecRender; Paused / Error a chip);
@@ -46321,6 +46408,8 @@ function bhClkBound(rs, hi) {
 }
 function bhOnStatus(m) {
   bhStatus = m;
+  { const wm = $id('rec-wmode'); if (wm && wm.hidden !== !lrAppCan()) { wm.hidden = !lrAppCan(); if (wm.hidden) wm.value = 'r'; } }   // (W21: an older receiver - read only)
+  lrAppPoll(m);
   drPendStatus();   // (the settings the receiver took: this status says what became of them)
   bhStatusNew = true;   // (this connection's receiver has spoken: its capabilities are known)
   if (Number.isFinite(m.now)) bhClkBound(m.now, m.now + 1.25);
@@ -46923,10 +47012,10 @@ function bhTrFile() {
   if (sp.value !== v) sp.value = v;
   if (lv.getAttribute('aria-pressed') !== 'false') lv.setAttribute('aria-pressed', 'false');
   lv.classList.remove('on');
-  if (lv.textContent !== 'Back to live') lv.textContent = 'Back to live';
-  const lt = 'Close the file, back to live (L)';
+  if (lv.textContent !== 'LIVE') lv.textContent = 'LIVE';
+  const lt = 'Close the loaded data, back to live (L)';
   if (tipText(lv) !== lt) lv.title = lt;
-  const tx = 'File · ' + lrFmtT(lrClk(lr.t));
+  const tx = 'Loaded · ' + lrFmtT(lrClk(lr.t));
   if (ct.textContent !== tx) ct.textContent = tx;
   if (ca.textContent !== '') ca.textContent = '';
   $id('bh-tr').classList.add('past');
@@ -49532,7 +49621,7 @@ function bhDrawHist() {
     const a = lrClk(lrTOfG(Math.max(0, t0 * 1000))), b = lrClk(lrTOfG(Math.min(lr.G1, t1 * 1000)));   // (the page's clock)
     const fw = H.frame === 'rel' ? 'relative bearings' : H.north ? 'bearings ' + BH_FRAMES[H.frame || 'rec'][1] : 'relative bearings (no heading)';
     const miss = H.north && H.miss ? ` · ${H.miss.toLocaleString()} rows without ${H.frame === 'gps' ? 'a GPS course' : H.frame === 'cmp' ? 'a compass heading' : 'a heading'} left out` : '';
-    bhCap(icon('replay') + `<span class="t">Replay · ${escapeHtml(lrSigName(s))} · ${fw}${miss} · ` +
+    bhCap(icon('replay') + `<span class="t">${lrModeOf(lr) === 'file' ? 'Loaded' : 'Replay'} · ${escapeHtml(lrSigName(s))} · ${fw}${miss} · ` +
           `${bhLocT(a, span < 3600, true)} – ${bhLocT(b, span < 3600, new Date(a).toDateString() !== new Date(b).toDateString())}${ev}</span>` +
           (hs && hs.partial ? ` <span class="w">${escapeHtml(hs.partial)}</span>` : ''), true);
   } else {
@@ -51073,7 +51162,7 @@ function bhMapPast(c) {
 }
 function bhMapKey(M) { return M.st + '|' + (M.o ? M.o.key : '') + '|' + (M.now ? 1 : 0); }
 // The badge on the map: "Past · 17:42:11 · LIVE" while the clock is in the past (its words under the time: the moment's
-// state, "position: now"); a file's "File · <time> · Back to live"; nothing in LIVE. Built only when its text changes
+// state, "position: now"); a file's "Loaded · <time> · LIVE" (W21: the words of live); nothing in LIVE. Built only when its text changes
 function bhMapBadge() {
   if (baLoaded) baBanner();   // (the top bar's warning: at once with the badge - bhMapPastOn both)
   const el = $id('map-past');
@@ -51083,11 +51172,11 @@ function bhMapBadge() {
     const file = bhRpView(), t = bhClk.t, now = bhNow();
     const M = file ? null : bhMapMoment(), w = M ? (M.st === 'ok' ? (M.now ? 'position now (none recorded)' : '') : BH_MAP_WORDS[M.st] || '') : '';
     const tm = file ? lrFmtT(lrClk(lr.t)) : bhTime(t, true, !bhSameDay(t, now));
-    const tip = file ? 'The map shows the open file at its playhead, not live'
+    const tip = file ? 'The map shows the loaded data at its playhead, not live'
                      : 'The map shows the playhead\'s moment, not live';
-    R.push({k: file ? 'f' : 'p', t: `${file ? 'File' : 'Past'} · <b>${escapeHtml(tm)}</b>${w ? ` · <span class="mp-w">${escapeHtml(w)}</span>` : ''}`,
+    R.push({k: file ? 'f' : 'p', t: `${file ? 'Loaded' : 'Past'} · <b>${escapeHtml(tm)}</b>${w ? ` · <span class="mp-w">${escapeHtml(w)}</span>` : ''}`,
             h: t2 => `<div class="mp-r" title="${tip}">${icon(file ? 'replay' : 'clock')}<span class="mp-t">${t2}</span>` +
-               `<button type="button" onclick="bhGoLive()" title="${file ? 'Close the file and go back to live' : 'Back to live DoA'}">${file ? 'Back to live' : 'LIVE'}</button></div>`});
+               `<button type="button" onclick="bhGoLive()" title="${file ? 'Close the loaded data and go back to live' : 'Back to live DoA'}">LIVE</button></div>`});
   }
   // (the heat map up to the playhead - PAST only: what it is of, to when; Remove)
   const ph = bhPhLine();
@@ -53723,6 +53812,8 @@ function baBanner() {
 function baBannerText() {
   if (!baBn.st) return;
   // (a file: its playhead's time, as the map's badge)
+  const kk = $id('ba-banner-k'), kw = bhRpView() ? 'LOADED DATA - not live' : BA_BN[baBn.st].k;
+  if (kk && kk.textContent !== kw) kk.textContent = kw;
   if (bhRpView()) {
     const tf = lrFmtT(lrClk(lr.t)), el = $id('ba-banner-t');
     baBn.key = 'f';
@@ -55336,6 +55427,7 @@ function brcOnStatus() {
   brcRender();
 }
 function brcOnList(m) {
+  if (m.ack && /^BRG_REC_APPEND/.test(m.ack.cmd)) { lrAppAck(m.ack); m.ack = null; }   // (W21: the file's own line says it)
   if (m.ack) {
     if (m.ack.err) brcSay(m.ack.err, true);
     else if (m.ack.cmd === 'BRG_REC_NEW') brcSay('New recording started');
