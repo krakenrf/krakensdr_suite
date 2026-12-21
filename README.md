@@ -633,11 +633,14 @@ Direction finding needs Coherent mode.
     Pick one and the graph, the lobe, the map and previous / next heard
     follow that ID on every frequency.
   - **Ranges**: Shift + drag (Ctrl / Cmd + drag; on a touch screen the
-    range button, then drag) selects a range of time; the bar above the
-    graph then offers **Heat map on the map** (the station's track, the
+    range button, then drag) selects a range of time; the map then shows
+    the selected ranges' heat map by itself (the station's track, the
     bearings and where the transmitter probably is - at a fixed station the
-    **combined bearing** of those moments), **Export…** (CSV or SQLite),
-    **Zoom to it** and **Clear**.
+    **combined bearing** of those moments), and the bar above the graph
+    offers **Export…** (CSV or SQLite), **Zoom to it** and **Clear**.
+  - **Heat map window**: the map's heat map holds the last **Window** minutes
+    of bearings (default 180; the Map's DF panel or the Timeline's View) -
+    live, and in the past up to the playhead.
   - **Recorded audio**: when the receiver records audio with the bearings
     (**Rec: Audio** on the window's top line), playing the past at 1x plays it in step
     with the playhead (the speaker beside the speed turns it on / off, the
@@ -767,9 +770,9 @@ paused in Sweep mode.
   compressed day with `zcat adsb/adsb-2026-11-01.jsonl.gz` (or `zgrep`).
   How often an aircraft's or a ship's position is written is the decoder's
   **Positions every** (in its tab, beside Logging).
-- **DoA Recording**: every VFO's bearings, kept all the time up to a size
-  limit (the **Timeline**; **Rec: DoA / Audio** at the top of
-  the window, the settings under the gear); any span or range exported to CSV or
+- **DoA Recording**: every VFO's bearings, always kept in coherent mode up to a
+  size limit (the **Timeline**; **Rec: Audio** at the top of the window adds
+  the audio, the settings under the gear); any span or range exported to CSV or
   SQLite (**Export**).
 - **Voice to Text**: tick **Transcribe** on a VFO and what is said there
   is written down by a speech-to-text model running on the receiver. No

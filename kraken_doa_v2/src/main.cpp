@@ -396,8 +396,6 @@ int main(int argc, char* argv[]) {
             char* end = nullptr;
             const long v = std::strtol(c.c_str() + 14, &end, 10);
             if (end == c.c_str() + 14 || *end != 0 || !bhist::set_arch_days(static_cast<int>(v), false)) bhist::set_arch_days(0, false);
-        } else if (c.rfind("BRG_HIST:", 0) == 0) {
-            bhist::set_enabled(std::atoi(c.c_str() + 9) != 0);
         } else if (c.rfind("BRG_HIST_IDS:", 0) == 0) {
             bhist::set_ids_enabled(std::atoi(c.c_str() + 13) != 0);
         } else if (c.rfind("BRG_AUD_MB:", 0) == 0) {

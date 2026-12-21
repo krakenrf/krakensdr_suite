@@ -388,7 +388,7 @@ static int bh_status_effect(string_view m) {
     if (m.starts_with("BRG_HIST:") || m.starts_with("BRG_HIST_IDS:") || m.starts_with("BRG_HIST_MB:") || m.starts_with("BRG_HIST_EXPORT:") ||
         m.starts_with("BRG_ARCH_MB:") || m.starts_with("BRG_ARCH_DAYS:") || m.starts_with("BRG_AUD:") || m.starts_with("BRG_AUD_MB:") ||
         m.starts_with("BRG_AUD_KBPS:") || m.starts_with("BRG_REC_") || m.starts_with("LOG_INTERVAL:") || m.starts_with("LOG_GATE:") ||
-        m.starts_with("LOG_GATE_M:") || m.starts_with("LOG_START") || m.starts_with("LOG_STOP") || m.starts_with("LOCATION_SOURCE:") ||
+        m.starts_with("LOG_GATE_M:") || m.starts_with("LOG_GATE_SQL:") || m.starts_with("LOG_START") || m.starts_with("LOG_STOP") || m.starts_with("LOCATION_SOURCE:") ||
         m.starts_with("STATIC_LOCATION:") || m.starts_with("GPS_HEADING:"))
         return 2;
     return 0;
@@ -415,7 +415,7 @@ static bool is_replayed_command(string_view msg) {
         "LOG_INTERVAL:", "LOG_FORMAT:",
         "WEB_MAPPER:", "WEB_MAPPER_MODE:", "WEB_MAPPER_KEY:",
         "WEB_MAPPER_URL:", "WEB_MAPPER_WS_PORT:",
-        "LOG_GATE:", "LOG_GATE_M:",   // the DoA recording's gate (with LOG_INTERVAL: its period; the brg_hist status)
+        "LOG_GATE:", "LOG_GATE_M:", "LOG_GATE_SQL:",   // the DoA recording's gate (with LOG_INTERVAL: its period; the brg_hist status)
     };
     for (const char* p : prefixes) {
         if (msg.starts_with(p)) return true;
@@ -2579,6 +2579,11 @@ void ControlHandler::handle_message_impl(string_view message) {
         double km = std::stod(string(message.substr(13)));
         if (!rdfmap::set_range_km(km)) throw CommandRejected("range must be 1-50 km");
     }
+    else if (message.starts_with("RDF_WINDOW_MIN:")) {
+        // the heat map's sliding window (minutes): live, every map's records of the last N; the page's past the same
+        const double mn = std::stod(string(message.substr(15)));
+        if (!rdfmap::set_window_min(mn)) throw CommandRejected("window must be 1-1440 min");
+    }
     // the DoA recording's gate (rdf_engine.hpp GateCfg, rdf_mapper.hpp): what
     // makes a data point - distance (driving) or time (LOG_INTERVAL: the
     // period) - and the distance (0 = automatic)
@@ -2595,6 +2600,13 @@ void ControlHandler::handle_message_impl(string_view message) {
         set_applied("LOG_GATE_M:", m, 0);
         bhist::gate_changed();
     }
+    else if (message.starts_with("LOG_GATE_SQL:")) {
+        // + a data point when a VFO's squelch opens (rdf_mapper.hpp)
+        const string v(message.substr(13));
+        if (v != "0" && v != "1") throw CommandRejected("must be 0 or 1");
+        rdfmap::set_gate_sql(v == "1");
+        bhist::gate_changed();
+    }
     else if (message.starts_with("RDF_RESET:")) {
         // RDF_RESET:<vfo|-1>[:<talker id>]
         const string arg(message.substr(10));
@@ -2609,12 +2621,10 @@ void ControlHandler::handle_message_impl(string_view message) {
     // history, exporting a span to a file (the delete / export answer with
     // the {"brg_hist":..} status push)
     else if (message.starts_with("BRG_HIST:")) {
-        const bool on = parse_int(message, 9) != 0;
-        // a DoA Recording session's rows are the store's: off would leave it
-        // running with nothing going into its file
-        if (!on && doa_logger.isRunning()) throw CommandRejected("a DoA Recording runs (LOG_START): stop it first");
-        bhist::set_enabled(on);
-        g_applied_cmd = string("BRG_HIST:") + (on ? "1" : "0");
+        // (W20, 2026-12-21) always on: 0 (an older page, the assistant, a saved setting's replay - one line at start)
+        // is refused, not saved, not echoed; 1 changes nothing
+        if (parse_int(message, 9) == 0) throw CommandRejected("DoA recording is always on");
+        g_applied_cmd = string("BRG_HIST:1");
     }
     else if (message.starts_with("BRG_HIST_IDS:")) {
         // IDs in the history (persisted, default on): off = no new ID points, the stored ones stay readable
@@ -3489,12 +3499,7 @@ void ControlHandler::handle_message_impl(string_view message) {
     // --- Local DoA recording (the legacy commands; the rows are the bearing
     // history's, doa_logger.hpp) ---
     else if (message.starts_with("LOG_START")) {
-        // a session needs the recording on (the store keeps its rows)
-        if (!bhist::enabled() && !doa_logger.filename().empty()) {
-            bhist::set_enabled(true);
-            if (!g_replaying_settings.load()) SettingsStore::record("BRG_HIST:1");
-            broadcast(make_sync_cmd_json("BRG_HIST:1"));
-        }
+        // (the session's rows are the store's: the recording is always on)
         bool ok = doa_logger.start();
         broadcast_recording_status();
         broadcast(build_log_list_json());  // new file appears in the list
