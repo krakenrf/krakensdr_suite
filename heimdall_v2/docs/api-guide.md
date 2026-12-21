@@ -63,6 +63,25 @@ The commands you will use most:
 
 The full list is in `heimdall_v2/README.md` (*Interfaces & API*).
 
+**Teaching synchronisation (manual calibration).** With
+`{"command":"set_calibration_mode","mode":"manual"}` and the noise source on
+(`{"command":"set_noise_source","enable":true}`), `get_status` reports each
+channel's lag against channel 0 in `channel_lag` (samples, about 5 new
+readings a second; `null` while the noise source is off). Then:
+
+| Command | What it does |
+|---|---|
+| `{"command":"calibration_step","step":"lag"}` | Removes the lags (the sample sync, 5-30 s) |
+| `{"command":"shift_lags","samples":[0,40,-25.5,12,0]}` | Moves channel i's lag by `samples[i]` (channel 0 stays 0; at most 2000). Takes \|s\| / 120 s at the default 50 ppm |
+| `{"command":"scramble_lags"}` | The same with random amounts (25-100 samples, either sign) |
+| `{"command":"cancel_lag_shift"}` | Stops a shift part way |
+
+The reply to a shift carries the `samples` applied and how many `seconds` it
+takes; `lag_shift` in the status says whether it still runs (`active`,
+`s_left`) and how far each channel moved (`achieved`). A retune or gain
+change during a shift stops it. `cal_check` in the status reports the last
+Check Calibration (`check_calibration`) and whether one is still running.
+
 > **Older heimdall builds need JSON without spaces.** Builds from before
 > 20 December 2026 refuse `"mode": "coherent"` (only `"mode":"coherent"`
 > works); newer builds take either. `json.dumps(command, separators=(",", ":"))`

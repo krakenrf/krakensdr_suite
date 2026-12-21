@@ -7,6 +7,7 @@
 #include "../sdr/sweep.hpp"
 #include "../dsp/compensation.hpp"
 #include "../dsp/manual_calibration.hpp"
+#include "../dsp/lag_shift.hpp"
 #include "../core/config.hpp"
 #include "../core/version_info.hpp"
 #include "../core/station_identity.hpp"
@@ -494,7 +495,9 @@ std::string TcpControlServer::build_status_json(bool as_reply) {
                << ",\"lag_no_peak\":" << lag_no_peak_json()
                // whole sets dropped at L2-raw since the start (the conversion
                // couldn't keep up; each told to the 8091 clients in the stream)
-               << ",\"raw_sets_dropped\":" << l2_raw_dropped_sets.load(std::memory_order_relaxed);
+               << ",\"raw_sets_dropped\":" << l2_raw_dropped_sets.load(std::memory_order_relaxed)
+               // the last calibration check and whether one runs (web STATE: same object)
+               << ",\"cal_check\":" << cal_check_json();
 
     // Sweep mode's plan and progress (always present; sweep.hpp)
     status_json << ",\"sweep\":" << sweep_status_json();
@@ -1583,6 +1586,9 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
     //   {"command":"set_noise_source","enable":true|false}
     //   {"command":"calibration_step","step":"lag"|"phase"|"full"}
     //   {"command":"apply_calibration"}   {"command":"clear_calibration"}
+    //   {"command":"shift_lags","samples":[0,s1,..],"ppm":50}   (lag_shift.hpp)
+    //   {"command":"scramble_lags","max_samples":100,"ppm":50}
+    //   {"command":"cancel_lag_shift"}
     {
         auto manual_reply = [](const std::string& why, const std::string& msg) {
             if (!why.empty())
@@ -1634,6 +1640,37 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
             return manual_reply(manual_cal_apply(msg), msg);
         if (json_str.find("\"clear_calibration\"") != std::string::npos)
             return manual_reply(manual_cal_clear(msg), msg);
+
+        // Lag shift / scramble: the reply adds samples (as applied), seconds
+        // (the longest span) and ppm (register-quantised)
+        auto shift_reply = [&](const std::string& why, const std::string& fields) {
+            std::string r = manual_reply(why, msg);
+            if (why.empty()) r.insert(r.size() - 1, fields);
+            return r;
+        };
+        // an optional positive number field: absent -> def; present and not a number -> NaN
+        auto opt_num = [&](const char* key, double def) {
+            if (json_str.find(std::string("\"") + key + "\":") == std::string::npos) return def;
+            double v = NAN;
+            return num_field(key, v) ? v : static_cast<double>(NAN);
+        };
+        if (json_str.find("\"shift_lags\"") != std::string::npos) {
+            std::vector<double> samples;
+            std::string perr, fields;
+            if (!json_number_list(json_str, "samples", samples, perr))
+                return "{\"status\":\"error\",\"message\":\"" +
+                       station::json_escape(perr.empty() ? "samples must be a list of numbers ([0, s1, ...], per channel)" : perr) + "\"}";
+            const std::string why = manual_cal_shift_lags(samples, opt_num("ppm", LAG_SHIFT_DEFAULT_PPM), msg, fields);
+            return shift_reply(why, fields);
+        }
+        if (json_str.find("\"scramble_lags\"") != std::string::npos) {
+            std::string fields;
+            const std::string why = manual_cal_scramble_lags(opt_num("max_samples", 100.0),
+                                                             opt_num("ppm", LAG_SHIFT_DEFAULT_PPM), msg, fields);
+            return shift_reply(why, fields);
+        }
+        if (json_str.find("\"cancel_lag_shift\"") != std::string::npos)
+            return manual_reply(manual_cal_cancel_lag_shift(msg), msg);
     }
 
     // On-demand calibration check (the web UI's "Check Calibration"): the
@@ -1647,6 +1684,8 @@ std::string TcpControlServer::process_command(const std::string& json_str) {
         // manual calibration mode: measures and reports only, never recalibrates
         if (manual_calibration_mode() && manual_step_running() != ManualStep::NONE)
             return "{\"status\":\"error\",\"message\":\"a calibration step is running\"}";
+        if (lag_shift_active())
+            return "{\"status\":\"error\",\"message\":\"a lag shift is running - wait for it to end or cancel it (cancel_lag_shift)\"}";
         calibration_check_requested.store(true, std::memory_order_release);
         return std::string("{\"status\":\"success\",\"message\":\"calibration check requested") +
                (manual_calibration_mode() ? " (manual mode: report only)" : "") + "\"}";

@@ -4,6 +4,7 @@
 #include "../core/types.hpp"
 #include <map>
 #include <optional>
+#include <string>
 
 // Phase compensation functions. Phase-only: gain is measured (for display) but
 // not corrected - see apply_phase_compensation_once.
@@ -38,6 +39,10 @@ void recovery_settings_changed(const char* what);
 void recovery_settings_changed_locked(const char* what);  // state_mutex held
 
 void begin_retune_cooldown(const char* what);
+// The last calibration check (periodic or Check Calibration) as the status
+// object "cal_check": {"result":"none|ok|drifted|no_verdict","lag":..,
+// "phase":..,"running":bool} - the 8092 status and the web STATE
+std::string cal_check_json();
 
 // Lag compensation functions. peak_ratio: the reading's correlation peak /
 // mean magnitude (no-peak detector, config.h LAG_NO_PEAK_*).

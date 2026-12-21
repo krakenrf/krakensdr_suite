@@ -8,6 +8,7 @@
 #include "../core/config.hpp"
 #include "../dsp/manual_calibration.hpp"
 #include "../dsp/compensation.hpp"
+#include "../dsp/lag_shift.hpp"
 #include "../core/settings.hpp"
 #include "../core/logging.hpp"
 #include "../core/forward_comp.hpp"
@@ -455,6 +456,7 @@ bool init_rtlsdr_device(SDRDevice* sdr) {
 
     check(rtlsdr_set_dithering(sdr->dev, 0), "disabling dithering", false);
     check(rtlsdr_set_sample_rate(sdr->dev, SAMPLE_RATE), "setting the sample rate", true);
+    sdr->sample_corr.store(0.0f, std::memory_order_relaxed);   // the rate set resets the sample-clock register
     // Wideband variant: every tuner is parked at the IF for good - the RF is
     // reached by programming the downconverter LO (current_frequency stays the
     // user-facing RF). Normal variant: tuners follow the RF directly.
@@ -1570,6 +1572,7 @@ bool set_operating_mode(OperatingMode target, const std::vector<std::unique_ptr<
                                                                                                 : "wideband scan";
 
     if (cur == OperatingMode::COHERENT) {
+        lag_shift_cancel("coherent mode was left");   // a running lag shift: registers back to 0
         // No calibration in any target mode. The tuners all sit at
         // current_frequency until told otherwise.
         for (int i = 0; i < NUM_DEVICES; i++) {

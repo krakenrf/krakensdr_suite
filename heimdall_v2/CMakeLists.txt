@@ -154,6 +154,7 @@ set(DSP_SOURCES
     src/dsp/correlation.cpp
     src/dsp/compensation.cpp
     src/dsp/manual_calibration.cpp
+    src/dsp/lag_shift.cpp
     src/dsp/per_bin_wls.cpp
 )
 

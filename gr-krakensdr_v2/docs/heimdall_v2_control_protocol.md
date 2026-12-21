@@ -442,6 +442,41 @@ and so are the steps. Generic RTL-SDRs refuse all of them (§2.16).
 `check_calibration` in manual mode measures and reports only (never
 recalibrates). Design: `heimdall_v2/docs/dev/manual-calibration.md`.
 
+### 2.21 Lag shift / scramble (added 2026-12-21, in the manual calibration block)
+
+```json
+{"command":"shift_lags","samples":[0,12.25,-7.5,30.75,-3.3],"ppm":50}
+{"command":"scramble_lags","max_samples":100,"ppm":50}
+{"command":"cancel_lag_shift"}
+```
+
+Moves each channel's sample stream by `samples[i]` samples (fractional
+allowed; afterwards `channel_lag[i]` reads its old value + `samples[i]`) by
+running its sample-clock register (the lag servo's actuator) at -sign x
+`ppm` for |s| / (ppm x 1e-6 x 2400000) s, all channels at once, then writing
+it back to exactly 0 - timed by heimdall. `samples[0]` (the reference) must
+be 0; a shorter list means 0 for the rest; |s| <= 2000; more values than
+channels is refused. `ppm` optional (default 50, > 0), rounded to whole
+register counts of 2^-24 (0.0596 ppm) and clamped to 1..8191 counts
+(0.0596..488.22 ppm). `scramble_lags`: |s_i| uniform in [max/4, max] (0.1
+sample steps), random sign; `max_samples` in (0, 2000], default 100.
+Success reply: `{"status":"success","message":"lag shift started" | "lags
+scrambled","calibration_mode":"manual","samples":[...],"seconds":0.7615,
+"ppm":50.0083}` (samples as applied, seconds = the longest span, ppm =
+quantised). `cancel_lag_shift`: every register to 0 now, the part moved so
+far stays; success also when nothing runs (`"no lag shift running"`).
+Refused unless calibration is manual (manual mode or plain `--kerberos`),
+outside coherent mode, with generic RTL-SDRs, during an element-count
+change, a discrete scan, a calibration step, a calibration check, a
+recalibration, or another shift. During a shift `calibration_step`,
+`reset_lag_compensation` and `check_calibration` are refused ("a lag shift
+is running ..."). A retune, gain / mixer-side / ring change, leaving coherent
+mode, an element-count change, a coherence recovery, `set_calibration_mode
+auto`, a discrete scan or shutdown cancels a running shift. A shifted
+channel's `channel_lag_state` goes to `measuring` (run the lag step to sync
+again); an applied phase correction is marked stale. Status: `lag_shift`,
+`channel_sample_corr_ppm` (§3).
+
 ## 3. The 2 Hz status broadcast (exact schema, `broadcast_status()` lines 53–147)
 
 One line per broadcast, terminated `"}\n"`:
@@ -494,6 +529,7 @@ One line per broadcast, terminated `"}\n"`:
   "recovering": false,               // true while a coherence recovery (flush + full recal) is in flight
   "lag_no_peak": [],                 // channels whose lag calibration finds no correlation peak (below)
   "raw_sets_dropped": 0,             // whole sets dropped at L2-raw since the start (below)
+  "cal_check": {"result": "none", "lag": 0, "phase": 0, "running": false},  // the last check (below)
   "version": {                       // the suite's version (below)
     "text": "r294 · 63a4917",
     "count": 294, "hash": "63a4917", "date": "2026-11-16T00:23:16+13:00",
@@ -541,10 +577,27 @@ Manual calibration (added 2026-12-17, always present; `heimdall_v2/docs/dev/manu
 (`steps_available`, `state`, `stages` {lag, phase, eq}, `stale`, `step`,
 `stage`, `step_s`, `last` {step, result, message, s_ago}, `measurement`
 {available, stale, eq, channels [{amp_db, phase_deg}]}, `event` {what,
-count, s_ago}), and per channel `channel_lag` (samples vs the reference,
-null with the FFT off), `channel_lag_state` (`ref` / `measuring` /
+count, s_ago}), and per channel `channel_lag` (samples vs the reference:
+the FFT graphs' reading when they are on; with them off and calibration
+manual, coherent mode and the noise source on, a lag-only measurement ~5.5
+times a second (since 2026-12-21); else null - with the noise source off
+there is no common signal), `channel_lag_state` (`ref` / `measuring` /
 `servoing` / `converged`), `channel_measured` (`{amp_db, phase_deg}` live,
 null unless measured).
+
+Lag shift (§2.21, added 2026-12-21, always present):
+`lag_shift` `{"active":bool, "state":"idle|running|done|cancelled",
+"s_left":s, "ppm":x, "seconds":x, "samples":[...] (asked, the last / current
+shift), "achieved":[...] (moved, from the register write times; while
+running so far), "message":"<cancel reason>", "s_ago":s}`, and per channel
+`channel_sample_corr_ppm` (what the sample-clock register holds now, in ppm
+- the servo's or a shift's; 0 when idle).
+
+`cal_check` (in the 8092 status since 2026-12-21; the web STATE had it
+before): the last calibration check (periodic or `check_calibration`),
+`{"result":"none|ok|drifted|no_verdict","lag":<worst |lag|, samples>,
+"phase":<worst |phase|, degrees>,"running":bool}` - `running` is true from
+the request until the check ends.
 
 `raw_sets_dropped` (added 2026-12-16): whole aligned sets (16384 samples per
 channel each) heimdall dropped at its L2-raw cap since it started - its

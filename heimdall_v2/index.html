@@ -659,7 +659,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                 </div>
                 <!-- Manual calibration mode (STATE.calibration_mode manual; applyManualState) -->
                 <div id="manual-actions" class="sep" style="display:none">
-                    <div class="sub">Manual calibration<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Each step switches the noise source on if it is off, runs, and switches it back off when it ends.<br><br><b>Sync Samples</b>: the lag servo aligns every channel's sample clock (5-30 s). A phase correction already applied stays, marked stale.<br><b>Calibrate Phase</b>: measures each channel's phase and the per-bin EQ, and applies them (a few seconds). Needs synchronised samples.<br><b>Full Calibration</b>: both, from scratch.<br><b>Clear</b>: the raw stream (no phase correction, no EQ; the sample sync stays).<br><br>Check Calibration measures what is applied and only reports in manual mode. With the noise source and the FFT graphs on, the table and graphs show the live lag and phase without anything being calibrated.</span></span></div>
+                    <div class="sub">Manual calibration<span class="help wide" tabindex="0" role="button" aria-label="Help">?<span class="tip">Each step switches the noise source on if it is off, runs, and switches it back off when it ends.<br><br><b>Sync Samples</b>: the lag servo aligns every channel's sample clock (5-30 s). A phase correction already applied stays, marked stale.<br><b>Calibrate Phase</b>: measures each channel's phase and the per-bin EQ, and applies them (a few seconds). Needs synchronised samples.<br><b>Full Calibration</b>: both, from scratch.<br><b>Clear</b>: the raw stream (no phase correction, no EQ; the sample sync stays).<br><b>Scramble lags</b>: moves each channel's samples by a random lag of up to 100 samples; Sync Samples aligns them again.<br><br>Check Calibration measures what is applied and only reports in manual mode. With the noise source and the FFT graphs on, the table and graphs show the live lag and phase without anything being calibrated.</span></span></div>
                     <div class="btns">
                         <button class="btn" id="man-lag-btn" title="Run the lag servo until every channel is sample-synchronised">Sync Samples</button>
                         <button class="btn" id="man-phase-btn" title="Measure and apply the phase correction and the per-bin EQ">Calibrate Phase</button>
@@ -667,6 +667,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
                     </div>
                     <div class="btns">
                         <button class="btn" id="man-clear-btn" title="Remove the phase correction and the EQ: the raw stream (the sample sync stays)">Clear</button>
+                        <button class="btn" id="man-scramble-btn" title="Move each channel's samples by a random lag">Scramble lags</button>
                     </div>
                     <div class="kv sep"><span>State</span><span id="man-state" data-ro>-</span></div>
                     <div class="kv"><span>Applied</span><span id="man-stages" data-ro>-</span></div>
@@ -1947,14 +1948,17 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
             });
             const stages = m.stages || {};
             const meas = m.measurement || {};
-            const busy = manualRunning || (st.cal_check && st.cal_check.running);
+            const shift = st.lag_shift || {};
+            const shifting = shift.active === true;
+            const busy = manualRunning || shifting || (st.cal_check && st.cal_check.running);
             $('man-lag-btn').disabled = busy;
+            $('man-scramble-btn').disabled = busy;
             $('man-phase-btn').disabled = busy || !stages.lag;
             $('man-phase-btn').title = stages.lag ? 'Measure and apply the phase correction and the per-bin EQ'
                                                   : 'Sync Samples first: the phase is measured on synchronised samples';
             $('man-full-btn').disabled = busy;
             $('man-clear-btn').disabled = busy;
-            $('check-cal-btn').disabled = manualRunning;
+            $('check-cal-btn').disabled = manualRunning || shifting;
 
             const state = m.state || st.calibration_state || 'uncalibrated';
             const stateEl = $('man-state');
@@ -1970,7 +1974,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
             $('man-step').textContent = manualRunning
                 ? `${m.step === 'lag' ? 'Sync Samples' : m.step === 'phase' ? 'Calibrate Phase' : 'Full Calibration'} - ` +
                   `${stageNames[m.stage] || m.stage} · ${Number(m.step_s || 0).toFixed(0)} s`
-                : 'None';
+                : shifting ? `Scramble lags · ${Number(shift.s_left || 0).toFixed(1)} s left` : 'None';
             const l = m.last || {};
             const lastEl = $('man-last');
             if (l.result && l.result !== 'none') {
@@ -2779,6 +2783,7 @@ input[type="file"]::file-selector-button:hover {background:var(--l3)}
         $('man-phase-btn').addEventListener('click', () => calSend('CAL_STEP:phase'));
         $('man-full-btn').addEventListener('click', () => calSend('CAL_STEP:full'));
         $('man-clear-btn').addEventListener('click', () => calSend('CAL_CLEAR'));
+        $('man-scramble-btn').addEventListener('click', () => calSend('CAL_SCRAMBLE'));
 
         // Restart heimdall: fresh sample lags (RESTART -> RESTART_REPLY, then
         // the socket closes and connect() retries until the new process answers)
