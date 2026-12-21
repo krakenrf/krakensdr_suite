@@ -750,20 +750,20 @@ std::string outline_json(const Entry& e, const std::atomic<bool>* stop) {
             const double ex = t * dx - px, ey = t * dy - py;
             return std::sqrt(ex * ex + ey * ey);
         };
-        size_t far = 1;
+        size_t far_i = 1;
         double fd = -1;
         for (size_t i = 1; i + 1 < n; i++) {
             const double dx = (P[i].first - P[0].first) * kx, dy = P[i].second - P[0].second, d = dx * dx + dy * dy;
-            if (d > fd) { fd = d; far = i; }
+            if (d > fd) { fd = d; far_i = i; }
         }
-        W[0] = W[n - 1] = W[far] = FORCED;
-        std::vector<std::tuple<size_t, size_t, double>> st = {{0, far, FORCED}, {far, n - 1, FORCED}};
-        bool third = false;   // (the first split of all: the point farthest from the line first - far, either half)
+        W[0] = W[n - 1] = W[far_i] = FORCED;
+        std::vector<std::tuple<size_t, size_t, double>> st = {{0, far_i, FORCED}, {far_i, n - 1, FORCED}};
+        bool third = false;   // (the first split of all: the point farthest from the line first - far_i, either half)
         size_t tb = 0;
         double td = -1;
         for (size_t i = 1; i + 1 < n; i++) {
-            if (i == far) continue;
-            const double d = dist(0, far, i);
+            if (i == far_i) continue;
+            const double d = dist(0, far_i, i);
             if (d > td) { td = d; tb = i; third = true; }
         }
         if (third) W[tb] = FORCED;

@@ -806,16 +806,16 @@ void decide_say(double speed, bool* start_tick, bool quiet) {
     const Step& st = r->steps[i];
     const double d = std::max(0.0, r->cum_m[st.at] - g_s);
     const double stretch = i == g_fresh_i ? 1e300 : r->cum_m[st.at] - r->cum_m[r->steps[i - 1].at];
-    const double far = clampd(speed * 35, 300, 2000), near = clampd(speed * 12, 80, 400), now = clampd(speed * 4, 15, 80);
+    const double far_m = clampd(speed * 35, 300, 2000), near_m = clampd(speed * 12, 80, 400), now_m = clampd(speed * 4, 15, 80);
     uint8_t& m = g_said[i];
     const bool arrive = i == last;
-    if (!arrive && !(m & 4) && d <= now && stretch >= now) {
+    if (!arrive && !(m & 4) && d <= now_m && stretch >= now_m) {
         m |= 7;
         say(i, "now", d);
-    } else if (!(m & 2) && !(m & 4) && d <= near && stretch >= near) {
+    } else if (!(m & 2) && !(m & 4) && d <= near_m && stretch >= near_m) {
         m |= 3;
         say(i, "near", d);
-    } else if (!(m & 1) && !(m & 6) && d <= far && stretch >= far) {
+    } else if (!(m & 1) && !(m & 6) && d <= far_m && stretch >= far_m) {
         m |= 1;
         say(i, "far", d);
     }
@@ -960,8 +960,8 @@ void tick_once() {
             // a followed estimate that moved (rule G12)
             if (g_dest.est && !g_dest.stale && !job && g_state != "off_route") {
                 const double moved = flat_m(g_act.to_lat, g_act.to_lon, g_dest.lat, g_dest.lon);
-                const double far = flat_m(f.lat, f.lon, g_dest.lat, g_dest.lon);
-                if (moved > std::max(100.0, far / 10) && t - g_last_est_route >= NAV_EST_MIN_S) request_locked(EST, from);
+                const double dest_m = flat_m(f.lat, f.lon, g_dest.lat, g_dest.lon);
+                if (moved > std::max(100.0, dest_m / 10) && t - g_last_est_route >= NAV_EST_MIN_S) request_locked(EST, from);
             }
         }
         // rule G23: at 2 new fixes running (a 1 Hz receiver gives two ticks one fix: one
