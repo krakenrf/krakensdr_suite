@@ -623,9 +623,10 @@ S31. Tests never load the real server beyond: its index, `HEAD`s, and
     one extract under 2 MB once per run of the final suite. Everything
     else runs against a local stand-in given by `KRAKEN_ROADS_CATALOG`.
 
-P11. The part's order: its heading and `?`, the search (rule P12), the
-    regions' rows (rule P1), then **Add file** and **Get an extract**
-    as today. Words added (rule P1's lengths):
+P11. The part's order: its heading and `?`, the regions' rows (rule
+    P1; none: "No road data yet."), the search (rule P12), then **Add
+    file** and **Get an extract** as today - what the receiver has
+    comes first, getting more after it. Words added (rule P1's lengths):
 
 | Where | Text |
 |---|---|
@@ -635,7 +636,8 @@ P11. The part's order: its heading and `?`, the search (rule P12), the
 | A result | `<name>`, under it the names above it in the catalogue, nearest first, joined by `, ` |
 | A picked result | adds `<size>` and the button **Download**; while the size is asked: Checking |
 | A picked result that does not fit | the receiver's sentence in place of the button |
-| A result that is already a region | its state's words as rule P1, and **Update** when it is ready |
+| A result that is already a region (in the list) | under its name: Ready, or its state's words as rule P1 |
+| A picked result that is a ready region | Up to date - or, when the server's file is more than a day newer than the region's `osm_date`: Newer data of `<date>` and the button **Update** |
 | Nothing found | No region of that name. Press Enter to search for a place. |
 | No catalogue | the receiver's sentence, e.g. "The receiver has no internet connection." - and under it: Add a file instead. |
 | An old list in use | List of `<date>` |
@@ -658,10 +660,13 @@ P13. **Picking** a result asks its size (`ROADS_ASK`) and draws the
     outline on the map (the drawing of *offline-maps.md*'s place
     outline; gone when another is picked, the field is cleared or the
     panel closes); the map is not moved.
-P14. **Download** / **Update** send `ROADS_GET`; from then the region's
-    row is the receiver's (rule P5: no optimistic row beyond "Downloading
-    0 %" until the state has the id). **Cancel** on the row (rule P4's
-    `ROADS_DEL`). Nothing depends on this page staying open.
+P14. **Download** / **Update** send `ROADS_GET` and let the pick go
+    (its card and outline are gone): from then the region's row among
+    the rows is the only place that shows it (rule P5: no optimistic row
+    beyond "Downloading 0 %" until the state has the id), with **Cancel**
+    there (rule P4's `ROADS_DEL`). A picked card's close button only
+    lets the pick go; it never stops a download. Nothing depends on this
+    page staying open.
 P15. From a fresh browser with no road data: the directions' question
     (rule C1) -> Open Offline maps -> the first suggestion's
     **Download** is on the screen without scrolling at 400 x 800 and
