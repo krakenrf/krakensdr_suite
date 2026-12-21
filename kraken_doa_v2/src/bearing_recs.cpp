@@ -2615,7 +2615,7 @@ std::string cmd_append(const std::string& file, bool coherent, bool recording) {
     if (stopping.load()) return "the program is stopping";
     if (playback::active()) return "not while a playback runs";
     if (!coherent) return "only in coherent mode";
-    if (!recording) return "Rec DoA is off: turn it on to write";
+    if (!recording) return "bearings are not being recorded";
     const std::string name = doa_sanitize_filename(file);
     if (name.empty() || name != file) return "invalid file name";   // (a bare name of the folder: no path)
     const std::string kind = ap_kind(name);
